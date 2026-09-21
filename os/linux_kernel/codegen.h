@@ -278,6 +278,11 @@ static inline void *rust_page_address(struct page *page)
 	return page_address(page);
 }
 
+static inline bool rust_virt_addr_valid(const void *addr)
+{
+	return virt_addr_valid(addr);
+}
+
 /*
  * A bio's pages mapped as one buffer: PAGE_KERNEL isn't a constant - on x86
  * it has the memory encryption mask.

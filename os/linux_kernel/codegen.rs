@@ -168,7 +168,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "__filemap_get_folio", "folio_attach_private", "folio_test_writeback", "folio_wait_stable",
     "rust_folio_mapping", "folio_test_locked", "invalidate_inode_pages2_range",
     "sb_start_pagefault", "sb_end_pagefault",
-    "rust_page_highmem", "rust_page_address", "rust_is_sync",
+    "rust_page_highmem", "rust_page_address", "rust_virt_addr_valid", "rust_is_sync",
     "fault_in_writeable",
     "fault_in_readable", "filemap_write_and_wait_range", "filemap_flush",
     "totalram_pages", "si_mem_available", "set_freezable", "freezing", "try_to_freeze",

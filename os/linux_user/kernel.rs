@@ -19,6 +19,10 @@ pub fn is_vmalloc_addr<T>(_p: *const T) -> bool {
     false
 }
 
+pub fn virt_addr_valid<T>(p: *const T) -> bool {
+    !p.is_null()
+}
+
 /// @buf filled from the OS's CSPRNG. It can't fail - getrandom(2) blocks
 /// until the pool is seeded - but for a broken system.
 pub fn random_bytes(buf: &mut [u8]) {

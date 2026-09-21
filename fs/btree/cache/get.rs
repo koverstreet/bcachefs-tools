@@ -17,14 +17,14 @@ use crate::format::{BkeyType, Btree, Level};
 use crate::fs::Fs;
 use crate::init::passes::RecoveryPass;
 use crate::locking::six::{SixHold, SixLockType::{self, SIX_LOCK_read}};
-use crate::os::kernel::{likely, prefetch, race_fault, unlikely};
+use crate::os::kernel::{likely, prefetch, race_fault, unlikely, virt_addr_valid};
 use crate::prt;
 use crate::types::L1_CACHE_BYTES;
 
 fn btree_node_mem_ptr<'f>(fs: &'f Fs, k: &BkeyI) -> Option<&'f BtreeNode> {
     let p = BkeySC::from(k).arm::<BtreePtrV2>()?;
     let mem_ptr = p.v().mem_ptr.get() as *const BtreeNode;
-    (!mem_ptr.is_null()).then(|| unsafe { cached_node(fs, mem_ptr) })
+    virt_addr_valid(mem_ptr).then(|| unsafe { cached_node(fs, mem_ptr) })
 }
 
 #[cold]

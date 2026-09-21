@@ -109,6 +109,10 @@ pub fn is_vmalloc_addr<T>(p: *const T) -> bool {
     unsafe { c::is_vmalloc_addr(p.cast()) }
 }
 
+pub fn virt_addr_valid<T>(p: *const T) -> bool {
+    unsafe { c::rust_virt_addr_valid(p.cast()) }
+}
+
 pub fn dump_stack() {
     unsafe { c::dump_stack() }
 }
