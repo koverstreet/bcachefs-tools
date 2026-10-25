@@ -1,0 +1,19 @@
+#!/bin/sh
+# Print "<Version> <Release>" for a `git describe --dirty` string, using
+# Fedora's post-release snapshot form: vX.Y.Z-N-gHASH is N commits after
+# X.Y.Z, so Version X.Y.Z^N.gHASH sorts above X.Y.Z and below the next release.
+set -e
+
+desc=${1#v}
+case $desc in
+*-dirty) desc=${desc%-dirty}; rel=1.dirty ;;
+*) rel=1 ;;
+esac
+
+case $desc in
+*-*-g*) tag=${desc%%-*}; snap=${desc#*-}; ver="$tag^$(echo "$snap" | tr - .)" ;;
+*-*)    echo "rpm-version: can't parse '$1'" >&2; exit 1 ;;
+*)      ver=$desc ;;
+esac
+
+echo "$ver $rel"
