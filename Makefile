@@ -326,7 +326,11 @@ deb: all
 
 .PHONY: rpm
 rpm: clean
-	rpmbuild --build-in-place -bb --define "_version $(subst -,_,$(VERSION))" bcachefs-tools.spec
+	$(Q)vr=$$(scripts/rpm-version '$(VERSION)') && set -- $$vr && \
+	rpmbuild --build-in-place -bb \
+		--define "_version $$1" \
+		--define "_release $$2" \
+		bcachefs-tools.spec
 
 DOCGENERATED=doc/generated/build-version.tex
 

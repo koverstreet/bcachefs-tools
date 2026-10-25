@@ -5,16 +5,28 @@
 
 %global dkmsname dkms-%{kmodname}
 
+# What DKMS registers the module as, and names its /usr/src tree by - the
+# Makefile's DKMS_VERSION: %{version}-%{release}, so each package build is
+# its own. An upgrade runs the old package's %preun after the new one's
+# %post, so two builds can't share one. Not what the tools and the module
+# report: that's the Makefile's VERSION, as for every other package.
+# Snapshot versions contain '^', which dkms and paths are better off without.
+%define kmodver %(echo '%{version}-%{release}' | tr '^' '_')
+
 # SUSE Linux does not define the dist tag, so we must define it manually
 %if "%{_vendor}" == "suse"
 %global dist .suse%{?suse_version}
 %endif
 
 
+# Userspace has no C sources left, so debugsource would be empty and rpm
+# rejects an empty %files list.
+%undefine _debugsource_packages
+
 # Disable LTO for now until more testing can be done.
 %global _lto_cflags %{nil}
 
-%global make_opts VERSION="%{version}" BUILD_VERBOSE=1 PREFIX=%{_prefix} ROOT_SBINDIR=%{_sbindir}
+%define make_opts DKMS_VERSION="%{kmodver}" BUILD_VERBOSE=1 PREFIX=%{_prefix} ROOT_SBINDIR=%{_sbindir}
 
 %global MSRV 1.89
 %global MINIMAL_KERNEL_VERSION_FOR_TOOLS 6.11.3
@@ -35,9 +47,12 @@
 %endif
 
 Name:           bcachefs-tools
-# define with i.e. --define '_version 1.0'
-Version:        0%{?_version}
-Release:        0%{?dist}
+# define with i.e. --define '_version 1.0' --define '_release 1'
+# _version/_release default to plain "0" so the spec stays valid when
+# neither is given (e.g. a bare `rpmbuild -bs`) - that build is never meant
+# to be shipped, just to not blow up.
+Version:        %{?_version}%{!?_version:0}
+Release:        %{?_release}%{!?_release:0}%{?dist}
 Summary:        Userspace tools for bcachefs
 
 # --- rust ---
@@ -87,6 +102,7 @@ BuildRequires:  rustc >= %{MSRV}
 
 BuildRequires:  kernel-headers >= %{MINIMAL_KERNEL_VERSION_FOR_TOOLS}
 BuildRequires:  pkgconfig(blkid)
+BuildRequires:  pkgconfig(dracut)
 BuildRequires:  pkgconfig(liblz4)
 BuildRequires:  pkgconfig(liburcu) >= 0.15
 BuildRequires:  pkgconfig(libzstd)
@@ -132,6 +148,7 @@ check, modify and correct any inconsistencies in the bcachefs filesystem.
 %{_sbindir}/mkfs.fuseblk.bcachefs
 %{_unitdir}/bcachefs-wait-devices@.service
 %{_systemdgeneratordir}/bcachefs-mount-generator
+%{_prefix}/lib/dracut/modules.d/90bcachefs/
 
 %package -n %{dkmsname}
 Summary:        Bcachefs kernel module managed by DKMS
@@ -177,24 +194,23 @@ This package is an implementation of bcachefs built using DKMS to offer the kern
 module to mount, create, check, modify and correct any inconsistencies in the bcachefs
 filesystem.
 
+# On an upgrade too: this build's kmodver is its own, and the new package's
+# module, built by its %post, isn't touched
 %preun -n %{dkmsname}
-if [ "$1" -eq 0 ]; then
-   if [  "$(dkms status -m %{kmodname} -v %{version})" ]; then
-      dkms remove -m %{kmodname} -v %{version} --all
-      exit $?
-   fi
+if [ "$(dkms status -m %{kmodname} -v %{kmodver})" ]; then
+   dkms remove -m %{kmodname} -v %{kmodver} --all || :
 fi
 
 %post -n %{dkmsname}
 if [ "$1" -ge "1" ]; then
 %if "%{_vendor}" == "suse"
    if [ -f %{_libexecdir}/dkms/common.postinst ]; then
-      %{_libexecdir}/dkms/common.postinst %{kmodname} %{version}
+      %{_libexecdir}/dkms/common.postinst %{kmodname} %{kmodver}
       exit $?
    fi
 %else
    if [ -f /usr/lib/dkms/common.postinst ]; then
-      /usr/lib/dkms/common.postinst %{kmodname} %{version}
+      /usr/lib/dkms/common.postinst %{kmodname} %{kmodver}
       exit $?
    fi
 %endif
@@ -202,7 +218,7 @@ fi
 
 %files -n %{dkmsname}
 %license COPYING
-%{_usrsrc}/%{kmodname}-%{version}/
+%{_usrsrc}/%{kmodname}-%{kmodver}/
 
 # ----------------------------------------------------------------------------
 
