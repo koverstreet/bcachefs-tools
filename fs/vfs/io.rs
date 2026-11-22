@@ -11,7 +11,7 @@ use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::init::{dev::DevsMask, error::{count_fsck_err, id}};
-use crate::posix::{inode::InodeUnpacked, inode};
+use crate::posix::{inode::InodeUnpacked, inode, inode_format::InodeOptId, inode_opts};
 use crate::sb::members::DevWriteRefKind;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::vfs::inode::PagecacheBlock;
@@ -124,6 +124,10 @@ pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::lo
     let fs = inode.fs();
     let start_time = ktime_get_ns();
     let mut flushed_seq = 0;
+
+    if inode_opts::InodeOpt::of(InodeOptId::tmpdir).get(&inode.inode()) != 0 {
+        return Ok(());
+    }
 
     let ret = (|| -> Result<(), BchError> {
         file.write_and_wait_range(start as u64, end as u64)?;

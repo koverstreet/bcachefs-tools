@@ -40,16 +40,16 @@ use crate::posix::dirent_format::DType;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::umode_t;
-use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags};
+use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags, InodeOptId};
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume, SubvolumeState};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::dirent::{self, Dirent, DirentTarget, Dirents, RenameMode};
 use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
 use crate::init::error::{count_fsck_err, id};
-use crate::posix::inode_opts::{reinherit_attrs, InodeOptChange};
+use crate::posix::inode_opts::{reinherit_attrs, InodeOpt, InodeOptChange};
 use crate::snapshots::subvolume;
-use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf, ToText};
+use crate::util::{alloc::Vec, errno::Errno, os_str::{OsStr, OsStrExt}, Printbuf, ToText};
 use crate::{fs_inconsistent, fsck_err, fsck_err_on, prt};
 use core::ops::ControlFlow;
 use crate::format::{Btree, MetadataVersion};
@@ -569,13 +569,36 @@ pub fn rename_trans(
     }
 
     if !same_dir {
-        if reinherit_attrs(src_inode_u, dst_dir_u!()) && src_inode_u.is_dir() {
+        let tmpdir = InodeOpt::of(InodeOptId::tmpdir);
+        let tmpdir_before = tmpdir.get(src_inode_u);
+        let reinherited = reinherit_attrs(src_inode_u, dst_dir_u!());
+        let tmpdir_after = tmpdir.get(src_inode_u);
+
+        if reinherited && src_inode_u.is_dir() {
             return t.fs().throw(Errcode::EXDEV_rename_reinherit_src);
         }
 
-        if mode == BCH_RENAME_EXCHANGE &&
-           reinherit_attrs(dst_inode_u, src_dir_u) && dst_inode_u.is_dir() {
-            return t.fs().throw(Errcode::EXDEV_rename_reinherit_dst);
+        if mode == BCH_RENAME_EXCHANGE {
+            let dst_tmpdir_before = tmpdir.get(dst_inode_u);
+            let dst_reinherited = reinherit_attrs(dst_inode_u, src_dir_u);
+
+            if dst_reinherited && dst_inode_u.is_dir() {
+                return t.fs().throw(Errcode::EXDEV_rename_reinherit_dst);
+            }
+
+            // Don't allow tmpdirs to do this with another directory that's not
+            // a tmpdir because the files aren't made durable
+            if dst_tmpdir_before != 0 && tmpdir.get(dst_inode_u) == 0 {
+                return Err(Errno::EXDEV.into());
+            }
+        }
+
+        // Don't allow renaming from a tmpdir to a non-tmpdir because users
+        // will expect the file outside the tmpdir to be durable. tmpdirs don't
+        // make files durable so that guarantee outside the tmpdir won't be
+        // there.
+        if tmpdir_before != 0 && tmpdir_after == 0 {
+            return Err(Errno::EXDEV.into());
         }
 
         // Reinherited options have to reach existing data too
