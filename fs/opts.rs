@@ -269,6 +269,10 @@ pub struct Opts {
     #[opt(bool, flags = fs | mount)]
     pub casefold_disabled: u8,
 
+    /// Directory is wiped on mount
+    #[opt(bool, flags = fs | inode, sb = Sb::tmpdir)]
+    pub tmpdir: u8,
+
     /// Constrain inode numbers to 32 bits
     #[opt(bool, flags = fs | inode | format | mount | runtime, sb = Sb::inode_32bit)]
     pub inodes_32bit: u8,
