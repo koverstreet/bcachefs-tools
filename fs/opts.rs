@@ -269,7 +269,7 @@ pub struct Opts {
     #[opt(bool, flags = fs | mount)]
     pub casefold_disabled: u8,
 
-    /// Directory is wiped on mount
+    /// Directory is wiped on mount; subvolumes under it lose only their contents
     #[opt(bool, flags = fs | inode, sb = Sb::tmpdir)]
     pub tmpdir: u8,
 
