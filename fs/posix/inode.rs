@@ -1490,11 +1490,12 @@ fn collect_dirs_in_tmpdir(
     dirs.push(root_inum)?;
 
     let mut i = 0;
+    let mut iter = BtreeIter::new(t, Btree::dirents, spos(root_inum, 0, snapshot),
+                                  BtreeIterFlags::PREFETCH);
     while let Some(&inum) = dirs.get(i) {
         i += 1;
 
-        let mut iter = BtreeIter::new(t, Btree::dirents, spos(inum, 0, snapshot),
-                                      BtreeIterFlags::PREFETCH);
+        iter.set_pos(spos(inum, 0, snapshot));
         iter.for_each_max_norestart(t, pos(inum, u64::MAX), |_, k| {
             if let Some(inum) = dirent::Dirent::new(k)
                 .filter(|d| d.d_type() == DType::dir)
@@ -1509,9 +1510,23 @@ fn collect_dirs_in_tmpdir(
     Ok(dirs)
 }
 
+fn has_subvolume_dirent(t: &TransAttempt<'_, '_>, dir: SubvolInum, snapshot: u32)
+    -> Result<bool, BchError>
+{
+    let mut found = false;
+    let mut iter = BtreeIter::new(t, Btree::dirents, spos(dir.inum, 0, snapshot),
+                                  BtreeIterFlags::empty());
+    iter.for_each_max_norestart(t, pos(dir.inum, u64::MAX), |_, k| {
+        found |= dirent::Dirent::new(k).is_some_and(|d| d.d_type() == DType::subvol);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
 /// Unlink every entry in one directory. Its subdirectories have already been
 /// emptied by the reverse BFS walk in unlink_tmpdir_in_subvol(), so unlinking
-/// them is safe.
+/// them is safe. Subvolumes roots don't get unlinked; their contents are emptied but
+/// the roots do not get deleted.
 fn unlink_tmpdir_contents(
     t:        &TransAttempt<'_, '_>,
     dir:      SubvolInum,
@@ -1525,19 +1540,31 @@ fn unlink_tmpdir_contents(
     let mut dirent_iter = BtreeIter::new(t, Btree::dirents, spos(dir.inum, 0, snapshot),
                                          BtreeIterFlags::PREFETCH | BtreeIterFlags::INTENT);
     while let Some(k) = dirent_iter.peek_max(t, pos(dir.inum, u64::MAX))? {
-        // Filter out subvolume roots
-        let Some(d) = dirent::Dirent::new(k)
-            .filter(|d| d.d_type() != DType::subvol) else {
+        let Some(d) = dirent::Dirent::new(k) else {
             dirent_iter.advance();
             continue;
         };
+
+        // Don't unlink subvolume dirents; those have to stay
+        if d.d_type() == DType::subvol {
+            dirent_iter.advance();
+            continue;
+        }
+
         let child_inum = SubvolInum { subvol: dir.subvol, inum: d.v().d_inum() };
         let mut inode_iter = BtreeIter::uninit(t.trans());
         let mut child_inode = peek(t, &mut inode_iter, child_inum, BtreeIterFlags::INTENT)?;
 
-        namei::__unlink_trans(t, &mut dir_iter, &mut dir_inode, &dir_hash,
-                              &mut dirent_iter, child_inum, &mut inode_iter,
-                              &mut child_inode, false)?;
+        match namei::__unlink_trans(t, &mut dir_iter, &mut dir_inode, &dir_hash,
+                                    &mut dirent_iter, child_inum, &mut inode_iter,
+                                    &mut child_inode, false) {
+            // We're erasing bottom-up, so all directories should be empty, except
+            // for potential subvolume roots
+            Err(e) if e.matches(Errcode::ENOTEMPTY_dir_not_empty) =>
+                ebug_assert!(has_subvolume_dirent(t, child_inum, snapshot)?,
+                             "directory left non-empty by something other than a subvolume"),
+            r => r?,
+        }
 
         // Commit and restart if the transaction has grown too large
         t.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
