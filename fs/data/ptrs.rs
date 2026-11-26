@@ -314,7 +314,7 @@ entries_to_end!(BtreePtr, BtreePtrV2, Extent, ReflinkV);
 impl<S: KeyState + InPlace> PtrsEntries for Stripe<S> {
     fn entry_range(k: BkeySC<'_, Self>) -> Range<usize> {
         let start = offset_of!(Stripe, repr.ptrs);
-        let Some(s) = Self::arm_ref(k.val_bytes()) else { return start..start };
+        let Some(s) = Stripe::<Unvalidated>::arm_ref(k.val_bytes()) else { return start..start };
         start..(start + s.nr_blocks as usize * size_of::<ExtentPtr>()).min(k.val_bytes().len())
     }
 }

@@ -37,7 +37,7 @@ use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::{Le32, Le64};
 use crate::os::{bio::BioRange, checksum::{Checksum, Crc32c, Crc64, Xxh64}};
 use crate::format::{Bversion, Nonce, Csum, EncryptedKey, Key, Sb,
-    SbFieldCrypt, CsumOpt, CsumType, KdfType};
+    SbFieldCrypt, SbFieldCryptWhole, CsumOpt, CsumType, KdfType};
 // a glob: userspace's are RustCrypto's, called through their traits
 use crate::os::{crypto::*, keyring};
 
@@ -518,7 +518,7 @@ impl SbFieldCrypt<Validated> {
 }
 
 #[cfg(not(kernel))]
-impl SbFieldCrypt {
+impl SbFieldCryptWhole {
     pub fn derive_passphrase(&self, passphrase: &[u8]) -> Result<Key, BchError> {
         let kdf = self.kdf_type();
         assert!(kdf == KdfType::scrypt, "unknown kdf type {kdf}");
@@ -649,7 +649,7 @@ pub fn revoke_key(sb: &Sb) -> Result<(), BchError> {
 
 /// The filesystem's key: the superblock's, decrypted with the user's if a
 /// passphrase was ever set on it - @user_key, or the keyring's.
-fn decrypt_sb_key(fs: &Fs, sb: &Sb, crypt: &SbFieldCrypt, user_key: Option<&Key>)
+fn decrypt_sb_key(fs: &Fs, sb: &Sb, crypt: &SbFieldCryptWhole, user_key: Option<&Key>)
     -> Result<Key, BchError>
 {
     let mut sb_key = crypt.key.clone();

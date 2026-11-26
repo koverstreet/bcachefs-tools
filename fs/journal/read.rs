@@ -64,7 +64,7 @@ impl Jset<Unvalidated> {
     }
 
     pub fn datetime(&self) -> u64 {
-        self.entries().flatten()
+        self.start.iter().flatten()
             .find_map(|e| match e.typed() {
                 Ok(JsetEntryRef::datetime(d)) => Some(d.seconds.get()),
                 _ => None,
@@ -74,7 +74,7 @@ impl Jset<Unvalidated> {
 
     pub(crate) fn empty(&self) -> bool {
         self.seq == self.last_seq &&
-            !self.entries().flatten().any(|e| {
+            !self.start.iter().flatten().any(|e| {
                 entry_type(e) == JsetEntryType::btree_keys && e.u64s() != 0
             })
     }
@@ -93,13 +93,18 @@ impl JournalReplay {
         Ok(r)
     }
 
-    /// Not validated until the read's final pass: its readers come after.
+    /// Its jset, for the readers after the read's final pass.
+    ///
+    /// XXX: known soundness issue w.r.t. value type: the jset is validated in
+    /// place by that pass, validate_kept(), and nothing in its type says it
+    /// has run - a replay should be Unvalidated until validate_kept() makes it
+    /// Validated.
     pub fn jset(&self) -> &Jset {
-        &self.j
+        unsafe { self.j.assume_validated() }
     }
 
     pub(crate) fn jset_unvalidated(&self) -> &Jset<Unvalidated> {
-        Jset::<Unvalidated>::from_bytes(self.j.as_bytes()).expect("a replay holds its jset")
+        &self.j
     }
 
     /// Its jset's datetime entry's, in seconds: 0 if it has none.
@@ -317,7 +322,7 @@ fn journal_replay_maybe_drop_overwrites<'j>(fs: &Fs, j: &'j mut Jset<Unvalidated
     let drop = fs.opts.retain_recovery_info.get() == 0 &&
         fs.opts.journal_rewind.get() == 0 &&
         !fs.journal_scrub_will_run() &&
-        j.entries().all(|e| e.is_ok());
+        j.start.iter().all(|e| e.is_ok());
 
     let j = j.as_bytes_mut();
     if drop {
@@ -1434,7 +1439,7 @@ fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<JournalRewindRange>, entries: 
             continue;
         }
 
-        for entry in i.jset().entries() {
+        for entry in i.jset().start.iter() {
             match entry.typed() {
                 Ok(JsetEntryRef::rewind_limit(r)) => {
                     let mut g = fs.journal.lock.lock();

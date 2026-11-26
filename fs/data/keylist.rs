@@ -51,15 +51,15 @@ impl<const N: usize> Keylist<N> {
 
     /// A key built by @f at the top, in @room u64s of what reserve() made,
     /// added. Panics if the room wasn't reserved.
-    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoom<BkeyI>) -> R) -> R {
+    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoom<BkeyI, &mut [u64]>) -> R) -> R {
         let (len, cap) = (self.0.len(), self.0.capacity());
         assert!(len + room <= cap, "a key built in {room} u64s of a keylist with {} reserved", cap - len);
         for _ in 0..room {
             self.0.push(0).expect("reserved");
         }
 
-        let k = DstRoom::<BkeyI>::new_in(&mut self.0[len..]);
-        let r = f(k);
+        let mut k = DstRoom::<BkeyI, _>::new_in(&mut self.0[len..]);
+        let r = f(&mut k);
         let u64s = usize::from(k.k.u64s);
         self.0.truncate(len + u64s);
         r
@@ -128,6 +128,8 @@ impl<const N: usize> Keylist<N> {
         &self.0
     }
 
+    /// XXX: known soundness issue w.r.t. value type: any words written where
+    /// iter() hands out Validated keys.
     pub fn as_u64s_mut(&mut self) -> &mut [u64] {
         &mut self.0
     }
@@ -149,21 +151,23 @@ impl<const N: usize> Keylist<N> {
 /// DstRoom<BkeyI, [u64; N]>, which zeroed is no key, its u64s 0, short of
 /// its own header, until one's written there. What grows it is checked
 /// against the room.
-impl<V: ?Sized + Unsized> DstRoom<BkeyI<V>>
+impl<'a, V: ?Sized + Unsized> DstRoom<BkeyI<V>, &'a mut [u64]>
 where
     BkeyI<V>: SelfSized,
 {
     /// A deleted key at the front of @buf, as bkey_init() leaves one.
-    pub fn new_in(buf: &mut [u64]) -> &mut Self {
-        Self::from_elems_mut(buf).init()
+    pub fn new_in(buf: &'a mut [u64]) -> Self {
+        Self::init_storage(buf)
     }
+}
 
+impl<V: ?Sized + Unsized, A: Alloc> DstRoom<BkeyI<V>, Box<[u64], A>>
+where
+    BkeyI<V>: SelfSized,
+{
     /// A deleted key, in a room of @u64s from @alloc.
-    pub fn new_boxed_in<A: Alloc>(u64s: usize, alloc: A) -> Result<Box<Self, A>, AllocError> {
-        let b = Box::<[u64], A>::try_zeroed_slice_in(u64s, alloc)?;
-        let mut b = unsafe { Box::cast_unsized(b, Self::from_elems_raw) };
-        b.init();
-        Ok(b)
+    pub fn new_boxed_in(u64s: usize, alloc: A) -> Result<Self, AllocError> {
+        Ok(Self::init_storage(Box::<[u64], A>::try_zeroed_slice_in(u64s, alloc)?))
     }
 }
 
@@ -180,6 +184,9 @@ where
     }
 
     /// Its value, as long as its u64s say.
+    ///
+    /// XXX: known soundness issue w.r.t. value type: any words written under
+    /// a key that may be Validated.
     pub fn val_mut(&mut self) -> &mut [u64] {
         let u64s = usize::from(self.k.u64s);
         &mut self.elems_mut()[BKEY_U64S..u64s]
@@ -203,6 +210,8 @@ where
     }
 
     /// @words appended to its value.
+    ///
+    /// XXX: known soundness issue w.r.t. value type, as val_mut()'s.
     pub fn append_val(&mut self, words: &[u64]) -> Result<(), NoRoom> {
         let n = self.val_mut().len();
         self.set_val_u64s(n + words.len())?;

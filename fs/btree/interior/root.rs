@@ -189,7 +189,7 @@ impl Fs {
          * sb_lock — closing a lockdep cycle with pin_resize_lock.
          */
         let root = e.arm::<jset_entry_btree_root<Validated>>().expect("a btree root entry");
-        let k = root.entries().next().expect("a btree root entry with no key");
+        let k = root.start.iter().next().expect("a btree root entry with no key");
 
         let mut g = self.btree.cache.roots.lock();
         let r = g.get_mut(e.btree_id.into()).expect("a journalled root of a btree there's no slot for");

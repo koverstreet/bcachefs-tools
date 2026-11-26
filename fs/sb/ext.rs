@@ -11,7 +11,7 @@ use crate::fs::Fs;
 use crate::init::passes;
 use crate::sb::{errors::{prt_error_ids, SbErrorId}, io::SbFieldOps};
 use crate::types::Le64;
-use crate::util::{names::prt_set, vstructs::{Unvalidated, Validated}, Printbuf};
+use crate::util::{names::prt_set, vstructs::{InPlace, Unvalidated, Validated}, Printbuf};
 
 type Section = SbFieldExt<Validated>;
 
@@ -23,7 +23,7 @@ fn prt_btrees(out: &mut Printbuf, what: &str, btrees: Le64) {
 
 /// Whether @e has the field it grew at @off: only if a version that knew of
 /// it wrote the section.
-fn has(e: &Section, off: usize) -> bool {
+fn has<S: InPlace>(e: &SbFieldExt<S>, off: usize) -> bool {
     e.as_bytes().len() >= off + size_of::<Le64>()
 }
 

@@ -6,7 +6,7 @@
 
 use crate::format::{JSET_KEYS_U64s, JsetEntry, JsetEntryType};
 use crate::types::ArmOf;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Head, Plain};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Head, NoUninit};
 
 /// No room left in the buffer for the entry.
 #[derive(Debug)]
@@ -104,7 +104,7 @@ impl<'a> EntryWriter<'a> {
 
     /// An entry of @e's type, for @btree_id at @level, holding @e:
     /// jset_entry_init(), filled in.
-    pub fn push_entry<E: Plain + ArmOf<JsetEntry, Tag = u8>>(&mut self, btree_id: u8, level: u8, e: E)
+    pub fn push_entry<E: NoUninit + ArmOf<JsetEntry, Tag = u8>>(&mut self, btree_id: u8, level: u8, e: E)
         -> Result<(), NoRoom>
     {
         const { assert!(size_of::<E>() % size_of::<u64>() == 0) };

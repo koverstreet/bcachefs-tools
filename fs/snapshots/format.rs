@@ -4,8 +4,8 @@
 
 use crate::format::{Le128, Val};
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bch_enum, bitfield, grown, BitfieldMembers, MaybeZeroable, Plain, SizedVal,
-    TypeInfo, View};
+use cstruct_macros::{bch_enum, bitfield, grown, sized_val, BitfieldMembers, MaybeZeroable, Plain,
+    TypeInfo};
 
 pub const BCACHEFS_ROOT_SUBVOL: u32 = 1;
 
@@ -203,7 +203,8 @@ pub struct SnapshotFlags {
  * subvolume that other snapshots were created from:
  */
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, View, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SnapshotTree {
     pub v: Val,
     pub master_subvol: Le32,

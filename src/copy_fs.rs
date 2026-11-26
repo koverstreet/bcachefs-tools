@@ -470,7 +470,7 @@ fn link_data(
             ..Bkey::new()
         };
         let generation = ca.bucket_gen(b, &read_lock()).expect("a bucket of the device");
-        bkey_append_ptr(&mut k, ExtentPtr::new().with_offset(physical).with_dev(0).with_generation(generation))
+        bkey_append_ptr(&mut k.reborrow(), ExtentPtr::new().with_offset(physical).with_dev(0).with_generation(generation))
             .expect("room for a pointer");
 
         let res = DiskReservation::new(fs);

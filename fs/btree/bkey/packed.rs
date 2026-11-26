@@ -5,20 +5,21 @@
 
 use core::cmp::Ordering;
 use core::marker::PhantomData;
-use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, BKEY_U64S, BkeySC};
+use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, BKEY_U64S, BkeyFamily, BkeySC};
 use crate::btree::node::NodeContents;
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
     KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
-use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes, plain_bytes_mut,
-    State, Unsized, Unvalidated};
+use crate::util::vstructs::{cast_plain_slice, plain_bytes, plain_bytes_mut, ArmRef, State, Unsized,
+    Unvalidated};
 use cstruct_macros::{unsized_vstruct, MaybeZeroable, Plain};
 
 /// A key as a node holds it, in state S: its header, then the rest of its
 /// u64s - as many as its header says, the header's included. The key's own
-/// fields are in the node's format and its value follows them, so neither is
-/// a type: a packed key is worked with unpacked - disassemble() is the key in
-/// S, its value any type's, to narrow.
+/// fields are in the node's format, so they're worked with unpacked -
+/// disassemble() is the key in S, its value any type's, to narrow. Its value
+/// isn't packed: it's where the format says the fields end, laid out as an
+/// unpacked key's - arm_mut().
 ///
 /// Its header, Head<BkeyP>: its first u64, its u64s, format and type the first
 /// three bytes. BkeyPacked itself is padded to a bkey's size, so a reference
@@ -161,13 +162,22 @@ impl BkeyP {
         unsafe { words.get_unchecked(key_u64s..) }
     }
 
-    pub fn val_mut(&mut self, f: &BkeyFormat) -> &mut [u64] {
-        let key_u64s = self.key_u64s(f);
-        let words = cast_plain_slice_mut(self.as_bytes_mut()).expect("a packed key is whole u64s");
-        if cfg!(CONFIG_BCACHEFS_DEBUG) {
-            assert!(key_u64s <= words.len());
+    /// Its value, to edit, if the key is a @K - its header unpacked in @b's
+    /// format, for K::contains(). A value shorter than validate passes is a
+    /// bug.
+    pub fn arm_mut<K: BkeyFamily + ?Sized>(&mut self, b: &NodeContents) -> Option<&mut K::Validated>
+    where
+        K::Validated: ArmRef,
+    {
+        let k = self.unpack(b);
+        if !K::contains(&k) || !K::Validated::WRITABLE {
+            return None;
         }
-        unsafe { words.get_unchecked_mut(key_u64s..) }
+        let at = self.key_bytes(&b.format);
+        let v = &self.as_bytes()[at..];
+        let len = K::Validated::arm_len(v)
+            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", v.len()));
+        Some(unsafe { &mut *K::Validated::from_raw_mut((self as *mut Self).cast::<u8>().add(at), len) })
     }
 
     fn unpacked_header(&self) -> &Bkey {

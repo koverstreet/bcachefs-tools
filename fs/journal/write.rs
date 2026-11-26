@@ -55,7 +55,7 @@ use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount};
 use crate::util::task::{requeue, waiter, Resume, Spawn, Task, TaskInPlace};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, cast_plain_slice_mut, plain_bytes,
-    plain_bytes_mut, Head, SelfSized, Unvalidated, ValidatedEntriesMut};
+    plain_bytes_mut, Head, SelfSized, Unvalidated};
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{fs_fatal_error, prt, warn_on, warn_once};
 use cstruct_macros::{bitfield, in_place};
@@ -470,7 +470,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JournalKey, seq: u64
         warn_once!(offset == ca.prev_journal_sector.get(), fs, "journal write to {}:{offset} again", ca.dev_idx);
         ca.prev_journal_sector.set(offset);
 
-        bkey_append_ptr(key, ExtentPtr::new().with_offset(offset).with_dev(ca.dev_idx))
+        bkey_append_ptr(&mut key.reborrow(), ExtentPtr::new().with_offset(offset).with_dev(ca.dev_idx))
             .expect("a journal key's pointers fit in key_pad");
         chosen.set(ca.dev_idx.into());
 
@@ -1047,7 +1047,7 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
     // closed: every reservation's entries are in it, whole - not encrypted
     // till write_checksum()
     let jset = unsafe { data.jset_mut().assume_validated_mut() };
-    for i in ValidatedEntriesMut::of(jset) {
+    for i in jset.start.iter_mut() {
         /* Empty entry: */
         if i.u64s() == 0 {
             continue;

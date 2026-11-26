@@ -51,7 +51,7 @@ use crate::data::extents_format::BtreePtrV2;
 use crate::data::ptrs::{BkeyVRead, IoFailures};
 use crate::debug::{params::{btree_node_merging_disabled, inject_invalid_keys}, trace::events};
 use crate::errcode::{blk_status_to_bch_err, status::BLK_STS_REMOVED, BchError, Errcode};
-use crate::format::{btree_node, Bkey, BkeyType, Bset, BsetHead, Btree, BtreeFlags, BtreeNodeEntry,
+use crate::format::{btree_node, Bkey, Bset, BsetHead, Btree, BtreeFlags, BtreeNodeEntry,
     Bversion, Csum, DataType, Nonce};
 use crate::fs::{Dev, Fs};
 use crate::init::damage::note_lost_extents;
@@ -75,7 +75,7 @@ use crate::util::mempool::Mempool;
 use crate::util::task::{exclusive_size, waiter, Resumable, Resume, Spawn, TaskSlot};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
-    Head, Unsized, Unvalidated, VStruct, Validated};
+    AnyBytes, Head, Unvalidated, VStruct, Validated};
 use crate::util::{Msg, Printbuf};
 use crate::{fs_fatal_error, prt, ratelimit};
 use cstruct_macros::in_place;
@@ -362,7 +362,7 @@ impl BsetHead {
     }
 }
 
-pub trait BsetHolder: Unsized + VStruct {
+pub trait BsetHolder: AnyBytes + VStruct {
     const BSET: usize;
     const KEYS: usize = Self::BSET + size_of::<Head<Bset>>();
 
@@ -372,13 +372,9 @@ pub trait BsetHolder: Unsized + VStruct {
 
     fn crypt(&mut self, fs: &Fs, offset: u32) -> Result<(), BchError>;
 
-    fn bset(&self) -> &Head<Bset> {
-        Self::head(self.as_bytes())
-    }
+    fn bset(&self) -> &Bset<Unvalidated>;
 
-    fn bset_mut(&mut self) -> &mut Bset<Unvalidated> {
-        from_bytes_mut(&mut bytes_of_mut(self)[Self::BSET..]).expect("a bset, its holder's tail")
-    }
+    fn bset_mut(&mut self) -> &mut Bset<Unvalidated>;
 
     fn csum(&self) -> Csum {
         *cast_plain(self.as_bytes()).expect("a csum, at the start of what holds a bset")
@@ -423,6 +419,14 @@ impl BsetHolder for btree_node<Unvalidated> {
         Some(self)
     }
 
+    fn bset(&self) -> &Bset<Unvalidated> {
+        &self.keys
+    }
+
+    fn bset_mut(&mut self) -> &mut Bset<Unvalidated> {
+        &mut self.keys
+    }
+
     fn crypt(&mut self, fs: &Fs, offset: u32) -> Result<(), BchError> {
         let (ty, nonce) = (self.keys.csum_type(), self.keys.nonce(offset));
         let (flags, keys) = (offset_of!(Head<btree_node>, flags), Self::BSET);
@@ -436,6 +440,14 @@ impl BsetHolder for btree_node<Unvalidated> {
 
 impl BsetHolder for BtreeNodeEntry<Unvalidated> {
     const BSET: usize = offset_of!(Head<BtreeNodeEntry>, keys);
+
+    fn bset(&self) -> &Bset<Unvalidated> {
+        &self.keys
+    }
+
+    fn bset_mut(&mut self) -> &mut Bset<Unvalidated> {
+        &mut self.keys
+    }
 
     fn crypt(&mut self, fs: &Fs, offset: u32) -> Result<(), BchError> {
         let (ty, nonce) = (self.keys.csum_type(), self.keys.nonce(offset));
@@ -487,7 +499,7 @@ fn bset_ondisk_to_text<H: BsetHolder + ?Sized>(out: &mut Printbuf, fs: &Fs, cont
 
     let mut out = out.indent(2);
     let mut at = 0;
-    while let Some(k) = i.key_at(at) {
+    while let Some(k) = i.start.at(at) {
         if k.u64s() == 0 {
             prt!(out, "zero length key at byte {at}\n");
             break;
@@ -774,7 +786,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
     let mut i = n.bset_mut();
     let mut at = 0;
 
-    while let Some(k) = i.key_at_mut(at) {
+    while let Some(k) = i.start.at_mut(at) {
         let k = k.cast_mut::<Validated>();
 
         let drop_key = {
@@ -803,8 +815,8 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
             continue;
         }
 
-        if k.key_type() == BkeyType::btree_ptr_v2 {
-            k.val_mut(&contents.format)[0] = 0;
+        if let Some(p) = k.arm_mut::<BtreePtrV2>(contents) {
+            p.mem_ptr.set(0);
         }
 
         at += k.bytes();

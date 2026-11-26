@@ -124,11 +124,11 @@ impl<T: ?Sized> StridedBuf<T> {
     }
 
     pub fn slot(&self, i: usize) -> &DstRoom<T, [u8]> {
-        DstRoom::from_elems(&self.bytes[i * self.stride..(i + 1) * self.stride])
+        unsafe { DstRoom::from_elems_unchecked(&self.bytes[i * self.stride..(i + 1) * self.stride]) }
     }
 
     pub fn slot_mut(&mut self, i: usize) -> &mut DstRoom<T, [u8]> {
-        DstRoom::from_elems_mut(&mut self.bytes[i * self.stride..(i + 1) * self.stride])
+        unsafe { DstRoom::from_elems_mut_unchecked(&mut self.bytes[i * self.stride..(i + 1) * self.stride]) }
     }
 
     pub fn slots(&self) -> impl Iterator<Item = &DstRoom<T, [u8]>> {

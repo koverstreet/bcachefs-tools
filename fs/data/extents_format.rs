@@ -4,7 +4,7 @@
 
 use crate::data::reconcile::format::{ExtentReconcile, ExtentReconcileBp};
 use crate::types::{Le8, Le16, Le32, Le64};
-use cstruct_macros::{bitfield, bch_enum, whole, MaybeZeroable, Plain, TypeInfo, SizedVal, BitfieldMembers};
+use cstruct_macros::{bitfield, bch_enum, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
 use crate::format::{Bpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
     CsumType};
@@ -343,7 +343,8 @@ pub const BKEY_BTREE_PTR_VAL_U64s_MAX: usize =
 pub const BKEY_BTREE_PTR_U64s_MAX: usize = BKEY_U64s + BKEY_BTREE_PTR_VAL_U64s_MAX;
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Reservation {
     pub v: Val,
 

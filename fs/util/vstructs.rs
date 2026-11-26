@@ -17,8 +17,8 @@
 //!  - SelfSized: one whose head says how long it is, so its address alone
 //!    reaches all of it - an unsized vstruct, a DstArray, a struct ending in
 //!    one (#[derive(SelfSized)]). Its head is DstHead's, Head<T>.
-//!  - A container: an unsized vstruct whose entries follow its start[]:
-//!    vstruct_container!()'s entries().
+//!  - A container: a vstruct whose entries follow its start[], its tail a
+//!    List of them, in its state: x.start.iter().
 //!
 //! An unsized vstruct is a Family of definitions, one per State, written by
 //! #[unsized_vstruct]; jset<S> picks one. Validated, the default, is what's
@@ -28,6 +28,28 @@
 //! they're walked. Each derefs to its header, Head<T>. The count
 //! is private, read as u64s(): it changes only through what holds the value,
 //! which has the room for it to grow.
+//!
+//! The states are a type system's, and the rules are:
+//!  - The state is in the type, and we trust it. A value typed Validated is
+//!    valid because of its type: code that holds one reads it, edits it,
+//!    copies it, and makes new ones - inside the boundary our code keeps
+//!    values valid; our own keys are valid by construction.
+//!  - Validation is at the memory boundary with the outside world - disk,
+//!    journal, ioctl, userspace. What comes in is Unvalidated.
+//!  - Plain - any bytes are a value - is true of Unvalidated only. Validated
+//!    isn't plain: it's what validating established.
+//!  - Nothing makes a Validated value from what isn't one - not bytes, not an
+//!    Unvalidated value - except validation. No Deref, cast, from-bytes
+//!    constructor or conversion around that.
+//!  - A part is in its holder's state, by its type: X<S>'s field, tail, arm
+//!    or entry is a Y<S> - the holder's type parameter, not a word about its
+//!    bytes.
+//!  - Fields, and methods that read the same either way, are both states',
+//!    written once on X<S>; methods that trust validation - that skip a check,
+//!    an entry walk trusting counts - are X<Validated>'s alone.
+//!  - The unsafety is here, in vstructs, not in what uses it.
+//! A change to them that breaks code holding a Validated value - reading it,
+//! editing it, making one - is the wrong change: such code isn't a route.
 //!
 //! A key is thin - its size is its k.u64s, not its reference's - and walked
 //! as a key, an AnyKey, in its container's state.
@@ -50,9 +72,9 @@
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use core::ptr::NonNull;
+use crate::data_structures::dst_room::{DstRoom, Storage, VecStorage};
 use crate::types::{ArmOf, Determinant};
-use crate::util::thin::ThinRef;
+use crate::util::alloc::{self, AllocError, Flags};
 
 /// Every byte of every value initialized - no padding, and no variant that
 /// leaves some unwritten, as a None in a niche can - so a value can be
@@ -164,6 +186,17 @@ macro_rules! native_byteorder {
     )* };
 }
 native_byteorder!(U16: u16, U32: u32, U64: u64, U128: u128, I16: i16, I32: i32, I64: i64, I128: i128);
+
+/// A struct ending in a DST of ours, its last field - #[derive(SelfSized)]'s,
+/// which says what it is and where: what a room of one reaches it by,
+/// DstRoom::last_mut().
+///
+/// # Safety
+/// Its last field is a Last, at LAST_AT.
+pub unsafe trait LastField: SelfSized {
+    type Last: ?Sized + SelfSized;
+    const LAST_AT: usize;
+}
 
 /// A DST whose head records its length: so a thin pointer, the value's
 /// address alone, reaches all of one (util/thin.rs's pointer types). Never a
@@ -326,76 +359,6 @@ pub(crate) fn count_overflow(head: &str, field: &str, u64s: usize) -> ! {
     panic!("{head}: {u64s} u64s don't fit in its {field}")
 }
 
-/// vstruct_container!(T, W, E): T's entries are unsized Es, from the start[]
-/// of W, the struct as written - an unsized vstruct's header, or a #[whole]
-/// type's struct, as long as what holds it says. T's entries() are E's in T's
-/// state - a Validated one's trusted, as C trusts them; an Unvalidated one's
-/// each checked against what's left, an error ending the walk. E<S> is the
-/// entry in state S. With `thin E`, a Validated one's walk is bkey_next()'s,
-/// each entry's length read from its header and on - keys.
-macro_rules! vstruct_container {
-    ($t:ident, $w:ident, $entry:ident) => {
-        $crate::util::vstructs::vstruct_container!(@walks $t, $w, $entry, ValidatedEntries);
-    };
-    ($t:ident, $w:ident, thin $entry:ident) => {
-        $crate::util::vstructs::vstruct_container!(@walks $t, $w, $entry, ViewEntries);
-    };
-    (@walks $t:ident, $w:ident, $entry:ident, $walk:ident) => {
-        impl $t<$crate::util::vstructs::Validated> {
-            pub fn entries(&self)
-                -> $crate::util::vstructs::$walk<'_, $entry<$crate::util::vstructs::Validated>>
-            {
-                $crate::util::vstructs::$walk::of(self)
-            }
-        }
-
-        impl $t<$crate::util::vstructs::Unvalidated> {
-            pub fn entries(&self)
-                -> $crate::util::vstructs::UnvalidatedEntries<'_, $entry<$crate::util::vstructs::Unvalidated>>
-            {
-                $crate::util::vstructs::UnvalidatedEntries::new(self.start_bytes())
-            }
-
-            pub fn entries_mut(&mut self)
-                -> $crate::util::vstructs::UnvalidatedEntriesMut<'_, $entry<$crate::util::vstructs::Unvalidated>>
-            {
-                $crate::util::vstructs::UnvalidatedEntriesMut::new(self.start_bytes_mut())
-            }
-        }
-
-        $crate::util::vstructs::vstruct_container!(@start $t, $w, $entry<$crate::util::vstructs::Validated>);
-    };
-    (@start $t:ident, $w:ident, $entry:ty) => {
-        $crate::util::vstructs::vstruct_container!(@start_of $t<$crate::util::vstructs::Unvalidated>, $w);
-        $crate::util::vstructs::vstruct_container!(@start_of $t<$crate::util::vstructs::Validated>, $w);
-
-        unsafe impl $crate::util::vstructs::Container for $t<$crate::util::vstructs::Validated> {
-            type Entry = $entry;
-
-            fn entry_bytes(&self) -> &[u8] {
-                self.start_bytes()
-            }
-
-            fn entry_bytes_mut(&mut self) -> &mut [u8] {
-                self.start_bytes_mut()
-            }
-        }
-    };
-    (@start_of $s:ty, $w:ident) => {
-        impl $s {
-            /// Its entries' bytes: from its start[] to its end.
-            fn start_bytes(&self) -> &[u8] {
-                &self.as_bytes()[::core::mem::offset_of!($w, start)..]
-            }
-
-            fn start_bytes_mut(&mut self) -> &mut [u8] {
-                &mut self.as_bytes_mut()[::core::mem::offset_of!($w, start)..]
-            }
-        }
-    };
-}
-pub(crate) use vstruct_container;
-
 // ---- Bytes whose counts haven't been checked ---------------------------
 
 /// Bytes that can't be the value read from them: they don't hold its header,
@@ -516,8 +479,9 @@ pub struct Validated;
 /// what's been checked of it.
 ///
 /// A sized type's differ in structure - Whole is the struct, every field
-/// there; in place, a DST as long as the value - so each is its own
-/// definition, and X<S> is a generic struct over the one for S:
+/// there; in place, a DST as long as the value, X_validated<S>, generic over
+/// the state as an unsized type is - and X<S> is a generic struct over the
+/// one for S:
 ///
 ///   pub struct AllocV4<S: State = Whole> {
 ///       _state:   PhantomData<S>,
@@ -533,76 +497,51 @@ pub struct Validated;
 /// definitions, named - X_validated, X_whole - are what the macros build it
 /// from.
 ///
-/// Every definition is made from its bytes the same way, ArmRef, and none
-/// borrows: so a container in state S can name a member as <S as
-/// State>::Of<its family> and hand it out in S - tagged_union!'s typed(),
-/// for any S. The state propagates to every member.
+/// The Unvalidated definition is made from bytes, ArmRef, and none borrows:
+/// so a container in state S can name a member as <S as State>::Of<its
+/// family> and hand it out in S - read Unvalidated, restated in S
+/// (tagged_union!'s typed()). The state propagates to every member.
 pub trait Family {
-    type Unvalidated: ?Sized + ArmRef + 'static;
-    type Validated: ?Sized + ArmRef + 'static;
+    /// A value in place, in state S: one definition, generic over it.
+    type InPlace<S: InPlace>: ?Sized + 'static;
     /// Validated and extended to the current type: every field there, so
     /// every field a field. An unsized vstruct's is its Validated - its
     /// header never grew.
-    type Whole: ?Sized + ArmRef + 'static;
+    type Whole: ?Sized + 'static;
 }
 
 /// A state: which of a Family's definitions X<S> is. 'static, as each
 /// definition is: X<S> holds only the state's name.
 pub trait State: 'static {
-    type Of<F: Family>: ?Sized + ArmRef + 'static;
-
-    /// A sized type T, whose definition is the same in every state, in this
-    /// one: T, or for Unvalidated a type of its own - so that a value from
-    /// outside is still one where it's been read as a T.
-    type OfSized<T: 'static>: 'static;
+    type Of<F: Family>: ?Sized + 'static;
 }
 
 impl State for Unvalidated {
-    type Of<F: Family> = F::Unvalidated;
-    type OfSized<T: 'static> = UnvalidatedSized<T>;
+    type Of<F: Family> = F::InPlace<Unvalidated>;
 }
 
 impl State for Validated {
-    type Of<F: Family> = F::Validated;
-    type OfSized<T: 'static> = T;
+    type Of<F: Family> = F::InPlace<Validated>;
 }
 
-/// A value in place, Validated or Unvalidated: the states a sized family
-/// defines alike, X_validated, so X<S> derefs to it in either - for code
-/// generic over the state.
-pub trait InPlace: State {
-    fn def<D: ?Sized, F: Family<Unvalidated = D, Validated = D>>(r: &Self::Of<F>) -> &D;
-    fn def_mut<D: ?Sized, F: Family<Unvalidated = D, Validated = D>>(r: &mut Self::Of<F>) -> &mut D;
+/// A value in place, Validated or Unvalidated: a sized family's definition
+/// in place, X_validated<S>, which X<S> derefs to in either - for code generic
+/// over the state, which can't see that S's Of is it.
+pub trait InPlace: State + Sized {
+    fn def<F: Family>(r: &Self::Of<F>) -> &F::InPlace<Self>;
+    fn def_mut<F: Family>(r: &mut Self::Of<F>) -> &mut F::InPlace<Self>;
 }
 
 impl InPlace for Unvalidated {
-    fn def<D: ?Sized, F: Family<Unvalidated = D, Validated = D>>(r: &Self::Of<F>) -> &D { r }
-    fn def_mut<D: ?Sized, F: Family<Unvalidated = D, Validated = D>>(r: &mut Self::Of<F>) -> &mut D { r }
+    fn def<F: Family>(r: &Self::Of<F>) -> &F::InPlace<Self> { r }
+    fn def_mut<F: Family>(r: &mut Self::Of<F>) -> &mut F::InPlace<Self> { r }
 }
 
 impl InPlace for Validated {
-    fn def<D: ?Sized, F: Family<Unvalidated = D, Validated = D>>(r: &Self::Of<F>) -> &D { r }
-    fn def_mut<D: ?Sized, F: Family<Unvalidated = D, Validated = D>>(r: &mut Self::Of<F>) -> &mut D { r }
+    fn def<F: Family>(r: &Self::Of<F>) -> &F::InPlace<Self> { r }
+    fn def_mut<F: Family>(r: &mut Self::Of<F>) -> &mut F::InPlace<Self> { r }
 }
 
-/// A sized T from outside, Unvalidated: its bytes, as T's - read as one,
-/// through Deref.
-#[repr(transparent)]
-pub struct UnvalidatedSized<T>(T);
-
-impl<T> core::ops::Deref for UnvalidatedSized<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> core::ops::DerefMut for UnvalidatedSized<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-}
 
 /// What a Validated value of a type that grew is, extended to the current
 /// type - see Family::Whole.
@@ -611,7 +550,6 @@ pub struct Whole;
 
 impl State for Whole {
     type Of<F: Family> = F::Whole;
-    type OfSized<T: 'static> = T;
 }
 
 /// A family's type, X<S>, in another state: In<T> is X<T> - for code generic
@@ -629,13 +567,11 @@ pub trait InState {
 macro_rules! vstruct_family {
     // A sized type's X<S>, over its definition in S: Whole, the struct
     // @whole, with those of @derives that are X<Whole>'s too; in place,
-    // Validated or Unvalidated, its DST @inplace - a typestate, Unvalidated
-    // over Validated, if it's a #[grown] type's
-    (sized $name:ident, $fam:ident, $inplace:ident, $whole:ident, $doc:literal, [$($derive:ident),*]
-     $(, $typestate:ident)?) => {
+    // Validated or Unvalidated, its DST @inplace
+    (sized $name:ident, $fam:ident, $inplace:ident, $whole:ident, $doc:literal, [$($derive:ident),*]) => {
         $crate::vstruct_family!(@type $name, $fam, $doc);
-        $crate::vstruct_family!(@deref $($typestate)? $name, $fam);
-        $crate::vstruct_family!(@arm $name, $fam, $inplace);
+        $crate::vstruct_family!(@deref $name, $fam);
+        $crate::vstruct_family!(@arm $name, $fam);
         $crate::vstruct_family!(@in_place $name, $inplace);
         $crate::vstruct_family!(@whole $name, $whole $(, $derive)*);
     };
@@ -648,15 +584,12 @@ macro_rules! vstruct_family {
         $crate::vstruct_family!(@in_state $name);
         $crate::vstruct_family!(@state $name, Unvalidated, $head, |$h| $len);
         $crate::vstruct_family!(@state $name, Validated, $head, |$h| $len);
+        $crate::vstruct_family!(@restate $name, Unvalidated, Validated);
     };
 
     // A DST definition, $ty - with impl generics [$g] - its head @head's
-    // fields, then its tail of @elem from @tail_at: it derefs to @deref, to
-    // read, as long as its reference says.
-    //
-    // No DerefMut: a &mut to the head would let a count - its own, or an
-    // embedded header's - be rewritten, or the whole head assigned or
-    // swapped, from outside what holds the value.
+    // fields, then its tail of @elem from @tail_at: it derefs to @deref, as
+    // long as its reference says.
     (dst [$($g:tt)*] $ty:ty, $head:ty, $deref:ty, $elem:ty, $tail_at:expr) => { const _: () = {
         use $crate::util::vstructs::*;
 
@@ -670,6 +603,19 @@ macro_rules! vstruct_family {
                 // head, as Unsized says; the target is the head, or
                 // #[repr(transparent)] over it
                 unsafe { &*(self as *const Self).cast::<$deref>() }
+            }
+        }
+
+        // its fields, typed, in any state: a value is edited by them
+        //
+        // XXX: known soundness issue w.r.t. value type: a count in the head -
+        // its own, or an embedded header's - is written through it, which
+        // SelfSized says can't change through a &mut Self. Until counts are
+        // private.
+        impl<$($g)*> ::core::ops::DerefMut for $ty {
+            #[inline]
+            fn deref_mut(&mut self) -> &mut $deref {
+                unsafe { &mut *(self as *mut Self).cast::<$deref>() }
             }
         }
 
@@ -702,16 +648,12 @@ macro_rules! vstruct_family {
             assert!($tail_at <= size_of::<$head>());
         };
 
-        // as a tagged union's arm, over the bytes its storage says are its
+        // as a tagged union's arm: all the bytes its storage says are its
         impl<$($g)*> ArmRef for $ty {
             const MIN_LEN: usize = size_of::<$head>();
 
-            fn arm_ref(b: &[u8]) -> Option<&Self> {
-                cast(b)
-            }
-
-            fn arm_mut(b: &mut [u8]) -> Option<&mut Self> {
-                cast_mut(b)
+            fn arm_len(b: &[u8]) -> Option<usize> {
+                fits::<Self>(b).then_some(b.len())
             }
 
             fn whole_len(len: usize) -> Option<usize> {
@@ -725,10 +667,13 @@ macro_rules! vstruct_family {
                 unsafe { ::core::slice::from_raw_parts((self as *const Self).cast::<u8>(), size_of_val(self)) }
             }
 
-            /// Its bytes, to edit: for its own walks - a count may be in them.
+            /// Its bytes, to edit: an Unvalidated one's, as any bytes are one.
             #[allow(dead_code)]
-            pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
-                bytes_of_mut(self)
+            pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8]
+            where
+                Self: $crate::util::vstructs::AnyBytes,
+            {
+                $crate::util::vstructs::bytes_of_mut(self)
             }
         }
     }; };
@@ -743,6 +688,9 @@ macro_rules! vstruct_family {
         pub struct $name<S: $crate::util::vstructs::State = $crate::util::vstructs::Whole> {
             _state:   ::core::marker::PhantomData<S>,
             /// Its definition in state S - for offset_of!(), repr.field.
+            ///
+            /// XXX: known soundness issue w.r.t. value type: pub, so a
+            /// definition - any bytes - can be assigned over a Validated one.
             pub repr: <S as $crate::util::vstructs::State>::Of<$fam>,
         }
 
@@ -760,50 +708,24 @@ macro_rules! vstruct_family {
         }
     };
 
-    // To its definition in each state: Whole's, and in place the one both
-    // states have, generic over them - or, a typestate, Unvalidated to
-    // X<Validated>, where X's methods are, not to their definition: a #[grown]
-    // type's, which is one for both, and whose length validate checks before
-    // anything reads it
+    // To its definition in each state: Whole's, and in place its definition
+    // in S, for code generic over the state
     (@deref $name:ident, $fam:ident) => { const _: () = {
         use $crate::util::vstructs::{Family, InPlace};
 
         $crate::vstruct_family!(@deref_to_def $name, $fam, Whole);
 
         impl<S: InPlace> ::core::ops::Deref for $name<S> {
-            type Target = <$fam as Family>::Validated;
+            type Target = <$fam as Family>::InPlace<S>;
             #[inline]
-            fn deref(&self) -> &Self::Target { S::def::<_, $fam>(&self.repr) }
+            fn deref(&self) -> &Self::Target { S::def::<$fam>(&self.repr) }
         }
 
         impl<S: InPlace> ::core::ops::DerefMut for $name<S> {
             #[inline]
-            fn deref_mut(&mut self) -> &mut Self::Target { S::def_mut::<_, $fam>(&mut self.repr) }
+            fn deref_mut(&mut self) -> &mut Self::Target { S::def_mut::<$fam>(&mut self.repr) }
         }
     }; };
-    (@deref typestate $name:ident, $fam:ident) => { const _: () = {
-        use $crate::util::vstructs::{Unvalidated, Validated};
-
-        $crate::vstruct_family!(@deref_to_def $name, $fam, Whole, Validated);
-
-        impl ::core::ops::Deref for $name<Unvalidated> {
-            type Target = $name<Validated>;
-            #[inline]
-            fn deref(&self) -> &Self::Target {
-                // SAFETY: #[repr(transparent)], both, over the one definition
-                unsafe { &*(self as *const Self as *const Self::Target) }
-            }
-        }
-
-        impl ::core::ops::DerefMut for $name<Unvalidated> {
-            #[inline]
-            fn deref_mut(&mut self) -> &mut Self::Target {
-                // SAFETY: as deref()'s
-                unsafe { &mut *(self as *mut Self as *mut Self::Target) }
-            }
-        }
-    }; };
-
     (@deref_to_def $name:ident, $fam:ident, $($st:ident),*) => { $(const _: () = {
         use $crate::util::vstructs::{$st, State};
 
@@ -819,45 +741,49 @@ macro_rules! vstruct_family {
         }
     };)* };
 
-    // An arm of what @arm_of, its value in place, is an arm of, in every
-    // state - the struct, X<Whole>, is an arm wherever its value in place is
-    (@arm $name:ident, $fam:ident, $arm_of:ident) => { const _: () = {
+    // An arm of what its value in place, in its state, is an arm of - the
+    // struct, X<Whole>, wherever a Validated one is
+    (@arm $name:ident, $fam:ident) => { const _: () = {
         use $crate::types::ArmOf;
-        use $crate::util::vstructs::{ArmRef, State};
+        use $crate::util::vstructs::{ArmRef, Family, InPlace, Unvalidated, Validated, Whole};
 
-        impl<U: ?Sized, S: State> ArmOf<U> for $name<S>
+        impl<U: ?Sized, S: InPlace> ArmOf<U> for $name<S>
         where
-            $arm_of: ArmOf<U>,
+            <$fam as Family>::InPlace<S>: ArmOf<U>,
         {
-            type Tag = <$arm_of as ArmOf<U>>::Tag;
-            const TAG: Self::Tag = <$arm_of as ArmOf<U>>::TAG;
+            type Tag = <<$fam as Family>::InPlace<S> as ArmOf<U>>::Tag;
+            const TAG: Self::Tag = <<$fam as Family>::InPlace<S> as ArmOf<U>>::TAG;
         }
 
-        // In every state, as its definition in that state is had: the pointer
-        // cast keeps the definition's metadata, its last field being it
-        impl<S: State> ArmRef for $name<S> {
-            const MIN_LEN: usize = <<S as State>::Of<$fam> as ArmRef>::MIN_LEN;
+        impl<U: ?Sized> ArmOf<U> for $name<Whole>
+        where
+            <$fam as Family>::InPlace<Validated>: ArmOf<U>,
+        {
+            type Tag = <<$fam as Family>::InPlace<Validated> as ArmOf<U>>::Tag;
+            const TAG: Self::Tag = <<$fam as Family>::InPlace<Validated> as ArmOf<U>>::TAG;
+        }
 
-            fn arm_ref(b: &[u8]) -> Option<&Self> {
-                // SAFETY: #[repr(transparent)] over its definition in S
-                <<S as State>::Of<$fam> as ArmRef>::arm_ref(b)
-                    .map(|d| unsafe { &*(d as *const <S as State>::Of<$fam> as *const Self) })
-            }
+        $crate::vstruct_family!(@arm_ref $name, $fam, Unvalidated);
+        $crate::vstruct_family!(@arm_ref $name, $fam, Validated);
+    }; };
 
-            fn arm_mut(b: &mut [u8]) -> Option<&mut Self> {
-                // SAFETY: as arm_ref()'s
-                <<S as State>::Of<$fam> as ArmRef>::arm_mut(b)
-                    .map(|d| unsafe { &mut *(d as *mut <S as State>::Of<$fam> as *mut Self) })
+    // In place, in state @st, laid out as its definition there is
+    (@arm_ref $name:ident, $fam:ident, $st:ident) => {
+        impl ArmRef for $name<$st> {
+            const MIN_LEN: usize = <<$fam as Family>::InPlace<$st> as ArmRef>::MIN_LEN;
+
+            fn arm_len(b: &[u8]) -> Option<usize> {
+                <<$fam as Family>::InPlace<$st> as ArmRef>::arm_len(b)
             }
 
             fn whole_len(len: usize) -> Option<usize> {
-                <<S as State>::Of<$fam> as ArmRef>::whole_len(len)
+                <<$fam as Family>::InPlace<$st> as ArmRef>::whole_len(len)
             }
         }
-    }; };
+    };
 
     // In state @st, Unsized as its definition there, @def, is
-    (@unsized $name:ident, $st:ident, $def:ident) => { const _: () = {
+    (@unsized $name:ident, $st:ident, $def:ty) => { const _: () = {
         use $crate::util::vstructs::{$st, DstHead, Unsized};
 
         impl DstHead for $name<$st> {
@@ -879,15 +805,36 @@ macro_rules! vstruct_family {
                 <$def as Unsized>::from_raw_mut(p, bytes) as *mut Self
             }
         }
+
+        $crate::vstruct_family!(@any_bytes $name, $st, $def);
     }; };
 
-    // In place, Validated or Unvalidated: its DST, @def, as long as its
-    // reference says
+    // Any bytes are one Unvalidated, as its definition's are - and only then:
+    // a Validated or Whole one is had by validating
+    (@any_bytes $name:ident, Unvalidated, $def:ty) => {
+        // SAFETY: as its definition is
+        unsafe impl $crate::util::vstructs::AnyBytes for $name<$crate::util::vstructs::Unvalidated>
+            where $def: $crate::util::vstructs::AnyBytes {}
+    };
+    (@any_bytes $name:ident, $st:ident, $def:ty) => {};
+
+    // In place, Validated or Unvalidated: its DST in that state, @def<S>, as
+    // long as its reference says
     (@in_place $name:ident, $def:ident) => {
         $crate::vstruct_family!(@in_place $name, $def, Validated, Unvalidated);
     };
     (@in_place $name:ident, $def:ident, $($st:ident),*) => { $(
-        $crate::vstruct_family!(@unsized $name, $st, $def);
+        $crate::vstruct_family!(@unsized $name, $st, $def<$crate::util::vstructs::$st>);
+        $crate::vstruct_family!(@restate $name, $st);
+    )* };
+
+    // Laid out alike in place, Validated or Unvalidated: one definition,
+    // generic over the state
+    (@restate $name:ident, $($st:ident),*) => { $(
+        // SAFETY: in place, both states are the one generic definition
+        unsafe impl $crate::util::vstructs::Restate for $name<$crate::util::vstructs::$st> {
+            type Unvalidated = $name<$crate::util::vstructs::Unvalidated>;
+        }
     )* };
 
     // An unsized type in state @st: made from a pointer to its header, @head,
@@ -991,9 +938,11 @@ macro_rules! vstruct_family {
             }
         }
     };
+    // Plain, the struct: every byte of a Whole one initialized, to read - not
+    // any bytes a Whole one, which is Validated
     (@whole_derive Plain, $name:ident, $whole:ident) => {
         // SAFETY: #[repr(transparent)] over the struct, which is Plain
-        unsafe impl Plain for $name<Whole> {}
+        unsafe impl NoUninit for $name<Whole> {}
     };
     (@whole_derive TypeInfo, $name:ident, $whole:ident) => {
         impl $crate::typeinfo::TypeInfo for $name<Whole> {
@@ -1043,14 +992,15 @@ pub type Head<T> = <T as DstHead>::Head;
 /// tail's first bytes - bch_inode's fields end at 14, its size is 16 - has its
 /// tail from where it starts, TAIL, inside its head (#[whole(tail = ..)]).
 ///
+/// Its layout, only: what bytes are a value is AnyBytes', or validation's.
+///
 /// # Safety
-/// Self is its head's fields, every bit pattern of each valid, then its tail
-/// at TAIL - where the head ends, or within it; from_raw() and from_raw_mut()
-/// make a pointer to all of @bytes, which are no fewer than MIN_BYTES - a
-/// sized Self's, to its first size_of::<Self>(), its MIN_BYTES: a reference
-/// from it claims them, and none past, if they're a whole number of ALIGN
-/// long too. MIN_BYTES is no fewer than its head's size, and ALIGN is its
-/// head's alignment.
+/// Self is its head's fields, then its tail at TAIL - where the head ends, or
+/// within it; from_raw() and from_raw_mut() make a pointer to all of @bytes,
+/// which are no fewer than MIN_BYTES - a sized Self's, to its first
+/// size_of::<Self>(), its MIN_BYTES: a reference from it claims them, and
+/// none past, if they're a whole number of ALIGN long too. MIN_BYTES is no
+/// fewer than its head's size, and ALIGN is its head's alignment.
 pub unsafe trait Unsized {
     /// What its tail holds.
     type Elem: Plain;
@@ -1072,17 +1022,48 @@ pub unsafe trait Unsized {
     fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self;
 }
 
+/// A type laid out as its Unvalidated self is - the same bytes, at the same
+/// length, are one in each state: a family's X<S> in place, a #[sized_val]
+/// value's X<S>.
+///
+/// # Safety
+/// Self and Unvalidated, In<Unvalidated>, are Unsized alike, over the same
+/// fields: from_raw() of the same bytes is the same value's pointer in each,
+/// and what bytes are an Unvalidated one, as memory, are a Self.
+pub unsafe trait Restate: InState + Unsized {
+    /// Itself Unvalidated: what its bytes are read as, checked.
+    type Unvalidated: ?Sized + Unsized + ArmRef + AnyBytes;
+}
+
+/// @v's Unvalidated view, to edit as bytes. Its users write sections' bytes;
+/// they go to typed writes, and this goes.
+///
+/// # Safety
+/// What's written through it leaves @v a valid T: it's still typed one.
+pub unsafe fn unvalidated_mut<T: Restate + ?Sized>(v: &mut T) -> &mut T::Unvalidated {
+    // SAFETY: the same bytes, as long, laid out alike - Restate's
+    unsafe { &mut *<T::Unvalidated as Unsized>::from_raw_mut((v as *mut T).cast(), size_of_val(v)) }
+}
+
+/// Any bytes Unsized can lay it over are one: a value from outside, as read
+/// - an Unvalidated one, or a type with no state. What cast() and
+/// from_bytes() make. Not a Validated one: validating is what makes that.
+///
+/// # Safety
+/// Every bit pattern of its head's fields and its tail's elements is valid.
+pub unsafe trait AnyBytes: Unsized {}
+
 /// The T at the start of @bytes, as many as its count says - an error if they
 /// don't hold its header, aligned, or that many, or it says fewer than its
 /// header: T::from_bytes(), for an Unvalidated T. Its length is len_in()'s,
 /// and any bytes that long are a T.
-pub fn from_bytes<T: SelfSized + Unsized + ?Sized>(bytes: &[u8]) -> Result<&T, VStructError> {
+pub fn from_bytes<T: SelfSized + AnyBytes + ?Sized>(bytes: &[u8]) -> Result<&T, VStructError> {
     let len = T::len_in(bytes)?;
     Ok(cast(&bytes[..len]).expect("as len_in() said"))
 }
 
 /// from_bytes(), mutably: T::from_bytes_mut().
-pub fn from_bytes_mut<T: SelfSized + Unsized + ?Sized>(bytes: &mut [u8]) -> Result<&mut T, VStructError> {
+pub fn from_bytes_mut<T: SelfSized + AnyBytes + ?Sized>(bytes: &mut [u8]) -> Result<&mut T, VStructError> {
     let len = T::len_in(bytes)?;
     Ok(cast_mut(&mut bytes[..len]).expect("as len_in() said"))
 }
@@ -1091,7 +1072,7 @@ pub fn from_bytes_mut<T: SelfSized + Unsized + ?Sized>(bytes: &mut [u8]) -> Resu
 /// it, and a length a reference to one has - a whole number of its tail's
 /// elements past the head, and of its alignment, the head's, so
 /// size_of_val() is @b's length and the reference claims none past.
-fn fits<T: Unsized + ?Sized>(b: &[u8]) -> bool {
+pub fn fits<T: Unsized + ?Sized>(b: &[u8]) -> bool {
     b.len() >= T::MIN_BYTES
         && b.as_ptr() as usize % T::ALIGN == 0
         && b.len() % T::ALIGN == 0
@@ -1116,14 +1097,14 @@ pub fn whole_len<T: Unsized + ?Sized>(len: usize) -> Option<usize> {
 
 /// @b as a T, every byte of it - an arm, as long as what holds it says: None
 /// if it can't be one, fits().
-pub fn cast<T: Unsized + ?Sized>(b: &[u8]) -> Option<&T> {
+pub fn cast<T: AnyBytes + ?Sized>(b: &[u8]) -> Option<&T> {
     // SAFETY: fits(): its head is there, aligned, and the reference claims
     // exactly @b; any bytes are a T's
     fits::<T>(b).then(|| unsafe { &*T::from_raw(b.as_ptr(), b.len()) })
 }
 
 /// cast(), mutably.
-pub fn cast_mut<T: Unsized + ?Sized>(b: &mut [u8]) -> Option<&mut T> {
+pub fn cast_mut<T: AnyBytes + ?Sized>(b: &mut [u8]) -> Option<&mut T> {
     // SAFETY: as cast()
     fits::<T>(b).then(|| unsafe { &mut *T::from_raw_mut(b.as_mut_ptr(), b.len()) })
 }
@@ -1162,10 +1143,11 @@ pub fn cast_plain_slice_mut<T: Plain>(b: &mut [u8]) -> Option<&mut [T]> {
         .then(|| unsafe { core::slice::from_raw_parts_mut(b.as_mut_ptr().cast::<T>(), b.len() / size_of::<T>()) })
 }
 
-/// A Plain @v's bytes, every one - to write it into bytes that needn't be
-/// aligned for it; or a slice's, to read records out of a buffer of u64s.
-pub fn plain_bytes<T: Plain + ?Sized>(v: &T) -> &[u8] {
-    // SAFETY: Plain - every byte a field's
+/// @v's bytes, every one - to write it into bytes that needn't be aligned for
+/// it; or a slice's, to read records out of a buffer of u64s. Reading them
+/// needs them all initialized, NoUninit, not that any bytes are a value.
+pub fn plain_bytes<T: NoUninit + ?Sized>(v: &T) -> &[u8] {
+    // SAFETY: NoUninit - every byte initialized
     unsafe { core::slice::from_raw_parts((v as *const T).cast(), size_of_val(v)) }
 }
 
@@ -1178,99 +1160,504 @@ pub fn plain_bytes_mut<T: Plain + ?Sized>(v: &mut T) -> &mut [u8] {
 
 /// @v's bytes, mutably - for the walks over a container's entries, not for
 /// its owner to hand out: through them, a count could change.
-pub(crate) fn bytes_of_mut<T: Unsized + ?Sized>(v: &mut T) -> &mut [u8] {
+pub(crate) fn bytes_of_mut<T: AnyBytes + ?Sized>(v: &mut T) -> &mut [u8] {
     let len = size_of_val(v);
-    // SAFETY: the value's own bytes: Unsized's are its head's and its tail's,
-    // both Plain, and any bytes are a value
+    // SAFETY: the value's own bytes, any of which are a value: AnyBytes
     unsafe { core::slice::from_raw_parts_mut((v as *mut T).cast::<u8>(), len) }
 }
 
-/// What holds entries, one after another: vstruct_container!()'s, a
-/// transaction's sub-buffer. What its walks are made from - and only it - so
-/// its entries are in its state, as Entry says.
-///
-/// # Safety
-/// entry_bytes() are its entries, each an Entry as long as its header says,
-/// one after another from the first.
-pub unsafe trait Container {
-    type Entry: ?Sized;
-
-    fn entry_bytes(&self) -> &[u8];
-
-    fn entry_bytes_mut(&mut self) -> &mut [u8];
+/// Where a List ends, if not at its last byte: its container's rule, by what
+/// an entry holds - the zeroes past a superblock section's last entry, which
+/// C's for_each_replicas_entry() stops at.
+pub trait ListEnd<E: ?Sized> {
+    /// @e, and what follows it, aren't entries: the list ends at it.
+    fn ends(e: &E) -> bool;
 }
 
-/// A Validated container's entries, each an &E of exactly its own bytes:
-/// vstruct_for_each(), its counts trusted, as C trusts them. One that
-/// doesn't fit, or says it's shorter than its header - which would never end
-/// the walk - ends it, rather than being read past.
-pub struct ValidatedEntries<'a, E: ?Sized> {
-    rest:   &'a [u8],
-    _entry: PhantomData<&'a E>,
-}
+/// A list that ends at its last byte, its entries all of it.
+pub struct Exact;
 
-impl<'a, E: ?Sized> ValidatedEntries<'a, E> {
-    /// @c's entries.
-    pub fn of<C: Container<Entry = E> + ?Sized>(c: &'a C) -> Self {
-        Self { rest: c.entry_bytes(), _entry: PhantomData }
+impl<E: ?Sized> ListEnd<E> for Exact {
+    #[inline(always)]
+    fn ends(_: &E) -> bool {
+        false
     }
 }
 
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a> Iterator for ValidatedEntries<'a, E> {
+/// A vstruct's entries, one after another from its start[] - its tail, in
+/// its state S, each an E, the entry in S: a jset's entries, a superblock's
+/// sections, a bset's keys. They end at its end, or where End says.
+///
+/// Its words are u64s: its container counts in them, so the list starts on
+/// a u64 - the container 8 aligned, asserted where it's declared - and is
+/// whole u64s. An entry is at its own alignment, no more than that: a jset's
+/// are whole u64s, a superblock replicas section's, bytes - packed, one after
+/// another, up to 7 zero bytes past the last.
+///
+/// Its walks are its own, by S: Validated, each entry's length is its
+/// header's, trusted, as C trusts it - a reference to one is had only as the
+/// tail of a Validated container - though one that doesn't fit ends the
+/// walk, ValidatedEntries'; Unvalidated, each checked against what's left, an
+/// error ending the walk.
+///
+/// Its words are B's, a DstRoom's Storage: a container's tail's, [u64]; or
+/// its own, a Vec - a list that grows, its entries what its own methods put
+/// there.
+#[repr(transparent)]
+pub struct List<E: ?Sized, S: State, End = Exact, B: ?Sized = [u64]> {
+    _entries: PhantomData<(S, End, E)>,
+    words:    B,
+}
+
+impl<E: ?Sized, S: State, End, B: Storage<Elem = u64> + ?Sized> List<E, S, End, B> {
+    /// Its bytes, every one.
+    pub fn as_bytes(&self) -> &[u8] {
+        plain_bytes(self.words.elems())
+    }
+
+    /// Its u64s, every one.
+    pub fn as_u64s(&self) -> &[u64] {
+        self.words.elems()
+    }
+}
+
+/// A list that isn't a container's tail - a transaction's sub-buffer - had on
+/// the word of what holds it.
+impl<E: ?Sized, End> List<E, Validated, End> {
+    /// # Safety
+    /// @words are Es, one after another, each as long as it says, as a
+    /// Validated container's List's are.
+    pub unsafe fn from_words(words: &[u64]) -> &Self {
+        // SAFETY: #[repr(transparent)] over the words; the caller's, that
+        // they're Es
+        unsafe { &*(words as *const [u64] as *const Self) }
+    }
+}
+
+impl<E: ?Sized, End, B: Storage<Elem = u64>> List<E, Validated, End, B> {
+    /// @words as a list: from_words(), over storage - borrowed words, to edit.
+    ///
+    /// # Safety
+    /// As from_words()'s.
+    pub unsafe fn from_storage_unchecked(words: B) -> Self {
+        List { _entries: PhantomData, words }
+    }
+}
+
+impl<E, End, B> List<E, Unvalidated, End, B>
+where
+    E: SelfSized + AnyBytes + ?Sized,
+    End: ListEnd<E>,
+    B: Storage<Elem = u64> + ?Sized,
+{
+    pub fn iter(&self) -> UnvalidatedEntries<'_, E, End> {
+        UnvalidatedEntries { rest: Some(self.as_bytes()), _entry: PhantomData }
+    }
+
+    pub fn iter_mut(&mut self) -> UnvalidatedEntriesMut<'_, E, End> {
+        UnvalidatedEntriesMut { rest: Some(self.as_bytes_mut()), _entry: PhantomData }
+    }
+
+    /// The bytes its whole entries span, from its start: up to where it ends,
+    /// or the first that doesn't fit.
+    pub fn entries_len(&self) -> usize {
+        self.iter().map_while(Result::ok).map(size_of_val).sum()
+    }
+
+    /// The entry at byte @at, if all of it is there: None at the end, or if
+    /// what's there runs past it.
+    pub fn at(&self, at: usize) -> Option<&E> {
+        from_bytes(self.as_bytes().get(at..)?).ok()
+    }
+
+    pub fn at_mut(&mut self, at: usize) -> Option<&mut E> {
+        from_bytes_mut(self.as_bytes_mut().get_mut(at..)?).ok()
+    }
+
+    /// Its bytes, to edit: any are an Unvalidated one's.
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        plain_bytes_mut(self.words.elems_mut())
+    }
+}
+
+impl<E, End, B> List<E, Validated, End, B>
+where
+    E: SelfSized + Unsized + ?Sized,
+    End: ListEnd<E>,
+    B: Storage<Elem = u64> + ?Sized,
+{
+    pub fn iter(&self) -> ValidatedEntries<'_, E, End> {
+        self.walk_from(0)
+    }
+
+    pub fn iter_mut(&mut self) -> ValidatedEntriesMut<'_, E, End> {
+        self.walk_from_mut(0)
+    }
+
+    /// The walk from byte @at: an entry's start, or the walk reads what
+    /// isn't one as one - at()'s callers' word.
+    fn walk_from(&self, at: usize) -> ValidatedEntries<'_, E, End> {
+        ValidatedEntries { rest: self.as_bytes().get(at..).unwrap_or_default(), at, _entry: PhantomData }
+    }
+
+    fn walk_from_mut(&mut self, at: usize) -> ValidatedEntriesMut<'_, E, End> {
+        let rest = plain_bytes_mut(self.words.elems_mut()).get_mut(at..).unwrap_or_default();
+        ValidatedEntriesMut { rest, at, _entry: PhantomData }
+    }
+
+    /// Its entries from byte @at - for what keeps where its entries are, as a
+    /// write buffer's sorted refs do.
+    ///
+    /// # Safety
+    /// @at is where one of its entries starts: an offset its walk gave, or
+    /// its length before an entry was pushed, and no entry before it has
+    /// moved since.
+    pub unsafe fn iter_from(&self, at: usize) -> ValidatedEntries<'_, E, End> {
+        self.walk_from(at)
+    }
+
+    /// The entry at byte @at, to edit.
+    ///
+    /// # Safety
+    /// As iter_from()'s.
+    pub unsafe fn at_mut(&mut self, at: usize) -> Option<&mut E> {
+        self.walk_from_mut(at).next()
+    }
+
+    /// The entries at bytes @a and @b, to edit both: None if they're the
+    /// same one.
+    ///
+    /// # Safety
+    /// As iter_from()'s, of each.
+    pub unsafe fn at_pair_mut(&mut self, a: usize, b: usize) -> Option<(&mut E, &mut E)> {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let (l, r) = plain_bytes_mut(self.words.elems_mut()).split_at_mut(hi);
+        let lo_e = ValidatedEntriesMut::<E, End> { rest: l.get_mut(lo..)?, at: lo, _entry: PhantomData }.next()?;
+        let hi_e = ValidatedEntriesMut::<E, End> { rest: r, at: hi, _entry: PhantomData }.next()?;
+        Some(if a < b { (lo_e, hi_e) } else { (hi_e, lo_e) })
+    }
+}
+
+impl<E, End, B> List<E, Validated, End, B>
+where
+    E: SelfSized + Unsized + ?Sized,
+    B: Storage<Elem = u64> + ?Sized,
+{
+    /// Its entries replaced by @f's, one after another from its start, and
+    /// zeroes past the last: what a section's list ends at, or pads to its
+    /// end with.
+    pub fn rewrite<R>(&mut self, f: impl FnOnce(&mut ListWriter<'_, E>) -> R) -> R {
+        let rest = plain_bytes_mut(self.words.elems_mut());
+        rest.fill(0);
+        f(&mut ListWriter { rest, _entry: PhantomData })
+    }
+
+    /// The entries @keep says to, moved to its front, and zeroes past them:
+    /// the bytes they take.
+    pub fn retain_front(&mut self, mut keep: impl FnMut(&E) -> bool) -> usize
+    where
+        End: ListEnd<E>,
+    {
+        let (mut src, mut dst) = (0, 0);
+        while let Some(e) = self.walk_from(src).next() {
+            let (len, kept) = (size_of_val(e), keep(e));
+            if kept {
+                plain_bytes_mut(self.words.elems_mut()).copy_within(src..src + len, dst);
+                dst += len;
+            }
+            src += len;
+        }
+        plain_bytes_mut(self.words.elems_mut())[dst..].fill(0);
+        dst
+    }
+}
+
+/// A List being rewritten: what's past the entries written so far, zeroes.
+pub struct ListWriter<'a, E: ?Sized> {
+    rest:   &'a mut [u8],
+    _entry: PhantomData<fn(&E)>,
+}
+
+impl<E: SelfSized + Unsized + ?Sized> ListWriter<'_, E> {
+    fn overrun(&self, want: usize) -> VStructError {
+        VStructError::Overrun { ty: core::any::type_name::<E>(), want, have: self.rest.len() }
+    }
+
+    fn advance(&mut self, len: usize) {
+        self.rest = &mut core::mem::take(&mut self.rest)[len..];
+    }
+
+    /// A copy of @e, next.
+    pub fn push(&mut self, e: &E) -> Result<(), VStructError>
+    where
+        E: VStruct,
+    {
+        let b = e.as_bytes();
+        if b.len() > self.rest.len() {
+            return Err(self.overrun(b.len()));
+        }
+        self.rest[..b.len()].copy_from_slice(b);
+        self.advance(b.len());
+        Ok(())
+    }
+
+    /// An entry of @head and the elements it counts, @tail, next.
+    pub fn push_counted(&mut self, head: &E::Head, tail: &[<E as Unsized>::Elem]) -> Result<(), VStructError>
+    where
+        E: DstHead<Head: CountedHead + Plain>,
+    {
+        let len = write_counted::<E>(self.rest, head, tail)?;
+        self.advance(len);
+        Ok(())
+    }
+}
+
+/// @head and the elements it counts, @tail, at the front of @b, as a T is laid
+/// out: its length - an error if @b can't hold them. Panics if they aren't as
+/// many as @head says. What's between them, a T's padding, is @b's.
+pub(crate) fn write_counted<T>(b: &mut [u8], head: &T::Head, tail: &[<T as Unsized>::Elem])
+    -> Result<usize, VStructError>
+where
+    T: ?Sized + Unsized + DstHead<Head: CountedHead + Plain>,
+{
+    let ty = core::any::type_name::<T>();
+    assert_eq!(head.nr(), tail.len(), "{ty}: its head's count, and the elements given");
+    let len = T::TAIL + size_of_val(tail);
+    if len > b.len() {
+        return Err(VStructError::Overrun { ty, want: len, have: b.len() });
+    }
+    b[..size_of::<T::Head>()].copy_from_slice(plain_bytes(head));
+    b[T::TAIL..len].copy_from_slice(plain_bytes(tail));
+    Ok(len)
+}
+
+impl<E: ?Sized, S: State, End, B: VecStorage<Elem = u64>> Default for List<E, S, End, B> {
+    /// Empty: no entries, in any state.
+    fn default() -> Self {
+        List { _entries: PhantomData, words: B::default() }
+    }
+}
+
+/// A list that grows, its own words: each entry put there whole - built in
+/// place, or another such list's - by its own methods, so its walks trust
+/// them as a Validated container's.
+impl<E, B> List<E, Validated, Exact, B>
+where
+    E: SelfSized + Unsized + DstHead<Head: Default + Plain> + ?Sized,
+    B: VecStorage<Elem = u64>,
+{
+    const WHOLE_WORDS: () = assert!(<E as SelfSized>::ALIGN % size_of::<u64>() == 0,
+                                    "a growing List's entries are each whole u64s");
+
+    pub fn capacity(&self) -> usize {
+        self.words.capacity()
+    }
+
+    pub fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        self.words.reserve(additional)
+    }
+
+    pub fn clear(&mut self) {
+        self.words.truncate(0)
+    }
+
+    /// An entry built by @f at its end, in @room u64s of its capacity, from
+    /// E's empty value - its head's Default. Panics if the room isn't there.
+    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoom<E, &mut [u64]>) -> R) -> R {
+        let () = Self::WHOLE_WORDS;
+        let at = self.words.elems().len();
+        let cap = self.words.capacity();
+        let words = self.words.extend_zeroed(room)
+            .unwrap_or_else(|| panic!("a List entry built in {room} u64s at {at} of {cap}"));
+        let mut e = DstRoom::<E, _>::init_storage(words);
+        let r = f(&mut e);
+        let len = size_of_val::<E>(&e) / size_of::<u64>();
+        self.words.truncate(at + len);
+        r
+    }
+
+    /// All of @src's entries added; @src left empty.
+    pub fn append(&mut self, src: &mut Self) -> Result<(), AllocError> {
+        self.words.extend_from_slice(src.words.elems())?;
+        src.clear();
+        Ok(())
+    }
+
+    /// As many of @src's entries as fit with these in @room u64s, moved here:
+    /// whole ones, from its front.
+    pub fn move_from(&mut self, src: &mut Self, room: usize) -> Result<(), AllocError> {
+        let mut moved = 0;
+        for e in src.iter() {
+            let next = moved + size_of_val(e) / size_of::<u64>();
+            if self.words.elems().len() + next > room {
+                break;
+            }
+            moved = next;
+        }
+
+        self.words.extend_from_slice(&src.words.elems()[..moved])?;
+        src.drop_front_words(moved);
+        Ok(())
+    }
+
+    /// Its first @n entries dropped, the rest moved down.
+    pub fn drop_front(&mut self, n: usize) {
+        let mut words = 0;
+        for _ in 0..n {
+            let e = self.walk_from(words * size_of::<u64>()).next()
+                .unwrap_or_else(|| panic!("dropping {n} entries from a List of fewer"));
+            words += size_of_val(e) / size_of::<u64>();
+        }
+        self.drop_front_words(words);
+    }
+
+    /// Its first @words dropped - whole entries - and the rest moved down.
+    fn drop_front_words(&mut self, words: usize) {
+        let len = self.words.elems().len();
+        self.words.elems_mut().copy_within(words.., 0);
+        self.words.truncate(len - words);
+    }
+
+    /// The entries @keep says to, moved down, the rest dropped.
+    pub fn retain(&mut self, keep: impl FnMut(&E) -> bool) {
+        let kept = self.retain_front(keep);
+        self.words.truncate(kept / size_of::<u64>());
+    }
+
+    /// @f on each entry, which may shrink it, the entries after it moving
+    /// down - stopping at @f's error, with the entries it hadn't reached moved
+    /// down too, after the one it failed on.
+    pub fn try_for_each_shrink<Err>(&mut self, mut f: impl FnMut(&mut E) -> Result<(), Err>) -> Result<(), Err> {
+        let (mut src, mut dst) = (0, 0);
+        let mut ret = Ok(());
+        while src < self.words.elems().len() {
+            let e = self.walk_from_mut(src * size_of::<u64>()).next().expect("an entry where the last one ended");
+            let len = size_of_val::<E>(e) / size_of::<u64>();
+            ret = f(&mut *e);
+            let shrunk = size_of_val::<E>(e) / size_of::<u64>();
+            assert!(shrunk <= len, "a List entry grown in place, {len} u64s to {shrunk}");
+
+            self.words.elems_mut().copy_within(src..src + shrunk, dst);
+            dst += shrunk;
+            src += len;
+
+            if ret.is_err() {
+                let end = self.words.elems().len();
+                self.words.elems_mut().copy_within(src..end, dst);
+                dst += end - src;
+                break;
+            }
+        }
+        self.words.truncate(dst);
+        ret
+    }
+}
+
+/// A list in a Vec: what reaches its entries apart, as a write buffer's
+/// flush does, has their offsets in its words.
+impl<E: ?Sized, End> List<E, Validated, End, alloc::Vec<u64>> {
+    pub fn reserve_gfp(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
+        self.words.reserve_gfp(additional, gfp)
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u64 {
+        self.words.as_mut_ptr()
+    }
+}
+
+/// A Validated List's entries, each an &E of exactly its own bytes:
+/// vstruct_for_each(), its counts trusted, as C trusts them. One that
+/// doesn't fit, or says it's shorter than its header - which would never end
+/// the walk - ends it, rather than being read past. Each entry is what its
+/// List says it is - not what any bytes are: E needn't be AnyBytes. End is
+/// where the list ends, if not at its last byte.
+pub struct ValidatedEntries<'a, E: ?Sized, End = Exact> {
+    rest:   &'a [u8],
+    at:     usize,
+    _entry: PhantomData<(&'a E, End)>,
+}
+
+impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> Iterator for ValidatedEntries<'a, E, End> {
     type Item = &'a E;
 
     fn next(&mut self) -> Option<&'a E> {
-        let Ok(e) = from_bytes::<E>(self.rest) else {
+        let e = E::len_in(self.rest).ok().map(|len| &self.rest[..len]).filter(|e| fits::<E>(e));
+        let Some(e) = e else {
             self.rest = &[];
             return None;
         };
-        self.rest = &self.rest[size_of_val(e)..];
+        self.rest = &self.rest[e.len()..];
+        self.at += e.len();
+        // SAFETY: a List's entry, which its List says is an E, laid over
+        // exactly its bytes - fits()
+        let e = unsafe { &*E::from_raw(e.as_ptr(), e.len()) };
+        if End::ends(e) {
+            self.rest = &[];
+            return None;
+        }
         Some(e)
     }
 }
 
+impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> EntryWalk for ValidatedEntries<'a, E, End> {
+    fn offset(&self) -> usize {
+        self.at
+    }
+}
+
 /// ValidatedEntries, mutably.
-pub struct ValidatedEntriesMut<'a, E: ?Sized> {
+pub struct ValidatedEntriesMut<'a, E: ?Sized, End = Exact> {
     rest:   &'a mut [u8],
-    _entry: PhantomData<&'a mut E>,
+    at:     usize,
+    _entry: PhantomData<(&'a mut E, End)>,
 }
 
 impl<'a, E: ?Sized> ValidatedEntriesMut<'a, E> {
-    /// @c's entries, to edit.
-    pub fn of<C: Container<Entry = E> + ?Sized>(c: &'a mut C) -> Self {
-        Self { rest: c.entry_bytes_mut(), _entry: PhantomData }
-    }
-
     /// A container's entries, to edit, had without its header.
     ///
     /// # Safety
-    /// @rest is a Validated container's entry bytes: exactly what of() its
-    /// container would walk.
+    /// @rest is a Validated container's entry bytes: exactly what its List
+    /// would walk.
     pub unsafe fn of_bytes(rest: &'a mut [u8]) -> Self {
-        Self { rest, _entry: PhantomData }
+        Self { rest, at: 0, _entry: PhantomData }
     }
 }
 
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a> Iterator for ValidatedEntriesMut<'a, E> {
+impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> Iterator for ValidatedEntriesMut<'a, E, End> {
     type Item = &'a mut E;
 
     fn next(&mut self) -> Option<&'a mut E> {
-        let Ok(len) = E::len_in(self.rest) else {
+        let len = E::len_in(self.rest).ok().filter(|&len| fits::<E>(&self.rest[..len]));
+        let Some(len) = len else {
             self.rest = &mut [];
             return None;
         };
         let (e, rest) = core::mem::take(&mut self.rest).split_at_mut(len);
         self.rest = rest;
-        Some(cast_mut(e).expect("as len_in() said"))
+        self.at += len;
+        // SAFETY: as ValidatedEntries'
+        let e = unsafe { &mut *E::from_raw_mut(e.as_mut_ptr(), e.len()) };
+        if End::ends(e) {
+            self.rest = &mut [];
+            return None;
+        }
+        Some(e)
+    }
+}
+
+impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> EntryWalk for ValidatedEntriesMut<'a, E, End> {
+    fn offset(&self) -> usize {
+        self.at
     }
 }
 
 /// An Unvalidated container's entries: each checked against what's left of
-/// its bytes - an error at one that doesn't fit, which ends the walk.
-pub struct UnvalidatedEntries<'a, E: ?Sized> {
+/// its bytes - an error at one that doesn't fit, which ends the walk - up to
+/// where End says its list ends.
+pub struct UnvalidatedEntries<'a, E: ?Sized, End = Exact> {
     /// None after an error
     rest:   Option<&'a [u8]>,
-    _entry: PhantomData<&'a E>,
+    _entry: PhantomData<(&'a E, End)>,
 }
 
 impl<'a, E: ?Sized> UnvalidatedEntries<'a, E> {
@@ -1281,12 +1668,16 @@ impl<'a, E: ?Sized> UnvalidatedEntries<'a, E> {
     }
 }
 
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a> Iterator for UnvalidatedEntries<'a, E> {
+impl<'a, E: SelfSized + AnyBytes + ?Sized + 'a, End: ListEnd<E>> Iterator for UnvalidatedEntries<'a, E, End> {
     type Item = Result<&'a E, VStructError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let rest = self.rest.filter(|r| !r.is_empty())?;
         match from_bytes::<E>(rest) {
+            Ok(e) if End::ends(e) => {
+                self.rest = None;
+                None
+            }
             Ok(e) => {
                 self.rest = Some(&rest[size_of_val(e)..]);
                 Some(Ok(e))
@@ -1300,10 +1691,10 @@ impl<'a, E: SelfSized + Unsized + ?Sized + 'a> Iterator for UnvalidatedEntries<'
 }
 
 /// UnvalidatedEntries, mutably.
-pub struct UnvalidatedEntriesMut<'a, E: ?Sized> {
+pub struct UnvalidatedEntriesMut<'a, E: ?Sized, End = Exact> {
     /// None after an error
     rest:   Option<&'a mut [u8]>,
-    _entry: PhantomData<&'a mut E>,
+    _entry: PhantomData<(&'a mut E, End)>,
 }
 
 impl<'a, E: ?Sized> UnvalidatedEntriesMut<'a, E> {
@@ -1313,7 +1704,7 @@ impl<'a, E: ?Sized> UnvalidatedEntriesMut<'a, E> {
     }
 }
 
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a> Iterator for UnvalidatedEntriesMut<'a, E> {
+impl<'a, E: SelfSized + AnyBytes + ?Sized + 'a, End: ListEnd<E>> Iterator for UnvalidatedEntriesMut<'a, E, End> {
     type Item = Result<&'a mut E, VStructError>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -1323,85 +1714,15 @@ impl<'a, E: SelfSized + Unsized + ?Sized + 'a> Iterator for UnvalidatedEntriesMu
             Err(err) => return Some(Err(err)),
         };
         let (e, rest) = rest.split_at_mut(len);
+        let e: &mut E = cast_mut(e).expect("as len_in() said");
+        if End::ends(e) {
+            return None;
+        }
         self.rest = Some(rest);
-        Some(Ok(cast_mut(e).expect("as len_in() said")))
+        Some(Ok(e))
     }
 }
 
-/// A Validated container's entries, each an &E of its own bytes, in its
-/// state: keys, a Validated JsetEntry's entries(). Validated, so the walk is
-/// bkey_next()'s: each entry's length, read from its header, and on.
-pub struct ViewEntries<'a, E: ?Sized> {
-    rest:   &'a [u8],
-    at:     usize,
-    _entry: PhantomData<&'a E>,
-}
-
-impl<'a, E: ?Sized> ViewEntries<'a, E> {
-    /// @c's entries.
-    pub fn of<C: Container<Entry = E> + ?Sized>(c: &'a C) -> Self {
-        Self { rest: c.entry_bytes(), at: 0, _entry: PhantomData }
-    }
-}
-
-impl<'a, E: SelfSized + ?Sized + 'a> Iterator for ViewEntries<'a, E> {
-    type Item = &'a E;
-
-    #[inline]
-    fn next(&mut self) -> Option<&'a E> {
-        // the end, or a section's padding past its last entry
-        if self.rest.len() < <E as SelfSized>::MIN_BYTES {
-            return None;
-        }
-        let e = unsafe { ThinRef::<'a, E>::from_raw(NonNull::from(self.rest).cast()) }.get();
-        let len = size_of_val(e);
-        self.rest = &self.rest[len..];
-        self.at += len;
-        Some(e)
-    }
-}
-
-impl<'a, E: SelfSized + ?Sized + 'a> EntryWalk for ViewEntries<'a, E> {
-    fn offset(&self) -> usize {
-        self.at
-    }
-}
-
-/// ViewEntries, mutably.
-pub struct ViewEntriesMut<'a, E: ?Sized> {
-    rest:   &'a mut [u8],
-    at:     usize,
-    _entry: PhantomData<&'a mut E>,
-}
-
-impl<'a, E: ?Sized> ViewEntriesMut<'a, E> {
-    /// @c's entries, to edit.
-    pub fn of<C: Container<Entry = E> + ?Sized>(c: &'a mut C) -> Self {
-        Self { rest: c.entry_bytes_mut(), at: 0, _entry: PhantomData }
-    }
-}
-
-impl<'a, E: Unsized + SelfSized + ?Sized + 'a> Iterator for ViewEntriesMut<'a, E> {
-    type Item = &'a mut E;
-
-    #[inline]
-    fn next(&mut self) -> Option<&'a mut E> {
-        if self.rest.len() < <E as SelfSized>::MIN_BYTES {
-            return None;
-        }
-        let len = size_of_val(unsafe { ThinRef::<E>::from_raw(NonNull::from(&*self.rest).cast()) }.get());
-        let (e, rest) = core::mem::take(&mut self.rest).split_at_mut(len);
-        self.rest = rest;
-        self.at += len;
-        Some(cast_mut(e).expect("a validated entry, as long as it says"))
-    }
-}
-
-impl<'a, E: Unsized + SelfSized + ?Sized + 'a> EntryWalk for ViewEntriesMut<'a, E> {
-    fn offset(&self) -> usize {
-        self.at
-    }
-}
 
 /// The @T at byte @at of @rest - a field a grown type gained, from the bytes
 /// past its floor (#[grown]) - or as much of it as there is, the rest zero,
@@ -1425,30 +1746,50 @@ pub fn read_past<T: Plain>(rest: &[u8], at: usize) -> T {
 /// type (#[grown]), its floor and the bytes there are; an unsized vstruct
 /// (#[unsized_vstruct]), as long as its count says. None if the bytes can't
 /// be one: fewer than every valid one has.
-pub trait ArmRef {
+///
+/// Its layout, in every state: the arm is in its storage's, as a field is in
+/// its struct's - what holds it hands it out in its own state. Made from
+/// bytes, arm_ref(), only where any bytes are one: Unvalidated.
+pub trait ArmRef: Unsized {
     /// Every valid one's bytes, at least: its head, or a grown type's floor.
     const MIN_LEN: usize;
 
-    fn arm_ref(b: &[u8]) -> Option<&Self>;
-    fn arm_mut(b: &mut [u8]) -> Option<&mut Self>;
+    /// Whether it's edited in place: SizedArm's WRITABLE.
+    const WRITABLE: bool = true;
 
-    /// How much of @len bytes arm_ref() takes, at most: an unsized vstruct
+    /// How many of @b's bytes it is, at their start: None if they can't be
+    /// one - too few, or misaligned.
+    fn arm_len(b: &[u8]) -> Option<usize>;
+
+    /// How much of @len bytes arm_len() takes, at most: an unsized vstruct
     /// takes only whole elements - whole_len() - and every other arm all of
     /// them.
     fn whole_len(len: usize) -> Option<usize> {
         Some(len)
+    }
+
+    fn arm_ref(b: &[u8]) -> Option<&Self>
+        where Self: AnyBytes
+    {
+        cast(b.get(..Self::arm_len(b)?)?)
+    }
+
+    /// None if it has padding, which a write would put over what follows.
+    fn arm_mut(b: &mut [u8]) -> Option<&mut Self>
+        where Self: AnyBytes
+    {
+        Self::WRITABLE.then_some(())?;
+        let len = Self::arm_len(b)?;
+        cast_mut(&mut b[..len])
     }
 }
 
 /// A sized arm: all of it, aligned, at the start of the bytes its storage
 /// says are its - one longer than it, written by a version since, is still
 /// all of it. A key value that's in place whole (SizedVal), a #[whole] or
-/// #[grown] type's struct.
-///
-/// # Safety
-/// Any bytes are a Self where it's read: its fields are each Plain, and if
-/// it has padding, WRITABLE is false.
-pub unsafe trait SizedArm: Sized + 'static {
+/// #[grown] type's struct. Its layout, in any state: whether any bytes are
+/// one is AnyBytes'.
+pub trait SizedArm: Sized + 'static {
     /// Whether it's edited in place: not if it has padding - a key value's
     /// header, rounded up into its tail - which a write would put over the
     /// tail.
@@ -1457,15 +1798,10 @@ pub unsafe trait SizedArm: Sized + 'static {
 
 impl<T: SizedArm> ArmRef for T {
     const MIN_LEN: usize = size_of::<Self>();
+    const WRITABLE: bool = T::WRITABLE;
 
-    fn arm_ref(b: &[u8]) -> Option<&Self> {
-        cast(b.get(..size_of::<T>())?)
-    }
-
-    /// None if it has padding, which a write would put over what follows.
-    fn arm_mut(b: &mut [u8]) -> Option<&mut Self> {
-        T::WRITABLE.then_some(())?;
-        cast_mut(b.get_mut(..size_of::<T>())?)
+    fn arm_len(b: &[u8]) -> Option<usize> {
+        fits::<T>(b.get(..size_of::<T>())?).then_some(size_of::<T>())
     }
 }
 
@@ -1712,7 +2048,7 @@ mod tests {
         // SAFETY: valid, as built
         let j = unsafe { Jset::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
         assert_eq!(j.as_bytes().len(), buf.len() * 8);
-        let es: Vec<_> = j.entries().collect();
+        let es: Vec<_> = j.start.iter().collect();
         assert_eq!(es.len(), 2);
         assert_eq!((es[0].u64s(), es[1].u64s()), (1, 3));
         assert_eq!(es[1].bytes(), 32);
@@ -1751,7 +2087,7 @@ mod tests {
         // SAFETY: valid, as built - but for the entry past it, which the walk
         // ends at
         let j = unsafe { Jset::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
-        assert_eq!(j.entries().count(), 1);
+        assert_eq!(j.start.iter().count(), 1);
     }
 
     /// Where a vstruct's u64s count from: past its header, from its start
@@ -1794,12 +2130,12 @@ mod tests {
         let buf = sb(0);
         // SAFETY: valid, as built - but for the field that ends the walk
         let sb = unsafe { Sb::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
-        assert_eq!(sb.entries().count(), 0);
+        assert_eq!(sb.start.iter().count(), 0);
 
         let buf = self::sb(1);
         // SAFETY: as above
         let sb = unsafe { Sb::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
-        assert_eq!(sb.entries().count(), 1);
+        assert_eq!(sb.start.iter().count(), 1);
     }
 
     /// Bytes nothing has validated: a count past them is an error when the
@@ -1809,13 +2145,13 @@ mod tests {
     fn unvalidated_counts_are_checked() {
         let buf = jset(3);
         let j = Jset::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let es = j.entries().collect::<Result<Vec<_>, _>>().unwrap();
+        let es = j.start.iter().collect::<Result<Vec<_>, _>>().unwrap();
         assert_eq!((es[0].u64s(), es[1].u64s()), (1, 3));
         assert_eq!(es[1].as_bytes().len(), 32);
 
         let buf = jset(4);
         let j = Jset::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let es: Vec<_> = j.entries().collect();
+        let es: Vec<_> = j.start.iter().collect();
         assert!(matches!(es[..], [Ok(_), Err(VStructError::Overrun { want: 40, have: 32, .. })]));
 
         let hdr = size_of::<Head<Jset>>();
@@ -1829,7 +2165,7 @@ mod tests {
     fn unvalidated_short_entry() {
         let buf = sb(0);
         let sb = Sb::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let es: Vec<_> = sb.entries().collect();
+        let es: Vec<_> = sb.start.iter().collect();
         assert!(matches!(es[..], [Err(VStructError::Short { len: 0, .. })]));
     }
 
@@ -1849,7 +2185,7 @@ mod tests {
         let f = unsafe { bch_sb_field::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
         let clean = f.arm::<SbFieldClean<Validated>>().expect("a clean section");
         assert_eq!(clean.as_bytes().len(), buf.len() * 8 - hdr);
-        let es: Vec<_> = clean.entries().collect();
+        let es: Vec<_> = clean.start.iter().collect();
         assert_eq!(es.len(), 1);
         assert_eq!((es[0].u64s(), es[0].as_bytes().len()), (1, 16));
     }
@@ -1979,8 +2315,8 @@ mod unsized_tests {
         let buf = buf(&[1, 3, 2], 2);
 
         let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        assert_eq!((c.u64s(), c.tag, c._data.len(), size_of_val(c)), (6, 7, 6, 56));
-        let e: Vec<(u16, usize)> = c.entries().map(|e| e.map(|e| (e.ty, e.as_bytes().len()))).collect::<Result<_, _>>()
+        assert_eq!((c.u64s(), c.tag, c.start.as_bytes().len(), size_of_val(c)), (6, 7, 48, 56));
+        let e: Vec<(u16, usize)> = c.start.iter().map(|e| e.map(|e| (e.ty, e.as_bytes().len()))).collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(e, [(1, 8), (2, 24), (3, 16)]);
 
@@ -1989,9 +2325,9 @@ mod unsized_tests {
         let c = unsafe { c.assume_validated() };
         let c = ThinRef::from(c).get();
         assert_eq!(c.as_bytes().len(), 56);
-        assert_eq!(c.entries().map(|e| e.ty).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(c.start.iter().map(|e| e.ty).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(c.as_bytes().as_ptr(), buf.as_ptr().cast::<u8>());
-        let e = c.entries().nth(1).unwrap();
+        let e = c.start.iter().nth(1).unwrap();
         assert_eq!((e.u64s(), e._data.len()), (3, 2));
     }
 
@@ -2007,13 +2343,13 @@ mod unsized_tests {
         let mut buf = buf;
         buf[2] = 5 | (2 << 16);
         let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let r: Vec<_> = c.entries().collect();
+        let r: Vec<_> = c.start.iter().collect();
         assert!(matches!(r.as_slice(), [Ok(_), Err(VStructError::Overrun { want: 40, have: 24, .. })]));
 
         // SAFETY: valid, as built - but for the entry past it, which the walk
         // ends at
         let c = unsafe { c.assume_validated() };
-        assert_eq!(c.entries().count(), 1);
+        assert_eq!(c.start.iter().count(), 1);
     }
 
     /// Walked mutably, each entry is its own bytes - and an error ends it.
@@ -2022,7 +2358,7 @@ mod unsized_tests {
         let mut buf = buf(&[2, 1], 1);
         let mut b = bytes(&buf).to_vec();
         let c = Tcont::<Unvalidated>::from_bytes_mut(&mut b).unwrap();
-        for e in c.entries_mut() {
+        for e in c.start.iter_mut() {
             e.unwrap()._data.fill(0x5a);
         }
         buf[2] = 0x5a;

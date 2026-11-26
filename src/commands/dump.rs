@@ -254,7 +254,7 @@ fn sanitize_journal(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
             modified = true;
         }
 
-        for e in j.entries_mut() {
+        for e in j.start.iter_mut() {
             let e = e.map_err(|e| anyhow!("journal entry at {pos:#x}: {e}"))?;
             if matches!(entry_type(e), JsetEntryType::btree_keys
                                      | JsetEntryType::btree_root

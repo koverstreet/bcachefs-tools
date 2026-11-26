@@ -261,7 +261,7 @@ impl<'t> InteriorUpdate<'t> {
                 k.k.set_key_type(BkeyType::btree_ptr_v2);
                 k.set_val_u64s(size_of::<BtreePtrV2>() / size_of::<u64>())
                     .expect("a btree node's key with room for a btree_ptr_v2");
-                wp.append_ptrs(k, fs.btree_sectors(), false);
+                wp.append_ptrs(&mut k.reborrow(), fs.btree_sectors(), false);
             });
 
             wp.open_buckets_get(&mut ob);

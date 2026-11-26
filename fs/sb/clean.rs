@@ -19,11 +19,11 @@ use crate::fs::{btree_id_is_alloc, Fs, SbLockGuard};
 use crate::journal::entries::{entry_u64s, EntryWriter, NoRoom};
 use crate::journal::read::journal_pos_from_member_info_set;
 use crate::journal::validate::{journal_entry_to_text, journal_entry_validate};
-use crate::sb::io::{entries_end, SbFieldOps, SbResize};
+use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::{Le32, Le64};
 use crate::util::alloc::Vec;
-use crate::util::vstructs::{bytes_of_mut, cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Head,
-    Unsized, Unvalidated, Validated, ValidatedEntriesMut};
+use crate::util::vstructs::{bytes_of_mut, cast_plain_slice_mut, plain_bytes, plain_bytes_mut,
+    unvalidated_mut, ArmRef, Head, Unsized, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
 use crate::{fsck_err, message, mustfix_fsck_err_on, prt};
 
@@ -40,7 +40,7 @@ impl SbFieldOps for Section {
         write!(out, "flags:          {:x}\n", f.flags.get());
         write!(out, "journal_seq:    {}\n", f.journal_seq.get());
 
-        for e in f.entries().map_while(Result::ok) {
+        for e in f.start.iter().map_while(Result::ok) {
             if e.type_() == JsetEntryType::btree_keys && e.u64s() == 0 {
                 continue;
             }
@@ -50,7 +50,7 @@ impl SbFieldOps for Section {
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        entries_end::<JsetEntry<Unvalidated>>(b, SECTION_HEAD, |_| true)
+        Some(SECTION_HEAD + SbFieldClean::<Unvalidated>::arm_ref(b)?.start.entries_len())
     }
 }
 
@@ -67,8 +67,8 @@ fn validate_late(fs: &Fs, version: MetadataVersion, big_endian: bool, f: &mut Se
     from.set_from(BkeyValidateFrom::superblock);
     from.set_flags(if write { ValidateFlags::write } else { ValidateFlags::empty() });
 
-    for e in ValidatedEntriesMut::of(f) {
-        journal_entry_validate(fs, bytes_of_mut(e), version, big_endian, from)?;
+    for e in f.start.iter_mut() {
+        journal_entry_validate(fs, bytes_of_mut(unsafe { unvalidated_mut(e) }), version, big_endian, from)?;
     }
     Ok(())
 }
@@ -123,7 +123,7 @@ fn btree_root<'a>(mut entries: impl Iterator<Item = &'a JsetEntry>, id: u32)
         Ok(JsetEntryRef::btree_root(r)) if u32::from(e.btree_id) == id => Some((e, r)),
         _ => None,
     })?;
-    Some((e.level, r.entries().next()))
+    Some((e.level, r.start.iter().next()))
 }
 
 /// A btree root's key in an error message.
@@ -153,8 +153,8 @@ impl Fs {
         }
 
         for id in 0..Btree::NR {
-            let sb = btree_root(clean.entries(), id);
-            let journal = btree_root(j.entries(), id);
+            let sb = btree_root(clean.start.iter(), id);
+            let journal = btree_root(j.start.iter(), id);
             if sb.is_none() && journal.is_none() {
                 continue;
             }
@@ -225,7 +225,7 @@ pub(crate) fn fs_mark_clean(fs: &Fs, guard: &mut SbLockGuard<'_>) {
     // Trying to catch outstanding bug:
     assert!(f.journal_seq.get() <= i64::MAX as u64, "journal seq {} past S64_MAX", f.journal_seq.get());
 
-    let entries = cast_plain_slice_mut::<u64>(&mut bytes_of_mut(f)[SECTION_HEAD..])
+    let entries = cast_plain_slice_mut::<u64>(&mut bytes_of_mut(unsafe { unvalidated_mut(f) })[SECTION_HEAD..])
         .expect("the clean section, u64s past its header");
     let mut w = EntryWriter::new(entries);
     if super_entries_add_common(fs, &mut w).and_then(|()| btree_roots_to_journal_entries(fs, &mut w, 0)).is_err() {
@@ -253,7 +253,7 @@ pub fn strip_alloc(fs: &Fs, guard: &mut SbLockGuard<'_>) {
     {
         let mut sb = fs.sb_resize(guard);
 
-        let f = bytes_of_mut(sb.field_mut::<Section>().expect("a clean filesystem's clean section"));
+        let f = bytes_of_mut(unsafe { unvalidated_mut(sb.field_mut::<Section>().expect("a clean filesystem's clean section")) });
         let (mut src, mut dst) = (SECTION_HEAD, SECTION_HEAD);
         while src < f.len() {
             let e = JsetEntry::<Unvalidated>::from_bytes(&f[src..]).expect("an entry that fits");

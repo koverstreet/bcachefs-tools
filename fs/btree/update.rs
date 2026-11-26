@@ -28,9 +28,8 @@ use crate::journal::journal::JournalFlag;
 use crate::os::kernel::unlikely;
 use crate::prt;
 use crate::snapshots::snapshot::{has_overwrites, is_ancestor, overwrites};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Container, DstHead, EntryWalk, Head,
-    Plain, SelfSized, Unsized, Validated, ValidatedEntries, ValidatedEntriesMut, ViewEntries,
-    ViewEntriesMut};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, DstHead, EntryWalk, Exact, Head, List, Plain,
+    SelfSized, Unsized, Validated, ValidatedEntries, ValidatedEntriesMut};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
@@ -362,65 +361,28 @@ impl<T: ?Sized> BtreeTransSubbuf<T> {
     /// Its entries, for @f: growing it moves it, so they're only lent for the
     /// call.
     #[inline]
-    pub fn with<R>(self, trans: &BtreeTrans<'_>, f: impl FnOnce(&Subbuf<T>) -> R) -> R {
+    pub fn with<R>(self, trans: &BtreeTrans<'_>, f: impl FnOnce(&List<T, Validated>) -> R) -> R {
         let p = trans.mem_with(|m| m.range(usize::from(self.base), usize::from(self.u64s)));
-        f(unsafe { &*(p.as_ptr() as *const Subbuf<T>) })
+        // SAFETY: its u64s, in the transaction's memory, written only whole
+        // entries
+        f(unsafe { List::from_words(p.as_ref()) })
     }
 
     #[inline]
-    fn with_mut<R>(self, trans: &BtreeTrans<'_>, f: impl FnOnce(&mut Subbuf<T>) -> R) -> R {
-        let p = trans.mem_with(|m| m.range(usize::from(self.base), usize::from(self.u64s)));
-        f(unsafe { &mut *(p.as_ptr() as *mut Subbuf<T>) })
+    fn with_mut<R>(self, trans: &BtreeTrans<'_>, f: impl FnOnce(&mut List<T, Validated, Exact, &mut [u64]>) -> R) -> R {
+        let mut p = trans.mem_with(|m| m.range(usize::from(self.base), usize::from(self.u64s)));
+        // SAFETY: as with()'s
+        f(&mut unsafe { List::from_storage_unchecked(p.as_mut()) })
     }
 }
 
-/// A sub-buffer's entries, in the transaction's memory: Ts, one after
-/// another, in the state T says.
-#[repr(transparent)]
-pub struct Subbuf<T: ?Sized> {
-    _entries: PhantomData<T>,
-    u64s:     [u64],
-}
-
-impl<T: ?Sized> Subbuf<T> {
-    /// Its entries, as the u64s they are.
-    pub fn u64s(&self) -> &[u64] {
-        &self.u64s
-    }
-}
-
-unsafe impl<T: ?Sized> Container for Subbuf<T> {
-    type Entry = T;
-
-    fn entry_bytes(&self) -> &[u8] {
-        plain_bytes(&self.u64s)
+impl<T: SelfSized + Unsized + ?Sized> BtreeTransSubbuf<T> {
+    pub fn iter<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(ValidatedEntries<'_, T>) -> R) -> R {
+        self.with(t.trans(), |s| f(s.iter()))
     }
 
-    fn entry_bytes_mut(&mut self) -> &mut [u8] {
-        plain_bytes_mut(&mut self.u64s)
-    }
-}
-
-/* Validated keys: the thin walk, as a Validated container's keys are walked */
-impl BtreeTransSubbuf<BkeyI> {
-    pub fn iter<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(ViewEntries<'_, BkeyI>) -> R) -> R {
-        self.with(t.trans(), |s| f(ViewEntries::of(s)))
-    }
-
-    pub fn iter_mut<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(ViewEntriesMut<'_, BkeyI>) -> R) -> R {
-        self.with_mut(t.trans(), |s| f(ViewEntriesMut::of(s)))
-    }
-}
-
-impl BtreeTransSubbuf<JsetEntry<Validated>> {
-    pub fn iter<R>(self, t: &TransAttempt<'_, '_>,
-                   f: impl FnOnce(ValidatedEntries<'_, JsetEntry<Validated>>) -> R) -> R {
-        self.with(t.trans(), |s| f(ValidatedEntries::of(s)))
-    }
-
-    pub fn iter_mut<R>(self, t: &TransAttempt<'_, '_>,
-                       f: impl FnOnce(ValidatedEntriesMut<'_, JsetEntry<Validated>>) -> R) -> R {
-        self.with_mut(t.trans(), |s| f(ValidatedEntriesMut::of(s)))
+    pub fn iter_mut<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(ValidatedEntriesMut<'_, T>) -> R) -> R {
+        self.with_mut(t.trans(), |s| f(s.iter_mut()))
     }
 }
 
@@ -514,9 +476,11 @@ impl TransAttempt<'_, '_> {
     }
 
     fn subbuf_remove<T: ?Sized>(&self, cell: &Cell<BtreeTransSubbuf<T>>, range: Range<usize>) {
-        let len = range.len();
-        cell.get().with_mut(self.trans(), |s| s.u64s.copy_within(range.end.., range.start));
-        cell.set(BtreeTransSubbuf { u64s: cell.get().u64s - len as u16, ..cell.get() });
+        let (b, len) = (cell.get(), range.len());
+        self.trans().mem_with(|m| {
+            m.buf[usize::from(b.base)..usize::from(b.base + b.u64s)].copy_within(range.end.., range.start)
+        });
+        cell.set(BtreeTransSubbuf { u64s: b.u64s - len as u16, ..b });
     }
 
     fn journal_entry_add_bytes(&self, ty: JsetEntryType, btree: u8, level: u8, data: &[u8])

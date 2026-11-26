@@ -35,9 +35,8 @@
 //!    from_key();
 //!  - MutBkey: what a mutable copy of a key read as V is - bkey_make_mut();
 //!  - SizedVal: a sized key type's value, itself in place - what the generic
-//!    impls of the sized types' traits go by - or an unvalidated one's,
-//!    UnvalidatedSized. Unsized too, and its derive InState, so every key
-//!    type's BkeyFamily is the one impl.
+//!    impls of the sized types' traits go by. #[sized_val] makes the struct
+//!    X<S>, InState, so every key type's BkeyFamily is the one impl.
 //!
 //! What's known of a key type as data is BkeyType's: its flags, its value's
 //! StructInfo, its methods. A family with a field to find - an indirect
@@ -51,7 +50,7 @@
 //! one per form pair, generic over the key's type and state, so a single
 //! into() erases, narrows the family and weakens the state at once. What's per
 //! kind is at a value's definition: #[whole(bkey)], #[grown(.., bkey)],
-//! #[derive(SizedVal)].
+//! #[sized_val].
 
 use core::marker::PhantomData;
 use crate::btree::{bkey::{ops, BkeyOps, BkeySCToText, Ops}, iter::{BtreeIter, TransBkey}};
@@ -59,8 +58,8 @@ use crate::format::{Bkey, BkeyType, BkeyTypeFlags, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::projections::Floored;
-use crate::util::vstructs::{len_at, ArmRef, DstHead, InState, SelfSized, SizedArm, State, Unsized,
-    Unvalidated, UnvalidatedSized, VStruct, VStructError, Validated, Whole};
+use crate::util::vstructs::{len_at, AnyBytes, ArmRef, DstHead, InState, SelfSized, State, Unsized,
+    Unvalidated, VStruct, VStructError, Validated, Whole};
 
 #[repr(C)]
 pub struct BkeySC<'a, V: ?Sized + BkeyVal = FamilyVal<AllTypes>> {
@@ -129,6 +128,9 @@ unsafe impl<V: Unsized + ?Sized> Unsized for BkeyI<V> {
     }
 }
 
+// SAFETY: a bkey, Plain, and a V
+unsafe impl<V: AnyBytes + ?Sized> AnyBytes for BkeyI<V> {}
+
 // XXX: what it reads its length from, k.u64s, can change through a &mut
 // Self - the XXX on BkeyI
 unsafe impl<F: 'static, S: State> SelfSized for BkeyI<FamilyVal<F, S>> {
@@ -180,15 +182,19 @@ impl<'a, F: 'static, S: KeyState> BkeySC<'a, FamilyVal<F, S>> {
 }
 
 impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeySC<'a, V> {
-    /// A value shorter than validate passes is a bug.
+    /// Its value, in the key's state, V's - its length and layout checked. A
+    /// value shorter than validate passes is a bug.
     pub fn v(&self) -> &'a V {
-        V::arm_ref(self.val_bytes())
-            .unwrap_or_else(|| panic!("{}: {} bytes, shorter than validate passes", self.k,
-                                      self.val_bytes().len()))
+        let b = self.val_bytes();
+        let len = V::arm_len(b)
+            .unwrap_or_else(|| panic!("{}: {} bytes, shorter than validate passes", self.k, b.len()));
+        unsafe { &*V::from_raw(b.as_ptr(), len) }
     }
 }
 
 impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
+    /// XXX: known soundness issue w.r.t. value type: any bytes written under
+    /// a value that may be Validated.
     pub fn into_val_bytes_mut(self) -> &'a mut [u8] {
         // SAFETY: as val_bytes()'s, for 'a, whose borrow this consumes
         unsafe { core::slice::from_raw_parts_mut(self.v.cast::<u8>(), self.k.val_bytes()) }
@@ -360,17 +366,20 @@ pub trait BkeyV: Sized {
 pub trait BkeyVMut: BkeyV {
     fn as_s(&mut self) -> BkeyS<'_, Self::V>;
 
+    /// XXX: known soundness issue w.r.t. value type, as into_val_bytes_mut()'s.
     fn val_bytes_mut(&mut self) -> &mut [u8] {
         self.as_s().into_val_bytes_mut()
     }
 
-    /// A field a grown type's older value lacks is a set() error.
+    /// As v(). A field a grown type's older value lacks is a set() error.
     fn v_mut(&mut self) -> &mut Self::V
         where Self::V: ArmRef
     {
         let k = *self.k();
-        <Self::V as ArmRef>::arm_mut(self.val_bytes_mut())
-            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", k.val_bytes()))
+        let b = self.val_bytes_mut();
+        let len = Self::V::WRITABLE.then(|| Self::V::arm_len(b)).flatten()
+            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", k.val_bytes()));
+        unsafe { &mut *Self::V::from_raw_mut(b.as_mut_ptr(), len) }
     }
 }
 
@@ -528,12 +537,10 @@ pub trait BkeyTyped: BkeyVal {
 /// A plain type, or a grown type's struct - not a type with a tail.
 ///
 /// # Safety
-/// Any bytes, all zeroes among them, are a valid Self in each of its fields -
-/// padding aside, which may hold anything: val_copy_pad() copies the key's
-/// bytes over a zeroed one.
-pub unsafe trait BkeyWhole: Sized + BkeyTag + BkeyFamily<Validated: ArmRef>
-    + InFamily<AllTypes> + ValidatedVal
-{
+/// All zeroes are a valid Self, and so is a valid value of its type, shorter
+/// than it - an older version's - zero padded: val_copy_pad() copies a
+/// Validated key's bytes over a zeroed one. Padding may hold anything.
+pub unsafe trait BkeyWhole: Sized + BkeyTag + BkeyFamily + InFamily<AllTypes> + ValidatedVal {
     /// All zeroes: a value, as any bytes are.
     fn zeroed() -> Self {
         unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
@@ -541,7 +548,7 @@ pub unsafe trait BkeyWhole: Sized + BkeyTag + BkeyFamily<Validated: ArmRef>
 
     /// @k's value, if it's one, zero padded: it may predate fields Self has,
     /// which a reference would read past its end for.
-    fn val_copy_pad<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> Option<Self> {
+    fn val_copy_pad<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> Option<Self> {
         if !k.k.key_type().is::<Self>() {
             return None;
         }
@@ -572,32 +579,20 @@ unsafe impl<T: BkeyWhole + BkeyVal> MutBkey for T {
     const MIN_BYTES: usize = size_of::<BkeyI<Self>>();
 }
 
-/// A key value that's itself in place, all of it: #[derive(SizedVal)].
+/// A key value that's itself in place, all of it: #[sized_val].
 ///
 /// # Safety
-/// Any bytes are a valid Self.
+/// As BkeyWhole's: zeroes are a valid Self, and a shorter valid value zero
+/// padded.
 pub unsafe trait SizedVal: Sized + 'static {}
 
 // SAFETY: SizedVal's
 unsafe impl<T> BkeyWhole for T
-    where T: SizedVal + BkeyTag + BkeyFamily<Validated: ArmRef> + InFamily<AllTypes>
-           + ValidatedVal
+    where T: SizedVal + BkeyTag + BkeyFamily + InFamily<AllTypes> + ValidatedVal
 {}
-
-// SAFETY: SizedVal's - any bytes are one. A value is at the u64 after its
-// key's header, so it's aligned.
-unsafe impl<T: SizedVal> SizedArm for T {}
 
 unsafe impl<T: SizedVal> Floored for T {
     type Min = Self;
-}
-
-// SAFETY: #[repr(transparent)] over T
-unsafe impl<T: SizedVal> SizedVal for UnvalidatedSized<T> {}
-
-impl<T: SizedVal> InState for UnvalidatedSized<T> {
-    type In<S: State> = S::OfSized<T>;
-    type State = Unvalidated;
 }
 
 impl<T: BkeyTag + InState> BkeyFamily for T
@@ -749,6 +744,10 @@ unsafe impl<F: 'static, S: State> Unsized for FamilyVal<F, S> {
     }
 }
 
+// SAFETY: u64s, any of which are one - from outside, Unvalidated: a
+// Validated value is what validating makes it
+unsafe impl<F: 'static> AnyBytes for FamilyVal<F, Unvalidated> {}
+
 impl<F: 'static, S: KeyState> BkeyVal for FamilyVal<F, S> {
     type State = S;
 }
@@ -878,7 +877,7 @@ macro_rules! bkey_family_conv {
 }
 
 /// A key type's impls from its bkey_val arm; what's per kind is at its
-/// value's definition - #[whole(bkey)], #[grown(.., bkey)], #[derive(SizedVal)].
+/// value's definition - #[whole(bkey)], #[grown(.., bkey)], #[sized_val].
 macro_rules! bkey_types {
     ($(($name:ident, $nr:literal, $ty:ty, [$($flag:ident),*])),* $(,)?) => {
         $(

@@ -7,7 +7,7 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::alloc::{buckets::ReservationFlags, capacity::DiskReservation};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, BKEY_U64S, BkeyI, BkeySC, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{pos, spos, BkeyI, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -15,14 +15,13 @@ use crate::c;
 use crate::data::{ec::open::OpenStripe, ptrs::{ExtentEntry, ExtentEntryMut, Ptrs}};
 use crate::data_structures::dst_room::DstRoom;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Btree, Cookie};
+use crate::format::{BkeyType, Btree, Cookie};
 use crate::fs::Fs;
 use crate::os::kernel::{local_clock, random_u64_below};
 use crate::prt;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::snapshots::snapshot::node_create;
 use crate::util::par::{self, Backend};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 use crate::util::{alloc::{kbox_pin_init, KBox, Vec}, place::{Container, PlacedInit}, HumanReadable,
     Printbuf};
 use cstruct_macros::{placed, Init};
@@ -739,17 +738,14 @@ fn test_snapshots(fs: &Fs, _nr: u64) -> TestRet {
 /// Fill @buf with a key of its size, value words counting up from @seed.
 fn bkey_buf_test_key(buf: &mut [u64], seed: u64) -> BkeySC<'_> {
     let u64s = buf.len();
-    for (i, v) in buf[BKEY_U64S..].iter_mut().enumerate() {
+    let mut k = DstRoom::<BkeyI, _>::new_in(buf);
+    k.k.u64s = u64s as u8;
+    k.k.p.offset = seed;
+    for (i, v) in k.val_mut().iter_mut().enumerate() {
         *v = seed + i as u64;
     }
-
-    let mut h = Bkey::new();
-    h.u64s = u64s as u8;
-    h.p.offset = seed;
-
-    plain_bytes_mut(&mut buf[..BKEY_U64S]).copy_from_slice(plain_bytes(&h));
-    let buf: &[u64] = buf;
-    BkeySC::from(&**DstRoom::<BkeyI>::from_elems(buf))
+    let k: &BkeyI = k.into_mut();
+    BkeySC::from(k)
 }
 
 fn bkey_buf_holds(b: &BkeyBuf, k: BkeySC<'_>) -> bool {

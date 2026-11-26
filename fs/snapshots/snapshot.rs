@@ -297,8 +297,8 @@ use core::fmt;
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::alloc::accounting;
-use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, AnyKeySC, BkeyI, BkeyOps, BkeySC, BkeyVal,
-    BkeyValidateFrom, BkeyWhole, POS_MAX, POS_MIN};
+use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, AnyKeySC, BkeyI, BkeyOps, BkeySC, BkeyV,
+    BkeyVal, BkeyValidateFrom, BkeyWhole, POS_MAX, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::trigger::{Trigger, TriggerOp};
@@ -319,7 +319,7 @@ use crate::util::alloc::{AllocError, Vec};
 use crate::util::place::Contained;
 use crate::util::projections::Publish;
 use crate::util::rcu::{RcuArray, RcuArrayWriter};
-use crate::util::vstructs::{Unvalidated, Validated, Whole};
+use crate::util::vstructs::{InPlace, Unvalidated, Validated, Whole};
 use crate::util::{HumanReadable, Printbuf};
 use crate::{bkey_fsck_err_on, fs_inconsistent, message, prt};
 use cstruct_macros::{bch_enum, MaybeZeroable};
@@ -992,12 +992,12 @@ fn is_ancestor_debug(t: &TransAttempt<'_, '_>, id: u32, ancestor: u32, fastpath:
 // ── Snapshot node keys ───────────────────────────────────────────────────
 
 /// Zero padded past the fields an older key lacks.
-pub fn val<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> Option<Snapshot> {
+pub fn val<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> Option<Snapshot> {
     Snapshot::val_copy_pad(k)
 }
 
 /// Any snapshot node, in place or whole - the struct reaches these too.
-impl Snapshot<Validated> {
+impl<S: InPlace> Snapshot<S> {
     pub fn parent(&self) -> u32       { self.parent.get() }
     pub fn children(&self) -> [u32; 2] { self.children.map(|c| c.get()) }
     pub fn subvol(&self) -> u32       { self.subvol.get() }
@@ -1054,16 +1054,7 @@ impl Snapshot<Whole> {
     /// And the legacy flags to match - SUBVOL_OBSOLETE from @subvol, so set
     /// that first.
     pub fn set_state(&mut self, state: SnapshotState) {
-        use SnapshotState as S;
-
-        let flags = match state {
-            S::live        => Some((false, self.subvol.get() != 0, false, false)),
-            S::will_delete => Some((true,  false, false, false)),
-            S::no_keys     => Some((false, false, false, true)),
-            S::deleted     => Some((false, false, true,  false)),
-            _                             => None,
-        };
-        if let Some((will_delete, subvol, deleted, no_keys)) = flags {
+        if let Some((will_delete, subvol, deleted, no_keys)) = obsolete_flags(state, self.subvol.get()) {
             self.set_will_delete_obsolete(will_delete);
             self.set_subvol_obsolete(subvol);
             self.set_deleted_obsolete(deleted);
@@ -1073,17 +1064,39 @@ impl Snapshot<Whole> {
     }
 }
 
+/// The legacy flags set_state() writes for @state, of a node with @subvol:
+/// will_delete, subvol, deleted, no_keys.
+fn obsolete_flags(state: SnapshotState, subvol: u32) -> Option<(bool, bool, bool, bool)> {
+    use SnapshotState as S;
+
+    match state {
+        S::live        => Some((false, subvol != 0, false, false)),
+        S::will_delete => Some((true,  false, false, false)),
+        S::no_keys     => Some((false, false, false, true)),
+        S::deleted     => Some((false, false, true,  false)),
+        _                             => None,
+    }
+}
+
 impl fmt::Display for Snapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let v: &Snapshot<Validated> = self;
+        v.fmt(f)
+    }
+}
+
+impl<S: InPlace> fmt::Display for Snapshot<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let skip = self.skip();
         write!(f, "parent {:>10} children {:>10} {:>10} subvol {} tree {}",
                self.parent.get(), self.children[0].get(), self.children[1].get(),
                self.subvol.get(), self.tree.get())?;
         write!(f, " depth {} skiplist {} {} {}",
-               self.depth.get(), self.skip[0].get(), self.skip[1].get(), self.skip[2].get())?;
+               self.depth().get(), skip[0].get(), skip[1].get(), skip[2].get())?;
 
         let flags = self.flags.into_bits().get();
         let obsolete = ObsoleteFlags(flags);
-        let state = self.state.get();
+        let state = self.state().get();
 
         if state == 0 {
             // Not upgraded: no state field, the obsolete flags are the truth
@@ -1097,14 +1110,15 @@ impl fmt::Display for Snapshot {
             // The obsolete flags are dual-written shadows of the state field
             // and subvol pointer (set_state()); recompute what the dual-write
             // would produce and print only divergence:
-            let mut expect = *self;
-            expect.set_state(state);
+            let is = (self.will_delete_obsolete(), self.subvol_obsolete(),
+                      self.deleted_obsolete(), self.no_keys_obsolete());
+            let should = obsolete_flags(state, self.subvol.get()).unwrap_or(is);
 
             for (name, is, should) in [
-                ("will_delete_obsolete", self.will_delete_obsolete(), expect.will_delete_obsolete()),
-                ("subvol_obsolete",      self.subvol_obsolete(),      expect.subvol_obsolete()),
-                ("deleted_obsolete",     self.deleted_obsolete(),     expect.deleted_obsolete()),
-                ("no_keys_obsolete",     self.no_keys_obsolete(),     expect.no_keys_obsolete()),
+                ("will_delete_obsolete", is.0, should.0),
+                ("subvol_obsolete",      is.1, should.1),
+                ("deleted_obsolete",     is.2, should.2),
+                ("no_keys_obsolete",     is.3, should.3),
             ] {
                 if is != should {
                     write!(f, " {name}={}", is as u32)?;
@@ -1151,7 +1165,7 @@ macro_rules! has_field {
 impl BkeyOps for Snapshot {
     fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
         let k = v.k;
-        let s = val(k).expect("a snapshot");
+        let s = k.arm::<Snapshot>().expect("a snapshot").v();
         let id = k.k.p.offset;
 
         bkey_fsck_err_on!(v, bkey_gt(k.k.p, pos(0, u32::MAX as u64)) || bkey_lt(k.k.p, pos(0, 1)),
@@ -1172,7 +1186,7 @@ impl BkeyOps for Snapshot {
         }
 
         if has_field!(k, skip) {
-            let skip = s.skip.map(|s| s.get());
+            let skip = s.skip().map(|s| s.get());
             bkey_fsck_err_on!(v, skip[0] > skip[1] || skip[1] > skip[2],
                               snapshot_skiplist_not_normalized, "skiplist not normalized")?;
             for i in skip {
@@ -1182,7 +1196,7 @@ impl BkeyOps for Snapshot {
         }
 
         if has_field!(k, pad) {
-            bkey_fsck_err_on!(v, s.pad.get() != 0, snapshot_pad_nonzero, "reserved pad field nonzero")?;
+            bkey_fsck_err_on!(v, s.pad().get() != 0, snapshot_pad_nonzero, "reserved pad field nonzero")?;
         }
 
         // Commit-only checks - defense in depth: catch the buggy writer in the
@@ -1192,7 +1206,7 @@ impl BkeyOps for Snapshot {
         // rewritten with only their other fields touched:
         if v.from.from() == BkeyValidateFrom::commit &&
            v.fs.opts().no_commit_validate.get() == 0 {
-            let state = if has_field!(k, state) { s.state.get() } else { 0 };
+            let state = if has_field!(k, state) { s.state().get() } else { 0 };
 
             bkey_fsck_err_on!(v, state != 0 && SnapshotState::decode(state).is_none(),
                               snapshot_state_bad, "invalid state {state:#x}")?;
@@ -1218,7 +1232,7 @@ impl BkeyOps for Snapshot {
 
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        write!(out, "{}", val(k).expect("a snapshot"));
+        write!(out, "{}", k.arm::<Snapshot>().expect("a snapshot").v());
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&SNAPSHOT);
@@ -1252,7 +1266,7 @@ impl BkeyOps for SnapshotTree {
 
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let t = SnapshotTree::val_copy_pad(k).expect("a snapshot_tree");
+        let t = k.arm::<SnapshotTree>().expect("a snapshot_tree").v();
         write!(out, "subvol {} root snapshot {}", t.master_subvol.get(), t.root_snapshot.get());
     }
 }

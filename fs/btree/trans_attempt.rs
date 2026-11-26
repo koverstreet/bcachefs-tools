@@ -259,7 +259,7 @@ impl TransGuard<'_> {
 /// never moved - what won't fit is NoRoom. Typed, its value is a whole @V;
 /// untyped, any key.
 pub struct TransBkey<'a, 't, V: ?Sized = FamilyVal<AllTypes>> {
-    room: &'a mut DstRoom<BkeyI>,
+    room: DstRoom<BkeyI, &'a mut [u64]>,
     t:    PhantomData<&'a mut TransAttempt<'a, 't>>,
     v:    PhantomData<*const V>,
 }
@@ -1012,7 +1012,7 @@ impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
     /// Its room cut to @u64s: what's past them isn't its to grow into.
     fn room_cut(self, u64s: usize) -> Self {
         let TransBkey { room, .. } = self;
-        TransBkey { room: DstRoom::from_elems_mut(&mut room.elems_mut()[..u64s]), t: PhantomData, v: PhantomData }
+        TransBkey { room: room.cut(u64s), t: PhantomData, v: PhantomData }
     }
 
     /// The key as a @W's, unchecked: whole_unchecked(), arm(), for a @W that
@@ -1027,7 +1027,7 @@ impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
     /// The key, borrowed from this handle: to arm, or edit, where the caller
     /// keeps the key.
     pub fn reborrow(&mut self) -> TransBkey<'_, 't, V> {
-        TransBkey { room: &mut *self.room, t: PhantomData, v: PhantomData }
+        TransBkey { room: self.room.reborrow(), t: PhantomData, v: PhantomData }
     }
 
     pub fn k(&self) -> &Bkey {
@@ -1051,6 +1051,8 @@ impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
         self.room.elems()
     }
 
+    /// XXX: known soundness issue w.r.t. value type: any words written under
+    /// a key that may be Validated.
     pub fn as_mut_u64s(&mut self) -> &mut [u64] {
         self.room.elems_mut()
     }
@@ -1104,7 +1106,7 @@ impl<'a, 't, V: BkeyWhole> TransBkey<'a, 't, V> {
 impl<'a, 't> TransBkey<'a, 't> {
     /// @room's key: one outside the attempt's memory, as a trigger's stand-in
     /// for the side of an update that has none.
-    pub(crate) fn from_room(room: &'a mut DstRoom<BkeyI>) -> Self {
+    pub(crate) fn from_room(room: DstRoom<BkeyI, &'a mut [u64]>) -> Self {
         TransBkey { room, t: PhantomData, v: PhantomData }
     }
 
@@ -1116,8 +1118,10 @@ impl<'a, 't> TransBkey<'a, 't> {
     /// and @buf_u64s u64s there are its.
     pub(crate) unsafe fn from_raw_room(_t: &TransAttempt<'_, '_>, ptr: *mut BkeyI<Val>, buf_u64s: u32) -> Self {
         assert!(!ptr.is_null(), "a key with room");
-        let room = core::ptr::slice_from_raw_parts_mut(ptr.cast::<u64>(), buf_u64s as usize);
-        let k = TransBkey { room: unsafe { &mut *DstRoom::from_elems_raw(room) }, t: PhantomData, v: PhantomData };
+        let room = unsafe {
+            DstRoom::from_storage_unchecked(core::slice::from_raw_parts_mut(ptr.cast::<u64>(), buf_u64s as usize))
+        };
+        let k = TransBkey { room, t: PhantomData, v: PhantomData };
         assert!(buf_u64s >= k.k().u64s.into(), "a key's buffer of {buf_u64s} u64s, shorter than it is");
         k
     }
@@ -1161,8 +1165,8 @@ impl<V: ?Sized + BkeyVal> BkeyVMut for TransBkey<'_, '_, V> {
 }
 
 /// The header, and where the value starts.
-fn room_sc(room: &DstRoom<BkeyI>) -> (&Bkey, *const Val) {
-    let BkeyI { k, v } = &**room;
+fn room_sc(k: &BkeyI) -> (&Bkey, *const Val) {
+    let BkeyI { k, v } = k;
     (k, (&raw const *v).cast())
 }
 
@@ -1170,8 +1174,7 @@ fn room_sc(room: &DstRoom<BkeyI>) -> (&Bkey, *const Val) {
 /// there.
 impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V>> for BkeySC<'a, V> {
     fn from(k: TransBkey<'a, '_, V>) -> Self {
-        let room: &'a DstRoom<BkeyI> = k.room;
-        let (k, v) = room_sc(room);
+        let (k, v) = room_sc(k.room.into_mut());
         BkeySC { k, v, iter: PhantomData, val: PhantomData }
     }
 }
@@ -1179,7 +1182,7 @@ impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V>> for BkeySC<'a, V> {
 /// The key, to read, keeping its type.
 impl<'k, V: ?Sized + BkeyVal> From<&'k TransBkey<'_, '_, V>> for BkeySC<'k, V> {
     fn from(k: &'k TransBkey<'_, '_, V>) -> Self {
-        let (k, v) = room_sc(k.room);
+        let (k, v) = room_sc(&k.room);
         BkeySC { k, v, iter: PhantomData, val: PhantomData }
     }
 }
@@ -1187,7 +1190,7 @@ impl<'k, V: ?Sized + BkeyVal> From<&'k TransBkey<'_, '_, V>> for BkeySC<'k, V> {
 /// The key, to edit, keeping its type.
 impl<'k, V: ?Sized + BkeyVal> From<&'k mut TransBkey<'_, '_, V>> for BkeyS<'k, V> {
     fn from(k: &'k mut TransBkey<'_, '_, V>) -> Self {
-        let BkeyI { k, v } = &mut **k.room;
+        let BkeyI { k, v } = &mut *k.room;
         BkeyS { k, v: (&raw mut *v).cast(), val: PhantomData }
     }
 }
@@ -1197,13 +1200,13 @@ impl<'k, V: ?Sized + BkeyVal> From<&'k mut TransBkey<'_, '_, V>> for BkeyS<'k, V
 /// them - grows the key, in its buffer - takes it again after.
 impl<V: ?Sized + ValidatedVal> AsRef<BkeyI> for TransBkey<'_, '_, V> {
     fn as_ref(&self) -> &BkeyI {
-        &**self.room
+        &self.room
     }
 }
 
 impl<V: ?Sized + ValidatedVal> AsMut<BkeyI> for TransBkey<'_, '_, V> {
     fn as_mut(&mut self) -> &mut BkeyI {
-        &mut **self.room
+        &mut self.room
     }
 }
 

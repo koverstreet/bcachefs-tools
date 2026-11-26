@@ -404,7 +404,7 @@ impl FsBtreeKeyCache {
 }
 
 /// An entry's key buffer: the commit path reallocates it as its key grows.
-pub(crate) type KeyBuf = Box<DstRoom<BkeyI>>;
+pub(crate) type KeyBuf = DstRoom<BkeyI, Box<[u64]>>;
 
 /// A key buffer of @u64s, holding a deleted key.
 pub(crate) fn key_buf(u64s: usize) -> Option<KeyBuf> {

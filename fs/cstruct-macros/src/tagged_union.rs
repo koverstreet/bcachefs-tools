@@ -116,9 +116,9 @@
 //! reference to which has its bytes. An arm is what's past the header, its
 //! payload, as a key value is what's past the key; the header is the
 //! storage's alone. Then what's generated is the Ref enum, ArmOf, and on the
-//! storage in each state - X<Unvalidated>, X<Validated> - payload(), its
-//! arm's bytes, and typed(): the arm its tag selects, over those bytes, in
-//! the storage's state - every arm type has a family
+//! storage, X<S> - generic over its state - payload(), its arm's bytes, and
+//! typed(): the arm its tag selects, over those bytes, in the storage's
+//! state, S - every arm type has a family
 //! (util/vstructs.rs), so an Unvalidated storage's arms are Unvalidated. An
 //! arm may be shorter than its type - written by an older version, before the
 //! type grew - so it's what its definition's ArmRef says: a grown type's at
@@ -703,7 +703,7 @@ impl Gen<'_> {
             let ty = &a.ty;
             quote!(&'a #ty<St>)
         }));
-        for (st, s) in states.iter().zip(&storages) {
+        for st in states {
             let (lower, st) = (st.to_lowercase(), format_ident!("{st}"));
             // ArmOf the storage in a state, X<St>, for the arm's definition in
             // that state, which the arm's X<St> is or has it by: an arm of an
@@ -712,55 +712,71 @@ impl Gen<'_> {
                 let def = derived_type(&a.ty, &lower);
                 Some(quote!(#def))
             }));
-            let det = quote!(<#determinant as crate::types::Determinant<#s>>);
-            let tag_fn = self.tag_fn(" The tag, whether this version knows it or not.", quote!(#det::get(self)));
-            let selects = self.select(|a| {
-                let (arm, ty) = (&a.name, &a.ty);
-                quote!(<#ty<#vs::#st> as #vs::ArmRef>::arm_ref(self.payload()).map(#en_ref::#arm).ok_or(#t_tag))
-            });
-            out.extend(quote! {
-                impl #s_ty<#vs::#st> {
-                    #tag_fn
-
-                    /// Its arm's bytes: what's past its header.
-                    #vis fn payload(&self) -> &[u8] {
-                        &self.as_bytes()[#head..]
-                    }
-
-                    /// The arm its tag selects, over its bytes - as many as its count
-                    /// says, as its ArmRef has it: Err(the tag) if it isn't one of
-                    /// ours, or the bytes are fewer than any valid one's. One shorter
-                    /// than its type is an older version, its missing fields zero.
-                    #vis fn typed(&self) -> Result<#en_ref<'_, #vs::#st>, #tag_enum> {
-                        let t: #tag_ty = #det::get(self);
-                        #selects
-                        Err(#t_tag)
-                    }
-
-                    /// The arm, if the tag is @A's: typed(), for one arm.
-                    #vis fn arm<A>(&self) -> Option<&A>
-                    where
-                        A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + ?Sized,
-                    {
-                        if #det::get(self) != A::TAG {
-                            return None;
-                        }
-                        A::arm_ref(self.payload())
-                    }
-
-                    /// arm(), to edit: as its ArmRef has it.
-                    #vis fn arm_mut<A>(&mut self) -> Option<&mut A>
-                    where
-                        A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + ?Sized,
-                    {
-                        if #det::get(self) != A::TAG {
-                            return None;
-                        }
-                        A::arm_mut(&mut self.as_bytes_mut()[#head..])
-                    }
-                }
-            });
         }
+        // the storage's arm is in the storage's state, S, as a field is in
+        // its struct's
+        let det = quote!(<#determinant as crate::types::Determinant<Self>>);
+        let tag_fn = self.tag_fn(" The tag, whether this version knows it or not.", quote!(#det::get(self)));
+        let selects = self.select(|a| {
+            let (arm, ty) = (&a.name, &a.ty);
+            quote!(self.arm::<#ty<S>>().map(#en_ref::#arm).ok_or(#t_tag))
+        });
+        let arms_in_s = arms.iter().map(|a| {
+            let ty = &a.ty;
+            quote!(#ty<S>: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S>,)
+        });
+        out.extend(quote! {
+            impl<S: #vs::State> #s_ty<S>
+            where
+                #determinant: crate::types::Determinant<Self, Tag = #tag_ty>,
+            {
+                #tag_fn
+
+                /// Its arm's bytes: what's past its header.
+                #vis fn payload(&self) -> &[u8] {
+                    &self.as_bytes()[#head..]
+                }
+
+                /// The arm its tag selects, over its bytes - as many as its count
+                /// says, as its ArmRef has it: Err(the tag) if it isn't one of
+                /// ours, or the bytes are fewer than any valid one's. One shorter
+                /// than its type is an older version, its missing fields zero.
+                #vis fn typed(&self) -> Result<#en_ref<'_, S>, #tag_enum>
+                where
+                    #(#arms_in_s)*
+                {
+                    let t: #tag_ty = #det::get(self);
+                    #selects
+                    Err(#t_tag)
+                }
+
+                /// The arm, if the tag is @A's: typed(), for one arm - in this
+                /// storage's state.
+                #vis fn arm<A>(&self) -> Option<&A>
+                where
+                    A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
+                {
+                    if #det::get(self) != A::TAG {
+                        return None;
+                    }
+                    let b = self.payload();
+                    let len = A::arm_len(b)?;
+                    Some(unsafe { &*A::from_raw(b.as_ptr(), len) })
+                }
+
+                /// arm(), to edit.
+                #vis fn arm_mut<A>(&mut self) -> Option<&mut A>
+                where
+                    A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
+                {
+                    if #det::get(self) != A::TAG || !A::WRITABLE {
+                        return None;
+                    }
+                    let len = A::arm_len(self.payload())?;
+                    Some(unsafe { &mut *A::from_raw_mut((self as *mut Self).cast::<u8>().add(#head), len) })
+                }
+            }
+        });
         let match_arms = arms.iter().map(|a| {
             let (arm, path) = (&a.name, arm_path(&a.ty));
             quote!(#module::#en_ref::#arm($a) => { $(type $A<S> = #path<S>;)? $body })
@@ -870,24 +886,25 @@ impl Gen<'_> {
         let selects = self.select(|a| {
             let (arm, ty) = (&a.name, &a.ty);
             let got = if declared(a) {
-                quote! {
-                    // SAFETY: an arm this declares is plain data, in the storage
-                    // and aligned there: asserted below
-                    unsafe { &*b.as_ptr().cast::<#ty>() }
-                }
+                quote!(#vs::cast_plain::<#ty>(b).expect("an arm in the storage, aligned there: asserted below"))
             } else {
-                quote! {
-                    #vs::from_bytes::<<#ty as #vs::CountedHead>::Of<St>>(b)
-                        .map_err(|err| #vs::ArmError::Bad { tag: #t_tag, err })?
-                }
+                quote! {{
+                    type A<S> = <#ty as #vs::CountedHead>::Of<S>;
+                    let len = <A<S> as #vs::SelfSized>::len_in(b)
+                        .map_err(|err| #vs::ArmError::Bad { tag: #t_tag, err })?;
+                    let b = &b[..len];
+                    assert!(#vs::fits::<A<S>>(b), "as len_in() said");
+                    unsafe { &*<A<S> as #vs::Unsized>::from_raw(b.as_ptr(), len) }
+                }}
             };
             quote!(Ok(#en_ref::#arm(#got)))
         });
         // a family is SelfSized in each state, not over every one
-        let counted_in_st = arms.iter().filter(|a| !declared(a)).map(|a| {
+        let counted_in_s = arms.iter().filter(|a| !declared(a)).map(|a| {
             let ty = &a.ty;
-            quote!(<#ty as #vs::CountedHead>::Of<St>: #vs::SelfSized,)
+            quote!(<#ty as #vs::CountedHead>::Of<S>: #vs::SelfSized,)
         });
+        let st_use_s = stated.then(|| quote!(, S));
         let news = arms.iter().map(|a| {
             let arm = &a.name;
             quote!(#ev::#arm(x) => Self::from_arm(x),)
@@ -948,7 +965,7 @@ impl Gen<'_> {
                     /// The arm the tag selects: Err if the tag isn't one of ours, or the
                     /// arm's header says it's longer than the storage holds.
                     #vis fn get(&self) -> Result<#en_ref<'_ #unvalidated>, #vs::ArmError<#tag_enum>> {
-                        self.arm_in::<#vs::Unvalidated>()
+                        self.arm_in()
                     }
 
                     /// Validated, if its arm fits in the storage: get()'s check, kept. A
@@ -1035,10 +1052,11 @@ impl Gen<'_> {
                     unsafe { &*(self as *const Self).cast::<[u8; #s_size]>() }
                 }
 
-                /// The arm the tag selects, in state St: get()'s, in either.
-                fn arm_in<St: #vs::State>(&self) -> Result<#en_ref<'_ #st_use>, #vs::ArmError<#tag_enum>>
+                /// The arm the tag selects, in its state, S: get()'s, in either.
+                fn arm_in(&self) -> Result<#en_ref<'_ #st_use_s>, #vs::ArmError<#tag_enum>>
                 where
-                    #(#counted_in_st)*
+                    S: #vs::State,
+                    #(#counted_in_s)*
                 {
                     let t: #tag_ty = #det::get(&self.0);
                     let b = &self.as_bytes()[#payload_offset..];
@@ -1056,7 +1074,7 @@ impl Gen<'_> {
                 /// The arm the tag selects - Err(the tag) if it isn't one of ours.
                 /// Validated, every arm fits in the storage.
                 #vis fn get(&self) -> Result<#en_ref<'_ #validated>, #tag_enum> {
-                    self.arm_in::<#vs::Validated>().map_err(|e| match e {
+                    self.arm_in().map_err(|e| match e {
                         #vs::ArmError::Unknown(t) => t,
                         err => panic!(#doesnt_fit),
                     })

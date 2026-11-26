@@ -64,7 +64,7 @@ use crate::util::projections::VolatilePublish;
 use crate::util::rcu::{self, RcuArray, ReadGuard};
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::thin::{ThinBox, ThinMut, ThinRef};
-use crate::util::vstructs::Head;
+use crate::util::vstructs::{Head, Unvalidated};
 use crate::{field, message, new_lock, prt, published};
 use cstruct_macros::{bitfield, BitfieldMembers, Init, MaybeZeroable, SelfSized};
 use nestify::nest;
@@ -94,7 +94,7 @@ pub struct JournalReplay {
     pub ignore_blacklisted: bool,
     pub ignore_not_dirty: bool,
     /* must be last: */
-    pub j: Jset,
+    pub j: Jset<Unvalidated>,
 }
 
 nest! {
@@ -959,11 +959,11 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
             return fs.throw(Errcode::journal_rewind_no_overwrites);
         }
 
-        for entry in j.entries() {
+        for entry in j.start.iter() {
             let rewind = seq_rewound && entry.level == 0 && !btree_id_is_alloc(entry.btree_id.into());
             let entry_keys = match entry.typed() {
-                Ok(JsetEntryRef::btree_keys(k)) if !rewind => k.entries(),
-                Ok(JsetEntryRef::overwrite(k))  if rewind  => k.entries(),
+                Ok(JsetEntryRef::btree_keys(k)) if !rewind => k.start.iter(),
+                Ok(JsetEntryRef::overwrite(k))  if rewind  => k.start.iter(),
                 _ => continue,
             };
 

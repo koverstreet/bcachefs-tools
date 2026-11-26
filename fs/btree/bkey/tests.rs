@@ -7,7 +7,7 @@ use crate::format::{Bkey, BkeyType};
 use crate::posix::inode_format::InodeGeneration;
 use crate::snapshots::format::{Snapshot, Subvolume};
 use crate::types::Le32;
-use crate::util::vstructs::{len_at, plain_bytes, plain_bytes_mut, ArmRef, VStructError, Validated};
+use crate::util::vstructs::{len_at, plain_bytes, plain_bytes_mut, ArmRef, Unvalidated, VStructError};
 
 /// A snapshot key from before depth, skip and btime - 24 bytes of its 64 -
 /// reads as a snapshot: the fields it has as they are, the rest zero, not
@@ -60,8 +60,8 @@ fn bkey_typed_short_values() {
 fn bkey_unfloored() {
     let b = [0u64; 3];
     let b = plain_bytes(&b);
-    assert!(<Snapshot<Validated> as ArmRef>::arm_ref(&b[..16]).is_none());
-    assert!(<Snapshot<Validated> as ArmRef>::arm_ref(&b[..24]).is_some());
+    assert!(<Snapshot<Unvalidated> as ArmRef>::arm_ref(&b[..16]).is_none());
+    assert!(<Snapshot<Unvalidated> as ArmRef>::arm_ref(&b[..24]).is_some());
 }
 
 /// A subvolume key from before fs_path_parent - 16 bytes of its 48 - edited

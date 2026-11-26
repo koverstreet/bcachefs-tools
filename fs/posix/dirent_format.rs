@@ -20,7 +20,7 @@
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{AnyKeySC, BkeySC, BkeyVal, ValidateFlags, BkeyValidateFrom};
-use crate::util::vstructs::{cast_plain, plain_bytes, Unvalidated};
+use crate::util::vstructs::{cast_plain, plain_bytes, State, Unvalidated};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey_methods::{self, SetError};
 use crate::btree::iter::TransBkey;
@@ -34,7 +34,7 @@ use crate::types::{Le32, Le64};
 use crate::util::os_str::{OsStr, OsStrExt};
 use crate::util::Printbuf;
 use core::mem::offset_of;
-use cstruct_macros::{bitfield, MaybeZeroable, Plain, TypeInfo, SizedVal, BitfieldMembers};
+use cstruct_macros::{bitfield, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
 use zerocopy::byteorder::little_endian as le;
 
@@ -52,7 +52,8 @@ use zerocopy::byteorder::little_endian as le;
  */
 nest! {
     #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]*
-    #[derive(SizedVal, BitfieldMembers)]
+    #[sized_val]
+    #[derive(BitfieldMembers)]
     #[repr(C, align(8))]
     pub struct Dirent {
         pub v: Val,
@@ -85,6 +86,7 @@ nest! {
         },
 
         #>[repr(C, packed)]
+        #>[derive(Plain)]
         pub name_block: pub union DirentNameBlock {
             #>[repr(C)]
             #>[derive(Plain)]
@@ -99,7 +101,6 @@ nest! {
                 pub d_cf_name_len: le::U16,
                 pub d_names: [u8; 0],
             },
-            pub d_name: [u8; 0],
         },
     }
 }
@@ -119,7 +120,7 @@ pub enum DirentTarget {
     Subvol { child: u32, parent: u32 },
 }
 
-impl Dirent {
+impl<S: State> Dirent<S> {
     /// The inode number the dirent points at. Meaningless for a DT_SUBVOL
     /// dirent, which keeps subvolume IDs in the same space.
     pub fn d_inum(&self) -> u64 {
@@ -138,7 +139,9 @@ impl Dirent {
             DirentTarget::Inode(self.d_inum())
         }
     }
+}
 
+impl Dirent {
     /// Set the subvolume a DT_SUBVOL dirent lives in.
     pub fn set_parent_subvol(&mut self, subvol: u32) {
         assert_eq!(self.d_type() as u32, DT_SUBVOL);

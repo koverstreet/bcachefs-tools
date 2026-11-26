@@ -4,7 +4,7 @@
 
 use crate::format::Val;
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bch_enum, whole, MaybeZeroable, Plain, TypeInfo, SizedVal};
+use cstruct_macros::{bch_enum, whole, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 /* KEY_TYPE_quota: */
 #[bch_enum(open)]
@@ -32,7 +32,8 @@ pub struct bch_quota_counter {
 }
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Quota {
     pub v: Val,
     pub c: [bch_quota_counter; QuotaCounter::NR as usize],

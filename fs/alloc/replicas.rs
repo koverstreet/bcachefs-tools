@@ -32,13 +32,13 @@ use crate::format::{BKEY_PTRS_MAX, DataType, DataTypes, MetadataVersion, Sb, SbF
 use crate::fs::{Fs, FsFlag, SbLockGuard};
 use crate::init::{dev::{DevsList, DevsMask}, passes::RecoveryPass};
 use crate::os::kernel::{cold_path, likely};
-use crate::sb::io::{entries_end, SbFieldOps, SbResize, SbSection, SbState};
+use crate::sb::io::{SbFieldOps, SbResize, SbSection, SbState};
 use crate::sb::members::member_exists;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::rcu::read_lock;
-use crate::util::vstructs::{bytes_of_mut, cast_plain_mut, Head, State, Unsized, Unvalidated,
-    Validated};
+use crate::util::vstructs::{bytes_of_mut, cast_plain_mut, unvalidated_mut, ArmRef, Head, Restate,
+    State, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::bch_enum;
 
@@ -291,23 +291,15 @@ pub(crate) fn bkey_replicas_acct(fs: &Fs, k: BkeySC<'_>, data_type: DataType) ->
 
 // ── The superblock's entries ─────────────────────────────────────────────
 
-/// A section's entries, walked: up to the zeroes after the last.
-fn up_to_zeroes<'a, E: ?Sized + 'a>(entries: impl Iterator<Item = &'a E>) -> impl Iterator<Item = SbEntry<'a>>
-where
-    &'a E: Into<SbEntry<'a>>,
-{
-    entries.map(Into::into).take_while(|e: &SbEntry<'_>| e.data_type != DataType::free)
-}
-
 /// The entries of a replicas section as read: as far as they go - the zeroes
 /// after the last, or one that doesn't fit.
 fn v1_entries(f: &SbFieldReplicas<Unvalidated>) -> impl Iterator<Item = SbEntry<'_>> {
-    up_to_zeroes(f.entries().map_while(Result::ok))
+    f.start.iter().map_while(Result::ok).map(Into::into)
 }
 
 /// v1_entries(), of replicas_v0.
 fn v0_entries(f: &SbFieldReplicasV0<Unvalidated>) -> impl Iterator<Item = SbEntry<'_>> {
-    up_to_zeroes(f.entries().map_while(Result::ok))
+    f.start.iter().map_while(Result::ok).map(Into::into)
 }
 
 /// Replicas' entries, if the superblock has the section, else replicas_v0's.
@@ -328,8 +320,8 @@ pub trait SbReplicas: State + Sized {
 
 impl SbReplicas for Validated {
     fn sb_entries(sb: &Sb) -> impl Iterator<Item = SbEntry<'_>> {
-        v1_or_v0(sb.field::<SbFieldReplicas>().map(|f| up_to_zeroes(f.entries())),
-                 || sb.field::<SbFieldReplicasV0>().map(|f| up_to_zeroes(f.entries())))
+        v1_or_v0(sb.field::<SbFieldReplicas>().map(|f| f.start.iter().map(Into::into)),
+                 || sb.field::<SbFieldReplicasV0>().map(|f| f.start.iter().map(Into::into)))
     }
 }
 
@@ -631,11 +623,11 @@ impl ReplicasCpu {
     /// room.
     fn to_sb(&self, sb: &mut (impl SbResize + ?Sized)) -> bool {
         /// Section @F, resized, the other one deleted: its entries' bytes.
-        fn section<'a, F: SbSection<Arm: Unsized + 'a> + ?Sized>(sb: &'a mut (impl SbResize + ?Sized), u64s: u32,
+        fn section<'a, F: SbSection<Arm: Restate + 'a> + ?Sized>(sb: &'a mut (impl SbResize + ?Sized), u64s: u32,
                                                                other: SbFieldType) -> Option<&'a mut [u8]> {
             sb.field_resize::<F>(u64s)?;
             sb.field_delete(other);
-            Some(&mut bytes_of_mut(sb.field_mut::<F>().expect("just resized"))[SECTION_HEAD..])
+            Some(&mut bytes_of_mut(unsafe { unvalidated_mut(sb.field_mut::<F>().expect("just resized")) })[SECTION_HEAD..])
         }
 
         /// @e as the section has it: v0's entries have no nr_required, the
@@ -759,7 +751,7 @@ impl SbFieldOps for SbFieldReplicas<Validated> {
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        entries_end::<ReplicasEntryV1<Unvalidated>>(b, SECTION_HEAD, |e| e.data_type != DataType::free)
+        Some(SECTION_HEAD + SbFieldReplicas::<Unvalidated>::arm_ref(b)?.start.entries_len())
     }
 }
 
@@ -775,7 +767,7 @@ impl SbFieldOps for SbFieldReplicasV0<Validated> {
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        entries_end::<ReplicasEntryV0<Unvalidated>>(b, SECTION_HEAD, |e| e.data_type != DataType::free)
+        Some(SECTION_HEAD + SbFieldReplicasV0::<Unvalidated>::arm_ref(b)?.start.entries_len())
     }
 }
 
@@ -1183,7 +1175,7 @@ mod tests {
             // a u64 more: past the whole entry, 3 bytes, the start of one
             // claiming 20 devices
             let f = sb.field_resize::<V0>(2).unwrap();
-            bytes_of_mut(f)[SECTION_HEAD + 3..][..2].copy_from_slice(&[BTREE.0 as u8, 20]);
+            bytes_of_mut(unsafe { unvalidated_mut(f) })[SECTION_HEAD + 3..][..2].copy_from_slice(&[BTREE.0 as u8, 20]);
 
             let flags = if write { ValidateFlags::write } else { ValidateFlags::empty() };
             let mut err = Printbuf::new();

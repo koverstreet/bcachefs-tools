@@ -17,6 +17,16 @@ use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 /// A key in the write buffer, over its u64s.
 type KeyRoom = DstRoom<BtreeWriteBufferedKey>;
 
+/// The key at the front of @u64s, on the buffer's word: its u64s are keys,
+/// each written whole from a Validated one.
+fn key_room(u64s: &[u64]) -> &KeyRoom {
+    unsafe { KeyRoom::from_elems_unchecked(u64s) }
+}
+
+fn key_room_mut(u64s: &mut [u64]) -> &mut KeyRoom {
+    unsafe { KeyRoom::from_elems_mut_unchecked(u64s) }
+}
+
 /// Its size in the write buffer: the key, and its journal seq.
 pub(super) fn wb_key_u64s(k: &Bkey) -> usize {
     usize::from(k.u64s) + SEQ_U64S
@@ -42,6 +52,8 @@ impl KeysLiveWriter {
 /// A write buffer's keys, as the journal intake stages them: each a
 /// BtreeWriteBufferedKey, its journal seq then the key, as many u64s as
 /// the key has. A seq of 0 is a key flushed, or dropped as a duplicate.
+/// Its u64s are written only from Validated keys - push(), or another
+/// buffer's - so they're read back as Validated ones.
 ///
 /// What changes its length or capacity takes the KeysLive its lock
 /// publishes them in, and sets it.
@@ -90,7 +102,7 @@ impl WbKeys {
     }
 
     pub(super) fn key(&self, idx: usize) -> &BtreeWriteBufferedKey {
-        KeyRoom::from_elems(&self.0[idx..self.next(idx)])
+        key_room(&self.0[idx..self.next(idx)])
     }
 
     fn next(&self, idx: usize) -> usize {
@@ -107,7 +119,7 @@ impl WbKeys {
 
     pub(super) fn get_mut(&mut self, idx: usize) -> &mut BtreeWriteBufferedKey {
         let end = self.next(idx);
-        KeyRoom::from_elems_mut(&mut self.0[idx..end])
+        key_room_mut(&mut self.0[idx..end])
     }
 
     /// The keys at @a and @b, which are different keys.
@@ -124,7 +136,7 @@ impl WbKeys {
             let (l, r) = self.0.split_at_mut(a);
             (&mut r[..a_end - a], &mut l[b..b_end])
         };
-        (KeyRoom::from_elems_mut(a), KeyRoom::from_elems_mut(b))
+        (key_room_mut(a), key_room_mut(b))
     }
 
     /// @k, from journal entry @seq, in room the caller checked.
@@ -240,7 +252,7 @@ impl<'a> Shard<'a> {
         let u64s = SEQ_U64S + usize::from(unsafe { (*k.add(SEQ_U64S).cast::<Bkey>()).u64s });
         assert!(idx + u64s <= self.len, "write buffer key at {idx} of {} u64s overruns the {}", u64s, self.len);
 
-        KeyRoom::from_elems_mut(unsafe { core::slice::from_raw_parts_mut(k, u64s) })
+        key_room_mut(unsafe { core::slice::from_raw_parts_mut(k, u64s) })
     }
 }
 

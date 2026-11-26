@@ -379,7 +379,7 @@ impl BkeyOps for BtreePtrV2 {
     fn compat(_btree: Btree, _version: MetadataVersion, big_endian: bool,
                                _write: bool, k: BkeyS<'_>) {
         let Some(mut bp) = k.arm::<BtreePtrV2>() else { return };
-        let Some(v) = <BtreePtrV2 as ArmRef>::arm_mut(bp.val_bytes_mut()) else { return };
+        let Some(v) = <BtreePtrV2<Unvalidated> as ArmRef>::arm_mut(bp.val_bytes_mut()) else { return };
 
         if big_endian != cfg!(target_endian = "big") {
             let mut min_key = v.min_key;

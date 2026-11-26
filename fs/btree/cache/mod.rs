@@ -112,7 +112,7 @@ use crate::btree::node::{BtreeNode, BtreeNodeFlags, NodeContents};
 use crate::btree::FsBtree;
 use crate::c;
 use crate::data::extents_format::BtreePtrV2;
-use crate::data_structures::{dst_room::DstRoom, fast_list::FastList};
+use crate::data_structures::{dst_room::{DstRoom, Storage}, fast_list::FastList};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{btree_node, BkeyType, Btree};
@@ -414,7 +414,7 @@ pub fn btree_ptr_hash_val<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> u64 {
 /// btree_ptr_hash_val() of a node's own key, which has room past its end: a
 /// v1's first value u64, there or not, as C reads it - a fake root's key has
 /// no value, and its identity is the u64 past it.
-pub fn node_key_hash_val(k: &DstRoom<BkeyI>) -> u64 {
+pub fn node_key_hash_val<B: Storage<Elem = u64>>(k: &DstRoom<BkeyI, B>) -> u64 {
     match k.k.key_type() {
         BkeyType::btree_ptr => k.elems()[BKEY_U64S],
         _ => btree_ptr_hash_val(BkeySC::from(&**k)),

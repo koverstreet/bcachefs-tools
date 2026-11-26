@@ -496,7 +496,7 @@ use crate::opts::data_type_str;
 use crate::os::kernel::{unlikely, READ, WRITE};
 use crate::util::backtrace::prt_current_backtrace;
 use crate::util::rcu::read_lock;
-use crate::util::vstructs::{ArmRef, Unvalidated};
+use crate::util::vstructs::{InPlace, Unvalidated, Validated};
 use crate::util::{varint, Join, Printbuf, ToText};
 use crate::{bkey_fsck_err_on, btree_trans, prt};
 
@@ -541,6 +541,15 @@ macro_rules! alloc_unpacked {
                 let [$($name),*] = v;
                 $(self.$name = $name.try_into().ok()?;)*
                 Some(self)
+            }
+
+            /// Its fields, laid out as alloc_v4_to_text() lays out a v4's.
+            fn to_text(&self, out: &mut Printbuf) {
+                prt!(out, "\ngen {} oldest_gen {} data_type ", self.generation, self.oldest_gen);
+                DataType(self.data_type.into()).to_text(out);
+                prt!(out, "\njournal_seq          {}\n", self.journal_seq);
+                prt!(out, "need_discard         {}\n", u8::from(self.need_discard));
+                $(prt!(out, "{:<21}{}\n", stringify!($name), self.$name);)*
             }
         }
     };
@@ -635,13 +644,12 @@ fn alloc_v1_val_u64s(a: &Alloc<Unvalidated>) -> usize {
 
 /// Alloc key @k, of whatever version, as a current one - one that isn't an
 /// alloc key, the slot of a bucket without one, as a zeroed one:
-pub fn alloc_to_v4<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> AllocV4 {
-    let k = k.as_read();
+pub fn alloc_to_v4<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> AllocV4 {
     // A v4 by its length: fields past it are zero, as written before they
     // existed. Not by BACKPOINTERS_START - a key widened without updating
     // it has fields written past it since
-    let mut a = AllocV4::val_copy_pad(k).unwrap_or_else(|| {
-        let u = AllocUnpacked::new(k);
+    let mut a = AllocV4::val_copy_pad(k.as_sc()).unwrap_or_else(|| {
+        let u = AllocUnpacked::new(k.as_read());
         let mut a = AllocV4::default();
         a.journal_seq_nonempty = u.journal_seq;
         a.set_need_discard(u.need_discard);
@@ -727,7 +735,7 @@ fn alloc_v1_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 
 fn alloc_v4_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 
-    let a = AllocV4::val_copy_pad(v.k).expect("an alloc_v4");
+    let a = v.k.arm::<AllocV4>().expect("an alloc_v4").v();
     let (want, have) = (a.u64s_noerror(), v.k.k.val_u64s());
 
     bkey_fsck_err_on!(v, want > have, alloc_v4_val_size_bad, "bad val size ({want} > {have})")?;
@@ -750,7 +758,7 @@ fn alloc_v4_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
                           "invalid io_time[{name}]: {}, max {}", a.io_time[rw], LRU_TIME_MAX)?;
     }
 
-    let (stripe, dirty, cached, refcount) = (a.stripe_sectors, a.dirty_sectors, a.cached_sectors, a.stripe_refcount);
+    let (stripe, dirty, cached, refcount) = (a.stripe_sectors(), a.dirty_sectors, a.cached_sectors, a.stripe_refcount);
     match a.data_type() {
         DataType::free | DataType::need_gc_gens | DataType::need_discard =>
             bkey_fsck_err_on!(v, stripe != 0 || dirty != 0 || cached != 0 || refcount != 0,
@@ -766,9 +774,10 @@ fn alloc_v4_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
     }
 }
 
+/// An alloc key before v4, as it unpacks: what that version has.
 #[cold]
-fn alloc_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-    alloc_v4_to_text(out, fs, k, &alloc_to_v4(k));
+fn alloc_to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    AllocUnpacked::new(k).to_text(out);
 }
 
 impl BkeyOps for Alloc {
@@ -816,8 +825,7 @@ impl BkeyOps for AllocV4 {
 
     #[cold]
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let a = AllocV4::val_copy_pad(k).expect("an alloc_v4");
-        alloc_v4_to_text(out, fs, k, &a);
+        alloc_v4_to_text(out, fs, k, k.arm::<AllocV4>().expect("an alloc_v4").v());
     }
 
     /// Each field in the value's bytes byte swapped - only those the value has:
@@ -847,7 +855,8 @@ impl BkeyOps for AllocV4 {
 
 /// @a, read from alloc key @k: what's printed of a v4's later fields depends
 /// on @k's length, whatever its version.
-fn alloc_v4_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>, a: &AllocV4) {
+fn alloc_v4_to_text<S: InPlace>(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>,
+                                a: &AllocV4<S>) {
     let has = |at: usize, len: usize| k.k.val_bytes() >= at + len;
     let ca = fs.and_then(|fs| fs.dev_get(k.k.p.inode as u32));
 
@@ -855,13 +864,13 @@ fn alloc_v4_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalid
     a.data_type().to_text(out);
     prt!(out, "\njournal_seq_nonempty {}\n", { a.journal_seq_nonempty });
     if has(offset_of!(AllocV4, repr.journal_seq_empty), size_of::<u64>()) {
-        prt!(out, "journal_seq_empty    {}\n", { a.journal_seq_empty });
+        prt!(out, "journal_seq_empty    {}\n", a.journal_seq_empty());
     }
     prt!(out, "need_discard         {}\n", u8::from(a.need_discard()));
     prt!(out, "need_inc_gen         {}\n", u8::from(a.need_inc_gen()));
     prt!(out, "dirty_sectors        {}\n", { a.dirty_sectors });
     if has(offset_of!(AllocV4, repr.stripe_sectors), size_of::<u32>()) {
-        prt!(out, "stripe_sectors       {}\n", { a.stripe_sectors });
+        prt!(out, "stripe_sectors       {}\n", a.stripe_sectors());
     }
     prt!(out, "cached_sectors       {}\n", { a.cached_sectors });
     prt!(out, "stripe_refcount      {}\n", { a.stripe_refcount });
@@ -873,14 +882,15 @@ fn alloc_v4_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalid
     prt!(out, "bp_start          {}\n", a.backpointers_start());
 }
 
-impl AllocV4 {
+/// Any alloc_v4, in place or whole - the struct reaches these too.
+impl<S: InPlace> AllocV4<S> {
     pub(crate) fn data_type(&self) -> DataType {
         self.data_type.get()
     }
 
     /// u32s added as C's, wrapping.
     pub(crate) fn sectors_dirty(&self) -> i64 {
-        i64::from(self.stripe_sectors.wrapping_add(self.dirty_sectors))
+        i64::from(self.stripe_sectors().wrapping_add(self.dirty_sectors))
     }
 
     fn sectors(&self) -> i64 {
@@ -968,7 +978,9 @@ impl AllocV4 {
             DataType::free
         }
     }
+}
 
+impl AllocV4 {
     pub fn set_data_type(&mut self, t: DataType) {
         let t = self.alloc_data_type(t);
         self.data_type.set(t);
@@ -1279,11 +1291,8 @@ fn is(t: DataType) -> impl Fn(&AllocV4) -> bool {
 
 /// @k's value, all of today's alloc_v4, to edit - None if it's another
 /// type, or a v4 shorter than today's.
-fn alloc_v4_whole_mut(k: BkeyS<'_>) -> Option<&mut AllocV4> {
-    if !k.k.key_type().is::<AllocV4>() {
-        return None;
-    }
-    <AllocV4 as ArmRef>::arm_mut(k.into_val_bytes_mut())
+fn alloc_v4_whole_mut(k: &mut BkeyI) -> Option<&mut AllocV4> {
+    k.arm::<AllocV4>()?.v_mut().whole_mut()
 }
 
 /// A copy of the trigger's new key as it's been edited, header @k and value
@@ -1451,7 +1460,7 @@ fn trigger_alloc(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result
         copy = alloc_to_v4(BkeySC::from(&op.new));
         &mut copy
     } else {
-        match alloc_v4_whole_mut(op.new.as_s()) {
+        match alloc_v4_whole_mut(op.new.as_mut()) {
             Some(a) => a,
             None => {
                 let mut msg = fs.log().msg();

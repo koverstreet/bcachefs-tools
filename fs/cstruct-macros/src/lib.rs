@@ -231,12 +231,11 @@ pub fn derive_self_sized(input: proc_macro::TokenStream) -> proc_macro::TokenStr
     expand("#[derive(SelfSized)]", || vstructs::derive_self_sized(input.into()))
 }
 
-/// `#[derive(SizedVal)]`: a key value that's itself in place, any bytes of it
-/// a valid one - btree/bkey/types.rs's SizedVal, what a sized key type's
-/// value is.
-#[proc_macro_derive(SizedVal)]
-pub fn derive_sized_val(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    expand("#[derive(SizedVal)]", || vstructs::derive_sized_val(input.into()))
+/// `#[sized_val]`, before the derives, on a key value that's itself in place:
+/// X<S>, the struct generic over its state - see vstructs.rs.
+#[proc_macro_attribute]
+pub fn sized_val(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand("#[sized_val]", || vstructs::sized_val(attr.into(), item.into()))
 }
 
 /// `#[derive(View)]`: a projection for each field, on util/vstructs.rs's

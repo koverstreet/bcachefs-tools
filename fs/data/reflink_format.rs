@@ -5,10 +5,11 @@
 use crate::data::extents_format::{bch_extent_entry, InlineDataCsum};
 use crate::format::Val;
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, SizedVal};
+use cstruct_macros::{bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal, BitfieldMembers)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct ReflinkP {
     pub v: Val,
     #[members]

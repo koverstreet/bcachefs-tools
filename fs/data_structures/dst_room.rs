@@ -14,8 +14,10 @@
 
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use crate::util::alloc::{flags, AlignedBox, Alloc, AllocError, AllocGfp, Box, Flags, Global};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, DstHead, Plain, SelfSized};
+use crate::data_structures::{array_vec::LenUint, inline_vec::InlineVec};
+use crate::util::alloc::{flags, AlignedBox, Alloc, AllocError, AllocGfp, Box, Flags, Global, Vec};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, write_counted, AnyBytes, CountedHead, DstHead,
+    InState, LastField, Plain, SelfSized, Unsized, Validated};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
 #[repr(transparent)]
@@ -86,6 +88,115 @@ impl<T: ?Sized, E: Plain + Copy + Zeroable, const A: usize> DstRoom<T, AlignedBo
         new[..keep].copy_from_slice(&self.buf[..keep]);
         self.buf = new;
         Ok(())
+    }
+}
+
+/// As many elements as it has: what's in it, within its capacity.
+impl<E: Plain, A: AllocGfp, L: LenUint> Storage for Vec<E, A, L> {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        self
+    }
+}
+
+impl<E: Plain, const N: usize, L: LenUint, A: Alloc + Copy> Storage for InlineVec<E, N, L, A> {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        self
+    }
+}
+
+/// A Storage as long as what's in it, within its capacity: a Vec's, an
+/// InlineVec's - what a List that grows keeps its words in.
+pub trait VecStorage: Storage + Default {
+    fn capacity(&self) -> usize;
+
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError>;
+
+    /// @n more, zeroed, if there's room for them: None, never a reallocation,
+    /// if there isn't.
+    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [Self::Elem]>;
+
+    fn extend_from_slice(&mut self, s: &[Self::Elem]) -> Result<(), AllocError>;
+
+    fn truncate(&mut self, len: usize);
+}
+
+impl<E: Plain + Copy + Zeroable, A: AllocGfp, L: LenUint> VecStorage for Vec<E, A, L> {
+    fn capacity(&self) -> usize {
+        Vec::capacity(self)
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        Vec::reserve(self, additional)
+    }
+
+    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
+        self.extend_zeroed_within_capacity(n)
+    }
+
+    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
+        Vec::extend_from_slice(self, s)
+    }
+
+    fn truncate(&mut self, len: usize) {
+        Vec::truncate(self, len)
+    }
+}
+
+impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for InlineVec<E, N, L> {
+    fn capacity(&self) -> usize {
+        InlineVec::capacity(self)
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        InlineVec::reserve(self, additional)
+    }
+
+    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
+        let len = self.len();
+        if n > self.capacity() - len {
+            return None;
+        }
+        for _ in 0..n {
+            self.push(zeroed()).expect("within its capacity");
+        }
+        Some(&mut self[len..])
+    }
+
+    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
+        self.reserve(s.len())?;
+        s.iter().try_for_each(|&e| self.push(e))
+    }
+
+    fn truncate(&mut self, len: usize) {
+        InlineVec::truncate(self, len)
+    }
+}
+
+impl<S: ?Sized + Storage> Storage for &mut S {
+    type Elem = S::Elem;
+
+    fn elems(&self) -> &[S::Elem] {
+        (**self).elems()
+    }
+
+    fn elems_mut(&mut self) -> &mut [S::Elem] {
+        (**self).elems_mut()
+    }
+
+    fn grow(&mut self, n: usize) -> &mut [S::Elem] {
+        (**self).grow(n)
     }
 }
 
@@ -164,28 +275,89 @@ impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> InlineOrBoxed<E
 
 impl<T: ?Sized, E: Plain> DstRoom<T, [E]> {
     /// @buf as a room, holding what it holds.
-    pub fn from_elems(buf: &[E]) -> &Self {
+    ///
+    /// # Safety
+    /// @buf holds a T, in T's state.
+    pub unsafe fn from_elems_unchecked(buf: &[E]) -> &Self {
         unsafe { &*(core::ptr::from_ref(buf) as *const Self) }
     }
 
-    pub fn from_elems_mut(buf: &mut [E]) -> &mut Self {
-        unsafe { &mut *Self::from_elems_raw(buf) }
+    /// from_elems_unchecked(), mutably.
+    ///
+    /// # Safety
+    /// As from_elems_unchecked()'s.
+    pub unsafe fn from_elems_mut_unchecked(buf: &mut [E]) -> &mut Self {
+        unsafe { &mut *(core::ptr::from_mut(buf) as *mut Self) }
+    }
+}
+
+/// @h written at the front of @elems: what a T's head there says it is.
+fn write_head<H: Plain, E: Plain>(elems: &mut [E], h: H) {
+    plain_bytes_mut(elems)[..size_of::<H>()].copy_from_slice(plain_bytes(&h));
+}
+
+impl<T: ?Sized + SelfSized + DstHead, B: Storage> DstRoom<T, B>
+where
+    T::Head: Default + Plain,
+{
+    /// @buf as a room, T's empty value - its head's Default - at its front:
+    /// of storage it owns, or borrows.
+    pub fn init_storage(mut buf: B) -> Self {
+        write_head(buf.elems_mut(), T::Head::default());
+        DstRoom { _t: PhantomData, buf }
+    }
+}
+
+impl<T, B> DstRoom<T, B>
+where
+    T: ?Sized + Unsized + DstHead<Head: CountedHead + Plain>,
+    B: ?Sized + Storage,
+{
+    /// T made of @head and the elements it counts, @tail, zeroes past them:
+    /// as from_arm_tailed() makes an arm. Panics if they aren't as many as
+    /// @head says, or the room can't hold them.
+    pub fn set_counted(&mut self, head: T::Head, tail: &[<T as Unsized>::Elem]) {
+        let b = plain_bytes_mut(self.buf.elems_mut());
+        b.fill(0);
+        write_counted::<T>(b, &head, tail).unwrap_or_else(|e| panic!("{e}, in its room"));
+    }
+}
+
+impl<T: ?Sized + LastField, B: ?Sized + Storage> DstRoom<T, B> {
+    /// Its T's last field's room: the storage past its sized fields - what
+    /// the last field grows into, growing its T.
+    pub fn last_mut(&mut self) -> DstRoom<T::Last, &mut [B::Elem]> {
+        let elem = size_of::<B::Elem>();
+        const { assert!(T::LAST_AT % size_of::<B::Elem>() == 0, "a last field between a room's elements") };
+        DstRoom { _t: PhantomData, buf: &mut self.buf.elems_mut()[T::LAST_AT / elem..] }
+    }
+}
+
+impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoom<T, &'a mut [E]> {
+    /// Its first @n elements, as a room holding its T: past them isn't the
+    /// T's to grow into. Panics if the T is longer.
+    pub fn cut(self, n: usize) -> Self {
+        let have = size_of_val::<T>(&self);
+        let room = &mut self.buf[..n];
+        assert!(have <= size_of_val(room), "a room cut to {} bytes, its T {have}", size_of_val(room));
+        DstRoom { _t: PhantomData, buf: room }
     }
 
-    /// @buf as a room: for a box of [E] made one.
-    pub fn from_elems_raw(buf: *mut [E]) -> *mut Self {
-        buf as *mut Self
+    /// Its T, for as long as it was lent: the room given up.
+    pub fn into_mut(self) -> &'a mut T {
+        let () = Self::ALIGNED;
+        unsafe { &mut *T::from_thin(self.buf.as_mut_ptr().cast()).cast_mut() }
     }
 }
 
 /// T's empty value - its head's Default - and the rest room for it to grow
 /// into.
-impl<T: ?Sized + SelfSized + DstHead, E: Plain, const N: usize> Default for DstRoom<T, [E; N]>
+impl<T: ?Sized + SelfSized + DstHead, E: Plain + Zeroable, const N: usize> Default for DstRoom<T, [E; N]>
 where
     T::Head: Default + Plain,
 {
     fn default() -> Self {
-        let mut r: Self = DstRoom { _t: PhantomData, buf: unsafe { core::mem::zeroed() } };
+        let mut r: Self = DstRoom { _t: PhantomData, buf: zeroed() };
         r.set_head(T::Head::default());
         r
     }
@@ -225,6 +397,8 @@ impl<T: ?Sized, B: ?Sized + Storage> DstRoom<T, B> {
 
     /// All of its storage, grown to room for @n elements if it grows:
     /// Storage::grow().
+    ///
+    /// XXX: known soundness issue w.r.t. value type, as elems_mut()'s.
     pub fn grow(&mut self, n: usize) -> &mut [B::Elem] {
         Storage::grow(&mut self.buf, n)
     }
@@ -235,6 +409,8 @@ impl<T: ?Sized, B: ?Sized + Storage> DstRoom<T, B> {
         self.buf.elems()
     }
 
+    /// XXX: known soundness issue w.r.t. value type: any elements written
+    /// under a T in T's state - Validated, if T is.
     pub fn elems_mut(&mut self) -> &mut [B::Elem] {
         self.buf.elems_mut()
     }
@@ -244,8 +420,10 @@ impl<T: ?Sized, B: ?Sized + Storage> DstRoom<T, B> {
         &self.buf
     }
 
-    pub fn storage_mut(&mut self) -> &mut B {
-        &mut self.buf
+    /// The same room, lent: its elements, holding its T - what's passed on,
+    /// as BorrowedCursor::reborrow() passes a cursor on.
+    pub fn reborrow(&mut self) -> DstRoom<T, &mut [B::Elem]> {
+        DstRoom { _t: PhantomData, buf: self.buf.elems_mut() }
     }
 }
 
@@ -260,7 +438,7 @@ impl<T: ?Sized + SelfSized, B: ?Sized + Storage> DstRoom<T, B> {
         T: DstHead,
         T::Head: Plain,
     {
-        plain_bytes_mut(self.buf.elems_mut())[..size_of::<T::Head>()].copy_from_slice(plain_bytes(&h));
+        write_head(self.buf.elems_mut(), h);
     }
 }
 
@@ -275,8 +453,7 @@ impl<T: ?Sized + SelfSized, B: ?Sized + Storage> Deref for DstRoom<T, B> {
 
 impl<T: ?Sized + SelfSized, B: ?Sized + Storage> DerefMut for DstRoom<T, B> {
     fn deref_mut(&mut self) -> &mut T {
-        let () = Self::ALIGNED;
-        unsafe { &mut *T::from_thin(self.buf.elems_mut().as_mut_ptr().cast()).cast_mut() }
+        self.reborrow().into_mut()
     }
 }
 
@@ -295,10 +472,43 @@ unsafe impl<T: ?Sized + Zeroable, B: Zeroable> Zeroable for DstRoom<T, B> {}
 // #[repr(transparent)] over B: None is its None
 unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoom<T, B> {}
 
-impl<T: ?Sized, B: Storage> DstRoom<T, B> {
+/// Any storage as a room holding what it holds: a T any bytes are -
+/// Unvalidated. A Validated T's room is made holding one: init_storage(),
+/// T's empty value; validate(); cut() or reborrow(), of a room holding one -
+/// or on the word of what keeps it, *_unchecked().
+impl<T: ?Sized + AnyBytes, B: Storage> DstRoom<T, B> {
     /// @buf as a room, holding what it holds.
     pub fn from_storage(buf: B) -> Self {
         DstRoom { _t: PhantomData, buf }
+    }
+
+    /// What it's stored in, to edit: as any bytes are a T.
+    pub fn storage_mut(&mut self) -> &mut B {
+        &mut self.buf
+    }
+}
+
+impl<T: ?Sized, B: Storage> DstRoom<T, B> {
+    /// from_storage(), of a T that not any bytes are.
+    ///
+    /// # Safety
+    /// @buf holds a T, in T's state.
+    pub unsafe fn from_storage_unchecked(buf: B) -> Self {
+        DstRoom { _t: PhantomData, buf }
+    }
+}
+
+impl<T: ?Sized + InState, B: Storage> DstRoom<T, B> {
+    /// The same room, its T Validated: @validate is given its storage, and
+    /// returns the Validated T it made of its front - or an error.
+    pub fn validate<E>(mut self, validate: impl FnOnce(&mut [B::Elem]) -> Result<&mut T::In<Validated>, E>)
+        -> Result<DstRoom<T::In<Validated>, B>, E>
+    {
+        let elems = self.buf.elems_mut();
+        let front = elems.as_ptr();
+        let v = validate(elems)?;
+        assert!(core::ptr::addr_eq(v, front), "a room validated as a value that isn't at its front");
+        Ok(DstRoom { _t: PhantomData, buf: self.buf })
     }
 }
 
@@ -314,7 +524,7 @@ mod tests {
     fn realloc_keeps_storage() {
         let mut b = AlignedBox::<[u64], 8>::try_new_zeroed_slice_gfp(2, Flags::empty()).unwrap();
         b.copy_from_slice(&[u64::MAX, 7]);
-        let mut r = DstRoom::<Sb, _>::from_storage(b);
+        let mut r = DstRoom::<Sb<crate::util::vstructs::Unvalidated>, _>::from_storage(b);
 
         r.realloc(4, Flags::empty()).unwrap();
         assert_eq!(r.elems(), [u64::MAX, 7, 0, 0]);

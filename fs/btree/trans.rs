@@ -48,7 +48,7 @@ use crate::util::projections::Volatile;
 use crate::util::rcu::{self, Srcu};
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::time_stats::{TimeStats, TimeStatsArray};
-use crate::util::vstructs::{Validated, ValidatedEntries, ViewEntries};
+use crate::util::vstructs::Validated;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, prt};
 use cstruct_macros::{bitfield, placed, BitfieldMembers, Init, MaybeZeroable, TypeInfo};
@@ -1292,14 +1292,14 @@ impl BtreeTrans<'_> {
         }
 
         self.journal_entries.get().with(self, |s| {
-            for e in ValidatedEntries::of(s) {
+            for e in s.iter() {
                 journal_entry_to_text(&mut out, Some(c), e.as_unvalidated());
                 prt!(out, "\n");
             }
         });
 
         self.accounting.get().with(self, |s| {
-            for k in ViewEntries::of(s) {
+            for k in s.iter() {
                 bkey_val_to_text(&mut out, Some(c), BkeySC::from(k));
                 prt!(out, "\n");
             }

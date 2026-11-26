@@ -85,7 +85,7 @@ crate::alloc::accounting::acct_counters!(ReplicasCounters { sectors });
 
 tagged_union! {
     in crate::alloc::accounting_format;
-    #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]*
+    #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo)]*
     #[derive(TypeInfo)]
     #[tag(type_: u8)]
     #[tag_enum(DiskAccountingType: u32, nr)]

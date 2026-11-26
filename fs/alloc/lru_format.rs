@@ -4,10 +4,11 @@
 
 use crate::format::Val;
 use crate::types::Le64;
-use cstruct_macros::{bch_enum, MaybeZeroable, Plain, SizedVal, TypeInfo};
+use cstruct_macros::{bch_enum, sized_val, MaybeZeroable, Plain, TypeInfo};
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Lru {
     pub v: Val,
     pub idx: Le64,

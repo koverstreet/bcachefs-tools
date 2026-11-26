@@ -4,7 +4,7 @@
 
 use crate::format::Val;
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bch_enum, MaybeZeroable, Plain, TypeInfo, SizedVal};
+use cstruct_macros::{bch_enum, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 #[bch_enum(open)]
 #[repr(u32)]
@@ -14,7 +14,8 @@ pub enum LoggedOpsInum {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpTruncate {
     pub v: Val,
     pub subvol: Le32,
@@ -32,7 +33,8 @@ pub enum LoggedOpFinsertState {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpFinsert {
     pub v: Val,
     pub state: u8,
@@ -58,7 +60,8 @@ pub struct LoggedOpFinsert {
  * that may have changed since.
  */
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpInodeOptPropagate {
     pub v: Val,
     pub inum: Le64,
@@ -67,7 +70,8 @@ pub struct LoggedOpInodeOptPropagate {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpStripeUpdate {
     pub v: Val,
     pub old_idx: Le64,

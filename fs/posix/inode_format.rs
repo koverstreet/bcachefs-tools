@@ -4,7 +4,7 @@
 
 use crate::format::{Val, StrHashKind};
 use crate::types::{Le16, Le32, Le64};
-use cstruct_macros::{bitfield, bch_enum, xmacro, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, SizedVal};
+use cstruct_macros::{bitfield, bch_enum, xmacro, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 pub const BLOCKDEV_INODE_MAX: u32 = 4096;
 pub const BCACHEFS_ROOT_INO: u32 = 4096;
@@ -56,7 +56,8 @@ pub struct InodeV3 {
 pub const INODEv3_FIELDS_START_INITIAL: u32 = 6;
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct InodeGeneration {
     pub v: Val,
 
@@ -243,7 +244,8 @@ pub struct InodeV3BiFlags {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct InodeAllocCursor {
     pub v: Val,
     pub bits: u8,

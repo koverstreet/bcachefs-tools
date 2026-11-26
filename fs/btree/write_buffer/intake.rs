@@ -255,7 +255,7 @@ impl<'a> Intake<'a> {
                 });
 
                 let mut new = AccountingKey::default();
-                DstRoom::<BkeyI>::from_elems_mut(&mut new.elems_mut()[SEQ_U64S..]).set_key(k);
+                DstRoom::<BkeyI, _>::new_in(&mut new.elems_mut()[SEQ_U64S..]).set_key(k);
 
                 b.inc.accounting.push(new)?;
 
@@ -388,7 +388,7 @@ impl<'a> Intake<'a> {
     pub fn entry(&mut self, i: &mut JsetEntry) -> Result<(), BchError> {
         let btree = Btree(i.btree_id.into());
         let keys = i.arm::<jset_entry_write_buffer_keys<Validated>>().expect("a write buffer keys entry");
-        for k in keys.entries() {
+        for k in keys.start.iter() {
             self.key_to_wb(btree, k)?;
         }
 

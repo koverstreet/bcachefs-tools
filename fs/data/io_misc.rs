@@ -17,7 +17,7 @@
 //! snapshots.create_lock, for read.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, bkey_lt, pos, spos, BkeyI, BkeySC, BkeyWhole, BkeyOps};
+use crate::btree::bkey::{AnyKeySC, bkey_lt, pos, spos, BkeyI, BkeySC, BkeyOps};
 use crate::util::{vstructs::Unvalidated, max_of, Printbuf};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
@@ -106,7 +106,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
             }
             Err(e) => return Err(e),
         };
-        let got = wp.unwritten_extent(DstRoom::<BkeyI>::new_in(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
+        let got = wp.unwritten_extent(&mut DstRoom::<BkeyI, _>::new_in(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
         sectors_allocated = got.into();
         t.extent_update(inum, iter, &mut e, &res, 0, Some(&mut *i_sectors_delta), true, 0, None)
     })();
@@ -221,7 +221,7 @@ pub fn fpunch(fs: &Fs, inum: SubvolInum, start: u64, end: u64, i_sectors_delta: 
 impl BkeyOps for LoggedOpTruncate {
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let op = LoggedOpTruncate::val_copy_pad(k).expect("a truncate op");
+        let op = k.arm::<LoggedOpTruncate>().expect("a truncate op").v();
 
         write!(out, "subvol={}", op.subvol.get());
         write!(out, " inum={}", op.inum.get());
@@ -297,7 +297,7 @@ pub fn truncate(fs: &Fs, inum: SubvolInum, new_i_size: u64, i_sectors_delta: &mu
 impl BkeyOps for LoggedOpFinsert {
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let op = LoggedOpFinsert::val_copy_pad(k).expect("a finsert op");
+        let op = k.arm::<LoggedOpFinsert>().expect("a finsert op").v();
 
         write!(out, "subvol={}", op.subvol.get());
         write!(out, " inum={}", op.inum.get());

@@ -43,7 +43,7 @@ use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, SnapshotState, Sn
 use crate::snapshots::{snapshot, FsSnapshots};
 use crate::util::alloc::Vec;
 use crate::util::place::Contained;
-use crate::util::vstructs::{Unvalidated, Validated, Whole};
+use crate::util::vstructs::{InPlace, Unvalidated, Validated, Whole};
 use crate::util::Printbuf;
 use crate::{bkey_fsck_err_on, fs_inconsistent, fsck_err, fsck_err_on, fsck_err_report,
     message, prt};
@@ -235,12 +235,12 @@ where
 // ── The state field ──────────────────────────────────────────────────────
 
 /// Zero padded past the fields an older key lacks.
-pub fn val<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> Option<Subvolume> {
+pub fn val<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> Option<Subvolume> {
     Subvolume::val_copy_pad(k)
 }
 
 /// Any subvolume, in place or whole - the struct reaches these too.
-impl Subvolume<Validated> {
+impl<S: InPlace> Subvolume<S> {
     pub fn snapshot(&self) -> u32 { self.snapshot.get() }
 
     /// None if the field is 0 - the key predates it - or damaged.
@@ -277,7 +277,7 @@ impl Subvolume<Whole> {
 impl BkeyOps for Subvolume {
     fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
         let k = v.k;
-        let s = val(k).expect("a subvolume");
+        let s = k.arm::<Subvolume>().expect("a subvolume").v();
 
         bkey_fsck_err_on!(v, k.k.p.inode != 0 || k.k.p.offset < 1 || k.k.p.offset > i32::MAX as u64,
                           subvol_pos_bad, "invalid pos")?;
@@ -285,7 +285,7 @@ impl BkeyOps for Subvolume {
         bkey_fsck_err_on!(v, s.inode == 0, subvol_inode_bad, "invalid inode")?;
 
         if has_field!(k, pad) {
-            bkey_fsck_err_on!(v, s.pad != 0, subvol_pad_nonzero, "reserved pad field nonzero")?;
+            bkey_fsck_err_on!(v, s.pad() != 0, subvol_pad_nonzero, "reserved pad field nonzero")?;
         }
 
         // Only at commit, never on existing keys. Only Ok(false) fails: is_leaf()
@@ -294,8 +294,8 @@ impl BkeyOps for Subvolume {
         if v.from.from() == BkeyValidateFrom::commit &&
            v.fs.opts().no_commit_validate.get() == 0 {
             if has_field!(k, state) {
-                bkey_fsck_err_on!(v, s.state != 0 && s.state_field().is_none(), subvol_state_bad,
-                                  "invalid state {:#x}", s.state.get())?;
+                bkey_fsck_err_on!(v, s.state() != 0 && s.state_field().is_none(), subvol_state_bad,
+                                  "invalid state {:#x}", s.state().get())?;
             }
 
             let snapshot = s.snapshot.get();
@@ -308,13 +308,13 @@ impl BkeyOps for Subvolume {
 
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let s = val(k).expect("a subvolume");
+        let s = k.arm::<Subvolume>().expect("a subvolume").v();
 
         write!(out, "root {} snapshot id {}", s.inode.get(), s.snapshot.get());
 
         if has_field!(k, creation_parent) {
-            write!(out, " creation_parent {}", s.creation_parent.get());
-            write!(out, " fs_parent {}", s.fs_path_parent.get());
+            write!(out, " creation_parent {}", s.creation_parent().get());
+            write!(out, " fs_parent {}", s.fs_path_parent().get());
         }
 
         if s.ro() {

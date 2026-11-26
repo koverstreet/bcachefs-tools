@@ -14,7 +14,7 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::btree::bkey::{AnyKeySC, BkeyWhole};
+use crate::btree::bkey::{AnyKeySC, BkeyV};
 use crate::format::Sb;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::quota_format::{SbFieldQuota, Quota, QuotaCounter, QuotaType};
@@ -159,7 +159,7 @@ impl crate::btree::bkey::BkeyOps for Quota {
 
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let q = Quota::val_copy_pad(k).expect("a quota");
+        let q = k.arm::<Quota>().expect("a quota").v();
 
         for (c, counter) in q.c.iter().zip(COUNTERS) {
             write!(out, "{counter} hardlimit {} softlimit {}", c.hardlimit.get(), c.softlimit.get());
@@ -230,7 +230,7 @@ mod vfs {
     use crate::c;
     use crate::init::dev::bch_sb_buf;
     use crate::snapshots::subvolume::SubvolInum;
-    use crate::btree::bkey::{pos, BkeyI, BkeySC, POS_MIN};
+    use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyWhole, POS_MIN};
     use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitOpts, LoopFlow,
                              TransAttempt, UpdateTriggerFlags};
     use crate::errcode::Errcode;

@@ -57,9 +57,8 @@ fn btree_ptr_to_v2(b: Node<'_>, f: impl FnOnce(&mut Bkey, &mut BtreePtrV2)) -> D
             val
         }
         BkeyType::btree_ptr_v2 => {
-            let (head, ptrs) = val.split_at(size_of::<BtreePtrV2>());
-            plain_bytes_mut(&mut v).copy_from_slice(head);
-            ptrs
+            v = src.arm::<BtreePtrV2>().expect("a btree_ptr_v2").v().to_whole();
+            &val[size_of::<BtreePtrV2>()..]
         }
         _ => unreachable!("a btree node's key is a btree pointer"),
     };

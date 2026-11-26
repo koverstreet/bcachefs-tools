@@ -37,7 +37,7 @@ use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
 use crate::sb::{io::SbState, members, members_format::{MemberState, Member, MemberFlags}};
 use crate::prt;
-use crate::util::vstructs::{bytes_of_mut, cast_plain_mut, plain_bytes_mut, Unvalidated};
+use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
 use crate::util::log::Log;
 use crate::util::names::{self, Names};
 use crate::util::{parse_human_u64, HumanReadable, Printbuf};
@@ -45,7 +45,7 @@ use crate::os::sysfs::parse_int;
 use core::ffi::CStr;
 use crate::posix::inode_format::InodeOptId_arms;
 use crate::format::{CompressionOpt, CsumOpt, ErrorAction, StrHashOpt, VersionUpgradeOpt,
-    WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt,
+    WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt, SbFieldExtWhole,
     SbFieldExtFlags0, DegradedAction, ScrubJournalOpt, DataType};
 use crate::types::bits_to_longs;
 use cstruct_macros::{MaybeZeroable, bch_enum, Options, TypeInfo};
@@ -782,13 +782,17 @@ pub trait SbOpt: Sync {
 /// superblock's head, its ext section, or member @dev. Read from one that
 /// may not be valid - every superblock is an Unvalidated one - and written
 /// in one that is.
+/// Where an option's field is: Host, what holds the field - read from a
+/// superblock as read, Unvalidated, and written in one being edited.
 pub trait OptHost: 'static {
+    type Host;
     const MEMBER: bool;
-    fn with<R>(sb: &Sb<Unvalidated>, dev: u32, f: impl FnOnce(&Self) -> R) -> Option<R>;
-    fn with_mut<R>(sb: &mut bch_sb_buf, dev: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R>;
+    fn with<R>(sb: &Sb<Unvalidated>, dev: u32, f: impl FnOnce(&Self::Host) -> R) -> Option<R>;
+    fn with_mut<R>(sb: &mut bch_sb_buf, dev: u32, f: impl FnOnce(&mut Self::Host) -> R) -> Option<R>;
 }
 
 impl OptHost for SbHead {
+    type Host = Self;
     const MEMBER: bool = false;
 
     fn with<R>(sb: &Sb<Unvalidated>, _: u32, f: impl FnOnce(&Self) -> R) -> Option<R> {
@@ -796,31 +800,34 @@ impl OptHost for SbHead {
     }
 
     fn with_mut<R>(sb: &mut bch_sb_buf, _: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        cast_plain_mut(bytes_of_mut(sb.sb_mut())).map(f)
+        Some(f(sb.sb_mut()))
     }
 }
 
-/// Read, a copy: a section written before the struct grew has its missing
-/// fields zero, as a validated one's arm reads.
+/// Read, a copy of the section's bytes as its struct, which holds any - a
+/// section written before the struct grew has its missing fields zero, as a
+/// validated one's arm reads. Written, all of a Validated one.
 impl OptHost for SbFieldExt {
+    type Host = SbFieldExtWhole;
     const MEMBER: bool = false;
 
-    fn with<R>(sb: &Sb<Unvalidated>, _: u32, f: impl FnOnce(&Self) -> R) -> Option<R> {
+    fn with<R>(sb: &Sb<Unvalidated>, _: u32, f: impl FnOnce(&Self::Host) -> R) -> Option<R> {
         let src = Unvalidated::field::<Self>(sb)?.as_bytes();
-        let mut ext = Self::default();
+        let mut ext = Self::Host::default();
         let dst = plain_bytes_mut(&mut ext);
         let n = src.len().min(dst.len());
         dst[..n].copy_from_slice(&src[..n]);
         Some(f(&ext))
     }
 
-    fn with_mut<R>(sb: &mut bch_sb_buf, _: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        sb.field_mut::<Self>().and_then(|e| e.whole_mut()).map(f)
+    fn with_mut<R>(sb: &mut bch_sb_buf, _: u32, f: impl FnOnce(&mut Self::Host) -> R) -> Option<R> {
+        sb.field_mut::<Self>().and_then(|e| e.whole_mut()).map(|e| f(&mut e.repr))
     }
 }
 
 /// A member that's alive: member_exists().
 impl OptHost for Member {
+    type Host = Self;
     const MEMBER: bool = true;
 
     fn with<R>(sb: &Sb<Unvalidated>, dev: u32, f: impl FnOnce(&Self) -> R) -> Option<R> {
@@ -835,9 +842,9 @@ impl OptHost for Member {
 
 /// A superblock field, by its accessors - a bitfield's, or an integer
 /// field's: set is Err for a value that doesn't fit.
-pub struct Field<T: ?Sized> {
-    pub get: fn(&T) -> u64,
-    pub set: fn(&mut T, u64) -> Result<(), ()>,
+pub struct Field<T: OptHost + ?Sized> {
+    pub get: fn(&T::Host) -> u64,
+    pub set: fn(&mut T::Host, u64) -> Result<(), ()>,
 }
 
 impl<T: OptHost + ?Sized> SbOpt for Field<T> {

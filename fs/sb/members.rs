@@ -29,8 +29,8 @@ use crate::util::place::{Path, Placed};
 use crate::util::projections::TearSafe;
 use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::refcount::{AtomicRef, PercpuRef, RefGuard, TryRefcount};
-use crate::util::vstructs::{bytes_of_mut, plain_bytes, Head, InPlace, Unsized, Unvalidated,
-    Validated};
+use crate::util::vstructs::{bytes_of_mut, plain_bytes, unvalidated_mut, Head, InPlace, Restate,
+    Unvalidated, Validated};
 use crate::util::{Bytes, DateTime, HumanReadable, Nsecs, Printbuf, Sectors, ToText};
 use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, names_by_value,
     percpu_field, prt, recovery_pass, sb_err_on};
@@ -303,9 +303,9 @@ impl bch_sb_buf {
         members_v2_mut(self.field_mut::<SbFieldMembersV2>()?)?.into_whole_mut(idx as usize)
     }
 
-    fn put_member_v1<F: SbSection<Arm: Unsized> + ?Sized>(&mut self, start: usize, i: u32, m: &Member) {
+    fn put_member_v1<F: SbSection<Arm: Restate> + ?Sized>(&mut self, start: usize, i: u32, m: &Member) {
         let at = start + i as usize * V1_BYTES;
-        let f = bytes_of_mut(self.field_mut::<F>().expect("members: just sized"));
+        let f = bytes_of_mut(unsafe { unvalidated_mut(self.field_mut::<F>().expect("members: just sized")) });
         f[at..at + V1_BYTES].copy_from_slice(&plain_bytes(m)[..V1_BYTES]);
     }
 }
@@ -353,7 +353,7 @@ pub trait SbMembersMut: SbResize {
         let stride: usize = self.field::<SbFieldMembersV2>()?.member_bytes.get().into();
         if stride < member {
             let mi = self.field_resize::<SbFieldMembersV2>(u64s)?;
-            StridedMut::<Member>::grow(&mut bytes_of_mut(mi)[MEMBERS_V2_HEAD..], nr as usize, stride, member)
+            StridedMut::<Member>::grow(&mut bytes_of_mut(unsafe { unvalidated_mut(mi) })[MEMBERS_V2_HEAD..], nr as usize, stride, member)
                 .expect("members_v2: validated, and just sized");
             mi.member_bytes = (member as u16).into();
         }

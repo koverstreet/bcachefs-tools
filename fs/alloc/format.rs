@@ -5,8 +5,8 @@
 use crate::alloc::accounting_format::{DataType, DataTypes};
 use crate::format::Val;
 use crate::types::{Le8, Le64};
-use cstruct_macros::{bitfield, grown, whole, xmacro, BitfieldMembers, MaybeZeroable, Plain,
-    SizedVal, TypeInfo, View};
+use cstruct_macros::{bitfield, grown, sized_val, whole, xmacro, BitfieldMembers, MaybeZeroable,
+    Plain, TypeInfo};
 
 #[whole(tail = data: [u8], bkey)]
 #[repr(C, align(8))]
@@ -138,7 +138,8 @@ pub struct AllocV4Flags {
 }
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo, View, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo)]
 pub struct BucketGens {
     pub v: Val,
     pub gens: [u8; BucketGens::NR],

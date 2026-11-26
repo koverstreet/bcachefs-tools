@@ -13,12 +13,12 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, MetadataVersion, Sb, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
 use crate::init::{dev::bch_sb_buf, passes::{self, RecoveryPass}};
-use crate::sb::downgrade_format::{SbFieldDowngrade, SbFieldDowngradeEntry};
+use crate::sb::downgrade_format::SbFieldDowngrade;
 use crate::sb::errors::{prt_error_ids, SbErrorId};
-use crate::sb::io::{entries_end, SbFieldOps, SbResize};
+use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::Le64;
 use crate::util::alloc::{AllocError, Vec};
-use crate::util::vstructs::{bytes_of_mut, Head, Unvalidated, Validated};
+use crate::util::vstructs::{bytes_of_mut, unvalidated_mut, ArmRef, Head, Unvalidated, Validated};
 use crate::util::Printbuf;
 use crate::{prt, sb_err_on};
 
@@ -30,7 +30,7 @@ impl SbFieldOps for Section {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldDowngrade<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
         let sb_major = sb.version.get().major();
-        for e in f.entries().map_while(Result::ok) {
+        for e in f.start.iter().map_while(Result::ok) {
             let major = e.version.get().major();
             sb_err_on!(err, major != sb_major, invalid_sb_downgrade,
                        "downgrade entry with mismatched major version ({major} != {sb_major})")?;
@@ -44,7 +44,7 @@ impl SbFieldOps for Section {
             out.tabstop_push(16);
         }
 
-        for e in f.entries().map_while(Result::ok) {
+        for e in f.start.iter().map_while(Result::ok) {
             prt!(out, "version:\t{}\n", e.version.get());
 
             write!(out, "recovery passes:\t");
@@ -58,7 +58,7 @@ impl SbFieldOps for Section {
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        entries_end::<SbFieldDowngradeEntry<Unvalidated>>(b, SECTION_HEAD, |_| true)
+        Some(SECTION_HEAD + SbFieldDowngrade::<Unvalidated>::arm_ref(b)?.start.entries_len())
     }
 
     /// downgrade_entries(): what this version knows. As C, failing leaves
@@ -90,7 +90,7 @@ impl SbFieldOps for Section {
             let _ = fs.err(Errcode::ENOSPC_sb_downgrade);
             return Ok(());
         };
-        let d = &mut bytes_of_mut(d)[SECTION_HEAD..];
+        let d = &mut bytes_of_mut(unsafe { unvalidated_mut(d) })[SECTION_HEAD..];
         d[..table.len()].copy_from_slice(&table);
         d[table.len()..].fill(0);
         Ok(())
@@ -292,7 +292,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
 
     let mut passes = [0; 2];
     let mut silent = [Le64::new(0); 8];
-    for e in d.entries() {
+    for e in d.start.iter() {
         let minor = e.version.get().minor();
         if !(new_minor < minor && minor <= old_minor) {
             continue;

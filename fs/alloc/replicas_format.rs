@@ -16,7 +16,7 @@ pub struct ReplicasEntryV0 {
     pub devs: [u8; 0],
 }
 
-#[whole(tail = start: [u8], entries = thin ReplicasEntryV0)]
+#[whole(tail = start: [u64], entries = ReplicasEntryV0, end = data_type)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldReplicasV0 {
@@ -34,7 +34,7 @@ pub struct ReplicasEntryV1 {
     pub devs: [u8; 0],
 }
 
-#[whole(tail = start: [u8], entries = thin ReplicasEntryV1)]
+#[whole(tail = start: [u64], entries = ReplicasEntryV1, end = data_type)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldReplicas {

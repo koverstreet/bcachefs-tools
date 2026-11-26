@@ -74,12 +74,11 @@
 use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::types::{Le16, Le32, Le64};
-use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, cast_plain_slice, cast_plain_slice_mut,
-                            from_bytes_mut, Head, Unvalidated,
-                            UnvalidatedEntriesMut, Validated, ViewEntries};
+use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes_mut, Head, Unvalidated,
+                            UnvalidatedEntriesMut, Validated, ValidatedEntries};
 use crate::btree::bkey::{AnyKey, BkeyP, BkeyPHead};
 use core::mem::offset_of;
-use cstruct_macros::{bitfield, bch_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, SizedVal, BitfieldMembers};
+use cstruct_macros::{bitfield, bch_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 
 pub use crate::alloc::accounting_format::{DataType, DataTypes};
 pub use crate::sb::members_format::{MemberInitialized, MemberState};
@@ -461,19 +460,22 @@ pub enum BkeyType {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Deleted {
     pub v: Val,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Whiteout {
     pub v: Val,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct ExtentWhiteout {
     pub v: Val,
 }
@@ -524,20 +526,23 @@ pub enum ErrorKeyReason {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Cookie {
     pub v: Val,
     pub cookie: Le64,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct HashWhiteout {
     pub v: Val,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Set {
     pub v: Val,
 }
@@ -551,7 +556,8 @@ pub struct Csum {
 }
 
 #[repr(C, align(8))]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, SizedVal, BitfieldMembers)]
+#[sized_val]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Backpointer {
     pub v: Val,
     pub btree_id: u8,
@@ -857,7 +863,7 @@ pub struct EncryptedKey {
     pub key: Key,
 }
 
-impl SbFieldCrypt {
+impl SbFieldCryptWhole {
     pub fn key(&self) -> &EncryptedKey {
         &self.key
     }
@@ -1393,6 +1399,15 @@ pub struct SbFlags4 {
     background_compression_type_hi:             u4,
 }
 
+/// A superblock of no sections, every field zero: what a superblock buffer
+/// starts as, before what makes one fills it in - bch2_sb_realloc()'s
+/// zeroed buffer.
+impl Default for SbHead {
+    fn default() -> Self {
+        ::pin_init::zeroed()
+    }
+}
+
 /// The compression options, each in two fields: _HI is the bits it grew.
 impl SbHead {
     pub fn compression_type(&self) -> u8 {
@@ -1709,7 +1724,7 @@ tagged_union! {
 /* The entries whose payload is keys: */
 macro_rules! jset_entry_keys {
     ($($name:ident),*) => { $(
-        #[whole(tail = start: [u64], entries = thin AnyKey)]
+        #[whole(tail = start: [u64], entries = AnyKey)]
         #[repr(C)]
         #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
         pub struct $name {
@@ -1722,13 +1737,13 @@ jset_entry_keys!(jset_entry_btree_keys, jset_entry_btree_root, jset_entry_overwr
 
 impl JsetEntry<Validated> {
     /// Its keys, if its payload is keys: None for any other entry.
-    pub fn keys(&self) -> Option<ViewEntries<'_, AnyKey<Validated>>> {
+    pub fn keys(&self) -> Option<ValidatedEntries<'_, AnyKey<Validated>>> {
         Some(match self.typed().ok()? {
-            JsetEntryRef::btree_keys(e)        => e.entries(),
-            JsetEntryRef::btree_root(e)        => e.entries(),
-            JsetEntryRef::overwrite(e)         => e.entries(),
-            JsetEntryRef::write_buffer_keys(e) => e.entries(),
-            JsetEntryRef::log_bkey(e)          => e.entries(),
+            JsetEntryRef::btree_keys(e)        => e.start.iter(),
+            JsetEntryRef::btree_root(e)        => e.start.iter(),
+            JsetEntryRef::overwrite(e)         => e.start.iter(),
+            JsetEntryRef::write_buffer_keys(e) => e.start.iter(),
+            JsetEntryRef::log_bkey(e)          => e.start.iter(),
             _ => return None,
         })
     }
@@ -1738,12 +1753,12 @@ impl JsetEntry<Unvalidated> {
     /// keys(), mutably, each checked against what's left of the entry.
     pub fn keys_mut(&mut self) -> Option<UnvalidatedEntriesMut<'_, AnyKey<Unvalidated>>> {
         Some(match JsetEntryType(self.type_.into()) {
-            JsetEntryType::btree_keys        => self.arm_mut::<jset_entry_btree_keys<Unvalidated>>()?.entries_mut(),
-            JsetEntryType::btree_root        => self.arm_mut::<jset_entry_btree_root<Unvalidated>>()?.entries_mut(),
-            JsetEntryType::overwrite         => self.arm_mut::<jset_entry_overwrite<Unvalidated>>()?.entries_mut(),
+            JsetEntryType::btree_keys        => self.arm_mut::<jset_entry_btree_keys<Unvalidated>>()?.start.iter_mut(),
+            JsetEntryType::btree_root        => self.arm_mut::<jset_entry_btree_root<Unvalidated>>()?.start.iter_mut(),
+            JsetEntryType::overwrite         => self.arm_mut::<jset_entry_overwrite<Unvalidated>>()?.start.iter_mut(),
             JsetEntryType::write_buffer_keys =>
-                self.arm_mut::<jset_entry_write_buffer_keys<Unvalidated>>()?.entries_mut(),
-            JsetEntryType::log_bkey          => self.arm_mut::<jset_entry_log_bkey<Unvalidated>>()?.entries_mut(),
+                self.arm_mut::<jset_entry_write_buffer_keys<Unvalidated>>()?.start.iter_mut(),
+            JsetEntryType::log_bkey          => self.arm_mut::<jset_entry_log_bkey<Unvalidated>>()?.start.iter_mut(),
             _ => return None,
         })
     }
@@ -1937,7 +1952,7 @@ pub const BTREE_MAX_DEPTH: u32 = 4;
  * On disk a btree node is a list/log of these; within each set the keys are
  * sorted
  */
-#[unsized_vstruct(u64s = u64s)]
+#[unsized_vstruct(u64s = u64s, entries = BkeyP)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Bset {
@@ -1961,34 +1976,13 @@ pub struct Bset {
     pub _data: [u64; 0],
 }
 
-const KEY_OFFSET: &str = "a bset's keys start and end on a u64, and so does each";
-
-/// Validated in place: its keys walked by offset, and it shortened - its
-/// count, and the reference made over, so it still reaches all of it and
-/// nothing past. The bytes past stay what holds it's.
+/// Validated in place: its keys walked by offset - start.at() - and it
+/// shortened - its count, and the reference made over, so it still reaches
+/// all of it and nothing past. The bytes past stay what holds it's.
 impl Bset<Unvalidated> {
-    /// Its keys' bytes: from its start[] to its end.
-    fn start_bytes(&self) -> &[u8] {
-        &self.as_bytes()[offset_of!(Head<Bset>, start)..]
-    }
-
-    fn start_bytes_mut(&mut self) -> &mut [u8] {
-        &mut self.as_bytes_mut()[offset_of!(Head<Bset>, start)..]
-    }
-
-    /// The key at byte @at of its keys, if all of it is there: None at their
-    /// end, or if what's there runs past it.
-    pub fn key_at(&self, at: usize) -> Option<&BkeyP<Unvalidated>> {
-        BkeyP::from_slice(cast_plain_slice(self.start_bytes().get(at..)?).expect(KEY_OFFSET))
-    }
-
-    pub fn key_at_mut(&mut self, at: usize) -> Option<&mut BkeyP<Unvalidated>> {
-        BkeyP::from_slice_mut(cast_plain_slice_mut(self.start_bytes_mut().get_mut(at..)?).expect(KEY_OFFSET))
-    }
-
     /// The first word of the key at byte @at, whatever its u64s say.
     pub fn key_header(&self, at: usize) -> Option<&BkeyPHead> {
-        cast_plain(self.start_bytes().get(at..)?)
+        cast_plain(self.start.as_bytes().get(at..)?)
     }
 
     /// Its keys from byte @at on gone.
@@ -1998,7 +1992,7 @@ impl Bset<Unvalidated> {
 
     /// The @bytes of keys at byte @at gone, the keys after moved down.
     pub fn remove(&mut self, at: usize, bytes: usize) -> &mut Self {
-        let keys = self.start_bytes_mut();
+        let keys = self.start.as_bytes_mut();
         let len = keys.len();
         keys.copy_within(at + bytes.., at);
         self.shrink(len - bytes)
@@ -2027,7 +2021,7 @@ pub struct BsetFlags {
     offset:                 u16,
 }
 
-#[unsized_vstruct(tail = [u64], u64s = keys.u64s)]
+#[unsized_vstruct(tail = keys: Bset, u64s = keys.u64s)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct btree_node {
@@ -2071,7 +2065,7 @@ impl btree_node_head {
     }
 }
 
-#[unsized_vstruct(tail = [u64], u64s = keys.u64s)]
+#[unsized_vstruct(tail = keys: Bset, u64s = keys.u64s)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo)]
 pub struct BtreeNodeEntry {

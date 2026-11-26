@@ -527,7 +527,7 @@ crate::recovery_pass!(journal_replay => journal_replay);
 fn journal_replay_entry_early(fs: &Fs, entry: &JsetEntry) -> Result<(), BchError> {
     match entry.typed() {
         Ok(JsetEntryRef::btree_root(e)) => {
-            let Some(k) = e.entries().next() else { return Ok(()) };
+            let Some(k) = e.start.iter().next() else { return Ok(()) };
             let id = u32::from(entry.btree_id);
 
             if fsck_err_on!(fs, id >= BTREE_ID_NR_MAX, invalid_btree_id,
@@ -576,13 +576,13 @@ fn journal_replay_early(fs: &Fs, clean: Option<&SbFieldClean<Validated>>)
     -> Result<(), BchError>
 {
     if let Some(clean) = clean {
-        for entry in clean.entries() {
+        for entry in clean.start.iter() {
             journal_replay_entry_early(fs, entry)?;
         }
     } else {
         let jk = fs.journal_keys_get().expect("early replay after recovery was done with the journal keys");
         for (_, j) in jk.value().replays() {
-            for entry in j.entries() {
+            for entry in j.start.iter() {
                 journal_replay_entry_early(fs, entry)?;
             }
         }

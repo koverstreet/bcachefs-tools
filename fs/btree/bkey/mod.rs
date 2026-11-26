@@ -12,9 +12,9 @@
 //! it, whose Validated is the value as a key read in place
 //! has it, as long as k.u64s says - and Unvalidated, the same from outside.
 //! Three kinds of value, each declared at its definition:
-//!  - plain (#[derive(SizedVal)]): every valid value is all of the struct -
-//!    in place it's the struct, BkeyWhole, had by value; Unvalidated,
-//!    UnvalidatedSized<the struct>;
+//!  - plain (#[sized_val]): every valid value is all of the struct, X<S> -
+//!    in place it's X<Validated>, BkeyWhole, had by value; Unvalidated,
+//!    X<Unvalidated>, plain;
 //!  - grown (#[grown(.., bkey)]): an older value is shorter - in place it's
 //!    the family's X<Validated>, the floor and the bytes there are; by value
 //!    it's the struct, zero padded;

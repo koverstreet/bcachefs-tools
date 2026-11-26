@@ -393,7 +393,7 @@ fn journal_replay_print(fs: &Fs, f: &JournalFilter, p: &JournalReplay,
             seq,
         );
 
-        for entry in j.entries() {
+        for entry in j.start.iter() {
             if entry_type(entry) == JsetEntryType::datetime {
                 journal_entry_to_text(&mut buf, Some(fs), entry.as_unvalidated());
                 break;
@@ -406,7 +406,7 @@ fn journal_replay_print(fs: &Fs, f: &JournalFilter, p: &JournalReplay,
     }
 
     // Collect all entries for this jset
-    let all_entries: Vec<&JsetEntry> = j.entries().collect();
+    let all_entries: Vec<&JsetEntry> = j.start.iter().collect();
 
     if !f.filtering {
         journal_entry_header_to_text(&mut buf, fs, p, j, blacklisted);

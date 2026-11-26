@@ -226,7 +226,7 @@ impl TransBkey<'_, '_, PtrsMut> {
 
 /// @crc appended to @k's entries, as the smallest entry it packs into. @k is
 /// a key with pointers, its entries running to its value's end.
-pub(crate) fn extent_crc_append(k: &mut DstRoom<BkeyI>, crc: &ExtentCrcUnpacked) -> Result<(), NoRoom> {
+pub(crate) fn extent_crc_append(k: &mut DstRoom<BkeyI, &mut [u64]>, crc: &ExtentCrcUnpacked) -> Result<(), NoRoom> {
     let e = crc_entry(crc, ExtentEntryType::crc32);
     let val_u64s = k.k.val_u64s();
     assert!(val_u64s + e.len() <= BKEY_EXTENT_VAL_U64s_MAX,

@@ -21,9 +21,9 @@
 use crate::alloc::lru::{LruId, LruPos};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_eq, pos, AnyKeySC, BkeyI, BkeySC, BkeyV, POS_MIN, BkeyOps};
-use crate::util::vstructs::{Unvalidated, cast_mut, cast_plain_slice, cast_plain_slice_mut,
+use crate::util::vstructs::{Unvalidated, cast_plain_slice, cast_plain_slice_mut,
     plain_bytes, plain_bytes_mut, Validated};
-use crate::data::ec::format::Stripe;
+use crate::data::ec::format::{Stripe, StripeWhole};
 use crate::data::ec::trigger::GcStripeData;
 use crate::data::extents::ExtentPtrDecoded;
 use crate::data::extents_format::ExtentPtr;
@@ -52,7 +52,8 @@ const STRIPE_PTRS: usize = offset_of!(Stripe, repr.ptrs);
 /// inlines. In C's unsigned arithmetic: nr_redundant past nr_blocks is damage
 /// validate doesn't catch, and wraps nr_data; csum_granularity_bits is under 31,
 /// as validate checks first. Offsets are into the value's tail, after the header.
-impl Stripe {
+/// The header's alone, so any stripe's, in any state.
+impl StripeWhole {
     pub fn nr_data(&self) -> u32 {
         u32::from(self.nr_blocks).wrapping_sub(self.nr_redundant.into())
     }
@@ -484,7 +485,7 @@ impl WidenCache {
 
     /// The can_widen stripe @s should have now: how many more data blocks
     /// its disk label's RW members would let it have.
-    pub fn can_widen(&mut self, fs: &Fs, s: &Stripe) -> Result<u8, BchError> {
+    pub fn can_widen(&mut self, fs: &Fs, s: &StripeWhole) -> Result<u8, BchError> {
         let nr_devs = self.lookup(fs, s.disk_label, s.sectors.get())?;
         Ok(s.want_can_widen(nr_devs, fs.opts().ec_max_data_blocks.get().into()))
     }
@@ -574,6 +575,6 @@ impl StripeKey {
 
     /// Its stripe's value, to edit.
     pub(crate) fn stripe_mut(&mut self) -> &mut Stripe<Validated> {
-        cast_mut(plain_bytes_mut(self.room.val_mut())).expect("a stripe's value")
+        (&mut *self.room).arm::<Stripe>().expect("a StripeKey's key is a stripe").v_mut()
     }
 }

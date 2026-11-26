@@ -403,7 +403,7 @@ fn bset_key_validate(fs: &Fs, contents: &NodeContents, k: BkeySC<'_>, updated_ra
 
 fn bkey_packed_valid(fs: &Fs, b: &BtreeNode, contents: &NodeContents, i: &Bset<Unvalidated>,
                      at: usize) -> bool {
-    let Some(k) = i.key_at(at) else { return false };
+    let Some(k) = i.start.at(at) else { return false };
 
     if k.format() as u32 > KEY_FORMAT_CURRENT {
         return false;
@@ -477,7 +477,7 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
         return Ok(KeyAction::Drop(u64s));
     }
 
-    let k = i.key_at_mut(at).expect("a key, its u64s checked against the bset's end");
+    let k = i.start.at_mut(at).expect("a key, its u64s checked against the bset's end");
 
     if !v.writing() {
         bkey_compat(v, ks, k);
@@ -496,7 +496,7 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
     }
 
     if let Some(p) = prev {
-        let key = |at| i.key_at(at).expect("a key validated already")
+        let key = |at| i.start.at(at).expect("a key validated already")
             .cast::<Validated>();
         let (pk, kk) = (key(p), key(at));
 

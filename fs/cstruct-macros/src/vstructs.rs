@@ -41,19 +41,89 @@ pub(crate) fn derive_plain(input: TokenStream) -> Result<TokenStream, String> {
     })
 }
 
-/// #[derive(SizedVal)]: the marker, for a key value - as an on-disk value,
-/// any bytes of it are one.
-pub(crate) fn derive_sized_val(input: TokenStream) -> Result<TokenStream, String> {
-    let def = parse_cstruct(&input)?;
-    let (name, vs) = (&def.ident, vs());
-    // the same struct in every state, but from outside: OfSized
-    Ok(quote! {
-        // SAFETY: an on-disk value, any bytes of which are one
-        unsafe impl crate::btree::bkey::SizedVal for #name {}
-        impl #vs::InState for #name {
-            type In<S: #vs::State> = S::OfSized<Self>;
-            type State = #vs::Validated;
+/// #[sized_val]: a key value that's itself in place, the struct as written -
+/// X<S>, generic over its state, Validated unless named. What reads it the
+/// same in either state is written once, on X<S>; what trusts validation, on
+/// X<Validated>. X<Unvalidated> is bytes from outside, any of which are one -
+/// each field Plain - and X<Validated> what validating one makes it: so the
+/// struct's Plain is X<Unvalidated>'s, not the generic struct's.
+pub(crate) fn sized_val(attr: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
+    if !attr.is_empty() {
+        return Err("#[sized_val] takes no arguments".into());
+    }
+    let mut s: syn::ItemStruct = syn::parse2(item).map_err(|e| e.to_string())?;
+    let (name, vs) = (s.ident.clone(), vs());
+    if !s.generics.params.is_empty() {
+        return Err(format!("{name}: #[sized_val] of a generic type"));
+    }
+    let syn::Fields::Named(fields) = &mut s.fields else {
+        return Err(format!("{name}: #[sized_val] is for a struct with named fields"));
+    };
+    let tys: Vec<syn::Type> = fields.named.iter().map(|f| f.ty.clone()).collect();
+    fields.named.push(syn::parse::Parser::parse2(syn::Field::parse_named,
+        quote!(#[doc(hidden)] pub _state: ::core::marker::PhantomData<S>)).map_err(|e| e.to_string())?);
+    s.generics.params.push(parse_quote!(S: #vs::State = #vs::Validated));
+
+    let mut plain = false;
+    for a in s.attrs.iter_mut().filter(|a| a.path().is_ident("derive")) {
+        let derives = a.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
+            .map_err(|e| e.to_string())?;
+        let (p, kept): (Vec<_>, Vec<_>) = derives.into_iter()
+            .partition(|p| p.segments.last().is_some_and(|l| l.ident == "Plain"));
+        plain |= !p.is_empty();
+        *a = parse_quote!(#[derive(#(#kept),*)]);
+    }
+
+    // #[derive(Plain)] as written: no padding - every byte of a value in any
+    // state initialized - and any bytes an X<Unvalidated>
+    let plain_impls = plain.then(|| {
+        let msg = format!("{name}: padding between its fields - it isn't Plain");
+        quote! {
+            const _: () = assert!(::core::mem::size_of::<#name>() == 0 #(+ ::core::mem::size_of::<#tys>())*, #msg);
+
+            // SAFETY: no padding, its fields each Plain, as asserted
+            unsafe impl<S: #vs::State> #vs::NoUninit for #name<S> {}
+            unsafe impl #vs::Plain for #name<#vs::Unvalidated> {}
         }
+    });
+
+    Ok(quote! {
+        #plain_impls
+
+        #s
+
+        impl<S: #vs::State> #vs::InState for #name<S> {
+            type In<T: #vs::State> = #name<T>;
+            type State = S;
+        }
+
+        const _: () = { #(#vs::assert_plain::<#tys>();)* };
+
+        // edited in place only without padding, which a write would put over
+        // what follows it
+        impl<S: #vs::State> #vs::SizedArm for #name<S> {
+            const WRITABLE: bool = ::core::mem::size_of::<Self>() == 0 #(+ ::core::mem::size_of::<#tys>())*;
+        }
+
+        // its fields each Plain, as asserted above: from outside, any bytes
+        unsafe impl #vs::AnyBytes for #name<#vs::Unvalidated> {}
+
+        // SAFETY: Min is all of it
+        unsafe impl crate::util::projections::Floored for #name<#vs::Unvalidated> {
+            type Min = Self;
+        }
+
+        // SAFETY: one struct in every state, S a PhantomData
+        unsafe impl #vs::Restate for #name<#vs::Unvalidated> {
+            type Unvalidated = Self;
+        }
+        unsafe impl #vs::Restate for #name<#vs::Validated> {
+            type Unvalidated = #name<#vs::Unvalidated>;
+        }
+
+        // SAFETY: its fields each Plain, as asserted above: zeroes are a value,
+        // and a shorter one, zero padded, has the fields it had
+        unsafe impl crate::btree::bkey::SizedVal for #name {}
     })
 }
 
@@ -275,6 +345,32 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
                 Ok(len)
             }
         }
+
+        unsafe impl #vs::LastField for #name {
+            type Last = #last_ty;
+            const LAST_AT: usize = Self::#at;
+        }
+
+        // laid out as its last field is, past its sized ones: as BkeyI is,
+        // past its Bkey
+        unsafe impl #vs::Unsized for #name {
+            type Elem = <#last_ty as #vs::Unsized>::Elem;
+            const TAIL: usize = Self::#at + <#last_ty as #vs::Unsized>::TAIL;
+            const MIN_BYTES: usize = <Self as #vs::SelfSized>::MIN_BYTES;
+            const ALIGN: usize = <Self as #vs::SelfSized>::ALIGN;
+
+            fn from_raw(p: *const u8, bytes: usize) -> *const Self {
+                let last = <#last_ty as #vs::Unsized>::from_raw(p.wrapping_add(Self::#at),
+                                                                 bytes.saturating_sub(Self::#at));
+                ::core::ptr::slice_from_raw_parts(p, (last as *const [()]).len()) as *const Self
+            }
+
+            fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self {
+                let last = <#last_ty as #vs::Unsized>::from_raw_mut(p.wrapping_add(Self::#at),
+                                                                     bytes.saturating_sub(Self::#at));
+                ::core::ptr::slice_from_raw_parts_mut(p, (last as *mut [()]).len()) as *mut Self
+            }
+        }
     })
 }
 
@@ -384,6 +480,9 @@ struct FamilyArgs {
     /// `tail = [E]` or `tail = NAME: [E]`: the tail's name, if it's named,
     /// and E.
     tail: Option<(Option<Ident>, syn::Type)>,
+    /// `tail = NAME: X`: the tail is a value, X<S> in the container's state,
+    /// at its field NAME - an embedded vstruct, its header there.
+    tail_value: Option<(Ident, syn::Type)>,
     /// `from = FIELD`.
     from: Option<Ident>,
     /// `bkey`: a key's value - its btree/bkey/types.rs impls too.
@@ -395,13 +494,15 @@ struct FamilyArgs {
     /// `bytes = FIELD`: an unsized type's length in bytes, its header's
     /// included - an ioctl reply record's reclen.
     bytes: Option<Ident>,
-    /// `entries = [thin] E`: what its entries are - vstruct_container!()'s.
+    /// `entries = E`: what its entries are - its tail a List of them.
     entries: Option<TokenStream>,
+    /// `end = FIELD`: where its List ends - at an entry whose FIELD is zero.
+    end: Option<Ident>,
 }
 
 /// @attr, a family attribute's arguments: an error for one it doesn't take -
-/// @takes, of "count", "tail", "from", "bkey", "u64s", "start", "bytes" and
-/// "entries" -
+/// @takes, of "count", "tail", "from", "bkey", "u64s", "start", "bytes",
+/// "entries" and "end" -
 /// or one not written as its kind is. The caller names the attribute and the
 /// struct.
 fn family_args(attr: TokenStream, takes: &[&str]) -> Result<FamilyArgs, String> {
@@ -414,7 +515,7 @@ fn family_args(attr: TokenStream, takes: &[&str]) -> Result<FamilyArgs, String> 
                 let v: TokenStream = v.iter().cloned().collect();
                 match k.to_string().as_str() {
                     "tail" => {
-                        let tail = syn::parse::Parser::parse2(|i: ParseStream<'_>| {
+                        let (name, ty) = syn::parse::Parser::parse2(|i: ParseStream<'_>| {
                             let name = match i.peek2(Token![:]) {
                                 true => {
                                     let n: Ident = i.parse()?;
@@ -423,10 +524,15 @@ fn family_args(attr: TokenStream, takes: &[&str]) -> Result<FamilyArgs, String> 
                                 }
                                 false => None,
                             };
-                            let slice: syn::TypeSlice = i.parse()?;
-                            Ok((name, *slice.elem))
-                        }, v.clone()).map_err(|_| format!("tail = [E] - a slice - not tail = {v}"))?;
-                        ("tail", args.tail.replace(tail).is_some())
+                            Ok((name, i.parse::<syn::Type>()?))
+                        }, v.clone()).map_err(|_| format!("tail = [E], NAME: [E] or NAME: X - not tail = {v}"))?;
+                        let set = args.tail.is_some() || args.tail_value.is_some();
+                        match (name, ty) {
+                            (name, syn::Type::Slice(s)) => args.tail = Some((name, *s.elem)),
+                            (Some(name), ty) => args.tail_value = Some((name, ty)),
+                            (None, _) => return Err(format!("tail = {v}: a value tail is named, NAME: X")),
+                        }
+                        ("tail", set)
                     }
                     "from" => {
                         let from = syn::parse2(v).map_err(|_| format!("({part}): from = FIELD"))?;
@@ -439,6 +545,10 @@ fn family_args(attr: TokenStream, takes: &[&str]) -> Result<FamilyArgs, String> 
                         ("bytes", args.bytes.replace(bytes).is_some())
                     }
                     "entries" => ("entries", args.entries.replace(v).is_some()),
+                    "end"     => {
+                        let end = syn::parse2(v).map_err(|_| format!("({part}): end = FIELD"))?;
+                        ("end", args.end.replace(end).is_some())
+                    }
                     k => return Err(format!("no argument {k}")),
                 }
             }
@@ -484,10 +594,9 @@ fn vstruct_len(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStr
     })
 }
 
-/// @name's vstruct!() and vstruct_container!(), from its attribute's `u64s =
-/// PATH[, start = EXPR]` and `entries = [thin] E`: an unsized type's, with
-/// @head, counted by its header. A `bytes = FIELD` length is vstruct_len()'s
-/// alone.
+/// @name's vstruct!(), from its attribute's `u64s = PATH[, start = EXPR]`: an
+/// unsized type's, with @head, counted by its header. A `bytes = FIELD`
+/// length is vstruct_len()'s alone.
 fn vstruct_of(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStream, String> {
     let vs = vs();
     if args.start.is_some() && args.u64s.is_none() {
@@ -507,8 +616,22 @@ fn vstruct_of(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStre
         });
         quote!(#vs::vstruct!(unsized #head, #c #start); #(#impls)*)
     });
-    let entries = args.entries.as_ref().map(|e| quote!(#vs::vstruct_container!(#name, #head, #e);));
-    Ok(quote!(#u64s #entries))
+    Ok(quote!(#u64s))
+}
+
+/// The tail of @def, a type whose entries are its tail: its start[], a
+/// List of them, and the fields before it - those after, only other names
+/// for where it starts.
+fn list_tail<'a>(def: &'a StructDef) -> Result<(Ident, syn::Type, &'a [FieldDef]), String> {
+    let name = &def.ident;
+    let start = format_ident!("start");
+    let at = def.fields.iter().position(|f| f.ident == start)
+        .ok_or_else(|| format!("{name}: entries =, but it has no start[] - where its entries start"))?;
+    if let Some(f) = def.fields[at..].iter().find(|f| flex_elem(&f.ty).is_none()) {
+        return Err(format!("{name}.{}: entries =, and a field that isn't a zero-length array where they \
+                            are, from start[] on", f.ident));
+    }
+    Ok((start, parse_quote!(u64), &def.fields[..at]))
 }
 
 /// The states an own-count family's X<S> is SelfSized in: those it's had
@@ -571,32 +694,77 @@ struct Shape<'a> {
     /// What it derefs to, #[repr(transparent)] over @head if not @head
     /// itself: a #[whole] type's X<Whole>, where X's methods are.
     deref:   Ident,
-    /// After the fields: @tail, a slice of @elem.
+    /// After the fields: @tail, a slice of @elem - or a List of @list's
+    /// entries, in its state, over @elem, ending where @end's FIELD is zero
+    /// if not at the end; or @value, a value in its state, its tail ours.
     tail:    Ident,
     elem:    syn::Type,
+    list:    Option<TokenStream>,
+    end:     Option<Ident>,
+    value:   Option<syn::Type>,
     /// Where the tail starts, if not where the head ends: inside it, the
     /// head being the struct as written, rounded up into the tail's first
     /// bytes - a key value's (#[whole(tail = ..)]).
     tail_at: Option<TokenStream>,
 }
 
-/// A state's definition, @ty - or with @generic, @ty<S>, an unsized type's in
-/// every state, laid out alike - as @shape: a DST, its fields inline, those
-/// that hold a count private (inline_field()), then its tail.
+/// A type in place, @ty<S> - in every state laid out alike - as @shape: a
+/// DST, its fields inline, those that hold a count private (inline_field()),
+/// then its tail.
 ///
 /// Its fields are its head's, at the head's offsets - asserted - so it derefs
 /// to the head: reads, and the head's methods, written once there. Its own
 /// fields that hold a count are private, and it's unsized, so it can't be
 /// assigned or swapped whole. Its impls are vstruct_family!(dst ..)'s. @doc
 /// is its own; @methods, more of them.
-fn dst(ty: &Ident, generic: bool, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenStream {
+fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenStream {
     let vs = vs();
-    let (decl, params, args, state) = match generic {
-        true => (quote!(<S: #vs::State = #vs::Validated>), quote!(S: #vs::State), quote!(<S>),
-                 quote!(_state: ::core::marker::PhantomData<S>,)),
-        false => Default::default(),
+    let (decl, params, args, state) = (quote!(<S: #vs::State = #vs::Validated>), quote!(S: #vs::State),
+                                       quote!(<S>), quote!(_state: ::core::marker::PhantomData<S>,));
+    let Shape { repr, fields, private, head, deref, tail, elem, list, end, value, tail_at } = shape;
+    let end_ty = crate::tokens::derived(ty, "end");
+    let tail_ty = match (list, end, value) {
+        (Some(e), Some(_), _) => quote!(#vs::List<#e<S>, S, #end_ty>),
+        (Some(e), None, _)    => quote!(#vs::List<#e<S>, S>),
+        (_, _, Some(v))       => quote!(#v<S>),
+        _                     => quote!([#elem]),
     };
-    let Shape { repr, fields, private, head, deref, tail, elem, tail_at } = shape;
+    // a List's words are u64s, at its container's offset: say so, and that an
+    // entry asks for no more alignment than they have
+    let list_impls = list.as_ref().map(|e| {
+        let (head_msg, at_msg, entry_msg) = (
+            format!("{ty}: its entries' List is of u64s - its head, where it starts, 8 aligned"),
+            format!("{ty}: its entries' List starts on a u64"),
+            format!("{ty}: its entries are aligned to more than its List's u64s"));
+        let ends = end.as_ref().map(|field| quote! {
+            #[doc(hidden)]
+            #[allow(non_camel_case_types)]
+            pub struct #end_ty;
+
+            // C's for_each: the entries up to the first whose field is zeroes
+            impl<S: #vs::State> #vs::ListEnd<#e<S>> for #end_ty {
+                #[inline]
+                fn ends(e: &#e<S>) -> bool {
+                    #vs::plain_bytes(&{ e.#field }).iter().all(|&b| b == 0)
+                }
+            }
+        });
+        quote! {
+            #ends
+
+            const _: () = {
+                assert!(::core::mem::align_of::<#head>() == 8, #head_msg);
+                assert!(<#ty as #vs::Unsized>::TAIL % 8 == 0, #at_msg);
+                assert!(<#e<#vs::Validated> as #vs::SelfSized>::ALIGN <= 8, #entry_msg);
+            };
+        }
+    });
+    // a value tail's own tail is ours, past its header: TAIL is where that
+    // starts, and the bytes are a value Unvalidated only where its are
+    let (inner_tail, any_bytes_where) = match value {
+        Some(v) => (quote!(<#v as #vs::Unsized>::TAIL), quote!(where #v<#vs::Unvalidated>: #vs::AnyBytes)),
+        None    => (quote!(0usize), quote!()),
+    };
     let tail_at = tail_at.clone().unwrap_or_else(|| quote!(::core::mem::size_of::<#head>()));
     let plain_fields = fields.iter().map(|f| {
         let ty = &f.ty;
@@ -628,10 +796,14 @@ fn dst(ty: &Ident, generic: bool, doc: &str, shape: &Shape<'_>, methods: TokenSt
         pub struct #ty #decl {
             #state
             #(#inline)*
-            pub #tail: [#elem],
+            pub #tail: #tail_ty,
         }
 
         crate::vstruct_family!(dst [#params] #ty #args, #head, #deref, #elem, #tail_at);
+
+        // its head's fields and its tail each Plain, asserted below: any bytes
+        // are one Unvalidated, what bytes from outside are
+        unsafe impl #vs::AnyBytes for #ty<#vs::Unvalidated> #any_bytes_where {}
 
         const _: () = {
             #(#plain_fields)*
@@ -640,26 +812,29 @@ fn dst(ty: &Ident, generic: bool, doc: &str, shape: &Shape<'_>, methods: TokenSt
             // its tail starts at TAIL - where its head ends, or inside it:
             // from_raw()'s length counts on it - and right after its fields,
             // so as_bytes() reads no padding
-            assert!(#tail_start == <#ty as #vs::Unsized>::TAIL, #tail_msg);
+            assert!(#tail_start + #inner_tail == <#ty as #vs::Unsized>::TAIL, #tail_msg);
         };
+
+        #list_impls
 
         #methods
     }
 }
 
-/// @name's family, @name_family - its Unvalidated, Validated and Whole
-/// definitions. Every family has @name_unvalidated and @name_validated: a
-/// plain alias where a state shares another's definition, so a container's
-/// ArmOf impls can name each state's - concrete types, not projections.
-fn family(name: &Ident, unvalidated: &TokenStream, validated: &TokenStream, whole: &TokenStream) -> TokenStream {
+/// @name's family, @name_family - its definition in place, @in_place<S>,
+/// and its Whole. Every family has @name_unvalidated and @name_validated -
+/// @in_place in each state, an alias where it isn't the name itself - so a
+/// container's ArmOf impls can name each state's: concrete types, not
+/// projections.
+fn family(name: &Ident, in_place: &Ident, whole: &TokenStream) -> TokenStream {
     let vs = vs();
     let fam = crate::tokens::derived(name, "family");
-    let aliases = [("unvalidated", unvalidated), ("validated", validated)].into_iter()
-        .map(|(st, def)| (crate::tokens::derived(name, st), def))
-        .filter(|(alias, def)| alias.to_string() != def.to_string())
-        .map(|(alias, def)| quote! {
+    let aliases = ["Unvalidated", "Validated"].into_iter()
+        .map(|st| (crate::tokens::derived(name, &st.to_lowercase()), format_ident!("{st}")))
+        .filter(|(alias, _)| alias != in_place)
+        .map(|(alias, st)| quote! {
             #[allow(non_camel_case_types)]
-            pub type #alias = #def;
+            pub type #alias = #in_place<#vs::#st>;
         });
     quote! {
         #[doc(hidden)]
@@ -667,8 +842,7 @@ fn family(name: &Ident, unvalidated: &TokenStream, validated: &TokenStream, whol
         pub struct #fam;
 
         impl #vs::Family for #fam {
-            type Unvalidated = #unvalidated;
-            type Validated = #validated;
+            type InPlace<S: #vs::InPlace> = #in_place<S>;
             type Whole = #whole;
         }
 
@@ -703,12 +877,11 @@ fn own_count_family(name: &Ident, shape: &Shape<'_>, len: TokenStream) -> Result
                        derefs to its head, Head<{name}>, to read. Unvalidated, it's bytes\n \
                        from outside - off a device, from the kernel - its count checked\n \
                        against them when it's made.");
-    let mut out = dst(name, true, &doc, shape, TokenStream::new());
+    let mut out = dst(name, &doc, shape, TokenStream::new());
     let head = &shape.head;
     out.extend(quote!(crate::vstruct_family!(unsized #name, #head, |h| #len);));
-    let (unvalidated, validated) = (quote!(#name<#vs::Unvalidated>), quote!(#name<#vs::Validated>));
     out.extend(members_on(name, shape.fields, &[quote!([<S: #vs::State>] #name<S>)])?);
-    out.extend(family(name, &unvalidated, &validated, &validated));
+    out.extend(family(name, name, &quote!(#name<#vs::Validated>)));
     Ok(out)
 }
 
@@ -724,27 +897,54 @@ fn own_count_family(name: &Ident, shape: &Shape<'_>, len: TokenStream) -> Result
 /// The tail is the item's trailing flexible array, `NAME: [E; 0]` - X's is
 /// `NAME: [E]` - or, where the header doesn't end in one, what the attribute
 /// says: `tail = [E]`, X's `_tail`, the raw rest - a superblock field's, past
-/// its header; a btree node's, its bset's keys - or `tail = NAME: [E]`, an
-/// array X calls NAME.
+/// its header - or `tail = NAME: [E]`, an array X calls NAME; or `tail = NAME:
+/// Y`, its last field, the header of Y, an unsized vstruct embedded: the tail
+/// is Y<S>, in X's state - a btree node's, its bset.
 ///
 /// `u64s = PATH[, start = EXPR]` is its count, vstruct!()'s; `bytes = FIELD`,
 /// its length in bytes, its header's included, FIELD private in each state's
-/// definition as a #[counted] count is; `entries = [thin] E`, what its entries
-/// are, vstruct_container!()'s.
+/// definition as a #[counted] count is; `entries = E`, what its entries
+/// are: its tail is start, a List of them - and `end = FIELD`, where the List
+/// ends if not at its end: at an entry whose FIELD is zero.
 pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
     let def = parse_cstruct(&item)?;
     let name = &def.ident;
     let last = def.fields.last().ok_or_else(|| format!("{name}: an unsized vstruct has fields"))?;
-    let args = family_args(attr, &["tail", "u64s", "start", "bytes", "entries"])
+    let args = family_args(attr, &["tail", "u64s", "start", "bytes", "entries", "end"])
         .map_err(|e| format!("{name}: {e}"))?;
     let written = crate::tokens::derived(name, "head");
     let vstruct = vstruct_of(name, &written, &args)?;
     let len = vstruct_len(name, &written, &args)?;
     let private = args.bytes.iter().cloned().collect();
-    let (tail, elem, fields) = own_tail(&def, args.tail, "unsized_vstruct")?;
+    let list = args.entries.clone();
+    let (tail, elem, fields, value, tail_at) = match (&list, args.tail, args.tail_value) {
+        (Some(_), None, None) => {
+            let (tail, elem, fields) = list_tail(&def)?;
+            (tail, elem, fields, None, None)
+        }
+        (Some(_), _, _) => return Err(format!("{name}: entries = and tail = - its entries are its tail")),
+        (None, None, Some((tail, v))) => {
+            let (field, fields) = def.fields.split_last().expect("fields, checked above");
+            if field.ident != tail {
+                return Err(format!("{name}: tail = {tail}: X, but its last field is {} - a value tail is \
+                                    its last field, its header", field.ident));
+            }
+            let vs = vs();
+            let (elem, at) = (parse_quote!(<#v as #vs::Unsized>::Elem),
+                              quote!(::core::mem::offset_of!(#written, #tail) + <#v as #vs::Unsized>::TAIL));
+            (tail, elem, fields, Some(v), Some(at))
+        }
+        (None, tail, _) => {
+            let (tail, elem, fields) = own_tail(&def, tail, "unsized_vstruct")?;
+            (tail, elem, fields, None, None)
+        }
+    };
     let last = &last.ident;
+    if args.end.is_some() && list.is_none() {
+        return Err(format!("{name}: end = without entries = - it's where its entries end"));
+    }
     let shape = Shape { repr: repr_attrs(&def), fields, private, head: written.clone(),
-                        deref: written.clone(), tail, elem, tail_at: None };
+                        deref: written.clone(), tail, elem, list, end: args.end, value, tail_at };
 
     let mut out = rename_struct(item, &def, &written)?;
     let msg = format!("{name}: its tail starts where its header ends");
@@ -786,6 +986,9 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
     let written = crate::tokens::derived(name, "head");
 
     let args = family_args(attr, &["count", "tail"]).map_err(|e| format!("{name}: {e}"))?;
+    if args.tail_value.is_some() {
+        return Err(format!("{name}: #[counted(tail = NAME: X)] - a counted type's tail is an array"));
+    }
     let count = args.count.unwrap_or_else(|| vec![format_ident!("nr_entries")]);
     let count_field = &count[0];
     if !def.fields.iter().any(|f| f.ident == *count_field) {
@@ -803,7 +1006,8 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
         false => quote!(::core::mem::offset_of!(#written, #tail)),
     };
     let shape = Shape { repr: repr_attrs(&def), fields, private: vec![count_field.clone()], head: written.clone(),
-                        deref: written.clone(), tail, elem: elem.clone(), tail_at: None };
+                        deref: written.clone(), tail, elem: elem.clone(), list: None, end: None, value: None,
+                        tail_at: None };
 
     let mut out = rename_struct(item, &def, &written)?;
     let msg = format!("{name}: its elements aren't a whole number of its alignment");
@@ -815,6 +1019,12 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
             fn nr(&self) -> usize {
                 // the count by value: a packed header's field can't be borrowed
                 #vs::Count::count(&{ (**self).#count_path })
+            }
+        }
+
+        impl #vs::VStruct for #name<#vs::#st> {
+            fn as_bytes(&self) -> &[u8] {
+                Self::as_bytes(self)
             }
         }
     }));
@@ -857,8 +1067,8 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
 /// value's. X<Validated> - Unvalidated too, as the cast checks the floor - is
 /// a value in place, a DST: the floor's fields, then the bytes there are, at
 /// exactly the value's length; it derefs to the floor, to read. A field from
-/// FIELD on is a getter, zero past the end, and whole() is all of it, X, if
-/// it's all there.
+/// FIELD on is a getter, zero past the end; a Validated one's whole() is all
+/// of it, X, if it's all there.
 pub(crate) fn grown(attr: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
     let def = parse_cstruct(&item)?;
     let name = def.name();
@@ -896,17 +1106,28 @@ pub(crate) fn grown(attr: TokenStream, item: TokenStream) -> Result<TokenStream,
 /// it starts, for a tail that's more than that array - bch_stripe's
 /// pointers, then checksums and sector counts its header sizes.
 ///
-/// With a tail, `entries = [thin] E`: what its entries are, from its start[]
-/// to the value's end - vstruct_container!()'s.
+/// With a tail of u64s, `entries = E`: what its entries are, from its start[]
+/// to the value's end - its tail a List of them; and `end = FIELD`, where the
+/// List ends if not at the value's end: at an entry whose FIELD is zero.
 pub(crate) fn whole(attr: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
     let def = parse_cstruct(&item)?;
     let name = def.name();
-    let args = family_args(attr, &["tail", "bkey", "entries"]).map_err(|e| format!("{name}: {e}"))?;
+    let args = family_args(attr, &["tail", "bkey", "entries", "end"]).map_err(|e| format!("{name}: {e}"))?;
+    if args.tail_value.is_some() {
+        return Err(format!("{name}: #[whole(tail = NAME: X)] - a whole type's tail is an array"));
+    }
     if args.entries.is_some() && args.tail.is_none() {
         return Err(format!("{name}: #[whole(entries = ..)] without tail = - its entries are in its tail"));
     }
-    let (ident, written, vs) = (&def.ident, crate::tokens::derived(&def.ident, "whole"), vs());
-    let entries = args.entries.as_ref().map(|e| quote!(#vs::vstruct_container!(#ident, #written, #e);));
+    let words: syn::Type = parse_quote!(u64);
+    let list = match (&args.entries, &args.tail) {
+        (Some(e), Some((_, elem))) if *elem == words => Some((e.clone(), args.end.clone())),
+        (Some(_), _) => return Err(format!("{name}: #[whole(entries = ..)] with a tail that isn't [u64] - \
+                                            its entries are a List of u64s")),
+        (None, _) if args.end.is_some() => return Err(format!("{name}: end = without entries = - it's where \
+                                                               its entries end")),
+        (None, _) => None,
+    };
     let tail = match args.tail {
         None => None,
         Some((None, _)) => return Err(format!("{name}: #[whole(tail = NAME: [E])] - the tail is the struct's last \
@@ -914,10 +1135,11 @@ pub(crate) fn whole(attr: TokenStream, item: TokenStream) -> Result<TokenStream,
         Some((Some(tail), elem)) => {
             let at = def.fields.iter().position(|f| f.ident == tail)
                 .ok_or_else(|| format!("{name}: #[whole(tail = {tail}: ..)], but it has no field {tail}"))?;
-            // [E; 0] - or any zero-length array, for a tail of bytes
+            // [E; 0] - or any zero-length array, for a tail of bytes, or of
+            // entries
             let bytes: syn::Type = parse_quote!(u8);
             match flex_elem(&def.fields[at].ty) {
-                Some(e) if *e == elem || elem == bytes => {}
+                Some(e) if *e == elem || elem == bytes || list.is_some() => {}
                 _ => {
                     let elem = quote!(#elem);
                     return Err(format!("{name}: #[whole(tail = {tail}: [{elem}])], but its field {tail} \
@@ -931,22 +1153,20 @@ pub(crate) fn whole(attr: TokenStream, item: TokenStream) -> Result<TokenStream,
                                         zero-length array - another name for its start", f.ident));
                 }
             }
-            Some((tail, elem))
+            Some((tail, elem, list))
         }
     };
-    let mut out = sized_family(&def, item, None, tail, args.bkey)?;
-    out.extend(entries);
-    Ok(out)
+    sized_family(&def, item, None, tail, args.bkey)
 }
 
 /// #[grown] and #[whole]: the family of sized struct @def, written @item -
 /// @grew, the first field an older version's value may lack and its index,
 /// if it grew.
 ///
-/// Both have a definition of all of it, every field inline: X_whole, if it
-/// grew - its Whole; else X_validated, its every state.
+/// Both have X_whole, the struct as written, every field inline - Whole -
+/// and X_validated<S>, a value in place in state S, generic over it.
 fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)>,
-                tail: Option<(Ident, syn::Type)>, bkey: bool)
+                tail: Option<(Ident, syn::Type, Option<(TokenStream, Option<Ident>)>)>, bkey: bool)
     -> Result<TokenStream, String>
 {
     let vs = vs();
@@ -1008,28 +1228,25 @@ fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)
             grown_in_place(name, &fl, &ty, &written, floor, later)?
         }
     };
-    out.extend(dst(&ty, false, &doc, &shape, methods));
+    out.extend(dst(&ty, &doc, &shape, methods));
     // a grown type's in place definition derefs to the floor: a floor
     // #[members] field's getters there, its setters on the definition
-    let defs = [quote!([] #fl), quote!([] #ty)];
+    let defs = [quote!([] #fl), quote!([<S: #vs::State>] #ty<S>)];
     out.extend(members_on(name, shape.fields, if grew.is_some() { &defs } else { &defs[1..] })?);
-    // the cast checks its head - all of the struct, or a grown type's floor:
-    // an unvalidated one is as good
-    out.extend(family(name, &quote!(#ty), &quote!(#ty), &quote!(#written)));
+    out.extend(family(name, &ty, &quote!(#written)));
     out.extend(quote! {
-        // SAFETY: its fields are each Plain, as its value in place asserts; edited
-        // in place only if it's Plain - padding would be written over its tail
-        unsafe impl crate::util::vstructs::SizedArm for #written {
+        // edited in place only if it's Plain - padding would be written over
+        // its tail
+        impl crate::util::vstructs::SizedArm for #written {
             const WRITABLE: bool = #is_plain;
         }
     });
     // X<S>: Whole, the struct, with the value traits it derives that are
-    // X<Whole>'s too; in place, the DST - a typestate if the type grew
+    // X<Whole>'s too; in place, the DST
     let fam = crate::tokens::derived(name, "family");
     let x_derives = derives.iter().filter(|d| WHOLE_DERIVES.iter().any(|w| d == w));
-    let typestate = grew.map(|_| quote!(, typestate));
     out.extend(quote! {
-        crate::vstruct_family!(sized #name, #fam, #ty, #written, #generic_doc, [#(#x_derives),*] #typestate);
+        crate::vstruct_family!(sized #name, #fam, #ty, #written, #generic_doc, [#(#x_derives),*]);
     });
     if grew.is_some() {
         // all of it is a value in place, every field there: X's methods, on
@@ -1063,31 +1280,49 @@ fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)
 /// A #[whole] type's value in place: every valid value has all of it - its
 /// fields, then @tail, from where the struct has it, or the bytes past them.
 /// Its Shape, its methods, its doc and X<S>'s.
-fn whole_in_place<'a>(def: &'a StructDef, written: &Ident, tail: Option<(Ident, syn::Type)>)
+fn whole_in_place<'a>(def: &'a StructDef, written: &Ident, tail: Option<(Ident, syn::Type, Option<(TokenStream, Option<Ident>)>)>)
     -> (Shape<'a>, TokenStream, String, String)
 {
     let name = &def.ident;
-    let (fields, tail_name, elem, tail_at, doc) = match tail {
-        Some((t, e)) => {
+    let (fields, tail_name, elem, list, tail_at, doc) = match tail {
+        Some((t, e, list)) => {
             let at = def.fields.iter().position(|f| f.ident == t).unwrap_or(def.fields.len());
             let doc = format!(" {name} in place: its fields - those that hold a count private -\n \
                                then {t}, from where the struct has it, as long as the value is. It\n \
-                               derefs to the struct, to read.");
-            (&def.fields[..at], t.clone(), e, Some(quote!(::core::mem::offset_of!(#written, #t))), doc)
+                               derefs to the struct as written, to read.");
+            (&def.fields[..at], t.clone(), e, list, Some(quote!(::core::mem::offset_of!(#written, #t))), doc)
         }
         None => {
             let doc = format!(" {name} in place: its fields - those that hold a count private - then\n \
                                the bytes past them there are, written by a version since, at\n \
-                               exactly the value's length. It derefs to the struct, to read.");
-            (&def.fields[..], format_ident!("_rest"), parse_quote!(u8), None, doc)
+                               exactly the value's length. It derefs to the struct as written, to\n \
+                               read.");
+            (&def.fields[..], format_ident!("_rest"), parse_quote!(u8), None, None, doc)
         }
     };
+    // In place it derefs to the struct as written, its definition, which
+    // reads the same in any state; a Whole one, every field a field, is a
+    // Validated one's alone
+    let (list, end) = list.map_or((None, None), |(e, end)| (Some(e), end));
     let shape = Shape { repr: repr_attrs(def), fields, private: Vec::new(), head: written.clone(),
-                        deref: name.clone(), tail: tail_name, elem, tail_at };
+                        deref: written.clone(), tail: tail_name, elem, list, end, value: None, tail_at };
+    let vs = vs();
+    let methods = match derive_names(def).iter().any(|d| d == "Clone") {
+        true => quote! {
+            impl #name<#vs::Validated> {
+                /// All of it, by value: every valid one has all of its fields.
+                pub fn to_whole(&self) -> #name {
+                    let w: &#written = self;
+                    #name { _state: ::core::marker::PhantomData, repr: w.clone() }
+                }
+            }
+        },
+        false => TokenStream::new(),
+    };
     let generic_doc = format!(" {name}, in state S - Whole unless named: the struct, every field a field.\n \
                                Validated or Unvalidated, a value in place - all its fields, then\n \
                                the bytes past them a version since wrote, at the value's length.");
-    (shape, TokenStream::new(), doc, generic_doc)
+    (shape, methods, doc, generic_doc)
 }
 
 /// A #[grown] type's floor, @fl: @floor, the fields before @from, at
@@ -1150,8 +1385,13 @@ fn grown_in_place<'a>(name: &Ident, fl: &Ident, ty: &Ident, written: &Ident, flo
         });
     }
 
+    // whole() is Validated's: all of an Unvalidated one is still Unvalidated
     let methods = quote! {
-        impl #ty {
+        impl<S: #vs::State> #ty<S> {
+            #getters
+        }
+
+        impl #name<#vs::Validated> {
             /// All of it, if it's all there - every field a field.
             pub fn whole(&self) -> Option<&#name> {
                 // SAFETY: X is #[repr(transparent)] over X_whole
@@ -1161,12 +1401,9 @@ fn grown_in_place<'a>(name: &Ident, fl: &Ident, ty: &Ident, written: &Ident, flo
 
             /// whole(), to edit.
             pub fn whole_mut(&mut self) -> Option<&mut #name> {
-                // SAFETY: as whole()'s
-                #vs::cast_plain_mut::<#written>(self.as_bytes_mut())
-                    .map(|w| unsafe { &mut *(w as *mut #written as *mut #name) })
+                self.whole()?;
+                Some(unsafe { &mut *(self as *mut Self).cast::<#name>() })
             }
-
-            #getters
         }
     };
 
@@ -1174,13 +1411,14 @@ fn grown_in_place<'a>(name: &Ident, fl: &Ident, ty: &Ident, written: &Ident, flo
                            the floor's fields, those that hold a count private, then the\n \
                            bytes there are, at exactly the value's length. It derefs to the\n \
                            floor, to read. A field it gained later is a getter, zero where\n \
-                           the value ends before it; whole() is all of it, if it's all there.");
+                           the value ends before it.");
     let generic_doc = format!(" {name}, in state S - Whole unless named: the struct, every field a field.\n \
                                Validated or Unvalidated, a value in place, from any version since\n \
                                it had its floor: the floor's fields, then the bytes there are; a\n \
                                field it gained later is a getter, zero where the value ends.");
     let shape = Shape { repr: quote!(#[repr(C)]), fields: floor, private: Vec::new(), head: fl.clone(),
-                        deref: fl.clone(), tail: format_ident!("_rest"), elem: parse_quote!(u8), tail_at: None };
+                        deref: fl.clone(), tail: format_ident!("_rest"), elem: parse_quote!(u8), list: None, end: None,
+                        value: None, tail_at: None };
     Ok((shape, methods, dst_doc, generic_doc))
 }
 

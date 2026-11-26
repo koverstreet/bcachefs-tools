@@ -41,7 +41,7 @@ use crate::sb::errors_format::SbErrorId;
 use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, EntryWalk, Validated};
+use crate::util::vstructs::{bytes_of_mut, plain_bytes, plain_bytes_mut, unvalidated_mut, EntryWalk, Validated};
 use crate::{fs_fatal_error, fs_inconsistent, message, prt};
 
 const JSET_ENTRY_LOG_U64S: usize = 4;
@@ -105,8 +105,8 @@ fn for_each_journal_entry(t: &TransAttempt<'_, '_>,
 fn for_each_entry_key(e: &JsetEntry<Validated>,
                       f: impl FnMut(&BkeyI) -> Result<(), BchError>) -> Result<(), BchError> {
     let mut keys = match e.typed() {
-        Ok(JsetEntryRef::btree_keys(k))        => k.entries(),
-        Ok(JsetEntryRef::write_buffer_keys(k)) => k.entries(),
+        Ok(JsetEntryRef::btree_keys(k))        => k.start.iter(),
+        Ok(JsetEntryRef::write_buffer_keys(k)) => k.start.iter(),
         _ => return Ok(()),
     };
     keys.try_for_each(f)
@@ -714,13 +714,13 @@ impl BtreeTrans<'_> {
             }
 
             self.journal_entries.get().with(self, |e| {
-                let e = e.u64s();
+                let e = e.as_u64s();
                 invariant!(w.room() >= e.len());
                 w.push_entries(e)
             })?;
 
             self.accounting.get().with(self, |a| -> Result<(), NoRoom> {
-                let a = a.u64s();
+                let a = a.as_u64s();
                 if !a.is_empty() {
                     invariant!(w.room() >= jset_u64s(a.len()));
                     w.add_entry(JsetEntryType::write_buffer_keys, Btree::accounting.0 as u8, 0, a.len())?
@@ -854,8 +854,8 @@ impl BtreeTrans<'_> {
             }
 
             self.journal_entries.get().iter_mut(t, |mut entries| entries.try_for_each(|e| {
-                journal_entry_validate(fs, e.as_bytes_mut(), MetadataVersion::CURRENT, cfg!(target_endian = "big"),
-                                       validate_context)
+                journal_entry_validate(fs, bytes_of_mut(unsafe { unvalidated_mut(e) }), MetadataVersion::CURRENT,
+                                       cfg!(target_endian = "big"), validate_context)
             })).map_err(|err| self.commit_invalid_entry(err))?;
 
             for i in paths.updates() {

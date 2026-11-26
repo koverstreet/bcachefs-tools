@@ -12,7 +12,7 @@ use crate::wrappers::journal::JournalReplays;
 
 /// A jset's first datetime entry's seconds-since-epoch, or None if absent.
 fn jset_datetime(j: &Jset) -> Option<u64> {
-    j.entries().find_map(|e| match e.typed() {
+    j.start.iter().find_map(|e| match e.typed() {
         Ok(JsetEntryRef::datetime(d)) => Some(d.seconds.get()),
         _ => None,
     })
@@ -20,7 +20,7 @@ fn jset_datetime(j: &Jset) -> Option<u64> {
 
 /// A jset's first rewind_limit entry's seq, or None if absent.
 fn jset_rewind_limit(j: &Jset) -> Option<u64> {
-    j.entries().find_map(|e| match e.typed() {
+    j.start.iter().find_map(|e| match e.typed() {
         Ok(JsetEntryRef::rewind_limit(r)) => Some(r.seq.get()),
         _ => None,
     })

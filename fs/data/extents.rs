@@ -376,7 +376,7 @@ pub fn cut_back_s(where_: Bpos, k: BkeyS<'_>) -> i32 {
 /// @ptr after @k's value - its last entry - and @k a u64 longer: @k a key
 /// with pointers - btree_ptr, btree_ptr_v2, extent - and @ptr to a device it
 /// has none on.
-pub fn bkey_append_ptr(k: &mut DstRoom<BkeyI>, ptr: ExtentPtr) -> Result<(), NoRoom> {
+pub fn bkey_append_ptr(k: &mut DstRoom<BkeyI, &mut [u64]>, ptr: ExtentPtr) -> Result<(), NoRoom> {
     let t = k.k.key_type();
     assert!(matches!(t, BkeyType::btree_ptr | BkeyType::btree_ptr_v2 | BkeyType::extent),
             "a pointer appended to a key of type {}", t.0);
