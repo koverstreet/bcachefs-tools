@@ -971,6 +971,52 @@ fn fills() -> TestRet {
     fill::<GoldenRatio, 3>("golden, 3-way")
 }
 
+/// fill()'s measure, asserted, for keys with structure - counting up, and
+/// sharded as inode numbers are, the shard in the top bits - and on to 2^23
+/// slots: a dense table, grown only by an insert that finds no chain, gets to
+/// LEAST of its slots full first, at every size. A key's slots taken from
+/// overlapping bits of its hash, or from a hash whose bits aren't
+/// independent, fail inserts below that - the overlap from 2^22 on, worse at
+/// each size after.
+#[cfg(test)]
+fn growth<S: CuckooHasher, const W: usize>(table: &str) -> TestRet {
+    const MIN_BITS: u32 = 16;
+    const MAX_BITS: u32 = 23;
+    // ‰: below fill()'s least at 2^20 - two ways 397, three 741
+    const LEAST: [u64; 2] = [350, 700];
+    let keys: [(&str, fn(u64) -> u64); 2] = [
+        ("counting", |i| i),
+        ("sharded", |i| (i % 16) << 59 | i / 16),
+    ];
+
+    for (name, key) in keys {
+        let t = Cuckoo::<u64, S, W>::with_faults(Faults { dense: true, ..Faults::default() });
+        let mut nr = 0u64;
+        loop {
+            let cap = t.capacity();
+            let bits = cap.trailing_zeros();
+            if cap != 0 && bits > MAX_BITS {
+                break;
+            }
+            t.insert(key(nr))?;
+            if cap != 0 && bits >= MIN_BITS && t.capacity() != cap {
+                let permille = nr * 1000 / cap as u64;
+                assert!(permille >= LEAST[W - 2], "cuckoo growth {table}, {name}: no chain at {permille}‰ of 2^{bits}");
+            }
+            nr += 1;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn growths() -> TestRet {
+    growth::<SipHash13Key, 2>("siphash, 2-way")?;
+    growth::<SipHash13Key, 3>("siphash, 3-way")?;
+    growth::<GoldenRatio, 2>("golden, 2-way")?;
+    growth::<GoldenRatio, 3>("golden, 3-way")
+}
+
 pub(super) fn test_cuckoo_bench(_fs: &Fs, _nr: u64) -> TestRet {
     bench::<SipHash13Key, 2>("siphash, 2-way")?;
     bench::<SipHash13Key, 3>("siphash, 3-way")?;
@@ -999,6 +1045,11 @@ mod tests {
     #[test]
     fn cuckoo_fill() {
         run("cuckoo fill", fills)
+    }
+
+    #[test]
+    fn cuckoo_growth() {
+        run("cuckoo growth", growths)
     }
 
     #[test]

@@ -3,8 +3,8 @@
 //! A cuckoo hash table looked up and written without a lock, under RCU: a set
 //! of u64s, or a map to entries that hold their own keys - in two ways or
 //! three, and hashed by a BuildHasher, as std's HashMap is: SipHash-1-3, by
-//! default, or hash_64()'s golden ratio (util/hash.rs) where a lookup's cost
-//! matters more than keys with structure colliding.
+//! default, or GoldenRatio (util/hash.rs) where a lookup's cost matters more
+//! than keys an attacker chooses.
 //!
 //! Keys are hashbrown's: an item - the u64, or the entry it points to - is
 //! Hash + Eq, and a lookup takes anything Equivalent to it - anything it

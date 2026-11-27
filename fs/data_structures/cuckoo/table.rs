@@ -11,13 +11,16 @@
 //!   writer's to store into; retired - drained, and nothing goes in it again;
 //!   an item (CuckooItem); or an item marked unstable, a writer's. The mark is
 //!   the word's low bit.
-//! - **A key's slots**: one per way. The hash is keyed by the buffer's seeds,
-//!   so a key's slots are as if independent, however the keys are
-//!   structured. Slot 0 is the hash's top bits, a multiplicative hash's good
-//!   ones. Slot 1 is slot 0 xor an odd delta from the same hash, so each of
-//!   the two is the other's other. Slot 2, for three ways, comes from a second
-//!   hash keyed by the third seed. An item is always in one of its key's
-//!   slots.
+//! - **A key's slots**: one per way. The hash is keyed by the buffer's seeds.
+//!   Slot 0 is the hash's top bits, slot 1 its bottom bits - or, past 2^32
+//!   slots, where one hash hasn't the bits for two, a second hash's, keyed by
+//!   the first seed's complement. Slot 2, for three ways, comes from its own
+//!   hash, keyed by the third seed. Two of a key's slots can be the
+//!   same slot: it has one fewer. The slots are as independent as the hash's
+//!   bits: S must spread every key bit into all 64 of them, as SipHash and
+//!   GoldenRatio do - a multiply alone doesn't, and two ways then fail inserts
+//!   at a fraction of the load limit, the rehash each failure brings a bigger
+//!   table that fails sooner. An item is always in one of its key's slots.
 //! - **Load limit**: a buffer holds items in at most 45% of its slots with two
 //!   ways, 75% with three, short of where inserts start to fail.
 //! - **Chain**: for an insert whose item's slots are all full, a path of slots
@@ -139,12 +142,13 @@ fn key_slots<const W: usize, S: CuckooHasher, K: ?Sized + Hash>((seeds, bits): (
     const { assert!(W == 2 || W == 3, "cuckoo: two ways or three") };
     let hash = |k0| S::from([k0, seeds[1]]).hash_one(key);
     let mask = (1usize << bits) - 1;
+    let top = |h: u64| h.wrapping_shr(64 - bits) as usize & mask;
     let h = hash(seeds[0]);
-    let i = h.wrapping_shr(64 - bits) as usize & mask;
     core::array::from_fn(|w| match w {
-        0 => i,
-        1 => i ^ (((h >> 32) as usize | 1) & mask),
-        _ => hash(seeds[2]).wrapping_shr(64 - bits) as usize & mask,
+        0 => top(h),
+        1 if bits <= 32 => h as usize & mask,
+        1 => top(hash(!seeds[0])),
+        _ => top(hash(seeds[2])),
     })
 }
 

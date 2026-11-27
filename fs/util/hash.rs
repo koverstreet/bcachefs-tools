@@ -3,10 +3,16 @@
 //! linux/hash.h's hash_64(), for Rust: the golden ratio multiply, its top
 //! bits the hash - and Fold, a core::hash::Hasher that folds a key's words
 //! into the one word it multiplies, so any Hash key has a hash_64(); and
-//! GoldenRatio, the same as a keyed BuildHasher, for a table to hash with.
+//! GoldenRatio, a keyed BuildHasher, for a table to hash with.
 //!
-//! Cheap - a multiply a word - and well spread for keys counting up, but
-//! keyed only by xors: for tables whose keys an attacker doesn't choose.
+//! hash_64()'s top bits are well spread for keys counting up, but each bit of
+//! a multiply depends only on the bits at and below it: its low bits are the
+//! key's low bits, and structured keys stay structured. A hash table that
+//! takes only top bits is fine with that; a cuckoo table's slots need all 64
+//! bits of the hash independent, which GoldenRatio's finalizer gives.
+//!
+//! Cheap - a multiply a word, and the finalizer's two - but keyed only by
+//! xors: for tables whose keys an attacker doesn't choose.
 
 use core::hash::{BuildHasher, Hash, Hasher};
 
@@ -50,8 +56,8 @@ impl Hasher for Fold {
     }
 }
 
-/// hash_64() as a keyed BuildHasher: a key's words folded from the first key
-/// word, the second xored in, times the golden ratio - the top bits the best.
+/// A keyed BuildHasher: a key's words folded from the first key word, the
+/// second xored in, through mix64() - all 64 bits good.
 #[derive(Clone, Copy)]
 pub struct GoldenRatio([u64; 2]);
 
@@ -81,6 +87,13 @@ impl Hasher for GoldenRatioHasher {
     }
 
     fn finish(&self) -> u64 {
-        (self.0.finish() ^ self.1).wrapping_mul(GOLDEN_RATIO_64)
+        mix64(self.0.finish() ^ self.1)
     }
+}
+
+/// splitmix64's finalizer: every bit of @z into every bit of the result.
+fn mix64(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
