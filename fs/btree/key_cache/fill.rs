@@ -110,7 +110,7 @@ impl BtreeTrans<'_> {
                 Ok(Ok(())) => Ok(true),
                 /* raced with another fill? */
                 Ok(Err(_)) => Ok(false),
-                Err(_)     => Err(BchError::from(c::ENOMEM)),
+                Err(_)     => fs.throw(Errcode::ENOMEM_btree_key_cache_insert),
             }
         })();
 
