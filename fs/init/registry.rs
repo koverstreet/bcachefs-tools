@@ -178,7 +178,13 @@ pub struct Opening {
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        REGISTRY.lock().opening.retain(|o| !Arc::ptr_eq(&o.holder, &self.holder));
+        let mut registry = REGISTRY.lock();
+        registry.opening.retain(|o| !Arc::ptr_eq(&o.holder, &self.holder));
+        // the last out frees the storage: nothing's left of it at rmmod
+        if registry.opening.is_empty() {
+            registry.opening = Vec::new();
+        }
+        drop(registry);
         OPENING_DONE.wake();
     }
 }
@@ -262,5 +268,9 @@ pub fn register(fs: &Fs) -> Result<(), BchError> {
 }
 
 pub fn deregister(fs: &Fs) {
-    REGISTRY.lock().open.retain(|f| !core::ptr::eq(&**f, fs));
+    let mut registry = REGISTRY.lock();
+    registry.open.retain(|f| !core::ptr::eq(&**f, fs));
+    if registry.open.is_empty() {
+        registry.open = Vec::new();
+    }
 }
