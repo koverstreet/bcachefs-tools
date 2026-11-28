@@ -410,21 +410,9 @@ impl Eytzinger0<usize> {
         sort_by_impl(v, v.len(), 1, cmp)
     }
 
-    /// @v's last node, just pushed - the others in eytzinger order - moved
-    /// into its place. The tree one node bigger is the one before plus that
-    /// leaf, and a new leaf leaves the others' inorder order as it was: so
-    /// only the nodes between it and its place move, one each along it.
-    pub fn insert_last_by<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
-        let Some(mut i) = v.len().checked_sub(1) else { return };
-        let e = Self::of(v);
-        while let Some(p) = e.prev(i).filter(|&p| cmp(&v[p], &v[i]) == Ordering::Greater) {
-            v.swap(p, i);
-            i = p;
-        }
-        while let Some(n) = e.next(i).filter(|&n| cmp(&v[n], &v[i]) == Ordering::Less) {
-            v.swap(n, i);
-            i = n;
-        }
+    /// insert_last(), of @v's last node: where it went.
+    pub fn insert_last_by<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) -> usize {
+        Self::of(v).insert_last(v, |v, l, r| cmp(&v[l], &v[r]), |v, l, r| v.swap(l, r))
     }
 
     /// Node @i moved to @v's last slot, the others left in eytzinger order
@@ -453,6 +441,25 @@ impl Eytzinger0<usize> {
     pub fn sort<S: ?Sized>(&self, v: &mut S, cmp: impl FnMut(&S, usize, usize) -> Ordering,
                            swap: impl FnMut(&mut S, usize, usize)) {
         sort_impl(v, self.0.size, 1, cmp, swap)
+    }
+
+    /// @v's last node, just pushed - the others in eytzinger order - moved
+    /// into its place: where it went. The tree one node bigger is the one
+    /// before plus that leaf, and a new leaf leaves the others' inorder order
+    /// as it was: so only the nodes between it and its place move, one each
+    /// along it.
+    pub fn insert_last<S: ?Sized>(&self, v: &mut S, mut cmp: impl FnMut(&S, usize, usize) -> Ordering,
+                                  mut swap: impl FnMut(&mut S, usize, usize)) -> usize {
+        let mut i = self.0.size.checked_sub(1).expect("insert_last() of an empty tree");
+        while let Some(p) = self.prev(i).filter(|&p| cmp(v, p, i) == Ordering::Greater) {
+            swap(v, p, i);
+            i = p;
+        }
+        while let Some(n) = self.next(i).filter(|&n| cmp(v, n, i) == Ordering::Less) {
+            swap(v, n, i);
+            i = n;
+        }
+        i
     }
 }
 
@@ -547,7 +554,8 @@ mod tests {
             let mut v = Vec::new();
             for x in shuffled(n, n as u64 + 2000) {
                 v.push(x);
-                Eytzinger0::insert_last_by(&mut v, |a, b| a.cmp(b));
+                let i = Eytzinger0::insert_last_by(&mut v, |a, b| a.cmp(b));
+                assert_eq!(v[i], x, "n {n}: insert {x}, said to be at {i}");
                 assert!(in_order(&v), "n {n}: insert {x}");
             }
             for x in shuffled(n, n as u64 + 3000) {

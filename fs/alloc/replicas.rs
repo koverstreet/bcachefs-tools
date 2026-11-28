@@ -554,12 +554,16 @@ impl ReplicasCpu {
     }
 
     fn sort(&mut self) {
-        Eytzinger0::<usize>::new(self.len()).sort(self,
-            |r, i, j| r.entries.slot(i).elems().cmp(r.entries.slot(j).elems()),
-            |r, i, j| {
-                r.entries.swap(i, j);
-                r.slots.swap(i, j);
-            });
+        Eytzinger0::<usize>::new(self.len()).sort(self, Self::cmp_slots, Self::swap);
+    }
+
+    fn cmp_slots(&self, i: usize, j: usize) -> core::cmp::Ordering {
+        self.entries.slot(i).elems().cmp(self.entries.slot(j).elems())
+    }
+
+    fn swap(&mut self, i: usize, j: usize) {
+        self.entries.swap(i, j);
+        self.slots.swap(i, j);
     }
 
     /// Slot @i against entry bytes @want. An entry's length is in its head,
@@ -575,12 +579,12 @@ impl ReplicasCpu {
         Eytzinger0::<usize>::new(self.len()).find(|i| self.cmp(i, e.as_bytes()))
     }
 
-    /// @e added, unwritten, if it isn't there - the table restrided for it if
-    /// it's bigger than any: sorted. Whether it was. It can't fail: intake
-    /// adds an entry the journal write it's in can't go without.
-    fn add(&mut self, e: &Entry) -> bool {
-        if self.find(e).is_some() {
-            return false;
+    /// @e's slot - added, unwritten, if it isn't there: the table restrided
+    /// for it if it's bigger than any, and it put in its place. It can't fail:
+    /// intake adds an entry the journal write it's in can't go without.
+    fn add(&mut self, e: &Entry) -> usize {
+        if let Some(i) = self.find(e) {
+            return i;
         }
 
         let e = e.as_bytes();
@@ -589,8 +593,7 @@ impl ReplicasCpu {
         entries.slot_mut(self.len()).elems_mut()[..e.len()].copy_from_slice(e);
         self.entries = entries;
         self.unwritten = true;
-        self.sort();
-        true
+        Eytzinger0::<usize>::new(self.len()).insert_last(self, Self::cmp_slots, Self::swap)
     }
 
     /// Those @keep says to, the rest dropped. Whether any were.
@@ -827,15 +830,24 @@ impl Fs {
     fn mark_replicas_slowpath(&self, e: &Entry, refs: i32) -> Result<(), BchError> {
         verify_entry(e);
 
-        self.replicas_edit(|r| {
-            r.add(e);
-            Ok(r.unwritten)
-        })?;
-
-        // A journal entry's: nothing kills one till its refs are put
-        if refs != 0 {
-            let r = self.replicas.read();
-            r.slots[r.find(e).expect("a journal entry just marked")].refs.fetch_add(refs, Ordering::Relaxed);
+        let mut sb = self.sb_lock();
+        let dirty = {
+            let mut r = self.replicas.write();
+            let i = r.add(e);
+            let dirty = r.unwritten;
+            if dirty {
+                r.write_sb(self, &mut sb)?;
+            }
+            /*
+             * Under the write lock it was added under: at no refs, the last
+             * put of a ref another journal write took meanwhile kills it
+             */
+            r.slots[i].refs.fetch_add(refs, Ordering::Relaxed);
+            dirty
+        };
+        // write_super() takes the replicas lock for read: after it's dropped
+        if dirty {
+            self.write_super_replicas(&mut sb);
         }
         Ok(())
     }
@@ -882,8 +894,8 @@ impl Fs {
         let mut r = self.replicas.write();
         for p in walk() {
             let Some(e) = self.intake_entry(&p) else { continue };
-            r.add(e);
-            r.slots[r.find(e).expect("an entry just added")].seq.fetch_max(seq, Ordering::Relaxed);
+            let i = r.add(e);
+            r.slots[i].seq.fetch_max(seq, Ordering::Relaxed);
         }
     }
 
