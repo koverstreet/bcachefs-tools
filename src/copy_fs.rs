@@ -536,12 +536,6 @@ fn link_file_data(
         let length = std::cmp::min(extent.fe_length, src_max - extent.fe_logical);
         let visible_len = std::cmp::min(src_size - extent.fe_logical, length);
 
-        if (extent.fe_logical & (block_size - 1)) != 0 || (length & (block_size - 1)) != 0 {
-            let msg = format!("Unaligned extent in {} - can't handle", src_path.to_string_lossy());
-            eprintln!("{}", msg);
-            return Err(BchError::from(Errcode::EINVAL_copy_fs_unaligned_logical));
-        }
-
         let needs_copy = s.migrate_type == MigrateType::Copy
             || extent.fe_flags.intersects(
                 fiemap::FiemapExtentFlags::UNKNOWN
@@ -561,6 +555,12 @@ fn link_file_data(
             copy_data(fs, dst, src_fd, extent.fe_logical, extent.fe_logical + visible_len)?;
             s.total_wrote += visible_len;
             continue;
+        }
+
+        if (extent.fe_logical & (block_size - 1)) != 0 || (length & (block_size - 1)) != 0 {
+            let msg = format!("Unaligned extent in {} - can't handle", src_path.to_string_lossy());
+            eprintln!("{}", msg);
+            return Err(BchError::from(Errcode::EINVAL_copy_fs_unaligned_logical));
         }
 
         if (extent.fe_physical & (block_size - 1)) != 0 {
