@@ -325,10 +325,11 @@ pub mod c {
     #[cfg(kernel)]
     #[cfg(not(linux_ge = "6.17"))]
     pub type file_kattr = fileattr;
-    // And system_dfl_wq, system_unbound_wq before 6.17.
+    // And system_dfl_wq and system_percpu_wq, system_unbound_wq and system_wq
+    // before 6.17.
     #[cfg(kernel)]
     #[cfg(not(linux_ge = "6.17"))]
-    pub use self::system_unbound_wq as system_dfl_wq;
+    pub use self::{system_unbound_wq as system_dfl_wq, system_wq as system_percpu_wq};
 }
 
 pub use crate::opts::OptId;
