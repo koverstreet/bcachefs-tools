@@ -81,7 +81,8 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
                          LoopFlow, TransAttempt, UpdateTriggerFlags};
 use crate::{message, btree_trans, c, fs_inconsistent, ratelimit, prt};
-use crate::data::{compress::bio_uncompress, ec, inline_data::{self, CsumMismatch, InlineDataRef},
+use crate::data::{compress::{bio_uncompress, decompress_err}, ec,
+                  inline_data::{self, CsumMismatch, InlineDataRef},
                   promote::{promote_alloc, Promoted, PromoteTask}, update::read_err_benign};
 use crate::data::ptrs::{crc_is_compressed, extent_nonce, BkeyVPtrs, BkeyVRead, Ptrs, PtrsMut};
 use crate::data::reflink::{lookup_indirect_extent, Indirect};
@@ -820,8 +821,8 @@ fn retry_report(fs: &Fs, read: &Rbio, read_pos: Bpos, k: BkeySC<'_>,
         // Only for failures that came back from the block layer: errcode also
         // holds our own verdicts (device offline, stale pointer, decompress
         // error), and those aren't block statuses to be counted as unknown
-        // ones. Decompression failures are counted where they happen, in
-        // bio_uncompress().
+        // ones. Decompression failures are counted where they happen, if the
+        // checksum was good.
         failed.count_blk_errors(fs);
 
         let damage = ret.map_or(outcome, data_read_sb_err);
@@ -1633,9 +1634,9 @@ fn fragment_read_done(f: &mut Fragment<'_>) -> Result<(), BchError> {
         // On a checksum error we still try to decompress - a bitflip often
         // decompresses fine, and we return what we have. But the checksum
         // error is the one that describes what happened, so don't report a
-        // decompression failure over it: fall through to the !csum_good check
-        // below.
-        if !no_data_io && csum_good { ret } else { Ok(()) }
+        // decompression failure over it - or count one: fall through to the
+        // !csum_good check below.
+        if !no_data_io && csum_good { decompress_err(fs, ret) } else { Ok(()) }
     };
 
     if !read.is_update() {

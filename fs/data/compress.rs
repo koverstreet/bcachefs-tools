@@ -344,7 +344,10 @@ pub(crate) fn buf_uncompress<'a>(fs: &Fs, dst: Out<'a>, src: VolatileSlice<'_>, 
  * answer.
  *
  * Not under no_data_io, where decompressing whatever was in the buffer is
- * expected to fail and says nothing about the filesystem.
+ * expected to fail and says nothing about the filesystem - nor for data whose
+ * checksum failed, which the read path still tries to decompress: that's
+ * counted as the checksum error it is, so bio_uncompress() leaves the
+ * counting to its caller.
  */
 pub(crate) fn decompress_err(fs: &Fs, ret: Result<(), BchError>) -> Result<(), BchError> {
     if let Err(err) = ret {
@@ -366,7 +369,7 @@ pub fn bio_uncompress(fs: &Fs, src: BioRange<'_>, dst: BioRange<'_>, crc: Extent
     assert_eq!(src.len(), crc.compressed_size << 9, "decompressing a bio that isn't the compressed extent");
 
     if (crc.uncompressed_size.max(crc.compressed_size) as usize) << 9 > extent_max(fs) {
-        return decompress_err(fs, fs.throw(e::decompress_exceeded_max_encoded_extent));
+        return fs.throw(e::decompress_exceeded_max_encoded_extent);
     }
 
     let mut dst_buf = if dst.len() as usize == dst_len {
@@ -377,12 +380,11 @@ pub fn bio_uncompress(fs: &Fs, src: BioRange<'_>, dst: BioRange<'_>, crc: Extent
     let mut src_buf = map_or_bounce(fs, src);
 
     let bounced = matches!(dst_buf, Dst::Bounced(_));
-    let ret = buf_uncompress(fs, dst_buf.out(), src_buf.data(), &crc).map(|d| {
+    buf_uncompress(fs, dst_buf.out(), src_buf.data(), &crc).map(|d| {
         if bounced {
             dst.copy_from_volatile(d.sub(((crc.offset as usize) << 9)..dst_len));
         }
-    });
-    decompress_err(fs, ret)
+    })
 }
 
 // ── Compression ──────────────────────────────────────────────────────────
