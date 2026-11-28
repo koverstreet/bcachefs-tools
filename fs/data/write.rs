@@ -1379,8 +1379,6 @@ async fn write_pass<'s>(op: &mut Op, src: &mut BioHead, data: &mut BioRange<'s>,
     let opf = src.opf() | write_opf(op);
 
     loop {
-        let key_to_write_offset = op.insert_keys.u64s();
-
         /* +1 for possible cache device: */
         if usize::from(op.open_buckets.nr) + usize::from(op.bits.nr_replicas()) + 1 > op.open_buckets.v.len() {
             return pass;
@@ -1391,7 +1389,7 @@ async fn write_pass<'s>(op: &mut Op, src: &mut BioHead, data: &mut BioRange<'s>,
         }
 
         let next = next_extent(op, data, opf, update, in_caller, stuck, retried_for_encoded, &mut pass);
-        let Extent { data: written, more, reserved } = match next {
+        let Extent { data: written, more, reserved, devs } = match next {
             Next::Extent(e) => e,
             Next::Again => continue,
             Next::Stop => return pass,
@@ -1408,8 +1406,7 @@ async fn write_pass<'s>(op: &mut Op, src: &mut BioHead, data: &mut BioRange<'s>,
                 slot.insert(b).bio_mut().split()
             }
         };
-        let k = op.insert_keys.iter_from(key_to_write_offset).next().expect("a write with no key");
-        io.submit::<DevWriteRefKind>(src, range, opf, DataType::user, k, Refs::Get, at).await;
+        io.submit_devs::<DevWriteRefKind>(src, range, opf, DataType::user, devs, Refs::Get, at).await;
 
         /* a reserve's memory is the next extent's only once this one's done */
         if !more || reserved {

@@ -27,6 +27,17 @@ use cstruct_macros::args_stored_once;
 
 const PTRS: usize = BKEY_PTRS_MAX as usize;
 
+/// The pointers a key's data is written to: submit_devs()'s.
+pub type WriteDevs = ArrayVec<ExtentPtr, PTRS>;
+
+/// @k's pointers, those to an invalid device aside: the devices its data is
+/// written to. For nocow, bkey_get_dev_iorefs would have bailed if it hit an
+/// invalid ptr, so cas_idx stays in sync with the iterator.
+pub fn key_devs(fs: &Fs, k: &BkeyI) -> WriteDevs {
+    let ptrs = BkeySC::from(k).arm::<Ptrs>().expect("writing a key with no pointers");
+    ptrs.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID).copied().collect()
+}
+
 /// What writes' replicas came to, by device - one key's, or each extent's of a
 /// data write's pass: the devices that failed, with their errors, and those a
 /// nocow write left with writes to flush.
@@ -110,20 +121,22 @@ impl<'a> InFlight<'a> {
     /// its own clones, then a set - is resumed @at: not inline, as a set's wait
     /// may follow.
     pub async fn submit<R: IoRefIdx>(&mut self, src: &mut BioHead, range: BioRange<'a>, opf: u32, ty: DataType,
-                                     k: &BkeyI, mut refs: Refs<'_, R>, at: Resume<'_>)
+                                     k: &BkeyI, refs: Refs<'_, R>, at: Resume<'_>)
+    where
+        DevIoRef<R>: Into<BlockDev>,
+    {
+        self.submit_devs(src, range, opf, ty, key_devs(self.fs, k), refs, at).await
+    }
+
+    /// submit(), to the pointers @devs: a key's, key_devs().
+    pub async fn submit_devs<R: IoRefIdx>(&mut self, src: &mut BioHead, range: BioRange<'a>, opf: u32,
+                                          ty: DataType, devs: WriteDevs, mut refs: Refs<'_, R>, at: Resume<'_>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
         let fs = self.fs;
         assert!(fs.opts().nochanges.get() == 0, "writing with nochanges");
         assert!(!matches!(at.get(), ResumeAt::Inline), "a write's replicas submitted to resume inline, in an endio");
-
-        /* For nocow, bkey_get_dev_iorefs would have bailed if it hit an
-         * invalid ptr, so cas_idx stays in sync with the iterator. */
-        let devs: ArrayVec<ExtentPtr, PTRS> = {
-            let ptrs = BkeySC::from(k).arm::<Ptrs>().expect("writing a key with no pointers");
-            ptrs.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID).copied().collect()
-        };
         assert!(!devs.is_empty(), "writing with no devices");
 
         let nocow = matches!(refs, Refs::Nocow(_));

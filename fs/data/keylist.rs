@@ -6,37 +6,35 @@
 //! Keylist is an InlineVec of u64s: a write op's, in the op until its keys
 //! outgrow it, and an interior update's parent keys, which never do.
 //!
-//! What's trusted is that the u64s hold whole keys, each made in memory by
-//! what added it: the keys are walked as vstructs, each one's u64s checked
-//! against what's left of the list, and taken as validated - add() taking a
-//! validated key would make that by type. A key is built in a room, a
-//! DstRoom - at the top, in room reserve() made, by push_with() - which checks
-//! what's appended to it against the room.
+//! Its words are a List of Validated keys: each built in a room, a DstRoom -
+//! at the top, in room reserve() made, by push_with() - which checks what's
+//! appended to it against the room. Its walks are the List's.
 
-use crate::btree::{bkey::{AnyKey, BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::NoRoom};
+use crate::btree::{bkey::{BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::NoRoom};
 use crate::format::Bkey;
 use crate::data_structures::{dst_room::{DstRoom, Storage}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
 use crate::util::alloc::{Alloc, AllocError, Box};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, SelfSized, Unsized, Unvalidated, UnvalidatedEntries, UnvalidatedEntriesMut};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, SelfSized, Unsized, Validated};
 use core::mem::size_of;
 
 
-/// Whole keys back to back, the first @N u64s of them inline.
+/// Whole keys back to back, the first @N u64s of them inline: each built in
+/// place by push_with(), as a Validated key - so its walk trusts them.
 #[repr(transparent)]
-pub struct Keylist<const N: usize>(InlineVec<u64, N>);
+pub struct Keylist<const N: usize>(List<BkeyI, Validated, Exact, InlineVec<u64, N>>);
 
 impl<const N: usize> Keylist<N> {
-    pub const fn new() -> Self {
-        Keylist(InlineVec::new())
+    pub fn new() -> Self {
+        Keylist(List::default())
     }
 
     pub fn u64s(&self) -> usize {
-        self.0.len()
+        self.0.as_u64s().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.u64s() == 0
     }
 
     pub fn clear(&mut self) {
@@ -52,17 +50,7 @@ impl<const N: usize> Keylist<N> {
     /// A key built by @f at the top, in @room u64s of what reserve() made,
     /// added. Panics if the room wasn't reserved.
     pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoom<BkeyI, &mut [u64]>) -> R) -> R {
-        let (len, cap) = (self.0.len(), self.0.capacity());
-        assert!(len + room <= cap, "a key built in {room} u64s of a keylist with {} reserved", cap - len);
-        for _ in 0..room {
-            self.0.push(0).expect("reserved");
-        }
-
-        let mut k = DstRoom::<BkeyI, _>::new_in(&mut self.0[len..]);
-        let r = f(&mut k);
-        let u64s = usize::from(k.k.u64s);
-        self.0.truncate(len + u64s);
-        r
+        self.0.push_with(room, f)
     }
 
     /// A copy of @k added, in room reserve() made.
@@ -71,12 +59,11 @@ impl<const N: usize> Keylist<N> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &BkeyI> + '_ {
-        self.iter_from(0)
+        self.0.iter()
     }
 
-    /// The keys from @offset u64s in: where a key starts.
-    pub fn iter_from(&self, offset: usize) -> impl Iterator<Item = &BkeyI> + '_ {
-        keys(&self.0[offset..])
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut BkeyI> + '_ {
+        self.0.iter_mut()
     }
 
     pub fn front(&self) -> Option<&BkeyI> {
@@ -84,54 +71,24 @@ impl<const N: usize> Keylist<N> {
     }
 
     pub fn front_mut(&mut self) -> Option<&mut BkeyI> {
-        (!self.is_empty()).then(|| key_mut(&mut self.0))
+        self.iter_mut().next()
     }
 
     /// @f on each key, which may shrink it, the keys after it moving down -
-    /// stopping at @f's error, which leaves the list partly moved.
-    pub fn try_for_each_shrink<E>(&mut self, mut f: impl FnMut(&mut BkeyI) -> Result<(), E>) -> Result<(), E> {
-        let (mut src, mut dst) = (0, 0);
-
-        while src < self.0.len() {
-            let k = key_mut(&mut self.0[src..]);
-            let n = usize::from(k.k().u64s);
-            f(&mut *k)?;
-            let shrunk = usize::from(k.k().u64s);
-            assert!(shrunk <= n, "a key grown in its keylist, {n} u64s to {shrunk}");
-
-            self.0.copy_within(src..src + shrunk, dst);
-            dst += shrunk;
-            src += n;
-        }
-
-        self.0.truncate(dst);
-        Ok(())
+    /// stopping at @f's error, the keys it hadn't reached moved down too.
+    pub fn try_for_each_shrink<E>(&mut self, f: impl FnMut(&mut BkeyI) -> Result<(), E>) -> Result<(), E> {
+        self.0.try_for_each_shrink(f)
     }
 
     /// The rest of the keys move down.
     pub fn pop_front(&mut self) {
-        let n = usize::from(self.front().expect("popping the front of an empty keylist").k().u64s);
-        self.drop_front(n);
+        assert!(!self.is_empty(), "popping the front of an empty keylist");
+        self.drop_front(1);
     }
 
-    /// The first @u64s taken off the front - whole keys - and the rest moved
-    /// down.
-    pub fn drop_front(&mut self, u64s: usize) {
-        let len = self.u64s();
-        assert!(u64s <= len, "dropping {u64s} u64s from a keylist of {len}");
-
-        self.0.copy_within(u64s.., 0);
-        self.0.truncate(len - u64s);
-    }
-
-    pub fn as_u64s(&self) -> &[u64] {
-        &self.0
-    }
-
-    /// XXX: known soundness issue w.r.t. value type: any words written where
-    /// iter() hands out Validated keys.
-    pub fn as_u64s_mut(&mut self) -> &mut [u64] {
-        &mut self.0
+    /// The first @n keys taken off the front, and the rest moved down.
+    pub fn drop_front(&mut self, n: usize) {
+        self.0.drop_front(n)
     }
 
     /// Its keys in increasing order - debug builds'.
@@ -245,27 +202,4 @@ fn key_set(room: &mut [u64], k: &Bkey, val: &[u8]) {
     let u64s = usize::from(k.u64s);
     assert!(u64s <= room.len(), "a key of {u64s} u64s in a room of {}", room.len());
     crate::btree::bkey_buf::copy_key(room, k, val)
-}
-
-/// The keys in @u64s, from where a key starts.
-pub(crate) fn keys(u64s: &[u64]) -> impl Iterator<Item = &BkeyI> + '_ {
-    let len = u64s.len();
-    UnvalidatedEntries::<AnyKey<Unvalidated>>::new(plain_bytes(u64s)).map(move |k| {
-        let k = k.unwrap_or_else(|e| panic!("a key overruns its buffer, of {len} u64s: {e}"));
-        // SAFETY: a keylist's keys are made in memory, by what adds them
-        unsafe { &*BkeyI::from_raw(core::ptr::from_ref(k).cast()) }
-    })
-}
-
-pub(crate) fn keys_mut(u64s: &mut [u64]) -> impl Iterator<Item = &mut BkeyI> + '_ {
-    let len = u64s.len();
-    UnvalidatedEntriesMut::<AnyKey<Unvalidated>>::new(plain_bytes_mut(u64s)).map(move |k| {
-        let k = k.unwrap_or_else(|e| panic!("a key overruns its buffer, of {len} u64s: {e}"));
-        unsafe { &mut *BkeyI::from_raw_mut(core::ptr::from_mut(k).cast()) }
-    })
-}
-
-/// The key at the front of @u64s.
-pub(crate) fn key_mut(u64s: &mut [u64]) -> &mut BkeyI {
-    keys_mut(u64s).next().expect("a key in an empty buffer")
 }

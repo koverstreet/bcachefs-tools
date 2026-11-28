@@ -21,7 +21,7 @@ use crate::btree::node::{BtreeNode, BtreeWriteType, NodeContents};
 use crate::btree::path::{LockedNode, PathIdx, Paths, Write};
 use crate::btree::shard::key_is_shard_boundary;
 use crate::btree::validate::{bkey_in_btree_node, validate_from};
-use crate::data::{extents_format::BtreePtrV2, keylist::{keys, keys_mut}, write::WriteFlags};
+use crate::data::{extents_format::BtreePtrV2, write::WriteFlags};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -116,8 +116,8 @@ pub(crate) fn insert_keys_interior(t: &TransAttempt<'_, '_>, paths: &mut Paths<'
                                     &mut node_iter, list);
 
     let mut inserted = 0;
-    for k in keys_mut(list.as_u64s_mut()).take_while(|k| k.k().p <= end) {
-        inserted += usize::from(k.k().u64s);
+    for k in list.iter_mut().take_while(|k| k.k().p <= end) {
+        inserted += 1;
         let mut b = paths[path].locked_btree_node_mut(level).expect("a node to insert into, write locked");
         if let Some(ins) = insert_fixup_btree_ptr(t, &mut b, &mut node_iter, &pos, k).filter(KeyInsert::needs_fix) {
             trans.node_iter_fix(paths, path, level, ins, None);
@@ -127,8 +127,8 @@ pub(crate) fn insert_keys_interior(t: &TransAttempt<'_, '_>, paths: &mut Paths<'
     interior_insert_done(t, paths[path].locked_btree_node(level).expect("a node inserted into"), list, inserted)
 }
 
-/// @list's first @inserted, inserted into @b, taken off it - once @b's topology
-/// is checked.
+/// @list's first @inserted keys, inserted into @b, taken off it - once @b's
+/// topology is checked.
 fn interior_insert_done(t: &TransAttempt<'_, '_>, b: Node<'_>, list: &mut ParentKeys, inserted: usize)
     -> Result<(), BchError>
 {
@@ -139,7 +139,7 @@ fn interior_insert_done(t: &TransAttempt<'_, '_>, b: Node<'_>, list: &mut Parent
     if let Err(e) = check_topology_msg(t, b.held(), &mut msg) {
         prt!(msg, "inserted keys\n");
         msg.indent_add(2);
-        for k in keys(&list.as_u64s()[..inserted]) {
+        for k in list.iter().take(inserted) {
             prt!(msg, "{}\n", k.to_text(fs));
         }
         msg.indent_sub(2);
@@ -181,8 +181,8 @@ pub(crate) fn split_insert_keys(t: &TransAttempt<'_, '_>, pos: &Bpos, b: &mut Lo
     let end = interior_insert_range(b.held(), &mut node_iter, list);
 
     let mut inserted = 0;
-    for k in keys_mut(list.as_u64s_mut()).take_while(|k| k.k().p <= end) {
-        inserted += usize::from(k.k().u64s);
+    for k in list.iter_mut().take_while(|k| k.k().p <= end) {
+        inserted += 1;
         insert_fixup_btree_ptr(t, b, &mut node_iter, pos, k);
     }
 

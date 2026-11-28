@@ -1305,21 +1305,12 @@ where
         ValidatedEntriesMut { rest, at, _entry: PhantomData }
     }
 
-    /// Its entries from byte @at - for what keeps where its entries are, as a
-    /// write buffer's sorted refs do.
+    /// The entry at byte @at, to edit - for what keeps where its entries are,
+    /// as a write buffer's sorted refs do.
     ///
     /// # Safety
-    /// @at is where one of its entries starts: an offset its walk gave, or
-    /// its length before an entry was pushed, and no entry before it has
-    /// moved since.
-    pub unsafe fn iter_from(&self, at: usize) -> ValidatedEntries<'_, E, End> {
-        self.walk_from(at)
-    }
-
-    /// The entry at byte @at, to edit.
-    ///
-    /// # Safety
-    /// As iter_from()'s.
+    /// @at is where one of its entries starts: an offset its walk gave, and
+    /// no entry before it has moved since.
     pub unsafe fn at_mut(&mut self, at: usize) -> Option<&mut E> {
         self.walk_from_mut(at).next()
     }
@@ -1328,7 +1319,7 @@ where
     /// same one.
     ///
     /// # Safety
-    /// As iter_from()'s, of each.
+    /// As at_mut()'s, of each.
     pub unsafe fn at_pair_mut(&mut self, a: usize, b: usize) -> Option<(&mut E, &mut E)> {
         let (lo, hi) = (a.min(b), a.max(b));
         let (l, r) = plain_bytes_mut(self.words.elems_mut()).split_at_mut(hi);
@@ -1695,13 +1686,6 @@ pub struct UnvalidatedEntriesMut<'a, E: ?Sized, End = Exact> {
     /// None after an error
     rest:   Option<&'a mut [u8]>,
     _entry: PhantomData<(&'a mut E, End)>,
-}
-
-impl<'a, E: ?Sized> UnvalidatedEntriesMut<'a, E> {
-    /// The entries in @rest: a container's, from its start[].
-    pub(crate) fn new(rest: &'a mut [u8]) -> Self {
-        Self { rest: Some(rest), _entry: PhantomData }
-    }
 }
 
 impl<'a, E: SelfSized + AnyBytes + ?Sized + 'a, End: ListEnd<E>> Iterator for UnvalidatedEntriesMut<'a, E, End> {
