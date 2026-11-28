@@ -54,6 +54,7 @@ use crate::bcachefs_ioctl::{BCH_IOCTL_DATA, BCH_IOCTL_DEV_USAGE, BCH_IOCTL_DEV_U
     IoctlDiskSetStateV2, IoctlDiskV2, IoctlErrMsg, IoctlFlags, IoctlFsUsage, IoctlQueryAccounting,
     IoctlQueryAccountingV2, IoctlQueryBtreeKeys, IoctlQueryUuid, IoctlReadSuper,
     QUERY_ACCOUNTING_FREE_NR, QueryBtreeKeysFlags};
+use crate::btree::for_each::Keys;
 use crate::btree::iter::{btree_iter_params_valid, BtreeIter, BtreeIterFlags};
 use crate::c;
 use crate::data::moving::MoveStats;
@@ -430,8 +431,18 @@ fn query_btree_keys(fs: &Fs, arg: &mut IoctlQueryBtreeKeys) -> Result<(), BchErr
     let mut out = Vec::<u8>::new();
     let full = {
         let trans = btree_trans!(fs);
-        let mut iter = BtreeIter::new_level(&*trans, arg.btree, arg.start, arg.level, flags);
-        iter.for_each_max(&trans, arg.end, |_, iter, k| {
+        // The leaves' keys as the caller's flags say - filtered to @start's
+        // snapshot, extents as extents; a node iterator would walk them all
+        // as plain keys. The reverse walk peeks backwards itself.
+        let prev = flags.contains(BtreeIterFlags::PREV);
+        let flags = flags - BtreeIterFlags::PREV;
+        let mut iter = if arg.level == 0 {
+            BtreeIter::new(&*trans, arg.btree, arg.start, flags)
+        } else {
+            BtreeIter::new_level(&*trans, arg.btree, arg.start, arg.level, flags)
+        };
+        let keys = if prev { Keys::Reverse(arg.end) } else { Keys::Max(arg.end, iter.iter_flags()) };
+        iter.walk(&trans, keys, |_, iter, k| {
             /* if the buffer fills before this key, resume at it: */
             arg.start = iter.pos();
 
