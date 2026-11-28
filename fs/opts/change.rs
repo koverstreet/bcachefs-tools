@@ -42,6 +42,16 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
     let dev = || u32::from(ca.expect("a device option").dev_idx);
 
     match id {
+        // Reconcile sees foreground_target only through the targets that
+        // default to it: an extent's background_target (fixups()), and the
+        // metadata's, without a metadata_target (get_fs()). With a filesystem
+        // wide background_target, no extent's reconcile state depends on it,
+        // and a filesystem scan would walk every extent for nothing
+        OptId::foreground_target if inum == 0 && fs.opts.background_target.get() != 0 => {
+            if fs.opts.metadata_target.get() == 0 {
+                bracket(scan::metadata)?;
+            }
+        }
         OptId::foreground_target |
         OptId::background_target |
         OptId::promote_target |
