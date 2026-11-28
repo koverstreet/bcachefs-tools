@@ -70,7 +70,13 @@ impl Fs {
         // copygc::can_make_progress() reads accounting for dev_leaving
         let mark = self.mark_lock().read();
         let rcu = read_lock();
-        let devs = self.target_rw_devs(data_type, Target::decode(target));
+        let mut devs = self.target_rw_devs(data_type, Target::decode(target));
+        // a cached write - a promote's - goes on cache devices and durable ones
+        // alike, as the allocator allocates it: durability=0 devices are only
+        // in rw_devs[cached]
+        if cached {
+            devs.or(&self.target_rw_devs(DataType::cached, Target::decode(target)));
+        }
         let mut ret = Available::default();
 
         for i in devs.iter() {
