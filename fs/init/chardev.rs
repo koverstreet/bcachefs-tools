@@ -72,7 +72,7 @@ use crate::os::kobject::Kobject;
 use crate::os::module::{ModuleExit, ThisModule};
 use crate::posix::dev::dev_t;
 use crate::sb::members::{DevOuterRef, DevRef};
-use crate::util::alloc::{KBox, Vec};
+use crate::util::alloc::{kbox_new, KBox, Vec};
 use crate::util::backref::BackRef;
 use crate::util::ffi::Opaque;
 use crate::util::ioctl::Ioctl;
@@ -84,7 +84,6 @@ use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 use crate::util::Printbuf;
 use crate::{btree_trans, message, prt};
 use cstruct_macros::vtable;
-use kernel::alloc::flags::GFP_KERNEL;
 use kernel::uaccess::{UserPtr, UserSlice};
 
 /* The dispatch */
@@ -852,7 +851,7 @@ impl FileOps for Ctl {
 
     fn open(inode: &Opaque<c::inode>, file: &File) -> Result<Pin<KBox<Self>>, BchError> {
         file.nonseekable_open(inode)?;
-        Ok(KBox::pin(Ctl, GFP_KERNEL)?)
+        Ok(KBox::into_pin(kbox_new(Ctl)?))
     }
 
     fn unlocked_ioctl(&self, file: &File<Self>, cmd: u32, arg: usize) -> isize {

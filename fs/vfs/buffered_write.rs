@@ -15,8 +15,7 @@ use crate::c;
 use crate::locking::TwoStateGuard;
 use crate::vfs::inode::PagecacheAdd;
 use crate::errcode::{BchError, Errcode};
-use crate::util::alloc::KBox;
-use kernel::alloc::flags;
+use crate::util::alloc::{kbox_new_uninit, KBox};
 use crate::os::iov_iter::IovIter;
 use crate::os::kernel::{cond_resched, current_id, fatal_signal_pending, likely, unlikely, PAGE_SIZE};
 use crate::os::ops::IntoRaw;
@@ -36,7 +35,7 @@ pub struct WriteBegun {
 pub(super) fn write_begin(inode: &'static InodeInfo, mapping: Mapping, pos: u64, len: usize)
     -> Result<(LockedFolio, KBox<WriteBegun>), BchError>
 {
-    let begun = KBox::<WriteBegun>::new_uninit(flags::GFP_KERNEL)?;
+    let begun = kbox_new_uninit::<WriteBegun>()?;
     let mut begun = KBox::write(begun, WriteBegun {
         res:  FolioReservation::new(inode),
         _add: inode.ei_pagecache_lock.lock::<PagecacheAdd>(),

@@ -37,8 +37,7 @@ use crate::posix::{str_hash::HashInfo, dirent::{self, DirEmit}, str_hash};
 use crate::os::dir_context::DirContext;
 use crate::errcode::{BchError, Errcode};
 use crate::locking::{Guard, LockedBy};
-use crate::util::{alloc::KBox, ffi::Opaque};
-use kernel::alloc::flags;
+use crate::util::{alloc::{kbox_new, KBox}, ffi::Opaque};
 use crate::os::file::{File, FileOps, FileVTable, FPos, PosLocked, UserBuf};
 use crate::types::CStatic;
 use cstruct_macros::vtable;
@@ -178,7 +177,7 @@ impl FileOps for Dir {
     const HAS_COMPAT_IOCTL: bool = cfg!(CONFIG_COMPAT);
 
     fn open(_inode: &Opaque<c::inode>, _file: &File) -> Result<Pin<KBox<Self>>, BchError> {
-        Ok(KBox::pin(Dir(LockedBy::new(Cookie::default(), ())), flags::GFP_KERNEL)?)
+        Ok(KBox::into_pin(kbox_new(Dir(LockedBy::new(Cookie::default(), ())))?))
     }
 
     /// generic_read_dir()'s: read(2) of a directory is EISDIR.

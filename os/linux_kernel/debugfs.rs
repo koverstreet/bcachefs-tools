@@ -10,7 +10,7 @@ use crate::c;
 use crate::errcode::{errptr_to_result, BchError};
 use crate::locking::{Locked, Mutex};
 use crate::new_lock;
-use crate::util::alloc::{kbox_pin_init, KBox};
+use crate::util::alloc::{kbox_new, kbox_pin_init, KBox};
 use crate::util::ffi::Opaque;
 use crate::os::file::{Any, File, FileOps, FileVTable};
 use core::ffi::CStr;
@@ -18,7 +18,6 @@ use core::marker::PhantomData;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use cstruct_macros::vtable;
-use kernel::alloc::flags::GFP_KERNEL;
 use pin_init::{pin_data, pin_init};
 
 #[path = "../debugfs.rs"]
@@ -52,7 +51,7 @@ impl<F: DebugFile> FileOps for Open<F> {
         // debugfs's proxy fails ops once the file's removed
         let obj = unsafe { (*inode.as_ptr()).i_private.cast::<F::Obj>().as_ref() }
             .expect("debugfs file without its object");
-        let reading = unsafe { reading(KBox::new(read::<F>(obj), GFP_KERNEL)?) };
+        let reading = unsafe { reading(kbox_new(read::<F>(obj))?) };
 
         kbox_pin_init(pin_init!(Open::<F> {
             reading <- new_lock!(reading),

@@ -605,6 +605,17 @@ pub fn kbox_pin_init<T: FreeAnytime, E: From<AllocError>>(init: impl PinInit<T, 
     Ok(unsafe { core::pin::Pin::new_unchecked(KBox::from_raw(p.as_ptr())) })
 }
 
+/// KBox::new_uninit(), charged to T: the kernel crate's charges its own line.
+pub fn kbox_new_uninit<T: FreeAnytime>() -> Result<KBox<MaybeUninit<T>>, AllocError> {
+    let p = Kmalloc.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>())?;
+    Ok(unsafe { KBox::from_raw(p.cast::<MaybeUninit<T>>().as_ptr()) })
+}
+
+/// KBox::new(), charged to T.
+pub fn kbox_new<T: FreeAnytime>(v: T) -> Result<KBox<T>, AllocError> {
+    Ok(KBox::write(kbox_new_uninit()?, v))
+}
+
 /// kmalloc()'s alignment of @n bytes: to the largest power of two in it, up
 /// to a page - what IO into it, O_DIRECT's in userspace, needs.
 pub(crate) fn kv_layout(n: usize) -> Result<Layout, AllocError> {
