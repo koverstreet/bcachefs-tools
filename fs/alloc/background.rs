@@ -879,7 +879,7 @@ impl AllocV4 {
     }
 
     /// u32s added as C's, wrapping.
-    fn sectors_dirty(&self) -> i64 {
+    pub(crate) fn sectors_dirty(&self) -> i64 {
         i64::from(self.stripe_sectors.wrapping_add(self.dirty_sectors))
     }
 
