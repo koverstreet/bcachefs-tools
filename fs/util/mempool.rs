@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A mempool, in both builds: elements of a layout, from an allocator @A - C's
-//! mempool_alloc_t and mempool_free_t - with a reserve of them set aside when
-//! it's made, so allocating can wait for one to be freed where the allocator
-//! would fail.
+//! A mempool, in both builds: elements of a layout, each a @T or its bytes,
+//! from an allocator @A - C's mempool_alloc_t and mempool_free_t - with a
+//! reserve of them set aside when it's made, so allocating can wait for one to
+//! be freed where the allocator would fail. What it allocates is charged to T.
 //!
 //! A pool of an allocator's elements is an allocator itself, of any size up
 //! to its elements': Alloc, below.
@@ -14,6 +14,7 @@
 //! for an element - or, in a NORECLAIM scope, where it can't, fails.
 
 use core::alloc::Layout;
+use core::marker::PhantomData;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::{fence, Ordering};
@@ -21,8 +22,8 @@ use crate::errcode::BchError;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::os::kernel::HZ;
-use crate::util::alloc::{current_gfp_context, flags, kv_layout, Alloc, AllocError, AllocGfp,
-    Allocator, Flags, Global, Vec};
+use crate::util::alloc::{charges_itself, current_gfp_context, flags, kv_layout, Alloc, AllocError, AllocGfp,
+    AllocTag, Allocator, Flags, Global, Vec};
 use crate::util::futex::EventCount;
 use crate::util::late::{LateInit, LateStop};
 use crate::util::projections::Volatile;
@@ -32,7 +33,7 @@ use pin_init::{pin_data, pin_init, pinned_drop, PinInit, Zeroable};
 /// A pool's allocator is its own, made in place - pinned, as an RcuPending is -
 /// and dropped once the reserve's given back to it.
 #[pin_data(PinnedDrop)]
-pub struct Mempool<A: AllocGfp = Global> {
+pub struct Mempool<T: ?Sized, A: AllocGfp = Global> {
     /* the reserve, and its length published, for free_raw()'s unlocked check */
     #[pin]
     reserve: Locked<SpinLockIrq, Vec<Element>, Volatile<usize>>,
@@ -44,6 +45,7 @@ pub struct Mempool<A: AllocGfp = Global> {
     align:   usize,
     #[pin]
     alloc:   A,
+    _t:      PhantomData<fn() -> *const T>,
 }
 
 /// An element in the reserve: the pool's, for any thread to take.
@@ -52,19 +54,19 @@ struct Element(NonNull<u8>);
 unsafe impl Send for Element {}
 
 // SAFETY: zeroed is not made
-unsafe impl<A: AllocGfp + Zeroable> Zeroable for Mempool<A> {}
+unsafe impl<T: ?Sized, A: AllocGfp + Zeroable> Zeroable for Mempool<T, A> {}
 
-impl<A: AllocGfp + Zeroable> LateInit for Mempool<A> {
+impl<T: ?Sized, A: AllocGfp + Zeroable> LateInit for Mempool<T, A> {
     fn is_made(&self) -> bool {
-        Mempool::is_made(self)
+        Mempool::<T, A>::is_made(self)
     }
 }
 
-impl<A: AllocGfp + Zeroable> LateStop for Mempool<A> {}
+impl<T: ?Sized, A: AllocGfp + Zeroable> LateStop for Mempool<T, A> {}
 
-/// @layout's bytes from @alloc: zeroed, if @gfp has __GFP_ZERO.
-fn element_alloc<A: AllocGfp>(alloc: &A, layout: Layout, gfp: Flags) -> Option<NonNull<u8>> {
-    alloc.allocate_gfp(layout, gfp).ok().map(NonNull::cast)
+/// @layout's bytes from @alloc, charged to @tag: zeroed, if @gfp has __GFP_ZERO.
+fn element_alloc<A: AllocGfp>(alloc: &A, layout: Layout, gfp: Flags, tag: AllocTag) -> Option<NonNull<u8>> {
+    alloc.allocate_gfp_tagged(layout, gfp, tag).ok().map(NonNull::cast)
 }
 
 /// What's asked of the allocator for an element, as the task's memalloc scope
@@ -85,8 +87,8 @@ fn drain<A: AllocGfp>(alloc: &A, reserve: &mut Vec<Element>, layout: Layout) {
     }
 }
 
-impl<A: AllocGfp> Mempool<A> {
-    /// @min_nr elements of @size bytes, from @alloc, aligned as kmalloc()
+impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
+    /// @min_nr elements of @size bytes from @alloc, aligned as kmalloc()
     /// aligns them. Nothing to undo if it fails.
     pub fn new_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, size: usize) -> impl PinInit<Self, BchError>
     where
@@ -97,7 +99,8 @@ impl<A: AllocGfp> Mempool<A> {
 
     /// new_in(), of elements of @layout: a pool of one type, from an
     /// allocator of it.
-    pub fn with_layout_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, layout: Layout) -> impl PinInit<Self, BchError>
+    pub fn with_layout_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, layout: Layout)
+        -> impl PinInit<Self, BchError>
     where
         BchError: From<E>,
     {
@@ -116,6 +119,7 @@ impl<A: AllocGfp> Mempool<A> {
             size: layout?.size(),
             align: layout?.align(),
             alloc <- alloc,
+            _t: PhantomData,
         }? BchError)
         .pin_chain(|pool| pool.fill())
     }
@@ -125,7 +129,7 @@ impl<A: AllocGfp> Mempool<A> {
     fn fill(self: Pin<&mut Self>) -> Result<(), BchError> {
         let layout = self.layout();
         for _ in 0..self.min_nr {
-            let p = element_alloc(self.backing(), layout, Flags::empty()).ok_or(AllocError)?;
+            let p = element_alloc(self.backing(), layout, Flags::empty(), self.tag()).ok_or(AllocError)?;
             let mut reserve = self.reserve.lock();
             let _ = reserve.push_within_capacity(Element(p));
             let nr = reserve.len();
@@ -157,6 +161,10 @@ impl<A: AllocGfp> Mempool<A> {
         Layout::from_size_align(self.size, self.align).expect("a made pool's element layout")
     }
 
+    fn tag(&self) -> AllocTag {
+        AllocTag::of::<T>()
+    }
+
     /// An element, for C to hold: free_raw() takes it back.
     pub fn alloc_raw(&self) -> Result<NonNull<u8>, AllocError> {
         self.alloc_raw_gfp(Flags::empty())
@@ -170,7 +178,7 @@ impl<A: AllocGfp> Mempool<A> {
         let mut gfp_temp = first_try(gfp);
 
         loop {
-            if let Some(p) = element_alloc(self.backing(), layout, gfp_temp) {
+            if let Some(p) = element_alloc(self.backing(), layout, gfp_temp, self.tag()) {
                 return Ok(p);
             }
 
@@ -243,9 +251,17 @@ impl<A: AllocGfp> Mempool<A> {
     }
 }
 
-impl Mempool {
-    /// mempool_init_kmalloc_pool(), of the port's allocator.
-    pub fn new(min_nr: usize, size: usize) -> impl PinInit<Self, BchError> {
+impl<T> Mempool<T> {
+    /// mempool_init_kmalloc_pool(), of the port's allocator: of @T's.
+    pub fn new(min_nr: usize) -> impl PinInit<Self, BchError> {
+        Self::with_size(min_nr, size_of::<T>())
+    }
+}
+
+impl<T: ?Sized> Mempool<T> {
+    /// new(), its elements @size bytes: a @T sized as it's made - or a @T's
+    /// bytes.
+    pub fn with_size(min_nr: usize, size: usize) -> impl PinInit<Self, BchError> {
         Self::new_in(Global, min_nr, size)
     }
 }
@@ -254,7 +270,7 @@ impl Mempool {
 /// if it's less than an element, from A cheaply, then an element, the worst
 /// case. free() goes by the size alloc() gave: an element back to the pool,
 /// anything smaller to A.
-impl<A: AllocGfp> Mempool<A> {
+impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
     /// Alloc's alloc(), allocating with @gfp - as the task's memalloc scope
     /// says.
     pub fn alloc_gfp(&self, layout: Layout, gfp: Flags) -> Result<NonNull<[u8]>, AllocError> {
@@ -270,7 +286,7 @@ impl<A: AllocGfp> Mempool<A> {
         if layout.size() < size {
             let gfp = first_try(element_gfp(gfp));
             let gfp = if zeroed { gfp | flags::ZERO } else { gfp };
-            if let Some(p) = element_alloc(self.backing(), layout, gfp) {
+            if let Some(p) = element_alloc(self.backing(), layout, gfp, self.tag()) {
                 return Ok(NonNull::slice_from_raw_parts(p, layout.size()));
             }
         }
@@ -283,7 +299,7 @@ impl<A: AllocGfp> Mempool<A> {
     }
 }
 
-unsafe impl<A: AllocGfp> Allocator for Mempool<A> {
+unsafe impl<T: ?Sized, A: AllocGfp> Allocator for Mempool<T, A> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         self.alloc_or_element(layout, false, Flags::empty())
     }
@@ -301,11 +317,14 @@ unsafe impl<A: AllocGfp> Allocator for Mempool<A> {
     }
 }
 
-unsafe impl<A: AllocGfp> Alloc for Mempool<A> {
+/// Charging its elements' tag, whatever it's asked to charge: what it gives
+/// may be an element the reserve held.
+unsafe impl<T: ?Sized, A: AllocGfp> Alloc for Mempool<T, A> {
     type Frees = A::Frees;
+    charges_itself!();
 }
 
-impl<A: AllocGfp> Mempool<A> {
+impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
     fn free_reserve(&self) {
         if self.is_made() {
             let mut reserve = core::mem::take(&mut *self.reserve.lock());
@@ -315,7 +334,7 @@ impl<A: AllocGfp> Mempool<A> {
 }
 
 #[pinned_drop]
-impl<A: AllocGfp> PinnedDrop for Mempool<A> {
+impl<T: ?Sized, A: AllocGfp> PinnedDrop for Mempool<T, A> {
     fn drop(self: Pin<&mut Self>) {
         self.free_reserve()
     }

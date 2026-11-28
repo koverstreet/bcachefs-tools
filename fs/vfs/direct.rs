@@ -40,20 +40,21 @@ use pin_init::{pin_data, pin_init, stack_pin_init};
 
 type F = ReadFlags;
 type Splits<'s> = Scope<'s, Result<(), BchError>, waiter::Async>;
-type Pool = &'static Mempool;
+type DioPool = &'static Mempool<DioFut<'static, Pinned>>;
+type SplitPool = &'static Mempool<SplitFut<'static, Pinned>>;
 
-static DIOS: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
-static SPLITS: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
+static DIOS: Late<Mempool<DioFut<'static, Pinned>>, ModuleInit> = ::pin_init::zeroed();
+static SPLITS: Late<Mempool<SplitFut<'static, Pinned>>, ModuleInit> = ::pin_init::zeroed();
 static DIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 static SPLIT_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let dio = exclusive_size::<DioBio<Pinned>, DioFut<'static, Pinned>, Pool>()
-        .max(exclusive_size::<DioBio<Callers>, DioFut<'static, Callers>, Pool>());
-    let split = exclusive_size::<DioBio<Pinned>, SplitFut<'static, Pinned>, Pool>()
-        .max(exclusive_size::<DioBio<Callers>, SplitFut<'static, Callers>, Pool>());
-    DIOS.init(m, || Mempool::new(4, dio))?;
-    SPLITS.init(m, || Mempool::new(1, split))?;
+    let dio = exclusive_size::<DioBio<Pinned>, DioFut<'static, Pinned>, DioPool>()
+        .max(exclusive_size::<DioBio<Callers>, DioFut<'static, Callers>, DioPool>());
+    let split = exclusive_size::<DioBio<Pinned>, SplitFut<'static, Pinned>, SplitPool>()
+        .max(exclusive_size::<DioBio<Callers>, SplitFut<'static, Callers>, SplitPool>());
+    DIOS.init(m, || Mempool::with_size(4, dio))?;
+    SPLITS.init(m, || Mempool::with_size(1, split))?;
     DIO_BVECS.init(m, || BvecMempool::new(4))?;
     SPLIT_BVECS.init(m, || BvecMempool::new(1))
 }

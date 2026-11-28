@@ -70,15 +70,15 @@ struct Dio<P: UserPage> {
 }
 crate::has_bio!(Dio<P>, wbio, owns Holds<P> where P: UserPage);
 
-type Pool = &'static Mempool;
+type Pool = &'static Mempool<DioWriteFut<'static, Pinned>>;
 
-static DIO_WRITES: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
+static DIO_WRITES: Late<Mempool<DioWriteFut<'static, Pinned>>, ModuleInit> = ::pin_init::zeroed();
 static DIO_WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     let size = exclusive_size::<Dio<Pinned>, DioWriteFut<'static, Pinned>, Pool>()
         .max(exclusive_size::<Dio<Callers>, DioWriteFut<'static, Callers>, Pool>());
-    DIO_WRITES.init(m, || Mempool::new(4, size))?;
+    DIO_WRITES.init(m, || Mempool::with_size(4, size))?;
     DIO_WRITE_BVECS.init(m, || BvecMempool::new(4))
 }
 

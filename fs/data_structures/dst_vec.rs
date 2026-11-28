@@ -196,7 +196,9 @@ mod tests {
         }
     }
 
-    unsafe impl Alloc for Rounding<'_> {}
+    unsafe impl Alloc for Rounding<'_> {
+        crate::util::alloc::charges_itself!();
+    }
 
     #[test]
     fn freed_by_what_it_was_given() {

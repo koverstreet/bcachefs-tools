@@ -20,7 +20,7 @@ use crate::new_work;
 use crate::os::module::Quiesced;
 use crate::os::workqueue::{Queue, RawWork, Workqueue, WqFlags};
 use crate::util::alloc::{flags, init_at, kvfree_rcu, stateless, with_alloc_layout, Alloc,
-    AllocError, AllocGfp, Flags, Global};
+    AllocError, AllocGfp, AllocTag, Flags, Global};
 use crate::util::futex::{futex_wait, futex_wake};
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, Flavor, FreeAnytime, HasRcuHead, HeadKind,
     NothingToDetach, RcuHead, RcuOwned, RcuWorkHead};
@@ -34,7 +34,7 @@ pub(crate) fn alloc_at<T, A: AllocGfp, E: From<AllocError>>(init: impl PinInit<T
     const { assert!(size_of::<T>() != 0, "an allocation of a zero sized type") };
 
     let layout = Layout::new::<T>();
-    let p = stateless::<A>().allocate_zeroed_gfp(layout, gfp)?.cast::<T>();
+    let p = stateless::<A>().allocate_gfp_tagged(layout, gfp | flags::ZERO, AllocTag::of::<T>())?.cast::<T>();
     match unsafe { init_at(init, p.as_ptr()) } {
         Ok(()) => Ok(p),
         Err(e) => {

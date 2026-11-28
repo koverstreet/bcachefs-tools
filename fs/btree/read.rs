@@ -146,12 +146,12 @@ crate::has_bio!(NodeReadBio, bio);
 /// The module's, not the filesystem's: a box is freed a grace period after its
 /// read, when the filesystem may be gone. A mempool: node reads must make
 /// progress under memory pressure.
-static NODE_READS: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
+static NODE_READS: Late<Mempool<NodeReadFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 static NODE_READ_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<NodeReadBio, NodeReadFut<'static>, &'static Mempool>();
-    NODE_READS.init(m, || Mempool::new(1, size))?;
+    let size = exclusive_size::<NodeReadBio, NodeReadFut<'static>, &'static Mempool<NodeReadFut<'static>>>();
+    NODE_READS.init(m, || Mempool::with_size(1, size))?;
     NODE_READ_BVECS.init(m, || BvecMempool::new(1))
 }
 

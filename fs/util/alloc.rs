@@ -6,6 +6,7 @@
 //! an AllocError to handle, never an abort - unless it's NOFAIL.
 
 pub use crate::os::alloc::*;
+pub use crate::os::alloc_tag::AllocTag;
 pub use core::alloc::{AllocError, Allocator};
 
 use core::alloc::Layout;
@@ -49,7 +50,72 @@ pub unsafe trait Alloc: Allocator {
 
     /// How a T it gave is freed: as T says, or at once.
     type Frees: Frees = AsTypeSays;
+
+    /// allocate() - @p none - or grow() of @p, from @old to @new - zeroed, if
+    /// @zeroed - charged to @tag: what's allocated, a Box<T>'s T. An allocator
+    /// over another passes @tag on to it. Required, so none can drop it unseen:
+    /// one that charges something of its own says so, with charges_itself!().
+    ///
+    /// # Safety
+    /// @p, if any, is this allocator's, of @old.
+    unsafe fn realloc_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, zeroed: bool,
+                             tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>;
+
+    fn allocate_tagged(&self, layout: Layout, tag: AllocTag) -> Result<NonNull<[u8]>, AllocError> {
+        unsafe { self.realloc_tagged(None, layout, layout, false, tag) }
+    }
+
+    fn allocate_zeroed_tagged(&self, layout: Layout, tag: AllocTag) -> Result<NonNull<[u8]>, AllocError> {
+        unsafe { self.realloc_tagged(None, layout, layout, true, tag) }
+    }
+
+    /// # Safety
+    /// As Allocator::grow()'s.
+    unsafe fn grow_tagged(&self, p: NonNull<u8>, old: Layout, new: Layout, tag: AllocTag)
+        -> Result<NonNull<[u8]>, AllocError>
+    {
+        unsafe { self.realloc_tagged(Some(p), old, new, false, tag) }
+    }
 }
+
+/// Alloc's realloc_tagged(), for an allocator that charges what it allocates
+/// itself - to what it holds, or to its own line in C - whatever it's asked to
+/// charge: its plain methods.
+macro_rules! charges_itself {
+    () => {
+        unsafe fn realloc_tagged(&self, p: Option<::core::ptr::NonNull<u8>>, old: ::core::alloc::Layout,
+                                 new: ::core::alloc::Layout, zeroed: bool, _: $crate::util::alloc::AllocTag)
+            -> Result<::core::ptr::NonNull<[u8]>, ::core::alloc::AllocError>
+        {
+            use ::core::alloc::Allocator as A;
+            match (p, zeroed) {
+                (None, false)    => A::allocate(self, new),
+                (None, true)     => A::allocate_zeroed(self, new),
+                (Some(p), false) => unsafe { A::grow(self, p, old, new) },
+                (Some(p), true)  => unsafe { A::grow_zeroed(self, p, old, new) },
+            }
+        }
+    };
+}
+pub(crate) use charges_itself;
+
+/// AllocGfp's realloc_gfp_tagged(), as charges_itself!()'s.
+macro_rules! charges_itself_gfp {
+    () => {
+        unsafe fn realloc_gfp_tagged(&self, p: Option<::core::ptr::NonNull<u8>>, old: ::core::alloc::Layout,
+                                     new: ::core::alloc::Layout, gfp: $crate::util::alloc::Flags,
+                                     _: $crate::util::alloc::AllocTag)
+            -> Result<::core::ptr::NonNull<[u8]>, ::core::alloc::AllocError>
+        {
+            use $crate::util::alloc::AllocGfp as A;
+            match p {
+                None    => A::allocate_gfp(self, new, gfp),
+                Some(p) => unsafe { A::grow_gfp(self, p, old, new, gfp) },
+            }
+        }
+    };
+}
+pub(crate) use charges_itself_gfp;
 
 /// How a T a box holds - in a WithAlloc<T, A>, @a's memory, nothing else
 /// before it - is dropped and freed.
@@ -88,6 +154,12 @@ impl Frees for AtOnce {
 unsafe impl<A: Alloc + ?Sized> Alloc for &A {
     const KVFREE: bool = A::KVFREE;
     type Frees = A::Frees;
+
+    unsafe fn realloc_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, zeroed: bool,
+                             tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>
+    {
+        unsafe { (**self).realloc_tagged(p, old, new, zeroed, tag) }
+    }
 }
 
 /// Allocator's allocate() and grow(), with flags: for what knows its context
@@ -106,6 +178,27 @@ pub unsafe trait AllocGfp: Alloc {
     /// As Allocator::grow()'s.
     unsafe fn grow_gfp(&self, p: NonNull<u8>, old: Layout, new: Layout, gfp: Flags)
         -> Result<NonNull<[u8]>, AllocError>;
+
+    /// Alloc::realloc_tagged(), with @gfp: zeroed, if it has flags::ZERO.
+    ///
+    /// # Safety
+    /// As realloc_tagged()'s.
+    unsafe fn realloc_gfp_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, gfp: Flags,
+                                 tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>;
+
+    fn allocate_gfp_tagged(&self, layout: Layout, gfp: Flags, tag: AllocTag)
+        -> Result<NonNull<[u8]>, AllocError>
+    {
+        unsafe { self.realloc_gfp_tagged(None, layout, layout, gfp, tag) }
+    }
+
+    /// # Safety
+    /// As Allocator::grow()'s.
+    unsafe fn grow_gfp_tagged(&self, p: NonNull<u8>, old: Layout, new: Layout, gfp: Flags, tag: AllocTag)
+        -> Result<NonNull<[u8]>, AllocError>
+    {
+        unsafe { self.realloc_gfp_tagged(Some(p), old, new, gfp, tag) }
+    }
 
     /// This allocator, its allocations with @gfp: how what takes an
     /// allocator - a Box - allocates specially.
@@ -142,6 +235,13 @@ unsafe impl<A: AllocGfp> Allocator for WithFlags<A> {
 unsafe impl<A: AllocGfp> Alloc for WithFlags<A> {
     const KVFREE: bool = A::KVFREE;
     type Frees = A::Frees;
+
+    unsafe fn realloc_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, zeroed: bool,
+                             tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>
+    {
+        let gfp = if zeroed { self.1 | flags::ZERO } else { self.1 };
+        unsafe { self.0.realloc_gfp_tagged(p, old, new, gfp, tag) }
+    }
 }
 
 /// Its flags, and what's asked
@@ -154,6 +254,12 @@ unsafe impl<A: AllocGfp> AllocGfp for WithFlags<A> {
         -> Result<NonNull<[u8]>, AllocError>
     {
         unsafe { self.0.grow_gfp(p, old, new, gfp | self.1) }
+    }
+
+    unsafe fn realloc_gfp_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, gfp: Flags,
+                                 tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>
+    {
+        unsafe { self.0.realloc_gfp_tagged(p, old, new, gfp | self.1, tag) }
     }
 }
 
@@ -222,6 +328,12 @@ unsafe impl<A: AllocGfp + ?Sized> AllocGfp for &A {
     {
         unsafe { (**self).grow_gfp(p, old, new, gfp) }
     }
+
+    unsafe fn realloc_gfp_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, gfp: Flags,
+                                 tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>
+    {
+        unsafe { (**self).realloc_gfp_tagged(p, old, new, gfp, tag) }
+    }
 }
 
 /// The allocator of what keeps none - Vec, MaybeRcuAlloc: zero-sized, made
@@ -250,7 +362,7 @@ unsafe impl<T: ?Sized, A: Alloc> ZeroableOption for Box<T, A> {}
 impl<T, A: Alloc> Box<T, A> {
     /// @init's T, in place: pin-init's try_init(), in @alloc.
     pub fn try_init_in<E: From<AllocError>>(init: impl Init<T, E>, alloc: A) -> Result<Self, E> {
-        let mem = alloc.allocate(Layout::new::<T>())?;
+        let mem = alloc.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>())?;
         if let Err(e) = unsafe { init_at(init, mem.cast::<T>().as_ptr()) } {
             unsafe { alloc.deallocate(mem.cast(), Layout::from_size_align_unchecked(mem.len(), align_of::<T>())) };
             return Err(e);
@@ -260,7 +372,7 @@ impl<T, A: Alloc> Box<T, A> {
 
     /// try_init_in(), of an @init that can't fail: pin-init's init().
     pub fn init_in(init: impl Init<T>, alloc: A) -> Result<Self, AllocError> {
-        let mem = alloc.allocate(Layout::new::<T>())?;
+        let mem = alloc.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>())?;
         let Ok(()) = unsafe { init_at(init, mem.cast::<T>().as_ptr()) };
         Ok(Box { ptr: mem.cast(), given: mem.len(), alloc })
     }
@@ -282,12 +394,14 @@ impl<T, A: Alloc> Box<T, A> {
 
 impl<U, A: Alloc> Box<[U], A> {
     pub fn try_new_uninit_slice_in(len: usize, alloc: A) -> Result<Box<[MaybeUninit<U>], A>, AllocError> {
-        let mem = alloc.allocate(Layout::array::<U>(len).map_err(|_| AllocError)?)?;
+        let layout = Layout::array::<U>(len).map_err(|_| AllocError)?;
+        let mem = alloc.allocate_tagged(layout, AllocTag::of::<[U]>())?;
         Ok(Box { ptr: NonNull::slice_from_raw_parts(mem.cast(), len), given: mem.len(), alloc })
     }
 
     pub fn try_new_zeroed_slice_in(len: usize, alloc: A) -> Result<Box<[MaybeUninit<U>], A>, AllocError> {
-        let mem = alloc.allocate_zeroed(Layout::array::<U>(len).map_err(|_| AllocError)?)?;
+        let layout = Layout::array::<U>(len).map_err(|_| AllocError)?;
+        let mem = alloc.allocate_zeroed_tagged(layout, AllocTag::of::<[U]>())?;
         Ok(Box { ptr: NonNull::slice_from_raw_parts(mem.cast(), len), given: mem.len(), alloc })
     }
 
@@ -308,7 +422,7 @@ impl<T: ?Sized + Unsized, A: Alloc> Box<T, A> {
     /// Box::clone_from_ref(), for a DST of ours.
     pub fn try_clone_from_ref_in(v: &T, alloc: A) -> Result<Self, AllocError> {
         let len = size_of_val(v);
-        let mem = alloc.allocate(Layout::for_value(v))?;
+        let mem = alloc.allocate_tagged(Layout::for_value(v), AllocTag::of::<T>())?;
         unsafe { core::ptr::copy_nonoverlapping(core::ptr::from_ref(v).cast::<u8>(), mem.cast::<u8>().as_ptr(), len) };
         let ptr = NonNull::new(T::from_raw_mut(mem.cast().as_ptr(), len)).expect("an allocation, not null");
         Ok(Box { ptr, given: mem.len(), alloc })
@@ -413,7 +527,7 @@ unsafe impl<T: ?Sized, const ALIGN: usize> ZeroableOption for AlignedBox<T, ALIG
 impl<U, const ALIGN: usize> AlignedBox<[MaybeUninit<U>], ALIGN> {
     pub fn try_new_uninit_slice_gfp(len: usize, gfp: Flags) -> Result<Self, AllocError> {
         let layout = Layout::array::<U>(len).and_then(|l| l.align_to(ALIGN)).map_err(|_| AllocError)?;
-        let mem = KVmalloc.allocate_gfp(layout, gfp)?;
+        let mem = KVmalloc.allocate_gfp_tagged(layout, gfp, AllocTag::of::<[U]>())?;
         Ok(AlignedBox { ptr: NonNull::slice_from_raw_parts(mem.cast(), len) })
     }
 
@@ -499,10 +613,10 @@ pub(crate) fn kv_layout(n: usize) -> Result<Layout, AllocError> {
     Layout::from_size_align(n, align).map_err(|_| AllocError)
 }
 
-/// @size bytes kvmalloc()'d, zeroed: for kvfree(), or kvfree_rcu(), to take
-/// back.
-pub fn kvzalloc(size: usize) -> Result<core::ptr::NonNull<u8>, AllocError> {
-    kvrealloc_zeroed(core::ptr::null_mut(), 0, size)
+/// @size bytes kvmalloc()'d, zeroed, for a @T: for kvfree(), or kvfree_rcu(),
+/// to take back.
+pub fn kvzalloc<T: ?Sized>(size: usize) -> Result<core::ptr::NonNull<u8>, AllocError> {
+    kvrealloc_zeroed::<T>(core::ptr::null_mut(), 0, size)
 }
 
 /// @init run on @slot: PinInit's __init().

@@ -4,13 +4,15 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 use crate::btree::cache::state::state_hashed;
 use crate::btree::cache::OwnedNode;
+use crate::btree::node::aux_tree::BkeyFloat;
 use crate::btree::node::bset::BSET_CACHELINE;
 use crate::btree::node::{BtreeNode, NodeContents};
 use crate::errcode::{BchError, Errcode};
+use crate::format::btree_node;
 use crate::fs::Fs;
 use crate::locking::{six::{six_lock_exit, SixLockInitFlags}, MemallocFlags};
 use crate::os::{bio::MapBuf, kernel::{account_reclaimed, is_vmalloc_addr}};
-use crate::util::alloc::{flags, kfree, kv_layout, AllocGfp, Allocator, Flags, Global, KVmalloc,
+use crate::util::alloc::{flags, kfree, kv_layout, AllocGfp, AllocTag, Allocator, Flags, Global, KVmalloc,
     Vmalloc, WithFlags};
 use crate::util::maybe_rcu_alloc::alloc_at;
 use cstruct_macros::MaybeZeroable;
@@ -40,7 +42,7 @@ impl<'f> Bounce<'f> {
 
         let _noio = MemallocFlags::noio();
         let gfp = flags::NOWAIT | flags::ACCOUNT | flags::RECLAIMABLE;
-        let (p, mempool) = match NonNull::new(alloc_raw(Mem::Kvmalloc, bytes, gfp)) {
+        let (p, mempool) = match NonNull::new(alloc_raw::<Self>(Mem::Kvmalloc, bytes, gfp)) {
             Some(p) => (p, false),
             None    => (fs.btree.bounce_pool.alloc_raw().expect("a bounce buffer outside NORECLAIM").cast(), true),
         };
@@ -117,12 +119,13 @@ enum Mem {
     Kvmalloc,
 }
 
-/// @bytes of @mem, not zeroed, with @gfp: free_raw()'s to take back.
-fn alloc_raw(mem: Mem, bytes: usize, gfp: Flags) -> *mut u64 {
+/// @bytes of @mem for a @T, not zeroed, with @gfp: free_raw()'s to take back.
+fn alloc_raw<T: ?Sized>(mem: Mem, bytes: usize, gfp: Flags) -> *mut u64 {
     let Ok(layout) = kv_layout(bytes) else { return core::ptr::null_mut() };
+    let tag = AllocTag::of::<T>();
     let p = match mem {
-        Mem::Vmalloc  => Vmalloc.allocate_gfp(layout, gfp),
-        Mem::Kvmalloc => KVmalloc.allocate_gfp(layout, gfp),
+        Mem::Vmalloc  => Vmalloc.allocate_gfp_tagged(layout, gfp, tag),
+        Mem::Kvmalloc => KVmalloc.allocate_gfp_tagged(layout, gfp, tag),
     };
     p.map_or(core::ptr::null_mut(), |p| p.as_ptr().cast())
 }
@@ -189,7 +192,7 @@ impl NodeBufs {
                  * page allocation if we're GFP_NOWAIT, otherwise straight to
                  * vmalloc.
                  */
-                self.data = alloc_raw(Mem::Vmalloc, bytes, gfp);
+                self.data = alloc_raw::<btree_node>(Mem::Vmalloc, bytes, gfp);
             }
             /*
              * mm is cursed: vmalloc can fail for no sane reason, even on 64
@@ -197,7 +200,7 @@ impl NodeBufs {
              * fails
              */
             if self.data.is_null() {
-                self.data = alloc_raw(Mem::Kvmalloc, bytes, gfp);
+                self.data = alloc_raw::<btree_node>(Mem::Kvmalloc, bytes, gfp);
             }
             if self.data.is_null() {
                 return fs.throw(Errcode::ENOMEM_btree_node_mem_alloc);
@@ -205,7 +208,7 @@ impl NodeBufs {
         }
 
         if self.aux_data.is_null() {
-            self.aux_data = alloc_raw(Mem::Kvmalloc, self.aux_data_bytes(), gfp);
+            self.aux_data = alloc_raw::<[BkeyFloat]>(Mem::Kvmalloc, self.aux_data_bytes(), gfp);
             if self.aux_data.is_null() {
                 return fs.throw(Errcode::ENOMEM_btree_node_mem_alloc);
             }

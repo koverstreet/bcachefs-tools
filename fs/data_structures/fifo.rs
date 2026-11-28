@@ -269,7 +269,7 @@ impl<T, I: FifoIdx> Fifo<T, I> {
         // size, the largest index field, holds the whole buffer
         let size: I = num_traits::cast(new).ok_or(AllocError)?;
 
-        let p = kvrealloc(self.data.cast(), old * size_of::<T>(), new * size_of::<T>(), gfp)?
+        let p = kvrealloc::<[T]>(self.data.cast(), old * size_of::<T>(), new * size_of::<T>(), gfp)?
             .cast::<T>().as_ptr();
         if old != 0 {
             for k in 1..new / old {

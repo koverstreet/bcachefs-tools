@@ -41,7 +41,7 @@ use crate::c;
 use crate::data_structures::dst_vec::DstVec;
 use crate::errcode::{BchError, Errcode};
 use crate::os::blkdev::BlockDevice;
-use crate::util::alloc::{Frees, init_at, Alloc, AllocError, Allocator, Kmalloc, WithAlloc};
+use crate::util::alloc::{Frees, init_at, Alloc, AllocError, AllocTag, Allocator, Kmalloc, WithAlloc};
 use crate::util::late::LateInit;
 use crate::util::mempool::Mempool;
 
@@ -246,13 +246,15 @@ impl<B: BioOwns> Drop for Lent<'_, B> {
 #[derive(::pin_init::Zeroable)]
 pub struct BvecMempool {
     #[pin]
-    pool: Mempool,
+    pool: Mempool<[c::bio_vec]>,
 }
 
 impl BvecMempool {
     /// @min_nr held in reserve: as many as the bios it serves.
     pub fn new(min_nr: usize) -> impl PinInit<Self, BchError> {
-        pin_init!(Self { pool <- Mempool::new(min_nr, Self::element_size()) }? BchError)
+        pin_init!(Self {
+            pool <- Mempool::with_size(min_nr, Self::element_size()),
+        }? BchError)
     }
 
     fn element_size() -> usize {
@@ -273,28 +275,30 @@ impl BvecMempool {
     }
 }
 
-/// Where a bio's memory comes from - what it's in, from a set, and its bvecs
-/// past its inline few: a pool that outlives the bio - so made only by a
-/// static pool's alloc(), or unbound().
+/// Where a bio's bvecs past its inline few come from: a pool that outlives the
+/// bio - so made only by a static pool's alloc(), or a set's, unbound().
 #[derive(Clone, Copy)]
 pub struct BioAlloc(Bvecs);
 
 #[derive(Clone, Copy)]
 enum Bvecs {
-    Pool(&'static Mempool),
+    Pool(&'static Mempool<[c::bio_vec]>),
     Kmalloc,
 }
 
 impl BioAlloc {
     pub(super) const KMALLOC: Self = BioAlloc(Bvecs::Kmalloc);
+}
 
-    /// @pool's, a pool that isn't a static's: a set's.
-    ///
-    /// # Safety
-    /// @pool outlives every bio that takes memory from it.
-    unsafe fn unbound(pool: &Mempool) -> Self {
-        BioAlloc(Bvecs::Pool(unsafe { &*core::ptr::from_ref(pool) }))
-    }
+/// What a set's bios are in: its pool, unbound().
+pub type SetAlloc<T> = &'static Mempool<T>;
+
+/// A set's pool, for its bios to hold.
+///
+/// # Safety
+/// @pool outlives every bio that takes memory from it.
+unsafe fn unbound<T: ?Sized>(pool: &Mempool<T>) -> &'static Mempool<T> {
+    unsafe { &*core::ptr::from_ref(pool) }
 }
 
 unsafe impl Allocator for BioAlloc {
@@ -313,7 +317,16 @@ unsafe impl Allocator for BioAlloc {
     }
 }
 
-unsafe impl Alloc for BioAlloc {}
+unsafe impl Alloc for BioAlloc {
+    unsafe fn realloc_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, zeroed: bool,
+                             tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>
+    {
+        match self.0 {
+            Bvecs::Pool(pool) => unsafe { pool.realloc_tagged(p, old, new, zeroed, tag) },
+            Bvecs::Kmalloc    => unsafe { Kmalloc.realloc_tagged(p, old, new, zeroed, tag) },
+        }
+    }
+}
 
 /// Fails as @bvecs does, in the task's memalloc scope, or past BIO_MAX_VECS,
 /// as bvec_alloc() does: so a buffer whose bvecs it was made with room for
@@ -336,25 +349,23 @@ unsafe fn bio_init(bio: *mut Bio, nr_vecs: u16, opf: u32, bvecs: BioAlloc) -> Re
 
 // ── BioSet, BioBox ───────────────────────────────────────────────────────
 
-/// A bioset of T's bios: T's from a pool, each a WithAlloc of the pool's
-/// BioAlloc, their bvecs past their inline few from the set's BvecMempool.
+/// A bioset of T's bios: T's from a pool, each a WithAlloc of the pool, their
+/// bvecs past their inline few from the set's BvecMempool.
 #[pin_data]
 pub struct BioSet<T: HasBio> {
     #[pin]
-    pool:  Mempool,
+    pool:  Mempool<T>,
     #[pin]
     bvecs: BvecMempool,
-    _t:    PhantomData<fn() -> T>,
 }
 
-impl<T: HasBio> BioSet<T> {
+impl<T: HasBio + 'static> BioSet<T> {
     /// @pool_size bios, with BIO_MAX_VECS bvecs each, held in reserve.
     /// Nothing to undo if it fails.
     pub fn new(pool_size: u32) -> impl PinInit<Self, BchError> {
         pin_init!(Self {
-            pool  <- Mempool::new(pool_size as usize, size_of::<WithAlloc<T, BioAlloc>>()),
+            pool  <- Mempool::with_size(pool_size as usize, size_of::<WithAlloc<T, SetAlloc<T>>>()),
             bvecs <- BvecMempool::new(pool_size as usize),
-            _t: PhantomData,
         }? BchError)
     }
 
@@ -371,7 +382,7 @@ impl<T: HasBio> BioSet<T> {
     /// the set, unsubmitted: one at a time, or a pool as big as how many are
     /// held at once.
     pub fn alloc<'a, E, I>(&self, nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace<'a>) -> I)
-        -> Result<BioBox<'a, T, BioAlloc>, E>
+        -> Result<BioBox<'a, T, SetAlloc<T>>, E>
     where
         I: PinInit<T, E>,
         E: From<BchError>,
@@ -383,7 +394,7 @@ impl<T: HasBio> BioSet<T> {
     /// mutability: the set's memory is T's size and alignment, its bio at T's
     /// offset, and nothing else of T's.
     pub fn alloc_as<'a, U: HasBio, E, I>(&self, nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace<'a>) -> I)
-        -> Result<BioBox<'a, U, BioAlloc>, E>
+        -> Result<BioBox<'a, U, SetAlloc<T>>, E>
     where
         I: PinInit<U, E>,
         E: From<BchError>,
@@ -392,7 +403,7 @@ impl<T: HasBio> BioSet<T> {
             assert!(size_of::<U>() == size_of::<T>() && align_of::<U>() == align_of::<T>() &&
                     U::BIO_OFFSET == T::BIO_OFFSET, "a bio allocated from a set of another layout")
         };
-        let (alloc, bvecs) = unsafe { (BioAlloc::unbound(&self.pool), BioAlloc::unbound(&self.bvecs.pool)) };
+        let (alloc, bvecs) = unsafe { (unbound(&self.pool), BioAlloc(Bvecs::Pool(unbound(&self.bvecs.pool)))) };
         BioBox::alloc_in(alloc, bvecs, nr_vecs, opf, init, Errcode::ENOMEM_bio_alloc)
     }
 }
@@ -579,7 +590,8 @@ impl<'a, T: HasBio, A: Alloc + Copy> BioBox<'a, T, A> {
         E: From<BchError>,
     {
         let layout = Layout::new::<WithAlloc<T, A>>();
-        let p = alloc.allocate_zeroed(layout).map_err(|_| BchError::from(err))?.cast::<WithAlloc<T, A>>();
+        let p = alloc.allocate_zeroed_tagged(layout, AllocTag::of::<T>()).map_err(|_| BchError::from(err))?
+            .cast::<WithAlloc<T, A>>();
         unsafe {
             (&raw mut (*p.as_ptr()).alloc).write(alloc);
             match init_at(bio_in(nr_vecs, opf, bvecs, init), WithAlloc::t(p.as_ptr())) {

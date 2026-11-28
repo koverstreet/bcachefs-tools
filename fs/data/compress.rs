@@ -155,9 +155,9 @@ fn extent_max(fs: &Fs) -> usize {
 /// read pay the write side's footprint. lz4 decompresses with no workspace.
 #[derive(::pin_init::Zeroable)]
 pub struct Compress {
-    bounce:     [Late<Mempool, SbLock>; 2],
-    workspace:  [Late<Mempool, SbLock>; OPT_NR],
-    decompress: [Late<Mempool, SbLock>; OPT_NR],
+    bounce:     [Late<Mempool<Compress>, SbLock>; 2],
+    workspace:  [Late<Mempool<Compress>, SbLock>; OPT_NR],
+    decompress: [Late<Mempool<Compress>, SbLock>; OPT_NR],
 }
 
 // ── Bounce buffers ───────────────────────────────────────────────────────
@@ -167,7 +167,7 @@ pub struct Compress {
  * bio's pages (no copy) or a private allocation the caller can scribble on
  * without touching the bio.
  */
-pub(crate) type Bounce<'a, T> = Box<T, &'a Mempool>;
+pub(crate) type Bounce<'a, T> = Box<T, &'a Mempool<Compress>>;
 
 /// What a codec reads: the bio's memory, or a copy of it. 'a is what it
 /// borrows: the bio whose memory it maps, or the filesystem whose pool it's
@@ -649,7 +649,8 @@ fn init_features(fs: &Fs, sb: &SbLockGuard<'_>, features: SbFeatures) -> Result<
         return Ok(());
     }
 
-    let pool = |p: &Late<Mempool, SbLock>, size, err: e| p.init(sb, || Mempool::new(1, size)).map_err(|_| fs.err(err));
+    let pool = |p: &Late<Mempool<Compress>, SbLock>, size, err: e|
+        p.init(sb, || Mempool::with_size(1, size)).map_err(|_| fs.err(err));
     let pools = &fs.compress;
     pool(&pools.bounce[READ], extent_max(fs), e::ENOMEM_compression_bounce_read_init)?;
     pool(&pools.bounce[WRITE], extent_max(fs), e::ENOMEM_compression_bounce_write_init)?;

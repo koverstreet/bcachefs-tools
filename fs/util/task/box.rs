@@ -28,7 +28,7 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use crate::errcode::BchError;
 use crate::os::workqueue::Queue;
-use crate::util::alloc::{init_at, init_with, kvfree_rcu, Alloc, Global};
+use crate::util::alloc::{init_at, init_with, kvfree_rcu, Alloc, AllocTag, Global};
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
 use crate::util::rcu::{DropAnytime, DropAtomic, Flavor, HasRcuHead, RcuHead, RcuOwned};
 use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, Task, TaskList, TaskRef, Waiter};
@@ -256,7 +256,7 @@ where
     BchError: From<E>,
 {
     let layout = Layout::new::<WithTask<'q, H, F, A>>();
-    let mem = alloc.allocate(layout)?;
+    let mem = alloc.allocate_tagged(layout, AllocTag::of::<F>())?;
     let w = mem.cast::<WithTask<'q, H, F, A>>().as_ptr();
     unsafe {
         (&raw mut (*w).alloc).write(alloc);

@@ -53,7 +53,7 @@ impl WriteSortRuns {
 /// The runs a node read merges, in a fill_iter element: room for a run per
 /// block of the node, twice over.
 pub struct SortRuns<'p> {
-    buf:  Box<[SortRun], &'p Mempool>,
+    buf:  Box<[SortRun], &'p Mempool<[SortRun]>>,
     used: usize,
 }
 

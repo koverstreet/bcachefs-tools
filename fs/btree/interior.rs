@@ -180,8 +180,8 @@ fn write_blocked<'a>(b: &'a BtreeNode, slot: u8, updates: &'a mut UpdatesGuard<'
 #[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init, Late)]
 pub struct FsBtreeInteriorUpdates {
-    #[late(Mempool::new(1, size_of::<BtreeUpdate>()), ENOMEM_btree_interior_update_pool_init)]
-    pub pool: Late<Mempool>,
+    #[late(Mempool::new(1), ENOMEM_btree_interior_update_pool_init)]
+    pub(crate) pool: Late<Mempool<BtreeUpdate>>,
     #[pin]
     #[init(new_lock!(Updates::default(), (), "&c->btree.interior_updates.lock"))]
     lock: Placed<Locked<Mutex, Updates>, UpdatesLockAt>,
@@ -425,7 +425,7 @@ macro_rules! rewrite_reason_strs {
 BtreeNodeRewriteReason_arms!(rewrite_reason_strs);
 
 /// An update, in an element of the interior updates' pool.
-type UpdateBox = Box<BtreeUpdate, &'static Mempool>;
+type UpdateBox = Box<BtreeUpdate, &'static Mempool<BtreeUpdate>>;
 
 impl BtreeUpdate {
     fn fs(&self) -> &Fs {

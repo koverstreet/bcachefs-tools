@@ -217,12 +217,12 @@ impl PinnedDrop for ReadBio {
 
 /// A read's box is freed when its task is done, after the read - when the
 /// filesystem may be gone: so from a pool of the module's.
-static READS: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
+static READS: Late<Mempool<read::ExtentFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 static READ_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<ReadBio, read::ExtentFut<'static>, &'static Mempool>();
-    READS.init(m, || Mempool::new(1, size))?;
+    let size = exclusive_size::<ReadBio, read::ExtentFut<'static>, &'static Mempool<read::ExtentFut<'static>>>();
+    READS.init(m, || Mempool::with_size(1, size))?;
     READ_BVECS.init(m, || BvecMempool::new(1))
 }
 

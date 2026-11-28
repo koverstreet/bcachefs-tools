@@ -49,7 +49,9 @@
            type_alias_impl_trait, async_fn_traits, unboxed_closures, allocator_api, marker_trait_attr,
            with_negative_coherence, associated_type_defaults)]
 #![allow(internal_features)]
-// A type's record says which type each name it writes is: type_name(), const.
+// os/linux_kernel/alloc_tag.rs: a type's codetag has its name, type_name(), as
+// a const of the asm that makes it.
+#![feature(const_type_name)]
 // ret_ip!(), C's _RET_IP_ - see os/linux_kernel/kernel.rs.
 #![cfg_attr(bch_return_address, feature(core_intrinsics))]
 // A cfg the build doesn't declare is an error, not a warning: a misspelled

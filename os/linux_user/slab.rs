@@ -46,4 +46,6 @@ unsafe impl<T> Allocator for KmemCache<T> {
     }
 }
 
-unsafe impl<T> Alloc for KmemCache<T> {}
+unsafe impl<T> Alloc for KmemCache<T> {
+    crate::util::alloc::charges_itself!();
+}

@@ -11,7 +11,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 use core::slice;
 use crate::data_structures::array_vec::LenUint;
-use crate::util::alloc::{flags, stateless, AllocError, AllocGfp, Box, Flags, Global};
+use crate::util::alloc::{flags, stateless, AllocError, AllocGfp, AllocTag, Box, Flags, Global};
 use pin_init::Zeroable;
 
 #[repr(C)]
@@ -115,25 +115,25 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
     pub fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
         let a = stateless::<A>();
         // SAFETY: @p is A's, of @old
-        self.grow(additional, |p, new, old| match p {
-            None    => a.allocate(new),
-            Some(p) => unsafe { a.grow(p, old, new) },
+        self.grow(additional, |p, new, old, tag| match p {
+            None    => a.allocate_tagged(new, tag),
+            Some(p) => unsafe { a.grow_tagged(p, old, new, tag) },
         })
     }
 
     pub fn reserve_gfp(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
         let a = stateless::<A>();
         // SAFETY: @p is A's, of @old
-        self.grow(additional, |p, new, old| match p {
-            None    => a.allocate_gfp(new, gfp),
-            Some(p) => unsafe { a.grow_gfp(p, old, new, gfp) },
+        self.grow(additional, |p, new, old, tag| match p {
+            None    => a.allocate_gfp_tagged(new, gfp, tag),
+            Some(p) => unsafe { a.grow_gfp_tagged(p, old, new, gfp, tag) },
         })
     }
 
     /// Room for @additional more, from @realloc - A's allocate() or grow(),
-    /// of the old allocation, if any - if there isn't.
+    /// of the old allocation, if any, charged to [T] - if there isn't.
     fn grow(&mut self, additional: usize,
-            realloc: impl FnOnce(Option<NonNull<u8>>, Layout, Layout) -> Result<NonNull<[u8]>, AllocError>)
+            realloc: impl FnOnce(Option<NonNull<u8>>, Layout, Layout, AllocTag) -> Result<NonNull<[u8]>, AllocError>)
         -> Result<(), AllocError>
     {
         let (len, cap) = (self.len(), self.capacity());
@@ -146,7 +146,8 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
         }
 
         let new_cap = want.max(cap.saturating_mul(2)).min(L::MAX);
-        let p = realloc(self.data.map(NonNull::cast), Self::layout(new_cap)?, Self::layout(cap)?)?;
+        let p = realloc(self.data.map(NonNull::cast), Self::layout(new_cap)?, Self::layout(cap)?,
+                        AllocTag::of::<[T]>())?;
         self.data = Some(p.cast());
         self.size = L::from_usize(new_cap);
         Ok(())

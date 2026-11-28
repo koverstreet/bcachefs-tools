@@ -106,6 +106,7 @@ use core::sync::atomic::{compiler_fence, Ordering::SeqCst};
 use crate::c;
 use crate::c::rust_local_lock_init;
 use crate::locking::MemallocFlags;
+use crate::os::alloc_tag::{charged, AllocTag};
 use crate::util::alloc::{current_gfp, current_gfp_context_raw, AllocError, Flags};
 use crate::util::ffi::Opaque;
 use crate::util::vstructs::Plain;
@@ -712,10 +713,11 @@ impl<T: ::pin_init::Zeroable> PerCpu<T> {
     /// alloc(), allocating with @gfp: alloc_percpu_gfp().
     pub fn alloc_gfp(gfp: Flags) -> Result<Self, AllocError> {
         // In the kernel, __alloc_percpu_gfp() is a macro - alloc_hooks() over
-        // pcpu_alloc_noprof() - which kernel Rust calls directly, as its
-        // allocator does krealloc_noprof()
+        // pcpu_alloc_noprof() - and its scope is charged()'s
         let gfp = current_gfp_context_raw(gfp.raw());
-        let p = unsafe { c::pcpu_alloc_noprof(size_of::<T>(), align_of::<T>(), false, gfp) };
+        let p = charged(AllocTag::of::<T>(), || unsafe {
+            c::pcpu_alloc_noprof(size_of::<T>(), align_of::<T>(), false, gfp)
+        });
         if p.is_null() { Err(AllocError) } else { Ok(PerCpu(p.cast())) }
     }
 
@@ -763,7 +765,9 @@ impl PerCpuU64s {
     pub fn new(n: usize) -> Result<Self, AllocError> {
         let size = n * size_of::<u64>();
         let gfp = current_gfp();
-        let p = unsafe { c::pcpu_alloc_noprof(size, align_of::<u64>(), false, gfp) };
+        let p = charged(AllocTag::of::<Self>(), || unsafe {
+            c::pcpu_alloc_noprof(size, align_of::<u64>(), false, gfp)
+        });
         Ok(Self { p: NonNull::new(p.cast()).ok_or(AllocError)?, n })
     }
 

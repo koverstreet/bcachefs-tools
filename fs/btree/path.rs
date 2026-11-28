@@ -485,7 +485,7 @@ impl Paths<'_> {
         let (old_paths, old_nr) = (t.paths.get(), t.nr_paths.get() as usize);
         let nr = old_nr * 2;
         let l = TableLayout::of(nr);
-        let paths = kvzalloc_nofail(l.size).as_ptr().wrapping_add(l.paths).cast::<BtreePath>();
+        let paths = kvzalloc_nofail::<[BtreePath]>(l.size).as_ptr().wrapping_add(l.paths).cast::<BtreePath>();
         let (old_allocated, old_sorted, old_updates) = table_arrays(old_paths, old_nr);
         let (allocated, sorted, updates) = table_arrays(paths, nr);
 

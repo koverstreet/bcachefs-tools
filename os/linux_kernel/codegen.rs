@@ -234,7 +234,10 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "init_special_inode", "inode_nohighmem", "igrab", "write_inode_now",
     // btree/cache.rs's node buffers
     "mm_account_reclaimed_pages",
-    // alloc.rs's Vmalloc before 7.0, which exports no vrealloc()
+    // alloc.rs's allocators: what charges current's alloc_tag - and Vmalloc's
+    // before 7.0, which exports no vrealloc()
+    "krealloc_node_align_noprof", "kvrealloc_node_align_noprof", "vrealloc_node_align_noprof",
+    "krealloc_noprof", "kvrealloc_noprof",
     "__vmalloc_noprof", "vfree",
     // vfs/vfs_inode.rs, an evicted inode's: a static inline from 6.19, and the exports
     "inode_state_read_once", "is_bad_inode", "truncate_inode_pages_final", "d_mark_dontcache",

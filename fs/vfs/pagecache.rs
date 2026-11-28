@@ -269,7 +269,7 @@ impl FolioSector {
 impl FolioPrivate for bch_folio {
     fn alloc(size: usize) -> Option<NonNull<Self>> {
         let layout = Layout::from_size_align(Self::alloc_size(size), align_of::<Self>()).ok()?;
-        let s = kzalloc(layout).ok()?.cast::<Self>();
+        let s = kzalloc::<Self>(layout).ok()?.cast::<Self>();
         let state = FolioState { state_uptodate: false, replicas_reserved_at: 0, reserved_degraded: false, s: [] };
         let Ok(()) = unsafe { init_at(new_lock!(state), &raw mut (*s.as_ptr()).state) };
         Some(s)

@@ -13,13 +13,13 @@ pub use common::*;
 pub use kernel::sync::Arc;
 
 use crate::c;
-use crate::util::alloc::{kv_layout, Alloc, AllocError, AllocGfp, Allocator, KVmalloc, Kmalloc, Vmalloc};
+use crate::os::alloc_tag::charged;
+use crate::util::alloc::{kv_layout, Alloc, AllocError, AllocGfp, AllocTag, Allocator, KVmalloc, Kmalloc, Vmalloc};
 use crate::util::rcu::{DropAnytime, DropAtomic, FreeAnytime, HasRcuHead, NothingToDetach};
 use core::alloc::Layout;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use kernel::alloc::NumaNode;
-use kernel::bindings::{krealloc_node_align, kvrealloc_node_align};
 
 pub type KBox<T> = kernel::alloc::Box<T, Kmalloc>;
 pub type KVBox<T> = kernel::alloc::Box<T, KVmalloc>;
@@ -100,58 +100,74 @@ allocators!(Kmalloc, KVmalloc);
 
 macro_rules! allocs {
     ($($a:ident => $realloc:expr, $layout:expr),*) => {$(
+        // Without a tag, what's allocated is charged to the allocator
         unsafe impl Allocator for $a {
             fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-                self.allocate_gfp(layout, Flags::empty())
+                unsafe { $a::c_realloc(None, layout, layout, Flags::empty(), AllocTag::of::<Self>()) }
             }
 
             fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-                self.allocate_zeroed_gfp(layout, Flags::empty())
+                unsafe { $a::c_realloc(None, layout, layout, flags::ZERO, AllocTag::of::<Self>()) }
             }
 
             unsafe fn deallocate(&self, p: NonNull<u8>, layout: Layout) {
-                let _ = unsafe { $a::c_realloc(Some(p), Layout::new::<()>(), layout, Flags::empty()) };
+                let _ = unsafe { $a::c_realloc(Some(p), Layout::new::<()>(), layout, Flags::empty(),
+                                               AllocTag::of::<Self>()) };
             }
 
             unsafe fn grow(&self, p: NonNull<u8>, old: Layout, new: Layout) -> Result<NonNull<[u8]>, AllocError> {
-                unsafe { $a::c_realloc(Some(p), new, old, Flags::empty()) }
+                unsafe { $a::c_realloc(Some(p), new, old, Flags::empty(), AllocTag::of::<Self>()) }
             }
 
             unsafe fn grow_zeroed(&self, p: NonNull<u8>, old: Layout, new: Layout)
                 -> Result<NonNull<[u8]>, AllocError>
             {
-                unsafe { $a::c_realloc(Some(p), new, old, flags::ZERO) }
+                unsafe { $a::c_realloc(Some(p), new, old, flags::ZERO, AllocTag::of::<Self>()) }
             }
 
             unsafe fn shrink(&self, p: NonNull<u8>, old: Layout, new: Layout) -> Result<NonNull<[u8]>, AllocError> {
-                unsafe { $a::c_realloc(Some(p), new, old, Flags::empty()) }
+                unsafe { $a::c_realloc(Some(p), new, old, Flags::empty(), AllocTag::of::<Self>()) }
             }
         }
 
         unsafe impl Alloc for $a {
             const KVFREE: bool = true;
+
+            unsafe fn realloc_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, zeroed: bool,
+                                     tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>
+            {
+                let gfp = if zeroed { flags::ZERO } else { Flags::empty() };
+                unsafe { $a::c_realloc(p, new, old, gfp, tag) }
+            }
         }
 
         unsafe impl AllocGfp for $a {
             fn allocate_gfp(&self, layout: Layout, gfp: Flags) -> Result<NonNull<[u8]>, AllocError> {
-                unsafe { $a::c_realloc(None, layout, layout, gfp) }
+                unsafe { $a::c_realloc(None, layout, layout, gfp, AllocTag::of::<Self>()) }
             }
 
             unsafe fn grow_gfp(&self, p: NonNull<u8>, old: Layout, new: Layout, gfp: Flags)
                 -> Result<NonNull<[u8]>, AllocError>
             {
-                unsafe { $a::c_realloc(Some(p), new, old, gfp) }
+                unsafe { $a::c_realloc(Some(p), new, old, gfp, AllocTag::of::<Self>()) }
+            }
+
+            unsafe fn realloc_gfp_tagged(&self, p: Option<NonNull<u8>>, old: Layout, new: Layout, gfp: Flags,
+                                         tag: AllocTag) -> Result<NonNull<[u8]>, AllocError>
+            {
+                unsafe { $a::c_realloc(p, new, old, gfp, tag) }
             }
         }
 
         impl $a {
             /// C's krealloc(), vrealloc() or kvrealloc(), as the kernel's Rust
             /// allocator calls them, with @gfp as the task's memalloc scope
-            /// says: @p - none for a new allocation - as @layout.
+            /// says, charged to @tag: @p - none for a new allocation - as
+            /// @layout.
             ///
             /// # Safety
             /// @p is this allocator's, of @old.
-            unsafe fn c_realloc(p: Option<NonNull<u8>>, layout: Layout, old: Layout, gfp: Flags)
+            unsafe fn c_realloc(p: Option<NonNull<u8>>, layout: Layout, old: Layout, gfp: Flags, tag: AllocTag)
                 -> Result<NonNull<[u8]>, AllocError>
             {
                 use kernel::bindings::NUMA_NO_NODE;
@@ -168,7 +184,7 @@ macro_rules! allocs {
                             let dangling = core::ptr::without_provenance_mut::<u8>(layout.align());
                             NonNull::slice_from_raw_parts(NonNull::new(dangling).ok_or(AllocError)?, 0)
                         } else {
-                            let q = Self::c_realloc(None, layout, layout, gfp)?;
+                            let q = Self::c_realloc(None, layout, layout, gfp, tag)?;
                             q.cast::<u8>().copy_from_nonoverlapping(old_p, old.size().min(layout.size()));
                             q
                         };
@@ -181,7 +197,7 @@ macro_rules! allocs {
                 ebug_assert!(!gfp.contains(flags::NOFAIL) || !in_noreclaim_scope(),
                              "a NOFAIL allocation, in a NORECLAIM scope");
                 let gfp = current_gfp_context_raw(gfp.raw());
-                let q = ($realloc)(p, old.size(), layout.size(), layout.align(), gfp, NUMA_NO_NODE);
+                let q = charged(tag, || ($realloc)(p, old.size(), layout.size(), layout.align(), gfp, NUMA_NO_NODE));
                 let q = if layout.size() == 0 {
                     core::ptr::without_provenance_mut(layout.align())
                 } else {
@@ -194,7 +210,7 @@ macro_rules! allocs {
 }
 
 // kmalloc() sizes a size padded to its alignment, as the kernel's Rust has it.
-allocs!(Kmalloc  => |p, _, size, align, gfp, nid| unsafe { krealloc_node_align(p, size, align, gfp, nid) },
+allocs!(Kmalloc  => |p, _, size, align, gfp, nid| unsafe { krealloc_noprof(p, size, align, gfp, nid) },
                     |l: Layout| l.pad_to_align(),
         Vmalloc  => |p, old, size, align, gfp, nid| unsafe { vrealloc(p, old, size, align, gfp, nid) },
                     |l: Layout| l,
@@ -209,7 +225,7 @@ unsafe fn kvrealloc_unbounded(p: *const c_void, old: usize, size: usize, align: 
     -> *mut c_void
 {
     if size <= i32::MAX as usize || crate::os::kernel::is_vmalloc_addr(p) {
-        return unsafe { kvrealloc_node_align(p, size, align, gfp, nid) };
+        return unsafe { kvrealloc_noprof(p, size, align, gfp, nid) };
     }
     let q = unsafe { vrealloc(core::ptr::null(), 0, size, align, gfp, nid) };
     if !q.is_null() && !p.is_null() {
@@ -239,7 +255,7 @@ unsafe fn vfree_atomic(p: NonNull<u8>) {
 unsafe fn vrealloc(p: *const c_void, _old: usize, size: usize, align: usize, gfp: c::gfp_t, nid: i32)
     -> *mut c_void
 {
-    unsafe { kernel::bindings::vrealloc_node_align(p, size, align, gfp, nid) }
+    unsafe { c::vrealloc_node_align_noprof(p, size, align, gfp, nid) }
 }
 
 /// Before 7.0 vrealloc() isn't exported, nor __vmalloc_node() but to the
@@ -264,6 +280,49 @@ unsafe fn vrealloc(p: *const c_void, old: usize, size: usize, align: usize, gfp:
         }
         q
     }
+}
+
+// The _noprof functions, which charge what they allocate to current's
+// alloc_tag - c_realloc()'s charged(): the kernel crate's helpers are the
+// alloc_hooks() macros, which charge their own line.
+
+/// @f(@p, @size, ...), and the kmalloc partition token after @size where
+/// CONFIG_KMALLOC_PARTITION_CACHES gives it one: 0 - every Rust allocation in
+/// one partition, as through the kernel crate's helpers. C's macros make it
+/// from the call site, or the type; 0 is a partition in either mode.
+macro_rules! with_token {
+    ($f:path, $p:expr, $size:expr, $($rest:expr),*) => {{
+        #[cfg(CONFIG_KMALLOC_PARTITION_CACHES)]
+        let r = $f($p, $size, ::pin_init::zeroed(), $($rest),*);
+        #[cfg(not(CONFIG_KMALLOC_PARTITION_CACHES))]
+        let r = $f($p, $size, $($rest),*);
+        r
+    }};
+}
+
+/// C's krealloc_node_align().
+#[cfg(linux_ge = "6.18")]
+unsafe fn krealloc_noprof(p: *const c_void, size: usize, align: usize, gfp: c::gfp_t, nid: i32) -> *mut c_void {
+    unsafe { with_token!(c::krealloc_node_align_noprof, p, size, align as _, gfp, nid) }
+}
+
+/// Before 6.18 there's no krealloc_node_align(): krealloc(), @size padded to
+/// @align already.
+#[cfg(not(linux_ge = "6.18"))]
+unsafe fn krealloc_noprof(p: *const c_void, size: usize, _align: usize, gfp: c::gfp_t, _nid: i32) -> *mut c_void {
+    unsafe { c::krealloc_noprof(p, size, gfp) }
+}
+
+/// C's kvrealloc_node_align().
+#[cfg(linux_ge = "6.18")]
+unsafe fn kvrealloc_noprof(p: *const c_void, size: usize, align: usize, gfp: c::gfp_t, nid: i32) -> *mut c_void {
+    unsafe { with_token!(c::kvrealloc_node_align_noprof, p, size, align as _, gfp, nid) }
+}
+
+/// Before 6.18, kvrealloc(), as krealloc().
+#[cfg(not(linux_ge = "6.18"))]
+unsafe fn kvrealloc_noprof(p: *const c_void, size: usize, _align: usize, gfp: c::gfp_t, _nid: i32) -> *mut c_void {
+    unsafe { c::kvrealloc_noprof(p, size, gfp) }
 }
 
 // The kernel's Rust Box and Arc fail with an AllocError of their own.
@@ -345,24 +404,25 @@ pub fn kbox_into_inner<T>(b: KBox<T>) -> T {
     KBox::into_inner(b)
 }
 
-/// @size bytes kvzalloc()'d, NOFAIL: kfree_rcu_mightsleep() takes it back.
-pub fn kvzalloc_nofail(size: usize) -> NonNull<u8> {
-    kvzalloc_gfp(size, flags::NOFAIL).expect("a NOFAIL allocation failed")
+/// @size bytes kvzalloc()'d, NOFAIL, for a @T: kfree_rcu_mightsleep() takes it
+/// back.
+pub fn kvzalloc_nofail<T: ?Sized>(size: usize) -> NonNull<u8> {
+    kvzalloc_gfp::<T>(size, flags::NOFAIL).expect("a NOFAIL allocation failed")
 }
 
 /// A zeroed KBox that can't fail to allocate: Kmalloc's, NOFAIL - which the
 /// kernel's Rust Box can't ask for.
 pub fn kbox_zeroed_nofail<T: ::pin_init::Zeroable + FreeAnytime>() -> KBox<T> {
-    let p = Kmalloc.allocate_zeroed_gfp(Layout::new::<T>(), flags::NOFAIL)
+    let p = Kmalloc.allocate_gfp_tagged(Layout::new::<T>(), flags::ZERO | flags::NOFAIL, AllocTag::of::<T>())
         .expect("a NOFAIL allocation failed");
     unsafe { KBox::from_raw(p.as_ptr().cast::<T>()) }
 }
 
-/// @layout's worth of memory, zeroed, as a KBox allocates: for a KBox of an
-/// unsized type it can't make itself - a struct ending in a slice - by
-/// KBox::from_raw(). Or kfree(), if it's never made.
-pub fn kzalloc(layout: Layout) -> Result<NonNull<u8>, AllocError> {
-    Ok(Kmalloc.allocate_zeroed(layout)?.cast())
+/// @layout's worth of memory, zeroed, as a KBox allocates, for a @T: for a
+/// KBox of an unsized type it can't make itself - a struct ending in a slice -
+/// by KBox::from_raw(). Or kfree(), if it's never made.
+pub fn kzalloc<T: ?Sized>(layout: Layout) -> Result<NonNull<u8>, AllocError> {
+    Ok(Kmalloc.allocate_zeroed_tagged(layout, AllocTag::of::<T>())?.cast())
 }
 
 /// # Safety
@@ -372,25 +432,29 @@ pub unsafe fn kfree(p: NonNull<u8>, layout: Layout) {
     unsafe { Kmalloc.deallocate(p, layout) };
 }
 
-/// kvzalloc(), with @gfp. kvfree_sized() takes it back.
-pub fn kvzalloc_gfp(size: usize, gfp: Flags) -> Result<NonNull<u8>, AllocError> {
-    Ok(KVmalloc.allocate_zeroed_gfp(kv_layout(size)?, gfp)?.cast())
+/// kvzalloc(), with @gfp, for a @T. kvfree_sized() takes it back.
+pub fn kvzalloc_gfp<T: ?Sized>(size: usize, gfp: Flags) -> Result<NonNull<u8>, AllocError> {
+    Ok(KVmalloc.allocate_gfp_tagged(kv_layout(size)?, gfp | flags::ZERO, AllocTag::of::<T>())?.cast())
 }
 
-/// @p, @old bytes of kvmalloc()'d memory - or none, null - as @new bytes,
-/// what was there kept and the rest zeroed: kvrealloc(), __GFP_ZERO.
+/// @p, @old bytes of kvmalloc()'d memory - or none, null - as @new bytes of a
+/// @T, what was there kept and the rest zeroed: kvrealloc(), __GFP_ZERO.
 /// Aligned as kmalloc() aligns @new. kvfree_sized() takes it back.
-pub fn kvrealloc_zeroed(p: *mut u8, old: usize, new: usize) -> Result<NonNull<u8>, AllocError> {
+pub fn kvrealloc_zeroed<T: ?Sized>(p: *mut u8, old: usize, new: usize) -> Result<NonNull<u8>, AllocError> {
     // SAFETY: @p is KVmalloc's, of @old bytes, or null
-    Ok(unsafe { KVmalloc::c_realloc(NonNull::new(p), kv_layout(new)?, kv_layout(old)?, flags::ZERO) }?.cast())
+    Ok(unsafe {
+        KVmalloc::c_realloc(NonNull::new(p), kv_layout(new)?, kv_layout(old)?, flags::ZERO, AllocTag::of::<T>())
+    }?.cast())
 }
 
-/// @p, @old bytes of kvmalloc()'d memory - or none, null - as @new bytes,
-/// what was there kept: kvrealloc(), with @gfp. Aligned as kmalloc() aligns
-/// @new; kvfree_sized() takes it back.
-pub fn kvrealloc(p: *mut u8, old: usize, new: usize, gfp: Flags) -> Result<NonNull<u8>, AllocError> {
+/// @p, @old bytes of kvmalloc()'d memory - or none, null - as @new bytes of a
+/// @T, what was there kept: kvrealloc(), with @gfp. Aligned as kmalloc()
+/// aligns @new; kvfree_sized() takes it back.
+pub fn kvrealloc<T: ?Sized>(p: *mut u8, old: usize, new: usize, gfp: Flags) -> Result<NonNull<u8>, AllocError> {
     // SAFETY: @p is KVmalloc's, of @old bytes, or null
-    Ok(unsafe { KVmalloc::c_realloc(NonNull::new(p), kv_layout(new)?, kv_layout(old)?, gfp) }?.cast())
+    Ok(unsafe {
+        KVmalloc::c_realloc(NonNull::new(p), kv_layout(new)?, kv_layout(old)?, gfp, AllocTag::of::<T>())
+    }?.cast())
 }
 
 /// # Safety

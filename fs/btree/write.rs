@@ -65,12 +65,12 @@ const WRITE_OPF: u32 = c::req_op_REQ_OP_WRITE | c::REQ_META | c::REQ_SYNC | c::R
 /// The module's, not the filesystem's: a write's box is freed a grace period
 /// after its write, when the filesystem may be gone. A mempool: node writes
 /// must make progress under memory pressure.
-static NODE_WRITES: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
+static NODE_WRITES: Late<Mempool<NodeWriteFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 static NODE_WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<Bio, NodeWriteFut<'static>, &'static Mempool>();
-    NODE_WRITES.init(m, || Mempool::new(1, size))?;
+    let size = exclusive_size::<Bio, NodeWriteFut<'static>, &'static Mempool<NodeWriteFut<'static>>>();
+    NODE_WRITES.init(m, || Mempool::with_size(1, size))?;
     NODE_WRITE_BVECS.init(m, || BvecMempool::new(1))
 }
 

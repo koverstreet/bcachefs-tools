@@ -113,7 +113,6 @@ use crate::os::workqueue::Queue;
 use crate::util::{Nsecs, Printbuf, ToText};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use core::ops::ControlFlow;
-use core::alloc::Layout;
 use core::pin::Pin;
 use cstruct_macros::{args_stored_once, bch_enum, in_place, MaybeZeroable, Init, TypeInfo};
 use crate::format::{Bpos, Btree, Bversion, DataType, MetadataVersion, Nonce, CsumType};
@@ -458,7 +457,7 @@ crate::has_bio!(FragmentBio, rbio.bio);
 
 /// A fragment's task, in place: freed when it's done, after its read is - so
 /// from a pool of the module's, as the box may outlive the filesystem.
-static FRAGMENTS: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
+static FRAGMENTS: Late<Mempool<FragmentFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 
 /// The fragments read in their caller's task - a retry's, a data update's, a
 /// page cache extent's: each caller has one at a time, read and dropped before
@@ -471,11 +470,11 @@ static FRAGMENT_BOUNCES: Late<RcuPool<Pooled<Rbio<Pages<'static>>>>, ModuleInit>
 static FRAGMENT_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 static FRAGMENT_BIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
-type Pool = &'static Mempool;
+type Pool = &'static Mempool<FragmentFut<'static>>;
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     let size = exclusive_size::<FragmentBio, FragmentFut<'static>, Pool>();
-    FRAGMENTS.init(m, || Mempool::new(1, size))?;
+    FRAGMENTS.init(m, || Mempool::with_size(1, size))?;
     FRAGMENT_CLONES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BOUNCES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BVECS.init(m, || BvecMempool::new(1))?;
@@ -605,10 +604,11 @@ impl<'r> Fragment<'r> {
 
 type Reads<'s> = Scope<'s, Result<(), BchError>, waiter::Async>;
 
-pub(crate) fn retry_pool() -> impl PinInit<Mempool, BchError> {
-    let layout = Layout::new::<RetryOwnedFut<'static>>();
-    assert!(layout.align() <= 8, "a retry's future, aligned past a kmalloc()'s");
-    Mempool::new(1, layout.size())
+pub(crate) type RetryPool = Mempool<RetryOwnedFut<'static>>;
+
+pub(crate) fn retry_pool() -> impl PinInit<RetryPool, BchError> {
+    assert!(align_of::<RetryOwnedFut<'static>>() <= 8, "a retry's future, aligned past a kmalloc()'s");
+    Mempool::new(1)
 }
 
 struct FailureState {
@@ -1506,7 +1506,7 @@ async fn ec_read<'f, 'r: 'f>(f: &'f mut Fragment<'r>, fs: &'f Fs, msg: &'f mut P
 /// A retry, its state and its future together in an element of the
 /// filesystem's retry pool: a fragment's future holds neither. Its
 /// failures stay in it: what they come to is what the awaiter gets.
-#[in_place(RetryOwnedFut)]
+#[in_place(pub(crate) RetryOwnedFut)]
 async fn retry_owned<'a>(fs: &'a Fs, read: &'a Rbio, mut s: RetryState<'a>, at: Locate<'a>)
     -> ReadDone
 {
@@ -1780,7 +1780,7 @@ async fn retry(fs: &Fs, read: &Rbio, s: &mut RetryState<'_>, at: Locate<'_>) -> 
     ret
 }
 
-type RetryBox<'a> = Pin<Box<RetryOwnedFut<'a>, &'a Mempool>>;
+type RetryBox<'a> = Pin<Box<RetryOwnedFut<'a>, &'a RetryPool>>;
 
 // Out of line, @f ended in it: its RetryState is in this frame, not its
 // caller's

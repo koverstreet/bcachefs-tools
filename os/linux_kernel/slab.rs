@@ -5,6 +5,7 @@
 //! destroyed at exit, with nothing of it allocated before or after.
 
 use crate::c;
+use crate::os::alloc_tag::{charged, AllocTag};
 use crate::os::module::Quiesced;
 use crate::util::alloc::{flags, Alloc, AllocError, Allocator, Flags};
 use crate::os::super_block::SuperBlock;
@@ -61,9 +62,10 @@ impl<T> KmemCache<T> {
     pub fn alloc_inode<S, E>(&self, sb: &SuperBlock<S>, gfp: Flags, init: impl PinInit<T, E>)
         -> Option<NonNull<T>>
     {
-        let p = NonNull::new(unsafe {
-            c::kmem_cache_alloc_lru_noprof(self.as_ptr(), sb.inode_lru(), crate::util::alloc::current_gfp_context_raw(gfp.raw()))
-        })?.cast::<T>();
+        let gfp = crate::util::alloc::current_gfp_context_raw(gfp.raw());
+        let p = NonNull::new(charged(AllocTag::of::<T>(), || unsafe {
+            c::kmem_cache_alloc_lru_noprof(self.as_ptr(), sb.inode_lru(), gfp)
+        }))?.cast::<T>();
         if unsafe { crate::util::alloc::init_at(init, p.as_ptr()) }.is_err() {
             // nothing of it initialized
             unsafe { self.free(p) };
@@ -86,9 +88,9 @@ impl<T> KmemCache<T> {
         }
 
         let gfp = if zeroed { flags::ZERO } else { Flags::empty() };
-        let p = NonNull::new(unsafe {
-            c::kmem_cache_alloc_noprof(self.as_ptr(), crate::util::alloc::current_gfp_context_raw(gfp.raw()))
-        }).ok_or(AllocError)?;
+        let gfp = crate::util::alloc::current_gfp_context_raw(gfp.raw());
+        let p = NonNull::new(charged(AllocTag::of::<T>(), || unsafe { c::kmem_cache_alloc_noprof(self.as_ptr(), gfp) }))
+            .ok_or(AllocError)?;
         Ok(NonNull::slice_from_raw_parts(p.cast(), t.size()))
     }
 }
@@ -108,4 +110,7 @@ unsafe impl<T> Allocator for KmemCache<T> {
     }
 }
 
-unsafe impl<T> Alloc for KmemCache<T> {}
+/// Charging T, whatever it's asked to charge: it allocates nothing else.
+unsafe impl<T> Alloc for KmemCache<T> {
+    crate::util::alloc::charges_itself!();
+}

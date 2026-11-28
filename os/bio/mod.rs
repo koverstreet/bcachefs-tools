@@ -109,7 +109,7 @@ pub use iter::{BioRange, Chunk, Chunks, Mapped, Segment, Segments, Walk};
 pub use buffers::{io_buf, Buffer, IoBuf, MapBuf, MappedPages, Pages, IO_ALIGN};
 #[cfg(kernel)]
 pub use bvec::{Bvec, FolioHold, Holds};
-pub use owned::{BioBox, BioInPlace, BioLend, BioSet, BioAlloc, BvecMempool, Gathered, HoldsDev, Lent, Submitted};
+pub use owned::{BioBox, BioInPlace, BioLend, BioSet, BioAlloc, BvecMempool, SetAlloc, Gathered, HoldsDev, Lent, Submitted};
 
 fn req_op(opf: u32) -> u32 {
     opf & ((1 << c::REQ_OP_BITS) - 1)

@@ -47,15 +47,16 @@ struct Io {
 }
 crate::has_bio!(Io, wbio, owns Holds<Writeback>);
 
-type Pool = &'static Mempool;
+type Pool = &'static Mempool<WritepageFut<'static>>;
 /// An io, being filled: its task not started.
 type IoSlot = TaskSlot<'static, Io, WritepageFut<'static>, Pool, Exclusive>;
 
-static WRITEPAGES: Late<Mempool, ModuleInit> = ::pin_init::zeroed();
+static WRITEPAGES: Late<Mempool<WritepageFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 static WRITEPAGE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    WRITEPAGES.init(m, || Mempool::new(4, exclusive_size::<Io, WritepageFut<'static>, Pool>()))?;
+    let size = exclusive_size::<Io, WritepageFut<'static>, Pool>();
+    WRITEPAGES.init(m, || Mempool::with_size(4, size))?;
     WRITEPAGE_BVECS.init(m, || BvecMempool::new(4))
 }
 

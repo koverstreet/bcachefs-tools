@@ -36,7 +36,7 @@ pub struct BouncePool {
     #[pin]
     lock: Locked<Mutex>,
     #[pin]
-    pool: Mempool<BouncePages>,
+    pool: Mempool<BouncePool, BouncePages>,
 }
 
 impl BouncePool {
@@ -83,7 +83,10 @@ unsafe impl Allocator for BouncePages {
     }
 }
 
-unsafe impl Alloc for BouncePages {}
+/// Charged in C, to the bio pages' own line
+unsafe impl Alloc for BouncePages {
+    crate::util::alloc::charges_itself!();
+}
 
 unsafe impl AllocGfp for BouncePages {
     fn allocate_gfp(&self, layout: Layout, gfp: Flags) -> Result<NonNull<[u8]>, AllocError> {
@@ -94,6 +97,8 @@ unsafe impl AllocGfp for BouncePages {
     unsafe fn grow_gfp(&self, _: NonNull<u8>, _: Layout, _: Layout, _: Flags) -> Result<NonNull<[u8]>, AllocError> {
         Err(AllocError)
     }
+
+    crate::util::alloc::charges_itself_gfp!();
 }
 
 pub(super) fn vecs_len(vecs: &BioVecs) -> usize {

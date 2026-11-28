@@ -24,8 +24,8 @@ use crate::os::percpu::{free_percpu, CpuShared, PerCpu, PerCpuRef};
 use crate::os::rcu::NUM_ACTIVE_POLL_OLDSTATE;
 use crate::os::workqueue::{Queue, RawWork};
 use crate::types::GenRadix;
-use crate::util::alloc::{flags, init_at, Alloc, AllocError, AllocGfp, Allocator, AtOnce, Flags,
-    Global, Vec, WithAlloc};
+use crate::util::alloc::{charges_itself, charges_itself_gfp, flags, init_at, Alloc, AllocError, AllocGfp,
+    AllocTag, Allocator, AtOnce, Flags, Global, Vec, WithAlloc};
 use crate::util::ffi::Opaque;
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::mempool::Mempool;
@@ -585,7 +585,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     /// A T, or memory for one: one freed and claimed from this CPU, else fresh
     /// from A, else one claimed from any CPU.
     pub fn alloc(&self) -> Result<Allocated<'_, 'f, T, A>, AllocError> {
-        self.alloc_from(|a| a.allocate(Layout::new::<T>()))
+        self.alloc_from(|a| a.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>()))
     }
 
     /// alloc(), its fresh memory @fresh's.
@@ -748,7 +748,7 @@ impl<T: RcuRealloc, A: Alloc> Drop for RcuPending<'_, T, A> {
 /// its grace period.
 unsafe impl<T: RcuRealloc, A: Alloc> Allocator for RcuPending<'_, T, A> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        self.allocate_from(layout, |a| a.allocate(Layout::new::<T>()))
+        self.allocate_from(layout, |a| a.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>()))
     }
 
     unsafe fn deallocate(&self, p: NonNull<u8>, _: Layout) {
@@ -758,14 +758,16 @@ unsafe impl<T: RcuRealloc, A: Alloc> Allocator for RcuPending<'_, T, A> {
     }
 }
 
+/// Charging T, whatever it's asked to charge: it allocates nothing else.
 unsafe impl<T: RcuRealloc, A: Alloc> Alloc for RcuPending<'_, T, A> {
     type Frees = AtOnce;
+    charges_itself!();
 }
 
 /// A pool of T's, each RCU readers may still be in when it's handed out
 /// again - as a T - and back to the port's allocator a grace period after
 /// its free.
-pub type RcuPool<T> = Mempool<RcuPending<'static, T, Global>>;
+pub type RcuPool<T> = Mempool<T, RcuPending<'static, T, Global>>;
 
 /// A T with the pool it goes back to - a box's, from it: a pool's element.
 /// A type of its own, so the pool it names is a pool of it.
@@ -795,7 +797,7 @@ impl<T: RcuRealloc> RcuPool<T> {
 /// not zeroed: zeroed here if it's asked for.
 unsafe impl<T: RcuRealloc, A: AllocGfp> AllocGfp for RcuPending<'_, T, A> {
     fn allocate_gfp(&self, layout: Layout, gfp: Flags) -> Result<NonNull<[u8]>, AllocError> {
-        let p = self.allocate_from(layout, |a| a.allocate_gfp(Layout::new::<T>(), gfp))?;
+        let p = self.allocate_from(layout, |a| a.allocate_gfp_tagged(Layout::new::<T>(), gfp, AllocTag::of::<T>()))?;
         if gfp.contains(flags::ZERO) {
             unsafe { p.cast::<u8>().write_bytes(0, p.len()) };
         }
@@ -805,4 +807,6 @@ unsafe impl<T: RcuRealloc, A: AllocGfp> AllocGfp for RcuPending<'_, T, A> {
     unsafe fn grow_gfp(&self, _: NonNull<u8>, _: Layout, _: Layout, _: Flags) -> Result<NonNull<[u8]>, AllocError> {
         Err(AllocError)
     }
+
+    charges_itself_gfp!();
 }

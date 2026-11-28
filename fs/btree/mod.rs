@@ -44,7 +44,7 @@ pub use iter::BtreeTrans;
 pub use iter::BtreeIterFlags;
 
 use crate::btree::async_ops::AsyncOps;
-use crate::btree::cache::{bounce_bufs, BounceBufs, BtreeEvictedSize, FsBtreeCache};
+use crate::btree::cache::{bounce_bufs, Bounce, BounceBufs, BtreeEvictedSize, FsBtreeCache};
 use crate::btree::interior::{FsBtreeInteriorUpdates, FsBtreeReserveCache};
 use crate::btree::key_cache::FsBtreeKeyCache;
 use crate::btree::node::sort::SortRun;
@@ -86,14 +86,15 @@ pub struct FsBtree {
     pub foreground_merge_threshold: u16,
 
     #[pin]
-    #[init(Mempool::new_in(bounce_bufs(), 1, opts.btree_node_size as usize), ENOMEM_fs_other_alloc)]
-    pub bounce_pool: Mempool<BounceBufs>,
+    #[init(Mempool::new_in(bounce_bufs(), 1, opts.btree_node_size as usize),
+           ENOMEM_fs_other_alloc)]
+    pub bounce_pool: Mempool<Bounce<'static>, BounceBufs>,
 
     pub write_stats: [BtreeWriteStats; BtreeWriteType::NR as usize],
 
     #[pin]
     #[init(fill_iter_pool(opts), ENOMEM_fs_other_alloc)]
-    pub fill_iter: Mempool,
+    pub fill_iter: Mempool<[SortRun]>,
     #[pin]
     #[init(Workqueue::new(c"bcachefs_btree_read_complete",
                           WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::PERCPU, 512),
@@ -176,9 +177,9 @@ pub fn btree_max_u64s(btree_node_size: u32) -> usize {
     (btree_node_size as usize - size_of::<Head<btree_node>>()) / size_of::<u64>()
 }
 
-fn fill_iter_pool(opts: &Opts) -> impl PinInit<Mempool, BchError> {
+fn fill_iter_pool(opts: &Opts) -> impl PinInit<Mempool<[SortRun]>, BchError> {
     let btree_blocks = (opts.btree_node_size as usize >> 9) >> (opts.block_size as usize >> 9).ilog2();
-    Mempool::new(1, (btree_blocks + 1) * 2 * size_of::<SortRun>())
+    Mempool::with_size(1, (btree_blocks + 1) * 2 * size_of::<SortRun>())
 }
 
 /* Btree ID properties: */

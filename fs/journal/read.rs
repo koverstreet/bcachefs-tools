@@ -84,7 +84,7 @@ impl JournalReplay {
     /// A replay of jset @j, read with checksum @csum_good: no ptrs yet - its
     /// fields zeroed are that.
     fn alloc(fs: &Fs, j: &[u8], csum_good: bool) -> Result<Replay, BchError> {
-        let p = kvzalloc(Self::J_AT + j.len()).map_err(|_| fs.err(Errcode::ENOMEM_journal_entry_add))?;
+        let p = kvzalloc::<Self>(Self::J_AT + j.len()).map_err(|_| fs.err(Errcode::ENOMEM_journal_entry_add))?;
         let mut r: Replay = unsafe {
             core::ptr::copy_nonoverlapping(j.as_ptr(), p.as_ptr().cast::<u8>().add(Self::J_AT), j.len());
             ThinBox::from_raw(p.cast())

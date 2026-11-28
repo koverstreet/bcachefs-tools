@@ -297,11 +297,11 @@ pub struct FsBtreeTrans {
     #[init(new_lock!(::pin_init::zeroed(), "&c->btree.trans.lock"))]
     pub list: Locked<Seqmutex, crate::btree::trans::TransList>,
     #[pin]
-    #[init(Mempool::new(1, core::mem::size_of::<BtreeTrans<'_>>()))]
-    pub pool: Mempool,
+    #[init(Mempool::new(1))]
+    pub pool: Mempool<BtreeTrans<'static>>,
     #[pin]
-    #[init(Mempool::new(1, BTREE_TRANS_MEM_MAX as usize))]
-    pub malloc_pool: Mempool,
+    #[init(Mempool::with_size(1, BTREE_TRANS_MEM_MAX as usize))]
+    pub malloc_pool: Mempool<TransMem>,
     #[pin]
     #[init(PerCpu::alloc(), ENOMEM_fs_other_alloc)]
     pub bufs: PerCpu<BtreeTransBuf>,
@@ -992,7 +992,7 @@ impl TransMem {
     }
 
     /// Its buffer freed: given back to the pool, if it's one of its elements.
-    fn free(self, pool: &Mempool) {
+    fn free(self, pool: &Mempool<TransMem>) {
         if self.used_mempool {
             let (p, _, _) = self.buf.into_raw_parts();
             unsafe { pool.free_raw(NonNull::new_unchecked(p).cast()) };

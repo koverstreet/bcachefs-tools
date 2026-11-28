@@ -55,8 +55,10 @@ macro_rules! allocs {
             }
         }
 
+        // userspace has no tags
         unsafe impl Alloc for $a {
             const KVFREE: bool = true;
+            crate::util::alloc::charges_itself!();
         }
 
         unsafe impl AllocGfp for $a {
@@ -90,6 +92,8 @@ macro_rules! allocs {
                 }
                 Ok(NonNull::slice_from_raw_parts(q, new.size()))
             }
+
+            crate::util::alloc::charges_itself_gfp!();
         }
     )*};
 }
@@ -171,7 +175,7 @@ unsafe fn kfree_sized(p: *mut c_void, size: usize) {
 }
 
 /// @size bytes kvzalloc()'d, NOFAIL: kfree_rcu_mightsleep() takes it back.
-pub fn kvzalloc_nofail(size: usize) -> NonNull<u8> {
+pub fn kvzalloc_nofail<T: ?Sized>(size: usize) -> NonNull<u8> {
     NonNull::new(kmalloc_noprof(size, flags::ZERO | flags::NOFAIL).cast()).expect("a NOFAIL allocation failed")
 }
 
@@ -194,7 +198,7 @@ pub fn kbox_zeroed_nofail<T: ::pin_init::Zeroable + FreeAnytime>() -> KBox<T> {
 /// @layout's worth of memory, zeroed, as a KBox allocates: for a KBox of an
 /// unsized type it can't make itself - a struct ending in a slice - by
 /// KBox::from_raw(). Or kfree(), if it's never made.
-pub fn kzalloc(layout: Layout) -> Result<NonNull<u8>, AllocError> {
+pub fn kzalloc<T: ?Sized>(layout: Layout) -> Result<NonNull<u8>, AllocError> {
     // SAFETY: not zero sized, by the caller's use
     NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).ok_or(AllocError)
 }
@@ -208,14 +212,14 @@ pub unsafe fn kfree(p: NonNull<u8>, layout: Layout) {
 
 /// kvzalloc(), with @gfp, which takes nothing here. kvfree_sized() takes it
 /// back.
-pub fn kvzalloc_gfp(size: usize, _gfp: Flags) -> Result<NonNull<u8>, AllocError> {
+pub fn kvzalloc_gfp<T: ?Sized>(size: usize, _gfp: Flags) -> Result<NonNull<u8>, AllocError> {
     NonNull::new(unsafe { std::alloc::alloc_zeroed(kv_layout(size)?) }).ok_or(AllocError)
 }
 
 /// @p, @old bytes of kvmalloc()'d memory - or none, null - as @new bytes,
 /// what was there kept and the rest zeroed: kvrealloc(), __GFP_ZERO.
 /// Aligned as kmalloc() aligns @new. kvfree_sized() takes it back.
-pub fn kvrealloc_zeroed(p: *mut u8, old: usize, new: usize) -> Result<NonNull<u8>, AllocError> {
+pub fn kvrealloc_zeroed<T: ?Sized>(p: *mut u8, old: usize, new: usize) -> Result<NonNull<u8>, AllocError> {
     // A new allocation and a copy: realloc() keeps the old one's alignment
     // SAFETY: @p is std::alloc's, of @old bytes, or null
     unsafe {
@@ -231,7 +235,7 @@ pub fn kvrealloc_zeroed(p: *mut u8, old: usize, new: usize) -> Result<NonNull<u8
 /// @p, @old bytes of kvmalloc()'d memory - or none, null - as @new bytes,
 /// what was there kept: kvrealloc(), with @gfp. Aligned as kmalloc() aligns
 /// @new; kvfree_sized() takes it back.
-pub fn kvrealloc(p: *mut u8, old: usize, new: usize, gfp: Flags) -> Result<NonNull<u8>, AllocError> {
+pub fn kvrealloc<T: ?Sized>(p: *mut u8, old: usize, new: usize, gfp: Flags) -> Result<NonNull<u8>, AllocError> {
     // A new allocation and a copy: realloc() keeps the old one's alignment
     // SAFETY: @p is std::alloc's, of @old bytes, or null
     unsafe {

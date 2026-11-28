@@ -19,7 +19,7 @@
 use core::alloc::Layout;
 use core::ptr::{self, NonNull};
 use crate::data_structures::array_vec::LenUint;
-use crate::util::alloc::{flags, with_alloc_layout, Alloc, AllocError, AllocGfp, Flags, Global};
+use crate::util::alloc::{flags, with_alloc_layout, Alloc, AllocError, AllocGfp, AllocTag, Flags, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu::HasRcuHead;
 use crate::util::thin::ThinBox;
@@ -154,7 +154,7 @@ impl<H, T, L: LenUint> DstArray<H, T, L> {
         T: FromZeros,
     {
         let (layout, offset) = Self::layout::<Global>(nr)?;
-        let given = Global.allocate_zeroed_gfp(layout, gfp)?;
+        let given = Global.allocate_gfp_tagged(layout, gfp | flags::ZERO, AllocTag::of::<Self>())?;
         Ok(Self::place(head, nr, given, offset, Global))
     }
 
@@ -166,7 +166,7 @@ impl<H, T, L: LenUint> DstArray<H, T, L> {
         T: FromZeros,
     {
         let (layout, offset) = Self::layout::<A>(nr)?;
-        let given = a.allocate_zeroed(layout)?;
+        let given = a.allocate_zeroed_tagged(layout, AllocTag::of::<Self>())?;
         let room = (given.len() - offset - Self::TAIL) / size_of::<T>();
         Ok(Self::place(head, room.min(L::MAX), given, offset, *a))
     }
