@@ -102,6 +102,11 @@ fn main() {
         .file(out_dir.join("extern.c"))
         .include(&root)
         .flag("-fkeep-inline-functions")
+        // Machine code beside any GCC IR $CFLAGS asks for (makepkg's
+        // -flto=auto): rust-lld, rustc's default linker, can't read the IR,
+        // and finds no RUST_FN_HELPER_* in an IR-only object. Not -fno-lto:
+        // cc puts $CFLAGS last, and its -flto wins.
+        .flag_if_supported("-ffat-lto-objects")
         .warnings(false);
     wrappers.includes(&include_paths);
     wrappers.compile("bcachefs_shim_static_wrappers");
