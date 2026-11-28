@@ -343,7 +343,7 @@ fn copy_xattrs(
             &val_buf[..val_size]
         };
 
-        fs.trans_commit_do(
+        match fs.trans_commit_do(
             None,
             CommitFlags::empty(),
             |t| {
@@ -357,7 +357,15 @@ fn copy_xattrs(
                     0,
                 )
             },
-        )?;
+        ) {
+            Ok(()) => (),
+            Err(e) if e.matches(Errcode::ERANGE_xattr_set_too_big) => {
+                eprintln!("{}: {} is too big to copy - not copied",
+                          src.to_string_lossy(), String::from_utf8_lossy(stripped));
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
     }
 
     // Each set above reads the inode back into @dst, so a flag set before
