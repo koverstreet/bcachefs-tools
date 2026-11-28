@@ -23,6 +23,7 @@ use bcachefs_kernel::opts::{Opts, OptFlags, OptId};
 use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::data_structures::bitmap::AtomicBitmap;
 use bcachefs_kernel::util::vstructs::Head;
+use bcachefs_kernel::util::ioctl::{_IOW, Ioctl, dir};
 use clap::Parser;
 
 use crate::commands::format::take_opt_value;
@@ -183,6 +184,28 @@ fn mark_unreserved_space(fs: &Fs, extents: &[CRange]) {
     mark_nouse_range(&ca, 0, Sb::SECTOR as u64 + sb_size * 2);
 }
 
+const F2FS_IOCTL_MAGIC: u32 = 0xf5;
+
+struct SetPinFile;
+
+impl Ioctl for SetPinFile {
+    const OPCODE: u32 = _IOW::<u32>(F2FS_IOCTL_MAGIC, 13);
+    type Arg = u32;
+    type Dir = dir::W;
+}
+
+fn pin_file(file: &fs::File, file_path: &str) {
+    use rustix::io::Errno;
+
+    let Err(e) = crate::wrappers::ioctl::ioctl_w::<SetPinFile>(file, &1) else {
+        return;
+    };
+
+    if e.raw_os_error() != Some(Errno::NOTTY.raw_os_error()) {
+        eprintln!("Warning: couldn't pin {}: {}", file_path, e);
+    }
+}
+
 /// Reserve space for bcachefs metadata file, return extents and inode number.
 ///
 /// Nothing has been written to the block device yet, so on failure we put the
@@ -222,6 +245,7 @@ fn reserve_new_fs_space(
     // A tenth of the device is a fudge factor for the new filesystem's
     // metadata: computing what we really need means accounting for inodes,
     // extents (which depends on fragmentation) and alloc info.
+    pin_file(&file, file_path);
     let extents = reserve_extents(&file, block_size, dev_size / 10);
     if extents.is_err() {
         let cleanup = if orig_len == 0 {
