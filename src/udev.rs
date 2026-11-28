@@ -22,7 +22,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use rustix::io::Errno;
-use rustix::net::{bind, netlink, recv, socket_with, AddressFamily, RecvFlags, SocketFlags, SocketType};
+use rustix::net::{bind, netlink, recv, socket_with, sockopt, AddressFamily, RecvFlags, SocketFlags,
+    SocketType};
 
 /// A block device udevd has processed.
 pub struct BlockDevice {
@@ -117,6 +118,12 @@ impl BlockMonitor {
                              SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
                              Some(netlink::KOBJECT_UEVENT))?;
         bind(&fd, &netlink::SocketAddrNetlink::new(0, group))?;
+
+        // As libudev's monitor: room for a coldplug's burst, which the kernel's
+        // group carries every subsystem's of
+        const RCVBUF: usize = 128 << 20;
+        let _ = sockopt::set_socket_recv_buffer_size_force(&fd, RCVBUF)
+            .or_else(|_| sockopt::set_socket_recv_buffer_size(&fd, RCVBUF));
         Ok(BlockMonitor(fd))
     }
 
