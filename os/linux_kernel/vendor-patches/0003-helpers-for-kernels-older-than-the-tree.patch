@@ -31,6 +31,9 @@ bcachefs.ko carries this stack to kernels built without Rust, back to
   - ARCH_WARN_ASM, which warn_on!'s asm embeds the bug table entry with,
     is 6.17's on every arch (rust-6.17): before, warn_on! is the WARN_ON()
     helper, as on LoongArch and ARM. Srcu's drop is its user.
+  - system_percpu_wq and system_dfl_wq are 6.17's (128ea9f6ccfb);
+    before, workqueue's system_percpu() and system_dfl() are system_wq and
+    system_unbound_wq.
 
 Each goes when the oldest kernel bcachefs supports has what it stands in
 for.
@@ -277,3 +280,22 @@ index 9003a1b86da8..008c58744bd2 100644
  
      // From `include/linux/errno.h`.
      declare_err!(ERESTARTSYS, "Restart the system call.");
+diff --git a/kernel/workqueue.rs b/kernel/workqueue.rs
+index a872f9fffb90..b57daa9858e6 100644
+--- a/kernel/workqueue.rs
++++ b/kernel/workqueue.rs
+@@ -202,6 +202,14 @@ use crate::{
+ };
+ use core::{marker::PhantomData, ptr::NonNull};
+ 
++// vendored: system_percpu_wq and system_dfl_wq are 6.17's; before, they're
++// system_wq and system_unbound_wq
++#[cfg(not(linux_ge = "6.17"))]
++mod bindings {
++    pub use ::bindings::*;
++    pub use ::bindings::{system_unbound_wq as system_dfl_wq, system_wq as system_percpu_wq};
++}
++
+ /// Creates a [`Work`] initialiser with the given name and a newly-created lock class.
+ #[macro_export]
+ macro_rules! new_work {

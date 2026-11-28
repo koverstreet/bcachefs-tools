@@ -202,6 +202,14 @@ use crate::{
 };
 use core::{marker::PhantomData, ptr::NonNull};
 
+// vendored: system_percpu_wq and system_dfl_wq are 6.17's; before, they're
+// system_wq and system_unbound_wq
+#[cfg(not(linux_ge = "6.17"))]
+mod bindings {
+    pub use ::bindings::*;
+    pub use ::bindings::{system_unbound_wq as system_dfl_wq, system_wq as system_percpu_wq};
+}
+
 /// Creates a [`Work`] initialiser with the given name and a newly-created lock class.
 #[macro_export]
 macro_rules! new_work {
