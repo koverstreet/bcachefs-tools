@@ -744,7 +744,7 @@ impl<'t> BtreeIter<'t> {
         let b = self.traverse_in(t, paths).and_then(|()| {
             let path = &paths[self.path];
             let level = path.level() as usize;
-            Ok(path.l[level].b.get()?.map(|_| {
+            Ok(path.node(level).get()?.map(|_| {
                 let n = path.locked_btree_node(level).expect("a node peeked, held by its path");
                 /* unread, had under READ_ERRORS: no data to start from */
                 (n.key().k.p, (!n.flags.read_error()).then(|| n.contents().data().min_key))
@@ -1005,7 +1005,7 @@ impl<'t> BtreeIter<'t> {
             }
 
             let level = paths[self.path].level() as usize;
-            if paths[self.path].l[level].b.is_null() {
+            if paths[self.path].node(level).is_null() {
                 /* No btree nodes at requested level: */
                 self.set_pos_in(paths, SPOS_MAX);
                 break Ok(None);
@@ -1335,7 +1335,7 @@ impl<'t> BtreeIter<'t> {
             }
 
             let level = paths[self.path].level() as usize;
-            if paths[self.path].l[level].b.is_null() {
+            if paths[self.path].node(level).is_null() {
                 /* No btree nodes at requested level: */
                 self.set_pos_in(paths, SPOS_MAX);
                 break Ok(None);
