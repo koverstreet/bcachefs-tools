@@ -430,11 +430,11 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
 
     let (Flushing { keys, sorted }, live) = g.parts();
 
-    assert!(keys.idxs().all(|i| keys.seq(i) <= fs.journal_cur_seq()));
+    assert!(keys.iter().all(|k| k.journal_seq <= fs.journal_cur_seq()));
 
     sorted.clear();
-    for i in keys.idxs() {
-        let r = WbKeyRef::new(i, keys.key(i).k.k.p);
+    for (i, k) in keys.with_idxs() {
+        let r = WbKeyRef::new(i, k.k.k.p);
         if sorted.push_within_capacity(r).is_err() {
             panic!("Overflowed wb->sorted at {}, flushing size {}", sorted.len(), keys.len());
         }
@@ -485,7 +485,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
         if !wb_key_eq(newer, older) {
             return false;
         }
-        let (k, n) = keys.pair_mut(older.idx(), newer.idx());
+        let (k, n) = unsafe { keys.pair_mut(older.idx(), newer.idx()) };
 
         /* Accounting: accumulate older delta into newer entry. */
         if k.k.k.key_type() == BkeyType::accounting &&
@@ -507,7 +507,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
         }
 
         if cnt.slowpath != 0 {
-            assert!(keys.idxs().all(|i| keys.seq(i) <= fs.journal_cur_seq()));
+            assert!(keys.iter().all(|k| k.journal_seq <= fs.journal_cur_seq()));
 
             /*
              * Flush in the order they were present in the journal, so that
@@ -522,7 +522,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
             heapsort_by_lt(sorted, |l, r| keys.seq(l.idx()) < keys.seq(r.idx()));
 
             for r in sorted.iter() {
-                let k = keys.get_mut(r.idx());
+                let k = unsafe { keys.get_mut(r.idx()) };
                 if k.journal_seq == 0 {
                     continue;
                 }

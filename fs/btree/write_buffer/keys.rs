@@ -1,31 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::marker::PhantomData;
-use core::ops::{Deref, Range};
+use core::ops::Range;
 use core::ptr::NonNull;
 use crate::btree::bkey::{BKEY_U64S, BkeyI};
-use crate::btree::write_buffer::{resize_gfp, BtreeWriteBufferedKey, REF_HI_MI_LO, REF_IDX, REF_POS,
-    SEQ_U64S, WbKeyRef};
-use crate::data::keylist;
-use crate::data_structures::dst_room::DstRoom;
+use crate::btree::write_buffer::{BtreeWriteBufferedKey, REF_HI_MI_LO, REF_IDX, REF_POS, SEQ_U64S,
+    WbKeyRef};
 use crate::format::{Bkey, Bpos};
 use crate::os::kernel::prefetch;
 use crate::util::alloc::{AllocError, Flags, Vec};
 use crate::util::projections::Volatile;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
-
-/// A key in the write buffer, over its u64s.
-type KeyRoom = DstRoom<BtreeWriteBufferedKey>;
-
-/// The key at the front of @u64s, on the buffer's word: its u64s are keys,
-/// each written whole from a Validated one.
-fn key_room(u64s: &[u64]) -> &KeyRoom {
-    unsafe { KeyRoom::from_elems_unchecked(u64s) }
-}
-
-fn key_room_mut(u64s: &mut [u64]) -> &mut KeyRoom {
-    unsafe { KeyRoom::from_elems_mut_unchecked(u64s) }
-}
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, EntryWalk, Exact, List, SelfSized, Validated};
 
 /// Its size in the write buffer: the key, and its journal seq.
 pub(super) fn wb_key_u64s(k: &Bkey) -> usize {
@@ -52,23 +37,27 @@ impl KeysLiveWriter {
 /// A write buffer's keys, as the journal intake stages them: each a
 /// BtreeWriteBufferedKey, its journal seq then the key, as many u64s as
 /// the key has. A seq of 0 is a key flushed, or dropped as a duplicate.
-/// Its u64s are written only from Validated keys - push(), or another
-/// buffer's - so they're read back as Validated ones.
+/// Each is built from a Validated key, by push(), or is another buffer's.
 ///
 /// What changes its length or capacity takes the KeysLive its lock
 /// publishes them in, and sets it.
 #[derive(Default)]
-pub struct WbKeys(Vec<u64>);
-
-impl Deref for WbKeys {
-    type Target = Vec<u64>;
-
-    fn deref(&self) -> &Vec<u64> {
-        &self.0
-    }
-}
+pub struct WbKeys(List<BtreeWriteBufferedKey, Validated, Exact, Vec<u64>>);
 
 impl WbKeys {
+    /// Its length, in u64s.
+    pub(super) fn len(&self) -> usize {
+        self.0.as_u64s().len()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
     pub(super) fn room(&self) -> usize {
         self.capacity() - self.len()
     }
@@ -77,10 +66,14 @@ impl WbKeys {
         live.set(self.len(), self.capacity());
     }
 
+    /// Room for @new_size u64s, as resize_gfp() makes it.
     pub(super) fn resize(&mut self, live: &KeysLiveWriter, new_size: usize, gfp: Flags)
         -> Result<(), AllocError>
     {
-        let ret = resize_gfp(&mut self.0, new_size, gfp);
+        let ret = match new_size <= self.capacity() {
+            true  => Ok(()),
+            false => self.0.reserve_gfp(new_size.next_power_of_two() - self.len(), gfp),
+        };
         self.publish(live);
         ret
     }
@@ -97,98 +90,69 @@ impl WbKeys {
         other.publish(other_live);
     }
 
+    /// The seq of the key at @idx: its first u64.
     pub(super) fn seq(&self, idx: usize) -> u64 {
-        self.0[idx]
+        self.0.as_u64s()[idx]
     }
 
-    pub(super) fn key(&self, idx: usize) -> &BtreeWriteBufferedKey {
-        key_room(&self.0[idx..self.next(idx)])
+    pub(super) fn iter(&self) -> impl Iterator<Item = &BtreeWriteBufferedKey> + '_ {
+        self.0.iter()
     }
 
-    fn next(&self, idx: usize) -> usize {
-        let k: &BkeyI = keylist::keys(&self.0[idx + SEQ_U64S..]).next().expect("a key at a write buffer key's index");
-        idx + wb_key_u64s(&k.k)
+    /// Each key, with its index in u64s.
+    pub(super) fn with_idxs(&self) -> impl Iterator<Item = (usize, &BtreeWriteBufferedKey)> + '_ {
+        self.0.iter().with_offsets().map(|(at, k)| (at / size_of::<u64>(), k))
     }
 
-    /// The u64 index of each key.
-    pub(super) fn idxs(&self) -> impl Iterator<Item = usize> + '_ {
-        core::iter::successors((!self.is_empty()).then_some(0), |&i| {
-            Some(self.next(i)).filter(|&n| n < self.len())
-        })
-    }
-
-    pub(super) fn get_mut(&mut self, idx: usize) -> &mut BtreeWriteBufferedKey {
-        let end = self.next(idx);
-        key_room_mut(&mut self.0[idx..end])
+    /// The key at @idx.
+    ///
+    /// # Safety
+    /// @idx is a key's - with_idxs() gave it, and no key has moved since.
+    pub(super) unsafe fn get_mut(&mut self, idx: usize) -> &mut BtreeWriteBufferedKey {
+        let len = self.len();
+        unsafe { self.0.at_mut(idx * size_of::<u64>()) }
+            .unwrap_or_else(|| panic!("no write buffer key at {idx} of {len} u64s"))
     }
 
     /// The keys at @a and @b, which are different keys.
-    pub(super) fn pair_mut(&mut self, a: usize, b: usize)
+    ///
+    /// # Safety
+    /// As get_mut()'s, of each.
+    pub(super) unsafe fn pair_mut(&mut self, a: usize, b: usize)
         -> (&mut BtreeWriteBufferedKey, &mut BtreeWriteBufferedKey)
     {
-        let (a_end, b_end) = (self.next(a), self.next(b));
-        assert!(a_end <= b || b_end <= a, "write buffer keys at {a} and {b} overlap");
-
-        let (a, b) = if a < b {
-            let (l, r) = self.0.split_at_mut(b);
-            (&mut l[a..a_end], &mut r[..b_end - b])
-        } else {
-            let (l, r) = self.0.split_at_mut(a);
-            (&mut r[..a_end - a], &mut l[b..b_end])
-        };
-        (key_room_mut(a), key_room_mut(b))
+        unsafe { self.0.at_pair_mut(a * size_of::<u64>(), b * size_of::<u64>()) }
+            .unwrap_or_else(|| panic!("write buffer keys at {a} and {b} aren't two keys"))
     }
 
     /// @k, from journal entry @seq, in room the caller checked.
     pub(super) fn push(&mut self, live: &KeysLiveWriter, seq: u64, k: &BkeyI) {
-        assert!(self.room() >= wb_key_u64s(&k.k), "a write buffer key pushed without room");
-
-        let _ = self.0.push_within_capacity(seq);
-        let dst = self.0.extend_zeroed_within_capacity(usize::from(k.k.u64s)).expect("room checked");
-        plain_bytes_mut(dst).copy_from_slice(k.as_bytes());
+        self.0.push_with(wb_key_u64s(&k.k), |r| {
+            r.journal_seq = seq;
+            r.last_mut().set_key(k);
+        });
         self.publish(live);
     }
 
     /// All of @src's keys added, in room the caller checked; @src left empty.
     pub(super) fn append(&mut self, live: &KeysLiveWriter, src: &mut WbKeys, src_live: &KeysLiveWriter) {
-        self.0.extend_from_slice(&src.0).expect("room checked");
-        src.clear(src_live);
+        self.0.append(&mut src.0).expect("room checked");
         self.publish(live);
+        src.publish(src_live);
     }
 
     /// As many of @src's keys as fit in @room u64s, in all, moved to the end
     /// of these: whole keys, from the front.
     pub(super) fn move_from(&mut self, live: &KeysLiveWriter, src: &mut WbKeys, src_live: &KeysLiveWriter,
                             room: usize) {
-        let mut moved = 0;
-        while moved < src.len() {
-            let next = src.next(moved);
-            if self.len() + (next - moved) > room {
-                break;
-            }
-            moved = next;
-        }
-
-        self.0.extend_from_slice(&src.0[..moved]).expect("room checked");
-        src.0.copy_within(moved.., 0);
-        src.0.truncate(src.len() - moved);
+        self.0.move_from(&mut src.0, room).expect("room checked");
         self.publish(live);
         src.publish(src_live);
     }
 
     /// The keys not yet flushed - with a seq - moved down, the rest dropped.
     pub(super) fn retain_unflushed(&mut self, live: &KeysLiveWriter) {
-        let (mut i, mut dst) = (0, 0);
-
-        while i < self.len() {
-            let next = self.next(i);
-            if self.seq(i) != 0 {
-                self.0.copy_within(i..next, dst);
-                dst += next - i;
-            }
-            i = next;
-        }
-        self.0.truncate(dst);
+        self.0.retain(|k| k.journal_seq != 0);
         self.publish(live);
     }
 }
@@ -215,7 +179,7 @@ impl<'a> Shard<'a> {
     /// @refs are distinct, each the index of a key in @keys.
     pub(super) unsafe fn new(keys: &'a mut WbKeys, refs: &'a [WbKeyRef]) -> Self {
         let len = keys.len();
-        let keys = NonNull::new(keys.0.as_mut_ptr()).expect("a vec's pointer");
+        let keys = NonNull::new(keys.0.as_mut_ptr()).expect("a list's words' pointer");
         Shard { refs, range: 0..refs.len(), keys, len, _keys: PhantomData }
     }
 
@@ -248,11 +212,11 @@ impl<'a> Shard<'a> {
             panic!("at {}/{} of wb->sorted got idx {}/{}", i, self.refs.len(), idx, self.len);
         }
 
-        let k = self.keys.as_ptr().wrapping_add(idx);
-        let u64s = SEQ_U64S + usize::from(unsafe { (*k.add(SEQ_U64S).cast::<Bkey>()).u64s });
+        let k = self.keys.as_ptr().wrapping_add(idx).cast::<()>();
+        let k = unsafe { &mut *BtreeWriteBufferedKey::from_thin(k).cast_mut() };
+        let u64s = size_of_val(k) / size_of::<u64>();
         assert!(idx + u64s <= self.len, "write buffer key at {idx} of {} u64s overruns the {}", u64s, self.len);
-
-        key_room_mut(unsafe { core::slice::from_raw_parts_mut(k, u64s) })
+        k
     }
 }
 
