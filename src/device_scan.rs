@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use crate::wrappers::{sysfs::DevInfo, fs::FsExt};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use bcachefs_kernel::format::Sb;
@@ -444,10 +444,11 @@ where
                     tv_nsec: remaining.subsec_nanos() as _,
                 };
 
+                // POLLERR on a netlink socket is its buffer overflowing - a
+                // coldplug's burst of events, after switch-root and before
+                // udevd - which drain() reads as ENOBUFS: a reason to look
+                // again, as every event is.
                 poll(&mut fds, Some(&deadline))?;
-                if fds.iter().any(|fd| fd.revents().contains(PollFlags::ERR)) {
-                    bail!("error on udev socket fd");
-                }
 
                 // Nothing drained means the poll timed out.
                 if socket.drain()? {
