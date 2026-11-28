@@ -10,15 +10,29 @@
 //! layout.
 //!
 //! The args are stored once, as #[args_stored_once] stores them: the task's
-//! size is its struct's. Fut's generics are the fn's.
+//! size is its struct's. Fut's generics are the fn's, and its visibility,
+//! unless it says its own - #[in_place(pub(crate) Fut)], for a pool whose
+//! owner is outside the fn's module.
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{parse_quote, Ident, ItemFn};
+use syn::parse::{Parse, ParseStream};
+use syn::{parse_quote, Ident, ItemFn, Visibility};
 
-pub(crate) fn in_place(fut: Ident, mut f: ItemFn) -> syn::Result<TokenStream> {
+pub(crate) struct Fut {
+    vis:  Visibility,
+    name: Ident,
+}
+
+impl Parse for Fut {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Fut { vis: input.parse()?, name: input.parse()? })
+    }
+}
+
+pub(crate) fn in_place(Fut { vis, name: fut }: Fut, mut f: ItemFn) -> syn::Result<TokenStream> {
     let ret = crate::args_stored_once::store_args_once(&mut f)?;
-    let vis = &f.vis;
+    let vis = if matches!(vis, Visibility::Inherited) { &f.vis } else { &vis };
     let (params, args, where_clause) = f.sig.generics.split_for_impl();
     let alias = quote! {
         #vis type #fut #params = impl ::core::future::Future<Output = #ret> + Send #where_clause;

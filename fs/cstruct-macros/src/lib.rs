@@ -313,7 +313,8 @@ pub fn args_stored_once(attr: proc_macro::TokenStream, item: proc_macro::TokenSt
 /// `#[in_place(Fut)]` on an async fn: the same fn, its future named Fut - a
 /// type alias impl Trait the fn defines - for a pool to be sized for its
 /// task's box; its args stored
-/// once, as #[args_stored_once] stores them. See in_place.rs.
+/// once, as #[args_stored_once] stores them. `#[in_place(pub(crate) Fut)]`
+/// gives Fut a visibility of its own. See in_place.rs.
 #[proc_macro_attribute]
 pub fn in_place(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_syn("#[in_place]", || in_place::in_place(syn::parse(attr)?, syn::parse(item)?))
