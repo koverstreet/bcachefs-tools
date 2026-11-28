@@ -20,7 +20,7 @@ use crate::locking::{AsLockedBy, MemallocFlags};
 use crate::os::blkdev::{self, BlockDevice};
 use crate::os::kernel::{ktime_get_real_seconds, nsecs_to_jiffies, NSEC_PER_SEC, READ, WRITE};
 use crate::os::{kobject::Kobject, workqueue::Queue};
-use crate::sb::io::{SbFieldOps, SbResize, SbSection, SbState};
+use crate::sb::io::{SbFieldOps, SbResize, SbState};
 use crate::sb::members_format::{IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
     MemberErrorType, SbFieldMembersV1, SbFieldMembersV2};
 use crate::util::backtrace::prt_current_backtrace;
@@ -29,8 +29,7 @@ use crate::util::place::{Path, Placed};
 use crate::util::projections::TearSafe;
 use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::refcount::{AtomicRef, PercpuRef, RefGuard, TryRefcount};
-use crate::util::vstructs::{bytes_of_mut, plain_bytes, unvalidated_mut, Head, InPlace, Restate,
-    Unvalidated, Validated};
+use crate::util::vstructs::{Head, InPlace, Unvalidated, Validated};
 use crate::util::{Bytes, DateTime, HumanReadable, Nsecs, Printbuf, Sectors, ToText};
 use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, names_by_value,
     percpu_field, prt, recovery_pass, sb_err_on};
@@ -302,12 +301,12 @@ impl bch_sb_buf {
         }
         members_v2_mut(self.field_mut::<SbFieldMembersV2>()?)?.into_whole_mut(idx as usize)
     }
+}
 
-    fn put_member_v1<F: SbSection<Arm: Restate> + ?Sized>(&mut self, start: usize, i: u32, m: &Member) {
-        let at = start + i as usize * V1_BYTES;
-        let f = bytes_of_mut(unsafe { unvalidated_mut(self.field_mut::<F>().expect("members: just sized")) });
-        f[at..at + V1_BYTES].copy_from_slice(&plain_bytes(m)[..V1_BYTES]);
-    }
+/// @m as member @i of @members, a section's members at members_v1's stride:
+/// its first V1_BYTES.
+fn put_member_v1(members: &mut [u8], i: u32, m: &Member) {
+    StridedMut::new(members, V1_BYTES).and_then(|mut s| s.put(i as usize, m)).expect("members: just sized");
 }
 
 /// A superblock's members resized: which superblock it is says what grows
@@ -328,7 +327,8 @@ pub trait SbMembersMut: SbResize {
 
         for i in 0..nr {
             let m = members_v2(self.sb()).and_then(|v2| v2.get(i)).expect("members_v2: every member");
-            self.put_member_v1::<SbFieldMembersV1>(MEMBERS_V1_HEAD, i, &m);
+            let v1 = self.field_mut::<SbFieldMembersV1>().expect("members_v1: just sized");
+            put_member_v1(&mut v1._members, i, &m);
         }
         Ok(())
     }
@@ -346,14 +346,15 @@ pub trait SbMembersMut: SbResize {
 
             for i in 0..nr {
                 let m = members_v1(self.sb()).and_then(|v1| v1.get(i)).unwrap_or_else(zeroed);
-                self.put_member_v1::<SbFieldMembersV2>(MEMBERS_V2_HEAD, i, &m);
+                let v2 = self.field_mut::<SbFieldMembersV2>().expect("members_v2: just sized");
+                put_member_v1(&mut v2._members, i, &m);
             }
         }
 
         let stride: usize = self.field::<SbFieldMembersV2>()?.member_bytes.get().into();
         if stride < member {
             let mi = self.field_resize::<SbFieldMembersV2>(u64s)?;
-            StridedMut::<Member>::grow(&mut bytes_of_mut(unsafe { unvalidated_mut(mi) })[MEMBERS_V2_HEAD..], nr as usize, stride, member)
+            StridedMut::<Member>::grow(&mut mi._members, nr as usize, stride, member)
                 .expect("members_v2: validated, and just sized");
             mi.member_bytes = (member as u16).into();
         }
@@ -1637,7 +1638,7 @@ display_via_to_text!(Dev);
 mod tests {
     use super::*;
     use crate::init::dev::SbHandle;
-    use crate::util::vstructs::plain_bytes_mut;
+    use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 
     fn new_sb(nr: u8) -> SbHandle {
         let mut sb = SbHandle::default();
@@ -1661,7 +1662,7 @@ mod tests {
         mi.member_bytes = (bytes as u16).into();
         let mut m = members_v2_mut(mi).unwrap();
         for i in 0..nr {
-            m.slot_bytes_mut(i.into()).unwrap().copy_from_slice(&plain_bytes(&member(i))[..bytes]);
+            m.put(i.into(), &member(i)).unwrap();
         }
     }
 
@@ -1676,7 +1677,7 @@ mod tests {
         let u64s = (MEMBERS_V1_HEAD + V1_BYTES * 3).div_ceil(8) as u32;
         sb.field_resize::<SbFieldMembersV1>(u64s).unwrap();
         for i in 0..3 {
-            sb.put_member_v1::<SbFieldMembersV1>(MEMBERS_V1_HEAD, i.into(), &member(i));
+            put_member_v1(&mut sb.field_mut::<SbFieldMembersV1>().unwrap()._members, i.into(), &member(i));
         }
 
         sb.members_v2_init().unwrap();
@@ -1712,7 +1713,7 @@ mod tests {
         let u64s = (MEMBERS_V1_HEAD + V1_BYTES * 3).div_ceil(8) as u32;
         sb.field_resize::<SbFieldMembersV1>(u64s).unwrap();
         for i in 0..3 {
-            sb.put_member_v1::<SbFieldMembersV1>(MEMBERS_V1_HEAD, i.into(), &member(i));
+            put_member_v1(&mut sb.field_mut::<SbFieldMembersV1>().unwrap()._members, i.into(), &member(i));
         }
 
         let mut out = Printbuf::new();

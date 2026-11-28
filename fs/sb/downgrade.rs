@@ -13,14 +13,15 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, MetadataVersion, Sb, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
 use crate::init::{dev::bch_sb_buf, passes::{self, RecoveryPass}};
-use crate::sb::downgrade_format::SbFieldDowngrade;
+use crate::sb::downgrade_format::{SbFieldDowngrade, SbFieldDowngradeEntry};
 use crate::sb::errors::{prt_error_ids, SbErrorId};
 use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::Le64;
 use crate::util::alloc::{AllocError, Vec};
-use crate::util::vstructs::{bytes_of_mut, unvalidated_mut, ArmRef, Head, Unvalidated, Validated};
+use crate::util::vstructs::{ArmRef, Head, Unsized, Unvalidated, Validated};
 use crate::util::Printbuf;
 use crate::{prt, sb_err_on};
+use zerocopy::byteorder::little_endian as le;
 
 type Section = SbFieldDowngrade<Validated>;
 
@@ -74,7 +75,8 @@ impl SbFieldOps for Section {
             return Ok(());
         };
 
-        let bytes = (SECTION_HEAD + table.len()).next_multiple_of(size_of::<u64>());
+        let entries_bytes: usize = table.iter().map(DowngradeEntry::bytes).sum();
+        let bytes = (SECTION_HEAD + entries_bytes).next_multiple_of(size_of::<u64>());
 
         // Larger than ours, it's a newer version's: what downgrading from
         // that version costs, which only it knows and an older version reads
@@ -90,9 +92,8 @@ impl SbFieldOps for Section {
             let _ = fs.err(Errcode::ENOSPC_sb_downgrade);
             return Ok(());
         };
-        let d = &mut bytes_of_mut(unsafe { unvalidated_mut(d) })[SECTION_HEAD..];
-        d[..table.len()].copy_from_slice(&table);
-        d[table.len()..].fill(0);
+        d.start.rewrite(|w| table.iter().try_for_each(|e| w.push_counted(&e.head, &e.errors)))
+            .expect("a downgrade section sized for its entries");
         Ok(())
     }
 }
@@ -334,28 +335,41 @@ const _: () = {
     }
 };
 
+/// A downgrade section entry: its head, and the errors it counts.
+struct DowngradeEntry {
+    head:   Head<SbFieldDowngradeEntry>,
+    errors: Vec<le::U16>,
+}
+
+impl DowngradeEntry {
+    /// What it takes in the section.
+    fn bytes(&self) -> usize {
+        <SbFieldDowngradeEntry as Unsized>::TAIL + size_of_val(&self.errors[..])
+    }
+}
+
 /// The downgrade section's entries, from the downgrade table: for each
 /// version of @major from @version_incompat on, what downgrading past it
 /// needs - those that need nothing left out.
 fn downgrade_entries(major: u32, version_incompat: MetadataVersion, have_stripes: bool)
-        -> Result<Vec<u8>, AllocError> {
-    let mut table = Vec::<u8>::new();
+        -> Result<Vec<DowngradeEntry>, AllocError> {
+    let mut table = Vec::new();
     for src in DOWNGRADE.iter().filter(|s| s.version.major() == major && s.version >= version_incompat) {
         let stripes = DOWNGRADE_STRIPES.iter().find(|s| have_stripes && s.version == src.version);
         let passes = passes::passes_to_stable(src.passes | stripes.map_or(0, |s| s.passes));
-        let errors = src.errors.iter().chain(stripes.into_iter().flat_map(|s| s.errors));
-        let nr_errors = errors.clone().count();
-        if passes == 0 && nr_errors == 0 {
+        let mut errors = Vec::new();
+        for e in src.errors.iter().chain(stripes.into_iter().flat_map(|s| s.errors)) {
+            errors.push(le::U16::new(e.0 as u16))?;
+        }
+        if passes == 0 && errors.is_empty() {
             continue;
         }
 
-        table.extend_from_slice(&(src.version.0 as u16).to_le_bytes())?;
-        table.extend_from_slice(&passes.to_le_bytes())?;
-        table.extend_from_slice(&0u64.to_le_bytes())?;
-        table.extend_from_slice(&(nr_errors as u16).to_le_bytes())?;
-        for e in errors {
-            table.extend_from_slice(&(e.0 as u16).to_le_bytes())?;
-        }
+        let mut head = Head::<SbFieldDowngradeEntry>::default();
+        head.version.set(src.version);
+        head.recovery_passes = [le::U64::new(passes), le::U64::new(0)];
+        head.nr_errors = le::U16::new(errors.len() as u16);
+        table.push(DowngradeEntry { head, errors })?;
     }
     Ok(table)
 }

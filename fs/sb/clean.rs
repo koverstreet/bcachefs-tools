@@ -253,18 +253,10 @@ pub fn strip_alloc(fs: &Fs, guard: &mut SbLockGuard<'_>) {
     {
         let mut sb = fs.sb_resize(guard);
 
-        let f = bytes_of_mut(unsafe { unvalidated_mut(sb.field_mut::<Section>().expect("a clean filesystem's clean section")) });
-        let (mut src, mut dst) = (SECTION_HEAD, SECTION_HEAD);
-        while src < f.len() {
-            let e = JsetEntry::<Unvalidated>::from_bytes(&f[src..]).expect("an entry that fits");
-            let len = size_of_val(e);
-            if !(e.type_() == JsetEntryType::btree_root && btree_id_is_alloc(e.btree_id.into())) {
-                f.copy_within(src..src + len, dst);
-                dst += len;
-            }
-            src += len;
-        }
-        sb.field_resize::<Section>((dst / size_of::<u64>()) as u32);
+        let f = sb.field_mut::<Section>().expect("a clean filesystem's clean section");
+        let kept = f.start.retain_front(|e| !(e.type_() == JsetEntryType::btree_root &&
+                                               btree_id_is_alloc(e.btree_id.into())));
+        sb.field_resize::<Section>(((SECTION_HEAD + kept) / size_of::<u64>()) as u32);
 
         fs.replicas_clear();
 

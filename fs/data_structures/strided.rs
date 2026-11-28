@@ -18,7 +18,7 @@ use core::marker::PhantomData;
 use crate::data_structures::dst_room::DstRoom;
 use crate::util::alloc::{flags, AllocError, Vec};
 use crate::util::projections::View;
-use crate::util::vstructs::{cast_plain_mut, DstHead, Plain, SelfSized, VStruct};
+use crate::util::vstructs::{cast_plain_mut, plain_bytes, DstHead, Plain, SelfSized, VStruct};
 
 pub struct Strided<'a, T> {
     bytes:  &'a [u8],
@@ -84,6 +84,17 @@ impl<'a, T: Plain> StridedMut<'a, T> {
     pub fn slot_bytes_mut(&mut self, i: usize) -> Option<&mut [u8]> {
         let at = i.checked_mul(self.stride)?;
         self.bytes.get_mut(at..at + self.stride)
+    }
+
+    /// @t in slot @i: as much of it as the slot holds, zeroes past it - what
+    /// get() reads back.
+    pub fn put(&mut self, i: usize, t: &T) -> Option<()> {
+        let slot = self.slot_bytes_mut(i)?;
+        let b = plain_bytes(t);
+        let n = b.len().min(slot.len());
+        slot[..n].copy_from_slice(&b[..n]);
+        slot[n..].fill(0);
+        Some(())
     }
 
     /// Element @i itself, if its slot holds all of it.

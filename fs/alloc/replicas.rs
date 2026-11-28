@@ -1043,7 +1043,6 @@ impl Fs {
 mod tests {
     use super::*;
     use crate::init::dev::SbHandle;
-    use crate::util::vstructs::{bytes_of_mut, unvalidated_mut};
 
     const JOURNAL: DataType = DataType::journal;
     const BTREE: DataType = DataType::btree;
@@ -1128,22 +1127,25 @@ mod tests {
             assert!(r.to_sb(&mut sb));
 
             // a u64 more: past the whole entry, 3 bytes, the start of one
-            // claiming 20 devices
-            let f = sb.field_resize::<V0>(2).unwrap();
-            bytes_of_mut(unsafe { unvalidated_mut(f) })[SECTION_HEAD + 3..][..2].copy_from_slice(&[BTREE.0 as u8, 20]);
+            // claiming 20 devices - in a copy as read
+            sb.field_resize::<V0>(2).unwrap();
+            let mut s = crate::sb::io::sb_copy(&sb);
+            let f = s.start.iter_mut().flatten().find(|f| f.type_.get() == SbFieldType::replicas_v0.0).unwrap();
+            f.arm_mut::<SbFieldReplicasV0<Unvalidated>>().unwrap().as_bytes_mut()[SECTION_HEAD + 3..][..2]
+                .copy_from_slice(&[BTREE.0 as u8, 20]);
 
             let flags = if write { ValidateFlags::write } else { ValidateFlags::empty() };
             let mut err = Printbuf::new();
-            let ret = crate::errcode::ret_to_c(crate::sb::io::validate_section::<V0>(&mut sb, flags, &mut err));
-            (sb, ret, err)
+            let ret = crate::errcode::ret_to_c(crate::sb::io::validate_section::<V0>(&mut s, flags, &mut err));
+            (s, ret, err)
         };
 
-        let (sb, ret, err) = validate(false);
+        let (s, ret, err) = validate(false);
         assert_eq!((ret, err.as_str()), (0, "13 bytes past its last whole entry, dropped"));
-        let f = sb.field::<V0>().unwrap();
+        let f = Unvalidated::field::<V0>(&*s).unwrap();
         assert_eq!(f.as_bytes().len(), 8);
         assert!(f.as_bytes()[SECTION_HEAD + 3..].iter().all(|&b| b == 0));
-        assert_eq!(Validated::sb_entries(sb.sb()).count(), 1);
+        assert_eq!(Unvalidated::sb_entries(&*s).count(), 1);
 
         let (_, ret, err) = validate(true);
         assert!(ret != 0);
