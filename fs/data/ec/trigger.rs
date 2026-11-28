@@ -20,8 +20,7 @@ use crate::alloc::accounting::ReconcileType;
 use crate::alloc::backpointers::{bucket_backpointer_mod, extent_ptr_to_bp};
 use crate::alloc::buckets::bucket_to_u64;
 use crate::alloc::lru::{lru_change, LruId};
-use crate::alloc::replicas::{bkey_replicas_acct, bkey_replicas_padded, entry_acct,
-    ReplicasPadded};
+use crate::alloc::replicas::{bkey_replicas_acct, bkey_to_replicas, entry_acct, ReplicasPadded};
 use crate::btree::bkey::{pos, BkeyS, BkeySC, BkeyV, BkeyVMut};
 use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, UpdateTriggerFlags};
@@ -507,7 +506,7 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
 
     let parity = DataType::parity;
     if let Some(n) = new {
-        let r = bkey_replicas_padded(fs, n.untyped());
+        let r = bkey_to_replicas(fs, n.untyped());
         let sectors = i64::from(n.v().sectors.get()) * i64::from(n.v().nr_redundant);
         accounting::add_at(t, &entry_acct(&r, parity), &[sectors], gc)?;
         if let Some(m) = m {

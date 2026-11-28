@@ -2,12 +2,15 @@
 
 //! DstRoom<T, B>: one T - SelfSized, its head saying how long it is - at the
 //! front of its storage B, the rest room for it to grow into: ArrayVec's, for
-//! a single value. B is [E; N], its room a type parameter, or [E], a value's:
-//! one struct, either dereferencing to its T, and the first coercing to the
-//! second. Or B is an InlineOrBoxed - InlineVec's, for a single value: its
-//! room in itself, and once that's outgrown, a boxed slice. Or an
-//! AlignedBox<[E], A>, for storage IO needs aligned further. Or a Box of any
-//! storage - of MappedPages, a bio's own pages, as words.
+//! a single value. B is [E; N], its room a type parameter, or &mut [E], words
+//! it borrows - a List's, a transaction's memory, another room's, as
+//! reborrow() lends any room on. Or B is an InlineOrBoxed - InlineVec's, for a
+//! single value: its room in itself, and once that's outgrown, a boxed slice.
+//! Or an AlignedBox<[E], A>, for storage IO needs aligned further. Or a Box of
+//! any storage - of MappedPages, a bio's own pages, as words.
+//!
+//! A room holds a T in T's state: what each way of making one here says, and
+//! what its Deref trusts.
 //!
 //! The storage is its own element type, not T's: a T's tail may be bytes
 //! under a header of words, as a typed key's value is under its bkey.
@@ -21,7 +24,7 @@ use crate::util::vstructs::{plain_bytes, plain_bytes_mut, write_counted, AnyByte
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
 #[repr(transparent)]
-pub struct DstRoom<T: ?Sized, B: ?Sized = [u64]> {
+pub struct DstRoom<T: ?Sized, B> {
     _t:  PhantomData<fn() -> *const T>,
     buf: B,
 }
@@ -273,24 +276,6 @@ impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> InlineOrBoxed<E
     }
 }
 
-impl<T: ?Sized, E: Plain> DstRoom<T, [E]> {
-    /// @buf as a room, holding what it holds.
-    ///
-    /// # Safety
-    /// @buf holds a T, in T's state.
-    pub unsafe fn from_elems_unchecked(buf: &[E]) -> &Self {
-        unsafe { &*(core::ptr::from_ref(buf) as *const Self) }
-    }
-
-    /// from_elems_unchecked(), mutably.
-    ///
-    /// # Safety
-    /// As from_elems_unchecked()'s.
-    pub unsafe fn from_elems_mut_unchecked(buf: &mut [E]) -> &mut Self {
-        unsafe { &mut *(core::ptr::from_mut(buf) as *mut Self) }
-    }
-}
-
 /// @h written at the front of @elems: what a T's head there says it is.
 fn write_head<H: Plain, E: Plain>(elems: &mut [E], h: H) {
     plain_bytes_mut(elems)[..size_of::<H>()].copy_from_slice(plain_bytes(&h));
@@ -311,7 +296,7 @@ where
 impl<T, B> DstRoom<T, B>
 where
     T: ?Sized + Unsized + DstHead<Head: CountedHead + Plain>,
-    B: ?Sized + Storage,
+    B: Storage,
 {
     /// T made of @head and the elements it counts, @tail, zeroes past them:
     /// as from_arm_tailed() makes an arm. Panics if they aren't as many as
@@ -323,7 +308,7 @@ where
     }
 }
 
-impl<T: ?Sized + LastField, B: ?Sized + Storage> DstRoom<T, B> {
+impl<T: ?Sized + LastField, B: Storage> DstRoom<T, B> {
     /// Its T's last field's room: the storage past its sized fields - what
     /// the last field grows into, growing its T.
     pub fn last_mut(&mut self) -> DstRoom<T::Last, &mut [B::Elem]> {
@@ -389,7 +374,7 @@ where
     }
 }
 
-impl<T: ?Sized, B: ?Sized + Storage> DstRoom<T, B> {
+impl<T: ?Sized, B: Storage> DstRoom<T, B> {
     /// Its room, in bytes: the most the T may grow to.
     pub fn capacity(&self) -> usize {
         size_of_val(self.buf.elems())
@@ -427,7 +412,7 @@ impl<T: ?Sized, B: ?Sized + Storage> DstRoom<T, B> {
     }
 }
 
-impl<T: ?Sized + SelfSized, B: ?Sized + Storage> DstRoom<T, B> {
+impl<T: ?Sized + SelfSized, B: Storage> DstRoom<T, B> {
     const ALIGNED: () = assert!(T::ALIGN <= align_of::<B::Elem>(),
                                 "a DstRoom's storage, less aligned than what it holds");
 
@@ -442,7 +427,7 @@ impl<T: ?Sized + SelfSized, B: ?Sized + Storage> DstRoom<T, B> {
     }
 }
 
-impl<T: ?Sized + SelfSized, B: ?Sized + Storage> Deref for DstRoom<T, B> {
+impl<T: ?Sized + SelfSized, B: Storage> Deref for DstRoom<T, B> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -451,7 +436,7 @@ impl<T: ?Sized + SelfSized, B: ?Sized + Storage> Deref for DstRoom<T, B> {
     }
 }
 
-impl<T: ?Sized + SelfSized, B: ?Sized + Storage> DerefMut for DstRoom<T, B> {
+impl<T: ?Sized + SelfSized, B: Storage> DerefMut for DstRoom<T, B> {
     fn deref_mut(&mut self) -> &mut T {
         self.reborrow().into_mut()
     }
@@ -474,8 +459,8 @@ unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoom<T, B> {}
 
 /// Any storage as a room holding what it holds: a T any bytes are -
 /// Unvalidated. A Validated T's room is made holding one: init_storage(),
-/// T's empty value; validate(); cut() or reborrow(), of a room holding one -
-/// or on the word of what keeps it, *_unchecked().
+/// T's empty value; validate(); cut(), last_mut() or reborrow(), of a room
+/// holding one.
 impl<T: ?Sized + AnyBytes, B: Storage> DstRoom<T, B> {
     /// @buf as a room, holding what it holds.
     pub fn from_storage(buf: B) -> Self {

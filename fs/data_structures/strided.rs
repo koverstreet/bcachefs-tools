@@ -10,16 +10,15 @@
 //! checked at new(): an index past them is None, never a read past the end.
 //!
 //! StridedBuf<T> owns its slots, for a table built and rebuilt in memory -
-//! c->replicas, its entries all the size of the biggest. Each slot is a room
-//! for a T (data_structures/dst_room.rs), the T at its start as long as it
-//! says; an index is one the owner has, so past the end is a bug, as a
-//! slice's.
+//! c->replicas, its entries all the size of the biggest. Each slot holds a
+//! T, copied in by push(), at its start as long as it says, zeroes past it;
+//! an index is one the owner has, so past the end is a bug, as a slice's.
 
 use core::marker::PhantomData;
 use crate::data_structures::dst_room::DstRoom;
 use crate::util::alloc::{flags, AllocError, Vec};
 use crate::util::projections::View;
-use crate::util::vstructs::{cast_plain_mut, Plain};
+use crate::util::vstructs::{cast_plain_mut, DstHead, Plain, SelfSized, VStruct};
 
 pub struct Strided<'a, T> {
     bytes:  &'a [u8],
@@ -100,15 +99,17 @@ pub struct StridedBuf<T: ?Sized> {
     _t:     PhantomData<fn() -> *const T>,
 }
 
-impl<T: ?Sized> StridedBuf<T> {
+impl<T: ?Sized + VStruct> StridedBuf<T> {
+    const BYTE_ALIGNED: () = assert!(<T as SelfSized>::ALIGN == 1, "a StridedBuf's slots are at any byte");
+
     pub const fn new() -> Self {
         StridedBuf { bytes: Vec::new(), stride: 0, _t: PhantomData }
     }
 
-    /// @nr slots of @stride bytes, zeroed.
-    pub fn zeroed(nr: usize, stride: usize) -> Result<Self, AllocError> {
+    /// Empty, with room for @nr slots of @stride bytes.
+    pub fn with_capacity(nr: usize, stride: usize) -> Result<Self, AllocError> {
         let len = nr.checked_mul(stride).ok_or(AllocError)?;
-        Ok(StridedBuf { bytes: Vec::from_elem(0, len)?, stride, _t: PhantomData })
+        Ok(StridedBuf { bytes: Vec::with_capacity(len)?, stride, _t: PhantomData })
     }
 
     pub fn len(&self) -> usize {
@@ -123,16 +124,42 @@ impl<T: ?Sized> StridedBuf<T> {
         self.stride
     }
 
-    pub fn slot(&self, i: usize) -> &DstRoom<T, [u8]> {
-        unsafe { DstRoom::from_elems_unchecked(&self.bytes[i * self.stride..(i + 1) * self.stride]) }
+    /// The T slot @i holds: put there by push(), or a restride of it.
+    pub fn slot(&self, i: usize) -> &T {
+        let b = self.slot_bytes(i);
+        unsafe { &*T::from_thin(b.as_ptr().cast()) }
     }
 
-    pub fn slot_mut(&mut self, i: usize) -> &mut DstRoom<T, [u8]> {
-        unsafe { DstRoom::from_elems_mut_unchecked(&mut self.bytes[i * self.stride..(i + 1) * self.stride]) }
+    /// Slot @i's bytes, its T's and the zeroes past it.
+    pub fn slot_bytes(&self, i: usize) -> &[u8] {
+        &self.bytes[i * self.stride..(i + 1) * self.stride]
     }
 
-    pub fn slots(&self) -> impl Iterator<Item = &DstRoom<T, [u8]>> {
+    pub fn slots(&self) -> impl Iterator<Item = &T> {
         (0..self.len()).map(|i| self.slot(i))
+    }
+
+    /// A T built by @f in a new slot, its room, from T's empty value - its
+    /// head's Default.
+    pub fn push_with<R>(&mut self, f: impl FnOnce(&mut DstRoom<T, &mut [u8]>) -> R) -> Result<R, AllocError>
+    where
+        T: DstHead<Head: Default + Plain>,
+    {
+        let () = Self::BYTE_ALIGNED;
+        self.bytes.reserve(self.stride)?;
+        let slot = self.bytes.extend_zeroed_within_capacity(self.stride).expect("room just reserved");
+        Ok(f(&mut DstRoom::init_storage(slot)))
+    }
+
+    /// A copy of @t in a new slot, zero past it. Panics if it's longer than
+    /// a slot.
+    pub fn push(&mut self, t: &T) -> Result<(), AllocError> {
+        let () = Self::BYTE_ALIGNED;
+        let (b, stride) = (t.as_bytes(), self.stride);
+        assert!(b.len() <= stride, "{} of {} bytes, in a slot of {stride}", core::any::type_name::<T>(), b.len());
+        self.bytes.reserve(stride)?;
+        self.bytes.extend_zeroed_within_capacity(stride).expect("room just reserved")[..b.len()].copy_from_slice(b);
+        Ok(())
     }
 
     pub fn swap(&mut self, i: usize, j: usize) {
@@ -152,27 +179,26 @@ impl<T: ?Sized> StridedBuf<T> {
         self.bytes.truncate(nr * self.stride);
     }
 
-    /// A copy, @extra slots more, each @stride bytes - no fewer than ours:
-    /// each slot of ours at the start of its, the rest zero. It can't fail.
+    /// A copy, each slot @stride bytes - no fewer than ours: each slot of ours
+    /// at the start of its, the rest zero - with room for @extra more. It
+    /// can't fail.
     pub fn restrided(&self, stride: usize, extra: usize) -> Self {
         assert!(stride >= self.stride);
-        let len = (self.len() + extra) * stride;
         let mut bytes = Vec::new();
-        bytes.reserve_gfp(len, flags::NOFAIL).expect("a strided buffer past isize::MAX bytes");
-        bytes.extend_zeroed_within_capacity(len).expect("room just reserved");
-
-        let mut new = Self { bytes, stride, _t: PhantomData };
-        for (i, s) in self.slots().enumerate() {
-            new.slot_mut(i).elems_mut()[..s.elems().len()].copy_from_slice(s.elems());
+        bytes.reserve_gfp((self.len() + extra) * stride, flags::NOFAIL).expect("a strided buffer past isize::MAX bytes");
+        for i in 0..self.len() {
+            let s = self.slot_bytes(i);
+            bytes.extend_zeroed_within_capacity(stride).expect("room just reserved")[..s.len()].copy_from_slice(s);
         }
-        new
+        Self { bytes, stride, _t: PhantomData }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
+    use crate::alloc::replicas_format::ReplicasEntryV1;
+    use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Head, Validated};
 
     #[repr(C)]
     #[derive(Clone, Copy, Default, Debug, PartialEq, cstruct_macros::Plain)]
@@ -215,23 +241,34 @@ mod tests {
         assert_eq!(w, [1, 2, 3, 4]);
     }
 
-    /// A restride keeps each slot's bytes at its start, zero after; swap and
-    /// copy move whole slots.
+    /// A push copies a T into a slot, zero past it; a restride keeps each
+    /// slot's bytes at its start, zero after; swap and copy move whole slots.
     #[test]
     fn buf() {
-        let mut b = StridedBuf::<[u8]>::zeroed(3, 2).unwrap();
-        for i in 0..3 {
-            b.slot_mut(i).elems_mut().copy_from_slice(&[i as u8 + 1, 9]);
+        type E = ReplicasEntryV1<Validated>;
+        let entry = |devs: &[u8]| {
+            let mut h = Head::<E>::default();
+            h.nr_devs = devs.len() as u8;
+            let mut r = DstRoom::<E, [u8; 8]>::default();
+            r.set_counted(h, devs);
+            r
+        };
+
+        let mut b = StridedBuf::<E>::with_capacity(3, 5).unwrap();
+        for devs in [&[1][..], &[2], &[3, 4]] {
+            b.push(&entry(devs)).unwrap();
         }
+        assert!(b.slots().map(|e| &e.devs).eq([&[1][..], &[2], &[3, 4]]));
+
         b.swap(0, 2);
         b.copy(1, 0);
-        assert!(b.slots().map(|s| s.elems()).eq([&[2, 9][..], &[2, 9], &[1, 9]]));
+        assert!((0..3).map(|i| b.slot_bytes(i)).eq([&[0, 1, 0, 2, 0][..], &[0, 1, 0, 2, 0], &[0, 1, 0, 1, 0]]));
 
-        let r = b.restrided(3, 1);
-        assert!(r.slots().map(|s| s.elems()).eq([&[2, 9, 0][..], &[2, 9, 0], &[1, 9, 0], &[0, 0, 0]]));
+        let r = b.restrided(6, 1);
+        assert!((0..3).map(|i| r.slot_bytes(i)).eq([&[0, 1, 0, 2, 0, 0][..], &[0, 1, 0, 2, 0, 0], &[0, 1, 0, 1, 0, 0]]));
 
         b.truncate(1);
         assert_eq!(b.len(), 1);
-        assert_eq!(StridedBuf::<[u8]>::new().len(), 0);
+        assert_eq!(StridedBuf::<E>::new().len(), 0);
     }
 }

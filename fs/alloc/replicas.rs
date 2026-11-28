@@ -26,7 +26,8 @@ use crate::alloc::replicas_format::{ReplicasEntryV0, ReplicasEntryV1, SbFieldRep
 use crate::bcachefs_ioctl::ForceIf;
 use crate::btree::bkey::{BkeySC, BkeyV, ValidateFlags};
 use crate::data::{ec::format::Stripe, ptrs::{BkeyVPtrs, Ptrs}};
-use crate::data_structures::{dst_room::DstRoom, eytzinger::Eytzinger0, strided::StridedBuf};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoom, Storage}, eytzinger::Eytzinger0,
+    strided::StridedBuf};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, DataType, DataTypes, MetadataVersion, Sb, SbFieldType};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
@@ -37,8 +38,7 @@ use crate::sb::members::member_exists;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::rcu::read_lock;
-use crate::util::vstructs::{bytes_of_mut, cast_plain_mut, unvalidated_mut, ArmRef, Head, Restate,
-    State, Unvalidated, Validated};
+use crate::util::vstructs::{ArmRef, Head, State, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::bch_enum;
 
@@ -151,74 +151,52 @@ impl Entry {
 /// bch_replicas_padded's.
 const ENTRY_BYTES: usize = DEVS + BKEY_PTRS_MAX as usize;
 
-/// An entry being built in its room: its head, then the devices past it -
-/// what has the room sets the count.
-struct EntryBuf<'a>(&'a mut DstRoom<Entry, [u8]>);
-
-impl EntryBuf<'_> {
-    fn head(&mut self) -> &mut Head<Entry> {
-        cast_plain_mut(self.0.elems_mut()).expect("a replicas entry's room holds its head")
-    }
-
-    fn start(&mut self, data_type: DataType, nr_required: u8) {
-        let h = self.head();
-        h.data_type.set(data_type);
-        h.nr_devs     = 0;
-        h.nr_required = nr_required;
-    }
-
-    fn set_nr_required(&mut self, nr_required: u8) {
-        self.head().nr_required = nr_required;
-    }
-
-    /// replicas_entry_add_dev(): past the room, a bug - a key has no more
-    /// pointers than that.
-    fn add_dev(&mut self, dev: u8) {
-        let nr = usize::from(self.head().nr_devs);
-        self.0.elems_mut()[DEVS + nr] = dev;
-        self.head().nr_devs += 1;
-    }
-
-    fn sort(&mut self) {
-        self.0.devs.sort_unstable();
-    }
-
-    /// The entry for @data_type data on @devs, @nr_required of them needed.
-    fn fill(&mut self, data_type: DataType, nr_required: u8, devs: &[u8]) {
-        self.start(data_type, nr_required);
-        devs.iter().for_each(|&d| self.add_dev(d));
-        self.sort();
-    }
+/// @room's entry made the one for @data_type data on @devs, @nr_required of
+/// them needed: its devices sorted.
+fn set_entry<B: Storage<Elem = u8>>(room: &mut DstRoom<Entry, B>, data_type: DataType, nr_required: u8,
+                                    devs: &[u8]) {
+    let mut h = Head::<Entry>::default();
+    h.data_type.set(data_type);
+    h.nr_devs     = devs.len() as u8;
+    h.nr_required = nr_required;
+    room.set_counted(h, devs);
+    room.devs.sort_unstable();
 }
 
 /// The entry for @k's data: its pointers' devices, the cached ones aside -
 /// a pointer into a stripe makes it erasure coded, nr_required 0 - or a
-/// stripe's blocks'. A key with no data leaves the data type as it was, and
-/// no devices.
-fn bkey_to_replicas(fs: &Fs, e: &mut EntryBuf<'_>, k: BkeySC<'_>) {
+/// stripe's blocks'. A key with no data has an empty room's entry, no
+/// devices. A key has no more pointers than the room has devices for. What
+/// gc keeps of a stripe's.
+pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
     type D = DataType;
 
-    e.head().nr_devs = 0;
-
-    if let Some(s) = k.arm::<Stripe>() {
-        e.start(D::parity, s.v().nr_data() as u8);
+    let mut devs = ArrayVec::<u8, { BKEY_PTRS_MAX as usize }>::new();
+    let (data_type, nr_required) = if let Some(s) = k.arm::<Stripe>() {
         for ptr in s.v().block_ptrs() {
-            e.add_dev(ptr.dev());
+            devs.push(ptr.dev());
         }
+        (D::parity, s.v().nr_data() as u8)
     } else if let Some(kp) = k.arm::<Ptrs>() {
-        e.start(if k.k.is_btree_ptr() { D::btree } else { D::user }, 1);
+        let mut nr_required = 1;
         for p in kp.ptrs_decoded(fs) {
             if p.ptr.cached() != 0 {
                 continue;
             }
             if p.p.has_ec {
-                e.set_nr_required(0);
+                nr_required = 0;
             } else {
-                e.add_dev(p.ptr.dev());
+                devs.push(p.ptr.dev());
             }
         }
-    }
-    e.sort();
+        (if k.k.is_btree_ptr() { D::btree } else { D::user }, nr_required)
+    } else {
+        return ReplicasPadded::default();
+    };
+
+    let mut r = ReplicasPadded::default();
+    set_entry(&mut r, data_type, nr_required, &devs);
+    r
 }
 
 /// The replicas accounting position for @data_type data on @devs, of which
@@ -243,13 +221,6 @@ pub(crate) fn entry_acct(e: &Entry, data_type: DataType) -> DiskAccountingPos {
     replicas_acct(data_type, e.nr_required, &e.devs)
 }
 
-/// @k's entry, as bkey_to_replicas() makes it: what gc keeps of a stripe's.
-pub(crate) fn bkey_replicas_padded(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
-    let mut r = ReplicasPadded::default();
-    bkey_to_replicas(fs, &mut EntryBuf(&mut r), k);
-    r
-}
-
 /// The entry for @data_type data on @devs, in room of its own.
 pub(crate) struct DevlistEntry(ReplicasPadded);
 
@@ -261,7 +232,7 @@ impl DevlistEntry {
                 "replicas entry of data type {}", data_type.0);
 
         let mut r = ReplicasPadded::default();
-        EntryBuf(&mut r).fill(data_type, 1, devs.as_slice());
+        set_entry(&mut r, data_type, 1, devs.as_slice());
         DevlistEntry(r)
     }
 }
@@ -284,9 +255,7 @@ impl core::ops::Deref for DevlistEntry {
 /// replicas_acct() of @k's entry, as bkey_to_replicas() makes it, for
 /// @data_type data.
 pub(crate) fn bkey_replicas_acct(fs: &Fs, k: BkeySC<'_>, data_type: DataType) -> DiskAccountingPos {
-    let mut r = ReplicasPadded::default();
-    bkey_to_replicas(fs, &mut EntryBuf(&mut r), k);
-    entry_acct(&r, data_type)
+    entry_acct(&bkey_to_replicas(fs, k), data_type)
 }
 
 // ── The superblock's entries ─────────────────────────────────────────────
@@ -522,25 +491,19 @@ impl ReplicasCpu {
         self.entries().zip(self.slots.iter())
     }
 
-    /// @nr slots of @stride bytes, zeroed, their Slots too.
-    fn zeroed(nr: usize, stride: usize) -> Result<Self, AllocError> {
-        let mut slots = Vec::with_capacity(nr)?;
-        for _ in 0..nr {
-            slots.push(Slot::default())?;
-        }
-        Ok(ReplicasCpu { entries: StridedBuf::zeroed(nr, stride)?, slots, unwritten: false })
-    }
-
     /// The entries @walk yields that @keep keeps, each one's devices sorted -
     /// the table not.
     fn from_entries<'a, I: Iterator<Item = SbEntry<'a>>>(walk: impl Fn() -> I, keep: impl Fn(DataType) -> bool)
         -> Result<Self, AllocError>
     {
         let kept = || walk().filter(|e| keep(e.data_type));
-        let mut r = Self::zeroed(kept().count(), kept().map(|e| DEVS + e.devs.len()).max().unwrap_or(0))?;
+        let (nr, stride) = (kept().count(), kept().map(|e| DEVS + e.devs.len()).max().unwrap_or(0));
+        let mut r = ReplicasCpu { entries: StridedBuf::with_capacity(nr, stride)?, slots: Vec::with_capacity(nr)?,
+                                  unwritten: false };
 
-        for (i, e) in kept().enumerate() {
-            EntryBuf(r.entries.slot_mut(i)).fill(e.data_type, e.nr_required.unwrap_or(1), e.devs);
+        for e in kept() {
+            r.entries.push_with(|room| set_entry(room, e.data_type, e.nr_required.unwrap_or(1), e.devs))?;
+            r.slots.push(Slot::default())?;
         }
         Ok(r)
     }
@@ -550,7 +513,7 @@ impl ReplicasCpu {
     }
 
     fn cmp_slots(&self, i: usize, j: usize) -> core::cmp::Ordering {
-        self.entries.slot(i).elems().cmp(self.entries.slot(j).elems())
+        self.entries.slot_bytes(i).cmp(self.entries.slot_bytes(j))
     }
 
     fn swap(&mut self, i: usize, j: usize) {
@@ -562,7 +525,7 @@ impl ReplicasCpu {
     /// so two entries differ within the shorter one.
     fn cmp(&self, i: usize, want: &[u8]) -> core::cmp::Ordering {
         let n = want.len().min(self.entries.stride());
-        self.entries.slot(i).elems()[..n].cmp(&want[..n])
+        self.entries.slot_bytes(i)[..n].cmp(&want[..n])
     }
 
     /// The slot holding @e, if any.
@@ -579,10 +542,9 @@ impl ReplicasCpu {
             return i;
         }
 
-        let e = e.as_bytes();
-        let mut entries = self.entries.restrided(self.entries.stride().max(e.len()), 1);
+        let mut entries = self.entries.restrided(self.entries.stride().max(e.as_bytes().len()), 1);
         self.slots.push_nofail(Slot::default());
-        entries.slot_mut(self.len()).elems_mut()[..e.len()].copy_from_slice(e);
+        entries.push(e).expect("room restrided() made");
         self.entries = entries;
         self.unwritten = true;
         Eytzinger0::<usize>::new(self.len()).insert_last(self, Self::cmp_slots, Self::swap)
@@ -622,37 +584,29 @@ impl ReplicasCpu {
     /// versions read, if every entry's nr_required is 1. False if there's no
     /// room.
     fn to_sb(&self, sb: &mut (impl SbResize + ?Sized)) -> bool {
-        /// Section @F, resized, the other one deleted: its entries' bytes.
-        fn section<'a, F: SbSection<Arm: Restate + 'a> + ?Sized>(sb: &'a mut (impl SbResize + ?Sized), u64s: u32,
-                                                               other: SbFieldType) -> Option<&'a mut [u8]> {
-            sb.field_resize::<F>(u64s)?;
+        /// Section @F, of @bytes past its head, the other one deleted.
+        fn section<'a, F: SbSection<Arm: 'a> + ?Sized>(sb: &'a mut (impl SbResize + ?Sized), bytes: usize,
+                                                     other: SbFieldType) -> Option<&'a mut F::Arm> {
+            sb.field_resize::<F>((SECTION_HEAD + bytes).div_ceil(size_of::<u64>()) as u32)?;
             sb.field_delete(other);
-            Some(&mut bytes_of_mut(unsafe { unvalidated_mut(sb.field_mut::<F>().expect("just resized")) })[SECTION_HEAD..])
+            Some(sb.field_mut::<F>().expect("just resized"))
         }
 
-        /// @e as the section has it: v0's entries have no nr_required, the
-        /// byte before the devices.
-        fn parts(e: &Entry, v1: bool) -> [&[u8]; 2] {
-            let b = e.as_bytes();
-            if v1 { [b, &[]] } else { [&b[..DEVS - 1], &b[DEVS..]] }
-        }
-
-        let v1 = self.entries().any(|e| e.nr_required != 1);
-
-        let bytes = SECTION_HEAD + self.entries().flat_map(|e| parts(e, v1)).map(<[u8]>::len).sum::<usize>();
-        let u64s = bytes.div_ceil(size_of::<u64>()) as u32;
-        let out = if v1 {
-            section::<SbFieldReplicas>(sb, u64s, SbFieldType::replicas_v0)
+        let what = "a replicas section sized for its entries";
+        if self.entries().any(|e| e.nr_required != 1) {
+            let bytes = self.entries().map(|e| e.as_bytes().len()).sum();
+            let Some(f) = section::<SbFieldReplicas>(sb, bytes, SbFieldType::replicas_v0) else { return false };
+            f.start.rewrite(|w| self.entries().try_for_each(|e| w.push(e))).expect(what);
         } else {
-            section::<SbFieldReplicasV0>(sb, u64s, SbFieldType::replicas)
-        };
-        let Some(out) = out else { return false };
-
-        out.fill(0);
-        let mut at = 0;
-        for p in self.entries().flat_map(|e| parts(e, v1)) {
-            out[at..at + p.len()].copy_from_slice(p);
-            at += p.len();
+            // v0's entries are v1's without nr_required
+            let bytes = self.entries().map(|e| e.as_bytes().len() - 1).sum();
+            let Some(f) = section::<SbFieldReplicasV0>(sb, bytes, SbFieldType::replicas) else { return false };
+            f.start.rewrite(|w| self.entries().try_for_each(|e| {
+                let mut h = Head::<ReplicasEntryV0>::default();
+                h.data_type.set(e.data_type.get());
+                h.nr_devs = e.devs.len() as u8;
+                w.push_counted(&h, &e.devs)
+            })).expect(what);
         }
         true
     }
@@ -674,7 +628,7 @@ impl ReplicasCpu {
             let e = self.entry(i);
             e.validate(|d| member_exists(sb, d.into()), err)?;
 
-            if let Some(p) = prev.filter(|&p| self.entries.slot(p).elems() == self.entries.slot(i).elems()) {
+            if let Some(p) = prev.filter(|&p| self.entries.slot_bytes(p) == self.entries.slot_bytes(i)) {
                 write!(err, "duplicate replicas entry ");
                 self.entry(p).to_text(err);
                 return Err(Errcode::invalid_sb_replicas.into());
@@ -1089,6 +1043,7 @@ impl Fs {
 mod tests {
     use super::*;
     use crate::init::dev::SbHandle;
+    use crate::util::vstructs::{bytes_of_mut, unvalidated_mut};
 
     const JOURNAL: DataType = DataType::journal;
     const BTREE: DataType = DataType::btree;
@@ -1096,7 +1051,7 @@ mod tests {
 
     fn entry(data_type: DataType, nr_required: u8, devs: &[u8]) -> ReplicasPadded {
         let mut r = ReplicasPadded::default();
-        EntryBuf(&mut r).fill(data_type, nr_required, devs);
+        set_entry(&mut r, data_type, nr_required, devs);
         r
     }
 

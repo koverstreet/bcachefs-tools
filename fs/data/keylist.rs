@@ -128,7 +128,7 @@ where
     }
 }
 
-impl<V: ?Sized + Unsized, B: ?Sized + Storage<Elem = u64>> DstRoom<BkeyI<V>, B>
+impl<V: ?Sized + Unsized, B: Storage<Elem = u64>> DstRoom<BkeyI<V>, B>
 where
     BkeyI<V>: SelfSized,
 {
