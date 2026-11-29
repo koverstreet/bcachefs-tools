@@ -9,11 +9,10 @@
 //! compat_btree_node(), btree/validate.rs.
 //!
 //! Every transform is of metadata not yet validated: the key-level entry
-//! points, ->swab and ->compat, should take Unvalidated keys. XXX: they don't
-//! yet - Rust has no unvalidated keys to give them.
+//! points, ->swab and ->compat, take Unvalidated keys.
 
 use core::mem::offset_of;
-use crate::btree::bkey::{prelude::BkeyVMut, BKEY_FORMAT_CURRENT, BkeyI, BkeyP, BkeyS};
+use crate::btree::bkey::{prelude::BkeyVMut, AnyKeyS, BKEY_FORMAT_CURRENT, BkeyI, BkeyP, BkeyS};
 use crate::format::{BkeyFormat, BkeyPacked, BkeyType, Bpos, Btree, MetadataVersion, Val};
 use crate::fs::Fs;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
@@ -74,7 +73,7 @@ pub unsafe fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersio
             }
             1 => {
                 let mut uk;
-                let mut u = if !packed(k) {
+                let mut u: AnyKeyS<'_, Unvalidated> = if !packed(k) {
                     let u = unsafe { &mut *k.cast::<BkeyI<Val>>() };
                     unsafe { BkeyS::from_parts(&mut u.k, &mut u.v) }
                 } else {

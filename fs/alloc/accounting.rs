@@ -318,9 +318,9 @@ impl BkeyOps for Accounting {
         write!(out, " {}", Join(" ", k.arm::<Accounting>().expect("an accounting key").v().d.iter().map(|&d| d as i64)));
     }
 
-    fn swab(_fs: Option<&Fs>, mut k: BkeyS<'_>) {
-        for d in k.val_bytes_mut().chunks_exact_mut(size_of::<u64>()) {
-            d.reverse();
+    fn swab(_fs: Option<&Fs>, k: BkeyS<'_, Accounting<Unvalidated>>) {
+        for d in &mut k.into_v_mut().d {
+            *d = d.swap_bytes();
         }
     }
 }

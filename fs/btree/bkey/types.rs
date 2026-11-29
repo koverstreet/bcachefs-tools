@@ -53,7 +53,7 @@
 //! #[grown(.., bkey)], #[sized_val].
 
 use core::marker::PhantomData;
-use crate::btree::{bkey::{ops, BkeyOps, BkeySCToText, Ops}, iter::{BtreeIter, TransBkey}};
+use crate::btree::{bkey::{ops, BkeySCToText, Ops, UNKNOWN_OPS}, iter::{BtreeIter, TransBkey}};
 use crate::format::{Bkey, BkeyType, BkeyTypeFlags, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
@@ -105,6 +105,8 @@ pub type AnyKey<S> = BkeyI<FamilyVal<AllTypes, S>>;
 
 /// AnyKey, as a header and a value pointer.
 pub type AnyKeySC<'a, S> = BkeySC<'a, FamilyVal<AllTypes, S>>;
+
+pub type AnyKeyS<'a, S> = BkeyS<'a, FamilyVal<AllTypes, S>>;
 
 impl<V: ?Sized> DstHead for BkeyI<V> {
     type Head = Bkey;
@@ -223,6 +225,23 @@ impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
     /// As cast_from()'s.
     pub(crate) unsafe fn cast_from(k: &'a mut BkeyI) -> Self {
         BkeyS::from(k).cast()
+    }
+}
+
+impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeyS<'a, V> {
+    /// Its value, to edit, for as long as the key's borrowed: None if it's
+    /// shorter than validate passes, as an Unvalidated key's can be.
+    pub fn try_into_v_mut(self) -> Option<&'a mut V> {
+        let b = self.into_val_bytes_mut();
+        let len = V::WRITABLE.then(|| V::arm_len(b)).flatten()?;
+        Some(unsafe { &mut *V::from_raw_mut(b.as_mut_ptr(), len) })
+    }
+
+    /// try_into_v_mut(), of a key whose value is all there: a Validated one.
+    pub fn into_v_mut(self) -> &'a mut V {
+        let k = *self.k;
+        self.try_into_v_mut()
+            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", k.val_bytes()))
     }
 }
 
@@ -405,11 +424,7 @@ pub trait BkeyVMut: BkeyV {
     fn v_mut(&mut self) -> &mut Self::V
         where Self::V: ArmRef
     {
-        let k = *self.k();
-        let b = self.val_bytes_mut();
-        let len = Self::V::WRITABLE.then(|| Self::V::arm_len(b)).flatten()
-            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", k.val_bytes()));
-        unsafe { &mut *Self::V::from_raw_mut(b.as_mut_ptr(), len) }
+        self.as_s().into_v_mut()
     }
 }
 
@@ -671,16 +686,13 @@ macro_rules! key_types {
             pub fn ops(self) -> &'static Ops {
                 match self {
                     $(Self::$name => { static OPS: Ops = ops::<$ty>(); &OPS })*
-                    _ => { static OPS: Ops = ops::<Unknown>(); &OPS }
+                    _ => &UNKNOWN_OPS,
                 }
             }
         }
     };
 }
 BkeyType_arms!(key_types);
-
-enum Unknown {}
-impl BkeyOps for Unknown {}
 
 const NR_KEY_TYPES: usize = BkeyType::NR as usize;
 

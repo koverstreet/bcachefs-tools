@@ -483,7 +483,7 @@ use crate::alloc::format::{Alloc, AllocV2, AllocV3, AllocV4, BCH_ALLOC_FIELDS_V1
 use crate::alloc::lru::{dev_remove_lrus, lru_change, LruId};
 use crate::alloc::lru_format::{LRU_BUCKET_FRAGMENTATION_START, LRU_TIME_MAX};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyVal, BkeyWhole, POS_MIN};
+use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeyS, BkeyOps, BkeySC, BkeyVal, BkeyWhole, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, LoopFlow, TransAttempt, TransBkey,
     UpdateTriggerFlags};
 use crate::btree::trigger::{Trigger, TriggerOp};
@@ -830,7 +830,7 @@ impl BkeyOps for AllocV4 {
 
     /// Each field in the value's bytes byte swapped - only those the value has:
     /// one from before the struct grew ends short of the later fields.
-    fn swab(_fs: Option<&Fs>, mut k: BkeyS<'_>) {
+    fn swab(_fs: Option<&Fs>, mut k: BkeyS<'_, AllocV4<Unvalidated>>) {
         fn swab<const N: usize>(v: &mut [u8], at: usize) {
             if let Some(b) = v.get_mut(at..at + N) {
                 b.reverse();

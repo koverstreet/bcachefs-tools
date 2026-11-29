@@ -166,9 +166,9 @@ impl BkeyOps for Backpointer {
         }
     }
 
-    fn swab(_fs: Option<&Fs>, k: BkeyS<'_>) {
-        let mut bp = k.arm::<Backpointer>().expect("a backpointer");
-        let v = bp.v_mut();
+    /// It runs before validate: a value too short to swab is left to it.
+    fn swab(_fs: Option<&Fs>, k: BkeyS<'_, Backpointer<Unvalidated>>) {
+        let Some(v) = k.try_into_v_mut() else { return };
 
         v.flags = BackpointerFlags::from_bits(v.flags.into_bits().swap_bytes());
         v.bucket_len = { v.bucket_len }.swap_bytes();

@@ -2,7 +2,7 @@
 
 use core::fmt;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, BKEY_U64S, BkeyS, BkeySC, BkeyVal, POS_MAX, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{AnyKeyS, AnyKeySC, BKEY_U64S, BkeyFamily, BkeyS, BkeySC, BkeyVal, POS_MAX, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{BtreeIter, TransAttempt};
 use crate::btree::trigger::Trigger;
 use crate::debug::params::key_merging_disabled;
@@ -59,8 +59,8 @@ nest! {
 }
 
 /// A key type's methods, on its value's type: each a no-op where the type
-/// has none.
-pub trait BkeyOps {
+/// has none. swab and compat get the key as their type: ops() arms it.
+pub trait BkeyOps: BkeyFamily {
     fn validate(_v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
         Ok(())
     }
@@ -70,7 +70,7 @@ pub trait BkeyOps {
     fn to_text(_out: &mut Printbuf, _fs: Option<&Fs>, _k: AnyKeySC<'_, Unvalidated>) {}
 
     /// Its fields byte swapped, read from a filesystem of the other endianness.
-    fn swab(_fs: Option<&Fs>, _k: BkeyS<'_>) {}
+    fn swab(_fs: Option<&Fs>, _k: BkeyS<'_, Self::In<Unvalidated>>) {}
 
     /// @r merged into @l, which it follows - false if it can't be.
     fn merge(_fs: &Fs, _l: BkeyS<'_>, _r: BkeySC<'_>) -> bool {
@@ -80,7 +80,7 @@ pub trait BkeyOps {
     /// An older version's value made the current one, on read, or the other
     /// way on write.
     fn compat(_btree: Btree, _version: MetadataVersion, _big_endian: bool, _write: bool,
-              _k: BkeyS<'_>) {}
+              _k: BkeyS<'_, Self::In<Unvalidated>>) {}
 
     fn check_repair(_t: &TransAttempt<'_, '_>, _iter: &BtreeIter<'_>, _btree: Btree, _level: u32,
                     _k: BkeySC<'_>) -> Result<(), BchError> {
@@ -95,9 +95,9 @@ pub trait BkeyOps {
 pub struct Ops {
     pub validate:     fn(&BkeyValidate<'_, '_>) -> Result<(), BchError>,
     pub to_text:      fn(&mut Printbuf, Option<&Fs>, AnyKeySC<'_, Unvalidated>),
-    pub swab:         fn(Option<&Fs>, BkeyS<'_>),
+    pub swab:         fn(Option<&Fs>, AnyKeyS<'_, Unvalidated>),
     pub merge:        fn(&Fs, BkeyS<'_>, BkeySC<'_>) -> bool,
-    pub compat:       fn(Btree, MetadataVersion, bool, bool, BkeyS<'_>),
+    pub compat:       fn(Btree, MetadataVersion, bool, bool, AnyKeyS<'_, Unvalidated>),
     pub check_repair: fn(&TransAttempt<'_, '_>, &BtreeIter<'_>, Btree, u32, BkeySC<'_>) -> Result<(), BchError>,
     pub trigger:      Option<&'static Trigger>,
 }
@@ -339,10 +339,33 @@ pub const fn ops<T: BkeyOps>() -> Ops {
     Ops {
         validate:     T::validate,
         to_text:      T::to_text,
-        swab:         T::swab,
+        swab:         swab_typed::<T>,
         merge:        T::merge,
-        compat:       T::compat,
+        compat:       compat_typed::<T>,
         check_repair: T::check_repair,
         trigger:      T::TRIGGER,
+    }
+}
+
+pub const UNKNOWN_OPS: Ops = Ops {
+    validate:     |_| Ok(()),
+    to_text:      |_, _, _| {},
+    swab:         |_, _| {},
+    merge:        |_, _, _| false,
+    compat:       |_, _, _, _, _| {},
+    check_repair: |_, _, _, _, _| Ok(()),
+    trigger:      None,
+};
+
+fn swab_typed<T: BkeyOps>(fs: Option<&Fs>, k: AnyKeyS<'_, Unvalidated>) {
+    if let Some(k) = k.arm::<T>() {
+        T::swab(fs, k)
+    }
+}
+
+fn compat_typed<T: BkeyOps>(btree: Btree, version: MetadataVersion, big_endian: bool, write: bool,
+                            k: AnyKeyS<'_, Unvalidated>) {
+    if let Some(k) = k.arm::<T>() {
+        T::compat(btree, version, big_endian, write, k)
     }
 }

@@ -298,8 +298,9 @@ pub fn bkey_ptrs_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Un
 /// A key type with pointers' swab and check_repair: its extent entries'.
 macro_rules! ptrs_ops {
     () => {
-        fn swab(fs: Option<&$crate::fs::Fs>, k: $crate::btree::bkey::BkeyS<'_>) {
-            $crate::data::ptrs::ptr_swab(fs.expect("a filesystem: its extent entries' sizes"), k)
+        fn swab(fs: Option<&$crate::fs::Fs>,
+                k: $crate::btree::bkey::BkeyS<'_, Self::In<$crate::util::vstructs::Unvalidated>>) {
+            $crate::data::ptrs::ptr_swab(fs.expect("a filesystem: its extent entries' sizes"), k.into())
         }
 
         fn check_repair(t: &$crate::btree::iter::TransAttempt<'_, '_>, iter: &$crate::btree::iter::BtreeIter<'_>,
@@ -374,12 +375,9 @@ impl BkeyOps for BtreePtrV2 {
     /// The node's min_key, to or from how a @big_endian machine wrote it. It runs
     /// before validate: a value too short for min_key is left to it, where C
     /// writes past.
-    ///
-    /// XXX: as ptr_swab() - this should take an Unvalidated key.
     fn compat(_btree: Btree, _version: MetadataVersion, big_endian: bool,
-                               _write: bool, k: BkeyS<'_>) {
-        let Some(mut bp) = k.arm::<BtreePtrV2>() else { return };
-        let Some(v) = <BtreePtrV2<Unvalidated> as ArmRef>::arm_mut(bp.val_bytes_mut()) else { return };
+              _write: bool, k: BkeyS<'_, BtreePtrV2<Unvalidated>>) {
+        let Some(v) = k.try_into_v_mut() else { return };
 
         if big_endian != cfg!(target_endian = "big") {
             let mut min_key = v.min_key;
@@ -422,12 +420,9 @@ impl BkeyOps for Extent {
 ///
 /// This runs before validate. An entry past the end of the value - the walk's
 /// last - is left for validate to report.
-///
-/// XXX: this should take an Unvalidated key, once Rust has them.
-pub fn ptr_swab(fs: &Fs, k: BkeyS<'_>) {
+pub fn ptr_swab(fs: &Fs, mut k: BkeyS<'_, FamilyVal<PtrsTypes, Unvalidated>>) {
     let sizes = EntrySizes::of(fs);
-    let mut k = k.arm::<Ptrs>().expect("a key with pointers");
-    let range = Ptrs::entry_range(k.as_sc());
+    let range = PtrsEntries::entry_range(k.as_sc());
 
     if let Some(b) = k.val_bytes_mut().get_mut(range) {
         entries_swab(sizes, b);
