@@ -31,6 +31,7 @@
 
 pub use crate::alloc::foreground::Watermark;
 
+use core::alloc::Layout;
 use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
@@ -47,7 +48,7 @@ use crate::btree::node::insert::KeyInsert;
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::BtreeWriteType;
 use crate::btree::path::Paths;
-use crate::btree::trans::{BTREE_TRANS_MEM_MAX, BtreeTrans, TransGuard};
+use crate::btree::trans::{BTREE_TRANS_MEM_MAX, BtreeTrans, TransAlloc, TransBox, TransGuard};
 use crate::btree::update::TransCommitFlags;
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
@@ -61,9 +62,9 @@ use crate::journal::flush_wait::Flush;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
 use crate::types::Le64;
-use crate::util::alloc::{flags, init_at};
+use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{cast_plain_slice_mut, plain_bytes_mut, State};
+use crate::util::vstructs::{plain_bytes_mut, State};
 use crate::util::{Printbuf, ToText};
 
 /// One attempt at @trans: from one begin() to the next.
@@ -659,50 +660,35 @@ impl<'a, 't> TransAttempt<'a, 't> {
         self.trans.mem_with(|m| m.contains(p))
     }
 
-    /// Freed when the transaction next begins.
-    pub fn kmalloc(&self, bytes: usize) -> Result<&'a mut [u8], BchError> {
-        let ptr = self.kmalloc_raw(bytes)?;
-        Ok(unsafe { core::slice::from_raw_parts_mut(ptr, bytes) })
+    /// @init's T, in this attempt's memory - or the restart that grows it. Its
+    /// memory's freed as the transaction next begins.
+    pub fn alloc<T>(&self, init: impl ::pin_init::Init<T>) -> Result<TransBox<'a, 't, T>, BchError> {
+        const { assert!(align_of::<T>() <= align_of::<u64>(), "transaction memory is u64 aligned") };
+
+        TransBox::init_in(init, self.allocator()).map_err(|_| self.mem_restart(Layout::new::<T>()))
     }
 
-    /// A @T in this attempt's memory, zeroed: kmalloc()'s, typed. The memory
-    /// is freed when the transaction next begins, without running
-    /// destructors, so @T has none.
-    pub fn alloc_zeroed<T: ::pin_init::Zeroable>(&self) -> Result<&'a mut T, BchError> {
-        // kmalloc() gives 8 byte alignment:
-        const { assert!(core::mem::align_of::<T>() <= 8 && !core::mem::needs_drop::<T>()) };
+    /// @len Us, zeroed, in this attempt's memory: alloc()'s, of a slice.
+    pub fn alloc_slice<U: ::pin_init::Zeroable>(&self, len: usize) -> Result<TransBox<'a, 't, [U]>, BchError> {
+        const { assert!(align_of::<U>() <= align_of::<u64>(), "transaction memory is u64 aligned") };
 
-        let p = self.kmalloc_raw(size_of::<T>())? as *mut T;
-        unsafe { Ok(&mut *p) }
+        let layout = Layout::array::<U>(len).map_err(|_| self.fs().err(Errcode::ENOMEM_trans_kmalloc))?;
+        TransBox::try_zeroed_slice_in(len, self.allocator()).map_err(|_| self.mem_restart(layout))
     }
 
-    /// @init's T, in the attempt's memory. Never dropped: a T owning anything
-    /// is emptied by whoever's done with it.
-    pub fn alloc_init<T, E: Into<BchError>>(&self, init: impl ::pin_init::Init<T, E>) -> Result<&'a mut T, BchError> {
-        // kmalloc() gives 8 byte alignment:
-        const { assert!(core::mem::align_of::<T>() <= 8) };
-
-        let p = self.kmalloc_raw(size_of::<T>())?.cast::<T>();
-        unsafe { init_at(init, p) }.map_err(Into::into)?;
-        Ok(unsafe { &mut *p })
-    }
-
-    /// @bytes of zeroed transaction memory, rounded up to u64s: off the top of
-    /// the transaction's buffer, or the transaction restarted to grow it.
-    fn kmalloc_raw(&self, bytes: usize) -> Result<*mut u8, BchError> {
+    fn allocator(&self) -> TransAlloc<'a, 't> {
         self.check_live();
-        let size = bytes.next_multiple_of(size_of::<u64>());
-        let t = self.trans;
+        TransAlloc(self.trans)
+    }
 
-        match t.mem_with(|m| m.alloc(size / size_of::<u64>())) {
-            Some(p) => Ok(p.as_ptr().cast()),
-            None    => Err(t.kmalloc_grow(size, crate::ret_ip!())),
-        }
+    /// @layout didn't fit: the transaction restarted, to grow its memory.
+    #[inline(never)]
+    fn mem_restart(&self, layout: Layout) -> BchError {
+        self.trans.kmalloc_grow(layout.size().next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 
     pub fn bkey_alloc(&self, u64s: u32) -> Result<TransBkey<'a, 't>, BchError> {
-        let bytes = self.kmalloc(u64s as usize * size_of::<u64>())?;
-        let words = cast_plain_slice_mut::<u64>(bytes).expect("transaction memory, word aligned");
+        let words = TransBox::leak(self.alloc_slice::<u64>(u64s as usize)?);
 
         Ok(TransBkey { room: DstRoom::new_in(words), t: PhantomData, v: PhantomData })
     }

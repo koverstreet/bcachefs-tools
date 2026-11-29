@@ -66,6 +66,7 @@ use crate::alloc::discard::fast_discard_bucket_add;
 use crate::alloc::disk_groups::Target;
 use crate::alloc::write_point::{WRITE_POINT_MAX, WritePoint, WritePointsHash};
 use crate::btree::iter::TransAttempt;
+use crate::btree::trans::TransBox;
 use crate::data::copygc::can_make_progress;
 use crate::data::ec::stripe_new::{IoRef, StripeNew};
 use crate::data::extents_format::ExtentPtr;
@@ -1064,8 +1065,8 @@ impl Fs {
 // ── Requests ─────────────────────────────────────────────────────────────
 
 /// An allocation request, in transaction memory - an attempt's - its trace
-/// emptied when it's dropped.
-pub struct AllocRequest<'a, 'f>(&'a mut alloc_request<'a, 'f>);
+/// dropped with it.
+pub struct AllocRequest<'a, 'f>(TransBox<'a, 'f, alloc_request<'a, 'f>>);
 
 impl<'a, 't> TransAttempt<'a, 't> {
     /// A request for @nr_replicas copies - or erasure coded, if
@@ -1079,7 +1080,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     {
         let req = alloc_request::new(self.fs(), target, erasure_code, devs_have, nr_replicas, ec_replicas,
                                      watermark, flags, wait);
-        Ok(AllocRequest(self.alloc_init(req)?))
+        Ok(AllocRequest(self.alloc(req)?))
     }
 
     /// After @req's allocation failed with @err: asleep until there's reason
@@ -1211,19 +1212,13 @@ impl<'a, 'f> core::ops::Deref for AllocRequest<'a, 'f> {
     type Target = alloc_request<'a, 'f>;
 
     fn deref(&self) -> &alloc_request<'a, 'f> {
-        self.0
+        &self.0
     }
 }
 
 impl<'a, 'f> core::ops::DerefMut for AllocRequest<'a, 'f> {
     fn deref_mut(&mut self) -> &mut alloc_request<'a, 'f> {
-        self.0
-    }
-}
-
-impl Drop for AllocRequest<'_, '_> {
-    fn drop(&mut self) {
-        self.0.trace_reset()
+        &mut self.0
     }
 }
 

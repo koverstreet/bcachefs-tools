@@ -326,7 +326,7 @@ pub fn casefold<'a>(
 ) -> Result<&'a OsStr, BchError> {
     t.fs().casefold_enabled()?;
 
-    let buf = t.kmalloc(DIRENT_NAME_MAX as usize + 1)?;
+    let buf = crate::btree::trans::TransBox::leak(t.alloc_slice::<u8>(DIRENT_NAME_MAX as usize + 1)?);
     let len = map.casefold(name, buf)?;
     Ok(OsStr::from_bytes(&buf[..len]))
 }

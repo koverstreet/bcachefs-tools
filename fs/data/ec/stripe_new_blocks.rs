@@ -295,7 +295,7 @@ pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc
 
     let had = s.gotten();
     let mut shrunk = false;
-    let saved = t.alloc_zeroed::<ReqSaved>()?;
+    let mut saved = t.alloc(::pin_init::init_zeroed::<ReqSaved>())?;
     saved.save(req);
 
     req.devs_may_alloc = s.devs;

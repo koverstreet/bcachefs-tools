@@ -16,6 +16,7 @@ use crate::btree::iter::{btree_id_cached, BtreeIter, BtreeIterFlags, BtreeTrans,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
 use crate::btree::journal_overlay;
 use crate::btree::path::{BtreePath, KeyVal, PathIdx, Paths};
+use crate::btree::trans::TransBox;
 use crate::btree::write_buffer::insert_checks;
 use crate::btree::BtreeNodeType;
 use crate::data::{durability::BkeyVDurability, extents::{cut_back_s, cut_front_s}};
@@ -484,7 +485,7 @@ impl TransAttempt<'_, '_> {
                 "transaction sub-buffer of {new_top} u64s: past a u16 of them");
         let new_size = if new_top > usize::from(b.size) { new_top.next_power_of_two() } else { usize::from(b.size) };
 
-        let n = self.kmalloc(new_size * size_of::<u64>())?.as_ptr().addr();
+        let n = TransBox::leak(self.alloc_slice::<u64>(new_size)?).as_ptr().addr();
         let base = self.trans().mem_with(|m| {
             let base = (n - m.buf.as_ptr().addr()) / size_of::<u64>();
             m.buf.copy_within(usize::from(b.base)..usize::from(b.base + b.u64s), base);
@@ -583,18 +584,12 @@ impl<'a, 't> TransAttempt<'a, 't> {
             (hook.f)(t)
         }
 
-        // kmalloc() gives 8 byte alignment:
-        const { assert!(core::mem::align_of::<Hook<F>>() <= 8) };
-
         let hooks = &self.trans().hooks;
-        let hook = self.kmalloc(size_of::<Hook<F>>())?.as_mut_ptr() as *mut Hook<F>;
-        unsafe {
-            hook.write(Hook {
-                h: BtreeTransCommitHook { fn_: Some(run::<F>), next: hooks.get() },
-                f,
-            });
-            hooks.set(&raw mut (*hook).h);
-        }
+        let hook = TransBox::leak(self.alloc(Hook {
+            h: BtreeTransCommitHook { fn_: Some(run::<F>), next: hooks.get() },
+            f,
+        })?);
+        hooks.set(&raw mut hook.h);
         Ok(())
     }
 

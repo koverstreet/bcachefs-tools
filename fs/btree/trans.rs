@@ -4,6 +4,7 @@
 //! put; beginning again, its memory, and restarts; the filesystem's list of
 //! them, and their names.
 
+use core::alloc::Layout;
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::mem::offset_of;
@@ -37,7 +38,7 @@ use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, SetOn
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::types::{bits_to_longs, NeBytes};
-use crate::util::alloc::{AllocError, Global, Vec};
+use crate::util::alloc::{charges_itself, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::{prt_backtrace, save_backtrace};
 use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
@@ -954,6 +955,37 @@ pub(crate) fn cached_trans_retire(c: &Fs, trans: NonNull<BtreeTrans<'static>>) {
 }
 
 // ── Memory, and beginning again ─────────────────────────────────────────────
+
+/// An attempt's memory, as an allocator: zeroed u64s off the top of the
+/// transaction's buffer, which it gives back all at once as the transaction
+/// next begins - so a free is nothing. It fails when they don't fit;
+/// TransAttempt::alloc() makes that the restart that grows it.
+#[derive(Clone, Copy)]
+pub struct TransAlloc<'a, 't>(pub(super) &'a BtreeTrans<'t>);
+
+/// What an attempt allocates: valid for 'a, the attempt - begin comes after.
+pub type TransBox<'a, 't, T> = crate::util::alloc::Box<T, TransAlloc<'a, 't>>;
+
+unsafe impl Allocator for TransAlloc<'_, '_> {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        if layout.align() > align_of::<u64>() {
+            return Err(AllocError);
+        }
+        let u64s = layout.size().div_ceil(size_of::<u64>());
+        let p = self.0.mem_with(|m| m.alloc(u64s)).ok_or(AllocError)?;
+        Ok(NonNull::slice_from_raw_parts(p.cast(), u64s * size_of::<u64>()))
+    }
+
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, _p: NonNull<u8>, _layout: Layout) {}
+}
+
+unsafe impl Alloc for TransAlloc<'_, '_> {
+    charges_itself!();
+}
 
 impl TransMem {
     /// @u64s zeroed, off the top - None if they don't fit: it's never

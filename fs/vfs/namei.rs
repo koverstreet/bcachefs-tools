@@ -428,18 +428,18 @@ impl InodeOps for DirOps {
 
                 if flags & c::RENAME_WHITEOUT != 0 {
                     // In the transaction's memory, as C had it: off the stack
-                    let w = t.alloc_zeroed::<InodeUnpacked>()?;
-                    inode::init_early(fs, w);
+                    let mut w = t.alloc(::pin_init::init_zeroed::<InodeUnpacked>())?;
+                    inode::init_early(fs, &mut w);
 
                     let mut new_subvol = Subvolume::default();
                     let uid = src_dir.vfs().uid_of(current_fsuid());
                     let gid = src_dir.vfs().gid_of(current_fsgid());
-                    namei::create_trans(t, src_dir.inum(), &mut src_dir_u, w, &mut new_subvol,
+                    namei::create_trans(t, src_dir.inum(), &mut src_dir_u, &mut w, &mut new_subvol,
                                         Some(src_dentry.name()), uid, gid,
                                         S_IFCHR | WHITEOUT_MODE, dev_t::NONE,
                                         None, None, SubvolInum::default(), CreateFlags::empty())?;
                     if !src_dir.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
-                        quota::acct(fs, quota::qid(w), QuotaCounter::Q_INO.0 as usize, 1,
+                        quota::acct(fs, quota::qid(&w), QuotaCounter::Q_INO.0 as usize, 1,
                                     QuotaAcctMode::PREALLOC, &mut QuotaWarnings::new(fs))?;
                     }
                 }
