@@ -5,42 +5,19 @@
 //! Used by `bcachefs dump` to create sparse metadata images and
 //! `bcachefs undump` to convert them back to raw device images.
 
-use std::ops::Range;
 use std::os::fd::BorrowedFd;
 
 use anyhow::{anyhow, Result};
 use bcachefs_kernel::os::blkdev;
-use crate::util::{read_exact_at, write_all_at};
+use crate::util::{ranges_sort_merge, read_exact_at, write_all_at};
 
-// ---- Ranges helpers ----
-
-pub type Ranges = Vec<Range<u64>>;
-
-pub fn range_add(ranges: &mut Ranges, offset: u64, size: u64) {
-    ranges.push(offset..offset + size);
-}
+pub use crate::util::{range_add, Ranges};
 
 fn ranges_roundup(ranges: &mut Ranges, block_size: u64) {
     for r in ranges.iter_mut() {
         r.start = r.start / block_size * block_size;
         r.end = r.end.next_multiple_of(block_size);
     }
-}
-
-fn ranges_sort_merge(ranges: &mut Ranges) {
-    ranges.sort_by_key(|r| r.start);
-    let mut merged = Vec::with_capacity(ranges.len());
-    for r in ranges.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            let last: &mut Range<u64> = last;
-            if last.end >= r.start {
-                last.end = last.end.max(r.end);
-                continue;
-            }
-        }
-        merged.push(r);
-    }
-    *ranges = merged;
 }
 
 pub fn ranges_sort(ranges: &mut Ranges) {

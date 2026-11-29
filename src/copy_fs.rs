@@ -8,10 +8,12 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use rustix::fs::FileType;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
+use crate::util::{Ranges, for_each_hole, range_add, ranges_sort_merge};
 use crate::wrappers::{fs::FsExt, io::MAX_IO_SIZE};
 use bcachefs_kernel::c;
 use bcachefs_kernel::posix::acl_format::AclEntry;
@@ -75,7 +77,7 @@ pub struct CopyFsState {
     pub bcachefs_inum:  u64,
     pub dev:            u64,
     pub reserve_start:  u64,
-    pub extents:        Vec<(u64, u64)>,  // (start, end) byte ranges
+    pub extents:        Ranges,
     pub verbosity:      u32,
 
     pub total_files:    u64,
@@ -587,68 +589,21 @@ fn link_file_data(
     Ok(())
 }
 
-/// Add a range to the extents list.
-fn range_add(extents: &mut Vec<(u64, u64)>, start: u64, len: u64) {
-    extents.push((start, start + len));
+fn align_range(r: Range<u64>, bs: u64) -> Range<u64> {
+    (r.start / bs * bs)..r.end.next_multiple_of(bs)
 }
 
-/// Sort and merge overlapping ranges.
-fn ranges_sort_merge(extents: &mut Vec<(u64, u64)>) {
-    extents.sort_by_key(|&(start, _)| start);
-    let mut i = 0;
-    while i + 1 < extents.len() {
-        if extents[i].1 >= extents[i + 1].0 {
-            extents[i].1 = std::cmp::max(extents[i].1, extents[i + 1].1);
-            extents.remove(i + 1);
-        } else {
-            i += 1;
-        }
-    }
-}
-
-/// Iterate over holes in [0, end) not covered by extents.
-fn for_each_hole(
-    extents: &[(u64, u64)],
-    end: u64,
-    mut f: impl FnMut(u64, u64) -> Result<(), BchError>,
-) -> Result<(), BchError> {
-    let mut pos = 0u64;
-    for &(start, stop) in extents {
-        if pos < start {
-            f(pos, start)?;
-        }
-        pos = stop;
-    }
-    if pos < end {
-        f(pos, end)?;
-    }
-    Ok(())
-}
-
-/// Range of bytes [start, end).
-struct Range {
-    start: u64,
-    end: u64,
-}
-
-fn align_range(r: Range, bs: u64) -> Range {
-    Range {
-        start: r.start / bs * bs,
-        end: r.end.next_multiple_of(bs),
-    }
-}
-
-fn seek_data(fd: BorrowedFd<'_>, i_size: u64, offset: u64) -> Range {
+fn seek_data(fd: BorrowedFd<'_>, i_size: u64, offset: u64) -> Range<u64> {
     use rustix::fs::{seek, SeekFrom};
     let s = match seek(fd, SeekFrom::Data(offset)) {
         Ok(s) => s,
-        Err(_) => return Range { start: 0, end: 0 },
+        Err(_) => return 0..0,
     };
     let e = seek(fd, SeekFrom::Hole(s)).unwrap_or(i_size);
-    Range { start: s, end: e }
+    s..e
 }
 
-fn seek_data_aligned(fd: BorrowedFd<'_>, i_size: u64, offset: u64, bs: u64) -> Range {
+fn seek_data_aligned(fd: BorrowedFd<'_>, i_size: u64, offset: u64, bs: u64) -> Range<u64> {
     let mut r = align_range(seek_data(fd, i_size, offset), bs);
     if r.end == 0 {
         return r;
@@ -663,21 +618,21 @@ fn seek_data_aligned(fd: BorrowedFd<'_>, i_size: u64, offset: u64, bs: u64) -> R
     r
 }
 
-fn seek_mismatch(buf1: &[u8], buf2: &[u8], mut offset: usize, len: usize) -> Range {
+fn seek_mismatch(buf1: &[u8], buf2: &[u8], mut offset: usize, len: usize) -> Range<u64> {
     while offset < len && buf1[offset] == buf2[offset] {
         offset += 1;
     }
     if offset == len {
-        return Range { start: 0, end: 0 };
+        return 0..0;
     }
     let start = offset;
     while offset < len && buf1[offset] != buf2[offset] {
         offset += 1;
     }
-    Range { start: start as u64, end: offset as u64 }
+    start as u64..offset as u64
 }
 
-fn seek_mismatch_aligned(buf1: &[u8], buf2: &[u8], offset: usize, len: usize, bs: u64) -> Range {
+fn seek_mismatch_aligned(buf1: &[u8], buf2: &[u8], offset: usize, len: usize, bs: u64) -> Range<u64> {
     let mut r = align_range(seek_mismatch(buf1, buf2, offset, len), bs);
     if r.end != 0 {
         loop {
@@ -698,7 +653,7 @@ fn copy_sync_file_range(
     dst: &mut InodeUnpacked,
     src_fd: BorrowedFd<'_>,
     src_size: u64,
-    range: &Range,
+    range: &Range<u64>,
 ) -> Result<(), BchError> {
     let block_size = fs.block_bytes();
     let mut start = range.start;
@@ -713,7 +668,7 @@ fn copy_sync_file_range(
         let mut dst_buf = io_buf(b, Flags::empty())?;
         fs.read(dst_inum, start, dst, &mut dst_buf)?;
 
-        let mut m = Range { start: 0, end: 0 };
+        let mut m = 0..0;
         loop {
             m = seek_mismatch_aligned(&src_buf, &dst_buf, m.end as usize, b, block_size);
             if m.end == 0 {
@@ -740,7 +695,7 @@ fn copy_sync_file_data(
     let block_size = fs.block_bytes();
     let mut i_sectors_delta: i64 = 0;
 
-    let mut prev = Range { start: 0, end: 0 };
+    let mut prev = 0..0;
 
     loop {
         let next = seek_data_aligned(src_fd, src_size, prev.end, block_size);
@@ -1028,7 +983,7 @@ fn first_device_total_sectors(fs: &Fs) -> u64 {
 fn reserve_old_fs_space(
     fs: &Fs,
     root_inode: &mut InodeUnpacked,
-    extents: &mut Vec<(u64, u64)>,
+    extents: &mut Ranges,
     reserve_start: u64,
 ) -> Result<(), BchError> {
     let total_sectors = first_device_total_sectors(fs);
