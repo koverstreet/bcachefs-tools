@@ -1310,15 +1310,18 @@ impl Default for AtomicError {
     }
 }
 
+#[track_caller]
 pub fn ret_to_result(ret: i32) -> Result<i32, BchError> {
     BchError::from_ret(ret.into()).map_or(Ok(ret), Err)
 }
 
+#[track_caller]
 pub fn ret_to_result_void(ret: i32) -> Result<(), BchError> {
     ret_to_result(ret).map(|_| ())
 }
 
 /// ret_to_result(), of a loff_t: a position, or a -errcode.
+#[track_caller]
 pub fn loff_to_result(ret: i64) -> Result<u64, BchError> {
     BchError::from_ret(ret).map_or(Ok(ret as u64), Err)
 }
@@ -1339,6 +1342,7 @@ pub fn ret_to_class<E: Into<BchError>>(ret: Result<(), E>) -> i32 {
 /// A pointer from C that's an ERR_PTR() on failure, and never NULL: its
 /// error, or it. An ERR_PTR() is a -errno as a pointer - one of the top
 /// MAX_ERRNO (4095) addresses.
+#[track_caller]
 pub fn errptr_to_result<T>(p: NonNull<T>) -> Result<NonNull<T>, BchError> {
     BchError::from_ret(p.as_ptr() as isize as i64).map_or(Ok(p), Err)
 }
@@ -1372,6 +1376,12 @@ mod tests {
         assert!(e.matches(c::ENOMEM));
         assert_eq!(at(e), (file!(), line));
         assert!(e.to_string().ends_with(&format!("errcode.rs:{line}")), "{e}");
+    }
+
+    #[test]
+    fn a_c_return_is_sited_where_rust_called_it() {
+        let (e, line) = (ret_to_result_void(-(c::EIO as i32)).unwrap_err(), line!());
+        assert_eq!(at(e), (file!(), line));
     }
 
     #[test]
