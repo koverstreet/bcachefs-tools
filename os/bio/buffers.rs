@@ -7,10 +7,9 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 
 use pin_init::PinInit;
-use yoke::Yoke;
 
 use super::pages::{self, BouncePool};
-use super::{buf_nr_bvecs, Bio, BioBox, BioInPlace, BioOwns, BioVecs, HasBio, Mapped};
+use super::{buf_nr_bvecs, Bio, BioBox, BioInPlace, BioOwns, BioVecs, HasBio};
 use crate::c;
 use crate::errcode::{BchError, Errcode};
 use crate::os::kernel::PAGE_SIZE;
@@ -93,7 +92,14 @@ impl<'p> Bio<Pages<'p>> {
 /// vmapped, where they aren't one already. For a buffer the CPU fills and a
 /// bio's clones write - a journal entry's: written through &mut, so never
 /// while a clone of the bio has it.
-pub struct MappedPages(Yoke<Mapped<'static>, BioBox<'static, Bio<AllocPages>>>);
+pub struct MappedPages {
+    /* first: unmapped before its pages are freed */
+    #[cfg(kernel)]
+    vmap: Option<crate::os::vmap::Vmap>,
+    at:   NonNull<u8>,
+    len:  usize,
+    bio:  BioBox<'static, Bio<AllocPages>>,
+}
 
 // its mapping is of its own pages, the vmap or where they are: they go where
 // it goes
@@ -139,23 +145,30 @@ impl MappedPages {
             })
         })?;
 
-        let m = Yoke::<Mapped<'static>, _>::try_attach_to_cart(bio, |b: &Bio<AllocPages>| {
-            HasBio::bio(b).range().map().ok_or(BchError::from(Errcode::ENOMEM_bio_buffers_map))
-        })?;
-        #[cfg(kernel)]
-        if let Mapped::Vmap { offset, .. } = m.get() {
-            assert!(*offset == 0, "alloc_pages()'s pages, vmapped {offset} bytes into the first");
-        }
-        Ok(MappedPages(m))
+        let map = HasBio::bio(&*bio).range().map().ok_or(BchError::from(Errcode::ENOMEM_bio_buffers_map))?;
+        let (at, len) = (map.data().as_ptr(), map.data().len());
+        Ok(MappedPages {
+            #[cfg(kernel)]
+            vmap: match map {
+                super::Mapped::InPlace(_) => None,
+                super::Mapped::Vmap { vmap, offset, .. } => {
+                    assert!(offset == 0, "alloc_pages()'s pages, vmapped {offset} bytes into the first");
+                    Some(vmap)
+                }
+            },
+            at: NonNull::new(at).expect("a mapping at NULL"),
+            len,
+            bio,
+        })
     }
 
     /// Where it's mapped as one: the vmap, or where its pages already are.
     fn data(&self) -> NonNull<u8> {
-        NonNull::new(self.0.get().data().as_ptr()).expect("a mapping at NULL")
+        self.at
     }
 
     pub fn len(&self) -> usize {
-        self.0.get().data().len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
@@ -184,7 +197,7 @@ impl MappedPages {
     /// Its bio, over all of it: to write some of it from, by clones that
     /// borrow it - a write's, which only read the pages.
     pub(crate) fn bio(&self) -> &Bio {
-        HasBio::bio(&**self.0.backing_cart())
+        HasBio::bio(&*self.bio)
     }
 }
 
