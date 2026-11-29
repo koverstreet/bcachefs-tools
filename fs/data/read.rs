@@ -106,7 +106,7 @@ use crate::util::alloc::{flags, init_with, AllocGfp, Flags, Box, Global};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
-use crate::util::rcu::{read_lock, RcuHead, RcuMember};
+use crate::util::rcu::{read_lock, Detach, RcuHead, RcuMember};
 use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
 use crate::util::task::{exclusive_size, requeue, waiter, Join, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
 use crate::os::workqueue::Queue;
@@ -171,13 +171,15 @@ pub struct RbioHdr {
 /// B is what its bio owns: nothing, or a page cache extent's folios - read as
 /// the plain Rbio (erased()).
 #[pin_data]
-#[derive(MaybeZeroable, TypeInfo, RcuHead)]
+#[derive(MaybeZeroable, TypeInfo, RcuHead, Detach)]
 #[repr(C)]
 pub struct Rbio<B: BioOwns = Data> {
     pub hdr: RbioHdr,
     /// The async object list's walk may be reading it
     #[rcu_head]
     rcu:     RcuMember<RcuHead>,
+    /// From its first fragment's start, till it's freed
+    listed:  AsyncObjSlot,
     #[pin]
     pub bio: BioLend<B>,
 }
@@ -286,12 +288,18 @@ impl<B: BioOwns> Rbio<B> {
                 err_report,
             },
             rcu: RcuMember::default(),
+            listed: AsyncObjSlot::none(),
             bio <- BioLend::new(bio),
         }? BchError)
     }
 }
 
 impl Rbio {
+    /// On the rbio list, till it's freed.
+    pub(crate) fn list(&self, fs: &Fs) {
+        unsafe { self.listed.list(fs, self) }
+    }
+
     #[cold]
     fn state_to_text(&self, out: &mut Printbuf, flags: Option<F>) {
         if out.nr_tabstops() == 0 {
@@ -490,8 +498,6 @@ pub fn pools_exit(q: &Quiesced<'_>) {
 }
 
 pub(crate) struct Fragment<'r> {
-    /* first, to be dropped before the bio it lists */
-    listed: AsyncObjSlot,
     kind:   Kind<'r>,
     ca:     Option<DevIoRef<DevReadRefKind>>,
     plan:   Plan,
@@ -511,8 +517,8 @@ impl BioSubmit for Fragment<'_> {
 
 impl<'r> Fragment<'r> {
     fn new(fs: &'r Fs, kind: Kind<'r>, plan: Plan, dst: Dst<'r>) -> Self {
-        let listed = unsafe { AsyncObjSlot::new(fs, kind.rbio()) };
-        Fragment { listed, kind, ca: None, plan, dst, fs }
+        kind.rbio().list(fs);
+        Fragment { kind, ca: None, plan, dst, fs }
     }
 
     /// Its bio's position, after its IO's advanced it: where it read from, its
@@ -578,8 +584,7 @@ impl<'r> Fragment<'r> {
     /// Its bio and what's the filesystem's given back: the read it was of,
     /// given back too.
     fn free(self, ret: Result<(), BchError>) -> &'r Rbio {
-        let Fragment { listed, kind, ca, plan, .. } = self;
-        drop(listed);
+        let Fragment { kind, ca, plan, .. } = self;
         drop(ca);
 
         let (read, promote) = match kind {

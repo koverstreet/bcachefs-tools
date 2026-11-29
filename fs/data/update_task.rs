@@ -46,7 +46,7 @@ use crate::os::workqueue::Queue;
 use crate::util::alloc::Global;
 use crate::util::gather::Gather;
 use crate::util::task::{waiter, Exclusive, Resume, Spawn, TaskList, TaskSlot};
-use crate::util::rcu::RcuDropMember;
+use crate::util::rcu::{Detach, RcuDropMember};
 use crate::util::Printbuf;
 use core::cell::UnsafeCell;
 use core::future::Future;
@@ -160,8 +160,7 @@ impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
             u.init(t, iter, moving, wp, io_opts, data_opts, btree, k)?
         };
         // SAFETY: the box's home, pinned
-        let listed = unsafe { AsyncObjSlot::new(t.fs(), &*up) };
-        *up.as_mut().project().listed = listed;
+        unsafe { up.listed.list(t.fs(), &*up) };
 
         Ok(Ready { slot: self.slot, on: self.on, held })
     }
@@ -267,11 +266,20 @@ impl PinnedDrop for Update {
     }
 }
 
+/// Off the lists before its drop's grace period: it, and its read - zeroed,
+/// for an update never init()ed, on none.
+impl Detach for Update {
+    fn detach(&self) {
+        self.listed.detach();
+        unsafe { &(*self.u.get().cast::<DataUpdate>()).rbio }.detach();
+    }
+}
+
 // SAFETY: the task is dropped and its memory freed a grace period after it's
 // done, its key buffer with it. A promote's to_text() also reads the
-// parent read while read_done isn't set - which races with the read
-// completing just after: the XXX at the top of async_objs.rs. A mover's
-// doesn't read its context, which isn't freed a grace period after it's done
+// parent read while read_done isn't set - an Rbio, freed a grace period on
+// too. A mover's doesn't read its context, which isn't freed a grace period
+// after it's done
 unsafe impl AsyncObj for Update {
     const LIST: AsyncObjKind = AsyncObjKind::data_update;
 
@@ -319,8 +327,8 @@ impl Body<'_> {
     /// Takes the update off its async object list, and exit()s it with what
     /// it held.
     pub fn exit(self, ret: Result<(), BchError>) {
-        let Body { mut up, held } = self;
-        *up.as_mut().project().listed = AsyncObjSlot::none();
+        let Body { up, held } = self;
+        up.listed.unlist();
         up.data_mut().exit(held, ret)
     }
 }

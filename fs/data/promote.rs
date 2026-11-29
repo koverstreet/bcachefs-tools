@@ -26,7 +26,7 @@ use crate::data::ptrs::IoFailures;
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data::read::Rbio;
 use crate::data::update_task::{self, AwaitingRead, Body, ReadBody};
-use crate::debug::{async_objs::AsyncObjSlot, trace::events};
+use crate::debug::trace::events;
 use crate::fs::{Fs, WriteRef};
 use crate::prt;
 use crate::os::{kernel::{current_id, local_clock, num_online_cpus}, workqueue::Queue};
@@ -86,12 +86,11 @@ impl Drop for InFlight {
 #[in_place(PromoteFut)]
 pub(crate) async fn run<'h>(mut u: Body<'h>, start_time: u64) {
     let fs = u.op.fs();
-    let listed = unsafe { AsyncObjSlot::new(fs, &u.rbio) };
+    u.rbio.list(fs);
 
     let read = u.read();
     u.read_done.store(true, Relaxed);
     if read.ret.is_err() {
-        drop(listed);
         return u.exit(Err(fs.err(Errcode::EIO_promote_read)));
     }
     {
@@ -101,7 +100,6 @@ pub(crate) async fn run<'h>(mut u: Body<'h>, start_time: u64) {
 
     let _ = u.write(read, None, Resume::queue(fs.promote_wq())).await;
     fs.times.get(TimeStat::data_promote as usize).update(start_time);
-    drop(listed);
     u.exit(Ok(()));
 }
 
