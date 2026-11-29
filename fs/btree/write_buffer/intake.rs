@@ -3,7 +3,7 @@
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use crate::alloc::accounting::{self, DiskAccountingPos, DiskAccountingType};
-use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BkeyVMut};
+use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
 use crate::btree::write_buffer::flush::move_keys_from_inc_to_flushing;
 use crate::btree::write_buffer::keys::{wb_key_u64s, KeysLiveWriter, WbKeys};
 use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, AccountingKey, Buf,
@@ -220,7 +220,7 @@ impl<'a> Intake<'a> {
          * compact / sort — run with inc.lock held).
          */
         for i in self.btree(WbBtree::accounting).inc.accounting.iter_mut() {
-            (&mut &mut i.k).val_bytes_mut().fill(0);
+            (&mut i.k).arm::<accounting::Accounting>().expect("an accounting key").v_mut().d.fill(0);
         }
     }
 
