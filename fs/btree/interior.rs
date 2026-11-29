@@ -12,7 +12,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, SeqCst}};
-use crate::alloc::{capacity::DiskReservation, foreground::{OpenBucket, OpenBuckets}};
+use crate::alloc::{capacity::DiskReserved, foreground::{OpenBucket, OpenBuckets}};
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyV};
 use crate::btree::cache::OwnedNode;
 use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitOpts, TransAttempt, Watermark};
@@ -386,7 +386,7 @@ pub(crate) struct BtreeUpdate {
      * are all persistent and reachable:
      */
     journal:      Pin,
-    disk_res:     DiskReservation<'static>,
+    disk_res:     DiskReserved,
     owned:        RefCell<Owned>,
     /*
      * The update's alone until done(): btree_node_update_key() reaches it
@@ -775,7 +775,7 @@ impl<'t> InteriorUpdate<'t> {
             new_key_u64s,
             pending:      AtomicU32::new(1),
             journal:      Pin::noflush(),
-            disk_res:     DiskReservation::new(fs_ref),
+            disk_res:     DiskReserved::default(),
             owned <- RefCell::init(init!(Owned {
                 reserve      <- init_zeroed(),
                 taken        <- init_zeroed(),
@@ -998,7 +998,7 @@ fn update_free(fs: &Fs, owner: UpdateBox) {
 
     fs.journal.pin_drop(&u.journal);
     fs.journal.pin_flush(&u.journal);
-    u.disk_res.put();
+    u.disk_res.put(fs);
     u.reserve_put();
 
     fs.times.get(TimeStat::btree_interior_update_total as usize).update(u.start_time);

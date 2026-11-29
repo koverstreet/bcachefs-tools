@@ -674,7 +674,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     let ret = {
         let mut i = ns.lock();
         i.make_bufs(fs, MemWait::Never)
-            .and_then(|()| if narrowing { i.reserve_parity(ns.fs_ref(), ReservationFlags::empty()) } else { Ok(()) })
+            .and_then(|()| if narrowing { i.reserve_parity(fs, ReservationFlags::empty()) } else { Ok(()) })
     }.and_then(|()| trans.lockrestart_do(|t| stripe_idx_alloc(t, &mut ns.lock())));
     if let Err(e) = ret {
         discard_held(fs, b);
@@ -720,7 +720,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
 
     if !narrowing {
         // NOFAIL: it doesn't fail
-        let _ = i.reserve_parity(ns.fs_ref(), ReservationFlags::nofail);
+        let _ = i.reserve_parity(fs, ReservationFlags::nofail);
     }
 
     // As ec_old_stripe_read(), for an old stripe the caller has already read,

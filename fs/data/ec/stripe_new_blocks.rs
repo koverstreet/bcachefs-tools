@@ -25,7 +25,7 @@ use crate::data::ec::trigger::ec_stripe_mem_alloc;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::types::Align8U64;
-use crate::util::{backref::BackRef, rcu::read_lock, vstructs::Validated};
+use crate::util::{rcu::read_lock, vstructs::Validated};
 use crate::data_structures::bitmap::Bitmap;
 use core::sync::atomic::Ordering;
 use crate::format::{Btree, DataType, BKEY_PTRS_MAX, BKEY_VAL_U64s_MAX, CsumType};
@@ -473,16 +473,17 @@ fn alloc_or_reuse_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, dev
 /// @s, unless it is already: a slot, buckets from @dev_stripe, the disk
 /// reservation for its parity, and its buckets in the table of new stripes'.
 pub(crate) fn stripe_alloc_or_reuse(t: &TransAttempt<'_, '_>, req: &mut alloc_request,
-                                    dev_stripe: &EcDevStripeState, s: &mut InternalGuard<'_>,
-                                    stripe_fs: &BackRef<Fs>) -> Result<(), BchError> {
+                                    dev_stripe: &EcDevStripeState, s: &mut InternalGuard<'_>)
+    -> Result<(), BchError>
+{
     if s.slot_claim.is_none() {
         stripe_idx_alloc(t, s)?;
     }
     alloc_or_reuse_buckets(t, req, dev_stripe, s)?;
 
-    if s.res.as_ref().is_none_or(|r| r.sectors() == 0) {
+    if s.res.sectors() == 0 {
         // NOFAIL: it doesn't fail
-        let _ = s.reserve_parity(stripe_fs, ReservationFlags::nofail);
+        let _ = s.reserve_parity(t.fs(), ReservationFlags::nofail);
     }
 
     t.allocate_dropping_locks(|| {

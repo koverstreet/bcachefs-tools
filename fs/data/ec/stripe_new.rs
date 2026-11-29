@@ -135,7 +135,7 @@
 //! takes new_stripes' holding the stripe's.
 
 use crate::alloc::buckets::{bucket_to_u64, ReservationFlags};
-use crate::alloc::capacity::DiskReservation;
+use crate::alloc::capacity::DiskReserved;
 use crate::alloc::foreground::{EcOpenBucket, OpenBucket, OpenBucketRef, Watermark};
 use crate::btree::bkey::{pos, BkeyV};
 use crate::alloc::write_point::WritePointLocked;
@@ -326,8 +326,8 @@ pub(crate) struct Internal {
     pub(crate) allocated:           bool,
 
     pub(crate) blocks:           [Slot; MAX_BLOCKS],
-    /// Its parity's, once reserve_parity()'s made it
-    pub(crate) res:              Option<DiskReservation<'static>>,
+    /// Its parity's reservation, reserve_parity()'s: put by release()
+    pub(crate) res:              DiskReserved,
 
     /// Its buckets in ec.stripes_new_buckets: buckets_add()'s
     buckets:                     ArrayVec<u64, MAX_BLOCKS>,
@@ -548,7 +548,7 @@ impl Internal {
             watermark,
             allocated:           false,
             blocks:              Default::default(),
-            res:                 None,
+            res:                 DiskReserved::default(),
             buckets:             ArrayVec::new(),
             new_stripe           <- StripeKey::empty(),
             new_buf:             None,
@@ -596,14 +596,10 @@ impl Internal {
 
     /// Its parity's disk reservation: the stripe's sectors for each parity
     /// block, which a full stripe's data was reserved without.
-    pub(crate) fn reserve_parity(&mut self, stripe_fs: &BackRef<Fs>, flags: ReservationFlags)
-        -> Result<(), BchError>
-    {
+    pub(crate) fn reserve_parity(&mut self, fs: &Fs, flags: ReservationFlags) -> Result<(), BchError> {
         let v = self.new_stripe.stripe().v();
         let (sectors, nr_parity) = (v.sectors.get().into(), v.nr_redundant.into());
-        // SAFETY: into a stripe being made - an Internal is only ever a
-        // StripeNew's - which the filesystem drains before it goes
-        self.res.get_or_insert_with(|| DiskReservation::new(unsafe { stripe_fs.get() })).add(sectors, nr_parity, flags)
+        self.res.add(fs, sectors, nr_parity, flags)
     }
 
     /// Its blocks' buckets into ec.stripes_new_buckets, for reconcile to
@@ -655,7 +651,7 @@ impl StripeNew {
         // written to is free once it is, and can be had by the next stripe
         s.buckets_del(fs);
         s.blocks = Default::default();
-        s.res = None;
+        s.res.put(fs);
 
         if let Some(claim) = s.slot_claim.take() {
             claim.put(fs);

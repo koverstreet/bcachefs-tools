@@ -7,7 +7,7 @@
 
 use core::ptr;
 use crate::alloc::buckets::ReservationFlags;
-use crate::alloc::capacity::DiskReservation;
+use crate::alloc::capacity::DiskReserved;
 use crate::alloc::disk_groups::Target;
 use crate::alloc::foreground::{alloc_request, AllocWait, OpenBuckets};
 use crate::alloc::write_point::WritePointSpecifier;
@@ -82,7 +82,7 @@ pub(super) fn set_range(b: &BtreeNode, contents: &mut NodeContents, min: Bpos, m
 /// Not inlined: its device iterators aren't needed in the frame a node's
 /// allocation runs under.
 #[inline(never)]
-fn can_use_btree_node(fs: &Fs, res: &DiskReservation<'_>, target: u32, k: BkeySC<'_>) -> bool {
+fn can_use_btree_node(fs: &Fs, res: &DiskReserved, target: u32, k: BkeySC<'_>) -> bool {
     let k = k.arm::<BtreePtrs>().expect("a btree node pointer");
 
     if !k.devs_rw(fs) {
@@ -127,7 +127,7 @@ impl<'t> InteriorUpdate<'t> {
             ReservationFlags::empty()
         };
 
-        self.disk_res.add((nr_nodes[0] + nr_nodes[1]) as u64 * u64::from(fs.btree_sectors()),
+        self.disk_res.add(fs, (nr_nodes[0] + nr_nodes[1]) as u64 * u64::from(fs.btree_sectors()),
                           u32::from(fs.opts.metadata_replicas.get()), disk_res_flags)?;
 
         let target = [target, fs.opts.metadata_target.get().into(), fs.opts.foreground_target.get().into()]

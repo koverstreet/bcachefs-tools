@@ -4,7 +4,7 @@
 //! folding its new data blocks into the parity as they're written till it's
 //! in flight, creating the stripe, and tearing it down - see stripe_new.rs.
 
-use crate::alloc::{capacity::DiskReservation, foreground::Watermark};
+use crate::alloc::{capacity::{DiskReservation, DiskReserved}, foreground::Watermark};
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts, TransAttempt,
                          UpdateTriggerFlags};
@@ -286,7 +286,7 @@ struct Working {
     /// The new data blocks folded into it
     zipped:          u32,
     reuse:           Option<KBox<Reuse>>,
-    res:             Option<DiskReservation<'static>>,
+    res:             DiskReserved,
     /// The new blocks moved from the old stripe, to be written
     moving:          StripeBlockMask,
     old_block_map:   ArrayVec<u8, MAX_BLOCKS>,
@@ -303,7 +303,7 @@ impl Working {
             parity:         None,
             zipped:         0,
             reuse:          None,
-            res:            None,
+            res:            DiskReserved::default(),
             moving          <- init_zeroed(),
             old_block_map:  ArrayVec::new(),
             allocated:      false,
@@ -464,10 +464,7 @@ async fn create_with_iorefs(fs: &Fs, s: &StripeNew, w: &mut Working, fold: Resul
     let watermark = create_watermark(*watermark);
     let opts = CommitOpts::new().watermark(watermark).flags(CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC);
 
-    let res = match res.take() {
-        Some(res) => res,
-        None      => DiskReservation::new(fs),
-    };
+    let res = DiskReservation { c: fs, r: core::mem::take(res) };
     fs.trans_commit_do(Some(&res), opts, |t| {
         stripe_key_update(t, new)?;
         logged_ops::start(t, op.as_mut())
