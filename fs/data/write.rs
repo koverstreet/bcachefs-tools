@@ -740,7 +740,7 @@ use crate::types::NeBytes;
 use crate::locking::MemallocFlags;
 use crate::debug::trace::events;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
-use crate::os::bio::{Bio, BioBox, BioOwns, BioRange, BioVecs, Buffer, Pages, SetAlloc, Typed};
+use crate::os::bio::{Bio, BioBox, BioHead, BioOwns, BioRange, BioSubmit, BioVecs, Buffer, Pages, SetAlloc, Typed};
 use crate::os::kernel::{local_clock, unlikely, WRITE};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::refcount::TryRefcount;
@@ -1364,19 +1364,19 @@ fn next_extent<'s>(op: &mut Op, data: &mut BioRange<'s>, opf: u32, update: Optio
 }
 
 /// A pass's extents - as many as its write point and open buckets take -
-/// allocated and written out from @data, a position in the write's bio, of
-/// @opf, advanced past them: each one's replicas submitted into @io, its own
-/// bio, if it has one, kept in @owned till they're done. @in_caller: in its
+/// allocated and written out from @data, a position in the write's bio - @src
+/// its head - advanced past them: each one's replicas submitted into @io, its
+/// own bio, if it has one, kept in @owned till they're done. @in_caller: in its
 /// caller's context, where it waits on the allocator. @stuck: its last wait
 /// on the allocator ran out allocator_stuck_timeout - blocked again, it's
 /// reported.
 #[allow(clippy::too_many_arguments)]
-async fn write_pass<'s>(op: &mut Op, data: &mut BioRange<'s>, opf: u32, update: Option<&DataUpdateIndex>,
+async fn write_pass<'s>(op: &mut Op, src: &mut BioHead, data: &mut BioRange<'s>, update: Option<&DataUpdateIndex>,
                         in_caller: bool, stuck: bool, retried_for_encoded: &mut bool,
                         owned: &mut impl Iterator<Item = &'s mut Option<ExtentBio>>,
                         io: &mut InFlight<'s>, at: Resume<'_>) -> Pass {
     let mut pass = Pass { wp: None, blocked: None };
-    let opf = opf | write_opf(op);
+    let opf = src.opf() | write_opf(op);
 
     loop {
         let key_to_write_offset = op.insert_keys.u64s();
@@ -1401,12 +1401,15 @@ async fn write_pass<'s>(op: &mut Op, data: &mut BioRange<'s>, opf: u32, update: 
             op.set(w::submitted);
         }
 
-        let range = match written {
-            ExtentData::InPlace(r) => r,
-            ExtentData::Own(b)     => owned.next().expect("more extents in a pass than it holds").insert(b).range(),
+        let (src, range) = match written {
+            ExtentData::InPlace(r) => (&mut *src, r),
+            ExtentData::Own(b)     => {
+                let slot = owned.next().expect("more extents in a pass than it holds");
+                slot.insert(b).bio_mut().split()
+            }
         };
         let k = op.insert_keys.iter_from(key_to_write_offset).next().expect("a write with no key");
-        io.submit::<DevWriteRefKind>(range, opf, DataType::user, k, Refs::Get, at).await;
+        io.submit::<DevWriteRefKind>(src, range, opf, DataType::user, k, Refs::Get, at).await;
 
         /* a reserve's memory is the next extent's only once this one's done */
         if !more || reserved {
@@ -1466,10 +1469,9 @@ async fn __write(op: &mut Op, wbio: &mut WriteBio<'_>, of: WriteFor<'_>, at: Res
 
         let (pass, pos) = {
             let mut owned: Owned = [const { None }; BKEY_PTRS_MAX as usize];
-            let bio = wbio.bio_mut();
-            let (mut data, opf) = (bio.range(), bio.opf());
+            let (src, mut data) = wbio.bio_mut().split();
             let mut io = InFlight::new(fs);
-            let pass = write_pass(op, &mut data, opf, update, in_caller, stuck, &mut retried_for_encoded,
+            let pass = write_pass(op, src, &mut data, update, in_caller, stuck, &mut retried_for_encoded,
                                   &mut owned.iter_mut(), &mut io, at).await;
             /* failed before finding a write point: nothing submitted, nothing to wait for */
             if let Some(wp) = pass.wp {

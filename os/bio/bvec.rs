@@ -99,20 +99,20 @@ impl<H: FolioHold> Bio<Holds<H>> {
     /// failing as reserve_bvecs() does, @v dropped.
     pub fn push(&mut self, v: Bvec<H>) -> Result<(), BchError> {
         let len = v.len();
-        super::reserve_bvecs(&mut self.vecs, 1)?;
-        self.vecs.push(v).expect("a bvec, reserved");
-        self.sync(self.bio.bi_iter.bi_size + len);
+        super::reserve_bvecs(&mut self.data.vecs, 1)?;
+        self.data.vecs.push(v).expect("a bvec, reserved");
+        self.sync(self.bio.0.bi_iter.bi_size + len);
         Ok(())
     }
 
     pub fn vecs(&self) -> &[Bvec<H>] {
-        &self.vecs
+        &self.data.vecs
     }
 
     /// Its bvecs dropped - what they own given back - and its position
     /// emptied with them.
     pub fn release(&mut self) {
-        self.vecs.clear();
+        self.data.vecs.clear();
         self.sync(0);
     }
 

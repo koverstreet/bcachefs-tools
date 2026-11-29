@@ -39,7 +39,7 @@ use crate::journal::pins::PinsRead;
 use crate::journal::reclaim::JournalSpaceFrom::journal_space_discarded;
 use crate::journal::validate::jset_validate;
 use crate::locking::{ExclusiveGuard, Guard as _, LockedBy, MemallocFlags, Mutex, Noio};
-use crate::os::bio::{BioRange, MappedPages};
+use crate::os::bio::{BioHead, BioRange, MappedPages};
 use crate::os::kernel::{jiffies, ktime_get_real_seconds, local_clock, msecs_to_jiffies,
     time_after_eq, unlikely, WRITE};
 use crate::os::workqueue::{Own, Queue};
@@ -76,9 +76,9 @@ impl JsetBuf {
         Ok(DstRoom::from_storage(Box::into_unflagged(Box::init_in(init_with(|| pages), Global.with_flags(gfp))?)))
     }
 
-    /// The bio its first @bytes are written from - by clones, which borrow it.
-    pub fn bio_range(&self, bytes: u32) -> BioRange<'_> {
-        self.storage().bio().range().take(bytes)
+    /// The bio it's written from, split: by clones, which borrow the range.
+    pub fn split(&mut self) -> (&mut BioHead, BioRange<'_>) {
+        self.storage_mut().split()
     }
 
     pub fn size(&self) -> u32 {
@@ -1333,12 +1333,12 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
         }
 
         let Allocated { key, mut cas, separate_flush } = a;
-        let data = &written.data;
-        let (opf, bytes) = write_opf(fs, data, &key, separate_flush);
+        let (opf, bytes) = write_opf(fs, &written.data, &key, separate_flush);
         // the replicas are clones of the buffer's bio, from the journal's own set:
         // they don't wait behind data writes'
         let mut io = InFlight::with(fs, |ca| &ca.journal.bio_set, IOPRIO_RT);
-        io.submit::<DevWriteRefKind>(data.bio_range(bytes), opf, DataType::journal, &key, Refs::Given(&mut cas),
+        let (head, range) = written.data.split();
+        io.submit::<DevWriteRefKind>(head, range.take(bytes), opf, DataType::journal, &key, Refs::Given(&mut cas),
                                      Resume::queue(wq)).await;
         let errs = io.wait(Resume::INLINE).await;
         written.note_failed(fs, errs.failed(), false);

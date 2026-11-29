@@ -243,6 +243,10 @@ impl<T: ?Sized, B: ?Sized + Storage> DstRoom<T, B> {
     pub fn storage(&self) -> &B {
         &self.buf
     }
+
+    pub fn storage_mut(&mut self) -> &mut B {
+        &mut self.buf
+    }
 }
 
 impl<T: ?Sized + SelfSized, B: ?Sized + Storage> DstRoom<T, B> {

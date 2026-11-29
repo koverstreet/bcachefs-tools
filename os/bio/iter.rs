@@ -22,7 +22,6 @@ use core::ptr::NonNull;
 
 use super::{Bio, BioData};
 use crate::util::alloc::{Alloc, Box};
-use crate::util::place::Contained;
 use crate::util::volatile::VolatileSlice;
 use crate::c;
 use crate::os::kernel::PAGE_SIZE;
@@ -84,8 +83,8 @@ unsafe fn chunk_at(page: NonNull<c::page>, offset: u32, len: u32) -> (At, u32) {
 }
 
 /// # Invariants
-/// @iter is a position of @bio: within its bvecs, bi_size bytes of them
-/// after it.
+/// @iter is a position of @data, a bio's bvecs - its own, or a clone's
+/// source's: within them, bi_size bytes of them after it.
 #[derive(Clone, Copy)]
 pub struct BioRange<'a> {
     pub(super) data: &'a BioData,
@@ -93,12 +92,9 @@ pub struct BioRange<'a> {
 }
 
 impl<'a> BioRange<'a> {
-    pub(super) fn bio(&self) -> &Bio {
-        self.data.container()
-    }
-
+    /// Whether it's of @bio's bvecs - a clone's, its source's.
     pub fn is_of(&self, bio: &Bio) -> bool {
-        core::ptr::eq(self.bio(), bio)
+        core::ptr::eq(self.data, bio.data.table())
     }
 
     pub fn len(&self) -> u32 {
@@ -132,13 +128,10 @@ impl<'a> BioRange<'a> {
     }
 
     /// @bytes from where it starts, shorter or longer: the bytes a bio's
-    /// buffer has past its data, a decoded extent's. Panics past its bio's
-    /// bvecs, or on a clone's, whose aren't its own.
+    /// buffer has past its data, a decoded extent's. Panics past its bvecs.
     pub fn resize(mut self, bytes: u32) -> Self {
-        let bio = self.bio();
-        assert!(!bio.cloned(), "resizing a range of a clone: its bvecs are its parent's");
-        let room = (self.iter.bi_idx..u32::from(bio.nr_vecs())).map(|i| bio.bvec(i).bv_len).sum::<u32>()
-            - bi_offset!(self.iter);
+        let rest = self.data.vecs.get(self.iter.bi_idx as usize..).unwrap_or_default();
+        let room = rest.iter().map(|bv| bv.bv_len).sum::<u32>() - bi_offset!(self.iter);
         assert!(bytes <= room, "resizing a bio range to {bytes} bytes: its bio has {room} from it");
         self.iter.bi_size = bytes;
         self
@@ -250,7 +243,7 @@ impl<'a> BioRange<'a> {
     /// __bvec_iter_bvec()
     fn bvec(&self) -> c::bio_vec {
         debug_assert!(!self.is_empty());
-        self.bio().bvec(self.iter.bi_idx)
+        self.data.bvec(self.iter.bi_idx)
     }
 
     /// mp_bvec_iter_offset(): past the bvec's first page, if it spans pages

@@ -17,7 +17,7 @@ use crate::data::ptrs::{crc_is_encoded, extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteFor, WriteOp,
     WriteFlags as w};
 use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
-use crate::os::{bio::{Bio, BioRange}, kernel::unlikely};
+use crate::os::{bio::{Bio, BioHead, BioRange}, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::{Dev, Fs};
 use crate::format::{Btree, DataType, BkeyType, BKEY_PTRS_MAX, REPLICAS_MAX};
@@ -302,10 +302,10 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, data: &mut BioR
 }
 
 /// A pass of the op's in-place write, as write_pass() is of a cow write's:
-/// its extents, from @data, a position in its bio, written - true if it
-/// stopped with @extents full, for the next pass to go on from. What waiting
-/// it does is resumed @at.
-async fn nocow_write_pass<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32, at: Resume<'_>)
+/// its extents, from @data, a position in its bio, @src its head, written -
+/// true if it stopped with @extents full, for the next pass to go on from.
+/// What waiting it does is resumed @at.
+async fn nocow_write_pass<'a>(op: &mut Op, src: &mut BioHead, data: &mut BioRange<'a>, at: Resume<'_>)
     -> (bool, ReplicaErrs)
 {
     let mut extents = NocowExtents::new();
@@ -322,13 +322,14 @@ async fn nocow_write_pass<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32, at
     });
 
     /* what was taken before an error is written still: its buckets are locked */
-    let mut opf = opf | c::req_op_REQ_OP_WRITE;
+    let mut opf = src.opf() | c::req_op_REQ_OP_WRITE;
     if op.has(w::flush) {
         opf |= c::REQ_FUA;
     }
     let mut io = InFlight::new(op.fs());
     for e in extents.iter_mut() {
-        io.submit::<DevWriteRefKind>(e.data, opf, DataType::user, &e.k, Refs::Nocow(&mut e.cas[..e.nr]), at).await;
+        let refs = Refs::Nocow(&mut e.cas[..e.nr]);
+        io.submit::<DevWriteRefKind>(&mut *src, e.data, opf, DataType::user, &e.k, refs, at).await;
     }
     (more, io.wait(at).await)
 }
@@ -353,8 +354,8 @@ pub(crate) async fn nocow_write(op: &mut Op, wbio: &mut Bio, of: WriteFor<'_>,
          */
         let at = Resume::queue(index_update_wq(op));
         let (more, errs, pos) = {
-            let (mut data, opf) = (wbio.range(), wbio.opf());
-            let (more, errs) = nocow_write_pass(op, &mut data, opf, at).await;
+            let (src, mut data) = wbio.split();
+            let (more, errs) = nocow_write_pass(op, src, &mut data, at).await;
             (more, errs, data.pos())
         };
         wbio.set_iter(pos);

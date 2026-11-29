@@ -1364,8 +1364,9 @@ impl<'r> Planned<'r, '_> {
                     Rbio::fragment(orig, b.init_from(|bio| Pages::fill(bio, &fs.bio_bounce, bs, size, size, gfp)))
                 })?)
             }
-            How::Clone => Kind::Clone(orig, BioBox::new_in(&*FRAGMENT_CLONES, bvecs, 0, 0,
-                                                           |b| Rbio::fragment(orig, b.clone_of(range)))?),
+            How::Clone => Kind::Clone(orig, BioBox::new_in(&*FRAGMENT_CLONES, bvecs, 0, 0, |b| {
+                Rbio::fragment(orig, b.clone_of(orig.bio().head(), range))
+            })?),
             How::Own => Kind::Own(orig.lend()),
         };
 
@@ -1419,7 +1420,8 @@ impl<'r> Planned<'r, '_> {
                 pin_init!(FragmentBio { rbio <- Rbio::fragment(orig, b.init()) }? BchError)
             }),
             None => TaskSlot::exclusive_bio_in(home, &FRAGMENT_BVECS, 0, 0, |b| {
-                pin_init!(FragmentBio { rbio <- Rbio::fragment(orig, b.clone_of(range)) }? BchError)
+                let clone = b.clone_of(orig.bio().head(), range);
+                pin_init!(FragmentBio { rbio <- Rbio::fragment(orig, clone) }? BchError)
             }),
         }?;
         let bs = fs.opts().block_size.get().into();

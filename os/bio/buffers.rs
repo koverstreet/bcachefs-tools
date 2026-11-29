@@ -9,7 +9,7 @@ use core::ptr::NonNull;
 use pin_init::PinInit;
 
 use super::pages::{self, BouncePool};
-use super::{buf_nr_bvecs, Bio, BioBox, BioInPlace, BioOwns, BioVecs, HasBio};
+use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVecs, HasBio};
 use crate::c;
 use crate::errcode::{BchError, Errcode};
 use crate::os::kernel::PAGE_SIZE;
@@ -31,13 +31,14 @@ impl<'p> Pages<'p> {
     pub fn fill(bio: &mut Bio, pool: &'p BouncePool, bs: u32, size: usize, at_least: usize, gfp: Flags)
         -> Result<Self, BchError>
     {
-        assert!(bio.vecs.is_empty(), "bouncing into a bio with {} bvecs already: freed as pages, after", bio.vecs.len());
-        let ret = pages::alloc_pages_pool(pool, &mut bio.vecs, bs, size, at_least, gfp);
+        assert!(bio.data.vecs.is_empty(), "bouncing into a bio with {} bvecs already: freed as pages, after",
+                bio.data.vecs.len());
+        let ret = pages::alloc_pages_pool(pool, &mut bio.data.vecs, bs, size, at_least, gfp);
         if ret.is_err() {
-            unsafe { pages::free_pages_pool(Some(pool), &mut bio.vecs) };
+            unsafe { pages::free_pages_pool(Some(pool), &mut bio.data.vecs) };
         }
         /* the pool's whole elements may come to more */
-        let covers = pages::vecs_len(&bio.vecs).min(if matches!(ret, Ok(true)) { at_least } else { size });
+        let covers = pages::vecs_len(&bio.data.vecs).min(if matches!(ret, Ok(true)) { at_least } else { size });
         bio.sync(covers as u32);
         Ok(Self { pool, used_pool: ret? })
     }
@@ -45,7 +46,7 @@ impl<'p> Pages<'p> {
     /// What it holds freed, from @bio, which they were put on beside it, not
     /// owned by it: a fragment task's home's.
     pub fn free_from(self, bio: &mut Bio) {
-        unsafe { pages::free_pages_pool(Some(self.pool), &mut bio.vecs) };
+        unsafe { pages::free_pages_pool(Some(self.pool), &mut bio.data.vecs) };
         bio.sync(0);
     }
 
@@ -70,8 +71,8 @@ impl<'p> Bio<Pages<'p>> {
     /// data update's, whose write is of it.
     pub fn new(pool: &'p BouncePool, bs: u32, size: usize, gfp: Flags) -> impl PinInit<Self, BchError> + 'p {
         BioInPlace::own(pages::nr_vecs(size), 0, move |at| at.init_from(move |b| {
-            if let Err(e) = pages::alloc_pages(&mut b.vecs, bs, size, gfp) {
-                unsafe { pages::free_pages_pool(Some(pool), &mut b.vecs) };
+            if let Err(e) = pages::alloc_pages(&mut b.data.vecs, bs, size, gfp) {
+                unsafe { pages::free_pages_pool(Some(pool), &mut b.data.vecs) };
                 return Err(e);
             }
             b.sync(size as u32);
@@ -82,7 +83,7 @@ impl<'p> Bio<Pages<'p>> {
     /// Its pages freed now, before it's dropped: a data update's, once its
     /// write's data is written, before the index update.
     pub fn free_pages(&mut self) {
-        unsafe { pages::free_pages_pool(Some(self.owns.pool), &mut self.vecs) };
+        unsafe { pages::free_pages_pool(Some(self.owns.pool), &mut self.data.vecs) };
         self.sync(0);
     }
 }
@@ -136,8 +137,8 @@ impl MappedPages {
         let gfp = gfp | flags::ZERO;
         let bio = BioBox::<Bio<AllocPages>>::new(pages::nr_vecs(size), 0, |at: BioInPlace<'static>| {
             at.init_from(move |b| {
-                if let Err(e) = pages::alloc_pages(&mut b.vecs, PAGE_SIZE as u32, size, gfp) {
-                    unsafe { pages::free_pages_pool(None, &mut b.vecs) };
+                if let Err(e) = pages::alloc_pages(&mut b.data.vecs, PAGE_SIZE as u32, size, gfp) {
+                    unsafe { pages::free_pages_pool(None, &mut b.data.vecs) };
                     return Err(e);
                 }
                 b.sync(size as u32);
@@ -194,10 +195,11 @@ impl MappedPages {
         NonNull::slice_from_raw_parts(self.data(), self.len())
     }
 
-    /// Its bio, over all of it: to write some of it from, by clones that
-    /// borrow it - a write's, which only read the pages.
-    pub(crate) fn bio(&self) -> &Bio {
-        HasBio::bio(&*self.bio)
+    /// Its bio, split: its head, and its range over all of it, to write some
+    /// of it from, by clones that borrow the range - a write's, which only
+    /// read the pages.
+    pub(crate) fn split(&mut self) -> (&mut BioHead, BioRange<'_>) {
+        self.bio.bio_mut().split()
     }
 }
 
@@ -266,7 +268,7 @@ impl<M: MapBuf> Buffer<M> {
     /// Panics if the bio's op isn't one M allows.
     pub fn fill(bio: &mut Bio, buf: M) -> Self {
         assert!(M::allows_op(bio.op()), "mapping a buffer into a bio for an op it can't serve");
-        assert!(bio.vecs.is_empty(), "mapping a buffer into a bio with {} bvecs already", bio.vecs.len());
+        assert!(bio.data.vecs.is_empty(), "mapping a buffer into a bio with {} bvecs already", bio.data.vecs.len());
         let (p, len) = buf.as_raw();
         unsafe { bio.map(p, len).expect("a buffer, into a fresh bio made with room for its nr_vecs()") };
         Self(buf)

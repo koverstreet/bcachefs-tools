@@ -20,7 +20,7 @@ use crate::fs::{Dev, Fs};
 use crate::locking::MemallocFlags;
 use crate::os::kernel::WRITE;
 use crate::sb::members::{BlockDev, DevIoRef, IoRefIdx, DevReadRefKind};
-use crate::os::bio::{BioBox, BioOwner, BioRange, BioSet, Data, HasBio, Remapped, SetAlloc, Submitted};
+use crate::os::bio::{BioBox, BioHead, BioOwner, BioRange, BioSet, Data, HasBio, Remapped, SetAlloc, Submitted};
 use crate::os::workqueue::Queue;
 use crate::util::task::{waiter, Resumable, Resume, ResumeAt};
 use cstruct_macros::args_stored_once;
@@ -105,11 +105,12 @@ impl<'a> InFlight<'a> {
         InFlight { fs, clones, ioprio, bios: ArrayVec::new(), errs: ReplicaErrs::default() }
     }
 
-    /// @src - @k's data, with @opf - written to each device of @k's pointers,
-    /// with @refs. What waiting it does - for its own clones, then a set - is
-    /// resumed @at: not inline, as a set's wait may follow.
-    pub async fn submit<R: IoRefIdx>(&mut self, src: BioRange<'a>, opf: u32, ty: DataType, k: &BkeyI,
-                                     mut refs: Refs<'_, R>, at: Resume<'_>)
+    /// @range of the bio @src is the head of - @k's data, with @opf - written
+    /// to each device of @k's pointers, with @refs. What waiting it does - for
+    /// its own clones, then a set - is resumed @at: not inline, as a set's wait
+    /// may follow.
+    pub async fn submit<R: IoRefIdx>(&mut self, src: &mut BioHead, range: BioRange<'a>, opf: u32, ty: DataType,
+                                     k: &BkeyI, mut refs: Refs<'_, R>, at: Resume<'_>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
@@ -139,7 +140,7 @@ impl<'a> InFlight<'a> {
                 self.errs.fail(ptr.dev(), BLK_STS_REMOVED);
                 continue;
             };
-            ca.io_done_add(WRITE, ty, (src.len() >> 9).into());
+            ca.io_done_add(WRITE, ty, (range.len() >> 9).into());
             let nocow = nocow.then(|| (ca.ptr_bucket(ptr), !fua));
             if !matches!(ty, DataType::btree | DataType::journal) && fs.opts().no_data_io.get() != 0 {
                 if let Some((bucket, _)) = nocow {
@@ -151,23 +152,26 @@ impl<'a> InFlight<'a> {
             if self.bios.is_full() {
                 self.drain(at).await;
             }
-            let n = match self.clone_of(&ca, src, opf) {
+            let n = self.clone_of(&ca, src, range, opf);
+            let n = match n {
                 Some(n) => n,
                 None => {
                     self.drain(at).await;
-                    self.clone_of(&ca, src, opf).expect("a replica's clone, waited for with none held")
+                    self.clone_of(&ca, src, range, opf).expect("a replica's clone, waited for with none held")
                 }
             };
             self.bios.push(Replica { io: n.submit_owned(ca.into(), ptr.offset(), waiter), dev: ptr.dev(), nocow });
         }
     }
 
-    /// A clone of @src for @ca - waited for if nothing's in flight, else only
-    /// if its set has one now.
-    fn clone_of(&self, ca: &Dev, src: BioRange<'a>, opf: u32) -> Option<BioBox<'a, DevBio, SetAlloc<DevBio>>> {
+    /// A clone of @src at @range for @ca - waited for if nothing's in flight,
+    /// else only if its set has one now.
+    fn clone_of(&self, ca: &Dev, src: &BioHead, range: BioRange<'a>, opf: u32)
+        -> Option<BioBox<'a, DevBio, SetAlloc<DevBio>>>
+    {
         let _noio = MemallocFlags::noio();
         let _nowait = (!self.bios.is_empty()).then(MemallocFlags::noreclaim);
-        let mut n = (self.clones)(ca).alloc::<BchError, _>(0, opf, |b| DevBio::new(b.clone_of(src))).ok()?;
+        let mut n = (self.clones)(ca).alloc::<BchError, _>(0, opf, |b| DevBio::new(b.clone_of(src, range))).ok()?;
         if self.ioprio != 0 {
             n.as_mut().bio_mut().set_ioprio(self.ioprio);
         }
@@ -205,13 +209,14 @@ impl<'a> InFlight<'a> {
 pub async fn write_replicas<O: BioOwner<Owns = Data>>(fs: &Fs, bio: Remapped<'_, O, &[u8]>, ty: DataType,
                                                      k: &BkeyI, at: Resume<'_>) -> ReplicaErrs {
     /* the replicas' clones borrow the mapping, and are done with it here */
+    let mut bio = bio;
+    let (head, range) = bio.split();
+    let opf = head.opf();
     let mut io = InFlight::new(fs);
     /*
      * XXX: btree writes should be using io_ref[WRITE], but we aren't retrying
      * failed btree writes yet (due to device removal/ro):
      */
-    io.submit::<DevReadRefKind>(bio.bio().range(), bio.bio().opf(), ty, k, Refs::Get,
-                                Resume::queue(Queue::system_dfl()))
-        .await;
+    io.submit::<DevReadRefKind>(head, range, opf, ty, k, Refs::Get, Resume::queue(Queue::system_dfl())).await;
     io.wait(at).await
 }

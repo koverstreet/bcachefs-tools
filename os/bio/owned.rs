@@ -33,8 +33,8 @@ use pin_init::{pin_data, pin_init, PinInit};
 
 use core::task::{ready, Context, Poll};
 
-use super::{bio_of, of_bio, AtEnd, Bio, BioField, BioOwner, BioOwns, BioRange, BioSubmit, BioVecs, Data, HasBio,
-            VecsAt};
+use super::{bio_of, of_bio, AtEnd, Bio, BioData, BioField, BioHead, BioOwner, BioOwns, BioRange, BioSubmit,
+            BioVecs, Data, HasBio, VecsAt};
 use crate::util::gather::{Fold, GatherRef, Width};
 use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Waiter};
 use crate::c;
@@ -88,26 +88,25 @@ impl<'a> BioInPlace<'a> {
         self.init_from(|_| Ok(B::default()))
     }
 
-    /// A clone of @src's bio, at @src: its bvecs, and the data, the source's,
-    /// where they are - borrowed for 'a, as long as its box lives.
+    /// A clone of @src, at @range of its bvecs: they, and the data, the
+    /// source's, where they are - borrowed for 'a, as long as its box lives.
     ///
     /// __bio_clone(), which isn't exported - but for its device's half, as a
     /// clone's made for no device and bio_set_dev() associates the blkg, and
     /// the crypt context and integrity payload a source has only once
     /// submitted.
-    pub fn clone_of<E: From<BchError> + 'a>(self, src: BioRange<'a>) -> impl PinInit<Bio, E> + 'a {
+    pub fn clone_of<E: From<BchError>>(self, src: &BioHead, range: BioRange<'a>) -> impl PinInit<Bio, E> {
         self.init_from(move |b| {
-            let owner = src.bio().vecs_owner();
-            b.vecs_at = VecsAt::Borrowed(NonNull::from(owner));
-            let table = owner.vecs.as_ptr().cast_mut();
-            let (b, s) = (&mut b.bio, &src.bio().bio);
+            let table = range.data;
+            b.data.at = VecsAt::Borrowed(NonNull::from(table));
+            let (b, s) = (&mut b.bio.0, &src.0);
             assert!(b.bi_bdev.is_null(), "a clone made for a device: it's its submit's");
             b.bi_flags |= 1 << c::BIO_CLONED;
             b.bi_ioprio = s.bi_ioprio;
             clone_hints(b, s);
-            b.bi_iter = src.pos();
+            b.bi_iter = range.pos();
             bi_io_vec!(clone b, s);
-            bi_io_vec!(b) = table;
+            bi_io_vec!(b) = table.vecs.as_ptr().cast_mut();
             Ok(Data)
         })
     }
@@ -181,8 +180,9 @@ pub struct BioLend<B: BioOwns = Data> {
 //
 // What's read through & while the bio's lent isn't ordered against the
 // holder, so a & reader reads only what the holder doesn't change: the bvecs
-// as mapped, and the data through a BioRange - which borrows BioData, a ZST,
-// none of the bio's fields - or it's the holder itself, reading its own.
+// as mapped, and the data through a BioRange - which borrows the bvecs, its
+// BioData, and nothing else of the bio - or it's the holder itself, reading
+// its own.
 unsafe impl<B: BioOwns + Send> Sync for BioLend<B> {}
 
 impl<B: BioOwns> BioLend<B> {
@@ -338,9 +338,8 @@ unsafe fn bio_init(bio: *mut Bio, nr_vecs: u16, opf: u32, bvecs: BioAlloc) -> Re
     let mut vecs = BioVecs::<Data>::new_in(bvecs);
     super::reserve_bvecs(&mut vecs, nr_vecs.into())?;
     unsafe {
-        (&raw mut (*bio).vecs).write(vecs);
-        (&raw mut (*bio).vecs_at).write(VecsAt::Own);
-        let vecs = &mut *(&raw mut (*bio).vecs);
+        (&raw mut (*bio).data).write(BioData { vecs, at: VecsAt::Own });
+        let vecs = &mut *(&raw mut (*bio).data.vecs);
         let max = vecs.capacity().min(c::BIO_MAX_VECS as usize) as u16;
         crate::os::bio::sys::init(bio.cast(), core::ptr::null_mut(), vecs.as_mut_ptr(), max, opf);
     }
