@@ -3,9 +3,8 @@
 #![allow(non_camel_case_types)]
 
 use crate::sb::errors_format::SbFieldErrorEntryV2;
-use crate::alloc::{accounting_format::Accounting, replicas_format::ReplicasEntryV1};
-use crate::util::{ffi::c_char, vstructs::Head};
-use crate::btree::bkey::BkeyI;
+use crate::alloc::replicas_format::ReplicasEntryV1;
+use crate::util::{ffi::c_char, vstructs::{plain_bytes, read_plain, Head}};
 use bitflags::bitflags;
 use cstruct_macros::{bch_enum, ioctl, counted, unsized_vstruct, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
@@ -365,7 +364,7 @@ pub enum DataOp {
  * job. The file descriptor is O_CLOEXEC.
  */
 nest! {
-    #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]*
+    #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo)]*
     #[repr(C, align(8))]
     pub struct IoctlData {
         pub op: u16,
@@ -378,15 +377,18 @@ nest! {
 
         #>[repr(C)]
         pub args: pub union IoctlDataArgs {
+            /* each arm the union's length, so none leaves its bytes unwritten */
             #>[repr(C)]
             pub scrub: pub struct IoctlDataScrub {
                 pub dev: u32,
                 pub data_types: u32,
+                pub _pad: [u64; 7],
             },
             #>[repr(C)]
             pub migrate: pub struct IoctlDataMigrate {
                 pub dev: u32,
                 pub pad: u32,
+                pub _pad: [u64; 7],
             },
             #>[repr(C)]
             pub __pad: pub struct IoctlDataPad {
@@ -399,31 +401,14 @@ nest! {
 impl IoctlData {
     /// The scrub op's arguments.
     pub fn scrub(&self) -> IoctlDataScrub {
-        // SAFETY: the union's members are all integers: any bytes are each
-        unsafe { self.args.scrub }
+        read_plain(plain_bytes(&self.args)).expect("a union arm, the union's length")
     }
 }
 
-// SAFETY: integers, then an empty array starting where they end: any bytes
-// are a value, and none are padding
-#[cfg(kernel)]
-unsafe impl kernel::transmute::FromBytes for IoctlQueryAccounting {}
-#[cfg(kernel)]
-unsafe impl kernel::transmute::AsBytes for IoctlQueryAccounting {}
-#[cfg(kernel)]
-unsafe impl kernel::transmute::FromBytes for IoctlQueryAccountingV2 {}
-#[cfg(kernel)]
-unsafe impl kernel::transmute::AsBytes for IoctlQueryAccountingV2 {}
 const _: () = assert!(core::mem::size_of::<IoctlQueryAccounting>() ==
                       core::mem::offset_of!(IoctlQueryAccounting, accounting));
 const _: () = assert!(core::mem::size_of::<IoctlQueryAccountingV2>() ==
                       core::mem::offset_of!(IoctlQueryAccountingV2, accounting));
-
-// SAFETY: integers, and a union of structs of integers: any bytes are one of
-// its values - all reading it from userspace needs. Not Plain, whose AsBytes
-// a union's short arms would break.
-#[cfg(kernel)]
-unsafe impl kernel::transmute::FromBytes for IoctlData {}
 
 #[bch_enum(open)]
 #[repr(u32)]
@@ -722,7 +707,7 @@ pub struct IoctlFsckOnline {
  * Returns -ERANGE if @replica_entries_bytes was too small
  */
 #[repr(C)]
-#[derive(Default, MaybeZeroable, TypeInfo)]
+#[derive(Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlQueryAccounting {
     pub capacity: u64,
     pub used: u64,
@@ -731,8 +716,9 @@ pub struct IoctlQueryAccounting {
     pub accounting_u64s: u32, /* input parameter */
     pub accounting_types_mask: u32, /* input parameter */
 
-    /* C's typed keys: an accounting value's header, sized, its counters after */
-    pub accounting: [BkeyI<Accounting>; 0],
+    /* C's typed keys after - an accounting value's header, sized, its counters
+     * after - read and written as bytes */
+    pub accounting: [u64; 0],
 }
 
 pub const QUERY_ACCOUNTING_FREE_NR: u32 = 8;
@@ -758,7 +744,7 @@ pub const QUERY_ACCOUNTING_FREE_NR: u32 = 8;
  * Entries from REPLICAS_MAX up are zero.
  */
 #[repr(C)]
-#[derive(Default, MaybeZeroable, TypeInfo)]
+#[derive(Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlQueryAccountingV2 {
     pub capacity: u64,
     pub used: u64,
@@ -769,8 +755,9 @@ pub struct IoctlQueryAccountingV2 {
     pub accounting_u64s: u32, /* input parameter */
     pub accounting_types_mask: u32, /* input parameter */
 
-    /* C's typed keys: an accounting value's header, sized, its counters after */
-    pub accounting: [BkeyI<Accounting>; 0],
+    /* C's typed keys after - an accounting value's header, sized, its counters
+     * after - read and written as bytes */
+    pub accounting: [u64; 0],
 }
 
 bitflags! {

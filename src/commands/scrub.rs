@@ -45,7 +45,7 @@ fn start_scrub(ioctl_fd: std::os::fd::BorrowedFd, dev_idx: u32, data_types: u32)
     let cmd = IoctlData {
         op: DataOp::scrub.0 as u16,
         args: IoctlDataArgs {
-            scrub: IoctlDataScrub { dev: dev_idx, data_types },
+            scrub: IoctlDataScrub { dev: dev_idx, data_types, ..pin_init::zeroed() },
         },
         ..pin_init::zeroed()
     };
