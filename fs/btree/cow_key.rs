@@ -9,7 +9,6 @@
 //! and a repair that made its own mutable copy from the original key dropped
 //! every repair before it.
 
-use core::marker::PhantomData;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeySC, BkeySCToText, BkeyWhole, MutBkey};
 use crate::btree::iter::{BtreeIter, TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -73,7 +72,7 @@ where
     pub fn key(&self) -> BkeySC<'_> {
         match &self.u {
             Some(u) => BkeySC::from(u.as_ref()),
-            None    => BkeySC { k: self.k.k, v: self.k.v, iter: PhantomData, val: PhantomData },
+            None    => self.k.as_sc().untyped(),
         }
     }
 

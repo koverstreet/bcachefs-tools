@@ -13,7 +13,7 @@
 //! yet - Rust has no unvalidated keys to give them.
 
 use core::mem::offset_of;
-use crate::btree::bkey::{BKEY_FORMAT_CURRENT, BkeyI, BkeyP, BkeyS};
+use crate::btree::bkey::{prelude::BkeyVMut, BKEY_FORMAT_CURRENT, BkeyI, BkeyP, BkeyS};
 use crate::format::{BkeyFormat, BkeyPacked, BkeyType, Bpos, Btree, MetadataVersion, Val};
 use crate::fs::Fs;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
@@ -74,7 +74,7 @@ pub unsafe fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersio
             }
             1 => {
                 let mut uk;
-                let u = if !packed(k) {
+                let mut u = if !packed(k) {
                     let u = unsafe { &mut *k.cast::<BkeyI<Val>>() };
                     unsafe { BkeyS::from_parts(&mut u.k, &mut u.v) }
                 } else {
@@ -85,8 +85,7 @@ pub unsafe fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersio
                 let ops = BkeyType(unsafe { (*k).type_ }.into()).ops();
 
                 if big_endian != cfg!(target_endian = "big") {
-                    let u = unsafe { BkeyS::from_parts(&mut *u.k, u.v) };
-                    (ops.swab)(fs, u);
+                    (ops.swab)(fs, u.as_s());
                 }
                 (ops.compat)(btree, version, big_endian, write, u);
             }

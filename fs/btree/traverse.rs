@@ -49,7 +49,7 @@ pub(crate) fn advance_to_pos(iter: &mut KeyIter, keys: &Keys<'_>, pos: &Bpos, ma
 
 fn level_unpack(keys: &Keys<'_>, k: Option<u16>, u: &mut Bkey) -> Option<KeyVal> {
     match k {
-        Some(k) => Some(KeyVal(keys.disassemble(k, u).v)),
+        Some(k) => Some(KeyVal(keys.disassemble(k, u).val_ptr())),
         None => {
             /*
              * signal to bch2_btree_iter_peek_slot() that we're currently at
@@ -125,7 +125,7 @@ impl BtreeTrans<'_> {
             match iter.prev(&keys) {
                 Some(k) => {
                     let k = keys.disassemble(k, u);
-                    (Some(KeyVal(k.v)), k.k.p)
+                    (Some(KeyVal(k.val_ptr())), k.k.p)
                 }
                 None => (level_unpack(&keys, None, u), b.contents().data().min_key),
             }

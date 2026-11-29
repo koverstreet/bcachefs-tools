@@ -147,7 +147,6 @@ pub use super::trans_attempt::*;
 
 use bitflags::bitflags;
 use core::cell::Cell;
-use core::marker::PhantomData;
 use core::ptr::{self, NonNull};
 use crate::btree::bkey::*;
 use crate::btree::cache::cached_node;
@@ -158,7 +157,7 @@ use crate::btree::update::TransCommitFlags;
 use crate::data::{extents::{cut_back_s, cut_front_s}, ptrs::BtreePtrs};
 use crate::debug::{params::debug_check_iterators, trace::events};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
+use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree};
 use crate::fs::Fs;
 use crate::prt;
 use crate::snapshots::snapshot::is_ancestor;
@@ -470,12 +469,6 @@ impl BtreeIter<'_> {
 /// A key, none past the end, or an error.
 pub(super) type Peeked = Result<Option<KeyVal>, BchError>;
 
-/// # Safety
-/// @v is @k's value - KeyVal::HOLE's for a hole - valid for 'k.
-unsafe fn key_from_parts<'k>(k: &'k Bkey, v: *const Val) -> BkeySC<'k> {
-    BkeySC { k, v, iter: PhantomData, val: PhantomData }
-}
-
 #[cold]
 #[inline(never)]
 fn peek_trace(out: &mut Printbuf, fs: &Fs, k: Result<Option<BkeySC<'_>>, BchError>) {
@@ -583,7 +576,7 @@ impl<'t> BtreeIter<'t> {
     /// The key @k found: iter->k, and its value in what the iterator's paths
     /// hold, or the transaction's.
     pub(super) fn key_of(&self, k: Option<KeyVal>) -> Option<BkeySC<'_>> {
-        k.map(|KeyVal(v)| unsafe { key_from_parts(&self.k, v) })
+        k.map(|KeyVal(v)| unsafe { BkeySC::from_parts(&self.k, v) })
     }
 
     /// @k - a journal key, or an update's - is what's found: its header ours.
@@ -2042,7 +2035,7 @@ pub fn btree_iter_params_valid(btree: Btree, level: u32, start: Bpos, end: Bpos,
 /// The iterator @k borrows mustn't be touched again before the caller
 /// returns @k - which ends its use of it.
 pub(crate) unsafe fn polonius_key<'i, V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> BkeySC<'i, V> {
-    BkeySC { k: unsafe { &*(k.k as *const Bkey) }, v: k.v, iter: PhantomData, val: PhantomData }
+    unsafe { core::mem::transmute::<BkeySC<'_, V>, BkeySC<'i, V>>(k) }
 }
 
 /// Btrees walked in parallel, by position: each of @iters peeked from where it
@@ -2128,7 +2121,7 @@ impl<'t> BtreeIter<'t> {
     pub(crate) fn path_peek_slot<'k>(&'k self, t: &TransAttempt<'_, 't>, u: &'k mut Bkey) -> BkeySC<'k> {
         let paths = t.trans().paths();
         let KeyVal(v) = paths[self.path].peek_slot(u).expect("a slot always has a key");
-        unsafe { key_from_parts(u, v) }
+        unsafe { BkeySC::from_parts(u, v) }
     }
 
     /// The node the iterator's path holds at its level, under a borrow of the

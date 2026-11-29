@@ -1307,7 +1307,7 @@ impl BtreePath {
                 ebug_assert!(!(ty == BkeyType::deleted && p == self.pos));
 
                 if p == self.pos {
-                    return Some(KeyVal(k.v));
+                    return Some(KeyVal(k.val_ptr()));
                 }
             }
 

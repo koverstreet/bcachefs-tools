@@ -5,7 +5,6 @@
 
 use core::cmp::Ordering;
 use core::convert::Infallible;
-use core::marker::PhantomData;
 use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeySC, BKEY_U64S, BkeyFamily,
     BkeySC, KeyState};
 use crate::btree::node::NodeContents;
@@ -250,12 +249,7 @@ impl<S: PackedState> BkeyP<S> {
     /// where it is.
     fn split<'a>(&'a self, f: &BkeyFormat, k: Bkey, u: &'a mut Bkey) -> AnyKeySC<'a, S> {
         *u = k;
-        BkeySC {
-            k:    u,
-            v:    S::val(self, self.key_u64s(f)).as_ptr().cast(),
-            iter: PhantomData,
-            val:  PhantomData,
-        }
+        unsafe { BkeySC::from_parts(u, S::val(self, self.key_u64s(f)).as_ptr().cast()) }
     }
 }
 

@@ -143,7 +143,7 @@ impl BtreeInsertEntry {
 
     /// The key it overwrites, as it was found - a deleted one, for a hole.
     pub(crate) fn old(&self) -> BkeySC<'_> {
-        BkeySC { k: &self.old_k, v: self.old_v, iter: PhantomData, val: PhantomData }
+        unsafe { BkeySC::from_parts(&self.old_k, self.old_v) }
     }
 
     /// The key, for a trigger to change in place: it may be one the update's

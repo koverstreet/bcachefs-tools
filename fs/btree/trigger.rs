@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::marker::PhantomData;
 use crate::alloc::buckets::trigger_snapshot_nr_keys;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_to_text, BKEY_U64S, BkeyI, BkeySC};
@@ -159,13 +158,14 @@ pub(crate) fn verify_update_old_key(t: &TransAttempt<'_, '_>, paths: &Paths<'_>,
 /// out - a trigger can queue updates, and move the entry.
 ///
 /// # Safety
-/// @i is queued: its key is the triggers' to edit while the commit runs.
-unsafe fn update_op<'a, 't>(t: &TransAttempt<'_, 't>, i: &BtreeInsertEntry, old_k: &'a Bkey,
+/// @i is queued: its key is the triggers' to edit while the commit runs, and
+/// its old value stays where it is while @t is borrowed.
+unsafe fn update_op<'a, 't>(t: &'a TransAttempt<'_, 't>, i: &BtreeInsertEntry, old_k: &'a Bkey,
                             flags: UpdateTriggerFlags) -> TriggerOp<'a, 't> {
     TriggerOp {
         btree: i.bits.btree_id(),
         level: i.bits.level().into(),
-        old:   BkeySC { k: old_k, v: i.old_v, iter: PhantomData, val: PhantomData },
+        old:   unsafe { BkeySC::from_parts(old_k, i.old_v) },
         new:   unsafe { TransBkey::from_raw_room(t, i.key_ptr(), i.key_buf_u64s()) },
         flags,
     }

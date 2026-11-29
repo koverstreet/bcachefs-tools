@@ -63,10 +63,10 @@ use crate::util::vstructs::{len_at, AnyBytes, ArmRef, DstHead, InState, SelfSize
 
 #[repr(C)]
 pub struct BkeySC<'a, V: ?Sized + BkeyVal = FamilyVal<AllTypes>> {
-    pub k:           &'a Bkey,
-    pub(crate) v:    *const Val,
-    pub(crate) iter: PhantomData<&'a mut BtreeIter<'a>>,
-    pub(crate) val:  PhantomData<*const V>,
+    pub k: &'a Bkey,
+    v:     *const Val,
+    iter:  PhantomData<&'a mut BtreeIter<'a>>,
+    val:   PhantomData<*const V>,
 }
 
 // Copy whatever V is: a derive would require V: Copy.
@@ -81,17 +81,18 @@ impl<V: ?Sized + BkeyVal> Copy for BkeySC<'_, V> {}
 /// rewrite - without aliasing.
 #[repr(C)]
 pub struct BkeyS<'a, V: ?Sized + BkeyVal = FamilyVal<AllTypes>> {
-    pub k:          &'a mut Bkey,
-    pub(crate) v:   *mut Val,
-    pub(crate) val: PhantomData<*mut V>,
+    pub k: &'a mut Bkey,
+    v:     *mut Val,
+    val:   PhantomData<*mut V>,
 }
 
 /// Not Clone or Copy: the value can run past V - copying a key is bkey_copy().
 ///
 /// XXX: the header is writable under a key - BkeyI's and BkeyS's pub k,
-/// TransBkey::k_mut() - so safe code can set k.u64s past the value's bytes,
-/// which every form reads its length from, or retag a typed key. u64s and
-/// type_ should change only through what knows the room and the type.
+/// TransBkey::k_mut(), and BkeySC's k is replaceable - so safe code can set
+/// k.u64s past the value's bytes, which every form reads its length from, or
+/// retag a typed key. u64s and type_ should change only through what knows
+/// the room and the type.
 #[derive(Default)]
 #[repr(C)]
 pub struct BkeyI<V: ?Sized = FamilyVal<AllTypes>> {
@@ -163,8 +164,20 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
         unsafe { core::slice::from_raw_parts(self.v.cast::<u8>(), self.k.val_bytes()) }
     }
 
+    pub(crate) fn val_ptr(&self) -> *const Val {
+        self.v
+    }
+
     fn cast<W: ?Sized + BkeyVal>(self) -> BkeySC<'a, W> {
         BkeySC { k: self.k, v: self.v, iter: PhantomData, val: PhantomData }
+    }
+
+    /// @k, its value a @V.
+    ///
+    /// # Safety
+    /// It is one, in V's state.
+    pub(crate) unsafe fn cast_from(k: &'a BkeyI) -> Self {
+        BkeySC::from(k).cast()
     }
 
     /// Any key, as read - what every state implies: for what reads a key in
@@ -202,6 +215,23 @@ impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
 
     fn cast<W: ?Sized + BkeyVal>(self) -> BkeyS<'a, W> {
         BkeyS { k: self.k, v: self.v, val: PhantomData }
+    }
+
+    /// cast_from(), to edit.
+    ///
+    /// # Safety
+    /// As cast_from()'s.
+    pub(crate) unsafe fn cast_from(k: &'a mut BkeyI) -> Self {
+        BkeyS::from(k).cast()
+    }
+}
+
+impl<'a, S: KeyState> BkeySC<'a, FamilyVal<AllTypes, S>> {
+    /// # Safety
+    /// @v is @k's value, as long as k.u64s says, unwritten for 'a, and what S
+    /// says of it is true. A hole's is KeyVal::HOLE.
+    pub unsafe fn from_parts(k: &'a Bkey, v: *const Val) -> Self {
+        BkeySC { k, v, iter: PhantomData, val: PhantomData }
     }
 }
 

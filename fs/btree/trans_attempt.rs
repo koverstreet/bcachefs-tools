@@ -1150,34 +1150,25 @@ impl<V: ?Sized + BkeyVal, C: KeyCursor> BkeyVMut for TransBkey<'_, '_, V, C> {
     }
 }
 
-/// The header, and where the value starts.
-fn room_sc(k: &BkeyI) -> (&Bkey, *const Val) {
-    let BkeyI { k, v } = k;
-    (k, (&raw const *v).cast())
-}
-
 /// The key, done with editing, to read for as long as the attempt's memory is
 /// there.
 impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V>> for BkeySC<'a, V> {
     fn from(k: TransBkey<'a, '_, V>) -> Self {
-        let (k, v) = room_sc(k.cursor.into_mut());
-        BkeySC { k, v, iter: PhantomData, val: PhantomData }
+        unsafe { BkeySC::cast_from(k.cursor.into_mut()) }
     }
 }
 
 /// The key, to read, keeping its type.
 impl<'k, V: ?Sized + BkeyVal, C: KeyCursor> From<&'k TransBkey<'_, '_, V, C>> for BkeySC<'k, V> {
     fn from(k: &'k TransBkey<'_, '_, V, C>) -> Self {
-        let (k, v) = room_sc(&k.cursor);
-        BkeySC { k, v, iter: PhantomData, val: PhantomData }
+        unsafe { BkeySC::cast_from(&k.cursor) }
     }
 }
 
 /// The key, to edit, keeping its type.
 impl<'k, V: ?Sized + BkeyVal, C: KeyCursor> From<&'k mut TransBkey<'_, '_, V, C>> for BkeyS<'k, V> {
     fn from(k: &'k mut TransBkey<'_, '_, V, C>) -> Self {
-        let BkeyI { k, v } = &mut *k.cursor;
-        BkeyS { k, v: (&raw mut *v).cast(), val: PhantomData }
+        unsafe { BkeyS::cast_from(&mut k.cursor) }
     }
 }
 
