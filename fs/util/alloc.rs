@@ -469,6 +469,15 @@ impl<T: ?Sized, A: Alloc> Box<T, A> {
     pub fn as_non_null(b: &mut Self) -> NonNull<T> {
         b.ptr
     }
+
+    /// std's: never freed, nor dropped - for as long as @A's memory lasts.
+    pub fn leak<'a>(b: Self) -> &'a mut T
+    where
+        A: 'a,
+    {
+        let b = core::mem::ManuallyDrop::new(b);
+        unsafe { &mut *b.ptr.as_ptr() }
+    }
 }
 
 impl<T: ?Sized, A: Alloc + 'static> Box<T, A> {
