@@ -536,16 +536,24 @@ impl State for Validated {
 pub trait InPlace: State + Sized {
     fn def<F: Family>(r: &Self::Of<F>) -> &F::InPlace<Self>;
     fn def_mut<F: Family>(r: &mut Self::Of<F>) -> &mut F::InPlace<Self>;
+
+    /// The other way, as a pointer: what X<S> is made from, its Unsized's.
+    fn of_ptr<F: Family>(p: *const F::InPlace<Self>) -> *const Self::Of<F>;
+    fn of_ptr_mut<F: Family>(p: *mut F::InPlace<Self>) -> *mut Self::Of<F>;
 }
 
 impl InPlace for Unvalidated {
     fn def<F: Family>(r: &Self::Of<F>) -> &F::InPlace<Self> { r }
     fn def_mut<F: Family>(r: &mut Self::Of<F>) -> &mut F::InPlace<Self> { r }
+    fn of_ptr<F: Family>(p: *const F::InPlace<Self>) -> *const Self::Of<F> { p }
+    fn of_ptr_mut<F: Family>(p: *mut F::InPlace<Self>) -> *mut Self::Of<F> { p }
 }
 
 impl InPlace for Validated {
     fn def<F: Family>(r: &Self::Of<F>) -> &F::InPlace<Self> { r }
     fn def_mut<F: Family>(r: &mut Self::Of<F>) -> &mut F::InPlace<Self> { r }
+    fn of_ptr<F: Family>(p: *const F::InPlace<Self>) -> *const Self::Of<F> { p }
+    fn of_ptr_mut<F: Family>(p: *mut F::InPlace<Self>) -> *mut Self::Of<F> { p }
 }
 
 
@@ -579,7 +587,7 @@ macro_rules! vstruct_family {
         $crate::vstruct_family!(@type $name, $fam, $doc);
         $crate::vstruct_family!(@deref $name, $fam);
         $crate::vstruct_family!(@arm $name, $fam);
-        $crate::vstruct_family!(@in_place $name, $inplace);
+        $crate::vstruct_family!(@in_place $name, $fam, $inplace);
         $crate::vstruct_family!(@whole $name, $whole $(, $derive)*);
     };
 
@@ -752,7 +760,7 @@ macro_rules! vstruct_family {
     // struct, X<Whole>, wherever a Validated one is
     (@arm $name:ident, $fam:ident) => { const _: () = {
         use $crate::types::ArmOf;
-        use $crate::util::vstructs::{ArmRef, Family, InPlace, Unvalidated, Validated, Whole};
+        use $crate::util::vstructs::{ArmRef, Family, InPlace, Validated, Whole};
 
         impl<U: ?Sized, S: InPlace> ArmOf<U> for $name<S>
         where
@@ -770,50 +778,46 @@ macro_rules! vstruct_family {
             const TAG: Self::Tag = <<$fam as Family>::InPlace<Validated> as ArmOf<U>>::TAG;
         }
 
-        $crate::vstruct_family!(@arm_ref $name, $fam, Unvalidated);
-        $crate::vstruct_family!(@arm_ref $name, $fam, Validated);
-    }; };
-
-    // In place, in state @st, laid out as its definition there is
-    (@arm_ref $name:ident, $fam:ident, $st:ident) => {
-        impl ArmRef for $name<$st> {
-            const MIN_LEN: usize = <<$fam as Family>::InPlace<$st> as ArmRef>::MIN_LEN;
+        // In place, laid out as its definition in S is
+        impl<S: InPlace> ArmRef for $name<S> {
+            const MIN_LEN: usize = <<$fam as Family>::InPlace<S> as ArmRef>::MIN_LEN;
 
             fn arm_len(b: &[u8]) -> Option<usize> {
-                <<$fam as Family>::InPlace<$st> as ArmRef>::arm_len(b)
+                <<$fam as Family>::InPlace<S> as ArmRef>::arm_len(b)
             }
 
             fn whole_len(len: usize) -> Option<usize> {
-                <<$fam as Family>::InPlace<$st> as ArmRef>::whole_len(len)
+                <<$fam as Family>::InPlace<S> as ArmRef>::whole_len(len)
             }
         }
-    };
+    }; };
 
-    // In state @st, Unsized as its definition there, @def, is
-    (@unsized $name:ident, $st:ident, $def:ty) => { const _: () = {
-        use $crate::util::vstructs::{$st, DstHead, Unsized};
+    // Unsized as its definition @def is, a reference to it made one to @ty by
+    // @of - in a state, or generic over the impl's [@g]
+    (@unsized [$($g:tt)*] $ty:ty, $def:ty, |$p:ident| $of:expr, |$q:ident| $of_mut:expr) => { const _: () = {
+        use $crate::util::vstructs::{DstHead, Unsized};
 
-        impl DstHead for $name<$st> {
+        impl<$($g)*> DstHead for $ty {
             type Head = <$def as DstHead>::Head;
         }
 
         // SAFETY: #[repr(transparent)] over its definition, whose Unsized it is
-        unsafe impl Unsized for $name<$st> {
+        unsafe impl<$($g)*> Unsized for $ty {
             type Elem = <$def as Unsized>::Elem;
             const TAIL: usize = <$def as Unsized>::TAIL;
             const MIN_BYTES: usize = <$def as Unsized>::MIN_BYTES;
             const ALIGN: usize = <$def as Unsized>::ALIGN;
             #[inline]
             fn from_raw(p: *const u8, bytes: usize) -> *const Self {
-                <$def as Unsized>::from_raw(p, bytes) as *const Self
+                let $p = <$def as Unsized>::from_raw(p, bytes);
+                $of as *const Self
             }
             #[inline]
             fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self {
-                <$def as Unsized>::from_raw_mut(p, bytes) as *mut Self
+                let $q = <$def as Unsized>::from_raw_mut(p, bytes);
+                $of_mut as *mut Self
             }
         }
-
-        $crate::vstruct_family!(@any_bytes $name, $st, $def);
     }; };
 
     // Any bytes are one Unvalidated, as its definition's are - and only then:
@@ -826,14 +830,14 @@ macro_rules! vstruct_family {
     (@any_bytes $name:ident, $st:ident, $def:ty) => {};
 
     // In place, Validated or Unvalidated: its DST in that state, @def<S>, as
-    // long as its reference says
-    (@in_place $name:ident, $def:ident) => {
-        $crate::vstruct_family!(@in_place $name, $def, Validated, Unvalidated);
+    // long as its reference says - one impl over the state, so code generic
+    // over it has one
+    (@in_place $name:ident, $fam:ident, $def:ident) => {
+        $crate::vstruct_family!(@unsized [S: $crate::util::vstructs::InPlace] $name<S>, $def<S>,
+            |p| S::of_ptr::<$fam>(p), |p| S::of_ptr_mut::<$fam>(p));
+        $crate::vstruct_family!(@any_bytes $name, Unvalidated, $def<$crate::util::vstructs::Unvalidated>);
+        $crate::vstruct_family!(@restate $name, Validated, Unvalidated);
     };
-    (@in_place $name:ident, $def:ident, $($st:ident),*) => { $(
-        $crate::vstruct_family!(@unsized $name, $st, $def<$crate::util::vstructs::$st>);
-        $crate::vstruct_family!(@restate $name, $st);
-    )* };
 
     // Laid out alike in place, Validated or Unvalidated: one definition,
     // generic over the state
@@ -924,7 +928,7 @@ macro_rules! vstruct_family {
     (@whole $name:ident, $whole:ident $(, $derive:ident)*) => { const _: () = {
         use $crate::util::vstructs::*;
 
-        $crate::vstruct_family!(@unsized $name, Whole, $whole);
+        $crate::vstruct_family!(@unsized [] $name<Whole>, $whole, |p| p, |p| p);
         $($crate::vstruct_family!(@whole_derive $derive, $name, $whole);)*
     }; };
 
