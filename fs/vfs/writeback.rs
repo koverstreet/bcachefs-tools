@@ -343,13 +343,10 @@ pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
     let inode = mapping.inode();
     let fs = inode.fs();
     let pool = &fs.vfs.writepage_buf_pool;
-    let tmp = {
+    let mut tmp = {
         let _noio = MemallocFlags::noio();
-        Box::<[FolioSector], _>::try_new_zeroed_slice_in(
-            pool.element_size() / size_of::<FolioSector>(), &**pool)
+        Box::<[FolioSector], _>::try_zeroed_slice_in(pool.element_size() / size_of::<FolioSector>(), &**pool)
     }.expect("a pool's allocation: it waits for an element");
-    // zeroed is a FolioSector
-    let mut tmp = unsafe { tmp.assume_init() };
     let mut w = WritepageState {
         io:   None,
         opts: inode_opts::get_inode(fs, &inode.inode()),

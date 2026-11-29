@@ -61,9 +61,9 @@ impl<'p> SortRuns<'p> {
     pub fn new(fs: &'p Fs) -> Self {
         let pool = &fs.btree.fill_iter;
         let _noio = MemallocFlags::noio();
-        let buf = Box::try_new_zeroed_slice_in(pool.element_size() / size_of::<SortRun>(), pool)
+        let buf = Box::try_zeroed_slice_in(pool.element_size() / size_of::<SortRun>(), pool)
             .expect("a pool's allocation: it waits for an element");
-        Self { buf: unsafe { buf.assume_init() }, used: 0 }
+        Self { buf, used: 0 }
     }
 
     fn runs(&mut self) -> &mut [SortRun] {
