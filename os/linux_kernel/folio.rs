@@ -38,8 +38,9 @@ use crate::os::iov_iter::IovIter;
 use crate::os::kernel::{cond_resched, loff};
 use crate::os::ops::from_raw;
 use crate::os::super_block::IsInode;
+use crate::os::bio::FolioHold;
 use crate::types::CStatic;
-use crate::util::{alloc::KBox, ffi::Opaque};
+use crate::util::{alloc::KBox, ffi::Opaque, place::Path, refcount::SharedHold, vstructs::NonZeroWord};
 use core::borrow::Borrow;
 use core::cell::Cell;
 use core::cmp::Ordering;
@@ -60,6 +61,10 @@ pub trait FolioPrivate: Sized {
     /// # Safety
     /// @p is alloc(@size)'s, and nothing else has it.
     unsafe fn free(p: NonNull<Self>, size: usize);
+
+    /// A read's last count put, its folio still locked: whether it's
+    /// uptodate.
+    fn read_ended(&self) -> bool;
 }
 
 /// An inode whose page cache is its own: it implements the address space
@@ -322,6 +327,8 @@ impl<A> FolioRef<'_, A> {
 }
 
 /// A folio's lock, the folio kept for 'a: unlocked when dropped.
+#[repr(transparent)]
+#[derive(cstruct_macros::NonZeroWord)]
 pub struct FolioGuard<'a, A = Any>(NonNull<c::folio>, PhantomData<(&'a (), fn() -> A)>);
 
 impl<A> FolioGuard<'_, A> {
@@ -357,6 +364,164 @@ impl<A> Deref for FolioGuard<'_, A> {
 impl<A> Drop for FolioGuard<'_, A> {
     fn drop(&mut self) {
         unsafe { c::folio_unlock(self.0.as_ptr()) }
+    }
+}
+
+/// A folio under writeback, until it's dropped: which keeps it in its page
+/// cache, as its lock does.
+#[repr(transparent)]
+#[derive(cstruct_macros::NonZeroWord)]
+pub struct FolioWriteback<A = Any>(NonNull<c::folio>, PhantomData<fn() -> A>);
+
+impl<A> Drop for FolioWriteback<A> {
+    fn drop(&mut self) {
+        unsafe { c::folio_end_writeback(self.0.as_ptr()) }
+    }
+}
+
+/// A hold on a folio - a read's lock, or its writeback - that its ios share,
+/// by a count at its private data's field of the hold's name: what the last
+/// put does with it. Ours alone, as HoldRef trusts where its count is.
+pub trait Hold<A: AddressSpaceOps>: sealed::Hold + NonZeroWord + Sized {
+    fn shared(p: &A::Private) -> &SharedHold<Self>;
+
+    /// The last count put: @hold ended, if it isn't its caller's.
+    fn end(_: &A::Private, hold: Option<Self>) {
+        drop(hold);
+    }
+}
+
+mod sealed {
+    pub trait Hold {}
+}
+
+impl<A> sealed::Hold for FolioGuard<'static, A> {}
+impl<A> sealed::Hold for FolioWriteback<A> {}
+
+/// A read's, at reads: ended uptodate as FolioPrivate::read_ended() says.
+impl<A: AddressSpaceOps + 'static> Hold<A> for FolioGuard<'static, A>
+where
+    crate::field!(reads): Path<A::Private, To = SharedHold<Self>>,
+{
+    fn shared(p: &A::Private) -> &SharedHold<Self> {
+        <crate::field!(reads)>::get(p)
+    }
+
+    fn end(p: &A::Private, hold: Option<Self>) {
+        let uptodate = p.read_ended();
+        if let Some(g) = hold {
+            g.end_read(uptodate);
+        }
+    }
+}
+
+impl<A: AddressSpaceOps> Hold<A> for FolioWriteback<A>
+where
+    crate::field!(writeback): Path<A::Private, To = SharedHold<Self>>,
+{
+    fn shared(p: &A::Private) -> &SharedHold<Self> {
+        <crate::field!(writeback)>::get(p)
+    }
+}
+
+/// A count on a folio's hold H, one of those its ios share: the last put
+/// ends it, and its folio is kept till then.
+pub struct HoldRef<A: AddressSpaceOps, H: Hold<A>>(&'static Folio<A>, PhantomData<H>);
+
+// put by whichever thread finishes the io it's in
+unsafe impl<A: AddressSpaceOps, H: Hold<A>> Send for HoldRef<A, H> {}
+
+impl<A: AddressSpaceOps + 'static> FolioGuard<'static, A>
+where
+    Self: Hold<A>,
+{
+    /// The first count on a read of it, which has its lock. Panics if it has
+    /// no private data, or a read in flight.
+    pub fn start_read(self) -> HoldRef<A, Self> {
+        unsafe { HoldRef::start(self.0, Some(self)) }
+    }
+}
+
+impl<A: AddressSpaceOps> FolioGuard<'_, A>
+where
+    FolioWriteback<A>: Hold<A>,
+{
+    /// Under writeback, and unlocked: folio_start_writeback(), then
+    /// folio_unlock() - the first count on its writeback. Panics if it has no
+    /// private data, or it's under writeback already.
+    pub fn start_writeback(self) -> HoldRef<A, FolioWriteback<A>> {
+        assert!(self.private().is_some(), "a folio written back with no private data");
+        assert!(!self.writeback(), "a folio already under writeback, written back again");
+        let p = self.keep_locked();
+        unsafe {
+            c::rust_folio_start_writeback(p.as_ptr());
+            c::folio_unlock(p.as_ptr());
+            HoldRef::start(p, Some(FolioWriteback(p, PhantomData)))
+        }
+    }
+}
+
+impl<A: AddressSpaceOps + 'static> HoldRef<A, FolioGuard<'static, A>>
+where
+    FolioGuard<'static, A>: Hold<A>,
+{
+    /// The first count on a read of @folio, whose lock stays its caller's:
+    /// the last count leaves it locked, and not uptodate - the caller marks
+    /// it. Panics as start_read().
+    ///
+    /// # Safety
+    /// The caller holds @folio locked until every count is dropped.
+    pub unsafe fn start_read_lent(folio: &FolioLocked<A>) -> Self {
+        unsafe { HoldRef::start(NonNull::from(folio).cast(), None) }
+    }
+}
+
+impl<A: AddressSpaceOps, H: Hold<A>> HoldRef<A, H> {
+    /// The first count on @hold of @folio - None for a hold its caller has.
+    /// Panics if it has no private data, or counts held.
+    ///
+    /// # Safety
+    /// The hold keeps @folio, and is had till the last count.
+    unsafe fn start(folio: NonNull<c::folio>, hold: Option<H>) -> Self {
+        let folio = unsafe { Folio::from_raw(folio) };
+        H::shared(folio.private().expect("a folio held with no private data")).start(hold);
+        HoldRef(folio, PhantomData)
+    }
+
+    /// A count for another io it's in.
+    pub fn share(&self) -> Self {
+        H::shared(self.0.private().expect("a held folio with no private data")).get();
+        HoldRef(self.0, PhantomData)
+    }
+}
+
+impl<A: AddressSpaceOps, H: Hold<A>> Deref for HoldRef<A, H> {
+    type Target = Folio<A>;
+
+    fn deref(&self) -> &Folio<A> {
+        self.0
+    }
+}
+
+impl<A: AddressSpaceOps, H: Hold<A>> Drop for HoldRef<A, H> {
+    fn drop(&mut self) {
+        let p = self.0.private().expect("a held folio with no private data");
+        if let Some(hold) = unsafe { H::shared(p).put() } {
+            H::end(p, hold);
+        }
+    }
+}
+
+// a count on its hold, which keeps it
+unsafe impl<A: AddressSpaceOps, H: Hold<A>> FolioHold for HoldRef<A, H> {
+    type A = A;
+
+    fn folio(&self) -> NonNull<c::folio> {
+        NonNull::from(self.0).cast()
+    }
+
+    unsafe fn release(folio: NonNull<c::folio>, _: usize, _: usize) {
+        drop(HoldRef::<A, H>(unsafe { Folio::from_raw(folio) }, PhantomData));
     }
 }
 

@@ -14,9 +14,9 @@ use core::borrow::Borrow;
 use core::ffi::c_void;
 use core::ops::{ControlFlow, Range};
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32};
+use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 
-use cstruct_macros::{bitfield, bch_enum, vtable, BitfieldMembers, MaybeZeroable, TypeInfo};
+use cstruct_macros::{bitfield, bch_enum, vtable, BitfieldMembers, Fields, MaybeZeroable, TypeInfo};
 use kernel::page::PAGE_SHIFT;
 use nestify::nest;
 
@@ -33,7 +33,8 @@ use crate::locking::{Locked, MemallocFlags, SpinLockIrq};
 use crate::data_structures::inline_vec::InlineVec;
 use crate::types::CStatic;
 use crate::util::alloc::{init_at, kfree, kzalloc, KBox};
-use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioPrivate, FsMapping, VfsWriter, Wbc};
+use crate::util::refcount::SharedHold;
+use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioPrivate, FolioWriteback, FsMapping, VfsWriter, Wbc};
 use crate::os::kernel::PAGE_SECTORS_SHIFT;
 
 use super::{buffered, writeback};
@@ -127,15 +128,13 @@ pub struct FolioState {
 }
 
 #[repr(C)]
-#[derive(MaybeZeroable, TypeInfo)]
+#[derive(Fields, MaybeZeroable, TypeInfo)]
 pub struct bch_folio {
-    pub write_count: AtomicI32,
-    pub read_count: AtomicU32,
+    pub writeback: SharedHold<FolioWriteback<InodeInfo>>,
+    pub reads: SharedHold<FolioGuard<'static>>,
     /* the read's window handed out all of the folio from read_from on */
     pub read_covered: AtomicBool,
     pub read_failed: AtomicBool,
-    /* the lock's the caller's, waiting for the read: the last count keeps it */
-    pub read_callers: AtomicBool,
     /*
      * The data: sectors [0, partially_uptodate) are read but the folio
      * isn't uptodate. One offset suffices because reads start at the front
@@ -277,6 +276,17 @@ impl FolioPrivate for bch_folio {
 
     unsafe fn free(p: NonNull<Self>, size: usize) {
         unsafe { kfree(p.cast(), Layout::from_size_align_unchecked(Self::alloc_size(size), align_of::<Self>())) }
+    }
+
+    /// Uptodate if the window covered it and no extent's read of it failed.
+    fn read_ended(&self) -> bool {
+        let failed = self.read_failed.swap(false, Relaxed);
+        let uptodate = self.read_covered.swap(false, Relaxed) && !failed;
+        /* what partially_uptodate says was read may be what failed: */
+        if uptodate || failed {
+            self.partially_uptodate.store(0, Relaxed);
+        }
+        uptodate
     }
 }
 

@@ -374,7 +374,7 @@ pub(crate) fn read_single_folio(folio: &FolioLocked, mapping: Mapping, extend: b
      * readahead's are; @folio stays locked, it's the caller's, and we wait for
      * every extent's read it's in.
      */
-    let walked = ReadaheadIter::new(mapping, unsafe { ReadPart::callers(folio) }).and_then(|mut iter| {
+    let walked = ReadaheadIter::new(mapping, unsafe { ReadPart::start_read_lent(folio) }).and_then(|mut iter| {
         let w = PagecacheRead { fs, inode, opts, orig_end: folio.end_sector(), extend, single: Some(single) };
         plugged(|| read_pagecache(&w, &mut iter))
     });

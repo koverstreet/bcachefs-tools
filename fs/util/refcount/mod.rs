@@ -50,7 +50,7 @@ use core::marker::PhantomData;
 use core::mem::{transmute_copy, ManuallyDrop};
 use core::ops::Deref;
 use core::ptr::{null_mut, NonNull};
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use crate::util::vstructs::NonZeroWord;
 use pin_init::ZeroableOption;
 
@@ -257,6 +257,47 @@ impl<P: NonZeroWord> RefSlot<P> {
 impl<P: NonZeroWord> Drop for RefSlot<P> {
     fn drop(&mut self) {
         drop(self.take());
+    }
+}
+
+/// A hold - what keeps something: a folio's lock, its writeback - shared by a
+/// count: start() puts it in, and the put that leaves no counts takes it back
+/// out. Its counts are a type of their own, which finds this from what the
+/// hold keeps.
+#[derive(cstruct_macros::MaybeZeroable)]
+pub struct SharedHold<H: NonZeroWord> {
+    count: AtomicU32,
+    hold:  RefSlot<H>,
+}
+
+impl<H: NonZeroWord> SharedHold<H> {
+    pub const fn new() -> Self {
+        SharedHold { count: AtomicU32::new(0), hold: RefSlot::new() }
+    }
+
+    /// The first count, on @hold - or, with None, on a hold its caller keeps.
+    /// Panics if a count is held.
+    pub fn start(&self, hold: Option<H>) {
+        let n = self.count.load(Ordering::Relaxed);
+        assert!(n == 0, "a {} started again with {n} counts held", core::any::type_name::<H>());
+        if let Some(h) = hold {
+            self.hold.set(h);
+        }
+        self.count.store(1, Ordering::Relaxed);
+    }
+
+    /// Another count: the caller holds one.
+    pub fn get(&self) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A count put: if it was the last, the hold - None in it for one its
+    /// caller kept.
+    ///
+    /// # Safety
+    /// The caller holds a count, and gives it up.
+    pub unsafe fn put(&self) -> Option<Option<H>> {
+        (self.count.fetch_sub(1, Ordering::AcqRel) == 1).then(|| self.hold.take())
     }
 }
 
