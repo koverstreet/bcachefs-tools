@@ -1174,7 +1174,7 @@ impl<'t> BtreeIter<'t> {
      * returned replaces only the window.
      */
     #[inline(never)]
-    fn trim(&mut self, v: KeyVal, start: Bpos, end: Bpos) -> Result<KeyVal, BchError> {
+    fn trim(&mut self, t: &TransAttempt<'_, '_>, v: KeyVal, start: Bpos, end: Bpos) -> Result<KeyVal, BchError> {
         let u = &mut self.k;
 
         if bkey_le(start, u.start_pos()) && bkey_le(u.p, end) {
@@ -1191,26 +1191,19 @@ impl<'t> BtreeIter<'t> {
             return Ok(v);
         }
 
-        let trans = self.trans;
-        let t = trans.kmalloc_in(self.k.bytes())?.cast::<BkeyI<Val>>();
-
-        let t = unsafe {
-            (*t).k = self.k;
-            ptr::copy_nonoverlapping(v.0.cast::<u8>(), (&raw mut (*t).v).cast::<u8>(), self.k.val_bytes());
-            &mut *BkeyI::from_raw_mut(t)
-        };
-        cut_front_s(trans.fs(), start, BkeyS::from(&mut *t));
-        cut_back_s(end, BkeyS::from(&mut *t));
-        Ok(self.found_i(t))
+        let mut k = t.bkey_reassemble(self.key_of(Some(v)).expect("a key, peeked"))?;
+        cut_front_s(t.fs(), start, k.as_s());
+        cut_back_s(end, k.as_s());
+        Ok(self.found_i(k.as_mut()))
     }
 
-    fn maybe_trim(&mut self, k: Peeked, start: Bpos, end: Bpos) -> Peeked {
+    fn maybe_trim(&mut self, t: &TransAttempt<'_, '_>, k: Peeked, start: Bpos, end: Bpos) -> Peeked {
         let v = match k {
             Ok(Some(v)) if self.trims() => v,
             k => return k,
         };
 
-        let v = self.trim(v, start, end)?;
+        let v = self.trim(t, v, start, end)?;
         /* what trimming promises: all of it in the window, and something */
         ebug_assert!(self.k.size != 0 && !bkey_lt(self.k.start_pos(), start) && !bkey_gt(self.k.p, end),
                      "trimmed to {}, outside the window {}-{}", self.k, start, end);
@@ -1311,7 +1304,7 @@ impl<'t> BtreeIter<'t> {
 
         self.verify_entry_exit();
 
-        let k = self.maybe_trim(k, self.pos, end);
+        let k = self.maybe_trim(t, k, self.pos, end);
 
         let fs = trans.fs();
         fs.event_trace(events::btree_iter_peek_max, |out| peek_trace(out, fs, k.map(|k| self.key_of(k))));
@@ -1540,7 +1533,7 @@ impl<'t> BtreeIter<'t> {
             self.pos.snapshot = self.snapshot;
         }
 
-        self.maybe_trim(Ok(Some(v)), end, self.pos)
+        self.maybe_trim(t, Ok(Some(v)), end, self.pos)
     }
 
     pub(super) fn peek_prev_min_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
@@ -1568,7 +1561,7 @@ impl<'t> BtreeIter<'t> {
 
             if k.is_some() && !self.k.key_type().is_deleted() &&
                (!flags.contains(BtreeIterFlags::IS_EXTENTS) || bkey_lt(self.k.start_pos(), self.pos)) {
-                return self.maybe_trim(Ok(k), end, self.pos);
+                return self.maybe_trim(t, Ok(k), end, self.pos);
             }
         }
 
@@ -1768,7 +1761,7 @@ impl<'t> BtreeIter<'t> {
     pub(super) fn peek_slot_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Peeked {
         let k = self.__peek_slot(t, paths, SPOS_MAX, crate::ret_ip!());
 
-        self.maybe_trim(k, self.pos, SPOS_MAX)
+        self.maybe_trim(t, k, self.pos, SPOS_MAX)
     }
 
     pub(super) fn peek_slot_max_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
@@ -1777,7 +1770,7 @@ impl<'t> BtreeIter<'t> {
 
         let k = self.__peek_slot(t, paths, end, crate::ret_ip!());
 
-        self.maybe_trim(k, self.pos, end)
+        self.maybe_trim(t, k, self.pos, end)
     }
 
     pub(super) fn prev_slot_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Peeked {

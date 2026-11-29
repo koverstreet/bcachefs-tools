@@ -1050,17 +1050,6 @@ impl BtreeTrans<'_> {
         Ok(())
     }
 
-    /// @bytes of the transaction's memory, or the transaction restarted to
-    /// grow it.
-    pub(crate) fn kmalloc_in(&self, bytes: usize) -> Result<*mut u8, BchError> {
-        let size = bytes.next_multiple_of(size_of::<u64>());
-
-        match self.mem_with(|m| m.alloc(size / size_of::<u64>())) {
-            Some(p) => Ok(p.as_ptr().cast()),
-            None    => Err(self.kmalloc_grow(size, crate::ret_ip!())),
-        }
-    }
-
     /// @size bytes that don't fit: the memory grown by the next begin, the
     /// transaction restarted for it - so the memory never moves within an
     /// attempt.
