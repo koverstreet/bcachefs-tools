@@ -303,7 +303,7 @@ pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc
         req.flags |= WriteFlags::alloc_nowait;
     }
 
-    let mut ret = dev_stripe.lock.lock_trans(t).and_then(|mut g| alloc_buckets(t, req, g.protected(), s));
+    let mut ret = dev_stripe.lock.lock_trans(t).and_then(|mut g| alloc_buckets(t, req, &mut g, s));
 
     // as C's: the errors themselves, not their classes
     let blocked = BchError::from(Errcode::bucket_alloc_blocked);

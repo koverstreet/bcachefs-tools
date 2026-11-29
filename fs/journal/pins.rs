@@ -277,8 +277,8 @@ struct ListsPair<'b> {
 impl ListsPair<'_> {
     fn new_lists(&mut self) -> &mut PinLists {
         match &mut self.second {
-            Some(g) if !self.new_first => g.protected(),
-            _ => self.first.protected(),
+            Some(g) if !self.new_first => g,
+            _ => &mut self.first,
         }
     }
 }
@@ -683,7 +683,7 @@ impl<'a> PinsRead<'a> {
                        if first.is_some() { ", pins still listed, first " } else { "" },
                        first.map_or(Symbol(ptr::null()), Pin::name));
         }
-        *g.protected() = Zeroable::zeroed();
+        *g = Zeroable::zeroed();
     }
 
     /* Reclaim: picking pins to flush, and whether they're done */
@@ -754,7 +754,7 @@ impl<'a> PinsRead<'a> {
             self.pin_slot(pin, seq);
             unsafe {
                 PinListHead::unlink(pin);
-                g.protected().flushed.push_front(pin);
+                g.flushed.push_front(pin);
             }
         }
         self.j.flush_in_progress_fn.store(ptr::null_mut(), Relaxed);

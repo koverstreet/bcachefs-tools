@@ -196,15 +196,11 @@ impl<R: RawLockBase, G, P> Locked<R, G, P> {
     pub unsafe fn init_zeroed(&self, name: &'static CStr, key: LockClass) -> Result<(), R::InitError> {
         unsafe { R::init(core::ptr::from_ref(&self.raw).cast_mut(), name, key) }
     }
-
-    pub(crate) fn raw(&self) -> &R {
-        &self.raw
-    }
 }
 
 impl<R: RawLock, G, P> Locked<R, G, P> {
     pub fn lock(&self) -> ExclusiveGuard<'_, R, G, P> {
-        ExclusiveGuard::new(self, self.raw.lock())
+        Held::new(self, self.raw.lock())
     }
 
     /// lock(), as lockdep subclass @subclass: for locks of one class taken
@@ -213,7 +209,7 @@ impl<R: RawLock, G, P> Locked<R, G, P> {
     where
         R: RawNestedLock,
     {
-        ExclusiveGuard::new(self, self.raw.lock_nested(subclass))
+        Held::new(self, self.raw.lock_nested(subclass))
     }
 
     /// lock(), if no one holds it.
@@ -221,7 +217,7 @@ impl<R: RawLock, G, P> Locked<R, G, P> {
     where
         R: RawTryLock,
     {
-        Some(ExclusiveGuard::new(self, self.raw.try_lock()?))
+        Some(Held::new(self, self.raw.try_lock()?))
     }
 
     /// lock(), if it's free within @timeout jiffies.
@@ -229,7 +225,7 @@ impl<R: RawLock, G, P> Locked<R, G, P> {
     where
         R: RawTimedLock,
     {
-        Some(ExclusiveGuard::new(self, self.raw.try_lock_timeout(timeout)?))
+        Some(Held::new(self, self.raw.try_lock_timeout(timeout)?))
     }
 
     /// Held exclusively - by the writer, for a lock readers share.
@@ -259,7 +255,7 @@ impl<R: RawLockBase, G, P> Deref for Locked<R, G, P> {
 
 impl<R: RawReadLock, G: Sync, P> Locked<R, G, P> {
     pub fn read(&self) -> SharedGuard<'_, R, G, P> {
-        SharedGuard::new(self, self.raw.lock_read())
+        Held::new(self, self.raw.lock_read())
     }
 
     /// read(), if no writer holds it.
@@ -267,7 +263,7 @@ impl<R: RawReadLock, G: Sync, P> Locked<R, G, P> {
     where
         R: RawTryReadLock,
     {
-        Some(SharedGuard::new(self, self.raw.try_lock_read()?))
+        Some(Held::new(self, self.raw.try_lock_read()?))
     }
 }
 
@@ -283,7 +279,7 @@ impl<R: RawRwLock, G: Sync, P> Locked<R, G, P> {
 
 impl<R: RawSixLock, G: Sync, P> Locked<R, G, P> {
     pub fn intent(&self) -> SharedGuard<'_, R, G, P, SixIntent> {
-        SharedGuard::new(self, self.raw.lock_intent())
+        Held::new(self, self.raw.lock_intent())
     }
 }
 
@@ -300,60 +296,72 @@ impl<R: RawLockBase, G, P, A> Placed<Locked<R, G, P>, A> {
     }
 }
 
-/// A Locked as a Placed holds it.
-pub trait AsLocked {
+/// A lock and what it covers, as its guards reach them: G, protected, and P,
+/// published - anyone's.
+///
+/// # Safety
+/// protected() is reached only through a guard of raw() - by &mut only
+/// through one held alone - or through a &mut Self.
+pub unsafe trait AsLocked {
     type R: RawLockBase;
-    type G;
+    type G: ?Sized;
     type P;
-    const LOCKED_OFFSET: usize;
-    fn locked(&self) -> &Locked<Self::R, Self::G, Self::P>;
+    fn raw(&self) -> &Self::R;
+    fn protected(&self) -> &UnsafeCell<Self::G>;
+    fn published(&self) -> &Self::P;
 }
 
-impl<R: RawLockBase, G, P> AsLocked for Locked<R, G, P> {
+// G is reached only through its guards, and get_mut()
+unsafe impl<R: RawLockBase, G, P> AsLocked for Locked<R, G, P> {
     type R = R;
     type G = G;
     type P = P;
-    const LOCKED_OFFSET: usize = 0;
-    fn locked(&self) -> &Self {
-        self
+    fn raw(&self) -> &R {
+        &self.raw
+    }
+    fn protected(&self) -> &UnsafeCell<G> {
+        &self.protected
+    }
+    fn published(&self) -> &P {
+        &self.published
     }
 }
 
 /// A lock placed in its parent, at A: its guards carry A, so a guard knows
 /// where its lock is.
 impl<C: AsLocked, A> Placed<C, A> {
-    pub fn lock(&self) -> ExclusiveGuard<'_, C::R, C::G, C::P, Exclusive, A>
+    pub fn lock(&self) -> Held<'_, C, Exclusive, A>
     where
         C::R: RawLock,
     {
-        let l = self.locked();
-        ExclusiveGuard::new(l, l.raw.lock())
+        let l: &C = self;
+        Held::new(l, l.raw().lock())
     }
 
-    pub fn try_lock(&self) -> Option<ExclusiveGuard<'_, C::R, C::G, C::P, Exclusive, A>>
+    pub fn try_lock(&self) -> Option<Held<'_, C, Exclusive, A>>
     where
         C::R: RawTryLock,
     {
-        let l = self.locked();
-        Some(ExclusiveGuard::new(l, l.raw.try_lock()?))
+        let l: &C = self;
+        Some(Held::new(l, l.raw().try_lock()?))
     }
 
-    pub fn read(&self) -> SharedGuard<'_, C::R, C::G, C::P, Shared, A>
+    pub fn read(&self) -> Held<'_, C, Shared, A>
     where
         C::R: RawReadLock,
         C::G: Sync,
     {
-        let l = self.locked();
-        SharedGuard::new(l, l.raw.lock_read())
+        let l: &C = self;
+        Held::new(l, l.raw().lock_read())
     }
 
-    pub fn write(&self) -> ExclusiveGuard<'_, C::R, C::G, C::P, Exclusive, A>
+    pub fn write(&self) -> Held<'_, C, Exclusive, A>
     where
         C::R: RawRwLock,
         C::G: Sync,
     {
-        let l = self.locked();
-        ExclusiveGuard::new(l, l.raw.lock())
+        let l: &C = self;
+        Held::new(l, l.raw().lock())
     }
 }
 
@@ -413,151 +421,104 @@ impl<R: RawSixLock<GuardState = ()>> Unlock<R> for SixWriteIntent {
     }
 }
 
-/// A held Locked, had alone: released when dropped, by @U, if it was taken
-/// for the guard. Not Send: released by the task that took it, as lockdep
-/// checks - and a spin_lock_irqsave()'s interrupt state is its CPU's. @A is
-/// the lock's place, a Placed<Locked, A>'s, or () for a lock that isn't
-/// placed.
+/// An Unlock of a mode no other holder shares: its guard has G by &mut.
+pub trait Excludes {}
+
+impl Excludes for Exclusive {}
+impl Excludes for SixWrite {}
+impl Excludes for SixWriteIntent {}
+
+/// What releasing @L's lock needs.
+type StateOf<L> = <<L as AsLocked>::R as RawLockBase>::GuardState;
+
+/// A held lock, held as @U says - alone if it Excludes: released when
+/// dropped, by @U, if it was taken for the guard. Not Send: released by the
+/// task that took it, as lockdep checks - and a spin_lock_irqsave()'s
+/// interrupt state is its CPU's. @A is the lock's place, a Placed<L, A>'s,
+/// or () for a lock that isn't placed.
 #[must_use = "the lock is released as soon as the guard is dropped"]
-pub struct ExclusiveGuard<'a, R: RawLockBase, G = (), P = (), U: Unlock<R> = Exclusive, A = ()> {
-    lock:      &'a Locked<R, G, P>,
-    state:     ManuallyDrop<R::GuardState>,
+pub struct Held<'a, L: AsLocked + ?Sized, U: Unlock<L::R>, A = ()> {
+    lock:      &'a L,
+    state:     ManuallyDrop<StateOf<L>>,
     _not_send: PhantomData<(*mut (), U, A)>,
 }
 
-impl<'a, R: RawLockBase, G, P, U: Unlock<R>> ExclusiveGuard<'a, R, G, P, U> {
+pub type ExclusiveGuard<'a, R, G = (), P = (), U = Exclusive, A = ()> = Held<'a, Locked<R, G, P>, U, A>;
+pub type SharedGuard<'a, R, G = (), P = (), U = Shared, A = ()> = Held<'a, Locked<R, G, P>, U, A>;
+
+impl<'a, L: AsLocked + ?Sized, U: Unlock<L::R>> Held<'a, L, U> {
     /// # Safety
-    /// @lock is held exclusively, as @U releases, taken with @state.
-    pub(super) unsafe fn from_held(lock: &'a Locked<R, G, P>, state: R::GuardState) -> Self {
+    /// @lock is held as @U releases, taken with @state.
+    pub(super) unsafe fn from_held(lock: &'a L, state: StateOf<L>) -> Self {
         Self::new(lock, state)
     }
 }
 
-impl<'a, R: RawLockBase, G, P, U: Unlock<R>, A> ExclusiveGuard<'a, R, G, P, U, A> {
+impl<'a, L: AsLocked + ?Sized, U: Unlock<L::R>, A> Held<'a, L, U, A> {
     /// Of @lock, just taken, as @U releases, with @state - placed at @A, if
-    /// it was taken through the Placed<Locked, A>.
-    fn new(lock: &'a Locked<R, G, P>, state: R::GuardState) -> Self {
-        ExclusiveGuard { lock, state: ManuallyDrop::new(state), _not_send: PhantomData }
+    /// it was taken through the Placed<L, A>.
+    fn new(lock: &'a L, state: StateOf<L>) -> Self {
+        Held { lock, state: ManuallyDrop::new(state), _not_send: PhantomData }
     }
 
-    pub(crate) fn lock(&self) -> &'a Locked<R, G, P> {
+    pub(crate) fn lock(&self) -> &'a L {
         self.lock
     }
+}
 
-    pub fn protected(&mut self) -> &mut G {
-        self
-    }
-
+impl<L: AsLocked + ?Sized, U: Unlock<L::R> + Excludes, A> Held<'_, L, U, A> {
     /// Borrows the guard mutably, so writers had through it are one at a time:
     /// a FakePlaceRef held across another's store is caught, as far as it can
     /// be.
-    pub fn published(&mut self) -> &P::Writer
+    pub fn published(&mut self) -> &<L::P as Publish>::Writer
     where
-        P: Publish,
+        L::P: Publish,
     {
-        unsafe { self.lock.published.writer() }
+        unsafe { self.lock.published().writer() }
     }
 
-    /// protected() and published() at once: borrowing the guard once for both.
-    pub fn parts(&mut self) -> (&mut G, &P::Writer)
+    /// The guard's G and published() at once: borrowing it once for both.
+    pub fn parts(&mut self) -> (&mut L::G, &<L::P as Publish>::Writer)
     where
-        P: Publish,
+        L::P: Publish,
     {
-        unsafe { (&mut *self.lock.protected.get(), self.lock.published.writer()) }
+        unsafe { (&mut *self.lock.protected().get(), self.lock.published().writer()) }
     }
 }
 
-impl<R: RawLockBase, G, P, U: Unlock<R>, A> Deref for ExclusiveGuard<'_, R, G, P, U, A> {
-    type Target = G;
-
-    fn deref(&self) -> &G {
-        unsafe { &*self.lock.protected.get() }
-    }
-}
-
-impl<R: RawLockBase, G, P, U: Unlock<R>, A> DerefMut for ExclusiveGuard<'_, R, G, P, U, A> {
-    fn deref_mut(&mut self) -> &mut G {
-        unsafe { &mut *self.lock.protected.get() }
-    }
-}
-
-impl<R: RawLockBase, G, P, U: Unlock<R>, A> Drop for ExclusiveGuard<'_, R, G, P, U, A> {
-    fn drop(&mut self) {
-        unsafe { U::unlock(&self.lock.raw, ManuallyDrop::take(&mut self.state)) }
-    }
-}
-
-/// A held Locked, had with others: as ExclusiveGuard, but G is only read.
-#[must_use = "the lock is released as soon as the guard is dropped"]
-pub struct SharedGuard<'a, R: RawLockBase, G = (), P = (), U: Unlock<R> = Shared, A = ()> {
-    lock:      &'a Locked<R, G, P>,
-    state:     ManuallyDrop<R::GuardState>,
-    _not_send: PhantomData<(*mut (), U, A)>,
-}
-
-impl<'a, R: RawLockBase, G, P, U: Unlock<R>> SharedGuard<'a, R, G, P, U> {
-    /// # Safety
-    /// @lock is held shared, as @U releases, taken with @state.
-    pub(super) unsafe fn from_held(lock: &'a Locked<R, G, P>, state: R::GuardState) -> Self {
-        Self::new(lock, state)
-    }
-}
-
-impl<'a, R: RawLockBase, G, P, U: Unlock<R>, A> SharedGuard<'a, R, G, P, U, A> {
-    fn new(lock: &'a Locked<R, G, P>, state: R::GuardState) -> Self {
-        SharedGuard { lock, state: ManuallyDrop::new(state), _not_send: PhantomData }
-    }
-
+impl<'a, L: AsLocked<R: RawRwLock> + ?Sized, A> Held<'a, L, Shared, A> {
     /// Write, for a guard whose own hold its caller has let go: placed as it is.
-    pub(super) fn write_placed(&self) -> ExclusiveGuard<'a, R, G, P, Exclusive, A>
-    where
-        R: RawRwLock,
-    {
-        ExclusiveGuard::new(self.lock, self.lock.raw.lock())
-    }
-
-    pub(super) fn lock(&self) -> &'a Locked<R, G, P> {
-        self.lock
-    }
-
-    pub fn protected(&self) -> &G {
-        self
-    }
-
-    pub fn published(&self) -> &'a P {
-        &self.lock.published
+    pub(super) fn write_placed(&self) -> Held<'a, L, Exclusive, A> {
+        Held::new(self.lock, self.lock.raw().lock())
     }
 }
 
-impl<R: RawSixLock, G, P, A> SharedGuard<'_, R, G, P, SixIntent, A> {
+impl<L: AsLocked<R: RawSixLock> + ?Sized, A> Held<'_, L, SixIntent, A> {
     /// Write, with intent held: G exclusively, once readers drain. Borrows
     /// the guard mutably, so nothing had through it as intent is held across;
     /// dropped, back to intent alone.
-    pub fn write(&mut self) -> ExclusiveGuard<'_, R, G, P, SixWrite, A> {
-        ExclusiveGuard::new(self.lock, unsafe { self.lock.raw.lock_write() })
-    }
-
-    /// P as its writer has it: the intent holder is the only one, with
-    /// readers still about.
-    pub fn published_writer(&mut self) -> &P::Writer
-    where
-        P: Publish,
-    {
-        unsafe { self.lock.published.writer() }
+    pub fn write(&mut self) -> Held<'_, L, SixWrite, A> {
+        Held::new(self.lock, unsafe { self.lock.raw().lock_write() })
     }
 }
 
-impl<R: RawLockBase, G, P, U: Unlock<R>, A> Deref for SharedGuard<'_, R, G, P, U, A> {
-    type Target = G;
+impl<L: AsLocked + ?Sized, U: Unlock<L::R>, A> Deref for Held<'_, L, U, A> {
+    type Target = L::G;
 
-    fn deref(&self) -> &G {
-        unsafe { &*self.lock.protected.get() }
+    fn deref(&self) -> &L::G {
+        unsafe { &*self.lock.protected().get() }
     }
 }
 
-impl<R: RawLockBase, G, P, U: Unlock<R>, A> Drop for SharedGuard<'_, R, G, P, U, A> {
+impl<L: AsLocked + ?Sized, U: Unlock<L::R> + Excludes, A> DerefMut for Held<'_, L, U, A> {
+    fn deref_mut(&mut self) -> &mut L::G {
+        unsafe { &mut *self.lock.protected().get() }
+    }
+}
+
+impl<L: AsLocked + ?Sized, U: Unlock<L::R>, A> Drop for Held<'_, L, U, A> {
     fn drop(&mut self) {
-        unsafe { U::unlock(&self.lock.raw, ManuallyDrop::take(&mut self.state)) }
+        unsafe { U::unlock(self.lock.raw(), ManuallyDrop::take(&mut self.state)) }
     }
 }
 
@@ -787,51 +748,23 @@ macro_rules! split_tuple {
 split_tuple!(A, B);
 split_tuple!(A, B, C);
 
-impl<'a, R: RawLockBase, G, P, U: Unlock<R>, A: Place + 'a> Guard for SharedGuard<'a, R, G, P, U, A>
+impl<'a, L: AsLocked, U: Unlock<L::R>, A: Place<Type = Placed<L, A>> + 'a> Guard for Held<'a, L, U, A>
 where
-    A::Type: Contained + PlacedLock<R, G, P>,
+    Placed<L, A>: Contained,
 {
     type Name = A;
-    type Root = <A::Type as Contained>::Parent;
+    type Root = <Placed<L, A> as Contained>::Parent;
 
     fn root(&self) -> &Self::Root {
-        unsafe { A::Type::of_lock(self.lock) }.container()
+        // placed at A, the guard is of the lock a Placed<L, A> holds, at its
+        // start: its lock methods alone make one
+        unsafe { &*core::ptr::from_ref(self.lock).cast::<Placed<L, A>>() }.container()
     }
 }
 
-impl<'a, R: RawLockBase, G, P, U: Unlock<R>, A: Place + 'a> Guard for ExclusiveGuard<'a, R, G, P, U, A>
+impl<'a, L: AsLocked, U: Unlock<L::R> + Excludes, A: Place<Type = Placed<L, A>> + 'a> Alone for Held<'a, L, U, A>
 where
-    A::Type: Contained + PlacedLock<R, G, P>,
-{
-    type Name = A;
-    type Root = <A::Type as Contained>::Parent;
-
-    fn root(&self) -> &Self::Root {
-        unsafe { A::Type::of_lock(self.lock) }.container()
-    }
-}
-
-/// A placed lock's field: what its guards' root() finds it by.
-pub(crate) trait PlacedLock<R: RawLockBase, G, P> {
-    /// The field @lock is in.
-    ///
-    /// # Safety
-    /// @lock is a guard of this field's place's: Placed's lock methods alone
-    /// make one, of the Locked it holds.
-    unsafe fn of_lock(lock: &Locked<R, G, P>) -> &Self;
-}
-
-impl<C: AsLocked, A> PlacedLock<C::R, C::G, C::P> for Placed<C, A> {
-    unsafe fn of_lock(lock: &Locked<C::R, C::G, C::P>) -> &Self {
-        // the value's at a Placed's start
-        unsafe { &*core::ptr::from_ref(lock).byte_sub(C::LOCKED_OFFSET).cast() }
-    }
-}
-
-// an exclusive guard's U is a mode no other holder shares
-impl<'a, R: RawLockBase, G, P, U: Unlock<R>, A: Place + 'a> Alone for ExclusiveGuard<'a, R, G, P, U, A>
-where
-    A::Type: Contained + PlacedLock<R, G, P>,
+    Placed<L, A>: Contained,
 {}
 
 /// Locked's two halves, for data that can't live in its lock: @G, reached only

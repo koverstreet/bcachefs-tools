@@ -24,7 +24,7 @@
 #![allow(non_camel_case_types)]
 
 use core::ffi::CStr;
-use crate::locking::{Exclusive, ExclusiveGuard, Locked, Mutex, PercpuRwSem, RawLock, RawLockBase,
+use crate::locking::{AsLocked, Exclusive, ExclusiveGuard, Locked, Mutex, PercpuRwSem, RawLock, RawLockBase,
     RawReadLock, RawRwLock, RawTryLock, Shared, SharedGuard};
 use crate::os::{lockdep::LockClass, sched};
 use crate::util::alloc::{flags, Flags};

@@ -25,7 +25,7 @@ use crate::fs::Fs;
 use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, SixLockCount,
     SixLockInitFlags, SixLockType, SixLockWaiter};
 use crate::locking::{memalloc_flags_restore, memalloc_flags_save, AsLocked, Exclusive,
-    ExclusiveGuard, Locked, Mutex, PF_MEMALLOC_NOIO, RawTimedLock};
+    ExclusiveGuard, Held, Locked, Mutex, PF_MEMALLOC_NOIO, RawTimedLock};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::os::kernel::local_clock;
 use crate::os::kernel::{jiffies, likely, msecs_to_jiffies, race_fault, time_after, HZ, READ};
@@ -1267,7 +1267,7 @@ impl BtreeTrans<'_> {
 
     /// @l locked, not slept on with the btree locks held.
     pub(crate) fn mutex_lock<'l, L: AsLocked<R = Mutex>, A>(&self, paths: &mut Paths<'_>, l: &'l Placed<L, A>)
-        -> Result<ExclusiveGuard<'l, Mutex, L::G, L::P, Exclusive, A>, BchError>
+        -> Result<Held<'l, L, Exclusive, A>, BchError>
     {
         if let Some(g) = l.try_lock() {
             return Ok(g);

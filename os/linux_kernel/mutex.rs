@@ -28,7 +28,7 @@ impl<G, P> crate::locking::Locked<Mutex, G, P> {
     /// Lockdep's order among the mutexes of its class held at once, @cmp's:
     /// lock_set_cmp_fn().
     pub fn set_cmp_fn(&self, cmp: LockCmpFn) {
-        let l = core::ptr::from_ref(self.raw()).cast_mut().cast::<b::mutex>();
+        let l = core::ptr::from_ref(crate::locking::AsLocked::raw(self)).cast_mut().cast::<b::mutex>();
         unsafe { b::lockdep_set_lock_cmp_fn(&raw mut (*l).dep_map, Some(cmp), None) }
     }
 }

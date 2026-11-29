@@ -44,7 +44,7 @@ pub use crate::os::percpu_rwsem::PercpuRwSem;
 pub use crate::os::spinlock::{RawSpinLock, SpinLock, SpinLockIrq};
 pub use crate::os::rwsem::RwSem;
 pub use crate::os::mutex::Mutex;
-pub use lock::{AsLocked, AsLockedBy, Exclusive, ExclusiveGuard, Locked, LockedBy, RawLock, RawLockBase, RawNestedLock, RawReadLock, RawRwLock, RawSixLock, RawTimedLock, RawTryLock, RawTryReadLock, Shared, SharedGuard,
+pub use lock::{AsLocked, AsLockedBy, Excludes, Exclusive, ExclusiveGuard, Held, Locked, LockedBy, RawLock, RawLockBase, RawNestedLock, RawReadLock, RawRwLock, RawSixLock, RawTimedLock, RawTryLock, RawTryReadLock, Shared, SharedGuard,
               SixIntent, SixWrite, SixWriteIntent, Unlock};
 pub(crate) use lock::{Alone, Guard, HoldsRef, Mut, Ref};
 pub use noio::{Memalloc, MemallocFlags, MutexNoio, Noio, PercpuRwsemNoio};

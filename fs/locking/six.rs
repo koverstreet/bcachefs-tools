@@ -13,7 +13,7 @@ use crate::data_structures::{dst_vec::DstVec, inline_vec::InlineVec};
 #[cfg(CONFIG_SMP)]
 use crate::debug::params::six_optimistic_spin_disabled;
 use crate::errcode::BchError;
-use crate::locking::{ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawReadLock, RawSixLock,
+use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawReadLock, RawSixLock,
     RawSpinLock, Shared, SharedGuard, SixIntent, SixWriteIntent};
 use crate::os::kernel::time_after64;
 use crate::os::lockdep::{debug_check_no_locks_freed, trace_contention_begin, trace_contention_end,
