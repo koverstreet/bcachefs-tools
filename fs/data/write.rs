@@ -754,7 +754,7 @@ use core::fmt;
 use core::pin::Pin;
 use cstruct_macros::{Init, bitfield, bch_enum, TypeInfo, BitfieldMembers};
 use nestify::nest;
-use pin_init::pin_data;
+use pin_init::{pin_data, pinned_drop};
 
 #[bch_enum(closed)]
 #[mask(WriteFlags: u32)]
@@ -778,7 +778,7 @@ pub enum WriteFlagBit {
 
 nest! {
     /* made by init(): bch2_write_op_init() */
-    #[pin_data]
+    #[pin_data(PinnedDrop)]
     #[repr(C)]
     #[derive(BitfieldMembers, TypeInfo, Init)]
     #[init_args(fs: &Fs, opts: InodeOpts)]
@@ -885,6 +885,15 @@ nest! {
         /* c->writes, held till it's done - a data update's holds its own */
         #[init(None)]
         pub write_ref: Option<crate::fs::WriteRef>,
+    }
+}
+
+/// Its reservation put, if a write didn't: an op dropped unwritten - a data
+/// update's that failed to be made.
+#[pinned_drop]
+impl PinnedDrop for WriteOp {
+    fn drop(self: Pin<&mut Self>) {
+        self.res.put(self.fs());
     }
 }
 

@@ -9,11 +9,11 @@
 //! into rbio, the write into op.
 //!
 //! Each step of its life has a type:
-//! - spawn() makes the box, with the update zeroed and no task yet: Spawned -
-//!   or a promote's, spawn_held(), the update holding its InFlight, whose
-//!   write ref its queue's found through.
-//! - init() sets the update up in the spawner's transaction: Ready - or, on
-//!   error, the box is dropped. A mover's starts at once, and reads itself,
+//! - spawn() allocates the box, the update not made yet nor its task:
+//!   Spawned - or a promote's, spawn_held(), with its InFlight, whose write
+//!   ref its queue's found through.
+//! - init() makes the update in it, in the spawner's transaction: Ready - or,
+//!   on error, the box is dropped. A mover's starts at once, and reads itself,
 //!   awaiting read_update(), which borrows the update's rbio and key; a
 //!   promote's waits for the read it's made for to read into its rbio -
 //!   AwaitingRead - which starts it with what it came to.
@@ -28,7 +28,7 @@
 //! An update in flight is on the DataUpdate async object list, which
 //! debugfs walks under RCU, reading it racily: so the task's memory is freed
 //! a grace period after it's done, as every task's is, and the Update dropped
-//! then too, its key buffer with it - an RcuDropMember's.
+//! then too - an RcuDropMember's.
 
 use crate::btree::{bkey::BkeySC, iter::{BtreeIter, TransAttempt}};
 use crate::c;
@@ -45,23 +45,21 @@ use crate::fs::Fs;
 use crate::os::workqueue::Queue;
 use crate::util::alloc::Global;
 use crate::util::gather::Gather;
-use crate::util::task::{waiter, Exclusive, Resume, Spawn, TaskList, TaskSlot};
+use crate::util::task::{waiter, Exclusive, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
 use crate::util::rcu::{Detach, RcuDropMember};
 use crate::util::Printbuf;
-use core::cell::UnsafeCell;
 use core::future::Future;
-use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::ptr::NonNull;
-use pin_init::{pin_data, pin_init, pinned_drop};
+use pin_init::{pin_data, pin_init};
 use crate::format::Btree;
 
 // SAFETY: its pointers - to the filesystem, its devices, its read - are good
 // on any thread, and an update runs on whichever thread its IO completes on
 unsafe impl Send for DataUpdate {}
 
-#[pin_data(PinnedDrop)]
+#[pin_data]
 pub(crate) struct Update {
     /// A promote's read, as it came to: given as its task's started
     read:      Option<ReadDone>,
@@ -72,20 +70,20 @@ pub(crate) struct Update {
     /// A promote's - spawn_held()'s: its write ref, what keeps its queue, and
     /// its place under the limit
     promote:   Option<InFlight>,
-    /// Zeroed until init(), which expects that; read by the listing's walk
-    u:         UnsafeCell<MaybeUninit<DataUpdate>>,
+    /// Read by the listing's walk
+    #[pin]
+    u:         DataUpdate,
     /// The listing's walk may be reading its key
     rcu:       RcuDropMember,
 }
 
 impl Update {
-    /// Its DataUpdate, init()ed: every Update but alloc()'s and init()'s is.
     fn data(&self) -> &DataUpdate {
-        unsafe { (*self.u.get()).assume_init_ref() }
+        &self.u
     }
 
     fn data_mut(self: Pin<&mut Self>) -> &mut DataUpdate {
-        unsafe { self.project().u.get_mut().assume_init_mut() }
+        self.project().u.get_mut()
     }
 }
 
@@ -101,32 +99,26 @@ pub struct Borrowed<'q> {
 
 pub struct WriteHeld(fn(&Fs) -> &Queue);
 
-fn alloc<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode) -> Result<Slot<'q, F>, BchError> {
+/// The update's box, its home not made: allocated in @t's attempt, its locks
+/// dropped if it has to wait - which init() mustn't, so it's apart. Out of
+/// memory is reported as @enomem.
+fn alloc<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
+    -> Result<UninitSlot<'q, Update, F>, BchError>
+{
     let fs = t.fs();
-    t.allocate_dropping_locks(|| {
-        let init = pin_init!(Update {
-            read:      None,
-            turn <- Gather::new(),
-            listed:    AsyncObjSlot::none(),
-            promote:   None,
-            u:         UnsafeCell::new(MaybeUninit::zeroed()),
-            // its drop doesn't sleep
-            rcu:       unsafe { RcuDropMember::new() },
-        });
-        TaskSlot::exclusive_in(Global, init)
-    })
-    .map_err(|e| if e.matches(c::ENOMEM) { fs.err(enomem) } else { e })
+    t.allocate_dropping_locks(|| UninitSlot::new(Global))
+        .map_err(|e| if e.matches(c::ENOMEM) { fs.err(enomem) } else { e })
 }
 
-/// Makes the update's box, its task to run on @at, with the update zeroed. Out
-/// of memory is reported as @enomem.
+/// Makes the update's box, its task to run on @at. Out of memory is reported
+/// as @enomem.
 ///
 /// # Safety
 /// @at, and what the body borrows, outlive the task; the body keeps its Body
 /// only in the future it makes.
 pub unsafe fn spawn<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, at: Spawn<'q, 'static>, tasks: &'q TaskList,
                                           enomem: Errcode) -> Result<Spawned<'q, F>, BchError> {
-    Ok(Spawned { slot: alloc(t, enomem)?, on: Borrowed { at, tasks } })
+    Ok(Spawned { slot: alloc(t, enomem)?, on: Borrowed { at, tasks }, promote: None })
 }
 
 /// spawn(), for a promote: on the queue @on finds in the filesystem
@@ -134,35 +126,44 @@ pub unsafe fn spawn<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, at: Spawn<'q
 /// after its task.
 pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: InFlight, on: fn(&Fs) -> &Queue,
                                            enomem: Errcode) -> Result<Spawned<'static, F, WriteHeld>, BchError> {
-    let mut slot = alloc(t, enomem)?;
-    *slot.home().project().promote = Some(in_flight);
-    Ok(Spawned { slot, on: WriteHeld(on) })
+    Ok(Spawned { slot: alloc(t, enomem)?, on: WriteHeld(on), promote: Some(in_flight) })
 }
 
-/// An update still zeroed, in a box with no task yet: freed a grace period
-/// after it's done - the async object list's walk may still be reading it.
-pub struct Spawned<'q, F, K = Borrowed<'q>> {
-    slot: Slot<'q, F>,
-    on:   K,
+/// An update's box, its update not made yet, nor its task: freed a grace
+/// period after it's done - the async object list's walk may still be
+/// reading it.
+pub struct Spawned<'q, F: Future, K = Borrowed<'q>> {
+    slot:    UninitSlot<'q, Update, F>,
+    on:      K,
+    promote: Option<InFlight>,
 }
 
 impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
-    /// Sets the update up with DataUpdate::init() and readies it for its
-    /// read: lists it. On error the box is dropped.
+    /// The update made in its box, by DataUpdate::init(), and readied for its
+    /// read: listed. On error the box is dropped.
     #[allow(clippy::too_many_arguments)]
-    pub fn init(mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
+    pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                 wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<'q, F, K>, BchError> {
-        let mut up = self.slot.home();
-        // SAFETY: zeroed, and pinned in the box
-        let held = unsafe {
-            let u = &mut *up.as_mut().project().u.get_mut().as_mut_ptr();
-            u.init(t, iter, moving, wp, io_opts, data_opts, btree, k)?
-        };
+        let Spawned { slot, on, promote } = self;
+        let mut held = None;
+        let to = &mut held;
+        let mut slot = slot.init(pin_init!(Update {
+            read:    None,
+            turn  <- Gather::new(),
+            listed:  AsyncObjSlot::none(),
+            promote,
+            u     <- DataUpdate::init(t, iter, moving, wp, io_opts, data_opts, btree, k, to),
+            // its drop doesn't sleep
+            rcu:     unsafe { RcuDropMember::new() },
+        }? BchError))?;
+        let held = held.expect("a data update made, with what it holds");
+
+        let up = slot.home();
         // SAFETY: the box's home, pinned
         unsafe { up.listed.list(t.fs(), &*up) };
 
-        Ok(Ready { slot: self.slot, on: self.on, held })
+        Ok(Ready { slot, on, held })
     }
 }
 
@@ -257,21 +258,11 @@ impl<B: ReadBody> AwaitingRead<B> {
     }
 }
 
-#[pinned_drop]
-impl PinnedDrop for Update {
-    fn drop(self: Pin<&mut Self>) {
-        // the key buffer, dropped a grace period on, past the list's walk.
-        // Zeroed, for an update never init()ed, it's valid too
-        unsafe { core::ptr::drop_in_place(&raw mut (*self.u.get().cast::<DataUpdate>()).index.k) };
-    }
-}
-
-/// Off the lists before its drop's grace period: it, and its read - zeroed,
-/// for an update never init()ed, on none.
+/// Off the lists before its drop's grace period: it, and its read.
 impl Detach for Update {
     fn detach(&self) {
         self.listed.detach();
-        unsafe { &(*self.u.get().cast::<DataUpdate>()).rbio }.detach();
+        self.u.rbio.detach();
     }
 }
 
