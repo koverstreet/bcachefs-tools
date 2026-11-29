@@ -22,9 +22,10 @@
 
 use crate::c;
 use core::{fmt, iter};
+use core::panic::Location;
 use core::num::NonZeroU16;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU16, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use cstruct_macros::{bch_enum, xmacro, MaybeZeroable};
 
 xmacro! {
@@ -978,20 +979,70 @@ fn errname(err: u32) -> Option<&'static str> {
 /// Positive always: C's -errcode is negative only at the boundary. Taken in,
 /// either sign is the same error, so ==, raw() and ret_to_c() can't see C's
 /// sign - a negative one kept would go back to C as success.
-#[repr(transparent)]
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub struct BchError(NonZeroU16);
+///
+/// And where it was made: every constructor is #[track_caller], so the site is
+/// the throw, the conversion - a ? on an AllocError - or the C return that made
+/// it, whichever named the error first; ? passes it on as it is. Errors are
+/// the same error wherever they were made: == compares codes.
+///
+/// Not a constructor as a function value - map_err(BchError::from) - which
+/// core calls, so the site would be core's: a closure is called from its line.
+#[derive(Copy, Clone)]
+pub struct BchError {
+    code: NonZeroU16,
+    site: Site,
+}
+
+const _: () = assert!(size_of::<BchError>() <= size_of::<usize>() &&
+                      size_of::<Option<BchError>>() == size_of::<BchError>());
+
+impl PartialEq for BchError {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code
+    }
+}
+
+impl Eq for BchError {}
+
+/// Where an error was made: the Location #[track_caller] gives a constructor,
+/// as an offset from a static of ours - every Location is in our image's
+/// rodata, well inside 2 GiB of it - so the error stays a word. 0, unknown.
+#[derive(Copy, Clone)]
+struct Site(i32);
+
+static SITE_ANCHOR: u8 = 0;
+
+impl Site {
+    const UNKNOWN: Self = Site(0);
+
+    #[track_caller]
+    fn here() -> Self {
+        let loc = core::ptr::from_ref(Location::caller()).expose_provenance();
+        let anchor = core::ptr::from_ref(&SITE_ANCHOR).addr();
+        Site(i32::try_from(loc.wrapping_sub(anchor) as isize).unwrap_or(0))
+    }
+
+    fn location(self) -> Option<&'static Location<'static>> {
+        if self.0 == 0 {
+            return None;
+        }
+        let addr = core::ptr::from_ref(&SITE_ANCHOR).addr().wrapping_add_signed(self.0 as isize);
+        Some(unsafe { &*core::ptr::with_exposed_provenance::<Location<'static>>(addr) })
+    }
+}
 
 // The bcachefs codes extend the errnos, so every errno is a BchError - as the
 // bindings spell them, u32. An int that may be 0 or negative goes through new().
 
 impl From<Errcode> for BchError {
+    #[track_caller]
     fn from(code: Errcode) -> Self {
         Self::new(code.0 as i32).expect("an errcode, not 0")
     }
 }
 
 impl From<u32> for BchError {
+    #[track_caller]
     fn from(errno: u32) -> Self {
         Self::new(errno as i32).expect("an errno, not 0")
     }
@@ -1000,33 +1051,51 @@ impl From<u32> for BchError {
 impl BchError {
     /// An error code of either sign - C's -errcode, or an errno - and None for
     /// 0, success.
+    #[track_caller]
     pub fn new(code: i32) -> Option<Self> {
         let code = code.unsigned_abs();
         debug_assert!(code < 4096, "error code {code} past MAX_ERRNO");
-        NonZeroU16::new(code as u16).map(Self)
+        let site = Site::here();
+        NonZeroU16::new(code as u16).map(|code| Self { code, site })
     }
 
     /// A C return's error: a -errcode, one of the top MAX_ERRNO (4095) negative
     /// numbers - as an ERR_PTR() is of addresses. None for anything else.
+    #[track_caller]
     pub fn from_ret(ret: i64) -> Option<Self> {
-        (-4096 < ret && ret < 0).then(|| Self(NonZeroU16::new(-ret as u16).unwrap()))
+        if -4096 < ret && ret < 0 { Self::new(ret as i32) } else { None }
     }
 
-    pub fn raw(&self) -> i32 { self.0.get().into() }
+    pub fn raw(&self) -> i32 { self.code.get().into() }
 
-    /// An Option<BchError> from 16 bits, 0 for None: a bitfield's.
+    /// Where it was made, if that's known: a bitfield's error isn't.
+    pub fn site(&self) -> Option<&'static Location<'static>> {
+        self.site.location()
+    }
+
+    /// An Option<BchError> from 16 bits, 0 for None: a bitfield's, which keeps
+    /// the code alone.
     pub const fn opt_from_bits(v: u16) -> Option<Self> {
         match NonZeroU16::new(v) {
-            Some(v) => Some(Self(v)),
-            None    => None,
+            Some(code) => Some(Self { code, site: Site::UNKNOWN }),
+            None       => None,
         }
     }
 
     pub const fn opt_into_bits(e: Option<Self>) -> u16 {
         match e {
-            Some(e) => e.0.get(),
+            Some(e) => e.code.get(),
             None    => 0,
         }
+    }
+
+    /// The error and its site in a word, for AtomicError.
+    fn to_bits(self) -> u64 {
+        u64::from(self.code.get()) | (u64::from(self.site.0 as u32) << 32)
+    }
+
+    fn from_bits(v: u64) -> Option<Self> {
+        NonZeroU16::new(v as u16).map(|code| Self { code, site: Site((v >> 32) as u32 as i32) })
     }
 
     /// The plain errno this is a case of, negated: for the VFS or userspace.
@@ -1035,19 +1104,19 @@ impl BchError {
     }
 
     pub fn msg(&self) -> &'static str {
-        let e = u32::from(self.0.get());
+        let e = u32::from(self.code.get());
         let name = if e < START { errname(e) } else { errcode(e).map(|(name, _)| name) };
         name.unwrap_or("(Invalid error)")
     }
 
     fn chain(&self) -> impl Iterator<Item = u32> {
-        iter::successors(Some(u32::from(self.0.get())), |&e| {
+        iter::successors(Some(u32::from(self.code.get())), |&e| {
             errcode(e).map(|(_, parent)| parent).filter(|&p| p != 0)
         })
     }
 
     pub fn matches(&self, class: impl Into<BchError>) -> bool {
-        let class = u32::from(class.into().0.get());
+        let class = u32::from(class.into().code.get());
         self.chain().any(|e| e == class)
     }
 
@@ -1078,15 +1147,22 @@ impl<T> Found<T> for Result<T, BchError> {
     }
 }
 
+/// Its name, and where it was made - the path from the crate's root, as each
+/// build spells it: "src/fs/bcachefs/", or "fs/".
 impl fmt::Display for BchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.msg())
+        write!(f, "{}", self.msg())?;
+        if let Some(l) = self.site() {
+            let root = file!().strip_suffix("errcode.rs").unwrap_or("");
+            write!(f, " at {}:{}", l.file().strip_prefix(root).unwrap_or(l.file()), l.line())?;
+        }
+        Ok(())
     }
 }
 
 impl fmt::Debug for BchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BchError({}, {})", self.0, self)
+        write!(f, "BchError({}, {})", self.code, self)
     }
 }
 
@@ -1099,16 +1175,19 @@ impl core::error::Error for BchError {}
 /// which nothing matches by accident.
 #[cfg(feature = "std")]
 impl From<std::io::Error> for BchError {
+    #[track_caller]
     fn from(e: std::io::Error) -> BchError {
         const EIO: u32 = 5;
 
-        e.raw_os_error().and_then(BchError::new).unwrap_or(EIO.into())
+        let errno = e.raw_os_error().filter(|&e| e != 0).unwrap_or(EIO as i32);
+        BchError::new(errno).expect("an errno, not 0")
     }
 }
 
 /// A failed syscall, rustix's: an errno, never 0.
 #[cfg(feature = "std")]
 impl From<rustix::io::Errno> for BchError {
+    #[track_caller]
     fn from(e: rustix::io::Errno) -> BchError {
         BchError::from(e.raw_os_error() as u32)
     }
@@ -1121,9 +1200,10 @@ impl From<core::convert::Infallible> for BchError {
     }
 }
 
-/// A failed allocation is a bare -ENOMEM, as darray_push()'s is: callers that
-/// want to say where map it to their own ENOMEM_* code.
+/// A failed allocation: ENOMEM, made where it failed - the ? or the
+/// conversion's site says which allocation.
 impl From<crate::util::alloc::AllocError> for BchError {
+    #[track_caller]
     fn from(_: crate::util::alloc::AllocError) -> BchError {
         c::ENOMEM.into()
     }
@@ -1133,6 +1213,7 @@ impl From<crate::util::alloc::AllocError> for BchError {
 /// EFAULT, say.
 #[cfg(kernel)]
 impl From<kernel::error::Error> for BchError {
+    #[track_caller]
     fn from(e: kernel::error::Error) -> BchError {
         BchError::new(e.to_errno()).expect("a kernel error, not 0")
     }
@@ -1143,7 +1224,7 @@ impl From<kernel::error::Error> for BchError {
 /// fork-join's jobs ran into first.
 #[derive(MaybeZeroable)]
 pub struct AtomicError {
-    code: AtomicU16,
+    code: AtomicU64,
 }
 
 // its writes are atomic, so its writer is itself
@@ -1153,21 +1234,22 @@ impl crate::util::projections::Publish for AtomicError {
 
 impl AtomicError {
     pub const fn new() -> Self {
-        AtomicError { code: AtomicU16::new(0) }
+        AtomicError { code: AtomicU64::new(0) }
     }
 
     pub fn load(&self) -> Option<BchError> {
-        NonZeroU16::new(self.code.load(Ordering::Relaxed)).map(BchError)
+        BchError::from_bits(self.code.load(Ordering::Relaxed))
     }
 
     pub fn store(&self, e: Option<BchError>) {
-        self.code.store(e.map_or(0, |e| e.0.get()), Ordering::Relaxed);
+        self.code.store(e.map_or(0, BchError::to_bits), Ordering::Relaxed);
     }
 
     /// @e, unless there's one already: the first set is kept, later ones
     /// dropped.
+    #[track_caller]
     pub fn set_first(&self, e: impl Into<BchError>) {
-        let _ = self.code.compare_exchange(0, e.into().0.get(), Ordering::Relaxed, Ordering::Relaxed);
+        let _ = self.code.compare_exchange(0, e.into().to_bits(), Ordering::Relaxed, Ordering::Relaxed);
     }
 
     pub fn result(&self) -> Result<(), BchError> {
@@ -1222,4 +1304,48 @@ pub fn errptr_or_null<T>(p: *mut T) -> Result<Option<NonNull<T>>, BchError> {
 /// ERR_PTR(): @e as the pointer C returns for it.
 pub fn err_ptr<T>(e: BchError) -> *mut T {
     (-(e.raw() as isize)) as *mut T
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::alloc::AllocError;
+
+    fn at(e: BchError) -> (&'static str, u32) {
+        let l = e.site().expect("an error made with a site");
+        (l.file(), l.line())
+    }
+
+    #[test]
+    fn a_question_mark_is_its_site() {
+        let (e, line) = ((|| -> Result<(), BchError> { Err(AllocError)? })().unwrap_err(), line!());
+        assert!(e.matches(c::ENOMEM));
+        assert_eq!(at(e), (file!(), line));
+        assert!(e.to_string().ends_with(&format!("errcode.rs:{line}")), "{e}");
+    }
+
+    #[test]
+    fn errors_are_equal_wherever_made() {
+        let a = BchError::from(Errcode::ENOMEM_stripe_buf);
+        let b = BchError::from(Errcode::ENOMEM_stripe_buf);
+        assert_ne!(at(a), at(b));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn an_atomic_error_keeps_its_site() {
+        let a = AtomicError::new();
+        let line = line!(); a.set_first(Errcode::ENOMEM_stripe_buf);
+        a.set_first(c::EIO);
+        let e = a.load().expect("the first error set");
+        assert_eq!(e, Errcode::ENOMEM_stripe_buf.into());
+        assert_eq!(at(e), (file!(), line));
+    }
+
+    #[test]
+    fn a_bitfield_keeps_the_code_alone() {
+        let e = BchError::opt_from_bits(BchError::opt_into_bits(Some(c::EIO.into())));
+        assert_eq!(e, Some(c::EIO.into()));
+        assert!(e.and_then(|e| e.site()).is_none());
+    }
 }

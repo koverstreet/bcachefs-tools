@@ -540,6 +540,7 @@ impl<'f> BtreeTrans<'f> {
 
     /// TransAttempt::restart(), for what C calls in the middle of an attempt
     /// without one: the lock paths.
+    #[track_caller]
     pub(crate) fn restart(&self, error: Errcode) -> BchError {
         self.restart_ip(error, Self::restart as *const () as usize)
     }
@@ -1319,6 +1320,7 @@ impl BtreeTrans<'_> {
         err.into()
     }
 
+    #[track_caller]
     pub(crate) fn restart_ip(&self, err: Errcode, ip: usize) -> BchError {
         self.restart_foreign_task(err, ip);
         #[cfg(CONFIG_BCACHEFS_DEBUG)]

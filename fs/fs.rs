@@ -603,6 +603,7 @@ impl Fs {
     /// Counted and traced, as bch_err_throw(); BchError::from() names an error
     /// without throwing it. Cold, as C's unlikely(ret).
     #[cold]
+    #[track_caller]
     pub fn err(&self, error: impl Into<BchError>) -> BchError {
         let e = error.into();
         assert!(e.raw() > 0, "throwing {e}, not an error");
@@ -610,10 +611,12 @@ impl Fs {
         e
     }
 
+    #[track_caller]
     pub fn throw<T>(&self, error: Errcode) -> Result<T, BchError> {
         Err(self.err(error))
     }
 
+    #[track_caller]
     pub fn require<T>(&self, value: Option<T>, error: Errcode) -> Result<T, BchError> {
         match value {
             Some(v) => Ok(v),
@@ -621,6 +624,7 @@ impl Fs {
         }
     }
 
+    #[track_caller]
     pub fn ensure(&self, condition: bool, error: Errcode) -> Result<(), BchError> {
         if condition {
             Ok(())

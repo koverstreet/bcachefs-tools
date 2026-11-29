@@ -2233,7 +2233,7 @@ fn sb_io_result(fs: &Fs, ca: &Dev, rw: MemberErrorType, ret: Result<(), BchError
         }
         Err(e) => {
             ca.io_error(rw);
-            Err(fs.err(Errcode(e.raw() as u32)))
+            Err(fs.err(e))
         }
     }
 }

@@ -732,7 +732,7 @@ impl Fs {
                 .and_then(|()| f.keys.resize(&f_live.keys, initial_size, Flags::empty()))
                 .and_then(|()| resize_gfp(&mut f.sorted, initial_size, Flags::empty()));
             f_live.sorted.set(f.sorted.len(), f.sorted.capacity());
-            ret.map_err(BchError::from)?;
+            ret.map_err(|e| BchError::from(e))?;
         }
         Ok(())
     }

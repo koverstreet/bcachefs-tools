@@ -327,6 +327,7 @@ unsafe fn kvrealloc_noprof(p: *const c_void, size: usize, _align: usize, gfp: c:
 
 // The kernel's Rust Box and Arc fail with an AllocError of their own.
 impl From<kernel::alloc::AllocError> for crate::errcode::BchError {
+    #[track_caller]
     fn from(_: kernel::alloc::AllocError) -> Self {
         AllocError.into()
     }

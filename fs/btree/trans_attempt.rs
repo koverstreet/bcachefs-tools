@@ -505,6 +505,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// The transaction has to know: it's marked restarted and its restart_count
     /// bumped, which begin() and verify_not_restarted() go by.
+    #[track_caller]
     pub fn restart(&self, error: Errcode) -> BchError {
         self.trans.restart(error)
     }
@@ -594,7 +595,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         }
         unlock(locks);
         let v = alloc().map_err(|e| {
-            if e.matches(c::ENOMEM) { self.fs().err(Errcode(e.raw() as u32)) } else { e }
+            if e.matches(c::ENOMEM) { self.fs().err(e) } else { e }
         })?;
         relock(locks)?;
         Ok(v)
