@@ -176,7 +176,7 @@ impl<'t> InteriorUpdate<'t> {
         if let Err(e) = ret {
             fs.event_inc_trace(events::btree_reserve_get_fail, |out| {
                 prt!(out, "{}\n", trans.fn_name());
-                prt!(out, "need {} ret {}\n", nr_nodes[0] + nr_nodes[1], e.msg());
+                prt!(out, "need {} ret {}\n", nr_nodes[0] + nr_nodes[1], e);
             });
         }
         ret

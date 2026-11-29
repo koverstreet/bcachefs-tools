@@ -1436,8 +1436,9 @@ impl SixLock {
     /// six_lock_ip(), without a should_sleep_fn: it can't fail.
     fn lock_type(&self, ty: SixLockType) {
         let wait = ::pin_init::zeroed::<SixLockWaiter>();
-        let ret = six_lock_ip_waiter(self, ty, &wait, || Ok(()), 0);
-        ebug_assert!(ret.is_ok(), "six lock without should_sleep_fn failed: {}", ret.err().map_or("", |e| e.msg()));
+        if let Err(e) = six_lock_ip_waiter(self, ty, &wait, || Ok(()), 0) {
+            ebug_assert!(false, "six lock without should_sleep_fn failed: {e}");
+        }
     }
 }
 

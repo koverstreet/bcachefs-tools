@@ -24,7 +24,7 @@ fn cmd_strip_alloc(cli: Cli) -> anyhow::Result<()> {
         if fs.sb.clean.get() == 0 {
             println!("Filesystem not clean, running recovery");
             if let Err(e) = fs.start() {
-                bail!("Error starting filesystem: {}", e.msg());
+                bail!("Error starting filesystem: {}", e);
             }
             drop(fs);
             continue;

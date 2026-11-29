@@ -489,7 +489,7 @@ pub(crate) fn copy_err_msg(dst: &IoctlErrMsg, err: &mut Printbuf, ret: Result<()
     -> Result<(), BchError>
 {
     if let Err(e) = &ret {
-        prt!(err, "error={}", e.msg());
+        prt!(err, "error={}", e);
     }
     let msg = err.as_bytes();
     if !msg.is_empty() {

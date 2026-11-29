@@ -652,7 +652,7 @@ impl<'t> InteriorUpdate<'t> {
                e != BchError::from(Errcode::journal_reclaim_would_deadlock) &&
                e != BchError::from(Errcode::journal_shutdown) {
                 crate::ratelimit!(fs.log()).err(crate::message!(
-                    "{}: error {}", crate::here_str!(), e.msg()));
+                    "{}: error {}", crate::here_str!(), e));
             }
             return Err(e);
         }

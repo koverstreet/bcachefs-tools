@@ -221,7 +221,7 @@ impl PinHolder<crate::field!(journal)> for BkeyCached {
 
         if let Err(e) = &ret {
             if !e.matches(Errcode::journal_reclaim_would_deadlock) && fs.journal.error().is_ok() {
-                fs_fatal_error!(fs, "flushing key cache: {}", e.msg());
+                fs_fatal_error!(fs, "flushing key cache: {}", e);
             }
         }
         ret

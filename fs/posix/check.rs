@@ -995,7 +995,7 @@ pub mod ioctl {
         }
 
         thr.run_stdio(move |(), stdio| fsck_offline_thread(fs, stdio))
-            .inspect_err(|e| Log::NO_FS.err(message!("fsck_offline: error starting fsck thread: {}", e.msg())))
+            .inspect_err(|e| Log::NO_FS.err(message!("fsck_offline: error starting fsck thread: {}", e)))
     }
 
     /// The fsck(8) exit status, and what it means for whoever's at the redirect.
@@ -1022,7 +1022,7 @@ pub mod ioctl {
 
         let ret = match fs.start() {
             Err(e) => {
-                fs.log().err(message!("error starting filesystem: {}", e.msg()));
+                fs.log().err(message!("error starting filesystem: {}", e));
                 // What we return is an fsck(8) exit status, not an errcode -
                 // see Fs::fsck_errcode(). A filesystem we couldn't start
                 // is an operational error, same as the online path reports
@@ -1064,7 +1064,7 @@ pub mod ioctl {
         let Some(_run) = fs.recovery.run_lock.try_lock() else {
             let mut buf = Printbuf::new();
             prt!(&mut buf, "{}: error running recovery passes: {}\n", fs.name().to_str().unwrap_or("?"),
-                 BchError::from(Errcode::EAGAIN_fsck_online_recovery_running).msg());
+                 BchError::from(Errcode::EAGAIN_fsck_online_recovery_running));
             let _ = stdio.write(buf.as_bytes());
             return 8;
         };
@@ -1104,7 +1104,7 @@ pub mod ioctl {
         match ret {
             Ok(()) => fsck_result(fs),
             Err(e) => {
-                fs.log().err(message!("error running recovery passes: {}", e.msg()));
+                fs.log().err(message!("error running recovery passes: {}", e));
                 8
             }
         }

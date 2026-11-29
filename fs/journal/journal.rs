@@ -970,7 +970,7 @@ impl Journal {
             let mut msg = fs.log().msg();
             msg.set_suppressed(true); /* only print once, when we go ERO */
 
-            prt!(&mut *msg, "Journal stuck! Have a pre-reservation but journal full (error {})", error.msg());
+            prt!(&mut *msg, "Journal stuck! Have a pre-reservation but journal full (error {})", error);
 
             self.to_text(&mut msg);
 
@@ -1777,7 +1777,7 @@ impl Journal {
 
         if err.matches(Errcode::operation_blocked) {
             fs.event_inc_trace(events::journal_res_get_blocked, |out| {
-                prt!(out, "{}\n", err.msg());
+                prt!(out, "{}\n", err);
                 out.make_room(4096);
 
                 let g = self.lock.lock();
@@ -1846,7 +1846,7 @@ impl Journal {
         if !self.flags.swap(JournalFlag::stuck_reported, true) {
             let mut msg = fs.log().msg();
             prt!(&mut *msg, "Journal stuck? Waited for {}s, err {}\n",
-                 total_wait / HZ as isize, ret.get().err().map_or("", |e| e.msg()));
+                 total_wait / HZ as isize, crate::errcode::display_or(ret.get().err(), ""));
             self.to_text(&mut msg);
         }
 
@@ -2345,7 +2345,7 @@ impl Journal {
         prt!(out, "blocked:\t{}\n",                     self.lock.blocked.get());
         prt!(out, "flush_wait:\t{}\n",                  u32::from(self.flush_waiting()));
         prt!(out, "current entry sectors:\t{}\n",       g.cur_entry_sectors);
-        prt!(out, "current entry error:\t{}\n",         self.lock.cur_entry_error.load().map_or("(No error)", |e| e.msg()));
+        prt!(out, "current entry error:\t{}\n",         crate::errcode::display_or(self.lock.cur_entry_error.load(), "(No error)"));
         prt!(out, "current entry:\t");
 
         match s.cur_entry_offset() {

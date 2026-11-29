@@ -240,7 +240,7 @@ impl Bcachefs {
             sb.set_encoding(|fs| fs.cf_encoding.as_ref());
 
             let root = InodeInfo::get_warn(fs, SubvolInum::ROOT, c"new_super")
-                .inspect_err(|e| fs.log().err(crate::message!("mounting: error getting root inode: {}", e.msg())))?;
+                .inspect_err(|e| fs.log().err(crate::message!("mounting: error getting root inode: {}", e)))?;
 
             Ok(sb.fill(root)
                 .inspect_err(|_| fs.log().err(crate::message!("error mounting: error allocating root dentry")))?)
@@ -373,8 +373,8 @@ impl FsType for Bcachefs {
                 // directly (not an option, quota without
                 // CONFIG_BCACHEFS_QUOTA) leave it empty
                 if let Err(e) = ret {
-                    fc.errorfc(format_args!("option {}: {}", key_str,
-                                            if err.as_str().is_empty() { e.msg() } else { err.as_str() }));
+                    let why: &dyn core::fmt::Display = if err.as_str().is_empty() { &e } else { &err.as_str() };
+                    fc.errorfc(format_args!("option {}: {}", key_str, why));
                     return Err(BchError::from(e.errno() as u32));
                 }
                 Ok(0)
@@ -404,7 +404,7 @@ impl FsType for Bcachefs {
             // errorfc(): logfc() falls back to printk with no fs_context log,
             // so a mount(2) caller gets it in dmesg, an fsconfig(2) one on
             // the terminal
-            fc.errorfc(format_args!("{}", e.msg()));
+            fc.errorfc(format_args!("{}", e));
 
             // An -EROFS derived errcode from recovery - from the journal, on
             // an inconsistency - would have util-linux retry the mount
@@ -456,8 +456,8 @@ impl FsType for Bcachefs {
                     set_ro(1);
                     // bch_err() says which filesystem, errorfc() reaches the
                     // caller; the throw discards the errcode
-                    fs.log().err(crate::message!("error going read-write: {}", e.msg()));
-                    fc.errorfc(format_args!("error going read-write: {}", e.msg()));
+                    fs.log().err(crate::message!("error going read-write: {}", e));
+                    fc.errorfc(format_args!("error going read-write: {}", e));
                     return fs.throw(Errcode::EINVAL_reconfigure_read_write);
                 }
                 sb.set_rdonly(false);

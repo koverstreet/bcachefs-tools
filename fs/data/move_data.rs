@@ -525,7 +525,7 @@ impl Moving<'_> {
         });
 
         fs.event_inc_trace(events::evacuate_bucket, |out| {
-            write!(out, "bucket: {bucket} gen: {generation} ret {}\n", ret.err().map_or("(No error)", |e| e.msg()));
+            write!(out, "bucket: {bucket} gen: {generation} ret {}\n", crate::errcode::display_or(ret.err(), "(No error)"));
             write!(out, "{sectors}/{} sectors\n", { ca.mi.get().bucket_size });
         });
         ret

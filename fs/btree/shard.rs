@@ -190,7 +190,7 @@ impl Fs {
                 if !e.matches(c::ENOSPC) {
                     self.log().err(message!(
                         "presplit_shard_boundaries: error splitting btree {btree} at its shard boundaries, \
-                         after {split_count} splits: {}; the rest left as they are", e.msg()));
+                         after {split_count} splits: {}; the rest left as they are", e));
                 }
             }
         }

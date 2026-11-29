@@ -132,7 +132,7 @@ impl Fs {
         let ret = gc_gens(self);
         if let Err(e) = &ret {
             if !e.matches(c::EROFS) {
-                self.log().err(message!("gc_gens(): error {}", e.msg()));
+                self.log().err(message!("gc_gens(): error {}", e));
             }
         }
         ret

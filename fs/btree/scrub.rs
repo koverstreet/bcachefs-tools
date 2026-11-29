@@ -187,7 +187,7 @@ fn inline_data_bad(fs: &Fs, key: &BtreeKeyBuf) -> u64 {
         });
     if let Err(e) = ret {
         crate::ratelimit!(fs.log()).err(crate::message!(
-            "btree node scrub: checking inline data: {}", e.msg()));
+            "btree node scrub: checking inline data: {}", e));
     }
     bad
 }
@@ -198,7 +198,7 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
         Ok(None) => return,
         Err(e) => {
             crate::ratelimit!(fs.log()).err(crate::message!(
-                "btree node scrub: reading replica on dev {dev}: {}", e.msg()));
+                "btree node scrub: reading replica on dev {dev}: {}", e));
             return;
         }
     };
@@ -229,7 +229,7 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
 
     if let Some(e) = ret.err().filter(|e| !e.matches(c::ENOENT) && !e.matches(c::EROFS)) {
         crate::ratelimit!(fs.log()).err(crate::message!(
-            "btree node scrub: error rewriting node: {}", e.msg()));
+            "btree node scrub: error rewriting node: {}", e));
     }
 }
 

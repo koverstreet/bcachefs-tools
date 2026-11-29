@@ -1160,6 +1160,22 @@ impl fmt::Display for BchError {
     }
 }
 
+/// An error that may not have happened, to print: @none if it didn't.
+pub fn display_or(e: Option<BchError>, none: &'static str) -> impl fmt::Display {
+    struct D(Option<BchError>, &'static str);
+
+    impl fmt::Display for D {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self.0 {
+                Some(e) => fmt::Display::fmt(&e, f),
+                None    => f.write_str(self.1),
+            }
+        }
+    }
+
+    D(e, none)
+}
+
 impl fmt::Debug for BchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "BchError({}, {})", self.code, self)

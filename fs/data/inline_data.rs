@@ -192,7 +192,7 @@ pub(crate) fn poison(fs: &Fs, btree: Btree, k: BkeySC<'_>, read_pos: Bpos, recor
     if let Err(e) = spawn(write, |w| (Queue::system_dfl(), w.tasks()),
                           async move |w: &WriteRef| poison_task(w, key, read_pos, record).await) {
         ratelimit!(fs.log()).err(message!(
-            "poisoning inline data that failed its checksum: {}", e.msg()));
+            "poisoning inline data that failed its checksum: {}", e));
     }
 }
 
@@ -226,6 +226,6 @@ async fn poison_task(fs: &Fs, key: BtreeKeyBuf, read_pos: Bpos, record: bool) {
     if let Some(e) = ret.err().filter(|e| !e.matches(c::EROFS)) {
         ratelimit!(fs.log()).err(message!(
             "poisoning inline data that failed its checksum: {}\n  {}",
-            e.msg(), key.key().to_text(fs)));
+            e, key.key().to_text(fs)));
     }
 }

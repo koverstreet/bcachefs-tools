@@ -65,7 +65,7 @@ pub fn devs<'a>(paths: impl Iterator<Item = &'a CStr>) -> Result<Vec<dev_t>, Bch
     for path in paths {
         let dev = blkdev::lookup(path).inspect_err(|e| {
             Log::NO_FS.err(crate::message!("cannot open with device {}: {}",
-                                                     path.to_str().unwrap_or("?"), e.msg()));
+                                                     path.to_str().unwrap_or("?"), e));
         })?;
         devs.push(dev)?;
     }

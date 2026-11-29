@@ -396,7 +396,7 @@ impl BtreeTrans<'_> {
          * identity. 0 disables the check (lock_root, cached, relock). */
 
         let ret = lock(&self.locking_wait, &mut || six_check_for_deadlock(self, b)).map_err(|e| {
-            assert!(!lock_may_not_fail, "a lock that may not fail failed: {}", e.msg());
+            assert!(!lock_may_not_fail, "a lock that may not fail failed: {}", e);
             if e == BchError::from(c::ENOMEM) {
                 self.restart(Errcode::transaction_restart_lock_waitlist_alloc)
             } else {
@@ -411,7 +411,7 @@ impl BtreeTrans<'_> {
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         self.fs().event_trace(events::btree_path_lock, |out| {
             prt!(out, "{} ret {}\nbtree {} level {} lock seq {} node {:p}",
-                 self.fn_name(), ret.as_ref().err().map_or("(No error)", |e| e.msg()),
+                 self.fn_name(), crate::errcode::display_or(ret.as_ref().err().copied(), "(No error)"),
                  Btree(b.btree_id.get().into()), b.level.get(), b.lock.six().seq.get(), ptr::from_ref(b));
         });
         ret
@@ -609,7 +609,7 @@ impl BtreeTrans<'_> {
                 prt!(out, " total locked {}.{}.{}", total.n[0], total.n[1], total.n[2]);
             }
             Ok(None) => prt!(out, "(No error)"),
-            Err(e)   => prt!(out, "{}", e.msg()),
+            Err(e)   => prt!(out, "{}", e),
         }
 
         out.newline();
@@ -902,10 +902,10 @@ impl BtreeTrans<'_> {
             out.newline();
             prt!(out, "locks want {} -> {} level {}\n", old_locks_want, new_locks_want, f.l);
             prt!(out, "nodes_locked {:x} -> {:x}\n", old_locks, path.nodes_locked);
-            let node = match f.node {
-                Err(e)      => e.msg(),
-                Ok(None)    => "(null)",
-                Ok(Some(_)) => "(node)",
+            let node: &dyn core::fmt::Display = match &f.node {
+                Err(e)      => e,
+                Ok(None)    => &"(null)",
+                Ok(Some(_)) => &"(node)",
             };
             prt!(out, "node {} ", node);
             let node = f.node.ok().flatten();

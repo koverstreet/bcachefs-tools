@@ -645,7 +645,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         match self.trans().write_buffer_tryflush() {
             Err(e) if e.matches(c::EROFS) => return Err(e),
             Err(e) => {
-                fs_fatal_error!(fs, "{}: from write_buffer_tryflush()", e.msg());
+                fs_fatal_error!(fs, "{}: from write_buffer_tryflush()", e);
                 return Err(e);
             }
             Ok(()) => {}

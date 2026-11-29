@@ -585,7 +585,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
     }
 
     if let Err(e) = ret {
-        fs_fatal_error!(fs, "{}", e.msg());
+        fs_fatal_error!(fs, "{}", e);
     }
 
     fs.times.get(TimeStat::btree_write_buffer_flush as usize).update(start_time);

@@ -539,7 +539,7 @@ fn topology_check_root(t: &TransAttempt<'_, '_>, btree: Btree,
     };
 
     let mut msg = fs.log().msg();
-    prt!(&mut *msg, "btree root {btree} unreadable: {}\n", err.msg());
+    prt!(&mut *msg, "btree root {btree} unreadable: {}\n", err);
 
     let mut fake_root = |level| {
         roots.lock().get_mut(btree.0).expect("a btree below btree_id_nr_alive()").alive = 0;

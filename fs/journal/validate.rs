@@ -227,7 +227,7 @@ fn journal_validate_key(ctx: &Ctx<'_>, e: &mut [u8], at: usize) -> Result<Key, B
         &BkeyValidate::new(ctx.fs, k, &ctx.from)));
     match ret {
         Ok(Err(err)) if journal_entry_err_on!(ctx, true, journal_entry_bkey_bad_format,
-                                              "bkey validate error {}", err.msg()) => return drop(e, bytes),
+                                              "bkey validate error {}", err) => return drop(e, bytes),
         Err(err) if journal_entry_err_on!(ctx, true, journal_entry_bkey_bad_format,
                                           "bkey validate error {err}") => return drop(e, bytes),
         _ => {}

@@ -265,7 +265,7 @@ impl NodeRead<'_> {
             b.flags.set_read_error(true);
             let _ = btree_lost_data(fs, &mut msg, btree);
             note_lost_extents(fs, btree, self.node.key().into());
-            prt!(&mut msg, "error {}\n", err.msg());
+            prt!(&mut msg, "error {}\n", err);
         } else if !self.failed.is_empty() {
             /* Separate ratelimit states for soft vs. hard errors */
             msg.ratelimit(&fs.btree.read_errors_soft);
@@ -620,7 +620,7 @@ fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut No
                       "{}", Msg(|out: &mut Printbuf| csum_err_msg(out, ty, stored, csum)))?;
 
         if let Err(err) = n.crypt(fs, offset as u32) {
-            fs_fatal_error!(fs, "decrypting btree node: {}", err.msg());
+            fs_fatal_error!(fs, "decrypting btree node: {}", err);
             return Err(err);
         }
     }

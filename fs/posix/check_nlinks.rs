@@ -205,7 +205,7 @@ fn check_nlinks_update_hardlinks(
         |t, _, k| check_nlinks_update_inode(t, k, links, &mut idx));
 
     if let Err(e) = ret {
-        fs.log().err(message!("error in fsck walking inodes: {}", e.msg()));
+        fs.log().err(message!("error in fsck walking inodes: {}", e));
         return Err(e);
     }
 

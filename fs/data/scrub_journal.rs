@@ -557,7 +557,7 @@ pub fn do_repairs(fs: &Fs) {
             Err(e) => {
                 failed += 1;
                 ratelimit!(fs.log()).err(message!(
-                    "journal scrub: error {} repairing:\n{}", e.msg(), k.to_text(fs)));
+                    "journal scrub: error {} repairing:\n{}", e, k.to_text(fs)));
             }
         }
     }

@@ -412,7 +412,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
             .flags(replay_flags | CommitFlags::JOURNAL_RECLAIM | CommitFlags::NO_JOURNAL_RES)
             .watermark(Watermark::reclaim);
         if let Err(e) = trans.commit_do(None, flags, |t| journal_replay_accounting_key(t, jk, k)) {
-            fs_fatal_error!(fs, "error replaying accounting; {}", e.msg());
+            fs_fatal_error!(fs, "error replaying accounting; {}", e);
             return Err(e);
         }
 
@@ -612,8 +612,10 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
         } else {
             let read = fs.btree_root_read(Btree(i), key.as_ref(), level.into());
             fs.btree_id_root_set_error(i, read.err());
-            mustfix_fsck_err_on!(fs, read.is_err(), btree_root_read_error,
-                                 "error reading btree root {}: {}", buf, read.err().map_or("", |e| e.msg()))?
+            match read {
+                Ok(())  => false,
+                Err(e)  => mustfix_fsck_err!(fs, btree_root_read_error, "error reading btree root {}: {}", buf, e)?,
+            }
         };
         if fixed && btree_id_can_reconstruct(i) {
             fs.btree_id_root_set_error(i, None);
@@ -1065,7 +1067,7 @@ pub fn fs_recovery(fs: &Fs) -> Result<(), BchError> {
 
     if let Err(e) = ret {
         let mut msg = fs.log().msg();
-        prt!(&mut msg, "unexpected error in fs_recovery(): {}\n", e.msg());
+        prt!(&mut msg, "unexpected error in fs_recovery(): {}\n", e);
         fs.emergency_read_only(&mut msg);
     }
     ret

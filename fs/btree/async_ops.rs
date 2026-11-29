@@ -145,7 +145,7 @@ async fn task(fs: &Fs, a: OpBox) {
         if !e.matches(c::ENOENT) && !e.matches(c::EROFS) &&
            !e.matches(Errcode::no_btree_node_nofill) {
             crate::ratelimit!(fs.log()).err(crate::message!(
-                "{}: error {}", crate::here_str!(), e.msg()));
+                "{}: error {}", crate::here_str!(), e));
         }
     }
     drop(trans);

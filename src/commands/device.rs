@@ -453,7 +453,7 @@ fn resize_offline(device: &str, size_sectors: u64) -> Result<()> {
 
     let mut err = Printbuf::new();
     if let Err(e) = fs.dev_resize(&ca, nbuckets, &mut err) {
-        bail!("resize error: {}\n{}", e.msg(), err);
+        bail!("resize error: {}\n{}", e, err);
     }
     Ok(())
 }

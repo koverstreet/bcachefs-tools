@@ -746,7 +746,7 @@ fn do_discards(fs: &Fs) {
 
     if let Err(e) = &ret {
         fs.event_inc_trace(events::bucket_discard_worker, |out| {
-            prt!(out, "ret {}\n", e.msg());
+            prt!(out, "ret {}\n", e);
             fs.discards_to_text(out);
         });
         if !e.matches(c::EROFS) {
@@ -814,7 +814,7 @@ pub(crate) fn do_discards_fast(ca: &Dev) {
 
     fs.event_inc_trace(events::bucket_discard_fast_worker, |out| {
         prt!(out, "dev {}: ret {}\n", ca,
-             ret.as_ref().map_or_else(|e| e.msg(), |()| "0"));
+             crate::errcode::display_or(ret.as_ref().err().copied(), "0"));
         discard_state_to_text(out, &s.read());
     });
 }

@@ -1266,10 +1266,10 @@ impl StateLockWrite<'_> {
             fs.journal_flush_outstanding_pins();
 
             fs.journal.flush_device_pins(ca.dev_idx.into())
-                .inspect_err(|e| prt!(err, "journal.flush_device_pins() error: {}\n", e.msg()))?;
+                .inspect_err(|e| prt!(err, "journal.flush_device_pins() error: {}\n", e))?;
 
             fs.journal_flush()
-                .inspect_err(|e| prt!(err, "journal_flush() error: {}\n", e.msg()))?;
+                .inspect_err(|e| prt!(err, "journal_flush() error: {}\n", e))?;
 
             /*
              * Disallow reads before we remove alloc info, otherwise we'll get
@@ -1278,7 +1278,7 @@ impl StateLockWrite<'_> {
             self.dev_offline(ca);
 
             ca.log().err_msg(dev_remove_alloc(fs, ca), crate::message!("removing dev alloc info"))
-                .inspect_err(|e| prt!(err, "dev_remove_alloc() error: {}\n", e.msg()))?;
+                .inspect_err(|e| prt!(err, "dev_remove_alloc() error: {}\n", e))?;
 
             /*
              * dev_remove_alloc issued btree deletes that need to be durable before
@@ -1286,7 +1286,7 @@ impl StateLockWrite<'_> {
              * accounting left at zero killed, so has_data() is right:
              */
             fs.replicas_settle()
-                .inspect_err(|e| prt!(err, "replicas_settle() error: {}\n", e.msg()))?;
+                .inspect_err(|e| prt!(err, "replicas_settle() error: {}\n", e))?;
 
             let data = ca.has_data();
             if !data.is_empty() {
@@ -1438,7 +1438,7 @@ impl Fs {
     pub fn dev_add(&self, path: &CStr, err: &mut Printbuf) -> Result<(), BchError> {
         let mut opts = Opts::default();
         let mut sb = read_super(path, &mut opts, Some(self.holder()))
-            .inspect_err(|e| prt!(err, "error reading superblock: {}\n", e.msg()))?;
+            .inspect_err(|e| prt!(err, "error reading superblock: {}\n", e))?;
 
         let mut dev_mi = sb_member(sb.sb(), sb.sb().dev_idx.into()).unwrap_or_else(::pin_init::zeroed);
 
@@ -1478,10 +1478,10 @@ impl Fs {
                 self.dev_sb_mut(&mut w, &ca)
                     .expect("a device just attached has its superblock")
                     .sync()
-                    .inspect_err(|e| prt!(err, "error setting up new superblock: {}\n", e.msg()))?;
+                    .inspect_err(|e| prt!(err, "error setting up new superblock: {}\n", e))?;
 
                 let dev_idx = sb_member_alloc(self, &mut w)
-                    .inspect_err(|e| prt!(err, "error allocating superblock member slot: {}\n", e.msg()))?;
+                    .inspect_err(|e| prt!(err, "error allocating superblock member slot: {}\n", e))?;
 
                 /* success: */
 
@@ -1499,7 +1499,7 @@ impl Fs {
 
                 if dev_mi.group() != 0 {
                     dev_group_set(self, &mut w, dev_idx, label.as_bytes())
-                        .inspect_err(|e| prt!(err, "error creating new label: {}\n", e.msg()))?;
+                        .inspect_err(|e| prt!(err, "error creating new label: {}\n", e))?;
                 }
 
                 /*
@@ -1533,7 +1533,7 @@ impl Fs {
 
             if started {
                 self.dev_add_initialize(&ca)
-                    .inspect_err(|e| prt!(err, "error marking new superblock: {}\n", e.msg()))?;
+                    .inspect_err(|e| prt!(err, "error marking new superblock: {}\n", e))?;
 
                 if ca.mi.get().state == MemberState::rw {
                     state.dev_read_write(&ca);
@@ -1577,12 +1577,12 @@ impl Fs {
         }
 
         let mut sb = read_super(path, &mut opts, Some(self.holder()))
-            .inspect_err(|e| prt!(err, "error reading superblock: {}\n", e.msg()))?;
+            .inspect_err(|e| prt!(err, "error reading superblock: {}\n", e))?;
 
         let dev_idx = u32::from(sb.sb().dev_idx);
 
         dev_in_fs(self.sb_lock().sb(), None, &sb, &self.opts().load())
-            .inspect_err(|e| prt!(err, "device not a member of fs: {}\n", e.msg()))?;
+            .inspect_err(|e| prt!(err, "device not a member of fs: {}\n", e))?;
 
         state.dev_attach_bdev(&mut sb, err)?;
 
@@ -1606,7 +1606,7 @@ impl Fs {
          * in bucket_alloc_blocked forever - taking the journal with it.
          */
         self.dev_add_initialize(ca)
-            .inspect_err(|e| prt!(err, "dev_add_initialize() error: {}\n", e.msg()))?;
+            .inspect_err(|e| prt!(err, "dev_add_initialize() error: {}\n", e))?;
 
         /*
          * Then reconcile: we didn't know where this device's superblocks were
@@ -1615,7 +1615,7 @@ impl Fs {
          * accumulates - so this is a no-op when the resume above just did it.
          */
         self.trans_mark_dev_sb(ca, UpdateTriggerFlags::TRANSACTIONAL)
-            .inspect_err(|e| prt!(err, "trans_mark_dev_sb() error: {}\n", e.msg()))?;
+            .inspect_err(|e| prt!(err, "trans_mark_dev_sb() error: {}\n", e))?;
 
         let mi = ca.mi.get();
 
@@ -1633,12 +1633,12 @@ impl Fs {
 
         if !mi.freespace_initialized {
             dev_freespace_init(self, ca, 0, mi.nbuckets)
-                .inspect_err(|e| prt!(err, "dev_freespace_init() error: {}\n", e.msg()))?;
+                .inspect_err(|e| prt!(err, "dev_freespace_init() error: {}\n", e))?;
         }
 
         if ca.journal.nr() == 0 {
             buckets::dev_journal_alloc(&ca, false)
-                .inspect_err(|e| prt!(err, "dev_journal_alloc() error: {}\n", e.msg()))?;
+                .inspect_err(|e| prt!(err, "dev_journal_alloc() error: {}\n", e))?;
         }
 
         {
@@ -1720,7 +1720,7 @@ impl Fs {
         }
 
         ca.buckets_resize(&state, nbuckets)
-            .inspect_err(|e| prt!(err, "buckets_resize() error: {}\n", e.msg()))?;
+            .inspect_err(|e| prt!(err, "buckets_resize() error: {}\n", e))?;
 
         /*
          * The new range comes into the alloc btree as holes - free buckets - and
@@ -1745,11 +1745,11 @@ impl Fs {
         }
 
         self.trans_mark_dev_sb(ca, UpdateTriggerFlags::TRANSACTIONAL)
-            .inspect_err(|e| prt!(err, "trans_mark_dev_sb() error: {}\n", e.msg()))?;
+            .inspect_err(|e| prt!(err, "trans_mark_dev_sb() error: {}\n", e))?;
 
         if freespace_initialized {
             ca.resize_alloc(old_nbuckets, nbuckets)
-                .inspect_err(|e| prt!(err, "resize_alloc() error: {}\n", e.msg()))?;
+                .inspect_err(|e| prt!(err, "resize_alloc() error: {}\n", e))?;
 
             self.write_super(&mut self.sb_lock());
         }

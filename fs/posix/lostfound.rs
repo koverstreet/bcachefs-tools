@@ -94,7 +94,7 @@ fn create_lostfound_dirent(
                                     CREATE.0, CREATE.1);
     match &r {
         Err(e) if !e.is_restart() => {
-            write!(msg, "\nerror creating dirent: {}", e.msg());
+            write!(msg, "\nerror creating dirent: {}", e);
             msg.set_level(LogLevel::ERR);
         }
         _ => {}

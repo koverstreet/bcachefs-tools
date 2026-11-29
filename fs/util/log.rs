@@ -195,7 +195,7 @@ impl<'a> Log<'a> {
             let e: BchError = (*e).into();
             if !e.is_restart() {
                 let at = Location::caller();
-                self.err(message!("{}:{}: error {}", at.file(), at.line(), e.msg()));
+                self.err(message!("{}:{}: error {}", at.file(), at.line(), e));
             }
         }
         result
@@ -208,7 +208,7 @@ impl<'a> Log<'a> {
             let e: BchError = (*e).into();
             if !e.is_restart() {
                 let at = Location::caller();
-                self.err(message!("{}:{}: error {} {}", at.file(), at.line(), msg, e.msg()));
+                self.err(message!("{}:{}: error {} {}", at.file(), at.line(), msg, e));
             }
         }
         result

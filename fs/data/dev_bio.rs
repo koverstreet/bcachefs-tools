@@ -124,7 +124,7 @@ impl<const N: usize> DevErrs<N> {
         let mut out = out.indent(2);
         for &(dev, status) in &self.0 {
             dev_to_text(&mut out, fs, dev);
-            write!(out, " io: {}", Self::err(status).msg());
+            write!(out, " io: {}", Self::err(status));
             out.newline();
         }
     }

@@ -738,7 +738,7 @@ fn write_done(w: &JournalBuf, written: Written) {
                 }
             }
             Err(e) => {
-                prt!(&mut *msg, "error {}\n", e.msg());
+                prt!(&mut *msg, "error {}\n", e);
                 drop(pins);
                 fs.emergency_read_only(&mut msg);
                 pins = j.pins();
@@ -1077,7 +1077,7 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
         } else if ty == JsetEntryType::write_buffer_keys {
             let intake = wb.as_mut().expect("write buffer keys in a journal entry not flushing to the write buffer");
             if let Err(e) = intake.entry(i) {
-                fs_fatal_error!(fs, "flushing journal keys to btree write buffer: {}", e.msg());
+                fs_fatal_error!(fs, "flushing journal keys to btree write buffer: {}", e);
                 let _ = wb.take().map(write_buffer::Intake::end);
                 return Err(e);
             }
@@ -1086,7 +1086,7 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
 
     if let Some(wb) = wb {
         if let Err(e) = wb.end() {
-            fs_fatal_error!(fs, "error flushing journal keys to btree write buffer: {}", e.msg());
+            fs_fatal_error!(fs, "error flushing journal keys to btree write buffer: {}", e);
             return Err(e);
         }
     }
@@ -1142,7 +1142,7 @@ fn write_checksum(j: &Journal, data: &mut JsetBuf, closed: &Closed) -> Result<()
     }
 
     if let Err(e) = data.jset_mut().encrypt(fs) {
-        fs_fatal_error!(fs, "encrypting journal entry: {}", e.msg());
+        fs_fatal_error!(fs, "encrypting journal entry: {}", e);
         return Err(e);
     }
 
@@ -1283,7 +1283,7 @@ fn write_start_err(w: &JournalBuf, data: &JsetBuf, e: BchError) {
     msg.set_suppressed(true); /* only print once, when we go ERO */
 
     prt!(&mut *msg, "Unable to do journal write at seq {} for {} sectors: {}",
-         data.seq(), data.jset().sectors(fs.block_bits()), e.msg());
+         data.seq(), data.jset().sectors(fs.block_bits()), e);
     j.to_text(&mut msg);
     fs.emergency_read_only(&mut msg);
 }

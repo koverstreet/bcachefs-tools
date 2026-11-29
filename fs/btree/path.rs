@@ -1374,7 +1374,7 @@ impl BtreePath {
         for l in 0..BTREE_MAX_DEPTH as usize {
             prt!(out, "l={} locks {} seq {} node ", l, btree_node_locked_str(self.locked_type(l)), self.l[l].lock_seq);
             match self.l[l].b.get() {
-                Err(e)  => prt!(out, "{}", e.msg()),
+                Err(e)  => prt!(out, "{}", e),
                 Ok(b)   => prt!(out, "{:p}", b.map_or(ptr::null_mut(), NonNull::as_ptr)),
             }
             prt!(out, "\n");

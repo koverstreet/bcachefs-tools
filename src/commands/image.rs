@@ -501,7 +501,7 @@ fn image_create_inner(
         return Err(e);
     }
 
-    fs.exit().map_err(|e| anyhow!("error shutting down new filesystem: {}", e.msg()))?;
+    fs.exit().map_err(|e| anyhow!("error shutting down new filesystem: {}", e))?;
 
     Ok(())
 }
@@ -628,7 +628,7 @@ fn image_update_inner(
     let _ = std::fs::remove_file(&metadata_path);
 
     result?;
-    exit_ret.map_err(|e| anyhow!("error shutting down filesystem: {}", e.msg()))?;
+    exit_ret.map_err(|e| anyhow!("error shutting down filesystem: {}", e))?;
 
     Ok(())
 }

@@ -194,7 +194,7 @@ fn check_snapshot_tree<'t>(
     if bad {
         let mut found = Printbuf::new();
         match &root {
-            Err(e) => write!(found, "({})", e.msg()),
+            Err(e) => write!(found, "({})", e),
             Ok(r)  => prt!(&mut found, "{}", r.to_text(fs)),
         }
         if fsck_err!(t, snapshot_tree_to_missing_snapshot,

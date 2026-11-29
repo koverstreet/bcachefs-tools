@@ -1719,7 +1719,7 @@ pub fn __write_op_to_text(out: &mut Printbuf, op: &Op) {
     }
     out.newline();
 
-    prt!(out, "ret\t{}\n", op.error.map_or("(No error)", |e| e.msg()));
+    prt!(out, "ret\t{}\n", crate::errcode::display_or(op.error, "(No error)"));
 }
 
 #[cold]

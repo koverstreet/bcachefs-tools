@@ -417,7 +417,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
         });
         if let Err(e) = ret {
             if fs.journal.error().is_ok() {
-                fs_fatal_error!(fs, "{}", e.msg());
+                fs_fatal_error!(fs, "{}", e);
             }
         }
 

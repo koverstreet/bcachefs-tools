@@ -1590,7 +1590,7 @@ fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result
 
     match lookup(t, id) {
         Err(e) if e.is_restart() => return Err(e),
-        Err(e) => { let _ = write!(out, "{}", e.msg()); }
+        Err(e) => { let _ = write!(out, "{}", e); }
         Ok(s) => {
             let _ = write!(out, "{} ", SnapshotState(s.state.get()));
             let subvol = s.subvol.get();
@@ -1602,7 +1602,7 @@ fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result
             if subvol != 0 {
                 match subvolume::get(t, subvol, false) {
                     Err(e) if e.is_restart() => return Err(e),
-                    Err(e) => { let _ = write!(out, "{}", e.msg()); }
+                    Err(e) => { let _ = write!(out, "{}", e); }
                     Ok(sv) => inum_to_path(
                         t, SubvolInum { subvol: subvol as u64, inum: sv.inode.get() }, out)?,
                 }

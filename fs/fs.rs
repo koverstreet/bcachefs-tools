@@ -1090,7 +1090,7 @@ impl OpenFs {
 }
 
 fn open_failed(e: BchError, out: &mut Printbuf) -> BchError {
-    prt!(out, "error starting filesystem: {}", e.msg());
+    prt!(out, "error starting filesystem: {}", e);
     Log::NO_FS.err(&out);
     e
 }
@@ -1299,13 +1299,13 @@ pub fn filter_dead(sbs: &mut Vec<SbHandle>, opts: &Opts,
             Err(e) if e.matches(Errcode::device_has_been_removed) ||
                       e.matches(Errcode::device_splitbrain) => {
                 if let Some(out) = out.as_deref_mut() {
-                    prt!(out, "Not using device {name}: {}\n", e.msg());
+                    prt!(out, "Not using device {name}: {}\n", e);
                 }
                 dead[i] = true;
             }
             Err(e) => {
                 if let Some(out) = out.as_deref_mut() {
-                    prt!(out, "Cannot mount with device {name}: {}\n", e.msg());
+                    prt!(out, "Cannot mount with device {name}: {}\n", e);
                 }
                 return Err(e);
             }
@@ -1329,7 +1329,7 @@ impl Fs {
 
         let ret = self.start_to(&mut err);
         if let Err(e) = &ret {
-            prt!(&mut err, "error starting filesystem: {}", e.msg());
+            prt!(&mut err, "error starting filesystem: {}", e);
         }
         let nothing = err.as_bytes().len() == prefix;
         err.set_suppressed(nothing);

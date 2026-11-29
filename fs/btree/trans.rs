@@ -1348,12 +1348,12 @@ impl BtreeTrans<'_> {
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         {
             prt_backtrace(&mut by, &self.last_restarted_trace.take());
-            panic!("in transaction restart: {}, last restarted by\n{by}", err.msg());
+            panic!("in transaction restart: {}, last restarted by\n{by}", err);
         }
         #[cfg(not(CONFIG_BCACHEFS_DEBUG))]
         {
             prt_symbol(&mut by, self.last_restarted_ip.get());
-            panic!("in transaction restart: {}, last restarted by {by}", err.msg());
+            panic!("in transaction restart: {}, last restarted by {by}", err);
         }
     }
 

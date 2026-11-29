@@ -309,7 +309,7 @@ fn report_write_error(fs: &Fs, b: &BtreeNode, key: &NodeKey, ret: Result<(), Bch
             msg.newline();
         }
         Err(e) => {
-            prt!(&mut *msg, "error {}\n", e.msg());
+            prt!(&mut *msg, "error {}\n", e);
             fs.emergency_read_only(&mut msg);
         }
     }
@@ -611,7 +611,7 @@ impl BsetWrite {
             seal_bset(fs, BtreeNodeEntry::<Unvalidated>::of_mut(&mut self.bounce), offset)
         };
         if let Err(e) = ret {
-            fs_fatal_error!(fs, "encrypting btree node: {}", e.msg());
+            fs_fatal_error!(fs, "encrypting btree node: {}", e);
             return Err(e);
         }
 
