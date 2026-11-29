@@ -114,7 +114,7 @@ where
     where
         BchError: From<E>,
     {
-        let home = unsafe { alloc_mem::<H, FutureOf<M, H>, A, E>(alloc, home)? };
+        let home = UninitSlot::<H, FutureOf<M, H>, A>::new(alloc)?.make(home)?;
         Ok(Self { home, free: free_slot::<H, FutureOf<M, H>, A>, _p: PhantomData })
     }
 
@@ -162,8 +162,7 @@ where
     where
         BchError: From<E>,
     {
-        let home = unsafe { alloc_mem::<H, F, A, E>(alloc, home)? };
-        Ok(Self { home, free: free_slot::<H, F, A>, _p: PhantomData })
+        UninitSlot::new(alloc)?.init(home)
     }
 
     /// The task of the future @make makes from the home, started @at: the
@@ -243,29 +242,53 @@ impl<H, M, A: Alloc + Copy, K> Drop for TaskSlot<'_, H, M, A, K> {
     }
 }
 
-/// The memory of a box from @alloc - A and the size it gave written in for
-/// its free - and the home made in it by @home. Not zeroed: each of its fields
-/// is written.
-///
-/// # Safety
-/// F is the future the box's task will be.
-unsafe fn alloc_mem<'q, H, F: Future, A: Alloc + Copy, E>(
-    alloc: A, home: impl PinInit<H, E>,
-) -> Result<NonNull<H>, BchError>
-where
-    BchError: From<E>,
-{
-    let layout = Layout::new::<WithTask<'q, H, F, A>>();
-    let mem = alloc.allocate_tagged(layout, AllocTag::of::<F>())?;
-    let w = mem.cast::<WithTask<'q, H, F, A>>().as_ptr();
-    unsafe {
-        (&raw mut (*w).alloc).write(alloc);
-        (&raw mut (*w).given).write(mem.len());
-        if let Err(e) = init_at(home, &raw mut (*w).home) {
-            alloc.deallocate(mem.cast(), Layout::from_size_align_unchecked(mem.len(), layout.align()));
-            return Err(e.into());
+/// A box's memory - A and the size it gave written in for its free - before
+/// its home is made: allocated apart from making it, so what allocating may
+/// retry - dropping a transaction's locks - reruns none of what making the
+/// home does. Dropped, the memory's given back.
+pub struct UninitSlot<'q, H, F: Future, A: Alloc + Copy = Global>(NonNull<WithTask<'q, H, F, A>>);
+
+impl<'q, H, F: Future, A: Alloc + Copy> UninitSlot<'q, H, F, A> {
+    pub fn new(alloc: A) -> Result<Self, BchError> {
+        let mem = alloc.allocate_tagged(Layout::new::<WithTask<'q, H, F, A>>(), AllocTag::of::<F>())?;
+        let w = mem.cast::<WithTask<'q, H, F, A>>();
+        unsafe {
+            (&raw mut (*w.as_ptr()).alloc).write(alloc);
+            (&raw mut (*w.as_ptr()).given).write(mem.len());
         }
-        Ok(NonNull::new_unchecked(&raw mut (*w).home))
+        Ok(UninitSlot(w))
+    }
+
+    /// The home, made in it by @home: the memory given back if that fails.
+    fn make<E>(self, home: impl PinInit<H, E>) -> Result<NonNull<H>, BchError>
+    where
+        BchError: From<E>,
+    {
+        let at = unsafe {
+            let at = &raw mut (*self.0.as_ptr()).home;
+            init_at(home, at)?;
+            NonNull::new_unchecked(at)
+        };
+        let _ = ManuallyDrop::new(self);
+        Ok(at)
+    }
+
+    /// An Exclusive task's TaskSlot, its home made by @home.
+    pub fn init<E>(self, home: impl PinInit<H, E>) -> Result<TaskSlot<'q, H, F, A, Exclusive>, BchError>
+    where
+        BchError: From<E>,
+    {
+        Ok(TaskSlot { home: self.make(home)?, free: free_slot::<H, F, A>, _p: PhantomData })
+    }
+}
+
+impl<H, F: Future, A: Alloc + Copy> Drop for UninitSlot<'_, H, F, A> {
+    fn drop(&mut self) {
+        unsafe {
+            let w = self.0.as_ptr();
+            let layout = Layout::from_size_align_unchecked((*w).given, align_of::<WithTask<'_, H, F, A>>());
+            (*w).alloc.deallocate(self.0.cast(), layout);
+        }
     }
 }
 
@@ -273,7 +296,7 @@ where
 /// can't be made.
 ///
 /// # Safety
-/// @home is alloc_mem::<H, F, A>()'s, its task not made, and @make's future
+/// @home is an UninitSlot::<H, F, A>'s, made, its task not, and @make's future
 /// borrows nothing of it but the home.
 unsafe fn init_task<'q, H, F: Future + Send, A: Alloc + Copy>(
     home: NonNull<H>, at: Spawn<'q, '_>, list: &'q TaskList, make: impl FnOnce() -> F,
