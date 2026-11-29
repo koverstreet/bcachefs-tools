@@ -572,6 +572,8 @@ pub trait State: 'static {
     }
 
     fn map_err<E, F>(e: Self::Err<E>, f: impl FnOnce(E) -> F) -> Self::Err<F>;
+
+    fn err<E>(e: Self::Err<E>) -> E;
 }
 
 /// A check made when a value was made - validate's, or a typed key's arm() -
@@ -606,6 +608,10 @@ impl State for Unvalidated {
     fn map_err<E, F>(e: E, f: impl FnOnce(E) -> F) -> F {
         f(e)
     }
+
+    fn err<E>(e: E) -> E {
+        e
+    }
 }
 
 /// A state validate made: its checks can't fail.
@@ -622,6 +628,10 @@ macro_rules! validated_state {
             }
 
             fn map_err<E, F>(e: Infallible, _: impl FnOnce(E) -> F) -> Infallible {
+                match e {}
+            }
+
+            fn err<E>(e: Infallible) -> E {
                 match e {}
             }
         }
@@ -1444,7 +1454,9 @@ where
     pub fn at_mut(&mut self, at: usize) -> Option<&mut E> {
         from_bytes_mut(self.as_bytes_mut().get_mut(at..)?).ok()
     }
+}
 
+impl<E: ?Sized, End, B: Storage<Elem = u64> + ?Sized> List<E, Unvalidated, End, B> {
     /// Its bytes, to edit: any are an Unvalidated one's.
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
         plain_bytes_mut(self.words.elems_mut())

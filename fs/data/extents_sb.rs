@@ -7,17 +7,16 @@
 
 use crate::btree::bkey::ValidateFlags;
 use crate::sb_err_on;
-use crate::data::extents_format::ExtentEntryType;
+use crate::data::extents_format::{ExtentEntry, ExtentEntryType};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
 use crate::format::Sb;
-use crate::data::ptrs::{extent_entry_type_name, extent_entry_type_u64s};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::{Fs, SbLockGuard};
 use crate::sb::io::{set_all, SbFieldOps, SbResize};
 use crate::util::{vstructs::{Unvalidated, Validated}, Printbuf};
 
-fn ours() -> impl Iterator<Item = u8> {
-    (0..ExtentEntryType::NR).map(|ty| extent_entry_type_u64s(ty).unwrap() as u8)
+pub(crate) fn ours() -> impl Iterator<Item = u8> {
+    (0..ExtentEntryType::NR).map(|ty| (ExtentEntry::arm_bytes(ty).unwrap() / 8) as u8)
 }
 
 /// A section's sizes, @d: a 0 ends them.
@@ -44,7 +43,7 @@ impl SbFieldOps for SbFieldExtentTypeU64s<Validated> {
         for (ty, (&theirs, ours)) in sizes(&e.d).iter().zip(ours()).enumerate() {
             sb_err_on!(err, theirs != ours, invalid_sb_extent_type_u64s,
                        "extent_type_u64s for {} does not match in-mem ({theirs} != {ours})",
-                       extent_entry_type_name(ty as u32).unwrap())?;
+                       ExtentEntryType(ty as u32).name().unwrap())?;
         }
         Ok(())
     }
@@ -52,7 +51,7 @@ impl SbFieldOps for SbFieldExtentTypeU64s<Validated> {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 e: &SbFieldExtentTypeU64s<Unvalidated>) {
         for (ty, &u64s) in sizes(&e.d).iter().enumerate() {
-            match extent_entry_type_name(ty as u32) {
+            match ExtentEntryType(ty as u32).name() {
                 Some(name) => write!(out, "{name}"),
                 None       => write!(out, "(unknown type {ty})"),
             }

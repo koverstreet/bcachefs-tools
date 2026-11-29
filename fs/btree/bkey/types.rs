@@ -434,7 +434,7 @@ pub mod prelude {
     pub use super::{BkeyV, BkeyVMut};
     pub use crate::data::durability::BkeyVDurability;
     pub use crate::data::extents::BkeyVExtents;
-    pub use crate::data::ptrs::BkeyVPtrs;
+    pub use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit};
     pub use crate::posix::inode::BkeyVInode;
 }
 
@@ -556,12 +556,10 @@ pub unsafe trait InFamily<F> {}
 /// validating is the only way up.
 pub trait Implies<S: KeyState>: KeyState {}
 
-impl Implies<Whole> for Whole {}
+impl<S: KeyState> Implies<S> for S {}
 impl Implies<Validated> for Whole {}
 impl Implies<Unvalidated> for Whole {}
-impl Implies<Validated> for Validated {}
 impl Implies<Unvalidated> for Validated {}
-impl Implies<Unvalidated> for Unvalidated {}
 
 pub trait ValidatedVal: BkeyVal<State: Implies<Validated>> {}
 

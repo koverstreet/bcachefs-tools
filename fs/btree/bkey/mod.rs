@@ -64,15 +64,18 @@
 //! narrow a borrow, as_s().arm(). typed() on an untyped key - or a family's
 //! - is the match on its type. Lookups narrow the same way:
 //! peek_slot_typed::<K>(). arm() checks the tag, and a family's
-//! constraints; a key's length is validate's, as in C.
+//! constraints, and that the value is as long as its type's shortest: a
+//! typed key's value is whole for its type, in either state. The rest of its
+//! length is validate's, as in C.
 //!
 //! **Methods by value type.** A value type's trait says what its keys can
-//! do - PtrsEntries, where its extent entries are - and a form trait gives it
-//! to every form of key whose V has it: BkeyVPtrs (the entry walk),
-//! BkeyVExtents (the unwritten and reservation tests). bkey::prelude has the
-//! form traits. What changes a key's size - inserting and dropping entries,
-//! dropping pointers, cutting an extent - is TransBkey's alone: the other
-//! forms don't know where the key is held, and its room does.
+//! do - PtrsVal, its key's entries, by the Ptrs family - and a form trait
+//! gives it to every form of key whose V has it: BkeyVPtrs (the entry
+//! walk), BkeyVPtrsEdit (editing the entries), BkeyVExtents (the unwritten
+//! and reservation tests). bkey::prelude has the form traits.
+//! What changes a key's size - inserting and dropping entries, dropping
+//! pointers, cutting an extent - is TransBkey's alone: the other forms don't
+//! know where the key is held, and its room does.
 //!
 //! **Copies.** MutBkey is what a mutable copy of a key read as V is: any
 //! key's, as it is; a plain type's, itself; a grown type's, its whole struct,

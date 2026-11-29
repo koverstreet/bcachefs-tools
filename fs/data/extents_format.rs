@@ -4,7 +4,8 @@
 
 use crate::data::reconcile::format::{ExtentReconcile, ExtentReconcileBp};
 use crate::types::{Le8, Le16, Le32, Le64};
-use cstruct_macros::{bitfield, bch_enum, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
+use crate::util::vstructs::InPlace;
+use cstruct_macros::{bitfield, bch_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
 use crate::format::{Bpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
     CsumType};
@@ -131,19 +132,38 @@ use crate::format::{Bpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
  * is neither checksummed nor compressed.
  */
 
-#[bch_enum(open)]
-#[nr]
-#[repr(u32)]
-pub enum ExtentEntryType {
-    ptr(crate::data::extents_format::ExtentPtr) = 0,
-    crc32(crate::data::extents_format::ExtentCrc32) = 1,
-    crc64(crate::data::extents_format::ExtentCrc64) = 2,
-    crc128(crate::data::extents_format::ExtentCrc128) = 3,
-    stripe_ptr(crate::data::extents_format::ExtentStripePtr) = 4,
-    rebalance_v1(crate::data::reconcile::format::ExtentRebalanceV1) = 5,
-    flags(crate::data::extents_format::bch_extent_flags) = 6,
-    reconcile(crate::data::reconcile::format::ExtentReconcile) = 7,
-    reconcile_bp(crate::data::reconcile::format::ExtentReconcileBp) = 8,
+tagged_union! {
+    in crate::data::extents_format;
+    #[storage(crate::data::extents_format::bch_extent_entry)]
+    #[tag(by crate::data::extents_format::extent_entry_type: u32)]
+    #[tag_enum(ExtentEntryType: u32, nr)]
+    #[size(table)]
+    pub enum ExtentEntry {
+        ptr(crate::data::extents_format::ExtentPtr) = 0,
+        crc32(crate::data::extents_format::ExtentCrc32) = 1,
+        crc64(crate::data::extents_format::ExtentCrc64) = 2,
+        crc128(crate::data::extents_format::ExtentCrc128) = 3,
+        stripe_ptr(crate::data::extents_format::ExtentStripePtr) = 4,
+        rebalance_v1(crate::data::reconcile::format::ExtentRebalanceV1) = 5,
+        flags(crate::data::extents_format::bch_extent_flags) = 6,
+        reconcile(crate::data::reconcile::format::ExtentReconcile) = 7,
+        reconcile_bp(crate::data::reconcile::format::ExtentReconcileBp) = 8,
+    }
+}
+
+/// An entry's type, the lowest set bit of its first word: u32::MAX if it has
+/// none.
+pub(crate) fn extent_entry_type<S: InPlace>(e: &bch_extent_entry<S>) -> u32 {
+    e._data.first().map_or(u32::MAX, |&w| word_type(w))
+}
+
+/// extent_entry_type() of bytes not yet an entry: a walk's measure's.
+pub(crate) fn extent_entry_type_at(b: &[u8]) -> u32 {
+    b.first_chunk::<8>().map_or(u32::MAX, |w| word_type(u64::from_ne_bytes(*w)))
+}
+
+fn word_type(w: u64) -> u32 {
+    if w != 0 { w.trailing_zeros() } else { u32::MAX }
 }
 
 /* Compressed/uncompressed size are stored biased by 1: */
@@ -248,27 +268,26 @@ pub struct bch_extent_flags {
     #[bits(57, from = ExtentFlags::from_bits_retain)] flags: ExtentFlags,
 }
 
-/// An extent entry, as Rust names it: opaque, behind a pointer or as a
-/// value's entries, since an entry is as
-/// long as its arm, not the union. Rust reads entries as their arms
-/// (data/extents.rs).
+/// An extent entry: as long as the arm its type selects, not the union - or,
+/// of a type newer than this code, as long as the superblock's table says.
+/// A value's entries are a List of them, walked by that table (data/ptrs.rs).
+#[whole(tail = _data: [u64])]
 #[repr(C, align(8))]
-#[derive(Clone, Copy, Default, Plain, TypeInfo)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct bch_extent_entry {
-    _opaque: [u64; 0],
+    pub _data: [u64; 0],
 }
 
-#[whole(tail = _data: [u64], bkey)]
+#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct BtreePtr {
     pub v: Val,
 
-    pub _data: [u64; 0],
-    pub start: [ExtentPtr; 0],
+    pub start: [u64; 0],
 }
 
-#[whole(tail = _data: [u64], bkey)]
+#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct BtreePtrV2 {
@@ -281,8 +300,7 @@ pub struct BtreePtrV2 {
     #[members]
     pub flags: BtreePtrV2Flags,
     pub min_key: Bpos,
-    pub _data: [u64; 0],
-    pub start: [ExtentPtr; 0],
+    pub start: [u64; 0],
 }
 
 #[bitfield(Le16)]
@@ -291,14 +309,13 @@ pub struct BtreePtrV2Flags {
     __:             u15,
 }
 
-#[whole(tail = _data: [u64], bkey)]
+#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Extent {
     pub v: Val,
 
-    pub _data: [u64; 0],
-    pub start: [bch_extent_entry; 0],
+    pub start: [u64; 0],
 }
 
 /* Maximum size (in u64s) a single pointer could be: */

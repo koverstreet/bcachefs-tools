@@ -363,7 +363,7 @@ impl BkeyOps for Stripe {
 
         bkey_fsck_err_on!(v, s.sectors.get() == 0, stripe_sectors_zero, "invalid sectors zero")?;
 
-        bkey_ptrs_validate(&v.as_read())
+        bkey_ptrs_validate(&v.into())
     }
 
     #[cold]

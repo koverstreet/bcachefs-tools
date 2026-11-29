@@ -20,7 +20,7 @@ use crate::data::reconcile::format::{ExtentRebalanceV1, ExtentReconcile,
 use crate::init::{dev::DevsMask, error::BkeyValidate};
 use crate::opts::InodeOpts;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
-use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
+use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::util::{alloc::Vec, vstructs::{plain_bytes, Validated}, Msg, Printbuf, ToText};

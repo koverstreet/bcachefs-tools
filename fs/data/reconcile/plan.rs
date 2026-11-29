@@ -66,7 +66,7 @@ use crate::init::dev::DevsMask;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::durability::BkeyVDurability;
-use crate::data::ptrs::{brand, BkeyVPtrs, Branded, ExtentEntryMut, PtrMask, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, Branded, ExtentEntryMut, PtrMask, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::rb_bit;
 use crate::data::reconcile::trigger::{rb_work_id, BkeyVReconcile};
 use crate::errcode::BchError;

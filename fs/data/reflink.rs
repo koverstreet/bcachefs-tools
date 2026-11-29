@@ -442,16 +442,15 @@ fn indirect_pos_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 
 impl BkeyOps for ReflinkV {
     fn validate(v: &BkeyValidate<'_, '_, ReflinkV<Unvalidated>>) -> Result<(), BchError> {
-        let v = v.as_read();
-        indirect_pos_validate(&v)?;
-        crate::data::ptrs::bkey_ptrs_validate(&v)
+        indirect_pos_validate(&v.as_read())?;
+        crate::data::ptrs::bkey_ptrs_validate(&v.into())
     }
 
     #[cold]
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, ReflinkV<Unvalidated>>) {
         write!(out, "refcount: {} ", k.v().refcount.get());
 
-        crate::data::ptrs::bkey_ptrs_to_text(out, fs, k.as_read());
+        crate::data::ptrs::bkey_ptrs_to_text(out, fs, k.into());
     }
 
     crate::data::ptrs::ptrs_ops!();

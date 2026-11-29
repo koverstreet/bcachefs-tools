@@ -17,7 +17,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::posix::{logged_ops_format::LoggedOpStripeUpdate, inode_opts::get_io_opts, logged_ops};
 use crate::data::durability::drop_extra_durability;
 use crate::data::ec::stripe::{carried_blocks, ptr_in_block, Block};
-use crate::data::ptrs::{brand, BkeyVPtrs, ExtentEntry, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, Ptrs, PtrsMut};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::debug::trace::{events, TraceEvent};

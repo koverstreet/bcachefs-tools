@@ -34,14 +34,13 @@ pub struct ReflinkPIdxFlags {
     __:                 u6,
 }
 
-#[whole(tail = _data: [u64], bkey)]
+#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct ReflinkV {
     pub v: Val,
     pub refcount: Le64,
-    pub start: [bch_extent_entry; 0],
-    pub _data: [u64; 0],
+    pub start: [u64; 0],
 }
 
 #[whole(tail = data: [u8], bkey)]

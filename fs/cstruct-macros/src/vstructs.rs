@@ -755,7 +755,7 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
             const _: () = {
                 assert!(::core::mem::align_of::<#head>() == 8, #head_msg);
                 assert!(<#ty as #vs::Unsized>::TAIL % 8 == 0, #at_msg);
-                assert!(<#e<#vs::Validated> as #vs::SelfSized>::ALIGN <= 8, #entry_msg);
+                assert!(<#e<#vs::Validated> as #vs::Unsized>::ALIGN <= 8, #entry_msg);
             };
         }
     });

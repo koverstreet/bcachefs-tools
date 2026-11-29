@@ -1,18 +1,19 @@
 //! Keys with pointers - btree node pointers, extents, indirect extents,
 //! stripes: the key types flagged BkeyTypeFlags::ptrs. A key
 //! narrows to one with arm::<Ptrs>() - BkeySC<'_, Ptrs> and the rest, the
-//! same keys with the other arms dropped; each value type says where its
-//! extent entries are (PtrsEntries), and the entries - its pointers, and what
-//! applies to them - are walked as the arms they are (BkeyVPtrs).
+//! same keys with the other arms dropped. Two families, by what the entries
+//! are: PtrsMut's are a List the value ends in, which edits grow and shrink;
+//! Ptrs' - those, or a stripe's array of pointers - are walked as the arms
+//! they are, in the key's state (BkeyVPtrs).
 //!
 //! An entry's type is the lowest set bit of its first word; how long a type
 //! newer than this code is, only the filesystem's table says (sb
 //! extent_type_u64s). So a walk steps by that table, and hands out a type
 //! this code doesn't know as Unknown, its bytes - validate passes those.
-//! Where the walk can't step, the rest of the value is one last entry, so
-//! printing a damaged key shows the damage: Invalid, of a type the filesystem
-//! doesn't know, or PastEnd, one that runs past the value's end - which
-//! validate reports as different errors, and to_text prints differently.
+//! Where an Unvalidated key's walk can't step, error() says why, so printing
+//! a damaged key shows the damage: an entry of a type the filesystem doesn't
+//! know, or one that runs past the value's end - which validate reports as
+//! different errors, and to_text prints differently.
 //!
 //! The bkey methods - validate, to_text, swab - are ptrs/ops.rs's; editing a
 //! key's entries, ptrs/edit.rs's; picking a pointer to read, ptrs/read.rs's;
@@ -27,9 +28,8 @@ use crate::data::extents::{BkeyVExtents, ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::errcode::BchError;
 use crate::data::ec::format::Stripe;
 use crate::data::extents_format::{ExtentCrc32, ExtentPtr, CRC32_NONCE_MAX,
-    ExtentEntryType_arms, ExtentCrc128, ExtentCrc64, ExtentFlags, ExtentCrc64Bits,
-    ExtentCrc128Bits, BtreePtr, BtreePtrV2, Extent};
-use crate::data::reflink_format::ReflinkV;
+    ExtentCrc128, ExtentCrc64, ExtentFlags, ExtentCrc64Bits,
+    ExtentCrc128Bits, bch_extent_entry, extent_entry_type_at};
 use crate::init::dev::DevsList;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
@@ -38,11 +38,10 @@ use crate::debug::trace::events;
 use crate::typeinfo::{AccessError, ResolveError};
 use crate::types::{Le32, Le64};
 use crate::util::rcu::{read_lock, ReadGuard};
-use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, ArmRef, EntryWalk, InPlace, Unvalidated,
-                            Validated};
+use crate::util::vstructs::{self, plain_bytes, plain_bytes_mut, Entries, EntryWalk, Exact, InPlace, List, Measure,
+                            Unvalidated, UnvalidatedWalk, Validated, VStructError, WalkState};
 use crate::data_structures::array_vec::ArrayVec;
-use core::mem::{offset_of, size_of};
-use core::ops::Range;
+use core::mem::size_of;
 use crate::format::{Bversion, CompressionType, DataType, MemberState, Nonce, BkeyType, BkeyTypeFlags,
     Csum, Bkey, CsumType, BkeyType_arms};
 
@@ -57,124 +56,13 @@ pub use read::{dev_to_text, BkeyVRead, DevIoFailures, IoFailures};
 pub use ops::{bkey_ptrs_to_text, bkey_ptrs_validate, ptr_swab};
 pub(crate) use ops::{extent_ptr_to_text, ptrs_ops};
 
-macro_rules! extent_entries {
-    ($(($name:tt, $nr:literal, $ty:ty)),* $(,)?) => { ::paste::paste! {
-        pub fn extent_entry_type_u64s(ty: u32) -> Option<usize> {
-            Some(match ty {
-                $($nr => size_of::<$ty>() / 8,)*
-                _ => return None,
-            })
-        }
-
-        pub fn extent_entry_type_name(ty: u32) -> Option<&'static str> {
-            Some(match ty {
-                $($nr => stringify!($name),)*
-                _ => return None,
-            })
-        }
-
-        #[allow(non_camel_case_types)]
-        #[derive(Clone, Copy)]
-        pub enum ExtentEntry<'a> {
-            $($name(&'a $ty),)*
-            /// One of a type this code doesn't know, the filesystem's table
-            /// stepping over it.
-            Unknown { ty: u32, bytes: &'a [u8] },
-            /// One of a type the filesystem doesn't know: the rest of the value.
-            Invalid { ty: u32, bytes: &'a [u8] },
-            /// One that runs past the value's end: the rest of the value.
-            PastEnd { ty: u32, bytes: &'a [u8] },
-        }
-
-        /// An Unknown, Invalid or PastEnd entry can't be edited.
-        #[allow(non_camel_case_types)]
-        pub enum ExtentEntryMut<'a> {
-            $($name(&'a mut $ty),)*
-            Unknown { ty: u32, bytes: &'a [u8] },
-            Invalid { ty: u32, bytes: &'a [u8] },
-            PastEnd { ty: u32, bytes: &'a [u8] },
-        }
-
-        impl ExtentEntry<'_> {
-            /// Its type: extent_entry_type().
-            pub fn ty(&self) -> u32 {
-                match self {
-                    $(Self::$name(_) => $nr,)*
-                    Self::Unknown { ty, .. } | Self::Invalid { ty, .. } | Self::PastEnd { ty, .. } => *ty,
-                }
-            }
-        }
-
-        impl<'a> ExtentEntry<'a> {
-            /// Its bytes, in the key.
-            pub fn bytes(&self) -> &'a [u8] {
-                match *self {
-                    $(Self::$name(e) => plain_bytes(e),)*
-                    Self::Unknown { bytes, .. } | Self::Invalid { bytes, .. } |
-                    Self::PastEnd { bytes, .. } => bytes,
-                }
-            }
-
-            /// The entry where the walk had to @stop, or else Unknown unless
-            /// @b is exactly an arm of type @ty.
-            fn new(ty: u32, b: &'a [u8], stop: Option<Stop>) -> Self {
-                match stop {
-                    Some(Stop::Invalid) => return Self::Invalid { ty, bytes: b },
-                    Some(Stop::PastEnd) => return Self::PastEnd { ty, bytes: b },
-                    None => {}
-                }
-                match ty {
-                    $($nr if b.len() == size_of::<$ty>() =>
-                        if let Some(a) = cast_plain(b) { return Self::$name(a) },)*
-                    _ => {}
-                }
-                Self::Unknown { ty, bytes: b }
-            }
-        }
-
-        impl ExtentEntryMut<'_> {
-            /// The entry, to read.
-            pub fn as_entry(&self) -> ExtentEntry<'_> {
-                match self {
-                    $(Self::$name(e) => ExtentEntry::$name(e),)*
-                    Self::Unknown { ty, bytes } => ExtentEntry::Unknown { ty: *ty, bytes },
-                    Self::Invalid { ty, bytes } => ExtentEntry::Invalid { ty: *ty, bytes },
-                    Self::PastEnd { ty, bytes } => ExtentEntry::PastEnd { ty: *ty, bytes },
-                }
-            }
-        }
-
-        impl<'a> ExtentEntryMut<'a> {
-            fn new(ty: u32, b: &'a mut [u8], stop: Option<Stop>) -> Self {
-                match stop {
-                    Some(Stop::Invalid) => return Self::Invalid { ty, bytes: b },
-                    Some(Stop::PastEnd) => return Self::PastEnd { ty, bytes: b },
-                    None => {}
-                }
-                match ty {
-                    $($nr if b.len() == size_of::<$ty>() &&
-                             cast_plain::<$ty>(b).is_some() =>
-                        return Self::$name(cast_plain_mut(b).unwrap()),)*
-                    _ => {}
-                }
-                Self::Unknown { ty, bytes: b }
-            }
-        }
-    } };
-}
-ExtentEntryType_arms!(extent_entries);
-
-/// The lowest set bit of @b's first word; u32::MAX if it has none.
-fn entry_type(b: &[u8]) -> Option<u32> {
-    let w = u64::from_ne_bytes(b.get(..8)?.try_into().ok()?);
-    Some(if w != 0 { w.trailing_zeros() } else { u32::MAX })
-}
+pub use crate::data::extents_format::{ExtentEntry, ExtentEntryMut};
 
 /// The filesystem's entry lengths in u64s, which know types newer than this
 /// code. A copy - the table is set once the filesystem's up - so a walk
 /// borrows only its key.
 #[derive(Clone, Copy)]
-struct EntrySizes {
+pub struct EntrySizes {
     u64s: [u8; 31],
     nr:   u8,
 }
@@ -183,135 +71,162 @@ impl EntrySizes {
     fn of(fs: &Fs) -> Self {
         EntrySizes { u64s: fs.sb.extent_type_u64s(), nr: fs.sb.extent_types_known.get() }
     }
+}
 
-    /// An entry of type @ty's bytes: None for a type it doesn't know.
-    fn bytes(&self, ty: u32) -> Option<usize> {
-        let u64s = *self.u64s[..usize::from(self.nr).min(self.u64s.len())].get(ty as usize)?;
-        (u64s != 0).then_some(usize::from(u64s) * 8)
+/// An entry's length, its type's in the table: an error for a type the
+/// filesystem doesn't know - so not its length either - where a walk stops.
+impl<S: InPlace> Measure<bch_extent_entry<S>> for EntrySizes {
+    fn len_in(&self, b: &[u8]) -> Result<usize, VStructError> {
+        let ty = extent_entry_type_at(b);
+        let known = &self.u64s[..usize::from(self.nr).min(self.u64s.len())];
+        match known.get(ty as usize) {
+            Some(&u64s) if u64s != 0 => Ok(usize::from(u64s) * size_of::<u64>()),
+            _ => Err(VStructError::UnknownTag { ty: "bch_extent_entry", tag: ty.into() }),
+        }
     }
 }
 
-/// Why a walk can't step past an entry, whose bytes are then the rest of the
-/// value - in C's order of checking.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Stop {
-    /// A type the filesystem doesn't know - so not its length either.
-    Invalid,
-    /// A known type's length is more than what's left.
-    PastEnd,
+pub trait EntryState: KeyState<Narrow = Self> + InPlace + WalkState<bch_extent_entry<Self>> {}
+
+impl<S: KeyState<Narrow = S> + InPlace + WalkState<bch_extent_entry<S>>> EntryState for S {}
+
+type EntryList<S> = List<bch_extent_entry<S>, S>;
+
+/// A key's extent entries, in its state S: its List - or a stripe's pointers,
+/// which aren't one: nr_blocks of them, or of an Unvalidated stripe those its
+/// value has room for.
+pub enum KeyEntries<'a, S: InPlace> {
+    List(&'a EntryList<S>),
+    Stripe(&'a [ExtentPtr]),
 }
 
-/// The type and length of the entry @b starts with, as @sizes has it - or,
-/// if it can't step there, @b's and why: None at the end.
-fn entry_len(sizes: &EntrySizes, b: &[u8]) -> Option<(u32, usize, Option<Stop>)> {
-    if b.is_empty() {
-        return None;
+impl<'a, S: EntryState> KeyEntries<'a, S> {
+    pub fn bytes(&self) -> &'a [u8] {
+        match *self {
+            Self::List(l)   => l.as_bytes(),
+            Self::Stripe(p) => plain_bytes(p),
+        }
     }
-    let ty = entry_type(b).unwrap_or(u32::MAX);
-    Some(match sizes.bytes(ty) {
-        None                        => (ty, b.len(), Some(Stop::Invalid)),
-        Some(len) if len > b.len()  => (ty, b.len(), Some(Stop::PastEnd)),
-        Some(len)                   => (ty, len, None),
-    })
-}
 
-struct Entries<'a> {
-    sizes: EntrySizes,
-    b:     &'a [u8],
-    at:    usize,
-}
-
-impl<'a> Entries<'a> {
-    fn new(sizes: EntrySizes, b: &'a [u8]) -> Self {
-        Self { sizes, b, at: 0 }
+    pub fn walk(&self, sizes: EntrySizes) -> ExtentEntries<'a, S> {
+        ExtentEntries(match *self {
+            Self::List(l)   => Walk::List(l.iter_by(sizes)),
+            Self::Stripe(p) => Walk::Stripe(p.iter().enumerate()),
+        })
     }
 }
 
-impl<'a> Iterator for Entries<'a> {
-    type Item = (u32, &'a [u8], Option<Stop>);
+enum Walk<'a, S: EntryState> {
+    List(Entries<'a, bch_extent_entry<S>, S, Exact, EntrySizes>),
+    Stripe(core::iter::Enumerate<core::slice::Iter<'a, ExtentPtr>>),
+}
+
+/// An Unvalidated key's walk ends at an entry that can't be one: error() says
+/// where, and why.
+pub struct ExtentEntries<'a, S: EntryState>(Walk<'a, S>);
+
+impl<'a, S: EntryState> Iterator for ExtentEntries<'a, S> {
+    type Item = (EntryPos, ExtentEntry<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (ty, len, stop) = entry_len(&self.sizes, self.b)?;
-        let (e, rest) = self.b.split_at(len);
-        self.b = rest;
-        self.at += len;
-        Some((ty, e, stop))
+        match &mut self.0 {
+            Walk::List(w)   => {
+                let at = EntryPos(w.offset() / size_of::<u64>());
+                w.next().map(|e| (at, e.typed()))
+            }
+            Walk::Stripe(w) => w.next().map(|(i, p)| (EntryPos(i), ExtentEntry::ptr(p))),
+        }
     }
 }
 
-impl EntryWalk for Entries<'_> {
-    fn offset(&self) -> usize {
-        self.at
+impl ExtentEntries<'_, Unvalidated> {
+    pub fn error(&self) -> Option<(usize, VStructError)> {
+        match &self.0 {
+            Walk::List(w)   => w.error().map(|e| (w.offset(), e)),
+            Walk::Stripe(_) => None,
+        }
     }
 }
 
-struct EntriesMut<'a> {
-    sizes: EntrySizes,
-    b:     &'a mut [u8],
-    at:    usize,
+pub enum KeyEntriesMut<'a, S: InPlace> {
+    List(&'a mut EntryList<S>),
+    Stripe(&'a mut [ExtentPtr]),
 }
 
-impl<'a> EntriesMut<'a> {
-    fn new(sizes: EntrySizes, b: &'a mut [u8]) -> Self {
-        Self { sizes, b, at: 0 }
+impl<'a, S: EntryState> KeyEntriesMut<'a, S> {
+    pub fn walk(self, sizes: EntrySizes) -> ExtentEntriesMut<'a, S> {
+        ExtentEntriesMut(match self {
+            Self::List(l)   => WalkMut::List(l.iter_mut_by(sizes)),
+            Self::Stripe(p) => WalkMut::Stripe(p.iter_mut().enumerate()),
+        })
     }
 }
 
-impl<'a> Iterator for EntriesMut<'a> {
-    type Item = (u32, &'a mut [u8], Option<Stop>);
+impl KeyEntriesMut<'_, Unvalidated> {
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::List(l)   => l.as_bytes_mut(),
+            Self::Stripe(p) => plain_bytes_mut(*p),
+        }
+    }
+}
+
+enum WalkMut<'a, S: EntryState> {
+    List(vstructs::EntriesMut<'a, bch_extent_entry<S>, S, Exact, EntrySizes>),
+    Stripe(core::iter::Enumerate<core::slice::IterMut<'a, ExtentPtr>>),
+}
+
+pub struct ExtentEntriesMut<'a, S: EntryState>(WalkMut<'a, S>);
+
+impl<'a, S: EntryState> Iterator for ExtentEntriesMut<'a, S> {
+    type Item = (EntryPos, ExtentEntryMut<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (ty, len, stop) = entry_len(&self.sizes, self.b)?;
-        let (e, rest) = core::mem::take(&mut self.b).split_at_mut(len);
-        self.b = rest;
-        self.at += len;
-        Some((ty, e, stop))
-    }
-}
-
-impl EntryWalk for EntriesMut<'_> {
-    fn offset(&self) -> usize {
-        self.at
+        match &mut self.0 {
+            WalkMut::List(w)   => {
+                let at = EntryPos(w.offset() / size_of::<u64>());
+                w.next().map(|e| (at, e.typed_mut()))
+            }
+            WalkMut::Stripe(w) => w.next().map(|(i, p)| (EntryPos(i), ExtentEntryMut::ptr(p))),
+        }
     }
 }
 
 // ── keys with pointers ───────────────────────────────────────────────────
 
-/// A value with pointers, in either state: where its extent entries are -
-/// which the walk checks each of against the value.
-pub trait PtrsEntries: BkeyVal {
-    fn entry_range(k: BkeySC<'_, Self>) -> Range<usize>;
+/// A value with pointers: its key as the Ptrs family's, whose entries it has.
+/// A member type's or family's converts; Ptrs' is itself - a family isn't
+/// InFamily of itself, as a From of it into itself would be core's.
+pub trait PtrsVal: BkeyVal<State: EntryState> {
+    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, FamilyVal<PtrsTypes, Self::State>>;
+
+    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, FamilyVal<PtrsTypes, Self::State>>;
 }
 
-/// A value with pointers, Validated.
-pub trait PtrsBkey: PtrsEntries + BkeyVal<State = Validated> {}
+impl<V: ?Sized + InFamily<PtrsTypes> + BkeyVal<State: EntryState>> PtrsVal for V {
+    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, FamilyVal<PtrsTypes, Self::State>> {
+        k.into()
+    }
 
-/// The types whose extent entries run from their start[] to the value's end.
-macro_rules! entries_to_end {
-    ($($ty:ident),*) => { $(
-        impl<S: KeyState> PtrsEntries for $ty<S> {
-            fn entry_range(k: BkeySC<'_, Self>) -> Range<usize> {
-                offset_of!($ty, repr.start)..k.val_bytes().len()
-            }
-        }
-
-        impl PtrsBkey for $ty<Validated> {}
-    )* };
-}
-entries_to_end!(BtreePtr, BtreePtrV2, Extent, ReflinkV);
-
-/// A stripe's are its ptrs[nr_blocks] - cut short at the value's end: to_text
-/// and swab run before validate has checked nr_blocks against it, or that
-/// there's a stripe header to read it from - none, if there isn't.
-impl<S: KeyState + InPlace> PtrsEntries for Stripe<S> {
-    fn entry_range(k: BkeySC<'_, Self>) -> Range<usize> {
-        let start = offset_of!(Stripe, repr.ptrs);
-        let Some(s) = Stripe::<Unvalidated>::arm_ref(k.val_bytes()) else { return start..start };
-        start..(start + s.nr_blocks as usize * size_of::<ExtentPtr>()).min(k.val_bytes().len())
+    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, FamilyVal<PtrsTypes, Self::State>> {
+        k.into()
     }
 }
 
-impl PtrsBkey for Stripe<Validated> {}
+impl<S: EntryState> PtrsVal for FamilyVal<PtrsTypes, S> {
+    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, Self> {
+        k
+    }
+
+    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, Self> {
+        k
+    }
+}
+
+/// A value with pointers, Validated.
+pub trait PtrsBkey: PtrsVal + BkeyVal<State = Validated> {}
+
+impl<V: ?Sized + PtrsVal + BkeyVal<State = Validated>> PtrsBkey for V {}
 
 bkey_family!(
     /// Any of the key types with pointers, BkeyTypeFlags::ptrs: a key armed to it -
@@ -329,28 +244,50 @@ bkey_family!(
     /// BkeyS<'_, BtreePtrs>, &BkeyI<BtreePtrs>.
     BtreePtrs: btree_ptr);
 
-/// A family of key types with pointers is a PtrsEntries, in either state, and
-/// a PtrsBkey, as its members are.
-macro_rules! ptrs_bkey {
-    ($family:ident, $types:ident, $typed:ident; $(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
-        ptrs_bkey!(@entries $types, $typed, Validated; $($name),*);
-        ptrs_bkey!(@entries $types, $typed, Unvalidated; $($name),*);
+/// A key with pointers' entries: a stripe's are its blocks' pointers - of an
+/// Unvalidated stripe, those its value has room for, as to_text and swab run
+/// before validate has checked nr_blocks against it - and every other type's,
+/// PtrsMut's, the List its value ends in.
+macro_rules! ptrs_entries {
+    ($(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
+        impl<'a, S: EntryState> BkeySC<'a, FamilyVal<PtrsTypes, S>> {
+            pub fn entries(self) -> KeyEntries<'a, S> {
+                match self.typed() {
+                    PtrsTyped::stripe(k) =>
+                        KeyEntries::Stripe(k.v().try_block_ptrs().unwrap_or_else(|e| S::err(e).have)),
+                    $(PtrsTyped::$name(k) => KeyEntries::List(&k.v().start),)*
+                }
+            }
+        }
 
-        impl PtrsBkey for $family {}
-    };
-    (@entries $types:ident, $typed:ident, $st:ident; $($name:ident),*) => {
-        impl PtrsEntries for FamilyVal<$types, $st> {
-            fn entry_range(k: BkeySC<'_, Self>) -> Range<usize> {
-                match k.typed() {
-                    $($typed::$name(k) => PtrsEntries::entry_range(k),)*
+        impl<'a, S: EntryState> BkeyS<'a, FamilyVal<PtrsTypes, S>> {
+            pub fn into_entries_mut(self) -> KeyEntriesMut<'a, S> {
+                match self.typed() {
+                    PtrsTyped::stripe(k) =>
+                        KeyEntriesMut::Stripe(k.into_v_mut().try_block_ptrs_mut().unwrap_or_else(|e| S::err(e).have)),
+                    $(PtrsTyped::$name(k) => KeyEntriesMut::List(&mut k.into_v_mut().start),)*
+                }
+            }
+        }
+
+        impl<'a, S: KeyState> BkeySC<'a, FamilyVal<PtrsMutTypes, S>> {
+            pub fn entries(self) -> &'a EntryList<S::Narrow> {
+                match self.typed() {
+                    $(PtrsMutTyped::$name(k) => &k.v().start,)*
+                }
+            }
+        }
+
+        impl<'a, S: KeyState> BkeyS<'a, FamilyVal<PtrsMutTypes, S>> {
+            pub fn into_entries_mut(self) -> &'a mut EntryList<S::Narrow> {
+                match self.typed() {
+                    $(PtrsMutTyped::$name(k) => &mut k.into_v_mut().start,)*
                 }
             }
         }
     };
 }
-BkeyType_arms!(cstruct_macros::xmacro_select [ptrs => ptrs_bkey { Ptrs, PtrsTypes, PtrsTyped; }]);
-BkeyType_arms!(cstruct_macros::xmacro_select [ptrs_mut => ptrs_bkey { PtrsMut, PtrsMutTypes, PtrsMutTyped; }]);
-BkeyType_arms!(cstruct_macros::xmacro_select [btree_ptr => ptrs_bkey { BtreePtrs, BtreePtrsTypes, BtreePtrsTyped; }]);
+BkeyType_arms!(cstruct_macros::xmacro_select [ptrs_mut => ptrs_entries]);
 
 const _: () = {
     assert!(types_with(BkeyTypeFlags::ptrs_mut) & !types_with(BkeyTypeFlags::ptrs) == 0,
@@ -363,27 +300,26 @@ const _: () = {
 unsafe impl<S: KeyState> InFamily<PtrsTypes> for FamilyVal<BtreePtrsTypes, S> {}
 // SAFETY: as above
 unsafe impl<S: KeyState> InFamily<PtrsMutTypes> for FamilyVal<BtreePtrsTypes, S> {}
+// SAFETY: a PtrsMut type is a Ptrs type, by the asserts
+unsafe impl<S: KeyState> InFamily<PtrsTypes> for FamilyVal<PtrsMutTypes, S> {}
 
 /// The extent entries of a key with pointers, in whichever form it's held and
-/// whatever its state: any BkeyV whose value is a PtrsEntries - armed to
-/// Ptrs, or to one of them.
-pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
-    /// Its extent entries' bytes, what bkey_ptrs_c() spans: empty for a value
-    /// too short to hold them.
+/// whatever its state: any BkeyV whose value is a PtrsVal - armed to Ptrs, or
+/// to one of them.
+pub trait BkeyVPtrs: BkeyV<V: PtrsVal> {
     fn entry_bytes(&self) -> &[u8] {
-        let k = self.as_sc();
-        k.val_bytes().get(<Self::V as PtrsEntries>::entry_range(k)).unwrap_or_default()
+        Self::V::ptrs(self.as_sc()).entries().bytes()
     }
 
+    /// Its extent entries, up to where the walk stops if it can't step to the
+    /// end - which validate reports.
     fn extent_entries(&self, fs: &Fs) -> impl Iterator<Item = ExtentEntry<'_>> {
-        Entries::new(EntrySizes::of(fs), self.entry_bytes()).map(|(ty, b, stop)| ExtentEntry::new(ty, b, stop))
+        self.extent_entries_at(fs).map(|(_, e)| e)
     }
 
     /// extent_entries(), each with where it is.
-    fn extent_entries_at(&self, fs: &Fs) -> impl Iterator<Item = (EntryPos, ExtentEntry<'_>)> {
-        let start = <Self::V as PtrsEntries>::entry_range(self.as_sc()).start;
-        Entries::new(EntrySizes::of(fs), self.entry_bytes()).with_offsets()
-            .map(move |(at, (ty, b, stop))| (EntryPos((start + at) / 8), ExtentEntry::new(ty, b, stop)))
+    fn extent_entries_at(&self, fs: &Fs) -> ExtentEntries<'_, <Self::V as BkeyVal>::State> {
+        Self::V::ptrs(self.as_sc()).entries().walk(EntrySizes::of(fs))
     }
 
     fn ptrs(&self, fs: &Fs) -> impl Iterator<Item = &ExtentPtr> {
@@ -435,30 +371,6 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
     /// incompressible.
     fn is_incompressible(&self, fs: &Fs) -> bool {
         self.crcs(fs).any(|crc| crc.compression_type == CompressionType::incompressible)
-    }
-
-    /// If @src has data that didn't compress, so does this, copied from it:
-    /// its uncompressed crcs made incompressible, in place. @src of any type;
-    /// one without pointers has no such data.
-    ///
-    /// XXX (C's): if some data actually is compressed, we want
-    /// ExtentReconcile.wont_recompress_smaller
-    fn propagate_incompressible(&mut self, fs: &Fs, src: BkeySC<'_>)
-    where Self: BkeyVMut
-    {
-        if !src.arm::<Ptrs>().is_some_and(|s| s.is_incompressible(fs)) {
-            return;
-        }
-
-        let (none, incompressible) = (CompressionType::none, CompressionType::incompressible);
-        for e in self.extent_entries_mut(fs) {
-            match e {
-                ExtentEntryMut::crc32(e) if e.compression_type() == none => e.set_compression_type(incompressible),
-                ExtentEntryMut::crc64(e) if e.compression_type() == none => e.set_compression_type(incompressible),
-                ExtentEntryMut::crc128(e) if e.compression_type() == none => e.set_compression_type(incompressible),
-                _ => {}
-            }
-        }
     }
 
     /// Its extent flags - its flags entry's, which comes first, if it has one:
@@ -527,42 +439,6 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
         })
     }
 
-    fn extent_entries_mut(&mut self, fs: &Fs) -> impl Iterator<Item = ExtentEntryMut<'_>>
-    where Self: BkeyVMut
-    {
-        self.extent_entries_mut_at(fs).map(|(_, e)| e)
-    }
-
-    /// extent_entries_mut(), each with where it is.
-    fn extent_entries_mut_at(&mut self, fs: &Fs) -> impl Iterator<Item = (EntryPos, ExtentEntryMut<'_>)>
-    where Self: BkeyVMut
-    {
-        let range = <Self::V as PtrsEntries>::entry_range(self.as_sc());
-        let start = range.start;
-        let b = self.as_s().into_val_bytes_mut().get_mut(range).unwrap_or_default();
-        EntriesMut::new(EntrySizes::of(fs), b).with_offsets()
-            .map(move |(at, (ty, b, stop))| (EntryPos((start + at) / 8), ExtentEntryMut::new(ty, b, stop)))
-    }
-
-    fn ptrs_mut(&mut self, fs: &Fs) -> impl Iterator<Item = &mut ExtentPtr>
-    where Self: BkeyVMut
-    {
-        self.extent_entries_mut(fs).filter_map(|e| match e {
-            ExtentEntryMut::ptr(p) => Some(p),
-            _ => None,
-        })
-    }
-
-    /// Its pointer at @at, to edit.
-    fn ptr_mut_at(&mut self, fs: &Fs, at: EntryPos) -> Option<&mut ExtentPtr>
-    where Self: BkeyVMut
-    {
-        self.extent_entries_mut_at(fs).find_map(|(pos, e)| match e {
-            ExtentEntryMut::ptr(p) if pos == at => Some(p),
-            _ => None,
-        })
-    }
-
     /// The first of its cached pointers that shouldn't be, and why.
     fn cached_ptr_to_drop(&self, fs: &Fs, opts: &InodeOpts) -> Option<(EntryPos, &'static str)> {
         let rcu = read_lock();
@@ -588,7 +464,58 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
     }
 }
 
-impl<K: BkeyV<V: PtrsEntries>> BkeyVPtrs for K {}
+impl<K: BkeyV<V: PtrsVal>> BkeyVPtrs for K {}
+
+/// A key with pointers, edited, in whichever form it's held and whatever its
+/// state: its entries as their arms. A Validated key's pointers are dropped
+/// in its room, TransBkey's.
+pub trait BkeyVPtrsEdit: BkeyVPtrs + BkeyVMut {
+    /// If @src has data that didn't compress, so does this, copied from it:
+    /// its uncompressed crcs made incompressible, in place. @src of any type;
+    /// one without pointers has no such data.
+    ///
+    /// XXX (C's): if some data actually is compressed, we want
+    /// ExtentReconcile.wont_recompress_smaller
+    fn propagate_incompressible(&mut self, fs: &Fs, src: BkeySC<'_>) {
+        if !src.arm::<Ptrs>().is_some_and(|s| s.is_incompressible(fs)) {
+            return;
+        }
+
+        let (none, incompressible) = (CompressionType::none, CompressionType::incompressible);
+        for e in self.extent_entries_mut(fs) {
+            match e {
+                ExtentEntryMut::crc32(e) if e.compression_type() == none => e.set_compression_type(incompressible),
+                ExtentEntryMut::crc64(e) if e.compression_type() == none => e.set_compression_type(incompressible),
+                ExtentEntryMut::crc128(e) if e.compression_type() == none => e.set_compression_type(incompressible),
+                _ => {}
+            }
+        }
+    }
+
+    fn extent_entries_mut(&mut self, fs: &Fs) -> impl Iterator<Item = ExtentEntryMut<'_>> {
+        self.extent_entries_mut_at(fs).map(|(_, e)| e)
+    }
+
+    fn extent_entries_mut_at(&mut self, fs: &Fs) -> ExtentEntriesMut<'_, <Self::V as BkeyVal>::State> {
+        Self::V::ptrs_mut(self.as_s()).into_entries_mut().walk(EntrySizes::of(fs))
+    }
+
+    fn ptrs_mut(&mut self, fs: &Fs) -> impl Iterator<Item = &mut ExtentPtr> {
+        self.extent_entries_mut(fs).filter_map(|e| match e {
+            ExtentEntryMut::ptr(p) => Some(p),
+            _ => None,
+        })
+    }
+
+    fn ptr_mut_at(&mut self, fs: &Fs, at: EntryPos) -> Option<&mut ExtentPtr> {
+        self.extent_entries_mut_at(fs).find_map(|(pos, e)| match e {
+            ExtentEntryMut::ptr(p) if pos == at => Some(p),
+            _ => None,
+        })
+    }
+}
+
+impl<K: BkeyVMut<V: PtrsVal>> BkeyVPtrsEdit for K {}
 
 /// Its pointers dropped, which shrinks it: in its room.
 impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
@@ -808,14 +735,12 @@ pub fn ptr_disk_sectors(sectors: u64, p: &ExtentPtrDecoded) -> u64 {
     }
 }
 
-/// Where an entry is in its key's value, in u64s from the value's start: what
-/// a key's entries are edited by. Only the walk makes one, and it holds for as
+/// Where an entry is in its key, in u64s from where its entries start: what a
+/// key's entries are edited by. Only the walk makes one, and it holds for as
 /// long as nothing before it is inserted or dropped.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct EntryPos(usize);
 
-/// @entry, if it's a crc entry of @k, unpacked: the sizes unbiased, the
-/// checksum's bytes where Csum has them.
 /// The crc of @k's pointers before any crc entry - none, the data as it is,
 /// all of it live: crc_unpack() with no entry.
 pub(crate) fn crc_none(k: &Bkey) -> ExtentCrcUnpacked {
@@ -827,6 +752,8 @@ pub(crate) fn crc_none(k: &Bkey) -> ExtentCrcUnpacked {
     }
 }
 
+/// @entry, if it's a crc entry of @k, unpacked: the sizes unbiased, the
+/// checksum's bytes where Csum has them.
 pub(crate) fn crc_unpack(k: &Bkey, entry: ExtentEntry<'_>) -> Option<ExtentCrcUnpacked> {
     // The packed checksum bytes, at the start of a Csum word - C stores
     // them there through a cast, with no byte swap:
@@ -1089,7 +1016,8 @@ pub fn extents_match(fs: &Fs, k1: BkeySC<'_>, k2: BkeySC<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::extents_format::ExtentEntryType;
+    use crate::btree::bkey::{AnyKey, BKEY_U64S};
+    use crate::util::vstructs::ArmRef;
 
     /// An entry's first word: the type field for @ty - its low @ty + 1 bits,
     /// the top one set - under @bits.
@@ -1101,9 +1029,8 @@ mod tests {
         crate::util::vstructs::plain_bytes_mut(words)
     }
 
-    /// Our sizes, as a filesystem's table has them for the types we know.
     fn ours() -> std::vec::Vec<u8> {
-        (0..ExtentEntryType::NR).map(|ty| extent_entry_type_u64s(ty).unwrap() as u8).collect()
+        crate::data::extents_sb::ours().collect()
     }
 
     /// @table as a filesystem's entry lengths.
@@ -1118,22 +1045,37 @@ mod tests {
     const INVALID: u32 = u32::MAX - 1;
     const PAST_END: u32 = u32::MAX - 2;
 
-    /// The type of each entry in @words, and where it is, in u64s: walked by
-    /// @table, as a filesystem's.
-    fn walk(table: &[u8], mut words: std::vec::Vec<u64>) -> std::vec::Vec<(u32, usize)> {
-        Entries::new(sizes(table), bytes(&mut words)).with_offsets()
-            .map(|(at, (ty, b, stop))| (match ExtentEntry::new(ty, b, stop) {
+    fn extent_key(words: &[u64]) -> std::vec::Vec<u64> {
+        let mut k = Bkey::new();
+        k.type_ = BkeyType::extent.0 as u8;
+        k.set_val_bytes(words.len() * size_of::<u64>());
+        [words_of(&k), words.to_vec()].concat()
+    }
+
+    /// The type of each entry of an extent whose value is @words, and where it
+    /// is, in u64s - and where the walk stopped, if it did: walked by @table,
+    /// as a filesystem's.
+    fn walk(table: &[u8], words: std::vec::Vec<u64>) -> std::vec::Vec<(u32, usize)> {
+        let key = extent_key(&words);
+        let k = vstructs::from_bytes::<AnyKey<Unvalidated>>(plain_bytes(&key[..])).unwrap();
+        let es = BkeySC::from(k).arm::<Ptrs>().unwrap().entries();
+        let mut w = es.walk(sizes(table));
+
+        let mut ret: std::vec::Vec<_> = w.by_ref()
+            .map(|(at, e)| (match e {
                 ExtentEntry::ptr(_)          => 0,
                 ExtentEntry::crc32(_)        => 1,
                 ExtentEntry::crc64(_)        => 2,
                 ExtentEntry::crc128(_)       => 3,
                 ExtentEntry::stripe_ptr(_)   => 4,
                 ExtentEntry::Unknown { .. }  => UNKNOWN,
-                ExtentEntry::Invalid { .. }  => INVALID,
-                ExtentEntry::PastEnd { .. }  => PAST_END,
                 _ => panic!("an entry type the test doesn't use"),
-            }, at / 8))
-            .collect()
+            }, at.0))
+            .collect();
+        if let Some((at, err)) = w.error() {
+            ret.push((if matches!(err, VStructError::Overrun { .. }) { PAST_END } else { INVALID }, at / 8));
+        }
+        ret
     }
 
     #[test]
@@ -1160,9 +1102,11 @@ mod tests {
 
     #[test]
     fn extent_entry_arm_by_type() {
-        let mut w = [word(4, 3)];
-        assert!(matches!(ExtentEntryMut::new(4, bytes(&mut w), None), ExtentEntryMut::stripe_ptr(_)));
-        assert!(matches!(ExtentEntryMut::new(3, bytes(&mut w), None), ExtentEntryMut::Unknown { ty: 3, .. }),
+        fn arm(w: &mut [u64]) -> ExtentEntryMut<'_> {
+            <bch_extent_entry<Unvalidated> as ArmRef>::arm_mut(bytes(w)).unwrap().typed_mut()
+        }
+        assert!(matches!(arm(&mut [word(4, 3)]), ExtentEntryMut::stripe_ptr(_)));
+        assert!(matches!(arm(&mut [word(3, 0)]), ExtentEntryMut::Unknown { ty: 3, .. }),
                 "a crc128 doesn't fit in a word");
     }
 
@@ -1211,14 +1155,16 @@ mod tests {
         b64.set_csum_hi(c64.csum_hi().swap_bytes());
         let c64w = words_of(&c64);
         let c128w = words_of(&c128);
-        let mut other: std::vec::Vec<u64> = [
+        let other: std::vec::Vec<u64> = [
             vec![words_of(&b32)[0].swap_bytes(), ptr.swap_bytes()],
             vec![words_of(&b64)[0].swap_bytes(), c64w[1], ptr.swap_bytes()],
             vec![c128w[0].swap_bytes(), c128w[1], c128w[2], ptr.swap_bytes()],
         ].concat();
 
-        ops::entries_swab(sizes(&ours()), bytes(&mut other));
-        assert_eq!(other, native);
+        let mut key = extent_key(&other);
+        let k = vstructs::from_bytes_mut::<AnyKey<Unvalidated>>(bytes(&mut key)).unwrap();
+        ops::entries_swab(sizes(&ours()), BkeyS::from(k).arm::<Ptrs>().unwrap().into_entries_mut());
+        assert_eq!(key[BKEY_U64S..], native[..]);
     }
 
     /// The nonces C's extent_nonce() gives on little-endian - worked by hand,

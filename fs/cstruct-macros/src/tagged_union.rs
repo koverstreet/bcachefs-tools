@@ -143,6 +143,19 @@
 //! its tag; walk(), over a run of them (ArmWalk). No storage is made: HEAD
 //! and the arms have their own definitions.
 //!
+//! Or, `#[storage(ENTRY)] #[tag(by FN: TYPE)] #[size(table)]`, each value is
+//! an entry of a List, as long as the List's Measure says - a table, kept by
+//! what owns the List, which knows tags newer than this version: an extent
+//! entry's, the superblock's. ENTRY is a family's type, X<S> each state's; its
+//! tag is FN of the entry, not a field - an extent entry's, the lowest set
+//! bit of its first word. Each arm is plain data, all of an entry. What's
+//! generated is the arms' enum by reference, NAME<'a> - an arm, or Unknown,
+//! its tag and bytes, a tag this version doesn't know - and NAMEMut<'a>, to
+//! edit; on the enum ty(), bytes(), and arm_bytes(), an arm's size by its
+//! tag; and on the storage ty(), typed(), and typed_mut(). An arm is edited
+//! as its type, never as bytes, so a typed edit keeps the tag the arm's own
+//! bits hold.
+//!
 //! The declaration is parsed into a TaggedUnion, which generate() takes.
 
 use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
@@ -173,6 +186,8 @@ struct TaggedUnion {
     /// #[tag(FIELD..)]: the tag's field, and its accessor.
     tag_field: Ident,
     tag_ty:    syn::Type,
+    /// #[tag(by FN: TYPE)]: the tag is FN(&entry), for #[size(table)].
+    tag_by:    Option<syn::Path>,
     /// An open #[tag_enum]: the tag as handed out, a newtype over an integer
     /// the tag widens to - or none, the tag as it is.
     tag_enum:  Option<syn::Type>,
@@ -209,6 +224,8 @@ enum Size {
     /// storage the head every arm starts with, the tag in it; a value read
     /// off bytes and written back to them, no storage of its own (ArmSized).
     Arm,
+    /// A List entry's, as long as the List's table says.
+    Table,
 }
 
 impl TaggedUnion {
@@ -217,9 +234,13 @@ impl TaggedUnion {
         // a constant size is a struct's, its own storage, which holds its arms; a
         // header's count or the arm's own size, a union's over another's storage,
         // the head its arms start with
+        if self.tag_by.is_some() && self.size != Size::Table {
+            return Err(format!("tagged_union! {name}: #[tag(by FN: TYPE)] - a tag that's a function of \
+                                the entry - only with #[size(table)]"));
+        }
         let ok = match self.size {
-            Size::Pad                => self.storage.is_none() && self.pad.is_some(),
-            Size::Header | Size::Arm => self.storage.is_some() && self.pad.is_none(),
+            Size::Pad                              => self.storage.is_none() && self.pad.is_some(),
+            Size::Header | Size::Arm | Size::Table => self.storage.is_some() && self.pad.is_none(),
         };
         if !ok {
             return Err(format!("tagged_union! {name}: #[pad(TYPE)] #[size(pad)] - its own storage, \
@@ -289,7 +310,7 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
     let module = module.ok_or_else(|| err("no `in MODULE;` - NAME_match!, which expands where it's used, \
                                             names the arms' enum by it"))?;
 
-    let mut tag: Option<(Ident, syn::Type)> = None;
+    let mut tag: Option<(Ident, Option<syn::Path>, syn::Type)> = None;
     let mut tag_enum: Option<EnumDef> = None;
     let (mut storage, mut pad, mut size, mut packed) = (None, None, None, false);
     for a in &ours {
@@ -298,9 +319,14 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
         match kind.as_str() {
             "tag" => tag = Some(a.parse_args_with(|i: ParseStream<'_>| {
                 let field: Ident = i.parse()?;
+                let by = match field == "by" && !i.peek(Token![:]) {
+                    true  => Some(i.parse::<syn::Path>()?),
+                    false => None,
+                };
                 i.parse::<Token![:]>()?;
-                Ok((field, i.parse()?))
-            }).map_err(|_| err("#[tag(FIELD: TYPE)]"))?),
+                let field = if by.is_some() { format_ident!("ty") } else { field };
+                Ok((field, by, i.parse()?))
+            }).map_err(|_| err("#[tag(FIELD: TYPE)] or #[tag(by FN: TYPE)]"))?),
             "tag_enum" => tag_enum = Some(bch_enum::tag_enum(a.parse_args().map_err(bad)?)
                 .map_err(|m| err(&format!("#[tag_enum(..)]: {m}")))?),
             "storage" => storage = Some(a.parse_args().map_err(bad)?),
@@ -309,15 +335,17 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
                 "pad"    => Size::Pad,
                 "header" => Size::Header,
                 "arm"    => Size::Arm,
+                "table"  => Size::Table,
                 of => return Err(err(&format!("#[size({of})] - its size is a function of nothing, \
                                                its pad's, size(pad); of its header's count, \
-                                               size(header); or of its tag, its arm's, size(arm)"))),
+                                               size(header); of its tag, its arm's, size(arm); or \
+                                               of a table, size(table)"))),
             }),
             "packed"  => packed = true,
             _ => unreachable!(),
         }
     }
-    let (tag_field, tag_ty) = tag.ok_or_else(|| err("no #[tag(..)]"))?;
+    let (tag_field, tag_by, tag_ty) = tag.ok_or_else(|| err("no #[tag(..)]"))?;
 
     let (body, defs) = arm_defs(body);
     let arms = bch_enum::arms(body, &Vec::new(), true).map_err(|m| err(&m))?;
@@ -341,6 +369,7 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
         storage,
         tag_field,
         tag_ty,
+        tag_by,
         tag_enum: tag_enum_ty,
         arms: arms.iter().map(|a| TaggedArm {
             name: a.name.clone(), ty: a.ty.clone().expect("typed arms"), value: a.value.clone(),
@@ -442,6 +471,7 @@ fn generate(d: &Decl, tu: &TaggedUnion) -> Result<TokenStream, String> {
         Size::Pad    => g.pad(&d.attrs),
         Size::Header => g.header()?,
         Size::Arm    => g.arm(),
+        Size::Table  => g.table()?,
     };
     Ok(quote!(#defs #body))
 }
@@ -669,6 +699,93 @@ impl Gen<'_> {
                 }
             }
         }
+    }
+
+    fn table(&self) -> Result<TokenStream, String> {
+        let (tu, vs, vis, s_ty, en) = (self.tu, vs(), self.vis, &self.s_ty, &self.en);
+        let (arms, name, tag_ty) = (&tu.arms, &tu.name, &tu.tag_ty);
+        let tag_by = tu.tag_by.as_ref().ok_or_else(|| format!("tagged_union! {name}: #[size(table)] with \
+            #[tag(by FN: TYPE)] - a table's tag is a function of the entry"))?;
+        let en_mut = format_ident!("{en}Mut");
+        let (names, tys): (Vec<_>, Vec<_>) = arms.iter().map(|a| (&a.name, &a.ty)).unzip();
+        let values: Vec<_> = arms.iter().map(|a| self.as_tag(&a.value)).collect();
+        let doc = format!(" One of {name}'s arms, all of an entry - or Unknown, a tag this\n \
+                           version doesn't know, which its List's table steps over.");
+        Ok(quote! {
+            const _: () = { #(#vs::assert_plain::<#tys>();)* };
+
+            #[doc = #doc]
+            #[derive(Clone, Copy)]
+            #[allow(non_camel_case_types)]
+            #vis enum #en<'a> {
+                #(#names(&'a #tys),)*
+                Unknown { ty: #tag_ty, bytes: &'a [u8] },
+            }
+
+            #[allow(non_camel_case_types)]
+            #vis enum #en_mut<'a> {
+                #(#names(&'a mut #tys),)*
+                Unknown { ty: #tag_ty, bytes: &'a [u8] },
+            }
+
+            impl<'a> #en<'a> {
+                #vis fn ty(&self) -> #tag_ty {
+                    match self {
+                        #(Self::#names(_) => #values,)*
+                        Self::Unknown { ty, .. } => *ty,
+                    }
+                }
+
+                #vis fn bytes(&self) -> &'a [u8] {
+                    match *self {
+                        #(Self::#names(e) => #vs::plain_bytes(e),)*
+                        Self::Unknown { bytes, .. } => bytes,
+                    }
+                }
+
+                #vis fn arm_bytes(t: #tag_ty) -> Option<usize> {
+                    #(if t == #values { return Some(::core::mem::size_of::<#tys>()); })*
+                    None
+                }
+            }
+
+            impl #en_mut<'_> {
+                #vis fn as_entry(&self) -> #en<'_> {
+                    match self {
+                        #(Self::#names(e) => #en::#names(e),)*
+                        Self::Unknown { ty, bytes } => #en::Unknown { ty: *ty, bytes },
+                    }
+                }
+            }
+
+            impl<S: #vs::InPlace> #s_ty<S> {
+                #vis fn ty(&self) -> #tag_ty {
+                    #tag_by(self)
+                }
+
+                /// The arm its tag selects, if the entry is exactly its size.
+                #vis fn typed(&self) -> #en<'_> {
+                    let (t, b) = (self.ty(), self.as_bytes());
+                    #(if t == #values && b.len() == ::core::mem::size_of::<#tys>() {
+                        if let Some(a) = #vs::cast_plain::<#tys>(b) {
+                            return #en::#names(a);
+                        }
+                    })*
+                    #en::Unknown { ty: t, bytes: b }
+                }
+
+                #vis fn typed_mut(&mut self) -> #en_mut<'_> {
+                    let (t, len) = (self.ty(), ::core::mem::size_of_val(self));
+                    let p = (self as *mut Self).cast::<u8>();
+                    #(if t == #values && len == ::core::mem::size_of::<#tys>() &&
+                         p as usize % ::core::mem::align_of::<#tys>() == 0 {
+                        return #en_mut::#names(unsafe { &mut *p.cast::<#tys>() });
+                    })*
+                    let s: &Self = self;
+                    #en_mut::Unknown { ty: t, bytes: s.as_bytes() }
+                }
+            }
+        })
     }
 
     /// #[size(header)]: an unsized vstruct, its arm what's past its header -

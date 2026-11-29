@@ -8,27 +8,22 @@ use super::*;
 use crate::btree::{bkey::{BkeyI, BKEY_U64S}, iter::{KeyCursor, NoRoom, TransBkey}};
 use crate::data_structures::dst_room::DstRoom;
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
+use crate::util::vstructs::plain_bytes;
 use crate::data::extents_format::{ExtentCrc32, bch_extent_flags, BKEY_EXTENT_VAL_U64s_MAX,
     ExtentEntryType, ExtentCrc128, ExtentCrc64, ExtentFlags};
 
 impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Where an entry inserted last goes: the value's end.
     pub fn entries_end(&self) -> EntryPos {
-        EntryPos(self.k().val_u64s())
+        EntryPos(self.as_sc().entries().as_u64s().len())
     }
 
     /// Drop the entry at @at, whatever it is, the entries after it moving
-    /// down. Panics if no entry starts at @at, or the one that does is where
-    /// the walk stopped.
+    /// down. Panics if no entry starts at @at.
     pub fn drop_entry(&mut self, fs: &Fs, at: EntryPos) {
-        let len = match self.extent_entries_at(fs).find(|(p, _)| *p == at) {
-            None => panic!("no entry of the key at u64 {} to drop", at.0),
-            Some((_, e @ (ExtentEntry::Invalid { .. } | ExtentEntry::PastEnd { .. }))) =>
-                panic!("dropping the entry at u64 {}, of type {}, that the walk can't step past", at.0, e.ty()),
-            Some((_, e)) => e.bytes().len(),
-        };
-        let start = at.0 * size_of::<u64>();
-        self.val_bytes_mut().copy_within(start + len.., start);
+        let len = self.as_s().into_entries_mut()
+            .remove_by(EntrySizes::of(fs), at.0 * size_of::<u64>())
+            .unwrap_or_else(|| panic!("no entry of the key at u64 {} of its entries to drop", at.0));
         let val_u64s = self.k().val_u64s() - len / size_of::<u64>();
         self.set_val_u64s(val_u64s).expect("a key shrunk, in its room");
     }
@@ -120,13 +115,14 @@ impl TransBkey<'_, '_, PtrsMut> {
     /// there moving up: __extent_entry_insert(); at entries_end(), appended.
     /// NoRoom if the key's buffer can't hold it.
     pub fn insert_entry(&mut self, at: EntryPos, entry: &[u64]) -> Result<(), NoRoom> {
-        let val_u64s = self.entries_end().0;
-        assert!(at.0 <= val_u64s, "inserting at u64 {} of a value of {val_u64s}", at.0);
+        let val_u64s = self.k().val_u64s();
+        let at = val_u64s - self.as_sc().entries().as_u64s().len() + at.0;
+        assert!(at <= val_u64s, "inserting at u64 {at} of a value of {val_u64s}");
 
         self.set_val_u64s(val_u64s + entry.len())?;
         let val = &mut self.as_mut_u64s()[BKEY_U64S..][..val_u64s + entry.len()];
-        val.copy_within(at.0..val_u64s, at.0 + entry.len());
-        val[at.0..][..entry.len()].copy_from_slice(entry);
+        val.copy_within(at..val_u64s, at + entry.len());
+        val[at..][..entry.len()].copy_from_slice(entry);
         Ok(())
     }
 
@@ -142,8 +138,7 @@ impl TransBkey<'_, '_, PtrsMut> {
             return Ok(());
         }
 
-        let start = EntryPos(PtrsMut::entry_range(self.as_sc()).start / size_of::<u64>());
-        self.insert_entry(start, &[bch_extent_flags::new().with_flags(flags).into_bits()])
+        self.insert_entry(EntryPos(0), &[bch_extent_flags::new().with_flags(flags).into_bits()])
     }
 
     /// @p inserted where its crc applies: its pointer, after its stripe_ptr if
@@ -157,10 +152,9 @@ impl TransBkey<'_, '_, PtrsMut> {
         let mut entries = ArrayVec::<u64, 5>::new();
 
         let at = if p.crc == crc_none(self.k()) {
-            let start = EntryPos(PtrsMut::entry_range(self.as_sc()).start / size_of::<u64>());
             match self.extent_entries(fs).next() {
-                Some(e @ ExtentEntry::flags(_)) => EntryPos(start.0 + e.bytes().len() / size_of::<u64>()),
-                _ => start,
+                Some(e @ ExtentEntry::flags(_)) => EntryPos(e.bytes().len() / size_of::<u64>()),
+                _ => EntryPos(0),
             }
         } else if let Some(at) = self.extent_entries_at(fs)
             .find(|&(_, e)| crc_unpack(self.k(), e) == Some(p.crc))

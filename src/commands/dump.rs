@@ -181,7 +181,7 @@ const MEMBER_INVALID: u8 = members_format::MEMBER_INVALID as u8;
 /// dump actually wrote, and the only one the read path will consider.
 fn derep(fs: &Fs, k: BkeyS<'_, FamilyVal<AllTypes, Unvalidated>>) -> bool {
     let Some(mut k) = k.arm::<Ptrs>() else { return false };
-    let min_dev = k.ptrs_mut(fs)
+    let min_dev = k.ptrs(fs)
         .map(|p| p.dev())
         .filter(|&d| d != MEMBER_INVALID)
         .min();

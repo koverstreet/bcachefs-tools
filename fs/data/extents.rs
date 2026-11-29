@@ -15,7 +15,7 @@ use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
 use crate::data::reflink_format::ReflinkP;
 use crate::data::inline_data::{InlineDataMut, InlineDataRef};
 use crate::data_structures::dst_room::DstRoom;
-use crate::data::ptrs::{crc_is_compressed, crc_unpack, BkeyVPtrs, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
+use crate::data::ptrs::{crc_is_compressed, crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;

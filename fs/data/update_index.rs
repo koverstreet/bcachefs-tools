@@ -40,7 +40,7 @@ use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, BkeyVDurability};
 use crate::data::extents::Extents;
 use crate::data::update::{ptr_bits_to_text, DataUpdate, DataUpdateIndex};
-use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, Branded, PtrMask, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BkeyVPtrsEdit, Branded, PtrMask, Ptrs, PtrsMut};
 use crate::data::reconcile::plan::{offline_devs, park, ParkReason};
 use crate::fs::Fs;
 use crate::init::error::{count_fsck_err, id};

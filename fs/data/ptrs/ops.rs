@@ -8,7 +8,7 @@ use crate::{bkey_fsck_err, bkey_fsck_err_on};
 use crate::data::reconcile::trigger::{extent_rebalance_v1_to_text, extent_reconcile_to_text,
                                       extent_reconcile_validate};
 use crate::data::durability::BkeyVDurability;
-use crate::btree::{bkey::{AnyKeySC, BkeyOps, ValidateFlags, BkeyValidateFrom}, trigger::Trigger};
+use crate::btree::{bkey::{BkeyOps, ValidateFlags, BkeyValidateFrom}, trigger::Trigger};
 use crate::util::{vstructs::Unvalidated, rcu::ReadGuard, Printbuf, ToText};
 use crate::format::{Btree, CompressionType, BkeyType, MetadataVersion, BKEY_PTRS_MAX,
     REPLICAS_MAX};
@@ -17,14 +17,13 @@ use crate::format::{Btree, CompressionType, BkeyType, MetadataVersion, BKEY_PTRS
 
 /// A pointer, against the rest of the key and its device: extent_ptr_validate().
 /// One to a device that isn't there passes - check_fix_ptrs() repairs it.
-fn extent_ptr_validate(v: &BkeyValidate<'_, '_>, p: BkeySC<'_, FamilyVal<PtrsTypes, Unvalidated>>,
-                       ptr: &ExtentPtr,
+fn extent_ptr_validate(v: &BkeyValidate<'_, '_, FamilyVal<PtrsTypes, Unvalidated>>, ptr: &ExtentPtr,
                        size_ondisk: u32) -> Result<(), BchError> {
     if u32::from(ptr.dev()) == MEMBER_INVALID {
         return Ok(());
     }
 
-    for ptr2 in p.ptrs(v.fs) {
+    for ptr2 in v.k.ptrs(v.fs) {
         bkey_fsck_err_on!(v, !core::ptr::eq(ptr, ptr2) && ptr.dev() == ptr2.dev(),
                           ptr_to_duplicate_device,
                           "multiple pointers to same device ({})", ptr.dev())?;
@@ -59,14 +58,12 @@ fn btree_ptr_entry_type_allowed(ty: u32) -> bool {
 }
 
 /// Each entry against the ones before it, then all of them together:
-pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-
+pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, FamilyVal<PtrsTypes, Unvalidated>>)
+    -> Result<(), BchError>
+{
     let (fs, k) = (v.fs, v.k);
-    let p = k.arm::<Ptrs>().expect("a key with pointers");
     let is_btree_ptr = matches!(k.k.key_type(), BkeyType::btree_ptr | BkeyType::btree_ptr_v2);
-    let range = PtrsEntries::entry_range(p);
-    let entries_start = k.val_bytes().as_ptr() as usize + range.start;
-    let entries_u64s = range.len() / 8;
+    let es = k.entries();
 
     // btree_sectors(): a node's on-disk size, where a pointer has no crc
     let mut size_ondisk = if is_btree_ptr { fs.opts().btree_node_size.get() >> 9 } else { k.k.size };
@@ -76,24 +73,16 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
         (false, false, false, false);
     let (mut have_non_inval_dev_ptrs, mut have_non_inval_dev_ptrs_dirty) = (false, false);
 
-    for (i, e) in p.extent_entries(fs).enumerate() {
+    let mut walk = es.walk(EntrySizes::of(fs));
+    for (i, (_, e)) in walk.by_ref().enumerate() {
         let ty = e.ty();
-
-        bkey_fsck_err_on!(v, matches!(e, ExtentEntry::Invalid { .. }), extent_ptrs_invalid_entry,
-                          "invalid extent entry type (got {}, max {})", ty, fs.sb.extent_types_known.get())?;
-
-        if let ExtentEntry::PastEnd { bytes, .. } = e {
-            return Err(bkey_fsck_err!(v, extent_ptrs_entry_past_end,
-                "extent entry at u64 {} runs past the end of the value, {} u64s",
-                (bytes.as_ptr() as usize - entries_start) / 8, entries_u64s));
-        }
 
         bkey_fsck_err_on!(v, is_btree_ptr && ty < ExtentEntryType::NR && !btree_ptr_entry_type_allowed(ty),
                           btree_ptr_has_non_ptr, "has non allowed field")?;
 
         match e {
             ExtentEntry::ptr(ptr) => {
-                extent_ptr_validate(v, p, ptr, size_ondisk)?;
+                extent_ptr_validate(v, ptr, size_ondisk)?;
 
                 bkey_fsck_err_on!(v, ptr.cached() != 0 && have_ec, ptr_cached_and_erasure_coded,
                                   "cached, erasure coded ptr")?;
@@ -159,12 +148,22 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
                 bkey_fsck_err_on!(v, have_ec, ptr_stripe_redundant, "redundant stripe entry")?;
                 have_ec = true;
             }
-            ExtentEntry::reconcile(r) => extent_reconcile_validate(v, r)?,
+            ExtentEntry::reconcile(r) => extent_reconcile_validate(&v.as_read(), r)?,
             ExtentEntry::flags(_) =>
                 bkey_fsck_err_on!(v, i != 0, extent_flags_not_at_start,
                                   "extent flags entry not at start")?,
             _ => {}
         }
+    }
+
+    match walk.error() {
+        Some((at, VStructError::Overrun { .. })) =>
+            return Err(bkey_fsck_err!(v, extent_ptrs_entry_past_end,
+                "extent entry at u64 {} runs past the end of the value, {} u64s", at / 8, es.bytes().len() / 8)),
+        Some((at, _)) =>
+            bkey_fsck_err_on!(v, true, extent_ptrs_invalid_entry, "invalid extent entry type (got {}, max {})",
+                              extent_entry_type_at(&es.bytes()[at..]), fs.sb.extent_types_known.get())?,
+        None => {}
     }
 
     bkey_fsck_err_on!(v, nr_ptrs == 0, extent_ptrs_no_ptrs, "no ptrs")?;
@@ -240,18 +239,26 @@ fn crc_unpacked_to_text(out: &mut Printbuf, crc: &ExtentCrcUnpacked) {
 /// A key with pointers' entries, a line each. It prints keys validate
 /// rejected - that's what it's for - so an entry past the end of the value is
 /// reported, not read, and one of a type this code doesn't know ends it.
-pub fn bkey_ptrs_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+pub fn bkey_ptrs_to_text(out: &mut Printbuf, fs: Option<&Fs>,
+                         k: BkeySC<'_, FamilyVal<PtrsTypes, Unvalidated>>) {
     let Some(fs) = fs else {
         write!(out, "no filesystem object available");
         return;
     };
-    let p = k.arm::<Ptrs>().expect("a key with pointers");
-    let entries_start = k.val_bytes().as_ptr() as usize + PtrsEntries::entry_range(p).start;
-
-    let past_end = p.extent_entries(fs).find_map(|e| match e {
-        ExtentEntry::PastEnd { bytes, .. } => Some((bytes.as_ptr() as usize - entries_start) / 8),
-        _ => None,
-    });
+    let (es, sizes) = (k.entries(), EntrySizes::of(fs));
+    let stop = {
+        let mut walk = es.walk(sizes);
+        walk.by_ref().for_each(drop);
+        walk.error()
+    };
+    let (past_end, invalid) = match stop {
+        Some((at, VStructError::Overrun { .. })) => (Some(at / 8), None),
+        Some((at, _)) => {
+            let bytes = &es.bytes()[at..];
+            (None, Some(ExtentEntry::Unknown { ty: extent_entry_type_at(bytes), bytes }))
+        }
+        None => (None, None),
+    };
 
     if past_end.is_none() {
         write!(out, "durability: {} ", k.durability_safe(fs).total);
@@ -259,13 +266,9 @@ pub fn bkey_ptrs_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Un
 
     let rcu = read_lock();
 
-    for e in p.extent_entries(fs) {
-        if let ExtentEntry::PastEnd { .. } = e {
-            break;
-        }
-
+    for e in es.walk(sizes).map(|(_, e)| e).chain(invalid) {
         out.newline();
-        if let Some(name) = extent_entry_type_name(e.ty()) {
+        if let Some(name) = ExtentEntryType(e.ty()).name() {
             write!(out, "{name}: ");
         }
 
@@ -278,8 +281,7 @@ pub fn bkey_ptrs_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Un
             ExtentEntry::reconcile(r) => extent_reconcile_to_text(out, Some(fs), r),
             ExtentEntry::flags(f) => f.flags().to_text(out),
             ExtentEntry::reconcile_bp(r) => write!(out, "idx {}", r.idx()),
-            ExtentEntry::Unknown { bytes, .. } | ExtentEntry::Invalid { bytes, .. } |
-            ExtentEntry::PastEnd { bytes, .. } => {
+            ExtentEntry::Unknown { bytes, .. } => {
                 let w = bytes.get(..8).map_or(0, |w| u64::from_ne_bytes(w.try_into().unwrap()));
                 write!(out, "(unknown extent entry {w:016x})");
                 return;
@@ -326,12 +328,12 @@ impl BkeyOps for BtreePtr {
         bkey_fsck_err_on!(v, val_u64s > REPLICAS_MAX as usize, btree_ptr_val_too_big,
                           "value too big ({} > {})", val_u64s, REPLICAS_MAX)?;
 
-        bkey_ptrs_validate(&v.as_read())
+        bkey_ptrs_validate(&v.into())
     }
 
     #[cold]
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, BtreePtr<Unvalidated>>) {
-        bkey_ptrs_to_text(out, fs, k.as_read())
+        bkey_ptrs_to_text(out, fs, k.into())
     }
 
     ptrs_ops!();
@@ -356,7 +358,7 @@ impl BkeyOps for BtreePtrV2 {
                               "sectors_written == 0")?;
         }
 
-        bkey_ptrs_validate(&v.as_read())
+        bkey_ptrs_validate(&v.into())
     }
 
     #[cold]
@@ -369,7 +371,7 @@ impl BkeyOps for BtreePtrV2 {
                     bp.seq.get(), bp.sectors_written.get(),
                     if bp.range_updated() { "R " } else { "" },
                     { bp.min_key });
-        bkey_ptrs_to_text(out, fs, k.as_read());
+        bkey_ptrs_to_text(out, fs, k.into());
     }
 
     /// The node's min_key, to or from how a @big_endian machine wrote it. It runs
@@ -393,12 +395,12 @@ impl BkeyOps for BtreePtrV2 {
 
 impl BkeyOps for Extent {
     fn validate(v: &BkeyValidate<'_, '_, Extent<Unvalidated>>) -> Result<(), BchError> {
-        bkey_ptrs_validate(&v.as_read())
+        bkey_ptrs_validate(&v.into())
     }
 
     #[cold]
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Extent<Unvalidated>>) {
-        bkey_ptrs_to_text(out, fs, k.as_read())
+        bkey_ptrs_to_text(out, fs, k.into())
     }
 
     fn merge(fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
@@ -420,19 +422,14 @@ impl BkeyOps for Extent {
 ///
 /// This runs before validate. An entry past the end of the value - the walk's
 /// last - is left for validate to report.
-pub fn ptr_swab(fs: &Fs, mut k: BkeyS<'_, FamilyVal<PtrsTypes, Unvalidated>>) {
-    let sizes = EntrySizes::of(fs);
-    let range = PtrsEntries::entry_range(k.as_sc());
-
-    if let Some(b) = k.val_bytes_mut().get_mut(range) {
-        entries_swab(sizes, b);
-    }
+pub fn ptr_swab(fs: &Fs, k: BkeyS<'_, FamilyVal<PtrsTypes, Unvalidated>>) {
+    entries_swab(EntrySizes::of(fs), k.into_entries_mut());
 }
 
-pub(super) fn entries_swab(sizes: EntrySizes, b: &mut [u8]) {
-    b.chunks_exact_mut(8).for_each(<[u8]>::reverse);
+pub(super) fn entries_swab(sizes: EntrySizes, mut es: KeyEntriesMut<'_, Unvalidated>) {
+    es.bytes_mut().chunks_exact_mut(8).for_each(<[u8]>::reverse);
 
-    for e in EntriesMut::new(sizes, b).map(|(ty, b, stop)| ExtentEntryMut::new(ty, b, stop)) {
+    for (_, e) in es.walk(sizes) {
         match e {
             ExtentEntryMut::crc32(e) => e.update_csum(|c| c.swap_bytes()),
             ExtentEntryMut::crc64(e) => {

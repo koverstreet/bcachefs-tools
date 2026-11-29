@@ -294,6 +294,15 @@ impl<'a, 'k, V: ?Sized + BkeyVal> BkeyValidate<'a, 'k, V> {
     }
 }
 
+/// Of the key as one of a family it's in: for what the family's types share.
+impl<'a, 'k, V, W> From<&BkeyValidate<'a, 'k, V>> for BkeyValidate<'a, 'k, W>
+    where V: ?Sized + BkeyVal, W: ?Sized + BkeyVal, BkeySC<'k, V>: Into<BkeySC<'k, W>>
+{
+    fn from(v: &BkeyValidate<'a, 'k, V>) -> Self {
+        BkeyValidate { fs: v.fs, k: v.k.into(), from: v.from }
+    }
+}
+
 /// The error validate returns: fsck_delete_bkey if the key is to be dropped -
 /// fsck said fix or ignore, or the error is silenced - else what stops us.
 pub fn bkey_fsck_err(

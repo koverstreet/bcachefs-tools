@@ -29,7 +29,7 @@
 use core::fmt;
 use crate::btree::{bkey::{prelude::*, AnyKey, BkeyI, BkeyP, BkeyS, BkeySC}, bkey_buf::copy_key,
     iter::{NoRoom, TransBkey}};
-use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, Ptrs};
 use crate::data_structures::dst_room::DstRoom;
 use crate::format::{BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
 use crate::fs::Fs;
