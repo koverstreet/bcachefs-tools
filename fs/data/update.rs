@@ -585,7 +585,7 @@ impl DataUpdate {
             if !e.is_restart() {
                 self.trace(Err(*e));
             }
-            self.op.res.put();
+            self.op.res.put(fs);
         }
         ret
     }
@@ -618,7 +618,7 @@ impl DataUpdate {
 
         if self.index.opts.extra_replicas != 0 {
             // the reservation's first charge: the op's init() made it empty
-            self.op.res.add(k.k.size.into(), self.index.opts.extra_replicas.into(), ReservationFlags::empty())?;
+            self.op.res.add(fs, k.k.size.into(), self.index.opts.extra_replicas.into(), ReservationFlags::empty())?;
         }
 
         if self.index.opts.ptrs_kill != 0 && self.op.opts.data_checksum != 0 {
@@ -901,7 +901,7 @@ impl DataUpdate {
     pub(crate) fn exit(&mut self, held: Held, ret: Result<(), BchError>) {
         self.trace(ret);
         drop(held);
-        self.op.res.put();
+        self.op.res.put(self.fs());
         self.bios_free();
     }
 }

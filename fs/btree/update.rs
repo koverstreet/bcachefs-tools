@@ -9,7 +9,7 @@ use core::cmp::Ordering;
 use core::marker::PhantomData;
 use core::ops::Range;
 use core::ptr::NonNull;
-use crate::alloc::capacity::DiskReservation;
+use crate::alloc::capacity::{DiskReservation, DiskReserved};
 use crate::btree::bkey::{bkey_eq, bkey_gt, bkey_le, bkey_lt, bkey_maybe_mergable, bkey_merge,
     bkey_val_to_text, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, MutBkey, ValidatedVal};
 use crate::btree::iter::{btree_id_cached, BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
@@ -291,7 +291,7 @@ impl Fs {
         &self,
         btree_id:     Btree,
         key:          impl AsRef<BkeyI>,
-        disk_res:     Option<&DiskReservation<'_>>,
+        disk_res:     Option<&DiskReserved>,
         commit_flags: impl Into<CommitOpts>,
         iter_flags:   BtreeIterFlags,
     ) -> Result<(), BchError> {
@@ -303,7 +303,7 @@ impl Fs {
         &self,
         btree_id:     Btree,
         key:          &BkeyI,
-        disk_res:     Option<&DiskReservation<'_>>,
+        disk_res:     Option<&DiskReserved>,
         commit_flags: CommitOpts,
         iter_flags:   u32,
     ) -> Result<(), BchError> {

@@ -4,7 +4,7 @@
 //! stripe's, for the blocks the new one carries - as a logged op, resumed
 //! after a crash.
 
-use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::DiskReservation};
+use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::{DiskReservation, DiskReserved}};
 use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN};
 use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf};
 use crate::btree::bkey_buf::BkeyBuf;
@@ -58,7 +58,7 @@ fn block_bps(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> (Btree, R
 /// @f on each extent in block @block of stripe @s, found by backpointer, a
 /// commit after each - and @res put before each.
 pub(crate) fn block_for_each_extent<'t, F>(trans: &'t BtreeTrans<'t>, s: BkeySC<'_, Stripe<Validated>>, block: u32,
-                                res: Option<&DiskReservation<'_>>, flags: CommitOpts, mut f: F)
+                                res: Option<&DiskReserved>, flags: CommitOpts, mut f: F)
     -> Result<(), BchError>
 where
     F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>) -> Result<(), BchError>,
@@ -70,7 +70,7 @@ where
     BtreeIter::new(trans, btree, *range.start(), BtreeIterFlags::empty())
         .for_each_max_commit(trans, *range.end(), BtreeIterFlags::empty(), res, flags, |t, _, bp_k| {
             if let Some(res) = res {
-                res.put();
+                res.put(fs);
             }
             let Some(bp) = bp_k.arm::<Backpointer>() else { return Ok(()) };
 

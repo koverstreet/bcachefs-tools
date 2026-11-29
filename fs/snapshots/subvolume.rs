@@ -18,7 +18,7 @@
 //! subvolume, maintained by the trigger.
 
 use core::mem::offset_of;
-use crate::alloc::capacity::DiskReservation;
+use crate::alloc::capacity::DiskReserved;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeyOps, BkeySC, BkeyVal, BkeyValidateFrom,
     BkeyWhole, POS_MIN};
@@ -201,7 +201,7 @@ pub fn for_each_in_subvolume_max_commit<'t, F>(
     end:      Bpos,
     subvol:   u32,
     flags:    BtreeIterFlags,
-    disk_res: Option<&DiskReservation<'_>>,
+    disk_res: Option<&DiskReserved>,
     commit:   impl Into<CommitOpts>,
     f:        F,
 ) -> Result<(), BchError>

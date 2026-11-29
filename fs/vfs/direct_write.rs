@@ -271,7 +271,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
         let sectors = d.bio_sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
 
-        match d.op.res.add(sectors, d.op.opts.data_replicas.into(), ReservationFlags::empty()) {
+        match d.op.res.add(fs, sectors, d.op.opts.data_replicas.into(), ReservationFlags::empty()) {
             Ok(()) => {
                 let nr_replicas = d.op.res.nr_replicas.get();
                 d.op.bits.set_nr_replicas(nr_replicas as u8);

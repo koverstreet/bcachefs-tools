@@ -86,7 +86,7 @@ impl Folio {
          */
         let mut s = self.lock_state();
         s.raise_reserved_at(fs, granted);
-        disk_res.set_nr_replicas(s.replicas_reserved_at.into());
+        disk_res.set_nr_replicas(fs, s.replicas_reserved_at.into());
 
         for x in s.sectors() {
             let r = x.replicas_to_reserve(granted);
@@ -170,7 +170,7 @@ impl<'i> FolioReservation<'i> {
             }
 
             if disk_res.nr_replicas.get() < nr_replicas {
-                self.disk.move_slot(disk_res.nr_replicas.get());
+                self.disk.move_slot(fs, disk_res.nr_replicas.get());
                 self.degraded = true;
             }
         }
@@ -181,7 +181,7 @@ impl<'i> FolioReservation<'i> {
             self.quota.add(quota_sectors, mode != Reserve::Nofail)?;
         }
 
-        self.disk.merge(disk_res);
+        self.disk.merge(fs, disk_res);
         Ok(reserved)
     }
 
@@ -234,7 +234,7 @@ impl<'i> FolioReservation<'i> {
 
             /* both have to name the same slot: raise whichever is lower */
             s.raise_reserved_at(fs, nr_replicas);
-            self.disk.set_nr_replicas(s.replicas_reserved_at.into());
+            self.disk.set_nr_replicas(fs, s.replicas_reserved_at.into());
 
             if self.degraded {
                 s.reserved_degraded = true;

@@ -60,7 +60,7 @@ pub fn write(
     op.pos         = spos(inum, offset >> 9, u32::MAX);
     op.new_i_size  = new_i_size;
 
-    op.res.add((data.len() >> 9) as u64, replicas, ReservationFlags::empty())?;
+    op.res.add(fs, (data.len() >> 9) as u64, replicas, ReservationFlags::empty())?;
 
     let mut join = Join::new();
     let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {

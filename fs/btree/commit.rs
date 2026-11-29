@@ -552,7 +552,7 @@ impl BtreeTrans<'_> {
         ebug_assert!(self.extra_disk_res_replicas.get() != 0);
 
         let res = t.disk_res().expect("extra_disk_res charged with no disk reservation");
-        res.add_physical(self.extra_disk_res.get(), self.extra_disk_res_replicas.get().into(),
+        res.add_physical(t.fs(), self.extra_disk_res.get(), self.extra_disk_res_replicas.get().into(),
                          if has(flags, CommitFlags::NO_ENOSPC) {
                              ReservationFlags::nofail
                          } else {

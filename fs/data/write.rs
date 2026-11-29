@@ -716,7 +716,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, BkeyS, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags};
 use crate::c;
-use crate::alloc::buckets::DiskReservation;
+use crate::alloc::buckets::DiskReserved;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::ptrs::IoFailures;
@@ -866,8 +866,8 @@ nest! {
         pub write_point: WritePointSpecifier,
 
         /* Reserved at @res.nr_replicas, which is not @nr_replicas - see above */
-        #[init(DiskReservation::new(unsafe { crate::util::backref::BackRef::new(fs).get() }))]
-        pub res: DiskReservation<'static>,
+        #[init(DiskReserved::default())]
+        pub res: DiskReserved,
 
         pub open_buckets: OpenBuckets,
 
@@ -1110,7 +1110,7 @@ fn __write_done(op: &mut Op) {
     }
 
     fs.times.get(TimeStat::data_write as usize).update(op.start_time);
-    op.res.put();
+    op.res.put(fs);
 
     drop(op.write_ref.take());
     op.keys_free();
@@ -1658,7 +1658,7 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
 
     if let Err(e) = ret {
         op.set_error(e);
-        op.res.put();
+        op.res.put(fs);
         return;
     }
 

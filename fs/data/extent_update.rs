@@ -18,7 +18,7 @@
 //! update's end ends the walk: key start positions, extent_whiteouts included,
 //! only go up (btree/update.rs's extent_whiteout_type()).
 
-use crate::alloc::{capacity::DiskReservation, buckets::ReservationFlags};
+use crate::alloc::{capacity::DiskReserved, buckets::ReservationFlags};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, Typed};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -371,7 +371,7 @@ impl<'t> TransAttempt<'_, 't> {
     /// commit's journal flush - unless @k was cut, the commit not the last.
     #[allow(clippy::too_many_arguments)]
     pub fn extent_update<V: ?Sized>(&self, _inum: SubvolInum, iter: &mut BtreeIter<'t>,
-                                    k: &mut TransBkey<'_, 't, V>, disk_res: &DiskReservation<'_>,
+                                    k: &mut TransBkey<'_, 't, V>, disk_res: &DiskReserved,
                                     new_i_size: u64, i_sectors_delta_total: Option<&mut i64>,
                                     check_enospc: bool, change_cookie: u32,
                                     mut flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError>
@@ -400,7 +400,7 @@ impl<'t> TransAttempt<'_, 't> {
         let s = self.sum_sector_overwrites(iter, k.as_ref())?;
 
         if s.disk_sectors_delta > disk_res.sectors() as i64 {
-            disk_res.add_physical((s.disk_sectors_delta - disk_res.sectors() as i64) as u64, s.new_nr_replicas,
+            disk_res.add_physical(self.fs(), (s.disk_sectors_delta - disk_res.sectors() as i64) as u64, s.new_nr_replicas,
                                   if !check_enospc || !s.usage_increasing {
                                       ReservationFlags::nofail
                                   } else {

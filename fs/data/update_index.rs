@@ -28,7 +28,7 @@
 //! (the change cookie, reread after a barrier), one that would lose durability
 //! or have none takes the filesystem emergency read-only: it's a bug.
 
-use crate::alloc::{capacity::DiskReservation, buckets::ReservationFlags};
+use crate::alloc::{capacity::{DiskReservation, DiskReserved}, buckets::ReservationFlags};
 use crate::btree::bkey::{bkey_le, BkeyFamily, BkeyI, BkeySC, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, LoopFlow, TransAttempt,
                          TransBkey, UpdateTriggerFlags};
@@ -312,7 +312,7 @@ fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIn
 
     let res = &op.res;
     if s.disk_sectors_delta > res.sectors() as i64 {
-        res.add_physical((s.disk_sectors_delta - res.sectors() as i64) as u64, s.new_nr_replicas,
+        res.add_physical(fs, (s.disk_sectors_delta - res.sectors() as i64) as u64, s.new_nr_replicas,
                          if s.usage_increasing { ReservationFlags::empty() }
                          else { ReservationFlags::nofail })?;
     }
@@ -424,7 +424,7 @@ pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &mut WriteOp, u: &DataUpd
 }
 
 /// @f on each slot @u's extent covered, an attempt and a commit each.
-fn for_each_old_slot<'t, F>(trans: &'t TransGuard<'t>, u: &DataUpdateIndex, res: Option<&DiskReservation<'_>>,
+fn for_each_old_slot<'t, F>(trans: &'t TransGuard<'t>, u: &DataUpdateIndex, res: Option<&DiskReserved>,
                             mut f: F) -> Result<(), BchError>
 where
     F: for<'a, 'k> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'t>, BkeySC<'k>) -> Result<(), BchError>,

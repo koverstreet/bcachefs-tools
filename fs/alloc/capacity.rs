@@ -30,7 +30,7 @@
 //! FsCapacity is made by its Init and freed by its drop: its locks, and
 //! the per-cpu counters, whose online reservations must all be put by then.
 
-use core::cell::Cell;
+use core::ops::Deref;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::alloc::buckets::{FsPlaceable, FsUsageBase, FsUsageShort, RESERVE_FACTOR,
@@ -641,7 +641,7 @@ impl Fs {
 
 // ── Disk reservations ────────────────────────────────────────────────────
 
-pub use crate::alloc::buckets::DiskReservation;
+pub use crate::alloc::buckets::{DiskReservation, DiskReserved};
 
 /// What a CPU's cache refills to, past what it's asked for.
 const SECTORS_CACHE: u64 = 1024;
@@ -798,7 +798,7 @@ impl Fs {
     /// since slot 1 is empty wherever every device can hold a copy.
     #[cold]
     #[inline(never)]
-    fn disk_reservation_add_slowpath(&self, res: &DiskReservation<'_>, sectors: u64,
+    fn disk_reservation_add_slowpath(&self, res: &DiskReserved, sectors: u64,
                                      flags: ReservationFlags) -> Result<(), BchError> {
         let slot = disk_res_slot(res.nr_replicas.get());
         let want = sectors + SECTORS_CACHE;
@@ -841,7 +841,7 @@ impl Fs {
     /// count of replicas or more - with PARTIAL, as much as there is; with
     /// NOFAIL, whether there is or not.
     #[cold]
-    fn disk_reservation_add_recompute(&self, res: &DiskReservation<'_>, mut sectors: u64,
+    fn disk_reservation_add_recompute(&self, res: &DiskReserved, mut sectors: u64,
                                       flags: ReservationFlags) -> Result<(), BchError> {
         use crate::alloc::buckets::ReservationFlags as F;
 
@@ -886,32 +886,28 @@ impl Fs {
     }
 }
 
-impl<'f> DiskReservation<'f> {
-    pub fn new(fs: &'f Fs) -> Self {
-        DiskReservation { c: fs, sectors: Cell::new(0), generation: Cell::new(0), nr_replicas: Cell::new(0) }
-    }
-
+impl DiskReserved {
     /// To count @nr_replicas: what it holds moves slot with it.
-    pub(crate) fn move_slot(&self, nr_replicas: u32) {
-        self.c.reserved_move_slot(self.sectors.get(), self.nr_replicas.get(), nr_replicas);
+    pub(crate) fn move_slot(&self, fs: &Fs, nr_replicas: u32) {
+        fs.reserved_move_slot(self.sectors.get(), self.nr_replicas.get(), nr_replicas);
         self.nr_replicas.set(nr_replicas);
     }
 
     /// Charging only ever raises the count: erring high reserves more than we
     /// need, erring low reserves space we can't place. Only write_degraded
     /// lowers it.
-    pub(crate) fn set_nr_replicas(&self, nr_replicas: u32) {
+    pub(crate) fn set_nr_replicas(&self, fs: &Fs, nr_replicas: u32) {
         if nr_replicas > self.nr_replicas.get() {
-            self.move_slot(nr_replicas);
+            self.move_slot(fs, nr_replicas);
         }
     }
 
     /// @other's sectors, ours now. A reservation lives in one slot: whichever
     /// count is lower is raised first.
     #[cfg(kernel)]
-    pub(crate) fn merge(&self, other: DiskReservation<'_>) {
-        other.set_nr_replicas(self.nr_replicas.get());
-        self.set_nr_replicas(other.nr_replicas.get());
+    pub(crate) fn merge(&self, fs: &Fs, other: DiskReservation<'_>) {
+        other.r.set_nr_replicas(fs, self.nr_replicas.get());
+        self.set_nr_replicas(fs, other.nr_replicas.get());
         self.sectors.set(self.sectors.get() + other.sectors.replace(0));
     }
 
@@ -919,20 +915,22 @@ impl<'f> DiskReservation<'f> {
     /// already holds. On ENOSPC, at fewer copies if write_degraded allows it:
     /// its nr_replicas is then the count to write at.
     #[track_caller]
-    pub fn add(&self, sectors: u64, mut nr_replicas: u32, flags: ReservationFlags) -> Result<(), BchError> {
+    pub fn add(&self, fs: &Fs, sectors: u64, mut nr_replicas: u32, flags: ReservationFlags)
+        -> Result<(), BchError>
+    {
         let wanted = nr_replicas;
         loop {
-            let ret = self.add_physical(sectors * u64::from(nr_replicas), nr_replicas, flags);
+            let ret = self.add_physical(fs, sectors * u64::from(nr_replicas), nr_replicas, flags);
             if ret.is_ok() && nr_replicas < wanted {
                 let from = core::panic::Location::caller();
-                self.c.disk_reservation_degraded(wanted, nr_replicas, sectors, |out| crate::prt!(out, "{from}"));
+                fs.disk_reservation_degraded(wanted, nr_replicas, sectors, |out| crate::prt!(out, "{from}"));
             }
 
             match ret {
-                Err(e) if e.matches(c::ENOSPC) && nr_replicas > 1 && self.c.write_degraded_ok() => {
+                Err(e) if e.matches(c::ENOSPC) && nr_replicas > 1 && fs.write_degraded_ok() => {
                     // the failed attempt set the count; retry one lower
                     nr_replicas -= 1;
-                    self.move_slot(nr_replicas);
+                    self.move_slot(fs, nr_replicas);
                 }
                 r => return r,
             }
@@ -945,10 +943,10 @@ impl<'f> DiskReservation<'f> {
     ///
     /// XXX: a smell - that arithmetic probably belongs elsewhere, and when it
     /// goes, so does this.
-    pub fn add_physical(&self, sectors: u64, nr_replicas: u32, flags: ReservationFlags)
+    pub fn add_physical(&self, fs: &Fs, sectors: u64, nr_replicas: u32, flags: ReservationFlags)
         -> Result<(), BchError>
     {
-        self.set_nr_replicas(nr_replicas);
+        self.set_nr_replicas(fs, nr_replicas);
 
         // Not a hard assert: bi_data_replicas isn't validated, so a damaged
         // inode can reach here with a zero count
@@ -959,16 +957,16 @@ impl<'f> DiskReservation<'f> {
             return Ok(());
         }
 
-        if self.add_cached(sectors) {
+        if self.add_cached(fs, sectors) {
             return Ok(());
         }
-        self.c.disk_reservation_add_slowpath(self, sectors, flags)
+        fs.disk_reservation_add_slowpath(self, sectors, flags)
     }
 
     /// @sectors from this CPU's cache for its slot, if it has that many.
-    fn add_cached(&self, sectors: u64) -> bool {
+    fn add_cached(&self, fs: &Fs, sectors: u64) -> bool {
         let nr_replicas = self.nr_replicas.get();
-        let cache = percpu_field!(self.c.capacity.pcpu.get(), sectors_available).at(disk_res_slot(nr_replicas)).word();
+        let cache = percpu_field!(fs.capacity.pcpu.get(), sectors_available).at(disk_res_slot(nr_replicas)).word();
 
         let mut old = cache.read();
         loop {
@@ -981,28 +979,54 @@ impl<'f> DiskReservation<'f> {
             }
         }
 
-        self.c.online_reserved_at(nr_replicas).add(sectors);
+        fs.online_reserved_at(nr_replicas).add(sectors);
         self.sectors.set(self.sectors.get() + sectors);
         true
     }
 
     /// Release what it holds, keeping it usable - for a loop reserving per
     /// iteration.
-    pub fn put(&self) {
+    pub fn put(&self, fs: &Fs) {
         let sectors = self.sectors.replace(0);
         if sectors != 0 {
             // a lost count clamps to slot 0: these were charged elsewhere
             crate::warn_on!(self.nr_replicas.get() == 0);
-            self.c.online_reserved_at(self.nr_replicas.get()).add(sectors.wrapping_neg());
+            fs.online_reserved_at(self.nr_replicas.get()).add(sectors.wrapping_neg());
         }
-    }
-
-    pub fn as_mut_ptr(&self) -> *mut DiskReservation<'static> {
-        core::ptr::from_ref(self).cast_mut().cast()
     }
 
     pub fn sectors(&self) -> u64 {
         self.sectors.get()
+    }
+}
+
+impl Drop for DiskReserved {
+    fn drop(&mut self) {
+        // its holder's to put: what it still holds is leaked
+        crate::warn_on!(self.sectors.get() != 0);
+    }
+}
+
+impl<'f> DiskReservation<'f> {
+    pub fn new(fs: &'f Fs) -> Self {
+        DiskReservation { c: fs, r: DiskReserved::default() }
+    }
+
+    #[track_caller]
+    pub fn add(&self, sectors: u64, nr_replicas: u32, flags: ReservationFlags) -> Result<(), BchError> {
+        self.r.add(self.c, sectors, nr_replicas, flags)
+    }
+
+    pub fn put(&self) {
+        self.r.put(self.c)
+    }
+}
+
+impl Deref for DiskReservation<'_> {
+    type Target = DiskReserved;
+
+    fn deref(&self) -> &DiskReserved {
+        &self.r
     }
 }
 

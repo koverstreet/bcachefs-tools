@@ -37,7 +37,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
-use crate::alloc::{buckets::FsUsageBase, capacity::DiskReservation};
+use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
 use crate::btree::bkey::*;
 use crate::btree::bkey_buf::copy_key;
 use crate::btree::cache::btree_ptr_hash_val;
@@ -308,7 +308,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// The disk reservation the commit in progress charges, if it was given
     /// one.
-    pub fn disk_res(&self) -> Option<&DiskReservation<'t>> {
+    pub fn disk_res(&self) -> Option<&DiskReserved> {
         unsafe { self.trans.disk_res.get().as_ref() }
     }
 
@@ -407,7 +407,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     pub fn commit(
         &self,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
         assert!(self.live.get(), "commit in an attempt that ended");
@@ -419,7 +419,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// follow an update's key past its commit.
     pub(crate) fn commit_then<R>(
         &self,
-        disk_res:  Option<&DiskReservation<'_>>,
+        disk_res:  Option<&DiskReserved>,
         flags:     impl Into<CommitOpts>,
         committed: impl FnOnce(&Paths<'_>) -> R,
     ) -> Result<R, BchError> {
@@ -431,7 +431,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// flush - left, if the commit fails first.
     pub fn commit_flush(
         &self,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flush:    Option<&mut Option<Flush<'_>>>,
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
@@ -442,7 +442,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// Commit what's queued, if anything - and having committed, return
     /// transaction_restart_commit, so the caller's loop re-runs against the
     /// committed state.
-    pub fn commit_lazy(&self, disk_res: Option<&DiskReservation<'_>>, flags: impl Into<CommitOpts>)
+    pub fn commit_lazy(&self, disk_res: Option<&DiskReserved>, flags: impl Into<CommitOpts>)
         -> Result<(), BchError>
     {
         if !self.has_updates() {

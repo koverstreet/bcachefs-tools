@@ -11,7 +11,7 @@ use core::mem::offset_of;
 use core::ops::ControlFlow;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use crate::alloc::{buckets::FsUsageBase, capacity::DiskReservation};
+use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
 use crate::btree::bkey::{bkey_val_to_text, BKEY_U64S, BkeyI, BkeySC};
 use crate::btree::iter::{CommitOpts, TransAttempt};
 use crate::btree::locking::BtreeBkeyCachedCommon;
@@ -201,7 +201,7 @@ pub struct BtreeTrans<'f> {
      */
     pub journal_seq_to_pin: Cell<u64>,
     pub journal_seq: Cell<*mut u64>,
-    pub disk_res: Cell<*mut DiskReservation<'static>>,
+    pub disk_res: Cell<*const DiskReserved>,
     pub flush: Cell<*mut Option<crate::journal::flush_wait::Flush<'static>>>,
 
     pub fs_usage_delta: Cell<FsUsageBase>,
@@ -579,13 +579,13 @@ impl<'f> BtreeTrans<'f> {
     pub(super) fn commit_inner<R>(
         &self,
         t:         &TransAttempt<'_, '_>,
-        disk_res:  Option<&DiskReservation<'_>>,
+        disk_res:  Option<&DiskReserved>,
         flush:     Option<&mut Option<Flush<'_>>>,
         flags:     CommitOpts,
         lazy:      bool,
         committed: impl FnOnce(&Paths<'_>) -> R,
     ) -> Result<R, BchError> {
-        self.disk_res.set(disk_res.map_or(core::ptr::null_mut(), |r| r.as_mut_ptr()));
+        self.disk_res.set(disk_res.map_or(core::ptr::null(), core::ptr::from_ref));
         self.journal_seq.set(core::ptr::null_mut());
         self.flush.set(flush.map_or(core::ptr::null_mut(), |f| core::ptr::from_mut(f).cast()));
         self.commit_trans(t, flags, lazy, committed)

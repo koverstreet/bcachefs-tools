@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::ops::ControlFlow;
-use crate::alloc::capacity::DiskReservation;
+use crate::alloc::capacity::DiskReserved;
 use crate::btree::bkey::*;
 use crate::btree::iter::{polonius_key, BtreeIter, BtreeIterFlags, BtreeNodeIter};
 use crate::btree::node::BtreeNode;
@@ -155,7 +155,7 @@ impl<'t> BtreeTrans<'t> {
     /// lockrestart_do(), committing after @f.
     pub fn commit_do<F>(
         &self,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flags: impl Into<CommitOpts>,
         mut f: F,
     ) -> Result<(), BchError>
@@ -186,7 +186,7 @@ impl Fs {
     /// commit_do() in a transaction of its own.
     pub fn trans_commit_do<'t, F>(
         &'t self,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flags: impl Into<CommitOpts>,
         f: F,
     ) -> Result<(), BchError>
@@ -408,7 +408,7 @@ impl<'t> BtreeIter<'t> {
         &mut self,
         trans:  &BtreeTrans<'t>,
         keys:   Keys,
-        commit: Option<(Option<&DiskReservation<'_>>, CommitOpts)>,
+        commit: Option<(Option<&DiskReserved>, CommitOpts)>,
         mut f:  F,
     ) -> Result<(), BchError>
     where
@@ -452,7 +452,7 @@ impl<'t> BtreeIter<'t> {
     pub fn for_each_commit<F>(
         &mut self,
         trans:    &BtreeTrans<'t>,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flags:    impl Into<CommitOpts>,
         f:        F,
     ) -> Result<(), BchError>
@@ -467,7 +467,7 @@ impl<'t> BtreeIter<'t> {
         &mut self,
         trans:    &BtreeTrans<'t>,
         min:      Bpos,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flags:    impl Into<CommitOpts>,
         f:        F,
     ) -> Result<(), BchError>
@@ -482,7 +482,7 @@ impl<'t> BtreeIter<'t> {
         trans:      &BtreeTrans<'t>,
         end:        Bpos,
         iter_flags: BtreeIterFlags,
-        disk_res:   Option<&DiskReservation<'_>>,
+        disk_res:   Option<&DiskReserved>,
         flags:      impl Into<CommitOpts>,
         f:          F,
     ) -> Result<(), BchError>
@@ -564,7 +564,7 @@ impl BtreeLevels {
     pub fn for_each_btree_ptr_commit<'t, F>(
         &self,
         trans:    &'t BtreeTrans<'t>,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flags:    impl Into<CommitOpts>,
         mut f:    F,
     ) -> Result<(), BchError>
@@ -583,7 +583,7 @@ impl BtreeLevels {
     pub fn for_each_commit<'t, F>(
         &self,
         trans:    &'t BtreeTrans<'t>,
-        disk_res: Option<&DiskReservation<'_>>,
+        disk_res: Option<&DiskReserved>,
         flags:    impl Into<CommitOpts>,
         f:        F,
     ) -> Result<(), BchError>
@@ -604,7 +604,7 @@ impl BtreeLevels {
         self.walk(trans, None, f)
     }
 
-    fn walk<'t, F>(&self, trans: &'t BtreeTrans<'t>, commit: Option<(Option<&DiskReservation<'_>>, CommitOpts)>,
+    fn walk<'t, F>(&self, trans: &'t BtreeTrans<'t>, commit: Option<(Option<&DiskReserved>, CommitOpts)>,
                    mut f: F) -> Result<(), BchError>
     where
         F: for<'a, 'k> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'a>, u32, BkeySC<'k>)

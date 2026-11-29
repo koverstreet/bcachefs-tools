@@ -176,17 +176,22 @@ pub struct FsPlaceable {
  * Lent to a commit, which changes it through the transaction's pointer while
  * its holder has it shared - so its fields are Cells.
  *
- * @c is the filesystem it reserves on, set where it's made, so a reservation
- * releases what it holds when it's dropped. Rust has no zeroed one: nothing
- * that embeds one is Default.
+ * It has no filesystem of its own, so what embeds one needn't point back at
+ * one: its holder puts it back with the filesystem, and dropped still holding
+ * any, it warns - they're leaked.
  */
-#[repr(C)]
+#[derive(Default, MaybeZeroable)]
+pub struct DiskReserved {
+    pub sectors: Cell<u64>,
+    pub nr_replicas: Cell<u32>,
+}
+
+/// DiskReserved, and the filesystem it's on, put when it's dropped: for one
+/// a scope holds.
 #[derive(MaybeZeroable)]
 pub struct DiskReservation<'f> {
     pub c: &'f Fs,
-    pub sectors: Cell<u64>,
-    pub generation: Cell<u32>,
-    pub nr_replicas: Cell<u32>,
+    pub r: DiskReserved,
 }
 
 // ── Bucket addressing ────────────────────────────────────────────────────
