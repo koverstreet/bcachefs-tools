@@ -544,7 +544,7 @@ pub fn btree_sort_into(fs: &Fs, dst: &mut LockedNode<'_, BtreeNode, Write>, src:
         k.set_needs_whiteout(false);
 
         let k = &*k;
-        dst.contents.nr.account_key_add(0, k.cast());
+        dst.contents.nr.account_key_add(0, k);
         out += k.u64s();
     }
 

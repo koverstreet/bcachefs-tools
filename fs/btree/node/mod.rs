@@ -13,7 +13,7 @@ use core::marker::{PhantomData, PhantomPinned};
 use core::mem::offset_of;
 use core::ops::{ControlFlow, Range};
 use core::ptr;
-use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, POS_MIN,
+use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyPHead, BkeySC, BkeyV, POS_MIN,
     SPOS_MAX};
 use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCacheLockAt,
     BtreeNodeCacheState, NodeBufs};
@@ -106,7 +106,7 @@ pub struct BtreeNrKeys {
 }
 
 impl BtreeNrKeys {
-    fn account_key(&mut self, set: usize, k: &BkeyP, sign: i16) {
+    fn account_key(&mut self, set: usize, k: &BkeyPHead, sign: i16) {
         let u64s = k.u64s() as i16 * sign;
 
         self.live_u64s = self.live_u64s.wrapping_add_signed(u64s);
@@ -118,11 +118,11 @@ impl BtreeNrKeys {
         }
     }
 
-    pub fn account_key_add(&mut self, set: usize, k: &BkeyP) {
+    pub fn account_key_add(&mut self, set: usize, k: &BkeyPHead) {
         self.account_key(set, k, 1)
     }
 
-    pub fn account_key_drop(&mut self, set: usize, k: &BkeyP) {
+    pub fn account_key_drop(&mut self, set: usize, k: &BkeyPHead) {
         self.account_key(set, k, -1)
     }
 

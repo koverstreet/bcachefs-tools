@@ -35,7 +35,7 @@ use core::ptr;
 use core::sync::atomic::{fence, Ordering::SeqCst};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, POS_MIN, SPOS_MAX, ValidateFlags};
+use crate::btree::bkey::{bkey_val_to_text, BadU64s, BkeyI, BkeySC, POS_MIN, SPOS_MAX, ValidateFlags};
 use crate::btree::cache::{btree_id_level_to_text, Bounce, BtreeNodeCacheState, OwnedNode};
 use crate::btree::node::sort::{build_aux_trees, SortRuns};
 use crate::btree::node::{BtreeNode, BtreeNodeFlags, NodeContents};
@@ -75,7 +75,7 @@ use crate::util::mempool::Mempool;
 use crate::util::task::{exclusive_size, waiter, Resumable, Resume, Spawn, TaskSlot};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
-    AnyBytes, Head, Unvalidated, VStruct, Validated};
+    AnyBytes, Head, Unvalidated, VStruct};
 use crate::util::{Msg, Printbuf};
 use crate::{fs_fatal_error, prt, ratelimit};
 use cstruct_macros::in_place;
@@ -506,8 +506,10 @@ fn bset_ondisk_to_text<H: BsetHolder + ?Sized>(out: &mut Printbuf, fs: &Fs, cont
         }
 
         let mut u = Bkey::default();
-        let Ok(sc) = k.cast::<Validated>().disassemble(contents, &mut u);
-        bkey_val_to_text(&mut out, Some(fs), sc);
+        match k.disassemble(contents, &mut u) {
+            Ok(sc) => bkey_val_to_text(&mut out, Some(fs), sc),
+            Err(BadU64s) => prt!(out, "bad u64s {}", k.u64s()),
+        }
         out.newline();
         at += k.u64s() * size_of::<u64>();
     }
@@ -788,11 +790,9 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
     let mut at = 0;
 
     while let Some(k) = i.start.at_mut(at) {
-        let k = k.cast_mut::<Validated>();
-
         let drop_key = {
             let mut tmp = Bkey::default();
-            let Ok(u) = k.disassemble(contents, &mut tmp);
+            let u = k.disassemble(contents, &mut tmp).expect("its u64s, checked as its bset was read");
 
             match btree_node_bkey_val_validate(fs, b, u, ValidateFlags::empty()) {
                 Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => true,

@@ -66,6 +66,9 @@ impl BkeyPHead {
     }
 }
 
+/// Family @K's value in state @S.
+type KeyIn<S, K> = <S as KeyState>::Of<K>;
+
 /// A packed key whose u64s don't hold it: short of its fields, or a value
 /// longer than a bkey_i's.
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +224,22 @@ impl<S: PackedState> BkeyP<S> {
         }
     }
 
+    /// Its value, to edit, if the key is a @K - its header unpacked in @b's
+    /// format, for K::contains() - in the key's state: None if it isn't one,
+    /// or its u64s don't hold one.
+    pub fn arm_mut<K: BkeyFamily + ?Sized>(&mut self, b: &NodeContents) -> Option<&mut KeyIn<S, K>>
+    where
+        KeyIn<S, K>: ArmRef,
+    {
+        let k = self.unpack(b).ok()?;
+        if !K::contains(&k) || !KeyIn::<S, K>::WRITABLE {
+            return None;
+        }
+        let at = self.key_bytes(&b.format);
+        let len = KeyIn::<S, K>::arm_len(&self.as_bytes()[at..])?;
+        Some(unsafe { &mut *KeyIn::<S, K>::from_raw_mut((self as *mut Self).cast::<u8>().add(at), len) })
+    }
+
     /// The key unpacked into @u, the value where it is: unpack()'s Err if
     /// its u64s don't hold it.
     pub fn disassemble<'a>(&'a self, b: &NodeContents, u: &'a mut Bkey) -> Result<AnyKeySC<'a, S>, S::Err> {
@@ -253,24 +272,6 @@ impl BkeyP {
 
     pub fn val(&self, f: &BkeyFormat) -> &[u64] {
         Validated::val(self, self.key_u64s(f))
-    }
-
-    /// Its value, to edit, if the key is a @K - its header unpacked in @b's
-    /// format, for K::contains(). A value shorter than validate passes is a
-    /// bug.
-    pub fn arm_mut<K: BkeyFamily + ?Sized>(&mut self, b: &NodeContents) -> Option<&mut K::Validated>
-    where
-        K::Validated: ArmRef,
-    {
-        let Ok(k) = self.unpack(b);
-        if !K::contains(&k) || !K::Validated::WRITABLE {
-            return None;
-        }
-        let at = self.key_bytes(&b.format);
-        let v = &self.as_bytes()[at..];
-        let len = K::Validated::arm_len(v)
-            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", v.len()));
-        Some(unsafe { &mut *K::Validated::from_raw_mut((self as *mut Self).cast::<u8>().add(at), len) })
     }
 
     fn unpacked_header(&self) -> &Bkey {

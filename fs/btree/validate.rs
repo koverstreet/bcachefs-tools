@@ -2,7 +2,7 @@
 
 use core::cmp::Ordering;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, BKEY_U64S, BkeyI, BkeyP, BkeySC,
+use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, BKEY_U64S, BkeyI, BkeyP, BkeySC, BkeyVal,
     BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
 use crate::btree::compat;
 use crate::btree::node::{BtreeNode, NodeContents};
@@ -15,7 +15,7 @@ use crate::format::{btree_node, Bkey, BkeyType, Bset, Btree, KEY_FORMAT_CURRENT,
 use crate::fs::{Dev, Fs};
 use crate::init::{error::{id, BkeyValidate}, passes::RecoveryPass};
 use crate::sb::{errors::{FsckFlags, SbErrorId}, members_format::MemberErrorType};
-use crate::util::{vstructs::{Head, Unvalidated, Validated}, Printbuf, ToText};
+use crate::util::{vstructs::{Head, Unvalidated}, Printbuf, ToText};
 use crate::{bkey_fsck_err_on, prt};
 
 /// Which way a node is going: on read, the device it's read from, what's
@@ -382,13 +382,15 @@ pub(crate) fn validate_from(b: &BtreeNode, flags: ValidateFlags) -> BkeyValidate
     from
 }
 
-pub fn btree_node_bkey_val_validate(fs: &Fs, b: &BtreeNode, k: BkeySC<'_>,
-                                    flags: ValidateFlags) -> Result<(), BchError> {
+pub fn btree_node_bkey_val_validate<V: ?Sized + BkeyVal>(fs: &Fs, b: &BtreeNode, k: BkeySC<'_, V>,
+                                                          flags: ValidateFlags) -> Result<(), BchError> {
     bkey_val_validate(&BkeyValidate::new(fs, k, &validate_from(b, flags)))
 }
 
-fn bset_key_validate(fs: &Fs, contents: &NodeContents, k: BkeySC<'_>, updated_range: bool,
-                     from: &BkeyValidateContext) -> Result<(), BchError> {
+fn bset_key_validate<V: ?Sized + BkeyVal>(fs: &Fs, contents: &NodeContents, k: BkeySC<'_, V>,
+                                          updated_range: bool, from: &BkeyValidateContext)
+    -> Result<(), BchError>
+{
     let v = BkeyValidate::new(fs, k, from);
 
     bkey_header_validate(&v)?;
@@ -409,17 +411,13 @@ fn bkey_packed_valid(fs: &Fs, b: &BtreeNode, contents: &NodeContents, i: &Bset<U
         return false;
     }
 
-    if !k.u64s_valid(&contents.format) {
-        return false;
-    }
-
     let mut tmp = Bkey::default();
-    let Ok(u) = k.cast::<Validated>().disassemble(contents, &mut tmp);
+    let Ok(u) = k.disassemble(contents, &mut tmp) else { return false };
     bkey_header_validate(&BkeyValidate::new(fs, u, &validate_from(b, ValidateFlags::silent))).is_ok()
 }
 
-fn btree_node_read_bkey_cmp(contents: &NodeContents, l: &BkeyP, r: &BkeyP) -> Ordering {
-    let deleted = |k: &BkeyP| (k.key_type() == BkeyType::deleted) as i32;
+fn btree_node_read_bkey_cmp(contents: &NodeContents, l: &BkeyP<Unvalidated>, r: &BkeyP<Unvalidated>) -> Ordering {
+    let deleted = |k: &BkeyP<Unvalidated>| (k.key_type() == BkeyType::deleted) as i32;
 
     contents.cmp_packed_inlined(l, r)
         .then((deleted(r) - deleted(l)).cmp(&0))
@@ -484,7 +482,7 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
     }
 
     let mut tmp = Bkey::default();
-    let Ok(u) = k.cast::<Validated>().disassemble(contents, &mut tmp);
+    let u = k.disassemble(contents, &mut tmp).expect("its u64s, checked above");
 
     match bset_key_validate(fs, contents, u, ks.updated_range, &ks.from) {
         Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => return Ok(KeyAction::Drop(u64s)),
@@ -496,13 +494,12 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
     }
 
     if let Some(p) = prev {
-        let key = |at| i.start.at(at).expect("a key validated already")
-            .cast::<Validated>();
+        let key = |at| i.start.at(at).expect("a key validated already");
         let (pk, kk) = (key(p), key(at));
 
         if btree_node_read_bkey_cmp(contents, pk, kk) != Ordering::Less {
-            let Ok(up) = pk.unpack(contents);
-            let Ok(uk) = kk.unpack(contents);
+            let up = pk.unpack(contents).expect("its u64s, checked");
+            let uk = kk.unpack(contents).expect("its u64s, checked above");
 
             btree_err!(v, FsckFlags::CAN_FIX,
                        here,

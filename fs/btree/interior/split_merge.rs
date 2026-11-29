@@ -527,7 +527,7 @@ fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNo
             k.set_needs_whiteout(false);
 
             let k = &*k;
-            dst.contents.nr.account_key_add(0, k.cast());
+            dst.contents.nr.account_key_add(0, k);
             at[side] += k.u64s();
 
             iter.advance(&src_keys);
