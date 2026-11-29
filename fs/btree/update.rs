@@ -19,6 +19,7 @@ use crate::btree::path::{BtreePath, KeyVal, PathIdx, Paths};
 use crate::btree::write_buffer::insert_checks;
 use crate::btree::BtreeNodeType;
 use crate::data::{durability::BkeyVDurability, extents::{cut_back_s, cut_front_s}};
+use crate::data_structures::dst_room::DstRoom;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, BkeyType, Bpos, Btree, BtreeFlags, Deleted, JsetEntry, JsetEntryType,
@@ -326,9 +327,10 @@ impl Fs {
 // ── A transaction's updates, and log entries with its commit ────────────
 
 /*
- * Its entries are written only here, each whole - subbuf_push() makes each as
- * long as its header says, and journal_entry_add()'s hold keys - so they're
- * walked as validated, as C walks them.
+ * Its entries are written only here, each whole and typed - a key built in a
+ * room by subbuf_push_key_with(), journal_entry_add()'s of a Validated key,
+ * log_str()'s of the bytes a log entry holds - so they're walked Validated,
+ * as C walks them.
  */
 #[repr(C)]
 #[derive(MaybeZeroable)]
@@ -394,9 +396,26 @@ impl TransAttempt<'_, '_> {
         self.trans().updates_to_text(out)
     }
 
+    /// A key built by @f in @u64s at the sub-buffer's end, in a room of them:
+    /// as a keylist's are, its whole room checked to be its.
+    pub fn subbuf_push_key_with<R>(&self, cell: &Cell<BtreeTransSubbuf<BkeyI>>, u64s: usize,
+                                   f: impl FnOnce(&mut DstRoom<BkeyI, &mut [u64]>) -> R)
+        -> Result<R, BchError>
+    {
+        self.subbuf_alloc(cell, u64s, |words| {
+            let mut room = DstRoom::<BkeyI, _>::new_in(words);
+            let r = f(&mut room);
+            assert!(usize::from(room.k.u64s) == u64s, "a sub-buffer key of {} u64s, in a room of {u64s}",
+                    room.k.u64s);
+            r
+        })
+    }
+
     /// An entry with header @head at the sub-buffer's end, and @tail_u64s past
-    /// it for @tail to write - as long as @head says, which is checked.
-    pub fn subbuf_push<T: SelfSized + Unsized + DstHead<Head: Plain> + ?Sized>(&self, cell: &Cell<BtreeTransSubbuf<T>>,
+    /// it for @tail to write - as long as @head says, which is checked. What
+    /// it writes is a T as its callers here make one: the entries are walked
+    /// Validated.
+    fn subbuf_push<T: SelfSized + Unsized + DstHead<Head: Plain> + ?Sized>(&self, cell: &Cell<BtreeTransSubbuf<T>>,
                                                                             head: &T::Head, tail_u64s: usize,
                                                                             tail: impl FnOnce(&mut [u64]))
         -> Result<(), BchError>
@@ -405,14 +424,13 @@ impl TransAttempt<'_, '_> {
                         size_of::<T::Elem>() == size_of::<u64>()) };
 
         let head_u64s = T::TAIL / size_of::<u64>();
-        let mut p = self.subbuf_alloc(cell, head_u64s + tail_u64s)?;
-        let e = unsafe { p.as_mut() };
-        let (h, t) = e.split_at_mut(head_u64s);
-        plain_bytes_mut(h).copy_from_slice(plain_bytes(head));
-        tail(t);
-        assert!(T::len_in(plain_bytes(e)).is_ok_and(|n| n == size_of_val(e)),
-                "a sub-buffer entry of {tail_u64s} u64s past its header, which says otherwise");
-        Ok(())
+        self.subbuf_alloc(cell, head_u64s + tail_u64s, |e| {
+            let (h, t) = e.split_at_mut(head_u64s);
+            plain_bytes_mut(h).copy_from_slice(plain_bytes(head));
+            tail(t);
+            assert!(T::len_in(plain_bytes(e)).is_ok_and(|n| n == size_of_val(e)),
+                    "a sub-buffer entry of {tail_u64s} u64s past its header, which says otherwise");
+        })
     }
 
     /// The first of the sub-buffer's keys @f takes, for @f to change - and
@@ -432,8 +450,10 @@ impl TransAttempt<'_, '_> {
         found.is_some()
     }
 
-    fn subbuf_alloc<T: ?Sized>(&self, cell: &Cell<BtreeTransSubbuf<T>>, u64s: usize)
-        -> Result<NonNull<[u64]>, BchError>
+    /// @u64s more at the sub-buffer's end, for @f to write.
+    fn subbuf_alloc<T: ?Sized, R>(&self, cell: &Cell<BtreeTransSubbuf<T>>, u64s: usize,
+                                  f: impl FnOnce(&mut [u64]) -> R)
+        -> Result<R, BchError>
     {
         let buf = cell.get();
         if usize::from(buf.u64s) + u64s > usize::from(buf.size) {
@@ -442,7 +462,8 @@ impl TransAttempt<'_, '_> {
             cell.set(BtreeTransSubbuf { u64s: buf.u64s + u64s as u16, ..buf });
         }
         let buf = cell.get();
-        Ok(self.trans().mem_with(|m| m.range(usize::from(buf.base + buf.u64s) - u64s, u64s)))
+        let mut p = self.trans().mem_with(|m| m.range(usize::from(buf.base + buf.u64s) - u64s, u64s));
+        Ok(f(unsafe { p.as_mut() }))
     }
 
     pub fn subbuf_reserve<T: ?Sized>(&self, cell: &Cell<BtreeTransSubbuf<T>>, u64s: usize)
@@ -502,7 +523,8 @@ impl TransAttempt<'_, '_> {
 
     /// An entry of @ty for @btree at @level, holding @k, with this
     /// transaction's commit.
-    pub(crate) fn journal_entry_add<V: ?Sized>(&self, ty: JsetEntryType, btree: u8, level: u8, k: &BkeyI<V>)
+    pub(crate) fn journal_entry_add<V: ?Sized + ValidatedVal>(&self, ty: JsetEntryType, btree: u8, level: u8,
+                                                            k: &BkeyI<V>)
         -> Result<(), BchError>
     {
         self.journal_entry_add_bytes(ty, btree, level, k.as_bytes())

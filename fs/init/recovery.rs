@@ -43,7 +43,7 @@ use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume};
 use crate::snapshots::snapshot::snapshots_read;
 use crate::snapshots::subvolume::{self, SubvolInum};
 use crate::types::Le64;
-use crate::util::vstructs::{plain_bytes_mut, Validated};
+use crate::util::vstructs::Validated;
 use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf};
 use crate::{btree_trans, fs_fatal_error, fsck_err_on, message, mustfix_fsck_err,
     mustfix_fsck_err_on, prt};
@@ -319,9 +319,7 @@ fn journal_replay_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: usize) ->
     }
 
     if bk.k.key_type() == BkeyType::accounting {
-        let val = &bk.as_bytes()[size_of::<Bkey>()..];
-        return t.subbuf_push(&t.trans().accounting, &bk.k, val.len() / size_of::<u64>(),
-                             |v| plain_bytes_mut(v).copy_from_slice(val));
+        return t.subbuf_push_key_with(&t.trans().accounting, bk.k.u64s.into(), |r| r.set_key(bk));
     }
 
     let new = t.bkey_make_mut_noupdate(BkeySC::from(bk))?;

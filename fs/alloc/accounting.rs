@@ -60,7 +60,7 @@ use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::replicas::{replicas_acct, SbEntry};
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, POS_MIN, ValidateFlags};
+use crate::btree::bkey::{AnyKeySC, BKEY_U64S, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, POS_MIN, ValidateFlags};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, LoopFlow, TransAttempt};
 use crate::errcode::BchError;
 use crate::format::{self, Bpos};
@@ -357,7 +357,10 @@ pub(crate) fn mod_normal(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &
     });
 
     if !queued {
-        t.subbuf_push(accounting, &accounting_bkey(p, d.len()), d.len(), |v| v.copy_from_slice(d))?;
+        t.subbuf_push_key_with(accounting, BKEY_U64S + d.len(), |r| {
+            r.k = accounting_bkey(p, d.len());
+            r.val_mut().copy_from_slice(d);
+        })?;
     }
     Ok(())
 }
