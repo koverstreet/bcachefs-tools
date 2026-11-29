@@ -251,7 +251,7 @@ fn verify_no_dups(b: &NodeContents, buf: &[u64], start: usize, end: usize) {
         return;
     }
 
-    keys_in(buf, start, end).map(|(_, k)| k.unpack(b)).reduce(|l, r| {
+    keys_in(buf, start, end).map(|(_, k)| { let Ok(u) = k.unpack(b); u }).reduce(|l, r| {
         assert!(l.p < r.start_pos(), "unwritten whiteouts out of order, or overlapping: {l}, then {r}");
         r
     });

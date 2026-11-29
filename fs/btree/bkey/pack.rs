@@ -16,9 +16,9 @@ use crate::format::BkeyField::{self, *};
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
     KEY_FORMAT_CURRENT, KEY_FORMAT_LOCAL_BTREE, KEY_PACKED_BITS_START};
 use crate::os::kernel::unlikely;
-use crate::util::vstructs::{cast_plain_slice_mut, plain_bytes, plain_bytes_mut, State};
+use crate::util::vstructs::{cast_plain_slice_mut, plain_bytes, plain_bytes_mut, State, Unvalidated};
 use crate::util::{Printbuf, ToText};
-use cstruct_macros::{bch_enum, MaybeZeroable, Plain};
+use cstruct_macros::{MaybeZeroable, Plain};
 
 /*
  * Wrapper for stack-allocated struct BkeyPacked.
@@ -39,12 +39,29 @@ pub struct BkeyPackedPadded {
     pub k: BkeyPacked,
 }
 
-#[bch_enum(closed)]
-#[repr(u32)]
-pub enum BkeyPackPosRet {
-    BKEY_PACK_POS_EXACT,
-    BKEY_PACK_POS_SMALLER,
-    BKEY_PACK_POS_FAIL,
+/// A position packed as a node's key - a deleted key in its format, or
+/// unpacked if it doesn't pack - padded, as the fast paths read one: what a
+/// search, or an aux tree's bounds, compare against a node's keys. Only the
+/// packers here make one, and each is a key whose u64s are its fields': so
+/// its key is Validated.
+#[derive(Clone, Copy)]
+pub struct PackedPos(BkeyPackedPadded);
+
+impl PackedPos {
+    pub fn key(&self) -> &BkeyP {
+        let k = BkeyP::from_packed(&self.0.k).expect("a packed position");
+        unsafe { k.assume_validated() }
+    }
+
+    /// Its key's words, padded to a bkey's: for what reads past its u64s.
+    pub fn packed(&self) -> &BkeyPacked {
+        &self.0.k
+    }
+
+    /// The key's words, to edit.
+    pub fn into_padded(self) -> BkeyPackedPadded {
+        self.0
+    }
 }
 
 const POS_FIELDS: [BkeyField; 3] = [BKEY_FIELD_INODE, BKEY_FIELD_OFFSET, BKEY_FIELD_SNAPSHOT];
@@ -84,6 +101,12 @@ fn bkey_words(k: &Bkey) -> [u64; BKEY_U64S] {
 
 fn packed(k: &[u64]) -> &BkeyP {
     BkeyP::from_slice(k).expect("a packed key").cast()
+}
+
+/// The key @k starts with, Unvalidated: what the checks here read of what
+/// they've packed.
+fn packed_as_read(k: &[u64]) -> &BkeyP<Unvalidated> {
+    BkeyP::from_slice(k).expect("a packed key")
 }
 
 fn set_pos_header(w: &mut u64, key_u64s: u8) {
@@ -226,11 +249,11 @@ impl BkeyFormat {
         out
     }
 
-    pub fn unpack_pos(&self, k: &BkeyP<impl State>) -> Bpos {
+    pub fn unpack_pos<S: State>(&self, k: &BkeyP<S>) -> Bpos {
         let mut s = UnpackState::new(self, k.as_slice());
 
         ebug_assert!(self.nr_fields as usize == NR_FIELDS);
-        ebug_assert!(k.u64s() >= self.key_u64s as usize);
+        invariant!(in S; k.u64s() >= self.key_u64s as usize);
         ebug_assert!(k.format() as u32 == KEY_FORMAT_LOCAL_BTREE);
 
         let inode    = s.get_inc_field(BKEY_FIELD_INODE);
@@ -441,8 +464,7 @@ impl BkeyFormat {
     }
 
     #[inline(always)]
-    pub(super) fn cmp_bits(&self, mut nr_key_bits: u32,
-                           l: &BkeyP<impl State>, r: &BkeyP<impl State>) -> Ordering {
+    pub(super) fn cmp_bits<S: State>(&self, mut nr_key_bits: u32, l: &BkeyP<S>, r: &BkeyP<S>) -> Ordering {
         let (l, r) = (l.as_slice(), r.as_slice());
         let mut p = high_word_offset(self);
 
@@ -450,7 +472,7 @@ impl BkeyFormat {
             return Ordering::Equal;
         }
 
-        invariant!((p as usize) < l.len(), (p as usize) < r.len());
+        invariant!(in S; (p as usize) < l.len(), (p as usize) < r.len());
 
         /* for big endian, skip past header */
         nr_key_bits += HIGH_BIT_OFFSET;
@@ -471,7 +493,7 @@ impl BkeyFormat {
             }
 
             p = next_word(p);
-            invariant!((p as usize) < l.len(), (p as usize) < r.len());
+            invariant!(in S; (p as usize) < l.len(), (p as usize) < r.len());
 
             l_v = l[p as usize];
             r_v = r[p as usize];
@@ -673,7 +695,8 @@ impl NodeContents {
         let k = packed(&buf[at as usize..]);
 
         if unlikely(!k.is_packed()) {
-            return k.unpack(self);
+            let Ok(u) = k.unpack(self);
+            return u;
         }
 
         /*
@@ -784,7 +807,7 @@ impl NodeContents {
      * rounds fields up to byte width), uses three pack_field_fast() RMWs
      * against the precomputed per-field load windows.
      */
-    pub fn pack_pos(&self, buf: &mut [u64], at: u16, p: Bpos) -> bool {
+    fn pack_pos(&self, buf: &mut [u64], at: u16, p: Bpos) -> bool {
         let Some(v) = self.format.pos_fields(p) else { return false };
 
         self.pack_pos_fields(buf, at, v);
@@ -806,11 +829,13 @@ impl NodeContents {
      *
      * Padding requirement is identical to bch2_bkey_pack_pos() — see
      * struct BkeyPackedPadded.
+     *
+     * None if it doesn't pack; else whether it's exact.
      */
-    pub fn pack_pos_lossy(&self, buf: &mut [u64], at: u16, p: Bpos) -> BkeyPackPosRet {
-        let Some((v, exact)) = self.format.pos_fields_lossy(p) else {
-            return BkeyPackPosRet::BKEY_PACK_POS_FAIL;
-        };
+    pub fn pack_pos_lossy(&self, p: Bpos) -> Option<(PackedPos, bool)> {
+        let (v, exact) = self.format.pos_fields_lossy(p)?;
+        let mut k = ::pin_init::zeroed::<BkeyPackedPadded>();
+        let (buf, at) = k.as_buf_mut();
 
         self.pack_pos_fields(buf, at, v);
 
@@ -818,7 +843,20 @@ impl NodeContents {
             self.pack_pos_verify(&buf[at as usize..], &p, exact);
         }
 
-        if exact { BkeyPackPosRet::BKEY_PACK_POS_EXACT } else { BkeyPackPosRet::BKEY_PACK_POS_SMALLER }
+        Some((PackedPos(k), exact))
+    }
+
+    /// @pos packed, if it packs, or unpacked: a bound for make_bfloat(), or
+    /// a whiteout's key.
+    pub fn pack_pos_or_unpacked(&self, pos: Bpos) -> PackedPos {
+        let mut k = ::pin_init::zeroed::<BkeyPackedPadded>();
+        let (buf, at) = k.as_buf_mut();
+
+        if !self.pack_pos(buf, at, pos) {
+            let u = Bkey { p: pos, ..Bkey::new() };
+            plain_bytes_mut(&mut k.k).copy_from_slice(plain_bytes(&u));
+        }
+        PackedPos(k)
     }
 
     /// @v, a position's fields past their offsets, into the key at @at in
@@ -848,7 +886,7 @@ impl NodeContents {
 
             assert!(buf[at as usize..][..key_u64s] == check[..key_u64s],
                     "packed by the node's constants to {}, by its format to {}",
-                    packed(&buf[at as usize..]).unpack_pos(self), packed(&check).unpack_pos(self));
+                    packed_as_read(&buf[at as usize..]).unpack_pos(self), packed_as_read(&check).unpack_pos(self));
         }
     }
 
@@ -857,7 +895,7 @@ impl NodeContents {
     #[cold]
     #[inline(never)]
     fn pack_pos_verify(&self, out: &[u64], orig: &Bpos, exact: bool) {
-        let k = packed(out);
+        let k = packed_as_read(out);
         let cmp = self.cmp_left_packed(k, orig);
 
         if exact {
@@ -866,7 +904,7 @@ impl NodeContents {
             assert!(cmp == Ordering::Less, "{orig} packed lossily, to {}: not below it", k.unpack_pos(self));
 
             if let Some(successor) = self.packed_successor(out) {
-                let successor = packed(&successor);
+                let successor = packed_as_read(&successor);
 
                 assert!(self.cmp_left_packed(successor, orig) != Ordering::Less,
                         "{orig} packed lossily, to {}: {} packs, and is closer",
@@ -899,7 +937,7 @@ impl NodeContents {
 
             if out[p as usize] & mask != mask {
                 out[p as usize] += 1 << offset;
-                ebug_assert!(self.cmp_packed(packed(&out), packed(k)) == Ordering::Greater);
+                ebug_assert!(self.cmp_packed(packed_as_read(&out), packed_as_read(k)) == Ordering::Greater);
                 return Some(out);
             }
 

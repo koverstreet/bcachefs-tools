@@ -414,7 +414,7 @@ fn bkey_packed_valid(fs: &Fs, b: &BtreeNode, contents: &NodeContents, i: &Bset<U
     }
 
     let mut tmp = Bkey::default();
-    let u = k.cast::<Validated>().disassemble(contents, &mut tmp);
+    let Ok(u) = k.cast::<Validated>().disassemble(contents, &mut tmp);
     bkey_header_validate(&BkeyValidate::new(fs, u, &validate_from(b, ValidateFlags::silent))).is_ok()
 }
 
@@ -484,7 +484,7 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
     }
 
     let mut tmp = Bkey::default();
-    let u = k.cast::<Validated>().disassemble(contents, &mut tmp);
+    let Ok(u) = k.cast::<Validated>().disassemble(contents, &mut tmp);
 
     match bset_key_validate(fs, contents, u, ks.updated_range, &ks.from) {
         Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => return Ok(KeyAction::Drop(u64s)),
@@ -501,7 +501,8 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
         let (pk, kk) = (key(p), key(at));
 
         if btree_node_read_bkey_cmp(contents, pk, kk) != Ordering::Less {
-            let (up, uk) = (pk.unpack(contents), kk.unpack(contents));
+            let Ok(up) = pk.unpack(contents);
+            let Ok(uk) = kk.unpack(contents);
 
             btree_err!(v, FsckFlags::CAN_FIX,
                        here,

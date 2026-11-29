@@ -2,13 +2,13 @@
 
 /* Auxiliary search trees */
 
-use crate::btree::bkey::{BkeyP, BkeyPackedPadded, HIGH_BIT_OFFSET};
+use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
     BSET_RW_AUX_TREE_VAL, BsetTree};
 use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, Keys, KeysMut};
 use crate::btree::node::{check_lookups, NodeContents};
 use crate::data_structures::eytzinger::Eytzinger1;
-use crate::format::{Bkey, BkeyPacked, Bpos, KEY_PACKED_BITS_START};
+use crate::format::{BkeyPacked, Bpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
 use crate::types::{L1_CACHE_BYTES, SMP_CACHE_BYTES};
 use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes, plain_bytes_mut,
@@ -317,18 +317,6 @@ fn bkey_mantissa_search(k: &BkeyPacked, f: &BkeyFloat) -> u16 {
     bkey_mantissa_shift(read_u64(plain_bytes(k), (f.exponent >> 3) as usize), f)
 }
 
-/// @pos packed, if it packs, or unpacked: a bound for make_bfloat().
-pub(super) fn pack_pos_or_unpacked(contents: &NodeContents, pos: Bpos) -> BkeyPackedPadded {
-    let mut k = ::pin_init::zeroed::<BkeyPackedPadded>();
-    let (buf, at) = k.as_buf_mut();
-
-    if !contents.pack_pos(buf, at, pos) {
-        let u = Bkey { p: pos, ..Bkey::new() };
-        plain_bytes_mut(&mut k.k).copy_from_slice(plain_bytes(&u));
-    }
-    k
-}
-
 impl KeysMut<'_> {
     fn make_bfloat(&mut self, set: usize, j: usize, min_key: &BkeyP, max_key: &BkeyP) {
         let t = self.contents.sets()[set];
@@ -479,10 +467,9 @@ impl KeysMut<'_> {
 
         let eytz = t.eytzinger();
         let header = self.as_keys().header();
-        let min_key = pack_pos_or_unpacked(self.contents, header.min_key);
-        let max_key = pack_pos_or_unpacked(self.contents, header.max_key);
-        let min_key = BkeyP::from_packed(&min_key.k).expect("a packed position").cast();
-        let max_key = BkeyP::from_packed(&max_key.k).expect("a packed position").cast();
+        let (min_pos, max_pos) = (self.contents.pack_pos_or_unpacked(header.min_key),
+                                  self.contents.pack_pos_or_unpacked(header.max_key));
+        let (min_key, max_key) = (min_pos.key(), max_pos.key());
 
         /* Then we build the tree */
         for j in eytz.iter() {
@@ -655,9 +642,9 @@ fn bkey_mantissa_bits_dropped(b: &NodeContents, f: &BkeyFloat) -> bool {
 }
 
 pub(super) fn bset_search_tree(keys: &Keys<'_>, t: &BsetTree, ro: RoAuxTree<'_>,
-                               search: &Bpos, packed_search: &BkeyPacked) -> u16 {
+                               search: &Bpos, packed_search: &PackedPos) -> u16 {
     let b = keys.contents();
-    let packed: &BkeyP = BkeyP::from_packed(packed_search).expect("a packed search key").cast();
+    let packed = packed_search.key();
     /* t.size bounds it, so n * 2 can't overflow: the optimizer sees that */
     let base = &ro.f[..t.size as usize];
     /* a ro tree has at least two nodes: the loop runs at least once, as C's do-while */
@@ -673,7 +660,7 @@ pub(super) fn bset_search_tree(keys: &Keys<'_>, t: &BsetTree, ro: RoAuxTree<'_>,
         n = n * 2 + 'dir: {
             if likely(f.exponent < BFLOAT_FAILED) {
                 let l = f.mantissa;
-                let r = bkey_mantissa_search(packed_search, f);
+                let r = bkey_mantissa_search(packed_search.packed(), f);
 
                 if likely(l != r) || !bkey_mantissa_bits_dropped(b, f) {
                     break 'dir (l < r) as usize;

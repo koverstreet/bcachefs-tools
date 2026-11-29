@@ -5,7 +5,7 @@
 use core::cmp::Ordering;
 use core::fmt;
 use core::mem::offset_of;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV};
+use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
 use crate::btree::node::aux_tree::{bset_search_tree, bset_search_write_set, rw_aux_tree_bsearch,
     AuxTree, BFLOAT_FAILED};
 use crate::btree::node::keys::{key_at, Keys, KeysMut};
@@ -288,7 +288,7 @@ impl Keys<'_> {
             let _k = self.key_at(k);
             let n = k + _k.u64s() as u16;
             let mut uk = Bkey::new();
-            let sc = _k.disassemble(b, &mut uk);
+            let Ok(sc) = _k.disassemble(b, &mut uk);
 
             prt!(out, "block {set} key {:5}: ", k - start);
             match fs {
@@ -298,7 +298,7 @@ impl Keys<'_> {
             prt!(out, "\n");
 
             if n != last {
-                let nu = self.key_at(n).unpack(b);
+                let Ok(nu) = self.key_at(n).unpack(b);
 
                 if nu.p < sc.k.p {
                     pr_err(format_args!("Key skipped backwards"));
@@ -350,8 +350,10 @@ impl Keys<'_> {
 
         self.btree_node_bsets_to_text(&mut buf, None);
         prt!(&mut buf, "{msg}:\n");
-        prt!(&mut buf, "{l_name} key {}\n", l.unpack(b));
-        prt!(&mut buf, "{r_name} key {}\n", r.unpack(b));
+        let Ok(lu) = l.unpack(b);
+        let Ok(ru) = r.unpack(b);
+        prt!(&mut buf, "{l_name} key {lu}\n");
+        prt!(&mut buf, "{r_name} key {ru}\n");
 
         Log::NO_FS.err(&buf);
         panic!("__verify_insert_pos");
@@ -423,7 +425,7 @@ impl BtreeNode {
         }
 
         if ro.f[j].exponent == BFLOAT_FAILED {
-            let uk = keys.key_at(k).unpack(contents);
+            let Ok(uk) = keys.key_at(k).unpack(contents);
             prt!(out, "    failed unpacked at depth {}\n\t", j.ilog2());
             prt!(out, "{}\n", uk.p);
         }
@@ -697,7 +699,7 @@ impl NodeContents {
 
 impl Keys<'_> {
     pub(super) fn __bset_search(&self, t: &BsetTree, search: &Bpos,
-                                     lossy_packed_search: &BkeyPacked) -> u16 {
+                                     lossy_packed_search: &PackedPos) -> u16 {
         /*
          * First, we search for a cacheline, then lastly we do a linear search
          * within that cacheline.

@@ -514,14 +514,19 @@ pub trait Family {
 /// definition is: X<S> holds only the state's name.
 pub trait State: 'static {
     type Of<F: Family>: ?Sized + 'static;
+
+    /// Whether validate made it: what an invariant!(in S; ..) assumes.
+    const VALIDATED: bool;
 }
 
 impl State for Unvalidated {
     type Of<F: Family> = F::InPlace<Unvalidated>;
+    const VALIDATED: bool = false;
 }
 
 impl State for Validated {
     type Of<F: Family> = F::InPlace<Validated>;
+    const VALIDATED: bool = true;
 }
 
 /// A value in place, Validated or Unvalidated: a sized family's definition
@@ -550,6 +555,7 @@ pub struct Whole;
 
 impl State for Whole {
     type Of<F: Family> = F::Whole;
+    const VALIDATED: bool = true;
 }
 
 /// A family's type, X<S>, in another state: In<T> is X<T> - for code generic

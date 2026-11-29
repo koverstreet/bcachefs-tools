@@ -6,7 +6,6 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP};
 use crate::btree::interior::check_topology_msg;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
-use crate::btree::node::aux_tree::pack_pos_or_unpacked;
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::{key_at, Keys};
 use crate::btree::node::sort::maybe_compact_whiteouts;
@@ -27,7 +26,7 @@ fn push_whiteout(b: &mut LockedNode<'_, BtreeNode, Write>, pos: Bpos) {
     assert!(b.keys_u64s_remaining(b.contents()) >= BKEY_U64S, "no room in a node for a whiteout");
     ebug_assert!(!b.flags.just_written());
 
-    let mut k = pack_pos_or_unpacked(b.contents(), pos);
+    let mut k = b.contents().pack_pos_or_unpacked(pos).into_padded();
     let (buf, at) = k.as_buf_mut();
     let k = &mut buf[usize::from(at)..];
     let p = BkeyP::from_slice_mut(k).expect("a key just packed");

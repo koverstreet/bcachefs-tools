@@ -96,7 +96,18 @@ macro_rules! ebug_assert {
 /// checked, so it compares values the code computes anyway. The conditions
 /// are the message, with the caller's location: a message's arguments would
 /// cost the fastpaths they're on.
+///
+/// invariant!(in S; ..) is one of a value in state S: assumed only if it's
+/// Validated - an Unvalidated value's is always checked, as nothing's vouched
+/// for it.
 macro_rules! invariant {
+    (in $s:ty; $($cond:expr),+ $(,)?) => {
+        if <$s as $crate::util::vstructs::State>::VALIDATED && !cfg!(CONFIG_BCACHEFS_DEBUG) {
+            $(unsafe { core::hint::assert_unchecked($cond) };)+
+        } else if !($($cond)&&+) {
+            $crate::invariant_failed(concat!($(stringify!($cond), "; "),+))
+        }
+    };
     ($($cond:expr),+ $(,)?) => {
         if !cfg!(CONFIG_BCACHEFS_DEBUG) {
             $(unsafe { core::hint::assert_unchecked($cond) };)+

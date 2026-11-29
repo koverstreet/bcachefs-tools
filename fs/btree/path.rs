@@ -1604,7 +1604,10 @@ fn path_verify_level_err(path: &BtreePath, level: usize, keys: &Keys<'_>, p: Opt
     prt!(&mut buf, "\npath pos {}", path.pos);
 
     let key = |buf: &mut Printbuf, k: Option<u16>| match k {
-        Some(k) => prt!(buf, "{}", keys.key_at(k).unpack(keys.contents())),
+        Some(k) => {
+            let Ok(u) = keys.key_at(k).unpack(keys.contents());
+            prt!(buf, "{u}")
+        }
         None    => prt!(buf, "(none)"),
     };
     prt!(&mut buf, "\nprev key ");

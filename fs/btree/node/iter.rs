@@ -3,7 +3,7 @@
 /* Btree node iterator */
 
 use core::cmp::Ordering;
-use crate::btree::bkey::{BkeyP, BkeyPackPosRet, BkeyPackedPadded, BkeySC, BkeyV};
+use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::btree::node::bset::{BsetTree, MAX_BSETS};
 use crate::btree::node::keys::Keys;
 use crate::btree::node::{check_lookups, BtreeNode, NodeContents};
@@ -217,7 +217,6 @@ impl KeyIter {
      */
     pub fn init(&mut self, fs: &Fs, keys: &Keys<'_>, search: &Bpos) {
         let b = keys.contents();
-        let mut p = ::pin_init::zeroed::<BkeyPackedPadded>();
         let mut k = [0u16; NR];
 
         ebug_assert!(*search >= keys.min_key());
@@ -226,20 +225,15 @@ impl KeyIter {
 
         *self = Self::default();
 
-        let (buf, at) = p.as_buf_mut();
-        let exact = match b.pack_pos_lossy(buf, at, *search) {
-            BkeyPackPosRet::BKEY_PACK_POS_EXACT   => true,
-            BkeyPackPosRet::BKEY_PACK_POS_SMALLER => false,
-            BkeyPackPosRet::BKEY_PACK_POS_FAIL    => {
-                self.init_pack_failed(fs, keys, search);
-                return;
-            }
+        let Some((p, exact)) = b.pack_pos_lossy(*search) else {
+            self.init_pack_failed(fs, keys, search);
+            return;
         };
-        let lossy_packed_search: &BkeyP = BkeyP::from_packed(&p.k).expect("a packed search key").cast();
+        let lossy_packed_search = p.key();
         let packed_search = exact.then_some(lossy_packed_search);
 
         for (k, t) in k.iter_mut().zip(keys.sets) {
-            *k = keys.__bset_search(t, search, &p.k);
+            *k = keys.__bset_search(t, search, &p);
             prefetch_four_cachelines(keys.buf.as_ptr().wrapping_add(*k as usize));
         }
 
@@ -579,9 +573,11 @@ impl KeyIter {
             let mut buf = Printbuf::new();
 
             keys.btree_node_bsets_to_text(&mut buf, None);
+            let Ok(ku) = k.unpack(b);
+            let Ok(nu) = n.unpack(b);
             prt!(&mut buf, "out of order/overlapping:\n");
-            prt!(&mut buf, "{}\n", k.unpack(b));
-            prt!(&mut buf, "{}\n", n.unpack(b));
+            prt!(&mut buf, "{ku}\n");
+            prt!(&mut buf, "{nu}\n");
             prt!(&mut buf, "iter was:");
 
             for set in self.sets() {
@@ -656,7 +652,8 @@ impl KeyIter {
 
         for set in self.sets() {
             let t = keys.bkey_to_bset(set.k);
-            prt!(&mut buf, "set {t} key {}: {}\n", set.k, keys.key_at(set.k).unpack(b));
+            let Ok(u) = keys.key_at(set.k).unpack(b);
+            prt!(&mut buf, "set {t} key {}: {u}\n", set.k);
         }
 
         Log::NO_FS.err(&buf);

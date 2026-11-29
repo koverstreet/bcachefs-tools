@@ -506,7 +506,8 @@ fn bset_ondisk_to_text<H: BsetHolder + ?Sized>(out: &mut Printbuf, fs: &Fs, cont
         }
 
         let mut u = Bkey::default();
-        bkey_val_to_text(&mut out, Some(fs), k.cast::<Validated>().disassemble(contents, &mut u));
+        let Ok(sc) = k.cast::<Validated>().disassemble(contents, &mut u);
+        bkey_val_to_text(&mut out, Some(fs), sc);
         out.newline();
         at += k.u64s() * size_of::<u64>();
     }
@@ -791,7 +792,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
 
         let drop_key = {
             let mut tmp = Bkey::default();
-            let u = k.disassemble(contents, &mut tmp);
+            let Ok(u) = k.disassemble(contents, &mut tmp);
 
             match btree_node_bkey_val_validate(fs, b, u, ValidateFlags::empty()) {
                 Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => true,
