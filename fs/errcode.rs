@@ -965,8 +965,39 @@ fn errcode(err: u32) -> Option<(&'static str, u32)> {
     ERRCODES.get(err.checked_sub(START)? as usize).copied().flatten()
 }
 
+/// Errno @err's name - "ENOENT" - ours in both builds: the kernel's errname()
+/// has none without CONFIG_SYMBOLIC_ERRNAME. Not EWOULDBLOCK or EDEADLOCK:
+/// they're EAGAIN and EDEADLK.
 fn errname(err: u32) -> Option<&'static str> {
-    crate::os::kernel::errname(err as i32)?.to_str().ok()
+    macro_rules! names {
+        ($($e:ident)*) => {
+            $(if err == c::$e { return Some(stringify!($e)); })*
+        };
+    }
+
+    names!(
+        EPERM ENOENT ESRCH EINTR EIO ENXIO E2BIG ENOEXEC EBADF ECHILD EAGAIN ENOMEM EACCES EFAULT
+        ENOTBLK EBUSY EEXIST EXDEV ENODEV ENOTDIR EISDIR EINVAL ENFILE EMFILE ENOTTY ETXTBSY EFBIG
+        ENOSPC ESPIPE EROFS EMLINK EPIPE EDOM ERANGE EDEADLK ENAMETOOLONG ENOLCK ENOSYS ENOTEMPTY
+        ELOOP ENOMSG EIDRM ECHRNG EL2NSYNC EL3HLT EL3RST ELNRNG EUNATCH ENOCSI EL2HLT EBADE EBADR
+        EXFULL ENOANO EBADRQC EBADSLT EBFONT ENOSTR ENODATA ETIME ENOSR ENONET ENOPKG EREMOTE
+        ENOLINK EADV ESRMNT ECOMM EPROTO EMULTIHOP EDOTDOT EBADMSG EOVERFLOW ENOTUNIQ EBADFD
+        EREMCHG ELIBACC ELIBBAD ELIBSCN ELIBMAX ELIBEXEC EILSEQ ERESTART ESTRPIPE EUSERS ENOTSOCK
+        EDESTADDRREQ EMSGSIZE EPROTOTYPE ENOPROTOOPT EPROTONOSUPPORT ESOCKTNOSUPPORT EOPNOTSUPP
+        EPFNOSUPPORT EAFNOSUPPORT EADDRINUSE EADDRNOTAVAIL ENETDOWN ENETUNREACH ENETRESET
+        ECONNABORTED ECONNRESET ENOBUFS EISCONN ENOTCONN ESHUTDOWN ETOOMANYREFS ETIMEDOUT
+        ECONNREFUSED EHOSTDOWN EHOSTUNREACH EALREADY EINPROGRESS ESTALE EUCLEAN ENOTNAM ENAVAIL
+        EISNAM EREMOTEIO EDQUOT ENOMEDIUM EMEDIUMTYPE ECANCELED ENOKEY EKEYEXPIRED EKEYREVOKED
+        EKEYREJECTED EOWNERDEAD ENOTRECOVERABLE ERFKILL EHWPOISON
+    );
+    // the kernel's own, which never reach userspace
+    #[cfg(kernel)]
+    names!(
+        ERESTARTSYS ERESTARTNOINTR ERESTARTNOHAND ENOIOCTLCMD ERESTART_RESTARTBLOCK EPROBE_DEFER
+        EOPENSTALE ENOPARAM EBADHANDLE ENOTSYNC EBADCOOKIE ENOTSUPP ETOOSMALL ESERVERFAULT EBADTYPE
+        EJUKEBOX EIOCBQUEUED ERECALLCONFLICT ENOGRACE
+    );
+    None
 }
 
 /// A bcachefs error code or errno, positive: errnos below Errcode::START (2048),
@@ -1356,6 +1387,12 @@ mod tests {
         let e = a.load().expect("the first error set");
         assert_eq!(e, Errcode::ENOMEM_stripe_buf.into());
         assert_eq!(at(e), (file!(), line));
+    }
+
+    #[test]
+    fn an_errno_has_its_name() {
+        assert_eq!(BchError::from(c::ENOMEM).msg(), "ENOMEM");
+        assert_eq!(BchError::from(c::EHWPOISON).msg(), "EHWPOISON");
     }
 
     #[test]
