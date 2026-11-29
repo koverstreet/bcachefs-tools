@@ -5,12 +5,11 @@
 //! discarded by io_uring, or by syscall where there's none.
 
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError, Errcode};
+use crate::errcode::{BchError, Errcode};
 use crate::os::{kobject::Kobject, bio::Bio};
 use crate::posix::dev::dev_t;
 use crate::util::{futex::EventCount, sleep::Sleep, Printbuf};
 use core::ffi::{c_void, CStr};
-use core::ptr;
 use io_uring::{opcode, squeue, types, IoUring};
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -446,69 +445,6 @@ unsafe fn submit_sync(bio: *mut c::bio) {
     }
 
     unsafe { complete(bio, ret) };
-}
-
-/// submit_bio_wait(): submitted, and waited for, its own endio not called.
-///
-/// # Safety
-/// As submit_bio()'s.
-pub unsafe fn submit_bio_wait(bio: *mut c::bio) -> Result<(), BchError> {
-    let done = EventCount::new();
-    let seen = done.snapshot();
-
-    unsafe {
-        (*bio).bi_private = ptr::from_ref(&done).cast_mut().cast();
-        (*bio).bi_end_io  = Some(submit_bio_wait_endio);
-        (*bio).bi_opf    |= c::REQ_SYNC;
-        submit_bio(bio);
-    }
-
-    /* the endio's wake() is its last touch of @done */
-    while done.snapshot() == seen {
-        let _ = done.wait(seen, Sleep::UNINTERRUPTIBLE.io());
-    }
-    ret_to_result_void(status_to_errno(unsafe { (*bio).bi_status }))
-}
-
-fn status_to_errno(status: c::blk_status_t) -> i32 {
-    -(match status {
-        0                               => 0,
-        c::BLK_STS_NOTSUPP              => c::EOPNOTSUPP,
-        c::BLK_STS_TIMEOUT              => c::ETIMEDOUT,
-        c::BLK_STS_NOSPC                => c::ENOSPC,
-        c::BLK_STS_TRANSPORT            => c::ENOLINK,
-        c::BLK_STS_TARGET               => c::EREMOTEIO,
-        c::BLK_STS_RESV_CONFLICT        => c::EBADE,
-        c::BLK_STS_MEDIUM               => c::ENODATA,
-        c::BLK_STS_PROTECTION           => c::EILSEQ,
-        c::BLK_STS_RESOURCE             => c::ENOMEM,
-        c::BLK_STS_DEV_RESOURCE         => c::EBUSY,
-        c::BLK_STS_AGAIN                => c::EAGAIN,
-        c::BLK_STS_OFFLINE              => c::ENODEV,
-
-        /* device mapper special case, should not leak out: */
-        c::BLK_STS_DM_REQUEUE           => c::EREMCHG,
-
-        /* zone device specific errors */
-        c::BLK_STS_ZONE_OPEN_RESOURCE   => c::ETOOMANYREFS,
-        c::BLK_STS_ZONE_ACTIVE_RESOURCE => c::EOVERFLOW,
-
-        /* Command duration limit device-side timeout */
-        c::BLK_STS_DURATION_LIMIT       => c::ETIME,
-
-        c::BLK_STS_INVAL                => c::EINVAL,
-
-        /* everything else not covered above: */
-        c::BLK_STS_IOERR                => c::EIO,
-        _ => {
-            crate::warn_on_once!(true);
-            c::EIO
-        }
-    } as i32)
-}
-
-unsafe extern "C" fn submit_bio_wait_endio(bio: *mut c::bio) {
-    unsafe { (*(*bio).bi_private.cast::<EventCount>()).wake() };
 }
 
 /// @f, as with the block layer's plug held: userspace's has no plug.

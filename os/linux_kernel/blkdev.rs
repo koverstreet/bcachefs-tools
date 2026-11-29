@@ -168,14 +168,6 @@ pub unsafe fn submit_bio(bio: *mut c::bio) {
     unsafe { c::submit_bio(bio) }
 }
 
-/// submit_bio_wait(): submitted, and waited for, its own endio not called.
-///
-/// # Safety
-/// As submit_bio()'s.
-pub unsafe fn submit_bio_wait(bio: *mut c::bio) -> Result<(), BchError> {
-    ret_to_result_void(unsafe { c::submit_bio_wait(bio) })
-}
-
 /// @f with the block layer's plug held: the bios it submits held back to be
 /// merged, then issued together - blk_start_plug() and blk_finish_plug(). The
 /// plug's the task's, so it can't move while it's held.
