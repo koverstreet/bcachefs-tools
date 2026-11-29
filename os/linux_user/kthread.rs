@@ -30,8 +30,7 @@
 
 use super::sched::{get_current, get_task_struct, linux_thread_exit, linux_thread_init, put_task_struct, schedule,
                    task_struct, wake_up_process, PF_KTHREAD, TASK_UNINTERRUPTIBLE};
-use crate::c;
-use crate::errcode::{errptr_to_result, BchError};
+use crate::errcode::BchError;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::util::alloc::{kbox_pin_init, AllocError, KBox};
 use crate::util::rcu::{FreeAnytime, NothingToDetach};
@@ -106,8 +105,7 @@ impl KthreadRef {
 
         let task = unsafe {
             kthread_create_name(Some(run_raw::<F>), data, name_buf.as_c_str().as_ptr().cast())
-        };
-        let task = errptr_to_result(NonNull::new(task).expect("kthread_create() gives a task or an error"))?;
+        }?;
         // so it can be stopped after it's exited
         unsafe { get_task_struct(task.as_ptr()) };
         Ok(Self(KthreadTask(task)))
@@ -358,15 +356,15 @@ fn kthread_start_fn(p: Task) {
 }
 
 /// kthread_create(), the name formatted: created stopped - wake_up_process()
-/// starts it. Its task_struct, or ERR_PTR(-errno).
+/// starts it.
 pub(crate) unsafe fn kthread_create_name(thread_fn: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
                                              thread_data: *mut c_void,
-                                             name: *const c_char) -> *mut task_struct {
+                                             name: *const c_char) -> Result<NonNull<task_struct>, BchError> {
     let k = unsafe { std::alloc::alloc_zeroed(Layout::new::<KthreadStruct>()) }.cast::<KthreadStruct>();
-    if k.is_null() {
-        return (-(c::ENOMEM as isize)) as *mut task_struct;
-    }
-    let p = unsafe { &raw mut (*k).task };
+    let Some(task) = NonNull::new(k).map(NonNull::cast::<task_struct>) else {
+        return Err(AllocError.into());
+    };
+    let p = task.as_ptr();
 
     let name = unsafe { CStr::from_ptr(name) };
     unsafe {
@@ -385,24 +383,21 @@ pub(crate) unsafe fn kthread_create_name(thread_fn: Option<unsafe extern "C" fn(
         (*p).usage        = AtomicU32::new(1);
     }
 
-    let mut ret = 0;
-    for _ in 0..10 {
-        let task = Task(p);
-        match std::thread::Builder::new()
-            .name(name.to_string_lossy().into_owned())
-            .stack_size(256 << 10)
-            .spawn(move || kthread_start_fn(task))
-        {
-            Ok(t) => {
-                unsafe { (*k).thread = Some(t) };
-                return p;
-            }
-            Err(e) => ret = e.raw_os_error().unwrap_or(c::ENOMEM as i32),
+    let thread = Task(p);
+    match std::thread::Builder::new()
+        .name(name.to_string_lossy().into_owned())
+        .stack_size(256 << 10)
+        .spawn(move || kthread_start_fn(thread))
+    {
+        Ok(handle) => {
+            unsafe { (*k).thread = Some(handle) };
+            Ok(task)
         }
-
-        super::shrinker::run_shrinkers(crate::util::alloc::Flags::empty(), true);
+        Err(e) => {
+            unsafe { put_task_struct(p) };
+            Err(e.into())
+        }
     }
-    (-(ret as isize)) as *mut task_struct
 }
 
 /// Whether this kthread should return now: someone's called kthread_stop()

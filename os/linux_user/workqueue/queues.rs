@@ -312,12 +312,9 @@ fn __queue_work(st: &mut State, wq: *mut Workqueue, work: *mut work_struct) {
 
             let name = CString::new(format!("{}/{}", (*wq).name(), (*wq).workers.len()))
                 .expect("no NULs in a workqueue's name");
-            let task = kthread_create_name(Some(worker_thread), w.cast(), name.as_ptr());
-            let ret = task as isize;
-            if (-4095..0).contains(&ret) {
-                panic!("error creating workqueue thread: {}",
-                       std::io::Error::from_raw_os_error(-ret as i32));
-            }
+            let task = kthread_create_name(Some(worker_thread), w.cast(), name.as_ptr())
+                .unwrap_or_else(|e| panic!("error creating workqueue thread: {e}"))
+                .as_ptr();
 
             (*w).task = task;
             (*wq).workers.push(w);

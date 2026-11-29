@@ -175,7 +175,7 @@ pub fn linux_shrinkers_init() {
 
     super::blkdev::init();
 
-    let task = unsafe { kthread_create_name(Some(shrinker_thread), null_mut(), c"shrinkers".as_ptr()) };
-    assert!(!(-4095..0).contains(&(task as isize)), "error creating the shrinkers thread");
-    unsafe { wake_up_process(task) };
+    let task = unsafe { kthread_create_name(Some(shrinker_thread), null_mut(), c"shrinkers".as_ptr()) }
+        .unwrap_or_else(|e| panic!("error creating the shrinkers thread: {e}"));
+    unsafe { wake_up_process(task.as_ptr()) };
 }
