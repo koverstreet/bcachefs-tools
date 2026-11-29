@@ -871,31 +871,36 @@ macro_rules! bkey_family {
 pub(crate) use bkey_family;
 
 /// `bkey_family_conv!(F)`: a key of F's - InFamily - becomes FamilyVal<F, S>
-/// by From, in any state its own implies, in its form or any it converts to:
-/// one impl for each, the axes in its bounds, so one into() does all three.
-/// The forms don't convert back: BkeyI -> BkeyS -> BkeySC.
+/// by From, in its form or any it converts to: one impl for each, the axes in
+/// its bounds, so one into() does all three. The forms don't convert back:
+/// BkeyI -> BkeyS -> BkeySC.
+///
+/// To read, it's in any state its own implies; to edit, only its own: an
+/// Unvalidated key's bytes can be written as bytes, and a Validated key's
+/// mustn't be.
 macro_rules! bkey_family_conv {
     ($f:ty) => {
-        bkey_family_conv!(@forms $f;
+        bkey_family_conv!(@forms $f, BkeyVal<State: Implies<S>>;
             ['a]      [BkeySC<'a,]               => [BkeySC<'a,]:   |k| k.cast();
-            ['a]      [BkeyS<'a,]                => [BkeyS<'a,]:    |k| k.cast();
             ['a]      [&'a BkeyI<]               => [&'a BkeyI<]:   |k| k.cast();
-            ['a]      [&'a mut BkeyI<]           => [&'a mut BkeyI<]: |k| k.cast_mut();
-            ['a, 't]  [TransBkey<'a, 't,]        => [TransBkey<'a, 't,]: |k| k.cast();
             ['a]      [&'a BkeyI<]               => [BkeySC<'a,]:   |k| BkeySC::<V>::from(k).cast();
             ['a, 'b]  [&'a BkeyS<'b,]            => [BkeySC<'a,]:   |k| BkeySC::<V>::from(k).cast();
-            ['a]      [&'a mut BkeyI<]           => [BkeyS<'a,]:    |k| BkeyS::<V>::from(k).cast();
             ['a]      [&'a TransBkey<'_, '_,]    => [BkeySC<'a,]:   |k| BkeySC::<V>::from(k).cast();
+            ['a]      [&'a TransBkey<'_, '_,]    => [&'a BkeyI<]:   |k| &*cast_unsized(k.as_ptr()););
+        bkey_family_conv!(@forms $f, BkeyVal<State = S>;
+            ['a]      [BkeyS<'a,]                => [BkeyS<'a,]:    |k| k.cast();
+            ['a]      [&'a mut BkeyI<]           => [&'a mut BkeyI<]: |k| k.cast_mut();
+            ['a, 't]  [TransBkey<'a, 't,]        => [TransBkey<'a, 't,]: |k| k.cast();
+            ['a]      [&'a mut BkeyI<]           => [BkeyS<'a,]:    |k| BkeyS::<V>::from(k).cast();
             ['a]      [&'a mut TransBkey<'_, '_,] => [BkeyS<'a,]:   |k| BkeyS::<V>::from(k).cast();
-            ['a]      [&'a TransBkey<'_, '_,]    => [&'a BkeyI<]:   |k| &*cast_unsized(k.as_ptr());
             ['a]      [&'a mut TransBkey<'_, '_,] => [&'a mut BkeyI<]:
                 |k| &mut *cast_unsized_mut(k.as_mut_ptr()););
     };
 
     // each form, up to its V: Form<.., V>
-    (@forms $f:ty; $([$($g:tt)*] [$($src:tt)*] => [$($dst:tt)*]: |$k:ident| $body:expr;)*) => {$(
+    (@forms $f:ty, $val:path; $([$($g:tt)*] [$($src:tt)*] => [$($dst:tt)*]: |$k:ident| $body:expr;)*) => {$(
         impl<$($g)*, V, S> From<$($src)* V>> for $($dst)* FamilyVal<$f, S>>
-            where V: ?Sized + InFamily<$f> + BkeyVal<State: Implies<S>>, S: KeyState
+            where V: ?Sized + InFamily<$f> + $val, S: KeyState
         {
             #[allow(unused_unsafe)]
             fn from($k: $($src)* V>) -> Self {
