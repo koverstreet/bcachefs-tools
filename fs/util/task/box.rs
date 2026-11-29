@@ -30,7 +30,7 @@ use crate::errcode::BchError;
 use crate::os::workqueue::Queue;
 use crate::util::alloc::{init_at, init_with, kvfree_rcu, Alloc, AllocTag, Global};
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
-use crate::util::rcu::{DropAnytime, DropAtomic, Flavor, HasRcuHead, RcuHead, RcuOwned};
+use crate::util::rcu::{Detach, DropAnytime, DropAtomic, Flavor, HasRcuHead, RcuHead, RcuOwned};
 use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, Task, TaskList, TaskRef, Waiter};
 use pin_init::PinInit;
 
@@ -320,6 +320,7 @@ unsafe fn free_slot<H, F: Future, A: Alloc + Copy>(home: NonNull<H>) {
     unsafe {
         let w = WithTask::<'_, H, F, A>::of_home(home);
         if <H as HomeDrop>::deferred() {
+            <H as HomeDrop>::detach(home.as_ref());
             return Flavor::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::drop_free);
         }
         core::ptr::drop_in_place(home.as_ptr());
@@ -356,9 +357,11 @@ where
 
 /// When a home's dropped, as RcuFreeing's markers say: at once - or, with an
 /// RcuDropMember, its readers reaching what its drop frees, a grace period on,
-/// in the RCU callback.
+/// in the RCU callback, detached first, out of readers' way.
 trait HomeDrop {
     fn deferred() -> bool;
+
+    fn detach(home: &Self);
 }
 
 impl<H> HomeDrop for H {
@@ -366,11 +369,19 @@ impl<H> HomeDrop for H {
         let () = DropSleeps::<H>::ERR;
         true
     }
+
+    default fn detach(home: &H) {
+        <H as Detach>::detach(home)
+    }
 }
 
 impl<H: DropAtomic> HomeDrop for H {
     default fn deferred() -> bool {
         true
+    }
+
+    default fn detach(home: &H) {
+        <H as Detach>::detach(home)
     }
 }
 
@@ -378,6 +389,8 @@ impl<H: DropAtomic + DropAnytime> HomeDrop for H {
     fn deferred() -> bool {
         false
     }
+
+    fn detach(_: &H) {}
 }
 
 struct DropSleeps<H>(PhantomData<H>);
