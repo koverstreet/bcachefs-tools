@@ -255,7 +255,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
     let write_point = WritePointSpecifier::hashed(current_id());
 
     loop {
-        unsafe { WriteOp::init_at(&raw mut d.op, fs, opts) };
+        d.op.reinit(fs, opts);
         let op = &mut d.op;
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;

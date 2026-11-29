@@ -565,8 +565,7 @@ impl DataUpdate {
         // flush_all() waits for it before the context goes
         self.index.ctxt = moving.map(|m| unsafe { BackRef::new(m.context()) });
 
-        // SAFETY: an update is done before the filesystem goes
-        unsafe { WriteOp::init_at(&raw mut self.op, fs, *io_opts) };
+        unsafe { init_at(WriteOp::init(fs, *io_opts), &raw mut self.op) }?;
         self.op.pos = self.index.k.as_ref().k().start_pos();
         self.op.version = self.index.k.as_ref().k().bversion;
         self.op.target = data_opts.target;

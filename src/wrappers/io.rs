@@ -50,7 +50,7 @@ pub fn write(
         let bio = &raw mut (*p).wbio;
         init_at(BioInPlace::own(Buffer::nr_vecs(&data), c::req_op_REQ_OP_WRITE,
                                 |at| at.init_from(|b| Ok::<_, BchError>(Buffer::fill(b, data)))), bio)?;
-        WriteOp::init_at(&raw mut (*p).op, fs, inode_opts::get_fs(fs, false));
+        init_at(WriteOp::init(fs, inode_opts::get_fs(fs, false)), &raw mut (*p).op)?;
         state.assume_init()
     };
     let op = &mut state.op;

@@ -910,14 +910,15 @@ impl WriteOp {
         unsafe { self.c.get() }
     }
 
-    /// An op for @fs, with @opts, made at @op by init().
-    ///
-    /// # Safety
-    /// @fs outlives the op, and @op holds nothing to drop: new memory, or an
-    /// op whose write's done - its reservation put, its keys and refs gone.
-    pub unsafe fn init_at(op: *mut Self, fs: &Fs, opts: InodeOpts) {
-        unsafe { crate::util::alloc::init_at(Self::init(fs, opts), op) }
-            .unwrap_or_else(|e| panic!("a write op's init, which can't fail: {e}"));
+    /// A new op for @fs, with @opts, where this one was: for the next write
+    /// of what owns it, this one's done.
+    pub fn reinit(&mut self, fs: &Fs, opts: InodeOpts) {
+        let op = core::ptr::from_mut(self);
+        // dropped, then made again in place
+        unsafe {
+            core::ptr::drop_in_place(op);
+            crate::util::alloc::init_at(Self::init(fs, opts), op)
+        }.unwrap_or_else(|e| panic!("a write op's init, which can't fail: {e}"));
     }
 
     pub(crate) fn flags(&self) -> w {
