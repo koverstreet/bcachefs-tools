@@ -18,11 +18,9 @@ pub unsafe fn uninit(bio: *mut c::bio) {
     unsafe { c::bio_uninit(bio) }
 }
 
-/// # Safety
-/// @bio is a bio's memory, not in flight; @table has room for @max_vecs.
-pub unsafe fn init(bio: *mut c::bio, bdev: *mut crate::os::blkdev::BlockDevice, table: *mut c::bio_vec,
-                   max_vecs: u16, opf: u32) {
-    unsafe { c::bio_init(bio, bdev, table, max_vecs, opf) }
+/// @bio made a bio for @opf: no device, no bvecs - they're set at each submit.
+pub fn init(bio: &mut c::bio, opf: u32) {
+    unsafe { c::bio_init(bio, core::ptr::null_mut(), core::ptr::null_mut(), 0, opf) }
 }
 
 /// # Safety

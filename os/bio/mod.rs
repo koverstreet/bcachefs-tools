@@ -331,6 +331,17 @@ impl<B: BioOwns> Bio<B> {
 }
 
 impl Bio {
+    /// A bio for @opf with no bvecs - a flush's: a value, nothing allocated.
+    pub fn empty(opf: u32) -> Self {
+        let mut bio = Bio {
+            bio:  BioHead(::pin_init::zeroed()),
+            data: BioData { vecs: BioVecs::<Data>::new_in(BioAlloc::KMALLOC), at: VecsAt::Own },
+            owns: Data,
+        };
+        sys::init(&mut bio.bio.0, opf);
+        bio
+    }
+
     /// # Safety
     /// @ptr is a Bio's c::bio, its first field, valid for 'a, and not in flight.
     pub unsafe fn from_raw<'a>(ptr: *const c::bio) -> &'a Self {

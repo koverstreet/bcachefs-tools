@@ -73,20 +73,12 @@ pub unsafe fn endio(bio: *mut c::bio) {
 /// @bio is a bio, not used after.
 pub unsafe fn uninit(_bio: *mut c::bio) {}
 
-/// # Safety
-/// @bio is a bio's memory, not in flight; @table has room for @max_vecs.
-pub unsafe fn init(bio: *mut c::bio, bdev: *mut crate::os::blkdev::BlockDevice, table: *mut c::bio_vec,
-                   max_vecs: u16, opf: u32) {
-    unsafe {
-        bio.write_bytes(0, 1);
-        (*bio).bi_bdev = bdev;
-        (*bio).bi_opf  = opf;
-        (*bio).__bi_remaining.counter = 1;
-        (*bio).__bi_cnt.counter = 1;
-
-        (*bio).bi_io_vec   = table;
-        (*bio).bi_max_vecs = max_vecs;
-    }
+/// @bio made a bio for @opf: no device, no bvecs - they're set at each submit.
+pub fn init(bio: &mut c::bio, opf: u32) {
+    *bio = ::pin_init::zeroed();
+    bio.bi_opf = opf;
+    bio.__bi_remaining.counter = 1;
+    bio.__bi_cnt.counter = 1;
 }
 
 /// # Safety

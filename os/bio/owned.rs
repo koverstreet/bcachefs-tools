@@ -339,9 +339,11 @@ unsafe fn bio_init(bio: *mut Bio, nr_vecs: u16, opf: u32, bvecs: BioAlloc) -> Re
     super::reserve_bvecs(&mut vecs, nr_vecs.into())?;
     unsafe {
         (&raw mut (*bio).data).write(BioData { vecs, at: VecsAt::Own });
-        let vecs = &mut *(&raw mut (*bio).data.vecs);
-        let max = vecs.capacity().min(c::BIO_MAX_VECS as usize) as u16;
-        crate::os::bio::sys::init(bio.cast(), core::ptr::null_mut(), vecs.as_mut_ptr(), max, opf);
+        (&raw mut (*bio).bio).write(BioHead(::pin_init::zeroed()));
+        let (b, vecs) = (&mut (*bio).bio.0, &mut (*bio).data.vecs);
+        crate::os::bio::sys::init(b, opf);
+        bi_io_vec!(b) = vecs.as_mut_ptr().cast();
+        b.bi_max_vecs = vecs.capacity().min(c::BIO_MAX_VECS as usize) as u16;
     }
     Ok(())
 }
@@ -650,6 +652,16 @@ impl<T: HasBio, A: Alloc + Copy> BioSubmit for BioBox<'_, T, A> {
 // SAFETY: has_bio!() checks T's Owns is its bio's
 unsafe impl<T: HasBio, A: Alloc + Copy> BioOwner for BioBox<'_, T, A> {
     type Owns = T::Owns;
+}
+
+impl BioSubmit for Bio {
+    fn bio(&self) -> &Bio {
+        self
+    }
+
+    fn bio_mut(&mut self) -> &mut Bio {
+        self
+    }
 }
 
 /// A T with a bio, wherever it's held: a task's home, a node's.
