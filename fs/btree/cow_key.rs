@@ -15,11 +15,12 @@ use crate::btree::iter::{BtreeIter, TransAttempt, TransBkey, UpdateTriggerFlags}
 use crate::errcode::BchError;
 use crate::format::Bpos;
 use crate::fs::Fs;
+use crate::util::vstructs::Validated;
 
 /// Key @k, of the type whose value is @K, at @iter.
 pub struct CowKey<'i, 'k, 'a, 't, K: BkeyWhole> {
     iter: &'i BtreeIter<'t>,
-    k:    BkeySC<'k, K::Validated>,
+    k:    BkeySC<'k, K::In<Validated>>,
     /// The value as read, zero padded - until there's @u.
     v:    K,
     /// The key as it will be written, once anything has been repaired: its
@@ -29,7 +30,7 @@ pub struct CowKey<'i, 'k, 'a, 't, K: BkeyWhole> {
 
 impl<'i, 'k, 'a, 't, K: BkeyWhole> CowKey<'i, 'k, 'a, 't, K>
 where
-    K::Validated: MutBkey<Mut = K>,
+    K::In<Validated>: MutBkey<Mut = K>,
 {
     /// None if @k isn't of type @K.
     pub fn new(iter: &'i BtreeIter<'t>, k: BkeySC<'k>) -> Option<Self> {

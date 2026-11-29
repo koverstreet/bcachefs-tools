@@ -66,7 +66,7 @@ impl BkeyPHead {
 }
 
 /// Family @K's value in state @S.
-type KeyIn<S, K> = <S as KeyState>::Of<K>;
+type KeyIn<S, K> = <K as BkeyFamily>::In<<S as KeyState>::Narrow>;
 
 /// A packed key whose u64s don't hold it: short of its fields, or a value
 /// longer than a bkey_i's.

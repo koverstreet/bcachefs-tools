@@ -594,7 +594,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         edit:       impl FnOnce(&mut TransBkey<'a, 't, K>) -> Result<R, BchError>,
     ) -> Result<R, BchError>
     where
-        K::Validated: MutBkey<Mut = K>,
+        K::In<Validated>: MutBkey<Mut = K>,
     {
         let mut iter = BtreeIter::new(self, btree, pos, iter_flags | BtreeIterFlags::INTENT);
         let k = self.bkey_make_mut_noupdate(iter.peek_slot_typed::<K>(self)?)?;

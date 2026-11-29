@@ -161,7 +161,7 @@ use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree};
 use crate::fs::Fs;
 use crate::prt;
 use crate::snapshots::snapshot::is_ancestor;
-use crate::util::{max_of, Printbuf};
+use crate::util::{max_of, vstructs::Validated, Printbuf};
 use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
 
@@ -369,7 +369,7 @@ bitflags! {
 
 /// @k as a @K, its value in place, if it's one: ENOENT_bkey_type_mismatch if
 /// it isn't.
-fn bkey_arm<'k, K: BkeyFamily + ?Sized>(fs: &Fs, k: BkeySC<'k>) -> Result<BkeySC<'k, K::Validated>, BchError> {
+fn bkey_arm<'k, K: BkeyFamily + ?Sized>(fs: &Fs, k: BkeySC<'k>) -> Result<BkeySC<'k, K::In<Validated>>, BchError> {
     match k.arm::<K>() {
         Some(k) => Ok(k),
         None    => fs.throw(Errcode::ENOENT_bkey_type_mismatch),
@@ -2274,7 +2274,7 @@ impl<'t> BtreeIter<'t> {
     /// The key here as a @K, its value in place: ENOENT_bkey_type_mismatch if
     /// it isn't one.
     pub fn peek_slot_typed<'k, K: BkeyFamily + ?Sized>(&'k mut self, t: &'k TransAttempt<'_, 't>)
-        -> Result<BkeySC<'k, K::Validated>, BchError>
+        -> Result<BkeySC<'k, K::In<Validated>>, BchError>
     {
         let k = self.peek_slot(t)?.expect("a slot always has a key");
         bkey_arm::<K>(t.fs(), k)
@@ -2294,7 +2294,7 @@ impl<'t> BtreeIter<'t> {
     /// iterator comes back shared, for as long as the key is used - as the
     /// for_each loops pass it - so the key can't be moved out from under.
     pub fn peek_slot_typed_shared<'k, K: BkeyFamily + ?Sized>(&'k mut self, t: &'k TransAttempt<'_, 't>)
-        -> Result<(&'k Self, BkeySC<'k, K::Validated>), BchError>
+        -> Result<(&'k Self, BkeySC<'k, K::In<Validated>>), BchError>
     {
         let (this, k) = self.peek_slot_shared(t)?;
         Ok((this, bkey_arm::<K>(t.fs(), k)?))

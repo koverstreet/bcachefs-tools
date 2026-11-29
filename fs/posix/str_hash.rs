@@ -19,7 +19,7 @@ use crate::fs::Fs;
 use crate::os::{checksum::{Checksum, Crc32c, Crc64}, unicode::UnicodeMap};
 // a glob: userspace's are RustCrypto's, called through their traits
 use crate::os::crypto::*;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Validated};
 use crate::util::os_str::OsStrExt;
 use crate::util::siphash::{SipHash24, SIPHASH_KEY};
 use crate::util::Printbuf;
@@ -50,7 +50,7 @@ pub trait HashTable {
     type Key<'k>: ?Sized;
 
     /// The type of the table's keys - a TableKey, as arm() narrows one.
-    type Val: ?Sized + BkeyFamily<Validated: InFamily<AllTypes> + MutBkey<Mut = TableVal<Self>>>
+    type Val: ?Sized + BkeyFamily<In<Validated>: InFamily<AllTypes> + MutBkey<Mut = TableVal<Self>>>
         + 'static;
 
     const BTREE: Btree;
@@ -70,7 +70,7 @@ pub trait HashTable {
 }
 
 /// The value of a key of @T's.
-pub type TableVal<T> = <<T as HashTable>::Val as BkeyFamily>::Validated;
+pub type TableVal<T> = <<T as HashTable>::Val as BkeyFamily>::In<Validated>;
 
 /// A key of @T's.
 pub type TableKey<'k, T> = BkeySC<'k, TableVal<T>>;

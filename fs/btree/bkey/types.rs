@@ -15,9 +15,9 @@
 //! Over value types, V:
 //!  - BkeyVal: what V can be - a key type's value, or a family's;
 //!  - BkeyFamily: a set of key types, what arm() narrows a key to - which keys
-//!    are in it, what one is read as in place, Validated and Unvalidated;
+//!    are in it, what one is read as in place in each state, In<S>;
 //!  - KeyState: the state a key is in, its value's (BkeyVal::State) - which
-//!    narrowing keeps: Of<K> is K's value in it, Narrowed<K, V> a V's key's;
+//!    narrowing keeps: Narrowed<K, V> is K's value in a V's key's;
 //!  - Implies: what a state is too - itself, and the weaker ones: what a
 //!    conversion may make a key, never stronger;
 //!  - InFamily: a value type whose keys are a family's by type - what a key
@@ -36,7 +36,7 @@
 //!  - MutBkey: what a mutable copy of a key read as V is - bkey_make_mut();
 //!  - SizedVal: a sized key type's value, itself in place - what the generic
 //!    impls of the sized types' traits go by. #[sized_val] makes the struct
-//!    X<S>, InState, so every key type's BkeyFamily is the one impl.
+//!    X<S>, InState, so a key type's BkeyFamily::In<S> is its X<S>.
 //!
 //! What's known of a key type as data is BkeyType's: its flags, its value's
 //! StructInfo, its methods. A family with a field to find - an indirect
@@ -44,13 +44,13 @@
 //! the field by name in each of its types, not a trait per type.
 //!
 //! The macros generate what has to be an impl or an enum: bkey_types! per row
-//! its BkeyTag and its InFamily markers - AllTypes and each of its
-//! flags' - and the typed() enum of every type; bkey_family! a family read
+//! its BkeyTag, its BkeyFamily and its InFamily markers - AllTypes and each of
+//! its flags' - and the typed() enum of every type; bkey_family! a family read
 //! per type, with its typed() (Ptrs); bkey_family_conv! a family's From impls -
 //! one per form pair, generic over the key's type and state, so a single
-//! into() erases, narrows the family and weakens the state at once. What's per
-//! kind is at a value's definition: #[whole(bkey)], #[grown(.., bkey)],
-//! #[sized_val].
+//! into() erases, narrows the family and - to read - weakens the state at
+//! once. What's per kind is at a value's definition: #[whole(bkey)],
+//! #[grown(.., bkey)], #[sized_val].
 
 use core::marker::PhantomData;
 use crate::btree::{bkey::{ops, BkeyOps, BkeySCToText, Ops}, iter::{BtreeIter, TransBkey}};
@@ -58,8 +58,8 @@ use crate::format::{Bkey, BkeyType, BkeyTypeFlags, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::projections::Floored;
-use crate::util::vstructs::{len_at, AnyBytes, ArmRef, DstHead, InState, SelfSized, State, Unsized,
-    Unvalidated, VStruct, VStructError, Validated, Whole};
+use crate::util::vstructs::{len_at, AnyBytes, ArmRef, DstHead, InPlace, InState, SelfSized, State,
+    Unsized, Unvalidated, VStruct, VStructError, Validated, Whole};
 
 #[repr(C)]
 pub struct BkeySC<'a, V: ?Sized + BkeyVal = FamilyVal<AllTypes>> {
@@ -495,10 +495,10 @@ impl<T: InState<State: KeyState> + ?Sized> BkeyVal for T {
 }
 
 /// A key's value in each state it can be in, as a key read in place has it,
-/// as long as k.u64s says: KeyState::Of picks one.
+/// as long as k.u64s says: In<S>, the state a parameter - so what's generic
+/// over it sees the family's value, FamilyVal<F, S> or X<S>.
 pub trait BkeyFamily {
-    type Validated: ?Sized + Unsized + BkeyVal<State = Validated> + 'static;
-    type Unvalidated: ?Sized + Unsized + BkeyVal<State = Unvalidated> + 'static;
+    type In<S: KeyState + InPlace>: ?Sized + Unsized + BkeyVal<State = S> + 'static;
 
     /// Its type, and anything else the set requires - an extent's size.
     fn contains(k: &Bkey) -> bool;
@@ -506,25 +506,25 @@ pub trait BkeyFamily {
 
 /// The state a key is in, as its value's is: what narrowing it keeps.
 pub trait KeyState: State {
-    /// @K's value in this state.
-    type Of<K: BkeyFamily + ?Sized>: ?Sized + Unsized + BkeyVal + 'static;
+    /// What a key in this state narrows in: this state - Validated, for Whole.
+    type Narrow: KeyState + InPlace;
 }
 
 impl KeyState for Validated {
-    type Of<K: BkeyFamily + ?Sized> = K::Validated;
+    type Narrow = Validated;
 }
 
 impl KeyState for Unvalidated {
-    type Of<K: BkeyFamily + ?Sized> = K::Unvalidated;
+    type Narrow = Unvalidated;
 }
 
 // XXX: a whole key narrows to its value in place - Validated - for now
 impl KeyState for Whole {
-    type Of<K: BkeyFamily + ?Sized> = K::Validated;
+    type Narrow = Validated;
 }
 
 /// A key whose value is a @V narrowed to @K: K's value, in V's state.
-pub type Narrowed<K, V> = <<V as BkeyVal>::State as KeyState>::Of<K>;
+pub type Narrowed<K, V> = <K as BkeyFamily>::In<<<V as BkeyVal>::State as KeyState>::Narrow>;
 
 /// A key whose value is Self is one of family F's, by its type alone - what
 /// a key converts to a family's by, From: bkey_types!' per row, and a family
@@ -623,18 +623,6 @@ unsafe impl<T> BkeyWhole for T
 
 unsafe impl<T: SizedVal> Floored for T {
     type Min = Self;
-}
-
-impl<T: BkeyTag + InState> BkeyFamily for T
-    where T::In<Validated>: Unsized + BkeyVal<State = Validated> + 'static,
-          T::In<Unvalidated>: Unsized + BkeyVal<State = Unvalidated> + 'static,
-{
-    type Validated = T::In<Validated>;
-    type Unvalidated = T::In<Unvalidated>;
-
-    fn contains(k: &Bkey) -> bool {
-        k.key_type().is::<T>()
-    }
 }
 
 /// The types of a key family, F in FamilyVal<F>: which keys are one.
@@ -789,8 +777,7 @@ unsafe impl<F: 'static, S: KeyState> MutBkey for FamilyVal<F, S> {
 }
 
 impl<F: FamilyTypes, S: KeyState> BkeyFamily for FamilyVal<F, S> {
-    type Validated = FamilyVal<F, Validated>;
-    type Unvalidated = FamilyVal<F, Unvalidated>;
+    type In<T: KeyState + InPlace> = FamilyVal<F, T>;
 
     fn contains(k: &Bkey) -> bool {
         F::contains(k)
@@ -921,7 +908,15 @@ macro_rules! bkey_types {
         impl BkeyTag for $ty {
             const TYPE: BkeyType = BkeyType($nr);
             const MIN_VAL_SIZE: usize =
-                <<Self as BkeyFamily>::Validated as Unsized>::MIN_BYTES;
+                <<Self as BkeyFamily>::In<Validated> as Unsized>::MIN_BYTES;
+        }
+
+        impl BkeyFamily for $ty {
+            type In<S: KeyState + InPlace> = <$ty as InState>::In<S>;
+
+            fn contains(k: &Bkey) -> bool {
+                k.key_type().is::<$ty>()
+            }
         }
         bkey_types!(@in $ty, AllTypes $(, ByFlag<{ crate::format::BkeyTypeFlags_bits::$flag }>)*);
         )*
@@ -934,8 +929,8 @@ macro_rules! bkey_types {
 
     (@in $ty:ty $(, $f:ty)+) => { $(
         // SAFETY: a key whose value is one is of the type, which @f has
-        unsafe impl InFamily<$f> for <$ty as BkeyFamily>::Validated {}
-        unsafe impl InFamily<$f> for <$ty as BkeyFamily>::Unvalidated {}
+        unsafe impl InFamily<$f> for <$ty as BkeyFamily>::In<Validated> {}
+        unsafe impl InFamily<$f> for <$ty as BkeyFamily>::In<Unvalidated> {}
     )+ };
 }
 

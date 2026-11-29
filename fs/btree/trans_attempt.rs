@@ -64,7 +64,7 @@ use crate::os::kernel::unlikely;
 use crate::types::Le64;
 use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{plain_bytes_mut, State, Unvalidated};
+use crate::util::vstructs::{plain_bytes_mut, State, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
 
 /// One attempt at @trans: from one begin() to the next.
@@ -742,7 +742,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// A fresh @K: bkey_init()ed header at `pos`, and `val_u64s` of zeroed
     /// value space - at least a @K's min_val_size.
     pub fn bkey_alloc_init<K: BkeyTag + BkeyFamily>(&self, val_u64s: usize, pos: Bpos)
-        -> Result<TransBkey<'a, 't, K::Validated>, BchError>
+        -> Result<TransBkey<'a, 't, K::In<Validated>>, BchError>
     {
         assert!(val_u64s * size_of::<u64>() >= K::MIN_VAL_SIZE,
                 "{val_u64s} u64s of value, shorter than a {:?}'s {}", K::TYPE, K::MIN_VAL_SIZE);
