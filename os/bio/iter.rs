@@ -117,11 +117,6 @@ impl<'a> BioRange<'a> {
     /// Panics past its end.
     pub fn advance(&mut self, mut bytes: u32) {
         assert!(bytes <= self.len(), "advancing a bio range of {} bytes by {bytes}", self.len());
-        if self.bio().no_advance_iter() {
-            self.iter.bi_sector += u64::from(bytes >> 9);
-            self.iter.bi_size -= bytes;
-            return;
-        }
         while bytes != 0 {
             let n = bytes.min(self.mp_len());
             self.advance_in_bvec(n);
@@ -293,14 +288,10 @@ impl<'a> IntoIterator for BioRange<'a> {
 }
 
 impl BioRange<'_> {
-    fn walkable(&self) -> bool {
-        !self.is_empty() && !self.bio().no_advance_iter()
-    }
-
     /// Where it starts - the page, and where in it - and how much of that
     /// bvec it has; None if a walk is done.
     fn head(&self) -> Option<(NonNull<c::page>, u32, u32)> {
-        if !self.walkable() {
+        if self.is_empty() {
             return None;
         }
         let mp_offset = self.mp_offset() as usize;
@@ -339,7 +330,7 @@ impl<T> Iterator for Walk<'_, T> {
 
     /// Each step is at least a byte.
     fn size_hint(&self) -> (usize, Option<usize>) {
-        if self.rest.walkable() { (1, Some(self.rest.len() as usize)) } else { (0, Some(0)) }
+        if !self.rest.is_empty() { (1, Some(self.rest.len() as usize)) } else { (0, Some(0)) }
     }
 }
 
@@ -634,13 +625,9 @@ mod tests {
         tail.advance(16);
         tail.zero();
 
-        // what only the block layer does: the IO completed, then the bio a
-        // discard
+        // what only the block layer does: the IO completed
         buf.bio_mut().raw_mut().bi_iter.bi_size = 0;
         assert_eq!((lens(buf.bio().range()), lens(buf.range_all())), (vec![], vec![8, 4, 6]));
-
-        buf.bio_mut().raw_mut().bi_opf = c::req_op_REQ_OP_DISCARD;
-        assert_eq!(lens(buf.range_all()), []);
 
         drop(buf);
         assert_eq!((a, b, c_), ([1; 8], [2, 2, 9, 9], [9, 3, 3, 3, 0, 0]));
