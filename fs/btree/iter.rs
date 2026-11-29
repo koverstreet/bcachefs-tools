@@ -1892,20 +1892,27 @@ impl<'t> BtreeIter<'t> {
     }
 
     pub(super) fn copy_in(&self, paths: &mut Paths<'_>) -> Self {
-        let mut dst = unsafe { ptr::read(self) };
-
-        #[cfg(any(CONFIG_BCACHEFS_LOCK_TIME_STATS, CONFIG_BCACHEFS_DEBUG))]
-        {
-            dst.ip_allocated = crate::ret_ip!();
-        }
         if self.path != 0 {
             paths.get_ll(self.path, self.intent());
         }
         if self.update_path != 0 {
             paths.get_ll(self.update_path, self.intent());
         }
-        dst.key_cache_path = Cell::new(0);
-        dst
+        BtreeIter {
+            trans:          self.trans,
+            path:           self.path,
+            update_path:    self.update_path,
+            key_cache_path: Cell::new(0),
+            bits:           self.bits,
+            min_depth:      self.min_depth,
+            flags:          self.flags,
+            snapshot:       self.snapshot,
+            pos:            self.pos,
+            k:              self.k,
+            journal_idx:    self.journal_idx,
+            #[cfg(any(CONFIG_BCACHEFS_LOCK_TIME_STATS, CONFIG_BCACHEFS_DEBUG))]
+            ip_allocated:   crate::ret_ip!(),
+        }
     }
 }
 
