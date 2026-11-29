@@ -22,7 +22,7 @@ use crate::btree::update::BtreeInsertEntry;
 use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
 use crate::data_structures::{bitmap::Bitmap, dst_room::DstRoom};
 use crate::debug::{params::debug_check_iterators, trace::{events, TraceEvent}};
-use crate::errcode::{err_ptr, errptr_or_null, BchError, Errcode};
+use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
 use crate::fs::Fs;
 use crate::locking::six::{six_trylock_ip, SixHold, SixLock, SixLockType, SixLockWaiter};
@@ -99,7 +99,7 @@ impl<T> NodePtr<T> {
     }
 
     pub fn get(self) -> Result<Option<NonNull<T>>, BchError> {
-        errptr_or_null(self.0)
+        ptr_err(self.0).map_or(Ok(NonNull::new(self.0)), Err)
     }
 
     pub fn is_null(self) -> bool {

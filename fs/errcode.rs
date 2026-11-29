@@ -1343,14 +1343,17 @@ pub fn errptr_to_result<T>(p: NonNull<T>) -> Result<NonNull<T>, BchError> {
     BchError::from_ret(p.as_ptr() as isize as i64).map_or(Ok(p), Err)
 }
 
-/// One that may be NULL too, as IS_ERR_OR_NULL() tests: None for NULL.
-pub fn errptr_or_null<T>(p: *mut T) -> Result<Option<NonNull<T>>, BchError> {
-    NonNull::new(p).map(errptr_to_result).transpose()
-}
-
-/// ERR_PTR(): @e as the pointer C returns for it.
+/// ERR_PTR(): @e as a pointer, for a pointer that's an error or not - its
+/// code alone, as a bitfield keeps: there's no room for its site.
 pub fn err_ptr<T>(e: BchError) -> *mut T {
     (-(e.raw() as isize)) as *mut T
+}
+
+/// PTR_ERR() of what err_ptr() made: the error, with no site, or None for a
+/// pointer.
+pub fn ptr_err<T>(p: *const T) -> Option<BchError> {
+    let ret = p.addr() as isize;
+    if (-4095..0).contains(&ret) { BchError::opt_from_bits(-ret as u16) } else { None }
 }
 
 #[cfg(test)]
@@ -1400,5 +1403,16 @@ mod tests {
         let e = BchError::opt_from_bits(BchError::opt_into_bits(Some(c::EIO.into())));
         assert_eq!(e, Some(c::EIO.into()));
         assert!(e.and_then(|e| e.site()).is_none());
+    }
+
+    #[test]
+    fn an_err_ptr_keeps_the_code_alone() {
+        let e = ptr_err(err_ptr::<u8>(Errcode::no_btree_node_up.into()));
+        assert_eq!(e, Some(Errcode::no_btree_node_up.into()));
+        assert!(e.and_then(|e| e.site()).is_none());
+
+        let x = 0u8;
+        assert!(ptr_err(&raw const x).is_none());
+        assert!(ptr_err(core::ptr::null::<u8>()).is_none());
     }
 }
