@@ -242,7 +242,7 @@ use crate::init::error::io_error_work;
 use crate::journal::buckets::{self, JournalDevice};
 use crate::locking::{Guard as _, Locked, LockedBy, MemallocFlags, Mutex};
 use crate::opts::Opts;
-use crate::os::bio::{Bio, BioBox, BioSet, IO_ALIGN};
+use crate::os::bio::{Bio, BioBox, BioSet, BioSubmit, IO_ALIGN};
 use crate::os::blkdev::{self, BdevFile, BlockDevice};
 use crate::os::file::read_file;
 use crate::os::kernel::{ktime_get_real_seconds, READ, WRITE};
@@ -252,7 +252,7 @@ use crate::os::workqueue::ReffedWork;
 use crate::posix::dev::dev_t;
 use crate::sb::io::{read_super, Holder, SbFieldOps, SbReadScratch, SbWriteFlags};
 use crate::sb::members::{self, member_exists, mi_field_upgrades, sb_member, sb_member_alloc,
-    DevIdentity, DevIoRef, DevKobjRef, DevName, DevOuterRef, DevReadRefKind, DevRef,
+    DevIdentity, DevIoRef, DevKobjRef, DevName, DevOuterRef, DevReadRefKind, DevRef, DevWriteRefKind,
     MEMBER_DELETED_UUID, MemberCpu};
 use crate::sb::members_format::{MEMBERS_MAX, Member, MemberErrorType, SbFieldMembersV2};
 use crate::types::bits_to_longs;
@@ -753,6 +753,15 @@ impl Fs {
     }
 }
 
+/// A preflush of @ca, waited for: its error, counted as the device's.
+fn dev_flush(fs: &Fs, ca: &Dev) -> Result<(), BchError> {
+    let Some(ca) = fs.io_ref_tryget::<DevWriteRefKind>(ca) else { return Ok(()) };
+
+    let ret = Bio::empty(c::req_op_REQ_OP_WRITE | c::REQ_PREFLUSH).submit_wait(ca.bdev(), 0);
+    ca.account_io_result(MemberErrorType::write, ret.is_ok());
+    ret
+}
+
 impl StateLockWrite<'_> {
     pub fn dev_offline(&self, ca: &Dev) {
         if ca.io_ref_read.is_zero() {
@@ -1054,7 +1063,16 @@ impl StateLockWrite<'_> {
          * bch2_dev_get_ioref() to fail at submit time for in-flight writes,
          * surfacing as -EIO to userspace even though the underlying block
          * device is still healthy (we're going read-only, not removing).
+         *
+         * Writes that completed since the journal last preflushed @ca - the
+         * drain's among them - are in its cache, and once its write refs stop
+         * no journal write flushes it again: flush it here.
          */
+        if ca.flags.swap(DevFlag::unflushed_writes, false) &&
+           let Err(e) = dev_flush(fs, ca) {
+            fs.log().err(message!("error flushing {ca} going read-only: {e}\n  \
+                                   its writes since its last flush may not be durable"));
+        }
         ca.io_ref_stop(WRITE);
 
         fs.journal.dev_stop(&ca);
