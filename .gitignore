@@ -1,5 +1,9 @@
 /bcachefs-wait-devices@.service
 /result
+# ktest's output, run from here: kernel_build.$arch/source links to a kernel
+# tree, which cargo walks to fingerprint the package unless it's ignored -
+# minutes over a VM's virtiofs
+/ktest-out/
 .*
 dkms/dkms.conf
 initramfs/hook
