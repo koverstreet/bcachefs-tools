@@ -220,7 +220,7 @@ fn throttle_writes(fs: &Fs) {
     }
 }
 
-fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut [FolioSector]) -> i32 {
+fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut [FolioSector]) {
     let mapping = folio.mapping().expect("a folio in writeback with no mapping");
     let inode = mapping.inode();
     let fs = inode.fs();
@@ -238,7 +238,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
         /* Is the folio fully outside i_size? (truncate in progress) */
         if folio.pos() >= i_size {
             inode.undirty_folio(FolioSpan::whole(&folio));
-            return 0;
+            return;
         }
 
         /*
@@ -337,7 +337,6 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
     }
 
     drop(folio);
-    0
 }
 
 pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
@@ -362,7 +361,7 @@ pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
         loop {
             throttle_writes(fs);
             let Some(folio) = wbc.next(mapping, &mut ret) else { break };
-            ret = writepage(folio, &wbc, &mut w, &mut tmp);
+            writepage(folio, &wbc, &mut w, &mut tmp);
         }
 
         if w.io.is_some() {
@@ -372,6 +371,5 @@ pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
     });
 
     drop(tmp);
-
-    BchError::from_ret(ret.into()).map_or(ret, |e| e.class())
+    ret
 }
