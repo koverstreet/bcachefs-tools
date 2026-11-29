@@ -22,8 +22,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{AnyKeySC, BkeySC, BkeyVal, ValidateFlags, BkeyValidateFrom};
 use crate::util::vstructs::{cast_plain, plain_bytes, State, Unvalidated};
 use crate::bkey_fsck_err_on;
-use crate::btree::bkey_methods::{self, SetError};
-use crate::btree::iter::TransBkey;
+use crate::btree::bkey_methods::{self, SetError, SetKey};
 use crate::format::Val;
 use crate::posix::str_hash::HashInfo;
 use crate::errcode::BchError;
@@ -354,7 +353,7 @@ pub fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 
 // ── Writing fields, for kvdb ─────────────────────────────────────────────
 
-/// Set @field of dirent @k to @val, from text, for TransBkey::set(): see
+/// Set @field of dirent @k to @val, from text, for SetKey::set(): see
 /// btree/bkey_methods.rs.
 ///
 /// The target is a union tagged by d_type - d_inum, or (d_child_subvol,
@@ -363,7 +362,7 @@ pub fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 /// so a test can make them disagree. d_name rewrites the name, not casefolded,
 /// and leaves the key where it is - at the old name's offset, which is the
 /// point: a key at the wrong offset, or a duplicate of another name.
-pub fn set_field<'p>(k: &mut TransBkey<'_, '_>, fs: &Fs, field: &'p str, val: &'p str)
+pub fn set_field<'p>(k: &mut SetKey, fs: &Fs, field: &'p str, val: &'p str)
     -> Result<(), SetError<'p>>
 {
     let overflow = |bytes, val| SetError::Access {
@@ -379,8 +378,8 @@ pub fn set_field<'p>(k: &mut TransBkey<'_, '_>, fs: &Fs, field: &'p str, val: &'
         return k.set_fixed(field, val);
     }
 
-    let v = bkey_methods::parse_val(k.k().type_, field, val)?;
-    let d = k.as_mut().arm::<Dirent>().expect("a dirent").v_mut();
+    let v = bkey_methods::parse_val(k.k.type_, field, val)?;
+    let d = (&mut **k).arm::<Dirent>().expect("a dirent").v_mut();
 
     match field {
         "d_type" => {
@@ -405,19 +404,18 @@ pub fn set_field<'p>(k: &mut TransBkey<'_, '_>, fs: &Fs, field: &'p str, val: &'
     Ok(())
 }
 
-fn set_name<'p>(k: &mut TransBkey<'_, '_>, fs: &Fs, val: &'p str) -> Result<(), SetError<'p>> {
+fn set_name<'p>(k: &mut SetKey, fs: &Fs, val: &'p str) -> Result<(), SetError<'p>> {
     if val.is_empty() || val.len() > DIRENT_NAME_MAX as usize {
         return Err(SetError::BadName { val });
     }
 
     // init_name() sizes the value down to the name, from whatever room the
     // key claims:
-    let have_u64s = k.as_u64s().len();
-    k.k_mut().u64s = have_u64s.min(u8::MAX as usize) as u8;
+    k.k.u64s = u8::MAX;
 
     // Only cf_encoding is read, and None means not casefolded:
     let hash_info = ::pin_init::zeroed::<HashInfo>();
-    let k = k.as_mut().arm::<Dirent>().expect("a dirent");
+    let k = (&mut **k).arm::<Dirent>().expect("a dirent");
     super::dirent::init_name(fs, k, &hash_info, OsStr::from_bytes(val.as_bytes()), None)
         .map_err(|_| SetError::BadName { val })
 }

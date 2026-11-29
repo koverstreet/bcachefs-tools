@@ -43,10 +43,10 @@ use anyhow::{anyhow, bail, Result};
 use bcachefs_kernel::init::passes::RecoveryPass;
 use bcachefs_kernel::btree::bkey::{AnyKeySC, BkeySC, BkeyVal, POS_MIN, SPOS_MAX};
 use bcachefs_kernel::btree::bkey::prelude::*;
-use bcachefs_kernel::btree::bkey_methods;
+use bcachefs_kernel::btree::bkey_methods::{self, SetKey};
 use bcachefs_kernel::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags,
-    TransBkey, UpdateTriggerFlags,
+    UpdateTriggerFlags,
 };
 use bcachefs_kernel::data::write::WriteFlags;
 use bcachefs_kernel::opts::Opts;
@@ -62,9 +62,7 @@ use crate::device_scan::OpenedFs;
 use crate::logging;
 use crate::wrappers::{handle::BcachefsHandle, online_iter::OnlineBtreeIter};
 use bcachefs_kernel::bcachefs_ioctl::QueryBtreeKeysFlags;
-use bcachefs_kernel::format::{Bpos, Btree, BkeyType, Sb, Bkey, Deleted, ErrorAction};
-
-const BKEY_U64S: usize = size_of::<Bkey>() / size_of::<u64>();
+use bcachefs_kernel::format::{Bpos, Btree, BkeyType, Sb, ErrorAction};
 
 // The canonical kvdb documentation: this constant is the --help long text,
 // and docgen extracts it into the Principles of Operation (doc/generated/
@@ -294,7 +292,7 @@ fn parse_int(s: &str) -> Result<u64> {
 }
 
 /// `field=value`, both as text: the value is parsed by the field's key type
-/// (TransBkey::set()).
+/// (SetKey::set()).
 fn parse_assign(s: &str) -> Result<(&str, &str)> {
     s.split_once('=')
         .ok_or_else(|| anyhow!("expected field=value, got '{s}'"))
@@ -391,14 +389,11 @@ fn render_fields(val: &[u8], info: &'static StructInfo, paths: &[&str]) -> Resul
     Ok(out)
 }
 
-/// Room for whatever set() grows a value to: the largest key there is.
-const BKEY_VAL_U64S_MAX: usize = u8::MAX as usize - BKEY_U64S;
-
 /// Apply @assigns to @k, reporting the first failure through @user_err. @raw:
-/// to the value as stored - see TransBkey::set_raw().
+/// to the value as stored - see SetKey::set_raw().
 fn set_fields(
     fs:       &Fs,
-    k:        &mut TransBkey<'_, '_>,
+    k:        &mut SetKey,
     assigns:  &[(&str, &str)],
     raw:      bool,
     user_err: &mut Option<anyhow::Error>,
@@ -697,11 +692,9 @@ fn cmd_update(
                 return Err(no_key_err());
             };
 
-            // A copy of the key, as it is, in a buffer set() can grow it into:
-            let mut new = t.bkey_reassemble_resized(k, BKEY_VAL_U64S_MAX)?;
-            new.k_mut().u64s = k.k.u64s;
-
+            let mut new = SetKey::of(k);
             set_fields(fs, &mut new, assigns, raw, &mut user_err)?;
+            let new = unsafe { t.bkey_copy_unchecked(&new)? };
 
             // A btree node pointer is its node's key, and updating it is an
             // interior update, which commits itself
@@ -766,11 +759,10 @@ fn cmd_copy(fs: &Fs, btree: Btree, pos: Bpos, new_pos: Bpos, level: u32, assigns
                     return Err(no_key_err());
                 };
 
-                let mut new = t.bkey_reassemble_resized(k, BKEY_VAL_U64S_MAX)?;
-                new.k_mut().u64s = k.k.u64s;
-                new.k_mut().p = new_pos;
+                let mut new = SetKey::of(k);
+                new.k.p = new_pos;
                 set_fields(fs, &mut new, assigns, true, &mut user_err)?;
-                return unsafe { t.btree_node_inject_key(btree, level, new) };
+                return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
             }
 
             let mut iter = BtreeIter::new(t, btree, pos, RAW_EXACT);
@@ -845,11 +837,9 @@ fn cmd_set(
                     }
                 }
 
-                let mut new: TransBkey<'_, '_> = t.bkey_alloc_init::<Deleted>(BKEY_VAL_U64S_MAX, pos)?.into();
-                new.k_mut().set_key_type(ty);
-                new.k_mut().u64s = (BKEY_U64S + info.size.div_ceil(8)) as u8;
+                let mut new = SetKey::new(ty, pos, info.size);
                 set_fields(fs, &mut new, assigns, true, &mut user_err)?;
-                return unsafe { t.btree_node_inject_key(btree, level, new) };
+                return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
             }
 
             // Deletion has two meanings. Raw (the default): remove this
@@ -878,14 +868,10 @@ fn cmd_set(
             // A zeroed value of the struct's fixed size, in a buffer set()
             // can grow it into - vartail elements (damage errors[n]) lie
             // beyond the struct:
-            // of the type the user named: erased, then retyped
-            let mut new: TransBkey<'_, '_> = t.bkey_alloc_init::<Deleted>(BKEY_VAL_U64S_MAX, pos)?.into();
-            new.k_mut().set_key_type(ty);
-            new.k_mut().u64s = (BKEY_U64S + info.size.div_ceil(8)) as u8;
-
+            let mut new = SetKey::new(ty, pos, info.size);
             set_fields(fs, &mut new, assigns, false, &mut user_err)?;
 
-            t.update(&iter, new, update_flags)
+            t.update(&iter, unsafe { t.bkey_copy_unchecked(&new)? }, update_flags)
         },
     );
 

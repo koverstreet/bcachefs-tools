@@ -27,14 +27,16 @@
 //! enum-coded field the codeword's name.
 
 use core::fmt;
-use crate::btree::{bkey::{prelude::*, BkeyP, BkeyS, BkeySC}, iter::{NoRoom, TransBkey}};
+use crate::btree::{bkey::{prelude::*, AnyKey, BkeyP, BkeyS, BkeySC}, bkey_buf::copy_key,
+    iter::{NoRoom, TransBkey}};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
-use crate::format::{Bkey, BkeyType, Error, ErrorKeyReason, MetadataVersion};
+use crate::data_structures::dst_room::DstRoom;
+use crate::format::{Bkey, BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
 use crate::fs::Fs;
 use crate::posix::{dirent, inode::{self, InodeUnpacked}};
 use crate::snapshots::format::{SnapshotState, SubvolumeState};
 use crate::typeinfo::{self, AccessError, FieldRef, ResolveError, TypeInfo};
-use crate::util::names::Names;
+use crate::util::{names::Names, vstructs::Unvalidated};
 
 type EnumValues = &'static [(&'static str, u64)];
 
@@ -138,18 +140,40 @@ impl TransBkey<'_, '_> {
             self.k_mut().set_val_bytes(0);
         }
     }
+}
 
-    /// The key's buffer must have room for the result: a value grown to reach
-    /// the field, or the repacked inode.
+/// A key to set() fields of: Unvalidated - what's written needn't validate,
+/// and may be meant not to - in room for any key's u64s.
+pub type SetKey = DstRoom<AnyKey<Unvalidated>, [u64; u8::MAX as usize]>;
+
+impl SetKey {
+    /// A copy of @k.
+    pub fn of(k: BkeySC<'_>) -> Self {
+        let mut s = SetKey::default();
+        copy_key(s.storage_mut(), k.k, k.val_bytes());
+        s
+    }
+
+    /// A new key of type @ty at @pos, its value @val_bytes of zeroes, to the
+    /// u64.
+    pub fn new(ty: BkeyType, pos: Bpos, val_bytes: usize) -> Self {
+        let mut s = SetKey::default();
+        s.k.set_key_type(ty);
+        s.k.p = pos;
+        s.k.set_val_bytes(val_bytes.next_multiple_of(size_of::<u64>()));
+        s
+    }
+
+    /// @field, to @val: a value grown to reach the field, or an inode repacked.
     pub fn set<'p>(&mut self, fs: &Fs, field: &'p str, val: &'p str)
         -> Result<(), SetError<'p>>
     {
         if field.starts_with("ptrs[") {
             self.set_ptr_field(fs, field, val)
-        } else if let Some(k) = BkeySC::from(&*self).arm::<inode::Inodes>() {
+        } else if let Some(k) = BkeySC::from(&**self).arm::<inode::Inodes>() {
             let u = inode::unpack(fs, k);
             self.set_inode(u, field, val)
-        } else if self.k().type_ as u32 == BkeyType::dirent.0 {
+        } else if self.k.type_ as u32 == BkeyType::dirent.0 {
             dirent::set_field(self, fs, field, val)
         } else {
             self.set_fixed(field, val)
@@ -169,13 +193,13 @@ impl TransBkey<'_, '_> {
 
     /// ptrs[N].field: pointer N's, in place.
     fn set_ptr_field<'p>(&mut self, fs: &Fs, field: &'p str, val: &'p str) -> Result<(), SetError<'p>> {
-        let type_ = self.k().type_;
+        let type_ = self.k.type_;
         let (idx, sub) = field.strip_prefix("ptrs[").and_then(|f| f.split_once("]."))
             .ok_or(ResolveError::BadSyntax { at: field })?;
         let idx: usize = idx.parse().map_err(|_| ResolveError::BadSyntax { at: idx })?;
         let v = parse_val(type_, sub, val)?;
 
-        let mut k = self.reborrow().arm::<Ptrs>().ok_or(SetError::Unsupported { type_ })?;
+        let mut k = BkeyS::from(&mut **self).arm::<Ptrs>().ok_or(SetError::Unsupported { type_ })?;
         let n = k.ptrs(fs).count();
         let ptr = k.ptrs_mut(fs).nth(idx).ok_or(ResolveError::IndexOutOfBounds { field: "ptrs", idx, n })?;
         ptr.set_field(sub, v)
@@ -183,19 +207,18 @@ impl TransBkey<'_, '_> {
 
     /// In place; also dirent::set_field()'s fallback.
     pub(crate) fn set_fixed<'p>(&mut self, field: &'p str, val: &'p str) -> Result<(), SetError<'p>> {
-        let type_ = self.k().type_;
-        let info = self.k().key_type().info().ok_or(SetError::Unsupported { type_ })?;
+        let type_ = self.k.type_;
+        let info = self.k.key_type().info().ok_or(SetError::Unsupported { type_ })?;
         let target = typeinfo::resolve_with_bits(info, field)?;
         let v = parse_val(type_, field, val)?;
 
         // grown to reach the field, if it doesn't
         let need_val_u64s = (target.offset + target.len).div_ceil(8);
-        if self.k().val_bytes() < need_val_u64s * size_of::<u64>() {
+        if self.k.val_bytes() < need_val_u64s * size_of::<u64>() {
             self.set_val_u64s(need_val_u64s)?;
         }
 
-        let mut k = BkeyS::from(&mut *self);
-        write(k.val_bytes_mut(), field, &target, v)
+        write(BkeyS::from(&mut **self).into_val_bytes_mut(), field, &target, v)
     }
 
     /// Set @field of inode @u, unpacked from this key, and pack it back.
@@ -204,7 +227,7 @@ impl TransBkey<'_, '_> {
     {
         let target = typeinfo::resolve_with_bits(
             <InodeUnpacked as TypeInfo>::INFO, field)?;
-        let v = parse_val(self.k().type_, field, val)?;
+        let v = parse_val(self.k.type_, field, val)?;
 
         let u_bytes = unsafe {
             core::slice::from_raw_parts_mut(&mut u as *mut _ as *mut u8,
@@ -213,17 +236,11 @@ impl TransBkey<'_, '_> {
         write(u_bytes, field, &target, v)?;
 
         let mut packed = inode::pack(&u);
-        packed.k.p = self.k().p;
-
-        let need_u64s = packed.k.u64s as usize;
-        let have_u64s = self.as_u64s().len();
-        if need_u64s > have_u64s {
-            return Err(NoRoom { need_u64s, have_u64s }.into());
-        }
+        packed.k.p = self.k.p;
 
         // The packed key, header first - within the buffer pack() sized for it:
         let packed_u64s = <&BkeyP>::from(&*packed).as_slice();
-        self.as_mut_u64s()[..need_u64s].copy_from_slice(packed_u64s);
+        self.storage_mut()[..packed_u64s.len()].copy_from_slice(packed_u64s);
         Ok(())
     }
 }

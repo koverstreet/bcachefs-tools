@@ -27,7 +27,7 @@ use super::dirent_format::D_NAME_OFFSET;
 use super::dirent_format::D_NAMES_OFFSET;
 use crate::util::vstructs::cast_plain_mut;
 
-use crate::btree::bkey::{pos, spos, BKEY_U64S, BkeyI, BkeyS, BkeySC};
+use crate::btree::bkey::{pos, spos, BKEY_U64S, BkeyI, BkeyS, BkeySC, KeyState};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, TransAttempt, TransBkey,
@@ -155,9 +155,9 @@ pub fn copy_target(dst: &mut TransBkey<'_, '_, dirent_format::Dirent>, src: Dire
 /// Give @k, sized to the room it has, the name @name, and size it to fit. In
 /// a casefolded directory - per @hash_info - the casefolded name follows it:
 /// @cf_name if the caller has it, otherwise made here.
-pub fn init_name(
+pub fn init_name<S: KeyState>(
     fs:        &Fs,
-    k:         &mut BkeyI<dirent_format::Dirent>,
+    k:         &mut BkeyI<dirent_format::Dirent<S>>,
     hash_info: &HashInfo,
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
@@ -175,7 +175,7 @@ pub fn init_name(
 
     let end = match hash_info.cf_encoding {
         None => {
-            let v = BkeyS::<dirent_format::Dirent>::from(&mut *k).into_val_bytes_mut();
+            let v = BkeyS::<dirent_format::Dirent<S>>::from(&mut *k).into_val_bytes_mut();
             v[D_NAME_OFFSET..][..name.len()].copy_from_slice(name);
             D_NAME_OFFSET + name.len()
         }
@@ -198,13 +198,13 @@ pub fn init_name(
 /// The casefolded half of init_name(): both names into the name block, and
 /// their lengths. Where the names end.
 #[cfg(CONFIG_UNICODE)]
-fn casefold_name(
-    k:       &mut BkeyI<dirent_format::Dirent>,
+fn casefold_name<S: KeyState>(
+    k:       &mut BkeyI<dirent_format::Dirent<S>>,
     map:     &UnicodeMap,
     name:    &[u8],
     cf_name: Option<&[u8]>,
 ) -> Result<usize, BchError> {
-    let v = BkeyS::<dirent_format::Dirent>::from(&mut *k).into_val_bytes_mut();
+    let v = BkeyS::<dirent_format::Dirent<S>>::from(&mut *k).into_val_bytes_mut();
     let (names, out) = v[D_NAMES_OFFSET..].split_at_mut(name.len());
     names.copy_from_slice(name);
 
@@ -216,7 +216,7 @@ fn casefold_name(
         None => map.casefold(OsStr::from_bytes(name), out)?,
     };
 
-    let v = BkeyS::<dirent_format::Dirent>::from(&mut *k).into_val_bytes_mut();
+    let v = BkeyS::<dirent_format::Dirent<S>>::from(&mut *k).into_val_bytes_mut();
     let cf_block = cast_plain_mut::<DirentCfNameBlock>(&mut v[D_NAME_OFFSET..])
         .expect("a dirent's name block");
     cf_block.d_name_len    = (name.len() as u16).into();
@@ -226,8 +226,8 @@ fn casefold_name(
 }
 
 #[cfg(not(CONFIG_UNICODE))]
-fn casefold_name(
-    _k:       &mut BkeyI<dirent_format::Dirent>,
+fn casefold_name<S: KeyState>(
+    _k:       &mut BkeyI<dirent_format::Dirent<S>>,
     map:      &UnicodeMap,
     _name:    &[u8],
     _cf_name: Option<&[u8]>,

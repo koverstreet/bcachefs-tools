@@ -64,7 +64,7 @@ use crate::os::kernel::unlikely;
 use crate::types::Le64;
 use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
-use crate::util::vstructs::State;
+use crate::util::vstructs::{plain_bytes_mut, State, Unvalidated};
 use crate::util::{Printbuf, ToText};
 
 /// One attempt at @trans: from one begin() to the next.
@@ -713,6 +713,19 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(dst)
     }
 
+    /// bkey_copy(), of a key that hasn't been validated - kvdb's, which may
+    /// be meant not to.
+    ///
+    /// # Safety
+    /// What reads the copy trusts it's valid: only for a filesystem being
+    /// damaged on purpose, whatever doesn't validate in @k being the damage.
+    pub unsafe fn bkey_copy_unchecked(&self, k: &AnyKey<Unvalidated>) -> Result<TransBkey<'a, 't>, BchError> {
+        let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
+        let src = k.as_bytes();
+        plain_bytes_mut(dst.as_mut_u64s())[..src.len()].copy_from_slice(src);
+        Ok(dst)
+    }
+
     /// @k, copied as it is, of the type it's read as: any key, or a type an
     /// exact copy of is whole - a plain type, not a grown one, whose older
     /// values bkey_make_mut_noupdate() grows.
@@ -724,21 +737,6 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
         debug_assert!(dst.buf_u64s() as usize * size_of::<u64>() >= V::MIN_BYTES);
         Ok(unsafe { dst.cast() })
-    }
-
-    /// bkey_reassemble() into a buffer with `val_u64s` of value space:
-    /// the copied value is zero-extended (or truncated) to the new size.
-    pub fn bkey_reassemble_resized(&self, k: BkeySC<'_>, val_u64s: usize)
-        -> Result<TransBkey<'a, 't>, BchError>
-    {
-        let mut dst = self.bkey_alloc((BKEY_U64S + val_u64s) as u32)?;
-        dst.as_mut_u64s().fill(0);
-
-        let copy_val = k.k.val_u64s().min(val_u64s);
-        copy_key(dst.as_mut_u64s(), k.k, &k.val_bytes()[..copy_val * size_of::<u64>()]);
-        dst.k_mut().u64s = (BKEY_U64S + val_u64s) as u8;
-
-        Ok(dst)
     }
 
     /// A fresh @K: bkey_init()ed header at `pos`, and `val_u64s` of zeroed
