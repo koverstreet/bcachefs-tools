@@ -104,26 +104,43 @@ pub fn race_fault() -> bool {
     false
 }
 
-/// Forward, so @dst may be below an overlapping @src. Raw pointers: through
-/// slices, LLVM makes the loop a memcpy() call again.
-///
-/// # Safety
-/// @src and @dst are valid for @n u64s; if they overlap, @dst is at or below
-/// @src.
+/// memcpy_u64s_small(): @src into @dst, as long, inline - a key's few u64s.
+/// A pair at a time: LLVM makes a loop of single u64s, or copy_from_slice(),
+/// a memcpy() call.
 #[inline(always)]
-pub unsafe fn copy_u64s_small(dst: *mut u64, src: *const u64, n: usize) {
-    let mut i = 0;
+pub fn copy_u64s_small(dst: &mut [u64], src: &[u64]) {
+    assert_eq!(dst.len(), src.len(), "copying {} u64s into {}", src.len(), dst.len());
 
-    while i + 2 <= n {
-        unsafe {
-            let (a, b) = (src.add(i).read(), src.add(i + 1).read());
-            dst.add(i).write(a);
-            dst.add(i + 1).write(b);
-        }
-        i += 2;
+    let (dst_pairs, dst_rest) = dst.as_chunks_mut::<2>();
+    let (src_pairs, src_rest) = src.as_chunks::<2>();
+    for (d, s) in dst_pairs.iter_mut().zip(src_pairs) {
+        *d = *s;
     }
-    if i < n {
-        unsafe { dst.add(i).write(src.add(i).read()) }
+    if let (Some(d), Some(s)) = (dst_rest.first_mut(), src_rest.first()) {
+        *d = *s;
+    }
+}
+
+/// memmove_u64s_down(): @len u64s of @buf from @from down to @to, inline.
+/// Raw pointers: a safe loop keeps a bounds check per u64, and copy_within()
+/// is a memmove() call.
+#[inline(always)]
+pub fn move_u64s_down(buf: &mut [u64], from: usize, len: usize, to: usize) {
+    assert!(to <= from && from + len <= buf.len(),
+            "moving {len} u64s from {from} to {to} of a {} u64 buffer", buf.len());
+
+    let p = buf.as_mut_ptr();
+    let mut i = 0;
+    unsafe {
+        while i + 2 <= len {
+            let (a, b) = (p.add(from + i).read(), p.add(from + i + 1).read());
+            p.add(to + i).write(a);
+            p.add(to + i + 1).write(b);
+            i += 2;
+        }
+        if i < len {
+            p.add(to + i).write(p.add(from + i).read());
+        }
     }
 }
 

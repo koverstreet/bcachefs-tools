@@ -14,7 +14,7 @@ use crate::data_structures::array_vec::ArrayVec;
 use crate::format::{btree_node, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
-use crate::os::kernel::{copy_u64s_small, local_clock, mem_alloc_profiling_enabled};
+use crate::os::kernel::{copy_u64s_small, local_clock, mem_alloc_profiling_enabled, move_u64s_down};
 use crate::types::Le64;
 use crate::util::alloc::Box;
 use crate::util::mempool::Mempool;
@@ -237,21 +237,13 @@ fn copy_key(dst: &mut [u64], out: usize, k: &BkeyP, f: impl FnOnce(&mut [u64])) 
     invariant!(out <= dst.len(), src.len() <= dst.len() - out);
     let dst = &mut dst[out..][..src.len()];
 
-    unsafe { copy_u64s_small(dst.as_mut_ptr(), src.as_ptr(), src.len()) };
+    copy_u64s_small(dst, src);
     f(dst);
     out + src.len()
 }
 
 fn set_needs_whiteout(k: &mut [u64], v: bool) {
     BkeyP::from_slice_mut(k).expect("a key just copied").set_needs_whiteout(v)
-}
-
-fn move_down(buf: &mut [u64], from: usize, len: usize, to: usize) {
-    assert!(to <= from && from + len <= buf.len(),
-            "moving {len} u64s from {from} to {to} of a {} u64 buffer", buf.len());
-
-    let p = buf.as_mut_ptr();
-    unsafe { copy_u64s_small(p.add(to), p.add(from), len) };
 }
 
 fn verify_no_dups(b: &NodeContents, buf: &[u64], start: usize, end: usize) {
@@ -408,7 +400,7 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
             let u64s = key.u64s();
 
             if !key.key_type().is_deleted() {
-                move_down(keys.buf, k, u64s, out);
+                move_u64s_down(keys.buf, k, u64s, out);
                 out += u64s;
             } else {
                 assert!(!key.needs_whiteout(), "dropping a whiteout at {k} that needs writing");
