@@ -197,6 +197,11 @@ pub struct Fs {
     #[pin]
     #[init(unsafe { Kobject::new::<Fs>() })]
     pub(crate) kobj: Placed<Kobject, crate::at!(Fs.kobj)>,
+    /// bcachefs/<fs>/: first after the kobject, so what its files read drops
+    /// after it
+    #[cfg(CONFIG_DEBUG_FS)]
+    #[pin]
+    pub fs_debug_dir: crate::debug::debug::FsDebugDir,
     pub flags: AtomicBitflags<FsFlag>,
 
     /// Its control device, from online() to stop()
@@ -459,8 +464,6 @@ pub struct Fs {
 
     /* DEBUG JUNK */
 
-    #[cfg(CONFIG_DEBUG_FS)]
-    pub fs_debug_dir: Option<crate::os::debugfs::DebugDir>,
     #[cfg(CONFIG_DEBUG_FS)]
     #[pin]
     pub btree_debug: [BtreeDebug; Btree::NR as usize],

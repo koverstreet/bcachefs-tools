@@ -22,7 +22,7 @@ use crate::errcode::BchError;
 use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::damaged_path_to_text;
-use crate::os::{debugfs::{DebugFile, DebugOut, DebugRoot}, module::ModuleExit};
+use crate::os::{debugfs::{DebugDir, DebugFile, DebugOut, DebugRoot, Dir}, module::ModuleExit};
 use crate::util::{place::Contained, rcu, task::{TaskList, TASKS}, Printbuf};
 use crate::{btree_trans, prt};
 use cstruct_macros::{placed, Init, MaybeZeroable};
@@ -430,8 +430,53 @@ impl DebugFile for Tasks {
 /// /sys/kernel/debug/bcachefs/, if debugfs is up.
 static DEBUG_ROOT: DebugRoot = DebugRoot::new();
 
+/// bcachefs/<fs>/: its files are of the filesystem, or what's placed in it,
+/// which outlive them - it's a field of the filesystem's that drops before
+/// the rest, and debug_exit() removes it before that, as the filesystem stops.
+#[placed(Fs.fs_debug_dir)]
+#[pin_data]
+#[repr(C)]
+#[derive(MaybeZeroable, Init)]
+pub struct FsDebugDir {
+    #[init(DebugDir::new())]
+    dir: DebugDir,
+}
+
+/// A directory of the filesystem's, to make its files in.
+#[derive(Clone, Copy)]
+pub(crate) struct FsDir<'a> {
+    dir: Dir<'a>,
+    fs:  &'a Fs,
+}
+
+impl FsDebugDir {
+    fn make(&self, name: &CStr) -> Option<FsDir<'_>> {
+        Some(FsDir { dir: self.dir.init(&DEBUG_ROOT, name)?, fs: self.container() })
+    }
+}
+
+impl<'a> FsDir<'a> {
+    pub(crate) fn subdir(self, name: &CStr) -> Option<Self> {
+        Some(FsDir { dir: self.dir.subdir(name)?, fs: self.fs })
+    }
+
+    /// A file of the filesystem's.
+    pub(crate) fn file<F: DebugFile<Obj = Fs>>(self, name: &CStr) {
+        unsafe { self.dir.file::<F>(name, self.fs) }
+    }
+
+    /// A file of @obj, placed in the filesystem - this one, checked.
+    pub(crate) fn file_of<F: DebugFile>(self, name: &CStr, obj: &F::Obj)
+    where
+        F::Obj: Contained<Parent = Fs>,
+    {
+        assert!(core::ptr::eq(obj.container(), self.fs), "a debugfs file of another filesystem's");
+        unsafe { self.dir.file::<F>(name, obj) }
+    }
+}
+
 pub fn debug_exit(fs: &Fs) {
-    drop(unsafe { (*fs.as_ptr()).fs_debug_dir.take() });
+    fs.fs_debug_dir.dir.exit();
 }
 
 /// bcachefs/<fs>/: named by the external UUID if the filesystem has ever had
@@ -447,22 +492,17 @@ pub fn debug_init(fs: &Fs) {
         return;
     }
 
-    let Some(fs_dir) = DEBUG_ROOT.subdir(name.as_c_str()) else { return };
-    let dir = fs_dir.dir();
+    let Some(dir) = fs.fs_debug_dir.make(name.as_c_str()) else { return };
 
-    // SAFETY, for each file: the filesystem outlives them - debug_exit()
-    // removes them first
-    unsafe {
-        dir.file::<CachedBtreeNodes>(c"cached_btree_nodes", fs);
-        dir.file::<BtreeTransactions>(c"btree_transactions", fs);
-        dir.file::<JournalPins>(c"journal_pins", fs);
-        dir.file::<BtreeUpdates>(c"btree_updates", fs);
-        dir.file::<TransactionStats>(c"btree_transaction_stats", fs);
-        dir.file::<BtreeDeadlock>(c"btree_deadlock", fs);
-        dir.file::<BtreeNodeScan>(c"btree_node_scan", fs);
-        dir.file::<FsckDamagedPaths>(c"fsck_damaged_paths", fs);
-        dir.file::<WritePoints>(c"write_points", fs);
-    }
+    dir.file::<CachedBtreeNodes>(c"cached_btree_nodes");
+    dir.file::<BtreeTransactions>(c"btree_transactions");
+    dir.file::<JournalPins>(c"journal_pins");
+    dir.file::<BtreeUpdates>(c"btree_updates");
+    dir.file::<TransactionStats>(c"btree_transaction_stats");
+    dir.file::<BtreeDeadlock>(c"btree_deadlock");
+    dir.file::<BtreeNodeScan>(c"btree_node_scan");
+    dir.file::<FsckDamagedPaths>(c"fsck_damaged_paths");
+    dir.file::<WritePoints>(c"write_points");
 
     async_objs::debugfs_init(fs, dir);
 
@@ -472,16 +512,11 @@ pub fn debug_init(fs: &Fs) {
             let name = NAMES.get(bd.id.get() as usize).copied().unwrap_or(c"(unknown)");
             let Some(dir) = btrees.subdir(name) else { continue };
 
-            unsafe {
-                dir.file::<Keys>(c"keys", bd);
-                dir.file::<Formats>(c"formats", bd);
-                dir.file::<BfloatFailed>(c"bfloat-failed", bd);
-            }
+            dir.file_of::<Keys>(c"keys", bd);
+            dir.file_of::<Formats>(c"formats", bd);
+            dir.file_of::<BfloatFailed>(c"bfloat-failed", bd);
         }
     }
-
-    // SAFETY: filesystem init, before anything reads it
-    unsafe { (*fs.as_ptr()).fs_debug_dir = Some(fs_dir) };
 }
 
 pub fn debug_module_exit(m: &ModuleExit) {

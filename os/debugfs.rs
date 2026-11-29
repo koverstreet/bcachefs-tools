@@ -41,26 +41,39 @@ pub trait DebugFile: 'static {
 
 /* Directories */
 
-/// A directory, removed with everything in it when it's dropped.
-pub struct DebugDir(NonNull<Dentry>);
+/// A directory, made by init() in the root, removed with everything in it by
+/// exit() - or when it's dropped.
+pub struct DebugDir(AtomicPtr<Dentry>);
 
-unsafe impl Send for DebugDir {}
-unsafe impl Sync for DebugDir {}
-unsafe impl pin_init::ZeroableOption for DebugDir {}
+// null: not made
+unsafe impl pin_init::Zeroable for DebugDir {}
 
 /// A directory to make files and directories in: one a DebugDir has.
 #[derive(Clone, Copy)]
 pub struct Dir<'a>(NonNull<Dentry>, PhantomData<&'a DebugDir>);
 
 impl DebugDir {
-    pub fn dir(&self) -> Dir<'_> {
-        Dir(self.0, PhantomData)
+    pub const fn new() -> Self {
+        DebugDir(AtomicPtr::new(ptr::null_mut()))
+    }
+
+    /// Made as @name in @root - None, if it couldn't be, or the root wasn't.
+    pub fn init(&self, root: &DebugRoot, name: &CStr) -> Option<Dir<'_>> {
+        let dir = create_dir(name, Some(NonNull::new(root.0.load(Ordering::Acquire))?))?;
+        self.0.store(dir.as_ptr(), Ordering::Release);
+        Some(Dir(dir, PhantomData))
+    }
+
+    pub fn exit(&self) {
+        if let Some(dir) = NonNull::new(self.0.swap(ptr::null_mut(), Ordering::AcqRel)) {
+            remove_recursive(dir)
+        }
     }
 }
 
 impl Drop for DebugDir {
     fn drop(&mut self) {
-        remove_recursive(self.0)
+        self.exit()
     }
 }
 
@@ -90,12 +103,6 @@ impl DebugRoot {
     pub fn init(&self, name: &CStr) {
         let dir = create_dir(name, None).map_or(ptr::null_mut(), NonNull::as_ptr);
         self.0.store(dir, Ordering::Release);
-    }
-
-    /// None if it couldn't be made, or init() couldn't make the root.
-    pub fn subdir(&self, name: &CStr) -> Option<DebugDir> {
-        let root = NonNull::new(self.0.load(Ordering::Acquire))?;
-        create_dir(name, Some(root)).map(DebugDir)
     }
 
     /// Dir::file(), in the root: of something that lasts, as the root does

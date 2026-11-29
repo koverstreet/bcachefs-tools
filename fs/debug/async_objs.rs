@@ -134,7 +134,8 @@ use crate::data::{read::Rbio, update_task::Update};
 use crate::debug::async_objs::{AsyncObj, AsyncObjList};
 use crate::errcode::BchError;
 use crate::fs::Fs;
-use crate::os::debugfs::{DebugFile, DebugOut, Dir};
+use crate::debug::debug::FsDir;
+use crate::os::debugfs::{DebugFile, DebugOut};
 use crate::util::{place::Contained, rcu, task::TaskRef, Printbuf};
 
 /// How a list's objects are shown: of the list's kind, read under RCU.
@@ -204,11 +205,10 @@ impl DebugFile for AsyncObjListFile {
 }
 
 /// debug_init()'s, in its directory @parent.
-pub(crate) fn debugfs_init(fs: &Fs, parent: Dir<'_>) {
+pub(crate) fn debugfs_init(fs: &Fs, parent: FsDir<'_>) {
     let Some(dir) = parent.subdir(c"async_objs") else { return };
     for (list, (name, _)) in fs.async_objs.iter().zip(LISTS) {
-        // SAFETY: debug_exit() removes them first
-        unsafe { dir.file::<AsyncObjListFile>(name, list) };
+        dir.file_of::<AsyncObjListFile>(name, list);
     }
 }
 }
