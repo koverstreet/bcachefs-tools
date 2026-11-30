@@ -219,10 +219,6 @@ pub struct JournalBuf {
     pub wait: AtomicPtr<FlushEntry>,
 }
 
-// its wait word only ever touched atomically, the rest had only as its
-// LockedBys and BufJset let their holders have it, on any thread
-unsafe impl Sync for JournalBuf {}
-
 impl JournalBuf {
     /// Its journal, as 'static: a buf is retired before its journal goes, and
     /// what it hands out of it goes no further than the buf's write.

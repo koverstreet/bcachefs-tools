@@ -99,6 +99,11 @@ pub struct SixLock {
     pub dep_map: LockdepMap,
 }
 
+// owner_stack is written by the intent lock's holder, and read only to print
+// who holds it
+#[cfg(CONFIG_BCACHEFS_DEBUG)]
+unsafe impl Sync for SixLock {}
+
 #[bch_enum(flags)]
 #[repr(u32)]
 pub enum SixLockInitFlags {

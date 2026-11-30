@@ -121,9 +121,6 @@ impl TearSafe for BkeyCachedKey {}
 
 crate::keyed_by_value!(BkeyCached, |ck| ck.key.get() => BkeyCachedKey);
 
-// what's shared is the entry lock's, published, or atomic
-unsafe impl Sync for BkeyCached {}
-
 fn btree_uses_pcpu_readers(id: Btree) -> bool {
     id == Btree::subvolumes
 }
