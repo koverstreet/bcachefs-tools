@@ -158,7 +158,7 @@ pub struct BtreeNode {
     #[init(BtreeBkeyCachedCommon::init(false, lock_flags, gfp))]
     pub c: BtreeBkeyCachedCommon,
 
-    pub hash_val: core::cell::UnsafeCell<u64>,
+    pub hash_val: Volatile<u64>,
 
     pub flags: AtomicBtreeNodeFlags,
     /*

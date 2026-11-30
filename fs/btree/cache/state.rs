@@ -19,18 +19,19 @@ use crate::util::{hash::GoldenRatio, projections::VolatileWriter, rcu::read_lock
 pub(crate) type NodeTable = Cuckoo<Entry<BtreeNode>, GoldenRatio>;
 
 // set_hash_val() writes it only while the node isn't in the table
-crate::keyed_by!(BtreeNode, |b| unsafe { &*b.hash_val.get() } => u64);
+crate::keyed_by_value!(BtreeNode, |b| b.hash_val.get() => u64);
 
 // what's shared is the node lock's, bc->lock's, or atomic
 unsafe impl Sync for BtreeNode {}
 
 impl BtreeNode {
     pub fn hash_val(&self) -> u64 {
-        unsafe { self.hash_val.get().read_volatile() }
+        self.hash_val.get()
     }
 
+    /// Under bc->lock: its one writer.
     fn set_hash_val(&self, _lists: &mut BtreeCacheGuard<'_>, v: u64) {
-        unsafe { self.hash_val.get().write_volatile(v) }
+        self.hash_val.set(v)
     }
 
     pub fn cache_state(&self, lists: &BtreeCacheGuard<'_>) -> State {
