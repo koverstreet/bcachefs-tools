@@ -13,6 +13,7 @@ use clap::Parser;
 use bcachefs_kernel::{btree, POS_MIN};
 use bcachefs_kernel::btree::{bkey::{AllTypes, AnyKey, BkeyP, BkeyS, FamilyVal}, read::BsetHolder};
 use bcachefs_kernel::data::inline_data::InlineDataMut;
+use bcachefs_kernel::posix::dirent_format::{Dirent, RawNames};
 use bcachefs_kernel::data::ptrs::Ptrs;
 use bcachefs_kernel::data::extents_format::{ExtentPtr, InlineDataCsum};
 use bcachefs_kernel::opts::{Opts, FsckErrOpt};
@@ -157,7 +158,8 @@ fn cmd_undump(cli: UndumpCli) -> Result<()> {
 ///
 ///  - inline data, any type: its data zeroed, and its checksum, if it has one,
 ///    set to none
-///  - dirent: d_inum(8), d_type(1), d_name — fill with 'X'
+///  - dirent: its names - both, casefolded - filled with 'X', their lengths
+///    and padding kept
 ///
 /// What the write path should do to each buffer before dumping it.
 #[derive(Clone, Copy)]
@@ -220,10 +222,14 @@ fn sanitize_val(fs: &Fs, mut k: BkeyS<'_, FamilyVal<AllTypes, Unvalidated>>, opt
             true
         }
         DIRENT if opts.sanitize && opts.sanitize_filenames => {
-            let val = k.val_bytes_mut();
-            if val.len() > 9 {
-                val[9..].fill(b'X');
-            }
+            let Some(d) = k.arm::<Dirent>() else { return false };
+            let raw = RawNames::new(d.as_sc());
+            let (casefold, len) = (raw.casefold, raw.name_len + raw.cf_len);
+
+            let v = d.into_v_mut();
+            let names = if casefold { &mut v.casefold_mut().d_names } else { &mut v.plain_mut().d_name };
+            let len = len.min(names.len());
+            names[..len].fill(b'X');
             true
         }
         _ => false,
