@@ -42,18 +42,21 @@ const ACTIVE: usize = NUM_ACTIVE_POLL_OLDSTATE;
 /// Those readers are fine with what they find, until a grace period after its
 /// free: the T, or another made there since.
 pub unsafe trait RcuRealloc: HasRcuHead + Sized {
-    /// Whether this one, freed - and not dropped till its grace period's over
-    /// - can be reused yet: if true, it's claimed. Called under the CPU's
-    /// lock: mustn't sleep. One dropped at its free is memory, any alloc()'s.
-    fn try_claim(&self) -> bool {
-        true
-    }
+    /// What claiming one holds: its lock, say.
+    type Claim<'a> where Self: 'a;
+
+    /// This one, freed - and not dropped till its grace period's over -
+    /// claimed, if it can be reused yet. Called under the CPU's lock:
+    /// mustn't sleep. One dropped at its free is memory, any alloc()'s, and
+    /// never asked.
+    fn try_claim(&self) -> Option<Self::Claim<'_>>;
 }
 
 /// What alloc() gives: a T freed and claimed, still made - readers from before
-/// its free may be in it - or memory for one.
+/// its free may be in it - with its claim, or memory for one. Either is had
+/// till it's freed.
 pub enum Allocated<'p, 'f, T: RcuRealloc, A: Alloc> {
-    Made(NonNull<T>),
+    Made(&'p T, T::Claim<'p>),
     Uninit(Uninit<'p, 'f, T, A>),
 }
 
@@ -64,11 +67,11 @@ pub struct Uninit<'p, 'f, T: RcuRealloc, A: Alloc> {
     p:       NonNull<T>,
 }
 
-impl<T: RcuRealloc, A: Alloc> Uninit<'_, '_, T, A> {
+impl<'p, T: RcuRealloc, A: Alloc> Uninit<'p, '_, T, A> {
     /// The T @init makes there: failing, the memory's given back.
-    pub fn init<E>(self, init: impl PinInit<T, E>) -> Result<NonNull<T>, E> {
+    pub fn init<E>(self, init: impl PinInit<T, E>) -> Result<&'p T, E> {
         unsafe { init_at(init, self.p.as_ptr()) }?;
-        Ok(self.into_raw())
+        Ok(unsafe { self.into_raw().as_ref() })
     }
 
     /// The memory, for what writes a T there itself.
@@ -568,9 +571,15 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     /// The first of @p's items claimed, dequeued: most recent radix-tree
     /// entries first, then oldstate lists. One dropped at its free is memory:
     /// any is claimed; one still made is, if T::try_claim() claims it.
-    fn claim(&self, p: &Pcpu<'f, T, A>) -> Option<NonNull<T>> {
+    fn claim(&self, p: &Pcpu<'f, T, A>) -> Option<Allocated<'_, 'f, T, A>> {
+        let mut claim = None;
         let mut claimed = |raw: Raw| {
-            <T as RcuFreeing>::drops_at_free() || unsafe { from_raw::<T>(raw).as_ref() }.try_claim()
+            if <T as RcuFreeing>::drops_at_free() {
+                return true;
+            }
+            let t = unsafe { from_raw::<T>(raw).as_ref() };
+            claim = t.try_claim().map(|c| (t, c));
+            claim.is_some()
         };
         let mut s = p.lock.lock();
 
@@ -579,7 +588,10 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
             None => s.lists.iter_mut().find_map(|l| l.remove_where(&mut claimed))?,
         };
         p.nr.fetch_sub(1, Relaxed);
-        Some(unsafe { from_raw(raw) })
+        Some(match claim {
+            Some((t, claim)) => Allocated::Made(t, claim),
+            None => Allocated::Uninit(Uninit { pending: self, p: unsafe { from_raw(raw) } }),
+        })
     }
 
     /// A T, or memory for one: one freed and claimed from this CPU, else fresh
@@ -592,18 +604,13 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     fn alloc_from(&self, fresh: impl FnOnce(&A) -> Result<NonNull<[u8]>, AllocError>)
         -> Result<Allocated<'_, 'f, T, A>, AllocError>
     {
-        let claimed = |p: NonNull<T>| match <T as RcuFreeing>::drops_at_free() {
-            true  => Allocated::Uninit(Uninit { pending: self, p }),
-            false => Allocated::Made(p),
-        };
-
-        if let Some(p) = self.claim(self.pcpu().raw_this_cpu()) {
-            return Ok(claimed(p));
+        if let Some(a) = self.claim(self.pcpu().raw_this_cpu()) {
+            return Ok(a);
         }
         if let Ok(p) = fresh(self.backing()) {
             return Ok(Allocated::Uninit(Uninit { pending: self, p: p.cast() }));
         }
-        self.pcpu().each_cpu().find_map(|p| self.claim(p)).map(claimed).ok_or(AllocError)
+        self.pcpu().each_cpu().find_map(|p| self.claim(p)).ok_or(AllocError)
     }
 
     /// The Allocator's alloc(): @layout, if it's within T's - memory, as T
@@ -781,7 +788,9 @@ impl<T: RcuRealloc + 'static> HasRcuHead for Pooled<T> {
 
 // as reusable as its T
 unsafe impl<T: RcuRealloc + 'static> RcuRealloc for Pooled<T> {
-    fn try_claim(&self) -> bool {
+    type Claim<'a> = T::Claim<'a> where Self: 'a;
+
+    fn try_claim(&self) -> Option<T::Claim<'_>> {
         self.0.t.try_claim()
     }
 }

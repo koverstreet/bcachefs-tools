@@ -166,30 +166,27 @@ pub(crate) struct Cached<const PCPU: bool> {
 }
 
 unsafe impl<const PCPU: bool> RcuRealloc for Cached<PCPU> {
+    type Claim<'a> = SixHold<'a>;
+
     /*
      * Claimed by taking its intent+write locks: only if the lock is idle (no
      * SRCU readers still using it), so it can be reused without blocking.
      * Called under p->lock; six_trylock is safe there (atomic ops only).
      */
-    fn try_claim(&self) -> bool {
-        bkey_cached_trylock(&self.ck)
-            .map(|ck| ck.into_parts().1.into_raw())
-            .is_some()
+    fn try_claim(&self) -> Option<SixHold<'_>> {
+        bkey_cached_trylock(&self.ck).map(|ck| ck.into_parts().1)
     }
 }
 
 impl<const PCPU: bool> Cached<PCPU> {
-    /// One made of fresh memory, and claimed, as a freed one is.
+    /// One made of fresh memory.
     fn new() -> impl PinInit<Self, BchError> {
         let flags = if PCPU {
             SixLockInitFlags::pcpu
         } else {
             SixLockInitFlags::empty()
         };
-        pin_init!(Self { ck <- BkeyCached::init(flags) }? BchError).pin_chain(|ck| {
-            assert!(ck.try_claim(), "a fresh entry, its claim refused");
-            Ok(())
-        })
+        pin_init!(Self { ck <- BkeyCached::init(flags) }? BchError)
     }
 }
 
@@ -453,11 +450,14 @@ impl<'a, const PCPU: bool> NewEntry<'a, PCPU> {
         let enomem = || BchError::from(Errcode::ENOMEM_btree_key_cache_create);
 
         t.allocate_dropping_locks_in(paths, || {
-            let ck = match pending.alloc().map_err(|_| enomem())? {
-                Allocated::Made(ck) => ck,
-                Allocated::Uninit(m) => m.init(Cached::new())?,
+            let (ck, held) = match pending.alloc().map_err(|_| enomem())? {
+                Allocated::Made(ck, held) => (ck, held),
+                Allocated::Uninit(m) => {
+                    let ck = m.init(Cached::new())?;
+                    (ck, ck.try_claim().expect("a fresh entry, its claim refused"))
+                }
             };
-            let mut ck = NewEntry { pending, ck: Some(unsafe { claimed(ck.cast()) }) };
+            let mut ck = NewEntry { pending, ck: Some(LockedEntry::new(&ck.ck, held)) };
             let k = key_buf(key_u64s).ok_or_else(enomem)?;
             ck.ck.as_mut().expect("a new entry").contents_mut().k = Some(k);
             Ok(ck)
@@ -477,15 +477,6 @@ impl<const PCPU: bool> Drop for NewEntry<'_, PCPU> {
         drop(held);
         unsafe { self.pending.free(NonNull::from(ck).cast()) }
     }
-}
-
-/// A claimed entry's hold, as Cached's try_claim() left it.
-///
-/// # Safety
-/// @ck was just claimed, and is had for 'a.
-unsafe fn claimed<'a>(ck: NonNull<BkeyCached>) -> LockedEntry<'a> {
-    let ck: &'a BkeyCached = unsafe { ck.as_ref() };
-    LockedEntry::new(ck, unsafe { SixHold::from_raw(&ck.c.lock, SIX_LOCK_write) })
 }
 
 impl BtreeTrans<'_> {

@@ -196,7 +196,14 @@ crate::has_bio!(Rbio<B>, bio, owns B where B: BioOwns);
 
 // a fragment's bio's: readers only print it - as the rbio it is now, if it's
 // been handed out again
-unsafe impl<B: BioOwns> RcuRealloc for Rbio<B> {}
+unsafe impl<B: BioOwns> RcuRealloc for Rbio<B> {
+    // dropped at its free: memory, claimed by taking it
+    type Claim<'a> = () where Self: 'a;
+
+    fn try_claim(&self) -> Option<()> {
+        Some(())
+    }
+}
 
 impl<B: BioOwns> core::ops::Deref for Rbio<B> {
     type Target = RbioHdr;
