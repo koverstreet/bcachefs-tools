@@ -21,9 +21,9 @@ use crate::journal::read::journal_pos_from_member_info_set;
 use crate::journal::validate::{journal_entry_to_text, journal_entry_validate};
 use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::{Le32, Le64};
-use crate::util::alloc::Vec;
-use crate::util::vstructs::{bytes_of_mut, cast_plain_slice_mut, plain_bytes, plain_bytes_mut,
-    unvalidated_mut, ArmRef, Head, Unsized, Unvalidated, Validated};
+use crate::util::alloc::{Box, Global};
+use crate::util::vstructs::{bytes_of_mut, cast_plain_slice_mut, unvalidated_mut, ArmRef, Head, Unvalidated,
+    Validated};
 use crate::util::{Printbuf, ToText};
 use crate::{fsck_err, message, mustfix_fsck_err_on, prt};
 
@@ -73,21 +73,10 @@ fn validate_late(fs: &Fs, version: MetadataVersion, big_endian: bool, f: &mut Se
     Ok(())
 }
 
-/// A copy of the clean section, validated: recovery's, which uses it after
-/// sb_lock is dropped and the superblock may have changed.
-pub(crate) struct CleanSection(Vec<u64>);
-
-impl core::ops::Deref for CleanSection {
-    type Target = Section;
-
-    fn deref(&self) -> &Section {
-        let b = plain_bytes(&self.0[..]);
-        unsafe { &*Section::from_raw(b.as_ptr(), b.len()) }
-    }
-}
-
 impl Fs {
-    pub(crate) fn read_superblock_clean(&self) -> Result<CleanSection, BchError> {
+    /// A copy of the clean section, validated: recovery's, which uses it after
+    /// sb_lock is dropped and the superblock may have changed.
+    pub(crate) fn read_superblock_clean(&self) -> Result<Box<Section>, BchError> {
         let mut sb = self.sb_lock();
         let (version, big_endian) = (sb.sb().version.get(), sb.sb().big_endian());
 
@@ -100,15 +89,11 @@ impl Fs {
             return Err(Errcode::invalid_sb_clean.into());
         };
 
-        let bytes = f.as_bytes();
-        let mut copy = Vec::from_elem(0u64, bytes.len() / size_of::<u64>())
+        let mut clean = Box::try_clone_from_ref_in(f, Global)
             .map_err(|_| BchError::from(Errcode::ENOMEM_read_superblock_clean))?;
-        let b = plain_bytes_mut(&mut copy[..]);
-        b.copy_from_slice(bytes);
-        let clean = unsafe { &mut *Section::from_raw_mut(b.as_mut_ptr(), b.len()) };
-        validate_late(self, version, big_endian, clean, false)?;
+        validate_late(self, version, big_endian, &mut clean, false)?;
 
-        Ok(CleanSection(copy))
+        Ok(clean)
     }
 }
 
