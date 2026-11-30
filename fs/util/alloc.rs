@@ -10,7 +10,9 @@ pub use crate::os::alloc_tag::AllocTag;
 pub use core::alloc::{AllocError, Allocator};
 
 use core::alloc::Layout;
+use core::marker::Unsize;
 use core::mem::MaybeUninit;
+use core::ops::CoerceUnsized;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
 use crate::errcode::{BchError, Errcode};
@@ -358,6 +360,8 @@ unsafe impl<T: ?Sized + Sync, A: Alloc + Sync> Sync for Box<T, A> {}
 
 // None is its pointer null - zeroed - whatever the rest are
 unsafe impl<T: ?Sized, A: Alloc> ZeroableOption for Box<T, A> {}
+
+impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Alloc> CoerceUnsized<Box<U, A>> for Box<T, A> {}
 
 impl<T, A: Alloc> Box<T, A> {
     /// @init's T, in place: pin-init's try_init(), in @alloc.
