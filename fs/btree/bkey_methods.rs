@@ -27,11 +27,11 @@
 //! enum-coded field the codeword's name.
 
 use core::fmt;
-use crate::btree::{bkey::{prelude::*, AnyKey, BkeyP, BkeyS, BkeySC}, bkey_buf::copy_key,
+use crate::btree::{bkey::{prelude::*, AnyKey, BkeyI, BkeyP, BkeyS, BkeySC}, bkey_buf::copy_key,
     iter::{NoRoom, TransBkey}};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data_structures::dst_room::DstRoom;
-use crate::format::{Bkey, BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
+use crate::format::{BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
 use crate::fs::Fs;
 use crate::posix::{dirent, inode::{self, InodeUnpacked}};
 use crate::snapshots::format::{SnapshotState, SubvolumeState};
@@ -126,18 +126,15 @@ fn write<'p>(buf: &mut [u8], field: &'p str, target: &FieldRef, v: u64)
 impl TransBkey<'_, '_> {
     /// Made an error key, saying @err if the filesystem's version allows it:
     pub fn set_error(&mut self, fs: &Fs, err: ErrorKeyReason) {
-        assert!(self.as_u64s().len() * 8 >= size_of::<Bkey>() + size_of::<Error>(),
-                "no room in the key's buffer for an error key");
-        self.k_mut().set_key_type(BkeyType::error);
-
         if fs.request_incompat_feature(
             MetadataVersion::extented_key_type_error).is_ok() {
-            self.k_mut().set_val_bytes(size_of::<Error>());
-            let v = self.val_bytes_mut();
-            v.fill(0);
-            v[core::mem::offset_of!(Error, repr.err)] = err.0 as u8;
+            let mut e = BkeyI::<Error>::new_at(self.k());
+            e.v.err = err.0 as u8;
+            self.reassemble((&e).into()).unwrap_or_else(|e| panic!("an error key: {e}"));
         } else {
-            self.k_mut().set_val_bytes(0);
+            let k = self.k_mut();
+            k.set_key_type(BkeyType::error);
+            k.set_val_bytes(0);
         }
     }
 }

@@ -307,6 +307,13 @@ impl<V: BkeyWhole> BkeyI<V> {
         BkeyI { k, v: V::zeroed() }
     }
 
+    /// One where @k is: @k's header, but for its type and length - what C
+    /// does to a key, changing its type in place.
+    pub fn new_at(k: &Bkey) -> Self {
+        let new = Self::new();
+        BkeyI { k: Bkey { u64s: new.k.u64s, type_: new.k.type_, ..*k }, ..new }
+    }
+
     /// One at @p.
     pub fn at(p: Bpos) -> Self {
         let mut k = Self::new();

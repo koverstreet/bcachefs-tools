@@ -117,8 +117,7 @@ impl BkeyOps for Error {
     /// Why it's an error: none in a value from before there was a reason.
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Error<Unvalidated>>) {
-        let err = k.val_bytes().get(core::mem::offset_of!(Error, repr.err)).copied().unwrap_or(0);
-        ToText::to_text(&ErrorKeyReason(err.into()), out)
+        ToText::to_text(&ErrorKeyReason(k.v().err().into()), out)
     }
 }
 
