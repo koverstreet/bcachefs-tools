@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::alloc::Layout;
 use core::ptr::NonNull;
 use crate::btree::cache::state::state_hashed;
 use crate::btree::cache::OwnedNode;
@@ -10,11 +9,11 @@ use crate::btree::node::{BtreeNode, NodeContents};
 use crate::errcode::{BchError, Errcode};
 use crate::format::btree_node;
 use crate::fs::Fs;
-use crate::locking::{six::{six_lock_exit, SixLockInitFlags}, MemallocFlags};
+use crate::locking::{six::SixLockInitFlags, MemallocFlags};
 use crate::os::{bio::MapBuf, kernel::{account_reclaimed, is_vmalloc_addr}};
-use crate::util::alloc::{flags, kfree, kv_layout, AllocGfp, AllocTag, Allocator, Flags, Global, KVmalloc,
+use crate::util::alloc::{flags, kv_layout, AllocGfp, AllocTag, Allocator, Flags, Global, KVmalloc,
     Vmalloc, WithFlags};
-use crate::util::maybe_rcu_alloc::alloc_at;
+use crate::util::maybe_rcu_alloc::RcuFreeing;
 use cstruct_macros::MaybeZeroable;
 
 /// The bounce pool's elements, kvmalloc()'d as a bounce buffer is: accounted
@@ -266,7 +265,7 @@ pub(super) fn cache_node_struct_alloc(fs: &Fs, pcpu_read_locks: bool, gfp: Flags
     };
 
     let flags = if pcpu_read_locks { SixLockInitFlags::pcpu } else { SixLockInitFlags::empty() };
-    let b = alloc_at::<_, Global, BchError>(BtreeNode::init(fs, slot, flags, gfp), gfp).ok()?;
+    let b = <BtreeNode as RcuFreeing>::alloc::<Global, BchError>(BtreeNode::init(fs, slot, flags, gfp), gfp).ok()?;
     let b = unsafe { cached_node(fs, b.as_ptr()) };
     b.listed.publish();
     Some(b)
@@ -285,18 +284,15 @@ pub(crate) fn node_mem_alloc(fs: &Fs) -> Option<OwnedNode> {
     Some(n)
 }
 
-/// A node of the cache's freed, off bc->nodes: its buffers already are.
+/// A node of the cache's freed - its drop takes it off bc->nodes - its
+/// buffers already.
 ///
 /// # Safety
 /// @b is ours alone, nothing uses it after, and it's on no list - and nothing
 /// walks bc->nodes, which could still find it: the cache's are only freed at
 /// exit.
 pub unsafe fn node_mem_free(b: NonNull<BtreeNode>) {
-    unsafe {
-        (*b.as_ptr()).listed.unlist();
-        six_lock_exit((&raw mut (*b.as_ptr()).c.lock).cast());
-        kfree(b.cast(), Layout::new::<BtreeNode>());
-    }
+    unsafe { <BtreeNode as RcuFreeing>::free(b, &Global) }
 }
 
 /// @b's buffer swapped, @old for @new: the cache counts the vmalloc'd of its
