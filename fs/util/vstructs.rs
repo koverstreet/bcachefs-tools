@@ -1548,6 +1548,15 @@ where
         ret
     }
 
+    /// @f on the first entry, as try_for_each_shrink()'s on each.
+    pub fn shrink_front<R>(&mut self, f: impl FnOnce(&mut ListElem<'_, E, Exact, B>) -> R) -> R {
+        let (ret, len, shrunk) = self.shrink_at(0, f);
+        let end = self.words.elems().len();
+        self.words.elems_mut().copy_within(len..end, shrunk);
+        self.words.truncate(end - (len - shrunk));
+        ret
+    }
+
     /// @f on the entry at word @at, in a room of its own u64s, and its u64s
     /// before and after.
     fn shrink_at<R>(&mut self, at: usize, f: impl FnOnce(&mut ListElem<'_, E, Exact, B>) -> R) -> (R, usize, usize) {

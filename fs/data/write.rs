@@ -1001,10 +1001,8 @@ fn write_index_default(op: &mut Op, mut flush: Option<&mut Option<Flush<'_>>>) -
         if bkey_ge(next, k.k().p) {
             op.insert_keys.pop_front();
         } else {
-            // in place: a direct data key's cut leaves its u64s, so the keys
-            // after it stay where they are
-            let k = op.insert_keys.front_mut().expect("an index update with no keys");
-            crate::data::extents::cut_front_s(fs, next, BkeyS::from(k));
+            // an inline data key's cut shrinks it
+            op.insert_keys.shrink_front(|mut k| crate::data::extents::cut_front_s(fs, next, k.as_s()));
         }
 
         if op.insert_keys.is_empty() {

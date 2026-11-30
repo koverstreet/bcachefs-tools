@@ -74,16 +74,18 @@ impl<const N: usize> Keylist<N> {
         self.iter().next()
     }
 
-    pub fn front_mut(&mut self) -> Option<&mut BkeyI> {
-        self.iter_mut().next()
-    }
-
     /// @f on each key, where it is, which it may shrink, the keys after it
     /// moving down - stopping at @f's error, the keys it hadn't reached moved
     /// down too.
     pub fn try_for_each_shrink<E>(&mut self, mut f: impl FnMut(KeylistKey<'_, N>) -> Result<(), E>)
                                   -> Result<(), E> {
         self.0.try_for_each_shrink(|k| f(TransBkey::from_cursor(k.reborrow())))
+    }
+
+    /// @f on the front key, as try_for_each_shrink()'s on each.
+    pub fn shrink_front<R>(&mut self, f: impl FnOnce(KeylistKey<'_, N>) -> R) -> R {
+        assert!(!self.is_empty(), "editing the front of an empty keylist");
+        self.0.shrink_front(|k| f(TransBkey::from_cursor(k.reborrow())))
     }
 
     /// The rest of the keys move down.
@@ -236,23 +238,33 @@ mod tests {
         });
     }
 
-    /// A key shrunk in place, as dropping a pointer does, takes only the
-    /// u64s it says after: the keys after it move down to it.
-    #[test]
-    fn a_key_shrunk_in_place_moves_the_rest_down() {
+    /// Keys at 1 and 2, of 3 and 2 u64s of value; the first shrunk in place
+    /// by @shrink, as dropping a pointer or cutting inline data does: it
+    /// takes only the u64s it says after, and the key after it moves down.
+    fn shrunk_first(shrink: impl FnOnce(&mut Keylist<0>)) {
         let mut l = Keylist::<0>::new();
         push(&mut l, 1, 3);
         push(&mut l, 2, 2);
 
-        l.try_for_each_shrink(|mut k| {
-            if k.k().p.offset == 1 {
-                k.set_val_u64s(1).unwrap();
-            }
-            Ok::<_, ()>(())
-        }).unwrap();
+        shrink(&mut l);
 
         let keys: std::vec::Vec<_> = l.iter().map(|k| (k.k.p.offset, usize::from(k.k.u64s))).collect();
         assert_eq!(keys, [(1, BKEY_U64S + 1), (2, BKEY_U64S + 2)]);
         assert_eq!(l.u64s(), 2 * BKEY_U64S + 3);
+    }
+
+    #[test]
+    fn a_key_shrunk_in_place_moves_the_rest_down() {
+        shrunk_first(|l| l.try_for_each_shrink(|mut k| {
+            if k.k().p.offset == 1 {
+                k.set_val_u64s(1).unwrap();
+            }
+            Ok::<_, ()>(())
+        }).unwrap());
+    }
+
+    #[test]
+    fn the_front_key_shrunk_in_place_moves_the_rest_down() {
+        shrunk_first(|l| l.shrink_front(|mut k| k.set_val_u64s(1).unwrap()));
     }
 }
