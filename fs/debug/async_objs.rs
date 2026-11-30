@@ -96,13 +96,13 @@ impl<T: AsyncObj + 'static> DebugFile for ListFile<T> {
 
         let mut next = 0;
         out.print_each(|out| {
-            let rcu = rcu::read_lock();
-            let Some((idx, obj)) = list.items_from(next, &rcu).next() else {
+            let _rcu = rcu::read_lock();
+            // AsyncObj's - but see the XXX
+            let Some((idx, obj)) = unsafe { list.items_from_unguarded(next) }.next() else {
                 return Ok(false);
             };
 
-            // SAFETY: AsyncObj's - but see the XXX
-            unsafe { obj.as_ref() }.to_text(out, fs);
+            obj.to_text(out, fs);
             next = idx + 1;
             Ok(true)
         }).await

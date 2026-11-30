@@ -17,7 +17,7 @@ use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
 use crate::journal::pins::{JournalPinType::JOURNAL_PIN_TYPE_key_cache, PinHolder};
 use crate::locking::six::SixLockType::SIX_LOCK_intent;
-use crate::util::{alloc::{flags, Vec}, rcu::read_lock};
+use crate::util::alloc::{flags, Vec};
 use crate::{fs_fatal_error, prt};
 
 /*
@@ -254,7 +254,7 @@ impl Fs {
 
         /*
          * Preallocate enough up front for the common case (no concurrent
-         * dirties); on push failure under rcu we just flush what we have and
+         * dirties); on push failure we just flush what we have and
          * walk again to find the rest.
          */
         keys.reserve(bc.nr_dirty.load(Relaxed) as usize + 64)
@@ -264,18 +264,14 @@ impl Fs {
             let mut full = false;
             keys.clear();
 
-            {
-                let rcu = read_lock();
+            for (_, ck) in bc.keys_from(0, &srcu) {
+                if !ck.dirty() {
+                    continue;
+                }
 
-                for (_, ck) in bc.keys_from(0, &rcu, &srcu) {
-                    if !ck.dirty() {
-                        continue;
-                    }
-
-                    if keys.push_gfp(ck.key.get(), flags::NOWAIT | flags::NOWARN).is_err() {
-                        full = true;
-                        break;
-                    }
+                if keys.push_gfp(ck.key.get(), flags::NOWAIT | flags::NOWARN).is_err() {
+                    full = true;
+                    break;
                 }
             }
 

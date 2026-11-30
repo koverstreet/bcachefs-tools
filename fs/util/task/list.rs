@@ -4,6 +4,7 @@
 //! finishes, for debugfs to walk. A task's memory is freed a grace period
 //! after it's done, so the walk, under RCU, can read what it finds.
 
+use core::ptr::NonNull;
 use crate::data_structures::fast_list::{FastList, Listed};
 use crate::errcode::BchError;
 use crate::locking::MemallocFlags;
@@ -45,7 +46,7 @@ impl TaskList {
     }
 
     pub fn items_from<'g>(&'g self, idx: usize, rcu: &'g ReadGuard) -> impl Iterator<Item = (usize, TaskRef)> + 'g {
-        self.list.items_from(idx, rcu).map(|(idx, task)| (idx, TaskRef(task)))
+        self.list.items_from(idx, rcu).map(|(idx, task)| (idx, TaskRef(NonNull::from(task))))
     }
 
     /// Before the list goes: a task comes off it as it finishes, after its

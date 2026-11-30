@@ -18,21 +18,24 @@
 //! have been refilled meanwhile: what doesn't fit goes back to the IDA, and
 //! the cache, full, has a slot to give.
 //!
-//! The walk is items_from(): under RCU, the slots read as they change. set()
-//! publishes the item with a release, which items_from()'s acquire pairs
-//! with; remove() is a plain store of NULL.
+//! A slot is an RcuPtr: set() publishes the item - a build error unless it's
+//! freed a grace period on, as its Listed makes it - and remove() takes it
+//! out. The walk is items_from(): under RCU, the slots read as they change,
+//! the items had for the read lock.
 
 use core::iter;
 use core::mem::ManuallyDrop;
 use core::pin::Pin;
+use core::ops::Deref;
 use core::ptr::{null_mut, NonNull};
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Relaxed};
 use crate::data_structures::{array_vec::ArrayVec, genradix::{self, SharedGenRadix}, ida::Ida};
 use crate::errcode::BchError;
 use crate::os::percpu::{IrqGuard, PerCpu};
-use crate::util::{alloc::AllocError, place::{Contained, Placed}, rcu::{Detach, DetachMember, FreeAnytime, ReadGuard}};
+use crate::util::{alloc::AllocError, maybe_rcu_alloc::RcuFreeing, place::{Contained, Placed}, projections::Publish,
+    rcu::{Detach, DetachMember, FreeAnytime, ReadGuard, RcuPtr, RcuPtrWriter}};
 use crate::warn_on;
-use cstruct_macros::MaybeZeroable;
+use cstruct_macros::{MaybeZeroable, NonZeroWord};
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit, Zeroable};
 
 #[repr(C)]
@@ -40,22 +43,42 @@ use pin_init::{pin_data, pin_init, pinned_drop, PinInit, Zeroable};
 #[derive(MaybeZeroable)]
 pub struct FastList<T> {
     /* the items, by slot: allocated by any CPU at once */
-    pub items: SharedGenRadix<Item<T>>,
+    items: SharedGenRadix<Item<T>>,
     #[pin]
-    pub slots_allocated: Ida,
+    slots_allocated: Ida,
     buffer: PerCpu<Cache>,
+}
+
+/// A listed item, as its slot holds it: made by its Listed alone, of what
+/// it's placed in.
+#[repr(transparent)]
+#[derive(NonZeroWord)]
+struct ItemPtr<T>(NonNull<T>);
+
+// a pointer, as an AtomicPtr is: what's reached through it is items_from()'s
+// to say - T: Sync - or its unguarded caller's
+unsafe impl<T> Send for ItemPtr<T> {}
+unsafe impl<T> Sync for ItemPtr<T> {}
+
+impl<T> Deref for ItemPtr<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // what a Listed's in: freed a grace period after it's out of its slot
+        unsafe { self.0.as_ref() }
+    }
 }
 
 /// A slot's item: other CPUs change it as it's read.
 #[repr(transparent)]
-pub struct Item<T>(AtomicPtr<T>);
+struct Item<T>(RcuPtr<ItemPtr<T>>);
 
-// SAFETY: zeroed is null, no item
+// zeroed is None, no item
 unsafe impl<T> Zeroable for Item<T> {}
 
 // genradix_entry!()'s, which can't size a generic leaf: every Item is a pointer
 impl<T> genradix::Entry for Item<T> {
-    type Leaf = [Item<T>; genradix::NODE_SIZE / size_of::<AtomicPtr<()>>()];
+    type Leaf = [Item<T>; genradix::NODE_SIZE / size_of::<NonNull<()>>()];
 }
 
 /// What a refill gets, and a full cache spills: half of it.
@@ -83,22 +106,30 @@ impl<T> FastList<T> {
         }
     }
 
-    /// @idx's slot: get_idx() allocated its node.
-    fn slot(&self, idx: u32) -> &AtomicPtr<T> {
-        &self.items.get(idx as usize).expect("a fast_list slot get_idx() didn't allocate").0
+    /// @idx's slot, to write: its index is one Listed's alone, and get_idx()
+    /// allocated its node.
+    fn slot(&self, idx: u32) -> &RcuPtrWriter<ItemPtr<T>> {
+        let slot = &self.items.get(idx as usize).expect("a fast_list slot get_idx() didn't allocate").0;
+        unsafe { slot.writer() }
     }
 
     /// The items from slot @idx on, with their slots. Other CPUs change the
-    /// slots as it's read: each is read once, atomically.
-    ///
-    /// XXX: an item is only safe to use if it's freed a grace period after
-    /// removal, and nothing here says so. Next: items &'g T, with an unsafe
-    /// marker on T the owner asserts that with. async_objs' items don't hold to
-    /// it today: see debug/async_objs.rs.
-    pub fn items_from<'g>(&'g self, idx: usize, _rcu: &'g ReadGuard)
-        -> impl Iterator<Item = (usize, NonNull<T>)> + 'g
+    /// slots as it's read: each is read once.
+    pub fn items_from<'g>(&'g self, idx: usize, rcu: &'g ReadGuard) -> impl Iterator<Item = (usize, &'g T)> + 'g
+    where
+        T: Sync,
     {
-        self.items.iter_from(idx).filter_map(|(i, slot)| NonNull::new(slot.0.load(Acquire)).map(|item| (i, item)))
+        self.items.iter_from(idx).filter_map(move |(i, slot)| slot.0.read(rcu).map(|item| (i, item)))
+    }
+
+    /// items_from(), for items kept by something besides RCU, or read by
+    /// what T being Sync doesn't say.
+    ///
+    /// # Safety
+    /// What's listed stays valid while it's used - its owner's lifetime,
+    /// another grace period's read lock - and isn't written as it's read.
+    pub unsafe fn items_from_unguarded(&self, idx: usize) -> impl Iterator<Item = (usize, &T)> {
+        self.items.iter_from(idx).filter_map(|(i, slot)| unsafe { slot.0.unguarded() }.map(|item| (i, item)))
     }
 
     /// A new slot from the IDA, its radix node allocated.
@@ -148,17 +179,12 @@ impl<T> FastList<T> {
         self.free_slots(spill);
     }
 
-    /// @item in slot @idx, a Slot's into_idx().
-    fn set(&self, idx: u32, item: NonNull<T>) {
-        self.slot(idx).store(item.as_ptr(), Release);
-    }
-
     /// Empties slot @idx, and gives it back.
     fn remove(&self, idx: u32) {
         if idx == 0 {
             return;
         }
-        self.slot(idx).store(null_mut(), Relaxed);
+        self.slot(idx).take();
         self.put_idx(idx);
     }
 
@@ -200,15 +226,7 @@ pub struct Slot<'l, T> {
 }
 
 impl<T> Slot<'_, T> {
-    /// @item in it: its index, for remove().
-    fn set(self, item: NonNull<T>) -> u32 {
-        let list = self.list;
-        let idx = self.into_idx();
-        list.set(idx, item);
-        idx
-    }
-
-    /// Its index, the slot kept, for a Listed to set() or remove() it by.
+    /// Its index, the slot kept, for a Listed to publish() or remove() by.
     fn into_idx(self) -> u32 {
         ManuallyDrop::new(self).idx
     }
@@ -221,10 +239,9 @@ impl<T> Drop for Slot<'_, T> {
 }
 
 /// An item's place on a list: a field of it, placed, so what goes on the list
-/// is what it's in - which it makes !FreeAnytime, freed a grace period after
-/// it's off, as the list's walk under RCU needs. Off by unlist(), or as what
-/// it's in is freed: by its Detach, before the grace period, for what's
-/// dropped after it - else by its drop. Zeroed, it's on none.
+/// is what it's in - which it makes !FreeAnytime. Off by unlist(), or as
+/// what it's in is freed: by its Detach, before the grace period, else its
+/// drop.
 pub struct Listed<T> {
     list:    AtomicPtr<FastList<T>>,
     /* 0: not listed */
@@ -246,8 +263,14 @@ impl<T> Listed<T> {
     /// # Safety
     /// @slot's list outlives what this is placed in.
     pub unsafe fn reserved(slot: Slot<'_, T>) -> Self {
-        let list = core::ptr::from_ref(slot.list).cast_mut();
-        Listed { list: AtomicPtr::new(list), idx: AtomicU32::new(slot.into_idx()), _detach: DetachMember }
+        let l = Self::none();
+        l.reserve(slot);
+        l
+    }
+
+    fn reserve(&self, slot: Slot<'_, T>) {
+        self.list.store(core::ptr::from_ref(slot.list).cast_mut(), Relaxed);
+        self.idx.store(slot.into_idx(), Relaxed);
     }
 
     pub fn is_listed(&self) -> bool {
@@ -271,11 +294,11 @@ impl<T, A> Placed<Listed<T>, A> {
     pub(crate) unsafe fn list(&self, list: &FastList<T>) -> Result<(), AllocError>
     where
         Self: Contained<Parent = T>,
+        T: RcuFreeing,
     {
         assert!(!self.is_listed(), "listing an item already on a list");
-        let slot = list.get_slot()?;
-        self.list.store(core::ptr::from_ref(list).cast_mut(), Relaxed);
-        self.idx.store(slot.set(NonNull::from(self.container())), Relaxed);
+        self.reserve(list.get_slot()?);
+        self.publish();
         Ok(())
     }
 
@@ -283,10 +306,11 @@ impl<T, A> Placed<Listed<T>, A> {
     pub(crate) fn publish(&self)
     where
         Self: Contained<Parent = T>,
+        T: RcuFreeing,
     {
         let idx = self.idx.load(Relaxed);
         assert!(idx != 0, "publishing a list item with no slot");
-        unsafe { &*self.list.load(Relaxed) }.set(idx, NonNull::from(self.container()));
+        unsafe { &*self.list.load(Relaxed) }.slot(idx).publish(ItemPtr(NonNull::from(self.container())));
     }
 }
 

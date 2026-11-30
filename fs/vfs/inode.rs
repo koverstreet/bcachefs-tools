@@ -57,7 +57,7 @@ use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, SpinLockIrq, TwoSt
     TwoState, TwoStateGuard};
 use crate::{new_lock, published, prt};
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings, Qid};
-use crate::util::{alloc::Flags, ffi::Opaque, place::Placed, projections::Volatile, rcu::{read_lock, ReadGuard}};
+use crate::util::{alloc::Flags, ffi::Opaque, place::Placed, projections::Volatile, rcu::read_lock};
 use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::kernel::HZ;
 use crate::os::workqueue::{run_raw, RawDelayedWork};
@@ -478,7 +478,7 @@ pub fn evict_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
     loop {
         let next = {
             let g = read_lock();
-            vfs_inodes_from(fs, pos, &g).find_map(|(i, inode)| {
+            fs.vfs.inodes.items_from(pos, &g).find_map(|(i, inode)| {
                 let v = inode.vfs();
                 (ours(inode) && v.state_once() & c::I_DONTCACHE == 0).then(|| v.igrab()).flatten()
                     .map(|r| (i, r))
@@ -496,14 +496,14 @@ pub fn evict_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
         loop {
             let next = {
                 let g = read_lock();
-                vfs_inodes_from(fs, pos, &g).find(|(_, inode)| ours(inode))
+                fs.vfs.inodes.items_from(pos, &g).find(|(_, inode)| ours(inode))
                     .map(|(i, inode)| (i, NonNull::from(inode.vfs())))
             };
             let Some((i, inode)) = next else { break };
             found = true;
             VfsInode::wait_new_bit(inode, || {
                 let g = read_lock();
-                vfs_inodes_from(fs, i, &g).next().is_some_and(|(j, still)| j == i && NonNull::from(still.vfs()) == inode)
+                fs.vfs.inodes.items_from(i, &g).next().is_some_and(|(j, still)| j == i && NonNull::from(still.vfs()) == inode)
             }, isize::MAX); // MAX_SCHEDULE_TIMEOUT
             pos = i + 1;
         }
@@ -511,14 +511,6 @@ pub fn evict_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
             break;
         }
     }
-}
-
-/// The filesystem's inodes, from slot @pos on.
-fn vfs_inodes_from<'g>(fs: &'g Fs, pos: usize, g: &'g ReadGuard)
-    -> impl Iterator<Item = (usize, &'g InodeInfo)> + 'g
-{
-    // freed a grace period after evict takes them off, as the VFS frees inodes
-    fs.vfs.inodes.items_from(pos, g).map(|(i, p)| (i, unsafe { p.as_ref() }))
 }
 
 /// @inodes in address order, each once, with its lockdep subclass - so two

@@ -44,7 +44,7 @@ use crate::util::backref::BackRef;
 use crate::util::hash::GoldenRatio;
 use crate::util::place::{Contained, Placed, PlacedDrop};
 use crate::util::projections::{TearSafe, Volatile};
-use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, ReadGuard, Srcu, SrcuReadGuard};
+use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, Srcu, SrcuReadGuard};
 use crate::util::rcu_pending::{Allocated, RcuPending, RcuRealloc};
 use crate::util::time_stats::TimeStat;
 use crate::util::{Printbuf, ToText};
@@ -204,10 +204,14 @@ pub struct FsBtreeKeyCache {
     #[pin]
     #[init(::pin_init::init_zeroed())]
     pub(crate) table: KeyTable,
-    /* what's in the table, to walk: an entry's slot is from insert to evict */
+    /*
+     * what's in the table, to walk: an entry's slot is from insert to evict.
+     * Private: its entries are freed past the btree trans SRCU, not RCU as
+     * items_from() has it - keys_from() is the walk.
+     */
     #[pin]
     #[init(init_or(FastList::new(), Errcode::ENOMEM_fs_btree_key_cache_init))]
-    pub(crate) keys: FastList<BkeyCached>,
+    keys: FastList<BkeyCached>,
 
     #[pin]
     pub(crate) shrinker: BtreeKeyCacheShrinker,
@@ -340,11 +344,9 @@ impl FsBtreeKeyCache {
 
     /// Its entries, from slot @idx: for as long as @srcu, the btree trans
     /// SRCU's, is held.
-    fn keys_from<'r, 's: 'r>(&'s self, idx: usize, rcu: &'r ReadGuard, srcu: &'s SrcuReadGuard<'_>)
-        -> impl Iterator<Item = (usize, &'s BkeyCached)> + 'r
-    {
+    fn keys_from<'s>(&'s self, idx: usize, srcu: &'s SrcuReadGuard<'_>) -> impl Iterator<Item = (usize, &'s BkeyCached)> {
         ebug_assert!(ptr::eq(srcu.srcu(), &self.fs().btree.trans.barrier));
-        self.keys.items_from(idx, rcu).map(|(i, ck)| (i, unsafe { ck.as_ref() }))
+        unsafe { self.keys.items_from_unguarded(idx) }
     }
 
     /*
@@ -387,8 +389,7 @@ impl FsBtreeKeyCache {
     }
 
     fn bkey_cached_reuse<'s>(&'s self, srcu: &'s SrcuReadGuard<'_>) -> Option<LockedEntry<'s>> {
-        let rcu = read_lock();
-        for (_, ck) in self.keys_from(0, &rcu, srcu) {
+        for (_, ck) in self.keys_from(0, srcu) {
             if !ck.dirty() {
                 if let Some(mut ck) = bkey_cached_lock_for_evict(ck) {
                     if self.bkey_cached_evict(&mut ck) {
@@ -571,16 +572,15 @@ impl FsBtreeKeyCache {
 
         /*
          * From where the last scan stopped, round to it again. What's evicted
-         * is freed with RCU dropped - freeing can allocate, and block - so the
-         * walk stops at each, and picks up from the slot after: the entries
-         * are the SRCU's, which we hold, not RCU's. One at a time, not a
-         * batch: this runs in reclaim, on whatever stack is left.
+         * is freed outside the walk, which stops at each and picks up from the
+         * slot after: the entries are the SRCU's, which we hold. One at a
+         * time, not a batch: this runs in reclaim, on whatever stack is left.
          */
         loop {
             let mut evicted = None;
             let (mut done, mut at_end) = (false, true);
 
-            for (i, ck) in self.keys_from(pos, &read_lock(), &srcu) {
+            for (i, ck) in self.keys_from(pos, &srcu) {
                 if wrapped && i >= start {
                     (done, at_end) = (true, false);
                     break;
@@ -646,14 +646,11 @@ impl FsBtreeKeyCache {
 
         unsafe { self.shrinker.placed_drop() };
 
-        /*
-         * freed as the shrinker frees, one at a time outside RCU - not a while
-         * let: its scrutinee's RCU guard would live through the free
-         */
+        /* freed as the shrinker frees, one at a time */
         let srcu = fs.btree.trans.barrier.read_lock();
         let mut pos = 0;
         loop {
-            let evicted = self.keys_from(pos, &read_lock(), &srcu).next().map(|(i, ck)| {
+            let evicted = self.keys_from(pos, &srcu).next().map(|(i, ck)| {
                 let mut ck = bkey_cached_trylock(ck).expect("a key cache entry locked at shutdown");
                 assert!(self.bkey_cached_evict(&mut ck), "a key cache entry on bc->keys not in the table");
                 pos = i + 1;

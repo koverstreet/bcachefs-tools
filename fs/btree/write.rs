@@ -45,7 +45,7 @@ use crate::util::names::Names;
 use crate::util::task::{exclusive_size, requeue, requeue_on_cpu, Resume, Spawn, TaskSlot};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, plain_bytes, Head, Unvalidated};
-use crate::util::{rcu, HumanReadable, Printbuf};
+use crate::util::{HumanReadable, Printbuf};
 use crate::{btree_trans, fs_fatal_error, fs_inconsistent, prt};
 use cstruct_macros::{bch_enum, in_place, MaybeZeroable};
 
@@ -808,9 +808,7 @@ impl Fs {
     /// Every node's @flag - a read or a write in flight - waited out: whether
     /// there were any.
     fn btree_flush_all(&self, flag: fn(&BtreeNodeFlags) -> bool) -> bool {
-        let nodes = &self.btree.cache.nodes;
         let mut ret = false;
-        let mut idx = 0;
 
         /*
          * Every node, whatever its state: FREEABLE nodes too, as the cache
@@ -822,23 +820,16 @@ impl Fs {
          * drained writes for the asserts in the cache's placed_drop()'s
          * freeable walk.
          *
-         * One pass: a flagged node is waited on with RCU dropped - we don't
-         * want to hold it across an arbitrarily-long wait - and the walk goes
-         * on from the next slot.
+         * One pass, each flagged node waited on in turn.
          */
-        loop {
-            let waiting = {
-                let rcu = rcu::read_lock();
-                nodes.items_from(idx, &rcu)
-                    .find(|(_, b)| flag(&unsafe { b.as_ref() }.flags.load()))
-            };
-            let Some((i, b)) = waiting else { return ret };
-
-            // a node isn't freed while the fs runs
-            unsafe { b.as_ref() }.wait_on_flag(flag);
-            ret = true;
-            idx = i + 1;
+        // off bc->nodes only by node_mem_free(), at the cache's exit
+        for (_, b) in unsafe { self.btree.cache.nodes.items_from_unguarded(0) } {
+            if flag(&b.flags.load()) {
+                b.wait_on_flag(flag);
+                ret = true;
+            }
         }
+        ret
     }
 
     pub fn btree_flush_all_reads(&self) -> bool {
