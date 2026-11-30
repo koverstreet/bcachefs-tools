@@ -203,14 +203,15 @@ impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeySC<'a, V> {
     }
 }
 
-impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
-    /// XXX: known soundness issue w.r.t. value type: any bytes written under
-    /// a value that may be Validated.
+impl<'a, V: ?Sized + BkeyVal<State = Unvalidated>> BkeyS<'a, V> {
+    /// Its value's bytes, to edit: any are an Unvalidated value's.
     pub fn into_val_bytes_mut(self) -> &'a mut [u8] {
         // SAFETY: as val_bytes()'s, for 'a, whose borrow this consumes
         unsafe { core::slice::from_raw_parts_mut(self.v.cast::<u8>(), self.k.val_bytes()) }
     }
+}
 
+impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
     fn cast<W: ?Sized + BkeyVal>(self) -> BkeyS<'a, W> {
         BkeyS { k: self.k, v: self.v, val: PhantomData }
     }
@@ -227,9 +228,8 @@ impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
 impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeyS<'a, V> {
     pub fn into_v_mut(self) -> &'a mut V {
         const { assert!(V::WRITABLE, "a value with padding, not edited in place") };
-        let b = self.into_val_bytes_mut();
-        let len = checked(V::arm_len(b));
-        unsafe { &mut *V::from_raw_mut(b.as_mut_ptr(), len) }
+        let len = checked(V::arm_len(self.as_sc().val_bytes()));
+        unsafe { &mut *V::from_raw_mut(self.v.cast::<u8>(), len) }
     }
 }
 
@@ -415,11 +415,6 @@ pub trait BkeyV: Sized {
 
 pub trait BkeyVMut: BkeyV {
     fn as_s(&mut self) -> BkeyS<'_, Self::V>;
-
-    /// XXX: known soundness issue w.r.t. value type, as into_val_bytes_mut()'s.
-    fn val_bytes_mut(&mut self) -> &mut [u8] {
-        self.as_s().into_val_bytes_mut()
-    }
 
     /// As v(). A field a grown type's older value lacks is a set() error.
     fn v_mut(&mut self) -> &mut Self::V
