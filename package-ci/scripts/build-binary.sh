@@ -27,7 +27,7 @@ RUST_VERSION="$6"
 
 CACHE_DIR="${CACHE_DIR:-/home/aptbcachefsorg/package-ci/cache}"
 CONTAINER="ci-binary-${DISTRO}-${ARCH}-$$"
-CACHE_VERSION=4  # bump to force cache rebuild
+CACHE_VERSION=5  # bump to force cache rebuild
 CACHE_IMAGE="ci-deps:${DISTRO}-${ARCH}-rust${RUST_VERSION}-v${CACHE_VERSION}"
 
 mkdir -p "$RESULT_DIR"
@@ -132,10 +132,13 @@ if need_cache_build; then
         rm -rf /build
     "
 
-    # If distro Rust is too old (needs 1.89+), install via rustup
-    # and replace the distro cargo/rustc with symlinks to the rustup-managed versions.
+    # If distro Rust is older than RUST_VERSION, install it via rustup and
+    # replace the distro cargo/rustc with symlinks to the rustup-managed
+    # versions. Checked against RUST_VERSION, which names the image: a new
+    # one rebuilds it.
     crun "
-        if ! rustc --version 2>/dev/null | grep -qE '1\\.(89|9[0-9])'; then
+        v=\$(rustc --version 2>/dev/null | cut -d' ' -f2)
+        if ! dpkg --compare-versions \"\${v:-0}\" ge ${RUST_VERSION}; then
             curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | \
                 sh -s -- --default-toolchain ${RUST_VERSION} --profile minimal -y
 
