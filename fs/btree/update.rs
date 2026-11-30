@@ -31,8 +31,8 @@ use crate::journal::journal::JournalFlag;
 use crate::os::kernel::unlikely;
 use crate::prt;
 use crate::snapshots::snapshot::{has_overwrites, is_ancestor, overwrites};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, DstHead, EntryWalk, Exact, Head, List, Plain,
-    SelfSized, Unsized, Validated, ValidatedEntries, ValidatedEntriesMut};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, DstHead, Entries, EntriesMut, EntryWalk, Exact, Head,
+    List, Plain, SelfSized, Unsized, Validated};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
@@ -386,11 +386,11 @@ impl<T: ?Sized> BtreeTransSubbuf<T> {
 }
 
 impl<T: SelfSized + Unsized + ?Sized> BtreeTransSubbuf<T> {
-    pub fn iter<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(ValidatedEntries<'_, T>) -> R) -> R {
+    pub fn iter<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(Entries<'_, T, Validated>) -> R) -> R {
         self.with(t.trans(), |s| f(s.iter()))
     }
 
-    pub fn iter_mut<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(ValidatedEntriesMut<'_, T>) -> R) -> R {
+    pub fn iter_mut<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(EntriesMut<'_, T, Validated>) -> R) -> R {
         self.with_mut(t.trans(), |s| f(s.iter_mut()))
     }
 }

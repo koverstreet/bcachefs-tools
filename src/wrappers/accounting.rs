@@ -3,7 +3,7 @@ use anyhow::anyhow;
 use bcachefs_kernel::alloc::accounting_format::Accounting;
 use bcachefs_kernel::bcachefs_ioctl::{IoctlQueryAccounting, IoctlQueryAccountingV2};
 use bcachefs_kernel::format::MetadataVersion;
-use bcachefs_kernel::util::vstructs::{Unvalidated, UnvalidatedEntries};
+use bcachefs_kernel::util::vstructs::{Entries, UnvalidatedWalk, Unvalidated};
 
 use super::handle::BcachefsHandle;
 use super::ioctl::{grow_on_erange, ioctl_ptr, IoctlBuf, BCH_IOCTL_QUERY_ACCOUNTING, BCH_IOCTL_QUERY_ACCOUNTING_v2};
@@ -111,7 +111,7 @@ fn parse_accounting_entries(data: &[u8]) -> anyhow::Result<Vec<AccountingEntry>>
     // Kernels before disk_accounting_big_endian wrote the pos byte swapped
     let need_swab = bcachefs_kernel_version().is_some_and(|v| v < MetadataVersion::disk_accounting_big_endian);
 
-    UnvalidatedEntries::<AnyKey<Unvalidated>>::new(data)
+    Entries::<AnyKey<Unvalidated>, Unvalidated>::new(data).checked()
         .map(|k| {
             let k = k.map_err(|e| anyhow!("QUERY_ACCOUNTING reply: {e}"))?;
             let a = k.arm::<Accounting>().ok_or_else(|| {

@@ -19,7 +19,7 @@ use bcachefs_kernel::bcachefs_ioctl::{IoctlGetDamage, IoctlReaddirEntry,
     IoctlReaddirFlags, ReaddirFlags};
 use bcachefs_kernel::posix::dirent_format::DT_SUBVOL;
 use bcachefs_kernel::sb::errors::SbErrorId;
-use bcachefs_kernel::util::vstructs::{plain_bytes, Head, UnvalidatedEntries, Unvalidated};
+use bcachefs_kernel::util::vstructs::{plain_bytes, Entries, UnvalidatedWalk, Head, Unvalidated};
 use clap::{Parser, Subcommand};
 
 use crate::util::open_dir;
@@ -150,7 +150,7 @@ fn readdir_flags(fd: &OwnedFd, flags: ReaddirFlags, pos: &mut [u64; 2]) -> Resul
     let reply = plain_bytes(&buf[..]).get(..arg.used as usize)
         .ok_or_else(|| anyhow!("{} bytes used, of {}", arg.used, arg.buf_size))?;
 
-    UnvalidatedEntries::<IoctlReaddirEntry<Unvalidated>>::new(reply)
+    Entries::<IoctlReaddirEntry<Unvalidated>, Unvalidated>::new(reply).checked()
         .map(|e| {
             let e = e?;
             let name = CStr::from_bytes_until_nul(&e.name)

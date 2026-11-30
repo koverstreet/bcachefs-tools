@@ -263,12 +263,12 @@ pub(crate) fn bkey_replicas_acct(fs: &Fs, k: BkeySC<'_>, data_type: DataType) ->
 /// The entries of a replicas section as read: as far as they go - the zeroes
 /// after the last, or one that doesn't fit.
 fn v1_entries(f: &SbFieldReplicas<Unvalidated>) -> impl Iterator<Item = SbEntry<'_>> {
-    f.start.iter().map_while(Result::ok).map(Into::into)
+    f.start.iter().map(Into::into)
 }
 
 /// v1_entries(), of replicas_v0.
 fn v0_entries(f: &SbFieldReplicasV0<Unvalidated>) -> impl Iterator<Item = SbEntry<'_>> {
-    f.start.iter().map_while(Result::ok).map(Into::into)
+    f.start.iter().map(Into::into)
 }
 
 /// Replicas' entries, if the superblock has the section, else replicas_v0's.
@@ -1130,7 +1130,7 @@ mod tests {
             // claiming 20 devices - in a copy as read
             sb.field_resize::<V0>(2).unwrap();
             let mut s = crate::sb::io::sb_copy(&sb);
-            let f = s.start.iter_mut().flatten().find(|f| f.type_.get() == SbFieldType::replicas_v0.0).unwrap();
+            let f = s.start.iter_mut().find(|f| f.type_.get() == SbFieldType::replicas_v0.0).unwrap();
             f.arm_mut::<SbFieldReplicasV0<Unvalidated>>().unwrap().as_bytes_mut()[SECTION_HEAD + 3..][..2]
                 .copy_from_slice(&[BTREE.0 as u8, 20]);
 

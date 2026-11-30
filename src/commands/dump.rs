@@ -20,8 +20,8 @@ use bcachefs_kernel::sb::members_format;
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::journal::read::{entry_type, JsetEntryType};
-use bcachefs_kernel::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, plain_bytes_mut, Head,
-                                      SelfSized, Unvalidated};
+use bcachefs_kernel::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, plain_bytes_mut, UnvalidatedWalk,
+                                      Head, SelfSized, Unvalidated};
 
 use crate::qcow2::{self, Qcow2Image, Ranges, range_add, ranges_sort};
 
@@ -254,12 +254,12 @@ fn sanitize_journal(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
             modified = true;
         }
 
-        for e in j.start.iter_mut() {
+        for e in j.start.iter_mut().checked() {
             let e = e.map_err(|e| anyhow!("journal entry at {pos:#x}: {e}"))?;
             if matches!(entry_type(e), JsetEntryType::btree_keys
                                      | JsetEntryType::btree_root
                                      | JsetEntryType::write_buffer_keys) {
-                for k in e.keys_mut().into_iter().flatten() {
+                for k in e.keys_mut().into_iter().flat_map(UnvalidatedWalk::checked) {
                     let k = k.map_err(|e| anyhow!("journal entry at {pos:#x}: {e}"))?;
                     modified |= sanitize_val(&fs, BkeyS::from(k), opts);
                 }

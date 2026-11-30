@@ -31,7 +31,7 @@ impl SbFieldOps for Section {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldDowngrade<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
         let sb_major = sb.version.get().major();
-        for e in f.start.iter().map_while(Result::ok) {
+        for e in f.start.iter() {
             let major = e.version.get().major();
             sb_err_on!(err, major != sb_major, invalid_sb_downgrade,
                        "downgrade entry with mismatched major version ({major} != {sb_major})")?;
@@ -45,7 +45,7 @@ impl SbFieldOps for Section {
             out.tabstop_push(16);
         }
 
-        for e in f.start.iter().map_while(Result::ok) {
+        for e in f.start.iter() {
             prt!(out, "version:\t{}\n", e.version.get());
 
             write!(out, "recovery passes:\t");

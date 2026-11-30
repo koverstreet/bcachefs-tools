@@ -27,7 +27,7 @@ use bcachefs_kernel::bcachefs_ioctl::{IoctlFsUsage, IoctlRecoveryStatus,
     RecoveryPassMask, ReplicasUsage, ProgressUnit};
 use bcachefs_kernel::init::{passes::RecoveryPass, passes};
 use bcachefs_kernel::format::DataType;
-use bcachefs_kernel::util::vstructs::{Unvalidated, UnvalidatedEntries};
+use bcachefs_kernel::util::vstructs::{Entries, UnvalidatedWalk, Unvalidated};
 
 use crate::commands::fs_usage::replicas_spare_redundancy;
 use crate::thread_with_file::StatusDisplay;
@@ -149,7 +149,7 @@ impl<'a> RecoveryDisplay<'a> {
     /// worst-off replicas entry decides, so the minimum over all of them.
     fn read_redundancy(&self) -> anyhow::Result<Option<i32>> {
         let usage = fs_usage(self.fd).context("BCH_IOCTL_FS_USAGE")?;
-        let replicas = usage.replicas().collect::<Result<Vec<_>, _>>()
+        let replicas = usage.replicas().checked().collect::<Result<Vec<_>, _>>()
             .context("BCH_IOCTL_FS_USAGE reply")?;
 
         Ok(replicas.iter()
@@ -392,8 +392,8 @@ impl FsUsage {
     /// Each entry, as long as its nr_devs says - checked against what's left
     /// of the tail: one that doesn't fit, the kernel and us disagreeing
     /// about the layout, an error.
-    fn replicas(&self) -> UnvalidatedEntries<'_, ReplicasUsage<Unvalidated>> {
-        UnvalidatedEntries::new(self.buf.trailing_bytes(self.bytes))
+    fn replicas(&self) -> Entries<'_, ReplicasUsage<Unvalidated>, Unvalidated> {
+        Entries::new(self.buf.trailing_bytes(self.bytes))
     }
 }
 

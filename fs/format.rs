@@ -74,8 +74,8 @@
 use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::types::{Le16, Le32, Le64};
-use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes_mut, Head, Unvalidated,
-                            UnvalidatedEntriesMut, Validated, ValidatedEntries};
+use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes_mut, Entries, EntriesMut, Head,
+                            Unvalidated, Validated};
 use crate::btree::bkey::{AnyKey, BkeyP, BkeyPHead};
 use core::mem::offset_of;
 use cstruct_macros::{bitfield, bch_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
@@ -1737,7 +1737,7 @@ jset_entry_keys!(jset_entry_btree_keys, jset_entry_btree_root, jset_entry_overwr
 
 impl JsetEntry<Validated> {
     /// Its keys, if its payload is keys: None for any other entry.
-    pub fn keys(&self) -> Option<ValidatedEntries<'_, AnyKey<Validated>>> {
+    pub fn keys(&self) -> Option<Entries<'_, AnyKey<Validated>, Validated>> {
         Some(match self.typed().ok()? {
             JsetEntryRef::btree_keys(e)        => e.start.iter(),
             JsetEntryRef::btree_root(e)        => e.start.iter(),
@@ -1751,7 +1751,7 @@ impl JsetEntry<Validated> {
 
 impl JsetEntry<Unvalidated> {
     /// keys(), mutably, each checked against what's left of the entry.
-    pub fn keys_mut(&mut self) -> Option<UnvalidatedEntriesMut<'_, AnyKey<Unvalidated>>> {
+    pub fn keys_mut(&mut self) -> Option<EntriesMut<'_, AnyKey<Unvalidated>, Unvalidated>> {
         Some(match JsetEntryType(self.type_.into()) {
             JsetEntryType::btree_keys        => self.arm_mut::<jset_entry_btree_keys<Unvalidated>>()?.start.iter_mut(),
             JsetEntryType::btree_root        => self.arm_mut::<jset_entry_btree_root<Unvalidated>>()?.start.iter_mut(),

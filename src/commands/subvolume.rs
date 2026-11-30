@@ -7,7 +7,7 @@ use bcachefs_kernel::bcachefs_ioctl::{SubvolFlags, IoctlSnapshotNodeV2, IoctlSna
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::util::{fmt_sectors_human, fmt_bytes_human, fmt_num_human, open_dir, subvol_root};
-use bcachefs_kernel::util::vstructs::{plain_bytes, UnvalidatedEntries, Unvalidated};
+use bcachefs_kernel::util::vstructs::{plain_bytes, Entries, UnvalidatedWalk, Unvalidated};
 
 use crate::wrappers::handle::BcachefsHandle;
 use crate::wrappers::ioctl::{ioctl_ptr, ioctl_rw, FlexArrayIoctl, IoctlBuf,
@@ -226,7 +226,7 @@ fn subvol_readdir(fd: &OwnedFd, pos: &mut u32) -> Result<Vec<SubvolEntry>> {
         anyhow!("BCH_IOCTL_SUBVOLUME_LIST: {} bytes used, of {}", arg.used, arg.buf_size)
     })?;
 
-    UnvalidatedEntries::<IoctlSubvolDirent<Unvalidated>>::new(reply)
+    Entries::<IoctlSubvolDirent<Unvalidated>, Unvalidated>::new(reply).checked()
         .map(|d| {
             let d = d?;
             let path = CStr::from_bytes_until_nul(plain_bytes(&d.path))

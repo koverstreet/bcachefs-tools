@@ -15,7 +15,7 @@ use crate::format::{jset_entry_write_buffer_keys, Bkey, BkeyType, Btree, JsetEnt
 use crate::fs::Fs;
 use crate::locking::Guard as _;
 use crate::prt;
-use crate::util::{alloc::{AllocError, Flags}, vstructs::{Validated, ValidatedEntriesMut}};
+use crate::util::{alloc::{AllocError, Flags}, vstructs::{EntriesMut, Validated}};
 
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 crate::module_param! {
@@ -373,7 +373,7 @@ impl<'a> Intake<'a> {
         // closed - blocked, if it was the open one - and its reservations
         // released: every one's entries whole, not written yet, so not
         // encrypted
-        for i in unsafe { ValidatedEntriesMut::<JsetEntry>::of_bytes(entries) } {
+        for i in unsafe { EntriesMut::<JsetEntry, Validated>::of_bytes(entries) } {
             if JsetEntryType(i.type_.into()) == JsetEntryType::write_buffer_keys {
                 self.entry(i)?;
             }

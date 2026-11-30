@@ -24,7 +24,7 @@ use crate::types::{GenRadix, Le32};
 use crate::util::alloc::{kvzalloc, AllocError, Flags, Vec};
 use crate::util::par::{self, Backend};
 use crate::util::thin::ThinBox;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, Head, SelfSized, Unvalidated};
+use crate::util::vstructs::{cast_plain, cast_plain_mut, UnvalidatedWalk, Head, SelfSized, Unvalidated};
 use crate::util::{DateTime, Printbuf, ToText};
 use crate::{field, fs_fatal_error, fsck_err, fsck_err_on, genradix_entry, message, new_lock, prt,
     ratelimit, warn_on};
@@ -64,7 +64,7 @@ impl Jset<Unvalidated> {
     }
 
     pub fn datetime(&self) -> u64 {
-        self.start.iter().flatten()
+        self.start.iter()
             .find_map(|e| match e.typed() {
                 Ok(JsetEntryRef::datetime(d)) => Some(d.seconds.get()),
                 _ => None,
@@ -74,7 +74,7 @@ impl Jset<Unvalidated> {
 
     pub(crate) fn empty(&self) -> bool {
         self.seq == self.last_seq &&
-            !self.start.iter().flatten().any(|e| {
+            !self.start.iter().any(|e| {
                 entry_type(e) == JsetEntryType::btree_keys && e.u64s() != 0
             })
     }
@@ -322,7 +322,7 @@ fn journal_replay_maybe_drop_overwrites<'j>(fs: &Fs, j: &'j mut Jset<Unvalidated
     let drop = fs.opts.retain_recovery_info.get() == 0 &&
         fs.opts.journal_rewind.get() == 0 &&
         !fs.journal_scrub_will_run() &&
-        j.start.iter().all(|e| e.is_ok());
+        j.start.iter().checked().all(|e| e.is_ok());
 
     let j = j.as_bytes_mut();
     if drop {

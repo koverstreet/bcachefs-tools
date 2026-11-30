@@ -872,7 +872,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
     }
     write!(out, "Devices:\t{}\n", sb.number_of_devices());
 
-    let have = sb.start.iter().map_while(Result::ok).fold(0u64, |m, f| m | 1u64.checked_shl(f.type_.get()).unwrap_or(0));
+    let have = sb.start.iter().fold(0u64, |m, f| m | 1u64.checked_shl(f.type_.get()).unwrap_or(0));
     prt!(out, "Sections:\t{}\n", names::set::<SbFieldType>(have));
     prt!(out, "Features:\t{}\n", sb.features.get());
     prt!(out, "Compat features:\t{}\n", sb.compat.get());
@@ -895,7 +895,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
     }
 
     let printed = |f: &&bch_sb_field<Unvalidated>| 1u32.checked_shl(f.type_.get()).is_some_and(|b| fields & b != 0);
-    for f in sb.start.iter().map_while(Result::ok).filter(printed) {
+    for f in sb.start.iter().filter(printed) {
         out.newline();
         field_to_text(out, fs, sb, f);
     }
@@ -1748,7 +1748,7 @@ impl SbState for Validated {
 
 impl SbState for Unvalidated {
     fn field_by_type(sb: &Sb<Unvalidated>, ty: SbFieldType) -> Option<&bch_sb_field<Unvalidated>> {
-        sb.start.iter().map_while(Result::ok).find(|f| f.type_.get() == ty.0)
+        sb.start.iter().find(|f| f.type_.get() == ty.0)
     }
 
     fn field<F: InState + ?Sized>(sb: &Sb<Unvalidated>) -> Option<&F::In<Self>>
@@ -2996,6 +2996,7 @@ pub(crate) fn validate_section<F: SbSection + ?Sized>(sb: &mut Sb<Unvalidated>, 
 mod tests {
     use super::{sb_copy, sb_field_u64s, validate_section, SbResize, SbSection, SbState};
     use crate::btree::bkey::ValidateFlags;
+    use crate::util::vstructs::UnvalidatedWalk;
     use crate::data_structures::dst_room::DstRoom;
     use crate::errcode::{ret_to_c, Errcode};
     use crate::format::{bch_sb_field, BchSbFieldRef, Sb, SbFieldClean, SbFieldCrypt, SbFieldExt,
@@ -3108,23 +3109,22 @@ mod tests {
     }
 
     /// A section is in its superblock field's state, and so are its members:
-    /// the same clean section, Unvalidated, checks each entry and says which
-    /// overruns it; Validated, trusting its counts as C does, just ends there.
+    /// a clean section, Unvalidated, checks each entry and says which overruns
+    /// it.
     #[test]
     fn sb_field_state_reaches_its_members() {
         let mut buf = [0u64; 6];
         buf[2] = 42;                            // journal_seq
         buf[3] = 1;                             // an entry of 1 u64
         buf[5] = 5;                             // one of 5, past the section's end
-        let f = field(&mut buf, SbFieldType::clean, 6);
-        let Ok(BchSbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
-        assert_eq!(clean.start.iter().count(), 1);
+        field(&mut buf, SbFieldType::clean, 6);
 
         let b = plain_bytes(&buf[..]);
         let f = bch_sb_field::<Unvalidated>::from_bytes(b).unwrap();
         let Ok(BchSbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
-        let es: Vec<_> = clean.start.iter().collect();
-        assert!(matches!(es[..], [Ok(_), Err(VStructError::Overrun { want: 48, have: 8, .. })]));
+        let mut es = clean.start.iter();
+        assert_eq!(es.by_ref().count(), 1);
+        assert!(matches!(es.error(), Some(VStructError::Overrun { want: 48, have: 8, .. })));
         assert_eq!(clean.journal_seq.get(), 42);
 
         // one arm, named in the field's state

@@ -40,7 +40,7 @@ impl SbFieldOps for Section {
         write!(out, "flags:          {:x}\n", f.flags.get());
         write!(out, "journal_seq:    {}\n", f.journal_seq.get());
 
-        for e in f.start.iter().map_while(Result::ok) {
+        for e in f.start.iter() {
             if e.type_() == JsetEntryType::btree_keys && e.u64s() == 0 {
                 continue;
             }

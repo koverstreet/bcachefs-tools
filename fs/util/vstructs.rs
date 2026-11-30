@@ -379,6 +379,8 @@ pub enum VStructError {
     /// @ty's header says it's @len bytes, which no @ty is: not a whole number
     /// of its tail's elements, or of its alignment.
     Ragged { ty: &'static str, len: usize },
+    /// Its tag is @tag, of which its Measure's table has no length.
+    UnknownTag { ty: &'static str, tag: u64 },
 }
 
 impl core::fmt::Display for VStructError {
@@ -392,6 +394,8 @@ impl core::fmt::Display for VStructError {
                 write!(f, "{ty}: its header says {len} bytes, fewer than the {min} any is"),
             Self::Ragged { ty, len } =>
                 write!(f, "{ty}: its header says {len} bytes, not a whole number of its elements or alignment"),
+            Self::UnknownTag { ty, tag } =>
+                write!(f, "{ty}: of type {tag}, which its table has no length for"),
         }
     }
 }
@@ -448,6 +452,18 @@ pub trait EntryWalk: Iterator + Sized {
     }
 }
 
+/// An Unvalidated walk, which ends at an entry that can't be one - and says
+/// why.
+pub trait UnvalidatedWalk: EntryWalk {
+    fn error(&self) -> Option<VStructError>;
+
+    /// Its entries, then - if it ended at one that couldn't be - why, an Err:
+    /// for what reports a bad entry.
+    fn checked(self) -> Checked<Self> {
+        Checked { walk: self, done: false }
+    }
+}
+
 pub struct WithOffsets<I>(I);
 
 impl<I: EntryWalk> Iterator for WithOffsets<I> {
@@ -456,6 +472,30 @@ impl<I: EntryWalk> Iterator for WithOffsets<I> {
     fn next(&mut self) -> Option<Self::Item> {
         let at = self.0.offset();
         self.0.next().map(|e| (at, e))
+    }
+}
+
+pub struct Checked<W> {
+    walk: W,
+    done: bool,
+}
+
+impl<W: UnvalidatedWalk> Iterator for Checked<W> {
+    type Item = Result<W::Item, VStructError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let e = self.walk.next();
+        self.done = e.is_none();
+        e.map(Ok).or_else(|| self.walk.error().map(Err))
+    }
+}
+
+impl<W: UnvalidatedWalk> EntryWalk for Checked<W> {
+    fn offset(&self) -> usize {
+        self.walk.offset()
     }
 }
 
@@ -1252,6 +1292,37 @@ impl<E: ?Sized> ListEnd<E> for Exact {
     }
 }
 
+/// How long the E at the start of some bytes is, for a walk: as its head
+/// says, SelfLen - or a table, an extent entry's in the superblock, which
+/// knows types newer than this code. The walk checks it against the bytes.
+pub trait Measure<E: ?Sized> {
+    fn len_in(&self, b: &[u8]) -> Result<usize, VStructError>;
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct SelfLen;
+
+impl<E: SelfSized + ?Sized> Measure<E> for SelfLen {
+    #[inline(always)]
+    fn len_in(&self, b: &[u8]) -> Result<usize, VStructError> {
+        E::len_in(b)
+    }
+}
+
+/// @len, a measure of the E at @b's start, if @b's first @len bytes can be
+/// one: an error if there aren't that many, or no E is that long - none,
+/// which would never end the walk.
+fn entry_len<E: Unsized + ?Sized>(b: &[u8], len: usize) -> Result<usize, VStructError> {
+    let ty = core::any::type_name::<E>();
+    if len > b.len() {
+        return Err(VStructError::Overrun { ty, want: len, have: b.len() });
+    }
+    if len == 0 || !fits::<E>(&b[..len]) {
+        return Err(VStructError::Ragged { ty, len });
+    }
+    Ok(len)
+}
+
 /// A vstruct's entries, one after another from its start[] - its tail, in
 /// its state S, each an E, the entry in S: a jset's entries, a superblock's
 /// sections, a bset's keys. They end at its end, or where End says.
@@ -1262,11 +1333,10 @@ impl<E: ?Sized> ListEnd<E> for Exact {
 /// are whole u64s, a superblock replicas section's, bytes - packed, one after
 /// another, up to 7 zero bytes past the last.
 ///
-/// Its walks are its own, by S: Validated, each entry's length is its
-/// header's, trusted, as C trusts it - a reference to one is had only as the
-/// tail of a Validated container - though one that doesn't fit ends the
-/// walk, ValidatedEntries'; Unvalidated, each checked against what's left, an
-/// error ending the walk.
+/// Its walk is one, Entries, its step by S, WalkState: Validated, each
+/// entry's length trusted, as C trusts it - a reference to one is had only as
+/// the tail of a Validated container; Unvalidated, each checked against
+/// what's left, an error ending the walk.
 ///
 /// Its words are B's, a DstRoom's Storage: a container's tail's, [u64]; or
 /// its own, a Vec - a list that grows, its entries what its own methods put
@@ -1312,24 +1382,57 @@ impl<E: ?Sized, End, B: Storage<Elem = u64>> List<E, Validated, End, B> {
     }
 }
 
+impl<E, S, End, B> List<E, S, End, B>
+where
+    E: ?Sized,
+    S: WalkState<E>,
+    End: ListEnd<E>,
+    B: Storage<Elem = u64> + ?Sized,
+{
+    pub fn iter(&self) -> Entries<'_, E, S, End>
+        where SelfLen: Measure<E>
+    {
+        self.iter_by(SelfLen)
+    }
+
+    pub fn iter_mut(&mut self) -> EntriesMut<'_, E, S, End>
+        where SelfLen: Measure<E>
+    {
+        self.iter_mut_by(SelfLen)
+    }
+
+    /// Its entries, each as long as @m says - a table's, not their heads'.
+    pub fn iter_by<M: Measure<E>>(&self, m: M) -> Entries<'_, E, S, End, M> {
+        Entries { rest: self.as_bytes(), at: 0, m, err: None, _entry: PhantomData }
+    }
+
+    pub fn iter_mut_by<M: Measure<E>>(&mut self, m: M) -> EntriesMut<'_, E, S, End, M> {
+        EntriesMut { rest: plain_bytes_mut(self.words.elems_mut()), at: 0, m, err: None, _entry: PhantomData }
+    }
+
+    /// The entry at byte @at dropped, as @m measures it, those after it moved
+    /// down and zeroes past them: the bytes it took - what holds the List
+    /// shrinks by them. None if no entry starts at @at.
+    pub fn remove_by<M: Measure<E>>(&mut self, m: M, at: usize) -> Option<usize> {
+        let len = self.iter_mut_by(m).with_offsets().find(|&(o, _)| o == at).map(|(_, e)| size_of_val(e))?;
+        let b = plain_bytes_mut(self.words.elems_mut());
+        let end = b.len();
+        b.copy_within(at + len.., at);
+        b[end - len..].fill(0);
+        Some(len)
+    }
+}
+
 impl<E, End, B> List<E, Unvalidated, End, B>
 where
     E: SelfSized + AnyBytes + ?Sized,
     End: ListEnd<E>,
     B: Storage<Elem = u64> + ?Sized,
 {
-    pub fn iter(&self) -> UnvalidatedEntries<'_, E, End> {
-        UnvalidatedEntries { rest: Some(self.as_bytes()), _entry: PhantomData }
-    }
-
-    pub fn iter_mut(&mut self) -> UnvalidatedEntriesMut<'_, E, End> {
-        UnvalidatedEntriesMut { rest: Some(self.as_bytes_mut()), _entry: PhantomData }
-    }
-
     /// The bytes its whole entries span, from its start: up to where it ends,
     /// or the first that doesn't fit.
     pub fn entries_len(&self) -> usize {
-        self.iter().map_while(Result::ok).map(size_of_val).sum()
+        self.iter().map(size_of_val).sum()
     }
 
     /// The entry at byte @at, if all of it is there: None at the end, or if
@@ -1354,23 +1457,16 @@ where
     End: ListEnd<E>,
     B: Storage<Elem = u64> + ?Sized,
 {
-    pub fn iter(&self) -> ValidatedEntries<'_, E, End> {
-        self.walk_from(0)
-    }
-
-    pub fn iter_mut(&mut self) -> ValidatedEntriesMut<'_, E, End> {
-        self.walk_from_mut(0)
-    }
-
     /// The walk from byte @at: an entry's start, or the walk reads what
     /// isn't one as one - at()'s callers' word.
-    fn walk_from(&self, at: usize) -> ValidatedEntries<'_, E, End> {
-        ValidatedEntries { rest: self.as_bytes().get(at..).unwrap_or_default(), at, _entry: PhantomData }
+    fn walk_from(&self, at: usize) -> Entries<'_, E, Validated, End> {
+        let rest = self.as_bytes().get(at..).unwrap_or_default();
+        Entries { rest, at, m: SelfLen, err: None, _entry: PhantomData }
     }
 
-    fn walk_from_mut(&mut self, at: usize) -> ValidatedEntriesMut<'_, E, End> {
+    fn walk_from_mut(&mut self, at: usize) -> EntriesMut<'_, E, Validated, End> {
         let rest = plain_bytes_mut(self.words.elems_mut()).get_mut(at..).unwrap_or_default();
-        ValidatedEntriesMut { rest, at, _entry: PhantomData }
+        EntriesMut { rest, at, m: SelfLen, err: None, _entry: PhantomData }
     }
 
     /// The entry at byte @at, to edit - for what keeps where its entries are,
@@ -1391,8 +1487,9 @@ where
     pub unsafe fn at_pair_mut(&mut self, a: usize, b: usize) -> Option<(&mut E, &mut E)> {
         let (lo, hi) = (a.min(b), a.max(b));
         let (l, r) = plain_bytes_mut(self.words.elems_mut()).split_at_mut(hi);
-        let lo_e = ValidatedEntriesMut::<E, End> { rest: l.get_mut(lo..)?, at: lo, _entry: PhantomData }.next()?;
-        let hi_e = ValidatedEntriesMut::<E, End> { rest: r, at: hi, _entry: PhantomData }.next()?;
+        let walk = |rest, at| EntriesMut::<E, Validated, End> { rest, at, m: SelfLen, err: None, _entry: PhantomData };
+        let lo_e = walk(l.get_mut(lo..)?, lo).next()?;
+        let hi_e = walk(r, hi).next()?;
         Some(if a < b { (lo_e, hi_e) } else { (hi_e, lo_e) })
     }
 }
@@ -1735,157 +1832,124 @@ fn overrun<T>(r: Range<usize>, have: usize) -> VStructError {
     VStructError::Overrun { ty: core::any::type_name::<T>(), want: r.end, have }
 }
 
-/// A Validated List's entries, each an &E of exactly its own bytes:
-/// vstruct_for_each(), its counts trusted, as C trusts them. One that
-/// doesn't fit, or says it's shorter than its header - which would never end
-/// the walk - ends it, rather than being read past. Each entry is what its
-/// List says it is - not what any bytes are: E needn't be AnyBytes. End is
-/// where the list ends, if not at its last byte.
-pub struct ValidatedEntries<'a, E: ?Sized, End = Exact> {
-    rest:   &'a [u8],
-    at:     usize,
-    _entry: PhantomData<(&'a E, End)>,
+/// What a walk does at each entry, by its List's state: Validated trusts its
+/// List - an entry is as long as its measure says, its bounds unchecked, as
+/// C trusts them; Unvalidated checks it against what's left, any bytes being
+/// one, and an entry that can't be is an error.
+pub trait WalkState<E: ?Sized>: State {
+    fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError>;
+
+    fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError>;
 }
 
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> Iterator for ValidatedEntries<'a, E, End> {
-    type Item = &'a E;
+impl<E: Unsized + ?Sized> WalkState<E> for Validated {
+    #[inline(always)]
+    fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError> {
+        let (e, rest) = rest.split_at(checked(entry_len::<E>(rest, m.len_in(rest)?).ok()));
+        Ok((unsafe { &*E::from_raw(e.as_ptr(), e.len()) }, rest))
+    }
 
-    fn next(&mut self) -> Option<&'a E> {
-        let e = E::len_in(self.rest).ok().map(|len| &self.rest[..len]).filter(|e| fits::<E>(e));
-        let Some(e) = e else {
-            self.rest = &[];
-            return None;
-        };
-        self.rest = &self.rest[e.len()..];
-        self.at += e.len();
-        // SAFETY: a List's entry, which its List says is an E, laid over
-        // exactly its bytes - fits()
-        let e = unsafe { &*E::from_raw(e.as_ptr(), e.len()) };
-        if End::ends(e) {
-            self.rest = &[];
-            return None;
+    #[inline(always)]
+    fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError> {
+        let (e, rest) = rest.split_at_mut(checked(entry_len::<E>(rest, m.len_in(rest)?).ok()));
+        Ok((unsafe { &mut *E::from_raw_mut(e.as_mut_ptr(), e.len()) }, rest))
+    }
+}
+
+impl<E: AnyBytes + Unsized + ?Sized> WalkState<E> for Unvalidated {
+    fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError> {
+        let (e, rest) = rest.split_at(entry_len::<E>(rest, m.len_in(rest)?)?);
+        Ok((cast(e).expect("as entry_len() said"), rest))
+    }
+
+    fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError> {
+        let (e, rest) = rest.split_at_mut(entry_len::<E>(rest, m.len_in(rest)?)?);
+        Ok((cast_mut(e).expect("as entry_len() said"), rest))
+    }
+}
+
+/// A walk of a List's entries, by reference or to edit: each as long as M
+/// says, up to where End says the list ends. A walk that can't step - an
+/// Unvalidated entry that doesn't fit - ends there, and error() says why.
+macro_rules! entries_walk {
+    ($name:ident, $step:ident $(, $mut_:tt)?) => {
+        pub struct $name<'a, E: ?Sized, S, End = Exact, M = SelfLen> {
+            rest:   &'a $($mut_)? [u8],
+            at:     usize,
+            m:      M,
+            err:    Option<VStructError>,
+            _entry: PhantomData<(&'a $($mut_)? E, S, End)>,
         }
-        Some(e)
+
+        impl<'a, E: ?Sized + 'a, S: WalkState<E>, End: ListEnd<E>, M: Measure<E>> Iterator
+            for $name<'a, E, S, End, M>
+        {
+            type Item = &'a $($mut_)? E;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                let rest = core::mem::take(&mut self.rest);
+                let len = rest.len();
+                if len == 0 {
+                    return None;
+                }
+                match S::$step(&self.m, rest) {
+                    Ok((e, _)) if End::ends(e) => None,
+                    Ok((e, rest)) => {
+                        self.at += len - rest.len();
+                        self.rest = rest;
+                        Some(e)
+                    }
+                    Err(err) => {
+                        self.err = Some(err);
+                        None
+                    }
+                }
+            }
+        }
+
+        /// Where the next entry starts, or where the walk ended at an error:
+        /// what past it isn't entries, to show.
+        impl<'a, E: ?Sized + 'a, S: WalkState<E>, End: ListEnd<E>, M: Measure<E>> EntryWalk
+            for $name<'a, E, S, End, M>
+        {
+            fn offset(&self) -> usize {
+                self.at
+            }
+        }
+
+        impl<'a, E: ?Sized + 'a, End, M> UnvalidatedWalk for $name<'a, E, Unvalidated, End, M>
+        where
+            Unvalidated: WalkState<E>,
+            End: ListEnd<E>,
+            M: Measure<E>,
+        {
+            fn error(&self) -> Option<VStructError> {
+                self.err
+            }
+        }
+    };
+}
+entries_walk!(Entries, step);
+entries_walk!(EntriesMut, step_mut, mut);
+
+impl<'a, E: ?Sized> Entries<'a, E, Unvalidated> {
+    /// The entries in @rest: a container's, from its start[] - or an ioctl's
+    /// reply, one after another.
+    pub fn new(rest: &'a [u8]) -> Self {
+        Entries { rest, at: 0, m: SelfLen, err: None, _entry: PhantomData }
     }
 }
 
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> EntryWalk for ValidatedEntries<'a, E, End> {
-    fn offset(&self) -> usize {
-        self.at
-    }
-}
-
-/// ValidatedEntries, mutably.
-pub struct ValidatedEntriesMut<'a, E: ?Sized, End = Exact> {
-    rest:   &'a mut [u8],
-    at:     usize,
-    _entry: PhantomData<(&'a mut E, End)>,
-}
-
-impl<'a, E: ?Sized> ValidatedEntriesMut<'a, E> {
+impl<'a, E: ?Sized> EntriesMut<'a, E, Validated> {
     /// A container's entries, to edit, had without its header.
     ///
     /// # Safety
     /// @rest is a Validated container's entry bytes: exactly what its List
     /// would walk.
     pub unsafe fn of_bytes(rest: &'a mut [u8]) -> Self {
-        Self { rest, at: 0, _entry: PhantomData }
+        EntriesMut { rest, at: 0, m: SelfLen, err: None, _entry: PhantomData }
     }
 }
-
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> Iterator for ValidatedEntriesMut<'a, E, End> {
-    type Item = &'a mut E;
-
-    fn next(&mut self) -> Option<&'a mut E> {
-        let len = E::len_in(self.rest).ok().filter(|&len| fits::<E>(&self.rest[..len]));
-        let Some(len) = len else {
-            self.rest = &mut [];
-            return None;
-        };
-        let (e, rest) = core::mem::take(&mut self.rest).split_at_mut(len);
-        self.rest = rest;
-        self.at += len;
-        // SAFETY: as ValidatedEntries'
-        let e = unsafe { &mut *E::from_raw_mut(e.as_mut_ptr(), e.len()) };
-        if End::ends(e) {
-            self.rest = &mut [];
-            return None;
-        }
-        Some(e)
-    }
-}
-
-impl<'a, E: SelfSized + Unsized + ?Sized + 'a, End: ListEnd<E>> EntryWalk for ValidatedEntriesMut<'a, E, End> {
-    fn offset(&self) -> usize {
-        self.at
-    }
-}
-
-/// An Unvalidated container's entries: each checked against what's left of
-/// its bytes - an error at one that doesn't fit, which ends the walk - up to
-/// where End says its list ends.
-pub struct UnvalidatedEntries<'a, E: ?Sized, End = Exact> {
-    /// None after an error
-    rest:   Option<&'a [u8]>,
-    _entry: PhantomData<(&'a E, End)>,
-}
-
-impl<'a, E: ?Sized> UnvalidatedEntries<'a, E> {
-    /// The entries in @rest: a container's, from its start[] - or an ioctl's
-    /// reply, one after another.
-    pub fn new(rest: &'a [u8]) -> Self {
-        Self { rest: Some(rest), _entry: PhantomData }
-    }
-}
-
-impl<'a, E: SelfSized + AnyBytes + ?Sized + 'a, End: ListEnd<E>> Iterator for UnvalidatedEntries<'a, E, End> {
-    type Item = Result<&'a E, VStructError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let rest = self.rest.filter(|r| !r.is_empty())?;
-        match from_bytes::<E>(rest) {
-            Ok(e) if End::ends(e) => {
-                self.rest = None;
-                None
-            }
-            Ok(e) => {
-                self.rest = Some(&rest[size_of_val(e)..]);
-                Some(Ok(e))
-            }
-            Err(err) => {
-                self.rest = None;
-                Some(Err(err))
-            }
-        }
-    }
-}
-
-/// UnvalidatedEntries, mutably.
-pub struct UnvalidatedEntriesMut<'a, E: ?Sized, End = Exact> {
-    /// None after an error
-    rest:   Option<&'a mut [u8]>,
-    _entry: PhantomData<(&'a mut E, End)>,
-}
-
-impl<'a, E: SelfSized + AnyBytes + ?Sized + 'a, End: ListEnd<E>> Iterator for UnvalidatedEntriesMut<'a, E, End> {
-    type Item = Result<&'a mut E, VStructError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let rest = self.rest.take().filter(|r| !r.is_empty())?;
-        let len = match E::len_in(rest) {
-            Ok(len) => len,
-            Err(err) => return Some(Err(err)),
-        };
-        let (e, rest) = rest.split_at_mut(len);
-        let e: &mut E = cast_mut(e).expect("as len_in() said");
-        if End::ends(e) {
-            return None;
-        }
-        self.rest = Some(rest);
-        Some(Ok(e))
-    }
-}
-
 
 /// The @T at byte @at of @rest - a field a grown type gained, from the bytes
 /// past its floor (#[grown]) - or as much of it as there is, the rest zero,
@@ -2243,16 +2307,6 @@ mod tests {
         assert!(e.typed().is_err());
     }
 
-    /// An entry past its container's end ends the walk, unread.
-    #[test]
-    fn entries_stop_at_an_overrun() {
-        let buf = jset(4);
-        // SAFETY: valid, as built - but for the entry past it, which the walk
-        // ends at
-        let j = unsafe { Jset::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
-        assert_eq!(j.start.iter().count(), 1);
-    }
-
     /// Where a vstruct's u64s count from: past its header, from its start
     /// (start = 0), past the header it embeds.
     #[test]
@@ -2286,21 +2340,6 @@ mod tests {
         buf
     }
 
-    /// A superblock field of no u64s spans less than its own header: it
-    /// would never end a walk, so it ends it.
-    #[test]
-    fn entries_end_at_a_zero_length_entry() {
-        let buf = sb(0);
-        // SAFETY: valid, as built - but for the field that ends the walk
-        let sb = unsafe { Sb::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
-        assert_eq!(sb.start.iter().count(), 0);
-
-        let buf = self::sb(1);
-        // SAFETY: as above
-        let sb = unsafe { Sb::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
-        assert_eq!(sb.start.iter().count(), 1);
-    }
-
     /// Bytes nothing has validated: a count past them is an error when the
     /// value's made, and an entry past its container's an error in the walk,
     /// which ends there.
@@ -2308,14 +2347,17 @@ mod tests {
     fn unvalidated_counts_are_checked() {
         let buf = jset(3);
         let j = Jset::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let es = j.start.iter().collect::<Result<Vec<_>, _>>().unwrap();
+        let mut walk = j.start.iter();
+        let es: Vec<_> = walk.by_ref().collect();
+        assert!(walk.error().is_none());
         assert_eq!((es[0].u64s(), es[1].u64s()), (1, 3));
         assert_eq!(es[1].as_bytes().len(), 32);
 
         let buf = jset(4);
         let j = Jset::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let es: Vec<_> = j.start.iter().collect();
-        assert!(matches!(es[..], [Ok(_), Err(VStructError::Overrun { want: 40, have: 32, .. })]));
+        let mut walk = j.start.iter();
+        assert_eq!(walk.by_ref().count(), 1);
+        assert!(matches!(walk.error(), Some(VStructError::Overrun { want: 40, have: 32, .. })));
 
         let hdr = size_of::<Head<Jset>>();
         assert!(matches!(Jset::<Unvalidated>::from_bytes(&bytes(&buf)[..hdr + 8]),
@@ -2328,8 +2370,9 @@ mod tests {
     fn unvalidated_short_entry() {
         let buf = sb(0);
         let sb = Sb::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let es: Vec<_> = sb.start.iter().collect();
-        assert!(matches!(es[..], [Err(VStructError::Short { len: 0, .. })]));
+        let mut walk = sb.start.iter();
+        assert_eq!(walk.by_ref().count(), 0);
+        assert!(matches!(walk.error(), Some(VStructError::Short { len: 0, .. })));
     }
 
     /// A section counts from its start, its header's included; its arm is
@@ -2479,8 +2522,9 @@ mod unsized_tests {
 
         let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
         assert_eq!((c.u64s(), c.tag, c.start.as_bytes().len(), size_of_val(c)), (6, 7, 48, 56));
-        let e: Vec<(u16, usize)> = c.start.iter().map(|e| e.map(|e| (e.ty, e.as_bytes().len()))).collect::<Result<_, _>>()
-            .unwrap();
+        let mut walk = c.start.iter();
+        let e: Vec<(u16, usize)> = walk.by_ref().map(|e| (e.ty, e.as_bytes().len())).collect();
+        assert!(walk.error().is_none());
         assert_eq!(e, [(1, 8), (2, 24), (3, 16)]);
 
         // validated, through a thin pointer - its address alone
@@ -2495,7 +2539,7 @@ mod unsized_tests {
     }
 
     /// An Unvalidated container's count past its bytes, or an entry's past
-    /// the container's, is an error - and a Validated one's ends the walk.
+    /// the container's, is an error.
     #[test]
     fn unsized_overrun() {
         let buf = buf(&[1, 3], 0);
@@ -2506,13 +2550,9 @@ mod unsized_tests {
         let mut buf = buf;
         buf[2] = 5 | (2 << 16);
         let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let r: Vec<_> = c.start.iter().collect();
-        assert!(matches!(r.as_slice(), [Ok(_), Err(VStructError::Overrun { want: 40, have: 24, .. })]));
-
-        // SAFETY: valid, as built - but for the entry past it, which the walk
-        // ends at
-        let c = unsafe { c.assume_validated() };
-        assert_eq!(c.start.iter().count(), 1);
+        let mut walk = c.start.iter();
+        assert_eq!(walk.by_ref().count(), 1);
+        assert!(matches!(walk.error(), Some(VStructError::Overrun { want: 40, have: 24, .. })));
     }
 
     /// Walked mutably, each entry is its own bytes - and an error ends it.
@@ -2522,7 +2562,7 @@ mod unsized_tests {
         let mut b = bytes(&buf).to_vec();
         let c = Tcont::<Unvalidated>::from_bytes_mut(&mut b).unwrap();
         for e in c.start.iter_mut() {
-            e.unwrap()._data.fill(0x5a);
+            e._data.fill(0x5a);
         }
         buf[2] = 0x5a;
         assert_eq!(b, bytes(&buf));
