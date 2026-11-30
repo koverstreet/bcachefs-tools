@@ -863,29 +863,20 @@ macro_rules! vstruct_family {
         }
     };)* };
 
-    // An arm of what its value in place, in its state, is an arm of - the
-    // struct, X<Whole>, wherever a Validated one is
+    // An arm of what a Validated one is an arm of - the struct, X<Whole> -
+    // and in place, laid out as its definition in S is
     (@arm $name:ident, $fam:ident) => { const _: () = {
         use $crate::types::ArmOf;
         use $crate::util::vstructs::{ArmRef, Family, InPlace, Validated, Whole};
 
-        impl<U: ?Sized, S: InPlace> ArmOf<U> for $name<S>
-        where
-            <$fam as Family>::InPlace<S>: ArmOf<U>,
-        {
-            type Tag = <<$fam as Family>::InPlace<S> as ArmOf<U>>::Tag;
-            const TAG: Self::Tag = <<$fam as Family>::InPlace<S> as ArmOf<U>>::TAG;
-        }
-
         impl<U: ?Sized> ArmOf<U> for $name<Whole>
         where
-            <$fam as Family>::InPlace<Validated>: ArmOf<U>,
+            $name<Validated>: ArmOf<U>,
         {
-            type Tag = <<$fam as Family>::InPlace<Validated> as ArmOf<U>>::Tag;
-            const TAG: Self::Tag = <<$fam as Family>::InPlace<Validated> as ArmOf<U>>::TAG;
+            type Tag = <$name<Validated> as ArmOf<U>>::Tag;
+            const TAG: Self::Tag = <$name<Validated> as ArmOf<U>>::TAG;
         }
 
-        // In place, laid out as its definition in S is
         impl<S: InPlace> ArmRef for $name<S> {
             const MIN_LEN: usize = <<$fam as Family>::InPlace<S> as ArmRef>::MIN_LEN;
 

@@ -820,16 +820,16 @@ impl Gen<'_> {
             let ty = &a.ty;
             quote!(&'a #ty<St>)
         }));
-        for st in states {
-            let (lower, st) = (st.to_lowercase(), format_ident!("{st}"));
-            // ArmOf the storage in a state, X<St>, for the arm's definition in
-            // that state, which the arm's X<St> is or has it by: an arm of an
-            // Unvalidated storage is Unvalidated
-            out.extend(self.arms_of(quote!(#s_ty<#vs::#st>), |a| {
-                let def = derived_type(&a.ty, &lower);
-                Some(quote!(#def))
-            }));
-        }
+        // one impl over the state, not one per state: code generic over it has it
+        out.extend(arms.iter().map(|a| {
+            let (ty, v) = (&a.ty, self.as_tag(&a.value));
+            quote! {
+                impl<S: #vs::InPlace> crate::types::ArmOf<#s_ty<S>> for #ty<S> {
+                    type Tag = #tag_ty;
+                    const TAG: #tag_ty = #v;
+                }
+            }
+        }).collect::<TokenStream>());
         // the storage's arm is in the storage's state, S, as a field is in
         // its struct's
         let det = quote!(<#determinant as crate::types::Determinant<Self>>);
