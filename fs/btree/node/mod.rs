@@ -30,8 +30,8 @@ use crate::format::{btree_node, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, Btr
 use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy};
-use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, vstructs::Head, Printbuf,
-    ToText};
+use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, Printbuf, ToText};
+use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head};
 use cstruct_macros::{bch_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
 
@@ -438,11 +438,11 @@ impl NodeContents {
     }
 
     pub fn data(&self) -> &Head<btree_node> {
-        unsafe { &*self.bufs.data.cast() }
+        cast_plain(plain_bytes(self.bufs.data())).expect("a node's buffer, past its header")
     }
 
     pub fn data_mut(&mut self) -> &mut Head<btree_node> {
-        unsafe { &mut *self.bufs.data.cast() }
+        cast_plain_mut(plain_bytes_mut(self.bufs.data_mut())).expect("a node's buffer, past its header")
     }
 
     pub fn sets(&self) -> &[BsetTree] {

@@ -374,7 +374,7 @@ impl WriteClaim<'_> {
     fn unwritten_whiteouts<'a>(&'a mut self, contents: &'a NodeContents) -> &'a mut [u64] {
         assert!(core::ptr::eq(contents, self.0.contents.data_ptr()), "a write's whiteouts of another node's contents");
         let r = self.0.unwritten_whiteouts();
-        unsafe { core::slice::from_raw_parts_mut(contents.bufs.data.add(r.start), r.len()) }
+        unsafe { core::slice::from_raw_parts_mut(contents.bufs.data_ptr().add(r.start), r.len()) }
     }
 }
 

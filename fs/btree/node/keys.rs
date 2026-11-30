@@ -46,25 +46,23 @@ impl BtreeNode {
     #[inline]
     pub fn keys<'a>(&'a self, contents: &'a NodeContents) -> Keys<'a> {
         self.own_contents(contents);
-        Self::buf_aligned(contents.bufs.data.cast());
-        unsafe {
-            Keys {
-                node:          self,
-                contents,
-                sets:          contents.sets(),
-                buf:           core::slice::from_raw_parts(contents.bufs.data, self.buf_bytes() / size_of::<u64>()),
-                aux:           core::slice::from_raw_parts(contents.bufs.aux_data, self.aux_data_u64s()),
-                unpack_fn_len: contents.unpack_fn_len,
-            }
+        Self::buf_aligned(contents.bufs.data_ptr().cast());
+        Keys {
+            node:          self,
+            contents,
+            sets:          contents.sets(),
+            buf:           contents.bufs.data(),
+            aux:           contents.bufs.aux(),
+            unpack_fn_len: contents.unpack_fn_len,
         }
     }
 
     /// The buffer and the aux trees are the contents', had mutably with them.
     pub fn keys_mut<'a>(&'a self, contents: &'a mut NodeContents) -> KeysMut<'a> {
         self.own_contents(contents);
-        Self::buf_aligned(contents.bufs.data.cast());
+        Self::buf_aligned(contents.bufs.data_ptr().cast());
         let (buf_u64s, aux_u64s) = (self.buf_bytes() / size_of::<u64>(), self.aux_data_u64s());
-        let (data, aux_data) = (contents.bufs.data, contents.bufs.aux_data);
+        let (data, aux_data) = (contents.bufs.data_ptr(), contents.bufs.aux_ptr());
         unsafe {
             KeysMut {
                 node: self,

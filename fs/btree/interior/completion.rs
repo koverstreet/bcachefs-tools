@@ -8,7 +8,7 @@
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BkeyVMut};
-use crate::btree::cache::btree_ptr_hash_val;
+use crate::btree::cache::{btree_ptr_hash_val, NodeBufs};
 use crate::btree::commit::CommitJournal;
 use crate::btree::interior::{update_free, write_blocked, BtreeUpdate, CommitGuard, InteriorUpdate,
     Mode, NewNode, NewPointer, NodeKey, OldNode, Pointee, TakenNode, UPDATE_NODES_MAX, UpdateBox,
@@ -309,7 +309,7 @@ fn btree_node_seq_matches(b: &BtreeNode, seq: Le64) -> bool {
         return false;
     }
 
-    let data = unsafe { ptr::read_volatile(&raw const (*b.contents.data_ptr()).bufs.data) }.cast::<Head<btree_node>>();
+    let data = unsafe { NodeBufs::data_unlocked(&raw const (*b.contents.data_ptr()).bufs) }.cast::<Head<btree_node>>();
     let b_seq = if data.is_null() { Le64::default() } else { unsafe { ptr::read_volatile(&raw const (*data).keys.seq) } };
     b_seq == seq
 }

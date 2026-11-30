@@ -140,12 +140,12 @@ unsafe fn free_raw(p: *mut u64, layout: Result<Layout, AllocError>) {
 }
 
 /// A node's buffers, allocated before the node they're for: its data and
-/// aux_data, for a node of 1 << byte_order bytes.
+/// aux_data, for a node of 1 << byte_order bytes - none, a FREED node's.
 #[derive(MaybeZeroable)]
 pub struct NodeBufs {
-    pub(crate) data:     *mut u64,
-    pub(crate) aux_data: *mut u64,
-    byte_order:          u32,
+    data:       *mut u64,
+    aux_data:   *mut u64,
+    byte_order: u32,
 }
 
 impl NodeBufs {
@@ -155,6 +155,44 @@ impl NodeBufs {
             aux_data:   core::ptr::null_mut(),
             byte_order: fs.opts.btree_node_size.get().ilog2(),
         }
+    }
+
+    pub fn has_data(&self) -> bool {
+        !self.data.is_null()
+    }
+
+    pub fn data(&self) -> &[u64] {
+        assert!(self.has_data(), "the buffer of a node with none");
+        unsafe { core::slice::from_raw_parts(self.data, self.data_bytes() / size_of::<u64>()) }
+    }
+
+    pub fn data_mut(&mut self) -> &mut [u64] {
+        assert!(self.has_data(), "the buffer of a node with none");
+        unsafe { core::slice::from_raw_parts_mut(self.data, self.data_bytes() / size_of::<u64>()) }
+    }
+
+    pub fn aux(&self) -> &[u64] {
+        assert!(!self.aux_data.is_null(), "the aux trees of a node with none");
+        unsafe { core::slice::from_raw_parts(self.aux_data, self.aux_data_bytes() / size_of::<u64>()) }
+    }
+
+    /// The data buffer's address, for what reaches it without borrowing
+    /// this: a write's claim on its whiteouts, node read, a prefetch.
+    pub fn data_ptr(&self) -> *mut u64 {
+        self.data
+    }
+
+    pub fn aux_ptr(&self) -> *mut u64 {
+        self.aux_data
+    }
+
+    /// data_ptr(), of the bufs at @this, read without the node's lock - it
+    /// may be changing: the cache's state transitions, a seq peek.
+    ///
+    /// # Safety
+    /// @this is a NodeBufs, live.
+    pub unsafe fn data_unlocked(this: *const Self) -> *mut u64 {
+        unsafe { core::ptr::read_volatile(&raw const (*this).data) }
     }
 
     /// BtreeNode::buf_bytes() and aux_data_bytes(), of the node these are for

@@ -147,7 +147,7 @@ impl<'f> NodeBuf<'f> {
     }
 
     fn bytes(&mut self, bytes: usize) -> &mut [u8] {
-        let data = self.node().locked().contents_mut().bufs.data;
+        let data = self.node().locked().contents_mut().bufs.data_ptr();
         unsafe { core::slice::from_raw_parts_mut(data.cast::<u8>(), bytes) }
     }
 }

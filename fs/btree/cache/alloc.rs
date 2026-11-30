@@ -318,7 +318,7 @@ impl BtreeTrans<'_> {
         if let Some(bufs) = new_bufs {
             contents.bufs = bufs;
         }
-        assert!(!contents.bufs.data.is_null(), "a node allocated with no buffer");
+        assert!(contents.bufs.has_data(), "a node allocated with no buffer");
         contents.nsets = 0;
         contents.sib_u64s[0].set(0);
         contents.sib_u64s[1].set(0);
