@@ -951,7 +951,7 @@ pub(crate) fn cached_trans_retire(c: &Fs, trans: NonNull<BtreeTrans<'static>>) {
      * finish; per-CPU cache reuse within a grace period is
      * identity-confusion (acceptable per probabilistic detection).
      */
-    rcu::Flavor::RCU.call(PooledTrans(trans), PooledTrans::free);
+    rcu::GraceDomain::RCU.call(PooledTrans(trans), PooledTrans::free);
 }
 
 // ── Memory, and beginning again ─────────────────────────────────────────────

@@ -57,7 +57,7 @@ use zerocopy::{FromBytes, FromZeros};
 
 // ── Reading, and grace periods ───────────────────────────────────────────
 
-pub use crate::os::rcu::{read_lock, synchronize, Flavor, GpCookie, ReadGuard, Srcu, SrcuReadGuard};
+pub use crate::os::rcu::{read_lock, synchronize, GraceDomain, GpCookie, ReadGuard, Srcu, SrcuReadGuard};
 
 /// An Srcu initializer - new_srcu!("name") - with a lockdep class of its own.
 #[macro_export]
@@ -238,7 +238,7 @@ pub unsafe trait RcuOwned {
     unsafe fn from_head(head: NonNull<RcuHead>) -> Self;
 }
 
-impl Flavor<'_> {
+impl GraceDomain<'_> {
     /// @f(@p) a grace period on: call_rcu(). @f captures nothing - an
     /// rcu_head has room for a function, not its state; what it needs is @p.
     pub fn call<P: RcuOwned + Send, F: Fn(P) + Copy>(self, p: P, _f: F) {

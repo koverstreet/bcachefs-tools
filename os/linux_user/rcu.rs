@@ -77,15 +77,15 @@ pub struct GpCookie(pub(super) u64);
 
 /// Which RCU: RCU, liburcu's memb flavor, or an SRCU domain's, borrowed.
 #[derive(Clone, Copy)]
-pub struct Flavor<'a>(Option<&'a Srcu>);
+pub struct GraceDomain<'a>(Option<&'a Srcu>);
 
-impl Flavor<'static> {
-    pub const RCU: Self = Flavor(None);
+impl GraceDomain<'static> {
+    pub const RCU: Self = GraceDomain(None);
 }
 
-impl<'a> Flavor<'a> {
+impl<'a> GraceDomain<'a> {
     pub(super) fn srcu(srcu: &'a Srcu) -> Self {
-        Flavor(Some(srcu))
+        GraceDomain(Some(srcu))
     }
 
     /// The grace period a reader now would have to be past, without starting

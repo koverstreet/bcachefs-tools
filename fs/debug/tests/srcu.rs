@@ -26,7 +26,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::new_srcu;
 use crate::os::kernel::{local_clock, msleep, num_online_cpus, random_u64_below};
-use crate::util::{par::{self, Backend}, rcu::{Flavor, RcuHead, RcuOwned, Srcu}, task::TASKS};
+use crate::util::{par::{self, Backend}, rcu::{GraceDomain, RcuHead, RcuOwned, Srcu}, task::TASKS};
 use pin_init::stack_try_pin_init;
 
 fn failed(what: core::fmt::Arguments<'_>) -> TestRet {
@@ -60,8 +60,8 @@ impl Flagged {
 
     /// # Safety
     /// Not queued already, and lives until barrier()'s returned.
-    unsafe fn call(&self, flavor: Flavor<'_>) {
-        flavor.call(unsafe { Queued::new(self) }, |q| q.0.ran.store(true, Release));
+    unsafe fn call(&self, domain: GraceDomain<'_>) {
+        domain.call(unsafe { Queued::new(self) }, |q| q.0.ran.store(true, Release));
     }
 }
 
@@ -102,18 +102,18 @@ impl HasHead for Flagged {
 /// A reader that sleeps holds off its domain, and not @other.
 fn readers(a: &Srcu, b: &Srcu) -> TestRet {
     let g = a.read_lock();
-    let (ca, cb) = (a.flavor().start_poll(), b.flavor().start_poll());
+    let (ca, cb) = (a.domain().start_poll(), b.domain().start_poll());
 
-    if !wait_for(10, || b.flavor().poll(cb)) {
+    if !wait_for(10, || b.domain().poll(cb)) {
         return failed(format_args!("a reader of another domain held off a grace period for 10s"));
     }
     msleep(100);
-    if a.flavor().poll(ca) {
+    if a.domain().poll(ca) {
         return failed(format_args!("a grace period ended under a reader asleep in it"));
     }
 
     drop(g);
-    if !wait_for(10, || a.flavor().poll(ca)) {
+    if !wait_for(10, || a.domain().poll(ca)) {
         return failed(format_args!("a grace period didn't end 10s after its last reader"));
     }
     Ok(())
@@ -123,19 +123,19 @@ fn readers(a: &Srcu, b: &Srcu) -> TestRet {
 fn callbacks(a: &Srcu) -> TestRet {
     let (first, second) = (Flagged::new(), Flagged::new());
 
-    a.flavor().barrier();
+    a.domain().barrier();
 
     let g = a.read_lock();
     // neither queued yet; both live past barrier()
-    unsafe { first.call(a.flavor()) };
+    unsafe { first.call(a.domain()) };
     msleep(100);
     if first.ran.load(Acquire) {
         return failed(format_args!("a callback ran under a reader that began before it"));
     }
     drop(g);
 
-    unsafe { second.call(a.flavor()) };
-    a.flavor().barrier();
+    unsafe { second.call(a.domain()) };
+    a.domain().barrier();
     if !first.ran.load(Acquire) || !second.ran.load(Acquire) {
         return failed(format_args!("barrier() returned before the callbacks queued before it ran: {} {}",
                                    first.ran.load(Acquire), second.ran.load(Acquire)));
@@ -251,7 +251,7 @@ impl<'a> Torture<'a> {
         let mut n = 0u64;
         while local_clock() < end && self.failed.load(Relaxed) == 0 {
             let Some(o) = self.pool.iter().find(|o| o.free.load(Acquire)) else {
-                self.srcu.flavor().barrier();
+                self.srcu.domain().barrier();
                 continue;
             };
             o.free.store(false, Relaxed);
@@ -261,8 +261,8 @@ impl<'a> Torture<'a> {
             let old = self.cur.swap((o as *const Obj).cast_mut(), Release);
             if let Some(old) = unsafe { old.as_ref() } {
                 if n % 8 == 0 {
-                    let cookie = self.srcu.flavor().start_poll();
-                    if !wait_for(30, || self.srcu.flavor().poll(cookie)) {
+                    let cookie = self.srcu.domain().start_poll();
+                    if !wait_for(30, || self.srcu.domain().poll(cookie)) {
                         self.failed.fetch_add(1, Relaxed);
                         return failed(format_args!("a polled grace period didn't end in 30s"));
                     }
@@ -270,7 +270,7 @@ impl<'a> Torture<'a> {
                 } else {
                     // retired once per incarnation; the pool outlives the
                     // domain's barrier()
-                    self.srcu.flavor().call(unsafe { Queued::new(old) }, |q| q.0.retire());
+                    self.srcu.domain().call(unsafe { Queued::new(old) }, |q| q.0.retire());
                 }
             }
             n += 1;
@@ -302,8 +302,8 @@ fn torture(secs: u64) -> TestRet {
     });
 
     // the callbacks reach the pools: done before they go
-    a.flavor().barrier();
-    b.flavor().barrier();
+    a.domain().barrier();
+    b.domain().barrier();
 
     for (d, t) in tortures.iter().enumerate() {
         kernel::pr_info!("test_srcu_torture: domain {d}: {} reads, {} objects freed under {nr_readers} readers\n",

@@ -275,7 +275,7 @@ use crate::btree::{trans::{cached_trans_retire, FsBtreeTrans}, FsBtree};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::os::lockdep::reclaim_lock_order;
-use crate::util::{place::{Contained, PlacedDrop}, rcu::Flavor};
+use crate::util::{place::{Contained, PlacedDrop}, rcu::GraceDomain};
 
 impl PlacedDrop for FsBtreeTrans {
     unsafe fn placed_drop(&self) {
@@ -296,7 +296,7 @@ impl PlacedDrop for FsBtreeTrans {
         });
 
         /* Drain pending PooledTrans frees before the pool is gone. */
-        Flavor::RCU.barrier();
+        GraceDomain::RCU.barrier();
     }
 }
 

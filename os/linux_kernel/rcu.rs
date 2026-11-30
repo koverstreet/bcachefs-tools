@@ -67,15 +67,15 @@ impl Srcu {
     }
 
     /// Its grace periods, for what waits on or queues to them.
-    pub fn flavor(&self) -> Flavor<'_> {
-        Flavor(self.as_ptr(), PhantomData)
+    pub fn domain(&self) -> GraceDomain<'_> {
+        GraceDomain(self.as_ptr(), PhantomData)
     }
 }
 
 impl Drop for Srcu {
     fn drop(&mut self) {
-        // what's queued through a flavor() outlives its borrow
-        self.flavor().barrier();
+        // what's queued through a domain() outlives its borrow
+        self.domain().barrier();
         unsafe {
             c::synchronize_srcu_expedited(self.as_ptr());
             c::cleanup_srcu_struct(self.as_ptr());
@@ -100,17 +100,17 @@ pub struct GpCookie(usize);
 /// pointer, null for RCU.
 #[repr(transparent)]
 #[derive(Clone, Copy)]
-pub struct Flavor<'a>(*mut c::srcu_struct, PhantomData<&'a Srcu>);
+pub struct GraceDomain<'a>(*mut c::srcu_struct, PhantomData<&'a Srcu>);
 
 // an srcu_struct is any thread's to wait on and queue on
-unsafe impl Send for Flavor<'_> {}
-unsafe impl Sync for Flavor<'_> {}
+unsafe impl Send for GraceDomain<'_> {}
+unsafe impl Sync for GraceDomain<'_> {}
 
-impl Flavor<'static> {
-    pub const RCU: Self = Flavor(core::ptr::null_mut(), PhantomData);
+impl GraceDomain<'static> {
+    pub const RCU: Self = GraceDomain(core::ptr::null_mut(), PhantomData);
 }
 
-impl<'a> Flavor<'a> {
+impl<'a> GraceDomain<'a> {
     fn ssp(self) -> Option<*mut kernel::bindings::srcu_struct> {
         (!self.0.is_null()).then(|| self.0.cast())
     }

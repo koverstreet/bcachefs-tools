@@ -268,7 +268,7 @@ pub unsafe fn kvfree_rcu<T: ?Sized + HasRcuHead>(p: NonNull<u8>, layout: Layout)
     let head = p.as_ptr().wrapping_add(T::HEAD).cast::<RcuHead>();
     unsafe {
         (&raw mut (*head).layout).write(PackedLayout::new(layout));
-        super::rcu::Flavor::RCU.call_raw(head.cast(), kvfree_rcu_cb::<T>);
+        super::rcu::GraceDomain::RCU.call_raw(head.cast(), kvfree_rcu_cb::<T>);
     }
 }
 
@@ -326,7 +326,7 @@ pub(super) unsafe fn rcu_free_ptr(p: *mut c_void, layout: Layout) {
         unsafe {
             (&raw mut (*w).p).write(p);
             (&raw mut (*w).layout).write(layout);
-            super::rcu::Flavor::RCU.call_raw(&raw mut (*w).rcu, rcu_free_wrapper_cb);
+            super::rcu::GraceDomain::RCU.call_raw(&raw mut (*w).rcu, rcu_free_wrapper_cb);
         }
     } else {
         super::rcu::synchronize();

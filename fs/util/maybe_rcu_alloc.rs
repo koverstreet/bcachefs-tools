@@ -22,7 +22,7 @@ use crate::os::workqueue::{Queue, RawWork, Workqueue, WqFlags};
 use crate::util::alloc::{flags, init_at, kvfree_rcu, stateless, with_alloc_layout, Alloc,
     AllocError, AllocGfp, AllocTag, Flags, Global};
 use crate::util::futex::{futex_wait, futex_wake};
-use crate::util::rcu::{Detach, DropAnytime, DropAtomic, Flavor, FreeAnytime, HasRcuHead, HeadKind,
+use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, FreeAnytime, HasRcuHead, HeadKind,
     NothingToDetach, RcuHead, RcuOwned, RcuWorkHead};
 use crate::util::sleep::Sleep;
 use crate::util::vstructs::SelfSized;
@@ -192,7 +192,7 @@ impl<T, H: HeadKind> RcuHeadAt<H> for T {
             let h = <T as RcuHeadAt<H>>::head(&f);
             return unsafe { kvfree_rcu::<H>(h.cast(), Layout::new::<Headed<T, H>>()) };
         }
-        Flavor::RCU.call(f, Freeing::free_mem);
+        GraceDomain::RCU.call(f, Freeing::free_mem);
     }
 }
 
@@ -342,7 +342,7 @@ fn own_head_free_mem_rcu<T: ?Sized + HasRcuHead + RcuHeadAt<H>, H: HeadKind, A: 
         let (base, layout) = allocation::<T, H>(f.0);
         return unsafe { kvfree_rcu::<T>(base, layout) };
     }
-    Flavor::RCU.call(f, Freeing::free_mem);
+    GraceDomain::RCU.call(f, Freeing::free_mem);
 }
 
 /// From the most a free has to wait for to the least: dropped after a grace
@@ -396,7 +396,7 @@ impl<T: ?Sized + RcuHeadAt<RcuHead> + RcuHeadAt<RcuWorkHead>> RcuFreeing for T {
     default unsafe fn free<A: Alloc>(p: NonNull<T>, _: &A) {
         <T as Detach>::detach(unsafe { p.as_ref() });
         PENDING.fetch_add(1, Relaxed);
-        Flavor::RCU.call(unsafe { Freeing::<T, RcuWorkHead, A>::new(p) }, Freeing::queue);
+        GraceDomain::RCU.call(unsafe { Freeing::<T, RcuWorkHead, A>::new(p) }, Freeing::queue);
     }
 
     default fn drops_at_free() -> bool {
@@ -424,7 +424,7 @@ impl<T: ?Sized + RcuHeadAt<RcuHead> + RcuHeadAt<RcuWorkHead> + DropAtomic> RcuFr
 
     default unsafe fn free<A: Alloc>(p: NonNull<T>, _: &A) {
         <T as Detach>::detach(unsafe { p.as_ref() });
-        Flavor::RCU.call(unsafe { Freeing::<T, RcuHead, A>::new(p) }, Freeing::drop_free);
+        GraceDomain::RCU.call(unsafe { Freeing::<T, RcuHead, A>::new(p) }, Freeing::drop_free);
     }
 
     default fn drops_at_free() -> bool {
@@ -581,7 +581,7 @@ unsafe extern "C" fn work_fn<T: ?Sized + RcuHeadAt<RcuWorkHead>, A: Alloc>(work:
 
 /// Before what pending frees' drops need goes, and at module exit.
 pub fn barrier() {
-    Flavor::RCU.barrier();
+    GraceDomain::RCU.barrier();
 
     loop {
         let n = PENDING.load(Acquire);

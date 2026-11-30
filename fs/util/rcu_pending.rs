@@ -29,7 +29,7 @@ use crate::util::alloc::{charges_itself, charges_itself_gfp, flags, init_at, All
 use crate::util::ffi::Opaque;
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::mempool::Mempool;
-use crate::util::rcu::{Flavor, GpCookie, HasRcuHead, RcuHead, RcuOwned};
+use crate::util::rcu::{GraceDomain, GpCookie, HasRcuHead, RcuHead, RcuOwned};
 use crate::{genradix_entry, new_lock, new_work, warn_on};
 use pin_init::{pin_init_from_closure, PinInit, Zeroable};
 
@@ -275,7 +275,7 @@ impl PcpuState {
         self.objs.iter().any(|o| o.nr != 0) || self.lists.iter().any(|l| l.head.is_some())
     }
 
-    fn merge_expired_lists(&mut self, srcu: Flavor<'_>) {
+    fn merge_expired_lists(&mut self, srcu: GraceDomain<'_>) {
         let (active, expired) = self.lists.split_at_mut(ACTIVE);
         for i in active {
             if i.head.is_some() && srcu.poll(i.seq) {
@@ -286,7 +286,7 @@ impl PcpuState {
 
     /// The first Seq, if its grace period is over, and the expired lists:
     /// None if there's nothing to process.
-    fn take_expired(&mut self, srcu: Flavor<'_>) -> Option<Expired> {
+    fn take_expired(&mut self, srcu: GraceDomain<'_>) -> Option<Expired> {
         /*
          * XXX: we should grab the gp seq once and avoid multiple function
          * calls, this is called from __rcu_pending_enqueue() fastpath in
@@ -374,7 +374,7 @@ unsafe impl<T: RcuRealloc, A: Alloc> CpuShared for Pcpu<'_, T, A> {}
 /// Pinned: each CPU's state points back to it.
 pub struct RcuPending<'f, T: RcuRealloc, A: Alloc> {
     p:     *mut Pcpu<'f, T, A>,
-    srcu:  Flavor<'f>,
+    srcu:  GraceDomain<'f>,
     /* written by init(), dropped by free_pcpu(): there while p is */
     alloc: MaybeUninit<A>,
     _p:    PhantomData<(fn() -> T, PhantomPinned)>,
@@ -386,7 +386,7 @@ unsafe impl<T: RcuRealloc + Send, A: Alloc + Sync> Sync for RcuPending<'_, T, A>
 
 impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     /// With @srcu's grace periods, over @alloc.
-    pub fn new(srcu: Flavor<'f>, alloc: A) -> impl PinInit<Self, AllocError> {
+    pub fn new(srcu: GraceDomain<'f>, alloc: A) -> impl PinInit<Self, AllocError> {
         unsafe { pin_init_from_closure(move |slot: *mut Self| Self::init(slot, srcu, alloc)) }
     }
 
@@ -668,7 +668,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     ///
     /// # Safety
     /// @this doesn't move until it's freed.
-    unsafe fn init(this: *mut Self, srcu: Flavor<'f>, alloc: A) -> Result<(), AllocError> {
+    unsafe fn init(this: *mut Self, srcu: GraceDomain<'f>, alloc: A) -> Result<(), AllocError> {
         let p = unsafe { PerCpu::alloc_init(Self::init_pcpu, this) }?.into_raw();
 
         unsafe {
@@ -789,7 +789,7 @@ unsafe impl<T: RcuRealloc + 'static> RcuRealloc for Pooled<T> {
 impl<T: RcuRealloc> RcuPool<T> {
     /// @min_nr T's held in reserve.
     pub fn rcu(min_nr: usize) -> impl PinInit<Self, BchError> {
-        Mempool::with_layout_in(RcuPending::new(Flavor::RCU, Global), min_nr, Layout::new::<T>())
+        Mempool::with_layout_in(RcuPending::new(GraceDomain::RCU, Global), min_nr, Layout::new::<T>())
     }
 }
 

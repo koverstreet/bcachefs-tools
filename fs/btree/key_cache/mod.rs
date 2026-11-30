@@ -695,7 +695,7 @@ impl FsBtreeKeyCache {
     pub(crate) fn setup(&self) -> Result<(), BchError> {
         let fs = self.fs();
 
-        let srcu = unsafe { &*ptr::from_ref(&fs.btree.trans.barrier) }.flavor();
+        let srcu = unsafe { &*ptr::from_ref(&fs.btree.trans.barrier) }.domain();
         let pending = self.pending.get();
         if unsafe { init_at(RcuPending::new(srcu, &KEY_CACHE), &raw mut (*pending).0) }.is_err() ||
            unsafe { init_at(RcuPending::new(srcu, &KEY_CACHE), &raw mut (*pending).1) }.is_err() {

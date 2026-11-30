@@ -18,7 +18,7 @@ use core::sync::atomic::{fence, AtomicU64, Ordering::{Acquire, Relaxed, Release,
 use pin_init::{pin_init_from_closure, PinInit};
 
 use super::percpu::{CpuGuard, PerCpu};
-use super::rcu::{self, Flavor, GpCookie, SrcuReadGuard};
+use super::rcu::{self, GraceDomain, GpCookie, SrcuReadGuard};
 use super::workqueue::{Queue, RawWork};
 use crate::c;
 use crate::errcode::{BchError, Errcode};
@@ -126,8 +126,8 @@ impl Srcu {
     }
 
     /// Its grace periods, for what waits on or queues to them.
-    pub fn flavor(&self) -> Flavor<'_> {
-        Flavor::srcu(self)
+    pub fn domain(&self) -> GraceDomain<'_> {
+        GraceDomain::srcu(self)
     }
 
     fn sum(&self, i: usize) -> usize {

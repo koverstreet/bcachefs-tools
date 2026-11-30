@@ -30,7 +30,7 @@ use crate::errcode::BchError;
 use crate::os::workqueue::Queue;
 use crate::util::alloc::{init_at, init_with, kvfree_rcu, Alloc, AllocTag, Global};
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
-use crate::util::rcu::{Detach, DropAnytime, DropAtomic, Flavor, HasRcuHead, RcuHead, RcuOwned};
+use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, HasRcuHead, RcuHead, RcuOwned};
 use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, Task, TaskList, TaskRef, Waiter};
 use pin_init::PinInit;
 
@@ -344,14 +344,14 @@ unsafe fn free_slot<H, F: Future, A: Alloc + Copy>(home: NonNull<H>) {
         let w = WithTask::<'_, H, F, A>::of_home(home);
         if <H as HomeDrop>::deferred() {
             <H as HomeDrop>::detach(home.as_ref());
-            return Flavor::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::drop_free);
+            return GraceDomain::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::drop_free);
         }
         core::ptr::drop_in_place(home.as_ptr());
         if A::KVFREE {
             let layout = Layout::from_size_align_unchecked((*w.as_ptr()).given, align_of::<WithTask<'_, H, F, A>>());
             return kvfree_rcu::<WithTask<'_, H, F, A>>(w.cast(), layout);
         }
-        Flavor::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::free);
+        GraceDomain::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::free);
     }
 }
 
