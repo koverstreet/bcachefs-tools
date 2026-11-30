@@ -30,7 +30,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Rele
 use crate::data_structures::{array_vec::ArrayVec, genradix::{self, SharedGenRadix}, ida::Ida};
 use crate::errcode::BchError;
 use crate::os::percpu::{IrqGuard, PerCpu};
-use crate::util::{alloc::AllocError, place::{Contained, Placed}, rcu::{Detach, DetachMember, ReadGuard}};
+use crate::util::{alloc::AllocError, place::{Contained, Placed}, rcu::{Detach, DetachMember, FreeAnytime, ReadGuard}};
 use crate::warn_on;
 use cstruct_macros::MaybeZeroable;
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit, Zeroable};
@@ -221,15 +221,18 @@ impl<T> Drop for Slot<'_, T> {
 }
 
 /// An item's place on a list: a field of it, placed, so what goes on the list
-/// is what it's in. Off by unlist(), or as what it's in is freed: by its
-/// Detach, before the grace period, for what's dropped after it - else by its
-/// drop. Zeroed, it's on none.
+/// is what it's in - which it makes !FreeAnytime, freed a grace period after
+/// it's off, as the list's walk under RCU needs. Off by unlist(), or as what
+/// it's in is freed: by its Detach, before the grace period, for what's
+/// dropped after it - else by its drop. Zeroed, it's on none.
 pub struct Listed<T> {
     list:    AtomicPtr<FastList<T>>,
     /* 0: not listed */
     idx:     AtomicU32,
     _detach: DetachMember,
 }
+
+impl<T> !FreeAnytime for Listed<T> {}
 
 impl<T> Listed<T> {
     /// On no list.

@@ -6,10 +6,9 @@
 //! Everything in flight is to be introspectable, even what's short-lived and
 //! high-rate: a fast_list makes listing an object about as cheap as taking a
 //! ref. A listable type implements AsyncObj - which list, and how it's
-//! shown - holds its place on the list in a field, a Placed Listed, which
-//! takes it off as it's freed, before the grace period; and is
-//! !FreeAnytime - an RcuMember's, or an RcuDropMember's - so its owner frees
-//! it a grace period after it's off.
+//! shown - and holds its place on the list in a field, a Placed Listed: that
+//! makes it !FreeAnytime, so its owner frees it a grace period after it's
+//! off, and takes it off as it's freed, before that grace period.
 //!
 //! XXX: !FreeAnytime is honored by what frees through an allocator; a listed
 //! object on the stack would be freed at once. None is, but nothing yet
