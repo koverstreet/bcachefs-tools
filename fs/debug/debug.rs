@@ -408,7 +408,7 @@ impl DebugFile for BtreeDeadlock {
     }
 }
 
-enum Tasks {}
+pub(crate) enum Tasks {}
 
 impl DebugFile for Tasks {
     type Obj = TaskList;

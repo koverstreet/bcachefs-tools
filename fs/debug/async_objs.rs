@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! The async object lists - c->async_objs[] - and debugfs async_objs/, a
+//! The async object lists - c->async_objs - and debugfs async_objs/, a
 //! file per list.
 //!
 //! Everything in flight is to be introspectable, even what's short-lived and
@@ -14,36 +14,31 @@
 //! object on the stack would be freed at once. None is, but nothing yet
 //! stops one.
 
-#![allow(non_camel_case_types)]
-
-use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Relaxed};
+use crate::data::{read::Rbio, update_task::Update};
 use crate::data_structures::fast_list::FastList;
 use crate::util::rcu::{Detach, DetachMember, FreeAnytime};
 use crate::errcode::Errcode;
 use crate::fs::Fs;
 use crate::util::{alloc::init_or, task::TaskList, Printbuf};
-use cstruct_macros::{bch_enum, placed, Init, MaybeZeroable};
+use cstruct_macros::{placed, Init, MaybeZeroable};
 use pin_init::pin_data;
 
-#[bch_enum(closed)]
-#[nr]
-#[repr(u32)]
-pub enum AsyncObjKind {
-    data_update,
-    rbio,
-    task,
-}
-
-#[placed(Fs.async_objs[], index = idx: u32)]
+#[placed(Fs.async_objs)]
 #[pin_data]
 #[repr(C)]
 #[derive(MaybeZeroable, Init)]
-pub struct AsyncObjList {
+pub struct AsyncObjs {
     #[pin]
     #[init(init_or(FastList::new(), Errcode::ENOMEM_async_obj_init))]
-    pub list: FastList<c_void>,
+    pub(crate) data_update: FastList<Update>,
+    #[pin]
+    #[init(init_or(FastList::new(), Errcode::ENOMEM_async_obj_init))]
+    pub(crate) rbio: FastList<Rbio>,
+    #[pin]
+    #[init(init_or(TaskList::new(), Errcode::ENOMEM_async_obj_init))]
+    pub(crate) tasks: TaskList,
 }
 
 // ── Listing an object ────────────────────────────────────────────────────
@@ -54,8 +49,8 @@ pub struct AsyncObjList {
 /// # Safety
 /// What its to_text() reads beyond itself, through pointers, is freed a grace
 /// period after it's off too.
-pub unsafe trait AsyncObj {
-    const LIST: AsyncObjKind;
+pub unsafe trait AsyncObj: Sized {
+    fn list(lists: &AsyncObjs) -> &FastList<Self>;
 
     fn to_text(&self, out: &mut Printbuf, fs: &Fs);
 }
@@ -64,36 +59,19 @@ pub unsafe trait AsyncObj {
 /// period on - FreeAnytime no more - and taken off as it's freed, before
 /// that grace period: by its drop, for what's dropped at its free, or its
 /// Detach, for what's dropped after. Zeroed, it's on no list.
-pub struct AsyncObjSlot {
-    list:    AtomicPtr<FastList<c_void>>,
+pub struct AsyncObjSlot<T> {
+    list:    AtomicPtr<FastList<T>>,
     /* 0: not listed */
     idx:     AtomicU32,
     _detach: DetachMember,
 }
 
-impl !FreeAnytime for AsyncObjSlot {}
+impl<T> !FreeAnytime for AsyncObjSlot<T> {}
 
-impl AsyncObjSlot {
+impl<T> AsyncObjSlot<T> {
     /// On no list: for an object not listed yet, or that couldn't be.
     pub const fn none() -> Self {
         AsyncObjSlot { list: AtomicPtr::new(core::ptr::null_mut()), idx: AtomicU32::new(0), _detach: DetachMember }
-    }
-
-    /// Puts @obj on its list, if it isn't and there's room: the lists are a
-    /// debugging aid, so no room isn't an error - it's just not listed. Its
-    /// owner takes it off.
-    ///
-    /// # Safety
-    /// This is a field of @obj, and @fs outlives it.
-    pub unsafe fn list<T: AsyncObj>(&self, fs: &Fs, obj: &T) {
-        if self.idx.load(Relaxed) != 0 {
-            return;
-        }
-        let list = &fs.async_objs[T::LIST as usize].list;
-        if let Ok(idx) = list.add(NonNull::from(obj).cast()) {
-            self.list.store(core::ptr::from_ref(list).cast_mut(), Relaxed);
-            self.idx.store(idx, Relaxed);
-        }
     }
 
     /// Off its list, if it's on one.
@@ -105,13 +83,32 @@ impl AsyncObjSlot {
     }
 }
 
-impl Detach for AsyncObjSlot {
+impl<T: AsyncObj> AsyncObjSlot<T> {
+    /// Puts @obj on its list, if it isn't and there's room: the lists are a
+    /// debugging aid, so no room isn't an error - it's just not listed. Its
+    /// owner takes it off.
+    ///
+    /// # Safety
+    /// This is a field of @obj, and @fs outlives it.
+    pub unsafe fn list(&self, fs: &Fs, obj: &T) {
+        if self.idx.load(Relaxed) != 0 {
+            return;
+        }
+        let list = T::list(&fs.async_objs);
+        if let Ok(idx) = list.add(NonNull::from(obj)) {
+            self.list.store(core::ptr::from_ref(list).cast_mut(), Relaxed);
+            self.idx.store(idx, Relaxed);
+        }
+    }
+}
+
+impl<T> Detach for AsyncObjSlot<T> {
     fn detach(&self) {
         self.unlist();
     }
 }
 
-impl Drop for AsyncObjSlot {
+impl<T> Drop for AsyncObjSlot<T> {
     fn drop(&mut self) {
         self.unlist();
     }
@@ -119,7 +116,7 @@ impl Drop for AsyncObjSlot {
 
 impl Fs {
     pub fn tasks(&self) -> &TaskList {
-        TaskList::of(&self.async_objs[AsyncObjKind::task as usize].list)
+        &self.async_objs.tasks
     }
 }
 
@@ -128,87 +125,58 @@ impl Fs {
 pub(crate) use lists::debugfs_init;
 
 pub mod lists {
-use core::ffi::{c_void, CStr};
-use core::ptr::NonNull;
+use core::convert::Infallible;
+use core::future::Future;
+use core::marker::PhantomData;
 use crate::data::{read::Rbio, update_task::Update};
-use crate::debug::async_objs::{AsyncObj, AsyncObjList};
+use crate::debug::async_objs::{AsyncObj, AsyncObjs};
+use crate::debug::debug::{FsDir, Tasks};
 use crate::errcode::BchError;
 use crate::fs::Fs;
-use crate::debug::debug::FsDir;
 use crate::os::debugfs::{DebugFile, DebugOut};
-use crate::util::{place::Contained, rcu, task::TaskRef, Printbuf};
+use crate::util::{place::Contained, rcu::{self, FreeAnytime}};
 
-/// How a list's objects are shown: of the list's kind, read under RCU.
-type ObjToText = unsafe fn(&mut Printbuf, &Fs, NonNull<c_void>);
+/// A list of T's file: each object, by its to_text().
+pub struct ListFile<T>(Infallible, PhantomData<T>);
 
-// Each list's, named for it. SAFETY, for each: the caller's - but see the XXX
+impl<T: AsyncObj + 'static> DebugFile for ListFile<T> {
+    type Obj = AsyncObjs;
 
-#[cold]
-unsafe fn data_update_obj_to_text(out: &mut Printbuf, fs: &Fs, obj: NonNull<c_void>) {
-    unsafe { obj.cast::<Update>().as_ref() }.to_text(out, fs)
-}
-
-#[cold]
-unsafe fn rbio_obj_to_text(out: &mut Printbuf, _: &Fs, obj: NonNull<c_void>) {
-    unsafe { obj.cast::<Rbio>().as_ref() }.to_text(out)
-}
-
-#[cold]
-unsafe fn task_obj_to_text(out: &mut Printbuf, _: &Fs, obj: NonNull<c_void>) {
-    unsafe { TaskRef::from_listed(obj) }.to_text(out)
-}
-
-macro_rules! list_table {
-    ($(($name:ident, $nr:expr)),* $(,)?) => { crate::paste! {
-        /// Each list's name, and how its objects are shown: indexed as
-        /// async_objs[].
-        const LISTS: [(&CStr, ObjToText); crate::debug::async_objs::AsyncObjKind::NR as usize] = [$((
-            match CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()) {
-                Ok(name) => name,
-                Err(_)   => panic!(),
-            },
-            [<$name _obj_to_text>],
-        )),*];
-    }};
-}
-AsyncObjKind_arms!(list_table);
-
-impl AsyncObjList {
-    /// The filesystem it's one of the async_objs[] of.
-    fn fs(&self) -> &Fs {
-        self.container()
-    }
-}
-
-enum AsyncObjListFile {}
-
-impl DebugFile for AsyncObjListFile {
-    type Obj = AsyncObjList;
-
-    async fn show(list: &AsyncObjList, out: &mut DebugOut) -> Result<(), BchError> {
-        let fs = list.fs();
-        let (_, to_text) = LISTS[list.idx.get() as usize];
+    async fn show(lists: &AsyncObjs, out: &mut DebugOut) -> Result<(), BchError> {
+        let fs = lists.container();
+        let list = T::list(lists);
 
         let mut next = 0;
         out.print_each(|out| {
             let rcu = rcu::read_lock();
-            let Some((idx, obj)) = list.list.items_from(next, &rcu).next() else {
+            let Some((idx, obj)) = list.items_from(next, &rcu).next() else {
                 return Ok(false);
             };
 
-            // SAFETY: an object of the list's kind - but see the XXX
-            unsafe { to_text(out, fs, obj) };
+            // SAFETY: AsyncObj's - but see the XXX
+            unsafe { obj.as_ref() }.to_text(out, fs);
             next = idx + 1;
             Ok(true)
         }).await
     }
 }
 
+enum TaskListFile {}
+
+impl DebugFile for TaskListFile {
+    type Obj = AsyncObjs;
+
+    fn show(lists: &AsyncObjs, out: &mut DebugOut) -> impl Future<Output = Result<(), BchError>> + FreeAnytime {
+        Tasks::show(&lists.tasks, out)
+    }
+}
+
 /// debug_init()'s, in its directory @parent.
 pub(crate) fn debugfs_init(fs: &Fs, parent: FsDir<'_>) {
     let Some(dir) = parent.subdir(c"async_objs") else { return };
-    for (list, (name, _)) in fs.async_objs.iter().zip(LISTS) {
-        dir.file_of::<AsyncObjListFile>(name, list);
-    }
+    let lists = &fs.async_objs;
+    dir.file_of::<ListFile<Update>>(c"data_update", lists);
+    dir.file_of::<ListFile<Rbio>>(c"rbio", lists);
+    dir.file_of::<TaskListFile>(c"task", lists);
 }
 }

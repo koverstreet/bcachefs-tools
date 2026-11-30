@@ -13,7 +13,7 @@ use crate::alloc::discard::FsDiscards;
 use crate::alloc::gc_gens::FsGcGens;
 use crate::bcachefs_ioctl::ForceIf;
 use crate::data::{copygc::FsCopygc, ec::FsEc, reconcile::FsReconcile};
-use crate::debug::async_objs::{AsyncObjList, AsyncObjKind};
+use crate::debug::async_objs::AsyncObjs;
 #[cfg(CONFIG_DEBUG_FS)]
 use crate::debug::debug::BtreeDebug;
 use crate::journal::journal::{Journal, JournalEntryRes};
@@ -321,7 +321,7 @@ pub struct Fs {
 
     /* What's in flight, for debugfs: debug/async_objs.rs */
     #[pin]
-    pub async_objs: [AsyncObjList; AsyncObjKind::NR as usize],
+    pub async_objs: AsyncObjs,
 
     #[pin]
     #[late]

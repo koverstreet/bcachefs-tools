@@ -91,7 +91,8 @@ use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::{damage, error::{inum_offset_err_msg_trans, inum_offset_err_msg, id}};
 use crate::posix::inode_opts::get_io_opts;
 use crate::locking::{Locked, MemallocFlags, Mutex};
-use crate::debug::{trace::events, async_objs::{AsyncObj, AsyncObjSlot, AsyncObjKind}};
+use crate::data_structures::fast_list::FastList;
+use crate::debug::{trace::events, async_objs::{AsyncObj, AsyncObjSlot, AsyncObjs}};
 use crate::sb::counters::{Event, Sectors};
 use crate::sb::errors::{decompress_sb_err, SbErrorId};
 use crate::sb::members::{DevIoRef, DevReadRefKind};
@@ -179,7 +180,7 @@ pub struct Rbio<B: BioOwns = Data> {
     #[rcu_head]
     rcu:     RcuMember<RcuHead>,
     /// From its first fragment's start, till it's freed
-    listed:  AsyncObjSlot,
+    listed:  AsyncObjSlot<Rbio>,
     #[pin]
     pub bio: BioLend<B>,
 }
@@ -337,7 +338,9 @@ impl Rbio {
 }
 
 unsafe impl AsyncObj for Rbio {
-    const LIST: AsyncObjKind = AsyncObjKind::rbio;
+    fn list(lists: &AsyncObjs) -> &FastList<Self> {
+        &lists.rbio
+    }
 
     #[cold]
     fn to_text(&self, out: &mut Printbuf, _: &Fs) {

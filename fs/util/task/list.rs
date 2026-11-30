@@ -4,8 +4,6 @@
 //! finishes, for debugfs to walk. A task's memory is freed a grace period
 //! after it's done, so the walk, under RCU, can read what it finds.
 
-use core::ffi::c_void;
-use core::ptr::NonNull;
 use crate::data_structures::fast_list::FastList;
 use crate::errcode::BchError;
 use crate::locking::MemallocFlags;
@@ -19,11 +17,10 @@ use crate::util::{Msg, Printbuf};
 use pin_init::{pin_data, pin_init, zeroed, PinInit, Zeroable};
 
 #[pin_data]
-#[repr(transparent)]
 #[derive(Zeroable)]
 pub struct TaskList {
     #[pin]
-    list: FastList<c_void>,
+    list: FastList<Header>,
 }
 
 /// Tasks of no filesystem's.
@@ -40,16 +37,10 @@ impl TaskList {
         pin_init!(Self { list <- FastList::new() }? BchError)
     }
 
-    /// A list made and torn down by its owner, as a filesystem's async object
-    /// lists are.
-    pub fn of(list: &FastList<c_void>) -> &TaskList {
-        unsafe { &*core::ptr::from_ref(list).cast::<TaskList>() }
-    }
-
     /// The list's a debugging aid: no room isn't an error, the task just
     /// isn't listed - 0, which remove() ignores.
     pub(super) fn add(&self, task: TaskRef) -> u32 {
-        self.list.add(task.0.cast()).unwrap_or(0)
+        self.list.add(task.0).unwrap_or(0)
     }
 
     pub(super) fn remove(&self, idx: u32) {
@@ -57,7 +48,7 @@ impl TaskList {
     }
 
     pub fn items_from<'g>(&'g self, idx: usize, rcu: &'g ReadGuard) -> impl Iterator<Item = (usize, TaskRef)> + 'g {
-        self.list.items_from(idx, rcu).map(|(idx, task)| (idx, TaskRef(task.cast())))
+        self.list.items_from(idx, rcu).map(|(idx, task)| (idx, TaskRef(task)))
     }
 
     /// Before the list goes: a task comes off it as it finishes, after its
@@ -78,14 +69,6 @@ impl TaskList {
                 }));
             }
         }
-    }
-}
-
-impl TaskRef {
-    /// # Safety
-    /// @item is what a TaskList lists, read under RCU.
-    pub unsafe fn from_listed(item: NonNull<c_void>) -> Self {
-        TaskRef(item.cast())
     }
 }
 

@@ -38,7 +38,8 @@ use crate::data::moving::Moving;
 use crate::data::read::{Rbio, ReadDone};
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{Held, DataUpdate, DataUpdateOpts};
-use crate::debug::async_objs::{AsyncObj, AsyncObjSlot, AsyncObjKind};
+use crate::data_structures::fast_list::FastList;
+use crate::debug::async_objs::{AsyncObj, AsyncObjSlot, AsyncObjs};
 use crate::errcode::{BchError, Errcode};
 use crate::data::promote::InFlight;
 use crate::fs::Fs;
@@ -66,7 +67,7 @@ pub(crate) struct Update {
     /// A mover's turn to write - moving_update.rs; a promote's is never used
     #[pin]
     turn:      Gather<(), waiter::Async>,
-    listed:    AsyncObjSlot,
+    listed:    AsyncObjSlot<Update>,
     /// A promote's - spawn_held()'s: its write ref, what keeps its queue, and
     /// its place under the limit
     promote:   Option<InFlight>,
@@ -272,7 +273,9 @@ impl Detach for Update {
 // too. A mover's doesn't read its context, which isn't freed a grace period
 // after it's done
 unsafe impl AsyncObj for Update {
-    const LIST: AsyncObjKind = AsyncObjKind::data_update;
+    fn list(lists: &AsyncObjs) -> &FastList<Self> {
+        &lists.data_update
+    }
 
     #[cold]
     fn to_text(&self, out: &mut Printbuf, _: &Fs) {
