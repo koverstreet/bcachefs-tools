@@ -30,6 +30,12 @@
 //! initializer borrows them: of the parameters, at most one a reference, so
 //! its lifetime is the elided one.
 //!
+//! `#[borrows(f)]` on a field: it's made right after field f, so its
+//! initializer can use f's binding - a &mut f, or Pin<&mut> if f is #[pin].
+//! It's declared before f, so dropped before it: declared after, it's an
+//! error. What it keeps of f is a BackRef, made unsafely until this is what
+//! checks that.
+//!
 //! And each field is a Field<N>, one without #[init] is zeroed only if no
 //! placed type lives there, and a placed struct's init() takes its At: a
 //! value's place - place.rs. A placed type with #[init_args] is given them
@@ -84,12 +90,16 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let has_lifetimes = input.generics.lifetimes().next().is_some();
 
     let mut inits = Vec::new();
+    /* each field: what it borrows, and where its initializer starts in inits */
+    let mut starts = Vec::new();
     let mut field_impls = vec![place::field_impls(&input)?];
     let mut at: Option<&Type> = None;
     for (i, f) in fields.iter().enumerate() {
         let Some(name) = &f.ident else {
             return Err(Error::new_spanned(f, format!("{parent}: #[derive(Init)] is for named fields")));
         };
+        let borrows = f.attrs.iter().find(|a| a.path().is_ident("borrows")).map(|a| a.parse_args::<Ident>()).transpose()?;
+        starts.push((name, borrows, inits.len()));
         let (ty, has) = (&f.ty, |n: &str| f.attrs.iter().any(|a| a.path().is_ident(n)));
         let cfg: Vec<_> = f.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
         let cfg = quote!(#(#cfg)*);
@@ -176,6 +186,8 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         });
     }
 
+    let inits = init_order(&parent, starts, inits)?;
+
     // What's placed in it has it for its parent - or, it placed in a Wrapper,
     // the struct holding that
     let enclosing = match at {
@@ -245,6 +257,30 @@ pub(crate) fn initializer(a: &Attribute, name: &Ident) -> syn::Result<TokenStrea
                                                initializer, and the Errcode its failure is")))
         }
     }
+}
+
+/// The fields' initializers, @inits from each of @fields' starts, in the order
+/// they're made: declared, but a field that borrows another - #[borrows(f)] -
+/// made right after it. It's declared before what it borrows, so it's
+/// dropped first; declared after, it's an error.
+fn init_order(parent: &str, fields: Vec<(&Ident, Option<Ident>, usize)>, inits: Vec<TokenStream>)
+    -> syn::Result<Vec<TokenStream>>
+{
+    let ends = fields.iter().skip(1).map(|f| f.2).chain([inits.len()]);
+    let mut order: Vec<_> = fields.iter().zip(ends).map(|((name, _, start), end)| (*name, &inits[*start..end])).collect();
+
+    for (i, (name, borrows, _)) in fields.iter().enumerate() {
+        let Some(b) = borrows else { continue };
+        match fields.iter().position(|f| f.0 == b) {
+            None => return Err(Error::new_spanned(b, format!("{parent}.{name} borrows {b}, which isn't a field"))),
+            Some(j) if j < i => return Err(Error::new_spanned(b, format!(
+                "{parent}.{name} borrows {b}, declared before it: it'd be dropped after what it borrows"))),
+            Some(_) => {}
+        }
+        let f = order.remove(order.iter().position(|o| o.0 == *name).expect("a field"));
+        order.insert(order.iter().position(|o| o.0 == b).expect("a field") + 1, f);
+    }
+    Ok(order.into_iter().flat_map(|(_, init)| init.iter().cloned()).collect())
 }
 
 /// Whether field type @ty is a Placed<C, A>.
