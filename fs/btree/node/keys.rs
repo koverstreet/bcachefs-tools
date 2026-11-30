@@ -16,8 +16,8 @@ pub struct Keys<'a> {
     node:              &'a BtreeNode,
     contents:          &'a NodeMeta,
     pub sets:          &'a [BsetTree],
-    /// The node's buffer, 1 << byte_order bytes: its bsets, and the
-    /// unwritten whiteouts at its end.
+    /// The node's buffer up to its unwritten whiteouts: its header and bsets.
+    /// The whiteouts are the write lock's, or a write's - WriteClaim::keys().
     pub buf:           &'a [u64],
     /// The bsets' lookup tables, each at its set's aux_data_offset.
     pub aux:           &'a [u64],
@@ -35,9 +35,9 @@ pub struct KeysMut<'a> {
 impl BtreeNode {
     /// The aux trees' cachelines are the buffer's, by offset: rounding an
     /// offset is rounding the address only if the buffer is L1-aligned.
-    fn buf_aligned(data: *const Head<btree_node>) {
-        ebug_assert!(data as usize % L1_CACHE_BYTES == 0,
-                     "btree node buffer at {data:p}, not {L1_CACHE_BYTES} byte aligned");
+    fn buf_aligned(buf: &[u64]) {
+        ebug_assert!(buf.as_ptr().addr() % L1_CACHE_BYTES == 0,
+                     "btree node buffer at {:p}, not {L1_CACHE_BYTES} byte aligned", buf.as_ptr());
     }
 
     pub(super) fn own_contents(&self, contents: &NodeMeta) {
@@ -46,13 +46,19 @@ impl BtreeNode {
 
     #[inline]
     pub fn keys<'a>(&'a self, contents: &'a NodeContents) -> Keys<'a> {
+        self.keys_to(contents, self.unwritten_whiteouts().start)
+    }
+
+    #[inline]
+    pub(crate) fn keys_to<'a>(&'a self, contents: &'a NodeContents, end: usize) -> Keys<'a> {
         self.own_contents(contents);
-        Self::buf_aligned(contents.bufs.data_ptr().cast());
+        let buf = contents.bufs.data_to(end);
+        Self::buf_aligned(buf);
         Keys {
             node:          self,
             contents,
             sets:          contents.sets(),
-            buf:           contents.bufs.data(),
+            buf,
             aux:           contents.bufs.aux(),
             unpack_fn_len: contents.unpack_fn_len,
         }
@@ -63,7 +69,7 @@ impl BtreeNode {
         self.own_contents(contents);
         let NodeContents { meta, bufs } = contents;
         let (buf, aux) = bufs.data_aux_mut();
-        Self::buf_aligned(buf.as_ptr().cast());
+        Self::buf_aligned(buf);
         KeysMut { node: self, contents: meta, buf, aux }
     }
 }
@@ -71,7 +77,7 @@ impl BtreeNode {
 #[cold]
 #[inline(never)]
 fn no_key_at(offset: usize, len: usize) -> ! {
-    panic!("no key at offset {offset} of a {len} u64 node")
+    panic!("no key at offset {offset} of a node's {len} u64s of keys")
 }
 
 /// The u64s of the key at @at in @buf, as node read validates them: not
@@ -204,15 +210,16 @@ impl<'a> Keys<'a> {
     }
 
     /// The unwritten whiteouts, at the buffer's end, with their offsets: past
-    /// a 512k node's last u16, so not a u16's.
+    /// a 512k node's last u16, so not a u16's - of a write's keys alone.
     pub fn unwritten_whiteouts(&self) -> impl Iterator<Item = (usize, &'a BkeyP)> + use<'a> {
         let r = self.node().unwritten_whiteouts();
+        assert!(r.end <= self.buf.len(), "the unwritten whiteouts, of keys that end before them");
         keys_in(self.buf, r.start, r.end)
     }
 
     pub fn bset(&self, t: &BsetTree) -> &'a Head<Bset> {
         cast_plain(plain_bytes(&self.buf[t.data_offset as usize..]))
-            .unwrap_or_else(|| panic!("no bset at offset {} of a {} u64 node", t.data_offset, self.buf.len()))
+            .unwrap_or_else(|| panic!("no bset at offset {} of a node's {} u64s of keys", t.data_offset, self.buf.len()))
     }
 
     pub fn header(&self) -> &'a Head<btree_node> {

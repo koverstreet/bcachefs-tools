@@ -444,7 +444,7 @@ impl NodeContents {
     }
 
     pub fn data(&self) -> &Head<btree_node> {
-        cast_plain(plain_bytes(self.bufs.data())).expect("a node's buffer, past its header")
+        cast_plain(plain_bytes(self.bufs.data_to(sort::NODE_U64S))).expect("a node's header, in its buffer")
     }
 
     pub fn data_mut(&mut self) -> &mut Head<btree_node> {

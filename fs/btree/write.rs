@@ -14,8 +14,8 @@ use crate::btree::locking::BtreeNodeLockedType::BTREE_NODE_READ_LOCKED;
 use crate::btree::node::bset::MAX_BSETS;
 use crate::btree::node::sort::{btree_node_compact, btree_node_set_needs_whiteout, btree_node_sort,
     build_aux_trees, drop_whiteouts, sort_whiteouts, CompactMode, WriteSortRuns};
-use crate::btree::node::{BtreeNode, BtreeNodeFlags, BtreeWriteType, NR_WRITES, NodeContents,
-    NodeKey};
+use crate::btree::node::{keys::Keys, BtreeNode, BtreeNodeFlags, BtreeWriteType, NR_WRITES,
+    NodeContents, NodeKey};
 use crate::btree::path::{LockedNode, PathIdx, Paths, Write};
 use crate::btree::read::BsetHolder;
 use crate::btree::trans::BtreeTrans;
@@ -370,12 +370,17 @@ pub(crate) fn node_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, mut ty: BtreeWri
 struct WriteClaim<'b>(&'b BtreeNode);
 
 impl WriteClaim<'_> {
+    /// The node's keys, and the unwritten whiteouts readers' keys end before.
+    fn keys<'a>(&'a self, contents: &'a NodeContents) -> Keys<'a> {
+        self.0.keys_to(contents, self.0.buf_bytes() / size_of::<u64>())
+    }
+
     /// The node's unwritten whiteouts: the write's alone, the rest of its
     /// contents shared with the read lock's holders.
     fn unwritten_whiteouts<'a>(&'a mut self, contents: &'a NodeContents) -> &'a mut [u64] {
         assert!(core::ptr::eq(contents, self.0.contents.data_ptr()), "a write's whiteouts of another node's contents");
         let r = self.0.unwritten_whiteouts();
-        unsafe { core::slice::from_raw_parts_mut(contents.bufs.data_ptr().add(r.start), r.len()) }
+        unsafe { core::slice::from_raw_parts_mut(contents.bufs.data_raw().cast::<u64>().add(r.start), r.len()) }
     }
 }
 
@@ -397,7 +402,10 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
     assert!(plain_bytes(&contents.data().format) == plain_bytes(&contents.format));
 
     let mut claim = WriteClaim(&b);
-    sort_whiteouts(fs, &b, contents, |sorted| claim.unwritten_whiteouts(contents).copy_from_slice(sorted));
+    if let Some(mut sorted) = sort_whiteouts(fs, &claim.keys(contents)) {
+        let w = claim.unwritten_whiteouts(contents);
+        w.copy_from_slice(&sorted.u64s()[..w.len()]);
+    }
 
     /* a pending write: all but the bset accumulating, and no whiteouts */
     let pending = old.prev_write_pending();
@@ -405,7 +413,7 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
     let whiteouts = if pending { 0..0 } else { b.unwritten_whiteouts() };
     let fs_ref = unsafe { BackRef::new(fs) };
     /* the bounce is the task's */
-    let w = BsetWrite::build(unsafe { fs_ref.get() }, &b, contents, sets.clone(), whiteouts);
+    let w = BsetWrite::build(unsafe { fs_ref.get() }, &claim, contents, sets.clone(), whiteouts);
     /* written - or with nothing to put on disk, all their keys overwritten */
     b.flags.set_nr_written_bsets(sets.end as u8);
 
@@ -499,9 +507,10 @@ struct BsetWrite {
 
 impl BsetWrite {
     /// Bsets @sets and whiteouts @whiteouts: None if there's nothing to write.
-    fn build(fs: &'static Fs, b: &BtreeNode, contents: &NodeContents, sets: Range<usize>,
+    fn build(fs: &'static Fs, claim: &WriteClaim<'_>, contents: &NodeContents, sets: Range<usize>,
              whiteouts: Range<usize>) -> Option<Self> {
-        let keys = b.keys(contents);
+        let b = claim.0;
+        let keys = claim.keys(contents);
         let mut runs = WriteSortRuns::default();
 
         let first = b.written.get() == 0;

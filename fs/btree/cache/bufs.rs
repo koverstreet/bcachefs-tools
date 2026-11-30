@@ -161,8 +161,11 @@ impl NodeBufs {
         !self.data.is_null()
     }
 
-    pub fn data(&self) -> &[u64] {
-        unsafe { &*self.data_raw() }
+    /// The data's first @u64s: a node write may be writing the whiteouts past them.
+    pub fn data_to(&self, u64s: usize) -> &[u64] {
+        let data = self.data_raw();
+        assert!(u64s <= data.len(), "{u64s} u64s of a node's {} u64 buffer", data.len());
+        unsafe { &*core::ptr::slice_from_raw_parts(data.cast::<u64>(), u64s) }
     }
 
     pub fn data_mut(&mut self) -> &mut [u64] {
@@ -178,8 +181,7 @@ impl NodeBufs {
         unsafe { (&mut *self.data_raw(), &mut *self.aux_raw()) }
     }
 
-    /// The buffers these allocated, whole.
-    fn data_raw(&self) -> *mut [u64] {
+    pub(crate) fn data_raw(&self) -> *mut [u64] {
         assert!(self.has_data(), "the buffer of a node with none");
         core::ptr::slice_from_raw_parts_mut(self.data, self.data_bytes() / size_of::<u64>())
     }
@@ -189,18 +191,8 @@ impl NodeBufs {
         core::ptr::slice_from_raw_parts_mut(self.aux_data, self.aux_data_bytes() / size_of::<u64>())
     }
 
-    /// The data buffer's address, for what reaches it without borrowing
-    /// this: a write's claim on its whiteouts, node read, a prefetch.
-    pub fn data_ptr(&self) -> *mut u64 {
-        self.data
-    }
-
-    pub fn aux_ptr(&self) -> *mut u64 {
-        self.aux_data
-    }
-
-    /// data_ptr(), of the bufs at @this, read without the node's lock - it
-    /// may be changing: the cache's state transitions, a seq peek.
+    /// The data buffer of the bufs at @this, read without the node's lock:
+    /// the cache's state transitions, a seq peek.
     ///
     /// # Safety
     /// @this is a NodeBufs, live.

@@ -110,7 +110,7 @@ pub enum CompactMode {
     COMPACT_ALL,
 }
 
-const NODE_U64S: usize = size_of::<Head<btree_node>>() / size_of::<u64>();
+pub(super) const NODE_U64S: usize = size_of::<Head<btree_node>>() / size_of::<u64>();
 const ENTRY_U64S: usize = size_of::<Head<BtreeNodeEntry>>() / size_of::<u64>();
 const ENTRY_KEYS: usize = offset_of!(Head<BtreeNodeEntry>, keys) / size_of::<u64>();
 
@@ -126,6 +126,7 @@ struct Merge<'a, T> {
 impl<'a, T: Fn(usize, &BkeyP, usize, &BkeyP) -> Ordering> Merge<'a, T> {
     #[inline]
     fn new(keys: &'a Keys<'a>, sets: &'a mut [SortRun], tie_break: T) -> Self {
+        assert!(sets.iter().all(|s| s.end as usize <= keys.buf.len()), "a sort's run past the keys it has");
         let mut iter = Merge { keys, sets, tie_break };
 
         iter.sort();
@@ -302,17 +303,16 @@ fn sort_bkey_ptrs(keys: &Keys<'_>, ptrs: &mut [u64]) {
     }
 }
 
-/// @b's unwritten whiteouts sorted, handed to @put to store.
-pub fn sort_whiteouts(fs: &Fs, b: &BtreeNode, contents: &NodeContents, put: impl FnOnce(&[u64])) {
-    let u64s = b.whiteout_u64s.get() as usize;
+/// @keys' unwritten whiteouts sorted, in a bounce: None if there are none.
+pub fn sort_whiteouts<'f>(fs: &'f Fs, keys: &Keys<'_>) -> Option<Bounce<'f>> {
+    let u64s = keys.node().whiteout_u64s.get() as usize;
 
     if u64s == 0 {
-        return;
+        return None;
     }
 
     let mut bounce = Bounce::new(fs, u64s * size_of::<u64>());
     let buf = &mut bounce.u64s()[..u64s];
-    let keys = b.keys(contents);
 
     {
         /*
@@ -328,7 +328,7 @@ pub fn sort_whiteouts(fs: &Fs, b: &BtreeNode, contents: &NodeContents, put: impl
             new[ptrs] = k as u64;
         }
 
-        sort_bkey_ptrs(&keys, &mut new[ptrs..]);
+        sort_bkey_ptrs(keys, &mut new[ptrs..]);
 
         let mut out = 0;
         for i in ptrs..u64s {
@@ -338,7 +338,7 @@ pub fn sort_whiteouts(fs: &Fs, b: &BtreeNode, contents: &NodeContents, put: impl
     }
 
     verify_no_dups(keys.contents(), buf, 0, u64s);
-    put(buf);
+    Some(bounce)
 }
 
 fn should_compact_bset_lazy(nr: &BtreeNrKeys, set: usize, t: &BsetTree) -> bool {

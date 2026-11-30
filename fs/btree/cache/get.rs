@@ -65,10 +65,11 @@ fn btree_check_header(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
 #[inline(always)]
 fn prefetch_aux(b: LockedNode<'_, BtreeNode>) {
     let contents = b.contents();
-    prefetch(contents.bufs.aux_ptr());
+    let aux = contents.bufs.aux().as_ptr();
+    prefetch(aux);
 
     for t in &contents.set[..contents.nsets as usize] {
-        let p = contents.bufs.aux_ptr().wrapping_add(t.aux_data_offset as usize).cast::<u8>();
+        let p = aux.wrapping_add(t.aux_data_offset as usize).cast::<u8>();
 
         prefetch(p.wrapping_add(L1_CACHE_BYTES * 0));
         prefetch(p.wrapping_add(L1_CACHE_BYTES * 1));
