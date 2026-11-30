@@ -64,7 +64,7 @@ use crate::os::kernel::unlikely;
 use crate::types::Le64;
 use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{plain_bytes_mut, State};
+use crate::util::vstructs::State;
 use crate::util::{Printbuf, ToText};
 
 /// One attempt at @trans: from one begin() to the next.
@@ -709,8 +709,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     pub fn bkey_copy(&self, k: &BkeyI) -> Result<TransBkey<'a, 't>, BchError> {
         let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
-        let src = k.as_bytes();
-        plain_bytes_mut(dst.as_mut_u64s())[..src.len()].copy_from_slice(src);
+        dst.reassemble(k.into()).unwrap_or_else(|e| panic!("{e}, as allocated"));
         Ok(dst)
     }
 
@@ -1093,6 +1092,10 @@ impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, FamilyVal<AllTypes>, C> {
 }
 
 impl<'a, 't> TransBkey<'a, 't> {
+    pub fn reassemble(&mut self, k: BkeySC<'_>) -> Result<(), NoRoom> {
+        self.cursor.reassemble(k)
+    }
+
     /// A key C has with room past its own u64s - @buf_u64s long, for what
     /// grows it: in @t's memory, or a trigger's update's.
     ///
