@@ -574,8 +574,8 @@ pub trait State: 'static {
     fn map_err<E, F>(e: Self::Err<E>, f: impl FnOnce(E) -> F) -> Self::Err<F>;
 }
 
-/// A check made when a value was made - validate's - failed on it:
-/// unreachable, asserted in CONFIG_BCACHEFS_DEBUG builds.
+/// A check made when a value was made - validate's, or a typed key's arm() -
+/// failed on it: unreachable, asserted in CONFIG_BCACHEFS_DEBUG builds.
 #[inline(always)]
 #[track_caller]
 fn made_check_failed() -> ! {

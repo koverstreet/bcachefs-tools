@@ -379,7 +379,10 @@ pub fn set_field<'p>(k: &mut SetKey, fs: &Fs, field: &'p str, val: &'p str)
     }
 
     let v = bkey_methods::parse_val(k.k.type_, field, val)?;
-    let d = (&mut **k).arm::<Dirent>().expect("a dirent").v_mut();
+    let (need, have) = (k.k.key_type().min_val_size(), k.k.val_bytes());
+    let d = (&mut **k).arm::<Dirent>()
+        .ok_or(SetError::Access { field, err: AccessError::OutOfBounds { need, have } })?
+        .v_mut();
 
     match field {
         "d_type" => {

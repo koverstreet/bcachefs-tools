@@ -58,7 +58,7 @@ use crate::format::{Bkey, BkeyType, BkeyTypeFlags, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::projections::Floored;
-use crate::util::vstructs::{len_at, AnyBytes, ArmRef, DstHead, InPlace, InState, SelfSized, State,
+use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InPlace, InState, SelfSized, State,
     Unsized, Unvalidated, VStruct, VStructError, Validated, Whole};
 
 #[repr(C)]
@@ -197,13 +197,10 @@ impl<'a, F: 'static, S: KeyState> BkeySC<'a, FamilyVal<F, S>> {
 }
 
 impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeySC<'a, V> {
-    /// Its value, in the key's state, V's - its length and layout checked. A
-    /// value shorter than validate passes is a bug.
+    /// Its value: whole for its type, as arm() checked.
     pub fn v(&self) -> &'a V {
         let b = self.val_bytes();
-        let len = V::arm_len(b)
-            .unwrap_or_else(|| panic!("{}: {} bytes, shorter than validate passes", self.k, b.len()));
-        unsafe { &*V::from_raw(b.as_ptr(), len) }
+        unsafe { &*V::from_raw(b.as_ptr(), checked(V::arm_len(b))) }
     }
 }
 
@@ -229,19 +226,11 @@ impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
 }
 
 impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeyS<'a, V> {
-    /// Its value, to edit, for as long as the key's borrowed: None if it's
-    /// shorter than validate passes, as an Unvalidated key's can be.
-    pub fn try_into_v_mut(self) -> Option<&'a mut V> {
-        let b = self.into_val_bytes_mut();
-        let len = V::WRITABLE.then(|| V::arm_len(b)).flatten()?;
-        Some(unsafe { &mut *V::from_raw_mut(b.as_mut_ptr(), len) })
-    }
-
-    /// try_into_v_mut(), of a key whose value is all there: a Validated one.
     pub fn into_v_mut(self) -> &'a mut V {
-        let k = *self.k;
-        self.try_into_v_mut()
-            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", k.val_bytes()))
+        const { assert!(V::WRITABLE, "a value with padding, not edited in place") };
+        let b = self.into_val_bytes_mut();
+        let len = checked(V::arm_len(b));
+        unsafe { &mut *V::from_raw_mut(b.as_mut_ptr(), len) }
     }
 }
 
@@ -402,13 +391,19 @@ pub trait BkeyV: Sized {
         unsafe { self.arm_unchecked::<FamilyVal<AllTypes>>() }
     }
 
+    /// As a @K, if it is one, its value whole for its type: a check validate
+    /// makes, so for an Unvalidated key, made here.
     fn arm<K: BkeyFamily + ?Sized>(self) -> Option<Self::As<Narrowed<K, Self::V>>> {
-        // SAFETY: a K, as K::contains() says; its length is validate's
-        K::contains(self.k()).then(|| unsafe { self.arm_unchecked::<K>() })
+        let k = self.as_sc();
+        if !K::contains(k.k) {
+            return None;
+        }
+        <<Self::V as BkeyVal>::State as State>::check(k.k.key_type().val_fits(k.val_bytes()), || ()).ok()?;
+        Some(unsafe { self.arm_unchecked::<K>() })
     }
 
     /// # Safety
-    /// The key is a @K, as K::contains() says, its length validate's.
+    /// The key is a @K, as K::contains() says, its value whole for its type.
     unsafe fn arm_unchecked<K: BkeyFamily + ?Sized>(self) -> Self::As<Narrowed<K, Self::V>>;
 }
 
@@ -682,6 +677,15 @@ macro_rules! key_types {
                 }
             }
 
+            /// Any bytes are, for a type this code doesn't know.
+            #[inline(always)]
+            pub fn val_fits(self, val: &[u8]) -> bool {
+                match self {
+                    $(Self::$name => <<$ty as BkeyFamily>::In<Unvalidated> as ArmRef>::arm_len(val).is_some(),)*
+                    _ => true,
+                }
+            }
+
             /// Its methods: none for a type this code doesn't know.
             pub fn ops(self) -> &'static Ops {
                 match self {
@@ -806,11 +810,13 @@ pub(crate) unsafe fn cast_unsized_mut<V: Unsized + ?Sized>(k: *mut BkeyI<Val>) -
     <BkeyI<V> as Unsized>::from_raw_mut(k.cast(), unsafe { (*k).k.bytes() })
 }
 
-/// `bkey_typed! { Enum for F [, unknown]; rows }`: typed() of a
+/// `bkey_typed! { Enum for F [, unknown] [, narrow = N]; rows }`: typed() of a
 /// FamilyVal<F, S> key, in any state S, its arms in S. `unknown`, an arm for
-/// a type this code doesn't know - else there's none.
+/// a type this code doesn't know - else there's none. `narrow = N`, only of
+/// keys whose state narrows to N: for a family arm() doesn't make, whose
+/// keys' values typed() can't take as whole.
 macro_rules! bkey_typed {
-    ($(#[$meta:meta])* $enum:ident for $f:ty $(, $unknown:ident)?;
+    ($(#[$meta:meta])* $enum:ident for $f:ty $(, $unknown:ident)? $(, narrow = $narrow:ty)?;
      $(($name:ident, $nr:literal, $ty:ty, $($rest:tt)*)),* $(,)?) => {
         $(#[$meta])*
         #[allow(non_camel_case_types)]
@@ -832,7 +838,7 @@ macro_rules! bkey_typed {
         impl<'a, S: crate::btree::bkey::KeyState> Copy
             for $enum<crate::btree::bkey::BkeySC<'a, crate::btree::bkey::FamilyVal<$f, S>>> {}
 
-        impl<S: crate::btree::bkey::KeyState> crate::btree::bkey::BkeyTyped
+        impl<S: crate::btree::bkey::KeyState $(<Narrow = $narrow>)?> crate::btree::bkey::BkeyTyped
             for crate::btree::bkey::FamilyVal<$f, S>
         {
             type Typed<K: crate::btree::bkey::BkeyV<V = Self>> = $enum<K>;
@@ -934,7 +940,7 @@ macro_rules! bkey_types {
         )*
 
         bkey_typed! {
-            Typed for AllTypes, unknown;
+            Typed for AllTypes, unknown, narrow = Validated;
             $(($name, $nr, $ty, [$($flag),*])),*
         }
     };
