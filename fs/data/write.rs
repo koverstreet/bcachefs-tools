@@ -726,7 +726,7 @@ use crate::init::dev::{AtomicDevsMask, DevsList};
 use crate::opts::InodeOpts;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::util::time_stats::TimeStat;
-use crate::data::inline_data::{InlineDataMut, DATA};
+use crate::data::inline_data::InlineDataMut;
 use crate::data::keylist::Keylist;
 use crate::data::ptrs::{Ptrs, PtrsMut};
 use crate::data::write_extent::{write_extent, Extent};
@@ -1537,7 +1537,8 @@ fn write_data_inline(op: &mut Op, wbio: &mut Bio, update: Option<&DataUpdateInde
     let k = Bkey { type_: ty.0 as u8, p, size: sectors, bversion: op.version, ..Bkey::new() };
 
     let len = data_len as usize;
-    let val_u64s = (DATA.of(&k).expect("an inline data type") + len).div_ceil(8);
+    // the data starts past the type's head, its shortest value
+    let val_u64s = (k.key_type().min_val_size() + len).div_ceil(8);
     let room = crate::btree::bkey::BKEY_U64S + val_u64s;
     if let Err(e) = op.insert_keys.reserve(room) {
         op.set_error(e.into());

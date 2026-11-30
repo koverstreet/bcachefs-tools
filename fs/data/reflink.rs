@@ -28,8 +28,8 @@
 //! it's held.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, BkeyVal, bkey_eq, bkey_ge, bkey_gt, bkey_lt, pos, BkeyI, BkeyS,
-    BkeySC, BkeyV, BkeyVMut, ByFlag, FamilyVal, FieldOffsets, POS_MAX, POS_MIN, BkeyOps};
+use crate::btree::bkey::{bkey_family, bkey_eq, bkey_ge, bkey_gt, bkey_lt, pos, BkeyI, BkeyS,
+    BkeySC, BkeyV, BkeyVMut, FamilyVal, KeyState, POS_MAX, POS_MIN, BkeyOps};
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags,
@@ -41,7 +41,7 @@ use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::extents::Extents;
 use crate::data::io_misc::fpunch_one;
 use crate::errcode::{Errcode, BchError};
-use crate::data::inline_data::InlineDataRef;
+use crate::data::inline_data::{InlineDataRef, InlineFields};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::errors::FsckFlags;
@@ -49,7 +49,7 @@ use crate::data_structures::genradix::SharedGenRadix;
 use crate::types::{Le32, Le64};
 use crate::os::kernel::{fatal_signal_pending, unlikely};
 use crate::util::refcount::TryRefcount;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, Unvalidated};
+use crate::util::vstructs::Unvalidated;
 use crate::util::Printbuf;
 use crate::{message, bkey_fsck_err_on, fsck_err_flags, fsck_err_on, inode_fsck_err, prt};
 use crate::posix::inode;
@@ -57,46 +57,49 @@ use core::mem::size_of;
 use core::ops::Range;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use cstruct_macros::MaybeZeroable;
-use crate::format::{Btree, BkeyType, BkeyTypeFlags, BkeyTypeFlags_bits, MetadataVersion, SbFeature,
+use crate::format::{Btree, BkeyType, BkeyType_arms, MetadataVersion, SbFeature,
     REPLICAS_MAX, Bkey};
 
-pub type IndirectTypes = ByFlag<{ BkeyTypeFlags_bits::indirect }>;
+bkey_family!(
+    /// An indirect extent, BKEY_TYPE_indirect - refcounted, in the reflink btree,
+    /// what a reflink_p points to: a key armed to it is a BkeySC<'_, Indirect>,
+    /// BkeyS<'_, Indirect>, &BkeyI<Indirect>.
+    Indirect: indirect);
 
-/// An indirect extent, BKEY_TYPE_indirect - refcounted, in the reflink btree,
-/// what a reflink_p points to: a key armed to it is a BkeySC<'_, Indirect>,
-/// BkeyS<'_, Indirect>, &BkeyI<Indirect>.
-pub type Indirect = FamilyVal<IndirectTypes>;
+macro_rules! indirect_refcount {
+    ($(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
+        impl<'a, S: KeyState> BkeySC<'a, FamilyVal<IndirectTypes, S>> {
+            pub fn refcount(self) -> &'a Le64 {
+                match self.typed() {
+                    $(IndirectTyped::$name(k) => &k.v().refcount,)*
+                }
+            }
+        }
 
-pub static REFCOUNT: FieldOffsets = FieldOffsets::new(BkeyTypeFlags::indirect, "refcount");
-
-fn refcount_offset(k: &Bkey) -> usize {
-    REFCOUNT.of(k).expect("an indirect extent's type has a refcount")
+        impl<'a, S: KeyState> BkeyS<'a, FamilyVal<IndirectTypes, S>> {
+            pub fn into_refcount_mut(self) -> &'a mut Le64 {
+                match self.typed() {
+                    $(IndirectTyped::$name(k) => &mut k.into_v_mut().refcount,)*
+                }
+            }
+        }
+    };
 }
-
-/// The refcount of indirect extent @k, in any state - its type's minimum value
-/// size, which to_text has checked, covers it.
-fn refcount<'a, V: ?Sized + BkeyVal>(k: BkeySC<'a, V>) -> &'a Le64 {
-    k.val_bytes().get(refcount_offset(k.k)..)
-        .and_then(cast_plain)
-        .unwrap_or_else(|| panic!("{}: {} bytes, shorter than validate passes", k.k, k.val_bytes().len()))
-}
+BkeyType_arms!(cstruct_macros::xmacro_select [indirect => indirect_refcount]);
 
 /// The refcount of an indirect extent, in whichever form it's held: any BkeyV
 /// armed to Indirect.
 pub trait BkeyVIndirect: BkeyV<V = Indirect> {
     /// bkey_refcount_c().
     fn refcount(&self) -> &Le64 {
-        refcount(self.as_sc())
+        self.as_sc().refcount()
     }
 
     /// bkey_refcount().
     fn refcount_mut(&mut self) -> &mut Le64
     where Self: BkeyVMut
     {
-        let k = *self.k();
-        self.val_bytes_mut().get_mut(refcount_offset(&k)..)
-            .and_then(cast_plain_mut)
-            .unwrap_or_else(|| panic!("{k}: {} bytes, shorter than validate passes", k.val_bytes()))
+        self.as_s().into_refcount_mut()
     }
 }
 
@@ -464,9 +467,9 @@ impl BkeyOps for ReflinkV {
 // ── indirect inline data ─────────────────────────────────────────────────
 
 #[cold]
-fn indirect_inline_data_to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-    write!(out, "refcount {} ", refcount(k).get());
-    InlineDataRef::of(k).expect("inline data").to_text(out);
+fn indirect_inline_data_to_text(out: &mut Printbuf, refcount: &Le64, d: InlineDataRef<'_>) {
+    write!(out, "refcount {} ", refcount.get());
+    d.to_text(out);
 }
 
 impl BkeyOps for IndirectInlineData {
@@ -474,8 +477,8 @@ impl BkeyOps for IndirectInlineData {
         indirect_pos_validate(&v.as_read())
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineData<Unvalidated>>) {
-        indirect_inline_data_to_text(out, fs, k.as_read())
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineData<Unvalidated>>) {
+        indirect_inline_data_to_text(out, &k.v().refcount, k.v().fields())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);
@@ -483,13 +486,12 @@ impl BkeyOps for IndirectInlineData {
 
 impl BkeyOps for IndirectInlineDataV2 {
     fn validate(v: &BkeyValidate<'_, '_, IndirectInlineDataV2<Unvalidated>>) -> Result<(), BchError> {
-        let v = v.as_read();
-        indirect_pos_validate(&v)?;
-        crate::data::inline_data::csum_validate(&v)
+        indirect_pos_validate(&v.as_read())?;
+        crate::data::inline_data::csum_validate(v, &v.k.v().csum)
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineDataV2<Unvalidated>>) {
-        indirect_inline_data_to_text(out, fs, k.as_read())
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineDataV2<Unvalidated>>) {
+        indirect_inline_data_to_text(out, &k.v().refcount, k.v().fields())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);

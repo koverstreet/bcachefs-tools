@@ -39,9 +39,8 @@
 //!    X<S>, InState, so a key type's BkeyFamily::In<S> is its X<S>.
 //!
 //! What's known of a key type as data is BkeyType's: its flags, its value's
-//! StructInfo, its methods. A family with a field to find - an indirect
-//! extent's refcount - has FieldOffsets, built from them in the family's file:
-//! the field by name in each of its types, not a trait per type.
+//! StructInfo, its methods. A family's field - an indirect extent's
+//! refcount - is each of its types' field, by typed().
 //!
 //! The macros generate what has to be an impl or an enum: bkey_types! per row
 //! its BkeyTag, its BkeyFamily and its InFamily markers - AllTypes and each of
@@ -58,8 +57,8 @@ use crate::format::{Bkey, BkeyType, BkeyTypeFlags, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::projections::Floored;
-use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InPlace, InState, SelfSized, State,
-    Unsized, Unvalidated, VStruct, VStructError, Validated, Whole};
+use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InPlace, InState,
+    SelfSized, State, Unsized, Unvalidated, VStruct, VStructError, Validated, Whole};
 
 #[repr(C)]
 pub struct BkeySC<'a, V: ?Sized + BkeyVal = FamilyVal<AllTypes>> {
@@ -715,43 +714,6 @@ pub const fn types_with(flag: BkeyTypeFlags) -> u64 {
         i += 1;
     }
     mask
-}
-
-/// Where a family's field is in each of its types' values: the family a
-/// flag's, the field found by its name in each type's struct.
-pub struct FieldOffsets([Option<usize>; NR_KEY_TYPES]);
-
-impl FieldOffsets {
-    /// In every @flag type: a build error if one hasn't it.
-    pub const fn new(flag: BkeyTypeFlags, name: &str) -> Self {
-        let t = Self::optional(flag, name);
-        let mut i = 0;
-        while i < NR_KEY_TYPES {
-            assert!(!BkeyType(i as u32).flags().intersects(flag) || t.0[i].is_some(),
-                    "a key type with the flag hasn't the field its family reads");
-            i += 1;
-        }
-        t
-    }
-
-    /// In the @flag types that have it.
-    pub const fn optional(flag: BkeyTypeFlags, name: &str) -> Self {
-        let mut t = [None; NR_KEY_TYPES];
-        let mut i = 0;
-        while i < NR_KEY_TYPES {
-            let ty = BkeyType(i as u32);
-            if let (true, Some(info)) = (ty.flags().intersects(flag), ty.info()) {
-                t[i] = info.field_offset(name);
-            }
-            i += 1;
-        }
-        Self(t)
-    }
-
-    /// Where it is in @k's value: None if its type hasn't it.
-    pub fn of(&self, k: &Bkey) -> Option<usize> {
-        *self.0.get(k.type_ as usize)?
-    }
 }
 
 /// The key types with flag F, a BkeyTypeFlags bit: a family's types -

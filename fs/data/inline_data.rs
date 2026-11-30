@@ -7,34 +7,87 @@
 //! checksum can't say which of its keys went bad.
 
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::bkey::{BkeyFamily, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, ByFlag,
-    FamilyVal, FieldOffsets, BkeyOps};
+use crate::btree::bkey::{bkey_family, BkeyFamily, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut,
+    FamilyVal, KeyState, BkeyOps};
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
 use crate::c;
-use crate::data::extents_format::{InlineData, InlineDataCsum,
-    InlineDataV2};
+use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataV2};
+use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
 use crate::opts::InodeOpts;
 use crate::data::checksum::csum_err_msg;
 use crate::errcode::BchError;
-use crate::format::{Bpos, Btree, BkeyTypeFlags, BkeyTypeFlags_bits, Csum, Bkey, CsumOpt,
+use crate::format::{Bpos, Btree, BkeyType_arms, Csum, Bkey, CsumOpt,
     CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::init::{damage, error::{id, BkeyValidate}};
 use crate::util::refcount::TryRefcount;
 use crate::util::task::spawn;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, Unvalidated};
+use crate::util::vstructs::{InPlace, Unvalidated};
 use crate::os::workqueue::Queue;
 use crate::util::Printbuf;
 use crate::{message, ratelimit, bkey_fsck_err_on, btree_trans, prt};
 
-/// The data itself, inline in the value, direct or indirect,
-/// BkeyTypeFlags::inline_data: a key armed to it is a BkeySC<'_, Inline>,
-/// BkeyS<'_, Inline>, &BkeyI<Inline>.
-pub type Inline = FamilyVal<ByFlag<{ BkeyTypeFlags_bits::inline_data }>>;
+bkey_family!(
+    /// The data itself, inline in the value, direct or indirect,
+    /// BkeyTypeFlags::inline_data: a key armed to it is a BkeySC<'_, Inline>,
+    /// BkeyS<'_, Inline>, &BkeyI<Inline>.
+    Inline: inline_data);
 
-pub static DATA: FieldOffsets = FieldOffsets::new(BkeyTypeFlags::inline_data, "data");
-pub static CSUM: FieldOffsets = FieldOffsets::optional(BkeyTypeFlags::inline_data, "csum");
+/// An inline data type's value: its data, and the checksum over it if the
+/// type has one.
+pub trait InlineFields {
+    fn fields(&self) -> InlineDataRef<'_>;
+
+    fn fields_mut(&mut self) -> InlineDataMut<'_>;
+}
+
+macro_rules! inline_fields {
+    ($($ty:ident),*; $($csum_ty:ident),*) => {
+        $(impl<S: InPlace> InlineFields for $ty<S> {
+            fn fields(&self) -> InlineDataRef<'_> {
+                InlineDataRef { csum: None, data: &self.data }
+            }
+
+            fn fields_mut(&mut self) -> InlineDataMut<'_> {
+                InlineDataMut { csum: None, data: &mut self.data }
+            }
+        })*
+
+        $(impl<S: InPlace> InlineFields for $csum_ty<S> {
+            fn fields(&self) -> InlineDataRef<'_> {
+                InlineDataRef { csum: Some(&self.csum), data: &self.data }
+            }
+
+            fn fields_mut(&mut self) -> InlineDataMut<'_> {
+                let v = &mut **self;
+                InlineDataMut { csum: Some(&mut v.csum), data: &mut v.data }
+            }
+        })*
+    };
+}
+inline_fields!(InlineData, IndirectInlineData; InlineDataV2, IndirectInlineDataV2);
+
+macro_rules! inline_family {
+    ($(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
+        impl<'a, S: KeyState> BkeySC<'a, FamilyVal<InlineTypes, S>> {
+            pub fn inline_data(self) -> InlineDataRef<'a> {
+                match self.typed() {
+                    $(InlineTyped::$name(k) => k.v().fields(),)*
+                }
+            }
+        }
+
+        impl<'a, S: KeyState> BkeyS<'a, FamilyVal<InlineTypes, S>> {
+            pub fn into_inline_data_mut(self) -> InlineDataMut<'a> {
+                match self.typed() {
+                    $(InlineTyped::$name(k) => k.into_v_mut().fields_mut(),)*
+                }
+            }
+        }
+    };
+}
+BkeyType_arms!(cstruct_macros::xmacro_select [inline_data => inline_family]);
 
 impl Bkey {
     pub fn extent_is_inline_data(&self) -> bool {
@@ -53,12 +106,7 @@ pub struct InlineDataRef<'a> {
 impl<'a> InlineDataRef<'a> {
     /// None if it isn't inline data.
     pub fn of<V: ?Sized + BkeyVal>(k: BkeySC<'a, V>) -> Option<Self> {
-        let val = k.val_bytes();
-        let csum = match CSUM.of(k.k) {
-            Some(at) => Some(val.get(at..).and_then(cast_plain)?),
-            None     => None,
-        };
-        Some(Self { csum, data: val.get(DATA.of(k.k)?..)? })
+        Some(k.arm::<Inline>()?.inline_data())
     }
 
     /// Where the key's start is in data[], in bytes.
@@ -112,13 +160,7 @@ pub struct InlineDataMut<'a> {
 impl<'a> InlineDataMut<'a> {
     /// None if it isn't inline data.
     pub fn of<V: ?Sized + BkeyVal>(k: BkeyS<'a, V>) -> Option<Self> {
-        let (data_at, csum_at) = (DATA.of(k.k())?, CSUM.of(k.k()));
-        let (head, data) = k.into_val_bytes_mut().split_at_mut_checked(data_at)?;
-        let csum = match csum_at {
-            Some(at) => Some(head.get_mut(at..).and_then(cast_plain_mut)?),
-            None     => None,
-        };
-        Some(Self { csum, data })
+        Some(k.arm::<Inline>()?.into_inline_data_mut())
     }
 }
 
@@ -153,8 +195,9 @@ impl InlineDataCsum {
     }
 }
 
-pub(crate) fn csum_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-    let h = InlineDataRef::of(v.k).and_then(|d| d.csum).expect("an inline data key with a checksum");
+pub(crate) fn csum_validate<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>, h: &InlineDataCsum)
+    -> Result<(), BchError>
+{
     let ty = h.csum_type.get();
     bkey_fsck_err_on!(v, ty.0 >= CsumType::NR || ty.is_encryption(),
                       inline_data_csum_type_bad, "inline data with checksum type {}", ty.0)
@@ -163,18 +206,18 @@ pub(crate) fn csum_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 impl BkeyOps for InlineData {
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, InlineData<Unvalidated>>) {
-        InlineDataRef::of(k).expect("inline data").to_text(out)
+        k.v().fields().to_text(out)
     }
 }
 
 impl BkeyOps for InlineDataV2 {
     fn validate(v: &BkeyValidate<'_, '_, InlineDataV2<Unvalidated>>) -> Result<(), BchError> {
-        csum_validate(&v.as_read())
+        csum_validate(v, &v.k.v().csum)
     }
 
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, InlineDataV2<Unvalidated>>) {
-        InlineDataRef::of(k).expect("inline data").to_text(out)
+        k.v().fields().to_text(out)
     }
 }
 

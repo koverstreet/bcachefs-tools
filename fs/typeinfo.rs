@@ -57,35 +57,6 @@ pub struct StructInfo {
     pub fields: &'static [FieldInfo],
 }
 
-impl StructInfo {
-    /// Where its field @name is: a top level one, not a nested struct's.
-    pub const fn field_offset(&self, name: &str) -> Option<usize> {
-        let mut i = 0;
-        while i < self.fields.len() {
-            if str_eq(self.fields[i].name, name) {
-                return Some(self.fields[i].offset);
-            }
-            i += 1;
-        }
-        None
-    }
-}
-
-const fn str_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 pub struct FieldInfo {
     pub name: &'static str,
     pub offset: usize,

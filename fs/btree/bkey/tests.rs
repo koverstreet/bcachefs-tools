@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::alloc::lru_format::Lru;
-use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2, ReflinkV};
 use crate::format::{Bkey, BkeyType};
 use crate::posix::inode_format::InodeGeneration;
 use crate::snapshots::format::{Snapshot, Subvolume};
@@ -86,30 +85,12 @@ fn bkey_edit_short_value() {
     assert_eq!((s.snapshot.get(), s.fs_path_parent().get()), (5, 0));
 }
 
-/// A key type's struct, the type by its name, and a family's field found in
-/// its types' structs by name: where offset_of! says it is.
+/// A key type's struct, and the type by its name.
 #[test]
 fn key_type_info() {
-    use crate::data::inline_data::{CSUM, DATA};
-    use crate::data::reflink::REFCOUNT;
-
     assert_eq!(BkeyType::snapshot.info().unwrap().name, "Snapshot");
     assert_eq!("snapshot".parse::<BkeyType>().ok(), Some(BkeyType::snapshot));
     assert!("no_such_type".parse::<BkeyType>().is_err());
-
-    let k = |ty: BkeyType| Bkey { type_: ty.0 as u8, ..Default::default() };
-
-    let r = k(BkeyType::reflink_v);
-    assert_eq!(REFCOUNT.of(&r), Some(core::mem::offset_of!(ReflinkV, repr.refcount)));
-    assert_eq!((DATA.of(&r), CSUM.of(&r)), (None, None));
-
-    let i = k(BkeyType::indirect_inline_data);
-    assert_eq!((DATA.of(&i), CSUM.of(&i)), (Some(size_of::<IndirectInlineData>()), None));
-
-    let v2 = k(BkeyType::indirect_inline_data_v2);
-    assert_eq!(REFCOUNT.of(&v2), Some(core::mem::offset_of!(IndirectInlineDataV2, repr.refcount)));
-    assert_eq!(CSUM.of(&v2),     Some(core::mem::offset_of!(IndirectInlineDataV2, repr.csum)));
-    assert_eq!(DATA.of(&v2),     Some(size_of::<IndirectInlineDataV2>()));
 }
 
 #[test]
