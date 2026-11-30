@@ -29,6 +29,9 @@
 //! before, as a BackRef to its owner: `#[init_args(fs: &Fs)]`, init(fs). The
 //! initializer borrows them, as an edition 2024 impl Trait captures them.
 //!
+//! `#[init_for(TYPE)]` on a generic struct: init() is TYPE's alone, the one
+//! instance it's made as - InodeInfo<New>.
+//!
 //! `#[borrows(f)]` on a field: it's made right after field f, so its
 //! initializer can use f's binding - a &mut f, or Pin<&mut> if f is #[pin].
 //! It's declared before f, so dropped before it: declared after, it's an
@@ -214,13 +217,17 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     };
     let args = args.iter().flatten();
     let params = at_param.into_iter().chain(args.map(|a| a.to_token_stream()));
+    let init_impl = match input.attrs.iter().find(|a| a.path().is_ident("init_for")) {
+        Some(a) => a.parse_args::<Type>().map(|ty| quote!(impl #ty))?,
+        None => quote!(impl #impl_g #inst_ty #where_c),
+    };
 
     Ok(quote! {
         #[automatically_derived]
-        impl #impl_g #inst_ty #where_c {
+        #init_impl {
             /// Zeroed, but for its #[init] fields: see #[derive(Init)].
             #vis fn init(#(#params),*) -> impl ::pin_init::PinInit<Self, crate::errcode::BchError> {
-                ::pin_init::pin_init!(#inst {
+                ::pin_init::pin_init!(Self {
                     #(#inits)*
                 }? crate::errcode::BchError)
             }
