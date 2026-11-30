@@ -35,7 +35,7 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::data_structures::{array_vec::ArrayVec, bitmap::AtomicBitflags};
+use crate::data_structures::{array_vec::ArrayVec, bitmap::AtomicBitflags, fast_list::{Listed, Slot}};
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
@@ -55,18 +55,19 @@ use crate::posix::{inode, quota};
 use crate::posix::inode_opts::{InodeOpt, InodeOptChange};
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, SpinLockIrq, TwoStateLock,
     TwoState, TwoStateGuard};
-use crate::{published, prt};
+use crate::{new_lock, published, prt};
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings, Qid};
-use crate::util::{ffi::Opaque, projections::Volatile, rcu::{read_lock, ReadGuard}};
+use crate::util::{alloc::Flags, ffi::Opaque, place::Placed, projections::Volatile, rcu::{read_lock, ReadGuard}};
 use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::kernel::HZ;
-use crate::os::workqueue::RawDelayedWork;
-use cstruct_macros::{bch_enum, MaybeZeroable, TypeInfo};
+use crate::os::workqueue::{run_raw, RawDelayedWork};
+use cstruct_macros::{bch_enum, Init, MaybeZeroable, TypeInfo};
 use kernel::sync::aref::ARef;
-use pin_init::pin_data;
+use pin_init::{pin_data, Zeroable};
 
 use super::new_inode::NewInode;
-use crate::os::{super_block::IsInode, vfs_inode::{ILocked, Live, VfsInode}};
+use super::super_block::SuperBlock;
+use crate::os::{super_block::IsInode, vfs_inode::{ILocked, Live, New, VfsInode}};
 
 use crate::format::Btree;
 
@@ -79,23 +80,35 @@ use crate::format::Btree;
  */
 #[pin_data]
 #[repr(C)]
-#[derive(TypeInfo)]
+#[derive(TypeInfo, Init)]
+#[init_for(InodeInfo<New>)]
+#[init_args(sb: &SuperBlock, slot: Slot<'_, InodeInfo>, gfp: Flags)]
 pub struct InodeInfo<St = Live> {
     #[pin]
+    #[init(VfsInode::new(sb, gfp))]
     pub v: VfsInode<crate::fs::Fs, St>,
     /* the inode cache's key: set before it's in, unchanged while it is */
     pub ei_inum: SubvolInum,
 
     #[pin]
+    #[init(new_lock!(InodeReserved { ei_reserved_replicas: 0, ei_reserved_state: 0 },
+                     InodeReservedRange { ei_reserved_start: Zeroable::zeroed(),
+                                          ei_reserved_end: Zeroable::zeroed() },
+                     "&inode->ei_reserved_lock"))]
     pub ei_reserved: Locked<SpinLockIrq, InodeReserved, InodeReservedRange>,
 
-    pub ei_inodes_idx: u32,
+    /* its place on the filesystem's list, from before it's made: on it once it's in the cache */
+    #[pin]
+    #[init(unsafe { Listed::reserved(slot) })]
+    pub ei_listed: Placed<Listed<InodeInfo>, crate::at!(InodeInfo<St>.ei_listed)>,
     pub ei_flags: AtomicBitflags<InodeInfoFlag>,
 
     #[pin]
+    #[init(new_lock!((), "&inode->ei_update_lock"))]
     pub ei_update_lock: Locked<Mutex>,
     pub ei_last_dirtied: Volatile<usize>,
     #[pin]
+    #[init(TwoStateLock::new())]
     pub ei_pagecache_lock: TwoStateLock,
 
     /*
@@ -105,6 +118,7 @@ pub struct InodeInfo<St = Live> {
      * under either.
      */
     #[pin]
+    #[init(new_lock!(InodeQuota { ei_qid: Default::default(), ei_quota_reserved: 0 }, "&inode->ei_quota_lock"))]
     pub ei_quota: Locked<SpinLock, InodeQuota>,
 
     /*
@@ -126,6 +140,7 @@ pub struct InodeInfo<St = Live> {
     pub ei_inode: VolatileInodeUnpacked,
 
     #[pin]
+    #[init(crate::new_delayed_work!(run_raw::<InodeInfo>, "&inode->ei_writeback_timer"))]
     pub ei_writeback_timer: RawDelayedWork,
 }
 
@@ -318,7 +333,7 @@ impl InodeInfo {
             fs.vfs.inode_cache.remove(self);
         }
 
-        fs.vfs.inodes.remove(self.ei_inodes_idx);
+        self.ei_listed.unlist();
         // evict_subvolume_inodes() checks the slot once it's on the waitqueue:
         // the slot is clear before the VFS's wake, after we return, looks for
         // waiters - with no barrier of its own

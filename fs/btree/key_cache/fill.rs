@@ -125,8 +125,7 @@ impl BtreeTrans<'_> {
             return Ok(true);
         }
 
-        bc.keys.remove(ck.contents().keys_idx);
-        ck.contents_mut().keys_idx = 0;
+        ck.ck.node().listed.unlist();
         bc.bkey_cached_free(self, ck);
         paths[ck_path].mark_locked_noreset(0, BTREE_NODE_UNLOCKED);
 

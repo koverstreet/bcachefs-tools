@@ -38,8 +38,8 @@ use crate::data::moving::Moving;
 use crate::data::read::{Rbio, ReadDone};
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{Held, DataUpdate, DataUpdateOpts};
-use crate::data_structures::fast_list::FastList;
-use crate::debug::async_objs::{AsyncObj, AsyncObjSlot, AsyncObjs};
+use crate::data_structures::fast_list::{FastList, Listed};
+use crate::debug::async_objs::{AsyncObj, AsyncObjs};
 use crate::errcode::{BchError, Errcode};
 use crate::data::promote::InFlight;
 use crate::fs::Fs;
@@ -74,8 +74,8 @@ pub(crate) struct Update {
     #[init(Gather::new())]
     turn:      Gather<(), waiter::Async>,
     #[pin]
-    #[init(AsyncObjSlot::none())]
-    listed:    Placed<AsyncObjSlot<Update>, crate::at!(Update.listed)>,
+    #[init(Listed::none())]
+    listed:    Placed<Listed<Update>, crate::at!(Update.listed)>,
     /// A promote's - spawn_held()'s: its write ref, what keeps its queue, and
     /// its place under the limit
     #[init(promote)]
@@ -165,7 +165,7 @@ impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
         let held = held.expect("a data update made, with what it holds");
 
         // SAFETY: an update is done before its filesystem goes
-        unsafe { slot.home().listed.list(t.fs()) };
+        let _ = unsafe { slot.home().listed.list(&t.fs().async_objs.data_update) };
 
         Ok(Ready { slot, on, held })
     }

@@ -154,7 +154,7 @@ impl PlacedDrop for FsBtreeCache {
             for freed in [&mut l.freed_pcpu, &mut l.freed_nonpcpu] {
                 let mut cur = freed.cursor_mut();
                 while let Some(b) = cur.remove_current() {
-                    unsafe { node_mem_free(fs, NonNull::from(b)) };
+                    unsafe { node_mem_free(NonNull::from(b)) };
                 }
             }
 

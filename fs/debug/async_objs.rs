@@ -6,23 +6,20 @@
 //! Everything in flight is to be introspectable, even what's short-lived and
 //! high-rate: a fast_list makes listing an object about as cheap as taking a
 //! ref. A listable type implements AsyncObj - which list, and how it's
-//! shown - and holds its place on the list in a field, a Placed
-//! AsyncObjSlot: that makes it !FreeAnytime, so its owner frees it a grace
-//! period after it's off, and takes it off as it's freed, before that grace
-//! period.
+//! shown - holds its place on the list in a field, a Placed Listed, which
+//! takes it off as it's freed, before the grace period; and is
+//! !FreeAnytime - an RcuMember's, or an RcuDropMember's - so its owner frees
+//! it a grace period after it's off.
 //!
 //! XXX: !FreeAnytime is honored by what frees through an allocator; a listed
 //! object on the stack would be freed at once. None is, but nothing yet
 //! stops one.
 
-use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Relaxed};
 use crate::data::{read::Rbio, update_task::Update};
 use crate::data_structures::fast_list::FastList;
-use crate::util::rcu::{Detach, DetachMember, FreeAnytime};
 use crate::errcode::Errcode;
 use crate::fs::Fs;
-use crate::util::{alloc::init_or, place::{Contained, Placed}, task::TaskList, Printbuf};
+use crate::util::{alloc::init_or, task::TaskList, Printbuf};
 use cstruct_macros::{placed, Init, MaybeZeroable};
 use pin_init::pin_data;
 
@@ -44,8 +41,8 @@ pub struct AsyncObjs {
 
 // ── Listing an object ────────────────────────────────────────────────────
 
-/// What's on a list - its AsyncObjSlot's, a field of it, which sees that it's
-/// freed a grace period after it's off, as the debugfs walk, under RCU, needs.
+/// What's on a list - its Listed's, a field of it - and freed a grace period
+/// after it's off, as the debugfs walk, under RCU, needs.
 ///
 /// # Safety
 /// What its to_text() reads beyond itself, through pointers, is freed a grace
@@ -64,68 +61,6 @@ pub unsafe trait AsyncObj: Sized {
     fn list(lists: &AsyncObjs) -> &FastList<Self>;
 
     fn to_text(&self, out: &mut Printbuf, fs: &Fs);
-}
-
-/// An object's place on its list: a field of it, so it's freed a grace
-/// period on - FreeAnytime no more - and taken off as it's freed, before
-/// that grace period: by its drop, for what's dropped at its free, or its
-/// Detach, for what's dropped after. Zeroed, it's on no list.
-pub struct AsyncObjSlot<T> {
-    list:    AtomicPtr<FastList<T>>,
-    /* 0: not listed */
-    idx:     AtomicU32,
-    _detach: DetachMember,
-}
-
-impl<T> !FreeAnytime for AsyncObjSlot<T> {}
-
-impl<T> AsyncObjSlot<T> {
-    /// On no list: for an object not listed yet, or that couldn't be.
-    pub const fn none() -> Self {
-        AsyncObjSlot { list: AtomicPtr::new(core::ptr::null_mut()), idx: AtomicU32::new(0), _detach: DetachMember }
-    }
-
-    /// Off its list, if it's on one.
-    pub fn unlist(&self) {
-        let idx = self.idx.swap(0, Relaxed);
-        if idx != 0 {
-            unsafe { &*self.list.load(Relaxed) }.remove(idx);
-        }
-    }
-}
-
-impl<T: AsyncObj, A> Placed<AsyncObjSlot<T>, A> {
-    /// Puts what it's placed in on its list, if it isn't and there's room:
-    /// the lists are a debugging aid, so no room isn't an error - it's just
-    /// not listed. Its owner takes it off.
-    ///
-    /// # Safety
-    /// @fs outlives what it's placed in.
-    pub(crate) unsafe fn list(&self, fs: &Fs)
-    where
-        Self: Contained<Parent = T>,
-    {
-        if self.idx.load(Relaxed) != 0 {
-            return;
-        }
-        let list = T::list(&fs.async_objs);
-        if let Ok(idx) = list.add(NonNull::from(self.container())) {
-            self.list.store(core::ptr::from_ref(list).cast_mut(), Relaxed);
-            self.idx.store(idx, Relaxed);
-        }
-    }
-}
-
-impl<T> Detach for AsyncObjSlot<T> {
-    fn detach(&self) {
-        self.unlist();
-    }
-}
-
-impl<T> Drop for AsyncObjSlot<T> {
-    fn drop(&mut self) {
-        self.unlist();
-    }
 }
 
 impl Fs {

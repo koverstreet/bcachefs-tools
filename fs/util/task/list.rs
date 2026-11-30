@@ -4,7 +4,7 @@
 //! finishes, for debugfs to walk. A task's memory is freed a grace period
 //! after it's done, so the walk, under RCU, can read what it finds.
 
-use crate::data_structures::fast_list::FastList;
+use crate::data_structures::fast_list::{FastList, Listed};
 use crate::errcode::BchError;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::msleep;
@@ -13,7 +13,7 @@ use crate::util::late::{Late, LateInit, ModuleInit};
 use crate::util::log::Log;
 use crate::util::rcu::{self, ReadGuard};
 use crate::util::task::{Header, TaskRef};
-use crate::util::{Msg, Printbuf};
+use crate::util::{place::Placed, Msg, Printbuf};
 use pin_init::{pin_data, pin_init, zeroed, PinInit, Zeroable};
 
 #[pin_data]
@@ -38,13 +38,10 @@ impl TaskList {
     }
 
     /// The list's a debugging aid: no room isn't an error, the task just
-    /// isn't listed - 0, which remove() ignores.
-    pub(super) fn add(&self, task: TaskRef) -> u32 {
-        self.list.add(task.0).unwrap_or(0)
-    }
-
-    pub(super) fn remove(&self, idx: u32) {
-        self.list.remove(idx)
+    /// isn't listed.
+    pub(super) fn add(&self, listed: &Placed<Listed<Header>, crate::at!(Header.listed)>) {
+        // a Task<'q> is had only for 'q, its list's borrow
+        let _ = unsafe { listed.list(&self.list) };
     }
 
     pub fn items_from<'g>(&'g self, idx: usize, rcu: &'g ReadGuard) -> impl Iterator<Item = (usize, TaskRef)> + 'g {
@@ -74,6 +71,6 @@ impl TaskList {
 
 impl Header {
     pub(super) fn unlist(&self) {
-        unsafe { self.list.as_ref() }.remove(self.listed.replace(0));
+        self.listed.unlist();
     }
 }

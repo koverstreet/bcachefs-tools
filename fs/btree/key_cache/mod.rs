@@ -25,7 +25,7 @@ use crate::btree::path::{LockedNode, NodeLock, Paths, Write};
 use crate::btree::trans::BtreeTrans;
 use crate::btree::FsBtree;
 use crate::c;
-use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoom, fast_list::FastList};
+use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoom, fast_list::{FastList, Listed}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};
 use crate::fs::{Fs, FsFlag};
@@ -42,7 +42,7 @@ use crate::prt;
 use crate::util::alloc::{init_or, Box, Flags, Global};
 use crate::util::backref::BackRef;
 use crate::util::hash::GoldenRatio;
-use crate::util::place::{Contained, PlacedDrop};
+use crate::util::place::{Contained, Placed, PlacedDrop};
 use crate::util::projections::{TearSafe, Volatile};
 use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, ReadGuard, Srcu, SrcuReadGuard};
 use crate::util::rcu_pending::{Allocated, RcuPending, RcuRealloc};
@@ -73,6 +73,10 @@ pub struct BkeyCached {
 
     #[init(LockedBy::new(Default::default(), ()))]
     pub contents: LockedBy<EntryContents, (), NodeLock<BkeyCached>>,
+    /* on bc->keys while it's in the table */
+    #[pin]
+    #[init(Listed::none())]
+    pub listed: Placed<Listed<BkeyCached>, crate::at!(BkeyCached.listed)>,
     /* the key cache's lookups lock it: dropped once they're past it */
     #[rcu_head]
     #[init(unsafe { RcuDropMember::new() })]
@@ -326,8 +330,7 @@ impl FsBtreeKeyCache {
     fn bkey_cached_evict(&self, ck: &mut LockedEntry<'_>) -> bool {
         let ret = self.table.remove_entry(&ck.key.get(), NonNull::from(ck.ck.node()));
         if ret {
-            self.keys.remove(ck.contents().keys_idx);
-            ck.contents_mut().keys_idx = 0;
+            ck.ck.node().listed.unlist();
             ck.key.set(BkeyCachedKey { btree_id: !0, pos: SPOS_MAX });
             self.nr_keys.fetch_sub(1, Relaxed);
         }
@@ -350,9 +353,9 @@ impl FsBtreeKeyCache {
      * later - so the walks never see one that's been freed.
      */
     fn bkey_cached_keys_add(&self, ck: &mut LockedEntry<'_>) -> Result<(), BchError> {
-        ck.contents_mut().keys_idx = self.keys.add(NonNull::from(ck.ck.node()))
-            .map_err(|_| BchError::from(Errcode::ENOMEM_btree_key_cache_create))?;
-        Ok(())
+        // exit() frees every entry before bc->keys goes
+        unsafe { ck.ck.node().listed.list(&self.keys) }
+            .map_err(|_| BchError::from(Errcode::ENOMEM_btree_key_cache_create))
     }
 
     fn bkey_cached_free_noassert(&self, mut ck: LockedEntry<'_>) {
@@ -410,7 +413,6 @@ pub(crate) fn key_buf(u64s: usize) -> Option<KeyBuf> {
 /// held.
 #[derive(Default, MaybeZeroable)]
 pub struct EntryContents {
-    pub(crate) keys_idx: u32,
     /* its newest update's journal seq, which its pin is moved up to */
     pub(crate) seq: u64,
     /* its key, in a buffer of its own: none once it's freed */

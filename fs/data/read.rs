@@ -91,8 +91,8 @@ use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::{damage, error::{inum_offset_err_msg_trans, inum_offset_err_msg, id}};
 use crate::posix::inode_opts::get_io_opts;
 use crate::locking::{Locked, MemallocFlags, Mutex};
-use crate::data_structures::fast_list::FastList;
-use crate::debug::{trace::events, async_objs::{AsyncObj, AsyncObjSlot, AsyncObjs}};
+use crate::data_structures::fast_list::{FastList, Listed};
+use crate::debug::{trace::events, async_objs::{AsyncObj, AsyncObjs}};
 use crate::sb::counters::{Event, Sectors};
 use crate::sb::errors::{decompress_sb_err, SbErrorId};
 use crate::sb::members::{DevIoRef, DevReadRefKind};
@@ -186,8 +186,8 @@ pub struct Rbio<B: BioOwns = Data> {
     /// From its first fragment's start, till it's freed - listed as the
     /// plain Rbio, which every Rbio<B> is laid out as
     #[pin]
-    #[init(AsyncObjSlot::none())]
-    listed:  Placed<AsyncObjSlot<Rbio>, crate::at!(Rbio<B>.listed)>,
+    #[init(Listed::none())]
+    listed:  Placed<Listed<Rbio>, crate::at!(Rbio<B>.listed)>,
     #[pin]
     #[init(BioLend::new(bio))]
     pub bio: BioLend<B>,
@@ -306,9 +306,12 @@ impl<B: BioOwns> Rbio<B> {
 }
 
 impl Rbio {
-    /// On the rbio list, till it's freed.
+    /// On the rbio list, till it's freed - if there's room: the list's a
+    /// debugging aid.
     pub(crate) fn list(&self, fs: &Fs) {
-        unsafe { self.listed.list(fs) }
+        if !self.listed.is_listed() {
+            let _ = unsafe { self.listed.list(&fs.async_objs.rbio) };
+        }
     }
 
     #[cold]

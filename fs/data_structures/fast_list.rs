@@ -5,10 +5,12 @@
 //! per-CPU cache of free ones, so only refilling or spilling a cache takes
 //! the IDA's lock.
 //!
-//! A slot can be had before its item - get_slot() - to take the allocation
-//! failure early, and filled where failing isn't an option: Slot::set().
-//! Slot 0 is never handed out: an index of 0 is no slot, which remove()
-//! ignores.
+//! An item's place on a list is a field of it, a Listed: what goes on the
+//! list is what it's in, and it's off by its Listed. A slot can be had before
+//! its item - get_slot(), given to Listed::reserved() - to take the
+//! allocation failure early, and filled where failing isn't an option:
+//! publish(). Slot 0 is never handed out: an index of 0 is no slot, which
+//! remove() ignores.
 //!
 //! A cache is changed with interrupts off - an IrqGuard - as items come off
 //! in bio completions. It holds 31: a refill gets up to 16, and a full one
@@ -16,19 +18,19 @@
 //! have been refilled meanwhile: what doesn't fit goes back to the IDA, and
 //! the cache, full, has a slot to give.
 //!
-//! The walk is items_from(): under RCU, the slots read as they change. add() publishes the item with a
-//! release, which items_from()'s acquire pairs with; remove() is a plain
-//! store of NULL.
+//! The walk is items_from(): under RCU, the slots read as they change. set()
+//! publishes the item with a release, which items_from()'s acquire pairs
+//! with; remove() is a plain store of NULL.
 
 use core::iter;
 use core::mem::ManuallyDrop;
 use core::pin::Pin;
 use core::ptr::{null_mut, NonNull};
-use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use crate::data_structures::{array_vec::ArrayVec, genradix::{self, SharedGenRadix}, ida::Ida};
 use crate::errcode::BchError;
 use crate::os::percpu::{IrqGuard, PerCpu};
-use crate::util::{alloc::AllocError, rcu::ReadGuard};
+use crate::util::{alloc::AllocError, place::{Contained, Placed}, rcu::{Detach, DetachMember, ReadGuard}};
 use crate::warn_on;
 use cstruct_macros::MaybeZeroable;
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit, Zeroable};
@@ -146,18 +148,13 @@ impl<T> FastList<T> {
         self.free_slots(spill);
     }
 
-    /// @item in a new slot: the slot, for remove().
-    pub fn add(&self, item: NonNull<T>) -> Result<u32, AllocError> {
-        Ok(self.get_slot()?.set(item))
-    }
-
     /// @item in slot @idx, a Slot's into_idx().
-    pub fn set(&self, idx: u32, item: NonNull<T>) {
+    fn set(&self, idx: u32, item: NonNull<T>) {
         self.slot(idx).store(item.as_ptr(), Release);
     }
 
     /// Empties slot @idx, and gives it back.
-    pub fn remove(&self, idx: u32) {
+    fn remove(&self, idx: u32) {
         if idx == 0 {
             return;
         }
@@ -204,16 +201,15 @@ pub struct Slot<'l, T> {
 
 impl<T> Slot<'_, T> {
     /// @item in it: its index, for remove().
-    pub fn set(self, item: NonNull<T>) -> u32 {
+    fn set(self, item: NonNull<T>) -> u32 {
         let list = self.list;
         let idx = self.into_idx();
         list.set(idx, item);
         idx
     }
 
-    /// Its index, the slot kept: for an owner that set()s or remove()s it
-    /// by index, later.
-    pub fn into_idx(self) -> u32 {
+    /// Its index, the slot kept, for a Listed to set() or remove() it by.
+    fn into_idx(self) -> u32 {
         ManuallyDrop::new(self).idx
     }
 }
@@ -221,5 +217,84 @@ impl<T> Slot<'_, T> {
 impl<T> Drop for Slot<'_, T> {
     fn drop(&mut self) {
         self.list.put_idx(self.idx)
+    }
+}
+
+/// An item's place on a list: a field of it, placed, so what goes on the list
+/// is what it's in. Off by unlist(), or as what it's in is freed: by its
+/// Detach, before the grace period, for what's dropped after it - else by its
+/// drop. Zeroed, it's on none.
+pub struct Listed<T> {
+    list:    AtomicPtr<FastList<T>>,
+    /* 0: not listed */
+    idx:     AtomicU32,
+    _detach: DetachMember,
+}
+
+impl<T> Listed<T> {
+    /// On no list.
+    pub const fn none() -> Self {
+        Listed { list: AtomicPtr::new(null_mut()), idx: AtomicU32::new(0), _detach: DetachMember }
+    }
+
+    /// In @slot, had before what it's placed in was made: on its list once
+    /// publish()ed.
+    ///
+    /// # Safety
+    /// @slot's list outlives what this is placed in.
+    pub unsafe fn reserved(slot: Slot<'_, T>) -> Self {
+        let list = core::ptr::from_ref(slot.list).cast_mut();
+        Listed { list: AtomicPtr::new(list), idx: AtomicU32::new(slot.into_idx()), _detach: DetachMember }
+    }
+
+    pub fn is_listed(&self) -> bool {
+        self.idx.load(Relaxed) != 0
+    }
+
+    /// Off its list, if it's on one - its slot given back, published or not.
+    pub fn unlist(&self) {
+        let idx = self.idx.swap(0, Relaxed);
+        if idx != 0 {
+            unsafe { &*self.list.load(Relaxed) }.remove(idx);
+        }
+    }
+}
+
+impl<T, A> Placed<Listed<T>, A> {
+    /// What it's placed in, on @list.
+    ///
+    /// # Safety
+    /// @list outlives what it's placed in.
+    pub(crate) unsafe fn list(&self, list: &FastList<T>) -> Result<(), AllocError>
+    where
+        Self: Contained<Parent = T>,
+    {
+        assert!(!self.is_listed(), "listing an item already on a list");
+        let slot = list.get_slot()?;
+        self.list.store(core::ptr::from_ref(list).cast_mut(), Relaxed);
+        self.idx.store(slot.set(NonNull::from(self.container())), Relaxed);
+        Ok(())
+    }
+
+    /// What it's placed in, in the slot reserved() had for it.
+    pub(crate) fn publish(&self)
+    where
+        Self: Contained<Parent = T>,
+    {
+        let idx = self.idx.load(Relaxed);
+        assert!(idx != 0, "publishing a list item with no slot");
+        unsafe { &*self.list.load(Relaxed) }.set(idx, NonNull::from(self.container()));
+    }
+}
+
+impl<T> Detach for Listed<T> {
+    fn detach(&self) {
+        self.unlist();
+    }
+}
+
+impl<T> Drop for Listed<T> {
+    fn drop(&mut self) {
+        self.unlist();
     }
 }

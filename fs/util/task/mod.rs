@@ -115,11 +115,11 @@ use core::pin::Pin;
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::task::{Context, ContextBuilder, Poll, Waker};
-use crate::data_structures::llist::LlistNode;
+use crate::data_structures::{fast_list::Listed, llist::LlistNode};
 use crate::errcode::BchError;
 use crate::os::kthread::{Kthread, KthreadRef};
 use crate::os::workqueue::{run_raw, Queue, WorkAt};
-use crate::util::alloc::init_at;
+use crate::util::{alloc::init_at, place::Placed};
 use crate::util::rcu::{self, HasRcuHead, RcuHead, RcuMember, RcuWorkHead};
 use crate::util::sleep::{sleep_until, Sleep};
 use crate::util::Printbuf;
@@ -333,20 +333,29 @@ pub enum Spawn<'q, 'n> {
 
 #[repr(C)]
 #[pin_data]
-#[derive(cstruct_macros::Fields)]
+#[derive(cstruct_macros::Init)]
+#[init_args(target: Target, vtable: &'static TaskVtable)]
 pub(crate) struct Header {
     #[pin]
+    #[init(RcuWorkHead::new_work(new_work!(run_raw::<Header>, "bcachefs task")))]
     work:      RcuWorkHead,
     waiting:   AtomicPtr<Done>,
+    #[init(Cell::new(target))]
     target:    Cell<Target>,
+    #[init(None)]
     thread:    Option<KthreadRef>,
+    #[init(Cell::new(false))]
     started:   Cell<bool>,
     /* the executor's done with its memory: set by finish(), read by its drop */
     finished:  AtomicBool,
-    listed:    Cell<u32>,
+    #[pin]
+    #[init(Listed::none())]
+    listed:    Placed<Listed<Header>, crate::at!(Header.listed)>,
+    #[init(LlistNode::new())]
     runq_next: LlistNode,
-    list:      NonNull<TaskList>,
+    #[init(vtable)]
     vtable:    &'static TaskVtable,
+    #[init(RcuMember::default())]
     _rcu:      RcuMember,
 }
 
@@ -407,27 +416,15 @@ impl<'q, F: Future + Send> Task<'q, F> {
             })
         };
         pin_init!(Self {
-            header <- pin_init!(Header {
-                work <- RcuWorkHead::new_work(new_work!(run_raw::<Header>, "bcachefs task")),
-                waiting:   AtomicPtr::new(null_mut()),
-                target:    Cell::new(target),
-                thread:    None,
-                started:   Cell::new(false),
-                finished:  AtomicBool::new(false),
-                listed:    Cell::new(0),
-                runq_next: LlistNode::new(),
-                list:      NonNull::from(list),
-                vtable:    const {
-                    &TaskVtable { poll: Self::poll, finish: Self::finish, name: core::any::type_name::<F> }
-                },
-                _rcu:      RcuMember::default(),
+            header <- Header::init(target, const {
+                &TaskVtable { poll: Self::poll, finish: Self::finish, name: core::any::type_name::<F> }
             }),
             body <- body,
             owner_done,
             _q:     PhantomData,
         }? BchError)
         .pin_chain(move |task| {
-            task.header.listed.set(list.add(task.task()));
+            list.add(&task.header.listed);
             if let Spawn::Thread(name) = spawn {
                 let task_ref = task.task();
                 let thread_fn = move || unsafe { task_ref.run_thread() };

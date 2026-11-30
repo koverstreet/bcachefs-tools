@@ -266,11 +266,10 @@ pub(super) fn cache_node_struct_alloc(fs: &Fs, pcpu_read_locks: bool, gfp: Flags
     };
 
     let flags = if pcpu_read_locks { SixLockInitFlags::pcpu } else { SixLockInitFlags::empty() };
-    let b = alloc_at::<_, Global, BchError>(BtreeNode::init(fs, flags, gfp), gfp).ok()?;
-    unsafe {
-        (*b.as_ptr()).nodes_idx = slot.set(b);
-        Some(cached_node(fs, b.as_ptr()))
-    }
+    let b = alloc_at::<_, Global, BchError>(BtreeNode::init(fs, slot, flags, gfp), gfp).ok()?;
+    let b = unsafe { cached_node(fs, b.as_ptr()) };
+    b.listed.publish();
+    Some(b)
 }
 
 /// A node for the cache, with its buffers, GFP_KERNEL. Freed by
@@ -292,9 +291,9 @@ pub(crate) fn node_mem_alloc(fs: &Fs) -> Option<OwnedNode> {
 /// @b is ours alone, nothing uses it after, and it's on no list - and nothing
 /// walks bc->nodes, which could still find it: the cache's are only freed at
 /// exit.
-pub unsafe fn node_mem_free(fs: &Fs, b: NonNull<BtreeNode>) {
+pub unsafe fn node_mem_free(b: NonNull<BtreeNode>) {
     unsafe {
-        fs.btree.cache.nodes.remove((*b.as_ptr()).nodes_idx);
+        (*b.as_ptr()).listed.unlist();
         six_lock_exit((&raw mut (*b.as_ptr()).c.lock).cast());
         kfree(b.cast(), Layout::new::<BtreeNode>());
     }

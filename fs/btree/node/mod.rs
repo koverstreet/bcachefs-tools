@@ -24,13 +24,14 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
 use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
-use crate::data_structures::{dst_room::DstRoom, list::ListLinks};
+use crate::data_structures::{dst_room::DstRoom, fast_list::{Listed, Slot}, list::ListLinks};
 use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups};
 use crate::format::{btree_node, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy};
-use crate::util::{alloc::Flags, projections::{Publish, Volatile}, vstructs::Head, Printbuf, ToText};
+use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, vstructs::Head, Printbuf,
+    ToText};
 use cstruct_macros::{bch_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
 
@@ -152,7 +153,7 @@ pub const NR_WRITES: u8 = 3;
 #[pin_data]
 #[repr(C)]
 #[derive(Init)]
-#[init_args(fs: &Fs, lock_flags: SixLockInitFlags, gfp: Flags)]
+#[init_args(fs: &Fs, slot: Slot<'_, BtreeNode>, lock_flags: SixLockInitFlags, gfp: Flags)]
 pub struct BtreeNode {
     #[pin]
     #[init(BtreeBkeyCachedCommon::init(false, lock_flags, gfp))]
@@ -213,8 +214,10 @@ pub struct BtreeNode {
 
     pub cache_state: LockedBy<BtreeNodeCacheState, (), BtreeCacheLockAt>,
 
-    /* its slot in bc->nodes */
-    pub nodes_idx: u32,
+    /* its place in bc->nodes, from before it's made */
+    #[pin]
+    #[init(unsafe { Listed::reserved(slot) })]
+    pub listed: Placed<Listed<BtreeNode>, crate::at!(BtreeNode.listed)>,
 
     // never moved, nor freed while the fs runs: what linking it promises -
     // in a PhantomData, as a bare PhantomPinned isn't FFI-safe

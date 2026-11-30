@@ -14,19 +14,17 @@ use crate::c;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::mode::{S_IFDIR, S_IFLNK, S_IFREG};
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum};
-use crate::vfs::inode::{InodeQuota, InodeReserved, InodeReservedRange, InodeInfoFlag};
+use crate::vfs::inode::{InodeQuota, InodeInfoFlag};
 use crate::errcode::BchError;
 use crate::fs::Fs;
-use crate::locking::{MemallocFlags, TwoStateLock};
-use crate::new_lock;
+use crate::locking::MemallocFlags;
 use crate::util::alloc::{flags, AllocError, Flags};
-use crate::os::{module::{Quiesced, ThisModule}, slab::KmemCache, workqueue::{run_raw, WorkAt}};
+use crate::os::{module::{Quiesced, ThisModule}, slab::KmemCache, workqueue::WorkAt};
 use core::mem::offset_of;
 use core::ptr::NonNull;
-use pin_init::{pin_init, Zeroable};
 
 use super::inode::InodeInfo;
-use crate::os::vfs_inode::{New, VfsInode};
+use crate::os::vfs_inode::New;
 
 pub(crate) static INODE_CACHE: KmemCache<InodeInfo<New>> = KmemCache::new();
 
@@ -41,28 +39,7 @@ impl NewInode {
         let _gfp = MemallocFlags::for_gfp(gfp);
         let slot = fs.vfs.inodes.get_slot().ok()?;
 
-        let init = pin_init!(InodeInfo::<New> {
-            v <- VfsInode::new(sb, gfp),
-            ei_reserved <- new_lock!(InodeReserved { ei_reserved_replicas: 0, ei_reserved_state: 0 },
-                                     InodeReservedRange { ei_reserved_start: Zeroable::zeroed(),
-                                                          ei_reserved_end: Zeroable::zeroed() },
-                                     "&inode->ei_reserved_lock"),
-            ei_update_lock <- new_lock!((), "&inode->ei_update_lock"),
-            ei_pagecache_lock: TwoStateLock::new(),
-            ei_quota <- new_lock!(InodeQuota { ei_qid: Default::default(), ei_quota_reserved: 0 },
-                                  "&inode->ei_quota_lock"),
-            ei_writeback_timer <- crate::new_delayed_work!(run_raw::<InodeInfo>, "&inode->ei_writeback_timer"),
-            ei_inum: Zeroable::zeroed(),
-            ei_inodes_idx: 0,
-            ei_flags: Zeroable::zeroed(),
-            ei_last_dirtied: Zeroable::zeroed(),
-            ei_devs_need_flush: Zeroable::zeroed(),
-            ei_inode: Zeroable::zeroed(),
-        }? BchError);
-
-        let mut inode = NewInode::alloc(sb, gfp, init)?;
-        inode.ei_inodes_idx = slot.into_idx();
-        Some(inode)
+        NewInode::alloc(sb, gfp, InodeInfo::<New>::init(sb, slot, gfp))
     }
 
     /// As new(), in @t: without blocking under its locks - else with them

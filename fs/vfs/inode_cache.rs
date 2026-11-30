@@ -143,7 +143,7 @@ impl InodeCache {
 
         inode.vfs().fake_hash();
         inode.vfs().sb_list_add();
-        inode.fs().vfs.inodes.set(inode.ei_inodes_idx, NonNull::from(&*inode).cast());
+        inode.ei_listed.publish();
         Ok(inode)
     }
 
