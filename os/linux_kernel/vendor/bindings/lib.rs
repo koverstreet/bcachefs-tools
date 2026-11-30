@@ -47,6 +47,10 @@ mod bindings_raw {
     // SAFETY: `__BindgenBitfieldUnit<Storage>` is a newtype around `Storage`.
     unsafe impl<Storage> Zeroable for __BindgenBitfieldUnit<Storage> where Storage: Zeroable {}
 
+    // vendored: a flexible array member - struct bio's bi_inline_vecs, before
+    // 6.18 - is zero-sized: nothing to zero.
+    unsafe impl<T> Zeroable for __IncompleteArrayField<T> {}
+
     // Use glob import here to expose all helpers.
     // Symbols defined within the module will take precedence to the glob import.
     pub use super::bindings_helper::*;

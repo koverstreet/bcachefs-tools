@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Overstreet <kent.overstreet@linux.dev>
+Date: Mon, 30 Nov 2026 00:00:00 -0500
+Subject: [PATCH] a flexible array member is Zeroable, before 6.18
+
+Before 6.18 struct bio ends in bi_inline_vecs[], which bindgen makes an
+__IncompleteArrayField: its own helper, which the derive doesn't reach,
+so neither is bio Zeroable. Upstream's bindings are of upstream's
+headers, which have no such bio. It goes when the oldest kernel the
+module builds against is 6.18.
+
+---
+
+diff --git a/bindings/lib.rs b/bindings/lib.rs
+index f95295f1b4ab..48d5f326b57d 100644
+--- a/bindings/lib.rs
++++ b/bindings/lib.rs
+@@ -47,6 +47,10 @@ mod bindings_raw {
+     // SAFETY: `__BindgenBitfieldUnit<Storage>` is a newtype around `Storage`.
+     unsafe impl<Storage> Zeroable for __BindgenBitfieldUnit<Storage> where Storage: Zeroable {}
+ 
++    // vendored: a flexible array member - struct bio's bi_inline_vecs, before
++    // 6.18 - is zero-sized: nothing to zero.
++    unsafe impl<T> Zeroable for __IncompleteArrayField<T> {}
++
+     // Use glob import here to expose all helpers.
+     // Symbols defined within the module will take precedence to the glob import.
+     pub use super::bindings_helper::*;
