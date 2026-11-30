@@ -21,8 +21,8 @@
 use crate::alloc::lru::{LruId, LruPos};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_eq, pos, BkeyI, BkeySC, BkeyV, POS_MIN, BkeyOps};
-use crate::util::vstructs::{Unvalidated, cast_plain_slice, cast_plain_slice_mut,
-    plain_bytes, plain_bytes_mut, Validated};
+use crate::util::vstructs::{get, get_mut, InPlace, Partial, Plain, State, Unvalidated, cast_plain_slice,
+    cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Validated};
 use crate::data::ec::format::{Stripe, StripeWhole};
 use crate::data::ec::trigger::GcStripeData;
 use crate::data::extents::ExtentPtrDecoded;
@@ -107,6 +107,46 @@ impl StripeWhole {
     }
 }
 
+/// The section of a stripe's tail at @r, as Ts: a bounds error past the end of
+/// an Unvalidated stripe's value, with the whole Ts it has room for.
+fn section<S: State, T: Plain>(b: &[u8], r: Range<usize>) -> Result<&[T], S::Err<Partial<&[T]>>> {
+    fn whole<T: Plain>(b: &[u8]) -> &[T] {
+        cast_plain_slice(&b[..b.len() / size_of::<T>() * size_of::<T>()]).expect("a stripe's section, aligned")
+    }
+    get::<S, _>(b, r).map(whole).map_err(|e| S::map_err(e, |p| Partial { have: whole(p.have), err: p.err }))
+}
+
+fn section_mut<S: State, T: Plain>(b: &mut [u8], r: Range<usize>)
+    -> Result<&mut [T], S::Err<Partial<&mut [T]>>>
+{
+    fn whole<T: Plain>(b: &mut [u8]) -> &mut [T] {
+        let n = b.len() / size_of::<T>() * size_of::<T>();
+        cast_plain_slice_mut(&mut b[..n]).expect("a stripe's section, aligned")
+    }
+    get_mut::<S, _>(b, r).map(whole).map_err(|e| S::map_err(e, |p| Partial { have: whole(p.have), err: p.err }))
+}
+
+/// Its blocks' pointers and sector counts, nr_blocks of each, in either
+/// state: an Unvalidated stripe's nr_blocks, which validate hasn't checked,
+/// may run past its value - a bounds error, with those there are.
+impl<S: InPlace> Stripe<S> {
+    pub fn try_block_ptrs(&self) -> Result<&[ExtentPtr], S::Err<Partial<&[ExtentPtr]>>> {
+        section::<S, _>(&self.ptrs, 0..self.ptrs_bytes())
+    }
+
+    pub fn try_block_ptrs_mut(&mut self) -> Result<&mut [ExtentPtr], S::Err<Partial<&mut [ExtentPtr]>>> {
+        let n = self.ptrs_bytes();
+        section_mut::<S, _>(&mut self.ptrs, 0..n)
+    }
+
+    /// None where they can't be found: past checksums of a type this version
+    /// doesn't know, or of a granularity validate rejects.
+    pub fn try_blockcounts(&self) -> Option<Result<&[Le16], S::Err<Partial<&[Le16]>>>> {
+        S::check(self.csum_granularity_bits < 31, || ()).ok()?;
+        Some(section::<S, _>(&self.ptrs, self.blockcounts_at()?))
+    }
+}
+
 /// A stripe's sections: its blocks' pointers, the checksums, a 2D array of
 /// [block][granule] of the type's size, and a u16 sector count per block - as
 /// long as validate checks they are. Everything past the pointers is found
@@ -115,12 +155,13 @@ impl StripeWhole {
 /// None, and the stripe can't be updated.
 impl Stripe<Validated> {
     pub fn block_ptrs(&self) -> &[ExtentPtr] {
-        cast_plain_slice(&self.ptrs[..self.ptrs_bytes()]).expect("a stripe's pointers, aligned")
+        let Ok(p) = self.try_block_ptrs();
+        p
     }
 
     pub fn block_ptrs_mut(&mut self) -> &mut [ExtentPtr] {
-        let n = self.ptrs_bytes();
-        cast_plain_slice_mut(&mut self.ptrs[..n]).expect("a stripe's pointers, aligned")
+        let Ok(p) = self.try_block_ptrs_mut();
+        p
     }
 
     /// The checksums, a 2D array of [block][granule] - None for a checksum
@@ -138,8 +179,8 @@ impl Stripe<Validated> {
     }
 
     pub fn blockcounts(&self) -> Option<&[Le16]> {
-        let at = self.blockcounts_at()?;
-        Some(cast_plain_slice(&self.ptrs[at]).expect("a stripe's block counts, aligned"))
+        let Ok(c) = self.try_blockcounts()?;
+        Some(c)
     }
 
     pub fn blockcounts_mut(&mut self) -> Option<&mut [Le16]> {
@@ -329,7 +370,6 @@ impl BkeyOps for Stripe {
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Stripe<Unvalidated>>) {
         // the header's there, but not what's after it
         let s = k.v();
-        let val = k.val_bytes();
 
         // nr_redundant past nr_blocks is damage, printed as is
         write!(out, "algo {} sectors {} blocks {}:{} csum {} gran ",
@@ -359,18 +399,28 @@ impl BkeyOps for Stripe {
         let mut out = out.indent(2);
         let rcu = read_lock();
 
-        let tail = &val[STRIPE_PTRS..];
-        let ptrs = &tail[..s.ptrs_bytes().min(tail.len()) / 8 * 8];
-        let ptrs: &[ExtentPtr] = cast_plain_slice(ptrs).expect("a stripe's pointers, aligned");
-        let counts = if s.csum_granularity_bits < 31 { s.blockcounts_at() } else { None };
+        let (ptrs, mut short) = match s.try_block_ptrs() {
+            Ok(p)  => (p, None),
+            Err(p) => (p.have, Some("pointers")),
+        };
+        let counts = match s.try_blockcounts() {
+            Some(Ok(c))  => c,
+            Some(Err(c)) => { short = short.or(Some("sector counts")); c.have }
+            None         => &[],
+        };
 
         for (i, ptr) in ptrs.iter().enumerate() {
             out.newline();
             extent_ptr_to_text(&mut out, fs, ptr, &rcu);
 
-            if let Some(n) = counts.as_ref().and_then(|at| tail.get(at.start + 2 * i..at.start + 2 * i + 2)) {
-                write!(out, "#{}", u16::from_le_bytes([n[0], n[1]]));
+            if let Some(n) = counts.get(i) {
+                write!(out, "#{}", n.get());
             }
+        }
+
+        if let Some(what) = short {
+            out.newline();
+            write!(out, "(its blocks' {what} run past the end of the value)");
         }
     }
 
