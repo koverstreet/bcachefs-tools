@@ -427,10 +427,8 @@ fn bkey_compat(v: &NodeValidate<'_>, ks: &BsetKeys<'_>, k: &mut BkeyP<Unvalidate
     if ks.version < MetadataVersion::CURRENT ||
        ks.big_endian != cfg!(target_endian = "big") ||
        cfg!(CONFIG_BCACHEFS_DEBUG) {
-        unsafe {
-            compat::bkey_compat(Some(v.fs), Btree(v.b.c.btree_id.get().into()), ks.version, ks.big_endian,
-                                v.writing(), Some(&ks.contents.format), k)
-        }
+        compat::bkey_compat(Some(v.fs), Btree(v.b.c.btree_id.get().into()), ks.version, ks.big_endian,
+                            v.writing(), Some(ks.contents), k)
     }
 }
 

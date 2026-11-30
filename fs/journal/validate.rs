@@ -175,10 +175,8 @@ fn journal_key_compat(ctx: &Ctx<'_>, k: &mut [u8]) {
        cfg!(CONFIG_BCACHEFS_DEBUG) {
         let k = cast_plain_slice_mut(k).and_then(BkeyP::from_slice_mut)
             .expect("a journal key: whole u64s, its u64s checked");
-        unsafe {
-            bkey_compat(Some(ctx.fs), ctx.from.btree, ctx.version, ctx.big_endian,
-                        ctx.write(), None, k);
-        }
+        bkey_compat(Some(ctx.fs), ctx.from.btree, ctx.version, ctx.big_endian,
+                    ctx.write(), None, k);
     }
 }
 

@@ -5,8 +5,8 @@
 
 use core::cmp::Ordering;
 use core::convert::Infallible;
-use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeySC, BKEY_U64S, BkeyFamily,
-    BkeySC, KeyState};
+use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeyS, AnyKeySC, BKEY_U64S, BkeyFamily,
+    BkeyS, BkeySC, KeyState};
 use crate::btree::node::NodeContents;
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
     KEY_FORMAT_CURRENT};
@@ -124,18 +124,6 @@ impl PackedState for Unvalidated {
     }
 }
 
-impl BkeyP {
-    /// The key at @p, as long as its u64s say - its header, if they say
-    /// it's shorter.
-    pub unsafe fn from_raw(p: *const BkeyPacked) -> *const Self {
-        <Self as Unsized>::from_raw(p.cast(), unsafe { (*p).u64s as usize }.max(1) * size_of::<u64>())
-    }
-
-    pub unsafe fn from_raw_mut(p: *mut BkeyPacked) -> *mut Self {
-        <Self as Unsized>::from_raw_mut(p.cast(), unsafe { (*p).u64s as usize }.max(1) * size_of::<u64>())
-    }
-}
-
 impl BkeyP<Unvalidated> {
     /// The key @s starts with, if all of it is in @s.
     pub fn from_slice(s: &[u64]) -> Option<&Self> {
@@ -243,6 +231,13 @@ impl<S: PackedState> BkeyP<S> {
     /// its u64s don't hold it.
     pub fn disassemble<'a>(&'a self, b: &NodeContents, u: &'a mut Bkey) -> Result<AnyKeySC<'a, S>, S::Err> {
         Ok(self.split(&b.format, self.unpack(b)?, u))
+    }
+
+    /// disassemble(), to edit the value.
+    pub fn disassemble_mut<'a>(&'a mut self, b: &NodeContents, u: &'a mut Bkey) -> Result<AnyKeyS<'a, S>, S::Err> {
+        *u = self.unpack(b)?;
+        let at = self.key_bytes(&b.format);
+        Ok(unsafe { BkeyS::from_parts(u, (self as *mut Self).cast::<u8>().add(at).cast()) })
     }
 
     /// The key - its u64s checked, and unpacked as @k - into @u, the value

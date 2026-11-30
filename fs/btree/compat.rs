@@ -12,8 +12,9 @@
 //! points, ->swab and ->compat, take Unvalidated keys.
 
 use core::mem::offset_of;
-use crate::btree::bkey::{prelude::BkeyVMut, AnyKeyS, BKEY_FORMAT_CURRENT, BkeyI, BkeyP, BkeyS};
-use crate::format::{BkeyFormat, BkeyPacked, BkeyType, Bpos, Btree, MetadataVersion, Val};
+use crate::btree::bkey::{prelude::BkeyVMut, AnyKey, AnyKeyS, BKEY_FORMAT_CURRENT, BkeyP};
+use crate::btree::node::NodeContents;
+use crate::format::{Bkey, BkeyFormat, BkeyPacked, Bpos, Btree, MetadataVersion};
 use crate::fs::Fs;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
 
@@ -26,34 +27,26 @@ impl Bpos {
     }
 }
 
-unsafe fn bkey_swab_key(f: Option<&BkeyFormat>, k: *mut BkeyPacked) {
-    let f = if unsafe { (*BkeyP::from_raw(k)).is_packed() } {
-        f.expect("a packed key to swab, with no format")
-    } else {
-        &BKEY_FORMAT_CURRENT
-    };
-
-    let words = unsafe { core::slice::from_raw_parts_mut(k.cast::<u64>(), f.key_u64s as usize) };
-    plain_bytes_mut(words)[offset_of!(BkeyPacked, key_start)..].reverse();
+fn bkey_swab_key(f: &BkeyFormat, k: &mut BkeyP<Unvalidated>) {
+    k.as_bytes_mut()[offset_of!(BkeyPacked, key_start)..f.key_u64s as usize * size_of::<u64>()].reverse();
 }
 
-/// @k, in a node of @btree that @version on a machine @big_endian or not
+/// @k, in node @b of @btree that @version on a machine @big_endian or not
 /// wrote, made this version's and this machine's to read, or back to
 /// @write: each step in reverse to write.
 ///
-/// # Safety
-/// @k is a key in @f's node - None for a journal key's, never packed - not
-/// yet validated: too short to be a key, it's left for validate.
-pub unsafe fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersion, big_endian: bool,
-                          write: bool, f: Option<&BkeyFormat>,
-                          k: &mut BkeyP<Unvalidated>) {
-    let k = core::ptr::from_mut(k).cast::<BkeyPacked>();
-    let packed = |k: *mut BkeyPacked| unsafe { (*BkeyP::from_raw(k)).is_packed() };
-    // a journal key's has none: it's never packed
-    let fmt = || f.expect("a packed key, with no format");
-
-    /* on read, before it's validated: too short to be a key isn't one */
-    if !unsafe { (*BkeyP::from_raw(k)).u64s_valid(f.unwrap_or(&BKEY_FORMAT_CURRENT)) } {
+/// @b is None for a journal key's, never packed. @k isn't yet validated: one
+/// that can't be a key - too short, or packed with no node's format - is left
+/// for validate.
+pub fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersion, big_endian: bool,
+                   write: bool, b: Option<&NodeContents>,
+                   k: &mut BkeyP<Unvalidated>) {
+    let f = match (k.is_packed(), b) {
+        (false, _)      => &BKEY_FORMAT_CURRENT,
+        (true, Some(b)) => &b.format,
+        (true, None)    => return,
+    };
+    if !k.u64s_valid(f) {
         return;
     }
 
@@ -65,23 +58,22 @@ pub unsafe fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersio
         match if write { NR_COMPAT - 1 - i } else { i } {
             0 => {
                 if big_endian != cfg!(target_endian = "big") {
-                    unsafe { bkey_swab_key(f, k) };
+                    bkey_swab_key(f, k);
                 } else if cfg!(CONFIG_BCACHEFS_DEBUG) {
-                    unsafe { bkey_swab_key(f, k) };
-                    unsafe { bkey_swab_key(f, k) };
+                    bkey_swab_key(f, k);
+                    bkey_swab_key(f, k);
                 }
             }
             1 => {
-                let mut uk;
-                let mut u: AnyKeyS<'_, Unvalidated> = if !packed(k) {
-                    let u = unsafe { &mut *k.cast::<BkeyI<Val>>() };
-                    unsafe { BkeyS::from_parts(&mut u.k, &mut u.v) }
-                } else {
-                    uk = fmt().unpack_key(unsafe { &*BkeyP::from_raw(k) });
-                    let v = unsafe { k.cast::<u64>().add(fmt().key_u64s.into()) }.cast::<Val>();
-                    unsafe { BkeyS::from_parts(&mut uk, v) }
+                let ops = k.key_type().ops();
+                let mut uk = Bkey::new();
+                let mut u: AnyKeyS<'_, Unvalidated> = match <&mut AnyKey<Unvalidated>>::try_from(&mut *k) {
+                    Ok(u) => u.into(),
+                    Err(k) => match b.map(|b| k.disassemble_mut(b, &mut uk)) {
+                        Some(Ok(u)) => u,
+                        _ => return,
+                    },
                 };
-                let ops = BkeyType(unsafe { (*k).type_ }.into()).ops();
 
                 if big_endian != cfg!(target_endian = "big") {
                     (ops.swab)(fs, u.as_s());
