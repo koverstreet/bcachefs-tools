@@ -478,7 +478,7 @@ use crate::alloc::accounting;
 use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket};
 use crate::alloc::check::need_discard_or_freespace_err;
 use crate::alloc::discard::fast_discard_bucket_add;
-use crate::alloc::format::{Alloc, AllocV2, AllocV3, AllocV4, BCH_ALLOC_FIELDS_V1,
+use crate::alloc::format::{Alloc, AllocV2, AllocV3, AllocV4, AllocV4Flags, BCH_ALLOC_FIELDS_V1,
     BCH_ALLOC_FIELDS_V2, BucketGens};
 use crate::alloc::lru::{dev_remove_lrus, lru_change, LruId};
 use crate::alloc::lru_format::{LRU_BUCKET_FRAGMENTATION_START, LRU_TIME_MAX};
@@ -824,26 +824,25 @@ impl BkeyOps for AllocV4 {
         alloc_v4_to_text(out, fs, k.as_read(), k.v());
     }
 
-    /// Each field in the value's bytes byte swapped - only those the value has:
-    /// one from before the struct grew ends short of the later fields.
-    fn swab(_fs: Option<&Fs>, mut k: BkeyS<'_, AllocV4<Unvalidated>>) {
-        fn swab<const N: usize>(v: &mut [u8], at: usize) {
-            if let Some(b) = v.get_mut(at..at + N) {
-                b.reverse();
-            }
-        }
-        let v = k.val_bytes_mut();
+    /// Only the fields the value has: one from before the struct grew ends
+    /// short of the later fields.
+    fn swab(_fs: Option<&Fs>, k: BkeyS<'_, AllocV4<Unvalidated>>) {
+        let v = k.into_v_mut();
 
-        swab::<8>(v, offset_of!(AllocV4, repr.journal_seq_nonempty));
-        swab::<8>(v, offset_of!(AllocV4, repr.journal_seq_empty));
-        swab::<4>(v, offset_of!(AllocV4, repr.flags));
-        swab::<4>(v, offset_of!(AllocV4, repr.dirty_sectors));
-        swab::<4>(v, offset_of!(AllocV4, repr.cached_sectors));
-        swab::<8>(v, offset_of!(AllocV4, repr.io_time));
-        swab::<8>(v, offset_of!(AllocV4, repr.io_time) + size_of::<u64>());
-        swab::<4>(v, offset_of!(AllocV4, repr.stripe_refcount));
-        swab::<4>(v, offset_of!(AllocV4, repr.nr_external_backpointers));
-        swab::<4>(v, offset_of!(AllocV4, repr.stripe_sectors));
+        v.journal_seq_nonempty = v.journal_seq_nonempty.swap_bytes();
+        v.flags = AllocV4Flags::from_bits(v.flags.into_bits().swap_bytes());
+        v.dirty_sectors = v.dirty_sectors.swap_bytes();
+        v.cached_sectors = v.cached_sectors.swap_bytes();
+        v.io_time = v.io_time.map(u64::swap_bytes);
+        v.stripe_refcount = v.stripe_refcount.swap_bytes();
+        v.nr_external_backpointers = v.nr_external_backpointers.swap_bytes();
+
+        if let Some(s) = v.journal_seq_empty_mut() {
+            *s = s.swap_bytes();
+        }
+        if let Some(s) = v.stripe_sectors_mut() {
+            *s = s.swap_bytes();
+        }
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);

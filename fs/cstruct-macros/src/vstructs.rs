@@ -1376,11 +1376,19 @@ fn grown_in_place<'a>(name: &Ident, fl: &Ident, ty: &Ident, written: &Ident, flo
                                 would be hidden"));
         }
         let doc = format!(" {field}, or zero where the value ends before it: one written\n before {name} had it.");
+        let field_mut = format_ident!("{field}_mut");
+        let doc_mut = format!(" {field}, to edit: None where the value ends before it.");
         getters.extend(quote! {
             #[doc = #doc]
             pub fn #field(&self) -> #fty {
                 #vs::read_past::<#fty>(&self._rest,
                     ::core::mem::offset_of!(#written, #field) - ::core::mem::size_of::<#fl>())
+            }
+
+            #[doc = #doc_mut]
+            pub fn #field_mut(&mut self) -> Option<&mut #fty> {
+                let at = ::core::mem::offset_of!(#written, #field) - ::core::mem::size_of::<#fl>();
+                #vs::cast_plain_mut(self._rest.get_mut(at..at + ::core::mem::size_of::<#fty>())?)
             }
         });
     }
