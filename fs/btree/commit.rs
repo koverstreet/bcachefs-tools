@@ -878,10 +878,6 @@ impl BtreeTrans<'_> {
 
             self.commit_journal_fill(t, paths, res);
 
-            if let Some(seq) = unsafe { self.journal_seq.get().as_mut() } {
-                *seq = res.seq;
-            }
-
             if unlikely(!self.journal_pin.get().is_null()) {
                 j.pin_set(res.seq, unsafe { &*self.journal_pin.get() }, JournalPinType::JOURNAL_PIN_TYPE_other);
             }

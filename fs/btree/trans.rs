@@ -200,7 +200,6 @@ pub struct BtreeTrans<'f> {
      * write has to pin.
      */
     pub journal_seq_to_pin: Cell<u64>,
-    pub journal_seq: Cell<*mut u64>,
     pub disk_res: Cell<*const DiskReserved>,
     pub flush: Cell<*mut Option<crate::journal::flush_wait::Flush<'static>>>,
 
@@ -573,9 +572,9 @@ impl<'f> BtreeTrans<'f> {
         }
     }
 
-    /// commit_flush(), with commit()'s @lazy. journal_seq and flush are set
-    /// every commit, as C set them: a commit before ours, in the same
-    /// transaction, may have left a pointer to its stack there.
+    /// commit_flush(), with commit()'s @lazy. flush is set every commit, as C
+    /// set it: a commit before ours, in the same transaction, may have left a
+    /// pointer to its stack there.
     pub(super) fn commit_inner<R>(
         &self,
         t:         &TransAttempt<'_, '_>,
@@ -586,7 +585,6 @@ impl<'f> BtreeTrans<'f> {
         committed: impl FnOnce(&Paths<'_>) -> R,
     ) -> Result<R, BchError> {
         self.disk_res.set(disk_res.map_or(core::ptr::null(), core::ptr::from_ref));
-        self.journal_seq.set(core::ptr::null_mut());
         self.flush.set(flush.map_or(core::ptr::null_mut(), |f| core::ptr::from_mut(f).cast()));
         self.commit_trans(t, flags, lazy, committed)
     }
