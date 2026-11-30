@@ -9,6 +9,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BkeyVMut};
 use crate::btree::cache::btree_ptr_hash_val;
+use crate::btree::commit::CommitJournal;
 use crate::btree::interior::{update_free, write_blocked, BtreeUpdate, CommitGuard, InteriorUpdate,
     Mode, NewNode, NewPointer, NodeKey, OldNode, Pointee, TakenNode, UPDATE_NODES_MAX, UpdateBox,
     WriteBlocked};
@@ -202,8 +203,6 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
      * won't land underflows bucket sector counts.
      */
     fs.journal.error()?;
-
-    t.trans().journal_pin.set(ptr::from_ref(&u.journal).cast_mut());
 
     for i in u.owned.borrow().old_nodes.iter() {
         let level = u32::from(i.level) + 1;
@@ -408,7 +407,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
 
         let ret = trans.lockrestart_do(|t| {
             let key_changed = nodes_written_trans(t, u, &mut commit_lock)?;
-            t.commit(Some(&u.disk_res), CommitOpts::new()
+            t.commit_journal(Some(&u.disk_res), CommitJournal { flush: None, pin: Some(&u.journal) }, CommitOpts::new()
                      .watermark(Watermark::interior_updates)
                      .flags(CommitFlags::NO_ENOSPC | CommitFlags::NO_CHECK_RW | CommitFlags::JOURNAL_RECLAIM))?;
             journal_seq = t.journal_res_seq();

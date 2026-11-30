@@ -33,7 +33,8 @@ use crate::init::{error::BkeyValidate, recovery::NotRw};
 use crate::journal::entries::NoRoom;
 use crate::journal::journal::{JOURNAL_RES_GET_CHECK, JOURNAL_RES_GET_NONBLOCK, JournalFlag,
     JournalRes};
-use crate::journal::pins::JournalPinType;
+use crate::journal::flush_wait::Flush;
+use crate::journal::pins::{JournalEntryPin, JournalPinType};
 use crate::journal::validate::journal_entry_validate;
 use crate::locking::MemallocFlags;
 use crate::os::{kernel::{likely, prefetch, unlikely}, sched};
@@ -56,6 +57,20 @@ fn watermark(flags: CommitOpts) -> u32 {
 
 fn has(flags: CommitOpts, f: CommitFlags) -> bool {
     flags.to_c().bits() & f.bits() != 0
+}
+
+/// What a commit hands its journal reservation's seq to: a flush, taken and
+/// attached to it - left, if the commit fails first - and a pin, set at it.
+#[derive(Default)]
+pub(crate) struct CommitJournal<'c, 'f> {
+    pub(crate) flush: Option<&'c mut Option<Flush<'f>>>,
+    pub(crate) pin:   Option<&'c JournalEntryPin>,
+}
+
+impl<'f> CommitJournal<'_, 'f> {
+    fn reborrow(&mut self) -> CommitJournal<'_, 'f> {
+        CommitJournal { flush: self.flush.as_deref_mut(), pin: self.pin }
+    }
 }
 
 fn insert_l(paths: &Paths<'_>, i: &BtreeInsertEntry) -> NodePtr<BtreeBkeyCachedCommon> {
@@ -733,7 +748,7 @@ impl BtreeTrans<'_> {
 
     #[inline]
     fn commit_write_locked(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
-                           flags: CommitOpts, stopped_at: &mut Option<usize>)
+                           journal: CommitJournal<'_, '_>, flags: CommitOpts, stopped_at: &mut Option<usize>)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -878,11 +893,11 @@ impl BtreeTrans<'_> {
 
             self.commit_journal_fill(t, paths, res);
 
-            if unlikely(!self.journal_pin.get().is_null()) {
-                j.pin_set(res.seq, unsafe { &*self.journal_pin.get() }, JournalPinType::JOURNAL_PIN_TYPE_other);
+            if let Some(pin) = journal.pin {
+                j.pin_set(res.seq, pin, JournalPinType::JOURNAL_PIN_TYPE_other);
             }
 
-            if let Some(f) = unsafe { self.flush.get().as_mut() }.and_then(Option::take) {
+            if let Some(f) = journal.flush.and_then(Option::take) {
                 f.attach(j, res.seq);
             }
         } else {
@@ -919,7 +934,7 @@ impl BtreeTrans<'_> {
      */
     #[inline]
     fn do_commit(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
-                 flags: CommitOpts, stopped_at: &mut Option<usize>)
+                 journal: CommitJournal<'_, '_>, flags: CommitOpts, stopped_at: &mut Option<usize>)
         -> Result<(), BchError>
     {
         /*
@@ -940,7 +955,7 @@ impl BtreeTrans<'_> {
             None     => None,
         };
 
-        let ret = self.commit_write_locked(t, paths, res, flags, stopped_at);
+        let ret = self.commit_write_locked(t, paths, res, journal, flags, stopped_at);
 
         if let (Some(jk), Some(g)) = (jk, overwrites) {
             self.commit_to_journal_replay_post(t, paths, jk, g, ret.is_ok());
@@ -968,7 +983,8 @@ impl BtreeTrans<'_> {
         })
     }
 
-    fn commit_updates(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, mut flags: CommitOpts, lazy: bool)
+    fn commit_updates(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, mut journal: CommitJournal<'_, '_>,
+                      mut flags: CommitOpts, lazy: bool)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -1110,7 +1126,7 @@ impl BtreeTrans<'_> {
             self.journal_u64s.set((journal_u64s + self.journal_entries.get().u64s() +
                                    self.extra_journal_u64s.get() as usize) as u32);
 
-            let ret = self.do_commit(t, paths, &mut res, flags, &mut errored_at);
+            let ret = self.do_commit(t, paths, &mut res, journal.reborrow(), flags, &mut errored_at);
 
             /* make sure we didn't drop or screw up locks: */
             self.verify_locks(paths);
@@ -1139,10 +1155,10 @@ impl BtreeTrans<'_> {
 
     /// The commit, then @committed handed the updates as committed - their
     /// keys as their triggers left them - before they're reset.
-    pub(crate) fn commit_trans<R>(&self, t: &TransAttempt<'_, '_>, flags: CommitOpts, lazy: bool,
-                                  committed: impl FnOnce(&Paths<'_>) -> R) -> Result<R, BchError> {
+    pub(crate) fn commit_trans<R>(&self, t: &TransAttempt<'_, '_>, journal: CommitJournal<'_, '_>, flags: CommitOpts,
+                                  lazy: bool, committed: impl FnOnce(&Paths<'_>) -> R) -> Result<R, BchError> {
         let mut paths = self.paths();
-        let ret = self.commit_updates(t, &mut paths, flags, lazy);
+        let ret = self.commit_updates(t, &mut paths, journal, flags, lazy);
         let ret = ret.map(|()| committed(&paths));
         self.reset_updates(&mut paths);
         ret

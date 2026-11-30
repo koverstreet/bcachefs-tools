@@ -21,6 +21,7 @@
 use crate::alloc::{capacity::DiskReserved, buckets::ReservationFlags};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, Typed};
+use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::update::extent_whiteout_type;
 use crate::posix::{inode_format::InodeFlags, inode, inode_opts};
@@ -416,7 +417,8 @@ impl<'t> TransAttempt<'_, 't> {
                               change_cookie)?;
         self.update(iter, k, UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)?;
 
-        self.commit_flush(Some(disk_res), flush, CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC)?;
+        self.commit_journal(Some(disk_res), CommitJournal { flush, pin: None },
+                            CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC)?;
 
         if let Some(total) = i_sectors_delta_total {
             *total += s.i_sectors_delta;

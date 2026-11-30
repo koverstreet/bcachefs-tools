@@ -17,6 +17,7 @@ use crate::btree::iter::{CommitOpts, TransAttempt};
 use crate::btree::locking::BtreeBkeyCachedCommon;
 use crate::btree::path::{table_arrays, trans_paths_exit, trans_paths_init, BTREE_ITER_INITIAL,
     BtreePath, BtreeTransPaths, PathIdx, Paths};
+use crate::btree::commit::CommitJournal;
 use crate::btree::trans_attempt::AttemptKey;
 use crate::btree::update::{BtreeInsertEntry, BtreeTransCommitHook, BtreeTransSubbuf};
 use crate::btree::FsBtree;
@@ -27,9 +28,7 @@ use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, JsetEntry};
 use crate::fs::{Fs, FsFlag};
-use crate::journal::flush_wait::Flush;
 use crate::journal::journal::JournalFlag;
-use crate::journal::pins::JournalEntryPin;
 use crate::journal::validate::journal_entry_to_text;
 use crate::locking::seqmutex::Seqmutex;
 use crate::locking::six::SixLockWaiter;
@@ -191,7 +190,6 @@ pub struct BtreeTrans<'f> {
     pub accounting: Cell<BtreeTransSubbuf<BkeyI>>,
 
     pub hooks: Cell<*mut BtreeTransCommitHook>,
-    pub journal_pin: Cell<*mut JournalEntryPin>,
 
     pub journal_res_seq: Cell<u64>,
     /*
@@ -201,7 +199,6 @@ pub struct BtreeTrans<'f> {
      */
     pub journal_seq_to_pin: Cell<u64>,
     pub disk_res: Cell<*const DiskReserved>,
-    pub flush: Cell<*mut Option<crate::journal::flush_wait::Flush<'static>>>,
 
     pub fs_usage_delta: Cell<FsUsageBase>,
 
@@ -572,21 +569,20 @@ impl<'f> BtreeTrans<'f> {
         }
     }
 
-    /// commit_flush(), with commit()'s @lazy. flush is set every commit, as C
-    /// set it: a commit before ours, in the same transaction, may have left a
-    /// pointer to its stack there.
+    /// commit_journal(), with commit()'s @lazy. disk_res is set every commit, as
+    /// C set it: a commit before ours, in the same transaction, may have left
+    /// a pointer to its stack there.
     pub(super) fn commit_inner<R>(
         &self,
         t:         &TransAttempt<'_, '_>,
         disk_res:  Option<&DiskReserved>,
-        flush:     Option<&mut Option<Flush<'_>>>,
+        journal:   CommitJournal<'_, '_>,
         flags:     CommitOpts,
         lazy:      bool,
         committed: impl FnOnce(&Paths<'_>) -> R,
     ) -> Result<R, BchError> {
         self.disk_res.set(disk_res.map_or(core::ptr::null(), core::ptr::from_ref));
-        self.flush.set(flush.map_or(core::ptr::null_mut(), |f| core::ptr::from_mut(f).cast()));
-        self.commit_trans(t, flags, lazy, committed)
+        self.commit_trans(t, journal, flags, lazy, committed)
     }
 }
 

@@ -4,6 +4,7 @@
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, pos, spos, BkeyI, BkeySC};
+use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::c;
 use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
@@ -108,7 +109,7 @@ fn nocow_write_convert_unwritten(op: &mut Op, mut flush: Option<&mut Option<Flus
                 let flush = flush.as_deref_mut().filter(|_| is_last && bkey_ge(k.k.p, orig.k().p));
 
                 nocow_write_convert_one_unwritten(t, iter, op, orig, k)?;
-                t.commit_flush(Some(&op.res), flush, CommitFlags::NO_ENOSPC)?;
+                t.commit_journal(Some(&op.res), CommitJournal { flush, pin: None }, CommitFlags::NO_ENOSPC)?;
                 Ok(ControlFlow::<()>::Continue(()))
             }).map(|_| ())
         })

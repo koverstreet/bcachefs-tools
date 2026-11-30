@@ -41,6 +41,7 @@ use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
 use crate::btree::bkey::*;
 use crate::btree::bkey_buf::copy_key;
 use crate::btree::cache::btree_ptr_hash_val;
+use crate::btree::commit::CommitJournal;
 use crate::btree::interior::{increase_depth, node_rewrite};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags};
 use crate::btree::journal_overlay::JournalKeys;
@@ -58,7 +59,6 @@ use crate::data_structures::dst_room::{DstRoom, Cursor};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
 use crate::fs::Fs;
-use crate::journal::flush_wait::Flush;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
 use crate::types::Le64;
@@ -413,7 +413,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
         assert!(self.live.get(), "commit in an attempt that ended");
-        self.trans.commit_inner(self, disk_res, None, flags.into(), false, |_| ())
+        self.trans.commit_inner(self, disk_res, Default::default(), flags.into(), false, |_| ())
     }
 
     /// commit(), then @committed handed the updates as committed - their keys
@@ -426,19 +426,18 @@ impl<'a, 't> TransAttempt<'a, 't> {
         committed: impl FnOnce(&Paths<'_>) -> R,
     ) -> Result<R, BchError> {
         assert!(self.live.get(), "commit in an attempt that ended");
-        self.trans.commit_inner(self, disk_res, None, flags.into(), false, committed)
+        self.trans.commit_inner(self, disk_res, Default::default(), flags.into(), false, committed)
     }
 
-    /// commit(), its journal entry flushed: @flush taken and attached to the
-    /// flush - left, if the commit fails first.
-    pub fn commit_flush(
+    /// commit(), its journal entry handed to @journal's flush and pin.
+    pub(crate) fn commit_journal(
         &self,
         disk_res: Option<&DiskReserved>,
-        flush:    Option<&mut Option<Flush<'_>>>,
+        journal:  CommitJournal<'_, '_>,
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
         assert!(self.live.get(), "commit in an attempt that ended");
-        self.trans.commit_inner(self, disk_res, flush, flags.into(), false, |_| ())
+        self.trans.commit_inner(self, disk_res, journal, flags.into(), false, |_| ())
     }
 
     /// Commit what's queued, if anything - and having committed, return
@@ -451,7 +450,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             return Ok(());
         }
 
-        self.trans.commit_inner(self, disk_res, None, flags.into(), true, |_| ())
+        self.trans.commit_inner(self, disk_res, Default::default(), flags.into(), true, |_| ())
     }
 
     /// End this attempt for @f, work that runs loops of its own: commit what's
