@@ -130,6 +130,30 @@ fn rebuild(blocks: &mut [&mut [u8]], lost: impl Fn(usize) -> bool, read: impl Fn
     }
 }
 
+/// fold() by @isa's kernels, set to run, into each number of parity blocks,
+/// against the field's arithmetic - over a block no kernel's register divides,
+/// so their tails run too.
+#[cfg(all(kernel, CONFIG_BCACHEFS_DEBUG))]
+pub fn isa_test(isa: bulk::Isa) {
+    const LEN: usize = 256 + 33;
+    const IDX: usize = 3;
+    let data: [u8; LEN] = core::array::from_fn(|i| (i * 167 + 13) as u8);
+
+    for np in 1..=MAX_PARITY {
+        let mut parity = [[0u8; LEN]; MAX_PARITY];
+        let mut outs: ArrayVec<&mut [u8], MAX_PARITY> = parity[..np].iter_mut().map(|p| &mut p[..]).collect();
+        fold(&mut outs, &data, IDX);
+
+        for (r, p) in outs.iter().enumerate() {
+            let want = |i: usize| u8::from(coeff(r, IDX) * Gf::from(data[i]));
+            if let Some(i) = (0..LEN).find(|&i| p[i] != want(i)) {
+                panic!("raid: {isa:?} kernels, {np} parity: block {r} byte {i} {:#x}, should be {:#x}",
+                       p[i], want(i));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
