@@ -3,7 +3,6 @@
 //! A transaction's paths and the nodes they're at: when one of those nodes
 //! changes, is replaced or is freed, the paths at it are fixed up to match.
 
-use core::ptr;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::journal_overlay::peek_slot;
 use crate::btree::locking::BtreeNodeLockedType::*;
@@ -89,7 +88,7 @@ impl BtreeTrans<'_> {
             }
 
             let mut old_k = e.old_k;
-            let mut old_v = paths[e.path].peek_slot(&mut old_k).map_or(ptr::null(), |KeyVal(v)| v);
+            let KeyVal(mut old_v) = paths[e.path].peek_slot(&mut old_k).unwrap_or(KeyVal::HOLE);
 
             if let Some(jk) = t.journal_keys() {
                 if let Some(j_k) = peek_slot(jk, btree, b.c.level.get().into(), pos) {

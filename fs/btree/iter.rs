@@ -471,16 +471,9 @@ impl BtreeIter<'_> {
 pub(super) type Peeked = Result<Option<KeyVal>, BchError>;
 
 /// # Safety
-/// @v is @k's value - NULL for a hole - valid for 'k.
+/// @v is @k's value - KeyVal::HOLE's for a hole - valid for 'k.
 unsafe fn key_from_parts<'k>(k: &'k Bkey, v: *const Val) -> BkeySC<'k> {
-    BkeySC {
-        k,
-        // a hole's NULL value: a dangling, aligned one instead, as val_bytes()
-        // makes a slice of it - empty, but a slice's pointer is never null
-        v:    if !v.is_null() { v } else { NonNull::dangling().as_ptr() },
-        iter: PhantomData,
-        val:  PhantomData,
-    }
+    BkeySC { k, v, iter: PhantomData, val: PhantomData }
 }
 
 #[cold]
@@ -1740,7 +1733,7 @@ impl<'t> BtreeIter<'t> {
                             ebug_assert!(self.k.size != 0);
                         }
 
-                        k = Ok(Some(KeyVal(ptr::null())));
+                        k = Ok(Some(KeyVal::HOLE));
                     }
                 }
             }

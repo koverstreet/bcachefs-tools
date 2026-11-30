@@ -128,13 +128,18 @@ impl BtreeInsertEntry {
             path,
             k:              key.k.as_ptr(),
             old_k:          Bkey::new(),
-            old_v:          core::ptr::null(),
+            old_v:          KeyVal::HOLE.0,
             ip_allocated:   ip,
         }
     }
 
     pub(crate) fn key(&self) -> &BkeyI {
         unsafe { &*BkeyI::from_raw(self.k) }
+    }
+
+    /// The key it overwrites, as it was found - a deleted one, for a hole.
+    pub(crate) fn old(&self) -> BkeySC<'_> {
+        BkeySC { k: &self.old_k, v: self.old_v, iter: PhantomData, val: PhantomData }
     }
 
     /// The key, for a trigger to change in place: it may be one the update's
@@ -227,7 +232,7 @@ pub(crate) fn peek_slot_exact(path: &BtreePath, u: &mut Bkey) -> *const Val {
         _ => {
             *u = Bkey::new();
             u.p = path.pos;
-            core::ptr::null()
+            KeyVal::HOLE.0
         }
     }
 }

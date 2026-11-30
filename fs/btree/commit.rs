@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::accounting::Accounting;
@@ -9,8 +8,8 @@ use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::capacity::account_disk_usage_change;
 use crate::alloc::foreground::Watermark;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_validate, BKEY_U64S, BkeyI, BkeySC, BkeyValidateContext,
-    BkeyValidateFrom, ValidateFlags};
+use crate::btree::bkey::{bkey_validate, BkeyI, BkeySC, BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
+use crate::btree::bkey_buf::copy_key;
 use crate::btree::cache::BTREE_WRITE_IO_LIMIT;
 use crate::btree::interior::{merge, split_leaf};
 use crate::btree::iter::{BtreeIterUpdateTriggerFlags, BtreeTrans, CommitFlags, CommitOpts,
@@ -42,7 +41,7 @@ use crate::sb::errors_format::SbErrorId;
 use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{bytes_of_mut, plain_bytes, plain_bytes_mut, unvalidated_mut, EntryWalk, Validated};
+use crate::util::vstructs::{bytes_of_mut, plain_bytes_mut, unvalidated_mut, EntryWalk, Validated};
 use crate::{fs_fatal_error, fs_inconsistent, message, prt};
 
 const JSET_ENTRY_LOG_U64S: usize = 4;
@@ -632,7 +631,7 @@ impl BtreeTrans<'_> {
     }
 
     fn update_is_noop(i: &BtreeInsertEntry, flags: CommitOpts) -> bool {
-        let old: BkeySC<'_> = BkeySC { k: &i.old_k, v: i.old_v, iter: PhantomData, val: PhantomData };
+        let old = i.old();
 
         /*
          * We can't drop noop inode updates because fsync relies
@@ -711,16 +710,10 @@ impl BtreeTrans<'_> {
 
                 let (btree, level) = (i.btree_id().0 as u8, i.level());
                 if names {
-                    let val = if i.old_k.val_u64s() == 0 {
-                        &[][..]
-                    } else {
-                        unsafe { core::slice::from_raw_parts(i.old_v.cast::<u64>(), i.old_k.val_u64s()) }
-                    };
-                    invariant!(w.room() >= jset_u64s(i.old_k.u64s.into()));
-                    let e = w.add_entry(JsetEntryType::overwrite, btree, level, i.old_k.u64s.into())?;
-                    let (ek, ev) = e.split_at_mut(BKEY_U64S);
-                    plain_bytes_mut(ek).copy_from_slice(plain_bytes(&i.old_k));
-                    ev.copy_from_slice(val);
+                    let old = i.old();
+                    invariant!(w.room() >= jset_u64s(old.k.u64s.into()));
+                    copy_key(w.add_entry(JsetEntryType::overwrite, btree, level, old.k.u64s.into())?,
+                             old.k, old.val_bytes());
                 }
 
                 invariant!(w.room() >= jset_u64s(k.k.u64s.into()));

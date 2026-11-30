@@ -6,7 +6,6 @@
 
 use core::alloc::Layout;
 use core::cell::Cell;
-use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::ops::ControlFlow;
 use core::ptr::{self, NonNull};
@@ -1289,7 +1288,7 @@ impl BtreeTrans<'_> {
         /* from wherever an error's found - path table borrowed or not; this reads it and is done */
         for i in unsafe { self.updates_unguarded() } {
             let k = i.key();
-            let old: BkeySC<'_> = BkeySC { k: &i.old_k, v: i.old_v, iter: PhantomData, val: PhantomData };
+            let old = i.old();
 
             prt!(out, "update: btree={} cached={} ", i.bits.btree_id(), u32::from(i.bits.cached()));
             prt_symbol(&mut out, i.ip_allocated);
