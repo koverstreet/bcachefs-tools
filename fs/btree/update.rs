@@ -137,6 +137,10 @@ impl BtreeInsertEntry {
         unsafe { &*BkeyI::from_raw(self.k) }
     }
 
+    pub(crate) fn key_mut(&mut self) -> &mut BkeyI {
+        unsafe { &mut *BkeyI::from_raw_mut(self.k) }
+    }
+
     /// The key it overwrites, as it was found - a deleted one, for a hole.
     pub(crate) fn old(&self) -> BkeySC<'_> {
         BkeySC { k: &self.old_k, v: self.old_v, iter: PhantomData, val: PhantomData }

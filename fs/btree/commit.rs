@@ -793,7 +793,7 @@ impl BtreeTrans<'_> {
                 return Err(err);
             }
 
-            unsafe { (*pu.updates[idx].key_ptr()).k.format_bits.set_needs_whiteout(0) };
+            pu.updates[idx].key_mut().k.format_bits.set_needs_whiteout(0);
         }
         drop(pu);
 
@@ -814,8 +814,8 @@ impl BtreeTrans<'_> {
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) && !no_journal_res {
             let seq = res.seq;
-            for i in paths.updates() {
-                let k = unsafe { &mut (*i.key_ptr()).k };
+            for idx in 0..paths.updates().len() {
+                let k = &mut paths.update_mut(idx).key_mut().k;
                 if journal_seq_verify() {
                     k.bversion.lo = seq;
                 } else if inject_invalid_keys() {
