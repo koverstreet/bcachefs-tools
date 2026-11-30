@@ -442,6 +442,48 @@ impl<T: ?Sized + SelfSized, B: Storage> DerefMut for DstRoom<T, B> {
     }
 }
 
+/// What holds a T in place, and its room - a DstRoom, or a List's entry in
+/// the List's words: what a T that changes its size is edited through.
+pub trait Cursor<T: ?Sized>: DerefMut<Target = T> {
+    type Elem: Plain;
+    type Reborrow<'b>: Cursor<T, Elem = Self::Elem> where Self: 'b;
+
+    /// Its storage, the T first: all the T may grow to.
+    fn elems(&self) -> &[Self::Elem];
+
+    /// Room for @n elements, if its storage grows: Storage::grow().
+    fn grow(&mut self, n: usize);
+
+    /// Its storage past the T: what the T may grow into, and what it gave up
+    /// shrinking - not the T's, so whatever's written there is.
+    fn spare_mut(&mut self) -> &mut [Self::Elem];
+
+    /// The same T, in the same room, lent.
+    fn reborrow(&mut self) -> Self::Reborrow<'_>;
+}
+
+impl<T: ?Sized + SelfSized, B: Storage> Cursor<T> for DstRoom<T, B> {
+    type Elem = B::Elem;
+    type Reborrow<'b> = DstRoom<T, &'b mut [B::Elem]> where Self: 'b;
+
+    fn elems(&self) -> &[B::Elem] {
+        DstRoom::elems(self)
+    }
+
+    fn grow(&mut self, n: usize) {
+        Storage::grow(&mut self.buf, n);
+    }
+
+    fn spare_mut(&mut self) -> &mut [B::Elem] {
+        let len = size_of_val::<T>(self).div_ceil(size_of::<B::Elem>());
+        &mut self.buf.elems_mut()[len..]
+    }
+
+    fn reborrow(&mut self) -> DstRoom<T, &mut [B::Elem]> {
+        DstRoom::reborrow(self)
+    }
+}
+
 impl<T: ?Sized, E: Plain + Copy, const N: usize> Clone for DstRoom<T, [E; N]> {
     fn clone(&self) -> Self {
         *self

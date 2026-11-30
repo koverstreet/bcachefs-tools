@@ -72,7 +72,8 @@
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use crate::data_structures::dst_room::{DstRoom, Storage, VecStorage};
+use core::ops::{Deref, DerefMut};
+use crate::data_structures::dst_room::{DstRoom, Cursor, Storage, VecStorage};
 use crate::types::{ArmOf, Determinant};
 use crate::util::alloc::{self, AllocError, Flags};
 
@@ -1547,6 +1548,64 @@ where
         }
         self.words.truncate(dst);
         ret
+    }
+}
+
+/// The entry at word @at of a List, to edit in place: reached by the List's
+/// walk, its room its own @len u64s - what it may shrink in.
+pub struct ListElem<'a, E: ?Sized, End, B: ?Sized> {
+    list: &'a mut List<E, Validated, End, B>,
+    at:   usize,
+    len:  usize,
+}
+
+impl<E, End, B> Deref for ListElem<'_, E, End, B>
+where
+    E: SelfSized + Unsized + ?Sized,
+    End: ListEnd<E>,
+    B: Storage<Elem = u64> + ?Sized,
+{
+    type Target = E;
+
+    fn deref(&self) -> &E {
+        self.list.walk_from(self.at * size_of::<u64>()).next().expect("a List's entry, where it was")
+    }
+}
+
+impl<E, End, B> DerefMut for ListElem<'_, E, End, B>
+where
+    E: SelfSized + Unsized + ?Sized,
+    End: ListEnd<E>,
+    B: Storage<Elem = u64> + ?Sized,
+{
+    fn deref_mut(&mut self) -> &mut E {
+        self.list.walk_from_mut(self.at * size_of::<u64>()).next().expect("a List's entry, where it was")
+    }
+}
+
+impl<E, End, B> Cursor<E> for ListElem<'_, E, End, B>
+where
+    E: SelfSized + Unsized + ?Sized,
+    End: ListEnd<E>,
+    B: Storage<Elem = u64> + ?Sized,
+{
+    type Elem = u64;
+    type Reborrow<'b> = ListElem<'b, E, End, B> where Self: 'b;
+
+    fn elems(&self) -> &[u64] {
+        &self.list.words.elems()[self.at..][..self.len]
+    }
+
+    /// Its room is its own u64s, which don't grow.
+    fn grow(&mut self, _n: usize) {}
+
+    fn spare_mut(&mut self) -> &mut [u64] {
+        let len = size_of_val::<E>(self) / size_of::<u64>();
+        &mut self.list.words.elems_mut()[self.at..][len..self.len]
+    }
+
+    fn reborrow(&mut self) -> ListElem<'_, E, End, B> {
+        ListElem { list: &mut *self.list, at: self.at, len: self.len }
     }
 }
 

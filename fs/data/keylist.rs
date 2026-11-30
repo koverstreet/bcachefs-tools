@@ -12,7 +12,7 @@
 
 use crate::btree::{bkey::{BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::NoRoom};
 use crate::format::Bkey;
-use crate::data_structures::{dst_room::{DstRoom, Storage}, inline_vec::InlineVec};
+use crate::data_structures::{dst_room::{Cursor, DstRoom, Storage}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
 use crate::util::alloc::{Alloc, AllocError, Box};
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, SelfSized, Unsized, Validated};
@@ -149,21 +149,9 @@ where
         &mut self.elems_mut()[BKEY_U64S..u64s]
     }
 
-    /// Its value made @val_u64s long; grown, the new u64s are zeroes. NoRoom
-    /// past the room, or what a key's u8 of u64s holds.
+    /// Its value made @val_u64s long: key_set_val_u64s().
     pub fn set_val_u64s(&mut self, val_u64s: usize) -> Result<(), NoRoom> {
-        let need_u64s = BKEY_U64S + val_u64s;
-        let have_u64s = self.grow(need_u64s).len().min(u8::MAX.into());
-        if need_u64s > have_u64s {
-            return Err(NoRoom { need_u64s, have_u64s });
-        }
-
-        let u64s = usize::from(self.k.u64s);
-        if need_u64s > u64s {
-            self.elems_mut()[u64s..need_u64s].fill(0);
-        }
-        self.k.u64s = need_u64s as u8;
-        Ok(())
+        key_set_val_u64s(self, val_u64s)
     }
 
     /// @words appended to its value.
@@ -194,6 +182,31 @@ where
     }
 }
 
+
+/// @k's value made @val_u64s long, where its cursor holds it - its room grown,
+/// if it grows. Grown, the new u64s are zeroes - what fields past an older
+/// value read as; shrunk, the u64s past it are left as they were. NoRoom past
+/// the room, or what a key's u8 of u64s holds.
+pub(crate) fn key_set_val_u64s<V, C>(k: &mut C, val_u64s: usize) -> Result<(), NoRoom>
+where
+    V: ?Sized,
+    BkeyI<V>: SelfSized,
+    C: Cursor<BkeyI<V>, Elem = u64>,
+{
+    let need_u64s = BKEY_U64S + val_u64s;
+    k.grow(need_u64s);
+    let have_u64s = k.elems().len().min(u8::MAX.into());
+    if need_u64s > have_u64s {
+        return Err(NoRoom { need_u64s, have_u64s });
+    }
+
+    let u64s = usize::from(k.k.u64s);
+    if need_u64s > u64s {
+        k.spare_mut()[..need_u64s - u64s].fill(0);
+    }
+    k.k.u64s = need_u64s as u8;
+    Ok(())
+}
 
 /// A key - header @k, value @val - copied into @room: one copy of the code for
 /// every key type and room size.

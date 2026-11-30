@@ -209,7 +209,7 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
         let level = u32::from(i.level) + 1;
         let old = BkeySC::from(&*i.key);
         let mut deleted = deleted_room(old.k.p);
-        let mut op = TriggerOp::new(btree, level, old, TransBkey::from_room(deleted.reborrow()),
+        let mut op = TriggerOp::new(btree, level, old, TransBkey::from_cursor(deleted.reborrow()),
                                     UpdateTriggerFlags::OVERWRITE | UpdateTriggerFlags::TRANSACTIONAL);
         key_trigger(t, &mut op)?;
 

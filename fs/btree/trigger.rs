@@ -213,7 +213,7 @@ fn run_one_mem_trigger(t: &TransAttempt<'_, '_>, paths: &Paths<'_>, i: &BtreeIns
     if old_ops.trigger.is_some() {
         op.flags = flags | UpdateTriggerFlags::OVERWRITE;
         op.old   = old;
-        op.new   = TransBkey::from_room(no_new.reborrow());
+        op.new   = TransBkey::from_cursor(no_new.reborrow());
         run_trigger(t, old_ops.trigger, &mut op)?;
     }
     Ok(())
@@ -242,7 +242,7 @@ fn run_one_trans_trigger(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: u
     } else if !i.bits.overwrite_trigger_run() {
         i.bits.set_overwrite_trigger_run(true);
         flags |= UpdateTriggerFlags::OVERWRITE;
-        op.new = TransBkey::from_room(deleted.reborrow());
+        op.new = TransBkey::from_cursor(deleted.reborrow());
     } else if !i.bits.insert_trigger_run() {
         i.bits.set_insert_trigger_run(true);
         flags |= UpdateTriggerFlags::INSERT;
