@@ -10,7 +10,7 @@ use crate::btree::bkey::format::{bkey_fields, fls64, u64_bitmask, BKEY_FORMAT_CU
     NR_FIELDS};
 use crate::btree::bkey::packed::{BadU64s, BkeyPHead};
 use crate::btree::bkey::{spos, BKEY_U64S, BkeyP};
-use crate::btree::node::{BkeyUnpackField, NodeContents};
+use crate::btree::node::{BkeyUnpackField, NodeMeta};
 use crate::debug::params::debug_check_bkey_unpack;
 use crate::format::BkeyField::{self, *};
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
@@ -645,7 +645,7 @@ impl BkeyPackedPadded {
     }
 }
 
-impl NodeContents {
+impl NodeMeta {
     /*
      * Precompute per-field unpack constants from b->format, stored in struct btree.
      *

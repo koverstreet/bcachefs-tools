@@ -9,7 +9,7 @@ use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
 use crate::btree::node::aux_tree::{bset_search_tree, bset_search_write_set, rw_aux_tree_bsearch,
     AuxTree, BFLOAT_FAILED};
 use crate::btree::node::keys::{key_at, Keys, KeysMut};
-use crate::btree::node::{check_lookups, BtreeNode, BtreeNrKeys, NodeContents};
+use crate::btree::node::{check_lookups, BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
 use crate::format::{btree_node, Bkey, BkeyFormat, BkeyPacked, Bpos, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
@@ -683,7 +683,7 @@ impl Keys<'_> {
     }
 }
 
-impl NodeContents {
+impl NodeMeta {
     /*
      * When keys compare equal, deleted keys compare first:
      *
@@ -748,7 +748,7 @@ impl Keys<'_> {
     }
 }
 
-impl NodeContents {
+impl NodeMeta {
     /// The format, and what's derived from it: the key bits and the unpack
     /// constants; the aux trees, built for the old one, go.
     pub fn set_format(&mut self, f: BkeyFormat) {

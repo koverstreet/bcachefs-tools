@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::cmp::Ordering;
+use core::ops::RangeInclusive;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, BKEY_U64S, BkeyI, BkeyP, BkeySC, BkeyVal,
     BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
 use crate::btree::compat;
-use crate::btree::node::{BtreeNode, NodeContents};
+use crate::btree::node::{BtreeNode, NodeMeta};
 use crate::btree::read::BsetHolder;
 use crate::data::extents::ReadFlags;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data::ptrs::{BkeyVRead, IoFailures};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, Bkey, BkeyType, Bset, Btree, KEY_FORMAT_CURRENT, MetadataVersion};
+use crate::format::{btree_node, Bkey, BkeyType, Bpos, Bset, Btree, KEY_FORMAT_CURRENT, MetadataVersion};
 use crate::fs::{Dev, Fs};
 use crate::init::{error::{id, BkeyValidate}, passes::RecoveryPass};
 use crate::sb::{errors::{FsckFlags, SbErrorId}, members_format::MemberErrorType};
@@ -219,13 +220,11 @@ macro_rules! btree_err_on {
 }
 pub(crate) use {btree_err, btree_err_on};
 
-/// @v's key inside the range of the node @contents are.
-pub fn bkey_in_btree_node(v: &BkeyValidate<'_, '_>, contents: &NodeContents) -> Result<(), BchError> {
-    let data = contents.data();
-
-    bkey_fsck_err_on!(v, v.k.k.p < data.min_key, bkey_before_start_of_btree_node,
+/// @v's key inside @range, its node's.
+pub fn bkey_in_btree_node(v: &BkeyValidate<'_, '_>, range: &RangeInclusive<Bpos>) -> Result<(), BchError> {
+    bkey_fsck_err_on!(v, v.k.k.p < *range.start(), bkey_before_start_of_btree_node,
                       "key before start of btree node")?;
-    bkey_fsck_err_on!(v, v.k.k.p > data.max_key, bkey_after_end_of_btree_node,
+    bkey_fsck_err_on!(v, v.k.k.p > *range.end(), bkey_after_end_of_btree_node,
                       "key past end of btree node")
 }
 
@@ -237,7 +236,7 @@ fn compat_btree_node(big_endian: bool, bn: &mut btree_node<Unvalidated>) {
     }
 }
 
-pub fn validate_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &NodeContents, n: &mut H,
+pub fn validate_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &NodeMeta, n: &mut H,
                                              offset: u32) -> Result<(), BchError> {
     let (fs, b) = (v.fs, v.b);
     let write = v.writing();
@@ -387,7 +386,7 @@ pub fn btree_node_bkey_val_validate<V: ?Sized + BkeyVal>(fs: &Fs, b: &BtreeNode,
     bkey_val_validate(&BkeyValidate::new(fs, k, &validate_from(b, flags)))
 }
 
-fn bset_key_validate<V: ?Sized + BkeyVal>(fs: &Fs, contents: &NodeContents, k: BkeySC<'_, V>,
+fn bset_key_validate<V: ?Sized + BkeyVal>(fs: &Fs, range: &RangeInclusive<Bpos>, k: BkeySC<'_, V>,
                                           updated_range: bool, from: &BkeyValidateContext)
     -> Result<(), BchError>
 {
@@ -395,7 +394,7 @@ fn bset_key_validate<V: ?Sized + BkeyVal>(fs: &Fs, contents: &NodeContents, k: B
 
     bkey_header_validate(&v)?;
     if !updated_range {
-        bkey_in_btree_node(&v, contents)?;
+        bkey_in_btree_node(&v, range)?;
     }
     if from.bits.flags().contains(ValidateFlags::write) {
         bkey_val_validate(&v)?;
@@ -403,7 +402,7 @@ fn bset_key_validate<V: ?Sized + BkeyVal>(fs: &Fs, contents: &NodeContents, k: B
     Ok(())
 }
 
-fn bkey_packed_valid(fs: &Fs, b: &BtreeNode, contents: &NodeContents, i: &Bset<Unvalidated>,
+fn bkey_packed_valid(fs: &Fs, b: &BtreeNode, contents: &NodeMeta, i: &Bset<Unvalidated>,
                      at: usize) -> bool {
     let Some(k) = i.start.at(at) else { return false };
 
@@ -432,7 +431,8 @@ fn bkey_compat(v: &NodeValidate<'_>, ks: &BsetKeys<'_>, k: &mut BkeyP<Unvalidate
 }
 
 struct BsetKeys<'a> {
-    contents:      &'a NodeContents,
+    contents:      &'a NodeMeta,
+    range:         RangeInclusive<Bpos>,
     keys_at:       usize,
     version:       MetadataVersion,
     big_endian:    bool,
@@ -482,7 +482,7 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
     let mut tmp = Bkey::default();
     let u = k.disassemble(contents, &mut tmp).expect("its u64s, checked above");
 
-    match bset_key_validate(fs, contents, u, ks.updated_range, &ks.from) {
+    match bset_key_validate(fs, &ks.range, u, ks.updated_range, &ks.from) {
         Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => return Ok(KeyAction::Drop(u64s)),
         r => r?,
     }
@@ -538,12 +538,14 @@ fn bset_key_drop<'i>(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &'i mut Bse
     i.remove(at, next_good_key * 8)
 }
 
-pub fn validate_bset_keys<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &NodeContents, n: &mut H)
+pub fn validate_bset_keys<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &NodeMeta,
+                                                  range: RangeInclusive<Bpos>, n: &mut H)
     -> Result<(), BchError>
 {
     let mut i = n.bset_mut();
     let ks = BsetKeys {
         contents,
+        range,
         keys_at:       H::KEYS,
         version:       i.version.get(),
         big_endian:    i.big_endian(),

@@ -11,7 +11,7 @@ pub mod sort;
 
 use core::marker::{PhantomData, PhantomPinned};
 use core::mem::offset_of;
-use core::ops::{ControlFlow, Range};
+use core::ops::{ControlFlow, Deref, DerefMut, Range};
 use core::ptr;
 use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyPHead, BkeySC, BkeyV, POS_MIN,
     SPOS_MAX};
@@ -19,8 +19,9 @@ use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCache
     BtreeNodeCacheState, NodeBufs};
 use crate::btree::interior::{UpdatesLockAt, WillMakeReachable, WriteBlocked};
 use crate::btree::locking::BtreeBkeyCachedCommon;
-use crate::btree::node::bset::{BSET_CACHELINE, BsetTree, MAX_BSETS};
+use crate::btree::node::bset::{BsetTree, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
+use crate::btree::node::keys::Keys;
 use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
 use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
@@ -229,9 +230,18 @@ pub struct BtreeNode {
 #[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct NodeContents {
+    pub meta: NodeMeta,
     /* data swapped for a sort's bounce buffer, with the node held for write */
     pub bufs: NodeBufs,
+}
 
+/* a node's meta is where its contents are: own_contents() */
+const _: () = assert!(offset_of!(NodeContents, meta) == 0);
+
+/// A node's contents but its buffer.
+#[repr(C)]
+#[derive(MaybeZeroable)]
+pub struct NodeMeta {
     pub nsets: u8,
     pub nr_key_bits: u8,
 
@@ -328,7 +338,7 @@ impl PublishedKeyWriter {
 impl<M> LockedNode<'_, BtreeNode, M> {
     pub fn to_text<'f>(&self, fs: &'f Fs) -> BtreeNodeToText<'_, 'f> {
         let b = self.held();
-        b.node().to_text(b.contents(), fs)
+        BtreeNodeToText { keys: b.node().keys(b.contents()), fs }
     }
 
     pub fn ondisk_to_text<'f>(&self, fs: &'f Fs) -> BtreeNodeOndiskToText<'_, 'f> {
@@ -338,22 +348,18 @@ impl<M> LockedNode<'_, BtreeNode, M> {
 }
 
 impl<'b, 'f> BtreeNode {
-    pub fn to_text(&'b self, contents: &'b NodeContents, fs: &'f Fs) -> BtreeNodeToText<'b, 'f> {
-        BtreeNodeToText { b: self, contents, fs }
-    }
-
     pub fn pos_to_text(&'b self, fs: &'f Fs) -> BtreeNodePosToText<'b, 'f> {
         BtreeNodePosToText { b: self, fs }
     }
 }
 
 impl BtreeNode {
-    fn key_room<'a>(&'a self, contents: &'a NodeContents) -> &'a NodeKey {
+    fn key_room<'a>(&'a self, contents: &'a NodeMeta) -> &'a NodeKey {
         self.own_contents(contents);
         unsafe { &*ptr::from_ref(&*self.contents).cast::<NodeKey>() }
     }
 
-    pub fn key<'a>(&'a self, contents: &'a NodeContents) -> &'a BkeyI {
+    pub fn key<'a>(&'a self, contents: &'a NodeMeta) -> &'a BkeyI {
         self.key_room(contents)
     }
 
@@ -444,7 +450,23 @@ impl NodeContents {
     pub fn data_mut(&mut self) -> &mut Head<btree_node> {
         cast_plain_mut(plain_bytes_mut(self.bufs.data_mut())).expect("a node's buffer, past its header")
     }
+}
 
+impl Deref for NodeContents {
+    type Target = NodeMeta;
+
+    fn deref(&self) -> &NodeMeta {
+        &self.meta
+    }
+}
+
+impl DerefMut for NodeContents {
+    fn deref_mut(&mut self) -> &mut NodeMeta {
+        &mut self.meta
+    }
+}
+
+impl NodeMeta {
     pub fn sets(&self) -> &[BsetTree] {
         invariant!(self.nsets as usize <= self.set.len());
         &self.set[..self.nsets as usize]
@@ -509,18 +531,6 @@ impl BtreeNode {
     /// as format_fits() and the write's slop have it.
     pub fn fits_u64s(&self, u64s: usize) -> bool {
         size_of::<Head<btree_node>>() + u64s * size_of::<u64>() < self.buf_bytes()
-    }
-
-    pub fn keys_cachelines(&self) -> usize {
-        self.buf_bytes() / BSET_CACHELINE
-    }
-
-    pub fn aux_data_bytes(&self) -> usize {
-        self.keys_cachelines() * size_of::<u64>()
-    }
-
-    pub fn aux_data_u64s(&self) -> usize {
-        self.aux_data_bytes() / size_of::<u64>()
     }
 }
 
@@ -656,14 +666,13 @@ impl BtreeNode {
 }
 
 pub struct BtreeNodeToText<'b, 'f> {
-    b:        &'b BtreeNode,
-    contents: &'b NodeContents,
-    fs:       &'f Fs,
+    keys: Keys<'b>,
+    fs:   &'f Fs,
 }
 
 impl ToText for BtreeNodeToText<'_, '_> {
     fn to_text(&self, out: &mut Printbuf) {
-        btree_node_to_text(out, self.fs, self.b, self.contents)
+        btree_node_to_text(out, self.fs, &self.keys)
     }
 }
 crate::display_via_to_text!(BtreeNodeToText<'_, '_>);

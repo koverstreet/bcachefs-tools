@@ -6,7 +6,7 @@ use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
     BSET_RW_AUX_TREE_VAL, BsetTree};
 use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, Keys, KeysMut};
-use crate::btree::node::{check_lookups, NodeContents};
+use crate::btree::node::{check_lookups, NodeMeta};
 use crate::data_structures::eytzinger::Eytzinger1;
 use crate::format::{BkeyPacked, Bpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
@@ -154,7 +154,7 @@ impl RoAuxTree<'_> {
  * For the write set - the one we're currently inserting keys into - we don't
  * maintain a full search tree, we just keep a simple lookup table in t->prev.
  */
-fn rw_aux_tree_entry(contents: &NodeContents, buf: &[u64], end_offset: u16, k: u16) -> RwAuxEntry {
+fn rw_aux_tree_entry(contents: &NodeMeta, buf: &[u64], end_offset: u16, k: u16) -> RwAuxEntry {
     ebug_assert!(k < end_offset);
 
     RwAuxEntry {
@@ -627,7 +627,7 @@ pub(super) fn bset_search_write_set(rw: &[RwAuxEntry], search: &Bpos) -> u16 {
     rw[l].offset
 }
 
-fn bkey_mantissa_bits_dropped(b: &NodeContents, f: &BkeyFloat) -> bool {
+fn bkey_mantissa_bits_dropped(b: &NodeMeta, f: &BkeyFloat) -> bool {
     invariant!(b.format.key_u64s as u32 * 64 >= b.nr_key_bits as u32);
 
     if cfg!(target_endian = "little") {

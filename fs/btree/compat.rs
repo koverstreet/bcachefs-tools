@@ -13,7 +13,7 @@
 
 use core::mem::offset_of;
 use crate::btree::bkey::{prelude::BkeyVMut, AnyKey, AnyKeyS, BKEY_FORMAT_CURRENT, BkeyP};
-use crate::btree::node::NodeContents;
+use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyPacked, Bpos, Btree, MetadataVersion};
 use crate::fs::Fs;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
@@ -39,7 +39,7 @@ fn bkey_swab_key(f: &BkeyFormat, k: &mut BkeyP<Unvalidated>) {
 /// that can't be a key - too short, or packed with no node's format - is left
 /// for validate.
 pub fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersion, big_endian: bool,
-                   write: bool, b: Option<&NodeContents>,
+                   write: bool, b: Option<&NodeMeta>,
                    k: &mut BkeyP<Unvalidated>) {
     let f = match (k.is_packed(), b) {
         (false, _)      => &BKEY_FORMAT_CURRENT,

@@ -6,14 +6,15 @@
 
 use crate::btree::bkey::{BkeyP, BkeySC};
 use crate::btree::node::bset::BsetTree;
-use crate::btree::node::{BtreeNode, NodeContents};
+use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{btree_node, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::vstructs::{cast_plain, plain_bytes, Head};
 
+#[derive(Clone, Copy)]
 pub struct Keys<'a> {
     node:              &'a BtreeNode,
-    contents:          &'a NodeContents,
+    contents:          &'a NodeMeta,
     pub sets:          &'a [BsetTree],
     /// The node's buffer, 1 << byte_order bytes: its bsets, and the
     /// unwritten whiteouts at its end.
@@ -26,7 +27,7 @@ pub struct Keys<'a> {
 /// Keys, to change: the contents, and the buffers they point to.
 pub struct KeysMut<'a> {
     pub(super) node: &'a BtreeNode,
-    pub contents:    &'a mut NodeContents,
+    pub contents:    &'a mut NodeMeta,
     pub buf:         &'a mut [u64],
     pub aux:         &'a mut [u64],
 }
@@ -39,8 +40,8 @@ impl BtreeNode {
                      "btree node buffer at {data:p}, not {L1_CACHE_BYTES} byte aligned");
     }
 
-    pub(super) fn own_contents(&self, contents: *const NodeContents) {
-        ebug_assert!(core::ptr::eq(contents, self.contents.data_ptr()), "another node's contents");
+    pub(super) fn own_contents(&self, contents: &NodeMeta) {
+        ebug_assert!(core::ptr::addr_eq(contents, self.contents.data_ptr()), "another node's contents");
     }
 
     #[inline]
@@ -60,17 +61,10 @@ impl BtreeNode {
     /// The buffer and the aux trees are the contents', had mutably with them.
     pub fn keys_mut<'a>(&'a self, contents: &'a mut NodeContents) -> KeysMut<'a> {
         self.own_contents(contents);
-        Self::buf_aligned(contents.bufs.data_ptr().cast());
-        let (buf_u64s, aux_u64s) = (self.buf_bytes() / size_of::<u64>(), self.aux_data_u64s());
-        let (data, aux_data) = (contents.bufs.data_ptr(), contents.bufs.aux_ptr());
-        unsafe {
-            KeysMut {
-                node: self,
-                contents,
-                buf:  core::slice::from_raw_parts_mut(data, buf_u64s),
-                aux:  core::slice::from_raw_parts_mut(aux_data, aux_u64s),
-            }
-        }
+        let NodeContents { meta, bufs } = contents;
+        let (buf, aux) = bufs.data_aux_mut();
+        Self::buf_aligned(buf.as_ptr().cast());
+        KeysMut { node: self, contents: meta, buf, aux }
     }
 }
 
@@ -158,7 +152,7 @@ impl<'a> Keys<'a> {
         self.node
     }
 
-    pub fn contents(&self) -> &'a NodeContents {
+    pub fn contents(&self) -> &'a NodeMeta {
         self.contents
     }
 
@@ -221,7 +215,7 @@ impl<'a> Keys<'a> {
             .unwrap_or_else(|| panic!("no bset at offset {} of a {} u64 node", t.data_offset, self.buf.len()))
     }
 
-    pub(super) fn header(&self) -> &'a Head<btree_node> {
+    pub fn header(&self) -> &'a Head<btree_node> {
         cast_plain(plain_bytes(self.buf)).expect("a btree node's buffer holds its header")
     }
 

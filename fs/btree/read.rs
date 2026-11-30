@@ -38,7 +38,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_val_to_text, BadU64s, BkeyI, BkeySC, POS_MIN, SPOS_MAX, ValidateFlags};
 use crate::btree::cache::{btree_id_level_to_text, Bounce, BtreeNodeCacheState, OwnedNode};
 use crate::btree::node::sort::{build_aux_trees, SortRuns};
-use crate::btree::node::{BtreeNode, BtreeNodeFlags, NodeContents};
+use crate::btree::node::{BtreeNode, BtreeNodeFlags, NodeContents, NodeMeta};
 use crate::btree::path::Paths;
 use crate::btree::scrub::ReplicaRead;
 use crate::btree::trans::BtreeTrans;
@@ -75,7 +75,7 @@ use crate::util::mempool::Mempool;
 use crate::util::task::{exclusive_size, waiter, Resumable, Resume, Spawn, TaskSlot};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
-    AnyBytes, Head, Unvalidated, VStruct};
+    plain_bytes_mut, AnyBytes, Head, Unvalidated, VStruct};
 use crate::util::{Msg, Printbuf};
 use crate::{fs_fatal_error, prt, ratelimit};
 use cstruct_macros::in_place;
@@ -199,7 +199,7 @@ impl NodeRead<'_> {
 
         self.io.reset(c::req_op_REQ_OP_READ | c::REQ_SYNC | c::REQ_META);
         /* read_done() may have swapped the node's buffer for its sort's */
-        let buf = unsafe { node_buf(&self.node, self.node.contents()) };
+        let buf = plain_bytes_mut(self.node.parts().1.bufs.data_mut());
         let resume = Resume::queue(&fs.btree.read_complete_wq);
         let status = self.io.remap_read(buf).expect("a node's buffer, into a bio with a bvec for each of its pages")
             .submit(ca.bdev(), self.pick.ptr.offset(), waiter).resume_on(resume).await;
@@ -455,12 +455,6 @@ impl BsetHolder for BtreeNodeEntry<Unvalidated> {
     }
 }
 
-/// # Safety
-/// The read has the node - read_in_flight - and nothing else has its buffer.
-unsafe fn node_buf<'a>(b: &BtreeNode, contents: &NodeContents) -> &'a mut [u8] {
-    unsafe { core::slice::from_raw_parts_mut(contents.bufs.data_ptr().cast::<u8>(), b.buf_bytes()) }
-}
-
 fn node_header(buf: &[u8]) -> Head<btree_node> {
     *cast_plain(buf).expect(FITS)
 }
@@ -583,14 +577,15 @@ pub fn drop_keys_outside_node(b: &BtreeNode, contents: &mut NodeContents) {
     });
 }
 
-fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut NodeContents, p: &NodePtr,
+fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut NodeMeta, p: &NodePtr,
                                      buf: &mut [u8]) -> Result<BsetRead, BchError>
 {
     let (fs, b) = (v.fs, v.b);
     let written = b.written.get() as usize;
     let first = written == 0;
     let offset = written << 9;
-    let node_seq = node_header(buf).keys.seq;
+    let header = node_header(buf);
+    let node_seq = header.keys.seq;
     let bytes = &mut buf[offset..];
     let i = *H::head(bytes);
 
@@ -690,7 +685,9 @@ fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut No
         contents.set_format(bn.format);
     }
 
-    validate_bset_keys(v, contents, n)?;
+    /* the first bset's header, as validate_bset() left it; the rest, the first's */
+    let range = n.node().map_or(header.min_key..=header.max_key, |bn| bn.min_key..=bn.max_key);
+    validate_bset_keys(v, contents, range, n)?;
 
     let i = n.bset_mut();
     i.set_big_endian(cfg!(target_endian = "big"));
@@ -756,43 +753,45 @@ fn read_done_end(v: &mut NodeValidate<'_>, p: &NodePtr, buf: &[u8]) -> Result<()
 }
 
 fn sort_bsets(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, runs: &mut SortRuns<'_>, journal_seq: u64) {
-    let buf = unsafe { node_buf(b, contents) };
     let mut sorted = Bounce::new(fs, b.buf_bytes());
 
     let (u64s, nr) = runs.key_sort_fix_overlapping(&b.keys(contents), &mut sorted.u64s()[NODE_BYTES / 8..]);
     contents.nr = nr;
     sorted.u64s()[NODE_BYTES / 8 + nr.live_u64s as usize..].fill(0);
 
-    cast_plain_mut::<Head<btree_node>>(&mut *buf).expect(FITS).keys.set_u64s(u64s);
-    sorted.as_bytes_mut()[..NODE_BYTES].copy_from_slice(&buf[..NODE_BYTES]);
+    contents.data_mut().keys.set_u64s(u64s);
+    *cast_plain_mut::<Head<btree_node>>(sorted.as_bytes_mut()).expect(FITS) = *contents.data();
 
     if !mem_alloc_profiling_enabled() {
         sorted.swap(b, contents);
     } else {
-        buf[..NODE_BYTES + u64s * 8].copy_from_slice(&sorted.as_bytes()[..NODE_BYTES + u64s * 8]);
+        let end = NODE_BYTES / 8 + u64s;
+        contents.bufs.data_mut()[..end].copy_from_slice(&sorted.u64s()[..end]);
     }
 
     contents.nsets = 1;
     b.flags.set_nr_written_bsets(1);
     b.keys_mut(contents).set_bset(0, (offset_of!(Head<btree_node>, keys) / 8) as u16);
 
-    let n = btree_node::<Unvalidated>::from_bytes_mut(unsafe { node_buf(b, contents) }).expect(FITS);
-    n.bset_mut().journal_seq = Le64::new(journal_seq);
+    let i = &mut contents.data_mut().keys;
+    i.journal_seq = Le64::new(journal_seq);
+    let bset_u64s = i.u64s();
 
-    assert!(contents.nr.live_u64s as usize == n.keys.u64s(),
-            "btree node read: {} live u64s sorted, its bset {}", contents.nr.live_u64s, n.keys.u64s());
+    assert!(contents.nr.live_u64s as usize == bset_u64s,
+            "btree node read: {} live u64s sorted, its bset {}", contents.nr.live_u64s, bset_u64s);
 }
 
 fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Result<(), BchError> {
     let (fs, b) = (v.fs, v.b);
-    let n = btree_node::<Unvalidated>::from_bytes_mut(unsafe { node_buf(b, contents) }).expect(FITS);
+    let NodeContents { meta, bufs } = contents;
+    let n = btree_node::<Unvalidated>::from_bytes_mut(plain_bytes_mut(bufs.data_mut())).expect(FITS);
     let mut i = n.bset_mut();
     let mut at = 0;
 
     while let Some(k) = i.start.at_mut(at) {
         let drop_key = {
             let mut tmp = Bkey::default();
-            let u = k.disassemble(contents, &mut tmp).expect("its u64s, checked as its bset was read");
+            let u = k.disassemble(meta, &mut tmp).expect("its u64s, checked as its bset was read");
 
             match btree_node_bkey_val_validate(fs, b, u, ValidateFlags::empty()) {
                 Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => true,
@@ -806,7 +805,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
         };
 
         if drop_key {
-            contents.nr.account_key_drop(0, k);
+            meta.nr.account_key_drop(0, k);
 
             let bytes = k.bytes();
             i = i.remove(at, bytes);
@@ -816,7 +815,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
             continue;
         }
 
-        if let Some(p) = k.arm_mut::<BtreePtrV2>(contents) {
+        if let Some(p) = k.arm_mut::<BtreePtrV2>(meta) {
             p.mem_ptr.set(0);
         }
 
@@ -835,7 +834,8 @@ fn node_read_done(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resu
     b.written.set(0);
 
     let mut runs = SortRuns::new(fs);
-    let buf = unsafe { node_buf(b, contents) };
+    let NodeContents { meta, bufs } = contents;
+    let buf = plain_bytes_mut(bufs.data_mut());
 
     let magic = node_header(buf).magic.get();
     btree_err_on!(v, magic != fs.bset_magic(),
@@ -848,9 +848,9 @@ fn node_read_done(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resu
     let mut max_journal_seq = 0;
     while (b.written.get() as usize) < p.end {
         let read = if b.written.get() == 0 {
-            read_bset::<btree_node<Unvalidated>>(v, contents, &p, buf)?
+            read_bset::<btree_node<Unvalidated>>(v, meta, &p, buf)?
         } else {
-            read_bset::<BtreeNodeEntry<Unvalidated>>(v, contents, &p, buf)?
+            read_bset::<BtreeNodeEntry<Unvalidated>>(v, meta, &p, buf)?
         };
         match read {
             BsetRead::End                      => break,

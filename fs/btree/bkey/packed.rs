@@ -6,7 +6,7 @@
 use core::cmp::Ordering;
 use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeyS, AnyKeySC, BKEY_U64S, BkeyFamily,
     BkeyS, BkeySC, KeyState};
-use crate::btree::node::NodeContents;
+use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
     KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
@@ -158,7 +158,7 @@ impl<S: KeyState> BkeyP<S> {
 
     /// Just the key, not the value: BadU64s if its u64s don't hold it, which
     /// a Validated key's do.
-    pub fn unpack(&self, b: &NodeContents) -> Result<Bkey, S::Err<BadU64s>> {
+    pub fn unpack(&self, b: &NodeMeta) -> Result<Bkey, S::Err<BadU64s>> {
         self.check(&b.format)?;
         if likely(self.is_packed()) {
             Ok(b.format.unpack_key(self))
@@ -170,7 +170,7 @@ impl<S: KeyState> BkeyP<S> {
     /// Its value, to edit, if the key is a @K - its header unpacked in @b's
     /// format, for K::contains() - in the key's state: None if it isn't one,
     /// or its u64s don't hold one.
-    pub fn arm_mut<K: BkeyFamily + ?Sized>(&mut self, b: &NodeContents) -> Option<&mut KeyIn<S, K>>
+    pub fn arm_mut<K: BkeyFamily + ?Sized>(&mut self, b: &NodeMeta) -> Option<&mut KeyIn<S, K>>
     where
         KeyIn<S, K>: ArmRef,
     {
@@ -185,14 +185,14 @@ impl<S: KeyState> BkeyP<S> {
 
     /// The key unpacked into @u, the value where it is: unpack()'s Err if
     /// its u64s don't hold it.
-    pub fn disassemble<'a>(&'a self, b: &NodeContents, u: &'a mut Bkey)
+    pub fn disassemble<'a>(&'a self, b: &NodeMeta, u: &'a mut Bkey)
         -> Result<AnyKeySC<'a, S>, S::Err<BadU64s>>
     {
         Ok(self.split(self.try_val(&b.format)?, self.unpack(b)?, u))
     }
 
     /// disassemble(), to edit the value.
-    pub fn disassemble_mut<'a>(&'a mut self, b: &NodeContents, u: &'a mut Bkey)
+    pub fn disassemble_mut<'a>(&'a mut self, b: &NodeMeta, u: &'a mut Bkey)
         -> Result<AnyKeyS<'a, S>, S::Err<BadU64s>>
     {
         *u = self.unpack(b)?;
@@ -224,7 +224,7 @@ impl BkeyP {
     }
 
     /// Just its position.
-    pub fn unpack_pos(&self, b: &NodeContents) -> Bpos {
+    pub fn unpack_pos(&self, b: &NodeMeta) -> Bpos {
         if likely(self.is_packed()) {
             b.format.unpack_pos(self)
         } else {
@@ -234,7 +234,7 @@ impl BkeyP {
     }
 
     /// The key and the value, into @dst.
-    pub fn unpack_into(&self, b: &NodeContents, dst: &mut [u64]) {
+    pub fn unpack_into(&self, b: &NodeMeta, dst: &mut [u64]) {
         let Ok(k) = self.unpack(b);
         self.unpacked_into(&b.format, k, dst);
     }
@@ -255,7 +255,7 @@ impl BkeyP {
 }
 
 /// Keys validate made compared: their u64s hold their fields.
-impl NodeContents {
+impl NodeMeta {
     pub fn cmp_packed(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
         self.cmp_packed_inlined(l, r)
     }

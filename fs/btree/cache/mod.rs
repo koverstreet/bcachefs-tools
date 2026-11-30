@@ -108,7 +108,7 @@ use crate::btree::bkey::{bkey_val_to_text, val_to_text, BKEY_U64S, BkeyI, BkeySC
 use crate::btree::interior::{BTREE_ROOT_LEVEL_BITS, BtreeRoots, BtreeRootsLive};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::bset::BsetStats;
-use crate::btree::node::{BtreeNode, BtreeNodeFlags, NodeContents};
+use crate::btree::node::{keys::Keys, BtreeNode, BtreeNodeFlags};
 use crate::btree::FsBtree;
 use crate::c;
 use crate::data::extents_format::BtreePtrV2;
@@ -623,11 +623,12 @@ pub fn btree_node_pos_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode) {
 }
 
 #[cold]
-pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode, contents: &NodeContents) {
+pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, keys: &Keys<'_>) {
+    let (b, contents) = (keys.node(), keys.contents());
     let mut stats = BsetStats::default();
-    b.keys(contents).btree_keys_stats(&mut stats);
+    keys.btree_keys_stats(&mut stats);
 
-    let data = contents.data();
+    let data = keys.header();
     prt!(out, "l {} {} - {}:\n", b.c.level.get(), data.min_key, data.max_key);
     prt!(out, "    ptrs: ");
     val_to_text(out, Some(fs), BkeySC::from(b.key(contents)));

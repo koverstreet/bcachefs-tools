@@ -6,7 +6,7 @@ use core::cmp::Ordering;
 use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::btree::node::bset::{BsetTree, MAX_BSETS};
 use crate::btree::node::keys::Keys;
-use crate::btree::node::{check_lookups, BtreeNode, NodeContents};
+use crate::btree::node::{check_lookups, BtreeNode, BtreeNodeToText, NodeContents};
 use crate::debug::trace::events;
 use crate::format::{Bkey, Bpos};
 use crate::fs::Fs;
@@ -153,10 +153,8 @@ impl KeyIter {
     #[cold]
     #[inline(never)]
     fn init_pack_failed(&mut self, fs: &Fs, keys: &Keys<'_>, search: &Bpos) {
-        let b = keys.node();
-
         fs.event_inc_trace(events::bkey_pack_pos_fail, |out| {
-            prt!(out, "{}", b.to_text(keys.contents(), fs));
+            prt!(out, "{}", BtreeNodeToText { keys: *keys, fs });
             prt!(out, "failed to pack {search}");
         });
 

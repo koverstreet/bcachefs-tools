@@ -8,7 +8,7 @@ use crate::btree::cache::Bounce;
 use crate::btree::node::bset::{BsetTree, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::{key_at, keys_in, Keys};
-use crate::btree::node::{BtreeNode, BtreeNrKeys, NodeContents};
+use crate::btree::node::{BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::format::{btree_node, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
@@ -246,7 +246,7 @@ fn set_needs_whiteout(k: &mut [u64], v: bool) {
     BkeyP::from_slice_mut(k).expect("a key just copied").set_needs_whiteout(v)
 }
 
-fn verify_no_dups(b: &NodeContents, buf: &[u64], start: usize, end: usize) {
+fn verify_no_dups(b: &NodeMeta, buf: &[u64], start: usize, end: usize) {
     if !cfg!(CONFIG_BCACHEFS_DEBUG) {
         return;
     }
@@ -485,7 +485,8 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
     contents.nr.bset_u64s.copy_within(end_idx..nsets, start_idx + 1);
     contents.set.copy_within(end_idx..nsets, start_idx + 1);
     contents.nsets -= shift as u8;
-    contents.nr.bset_u64s[contents.nsets as usize..].fill(0);
+    let nsets = contents.nsets as usize;
+    contents.nr.bset_u64s[nsets..].fill(0);
     if end_idx <= written {
         b.flags.set_nr_written_bsets((written - shift) as u8);
     }

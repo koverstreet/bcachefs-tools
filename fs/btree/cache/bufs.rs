@@ -162,18 +162,31 @@ impl NodeBufs {
     }
 
     pub fn data(&self) -> &[u64] {
-        assert!(self.has_data(), "the buffer of a node with none");
-        unsafe { core::slice::from_raw_parts(self.data, self.data_bytes() / size_of::<u64>()) }
+        unsafe { &*self.data_raw() }
     }
 
     pub fn data_mut(&mut self) -> &mut [u64] {
-        assert!(self.has_data(), "the buffer of a node with none");
-        unsafe { core::slice::from_raw_parts_mut(self.data, self.data_bytes() / size_of::<u64>()) }
+        unsafe { &mut *self.data_raw() }
     }
 
     pub fn aux(&self) -> &[u64] {
+        unsafe { &*self.aux_raw() }
+    }
+
+    /// data_mut() and the aux trees, at once: two allocations.
+    pub fn data_aux_mut(&mut self) -> (&mut [u64], &mut [u64]) {
+        unsafe { (&mut *self.data_raw(), &mut *self.aux_raw()) }
+    }
+
+    /// The buffers these allocated, whole.
+    fn data_raw(&self) -> *mut [u64] {
+        assert!(self.has_data(), "the buffer of a node with none");
+        core::ptr::slice_from_raw_parts_mut(self.data, self.data_bytes() / size_of::<u64>())
+    }
+
+    fn aux_raw(&self) -> *mut [u64] {
         assert!(!self.aux_data.is_null(), "the aux trees of a node with none");
-        unsafe { core::slice::from_raw_parts(self.aux_data, self.aux_data_bytes() / size_of::<u64>()) }
+        core::ptr::slice_from_raw_parts_mut(self.aux_data, self.aux_data_bytes() / size_of::<u64>())
     }
 
     /// The data buffer's address, for what reaches it without borrowing
@@ -195,7 +208,7 @@ impl NodeBufs {
         unsafe { core::ptr::read_volatile(&raw const (*this).data) }
     }
 
-    /// BtreeNode::buf_bytes() and aux_data_bytes(), of the node these are for
+    /// BtreeNode::buf_bytes(), of the node these are for
     fn data_bytes(&self) -> usize {
         1 << self.byte_order
     }
