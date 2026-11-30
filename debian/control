@@ -18,7 +18,9 @@ Build-Depends: debhelper-compat (= 13),
                libzstd-dev,
                linux-libc-dev (>= 6.12),
                pkgconf,
-               rustc:native (>= 1.85),
+# not the MSRV: package-ci rustups the MSRV over a distro rustc older than it,
+# after build-dep has installed that one
+               rustc:native (>= 1.77),
                systemd-dev,
                zlib1g-dev,
 Homepage: https://bcachefs.org/
