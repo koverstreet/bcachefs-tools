@@ -38,7 +38,7 @@ use crate::data::write::WriteOp;
 use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, BkeyVDurability};
-use crate::data::extents::{BkeyVExtents, Extents};
+use crate::data::extents::Extents;
 use crate::data::update::{ptr_bits_to_text, DataUpdate, DataUpdateIndex};
 use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, Branded, PtrMask, Ptrs, PtrsMut};
 use crate::data::reconcile::plan::{offline_devs, park, ParkReason};

@@ -7,7 +7,7 @@
 
 use crate::fsck_err;
 use crate::alloc::disk_groups::Target;
-use crate::btree::bkey::{BkeyS, BkeySC, BkeyV, BkeyVMut, BkeyVal};
+use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, BkeyVal};
 use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::ec::format::Stripe;
@@ -19,7 +19,7 @@ use crate::init::dev::DevsMask;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::durability::BkeyVDurability;
-use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsMut, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
+use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
 use crate::data::reconcile::trigger::{extent_reconcile_to_text, BkeyVReconcile,
     PerSnapshotIoOpts, SetNeedsReconcileCtx};
 use crate::errcode::{BchError, Errcode};
@@ -442,8 +442,8 @@ pub fn update_reconcile_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapsho
 /// @k's reconcile state taken off - its reconcile entries, and the padding
 /// pointers to MEMBER_INVALID: for a node pointer whose triggers never
 /// saw it.
-pub(crate) fn strip_reconcile(fs: &Fs, k: BkeyS<'_>) {
-    if k.k.key_type().is_deleted() {
+pub(crate) fn strip_reconcile(fs: &Fs, k: TransBkey<'_, '_>) {
+    if k.k().key_type().is_deleted() {
         return;
     }
     let Some(mut kp) = k.arm::<PtrsMut>() else { return };

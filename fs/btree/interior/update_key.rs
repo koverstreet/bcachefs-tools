@@ -5,7 +5,7 @@
 
 use core::ptr;
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, BkeyVal};
+use crate::btree::bkey::{BkeySC, BkeyV, BkeyVal};
 use crate::btree::interior::NodeKey;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -197,7 +197,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
          * b->key, so b->key mustn't carry reconcile state that
          * trigger_new never saw:
          */
-        strip_reconcile(fs, key.as_s());
+        strip_reconcile(fs, key.reborrow());
 
         self.node_key_set(&mut paths, iter, level, key.as_sc());
 

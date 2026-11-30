@@ -23,7 +23,7 @@
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, Watermark};
 use crate::alloc::disk_groups::Target;
-use crate::btree::bkey::{BkeyS, BkeySC, BkeyV};
+use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, TransAttempt, UpdateTriggerFlags};
@@ -405,7 +405,7 @@ fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_
     let res = DiskReservation::new(fs);
     let mut n = t.bkey_make_mut_noupdate(k)?;
 
-    if let Some(kp) = BkeyS::from(&mut n).arm::<PtrsMut>() {
+    if let Some(kp) = n.reborrow().arm::<PtrsMut>() {
         brand(kp, |mut kp| -> Result<(), BchError> {
             if data_opts.ptrs_kill_ec != 0 {
                 let m = kp.assume(fs, data_opts.ptrs_kill_ec.into());
@@ -421,7 +421,7 @@ fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_
 
     // An extent left with no pointers is normalized into what it should be -
     // KEY_TYPE_error, or a discard for a cached one
-    if let Some(mut kp) = BkeyS::from(&mut n).arm::<Ptrs>() {
+    if let Some(mut kp) = n.reborrow().arm::<Ptrs>() {
         kp.drop_extra_cached_ptrs(fs, io_opts);
     }
 

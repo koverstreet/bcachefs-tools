@@ -37,8 +37,9 @@
 //!
 //! **Forms.** A key is held as a BkeySC<V> - borrowed, to read, Copy; a
 //! BkeyS<V> - borrowed, to edit; a BkeyI<V> - header and value inline, by
-//! reference, a DST as long as its u64s say; or a TransBkey<V> - in
-//! transaction memory, to update (btree/iter.rs). Every form is a BkeyV -
+//! reference, a DST as long as its u64s say; or a TransBkey<V> - in its
+//! room, transaction memory to update, or any room by from_cursor()
+//! (btree/iter.rs). Every form is a BkeyV -
 //! its header, as_sc(), and arm() - and the editable ones BkeyVMut, as_s().
 //! The same key in another form keeps V: From - BkeySC::from(&k),
 //! BkeyS::from(&mut k) - or, generic over the form, as_sc(), as_s(). A key
@@ -68,8 +69,10 @@
 //! **Methods by value type.** A value type's trait says what its keys can
 //! do - PtrsEntries, where its extent entries are - and a form trait gives it
 //! to every form of key whose V has it: BkeyVPtrs (the entry walk),
-//! BkeyVExtents (cut, on a key armed to Extents). bkey::prelude has the
-//! form traits.
+//! BkeyVExtents (the unwritten and reservation tests). bkey::prelude has the
+//! form traits. What changes a key's size - inserting and dropping entries,
+//! dropping pointers, cutting an extent - is TransBkey's alone: the other
+//! forms don't know where the key is held, and its room does.
 //!
 //! **Copies.** MutBkey is what a mutable copy of a key read as V is: any
 //! key's, as it is; a plain type's, itself; a grown type's, its whole struct,

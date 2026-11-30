@@ -193,8 +193,8 @@ where
 
 /// @k's value made @val_u64s long, where its cursor holds it - its room grown,
 /// if it grows. Grown, the new u64s are zeroes - what fields past an older
-/// value read as; shrunk, the u64s past it are left as they were. NoRoom past
-/// the room, or what a key's u8 of u64s holds.
+/// value read as; shrunk, the u64s it gave up are zeroed, as a cut's are.
+/// NoRoom past the room, or what a key's u8 of u64s holds.
 pub(crate) fn key_set_val_u64s<V, C>(k: &mut C, val_u64s: usize) -> Result<(), NoRoom>
 where
     V: ?Sized,
@@ -213,6 +213,9 @@ where
         k.spare_mut()[..need_u64s - u64s].fill(0);
     }
     k.k.u64s = need_u64s as u8;
+    if need_u64s < u64s {
+        k.spare_mut()[..u64s - need_u64s].fill(0);
+    }
     Ok(())
 }
 

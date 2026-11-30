@@ -485,7 +485,7 @@ fn __resume_finsert(
                 }
 
                 if bkey_lt(k_start, src_pos) {
-                    copy.as_mut().arm::<Extents>().and_then(|e| e.cut_front(fs, src_pos))
+                    copy.reborrow().arm::<Extents>().and_then(|e| e.cut_front(fs, src_pos))
                         .expect("it starts before src_pos and ends after");
 
                     /* Splitting compressed extent? */

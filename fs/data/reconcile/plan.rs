@@ -52,7 +52,7 @@
 //! (ptrs/mask.rs), and erased into DataUpdateOpts.
 
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
+use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::c;
@@ -299,8 +299,8 @@ impl Sim {
         Sim(BkeyBuf::from_key(k))
     }
 
-    fn key_mut(&mut self) -> &mut BkeyI<PtrsMut> {
-        self.0.as_mut().arm::<PtrsMut>().expect("a copy of a key with pointers")
+    fn key_mut(&mut self) -> TransBkey<'_, '_, PtrsMut> {
+        TransBkey::from_cursor(self.0.reborrow()).arm::<PtrsMut>().expect("a copy of a key with pointers")
     }
 }
 

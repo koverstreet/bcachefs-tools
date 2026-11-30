@@ -29,7 +29,7 @@ use crate::data::reflink_format::ReflinkP;
 use crate::opts::InodeOpts;
 use crate::snapshots::subvolume::SubvolInum;
 use crate::journal::flush_wait::Flush;
-use crate::data::extents::{BkeyVExtents, Extents};
+use crate::data::extents::Extents;
 use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, Ptrs};
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -120,8 +120,8 @@ impl<'t> TransAttempt<'_, 't> {
     /// Cut @insert back, if it must be, so that its transaction needs no more
     /// than EXTENT_ITERS_MAX iterators: it's to go in at @iter, which only
     /// gives where - the walk is a copy's.
-    pub fn extent_trim_atomic<K>(&self, iter: &BtreeIter<'t>, insert: &mut K) -> Result<(), BchError>
-    where K: BkeyVExtents + BkeyVMut<V = Extents>
+    pub fn extent_trim_atomic(&self, iter: &BtreeIter<'t>, insert: &mut TransBkey<'_, '_, Extents>)
+        -> Result<(), BchError>
     {
         let fs = self.fs();
         let ins = *insert.k();

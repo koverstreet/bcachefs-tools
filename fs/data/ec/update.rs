@@ -5,7 +5,7 @@
 //! after a crash.
 
 use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::{DiskReservation, DiskReserved}};
-use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN};
+use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeySC, BkeyV, POS_MIN};
 use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
@@ -17,7 +17,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::posix::{logged_ops_format::LoggedOpStripeUpdate, inode_opts::get_io_opts, logged_ops};
 use crate::data::durability::drop_extra_durability;
 use crate::data::ec::stripe::{carried_blocks, ptr_in_block, Block};
-use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsMut, ExtentEntry, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, BkeyVPtrs, ExtentEntry, Ptrs, PtrsMut};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::debug::trace::{events, TraceEvent};
@@ -213,7 +213,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         kp.insert_entry(at, &[stripe_ptr.into_bits()]).expect("room: the copy's made with an extent's");
 
         // the replicas over data_replicas dropped, keeping the one just moved
-        brand(kp.as_s(), |k| {
+        brand(kp.reborrow(), |k| {
             let moved = k.where_(fs, |d| u32::from(d.ptr.dev()) == new_dev);
             let others = k.except(fs, moved);
             drop_extra_durability(t, &opts, k, others, true).map(drop)

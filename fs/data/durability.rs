@@ -14,8 +14,8 @@
 //!
 //! The counts are BkeyDurability's u8s, summed as C's are: wrapping.
 
-use crate::btree::bkey::{pos, AnyKeySC, BkeyV, BkeyVMut, BkeyVal};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
+use crate::btree::bkey::{pos, AnyKeySC, BkeyV, BkeyVal};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::data::ec::format::Stripe;
 use crate::data::extents::{BkeyDurability, ExtentPtrDecoded};
 use crate::data::extents_format::Reservation;
@@ -23,7 +23,7 @@ use crate::init::dev::DevsMask;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ec::stripe::ptr_matches_stripe;
-use crate::data::ptrs::{crc_is_compressed, BkeyVPtrs, BkeyVPtrsMut, Branded, BtreePtrs, PtrMask, Ptrs, PtrsMut};
+use crate::data::ptrs::{crc_is_compressed, BkeyVPtrs, Branded, BtreePtrs, PtrMask, Ptrs, PtrsMut};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::data_structures::{inline_vec::InlineVec, array_vec::ArrayVec};
@@ -343,9 +343,10 @@ impl<K: BkeyV> BkeyVDurability for K {}
 /// on a copy, the whole key's online durability recomputed - a per-pointer
 /// delta can't count devices pointers share. Either renumbers the pointers,
 /// so @k comes back unbranded.
-pub fn drop_extra_durability<'id, K: BkeyVMut<V = PtrsMut>>(t: &TransAttempt<'_, '_>, opts: &InodeOpts,
-                                                           k: Branded<'id, K>, mask: PtrMask<'id>, kill: bool)
-    -> Result<K, BchError>
+pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &InodeOpts,
+                                          k: Branded<'id, TransBkey<'a, 't, PtrsMut>>, mask: PtrMask<'id>,
+                                          kill: bool)
+    -> Result<TransBkey<'a, 't, PtrsMut>, BchError>
 {
     if mask.is_empty() {
         return Ok(k.into_inner());
@@ -378,8 +379,8 @@ pub fn drop_extra_durability<'id, K: BkeyVMut<V = PtrsMut>>(t: &TransAttempt<'_,
 /// Of @k's pointers in @mask, the stripe_ptrs it can do without, dropped -
 /// tried on a copy, as drop_extra_durability().
 /// The devices are gathered first: dropping a stripe_ptr moves the entries.
-pub fn drop_extra_ec_durability<'id, K: BkeyVMut<V = PtrsMut>>(t: &TransAttempt<'_, '_>, opts: &InodeOpts,
-                                                              k: &mut Branded<'id, K>, mask: PtrMask<'id>)
+pub fn drop_extra_ec_durability<'id>(t: &TransAttempt<'_, '_>, opts: &InodeOpts,
+                                     k: &mut Branded<'id, TransBkey<'_, '_, PtrsMut>>, mask: PtrMask<'id>)
     -> Result<(), BchError>
 {
     if mask.is_empty() {

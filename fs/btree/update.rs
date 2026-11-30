@@ -727,7 +727,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         if front_split {
             let mut update = self.bkey_make_mut_noupdate(old)?;
 
-            cut_back_s(new_start, BkeyS::from(&mut update));
+            cut_back_s(new_start, update.reborrow());
 
             self.insert_snapshot_whiteouts(btree, old.k.p, update.k().p)?;
             self.insert_nonextent(btree, update, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags)?;
@@ -737,8 +737,8 @@ impl<'a, 't> TransAttempt<'a, 't> {
         if middle_split {
             let mut update = self.bkey_make_mut_noupdate(old)?;
 
-            cut_front_s(fs, new_start, BkeyS::from(&mut update));
-            cut_back_s(new.k.p, BkeyS::from(&mut update));
+            cut_front_s(fs, new_start, update.reborrow());
+            cut_back_s(new.k.p, update.reborrow());
 
             self.insert_snapshot_whiteouts(btree, old.k.p, update.k().p)?;
             self.insert_nonextent(btree, update, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags)?;
@@ -762,7 +762,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         if back_split {
             let mut update = self.bkey_make_mut_noupdate(old)?;
 
-            cut_front_s(fs, new.k.p, BkeyS::from(&mut update));
+            cut_front_s(fs, new.k.p, update.reborrow());
 
             self.update_by_path(&mut self.trans().paths(), iter.path, QueuedKey::from(&mut update),
                                 UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags, crate::ret_ip!());

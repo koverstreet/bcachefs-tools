@@ -1,28 +1,26 @@
 //! Editing a key's entries in place - a PtrsMut key's, whose entries run to
 //! its value's end: dropping an entry, or a pointer and what was only its, and
-//! inserting one into a TransBkey's room. By EntryPos, the walk's positions,
-//! each good until something before it moves.
+//! inserting one - each a TransBkey's, the key in its room, which knows its
+//! size. By EntryPos, the walk's positions, each good until something before
+//! it moves.
 
 use super::*;
-use crate::btree::{bkey::{BkeyI, BKEY_U64S}, iter::{NoRoom, TransBkey}};
+use crate::btree::{bkey::{BkeyI, BKEY_U64S}, iter::{KeyCursor, NoRoom, TransBkey}};
 use crate::data_structures::dst_room::DstRoom;
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::data::extents_format::{ExtentCrc32, bch_extent_flags, BKEY_EXTENT_VAL_U64s_MAX,
     ExtentEntryType, ExtentCrc128, ExtentCrc64, ExtentFlags};
 
-/// What a PtrsMut key does, in whichever form it's held: dropping only
-/// shrinks it, so any mutable key can; inserting grows it, so that's
-/// TransBkey's.
-pub trait BkeyVPtrsMut: BkeyVMut<V = PtrsMut> {
+impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Where an entry inserted last goes: the value's end.
-    fn entries_end(&self) -> EntryPos {
+    pub fn entries_end(&self) -> EntryPos {
         EntryPos(self.k().val_u64s())
     }
 
     /// Drop the entry at @at, whatever it is, the entries after it moving
     /// down. Panics if no entry starts at @at, or the one that does is where
     /// the walk stopped.
-    fn drop_entry(&mut self, fs: &Fs, at: EntryPos) {
+    pub fn drop_entry(&mut self, fs: &Fs, at: EntryPos) {
         let len = match self.extent_entries_at(fs).find(|(p, _)| *p == at) {
             None => panic!("no entry of the key at u64 {} to drop", at.0),
             Some((_, e @ (ExtentEntry::Invalid { .. } | ExtentEntry::PastEnd { .. }))) =>
@@ -31,13 +29,14 @@ pub trait BkeyVPtrsMut: BkeyVMut<V = PtrsMut> {
         };
         let start = at.0 * size_of::<u64>();
         self.val_bytes_mut().copy_within(start + len.., start);
-        self.as_s().k.u64s -= (len / size_of::<u64>()) as u8;
+        let val_u64s = self.k().val_u64s() - len / size_of::<u64>();
+        self.set_val_u64s(val_u64s).expect("a key shrunk, in its room");
     }
 
     /// Drop the pointer at @at and what was only its: the stripe_ptr before
     /// it, and the crc before it unless a pointer after it, before another
-    /// crc, still has it. Of a key whose pointers can be edited.
-    fn drop_ptr_entries(&mut self, fs: &Fs, at: EntryPos) {
+    /// crc, still has it.
+    pub fn drop_ptr_entries(&mut self, fs: &Fs, at: EntryPos) {
         assert_eq!(self.extent_entries_at(fs).find(|(p, _)| *p == at).map(|(_, e)| EntryKind::of(e)),
                    Some(EntryKind::Ptr), "dropping the pointer at u64 {}, where there isn't one", at.0);
 
@@ -68,7 +67,7 @@ pub trait BkeyVPtrsMut: BkeyVMut<V = PtrsMut> {
     /// pointer to @dev without its own would drop an earlier pointer's; and
     /// with none at all, C dereferences NULL, where this panics. Its callers
     /// pass devices with a stripe; for ec's conversion.
-    fn drop_ec(&mut self, fs: &Fs, dev: u32) {
+    pub fn drop_ec(&mut self, fs: &Fs, dev: u32) {
         let mut ec = None;
         let mut found = false;
         for (p, e) in self.extent_entries_at(fs) {
@@ -87,8 +86,6 @@ pub trait BkeyVPtrsMut: BkeyVMut<V = PtrsMut> {
         }
     }
 }
-
-impl<K: BkeyVMut<V = PtrsMut>> BkeyVPtrsMut for K {}
 
 /// What an entry is, for the editing that drops what belongs to a pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

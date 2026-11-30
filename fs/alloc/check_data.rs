@@ -34,7 +34,7 @@ use crate::c;
 use crate::data::checksum::csum_err_msg;
 use crate::data::ec::stripe::ptr_matches_stripe_m;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, ExtentPtr};
-use crate::data::ptrs::{brand, extent_nonce, ptr_data_type, BkeyVPtrs, BkeyVPtrsMut, DecodedPtr,
+use crate::data::ptrs::{brand, extent_nonce, ptr_data_type, BkeyVPtrs, DecodedPtr,
     Ptrs, PtrsMut};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;

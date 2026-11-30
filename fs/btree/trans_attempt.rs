@@ -19,8 +19,8 @@
 //!    restarts_handled()); dropping the locks to block (drop_locks_do(),
 //!    allocate_dropping_locks()); transaction memory, and keys made in it;
 //!    btree node helpers.
-//!  - TransBkey: a key in transaction memory, or in a buffer C hands over,
-//!    edited in place.
+//!  - TransBkey: a key in transaction memory, in a buffer C hands over, or in
+//!    any room, edited in place - what changes a key's size.
 //!  - Watermark and CommitOpts: the commit's flags word.
 //!
 //! What an attempt hands out - memory, keys, iterator positions - is good
@@ -256,9 +256,11 @@ impl TransGuard<'_> {
     }
 }
 
-/// A key to update with, ours to edit while the attempt runs: in its buffer,
-/// never moved - what won't fit is NoRoom. Typed, its value is a whole @V;
-/// untyped, any key. @C holds it: a room of its own, or a List's entry.
+/// A key to update with, ours to edit while the attempt runs - or any key
+/// where it is, from_cursor(): in its buffer, never moved - what won't fit is
+/// NoRoom. What changes its size is its: @C holds it, a room of its own or a
+/// List's entry, and its length is the key's. Typed, its value is a whole
+/// @V; untyped, any key.
 pub struct TransBkey<'a, 't, V: ?Sized = FamilyVal<AllTypes>, C = DstRoom<BkeyI, &'a mut [u64]>> {
     cursor: C,
     t:    PhantomData<&'a mut TransAttempt<'a, 't>>,
@@ -1084,8 +1086,8 @@ impl<'a, 't, V: BkeyWhole> TransBkey<'a, 't, V> {
 
 impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, FamilyVal<AllTypes>, C> {
     /// @cursor's key: one outside the attempt's memory - a trigger's stand-in
-    /// for the side of an update that has none, a keylist's - to edit where
-    /// it is.
+    /// for the side of an update that has none, a keylist's, a copy's - to
+    /// edit where it is.
     pub(crate) fn from_cursor(cursor: C) -> Self {
         TransBkey { cursor, t: PhantomData, v: PhantomData }
     }

@@ -222,7 +222,7 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
         if let Pointee::Node { update_node_key, .. } = &mut i.to {
             *update_node_key = false;
         }
-        strip_reconcile(fs, (&mut *i.key).as_s());
+        strip_reconcile(fs, TransBkey::from_cursor(i.key.reborrow()));
 
         let mut k = t.bkey_reassemble_room(BkeySC::from(&*i.key),
                                            BKEY_BTREE_PTR_U64s_MAX * size_of::<u64>())?;
@@ -248,7 +248,7 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
                     *update_node_key = true;
                     key_changed.push((iter, idx));
                 }
-                Err(e) if e == BchError::from(Errcode::btree_node_dying) => strip_reconcile(fs, k.as_s()),
+                Err(e) if e == BchError::from(Errcode::btree_node_dying) => strip_reconcile(fs, k.reborrow()),
                 Err(e) => return Err(e),
             }
         }

@@ -1192,8 +1192,8 @@ impl<'t> BtreeIter<'t> {
         }
 
         let mut k = t.bkey_reassemble(self.key_of(Some(v)).expect("a key, peeked"))?;
-        cut_front_s(t.fs(), start, k.as_s());
-        cut_back_s(end, k.as_s());
+        cut_front_s(t.fs(), start, k.reborrow());
+        cut_back_s(end, k.reborrow());
         Ok(self.found_i(k.as_mut()))
     }
 

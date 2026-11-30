@@ -29,10 +29,10 @@ use core::ops::Range;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, BkeySC};
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::c;
 use crate::data::reflink_format::{ReflinkP, ReflinkV};
-use crate::data::extents::{BkeyVExtents, Extents};
+use crate::data::extents::Extents;
 use crate::data::ptrs::{BkeyVPtrs, PtrsMut};
 use crate::data::reflink::lookup_indirect_extent;
 use crate::errcode::{Errcode, BchError};
@@ -174,12 +174,13 @@ fn next_mapping(t: &TransAttempt<'_, '_>, inode: &InodeInfo, start: u64, end: u6
     }
 
     let mut buf = BkeyBuf::from_key(indirect);
-    let k = buf.as_mut();
     let offset_into_extent = offset_into_extent as u64;
-    let sectors = sectors.min(k.k.size - offset_into_extent as u32);
+    let sectors = sectors.min(buf.k.size - offset_into_extent as u32);
 
-    let cut = pos(k.k.p.inode, k.k.start_offset() + offset_into_extent);
-    k.arm::<Extents>().expect("an indirect extent is an extent").cut_front_in_place(fs, cut);
+    let cut = pos(buf.k.p.inode, buf.k.start_offset() + offset_into_extent);
+    TransBkey::from_cursor(buf.reborrow()).arm::<Extents>().expect("an indirect extent is an extent")
+        .cut_front_in_place(fs, cut);
+    let k = buf.as_mut();
     k.k.resize(sectors);
     k.k.p = spos(inum.inum, start + sectors as u64, snapshot);
     Ok(Mapping::Extent(buf))

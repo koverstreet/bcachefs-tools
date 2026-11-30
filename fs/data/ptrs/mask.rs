@@ -183,12 +183,16 @@ impl<'id, K: BkeyVMut<V: PtrsBkey>> Branded<'id, K> {
         self.k.ptrs_mut(fs)
     }
 
+}
+
+/// The edits that keep the numbering, and shrink it: in its room.
+impl<'id, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'_, 't, V>> {
     /// Its entries, to drop a stripe_ptr from: a key with one has entries
     /// that can be edited.
-    fn entries_mut(&mut self, fs: &Fs) -> BkeyS<'_, PtrsMut> {
+    fn entries_mut(&mut self, fs: &Fs) -> TransBkey<'_, 't, PtrsMut> {
         assert!(PtrsMut::contains(self.k.k()), "dropping a stripe_ptr of a key whose entries can't be: {}",
                 self.k.to_text(fs));
-        self.k.as_s().arm::<PtrsMut>().unwrap()
+        self.k.reborrow().into_any().arm::<PtrsMut>().unwrap()
     }
 
     pub fn drop_ec(&mut self, fs: &Fs, dev: u32) {
@@ -207,10 +211,10 @@ impl<'id, K: BkeyVMut<V: PtrsBkey>> Branded<'id, K> {
 }
 
 /// The edits that renumber: the key comes back unbranded.
-impl<'id, K: BkeyVMut<V: PtrsBkey>> Branded<'id, K> {
+impl<'id, 'a, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'a, 't, V>> {
     /// The pointers of @m dropped - the highest first, so the lower are where
     /// they were.
-    pub fn drop_ptrs_mask(mut self, fs: &Fs, m: PtrMask<'id>) -> K {
+    pub fn drop_ptrs_mask(mut self, fs: &Fs, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
         for (i, _) in m.iter().rev() {
             let at = self.k.ptrs_decoded(fs).nth(i).map(|p| p.pos)
                 .expect("a mask's pointer, within its key's");
@@ -222,7 +226,7 @@ impl<'id, K: BkeyVMut<V: PtrsBkey>> Branded<'id, K> {
     /// set_cached() each pointer of @m, the highest first. The mask is read as
     /// devices before any is made cached - set_cached() can drop cached
     /// pointers anywhere in the key, moving the ones after them.
-    pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &InodeOpts, m: PtrMask<'id>) -> K {
+    pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &InodeOpts, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
         let devs: ArrayVec<u32, { BKEY_PTRS_MAX as usize }> =
             self.ptrs_in(fs, m).map(|p| u32::from(p.dev())).collect();
 

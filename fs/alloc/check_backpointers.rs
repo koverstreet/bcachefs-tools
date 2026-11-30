@@ -222,7 +222,7 @@ fn extents_to_reflink<'a>(t: &TransAttempt<'a, '_>, e1: &DupExtent<'_>, e2: &Dup
     // With room for the reflink_p make_extent_indirect() makes it, in place
     let mut k1_mut = t.bkey_reassemble_room(e1.k, size_of::<BkeyI<ReflinkP>>())?;
     {
-        let mut e = k1_mut.as_mut().arm::<Extents>().expect("an extent");
+        let mut e = k1_mut.reborrow().arm::<Extents>().expect("an extent");
         e.cut_front_in_place(fs, spos(p1.inode, e1.overlap.start, p1.snapshot));
         e.cut_back_in_place(spos(p1.inode, e1.overlap.end, p1.snapshot));
     }

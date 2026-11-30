@@ -1002,7 +1002,7 @@ fn write_index_default(op: &mut Op, mut flush: Option<&mut Option<Flush<'_>>>) -
             op.insert_keys.pop_front();
         } else {
             // an inline data key's cut shrinks it
-            op.insert_keys.shrink_front(|mut k| crate::data::extents::cut_front_s(fs, next, k.as_s()));
+            op.insert_keys.shrink_front(|k| crate::data::extents::cut_front_s(fs, next, k));
         }
 
         if op.insert_keys.is_empty() {

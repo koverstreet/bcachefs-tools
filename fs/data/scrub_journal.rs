@@ -18,7 +18,7 @@ use crate::data::extents_format::BtreePtrV2;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::{dev::DevsMask, damage, error::id, recovery::btree_lost_data};
 use crate::opts::InodeOpts;
-use crate::data::extents::{BkeyVExtents, Extents, ReadFlags};
+use crate::data::extents::{Extents, ReadFlags};
 use crate::data::moving::{key_sectors, MoveStats, Moving, MovingCtxt};
 use crate::data::ptrs::{extents_match, BkeyVPtrs, Ptrs};
 use crate::data::update_index::remap_bits;
@@ -485,7 +485,7 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_, '_>, r: &Repair) -> Result<Ou
      * same as data_update_index_update_key does.
      */
     let mut trimmed = t.bkey_reassemble(k)?;
-    if let Some(mut e) = trimmed.as_mut().arm::<Extents>() {
+    if let Some(mut e) = trimmed.reborrow().arm::<Extents>() {
         e.cut_front_in_place(fs, stashed.k.start_pos());
         e.cut_back_in_place(stashed.k.p);
     }

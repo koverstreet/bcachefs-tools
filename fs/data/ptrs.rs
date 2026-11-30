@@ -21,7 +21,7 @@
 use crate::alloc::disk_groups::Target;
 use crate::btree::bkey::{bkey_family, types_with, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, FamilyVal, InFamily, KeyState};
 use crate::btree::bkey_methods::SetError;
-use crate::btree::iter::{BtreeIter, TransAttempt, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, KeyCursor, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::checksum::NONCE_EXTENT;
 use crate::data::extents::{BkeyVExtents, ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::errcode::BchError;
@@ -51,7 +51,6 @@ mod read;
 mod ops;
 mod mask;
 
-pub use edit::BkeyVPtrsMut;
 pub(crate) use edit::extent_crc_append;
 pub use mask::{brand, Branded, PtrMask};
 pub use read::{dev_to_text, BkeyVRead, DevIoFailures, IoFailures};
@@ -284,15 +283,8 @@ pub trait PtrsEntries: BkeyVal {
     fn entry_range(k: BkeySC<'_, Self>) -> Range<usize>;
 }
 
-/// A value with pointers, Validated: how one of its pointers is dropped.
-pub trait PtrsBkey: PtrsEntries + BkeyVal<State = Validated> {
-    /// Drop the pointer at @at, and what was only its; a type whose entries
-    /// can't be dropped overrides it.
-    fn drop_ptr_noerror(k: BkeyS<'_, Self>, fs: &Fs, at: EntryPos) {
-        k.untyped().arm::<PtrsMut>().expect("dropping a pointer of a key whose entries can't be")
-            .drop_ptr_entries(fs, at);
-    }
-}
+/// A value with pointers, Validated.
+pub trait PtrsBkey: PtrsEntries + BkeyVal<State = Validated> {}
 
 /// The types whose extent entries run from their start[] to the value's end.
 macro_rules! entries_to_end {
@@ -319,15 +311,7 @@ impl<S: KeyState + InPlace> PtrsEntries for Stripe<S> {
     }
 }
 
-impl PtrsBkey for Stripe<Validated> {
-
-    /// A stripe's pointers are its blocks, which can't be dropped: one is made
-    /// to point nowhere, its dev MEMBER_INVALID - for fsck's repairs.
-    fn drop_ptr_noerror(mut k: BkeyS<'_, Self>, fs: &Fs, at: EntryPos) {
-        k.ptr_mut_at(fs, at).expect("a pointer at the position to drop")
-            .set_dev(MEMBER_INVALID as u8);
-    }
-}
+impl PtrsBkey for Stripe<Validated> {}
 
 bkey_family!(
     /// Any of the key types with pointers, BkeyTypeFlags::ptrs: a key armed to it -
@@ -352,13 +336,7 @@ macro_rules! ptrs_bkey {
         ptrs_bkey!(@entries $types, $typed, Validated; $($name),*);
         ptrs_bkey!(@entries $types, $typed, Unvalidated; $($name),*);
 
-        impl PtrsBkey for $family {
-            fn drop_ptr_noerror(k: BkeyS<'_, $family>, fs: &Fs, at: EntryPos) {
-                match k.typed() {
-                    $($typed::$name(k) => PtrsBkey::drop_ptr_noerror(k, fs, at),)*
-                }
-            }
-        }
+        impl PtrsBkey for $family {}
     };
     (@entries $types:ident, $typed:ident, $st:ident; $($name:ident),*) => {
         impl PtrsEntries for FamilyVal<$types, $st> {
@@ -585,83 +563,6 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
         })
     }
 
-    /// Drop the pointer at @at, as its type does - a stripe's can't be, and
-    /// is made to point nowhere.
-    fn drop_ptr_noerror(&mut self, fs: &Fs, at: EntryPos)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
-        <Self::V as PtrsBkey>::drop_ptr_noerror(self.as_s(), fs, at);
-    }
-
-    /// drop_ptr_noerror() - unless a pointer to its device has a stripe,
-    /// whose redundancy it keeps: then it's made to point nowhere, its dev
-    /// MEMBER_INVALID.
-    fn drop_ptr(&mut self, fs: &Fs, at: EntryPos)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
-        let dev = self.ptrs_decoded(fs).find(|p| p.pos == at)
-            .expect("a pointer at the position to drop").p.ptr.dev();
-        if self.ptrs_decoded(fs).any(|p| p.p.ptr.dev() == dev && p.p.has_ec) {
-            self.ptr_mut_at(fs, at).expect("a pointer at the position to drop")
-                .set_dev(MEMBER_INVALID as u8);
-        } else {
-            self.drop_ptr_noerror(fs, at);
-        }
-    }
-
-    /// drop_ptr_noerror() each pointer @cond picks, the walk restarted after
-    /// each.
-    fn drop_ptrs_noerror(&mut self, fs: &Fs, mut cond: impl FnMut(&DecodedPtr<'_>) -> bool)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
-        while let Some(at) = { let at = self.ptrs_decoded(fs).find(|p| cond(p)).map(|p| p.pos); at } {
-            self.drop_ptr_noerror(fs, at);
-        }
-    }
-
-    /// drop_ptrs_noerror(), with drop_ptr().
-    fn drop_ptrs(&mut self, fs: &Fs, mut cond: impl FnMut(&DecodedPtr<'_>) -> bool)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
-        while let Some(at) = { let at = self.ptrs_decoded(fs).find(|p| cond(p)).map(|p| p.pos); at } {
-            self.drop_ptr(fs, at);
-        }
-    }
-
-    /// Its pointers to @dev.
-    fn drop_device_noerror(&mut self, fs: &Fs, dev: u32)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
-        self.drop_ptrs_noerror(fs, |p| u32::from(p.p.ptr.dev()) == dev);
-    }
-
-    /// Its pointers to @dev, with drop_ptr().
-    fn drop_device(&mut self, fs: &Fs, dev: u32)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
-        self.drop_ptrs(fs, |p| u32::from(p.p.ptr.dev()) == dev);
-    }
-
-
-    /// Drop its cached pointer at @at, with a cached_ptr_drop event saying
-    /// @why: drop_cached_pointer_trace(). Not in a read-side section, as C's
-    /// is: the trace's printbuf allocates.
-    fn drop_cached_ptr(&mut self, fs: &Fs, at: EntryPos, why: &str)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
-        let k = self.as_sc();
-        let ptr = *self.ptrs_decoded(fs).find(|d| d.pos == at)
-            .expect("a cached pointer at the position to drop").ptr;
-
-        fs.event_add_trace(events::cached_ptr_drop, k.k.size.into(), |out| {
-            write!(out, "{why}\ndropping pointer\n  ");
-            extent_ptr_to_text(out, Some(fs), &ptr, &read_lock());
-            crate::prt!(out, "\nfrom:\n{}", k.to_text(fs));
-        });
-
-        self.drop_ptr_noerror(fs, at);
-    }
-
     /// The first of its cached pointers that shouldn't be, and why.
     fn cached_ptr_to_drop(&self, fs: &Fs, opts: &InodeOpts) -> Option<(EntryPos, &'static str)> {
         let rcu = read_lock();
@@ -676,10 +577,92 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
         None
     }
 
+    /// Whether it has a cached pointer that's stale.
+    fn has_stale_ptrs(&self, fs: &Fs) -> bool {
+        let rcu = read_lock();
+        self.ptrs(fs).any(|p| {
+            p.cached() != 0 &&
+                fs.dev_rcu(p.dev().into(), &rcu)
+                    .is_some_and(|ca| ca.ptr_stale(p, &rcu).is_some_and(|stale| stale > 0))
+        })
+    }
+}
+
+impl<K: BkeyV<V: PtrsEntries>> BkeyVPtrs for K {}
+
+/// Its pointers dropped, which shrinks it: in its room.
+impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
+    /// Drop the pointer at @at, and what was only its - but a stripe's
+    /// pointers are its blocks, which can't be dropped: one is made to point
+    /// nowhere, its dev MEMBER_INVALID - for fsck's repairs.
+    pub fn drop_ptr_noerror(&mut self, fs: &Fs, at: EntryPos) {
+        if let Some(mut k) = self.reborrow().into_any().arm::<PtrsMut>() {
+            k.drop_ptr_entries(fs, at);
+        } else {
+            self.ptr_mut_at(fs, at).expect("a pointer at the position to drop")
+                .set_dev(MEMBER_INVALID as u8);
+        }
+    }
+
+    /// drop_ptr_noerror() - unless a pointer to its device has a stripe,
+    /// whose redundancy it keeps: then it's made to point nowhere, its dev
+    /// MEMBER_INVALID.
+    pub fn drop_ptr(&mut self, fs: &Fs, at: EntryPos) {
+        let dev = self.ptrs_decoded(fs).find(|p| p.pos == at)
+            .expect("a pointer at the position to drop").p.ptr.dev();
+        if self.ptrs_decoded(fs).any(|p| p.p.ptr.dev() == dev && p.p.has_ec) {
+            self.ptr_mut_at(fs, at).expect("a pointer at the position to drop")
+                .set_dev(MEMBER_INVALID as u8);
+        } else {
+            self.drop_ptr_noerror(fs, at);
+        }
+    }
+
+    /// drop_ptr_noerror() each pointer @cond picks, the walk restarted after
+    /// each.
+    pub fn drop_ptrs_noerror(&mut self, fs: &Fs, mut cond: impl FnMut(&DecodedPtr<'_>) -> bool) {
+        while let Some(at) = { let at = self.ptrs_decoded(fs).find(|p| cond(p)).map(|p| p.pos); at } {
+            self.drop_ptr_noerror(fs, at);
+        }
+    }
+
+    /// drop_ptrs_noerror(), with drop_ptr().
+    pub fn drop_ptrs(&mut self, fs: &Fs, mut cond: impl FnMut(&DecodedPtr<'_>) -> bool) {
+        while let Some(at) = { let at = self.ptrs_decoded(fs).find(|p| cond(p)).map(|p| p.pos); at } {
+            self.drop_ptr(fs, at);
+        }
+    }
+
+    /// Its pointers to @dev.
+    pub fn drop_device_noerror(&mut self, fs: &Fs, dev: u32) {
+        self.drop_ptrs_noerror(fs, |p| u32::from(p.p.ptr.dev()) == dev);
+    }
+
+    /// Its pointers to @dev, with drop_ptr().
+    pub fn drop_device(&mut self, fs: &Fs, dev: u32) {
+        self.drop_ptrs(fs, |p| u32::from(p.p.ptr.dev()) == dev);
+    }
+
+
+    /// Drop its cached pointer at @at, with a cached_ptr_drop event saying
+    /// @why: drop_cached_pointer_trace(). Not in a read-side section, as C's
+    /// is: the trace's printbuf allocates.
+    pub fn drop_cached_ptr(&mut self, fs: &Fs, at: EntryPos, why: &str) {
+        let k = self.as_sc();
+        let ptr = *self.ptrs_decoded(fs).find(|d| d.pos == at)
+            .expect("a cached pointer at the position to drop").ptr;
+
+        fs.event_add_trace(events::cached_ptr_drop, k.k.size.into(), |out| {
+            write!(out, "{why}\ndropping pointer\n  ");
+            extent_ptr_to_text(out, Some(fs), &ptr, &read_lock());
+            crate::prt!(out, "\nfrom:\n{}", k.to_text(fs));
+        });
+
+        self.drop_ptr_noerror(fs, at);
+    }
+
     /// Drops the cached pointers it shouldn't have.
-    fn drop_extra_cached_ptrs(&mut self, fs: &Fs, opts: &InodeOpts)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
+    pub fn drop_extra_cached_ptrs(&mut self, fs: &Fs, opts: &InodeOpts) {
         while let Some((at, why)) = self.cached_ptr_to_drop(fs, opts) {
             self.drop_cached_ptr(fs, at, why);
         }
@@ -692,9 +675,7 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
     /// XXX: C's - if a walk dropped the pointer itself, C dereferences NULL
     /// where this panics; only cached pointers are dropped, and the callers
     /// pass pointers that aren't.
-    fn set_cached(&mut self, fs: &Fs, opts: &InodeOpts, dev: u32)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
+    pub fn set_cached(&mut self, fs: &Fs, opts: &InodeOpts, dev: u32) {
         // C's pointer to it, forgotten once a drop moves the entries
         let mut ptr_known = true;
 
@@ -743,21 +724,9 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
         }
     }
 
-    /// Whether it has a cached pointer that's stale.
-    fn has_stale_ptrs(&self, fs: &Fs) -> bool {
-        let rcu = read_lock();
-        self.ptrs(fs).any(|p| {
-            p.cached() != 0 &&
-                fs.dev_rcu(p.dev().into(), &rcu)
-                    .is_some_and(|ca| ca.ptr_stale(p, &rcu).is_some_and(|stale| stale > 0))
-        })
-    }
-
     /// Its stale cached pointers dropped - and its cached pointers to devices
     /// that aren't there, which has_stale_ptrs() doesn't count:
-    fn drop_stale_ptrs(&mut self, fs: &Fs)
-    where Self: BkeyVMut, Self::V: PtrsBkey
-    {
+    pub fn drop_stale_ptrs(&mut self, fs: &Fs) {
         let rcu = read_lock();
         self.drop_ptrs_noerror(fs, |d| {
             d.ptr.cached() != 0 &&
@@ -766,8 +735,6 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsEntries> {
         });
     }
 }
-
-impl<K: BkeyV<V: PtrsEntries>> BkeyVPtrs for K {}
 
 /// Why @d shouldn't be cached, if it's a cached pointer - @have_cached if one
 /// before it is: maybe_drop_cached_ptr()'s tests. A bucket its device doesn't

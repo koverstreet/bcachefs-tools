@@ -35,7 +35,7 @@ use crate::data::ec::stripe_new_reuse::{init_new_stripe_from_old, OldRead, Reuse
 use crate::data::ec::stripe_new_tasks::old_stripe_carry;
 use crate::data::ec::update::{block_for_each_extent, Extent};
 use crate::data::moving::Moving;
-use crate::data::ptrs::{extent_nonce, ptr_eq, BkeyVPtrs, BkeyVPtrsMut, Ptrs, PtrsMut};
+use crate::data::ptrs::{extent_nonce, ptr_eq, BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::get_io_opts;

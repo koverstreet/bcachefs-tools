@@ -571,7 +571,7 @@ fn indirect_extent_missing_error(
             new_end.offset   -= live.end.saturating_sub(missing.end);
 
             let overlap = "the missing range overlaps the live range";
-            new.as_mut().arm::<Extents>().expect("a reflink_p is an extent")
+            new.reborrow().into_any().arm::<Extents>().expect("a reflink_p is an extent")
                 .cut_front(fs, new_start).expect(overlap)
                 .cut_back(new_end).expect(overlap);
 

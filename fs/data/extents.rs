@@ -9,7 +9,7 @@ use crate::btree::bkey::{bkey_ge, bkey_gt, bkey_le, bkey_lt, types_with, AllType
     ByFlag, FamilyTypes, FamilyVal, InFamily, KeyState, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut,
     AnyKeySC, BkeyI, BkeyOps};
 use crate::btree::trigger::Trigger;
-use crate::btree::iter::NoRoom;
+use crate::btree::iter::{KeyCursor, NoRoom, TransBkey};
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
     CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
 use crate::data::reflink_format::ReflinkP;
@@ -191,15 +191,8 @@ impl Bkey {
     }
 }
 
-/*
- * A cut that leaves nothing - which makes the key a size 0 deletion - gives
- * back None, not an empty extent: what's left isn't to be inserted, and the
- * caller branches on it. One that leaves anything leaves its type, so it's
- * still an extent.
- */
-
-/// What a key does as an extent, in whichever form it's held: any key's
-/// unwritten and reservation tests, and an extent's cuts - one armed to Extents.
+/// What a key does as an extent, in whichever form it's held: its unwritten
+/// and reservation tests.
 pub trait BkeyVExtents: BkeyV {
     /// Whether it has space allocated and not yet written: an unwritten
     /// pointer.
@@ -216,19 +209,27 @@ pub trait BkeyVExtents: BkeyV {
     {
         self.k().key_type() == BkeyType::reservation || self.extent_is_unwritten(fs)
     }
+}
 
+impl<K: BkeyV> BkeyVExtents for K {}
+
+/*
+ * A cut that leaves nothing - which makes the key a size 0 deletion - gives
+ * back None, not an empty extent: what's left isn't to be inserted, and the
+ * caller branches on it. One that leaves anything leaves its type, so it's
+ * still an extent.
+ */
+
+/// An extent's cuts, which shrink it: in its room.
+impl<C: KeyCursor> TransBkey<'_, '_, Extents, C> {
     /// Cut to start at @where_: cut_front_s().
-    fn cut_front(mut self, fs: &Fs, where_: Bpos) -> Option<Self>
-    where Self: BkeyVMut<V = Extents>
-    {
+    pub fn cut_front(mut self, fs: &Fs, where_: Bpos) -> Option<Self> {
         self.cut_front_in_place(fs, where_);
         (self.k().size != 0).then_some(self)
     }
 
     /// Cut to end at @where_: cut_back_s().
-    fn cut_back(mut self, where_: Bpos) -> Option<Self>
-    where Self: BkeyVMut<V = Extents>
-    {
+    pub fn cut_back(mut self, where_: Bpos) -> Option<Self> {
         self.cut_back_in_place(where_);
         (self.k().size != 0).then_some(self)
     }
@@ -238,10 +239,7 @@ pub trait BkeyVExtents: BkeyV {
     /// into its data, a reflink_p's idx, inline data dropped - and a cut that
     /// leaves nothing makes it a deletion. The u64s its value gives up are
     /// zeroed. cut_front_s().
-    fn cut_front_in_place(&mut self, fs: &Fs, where_: Bpos)
-    where Self: BkeyVMut<V = Extents>
-    {
-
+    pub fn cut_front_in_place(&mut self, fs: &Fs, where_: Bpos) {
         let mut k = self.as_s().untyped();
         if bkey_le(where_, k.k.start_pos()) {
             return;
@@ -307,16 +305,13 @@ pub trait BkeyVExtents: BkeyV {
             _ => {}
         }
 
-        shrink_val(k, new_val_u64s);
+        self.shrink_val(new_val_u64s);
     }
 
     /// Cut to end at @where_, if it ends after it - inline data past it
     /// dropped - and a cut that leaves nothing makes it a deletion. The u64s
     /// its value gives up are zeroed. cut_back_s().
-    fn cut_back_in_place(&mut self, where_: Bpos)
-    where Self: BkeyVMut<V = Extents>
-    {
-
+    pub fn cut_back_in_place(&mut self, where_: Bpos) {
         let k = self.as_s().untyped();
         if bkey_ge(where_, k.k.p) {
             return;
@@ -338,34 +333,29 @@ pub trait BkeyVExtents: BkeyV {
             new_val_u64s = (off + d.data.len().min((k.k.size as usize) << 9)) / size_of::<u64>();
         }
 
-        shrink_val(k, new_val_u64s);
+        self.shrink_val(new_val_u64s);
+    }
+
+    /// Its value made @val_u64s long, the u64s past it zeroed: a cut's end.
+    /// It never grows.
+    fn shrink_val(&mut self, val_u64s: usize) {
+        let have = self.k().val_u64s();
+        assert!(val_u64s <= have, "a cut growing its key's value, {have} to {val_u64s} u64s");
+        self.set_val_u64s(val_u64s).expect("a key shrunk, in its room");
     }
 }
 
-impl<K: BkeyV> BkeyVExtents for K {}
-
-/// @k's value made @val_u64s long, the u64s past it zeroed: a cut's end. It
-/// never grows.
-fn shrink_val(mut k: BkeyS<'_>, val_u64s: usize) {
-    let val = k.val_bytes_mut();
-    let bytes = val_u64s * size_of::<u64>();
-    assert!(bytes <= val.len(), "a cut growing its key's value, {} to {bytes} bytes", val.len());
-
-    val[bytes..].fill(0);
-    k.k.set_val_bytes(bytes);
-}
-
 /// The change in @k's u64s, never above 0.
-pub fn cut_front_s(c: &Fs, where_: Bpos, k: BkeyS<'_>) -> i32 {
-    let u64s = i32::from(k.k.u64s);
+pub fn cut_front_s(c: &Fs, where_: Bpos, k: TransBkey<'_, '_, FamilyVal<AllTypes>, impl KeyCursor>) -> i32 {
+    let u64s = i32::from(k.k().u64s);
     let mut k = k.arm::<Extents>().expect("cutting a key an extents btree can't hold");
     k.cut_front_in_place(c, where_);
     i32::from(k.k().u64s) - u64s
 }
 
 /// The change in @k's u64s, never above 0.
-pub fn cut_back_s(where_: Bpos, k: BkeyS<'_>) -> i32 {
-    let u64s = i32::from(k.k.u64s);
+pub fn cut_back_s(where_: Bpos, k: TransBkey<'_, '_, FamilyVal<AllTypes>, impl KeyCursor>) -> i32 {
+    let u64s = i32::from(k.k().u64s);
     let mut k = k.arm::<Extents>().expect("cutting a key an extents btree can't hold");
     k.cut_back_in_place(where_);
     i32::from(k.k().u64s) - u64s
