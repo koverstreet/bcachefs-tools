@@ -146,9 +146,8 @@ impl<'f> NodeBuf<'f> {
         self.node.as_mut().expect("a scan's node, until it's put back")
     }
 
-    fn bytes(&mut self, bytes: usize) -> &mut [u8] {
-        let data = self.node().locked().contents_mut().bufs.data_ptr();
-        unsafe { core::slice::from_raw_parts_mut(data.cast::<u8>(), bytes) }
+    fn with_bytes<R>(&mut self, bytes: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
+        f(&mut plain_bytes_mut(self.node().locked().contents_mut().bufs.data_mut())[..bytes])
     }
 }
 
@@ -193,8 +192,8 @@ impl<'f> DevScan<'f> {
 
         let submit_time = local_clock();
         // remapped each read: read_done swaps the node's buffer
-        let ret = bio.remap_read(buf.bytes(bytes))
-            .expect("a node's buffer, into a bio with a bvec for each of its pages").submit_wait(ca.bdev(), offset);
+        let ret = buf.with_bytes(bytes, |b| bio.remap_read(b)
+            .expect("a node's buffer, into a bio with a bvec for each of its pages").submit_wait(ca.bdev(), offset));
         ca.account_io_completion(MemberErrorType::read, submit_time, ret.is_ok());
         ret
     }
@@ -221,7 +220,7 @@ impl<'f> DevScan<'f> {
 
             let nonce = bn.keys.nonce(0);
             let (flags, keys) = (offset_of!(Head<btree_node>, flags), offset_of!(Head<btree_node>, keys));
-            let _ = fs.encrypt(csum_type, nonce, &mut self.buf.bytes(keys)[flags..]);
+            let _ = self.buf.with_bytes(keys, |b| fs.encrypt(csum_type, nonce, &mut b[flags..]));
         }
 
         let bn = self.buf.node().held().contents().data();
