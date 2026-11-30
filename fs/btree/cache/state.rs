@@ -14,7 +14,7 @@ use crate::fs::Fs;
 use crate::locking::{six::{six_lock_counts, six_lock_wakeup_all, SixLockType}, Guard as _};
 use crate::os::kernel::is_vmalloc_addr;
 use crate::prt;
-use crate::util::{hash::GoldenRatio, rcu::read_lock};
+use crate::util::{hash::GoldenRatio, projections::VolatileWriter, rcu::read_lock};
 
 pub(crate) type NodeTable = Cuckoo<Entry<BtreeNode>, GoldenRatio>;
 
@@ -54,6 +54,61 @@ fn node_pinned(lists: &BtreeCacheLists, b: &BtreeNode) -> bool {
         lists.pinned_nodes_end >= pos
 }
 
+/*
+ * The lists: a node is the cache's, freed only at exit, off them - and on at
+ * most one, the one its state and its pinned flag say, all of them here
+ * behind bc->lock. So moving one between them keeps every list's promise.
+ */
+impl BtreeCacheGuard<'_> {
+    /// The live list of nodes dirty or clean, pinned or not.
+    pub(crate) fn live_list(&mut self, dirty: bool, pinned: bool) -> &mut BtreeNodeList {
+        let l = &mut self.live[pinned as usize];
+        if dirty { &mut l.dirty } else { &mut l.clean }
+    }
+
+    /// The count of nodes in @state, pinned or not: none for FREED and NONE.
+    fn nr(&mut self, state: State, pinned: bool) -> Option<&VolatileWriter<usize>> {
+        let p = self.published();
+        match state {
+            State::CLEAN    => Some(&p.live_nr[pinned as usize].nr_clean),
+            State::DIRTY    => Some(&p.live_nr[pinned as usize].nr_dirty),
+            State::FREEABLE => Some(&p.nr_freeable),
+            State::FREED | State::NONE => None,
+        }
+    }
+
+    /// @b in @to, pinned or not: off the list its state and pinned flag had
+    /// it on, onto that one's - the counts with it.
+    pub(crate) fn set_node_state(&mut self, b: &BtreeNode, to: State, pinned: bool) {
+        let (from, was_pinned) = (b.cache_state(self), b.flags.pinned());
+        b.flags.set_pinned(pinned);
+        b.set_cache_state(self, to);
+
+        if let Some(nr) = self.nr(from, was_pinned) {
+            nr.set(nr.get() - 1);
+        }
+        if let Some(nr) = self.nr(to, pinned) {
+            nr.set(nr.get() + 1);
+        }
+
+        let pcpu = b.c.lock.six().readers.allocated();
+        let (list, front) = match to {
+            State::CLEAN | State::DIRTY => (Some(self.live_list(to == State::DIRTY, pinned)), false),
+            State::FREEABLE => (Some(&mut self.freeable), true),
+            State::FREED    => (Some(if pcpu { &mut self.freed_pcpu } else { &mut self.freed_nonpcpu }), true),
+            State::NONE     => (None, false),
+        };
+        unsafe {
+            BtreeNodeList::unlink(b);
+            match list {
+                Some(l) if front => l.push_front(b),
+                Some(l)          => l.push_back(b),
+                None             => {}
+            }
+        }
+    }
+}
+
 /* Cache state transitions — see DOC(btree-node-cache). */
 
 pub(super) fn state_hashed(state: State) -> bool {
@@ -69,7 +124,7 @@ impl Fs {
                                                      mut new: State) -> Result<(), BchError> {
         let bc = &self.btree.cache;
         let old = b.cache_state(lists);
-        let mut pinned = b.flags.pinned() as usize;
+        let mut pinned = b.flags.pinned();
         let mut ret = Ok(());
         let data = unsafe { (*b.contents.data_ptr()).bufs.data };
 
@@ -109,9 +164,7 @@ impl Fs {
 
         let hashed_delta = state_hashed(new) as i32 - state_hashed(old) as i32;
         if hashed_delta > 0 {
-            let p = node_pinned(lists, b);
-            b.flags.set_pinned(p);
-            pinned = p as usize;
+            pinned = node_pinned(lists, b);
 
             b.set_hash_val(lists, node_key_hash_val(&b.key_peek()));
             ret = match bc.table.insert_new(unsafe { Entry::new(NonNull::from(b)) }) {
@@ -158,61 +211,21 @@ impl Fs {
             lists.nr_vmalloc -= is_vmalloc_addr(data) as usize;
         }
 
-        /* Undo current state's bookkeeping. */
-        match old {
-            State::CLEAN => {
-                let nr = &lists.published().live_nr[pinned].nr_clean;
-                nr.set(nr.get() - 1);
-            }
-            State::DIRTY => {
-                let nr = &lists.published().live_nr[pinned].nr_dirty;
-                nr.set(nr.get() - 1);
-            }
-            State::FREEABLE => {
-                let nr = &lists.published().nr_freeable;
-                nr.set(nr.get() - 1);
-            }
-            State::FREED | State::NONE => {}
-        }
-
-        unsafe { BtreeNodeList::unlink(b) };
-
-        /* Attach to target state. */
         match new {
-            State::NONE => {}
-            State::CLEAN => {
-                let nr = &lists.published().live_nr[pinned].nr_clean;
-                nr.set(nr.get() + 1);
-                unsafe { lists.live[pinned].clean.push_back(b) };
-            }
-            State::DIRTY => {
-                let nr = &lists.published().live_nr[pinned].nr_dirty;
-                nr.set(nr.get() + 1);
-                unsafe { lists.live[pinned].dirty.push_back(b) };
-            }
             State::FREEABLE => {
                 assert!(!b.flags.permanent(), "a permanent node made freeable");
                 assert!(!data.is_null(), "a node with no buffer made freeable");
-                let nr = &lists.published().nr_freeable;
-                nr.set(nr.get() + 1);
-                unsafe { lists.freeable.push_front(b) };
             }
             State::FREED => {
                 assert!(!b.flags.permanent(), "a permanent node freed");
                 assert!(data.is_null(), "a node freed with its buffer");
-                let freed = if b.c.lock.six().readers.allocated() {
-                    &mut lists.freed_pcpu
-                } else {
-                    &mut lists.freed_nonpcpu
-                };
-                unsafe { freed.push_front(b) };
             }
+            _ => {}
         }
+        lists.set_node_state(b, new, pinned);
 
         bc.update_throttle();
         bc.nr_in_flight_wait.wake();
-
-        b.set_cache_state(lists, new);
         ret
     }
 

@@ -3,7 +3,7 @@
 use core::ops::{ControlFlow, RangeInclusive};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{POS_MIN, SPOS_MAX};
-use crate::btree::cache::BtreeNodeCacheState;
+use crate::btree::cache::{state::state_hashed, BtreeNodeCacheState, BtreeNodeList};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeTrans};
 use crate::btree::node::BtreeNode;
 use crate::errcode::BchError;
@@ -103,17 +103,10 @@ impl BtreeCachePins<'_> {
         let mut lists = self.0.btree.cache.lock.lock();
         lists.pinned_nodes_mask = [0; 2];
 
-        let [unpinned, pinned] = &mut lists.live;
-        for (from, to) in [(&mut pinned.clean, &mut unpinned.clean), (&mut pinned.dirty, &mut unpinned.dirty)] {
-            from.iter().for_each(|b| b.flags.set_pinned(false));
-            unsafe { to.append(from) };
+        for state in [BtreeNodeCacheState::CLEAN, BtreeNodeCacheState::DIRTY] {
+            BtreeNodeList::drain(&mut lists, |l| l.live_list(state == BtreeNodeCacheState::DIRTY, true),
+                                 |l, b| l.set_node_state(b, state, false));
         }
-
-        let nr = &lists.published().live_nr;
-        nr[0].nr_clean.set(nr[0].nr_clean.get() + nr[1].nr_clean.get());
-        nr[0].nr_dirty.set(nr[0].nr_dirty.get() + nr[1].nr_dirty.get());
-        nr[1].nr_clean.set(0);
-        nr[1].nr_dirty.set(0);
     }
 }
 
@@ -125,29 +118,13 @@ impl Fs {
         if is_root || b.flags.pinned() {
             return;
         }
-        b.flags.set_pinned(true);
-
-        let dirty = match b.cache_state(&lists) {
-            BtreeNodeCacheState::CLEAN => false,
-            BtreeNodeCacheState::DIRTY => true,
-            _ => return,
-        };
-
-        let [unpinned, pinned] = &mut lists.live;
-        let (from, to) = if dirty {
-            (&mut unpinned.dirty, &mut pinned.dirty)
+        /* pinning picks a live node's list; any other's is its state's alone */
+        let state = b.cache_state(&lists);
+        if state_hashed(state) {
+            lists.set_node_state(b, state, true);
         } else {
-            (&mut unpinned.clean, &mut pinned.clean)
-        };
-        unsafe {
-            from.remove(b);
-            to.push_back(b);
+            b.flags.set_pinned(true);
         }
-
-        let [n0, n1] = &lists.published().live_nr;
-        let (n0, n1) = if dirty { (&n0.nr_dirty, &n1.nr_dirty) } else { (&n0.nr_clean, &n1.nr_clean) };
-        n0.set(n0.get() - 1);
-        n1.set(n1.get() + 1);
     }
 }
 

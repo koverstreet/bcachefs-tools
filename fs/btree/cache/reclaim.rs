@@ -223,10 +223,7 @@ impl Fs {
             for _ in 0..bc.lock.live_nr[i].nr_dirty.get() {
                 let Some(b) = dirty.first().map(|b| unsafe { cached_node(self, b) }) else { break };
 
-                unsafe {
-                    dirty.remove(b);
-                    dirty.push_back(b);
-                }
+                dirty.rotate();
 
                 let f = b.flags.load();
                 if f.dirty() && !f.will_make_reachable() && !f.write_blocked() && !f.prev_write_blocked() {

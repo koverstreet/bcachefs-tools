@@ -18,7 +18,7 @@
 //!
 //! - Holding the list is holding a &List or &mut List: one lives in a
 //!   Locked<R, List<T, OFFSET>>. Walking it with a cursor, draining it, and
-//!   reordering it - sort() - are safe.
+//!   reordering it - sort(), rotate() - are safe.
 //! - An item is live, and doesn't move, while it's on the list, and after
 //!   it's taken off until the list's lock is next released: its owner takes
 //!   the lock before freeing it. So a cursor can take an item off and still
@@ -315,6 +315,18 @@ impl<T, const OFFSET: usize> List<T, OFFSET> {
                 Self::item(first)
             };
             body(&mut *owner, item);
+        }
+    }
+
+    /// Its first item moved to the end: list_rotate_left().
+    pub fn rotate(&mut self) {
+        if self.is_empty() {
+            return;
+        }
+        let first = self.head.next.get();
+        unsafe {
+            (*first).del_init();
+            self.head.add_tail(&*first);
         }
     }
 
