@@ -20,7 +20,7 @@
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeySC, KeyState, ValidateFlags, BkeyValidateFrom};
-use crate::util::vstructs::{cast_plain, plain_bytes, InPlace, State, Unvalidated};
+use crate::util::vstructs::{cast_plain, plain_bytes, InPlace, Unvalidated, Validated};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey_methods::{self, SetError, SetKey};
 use crate::format::Val;
@@ -32,8 +32,7 @@ use crate::typeinfo::AccessError;
 use crate::types::{Le32, Le64};
 use crate::util::os_str::{OsStr, OsStrExt};
 use crate::util::Printbuf;
-use core::mem::offset_of;
-use cstruct_macros::{bitfield, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
+use cstruct_macros::{bitfield, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, BitfieldMembers};
 use nestify::nest;
 use zerocopy::byteorder::little_endian as le;
 
@@ -50,8 +49,8 @@ use zerocopy::byteorder::little_endian as le;
  * collision:
  */
 nest! {
+    #[whole(tail = name_block: [u8], bkey)]
     #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]*
-    #[sized_val]
     #[derive(BitfieldMembers)]
     #[repr(C, align(8))]
     pub struct Dirent {
@@ -84,24 +83,55 @@ nest! {
             d_casefold: u1,
         },
 
-        #>[repr(C, packed)]
-        #>[derive(Plain)]
-        pub name_block: pub union DirentNameBlock {
-            #>[repr(C)]
-            #>[derive(Plain)]
-            pub d_cf_name_block: pub struct DirentCfNameBlock {
-                pub d_pad: u8,
-                /*
-                 * C's padding, for __le16's alignment: zerocopy's le::U16 has
-                 * none. The block's __packed is the member's, not its type's.
-                 */
-                pub __d_name_len_align: u8,
-                pub d_name_len: le::U16,
-                pub d_cf_name_len: le::U16,
-                pub d_names: [u8; 0],
-            },
-        },
+        /*
+         * C's name block: a union of d_name[] and, with d_casefold set,
+         * d_cf_name_block - the arms of DirentNames.
+         */
+        pub name_block: [u8; 0],
     }
+}
+
+// A dirent's name block by d_casefold: the name alone, or the names'
+// lengths, then the name and its casefolded form.
+tagged_union! {
+    in crate::posix::dirent_format;
+    #[storage(crate::posix::dirent_format::Dirent)]
+    #[tag(by crate::posix::dirent_format::dirent_casefold: u8)]
+    #[size(header)]
+    pub enum DirentNames {
+        plain(crate::posix::dirent_format::DirentPlain) = 0,
+        casefold(crate::posix::dirent_format::DirentCf) = 1,
+    }
+}
+
+pub fn dirent_casefold<S: InPlace>(d: &Dirent<S>) -> u8 {
+    d.d_casefold()
+}
+
+/// The name block of a dirent whose name isn't casefolded: d_name, NUL
+/// padded to the end of the value.
+#[whole(tail = d_name: [u8])]
+#[repr(C)]
+#[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
+pub struct DirentPlain {
+    pub d_name: [u8; 0],
+}
+
+/// A casefolded dirent's: C's d_cf_name_block - the names' lengths, then the
+/// name and its casefolded form, d_names[].
+#[whole(tail = d_names: [u8])]
+#[repr(C)]
+#[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
+pub struct DirentCf {
+    pub d_pad: u8,
+    /*
+     * C's padding, for __le16's alignment: zerocopy's le::U16 has
+     * none. The block's __packed is the member's, not its type's.
+     */
+    pub __d_name_len_align: u8,
+    pub d_name_len: le::U16,
+    pub d_cf_name_len: le::U16,
+    pub d_names: [u8; 0],
 }
 
 pub const DT_SUBVOL: u32 = 16;
@@ -119,7 +149,7 @@ pub enum DirentTarget {
     Subvol { child: u32, parent: u32 },
 }
 
-impl<S: State> Dirent<S> {
+impl<S: InPlace> Dirent<S> {
     /// The inode number the dirent points at. Meaningless for a DT_SUBVOL
     /// dirent, which keeps subvolume IDs in the same space.
     pub fn d_inum(&self) -> u64 {
@@ -140,7 +170,7 @@ impl<S: State> Dirent<S> {
     }
 }
 
-impl Dirent {
+impl Dirent<Validated> {
     /// Set the subvolume a DT_SUBVOL dirent lives in.
     pub fn set_parent_subvol(&mut self, subvol: u32) {
         assert_eq!(self.d_type() as u32, DT_SUBVOL);
@@ -176,11 +206,28 @@ impl<'k> DirentName<'k> {
     }
 }
 
-/// Where the name block starts: d_name, or for a casefolded dirent
-/// d_cf_name_block.d_names, past the lengths.
-pub(super) const D_NAME_OFFSET:  usize = offset_of!(Dirent, name_block);
-pub(super) const D_NAMES_OFFSET: usize = D_NAME_OFFSET +
-    offset_of!(DirentCfNameBlock, d_names);
+/// How much of @names, a name block's tail, is short of the NUL padding at
+/// the end of the value. Padding is to a u64, so it's only ever in the last
+/// one; on a damaged key it can reach back past the start of @names - C's
+/// unsigned arithmetic wraps there, and empty names are what it means.
+fn unpadded(names: &[u8]) -> usize {
+    let last = &names[names.len().saturating_sub(8)..];
+    names.len() - last.iter().rev().take_while(|&&b| b == 0).count()
+}
+
+/// A dirent made one arm or the other - d_casefold set as it chooses - to
+/// write its names.
+impl<S: InPlace> Dirent<S> {
+    pub fn plain_mut(&mut self) -> &mut DirentPlain<S> {
+        self.set_d_casefold(0);
+        self.arm_mut().expect("a plain dirent, as just made")
+    }
+
+    pub fn casefold_mut(&mut self) -> &mut DirentCf<S> {
+        self.set_d_casefold(1);
+        self.arm_mut().expect("a casefolded dirent, as just made")
+    }
+}
 
 /// A dirent's name block as an unvalidated value describes it, for validate
 /// and to_text - see the top of the file. The lengths are as stored, and
@@ -199,26 +246,15 @@ pub struct RawNames<'k> {
 impl<'k> RawNames<'k> {
     /// @k's, a dirent in any state.
     pub fn new<S: KeyState + InPlace>(k: BkeySC<'k, Dirent<S>>) -> Self {
-        let d = k.v();
-        let v = k.val_bytes();
-        let casefold = d.d_casefold() != 0;
-
-        let start = if casefold { D_NAMES_OFFSET } else { D_NAME_OFFSET };
-        let block = &v[start..];
-        // Padding is to a u64, so it's only ever in the last one. On a
-        // damaged key it can reach back past the start of the block: C's
-        // unsigned arithmetic wraps there, and an empty block is what it means.
-        let padding = v[v.len() - 8..].iter().rev().take_while(|&&b| b == 0).count();
-        let block_len = block.len().saturating_sub(padding);
-
-        let (name_len, cf_len) = if casefold {
-            let cf = cast_plain::<DirentCfNameBlock>(&v[D_NAME_OFFSET..]).expect("a dirent's name block");
-            (cf.d_name_len.get() as usize, cf.d_cf_name_len.get() as usize)
-        } else {
-            (block_len, 0)
+        let (block, lens) = match k.v().typed().expect("a dirent's arm, as either d_casefold has one") {
+            DirentNamesRef::plain(p) => (&p.d_name[..], None),
+            DirentNamesRef::casefold(c) =>
+                (&c.d_names[..], Some((c.d_name_len.get() as usize, c.d_cf_name_len.get() as usize))),
         };
+        let block_len = unpadded(block);
+        let (name_len, cf_len) = lens.unwrap_or((block_len, 0));
 
-        RawNames { block, block_len, casefold, name_len, cf_len }
+        RawNames { block, block_len, casefold: lens.is_some(), name_len, cf_len }
     }
 
     /// The name, if it's within the value.
@@ -417,6 +453,6 @@ fn set_name<'p>(k: &mut SetKey, fs: &Fs, val: &'p str) -> Result<(), SetError<'p
     // Only cf_encoding is read, and None means not casefolded:
     let hash_info = ::pin_init::zeroed::<HashInfo>();
     let k = (&mut **k).arm::<Dirent>().expect("a dirent");
-    super::dirent::init_name(fs, k, &hash_info, OsStr::from_bytes(val.as_bytes()), None)
+    super::dirent::init_name(fs, k.into(), &hash_info, OsStr::from_bytes(val.as_bytes()), None)
         .map_err(|_| SetError::BadName { val })
 }

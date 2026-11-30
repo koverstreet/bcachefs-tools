@@ -22,12 +22,9 @@ pub enum RenameMode {
 
 pub use super::dirent_format::{d_type_str, set_field, DirentName, DirentTarget, RawNames};
 use crate::btree::bkey::prelude::*;
-use super::dirent_format::D_NAME_OFFSET;
-#[cfg(CONFIG_UNICODE)]
-use super::dirent_format::D_NAMES_OFFSET;
-use crate::util::vstructs::cast_plain_mut;
 
-use crate::btree::bkey::{pos, spos, BKEY_U64S, BkeyI, BkeyS, BkeySC, KeyState};
+use crate::btree::bkey::{pos, spos, BKEY_U64S, BkeyS, BkeySC, KeyState};
+use crate::util::vstructs::{InPlace, Validated};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, TransAttempt, TransBkey,
@@ -35,8 +32,7 @@ use crate::btree::iter::{
 };
 use crate::c;
 use crate::posix::{dirent_format, inode};
-use crate::posix::dirent_format::{DIRENT_NAME_MAX, DT_SUBVOL, DirentCfNameBlock,
-    DirentSubvol, bch_dirent_target};
+use crate::posix::dirent_format::{DIRENT_NAME_MAX, DT_SUBVOL, DirentSubvol, bch_dirent_target};
 use crate::posix::inode::InodeUnpacked;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{Errcode, BchError};
@@ -53,8 +49,8 @@ use core::ops::ControlFlow;
 /// btree has.
 #[derive(Clone, Copy)]
 pub struct Dirent<'k> {
-    k:     BkeySC<'k, dirent_format::Dirent>,
-    v:     &'k dirent_format::Dirent,
+    k:     BkeySC<'k, dirent_format::Dirent<Validated>>,
+    v:     &'k dirent_format::Dirent<Validated>,
     names: DirentName<'k>,
 }
 
@@ -64,9 +60,9 @@ impl<'k> Dirent<'k> {
         k.arm::<dirent_format::Dirent>().map(Dirent::from)
     }
 
-    pub fn k(&self) -> BkeySC<'k, dirent_format::Dirent> { self.k }
+    pub fn k(&self) -> BkeySC<'k, dirent_format::Dirent<Validated>> { self.k }
 
-    pub fn v(&self) -> &'k dirent_format::Dirent { self.v }
+    pub fn v(&self) -> &'k dirent_format::Dirent<Validated> { self.v }
 
     pub fn d_type(&self) -> u8 { self.v.d_type() }
 
@@ -81,8 +77,8 @@ impl<'k> Dirent<'k> {
     pub fn lookup_name(&self) -> &'k OsStr { self.names.lookup_name() }
 }
 
-impl<'k> From<BkeySC<'k, dirent_format::Dirent>> for Dirent<'k> {
-    fn from(k: BkeySC<'k, dirent_format::Dirent>) -> Self {
+impl<'k> From<BkeySC<'k, dirent_format::Dirent<Validated>>> for Dirent<'k> {
+    fn from(k: BkeySC<'k, dirent_format::Dirent<Validated>>) -> Self {
         let v = k.v();
         let names = RawNames::new(k).names()
             .expect("dirent names within the value, as validate checked");
@@ -108,20 +104,20 @@ impl HashTable for Dirents {
         hash(info, key)
     }
 
-    fn hash_bkey(info: &HashInfo, k: BkeySC<'_, dirent_format::Dirent>) -> u64 {
+    fn hash_bkey(info: &HashInfo, k: BkeySC<'_, dirent_format::Dirent<Validated>>) -> u64 {
         hash(info, Dirent::from(k).lookup_name())
     }
 
-    fn matches(k: BkeySC<'_, dirent_format::Dirent>, key: &OsStr) -> bool {
+    fn matches(k: BkeySC<'_, dirent_format::Dirent<Validated>>, key: &OsStr) -> bool {
         Dirent::from(k).lookup_name() == key
     }
 
-    fn same_name(a: BkeySC<'_, dirent_format::Dirent>, b: BkeySC<'_, dirent_format::Dirent>) -> bool {
+    fn same_name(a: BkeySC<'_, dirent_format::Dirent<Validated>>, b: BkeySC<'_, dirent_format::Dirent<Validated>>) -> bool {
         Dirent::from(a).lookup_name() == Dirent::from(b).lookup_name()
     }
 
     /// A subvolume's dirent lists only in its parent subvolume.
-    fn is_visible(inum: SubvolInum, k: BkeySC<'_, dirent_format::Dirent>) -> bool {
+    fn is_visible(inum: SubvolInum, k: BkeySC<'_, dirent_format::Dirent<Validated>>) -> bool {
         match Dirent::from(k).target() {
             DirentTarget::Subvol { parent, .. } => u64::from(parent) == inum.subvol,
             DirentTarget::Inode(_)              => true,
@@ -140,13 +136,13 @@ pub fn hash(info: &HashInfo, name: &OsStr) -> u64 {
 /// A dirent key at @pos with room for any name, to be filled in with
 /// copy_target() and init_name().
 pub fn alloc_max<'a, 't>(t: &TransAttempt<'a, 't>, pos: Bpos)
-    -> Result<TransBkey<'a, 't, dirent_format::Dirent>, BchError>
+    -> Result<TransBkey<'a, 't, dirent_format::Dirent<Validated>>, BchError>
 {
     t.bkey_alloc_init::<dirent_format::Dirent>(u8::MAX as usize - BKEY_U64S, pos)
 }
 
 /// Point @dst at what @src points at: as dirent_copy_target().
-pub fn copy_target(dst: &mut TransBkey<'_, '_, dirent_format::Dirent>, src: Dirent<'_>) {
+pub fn copy_target(dst: &mut TransBkey<'_, '_, dirent_format::Dirent<Validated>>, src: Dirent<'_>) {
     let d = dst.v_mut();
     d.target = src.v().target;
     d.set_d_type(src.d_type());
@@ -155,9 +151,9 @@ pub fn copy_target(dst: &mut TransBkey<'_, '_, dirent_format::Dirent>, src: Dire
 /// Give @k, sized to the room it has, the name @name, and size it to fit. In
 /// a casefolded directory - per @hash_info - the casefolded name follows it:
 /// @cf_name if the caller has it, otherwise made here.
-pub fn init_name<S: KeyState>(
+pub fn init_name<S: KeyState + InPlace>(
     fs:        &Fs,
-    k:         &mut BkeyI<dirent_format::Dirent<S>>,
+    mut k:     BkeyS<'_, dirent_format::Dirent<S>>,
     hash_info: &HashInfo,
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
@@ -169,43 +165,46 @@ pub fn init_name<S: KeyState>(
         return Err(Errcode::ENAMETOOLONG_dirent_name.into());
     }
 
-    let casefold = hash_info.cf_encoding.is_some();
-    debug_assert!(casefold || cf_name.is_none(), "a casefolded name for a dirent that isn't");
-    k.v_mut().set_d_casefold(casefold as u8);
+    debug_assert!(hash_info.cf_encoding.is_some() || cf_name.is_none(),
+                  "a casefolded name for a dirent that isn't");
 
-    let end = match hash_info.cf_encoding {
+    let d = k.v_mut();
+    let unused = match hash_info.cf_encoding {
         None => {
-            let v = BkeyS::<dirent_format::Dirent<S>>::from(&mut *k).into_val_bytes_mut();
-            v[D_NAME_OFFSET..][..name.len()].copy_from_slice(name);
-            D_NAME_OFFSET + name.len()
+            let p = d.plain_mut();
+            p.d_name[..name.len()].copy_from_slice(name);
+            pad_names(&mut p.d_name, name.len())
         }
         Some(map) => {
             fs.casefold_enabled()?;
-            casefold_name(k, map, name, cf_name)?
+            casefold_name(d.casefold_mut(), map, name, cf_name)?
         }
     };
 
-    // NUL padding to the end of the u64: what the name's length is read from.
-    let val_u64s = end.div_ceil(8);
-    (&mut *k).val_bytes_mut()[end..val_u64s * 8].fill(0);
-
-    assert!(BKEY_U64S + val_u64s <= k.k.u64s as usize,
-            "dirent name ({} bytes) overruns its key ({} u64s)", end, k.k.u64s);
-    k.k.u64s = (BKEY_U64S + val_u64s) as u8;
+    k.k.u64s -= (unused / size_of::<u64>()) as u8;
     Ok(())
 }
 
-/// The casefolded half of init_name(): both names into the name block, and
-/// their lengths. Where the names end.
+/// @names, the tail of a dirent's value, @used of it written: NUL padded to
+/// the end of its u64 - what the name's length is read from - and how much
+/// of it is past that, for the value to give up.
+fn pad_names(names: &mut [u8], used: usize) -> usize {
+    let past = names.len() - used;
+    let pad = past % size_of::<u64>();
+    names[used..][..pad].fill(0);
+    past - pad
+}
+
+/// The casefolded half of init_name(): both names, and their lengths. How
+/// much of the value is past them, as pad_names().
 #[cfg(CONFIG_UNICODE)]
-fn casefold_name<S: KeyState>(
-    k:       &mut BkeyI<dirent_format::Dirent<S>>,
+fn casefold_name<S: KeyState + InPlace>(
+    d:       &mut dirent_format::DirentCf<S>,
     map:     &UnicodeMap,
     name:    &[u8],
     cf_name: Option<&[u8]>,
 ) -> Result<usize, BchError> {
-    let v = BkeyS::<dirent_format::Dirent<S>>::from(&mut *k).into_val_bytes_mut();
-    let (names, out) = v[D_NAMES_OFFSET..].split_at_mut(name.len());
+    let (names, out) = d.d_names.split_at_mut(name.len());
     names.copy_from_slice(name);
 
     let cf_len = match cf_name {
@@ -216,18 +215,15 @@ fn casefold_name<S: KeyState>(
         None => map.casefold(OsStr::from_bytes(name), out)?,
     };
 
-    let v = BkeyS::<dirent_format::Dirent<S>>::from(&mut *k).into_val_bytes_mut();
-    let cf_block = cast_plain_mut::<DirentCfNameBlock>(&mut v[D_NAME_OFFSET..])
-        .expect("a dirent's name block");
-    cf_block.d_name_len    = (name.len() as u16).into();
-    cf_block.d_cf_name_len = (cf_len as u16).into();
+    d.d_name_len    = (name.len() as u16).into();
+    d.d_cf_name_len = (cf_len as u16).into();
 
-    Ok(D_NAMES_OFFSET + name.len() + cf_len)
+    Ok(pad_names(&mut d.d_names, name.len() + cf_len))
 }
 
 #[cfg(not(CONFIG_UNICODE))]
-fn casefold_name<S: KeyState>(
-    _k:       &mut BkeyI<dirent_format::Dirent<S>>,
+fn casefold_name<S: KeyState + InPlace>(
+    _d:       &mut dirent_format::DirentCf<S>,
     map:      &UnicodeMap,
     _name:    &[u8],
     _cf_name: Option<&[u8]>,
@@ -246,7 +242,7 @@ pub fn create_key<'a, 't>(
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
     target:    u64,
-) -> Result<TransBkey<'a, 't, dirent_format::Dirent>, BchError> {
+) -> Result<TransBkey<'a, 't, dirent_format::Dirent<Validated>>, BchError> {
     let mut k = alloc_max(t, pos(dir.inum, 0))?;
 
     let d = k.v_mut();
@@ -260,7 +256,7 @@ pub fn create_key<'a, 't>(
         };
     }
 
-    init_name(t.fs(), k.key_mut(), hash_info, name, cf_name)?;
+    init_name(t.fs(), k.as_s(), hash_info, name, cf_name)?;
     Ok(k)
 }
 
@@ -377,7 +373,7 @@ pub fn read_target(
 pub fn lookup_target(
     t:   &TransAttempt<'_, '_>,
     dir: SubvolInum,
-    k:   BkeySC<'_, dirent_format::Dirent>,
+    k:   BkeySC<'_, dirent_format::Dirent<Validated>>,
 ) -> Result<SubvolInum, BchError> {
     read_target(t, dir, Dirent::from(k))?
         .ok_or_else(|| t.fs().err(Errcode::ENOENT_dirent_target))
@@ -410,7 +406,7 @@ pub fn lookup_key<'i, 'a>(
     hash_info: &HashInfo,
     name:      &OsStr,
     flags:     BtreeIterFlags,
-) -> Result<BkeySC<'i, dirent_format::Dirent>, BchError> {
+) -> Result<BkeySC<'i, dirent_format::Dirent<Validated>>, BchError> {
     let lookup_name = maybe_casefold(t, hash_info, name)?;
     str_hash::lookup::<Dirents>(t, iter, hash_info, dir, lookup_name, flags)
 }
@@ -586,7 +582,7 @@ impl OldDirent {
     }
 
     /// Point @dst at what this pointed at: as dirent_copy_target().
-    fn copy_target_to(&self, dst: &mut TransBkey<'_, '_, dirent_format::Dirent>) {
+    fn copy_target_to(&self, dst: &mut TransBkey<'_, '_, dirent_format::Dirent<Validated>>) {
         let d = dst.v_mut();
         d.target = self.target;
         d.set_d_type(self.d_type);

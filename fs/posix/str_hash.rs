@@ -658,7 +658,7 @@ impl Repair<'_, '_> {
             write!(name, ".fsck_renamed-{i}");
 
             new.k_mut().u64s = u8::MAX;
-            dirent::init_name(fs, new.key_mut(), self.hash_info, name.as_os_str(), None)?;
+            dirent::init_name(fs, new.as_s(), self.hash_info, name.as_os_str(), None)?;
 
             let mut iter = BtreeIter::uninit(t.trans());
             match slot_in_snapshot::<Dirents>(t, &mut iter, self.hash_info, dir,

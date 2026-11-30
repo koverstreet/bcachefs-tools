@@ -22,6 +22,7 @@
 use crate::posix::{dirent_format, inode, namei, str_hash};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, BkeySC, POS_MIN};
+use crate::util::vstructs::Validated;
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt,
     UpdateTriggerFlags,
@@ -165,7 +166,7 @@ fn find_snapshot_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Optio
 fn check_dirent_parent_subvol<'t>(
     t:      &TransAttempt<'_, 't>,
     iter:   &BtreeIter<'t>,
-    k:      BkeySC<'_, dirent_format::Dirent>,
+    k:      BkeySC<'_, dirent_format::Dirent<Validated>>,
     parent: u32,
 ) -> Result<u32, BchError> {
     let fs = t.fs();
