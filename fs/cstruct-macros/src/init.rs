@@ -27,8 +27,7 @@
 //! `#[init_args(PARAMS)]` on the struct: parameters init() takes, for its
 //! fields' #[init] initializers to use - what a field can't be zeroed
 //! before, as a BackRef to its owner: `#[init_args(fs: &Fs)]`, init(fs). The
-//! initializer borrows them: of the parameters, at most one a reference, so
-//! its lifetime is the elided one.
+//! initializer borrows them, as an edition 2024 impl Trait captures them.
 //!
 //! `#[borrows(f)]` on a field: it's made right after field f, so its
 //! initializer can use f's binding - a &mut f, or Pin<&mut> if f is #[pin].
@@ -214,14 +213,13 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         None => (quote!(pub), None),
     };
     let args = args.iter().flatten();
-    let borrows = args.clone().any(|a| a.to_token_stream().to_string().contains('&')).then(|| quote!(+ '_));
     let params = at_param.into_iter().chain(args.map(|a| a.to_token_stream()));
 
     Ok(quote! {
         #[automatically_derived]
         impl #impl_g #inst_ty #where_c {
             /// Zeroed, but for its #[init] fields: see #[derive(Init)].
-            #vis fn init(#(#params),*) -> impl ::pin_init::PinInit<Self, crate::errcode::BchError> #borrows {
+            #vis fn init(#(#params),*) -> impl ::pin_init::PinInit<Self, crate::errcode::BchError> {
                 ::pin_init::pin_init!(#inst {
                     #(#inits)*
                 }? crate::errcode::BchError)
