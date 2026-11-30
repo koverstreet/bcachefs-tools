@@ -1142,13 +1142,13 @@ fn write_drop_io_error_ptrs(op: &mut Op) -> Result<(), BchError> {
     let fs = op.fs();
     let failed = &op.failed;
 
-    op.insert_keys.try_for_each_shrink(|k| {
+    op.insert_keys.try_for_each_shrink(|mut k| {
         if k.k().extent_is_direct_data() {
-            if let Some(mut p) = BkeyS::from(&mut *k).arm::<PtrsMut>() {
+            if let Some(mut p) = k.reborrow().arm::<PtrsMut>() {
                 p.drop_ptrs_noerror(fs, |p| failed.dev(p.p.ptr.dev().into()).is_some());
             }
 
-            if BkeySC::from(&*k).durability_safe(fs).nr_ptrs == 0 {
+            if k.as_sc().durability_safe(fs).nr_ptrs == 0 {
                 return Err(fs.err(Errcode::data_write_io));
             }
         }

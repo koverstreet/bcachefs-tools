@@ -1522,18 +1522,16 @@ where
         self.words.truncate(kept / size_of::<u64>());
     }
 
-    /// @f on each entry, which may shrink it, the entries after it moving
-    /// down - stopping at @f's error, with the entries it hadn't reached moved
-    /// down too, after the one it failed on.
-    pub fn try_for_each_shrink<Err>(&mut self, mut f: impl FnMut(&mut E) -> Result<(), Err>) -> Result<(), Err> {
+    /// @f on each entry, in a room of its own u64s, which it may shrink, the
+    /// entries after it moving down - stopping at @f's error, with the
+    /// entries it hadn't reached moved down too, after the one it failed on.
+    pub fn try_for_each_shrink<Err>(&mut self, mut f: impl FnMut(&mut ListElem<'_, E, Exact, B>) -> Result<(), Err>)
+                                    -> Result<(), Err> {
         let (mut src, mut dst) = (0, 0);
         let mut ret = Ok(());
         while src < self.words.elems().len() {
-            let e = self.walk_from_mut(src * size_of::<u64>()).next().expect("an entry where the last one ended");
-            let len = size_of_val::<E>(e) / size_of::<u64>();
-            ret = f(&mut *e);
-            let shrunk = size_of_val::<E>(e) / size_of::<u64>();
-            assert!(shrunk <= len, "a List entry grown in place, {len} u64s to {shrunk}");
+            let (r, len, shrunk) = self.shrink_at(src, &mut f);
+            ret = r;
 
             self.words.elems_mut().copy_within(src..src + shrunk, dst);
             dst += shrunk;
@@ -1548,6 +1546,18 @@ where
         }
         self.words.truncate(dst);
         ret
+    }
+
+    /// @f on the entry at word @at, in a room of its own u64s, and its u64s
+    /// before and after.
+    fn shrink_at<R>(&mut self, at: usize, f: impl FnOnce(&mut ListElem<'_, E, Exact, B>) -> R) -> (R, usize, usize) {
+        let e = self.walk_from(at * size_of::<u64>()).next().expect("an entry where the last one ended");
+        let len = size_of_val(e) / size_of::<u64>();
+        let mut e = ListElem { list: self, at, len };
+        let ret = f(&mut e);
+        let shrunk = size_of_val::<E>(&e) / size_of::<u64>();
+        assert!(shrunk <= len, "a List entry grown in place, {len} u64s to {shrunk}");
+        (ret, len, shrunk)
     }
 }
 

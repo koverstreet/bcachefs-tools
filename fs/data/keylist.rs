@@ -10,12 +10,12 @@
 //! at the top, in room reserve() made, by push_with() - which checks what's
 //! appended to it against the room. Its walks are the List's.
 
-use crate::btree::{bkey::{BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::NoRoom};
+use crate::btree::{bkey::{AllTypes, BkeyI, BkeySC, BkeyV, FamilyVal, BKEY_U64S}, iter::{NoRoom, TransBkey}};
 use crate::format::Bkey;
 use crate::data_structures::{dst_room::{Cursor, DstRoom, Storage}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
 use crate::util::alloc::{Alloc, AllocError, Box};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, SelfSized, Unsized, Validated};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, ListElem, SelfSized, Unsized, Validated};
 use core::mem::size_of;
 
 
@@ -23,6 +23,10 @@ use core::mem::size_of;
 /// place by push_with(), as a Validated key - so its walk trusts them.
 #[repr(transparent)]
 pub struct Keylist<const N: usize>(List<BkeyI, Validated, Exact, InlineVec<u64, N>>);
+
+/// A keylist's key, to edit where it is.
+pub type KeylistKey<'a, const N: usize> =
+    TransBkey<'a, 'a, FamilyVal<AllTypes>, ListElem<'a, BkeyI, Exact, InlineVec<u64, N>>>;
 
 impl<const N: usize> Keylist<N> {
     pub fn new() -> Self {
@@ -74,10 +78,12 @@ impl<const N: usize> Keylist<N> {
         self.iter_mut().next()
     }
 
-    /// @f on each key, which may shrink it, the keys after it moving down -
-    /// stopping at @f's error, the keys it hadn't reached moved down too.
-    pub fn try_for_each_shrink<E>(&mut self, f: impl FnMut(&mut BkeyI) -> Result<(), E>) -> Result<(), E> {
-        self.0.try_for_each_shrink(f)
+    /// @f on each key, where it is, which it may shrink, the keys after it
+    /// moving down - stopping at @f's error, the keys it hadn't reached moved
+    /// down too.
+    pub fn try_for_each_shrink<E>(&mut self, mut f: impl FnMut(KeylistKey<'_, N>) -> Result<(), E>)
+                                  -> Result<(), E> {
+        self.0.try_for_each_shrink(|k| f(TransBkey::from_cursor(k.reborrow())))
     }
 
     /// The rest of the keys move down.
@@ -215,4 +221,38 @@ fn key_set(room: &mut [u64], k: &Bkey, val: &[u8]) {
     let u64s = usize::from(k.u64s);
     assert!(u64s <= room.len(), "a key of {u64s} u64s in a room of {}", room.len());
     crate::btree::bkey_buf::copy_key(room, k, val)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key at @offset with @val_u64s of value, added to @l.
+    fn push(l: &mut Keylist<0>, offset: u64, val_u64s: usize) {
+        l.reserve(BKEY_U64S + val_u64s).unwrap();
+        l.push_with(BKEY_U64S + val_u64s, |r| {
+            r.k.p.offset = offset;
+            r.set_val_u64s(val_u64s).unwrap();
+        });
+    }
+
+    /// A key shrunk in place, as dropping a pointer does, takes only the
+    /// u64s it says after: the keys after it move down to it.
+    #[test]
+    fn a_key_shrunk_in_place_moves_the_rest_down() {
+        let mut l = Keylist::<0>::new();
+        push(&mut l, 1, 3);
+        push(&mut l, 2, 2);
+
+        l.try_for_each_shrink(|mut k| {
+            if k.k().p.offset == 1 {
+                k.set_val_u64s(1).unwrap();
+            }
+            Ok::<_, ()>(())
+        }).unwrap();
+
+        let keys: std::vec::Vec<_> = l.iter().map(|k| (k.k.p.offset, usize::from(k.k.u64s))).collect();
+        assert_eq!(keys, [(1, BKEY_U64S + 1), (2, BKEY_U64S + 2)]);
+        assert_eq!(l.u64s(), 2 * BKEY_U64S + 3);
+    }
 }
