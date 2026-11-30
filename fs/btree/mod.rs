@@ -117,6 +117,8 @@ pub struct FsBtree {
     #[init(BtreeEvictedSize { entries: SetOnce::new() })]
     pub evicted_size: BtreeEvictedSize,
     #[pin]
+    #[borrows(trans)]
+    #[placed_args(&trans.barrier)]
     pub key_cache: FsBtreeKeyCache,
     /*
      * One per BTREE_IS_write_buffer btree (indexed by BCH_WB_BTREE_*, see

@@ -13,9 +13,11 @@
 use core::alloc::Layout;
 use core::ffi::c_uint;
 use core::marker::{PhantomData, PhantomPinned};
+use core::cell::UnsafeCell;
 use core::mem::{offset_of, MaybeUninit};
+use core::ops::Deref;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
 use crate::c::{self, rcu_head};
 use crate::data_structures::genradix::NewNode;
 use crate::errcode::BchError;
@@ -29,7 +31,7 @@ use crate::util::alloc::{charges_itself, charges_itself_gfp, flags, init_at, All
 use crate::util::ffi::Opaque;
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::mempool::Mempool;
-use crate::util::rcu::{GraceDomain, GpCookie, HasRcuHead, RcuHead, RcuOwned};
+use crate::util::rcu::{GraceDomain, GpCookie, HasRcuHead, RcuHead, RcuOwned, Srcu};
 use crate::{genradix_entry, new_lock, new_work, warn_on};
 use pin_init::{pin_init_from_closure, PinInit, Zeroable};
 
@@ -55,19 +57,19 @@ pub unsafe trait RcuRealloc: HasRcuHead + Sized {
 /// What alloc() gives: a T freed and claimed, still made - readers from before
 /// its free may be in it - with its claim, or memory for one. Either is had
 /// till it's freed.
-pub enum Allocated<'p, 'f, T: RcuRealloc, A: Alloc> {
+pub enum Allocated<'p, T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> {
     Made(&'p T, T::Claim<'p>),
-    Uninit(Uninit<'p, 'f, T, A>),
+    Uninit(Uninit<'p, T, A, D>),
 }
 
 /// Memory for a T, from an RcuPending: back to its allocator if it's dropped
 /// with no T made in it.
-pub struct Uninit<'p, 'f, T: RcuRealloc, A: Alloc> {
-    pending: &'p RcuPending<'f, T, A>,
+pub struct Uninit<'p, T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> {
+    pending: &'p RcuPending<T, A, D>,
     p:       NonNull<T>,
 }
 
-impl<'p, T: RcuRealloc, A: Alloc> Uninit<'p, '_, T, A> {
+impl<'p, T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Uninit<'p, T, A, D> {
     /// The T @init makes there: failing, the memory's given back.
     pub fn init<E>(self, init: impl PinInit<T, E>) -> Result<&'p T, E> {
         unsafe { init_at(init, self.p.as_ptr()) }?;
@@ -80,7 +82,7 @@ impl<'p, T: RcuRealloc, A: Alloc> Uninit<'p, '_, T, A> {
     }
 }
 
-impl<T: RcuRealloc, A: Alloc> Drop for Uninit<'_, '_, T, A> {
+impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Drop for Uninit<'_, T, A, D> {
     fn drop(&mut self) {
         unsafe { self.pending.backing().deallocate(self.p.cast(), Layout::new::<T>()) }
     }
@@ -323,8 +325,8 @@ impl PcpuState {
 }
 
 #[repr(C)]
-struct Pcpu<'f, T: RcuRealloc, A: Alloc> {
-    parent: *const RcuPending<'f, T, A>,
+struct Pcpu<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> {
+    parent: *const RcuPending<T, A, D>,
     lock:   Locked<SpinLockIrq, PcpuState>,
     /* what's queued here: added under the lock, taken off as it's processed */
     nr:     AtomicUsize,
@@ -335,23 +337,23 @@ struct Pcpu<'f, T: RcuRealloc, A: Alloc> {
 
 /// A CPU's one callback, armed: whoever set cb_armed owns its head, until the
 /// callback finds nothing pending and clears it.
-struct Armed<'f, T: RcuRealloc, A: Alloc>(NonNull<Pcpu<'f, T, A>>);
+struct Armed<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>>(NonNull<Pcpu<T, A, D>>);
 
 // a CPU's state, which its lock serializes, the callback's on any CPU
-unsafe impl<T: RcuRealloc, A: Alloc> Send for Armed<'_, T, A> {}
+unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Send for Armed<T, A, D> {}
 
 // cb_armed is the head's: set, it's the Armed's alone
-unsafe impl<T: RcuRealloc, A: Alloc> RcuOwned for Armed<'_, T, A> {
+unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuOwned for Armed<T, A, D> {
     fn into_head(self) -> NonNull<RcuHead> {
         unsafe { NonNull::new_unchecked((*self.0.as_ptr()).cb.as_ptr()).cast() }
     }
 
     unsafe fn from_head(head: NonNull<RcuHead>) -> Self {
-        Armed(unsafe { head.byte_sub(offset_of!(Pcpu<'_, T, A>, cb)).cast() })
+        Armed(unsafe { head.byte_sub(offset_of!(Pcpu<T, A, D>, cb)).cast() })
     }
 }
 
-impl<T: RcuRealloc, A: Alloc> Armed<'_, T, A> {
+impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Armed<T, A, D> {
     /// A grace period's passed: the CPU's expired items processed, and the
     /// callback armed again while any are still waiting.
     fn run(self) {
@@ -364,7 +366,7 @@ impl<T: RcuRealloc, A: Alloc> Armed<'_, T, A> {
         let mut s = p.lock.lock();
         if s.has_pending() {
             drop(s);
-            pending.srcu.call(self, Self::run);
+            pending.domain().call(self, Self::run);
         } else {
             s.cb_armed = false;
         }
@@ -372,33 +374,50 @@ impl<T: RcuRealloc, A: Alloc> Armed<'_, T, A> {
 }
 
 // what other CPUs change is under the lock, or C's - cb and work
-unsafe impl<T: RcuRealloc, A: Alloc> CpuShared for Pcpu<'_, T, A> {}
+unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> CpuShared for Pcpu<T, A, D> {}
 
 /// Pinned: each CPU's state points back to it.
-pub struct RcuPending<'f, T: RcuRealloc, A: Alloc> {
-    p:     *mut Pcpu<'f, T, A>,
-    srcu:  GraceDomain<'f>,
-    /* written by init(), dropped by free_pcpu(): there while p is */
-    alloc: MaybeUninit<A>,
-    _p:    PhantomData<(fn() -> T, PhantomPinned)>,
+pub struct RcuPending<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> {
+    p:    AtomicPtr<Pcpu<T, A, D>>,
+    /* written by init(), dropped by exit(): there while p is */
+    made: UnsafeCell<MaybeUninit<Made<A, D>>>,
+    _p:   PhantomData<(fn() -> T, PhantomPinned)>,
 }
 
-// what's pending is T's, handed out on any CPU
-unsafe impl<T: RcuRealloc + Send, A: Alloc + Send> Send for RcuPending<'_, T, A> {}
-unsafe impl<T: RcuRealloc + Send, A: Alloc + Sync> Sync for RcuPending<'_, T, A> {}
+/// What an RcuPending is over: its allocator, and the SRCU whose grace
+/// periods it waits for - RCU's, with none.
+struct Made<A, D> {
+    alloc: A,
+    srcu:  Option<D>,
+}
 
-impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
-    /// With @srcu's grace periods, over @alloc.
-    pub fn new(srcu: GraceDomain<'f>, alloc: A) -> impl PinInit<Self, AllocError> {
+// what's pending is T's, handed out on any CPU - and exit() drops A and D
+// through a shared reference
+unsafe impl<T: RcuRealloc + Send, A: Alloc + Send, D: Deref<Target = Srcu> + Send> Send
+    for RcuPending<T, A, D> {}
+unsafe impl<T: RcuRealloc + Send, A: Alloc + Send + Sync, D: Deref<Target = Srcu> + Send + Sync> Sync
+    for RcuPending<T, A, D> {}
+
+impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
+    /// With @srcu's grace periods - RCU's, with none - over @alloc.
+    pub fn new(srcu: Option<D>, alloc: A) -> impl PinInit<Self, AllocError> {
         unsafe { pin_init_from_closure(move |slot: *mut Self| Self::init(slot, srcu, alloc)) }
     }
 
-    fn pcpu(&self) -> PerCpuRef<'_, Pcpu<'f, T, A>> {
-        unsafe { PerCpuRef::from_raw(self.p) }
+    fn pcpu(&self) -> PerCpuRef<'_, Pcpu<T, A, D>> {
+        unsafe { PerCpuRef::from_raw(self.p.load(Relaxed)) }
+    }
+
+    fn made(&self) -> &Made<A, D> {
+        unsafe { (*self.made.get()).assume_init_ref() }
     }
 
     fn backing(&self) -> &A {
-        unsafe { self.alloc.assume_init_ref() }
+        &self.made().alloc
+    }
+
+    fn domain(&self) -> GraceDomain<'_> {
+        self.made().srcu.as_deref().map_or(GraceDomain::RCU, Srcu::domain)
     }
 
     /// An item whose grace period is over, back to A: dropped first, if it
@@ -412,7 +431,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     }
 
     /// What take_expired() took out of @p, processed - with the lock dropped.
-    fn process_expired(&self, p: &Pcpu<'f, T, A>, e: Expired) {
+    fn process_expired(&self, p: &Pcpu<T, A, D>, e: Expired) {
         for raw in e.objs.iter().flat_map(Seq::iter) {
             self.process_raw(raw);
             p.nr.fetch_sub(1, Relaxed);
@@ -426,11 +445,11 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     }
 
     unsafe extern "C" fn work_fn(work: *mut c::work_struct) {
-        let p = unsafe { &*work.byte_sub(offset_of!(Pcpu<'f, T, A>, work)).cast::<Pcpu<'f, T, A>>() };
+        let p = unsafe { &*work.byte_sub(offset_of!(Pcpu<T, A, D>, work)).cast::<Pcpu<T, A, D>>() };
         let pending = unsafe { &*p.parent };
 
         loop {
-            let e = p.lock.lock().take_expired(pending.srcu);
+            let e = p.lock.lock().take_expired(pending.domain());
             let Some(e) = e else { break };
             pending.process_expired(p, e);
         }
@@ -449,7 +468,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
                 break i;
             }
 
-            s.merge_expired_lists(self.srcu);
+            s.merge_expired_lists(self.domain());
 
             /*
              * Both lists still waiting, on grace periods neither ours: then
@@ -457,7 +476,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
              * be, having dropped the lock since we took @seq: don't wait here
              * for one of theirs, which interrupts off may keep from ending.
              */
-            if self.srcu.poll(seq) {
+            if self.domain().poll(seq) {
                 return None;
             }
         };
@@ -492,14 +511,14 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
          */
         let mut p = self.pcpu().raw_this_cpu();
         let mut lock = Some(p.lock.lock());
-        let seq = self.srcu.get_state();
+        let seq = self.domain().get_state();
 
         'retry: loop {
             let s = match &mut lock {
                 Some(s) => s,
                 None => {
                     /* check_expired: */
-                    if self.srcu.poll(seq) {
+                    if self.domain().poll(seq) {
                         self.process_raw(raw);
                         return;
                     }
@@ -510,7 +529,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
             };
 
             if may_sleep {
-                if let Some(e) = s.take_expired(self.srcu) {
+                if let Some(e) = s.take_expired(self.domain()) {
                     lock = None;
                     self.process_expired(p, e);
                     continue 'retry;
@@ -556,9 +575,9 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
                  */
                 if !s.cb_armed {
                     s.cb_armed = true;
-                    self.srcu.call(Armed(NonNull::from(p)), Armed::run);
+                    self.domain().call(Armed(NonNull::from(p)), Armed::run);
                 } else {
-                    self.srcu.start_poll();
+                    self.domain().start_poll();
                 }
             } else {
                 // what's pending on a CPU has its callback armed
@@ -571,7 +590,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     /// The first of @p's items claimed, dequeued: most recent radix-tree
     /// entries first, then oldstate lists. One dropped at its free is memory:
     /// any is claimed; one still made is, if T::try_claim() claims it.
-    fn claim(&self, p: &Pcpu<'f, T, A>) -> Option<Allocated<'_, 'f, T, A>> {
+    fn claim(&self, p: &Pcpu<T, A, D>) -> Option<Allocated<'_, T, A, D>> {
         let mut claim = None;
         let mut claimed = |raw: Raw| {
             if <T as RcuFreeing>::drops_at_free() {
@@ -596,13 +615,13 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
 
     /// A T, or memory for one: one freed and claimed from this CPU, else fresh
     /// from A, else one claimed from any CPU.
-    pub fn alloc(&self) -> Result<Allocated<'_, 'f, T, A>, AllocError> {
+    pub fn alloc(&self) -> Result<Allocated<'_, T, A, D>, AllocError> {
         self.alloc_from(|a| a.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>()))
     }
 
     /// alloc(), its fresh memory @fresh's.
     fn alloc_from(&self, fresh: impl FnOnce(&A) -> Result<NonNull<[u8]>, AllocError>)
-        -> Result<Allocated<'_, 'f, T, A>, AllocError>
+        -> Result<Allocated<'_, T, A, D>, AllocError>
     {
         if let Some(a) = self.claim(self.pcpu().raw_this_cpu()) {
             return Ok(a);
@@ -655,7 +674,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
         })
     }
 
-    unsafe extern "C" fn init_pcpu(slot: *mut Pcpu<'f, T, A>, this: *mut Self, cpu: c_uint) {
+    unsafe extern "C" fn init_pcpu(slot: *mut Pcpu<T, A, D>, this: *mut Self, cpu: c_uint) {
         let lock = new_lock!(PcpuState {
             objs:     Vec::new(),
             lists:    Default::default(),
@@ -675,13 +694,12 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     ///
     /// # Safety
     /// @this doesn't move until it's freed.
-    unsafe fn init(this: *mut Self, srcu: GraceDomain<'f>, alloc: A) -> Result<(), AllocError> {
+    unsafe fn init(this: *mut Self, srcu: Option<D>, alloc: A) -> Result<(), AllocError> {
         let p = unsafe { PerCpu::alloc_init(Self::init_pcpu, this) }?.into_raw();
 
         unsafe {
-            (&raw mut (*this).p).write(p);
-            (&raw mut (*this).srcu).write(srcu);
-            (&raw mut (*this).alloc).write(MaybeUninit::new(alloc));
+            (&raw mut (*this).p).write(AtomicPtr::new(p));
+            (&raw mut (*this).made).write(UnsafeCell::new(MaybeUninit::new(Made { alloc, srcu })));
         }
         Ok(())
     }
@@ -690,7 +708,7 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
     /// queued run.
     fn drain(&self) {
         while self.has_pending_or_armed() {
-            self.srcu.barrier();
+            self.domain().barrier();
 
             for p in self.pcpu().each_cpu() {
                 p.work.flush();
@@ -702,10 +720,20 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
         }
     }
 
+    /// Everything queued processed, and freed - and what it's over, its SRCU
+    /// and allocator, dropped: for an owner whose processing uses what goes
+    /// before the RcuPending is dropped. A no-op on one never init()ed, or
+    /// exit()ed - as the drop is then.
+    ///
     /// # Safety
-    /// drain()ed, and nothing enqueues after: exit()'s @this.
-    unsafe fn free_pcpu(this: *mut Self) {
-        for p in unsafe { &*this }.pcpu().cpus() {
+    /// Nothing enqueues or dequeues meanwhile, or after.
+    pub unsafe fn exit(&self) {
+        if self.p.load(Relaxed).is_null() {
+            return;
+        }
+        self.drain();
+
+        for p in self.pcpu().cpus() {
             let p = p.as_ptr().cast_mut();
             {
                 let s = unsafe { (*p).lock.lock() };
@@ -718,42 +746,25 @@ impl<'f, T: RcuRealloc, A: Alloc> RcuPending<'f, T, A> {
         }
 
         unsafe {
-            free_percpu((*this).p.cast());
-            (&raw mut (*this).p).write(ptr::null_mut());
-            (*this).alloc.assume_init_drop();
+            free_percpu(self.p.swap(ptr::null_mut(), Relaxed).cast());
+            (*self.made.get()).assume_init_drop();
         }
-    }
-
-    /// Everything queued processed, and freed: for an owner whose processing
-    /// uses what goes before the RcuPending is dropped. A no-op on one never
-    /// init()ed, or exit()ed - as the drop is then.
-    ///
-    /// # Safety
-    /// Nothing enqueues or dequeues meanwhile, or after. @this is written
-    /// through, so its provenance allows that: not a shared reference's, whose
-    /// memory the compiler may take as unchanged - the drop then frees again.
-    pub unsafe fn exit(this: *mut Self) {
-        if unsafe { (*this).p }.is_null() {
-            return;
-        }
-        unsafe { &*this }.drain();
-        unsafe { Self::free_pcpu(this) }
     }
 }
 
 // Zeroed, it's one never init()ed: its percpu state null, A not there
-unsafe impl<T: RcuRealloc, A: Alloc> Zeroable for RcuPending<'_, T, A> {}
+unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Zeroable for RcuPending<T, A, D> {}
 
-impl<T: RcuRealloc, A: Alloc> Drop for RcuPending<'_, T, A> {
+impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Drop for RcuPending<T, A, D> {
     fn drop(&mut self) {
-        unsafe { Self::exit(self) }
+        unsafe { self.exit() }
     }
 }
 
 /// A T's memory, as alloc() gives it, for its user to write a T over - and
 /// to drop before deallocate(): a build error for a T whose drop waits for
 /// its grace period.
-unsafe impl<T: RcuRealloc, A: Alloc> Allocator for RcuPending<'_, T, A> {
+unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Allocator for RcuPending<T, A, D> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         self.allocate_from(layout, |a| a.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>()))
     }
@@ -766,7 +777,7 @@ unsafe impl<T: RcuRealloc, A: Alloc> Allocator for RcuPending<'_, T, A> {
 }
 
 /// Charging T, whatever it's asked to charge: it allocates nothing else.
-unsafe impl<T: RcuRealloc, A: Alloc> Alloc for RcuPending<'_, T, A> {
+unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Alloc for RcuPending<T, A, D> {
     type Frees = AtOnce;
     charges_itself!();
 }
@@ -774,7 +785,7 @@ unsafe impl<T: RcuRealloc, A: Alloc> Alloc for RcuPending<'_, T, A> {
 /// A pool of T's, each RCU readers may still be in when it's handed out
 /// again - as a T - and back to the port's allocator a grace period after
 /// its free.
-pub type RcuPool<T> = Mempool<T, RcuPending<'static, T, Global>>;
+pub type RcuPool<T> = Mempool<T, RcuPending<T, Global, &'static Srcu>>;
 
 /// A T with the pool it goes back to - a box's, from it: a pool's element.
 /// A type of its own, so the pool it names is a pool of it.
@@ -798,13 +809,13 @@ unsafe impl<T: RcuRealloc + 'static> RcuRealloc for Pooled<T> {
 impl<T: RcuRealloc> RcuPool<T> {
     /// @min_nr T's held in reserve.
     pub fn rcu(min_nr: usize) -> impl PinInit<Self, BchError> {
-        Mempool::with_layout_in(RcuPending::new(GraceDomain::RCU, Global), min_nr, Layout::new::<T>())
+        Mempool::with_layout_in(RcuPending::new(None, Global), min_nr, Layout::new::<T>())
     }
 }
 
 /// A mempool's: its flags for what's fresh from A. One claimed is a T freed,
 /// not zeroed: zeroed here if it's asked for.
-unsafe impl<T: RcuRealloc, A: AllocGfp> AllocGfp for RcuPending<'_, T, A> {
+unsafe impl<T: RcuRealloc, A: AllocGfp, D: Deref<Target = Srcu>> AllocGfp for RcuPending<T, A, D> {
     fn allocate_gfp(&self, layout: Layout, gfp: Flags) -> Result<NonNull<[u8]>, AllocError> {
         let p = self.allocate_from(layout, |a| a.allocate_gfp_tagged(Layout::new::<T>(), gfp, AllocTag::of::<T>()))?;
         if gfp.contains(flags::ZERO) {

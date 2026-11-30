@@ -39,11 +39,12 @@ use crate::os::shrinker::{Shrink, Shrinker};
 use crate::os::slab::KmemCache;
 use crate::os::workqueue::{Queue, ReffedWork};
 use crate::prt;
-use crate::util::alloc::{init_at, init_or, Box, Flags, Global};
+use crate::util::alloc::{init_or, Box, Flags, Global};
+use crate::util::backref::BackRef;
 use crate::util::hash::GoldenRatio;
 use crate::util::place::{Contained, PlacedDrop};
 use crate::util::projections::{TearSafe, Volatile};
-use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, ReadGuard, SrcuReadGuard};
+use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, ReadGuard, Srcu, SrcuReadGuard};
 use crate::util::rcu_pending::{Allocated, RcuPending, RcuRealloc};
 use crate::util::time_stats::TimeStat;
 use crate::util::{Printbuf, ToText};
@@ -190,13 +191,14 @@ impl<const PCPU: bool> Cached<PCPU> {
     }
 }
 
-pub(crate) type Pending<const PCPU: bool> = RcuPending<'static, Cached<PCPU>, &'static KmemCache<BkeyCached>>;
-pub(crate) type Pendings = (Pending<false>, Pending<true>);
+/// Freed entries, held a grace period of the btree trans SRCU.
+pub(crate) type Pending<const PCPU: bool> = RcuPending<Cached<PCPU>, &'static KmemCache<BkeyCached>, BackRef<Srcu>>;
 
 #[placed(FsBtree.key_cache)]
 #[pin_data]
 #[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
+#[init_args(srcu: &Srcu)]
 pub struct FsBtreeKeyCache {
     #[pin]
     #[init(::pin_init::init_zeroed())]
@@ -212,11 +214,14 @@ pub struct FsBtreeKeyCache {
     #[init(AtomicUsize::new(0))]
     pub(crate) shrink_iter: AtomicUsize,
 
-    /* 0: non pcpu reader locks, 1: pcpu reader locks */
+    /* exit() drains them before FsBtree drops the trans SRCU */
     #[pin]
-    #[init(::pin_init::init_zeroed())]
-    /* set up and exited through the struct shared, in place: setup(), exit() */
-    pub(crate) pending: core::cell::UnsafeCell<Pendings>,
+    #[init(RcuPending::new(Some(unsafe { BackRef::new(srcu) }), &KEY_CACHE), ENOMEM_fs_btree_cache_init)]
+    pub(crate) pending: Pending<false>,
+    /* the entries with pcpu reader locks */
+    #[pin]
+    #[init(RcuPending::new(Some(unsafe { BackRef::new(srcu) }), &KEY_CACHE), ENOMEM_fs_btree_cache_init)]
+    pub(crate) pending_pcpu: Pending<true>,
 
     pub nr_keys: AtomicIsize,
     pub nr_dirty: AtomicIsize,
@@ -228,10 +233,6 @@ pub struct FsBtreeKeyCache {
 }
 
 impl FsBtreeKeyCache {
-    pub(crate) fn pending(&self) -> &Pendings {
-        unsafe { &*self.pending.get() }
-    }
-
     pub fn nr_keys_need_flush(&self) -> usize {
         let nr_dirty = self.nr_dirty.load(Relaxed);
         let nr_keys = self.nr_keys.load(Relaxed);
@@ -368,9 +369,9 @@ impl FsBtreeKeyCache {
         let ck = NonNull::from(ck);
         unsafe {
             if pcpu_readers {
-                self.pending().1.free(ck.cast())
+                self.pending_pcpu.free(ck.cast())
             } else {
-                self.pending().0.free(ck.cast())
+                self.pending.free(ck.cast())
             }
         }
     }
@@ -488,9 +489,9 @@ impl BtreeTrans<'_> {
         let bc = &self.fs().btree.key_cache;
 
         let ck = if btree_uses_pcpu_readers(btree) {
-            NewEntry::alloc(t, paths, &bc.pending().1, key_u64s)
+            NewEntry::alloc(t, paths, &bc.pending_pcpu, key_u64s)
         } else {
-            NewEntry::alloc(t, paths, &bc.pending().0, key_u64s)
+            NewEntry::alloc(t, paths, &bc.pending, key_u64s)
         };
         match ck {
             Ok(ck) => Ok(Some(ck)),
@@ -675,23 +676,15 @@ impl FsBtreeKeyCache {
             panic!("btree key cache shutdown error: nr_keys nonzero ({nr_keys})");
         }
 
-        /* through pending's own pointer, which exit() may write by */
-        let pending = self.pending.get();
+        /* every entry's freed, and the shrinker's gone: nothing frees or allocates */
         unsafe {
-            RcuPending::exit(&raw mut (*pending).0);
-            RcuPending::exit(&raw mut (*pending).1);
+            self.pending.exit();
+            self.pending_pcpu.exit();
         }
     }
 
     pub(crate) fn setup(&self) -> Result<(), BchError> {
         let fs = self.fs();
-
-        let srcu = unsafe { &*ptr::from_ref(&fs.btree.trans.barrier) }.domain();
-        let pending = self.pending.get();
-        if unsafe { init_at(RcuPending::new(srcu, &KEY_CACHE), &raw mut (*pending).0) }.is_err() ||
-           unsafe { init_at(RcuPending::new(srcu, &KEY_CACHE), &raw mut (*pending).1) }.is_err() {
-            return fs.throw(Errcode::ENOMEM_fs_btree_cache_init);
-        }
 
         let mut name = Printbuf::new();
         prt!(&mut name, "{}-btree_key_cache", fs.name().to_str().unwrap_or("?"));
@@ -716,7 +709,7 @@ impl ToText for FsBtreeKeyCache {
         prt!(out, "skipped_accessed:\t{}\r\n",   self.stats.skipped_accessed.load(Relaxed));
         prt!(out, "skipped_lock_fail:\t{}\r\n",  self.stats.skipped_lock_fail.load(Relaxed));
         out.newline();
-        prt!(out, "pending:\t{}\r\n",            self.pending().0.nr_pending() + self.pending().1.nr_pending());
+        prt!(out, "pending:\t{}\r\n",            self.pending.nr_pending() + self.pending_pcpu.nr_pending());
     }
 }
 
