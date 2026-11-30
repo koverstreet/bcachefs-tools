@@ -462,6 +462,16 @@ impl<T: ?Sized, A: AllocGfp> Box<T, WithFlags<A>> {
 }
 
 impl<T: ?Sized, A: Alloc> Box<T, A> {
+    /// Its allocation traded for @p, which it frees from then on: its own
+    /// handed back.
+    ///
+    /// # Safety
+    /// @p is an allocation its allocator frees, of the size it gave this one,
+    /// and nothing else owns it.
+    pub unsafe fn replace_raw(b: &mut Self, p: NonNull<T>) -> NonNull<T> {
+        core::mem::replace(&mut b.ptr, p)
+    }
+
     pub fn as_ptr(b: &Self) -> *const T {
         b.ptr.as_ptr()
     }
@@ -523,6 +533,30 @@ impl<T, A: AllocGfp, L: LenUint> From<Vec<T, A, L>> for Box<[T], A> {
         let (p, len, cap) = v.into_raw_parts();
         let ptr = NonNull::slice_from_raw_parts(NonNull::new(p).expect("a vec's pointer, dangling if none"), len);
         Box { ptr, given: cap * size_of::<T>(), alloc: stateless() }
+    }
+}
+
+/// A T that IO is done to: aligned as userspace's O_DIRECT needs, whatever
+/// T's alignment - and so allocated, and freed, by any allocator.
+#[repr(C, align(4096))]
+pub struct IoAligned<T: ?Sized>(pub T);
+
+impl<U> IoAligned<[U]> {
+    /// One of @len Us': what Layout::for_value() says of it.
+    pub fn layout(len: usize) -> Result<Layout, AllocError> {
+        Layout::array::<U>(len)
+            .and_then(|l| l.align_to(align_of::<IoAligned<()>>()))
+            .map(|l| l.pad_to_align())
+            .map_err(|_| AllocError)
+    }
+}
+
+impl<U: Zeroable, A: Alloc> Box<IoAligned<[U]>, A> {
+    /// @len Us, zeroed - each a valid U.
+    pub fn try_zeroed_io_slice_in(len: usize, alloc: A) -> Result<Self, AllocError> {
+        let mem = alloc.allocate_zeroed_tagged(IoAligned::<[U]>::layout(len)?, AllocTag::of::<[U]>())?;
+        let ptr = core::ptr::slice_from_raw_parts_mut(mem.cast::<U>().as_ptr(), len) as *mut IoAligned<[U]>;
+        Ok(Box { ptr: NonNull::new(ptr).expect("an allocation, not null"), given: mem.len(), alloc })
     }
 }
 

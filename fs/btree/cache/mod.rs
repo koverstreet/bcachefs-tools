@@ -96,7 +96,7 @@ pub(crate) use bufs::node_mem_alloc;
 pub(crate) use bufs::cached_node;
 pub(crate) use alloc::OwnedNode;
 pub use bufs::NodeBufs;
-pub use bufs::{bounce_bufs, node_mem_free, Bounce, BounceBufs};
+pub use bufs::{bounce_bufs, node_mem_free, Bounce, BounceBufs, NodeBuf};
 pub use pins::BtreeCachePins;
 pub(crate) use state::NodeTable;
 

@@ -13,7 +13,7 @@ use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, B
 use crate::c;
 use crate::errcode::{BchError, Errcode};
 use crate::os::kernel::PAGE_SIZE;
-use crate::util::alloc::{flags, AlignedBox, AllocError, Flags};
+use crate::util::alloc::{flags, AlignedBox, AllocError, Flags, IoAligned};
 
 /// Pages of the bio's own, from the page allocator - or what it can't give
 /// from the bounce pool, which waits rather than fails, but in a NORECLAIM
@@ -241,9 +241,8 @@ unsafe impl<const A: usize> MapBuf for AlignedBox<[u8], A> {
     }
 }
 
-/// What a buffer IO is done to is aligned to: a page, as userspace reads into
-/// it O_DIRECT.
-pub const IO_ALIGN: usize = PAGE_SIZE;
+/// What a buffer IO is done to is aligned to: an IoAligned's.
+pub const IO_ALIGN: usize = align_of::<IoAligned<()>>();
 
 /// A buffer for IO: zeroed until a read, or a writer, fills it - so what
 /// isn't, a read that failed, is bytes all the same.

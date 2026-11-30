@@ -44,7 +44,7 @@ pub use iter::BtreeTrans;
 pub use iter::BtreeIterFlags;
 
 use crate::btree::async_ops::AsyncOps;
-use crate::btree::cache::{bounce_bufs, Bounce, BounceBufs, BtreeEvictedSize, FsBtreeCache};
+use crate::btree::cache::{bounce_bufs, Bounce, BounceBufs, BtreeEvictedSize, FsBtreeCache, NodeBuf};
 use crate::btree::interior::{FsBtreeInteriorUpdates, FsBtreeReserveCache};
 use crate::btree::key_cache::FsBtreeKeyCache;
 use crate::btree::node::sort::SortRun;
@@ -86,7 +86,7 @@ pub struct FsBtree {
     pub foreground_merge_threshold: u16,
 
     #[pin]
-    #[init(Mempool::new_in(bounce_bufs(), 1, opts.btree_node_size as usize),
+    #[init(Mempool::with_layout_in(bounce_bufs(), 1, NodeBuf::layout(opts.btree_node_size as usize / size_of::<u64>())),
            ENOMEM_fs_other_alloc)]
     pub bounce_pool: Mempool<Bounce<'static>, BounceBufs>,
 

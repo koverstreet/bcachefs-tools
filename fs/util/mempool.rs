@@ -94,20 +94,12 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
     where
         BchError: From<E>,
     {
-        Self::of_layout(alloc, min_nr, kv_layout(size))
+        Self::with_layout_in(alloc, min_nr, kv_layout(size))
     }
 
-    /// new_in(), of elements of @layout: a pool of one type, from an
-    /// allocator of it.
-    pub fn with_layout_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, layout: Layout)
-        -> impl PinInit<Self, BchError>
-    where
-        BchError: From<E>,
-    {
-        Self::of_layout(alloc, min_nr, Ok(layout))
-    }
-
-    fn of_layout<E>(alloc: impl PinInit<A, E>, min_nr: usize, layout: Result<Layout, AllocError>)
+    /// new_in(), of elements of @layout, as computed - failing, if that
+    /// did: a pool of one type, from an allocator of it.
+    pub fn with_layout_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, layout: Result<Layout, AllocError>)
         -> impl PinInit<Self, BchError>
     where
         BchError: From<E>,
@@ -279,7 +271,7 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
 
     fn alloc_or_element(&self, layout: Layout, zeroed: bool, gfp: Flags) -> Result<NonNull<[u8]>, AllocError> {
         let size = self.element_size();
-        if layout.size() > size || layout.align() > 8 {
+        if layout.size() > size || layout.align() > self.align {
             return Err(AllocError);
         }
 

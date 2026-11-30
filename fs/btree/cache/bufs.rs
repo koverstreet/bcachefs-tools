@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
+use core::alloc::Layout;
 use core::ptr::NonNull;
 use crate::btree::cache::state::state_hashed;
 use crate::btree::cache::OwnedNode;
@@ -11,9 +12,11 @@ use crate::format::btree_node;
 use crate::fs::Fs;
 use crate::locking::{six::SixLockInitFlags, MemallocFlags};
 use crate::os::{bio::MapBuf, kernel::{account_reclaimed, is_vmalloc_addr}};
-use crate::util::alloc::{flags, kv_layout, AllocGfp, AllocTag, Allocator, Flags, Global, KVmalloc,
-    Vmalloc, WithFlags};
+use crate::util::alloc::{flags, kv_layout, AllocError, AllocGfp, AllocTag, Allocator, Box, Flags, Global,
+    IoAligned, KVmalloc, Vmalloc, WithFlags};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
+use crate::util::mempool::Mempool;
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 use cstruct_macros::MaybeZeroable;
 
 /// The bounce pool's elements, kvmalloc()'d as a bounce buffer is: accounted
@@ -24,14 +27,20 @@ pub fn bounce_bufs() -> BounceBufs {
     Global.with_flags(flags::ACCOUNT | flags::RECLAIMABLE)
 }
 
-/// Up to a node's size, to sort a node's keys into: kvmalloc()'d, or the
-/// bounce pool's, so it never fails outside NORECLAIM. Freed when dropped - whichever buffer it
-/// holds then: swap() trades it for a node's, which it's allocated as.
+/// The bounce pool: node sized, kvmalloc()'d as a bounce buffer is.
+pub type BouncePool = Mempool<Bounce<'static>, BounceBufs>;
+
+/// A node's buffer, and a bounce buffer, which trade places: IO is done to
+/// both.
+pub type NodeBuf = IoAligned<[u64]>;
+
+/// Up to a node's size, to sort a node's keys into: the bounce pool's - which
+/// kvmalloc()s it, or hands out its reserve - so it never fails outside
+/// NORECLAIM. Freed to it when dropped, whichever buffer it holds then: swap()
+/// trades it for a node's, which it's allocated as.
 pub struct Bounce<'f> {
-    fs:      &'f Fs,
-    p:       NonNull<u64>,
-    bytes:   usize,
-    mempool: bool,
+    fs:  &'f Fs,
+    buf: Box<NodeBuf, &'f BouncePool>,
 }
 
 impl<'f> Bounce<'f> {
@@ -40,38 +49,37 @@ impl<'f> Bounce<'f> {
                 "a {bytes} byte bounce buffer, past the {} byte node size", fs.opts.btree_node_size.get());
 
         let _noio = MemallocFlags::noio();
-        let gfp = flags::NOWAIT | flags::ACCOUNT | flags::RECLAIMABLE;
-        let (p, mempool) = match NonNull::new(alloc_raw::<Self>(Mem::Kvmalloc, bytes, gfp)) {
-            Some(p) => (p, false),
-            None    => (fs.btree.bounce_pool.alloc_raw().expect("a bounce buffer outside NORECLAIM").cast(), true),
-        };
-        Self { fs, p, bytes, mempool }
+        let buf = Box::try_zeroed_io_slice_in(bytes / size_of::<u64>(), &fs.btree.bounce_pool)
+            .expect("a bounce buffer outside NORECLAIM");
+        Self { fs, buf }
     }
 
     pub fn u64s(&mut self) -> &mut [u64] {
-        unsafe { core::slice::from_raw_parts_mut(self.p.as_ptr(), self.bytes / size_of::<u64>()) }
+        &mut self.buf.0
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self.p.as_ptr().cast(), self.bytes) }
+        plain_bytes(&self.buf.0)
     }
 
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(self.p.as_ptr().cast(), self.bytes) }
+        plain_bytes_mut(&mut self.buf.0)
     }
 
     /// The node's buffer this, and this the node's old one.
     pub fn swap(&mut self, b: &BtreeNode, contents: &mut NodeContents) {
-        assert!(self.bytes == b.buf_bytes(), "swapping a {} byte bounce for a {} byte node buffer",
-                self.bytes, b.buf_bytes());
+        let len = self.buf.0.len();
+        assert!(len * size_of::<u64>() == b.buf_bytes(), "swapping a {} byte bounce for a {} byte node buffer",
+                len * size_of::<u64>(), b.buf_bytes());
 
-        let old = core::mem::replace(&mut contents.bufs.data, self.p.as_ptr());
-        btree_node_buf_swap_account(self.fs, b, old, contents.bufs.data);
-        self.p = NonNull::new(old).expect("a node's buffer");
+        let old = core::ptr::slice_from_raw_parts_mut(contents.bufs.data, len) as *mut NodeBuf;
+        let old = NonNull::new(old).expect("a node's buffer");
+        // a node's buffer is the size this is, freed as the pool frees it
+        let new = unsafe { Box::replace_raw(&mut self.buf, old) };
+        contents.bufs.data = new.as_ptr().cast();
+        btree_node_buf_swap_account(self.fs, b, old.as_ptr().cast(), contents.bufs.data);
     }
 }
-
-unsafe impl Send for Bounce<'_> {}
 
 impl core::ops::Deref for Bounce<'_> {
     type Target = [u8];
@@ -91,17 +99,7 @@ impl core::ops::DerefMut for Bounce<'_> {
 // through the bytes
 unsafe impl MapBuf for Bounce<'_> {
     fn as_raw(&self) -> (*mut u8, usize) {
-        (self.p.as_ptr().cast(), self.bytes)
-    }
-}
-
-impl Drop for Bounce<'_> {
-    fn drop(&mut self) {
-        if self.mempool {
-            unsafe { self.fs.btree.bounce_pool.free_raw(self.p.cast()) }
-        } else {
-            unsafe { free_raw(self.p.as_ptr(), self.bytes) }
-        }
+        (Box::as_ptr(&self.buf).cast_mut().cast(), self.buf.0.len() * size_of::<u64>())
     }
 }
 
@@ -118,9 +116,9 @@ enum Mem {
     Kvmalloc,
 }
 
-/// @bytes of @mem for a @T, not zeroed, with @gfp: free_raw()'s to take back.
-fn alloc_raw<T: ?Sized>(mem: Mem, bytes: usize, gfp: Flags) -> *mut u64 {
-    let Ok(layout) = kv_layout(bytes) else { return core::ptr::null_mut() };
+/// @layout of @mem for a @T, not zeroed, with @gfp: free_raw()'s to take back.
+fn alloc_raw<T: ?Sized>(mem: Mem, layout: Result<Layout, AllocError>, gfp: Flags) -> *mut u64 {
+    let Ok(layout) = layout else { return core::ptr::null_mut() };
     let tag = AllocTag::of::<T>();
     let p = match mem {
         Mem::Vmalloc  => Vmalloc.allocate_gfp_tagged(layout, gfp, tag),
@@ -129,15 +127,15 @@ fn alloc_raw<T: ?Sized>(mem: Mem, bytes: usize, gfp: Flags) -> *mut u64 {
     p.map_or(core::ptr::null_mut(), |p| p.as_ptr().cast())
 }
 
-/// alloc_raw()'s @p, of @bytes - whichever Mem it was, and swapped between
+/// alloc_raw()'s @p, of @layout - whichever Mem it was, and swapped between
 /// a node and a bounce buffer of its size as it may have been: KVmalloc's
 /// free takes them all.
 ///
 /// # Safety
-/// @p is alloc_raw()'s, of @bytes, or null, and nothing uses it after.
-unsafe fn free_raw(p: *mut u64, bytes: usize) {
+/// @p is alloc_raw()'s, of @layout, or null, and nothing uses it after.
+unsafe fn free_raw(p: *mut u64, layout: Result<Layout, AllocError>) {
     if let Some(p) = NonNull::new(p) {
-        unsafe { KVmalloc.deallocate(p.cast(), kv_layout(bytes).expect("its allocation's layout")) }
+        unsafe { KVmalloc.deallocate(p.cast(), layout.expect("its allocation's layout")) }
     }
 }
 
@@ -168,6 +166,14 @@ impl NodeBufs {
         self.data_bytes() / BSET_CACHELINE * size_of::<u64>()
     }
 
+    fn data_layout(&self) -> Result<Layout, AllocError> {
+        NodeBuf::layout(self.data_bytes() / size_of::<u64>())
+    }
+
+    fn aux_data_layout(&self) -> Result<Layout, AllocError> {
+        kv_layout(self.aux_data_bytes())
+    }
+
     /// Its data and aux_data, those it doesn't have yet, with @gfp: data
     /// avoiding compaction if @avoid_compaction.
     pub fn alloc(&mut self, fs: &Fs, gfp: Flags, avoid_compaction: bool) -> Result<(), BchError> {
@@ -179,7 +185,7 @@ impl NodeBufs {
         let gfp = gfp | flags::ACCOUNT;
 
         if self.data.is_null() {
-            let bytes = self.data_bytes();
+            let layout = self.data_layout();
 
             if avoid_compaction && mm_avoid_compaction.get() {
                 /*
@@ -191,7 +197,7 @@ impl NodeBufs {
                  * page allocation if we're GFP_NOWAIT, otherwise straight to
                  * vmalloc.
                  */
-                self.data = alloc_raw::<btree_node>(Mem::Vmalloc, bytes, gfp);
+                self.data = alloc_raw::<btree_node>(Mem::Vmalloc, layout, gfp);
             }
             /*
              * mm is cursed: vmalloc can fail for no sane reason, even on 64
@@ -199,7 +205,7 @@ impl NodeBufs {
              * fails
              */
             if self.data.is_null() {
-                self.data = alloc_raw::<btree_node>(Mem::Kvmalloc, bytes, gfp);
+                self.data = alloc_raw::<btree_node>(Mem::Kvmalloc, layout, gfp);
             }
             if self.data.is_null() {
                 return fs.throw(Errcode::ENOMEM_btree_node_mem_alloc);
@@ -207,7 +213,7 @@ impl NodeBufs {
         }
 
         if self.aux_data.is_null() {
-            self.aux_data = alloc_raw::<[BkeyFloat]>(Mem::Kvmalloc, self.aux_data_bytes(), gfp);
+            self.aux_data = alloc_raw::<[BkeyFloat]>(Mem::Kvmalloc, self.aux_data_layout(), gfp);
             if self.aux_data.is_null() {
                 return fs.throw(Errcode::ENOMEM_btree_node_mem_alloc);
             }
@@ -218,8 +224,8 @@ impl NodeBufs {
 
     pub fn free(&mut self) {
         unsafe {
-            free_raw(self.data, self.data_bytes());
-            free_raw(self.aux_data, self.aux_data_bytes());
+            free_raw(self.data, self.data_layout());
+            free_raw(self.aux_data, self.aux_data_layout());
         }
         self.data = core::ptr::null_mut();
         self.aux_data = core::ptr::null_mut();

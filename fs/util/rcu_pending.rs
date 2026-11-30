@@ -809,7 +809,7 @@ unsafe impl<T: RcuRealloc + 'static> RcuRealloc for Pooled<T> {
 impl<T: RcuRealloc> RcuPool<T> {
     /// @min_nr T's held in reserve.
     pub fn rcu(min_nr: usize) -> impl PinInit<Self, BchError> {
-        Mempool::with_layout_in(RcuPending::new(None, Global), min_nr, Layout::new::<T>())
+        Mempool::with_layout_in(RcuPending::new(None, Global), min_nr, Ok(Layout::new::<T>()))
     }
 }
 
