@@ -359,6 +359,11 @@ pub(crate) struct Header {
     _rcu:      RcuMember,
 }
 
+// What isn't atomic is its owner's alone - starting it, running it,
+// dispatching it, dropping it - and @waiting, its lock, hands it from one to
+// the next
+unsafe impl Sync for Header {}
+
 /// What the executor calls on a task without knowing its future's type.
 pub(crate) struct TaskVtable {
     poll:   unsafe fn(NonNull<Header>, &mut Context<'_>) -> Poll<()>,
