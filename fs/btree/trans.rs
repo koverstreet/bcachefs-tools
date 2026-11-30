@@ -19,7 +19,7 @@ use crate::btree::path::{table_arrays, trans_paths_exit, trans_paths_init, BTREE
     BtreePath, BtreeTransPaths, PathIdx, Paths};
 use crate::btree::commit::CommitJournal;
 use crate::btree::trans_attempt::AttemptKey;
-use crate::btree::update::{BtreeInsertEntry, BtreeTransCommitHook, BtreeTransSubbuf};
+use crate::btree::update::{BtreeInsertEntry, BtreeTransSubbuf, CommitHook};
 use crate::btree::FsBtree;
 use crate::c::{self, rcu_head};
 use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
@@ -188,8 +188,7 @@ pub struct BtreeTrans<'f> {
     /* update path: */
     pub journal_entries: Cell<BtreeTransSubbuf<JsetEntry<Validated>>>,
     pub accounting: Cell<BtreeTransSubbuf<BkeyI>>,
-
-    pub hooks: Cell<*mut BtreeTransCommitHook>,
+    pub hooks: Cell<Vec<CommitHook>>,
 
     pub journal_res_seq: Cell<u64>,
     /*
@@ -480,7 +479,7 @@ impl<'f> BtreeTrans<'f> {
         // base too: begin empties the memory under it, and range() is bounded
         self.journal_entries.set(Default::default());
         self.accounting.set(Default::default());
-        self.hooks.set(core::ptr::null_mut());
+        drop(self.hooks.take());
         self.extra_disk_res.set(0);
         self.extra_disk_res_replicas.set(0);
         self.extra_journal_u64s.set(0);
@@ -910,6 +909,7 @@ impl Drop for TransGuard<'_> {
         drop(t.last_restarted_trace.take());
         #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
         drop(t.trans_kmalloc_trace.take());
+        drop(t.hooks.take());
 
         trans_paths_exit(t);
 

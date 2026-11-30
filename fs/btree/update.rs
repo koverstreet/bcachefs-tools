@@ -17,6 +17,7 @@ use crate::btree::iter::{btree_id_cached, BtreeIter, BtreeIterFlags, BtreeTrans,
 use crate::btree::journal_overlay;
 use crate::btree::path::{BtreePath, KeyVal, PathIdx, Paths};
 use crate::btree::trans::TransBox;
+use crate::util::alloc::{Box, Global};
 use crate::btree::write_buffer::insert_checks;
 use crate::btree::BtreeNodeType;
 use crate::data::{durability::BkeyVDurability, extents::{cut_back_s, cut_front_s}};
@@ -69,13 +70,6 @@ nest! {
         pub old_v: *const Val,
         pub ip_allocated: usize,
     }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, MaybeZeroable)]
-pub struct BtreeTransCommitHook {
-    pub fn_: Option<unsafe fn(&TransAttempt<'_, '_>, *mut BtreeTransCommitHook) -> Result<(), BchError>>,
-    pub next: *mut BtreeTransCommitHook,
 }
 
 /*
@@ -333,6 +327,9 @@ impl Fs {
  * log_str()'s of the bytes a log entry holds - so they're walked Validated,
  * as C walks them.
  */
+/// A commit hook: commit_hook()'s.
+pub type CommitHook = Box<dyn Fn(&TransAttempt<'_, '_>) -> Result<(), BchError>>;
+
 #[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct BtreeTransSubbuf<T: ?Sized> {
@@ -559,38 +556,18 @@ impl TransAttempt<'_, '_> {
 impl<'a, 't> TransAttempt<'a, 't> {
     /// Run @f in this attempt's commit, under its btree write locks. It runs
     /// before the commit is certain - what follows can still fail it - and a
-    /// restart drops it, with the rest of the attempt's memory.
+    /// restart drops it, with the rest of what's queued.
     ///
-    /// That memory is freed without running destructors, so @f is Copy; and
-    /// it outlives this call, so 'static.
+    /// Copy, as its allocation may be tried twice: allocate_dropping_locks().
     pub fn commit_hook<F>(&self, f: F) -> Result<(), BchError>
     where
         F: Fn(&TransAttempt<'_, '_>) -> Result<(), BchError> + Copy + 'static,
     {
-        #[repr(C)]
-        struct Hook<F> {
-            h: BtreeTransCommitHook,
-            f: F,
-        }
-
-        /// # Safety
-        /// @h is the first field of a Hook<F>.
-        unsafe fn run<F>(t: &TransAttempt<'_, '_>, h: *mut BtreeTransCommitHook) -> Result<(), BchError>
-        where
-            F: Fn(&TransAttempt<'_, '_>) -> Result<(), BchError>,
-        {
-            // SAFETY: @h is the first field of the Hook<F> commit_hook() queued.
-            let hook = unsafe { &*(h as *const Hook<F>) };
-            (hook.f)(t)
-        }
-
         let hooks = &self.trans().hooks;
-        let hook = TransBox::leak(self.alloc(Hook {
-            h: BtreeTransCommitHook { fn_: Some(run::<F>), next: hooks.get() },
-            f,
-        })?);
-        hooks.set(&raw mut hook.h);
-        Ok(())
+        let mut v = hooks.take();
+        let ret = self.allocate_dropping_locks(|| Ok(v.push(Box::init_in(f, Global)?)?));
+        hooks.set(v);
+        ret
     }
 
     /// The @K at @pos in @btree, as a mutable copy grown to all of its value,

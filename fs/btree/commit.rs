@@ -831,13 +831,11 @@ impl BtreeTrans<'_> {
             }
         }
 
-        let mut h = self.hooks.get();
-        while !h.is_null() {
-            let hook = unsafe { &*h };
-            let f = hook.fn_.expect("a commit hook with no function");
-            unsafe { f(t, h) }?;
-            h = hook.next;
-        }
+        /* newest first, as C's list ran them; kept, for a retried commit */
+        let hooks = self.hooks.take();
+        let ret = hooks.iter().rev().try_for_each(|h| h(t));
+        self.hooks.set(hooks);
+        ret?;
 
         {
             let mut mark = fs.mark_lock().read();
