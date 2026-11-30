@@ -97,17 +97,9 @@ macro_rules! ebug_assert {
 /// are the message, with the caller's location: a message's arguments would
 /// cost the fastpaths they're on.
 ///
-/// invariant!(in S; ..) is one of a value in state S: assumed only if it's
-/// Validated - an Unvalidated value's is always checked, as nothing's vouched
-/// for it.
+/// A check validate makes, of a value in state S, is State::check()'s:
+/// assumed of a Validated value, an error of an Unvalidated one.
 macro_rules! invariant {
-    (in $s:ty; $($cond:expr),+ $(,)?) => {
-        if <$s as $crate::util::vstructs::State>::VALIDATED && !cfg!(CONFIG_BCACHEFS_DEBUG) {
-            $(unsafe { core::hint::assert_unchecked($cond) };)+
-        } else if !($($cond)&&+) {
-            $crate::invariant_failed(concat!($(stringify!($cond), "; "),+))
-        }
-    };
     ($($cond:expr),+ $(,)?) => {
         if !cfg!(CONFIG_BCACHEFS_DEBUG) {
             $(unsafe { core::hint::assert_unchecked($cond) };)+

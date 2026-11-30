@@ -8,7 +8,7 @@ use core::cmp::Ordering;
 use core::mem::offset_of;
 use crate::btree::bkey::format::{bkey_fields, fls64, u64_bitmask, BKEY_FORMAT_CURRENT, FIELDS,
     NR_FIELDS};
-use crate::btree::bkey::packed::BkeyPHead;
+use crate::btree::bkey::packed::{BadU64s, BkeyPHead};
 use crate::btree::bkey::{spos, BKEY_U64S, BkeyP};
 use crate::btree::node::{BkeyUnpackField, NodeContents};
 use crate::debug::params::debug_check_bkey_unpack;
@@ -249,17 +249,24 @@ impl BkeyFormat {
         out
     }
 
-    pub fn unpack_pos<S: State>(&self, k: &BkeyP<S>) -> Bpos {
+    /// Just its position: BadU64s if its u64s don't hold its fields - a check
+    /// validate makes.
+    pub fn try_unpack_pos<S: State>(&self, k: &BkeyP<S>) -> Result<Bpos, S::Err<BadU64s>> {
         let mut s = UnpackState::new(self, k.as_slice());
 
         ebug_assert!(self.nr_fields as usize == NR_FIELDS);
-        invariant!(in S; k.u64s() >= self.key_u64s as usize);
+        S::check(k.u64s() >= self.key_u64s as usize, || BadU64s)?;
         ebug_assert!(k.format() as u32 == KEY_FORMAT_LOCAL_BTREE);
 
         let inode    = s.get_inc_field(BKEY_FIELD_INODE);
         let offset   = s.get_inc_field(BKEY_FIELD_OFFSET);
         let snapshot = s.get_inc_field(BKEY_FIELD_SNAPSHOT) as u32;
-        Bpos { inode, offset, snapshot }
+        Ok(Bpos { inode, offset, snapshot })
+    }
+
+    pub fn unpack_pos(&self, k: &BkeyP) -> Bpos {
+        let Ok(p) = self.try_unpack_pos(k);
+        p
     }
 
     /// Just the key, not the value: false if it doesn't fit.
@@ -463,16 +470,20 @@ impl BkeyFormat {
         0
     }
 
+    /// BadU64s if a key's u64s don't hold its fields - a check validate makes.
     #[inline(always)]
-    pub(super) fn cmp_bits<S: State>(&self, mut nr_key_bits: u32, l: &BkeyP<S>, r: &BkeyP<S>) -> Ordering {
+    pub(super) fn try_cmp_bits<S: State>(&self, mut nr_key_bits: u32, l: &BkeyP<S>, r: &BkeyP<S>)
+        -> Result<Ordering, S::Err<BadU64s>>
+    {
         let (l, r) = (l.as_slice(), r.as_slice());
         let mut p = high_word_offset(self);
 
         if nr_key_bits == 0 {
-            return Ordering::Equal;
+            return Ok(Ordering::Equal);
         }
 
-        invariant!(in S; (p as usize) < l.len(), (p as usize) < r.len());
+        S::check((p as usize) < l.len(), || BadU64s)?;
+        S::check((p as usize) < r.len(), || BadU64s)?;
 
         /* for big endian, skip past header */
         nr_key_bits += HIGH_BIT_OFFSET;
@@ -493,13 +504,14 @@ impl BkeyFormat {
             }
 
             p = next_word(p);
-            invariant!(in S; (p as usize) < l.len(), (p as usize) < r.len());
+            S::check((p as usize) < l.len(), || BadU64s)?;
+            S::check((p as usize) < r.len(), || BadU64s)?;
 
             l_v = l[p as usize];
             r_v = r[p as usize];
         }
 
-        l_v.cmp(&r_v)
+        Ok(l_v.cmp(&r_v))
     }
 }
 
@@ -885,8 +897,9 @@ impl NodeContents {
             self.format.pack_pos_fields(&mut check, v);
 
             assert!(buf[at as usize..][..key_u64s] == check[..key_u64s],
-                    "packed by the node's constants to {}, by its format to {}",
-                    packed_as_read(&buf[at as usize..]).unpack_pos(self), packed_as_read(&check).unpack_pos(self));
+                    "packed by the node's constants to {:?}, by its format to {:?}",
+                    self.format.try_unpack_pos(packed_as_read(&buf[at as usize..])),
+                    self.format.try_unpack_pos(packed_as_read(&check)));
         }
     }
 
@@ -895,20 +908,20 @@ impl NodeContents {
     #[cold]
     #[inline(never)]
     fn pack_pos_verify(&self, out: &[u64], orig: &Bpos, exact: bool) {
-        let k = packed_as_read(out);
-        let cmp = self.cmp_left_packed(k, orig);
+        let pos = |k: &[u64]| self.format.try_unpack_pos(packed_as_read(k));
+        let p = pos(out);
+        let cmp = p.map(|p| p.cmp(orig));
 
         if exact {
-            assert!(cmp == Ordering::Equal, "{orig} packed exactly, to {}", k.unpack_pos(self));
+            assert!(cmp == Ok(Ordering::Equal), "{orig} packed exactly, to {p:?}");
         } else {
-            assert!(cmp == Ordering::Less, "{orig} packed lossily, to {}: not below it", k.unpack_pos(self));
+            assert!(cmp == Ok(Ordering::Less), "{orig} packed lossily, to {p:?}: not below it");
 
             if let Some(successor) = self.packed_successor(out) {
-                let successor = packed_as_read(&successor);
+                let s = pos(&successor);
 
-                assert!(self.cmp_left_packed(successor, orig) != Ordering::Less,
-                        "{orig} packed lossily, to {}: {} packs, and is closer",
-                        k.unpack_pos(self), successor.unpack_pos(self));
+                assert!(matches!(s.map(|s| s.cmp(orig)), Ok(Ordering::Equal | Ordering::Greater)),
+                        "{orig} packed lossily, to {p:?}: {s:?} packs, and is closer");
             }
         }
     }
@@ -937,7 +950,8 @@ impl NodeContents {
 
             if out[p as usize] & mask != mask {
                 out[p as usize] += 1 << offset;
-                ebug_assert!(self.cmp_packed(packed_as_read(&out), packed_as_read(k)) == Ordering::Greater);
+                ebug_assert!(matches!((f.try_unpack_pos(packed_as_read(&out)), f.try_unpack_pos(packed_as_read(k))),
+                                      (Ok(s), Ok(k)) if s > k));
                 return Some(out);
             }
 

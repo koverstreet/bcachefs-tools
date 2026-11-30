@@ -4,15 +4,14 @@
 //! other forms.
 
 use core::cmp::Ordering;
-use core::convert::Infallible;
 use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeyS, AnyKeySC, BKEY_U64S, BkeyFamily,
     BkeyS, BkeySC, KeyState};
 use crate::btree::node::NodeContents;
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
     KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
-use crate::util::vstructs::{cast_plain, cast_plain_slice, plain_bytes, plain_bytes_mut, ArmRef, State, Unsized,
-    Unvalidated, Validated};
+use crate::util::vstructs::{cast_plain, cast_plain_slice, get, plain_bytes, plain_bytes_mut, ArmRef, State, Unsized,
+    Unvalidated};
 use cstruct_macros::{unsized_vstruct, MaybeZeroable, Plain};
 
 /// A key as a node holds it, in state S: its header, then the rest of its
@@ -70,59 +69,8 @@ type KeyIn<S, K> = <K as BkeyFamily>::In<<S as KeyState>::Narrow>;
 
 /// A packed key whose u64s don't hold it: short of its fields, or a value
 /// longer than a bkey_i's.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadU64s;
-
-/// A packed key's reads past its header, as its state has them: Validated's
-/// in range, as validate checked its u64s; Unvalidated's once check() has.
-pub trait PackedState: KeyState + Sized {
-    /// What a key whose u64s don't hold it is - Validated's can't be.
-    type Err;
-
-    fn check(k: &BkeyP<Self>, f: &BkeyFormat) -> Result<(), Self::Err>;
-
-    /// Its value, from @key_u64s on.
-    fn val(k: &BkeyP<Self>, key_u64s: usize) -> &[u64];
-
-    /// An unpacked key's header: its first BKEY_U64S words.
-    fn unpacked_header(k: &BkeyP<Self>) -> Bkey;
-}
-
-impl PackedState for Validated {
-    type Err = Infallible;
-
-    fn check(_k: &BkeyP, _f: &BkeyFormat) -> Result<(), Infallible> {
-        Ok(())
-    }
-
-    fn val(k: &BkeyP, key_u64s: usize) -> &[u64] {
-        let words = k.as_slice();
-        if cfg!(CONFIG_BCACHEFS_DEBUG) {
-            assert!(key_u64s <= words.len());
-        }
-        unsafe { words.get_unchecked(key_u64s..) }
-    }
-
-    fn unpacked_header(k: &BkeyP) -> Bkey {
-        *k.unpacked_header()
-    }
-}
-
-impl PackedState for Unvalidated {
-    type Err = BadU64s;
-
-    fn check(k: &BkeyP<Unvalidated>, f: &BkeyFormat) -> Result<(), BadU64s> {
-        k.u64s_valid(f).then_some(()).ok_or(BadU64s)
-    }
-
-    fn val(k: &BkeyP<Unvalidated>, key_u64s: usize) -> &[u64] {
-        &k.as_slice()[key_u64s..]
-    }
-
-    fn unpacked_header(k: &BkeyP<Unvalidated>) -> Bkey {
-        *cast_plain::<Bkey>(k.as_bytes()).expect("a key checked to hold its header")
-    }
-}
 
 impl BkeyP<Unvalidated> {
     /// The key @s starts with, if all of it is in @s.
@@ -188,26 +136,34 @@ impl<S: State> BkeyP<S> {
 }
 
 /// Reading past the header - the value, or an unpacked key's whole header,
-/// a bkey - in its state: PackedState.
-impl<S: PackedState> BkeyP<S> {
-    /// Just the key, not the value: Err if its u64s don't hold it, which a
-    /// Validated key's do.
-    pub fn unpack(&self, b: &NodeContents) -> Result<Bkey, S::Err> {
-        S::check(self, &b.format)?;
-        Ok(if likely(self.is_packed()) {
-            b.format.unpack_key(self)
-        } else {
-            S::unpacked_header(self)
-        })
+/// a bkey - once check() has passed, which a key validate made has.
+impl<S: KeyState> BkeyP<S> {
+    /// Its u64s hold it: a check validate makes, State::check().
+    fn check(&self, f: &BkeyFormat) -> Result<(), S::Err<BadU64s>> {
+        S::check(self.u64s_valid(f), || BadU64s)
     }
 
-    /// Just its position. An invariant of its state: its u64s hold its
-    /// fields.
-    pub fn unpack_pos(&self, b: &NodeContents) -> Bpos {
+    /// Its value, past the key in format @f: check()'s.
+    pub fn try_val(&self, f: &BkeyFormat) -> Result<&[u64], S::Err<BadU64s>> {
+        self.check(f)?;
+        let words = self.as_slice();
+        get::<S, _>(words, self.key_u64s(f)..words.len()).map_err(|e| S::map_err(e, |_| BadU64s))
+    }
+
+    /// An unpacked key's header: its first BKEY_U64S words - BadU64s if it
+    /// hasn't them, which a Validated key has.
+    fn try_unpacked_header(&self) -> Result<Bkey, S::Err<BadU64s>> {
+        S::check_some(cast_plain::<Bkey>(self.as_bytes()), || BadU64s).copied()
+    }
+
+    /// Just the key, not the value: BadU64s if its u64s don't hold it, which
+    /// a Validated key's do.
+    pub fn unpack(&self, b: &NodeContents) -> Result<Bkey, S::Err<BadU64s>> {
+        self.check(&b.format)?;
         if likely(self.is_packed()) {
-            b.format.unpack_pos(self)
+            Ok(b.format.unpack_key(self))
         } else {
-            S::unpacked_header(self).p
+            self.try_unpacked_header()
         }
     }
 
@@ -229,22 +185,25 @@ impl<S: PackedState> BkeyP<S> {
 
     /// The key unpacked into @u, the value where it is: unpack()'s Err if
     /// its u64s don't hold it.
-    pub fn disassemble<'a>(&'a self, b: &NodeContents, u: &'a mut Bkey) -> Result<AnyKeySC<'a, S>, S::Err> {
-        Ok(self.split(&b.format, self.unpack(b)?, u))
+    pub fn disassemble<'a>(&'a self, b: &NodeContents, u: &'a mut Bkey)
+        -> Result<AnyKeySC<'a, S>, S::Err<BadU64s>>
+    {
+        Ok(self.split(self.try_val(&b.format)?, self.unpack(b)?, u))
     }
 
     /// disassemble(), to edit the value.
-    pub fn disassemble_mut<'a>(&'a mut self, b: &NodeContents, u: &'a mut Bkey) -> Result<AnyKeyS<'a, S>, S::Err> {
+    pub fn disassemble_mut<'a>(&'a mut self, b: &NodeContents, u: &'a mut Bkey)
+        -> Result<AnyKeyS<'a, S>, S::Err<BadU64s>>
+    {
         *u = self.unpack(b)?;
         let at = self.key_bytes(&b.format);
         Ok(unsafe { BkeyS::from_parts(u, (self as *mut Self).cast::<u8>().add(at).cast()) })
     }
 
-    /// The key - its u64s checked, and unpacked as @k - into @u, the value
-    /// where it is.
-    fn split<'a>(&'a self, f: &BkeyFormat, k: Bkey, u: &'a mut Bkey) -> AnyKeySC<'a, S> {
+    /// The key, unpacked as @k, into @u, and its value, @val, where it is.
+    fn split<'a>(&'a self, val: &'a [u64], k: Bkey, u: &'a mut Bkey) -> AnyKeySC<'a, S> {
         *u = k;
-        unsafe { BkeySC::from_parts(u, S::val(self, self.key_u64s(f)).as_ptr().cast()) }
+        unsafe { BkeySC::from_parts(u, val.as_ptr().cast()) }
     }
 }
 
@@ -260,14 +219,18 @@ impl BkeyP {
     }
 
     pub fn val(&self, f: &BkeyFormat) -> &[u64] {
-        Validated::val(self, self.key_u64s(f))
+        let Ok(v) = self.try_val(f);
+        v
     }
 
-    fn unpacked_header(&self) -> &Bkey {
-        if cfg!(CONFIG_BCACHEFS_DEBUG) {
-            assert!(self.is_bkey_i());
+    /// Just its position.
+    pub fn unpack_pos(&self, b: &NodeContents) -> Bpos {
+        if likely(self.is_packed()) {
+            b.format.unpack_pos(self)
+        } else {
+            let Ok(k) = self.try_unpacked_header();
+            k.p
         }
-        unsafe { &*core::ptr::from_ref(self).cast::<Bkey>() }
     }
 
     /// The key and the value, into @dst.
@@ -287,20 +250,19 @@ impl BkeyP {
     /// disassemble(), of the key unpacked already: @k.
     pub(crate) fn disassembled<'a>(&'a self, f: &BkeyFormat, k: Bkey,
                                    u: &'a mut Bkey) -> BkeySC<'a> {
-        self.split(f, k, u)
+        self.split(self.val(f), k, u)
     }
 }
 
-/// Keys in state S compared: an invariant of S, each key's u64s holding its
-/// fields - cmp_bits()' and unpack_pos()'.
+/// Keys validate made compared: their u64s hold their fields.
 impl NodeContents {
-    pub fn cmp_packed<S: PackedState>(&self, l: &BkeyP<S>, r: &BkeyP<S>) -> Ordering {
+    pub fn cmp_packed(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
         self.cmp_packed_inlined(l, r)
     }
 
     /// For the sorts' merge loops.
     #[inline(always)]
-    pub fn cmp_packed_inlined<S: PackedState>(&self, l: &BkeyP<S>, r: &BkeyP<S>) -> Ordering {
+    pub fn cmp_packed_inlined(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
         if likely(l.is_packed() && r.is_packed()) {
             self.cmp_packed_format_checked(l, r)
         } else {
@@ -310,13 +272,13 @@ impl NodeContents {
 
     #[cold]
     #[inline(never)]
-    fn cmp_mixed<S: PackedState>(&self, l: &BkeyP<S>, r: &BkeyP<S>) -> Ordering {
+    fn cmp_mixed(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
         l.unpack_pos(self).cmp(&r.unpack_pos(self))
     }
 
     /// Both keys packed.
     #[inline(always)]
-    pub fn cmp_packed_format_checked<S: PackedState>(&self, l: &BkeyP<S>, r: &BkeyP<S>) -> Ordering {
+    pub fn cmp_packed_format_checked(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
         let f = &self.format;
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
@@ -325,7 +287,7 @@ impl NodeContents {
         }
         invariant!(f.key_u64s != 0);
 
-        let ret = f.cmp_bits(self.nr_key_bits as u32, l, r);
+        let Ok(ret) = f.try_cmp_bits(self.nr_key_bits as u32, l, r);
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             assert!(ret == l.unpack_pos(self).cmp(&r.unpack_pos(self)));
@@ -333,7 +295,7 @@ impl NodeContents {
         ret
     }
 
-    pub fn cmp_left_packed<S: PackedState>(&self, l: &BkeyP<S>, r: &Bpos) -> Ordering {
+    pub fn cmp_left_packed(&self, l: &BkeyP, r: &Bpos) -> Ordering {
         l.unpack_pos(self).cmp(r)
     }
 }

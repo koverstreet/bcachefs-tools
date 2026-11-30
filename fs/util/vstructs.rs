@@ -72,7 +72,8 @@
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use core::ops::{Deref, DerefMut};
+use core::convert::Infallible;
+use core::ops::{Deref, DerefMut, Range};
 use crate::data_structures::dst_room::{DstRoom, Cursor, Storage, VecStorage};
 use crate::types::{ArmOf, Determinant};
 use crate::util::alloc::{self, AllocError, Flags};
@@ -516,19 +517,78 @@ pub trait Family {
 pub trait State: 'static {
     type Of<F: Family>: ?Sized + 'static;
 
-    /// Whether validate made it: what an invariant!(in S; ..) assumes.
-    const VALIDATED: bool;
+    /// An error of a check validate makes: none, of a value validate made.
+    type Err<E>;
+
+    /// @o is Some, a check validate makes: what's in it. Unreachable of a
+    /// value validate made - its checks downstream optimized out; of an
+    /// Unvalidated one, @err if it isn't.
+    fn check_some<T, E>(o: Option<T>, err: impl FnOnce() -> E) -> Result<T, Self::Err<E>>;
+
+    #[inline(always)]
+    #[track_caller]
+    fn check<E>(ok: bool, err: impl FnOnce() -> E) -> Result<(), Self::Err<E>> {
+        Self::check_some(ok.then_some(()), err)
+    }
+
+    fn map_err<E, F>(e: Self::Err<E>, f: impl FnOnce(E) -> F) -> Self::Err<F>;
+}
+
+/// A check made when a value was made - validate's - failed on it:
+/// unreachable, asserted in CONFIG_BCACHEFS_DEBUG builds.
+#[inline(always)]
+#[track_caller]
+fn made_check_failed() -> ! {
+    if cfg!(CONFIG_BCACHEFS_DEBUG) {
+        panic!("a check made when the value was, failed on it");
+    }
+    unsafe { core::hint::unreachable_unchecked() }
+}
+
+/// @o, Some by a check made when the value it's of was: what made it says so.
+#[inline(always)]
+#[track_caller]
+pub fn checked<T>(o: Option<T>) -> T {
+    match o {
+        Some(v) => v,
+        None    => made_check_failed(),
+    }
 }
 
 impl State for Unvalidated {
     type Of<F: Family> = F::InPlace<Unvalidated>;
-    const VALIDATED: bool = false;
+    type Err<E> = E;
+
+    fn check_some<T, E>(o: Option<T>, err: impl FnOnce() -> E) -> Result<T, E> {
+        o.ok_or_else(err)
+    }
+
+    fn map_err<E, F>(e: E, f: impl FnOnce(E) -> F) -> F {
+        f(e)
+    }
 }
 
-impl State for Validated {
-    type Of<F: Family> = F::InPlace<Validated>;
-    const VALIDATED: bool = true;
+/// A state validate made: its checks can't fail.
+macro_rules! validated_state {
+    ($st:ident, $of:ty) => {
+        impl State for $st {
+            type Of<F: Family> = $of;
+            type Err<E> = Infallible;
+
+            #[inline(always)]
+            #[track_caller]
+            fn check_some<T, E>(o: Option<T>, _: impl FnOnce() -> E) -> Result<T, Infallible> {
+                Ok(checked(o))
+            }
+
+            fn map_err<E, F>(e: Infallible, _: impl FnOnce(E) -> F) -> Infallible {
+                match e {}
+            }
+        }
+    };
 }
+
+validated_state!(Validated, F::InPlace<Validated>);
 
 /// A value in place, Validated or Unvalidated: a sized family's definition
 /// in place, X_validated<S>, which X<S> derefs to in either - for code generic
@@ -562,10 +622,7 @@ impl InPlace for Validated {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Whole;
 
-impl State for Whole {
-    type Of<F: Family> = F::Whole;
-    const VALIDATED: bool = true;
-}
+validated_state!(Whole, F::Whole);
 
 /// A family's type, X<S>, in another state: In<T> is X<T> - for code generic
 /// over X that names it in a state, X<Validated> from X. State is S.
@@ -1642,6 +1699,40 @@ impl<E: ?Sized, End> List<E, Validated, End, alloc::Vec<u64>> {
     pub fn as_mut_ptr(&mut self) -> *mut u64 {
         self.words.as_mut_ptr()
     }
+}
+
+/// What an Unvalidated value has of what was asked for: the range cut at its
+/// end, and the overrun.
+#[derive(Debug)]
+pub struct Partial<P> {
+    pub have: P,
+    pub err:  VStructError,
+}
+
+/// @r of @s, a value in state S: its bounds a check validate makes,
+/// State::check() - unchecked in a value validate made, a Partial in an
+/// Unvalidated one that's short of them. An accessor written once over S
+/// returns this Result, and X<Validated> has a wrapper without it.
+#[inline(always)]
+pub fn get<S: State, T>(s: &[T], r: Range<usize>) -> Result<&[T], S::Err<Partial<&[T]>>> {
+    let len = s.len();
+    match S::check(r.start <= r.end && r.end <= len, || ()) {
+        Ok(())  => Ok(&s[r]),
+        Err(e)  => Err(S::map_err(e, |()| Partial { have: &s[r.start.min(len)..], err: overrun::<T>(r, len) })),
+    }
+}
+
+#[inline(always)]
+pub fn get_mut<S: State, T>(s: &mut [T], r: Range<usize>) -> Result<&mut [T], S::Err<Partial<&mut [T]>>> {
+    let len = s.len();
+    match S::check(r.start <= r.end && r.end <= len, || ()) {
+        Ok(())  => Ok(&mut s[r]),
+        Err(e)  => Err(S::map_err(e, |()| Partial { have: &mut s[r.start.min(len)..], err: overrun::<T>(r, len) })),
+    }
+}
+
+fn overrun<T>(r: Range<usize>, have: usize) -> VStructError {
+    VStructError::Overrun { ty: core::any::type_name::<T>(), want: r.end, have }
 }
 
 /// A Validated List's entries, each an &E of exactly its own bytes:

@@ -416,11 +416,10 @@ fn bkey_packed_valid(fs: &Fs, b: &BtreeNode, contents: &NodeContents, i: &Bset<U
     bkey_header_validate(&BkeyValidate::new(fs, u, &validate_from(b, ValidateFlags::silent))).is_ok()
 }
 
-fn btree_node_read_bkey_cmp(contents: &NodeContents, l: &BkeyP<Unvalidated>, r: &BkeyP<Unvalidated>) -> Ordering {
-    let deleted = |k: &BkeyP<Unvalidated>| (k.key_type() == BkeyType::deleted) as i32;
+fn btree_node_read_bkey_cmp(l: &Bkey, r: &Bkey) -> Ordering {
+    let deleted = |k: &Bkey| (k.key_type() == BkeyType::deleted) as i32;
 
-    contents.cmp_packed_inlined(l, r)
-        .then((deleted(r) - deleted(l)).cmp(&0))
+    l.p.cmp(&r.p).then((deleted(r) - deleted(l)).cmp(&0))
 }
 
 fn bkey_compat(v: &NodeValidate<'_>, ks: &BsetKeys<'_>, k: &mut BkeyP<Unvalidated>) {
@@ -442,14 +441,15 @@ struct BsetKeys<'a> {
 }
 
 enum KeyAction {
-    Keep(usize),
+    /// Its u64s, and its header unpacked: what the next key is checked against.
+    Keep(usize, Bkey),
     Drop(usize),
 }
 
 /// The key at byte @at of @i checked, made this machine's - or the disk's, to
-/// write - and against the key before it, at @prev.
+/// write - and against the key before it, @prev.
 fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unvalidated>,
-                  at: usize, prev: Option<usize>) -> Result<KeyAction, BchError> {
+                  at: usize, prev: Option<&Bkey>) -> Result<KeyAction, BchError> {
     let (fs, contents) = (v.fs, ks.contents);
     let h = i.key_header(at).expect("a key's first word, before the end of its bset");
     let (u64s, format, key_u64s) = (h.u64s(), h.format(), h.key_u64s(&contents.format));
@@ -486,28 +486,21 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
         Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => return Ok(KeyAction::Drop(u64s)),
         r => r?,
     }
+    let key = *u.k;
 
     if v.writing() {
         bkey_compat(v, ks, k);
     }
 
-    if let Some(p) = prev {
-        let key = |at| i.start.at(at).expect("a key validated already");
-        let (pk, kk) = (key(p), key(at));
-
-        if btree_node_read_bkey_cmp(contents, pk, kk) != Ordering::Less {
-            let up = pk.unpack(contents).expect("its u64s, checked");
-            let uk = kk.unpack(contents).expect("its u64s, checked above");
-
-            btree_err!(v, FsckFlags::CAN_FIX,
-                       here,
-                       id::btree_node_bkey_out_of_order,
-                       "keys out of order: {} > {}", up, uk)?;
-            return Ok(KeyAction::Drop(u64s));
-        }
+    if let Some(p) = prev && btree_node_read_bkey_cmp(p, &key) != Ordering::Less {
+        btree_err!(v, FsckFlags::CAN_FIX,
+                   here,
+                   id::btree_node_bkey_out_of_order,
+                   "keys out of order: {} > {}", p, key)?;
+        return Ok(KeyAction::Drop(u64s));
     }
 
-    Ok(KeyAction::Keep(u64s))
+    Ok(KeyAction::Keep(u64s, key))
 }
 
 /// The bad key at byte @at of @i dropped: its @u64s, or if they can't be
@@ -569,9 +562,9 @@ pub fn validate_bset_keys<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, cont
             break;
         }
 
-        match bset_key_check(v, &ks, i, at, prev)? {
-            KeyAction::Keep(u64s) => {
-                prev = Some(at);
+        match bset_key_check(v, &ks, i, at, prev.as_ref())? {
+            KeyAction::Keep(u64s, key) => {
+                prev = Some(key);
                 at += u64s * 8;
             }
             KeyAction::Drop(u64s) => i = bset_key_drop(v, &ks, i, at, u64s),
