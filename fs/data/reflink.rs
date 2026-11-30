@@ -367,8 +367,8 @@ impl BkeySC<'_, ReflinkP> {
 }
 
 impl BkeyOps for ReflinkP {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let p = v.k.arm::<ReflinkP>().expect("a reflink_p").v();
+    fn validate(v: &BkeyValidate<'_, '_, ReflinkP<Unvalidated>>) -> Result<(), BchError> {
+        let p = v.k.v();
 
         bkey_fsck_err_on!(v, p.idx() < p.front_pad.get() as u64, reflink_p_front_pad_bad,
                           "idx < front_pad ({} < {})", p.idx(), p.front_pad.get())?;
@@ -382,8 +382,8 @@ impl BkeyOps for ReflinkP {
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let p = k.arm::<ReflinkP>().expect("a reflink_p").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, ReflinkP<Unvalidated>>) {
+        let p = k.v();
 
         write!(out, "idx {} front_pad {} back_pad {}", p.idx(), p.front_pad.get(), p.back_pad.get());
 
@@ -441,16 +441,17 @@ fn indirect_pos_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 }
 
 impl BkeyOps for ReflinkV {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        indirect_pos_validate(v)?;
-        crate::data::ptrs::bkey_ptrs_validate(v)
+    fn validate(v: &BkeyValidate<'_, '_, ReflinkV<Unvalidated>>) -> Result<(), BchError> {
+        let v = v.as_read();
+        indirect_pos_validate(&v)?;
+        crate::data::ptrs::bkey_ptrs_validate(&v)
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        write!(out, "refcount: {} ", refcount(k).get());
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, ReflinkV<Unvalidated>>) {
+        write!(out, "refcount: {} ", k.v().refcount.get());
 
-        crate::data::ptrs::bkey_ptrs_to_text(out, fs, k);
+        crate::data::ptrs::bkey_ptrs_to_text(out, fs, k.as_read());
     }
 
     crate::data::ptrs::ptrs_ops!();
@@ -470,25 +471,26 @@ fn indirect_inline_data_to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeyS
 }
 
 impl BkeyOps for IndirectInlineData {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        indirect_pos_validate(v)
+    fn validate(v: &BkeyValidate<'_, '_, IndirectInlineData<Unvalidated>>) -> Result<(), BchError> {
+        indirect_pos_validate(&v.as_read())
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        indirect_inline_data_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineData<Unvalidated>>) {
+        indirect_inline_data_to_text(out, fs, k.as_read())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);
 }
 
 impl BkeyOps for IndirectInlineDataV2 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        indirect_pos_validate(v)?;
-        crate::data::inline_data::csum_validate(v)
+    fn validate(v: &BkeyValidate<'_, '_, IndirectInlineDataV2<Unvalidated>>) -> Result<(), BchError> {
+        let v = v.as_read();
+        indirect_pos_validate(&v)?;
+        crate::data::inline_data::csum_validate(&v)
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        indirect_inline_data_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineDataV2<Unvalidated>>) {
+        indirect_inline_data_to_text(out, fs, k.as_read())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);

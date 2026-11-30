@@ -20,7 +20,7 @@
 
 use crate::alloc::lru::{LruId, LruPos};
 use crate::bkey_fsck_err_on;
-use crate::btree::bkey::{bkey_eq, pos, AnyKeySC, BkeyI, BkeySC, BkeyV, POS_MIN, BkeyOps};
+use crate::btree::bkey::{bkey_eq, pos, BkeyI, BkeySC, BkeyV, POS_MIN, BkeyOps};
 use crate::util::vstructs::{Unvalidated, cast_plain_slice, cast_plain_slice_mut,
     plain_bytes, plain_bytes_mut, Validated};
 use crate::data::ec::format::{Stripe, StripeWhole};
@@ -306,8 +306,8 @@ fn stripe_widen_value(target_nr_data: u32, actual_nr_data: u32) -> u8 {
 }
 
 impl BkeyOps for Stripe {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let s = v.k.arm::<Stripe>().expect("a stripe").v();
+    fn validate(v: &BkeyValidate<'_, '_, Stripe<Unvalidated>>) -> Result<(), BchError> {
+        let s = v.k.v();
 
         // checked before val_u64s(), which shifts by it
         bkey_fsck_err_on!(v, s.csum_granularity_bits >= 31, stripe_csum_granularity_bad,
@@ -322,14 +322,13 @@ impl BkeyOps for Stripe {
 
         bkey_fsck_err_on!(v, s.sectors.get() == 0, stripe_sectors_zero, "invalid sectors zero")?;
 
-        bkey_ptrs_validate(v)
+        bkey_ptrs_validate(&v.as_read())
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        // the header's there - val_to_text() checks min_val_size, all of it,
-        // before calling this - but not what's after it
-        let s = k.arm::<Stripe>().expect("a stripe").v();
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Stripe<Unvalidated>>) {
+        // the header's there, but not what's after it
+        let s = k.v();
         let val = k.val_bytes();
 
         // nr_redundant past nr_blocks is damage, printed as is

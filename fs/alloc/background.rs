@@ -725,17 +725,15 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
 // ── Alloc keys: validate, swab, to_text ──────────────────────────────────
 
-fn alloc_v1_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-    let a = v.k.arm::<Alloc>().expect("an alloc key");
-    let (have, want) = (v.k.k.val_u64s(), alloc_v1_val_u64s(a.v()));
+fn alloc_v1_validate(v: &BkeyValidate<'_, '_, Alloc<Unvalidated>>) -> Result<(), BchError> {
+    let (have, want) = (v.k.k.val_u64s(), alloc_v1_val_u64s(v.k.v()));
 
     // allow for unknown fields
     bkey_fsck_err_on!(v, have < want, alloc_v1_val_size_bad, "incorrect value size ({have} < {want})")
 }
 
-fn alloc_v4_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-
-    let a = v.k.arm::<AllocV4>().expect("an alloc_v4").v();
+fn alloc_v4_validate(v: &BkeyValidate<'_, '_, AllocV4<Unvalidated>>) -> Result<(), BchError> {
+    let a = v.k.v();
     let (want, have) = (a.u64s_noerror(), v.k.k.val_u64s());
 
     bkey_fsck_err_on!(v, want > have, alloc_v4_val_size_bad, "bad val size ({want} > {have})")?;
@@ -781,51 +779,49 @@ fn alloc_to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidat
 }
 
 impl BkeyOps for Alloc {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Alloc<Unvalidated>>) -> Result<(), BchError> {
         alloc_v1_validate(v)
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        alloc_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Alloc<Unvalidated>>) {
+        alloc_to_text(out, fs, k.as_read())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
 }
 
 impl BkeyOps for AllocV2 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let a = v.k.arm::<AllocV2>().expect("an alloc_v2");
-        bkey_fsck_err_on!(v, AllocUnpacked::v2(a).is_none(), alloc_v2_unpack_error, "unpack error")
+    fn validate(v: &BkeyValidate<'_, '_, AllocV2<Unvalidated>>) -> Result<(), BchError> {
+        bkey_fsck_err_on!(v, AllocUnpacked::v2(v.k).is_none(), alloc_v2_unpack_error, "unpack error")
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        alloc_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, AllocV2<Unvalidated>>) {
+        alloc_to_text(out, fs, k.as_read())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
 }
 
 impl BkeyOps for AllocV3 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let a = v.k.arm::<AllocV3>().expect("an alloc_v3");
-        bkey_fsck_err_on!(v, AllocUnpacked::v3(a).is_none(), alloc_v3_unpack_error, "unpack error")
+    fn validate(v: &BkeyValidate<'_, '_, AllocV3<Unvalidated>>) -> Result<(), BchError> {
+        bkey_fsck_err_on!(v, AllocUnpacked::v3(v.k).is_none(), alloc_v3_unpack_error, "unpack error")
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        alloc_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, AllocV3<Unvalidated>>) {
+        alloc_to_text(out, fs, k.as_read())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
 }
 
 impl BkeyOps for AllocV4 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, AllocV4<Unvalidated>>) -> Result<(), BchError> {
         alloc_v4_validate(v)
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        alloc_v4_to_text(out, fs, k, k.arm::<AllocV4>().expect("an alloc_v4").v());
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, AllocV4<Unvalidated>>) {
+        alloc_v4_to_text(out, fs, k.as_read(), k.v());
     }
 
     /// Each field in the value's bytes byte swapped - only those the value has:
@@ -1085,16 +1081,14 @@ impl BucketGensPos {
 // ── bucket_gens keys ─────────────────────────────────────────────────────
 
 impl BkeyOps for BucketGens {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, BucketGens<Unvalidated>>) -> Result<(), BchError> {
         let (have, want) = (v.k.k.val_bytes(), size_of::<BucketGens>());
         bkey_fsck_err_on!(v, have != want, bucket_gens_val_size_bad, "bad val size ({have} != {want})")
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        if let Some(g) = k.arm::<BucketGens>() {
-            prt!(out, "{}", Join(" ", g.v().gens.iter()));
-        }
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, BucketGens<Unvalidated>>) {
+        prt!(out, "{}", Join(" ", k.v().gens.iter()));
     }
 }
 

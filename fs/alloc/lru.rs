@@ -24,7 +24,7 @@ use crate::alloc::lru_format::{LRU_BUCKET_FRAGMENTATION_END, LRU_BUCKET_FRAGMENT
     LRU_TIME_BITS, LRU_TIME_MAX, Lru, LruType};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, AnyKeySC, BkeyOps, BkeySC, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{pos, spos, BkeyOps, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::cache::BtreeCachePins;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -159,14 +159,14 @@ impl LruPos {
 // An lru entry is a KEY_TYPE_set; KEY_TYPE_lru, with an idx, is obsolete.
 
 impl BkeyOps for Lru {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Lru<Unvalidated>>) -> Result<(), BchError> {
         bkey_fsck_err_on!(v, LruPos::from_bpos(v.k.k.p).time == 0, lru_entry_at_time_0,
                           "lru entry at time=0")
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        write!(out, "idx {}", k.arm::<Lru>().expect("an lru key").v().idx.get());
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Lru<Unvalidated>>) {
+        write!(out, "idx {}", k.v().idx.get());
     }
 }
 

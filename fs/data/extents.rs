@@ -7,7 +7,7 @@
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_ge, bkey_gt, bkey_le, bkey_lt, types_with, AllTypes, BkeyFamily,
     ByFlag, FamilyTypes, FamilyVal, InFamily, KeyState, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut,
-    AnyKeySC, BkeyI, BkeyOps};
+    BkeyI, BkeyOps};
 use crate::btree::trigger::Trigger;
 use crate::btree::iter::{KeyCursor, NoRoom, TransBkey};
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
@@ -539,8 +539,8 @@ pub fn extent_merge(fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
 // ── reservations ─────────────────────────────────────────────────────────
 
 impl BkeyOps for Reservation {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let r = v.k.arm::<Reservation>().expect("a reservation").v();
+    fn validate(v: &BkeyValidate<'_, '_, Reservation<Unvalidated>>) -> Result<(), BchError> {
+        let r = v.k.v();
 
         bkey_fsck_err_on!(v, r.nr_replicas == 0 || u32::from(r.nr_replicas) > REPLICAS_MAX,
                           reservation_key_nr_replicas_invalid,
@@ -548,8 +548,8 @@ impl BkeyOps for Reservation {
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let r = k.arm::<Reservation>().expect("a reservation").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Reservation<Unvalidated>>) {
+        let r = k.v();
 
         write!(out, "generation {} replicas {}", r.generation.get(), r.nr_replicas);
     }

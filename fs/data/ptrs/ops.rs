@@ -320,18 +320,18 @@ use crate::fs::FsFlag;
 use crate::sb::members_format::MEMBER_INVALID;
 
 impl BkeyOps for BtreePtr {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, BtreePtr<Unvalidated>>) -> Result<(), BchError> {
         let val_u64s = v.k.val_bytes().len() / 8;
 
         bkey_fsck_err_on!(v, val_u64s > REPLICAS_MAX as usize, btree_ptr_val_too_big,
                           "value too big ({} > {})", val_u64s, REPLICAS_MAX)?;
 
-        bkey_ptrs_validate(v)
+        bkey_ptrs_validate(&v.as_read())
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        bkey_ptrs_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, BtreePtr<Unvalidated>>) {
+        bkey_ptrs_to_text(out, fs, k.as_read())
     }
 
     ptrs_ops!();
@@ -340,36 +340,36 @@ impl BkeyOps for BtreePtr {
 }
 
 impl BkeyOps for BtreePtrV2 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let bp = v.k.arm::<BtreePtrV2>().expect("a btree_ptr_v2");
+    fn validate(v: &BkeyValidate<'_, '_, BtreePtrV2<Unvalidated>>) -> Result<(), BchError> {
+        let bp = v.k.v();
         let val_u64s = v.k.val_bytes().len() / 8;
 
         bkey_fsck_err_on!(v, val_u64s > BKEY_BTREE_PTR_VAL_U64s_MAX, btree_ptr_v2_val_too_big,
                           "value too big ({} > {})", val_u64s, BKEY_BTREE_PTR_VAL_U64s_MAX)?;
 
-        bkey_fsck_err_on!(v, bp.v().min_key >= bp.k.p, btree_ptr_v2_min_key_bad,
+        bkey_fsck_err_on!(v, bp.min_key >= v.k.k.p, btree_ptr_v2_min_key_bad,
                           "min_key > key")?;
 
         if v.from.flags().contains(ValidateFlags::write) &&
            u32::from(v.fs.sb.version_min.get()) >= MetadataVersion::btree_ptr_sectors_written.0 {
-            bkey_fsck_err_on!(v, bp.v().sectors_written.get() == 0, btree_ptr_v2_written_0,
+            bkey_fsck_err_on!(v, bp.sectors_written.get() == 0, btree_ptr_v2_written_0,
                               "sectors_written == 0")?;
         }
 
-        bkey_ptrs_validate(v)
+        bkey_ptrs_validate(&v.as_read())
     }
 
     #[cold]
     /// A btree_ptr_v2: its node's seq, how much of it is written and its
     /// min_key, then its pointers.
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let bp = k.arm::<BtreePtrV2>().expect("a btree_ptr_v2").v();
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, BtreePtrV2<Unvalidated>>) {
+        let bp = k.v();
 
         crate::prt!(out, "\nseq {:x} written {} min_key {}{} ",
                     bp.seq.get(), bp.sectors_written.get(),
                     if bp.range_updated() { "R " } else { "" },
                     { bp.min_key });
-        bkey_ptrs_to_text(out, fs, k);
+        bkey_ptrs_to_text(out, fs, k.as_read());
     }
 
     /// The node's min_key, to or from how a @big_endian machine wrote it. It runs
@@ -392,13 +392,13 @@ impl BkeyOps for BtreePtrV2 {
 }
 
 impl BkeyOps for Extent {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        bkey_ptrs_validate(v)
+    fn validate(v: &BkeyValidate<'_, '_, Extent<Unvalidated>>) -> Result<(), BchError> {
+        bkey_ptrs_validate(&v.as_read())
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        bkey_ptrs_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Extent<Unvalidated>>) {
+        bkey_ptrs_to_text(out, fs, k.as_read())
     }
 
     fn merge(fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {

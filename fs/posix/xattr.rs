@@ -8,7 +8,7 @@
 //! POSIX ACLs are xattrs too - types POSIX_ACL_ACCESS and POSIX_ACL_DEFAULT,
 //! with an empty name - and are acl.rs's.
 
-use crate::btree::{bkey::prelude::*, bkey::AnyKeySC};
+use crate::btree::bkey::prelude::*;
 pub use crate::posix::xattr_format::XattrType;
 use core::mem::{offset_of, size_of};
 
@@ -172,8 +172,8 @@ fn to_nul(b: &[u8]) -> &[u8] {
 
 /// @k, an xattr, as text. @k may not have passed validate: lengths past the
 /// value are cut to it.
-pub fn to_text(out: &mut Printbuf, k: AnyKeySC<'_, Unvalidated>) {
-    let x = k.arm::<Xattr>().expect("an xattr").v();
+pub fn to_text(out: &mut Printbuf, k: BkeySC<'_, Xattr<Unvalidated>>) {
+    let x = k.v();
     let ty = x.ty();
 
     match ty.prefix() {
@@ -199,8 +199,8 @@ pub fn to_text(out: &mut Printbuf, k: AnyKeySC<'_, Unvalidated>) {
 }
 
 impl crate::btree::bkey::BkeyOps for Xattr {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let x = v.k.arm::<Xattr>().expect("an xattr").v();
+    fn validate(v: &BkeyValidate<'_, '_, Xattr<Unvalidated>>) -> Result<(), BchError> {
+        let x = v.k.v();
         let name_len = x.x_name_len as usize;
         let val_len  = x.x_val_len.get() as usize;
         let have     = v.k.val_bytes().len() / size_of::<u64>();
@@ -224,7 +224,7 @@ impl crate::btree::bkey::BkeyOps for Xattr {
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Xattr<Unvalidated>>) {
         to_text(out, k)
     }
 }

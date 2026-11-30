@@ -19,8 +19,8 @@
 #![allow(non_camel_case_types)]
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, BkeySC, BkeyVal, ValidateFlags, BkeyValidateFrom};
-use crate::util::vstructs::{cast_plain, plain_bytes, State, Unvalidated};
+use crate::btree::bkey::{BkeySC, KeyState, ValidateFlags, BkeyValidateFrom};
+use crate::util::vstructs::{cast_plain, plain_bytes, InPlace, State, Unvalidated};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey_methods::{self, SetError, SetKey};
 use crate::format::Val;
@@ -197,11 +197,9 @@ pub struct RawNames<'k> {
 }
 
 impl<'k> RawNames<'k> {
-    /// @k, a dirent at least min_val_size long, as bkey validate and to_text
-    /// check before calling the type's.
-    pub fn new<V: ?Sized + BkeyVal>(k: BkeySC<'k, V>) -> Self {
-        let k = k.as_read();
-        let d = k.arm::<Dirent>().expect("a dirent").v();
+    /// @k's, a dirent in any state.
+    pub fn new<S: KeyState + InPlace>(k: BkeySC<'k, Dirent<S>>) -> Self {
+        let d = k.v();
         let v = k.val_bytes();
         let casefold = d.d_casefold() != 0;
 
@@ -252,8 +250,8 @@ impl<'k> RawNames<'k> {
 
 /// @k, a dirent, as text. @k may not have passed validate - a name that
 /// overruns the value is said to, not printed.
-pub fn to_text(out: &mut Printbuf, k: AnyKeySC<'_, Unvalidated>) {
-    let d = k.arm::<Dirent>().expect("a dirent").v();
+pub fn to_text(out: &mut Printbuf, k: BkeySC<'_, Dirent<Unvalidated>>) {
+    let d = k.v();
     let raw = RawNames::new(k);
 
     let Some(name) = raw.name() else {
@@ -288,12 +286,12 @@ pub fn d_type_str(d_type: u8) -> &'static str {
 }
 
 impl crate::btree::bkey::BkeyOps for Dirent {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Dirent<Unvalidated>>) -> Result<(), BchError> {
         validate(v)
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Dirent<Unvalidated>>) {
         to_text(out, k)
     }
 }
@@ -304,8 +302,8 @@ impl crate::btree::bkey::BkeyOps for Dirent {
 ///
 /// Only new keys are held to DIRENT_NAME_MAX: it used to be bigger, and older
 /// keys can have longer names.
-pub fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-    let d = v.k.arm::<Dirent>().expect("a dirent").v();
+pub fn validate(v: &BkeyValidate<'_, '_, Dirent<Unvalidated>>) -> Result<(), BchError> {
+    let d = v.k.v();
     let raw = RawNames::new(v.k);
 
     bkey_fsck_err_on!(v, raw.name_len == 0, dirent_empty_name,

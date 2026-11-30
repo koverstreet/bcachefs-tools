@@ -33,8 +33,8 @@
 #![allow(non_camel_case_types)]
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, bkey_family, pos, spos, BKEY_U64S, BkeyFamily, BkeyI, BkeyS,
-    BkeySC, FamilyVal, KeyState, POS_MIN, SPOS_MAX, BkeyOps};
+use crate::btree::bkey::{bkey_family, pos, spos, BKEY_U64S, BkeyFamily, BkeyI, BkeyS,
+    BkeySC, BkeyVal, FamilyVal, KeyState, POS_MIN, SPOS_MAX, BkeyOps};
 use crate::data_structures::dst_room::DstRoom;
 use crate::os::{unicode::UnicodeMap, kernel::random_u64};
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated, Validated};
@@ -762,7 +762,7 @@ pub fn to_v3<'a, 't>(t: &TransAttempt<'a, 't>, k: &BkeyI) -> Result<TransBkey<'a
 
 /// What every inode version is validated for: its position - inode 0, and
 /// above the block device range.
-fn validate_pos(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+fn validate_pos<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>) -> Result<(), BchError> {
     bkey_fsck_err_on!(v, v.k.k.p.inode != 0, inode_pos_inode_nonzero,
                       "nonzero k.p.inode")?;
 
@@ -771,15 +771,14 @@ fn validate_pos(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 }
 
 /// A str_hash type that isn't one.
-fn validate_str_hash(v: &BkeyValidate<'_, '_>, str_hash: StrHashKind) -> Result<(), BchError> {
+fn validate_str_hash<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>, str_hash: StrHashKind) -> Result<(), BchError> {
     let (str_hash, nr) = (str_hash.0, StrHashKind::NR);
     bkey_fsck_err_on!(v, str_hash >= nr, inode_str_hash_invalid,
                       "invalid str hash type ({str_hash} >= {nr})")
 }
 
 #[cold]
-fn inode_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-    let k = k.arm::<Inodes>().expect("an inode type's to_text");
+fn inode_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, FamilyVal<InodesTypes, Unvalidated>>) {
     // with no filesystem - show-super's sb_clean - nothing to report a bad one to
     let inode = match fs {
         Some(fs) => unpack(fs, k),
@@ -789,26 +788,26 @@ fn inode_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidate
 }
 
 impl BkeyOps for Inode {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        validate_str_hash(v, v.k.arm::<Inode>().expect("an inode").v().str_hash())?;
+    fn validate(v: &BkeyValidate<'_, '_, Inode<Unvalidated>>) -> Result<(), BchError> {
+        validate_str_hash(v, v.k.v().str_hash())?;
         validate_pos(v)
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        inode_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Inode<Unvalidated>>) {
+        inode_to_text(out, fs, k.into())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INODE);
 }
 
 impl BkeyOps for InodeV2 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        validate_str_hash(v, v.k.arm::<InodeV2>().expect("an inode_v2").v().str_hash())?;
+    fn validate(v: &BkeyValidate<'_, '_, InodeV2<Unvalidated>>) -> Result<(), BchError> {
+        validate_str_hash(v, v.k.v().str_hash())?;
         validate_pos(v)
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        inode_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, InodeV2<Unvalidated>>) {
+        inode_to_text(out, fs, k.into())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INODE);
@@ -816,8 +815,8 @@ impl BkeyOps for InodeV2 {
 
 /// The fields start past the fixed ones, within the value.
 impl BkeyOps for InodeV3 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let i = v.k.arm::<InodeV3>().expect("an inode_v3").v();
+    fn validate(v: &BkeyValidate<'_, '_, InodeV3<Unvalidated>>) -> Result<(), BchError> {
+        let i = v.k.v();
         let start = i.fields_start() as u64;
         let min = INODEv3_FIELDS_START_INITIAL as u64;
         let max = v.k.k.u64s as u64 - crate::btree::bkey::BKEY_U64S as u64;
@@ -829,22 +828,22 @@ impl BkeyOps for InodeV3 {
         validate_pos(v)
     }
 
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        inode_to_text(out, fs, k)
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, InodeV3<Unvalidated>>) {
+        inode_to_text(out, fs, k.into())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INODE);
 }
 
 impl BkeyOps for InodeGeneration {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, InodeGeneration<Unvalidated>>) -> Result<(), BchError> {
         bkey_fsck_err_on!(v, v.k.k.p.inode != 0, inode_pos_inode_nonzero,
                           "nonzero k.p.inode")
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let generation = (k.arm::<InodeGeneration>().expect("an inode_generation").v().bi_generation).get();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, InodeGeneration<Unvalidated>>) {
+        let generation = k.v().bi_generation.get();
         write!(out, "generation: {generation}");
     }
 }
@@ -1058,15 +1057,15 @@ pub fn create<'a>(
 }
 
 impl BkeyOps for InodeAllocCursor {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, InodeAllocCursor<Unvalidated>>) -> Result<(), BchError> {
         bkey_fsck_err_on!(v, v.k.k.p.inode != LoggedOpsInum::LOGGED_OPS_INUM_inode_cursors.0 as u64,
                           inode_alloc_cursor_inode_bad, "k.p.inode bad")
     }
 
     /// The cursor, and the range it hands out.
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let v = k.arm::<InodeAllocCursor>().expect("an inode alloc cursor").v();
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, InodeAllocCursor<Unvalidated>>) {
+        let v = k.v();
         let idx = v.idx.get();
 
         // the range is the filesystem's options'

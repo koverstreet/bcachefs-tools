@@ -16,7 +16,7 @@
 #![allow(non_camel_case_types)]
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, spos, BkeyI, BkeySC, POS_MIN};
+use crate::btree::bkey::{spos, BkeyI, BkeySC, POS_MIN};
 use crate::util::{vstructs::Unvalidated, ffi::c_str, Printbuf, ToText};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
                          TransAttempt, UpdateTriggerFlags};
@@ -598,8 +598,8 @@ fn propagate_one(
 
 impl crate::btree::bkey::BkeyOps for LoggedOpInodeOptPropagate {
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let op = k.arm::<LoggedOpInodeOptPropagate>().expect("an inode_opt_propagate op").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, LoggedOpInodeOptPropagate<Unvalidated>>) {
+        let op = k.v();
 
         write!(out, "inum={} origin={} cursor={}",
                op.inum.get(), op.origin_snapshot.get(), op.cursor_snapshot.get());

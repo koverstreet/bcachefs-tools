@@ -32,8 +32,8 @@
 use core::ffi::CStr;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::bcachefs_ioctl::ForceIf;
-use crate::btree::bkey::{bkey_val_to_text, pos, AnyKeySC, BkeySC, BkeyVal, BkeyValidateContext,
-    BkeyValidateFrom, POS_MIN, ValidateFlags};
+use crate::btree::bkey::{bkey_val_to_text, pos, AllTypes, AnyKeySC, BkeySC, BkeyVal, BkeyValidateContext,
+    BkeyValidateFrom, FamilyVal, POS_MIN, ValidateFlags};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, TransAttempt};
 use crate::btree::trans::TransGuard;
 use crate::errcode::{BchError, Errcode};
@@ -274,16 +274,23 @@ pub fn fs_fatal_error(fs: &Fs, from: &CStr, msg: &dyn ToText) {
 
 /// What C's bkey_fsck_err() finds by name in a key type's validate: c, k,
 /// from. The key as read: validating it is what finds out whether it's
-/// valid.
-pub struct BkeyValidate<'a, 'k> {
+/// valid - any key, or a type's validate's, of its type.
+pub struct BkeyValidate<'a, 'k, V: ?Sized + BkeyVal = FamilyVal<AllTypes, Unvalidated>> {
     pub fs:   &'a Fs,
-    pub k:    AnyKeySC<'k, Unvalidated>,
+    pub k:    BkeySC<'k, V>,
     pub from: &'a BkeyValidateContext,
 }
 
 impl<'a, 'k> BkeyValidate<'a, 'k> {
     pub fn new<V: ?Sized + BkeyVal>(fs: &'a Fs, k: BkeySC<'k, V>, from: &'a BkeyValidateContext) -> Self {
         BkeyValidate { fs, k: k.as_read(), from }
+    }
+}
+
+impl<'a, 'k, V: ?Sized + BkeyVal> BkeyValidate<'a, 'k, V> {
+    /// Of any key: for what's shared between types.
+    pub fn as_read(&self) -> BkeyValidate<'a, 'k> {
+        BkeyValidate { fs: self.fs, k: self.k.as_read(), from: self.from }
     }
 }
 
@@ -1066,7 +1073,7 @@ macro_rules! __fsck_err_id {
 #[macro_export]
 macro_rules! bkey_fsck_err {
     ($v:expr, $err:tt, $($msg:tt)*) => {
-        $crate::init::error::outlined(|| $crate::init::error::bkey_fsck_err($v, $crate::__fsck_err_id!($err), $crate::message!($($msg)*)))
+        $crate::init::error::outlined(|| $crate::init::error::bkey_fsck_err(&($v).as_read(), $crate::__fsck_err_id!($err), $crate::message!($($msg)*)))
     };
 }
 

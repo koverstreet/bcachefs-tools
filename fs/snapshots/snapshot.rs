@@ -297,7 +297,7 @@ use core::fmt;
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::alloc::accounting;
-use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, AnyKeySC, BkeyI, BkeyOps, BkeySC, BkeyV,
+use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, BkeyI, BkeyOps, BkeySC,
     BkeyVal, BkeyValidateFrom, BkeyWhole, POS_MAX, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -1163,9 +1163,9 @@ macro_rules! has_field {
 }
 
 impl BkeyOps for Snapshot {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Snapshot<Unvalidated>>) -> Result<(), BchError> {
         let k = v.k;
-        let s = k.arm::<Snapshot>().expect("a snapshot").v();
+        let s = k.v();
         let id = k.k.p.offset;
 
         bkey_fsck_err_on!(v, bkey_gt(k.k.p, pos(0, u32::MAX as u64)) || bkey_lt(k.k.p, pos(0, 1)),
@@ -1231,8 +1231,8 @@ impl BkeyOps for Snapshot {
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        write!(out, "{}", k.arm::<Snapshot>().expect("a snapshot").v());
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Snapshot<Unvalidated>>) {
+        write!(out, "{}", k.v());
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&SNAPSHOT);
@@ -1257,7 +1257,7 @@ static SNAPSHOT: Trigger = Trigger(|t, op| trigger(t, op));
 // snapshot tree.
 
 impl BkeyOps for SnapshotTree {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, SnapshotTree<Unvalidated>>) -> Result<(), BchError> {
         let p = v.k.k.p;
         bkey_fsck_err_on!(v, bkey_gt(p, pos(0, u32::MAX as u64)) || bkey_lt(p, pos(0, 1)),
                           snapshot_tree_pos_bad, "bad pos")?;
@@ -1265,8 +1265,8 @@ impl BkeyOps for SnapshotTree {
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let t = k.arm::<SnapshotTree>().expect("a snapshot_tree").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, SnapshotTree<Unvalidated>>) {
+        let t = k.v();
         write!(out, "subvol {} root snapshot {}", t.master_subvol.get(), t.root_snapshot.get());
     }
 }

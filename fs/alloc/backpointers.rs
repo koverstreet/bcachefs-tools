@@ -37,7 +37,7 @@
 use core::ops::{ControlFlow, RangeInclusive};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, AnyKeySC, BkeyI, BkeyOps, BkeyS, BkeySC};
+use crate::btree::bkey::{pos, spos, BkeyI, BkeyOps, BkeyS, BkeySC};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{polonius_key, BtreeIter, BtreeIterFlags, BtreeNodeRef, BtreeTrans,
     CommitFlags, TransAttempt, UpdateTriggerFlags};
@@ -117,21 +117,19 @@ impl BackpointerPos {
 // ── The key type ─────────────────────────────────────────────────────────
 
 impl BkeyOps for Backpointer {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        let bp = v.k.arm::<Backpointer>().expect("a backpointer");
-        let level = bp.v().level;
+    fn validate(v: &BkeyValidate<'_, '_, Backpointer<Unvalidated>>) -> Result<(), BchError> {
+        let level = v.k.v().level;
 
         bkey_fsck_err_on!(v, u32::from(level) > BTREE_MAX_DEPTH, backpointer_level_bad,
                           "backpointer level bad: {level} >= {}", BTREE_MAX_DEPTH)?;
-        bkey_fsck_err_on!(v, bp.k.p.inode == u64::from(MEMBER_INVALID), backpointer_dev_bad,
+        bkey_fsck_err_on!(v, v.k.k.p.inode == u64::from(MEMBER_INVALID), backpointer_dev_bad,
                           "backpointer for MEMBER_INVALID")
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let bp = k.arm::<Backpointer>().expect("a backpointer");
-        let p = bp.k.p;
-        let v = bp.v();
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Backpointer<Unvalidated>>) {
+        let p = k.k.p;
+        let v = k.v();
 
         let bucket = fs.and_then(|fs| {
             let rcu = read_lock();

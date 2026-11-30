@@ -7,7 +7,7 @@
 //! checksum can't say which of its keys went bad.
 
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::bkey::{AnyKeySC, BkeyFamily, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, ByFlag,
+use crate::btree::bkey::{BkeyFamily, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, ByFlag,
     FamilyVal, FieldOffsets, BkeyOps};
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
@@ -162,18 +162,18 @@ pub(crate) fn csum_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 
 impl BkeyOps for InlineData {
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, InlineData<Unvalidated>>) {
         InlineDataRef::of(k).expect("inline data").to_text(out)
     }
 }
 
 impl BkeyOps for InlineDataV2 {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        csum_validate(v)
+    fn validate(v: &BkeyValidate<'_, '_, InlineDataV2<Unvalidated>>) -> Result<(), BchError> {
+        csum_validate(&v.as_read())
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, InlineDataV2<Unvalidated>>) {
         InlineDataRef::of(k).expect("inline data").to_text(out)
     }
 }

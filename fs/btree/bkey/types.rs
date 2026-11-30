@@ -958,3 +958,4 @@ bkey_family_conv!(AllTypes);
 bkey_family_conv!(crate::data::ptrs::PtrsTypes);
 bkey_family_conv!(crate::data::ptrs::PtrsMutTypes);
 bkey_family_conv!(crate::data::reflink::IndirectTypes);
+bkey_family_conv!(crate::posix::inode::InodesTypes);

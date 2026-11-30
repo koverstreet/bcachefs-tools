@@ -20,7 +20,7 @@
 use core::mem::offset_of;
 use crate::alloc::capacity::DiskReserved;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeyOps, BkeySC, BkeyVal, BkeyValidateFrom,
+use crate::btree::bkey::{pos, BkeyI, BkeyOps, BkeySC, BkeyVal, BkeyValidateFrom,
     BkeyWhole, POS_MIN};
 use crate::btree::cow_key::CowKey;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, KeyFn,
@@ -275,9 +275,9 @@ impl Subvolume<Whole> {
 // ── Validate, to_text, the trigger ───────────────────────────────────────
 
 impl BkeyOps for Subvolume {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Subvolume<Unvalidated>>) -> Result<(), BchError> {
         let k = v.k;
-        let s = k.arm::<Subvolume>().expect("a subvolume").v();
+        let s = k.v();
 
         bkey_fsck_err_on!(v, k.k.p.inode != 0 || k.k.p.offset < 1 || k.k.p.offset > i32::MAX as u64,
                           subvol_pos_bad, "invalid pos")?;
@@ -307,8 +307,8 @@ impl BkeyOps for Subvolume {
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let s = k.arm::<Subvolume>().expect("a subvolume").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Subvolume<Unvalidated>>) {
+        let s = k.v();
 
         write!(out, "root {} snapshot id {}", s.inode.get(), s.snapshot.get());
 

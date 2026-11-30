@@ -60,7 +60,7 @@ use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::replicas::{replicas_acct, SbEntry};
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, BKEY_U64S, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, POS_MIN, ValidateFlags};
+use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, POS_MIN, ValidateFlags};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, LoopFlow, TransAttempt};
 use crate::errcode::BchError;
 use crate::format::{self, Bpos};
@@ -260,7 +260,7 @@ pub fn key_to_text(out: &mut Printbuf, fs: Option<&Fs>, pos: &DiskAccountingPos<
 }
 
 impl BkeyOps for Accounting {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Accounting<Unvalidated>>) -> Result<(), BchError> {
         use DiskAccountingPosRef as A;
 
         let pos = DiskAccountingPos::from_bpos(v.k.k.p);
@@ -306,16 +306,16 @@ impl BkeyOps for Accounting {
         bkey_fsck_err_on!(v, pos.as_bytes()[end..].iter().any(|&b| b != 0),
                           accounting_key_junk_at_end, "junk at end of accounting key")?;
 
-        let nr_counters = v.k.arm::<Accounting>().expect("an accounting key").v().d.len();
+        let nr_counters = v.k.v().d.len();
         bkey_fsck_err_on!(v, nr_counters == 0 || nr_counters > MAX_COUNTERS,
                           accounting_key_nr_counters_wrong,
                           "accounting key with {nr_counters} counters, should be {}", pos.nr_counters())
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Accounting<Unvalidated>>) {
         key_to_text(out, fs, &DiskAccountingPos::from_bpos(k.k.p));
-        write!(out, " {}", Join(" ", k.arm::<Accounting>().expect("an accounting key").v().d.iter().map(|&d| d as i64)));
+        write!(out, " {}", Join(" ", k.v().d.iter().map(|&d| d as i64)));
     }
 
     fn swab(_fs: Option<&Fs>, k: BkeyS<'_, Accounting<Unvalidated>>) {

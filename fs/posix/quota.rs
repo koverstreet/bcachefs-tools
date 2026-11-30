@@ -14,7 +14,7 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::btree::bkey::{AnyKeySC, BkeyV};
+use crate::btree::bkey::BkeySC;
 use crate::format::Sb;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::quota_format::{SbFieldQuota, Quota, QuotaCounter, QuotaType};
@@ -151,15 +151,15 @@ impl SbFieldOps for SbFieldQuota<Validated> {
 // ── Keys ─────────────────────────────────────────────────────────────────
 
 impl crate::btree::bkey::BkeyOps for Quota {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Quota<Unvalidated>>) -> Result<(), BchError> {
         let ty = v.k.k.p.inode;
         bkey_fsck_err_on!(v, ty >= QuotaType::NR as u64, quota_type_invalid,
                           "invalid quota type ({ty} >= {})", QuotaType::NR)
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let q = k.arm::<Quota>().expect("a quota").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Quota<Unvalidated>>) {
+        let q = k.v();
 
         for (c, counter) in q.c.iter().zip(COUNTERS) {
             write!(out, "{counter} hardlimit {} softlimit {}", c.hardlimit.get(), c.softlimit.get());

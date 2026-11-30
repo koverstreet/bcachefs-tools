@@ -5,7 +5,7 @@
 //! after a crash.
 
 use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::{DiskReservation, DiskReserved}};
-use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeySC, BkeyV, POS_MIN};
+use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
 use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
@@ -354,8 +354,7 @@ pub fn resume_logged_op(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), 
 
 impl crate::btree::bkey::BkeyOps for LoggedOpStripeUpdate {
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let k = k.arm::<LoggedOpStripeUpdate>().expect("a stripe update op");
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, LoggedOpStripeUpdate<Unvalidated>>) {
         let op = k.v();
 
         prt!(out, "old_idx={}", op.old_idx.get());

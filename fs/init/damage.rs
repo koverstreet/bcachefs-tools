@@ -31,7 +31,7 @@
 
 use core::cmp::Ordering;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{spos, AnyKeySC, BkeyOps, BkeySC, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{spos, BkeyOps, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
     UpdateTriggerFlags};
 use crate::data::extents_format::BtreePtrV2;
@@ -55,12 +55,12 @@ const ENTRY: usize = size_of::<Entry>();
 const MAX_ENTRIES: usize = BKEY_VAL_U64s_MAX * size_of::<u64>() / ENTRY;
 
 impl BkeyOps for Damage {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(v: &BkeyValidate<'_, '_, Damage<Unvalidated>>) -> Result<(), BchError> {
         let val_bytes = v.k.k.val_bytes();
         bkey_fsck_err_on!(v, val_bytes % ENTRY != 0,
                           damage_entries_bad, "val size {val_bytes} not a multiple of entry size")?;
 
-        let entries = &v.k.arm::<Damage>().expect("a damage key").v().entries;
+        let entries = &v.k.v().entries;
         bkey_fsck_err_on!(v, entries.is_empty(), damage_entries_bad, "no entries")?;
 
         let mut prev = 0;
@@ -78,8 +78,8 @@ impl BkeyOps for Damage {
     }
 
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        for (i, e) in k.arm::<Damage>().expect("a damage key").v().entries.iter().enumerate() {
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Damage<Unvalidated>>) {
+        for (i, e) in k.v().entries.iter().enumerate() {
             if i != 0 {
                 out.newline();
             }

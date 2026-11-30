@@ -59,15 +59,15 @@ nest! {
 }
 
 /// A key type's methods, on its value's type: each a no-op where the type
-/// has none. swab and compat get the key as their type: ops() arms it.
+/// has none. Those given the key get it as their type: ops() arms it.
 pub trait BkeyOps: BkeyFamily {
-    fn validate(_v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    fn validate(_v: &BkeyValidate<'_, '_, Self::In<Unvalidated>>) -> Result<(), BchError> {
         Ok(())
     }
 
     /// The value, which may not have validated: printing one that didn't is
-    /// the point - only its minimum size is checked first.
-    fn to_text(_out: &mut Printbuf, _fs: Option<&Fs>, _k: AnyKeySC<'_, Unvalidated>) {}
+    /// the point.
+    fn to_text(_out: &mut Printbuf, _fs: Option<&Fs>, _k: BkeySC<'_, Self::In<Unvalidated>>) {}
 
     /// Its fields byte swapped, read from a filesystem of the other endianness.
     fn swab(_fs: Option<&Fs>, _k: BkeyS<'_, Self::In<Unvalidated>>) {}
@@ -116,7 +116,7 @@ impl BkeyOps for ExtentWhiteout {}
 impl BkeyOps for Error {
     /// Why it's an error: none in a value from before there was a reason.
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Error<Unvalidated>>) {
         let err = k.val_bytes().get(core::mem::offset_of!(Error, repr.err)).copied().unwrap_or(0);
         ToText::to_text(&ErrorKeyReason(err.into()), out)
     }
@@ -124,20 +124,20 @@ impl BkeyOps for Error {
 
 impl BkeyOps for Cookie {
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        prt!(out, "{}", k.arm::<Cookie>().expect("a cookie").v().cookie.get());
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Cookie<Unvalidated>>) {
+        prt!(out, "{}", k.v().cookie.get());
     }
 }
 
 impl BkeyOps for HashWhiteout {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        empty_val_validate(v)
+    fn validate(v: &BkeyValidate<'_, '_, HashWhiteout<Unvalidated>>) -> Result<(), BchError> {
+        empty_val_validate(&v.as_read())
     }
 }
 
 impl BkeyOps for Set {
-    fn validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-        empty_val_validate(v)
+    fn validate(v: &BkeyValidate<'_, '_, Set<Unvalidated>>) -> Result<(), BchError> {
+        empty_val_validate(&v.as_read())
     }
 
     fn merge(_fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
@@ -201,12 +201,6 @@ pub fn val_to_text<V: ?Sized + BkeyVal>(out: &mut Printbuf, fs: Option<&Fs>, k: 
         return;
     }
 
-    let min = k.k.key_type().min_val_size();
-    if k.k.val_bytes() < min {
-        prt!(out, "(value too small: {} < {min})", k.k.val_bytes());
-        return;
-    }
-
     (k.k.key_type().ops().to_text)(out, fs, k)
 }
 
@@ -234,10 +228,6 @@ pub fn bkey_val_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
     if v.fs.flags.get(FsFlag::no_invalid_checks) {
         return Ok(());
     }
-
-    let (have, min) = (v.k.k.val_bytes(), v.k.k.key_type().min_val_size());
-    crate::bkey_fsck_err_on!(v, have < min, bkey_val_size_too_small,
-                             "bad val size ({have} < {min})")?;
 
     (v.k.k.key_type().ops().validate)(v)
 }
@@ -335,10 +325,16 @@ pub fn bkey_merge(fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
         (l.k.key_type().ops().merge)(fs, l, r)
 }
 
+/// Key type @T's methods. The table dispatches by type, so a key that doesn't
+/// arm to T has a value too short for it: validate and to_text report that,
+/// swab and compat - before validate - leave it.
+///
+/// XXX: dispatching through the key type union's typed() would arm the key by
+/// construction, and drop the *_typed() wrappers - a future cleanup.
 pub const fn ops<T: BkeyOps>() -> Ops {
     Ops {
-        validate:     T::validate,
-        to_text:      T::to_text,
+        validate:     validate_typed::<T>,
+        to_text:      to_text_typed::<T>,
         swab:         swab_typed::<T>,
         merge:        T::merge,
         compat:       compat_typed::<T>,
@@ -356,6 +352,21 @@ pub const UNKNOWN_OPS: Ops = Ops {
     check_repair: |_, _, _, _, _| Ok(()),
     trigger:      None,
 };
+
+fn validate_typed<T: BkeyOps>(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
+    match v.k.arm::<T>() {
+        Some(k) => T::validate(&BkeyValidate { fs: v.fs, k, from: v.from }),
+        None    => crate::bkey_fsck_err_on!(v, true, bkey_val_size_too_small, "bad val size ({} < {})",
+                                            v.k.k.val_bytes(), v.k.k.key_type().min_val_size()),
+    }
+}
+
+fn to_text_typed<T: BkeyOps>(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
+    match k.arm::<T>() {
+        Some(k) => T::to_text(out, fs, k),
+        None    => prt!(out, "(value too small: {} < {})", k.k.val_bytes(), k.k.key_type().min_val_size()),
+    }
+}
 
 fn swab_typed<T: BkeyOps>(fs: Option<&Fs>, k: AnyKeyS<'_, Unvalidated>) {
     if let Some(k) = k.arm::<T>() {

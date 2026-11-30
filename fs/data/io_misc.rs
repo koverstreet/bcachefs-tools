@@ -17,7 +17,7 @@
 //! snapshots.create_lock, for read.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, bkey_lt, pos, spos, BkeyI, BkeySC, BkeyOps};
+use crate::btree::bkey::{bkey_lt, pos, spos, BkeyI, BkeySC, BkeyOps};
 use crate::util::{vstructs::Unvalidated, max_of, Printbuf};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
@@ -220,8 +220,8 @@ pub fn fpunch(fs: &Fs, inum: SubvolInum, start: u64, end: u64, i_sectors_delta: 
 
 impl BkeyOps for LoggedOpTruncate {
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let op = k.arm::<LoggedOpTruncate>().expect("a truncate op").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, LoggedOpTruncate<Unvalidated>>) {
+        let op = k.v();
 
         write!(out, "subvol={}", op.subvol.get());
         write!(out, " inum={}", op.inum.get());
@@ -296,8 +296,8 @@ pub fn truncate(fs: &Fs, inum: SubvolInum, new_i_size: u64, i_sectors_delta: &mu
 
 impl BkeyOps for LoggedOpFinsert {
     #[cold]
-    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-        let op = k.arm::<LoggedOpFinsert>().expect("a finsert op").v();
+    fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, LoggedOpFinsert<Unvalidated>>) {
+        let op = k.v();
 
         write!(out, "subvol={}", op.subvol.get());
         write!(out, " inum={}", op.inum.get());
