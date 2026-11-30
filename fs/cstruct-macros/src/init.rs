@@ -248,7 +248,7 @@ pub(crate) fn initializer(a: &Attribute, name: &Ident) -> syn::Result<TokenStrea
 }
 
 /// Whether field type @ty is a Placed<C, A>.
-fn is_placed(ty: &Type) -> bool {
+pub(crate) fn is_placed(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Placed"))
 }
 

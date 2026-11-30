@@ -53,7 +53,9 @@ use core::future::Future;
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::ptr::NonNull;
-use pin_init::{pin_data, pin_init};
+use crate::util::place::Placed;
+use cstruct_macros::Init;
+use pin_init::{pin_data, PinInit};
 use crate::format::Btree;
 
 // SAFETY: its pointers - to the filesystem, its devices, its read - are good
@@ -61,20 +63,29 @@ use crate::format::Btree;
 unsafe impl Send for DataUpdate {}
 
 #[pin_data]
+#[derive(Init)]
+#[init_args(promote: Option<InFlight>, u: impl PinInit<DataUpdate, BchError>)]
 pub(crate) struct Update {
     /// A promote's read, as it came to: given as its task's started
+    #[init(None)]
     read:      Option<ReadDone>,
     /// A mover's turn to write - moving_update.rs; a promote's is never used
     #[pin]
+    #[init(Gather::new())]
     turn:      Gather<(), waiter::Async>,
-    listed:    AsyncObjSlot<Update>,
+    #[pin]
+    #[init(AsyncObjSlot::none())]
+    listed:    Placed<AsyncObjSlot<Update>, crate::at!(Update.listed)>,
     /// A promote's - spawn_held()'s: its write ref, what keeps its queue, and
     /// its place under the limit
+    #[init(promote)]
     promote:   Option<InFlight>,
     /// Read by the listing's walk
     #[pin]
+    #[init(u)]
     u:         DataUpdate,
-    /// The listing's walk may be reading its key
+    /// The listing's walk may be reading its key; its drop doesn't sleep
+    #[init(unsafe { RcuDropMember::new() })]
     rcu:       RcuDropMember,
 }
 
@@ -149,20 +160,12 @@ impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
         let Spawned { slot, on, promote } = self;
         let mut held = None;
         let to = &mut held;
-        let mut slot = slot.init(pin_init!(Update {
-            read:    None,
-            turn  <- Gather::new(),
-            listed:  AsyncObjSlot::none(),
-            promote,
-            u     <- DataUpdate::init(t, iter, moving, wp, io_opts, data_opts, btree, k, to),
-            // its drop doesn't sleep
-            rcu:     unsafe { RcuDropMember::new() },
-        }? BchError))?;
+        let mut slot = slot.init(Update::init(promote,
+            DataUpdate::init(t, iter, moving, wp, io_opts, data_opts, btree, k, to)))?;
         let held = held.expect("a data update made, with what it holds");
 
-        let up = slot.home();
-        // SAFETY: the box's home, pinned
-        unsafe { up.listed.list(t.fs(), &*up) };
+        // SAFETY: an update is done before its filesystem goes
+        unsafe { slot.home().listed.list(t.fs()) };
 
         Ok(Ready { slot, on, held })
     }
@@ -262,7 +265,7 @@ impl<B: ReadBody> AwaitingRead<B> {
 /// Off the lists before its drop's grace period: it, and its read.
 impl Detach for Update {
     fn detach(&self) {
-        self.listed.detach();
+        self.listed.unlist();
         self.u.rbio.detach();
     }
 }

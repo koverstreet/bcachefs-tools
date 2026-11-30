@@ -22,7 +22,9 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                 quote!(#i)
             }
         };
-        quote!(#(#cfg)* crate::util::rcu::Detach::detach(&self.#member);)
+        /* a Placed is its value */
+        let deref = crate::init::is_placed(&f.ty).then(|| quote!(*));
+        quote!(#(#cfg)* crate::util::rcu::Detach::detach(&#deref self.#member);)
     });
 
     let (impl_g, ty_g, where_c) = input.generics.split_for_impl();

@@ -6,9 +6,10 @@
 //! Everything in flight is to be introspectable, even what's short-lived and
 //! high-rate: a fast_list makes listing an object about as cheap as taking a
 //! ref. A listable type implements AsyncObj - which list, and how it's
-//! shown - and holds its place on the list in a field, an AsyncObjSlot: that
-//! makes it !FreeAnytime, so its owner frees it a grace period after it's
-//! off, and takes it off as it's freed, before that grace period.
+//! shown - and holds its place on the list in a field, a Placed
+//! AsyncObjSlot: that makes it !FreeAnytime, so its owner frees it a grace
+//! period after it's off, and takes it off as it's freed, before that grace
+//! period.
 //!
 //! XXX: !FreeAnytime is honored by what frees through an allocator; a listed
 //! object on the stack would be freed at once. None is, but nothing yet
@@ -21,7 +22,7 @@ use crate::data_structures::fast_list::FastList;
 use crate::util::rcu::{Detach, DetachMember, FreeAnytime};
 use crate::errcode::Errcode;
 use crate::fs::Fs;
-use crate::util::{alloc::init_or, task::TaskList, Printbuf};
+use crate::util::{alloc::init_or, place::{Contained, Placed}, task::TaskList, Printbuf};
 use cstruct_macros::{placed, Init, MaybeZeroable};
 use pin_init::pin_data;
 
@@ -83,19 +84,22 @@ impl<T> AsyncObjSlot<T> {
     }
 }
 
-impl<T: AsyncObj> AsyncObjSlot<T> {
-    /// Puts @obj on its list, if it isn't and there's room: the lists are a
-    /// debugging aid, so no room isn't an error - it's just not listed. Its
-    /// owner takes it off.
+impl<T: AsyncObj, A> Placed<AsyncObjSlot<T>, A> {
+    /// Puts what it's placed in on its list, if it isn't and there's room:
+    /// the lists are a debugging aid, so no room isn't an error - it's just
+    /// not listed. Its owner takes it off.
     ///
     /// # Safety
-    /// This is a field of @obj, and @fs outlives it.
-    pub unsafe fn list(&self, fs: &Fs, obj: &T) {
+    /// @fs outlives what it's placed in.
+    pub(crate) unsafe fn list(&self, fs: &Fs)
+    where
+        Self: Contained<Parent = T>,
+    {
         if self.idx.load(Relaxed) != 0 {
             return;
         }
         let list = T::list(&fs.async_objs);
-        if let Ok(idx) = list.add(NonNull::from(obj)) {
+        if let Ok(idx) = list.add(NonNull::from(self.container())) {
             self.list.store(core::ptr::from_ref(list).cast_mut(), Relaxed);
             self.idx.store(idx, Relaxed);
         }

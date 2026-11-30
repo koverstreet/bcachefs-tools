@@ -98,6 +98,7 @@ use crate::sb::errors::{decompress_sb_err, SbErrorId};
 use crate::sb::members::{DevIoRef, DevReadRefKind};
 use crate::snapshots::subvolume::{for_each_in_subvolume_max, get_snapshot, SubvolInum};
 use crate::util::backref::BackRef;
+use crate::util::place::Placed;
 use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
 use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioLend, BioOwns, BioRange, BioSubmit,
                        BvecMempool, Data, HasBio, Lent, Pages, Typed};
@@ -172,16 +173,23 @@ pub struct RbioHdr {
 /// B is what its bio owns: nothing, or a page cache extent's folios - read as
 /// the plain Rbio (erased()).
 #[pin_data]
-#[derive(MaybeZeroable, TypeInfo, RcuHead, Detach)]
+#[derive(MaybeZeroable, TypeInfo, RcuHead, Detach, Init)]
+#[init_args(hdr: RbioHdr, bio: impl PinInit<Bio<B>, BchError>)]
 #[repr(C)]
 pub struct Rbio<B: BioOwns = Data> {
+    #[init(hdr)]
     pub hdr: RbioHdr,
     /// The async object list's walk may be reading it
     #[rcu_head]
+    #[init(RcuMember::default())]
     rcu:     RcuMember<RcuHead>,
-    /// From its first fragment's start, till it's freed
-    listed:  AsyncObjSlot<Rbio>,
+    /// From its first fragment's start, till it's freed - listed as the
+    /// plain Rbio, which every Rbio<B> is laid out as
     #[pin]
+    #[init(AsyncObjSlot::none())]
+    listed:  Placed<AsyncObjSlot<Rbio>, crate::at!(Rbio<B>.listed)>,
+    #[pin]
+    #[init(BioLend::new(bio))]
     pub bio: BioLend<B>,
 }
 crate::has_bio!(Rbio<B>, bio, owns B where B: BioOwns);
@@ -277,28 +285,23 @@ impl<B: BioOwns> Rbio<B> {
             err_report: Option<BackRef<ReadErrReport>>, bio: impl PinInit<Bio<B>, BchError>)
         -> impl PinInit<Self, BchError>
     {
-        pin_init!(Rbio {
-            hdr: RbioHdr {
-                start_time,
-                saw_error:    AtomicBool::new(false),
-                self_healing: AtomicBool::new(false),
-                ret:          AtomicError::new(),
-                read_for,
-                subvol,
-                opts,
-                err_report,
-            },
-            rcu: RcuMember::default(),
-            listed: AsyncObjSlot::none(),
-            bio <- BioLend::new(bio),
-        }? BchError)
+        Self::init(RbioHdr {
+            start_time,
+            saw_error:    AtomicBool::new(false),
+            self_healing: AtomicBool::new(false),
+            ret:          AtomicError::new(),
+            read_for,
+            subvol,
+            opts,
+            err_report,
+        }, bio)
     }
 }
 
 impl Rbio {
     /// On the rbio list, till it's freed.
     pub(crate) fn list(&self, fs: &Fs) {
-        unsafe { self.listed.list(fs, self) }
+        unsafe { self.listed.list(fs) }
     }
 
     #[cold]

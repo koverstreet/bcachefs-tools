@@ -510,6 +510,9 @@ macro_rules! at {
     ($b:ident . $f:ident) => {
         $crate::util::place::At<$b, { $crate::util::place::name(::core::stringify!($f)) }>
     };
+    ($b:ident < $($g:ty),+ > . $f:ident) => {
+        $crate::util::place::At<$b<$($g),+>, { $crate::util::place::name(::core::stringify!($f)) }>
+    };
 }
 
 // ── Paths ────────────────────────────────────────────────────────────────
