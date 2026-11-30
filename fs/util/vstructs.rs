@@ -1382,6 +1382,15 @@ impl<E: ?Sized, End> List<E, Validated, End> {
     }
 }
 
+impl<E: ?Sized, End, B: Storage<Elem = u64> + ?Sized> List<E, Validated, End, B> {
+    /// Its entries made @src's, which are as long. Panics if they aren't.
+    pub fn set(&mut self, src: &List<E, Validated, End>) {
+        let (dst, src) = (self.words.elems_mut(), src.as_u64s());
+        assert_eq!(dst.len(), src.len(), "a List of {} u64s set to one of {}", dst.len(), src.len());
+        dst.copy_from_slice(src);
+    }
+}
+
 impl<E: ?Sized, End, B: Storage<Elem = u64>> List<E, Validated, End, B> {
     /// @words as a list: from_words(), over storage - borrowed words, to edit.
     ///

@@ -41,7 +41,8 @@ use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::extents::Extents;
 use crate::data::io_misc::fpunch_one;
 use crate::errcode::{Errcode, BchError};
-use crate::data::inline_data::{InlineDataRef, InlineFields};
+use crate::data::inline_data::{InlineDataMut, InlineDataRef, InlineFields};
+use crate::data::ptrs::PtrsMut;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::errors::FsckFlags;
@@ -816,9 +817,19 @@ pub fn make_extent_indirect<'a, 't>(
     k.set_val_bytes(size_of::<Le64>() + orig.k().val_bytes());
 
     /* The refcount, zero, then the extent's value */
-    let (refcount, val) = r_v.val_bytes_mut().split_at_mut(size_of::<Le64>());
-    refcount.fill(0);
-    val.copy_from_slice(BkeySC::from(&orig).val_bytes());
+    *r_v.as_s().arm::<Indirect>().expect("an indirect extent, as just made").into_refcount_mut() = Le64::new(0);
+
+    let src = BkeySC::from(&orig);
+    if let Some(d) = InlineDataRef::of(src) {
+        let v = InlineDataMut::of(r_v.as_s()).expect("indirect inline data, as just made");
+        v.data.copy_from_slice(d.data);
+        if let (Some(h), Some(&c)) = (v.csum, d.csum) {
+            *h = c;
+        }
+    } else {
+        let src = src.arm::<PtrsMut>().expect("made indirect, a key with pointers or inline data");
+        r_v.as_s().arm::<PtrsMut>().expect("a reflink_v, as just made").into_entries_mut().set(src.entries());
+    }
 
     r_v.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_other, 0)?;
 
@@ -826,18 +837,14 @@ pub fn make_extent_indirect<'a, 't>(
     t.update(&reflink_iter, r_v, UpdateTriggerFlags::empty())?;
 
     /* orig, rewritten in place as the reflink_p - in the room the caller gave it */
-    orig.set_val_u64s(size_of::<ReflinkP>() / size_of::<u64>())
-        .unwrap_or_else(|e| panic!("no room in {} for a reflink_p: {e}", orig.k()));
-    orig.k_mut().set_key_type(BkeyType::reflink_p);
-    orig.val_bytes_mut().fill(0);
-
-    let mut r_p = orig.reborrow().arm::<ReflinkP>().expect("a reflink_p, as just made");
-    r_p.v_mut().set_idx(r_v_start);
+    let mut r_p = BkeyI::<ReflinkP>::new_at(orig.k());
+    r_p.v.set_idx(r_v_start);
 
     if reflink_p_may_update_opts_field {
-        r_p.v_mut().set_may_update_options(true);
+        r_p.v.set_may_update_options(true);
     }
-    let r_p = BkeyI::from_key(orig.as_sc()).expect("a reflink_p, as just made");
+    orig.reassemble((&r_p).into())
+        .unwrap_or_else(|e| panic!("no room in {} for a reflink_p: {e}", orig.k()));
     t.update(extent_iter, orig, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
     Ok(r_p)
 }
