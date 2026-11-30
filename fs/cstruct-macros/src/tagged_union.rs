@@ -115,7 +115,10 @@
 //! entry's, a superblock field's: an unsized vstruct (util/vstructs.rs), each
 //! reference to which has its bytes. An arm is what's past the header, its
 //! payload, as a key value is what's past the key; the header is the
-//! storage's alone. Then what's generated is the Ref enum, ArmOf, and on the
+//! storage's alone. Its tag is the header's field - or with `#[tag(by FN:
+//! TYPE)]` FN of the storage, bits of its own fields, and then its arm is its
+//! tail, past them: a dirent's name block, by d_casefold. Then what's
+//! generated is the Ref enum, ArmOf, and on the
 //! storage, X<S> - generic over its state - payload(), its arm's bytes, and
 //! typed(): the arm its tag selects, over those bytes, in the storage's
 //! state, S - every arm type has a family
@@ -186,7 +189,7 @@ struct TaggedUnion {
     /// #[tag(FIELD..)]: the tag's field, and its accessor.
     tag_field: Ident,
     tag_ty:    syn::Type,
-    /// #[tag(by FN: TYPE)]: the tag is FN(&entry), for #[size(table)].
+    /// #[tag(by FN: TYPE)]: the tag is FN(&storage).
     tag_by:    Option<syn::Path>,
     /// An open #[tag_enum]: the tag as handed out, a newtype over an integer
     /// the tag widens to - or none, the tag as it is.
@@ -234,9 +237,10 @@ impl TaggedUnion {
         // a constant size is a struct's, its own storage, which holds its arms; a
         // header's count or the arm's own size, a union's over another's storage,
         // the head its arms start with
-        if self.tag_by.is_some() && self.size != Size::Table {
+        if self.tag_by.is_some() && matches!(self.size, Size::Pad | Size::Arm) {
             return Err(format!("tagged_union! {name}: #[tag(by FN: TYPE)] - a tag that's a function of \
-                                the entry - only with #[size(table)]"));
+                                the storage - with #[size(table)] or #[size(header)]: a storage of its \
+                                own, or a head, is written by its tag field"));
         }
         let ok = match self.size {
             Size::Pad                              => self.storage.is_none() && self.pad.is_some(),
@@ -813,8 +817,15 @@ impl Gen<'_> {
         let doc = format!(" One of {name}'s arms, with the bytes its header says are its - as\n \
                            many as there are, for one written before its type grew: what\n \
                            {name}'s typed() gives.");
-        let head = quote!(::core::mem::size_of::<<Self as #vs::DstHead>::Head>());
-        let mut out = self.given_storage(&storages);
+        let (mut out, get_tag, det_bound, head, state) = match &tu.tag_by {
+            Some(f) => (TokenStream::new(), quote!(#f(self)), quote!(),
+                        quote!(<Self as #vs::Unsized>::TAIL), quote!(#vs::InPlace)),
+            None    => (self.given_storage(&storages),
+                        quote!(<#determinant as crate::types::Determinant<Self>>::get(self)),
+                        quote!(#determinant: crate::types::Determinant<Self, Tag = #tag_ty>,),
+                        quote!(::core::mem::size_of::<<Self as #vs::DstHead>::Head>()),
+                        quote!(#vs::State)),
+        };
         out.extend(self.arms_enum(en_ref, &doc, quote!(#[derive(Clone, Copy)]),
                                   quote!(<'a, St: #vs::State = #vs::Validated>), |a| {
             let ty = &a.ty;
@@ -832,8 +843,7 @@ impl Gen<'_> {
         }).collect::<TokenStream>());
         // the storage's arm is in the storage's state, S, as a field is in
         // its struct's
-        let det = quote!(<#determinant as crate::types::Determinant<Self>>);
-        let tag_fn = self.tag_fn(" The tag, whether this version knows it or not.", quote!(#det::get(self)));
+        let tag_fn = self.tag_fn(" The tag, whether this version knows it or not.", get_tag.clone());
         let selects = self.select(|a| {
             let (arm, ty) = (&a.name, &a.ty);
             quote!(self.arm::<#ty<S>>().map(#en_ref::#arm).ok_or(#t_tag))
@@ -843,9 +853,9 @@ impl Gen<'_> {
             quote!(#ty<S>: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S>,)
         });
         out.extend(quote! {
-            impl<S: #vs::State> #s_ty<S>
+            impl<S: #state> #s_ty<S>
             where
-                #determinant: crate::types::Determinant<Self, Tag = #tag_ty>,
+                #det_bound
             {
                 #tag_fn
 
@@ -862,7 +872,7 @@ impl Gen<'_> {
                 where
                     #(#arms_in_s)*
                 {
-                    let t: #tag_ty = #det::get(self);
+                    let t: #tag_ty = #get_tag;
                     #selects
                     Err(#t_tag)
                 }
@@ -873,7 +883,7 @@ impl Gen<'_> {
                 where
                     A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
                 {
-                    if #det::get(self) != A::TAG {
+                    if #get_tag != A::TAG {
                         return None;
                     }
                     let b = self.payload();
@@ -886,7 +896,7 @@ impl Gen<'_> {
                 where
                     A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
                 {
-                    if #det::get(self) != A::TAG || !A::WRITABLE {
+                    if #get_tag != A::TAG || !A::WRITABLE {
                         return None;
                     }
                     let len = A::arm_len(self.payload())?;
