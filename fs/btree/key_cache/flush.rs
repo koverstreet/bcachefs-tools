@@ -363,10 +363,9 @@ pub fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, 
     }
 }
 
-/// # Safety
-/// @idx is a cached path holding its entry write locked.
+/// Path @idx's entry dropped: the path holds it write locked.
 #[inline(never)]
-pub unsafe fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx) {
+pub fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx) {
     let fs = trans.fs();
     let bc = &fs.btree.key_cache;
     let (dropped, held) = paths[idx].take_level(0).expect("a key cache drop of an entry not locked");

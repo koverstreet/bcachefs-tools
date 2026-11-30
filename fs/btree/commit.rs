@@ -920,7 +920,7 @@ impl BtreeTrans<'_> {
             } else if !i.key_cache_already_flushed() {
                 btree_insert_key_cached(t, &mut pu.paths, i);
             } else {
-                unsafe { btree_key_cache_drop(self, &mut pu.paths, i.path) };
+                btree_key_cache_drop(self, &mut pu.paths, i.path);
             }
         }
 
