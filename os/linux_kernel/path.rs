@@ -19,7 +19,6 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::util::ffi::c_char;
 
@@ -53,7 +52,7 @@ impl<I> Path<I> {
 pub struct UserPath(c::path);
 
 impl UserPath {
-    pub fn at(dirfd: i32, name: u64, flags: u32) -> Result<Self, BchError> {
+    pub fn at(dirfd: i32, name: u64, flags: u32) -> Result<Self, Errno> {
         let mut p = MaybeUninit::uninit();
         ret_to_result_void(unsafe { c::user_path_at(dirfd, user_ptr(name), flags, p.as_mut_ptr()) })?;
         // SAFETY: user_path_at() filled it in
@@ -79,7 +78,7 @@ pub struct Creating {
 }
 
 impl Creating {
-    pub fn start(dirfd: i32, name: u64) -> Result<Self, BchError> {
+    pub fn start(dirfd: i32, name: u64) -> Result<Self, Errno> {
         let mut path = MaybeUninit::uninit();
         // SAFETY: the VFS's, filling in @path if it succeeds
         let dentry = unsafe {
@@ -131,7 +130,7 @@ pub struct Removing {
 }
 
 impl Removing {
-    pub fn start(dirfd: i32, name: u64) -> Result<Self, BchError> {
+    pub fn start(dirfd: i32, name: u64) -> Result<Self, Errno> {
         let mut path = MaybeUninit::<c::path>::uninit();
         let victim = unsafe { start_removing(dirfd, user_ptr(name), path.as_mut_ptr()) };
         let victim = errptr_to_result(NonNull::new(victim).expect("a dentry, or an error"))?.as_ptr();
@@ -175,15 +174,15 @@ unsafe fn start_removing(dirfd: i32, name: *const c_char, path: *mut c::path) ->
     unsafe {
         let mut victim = MaybeUninit::<c::path>::uninit();
         let ret = c::user_path_at(dirfd, name, 0, victim.as_mut_ptr());
-        if let Some(e) = BchError::new(ret) {
-            return crate::errcode::err_ptr(e);
+        if let Some(e) = Errno::new(ret) {
+            return e.err_ptr();
         }
         let victim = victim.assume_init();
 
         let ret = c::mnt_want_write(victim.mnt);
-        if let Some(e) = BchError::new(ret) {
+        if let Some(e) = Errno::new(ret) {
             c::path_put(&victim);
-            return crate::errcode::err_ptr(e);
+            return e.err_ptr();
         }
 
         let parent = c::dget_parent(victim.dentry);
@@ -220,11 +219,11 @@ unsafe fn start_removing(dirfd: i32, name: *const c_char, path: *mut c::path) ->
             c::mnt_drop_write((*path).mnt);
             ret = -(c::ENOENT as i32);
         }
-        if let Some(e) = BchError::new(ret) {
+        if let Some(e) = Errno::new(ret) {
             c::inode_unlock(dir);
             c::dput(victim);
             c::path_put(path);
-            return crate::errcode::err_ptr(e);
+            return e.err_ptr();
         }
         victim
     }

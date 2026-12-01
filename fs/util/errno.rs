@@ -50,6 +50,16 @@ impl Errno {
     pub fn name(self) -> Option<&'static str> {
         errname(self.get().into())
     }
+
+    /// ERR_PTR(): as a pointer that's an error or not.
+    pub fn err_ptr<T>(self) -> *mut T {
+        self.to_errno() as isize as *mut T
+    }
+}
+
+/// A result as C returns it: 0, or the -errno its error comes down to.
+pub fn result_to_ret<E: Into<Errno>>(ret: Result<(), E>) -> i32 {
+    ret.map_or_else(|e| e.into().to_errno(), |()| 0)
 }
 
 impl From<crate::util::alloc::AllocError> for Errno {

@@ -305,7 +305,7 @@ fn xattr_set(fs: &Fs, inum: SubvolInum, name: &OsStr, value: Option<&[u8]>, flag
 /// Convert a BchError to a fuser Errno: the standard errno at the root of the
 /// bcachefs error hierarchy.
 fn bch_err(e: &BchError) -> Errno {
-    Errno::from_i32(e.errno())
+    Errno::from_i32(e.errno().get().into())
 }
 
 /// @req supplies the owner: the caller's fsuid and fsgid, which is what the

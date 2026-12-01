@@ -1060,7 +1060,7 @@ impl BchError {
 
     /// The plain errno this is a case of, negated: for the VFS or userspace.
     pub fn class(&self) -> i32 {
-        -self.errno()
+        self.errno().to_errno()
     }
 
     pub fn msg(&self) -> &'static str {
@@ -1086,8 +1086,15 @@ impl BchError {
         self.matches(Errcode::transaction_restart)
     }
 
-    pub fn errno(&self) -> i32 {
-        self.chain().last().unwrap() as i32
+    /// The errno it comes down to: what C is handed.
+    pub fn errno(&self) -> Errno {
+        Errno::new(self.chain().last().unwrap() as i32).expect("an error, not 0")
+    }
+}
+
+impl From<BchError> for Errno {
+    fn from(e: BchError) -> Errno {
+        e.errno()
     }
 }
 
@@ -1147,8 +1154,8 @@ impl core::error::Error for BchError {}
 /// A failed syscall, typed. bcachefs's errcodes reach userspace intact -
 /// Errcode::START plus a pinned number, below MAX_ERRNO - so an io::Error off a
 /// bcachefs syscall is worth converting: get_tree() deliberately
-/// doesn't class() it. No errno behind it, and it wasn't a syscall: EIO,
-/// which nothing matches by accident.
+/// doesn't reduce it to its errno. No errno behind it, and it wasn't a syscall:
+/// EIO, which nothing matches by accident.
 #[cfg(feature = "std")]
 impl From<std::io::Error> for BchError {
     #[track_caller]
@@ -1253,11 +1260,6 @@ pub fn ret_to_c<E: Into<BchError>>(ret: Result<(), E>) -> i32 {
         Ok(())  => 0,
         Err(e)  => -e.into().raw(),
     }
-}
-
-/// ret_to_c(), for the VFS: 0, or the plain errno class.
-pub fn ret_to_class<E: Into<BchError>>(ret: Result<(), E>) -> i32 {
-    ret.map_or_else(|e| e.into().class(), |()| 0)
 }
 
 /// ERR_PTR(): @e as a pointer, for a pointer that's an error or not - its

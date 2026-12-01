@@ -507,7 +507,7 @@ crate::vfs_ops! {
         // the VFS holds the file's position across the call
         let ops = unsafe { P::ops_of(file) };
         let ctx = unsafe { <DirContext<'_> as crate::os::ops::FromRaw>::from_raw(ctx) };
-        crate::errcode::ret_to_class(ops.iterate_shared(unsafe { File::<P>::of_raw(file) }, &mut PosLocked(ops), ctx))
+        crate::util::errno::result_to_ret(ops.iterate_shared(unsafe { File::<P>::of_raw(file) }, &mut PosLocked(ops), ctx))
     };
     #[cfg(kernel)]
     fn fsync(&self = file, file: &File<Self::Data>, start: i64, end: i64, datasync: i32)
@@ -649,7 +649,7 @@ impl<I: InodeFileOps> FileData for InodeFile<I> {
 impl<P: FileData> FileVTable<P> {
     #[cfg(kernel)]
     unsafe extern "C" fn check_open(_inode: *mut c::inode, file: *mut c::file) -> c_int {
-        crate::errcode::ret_to_class(P::check_open(unsafe { Opening::from_raw(file) }))
+        crate::util::errno::result_to_ret(P::check_open(unsafe { Opening::from_raw(file) }))
     }
 
     unsafe extern "C" fn release(_inode: *mut c::inode, file: *mut c::file) -> c_int {

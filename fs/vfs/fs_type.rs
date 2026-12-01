@@ -375,7 +375,7 @@ impl FsType for Bcachefs {
                 if let Err(e) = ret {
                     let why: &dyn core::fmt::Display = if err.as_str().is_empty() { &e } else { &err.as_str() };
                     fc.errorfc(format_args!("option {}: {}", key_str, why));
-                    return Err(BchError::from(e.errno() as u32));
+                    return Err(BchError::from(e.errno()));
                 }
                 Ok(0)
             }

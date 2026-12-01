@@ -35,7 +35,8 @@
 #![cfg_attr(not(kernel), allow(dead_code, unused_imports))]
 
 
-use crate::errcode::{ret_to_class, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::result_to_ret;
 
 /// A raw argument an op is passed, as its trait method takes it: each Rust
 /// type from the one raw type the kernel passes it as.
@@ -103,7 +104,7 @@ from_raw! {
 }
 
 into_raw! {
-    Result<(), BchError> => i32: |r| ret_to_class(r);
+    Result<(), BchError> => i32: |r| result_to_ret(r);
     /// A position: llseek's.
     Result<u64, BchError> => i64: |r| r.map_or_else(|e| e.class().into(), |pos| pos as i64);
 }
@@ -111,7 +112,7 @@ into_raw! {
 // The kernel's long, isize: fallocate's
 #[cfg(kernel)]
 into_raw! {
-    Result<(), BchError> => crate::util::ffi::c_long: |r| ret_to_class(r) as crate::util::ffi::c_long;
+    Result<(), BchError> => crate::util::ffi::c_long: |r| result_to_ret(r) as crate::util::ffi::c_long;
 }
 
 #[cfg(kernel)]

@@ -7,7 +7,8 @@ use core::ffi::{c_void, CStr};
 use core::marker::PhantomData;
 
 use crate::c;
-use crate::errcode::{ret_to_class, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::result_to_ret;
 use crate::os::dentry::Dentry;
 use crate::os::idmap::RawIdmap;
 use crate::os::ops::FromRaw;
@@ -52,7 +53,7 @@ crate::vfs_ops! {
                    inode: *mut c::inode, name: *const c_char, value: *const c_void, size: usize,
                    flags: i32) -> i32
     {
-        ret_to_class(unsafe {
+        result_to_ret(unsafe {
             T::set(FromRaw::from_raw(dentry), FromRaw::from_raw(inode), FromRaw::from_raw(name),
                    opt_bytes(value, size), flags)
         })

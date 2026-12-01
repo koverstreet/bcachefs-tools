@@ -18,7 +18,8 @@ use crate::data::dev_bio::DevBio;
 use crate::data::durability::BkeyVDurability;
 use crate::data::extents::BkeyVExtents;
 use crate::data::{io_misc, reflink};
-use crate::errcode::{Errcode, ret_to_class, BchError};
+use crate::errcode::{Errcode, BchError};
+use crate::util::errno::result_to_ret;
 use crate::format::{Bpos, Btree};
 use crate::fs::Fs;
 use crate::debug::trace::events;
@@ -137,7 +138,7 @@ pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::lo
         prt!(out, "flushed_seq: {flushed_seq}\n");
         prt!(out, "datasync: {datasync}\n");
         prt!(out, "journal_flush_disabled: {}\n", fs.opts.journal_flush_disabled.get());
-        prt!(out, "ret: {}\n", ret_to_class(ret));
+        prt!(out, "ret: {}\n", result_to_ret(ret));
         prt!(out, "duration: {}\n", Nsecs(ktime_get_ns() - start_time));
     });
 
