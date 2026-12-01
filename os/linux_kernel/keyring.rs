@@ -4,8 +4,7 @@
 //! userspace's.
 
 use crate::c;
-use crate::errcode::BchError;
-use crate::util::errno::errptr_to_result;
+use crate::util::errno::{errptr_to_result, Errno};
 use core::convert::Infallible;
 use core::ffi::CStr;
 use core::ptr::NonNull;
@@ -39,7 +38,7 @@ impl Drop for Key {
 }
 
 /// The user key @desc, from the keyrings the kernel searches for this task.
-pub fn request_key(desc: &CStr) -> Result<Key, BchError> {
+pub fn request_key(desc: &CStr) -> Result<Key, Errno> {
     // SAFETY: a string
     let key = unsafe { c::request_key(&raw mut c::key_type_user, desc.as_ptr().cast(), core::ptr::null()) };
     let key = NonNull::new(key).expect("request_key(): a key, or an ERR_PTR()");

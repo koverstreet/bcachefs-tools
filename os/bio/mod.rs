@@ -57,8 +57,9 @@ use core::task::{ready, Context, Poll};
 
 use crate::c;
 use crate::data_structures::inline_vec::InlineVec;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::os::blkdev::BlockDevice;
+use crate::util::errno::Errno;
 use crate::util::backtrace::prt_fn_name;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Completion, Done, WaitSync, Waiter, Resumable};
@@ -154,10 +155,10 @@ pub(crate) type BioVecs<B = Data> = InlineVec<<B as BioOwns>::Bvec, BIO_INLINE_V
 /// Room made on @vecs for @additional more bvecs, which can then be pushed
 /// without failing: past BIO_MAX_VECS there's none, as bio_add_page() fails.
 fn reserve_bvecs<V>(vecs: &mut InlineVec<V, BIO_INLINE_VECS, u16, BioAlloc>, additional: usize)
-    -> Result<(), BchError>
+    -> Result<(), Errno>
 {
     if vecs.len() + additional > c::BIO_MAX_VECS as usize {
-        return Err(Errcode::bio_full.into());
+        return Err(Errno::EINVAL);
     }
     Ok(vecs.reserve(additional)?)
 }
@@ -406,7 +407,7 @@ impl Bio {
     /// # Safety
     /// @buf is the allocators' - in the direct map, or vmalloc - and outlives
     /// its place in the bvecs; nothing has the bio in flight.
-    unsafe fn map(&mut self, buf: *mut u8, len: usize) -> Result<(), BchError> {
+    unsafe fn map(&mut self, buf: *mut u8, len: usize) -> Result<(), Errno> {
         let len32 = u32::try_from(len).expect("mapping a buffer of 4G or more into a bio");
         reserve_bvecs(&mut self.data.vecs, buf_nr_bvecs(buf, len))?;
         for bv in unsafe { crate::os::bio::sys::bvecs(buf, len) } {

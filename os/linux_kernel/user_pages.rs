@@ -12,7 +12,7 @@
 use super::iov_iter::IovIter;
 use super::kernel::PAGE_SIZE;
 use crate::c;
-use crate::errcode::{BchError, Errcode};
+use crate::util::errno::Errno;
 use crate::os::{file::Any, folio::Folio, bio::{Bio, Bvec, FolioHold, Holds}, workqueue::Queue};
 use crate::util::{rcu::{DropAnytime, DropAtomic}, task::requeue};
 use crate::util::ffi::c_ulong;
@@ -24,7 +24,7 @@ pub trait UserPage: FolioHold<A = Any> + Send + DropAtomic + DropAnytime + 'stat
     /// @bio's bvecs @iter's next pages, a run of one folio a bvec, as many as
     /// it has room for - @iter advanced past them. Fails only if it got none.
     /// Panics if @iter's pages aren't held as Self holds them.
-    fn extract_pages(bio: &mut Bio<Holds<Self>>, iter: &mut IovIter<'_>) -> Result<(), BchError>;
+    fn extract_pages(bio: &mut Bio<Holds<Self>>, iter: &mut IovIter<'_>) -> Result<(), Errno>;
 }
 
 /// A user folio, the pages of it a bvec has: PINNED, a user-backed iter's,
@@ -79,7 +79,7 @@ fn contig_folio_len(pages: &[*mut c::page], folio: *mut c::folio, mut left: usiz
 }
 
 impl<const PINNED: bool> UserPage for UserFolio<PINNED> {
-    fn extract_pages(bio: &mut Bio<Holds<Self>>, iter: &mut IovIter<'_>) -> Result<(), BchError> {
+    fn extract_pages(bio: &mut Bio<Holds<Self>>, iter: &mut IovIter<'_>) -> Result<(), Errno> {
         assert_eq!(iter.user_backed(), PINNED, "a bio of {} pages, of an iter whose pages aren't",
                    if PINNED { "pinned" } else { "the caller's" });
         let start = bio.nr_vecs();
@@ -96,7 +96,7 @@ impl<const PINNED: bool> UserPage for UserFolio<PINNED> {
                 if bio.nr_vecs() != start {
                     break;
                 }
-                return Err(BchError::from_ret(got as i64).unwrap_or(Errcode::EFAULT_extract_pages.into()));
+                return Err(Errno::from_ret(got as i64).unwrap_or(Errno::EFAULT));
             }
 
             let (mut left, mut i) = (got as usize, 0);

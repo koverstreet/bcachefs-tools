@@ -1382,7 +1382,7 @@ impl<'r> Planned<'r, '_> {
             How::Bounce(size, gfp) => {
                 let bs = fs.opts().block_size.get().into();
                 Kind::Bounce(orig, BioBox::new_in(&*FRAGMENT_BOUNCES, bvecs, pages::nr_vecs(size), 0, |b| {
-                    Rbio::fragment(orig, b.init_from(|bio| Pages::fill(bio, &fs.bio_bounce, bs, size, size, gfp)))
+                    Rbio::fragment(orig, b.init_from(|bio| Ok(Pages::fill(bio, &fs.bio_bounce, bs, size, size, gfp)?)))
                 })?)
             }
             How::Clone => Kind::Clone(orig, BioBox::new_in(&*FRAGMENT_CLONES, bvecs, 0, 0, |b| {

@@ -207,11 +207,11 @@ fn unpack_fields(
 /// One field as v2 and v3 pack them: a varint - two, low half first, for a
 /// field wider than 64 bits.
 fn varint_field(in_: &[u8], bits: u32) -> Option<(u128, usize)> {
-    let (lo, mut len) = varint::decode(in_).ok()?;
+    let (lo, mut len) = varint::decode(in_)?;
     let mut hi = 0;
 
     if bits > 64 {
-        let (v, n) = varint::decode(&in_[len..]).ok()?;
+        let (v, n) = varint::decode(&in_[len..])?;
         hi = v;
         len += n;
     }

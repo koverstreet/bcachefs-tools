@@ -32,7 +32,7 @@
 //! where nothing of the filesystem's is touched.
 
 use crate::c;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::file::Any;
 use crate::os::iov_iter::IovIter;
@@ -319,11 +319,6 @@ impl<A> FolioRef<'_, A> {
 
     pub fn try_lock(&self) -> Option<FolioGuard<'_, A>> {
         unsafe { c::folio_trylock(self.0.as_ptr()) }.then(|| FolioGuard(self.0, PhantomData))
-    }
-
-    /// Locked: EAGAIN if @nonblock and that would wait.
-    pub fn lock_or_eagain(&self, nonblock: bool) -> Result<FolioGuard<'_, A>, BchError> {
-        if nonblock { self.try_lock().ok_or_else(|| Errcode::EAGAIN_folio_lock_nonblock.into()) } else { Ok(self.lock()) }
     }
 }
 

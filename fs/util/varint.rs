@@ -16,8 +16,6 @@
 //! accesses - what an inlined memcpy() of a length known only at runtime is
 //! in C - never a slice copy, which is a call to memcpy().
 
-use crate::errcode::{BchError, Errcode};
-
 /// The most bytes an encoded integer takes.
 pub const MAX_BYTES: usize = 9;
 
@@ -71,10 +69,6 @@ fn store(out: &mut [u8], w: u64) {
     }
 }
 
-fn decode_error() -> BchError {
-    BchError::from(Errcode::varint_decode_error)
-}
-
 /// Encode @v at the start of @out: how many bytes it took. Panics if @out is
 /// too short - MAX_BYTES is always enough.
 #[inline]
@@ -106,37 +100,37 @@ pub fn encode_fast(out: &mut [u8], v: u64) -> usize {
 }
 
 /// Decode the integer at the start of @in_: its value, and how many bytes it
-/// took - varint_decode_error if it runs past the end of @in_.
+/// took - None if it runs past the end of @in_.
 #[inline]
-pub fn decode(in_: &[u8]) -> Result<(u64, usize), BchError> {
+pub fn decode(in_: &[u8]) -> Option<(u64, usize)> {
     let len = in_.first().map_or(1, |b| b.trailing_ones() as usize + 1);
-    let b = in_.get(..len).ok_or_else(decode_error)?;
+    let b = in_.get(..len)?;
 
     if let Some(b) = b.first_chunk::<MAX_BYTES>() {
-        Ok((u64::from_le_bytes(*b[1..].first_chunk().unwrap()), len))
+        Some((u64::from_le_bytes(*b[1..].first_chunk().unwrap()), len))
     } else if let Some(w) = in_.first_chunk() {
-        Ok((value(u64::from_le_bytes(*w), len), len))
+        Some((value(u64::from_le_bytes(*w), len), len))
     } else {
-        Ok((load(b) >> len, len))
+        Some((load(b) >> len, len))
     }
 }
 
 /// decode(), reading 8 bytes from the start of @in_ whatever the length - 9
 /// for MAX_BYTES: @in_ runs into the buffer's slack, and the integer's data
-/// ends at @end - varint_decode_error if the integer runs past it. Panics if
-/// @in_ is too short to read.
+/// ends at @end - None if the integer runs past it. Panics if @in_ is too
+/// short to read.
 #[inline]
-pub fn decode_fast(in_: &[u8], end: usize) -> Result<(u64, usize), BchError> {
+pub fn decode_fast(in_: &[u8], end: usize) -> Option<(u64, usize)> {
     let w = u64::from_le_bytes(*in_.first_chunk().expect("varint::decode_fast(): no 8 bytes to read"));
     let len = (w as u8).trailing_ones() as usize + 1;
     if len > end {
-        return Err(decode_error());
+        return None;
     }
 
     if len < MAX_BYTES {
-        Ok((value(w, len), len))
+        Some((value(w, len), len))
     } else {
         let b: &[u8; MAX_BYTES] = in_.first_chunk().expect("varint::decode_fast(): no 9 bytes to read");
-        Ok((u64::from_le_bytes(*b[1..].first_chunk().unwrap()), len))
+        Some((u64::from_le_bytes(*b[1..].first_chunk().unwrap()), len))
     }
 }

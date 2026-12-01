@@ -533,7 +533,7 @@ macro_rules! alloc_unpacked {
             fn varint_fields(mut self, mut data: &[u8], nr: u8) -> Option<Self> {
                 let mut v = [0u64; [$(stringify!($name)),*].len()];
                 for f in v.iter_mut().take(nr.into()) {
-                    let (x, n) = varint::decode(data).ok()?;
+                    let (x, n) = varint::decode(data)?;
                     *f = x;
                     data = &data[n..];
                 }

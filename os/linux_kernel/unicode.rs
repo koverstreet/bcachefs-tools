@@ -5,8 +5,7 @@
 #[cfg(CONFIG_UNICODE)]
 mod map {
     use crate::c;
-    use crate::errcode::BchError;
-    use crate::util::errno::{errptr_to_result, ret_to_result_void};
+    use crate::util::errno::{errptr_to_result, ret_to_result_void, Errno};
     use crate::os::dentry::qstr;
     use crate::util::os_str::OsStr;
     use core::ptr::NonNull;
@@ -30,7 +29,7 @@ mod map {
         }
 
         /// @name casefolded, into @out: how long it is - utf8_casefold().
-        pub fn casefold(&self, name: &OsStr, out: &mut [u8]) -> Result<usize, BchError> {
+        pub fn casefold(&self, name: &OsStr, out: &mut [u8]) -> Result<usize, Errno> {
             let ret = unsafe { c::utf8_casefold(self.0.as_ptr(), &qstr(name), out.as_mut_ptr(), out.len()) };
             ret_to_result_void(ret.min(0))?;
             Ok(ret as usize)

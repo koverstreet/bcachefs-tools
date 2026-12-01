@@ -26,8 +26,9 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::os::module::ModuleExit;
+use crate::util::errno::Errno;
 use crate::util::{alloc::KBox, rcu::FreeAnytime, Printbuf};
 use super::{create_dir, create_file, remove_recursive, Dentry, UserBuf};
 
@@ -134,9 +135,9 @@ pub struct DebugOut {
 impl DebugOut {
     /// Copy out what's printed, as much as fits; Break once the reader's
     /// buffer is full. For a print_each() that fills the buffer under a lock.
-    pub fn try_flush(&mut self) -> Result<ControlFlow<()>, BchError> {
+    pub fn try_flush(&mut self) -> Result<ControlFlow<()>, Errno> {
         if self.buf.allocation_failure() {
-            return Err(Errcode::ENOMEM_debugfs_flush.into());
+            return Err(Errno::ENOMEM);
         }
 
         let u = unsafe { &mut *self.u };
@@ -147,7 +148,7 @@ impl DebugOut {
             self.buf.drop_front(copied);
 
             if copied != want {
-                return Err(Errcode::EFAULT_debugfs_flush.into());
+                return Err(Errno::EFAULT);
             }
         }
 
@@ -156,7 +157,7 @@ impl DebugOut {
 
     /// Copy out everything printed, suspended until the next read each time
     /// the reader's buffer is full.
-    pub async fn flush(&mut self) -> Result<(), BchError> {
+    pub async fn flush(&mut self) -> Result<(), Errno> {
         while self.try_flush()?.is_break() {
             suspend().await;
             self.attach().await;
@@ -226,7 +227,7 @@ pub(super) async fn read<F: DebugFile>(obj: &F::Obj) -> Result<(), BchError> {
     out.attach().await;
 
     F::show(obj, &mut out).await?;
-    out.flush().await
+    Ok(out.flush().await?)
 }
 
 /// read::<F>() of an object, boxed, as an open file has it.

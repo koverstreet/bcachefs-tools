@@ -16,7 +16,8 @@
 //! errors are returned by the dispatch, as their class.
 
 use crate::c;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::util::{alloc::Vec, ioctl::{dir, Ioctl}, vstructs::{CountedHead, DstHead, Head, Unsized}};
 use core::ffi::CStr;
 use core::marker::PhantomData;
@@ -112,12 +113,12 @@ where
 pub struct UserStr(Vec<u8>);
 
 impl UserStr {
-    pub fn read(addr: u64, max: usize) -> Result<Self, BchError> {
+    pub fn read(addr: u64, max: usize) -> Result<Self, Errno> {
         let mut buf = Vec::from_elem(0u8, max + 1)?;
         let len = UserSlice::new(UserPtr::from_addr(addr as usize), max + 1).reader()
             .strcpy_into_buf(&mut buf)?.to_bytes().len();
         if len >= max {
-            return Err(Errcode::EINVAL_user_str_too_long.into());
+            return Err(Errno::EINVAL);
         }
         buf.truncate(len + 1);
         Ok(UserStr(buf))

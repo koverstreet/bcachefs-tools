@@ -11,7 +11,7 @@
 use super::{Bio, BioOwns};
 use crate::c;
 use crate::os::folio::Folio;
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::{self, NonNull};
@@ -97,7 +97,7 @@ impl<H: FolioHold> super::Typed for Holds<H> {}
 impl<H: FolioHold> Bio<Holds<H>> {
     /// @v, last: grown into, from its BioAlloc, past what it has room for -
     /// failing as reserve_bvecs() does, @v dropped.
-    pub fn push(&mut self, v: Bvec<H>) -> Result<(), BchError> {
+    pub fn push(&mut self, v: Bvec<H>) -> Result<(), Errno> {
         let len = v.len();
         super::reserve_bvecs(&mut self.data.vecs, 1)?;
         self.data.vecs.push(v).expect("a bvec, reserved");

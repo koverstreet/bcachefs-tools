@@ -5,7 +5,6 @@
 //! discarded by io_uring, or by syscall where there's none.
 
 use crate::c;
-use crate::errcode::{BchError, Errcode};
 use crate::util::errno::Errno;
 use crate::os::{kobject::Kobject, bio::Bio};
 use crate::posix::dev::dev_t;
@@ -124,8 +123,8 @@ pub fn kobj(bdev: &BlockDevice) -> &Kobject {
 }
 
 /// @path's device, by number: lookup_bdev(), which userspace hasn't got.
-pub fn lookup(_path: &CStr) -> Result<dev_t, BchError> {
-    Err(Errcode::EINVAL_lookup_bdev_userspace.into())
+pub fn lookup(_path: &CStr) -> Result<dev_t, Errno> {
+    Err(Errno::EINVAL)
 }
 
 /* BLKGETSIZE64: _IOR(0x12, 114, size_t) */

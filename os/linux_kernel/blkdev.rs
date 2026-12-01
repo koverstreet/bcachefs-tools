@@ -6,7 +6,6 @@
 use crate::c;
 use crate::os::kernel::dev_from_kernel;
 use crate::posix::dev::dev_t;
-use crate::errcode::BchError;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::kobject::Kobject;
 use crate::util::Printbuf;
@@ -113,7 +112,7 @@ pub fn kobj(bdev: &BlockDevice) -> &Kobject {
 }
 
 /// @path's device, by number: lookup_bdev() - no IO, nothing claimed.
-pub fn lookup(path: &CStr) -> Result<dev_t, BchError> {
+pub fn lookup(path: &CStr) -> Result<dev_t, Errno> {
     let mut dev = 0;
     ret_to_result_void(unsafe { c::lookup_bdev(path.as_ptr().cast(), &mut dev) })?;
     Ok(dev_from_kernel(dev))

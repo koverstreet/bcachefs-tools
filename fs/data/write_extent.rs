@@ -17,6 +17,7 @@ use crate::data::write::{write_op_error, ExtentBio, ExtentBuf, ExtentData, Write
 use crate::data::write_replicas::{key_devs, WriteDevs};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
+use crate::util::errno::Errno;
 use crate::locking::MemallocFlags;
 use crate::os::bio::{pages, BioRange, BioSubmit, Buffer, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
@@ -107,7 +108,7 @@ fn write_bio_alloc(fs: &'static Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u3
             Pages::fill(bio, &fs.bio_bounce, block_size, size, required as usize, flags::NOIO | flags::SKIP_ZERO)
                 .map(ExtentBuf::Bounce)
         }))
-    }.unwrap_or_else(|e: BchError| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
+    }.unwrap_or_else(|e: Errno| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
     short.pool  = matches!(bounce.owns(), ExtentBuf::Bounce(p) if p.used_pool());
     short.pages = bounce.range().len() < output_available;
     bounce

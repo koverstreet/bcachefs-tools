@@ -328,7 +328,8 @@ xmacro! {
         (EINVAL, inode_not_unlinked, 264),
         (EINVAL, inode_has_child_snapshot, 265),
         (EINVAL, inode_is_subvolume_root, 266),
-        (EINVAL, varint_decode_error, 267),
+        // 267, varint_decode_error: retired, varint::decode() is an Option now -
+        // never reused
         (EINVAL, erasure_coding_found_btree_node, 268),
         (EINVAL, erasure_coding_stripe_update_err, 269),
         (EINVAL, stripe_unknown_csum_type, 270),
@@ -661,7 +662,7 @@ xmacro! {
         (ENOMEM, ENOMEM_inode_cache_insert, 633),
         (ENOMEM, ENOMEM_btree_node_cache_insert, 634),
         (EEXIST, EEXIST_btree_node_cache_insert, 635),
-        (EINVAL, bio_full, 637),
+        // 637, bio_full: retired, the library's errors now - never reused
         (ENOMEM, ENOMEM_kill_replica_buf, 639),
         (ENOMEM, ENOMEM_discard_claim, 640),
         (ENOMEM, ENOMEM_discard_scope, 641),
@@ -814,25 +815,9 @@ xmacro! {
         (ENOMEM, ENOMEM_snapshot_node_to_text, 788),
         (EROFS, erofs_subvol_ro, 789),
         (EROFS, erofs_subvol_unlink_work, 790),
-        // 791-792, parse_human_u64()'s: retired, the library's Errno now - never reused
-        (ENOMEM, ENOMEM_bio_buffers_map, 793),
-        (ENOMEM, ENOMEM_bio_alloc, 794),
-        (ENOMEM, ENOMEM_bio_new_in, 795),
-        (ENOMEM, ENOMEM_debugfs_flush, 796),
-        (EFAULT, EFAULT_debugfs_flush, 797),
+        // 791-797: retired, the library's errors now - never reused
         (EAGAIN, EAGAIN_folio_lock_nonblock, 798),
-        (ECHILD, ECHILD_get_inode_acl_rcu, 799),
-        (EINVAL, EINVAL_user_str_too_long, 800),
-        // 801, sysfs's: retired, the library's Errno now - never reused
-        // 802-810, thread_with_file's: retired, the library's Errno now - never reused
-        (EFAULT, EFAULT_extract_pages, 811),
-        (EINVAL, EINVAL_lookup_bdev_userspace, 812),
-        (ENOENT, ENOENT_debugfs_lookup, 813),
-        (ENOKEY, ENOKEY_request_key, 814),
-        // 815-821, userspace sysfs's: retired, the library's Errno now - never reused
-        (ENOMEM, ENOMEM_srcu_percpu, 822),
-        // 823, sysfs's: retired, and 824-825, parse_int()'s: the
-        // library's Errno now - never reused
+        // 799-825: retired, the library's errors now - never reused
         (ENOENT, ENOENT_image_nbuckets_used, 826),
         (EINVAL, EINVAL_mount_arg_nul, 827),
         (EIO, EIO_copy_fs_fiemap_check, 828),
@@ -855,8 +840,7 @@ xmacro! {
         (erofs_no_writes, erofs_no_writes_data_write_nochanges, 845),
         (erofs_no_writes, erofs_no_writes_data_write, 846),
         (erofs_no_writes, erofs_no_writes_journal_meta, 847),
-        (EINVAL, EINVAL_casefold_invalid_utf8, 848),
-        (EINVAL, EINVAL_casefold_too_long, 849),
+        // 848-849, casefolding's: retired, plain Errnos now - never reused
     }
 }
 

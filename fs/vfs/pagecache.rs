@@ -35,7 +35,7 @@ use crate::types::CStatic;
 use crate::util::alloc::{init_at, kfree, kzalloc, KBox};
 use crate::util::errno::Errno;
 use crate::util::refcount::SharedHold;
-use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioPrivate, FolioWriteback, FsMapping, VfsWriter, Wbc};
+use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioPrivate, FolioRef, FolioWriteback, FsMapping, VfsWriter, Wbc};
 use crate::os::kernel::PAGE_SECTORS_SHIFT;
 
 use super::{buffered, writeback};
@@ -471,6 +471,11 @@ pub fn folios_state_set<'f>(fs: &Fs, folios: impl Iterator<Item = &'f Folio>, se
     }
 }
 
+/// @f locked: EAGAIN if @nonblock and that would wait.
+fn lock_or_eagain<'a>(f: &'a FolioRef<'_, InodeInfo>, nonblock: bool) -> Result<FolioGuard<'a>, BchError> {
+    if nonblock { f.try_lock().ok_or_else(|| Errcode::EAGAIN_folio_lock_nonblock.into()) } else { Ok(f.lock()) }
+}
+
 impl Mapping {
     /// Its folios' sectors from @start to @end, in sectors, marked
     /// unallocated.
@@ -503,7 +508,7 @@ impl Mapping {
         let mut i_sectors_delta = 0;
 
         let ret = self.walk_folios(*start >> PAGE_SECTORS_SHIFT, (end - 1) >> PAGE_SECTORS_SHIFT, |f| {
-            let folio = f.lock_or_eagain(nonblock)?;
+            let folio = lock_or_eagain(&f, nonblock)?;
 
             if let Some(mut s) = folio.lock_state_if_any() {
                 for x in &mut s.sectors()[folio.sector_range(*start, end)] {
@@ -658,7 +663,7 @@ impl Mapping {
     /// it would have to wait on a folio lock.
     pub fn seek_data(self, start: u64, end: u64, min_replicas: u32, nonblock: bool) -> Result<u64, BchError> {
         let found = self.walk_folios(start >> PAGE_SHIFT, end >> PAGE_SHIFT, |f| {
-            let folio = f.lock_or_eagain(nonblock)?;
+            let folio = lock_or_eagain(&f, nonblock)?;
 
             Ok::<_, BchError>(match folio.data_offset(max(folio.pos(), start), min_replicas) {
                 Some(offset) => ControlFlow::Break(min(max(folio.pos() + offset, start), end)),

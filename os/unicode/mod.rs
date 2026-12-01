@@ -10,7 +10,7 @@
 
 mod tables;
 
-use crate::errcode::{Errcode, BchError};
+use crate::util::errno::Errno;
 use crate::util::os_str::{OsStr, OsStrExt};
 
 /// A Unicode version's map: where its trie starts, and the newest code
@@ -446,21 +446,21 @@ impl UnicodeMap {
 
     /// @name casefolded, into @out, NUL terminated: how long it is, without
     /// the NUL.
-    pub fn casefold(&self, name: &OsStr, out: &mut [u8]) -> Result<usize, BchError> {
+    pub fn casefold(&self, name: &OsStr, out: &mut [u8]) -> Result<usize, Errno> {
         let name = name.as_bytes();
         if name.first().is_some_and(|&b| b & 0xc0 == 0x80) {
-            return Err(Errcode::EINVAL_casefold_invalid_utf8.into());
+            return Err(Errno::EINVAL);
         }
 
         let mut cur = Cursor::new(self, name);
         for (i, o) in out.iter_mut().enumerate() {
-            let b = cur.next().ok_or(BchError::from(Errcode::EINVAL_casefold_invalid_utf8))?;
+            let b = cur.next().ok_or(Errno::EINVAL)?;
             *o = b;
             if b == 0 {
                 return Ok(i);
             }
         }
-        Err(Errcode::EINVAL_casefold_too_long.into())
+        Err(Errno::EINVAL)
     }
 }
 

@@ -39,9 +39,10 @@ use crate::util::gather::{Fold, GatherRef, Width};
 use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Waiter};
 use crate::c;
 use crate::data_structures::dst_vec::DstVec;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::os::blkdev::BlockDevice;
 use crate::util::alloc::{Frees, init_at, Alloc, AllocError, AllocTag, Allocator, Kmalloc, WithAlloc};
+use crate::util::errno::Errno;
 use crate::util::late::LateInit;
 use crate::util::mempool::Mempool;
 
@@ -66,7 +67,7 @@ impl BioInPlace<'static> {
     where
         B: BioOwns,
         I: PinInit<Bio<B>, E>,
-        E: From<BchError>,
+        E: From<Errno>,
     {
         bio_in(nr_vecs, opf, BioAlloc::KMALLOC, init)
     }
@@ -84,7 +85,7 @@ impl BioInPlace<'static> {
 
 impl<'a> BioInPlace<'a> {
     /// A Bio<B>, its bvecs empty, and B what owns none yet.
-    pub fn init<E: From<BchError>, B: BioOwns + Default>(self) -> impl PinInit<Bio<B>, E> {
+    pub fn init<E: From<Errno>, B: BioOwns + Default>(self) -> impl PinInit<Bio<B>, E> {
         self.init_from(|_| Ok(B::default()))
     }
 
@@ -95,7 +96,7 @@ impl<'a> BioInPlace<'a> {
     /// clone's made for no device and bio_set_dev() associates the blkg, and
     /// the crypt context and integrity payload a source has only once
     /// submitted.
-    pub fn clone_of<E: From<BchError>>(self, src: &BioHead, range: BioRange<'a>) -> impl PinInit<Bio, E> {
+    pub fn clone_of<E: From<Errno>>(self, src: &BioHead, range: BioRange<'a>) -> impl PinInit<Bio, E> {
         self.init_from(move |b| {
             let table = range.data;
             b.data.at = VecsAt::Borrowed(NonNull::from(table));
@@ -116,7 +117,7 @@ impl<'a> BioInPlace<'a> {
     /// Fails as bio_init() does, or @owns: the bio dropped, if it was made.
     pub fn init_from<E, B>(self, owns: impl FnOnce(&mut Bio) -> Result<B, E>) -> impl PinInit<Bio<B>, E>
     where
-        E: From<BchError>,
+        E: From<Errno>,
         B: BioOwns,
     {
         let Self { bio, nr_vecs, opf, bvecs, .. } = self;
@@ -334,7 +335,7 @@ unsafe impl Alloc for BioAlloc {
 ///
 /// # Safety
 /// @bio is room for a Bio, not in flight.
-unsafe fn bio_init(bio: *mut Bio, nr_vecs: u16, opf: u32, bvecs: BioAlloc) -> Result<(), BchError> {
+unsafe fn bio_init(bio: *mut Bio, nr_vecs: u16, opf: u32, bvecs: BioAlloc) -> Result<(), Errno> {
     let mut vecs = BioVecs::<Data>::new_in(bvecs);
     super::reserve_bvecs(&mut vecs, nr_vecs.into())?;
     unsafe {
@@ -386,7 +387,7 @@ impl<T: HasBio + 'static> BioSet<T> {
         -> Result<BioBox<'a, T, SetAlloc<T>>, E>
     where
         I: PinInit<T, E>,
-        E: From<BchError>,
+        E: From<Errno>,
     {
         self.alloc_as(nr_vecs, opf, init)
     }
@@ -398,14 +399,14 @@ impl<T: HasBio + 'static> BioSet<T> {
         -> Result<BioBox<'a, U, SetAlloc<T>>, E>
     where
         I: PinInit<U, E>,
-        E: From<BchError>,
+        E: From<Errno>,
     {
         const {
             assert!(size_of::<U>() == size_of::<T>() && align_of::<U>() == align_of::<T>() &&
                     U::BIO_OFFSET == T::BIO_OFFSET, "a bio allocated from a set of another layout")
         };
         let (alloc, bvecs) = unsafe { (unbound(&self.pool), BioAlloc(Bvecs::Pool(unbound(&self.bvecs.pool)))) };
-        BioBox::alloc_in(alloc, bvecs, nr_vecs, opf, init, Errcode::ENOMEM_bio_alloc)
+        BioBox::new_in(alloc, bvecs, nr_vecs, opf, init)
     }
 }
 
@@ -563,7 +564,7 @@ impl<'a, T: HasBio> BioBox<'a, T> {
     pub fn new<E, I>(nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace<'a>) -> I) -> Result<Self, E>
     where
         I: PinInit<T, E>,
-        E: From<BchError>,
+        E: From<Errno>,
     {
         Self::new_in(Kmalloc, BioAlloc::KMALLOC, nr_vecs, opf, init)
     }
@@ -576,19 +577,10 @@ impl<'a, T: HasBio, A: Alloc + Copy> BioBox<'a, T, A> {
                         init: impl FnOnce(BioInPlace<'a>) -> I) -> Result<Self, E>
     where
         I: PinInit<T, E>,
-        E: From<BchError>,
-    {
-        Self::alloc_in(alloc, bvecs, nr_vecs, opf, init, Errcode::ENOMEM_bio_new_in)
-    }
-
-    fn alloc_in<E, I>(alloc: A, bvecs: BioAlloc, nr_vecs: u16, opf: u32,
-                      init: impl FnOnce(BioInPlace<'a>) -> I, err: Errcode) -> Result<Self, E>
-    where
-        I: PinInit<T, E>,
-        E: From<BchError>,
+        E: From<Errno>,
     {
         let layout = Layout::new::<WithAlloc<T, A>>();
-        let p = alloc.allocate_zeroed_tagged(layout, AllocTag::of::<T>()).map_err(|_| BchError::from(err))?
+        let p = alloc.allocate_zeroed_tagged(layout, AllocTag::of::<T>()).map_err(Errno::from)?
             .cast::<WithAlloc<T, A>>();
         unsafe {
             (&raw mut (*p.as_ptr()).alloc).write(alloc);
@@ -607,7 +599,7 @@ fn bio_in<'a, T: HasBio, E, I>(nr_vecs: u16, opf: u32, bvecs: BioAlloc, init: im
     -> impl PinInit<T, E>
 where
     I: PinInit<T, E>,
-    E: From<BchError>,
+    E: From<Errno>,
 {
     unsafe {
         ::pin_init::pin_init_from_closure(move |t: *mut T| {
@@ -629,7 +621,7 @@ where
                                   init: impl FnOnce(BioInPlace<'q>) -> I) -> Result<Self, BchError>
     where
         I: PinInit<T, E>,
-        E: From<BchError>,
+        E: From<Errno>,
         BchError: From<E>,
     {
         Self::exclusive_in(alloc, bio_in(nr_vecs, opf, bvecs.alloc(), init))

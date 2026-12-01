@@ -19,6 +19,7 @@ use crate::locking::{Locked, Mutex};
 use crate::new_lock;
 use crate::errcode::BchError;
 use crate::util::{alloc::{flags, Alloc, AllocError, AllocGfp, Allocator, Flags}, mempool::Mempool};
+use crate::util::errno::Errno;
 use crate::os::kernel::PAGE_SIZE;
 use pin_init::{pin_data, pin_init, PinInit};
 
@@ -53,7 +54,7 @@ impl BouncePool {
     /// left on them. It hands out whole elements, so they may come to more
     /// than @size. Whether it took any: its elements may be the reserve's, and
     /// one holding those mustn't ask again till they're freed.
-    pub fn alloc(&self, vecs: &mut BioVecs, size: usize) -> Result<bool, BchError> {
+    pub fn alloc(&self, vecs: &mut BioVecs, size: usize) -> Result<bool, Errno> {
         let mut have = vecs_len(vecs);
         let took = have < size;
         let _lock = self.lock.lock();
@@ -107,7 +108,7 @@ pub(super) fn vecs_len(vecs: &BioVecs) -> usize {
 
 /// Allocates pages onto @vecs up to @size bytes, each allocation a multiple
 /// of @bs. Failing, what was allocated stays on them.
-pub fn alloc_pages(vecs: &mut BioVecs, bs: u32, size: usize, gfp: Flags) -> Result<(), BchError> {
+pub fn alloc_pages(vecs: &mut BioVecs, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
     let bs = bs as usize;
     assert!(bs.is_power_of_two() && size % bs == 0, "allocating {size} bytes for a bio of {bs} byte blocks");
 
@@ -138,7 +139,7 @@ fn push_alloc(vecs: &mut BioVecs, p: *mut u8, len: usize) {
 /// @at_least, from @pool - failing as the pool does, what was allocated left
 /// on them. Whether it took from the pool, as BouncePool::alloc() says.
 pub(super) fn alloc_pages_pool(pool: &BouncePool, vecs: &mut BioVecs, bs: u32, size: usize, at_least: usize, gfp: Flags)
-    -> Result<bool, BchError>
+    -> Result<bool, Errno>
 {
     // short is fine: the pool has the rest
     let _ = alloc_pages(vecs, bs, size, gfp);

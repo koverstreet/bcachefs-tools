@@ -11,9 +11,9 @@ use pin_init::PinInit;
 use super::pages::{self, BouncePool};
 use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVecs, HasBio};
 use crate::c;
-use crate::errcode::{BchError, Errcode};
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::{flags, AlignedBox, AllocError, Flags, IoAligned};
+use crate::util::errno::Errno;
 
 /// Pages of the bio's own, from the page allocator - or what it can't give
 /// from the bounce pool, which waits rather than fails, but in a NORECLAIM
@@ -29,7 +29,7 @@ impl<'p> Pages<'p> {
     /// and the pool making up all of it, or for a bio that can do with less,
     /// a write's, @at_least. Failing, it has none.
     pub fn fill(bio: &mut Bio, pool: &'p BouncePool, bs: u32, size: usize, at_least: usize, gfp: Flags)
-        -> Result<Self, BchError>
+        -> Result<Self, Errno>
     {
         assert!(bio.data.vecs.is_empty(), "bouncing into a bio with {} bvecs already: freed as pages, after",
                 bio.data.vecs.len());
@@ -69,7 +69,7 @@ impl<'p> Bio<Pages<'p>> {
     /// A Bio owning @size bytes of pages, from the page allocator alone, each
     /// allocation a multiple of @bs - failing as it does, with nothing made: a
     /// data update's, whose write is of it.
-    pub fn new(pool: &'p BouncePool, bs: u32, size: usize, gfp: Flags) -> impl PinInit<Self, BchError> + 'p {
+    pub fn new(pool: &'p BouncePool, bs: u32, size: usize, gfp: Flags) -> impl PinInit<Self, Errno> + 'p {
         BioInPlace::own(pages::nr_vecs(size), 0, move |at| at.init_from(move |b| {
             if let Err(e) = pages::alloc_pages(&mut b.data.vecs, bs, size, gfp) {
                 unsafe { pages::free_pages_pool(Some(pool), &mut b.data.vecs) };
@@ -133,7 +133,7 @@ impl BioOwns for AllocPages {
 impl MappedPages {
     /// @size bytes of them, zeroed - failing as the page allocator does, or
     /// vmap() does.
-    pub fn new(size: usize, gfp: Flags) -> Result<Self, BchError> {
+    pub fn new(size: usize, gfp: Flags) -> Result<Self, Errno> {
         let gfp = gfp | flags::ZERO;
         let bio = BioBox::<Bio<AllocPages>>::new(pages::nr_vecs(size), 0, |at: BioInPlace<'static>| {
             at.init_from(move |b| {
@@ -146,7 +146,7 @@ impl MappedPages {
             })
         })?;
 
-        let map = HasBio::bio(&*bio).range().map().ok_or(BchError::from(Errcode::ENOMEM_bio_buffers_map))?;
+        let map = HasBio::bio(&*bio).range().map().ok_or(Errno::ENOMEM)?;
         let (at, len) = (map.data().as_ptr(), map.data().len());
         Ok(MappedPages {
             #[cfg(kernel)]

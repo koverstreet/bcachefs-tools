@@ -13,7 +13,7 @@ use core::ffi::CStr;
 use core::mem::ManuallyDrop;
 
 use crate::c;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::os::dentry::Dentry;
 use crate::os::fiemap::Fiemap;
 use crate::os::file::OpeningTmpfile;
@@ -23,6 +23,7 @@ use crate::os::ops::IntoRaw;
 use crate::os::path::Path;
 use crate::os::posix_acl::{AclType, PosixAcl};
 use crate::os::super_block::IsInode;
+use crate::util::errno::Errno;
 use crate::util::ffi::{c_char, opt_bytes_mut};
 
 /// What an inode does whichever of its type's tables it has: InodeOps'
@@ -83,7 +84,7 @@ crate::vfs_ops! {
         -> Result<Option<PosixAcl>, BchError>
     {
         if rcu {
-            return Err(Errcode::ECHILD_get_inode_acl_rcu.into());
+            return Err(Errno::ECHILD.into());
         }
         inode.get_acl(ty)
     };
