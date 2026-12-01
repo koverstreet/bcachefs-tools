@@ -105,6 +105,14 @@ impl<'a, 't> TransAttempt<'a, 't> {
         }
     }
 
+    /// This attempt ended, and the next begun: for a driver that holds one
+    /// attempt across more than one try.
+    pub(in crate::btree) fn next(self) -> TransAttempt<'a, 't> {
+        let trans = self.trans;
+        drop(self);
+        trans.begin()
+    }
+
     /// An ended attempt hands nothing out: its locks and memory are gone, or
     /// the work it ended for's.
     fn check_live(&self) {

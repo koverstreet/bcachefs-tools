@@ -311,7 +311,7 @@ fn flush_sorted_range(
             let r = flush_one(&t, wb, &mut iter, k, &mut write_locked,
                               &mut accounting_accumulated, cnt);
             if !write_locked {
-                t = trans.begin_flush(FlushKey(()));
+                t = t.next();
             }
             match r {
                 Err(e) if e.is_restart() => continue,
