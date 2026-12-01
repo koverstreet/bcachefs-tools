@@ -613,20 +613,20 @@ macro_rules! __field_path {
     };
 }
 
-/// What path Self reaches from a T.
-pub trait Path<T> {
-    type To;
+/// What path Self reaches from a T - a DST's sized fields included.
+pub trait Path<T: ?Sized> {
+    type To: ?Sized;
     fn get(t: &T) -> &Self::To;
 }
 
-impl<T> Path<T> for Here {
+impl<T: ?Sized> Path<T> for Here {
     type To = T;
     fn get(t: &T) -> &T {
         t
     }
 }
 
-impl<T, P: Path<T>> Path<T> for Up<P>
+impl<T: ?Sized, P: Path<T>> Path<T> for Up<P>
 where
     P::To: Contained + 'static,
 {
@@ -636,7 +636,7 @@ where
     }
 }
 
-impl<T, P: Path<T>, const N: u64> Path<T> for FieldOf<P, N>
+impl<T: ?Sized, P: Path<T>, const N: u64> Path<T> for FieldOf<P, N>
 where
     P::To: PathField<N>,
 {
@@ -649,7 +649,7 @@ where
     }
 }
 
-impl<T, P, E, const I: usize, const N: usize> Path<T> for ElemOf<P, I>
+impl<T: ?Sized, P, E, const I: usize, const N: usize> Path<T> for ElemOf<P, I>
 where
     P: Path<T, To = [E; N]>,
 {
@@ -660,7 +660,7 @@ where
     }
 }
 
-impl<T, P: Path<T>> Path<T> for Through<P>
+impl<T: ?Sized, P: Path<T>> Path<T> for Through<P>
 where
     P::To: core::ops::Deref + 'static,
     <P::To as core::ops::Deref>::Target: Sized,
