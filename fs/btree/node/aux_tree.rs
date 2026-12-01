@@ -176,9 +176,9 @@ impl<'a> Keys<'a> {
 
     fn aux_tree_buf_start(&self, set: usize) -> usize {
         if set == 0 {
-            (self.unpack_fn_len as usize).div_ceil(8)
+            (self.contents().unpack_fn_len as usize).div_ceil(8)
         } else {
-            self.sets[set - 1].aux_tree_buf_end()
+            self.contents().sets()[set - 1].aux_tree_buf_end()
         }
     }
 
@@ -228,12 +228,12 @@ impl<'a> Keys<'a> {
     fn __bset_aux_tree_verify(&self) {
         let aux_u64s = self.aux.len();
 
-        for (i, t) in self.sets.iter().enumerate() {
+        for (i, t) in self.contents().sets().iter().enumerate() {
             if t.aux_data_offset == u16::MAX {
                 continue;
             }
 
-            assert!(i == 0 || self.sets[i - 1].aux_data_offset != u16::MAX,
+            assert!(i == 0 || self.contents().sets()[i - 1].aux_data_offset != u16::MAX,
                     "set {i} has an aux tree, set {} doesn't", i - 1);
 
             let (offset, start, end) = (t.aux_data_offset as usize, self.aux_tree_buf_start(i), t.aux_tree_buf_end());

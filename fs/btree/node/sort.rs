@@ -432,7 +432,7 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
             contents.nsets);
 
     let keys = b.keys(contents);
-    let sets = &keys.sets[start_idx..end_idx];
+    let sets = &contents.sets()[start_idx..end_idx];
     let mut runs: ArrayVec<SortRun, { MAX_BSETS as usize }> = sets.iter()
         .filter(|t| t.u64s() != 0)
         .map(|t| SortRun { k: t.first_offset().into(), end: t.end_offset.into() })

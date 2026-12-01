@@ -13,15 +13,13 @@ use crate::util::vstructs::{cast_plain, plain_bytes, Head};
 
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
-    node:              &'a BtreeNode,
-    contents:          &'a NodeMeta,
-    pub sets:          &'a [BsetTree],
+    node:     &'a BtreeNode,
+    contents: &'a NodeMeta,
     /// The node's buffer up to its unwritten whiteouts: its header and bsets.
     /// The whiteouts are the write lock's, or a write's - WriteClaim::keys().
-    pub buf:           &'a [u64],
+    pub buf:  &'a [u64],
     /// The bsets' lookup tables, each at its set's aux_data_offset.
-    pub aux:           &'a [u64],
-    pub unpack_fn_len: u8,
+    pub aux:  &'a [u64],
 }
 
 /// Keys, to change: the contents, and the buffers they point to.
@@ -54,14 +52,7 @@ impl BtreeNode {
         self.own_contents(contents);
         let buf = contents.bufs.data_to(end);
         Self::buf_aligned(buf);
-        Keys {
-            node:          self,
-            contents,
-            sets:          contents.sets(),
-            buf,
-            aux:           contents.bufs.aux(),
-            unpack_fn_len: contents.unpack_fn_len,
-        }
+        Keys { node: self, contents, buf, aux: contents.bufs.aux() }
     }
 
     /// The buffer and the aux trees are the contents', had mutably with them.
@@ -237,9 +228,7 @@ impl<'a> Keys<'a> {
 
 impl KeysMut<'_> {
     pub fn as_keys(&self) -> Keys<'_> {
-        let contents = &*self.contents;
-        Keys { node: self.node, contents, sets: contents.sets(), buf: self.buf, aux: self.aux,
-               unpack_fn_len: contents.unpack_fn_len }
+        Keys { node: self.node, contents: self.contents, buf: self.buf, aux: self.aux }
     }
 
     /// Every set's keys, set by set, mutably: the sets are in buffer order.

@@ -54,7 +54,7 @@ impl Keys<'_> {
     }
 
     fn bset_tree_find(&self, end_offset: u16) -> Option<&BsetTree> {
-        self.sets.iter().find(|t| t.end_offset == end_offset)
+        self.contents().sets().iter().find(|t| t.end_offset == end_offset)
     }
 }
 
@@ -92,7 +92,7 @@ impl KeyIter {
 
         if let Some(keys) = keys {
             prt!(&mut buf, "\nbsets (start end):");
-            for t in keys.sets {
+            for t in keys.contents().sets() {
                 prt!(&mut buf, " [{} {}]", t.first_offset(), t.end_offset);
             }
         }
@@ -230,13 +230,13 @@ impl KeyIter {
         let lossy_packed_search = p.key();
         let packed_search = exact.then_some(lossy_packed_search);
 
-        for (k, t) in k.iter_mut().zip(keys.sets) {
+        for (k, t) in k.iter_mut().zip(keys.contents().sets()) {
             *k = keys.__bset_search(t, search, &p);
             prefetch_four_cachelines(keys.buf.as_ptr().wrapping_add(*k as usize));
         }
 
         let mut pos = 0;
-        for (k, t) in k.iter_mut().zip(keys.sets) {
+        for (k, t) in k.iter_mut().zip(keys.contents().sets()) {
             let end = t.end_offset;
 
             *k = keys.bset_search_linear(t, search, packed_search, lossy_packed_search, *k);
@@ -253,7 +253,7 @@ impl KeyIter {
     pub fn init_from_start(&mut self, keys: &Keys<'_>) {
         *self = Self::default();
 
-        for t in keys.sets {
+        for t in keys.contents().sets() {
             self.__push(keys, t.first_offset(), t.end_offset);
         }
         self.sort(keys);
@@ -362,7 +362,7 @@ impl KeyIter {
 
         self.verify(keys);
 
-        for t in keys.sets {
+        for t in keys.contents().sets() {
             if let Some(k) = keys.bkey_prev_all(t, self.bset_pos(t)) {
                 if prev.is_none_or(|p| b.bkey_iter_cmp(keys.key_at(k), keys.key_at(p)).is_gt()) {
                     prev = Some(k);
@@ -455,7 +455,7 @@ impl KeyIter {
     /// both.
     pub fn fix(&mut self, keys: &Keys<'_>, level: u8, t: usize, where_: u16, clobber_u64s: u16, new_u64s: u16,
                modified: Option<u16>, pos: &Bpos) {
-        let end = keys.sets[t].end_offset;
+        let end = keys.contents().sets()[t].end_offset;
         let offset = where_;
         let shift = i32::from(new_u64s) - i32::from(clobber_u64s);
         let old_end = (i32::from(end) - shift) as u16;
@@ -528,7 +528,7 @@ impl KeyIter {
             let b = keys.contents();
             let k = keys.key_at(self.__peek_all());
 
-            for t in keys.sets {
+            for t in keys.contents().sets() {
                 if self.data[0].end == t.end_offset {
                     continue;
                 }
@@ -580,7 +580,7 @@ impl KeyIter {
 
             for set in self.sets() {
                 let t = keys.bkey_to_bset(set.k);
-                prt!(&mut buf, " [{t} {}]", set.k - keys.sets[t].first_offset());
+                prt!(&mut buf, " [{t} {}]", set.k - keys.contents().sets()[t].first_offset());
             }
 
             Log::NO_FS.err(&buf);
@@ -618,7 +618,7 @@ impl KeyIter {
 
         let k = keys.key_at(self.__peek_all());
 
-        for t in keys.sets {
+        for t in keys.contents().sets() {
             if self.data[0].end == t.end_offset {
                 continue;
             }
@@ -646,7 +646,7 @@ impl KeyIter {
         let b = keys.contents();
         let mut buf = Printbuf::new();
 
-        prt!(&mut buf, "btree node iter with {}/{} sets:\n", self.__used(), keys.sets.len());
+        prt!(&mut buf, "btree node iter with {}/{} sets:\n", self.__used(), keys.contents().sets().len());
 
         for set in self.sets() {
             let t = keys.bkey_to_bset(set.k);

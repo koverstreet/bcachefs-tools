@@ -275,7 +275,7 @@ impl Keys<'_> {
     #[cold]
     pub fn bset_to_text(&self, out: &mut Printbuf, fs: Option<&Fs>, set: usize) {
         let b = self.contents();
-        let t = &self.sets[set];
+        let t = &self.contents().sets()[set];
         let (start, last) = (t.first_offset(), t.end_offset);
         let mut k = start;
 
@@ -312,7 +312,7 @@ impl Keys<'_> {
 
     #[cold]
     pub fn btree_node_bsets_to_text(&self, out: &mut Printbuf, fs: Option<&Fs>) {
-        for set in 0..self.sets.len() {
+        for set in 0..self.contents().sets().len() {
             self.bset_to_text(out, fs, set);
         }
     }
@@ -320,7 +320,7 @@ impl Keys<'_> {
     pub fn btree_node_count_keys(&self) -> BtreeNrKeys {
         let mut nr = BtreeNrKeys::default();
 
-        for (set, t) in self.sets.iter().enumerate() {
+        for (set, t) in self.contents().sets().iter().enumerate() {
             for (_, k) in self.set_keys(t) {
                 if !k.key_type().is_deleted() {
                     nr.account_key_add(set, k);
@@ -361,7 +361,7 @@ impl Keys<'_> {
 
     fn __verify_insert_pos(&self, where_: u16, insert: &BkeyP, clobber_u64s: u16) {
         let b = self.contents();
-        let t = &self.sets[self.bkey_to_bset(where_)];
+        let t = &self.contents().sets()[self.bkey_to_bset(where_)];
         let next = where_ + clobber_u64s;
 
         if let Some(prev) = self.bkey_prev_all(t, where_) {
@@ -388,7 +388,7 @@ impl Keys<'_> {
 
 impl Keys<'_> {
     pub fn btree_keys_stats(&self, stats: &mut BsetStats) {
-        for t in self.sets {
+        for t in self.contents().sets() {
             let ty = t.aux_tree_type() as usize;
 
             stats.sets[ty].nr += 1;
@@ -410,7 +410,7 @@ impl BtreeNode {
     #[cold]
     pub fn bfloat_to_text(&self, contents: &NodeContents, out: &mut Printbuf, k: u16) {
         let keys = self.keys(contents);
-        let t = &keys.sets[keys.bkey_to_bset(k)];
+        let t = &keys.contents().sets()[keys.bkey_to_bset(k)];
 
         let AuxTree::Ro(ro) = keys.aux_tree(t) else { return };
 
@@ -436,10 +436,10 @@ impl BtreeNode {
 
 impl Keys<'_> {
     pub fn bkey_to_bset(&self, k: u16) -> usize {
-        let i = self.sets.iter().position(|t| k <= t.end_offset)
+        let i = self.contents().sets().iter().position(|t| k <= t.end_offset)
             .unwrap_or_else(|| panic!("key at {k}, past the end of the node's last set"));
 
-        ebug_assert!(k >= self.sets[i].first_offset());
+        ebug_assert!(k >= self.contents().sets()[i].first_offset());
         i
     }
 
