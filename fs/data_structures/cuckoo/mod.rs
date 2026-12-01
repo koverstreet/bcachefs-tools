@@ -13,7 +13,15 @@
 //! its own place in it, and its key - a Registration - so that dropping the
 //! entry takes it out.
 
+macro_rules! saw {
+    ($faults:expr, $what:ident) => {
+        #[cfg(CONFIG_BCACHEFS_TESTS)]
+        $faults.seen.$what.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    };
+}
+
 mod faults;
+mod fixed;
 mod multimap;
 mod table;
 
@@ -36,7 +44,8 @@ use crate::util::rcu::{read_lock, Detach, DetachMember, FreeAnytime, RcuArray, R
     ReadGuard};
 use crate::util::siphash::SipHash13Key;
 use pin_init::{pin_init_from_closure, PinInit, Zeroable};
-use table::{Head, Mirror, Slot};
+use fixed::Slot;
+use table::{Head, Mirror};
 
 /// A slot's word, read.
 #[derive(Clone, Copy)]
@@ -49,15 +58,6 @@ pub enum Contents<I> {
     Item(I),
     /// An item a writer holds: on a chain being moved, or being inserted.
     Unstable(I),
-}
-
-impl<I> Contents<I> {
-    fn item(self) -> Option<I> {
-        match self {
-            Contents::Item(i) => Some(i),
-            _ => None,
-        }
-    }
 }
 
 /// What a table's slots hold, a word each.
@@ -258,6 +258,12 @@ impl<E> Entry<E> {
         self.0
     }
 
+    /// The entry, read from a table in @g's section: valid until it ends.
+    fn read<'g>(self, _g: &'g ReadGuard) -> &'g E {
+        // SAFETY: in the table during @g's section (Entry::new())
+        unsafe { self.0.as_ref() }
+    }
+
     fn word(v: Contents<Self>) -> *mut E {
         match v {
             Contents::Empty => core::ptr::null_mut(),
@@ -356,8 +362,6 @@ pub struct Cuckoo<I: CuckooItem = u64, S = SipHash13Key, const W: usize = 2, M: 
     _writer: CacheAligned,
     /// Rehashes', and clear()'s
     lock:    Locked<ByteLock>,
-    /// Items moved along claimed chains, ever: read only by a lookup that misses.
-    moves:   AtomicU64,
     /// Items, for when to grow.
     nr:      AtomicUsize,
     hash:    PhantomData<fn() -> S>,
@@ -411,16 +415,14 @@ impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<I, S, W, M>
 
     #[cfg(CONFIG_BCACHEFS_TESTS)]
     pub fn moved(&self) -> u64 {
-        self.moves.load(Ordering::Relaxed)
+        self.faults.seen.moved.load(Ordering::Relaxed)
     }
 }
 
 impl<E: Hash + Eq + Sync, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<Entry<E>, S, W, M> {
     /// @key's entry, for as long as @g's read-side section.
     pub fn get_entry<'g, Q: ?Sized + Hash + Equivalent<E>>(&self, key: &Q, g: &'g ReadGuard) -> Option<&'g E> {
-        // SAFETY: in the table during @g's section, so valid until it ends
-        // (Entry::new())
-        self.get_rcu(key, g).map(|e| unsafe { e.0.as_ref() })
+        self.get_rcu(key, g).map(|e| e.read(g))
     }
 
     /// @e out, if it's what @key has - not another entry put in its place:

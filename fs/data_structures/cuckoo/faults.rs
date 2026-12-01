@@ -31,6 +31,8 @@ pub struct Faults {
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 #[derive(Default)]
 pub struct Seen {
+    /// Items moved along claimed chains, in every table the table has had.
+    pub moved:     AtomicU64,
     /// Lookups that missed and retried: a move was counted during them.
     pub retry:     AtomicU64,
     /// Probes that met a claim or a mark, and waited it out.
