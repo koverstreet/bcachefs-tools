@@ -25,7 +25,7 @@ std = ["dep:zeroize", "dep:linux-keyutils"]
 # The dependencies the module builds too (Makefile.rust), from the sources
 # cargo has: install_dkms copies them (dkms/install.rs).
 [package.metadata.dkms]
-crates = ["bitfield-struct", "bitflags", "g2gen", "g2p", "g2p-kernels", "g2poly", "nestify", "num-traits", "paste", "uuid"]
+crates = ["bitfield-struct", "bitflags", "deranged", "g2gen", "g2p", "g2p-kernels", "g2poly", "nestify", "num-traits", "paste", "uuid"]
 
 [dependencies]
 bcachefs-shim = { path = "../os/linux_user/shim" }
@@ -39,6 +39,8 @@ nestify = { git = "https://github.com/koverstreet/nestify.git", rev = "49f93fbf4
 bitflags = "2.11"
 num-traits = { version = "0.2.19", default-features = false }
 paste    = "1.0.15"
+# Integers known to be in a range: format.rs's Level, a btree level.
+deranged = { version = "0.5", default-features = false }
 # Userspace only: std's legacy-mangled names, in backtraces. v0 names are
 # util/demangle.rs's, and in the kernel every Rust name is v0
 rustc-demangle = "0.1.27"

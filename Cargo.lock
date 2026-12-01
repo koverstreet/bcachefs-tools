@@ -152,6 +152,7 @@ dependencies = [
  "bitflags",
  "chacha20",
  "crc32c",
+ "deranged",
  "g2p",
  "getrandom",
  "io-uring",
@@ -503,6 +504,12 @@ checksum = "7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e"
 dependencies = [
  "cmov",
 ]
+
+[[package]]
+name = "deranged"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "digest"

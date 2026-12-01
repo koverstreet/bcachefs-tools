@@ -304,7 +304,7 @@ bch-pmac-deps := $(bch-host)/libsyn.rmeta FORCE
 # own code is written, not whether someone else's is correct (as cargo does for
 # dependencies) - and a rustc bump would otherwise break the build (#830).
 # cstruct-macros is ours, and gets the lints.
-$(obj)/libpaste.so $(obj)/bitflags.o $(obj)/num_traits.o \
+$(obj)/libpaste.so $(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o \
 	$(obj)/uuid.o: private rs-flags := --cap-lints=allow
 $(obj)/libbitfield_struct.so $(obj)/libnestify.so: private rs-flags := $(bch-pmac)
 
@@ -322,6 +322,9 @@ $(obj)/libnestify.so: $(src)/vendor/nestify/src/lib.rs $(bch-pmac-deps)
 	$(call if_changed_dep,bch_procmacro)
 
 $(obj)/bitflags.o: $(src)/vendor/bitflags/src/lib.rs FORCE
+	$(call if_changed_dep,bch_rlib)
+$(obj)/deranged.o: private rs-edition := 2024
+$(obj)/deranged.o: $(src)/vendor/deranged/src/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
 # num-traits' build.rs only probes for f64::total_cmp() (rustc 1.62) and
 # core::num::Saturating (1.74): ours has both. no_fp_fmt_parse is the kernel's
@@ -404,7 +407,7 @@ targets += $(bch-arch-asm-rs)
 bch-externs := paste:libpaste.so \
 	cstruct_macros:libcstruct_macros.so bitfield_struct:libbitfield_struct.so \
 	nestify:libnestify.so \
-	bitflags:libbitflags.rmeta \
+	bitflags:libbitflags.rmeta deranged:libderanged.rmeta \
 	num_traits:libnum_traits.rmeta uuid:libuuid.rmeta \
 	g2p:libg2p.rmeta
 RUSTFLAGS_mod.o += $(foreach e,$(bch-externs),--extern $(subst :,=$(obj)/,$(e)))
@@ -413,14 +416,14 @@ RUSTFLAGS_mod.o += -Ldependency=$(obj)
 $(obj)/mod.o: export OUT_DIR := $(abspath $(obj)/rust)
 $(obj)/mod.o: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) $(obj)/libpaste.so \
 	$(obj)/libcstruct_macros.so $(obj)/libbitfield_struct.so $(obj)/libnestify.so \
-	$(obj)/bitflags.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o
+	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o
 
 targets += codegen rust/bindings.rs libpaste.so \
 	libcstruct_macros.so libbitfield_struct.so libnestify.so libg2gen.so \
 	$(addprefix rust-host/,libproc_macro2.rmeta libquote.rmeta libsyn.rmeta libg2poly.rmeta)
 
 # The Rust objects, linked into the module as one: rust.o, below.
-bch-rust-gc-in := mod.o bitflags.o num_traits.o uuid.o \
+bch-rust-gc-in := mod.o bitflags.o deranged.o num_traits.o uuid.o \
 	g2poly.o g2p_kernels.o g2p.o bch_builtins.o
 bcachefs-y += rust.o rust/extern.o
 

@@ -1944,6 +1944,72 @@ pub const BTREE_ID_NR_MAX: u32 = 63;
 
 pub const BTREE_MAX_DEPTH: u32 = 4;
 
+/// A btree node's level.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Level(deranged::RangedU8<0, { BTREE_MAX_DEPTH as u8 - 1 }>);
+
+impl Level {
+    pub const LEAF: Level = Level(deranged::RangedU8::MIN);
+
+    #[inline]
+    pub const fn new(level: u8) -> Option<Level> {
+        match deranged::RangedU8::new(level) {
+            Some(l) => Some(Level(l)),
+            None    => None,
+        }
+    }
+
+    #[inline]
+    pub const fn get(self) -> u8 {
+        self.0.get()
+    }
+
+    /// The level above: None above the root of the deepest btree.
+    #[inline]
+    pub fn parent(self) -> Option<Level> {
+        self.0.checked_add(1).map(Level)
+    }
+
+    /// The level below: None below a leaf.
+    #[inline]
+    pub fn child(self) -> Option<Level> {
+        self.0.checked_sub(1).map(Level)
+    }
+
+    /// For a bitfield member that only ever holds a level.
+    pub const fn from_bits(v: u8) -> Level {
+        Level(deranged::RangedU8::new_saturating(v))
+    }
+
+    pub const fn into_bits(self) -> u8 {
+        self.get()
+    }
+}
+
+impl core::fmt::Display for Level {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.get(), f)
+    }
+}
+
+macro_rules! level_into {
+    ($($t:ty),*) => {$(
+        impl From<Level> for $t {
+            #[inline]
+            fn from(level: Level) -> $t {
+                level.get().into()
+            }
+        }
+    )*};
+}
+level_into!(u8, u16, u32, usize);
+
+/// Every level, leaf first.
+pub fn levels() -> impl DoubleEndedIterator<Item = Level> + Clone {
+    (0..BTREE_MAX_DEPTH as u8).filter_map(Level::new)
+}
+
 /* Btree nodes */
 
 /*
