@@ -4,7 +4,9 @@
 //! RustCrypto's chacha20, poly1305 and sha2 crates are - userspace's.
 
 use crate::c;
-use crate::data::checksum::CHACHA_BLOCK_SIZE;
+
+/// ChaCha's block: what the keystream is made in.
+const CHACHA_BLOCK_SIZE: u32 = 64;
 
 /// Each call but the last whole blocks: the kernel's goes on from the next
 /// block after a partial one.
