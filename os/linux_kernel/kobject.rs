@@ -16,7 +16,7 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::util::errno::{Errno, ret_to_result_void};
 use crate::os::sysfs::{self, obj_of, Bin, Dir, Files};
 use crate::util::ffi::c_char;
 use crate::util::place::{container_of_raw, Enclosing, Place, Placed};
@@ -268,7 +268,7 @@ impl Kobject {
 
     /// Into sysfs as @name, in @parent's directory - or at the top, without
     /// one: its groups' files with it.
-    pub fn add(&self, parent: Option<&Kobject>, name: &CStr) -> Result<(), BchError> {
+    pub fn add(&self, parent: Option<&Kobject>, name: &CStr) -> Result<(), Errno> {
         let parent = parent.map_or(core::ptr::null_mut(), Kobject::as_ptr);
         ret_to_result_void(unsafe {
             c::kobject_add(self.as_ptr(), parent, c"%s".as_ptr().cast(), name.as_ptr())
@@ -276,7 +276,7 @@ impl Kobject {
     }
 
     /// A link in its directory, @name, to @target's: sysfs_create_link().
-    pub fn link(&self, target: &Kobject, name: &CStr) -> Result<(), BchError> {
+    pub fn link(&self, target: &Kobject, name: &CStr) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::sysfs_create_link(self.as_ptr(), target.as_ptr(), name.as_ptr().cast()) })
     }
 
@@ -286,7 +286,7 @@ impl Kobject {
     }
 
     /// A KOBJ_CHANGE uevent, @env its VAR=value strings.
-    pub fn uevent_change(&self, env: &[&CStr]) -> Result<(), BchError> {
+    pub fn uevent_change(&self, env: &[&CStr]) -> Result<(), Errno> {
         use crate::util::alloc::Vec;
 
         let mut envp = Vec::with_capacity(env.len() + 1)?;

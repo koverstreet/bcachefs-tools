@@ -16,6 +16,7 @@ use std::io::Write;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::errcode::{BchError, Errcode};
+use crate::util::errno::Errno;
 use crate::os::kernel::PAGE_SIZE;
 use crate::os::sysfs::{self, obj_of, Attribute, Bin, Dir, Files, ShowFn, StoreFn};
 use crate::util::atomic::try_update;
@@ -276,7 +277,7 @@ impl Kobject {
 
     /// Into sysfs as @name, in @parent's directory - or at the top, without
     /// one: its groups' files with it.
-    pub fn add(&self, parent: Option<&Kobject>, name: &CStr) -> Result<(), BchError> {
+    pub fn add(&self, parent: Option<&Kobject>, name: &CStr) -> Result<(), Errno> {
         self.name.store(CString::from(name).into_raw(), Relaxed);
 
         let mut tree = lock();
@@ -294,7 +295,7 @@ impl Kobject {
 
     /// A link in its directory, @name, to @target's: userspace's sysfs has no
     /// links.
-    pub fn link(&self, _target: &Kobject, _name: &CStr) -> Result<(), BchError> {
+    pub fn link(&self, _target: &Kobject, _name: &CStr) -> Result<(), Errno> {
         Ok(())
     }
 
@@ -302,7 +303,7 @@ impl Kobject {
     pub fn unlink(&self, _name: &CStr) {}
 
     /// A KOBJ_CHANGE uevent: nothing in userspace listens for one.
-    pub fn uevent_change(&self, _env: &[&CStr]) -> Result<(), BchError> {
+    pub fn uevent_change(&self, _env: &[&CStr]) -> Result<(), Errno> {
         Ok(())
     }
 

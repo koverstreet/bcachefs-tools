@@ -4,6 +4,7 @@ pub mod backref;
 pub mod backtrace;
 pub mod clock;
 pub mod demangle;
+pub mod errno;
 pub mod ffi;
 pub mod futex;
 pub mod gather;

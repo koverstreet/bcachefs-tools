@@ -6,7 +6,8 @@
 use crate::c;
 use crate::os::kernel::dev_from_kernel;
 use crate::posix::dev::dev_t;
-use crate::errcode::{errptr_to_result, ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::kobject::Kobject;
 use crate::util::Printbuf;
 use core::ffi::{c_void, CStr};
@@ -80,7 +81,7 @@ unsafe extern "C" fn holder_sync<H: HolderOps>(bdev: *mut BlockDevice) {
 /// BLK_OPEN_EXCL, is the exclusive claim, and @ops the block layer's calls
 /// into it - the device going away, a sync.
 pub fn open_by_path(path: &CStr, mode: c::blk_mode_t, holder: *const c_void,
-                    ops: *const c::blk_holder_ops) -> Result<BdevFile, BchError> {
+                    ops: *const c::blk_holder_ops) -> Result<BdevFile, Errno> {
     let f = unsafe { c::bdev_file_open_by_path(path.as_ptr().cast(), mode, holder.cast_mut(), ops) };
     errptr_to_result(NonNull::new(f).expect("bdev_file_open_by_path(): an ERR_PTR, not NULL")).map(BdevFile)
 }
@@ -138,7 +139,7 @@ pub fn max_discard_sectors(bdev: &BlockDevice) -> u32 {
 /// Discard @nr_sectors from @sector on @bdev, and wait for it:
 /// blkdev_issue_discard().
 pub fn issue_discard(bdev: &BlockDevice, sector: u64, nr_sectors: u64, gfp: crate::util::alloc::Flags)
-    -> Result<(), BchError>
+    -> Result<(), Errno>
 {
     ret_to_result_void(unsafe {
         c::blkdev_issue_discard(core::ptr::from_ref(bdev).cast_mut(), sector as _, nr_sectors as _, gfp.raw())

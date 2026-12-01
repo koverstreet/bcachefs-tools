@@ -9,9 +9,8 @@
 //!
 //! ERRCODES, generated from BCH_ERRCODES(), holds each errcode's name and
 //! parent. Parents are written as an errno or an errcode, and `class`
-//! resolves both to numbers - the errnos from the kernel's bindings, or
-//! linux-raw-sys's in userspace. An errno's name is errname()'s: "ENOENT", in
-//! both builds.
+//! resolves both to numbers - the errnos c::'s, in both builds. An errno's
+//! name is util/errno.rs's: "ENOENT".
 //!
 //! A number with no entry has no parent and stands for itself. That includes
 //! codes past Errcode::MAX: the tools and the DKMS module are versioned
@@ -21,10 +20,10 @@
 #![allow(non_camel_case_types)]
 
 use crate::c;
+use crate::util::errno::Errno;
 use core::{fmt, iter};
 use core::panic::Location;
 use core::num::NonZeroU16;
-use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 use cstruct_macros::{bch_enum, xmacro, MaybeZeroable};
 
@@ -932,10 +931,7 @@ const N: usize = (Errcode::MAX.0 - START) as usize;
 
 #[allow(dead_code, non_upper_case_globals)]
 mod class {
-    #[cfg(kernel)]
     pub(super) use crate::c::*;
-    #[cfg(not(kernel))]
-    pub(super) use linux_raw_sys::errno::*;
 
     macro_rules! codes {
         ($(($class:tt, $err:tt, $nr:tt)),* $(,)?) => { $(
@@ -963,41 +959,6 @@ BCH_ERRCODES!(errcode_table);
 
 fn errcode(err: u32) -> Option<(&'static str, u32)> {
     ERRCODES.get(err.checked_sub(START)? as usize).copied().flatten()
-}
-
-/// Errno @err's name - "ENOENT" - ours in both builds: the kernel's errname()
-/// has none without CONFIG_SYMBOLIC_ERRNAME. Not EWOULDBLOCK or EDEADLOCK:
-/// they're EAGAIN and EDEADLK.
-fn errname(err: u32) -> Option<&'static str> {
-    macro_rules! names {
-        ($($e:ident)*) => {
-            $(if err == c::$e { return Some(stringify!($e)); })*
-        };
-    }
-
-    names!(
-        EPERM ENOENT ESRCH EINTR EIO ENXIO E2BIG ENOEXEC EBADF ECHILD EAGAIN ENOMEM EACCES EFAULT
-        ENOTBLK EBUSY EEXIST EXDEV ENODEV ENOTDIR EISDIR EINVAL ENFILE EMFILE ENOTTY ETXTBSY EFBIG
-        ENOSPC ESPIPE EROFS EMLINK EPIPE EDOM ERANGE EDEADLK ENAMETOOLONG ENOLCK ENOSYS ENOTEMPTY
-        ELOOP ENOMSG EIDRM ECHRNG EL2NSYNC EL3HLT EL3RST ELNRNG EUNATCH ENOCSI EL2HLT EBADE EBADR
-        EXFULL ENOANO EBADRQC EBADSLT EBFONT ENOSTR ENODATA ETIME ENOSR ENONET ENOPKG EREMOTE
-        ENOLINK EADV ESRMNT ECOMM EPROTO EMULTIHOP EDOTDOT EBADMSG EOVERFLOW ENOTUNIQ EBADFD
-        EREMCHG ELIBACC ELIBBAD ELIBSCN ELIBMAX ELIBEXEC EILSEQ ERESTART ESTRPIPE EUSERS ENOTSOCK
-        EDESTADDRREQ EMSGSIZE EPROTOTYPE ENOPROTOOPT EPROTONOSUPPORT ESOCKTNOSUPPORT EOPNOTSUPP
-        EPFNOSUPPORT EAFNOSUPPORT EADDRINUSE EADDRNOTAVAIL ENETDOWN ENETUNREACH ENETRESET
-        ECONNABORTED ECONNRESET ENOBUFS EISCONN ENOTCONN ESHUTDOWN ETOOMANYREFS ETIMEDOUT
-        ECONNREFUSED EHOSTDOWN EHOSTUNREACH EALREADY EINPROGRESS ESTALE EUCLEAN ENOTNAM ENAVAIL
-        EISNAM EREMOTEIO EDQUOT ENOMEDIUM EMEDIUMTYPE ECANCELED ENOKEY EKEYEXPIRED EKEYREVOKED
-        EKEYREJECTED EOWNERDEAD ENOTRECOVERABLE ERFKILL EHWPOISON
-    );
-    // the kernel's own, which never reach userspace
-    #[cfg(kernel)]
-    names!(
-        ERESTARTSYS ERESTARTNOINTR ERESTARTNOHAND ENOIOCTLCMD ERESTART_RESTARTBLOCK EPROBE_DEFER
-        EOPENSTALE ENOPARAM EBADHANDLE ENOTSYNC EBADCOOKIE ENOTSUPP ETOOSMALL ESERVERFAULT EBADTYPE
-        EJUKEBOX EIOCBQUEUED ERECALLCONFLICT ENOGRACE
-    );
-    None
 }
 
 /// A bcachefs error code or errno, positive: errnos below Errcode::START (2048),
@@ -1136,7 +1097,7 @@ impl BchError {
 
     pub fn msg(&self) -> &'static str {
         let e = u32::from(self.code.get());
-        let name = if e < START { errname(e) } else { errcode(e).map(|(name, _)| name) };
+        let name = if e < START { Errno::new(e as i32).and_then(Errno::name) } else { errcode(e).map(|(name, _)| name) };
         name.unwrap_or("(Invalid error)")
     }
 
@@ -1240,6 +1201,14 @@ impl From<rustix::io::Errno> for BchError {
     }
 }
 
+/// The OS's error, an errno: made here, where the filesystem got it.
+impl From<Errno> for BchError {
+    #[track_caller]
+    fn from(e: Errno) -> BchError {
+        BchError::new(e.get().into()).expect("an errno, not 0")
+    }
+}
+
 /// What can't fail - an infallible initializer, where a fallible one goes.
 impl From<core::convert::Infallible> for BchError {
     fn from(e: core::convert::Infallible) -> BchError {
@@ -1310,22 +1279,6 @@ impl Default for AtomicError {
     }
 }
 
-#[track_caller]
-pub fn ret_to_result(ret: i32) -> Result<i32, BchError> {
-    BchError::from_ret(ret.into()).map_or(Ok(ret), Err)
-}
-
-#[track_caller]
-pub fn ret_to_result_void(ret: i32) -> Result<(), BchError> {
-    ret_to_result(ret).map(|_| ())
-}
-
-/// ret_to_result(), of a loff_t: a position, or a -errcode.
-#[track_caller]
-pub fn loff_to_result(ret: i64) -> Result<u64, BchError> {
-    BchError::from_ret(ret).map_or(Ok(ret as u64), Err)
-}
-
 /// The other way: a result as C's int, 0 or -errcode - for Rust that C calls.
 pub fn ret_to_c<E: Into<BchError>>(ret: Result<(), E>) -> i32 {
     match ret {
@@ -1337,14 +1290,6 @@ pub fn ret_to_c<E: Into<BchError>>(ret: Result<(), E>) -> i32 {
 /// ret_to_c(), for the VFS: 0, or the plain errno class.
 pub fn ret_to_class<E: Into<BchError>>(ret: Result<(), E>) -> i32 {
     ret.map_or_else(|e| e.into().class(), |()| 0)
-}
-
-/// A pointer from C that's an ERR_PTR() on failure, and never NULL: its
-/// error, or it. An ERR_PTR() is a -errno as a pointer - one of the top
-/// MAX_ERRNO (4095) addresses.
-#[track_caller]
-pub fn errptr_to_result<T>(p: NonNull<T>) -> Result<NonNull<T>, BchError> {
-    BchError::from_ret(p.as_ptr() as isize as i64).map_or(Ok(p), Err)
 }
 
 /// ERR_PTR(): @e as a pointer, for a pointer that's an error or not - its
@@ -1364,6 +1309,7 @@ pub fn ptr_err<T>(p: *const T) -> Option<BchError> {
 mod tests {
     use super::*;
     use crate::util::alloc::AllocError;
+    use crate::util::errno::ret_to_result_void;
 
     fn at(e: BchError) -> (&'static str, u32) {
         let l = e.site().expect("an error made with a site");
@@ -1379,8 +1325,10 @@ mod tests {
     }
 
     #[test]
-    fn a_c_return_is_sited_where_rust_called_it() {
-        let (e, line) = (ret_to_result_void(-(c::EIO as i32)).unwrap_err(), line!());
+    fn an_errno_is_sited_where_the_filesystem_got_it() {
+        let ret = || -> Result<(), BchError> { Ok(ret_to_result_void(-(c::EIO as i32))?) };
+        let (e, line) = (ret().unwrap_err(), line!() - 1);
+        assert!(e.matches(c::EIO));
         assert_eq!(at(e), (file!(), line));
     }
 

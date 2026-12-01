@@ -344,7 +344,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
         }
 
         if let Err(e) = k.file().remove_privs().and_then(|()| k.file().update_time()) {
-            break 'out e.class() as isize;
+            break 'out e.to_errno() as isize;
         }
 
         let (ki_pos, count) = (k.pos(), it.count() as u64);

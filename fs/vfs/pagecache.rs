@@ -33,6 +33,7 @@ use crate::locking::{Locked, MemallocFlags, SpinLockIrq};
 use crate::data_structures::inline_vec::InlineVec;
 use crate::types::CStatic;
 use crate::util::alloc::{init_at, kfree, kzalloc, KBox};
+use crate::util::errno::Errno;
 use crate::util::refcount::SharedHold;
 use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioPrivate, FolioWriteback, FsMapping, VfsWriter, Wbc};
 use crate::os::kernel::PAGE_SECTORS_SHIFT;
@@ -677,8 +678,8 @@ impl Mapping {
         let fgp = c::FGP_LOCK | if nonblock { c::FGP_NOWAIT } else { 0 };
         let folio = match self.get_folio(*offset >> PAGE_SHIFT, fgp, 0) {
             Ok(f) => f,
-            Err(e) if e.matches(c::ENOENT) => return Ok(true),
-            Err(e) => return Err(e),
+            Err(Errno::ENOENT) => return Ok(true),
+            Err(e) => return Err(e.into()),
         };
 
         let Some(mut s) = folio.lock_state_if_any() else { return Ok(true) };

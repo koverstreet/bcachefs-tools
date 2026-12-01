@@ -6,7 +6,8 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::ret_to_result_void;
 use crate::os::ops::{err_class_ptr, from_raw, into_raw};
 use crate::os::vfs_inode::VfsInode;
 use crate::posix::mode::umode_t;

@@ -171,6 +171,7 @@ use crate::sb::members::{self, DevReadRefKind, SbMembersMut};
 use crate::sb::members_format::{MEMBERS_MAX, MemberErrorType, SbFieldMembersV2};
 use crate::types::{bits_to_longs, ArmOf, Le32, Le64};
 use crate::util::alloc::{arc_new, AllocError, Arc, Flags, Vec};
+use crate::util::errno::Errno;
 use crate::util::gather::{Gather, Scope};
 use crate::util::log::Log;
 use crate::util::names::{self, Names};
@@ -1433,7 +1434,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Hold
     };
 
     let mut file = open(io.mode, io.holder);
-    if matches!(&file, Err(e) if e.raw() == c::EACCES as i32) && opts.read_only_or_default() {
+    if matches!(file, Err(Errno::EACCES)) && opts.read_only_or_default() {
         io.mode &= !c::BLK_OPEN_WRITE;
         file = open(io.mode, io.holder);
         if file.is_ok() {
@@ -1451,9 +1452,9 @@ fn read_super_and_backups(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Hold
              if io.mode & c::BLK_OPEN_WRITE != 0 { "read-write" } else { "read-only" },
              if io.mode & c::BLK_OPEN_EXCL != 0 { ", exclusive" } else { "" });
 
-        if e.raw() == c::EACCES as i32 {
+        if *e == Errno::EACCES {
             prt!(err, "  insufficient privilege (try root), or a write protected device\n  (check blockdev --getro)\n");
-        } else if e.raw() == c::EBUSY as i32 {
+        } else if *e == Errno::EBUSY {
             prt!(err, "  device is in use: already mounted, or held by another process\n");
         }
     })?;

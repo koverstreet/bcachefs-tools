@@ -9,7 +9,8 @@ use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::c;
-use crate::errcode::{errptr_to_result, ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::file::{Any, FileData, FileOps, FileVTable};
 use crate::os::module::{ModuleExit, ThisModule};
 use crate::types::CStatic;
@@ -69,7 +70,7 @@ impl Class {
         Class(unsafe { CStatic::new(c::class { name: name.as_ptr().cast(), ..::pin_init::zeroed() }) })
     }
 
-    pub fn register(&'static self, _: &ThisModule) -> Result<(), BchError> {
+    pub fn register(&'static self, _: &ThisModule) -> Result<(), Errno> {
         // SAFETY: a static, with a name
         ret_to_result_void(unsafe { c::class_register(&*self.0) })
     }

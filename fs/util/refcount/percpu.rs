@@ -13,7 +13,8 @@ use core::cell::UnsafeCell;
 use core::marker::{PhantomData, PhantomPinned};
 use core::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::ret_to_result_void;
 use crate::util::alloc::current_gfp;
 use crate::util::futex::{futex_wait, futex_wake};
 use crate::util::refcount::{Refcount, TryRefcount, WaitableRef};
@@ -71,9 +72,9 @@ impl PercpuRef {
             pin_init_from_closure(move |slot: *mut Self| {
                 (&raw mut (*slot).released).write(AtomicU32::new(dead as u32));
                 (&raw mut (*slot)._pin).write(PhantomData);
-                ret_to_result_void(c::percpu_ref_init(UnsafeCell::raw_get(&raw const (*slot).r),
-                                                      Some(release::<F>), flags,
-                                                      current_gfp()))
+                Ok(ret_to_result_void(c::percpu_ref_init(UnsafeCell::raw_get(&raw const (*slot).r),
+                                                         Some(release::<F>), flags,
+                                                         current_gfp()))?)
             })
         }
     }

@@ -24,7 +24,8 @@ use core::ptr::NonNull;
 use kernel::sync::aref::ARef;
 
 use crate::c;
-use crate::errcode::{errptr_to_result, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::errptr_to_result;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::file::Any;
 use crate::os::ops::{err_class_ptr, from_raw};

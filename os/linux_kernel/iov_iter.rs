@@ -5,7 +5,8 @@
 use crate::c;
 #[cfg(kernel)]
 use crate::data_structures::inline_vec::InlineVec;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::ret_to_result_void;
 #[cfg(kernel)]
 use crate::util::alloc::AllocError;
 use core::ffi::c_void;

@@ -6,6 +6,7 @@
 
 use crate::c;
 use crate::errcode::{BchError, Errcode};
+use crate::util::errno::Errno;
 use crate::os::{kobject::Kobject, bio::Bio};
 use crate::posix::dev::dev_t;
 use crate::util::{futex::EventCount, sleep::Sleep, Printbuf};
@@ -21,10 +22,6 @@ use std::sync::{Mutex, OnceLock};
 #[repr(C)]
 pub struct blk_holder_ops {
     _unused: [u8; 0],
-}
-
-fn io_err(e: rustix::io::Errno) -> BchError {
-    std::io::Error::from(e).into()
 }
 
 /// A block device: a file descriptor - a block device's, or a file's - and
@@ -93,9 +90,9 @@ pub fn open_flags(mode: c::blk_mode_t) -> OFlags {
 /// @path opened, as @mode says: bdev_file_open_by_path(). The exclusive claim,
 /// with BLK_OPEN_EXCL, is O_EXCL's; userspace has no @holder or @ops to call.
 pub fn open_by_path(path: &CStr, mode: c::blk_mode_t, _holder: *const c_void,
-                    _ops: *const c::blk_holder_ops) -> Result<BdevFile, BchError> {
-    let fd = rustix::fs::open(path, open_flags(mode), Mode::from_raw_mode(0o600)).map_err(io_err)?;
-    let st = rustix::fs::fstat(&fd).map_err(io_err)?;
+                    _ops: *const c::blk_holder_ops) -> Result<BdevFile, Errno> {
+    let fd = rustix::fs::open(path, open_flags(mode), Mode::from_raw_mode(0o600))?;
+    let st = rustix::fs::fstat(&fd)?;
 
     /* strip directory */
     let name = path.to_bytes();
@@ -176,7 +173,7 @@ pub fn max_discard_sectors(_bdev: &BlockDevice) -> u32 {
 /// Discard @nr_sectors from @sector on @bdev, and wait for it: userspace
 /// discards nothing.
 pub fn issue_discard(_bdev: &BlockDevice, _sector: u64, _nr_sectors: u64, _gfp: crate::util::alloc::Flags)
-    -> Result<(), BchError>
+    -> Result<(), Errno>
 {
     Ok(())
 }

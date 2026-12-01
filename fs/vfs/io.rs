@@ -122,13 +122,14 @@ pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::lo
     let start_time = ktime_get_ns();
     let mut flushed_seq = 0;
 
-    let ret = file.write_and_wait_range(start as u64, end as u64)
-        .and_then(|()| inode.vfs().sync_metadata())
-        .and_then(|()| inode.flush(&mut flushed_seq))
-        .map_err(|e| if e.matches(c::EROFS) { Errcode::EIO_fsync_erofs.into() } else { e });
+    let ret = (|| -> Result<(), BchError> {
+        file.write_and_wait_range(start as u64, end as u64)?;
+        inode.vfs().sync_metadata()?;
+        inode.flush(&mut flushed_seq)
+    })().map_err(|e| if e.matches(c::EROFS) { Errcode::EIO_fsync_erofs.into() } else { e });
 
     let wb_err = file.check_and_advance_wb_err();
-    let ret = ret.and(wb_err);
+    let ret = ret.and_then(|()| Ok(wb_err?));
 
     fs.event_inc_trace(events::fsync, |out| {
         prt!(out, "inum: {}\n", inode.inum().inum);
@@ -688,7 +689,7 @@ fn seek_data(inode: &InodeInfo, file: &File, offset: u64) -> Result<u64, BchErro
         return Err(Errcode::ENXIO_seek_data_none.into());
     }
 
-    file.setpos(next_data, MAX_FILE_SIZE)
+    Ok(file.setpos(next_data, MAX_FILE_SIZE)?)
 }
 
 fn seek_hole(inode: &InodeInfo, file: &File, mut offset: u64) -> Result<u64, BchError> {
@@ -727,12 +728,12 @@ fn seek_hole(inode: &InodeInfo, file: &File, mut offset: u64) -> Result<u64, Bch
         Ok(ControlFlow::Continue(()))
     })?;
 
-    file.setpos(next_hole.min(isize), MAX_FILE_SIZE)
+    Ok(file.setpos(next_hole.min(isize), MAX_FILE_SIZE)?)
 }
 
 pub(super) fn llseek(inode: &InodeInfo, file: &File, offset: i64, whence: i32) -> Result<u64, BchError> {
     match whence as u32 {
-        c::SEEK_SET | c::SEEK_CUR | c::SEEK_END => file.generic_llseek(offset, whence),
+        c::SEEK_SET | c::SEEK_CUR | c::SEEK_END => Ok(file.generic_llseek(offset, whence)?),
         c::SEEK_DATA => seek_data(inode, file, offset as u64),
         c::SEEK_HOLE => seek_hole(inode, file, offset as u64),
         _            => Err(Errcode::EINVAL_llseek_whence.into()),

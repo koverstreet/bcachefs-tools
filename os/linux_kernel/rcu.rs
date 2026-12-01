@@ -8,7 +8,8 @@ mod common;
 pub use common::*;
 
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::ret_to_result_void;
 use crate::locking::MemallocFlags;
 use crate::os::lockdep::LockClass;
 use core::ffi::CStr;
@@ -47,8 +48,8 @@ impl Srcu {
     pub fn new(name: &'static CStr, key: LockClass) -> impl PinInit<Self, BchError> {
         unsafe {
             ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
-                ret_to_result_void(kernel::bindings::init_srcu_struct_with_key(
-                        slot.cast(), name.as_ptr().cast(), key.as_ptr()))
+                Ok(ret_to_result_void(kernel::bindings::init_srcu_struct_with_key(
+                        slot.cast(), name.as_ptr().cast(), key.as_ptr()))?)
             })
         }
     }

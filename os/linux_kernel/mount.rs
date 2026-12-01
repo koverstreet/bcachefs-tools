@@ -4,7 +4,8 @@
 //! idmap is idmap.rs's.)
 
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::ret_to_result_void;
 use crate::os::file::File;
 
 /// Write access to a file's mount for as long as this lives: the mount can't

@@ -14,7 +14,7 @@ pub(crate) use supplied::*;
 mod supplied {
     use super::Watch;
     use crate::c;
-    use crate::errcode::{ret_to_result_void, BchError};
+    use crate::util::errno::{Errno, ret_to_result_void};
     use core::cell::UnsafeCell;
     use core::ffi::{c_int, c_void};
     use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
@@ -40,7 +40,7 @@ mod supplied {
     unsafe impl<T: Sync> Sync for PowerNotifier<T> {}
 
     impl<T: Watch> PowerNotifier<T> {
-        pub(crate) fn register(owner: &T) -> Result<(), BchError> {
+        pub(crate) fn register(owner: &T) -> Result<(), Errno> {
             let n = owner.power_notifier();
             if n.owner.compare_exchange(core::ptr::null_mut(), core::ptr::from_ref(owner).cast_mut(),
                                         AcqRel, Relaxed).is_err() {

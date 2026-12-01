@@ -192,7 +192,7 @@ impl FileOps for Dir {
         let max = if dirents_32bit(file) { READDIR_32_EOF as u64 } else { u64::MAX };
 
         fpos.get_mut_of(&self.0).valid = false;
-        file.generic_llseek_size(offset, whence, max, max)
+        Ok(file.generic_llseek_size(offset, whence, max, max)?)
     }
 
     fn iterate_shared(&self, file: &File<Self>, fpos: &mut PosLocked<'_, Self>, mut ctx: DirContext<'_>)

@@ -6,7 +6,8 @@ use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::c;
-use crate::errcode::{ret_to_c, ret_to_result_void, BchError};
+use crate::errcode::{ret_to_c, BchError};
+use crate::util::errno::ret_to_result_void;
 use crate::os::vfs_inode::VfsInode;
 use crate::util::ffi::bytes;
 use crate::util::os_str::{cstr_name, OsStr};
@@ -27,8 +28,8 @@ where
         ret_to_c(xattrs.try_for_each(|x| unsafe { set(cstr_name(x.name), bytes(x.value, x.value_len)) }))
     }
 
-    ret_to_result_void(unsafe {
+    Ok(ret_to_result_void(unsafe {
         c::security_inode_init_security(inode.as_ptr(), dir.as_ptr(), name.map_or(ptr::null(), ptr::from_ref),
                                         Some(initxattrs::<F>), (&raw mut set).cast())
-    })
+    })?)
 }

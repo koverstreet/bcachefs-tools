@@ -32,7 +32,8 @@
 //! where nothing of the filesystem's is touched.
 
 use crate::c;
-use crate::errcode::{errptr_to_result, ret_to_result_void, BchError, Errcode};
+use crate::errcode::{BchError, Errcode};
+use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::file::Any;
 use crate::os::iov_iter::IovIter;
 use crate::os::kernel::{cond_resched, loff};
@@ -668,20 +669,20 @@ impl<A> Mapping<A> {
     /// Its dirty pages from @start to @end, inclusive, written and waited on:
     /// filemap_write_and_wait_range(). A writeback error is the mapping's,
     /// whoever sees it first - a file's own is File::write_and_wait_range().
-    pub fn write_and_wait_range(self, start: u64, end: u64) -> Result<(), BchError> {
+    pub fn write_and_wait_range(self, start: u64, end: u64) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::filemap_write_and_wait_range(self.as_ptr(), loff(start), loff(end)) })
     }
 
     /// Its pages from byte @start to @end, inclusive, dropped - EBUSY if one
     /// couldn't be: invalidate_inode_pages2_range().
-    pub fn invalidate_range(self, start: u64, end: u64) -> Result<(), BchError> {
+    pub fn invalidate_range(self, start: u64, end: u64) -> Result<(), Errno> {
         ret_to_result_void(unsafe {
             c::invalidate_inode_pages2_range(self.as_ptr(), (start >> PAGE_SHIFT) as _, (end >> PAGE_SHIFT) as _)
         })
     }
 
     /// Writeback of its dirty pages started, not waited on: filemap_flush().
-    pub fn flush(self) -> Result<(), BchError> {
+    pub fn flush(self) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::filemap_flush(self.as_ptr()) })
     }
 
@@ -725,7 +726,7 @@ impl<A> Mapping<A> {
 
     /// The folio at @index, as __filemap_get_folio() finds it with @fgp -
     /// which has FGP_LOCK.
-    pub fn get_folio(self, index: u64, fgp: c::fgf_t, gfp: c::gfp_t) -> Result<LockedFolio<A>, BchError> {
+    pub fn get_folio(self, index: u64, fgp: c::fgf_t, gfp: c::gfp_t) -> Result<LockedFolio<A>, Errno> {
         debug_assert!(fgp & c::FGP_LOCK != 0);
         let gfp = crate::util::alloc::current_gfp_context_raw(gfp);
         let folio = unsafe { c::__filemap_get_folio(self.as_ptr(), index as _, fgp, gfp) };

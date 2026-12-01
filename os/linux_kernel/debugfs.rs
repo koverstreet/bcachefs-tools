@@ -7,7 +7,8 @@
 //! f_pos_lock - so its read is under a mutex.
 
 use crate::c;
-use crate::errcode::{errptr_to_result, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::errptr_to_result;
 use crate::locking::{Locked, Mutex};
 use crate::new_lock;
 use crate::util::alloc::{kbox_new, kbox_pin_init, KBox};

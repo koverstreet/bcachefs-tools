@@ -38,7 +38,7 @@ use core::pin::Pin;
 
 #[cfg(kernel)]
 use {
-    crate::errcode::{errptr_to_result, loff_to_result, ret_to_result_void},
+    crate::util::errno::{Errno, errptr_to_result, loff_to_result, ret_to_result_void},
     crate::os::kernel::loff,
     crate::os::dentry::Dentry,
     crate::os::dir_context::DirContext,
@@ -130,7 +130,7 @@ impl<'a, D: FileData> Opening<'a, D> {
 
     /// The open's generic checks - a large file, opened without
     /// O_LARGEFILE, refused: generic_file_open().
-    pub fn generic_open(&self) -> Result<(), BchError> {
+    pub fn generic_open(&self) -> Result<(), Errno> {
         let f = self.0.as_ptr();
         ret_to_result_void(unsafe { c::generic_file_open((*f).f_inode, f) })
     }
@@ -149,7 +149,7 @@ impl<'a, I: IsInode> OpeningTmpfile<'a, I> {
 
     /// @inode's, opened: d_mark_tmpfile(), the dentry instantiated with it,
     /// finish_open_simple().
-    pub fn finish(self, inode: ARef<I>) -> Result<(), BchError> {
+    pub fn finish(self, inode: ARef<I>) -> Result<(), Errno> {
         let vinode = core::ptr::from_ref::<I>(&inode).cast_mut().cast::<c::inode>();
         unsafe { c::d_mark_tmpfile(self.0.as_ptr(), vinode) };
         self.dentry().instantiate(inode);
@@ -221,7 +221,7 @@ impl File {
 
     /// Being opened, as a file with no position: nonseekable_open().
     #[cfg(kernel)]
-    pub fn nonseekable_open(&self, inode: &Opaque<c::inode>) -> Result<(), BchError> {
+    pub fn nonseekable_open(&self, inode: &Opaque<c::inode>) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::nonseekable_open(inode.as_ptr(), self.as_ptr()) })
     }
 
@@ -245,8 +245,8 @@ impl File {
     /// Whether @len bytes at @pos may be read - the range, and mandatory
     /// locks and LSMs: rw_verify_area().
     #[cfg(kernel)]
-    pub fn verify_read(&self, pos: c::loff_t, len: usize) -> Result<(), BchError> {
-        crate::errcode::ret_to_result_void(unsafe {
+    pub fn verify_read(&self, pos: c::loff_t, len: usize) -> Result<(), Errno> {
+        crate::util::errno::ret_to_result_void(unsafe {
             c::rw_verify_area(c::READ as i32, self.as_ptr(), &pos, len)
         })
     }
@@ -266,21 +266,21 @@ impl File {
     /// waited on, and a writeback error since this file last saw one:
     /// file_write_and_wait_range().
     #[cfg(kernel)]
-    pub fn write_and_wait_range(&self, start: u64, end: u64) -> Result<(), BchError> {
+    pub fn write_and_wait_range(&self, start: u64, end: u64) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::file_write_and_wait_range(self.as_ptr(), loff(start), loff(end)) })
     }
 
     /// A writeback error since this file last saw one, now seen:
     /// file_check_and_advance_wb_err().
     #[cfg(kernel)]
-    pub fn check_and_advance_wb_err(&self) -> Result<(), BchError> {
+    pub fn check_and_advance_wb_err(&self) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::file_check_and_advance_wb_err(self.as_ptr()) })
     }
 
     /// SEEK_SET, SEEK_CUR or SEEK_END: the new position, at most the
     /// filesystem's s_maxbytes - generic_file_llseek().
     #[cfg(kernel)]
-    pub fn generic_llseek(&self, offset: i64, whence: i32) -> Result<u64, BchError> {
+    pub fn generic_llseek(&self, offset: i64, whence: i32) -> Result<u64, Errno> {
         loff_to_result(unsafe { c::generic_file_llseek(self.as_ptr(), offset, whence) })
     }
 
@@ -288,14 +288,14 @@ impl File {
     /// generic_file_llseek_size().
     #[cfg(kernel)]
     pub fn generic_llseek_size(&self, offset: i64, whence: i32, max: u64, eof: u64)
-        -> Result<u64, BchError>
+        -> Result<u64, Errno>
     {
         loff_to_result(unsafe { c::generic_file_llseek_size(self.as_ptr(), offset, whence, loff(max), loff(eof)) })
     }
 
     /// The position set to @offset, EINVAL past @max: vfs_setpos().
     #[cfg(kernel)]
-    pub fn setpos(&self, offset: u64, max: u64) -> Result<u64, BchError> {
+    pub fn setpos(&self, offset: u64, max: u64) -> Result<u64, Errno> {
         loff_to_result(unsafe { c::vfs_setpos(self.as_ptr(), loff(offset), loff(max)) })
     }
 
@@ -310,20 +310,20 @@ impl File {
     /// For a write: its mtime and ctime to now, and setuid and setgid
     /// dropped - file_modified().
     #[cfg(kernel)]
-    pub fn modified(&self) -> Result<(), BchError> {
+    pub fn modified(&self) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::file_modified(self.as_ptr()) })
     }
 
     /// file_update_time(): its mtime and ctime to now, for a write.
     #[cfg(kernel)]
-    pub fn update_time(&self) -> Result<(), BchError> {
+    pub fn update_time(&self) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::file_update_time(self.as_ptr()) })
     }
 
     /// file_remove_privs(): setuid, setgid and security capabilities dropped,
     /// for a write.
     #[cfg(kernel)]
-    pub fn remove_privs(&self) -> Result<(), BchError> {
+    pub fn remove_privs(&self) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::file_remove_privs(self.as_ptr()) })
     }
 
@@ -332,7 +332,7 @@ impl File {
     /// generic_remap_file_range_prep().
     #[cfg(kernel)]
     pub fn remap_range_prep(&self, pos_in: u64, dst: &File, pos_out: u64, len: &mut u64, flags: u32)
-        -> Result<(), BchError>
+        -> Result<(), Errno>
     {
         let mut l = loff(*len);
         let ret = ret_to_result_void(unsafe {
@@ -688,7 +688,7 @@ pub struct NewFile<P: FileData> {
 impl<P: FileData> NewFile<P> {
     /// An anonymous inode's file, of @data, named for the caller: O_CLOEXEC,
     /// readable and writable as its ops are.
-    pub fn new(data: Pin<KBox<P>>) -> Result<Self, BchError>
+    pub fn new(data: Pin<KBox<P>>) -> Result<Self, Errno>
         where P::Ops: FileOps<Inode = Any>
     {
         let name = current_comm();

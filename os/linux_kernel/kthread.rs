@@ -27,7 +27,8 @@
 //! Over the kernel's API, through shim.c's wrappers of its macros.
 
 use crate::c;
-use crate::errcode::{errptr_to_result, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::errptr_to_result;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::util::alloc::{kbox_pin_init, AllocError, KBox};
 use crate::util::rcu::{FreeAnytime, NothingToDetach};

@@ -20,7 +20,8 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{read_volatile, write_volatile, NonNull};
 
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::{Errno, ret_to_result_void};
 use crate::locking::{ExclusiveGuard, Locked, RwSem, SpinLockIrq};
 use crate::os::dentry::Dentry;
 use crate::os::folio::Mapping;
@@ -210,12 +211,12 @@ impl<S> VfsInode<S> {
 
     /// A symlink's target, @target, written into its page cache:
     /// page_symlink().
-    pub fn page_symlink(&self, target: &CStr) -> Result<(), BchError> {
+    pub fn page_symlink(&self, target: &CStr) -> Result<(), Errno> {
         let len = target.to_bytes_with_nul().len() as i32;
         ret_to_result_void(unsafe { c::page_symlink(self.as_ptr(), target.as_ptr().cast(), len) })
     }
 
-    pub fn write_and_wait(&self) -> Result<(), BchError> {
+    pub fn write_and_wait(&self) -> Result<(), Errno> {
         self.mapping().write_and_wait_range(0, u64::MAX)
     }
 
@@ -243,7 +244,7 @@ impl<S> VfsInode<S> {
 
     /// Whether it may be @size long - its rlimit and its filesystem's limit:
     /// inode_newsize_ok().
-    pub fn newsize_ok(&self, size: u64) -> Result<(), BchError> {
+    pub fn newsize_ok(&self, size: u64) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::inode_newsize_ok(self.as_ptr(), loff(size)) })
     }
 
@@ -254,7 +255,7 @@ impl<S> VfsInode<S> {
     }
 
     /// Its dirty metadata written, and waited on: sync_inode_metadata().
-    pub fn sync_metadata(&self) -> Result<(), BchError> {
+    pub fn sync_metadata(&self) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::sync_inode_metadata(self.as_ptr(), 1) })
     }
 
@@ -354,7 +355,7 @@ impl<S> VfsInode<S> {
     }
 
     /// Written back now - and waited for, if @sync: write_inode_now().
-    pub fn write_now(&self, sync: bool) -> Result<(), BchError> {
+    pub fn write_now(&self, sync: bool) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::write_inode_now(self.as_ptr(), sync as i32) })
     }
 
@@ -429,7 +430,7 @@ impl<S: SuperOps> VfsInode<S, New> {
         unsafe {
             ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
                 c::inode_init_once(slot.cast());
-                ret_to_result_void(c::inode_init_always_gfp(sb.as_ptr(), slot.cast(), gfp.raw()))
+                Ok(ret_to_result_void(c::inode_init_always_gfp(sb.as_ptr(), slot.cast(), gfp.raw()))?)
             })
         }
     }

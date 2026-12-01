@@ -19,7 +19,8 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::errcode::{errptr_to_result, ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::util::ffi::c_char;
 
 use crate::os::dentry::Dentry;
@@ -103,7 +104,7 @@ impl Creating {
     }
 
     /// Whether the LSMs allow a directory of @mode here: security_path_mkdir().
-    pub fn may_mkdir(&self, mode: umode_t) -> Result<(), BchError> {
+    pub fn may_mkdir(&self, mode: umode_t) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::security_path_mkdir(&self.path, self.dentry, mode.0) })
     }
 

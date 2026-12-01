@@ -9,9 +9,9 @@
 //! lock, lock_state()'s.
 
 use super::inode::InodeInfo;
-use crate::c;
 use crate::vfs::pagecache::{FolioSector, FolioState};
 use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::{ExclusiveGuard, SpinLockIrq};
 use crate::os::folio;
 use core::ops::{Deref, DerefMut};
@@ -128,8 +128,8 @@ impl Mapping {
             }
 
             match self.invalidate_range(start, end) {
-                Err(e) if e.matches(c::EBUSY) => {}
-                r => return r,
+                Err(Errno::EBUSY) => {}
+                r => return Ok(r?),
             }
         }
     }

@@ -194,7 +194,7 @@ impl InodeFileOps for InodeInfo {
             subvolume::is_ro(inode.fs(), inode.inum().subvol as u32)?;
         }
         f.set_can_odirect();
-        f.generic_open()
+        Ok(f.generic_open()?)
     }
 
     /// Writeback started, if a truncate to zero asked for it: see

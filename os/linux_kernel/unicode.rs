@@ -5,7 +5,8 @@
 #[cfg(CONFIG_UNICODE)]
 mod map {
     use crate::c;
-    use crate::errcode::{errptr_to_result, ret_to_result_void, BchError};
+    use crate::errcode::BchError;
+    use crate::util::errno::{errptr_to_result, ret_to_result_void};
     use crate::os::dentry::qstr;
     use crate::util::os_str::OsStr;
     use core::ptr::NonNull;

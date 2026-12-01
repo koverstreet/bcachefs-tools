@@ -4,7 +4,8 @@
 //! userspace's.
 
 use crate::c;
-use crate::errcode::{errptr_to_result, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::errptr_to_result;
 use core::convert::Infallible;
 use core::ffi::CStr;
 use core::ptr::NonNull;

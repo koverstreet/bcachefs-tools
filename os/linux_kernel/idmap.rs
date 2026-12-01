@@ -12,7 +12,8 @@ use core::mem::ManuallyDrop;
 use core::ptr::read_volatile;
 
 use crate::c;
-use crate::errcode::{ret_to_result_void as ret_to_result, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::{Errno, ret_to_result_void as ret_to_result};
 use crate::os::dentry::Dentry;
 use crate::os::file::File;
 use crate::os::kernel::{current_fsgid, current_fsuid};
@@ -68,13 +69,13 @@ impl<'f> MntIdmap<'f> {
 
     /// Whether the caller has @mask - MAY_* - on @inode, by the whole VFS
     /// stack: ACLs and LSMs too.
-    pub fn permission<S>(self, inode: &VfsInode<S>, mask: u32) -> Result<(), BchError> {
+    pub fn permission<S>(self, inode: &VfsInode<S>, mask: u32) -> Result<(), Errno> {
         ret_to_result(unsafe { c::inode_permission(self.0, inode.as_ptr(), mask as i32) })
     }
 
     /// Whether the caller may make @attr's changes to @dentry's inode -
     /// which may clear some of them: setattr_prepare().
-    pub fn setattr_prepare<I>(self, dentry: Dentry<'_, I>, attr: &mut c::iattr) -> Result<(), BchError> {
+    pub fn setattr_prepare<I>(self, dentry: Dentry<'_, I>, attr: &mut c::iattr) -> Result<(), Errno> {
         // The kernel crate's struct iattr, codegen's the same
         ret_to_result(unsafe { c::setattr_prepare(self.0, dentry.as_ptr(), core::ptr::from_mut(attr).cast()) })
     }

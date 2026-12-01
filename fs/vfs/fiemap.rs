@@ -59,8 +59,8 @@ impl Mapping {
     /// True if @info is full, which ends the walk.
     fn emit(&self, fs: &Fs, info: &mut Fiemap<'_>, flags: u32) -> Result<bool, BchError> {
 
-        let mut fill = |logical: u64, physical: u64, len: u64, flags: u32| {
-            info.fill_next(logical << 9, physical << 9, len << 9, flags)
+        let mut fill = |logical: u64, physical: u64, len: u64, flags: u32| -> Result<bool, BchError> {
+            Ok(info.fill_next(logical << 9, physical << 9, len << 9, flags)?)
         };
         let block_sectors = fs.block_bytes() >> 9;
         let unaligned = |sectors: u64| sectors & (block_sectors - 1) != 0;

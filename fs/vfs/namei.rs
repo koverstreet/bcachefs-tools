@@ -479,7 +479,7 @@ impl InodeOps for DirOps {
         -> Result<(), BchError>
     {
         let inode = dir.create(idmap, file.dentry(), mode, dev_t::NONE, Default::default(), CreateFlags::TMPFILE)?;
-        file.finish(inode)
+        Ok(file.finish(inode)?)
     }
 }
 

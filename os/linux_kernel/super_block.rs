@@ -26,7 +26,8 @@ use kernel::sync::SetOnce;
 use crate::util::backref::BackRef;
 
 use crate::c;
-use crate::errcode::{ret_to_result_void, BchError};
+use crate::errcode::BchError;
+use crate::util::errno::{Errno, ret_to_result_void};
 use crate::locking::{RwSem, SharedGuard};
 use crate::os::dentry::Dentry;
 use crate::os::export::ExportOps;
@@ -132,7 +133,7 @@ impl<T> SuperBlock<T> {
     }
 
     /// sync_filesystem().
-    pub fn sync(&self, _umount: &SharedGuard<'_, RwSem>) -> Result<(), BchError> {
+    pub fn sync(&self, _umount: &SharedGuard<'_, RwSem>) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::sync_filesystem(self.as_ptr()) })
     }
 
@@ -153,12 +154,12 @@ impl<T> SuperBlock<T> {
     }
 
     /// Frozen, by @who - writes stopped and what's dirty synced: freeze_super().
-    pub fn freeze(&self, who: c::freeze_holder) -> Result<(), BchError> {
+    pub fn freeze(&self, who: c::freeze_holder) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::freeze_super(self.as_ptr(), who, core::ptr::null()) })
     }
 
     /// freeze()'s undone: thaw_super(). An error is a freeze @who didn't hold.
-    pub fn thaw(&self, who: c::freeze_holder) -> Result<(), BchError> {
+    pub fn thaw(&self, who: c::freeze_holder) -> Result<(), Errno> {
         ret_to_result_void(unsafe { c::thaw_super(self.as_ptr(), who, core::ptr::null()) })
     }
 }
