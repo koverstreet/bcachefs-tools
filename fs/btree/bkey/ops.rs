@@ -169,6 +169,13 @@ pub fn bpos_to_text(out: &mut Printbuf, p: Bpos) {
     }
 }
 
+impl ToText for Bpos {
+    fn to_text(&self, out: &mut Printbuf) {
+        bpos_to_text(out, *self)
+    }
+}
+crate::display_via_to_text!(Bpos);
+
 #[cold]
 pub fn bkey_to_text(out: &mut Printbuf, k: &Bkey) {
     prt!(out, "u64s {} type ", k.u64s);

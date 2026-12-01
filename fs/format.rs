@@ -90,6 +90,15 @@ pub struct __uuid_t {
     pub b: [u8; 16],
 }
 
+/// As printk's %pU: lowercase, hyphenated.
+impl crate::util::ToText for __uuid_t {
+    fn to_text(&self, out: &mut crate::util::Printbuf) {
+        for (i, b) in self.b.iter().enumerate() {
+            crate::prt!(out, "{}{b:02x}", if matches!(i, 4 | 6 | 8 | 10) { "-" } else { "" });
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct BkeyFormat {

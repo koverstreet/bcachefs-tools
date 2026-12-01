@@ -1,9 +1,7 @@
 use core::ffi::CStr;
 use core::fmt::{self, Write as _};
 use core::ops::{Deref, DerefMut};
-use crate::btree::bkey::bpos_to_text;
 use crate::data_structures::{array_vec::ArrayVec, dst_array::DstArray};
-use crate::format::{__uuid_t, Bpos};
 use crate::os::blkdev::BlockDevice;
 use crate::util::errno::Errno;
 use crate::util::{alloc::{Global, Vec}, os_str::{OsStr, OsStrExt}, thin::ThinBox};
@@ -733,22 +731,6 @@ impl fmt::Write for Printbuf {
 impl fmt::Display for Printbuf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-impl ToText for Bpos {
-    fn to_text(&self, out: &mut Printbuf) {
-        bpos_to_text(out, *self)
-    }
-}
-crate::display_via_to_text!(Bpos);
-
-/// As printk's %pU: lowercase, hyphenated.
-impl ToText for __uuid_t {
-    fn to_text(&self, out: &mut Printbuf) {
-        for (i, b) in self.b.iter().enumerate() {
-            write!(out, "{}{b:02x}", if matches!(i, 4 | 6 | 8 | 10) { "-" } else { "" });
-        }
     }
 }
 
