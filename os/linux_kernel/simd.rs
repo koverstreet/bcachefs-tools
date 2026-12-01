@@ -32,15 +32,13 @@ fn has(_: &str) -> bool {
     false
 }
 
-/// g2p's kernels: each the CPU has every feature of in turn, tested in a debug
-/// build - the machines that test it take the best, which isn't every user's -
-/// and the best last.
-pub fn init() {
+/// g2p's kernels: each the CPU has every feature of in turn, @each run with
+/// it, and the best last.
+pub fn init(mut each: impl FnMut(Isa)) {
     let isas = Isa::ALL.iter().copied().filter(|i| i.features().iter().all(|f| has(f)));
     for isa in isas.rev() {
         unsafe { set_isa(isa) }
-        #[cfg(CONFIG_BCACHEFS_DEBUG)]
-        crate::util::raid::isa_test(isa);
+        each(isa);
     }
 }
 
