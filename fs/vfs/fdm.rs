@@ -16,7 +16,7 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use crate::data_structures::cuckoo::{CuckooFixed, Entry, Registered};
 use crate::os::kernel::current_id;
-use crate::util::{futex::EventCount, hash::GoldenRatio, rcu::{read_lock, FreeAnytime, ReadGuard}, sleep::Sleep};
+use crate::util::{futex::RareWaitEventCount, hash::GoldenRatio, rcu::{read_lock, FreeAnytime, ReadGuard}, sleep::Sleep};
 use pin_init::Init;
 
 use super::folio::Mapping;
@@ -52,7 +52,8 @@ type Table = CuckooFixed<Entry<FdmEntry>, FDM_SLOTS, GoldenRatio, 2, true>;
 
 pub struct FdmHash {
     table: Table,
-    wait:  EventCount,
+    /* waited on only with no room: a remove with no waiter writes nothing */
+    wait:  RareWaitEventCount,
 }
 
 impl FdmHash {
@@ -60,7 +61,7 @@ impl FdmHash {
     pub fn init() -> impl Init<Self> {
         pin_init::init!(Self {
             table <- CuckooFixed::new(),
-            wait:  EventCount::new(),
+            wait:  RareWaitEventCount::new(),
         })
     }
 
