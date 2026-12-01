@@ -53,9 +53,10 @@ pub struct FsDir;
 impl Dir for FsDir {
     type Obj = Fs;
     type Kobj = Placed<Kobject, crate::at!(Fs.kobj)>;
+    type Error = BchError;
 }
 
-const FS: &[Attr<Fs>] = &gated(started, [
+const FS: &[Attr<Fs, BchError>] = &gated(started, [
     Attr::ro(c"minor",                  |c, out| writeln!(out, "{}", c.minor())),
     Attr::ro(c"btree_cache_size",       |c, out| prt!(out, "{}", HumanReadable(c.btree_cache_size()))),
     Attr::ro(c"btree_write_stats",      |c, out| c.btree_write_stats_to_text(out)),
@@ -74,7 +75,7 @@ const FS: &[Attr<Fs>] = &gated(started, [
 
 // ── internal/ ───────────────────────────────────────────────────────────────
 
-const INTERNAL: &[Attr<Fs>] = &gated(started, [
+const INTERNAL: &[Attr<Fs, BchError>] = &gated(started, [
     Attr::ro(c"flags",                  |c, out| c.flags.to_text(out)),
     Attr::ro(c"journal_debug",          |c, out| c.journal.to_text(out)),
     Attr::ro(c"journal_reclaim",        |c, out| c.journal_reclaim_to_text(out)),
@@ -252,10 +253,10 @@ TimeStat_arms!(time_stat_names);
 
 const TIME_STATS_NR: usize = TimeStat::NR as usize;
 
-const TIME_STATS: [Attr<Fs>; TIME_STATS_NR] = Attr::list(&TIME_STAT_NAMES, &[0o644; TIME_STATS_NR],
+const TIME_STATS: [Attr<Fs, BchError>; TIME_STATS_NR] = Attr::list(&TIME_STAT_NAMES, &[0o644; TIME_STATS_NR],
     |c, i, out| Ok(c.times.get(i).to_text(out)),
     |c, i, _| Ok(c.times.get(i).reset()));
-const TIME_STATS_JSON: [Attr<Fs>; TIME_STATS_NR] = Attr::list(&TIME_STAT_NAMES, &[0o644; TIME_STATS_NR],
+const TIME_STATS_JSON: [Attr<Fs, BchError>; TIME_STATS_NR] = Attr::list(&TIME_STAT_NAMES, &[0o644; TIME_STATS_NR],
     |c, i, out| Ok(c.times.get(i).json_to_text(out)),
     |c, i, _| Ok(c.times.get(i).reset()));
 
@@ -273,7 +274,7 @@ PersistentCounter_arms!(counter_names);
 
 const COUNTERS_NR: usize = PersistentCounter::NR as usize;
 
-const COUNTER_FILES: [Attr<Fs>; COUNTERS_NR] = Attr::list(&COUNTER_NAMES, &[0o644; COUNTERS_NR],
+const COUNTER_FILES: [Attr<Fs, BchError>; COUNTERS_NR] = Attr::list(&COUNTER_NAMES, &[0o644; COUNTERS_NR],
     |c, i, out| Ok(counter_to_text(c, i, out)),
     |c, i, _| Ok(c.counter_reset(i)));
 
@@ -308,10 +309,10 @@ const OPT_MODES: [u16; opts::NR] = {
     modes
 };
 
-const FS_OPT_FILES: [Attr<Fs>; opts::NR] = Attr::list(&crate::cstr_names!(OptId), &OPT_MODES,
+const FS_OPT_FILES: [Attr<Fs, BchError>; opts::NR] = Attr::list(&crate::cstr_names!(OptId), &OPT_MODES,
     |c, i, out| opt_show(c, None, OptId(i as u32), out),
     |c, i, s| opt_store(c, None, OptId(i as u32), s));
-const DEV_OPT_FILES: [Attr<Dev>; opts::NR] = Attr::list(&crate::cstr_names!(OptId), &OPT_MODES,
+const DEV_OPT_FILES: [Attr<Dev, BchError>; opts::NR] = Attr::list(&crate::cstr_names!(OptId), &OPT_MODES,
     |ca, i, out| opt_show(ca.fs(), Some(ca), OptId(i as u32), out),
     |ca, i, s| opt_store(ca.fs(), Some(ca), OptId(i as u32), s));
 
@@ -447,7 +448,7 @@ pub(crate) static FS_GROUPS: Groups<FsDir, { FS_GROUPS_NR + 1 }> = Groups::new([
 //
 // Its own files, and the device options' - added at runtime, as options/'s.
 
-const DEV: &[Attr<Dev>] = &[
+const DEV: &[Attr<Dev, BchError>] = &[
     Attr::ro(c"uuid",                   |ca, out| prt!(out, "{}\n", ca.uuid)),
     Attr::ro(c"first_bucket",           |ca, out| writeln!(out, "{}", ca.mi.get().first_bucket)),
     Attr::ro(c"nbuckets",               |ca, out| writeln!(out, "{}", ca.mi.get().nbuckets)),
@@ -500,6 +501,7 @@ pub struct DevDir;
 impl Dir for DevDir {
     type Obj = Dev;
     type Kobj = Placed<Kobject, crate::at!(Dev.kobj)>;
+    type Error = BchError;
 }
 
 static DEV_FILES: Files<DevDir, { DEV.len() + nr_true(&DEV_OPTS) + 1 }> =

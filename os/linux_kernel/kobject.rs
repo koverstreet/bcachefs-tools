@@ -54,7 +54,7 @@ unsafe extern "C" fn bin_read<B: Bin>(_file: *mut c::file, kobj: *mut c::kobject
     let (obj, buf) = unsafe {
         (obj_of::<B::Dir>(kobj.cast()), core::slice::from_raw_parts_mut(buf.cast::<u8>(), count))
     };
-    B::read(obj, buf, off as u64).map_or_else(|e| e.class() as isize, |n| n as isize)
+    B::read(obj, buf, off as u64).map_or_else(|e| e.into().to_errno() as isize, |n| n as isize)
 }
 
 unsafe extern "C" fn bin_write<B: Bin>(_file: *mut c::file, kobj: *mut c::kobject, _attr: *const c::bin_attribute,
@@ -63,7 +63,7 @@ unsafe extern "C" fn bin_write<B: Bin>(_file: *mut c::file, kobj: *mut c::kobjec
     let (obj, buf) = unsafe {
         (obj_of::<B::Dir>(kobj.cast()), core::slice::from_raw_parts(buf.cast::<u8>(), count))
     };
-    B::write(obj, buf, off as u64).map_or_else(|e| e.class() as isize, |n| n as isize)
+    B::write(obj, buf, off as u64).map_or_else(|e| e.into().to_errno() as isize, |n| n as isize)
 }
 
 /// A group's bin files: NULL terminated, N files plus one.

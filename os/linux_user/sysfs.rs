@@ -5,8 +5,8 @@
 
 use core::ffi::CStr;
 
-use crate::errcode::BchError;
 use crate::os::kobject::Kobject;
+use crate::util::errno::Errno;
 use crate::util::Printbuf;
 
 #[path = "../sysfs.rs"]
@@ -22,22 +22,22 @@ pub const fn attribute(name: &'static CStr, mode: u16) -> Attribute {
     Attribute { name, mode }
 }
 
-/// Reading a file of a Dir's kobject.
-pub(crate) type ShowFn = unsafe fn(&Kobject, &Attribute, &mut Printbuf) -> Result<(), BchError>;
+/// Reading a file of a Dir's kobject, its error forgotten but for the errno.
+pub(crate) type ShowFn = unsafe fn(&Kobject, &Attribute, &mut Printbuf) -> Result<(), Errno>;
 
 /// # Safety
 /// @kobj is a D's, and @attr one of its groups' files.
-pub(crate) unsafe fn show<D: Dir>(kobj: &Kobject, attr: &Attribute, out: &mut Printbuf) -> Result<(), BchError> {
-    let (obj, file) = unsafe { (obj_of::<D>(core::ptr::from_ref(kobj).cast_mut()), Attr::<D::Obj>::of(attr)) };
-    file.show(obj, out)
+pub(crate) unsafe fn show<D: Dir>(kobj: &Kobject, attr: &Attribute, out: &mut Printbuf) -> Result<(), Errno> {
+    let (obj, file) = unsafe { (obj_of::<D>(core::ptr::from_ref(kobj).cast_mut()), Attr::<D::Obj, D::Error>::of(attr)) };
+    file.show(obj, out).map_err(Into::into)
 }
 
-/// Writing a file of a Dir's kobject.
-pub(crate) type StoreFn = unsafe fn(&Kobject, &Attribute, &str) -> Result<(), BchError>;
+/// Writing a file of a Dir's kobject, as ShowFn.
+pub(crate) type StoreFn = unsafe fn(&Kobject, &Attribute, &str) -> Result<(), Errno>;
 
 /// # Safety
 /// As show()'s.
-pub(crate) unsafe fn store<D: Dir>(kobj: &Kobject, attr: &Attribute, s: &str) -> Result<(), BchError> {
-    let (obj, file) = unsafe { (obj_of::<D>(core::ptr::from_ref(kobj).cast_mut()), Attr::<D::Obj>::of(attr)) };
-    file.store(obj, s)
+pub(crate) unsafe fn store<D: Dir>(kobj: &Kobject, attr: &Attribute, s: &str) -> Result<(), Errno> {
+    let (obj, file) = unsafe { (obj_of::<D>(core::ptr::from_ref(kobj).cast_mut()), Attr::<D::Obj, D::Error>::of(attr)) };
+    file.store(obj, s).map_err(Into::into)
 }

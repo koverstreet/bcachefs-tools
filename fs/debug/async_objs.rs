@@ -79,7 +79,7 @@ use core::marker::PhantomData;
 use crate::data::{read::Rbio, update_task::Update};
 use crate::debug::async_objs::{AsyncObj, AsyncObjs};
 use crate::debug::debug::{FsDir, Tasks};
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::fs::Fs;
 use crate::os::debugfs::{DebugFile, DebugOut};
 use crate::util::{place::Contained, rcu::{self, FreeAnytime}};
@@ -90,7 +90,7 @@ pub struct ListFile<T>(Infallible, PhantomData<T>);
 impl<T: AsyncObj + 'static> DebugFile for ListFile<T> {
     type Obj = AsyncObjs;
 
-    async fn show(lists: &AsyncObjs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(lists: &AsyncObjs, out: &mut DebugOut) -> Result<(), Errno> {
         let fs = lists.container();
         let list = T::list(lists);
 
@@ -114,7 +114,7 @@ enum TaskListFile {}
 impl DebugFile for TaskListFile {
     type Obj = AsyncObjs;
 
-    fn show(lists: &AsyncObjs, out: &mut DebugOut) -> impl Future<Output = Result<(), BchError>> + FreeAnytime {
+    fn show(lists: &AsyncObjs, out: &mut DebugOut) -> impl Future<Output = Result<(), Errno>> + FreeAnytime {
         Tasks::show(&lists.tasks, out)
     }
 }

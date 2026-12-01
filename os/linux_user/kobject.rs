@@ -15,7 +15,6 @@ use std::ffi::CString;
 use std::io::Write;
 use std::sync::{Mutex, MutexGuard};
 
-use crate::errcode::BchError;
 use crate::util::errno::Errno;
 use crate::os::kernel::PAGE_SIZE;
 use crate::os::sysfs::{self, obj_of, Attribute, Bin, Dir, Files, ShowFn, StoreFn};
@@ -37,11 +36,12 @@ pub fn fs_kobj() -> Option<&'static Kobject> {
 #[repr(transparent)]
 pub(crate) struct BinFile<D>(RawBinFile, PhantomData<fn() -> D>);
 
-/// A BinFile, its directory forgotten: what sysfs reads it by.
+/// A BinFile, its directory forgotten - and its error, but for the errno: what
+/// sysfs reads it by.
 struct RawBinFile {
     attr:  Attribute,
-    read:  fn(&Kobject, &mut [u8], u64) -> Result<usize, BchError>,
-    write: fn(&Kobject, &[u8], u64) -> Result<usize, BchError>,
+    read:  fn(&Kobject, &mut [u8], u64) -> Result<usize, Errno>,
+    write: fn(&Kobject, &[u8], u64) -> Result<usize, Errno>,
 }
 
 impl<D: Dir> BinFile<D> {
@@ -51,14 +51,14 @@ impl<D: Dir> BinFile<D> {
     }
 }
 
-fn bin_read<B: Bin>(kobj: &Kobject, buf: &mut [u8], off: u64) -> Result<usize, BchError> {
+fn bin_read<B: Bin>(kobj: &Kobject, buf: &mut [u8], off: u64) -> Result<usize, Errno> {
     let obj = unsafe { obj_of::<B::Dir>(ptr::from_ref(kobj).cast_mut()) };
-    B::read(obj, buf, off)
+    B::read(obj, buf, off).map_err(Into::into)
 }
 
-fn bin_write<B: Bin>(kobj: &Kobject, buf: &[u8], off: u64) -> Result<usize, BchError> {
+fn bin_write<B: Bin>(kobj: &Kobject, buf: &[u8], off: u64) -> Result<usize, Errno> {
     let obj = unsafe { obj_of::<B::Dir>(ptr::from_ref(kobj).cast_mut()) };
-    B::write(obj, buf, off)
+    B::write(obj, buf, off).map_err(Into::into)
 }
 
 /// A group's bin files: NULL terminated, N files plus one.
@@ -461,7 +461,7 @@ fn readable(attr: &Attribute) -> Result<(), Errno> {
 
 /// @data, written whole to the file at @path in sysfs: a store, or a bin
 /// file's writes.
-pub fn write_file(path: &str, data: &[u8]) -> Result<(), BchError> {
+pub fn write_file(path: &str, data: &[u8]) -> Result<(), Errno> {
     let tree = lock();
 
     match lookup(&tree, path)? {
@@ -487,7 +487,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), BchError> {
 
 /// The file at @path in sysfs, read whole - or the directory there, listed
 /// as HTML - into @out.
-pub fn read_or_html_dirlist(path: &str, out: &mut Vec<u8>) -> Result<(), BchError> {
+pub fn read_or_html_dirlist(path: &str, out: &mut Vec<u8>) -> Result<(), Errno> {
     let tree = lock();
 
     match lookup(&tree, path)? {

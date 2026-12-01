@@ -7,8 +7,7 @@
 //! f_pos_lock - so its read is under a mutex.
 
 use crate::c;
-use crate::errcode::BchError;
-use crate::util::errno::errptr_to_result;
+use crate::util::errno::{errptr_to_result, Errno};
 use crate::locking::{Locked, Mutex};
 use crate::new_lock;
 use crate::util::alloc::{kbox_new, kbox_pin_init, KBox};
@@ -44,11 +43,11 @@ unsafe impl<F: DebugFile> Sync for Open<F> {}
 
 #[vtable]
 impl<F: DebugFile> FileOps for Open<F> {
-    type Error = BchError;
+    type Error = Errno;
     type Data = Self;
     type Inode = Any;
 
-    fn open(inode: &Opaque<c::inode>, _file: &File) -> Result<Pin<KBox<Self>>, BchError> {
+    fn open(inode: &Opaque<c::inode>, _file: &File) -> Result<Pin<KBox<Self>>, Errno> {
         // SAFETY: i_private is create_file()'s @obj, live for each op:
         // debugfs's proxy fails ops once the file's removed
         let obj = unsafe { (*inode.as_ptr()).i_private.cast::<F::Obj>().as_ref() }
@@ -58,10 +57,10 @@ impl<F: DebugFile> FileOps for Open<F> {
         kbox_pin_init(pin_init!(Open::<F> {
             reading <- new_lock!(reading),
             _file: PhantomData,
-        }? BchError))
+        }? Errno))
     }
 
-    fn read(&self, _file: &File<Self>, u: &mut UserBuf) -> Result<(), BchError> {
+    fn read(&self, _file: &File<Self>, u: &mut UserBuf) -> Result<(), Errno> {
         read_into(&mut self.reading.lock(), u)
     }
 }

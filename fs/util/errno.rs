@@ -62,6 +62,13 @@ pub fn result_to_ret<E: Into<Errno>>(ret: Result<(), E>) -> i32 {
     ret.map_or_else(|e| e.into().to_errno(), |()| 0)
 }
 
+/// What can't fail: an infallible initializer, where a fallible one goes.
+impl From<core::convert::Infallible> for Errno {
+    fn from(e: core::convert::Infallible) -> Self {
+        match e {}
+    }
+}
+
 impl From<crate::util::alloc::AllocError> for Errno {
     fn from(_: crate::util::alloc::AllocError) -> Self {
         Errno::ENOMEM

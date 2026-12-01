@@ -13,7 +13,6 @@ use std::ffi::CString;
 use std::io::Write;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use crate::errcode::BchError;
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::KBox;
 use crate::util::errno::Errno;
@@ -69,7 +68,7 @@ unsafe fn open<F: DebugFile>(obj: *const ()) -> Reading {
 ///
 /// # Safety
 /// @f's object is live.
-unsafe fn read_file(f: &Reader, out: &mut Vec<u8>) -> Result<(), BchError> {
+unsafe fn read_file(f: &Reader, out: &mut Vec<u8>) -> Result<(), Errno> {
     let mut r = unsafe { (f.open)(f.obj) };
     let mut u = UserBuf { out: core::mem::take(out), room: 0 };
     let ret = loop {
@@ -151,14 +150,14 @@ fn remove_recursive(dir: NonNull<Dentry>) {
 
 /// The file at @path under debugfs, read as a reader would, or its directory
 /// listed as HTML, into @out.
-pub fn read_or_html_dirlist(path: &str, out: &mut Vec<u8>) -> Result<(), BchError> {
+pub fn read_or_html_dirlist(path: &str, out: &mut Vec<u8>) -> Result<(), Errno> {
     let tree = lock();
 
     let mut dir: *const Dentry = ptr::null();
     for name in path.split('/').filter(|n| !n.is_empty()) {
         dir = tree.children(dir)
             .find(|d| d.name.to_bytes() == name.as_bytes())
-            .ok_or(BchError::from(Errno::ENOENT))?;
+            .ok_or(Errno::ENOENT)?;
     }
 
     if let Some(f) = unsafe { dir.as_ref() }.and_then(|d| d.file.as_ref()) {

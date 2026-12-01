@@ -19,6 +19,7 @@ use crate::btree::trans::transaction_fn;
 use crate::data_structures::eytzinger::Eytzinger0;
 use crate::debug::async_objs;
 use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::damaged_path_to_text;
@@ -52,7 +53,7 @@ enum Keys {}
 impl DebugFile for Keys {
     type Obj = BtreeDebug;
 
-    async fn show(bd: &BtreeDebug, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(bd: &BtreeDebug, out: &mut DebugOut) -> Result<(), Errno> {
         let fs = bd.fs();
         if !may_iterate(fs) {
             return Ok(());
@@ -68,7 +69,7 @@ impl DebugFile for Keys {
                 t.unlock();
                 from = iter.pos().successor();
                 Ok(out.try_flush()?.map_break(|()| true))
-            })
+            }).map_err(Into::into)
         }).await
     }
 }
@@ -80,7 +81,7 @@ enum Formats {}
 impl DebugFile for Formats {
     type Obj = BtreeDebug;
 
-    async fn show(bd: &BtreeDebug, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(bd: &BtreeDebug, out: &mut DebugOut) -> Result<(), Errno> {
         let fs = bd.fs();
         if !may_iterate(fs) {
             return Ok(());
@@ -136,7 +137,7 @@ enum BfloatFailed {}
 impl DebugFile for BfloatFailed {
     type Obj = BtreeDebug;
 
-    async fn show(bd: &BtreeDebug, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(bd: &BtreeDebug, out: &mut DebugOut) -> Result<(), Errno> {
         let fs = bd.fs();
         if !may_iterate(fs) {
             return Ok(());
@@ -162,7 +163,7 @@ impl DebugFile for BfloatFailed {
                 t.unlock();
                 from = iter.pos().successor();
                 Ok(out.try_flush()?.map_break(|()| true))
-            })
+            }).map_err(Into::into)
         }).await
     }
 }
@@ -199,7 +200,7 @@ fn cached_btree_node_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode) {
 impl DebugFile for CachedBtreeNodes {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         /* the slot in bc->nodes to go on from */
         let mut idx = 0;
         out.print_each(|out| {
@@ -221,7 +222,7 @@ enum BtreeTransactions {}
 impl DebugFile for BtreeTransactions {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         let mut cursor = 0;
         out.print_each(|out| {
             let _srcu = fs.btree.trans.barrier.read_lock();
@@ -249,7 +250,7 @@ enum JournalPins {}
 impl DebugFile for JournalPins {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         let mut seq = 0;
         out.print_each(|out| {
             let done = fs.journal.seq_pins_to_text(out, &mut seq, None);
@@ -265,7 +266,7 @@ enum TransactionStats {}
 impl DebugFile for TransactionStats {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         let mut idx = 1;
         while let Some(name) = transaction_fn(idx) {
             out.write_bytes(name.as_bytes());
@@ -311,7 +312,7 @@ enum BtreeNodeScan {}
 impl DebugFile for BtreeNodeScan {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         let mut next = 0;
         out.print_each(|out| {
             let nodes = fs.btree.node_scan.lock();
@@ -336,7 +337,7 @@ enum FsckDamagedPaths {}
 impl DebugFile for FsckDamagedPaths {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         if !may_iterate(fs) {
             return Ok(());
         }
@@ -372,7 +373,7 @@ enum BtreeUpdates {}
 impl DebugFile for BtreeUpdates {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         fs.btree_updates_to_text(out);
         Ok(())
     }
@@ -383,7 +384,7 @@ enum WritePoints {}
 impl DebugFile for WritePoints {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         fs.write_points_to_text(out);
         Ok(())
     }
@@ -394,7 +395,7 @@ enum BtreeDeadlock {}
 impl DebugFile for BtreeDeadlock {
     type Obj = Fs;
 
-    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
         let mut cursor = 0;
         let Ok(()) = fs.for_each_trans_from(&mut cursor, |_| true, |t| {
             let found = t.check_for_deadlock(out);
@@ -410,7 +411,7 @@ pub(crate) enum Tasks {}
 impl DebugFile for Tasks {
     type Obj = TaskList;
 
-    async fn show(tasks: &TaskList, out: &mut DebugOut) -> Result<(), BchError> {
+    async fn show(tasks: &TaskList, out: &mut DebugOut) -> Result<(), Errno> {
         let mut next = 0;
         out.print_each(|out| {
             let rcu = rcu::read_lock();

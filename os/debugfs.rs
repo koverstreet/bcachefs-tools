@@ -26,7 +26,6 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-use crate::errcode::BchError;
 use crate::os::module::ModuleExit;
 use crate::util::errno::Errno;
 use crate::util::{alloc::KBox, rcu::FreeAnytime, Printbuf};
@@ -37,7 +36,7 @@ pub trait DebugFile: 'static {
     /// What the file is of: what Dir::file() was given.
     type Obj: 'static;
 
-    fn show(obj: &Self::Obj, out: &mut DebugOut) -> impl Future<Output = Result<(), BchError>> + FreeAnytime;
+    fn show(obj: &Self::Obj, out: &mut DebugOut) -> impl Future<Output = Result<(), Errno>> + FreeAnytime;
 }
 
 /* Directories */
@@ -168,8 +167,8 @@ impl DebugOut {
     /// @print, then a flush, until it returns false. What it locks - a lock,
     /// a transaction - it drops before it returns: nothing is held across
     /// the flush.
-    pub async fn print_each(&mut self, mut print: impl FnMut(&mut Self) -> Result<bool, BchError>)
-        -> Result<(), BchError>
+    pub async fn print_each(&mut self, mut print: impl FnMut(&mut Self) -> Result<bool, Errno>)
+        -> Result<(), Errno>
     {
         while print(self)? {
             self.flush().await?;
@@ -215,19 +214,19 @@ static READER: RawWakerVTable = RawWakerVTable::new(
     |_| {},
 );
 
-type ReadFuture<'a> = dyn Future<Output = Result<(), BchError>> + FreeAnytime + 'a;
+type ReadFuture<'a> = dyn Future<Output = Result<(), Errno>> + FreeAnytime + 'a;
 
 /// An open file being read: none once it's been read to the end. Pinned,
 /// though it isn't a Pin<KBox>: nothing moves it out of its box.
 pub(super) type Reading = Option<KBox<ReadFuture<'static>>>;
 
 /// @obj's file, from its start: show(), then the rest of what it printed.
-pub(super) async fn read<F: DebugFile>(obj: &F::Obj) -> Result<(), BchError> {
+pub(super) async fn read<F: DebugFile>(obj: &F::Obj) -> Result<(), Errno> {
     let mut out = DebugOut { buf: Printbuf::new(), u: ptr::null_mut() };
     out.attach().await;
 
     F::show(obj, &mut out).await?;
-    Ok(out.flush().await?)
+    out.flush().await
 }
 
 /// read::<F>() of an object, boxed, as an open file has it.
@@ -239,7 +238,7 @@ pub(super) unsafe fn reading(r: KBox<ReadFuture<'_>>) -> Reading {
 }
 
 /// The next of @r's text that fits in @u.
-pub(super) fn read_into(r: &mut Reading, u: &mut UserBuf) -> Result<(), BchError> {
+pub(super) fn read_into(r: &mut Reading, u: &mut UserBuf) -> Result<(), Errno> {
     let Some(fut) = r else { return Ok(()) };
 
     let waker = unsafe { Waker::new(ptr::from_mut(u).cast_const().cast(), &READER) };

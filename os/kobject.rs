@@ -35,6 +35,7 @@ unsafe impl TryRefcount for Kobject {
 
 use super::{GroupList, Groups, KobjOwner, KobjPlace, Kobject};
 use crate::os::sysfs::Dir;
+use crate::util::errno::Errno;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::place::{At, FieldOf, Here, Path, PathField, Placed};
 use crate::util::refcount::RefGuard;
@@ -106,6 +107,7 @@ impl StaticKobject {
 impl Dir for StaticKobject {
     type Obj = StaticKobject;
     type Kobj = StaticKobject;
+    type Error = Errno;
 }
 
 impl KobjPlace for StaticKobject {

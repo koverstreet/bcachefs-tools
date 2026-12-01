@@ -9,7 +9,6 @@
 use core::ffi::CStr;
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::errno::Errno;
 use crate::util::{ffi::c_char, Printbuf};
 
@@ -37,10 +36,10 @@ pub(crate) const fn ops<D: Dir>() -> c::sysfs_ops {
 
 unsafe extern "C" fn show<D: Dir>(kobj: *mut c::kobject, attr: *mut c::attribute,
                                   buf: *mut c_char) -> isize {
-    // ops()'s, which only D's kobject has, its files Attr<D::Obj>s; sysfs's
-    // attribute and page
+    // ops()'s, which only D's kobject has, its files Attr<D::Obj, D::Error>s;
+    // sysfs's attribute and page
     unsafe {
-        let (obj, file) = (obj_of::<D>(kobj.cast()), Attr::<D::Obj>::of(&*attr));
+        let (obj, file) = (obj_of::<D>(kobj.cast()), Attr::<D::Obj, D::Error>::of(&*attr));
         show_page(buf, |out| file.show(obj, out))
     }
 }
@@ -49,7 +48,7 @@ unsafe extern "C" fn store<D: Dir>(kobj: *mut c::kobject, attr: *mut c::attribut
                                    buf: *const c_char, size: usize) -> isize {
     // as show()'s; a buffer of @size bytes
     unsafe {
-        let (obj, file) = (obj_of::<D>(kobj.cast()), Attr::<D::Obj>::of(&*attr));
+        let (obj, file) = (obj_of::<D>(kobj.cast()), Attr::<D::Obj, D::Error>::of(&*attr));
         store_buf(buf, size, |s| file.store(obj, s))
     }
 }
@@ -59,7 +58,7 @@ unsafe extern "C" fn store<D: Dir>(kobj: *mut c::kobject, attr: *mut c::attribut
 ///
 /// # Safety
 /// @buf is a PAGE_SIZE buffer.
-unsafe fn show_page(buf: *mut c_char, f: impl FnOnce(&mut Printbuf) -> Result<(), BchError>) -> isize {
+unsafe fn show_page<E: Into<Errno>>(buf: *mut c_char, f: impl FnOnce(&mut Printbuf) -> Result<(), E>) -> isize {
     let mut out = Printbuf::new();
 
     match f(&mut out) {
@@ -71,7 +70,7 @@ unsafe fn show_page(buf: *mut c_char, f: impl FnOnce(&mut Printbuf) -> Result<()
             unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), buf.cast::<u8>(), n) };
             n as isize
         }
-        Err(e) => e.class() as isize,
+        Err(e) => e.into().to_errno() as isize,
     }
 }
 
@@ -80,16 +79,16 @@ unsafe fn show_page(buf: *mut c_char, f: impl FnOnce(&mut Printbuf) -> Result<()
 ///
 /// # Safety
 /// @buf has @size bytes.
-unsafe fn store_buf(buf: *const c_char, size: usize,
-                    f: impl FnOnce(&str) -> Result<(), BchError>) -> isize {
+unsafe fn store_buf<E: Into<Errno> + From<Errno>>(buf: *const c_char, size: usize,
+                                                   f: impl FnOnce(&str) -> Result<(), E>) -> isize {
     // SAFETY: the caller's
     let bytes = unsafe { core::slice::from_raw_parts(buf.cast::<u8>(), size) };
     let ret = core::str::from_utf8(bytes)
-        .map_err(|_| BchError::from(Errno::EINVAL))
+        .map_err(|_| E::from(Errno::EINVAL))
         .and_then(f);
 
     match ret {
         Ok(())  => size as isize,
-        Err(e)  => e.class() as isize,
+        Err(e)  => e.into().to_errno() as isize,
     }
 }

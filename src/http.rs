@@ -26,7 +26,7 @@ fn http_thread(server: tiny_http::Server) {
                 let ret = match path.strip_prefix("debug").filter(|p| p.is_empty() || p.starts_with('/')) {
                     Some(debug_path) => bcachefs_kernel::os::debugfs::read_or_html_dirlist(debug_path, &mut body),
                     None => bcachefs_kernel::os::kobject::read_or_html_dirlist(path, &mut body),
-                }.map_err(|e| e.class());
+                }.map_err(|e| e.to_errno());
 
                 match ret {
                     Ok(())   => Response::from_string(String::from_utf8_lossy(&body).into_owned()),
