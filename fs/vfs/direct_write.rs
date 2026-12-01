@@ -33,7 +33,7 @@ use crate::os::ops::IntoRaw;
 use crate::os::workqueue::Queue;
 use crate::util::refcount::TryRefcount;
 use super::direct::{sync_end, End};
-use crate::vfs::{folio::Mapping, inode::{DioStarted, InodeInfoFlag, QuotaRes}};
+use crate::vfs::{fdm::FdmEntry, inode::{DioStarted, InodeInfoFlag, QuotaRes}};
 use crate::os::kiocb::Kiocb;
 use super::file::InodeFile;
 use core::ops::ControlFlow;
@@ -48,7 +48,9 @@ use pin_init::{pin_data, pin_init};
 struct Dio<P: UserPage> {
     /* where its next bio's written: the kiocb's, moved on as it's done */
     pos:       u64,
-    mapping:   Mapping,
+    /* its mapping, its page faults disabled on it while it pins the user's
+     * pages */
+    fdm:       FdmEntry,
     mm:        Option<Mm>,
     extending: bool,
     sync:      bool,
@@ -123,7 +125,7 @@ impl<P: UserPage> Dio<P> {
 
 #[inline(never)]
 fn dio_write_check_allocated<P: UserPage>(dio: &Dio<P>) -> bool {
-    check_range_allocated(dio.op.fs(), dio.mapping.inode().inum(), dio.op.pos.offset, dio.bio_sectors(),
+    check_range_allocated(dio.op.fs(), dio.fdm.mapping().inode().inum(), dio.op.pos.offset, dio.bio_sectors(),
                           dio.op.opts.data_replicas.into(), dio.op.opts.compression != 0)
 }
 
@@ -171,7 +173,7 @@ fn dio_write_done<P: UserPage>(d: &mut Dio<P>) -> Result<usize, BchError> {
 
 #[inline(always)]
 fn dio_write_end<P: UserPage>(dio: &mut Dio<P>) {
-    let mapping = dio.mapping;
+    let mapping = dio.fdm.mapping();
     let inode = mapping.inode();
 
     dio.pos += u64::from(dio.op.written) << 9;
@@ -203,8 +205,7 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, in_caller: bool) -> Result<(), Bch
         let (mut ret, dropped_locks) = {
             let _mm = (!in_caller).then_some(d.mm).flatten().map(|mm| unsafe { mm.use_in_kthread() });
 
-            debug_assert!(fs.fdm_table.get().is_none(), "a DIO write with page faults disabled already");
-            let fdm = fs.fdm_table.set(d.mapping);
+            let fdm = fs.fdm_table.set(&d.fdm);
 
             let ret = P::extract_pages(&mut d.wbio, &mut d.iter.get());
             (ret, fdm.dropped_locks())
@@ -221,7 +222,7 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, in_caller: bool) -> Result<(), Bch
         ret?;
 
         if unlikely(dropped_locks) {
-            d.mapping.write_invalidate_range(d.pos, d.pos + iter_count as u64 - 1)?;
+            d.fdm.mapping().write_invalidate_range(d.pos, d.pos + iter_count as u64 - 1)?;
 
             if d.wbio.range().is_empty() {
                 continue;
@@ -247,7 +248,7 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, in_caller: bool) -> Result<(), Bch
 /// The dio's writes, a bio's worth of its pages at a time, the first's
 /// pinned by its caller.
 async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
-    let mapping = d.mapping;
+    let mapping = d.fdm.mapping();
     let inode = mapping.inode();
     let fs = inode.fs();
     let opts = inode_opts::get_inode(fs, &inode.inode());
@@ -311,8 +312,7 @@ async fn dio_write_task<'h, P: UserPage>(dio: Pin<&'h mut Dio<P>>, mut end: End)
     if let Err(e) = dio_write_loop(d).await {
         d.op.set_error(e);
         d.wbio.release();
-        let mapping = d.mapping;
-        mapping.inode().quota_reservation_put(&mut d.quota_res);
+        d.fdm.mapping().inode().quota_reservation_put(&mut d.quota_res);
     }
 
     end.advance(d.written << 9);
@@ -375,7 +375,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
                                                        c::req_op_REQ_OP_WRITE | c::REQ_SYNC | c::REQ_IDLE, |b| {
             pin_init!(Dio::<P> {
                 pos:       ki_pos,
-                mapping,
+                fdm:       FdmEntry::new(mapping),
                 mm:        Mm::current(),
                 extending,
                 sync:      false,
