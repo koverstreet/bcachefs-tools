@@ -30,7 +30,7 @@ use core::ops::Deref;
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Relaxed};
 use crate::data_structures::{array_vec::ArrayVec, genradix::{self, SharedGenRadix}, ida::Ida};
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::os::percpu::{IrqGuard, PerCpu};
 use crate::util::{alloc::AllocError, maybe_rcu_alloc::RcuFreeing, place::{Contained, Placed}, projections::Publish,
     rcu::{Detach, DetachMember, FreeAnytime, ReadGuard, RcuPtr, RcuPtrWriter}};
@@ -188,12 +188,12 @@ impl<T> FastList<T> {
         self.put_idx(idx);
     }
 
-    pub fn new() -> impl PinInit<Self, BchError> {
+    pub fn new() -> impl PinInit<Self, Errno> {
         pin_init!(Self {
             items: SharedGenRadix::new(),
             slots_allocated <- Ida::new(),
             buffer: PerCpu::alloc()?,
-        }? BchError)
+        }? Errno)
     }
 
     /// Made: a static's is zeroed until it's made in place.

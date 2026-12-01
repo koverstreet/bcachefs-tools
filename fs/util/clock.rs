@@ -36,6 +36,7 @@ use crate::os::percpu::{CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::sleep::{sleep_until, Sleep, SleepEnd, SleepError};
+use crate::util::errno::Errno;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, prt};
 use cstruct_macros::{Init, MaybeZeroable};
@@ -48,6 +49,7 @@ pub const IO_CLOCK_PCPU_SECTORS: u32 = 128;
 #[pin_data]
 #[repr(C)]
 #[derive(MaybeZeroable, Init)]
+#[init(error = Errno)]
 pub struct IoClock {
     pub now: AtomicI64,
     #[init(PerCpu::init())]

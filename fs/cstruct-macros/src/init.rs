@@ -5,10 +5,11 @@
 //! initialized from EXPR: a type's real initializer, or a struct's own
 //! init().
 //!
-//! An initializer may fail - a percpu rwsem allocates - with a BchError, or
-//! an error that converts to one; the infallible ones convert from
-//! Infallible. Then the fields initialized so far are dropped, and init()
-//! fails with it.
+//! init() fails with the crate's InitError, or the struct's
+//! `#[init(error = TYPE)]`: an initializer may fail - a percpu rwsem
+//! allocates - with one, or an error that converts to one; the infallible
+//! ones convert from Infallible. Then the fields initialized so far are
+//! dropped, and init() fails with it.
 //!
 //! Forgetting one is a compile error, not a zeroed lock: a field without
 //! `#[init]` is zeroed - by place.rs's field_init(), unless a placed type
@@ -86,6 +87,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let Data::Struct(DataStruct { fields, .. }) = &input.data else {
         return Err(Error::new_spanned(&input, format!("{parent}: #[derive(Init)] is for a struct")));
     };
+    let err = init_error(&input.attrs)?;
     let inst = &input.ident;
     let (impl_g, ty_g, where_c) = input.generics.split_for_impl();
     let inst_ty = quote!(#inst #ty_g);
@@ -130,7 +132,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             let n = name.to_string();
             /* a placed lock: its At around it, its data's AtInner in it */
             let field = if is_placed(ty) {
-                quote!(crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, crate::errcode::BchError>(
+                quote!(crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, #err>(
                     |at| crate::util::place::Placed::new(at, lock(inner))))
             } else {
                 quote!(lock(inner))
@@ -140,7 +142,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                     <- <<<Self as crate::util::place::Field<{ crate::util::place::name(#n) }>>::Type
                         as crate::util::place::Wrapper>::Inner>::init(inner), #args);
                 unsafe {
-                    crate::util::place::at_inner::<Self, { crate::util::place::name(#n) }, _, crate::errcode::BchError>(
+                    crate::util::place::at_inner::<Self, { crate::util::place::name(#n) }, _, #err>(
                         |inner| #field)
                 }
             },));
@@ -152,7 +154,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             inits.push(quote!(#name <- {
                 let value = #value;
                 unsafe {
-                    crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, crate::errcode::BchError>(
+                    crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, #err>(
                         |at| crate::util::place::Placed::new(at, value))
                 }
             },));
@@ -167,7 +169,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                                                              first field, dropped before what its run uses")));
             }
             field_impls.push(work_func(&cfg, &inst_ty, name, func));
-            let w = work_init(&parent, name, kind)?;
+            let w = work_init(&parent, name, kind, &err)?;
             inits.push(quote!(#name <- #w,));
             continue;
         }
@@ -226,15 +228,30 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         #[automatically_derived]
         #init_impl {
             /// Zeroed, but for its #[init] fields: see #[derive(Init)].
-            #vis fn init(#(#params),*) -> impl ::pin_init::PinInit<Self, crate::errcode::BchError> {
+            #vis fn init(#(#params),*) -> impl ::pin_init::PinInit<Self, #err> {
                 ::pin_init::pin_init!(Self {
                     #(#inits)*
-                }? crate::errcode::BchError)
+                }? #err)
             }
         }
         #(#field_impls)*
         #enclosing
     })
+}
+
+/// A struct's #[init(error = TYPE)]: what its init() fails with.
+pub(crate) fn init_error(attrs: &[Attribute]) -> syn::Result<Type> {
+    let mut err = syn::parse_quote!(crate::InitError);
+    if let Some(a) = attrs.iter().find(|a| a.path().is_ident("init")) {
+        a.parse_nested_meta(|m| {
+            if !m.path.is_ident("error") {
+                return Err(m.error("#[init(error = TYPE)] on a struct: what its init() fails with"));
+            }
+            err = m.value()?.parse::<Type>()?;
+            Ok(())
+        })?;
+    }
+    Ok(err)
 }
 
 /// #[ATTR(EXPR)] or #[ATTR(EXPR, ERRCODE)]'s initializer: EXPR, or EXPR
@@ -371,7 +388,7 @@ fn work_func(cfg: &TokenStream, inst_ty: &TokenStream, name: &Ident, f: &Ident) 
 /// Field @name's initializer, of @parent: the @kind work, given its At, its
 /// lockdep class named for the field - and a DelayedWork's timer's, for the
 /// field's timer.
-fn work_init(parent: &str, name: &Ident, kind: &Ident) -> syn::Result<TokenStream> {
+fn work_init(parent: &str, name: &Ident, kind: &Ident, err: &Type) -> syn::Result<TokenStream> {
     let n = name.to_string();
     let c_str = |s: String| s.parse::<Literal>()
         .map_err(|_| Error::new_spanned(name, format!("{parent}.{name}: no C string of the name")));
@@ -391,7 +408,7 @@ fn work_init(parent: &str, name: &Ident, kind: &Ident) -> syn::Result<TokenStrea
             let w = |at| crate::os::workqueue::#kind::new(at, class);
             // SAFETY: run into the field, by pin_init!()
             unsafe {
-                crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, crate::errcode::BchError>(w)
+                crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, #err>(w)
             }
         }
     })

@@ -223,7 +223,7 @@ static READ_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     let size = exclusive_size::<ReadBio, read::ExtentFut<'static>, &'static Mempool<read::ExtentFut<'static>>>();
     READS.init(m, || Mempool::with_size(1, size))?;
-    READ_BVECS.init(m, || BvecMempool::new(1))
+    Ok(READ_BVECS.init(m, || BvecMempool::new(1))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {

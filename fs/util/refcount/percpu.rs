@@ -13,8 +13,7 @@ use core::cell::UnsafeCell;
 use core::marker::{PhantomData, PhantomPinned};
 use core::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use crate::c;
-use crate::errcode::BchError;
-use crate::util::errno::ret_to_result_void;
+use crate::util::errno::{ret_to_result_void, Errno};
 use crate::util::alloc::current_gfp;
 use crate::util::futex::{futex_wait, futex_wake};
 use crate::util::refcount::{Refcount, TryRefcount, WaitableRef};
@@ -56,25 +55,24 @@ unsafe extern "C" fn release<F: OnRelease>(r: *mut c::percpu_ref) {
 
 impl PercpuRef {
     /// percpu_ref_init(): one ref, the owner's, which stop() puts.
-    pub fn new() -> impl PinInit<Self, BchError> {
+    pub fn new() -> impl PinInit<Self, Errno> {
         Self::init::<()>(0)
     }
 
     /// As one stop()ped and waited for, until start(): F's released() runs
     /// each time it's stopped and the last ref is put.
-    pub fn new_dead<F: OnRelease>() -> impl PinInit<Self, BchError> {
+    pub fn new_dead<F: OnRelease>() -> impl PinInit<Self, Errno> {
         Self::init::<F>(c::PERCPU_REF_INIT_DEAD as u32)
     }
 
-    fn init<F: OnRelease>(flags: u32) -> impl PinInit<Self, BchError> {
+    fn init<F: OnRelease>(flags: u32) -> impl PinInit<Self, Errno> {
         let dead = flags & c::PERCPU_REF_INIT_DEAD as u32 != 0;
         unsafe {
             pin_init_from_closure(move |slot: *mut Self| {
                 (&raw mut (*slot).released).write(AtomicU32::new(dead as u32));
                 (&raw mut (*slot)._pin).write(PhantomData);
-                Ok(ret_to_result_void(c::percpu_ref_init(UnsafeCell::raw_get(&raw const (*slot).r),
-                                                         Some(release::<F>), flags,
-                                                         current_gfp()))?)
+                ret_to_result_void(c::percpu_ref_init(UnsafeCell::raw_get(&raw const (*slot).r),
+                                                      Some(release::<F>), flags, current_gfp()))
             })
         }
     }

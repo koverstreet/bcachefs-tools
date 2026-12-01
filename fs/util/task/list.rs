@@ -6,7 +6,7 @@
 
 use core::ptr::NonNull;
 use crate::data_structures::fast_list::{FastList, Listed};
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::msleep;
 use crate::prt;
@@ -34,8 +34,8 @@ impl LateInit for TaskList {
 }
 
 impl TaskList {
-    pub fn new() -> impl PinInit<Self, BchError> {
-        pin_init!(Self { list <- FastList::new() }? BchError)
+    pub fn new() -> impl PinInit<Self, Errno> {
+        pin_init!(Self { list <- FastList::new() }? Errno)
     }
 
     /// The list's a debugging aid: no room isn't an error, the task just

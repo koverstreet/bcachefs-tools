@@ -20,7 +20,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
 use crate::c::{self, rcu_head};
 use crate::data_structures::genradix::NewNode;
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::percpu::{free_percpu, CpuShared, PerCpu, PerCpuRef};
 use crate::os::rcu::NUM_ACTIVE_POLL_OLDSTATE;
@@ -808,7 +808,7 @@ unsafe impl<T: RcuRealloc + 'static> RcuRealloc for Pooled<T> {
 
 impl<T: RcuRealloc> RcuPool<T> {
     /// @min_nr T's held in reserve.
-    pub fn rcu(min_nr: usize) -> impl PinInit<Self, BchError> {
+    pub fn rcu(min_nr: usize) -> impl PinInit<Self, Errno> {
         Mempool::with_layout_in(RcuPending::new(None, Global), min_nr, Ok(Layout::new::<T>()))
     }
 }

@@ -252,10 +252,10 @@ pub struct BvecMempool {
 
 impl BvecMempool {
     /// @min_nr held in reserve: as many as the bios it serves.
-    pub fn new(min_nr: usize) -> impl PinInit<Self, BchError> {
+    pub fn new(min_nr: usize) -> impl PinInit<Self, Errno> {
         pin_init!(Self {
             pool <- Mempool::with_size(min_nr, Self::element_size()),
-        }? BchError)
+        }? Errno)
     }
 
     fn element_size() -> usize {
@@ -364,11 +364,11 @@ pub struct BioSet<T: HasBio> {
 impl<T: HasBio + 'static> BioSet<T> {
     /// @pool_size bios, with BIO_MAX_VECS bvecs each, held in reserve.
     /// Nothing to undo if it fails.
-    pub fn new(pool_size: u32) -> impl PinInit<Self, BchError> {
+    pub fn new(pool_size: u32) -> impl PinInit<Self, Errno> {
         pin_init!(Self {
             pool  <- Mempool::with_size(pool_size as usize, size_of::<WithAlloc<T, SetAlloc<T>>>()),
             bvecs <- BvecMempool::new(pool_size as usize),
-        }? BchError)
+        }? Errno)
     }
 
     pub fn reserve_drawn(&self) -> bool {

@@ -15,7 +15,7 @@ use core::ptr::NonNull;
 use crate::data_structures::cuckoo::{Cuckoo, CuckooHasher, Entry};
 use crate::data_structures::dst_vec::DstVec;
 use crate::data_structures::inline_vec::InlineVec;
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::{Locked, MemallocFlags, SpinLock};
 use crate::util::alloc::AllocError;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
@@ -109,7 +109,7 @@ where K: Hash + Eq + Copy + Send + Sync, V: Copy + Eq + Send + Sync
                 key,
                 vals <- new_lock!(vals),
                 _rcu: RcuMember::default(),
-            }? BchError);
+            }? Errno);
             let group = if nofail { GroupBox::new_nofail(init) } else { GroupBox::new(init) };
             let p = group.map_err(|_| AllocError)?.into_raw();
 

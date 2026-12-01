@@ -53,9 +53,8 @@ use crate::btree::node_scan::NodeScan;
 use crate::btree::trans::FsBtreeTrans;
 use crate::btree::write::BtreeWriteStats;
 use crate::btree::write_buffer::{FsBtreeWriteBuffer, WbBtree};
-use crate::errcode::BchError;
 #[cfg(feature = "std")]
-use crate::errcode::Errcode;
+use crate::errcode::{BchError, Errcode};
 use crate::format::{btree_node, BkeyType, Btree, BtreeFlags};
 use crate::fs::Fs;
 use crate::journal::journal::JournalEntryRes;
@@ -64,6 +63,7 @@ use crate::opts::Opts;
 use crate::os::kernel::SetOnce;
 use crate::os::workqueue::{Workqueue, WqFlags};
 use crate::util::alloc::Vec;
+use crate::util::errno::Errno;
 use crate::util::futex::EventCount;
 use crate::util::late::Late;
 use crate::util::mempool::Mempool;
@@ -179,7 +179,7 @@ pub fn btree_max_u64s(btree_node_size: u32) -> usize {
     (btree_node_size as usize - size_of::<Head<btree_node>>()) / size_of::<u64>()
 }
 
-fn fill_iter_pool(opts: &Opts) -> impl PinInit<Mempool<[SortRun]>, BchError> {
+fn fill_iter_pool(opts: &Opts) -> impl PinInit<Mempool<[SortRun]>, Errno> {
     let btree_blocks = (opts.btree_node_size as usize >> 9) >> (opts.block_size as usize >> 9).ilog2();
     Mempool::with_size(1, (btree_blocks + 1) * 2 * size_of::<SortRun>())
 }

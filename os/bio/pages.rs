@@ -17,7 +17,6 @@ use crate::c;
 use crate::opts::Opts;
 use crate::locking::{Locked, Mutex};
 use crate::new_lock;
-use crate::errcode::BchError;
 use crate::util::{alloc::{flags, Alloc, AllocError, AllocGfp, Allocator, Flags}, mempool::Mempool};
 use crate::util::errno::Errno;
 use crate::os::kernel::PAGE_SIZE;
@@ -41,12 +40,12 @@ pub struct BouncePool {
 }
 
 impl BouncePool {
-    pub(crate) fn new(opts: &Opts) -> impl PinInit<Self, BchError> {
+    pub(crate) fn new(opts: &Opts) -> impl PinInit<Self, Errno> {
         let max = opts.btree_node_size.max(opts.encoded_extent_max);
         pin_init!(Self {
             lock <- new_lock!((), "&c->bio_bounce_pages_lock"),
             pool <- Mempool::new_in(BouncePages, max as usize / POOL_LEN, POOL_LEN),
-        }? BchError)
+        }? Errno)
     }
 
     /// Allocates the rest of @size onto @vecs, waiting for elements - in a

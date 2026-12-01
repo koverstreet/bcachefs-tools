@@ -55,7 +55,7 @@ pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     DIOS.init(m, || Mempool::with_size(4, dio))?;
     SPLITS.init(m, || Mempool::with_size(1, split))?;
     DIO_BVECS.init(m, || BvecMempool::new(4))?;
-    SPLIT_BVECS.init(m, || BvecMempool::new(1))
+    Ok(SPLIT_BVECS.init(m, || BvecMempool::new(1))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {

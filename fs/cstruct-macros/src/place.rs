@@ -196,13 +196,14 @@ pub(crate) fn placed(PlaceAttr { base, field, kind }: PlaceAttr, mut item: ItemS
     fields.named.push(Field::parse_named.parse2(quote!(#init_attr pub(crate) #at_field: #at))?);
 
     let lifetime = arg_lifetime.then(|| quote!(<'a>));
-    let init_at = |init: TokenStream| quote! {
+    let init_at = |init: TokenStream, err: TokenStream| quote! {
         #(#cfgs)*
         #[automatically_derived]
         impl #lifetime crate::util::place::InitAt<#n, (#(#arg_tys,)*)> for #base {
+            type Error = #err;
+
             unsafe fn init((#(#arg_pats,)*): (#(#arg_tys,)*)) -> impl ::pin_init::PinInit<
-                <Self as crate::util::place::Field<#n>>::Type,
-                crate::errcode::BchError>
+                <Self as crate::util::place::Field<#n>>::Type, #err>
             {
                 // SAFETY: the caller's
                 unsafe { #init }
@@ -236,7 +237,8 @@ pub(crate) fn placed(PlaceAttr { base, field, kind }: PlaceAttr, mut item: ItemS
                     fn drop(&mut self) {}
                 }
             });
-            let init_at = init.map(init_at);
+            let err = crate::init::init_error(&item.attrs)?.to_token_stream();
+            let init_at = init.map(|init| init_at(init, err));
             quote! {
                 #(#cfgs)*
                 #[automatically_derived]
@@ -249,7 +251,8 @@ pub(crate) fn placed(PlaceAttr { base, field, kind }: PlaceAttr, mut item: ItemS
             }
         }
         Kind::Container => {
-            let init_at = init_at(quote!(crate::util::place::container::<Self, #n, #name, _>()));
+            let init_at = init_at(quote!(crate::util::place::container::<Self, #n, #name, _>()),
+                                  quote!(::core::convert::Infallible));
             quote! {
                 #(#cfgs)*
                 #[automatically_derived]

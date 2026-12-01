@@ -119,6 +119,7 @@ use crate::data_structures::{fast_list::Listed, llist::LlistNode};
 use crate::errcode::BchError;
 use crate::os::kthread::{Kthread, KthreadRef};
 use crate::os::workqueue::{run_raw, Queue, WorkAt};
+use crate::util::errno::Errno;
 use crate::util::{alloc::init_at, place::Placed};
 use crate::util::rcu::{self, HasRcuHead, RcuHead, RcuMember, RcuWorkHead};
 use crate::util::sleep::{sleep_until, Sleep};
@@ -334,6 +335,7 @@ pub enum Spawn<'q, 'n> {
 #[repr(C)]
 #[pin_data]
 #[derive(cstruct_macros::Init)]
+#[init(error = Errno)]
 #[init_args(target: Target, vtable: &'static TaskVtable)]
 pub(crate) struct Header {
     #[pin]

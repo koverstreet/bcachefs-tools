@@ -20,6 +20,7 @@ use crate::data_structures::llist::{Llist, LlistOwned};
 use crate::llist;
 use crate::os::kernel::SetOnce;
 use crate::os::workqueue::{CancelledWork, Queue};
+use crate::util::errno::Errno;
 use crate::util::futex::EventCount;
 use crate::util::rcu;
 use crate::util::task::{Header, TaskRef};
@@ -30,6 +31,7 @@ use pin_init::{pin_data, pinned_drop};
 /// gone.
 #[pin_data(PinnedDrop)]
 #[derive(Init)]
+#[init(error = Errno)]
 pub struct RunQueue {
     /// A worked one's, never queued for a thread's
     #[pin]

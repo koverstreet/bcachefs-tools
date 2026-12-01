@@ -71,7 +71,7 @@ static NODE_WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     let size = exclusive_size::<Bio, NodeWriteFut<'static>, &'static Mempool<NodeWriteFut<'static>>>();
     NODE_WRITES.init(m, || Mempool::with_size(1, size))?;
-    NODE_WRITE_BVECS.init(m, || BvecMempool::new(1))
+    Ok(NODE_WRITE_BVECS.init(m, || BvecMempool::new(1))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {

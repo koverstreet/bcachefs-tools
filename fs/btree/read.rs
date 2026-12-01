@@ -152,7 +152,7 @@ static NODE_READ_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     let size = exclusive_size::<NodeReadBio, NodeReadFut<'static>, &'static Mempool<NodeReadFut<'static>>>();
     NODE_READS.init(m, || Mempool::with_size(1, size))?;
-    NODE_READ_BVECS.init(m, || BvecMempool::new(1))
+    Ok(NODE_READ_BVECS.init(m, || BvecMempool::new(1))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {

@@ -80,7 +80,7 @@ pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     let size = exclusive_size::<Dio<Pinned>, DioWriteFut<'static, Pinned>, Pool>()
         .max(exclusive_size::<Dio<Callers>, DioWriteFut<'static, Callers>, Pool>());
     DIO_WRITES.init(m, || Mempool::with_size(4, size))?;
-    DIO_WRITE_BVECS.init(m, || BvecMempool::new(4))
+    Ok(DIO_WRITE_BVECS.init(m, || BvecMempool::new(4))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {

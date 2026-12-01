@@ -257,6 +257,8 @@ pub mod data {
     pub mod write_replicas;
 }
 pub mod errcode;
+/// What a #[derive(Init)] struct's init() fails with, unless it says.
+pub type InitError = errcode::BchError;
 /// The on-disk format.
 pub mod format;
 pub mod opts;

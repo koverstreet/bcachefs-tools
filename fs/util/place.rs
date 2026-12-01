@@ -104,10 +104,10 @@
 //! #[derive(Init)], for the one field of that type - gives it its At, Contained
 //! as any field's type is (os/*/workqueue.rs).
 
+use core::convert::Infallible;
 use core::marker::{PhantomData, PhantomPinned};
 use core::pin::Pin;
 use core::sync::atomic::AtomicU8;
-use crate::errcode::BchError;
 use crate::util::alloc::{kbox_pin_init, AllocError, KBox, Vec};
 use crate::util::rcu::FreeAnytime;
 use pin_init::{init_from_closure, init_zeroed, pin_data, pin_init, pin_init_array_from_fn, Init,
@@ -360,10 +360,13 @@ where
 /// init() gives its field an At.
 #[doc(hidden)]
 pub(crate) trait InitAt<const N: u64, A = ()>: Field<N> {
+    /// The placed type's init()'s.
+    type Error;
+
     /// # Safety
     /// What it returns is run into Self's field N, of a Self being
     /// initialized.
-    unsafe fn init(args: A) -> impl PinInit<Self::Type, BchError>;
+    unsafe fn init(args: A) -> impl PinInit<Self::Type, Self::Error>;
 }
 
 /// #[derive(Init)]'s initializer for B's field N, without #[init]: its
@@ -384,13 +387,17 @@ impl<B, const N: u64> Pick<B, N> {
 
 #[doc(hidden)]
 pub(crate) trait PickPlaced<T> {
+    type Error;
+
     /// # Safety
     /// As InitAt::init()'s.
-    unsafe fn pick(&self) -> impl PinInit<T, BchError>;
+    unsafe fn pick(&self) -> impl PinInit<T, Self::Error>;
 }
 
 impl<B: InitAt<N>, const N: u64> PickPlaced<B::Type> for Pick<B, N> {
-    unsafe fn pick(&self) -> impl PinInit<B::Type, BchError> {
+    type Error = B::Error;
+
+    unsafe fn pick(&self) -> impl PinInit<B::Type, B::Error> {
         // SAFETY: the caller's
         unsafe { B::init(()) }
     }
@@ -826,8 +833,8 @@ impl<T, E, I: PinInit<T, E>, F: FnOnce(AtIn<T>) -> I> PlacedInit<T, E> for InitI
 /// _placed_at: that's its container's to give it, by insert().
 ///
 /// ```text
-/// fn new(n: u64) -> impl PlacedInit<Self, BchError> {
-///     placed_init!(Self { n }? BchError)
+/// fn new(n: u64) -> impl PlacedInit<Self, Errno> {
+///     placed_init!(Self { n }? Errno)
 /// }
 /// // elems.insert(Elem::new(n))?
 /// ```
@@ -847,7 +854,7 @@ macro_rules! placed_init {
 /// # Safety
 /// What it returns is run into B's field N, of a B being initialized.
 #[doc(hidden)]
-pub(crate) unsafe fn container<B, const N: u64, T, C>() -> impl PinInit<Container<T, C>, BchError>
+pub(crate) unsafe fn container<B, const N: u64, T, C>() -> impl PinInit<Container<T, C>, Infallible>
 where
     B: Field<N, Type = Container<T, C>>,
     T: PlacedIn<Base = B>,

@@ -56,7 +56,7 @@ static WRITEPAGE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     let size = exclusive_size::<Io, WritepageFut<'static>, Pool>();
     WRITEPAGES.init(m, || Mempool::with_size(4, size))?;
-    WRITEPAGE_BVECS.init(m, || BvecMempool::new(4))
+    Ok(WRITEPAGE_BVECS.init(m, || BvecMempool::new(4))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {

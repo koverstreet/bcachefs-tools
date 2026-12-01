@@ -34,7 +34,6 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use crate::c;
 use crate::data_structures::eytzinger::Eytzinger0;
-use crate::errcode::BchError;
 use crate::locking::{ExclusiveGuard, Locked, SpinLockIrq};
 use crate::os::kernel::{local_clock, time_after64};
 use crate::os::percpu::{free_percpu, CpuShared, PerCpu, PerCpuRef};
@@ -43,6 +42,7 @@ use crate::util::alloc::flags;
 use crate::util::ffi::Opaque;
 use crate::util::mean_and_variance::MeanAndVariance;
 use crate::util::projections::Volatile;
+use crate::util::errno::Errno;
 use crate::util::{Nsecs, Printbuf, ToText};
 use crate::{new_lock, percpu_field, warn_on_once};
 use cstruct_macros::{bch_enum, Init, MaybeZeroable};
@@ -228,6 +228,7 @@ pub struct TimeStatsLocked {
 #[pin_data]
 #[repr(C)]
 #[derive(MaybeZeroable, Init)]
+#[init(error = Errno)]
 pub struct TimeStats {
     #[pin]
     #[init(new_lock!(TimeStatsLocked::new(), "&stats->lock"))]
@@ -239,6 +240,7 @@ pub struct TimeStats {
 #[pin_data]
 #[repr(C)]
 #[derive(MaybeZeroable, Init)]
+#[init(error = Errno)]
 pub struct TimeStatsQuantiles {
     #[pin]
     #[init(TimeStats::init())]
@@ -515,7 +517,7 @@ fn count_full_buffer(g: &mut StatsGuard<'_>, q: &impl Quantiles, b: &TimeStatBuf
 pub trait TimeStatsKind: Sized {
     type Quantiles: Quantiles;
 
-    fn init() -> impl PinInit<Self, BchError>;
+    fn init() -> impl PinInit<Self, Errno>;
     fn stats(&self) -> &TimeStats;
     fn quantiles(&self) -> &Self::Quantiles;
 }
@@ -523,7 +525,7 @@ pub trait TimeStatsKind: Sized {
 impl TimeStatsKind for TimeStats {
     type Quantiles = ();
 
-    fn init() -> impl PinInit<Self, BchError> {
+    fn init() -> impl PinInit<Self, Errno> {
         TimeStats::init()
     }
 
@@ -539,7 +541,7 @@ impl TimeStatsKind for TimeStats {
 impl TimeStatsKind for TimeStatsQuantiles {
     type Quantiles = quantiles;
 
-    fn init() -> impl PinInit<Self, BchError> {
+    fn init() -> impl PinInit<Self, Errno> {
         TimeStatsQuantiles::init()
     }
 
@@ -571,12 +573,12 @@ pub struct TimeStatsArray<T, const N: usize> {
 unsafe impl<T: Zeroable, const N: usize> Zeroable for TimeStatsArray<T, N> {}
 
 impl<T: TimeStatsKind, const N: usize> TimeStatsArray<T, N> {
-    pub fn new() -> impl PinInit<Self, BchError> {
+    pub fn new() -> impl PinInit<Self, Errno> {
         pin_init!(Self {
             buffers: [const { AtomicUsize::new(0) }; N],
             _align: CacheAligned::default(),
             stats <- pin_init_array_from_fn(|_| T::init()),
-        }? BchError)
+        }? Errno)
     }
 
     pub fn get(&self, i: usize) -> TimeStatsRef<'_, T> {
@@ -864,7 +866,7 @@ mod tests {
     /// same stats and quantiles, over buffers of random events - some of no
     /// duration, some out of order.
     #[test]
-    fn full_buffer_counts_as_each() -> Result<(), BchError> {
+    fn full_buffer_counts_as_each() -> Result<(), Errno> {
         stack_try_pin_init!(let each =? TimeStatsQuantiles::init());
         stack_try_pin_init!(let full =? TimeStatsQuantiles::init());
         let b: TimeStatBuffer = pin_init::zeroed();

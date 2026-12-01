@@ -98,6 +98,7 @@ use crate::sb::errors::{decompress_sb_err, SbErrorId};
 use crate::sb::members::{DevIoRef, DevReadRefKind};
 use crate::snapshots::subvolume::{for_each_in_subvolume_max, get_snapshot, SubvolInum};
 use crate::util::backref::BackRef;
+use crate::util::errno::Errno;
 use crate::util::place::Placed;
 use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
 use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioLend, BioOwns, BioRange, BioSubmit,
@@ -502,7 +503,7 @@ pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     FRAGMENT_CLONES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BOUNCES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BVECS.init(m, || BvecMempool::new(1))?;
-    FRAGMENT_BIO_BVECS.init(m, || BvecMempool::new(1))
+    Ok(FRAGMENT_BIO_BVECS.init(m, || BvecMempool::new(1))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {
@@ -627,7 +628,7 @@ type Reads<'s> = Scope<'s, Result<(), BchError>, waiter::Async>;
 
 pub(crate) type RetryPool = Mempool<RetryOwnedFut<'static>>;
 
-pub(crate) fn retry_pool() -> impl PinInit<RetryPool, BchError> {
+pub(crate) fn retry_pool() -> impl PinInit<RetryPool, Errno> {
     assert!(align_of::<RetryOwnedFut<'static>>() <= 8, "a retry's future, aligned past a kmalloc()'s");
     Mempool::new(1)
 }

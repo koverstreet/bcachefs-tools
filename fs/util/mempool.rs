@@ -18,7 +18,7 @@ use core::marker::PhantomData;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::{fence, Ordering};
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::os::kernel::HZ;
@@ -90,9 +90,9 @@ fn drain<A: AllocGfp>(alloc: &A, reserve: &mut Vec<Element>, layout: Layout) {
 impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
     /// @min_nr elements of @size bytes from @alloc, aligned as kmalloc()
     /// aligns them. Nothing to undo if it fails.
-    pub fn new_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, size: usize) -> impl PinInit<Self, BchError>
+    pub fn new_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, size: usize) -> impl PinInit<Self, Errno>
     where
-        BchError: From<E>,
+        Errno: From<E>,
     {
         Self::with_layout_in(alloc, min_nr, kv_layout(size))
     }
@@ -100,9 +100,9 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
     /// new_in(), of elements of @layout, as computed - failing, if that
     /// did: a pool of one type, from an allocator of it.
     pub fn with_layout_in<E>(alloc: impl PinInit<A, E>, min_nr: usize, layout: Result<Layout, AllocError>)
-        -> impl PinInit<Self, BchError>
+        -> impl PinInit<Self, Errno>
     where
-        BchError: From<E>,
+        Errno: From<E>,
     {
         pin_init!(Self {
             reserve <- new_lock!(Vec::with_capacity(min_nr)?, Volatile::new(0), "mempool"),
@@ -112,13 +112,13 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
             align: layout?.align(),
             alloc <- alloc,
             _t: PhantomData,
-        }? BchError)
-        .pin_chain(|pool| pool.fill())
+        }? Errno)
+        .pin_chain(|pool| Ok(pool.fill()?))
     }
 
     /// The reserve, of @min_nr elements, from the allocator it's made after:
     /// failing, those had go back with the pool's drop.
-    fn fill(self: Pin<&mut Self>) -> Result<(), BchError> {
+    fn fill(self: Pin<&mut Self>) -> Result<(), AllocError> {
         let layout = self.layout();
         for _ in 0..self.min_nr {
             let p = element_alloc(self.backing(), layout, Flags::empty(), self.tag()).ok_or(AllocError)?;
@@ -245,7 +245,7 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
 
 impl<T> Mempool<T> {
     /// mempool_init_kmalloc_pool(), of the port's allocator: of @T's.
-    pub fn new(min_nr: usize) -> impl PinInit<Self, BchError> {
+    pub fn new(min_nr: usize) -> impl PinInit<Self, Errno> {
         Self::with_size(min_nr, size_of::<T>())
     }
 }
@@ -253,7 +253,7 @@ impl<T> Mempool<T> {
 impl<T: ?Sized> Mempool<T> {
     /// new(), its elements @size bytes: a @T sized as it's made - or a @T's
     /// bytes.
-    pub fn with_size(min_nr: usize, size: usize) -> impl PinInit<Self, BchError> {
+    pub fn with_size(min_nr: usize, size: usize) -> impl PinInit<Self, Errno> {
         Self::new_in(Global, min_nr, size)
     }
 }
