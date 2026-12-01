@@ -225,14 +225,6 @@ pub type InodeRef = ARef<InodeInfo>;
 crate::is_inode!(InodeInfo { v }: Fs, super::new_inode::INODE_CACHE);
 
 impl InodeInfo {
-    /// # Safety
-    /// @vinode is one of ours, live for 'a: the VFS holds a reference on it,
-    /// or otherwise keeps it from eviction.
-    pub unsafe fn from_inode<'a>(vinode: *mut c::inode) -> &'a InodeInfo {
-        // SAFETY: the caller's; @v is first
-        unsafe { &*vinode.cast::<InodeInfo>() }
-    }
-
     /// @inum's, looked up in @t, the inode cache first.
     pub fn get_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<InodeRef, BchError> {
         Self::get_in(t, inum, Some(crate::here!()))
