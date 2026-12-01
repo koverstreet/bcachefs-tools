@@ -24,7 +24,7 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::Keys;
 use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
-use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
+use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data_structures::{dst_room::DstRoom, fast_list::{Listed, Slot}, list::ListLinks};
 use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups};
 use crate::format::{btree_node, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
@@ -290,14 +290,12 @@ pub struct NodeMeta {
     pub unpack_fn_len: u8,
 }
 
-pub type NodeKey = DstRoom<BkeyI, [u64; NODE_KEY_U64S]>;
-
-const NODE_KEY_U64S: usize = BKEY_U64S + BKEY_BTREE_PTR_VAL_U64s_MAX;
+pub type NodeKey = DstRoom<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
 
 /// A node's key, published: stored word by word with the node held for
 /// write, read with it held any way - and peeked at without it.
 #[repr(transparent)]
-pub struct PublishedKey([Volatile<u64>; NODE_KEY_U64S]);
+pub struct PublishedKey([Volatile<u64>; BKEY_BTREE_PTR_U64s_MAX]);
 
 /// A PublishedKey, as its node's write lock holder has it.
 #[repr(transparent)]

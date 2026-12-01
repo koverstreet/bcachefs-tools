@@ -5,14 +5,12 @@
 //! to the in-memory roots; and the reserve cache, as text.
 
 use core::ptr;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyV, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{BKEY_U64S, BkeyV, POS_MIN, SPOS_MAX};
 use crate::btree::interior::{reserve, BtreeAlloc, InteriorUpdate, NewNode};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::sort::build_aux_trees;
-use crate::btree::node::BtreeNode;
+use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::{PathIdx, Paths};
-use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
-use crate::data_structures::dst_room::DstRoom;
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError};
 use crate::format::{jset_entry_btree_root, BTREE_ID_NR_MAX, BkeyType, Btree, JsetEntry};
@@ -30,7 +28,7 @@ use pin_init::pin_data;
 #[repr(C)]
 #[derive(Default)]
 pub struct BtreeRoot {
-    pub key: DstRoom<BkeyI, [u64; BKEY_U64S + BKEY_BTREE_PTR_VAL_U64s_MAX]>,
+    pub key: NodeKey,
     pub level: u8,
     pub alive: u8,
 }

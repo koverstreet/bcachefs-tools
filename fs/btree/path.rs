@@ -9,7 +9,7 @@ use core::marker::PhantomData;
 use core::mem::{offset_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut, Index, IndexMut};
 use core::ptr::{self, NonNull};
-use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, BKEY_U64S, BkeyI, BkeyV};
+use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, BkeyI, BkeyV};
 use crate::btree::cache::{btree_id_level_to_text, OwnedNode};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeRef, BtreeTrans};
 use crate::btree::key_cache::{BkeyCached, EntryContents};
@@ -19,8 +19,7 @@ use crate::btree::node::keys::{Keys, KeysMut};
 use crate::btree::node::{BtreeNode, NodeContents, NodeKey, PublishedKey};
 use crate::btree::traverse::advance_to_pos;
 use crate::btree::update::BtreeInsertEntry;
-use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
-use crate::data_structures::{bitmap::Bitmap, dst_room::DstRoom};
+use crate::data_structures::bitmap::Bitmap;
 use crate::debug::{params::debug_check_iterators, trace::{events, TraceEvent}};
 use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
@@ -189,8 +188,6 @@ impl PathSnapshot {
         self.0.to_text(out, idx)
     }
 }
-
-pub(crate) type DownKey = DstRoom<BkeyI, [u64; BKEY_U64S + BKEY_BTREE_PTR_VAL_U64s_MAX]>;
 
 /// A transaction's path table, borrowed: one borrow at a time, by a bit in
 /// the transaction's flags - a RefCell's - so a Rust entry into the btree code

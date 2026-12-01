@@ -16,9 +16,9 @@ use crate::btree::interior::{check_topology as node_check_topology, root_alloc_f
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitFlags, TransAttempt};
 use crate::btree::journal_overlay::{self, shoot_down_journal_keys, BtreeAndJournalIter};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::BtreeNode;
+use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::node_scan::{btree_has_scanned_nodes, btree_node_is_stale, get_scanned_nodes};
-use crate::btree::path::{DownKey, LockedNode, NodePtr, PathIdx, Paths};
+use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::read::drop_keys_outside_node;
 use crate::btree::trans::BtreeTrans;
 use crate::c;
@@ -44,7 +44,7 @@ enum Repair {
 
 /// @b's key as a btree_ptr_v2 - a v1's converted - with its header and
 /// value's head as @f leaves them.
-fn btree_ptr_to_v2(b: Node<'_>, f: impl FnOnce(&mut Bkey, &mut BtreePtrV2)) -> DownKey {
+fn btree_ptr_to_v2(b: Node<'_>, f: impl FnOnce(&mut Bkey, &mut BtreePtrV2)) -> NodeKey {
     let contents = b.contents();
     let src = BkeySC::from(b.key());
     let val = src.val_bytes();
@@ -70,7 +70,7 @@ fn btree_ptr_to_v2(b: Node<'_>, f: impl FnOnce(&mut Bkey, &mut BtreePtrV2)) -> D
 
     f(&mut k, &mut v);
 
-    let mut dst = DownKey::default();
+    let mut dst = NodeKey::default();
     let (hdr, val) = plain_bytes_mut(dst.elems_mut()).split_at_mut(size_of::<Bkey>());
     let (head, rest) = val.split_at_mut(size_of::<BtreePtrV2>());
     hdr.copy_from_slice(plain_bytes(&k));

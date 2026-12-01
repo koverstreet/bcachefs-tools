@@ -6,7 +6,7 @@
 use core::ptr;
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::{BkeySC, BkeyV, BkeyVal};
-use crate::btree::interior::NodeKey;
+use crate::btree::node::NodeKey;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::path::Paths;

@@ -13,19 +13,18 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, SeqCst}};
 use crate::alloc::{capacity::DiskReserved, foreground::{OpenBucket, OpenBuckets}};
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyV};
+use crate::btree::bkey::{BkeyI, BkeyV};
 use crate::btree::cache::OwnedNode;
 use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitOpts, TransAttempt, Watermark};
-use crate::btree::node::BtreeNode;
+use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
 use crate::btree::FsBtree;
 use crate::c;
-use crate::data::extents_format::{BKEY_BTREE_PTR_U64s_MAX, BKEY_BTREE_PTR_VAL_U64s_MAX};
+use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data::keylist::Keylist;
 use crate::data::write::WriteFlags;
 use crate::data_structures::array_vec::ArrayVec;
-use crate::data_structures::dst_room::DstRoom;
 use crate::data_structures::fifo::FifoRead;
 use crate::data_structures::list::ListLinks;
 use crate::data_structures::ref_cell::RefCell;
@@ -79,7 +78,7 @@ pub(crate) use split_merge::{check_topology, check_topology_msg, foreground_mayb
 #[derive(Default, MaybeZeroable)]
 pub struct BtreeAlloc {
     pub ob: OpenBuckets,
-    pub k: DstRoom<BkeyI, [u64; BKEY_U64S + BKEY_BTREE_PTR_VAL_U64s_MAX]>,
+    pub k: NodeKey,
 }
 
 /* Maximum number of nodes we might need to allocate atomically: */
@@ -210,8 +209,6 @@ impl FsBtreeInteriorUpdates {
         self.work.queue(Own);
     }
 }
-
-type NodeKey = DstRoom<BkeyI, [u64; BKEY_U64S + BKEY_BTREE_PTR_VAL_U64s_MAX]>;
 
 fn node_key(b: LockedNode<'_, BtreeNode>) -> NodeKey {
     let mut key = NodeKey::default();

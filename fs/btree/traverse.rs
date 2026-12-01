@@ -13,8 +13,8 @@ use crate::btree::iter::{BtreeIterFlags, BtreeTrans, TransAttempt};
 use crate::btree::journal_overlay::BtreeAndJournalIter;
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::Keys;
-use crate::btree::node::BtreeNode;
-use crate::btree::path::{BtreePath, DownKey, KeyVal, LockedNode, NodePtr, PathIdx, Paths};
+use crate::btree::node::{BtreeNode, NodeKey};
+use crate::btree::path::{BtreePath, KeyVal, LockedNode, NodePtr, PathIdx, Paths};
 use crate::c;
 use crate::data::extents_format::BtreePtrV2;
 use crate::debug::trace::events;
@@ -180,19 +180,19 @@ fn bpos_in_btree_node_key(pos: Bpos, k: &BkeyI) -> bool {
 }
 
 /// @k: the key @dst was copied from.
-fn down_key_mem_ptr_reload(dst: &mut DownKey, k: BkeySC<'_>) {
+fn down_key_mem_ptr_reload(dst: &mut NodeKey, k: BkeySC<'_>) {
     if let Some(p) = k.arm::<BtreePtrV2>() {
         (&mut **dst).as_s().arm::<BtreePtrV2>().expect("a copy of a btree_ptr_v2")
             .v_mut().mem_ptr.set(p.v().mem_ptr.get());
     }
 }
 
-fn set_down_key(dst: &mut DownKey, k: BkeySC<'_>) {
+fn set_down_key(dst: &mut NodeKey, k: BkeySC<'_>) {
     dst.set_key(k);
     down_key_mem_ptr_reload(dst, k);
 }
 
-fn set_down_key_packed(dst: &mut DownKey, keys: &Keys<'_>, k: u16) {
+fn set_down_key_packed(dst: &mut NodeKey, keys: &Keys<'_>, k: u16) {
     let mut u = Bkey::new();
     let key = keys.disassemble(k, &mut u);
 
@@ -458,7 +458,7 @@ impl BtreeTrans<'_> {
     #[cold]
     #[inline(never)]
     fn node_iter_and_journal_peek(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
-                                  down: &mut DownKey, flags: BtreeIterFlags) -> Result<(), BchError>
+                                  down: &mut NodeKey, flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let fs = self.fs();
         let (level, pos) = (paths[idx].level() as usize, paths[idx].pos);

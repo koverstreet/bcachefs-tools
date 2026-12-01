@@ -14,8 +14,9 @@ use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC};
 use crate::btree::iter::{CommitOpts, TransAttempt};
 use crate::btree::locking::BtreeBkeyCachedCommon;
+use crate::btree::node::NodeKey;
 use crate::btree::path::{table_arrays, trans_paths_exit, trans_paths_init, BTREE_ITER_INITIAL,
-    BtreePath, BtreeTransPaths, DownKey, PathIdx, Paths};
+    BtreePath, BtreeTransPaths, PathIdx, Paths};
 use crate::btree::commit::CommitJournal;
 use crate::btree::trans_attempt::AttemptKey;
 use crate::btree::update::{BtreeInsertEntry, BtreeTransSubbuf, CommitHook};
@@ -210,7 +211,7 @@ pub struct BtreeTrans<'f> {
     pub extra_disk_res: Cell<u64>,
     pub extra_disk_res_replicas: Cell<u8>,
 
-    pub(crate) btree_path_down: RefCell<DownKey>,
+    pub(crate) btree_path_down: RefCell<NodeKey>,
 
     #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
     pub dep_map: crate::locking::LockdepMap,
