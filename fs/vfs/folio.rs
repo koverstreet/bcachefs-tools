@@ -9,10 +9,10 @@
 //! lock, lock_state()'s.
 
 use super::inode::InodeInfo;
-use crate::vfs::pagecache::{FolioSector, FolioState};
+use crate::vfs::pagecache::{bch_folio, FolioSector, FolioState};
 use crate::errcode::BchError;
 use crate::util::errno::Errno;
-use crate::locking::{ExclusiveGuard, SpinLockIrq};
+use crate::locking::{Exclusive, Held};
 use crate::os::folio;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::Relaxed;
@@ -48,7 +48,7 @@ impl Folio {
 
     /// Its bcachefs state, locked, if it has any.
     pub fn lock_state_if_any(&self) -> Option<FolioStateGuard<'_>> {
-        Some(FolioStateGuard { guard: self.private()?.state.lock(), sectors: self.nr_sectors() })
+        Some(FolioStateGuard(self.private()?.lock()))
     }
 
     /// Its bcachefs state, locked: its caller made it first. Panics if it
@@ -59,29 +59,26 @@ impl Folio {
 }
 
 /// A folio's bcachefs state, its lock held.
-pub struct FolioStateGuard<'a> {
-    guard:   ExclusiveGuard<'a, SpinLockIrq, FolioState>,
-    sectors: usize,
-}
+pub struct FolioStateGuard<'a>(Held<'a, bch_folio, Exclusive>);
 
 impl Deref for FolioStateGuard<'_> {
     type Target = FolioState;
 
     fn deref(&self) -> &FolioState {
-        &self.guard
+        self.0.head()
     }
 }
 
 impl DerefMut for FolioStateGuard<'_> {
     fn deref_mut(&mut self) -> &mut FolioState {
-        &mut self.guard
+        self.0.head_mut()
     }
 }
 
 impl FolioStateGuard<'_> {
-    /// s[], a sector of the folio each.
+    /// Its sectors, a sector of the folio each.
     pub fn sectors(&mut self) -> &mut [FolioSector] {
-        unsafe { core::slice::from_raw_parts_mut((&raw mut self.guard.s).cast(), self.sectors) }
+        &mut self.0.elems
     }
 }
 

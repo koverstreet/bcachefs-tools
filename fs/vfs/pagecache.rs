@@ -8,13 +8,11 @@
 #![allow(non_camel_case_types)]
 
 use core::cmp::{max, min};
-use core::alloc::Layout;
-use core::mem::{align_of, size_of};
 use core::borrow::Borrow;
 use core::ffi::c_void;
 use core::ops::{ControlFlow, Range};
-use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
+use pin_init::init;
 
 use cstruct_macros::{bitfield, bch_enum, vtable, BitfieldMembers, Fields, MaybeZeroable, TypeInfo};
 use kernel::page::PAGE_SHIFT;
@@ -30,10 +28,11 @@ use crate::fs::Fs;
 use crate::new_lock;
 use crate::snapshots::subvolume;
 use crate::locking::{Locked, MemallocFlags, SpinLockIrq};
-use crate::data_structures::inline_vec::InlineVec;
+use crate::data_structures::{dst_array::DstArray, inline_vec::InlineVec};
 use crate::types::CStatic;
-use crate::util::alloc::{init_at, kfree, kzalloc, KBox};
+use crate::util::alloc::{AllocError, KBox};
 use crate::util::errno::Errno;
+use crate::util::thin::ThinBox;
 use crate::util::refcount::SharedHold;
 use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioPrivate, FolioRef, FolioWriteback, FsMapping, VfsWriter, Wbc};
 use crate::os::kernel::PAGE_SECTORS_SHIFT;
@@ -113,25 +112,29 @@ pub const WRITEPAGE_BUF_BYTES: usize =
 
 /// A folio's sector state, under its bch_folio's lock: written by writeback
 /// completion with the folio unlocked, so the folio lock doesn't cover it.
-/// s[] has a sector of the folio each.
+/// The head of its sectors, a sector of the folio each.
 #[repr(C)]
 #[derive(MaybeZeroable, TypeInfo)]
 pub struct FolioState {
-    /* is s[] up to date with the btree? says nothing about the data */
+    /* are the sectors up to date with the btree? says nothing about the data */
     pub state_uptodate: bool,
-    /* the count s[].replicas_reserved is charged at, and released at */
+    /* the count the sectors' replicas_reserved is charged at, and released at */
     pub replicas_reserved_at: u8,
     /*
      * A foreground reservation fell back: writeback shouldn't insist on the
      * inode's count - see Folio::reserve_writeback().
      */
     pub reserved_degraded: bool,
-    pub s: [FolioSector; 0],
 }
 
+/// A folio's bcachefs state: what's published, its holds and its read's,
+/// then its sectors', under the lock - as long as the folio, a sector each.
+pub type bch_folio = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>, FolioShared>;
+
+/// What of a folio's state is read and written with its lock not held.
 #[repr(C)]
-#[derive(Fields, MaybeZeroable, TypeInfo)]
-pub struct bch_folio {
+#[derive(Fields)]
+pub struct FolioShared {
     pub writeback: SharedHold<FolioWriteback<InodeInfo>>,
     pub reads: SharedHold<FolioGuard<'static>>,
     /* the read's window handed out all of the folio from read_from on */
@@ -145,7 +148,6 @@ pub struct bch_folio {
      * or read the rest.
      */
     pub partially_uptodate: AtomicU16,
-    pub state: Locked<SpinLockIrq, FolioState>,
 }
 
 #[cstruct_macros::incoherent]
@@ -267,18 +269,17 @@ impl FolioSector {
     }
 }
 
-/// A folio's, with s[] - a sector of the folio each - after it.
 impl FolioPrivate for bch_folio {
-    fn alloc(size: usize) -> Option<NonNull<Self>> {
-        let layout = Layout::from_size_align(Self::alloc_size(size), align_of::<Self>()).ok()?;
-        let s = kzalloc::<Self>(layout).ok()?.cast::<Self>();
-        let state = FolioState { state_uptodate: false, replicas_reserved_at: 0, reserved_degraded: false, s: [] };
-        let Ok(()) = unsafe { init_at(new_lock!(state), &raw mut (*s.as_ptr()).state) };
-        Some(s)
-    }
-
-    unsafe fn free(p: NonNull<Self>, size: usize) {
-        unsafe { kfree(p.cast(), Layout::from_size_align_unchecked(Self::alloc_size(size), align_of::<Self>())) }
+    fn alloc(size: usize) -> Option<ThinBox<Self>> {
+        let shared = FolioShared {
+            writeback:          SharedHold::new(),
+            reads:              SharedHold::new(),
+            read_covered:       AtomicBool::new(false),
+            read_failed:        AtomicBool::new(false),
+            partially_uptodate: AtomicU16::new(0),
+        };
+        let state = init!(FolioState { state_uptodate: false, replicas_reserved_at: 0, reserved_degraded: false }? AllocError);
+        ThinBox::pin_init(size >> 9, new_lock!(<- DstArray::new(state), shared, "bch_folio.state")).ok()
     }
 
     /// Uptodate if the window covered it and no extent's read of it failed.
@@ -290,12 +291,6 @@ impl FolioPrivate for bch_folio {
             self.partially_uptodate.store(0, Relaxed);
         }
         uptodate
-    }
-}
-
-impl bch_folio {
-    fn alloc_size(folio_size: usize) -> usize {
-        size_of::<Self>() + size_of::<FolioSector>() * (folio_size >> 9)
     }
 }
 

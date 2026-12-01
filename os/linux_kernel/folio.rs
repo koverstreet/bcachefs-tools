@@ -40,7 +40,8 @@ use crate::os::ops::from_raw;
 use crate::os::super_block::IsInode;
 use crate::os::bio::FolioHold;
 use crate::types::CStatic;
-use crate::util::{alloc::KBox, ffi::Opaque, place::Path, refcount::SharedHold, vstructs::NonZeroWord};
+use crate::util::{alloc::KBox, ffi::Opaque, place::Path, refcount::SharedHold, thin::{ThinBox, ThinRef},
+    vstructs::{NonZeroWord, SelfSized}};
 use core::borrow::Borrow;
 use core::cell::Cell;
 use core::cmp::Ordering;
@@ -51,16 +52,12 @@ use core::ops::{ControlFlow, Deref};
 use core::ptr::NonNull;
 use kernel::page::PAGE_SHIFT;
 
-/// A folio's private data: made for a folio of a size, and freed knowing it -
-/// a folio's size doesn't change while it has private data, which is
-/// released before a split.
-pub trait FolioPrivate: Sized {
+/// A folio's private data: made for a folio of a size - a SelfSized DST, say,
+/// as long as its sectors - held by the folio as a ThinBox's address, and
+/// freed as one.
+pub trait FolioPrivate: SelfSized {
     /// One for a folio of @size bytes; None if it can't be allocated.
-    fn alloc(size: usize) -> Option<NonNull<Self>>;
-
-    /// # Safety
-    /// @p is alloc(@size)'s, and nothing else has it.
-    unsafe fn free(p: NonNull<Self>, size: usize);
+    fn alloc(size: usize) -> Option<ThinBox<Self>>;
 
     /// A read's last count put, its folio still locked: whether it's
     /// uptodate.
@@ -186,7 +183,8 @@ impl<A: AddressSpaceOps> Folio<A> {
     /// Its private data, if it has any.
     pub fn private(&self) -> Option<&A::Private> {
         let p = NonNull::new(unsafe { c::folio_get_private(self.as_ptr()) })?;
-        Some(unsafe { p.cast::<A::Private>().as_ref() })
+        // create_private()'s ThinBox, till free_private()
+        Some(unsafe { ThinRef::<A::Private>::from_raw(p.cast()) }.get())
     }
 
     /// Its private data, if it has any, detached and freed.
@@ -196,7 +194,7 @@ impl<A: AddressSpaceOps> Folio<A> {
     /// it as what every borrow of it is of.
     unsafe fn free_private(&self) {
         if let Some(p) = NonNull::new(unsafe { c::folio_detach_private(self.as_ptr()) }) {
-            unsafe { A::Private::free(p.cast(), self.size()) }
+            drop(unsafe { ThinBox::<A::Private>::from_raw(p.cast()) })
         }
     }
 }
@@ -221,11 +219,9 @@ impl<A: AddressSpaceOps> FolioLocked<A> {
         if let Some(p) = self.private() {
             return Some(p);
         }
-        let p = A::Private::alloc(self.size())?;
-        unsafe {
-            c::folio_attach_private(self.as_ptr(), p.as_ptr().cast());
-            Some(p.as_ref())
-        }
+        let p = ThinBox::into_raw(A::Private::alloc(self.size())?);
+        unsafe { c::folio_attach_private(self.as_ptr(), p.as_ptr().cast()) };
+        self.private()
     }
 }
 
@@ -395,13 +391,14 @@ mod sealed {
 impl<A> sealed::Hold for FolioGuard<'static, A> {}
 impl<A> sealed::Hold for FolioWriteback<A> {}
 
-/// A read's, at reads: ended uptodate as FolioPrivate::read_ended() says.
+/// A read's, at its published reads: ended uptodate as
+/// FolioPrivate::read_ended() says.
 impl<A: AddressSpaceOps + 'static> Hold<A> for FolioGuard<'static, A>
 where
-    crate::field!(reads): Path<A::Private, To = SharedHold<Self>>,
+    crate::field!(published.reads): Path<A::Private, To = SharedHold<Self>>,
 {
     fn shared(p: &A::Private) -> &SharedHold<Self> {
-        <crate::field!(reads)>::get(p)
+        <crate::field!(published.reads)>::get(p)
     }
 
     fn end(p: &A::Private, hold: Option<Self>) {
@@ -414,10 +411,10 @@ where
 
 impl<A: AddressSpaceOps> Hold<A> for FolioWriteback<A>
 where
-    crate::field!(writeback): Path<A::Private, To = SharedHold<Self>>,
+    crate::field!(published.writeback): Path<A::Private, To = SharedHold<Self>>,
 {
     fn shared(p: &A::Private) -> &SharedHold<Self> {
-        <crate::field!(writeback)>::get(p)
+        <crate::field!(published.writeback)>::get(p)
     }
 }
 
@@ -898,7 +895,7 @@ crate::vfs_ops! {
     // What write_begin() leaves write_end() of the write, in *@fsdata
     type FsData;
     // Its folios' private data
-    type Private: FolioPrivate;
+    type Private: ?Sized + FolioPrivate;
 
     /// @folio's data read in; its lock, the VFS's, given up either way.
     fn read_folio(_file: *mut c::file, folio: FolioGuard<'_, Self>) -> Result<(), Self::Error>;

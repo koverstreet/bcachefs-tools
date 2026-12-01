@@ -169,7 +169,7 @@ macro_rules! vfs_ops {
         $(#[$tm:meta])*
         $vis:vis trait $Trait:ident $(: $sup:ident $(+ $sups:ident)*)? for $Ops:ty,
             $VTable:ident<$P:ident: $Bound:path> = $Impl:ty $(, |$o:ident| $init:block)?;
-        $( type $Assoc:ident $(: $AssocBound:path)? $(= $AssocDefault:ty)?; )*
+        $( type $Assoc:ident $(: $(?$Relax:ident +)? $AssocBound:path)? $(= $AssocDefault:ty)?; )*
         $( const $Const:ident: $ConstTy:ty = $ConstV:expr; )*
         $( $(#[doc = $doc:expr])* $(#[cfg($cfg:meta)])*
            fn $name:ident ( $(&self = $sa:ident ,)? $($arg:ident : $ty:ty),* $(,)? )
@@ -183,7 +183,7 @@ macro_rules! vfs_ops {
     ) => { $crate::paste! {
         $(#[$tm])*
         $vis trait $Trait: Sized + 'static $(+ $sup $(+ $sups)*)? {
-            $( type $Assoc $(: $AssocBound)? $(= $AssocDefault)?; )*
+            $( type $Assoc $(: $(?$Relax +)? $AssocBound)? $(= $AssocDefault)?; )*
             $( const $Const: $ConstTy = $ConstV; )*
             $(
                 $(#[cfg($cfg)])*
