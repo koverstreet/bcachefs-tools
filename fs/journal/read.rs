@@ -1350,7 +1350,47 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
 
     let mut state = read.lock();
 
-    let mut info = match newest_flush(fs, state.entries)? {
+    /*
+     * If the per-device bsearch fast path was used, it may legitimately
+     * have gaps in any single device's bucket_seq (multi-device with
+     * replication: seqs that went to other devices), so the only valid
+     * place to verify completeness is here, against the union of all
+     * devices' entries. If anything's missing - or there's no flush entry
+     * - fall back to a full per-device read, before using any of it.
+     */
+    let read_whole = |newest: &Newest, entries: &JournalEntries| match newest {
+        Newest::Nothing         => true,
+        Newest::NoFlush { .. }  => false,
+        Newest::Flush(info)     => {
+            let need_from = match fs.opts.journal_rewind.get() {
+                0       => info.last_seq,
+                rewind  => info.last_seq.min(rewind),
+            };
+            !journal_has_any_missing(fs, entries, need_from, info.replay_end)
+        }
+    };
+
+    let mut newest = newest_flush(fs, state.entries)?;
+    if bsearch_used && !read_whole(&newest, state.entries) {
+        /*
+         * Re-read every journal bucket on every member device that could
+         * have used the bsearch fast path (nr > 32), in parallel, each
+         * device's reader skipping bsearch for the peek-every-bucket
+         * path. entry_add() dedupes by genradix slot so re-adding seqs
+         * the initial round already found is a no-op.
+         */
+        drop(state);
+        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() > 32 && wanted(ca), false)?, true)?;
+        state = read.lock();
+
+        /* newest_flush() marked what's past the flush entry it chose: it may not be the newest now */
+        for i in state.entries.slots_mut().flatten() {
+            i.ignore_blacklisted = false;
+        }
+        newest = newest_flush(fs, state.entries)?;
+    }
+
+    let mut info = match newest {
         Newest::Nothing => {
             fs.log().info(message!("journal read done, but no entries found"));
             return Ok(JournalStartInfo::default());
@@ -1416,27 +1456,6 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
                          "found blacklisted journal entry {}", seq)?;
             i.ignore_blacklisted = true;
         }
-    }
-
-    /*
-     * If the per-device bsearch fast path was used, it may legitimately
-     * have gaps in any single device's bucket_seq (multi-device with
-     * replication: seqs that went to other devices), so the only valid
-     * place to verify completeness is here, against the union of all
-     * devices' entries. If anything's missing, fall back to a full
-     * per-device read before erroring.
-     */
-    if bsearch_used && journal_has_any_missing(fs, state.entries, drop_before, info.replay_end) {
-        /*
-         * Re-read every journal bucket on every member device that could
-         * have used the bsearch fast path (nr > 32), in parallel, each
-         * device's reader skipping bsearch for the peek-every-bucket
-         * path. entry_add() dedupes by genradix slot so re-adding seqs
-         * the initial round already found is a no-op.
-         */
-        drop(state);
-        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() > 32 && wanted(ca), false)?, true)?;
-        state = read.lock();
     }
 
     journal_check_for_missing(fs, state.entries, drop_before, info.replay_end)?;
