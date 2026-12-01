@@ -54,7 +54,7 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::fs::{Dev, FsFlag, Fs};
+use crate::fs::{Dev, FsFlag, Fs, StateLock};
 use crate::alloc::accounting;
 use crate::alloc::accounting_mem::MarkHeld;
 use crate::alloc::background::alloc_to_v4;
@@ -138,7 +138,7 @@ pub struct FsCopygc {
     #[late(Workqueue::new(c"bcachefs_copygc",
                           WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::UNBOUND, 1),
            ENOMEM_fs_other_alloc)]
-    pub wq: Late<Workqueue>,
+    pub wq: Late<Workqueue, StateLock>,
 }
 
 // ── Buckets in flight ────────────────────────────────────────────────────

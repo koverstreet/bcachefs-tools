@@ -59,7 +59,7 @@ use crate::util::log::{Log, LogLevel};
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::place::{PlacedDrop, Placed};
 use crate::util::rcu::{read_lock, RcuPtrWriter};
-use crate::util::late::Late;
+use crate::util::late::{Late, LateLock};
 use core::ffi::CStr;
 use core::ops::AsyncFnOnce;
 use core::pin::Pin;
@@ -111,6 +111,18 @@ pub struct StateLockRead<'a> {
 pub struct StateLockWrite<'a> {
     fs:     &'a Fs,
     _guard: ExclusiveGuard<'a, RwSem, (), (), Exclusive, crate::at!(Fs.state_lock)>,
+}
+
+/// A Late made under state_lock: as the filesystem goes read-write.
+pub enum StateLock {}
+impl LateLock for StateLock {
+    type Guard<'a> = StateLockWrite<'a>;
+}
+
+/// A Late made under sb_lock: a compression type's, first wanted.
+pub enum SbLock {}
+impl LateLock for SbLock {
+    type Guard<'a> = SbLockGuard<'a>;
 }
 
 /// Its guard: what state_lock covers is had through it.
@@ -380,10 +392,10 @@ pub struct Fs {
      * draining, such as read-only transition.
      */
     #[late(Workqueue::new(c"bcachefs_write_ref", WqFlags::FREEZABLE | WqFlags::PERCPU, 0), ENOMEM_fs_other_alloc)]
-    pub write_ref_wq: Late<Workqueue>,
+    pub write_ref_wq: Late<Workqueue, StateLock>,
 
     #[late(Workqueue::new(c"bcachefs_promotes", WqFlags::FREEZABLE | WqFlags::PERCPU, 2), ENOMEM_fs_other_alloc)]
-    pub promote_wq: Late<Workqueue>,
+    pub promote_wq: Late<Workqueue, StateLock>,
     /* Promotes in flight, against their limit: data/promote.rs */
     pub promotes_in_flight: core::sync::atomic::AtomicU32,
 
@@ -397,12 +409,12 @@ pub struct Fs {
     #[late(Workqueue::new(c"bcachefs",
                           WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::UNBOUND, 512),
            ENOMEM_fs_other_alloc)]
-    pub btree_update_wq: Late<Workqueue>,
+    pub btree_update_wq: Late<Workqueue, StateLock>,
     #[pin]
     #[init(crate::data::read::retry_pool(), ENOMEM_fs_other_alloc)]
     pub(crate) read_retry_pool: crate::data::read::RetryPool,
     #[late(BioSet::new(1), ENOMEM_bio_write_init)]
-    pub(crate) bio_write: Late<BioSet<Bio<crate::data::write::ExtentBuf>>>,
+    pub(crate) bio_write: Late<BioSet<Bio<crate::data::write::ExtentBuf>>, StateLock>,
     #[pin]
     // for the largest btree node or extent
     #[init(crate::os::bio::pages::BouncePool::new(options.btree_node_size.max(options.encoded_extent_max) as usize),

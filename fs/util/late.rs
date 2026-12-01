@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Late<T, L>: a filesystem's, made after it is - when it goes read-write, or
-//! a compression type is first wanted - or a module's static, made at its
-//! init (ModuleInit); in place and with C's layout: T says
-//! whether it's been made, as a pointer's null or a mempool's elements do, so
-//! there's no flag for C to see. Published, as LockedBy's published half is:
-//! anyone's to read, made under lock L. Using it before it's made panics; that
-//! nothing does is the code around it's to guarantee, as it was C's.
+//! Late<T, L>: made after its owner, under lock L - a filesystem's when it goes
+//! read-write, or a compression type is first wanted (fs.rs's StateLock,
+//! SbLock) - or a module's static, made at its init (ModuleInit); in place and
+//! with C's layout: T says whether it's been made, as a pointer's null or a
+//! mempool's elements do, so there's no flag for C to see. Published, as
+//! LockedBy's published half is: anyone's to read, made under lock L. Using it
+//! before it's made panics; that nothing does is the code around it's to
+//! guarantee, as it was C's.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
-use crate::fs::{SbLockGuard, StateLockWrite};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::alloc::init_at;
 use pin_init::{PinInit, Zeroable};
@@ -33,16 +33,6 @@ pub trait LateLock {
     type Guard<'a>;
 }
 
-pub enum StateLock {}
-impl LateLock for StateLock {
-    type Guard<'a> = StateLockWrite<'a>;
-}
-
-pub enum SbLock {}
-impl LateLock for SbLock {
-    type Guard<'a> = SbLockGuard<'a>;
-}
-
 /// A module's static: made at module init, as nothing else of ours runs, and
 /// dropped at its exit - exit().
 pub enum ModuleInit {}
@@ -51,7 +41,7 @@ impl LateLock for ModuleInit {
 }
 
 #[repr(transparent)]
-pub struct Late<T: LateInit, L: LateLock = StateLock>(UnsafeCell<T>, PhantomData<L>);
+pub struct Late<T: LateInit, L: LateLock>(UnsafeCell<T>, PhantomData<L>);
 
 unsafe impl<T: LateInit + Sync, L: LateLock> Sync for Late<T, L> {}
 unsafe impl<T: LateInit + Send, L: LateLock> Send for Late<T, L> {}

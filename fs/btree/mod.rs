@@ -56,7 +56,7 @@ use crate::btree::write_buffer::{FsBtreeWriteBuffer, WbBtree};
 #[cfg(feature = "std")]
 use crate::errcode::{BchError, Errcode};
 use crate::format::{btree_node, BkeyType, Btree, BtreeFlags};
-use crate::fs::Fs;
+use crate::fs::{Fs, StateLock};
 use crate::journal::journal::JournalEntryRes;
 use crate::new_lock;
 use crate::opts::Opts;
@@ -108,7 +108,7 @@ pub struct FsBtree {
     #[late(Workqueue::new(c"bcachefs_btree_write_complete",
                           WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::PERCPU, 1),
            ENOMEM_fs_other_alloc)]
-    pub write_complete_wq: Late<Workqueue>,
+    pub write_complete_wq: Late<Workqueue, StateLock>,
 
     pub root_journal_res: JournalEntryRes,
 
@@ -147,9 +147,9 @@ pub struct FsBtree {
     #[late(Workqueue::new(c"bcachefs_wb_flush",
                           WqFlags::UNBOUND | WqFlags::MEM_RECLAIM | WqFlags::FREEZABLE, 0),
            ENOMEM_fs_other_alloc)]
-    pub write_buffer_wq: Late<Workqueue>,
+    pub write_buffer_wq: Late<Workqueue, StateLock>,
     #[late(Workqueue::new(c"bcachefs_wb_flush_shard", WqFlags::UNBOUND | WqFlags::MEM_RECLAIM, 0), ENOMEM_fs_other_alloc)]
-    pub write_buffer_shard_wq: Late<Workqueue>,
+    pub write_buffer_shard_wq: Late<Workqueue, StateLock>,
     /*
      * Sync flushers (btree_write_buffer_flush_seq) wake the per-btree
      * flush_works and then wait here for the worker to drain pins past

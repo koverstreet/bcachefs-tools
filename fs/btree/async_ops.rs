@@ -13,7 +13,7 @@ use crate::data::write::WriteFlags;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Registration};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree};
-use crate::fs::{Fs, FsFlag as Flag, WriteRef};
+use crate::fs::{Fs, FsFlag as Flag, StateLock, WriteRef};
 use crate::init::passes::RecoveryPass;
 use crate::locking::{Locked, MemallocFlags, Mutex};
 use crate::new_lock;
@@ -120,7 +120,7 @@ pub struct AsyncOps {
     running: AtomicU32,
     running_done: EventCount,
     #[late(Workqueue::new(c"btree_node_rewrite", WqFlags::PERCPU, 0), ENOMEM_btree_interior_update_worker_init)]
-    worker: Late<Workqueue>,
+    worker: Late<Workqueue, StateLock>,
 }
 
 impl AsyncOps {

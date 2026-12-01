@@ -47,13 +47,13 @@ use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::format::{CompressionOpt as opts, Bpos, CompressionType, SbFeatures, CompressionOpt_arms};
 use crate::errcode::{Errcode as e, BchError, ZSTD_ERRS};
-use crate::{message, btree_trans, fs::{Fs, SbLockGuard}, fsck_err};
+use crate::{message, btree_trans, fs::{Fs, SbLock, SbLockGuard}, fsck_err};
 use crate::init::error::{count_fsck_err, id};
 use crate::sb::errors::decompress_sb_err;
 use crate::os::kernel::{unlikely, READ, WRITE};
 use crate::os::bio::{BioRange, Mapped};
 use crate::util::{alloc::Box,
-                  late::{Late, SbLock}, mempool::Mempool,
+                  late::Late, mempool::Mempool,
                   volatile::{Out, VolatileSlice}, Printbuf, ToText};
 use crate::os::compress::{lz4, zlib, zstd};
 use core::mem::MaybeUninit;

@@ -34,6 +34,7 @@ use crate::errcode::Errcode;
 use crate::vfs::{inode::InodeInfo, pagecache::{FolioSector, WRITEPAGE_BUF_BYTES}};
 use crate::os::{workqueue::{Workqueue, WqFlags}, bio::BioSet};
 use crate::util::{late::Late, mempool::Mempool};
+use crate::fs::StateLock;
 use cstruct_macros::{MaybeZeroable, Init, Late, TypeInfo};
 use pin_init::pin_data;
 
@@ -50,11 +51,11 @@ pub struct FsVfs {
     pub(crate) inode_cache: crate::vfs::inode_cache::InodeCache,
 
     #[late(BioSet::new(1), ENOMEM_nocow_flush_bioset_init)]
-    pub nocow_flush_bioset: Late<BioSet<crate::data::dev_bio::DevBio>>,
+    pub nocow_flush_bioset: Late<BioSet<crate::data::dev_bio::DevBio>, StateLock>,
     #[late(Mempool::with_size(4, WRITEPAGE_BUF_BYTES), ENOMEM_writepage_buf_pool_init)]
-    pub writepage_buf_pool: Late<Mempool<[FolioSector]>>,
+    pub writepage_buf_pool: Late<Mempool<[FolioSector]>, StateLock>,
     #[late(Workqueue::new(c"bcachefs_vfs_writeback",
                           WqFlags::MEM_RECLAIM | WqFlags::FREEZABLE | WqFlags::UNBOUND, 1),
            ENOMEM_fs_other_alloc)]
-    pub writeback_wq: Late<Workqueue>,
+    pub writeback_wq: Late<Workqueue, StateLock>,
 }

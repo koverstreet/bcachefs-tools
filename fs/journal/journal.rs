@@ -130,7 +130,7 @@ use crate::data_structures::{bitmap::AtomicBitflags, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError, Errcode};
 use crate::format::{DataType, Jset, JsetEntry, JsetEntryType, SbFeature};
-use crate::fs::Fs;
+use crate::fs::{Fs, StateLock};
 use crate::init::recovery::NotRw;
 use crate::journal::buckets::drop_retired;
 use crate::journal::entries::EntryWriter;
@@ -554,11 +554,11 @@ nest! {
         #[late(Workqueue::new(c"bcachefs_journal",
                               WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::PERCPU, 512),
                ENOMEM_fs_other_alloc)]
-        pub wq: Late<Workqueue>,
+        pub wq: Late<Workqueue, StateLock>,
         #[late(Workqueue::new(c"bcachefs_journal_discard",
                               WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::UNBOUND | WqFlags::MEM_RECLAIM, 512),
                ENOMEM_fs_other_alloc)]
-        pub discard_wq: Late<Workqueue>,
+        pub discard_wq: Late<Workqueue, StateLock>,
 
         pub flushing_seq: AtomicI64,
         /* each write's ref, held to the end of write_done() - past waking its

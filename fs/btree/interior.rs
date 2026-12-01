@@ -31,7 +31,7 @@ use crate::data_structures::ref_cell::RefCell;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree, Deleted, JSET_KEYS_U64s, JsetEntryType, Level,
     REPLICAS_MAX};
-use crate::fs::{Fs, FsFlag};
+use crate::fs::{Fs, FsFlag, StateLock};
 use crate::journal::{entries::{EntryWriter, NoRoom}, journal::JournalFlag, pins::Pin};
 use crate::locking::six::SixLockType::SIX_LOCK_intent;
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Mutex, RwSem,
@@ -180,7 +180,7 @@ fn write_blocked<'a>(b: &'a BtreeNode, slot: u8, updates: &'a mut UpdatesGuard<'
 #[derive(MaybeZeroable, TypeInfo, Init, Late)]
 pub struct FsBtreeInteriorUpdates {
     #[late(Mempool::new(1), ENOMEM_btree_interior_update_pool_init)]
-    pub(crate) pool: Late<Mempool<BtreeUpdate>>,
+    pub(crate) pool: Late<Mempool<BtreeUpdate>, StateLock>,
     #[pin]
     #[init(new_lock!(Updates::default(), (), "&c->btree.interior_updates.lock"))]
     lock: Placed<Locked<Mutex, Updates>, UpdatesLockAt>,
@@ -195,7 +195,7 @@ pub struct FsBtreeInteriorUpdates {
     pub wait: EventCount,
 
     #[late(Workqueue::new(c"btree_update", WqFlags::UNBOUND | WqFlags::MEM_RECLAIM, 8), ENOMEM_btree_interior_update_worker_init)]
-    pub worker: Late<Workqueue>,
+    pub worker: Late<Workqueue, StateLock>,
     #[pin]
     pub(crate) work: ReffedWork<updates_work, OnQueue<crate::field!(worker)>>,
 }

@@ -20,7 +20,7 @@ use crate::data::dev_bio::DevBio;
 use crate::data::write::WriteFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{DataType, JOURNAL_BUCKETS_MIN, Sb, SbFeature, SbFieldJournal, SbFieldJournalV2};
-use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
+use crate::fs::{Dev, Fs, FsFlag, SbLockGuard, StateLock};
 use crate::journal::journal::{Journal, JournalGuard, JournalLockAt};
 use crate::journal::reclaim::{discard_work, JournalSpaceFrom};
 use crate::journal::sb::buckets_to_sb;
@@ -61,7 +61,7 @@ pub struct JournalDevice {
      * submit time and free on completion; the pool size bounds the
      * mempool reserve, not in-flight depth.
      */
-    pub bio_set: Late<BioSet<DevBio>>,
+    pub bio_set: Late<BioSet<DevBio>, StateLock>,
 
     #[pin]
     #[init(new_lock!((), "&ca->journal.discard_lock"))]

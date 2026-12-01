@@ -237,7 +237,7 @@ use crate::debug::sysfs::{DEV_GROUPS, DevDir};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, BKEY_PTRS_MAX, DataType, MemberInitialized, MemberState,
     MetadataVersion, Sb, SbCompat, SbFeatures, SbLayout};
-use crate::fs::{Fs, FsFlag, StateLockWrite};
+use crate::fs::{Fs, FsFlag, StateLock, StateLockWrite};
 use crate::init::error::io_error_work;
 use crate::journal::buckets::{self, JournalDevice};
 use crate::locking::{Guard as _, Locked, LockedBy, MemallocFlags, Mutex};
@@ -452,7 +452,7 @@ pub struct Dev {
     pub prev_journal_sector: Volatile<u64>,
 
     /// The bios of writes' replicas on it: write_replicas.rs's
-    pub(crate) write_clones: Late<BioSet<DevBio>>,
+    pub(crate) write_clones: Late<BioSet<DevBio>, StateLock>,
 
     #[pin]
     pub(crate) io_error_work: ReffedWork<io_error_work, crate::field!(ref_outer)>,
