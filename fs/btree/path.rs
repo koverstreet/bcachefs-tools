@@ -369,13 +369,13 @@ impl Deref for Paths<'_> {
     type Target = [BtreePath];
 
     fn deref(&self) -> &[BtreePath] {
-        unsafe { &*self.table }
+        self.arrays().paths
     }
 }
 
 impl DerefMut for Paths<'_> {
     fn deref_mut(&mut self) -> &mut [BtreePath] {
-        unsafe { &mut *self.table }
+        self.arrays_mut().paths
     }
 }
 
@@ -612,49 +612,63 @@ pub(in crate::btree) struct PathsUpdates<'a, 't> {
     pub(in crate::btree) updates: &'a mut [BtreeInsertEntry],
 }
 
+/// A path table's arrays, where TableLayout has them for as many paths as
+/// there are: the sorted list's room, and room for an update per path.
+struct Arrays<'a> {
+    paths:   &'a [BtreePath],
+    sorted:  &'a [PathIdx],
+    updates: &'a [BtreeInsertEntry],
+}
+
+struct ArraysMut<'a> {
+    paths:     &'a mut [BtreePath],
+    allocated: &'a mut Bitmap,
+    sorted:    &'a mut [PathIdx],
+    updates:   &'a mut [BtreeInsertEntry],
+}
+
 impl<'t> Paths<'t> {
-    /// The table's allocated bitmap's words and its sorted list's room, where
-    /// TableLayout has them for as many paths as there are. Not its updates:
-    /// paths_and_updates() lends those out beside the paths.
-    fn lists(&self) -> (&[usize], &[PathIdx]) {
+    fn arrays(&self) -> Arrays<'_> {
         let nr = self.table.len();
-        let (allocated, sorted, _) = table_arrays(self.table.cast(), nr);
+        let (_, sorted, updates) = table_arrays(self.table.cast(), nr);
         unsafe {
-            (core::slice::from_raw_parts(allocated.cast(), bits_to_longs(nr)),
-             core::slice::from_raw_parts(sorted, nr + 4))
+            Arrays {
+                paths:   &*self.table,
+                sorted:  core::slice::from_raw_parts(sorted, nr + 4),
+                updates: core::slice::from_raw_parts(updates, nr),
+            }
         }
     }
 
-    /// lists(), to edit.
-    fn lists_mut(&mut self) -> (&mut [usize], &mut [PathIdx]) {
+    fn arrays_mut(&mut self) -> ArraysMut<'_> {
         let nr = self.table.len();
-        let (allocated, sorted, _) = table_arrays(self.table.cast(), nr);
+        let (allocated, sorted, updates) = table_arrays(self.table.cast(), nr);
         unsafe {
-            (core::slice::from_raw_parts_mut(allocated.cast(), bits_to_longs(nr)),
-             core::slice::from_raw_parts_mut(sorted, nr + 4))
+            ArraysMut {
+                paths:     &mut *self.table,
+                allocated: Bitmap::from_words_mut(core::slice::from_raw_parts_mut(allocated, bits_to_longs(nr))),
+                sorted:    core::slice::from_raw_parts_mut(sorted, nr + 4),
+                updates:   core::slice::from_raw_parts_mut(updates, nr),
+            }
         }
-    }
-
-    /// All the room for updates: one per path.
-    fn updates_buf(&mut self) -> &mut [BtreeInsertEntry] {
-        let (_, _, updates) = table_arrays(self.table.cast(), self.table.len());
-        unsafe { core::slice::from_raw_parts_mut(updates, self.table.len()) }
     }
 
     pub(crate) fn sorted(&self) -> &[PathIdx] {
-        &self.lists().1[..self.trans.nr_sorted.get() as usize]
+        &self.arrays().sorted[..self.trans.nr_sorted.get() as usize]
     }
 
     /// All of the array: longer than the list, for list_add() to insert into.
     fn sorted_buf(&mut self) -> &mut [PathIdx] {
-        self.lists_mut().1
+        self.arrays_mut().sorted
     }
 
     /// The key updates queued: trans_for_each_update(). They're in the
     /// table's allocation, after the paths - growing moves them, and the
     /// transaction beginning drops them, both with the table borrowed mutably.
     pub(crate) fn updates(&self) -> &[BtreeInsertEntry] {
-        unsafe { self.trans.updates_unguarded() }
+        let (updates, nr) = (self.arrays().updates, self.trans.nr_updates.get() as usize);
+        invariant!(nr <= updates.len());
+        &updates[..nr]
     }
 
     /// updates(), each with its key: in the transaction's memory while it's
@@ -665,7 +679,7 @@ impl<'t> Paths<'t> {
 
     pub(crate) fn update_mut(&mut self, i: usize) -> &mut BtreeInsertEntry {
         let nr = self.trans.nr_updates.get() as usize;
-        &mut self.updates_buf()[..nr][i]
+        &mut self.arrays_mut().updates[..nr][i]
     }
 
     /// @n queued at @i, the updates from @i on moved up one: there's room for
@@ -675,7 +689,7 @@ impl<'t> Paths<'t> {
         let nr = t.nr_updates.get() as usize;
         assert!(i <= nr, "queueing update {i} of {nr}");
         assert!(nr < t.nr_paths.get() as usize, "{nr} updates queued, and {} paths", t.nr_paths.get());
-        let updates = self.updates_buf();
+        let updates = self.arrays_mut().updates;
         updates.copy_within(i..nr, i + 1);
         updates[i] = n;
         t.nr_updates.set(t.nr_updates.get() + 1);
@@ -683,20 +697,19 @@ impl<'t> Paths<'t> {
     }
 
     pub(in crate::btree) fn paths_and_updates(&mut self) -> PathsUpdates<'_, 't> {
-        let (_, _, updates) = table_arrays(self.table.cast(), self.table.len());
         let nr = self.trans.nr_updates.get() as usize;
-        PathsUpdates { paths: self, updates: unsafe { core::slice::from_raw_parts_mut(updates, nr) } }
-    }
-
-    fn allocated_mut(&mut self) -> &mut Bitmap {
-        Bitmap::from_words_mut(self.lists_mut().0)
+        let updates = self.arrays_mut().updates;
+        invariant!(nr <= updates.len());
+        let updates: *mut [BtreeInsertEntry] = &mut updates[..nr];
+        PathsUpdates { paths: self, updates: unsafe { &mut *updates } }
     }
 
     fn set_allocated(&mut self, idx: PathIdx, allocated: bool) {
+        let bitmap = self.arrays_mut().allocated;
         if allocated {
-            self.allocated_mut().set(idx as usize);
+            bitmap.set(idx as usize);
         } else {
-            self.allocated_mut().clear(idx as usize);
+            bitmap.clear(idx as usize);
         }
     }
 
@@ -1693,7 +1706,9 @@ pub fn trans_paths_init(trans: &BtreeTrans<'_>) {
     }
 
     /* Reserve path 0 for our sentinal value */
-    paths.lists_mut().0[0] = 1;
+    let allocated = paths.arrays_mut().allocated;
+    allocated.zero();
+    allocated.set(0);
 }
 
 pub fn trans_paths_exit(trans: &BtreeTrans<'_>) {

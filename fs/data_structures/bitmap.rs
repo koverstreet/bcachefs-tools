@@ -97,6 +97,11 @@ impl Bitmap {
         &mut self.0
     }
 
+    /// bitmap_zero().
+    pub fn zero(&mut self) {
+        self.0.fill(0);
+    }
+
     /// test_bit(): false past the end.
     pub fn test(&self, bit: usize) -> bool {
         let (i, m) = pos(bit);
