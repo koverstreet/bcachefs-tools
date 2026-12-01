@@ -134,7 +134,7 @@ impl ReadaheadIter {
         t.allocate_dropping_locks_norelock(|| self.folios.reserve(1).map_err(|_| enomem())).ok()?;
         let mut folio = t.allocate_dropping_locks_norelock(|| mapping.alloc_folio(gfp, order).ok_or_else(enomem)).ok()?;
         t.allocate_dropping_locks_norelock(|| folio.create_private().map(drop).ok_or_else(enomem)).ok()?;
-        t.allocate_dropping_locks_norelock(|| mapping.add_folio(&mut folio, folio_offset, c::GFP_KERNEL)).ok()?;
+        t.allocate_dropping_locks_norelock(|| Ok(mapping.add_folio(&mut folio, folio_offset, c::GFP_KERNEL)?)).ok()?;
 
         let folio = folio.into_cached().start_read();
         self.end = folio.end_sector();

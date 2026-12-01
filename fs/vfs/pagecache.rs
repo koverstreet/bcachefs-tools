@@ -562,6 +562,7 @@ impl FsMapping for InodeInfo {
 
 #[vtable]
 impl AddressSpaceOps for InodeInfo {
+    type Error = BchError;
     type FsData = WriteBegun;
     type Private = bch_folio;
 

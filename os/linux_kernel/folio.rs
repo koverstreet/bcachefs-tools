@@ -32,7 +32,6 @@
 //! where nothing of the filesystem's is touched.
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::file::Any;
 use crate::os::iov_iter::IovIter;
@@ -781,11 +780,11 @@ impl<A: AddressSpaceOps> Mapping<A> {
     }
 
     /// @folio at @index, locked: filemap_add_folio().
-    pub fn add_folio(self, folio: &mut NewFolio<A>, index: u64, gfp: c::gfp_t) -> Result<(), BchError> {
+    pub fn add_folio(self, folio: &mut NewFolio<A>, index: u64, gfp: c::gfp_t) -> Result<(), Errno> {
         assert!(!folio.in_cache, "a folio added to the page cache twice");
         let gfp = crate::util::alloc::current_gfp_context_raw(gfp);
         let ret = unsafe { c::filemap_add_folio(self.as_ptr(), folio.as_ptr(), index as _, gfp) };
-        if let Some(e) = BchError::from_ret(ret.into()) {
+        if let Some(e) = Errno::from_ret(ret.into()) {
             return Err(e);
         }
         folio.in_cache = true;
@@ -890,13 +889,14 @@ crate::vfs_ops! {
         }
         ops.error_remove_folio = Some(c::generic_error_remove_folio);
     };
+    type Error: Into<Errno>;
     // What write_begin() leaves write_end() of the write, in *@fsdata
     type FsData;
     // Its folios' private data
     type Private: FolioPrivate;
 
     /// @folio's data read in; its lock, the VFS's, given up either way.
-    fn read_folio(_file: *mut c::file, folio: FolioGuard<'_, Self>) -> Result<(), BchError>;
+    fn read_folio(_file: *mut c::file, folio: FolioGuard<'_, Self>) -> Result<(), Self::Error>;
     fn readahead(ra: Readahead<'_, Self>);
     fn writepages(mapping: Mapping<Self>, wbc: Wbc) -> i32;
     /// @folio marked dirty: whether it wasn't. It mustn't block: mm calls it
@@ -905,7 +905,7 @@ crate::vfs_ops! {
     /// The folio @len bytes at @pos are written into, locked, in *@foliop,
     /// and what write_end() has of the write, in *@fsdata.
     fn write_begin(_w: VfsWriter, mapping: Mapping<Self>, pos: c::loff_t, len: u32,
-                   foliop: &mut *mut c::folio, fsdata: &mut *mut c_void) -> Result<(), BchError>;
+                   foliop: &mut *mut c::folio, fsdata: &mut *mut c_void) -> Result<(), Self::Error>;
     /// @copied of the @len bytes at @pos written into @folio, write_begin()'s:
     /// how many were.
     fn write_end(_w: VfsWriter, mapping: Mapping<Self>, pos: c::loff_t, len: u32, copied: u32,

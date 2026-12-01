@@ -1019,13 +1019,6 @@ impl BchError {
         NonZeroU16::new(code as u16).map(|code| Self { code, site })
     }
 
-    /// A C return's error: a -errcode, one of the top MAX_ERRNO (4095) negative
-    /// numbers - as an ERR_PTR() is of addresses. None for anything else.
-    #[track_caller]
-    pub fn from_ret(ret: i64) -> Option<Self> {
-        if -4096 < ret && ret < 0 { Self::new(ret as i32) } else { None }
-    }
-
     pub fn raw(&self) -> i32 { self.code.get().into() }
 
     /// Where it was made, if that's known: a bitfield's error isn't.
