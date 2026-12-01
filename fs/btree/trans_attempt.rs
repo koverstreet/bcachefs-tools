@@ -483,7 +483,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         if let Err(e) = f(&self.lend_owner()) {
             return e;
         }
-        self.trans.begin().restart(Errcode::transaction_restart_nested)
+        self.trans.restart(Errcode::transaction_restart_nested)
     }
 
     /// End this attempt for @f, work that runs loops of its own, lending it the
@@ -501,7 +501,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         if let Err(e) = f(&self.lend_owner()) {
             return e;
         }
-        self.trans.begin().restart(Errcode::transaction_restart_nested)
+        self.trans.restart(Errcode::transaction_restart_nested)
     }
 
     /// Commit only once the transaction's memory is getting full: for a key
