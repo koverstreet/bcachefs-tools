@@ -8,7 +8,7 @@
 //! shards summing their counters; () for a barrier on IOs that free
 //! themselves; or a Vec of what each put, taken as they come - reaped.
 //!
-//!     stack_pin_init!(let g = Gather::<Result<(), BchError>, waiter::Sync>::new());
+//!     stack_pin_init!(let g = Gather::<Result<(), E>, waiter::Sync>::new());
 //!     let s = Scope::new(&g);
 //!     let r = s.get();                // one more in flight
 //!     r.put(ret);                     // folded in; dropped unput, nothing is
@@ -65,7 +65,6 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use core::task::{ready, Context, Poll};
-use crate::errcode::{AtomicError, BchError};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::util::alloc::{AllocError, Vec};
@@ -107,23 +106,32 @@ impl Fold for () {
     fn result(_: &()) {}
 }
 
-/// The first error put, or Ok.
-impl Fold for Result<(), BchError> {
-    type Item = Self;
-    type Acc = AtomicError;
+/// An error that fits in an atomic, for a Gather of Result<(), Self>.
+pub trait AtomicErr: Sized {
+    type Atomic: Default + Sync;
 
-    fn acc() -> impl PinInit<AtomicError> {
-        AtomicError::new()
+    /// @e, unless there's one already: the first set is kept.
+    fn set_first(acc: &Self::Atomic, e: Self);
+    fn load(acc: &Self::Atomic) -> Option<Self>;
+}
+
+/// The first error put, or Ok.
+impl<E: AtomicErr> Fold for Result<(), E> {
+    type Item = Self;
+    type Acc = E::Atomic;
+
+    fn acc() -> impl PinInit<E::Atomic> {
+        E::Atomic::default()
     }
 
-    fn fold(acc: &AtomicError, v: Self) {
+    fn fold(acc: &E::Atomic, v: Self) {
         if let Err(e) = v {
-            acc.set_first(e);
+            E::set_first(acc, e);
         }
     }
 
-    fn result(acc: &AtomicError) -> Self {
-        acc.result()
+    fn result(acc: &E::Atomic) -> Self {
+        E::load(acc).map_or(Ok(()), Err)
     }
 }
 

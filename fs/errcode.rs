@@ -1282,6 +1282,18 @@ impl Default for AtomicError {
     }
 }
 
+impl crate::util::gather::AtomicErr for BchError {
+    type Atomic = AtomicError;
+
+    fn set_first(acc: &AtomicError, e: Self) {
+        acc.set_first(e)
+    }
+
+    fn load(acc: &AtomicError) -> Option<Self> {
+        acc.load()
+    }
+}
+
 /// The other way: a result as C's int, 0 or -errcode - for Rust that C calls.
 pub fn ret_to_c<E: Into<BchError>>(ret: Result<(), E>) -> i32 {
     match ret {

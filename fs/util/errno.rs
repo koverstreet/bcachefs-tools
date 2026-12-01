@@ -5,6 +5,7 @@
 //! bindings, or linux-raw-sys's in userspace - and its name, "ENOENT", ours in
 //! both builds.
 
+use core::alloc::AllocError;
 use core::fmt;
 use core::num::NonZeroU16;
 use core::ptr::NonNull;
@@ -69,8 +70,8 @@ impl From<core::convert::Infallible> for Errno {
     }
 }
 
-impl From<crate::util::alloc::AllocError> for Errno {
-    fn from(_: crate::util::alloc::AllocError) -> Self {
+impl From<AllocError> for Errno {
+    fn from(_: AllocError) -> Self {
         Errno::ENOMEM
     }
 }
