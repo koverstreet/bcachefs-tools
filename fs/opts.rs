@@ -1095,11 +1095,11 @@ pub fn opt_parse(fs: Option<&Fs>, opt: &Opt, val: Option<&[u8]>, mut err: Option
             }
             let v = core::str::from_utf8(val)
                 .map_err(|_| BchError::from(Errcode::EINVAL_opt_parse_utf8))
-                .and_then(|s| if opt.has(OptFlags::human_readable) {
-                    parse_human_u64(s)
+                .and_then(|s| Ok(if opt.has(OptFlags::human_readable) {
+                    parse_human_u64(s)?
                 } else {
-                    parse_int(s)
-                });
+                    parse_int(s)?
+                }));
             match v {
                 Ok(v)  => v,
                 Err(e) => fail!(e, "must be a number"),

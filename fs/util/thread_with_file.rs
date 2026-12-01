@@ -35,7 +35,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use core::time::Duration;
 use crate::c;
 use crate::data_structures::fifo::FifoRead;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
@@ -45,6 +45,7 @@ use crate::os::kthread::Kthread;
 use crate::os::sched::may_sleep;
 use crate::types::Fifo;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
+use crate::util::errno::Errno;
 use crate::util::ffi::{c_long, c_ulong};
 use crate::util::futex::EventCount;
 use crate::util::rcu::{FreeAnytime, NothingToDetach};
@@ -144,9 +145,9 @@ impl StdioBuf {
         self.poll.wake();
     }
 
-    fn wait_interruptible(&self, mut cond: impl FnMut() -> bool) -> Result<(), BchError> {
+    fn wait_interruptible(&self, mut cond: impl FnMut() -> bool) -> Result<(), Errno> {
         self.events.wait_until(Sleep::INTERRUPTIBLE, || cond().then_some(()))
-            .map_err(|_| BchError::from(c::ERESTARTSYS))
+            .map_err(|_| Errno::ERESTARTSYS)
     }
 }
 
@@ -202,21 +203,21 @@ impl StdioRedirect {
     /// The thread's own output, or a question: @msg in whole, once output's
     /// below the limit - waiting for the reader to make room if this context
     /// may sleep, EAGAIN if not. EPIPE if the file's closed.
-    pub fn write(&self, msg: &[u8]) -> Result<(), BchError> {
+    pub fn write(&self, msg: &[u8]) -> Result<(), Errno> {
         self.put(msg, may_sleep())
     }
 
     /// A message of the filesystem's: as write(), but waiting only for a
     /// Reader::Waited.
-    pub fn print(&self, msg: &[u8]) -> Result<(), BchError> {
+    pub fn print(&self, msg: &[u8]) -> Result<(), Errno> {
         self.put(msg, self.reader == Reader::Waited && may_sleep())
     }
 
-    fn put(&self, msg: &[u8], wait: bool) -> Result<(), BchError> {
+    fn put(&self, msg: &[u8], wait: bool) -> Result<(), Errno> {
         let out = &self.output;
         loop {
             if self.done() {
-                return Err(Errcode::EPIPE_thread_with_file_write.into());
+                return Err(Errno::EPIPE);
             }
 
             let wrote = self.has_room(out) && {
@@ -231,7 +232,7 @@ impl StdioRedirect {
             }
 
             if !wait {
-                return Err(Errcode::EAGAIN_thread_with_file_write.into());
+                return Err(Errno::EAGAIN);
             }
 
             out.wait_interruptible(|| self.has_room(out))?;
@@ -240,7 +241,7 @@ impl StdioRedirect {
 
     /// A line of input, newline and all, into @line - waiting at most @timeout,
     /// None being forever: ETIME if it runs out, EPIPE if the file's closed.
-    pub fn readline(&self, line: &mut Vec<u8>, timeout: Option<Duration>) -> Result<(), BchError> {
+    pub fn readline(&self, line: &mut Vec<u8>, timeout: Option<Duration>) -> Result<(), Errno> {
         let input = &self.input;
         let jiffies = timeout.map_or(usize::MAX, |t| (t.as_millis() as usize).saturating_mul(HZ) / 1000);
         loop {
@@ -253,8 +254,8 @@ impl StdioRedirect {
                     let nl = b.data.iter().position(|&ch| ch == b'\n').expect("a line counted, and no newline");
                     Some(nl + 1)
                 })
-            }).map_err(|_| BchError::from(Errcode::ETIME_thread_with_file_readline))?
-              .ok_or(BchError::from(Errcode::EPIPE_thread_with_file_readline))?;
+            }).map_err(|_| Errno::ETIME)?
+              .ok_or(Errno::EPIPE)?;
 
             if n > line.capacity() {
                 line.clear();
@@ -273,19 +274,19 @@ impl StdioRedirect {
         }
     }
 
-    fn read_user(&self, u: &mut UserBuf, nonblock: bool) -> Result<(), BchError> {
+    fn read_user(&self, u: &mut UserBuf, nonblock: bool) -> Result<(), Errno> {
         let out = &self.output;
 
         if !nonblock {
             out.wait_interruptible(|| self.has_data(out))?;
         } else if !self.has_data(out) {
-            return Err(Errcode::EAGAIN_thread_with_file_read_user.into());
+            return Err(Errno::EAGAIN);
         }
 
         while u.len() != 0 && out.len() != 0 {
             let writeable = u.fault_in_writeable();
             if writeable == 0 {
-                return Err(Errcode::EFAULT_thread_with_file_read_user.into());
+                return Err(Errno::EFAULT);
             }
 
             let n = out.buf.lock().data.drain_with(writeable, |s| u.copy_to_nofault(s));
@@ -297,17 +298,17 @@ impl StdioRedirect {
         Ok(())
     }
 
-    fn write_user(&self, u: &mut UserBuf, nonblock: bool) -> Result<(), BchError> {
+    fn write_user(&self, u: &mut UserBuf, nonblock: bool) -> Result<(), Errno> {
         let input = &self.input;
 
         while u.len() != 0 {
             if self.done() {
-                return Err(Errcode::EPIPE_thread_with_file_write_user.into());
+                return Err(Errno::EPIPE);
             }
 
             let readable = u.fault_in_readable();
             if readable == 0 {
-                return Err(Errcode::EFAULT_thread_with_file_write_user.into());
+                return Err(Errno::EFAULT);
             }
 
             let n = {
@@ -327,7 +328,7 @@ impl StdioRedirect {
             if n != 0 {
                 input.wake();
             } else if nonblock {
-                return Err(Errcode::EAGAIN_thread_with_file_write_user.into());
+                return Err(Errno::EAGAIN);
             } else {
                 input.wait_interruptible(|| self.input_has_room())?;
             }
@@ -377,11 +378,11 @@ impl<T: StdioFile> FileOps for Stdio<T> {
     type Inode = Any;
 
     fn read(&self, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), BchError> {
-        self.redirect.read_user(buf, file.nonblock())
+        Ok(self.redirect.read_user(buf, file.nonblock())?)
     }
 
     fn write(&self, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), BchError> {
-        self.redirect.write_user(buf, file.nonblock())
+        Ok(self.redirect.write_user(buf, file.nonblock())?)
     }
 
     fn poll(&self, file: &File<Self::Data>, pt: PollTable<'_>) -> u32 {

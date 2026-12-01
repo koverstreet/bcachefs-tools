@@ -700,7 +700,7 @@ fn opt_parse(val: Option<&[u8]>, err: Option<&mut Printbuf>) -> Result<u64, BchE
     if let Some(i) = colon {
         let l = core::str::from_utf8(&s[i + 1..])
             .map_err(|_| BchError::from(e::EINVAL_compression_level_utf8))
-            .and_then(crate::os::sysfs::parse_int::<u32>)
+            .and_then(|l| Ok(crate::os::sysfs::parse_int::<u32>(l)?))
             .and_then(|l| if l > 15 || (t == 0 && l != 0) { Err(e::EINVAL_compression_level.into()) } else { Ok(l) });
         level = match l {
             Ok(l)    => l,

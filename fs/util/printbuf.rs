@@ -3,9 +3,9 @@ use core::fmt::{self, Write as _};
 use core::ops::{Deref, DerefMut};
 use crate::btree::bkey::bpos_to_text;
 use crate::data_structures::{array_vec::ArrayVec, dst_array::DstArray};
-use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, Bpos};
 use crate::os::blkdev::BlockDevice;
+use crate::util::errno::Errno;
 use crate::util::{alloc::{Global, Vec}, os_str::{OsStr, OsStrExt}, thin::ThinBox};
 use crate::{warn_on, warn_on_once};
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable};
@@ -829,25 +829,22 @@ impl ToText for DateTime {
 /// A number with an optional unit suffix - 4k, 1.5M, 2 GiB, 10MB: k M G ...
 /// and KiB MiB ... are powers of 1024, kB MB ... powers of 1000. One trailing
 /// newline, as sysfs stores have.
-pub fn parse_human_u64(s: &str) -> Result<u64, BchError> {
-    let einval = || BchError::from(Errcode::EINVAL_parse_human_u64);
-    let erange = || BchError::from(Errcode::ERANGE_parse_human_u64);
-
-    let digits = |s: &[u8]| -> Result<(u64, usize), BchError> {
+pub fn parse_human_u64(s: &str) -> Result<u64, Errno> {
+    let digits = |s: &[u8]| -> Result<(u64, usize), Errno> {
         let n = s.iter().take_while(|c| c.is_ascii_digit()).count();
         if n == 0 {
-            return Err(einval());
+            return Err(Errno::EINVAL);
         }
         let v = s[..n].iter()
             .try_fold(0u64, |v, &c| v.checked_mul(10)?.checked_add(u64::from(c - b'0')))
-            .ok_or_else(erange)?;
+            .ok_or(Errno::ERANGE)?;
         Ok((v, n))
     };
 
-    let pow = |n: u64, p: usize| u32::try_from(p).ok().and_then(|p| n.checked_pow(p)).ok_or_else(erange);
+    let pow = |n: u64, p: usize| u32::try_from(p).ok().and_then(|p| n.checked_pow(p)).ok_or(Errno::ERANGE);
 
     /* the multiplier, and how much of @s it took - one space before it allowed */
-    let unit = |s: &[u8]| -> Result<(u64, usize), BchError> {
+    let unit = |s: &[u8]| -> Result<(u64, usize), Errno> {
         let adv = usize::from(s.first() == Some(&b' '));
         let t = &s[adv..];
 
@@ -885,14 +882,14 @@ pub fn parse_human_u64(s: &str) -> Result<u64, BchError> {
     let (b, n) = unit(s)?;
     let s = &s[n..];
 
-    let v = v.checked_mul(b).ok_or_else(erange)?
-        .checked_add(f_n.checked_mul(b).ok_or_else(erange)? / f_d).ok_or_else(erange)?;
+    let v = v.checked_mul(b).ok_or(Errno::ERANGE)?
+        .checked_add(f_n.checked_mul(b).ok_or(Errno::ERANGE)? / f_d).ok_or(Errno::ERANGE)?;
 
     if !s.strip_prefix(b"\n").unwrap_or(s).is_empty() {
-        return Err(einval());
+        return Err(Errno::EINVAL);
     }
     if negative && v != 0 {
-        return Err(erange());
+        return Err(Errno::ERANGE);
     }
     Ok(v)
 }
@@ -1148,7 +1145,7 @@ mod tests {
                             (c"16E", -34, 0), (c"15.9E", 0, 18331451923248866918), (c"1x", -22, 0),
                             (c"1 ", -22, 0), (c"18446744073709551615", 0, u64::MAX),
                             (c"18446744073709551616", -34, 0)] {
-            let r = parse_human_u64(s.to_str().unwrap()).map_err(|e| e.class());
+            let r = parse_human_u64(s.to_str().unwrap()).map_err(|e| e.to_errno());
             assert_eq!(r, if ret == 0 { Ok(v) } else { Err(ret) }, "{s:?}");
         }
     }

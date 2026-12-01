@@ -25,8 +25,9 @@
 use core::ffi::CStr;
 use core::marker::PhantomData;
 
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::os::kobject::{KobjPlace, Kobject};
+use crate::util::errno::Errno;
 use crate::util::Printbuf;
 use super::{attribute, Attribute};
 
@@ -85,7 +86,7 @@ impl<T> Attr<T> {
         }
         match self.ops {
             Ops::File { store: Some(store), .. } => store(obj, s),
-            Ops::File { store: None, .. }        => Err(Errcode::EINVAL_sysfs_store_readonly.into()),
+            Ops::File { store: None, .. }        => Err(Errno::EINVAL.into()),
             Ops::Entry { i, store, .. }          => store(obj, i, s),
         }
     }
@@ -194,7 +195,7 @@ pub(crate) unsafe fn obj_of<'a, D: Dir>(kobj: *mut Kobject) -> &'a D::Obj {
 
 /// What a store writes as a number: kstrto*(), base 10 - one trailing newline
 /// allowed, ERANGE if it doesn't fit @T.
-pub fn parse_int<T>(s: &str) -> Result<T, BchError>
+pub fn parse_int<T>(s: &str) -> Result<T, Errno>
     where T: core::str::FromStr<Err = core::num::ParseIntError>
 {
     use core::num::IntErrorKind;
@@ -203,7 +204,7 @@ pub fn parse_int<T>(s: &str) -> Result<T, BchError>
         .parse()
         .map_err(|e: core::num::ParseIntError| match e.kind() {
             IntErrorKind::PosOverflow |
-            IntErrorKind::NegOverflow => Errcode::ERANGE_parse_int.into(),
-            _                         => Errcode::EINVAL_parse_int.into(),
+            IntErrorKind::NegOverflow => Errno::ERANGE,
+            _                         => Errno::EINVAL,
         })
 }
