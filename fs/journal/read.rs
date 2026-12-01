@@ -1305,12 +1305,16 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         scrub_seq: 0,
     }));
 
-    let devs = journal_devs(fs, |ca| {
+    /*
+     * A device the journal no longer writes to still has its journal buckets,
+     * and old entries in them: only read those when asked for everything.
+     */
+    let wanted = |ca: &Dev| {
         fs.opts.read_entire_journal.get() != 0 ||
             fs.opts.fsck.get() != 0 ||
             ca.has_data().contains(DataTypes::journal)
-    }, true)?;
-    read_devices(fs, &read, devs, false)?;
+    };
+    read_devices(fs, &read, journal_devs(fs, &wanted, true)?, false)?;
 
     let mut state = read.lock();
 
@@ -1399,7 +1403,7 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
          * the initial round already found is a no-op.
          */
         drop(state);
-        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() > 32, false)?, true)?;
+        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() > 32 && wanted(ca), false)?, true)?;
         state = read.lock();
     }
 
