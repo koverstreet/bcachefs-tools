@@ -5,7 +5,7 @@
 
 use core::cmp::Ordering;
 use core::ptr::{self, NonNull};
-use crate::btree::bkey::{bkey_val_to_text, BKEY_U64S, BkeyI, BkeySC, BkeyV, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::cache::btree_id_level_to_text;
 use crate::btree::interior::{check_topology_msg, BTREE_ROOT_LEVEL_BITS};
@@ -24,7 +24,6 @@ use crate::fs::{Fs, FsFlag};
 use crate::os::{kernel::race_fault, sched::current};
 use crate::prt;
 use crate::util::backtrace::prt_task_backtrace;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 
 // ── A level: its node, and its node iterator ────────────────────────────────
 
@@ -183,17 +182,13 @@ fn bpos_in_btree_node_key(pos: Bpos, k: &BkeyI) -> bool {
 /// @k: the key @dst was copied from.
 fn down_key_mem_ptr_reload(dst: &mut DownKey, k: BkeySC<'_>) {
     if let Some(p) = k.arm::<BtreePtrV2>() {
-        // mem_ptr: the value's first field
-        dst.elems_mut()[BKEY_U64S] = p.v().mem_ptr.get();
+        (&mut **dst).as_s().arm::<BtreePtrV2>().expect("a copy of a btree_ptr_v2")
+            .v_mut().mem_ptr.set(p.v().mem_ptr.get());
     }
 }
 
 fn set_down_key(dst: &mut DownKey, k: BkeySC<'_>) {
-    let val = k.val_bytes();
-    let room = plain_bytes_mut(dst.elems_mut());
-
-    room[..size_of::<Bkey>()].copy_from_slice(plain_bytes(k.k));
-    room[size_of::<Bkey>()..][..val.len()].copy_from_slice(val);
+    dst.set_key(k);
     down_key_mem_ptr_reload(dst, k);
 }
 
@@ -463,13 +458,13 @@ impl BtreeTrans<'_> {
     #[cold]
     #[inline(never)]
     fn node_iter_and_journal_peek(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
-                                  flags: BtreeIterFlags) -> Result<(), BchError>
+                                  down: &mut DownKey, flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let fs = self.fs();
         let (level, pos) = (paths[idx].level() as usize, paths[idx].pos);
 
         let (mut jiter, found) = {
-            let (b, iter, down) = paths.level_and_down_key_mut(idx, level)
+            let (b, iter) = paths[idx].locked_level_mut(level)
                 .expect("a path goes down from a locked node");
             let mut jiter = BtreeAndJournalIter::new(t, b, *iter, pos);
             let found = jiter.peek(b).map(|k| set_down_key(down, k)).is_some();
@@ -501,14 +496,15 @@ impl BtreeTrans<'_> {
             return Err(fs.err(Errcode::btree_node_read_err_cached));
         }
 
+        let mut down = self.btree_path_down.borrow_mut();
         if self.journal_replay_not_finished() {
-            self.node_iter_and_journal_peek(t, paths, idx, flags)?;
+            self.node_iter_and_journal_peek(t, paths, idx, &mut down, flags)?;
         } else {
             let found = {
-                let (b, iter, down) = paths.level_and_down_key_mut(idx, level)
+                let (b, iter) = paths[idx].locked_level_mut(level)
                     .expect("a path goes down from a locked node");
                 let keys = b.keys(b.contents());
-                iter.peek(&keys).map(|k| set_down_key_packed(down, &keys, k)).is_some()
+                iter.peek(&keys).map(|k| set_down_key_packed(&mut down, &keys, k)).is_some()
             };
             if !found {
                 return Err(self.node_missing_err(paths, idx));
@@ -519,15 +515,13 @@ impl BtreeTrans<'_> {
             }
         }
 
-        if !bpos_in_btree_node_key(paths[idx].pos, paths.down_key()) {
-            return Err(self.node_gap_err(t, paths, idx, paths.down_key()));
+        if !bpos_in_btree_node_key(paths[idx].pos, &down) {
+            return Err(self.node_gap_err(t, paths, idx, &down));
         }
 
         let level = level - 1;
         let lock_type = paths[idx].lock_want_six(level);
-        // the transaction's, not the path table's
-        let k: *const BkeyI = paths.down_key();
-        let (b, hold) = self.btree_node_get(paths, idx, unsafe { &*k }, level, lock_type, flags)?;
+        let (b, hold) = self.btree_node_get(paths, idx, &down, level, lock_type, flags)?;
         self.path_level_init(paths, idx, level, LockedNode::of_hold(b, &hold));
 
         let path = &mut paths[idx];

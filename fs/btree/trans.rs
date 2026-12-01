@@ -11,18 +11,17 @@ use core::ops::ControlFlow;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
-use crate::btree::bkey::{bkey_val_to_text, BKEY_U64S, BkeyI, BkeySC};
+use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC};
 use crate::btree::iter::{CommitOpts, TransAttempt};
 use crate::btree::locking::BtreeBkeyCachedCommon;
 use crate::btree::path::{table_arrays, trans_paths_exit, trans_paths_init, BTREE_ITER_INITIAL,
-    BtreePath, BtreeTransPaths, PathIdx, Paths};
+    BtreePath, BtreeTransPaths, DownKey, PathIdx, Paths};
 use crate::btree::commit::CommitJournal;
 use crate::btree::trans_attempt::AttemptKey;
 use crate::btree::update::{BtreeInsertEntry, BtreeTransSubbuf, CommitHook};
 use crate::btree::FsBtree;
 use crate::c::{self, rcu_head};
-use crate::data::extents_format::BKEY_BTREE_PTR_VAL_U64s_MAX;
-use crate::data_structures::{bitmap::Bitmap, dst_room::DstRoom};
+use crate::data_structures::{bitmap::Bitmap, ref_cell::RefCell};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, JsetEntry};
@@ -31,7 +30,7 @@ use crate::journal::journal::JournalFlag;
 use crate::journal::validate::journal_entry_to_text;
 use crate::locking::seqmutex::Seqmutex;
 use crate::locking::six::SixLockWaiter;
-use crate::locking::{Locked, LockedBy, MemallocFlags, Mutex};
+use crate::locking::{Locked, MemallocFlags, Mutex};
 use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, SetOnce};
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
@@ -211,7 +210,7 @@ pub struct BtreeTrans<'f> {
     pub extra_disk_res: Cell<u64>,
     pub extra_disk_res_replicas: Cell<u8>,
 
-    pub btree_path_down: LockedBy<DstRoom<BkeyI, [u64; BKEY_U64S + BKEY_BTREE_PTR_VAL_U64s_MAX]>>,
+    pub(crate) btree_path_down: RefCell<DownKey>,
 
     #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
     pub dep_map: crate::locking::LockdepMap,

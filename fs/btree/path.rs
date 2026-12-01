@@ -358,22 +358,6 @@ impl Paths<'_> {
         Some((src.locked_btree_node(level)?, &mut dst.l[level].iter))
     }
 
-    /// The key of the node a path goes down to next: the transaction's, the
-    /// path table's holder's to write.
-    pub(crate) fn down_key(&self) -> &BkeyI {
-        unsafe { self.trans.btree_path_down.protected() }
-    }
-
-    /// Path @idx's level @level, as locked_level_mut(), and the down key: the
-    /// node a path goes down from, and the key it goes down by.
-    pub(crate) fn level_and_down_key_mut(&mut self, idx: PathIdx, level: usize)
-        -> Option<(LockedNode<'_, BtreeNode>, &mut KeyIter, &mut DownKey)>
-    {
-        let trans = self.trans;
-        let (b, iter) = self[idx].locked_level_mut(level)?;
-        Some((b, iter, unsafe { trans.btree_path_down.protected_mut() }))
-    }
-
     fn check_live(&self, idx: PathIdx) {
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         {

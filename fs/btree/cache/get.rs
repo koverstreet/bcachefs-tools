@@ -222,9 +222,8 @@ impl BtreeTrans<'_> {
         ebug_assert!(usize::from(locked.contents().data().level()) == level);
         btree_check_header(fs, locked);
 
-        let down = paths.down_key();
-        if unlikely(!btree_node_mem_ptr(fs, down).is_some_and(|p| core::ptr::eq(p, b))) &&
-            likely(!self.journal_replay_not_finished() && down.k.key_type() == BkeyType::btree_ptr_v2) {
+        if unlikely(!btree_node_mem_ptr(fs, k).is_some_and(|p| core::ptr::eq(p, b))) &&
+            likely(!self.journal_replay_not_finished() && k.k.key_type() == BkeyType::btree_ptr_v2) {
             self.btree_node_mem_ptr_set(paths, idx, level + 1, b);
         }
 
