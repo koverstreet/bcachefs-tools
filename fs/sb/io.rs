@@ -1224,7 +1224,7 @@ impl SbIo {
         let (bio, _, bdev) = self.bio(c::req_op_REQ_OP_READ | c::REQ_SYNC | c::REQ_META);
         // bound, so the Remapped drops before the bio it borrows
         let ret = bio.remap_read(buf).expect(SB_BIO_FITS).submit_wait(bdev, sector);
-        ret
+        Ok(ret?)
     }
 
     /// The buffer's first @bytes to @sector of its device, FUA.
@@ -1232,7 +1232,7 @@ impl SbIo {
         let (bio, buf, bdev) = self.bio(c::req_op_REQ_OP_WRITE | c::REQ_SYNC | c::REQ_META | c::REQ_FUA);
         // as read()'s
         let ret = bio.remap_write(&buf[..bytes]).expect(SB_BIO_FITS).submit_wait(bdev, sector);
-        ret
+        Ok(ret?)
     }
 }
 
@@ -2171,7 +2171,7 @@ impl<'g> SbIos<'g> {
 impl DevSbMut<'_> {
     /// Its last IO's result, an SbIos's.
     fn io_result(&self) -> Result<(), BchError> {
-        self.io.bio.as_ref().expect("an IO's bio").bio().status()
+        Ok(self.io.bio.as_ref().expect("an IO's bio").bio().status()?)
     }
 }
 

@@ -759,7 +759,7 @@ fn dev_flush(fs: &Fs, ca: &Dev) -> Result<(), BchError> {
 
     let ret = Bio::empty(c::req_op_REQ_OP_WRITE | c::REQ_PREFLUSH).submit_wait(ca.bdev(), 0);
     ca.account_io_result(MemberErrorType::write, ret.is_ok());
-    ret
+    Ok(ret?)
 }
 
 impl StateLockWrite<'_> {

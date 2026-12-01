@@ -20,6 +20,7 @@
 #![allow(non_camel_case_types)]
 
 use crate::c;
+use crate::os::bio::BlkStatus;
 use crate::util::errno::Errno;
 use core::{fmt, iter};
 use core::panic::Location;
@@ -874,6 +875,14 @@ BCH_ERRCODES!(errcode_enum);
 pub mod status {
     /* we're getting away from reusing bi_status, this should go away */
     pub const BLK_STS_REMOVED: u8 = 128;
+}
+
+/// A bio's status: its errcode, made where the filesystem got it.
+impl From<BlkStatus> for BchError {
+    #[track_caller]
+    fn from(s: BlkStatus) -> BchError {
+        blk_status_to_bch_err(s.0.get()).into()
+    }
 }
 
 pub fn blk_status_to_bch_err(err: u8) -> Errcode {

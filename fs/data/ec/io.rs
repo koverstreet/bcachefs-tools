@@ -24,7 +24,7 @@ use crate::init::error::{count_fsck_err, id};
 use crate::init::passes;
 use crate::data::dev_bio::DevBio;
 use crate::sb::members::{BlockDev, DevIoRef, IoRefIdx, DevReadRefKind, DevWriteRefKind};
-use crate::os::bio::{buf_bio_bytes, buf_nr_bvecs, Bio, Buffer, Gathered, HoldsDev, MapBuf};
+use crate::os::bio::{buf_bio_bytes, buf_nr_bvecs, Bio, BlkStatus, Buffer, Gathered, HoldsDev, MapBuf};
 use crate::os::blkdev::BlockDevice;
 use crate::util::gather::{Fold, Gather, Scope};
 use crate::os::kernel::WRITE;
@@ -151,11 +151,11 @@ impl<M: MapBuf> HoldsDev for EcBio<M> {
 /// error folded into the round's Gather - the device's, or its pointer gone
 /// stale.
 impl<M: MapBuf> Gathered<BlockErrs> for EcBio<M> {
-    fn done(self: Pin<&mut Self>, status: Result<(), BchError>) -> BlockErrs {
+    fn done(self: Pin<&mut Self>, status: Result<(), BlkStatus>) -> BlockErrs {
         let this = self.project();
         let (ca, _) = this.dev.end();
         let e = match status {
-            Err(e) => Some(e),
+            Err(e) => Some(e.into()),
             Ok(()) if ca.dev_ptr_stale(this.ptr, &read_lock()) => Some(ca.fs().err(Errcode::stripe_read_ptr_stale)),
             Ok(()) => None,
         };

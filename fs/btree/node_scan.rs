@@ -195,7 +195,7 @@ impl<'f> DevScan<'f> {
         let ret = buf.with_bytes(bytes, |b| bio.remap_read(b)
             .expect("a node's buffer, into a bio with a bvec for each of its pages").submit_wait(ca.bdev(), offset));
         ca.account_io_completion(MemberErrorType::read, submit_time, ret.is_ok());
-        ret
+        Ok(ret?)
     }
 
     fn try_read_node(&mut self, offset: u64) -> Result<(), BchError> {

@@ -152,7 +152,7 @@ pub async fn read_replicas(reads: &mut [ReplicaRead<'_>], q: &Queue) -> Replicas
 
     let mut ret = Replicas::new();
     for s in submitted {
-        ret.push(s.resume_on(Resume::queue(q)).await);
+        ret.push(s.resume_on(Resume::queue(q)).await.map_err(|e| e.into()));
     }
     ret
 }

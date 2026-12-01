@@ -102,7 +102,7 @@ use crate::util::errno::Errno;
 use crate::util::place::Placed;
 use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
 use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioLend, BioOwns, BioRange, BioSubmit,
-                       BvecMempool, Data, HasBio, Lent, Pages, Typed};
+                       BlkStatus, BvecMempool, Data, HasBio, Lent, Pages, Typed};
 use crate::util::gather::{Gather, Scope};
 use crate::os::kernel::{local_clock, READ};
 use crate::util::alloc::{flags, init_with, AllocGfp, Flags, Box, Global};
@@ -1549,7 +1549,7 @@ fn device_read_start(f: &mut Fragment<'_>) -> Result<u64, BchError> {
     Ok(local_clock())
 }
 
-fn device_read_done(f: &Fragment<'_>, submit_time: u64, status: Result<(), BchError>) -> Result<(), BchError> {
+fn device_read_done(f: &Fragment<'_>, submit_time: u64, status: Result<(), BlkStatus>) -> Result<(), BchError> {
     if let Some(ca) = f.ca.as_deref() {
         ca.account_io_completion(MemberErrorType::read, submit_time, status.is_ok());
     }

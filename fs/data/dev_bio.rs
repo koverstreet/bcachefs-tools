@@ -19,7 +19,7 @@ use crate::os::kernel::{local_clock, READ, WRITE};
 use crate::data::ptrs::dev_to_text;
 use crate::errcode::{blk_status_to_bch_err, BchError, Errcode};
 use crate::fs::Fs;
-use crate::os::bio::{AtEnd, Bio, BioBox, BioOwns, Data, Gathered, HoldsDev, SetAlloc};
+use crate::os::bio::{AtEnd, Bio, BioBox, BioOwns, BlkStatus, Data, Gathered, HoldsDev, SetAlloc};
 use crate::os::blkdev::BlockDevice;
 
 #[pin_data]
@@ -96,7 +96,7 @@ impl<B: BioOwns> HoldsDev for DevBio<B> {
 
 /// Gathered alone - a flush's: its end is all of it.
 impl<B: BioOwns> Gathered<()> for DevBio<B> {
-    fn done(self: Pin<&mut Self>, _: Result<(), BchError>) {
+    fn done(self: Pin<&mut Self>, _: Result<(), BlkStatus>) {
         self.end();
     }
 }
@@ -155,7 +155,7 @@ impl<const N: usize> Fold for DevErrs<N> {
 /// Gathered with others, its failure put: its device and status, if it
 /// failed.
 impl<B: BioOwns, const N: usize> Gathered<DevErrs<N>> for DevBio<B> {
-    fn done(self: Pin<&mut Self>, _: Result<(), BchError>) -> Option<(u8, c::blk_status_t)> {
+    fn done(self: Pin<&mut Self>, _: Result<(), BlkStatus>) -> Option<(u8, c::blk_status_t)> {
         let (ca, status) = self.end();
         (status != 0).then_some((ca.dev_idx, status))
     }

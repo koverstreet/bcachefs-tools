@@ -527,7 +527,7 @@ pub fn node_ondisk_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode, contents:
         return;
     };
 
-    if let Err(e) = r.bio.submit_wait(r.ca.bdev(), r.sector) {
+    if let Err(e) = r.bio.submit_wait(r.ca.bdev(), r.sector).map_err(BchError::from) {
         prt!(out, "IO error reading btree node: {e}\n");
         return;
     }

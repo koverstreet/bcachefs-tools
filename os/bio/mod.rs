@@ -49,6 +49,7 @@
 
 use crate::util::ffi::c_ulong;
 use core::marker::PhantomData;
+use core::num::NonZeroU8;
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::ptr::NonNull;
@@ -57,7 +58,6 @@ use core::task::{ready, Context, Poll};
 
 use crate::c;
 use crate::data_structures::inline_vec::InlineVec;
-use crate::errcode::BchError;
 use crate::os::blkdev::BlockDevice;
 use crate::util::errno::Errno;
 use crate::util::backtrace::prt_fn_name;
@@ -111,6 +111,10 @@ pub use buffers::{io_buf, Buffer, IoBuf, MapBuf, MappedPages, Pages, IO_ALIGN};
 #[cfg(kernel)]
 pub use bvec::{Bvec, FolioHold, Holds};
 pub use owned::{BioBox, BioInPlace, BioLend, BioSet, BioAlloc, BvecMempool, SetAlloc, Gathered, HoldsDev, Lent, Submitted};
+
+/// A bio's IO failed: its bi_status, a BLK_STS_*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlkStatus(pub NonZeroU8);
 
 fn req_op(opf: u32) -> u32 {
     opf & ((1 << c::REQ_OP_BITS) - 1)
@@ -488,13 +492,9 @@ impl Bio {
         self.sync(0);
     }
 
-    /// Its completed IO's result: a BLK_STS_* errcode on failure.
-    pub fn status(&self) -> Result<(), BchError> {
-        match self.bio.0.bi_status {
-            0  => Ok(()),
-            // SAFETY: a status
-            st => Err(crate::errcode::blk_status_to_bch_err(st).into()),
-        }
+    /// Its completed IO's result.
+    pub fn status(&self) -> Result<(), BlkStatus> {
+        NonZeroU8::new(self.bio.0.bi_status).map_or(Ok(()), |st| Err(BlkStatus(st)))
     }
 
     /// A clone's bvecs are its parent's, and its bi_vcnt 0.
@@ -663,7 +663,7 @@ pub trait BioSubmit {
     // A typestate parameter on Bio, the owners generic over it, would make
     // it static - if one comes for something else.
     /// submit(), waited on by this thread, asleep as IO wait: its status.
-    fn submit_wait(&mut self, bdev: &BlockDevice, sector: u64) -> Result<(), BchError> {
+    fn submit_wait(&mut self, bdev: &BlockDevice, sector: u64) -> Result<(), BlkStatus> {
         self.submit(bdev, sector, waiter::Sync::current()).wait_sync(Sleep::UNINTERRUPTIBLE.io())
     }
 
@@ -710,7 +710,7 @@ pub unsafe trait BioOwner: BioSubmit {
     /// a Buffer. The bvecs are the owner's to replace: its bio owns nothing
     /// there. Panics if the bio isn't a read; fails as map() does, the bio
     /// left with no bvecs.
-    fn remap_read<'a>(&'a mut self, buf: &'a mut [u8]) -> Result<Remapped<'a, Self, &'a mut [u8]>, BchError>
+    fn remap_read<'a>(&'a mut self, buf: &'a mut [u8]) -> Result<Remapped<'a, Self, &'a mut [u8]>, Errno>
     where
         Self: Sized + BioOwner<Owns = Data>,
     {
@@ -722,7 +722,7 @@ pub unsafe trait BioOwner: BioSubmit {
     }
 
     /// Panics if the bio isn't a write; fails as remap_read() does.
-    fn remap_write<'a>(&'a mut self, buf: &'a [u8]) -> Result<Remapped<'a, Self, &'a [u8]>, BchError>
+    fn remap_write<'a>(&'a mut self, buf: &'a [u8]) -> Result<Remapped<'a, Self, &'a [u8]>, Errno>
     where
         Self: Sized + BioOwner<Owns = Data>,
     {
@@ -748,7 +748,7 @@ impl<O: BioOwner, B> Remapped<'_, O, B> {
         self.owner.bio_mut().split()
     }
 
-    pub fn submit_wait(&mut self, bdev: &BlockDevice, sector: u64) -> Result<(), BchError> {
+    pub fn submit_wait(&mut self, bdev: &BlockDevice, sector: u64) -> Result<(), BlkStatus> {
         self.owner.submit_wait(bdev, sector)
     }
 
@@ -788,9 +788,9 @@ pub struct BioFuture<'a, W: Waiter> {
 unsafe impl Send for BioFuture<'_, waiter::Async> {}
 
 impl WaitSync for BioFuture<'_, waiter::Sync> {
-    type Output = Result<(), BchError>;
+    type Output = Result<(), BlkStatus>;
 
-    fn wait_sync(self, how: Sleep) -> Result<(), BchError> {
+    fn wait_sync(self, how: Sleep) -> Result<(), BlkStatus> {
         let BioFuture { c, bio } = self;
         c.wait_sync(how);
         bio.status()
@@ -798,7 +798,7 @@ impl WaitSync for BioFuture<'_, waiter::Sync> {
 }
 
 impl Resumable for BioFuture<'_, waiter::Async> {
-    type Output = Result<(), BchError>;
+    type Output = Result<(), BlkStatus>;
 
     fn poll_resume(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();

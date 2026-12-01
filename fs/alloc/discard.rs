@@ -67,7 +67,7 @@ use crate::format::{Backpointer, Bpos, Btree, DataType, ErrorKeyReason, MemberSt
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::{damage, error::id};
 use crate::locking::{Locked, MemallocFlags, Mutex, SeqLock};
-use crate::os::bio::{Bio, BioSet, BioSubmit, Gathered, HoldsDev};
+use crate::os::bio::{Bio, BioSet, BioSubmit, BlkStatus, Gathered, HoldsDev};
 use crate::os::blkdev;
 use crate::os::kernel::{unlikely, READ};
 use crate::os::workqueue::ReffedWork;
@@ -381,7 +381,7 @@ impl Drop for Discard {
 }
 
 impl Gathered<Vec<Discard>> for DiscardBio {
-    fn done(self: Pin<&mut Self>, _: Result<(), BchError>) -> Discard {
+    fn done(self: Pin<&mut Self>, _: Result<(), BlkStatus>) -> Discard {
         let d = self.project().discard.take().expect("a discard bio, with its discard");
         // while its io ref is ours: once put, it may be reaped
         d.ca.discard_slot_put();

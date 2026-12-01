@@ -34,7 +34,7 @@ use pin_init::{pin_data, pin_init, PinInit};
 use core::task::{ready, Context, Poll};
 
 use super::{bio_of, of_bio, AtEnd, Bio, BioData, BioField, BioHead, BioOwner, BioOwns, BioRange, BioSubmit,
-            BioVecs, Data, HasBio, VecsAt};
+            BioVecs, BlkStatus, Data, HasBio, VecsAt};
 use crate::util::gather::{Fold, GatherRef, Width};
 use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Waiter};
 use crate::c;
@@ -437,7 +437,7 @@ unsafe impl<T: HasBio + Sync, A: Alloc + Copy + Sync> Sync for BioBox<'_, T, A> 
 /// to the gather. It runs where the IO completes - softirq, or an interrupt -
 /// so it may not sleep, nor may T's Drop: what would goes to a workqueue.
 pub trait Gathered<F: Fold>: HasBio {
-    fn done(self: Pin<&mut Self>, status: Result<(), BchError>) -> F::Item;
+    fn done(self: Pin<&mut Self>, status: Result<(), BlkStatus>) -> F::Item;
 }
 
 /// A T that keeps its bio's device open through the IO by the ref it's given
