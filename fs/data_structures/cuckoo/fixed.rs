@@ -2,7 +2,8 @@
 
 //! One table: 2^bits slots, and the seeds its keys' slots are hashed by - the
 //! cuckoo itself. A Cuckoo is a chain of them, each rehashed into the next as
-//! it grows (table.rs).
+//! it grows (table.rs); a CuckooFixed is one, its slots inline, that never
+//! grows.
 //!
 //! # Terms
 //!
@@ -33,7 +34,8 @@
 //!   claimed chain freed, and a SeqCst fence past: withdrawn if its key's in
 //!   another of its slots - found by a scan no move ran during, as a lookup's
 //!   probe is; else unmarked. A marked key is waited out by the key's slot 0,
-//!   which wins. A Cuckoo settles against each of its tables.
+//!   which wins. A Cuckoo settles against each of its tables; a CuckooFixed
+//!   whose keys are UNIQUE doesn't settle.
 //!
 //! # Lookups
 //!
@@ -47,10 +49,15 @@
 
 use core::hash::Hash;
 use core::marker::PhantomData;
-use core::sync::atomic::{fence, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}};
+use core::ptr::NonNull;
+use core::sync::atomic::{fence, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst}};
 use crate::data_structures::array_vec::ArrayVec;
-use crate::data_structures::cuckoo::{Contents, CuckooHasher, CuckooItem, Equivalent, Faults};
+use crate::data_structures::cuckoo::{Contents, CuckooHasher, CuckooItem, Entry, Equivalent, Faults};
+use crate::os::kernel::random_u64;
 use crate::os::percpu::CpuGuard;
+use crate::util::rcu::{read_lock, ReadGuard};
+use crate::util::siphash::SipHash13Key;
+use pin_init::{init, init_array_from_fn, Init};
 
 const MAX_KICKS: usize = 16;
 
@@ -81,6 +88,10 @@ pub(super) fn key_of<I: CuckooItem>(item: &I) -> &I::Target {
 pub(super) struct Slot<I: CuckooItem>(I::Atomic);
 
 impl<I: CuckooItem> Slot<I> {
+    fn empty() -> Self {
+        zerocopy::FromZeros::new_zeroed()
+    }
+
     pub(super) fn load(&self) -> Contents<I> {
         I::load(&self.0, Acquire)
     }
@@ -375,5 +386,126 @@ where
             return true;
         }
         core::hint::spin_loop();
+    }
+}
+
+/// No slot for an insert: its key's slots, and every chain from them, full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoRoom;
+
+/// A cuckoo table of @N slots, a power of two, that's never rehashed: no
+/// count, no rehash lock, and no buffer to load - its slots are inline. An
+/// insert finds room or says there's none: sized well past what it holds, it
+/// always finds room, and rarely moves anything.
+///
+/// @UNIQUE: each key has one inserter - a task's own id, say - so inserts of
+/// a key never race. An insert then doesn't look for its key first, and
+/// stores its item unmarked, with no settle: two of one key would both go in.
+pub struct CuckooFixed<I: CuckooItem, const N: usize, S = SipHash13Key, const W: usize = 2, const UNIQUE: bool = false> {
+    core:   Core,
+    slots:  [Slot<I>; N],
+    faults: Faults,
+    hash:   PhantomData<fn() -> S>,
+}
+
+impl<I: CuckooItem, const N: usize, S: CuckooHasher, const W: usize, const UNIQUE: bool> CuckooFixed<I, N, S, W, UNIQUE> {
+    /// Empty, its seeds random.
+    pub fn new() -> impl Init<Self> {
+        const { assert!(N.is_power_of_two() && N >= 4, "cuckoo: a fixed table's slots, a power of two") };
+        init!(Self {
+            core:   Core::new(core::array::from_fn(|_| random_u64())),
+            slots   <- init_array_from_fn(|_| Slot::empty()),
+            faults: Faults::default(),
+            hash:   PhantomData,
+        })
+    }
+
+    fn table(&self) -> Table<'_, I, S, W> {
+        Table::new(&self.core, &self.slots, &self.faults)
+    }
+
+    /// @item, if nothing has its key: else what does, as the error, and @item
+    /// isn't in. NoRoom if it can't be placed.
+    pub fn insert_new(&self, item: I) -> Result<Result<(), I>, NoRoom> {
+        assert!(item.storable(), "cuckoo: an item that can't be in a table");
+        let key = key_of(&item);
+        let _rcu = read_lock();
+        let t = self.table();
+
+        loop {
+            if !UNIQUE && let Some((_, old)) = t.find(key, t.index(key)) {
+                return Ok(Err(old));
+            }
+            let (s, _cpu) = match t.claim_path(key) {
+                Ok(claimed) => claimed,
+                Err(NotIn::NoChain) => return Err(NoRoom),
+                Err(NotIn::Busy) => {
+                    core::hint::spin_loop();
+                    continue;
+                }
+                Err(NotIn::Retired) => unreachable!("cuckoo: a fixed table's slot retired"),
+            };
+            if UNIQUE {
+                s.store(Contents::Item(item));
+                return Ok(Ok(()));
+            }
+            s.store(Contents::Unstable(item));
+            self.faults.move_window();
+            fence(SeqCst);
+            if settle(&t, || core::iter::once(t), || false, s, item) {
+                return Ok(Ok(()));
+            }
+        }
+    }
+}
+
+impl<E: Hash + Eq + Sync, const N: usize, S: CuckooHasher, const W: usize, const UNIQUE: bool>
+    CuckooFixed<Entry<E>, N, S, W, UNIQUE>
+{
+    /// @key's entry, for as long as @g's read-side section.
+    pub fn get_entry<'g, Q: ?Sized + Hash + Equivalent<E>>(&self, key: &Q, g: &'g ReadGuard) -> Option<&'g E> {
+        let t = self.table();
+        t.find(key, t.index(key)).map(|(_, e)| e.read(g))
+    }
+}
+
+#[cfg(kernel)]
+impl<E: Hash + Eq + Sync, const N: usize, S: CuckooHasher, const W: usize> CuckooFixed<Entry<E>, N, S, W, true> {
+    /// @e in, under its key, till the Registered is dropped: NoRoom if it
+    /// can't be placed. @e is RCU-freed - !FreeAnytime, a build error if not,
+    /// as RcuPtr::publish() checks - so a reader that met it in a slot can
+    /// still read it a grace period after it's out.
+    pub(crate) fn register<'a>(&'a self, e: &'a E) -> Result<Registered<'a, E, N, S, W>, NoRoom>
+    where
+        E: crate::util::maybe_rcu_alloc::RcuFreeing,
+    {
+        E::assert_rcu_freed();
+        // RCU-freed, and out before the borrow ends: the Registered's drop
+        let item = unsafe { Entry::new(NonNull::from(e)) };
+        // UNIQUE: never in already
+        let _ = self.insert_new(item)?;
+        Ok(Registered { table: self, e })
+    }
+}
+
+/// An entry in a CuckooFixed whose keys are UNIQUE, from register() till
+/// this is dropped.
+pub struct Registered<'a, E: Hash + Eq + Sync, const N: usize, S: CuckooHasher, const W: usize> {
+    table: &'a CuckooFixed<Entry<E>, N, S, W, true>,
+    e:     &'a E,
+}
+
+impl<E: Hash + Eq + Sync, const N: usize, S: CuckooHasher, const W: usize> Drop for Registered<'_, E, N, S, W> {
+    fn drop(&mut self) {
+        let p = NonNull::from(self.e);
+        let _rcu = read_lock();
+        let t = self.table.table();
+        loop {
+            let (s, i) = t.find(self.e, t.index(self.e)).filter(|(_, i)| i.as_ptr() == p)
+                .expect("cuckoo: a registered entry not under its key - its key changed while it was in");
+            if s.cas(Contents::Item(i), Contents::Empty) {
+                return;
+            }
+        }
     }
 }

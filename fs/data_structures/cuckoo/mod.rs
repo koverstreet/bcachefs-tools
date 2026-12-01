@@ -25,6 +25,7 @@ mod fixed;
 mod multimap;
 mod table;
 
+pub use fixed::{CuckooFixed, NoRoom, Registered};
 pub use multimap::CuckooMultimap;
 
 #[cfg(CONFIG_BCACHEFS_TESTS)]
