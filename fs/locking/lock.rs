@@ -463,7 +463,7 @@ impl<'a, L: AsLocked + ?Sized, U: Unlock<L::R>, A> Held<'a, L, U, A> {
         Held { lock, state: ManuallyDrop::new(state), _not_send: PhantomData }
     }
 
-    pub(crate) fn lock(&self) -> &'a L {
+    pub fn lock(&self) -> &'a L {
         self.lock
     }
 }
@@ -535,7 +535,7 @@ impl<L: AsLocked + ?Sized, U: Unlock<L::R>, A> Drop for Held<'_, L, U, A> {
 ///
 /// While one lives, what Name names is held - shared, or alone if Alone - and
 /// root() is the struct it's in.
-pub(crate) trait Guard {
+pub trait Guard {
     type Name;
     type Root;
 
@@ -597,26 +597,26 @@ pub(crate) trait Guard {
 
 /// A Guard held alone: what it covers is had by &mut - while one lives,
 /// nothing else holds what it names.
-pub(crate) trait Alone: Guard {}
+pub trait Alone: Guard {}
 
 // ── Splits: several pieces under one guard ──────────────────────────────────
 
 /// A Guard holding a ref on the AtomicRef placed at @A: its value is live
 /// while the guard is.
-pub(crate) trait HoldsRef<A>: Guard {}
+pub trait HoldsRef<A>: Guard {}
 
 /// A path from a guard's root down to what a split of it hands out - as
 /// field!() writes one, of fields and the values of refs the guard holds: at
 /// OFFSET of the root, as many bytes as a To, which get() follows it to.
 /// Sealed: a split trusts OFFSET, so only these are.
-pub(crate) trait GuardPath<G: Guard>: sealed::GuardPath {
+pub trait GuardPath<G: Guard>: sealed::GuardPath {
     type To;
     const OFFSET: usize;
     fn get(g: &G) -> &Self::To;
 }
 
 mod sealed {
-    pub(crate) trait GuardPath {}
+    pub trait GuardPath {}
 }
 
 impl sealed::GuardPath for Here {}
@@ -658,12 +658,12 @@ where
 
 /// A piece of a split: Mut<P>, what the LockedBy at P protects, by &mut - of
 /// a guard held alone - and Ref<P>, by &.
-pub(crate) struct Mut<P>(PhantomData<P>);
-pub(crate) struct Ref<P>(PhantomData<P>);
+pub struct Mut<P>(PhantomData<P>);
+pub struct Ref<P>(PhantomData<P>);
 
 /// What get() hands out is in [OFFSET, OFFSET + SIZE) of the guard's root, and
 /// only that: by &mut if MUT.
-pub(crate) trait Piece<'g, G: Guard + 'g> {
+pub trait Piece<'g, G: Guard + 'g> {
     type Out;
     const OFFSET: usize;
     const SIZE: usize;
@@ -708,7 +708,7 @@ where
 /// A tuple of Pieces, Guard::split()'s: DISJOINT evaluates only if the pieces'
 /// bytes don't overlap, but two shared pieces'; get() checks it, and hands out
 /// each piece, for as long as it has the guard.
-pub(crate) trait Split<'g, G: Guard + 'g> {
+pub trait Split<'g, G: Guard + 'g> {
     type Out;
     const DISJOINT: ();
 

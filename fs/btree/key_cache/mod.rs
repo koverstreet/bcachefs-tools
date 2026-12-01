@@ -134,7 +134,7 @@ static KEY_CACHE: KmemCache<BkeyCached> = KmemCache::new();
 
 /// The shrinker's counts: bumped by concurrent scans, as C's plain counters
 /// were.
-pub(crate) struct ShrinkStats {
+pub struct ShrinkStats {
     freed:             AtomicUsize,
     skipped_dirty:     AtomicUsize,
     skipped_accessed:  AtomicUsize,
@@ -162,7 +162,7 @@ fn inc(n: &AtomicUsize) {
 #[pin_data]
 #[repr(transparent)]
 #[derive(RcuHead)]
-pub(crate) struct Cached<const PCPU: bool> {
+pub struct Cached<const PCPU: bool> {
     #[pin]
     #[rcu_head]
     ck: BkeyCached,

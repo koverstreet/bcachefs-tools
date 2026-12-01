@@ -108,7 +108,7 @@ impl<'a, I> Dentry<'a, I> {
     }
 
     /// As a dentry of @sb's, if it is one: its inode, if it has one, T's.
-    pub(crate) fn on<T: SuperOps>(&self, sb: &SuperBlock<T>) -> Option<Dentry<'a, T::Inode>> {
+    pub fn on<T: SuperOps>(&self, sb: &SuperBlock<T>) -> Option<Dentry<'a, T::Inode>> {
         (unsafe { (*self.raw).d_sb } == sb.as_ptr()).then_some(Dentry { raw: self.raw, _ref: PhantomData })
     }
 

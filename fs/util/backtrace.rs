@@ -64,7 +64,7 @@ fn symbol_offset_inc(s: &mut [u8], len: usize) -> usize {
 
 /// @addr's symbol, demangled, to @out.
 #[cfg(kernel)]
-pub(crate) fn prt_symbol(out: &mut Printbuf, addr: usize) {
+pub fn prt_symbol(out: &mut Printbuf, addr: usize) {
     let start = out.as_bytes().len();
 
     // %pB's lookup, sprint_backtrace(), isn't exported: sprint_symbol() of
@@ -87,7 +87,7 @@ pub(crate) fn prt_symbol(out: &mut Printbuf, addr: usize) {
 
 /// @f's name: a function's address, not a return address - and no offset.
 #[cfg(kernel)]
-pub(crate) fn prt_fn_name(out: &mut Printbuf, f: usize) {
+pub fn prt_fn_name(out: &mut Printbuf, f: usize) {
     let start = out.as_bytes().len();
 
     let written = unsafe {
@@ -127,13 +127,13 @@ fn demangle_in_place(out: &mut Printbuf, start: usize) {
 
 /// @addr's symbol, demangled, to @out.
 #[cfg(not(kernel))]
-pub(crate) fn prt_symbol(out: &mut Printbuf, addr: usize) {
+pub fn prt_symbol(out: &mut Printbuf, addr: usize) {
     prt_symbol_demangled(out, &crate::os::stacktrace::symbolize(addr));
 }
 
 /// @f's name: a function's address, not a return address - and no offset.
 #[cfg(not(kernel))]
-pub(crate) fn prt_fn_name(out: &mut Printbuf, f: usize) {
+pub fn prt_fn_name(out: &mut Printbuf, f: usize) {
     prt_symbol_demangled(out, &crate::os::stacktrace::fn_name(f));
 }
 

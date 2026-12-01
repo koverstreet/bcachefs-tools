@@ -62,7 +62,7 @@ pub struct IoClock {
 }
 
 /// A waiter on a clock: wakes @task when the clock reaches @expire.
-pub(crate) struct Timer {
+pub struct Timer {
     expire: u64,
     task:   *mut c::task_struct,
     caller: &'static Location<'static>,

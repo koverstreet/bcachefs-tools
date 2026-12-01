@@ -118,7 +118,7 @@ struct DeleteNodes {
 }
 
 #[pin_data]
-pub(crate) struct SnapshotDelete {
+pub struct SnapshotDelete {
     /// None when no deletion is running. The deletion holds it for read
     /// across its btree work, so it's never taken for write with btree
     /// locks held: lockdep sees the cycle.

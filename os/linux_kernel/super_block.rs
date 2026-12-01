@@ -190,7 +190,7 @@ crate::vfs_ops! {
     /// A superblock's operations, super_operations: Self is what s_fs_info
     /// points to, and each op gets it as &self. Its inodes' memory is theirs,
     /// os's to allocate and free.
-    pub(crate) trait SuperOps for c::super_operations, SuperVTable<T: SuperOps> = T, |ops| {
+    pub trait SuperOps for c::super_operations, SuperVTable<T: SuperOps> = T, |ops| {
         ops.alloc_inode = Some(no_alloc_inode);
         ops.free_inode = Some(free_inode::<T>);
     };
@@ -278,7 +278,7 @@ fn copy_str<const N: usize>(dst: &mut [u8; N], src: &CStr) {
 /// is one on i_count - ihold(), iput(): is_inode!()'s, which checks the
 /// first.
 /// What @I's filesystem's ops fail with: its superblock's.
-pub(crate) type FsError<I> = <<I as IsInode>::Super as SuperOps>::Error;
+pub type FsError<I> = <<I as IsInode>::Super as SuperOps>::Error;
 
 pub unsafe trait IsInode: AlwaysRefCounted {
     type Super: SuperOps<Inode = Self>;

@@ -120,7 +120,7 @@ const DEV_IN_FLIGHT_MAX: u8 = 4;
 /// What became of the buckets a discard worker looked at, in sectors: each
 /// bucket counted once, by why it was passed over or what was done.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct DiscardState {
+pub struct DiscardState {
     seen:                u64,
     not_rw:              u64,
     eexist:              u64,
@@ -152,7 +152,7 @@ pub(crate) struct DiscardRelease {
 /// A discard issued, until its bucket's marked free: its claim on the bucket
 /// in c->discards.in_flight, released when it's dropped, and its device's
 /// write io ref.
-pub(crate) struct Discard {
+pub struct Discard {
     ca:         DevIoRef<DevWriteRefKind>,
     dev_bucket: u64,
 }
@@ -181,7 +181,7 @@ struct Worker<'a> {
 #[pin_data]
 #[repr(C)]
 #[derive(cstruct_macros::RcuHead)]
-pub(crate) struct DiscardBio {
+pub struct DiscardBio {
     discard: Option<Discard>,
     #[pin]
     #[rcu_head]

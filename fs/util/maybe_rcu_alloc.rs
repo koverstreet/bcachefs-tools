@@ -348,7 +348,7 @@ fn own_head_free_mem_rcu<T: ?Sized + HasRcuHead + RcuHeadAt<H>, H: HeadKind, A: 
 /// From the most a free has to wait for to the least: dropped after a grace
 /// period on the free queue; dropped after one in the RCU callback; dropped
 /// at once, its memory freed after one; freed at once.
-pub(crate) trait RcuFreeing {
+pub trait RcuFreeing {
     /// A build error for a T that's freed before RCU readers are done with it:
     /// FreeAnytime. What its drop frees is its members' to say.
     fn assert_rcu_freed();

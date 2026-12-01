@@ -50,7 +50,7 @@ impl TwoStateLock {
 
     /// Held in @s without a guard: for an owner that keeps it past a borrow -
     /// a DIO write's DioStarted - and unlocks it with unlock_raw().
-    pub(crate) fn lock_raw(&self, s: bool) {
+    pub fn lock_raw(&self, s: bool) {
         loop {
             let seen = self.wait.snapshot();
             if self.trylock(s) {
@@ -60,7 +60,7 @@ impl TwoStateLock {
         }
     }
 
-    pub(crate) fn unlock_raw(&self, s: bool) {
+    pub fn unlock_raw(&self, s: bool) {
         debug_assert!(self.v.load(Relaxed) != 0, "a two-state lock unlocked, not held");
         let i = delta(s);
         if self.v.fetch_sub(i, Release) == i {

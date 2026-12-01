@@ -65,7 +65,7 @@ unsafe impl Send for DataUpdate {}
 #[pin_data]
 #[derive(Init)]
 #[init_args(promote: Option<InFlight>, u: impl PinInit<DataUpdate, BchError>)]
-pub(crate) struct Update {
+pub struct Update {
     /// A promote's read, as it came to: given as its task's started
     #[init(None)]
     read:      Option<ReadDone>,

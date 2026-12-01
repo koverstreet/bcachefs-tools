@@ -20,7 +20,7 @@ use crate::util::place::{Contained, PlacedDrop};
 // as usize
 use crate::util::ffi::c_ulong;
 
-pub(crate) trait Shrink: Contained + PlacedDrop + Sync {
+pub trait Shrink: Contained + PlacedDrop + Sync {
     fn shrinker(&self) -> &Shrinker<Self>;
 
     /// How many objects scan() could free now.
@@ -33,7 +33,7 @@ pub(crate) trait Shrink: Contained + PlacedDrop + Sync {
 
 /// C's struct shrinker *: null until register(), and after unregister().
 #[repr(transparent)]
-pub(crate) struct Shrinker<T> {
+pub struct Shrinker<T> {
     raw: AtomicPtr<c::shrinker>,
     _t:  PhantomData<fn(&T)>,
 }
@@ -45,7 +45,7 @@ impl<T: Shrink> Shrinker<T> {
     /// @owner's, named @name, registered: @seeks is what an object costs to
     /// recreate, DEFAULT_SEEKS 2; @batch how many a scan() is asked to free,
     /// 0 for the default.
-    pub(crate) fn register(owner: &T, name: &CStr, seeks: i32, batch: usize) -> Result<(), AllocError> {
+    pub fn register(owner: &T, name: &CStr, seeks: i32, batch: usize) -> Result<(), AllocError> {
         let s = unsafe { c::shrinker_alloc(0, c"%s".as_ptr().cast(), name.as_ptr()) };
         if s.is_null() {
             return Err(AllocError);
@@ -67,7 +67,7 @@ impl<T: Shrink> Shrinker<T> {
     }
 
     /// What an object costs to recreate, changed: a no-op unregistered.
-    pub(crate) fn set_seeks(&self, seeks: i32) {
+    pub fn set_seeks(&self, seeks: i32) {
         let s = self.raw.load(Acquire);
         if !s.is_null() {
             // registered, so live: unregister()'s caller says nothing's here
@@ -79,7 +79,7 @@ impl<T: Shrink> Shrinker<T> {
     ///
     /// # Safety
     /// Nothing else uses it meanwhile: the owner's placed_drop() calls this.
-    pub(crate) unsafe fn unregister(&self) {
+    pub unsafe fn unregister(&self) {
         let s = self.raw.swap(core::ptr::null_mut(), Acquire);
         if !s.is_null() {
             unsafe { c::shrinker_free(s) }

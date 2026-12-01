@@ -35,7 +35,7 @@ fn raw_work(func: WorkFn, (): WorkClass) -> impl ::pin_init::PinInit<RawWork> {
 /// #[derive(Init)] makes f - a braced struct, a type only, beside the fn f -
 /// and this. At is that field's, and only its initializer makes a work of
 /// Self.
-pub(crate) trait WorkFunc: Sized + 'static {
+pub trait WorkFunc: Sized + 'static {
     #[doc(hidden)]
     type At: Place<Base: Enclosing<Visible = <Self::At as Place>::Base>>;
 
@@ -66,7 +66,7 @@ pub(crate) type Parent<F> = <<F as WorkFunc>::At as Place>::Base;
 #[pin_data]
 #[repr(C)]
 #[derive(Fields)]
-pub(crate) struct ReffedWork<F: WorkFunc, Refs> {
+pub struct ReffedWork<F: WorkFunc, Refs> {
     #[pin]
     work:       RawWork,
     _placed_at: F::At,
@@ -106,7 +106,7 @@ where
 /// its path may go Through a BackRef. Taken in order; put in reverse, the
 /// parent's keeper last - Held's drop order. Held is guards on the refs
 /// tryget() takes, and adopt() makes. Or none: OnQueue.
-pub(crate) trait WorkRefs<P> {
+pub trait WorkRefs<P> {
     /// The refs, held: put when it's dropped.
     type Held;
 
@@ -170,10 +170,10 @@ where
 /// it's run on - its own, queue(Own). A run can't outlive the parent, as
 /// the parent drains its queue before it goes: the Fs's late queues, by its
 /// teardown's stop_late(). That's the parent's to keep, unchecked.
-pub(crate) struct OnQueue<Q>(PhantomData<Q>);
+pub struct OnQueue<Q>(PhantomData<Q>);
 
 /// What queue() is handed for an OnQueue work: its queue's its own.
-pub(crate) struct Own;
+pub struct Own;
 
 /// What an OnQueue's Q is: a workqueue, made late.
 pub(crate) trait OwnQueue {
@@ -211,7 +211,7 @@ where
     /// Run F on @on's queue, holding R's refs: false if they can't all be had
     /// - tryget(). Queued already, the pending run's refs are the ones
     /// there'll be.
-    pub(crate) fn queue<'a>(&'a self, on: R::On<'a>) -> bool {
+    pub fn queue<'a>(&'a self, on: R::On<'a>) -> bool {
         let p = self.container();
         let wq = R::queue_of(p, on);
         // taken first: the run can start, and put them, as soon as it's queued
@@ -225,14 +225,14 @@ where
     }
 
     /// Its last queueing run: flush_work().
-    pub(crate) fn flush(&self) {
+    pub fn flush(&self) {
         self.work.flush()
     }
 
     /// Not queued any more, and not running - waiting out a run that is:
     /// cancel_work_sync(). A pending run taken off has its refs put. Whether
     /// it was pending.
-    pub(crate) fn cancel_sync(&self) -> bool {
+    pub fn cancel_sync(&self) -> bool {
         let pending = self.work.cancel_sync();
         if pending {
             // SAFETY: the refs queue() took for the run taken off
@@ -242,7 +242,7 @@ where
     }
 
     /// Whether it's queued or running, as of the look: work_busy().
-    pub(crate) fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.work.busy()
     }
 
@@ -261,7 +261,7 @@ where
     /// INIT_WORK(), of the field's class - in-kernel its lockdep class, a
     /// static per field in the parent's #[derive(Init)].
     #[doc(hidden)]
-    pub(crate) fn new<E: From<core::convert::Infallible>>(at: F::At, class: WorkClass)
+    pub fn new<E: From<core::convert::Infallible>>(at: F::At, class: WorkClass)
         -> impl ::pin_init::PinInit<Self, E>
     {
         pin_init!(Self { work <- raw_work(Self::work_fn, class), _placed_at: at, _r: PhantomData }? E)
@@ -277,7 +277,7 @@ where
 #[pin_data(PinnedDrop)]
 #[repr(C)]
 #[derive(Fields)]
-pub(crate) struct CancelledWork<F: WorkFunc> {
+pub struct CancelledWork<F: WorkFunc> {
     #[pin]
     work:       RawWork,
     _placed_at: F::At,
@@ -353,7 +353,7 @@ fn raw_delayed_work(func: WorkFn, (): DelayedClass) -> impl ::pin_init::PinInit<
 #[pin_data]
 #[repr(C)]
 #[derive(Fields)]
-pub(crate) struct DelayedWork<F: WorkFunc, Refs> {
+pub struct DelayedWork<F: WorkFunc, Refs> {
     #[pin]
     work:       RawDelayedWork,
     _placed_at: F::At,
@@ -375,7 +375,7 @@ where
     /// Run F on @on's queue after @delay jiffies, holding its Refs:
     /// queue_delayed_work(). False if they can't all be had, as ReffedWork's.
     /// Queued already, that run, and its refs, are the ones there'll be.
-    pub(crate) fn queue<'a>(&'a self, on: Refs::On<'a>, delay: c_ulong) -> bool {
+    pub fn queue<'a>(&'a self, on: Refs::On<'a>, delay: c_ulong) -> bool {
         let p = self.container();
         let wq = Refs::queue_of(p, on);
         let Some(r) = Refs::tryget(p) else { return false };
@@ -387,7 +387,7 @@ where
 
     /// queue(), re-armed for @delay jiffies from now if it was queued:
     /// mod_delayed_work().
-    pub(crate) fn modify<'a>(&'a self, on: Refs::On<'a>, delay: c_ulong) -> bool {
+    pub fn modify<'a>(&'a self, on: Refs::On<'a>, delay: c_ulong) -> bool {
         let p = self.container();
         let wq = Refs::queue_of(p, on);
         let Some(r) = Refs::tryget(p) else { return false };
@@ -400,13 +400,13 @@ where
 
     /// Not queued any more - a run under way still runs:
     /// cancel_delayed_work(). Whether it was pending.
-    pub(crate) fn cancel(&self) -> bool {
+    pub fn cancel(&self) -> bool {
         self.put_cancelled(self.work.cancel())
     }
 
     /// Not queued any more, and not running - waiting out a run that is:
     /// cancel_delayed_work_sync(). Whether it was pending.
-    pub(crate) fn cancel_sync(&self) -> bool {
+    pub fn cancel_sync(&self) -> bool {
         self.put_cancelled(self.work.cancel_sync())
     }
 
@@ -433,7 +433,7 @@ where
 
     /// INIT_DELAYED_WORK(), of the field's class.
     #[doc(hidden)]
-    pub(crate) fn new<E: From<core::convert::Infallible>>(at: F::At, class: DelayedClass)
+    pub fn new<E: From<core::convert::Infallible>>(at: F::At, class: DelayedClass)
         -> impl ::pin_init::PinInit<Self, E>
     {
         pin_init!(Self { work <- raw_delayed_work(Self::work_fn, class), _placed_at: at, _r: PhantomData }? E)

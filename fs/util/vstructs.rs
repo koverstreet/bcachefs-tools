@@ -385,7 +385,7 @@ pub(crate) use vstruct;
 // Out of line: set_u64s() is on the btree's insert path
 #[cold]
 #[inline(never)]
-pub(crate) fn count_overflow(head: &str, field: &str, u64s: usize) -> ! {
+pub fn count_overflow(head: &str, field: &str, u64s: usize) -> ! {
     panic!("{head}: {u64s} u64s don't fit in its {field}")
 }
 
@@ -1301,7 +1301,7 @@ pub fn plain_bytes_mut<T: Plain + ?Sized>(v: &mut T) -> &mut [u8] {
 
 /// @v's bytes, mutably - for the walks over a container's entries, not for
 /// its owner to hand out: through them, a count could change.
-pub(crate) fn bytes_of_mut<T: AnyBytes + ?Sized>(v: &mut T) -> &mut [u8] {
+pub fn bytes_of_mut<T: AnyBytes + ?Sized>(v: &mut T) -> &mut [u8] {
     let len = size_of_val(v);
     // SAFETY: the value's own bytes, any of which are a value: AnyBytes
     unsafe { core::slice::from_raw_parts_mut((v as *mut T).cast::<u8>(), len) }

@@ -291,7 +291,7 @@ impl<T, A> Placed<Listed<T>, A> {
     ///
     /// # Safety
     /// @list outlives what it's placed in.
-    pub(crate) unsafe fn list(&self, list: &FastList<T>) -> Result<(), AllocError>
+    pub unsafe fn list(&self, list: &FastList<T>) -> Result<(), AllocError>
     where
         Self: Contained<Parent = T>,
         T: RcuFreeing,
@@ -303,7 +303,7 @@ impl<T, A> Placed<Listed<T>, A> {
     }
 
     /// What it's placed in, in the slot reserved() had for it.
-    pub(crate) fn publish(&self)
+    pub fn publish(&self)
     where
         Self: Contained<Parent = T>,
         T: RcuFreeing,

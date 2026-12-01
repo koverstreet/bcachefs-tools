@@ -5,10 +5,10 @@
 
 #[path = "../power_supply.rs"]
 mod common;
-pub(crate) use common::*;
+pub use common::*;
 
 #[cfg(CONFIG_POWER_SUPPLY)]
-pub(crate) use supplied::*;
+pub use supplied::*;
 
 #[cfg(CONFIG_POWER_SUPPLY)]
 mod supplied {
@@ -20,14 +20,14 @@ mod supplied {
     use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
     use crate::util::ffi::c_ulong;
 
-    pub(crate) fn on_battery() -> bool {
+    pub fn on_battery() -> bool {
         unsafe { c::power_supply_is_system_supplied() == 0 }
     }
 
     /// The notifier_block the class links into its chain, first: the
     /// callback finds the rest from it. @owner is null unregistered.
     #[repr(C)]
-    pub(crate) struct PowerNotifier<T> {
+    pub struct PowerNotifier<T> {
         nb:    UnsafeCell<c::notifier_block>,
         owner: AtomicPtr<T>,
     }
@@ -40,7 +40,7 @@ mod supplied {
     unsafe impl<T: Sync> Sync for PowerNotifier<T> {}
 
     impl<T: Watch> PowerNotifier<T> {
-        pub(crate) fn register(owner: &T) -> Result<(), Errno> {
+        pub fn register(owner: &T) -> Result<(), Errno> {
             let n = owner.power_notifier();
             if n.owner.compare_exchange(core::ptr::null_mut(), core::ptr::from_ref(owner).cast_mut(),
                                         AcqRel, Relaxed).is_err() {
@@ -56,7 +56,7 @@ mod supplied {
         ///
         /// # Safety
         /// Nothing else uses it meanwhile: the owner's placed_drop() calls this.
-        pub(crate) unsafe fn unregister(&self) {
+        pub unsafe fn unregister(&self) {
             if !self.owner.swap(core::ptr::null_mut(), Acquire).is_null() {
                 unsafe { c::power_supply_unreg_notifier(self.nb.get()) };
             }

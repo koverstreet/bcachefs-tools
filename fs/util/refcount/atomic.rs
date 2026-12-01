@@ -50,7 +50,7 @@ impl<T> AtomicRef<T> {
 
     /// # Safety
     /// A ref is held for as long as the reference lives.
-    pub(crate) unsafe fn value_held(&self) -> &T {
+    pub unsafe fn value_held(&self) -> &T {
         unsafe { &*self.value.get() }
     }
 

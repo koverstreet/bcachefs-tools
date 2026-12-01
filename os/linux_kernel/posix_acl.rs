@@ -51,7 +51,7 @@ impl PosixAcl {
     }
 
     /// Another borrow of what this one holds.
-    pub(crate) fn borrowed(&self) -> ManuallyDrop<PosixAcl> {
+    pub fn borrowed(&self) -> ManuallyDrop<PosixAcl> {
         ManuallyDrop::new(PosixAcl(self.0))
     }
 
@@ -71,7 +71,7 @@ impl PosixAcl {
 
     /// Its entries, as (tag, perm, id): the id in the initial user namespace,
     /// 0 for a tag that has none.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (u16, u16, u32)> + '_ {
+    pub fn entries(&self) -> impl Iterator<Item = (u16, u16, u32)> + '_ {
         // an ACL's entries follow it, a_count of them
         let entries = unsafe { (*self.as_raw()).a_entries.as_slice(self.count()) };
         entries.iter().map(|e| {
@@ -90,7 +90,7 @@ impl PosixAcl {
 
     /// A copy with its permissions changed to match file mode @mode:
     /// __posix_acl_chmod(), allocating with the current scope's flags.
-    pub(crate) fn chmod(&self, mode: umode_t) -> Result<PosixAcl, Errno> {
+    pub fn chmod(&self, mode: umode_t) -> Result<PosixAcl, Errno> {
         // __posix_acl_chmod() consumes the reference it's given, failing too
         let mut acl = self.clone().into_raw();
         let ret = ret_to_result_void(unsafe { c::__posix_acl_chmod(&mut acl, current_gfp(), mode.0) });
@@ -119,13 +119,13 @@ pub struct NewPosixAcl(PosixAcl);
 impl NewPosixAcl {
     /// @nr entries, to be set: posix_acl_alloc(), with the current scope's
     /// flags.
-    pub(crate) fn alloc(nr: u32) -> Option<Self> {
+    pub fn alloc(nr: u32) -> Option<Self> {
         NonNull::new(unsafe { c::posix_acl_alloc(nr, current_gfp()) }).map(|p| NewPosixAcl(PosixAcl(p)))
     }
 
     /// Entry @i set to (@tag, @perm, @id), the id in the initial user
     /// namespace, ignored for a tag that has none.
-    pub(crate) fn set(&mut self, i: usize, (tag, perm, id): (u16, u16, u32)) {
+    pub fn set(&mut self, i: usize, (tag, perm, id): (u16, u16, u32)) {
         assert!(i < self.0.count(), "entry {i} of an ACL of {}", self.0.count());
         // in bounds, and ours alone
         let e = unsafe { &mut *(&raw mut (*self.0.as_raw()).a_entries).cast::<c::posix_acl_entry>().add(i) };

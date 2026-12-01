@@ -835,7 +835,7 @@ impl Drop for Minor {
 /// A filesystem's control device, /dev/bcachefsN-ctl, N its minor: the
 /// filesystem's own, in its chardev - the device unregistered, then the
 /// minor freed, when dropped.
-pub(crate) struct CtlDev(Device, Minor);
+pub struct CtlDev(Device, Minor);
 
 impl CtlDev {
     pub(crate) fn minor(&self) -> u32 {

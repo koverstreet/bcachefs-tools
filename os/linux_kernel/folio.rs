@@ -837,14 +837,14 @@ from_raw! {
 impl Wbc {
     /// The next folio to write back, locked - after the last, which writing
     /// returned @err: writeback_iter().
-    pub(crate) fn next<A>(&self, mapping: Mapping<A>, err: &mut i32) -> Option<FolioGuard<'_, A>> {
+    pub fn next<A>(&self, mapping: Mapping<A>, err: &mut i32) -> Option<FolioGuard<'_, A>> {
         let folio = unsafe { c::writeback_iter(mapping.as_ptr(), self.0.as_ptr(), self.1.get(), err) };
         self.1.set(folio);
         NonNull::new(folio).map(|f| unsafe { FolioGuard::adopt(f) })
     }
 
     /// wbc_to_write_flags(): what its writes are submitted as.
-    pub(crate) fn write_flags(&self) -> c::blk_opf_t {
+    pub fn write_flags(&self) -> c::blk_opf_t {
         unsafe { c::wbc_to_write_flags(self.0.as_ptr()) }
     }
 }

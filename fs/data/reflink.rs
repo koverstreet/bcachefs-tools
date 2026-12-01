@@ -172,7 +172,7 @@ crate::genradix_entry!(GcEntry);
  * wrongly but safely. The free is what's unsafe - SharedGenRadix::free()'s
  * nothing using it, which the hole above leaves its caller unable to keep.
  */
-pub(crate) struct ReflinkGc {
+pub struct ReflinkGc {
     table: SharedGenRadix<GcEntry>,
     nr:    AtomicUsize,
 }

@@ -17,7 +17,7 @@ use crate::types::CStatic;
 use crate::util::ffi::{c_char, opt_bytes, opt_bytes_mut};
 
 /// The namespace a handler is dispatched for.
-pub(crate) trait XattrPrefix {
+pub trait XattrPrefix {
     const PREFIX: &'static CStr;
 }
 
@@ -31,7 +31,7 @@ fn len_to_c<E: Into<Errno>>(r: Result<usize, E>) -> i32 {
 
 crate::vfs_ops! {
     /// An xattr namespace's ops: an entry of sb->s_xattr.
-    pub(crate) trait XattrHandler: XattrPrefix for c::xattr_handler,
+    pub trait XattrHandler: XattrPrefix for c::xattr_handler,
         XattrVTable<T: XattrHandler> = T, |h| { h.prefix = T::PREFIX.as_ptr().cast(); };
     type Error: Into<Errno> = FsError<Self::Inode>;
     type Inode: IsInode;
@@ -71,7 +71,7 @@ struct Table<const N: usize> {
 pub struct Handler<I>(*const c::xattr_handler, PhantomData<fn() -> I>);
 
 impl<I> Handler<I> {
-    pub(crate) const fn of<H: XattrHandler<Inode = I>>(h: &'static CStatic<c::xattr_handler, H>) -> Self {
+    pub const fn of<H: XattrHandler<Inode = I>>(h: &'static CStatic<c::xattr_handler, H>) -> Self {
         Handler(core::ptr::from_ref(h).cast(), PhantomData)
     }
 }
@@ -99,7 +99,7 @@ impl<I, const N: usize> XattrHandlers<I, N> {
 /// What a POSIX ACL's xattr lists under for @dentry's caller - None if it
 /// doesn't: the kernel's handler's, xattr_handler_can_list() then
 /// xattr_prefix().
-pub(crate) fn posix_acl_list_prefix<I: IsInode>(ty: AclType, dentry: Dentry<'_, I>) -> Option<&'static CStr> {
+pub fn posix_acl_list_prefix<I: IsInode>(ty: AclType, dentry: Dentry<'_, I>) -> Option<&'static CStr> {
     // the kernel's, and immutable
     let handler: &'static c::xattr_handler = unsafe {
         match ty {

@@ -198,7 +198,7 @@ impl MappedPages {
     /// Its bio, split: its head, and its range over all of it, to write some
     /// of it from, by clones that borrow the range - a write's, which only
     /// read the pages.
-    pub(crate) fn split(&mut self) -> (&mut BioHead, BioRange<'_>) {
+    pub fn split(&mut self) -> (&mut BioHead, BioRange<'_>) {
         self.bio.bio_mut().split()
     }
 }

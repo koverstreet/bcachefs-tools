@@ -74,7 +74,7 @@ impl FileHandle<'_> {
 }
 
 crate::vfs_ops! {
-    pub(crate) trait ExportOps for c::export_operations, ExportVTable<T: ExportOps> = T;
+    pub trait ExportOps for c::export_operations, ExportVTable<T: ExportOps> = T;
     type Error: Into<Errno>;
     type Inode: IsInode<Super = Self>;
 

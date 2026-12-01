@@ -672,7 +672,7 @@ pub fn kbox_new<T: FreeAnytime>(v: T) -> Result<KBox<T>, AllocError> {
 
 /// kmalloc()'s alignment of @n bytes: to the largest power of two in it, up
 /// to a page - what IO into it, O_DIRECT's in userspace, needs.
-pub(crate) fn kv_layout(n: usize) -> Result<Layout, AllocError> {
+pub fn kv_layout(n: usize) -> Result<Layout, AllocError> {
     let align = if n == 0 { 1 } else { 1 << n.ilog2() };
     let align = align.clamp(size_of::<u64>(), PAGE_SIZE);
     Layout::from_size_align(n, align).map_err(|_| AllocError)

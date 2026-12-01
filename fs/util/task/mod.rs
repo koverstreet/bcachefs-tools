@@ -309,7 +309,7 @@ impl Resumable for Requeue {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Target {
+pub enum Target {
     Inline,
     /* and the cpu, where the await names one */
     Queue(NonNull<Queue>, Option<u32>),
@@ -336,7 +336,7 @@ pub enum Spawn<'q, 'n> {
 #[derive(cstruct_macros::Init)]
 #[init(error = Errno)]
 #[init_args(target: Target, vtable: &'static TaskVtable)]
-pub(crate) struct Header {
+pub struct Header {
     #[pin]
     #[init(RcuWorkHead::new_work(new_work!(run_raw::<Header>, "bcachefs task")))]
     work:      RcuWorkHead,
@@ -366,7 +366,7 @@ pub(crate) struct Header {
 unsafe impl Sync for Header {}
 
 /// What the executor calls on a task without knowing its future's type.
-pub(crate) struct TaskVtable {
+pub struct TaskVtable {
     poll:   unsafe fn(NonNull<Header>, &mut Context<'_>) -> Poll<()>,
     finish: unsafe fn(NonNull<Header>),
     name:   fn() -> &'static str,

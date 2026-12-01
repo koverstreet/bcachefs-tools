@@ -25,7 +25,7 @@ use crate::os::kernel::{HZ, PAGE_SIZE};
 use crate::util::alloc::{flags, AllocError, Flags};
 use crate::util::place::{Contained, PlacedDrop};
 
-pub(crate) trait Shrink: Contained + PlacedDrop + Sync {
+pub trait Shrink: Contained + PlacedDrop + Sync {
     fn shrinker(&self) -> &Shrinker<Self>;
 
     /// How many objects scan() could free now.
@@ -57,7 +57,7 @@ fn lock() -> MutexGuard<'static, Shrinkers> {
 
 /// Null until register(), and after unregister().
 #[repr(transparent)]
-pub(crate) struct Shrinker<T> {
+pub struct Shrinker<T> {
     raw: AtomicPtr<Registered>,
     _t:  PhantomData<fn(&T)>,
 }
@@ -69,7 +69,7 @@ impl<T: Shrink> Shrinker<T> {
     /// @owner's, registered: @seeks is what an object costs to recreate,
     /// DEFAULT_SEEKS 2; @batch how many a scan() is asked to free, 0 for the
     /// default. Neither is kept, nor its name: nothing here reads them.
-    pub(crate) fn register(owner: &T, name: &CStr, _seeks: i32, _batch: usize) -> Result<(), AllocError> {
+    pub fn register(owner: &T, name: &CStr, _seeks: i32, _batch: usize) -> Result<(), AllocError> {
         let s = Box::into_raw(Box::new(Registered {
             owner: core::ptr::from_ref(owner).cast(),
             count: count::<T>,
@@ -86,14 +86,14 @@ impl<T: Shrink> Shrinker<T> {
     }
 
     /// What an object costs to recreate, changed: nothing here reads it.
-    pub(crate) fn set_seeks(&self, _seeks: i32) {}
+    pub fn set_seeks(&self, _seeks: i32) {}
 
     /// Unregistered, any count() or scan() still running waited out: they
     /// run under the lock this takes.
     ///
     /// # Safety
     /// Nothing else uses it meanwhile: the owner's placed_drop() calls this.
-    pub(crate) unsafe fn unregister(&self) {
+    pub unsafe fn unregister(&self) {
         let s = self.raw.swap(null_mut(), Acquire);
         if !s.is_null() {
             lock().0.retain(|&i| i != s);

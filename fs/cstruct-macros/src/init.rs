@@ -373,7 +373,7 @@ fn work_func(cfg: &TokenStream, inst_ty: &TokenStream, name: &Ident, f: &Ident) 
         #cfg
         #[doc(hidden)]
         #[allow(non_camel_case_types)]
-        pub(crate) struct #f {}
+        pub struct #f {}
         #cfg
         #[automatically_derived]
         impl crate::os::workqueue::WorkFunc for #f {

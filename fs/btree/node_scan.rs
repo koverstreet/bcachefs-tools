@@ -36,7 +36,7 @@ use crate::{message, prt, ratelimit};
 pub(crate) type NodeScan = Locked<Mutex, Vec<FoundBtreeNode>>;
 
 #[derive(Clone)]
-pub(crate) struct FoundBtreeNode {
+pub struct FoundBtreeNode {
     btree:           Btree,
     level:           u8,
     range_updated:   bool,

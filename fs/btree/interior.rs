@@ -143,7 +143,7 @@ pub(crate) type WriteBlocked = crate::list!(BtreeUpdate, write_blocked_list);
 
 /// interior_updates.lock's.
 #[derive(Default)]
-pub(crate) struct Updates {
+pub struct Updates {
     /*
      * Every update from start to free: being here is the update's ref on the
      * filesystem
@@ -354,7 +354,7 @@ pub(super) type ParentKeys = Keylist<{ BKEY_BTREE_PTR_U64s_MAX * 3 }>;
  * until then, the old nodes are still reachable on disk.
  *
  */
-pub(crate) struct BtreeUpdate {
+pub struct BtreeUpdate {
     fs:           BackRef<Fs>,
     start_time:   u64,
     ip_started:   usize,

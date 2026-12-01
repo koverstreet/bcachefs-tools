@@ -39,7 +39,7 @@ use crate::util::errno::{Errno, result_to_ret};
 
 /// A raw argument an op is passed, as its trait method takes it: each Rust
 /// type from the one raw type the kernel passes it as.
-pub(crate) trait FromRaw: Sized {
+pub trait FromRaw: Sized {
     type Raw;
 
     /// # Safety
@@ -48,7 +48,7 @@ pub(crate) trait FromRaw: Sized {
 }
 
 /// A trait method's return, as the op returns it.
-pub(crate) trait IntoRaw<R> {
+pub trait IntoRaw<R> {
     fn into_raw(self) -> R;
 }
 

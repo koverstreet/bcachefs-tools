@@ -130,7 +130,7 @@ pub const fn gated<T, E, const N: usize>(gate: fn(&T) -> Result<(), E>, mut attr
 /// A directory's files: an array of pointers to each Attr's attribute, NULL
 /// terminated. N is the number of files plus one - `Files<D, { FOO.len() + 1 }>`.
 #[repr(transparent)]
-pub(crate) struct Files<D, const N: usize>([*const Attribute; N], PhantomData<fn() -> D>);
+pub struct Files<D, const N: usize>([*const Attribute; N], PhantomData<fn() -> D>);
 
 impl<D: Dir, const N: usize> Files<D, N> {
     pub const fn new(attrs: &'static [Attr<D::Obj, D::Error>]) -> Self {
@@ -171,7 +171,7 @@ unsafe impl<D, const N: usize> Sync for Files<D, N> {}
 /// A directory: what it's the directory of, where in it its kobject is, and
 /// what its files' reads and writes fail with. Its files are its kobject's
 /// groups', each an Attr<Obj, Error>.
-pub(crate) trait Dir: 'static {
+pub trait Dir: 'static {
     type Obj: 'static;
     /// The directory's kobject: where in Obj it is.
     type Kobj: KobjPlace<Owner = Self::Obj>;
@@ -179,7 +179,7 @@ pub(crate) trait Dir: 'static {
 }
 
 /// A file read and written in pages at an offset, of a Dir's object.
-pub(crate) trait Bin: 'static {
+pub trait Bin: 'static {
     type Dir: Dir;
 
     /// Up to @buf's length from @off: how much - none past the end.

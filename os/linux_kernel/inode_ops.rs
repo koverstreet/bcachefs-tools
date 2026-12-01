@@ -41,7 +41,7 @@ pub trait InodeAttrs: IsInode + Sized {
 }
 
 crate::vfs_ops! {
-    pub(crate) trait InodeOps for c::inode_operations, InodeVTable<T: InodeOps> = T;
+    pub trait InodeOps for c::inode_operations, InodeVTable<T: InodeOps> = T;
     type Error: Into<Errno> = FsError<Self::Inode>;
     type Inode: InodeAttrs<Error = Self::Error>;
 

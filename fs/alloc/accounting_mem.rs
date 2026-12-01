@@ -62,7 +62,7 @@ impl MarkHeld for MarkWrite<'_> {
 }
 
 #[derive(Default)]
-pub(crate) struct Table {
+pub struct Table {
     entries:    Vec<Entry>,
     gc_running: bool,
 }

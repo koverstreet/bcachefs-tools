@@ -9,10 +9,10 @@ use crate::os::file::File;
 
 /// Write access to a file's mount for as long as this lives: the mount can't
 /// go read-only meanwhile.
-pub(crate) struct WriteAccess<'a>(&'a File);
+pub struct WriteAccess<'a>(&'a File);
 
 impl<'a> WriteAccess<'a> {
-    pub(crate) fn get(file: &'a File) -> Result<Self, Errno> {
+    pub fn get(file: &'a File) -> Result<Self, Errno> {
         ret_to_result_void(unsafe { c::mnt_want_write_file(file.as_ptr()) })?;
         Ok(WriteAccess(file))
     }

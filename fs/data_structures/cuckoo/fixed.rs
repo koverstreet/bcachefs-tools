@@ -490,7 +490,7 @@ impl<E: Hash + Eq + Sync, const N: usize, S: CuckooHasher, const W: usize> Cucko
     /// can't be placed. @e is RCU-freed - !FreeAnytime, a build error if not,
     /// as RcuPtr::publish() checks - so a reader that met it in a slot can
     /// still read it a grace period after it's out.
-    pub(crate) fn register<'a>(&'a self, e: &'a E) -> Result<Registered<'a, E, N, S, W>, NoRoom>
+    pub fn register<'a>(&'a self, e: &'a E) -> Result<Registered<'a, E, N, S, W>, NoRoom>
     where
         E: crate::util::maybe_rcu_alloc::RcuFreeing,
     {

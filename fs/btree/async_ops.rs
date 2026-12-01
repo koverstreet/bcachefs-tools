@@ -46,7 +46,7 @@ pub enum AsyncBtreeOp {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct NodePos {
+pub struct NodePos {
     btree: Btree,
     level: u32,
     pos:   Bpos,
@@ -62,7 +62,7 @@ type OpBox = MaybeRcuAlloc<Op>;
  * generated for every node allocation, so if the node has been rewritten or
  * freed since the op was queued the seq won't match and the op is a no-op.
  */
-pub(crate) struct Op {
+pub struct Op {
     /* its key in the table, while it's in */
     pos: NodePos,
     op:  AsyncBtreeOp,
@@ -110,7 +110,7 @@ impl Op {
 
 #[pin_data]
 #[derive(Init, Late)]
-pub(crate) struct AsyncOps {
+pub struct AsyncOps {
     /* Every op, queued, running or pending: one per node */
     table: OpTable,
     /* Queued before the filesystem may go read-write: run_pending_async_btree_ops() runs them */

@@ -357,7 +357,7 @@ pub(crate) type StripeNewBox = TaskBox<'static, StripeNew>;
 /// FsEc.new_stripes, each until its task is done with it. A stripe is
 /// its maker's until it's handed on, and comes here then - where nothing can
 /// fail - so room is kept for every stripe held: capacity >= len + @held.
-pub(crate) struct NewStripes {
+pub struct NewStripes {
     v:          Vec<StripeNewBox>,
     held:       usize,
 }

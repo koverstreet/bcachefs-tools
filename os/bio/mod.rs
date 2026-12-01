@@ -156,7 +156,7 @@ impl BioOwns for Data {
     type Bvec = c::bio_vec;
 }
 
-pub(crate) type BioVecs<B = Data> = InlineVec<<B as BioOwns>::Bvec, BIO_INLINE_VECS, u16, BioAlloc>;
+pub type BioVecs<B = Data> = InlineVec<<B as BioOwns>::Bvec, BIO_INLINE_VECS, u16, BioAlloc>;
 
 /// Room made on @vecs for @additional more bvecs, which can then be pushed
 /// without failing: past BIO_MAX_VECS there's none, as bio_add_page() fails.
@@ -274,7 +274,7 @@ impl<B: BioOwns> Unpin for Bio<B> {}
 pub trait Typed: BioOwns {}
 
 impl<B: Typed> Bio<B> {
-    pub(crate) const ERASES: () = assert!(
+    pub const ERASES: () = assert!(
         size_of::<B::Bvec>() == size_of::<c::bio_vec>() && align_of::<B::Bvec>() == align_of::<c::bio_vec>() &&
             (size_of::<B>() == 0 || size_of::<Bio>() <= core::mem::offset_of!(Self, owns)),
         "a bio not laid out as the plain one, then what it owns");
@@ -327,7 +327,7 @@ impl<B: BioOwns> Bio<B> {
         self.bio.opf()
     }
 
-    pub(crate) fn op(&self) -> u32 {
+    pub fn op(&self) -> u32 {
         req_op(self.bio.0.bi_opf)
     }
 

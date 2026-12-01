@@ -51,7 +51,7 @@ pub struct RunQueue {
 }
 
 /// A task dispatched on a RunQueue, till it's run there.
-pub(crate) struct Dispatched(TaskRef);
+pub struct Dispatched(TaskRef);
 
 // a dispatch's task is its RunQueue's alone
 unsafe impl LlistOwned for Dispatched {

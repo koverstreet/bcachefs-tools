@@ -58,7 +58,7 @@ pub fn max_of<T: num_traits::Bounded>(_x: &T) -> T {
 // the `zeroize` crate uses internally). The keys' Drop in-kernel, which
 // has no `zeroize`; and in both builds, key material that isn't a Key.
 #[cfg(not(feature = "std"))]
-pub(crate) fn wipe<T: ?Sized>(v: &mut T) {
+pub fn wipe<T: ?Sized>(v: &mut T) {
     let len = size_of_val(v);
     let p = (v as *mut T).cast::<u8>();
     for i in 0..len {

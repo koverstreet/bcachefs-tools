@@ -131,7 +131,7 @@ pub const fn name(s: &str) -> u64 {
 ///
 /// # Safety
 /// A Type is at OFFSET in every Self.
-pub(crate) unsafe trait Field<const N: u64> {
+pub unsafe trait Field<const N: u64> {
     type Type;
     const OFFSET: usize;
 }
@@ -139,7 +139,7 @@ pub(crate) unsafe trait Field<const N: u64> {
 /// Field N, which a path - field!() - may hand out a reference to: a field
 /// visible outside its struct's module, or one marked #[field]. The derives
 /// make them, with the Field.
-pub(crate) trait PathField<const N: u64>: Field<N> {}
+pub trait PathField<const N: u64>: Field<N> {}
 
 /// Proof that what holds it was made at B's field N - by at(), which alone
 /// makes one. Zero bytes, as C's char[0] for it: FFI-safe, as CacheAligned
@@ -155,13 +155,13 @@ pub struct At<B, const N: u64> {
 }
 
 mod sealed {
-    pub(crate) trait Sealed {}
-    pub(crate) trait FieldPath {}
+    pub trait Sealed {}
+    pub trait FieldPath {}
 }
 
 /// What an At says: B's field N - the type there, and where in B the value
 /// holding the At is.
-pub(crate) trait Place: sealed::Sealed {
+pub trait Place: sealed::Sealed {
     type Base;
     type Type;
     fn offset(&self) -> usize;
@@ -178,7 +178,7 @@ impl<B: Field<N>, const N: u64> Place for At<B, N> {
 }
 
 /// An index, as an array's element holds its own: C's integer for it.
-pub(crate) trait Index: Copy {
+pub trait Index: Copy {
     fn from_usize(i: usize) -> Self;
     fn to_usize(self) -> usize;
 }
@@ -201,7 +201,7 @@ index!(u8, u16, u32, u64, usize);
 /// in place by init_each(), element i with what @make gives it for i, and
 /// staying where it's made, never moved out or remade, until Self drops.
 /// Sealed: an element's place is its index's stride from Self's start.
-pub(crate) trait Array: Sized + sealed::Sealed {
+pub trait Array: Sized + sealed::Sealed {
     type Elem;
 
     fn init_each<I: PinInit<Self::Elem, E>, E>(make: impl FnMut(usize) -> I) -> impl PinInit<Self, E>;
@@ -221,7 +221,7 @@ impl<T, const L: usize> Array for [T; L] {
 /// - by at_index(), which alone makes one. The index itself to C: the field
 /// it's in is the element's own index, as C named it.
 #[repr(C)]
-pub(crate) struct AtIndex<B, const N: u64, I> {
+pub struct AtIndex<B, const N: u64, I> {
     index: I,
     _c:    [AtomicU8; 0],
     _b:    PhantomData<fn() -> B>,
@@ -230,7 +230,7 @@ pub(crate) struct AtIndex<B, const N: u64, I> {
 
 impl<B, const N: u64, I: Index> AtIndex<B, N, I> {
     /// Which element it is, as C's integer for it.
-    pub(crate) fn get(&self) -> I {
+    pub fn get(&self) -> I {
         self.index
     }
 }
@@ -254,7 +254,7 @@ where
 ///
 /// # Safety
 /// An Inner is at INNER_OFFSET in every Self.
-pub(crate) unsafe trait Wrapper {
+pub unsafe trait Wrapper {
     type Inner;
     const INNER_OFFSET: usize;
 }
@@ -262,7 +262,7 @@ pub(crate) unsafe trait Wrapper {
 /// Proof that what holds it was made as the Inner of B's field N, a Wrapper -
 /// by at_inner(), which alone makes one. Zero bytes, as At.
 #[repr(C)]
-pub(crate) struct AtInner<B, const N: u64> {
+pub struct AtInner<B, const N: u64> {
     _c:   [AtomicU8; 0],
     _b:   PhantomData<fn() -> B>,
     _pin: PhantomData<PhantomPinned>,
@@ -274,7 +274,7 @@ impl<B: Field<N>, const N: u64> AtInner<B, N>
 where
     B::Type: Wrapper,
 {
-    pub(crate) const OFFSET: usize = B::OFFSET + <B::Type as Wrapper>::INNER_OFFSET;
+    pub const OFFSET: usize = B::OFFSET + <B::Type as Wrapper>::INNER_OFFSET;
 }
 
 impl<B: Field<N>, const N: u64> Place for AtInner<B, N>
@@ -296,7 +296,7 @@ where
 /// # Safety
 /// A Self is at VISIBLE_OFFSET in its Visible, wherever a value is placed
 /// in it.
-pub(crate) unsafe trait Enclosing {
+pub unsafe trait Enclosing {
     type Visible;
 
     /// Where Self is in its Visible.
@@ -310,7 +310,7 @@ pub(crate) unsafe trait Enclosing {
 /// # Safety
 /// What it returns is run into B's field N, of a B being initialized.
 #[doc(hidden)]
-pub(crate) unsafe fn at<B: Field<N>, const N: u64, I, E>(init: impl FnOnce(At<B, N>) -> I) -> I
+pub unsafe fn at<B: Field<N>, const N: u64, I, E>(init: impl FnOnce(At<B, N>) -> I) -> I
 where
     I: PinInit<B::Type, E>,
 {
@@ -325,7 +325,7 @@ where
 /// What it returns is run into element @i of B's field N, of a B being
 /// initialized.
 #[doc(hidden)]
-pub(crate) unsafe fn at_index<B: Field<N>, const N: u64, X: Index, I, E>(
+pub unsafe fn at_index<B: Field<N>, const N: u64, X: Index, I, E>(
     i:    usize,
     init: impl FnOnce(AtIndex<B, N, X>) -> I,
 ) -> I
@@ -345,7 +345,7 @@ where
 /// What it returns is run into B's field N, of a B being initialized, and
 /// gives the AtInner to the Inner's initializer, run into the Inner.
 #[doc(hidden)]
-pub(crate) unsafe fn at_inner<B: Field<N>, const N: u64, I, E>(init: impl FnOnce(AtInner<B, N>) -> I) -> I
+pub unsafe fn at_inner<B: Field<N>, const N: u64, I, E>(init: impl FnOnce(AtInner<B, N>) -> I) -> I
 where
     B::Type: Wrapper,
     I: PinInit<B::Type, E>,
@@ -359,7 +359,7 @@ where
 /// the field's #[placed_args] gives - or none, and #[derive(Init)] picks it.
 /// init() gives its field an At.
 #[doc(hidden)]
-pub(crate) trait InitAt<const N: u64, A = ()>: Field<N> {
+pub trait InitAt<const N: u64, A = ()>: Field<N> {
     /// The placed type's init()'s.
     type Error;
 
@@ -376,17 +376,17 @@ pub(crate) trait InitAt<const N: u64, A = ()>: Field<N> {
 /// type isn't Zeroable, and its init() takes only its own field's At. A
 /// placed field must be #[pin]: its initializer's only a PinInit.
 #[doc(hidden)]
-pub(crate) struct Pick<B, const N: u64>(PhantomData<fn() -> B>);
+pub struct Pick<B, const N: u64>(PhantomData<fn() -> B>);
 
 impl<B, const N: u64> Pick<B, N> {
     /// A const, so &NEW is promoted to 'static: what pick() returns borrows
     /// the Pick, and a temporary one would be dropped at the end of the
     /// initializer's block, as edition 2024 scopes it.
-    pub(crate) const NEW: Self = Pick(PhantomData);
+    pub const NEW: Self = Pick(PhantomData);
 }
 
 #[doc(hidden)]
-pub(crate) trait PickPlaced<T> {
+pub trait PickPlaced<T> {
     type Error;
 
     /// # Safety
@@ -404,7 +404,7 @@ impl<B: InitAt<N>, const N: u64> PickPlaced<B::Type> for Pick<B, N> {
 }
 
 #[doc(hidden)]
-pub(crate) trait PickZeroed<T> {
+pub trait PickZeroed<T> {
     fn pick(&self) -> impl Init<T>;
 }
 
@@ -420,7 +420,7 @@ where
 /// Every Self is its parent's field: it holds an At, which at() made where
 /// the At says - a field of the At's type, so a Self is had only from an
 /// initializer at() was given. #[placed] implements it.
-pub(crate) trait Contained: Sized {
+pub trait Contained: Sized {
     /// What it's the field of - or, that placed in a Wrapper, the struct
     /// holding it: its Base's Enclosing.
     type Parent;
@@ -439,7 +439,7 @@ pub(crate) trait Contained: Sized {
 /// A placed type's drop: what it has to undo while its parent's whole - a
 /// registration whose callbacks use container(). Its parent's teardown calls
 /// it, where that teardown has what it uses still there.
-pub(crate) trait PlacedDrop: Contained {
+pub trait PlacedDrop: Contained {
     /// # Safety
     /// The parent is whole, and nothing uses this after but its Rust drop.
     unsafe fn placed_drop(&self);
@@ -614,7 +614,7 @@ macro_rules! __field_path {
 }
 
 /// What path Self reaches from a T.
-pub(crate) trait Path<T> {
+pub trait Path<T> {
     type To;
     fn get(t: &T) -> &Self::To;
 }
@@ -675,7 +675,7 @@ where
 /// offset in the T it starts from - where, not a reference to it, so the T
 /// is had back from it - up(). Sealed: what's trusted is OFFSET, so only
 /// these are.
-pub(crate) trait FieldPath<T>: sealed::FieldPath {
+pub trait FieldPath<T>: sealed::FieldPath {
     type To;
     const OFFSET: usize;
 }
@@ -712,7 +712,7 @@ where
 ///
 /// # Safety
 /// @to is what P reaches from a T, borrowed from it.
-pub(crate) unsafe fn up<T, P: FieldPath<T>>(to: &P::To) -> &T {
+pub unsafe fn up<T, P: FieldPath<T>>(to: &P::To) -> &T {
     unsafe { &*core::ptr::from_ref(to).byte_sub(P::OFFSET).cast() }
 }
 
@@ -723,14 +723,14 @@ pub(crate) unsafe fn up<T, P: FieldPath<T>>(to: &P::To) -> &T {
 /// that container's insert(), and dies in it. So none outlives its Base: Self
 /// has a field of type AtIn<Self>, so a Self is had only from a PlacedInit
 /// its Container's insert() ran.
-pub(crate) trait PlacedIn: Sized {
+pub trait PlacedIn: Sized {
     type Base;
 }
 
 /// Proof that what holds it was made by its container's insert(), which
 /// alone makes one. Zero bytes, as At, and as At interior mutable and !Unpin.
 #[repr(C)]
-pub(crate) struct AtIn<T> {
+pub struct AtIn<T> {
     _c:   [AtomicU8; 0],
     _t:   PhantomData<fn() -> T>,
     _pin: PhantomData<PhantomPinned>,
@@ -740,7 +740,7 @@ pub(crate) struct AtIn<T> {
 /// insert(), made in place and never moved; it leaves only by retain(),
 /// dropped; and what's held is dropped when the container is. No element is
 /// had by value, before or after.
-pub(crate) trait Holds<T>: Sized {
+pub trait Holds<T>: Sized {
     fn empty() -> Self;
     fn insert<E: From<AllocError>>(&mut self, init: impl PinInit<T, E>) -> Result<(), E>;
     fn iter<'a>(&'a self) -> impl Iterator<Item = &'a T> where T: 'a;
@@ -776,23 +776,23 @@ impl<T: FreeAnytime> Holds<T> for Vec<Pin<KBox<T>>> {
 /// have one - and its insert() is the only thing that makes a T. It keeps
 /// its C to itself: no &mut C, and no T by value, for an element to leave
 /// by.
-pub(crate) struct Container<T, C> {
+pub struct Container<T, C> {
     c:  C,
     _t: PhantomData<fn() -> T>,
 }
 
 impl<T: PlacedIn, C: Holds<T>> Container<T, C> {
     /// Make an element here, by @init - placed_init!()'s, given its AtIn.
-    pub(crate) fn insert<E: From<AllocError>>(&mut self, init: impl PlacedInit<T, E>) -> Result<(), E> {
+    pub fn insert<E: From<AllocError>>(&mut self, init: impl PlacedInit<T, E>) -> Result<(), E> {
         self.c.insert(init.__init(AtIn { _c: [], _t: PhantomData, _pin: PhantomData }))
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.c.iter()
     }
 
     /// Keep the elements @f says to; drop the rest.
-    pub(crate) fn retain(&mut self, f: impl FnMut(&T) -> bool) {
+    pub fn retain(&mut self, f: impl FnMut(&T) -> bool) {
         self.c.retain(f)
     }
 }
@@ -802,21 +802,21 @@ impl<T: PlacedIn, C: Holds<T>> Container<T, C> {
 /// given the AtIn for, by insert(). Sealed, its one implementation made by
 /// the macro alone: so the code that wrote the initializer never has the
 /// AtIn, to put anywhere else.
-pub(crate) trait PlacedInit<T, E>: sealed::Sealed {
+pub trait PlacedInit<T, E>: sealed::Sealed {
     #[doc(hidden)]
     fn __init(self, at: AtIn<T>) -> impl PinInit<T, E>;
 }
 
 /// placed_init!()'s PlacedInit: a closure of the AtIn.
 #[doc(hidden)]
-pub(crate) struct InitIn<T, F>(F, PhantomData<fn() -> T>);
+pub struct InitIn<T, F>(F, PhantomData<fn() -> T>);
 
 impl<T, F> InitIn<T, F> {
     /// # Safety
     /// @f puts the AtIn it's given in the T's _placed_at, and nowhere else:
     /// placed_init!()'s.
     #[doc(hidden)]
-    pub(crate) unsafe fn __new(f: F) -> Self {
+    pub unsafe fn __new(f: F) -> Self {
         InitIn(f, PhantomData)
     }
 }
@@ -854,7 +854,7 @@ macro_rules! placed_init {
 /// # Safety
 /// What it returns is run into B's field N, of a B being initialized.
 #[doc(hidden)]
-pub(crate) unsafe fn container<B, const N: u64, T, C>() -> impl PinInit<Container<T, C>, Infallible>
+pub unsafe fn container<B, const N: u64, T, C>() -> impl PinInit<Container<T, C>, Infallible>
 where
     B: Field<N, Type = Container<T, C>>,
     T: PlacedIn<Base = B>,

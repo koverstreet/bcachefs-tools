@@ -1530,7 +1530,7 @@ async fn ec_read<'f, 'r: 'f>(f: &'f mut Fragment<'r>, fs: &'f Fs, msg: &'f mut P
 /// A retry, its state and its future together in an element of the
 /// filesystem's retry pool: a fragment's future holds neither. Its
 /// failures stay in it: what they come to is what the awaiter gets.
-#[in_place(pub(crate) RetryOwnedFut)]
+#[in_place(pub RetryOwnedFut)]
 async fn retry_owned<'a>(fs: &'a Fs, read: &'a Rbio, mut s: RetryState<'a>, at: Locate<'a>)
     -> ReadDone
 {

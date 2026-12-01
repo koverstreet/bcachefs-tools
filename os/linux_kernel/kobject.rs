@@ -24,7 +24,7 @@ use crate::util::place::{container_of_raw, Enclosing, Place, Placed};
 #[path = "../kobject.rs"]
 mod common;
 pub use common::StaticKobject;
-pub(crate) use common::{into_ref, KobjAlloc};
+pub use common::{into_ref, KobjAlloc};
 
 /// /sys/fs.
 pub fn fs_kobj() -> Option<&'static Kobject> {
@@ -34,12 +34,12 @@ pub fn fs_kobj() -> Option<&'static Kobject> {
 
 /// A Bin's file, of a directory D: a bin_attribute, for a static.
 #[repr(transparent)]
-pub(crate) struct BinFile<D>(c::bin_attribute, PhantomData<fn() -> D>);
+pub struct BinFile<D>(c::bin_attribute, PhantomData<fn() -> D>);
 
 unsafe impl<D> Sync for BinFile<D> {}
 
 impl<D: Dir> BinFile<D> {
-    pub(crate) const fn new<B: Bin<Dir = D>>(name: &'static CStr, mode: u16) -> Self {
+    pub const fn new<B: Bin<Dir = D>>(name: &'static CStr, mode: u16) -> Self {
         let mut a: c::bin_attribute = ::pin_init::zeroed();
         a.attr = sysfs::attribute(name, mode);
         a.read = Some(bin_read::<B>);
@@ -68,7 +68,7 @@ unsafe extern "C" fn bin_write<B: Bin>(_file: *mut c::file, kobj: *mut c::kobjec
 
 /// A group's bin files: NULL terminated, N files plus one.
 #[repr(transparent)]
-pub(crate) struct BinFiles<D, const N: usize>([*const c::bin_attribute; N], PhantomData<fn() -> D>);
+pub struct BinFiles<D, const N: usize>([*const c::bin_attribute; N], PhantomData<fn() -> D>);
 
 unsafe impl<D, const N: usize> Sync for BinFiles<D, N> {}
 
@@ -89,7 +89,7 @@ impl<D: Dir, const N: usize> BinFiles<D, N> {
 /// An attribute group of a directory D: a kobject's files, or with a name a
 /// subdirectory of them.
 #[repr(transparent)]
-pub(crate) struct Group<D>(c::attribute_group, PhantomData<fn() -> D>);
+pub struct Group<D>(c::attribute_group, PhantomData<fn() -> D>);
 
 unsafe impl<D> Sync for Group<D> {}
 
@@ -134,7 +134,7 @@ impl<D: Dir> Group<D> {
 
 /// A kobject's groups, for its kobj_type: NULL terminated, N groups plus one.
 #[repr(transparent)]
-pub(crate) struct Groups<D, const N: usize>([*const c::attribute_group; N], PhantomData<fn() -> D>);
+pub struct Groups<D, const N: usize>([*const c::attribute_group; N], PhantomData<fn() -> D>);
 
 unsafe impl<D, const N: usize> Sync for Groups<D, N> {}
 
@@ -157,11 +157,11 @@ impl<D: Dir, const N: usize> Groups<D, N> {
 }
 
 /// Groups<D, N>, its N forgotten: what a kobj_type points to.
-pub(crate) struct GroupList<D>(*const *const c::attribute_group, PhantomData<fn() -> D>);
+pub struct GroupList<D>(*const *const c::attribute_group, PhantomData<fn() -> D>);
 
 /// Where a kobject is, as a type: what it's the kobject of - owner() of a
 /// kobject at this place is the Owner it's in.
-pub(crate) trait KobjPlace {
+pub trait KobjPlace {
     type Owner;
 
     /// # Safety
@@ -182,7 +182,7 @@ impl<A: Place<Type = Self, Base: Enclosing<Visible = A::Base>>> KobjPlace for Pl
 /// # Safety
 /// Its Dir's kobject was made with Kobject::new::<Self>(), in a Self an Alloc
 /// holds.
-pub(crate) unsafe trait KobjOwner: Sized + 'static {
+pub unsafe trait KobjOwner: Sized + 'static {
     const GROUPS: GroupList<Self::Dir>;
     type Dir: Dir<Obj = Self>;
     type Alloc: KobjAlloc<Self>;
@@ -226,7 +226,7 @@ impl Kobject {
     ///
     /// # Safety
     /// For T's kobject, its Dir's Kobj.
-    pub(crate) unsafe fn new<T: KobjOwner>() -> impl ::pin_init::PinInit<Self> {
+    pub unsafe fn new<T: KobjOwner>() -> impl ::pin_init::PinInit<Self> {
         unsafe {
             ::pin_init::pin_init_from_closure(|slot: *mut Self| {
                 slot.write_bytes(0, 1);

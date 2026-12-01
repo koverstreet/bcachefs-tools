@@ -14,7 +14,7 @@ use super::PowerNotifier;
 /// still there.
 // with nothing to watch, nothing calls back
 #[cfg_attr(not(all(kernel, CONFIG_POWER_SUPPLY)), allow(dead_code))]
-pub(crate) trait Watch: Contained + PlacedDrop + Sync {
+pub trait Watch: Contained + PlacedDrop + Sync {
     fn power_notifier(&self) -> &PowerNotifier<Self>;
 
     /// A power supply changed: on_battery() may have.
@@ -22,7 +22,7 @@ pub(crate) trait Watch: Contained + PlacedDrop + Sync {
 }
 
 #[cfg(not(all(kernel, CONFIG_POWER_SUPPLY)))]
-pub(crate) use unsupplied::*;
+pub use unsupplied::*;
 
 #[cfg(not(all(kernel, CONFIG_POWER_SUPPLY)))]
 mod unsupplied {
@@ -30,22 +30,22 @@ mod unsupplied {
     use crate::util::errno::Errno;
     use core::marker::PhantomData;
 
-    pub(crate) fn on_battery() -> bool {
+    pub fn on_battery() -> bool {
         false
     }
 
-    pub(crate) struct PowerNotifier<T>(PhantomData<fn(&T)>);
+    pub struct PowerNotifier<T>(PhantomData<fn(&T)>);
 
     // SAFETY: nothing in it
     unsafe impl<T> pin_init::Zeroable for PowerNotifier<T> {}
 
     impl<T: Watch> PowerNotifier<T> {
-        pub(crate) fn register(_owner: &T) -> Result<(), Errno> {
+        pub fn register(_owner: &T) -> Result<(), Errno> {
             Ok(())
         }
 
         /// # Safety
         /// As the kernel's.
-        pub(crate) unsafe fn unregister(&self) {}
+        pub unsafe fn unregister(&self) {}
     }
 }

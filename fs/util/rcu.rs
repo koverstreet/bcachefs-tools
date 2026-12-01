@@ -347,7 +347,7 @@ impl<P: Deref + NonZeroWord> core::ops::Deref for RcuPtrWriter<P> {
 impl<P: Deref + NonZeroWord> RcuPtrWriter<P> {
     /// Into an empty slot: released, as rcu_assign_pointer() is, so a reader
     /// that sees it sees what was written to its target first.
-    pub(crate) fn publish(&self, p: P)
+    pub fn publish(&self, p: P)
     where
         P::Target: RcuFreeing,
     {

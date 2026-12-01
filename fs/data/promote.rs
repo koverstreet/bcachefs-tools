@@ -58,7 +58,7 @@ impl Fs {
 /// What a promote holds while in flight - its update does, till it's dropped:
 /// a write ref, so the filesystem doesn't go read-only under it, and its place
 /// under the limit.
-pub(crate) struct InFlight(WriteRef);
+pub struct InFlight(WriteRef);
 
 impl InFlight {
     fn tryget(fs: &Fs) -> Result<Self, BchError> {

@@ -29,7 +29,7 @@ use crate::locking::{AsLocked, Exclusive, ExclusiveGuard, Locked, Mutex, PercpuR
 use crate::os::{lockdep::LockClass, sched};
 use crate::util::alloc::{flags, Flags};
 
-pub(crate) use crate::c::{PF_MEMALLOC_NOIO, PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN};
+pub use crate::c::{PF_MEMALLOC_NOIO, PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN};
 
 /// current->flags, which only current writes. None in a userspace thread the
 /// shim didn't start, which has no task: and no scope, which its allocator
@@ -42,7 +42,7 @@ fn current_flags() -> Option<&'static mut u32> {
 
 /// Set @flags in current->flags: those of them that were, for
 /// memalloc_flags_restore().
-pub(crate) fn memalloc_flags_save(flags: u32) -> u32 {
+pub fn memalloc_flags_save(flags: u32) -> u32 {
     let Some(f) = current_flags() else { return flags };
     let was = *f & flags;
     *f |= flags;
@@ -50,7 +50,7 @@ pub(crate) fn memalloc_flags_save(flags: u32) -> u32 {
 }
 
 /// @flags back as memalloc_flags_save() found them: @was set, the rest not.
-pub(crate) fn memalloc_flags_restore(flags: u32, was: u32) {
+pub fn memalloc_flags_restore(flags: u32, was: u32) {
     if let Some(f) = current_flags() {
         *f = *f & !flags | was;
     }

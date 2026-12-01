@@ -141,12 +141,12 @@ impl<T: Refcount + ?Sized> RefGuard<T> {
     ///
     /// # Safety
     /// The caller holds a ref on @t's count, and gives it up to this.
-    pub(crate) unsafe fn adopt(t: &T) -> Self {
+    pub unsafe fn adopt(t: &T) -> Self {
         RefGuard { t: NonNull::from(t) }
     }
 
     /// Its ref handed over without a guard, to be adopt()ed - not put.
-    pub(crate) fn leak(self) {
+    pub fn leak(self) {
         core::mem::forget(self);
     }
 }

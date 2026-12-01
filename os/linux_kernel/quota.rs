@@ -45,7 +45,7 @@ impl Kqid for c::kqid {
 crate::vfs_ops! {
     /// quotactl(2)'s ops: sb->s_qcop, of a superblock whose s_fs_info is a
     /// Super.
-    pub(crate) trait QuotactlOps for c::quotactl_ops, QuotactlVTable<T: QuotactlOps> = T;
+    pub trait QuotactlOps for c::quotactl_ops, QuotactlVTable<T: QuotactlOps> = T;
     type Error: Into<Errno> = <Self::Super as SuperOps>::Error;
     type Super: SuperOps;
 

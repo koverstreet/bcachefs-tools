@@ -16,7 +16,7 @@ use crate::util::place::Field;
 
 /// An item's link, while it's on an Llist.
 #[repr(transparent)]
-pub(crate) struct LlistNode(AtomicPtr<LlistNode>);
+pub struct LlistNode(AtomicPtr<LlistNode>);
 
 impl LlistNode {
     pub(crate) const fn new() -> Self {
@@ -30,7 +30,7 @@ impl LlistNode {
 /// # Safety
 /// into_raw()'s Target is from_raw()'s to take back, once, and owned until
 /// then: nothing else frees it, or links it.
-pub(crate) unsafe trait LlistOwned {
+pub unsafe trait LlistOwned {
     type Target;
 
     fn into_raw(self) -> NonNull<Self::Target>;
@@ -48,7 +48,7 @@ macro_rules! llist {
     };
 }
 
-pub(crate) struct Llist<P: LlistOwned, const N: u64>
+pub struct Llist<P: LlistOwned, const N: u64>
 where
     P::Target: Field<N, Type = LlistNode>,
 {

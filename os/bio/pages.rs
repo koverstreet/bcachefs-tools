@@ -40,7 +40,7 @@ pub struct BouncePool {
 }
 
 impl BouncePool {
-    pub(crate) fn new(opts: &Opts) -> impl PinInit<Self, Errno> {
+    pub fn new(opts: &Opts) -> impl PinInit<Self, Errno> {
         let max = opts.btree_node_size.max(opts.encoded_extent_max);
         pin_init!(Self {
             lock <- new_lock!((), "&c->bio_bounce_pages_lock"),

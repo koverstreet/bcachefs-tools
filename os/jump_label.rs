@@ -7,7 +7,7 @@ use core::cell::UnsafeCell;
 /// A static key, off till it's enabled: C's DEFINE_STATIC_KEY_FALSE(), in a
 /// static - what static_branch_unlikely!(KEY) takes.
 #[repr(transparent)]
-pub struct StaticKeyFalse(#[doc(hidden)] pub(crate) UnsafeCell<crate::c::static_key_false>);
+pub struct StaticKeyFalse(#[doc(hidden)] pub UnsafeCell<crate::c::static_key_false>);
 
 // SAFETY: only the static key API writes it, which synchronizes itself
 unsafe impl Sync for StaticKeyFalse {}

@@ -47,7 +47,7 @@ pub struct task_struct {
 
     pub(crate) flags:         u32,
 
-    pub(crate) comm:          [c_char; TASK_COMM_LEN],
+    pub comm:                 [c_char; TASK_COMM_LEN],
     pub(super) pid:           i32,
 }
 

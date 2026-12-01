@@ -97,7 +97,7 @@ impl FsckErrState {
 
 /// The error paths' state, under the errors lock: each fsck error's, and the
 /// paths fsck damaged, for its summary.
-pub(crate) struct ErrorsLocked {
+pub struct ErrorsLocked {
     pub(crate) msgs:                    Vec<FsckErrState>,
     pub(crate) msgs_alloc_err:          bool,
     pub(crate) damaged_paths:           Vec<FsckDamagedPath>,
