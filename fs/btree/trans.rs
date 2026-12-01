@@ -432,9 +432,9 @@ impl<'f> BtreeTrans<'f> {
         self.extra_journal_u64s.set(self.extra_journal_u64s.get() + u64s)
     }
 
-    /// begin(), for a loop that tracks restarts itself: the new
-    /// restart count. Inlined, so that last_begin_ip is the caller's address.
-    /// Beginning is trans_attempt.rs's, which holds the key.
+    /// begin()'s reset, before a restarted transaction's paths are traversed
+    /// again: the new restart count. Inlined, so that last_begin_ip is the
+    /// caller's address. Beginning is trans_attempt.rs's, which holds the key.
     #[inline(always)]
     pub(in crate::btree) fn begin_raw(&self, paths: &mut Paths<'_>, _: AttemptKey) -> u32 {
         self.begin_from(paths, crate::ret_ip!())
@@ -1221,19 +1221,15 @@ impl BtreeTrans<'_> {
             self.trans_kmalloc_trace.set(trace);
         }
 
-        if self.restarted().is_some() {
-            /* restart is hot — skip the resched check */
-            let _ = self.path_traverse_all(paths);
-            self.clear_notrace_relock_fail();
-        } else if sched::need_resched() ||
-                  time_after64(now, self.locked_since.get() + BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS as u64) {
+        /* restart is hot - skip the resched check: the begin that makes the
+         * attempt traverses every path again */
+        if self.restarted().is_none() &&
+           (sched::need_resched() ||
+            time_after64(now, self.locked_since.get() + BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS as u64)) {
             self.unlock_from(paths, ret_ip);
             cond_resched();
         }
 
-        self.mark_locked(false);
-
-        self.verify_not_unlocked_or_in_restart();
         self.restart_count.get()
     }
 

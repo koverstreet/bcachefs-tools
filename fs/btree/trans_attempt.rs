@@ -138,7 +138,7 @@ fn begin_if_unusable(trans: &BtreeTrans<'_>) {
                       trans.fn_name());
 
     if trans.restarted().is_some() || !trans.locked() {
-        trans.begin_raw(&mut trans.paths(), AttemptKey(()));
+        drop(trans.begin());
     }
 }
 
@@ -215,7 +215,7 @@ impl<'t> BtreeTrans<'t> {
         F: for<'a> FnMut(&TransAttempt<'a, 't>, &mut Paths<'_>) -> Result<T, BchError>
     {
         loop {
-            let t = TransAttempt::new(self, self.begin_raw(paths, AttemptKey(())));
+            let t = self.begin_in(paths);
 
             match f(&t, paths) {
                 Err(e) if e.is_restart() => continue,
@@ -246,7 +246,38 @@ pub(in crate::btree) struct AttemptKey(());
 
 impl<'f> BtreeTrans<'f> {
     fn begin(&self) -> TransAttempt<'_, 'f> {
-        TransAttempt::new(self, self.begin_raw(&mut self.paths(), AttemptKey(())))
+        self.begin_in(&mut self.paths())
+    }
+
+    /// The next attempt: a restarted transaction's paths traversed again in
+    /// it, and a restart while they are is a restart like any other - that
+    /// attempt dropped, and another begun.
+    #[inline(always)]
+    fn begin_in(&self, paths: &mut Paths<'_>) -> TransAttempt<'_, 'f> {
+        let mut traversed = false;
+        let t = loop {
+            let restarted = self.restarted().is_some();
+            let t = TransAttempt::new(self, self.begin_raw(paths, AttemptKey(())));
+            if !restarted {
+                break t;
+            }
+
+            traversed = true;
+            match self.path_traverse_all(&t, paths) {
+                Err(e) if e.is_restart() && e != Errcode::transaction_restart_in_traverse_all.into() => {}
+                _ => {
+                    self.clear_notrace_relock_fail();
+                    break t;
+                }
+            }
+        };
+
+        if traversed {
+            self.btree_cache_cannibalize_unlock();
+        }
+        self.mark_locked(false);
+        self.verify_not_unlocked_or_in_restart();
+        t
     }
 
     /// begin(), for the write buffer flush, which keeps an attempt across keys
@@ -262,7 +293,7 @@ impl<'f> BtreeTrans<'f> {
     /// be put.
     #[inline(always)]
     pub(crate) fn abandon_restart(&self) {
-        self.begin_raw(&mut self.paths(), AttemptKey(()));
+        drop(self.begin());
     }
 }
 

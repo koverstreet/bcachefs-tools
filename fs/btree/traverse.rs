@@ -522,7 +522,10 @@ impl BtreeTrans<'_> {
         Ok(())
     }
 
-    pub(crate) fn path_traverse_all(&self, paths: &mut Paths<'_>) -> Result<(), BchError> {
+    /// A restarted transaction's paths traversed again, in lock order, in @t -
+    /// the attempt begin() is making, which a restart here ends: begin()
+    /// begins another.
+    pub(crate) fn path_traverse_all(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
         if self.in_traverse_all() {
             return Err(self.restart(Errcode::transaction_restart_in_traverse_all));
         }
@@ -536,66 +539,60 @@ impl BtreeTrans<'_> {
          * other waiters completing to give us room.
          */
         self.set_in_traverse_all(true);
+        self.set_restarted(None);
+        self.last_restarted_ip.set(0);
 
-        let ret = 'retry_all: loop {
-            self.set_restarted(None);
-            self.last_restarted_ip.set(0);
+        for i in self.path_idxs() {
+            paths[i].set_should_be_locked(false);
+        }
 
-            for i in self.path_idxs() {
-                paths[i].set_should_be_locked(false);
-            }
+        paths.sort();
 
-            paths.sort();
+        self.unlock_from(paths, crate::ret_ip!());
+        self.mark_locked(false);
 
-            self.unlock_from(paths, crate::ret_ip!());
-            self.mark_locked(false);
+        if self.memory_allocation_failure() {
+            self.btree_cache_cannibalize_lock();
+        }
 
-            if self.memory_allocation_failure() {
-                self.btree_cache_cannibalize_lock();
-            }
+        /*
+         * Now, redo traversals in correct order:
+         */
+        let mut ret = Ok(());
+        let mut i = 0;
+        while i < paths.sorted().len() {
+            let idx = paths.sorted()[i];
+            let path = &paths[idx];
 
             /*
-             * Now, redo traversals in correct order. Each pass is an attempt of
-             * its own: one from before a retry would be stale, and a key cache
-             * fill relocking against it would restart forever.
+             * Traversing a path can cause another path to be added at about
+             * the same position:
              */
-            let t = TransAttempt::new(self, self.restart_count());
-            let mut i = 0;
-            while i < paths.sorted().len() {
-                let idx = paths.sorted()[i];
-                let path = &paths[idx];
+            if path.nodes_locked == 0 && !path.node(path.level()).is_null() {
+                paths.get_ll(idx, false);
+                ret = self.path_traverse_one(t, paths, idx, BtreeIterFlags::empty());
+                paths.put_ll(idx, false);
 
-                /*
-                 * Traversing a path can cause another path to be added at about
-                 * the same position:
-                 */
-                if path.nodes_locked == 0 && !path.node(path.level()).is_null() {
-                    paths.get_ll(idx, false);
-                    let ret = self.path_traverse_one(&t, paths, idx, BtreeIterFlags::empty());
-                    paths.put_ll(idx, false);
-
-                    match ret {
-                        Err(e) if e.matches(Errcode::transaction_restart) ||
-                                  e.matches(Errno::ENOMEM) => continue 'retry_all,
-                        Err(e) => break 'retry_all Err(e),
-                        Ok(()) => {}
+                match ret {
+                    // a fill's allocation, which a node fill's restart says too
+                    Err(e) if e.matches(Errno::ENOMEM) && !e.matches(Errcode::transaction_restart) => {
+                        ret = Err(self.restart(Errcode::transaction_restart_fill_mem_alloc_fail));
+                        break;
                     }
-                } else {
-                    i += 1;
+                    Err(_) => break,
+                    Ok(()) => {}
                 }
+            } else {
+                i += 1;
             }
+        }
 
-            /*
-             * We used to assert that all paths had been traversed here
-             * (all paths uptodate); however, since
-             * path->should_be_locked is not set yet, we might have unlocked and
-             * then failed to relock a path - that's fine.
-             */
-            break Ok(());
-        };
-
-        self.btree_cache_cannibalize_unlock();
-
+        /*
+         * We used to assert that all paths had been traversed here
+         * (all paths uptodate); however, since
+         * path->should_be_locked is not set yet, we might have unlocked and
+         * then failed to relock a path - that's fine.
+         */
         self.set_in_traverse_all(false);
         ret
     }
