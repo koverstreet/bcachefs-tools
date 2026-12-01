@@ -2140,3 +2140,6 @@ pub struct BtreeNodeEntry {
     /* C's vstruct macros find u64s and _data on the entry itself: */
     pub keys: Head<Bset>,
 }
+
+#[cfg(test)]
+mod tests;

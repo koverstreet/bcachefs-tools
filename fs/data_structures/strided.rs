@@ -208,8 +208,7 @@ impl<T: ?Sized + VStruct> StridedBuf<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc::replicas_format::ReplicasEntryV1;
-    use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Head, Validated};
+    use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 
     #[repr(C)]
     #[derive(Clone, Copy, Default, Debug, PartialEq, cstruct_macros::Plain)]
@@ -250,36 +249,5 @@ mod tests {
         assert!(StridedMut::<Pair>::grow(plain_bytes_mut(&mut w[..]), 3, 4, 8).is_none());
         assert!(StridedMut::<Pair>::grow(plain_bytes_mut(&mut w[..]), 2, 8, 4).is_none());
         assert_eq!(w, [1, 2, 3, 4]);
-    }
-
-    /// A push copies a T into a slot, zero past it; a restride keeps each
-    /// slot's bytes at its start, zero after; swap and copy move whole slots.
-    #[test]
-    fn buf() {
-        type E = ReplicasEntryV1<Validated>;
-        let entry = |devs: &[u8]| {
-            let mut h = Head::<E>::default();
-            h.nr_devs = devs.len() as u8;
-            let mut r = DstRoom::<E, [u8; 8]>::default();
-            r.set_counted(h, devs);
-            r
-        };
-
-        let mut b = StridedBuf::<E>::with_capacity(3, 5).unwrap();
-        for devs in [&[1][..], &[2], &[3, 4]] {
-            b.push(&entry(devs)).unwrap();
-        }
-        assert!(b.slots().map(|e| &e.devs).eq([&[1][..], &[2], &[3, 4]]));
-
-        b.swap(0, 2);
-        b.copy(1, 0);
-        assert!((0..3).map(|i| b.slot_bytes(i)).eq([&[0, 1, 0, 2, 0][..], &[0, 1, 0, 2, 0], &[0, 1, 0, 1, 0]]));
-
-        let r = b.restrided(6, 1);
-        assert!((0..3).map(|i| r.slot_bytes(i)).eq([&[0, 1, 0, 2, 0, 0][..], &[0, 1, 0, 2, 0, 0], &[0, 1, 0, 1, 0, 0]]));
-
-        b.truncate(1);
-        assert_eq!(b.len(), 1);
-        assert_eq!(StridedBuf::<E>::new().len(), 0);
     }
 }

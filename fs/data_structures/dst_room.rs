@@ -363,26 +363,3 @@ impl<T: ?Sized + InState, B: Storage> DstRoom<T, B> {
         Ok(DstRoom { _t: PhantomData, buf: self.buf })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::format::Sb;
-    use crate::util::alloc::{AlignedBox, Flags};
-
-    /// realloc_into() keeps the storage, not the T: what a T read in parts
-    /// has so far - its header, saying it's longer than its room - is kept,
-    /// and never made a T past its room.
-    #[test]
-    fn realloc_keeps_storage() {
-        let zeroed = |n| AlignedBox::<[u64], 8>::try_new_zeroed_slice_gfp(n, Flags::empty()).unwrap();
-        let mut b = zeroed(2);
-        b.copy_from_slice(&[u64::MAX, 7]);
-        let mut r = DstRoom::<Sb<crate::util::vstructs::Unvalidated>, _>::from_storage(b);
-
-        r.realloc_into(zeroed(4));
-        assert_eq!(r.elems(), [u64::MAX, 7, 0, 0]);
-        r.realloc_into(zeroed(1));
-        assert_eq!(r.elems(), [u64::MAX]);
-    }
-}
