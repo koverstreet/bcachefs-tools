@@ -167,10 +167,9 @@ fn writepage_io_done(io: &mut Io, written: Written) {
        BUG_ON(io->op.op.i_sectors_delta >= PAGE_SECTORS);
      */
 
-    /*
-     * The writeback flag is effectively our ref on the inode -
-     * fixup i_blocks before calling folio_end_writeback:
-     */
+    // Ending writeback wakes fsync and can drop our last inode reference.
+    // Publish the sequence and update i_blocks first.
+    inode.journal_seq_update(written.journal_seq);
     inode.i_sectors_acct(None, i_sectors_delta);
 
     io.wbio.release();
@@ -214,7 +213,7 @@ fn writepage_do_io(w: &mut WritepageState) {
     let Some(write) = fs.writes.tryget() else {
         io.res.put(fs);
         let ret = Err(fs.err(Errcode::erofs_no_writes_data_write));
-        return writepage_io_done(io, Written { ret, sectors: 0, i_sectors_delta: 0, inline: false });
+        return writepage_io_done(io, Written { ret, sectors: 0, i_sectors_delta: 0, journal_seq: 0, inline: false });
     };
 
     slot.start(w.sync.map_or(Spawn::Inline, |q| Spawn::Leased(q.lend())), fs.tasks(), Start(write));

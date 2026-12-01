@@ -140,10 +140,15 @@ impl InodeCache {
                 Err(_) => break Err(Err(inode.fs().err(Errcode::ENOMEM_inode_cache_insert))),
             }
         });
-        published.or_else(|ret| {
+        let inode = published.or_else(|ret| {
             self.remove_holder(inum);
             ret
-        })
+        })?;
+
+        // Another instance can be written and evicted between init and
+        // insertion. Sample after publication and preserve any newer write.
+        inode.journal_seq_update(inode.fs().journal_cur_seq());
+        Ok(inode)
     }
 
     /// @f of @inum's inode, if it's in - one being freed too: no reference

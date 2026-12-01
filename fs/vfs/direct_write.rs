@@ -176,6 +176,8 @@ fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, written: &Written) {
     dio.pos += u64::from(written.sectors) << 9;
     dio.written += u64::from(written.sectors);
 
+    inode.journal_seq_update(written.journal_seq);
+
     if dio.extending {
         inode.v.size_extend(dio.pos);
     }
@@ -282,6 +284,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
         if d.flush {
             op.set(w::flush);
         }
+        op.bits.set_inode_update(d.extending);
 
         let sectors = d.sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
