@@ -118,7 +118,7 @@ fn alloc<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
     -> Result<UninitSlot<'q, Update, F>, BchError>
 {
     let fs = t.fs();
-    t.allocate_dropping_locks(|| UninitSlot::new(Global))
+    t.allocate_dropping_locks(|| Ok(UninitSlot::new(Global)?))
         .map_err(|e| if e.matches(c::ENOMEM) { fs.err(enomem) } else { e })
 }
 

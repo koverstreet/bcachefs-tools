@@ -116,7 +116,6 @@ use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::task::{Context, ContextBuilder, Poll, Waker};
 use crate::data_structures::{fast_list::Listed, llist::LlistNode};
-use crate::errcode::BchError;
 use crate::os::kthread::{Kthread, KthreadRef};
 use crate::os::workqueue::{run_raw, Queue, WorkAt};
 use crate::util::errno::Errno;
@@ -406,7 +405,7 @@ unsafe impl<F: Future + Send> Sync for Task<'_, F> where F::Output: Send {}
 
 impl<'q, F: Future + Send> Task<'q, F> {
     pub fn new<'n>(spawn: Spawn<'q, 'n>, list: &'q TaskList, future: impl PinInit<F> + 'n,
-                   owner_done: unsafe fn(NonNull<Self>, F::Output)) -> impl PinInit<Self, BchError> + 'n
+                   owner_done: unsafe fn(NonNull<Self>, F::Output)) -> impl PinInit<Self, Errno> + 'n
     where
         F: 'n,
         'q: 'n,
@@ -429,7 +428,7 @@ impl<'q, F: Future + Send> Task<'q, F> {
             body <- body,
             owner_done,
             _q:     PhantomData,
-        }? BchError)
+        }? Errno)
         .pin_chain(move |task| {
             list.add(&task.header.listed);
             if let Spawn::Thread(name) = spawn {
@@ -510,7 +509,7 @@ impl<F: Future + Send + 'static> TaskInPlace<'static, F> {
     /// started.
     pub fn start<'n>(self: Pin<&mut Self>, spawn: Spawn<'static, 'n>, list: &'static TaskList,
                      future: impl PinInit<F> + 'n, done: fn(NonNull<Task<'static, F>>, F::Output))
-        -> Result<(), BchError>
+        -> Result<(), Errno>
     {
         let task = self.make(Task::new(spawn, list, future, done))?;
         unsafe { task.task().start() };
@@ -523,7 +522,7 @@ impl<'q, F: Future + Send> TaskInPlace<'q, F> {
         pin_init!(Self { task: core::mem::MaybeUninit::uninit(), made: false, _rcu: RcuMember::default() }? E)
     }
 
-    fn make(self: Pin<&mut Self>, init: impl PinInit<Task<'q, F>, BchError>) -> Result<Pin<&mut Task<'q, F>>, BchError> {
+    fn make(self: Pin<&mut Self>, init: impl PinInit<Task<'q, F>, Errno>) -> Result<Pin<&mut Task<'q, F>>, Errno> {
         let this = unsafe { self.get_unchecked_mut() };
         if core::mem::replace(&mut this.made, false) {
             unsafe { this.task.assume_init_drop() };

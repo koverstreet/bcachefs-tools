@@ -36,14 +36,15 @@
 //! joins its threads.
 
 use core::cell::{RefCell, UnsafeCell};
+use core::convert::Infallible;
 use core::ffi::CStr;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use crate::errcode::BchError;
 use crate::os::kthread::Kthread;
 use crate::os::workqueue::{set_worker_desc, Queue};
-use crate::util::alloc::Vec;
+use crate::util::alloc::{AllocError, Vec};
+use crate::util::errno::Errno;
 use crate::util::gather::{Gather, GatherRef};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Spawn, TaskBox, TaskList, TaskSlot, WaitSync};
@@ -59,33 +60,36 @@ pub enum Backend<'a> {
     Workqueue(&'a Queue),
 }
 
-type Ret = Result<(), BchError>;
+/// What a scope's jobs, and its body, fail with: their own error, which what
+/// fails of spawning them converts to.
+pub trait JobError: From<Errno> + From<AllocError> + From<Infallible> + Send + 'static {}
+impl<E: From<Errno> + From<AllocError> + From<Infallible> + Send + 'static> JobError for E {}
 
 /// A job's, beside its task: what it returned, and its ref on the join.
-struct JobHome {
-    ret:  UnsafeCell<Option<Ret>>,
+struct JobHome<E> {
+    ret:  UnsafeCell<Option<Result<(), E>>>,
     join: UnsafeCell<Option<GatherRef<'static, (), waiter::Sync>>>,
 }
 
 // SAFETY: @ret is the job's to write, then the scope's to read after the
 // join; @join the scope's to set before the start, then the job's done's
-unsafe impl Sync for JobHome {}
+unsafe impl<E: Send> Sync for JobHome<E> {}
 
-type Job<'env> = TaskBox<'env, JobHome>;
+type Job<'env, E> = TaskBox<'env, JobHome<E>>;
 
 /// # Safety
 /// @home is a started job's: its last touch.
-unsafe fn job_done(home: NonNull<JobHome>) {
+unsafe fn job_done<E>(home: NonNull<JobHome<E>>) {
     drop(unsafe { (*(*home.as_ptr()).join.get()).take() });
 }
 
 /// The body's: not Sync - only the body spawns.
-pub struct Scope<'scope, 'env: 'scope> {
+pub struct Scope<'scope, 'env: 'scope, E> {
     backend:   Backend<'env>,
     tasks:     &'env TaskList,
     freezable: bool,
     /// What the body's spawned, in order.
-    jobs:      RefCell<Vec<Job<'env>>>,
+    jobs:      RefCell<Vec<Job<'env, E>>>,
     scope:     PhantomData<&'scope mut &'scope ()>,
     env:       PhantomData<&'env mut &'env ()>,
 }
@@ -93,25 +97,27 @@ pub struct Scope<'scope, 'env: 'scope> {
 /// Run @f, which spawns jobs on @backend that may borrow what outlives the
 /// call; if it succeeded, start them, and join them: @f's error, or else the
 /// first a job returned.
-pub fn scope<'env, F>(backend: Backend<'env>, tasks: &'env TaskList, f: F) -> Ret
+pub fn scope<'env, E: JobError, F>(backend: Backend<'env>, tasks: &'env TaskList, f: F) -> Result<(), E>
 where
-    F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> Ret,
+    F: for<'scope> FnOnce(&'scope Scope<'scope, 'env, E>) -> Result<(), E>,
 {
     run_scope(backend, tasks, false, f)
 }
 
 /// scope(), for jobs that freeze in place: their kthreads freezable, and the
 /// join, as their caller must be too.
-pub fn scope_freezable<'env, F>(backend: Backend<'env>, tasks: &'env TaskList, f: F) -> Ret
+pub fn scope_freezable<'env, E: JobError, F>(backend: Backend<'env>, tasks: &'env TaskList, f: F)
+    -> Result<(), E>
 where
-    F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> Ret,
+    F: for<'scope> FnOnce(&'scope Scope<'scope, 'env, E>) -> Result<(), E>,
 {
     run_scope(backend, tasks, true, f)
 }
 
-fn run_scope<'env, F>(backend: Backend<'env>, tasks: &'env TaskList, freezable: bool, f: F) -> Ret
+fn run_scope<'env, E: JobError, F>(backend: Backend<'env>, tasks: &'env TaskList, freezable: bool, f: F)
+    -> Result<(), E>
 where
-    F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> Ret,
+    F: for<'scope> FnOnce(&'scope Scope<'scope, 'env, E>) -> Result<(), E>,
 {
     let scope = Scope {
         backend,
@@ -151,20 +157,20 @@ where
     ret
 }
 
-impl<'scope, 'env> Scope<'scope, 'env> {
+impl<'scope, 'env, E: JobError> Scope<'scope, 'env, E> {
     /// @f, named @name, made to run on the scope's backend when the body
     /// returns. Nothing's run if it can't be made.
-    pub fn spawn<F>(&'scope self, name: fmt::Arguments<'_>, f: F) -> Ret
+    pub fn spawn<F>(&'scope self, name: fmt::Arguments<'_>, f: F) -> Result<(), E>
     where
-        F: FnOnce() -> Ret + Send + 'scope,
+        F: FnOnce() -> Result<(), E> + Send + 'scope,
     {
         let (at, desc, freezable) = match self.backend {
             Backend::Kthreads => (Spawn::Thread(name), None, self.freezable),
             // a worker's freezable as its queue is
             Backend::Workqueue(wq) => (Spawn::Queue(wq), Some(worker_desc(name)), false),
         };
-        let home = init!(JobHome { ret: UnsafeCell::new(None), join: UnsafeCell::new(None) }? BchError);
-        let job = TaskSlot::alloc(home)?.init(at, self.tasks, async move |home: &JobHome| {
+        let home = init!(JobHome { ret: UnsafeCell::new(None), join: UnsafeCell::new(None) });
+        let job = TaskSlot::alloc::<_, E>(home)?.init(at, self.tasks, async move |home: &JobHome<E>| {
             if freezable {
                 Kthread::set_freezable();
             }
@@ -176,7 +182,7 @@ impl<'scope, 'env> Scope<'scope, 'env> {
         // SAFETY: what @f borrows outlives 'scope, and run_scope() joins or
         // drops every job before 'scope ends - and starts it through its
         // task(), never by TaskBox::start(): a Job<'static> borrows 'scope
-        let job = unsafe { core::mem::transmute::<TaskBox<'scope, JobHome>, Job<'env>>(job) };
+        let job = unsafe { core::mem::transmute::<TaskBox<'scope, JobHome<E>>, Job<'env, E>>(job) };
         // not pushed, it's dropped: discarded
         self.jobs.borrow_mut().push(job)?;
         Ok(())

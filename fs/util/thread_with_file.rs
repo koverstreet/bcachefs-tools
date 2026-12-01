@@ -35,7 +35,6 @@ use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use core::time::Duration;
 use crate::c;
 use crate::data_structures::fifo::FifoRead;
-use crate::errcode::BchError;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
@@ -88,13 +87,13 @@ impl<T: ThreadFile> FileData for Inner<T> {
 pub struct ThreadWithFile<T: ThreadFile>(Pin<KBox<Inner<T>>>);
 
 impl<T: ThreadFile> ThreadWithFile<T> {
-    pub fn new(data: impl PinInit<T, BchError>) -> Result<Self, BchError> {
+    pub fn new(data: impl PinInit<T, Errno>) -> Result<Self, Errno> {
         let data = Arc::try_pin_init(data, GFP_KERNEL)?;
-        Ok(ThreadWithFile(kbox_pin_init(pin_init!(Inner::<T> { thread: None, data }? BchError))?))
+        Ok(ThreadWithFile(kbox_pin_init(pin_init!(Inner::<T> { thread: None, data }? Errno))?))
     }
 
     /// The kthread's named for the caller.
-    pub fn run(mut self, f: impl FnOnce(&T) + Send + FreeAnytime + NothingToDetach + 'static) -> Result<i32, BchError> {
+    pub fn run(mut self, f: impl FnOnce(&T) + Send + FreeAnytime + NothingToDetach + 'static) -> Result<i32, Errno> {
         let data = self.0.data.clone();
         let thread = Kthread::create(format_args!("{}", current_comm()), move |_| f(&data))?;
         *self.0.as_mut().project().thread = Some(thread);
@@ -167,13 +166,13 @@ pub struct StdioRedirect {
 }
 
 impl StdioRedirect {
-    fn new(reader: Reader) -> Result<Arc<Self>, BchError> {
+    fn new(reader: Reader) -> Result<Arc<Self>, Errno> {
         Arc::try_pin_init(pin_init!(StdioRedirect {
             input  <- StdioBuf::new(),
             output <- StdioBuf::new(),
             done:     AtomicBool::new(false),
             reader,
-        }? BchError), GFP_KERNEL)
+        }? Errno), GFP_KERNEL)
     }
 
     fn done(&self) -> bool {
@@ -408,17 +407,17 @@ impl<T: StdioFile> ThreadFile for Stdio<T> {
 }
 
 impl<T: StdioFile> ThreadWithFile<Stdio<T>> {
-    pub fn new_stdio(data: impl PinInit<T, BchError>, reader: Reader) -> Result<Self, BchError> {
+    pub fn new_stdio(data: impl PinInit<T, Errno>, reader: Reader) -> Result<Self, Errno> {
         let redirect = StdioRedirect::new(reader)?;
         Self::new(pin_init!(Stdio::<T> {
             redirect,
             ret:  AtomicI32::new(0),
             data <- data,
-        }? BchError))
+        }? Errno))
     }
 
     pub fn run_stdio(self, f: impl FnOnce(&T, &Arc<StdioRedirect>) -> i32 + Send + FreeAnytime + NothingToDetach + 'static)
-        -> Result<i32, BchError>
+        -> Result<i32, Errno>
     {
         self.run(move |s: &Stdio<T>| {
             s.ret.store(f(&s.data, &s.redirect), Ordering::Relaxed);
@@ -428,7 +427,7 @@ impl<T: StdioFile> ThreadWithFile<Stdio<T>> {
 
     /// No thread: the caller prints, and sets the redirect done when it's
     /// finished. The fd, and the Stdio, to hold while it may print.
-    pub fn get_fd(self) -> Result<(i32, Arc<Stdio<T>>), BchError> {
+    pub fn get_fd(self) -> Result<(i32, Arc<Stdio<T>>), Errno> {
         let data = self.0.data.clone();
         Ok((NewFile::new(self.0)?.install(), data))
     }

@@ -175,7 +175,7 @@ fn scrub_node<'s, 'f: 's>(fs: &'f Fs, nodes: &Scope<'s, Bad, waiter::Sync>, btre
     // made in the task's box, its home: room for BKEY_PTRS_MAX replicas
     // is a kilobyte, and this can be under scrub(), under the moves
     // flush_all() runs on its stack
-    let mut slot = TaskSlot::exclusive_in(Global, ::pin_init::init_zeroed::<Replicas<ReplicaRead<'s>>>())?;
+    let mut slot = TaskSlot::exclusive_in::<_, BchError>(Global, ::pin_init::init_zeroed::<Replicas<ReplicaRead<'s>>>())?;
     let reads = slot.home().get_mut();
     let mut ret = Ok(());
 

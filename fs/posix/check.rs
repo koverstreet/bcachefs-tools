@@ -994,8 +994,8 @@ pub mod ioctl {
             }
         }
 
-        thr.run_stdio(move |(), stdio| fsck_offline_thread(fs, stdio))
-            .inspect_err(|e| Log::NO_FS.err(message!("fsck_offline: error starting fsck thread: {}", e)))
+        Ok(thr.run_stdio(move |(), stdio| fsck_offline_thread(fs, stdio))
+            .inspect_err(|e| Log::NO_FS.err(message!("fsck_offline: error starting fsck thread: {}", e)))?)
     }
 
     /// The fsck(8) exit status, and what it means for whoever's at the redirect.
@@ -1054,7 +1054,7 @@ pub mod ioctl {
         let fs_ref = fs.require(fs.ro_ref.tryget(), Errcode::erofs_fsck_online_no_ro_ref)?;
 
         let thr = ThreadWithFile::new_stdio(Ok(()), Reader::Waited)?;
-        fs.log().err_fn(thr.run_stdio(move |(), stdio| fsck_online_thread(fs_ref, opts, stdio)))
+        Ok(fs.log().err_fn(thr.run_stdio(move |(), stdio| fsck_online_thread(fs_ref, opts, stdio)))?)
     }
 
     fn fsck_online_thread(fs_ref: RoRef, opts: Opts, stdio: &Arc<StdioRedirect>) -> i32 {

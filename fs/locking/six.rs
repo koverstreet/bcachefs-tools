@@ -12,7 +12,6 @@ use crate::c;
 use crate::data_structures::{dst_vec::DstVec, inline_vec::InlineVec};
 #[cfg(CONFIG_SMP)]
 use crate::debug::params::six_optimistic_spin_disabled;
-use crate::errcode::BchError;
 use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawReadLock, RawSixLock,
     RawSpinLock, Shared, SharedGuard, SixIntent, SixWriteIntent};
 use crate::os::kernel::time_after64;
@@ -20,7 +19,7 @@ use crate::os::lockdep::{debug_check_no_locks_freed, trace_contention_begin, tra
     LockClass};
 use crate::os::percpu::{CpuGuard, PerCpu, SIX_PERCPU_READERS};
 use crate::os::sched;
-use crate::util::alloc::{init_at, Flags};
+use crate::util::alloc::{init_at, AllocError, Flags};
 use crate::util::ffi::c_char;
 use crate::util::projections::Volatile;
 use crate::util::rcu::{self, FreeAnytime};
@@ -736,9 +735,9 @@ fn six_optimistic_spin(_lock: &SixLock, _wait: &SixLockWaiter, _ty: SixLockType)
 }
 
 #[inline(always)]
-fn __six_lock_slowpath(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
-                       mut should_sleep_fn: impl FnMut() -> Result<(), BchError>, ip: usize)
-    -> Result<(), BchError>
+fn __six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
+                       mut should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize)
+    -> Result<(), E>
 {
     use SixLockType::*;
     let mut spare = None;
@@ -798,7 +797,7 @@ fn __six_lock_slowpath(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
                     six_clear_bitmask(lock, SIX_LOCK_HELD_write);
                     six_lock_wakeup(lock, atomic_read(lock), SIX_LOCK_read);
                 }
-                ret = Err(c::ENOMEM.into());
+                ret = Err(AllocError.into());
                 break 'out;
             }
         };
@@ -863,8 +862,8 @@ fn __six_lock_slowpath(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
 }
 
 #[inline(never)]
-fn six_lock_slowpath(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
-                     should_sleep_fn: impl FnMut() -> Result<(), BchError>, ip: usize) -> Result<(), BchError> {
+fn six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
+                     should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize) -> Result<(), E> {
     __six_lock_slowpath(lock, ty, wait, should_sleep_fn, ip)
 }
 
@@ -899,9 +898,9 @@ fn six_lock_slowpath(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
  * Return: @should_sleep_fn's error on failure, or ENOMEM if the waitlist couldn't
  * grow.
  */
-pub fn six_lock_ip_waiter(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
-                          should_sleep_fn: impl FnMut() -> Result<(), BchError>, ip: usize)
-    -> Result<(), BchError>
+pub fn six_lock_ip_waiter<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
+                          should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize)
+    -> Result<(), E>
 {
     if ty != SixLockType::SIX_LOCK_write {
         lock.dep_map.acquire(false, ty == SixLockType::SIX_LOCK_read, ip);
@@ -938,9 +937,9 @@ pub fn six_lock_ip_waiter(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
  * to recheck would be wasted work. The post-WAITING-bit retry inside
  * six_lock_slowpath() still covers the unlock-raced-with-us window.
  */
-pub fn six_lock_contended(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
-                          should_sleep_fn: impl FnMut() -> Result<(), BchError>, ip: usize)
-    -> Result<(), BchError>
+pub fn six_lock_contended<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
+                          should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize)
+    -> Result<(), E>
 {
     if ty != SixLockType::SIX_LOCK_write {
         lock.dep_map.acquire(false, ty == SixLockType::SIX_LOCK_read, ip);
@@ -1255,18 +1254,18 @@ impl<G: Sync, P> Locked<SixLock, G, P> {
     /// just failed: @wait on the lock's waitlist while it waits, where other
     /// threads' cycle detection reads it; @should_sleep_fn's error if it gives
     /// up.
-    pub fn lock_waiting_as(&self, ty: SixLockType, wait: &SixLockWaiter,
-                           should_sleep_fn: impl FnMut() -> Result<(), BchError>, ip: usize,
-                           contended: bool) -> Result<SixHold<'_, G, P>, BchError> {
+    pub fn lock_waiting_as<E: From<AllocError>>(&self, ty: SixLockType, wait: &SixLockWaiter,
+                           should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize,
+                           contended: bool) -> Result<SixHold<'_, G, P>, E> {
         assert!(ty != SixLockType::SIX_LOCK_write, "a six write lock is taken over intent");
         six_lock_waiting(self.raw(), ty, wait, should_sleep_fn, ip, contended)?;
         Ok(unsafe { SixHold::from_raw(self, ty) })
     }
 }
 
-fn six_lock_waiting(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
-                    should_sleep_fn: impl FnMut() -> Result<(), BchError>, ip: usize, contended: bool)
-    -> Result<(), BchError>
+fn six_lock_waiting<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
+                    should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize, contended: bool)
+    -> Result<(), E>
 {
     if contended {
         six_lock_contended(lock, ty, wait, should_sleep_fn, ip)
@@ -1413,9 +1412,9 @@ impl<'a, G: Sync, P> SixHold<'a, G, P> {
     ///
     /// # Safety
     /// @readers are read holds the caller has on the lock.
-    pub unsafe fn write_waiting_over(self, readers: i32, wait: &SixLockWaiter,
-                                     should_sleep_fn: impl FnMut() -> Result<(), BchError>,
-                                     ip: usize) -> Result<Self, (Self, BchError)> {
+    pub unsafe fn write_waiting_over<E: From<AllocError>>(self, readers: i32, wait: &SixLockWaiter,
+                                     should_sleep_fn: impl FnMut() -> Result<(), E>,
+                                     ip: usize) -> Result<Self, (Self, E)> {
         assert!(self.ty() == SixLockType::SIX_LOCK_intent, "a six write lock taken over a hold that isn't intent");
         let locked = self.lock();
         let lock = locked.raw();
@@ -1441,8 +1440,8 @@ impl SixLock {
     /// six_lock_ip(), without a should_sleep_fn: it can't fail.
     fn lock_type(&self, ty: SixLockType) {
         let wait = ::pin_init::zeroed::<SixLockWaiter>();
-        if let Err(e) = six_lock_ip_waiter(self, ty, &wait, || Ok(()), 0) {
-            ebug_assert!(false, "six lock without should_sleep_fn failed: {e}");
+        if let Err(AllocError) = six_lock_ip_waiter(self, ty, &wait, || Ok(()), 0) {
+            ebug_assert!(false, "six lock without should_sleep_fn failed: no memory for its waitlist");
         }
     }
 }

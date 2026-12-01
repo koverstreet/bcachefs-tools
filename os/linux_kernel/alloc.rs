@@ -321,14 +321,6 @@ unsafe fn kvrealloc_noprof(p: *const c_void, size: usize, _align: usize, gfp: c:
     unsafe { c::kvrealloc_noprof(p, size, gfp) }
 }
 
-// The kernel's Rust Box and Arc fail with an AllocError of their own.
-impl From<kernel::alloc::AllocError> for crate::errcode::BchError {
-    #[track_caller]
-    fn from(_: kernel::alloc::AllocError) -> Self {
-        AllocError.into()
-    }
-}
-
 // The kernel's Box and Vec free as their T would.
 macro_rules! held_pointers {
     ($($trait:ident),*) => {$(

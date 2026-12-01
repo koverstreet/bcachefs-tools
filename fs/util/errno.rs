@@ -75,6 +75,14 @@ impl From<crate::util::alloc::AllocError> for Errno {
     }
 }
 
+/// The kernel crate's Box and Arc fail with an AllocError of their own.
+#[cfg(kernel)]
+impl From<kernel::alloc::AllocError> for Errno {
+    fn from(_: kernel::alloc::AllocError) -> Self {
+        Errno::ENOMEM
+    }
+}
+
 #[cfg(kernel)]
 impl From<kernel::error::Error> for Errno {
     fn from(e: kernel::error::Error) -> Self {

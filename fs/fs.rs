@@ -1488,7 +1488,7 @@ impl Fs {
         for<'w> <M as AsyncFnOnce<(&'w WriteRef,)>>::CallOnceFuture: Send,
     {
         let w: WriteRef = self.require(RefGuard::tryget(&self.writes), Errcode::erofs_no_writes_spawn_write)?;
-        crate::util::task::spawn(w, |w| (w.write_ref_wq(), w.tasks()), make)
+        Ok(crate::util::task::spawn(w, |w| (w.write_ref_wq(), w.tasks()), make)?)
     }
 }
 

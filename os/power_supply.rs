@@ -27,7 +27,7 @@ pub(crate) use unsupplied::*;
 #[cfg(not(all(kernel, CONFIG_POWER_SUPPLY)))]
 mod unsupplied {
     use super::Watch;
-    use crate::errcode::BchError;
+    use crate::util::errno::Errno;
     use core::marker::PhantomData;
 
     pub(crate) fn on_battery() -> bool {
@@ -40,7 +40,7 @@ mod unsupplied {
     unsafe impl<T> pin_init::Zeroable for PowerNotifier<T> {}
 
     impl<T: Watch> PowerNotifier<T> {
-        pub(crate) fn register(_owner: &T) -> Result<(), BchError> {
+        pub(crate) fn register(_owner: &T) -> Result<(), Errno> {
             Ok(())
         }
 

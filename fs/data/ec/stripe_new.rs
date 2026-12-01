@@ -436,7 +436,7 @@ impl StripeNew {
             internal    <- new_lock!(<- Internal::new(devs, watermark), ::pin_init::zeroed(), "stripe_new.internal"),
         }? BchError);
 
-        let b = TaskSlot::alloc(init)?
+        let b = TaskSlot::alloc::<_, BchError>(init)?
             .init_held(|s| (&s.fs.ec.stripe_create_wq, s.fs.tasks()),
                        async |s: &StripeNew| stripe_task(s.fs_ref(), s).await, Some(stripe_done))?;
         {

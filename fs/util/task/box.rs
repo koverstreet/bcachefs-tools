@@ -26,9 +26,9 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::AsyncFnOnce;
 use core::pin::Pin;
 use core::ptr::NonNull;
-use crate::errcode::BchError;
 use crate::os::workqueue::Queue;
-use crate::util::alloc::{init_at, init_with, kvfree_rcu, Alloc, AllocTag, Global};
+use crate::util::alloc::{init_at, init_with, kvfree_rcu, Alloc, AllocError, AllocTag, Global};
+use crate::util::errno::Errno;
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, HasRcuHead, RcuHead, RcuOwned};
 use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, Task, TaskList, TaskRef, Waiter};
@@ -95,10 +95,7 @@ where
     M: for<'h> AsyncFnOnce<(&'h H,), Output = ()>,
     for<'h> <M as AsyncFnOnce<(&'h H,)>>::CallOnceFuture: Send,
 {
-    pub fn alloc<E>(home: impl PinInit<H, E>) -> Result<Self, BchError>
-    where
-        BchError: From<E>,
-    {
+    pub fn alloc<E0, E: From<E0> + From<AllocError>>(home: impl PinInit<H, E0>) -> Result<Self, E> {
         Self::alloc_in(Global, home)
     }
 }
@@ -110,10 +107,7 @@ where
     for<'h> <M as AsyncFnOnce<(&'h H,)>>::CallOnceFuture: Send,
 {
     /// alloc(), from @alloc.
-    pub fn alloc_in<E>(alloc: A, home: impl PinInit<H, E>) -> Result<Self, BchError>
-    where
-        BchError: From<E>,
-    {
+    pub fn alloc_in<E0, E: From<E0> + From<AllocError>>(alloc: A, home: impl PinInit<H, E0>) -> Result<Self, E> {
         let home = UninitSlot::<H, FutureOf<M, H>, A>::new(alloc)?.make(home)?;
         Ok(Self { home, free: free_slot::<H, FutureOf<M, H>, A>, _p: PhantomData })
     }
@@ -123,7 +117,7 @@ where
     /// with none, the box frees itself. What @make holds outlives the box,
     /// unstarted: started, start_unchecked() says how long the task runs.
     pub fn init(self, at: Spawn<'q, '_>, list: &'q TaskList, make: M, done: Option<unsafe fn(NonNull<H>)>)
-        -> Result<TaskBox<'q, H>, BchError>
+        -> Result<TaskBox<'q, H>, Errno>
     where
         M: 'q,
     {
@@ -139,7 +133,7 @@ where
     /// future: so they last the task, but for its work returning, which the
     /// queue's drain waits on.
     pub fn init_held(self, on: impl FnOnce(&H) -> (&Queue, &TaskList), make: M,
-                     done: Option<unsafe fn(NonNull<H>)>) -> Result<TaskBox<'q, H>, BchError>
+                     done: Option<unsafe fn(NonNull<H>)>) -> Result<TaskBox<'q, H>, Errno>
     where
         M: 'q,
     {
@@ -158,11 +152,10 @@ where
     F: Future + Send,
 {
     /// An Exclusive task's TaskSlot, from @alloc.
-    pub fn exclusive_in<E>(alloc: A, home: impl PinInit<H, E>) -> Result<Self, BchError>
-    where
-        BchError: From<E>,
+    pub fn exclusive_in<E0, E: From<E0> + From<AllocError>>(alloc: A, home: impl PinInit<H, E0>)
+        -> Result<Self, E>
     {
-        UninitSlot::new(alloc)?.init(home)
+        Ok(UninitSlot::new(alloc)?.init(home)?)
     }
 
     /// The task of the future @make makes from the home, started @at: the
@@ -249,7 +242,7 @@ impl<H, M, A: Alloc + Copy, K> Drop for TaskSlot<'_, H, M, A, K> {
 pub struct UninitSlot<'q, H, F: Future, A: Alloc + Copy = Global>(NonNull<WithTask<'q, H, F, A>>);
 
 impl<'q, H, F: Future, A: Alloc + Copy> UninitSlot<'q, H, F, A> {
-    pub fn new(alloc: A) -> Result<Self, BchError> {
+    pub fn new(alloc: A) -> Result<Self, AllocError> {
         let mem = alloc.allocate_tagged(Layout::new::<WithTask<'q, H, F, A>>(), AllocTag::of::<F>())?;
         let w = mem.cast::<WithTask<'q, H, F, A>>();
         unsafe {
@@ -260,10 +253,7 @@ impl<'q, H, F: Future, A: Alloc + Copy> UninitSlot<'q, H, F, A> {
     }
 
     /// The home, made in it by @home: the memory given back if that fails.
-    fn make<E>(self, home: impl PinInit<H, E>) -> Result<NonNull<H>, BchError>
-    where
-        BchError: From<E>,
-    {
+    fn make<E>(self, home: impl PinInit<H, E>) -> Result<NonNull<H>, E> {
         let at = unsafe {
             let at = &raw mut (*self.0.as_ptr()).home;
             init_at(home, at)?;
@@ -274,10 +264,7 @@ impl<'q, H, F: Future, A: Alloc + Copy> UninitSlot<'q, H, F, A> {
     }
 
     /// An Exclusive task's TaskSlot, its home made by @home.
-    pub fn init<E>(self, home: impl PinInit<H, E>) -> Result<TaskSlot<'q, H, F, A, Exclusive>, BchError>
-    where
-        BchError: From<E>,
-    {
+    pub fn init<E>(self, home: impl PinInit<H, E>) -> Result<TaskSlot<'q, H, F, A, Exclusive>, E> {
         Ok(TaskSlot { home: self.make(home)?, free: free_slot::<H, F, A>, _p: PhantomData })
     }
 }
@@ -301,7 +288,7 @@ impl<H, F: Future, A: Alloc + Copy> Drop for UninitSlot<'_, H, F, A> {
 unsafe fn init_task<'q, H, F: Future + Send, A: Alloc + Copy>(
     home: NonNull<H>, at: Spawn<'q, '_>, list: &'q TaskList, make: impl FnOnce() -> F,
     done: Option<unsafe fn(NonNull<H>)>, task_done: unsafe fn(NonNull<Task<'q, F>>, F::Output),
-) -> Result<TaskRef, BchError> {
+) -> Result<TaskRef, Errno> {
     unsafe {
         let w = WithTask::<'q, H, F, A>::of_home(home).as_ptr();
         (&raw mut (*w).done).write(done);
@@ -526,13 +513,13 @@ impl<H> Drop for TaskBox<'_, H> {
 
 /// A task nothing joins, on the queue and task list @on finds through
 /// @held: @make's future, in a box with @held, which it borrows - init_held().
-pub fn spawn<H, M>(held: H, on: impl FnOnce(&H) -> (&Queue, &TaskList), make: M) -> Result<(), BchError>
+pub fn spawn<H, M>(held: H, on: impl FnOnce(&H) -> (&Queue, &TaskList), make: M) -> Result<(), Errno>
 where
     H: Send + Sync + 'static,
     M: for<'h> AsyncFnOnce<(&'h H,), Output = ()> + 'static,
     for<'h> <M as AsyncFnOnce<(&'h H,)>>::CallOnceFuture: Send,
 {
-    TaskSlot::alloc(held)?.init_held(on, make, None)?.start();
+    TaskSlot::alloc::<_, Errno>(held)?.init_held(on, make, None)?.start();
     Ok(())
 }
 
@@ -554,11 +541,11 @@ impl<T: Send, W: Waiter> Join<T, W> {
     /// CompletionReturn, which outlives nothing the future borrows: awaited by
     /// a task, or a thread's waited for. Made in the box, as spawn()'s.
     pub fn spawn<'a, F>(&'a mut self, q: &Queue, list: &TaskList, make: impl FnOnce() -> F + Send + 'a,
-                        waiter: W) -> Result<CompletionReturn<'a, T, W>, BchError>
+                        waiter: W) -> Result<CompletionReturn<'a, T, W>, Errno>
     where
         F: Future<Output = T> + Send + 'a,
     {
-        let slot = TaskSlot::exclusive_in(Global, ())?;
+        let slot = TaskSlot::exclusive_in::<_, Errno>(Global, ())?;
         let (wait, ret) = CompletionReturn::new(&mut self.0, waiter);
         unsafe { slot.start_unchecked(Spawn::Queue(q), list, move |_| async move { ret.complete(make().await) }) };
         Ok(wait)

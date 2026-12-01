@@ -247,6 +247,6 @@ pub fn btree_node_scrub(m: &Moving<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
     let key = BtreeKeyBuf::new(btree, level, k);
     let io = m.io_start(false, fs.btree_sectors());
 
-    spawn(write, |w| (&w.btree.read_complete_wq, w.tasks()),
-          async move |w: &WriteRef| rewrite_if_bad(w, key, dev, io).await)
+    Ok(spawn(write, |w| (&w.btree.read_complete_wq, w.tasks()),
+             async move |w: &WriteRef| rewrite_if_bad(w, key, dev, io).await)?)
 }

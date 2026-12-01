@@ -39,7 +39,6 @@ use crate::util::gather::{Fold, GatherRef, Width};
 use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Waiter};
 use crate::c;
 use crate::data_structures::dst_vec::DstVec;
-use crate::errcode::BchError;
 use crate::os::blkdev::BlockDevice;
 use crate::util::alloc::{Frees, init_at, Alloc, AllocError, AllocTag, Allocator, Kmalloc, WithAlloc};
 use crate::util::errno::Errno;
@@ -618,11 +617,10 @@ where
     /// bio, as BioBox::new_in()'s is - which may borrow for 'q, as long as the
     /// home's handed to the task's future.
     pub fn exclusive_bio_in<E, I>(alloc: A, bvecs: &'static BvecMempool, nr_vecs: u16, opf: u32,
-                                  init: impl FnOnce(BioInPlace<'q>) -> I) -> Result<Self, BchError>
+                                  init: impl FnOnce(BioInPlace<'q>) -> I) -> Result<Self, E>
     where
         I: PinInit<T, E>,
-        E: From<Errno>,
-        BchError: From<E>,
+        E: From<Errno> + From<AllocError>,
     {
         Self::exclusive_in(alloc, bio_in(nr_vecs, opf, bvecs.alloc(), init))
     }
