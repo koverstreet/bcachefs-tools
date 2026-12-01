@@ -30,6 +30,7 @@ impl AclType {
 /// A struct posix_acl we hold a reference on, released when dropped. One
 /// the caller holds is borrowed - borrow_raw() - and one handed to C, to
 /// keep, goes with into_raw().
+#[rustc_has_incoherent_inherent_impls]
 pub struct PosixAcl(NonNull<c::posix_acl>);
 
 impl PosixAcl {

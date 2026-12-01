@@ -147,6 +147,7 @@ pub struct bch_folio {
     pub state: Locked<SpinLockIrq, FolioState>,
 }
 
+#[cstruct_macros::incoherent]
 impl Mapping {
     /// The folios over [@start, @end), contiguous from @start, as
     /// __filemap_get_folio() finds them with @fgp_flags - made, with FGP_CREAT,
@@ -297,6 +298,7 @@ impl bch_folio {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl FolioLocked {
     /// Its bcachefs state brought up to date with the btree.
     pub fn update_state(&self, inode: &InodeInfo) -> Result<(), BchError> {
@@ -304,6 +306,7 @@ impl FolioLocked {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Folio {
     /* file offset (to folio offset) to FolioSector index */
     fn sector_index(&self, pos: u64) -> usize {
@@ -476,6 +479,7 @@ fn lock_or_eagain<'a>(f: &'a FolioRef<'_, InodeInfo>, nonblock: bool) -> Result<
     if nonblock { f.try_lock().ok_or_else(|| Errcode::EAGAIN_folio_lock_nonblock.into()) } else { Ok(f.lock()) }
 }
 
+#[cstruct_macros::incoherent]
 impl Mapping {
     /// Its folios' sectors from @start to @end, in sectors, marked
     /// unallocated.
@@ -542,6 +546,7 @@ impl FolioStateGuard<'_> {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl HeldFolio<'_> {
     fn release_state(self) {
         let mapping = self.mapping().expect("a folio in the page cache");
@@ -647,6 +652,7 @@ pub(crate) static INODE_AOPS: CStatic<c::address_space_operations, InodeInfo> = 
 
 /* fseek: */
 
+#[cstruct_macros::incoherent]
 impl Folio {
     fn data_offset(&self, pos: u64, min_replicas: u32) -> Option<u64> {
         let mut s = self.lock_state_if_any()?;
@@ -658,6 +664,7 @@ impl Folio {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Mapping {
     /// The first data in [@start, @end), or @end: dirty sectors of at least
     /// @min_replicas replicas, reserved ones counted. EAGAIN if @nonblock and

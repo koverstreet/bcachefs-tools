@@ -433,6 +433,7 @@ pub type RcuArrayBox<T, H = ()> = ThinBox<RcuArrayBuf<T, H>>;
 /// elements are zeroes, so FromZeros; grow_to() copies them bytewise, so
 /// FromBytes there.
 #[repr(transparent)]
+#[rustc_has_incoherent_inherent_impls]
 pub struct RcuArray<T: Sync, H: Sync = ()>(RcuPtr<RcuArrayBox<T, H>>);
 
 unsafe impl<T: Sync, H: Sync> Zeroable for RcuArray<T, H> {}

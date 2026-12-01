@@ -110,6 +110,7 @@ pub unsafe trait TryRefcount: Refcount {
 #[must_use = "the ref is put as soon as it's dropped"]
 #[repr(transparent)]
 #[derive(cstruct_macros::NonZeroWord)]
+#[rustc_has_incoherent_inherent_impls]
 pub struct RefGuard<T: Refcount + ?Sized> {
     t: NonNull<T>,
 }

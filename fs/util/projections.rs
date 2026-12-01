@@ -571,6 +571,8 @@ impl std::error::Error for ShortField {}
 ///
 /// A Floored type's fields that every value has are fields of its View
 /// already: s.subvol, not s.subvol().
+// the projections #[derive(View)] makes in the crates above
+#[rustc_has_incoherent_inherent_impls]
 pub struct View<'a, T> {
     /// T's first byte: the value's, @at further on - and maybe past its end
     p:   *const u8,
@@ -656,6 +658,8 @@ where
 
 /// A View that can set fields - those there are: one past the end is an
 /// error, not a write.
+// the projections #[derive(View)] makes in the crates above
+#[rustc_has_incoherent_inherent_impls]
 pub struct ViewMut<'a, T> {
     p:     *mut u8,
     at:    usize,

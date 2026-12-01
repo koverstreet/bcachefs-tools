@@ -70,6 +70,7 @@ use pin_init::{pin_data, pin_init, stack_pin_init, zeroed, PinInit, Zeroable};
 /// done.
 pub type JsetBuf = DstRoom<Jset<Unvalidated>, Box<MappedPages>>;
 
+#[cstruct_macros::incoherent]
 impl JsetBuf {
     pub fn new(size: u32, gfp: Flags) -> Result<Self, BchError> {
         let pages = MappedPages::new(size as usize, gfp)?;
@@ -202,6 +203,7 @@ pub type BufLockGuard<'a> = ExclusiveGuard<'a, Noio<Mutex>>;
 /* A journal entry's extent key: a pointer for each device it's written to */
 pub type JournalKey = DstRoom<BkeyI, [u64; BKEY_U64S + REPLICAS_MAX as usize]>;
 
+#[cstruct_macros::incoherent]
 impl JournalKey {
     pub fn empty() -> Self {
         let mut key = Self::default();
@@ -293,6 +295,7 @@ impl Written {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl JsetBuf {
     fn seq(&self) -> u64 {
         self.head().seq.get()

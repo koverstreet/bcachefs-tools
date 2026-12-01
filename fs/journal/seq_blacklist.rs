@@ -112,6 +112,7 @@ pub struct BlacklistEntry {
 
 pub type JournalSeqBlacklist = RcuArray<BlacklistEntry>;
 
+#[cstruct_macros::incoherent]
 impl JournalSeqBlacklist {
     /// Whether @seq is blacklisted - if @dirty, noting that something in its
     /// range was found, for gc.

@@ -463,6 +463,7 @@ impl<S: SuperOps, St> VfsInode<S, St> {
 /// can be taken, until publish() makes it an I. Dropped instead, it's given
 /// up as a bad inode, as iget_failed() does: make_bad_inode(), which evict
 /// doesn't delete, then iput().
+#[rustc_has_incoherent_inherent_impls]
 pub struct NewInode<I: IsInode>(NonNull<I::New>);
 
 // an inode, and a reference to it, which any thread may put

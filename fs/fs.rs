@@ -89,6 +89,7 @@ use crate::format::{Bpos, Btree, MemberState, MetadataVersion, SbFeature, Key, S
 pub type SbLockGuard<'a> =
     ExclusiveGuard<'a, Noio<Mutex>, FsSb, SbCpu, Exclusive, crate::at!(Fs.sb)>;
 
+#[cstruct_macros::incoherent]
 impl SbLockGuard<'_> {
     /// The superblock, and @F of each of the filesystem's devices, at once.
     pub(crate) fn split_devs<F>(&mut self) -> (&mut FsSb, DevPieces<'_, crate::at!(Fs.sb), F>)

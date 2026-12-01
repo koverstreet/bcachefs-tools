@@ -456,14 +456,17 @@ pub(crate) fn derive_view(input: TokenStream) -> Result<TokenStream, String> {
         tys.push(&f.ty);
     }
     let names: Vec<String> = fields.iter().map(ToString::to_string).collect();
+    /* View is the library's: incoherent impls, from the crates above it */
     Ok(quote! {
         impl<'a> crate::util::projections::View<'a, #name> {
-            #(pub fn #fields(&self) -> crate::util::projections::View<'a, #tys> {
+            #(#[rustc_allow_incoherent_impl]
+              pub fn #fields(&self) -> crate::util::projections::View<'a, #tys> {
                 self.project(::core::mem::offset_of!(#name, #fields), #names)
             })*
         }
         impl<'a> crate::util::projections::ViewMut<'a, #name> {
-            #(pub fn #fields(&mut self) -> crate::util::projections::ViewMut<'_, #tys> {
+            #(#[rustc_allow_incoherent_impl]
+              pub fn #fields(&mut self) -> crate::util::projections::ViewMut<'_, #tys> {
                 self.project(::core::mem::offset_of!(#name, #fields), #names)
             })*
         }

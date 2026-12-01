@@ -49,6 +49,7 @@ impl<I> Path<I> {
 }
 
 /// A path looked up, from directory fd @dirfd: path_put() when it drops.
+#[rustc_has_incoherent_inherent_impls]
 pub struct UserPath(c::path);
 
 impl UserPath {
@@ -72,6 +73,7 @@ impl Drop for UserPath {
 
 /// A last component to create - @dentry, negative unless it exists - in
 /// @path, the parent, locked, its mount writable.
+#[rustc_has_incoherent_inherent_impls]
 pub struct Creating {
     pub path:   c::path,
     pub dentry: *mut c::dentry,
@@ -124,6 +126,7 @@ impl Drop for Creating {
 
 /// A last component to remove, @victim, in @path, the parent, locked, its
 /// mount writable.
+#[rustc_has_incoherent_inherent_impls]
 pub struct Removing {
     pub path:   c::path,
     pub victim: *mut c::dentry,

@@ -45,6 +45,7 @@ impl FolioStateGuard<'_> {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Folio {
     /*
      * Every sector at the inode's count, not just the copies each lacks: writeback

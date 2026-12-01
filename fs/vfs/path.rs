@@ -9,6 +9,7 @@ use crate::os::path::{Creating, Removing, UserPath};
 
 use super::inode::InodeInfo;
 
+#[cstruct_macros::incoherent]
 impl UserPath {
     /// Its inode - it's positive, held by the path - if it's on @fs.
     pub fn on<'a>(&'a self, fs: &Fs) -> Option<&'a InodeInfo> {
@@ -16,6 +17,7 @@ impl UserPath {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Creating {
     /// Its dentry, and the directory it's in - held, and locked - if it's on
     /// @fs.
@@ -25,6 +27,7 @@ impl Creating {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Removing {
     /// Its victim, and the directory it's in - held, and locked - if it's on
     /// @fs.

@@ -23,6 +23,7 @@ use crate::util::vstructs::{plain_bytes, plain_bytes_mut, write_counted, AnyByte
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
 #[repr(transparent)]
+#[rustc_has_incoherent_inherent_impls]
 pub struct DstRoom<T: ?Sized, B> {
     _t:  PhantomData<fn() -> *const T>,
     buf: B,

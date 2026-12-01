@@ -38,6 +38,7 @@ impl Fs {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl SuperBlock {
     pub fn fs(&self) -> &Fs {
         self.data()

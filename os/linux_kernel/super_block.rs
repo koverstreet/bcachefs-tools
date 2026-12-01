@@ -44,6 +44,7 @@ use super::fs_type::{FsType, SuperData};
 use super::ops::{from_raw, FromRaw, SelfOf};
 
 #[repr(transparent)]
+#[rustc_has_incoherent_inherent_impls]
 pub struct SuperBlock<T>(Opaque<c::super_block>, PhantomData<T>);
 
 /// A superblock held against freezing for a page fault's write: until it's

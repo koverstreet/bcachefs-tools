@@ -30,6 +30,7 @@ pub(crate) static INODE_CACHE: KmemCache<InodeInfo<New>> = KmemCache::new();
 
 pub type NewInode = crate::os::vfs_inode::NewInode<InodeInfo>;
 
+#[cstruct_macros::incoherent]
 impl NewInode {
     /// An inode with its locks, timer and place on the filesystem's list, and
     /// what inode_init_always() gives it - or none, if there's no memory as

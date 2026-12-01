@@ -116,6 +116,7 @@ impl<const N: usize> Keylist<N> {
 /// DstRoom<BkeyI, [u64; N]>, which zeroed is no key, its u64s 0, short of
 /// its own header, until one's written there. What grows it is checked
 /// against the room.
+#[cstruct_macros::incoherent]
 impl<'a, V: ?Sized + Unsized> DstRoom<BkeyI<V>, &'a mut [u64]>
 where
     BkeyI<V>: SelfSized,
@@ -126,6 +127,7 @@ where
     }
 }
 
+#[cstruct_macros::incoherent]
 impl<V: ?Sized + Unsized, A: Alloc> DstRoom<BkeyI<V>, Box<[u64], A>>
 where
     BkeyI<V>: SelfSized,
@@ -136,6 +138,7 @@ where
     }
 }
 
+#[cstruct_macros::incoherent]
 impl<V: ?Sized + Unsized, B: Storage<Elem = u64>> DstRoom<BkeyI<V>, B>
 where
     BkeyI<V>: SelfSized,

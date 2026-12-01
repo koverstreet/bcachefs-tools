@@ -116,6 +116,7 @@ pub trait RawSixLock: RawReadLock {
 /// LockedBy in it: one would start at its own alignment, P's - a cacheline,
 /// for the journal's - padding what G could follow the lock in.
 #[repr(C)]
+#[rustc_has_incoherent_inherent_impls]
 pub struct Locked<R: RawLockBase, G = (), P = ()> {
     raw:       R,
     protected: UnsafeCell<G>,
@@ -437,6 +438,7 @@ type StateOf<L> = <<L as AsLocked>::R as RawLockBase>::GuardState;
 /// interrupt state is its CPU's. @A is the lock's place, a Placed<L, A>'s,
 /// or () for a lock that isn't placed.
 #[must_use = "the lock is released as soon as the guard is dropped"]
+#[rustc_has_incoherent_inherent_impls]
 pub struct Held<'a, L: AsLocked + ?Sized, U: Unlock<L::R>, A = ()> {
     lock:      &'a L,
     state:     ManuallyDrop<StateOf<L>>,

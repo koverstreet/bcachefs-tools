@@ -26,6 +26,7 @@ pub type LockedFolio = folio::LockedFolio<InodeInfo>;
 pub type Mapping = folio::Mapping<InodeInfo>;
 pub type Readahead<'a> = folio::Readahead<'a, InodeInfo>;
 
+#[cstruct_macros::incoherent]
 impl FolioLocked {
     /// Its data read in, @mapping's, before this returns - and with @extend,
     /// the read extended as readahead's are.
@@ -34,6 +35,7 @@ impl FolioLocked {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Folio {
     /// Panics if it has no bcachefs state.
     pub fn partially_uptodate(&self) -> u16 {
@@ -94,6 +96,7 @@ pub type Writeback = folio::HoldRef<InodeInfo, folio::FolioWriteback<InodeInfo>>
 /// lock is its caller's, start_read_lent()'s.
 pub type ReadPart = folio::HoldRef<InodeInfo, FolioGuard<'static>>;
 
+#[cstruct_macros::incoherent]
 impl ReadPart {
     /// The window handed out all of it, from read_from on.
     pub fn covered(&self) {
@@ -101,6 +104,7 @@ impl ReadPart {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Folio {
     /// An extent's read of part of it failed: its read ends not uptodate.
     pub fn read_failed(&self) {
@@ -108,6 +112,7 @@ impl Folio {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl Mapping {
     /// Its pages from @start to @end, inclusive, written and dropped:
     /// pagecache_block must be held.

@@ -1245,6 +1245,7 @@ pub type DevOuterRef = RefGuard<Placed<AtomicRef<()>, at!(Dev.ref_outer)>>;
 /// A ref on a device's kobject, as c->devs[] owns it: the last put frees it.
 pub type DevKobjRef = RefGuard<Placed<Kobject, at!(Dev.kobj)>>;
 
+#[cstruct_macros::incoherent]
 impl DevRef {
     /// An outer ref on it: this ref holds ref_outer
     /// above zero, removal draining ref_ first.
@@ -1290,6 +1291,7 @@ pub unsafe trait DevIoCount: TryRefcount<Target = Dev> {}
 unsafe impl DevIoCount for <DevReadRefKind as IoRefIdx>::Count {}
 unsafe impl DevIoCount for <DevWriteRefKind as IoRefIdx>::Count {}
 
+#[cstruct_macros::incoherent]
 impl<C: DevIoCount> RefGuard<C> {
     /// Its block device: open, as the ref is held.
     pub fn bdev(&self) -> &BlockDevice {

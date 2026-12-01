@@ -13,6 +13,7 @@ use super::inode::InodeInfo;
 /// Ours: a dentry of this filesystem, its inode an InodeInfo.
 pub type Dentry<'a> = crate::os::dentry::Dentry<'a, InodeInfo>;
 
+#[cstruct_macros::incoherent]
 impl<'a> Dentry<'a> {
     /// Inode option @opt of the parent directory - None at the root, which
     /// has none: what clearing it on this inode inherits.

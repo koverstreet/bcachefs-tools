@@ -79,6 +79,7 @@ pub trait FsMapping: IsInode + AddressSpaceOps {
 }
 
 #[repr(transparent)]
+#[rustc_has_incoherent_inherent_impls]
 pub struct Folio<A = Any>(Opaque<c::folio>, PhantomData<fn() -> A>);
 
 impl<A> Folio<A> {
@@ -203,6 +204,7 @@ impl<A: AddressSpaceOps> Folio<A> {
 /// A Folio whose state is its holder's to change: locked - or in no page
 /// cache yet, where nothing else can reach it.
 #[repr(transparent)]
+#[rustc_has_incoherent_inherent_impls]
 pub struct FolioLocked<A = Any>(Folio<A>);
 
 impl<A> FolioLocked<A> {
@@ -421,6 +423,7 @@ where
 
 /// A count on a folio's hold H, one of those its ios share: the last put
 /// ends it, and its folio is kept till then.
+#[rustc_has_incoherent_inherent_impls]
 pub struct HoldRef<A: AddressSpaceOps, H: Hold<A>>(&'static Folio<A>, PhantomData<H>);
 
 // put by whichever thread finishes the io it's in
@@ -522,6 +525,7 @@ unsafe impl<A: AddressSpaceOps, H: Hold<A>> FolioHold for HoldRef<A, H> {
 
 /// A folio its caller has locked, lent to an op - which may free its private
 /// data.
+#[rustc_has_incoherent_inherent_impls]
 pub struct HeldFolio<'a, A>(&'a FolioLocked<A>);
 
 impl<A: AddressSpaceOps> HeldFolio<'_, A> {
@@ -610,6 +614,7 @@ impl<A: AddressSpaceOps> Drop for NewFolio<A> {
 
 /// A page cache whose operations are A's - where A is an inode, that inode's.
 /// Ordered by address: lock order, for two of them.
+#[rustc_has_incoherent_inherent_impls]
 pub struct Mapping<A = Any>(NonNull<c::address_space>, PhantomData<fn() -> A>);
 
 // Not derived: that would bound A

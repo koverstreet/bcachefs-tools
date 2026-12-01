@@ -60,6 +60,7 @@ fn node_pinned(lists: &BtreeCacheLists, b: &BtreeNode) -> bool {
  * most one, the one its state and its pinned flag say, all of them here
  * behind bc->lock. So moving one between them keeps every list's promise.
  */
+#[cstruct_macros::incoherent]
 impl BtreeCacheGuard<'_> {
     /// The live list of nodes dirty or clean, pinned or not.
     pub(crate) fn live_list(&mut self, dirty: bool, pinned: bool) -> &mut BtreeNodeList {

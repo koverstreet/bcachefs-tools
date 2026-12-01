@@ -127,6 +127,7 @@ pub fn to_text(out: &mut Printbuf, value: &[u8]) {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl AclType {
     pub fn xattr_type(self) -> XattrType {
         match self {
@@ -191,6 +192,7 @@ mod vfs {
 
     // ── To and from disk ─────────────────────────────────────────────────
 
+    #[cstruct_macros::incoherent]
     impl PosixAcl {
         /// None for one with no entries. May unlock to allocate: a restart
         /// then.

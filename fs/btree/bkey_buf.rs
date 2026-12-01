@@ -28,6 +28,7 @@ const HEAP_U64S: usize = 256;
 
 pub type BkeyBuf = DstRoom<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>>;
 
+#[cstruct_macros::incoherent]
 impl DstRoom<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>> {
     /// Holding a deleted key. Out of line:
     /// it zeroes the whole room, and no hot path makes one.

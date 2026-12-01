@@ -300,6 +300,23 @@ pub fn vtable(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> p
     })
 }
 
+/// `#[incoherent]`, on an inherent impl of another crate's type that allows
+/// them - #[rustc_has_incoherent_inherent_impls], as std's primitives have:
+/// each item #[rustc_allow_incoherent_impl]. How the filesystem gives the
+/// library's types, instantiated with its own, methods of the filesystem's.
+#[proc_macro_attribute]
+pub fn incoherent(_: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand_syn("#[incoherent]", || {
+        let mut imp: syn::ItemImpl = syn::parse(item)?;
+        for i in &mut imp.items {
+            if let syn::ImplItem::Fn(syn::ImplItemFn { attrs, .. }) | syn::ImplItem::Const(syn::ImplItemConst { attrs, .. }) = i {
+                attrs.push(syn::parse_quote!(#[rustc_allow_incoherent_impl]));
+            }
+        }
+        Ok(quote::quote!(#imp))
+    })
+}
+
 /// `#[args_stored_once]` on an async fn: the same fn, as `fn ->
 /// impl Future { async move { body } }`, so an argument live across an
 /// await is stored once in its future - an async fn stores it twice

@@ -143,6 +143,7 @@ impl TransBkey<'_, '_> {
 /// and may be meant not to - in room for any key's u64s.
 pub type SetKey = DstRoom<AnyKey<Unvalidated>, [u64; u8::MAX as usize]>;
 
+#[cstruct_macros::incoherent]
 impl SetKey {
     /// A copy of @k.
     pub fn of(k: BkeySC<'_>) -> Self {

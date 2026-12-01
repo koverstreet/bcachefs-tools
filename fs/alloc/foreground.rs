@@ -589,6 +589,7 @@ unsafe impl Refcount for OpenBucketRef {
 /// A pin on an open bucket: it's open while one's held.
 pub type OpenBucket = RefGuard<OpenBucketRef>;
 
+#[cstruct_macros::incoherent]
 impl RefGuard<OpenBucketRef> {
     /// # Safety
     /// The caller holds a pin on open bucket @idx, and hands it over.

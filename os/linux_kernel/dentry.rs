@@ -74,6 +74,7 @@ static CASEFOLD_OPS: crate::types::CStatic<c::dentry_operations> = unsafe {
 };
 
 /// A dentry whose inode, if it has one, is an I.
+#[rustc_has_incoherent_inherent_impls]
 pub struct Dentry<'a, I = Any> {
     raw:  *mut c::dentry,
     _ref: PhantomData<(&'a c::dentry, &'a I)>,

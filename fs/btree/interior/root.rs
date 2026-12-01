@@ -70,6 +70,7 @@ impl BtreeRoots {
 /// root_lock, held: the roots, and what it publishes of them.
 pub type BtreeRootsGuard<'a> = ExclusiveGuard<'a, Mutex, BtreeRoots, BtreeRootsLive>;
 
+#[cstruct_macros::incoherent]
 impl BtreeRootsGuard<'_> {
     /// Slots up to btree @id's, empty, and how many there are published: for
     /// a btree past the known ones that the journal has a root for.

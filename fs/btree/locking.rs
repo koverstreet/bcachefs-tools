@@ -1362,6 +1362,7 @@ impl BtreeBkeyCachedCommon {
     }
 }
 
+#[cstruct_macros::incoherent]
 impl<R: RawTimedLock, G, P> Locked<R, G, P> {
     /// lock(), in attempt @t: if it isn't free, the btree locks are dropped
     /// to wait for it - and past a short wait, the SRCU lock: lock_timed().
