@@ -77,10 +77,16 @@ impl InodeInfo {
         g.wait_sync(Sleep::IDLE);
     }
 
-    /*
-     * inode->ei_inode.bi_journal_seq won't be up to date since it's set in an
-     * insert trigger: look up the btree inode instead
-     */
+    pub(super) fn journal_seq_update(&self, seq: u64) {
+        // The sequence only increases. A stale load can at worst cost
+        // an extra fetch_max when writes complete out of order.
+        if seq > self.ei_journal_seq.load(Ordering::Relaxed) {
+            self.ei_journal_seq.fetch_max(seq, Ordering::Relaxed);
+        }
+    }
+
+    // The insert trigger stamps the btree inode after the VFS copy
+    // was taken. Plain overwrites record their sequence in memory only.
     fn flush(&self, flushed_seq: &mut u64) -> Result<(), BchError> {
         let fs = self.fs();
         *flushed_seq = 0;
@@ -97,6 +103,14 @@ impl InodeInfo {
             *flushed_seq = inode_journal_seq(t, self.inum())?;
             Ok(())
         })?;
+
+        // If fsync races cache insertion and no write has supplied a
+        // sequence yet, sample the journal here to cover earlier instances.
+        let seq = match self.ei_journal_seq.load(Ordering::Relaxed) {
+            0 => fs.journal_cur_seq(),
+            seq => seq,
+        };
+        *flushed_seq = (*flushed_seq).max(seq);
         fs.journal.flush_seq(*flushed_seq)?;
         self.flush_nocow_writes();
         Ok(())

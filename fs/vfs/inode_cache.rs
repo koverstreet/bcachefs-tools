@@ -141,6 +141,9 @@ impl InodeCache {
             }
         };
 
+        // Another instance can be written and evicted between init and
+        // insertion. Sample after publication and preserve any newer write.
+        inode.journal_seq_update(inode.fs().journal_cur_seq());
         inode.vfs().fake_hash();
         inode.vfs().sb_list_add();
         inode.ei_listed.publish();

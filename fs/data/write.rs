@@ -718,6 +718,7 @@ use crate::util::errno::Errno;
 use crate::alloc::buckets::DiskReservation;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::compress::CompressionOptValue;
+use crate::data::extent_update::ExtentUpdateOpts;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, InlineDataCsum};
@@ -809,7 +810,9 @@ nest! {
             nr_replicas:     u4,
             #[bits(3)] watermark: Watermark,
             incompressible:  bool,
-            __pad:           u12,
+            /* Force the inode update to avoid a read followed by a lock upgrade. */
+            inode_update:    bool,
+            __pad:           u11,
         },
 
         pub devs_have: DevsList,
@@ -889,19 +892,21 @@ impl WriteArgs {
     }
 }
 
-/// What a write did: whether it failed, the sectors it wrote, the change to
-/// its inode's i_sectors, and whether its data went inline.
+/// A write can fail after committing some extents. @journal_seq tracks
+/// the last such commit so fsync covers even a partial write. Zero means
+/// the caller has no extra sequence to flush.
 pub struct Written {
     pub ret:             Result<(), BchError>,
     pub sectors:         u32,
     pub i_sectors_delta: i64,
+    pub journal_seq:     u64,
     pub inline:          bool,
 }
 
 /// Not inlined: its attempt's key and iterator aren't needed in the frame a
 /// data update's index update runs under.
 #[inline(never)]
-fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, i_sectors_delta: &mut i64,
+fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, written: &mut Written,
                        mut flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
     let fs: &Fs = &res.c;
     let subvol = op.subvol;
@@ -910,6 +915,7 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
 
     let trans = btree_trans!(fs);
     let check_enospc = op.has(w::check_enospc);
+    let inode_update = op.bits.inode_update();
 
     loop {
         let next = trans.lockrestart_do(|t| {
@@ -931,8 +937,14 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
             let mut iter = BtreeIter::new(t, crate::format::Btree::extents, sk.k().start_pos(),
                                           BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
 
-            t.extent_update(&mut iter, &mut sk, res, op.new_i_size, Some(&mut *i_sectors_delta),
-                            check_enospc, op.opts.change_cookie, flush)?;
+            t.extent_update(&mut iter, &mut sk, res, Some(&mut written.i_sectors_delta),
+                            ExtentUpdateOpts {
+                                new_i_size: op.new_i_size,
+                                check_enospc,
+                                change_cookie: op.opts.change_cookie,
+                                flush,
+                                journal_seq: (!inode_update).then_some(&mut written.journal_seq),
+                            })?;
             Ok(iter.pos())
         })?;
 
@@ -1168,7 +1180,7 @@ fn index_keys(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteK
     let sectors_start = keylist_sectors(keys);
 
     let ret = match update {
-        None    => write_index_default(op, res, keys, &mut written.i_sectors_delta, flush),
+        None    => write_index_default(op, res, keys, written, flush),
         Some(u) => crate::data::update_index::index_update(&btree_trans!(fs), op, res, keys, u),
     };
 
@@ -1581,7 +1593,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
     // a write that never starts puts its reservation
     let fail = |res: &DiskReservation<WriteRef>, e: Errcode| {
         res.put();
-        Written { ret: Err(fs.err(e)), sectors: 0, i_sectors_delta: 0, inline: false }
+        Written { ret: Err(fs.err(e)), sectors: 0, i_sectors_delta: 0, journal_seq: 0, inline: false }
     };
 
     if unlikely(len & (fs.opts().block_size.get() as u32 - 1) != 0) {
@@ -1609,7 +1621,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
         pos: op.pos, crc: op.crc, nonce: op.nonce,
         in_caller: true, stuck: false, retried_for_encoded: false, convert_unwritten: false,
     };
-    let mut written = Written { ret: Ok(()), sectors: 0, i_sectors_delta: 0, inline };
+    let mut written = Written { ret: Ok(()), sectors: 0, i_sectors_delta: 0, journal_seq: 0, inline };
 
     'write: {
         if !inline && unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) &&

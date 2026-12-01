@@ -39,7 +39,7 @@ use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data_structures::{array_vec::ArrayVec, enum_set::EnumSet, fast_list::{Listed, Slot}};
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::{AtomicU64, AtomicUsize};
 
 use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, TransAttempt};
@@ -135,6 +135,12 @@ pub struct InodeInfo<St = Live> {
      * number that needs flushing.
      */
     pub ei_devs_need_flush: AtomicDevsMask,
+
+    /*
+     * Plain overwrites leave bi_journal_seq unchanged. For fsync, keep
+     * the greatest sequence from cache insertion and completed writes.
+     */
+    pub ei_journal_seq: AtomicU64,
 
     /*
      * copy of inode in btree: written after a commit, the inode's btree

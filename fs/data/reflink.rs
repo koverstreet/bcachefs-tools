@@ -39,6 +39,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2, ReflinkP,
     ReflinkPIdxFlags, ReflinkV};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
+use crate::data::extent_update::ExtentUpdateOpts;
 use crate::data::extents::{Data, Extents};
 use crate::data::io_misc::fpunch_one;
 use crate::errcode::{Errcode, BchError};
@@ -938,8 +939,8 @@ pub fn remap_range(
                                  .min(dst_end.offset - dst_iter.pos().offset) as u32);
 
             let res = DiskReservation::new(fs);
-            t.extent_update(&mut dst_iter, &mut dst_p, &res, new_i_size,
-                            Some(&mut *i_sectors_delta), true, 0, None)
+            t.extent_update(&mut dst_iter, &mut dst_p, &res, Some(&mut *i_sectors_delta),
+                            ExtentUpdateOpts { new_i_size, ..ExtentUpdateOpts::check_enospc() })
         });
     }
 
