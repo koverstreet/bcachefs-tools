@@ -14,7 +14,6 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::opts::Opts;
 use crate::locking::{Locked, Mutex};
 use crate::new_lock;
 use crate::util::{alloc::{flags, Alloc, AllocError, AllocGfp, Allocator, Flags}, mempool::Mempool};
@@ -28,8 +27,8 @@ use super::{reserve_bvecs, BioVecs};
 /// The bounce pool's element size
 const POOL_LEN: usize = PAGE_SIZE << c::PAGE_ALLOC_COSTLY_ORDER;
 
-/// The fallback that can't fail: enough elements for the largest btree node
-/// or extent. They're handed out whole, to one allocator at a time, as two
+/// The fallback that can't fail: enough elements for the largest allocation
+/// it's made for. They're handed out whole, to one allocator at a time, as two
 /// each holding part of the pool would deadlock it.
 #[pin_data]
 pub struct BouncePool {
@@ -40,11 +39,11 @@ pub struct BouncePool {
 }
 
 impl BouncePool {
-    pub fn new(opts: &Opts) -> impl PinInit<Self, Errno> {
-        let max = opts.btree_node_size.max(opts.encoded_extent_max);
+    /// For allocations of up to @max bytes.
+    pub fn new(max: usize) -> impl PinInit<Self, Errno> {
         pin_init!(Self {
             lock <- new_lock!((), "&c->bio_bounce_pages_lock"),
-            pool <- Mempool::new_in(BouncePages, max as usize / POOL_LEN, POOL_LEN),
+            pool <- Mempool::new_in(BouncePages, max / POOL_LEN, POOL_LEN),
         }? Errno)
     }
 

@@ -404,7 +404,9 @@ pub struct Fs {
     #[late(BioSet::new(1), ENOMEM_bio_write_init)]
     pub(crate) bio_write: Late<BioSet<Bio<crate::data::write::ExtentBuf>>>,
     #[pin]
-    #[init(crate::os::bio::pages::BouncePool::new(options), ENOMEM_bio_bounce_pages_init)]
+    // for the largest btree node or extent
+    #[init(crate::os::bio::pages::BouncePool::new(options.btree_node_size.max(options.encoded_extent_max) as usize),
+           ENOMEM_bio_bounce_pages_init)]
     pub(crate) bio_bounce: crate::os::bio::pages::BouncePool,
     #[pin]
     #[init(crate::data::nocow_locking::NocowLocks::new())]
