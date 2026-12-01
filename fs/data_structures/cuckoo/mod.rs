@@ -244,12 +244,12 @@ unsafe impl<E: Sync> Sync for Entry<E> {}
 
 impl<E> Entry<E> {
     /// # Safety
-    /// @e stays valid, its key - what its Hash and Eq see - unchanged, for as
-    /// long as it's in a table and a grace period after - in it, too, while
-    /// an insert of it that fails is in flight, as other writers read what
-    /// they meet: removed, or not put in, it's freed only after
-    /// synchronize_rcu(), or by kfree_rcu() - or at once, from a Private
-    /// table, which no other thread reads or writes.
+    /// @e stays valid for as long as it's in a table and a grace period after
+    /// - in it, too, while an insert of it that fails is in flight, as other
+    /// writers read what they meet: removed, or not put in, it's freed only
+    /// after synchronize_rcu(), or by kfree_rcu() - or at once, from a Private
+    /// table, which no other thread reads or writes. Its key - what its Hash
+    /// and Eq see - is unchanged while it's in a table.
     pub unsafe fn new(e: NonNull<E>) -> Self {
         const { assert!(align_of::<E>() >= 4, "cuckoo: an entry's low bits are the mark, claimed and retired") };
         Self(e)

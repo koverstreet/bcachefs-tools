@@ -27,9 +27,10 @@
 //!   last not already on the chain. At most MAX_KICKS moves.
 //! - **Claimed chain**: one a writer holds - its empty end claimed, then each
 //!   item on it marked, from the end back, each by a cmpxchg against what the
-//!   chain found there - so no other writer changes it. Its items are moved
-//!   from the empty end by plain stores, each move counted (the table's
-//!   moves) between filling its new slot and overwriting its old.
+//!   chain found there - so no other writer changes it - and checked, marked,
+//!   to hash to where they move. Its items are moved from the empty end by
+//!   plain stores, each move counted (the table's moves) between filling its
+//!   new slot and overwriting its old.
 //! - **Settle**: an insert's last step, its item stored marked in the slot its
 //!   claimed chain freed, and a SeqCst fence past: withdrawn if its key's in
 //!   another of its slots - found by a scan no move ran during, as a lookup's
@@ -305,6 +306,20 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
                 saw!(self.faults, busy);
                 return Err(NotIn::Busy);
             }
+        }
+
+        // marked, an item can't be removed, so its key is what it moves by:
+        // one that left and came back between the walk and its mark, its
+        // memory reused under another key, may not hash to where the walk
+        // would move it
+        let to_of = |n: usize| chain.steps.get(n + 1).map_or(chain.end, |&(c, _)| c);
+        if chain.steps.iter().enumerate().any(|(n, (_, x))| !self.index(key_of(x)).contains(&to_of(n))) {
+            for &(c, x) in &chain.steps {
+                self.slots[c].store(Contents::Item(x));
+            }
+            end.store(Contents::Empty);
+            saw!(self.faults, busy);
+            return Err(NotIn::Busy);
         }
 
         let mut to = end;
