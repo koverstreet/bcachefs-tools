@@ -532,6 +532,36 @@ impl<S, St> Drop for TwoNondirsLocked<'_, S, St> {
     }
 }
 
+/// A direct IO in flight on an inode: its i_dio_count, from inode_dio_begin()
+/// to inode_dio_end() when dropped. Owned, borrowing nothing, so it outlives
+/// the call that started the IO: eviction waits for the count - SuperOps'
+/// evict_inode - so it holds the inode.
+pub struct DioCount<I: IsInode>(NonNull<I>);
+
+// ended by whichever thread finishes the IO
+unsafe impl<I: IsInode + Sync> Send for DioCount<I> {}
+
+impl<I: IsInode> DioCount<I> {
+    pub fn begin(inode: &I) -> Self {
+        unsafe { c::inode_dio_begin(inode.vfs().as_ptr()) };
+        DioCount(NonNull::from(inode))
+    }
+}
+
+impl<I: IsInode> Deref for DioCount<I> {
+    type Target = I;
+
+    fn deref(&self) -> &I {
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<I: IsInode> Drop for DioCount<I> {
+    fn drop(&mut self) {
+        unsafe { c::inode_dio_end(self.vfs().as_ptr()) }
+    }
+}
+
 // SAFETY: a borrowed VfsInode is referenced, as ihold() requires
 unsafe impl<S> AlwaysRefCounted for VfsInode<S> {
     fn inc_ref(&self) {

@@ -41,7 +41,7 @@ use kernel::error::{code::ENOMEM, to_result, Result};
 use kernel::sync::aref::{ARef, AlwaysRefCounted};
 
 use super::fs_type::{FsType, SuperData};
-use super::ops::{from_raw, SelfOf};
+use super::ops::{from_raw, FromRaw, SelfOf};
 
 #[repr(transparent)]
 pub struct SuperBlock<T>(Opaque<c::super_block>, PhantomData<T>);
@@ -199,8 +199,17 @@ crate::vfs_ops! {
     /// - but I_SYNC or I_WILL_FREE keeps it from eviction meanwhile.
     fn write_inode(&self = inode, inode: &Self::Inode, wbc: *mut c::writeback_control)
         -> Result<(), BchError>;
-    /// I_FREEING: ours to evict, the superblock still up.
-    fn evict_inode(&self = inode, inode: &Self::Inode);
+    /// I_FREEING: ours to evict, the superblock still up. Its direct IO is
+    /// waited out first, so a DioCount holds the inode.
+    fn evict_inode(&self = inode, inode: &Self::Inode)
+        => extern (inode: *mut c::inode)
+    {
+        unsafe {
+            let i: &T::Inode = FromRaw::from_raw(inode);
+            i.vfs().dio_wait();
+            SelfOf::<T>::self_of(&inode).evict_inode(i)
+        }
+    };
     fn sync_fs(&self = sb, sb: &SuperBlock<Self>, wait: i32) -> Result<(), BchError>;
     fn statfs(&self = dentry, dentry: Dentry<'_, Self::Inode>, buf: &mut c::kstatfs) -> Result<(), BchError>;
     fn show_devname(&self = root, m: &SeqFile, root: Dentry<'_, Self::Inode>) -> Result<(), BchError>;

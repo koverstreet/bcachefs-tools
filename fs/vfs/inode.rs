@@ -67,7 +67,7 @@ use pin_init::{pin_data, Zeroable};
 
 use super::new_inode::NewInode;
 use super::super_block::SuperBlock;
-use crate::os::{super_block::IsInode, vfs_inode::{ILocked, Live, New, VfsInode}};
+use crate::os::{super_block::IsInode, vfs_inode::{DioCount, ILocked, Live, New, VfsInode}};
 
 use crate::format::Btree;
 
@@ -801,9 +801,9 @@ impl InodeInfo {
     /// A direct write started: inode_dio_begin(), and the page cache blocked,
     /// till the DioStarted is dropped.
     pub(crate) fn dio_start(&self) -> DioStarted {
-        unsafe { c::inode_dio_begin(self.v.as_ptr()) };
+        let count = DioCount::begin(self);
         self.ei_pagecache_lock.lock_raw(<PagecacheBlock as TwoState>::S);
-        DioStarted(NonNull::from(self))
+        DioStarted(count)
     }
 
     /// An empty quota reservation of @self's: added to, and put when dropped.
@@ -813,26 +813,13 @@ impl InodeInfo {
 }
 
 /// A direct write in flight on an inode: its i_dio_count, and the page cache
-/// blocked. Owned, borrowing nothing, so it outlives the call that started
-/// the write: the count is a ref on the inode - dio_wait() waits it out -
-/// and so on its filesystem.
-pub(crate) struct DioStarted(NonNull<InodeInfo>);
-
-// ended by whichever thread finishes the write, as C's are
-unsafe impl Send for DioStarted {}
-
-impl DioStarted {
-    pub(crate) fn inode(&self) -> &InodeInfo {
-        unsafe { self.0.as_ref() }
-    }
-}
+/// blocked. The count holds the inode, and so its filesystem.
+pub(crate) struct DioStarted(DioCount<InodeInfo>);
 
 impl Drop for DioStarted {
     fn drop(&mut self) {
-        let inode = self.inode();
-        inode.ei_pagecache_lock.unlock_raw(<PagecacheBlock as TwoState>::S);
-        /* the count is our ref on the inode: last */
-        unsafe { c::inode_dio_end(inode.v.as_ptr()) };
+        /* the count, our ref on the inode, ends after: it's dropped last */
+        self.0.ei_pagecache_lock.unlock_raw(<PagecacheBlock as TwoState>::S);
     }
 }
 
