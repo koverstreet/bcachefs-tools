@@ -312,15 +312,15 @@ impl Fs {
 }
 
 /// The usage a committing transaction changes, under mark_lock: added to this
-/// CPU's, and an increase charged to its disk reservation - any it doesn't
-/// cover taken off the reservation caches, and warned of once.
-pub(crate) fn account_disk_usage_change(t: &TransAttempt<'_, '_>) {
+/// CPU's, and an increase charged to its disk reservation, @res - any it
+/// doesn't cover taken off the reservation caches, and warned of once.
+pub(crate) fn account_disk_usage_change(t: &TransAttempt<'_, '_>, res: Option<&DiskReserved>) {
     static WARNED: AtomicBool = AtomicBool::new(false);
 
     let fs = t.fs();
     fs.mark_lock_assert_held();
 
-    let (delta, res) = (t.fs_usage_delta(), t.disk_res());
+    let delta = t.fs_usage_delta();
     let res_sectors = res.map_or(0, |r| r.sectors.get());
 
     let mut added = delta.btree.wrapping_add(delta.data).wrapping_add(delta.reserved) as i64;

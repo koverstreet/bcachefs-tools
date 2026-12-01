@@ -4,7 +4,7 @@ use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::accounting::Accounting;
 use crate::alloc::accounting_mem::{self, mem_add, Delta, MarkRead};
-use crate::alloc::buckets::ReservationFlags;
+use crate::alloc::buckets::{DiskReserved, ReservationFlags};
 use crate::alloc::capacity::account_disk_usage_change;
 use crate::alloc::foreground::Watermark;
 use crate::btree::bkey::prelude::*;
@@ -523,7 +523,9 @@ impl BtreeTrans<'_> {
      * do.
      */
     #[inline(never)]
-    fn commit_to_journal_replay(&self, t: &TransAttempt<'_, '_>, flags: CommitOpts) -> Result<(), BchError> {
+    fn commit_to_journal_replay(&self, t: &TransAttempt<'_, '_>, disk_res: Option<&DiskReserved>, flags: CommitOpts)
+        -> Result<(), BchError>
+    {
         let fs = self.fs();
 
         /* we're actually shutting down */
@@ -542,7 +544,7 @@ impl BtreeTrans<'_> {
                 return Err(err);
             }
             /* Only fatal errors are possible later, so no need to revert this */
-            account_disk_usage_change(t);
+            account_disk_usage_change(t, disk_res);
         }
 
         if let Err(err) = self.journal_replay_insert_keys(t, &mut not_rw) {
@@ -561,11 +563,13 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn commit_extra_disk_res(&self, t: &TransAttempt<'_, '_>, flags: CommitOpts) -> Result<(), BchError> {
+    fn commit_extra_disk_res(&self, t: &TransAttempt<'_, '_>, disk_res: Option<&DiskReserved>, flags: CommitOpts)
+        -> Result<(), BchError>
+    {
         /* Every site that charges extra_disk_res records what it charged at */
         ebug_assert!(self.extra_disk_res_replicas.get() != 0);
 
-        let res = t.disk_res().expect("extra_disk_res charged with no disk reservation");
+        let res = disk_res.expect("extra_disk_res charged with no disk reservation");
         res.add_physical(t.fs(), self.extra_disk_res.get(), self.extra_disk_res_replicas.get().into(),
                          if has(flags, CommitFlags::NO_ENOSPC) {
                              ReservationFlags::nofail
@@ -583,8 +587,8 @@ impl BtreeTrans<'_> {
      * reservation can't be needed - that's how journal replay and the fsck
      * error-injection tests lay down deliberately bad keys.
      */
-    fn verify_disk_res(&self, paths: &Paths<'_>) {
-        if !cfg!(CONFIG_BCACHEFS_DEBUG) || !self.disk_res.get().is_null() {
+    fn verify_disk_res(&self, paths: &Paths<'_>, disk_res: Option<&DiskReserved>) {
+        if !cfg!(CONFIG_BCACHEFS_DEBUG) || disk_res.is_some() {
             return;
         }
 
@@ -741,7 +745,8 @@ impl BtreeTrans<'_> {
 
     #[inline]
     fn commit_write_locked(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
-                           journal: CommitJournal<'_, '_>, flags: CommitOpts, stopped_at: &mut Option<usize>)
+                           disk_res: Option<&DiskReserved>, journal: CommitJournal<'_, '_>, flags: CommitOpts,
+                           stopped_at: &mut Option<usize>)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -845,7 +850,7 @@ impl BtreeTrans<'_> {
 
             let d = self.fs_usage_delta.get();
             if d.hidden | d.btree | d.data | d.cached | d.reserved != 0 {
-                account_disk_usage_change(t);
+                account_disk_usage_change(t, disk_res);
             }
         }
 
@@ -925,7 +930,8 @@ impl BtreeTrans<'_> {
      */
     #[inline]
     fn do_commit(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
-                 journal: CommitJournal<'_, '_>, flags: CommitOpts, stopped_at: &mut Option<usize>)
+                 disk_res: Option<&DiskReserved>, journal: CommitJournal<'_, '_>, flags: CommitOpts,
+                 stopped_at: &mut Option<usize>)
         -> Result<(), BchError>
     {
         /*
@@ -946,7 +952,7 @@ impl BtreeTrans<'_> {
             None     => None,
         };
 
-        let ret = self.commit_write_locked(t, paths, res, journal, flags, stopped_at);
+        let ret = self.commit_write_locked(t, paths, res, disk_res, journal, flags, stopped_at);
 
         if let (Some(jk), Some(g)) = (jk, overwrites) {
             self.commit_to_journal_replay_post(t, paths, jk, g, ret.is_ok());
@@ -974,8 +980,8 @@ impl BtreeTrans<'_> {
         })
     }
 
-    fn commit_updates(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, mut journal: CommitJournal<'_, '_>,
-                      mut flags: CommitOpts, lazy: bool)
+    fn commit_updates(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, disk_res: Option<&DiskReserved>,
+                      mut journal: CommitJournal<'_, '_>, mut flags: CommitOpts, lazy: bool)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -1086,16 +1092,16 @@ impl BtreeTrans<'_> {
             return Ok(());
         }
 
-        self.verify_disk_res(paths);
+        self.verify_disk_res(paths, disk_res);
 
         if unlikely(self.extra_disk_res.get() != 0) {
-            self.commit_extra_disk_res(t, flags)?;
+            self.commit_extra_disk_res(t, disk_res, flags)?;
         }
 
         let _write = if !has(flags, CommitFlags::NO_CHECK_RW) {
             match fs.writes.tryget() {
                 Some(w) => Some(w),
-                None    => return paths.lend(|| self.commit_to_journal_replay(t, flags)),
+                None    => return paths.lend(|| self.commit_to_journal_replay(t, disk_res, flags)),
             }
         } else {
             None
@@ -1117,7 +1123,7 @@ impl BtreeTrans<'_> {
             self.journal_u64s.set((journal_u64s + self.journal_entries.get().u64s() +
                                    self.extra_journal_u64s.get() as usize) as u32);
 
-            let ret = self.do_commit(t, paths, &mut res, journal.reborrow(), flags, &mut errored_at);
+            let ret = self.do_commit(t, paths, &mut res, disk_res, journal.reborrow(), flags, &mut errored_at);
 
             /* make sure we didn't drop or screw up locks: */
             self.verify_locks(paths);
@@ -1146,10 +1152,11 @@ impl BtreeTrans<'_> {
 
     /// The commit, then @committed handed the updates as committed - their
     /// keys as their triggers left them - before they're reset.
-    pub(crate) fn commit_trans<R>(&self, t: &TransAttempt<'_, '_>, journal: CommitJournal<'_, '_>, flags: CommitOpts,
-                                  lazy: bool, committed: impl FnOnce(&Paths<'_>) -> R) -> Result<R, BchError> {
+    pub(crate) fn commit_trans<R>(&self, t: &TransAttempt<'_, '_>, disk_res: Option<&DiskReserved>,
+                                  journal: CommitJournal<'_, '_>, flags: CommitOpts, lazy: bool,
+                                  committed: impl FnOnce(&Paths<'_>) -> R) -> Result<R, BchError> {
         let mut paths = self.paths();
-        let ret = self.commit_updates(t, &mut paths, journal, flags, lazy);
+        let ret = self.commit_updates(t, &mut paths, disk_res, journal, flags, lazy);
         let ret = ret.map(|()| committed(&paths));
         self.reset_updates(&mut paths);
         ret

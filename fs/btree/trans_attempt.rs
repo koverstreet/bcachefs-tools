@@ -308,12 +308,6 @@ impl<'a, 't> TransAttempt<'a, 't> {
         self.trans.fs_usage_delta_add(d)
     }
 
-    /// The disk reservation the commit in progress charges, if it was given
-    /// one.
-    pub fn disk_res(&self) -> Option<&DiskReserved> {
-        unsafe { self.trans.disk_res.get().as_ref() }
-    }
-
     pub fn verify_not_restarted(&self) {
         if self.live.get() {
             self.trans.verify_not_restarted(self.restart_count.get());
@@ -413,7 +407,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
         assert!(self.live.get(), "commit in an attempt that ended");
-        self.trans.commit_inner(self, disk_res, Default::default(), flags.into(), false, |_| ())
+        self.trans.commit_trans(self, disk_res, Default::default(), flags.into(), false, |_| ())
     }
 
     /// commit(), then @committed handed the updates as committed - their keys
@@ -426,7 +420,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         committed: impl FnOnce(&Paths<'_>) -> R,
     ) -> Result<R, BchError> {
         assert!(self.live.get(), "commit in an attempt that ended");
-        self.trans.commit_inner(self, disk_res, Default::default(), flags.into(), false, committed)
+        self.trans.commit_trans(self, disk_res, Default::default(), flags.into(), false, committed)
     }
 
     /// commit(), its journal entry handed to @journal's flush and pin.
@@ -437,7 +431,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
         assert!(self.live.get(), "commit in an attempt that ended");
-        self.trans.commit_inner(self, disk_res, journal, flags.into(), false, |_| ())
+        self.trans.commit_trans(self, disk_res, journal, flags.into(), false, |_| ())
     }
 
     /// Commit what's queued, if anything - and having committed, return
@@ -450,7 +444,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             return Ok(());
         }
 
-        self.trans.commit_inner(self, disk_res, Default::default(), flags.into(), true, |_| ())
+        self.trans.commit_trans(self, disk_res, Default::default(), flags.into(), true, |_| ())
     }
 
     /// End this attempt for @f, work that runs loops of its own: commit what's
