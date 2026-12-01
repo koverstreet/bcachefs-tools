@@ -44,7 +44,7 @@ use crate::util::sleep::Sleep;
 use crate::data_structures::fifo::FifoRead;
 use crate::types::Fifo;
 use crate::util::gather::{Gather, GatherRef};
-use core::cell::{Cell, UnsafeCell};
+use core::cell::{Cell, RefCell, RefMut};
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicI32, AtomicI64};
@@ -192,7 +192,7 @@ pub struct MovingContext {
      * update's index in it - and the first whose write hasn't started. The
      * mover's thread's alone.
      */
-    updates:        UnsafeCell<Fifo<InFlightUpdate, u64>>,
+    updates:        RefCell<Fifo<InFlightUpdate, u64>>,
     write_next:     Cell<u64>,
 }
 
@@ -277,7 +277,7 @@ impl<'a> MovingCtxt<'a> {
             in_flight <- Gather::new(),
             io:             Default::default(),
             runq:           MaybeRcuAlloc::new(RunQueue::init())?,
-            updates:        UnsafeCell::new(Fifo::new()),
+            updates:        RefCell::new(Fifo::new()),
             write_next:     Cell::new(0),
         }? BchError);
         Ok(MovingCtxt { ctxt: MaybeRcuAlloc::new(init)?, life: PhantomData })
@@ -344,66 +344,61 @@ impl<'a> Moving<'a> {
         self.0.wp
     }
 
-    fn with_updates<R>(&self, f: impl FnOnce(&mut Fifo<InFlightUpdate, u64>) -> R) -> R {
-        // SAFETY: the mover's thread's alone, and not reentered: @f is
-        // ours, and touches nothing of the context's but the fifo
-        f(unsafe { &mut *self.0.updates.get() })
+    fn updates(&self) -> RefMut<'_, Fifo<InFlightUpdate, u64>> {
+        self.0.updates.borrow_mut()
     }
 
     /// Room for one more update, for update_issue().
     pub(crate) fn updates_reserve(&self) -> Result<(), AllocError> {
-        self.with_updates(|f| f.reserve(1))
+        self.updates().reserve(1)
     }
 
     /// An update issued: its seq. @turn holds its turn to write till every
     /// update issued before it has started its write.
     pub(crate) fn update_issue(&self, turn: GatherRef<'static, (), waiter::Async>) -> u64 {
         let w = self.0.write_next.get();
-        self.with_updates(|f| {
-            let seq = f.back_idx();
-            let turn = if seq == w {
-                turn.put(());
-                None
-            } else {
-                Some(turn)
-            };
-            if f.push_back(InFlightUpdate { turn, ..Default::default() }).is_err() {
-                unreachable!("an update issued without updates_reserve()");
-            }
-            seq
-        })
+        let mut f = self.updates();
+        let seq = f.back_idx();
+        let turn = if seq == w {
+            turn.put(());
+            None
+        } else {
+            Some(turn)
+        };
+        if f.push_back(InFlightUpdate { turn, ..Default::default() }).is_err() {
+            unreachable!("an update issued without updates_reserve()");
+        }
+        seq
     }
 
     /// Update @seq's write starting - or, at exit, never to: the next update's
     /// turn, if every update before it has started.
     pub(crate) fn update_write_start(&self, seq: u64) {
         let mut w = self.0.write_next.get();
-        self.with_updates(|f| {
-            f.get_mut(seq).expect("an update not in flight").started = true;
-            while f.get(w).is_some_and(|u| u.started) {
-                w += 1;
-            }
-            if let Some(turn) = f.get_mut(w).and_then(|u| u.turn.take()) {
-                turn.put(());
-            }
-        });
+        let mut f = self.updates();
+        f.get_mut(seq).expect("an update not in flight").started = true;
+        while f.get(w).is_some_and(|u| u.started) {
+            w += 1;
+        }
+        if let Some(turn) = f.get_mut(w).and_then(|u| u.turn.take()) {
+            turn.put(());
+        }
         self.0.write_next.set(w);
     }
 
     /// Update @seq done: off the fifo, once everything issued before it is.
     pub(crate) fn update_done(&self, seq: u64) {
         self.update_write_start(seq);
-        self.with_updates(|f| {
-            f.get_mut(seq).expect("an update not in flight").done = true;
-            while f.peek_front().is_some_and(|u| u.done) {
-                f.pop_front();
-            }
-        });
+        let mut f = self.updates();
+        f.get_mut(seq).expect("an update not in flight").done = true;
+        while f.peek_front().is_some_and(|u| u.done) {
+            f.pop_front();
+        }
     }
 
     /// No update in flight.
     pub(crate) fn updates_idle(&self) -> bool {
-        self.with_updates(|f| f.is_empty())
+        self.updates().is_empty()
     }
 
     pub(crate) fn wake(&self) {
@@ -496,12 +491,12 @@ impl<'a> Moving<'a> {
     }
 
     pub fn io_mark(&self) -> IoMark {
-        IoMark(self.with_updates(|f| f.back_idx()))
+        IoMark(self.updates().back_idx())
     }
 
     /// Whether everything issued before @mark has completed.
     pub fn io_done(&self, mark: IoMark) -> bool {
-        self.with_updates(|f| f.front_idx()) >= mark.0
+        self.updates().front_idx() >= mark.0
     }
 }
 
