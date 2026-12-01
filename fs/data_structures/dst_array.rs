@@ -19,11 +19,11 @@
 use core::alloc::Layout;
 use core::ptr::{self, NonNull};
 use crate::data_structures::array_vec::LenUint;
-use crate::util::alloc::{flags, with_alloc_layout, Alloc, AllocError, AllocGfp, AllocTag, Flags, Global};
-use crate::util::maybe_rcu_alloc::RcuFreeing;
+use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, AllocTag, Flags, Global};
 use crate::util::rcu::HasRcuHead;
 use crate::util::thin::ThinBox;
 use crate::util::vstructs::{align_max, DstHead, FlexArray, SelfSized, VStructError};
+use pin_init::{pin_init_from_closure, PinInit};
 use zerocopy::FromZeros;
 
 /// The count is its own, after the header: written only as it's made, so
@@ -103,19 +103,14 @@ impl<H, T, L: LenUint> DstArray<H, T, L> {
     /// What one of @nr elements from @A is allocated as - its header, count
     /// and the array, with A before them, after an rcu_head if it needs one it
     /// hasn't - and the header's offset. An error past what its count holds.
-    pub fn layout<A>(nr: usize) -> Result<(Layout, usize), AllocError> {
+    pub fn layout<A: Alloc + Copy>(nr: usize) -> Result<(Layout, usize), AllocError> {
         const { assert!(size_of::<T>() != 0, "a DstArray of a zero sized type") };
         const { assert!(Self::ALIGN <= 8, "kvzalloc() aligns to 8") };
 
         if nr > L::MAX {
             return Err(AllocError);
         }
-        let bytes = nr.checked_mul(size_of::<T>()).and_then(|b| b.checked_add(Self::TAIL)).ok_or(AllocError)?;
-        // as Layout::for_value() has it, which its free goes by
-        let value = Layout::from_size_align(bytes, Self::ALIGN).map_err(|_| AllocError)?.pad_to_align();
-        let (with, at) = with_alloc_layout::<A>(value)?;
-        let (layout, offset) = <Self as RcuFreeing>::layout_of(with)?;
-        Ok((layout, offset + at))
+        ThinBox::<Self, A>::layout(nr)
     }
 
     /// @head, and a count of @nr, at @offset in @given - @a's, at layout() -
@@ -125,10 +120,26 @@ impl<H, T, L: LenUint> DstArray<H, T, L> {
         unsafe {
             p.cast::<H>().write(head);
             p.add(Self::NR).cast::<L>().write(L::from_usize(nr));
-            let b = ThinBox::<Self, A>::from_raw(p.cast());
-            let (_, at) = with_alloc_layout::<A>(Layout::for_value(&*b)).expect("a DstArray's layout, just allocated");
-            p.sub(at).cast::<A>().write(a);
-            b
+            ThinBox::place(p, a)
+        }
+    }
+
+    /// @head, its elements their default, as many as the slot it's made in is
+    /// long - which its count is: for ThinBox::pin_init(), or what it ends.
+    /// Panics if that's more than its count holds.
+    pub fn new<E>(head: impl PinInit<H, E>) -> impl PinInit<Self, E>
+    where
+        T: Default,
+    {
+        unsafe {
+            pin_init_from_closure(move |slot: *mut Self| {
+                let nr = ptr::metadata(slot);
+                assert!(nr <= L::MAX, "a DstArray of {nr}, past what its count holds");
+                (&raw mut (*slot).nr).write(L::from_usize(nr));
+                let elems = (&raw mut (*slot).elems).cast::<T>();
+                (0..nr).for_each(|i| elems.add(i).write(T::default()));
+                head.__init(&raw mut (*slot).head)
+            })
         }
     }
 

@@ -52,6 +52,12 @@
 // os/linux_kernel/alloc_tag.rs: a type's codetag has its name, type_name(), as
 // a const of the asm that makes it.
 #![feature(const_type_name)]
+// util/thin.rs's ThinBox::pin_init(): a DST made at a length - its pointer from
+// an address and the length (ptr_metadata), its layout from that
+// (layout_for_ptr, stable from 1.99 - its feature then a stable_features
+// warning, which -D warnings would fail the build on).
+#![feature(ptr_metadata, layout_for_ptr)]
+#![allow(stable_features)]
 // ret_ip!(), C's _RET_IP_ - see os/linux_kernel/kernel.rs.
 #![cfg_attr(bch_return_address, feature(core_intrinsics))]
 // A cfg the build doesn't declare is an error, not a warning: a misspelled

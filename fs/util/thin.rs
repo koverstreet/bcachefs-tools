@@ -12,16 +12,16 @@
 //! SelfSized::from_thin(): the value says how long it is, and nothing holding
 //! one can change that.
 
-use core::alloc::Layout;
+use core::alloc::{Allocator, Layout};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
-use core::ptr::NonNull;
-use crate::util::alloc::{with_alloc_layout, Alloc, Box, Global};
+use core::ptr::{self, NonNull, Pointee};
+use crate::util::alloc::{with_alloc_layout, Alloc, AllocError, AllocTag, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu::FreeAnytime;
 use crate::util::vstructs::SelfSized;
-use pin_init::ZeroableOption;
+use pin_init::{PinInit, ZeroableOption};
 
 /// A &'a T, thin.
 pub struct ThinRef<'a, T: ?Sized + SelfSized> {
@@ -135,6 +135,38 @@ unsafe impl<T: ?Sized + SelfSized + Sync, A: Alloc + Copy> Sync for ThinBox<T, A
 // None is its pointer null - zeroed
 unsafe impl<T: ?Sized + SelfSized, A: Alloc + Copy> ZeroableOption for ThinBox<T, A> {}
 
+impl<T: ?Sized + SelfSized + Pointee<Metadata = usize>, A: Alloc + Copy> ThinBox<T, A> {
+    /// What one @nr long - its tail array's length - is allocated as from A:
+    /// A before it, as with_alloc_layout() has it, after an rcu_head if T
+    /// needs one it hasn't; and its offset in that. An error past isize::MAX:
+    /// the size for_value_raw() computes mustn't overflow, so it's bounded
+    /// first, by the size at 0 plus @nr times the size at 1.
+    pub fn layout(nr: usize) -> Result<(Layout, usize), AllocError> {
+        let at = |n| unsafe { Layout::for_value_raw(ptr::from_raw_parts::<T>(ptr::null::<()>(), n)) };
+        let (head, one) = (at(0).size(), at(1).size());
+        nr.checked_mul(one).and_then(|b| b.checked_add(head)).filter(|&b| b <= isize::MAX as usize).ok_or(AllocError)?;
+        let (with, off) = with_alloc_layout::<A>(at(nr))?;
+        let (layout, offset) = <T as RcuFreeing>::layout_of(with)?;
+        Ok((layout, offset + off))
+    }
+}
+
+impl<T: ?Sized + SelfSized + Pointee<Metadata = usize>> ThinBox<T> {
+    /// One @nr long made in place by @init, in zeroed memory: freed as T
+    /// says. Fails with @init's error, or the allocation's.
+    pub fn pin_init<E: From<AllocError>>(nr: usize, init: impl PinInit<T, E>) -> Result<Self, E> {
+        const { assert!(T::ALIGN <= 8, "kvzalloc() aligns to 8") };
+        let (layout, offset) = Self::layout(nr)?;
+        let given = Global.allocate_zeroed_tagged(layout, AllocTag::of::<T>())?;
+        let p = unsafe { given.cast::<u8>().add(offset) };
+        if let Err(e) = unsafe { init.__init(ptr::from_raw_parts_mut::<T>(p.as_ptr().cast::<()>(), nr)) } {
+            unsafe { Global.deallocate(given.cast(), layout) };
+            return Err(e);
+        }
+        Ok(unsafe { Self::place(p, Global) })
+    }
+}
+
 impl<T: ?Sized + SelfSized, A: Alloc + Copy> ThinBox<T, A> {
     /// FreeAnytime: a Box has no head before it, for what waits out readers
     /// with none of its own.
@@ -176,11 +208,24 @@ impl<T: ?Sized + SelfSized, A: Alloc + Copy> ThinBox<T, A> {
         ThinMut { p: self.p, _t: PhantomData }
     }
 
+    /// The T at @p owned, @a written before it.
+    ///
+    /// # Safety
+    /// @p is a T, made at layout()'s offset in @a's allocation of it.
+    pub unsafe fn place(p: NonNull<u8>, a: A) -> Self {
+        let b = unsafe { Self::from_raw(p.cast()) };
+        unsafe { Self::allocator_at(&b).write(a) };
+        b
+    }
+
     /// What it was allocated from, before it: to grow it from.
     pub fn allocator(b: &Self) -> &A {
-        let t: &T = b;
+        unsafe { &*Self::allocator_at(b) }
+    }
+
+    fn allocator_at(t: &T) -> *mut A {
         let (_, off) = with_alloc_layout::<A>(Layout::for_value(t)).expect("a ThinBox's layout");
-        unsafe { &*NonNull::from(t).cast::<u8>().sub(off).cast::<A>().as_ptr() }
+        unsafe { NonNull::from(t).cast::<u8>().sub(off).cast::<A>().as_ptr() }
     }
 }
 
