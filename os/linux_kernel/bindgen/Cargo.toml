@@ -1,0 +1,18 @@
+[package]
+name = "bcachefs-bindgen"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89.0"
+license = "GPL-2.0"
+publish = false
+
+# The module build's bindgen (fs/Makefile.rust): bindgen's CLI, at the version
+# Cargo.lock has - userspace's - not whichever one the distro ships. bindgen
+# 0.73 drops the padding before a zero-size aligned member, task_struct's
+# stats, and everything after it was read from the wrong offset.
+[[bin]]
+name = "bcachefs-bindgen"
+path = "main.rs"
+
+[dependencies]
+bindgen = { version = "0.72.1", features = ["__cli"] }

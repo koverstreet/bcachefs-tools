@@ -202,13 +202,13 @@ $(VRD)/rust/bindings/bindings_helpers_generated.rs: private rs-bindgen-cflags :=
 $(VRD)/rust/bindings/bindings_helpers_generated.rs: private rs-post = ; \
 	sed -Ei 's/pub fn rust_helper_([a-zA-Z0-9_]*)/#[link_name="rust_helper_\1"]\n    pub fn \1/g' $@
 
-$(VRD)/rust/bindings/bindings_generated.rs: $(VENDOR)/bindings/bindings_helper.h $(VENDOR)/bindgen_parameters FORCE
+$(VRD)/rust/bindings/bindings_generated.rs: $(VENDOR)/bindings/bindings_helper.h $(VENDOR)/bindgen_parameters $(BINDGEN) FORCE
 	$(Q)mkdir -p $(@D)
 	$(call if_changed,bch_vr_bindgen)
-$(VRD)/rust/bindings/bindings_helpers_generated.rs: $(VENDOR)/helpers/helpers.c FORCE
+$(VRD)/rust/bindings/bindings_helpers_generated.rs: $(VENDOR)/helpers/helpers.c $(BINDGEN) FORCE
 	$(Q)mkdir -p $(@D)
 	$(call if_changed,bch_vr_bindgen)
-$(VRD)/rust/uapi/uapi_generated.rs: $(VENDOR)/uapi/uapi_helper.h $(VENDOR)/bindgen_parameters FORCE
+$(VRD)/rust/uapi/uapi_generated.rs: $(VENDOR)/uapi/uapi_helper.h $(VENDOR)/bindgen_parameters $(BINDGEN) FORCE
 	$(Q)mkdir -p $(@D)
 	$(call if_changed,bch_vr_bindgen)
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "futex", "sum_refinements", "sum_refinements/macros", "vstructs", "os/linux_user/shim", "doc/docgen"]
+members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "futex", "sum_refinements", "sum_refinements/macros", "vstructs", "os/linux_kernel/bindgen", "os/linux_user/shim", "doc/docgen"]
 default-members = [".", "errno", "fs", "futex", "vstructs"]
 
 [workspace.dependencies]

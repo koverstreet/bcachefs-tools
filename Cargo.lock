@@ -125,6 +125,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
 
 [[package]]
+name = "bcachefs-bindgen"
+version = "0.0.0"
+dependencies = [
+ "bindgen 0.72.1",
+]
+
+[[package]]
 name = "bcachefs-cstruct-macros"
 version = "0.1.0"
 dependencies = [
@@ -288,6 +295,8 @@ dependencies = [
  "bitflags",
  "cexpr",
  "clang-sys",
+ "clap",
+ "clap_complete",
  "itertools",
  "log",
  "prettyplease",

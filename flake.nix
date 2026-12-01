@@ -219,6 +219,7 @@
               in
               pkgs.linuxPackages_latest.callPackage self'.packages.bcachefs-tools.kernelModule {
                 moduleRustc = rust;
+                moduleCargo = rust;
                 moduleRustLibSrc = "${rust}/lib/rustlib/src/rust/library";
               };
 

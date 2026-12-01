@@ -7,12 +7,14 @@
 # it installs packages once. It ends up in a build error, so it's stripped of
 # quotes, backslashes, $ and backticks.
 #
-# Environment: RUSTC, HOSTRUSTC, BINDGEN, CC, KERNEL_SRC, KERNEL_OBJ; for kernel,
-# CONFIG_RUSTC_VERSION; for vendored, RUSTC_MIN and optionally RUST_LIB_SRC.
+# Environment: RUSTC, HOSTRUSTC, BINDGEN, CARGO, CC, KERNEL_SRC, KERNEL_OBJ; for
+# kernel, CONFIG_RUSTC_VERSION; for vendored, RUSTC_MIN and optionally
+# RUST_LIB_SRC.
 
 RUSTC=${RUSTC:-rustc}
 HOSTRUSTC=${HOSTRUSTC:-$RUSTC}
 BINDGEN=${BINDGEN:-bindgen}
+CARGO=${CARGO:-cargo}
 KERNEL_SRC=${KERNEL_SRC:-.}
 KERNEL_OBJ=${KERNEL_OBJ:-$KERNEL_SRC}
 export RUSTC BINDGEN CC
@@ -32,12 +34,17 @@ report()
 	exit 0
 }
 
-# Both: rustc, bindgen, and a host rustc that can compile - --version works on
-# a half-upgraded install that fails at its first lazily bound symbol (#1082).
+# Both: rustc, bindgen - ours, which cargo built (fs/Makefile.rust) - and a
+# host rustc that can compile - --version works on a half-upgraded install that
+# fails at its first lazily bound symbol (#1082).
 version=$(LC_ALL=C "$RUSTC" --version 2>/dev/null |
 	sed -nE '1s/^rustc ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
 [ -n "$version" ] || miss "no rustc version from '$RUSTC --version'"
-command -v "$BINDGEN" >/dev/null 2>&1 || miss "bindgen ($BINDGEN) not found"
+if ! command -v "$CARGO" >/dev/null 2>&1; then
+	miss "cargo ($CARGO) not found"
+elif ! command -v "$BINDGEN" >/dev/null 2>&1; then
+	miss "cargo didn't build bindgen ($BINDGEN): its errors are above"
+fi
 if tmp=$(mktemp -d 2>/dev/null); then
 	printf 'fn main() {}\n' | LC_ALL=C "$HOSTRUSTC" -o "$tmp/probe" - >/dev/null 2>"$tmp/err" ||
 		miss "$HOSTRUSTC can't compile an empty program: $(grep -m1 . "$tmp/err")"

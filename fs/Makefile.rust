@@ -10,9 +10,32 @@
 # (Makefile.rust.vendor); failing both, say why. BCACHEFS_RUST_VENDOR=1 forces
 # the vendored one, for testing.
 
+# bindgen: its CLI at the version Cargo.lock has (os/linux_kernel/bindgen), not
+# the distro's - a bindgen we haven't built with can get a struct's layout
+# wrong, and nothing notices (0.73: task_struct). Built from the sources
+# install_dkms vendored beside it, offline, when there are some; built now,
+# not as a target, as the kernel's rust_is_available.sh checks the bindgen
+# we'll use (rust-available.sh). cargo leaves the binary alone when nothing
+# changed.
+CARGO ?= cargo
+bch-bindgen-src := $(abspath $(src)/../os/linux_kernel/bindgen)
+bch-bindgen-vendor := $(wildcard $(bch-bindgen-src)/vendor)
+bch-cargo-target := $(abspath $(obj)/cargo-target)
+BINDGEN := $(bch-cargo-target)/release/bcachefs-bindgen
+
+ifneq ($(.DEFAULT_GOAL),__clean)
+$(shell env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS RUSTC='$(HOSTRUSTC)'	\
+	$(if $(bch-bindgen-vendor),CARGO_HOME='$(abspath $(obj)/cargo-home)')	\
+	$(CARGO) build --quiet --release --locked --target-dir '$(bch-cargo-target)' \
+	--manifest-path '$(bch-bindgen-src)/Cargo.toml'				\
+	$(if $(bch-bindgen-vendor),--offline					\
+		--config 'source.crates-io.replace-with="bch-vendor"'		\
+		--config 'source.bch-vendor.directory="$(bch-bindgen-vendor)"') >&2)
+endif
+
 # Can we build against the kernel's Rust, or our own? "y", or why not.
 bch-rust-available = $(shell RUSTC='$(RUSTC)' HOSTRUSTC='$(HOSTRUSTC)'	\
-	BINDGEN='$(BINDGEN)' CC='$(CC)' KERNEL_SRC='$(srctree)'		\
+	BINDGEN='$(BINDGEN)' CARGO='$(CARGO)' CC='$(CC)' KERNEL_SRC='$(srctree)' \
 	KERNEL_OBJ='$(objtree)' CONFIG_RUSTC_VERSION='$(CONFIG_RUSTC_VERSION)' \
 	RUST_LIB_SRC='$(RUST_LIB_SRC)'						\
 	RUSTC_MIN=1.89.0 $(CONFIG_SHELL) $(src)/scripts/rust-available.sh $(1))
@@ -31,7 +54,7 @@ bcachefs-kernel-rust-why := $(if $(filter-out $(wildcard $(bcachefs-kernel-rust-
 endif
 else
 # In-tree, the kernel's Rust matches by construction; we still need bindgen.
-bcachefs-kernel-rust-why := $(if $(shell command -v $(BINDGEN) 2>/dev/null),,bindgen ($(BINDGEN)) not found)
+bcachefs-kernel-rust-why := $(if $(wildcard $(BINDGEN)),,cargo ($(CARGO)) didn't build bindgen ($(BINDGEN)))
 endif
 
 # The kernel's own Rust from 7.4, the vendored stack's version: an older one
@@ -141,14 +164,14 @@ $(obj)/codegen: $(src)/../os/linux_kernel/codegen_main.rs $(src)/../os/linux_ker
 # We do not pass codegen tool's own --target, since non-empty clang driver args
 # always override it.
 quiet_cmd_bch_codegen = CODEGEN $(obj)/rust
-      cmd_bch_codegen = $(obj)/codegen --out $(obj)/rust \
+      cmd_bch_codegen = BINDGEN='$(BINDGEN)' $(obj)/codegen --out $(obj)/rust \
 	--blocklist '$(bcachefs-codegen-blocklist)' \
 	-- $(bcachefs-codegen-cflags)
 
 # The headers under fs/ it binds are prerequisites: if_changed ignores FORCE,
 # so an edit to one wouldn't otherwise regenerate the bindings. (Kernel-header
 # edits ride in via a cflags or tool change, or a full rebuild.)
-$(obj)/rust/bindings.rs: $(obj)/codegen $(src)/../os/linux_kernel/codegen.h \
+$(obj)/rust/bindings.rs: $(obj)/codegen $(BINDGEN) $(src)/../os/linux_kernel/codegen.h \
 			 $(src)/../os/linux_kernel/shim.h \
 			 $(src)/../os/linux_kernel/pf_memalloc.h FORCE
 	$(call if_changed,bch_codegen)
@@ -497,7 +520,7 @@ bcachefs-y += rust.o rust/extern.o
 # And what those rules write besides their targets: the rest of the codegen's
 # output, the rlibs' metadata, and the vendored stack's directory - here, as
 # clean doesn't always read Makefile.rust.vendor.
-clean-files += rust rust-host rust-hf vrust lib*.rmeta linux-version-cfgs
+clean-files += rust rust-host rust-hf vrust lib*.rmeta linux-version-cfgs cargo-target cargo-home
 
 # Makefile.rust.vendor builds mod.o against the vendored stack; otherwise kbuild
 # builds it.

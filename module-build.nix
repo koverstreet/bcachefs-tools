@@ -28,11 +28,12 @@ bcachefs-tools:
   kernelModuleMakeFlags,
   kernel,
   rustPlatform,
-  rust-bindgen,
-  # The rustc to build with, and its rust-src: another than nixpkgs' -
-  # flake.nix's msrv check - builds bcachefs's Rust from the vendored stack,
-  # the kernel's having been built with nixpkgs'.
+  llvmPackages,
+  # The rustc to build with, its cargo and its rust-src: another than
+  # nixpkgs' - flake.nix's msrv check - builds bcachefs's Rust from the
+  # vendored stack, the kernel's having been built with nixpkgs'.
   moduleRustc ? rustPlatform.rust.rustc,
+  moduleCargo ? rustPlatform.rust.cargo,
   moduleRustLibSrc ? rustPlatform.rustLibSrc,
 }:
 
@@ -45,13 +46,16 @@ stdenv.mkDerivation {
 
   src = bcachefs-tools.dkms;
 
-  # The kernel only brings rustc and bindgen when it was built with Rust; a
-  # kernel without it builds bcachefs's Rust from the vendored stack, which
-  # needs them all the same.
+  # The kernel only brings rustc when it was built with Rust; a kernel without
+  # it builds bcachefs's Rust from the vendored stack, which needs it all the
+  # same. cargo builds our crates and bindgen's CLI, from the sources the dkms
+  # tree has vendored; that bindgen finds libclang by LIBCLANG_PATH.
   nativeBuildInputs = kernel.moduleBuildDependencies ++ [
     moduleRustc
-    rust-bindgen
+    moduleCargo
   ];
+
+  env.LIBCLANG_PATH = "${lib.getLib llvmPackages.libclang}/lib";
 
   enableParallelBuilding = true;
 
@@ -60,6 +64,7 @@ stdenv.mkDerivation {
     "INSTALL_MOD_PATH=${placeholder "out"}"
     # by name, not by PATH, where the kernel's rustc may come first
     "RUSTC=${lib.getExe' moduleRustc "rustc"}"
+    "CARGO=${lib.getExe' moduleCargo "cargo"}"
     "RUST_LIB_SRC=${moduleRustLibSrc}"
   ];
 

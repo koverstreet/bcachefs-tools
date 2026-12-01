@@ -15,6 +15,8 @@
 //!    of the version fs/ depends on: its registry, a git checkout, or what its
 //!    source replacement says (a vendored tarball's vendor/, a distro's
 //!    registry); at DEST/src/fs/bcachefs/vendor/NAME;
+//!  - the module build's bindgen, a workspace of its own with the sources of
+//!    what it depends on vendored: vendor_bindgen();
 //!  - dkms/Makefile, at DEST;
 //!  - the module signing CA, in fs/scripts;
 //!  - DEST/build.vars: NAME := VALUE, for each NAME=VALUE.
@@ -24,7 +26,7 @@
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
@@ -181,6 +183,32 @@ fn crates(top: &Path) -> Result<Vec<(String, PathBuf)>> {
         .collect()
 }
 
+/// The module build's bindgen, os/linux_kernel/bindgen, staged at @dir: a
+/// workspace of its own there, our Cargo.lock less what it doesn't use - cargo
+/// keeps every version it finds locked - and its crates' sources in vendor/,
+/// which fs/Makefile.rust builds it from, offline.
+fn vendor_bindgen(top: &Path, dir: &Path) -> Result<()> {
+    let manifest = dir.join("Cargo.toml");
+    ctx(fs::OpenOptions::new().append(true).open(&manifest)
+        .and_then(|mut f| f.write_all(b"\n[workspace]\n")),
+        || format!("appending to {}", manifest.display()))?;
+    copy(&top.join("Cargo.lock"), &dir.join("Cargo.lock"))?;
+
+    // From @top, for its source replacement: a vendored tarball's vendor/
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = ctx(Command::new(cargo)
+        .current_dir(top)
+        .args(["vendor", "--respect-source-config", "--manifest-path"])
+        .arg(&manifest)
+        .arg(dir.join("vendor"))
+        .output(), || "running cargo vendor".into())?;
+    if !out.status.success() {
+        return Err(format!("cargo vendor, for {}: {}", manifest.display(),
+                           String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let dest = PathBuf::from(args.next().ok_or("usage: dkms-install DEST [NAME=VALUE...]")?);
@@ -199,6 +227,7 @@ fn run() -> Result<()> {
             copy(&top.join(&f), &src.join(to).join(rel))?;
         }
     }
+    vendor_bindgen(top, &src.join("os/linux_kernel/bindgen"))?;
 
     for (name, dir) in crates(top)? {
         let to = src.join("bcachefs/vendor").join(&name);
