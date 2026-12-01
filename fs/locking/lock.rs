@@ -13,6 +13,8 @@ use crate::util::place::{name, Contained, Field, FieldOf, Here, Path, PathField,
 use crate::util::projections::Publish;
 use crate::util::refcount::AtomicRef;
 use crate::util::sharing::{self, Sharing};
+use crate::data_structures::{array_vec::LenUint, dst_array::DstArray};
+use crate::util::vstructs::{align_max, SelfSized, VStructError};
 
 /// A lock's state, and how it's initialized and torn down - whatever kind of
 /// lock it is, which the traits over this one say. All of its state is
@@ -112,18 +114,19 @@ pub trait RawSixLock: RawReadLock {
 /// Lock @R, and a LockedBy's two halves beside it: @G, protected - reached
 /// only with it held, its guard derefs to it - and @P, published: anyone's,
 /// the lock derefs to it, held or not; written through the guard's
-/// published(), so the lock a writer holds is the one it's in. Not a
-/// LockedBy in it: one would start at its own alignment, P's - a cacheline,
-/// for the journal's - padding what G could follow the lock in.
+/// published(), so the lock a writer holds is the one it's in. P comes first,
+/// at its alignment - a cacheline, for the journal's - so G follows the lock
+/// with nothing between them; G last, so it can be a DST, what ends a
+/// SelfSized value. Not a LockedBy in it: one would put P between them.
 #[repr(C)]
 #[rustc_has_incoherent_inherent_impls]
-pub struct Locked<R: RawLockBase, G = (), P = ()> {
-    raw:       R,
-    protected: UnsafeCell<G>,
+pub struct Locked<R: RawLockBase, G: ?Sized = (), P = ()> {
     published: P,
+    raw:       R,
     // pinned - a kernel lock mustn't move - in a PhantomData: a bare
     // PhantomPinned isn't FFI-safe in a repr(C) struct, and C's hold these
     _pin:      PhantomData<PhantomPinned>,
+    protected: UnsafeCell<G>,
 }
 
 unsafe impl<R: RawLockBase, G, P> Wrapper for Locked<R, G, P> {
@@ -133,14 +136,24 @@ unsafe impl<R: RawLockBase, G, P> Wrapper for Locked<R, G, P> {
 
 // G is had by one thread at a time, as a std Mutex's; P is every thread's.
 // read() shares G, so it wants G: Sync.
-unsafe impl<R: RawLockBase + Send, G: Send, P: Send> Send for Locked<R, G, P> {}
-unsafe impl<R: RawLockBase + Sync, G: Send, P: Sync> Sync for Locked<R, G, P> {}
+unsafe impl<R: RawLockBase + Send, G: ?Sized + Send, P: Send> Send for Locked<R, G, P> {}
+unsafe impl<R: RawLockBase + Sync, G: ?Sized + Send, P: Sync> Sync for Locked<R, G, P> {}
 
-impl<R: RawLockBase, G, P> Locked<R, G, P> {
+// what's published, by path: a field of it is had through field!(published.x)
+unsafe impl<R: RawLockBase, G: ?Sized, P> Field<{ name("published") }> for Locked<R, G, P> {
+    type Type = P;
+    const OFFSET: usize = offset_of!(Self, published);
+}
+
+impl<R: RawLockBase, G: ?Sized, P> PathField<{ name("published") }> for Locked<R, G, P> {}
+
+impl<R: RawLockBase, G: ?Sized, P> Locked<R, G, P> {
     /// new_lock!()'s, which has a static lockdep key per call site.
     #[doc(hidden)]
     pub fn new(g: G, p: P, name: &'static CStr, key: LockClass)
         -> impl ::pin_init::PinInit<Self, R::InitError>
+    where
+        G: Sized,
     {
         // If init() fails, nothing's written to drop.
         unsafe {
@@ -165,8 +178,7 @@ impl<R: RawLockBase, G, P> Locked<R, G, P> {
         unsafe {
             ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
                 let Ok(()) = R::init(&raw mut (*slot).raw, name, key);
-                // UnsafeCell<G> is laid out as G
-                init_at(g, (&raw mut (*slot).protected).cast::<G>())?;
+                init_at(g, UnsafeCell::raw_get(&raw const (*slot).protected))?;
                 (&raw mut (*slot).published).write(p);
                 Ok(())
             })
@@ -179,7 +191,10 @@ impl<R: RawLockBase, G, P> Locked<R, G, P> {
     /// # Safety
     /// Zeroes are a valid R, if not a lock yet: init_zeroed() runs before
     /// anything takes it.
-    pub const unsafe fn uninit(g: G, p: P) -> Self {
+    pub const unsafe fn uninit(g: G, p: P) -> Self
+    where
+        G: Sized,
+    {
         Self {
             raw:       unsafe { core::mem::zeroed() },
             protected: UnsafeCell::new(g),
@@ -199,7 +214,7 @@ impl<R: RawLockBase, G, P> Locked<R, G, P> {
     }
 }
 
-impl<R: RawLock, G, P> Locked<R, G, P> {
+impl<R: RawLock, G: ?Sized, P> Locked<R, G, P> {
     pub fn lock(&self) -> ExclusiveGuard<'_, R, G, P> {
         Held::new(self, self.raw.lock())
     }
@@ -246,7 +261,7 @@ impl<R: RawLock, G, P> Locked<R, G, P> {
     }
 }
 
-impl<R: RawLockBase, G, P> Deref for Locked<R, G, P> {
+impl<R: RawLockBase, G: ?Sized, P> Deref for Locked<R, G, P> {
     type Target = P;
 
     fn deref(&self) -> &P {
@@ -254,7 +269,7 @@ impl<R: RawLockBase, G, P> Deref for Locked<R, G, P> {
     }
 }
 
-impl<R: RawReadLock, G: Sync, P> Locked<R, G, P> {
+impl<R: RawReadLock, G: ?Sized + Sync, P> Locked<R, G, P> {
     pub fn read(&self) -> SharedGuard<'_, R, G, P> {
         Held::new(self, self.raw.lock_read())
     }
@@ -268,7 +283,7 @@ impl<R: RawReadLock, G: Sync, P> Locked<R, G, P> {
     }
 }
 
-impl<R: RawRwLock, G: Sync, P> Locked<R, G, P> {
+impl<R: RawRwLock, G: ?Sized + Sync, P> Locked<R, G, P> {
     pub fn write(&self) -> ExclusiveGuard<'_, R, G, P> {
         self.lock()
     }
@@ -278,13 +293,13 @@ impl<R: RawRwLock, G: Sync, P> Locked<R, G, P> {
     }
 }
 
-impl<R: RawSixLock, G: Sync, P> Locked<R, G, P> {
+impl<R: RawSixLock, G: ?Sized + Sync, P> Locked<R, G, P> {
     pub fn intent(&self) -> SharedGuard<'_, R, G, P, SixIntent> {
         Held::new(self, self.raw.lock_intent())
     }
 }
 
-impl<R: RawLockBase, G, P> Drop for Locked<R, G, P> {
+impl<R: RawLockBase, G: ?Sized, P> Drop for Locked<R, G, P> {
     fn drop(&mut self) {
         unsafe { self.raw.destroy() }
     }
@@ -313,7 +328,7 @@ pub unsafe trait AsLocked {
 }
 
 // G is reached only through its guards, and get_mut()
-unsafe impl<R: RawLockBase, G, P> AsLocked for Locked<R, G, P> {
+unsafe impl<R: RawLockBase, G: ?Sized, P> AsLocked for Locked<R, G, P> {
     type R = R;
     type G = G;
     type P = P;
@@ -325,6 +340,38 @@ unsafe impl<R: RawLockBase, G, P> AsLocked for Locked<R, G, P> {
     }
     fn published(&self) -> &P {
         &self.published
+    }
+}
+
+impl<R: RawLockBase, H, T, L: LenUint, P> Locked<R, DstArray<H, T, L>, P> {
+    /// The array's offset: past the lock, at its alignment, as repr(C) lays
+    /// it out.
+    const G_AT: usize = (offset_of!(Self, raw) + size_of::<R>()).next_multiple_of(DstArray::<H, T, L>::ALIGN);
+}
+
+// The array's, from G_AT: what's before it is sized, and the array says how
+// long it is - a pointer to it is one to Self, its tail. A DstArray's, not any
+// SelfSized G's: impl<T> !SelfSized for T covers a Locked of a sized G, and
+// coherence can't see that a SelfSized G never is one.
+unsafe impl<R: RawLockBase, H, T, L: LenUint, P> SelfSized for Locked<R, DstArray<H, T, L>, P> {
+    const ALIGN: usize = align_max(align_max(align_of::<P>(), align_of::<R>()), DstArray::<H, T, L>::ALIGN);
+    const MIN_BYTES: usize = (Self::G_AT + DstArray::<H, T, L>::MIN_BYTES).next_multiple_of(Self::ALIGN);
+
+    unsafe fn from_thin(p: *const ()) -> *const Self {
+        unsafe { (DstArray::<H, T, L>::from_thin(p.byte_add(Self::G_AT)) as *const Self).byte_sub(Self::G_AT) }
+    }
+
+    fn len_in(b: &[u8]) -> Result<usize, VStructError> {
+        let ty = core::any::type_name::<Self>();
+        if b.as_ptr() as usize % Self::ALIGN != 0 {
+            return Err(VStructError::Misaligned { ty, align: Self::ALIGN });
+        }
+        let g = b.get(Self::G_AT..).ok_or(VStructError::Overrun { ty, want: Self::G_AT, have: b.len() })?;
+        let len = (Self::G_AT + DstArray::<H, T, L>::len_in(g)?).next_multiple_of(Self::ALIGN);
+        if len > b.len() {
+            return Err(VStructError::Overrun { ty, want: len, have: b.len() });
+        }
+        Ok(len)
     }
 }
 

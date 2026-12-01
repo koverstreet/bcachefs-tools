@@ -688,7 +688,7 @@ pub fn kvzalloc<T: ?Sized>(size: usize) -> Result<core::ptr::NonNull<u8>, AllocE
 ///
 /// # Safety
 /// As PinInit's: @slot is a T's, and stays put if @init needs it to.
-pub unsafe fn init_at<T, E>(init: impl PinInit<T, E>, slot: *mut T) -> Result<(), E> {
+pub unsafe fn init_at<T: ?Sized, E>(init: impl PinInit<T, E>, slot: *mut T) -> Result<(), E> {
     unsafe { init.__init(slot) }
 }
 
