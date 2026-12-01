@@ -49,7 +49,7 @@ use crate::util::alloc::Vec;
 use crate::os::file::File;
 use super::file::InodeFile;
 use super::super_block::SuperBlock;
-use crate::os::ioctl::{arg, input, no_arg, output, vstruct, UserArg, UserStr};
+use crate::os::ioctl::{Handle as _, UserArg, UserStr};
 use crate::util::ioctl::{dir, Ioctl};
 use crate::os::kernel::{capable, current_fsgid, current_fsuid, current_umask, Capability};
 use crate::util::Printbuf;
@@ -101,46 +101,46 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
 
     match cmd {
         <FS_IOC_GETVERSION as Ioctl>::OPCODE =>
-            output::<FS_IOC_GETVERSION>(user, || Ok(inode.vfs().generation())),
+            FS_IOC_GETVERSION::output(user, || Ok(inode.vfs().generation())),
         <FS_IOC_GETFSLABEL as Ioctl>::OPCODE =>
-            arg::<FS_IOC_GETFSLABEL, _>(user, |a| get_label(fs, a)),
+            FS_IOC_GETFSLABEL::arg(user, |a| get_label(fs, a)),
         <FS_IOC_SETFSLABEL as Ioctl>::OPCODE =>
-            arg::<FS_IOC_SETFSLABEL, _>(user, |a| set_label(fs, file, a)),
+            FS_IOC_SETFSLABEL::arg(user, |a| set_label(fs, file, a)),
         <FS_IOC_GOINGDOWN as Ioctl>::OPCODE =>
-            arg::<FS_IOC_GOINGDOWN, _>(user, |a| goingdown(inode.sb(), a)),
+            FS_IOC_GOINGDOWN::arg(user, |a| goingdown(inode.sb(), a)),
         <BCHFS_IOC_GET_DAMAGE as Ioctl>::OPCODE =>
-            vstruct::<BCHFS_IOC_GET_DAMAGE, _, _>(user, |a| get_damage(fs, inode.inum(), a)),
+            BCHFS_IOC_GET_DAMAGE::vstruct(user, |a| get_damage(fs, inode.inum(), a)),
         <BCHFS_IOC_CLEAR_DAMAGE as Ioctl>::OPCODE =>
-            no_arg::<BCHFS_IOC_CLEAR_DAMAGE, _>(|| clear_damage(file, inode)),
+            BCHFS_IOC_CLEAR_DAMAGE::no_arg(|| clear_damage(file, inode)),
         <BCHFS_IOC_READDIR_FLAGS as Ioctl>::OPCODE => {
             let (dir, idmap) = (inode.inum(), MntIdmap::of(file));
             let is_dir = inode.vfs().is_dir();
-            arg::<BCHFS_IOC_READDIR_FLAGS, _>(user, |a| readdir_flags(fs, dir, is_dir,
+            BCHFS_IOC_READDIR_FLAGS::arg(user, |a| readdir_flags(fs, dir, is_dir,
                 |t, n| path_accessible(t, idmap, n, dir), a))
         }
         <BCH_IOCTL_SUBVOLUME_LIST as Ioctl>::OPCODE => {
             let idmap = MntIdmap::of(file);
-            arg::<BCH_IOCTL_SUBVOLUME_LIST, _>(user, |a| subvolume_list(fs, subvol,
+            BCH_IOCTL_SUBVOLUME_LIST::arg(user, |a| subvolume_list(fs, subvol,
                 |t, root, parent| subvol_accessible(t, idmap, root, parent), a))
         }
         <BCH_IOCTL_SUBVOLUME_TO_PATH as Ioctl>::OPCODE =>
-            arg::<BCH_IOCTL_SUBVOLUME_TO_PATH, _>(user, |a| subvolume_to_path(fs, a)),
+            BCH_IOCTL_SUBVOLUME_TO_PATH::arg(user, |a| subvolume_to_path(fs, a)),
         <BCH_IOCTL_SNAPSHOT_TREE as Ioctl>::OPCODE =>
-            arg::<BCH_IOCTL_SNAPSHOT_TREE, _>(user, |a| snapshot_tree_v1(fs, subvol, a)),
+            BCH_IOCTL_SNAPSHOT_TREE::arg(user, |a| snapshot_tree_v1(fs, subvol, a)),
         <BCH_IOCTL_SNAPSHOT_TREE_v2 as Ioctl>::OPCODE =>
-            arg::<BCH_IOCTL_SNAPSHOT_TREE_v2, _>(user, |a| snapshot_tree_v2(fs, subvol, a)),
+            BCH_IOCTL_SNAPSHOT_TREE_v2::arg(user, |a| snapshot_tree_v2(fs, subvol, a)),
         <BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS as Ioctl>::OPCODE =>
-            no_arg::<BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS, _>(||
+            BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS::no_arg(||
                 reflink_p_set_may_update_opts(fs, inode.inum())),
         <BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS as Ioctl>::OPCODE =>
-            no_arg::<BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS, _>(|| {
+            BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS::no_arg(|| {
                 if !MntIdmap::of(file).owner_or_capable(inode.vfs()) && !capable(Capability::SysAdmin) {
                     return fs.throw(Errcode::EPERM_non_admin_or_owner);
                 }
                 reflink_p_propagate_opts(fs, inode.inum())
             }),
         <BCHFS_IOC_UNPOISON as Ioctl>::OPCODE =>
-            input::<BCHFS_IOC_UNPOISON, _>(user, |a| unpoison(fs, inode.inum(),
+            BCHFS_IOC_UNPOISON::input(user, |a| unpoison(fs, inode.inum(),
                 || MntIdmap::of(file).owner_or_capable(inode.vfs()), a)),
         // The argument is the name's address
         <BCHFS_IOC_REINHERIT_ATTRS as Ioctl>::OPCODE => {
@@ -149,21 +149,21 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
         }
         c::FS_IOC_SETVERSION => Err(Errcode::ENOTTY_setversion.into()),
         <BCH_IOCTL_SUBVOLUME_CREATE as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_SUBVOLUME_CREATE, _>(user, |a| subvolume_create(fs, file, a, ErrMsg::Log)),
+            BCH_IOCTL_SUBVOLUME_CREATE::input(user, |a| subvolume_create(fs, file, a, ErrMsg::Log)),
         <BCH_IOCTL_SUBVOLUME_CREATE_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_SUBVOLUME_CREATE_v2, _>(user, |a| {
+            BCH_IOCTL_SUBVOLUME_CREATE_v2::input(user, |a| {
                 let (a, err) = a.split();
                 subvolume_create(fs, file, a, err)
             }),
         <BCH_IOCTL_SUBVOLUME_DESTROY as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_SUBVOLUME_DESTROY, _>(user, |a| subvolume_destroy(fs, file, a, ErrMsg::Log)),
+            BCH_IOCTL_SUBVOLUME_DESTROY::input(user, |a| subvolume_destroy(fs, file, a, ErrMsg::Log)),
         <BCH_IOCTL_SUBVOLUME_DESTROY_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_SUBVOLUME_DESTROY_v2, _>(user, |a| {
+            BCH_IOCTL_SUBVOLUME_DESTROY_v2::input(user, |a| {
                 let (a, err) = a.split();
                 subvolume_destroy(fs, file, a, err)
             }),
         <BCHFS_IOC_PREAD_RAW as Ioctl>::OPCODE =>
-            arg::<BCHFS_IOC_PREAD_RAW, _>(user, |a| match regular {
+            BCHFS_IOC_PREAD_RAW::arg(user, |a| match regular {
                 Some(file) => pread_raw(file, inode, a),
                 None       => Err(Errcode::EINVAL_pread_raw_not_regular.into()),
             }),

@@ -136,7 +136,7 @@ pub fn get_damage(fs: &Fs, inum: SubvolInum, user: UserVstruct<IoctlGetDamage>)
         entries.set(i, &e.into())?;
     }
     arg.nr_entries = errors.len() as u32;
-    user.set_head(&arg)
+    Ok(user.set_head(&arg)?)
 }
 
 /*
@@ -353,7 +353,7 @@ where
         let pos = readdir_plain(fs, dir, flags, &mut out, arg.pos[0])?;
         out.check_room()?;
         user.write_at(offset_of!(Q, pos), &pos)?;
-        return user.write_at(offset_of!(Q, used), &out.used);
+        return Ok(user.write_at(offset_of!(Q, used), &out.used)?);
     }
 
     let mut r = Recursive { dir, dir_path: Printbuf::new(), path: Printbuf::new(), accessible, out };
@@ -368,7 +368,7 @@ where
     };
     r.out.check_room()?;
     user.write_at(offset_of!(Q, pos), &pos)?;
-    user.write_at(offset_of!(Q, used), &r.out.used)
+    Ok(user.write_at(offset_of!(Q, used), &r.out.used)?)
 }
 
 /*
@@ -442,7 +442,7 @@ where
 
     out.check_room()?;
     user.write_at(offset_of!(Q, pos), &cursor)?;
-    user.write_at(offset_of!(Q, used), &out.used)
+    Ok(user.write_at(offset_of!(Q, used), &out.used)?)
 }
 
 /// BCH_IOCTL_SUBVOLUME_TO_PATH's: subvolume @subvolid's path from the
@@ -575,7 +575,7 @@ pub fn snapshot_tree_v1(fs: &Fs, subvol: u32, user: UserArg<IoctlSnapshotTreeQue
             user.write_at(offset_of!(Q, master_subvol), &r.tree.master_subvol.get())?;
             user.write_at(offset_of!(Q, root_snapshot), &r.tree.root_snapshot.get())?;
             user.write_at(offset_of!(Q, nr), &r.nr)?;
-            user.write_at(offset_of!(Q, total), &r.total)
+            Ok(user.write_at(offset_of!(Q, total), &r.total)?)
         })
 }
 
@@ -603,7 +603,7 @@ pub fn snapshot_tree_v2(fs: &Fs, subvol: u32, user: UserArg<IoctlSnapshotTreeQue
             user.write_at(offset_of!(Q, master_subvol), &r.tree.master_subvol.get())?;
             user.write_at(offset_of!(Q, root_snapshot), &r.tree.root_snapshot.get())?;
             user.write_at(offset_of!(Q, nr), &r.nr)?;
-            user.write_at(offset_of!(Q, total), &r.total)
+            Ok(user.write_at(offset_of!(Q, total), &r.total)?)
         })
 }
 

@@ -66,7 +66,7 @@ use crate::journal::buckets::set_nr_journal_buckets;
 use crate::locking::{ByteLock, Locked};
 use crate::os::chrdev::{self, Chrdev, Class, Device};
 use crate::os::file::{Any, File, FileOps, UserBuf};
-use crate::os::ioctl::{arg, inout, input, output, vstruct, UserArg, UserStr, UserVstruct};
+use crate::os::ioctl::{Handle as _, UserArg, UserStr, UserVstruct};
 use crate::os::kernel::{capable, Capability};
 use crate::os::kobject::Kobject;
 use crate::os::module::{ModuleExit, ThisModule};
@@ -96,70 +96,70 @@ pub fn fs_ioctl(fs: &Fs, cmd: u32, user: UserPtr) -> Result<isize, BchError> {
 
     match cmd {
         <BCH_IOCTL_QUERY_UUID as Ioctl>::OPCODE =>
-            output::<BCH_IOCTL_QUERY_UUID>(user, || query_uuid(fs)),
+            BCH_IOCTL_QUERY_UUID::output(user, || query_uuid(fs)),
         <BCH_IOCTL_FS_USAGE as Ioctl>::OPCODE =>
-            arg::<BCH_IOCTL_FS_USAGE, _>(user, |a| fs_usage(fs, a)),
+            BCH_IOCTL_FS_USAGE::arg(user, |a| fs_usage(fs, a)),
         <BCH_IOCTL_DEV_USAGE as Ioctl>::OPCODE => {
             // before the argument's read, as C had it
             if !accounting_read_done(fs) {
                 return fs.throw(E::EINVAL_ioctl_dev_usage_accounting_not_read);
             }
-            inout::<BCH_IOCTL_DEV_USAGE, _>(user, |a| dev_usage(fs, a))
+            BCH_IOCTL_DEV_USAGE::inout(user, |a| dev_usage(fs, a))
         }
         <BCH_IOCTL_DEV_USAGE_V2 as Ioctl>::OPCODE =>
-            vstruct::<BCH_IOCTL_DEV_USAGE_V2, _, _>(user, |a| dev_usage_v2(fs, a)),
+            BCH_IOCTL_DEV_USAGE_V2::vstruct(user, |a| dev_usage_v2(fs, a)),
         <BCH_IOCTL_READ_SUPER as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_READ_SUPER, _>(user, |a| read_super(fs, a)),
+            BCH_IOCTL_READ_SUPER::input(user, |a| read_super(fs, a)),
         <BCH_IOCTL_DISK_GET_IDX as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_GET_IDX, _>(user, |a| disk_get_idx(fs, a)),
+            BCH_IOCTL_DISK_GET_IDX::input(user, |a| disk_get_idx(fs, a)),
 
         _ if !fs.flags.get(FsFlag::started) =>
             fs.throw(E::EINVAL_ioctl_not_started),
 
         <BCH_IOCTL_DATA as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DATA, _>(user, |arg| data(fs, arg)),
+            BCH_IOCTL_DATA::input(user, |arg| data(fs, arg)),
         <BCH_IOCTL_FSCK_ONLINE as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_FSCK_ONLINE, _>(user, |arg| fsck_online(fs, arg)),
+            BCH_IOCTL_FSCK_ONLINE::input(user, |arg| fsck_online(fs, arg)),
         <BCH_IOCTL_QUERY_COUNTERS as Ioctl>::OPCODE =>
-            vstruct::<BCH_IOCTL_QUERY_COUNTERS, _, _>(user, |arg| query_counters(fs, arg)),
+            BCH_IOCTL_QUERY_COUNTERS::vstruct(user, |arg| query_counters(fs, arg)),
 
         <BCH_IOCTL_DISK_ADD as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_ADD, _>(user, |a| disk_add(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_add_bad_flags)),
+            BCH_IOCTL_DISK_ADD::input(user, |a| disk_add(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_add_bad_flags)),
         <BCH_IOCTL_DISK_ADD_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_ADD_v2, _>(user, |a| { let (a, m) = a.split(); disk_add(fs, a, m, E::EINVAL_ioctl_disk_add_v2_bad_flags) }),
+            BCH_IOCTL_DISK_ADD_v2::input(user, |a| { let (a, m) = a.split(); disk_add(fs, a, m, E::EINVAL_ioctl_disk_add_v2_bad_flags) }),
         <BCH_IOCTL_DISK_REMOVE as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_REMOVE, _>(user, |a| disk_remove(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_remove_bad_flags)),
+            BCH_IOCTL_DISK_REMOVE::input(user, |a| disk_remove(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_remove_bad_flags)),
         <BCH_IOCTL_DISK_REMOVE_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_REMOVE_v2, _>(user, |a| { let (a, m) = a.split(); disk_remove(fs, a, m, E::EINVAL_ioctl_disk_remove_v2_bad_flags) }),
+            BCH_IOCTL_DISK_REMOVE_v2::input(user, |a| { let (a, m) = a.split(); disk_remove(fs, a, m, E::EINVAL_ioctl_disk_remove_v2_bad_flags) }),
         <BCH_IOCTL_DISK_ONLINE as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_ONLINE, _>(user, |a| disk_online(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_online_bad_flags)),
+            BCH_IOCTL_DISK_ONLINE::input(user, |a| disk_online(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_online_bad_flags)),
         <BCH_IOCTL_DISK_ONLINE_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_ONLINE_v2, _>(user, |a| { let (a, m) = a.split(); disk_online(fs, a, m, E::EINVAL_ioctl_disk_online_v2_bad_flags) }),
+            BCH_IOCTL_DISK_ONLINE_v2::input(user, |a| { let (a, m) = a.split(); disk_online(fs, a, m, E::EINVAL_ioctl_disk_online_v2_bad_flags) }),
         <BCH_IOCTL_DISK_OFFLINE as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_OFFLINE, _>(user, |a| disk_offline(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_offline_bad_flags)),
+            BCH_IOCTL_DISK_OFFLINE::input(user, |a| disk_offline(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_offline_bad_flags)),
         <BCH_IOCTL_DISK_OFFLINE_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_OFFLINE_v2, _>(user, |a| { let (a, m) = a.split(); disk_offline(fs, a, m, E::EINVAL_ioctl_disk_offline_v2_bad_flags) }),
+            BCH_IOCTL_DISK_OFFLINE_v2::input(user, |a| { let (a, m) = a.split(); disk_offline(fs, a, m, E::EINVAL_ioctl_disk_offline_v2_bad_flags) }),
         <BCH_IOCTL_DISK_SET_STATE as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_SET_STATE, _>(user, |a| disk_set_state(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_set_state_bad_args)),
+            BCH_IOCTL_DISK_SET_STATE::input(user, |a| disk_set_state(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_set_state_bad_args)),
         <BCH_IOCTL_DISK_SET_STATE_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_SET_STATE_v2, _>(user, |a| { let (a, m) = a.split(); disk_set_state(fs, a, m, E::EINVAL_ioctl_disk_set_state_v2_bad_args) }),
+            BCH_IOCTL_DISK_SET_STATE_v2::input(user, |a| { let (a, m) = a.split(); disk_set_state(fs, a, m, E::EINVAL_ioctl_disk_set_state_v2_bad_args) }),
         <BCH_IOCTL_DISK_RESIZE as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_RESIZE, _>(user, |a| disk_resize(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_resize_bad_flags)),
+            BCH_IOCTL_DISK_RESIZE::input(user, |a| disk_resize(fs, a, ErrMsg::Log, E::EINVAL_ioctl_disk_resize_bad_flags)),
         <BCH_IOCTL_DISK_RESIZE_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_RESIZE_v2, _>(user, |a| { let (a, m) = a.split(); disk_resize(fs, a, m, E::EINVAL_ioctl_disk_resize_v2_bad_flags) }),
+            BCH_IOCTL_DISK_RESIZE_v2::input(user, |a| { let (a, m) = a.split(); disk_resize(fs, a, m, E::EINVAL_ioctl_disk_resize_v2_bad_flags) }),
         <BCH_IOCTL_DISK_RESIZE_JOURNAL as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_RESIZE_JOURNAL, _>(user, |a| disk_resize_journal(fs, a, ErrMsg::Log,
+            BCH_IOCTL_DISK_RESIZE_JOURNAL::input(user, |a| disk_resize_journal(fs, a, ErrMsg::Log,
                 E::EINVAL_ioctl_disk_resize_journal_bad_flags, E::EINVAL_ioctl_disk_resize_journal_too_big)),
         <BCH_IOCTL_DISK_RESIZE_JOURNAL_v2 as Ioctl>::OPCODE =>
-            input::<BCH_IOCTL_DISK_RESIZE_JOURNAL_v2, _>(user, |a| { let (a, m) = a.split(); disk_resize_journal(fs, a, m,
+            BCH_IOCTL_DISK_RESIZE_JOURNAL_v2::input(user, |a| { let (a, m) = a.split(); disk_resize_journal(fs, a, m,
                 E::EINVAL_ioctl_disk_resize_journal_v2_bad_flags, E::EINVAL_ioctl_disk_resize_journal_v2_too_big) }),
 
         <BCH_IOCTL_QUERY_ACCOUNTING as Ioctl>::OPCODE =>
-            arg::<BCH_IOCTL_QUERY_ACCOUNTING, _>(user, |a| query_accounting_v1(fs, a)),
+            BCH_IOCTL_QUERY_ACCOUNTING::arg(user, |a| query_accounting_v1(fs, a)),
         <BCH_IOCTL_QUERY_ACCOUNTING_v2 as Ioctl>::OPCODE =>
-            arg::<BCH_IOCTL_QUERY_ACCOUNTING_v2, _>(user, |a| query_accounting_v2(fs, a)),
+            BCH_IOCTL_QUERY_ACCOUNTING_v2::arg(user, |a| query_accounting_v2(fs, a)),
         <BCH_IOCTL_QUERY_BTREE_KEYS as Ioctl>::OPCODE =>
-            inout::<BCH_IOCTL_QUERY_BTREE_KEYS, _>(user, |a| query_btree_keys(fs, a)),
+            BCH_IOCTL_QUERY_BTREE_KEYS::inout(user, |a| query_btree_keys(fs, a)),
 
         _ => Err(Errcode::ENOTTY_fs_ioctl.into()),
     }
@@ -170,7 +170,7 @@ fn global_ioctl(cmd: u32, user: UserPtr) -> Result<isize, BchError> {
 
     match cmd {
         <BCH_IOCTL_FSCK_OFFLINE as Ioctl>::OPCODE =>
-            vstruct::<BCH_IOCTL_FSCK_OFFLINE, _, _>(user, fsck_offline),
+            BCH_IOCTL_FSCK_OFFLINE::vstruct(user, fsck_offline),
         _ => Err(Errcode::ENOTTY_global_ioctl.into()),
     }
 }
@@ -215,7 +215,7 @@ fn fs_usage(fs: &Fs, user: UserArg<IoctlFsUsage>) -> Result<(), BchError> {
     for (i, r) in arg.persistent_reserved.iter_mut().enumerate() {
         *r = accounting::read(fs, accounting::PersistentReserved { nr_replicas: i as u8 }).sectors;
     }
-    user.write(&arg)
+    Ok(user.write(&arg)?)
 }
 
 /// Both versions: @arg's inputs in, its outputs out, the accounting keys to
@@ -290,14 +290,14 @@ fn query_accounting_v1(fs: &Fs, user: UserArg<IoctlQueryAccounting>) -> Result<(
     arg.used            = v2.used;
     arg.online_reserved = v2.online_reserved;
     arg.accounting_u64s = v2.accounting_u64s;
-    user.write(&arg)
+    Ok(user.write(&arg)?)
 }
 
 fn query_accounting_v2(fs: &Fs, user: UserArg<IoctlQueryAccountingV2>) -> Result<(), BchError> {
     let mut arg = user.read()?;
     query_accounting(fs, &mut arg,
         |len| user.bytes_at(offset_of!(IoctlQueryAccountingV2, accounting), len))?;
-    user.write(&arg)
+    Ok(user.write(&arg)?)
 }
 
 /* obsolete, didn't allow for new data types: */
