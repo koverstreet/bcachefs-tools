@@ -5,8 +5,8 @@
 //! quotactl(2)'s ops, QuotactlOps.
 
 use crate::c;
-use crate::errcode::BchError;
-use crate::os::super_block::SuperBlock;
+use crate::util::errno::Errno;
+use crate::os::super_block::{SuperBlock, SuperOps};
 use crate::util::ffi::c_char;
 
 /// kqid is kernel::bindings', so its methods are a trait's.
@@ -46,16 +46,17 @@ crate::vfs_ops! {
     /// quotactl(2)'s ops: sb->s_qcop, of a superblock whose s_fs_info is a
     /// Super.
     pub(crate) trait QuotactlOps for c::quotactl_ops, QuotactlVTable<T: QuotactlOps> = T;
-    type Super;
+    type Error: Into<Errno> = <Self::Super as SuperOps>::Error;
+    type Super: SuperOps;
 
-    fn quota_enable(sb: &SuperBlock<Self::Super>, uflags: u32) -> Result<(), BchError>;
-    fn quota_disable(sb: &SuperBlock<Self::Super>, uflags: u32) -> Result<(), BchError>;
-    fn rm_xquota(sb: &SuperBlock<Self::Super>, uflags: u32) -> Result<(), BchError>;
+    fn quota_enable(sb: &SuperBlock<Self::Super>, uflags: u32) -> Result<(), Self::Error>;
+    fn quota_disable(sb: &SuperBlock<Self::Super>, uflags: u32) -> Result<(), Self::Error>;
+    fn rm_xquota(sb: &SuperBlock<Self::Super>, uflags: u32) -> Result<(), Self::Error>;
     /// Which types are accounted, and their time and warning limits.
-    fn get_state(sb: &SuperBlock<Self::Super>, state: &mut c::qc_state) -> Result<(), BchError>;
-    fn set_info(sb: &SuperBlock<Self::Super>, ty: i32, info: &c::qc_info) -> Result<(), BchError>;
-    fn get_dqblk(sb: &SuperBlock<Self::Super>, kqid: c::kqid, qdq: &mut c::qc_dqblk) -> Result<(), BchError>;
+    fn get_state(sb: &SuperBlock<Self::Super>, state: &mut c::qc_state) -> Result<(), Self::Error>;
+    fn set_info(sb: &SuperBlock<Self::Super>, ty: i32, info: &c::qc_info) -> Result<(), Self::Error>;
+    fn get_dqblk(sb: &SuperBlock<Self::Super>, kqid: c::kqid, qdq: &mut c::qc_dqblk) -> Result<(), Self::Error>;
     fn get_nextdqblk(sb: &SuperBlock<Self::Super>, kqid: &mut c::kqid, qdq: &mut c::qc_dqblk)
-        -> Result<(), BchError>;
-    fn set_dqblk(sb: &SuperBlock<Self::Super>, kqid: c::kqid, qdq: &c::qc_dqblk) -> Result<(), BchError>;
+        -> Result<(), Self::Error>;
+    fn set_dqblk(sb: &SuperBlock<Self::Super>, kqid: c::kqid, qdq: &c::qc_dqblk) -> Result<(), Self::Error>;
 }

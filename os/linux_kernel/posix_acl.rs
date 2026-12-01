@@ -6,9 +6,8 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::errcode::BchError;
-use crate::util::errno::ret_to_result_void;
-use crate::os::ops::{err_class_ptr, from_raw, into_raw};
+use crate::util::errno::{Errno, ret_to_result_void};
+use crate::os::ops::{err_ptr_of, from_raw, into_raw};
 use crate::os::vfs_inode::VfsInode;
 use crate::posix::mode::umode_t;
 use crate::util::alloc::current_gfp;
@@ -90,7 +89,7 @@ impl PosixAcl {
 
     /// A copy with its permissions changed to match file mode @mode:
     /// __posix_acl_chmod(), allocating with the current scope's flags.
-    pub(crate) fn chmod(&self, mode: umode_t) -> Result<PosixAcl, BchError> {
+    pub(crate) fn chmod(&self, mode: umode_t) -> Result<PosixAcl, Errno> {
         // __posix_acl_chmod() consumes the reference it's given, failing too
         let mut acl = self.clone().into_raw();
         let ret = ret_to_result_void(unsafe { c::__posix_acl_chmod(&mut acl, current_gfp(), mode.0) });
@@ -103,7 +102,7 @@ impl PosixAcl {
     /// ACL, inherited, and its access ACL - posix_acl_create(). None for
     /// either it doesn't get.
     pub fn create<S>(dir: &VfsInode<S>, mode: &mut umode_t)
-        -> Result<(Option<PosixAcl>, Option<PosixAcl>), BchError>
+        -> Result<(Option<PosixAcl>, Option<PosixAcl>), Errno>
     {
         let (mut default_acl, mut acl) = (core::ptr::null_mut(), core::ptr::null_mut());
         ret_to_result_void(unsafe { c::posix_acl_create(dir.as_ptr(), &mut mode.0, &mut default_acl, &mut acl) })?;
@@ -170,6 +169,6 @@ from_raw! {
 
 into_raw! {
     /// NULL for no ACL; the ACL's reference ours to give.
-    Result<Option<PosixAcl>, BchError> => *mut c::posix_acl:
-        |r| r.map_or_else(err_class_ptr, |acl| acl.map_or(core::ptr::null_mut(), PosixAcl::into_raw));
+    Result<Option<PosixAcl>, E> [E: Into<Errno>] => *mut c::posix_acl:
+        |r| r.map_or_else(err_ptr_of,|acl| acl.map_or(core::ptr::null_mut(), PosixAcl::into_raw));
 }

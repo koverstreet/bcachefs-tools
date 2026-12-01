@@ -76,6 +76,7 @@ impl Fs {
 
 #[vtable]
 impl ExportOps for Fs {
+    type Error = BchError;
     type Inode = InodeInfo;
 
     fn get_name(&self, parent: Dentry<'_>, name: &mut NameBuf, child: Dentry<'_>) -> Result<(), BchError> {

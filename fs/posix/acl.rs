@@ -354,7 +354,7 @@ mod vfs {
             return Ok(None);
         };
 
-        let acl = t.allocate_dropping_locks(|| acl.chmod(mode))?;
+        let acl = t.allocate_dropping_locks(|| Ok(acl.chmod(mode)?))?;
 
         let mut new = acl.to_xattr(t, AclType::Access)?;
         new.k_mut().p = iter.pos();

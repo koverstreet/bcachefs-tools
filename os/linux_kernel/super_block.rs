@@ -26,7 +26,6 @@ use kernel::sync::SetOnce;
 use crate::util::backref::BackRef;
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::errno::{Errno, ret_to_result_void};
 use crate::locking::{RwSem, SharedGuard};
 use crate::os::dentry::Dentry;
@@ -194,12 +193,13 @@ crate::vfs_ops! {
         ops.alloc_inode = Some(no_alloc_inode);
         ops.free_inode = Some(free_inode::<T>);
     };
+    type Error: Into<Errno>;
     type Inode: IsInode<Super = Self>;
 
     /// Not always referenced - iput_final() writes one back with i_count 0
     /// - but I_SYNC or I_WILL_FREE keeps it from eviction meanwhile.
     fn write_inode(&self = inode, inode: &Self::Inode, wbc: *mut c::writeback_control)
-        -> Result<(), BchError>;
+        -> Result<(), Self::Error>;
     /// I_FREEING: ours to evict, the superblock still up. Its direct IO is
     /// waited out first, so a DioCount holds the inode.
     fn evict_inode(&self = inode, inode: &Self::Inode)
@@ -211,14 +211,14 @@ crate::vfs_ops! {
             SelfOf::<T>::self_of(&inode).evict_inode(i)
         }
     };
-    fn sync_fs(&self = sb, sb: &SuperBlock<Self>, wait: i32) -> Result<(), BchError>;
-    fn statfs(&self = dentry, dentry: Dentry<'_, Self::Inode>, buf: &mut c::kstatfs) -> Result<(), BchError>;
-    fn show_devname(&self = root, m: &SeqFile, root: Dentry<'_, Self::Inode>) -> Result<(), BchError>;
-    fn show_options(&self = root, m: &SeqFile, root: Dentry<'_, Self::Inode>) -> Result<(), BchError>;
+    fn sync_fs(&self = sb, sb: &SuperBlock<Self>, wait: i32) -> Result<(), Self::Error>;
+    fn statfs(&self = dentry, dentry: Dentry<'_, Self::Inode>, buf: &mut c::kstatfs) -> Result<(), Self::Error>;
+    fn show_devname(&self = root, m: &SeqFile, root: Dentry<'_, Self::Inode>) -> Result<(), Self::Error>;
+    fn show_options(&self = root, m: &SeqFile, root: Dentry<'_, Self::Inode>) -> Result<(), Self::Error>;
     /// The VFS's last op on the superblock.
     fn put_super(&self = sb, sb: &SuperBlock<Self>);
-    fn freeze_fs(&self = sb, sb: &SuperBlock<Self>) -> Result<(), BchError>;
-    fn unfreeze_fs(&self = sb, sb: &SuperBlock<Self>) -> Result<(), BchError>;
+    fn freeze_fs(&self = sb, sb: &SuperBlock<Self>) -> Result<(), Self::Error>;
+    fn unfreeze_fs(&self = sb, sb: &SuperBlock<Self>) -> Result<(), Self::Error>;
 }
 
 /// The VFS's own inode allocation - new_inode(), iget_locked() - refused: a
@@ -276,6 +276,9 @@ fn copy_str<const N: usize>(dst: &mut [u8; N], src: &CStr) {
 /// Self starts with its VfsInode<Super>, and its AlwaysRefCounted reference
 /// is one on i_count - ihold(), iput(): is_inode!()'s, which checks the
 /// first.
+/// What @I's filesystem's ops fail with: its superblock's.
+pub(crate) type FsError<I> = <<I as IsInode>::Super as SuperOps>::Error;
+
 pub unsafe trait IsInode: AlwaysRefCounted {
     type Super: SuperOps<Inode = Self>;
     /// Self in the New state, NewInode's: the same struct but for its

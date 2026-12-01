@@ -7,13 +7,12 @@ use core::ffi::{c_void, CStr};
 use core::marker::PhantomData;
 
 use crate::c;
-use crate::errcode::BchError;
-use crate::util::errno::result_to_ret;
+use crate::util::errno::{Errno, result_to_ret};
 use crate::os::dentry::Dentry;
 use crate::os::idmap::RawIdmap;
 use crate::os::ops::FromRaw;
 use crate::os::posix_acl::AclType;
-use crate::os::super_block::IsInode;
+use crate::os::super_block::{FsError, IsInode};
 use crate::types::CStatic;
 use crate::util::ffi::{c_char, opt_bytes, opt_bytes_mut};
 
@@ -22,11 +21,11 @@ pub(crate) trait XattrPrefix {
     const PREFIX: &'static CStr;
 }
 
-/// A getxattr result as C's int: the length, or the error's class.
-fn len_to_c(r: Result<usize, BchError>) -> i32 {
+/// A getxattr result as C's int: the length, or the error's -errno.
+fn len_to_c<E: Into<Errno>>(r: Result<usize, E>) -> i32 {
     match r {
         Ok(len) => len as i32,
-        Err(e)  => e.class(),
+        Err(e)  => e.into().to_errno(),
     }
 }
 
@@ -34,12 +33,13 @@ crate::vfs_ops! {
     /// An xattr namespace's ops: an entry of sb->s_xattr.
     pub(crate) trait XattrHandler: XattrPrefix for c::xattr_handler,
         XattrVTable<T: XattrHandler> = T, |h| { h.prefix = T::PREFIX.as_ptr().cast(); };
+    type Error: Into<Errno> = FsError<Self::Inode>;
     type Inode: IsInode;
 
     /// Whether @dentry's caller sees the namespace's xattrs listed.
     fn list(dentry: Dentry<'_, Self::Inode>) -> bool;
     /// Xattr @name's value into @buffer, or with None, how long it is.
-    fn get(inode: &Self::Inode, name: &CStr, buffer: Option<&mut [u8]>) -> Result<usize, BchError>
+    fn get(inode: &Self::Inode, name: &CStr, buffer: Option<&mut [u8]>) -> Result<usize, Self::Error>
         => extern (_handler: *const c::xattr_handler, _dentry: *mut c::dentry, inode: *mut c::inode,
                    name: *const c_char, buffer: *mut c_void, size: usize) -> i32
     {
@@ -48,7 +48,7 @@ crate::vfs_ops! {
     /// Xattr @name set to @value - with None, removed - as setxattr(2)'s
     /// @flags say.
     fn set(dentry: Dentry<'_, Self::Inode>, inode: &Self::Inode, name: &CStr, value: Option<&[u8]>,
-           flags: i32) -> Result<(), BchError>
+           flags: i32) -> Result<(), Self::Error>
         => extern (_handler: *const c::xattr_handler, _idmap: RawIdmap, dentry: *mut c::dentry,
                    inode: *mut c::inode, name: *const c_char, value: *const c_void, size: usize,
                    flags: i32) -> i32

@@ -222,6 +222,7 @@ fn mmap(mut vma: VmArea<'_, InodeFile>) -> Result<(), BchError> {
 
 #[vtable]
 impl FileOps for InodeInfo {
+    type Error = BchError;
     type Data = InodeFile;
     type Inode = InodeInfo;
 

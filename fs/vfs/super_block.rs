@@ -48,6 +48,7 @@ impl SuperBlock {
 
 #[vtable]
 impl SuperOps for Fs {
+    type Error = BchError;
     type Inode = InodeInfo;
 
     fn write_inode(&self, inode: &InodeInfo, _wbc: *mut c::writeback_control) -> Result<(), BchError> {

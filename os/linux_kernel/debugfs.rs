@@ -44,6 +44,7 @@ unsafe impl<F: DebugFile> Sync for Open<F> {}
 
 #[vtable]
 impl<F: DebugFile> FileOps for Open<F> {
+    type Error = BchError;
     type Data = Self;
     type Inode = Any;
 

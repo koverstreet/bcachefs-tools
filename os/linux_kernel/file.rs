@@ -29,6 +29,7 @@
 use crate::c;
 use crate::errcode::BchError;
 use crate::util::alloc::KBox;
+use crate::util::errno::{Errno, result_to_ret};
 use crate::util::ffi::{c_char, Opaque};
 use crate::os::ops::{from_raw, SelfOf};
 use core::ffi::{c_int, CStr};
@@ -38,7 +39,7 @@ use core::pin::Pin;
 
 #[cfg(kernel)]
 use {
-    crate::util::errno::{Errno, errptr_to_result, loff_to_result, ret_to_result_void},
+    crate::util::errno::{errptr_to_result, loff_to_result, ret_to_result_void},
     crate::os::kernel::loff,
     crate::os::dentry::Dentry,
     crate::os::dir_context::DirContext,
@@ -418,6 +419,7 @@ crate::vfs_ops! {
             }
         }
     };
+    type Error: Into<Errno>;
     type Data: FileData<Ops = Self>;
     // The inode its files are on: a filesystem's inode type, for a table an
     // inode carries - set_fop()'s - or Any, for a file of no inode of ours
@@ -430,7 +432,7 @@ crate::vfs_ops! {
 
     /// For a file opened by path: its private data. The file isn't yet of
     /// Data's - that's what this makes.
-    fn open(inode: &Opaque<c::inode>, file: &File) -> Result<Pin<KBox<Self>>, BchError>
+    fn open(inode: &Opaque<c::inode>, file: &File) -> Result<Pin<KBox<Self>>, Self::Error>
         => extern (inode: *mut c::inode, file: *mut c::file) -> i32
     {
         // SAFETY: a file being opened, and its inode
@@ -440,10 +442,10 @@ crate::vfs_ops! {
                 unsafe { (*file).private_data = into_private(P::opened(p)) };
                 0
             }
-            Err(e) => e.class(),
+            Err(e) => e.into().to_errno(),
         }
     };
-    fn read(&self = file, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), BchError>
+    fn read(&self = file, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), Self::Error>
         => extern (file: *mut c::file, buf: *mut c_char, len: usize, _ppos: *mut c::loff_t) -> isize
     {
         let mut u = UserBuf::new(buf, len);
@@ -452,7 +454,7 @@ crate::vfs_ops! {
         u.ret(r)
     };
     #[cfg(kernel)]
-    fn write(&self = file, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), BchError>
+    fn write(&self = file, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), Self::Error>
         => extern (file: *mut c::file, buf: *const c_char, len: usize, _ppos: *mut c::loff_t) -> isize
     {
         let mut u = UserBuf::new(buf, len);
@@ -491,7 +493,7 @@ crate::vfs_ops! {
     /// The new position.
     #[cfg(kernel)]
     fn llseek(&self = file, file: &File<Self::Data>, fpos: &mut PosLocked<'_, Self>, offset: i64, whence: i32)
-        -> Result<u64, BchError>
+        -> Result<u64, Self::Error>
         => extern (file: *mut c::file, offset: c::loff_t, whence: i32) -> c::loff_t
     {
         // the VFS holds the file's position across the call
@@ -501,34 +503,34 @@ crate::vfs_ops! {
     };
     #[cfg(kernel)]
     fn iterate_shared(&self = file, file: &File<Self::Data>, fpos: &mut PosLocked<'_, Self>, ctx: DirContext<'_>)
-        -> Result<(), BchError>
+        -> Result<(), Self::Error>
         => extern (file: *mut c::file, ctx: *mut c::dir_context) -> i32
     {
         // the VFS holds the file's position across the call
         let ops = unsafe { P::ops_of(file) };
         let ctx = unsafe { <DirContext<'_> as crate::os::ops::FromRaw>::from_raw(ctx) };
-        crate::util::errno::result_to_ret(ops.iterate_shared(unsafe { File::<P>::of_raw(file) }, &mut PosLocked(ops), ctx))
+        result_to_ret(ops.iterate_shared(unsafe { File::<P>::of_raw(file) }, &mut PosLocked(ops), ctx))
     };
     #[cfg(kernel)]
     fn fsync(&self = file, file: &File<Self::Data>, start: i64, end: i64, datasync: i32)
-        -> Result<(), BchError>;
+        -> Result<(), Self::Error>;
     #[cfg(kernel)]
     fn fallocate(&self = file, file: &File<Self::Data>, mode: i32, offset: i64, len: i64)
-        -> Result<(), BchError>;
+        -> Result<(), Self::Error>;
     /// How much was remapped. @file_out is Data's too: the VFS remaps only
     /// within a filesystem, between regular files.
     #[cfg(kernel)]
     fn remap_file_range(&self = file_in, file_in: &File<Self::Data>, pos_in: i64,
                         file_out: &File<Self::Data>, pos_out: i64, len: i64, remap_flags: u32)
-        -> Result<u64, BchError>;
+        -> Result<u64, Self::Error>;
     /// A mapping about to be made: its vm_ops, and whether it may be.
     #[cfg(kernel)]
     #[cfg(linux_ge = "6.17")]
-    fn mmap_prepare(vma: crate::os::vm::VmArea<'_, Self::Data>) -> Result<(), BchError>;
+    fn mmap_prepare(vma: crate::os::vm::VmArea<'_, Self::Data>) -> Result<(), Self::Error>;
     #[cfg(kernel)]
     #[cfg(not(linux_ge = "6.17"))]
     fn mmap(&self = file, file: &File<Self::Data>, vma: crate::os::vm::VmArea<'_, Self::Data>)
-        -> Result<(), BchError>;
+        -> Result<(), Self::Error>;
 }
 
 from_raw! {
@@ -564,7 +566,7 @@ pub trait FileData: Sized + Send + Sync + 'static {
     const CHECKS_OPEN: bool = false;
 
     #[cfg(kernel)]
-    fn check_open(_file: Opening<'_, Self>) -> Result<(), BchError> {
+    fn check_open(_file: Opening<'_, Self>) -> Result<(), <Self::Ops as FileOps>::Error> {
         unreachable!("not CHECKS_OPEN")
     }
 
@@ -615,7 +617,7 @@ pub struct InodeFile<I>(core::convert::Infallible, PhantomData<I>);
 #[cfg(kernel)]
 pub trait InodeFileOps: FileOps<Data = InodeFile<Self>, Inode = Self> + IsInode + 'static {
     /// Whether @f may be opened: the only thing opening one does.
-    fn check_open(f: Opening<'_, InodeFile<Self>>) -> Result<(), BchError>;
+    fn check_open(f: Opening<'_, InodeFile<Self>>) -> Result<(), Self::Error>;
 
     /// @file's last use.
     fn released(&self, _file: &File<InodeFile<Self>>) {}
@@ -627,7 +629,7 @@ impl<I: InodeFileOps> FileData for InodeFile<I> {
 
     const CHECKS_OPEN: bool = true;
 
-    fn check_open(f: Opening<'_, Self>) -> Result<(), BchError> {
+    fn check_open(f: Opening<'_, Self>) -> Result<(), I::Error> {
         I::check_open(f)
     }
 
@@ -649,7 +651,7 @@ impl<I: InodeFileOps> FileData for InodeFile<I> {
 impl<P: FileData> FileVTable<P> {
     #[cfg(kernel)]
     unsafe extern "C" fn check_open(_inode: *mut c::inode, file: *mut c::file) -> c_int {
-        crate::util::errno::result_to_ret(P::check_open(unsafe { Opening::from_raw(file) }))
+        result_to_ret(P::check_open(unsafe { Opening::from_raw(file) }))
     }
 
     unsafe extern "C" fn release(_inode: *mut c::inode, file: *mut c::file) -> c_int {
@@ -798,11 +800,11 @@ impl UserBuf {
     }
 
     /// What the call returns: what it moved, if anything, else @r's error.
-    fn ret(&self, r: Result<(), BchError>) -> isize {
+    fn ret<E: Into<Errno>>(&self, r: Result<(), E>) -> isize {
         if self.copied != 0 {
             self.copied as isize
         } else {
-            r.map_or_else(|e| e.class() as isize, |()| 0)
+            result_to_ret(r) as isize
         }
     }
 

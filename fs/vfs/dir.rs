@@ -167,6 +167,7 @@ pub(crate) struct Dir(LockedBy<Cookie, (), FPos>);
 
 #[vtable]
 impl FileOps for Dir {
+    type Error = BchError;
     type Data = Self;
     type Inode = InodeInfo;
 

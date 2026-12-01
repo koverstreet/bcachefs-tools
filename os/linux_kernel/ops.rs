@@ -19,8 +19,8 @@
 //!
 //! The adapter takes each argument as the kernel passes its Rust type -
 //! FromRaw::Raw, one raw type to each - and converts it; the return goes
-//! through IntoRaw to whatever the table's field has, as Result<(),
-//! BchError> is an int to one op and an ERR_PTR to another. Where the raw
+//! through IntoRaw to whatever the table's field has, as Result<(), E> is
+//! an int to one op and an ERR_PTR to another. Where the raw
 //! arguments don't map one to one, the adapter is written out, after `=>
 //! extern`.
 //!
@@ -35,8 +35,7 @@
 #![cfg_attr(not(kernel), allow(dead_code, unused_imports))]
 
 
-use crate::errcode::BchError;
-use crate::util::errno::result_to_ret;
+use crate::util::errno::{Errno, result_to_ret};
 
 /// A raw argument an op is passed, as its trait method takes it: each Rust
 /// type from the one raw type the kernel passes it as.
@@ -83,9 +82,9 @@ pub(crate) use from_raw;
 
 /// IntoRaw impls, as from_raw!'s.
 macro_rules! into_raw {
-    ($($(#[doc = $d:expr])* $t:ty => $raw:ty: |$v:ident| $e:expr;)*) => {$(
+    ($($(#[doc = $d:expr])* $t:ty $([$($g:tt)*])? => $raw:ty: |$v:ident| $e:expr;)*) => {$(
         $(#[doc = $d])*
-        impl $crate::os::ops::IntoRaw<$raw> for $t {
+        impl<$($($g)*)?> $crate::os::ops::IntoRaw<$raw> for $t {
             fn into_raw(self) -> $raw { let $v = self; $e }
         }
     )*};
@@ -104,15 +103,15 @@ from_raw! {
 }
 
 into_raw! {
-    Result<(), BchError> => i32: |r| result_to_ret(r);
+    Result<(), E> [E: Into<Errno>] => i32: |r| result_to_ret(r);
     /// A position: llseek's.
-    Result<u64, BchError> => i64: |r| r.map_or_else(|e| e.class().into(), |pos| pos as i64);
+    Result<u64, E> [E: Into<Errno>] => i64: |r| r.map_or_else(|e| e.into().to_errno().into(), |pos| pos as i64);
 }
 
 // The kernel's long, isize: fallocate's
 #[cfg(kernel)]
 into_raw! {
-    Result<(), BchError> => crate::util::ffi::c_long: |r| result_to_ret(r) as crate::util::ffi::c_long;
+    Result<(), E> [E: Into<Errno>] => crate::util::ffi::c_long: |r| result_to_ret(r) as crate::util::ffi::c_long;
 }
 
 #[cfg(kernel)]
@@ -142,16 +141,16 @@ from_raw! {
     &'a mut c::qc_dqblk   = *mut c::qc_dqblk    => |r| &mut *r;
 }
 
-/// @e, classed, as an ERR_PTR().
-pub(crate) fn err_class_ptr<T>(e: BchError) -> *mut T {
-    e.class() as isize as *mut T
+/// @e's errno, as an ERR_PTR().
+pub(crate) fn err_ptr_of<T, E: Into<Errno>>(e: E) -> *mut T {
+    e.into().err_ptr()
 }
 
 #[cfg(kernel)]
 into_raw! {
     /// mkdir's: NULL for the dentry it was given, instantiated.
-    Result<(), BchError>    => *mut c::dentry: |r| r.map_or_else(err_class_ptr, |()| core::ptr::null_mut());
-    Result<usize, BchError> => isize: |r| r.map_or_else(|e| e.class() as isize, |n| n as isize);
+    Result<(), E> [E: Into<Errno>]    => *mut c::dentry: |r| r.map_or_else(err_ptr_of, |()| core::ptr::null_mut());
+    Result<usize, E> [E: Into<Errno>] => isize: |r| r.map_or_else(|e| e.into().to_errno() as isize, |n| n as isize);
 }
 
 /// See the file comment.
@@ -161,7 +160,7 @@ macro_rules! vfs_ops {
         $(#[$tm:meta])*
         $vis:vis trait $Trait:ident $(: $sup:ident $(+ $sups:ident)*)? for $Ops:ty,
             $VTable:ident<$P:ident: $Bound:path> = $Impl:ty $(, |$o:ident| $init:block)?;
-        $( type $Assoc:ident $(: $AssocBound:path)?; )*
+        $( type $Assoc:ident $(: $AssocBound:path)? $(= $AssocDefault:ty)?; )*
         $( const $Const:ident: $ConstTy:ty = $ConstV:expr; )*
         $( $(#[doc = $doc:expr])* $(#[cfg($cfg:meta)])*
            fn $name:ident ( $(&self = $sa:ident ,)? $($arg:ident : $ty:ty),* $(,)? )
@@ -175,7 +174,7 @@ macro_rules! vfs_ops {
     ) => { $crate::paste! {
         $(#[$tm])*
         $vis trait $Trait: Sized + 'static $(+ $sup $(+ $sups)*)? {
-            $( type $Assoc $(: $AssocBound)?; )*
+            $( type $Assoc $(: $AssocBound)? $(= $AssocDefault)?; )*
             $( const $Const: $ConstTy = $ConstV; )*
             $(
                 $(#[cfg($cfg)])*

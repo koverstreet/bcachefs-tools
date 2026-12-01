@@ -24,11 +24,10 @@ use core::ptr::NonNull;
 use kernel::sync::aref::ARef;
 
 use crate::c;
-use crate::errcode::BchError;
-use crate::util::errno::errptr_to_result;
+use crate::util::errno::{Errno, errptr_to_result};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::file::Any;
-use crate::os::ops::{err_class_ptr, from_raw};
+use crate::os::ops::{err_ptr_of, from_raw};
 use crate::os::super_block::{IsInode, SuperBlock, SuperOps};
 use crate::os::vfs_inode::VfsInode;
 use crate::util::os_str::{OsStr, OsStrExt};
@@ -240,11 +239,11 @@ impl<'a, I: IsInode> Dentry<'a, I> {
 
     /// A dentry for @inode, connected or not, as exportfs wants one - its
     /// casefold ops set, for a directory: d_obtain_alias(), which takes the
-    /// reference. An error, classed, as an ERR_PTR.
-    pub fn obtain_alias(inode: Result<ARef<I>, BchError>) -> *mut c::dentry {
+    /// reference. An error, its errno, as an ERR_PTR.
+    pub fn obtain_alias<E: Into<Errno>>(inode: Result<ARef<I>, E>) -> *mut c::dentry {
         let inode = match inode {
             Ok(inode) => ARef::into_raw(inode).cast::<c::inode>(),
-            Err(e)    => return err_class_ptr(e),
+            Err(e)    => return err_ptr_of(e),
         };
         let dentry = unsafe { c::d_obtain_alias(inode.as_ptr()) };
         if errptr_to_result(NonNull::new(dentry).expect("a dentry, or an error")).is_ok() {

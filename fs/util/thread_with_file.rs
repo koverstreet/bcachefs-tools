@@ -374,15 +374,16 @@ pub struct Stdio<T> {
 
 #[vtable]
 impl<T: StdioFile> FileOps for Stdio<T> {
+    type Error = Errno;
     type Data = Inner<Self>;
     type Inode = Any;
 
-    fn read(&self, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), BchError> {
-        Ok(self.redirect.read_user(buf, file.nonblock())?)
+    fn read(&self, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), Errno> {
+        self.redirect.read_user(buf, file.nonblock())
     }
 
-    fn write(&self, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), BchError> {
-        Ok(self.redirect.write_user(buf, file.nonblock())?)
+    fn write(&self, file: &File<Self::Data>, buf: &mut UserBuf) -> Result<(), Errno> {
+        self.redirect.write_user(buf, file.nonblock())
     }
 
     fn poll(&self, file: &File<Self::Data>, pt: PollTable<'_>) -> u32 {

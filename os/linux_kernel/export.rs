@@ -11,8 +11,8 @@
 use core::mem::{align_of, size_of};
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::os::dentry::Dentry;
+use crate::util::errno::Errno;
 use crate::os::ops::{from_raw, FromRaw, SelfOf};
 use crate::os::super_block::IsInode;
 use crate::util::ffi::c_char;
@@ -75,11 +75,12 @@ impl FileHandle<'_> {
 
 crate::vfs_ops! {
     pub(crate) trait ExportOps for c::export_operations, ExportVTable<T: ExportOps> = T;
+    type Error: Into<Errno>;
     type Inode: IsInode<Super = Self>;
 
     /// @name NAME_MAX + 1 bytes.
     fn get_name(&self = child, parent: Dentry<'_, Self::Inode>, name: &mut NameBuf,
-                child: Dentry<'_, Self::Inode>) -> Result<(), BchError>;
+                child: Dentry<'_, Self::Inode>) -> Result<(), Self::Error>;
     /// As fh_to_dentry(), the directory @child is in's.
     fn get_parent(&self = child, child: Dentry<'_, Self::Inode>) -> *mut c::dentry;
 

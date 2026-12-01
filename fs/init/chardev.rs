@@ -702,6 +702,7 @@ fn data_job(job: &DataJob, _write_ref: WriteRef) {
 
 #[vtable]
 impl FileOps for DataJob {
+    type Error = BchError;
     type Data = Inner<Self>;
     type Inode = Any;
 
@@ -846,6 +847,7 @@ struct Ctl;
 
 #[vtable]
 impl FileOps for Ctl {
+    type Error = BchError;
     type Data = Self;
     type Inode = Any;
 

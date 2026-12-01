@@ -100,6 +100,8 @@ impl FileattrSet {
 }
 
 impl InodeAttrs for InodeInfo {
+    type Error = BchError;
+
     fn getattr(&self, idmap: MntIdmap<'_>, stat: &mut c::kstat, request_mask: u32) {
         let fs = self.fs();
         let v = self.vfs();
