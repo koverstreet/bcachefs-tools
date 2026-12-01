@@ -13,7 +13,7 @@ use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::{PathIdx, Paths};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError};
-use crate::format::{jset_entry_btree_root, BTREE_ID_NR_MAX, BkeyType, Btree, JsetEntry};
+use crate::format::{jset_entry_btree_root, BTREE_ID_NR_MAX, BkeyType, Btree, JsetEntry, Level};
 use crate::fs::Fs;
 use crate::locking::{ExclusiveGuard, Mutex};
 use crate::prt;
@@ -151,7 +151,7 @@ impl InteriorUpdate<'_> {
 
         let old = fs.btree_id_root(n.c.btree_id.get().into()).expect("a btree with no root getting a new one");
 
-        assert!(paths[path].write_locked(old.c.level.get().into()), "setting a root, the old one not write locked");
+        assert!(paths[path].write_locked(old.c.level()), "setting a root, the old one not write locked");
 
         set_root_inmem(fs, n);
 
@@ -170,7 +170,7 @@ impl Fs {
         set_root_inmem(self, b);
     }
 
-    pub fn btree_root_alloc_fake(&self, btree: Btree, level: u32) {
+    pub fn btree_root_alloc_fake(&self, btree: Btree, level: Level) {
         let trans = crate::btree_trans!(self);
         let _ = trans.lockrestart_do(|_| root_alloc_fake_trans(&trans, btree, level));
     }
@@ -216,7 +216,7 @@ impl Fs {
     }
 }
 
-pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level: u32) -> Result<(), BchError> {
+pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level: Level) -> Result<(), BchError> {
     let fs = trans.fs();
 
     trans.btree_cache_cannibalize_lock();
@@ -225,7 +225,7 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
     trans.btree_cache_cannibalize_unlock();
 
     let mut b = b?;
-    b.set_id(btree, level as usize);
+    b.set_id(btree, level);
 
     b.flags.set_fake(true);
     b.flags.set_need_rewrite(true);

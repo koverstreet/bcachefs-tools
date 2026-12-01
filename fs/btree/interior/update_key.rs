@@ -13,7 +13,7 @@ use crate::btree::path::Paths;
 use crate::btree::trigger::{key_trigger, TriggerOp};
 use crate::data::reconcile::needs_reconcile::strip_reconcile;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, JsetEntryType};
+use crate::format::{Btree, JsetEntryType, Level};
 use crate::util::vstructs::Validated;
 
 impl<'a, 't> TransAttempt<'a, 't> {
@@ -51,13 +51,13 @@ impl<'a, 't> TransAttempt<'a, 't> {
         let trans = self.trans();
         {
             let mut paths = trans.paths();
-            let level = usize::from(paths[iter.path].level());
+            let level = paths[iter.path].level().expect("a node's key update, its path at the node");
 
             /*
              * Awkward - we can't rely on caller specifying BTREE_ITER_intent, and
              * the commit will downgrade locks
              */
-            trans.path_upgrade(&mut paths, iter.path, level + 1, crate::ret_ip!())?;
+            trans.path_upgrade(&mut paths, iter.path, usize::from(level) + 1, crate::ret_ip!())?;
 
             paths[iter.path].intent_ref += 1;
         }
@@ -72,7 +72,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         let fs = self.fs();
         let (level, btree, new_node, old) = {
             let paths = trans.paths();
-            let level = usize::from(paths[iter.path].level());
+            let level = paths[iter.path].level().expect("a node's key update, its path at the node");
             let b = paths[iter.path].locked_btree_node(level)
                 .filter(|b| ptr::eq(b.node(), node.as_ptr()))
                 .expect("updating the key of a node its iterator doesn't hold");
@@ -89,7 +89,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         let pos = key.k().p;
         let mut root_key = None;
         if !fs.btree_id_root(btree.into()).is_some_and(|r| ptr::eq(r, node.as_ptr())) {
-            let mut parent = BtreeNodeIter::new(self, btree, old.k.p, 0, level as u32 + 1,
+            let mut parent = BtreeNodeIter::new(self, btree, old.k.p, 0, u32::from(level) + 1,
                                                 BtreeIterFlags::INTENT);
             parent.iter().traverse(self)?;
             let flags = if skip_triggers { UpdateTriggerFlags::NORUN } else { UpdateTriggerFlags::empty() };
@@ -123,15 +123,15 @@ impl<'a, 't> TransAttempt<'a, 't> {
             trans.set_has_interior_updates(true);
 
             if !skip_triggers {
-                let mut op = TriggerOp::new(btree, level as u32 + 1, BkeySC::from(&*old), key.reborrow(),
+                let mut op = TriggerOp::new(btree, u32::from(level) + 1, BkeySC::from(&*old), key.reborrow(),
                                             UpdateTriggerFlags::INSERT |
                                             UpdateTriggerFlags::OVERWRITE |
                                             UpdateTriggerFlags::TRANSACTIONAL);
                 key_trigger(self, &mut op)?;
             }
 
-            self.journal_entry_add(JsetEntryType::overwrite, btree.0 as u8, level as u8 + 1, &*old)?;
-            self.journal_entry_add(JsetEntryType::btree_root, btree.0 as u8, level as u8, key.as_ref())?;
+            self.journal_entry_add(JsetEntryType::overwrite, btree.0 as u8, level.get() + 1, &*old)?;
+            self.journal_entry_add(JsetEntryType::btree_root, btree.0 as u8, level.get(), key.as_ref())?;
 
             /*
              * propagated back to c->btree.roots[].key by
@@ -149,7 +149,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
                 Some(key) => k.set_key(key.as_sc()),
                 None => k.set_key(paths.update_keys()
                     .find(|(e, u)| e.bits.btree_id() == btree &&
-                                   u32::from(e.bits.level()) == level as u32 + 1 &&
+                                   Some(e.bits.level()) == level.parent() &&
                                    u.k.p == pos)
                     .expect("the update of the node's pointer, just committed").1),
             }
@@ -180,7 +180,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         let trans = self.trans();
         let fs = self.fs();
         let mut paths = trans.paths();
-        let level = usize::from(paths[iter.path].level());
+        let level = paths[iter.path].level().expect("a node's key update, its path at the node");
 
         let mut commit_lock = trans.mutex_lock(&mut paths, &fs.btree.interior_updates.commit_lock)?;
 
@@ -206,7 +206,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// The node at @level's own copy of its key made @key, under its write lock.
-    fn node_key_set(&self, paths: &mut Paths<'_>, iter: &BtreeIter<'a>, level: usize, key: BkeySC<'_>) {
+    fn node_key_set(&self, paths: &mut Paths<'_>, iter: &BtreeIter<'a>, level: Level, key: BkeySC<'_>) {
         let trans = self.trans();
 
         trans.node_lock_write_nofail(paths, iter.path, level);

@@ -12,21 +12,21 @@ use crate::btree::path::{KeyVal, LockedNode, NodePtr, PathIdx, Paths, PathsUpdat
 use crate::btree::traverse::level_init_iter;
 use crate::btree::update::BtreeInsertEntry;
 use crate::errcode::Errcode;
-use crate::format::{BTREE_MAX_DEPTH, Btree};
+use crate::format::{levels, Btree, Level};
 use crate::locking::six::SixHold;
 use crate::prt;
 use crate::util::Printbuf;
 
 /// The lock seq of path @idx's node at @level, which it holds: the paths at the
 /// node are those that have it as of that seq, locked or not.
-fn node_lock_seq(paths: &Paths<'_>, idx: PathIdx, level: usize) -> u32 {
+fn node_lock_seq(paths: &Paths<'_>, idx: PathIdx, level: Level) -> u32 {
     paths[idx].locked_btree_node(level).expect("a node changed, held by its path").c.lock.six().seq.get()
 }
 
 impl BtreeTrans<'_> {
     /// The iterators of the paths at path @idx's node at @level, but @fixed's,
     /// fixed for @insert: the node's seq had only if another path has the node.
-    pub(crate) fn node_iter_fix(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize, insert: KeyInsert,
+    pub(crate) fn node_iter_fix(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level, insert: KeyInsert,
                                 fixed: Option<PathIdx>) {
         let node = paths[idx].node(level);
         let mut seq = None;
@@ -54,7 +54,7 @@ impl BtreeTrans<'_> {
 
     /// The iterators of the paths at path @idx's node at @level peeked: past
     /// the deleted keys they're at.
-    pub(crate) fn node_iter_peek(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) {
+    pub(crate) fn node_iter_peek(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) {
         let (node, seq) = (paths[idx].node(level), node_lock_seq(paths, idx, level));
 
         for linked in self.path_idxs() {
@@ -67,7 +67,7 @@ impl BtreeTrans<'_> {
 
     /// revalidate_updates_in_node(), of the node path @idx holds at @level.
     pub(in crate::btree) fn revalidate_updates_at(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
-                                                  idx: PathIdx, level: usize) {
+                                                  idx: PathIdx, level: Level) {
         let paths = &*pu.paths;
         let b = paths[idx].locked_btree_node(level).expect("a node changed, held by its path");
         self.revalidate_updates_in_node(t, paths, pu.updates, b);
@@ -82,7 +82,7 @@ impl BtreeTrans<'_> {
         for e in updates.iter_mut() {
             let pos = e.key().k.p;
 
-            if e.cached() || e.key_cache_flushing() || e.level() != b.c.level.get() || e.btree_id() != btree ||
+            if e.cached() || e.key_cache_flushing() || e.level() != b.c.level() || e.btree_id() != btree ||
                pos < data.min_key || pos > data.max_key {
                 continue;
             }
@@ -109,12 +109,12 @@ impl BtreeTrans<'_> {
     pub(in crate::btree) fn node_add(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
                                      b: &BtreeNode, hold: &SixHold<'_>) {
         let b = LockedNode::of_hold(b, hold);
-        let level = b.c.level.get() as usize;
+        let level = b.c.level();
         let paths = &mut pu.paths;
 
         for idx in self.path_idxs() {
             let path = &paths[idx];
-            if path.cached() || level < path.level() as usize || !path.pos_in_node(b) {
+            if path.cached() || path.level().is_none_or(|p| level < p) || !path.pos_in_node(b) {
                 continue;
             }
 
@@ -151,7 +151,7 @@ impl BtreeTrans<'_> {
      */
     pub(crate) fn node_forget(&self, paths: &mut Paths<'_>, b: *const BtreeNode) {
         for idx in self.path_idxs() {
-            for l in 0..BTREE_MAX_DEPTH as usize {
+            for l in levels() {
                 if paths[idx].l[l].b.is(b.cast()) && !paths[idx].locked(l) {
                     paths[idx].l[l].b = NodePtr::err(Errcode::no_btree_node_drop.into());
                 }
@@ -159,7 +159,7 @@ impl BtreeTrans<'_> {
         }
     }
 
-    pub(crate) fn node_verify_not_in_iters(&self, paths: &Paths<'_>, level: usize, b: *const BtreeNode) {
+    pub(crate) fn node_verify_not_in_iters(&self, paths: &Paths<'_>, level: Level, b: *const BtreeNode) {
         /*
          * Unlocked references were dropped by bch2_trans_node_forget(), locked
          * ones migrated by bch2_trans_node_add(): a path still holding a lock
@@ -183,7 +183,7 @@ impl BtreeTrans<'_> {
      * them:
      */
     pub(in crate::btree) fn node_reinit_iter(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
-                                             idx: PathIdx, level: usize) {
+                                             idx: PathIdx, level: Level) {
         let fs = self.fs();
         let paths = &mut *pu.paths;
         let (node, seq) = (paths[idx].node(level), node_lock_seq(paths, idx, level));

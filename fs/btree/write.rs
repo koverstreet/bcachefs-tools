@@ -28,7 +28,7 @@ use crate::data::write_replicas::write_replicas;
 use crate::data_structures::list::Walk;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, Bset, Btree, BtreeNodeEntry, DataType, MetadataVersion};
+use crate::format::{btree_node, Bset, Btree, BtreeNodeEntry, DataType, Level, MetadataVersion};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::locking::{six::{six_lock_counts, six_lock_write_held, SixLockType}, MemallocFlags};
@@ -263,7 +263,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: BackRef<Fs>, b: BackRef<Btre
         /* identity pinned: write_in_flight (cleared below) blocks reclaim */
         let mut paths = trans.paths();
         let idx = trans.node_lock_with_path(&mut paths, &b.c, SixLockType::SIX_LOCK_read, 0)?;
-        let level = b.c.level.get() as usize;
+        let level = b.c.level();
         write_done(fs, paths[idx].locked_btree_node(level).expect("the node, locked by node_lock_with_path()"));
         trans.node_unlock(&mut paths, idx, level);
         trans.path_put(&mut paths, idx, true);
@@ -672,14 +672,14 @@ pub fn post_write_cleanup(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> 
 }
 
 /// btree_node_write_if_need()
-pub(crate) fn node_write_if_need(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, level: usize) {
+pub(crate) fn node_write_if_need(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, level: Level) {
     node_write_trans(trans, paths, idx, level, BtreeWriteType::initial, BtreeWriteFlags::only_if_need)
 }
 
 /// Path @idx's node at @level written. Held for read, the path's level is
 /// upgraded to intent for it, if it can be, and downgraded after: the path
 /// says what's held throughout.
-pub(crate) fn node_write_trans(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, level: usize,
+pub(crate) fn node_write_trans(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
                                ty: BtreeWriteType, flags: BtreeWriteFlags) {
     let fs = trans.fs();
     let read = paths[idx].locked_type(level) == BTREE_NODE_READ_LOCKED;

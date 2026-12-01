@@ -19,7 +19,7 @@ use crate::c;
 use crate::data::extents_format::BtreePtrV2;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree};
+use crate::format::{levels, Bkey, BkeyType, Bpos, Btree, Level};
 use crate::fs::{Fs, FsFlag};
 use crate::os::{kernel::race_fault, sched::current};
 use crate::prt;
@@ -62,28 +62,28 @@ fn level_unpack(keys: &Keys<'_>, k: Option<u16>, u: &mut Bkey) -> Option<KeyVal>
 
 /// @iter, a path's at @pos in @keys' node at @level, initialized.
 #[inline]
-pub(crate) fn level_init_iter(iter: &mut KeyIter, fs: &Fs, keys: &Keys<'_>, pos: &Bpos, level: usize) {
+pub(crate) fn level_init_iter(iter: &mut KeyIter, fs: &Fs, keys: &Keys<'_>, pos: &Bpos, level: Level) {
     iter.init(fs, keys, pos);
 
     /*
      * Iterators to interior nodes should always be pointed at the first non
      * whiteout:
      */
-    if level != 0 {
+    if level != Level::LEAF {
         iter.peek(keys);
     }
 }
 
 impl BtreePath {
     pub(crate) fn level_peek_all(&self, u: &mut Bkey) -> Option<KeyVal> {
-        let level = self.level() as usize;
+        let level = self.level().expect("a path peeked is at a node");
         let b = self.locked_btree_node(level).expect("a path peeked is locked");
         let keys = b.keys(b.contents());
         level_unpack(&keys, self.l[level].iter.peek_all(), u)
     }
 
     #[inline(always)]
-    fn check_pos_in_node(&self, l: usize, check_pos: Ordering) -> bool {
+    fn check_pos_in_node(&self, l: Level, check_pos: Ordering) -> bool {
         let b = || self.locked_btree_node(l).expect("a level checked is locked");
         match check_pos {
             Ordering::Less    => !self.pos_before_node(b()),
@@ -95,7 +95,7 @@ impl BtreePath {
 
 impl BtreeTrans<'_> {
     #[inline]
-    pub(crate) fn path_level_init(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize,
+    pub(crate) fn path_level_init(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
                                   b: LockedNode<'_, BtreeNode>) {
         let path = &mut paths[idx];
         let unread = b.flags.read_error();
@@ -114,11 +114,10 @@ impl BtreeTrans<'_> {
 
     pub(crate) fn path_level_prev(&self, paths: &mut Paths<'_>, idx: PathIdx, u: &mut Bkey) -> Option<KeyVal> {
         let path = &mut paths[idx];
-        let level = path.level() as usize;
-
         ebug_assert!(path.ref_ == 1);
 
         let (k, pos) = {
+            let level = path.level().expect("a path stepped back is at a node");
             let (b, iter) = path.locked_level_mut(level).expect("a path stepped back is locked");
             let keys = b.keys(b.contents());
             match iter.prev(&keys) {
@@ -147,7 +146,7 @@ impl BtreeTrans<'_> {
         }
     }
 
-    fn path_set_level_up(&self, paths: &mut Paths<'_>, idx: PathIdx, l: usize) {
+    fn path_set_level_up(&self, paths: &mut Paths<'_>, idx: PathIdx, l: Level) {
         self.node_unlock(paths, idx, l);
         paths[idx].l[l].b = NodePtr::err(Errcode::no_btree_node_up.into());
     }
@@ -155,11 +154,9 @@ impl BtreeTrans<'_> {
 
 // ── Traversal ───────────────────────────────────────────────────────────────
 
-fn root_unpack(packed: usize) -> (Option<NonNull<BtreeNode>>, usize) {
+fn root_unpack(packed: usize) -> (Option<NonNull<BtreeNode>>, Level) {
     let mask = (1 << BTREE_ROOT_LEVEL_BITS) - 1;
-    let level = packed & mask;
-    // journal_entry_btree_root_validate() rejects a root any deeper
-    invariant!(level < BTREE_MAX_DEPTH as usize);
+    let level = Level::new((packed & mask) as u8).expect("a root's level");
     (NonNull::new((packed & !mask) as *mut BtreeNode), level)
 }
 
@@ -212,7 +209,7 @@ impl BtreeTrans<'_> {
         fs.topology_error(&mut msg)
     }
 
-    fn path_lock_root(&self, paths: &mut Paths<'_>, idx: PathIdx, depth_want: usize) -> Result<(), BchError> {
+    fn path_lock_root(&self, paths: &mut Paths<'_>, idx: PathIdx, depth_want: Level) -> Result<(), BchError> {
         let fs = self.fs();
 
         ebug_assert!(paths[idx].nodes_locked == 0);
@@ -236,7 +233,7 @@ impl BtreeTrans<'_> {
             };
             let b = unsafe { b.as_ref() };
 
-            paths[idx].bits.set_level(level as u8);
+            paths[idx].bits.set_level(Some(level));
 
             if level < depth_want {
                 /*
@@ -246,8 +243,8 @@ impl BtreeTrans<'_> {
                  * that depth
                  */
                 let path = &mut paths[idx];
-                path.bits.set_level(depth_want as u8);
-                for l in depth_want..BTREE_MAX_DEPTH as usize {
+                path.bits.set_level(Some(depth_want));
+                for l in levels().filter(|&l| l >= depth_want) {
                     path.l[l].b = NodePtr::null();
                 }
                 return Err(Errcode::no_btree_node_shallow.into());
@@ -267,11 +264,12 @@ impl BtreeTrans<'_> {
                     }
 
                     let path = &mut paths[idx];
-                    for l in path.l.iter_mut().take(level) {
-                        l.b = NodePtr::err(Errcode::no_btree_node_lock_root.into());
-                    }
-                    for l in level + 1..BTREE_MAX_DEPTH as usize {
-                        path.l[l].b = NodePtr::null();
+                    for l in levels() {
+                        if l < level {
+                            path.l[l].b = NodePtr::err(Errcode::no_btree_node_lock_root.into());
+                        } else if l > level {
+                            path.l[l].b = NodePtr::null();
+                        }
                     }
 
                     self.path_level_init(paths, idx, level, locked);
@@ -287,10 +285,10 @@ impl BtreeTrans<'_> {
         }
     }
 
-    fn prefetch_nr(&self, level: usize) -> u32 {
+    fn prefetch_nr(&self, level: Level) -> u32 {
         if self.fs().flags.get(FsFlag::started) {
-            if level > 1 { 0 } else { 2 }
-        } else if level > 1 {
+            if level.get() > 1 { 0 } else { 2 }
+        } else if level.get() > 1 {
             1
         } else {
             16
@@ -299,8 +297,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn path_prefetch(&self, paths: &mut Paths<'_>, idx: PathIdx) -> Result<(), BchError> {
-        let level = paths[idx].level() as usize;
+    fn path_prefetch(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) -> Result<(), BchError> {
         let mut node_iter = paths[idx].l[level].iter;
         let mut tmp = BkeyBuf::new();
 
@@ -321,15 +318,15 @@ impl BtreeTrans<'_> {
         Ok(())
     }
 
-    fn node_prefetch(&self, paths: &mut Paths<'_>, idx: PathIdx, k: &BkeyBuf, level: usize) -> Result<(), BchError> {
+    fn node_prefetch(&self, paths: &mut Paths<'_>, idx: PathIdx, k: &BkeyBuf, level: Level) -> Result<(), BchError> {
         let btree = paths[idx].btree_id();
-        self.btree_node_prefetch(paths, Some(idx), k.as_ref(), btree, level - 1)
+        let child = level.child().expect("prefetching from an interior node");
+        self.btree_node_prefetch(paths, Some(idx), k.as_ref(), btree, child)
     }
 
-    fn path_prefetch_j(&self, paths: &mut Paths<'_>, idx: PathIdx, jiter: &mut BtreeAndJournalIter<'_, '_>)
-        -> Result<(), BchError>
+    fn path_prefetch_j(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
+                       jiter: &mut BtreeAndJournalIter<'_, '_>) -> Result<(), BchError>
     {
-        let level = paths[idx].level() as usize;
         let was_locked = paths[idx].locked(level);
         let mut tmp = BkeyBuf::new();
         let mut ret = Ok(());
@@ -368,7 +365,7 @@ impl BtreeTrans<'_> {
 
         prt!(&mut *msg, "node not found at pos: {}", path.pos);
         prt!(&mut *msg, "\n  within parent node ");
-        let b = path.locked_btree_node(path.level() as usize).expect("a path goes down from a locked node");
+        let b = path.locked_btree_node(path.level()).expect("a path goes down from a locked node");
         bkey_val_to_text(&mut msg, Some(fs), BkeySC::from(b.key()));
         prt!(&mut *msg, "\n");
 
@@ -377,12 +374,12 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn node_gap_err(&self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, idx: PathIdx, k: &BkeyI) -> BchError {
+    fn node_gap_err(&self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, idx: PathIdx, level: Level,
+                    k: &BkeyI) -> BchError {
         let fs = self.fs();
         let path = &paths[idx];
         let mut msg = fs.log().msg();
 
-        let level = path.level() as usize;
         let b = path.locked_btree_node(level).expect("a path goes down from a locked node");
         let contents = b.contents();
         let keys = b.keys(contents);
@@ -400,7 +397,7 @@ impl BtreeTrans<'_> {
         });
 
         prt!(&mut *msg, "lookup found topology error:\n");
-        btree_id_level_to_text(&mut msg, path.btree_id(), level as u32);
+        btree_id_level_to_text(&mut msg, path.btree_id(), level.into());
         prt!(&mut *msg, " lookup at {}\n", path.pos);
 
         {
@@ -458,10 +455,10 @@ impl BtreeTrans<'_> {
     #[cold]
     #[inline(never)]
     fn node_iter_and_journal_peek(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
-                                  down: &mut NodeKey, flags: BtreeIterFlags) -> Result<(), BchError>
+                                  level: Level, down: &mut NodeKey, flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let fs = self.fs();
-        let (level, pos) = (paths[idx].level() as usize, paths[idx].pos);
+        let pos = paths[idx].pos;
 
         let (mut jiter, found) = {
             let (b, iter) = paths[idx].locked_level_mut(level)
@@ -475,18 +472,17 @@ impl BtreeTrans<'_> {
         }
 
         if flags.contains(BtreeIterFlags::PREFETCH) && fs.opts.btree_node_prefetch.get() != 0 {
-            return self.path_prefetch_j(paths, idx, &mut jiter);
+            return self.path_prefetch_j(paths, idx, level, &mut jiter);
         }
 
         Ok(())
     }
 
     #[inline(always)]
-    fn path_down(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx, flags: BtreeIterFlags)
-        -> Result<(), BchError>
+    fn path_down(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
+                 flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let fs = self.fs();
-        let level = paths[idx].level() as usize;
 
         ebug_assert!(paths[idx].locked(level));
 
@@ -498,7 +494,7 @@ impl BtreeTrans<'_> {
 
         let mut down = self.btree_path_down.borrow_mut();
         if self.journal_replay_not_finished() {
-            self.node_iter_and_journal_peek(t, paths, idx, &mut down, flags)?;
+            self.node_iter_and_journal_peek(t, paths, idx, level, &mut down, flags)?;
         } else {
             let found = {
                 let (b, iter) = paths[idx].locked_level_mut(level)
@@ -511,15 +507,15 @@ impl BtreeTrans<'_> {
             }
 
             if flags.contains(BtreeIterFlags::PREFETCH) && fs.opts.btree_node_prefetch.get() != 0 {
-                self.path_prefetch(paths, idx)?;
+                self.path_prefetch(paths, idx, level)?;
             }
         }
 
         if !bpos_in_btree_node_key(paths[idx].pos, &down) {
-            return Err(self.node_gap_err(t, paths, idx, &down));
+            return Err(self.node_gap_err(t, paths, idx, level, &down));
         }
 
-        let level = level - 1;
+        let level = level.child().expect("going down from an interior node");
         let lock_type = paths[idx].lock_want_six(level);
         let (b, hold) = self.btree_node_get(paths, idx, &down, level, lock_type, flags)?;
         self.path_level_init(paths, idx, level, LockedNode::of_hold(b, &hold));
@@ -527,7 +523,7 @@ impl BtreeTrans<'_> {
         let path = &mut paths[idx];
         path.put_level(level, &b.c, hold);
         path.lock_taken(level);
-        path.bits.set_level(level as u8);
+        path.bits.set_level(Some(level));
 
         self.verify_path_locks(paths, idx);
         Ok(())
@@ -580,7 +576,7 @@ impl BtreeTrans<'_> {
                  * Traversing a path can cause another path to be added at about
                  * the same position:
                  */
-                if path.nodes_locked == 0 && !path.node(path.level() as usize).is_null() {
+                if path.nodes_locked == 0 && !path.node(path.level()).is_null() {
                     paths.get_ll(idx, false);
                     let ret = self.path_traverse_one(&t, paths, idx, BtreeIterFlags::empty());
                     paths.put_ll(idx, false);
@@ -611,33 +607,36 @@ impl BtreeTrans<'_> {
         ret
     }
 
-    fn path_good_node(&self, paths: &mut Paths<'_>, idx: PathIdx, l: usize, check_pos: Ordering) -> bool {
+    fn path_good_node(&self, paths: &mut Paths<'_>, idx: PathIdx, l: Level, check_pos: Ordering) -> bool {
         paths[idx].is_btree_node(l) &&
             self.node_relock(paths, idx, l) &&
             paths[idx].check_pos_in_node(l, check_pos)
     }
 
     #[inline(never)]
-    fn path_up_until_good_node_slowpath(&self, paths: &mut Paths<'_>, idx: PathIdx, check_pos: Ordering) -> usize {
-        let mut l = paths[idx].level() as usize;
+    fn path_up_until_good_node_slowpath(&self, paths: &mut Paths<'_>, idx: PathIdx, check_pos: Ordering)
+        -> Option<Level>
+    {
+        let mut l = paths[idx].level();
 
         'again: loop {
-            while !paths[idx].node(l).is_null() && !self.path_good_node(paths, idx, l, check_pos) {
-                self.path_set_level_up(paths, idx, l);
-                l += 1;
+            while let Some(level) = l && !paths[idx].node(level).is_null() &&
+                  !self.path_good_node(paths, idx, level, check_pos) {
+                self.path_set_level_up(paths, idx, level);
+                l = level.parent();
             }
 
             /* If we need intent locks, take them too: */
-            let mut i = l + 1;
-            while i < paths[idx].locks_want() as usize && !paths[idx].node(i).is_null() {
-                if !self.node_relock(paths, idx, i) {
-                    while l <= i {
-                        self.path_set_level_up(paths, idx, l);
-                        l += 1;
+            let mut i = l.and_then(|l| l.parent());
+            while let Some(il) = i && il.get() < paths[idx].locks_want() && !paths[idx].node(il).is_null() {
+                if !self.node_relock(paths, idx, il) {
+                    while let Some(level) = l && level <= il {
+                        self.path_set_level_up(paths, idx, level);
+                        l = level.parent();
                     }
                     continue 'again;
                 }
-                i += 1;
+                i = il.parent();
             }
 
             return l;
@@ -645,17 +644,15 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(always)]
-    pub(crate) fn path_up_until_good_node(&self, paths: &mut Paths<'_>, idx: PathIdx, check_pos: Ordering) -> usize {
+    pub(crate) fn path_up_until_good_node(&self, paths: &mut Paths<'_>, idx: PathIdx, check_pos: Ordering)
+        -> Option<Level>
+    {
         let path = &paths[idx];
-        let level = path.level() as usize;
-        let l = if path.locked(level) && path.check_pos_in_node(level, check_pos) {
-            level
+        if let Some(level) = path.level() && path.locked(level) && path.check_pos_in_node(level, check_pos) {
+            Some(level)
         } else {
             self.path_up_until_good_node_slowpath(paths, idx, check_pos)
-        };
-        // node() is NULL at BTREE_MAX_DEPTH: the walk up stops there at most
-        invariant!(l <= BTREE_MAX_DEPTH as usize);
-        l
+        }
     }
 
     /// This is the main state machine for walking down the btree - walks down
@@ -692,9 +689,8 @@ impl BtreeTrans<'_> {
     fn path_traverse_btree(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
                            flags: BtreeIterFlags) -> Result<(), BchError>
     {
-        let depth_want = paths[idx].level() as usize;
         let ret = self.path_traverse_start(paths, idx)
-            .unwrap_or_else(|| self.path_walk_down(t, paths, idx, flags, depth_want));
+            .unwrap_or_else(|| self.path_walk_down(t, paths, idx, flags));
         self.path_traverse_done(paths, idx, &ret);
         ret
     }
@@ -737,15 +733,16 @@ impl BtreeTrans<'_> {
         None
     }
 
-    fn path_walk_down(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx, flags: BtreeIterFlags,
-                      depth_want: usize) -> Result<(), BchError> {
-        if paths[idx].level() as u32 >= BTREE_MAX_DEPTH {
+    fn path_walk_down(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx, flags: BtreeIterFlags)
+        -> Result<(), BchError>
+    {
+        let Some(depth_want) = paths[idx].level() else {
             self.path_traverse_end_trace(paths, idx);
             return Ok(());
-        }
+        };
 
         let level = self.path_up_until_good_node(paths, idx, Ordering::Equal);
-        paths[idx].bits.set_level(level as u8);
+        paths[idx].bits.set_level(level);
         let max_level = level;
 
         ebug_assert!(paths[idx].node(level).is_null() || paths[idx].locked(level));
@@ -756,12 +753,15 @@ impl BtreeTrans<'_> {
          * here it indicates that relocking the root failed - it's critical that
          * btree_path_lock_root() comes next and that it can't fail
          */
-        while paths[idx].level() as usize > depth_want {
-            let level = paths[idx].level() as usize;
-            let ret = if !paths[idx].node(level).is_null() {
-                self.path_down(t, paths, idx, flags)
-            } else {
-                self.path_lock_root(paths, idx, depth_want)
+        let level = loop {
+            let level = paths[idx].level();
+            if let Some(l) = level && l <= depth_want {
+                break l;
+            }
+
+            let ret = match level {
+                Some(l) if !paths[idx].node(l).is_null() => self.path_down(t, paths, idx, l, flags),
+                _ => self.path_lock_root(paths, idx, depth_want),
             };
 
             if let Err(e) = ret {
@@ -775,14 +775,13 @@ impl BtreeTrans<'_> {
 
                 self.path_unlock(paths, idx);
                 let path = &mut paths[idx];
-                path.bits.set_level(depth_want as u8);
+                path.bits.set_level(Some(depth_want));
                 path.l[depth_want].b = NodePtr::err(e);
                 return Err(e);
             }
-        }
+        };
 
-        let level = paths[idx].level() as usize;
-        if max_level > level {
+        if max_level.is_none_or(|m| m > level) {
             for linked in self.path_idxs() {
                 let at_node = linked != idx && {
                     let b = paths[idx].locked_btree_node(level).expect("a traversed path's level is locked");
@@ -792,7 +791,7 @@ impl BtreeTrans<'_> {
                     continue;
                 }
 
-                for j in level + 1..max_level {
+                for j in levels().filter(|&j| j > level && max_level.is_none_or(|m| j < m)) {
                     let l = paths[idx].l[j];
                     paths[linked].l[j] = l;
                 }

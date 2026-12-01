@@ -52,7 +52,7 @@ use crate::data::ptrs::{BkeyVRead, IoFailures};
 use crate::debug::{params::{btree_node_merging_disabled, inject_invalid_keys}, trace::events};
 use crate::errcode::{blk_status_to_bch_err, status::BLK_STS_REMOVED, BchError, Errcode};
 use crate::format::{btree_node, Bkey, Bset, BsetHead, Btree, BtreeFlags, BtreeNodeEntry,
-    Bversion, Csum, DataType, Nonce};
+    Bversion, Csum, DataType, Level, Nonce};
 use crate::fs::{Dev, Fs};
 use crate::init::damage::note_lost_extents;
 use crate::init::error::id;
@@ -977,17 +977,17 @@ pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
 }
 
 impl Fs {
-    pub fn btree_root_read(&self, id: Btree, k: &BkeyI, level: u32) -> Result<(), BchError> {
+    pub fn btree_root_read(&self, id: Btree, k: &BkeyI, level: Level) -> Result<(), BchError> {
         let trans = crate::btree_trans!(self);
 
         trans.btree_cache_cannibalize_lock();
 
-        let b = trans.btree_node_mem_alloc(&mut trans.paths(), level != 0);
+        let b = trans.btree_node_mem_alloc(&mut trans.paths(), level != Level::LEAF);
         trans.btree_cache_cannibalize_unlock();
 
         let mut n = b.unwrap_or_else(|e| panic!("allocating a btree root's node: {e}"));
         n.locked().set_key(k);
-        n.set_id(id, level as usize);
+        n.set_id(id, level);
         let (b, held) = n.hash(self, BtreeNodeCacheState::CLEAN)
             .unwrap_or_else(|e| panic!("hashing a btree root's node: {e}")).into_held(self);
 

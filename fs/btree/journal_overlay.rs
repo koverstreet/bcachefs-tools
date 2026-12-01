@@ -51,7 +51,7 @@ use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::data::extents_format::BtreePtrV2;
 use crate::data_structures::gap_buffer::GapBuffer;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef};
+use crate::format::{Bkey, BkeyType, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef, Level};
 use crate::fs::{btree_id_is_alloc, Fs, FsFlag};
 use crate::init::recovery::NotRw;
 use crate::journal::{journal::JournalRewindRange, read::JournalEntries};
@@ -814,22 +814,22 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
     pub(crate) fn prefetch(&self, paths: &mut Paths<'_>, idx: PathIdx) {
         let fs = self.trans.fs();
         let mut iter = *self;
-        let level = iter.journal.level;
-        if level == 0 {
-            return;
-        }
-        let nr = if fs.flags.get(FsFlag::started) { if level > 1 { 0 } else { 2 } } else if level > 1 { 1 } else { 16 };
+        let Some(level) = u8::try_from(iter.journal.level).ok().and_then(Level::new) else { return };
+        let Some(child) = level.child() else { return };
+        let nr = if fs.flags.get(FsFlag::started) {
+            if level.get() > 1 { 0 } else { 2 }
+        } else if level.get() > 1 { 1 } else { 16 };
 
         iter.fail_if_too_many_whiteouts = true;
 
         let mut tmp = BkeyBuf::new();
         for _ in 0..nr {
             iter.advance();
-            let Some(b) = paths[idx].locked_btree_node(level as usize) else { break };
+            let Some(b) = paths[idx].locked_btree_node(level) else { break };
             let Some(k) = iter.peek(b) else { break };
 
             tmp.set_key(k);
-            let _ = self.trans.btree_node_prefetch(paths, None, tmp.as_ref(), iter.journal.btree_id, level as usize - 1);
+            let _ = self.trans.btree_node_prefetch(paths, None, tmp.as_ref(), iter.journal.btree_id, child);
         }
     }
 

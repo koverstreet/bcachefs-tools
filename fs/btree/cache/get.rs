@@ -11,7 +11,7 @@ use crate::btree::write::{node_write, BtreeWriteFlags};
 use crate::data::extents_format::BtreePtrV2;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, BkeyType, Btree};
+use crate::format::{BkeyType, Btree, Level};
 use crate::fs::Fs;
 use crate::init::passes::RecoveryPass;
 use crate::locking::six::{SixHold, SixLockType::{self, SIX_LOCK_read}};
@@ -89,7 +89,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(never)]
-    fn btree_node_mem_ptr_set(&self, paths: &mut Paths<'_>, idx: PathIdx, plevel: usize, b: &BtreeNode) {
+    fn btree_node_mem_ptr_set(&self, paths: &mut Paths<'_>, idx: PathIdx, plevel: Level, b: &BtreeNode) {
         let locked = paths[idx].locked(plevel);
 
         if !self.node_relock(paths, idx, plevel) {
@@ -114,18 +114,17 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(never)]
-    fn btree_node_get_slowpath(&self, paths: &mut Paths<'_>, idx: PathIdx, k: &BkeyI, level: usize,
+    fn btree_node_get_slowpath(&self, paths: &mut Paths<'_>, idx: PathIdx, k: &BkeyI, level: Level,
                                lock_type: SixLockType, flags: BtreeIterFlags)
         -> Result<(&BtreeNode, SixHold<'_>), BchError>
     {
         let fs = self.fs();
         let hash_val = btree_ptr_hash_val(BkeySC::from(k));
+        let parent = level.parent().expect("a node got through its parent");
 
-        if !self.node_relock(paths, idx, level + 1) {
+        if !self.node_relock(paths, idx, parent) {
             return Err(self.btree_node_reused(paths, idx));
         }
-
-        ebug_assert!(level < BTREE_MAX_DEPTH as usize);
 
         let (b, held) = 'retry: loop {
             let (b, mut held) = match fs.btree_cache_find(k) {
@@ -147,8 +146,8 @@ impl BtreeTrans<'_> {
                     }
                 }
                 Some(b) => {
-                    if paths[idx].locked_type(level + 1) == BtreeNodeLockedType::BTREE_NODE_READ_LOCKED {
-                        self.node_unlock(paths, idx, level + 1);
+                    if paths[idx].locked_type(parent) == BtreeNodeLockedType::BTREE_NODE_READ_LOCKED {
+                        self.node_unlock(paths, idx, parent);
                     }
 
                     self.locking_hash_val.set(hash_val);
@@ -160,10 +159,10 @@ impl BtreeTrans<'_> {
 
                     if unlikely(held.as_ref().is_err_and(|e| *e == Errcode::no_btree_node_reused.into()) ||
                                 b.hash_val() != hash_val ||
-                                b.c.level.get() as usize != level ||
+                                b.c.level() != level ||
                                 race_fault()) {
                         drop(held);
-                        if self.node_relock(paths, idx, level + 1) {
+                        if self.node_relock(paths, idx, parent) {
                             continue 'retry;
                         }
 
@@ -202,8 +201,8 @@ impl BtreeTrans<'_> {
             break (b, held);
         };
 
-        if paths[idx].locked_type(level + 1) == BtreeNodeLockedType::BTREE_NODE_READ_LOCKED {
-            self.node_unlock(paths, idx, level + 1);
+        if paths[idx].locked_type(parent) == BtreeNodeLockedType::BTREE_NODE_READ_LOCKED {
+            self.node_unlock(paths, idx, parent);
         }
 
         if unlikely(b.flags.read_error()) {
@@ -219,12 +218,12 @@ impl BtreeTrans<'_> {
         prefetch_aux(locked);
 
         ebug_assert!(Btree(b.c.btree_id.get().into()) == paths[idx].btree_id());
-        ebug_assert!(usize::from(locked.contents().data().level()) == level);
+        ebug_assert!(locked.contents().data().level() == level.get());
         btree_check_header(fs, locked);
 
         if unlikely(!btree_node_mem_ptr(fs, k).is_some_and(|p| core::ptr::eq(p, b))) &&
             likely(!self.journal_replay_not_finished() && k.k.key_type() == BkeyType::btree_ptr_v2) {
-            self.btree_node_mem_ptr_set(paths, idx, level + 1, b);
+            self.btree_node_mem_ptr_set(paths, idx, parent, b);
         }
 
         Ok((b, held))
@@ -247,12 +246,12 @@ impl BtreeTrans<'_> {
      * Returns: btree node or ERR_PTR()
      */
     #[inline(always)]
-    pub(crate) fn btree_node_get(&self, paths: &mut Paths<'_>, idx: PathIdx, k: &BkeyI, level: usize,
+    pub(crate) fn btree_node_get(&self, paths: &mut Paths<'_>, idx: PathIdx, k: &BkeyI, level: Level,
                                  lock_type: SixLockType, flags: BtreeIterFlags)
         -> Result<(&BtreeNode, SixHold<'_>), BchError>
     {
-        ebug_assert!(level < BTREE_MAX_DEPTH as usize);
-        ebug_assert!(level + 1 == paths[idx].level() as usize);
+        let parent = level.parent().expect("a node got through its parent");
+        ebug_assert!(Some(parent) == paths[idx].level());
 
         let b = btree_node_mem_ptr(self.fs(), k);
         if let Some(b) = b {
@@ -269,8 +268,8 @@ impl BtreeTrans<'_> {
             return self.btree_node_get_slowpath(paths, idx, k, level, lock_type, flags);
         };
 
-        if paths[idx].locked_type(level + 1) == BtreeNodeLockedType::BTREE_NODE_READ_LOCKED {
-            self.node_unlock(paths, idx, level + 1);
+        if paths[idx].locked_type(parent) == BtreeNodeLockedType::BTREE_NODE_READ_LOCKED {
+            self.node_unlock(paths, idx, parent);
         }
 
         self.locking_hash_val.set(hash_val);
@@ -284,7 +283,7 @@ impl BtreeTrans<'_> {
 
         let f = b.flags.load();
         if unlikely(b.hash_val() != hash_val ||
-                    b.c.level.get() as usize != level ||
+                    b.c.level() != level ||
                     race_fault() ||
                     f.read_in_flight() ||
                     f.read_error()) {
@@ -301,18 +300,17 @@ impl BtreeTrans<'_> {
         prefetch_aux(locked);
 
         ebug_assert!(Btree(b.c.btree_id.get().into()) == paths[idx].btree_id());
-        ebug_assert!(usize::from(locked.contents().data().level()) == level);
+        ebug_assert!(locked.contents().data().level() == level.get());
         btree_check_header(self.fs(), locked);
 
         Ok((b, held))
     }
 
     pub(crate) fn btree_node_prefetch(&self, paths: &mut Paths<'_>, path: Option<PathIdx>, k: &BkeyI, btree: Btree,
-                                      level: usize) -> Result<(), BchError> {
+                                      level: Level) -> Result<(), BchError> {
         let fs = self.fs();
 
-        assert!(path.is_none_or(|p| paths[p].locked(level + 1)), "prefetching from an unlocked node");
-        assert!(level < BTREE_MAX_DEPTH as usize, "prefetching at level {level}");
+        assert!(path.is_none_or(|p| paths[p].locked(level.parent())), "prefetching from an unlocked node");
 
         if fs.btree_cache_find(k).is_some() {
             return Ok(());
@@ -327,10 +325,10 @@ impl BtreeTrans<'_> {
     /// it's dirty - and out of the path: topology repair's, for a node it's
     /// taking out of the btree. Waiting on its IO drops the transaction's
     /// locks: a restart, if they can't be had back.
-    pub(crate) fn node_evict(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) -> Result<(), BchError> {
+    pub(crate) fn node_evict(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) -> Result<(), BchError> {
         let fs = self.fs();
 
-        self.path_upgrade(paths, idx, level + 1, crate::ret_ip!())?;
+        self.path_upgrade(paths, idx, usize::from(level) + 1, crate::ret_ip!())?;
 
         let b = loop {
             let b = paths[idx].cached_btree_node(fs, level).expect("an upgraded path holds its level");

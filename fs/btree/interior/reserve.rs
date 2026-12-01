@@ -27,7 +27,7 @@ use crate::data::ptrs::{BkeyVPtrs, BtreePtrs};
 use crate::data::write::WriteFlags;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, BkeyFormat, BkeyType, Bpos, Btree, DataType};
+use crate::format::{BkeyFormat, BkeyType, Bpos, Btree, DataType, Level};
 use crate::fs::Fs;
 use crate::init::dev::DevsList;
 use crate::os::kernel::WRITE;
@@ -281,12 +281,10 @@ impl<'t> InteriorUpdate<'t> {
         Ok(Reserved { node: b, ob })
     }
 
-    pub(crate) fn alloc_node(&self, level: usize) -> NewNode<'_> {
+    pub(crate) fn alloc_node(&self, level: Level) -> NewNode<'_> {
         let fs = self.fs();
 
-        assert!(level < BTREE_MAX_DEPTH as usize, "allocating a node at level {level}");
-
-        let Reserved { mut node, ob } = self.owned.borrow_mut().reserve[usize::from(level != 0)].pop()
+        let Reserved { mut node, ob } = self.owned.borrow_mut().reserve[usize::from(level != Level::LEAF)].pop()
             .expect("an interior update's reserve, used up");
 
         /*
@@ -311,7 +309,7 @@ impl<'t> InteriorUpdate<'t> {
         data._ptr = Default::default();
         data.flags = Default::default();
         data.set_btree_id(self.btree);
-        data.set_level(level as u8);
+        data.set_level(level.get());
         let seq = data.keys.seq;
 
         n.update_key(contents, |k| if let Some(mut p) = (&mut **k).as_s().arm::<BtreePtrV2>() {
@@ -336,7 +334,7 @@ impl<'t> InteriorUpdate<'t> {
     /// A copy of @b, compacted.
     pub(crate) fn alloc_replacement(&self, b: LockedNode<'_, BtreeNode>) -> NewNode<'_> {
         let fs = self.fs();
-        let mut n = self.alloc_node(b.c.level.get().into());
+        let mut n = self.alloc_node(b.c.level());
         let b_contents = b.contents();
         let mut format = b.calc_format(b_contents);
 
@@ -366,7 +364,7 @@ impl<'t> InteriorUpdate<'t> {
 
     /// A new root at @level, with no siblings to merge with: install_root()
     /// gives it to the path it's the root of.
-    pub(crate) fn alloc_root(&self, level: usize) -> NewNode<'_> {
+    pub(crate) fn alloc_root(&self, level: Level) -> NewNode<'_> {
         let mut n = self.alloc_node(level);
         let mut v = n.locked();
 
@@ -387,7 +385,7 @@ impl<'t> InteriorUpdate<'t> {
 
     /// New root @n, given to @path above what it held.
     pub(crate) fn install_root(&self, paths: &mut Paths<'_>, path: PathIdx, n: NewNode<'_>) -> TakenNode {
-        let level = usize::from(n.c.level.get());
+        let level = n.c.level();
         let locks_want = paths[path].locks_want();
         paths[path].bits.set_locks_want(locks_want + 1);
         assert!(!paths[path].locked(level), "a new root's level already locked");
@@ -398,7 +396,7 @@ impl<'t> InteriorUpdate<'t> {
     pub(crate) fn take_path(&self, paths: &mut Paths<'_>, n: NewNode<'_>) -> TakenNode {
         let pos = n.held().key().k().p;
         let idx = self.trans().path_get_unlocked_mut(paths, Btree(n.c.btree_id.get().into()),
-                                                     n.c.level.get().into(), pos, false, crate::ret_ip!());
+                                                     n.c.level(), pos, false, crate::ret_ip!());
         self.owned.borrow_mut().paths.push(idx);
         self.take_node(paths, idx, n)
     }
@@ -415,7 +413,7 @@ impl<'t> InteriorUpdate<'t> {
      */
     fn take_node(&self, paths: &mut Paths<'_>, path: PathIdx, n: NewNode<'_>) -> TakenNode {
         let fs = self.fs();
-        let level = usize::from(n.c.level.get());
+        let level = n.c.level();
         let Reserved { node, ob } = n.into_reserved();
         let (b, held) = node.into_held(fs);
 
@@ -429,7 +427,7 @@ impl<'t> InteriorUpdate<'t> {
     }
 
     /// @b, freed by the update, freed in memory: @path holds it write locked.
-    pub(super) fn node_free_inmem(&self, paths: &mut Paths<'_>, path: PathIdx, level: usize) {
+    pub(super) fn node_free_inmem(&self, paths: &mut Paths<'_>, path: PathIdx, level: Level) {
         let fs = self.fs();
 
         assert!(paths[path].write_locked(level), "freeing a node not write locked");

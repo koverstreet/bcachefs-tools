@@ -152,12 +152,12 @@ use crate::btree::bkey::*;
 use crate::btree::cache::cached_node;
 use crate::btree::journal_overlay;
 use crate::btree::node::BtreeNode;
-use crate::btree::path::{KeyVal, LockedNode, PathIdx, Paths};
+use crate::btree::path::{level_into_bits, KeyVal, LockedNode, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
 use crate::data::{extents::{cut_back_s, cut_front_s}, ptrs::BtreePtrs};
 use crate::debug::{params::debug_check_iterators, trace::events};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree};
+use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level};
 use crate::fs::Fs;
 use crate::prt;
 use crate::snapshots::snapshot::is_ancestor;
@@ -712,7 +712,7 @@ impl<'t> BtreeIter<'t> {
 
         trans.path_traverse(t, paths, self.path, self.iter_flags())?;
 
-        let level = paths[self.path].level() as usize;
+        let level = paths[self.path].level();
         if !paths[self.path].node(level).is_null() {
             trans.path_set_should_be_locked(paths, self.path);
         }
@@ -729,7 +729,7 @@ impl<'t> BtreeIter<'t> {
 
         let b = self.traverse_in(t, paths).and_then(|()| {
             let path = &paths[self.path];
-            let level = path.level() as usize;
+            let level = path.level();
             Ok(path.node(level).get()?.map(|_| {
                 let n = path.locked_btree_node(level).expect("a node peeked, held by its path");
                 /* unread, had under READ_ERRORS: no data to start from */
@@ -762,7 +762,7 @@ impl<'t> BtreeIter<'t> {
         if !self.peek_node_in(t, &mut paths)? {
             return Ok(None);
         }
-        let level = paths[self.path].level() as usize;
+        let level = paths[self.path].level().expect("a node peeked, its path at it");
         Ok(Some(IterNode { paths, path: self.path, level }))
     }
 
@@ -801,7 +801,7 @@ impl<'t> BtreeIter<'t> {
     #[inline(never)]
     fn trans_peek_prev_updates(&mut self, paths: &Paths<'_>, search_key: Bpos, k: &mut Option<KeyVal>) {
         let path = &paths[self.path];
-        let b = path.locked_btree_node(path.level() as usize).expect("a path peeked is locked");
+        let b = path.locked_btree_node(path.level()).expect("a path peeked is locked");
         let end = b.contents().data().min_key;
         let btree = self.btree();
 
@@ -817,7 +817,7 @@ impl<'t> BtreeIter<'t> {
     #[inline(never)]
     fn trans_peek_updates(&mut self, paths: &Paths<'_>, search_key: Bpos, k: &mut Option<KeyVal>) {
         let path = &paths[self.path];
-        let b = path.locked_btree_node(path.level() as usize).expect("a path peeked is locked");
+        let b = path.locked_btree_node(path.level()).expect("a path peeked is locked");
         let end = b.key().k.p;
         let btree = self.btree();
         let level = u32::from(self.min_depth);
@@ -857,7 +857,7 @@ impl<'t> BtreeIter<'t> {
          * transaction's ref, not the iterator's flag, says the keys are there:
          */
         let jk = t.journal_keys()?;
-        let level = u32::from(paths[self.path].level());
+        let level = u32::from(level_into_bits(paths[self.path].level()));
 
         journal_overlay::peek_max(jk, self.btree(), level, search_pos, end_pos, &mut self.journal_idx)
     }
@@ -876,7 +876,7 @@ impl<'t> BtreeIter<'t> {
             self.k.p
         } else {
             let path = &paths[self.path];
-            path.locked_btree_node(path.level() as usize).expect("a path peeked is locked").key().k.p
+            path.locked_btree_node(path.level()).expect("a path peeked is locked").key().k.p
         };
         if let Some(next_journal) = self.journal_peek(t, paths, search_key, end) {
             *k = Some(self.found_i(next_journal));
@@ -887,7 +887,7 @@ impl<'t> BtreeIter<'t> {
                              end_pos: Bpos) -> Option<&'k BkeyI>
     {
         let jk = t.journal_keys()?;
-        let level = u32::from(paths[self.path].level());
+        let level = u32::from(level_into_bits(paths[self.path].level()));
 
         journal_overlay::peek_prev_min(jk, self.btree(), level, search_key, end_pos, &mut self.journal_idx)
     }
@@ -899,7 +899,7 @@ impl<'t> BtreeIter<'t> {
             self.k.p
         } else {
             let path = &paths[self.path];
-            path.locked_btree_node(path.level() as usize).expect("a path peeked is locked")
+            path.locked_btree_node(path.level()).expect("a path peeked is locked")
                 .contents().data().min_key
         };
         if let Some(next_journal) = self.journal_peek_prev(t, paths, search_key, end) {
@@ -934,7 +934,7 @@ impl<'t> BtreeIter<'t> {
         }
 
         if self.key_cache_path.get() == 0 {
-            self.key_cache_path.set(trans.path_get(paths, self.btree(), kp, self.intent().into(), 0,
+            self.key_cache_path.set(trans.path_get(paths, self.btree(), kp, self.intent().into(), Some(Level::LEAF),
                                                    flags | BtreeIterFlags::CACHED | BtreeIterFlags::CACHED_NOFILL,
                                                    crate::ret_ip!()));
         }
@@ -990,7 +990,7 @@ impl<'t> BtreeIter<'t> {
                 break Err(e);
             }
 
-            let level = paths[self.path].level() as usize;
+            let level = paths[self.path].level();
             if paths[self.path].node(level).is_null() {
                 /* No btree nodes at requested level: */
                 self.set_pos_in(paths, SPOS_MAX);
@@ -1313,7 +1313,7 @@ impl<'t> BtreeIter<'t> {
                 break Err(e);
             }
 
-            let level = paths[self.path].level() as usize;
+            let level = paths[self.path].level();
             if paths[self.path].node(level).is_null() {
                 /* No btree nodes at requested level: */
                 self.set_pos_in(paths, SPOS_MAX);
@@ -1589,7 +1589,7 @@ impl<'t> BtreeIter<'t> {
         trans.verify_not_unlocked_or_in_restart();
         self.verify(paths);
         self.verify_entry_exit();
-        ebug_assert!(paths[self.path].level() == 0 || !flags.contains(BtreeIterFlags::KEY_CACHED),
+        ebug_assert!(paths[self.path].level() == Some(Level::LEAF) || !flags.contains(BtreeIterFlags::KEY_CACHED),
                      "a key cache iterator above the leaves");
 
         'out2: {
@@ -1617,7 +1617,7 @@ impl<'t> BtreeIter<'t> {
                     break 'out;
                 }
 
-                let level = paths[self.path].level() as usize;
+                let level = paths[self.path].level();
                 if paths[self.path].node(level).is_null() {
                     k = Ok(None);
                     break 'out2;
@@ -1675,7 +1675,7 @@ impl<'t> BtreeIter<'t> {
                         search_end.offset = u64::MAX;
                     }
 
-                    ebug_assert!(paths[self.path].level() == 0);
+                    ebug_assert!(paths[self.path].level() == Some(Level::LEAF));
 
                     let mut iter2 = self.copy_in(paths);
                     iter2.set_flags(BtreeIterFlags::NOFILTER_WHITEOUTS);
@@ -1783,7 +1783,7 @@ impl<'t> BtreeIter<'t> {
                                                  crate::ret_ip!());
             assert!(self.peek_node_in(t, paths)?, "a root's level has a node");
             let path = &paths[self.path];
-            let b = path.locked_btree_node(path.level() as usize).expect("a node peeked, held by its path");
+            let b = path.locked_btree_node(path.level()).expect("a node peeked, held by its path");
 
             if fs.btree.cache.roots.node(btree.0).is_none_or(|r| !ptr::eq(r, b.node())) {
                 continue;
@@ -1837,7 +1837,8 @@ impl<'t> BtreeIter<'t> {
         {
             iter.ip_allocated = ip;
         }
-        iter.path = trans.path_get(paths, btree, pos, locks_want, depth, flags, ip);
+        let level = u8::try_from(depth).ok().and_then(Level::new);
+        iter.path = trans.path_get(paths, btree, pos, locks_want, level, flags, ip);
         iter
     }
 
@@ -1857,7 +1858,7 @@ impl<'t> BtreeIter<'t> {
         {
             let path = &paths[iter.path];
             assert!(u32::from(path.locks_want()) >= locks_want.min(BTREE_MAX_DEPTH));
-            assert!(u32::from(path.level()) == depth);
+            assert!(u32::from(level_into_bits(path.level())) == depth.min(BTREE_MAX_DEPTH));
             assert!(u32::from(iter.min_depth) == depth);
         }
         iter
@@ -2112,7 +2113,7 @@ impl<'t> BtreeIter<'t> {
     fn found_node_key(&mut self, t: &TransAttempt<'_, 't>) -> Option<KeyVal> {
         let paths = t.trans().paths();
         let path = &paths[self.path];
-        let b = path.locked_btree_node(path.level() as usize)?;
+        let b = path.locked_btree_node(path.level())?;
         Some(self.found_i(b.key()))
     }
 
@@ -2128,7 +2129,7 @@ impl<'t> BtreeIter<'t> {
     /// path table: None with no btree node held there.
     pub fn node<'a>(&self, t: &'a TransAttempt<'_, 't>) -> Option<IterNode<'a>> {
         let paths = t.trans().paths();
-        let level = paths[self.path].level() as usize;
+        let level = paths[self.path].level()?;
         paths[self.path].locked_btree_node(level)?;
         Some(IterNode { paths, path: self.path, level })
     }
@@ -2142,9 +2143,9 @@ impl<'t> BtreeIter<'t> {
         let trans = t.trans();
         let mut paths = trans.paths();
         let path = &paths[self.path];
-        assert!(path.level() != 0, "prefetching below the leaves");
-        let (btree, level) = (path.btree_id(), path.level() as usize);
-        trans.btree_node_prefetch(&mut paths, Some(self.path), k, btree, level - 1)
+        let child = path.level().and_then(Level::child).expect("prefetching below the leaves");
+        let btree = path.btree_id();
+        trans.btree_node_prefetch(&mut paths, Some(self.path), k, btree, child)
     }
 
     /// For an extents iterator: back to the start of the key it's at.
@@ -2378,7 +2379,7 @@ impl<'t> BtreeIter<'t> {
     {
         let trans = t.trans();
         ebug_assert!(ptr::eq(self.trans, trans), "an iterator of another transaction");
-        assert!(trans.paths()[self.path].intent_locked(0),
+        assert!(trans.paths()[self.path].intent_locked(Level::LEAF),
                 "cycling the key cache lock at {} without its leaf intent locked", self.pos);
 
         let mut ck_iter = BtreeIter::new(t, self.btree(), self.pos,
@@ -2387,13 +2388,13 @@ impl<'t> BtreeIter<'t> {
         ck_iter.traverse(t)?;
 
         let mut paths = trans.paths();
-        if paths[ck_iter.path].unlocked_node(0).is_none() {
+        if paths[ck_iter.path].unlocked_node(Level::LEAF).is_none() {
             return Ok(f());
         }
 
-        trans.node_lock_write(&mut paths, ck_iter.path, 0)?;
+        trans.node_lock_write(&mut paths, ck_iter.path, Level::LEAF)?;
         let ret = f();
-        trans.node_unlock_write(&mut paths, ck_iter.path, 0);
+        trans.node_unlock_write(&mut paths, ck_iter.path, Level::LEAF);
         Ok(ret)
     }
 }
@@ -2441,7 +2442,7 @@ impl<'t> BtreeNodeIter<'t> {
     /// is stable - the caller holds @b, or is writing it - or what's found may
     /// be another node.
     pub(crate) fn at_node(t: &TransAttempt<'t, 't>, b: &BtreeNode) -> Result<Self, BchError> {
-        let level = usize::from(b.c.level.get());
+        let level = b.c.level();
         let pos = b.key_peek().k.p;
         let mut iter = BtreeNodeIter::new(t, b.c.btree_id.get(), pos, BTREE_MAX_DEPTH, b.c.level.get().into(),
                                           BtreeIterFlags::INTENT);
@@ -2513,7 +2514,7 @@ impl From<LockedNode<'_, BtreeNode>> for BtreeNodeRef {
 pub struct IterNode<'a> {
     paths: Paths<'a>,
     path:  PathIdx,
-    level: usize,
+    level: Level,
 }
 
 impl IterNode<'_> {

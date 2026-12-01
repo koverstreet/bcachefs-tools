@@ -25,7 +25,7 @@ use crate::data::{extents_format::BtreePtrV2, write::WriteFlags};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos, Btree,
+use crate::format::{btree_node, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos, Btree, Level,
     KEY_FORMAT_LOCAL_BTREE};
 use crate::fs::Fs;
 use crate::init::{error::{count_fsck_err, BkeyValidate}, progress::Progress};
@@ -109,7 +109,7 @@ fn interior_insert_range(b: Node<'_>, node_iter: &mut KeyIter, list: &ParentKeys
 /// The keys at the front of @list that go in interior node @b - path @path's at
 /// @level, which it holds write locked - inserted from @node_iter, and taken
 /// off the list.
-pub(crate) fn insert_keys_interior(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: usize,
+pub(crate) fn insert_keys_interior(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                                    mut node_iter: KeyIter, list: &mut ParentKeys) -> Result<(), BchError> {
     let trans = t.trans();
     let pos = paths[path].pos;
@@ -480,7 +480,7 @@ fn alloc_dst<'u>(update: &'u InteriorUpdate<'_>, srcs: &[Node<'_>],
                  DstLayout { format, min_key, max_key }: DstLayout) -> NewNode<'u> {
     // a 32 bit counter, which wraps
     let seq = srcs.iter().map(|s| s.contents().data().seq()).max().unwrap_or(0).wrapping_add(1);
-    let mut n = update.alloc_node(usize::from(srcs[0].c.level.get()));
+    let mut n = update.alloc_node(srcs[0].c.level());
     let mut v = n.locked();
     let (node, contents) = (v.node(), v.contents_mut());
     assert!(contents.nsets == 1, "packing into a node with {} bsets", contents.nsets);
@@ -584,18 +584,19 @@ fn taken_nodes<'p>(paths: &'p Paths<'_>, new: &[TakenNode]) -> ArrayVec<Node<'p>
 /// @insert_parent_keys, the update's parent keys go in first: @b is a parent
 /// they didn't fit in.
 /// The node path @path holds at @level split, or compacted.
-fn btree_split(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: usize,
+fn btree_split(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                insert_parent_keys: bool) -> Result<(), BchError> {
     let ret = btree_split_in(update, paths, path, level, insert_parent_keys);
     update.trans().verify_locks(paths);
     ret
 }
 
-fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: usize,
+fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                   insert_parent_keys: bool) -> Result<(), BchError> {
     let trans = update.trans();
     let fs = trans.fs();
-    let has_parent = paths[path].locked_btree_node(level + 1).is_some();
+    let parent = level.parent();
+    let has_parent = paths[path].locked_btree_node(parent).is_some();
 
     trans.verify_paths(paths);
 
@@ -604,7 +605,7 @@ fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: Path
     b.keys(b.contents()).verify_btree_nr_keys();
     assert!(has_parent || fs.btree_id_root(b.c.btree_id.get().into()).is_some_and(|r| ptr::eq(r, b.node())),
             "splitting a node with no parent that isn't the root:\n{}", b.to_text(fs));
-    assert!(!has_parent || paths[path].intent_locked(level + 1),
+    assert!(!has_parent || parent.is_some_and(|p| paths[path].intent_locked(p)),
             "splitting a node whose parent isn't intent locked:\n{}", b.to_text(fs));
 
     check_topology(update.t(), b)?;
@@ -691,7 +692,7 @@ fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: Path
         None
     } else if split {
         /* Depth increases, make a new root */
-        let mut n3 = update.alloc_root(level + 1);
+        let mut n3 = update.alloc_root(parent.expect("a btree no deeper than BTREE_MAX_DEPTH"));
         update.insert_parent_keys(paths, path, &mut n3)?;
         update.set_root(paths, path, &mut n3);
         Some(update.install_root(paths, new_nodes[1].path, n3))
@@ -720,7 +721,7 @@ fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: Path
  * for leaf nodes -- inserts into interior nodes have to be atomic.
  */
 pub(crate) fn insert_node(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx,
-                          level: usize) -> Result<(), BchError> {
+                          level: Level) -> Result<(), BchError> {
     let trans = update.trans();
     let fs = trans.fs();
 
@@ -728,7 +729,7 @@ pub(crate) fn insert_node(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, pa
         (b.keys(contents).bset(contents.last_set()).u64s(), contents.nr.live_u64s)
     };
 
-    assert!(level > 0, "inserting pointers into a leaf");
+    assert!(level > Level::LEAF, "inserting pointers into a leaf");
     assert!(!update.visible(), "an interior update inserting into a second existing node");
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     update.verify_parent_keys_sorted();
@@ -754,7 +755,7 @@ pub(crate) fn insert_node(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, pa
          * We could attempt to avoid the transaction restart, by calling
          * bch2_btree_path_upgrade() and allocating more nodes:
          */
-        let ret = if level >= update.level_end() {
+        let ret = if usize::from(level) >= update.level_end() {
             fs.event_inc_trace(events::trans_restart_split_race, |out| {
                 prt!(out, "{}\n", trans.fn_name());
                 prt!(out, "l={} written {}/{} u64s remaining {}", level, b.written.get(),
@@ -807,7 +808,7 @@ pub(crate) fn insert_node(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, pa
     Ok(())
 }
 
-pub(crate) fn foreground_maybe_merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: usize,
+pub(crate) fn foreground_maybe_merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                                      commit: CommitOpts, merge_count: Option<&mut u64>) -> Result<(), BchError> {
     let trans = t.trans();
     trans.verify_not_unlocked_or_in_restart();
@@ -830,9 +831,8 @@ fn merge_btree_node_one<'t>(t: &TransAttempt<'_, 't>, progress: &Progress<'_>, i
     let path = iter.iter().path;
     let (level, needs_merge, end) = {
         let paths = trans.paths();
-        let level = usize::from(paths[path].level());
-        let Some(b) = paths[path].locked_btree_node(level) else { return Ok(true) };
-        (level, b.needs_merge(b.contents(), t.fs(), 0), b.key().k.p)
+        let Some(b) = paths[path].locked_btree_node(paths[path].level()) else { return Ok(true) };
+        (b.c.level(), b.needs_merge(b.contents(), t.fs(), 0), b.key().k.p)
     };
 
     progress.update(t, iter.iter())?;
@@ -847,7 +847,7 @@ fn merge_btree_node_one<'t>(t: &TransAttempt<'_, 't>, progress: &Progress<'_>, i
     }
 
     let mut paths = trans.paths();
-    trans.path_upgrade(&mut paths, path, level + 1, crate::ret_ip!())?;
+    trans.path_upgrade(&mut paths, path, usize::from(level) + 1, crate::ret_ip!())?;
     foreground_maybe_merge(t, &mut paths, path, level, CommitOpts::new(), Some(merge_count))?;
     Ok(false)
 }
@@ -895,8 +895,8 @@ fn set_sib_u64s(b: Node<'_>, sib: usize, u64s: u16) {
 }
 
 /// @path's node above @level, as btree_node_parent() has it: for identity.
-fn parent(paths: &Paths<'_>, path: PathIdx, level: usize) -> *mut BtreeBkeyCachedCommon {
-    let p = paths[path].l[level + 1].b;
+fn parent(paths: &Paths<'_>, path: PathIdx, level: Level) -> *mut BtreeBkeyCachedCommon {
+    let p = paths[path].node(level.parent());
     if p.is_node() { p.as_ptr() } else { ptr::null_mut() }
 }
 
@@ -909,18 +909,18 @@ struct Src {
 }
 
 impl Src {
-    fn node<'p>(&self, paths: &'p Paths<'_>, level: usize) -> Option<Node<'p>> {
+    fn node<'p>(&self, paths: &'p Paths<'_>, level: Level) -> Option<Node<'p>> {
         let path = &paths[self.path];
         path.should_be_locked().then(|| path.locked_btree_node(level).expect("a merge src read, held by its path"))
     }
 }
 
-fn read_nodes<'p>(paths: &'p Paths<'_>, level: usize, srcs: &[Src]) -> ArrayVec<Node<'p>, 3> {
+fn read_nodes<'p>(paths: &'p Paths<'_>, level: Level, srcs: &[Src]) -> ArrayVec<Node<'p>, 3> {
     srcs.iter().map(|s| s.node(paths, level).expect("a merge src not read")).collect()
 }
 
 /// @pivot's node's side toward @sib's poisoned: @sib's node has another parent.
-fn poison_side(paths: &Paths<'_>, level: usize, pivot: PathIdx, sib: PathIdx) {
+fn poison_side(paths: &Paths<'_>, level: Level, pivot: PathIdx, sib: PathIdx) {
     let b = paths[pivot].locked_btree_node(level).expect("a merge's pivot, held by its path");
     let sib = paths[sib].locked_btree_node(level).expect("a merge src, read");
     let side = if sib.contents().data().max_key < b.contents().data().min_key { PREV_SIB } else { NEXT_SIB };
@@ -972,7 +972,7 @@ fn merge_topology_check(fs: &Fs, srcs: &[Node<'_>]) -> Result<(), BchError> {
  * traverse), the path put before returning.
  */
 fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut ArrayVec<Src, 3>,
-                  level: usize, pivot_path: PathIdx, sib: usize) -> Result<(), BchError> {
+                  level: Level, pivot_path: PathIdx, sib: usize) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
     let pivot = paths[pivot_path].locked_btree_node(level).expect("a merge's pivot, held by its path");
@@ -992,7 +992,7 @@ fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut Ar
     let btree = Btree(pivot.c.btree_id.get().into());
     let parent_b = parent(paths, pivot_path, level);
     let pos = if sib == PREV_SIB { min_key.predecessor() } else { max_key.successor() };
-    let path = trans.path_get(paths, btree, pos, level as u32 + 1, level as u32,
+    let path = trans.path_get(paths, btree, pos, u32::from(level) + 1, Some(level),
                               BtreeIterFlags::INTENT, crate::ret_ip!());
 
     match merge_sibling(t, paths, path, level) {
@@ -1018,7 +1018,7 @@ fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut Ar
 /// for them, or they're an estimate from the evicted-size table; None if its
 /// parent has no key there.
 fn merge_sibling(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx,
-                 level: usize) -> Result<Option<(bool, u16)>, BchError> {
+                 level: Level) -> Result<Option<(bool, u16)>, BchError> {
     let trans = t.trans();
     match trans.path_traverse(t, paths, path, BtreeIterFlags::NOFILL) {
         Err(e) if e.matches(Errcode::no_btree_node_nofill) => {
@@ -1035,18 +1035,19 @@ fn merge_sibling(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx,
              * and would trip bch2_btree_path_verify_locks. Drop it once
              * we've copied the sibling's btree_ptr off the parent.
              */
-            if !trans.node_relock(paths, path, level + 1) {
+            let parent = level.parent().expect("a merge sibling's parent");
+            if !trans.node_relock(paths, path, parent) {
                 return Err(trans.restart(Errcode::transaction_restart_lock_node_reused));
             }
 
-            let sib_parent = paths[path].locked_btree_node(level + 1).expect("a sibling's parent, relocked");
-            let hash = paths[path].l[level + 1].iter.peek_all().map(|i| {
+            let sib_parent = paths[path].locked_btree_node(parent).expect("a sibling's parent, relocked");
+            let hash = paths[path].l[parent].iter.peek_all().map(|i| {
                 let keys = sib_parent.keys(sib_parent.contents());
                 let mut u = Bkey::new();
                 btree_ptr_hash_val(keys.disassemble(i, &mut u))
             });
 
-            trans.node_unlock(paths, path, level + 1);
+            trans.node_unlock(paths, path, parent);
 
             let Some(hash) = hash else { return Ok(None) };
             if let Some(est) = (hash != 0).then(|| trans.fs().btree.evicted_size.lookup(hash)).flatten() {
@@ -1063,7 +1064,7 @@ fn merge_sibling(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx,
 
 /// The srcs' u64s together: in the format they'd be packed into, if they've
 /// all been read, and it - their estimates' sum if not.
-fn merge_u64s_and_format(paths: &Paths<'_>, level: usize, srcs: &[Src]) -> (usize, Option<BkeyFormat>) {
+fn merge_u64s_and_format(paths: &Paths<'_>, level: Level, srcs: &[Src]) -> (usize, Option<BkeyFormat>) {
     let Some(nodes) = srcs.iter().map(|s| s.node(paths, level)).collect::<Option<ArrayVec<Node<'_>, 3>>>() else {
         return (srcs.iter().map(|s| usize::from(s.live_u64s)).sum(), None);
     };
@@ -1083,7 +1084,7 @@ fn merge_u64s_and_format(paths: &Paths<'_>, level: usize, srcs: &[Src]) -> (usiz
     (total_u64s, Some(new_f))
 }
 
-fn merge_fail_reset_sib_u64s(fs: &Fs, paths: &Paths<'_>, level: usize, pivot: PathIdx, srcs: &[Src]) {
+fn merge_fail_reset_sib_u64s(fs: &Fs, paths: &Paths<'_>, level: Level, pivot: PathIdx, srcs: &[Src]) {
     let b = paths[pivot].locked_btree_node(level).expect("a merge's pivot, held by its path");
     let contents = b.contents();
     let hysteresis = merge_hysteresis(fs);
@@ -1116,7 +1117,7 @@ fn merge_fail_reset_sib_u64s(fs: &Fs, paths: &Paths<'_>, level: usize, pivot: Pa
  * and their format if they've all been read. None if the merge cannot fit
  * in fewer dsts than srcs.
  */
-fn merge_fits(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, level: usize, pivot: PathIdx,
+fn merge_fits(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, level: Level, pivot: PathIdx,
               srcs: &mut ArrayVec<Src, 3>) -> Option<(usize, usize, Option<BkeyFormat>)> {
     let fs = trans.fs();
     let (mut total_u64s, mut new_f) = merge_u64s_and_format(paths, level, srcs);
@@ -1154,7 +1155,7 @@ fn merge_fits(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, level: usize, pivot
  * None if the merge doesn't fit, or merge_layout found no candidate pivot
  * whose worst dst stays under split_thresh.
  */
-fn merge_layouts(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, level: usize, pivot: PathIdx,
+fn merge_layouts(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, level: Level, pivot: PathIdx,
                  srcs: &mut ArrayVec<Src, 3>) -> Option<ArrayVec<DstLayout, 2>> {
     let (nr_dsts, total_u64s, new_f) = merge_fits(t.trans(), paths, level, pivot, srcs)?;
     let paths = &*paths;
@@ -1189,7 +1190,7 @@ fn merge_layouts(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, level: usize, 
 /// The node at @level of @path merged with its siblings, if together they're
 /// small enough: into one node - or three into two. A merge that's done
 /// counts in @merge_count.
-pub(crate) fn merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: usize,
+pub(crate) fn merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                     commit: CommitOpts, merge_count: Option<&mut u64>) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -1220,7 +1221,7 @@ pub(crate) fn merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathI
 
 /// merge(), the srcs' paths it takes in @srcs, for merge() to put: whether it
 /// merged.
-fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: usize, commit: CommitOpts,
+fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level, commit: CommitOpts,
             srcs: &mut ArrayVec<Src, 3>) -> Result<bool, BchError> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -1252,11 +1253,11 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
     let data = b.contents().data();
 
     if data.min_key == POS_MIN ||
-       (level == 0 && key_is_shard_boundary(fs, btree, data.min_key)) {
+       (level == Level::LEAF && key_is_shard_boundary(fs, btree, data.min_key)) {
         set_sib_u64s(b, PREV_SIB, u16::MAX);
     }
     if data.max_key == SPOS_MAX ||
-       (level == 0 && key_is_shard_boundary(fs, btree, data.max_key.successor())) {
+       (level == Level::LEAF && key_is_shard_boundary(fs, btree, data.max_key.successor())) {
         set_sib_u64s(b, NEXT_SIB, u16::MAX);
     }
     let live_u64s = b.contents().nr.live_u64s;
@@ -1397,7 +1398,7 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
     Ok(true)
 }
 
-fn merge_locked(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: usize,
+fn merge_locked(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                 srcs: &[Src], layouts: &[DstLayout]) -> Result<(), BchError> {
     let trans = update.trans();
     let fs = trans.fs();
@@ -1502,7 +1503,7 @@ fn merge_locked(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathId
 pub(crate) fn split_leaf(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, new_key_u64s: u32,
                          commit: CommitOpts) -> Result<(), BchError> {
     let trans = t.trans();
-    let level = usize::from(paths[path].level());
+    let level = paths[path].level().expect("a leaf split, its path at it");
 
     let update = InteriorUpdate::start(t, paths, path, level,
                                        StartOpts { split: true, commit, new_key_u64s, ..Default::default() })?;
@@ -1511,10 +1512,10 @@ pub(crate) fn split_leaf(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: 
     btree_split(&update, paths, path, level, false)?;
     update.done(paths);
 
-    let mut l = level + 1;
-    while paths[path].intent_locked(l) {
-        foreground_maybe_merge(t, paths, path, l, commit, None)?;
-        l += 1;
+    let mut l = level.parent();
+    while let Some(level) = l && paths[path].intent_locked(level) {
+        foreground_maybe_merge(t, paths, path, level, commit, None)?;
+        l = level.parent();
     }
     Ok(())
 }
@@ -1529,13 +1530,13 @@ pub(crate) fn increase_depth(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pa
         return split_leaf(t, paths, path, 0, commit);
     }
 
-    let level = usize::from(b.c.level.get());
+    let level = b.c.level();
     let update = InteriorUpdate::start(t, paths, path, level,
                                        StartOpts { split: true, commit, ..Default::default() })?;
 
     trans.node_lock_write(paths, path, level)?;
 
-    let mut n = update.alloc_root(level + 1);
+    let mut n = update.alloc_root(level.parent().expect("a btree no deeper than BTREE_MAX_DEPTH"));
 
     update.push_parent_key(paths[path].locked_btree_node(level).expect("the old root, write locked").key());
     update.insert_parent_keys(paths, path, &mut n)?;
@@ -1569,7 +1570,7 @@ pub(crate) fn increase_depth(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pa
 pub(crate) fn node_rewrite<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>,
                                node: BtreeNodeRef, target: u32, commit: CommitOpts,
                                write: WriteFlags) -> Result<(), BchError> {
-    let level = usize::from(paths[iter.path].level());
+    let level = paths[iter.path].level().expect("a rewrite, its path at the node");
     assert!(!paths[iter.path].locked_btree_node(level).expect("a rewrite's node, held by its path").is_fake(),
             "rewriting a fake btree node");
 
@@ -1580,7 +1581,7 @@ pub(crate) fn node_rewrite<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, 
     ret
 }
 
-fn node_rewrite_in<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>, level: usize,
+fn node_rewrite_in<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>, level: Level,
                        node: BtreeNodeRef, opts: StartOpts) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -1595,7 +1596,7 @@ fn node_rewrite_in<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &m
     let mut v = n.locked();
     build_aux_trees(v.node(), v.contents_mut());
 
-    let has_parent = paths[iter.path].locked_btree_node(level + 1).is_some();
+    let has_parent = paths[iter.path].locked_btree_node(level.parent()).is_some();
     if has_parent {
         update.link(&mut n);
     } else {

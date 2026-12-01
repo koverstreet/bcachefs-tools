@@ -21,7 +21,7 @@ use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data_structures::list::Walk;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Btree};
+use crate::format::{Btree, Level};
 use crate::fs::Fs;
 use crate::locking::six::SixHold;
 use crate::locking::six::SixLockType::{self, SIX_LOCK_intent, SIX_LOCK_read, SIX_LOCK_write};
@@ -134,8 +134,8 @@ impl OwnedNode<Write> {
         LockedNode::of_owned_held(self)
     }
 
-    pub(crate) fn set_id(&mut self, btree: Btree, level: usize) {
-        self.c.level.set(level as u8);
+    pub(crate) fn set_id(&mut self, btree: Btree, level: Level) {
+        self.c.level.set(level.get());
         self.c.btree_id.set(btree.0 as u8);
     }
 
@@ -344,18 +344,12 @@ impl BtreeTrans<'_> {
     /* Slowpath, don't want it inlined into btree_iter_traverse() */
     #[inline(never)]
     pub(super) fn btree_node_fill(&self, paths: &mut Paths<'_>, path: Option<PathIdx>, k: &BkeyI, btree: Btree,
-                                  level: usize, lock_type: SixLockType, sync: bool)
+                                  level: Level, lock_type: SixLockType, sync: bool)
         -> Result<Option<(&BtreeNode, SixHold<'_>)>, BchError>
     {
         let fs = self.fs();
 
-        ebug_assert!(path.is_none_or(|p| level + 1 == paths[p].level() as usize));
-
-        if unlikely(level >= BTREE_MAX_DEPTH as usize) {
-            let mut msg = fs.log().msg();
-            prt!(msg, "attempting to get btree node at level {level}, >= max depth {}", BTREE_MAX_DEPTH);
-            return Err(fs.topology_error(&mut msg));
-        }
+        ebug_assert!(path.is_none_or(|p| level.parent() == paths[p].level()));
 
         if unlikely(!k.k.is_btree_ptr()) {
             let mut msg = fs.log().msg();
@@ -379,7 +373,7 @@ impl BtreeTrans<'_> {
             self.path_relock(paths, p)?;
         }
 
-        let mut n = match self.btree_node_mem_alloc(paths, level != 0) {
+        let mut n = match self.btree_node_mem_alloc(paths, level != Level::LEAF) {
             Err(e) if e.matches(c::ENOMEM) => {
                 let Some(p) = path else { return Err(e) };
 

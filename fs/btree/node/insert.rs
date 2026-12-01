@@ -13,7 +13,7 @@ use crate::btree::node::{BtreeNode, BtreeWriteType, NodeContents};
 use crate::btree::path::{LockedNode, PathIdx, PathsUpdates, Write};
 use crate::btree::write::{init_next, node_write, post_write_cleanup, BtreeWriteFlags};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyType, Bpos};
+use crate::format::{BkeyType, Bpos, Level};
 use crate::fs::Fs;
 use crate::journal::pins::{JournalPinType, PinHolder};
 use crate::locking::six::SixLockType;
@@ -218,11 +218,11 @@ impl<const I: usize> PinHolder<crate::field!(writes[I])> for BtreeNode {
                 })
             });
 
-            let held = paths[path_idx].locked_btree_node(self.c.level.get().into())
+            let held = paths[path_idx].locked_btree_node(self.c.level())
                 .expect("the node, locked by node_lock_with_path()");
             node_write(fs, held, BtreeWriteType::initial, BtreeWriteFlags::only_if_need);
 
-            trans.node_unlock(&mut paths, path_idx, self.c.level.get().into());
+            trans.node_unlock(&mut paths, path_idx, self.c.level());
             trans.path_put(&mut paths, path_idx, true);
             Ok(())
         });
@@ -239,7 +239,7 @@ impl BtreeTrans<'_> {
     /// prepped for an insert: node_lock_write() and node_prep_for_write().
     #[inline]
     pub(in crate::btree) fn node_lock_write_prep(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
-                                                 idx: PathIdx, level: usize) -> Result<(), BchError> {
+                                                 idx: PathIdx, level: Level) -> Result<(), BchError> {
         self.node_lock_write_at(pu.paths, idx, level, false, crate::ret_ip!())?;
         let reinit_iter =
             self.prep_for_write(&mut pu.paths[idx].locked_btree_node_mut(level).expect("a node just write locked"));
@@ -317,8 +317,8 @@ impl BtreeTrans<'_> {
                                             locked: PathIdx, idx: PathIdx, insert: &mut BkeyI, journal_seq: u64,
                                             under: impl FnOnce(&LockedNode<'_, BtreeNode, Write>)) {
         let paths = &mut pu.paths;
-        let level = paths[idx].level() as usize;
-        ebug_assert!(level != 0 || insert.k.p == paths[idx].pos);
+        let level = paths[idx].level().expect("an insert's path, at a node");
+        ebug_assert!(level != Level::LEAF || insert.k.p == paths[idx].pos);
         ebug_assert!(paths[locked].node(level) == paths[idx].node(level));
 
         let pos = paths[idx].pos;
@@ -408,7 +408,7 @@ impl BtreeTrans<'_> {
     /// fixed.
     #[inline]
     fn insert_key_leaf_fix(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
-                           locked: PathIdx, idx: PathIdx, level: usize, ins: Option<(KeyInsert, bool)>) {
+                           locked: PathIdx, idx: PathIdx, level: Level, ins: Option<(KeyInsert, bool)>) {
         match ins {
             Some((_, true)) => self.node_reinit_iter(t, pu, idx, level),
             Some((ins, false)) if ins.needs_fix() =>

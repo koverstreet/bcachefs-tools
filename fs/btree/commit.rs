@@ -25,7 +25,7 @@ use crate::btree::BtreeNodeType;
 use crate::c;
 use crate::debug::{params::{inject_invalid_keys, journal_seq_verify}, trace::events};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyType, Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef,
+use crate::format::{BkeyType, Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef, Level,
     JsetEntryType, MetadataVersion};
 use crate::fs::FsFlag;
 use crate::init::{error::BkeyValidate, recovery::NotRw};
@@ -73,7 +73,7 @@ impl<'f> CommitJournal<'_, 'f> {
 }
 
 fn insert_l(paths: &Paths<'_>, i: &BtreeInsertEntry) -> NodePtr<BtreeBkeyCachedCommon> {
-    paths[i.path].node(i.level().into())
+    paths[i.path].node(i.level())
 }
 
 /// Whether update @i's leaf is the one before's: @prev carries it from call to
@@ -99,11 +99,11 @@ fn same_leaf_as_next(paths: &Paths<'_>, u: &[BtreeInsertEntry], idx: usize,
 /// Whether update @i is the first of its leaf's, with the leaves write
 /// locked: lock_updates_write() locks each through its first update's path.
 fn first_update_of_leaf(paths: &Paths<'_>, i: &BtreeInsertEntry) -> bool {
-    paths[i.path].write_locked(i.level().into())
+    paths[i.path].write_locked(i.level())
 }
 
 fn leaf<'p>(paths: &'p Paths<'_>, i: &BtreeInsertEntry) -> LockedNode<'p, BtreeNode> {
-    paths[i.path].locked_btree_node(i.level().into()).expect("an update's path has its node locked")
+    paths[i.path].locked_btree_node(i.level()).expect("an update's path has its node locked")
 }
 
 /// The transaction's journal entries are its own, made by its updates: trusted,
@@ -132,7 +132,7 @@ impl BtreeTrans<'_> {
         let PathsUpdates { paths, updates } = pu;
         for i in updates[..end].iter().rev() {
             if first_update_of_leaf(paths, i) {
-                self.node_unlock_write(paths, i.path, i.level().into());
+                self.node_unlock_write(paths, i.path, i.level());
             }
         }
     }
@@ -148,7 +148,7 @@ impl BtreeTrans<'_> {
                 continue;
             }
 
-            let (path, level) = (i.path, i.level().into());
+            let (path, level) = (i.path, i.level());
             let ret = if !i.cached() {
                 self.node_lock_write_prep(t, &mut pu, path, level)
             } else {
@@ -169,8 +169,8 @@ impl BtreeTrans<'_> {
         if likely(self.write_locked()) {
             let PathsUpdates { mut paths, updates } = paths.paths_and_updates();
             for i in updates.iter() {
-                if paths[i.path].write_locked(i.level().into()) {
-                    self.node_unlock_write_inlined(&mut paths, i.path, i.level().into());
+                if paths[i.path].write_locked(i.level()) {
+                    self.node_unlock_write_inlined(&mut paths, i.path, i.level());
                 }
             }
             self.set_write_locked(false);
@@ -185,10 +185,10 @@ impl BtreeTrans<'_> {
         assert!(k.k.p == path.pos);
         assert!(i.cached() == path.cached());
         assert!(!(i.cached() && !i.key_cache_already_flushed() && k.k.key_type().is_deleted()));
-        assert!(i.level() == path.level());
+        assert!(Some(i.level()) == path.level());
         assert!(i.btree_id() == path.btree_id());
-        assert!(u32::from(i.bkey_type) == BtreeNodeType::of(path.level().into(), path.btree_id()).0);
-        ebug_assert!(!(i.level() == 0 &&
+        assert!(u32::from(i.bkey_type) == BtreeNodeType::of(i.level().into(), path.btree_id()).0);
+        ebug_assert!(!(i.level() == Level::LEAF &&
                        i.btree_id().has_snapshots() &&
                        i.flags & BtreeIterUpdateTriggerFlags::internal_snapshot_node.bits() == 0 &&
                        fs.journal.flags.get(JournalFlag::replay_done) &&
@@ -394,7 +394,7 @@ impl BtreeTrans<'_> {
 
     fn commit_has_extents(&self, paths: &Paths<'_>) -> bool {
         paths.updates().iter().any(|i| {
-            matches!(i.btree_id(), Btree::extents | Btree::reflink | Btree::stripes) || i.level() != 0
+            matches!(i.btree_id(), Btree::extents | Btree::reflink | Btree::stripes) || i.level() != Level::LEAF
         })
     }
 
@@ -593,7 +593,7 @@ impl BtreeTrans<'_> {
         }
 
         for i in paths.updates() {
-            crate::warn_once!(i.level() == 0 &&
+            crate::warn_once!(i.level() == Level::LEAF &&
                               i.flags & BtreeIterUpdateTriggerFlags::norun.bits() == 0 &&
                               matches!(i.btree_id(), Btree::extents | Btree::reflink),
                               self.fs(), "{}(): update to {} without a disk reservation",
@@ -630,7 +630,7 @@ impl BtreeTrans<'_> {
         self.commit_compact_tail(updates, *dst, *i);
         *i = *dst - 1;
 
-        let (path, level) = (updates[*i].path, updates[*i].level().into());
+        let (path, level) = (updates[*i].path, updates[*i].level());
         merge(t, paths, path, level, flags.watermark_hipri(), None)
     }
 
@@ -712,7 +712,7 @@ impl BtreeTrans<'_> {
 
                 verify_update_old_key(t, paths, i);
 
-                let (btree, level) = (i.btree_id().0 as u8, i.level());
+                let (btree, level) = (i.btree_id().0 as u8, i.level().get());
                 if names {
                     let old = i.old();
                     invariant!(w.room() >= jset_u64s(old.k.u64s.into()));
@@ -870,7 +870,7 @@ impl BtreeTrans<'_> {
             })).map_err(|err| self.commit_invalid_entry(err))?;
 
             for i in paths.updates() {
-                validate_context.level = i.level();
+                validate_context.level = i.level().get();
                 validate_context.btree = i.btree_id();
 
                 bkey_validate(&BkeyValidate::new(fs, BkeySC::from(i.key()), &validate_context))
@@ -1044,12 +1044,13 @@ impl BtreeTrans<'_> {
             let i = &pu.updates[idx];
             ebug_assert!(pu.paths[i.path].should_be_locked());
 
-            if let Err(err) = self.path_upgrade(&mut pu.paths, i.path, usize::from(i.level()) + 1, crate::ret_ip!()) {
+            let locks_want = usize::from(i.level()) + 1;
+            if let Err(err) = self.path_upgrade(&mut pu.paths, i.path, locks_want, crate::ret_ip!()) {
                 self.commit_compact_tail(pu.updates, dst, idx);
                 return Err(err);
             }
 
-            ebug_assert!(pu.paths[i.path].intent_locked(i.level().into()));
+            ebug_assert!(pu.paths[i.path].intent_locked(i.level()));
 
             if i.key_cache_already_flushed() || i.flags & BtreeIterUpdateTriggerFlags::nojournal.bits() != 0 {
                 idx += 1;

@@ -217,13 +217,13 @@ fn gc_mark_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, iter: &BtreeI
 
 fn gc_btree_root(t: &TransAttempt<'_, '_>, btree: Btree) -> Result<(), BchError> {
     let fs = t.fs();
-    let level = fs.btree_id_root(btree.0).expect("a btree gc walks, with a root").c.level.get();
+    let level = fs.btree_id_root(btree.0).expect("a btree gc walks, with a root").c.level();
     let mut iter = BtreeNodeIter::new(t, btree, POS_MIN, 0, level.into(), BtreeIterFlags::empty());
 
     if !iter.peek(t)?.is_some_and(|n| fs.btree_id_root(btree.0).is_some_and(|r| ptr::eq(r, n.node().node()))) {
         return Err(t.restart(Errcode::transaction_restart_lock_root_race));
     }
-    let key = t.trans().paths()[iter.iter().path].locked_btree_node(level.into()).expect("the node it peeked").key_peek();
+    let key = t.trans().paths()[iter.iter().path].locked_btree_node(level).expect("the node it peeked").key_peek();
 
     let level = u32::from(level) + 1;
     fs.gc.set_pos(GcPos::in_btree(btree, level as u16, SPOS_MAX));
@@ -243,7 +243,7 @@ fn gc_btree(trans: &BtreeTrans<'_>, progress: &Progress<'_>, btree: Btree, targe
 
             let node = {
                 let paths = t.trans().paths();
-                let b = paths[iter.path].locked_btree_node(level as usize).expect("the node its key is in");
+                let b = paths[iter.path].locked_btree_node(paths[iter.path].level()).expect("the node its key is in");
                 let node = NonNull::from(&*b);
                 if prev != Some(node) {
                     check_topology(t, b)?;

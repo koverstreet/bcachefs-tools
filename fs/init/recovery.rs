@@ -17,7 +17,7 @@ use crate::btree::journal_overlay::{journal_key, journal_keys_put_initial, keys_
     shoot_down_journal_keys, JournalKeys};
 use crate::data::scrub_journal;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, BkeyType, Btree, ErrorAction,
+use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, BkeyType, Btree, ErrorAction, Level,
     FsUsageType, JsetEntry, JsetEntryRef, MemberInitialized, MetadataVersion, SbCompat, SbCompats,
     SbFeature, SbFeatures, SbFieldClean, ScrubJournalOpt, VersionUpgradeOpt};
 use crate::fs::{btree_id_can_reconstruct, btree_id_is_alloc, Fs, FsFlag as Flag};
@@ -608,7 +608,8 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
         let fixed = if fs.btree.cache.roots.error(i).is_some() {
             mustfix_fsck_err!(fs, btree_root_bkey_invalid, "invalid btree root {}", buf)?
         } else {
-            let read = fs.btree_root_read(Btree(i), key.as_ref(), level.into());
+            let level = Level::new(level).expect("a root's level, checked by journal_entry_btree_root_validate()");
+            let read = fs.btree_root_read(Btree(i), key.as_ref(), level);
             fs.btree_id_root_set_error(i, read.err());
             match read {
                 Ok(())  => false,
@@ -628,7 +629,7 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
                 r.alive = 0;
                 r.level = 0;
             }
-            fs.btree_root_alloc_fake(Btree(i), 0);
+            fs.btree_root_alloc_fake(Btree(i), Level::LEAF);
         }
     }
     Ok(())
@@ -1102,7 +1103,7 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
     }
 
     for i in 0..Btree::NR {
-        fs.btree_root_alloc_fake(Btree(i), 0);
+        fs.btree_root_alloc_fake(Btree(i), Level::LEAF);
     }
 
     fs.flags.set(Flag::btree_running, true);

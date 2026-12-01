@@ -11,13 +11,13 @@ use core::sync::atomic::{fence, AtomicPtr, AtomicUsize,
 use crate::btree::iter::BtreeTrans;
 use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType};
 use crate::btree::node::BtreeNode;
-use crate::btree::path::{table_arrays, table_header, BtreePath, PathNode};
+use crate::btree::path::{level_into_bits, table_arrays, table_header, BtreePath, Levels, PathNode};
 use crate::btree::trans::{foreign_bits, transaction_fn_name, BtreeTransBits};
 use crate::c;
 use crate::data_structures::{bitmap::AtomicBitmap, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Btree};
+use crate::format::{levels, Btree, Level};
 use crate::fs::Fs;
 use crate::locking::{six::{six_lock_counts, SixLockType, SixLockWaiter}, MemallocFlags};
 use crate::os::kernel::time_after64;
@@ -106,7 +106,7 @@ impl Trans {
 ///
 /// # Safety
 /// @path is in a path table that stays live: the RCU read lock is held.
-unsafe fn path_locked_type(path: *const BtreePath, level: usize) -> BtreeNodeLockedType {
+unsafe fn path_locked_type(path: *const BtreePath, level: Level) -> BtreeNodeLockedType {
     BtreeNodeLockedType::of(unsafe { (&raw const (*path).nodes_locked).read_volatile() }, level)
 }
 
@@ -186,9 +186,9 @@ pub(crate) unsafe fn btree_trans_to_text(out: &mut Printbuf, trans: *mut BtreeTr
         }
 
         prt!(out, "  path {} {} {} l={}:{}\n", i, if path.cached() { 'c' } else { 'b' },
-             path.btree_id(), path.level(), path.pos);
+             path.btree_id(), level_into_bits(path.level()), path.pos);
 
-        for l in 0..BTREE_MAX_DEPTH as usize {
+        for l in levels() {
             let lock_type = BtreeNodeLockedType::of(path.nodes_locked, l);
 
             if lock_type != BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
@@ -234,7 +234,7 @@ struct TransWaitingForLock {
     lock_want:    SixLockType,
 
     /* for iterating over held locks :*/
-    level:        usize,
+    level:        Option<Level>,
     path_idx:     usize,
     waitlist_idx: usize,
     node_have:    *mut BtreeBkeyCachedCommon,
@@ -253,7 +253,7 @@ impl TransWaitingForLock {
             trans:        null_mut(),
             node_want:    null_mut(),
             lock_want:    SixLockType::SIX_LOCK_read,
-            level:        0,
+            level:        Some(Level::LEAF),
             path_idx:     0,
             waitlist_idx: 0,
             node_have:    null_mut(),
@@ -331,7 +331,7 @@ impl LockGraph {
         top.trans        = trans.0;
         top.node_want    = trans.locking();
         top.lock_want    = trans.lock_want();
-        top.level        = 0;
+        top.level        = Some(Level::LEAF);
         top.path_idx     = 0;
         top.waitlist_idx = 0;
         top.node_have    = null_mut();
@@ -527,19 +527,18 @@ impl LockGraph {
 
             if path_idx != self.g[top].path_idx {
                 self.g[top].path_idx = path_idx;
-                self.g[top].level    = 0;
+                self.g[top].level    = Some(Level::LEAF);
             }
 
-            while self.g[top].level < BTREE_MAX_DEPTH as usize {
-                let level = self.g[top].level;
+            while let Some(level) = self.g[top].level {
                 let lock_held = unsafe { path_locked_type(path, level) };
 
                 if lock_held == BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
-                    self.g[top].level += 1;
+                    self.g[top].level = level.parent();
                     continue;
                 }
 
-                let b = unsafe { (&raw const (*path).l[level].b).read_volatile() };
+                let b = unsafe { (&raw const (*Levels::slot(&raw const (*path).l, level)).b).read_volatile() };
                 self.g[top].node_have = b.as_ptr();
                 if !b.is_node() {
                     /*
@@ -594,7 +593,7 @@ impl LockGraph {
                     }
                 }
 
-                self.g[top].level += 1;
+                self.g[top].level = level.parent();
 
                 if self.g[top].waitlist_idx < self.g[top].waitlist.len() {
                     return Ok(Step::Next);

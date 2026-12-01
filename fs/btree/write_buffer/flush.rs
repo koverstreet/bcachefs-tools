@@ -13,7 +13,7 @@ use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_to_btree,
 use crate::data_structures::sort::heapsort_by_lt;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Btree};
+use crate::format::{Bkey, BkeyType, Btree, Level};
 use crate::fs::FsFlag as Flag;
 use crate::journal::journal::JournalFlag;
 use crate::locking::MemallocFlags;
@@ -117,7 +117,7 @@ fn flush_one_slowpath<'a>(t: &TransAttempt<'a, 'a>, iter: &BtreeIter<'a>, wb: &m
 {
     let trans = t.trans();
 
-    trans.node_unlock_write(&mut trans.paths(), iter.path, 0);
+    trans.node_unlock_write(&mut trans.paths(), iter.path, Level::LEAF);
 
     t.set_journal_seq_to_pin(wb.journal_seq);
 
@@ -174,7 +174,7 @@ fn flush_one<'a>(
     }
 
     let path = &paths[iter.path];
-    let level = path.level() as usize;
+    let level = path.level().expect("a traversed path, at a node");
     let l = path.locked_btree_node(level).expect("a traversed path has its node");
     let mut old_u = Bkey::new();
     let old = path.l[level].iter.peek_all()
@@ -187,11 +187,11 @@ fn flush_one<'a>(
     }
 
     if !*write_locked {
-        trans.node_lock_write_prep(t, &mut paths.paths_and_updates(), iter.path, 0)?;
+        trans.node_lock_write_prep(t, &mut paths.paths_and_updates(), iter.path, Level::LEAF)?;
         *write_locked = true;
     }
 
-    let b = paths[iter.path].locked_btree_node(0).expect("a traversed path has its leaf");
+    let b = paths[iter.path].locked_btree_node(Level::LEAF).expect("a traversed path has its leaf");
     if !b.insert_fits(b.contents(), fs, usize::from(wb.k.k.u64s)) {
         *write_locked = false;
         drop(paths);
@@ -289,10 +289,10 @@ fn flush_sorted_range(
             let mut paths = trans.paths();
 
             if write_locked {
-                let leaf_end = paths[iter.path].locked_btree_node(0).expect("write locked").key().k.p;
+                let leaf_end = paths[iter.path].locked_btree_node(Level::LEAF).expect("write locked").key().k.p;
 
                 if k.k.k.p > leaf_end {
-                    trans.node_unlock_write(&mut paths, iter.path, 0);
+                    trans.node_unlock_write(&mut paths, iter.path, Level::LEAF);
                     write_locked = false;
                 }
             }
@@ -329,7 +329,7 @@ fn flush_sorted_range(
     }
 
     if write_locked {
-        trans.node_unlock_write(&mut trans.paths(), iter.path, 0);
+        trans.node_unlock_write(&mut trans.paths(), iter.path, Level::LEAF);
     }
 
     ret

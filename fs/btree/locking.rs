@@ -13,14 +13,14 @@ use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::key_cache::BkeyCached;
 use crate::btree::lock_graph::six_check_for_deadlock;
 use crate::btree::node::{BtreeNode, BtreeNodeFlags};
-use crate::btree::path::{btree_path_poison, BtreePath, NodePtr, PathIdx, PathNode, PathSnapshot,
-    Paths};
+use crate::btree::path::{btree_path_poison, level_into_bits, BtreePath, NodePtr, PathIdx, PathNode,
+    PathSnapshot, Paths};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::btree::trans::TRANSACTIONS_NR;
 use crate::c;
 use crate::debug::{params::debug_check_btree_locking, trace::{events, TraceEvent}};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree};
+use crate::format::{levels, BTREE_MAX_DEPTH, Bpos, Btree, Level};
 use crate::fs::Fs;
 use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, SixLockCount,
     SixLockInitFlags, SixLockType, SixLockWaiter};
@@ -175,7 +175,7 @@ impl BtreeTrans<'_> {
         (u32::from(idx) < TRANSACTIONS_NR).then(|| stats.get(idx.into()))
     }
 
-    pub(crate) fn lock_hold_time_update(&self, path: &BtreePath, level: usize) {
+    pub(crate) fn lock_hold_time_update(&self, path: &BtreePath, level: Level) {
         #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
         if let Some(s) = self.fn_time_stats(&self.fs().btree.trans.lock_hold_times) {
             s.update_at(path.l[level].lock_taken_time, local_clock());
@@ -252,7 +252,7 @@ pub(crate) fn btree_node_pos(b: &BtreeBkeyCachedCommon) -> Bpos {
 }
 
 struct GetLocksFail {
-    l:    usize,
+    l:    Level,
     /// the node, and its lock's seq and counts when it failed - the level
     /// loses its node right after - or why there was none
     node: Result<Option<(NonNull<BtreeBkeyCachedCommon>, u32, SixLockCount)>, BchError>,
@@ -269,7 +269,7 @@ fn write_unlock_seq(lock: &SixLock) -> Option<u32> {
 impl BtreeTrans<'_> {
     /// How the transaction's paths - but @skip - hold @b, at @level.
     pub(crate) fn node_lock_counts(&self, paths: &Paths<'_>, skip: Option<PathIdx>,
-                                   b: NonNull<BtreeBkeyCachedCommon>, level: usize) -> SixLockCount {
+                                   b: NonNull<BtreeBkeyCachedCommon>, level: Level) -> SixLockCount {
         let mut ret = SixLockCount::default();
 
         for i in self.path_idxs().filter(|&i| Some(i) != skip) {
@@ -289,13 +289,13 @@ impl BtreeTrans<'_> {
      * succeed:
      */
     #[inline(never)]
-    pub(crate) fn node_unlock_write(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) {
+    pub(crate) fn node_unlock_write(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) {
         self.node_unlock_write_inlined(paths, idx, level)
     }
 
     /// node_unlock_write(), for the commit's hot path.
     #[inline(always)]
-    pub(crate) fn node_unlock_write_inlined(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) {
+    pub(crate) fn node_unlock_write_inlined(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) {
         let (b, seq) = {
             let path = &paths[idx];
             ebug_assert!(path.locked_node(level).is_some() && path.write_locked(level),
@@ -312,7 +312,7 @@ impl BtreeTrans<'_> {
     /// The lock seqs of the paths that have @b at @level, as of @seq, advanced
     /// as its write lock goes: none if it's held for write again inside.
     #[inline]
-    fn node_write_unlock_seqs(&self, paths: &mut Paths<'_>, b: *const BtreeBkeyCachedCommon, level: usize,
+    fn node_write_unlock_seqs(&self, paths: &mut Paths<'_>, b: *const BtreeBkeyCachedCommon, level: Level,
                               seq: Option<u32>) {
         let Some(seq) = seq else { return };
 
@@ -324,8 +324,7 @@ impl BtreeTrans<'_> {
         }
     }
 
-    pub(crate) fn node_unlock(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) {
-        ebug_assert!(level < BTREE_MAX_DEPTH as usize, "unlocking level {level}");
+    pub(crate) fn node_unlock(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) {
 
         if paths[idx].write_locked(level) {
             self.node_unlock_write(paths, idx, level);
@@ -338,8 +337,8 @@ impl BtreeTrans<'_> {
     }
 
     pub(crate) fn path_unlock(&self, paths: &mut Paths<'_>, idx: PathIdx) {
-        while paths[idx].nodes_locked != 0 {
-            self.node_unlock(paths, idx, paths[idx].lowest_level_locked());
+        while let Some(l) = paths[idx].lowest_level_locked() {
+            self.node_unlock(paths, idx, l);
         }
     }
 
@@ -349,7 +348,7 @@ impl BtreeTrans<'_> {
      * Lock a btree node if we already have it locked on one of our linked
      * iterators:
      */
-    fn node_lock_holder(&self, paths: &Paths<'_>, idx: PathIdx, b: *const BtreeBkeyCachedCommon, level: usize,
+    fn node_lock_holder(&self, paths: &Paths<'_>, idx: PathIdx, b: *const BtreeBkeyCachedCommon, level: Level,
                         want: SixLockType) -> Option<PathIdx> {
         self.path_idxs().find(|&i| {
             i != idx && paths[i].l[level].b.is(b) && paths[i].locked_type(level) as i32 >= want as i32
@@ -358,7 +357,7 @@ impl BtreeTrans<'_> {
 
     /// Path @idx's level, locked as @want by another hold on @b from a path of
     /// ours that has it: what the level held before dropped.
-    fn level_lock_from(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize, b: *const BtreeBkeyCachedCommon,
+    fn level_lock_from(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level, b: *const BtreeBkeyCachedCommon,
                        want: SixLockType) -> bool {
         let Some(i) = self.node_lock_holder(paths, idx, b, level, want) else { return false };
         let (src, dst) = paths.pair(i, idx);
@@ -374,7 +373,7 @@ impl BtreeTrans<'_> {
 
     /// level_lock_from(), of the level's own node, if its lock seq says it's
     /// still the path's.
-    fn level_relock_from(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize, want: SixLockType) -> bool {
+    fn level_relock_from(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level, want: SixLockType) -> bool {
         let b = paths[idx].l[level].b.as_ptr();
         paths[idx].lock_seq_matches(level) && self.level_lock_from(paths, idx, level, b, want)
     }
@@ -418,8 +417,7 @@ impl BtreeTrans<'_> {
     }
 
     pub(crate) fn node_lock<'b>(&self, paths: &Paths<'_>, idx: PathIdx, b: &'b BtreeBkeyCachedCommon,
-                                level: usize, ty: SixLockType) -> Result<SixHold<'b>, BchError> {
-        ebug_assert!(level < BTREE_MAX_DEPTH as usize, "locking level {level}");
+                                level: Level, ty: SixLockType) -> Result<SixHold<'b>, BchError> {
         self.verify_not_unlocked_or_in_restart();
 
         match b.lock.try_lock_as(ty) {
@@ -431,7 +429,7 @@ impl BtreeTrans<'_> {
     /// @b's lock, past the trylock: another hold from a path of ours that has
     /// it, or waited for.
     fn node_lock_slowpath<'b>(&self, paths: &Paths<'_>, idx: PathIdx, b: &'b BtreeBkeyCachedCommon,
-                              level: usize, ty: SixLockType) -> Result<SixHold<'b>, BchError> {
+                              level: Level, ty: SixLockType) -> Result<SixHold<'b>, BchError> {
         match self.node_lock_holder(paths, idx, b, level, ty).and_then(|i| paths[i].hold(level)) {
             Some((_, held)) => Ok(held.increment_on(&b.lock, ty)),
             None => self.node_lock_contended(b, ty, paths[idx].ip_allocated()),
@@ -455,7 +453,7 @@ impl BtreeTrans<'_> {
 
     /// Path @idx's node at @level, which it holds for intent, for write too:
     #[inline]
-    pub(crate) fn node_lock_write(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize)
+    pub(crate) fn node_lock_write(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level)
         -> Result<(), BchError>
     {
         self.node_lock_write_may_fail(paths, idx, level, false)
@@ -463,11 +461,11 @@ impl BtreeTrans<'_> {
 
     /// node_lock_write(), for a caller that can't take a restart: the cycle
     /// detector waits rather than fail it.
-    pub(crate) fn node_lock_write_nofail(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) {
+    pub(crate) fn node_lock_write_nofail(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) {
         self.node_lock_write_may_fail(paths, idx, level, true).expect("a write lock that may not fail, failed");
     }
 
-    fn node_lock_write_may_fail(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize, lock_may_not_fail: bool)
+    fn node_lock_write_may_fail(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level, lock_may_not_fail: bool)
         -> Result<(), BchError>
     {
         self.node_lock_write_at(paths, idx, level, lock_may_not_fail, crate::ret_ip!())
@@ -477,7 +475,7 @@ impl BtreeTrans<'_> {
     /// _RET_IP_. The level's marked write locked from before the lock's had to
     /// when it is, or it's marked intent again on failure - and only here.
     #[inline(always)]
-    pub(in crate::btree) fn node_lock_write_at(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize,
+    pub(in crate::btree) fn node_lock_write_at(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
                                                lock_may_not_fail: bool, ip: usize) -> Result<(), BchError> {
         /*
          * six locks are unfair, and read locks block while a thread wants a
@@ -493,7 +491,7 @@ impl BtreeTrans<'_> {
 
     /// The wait for a write lock BtreePath::try_lock_write() didn't get.
     #[inline(never)]
-    fn node_lock_write_wait(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize,
+    fn node_lock_write_wait(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
                             lock_may_not_fail: bool, ip: usize) -> Result<(), BchError> {
         self.locking_hash_val.set(0);
         self.locking_root_id.set(Btree(u32::MAX));
@@ -543,14 +541,13 @@ impl BtreeTrans<'_> {
      */
     pub(crate) fn node_lock_with_path(&self, paths: &mut Paths<'_>, b: &BtreeBkeyCachedCommon, ty: SixLockType,
                                       hash_val: u64) -> Result<PathIdx, BchError> {
-        let path_idx = self.path_get_unlocked_mut(paths, Btree(b.btree_id.get().into()), b.level.get().into(), btree_node_pos(b),
+        let path_idx = self.path_get_unlocked_mut(paths, Btree(b.btree_id.get().into()), b.level(), btree_node_pos(b),
                                                   b.cached, crate::ret_ip!());
 
         self.locking_hash_val.set(hash_val);
         self.locking_root_id.set(Btree(u32::MAX));
 
-        let level = b.level.get() as usize;
-        ebug_assert!(level < BTREE_MAX_DEPTH as usize, "locking level {level}");
+        let level = b.level();
         self.verify_not_unlocked_or_in_restart();
 
         let held = match b.lock.try_lock_as(ty) {
@@ -567,7 +564,7 @@ impl BtreeTrans<'_> {
 
         // reread, now it's ours: freed and reused before we got it, @b is at
         // its new level
-        let level = b.level.get() as usize;
+        let level = b.level();
         if let Some(held) = held {
             paths[path_idx].put_level(level, b, held);
         }
@@ -587,7 +584,7 @@ impl BtreeTrans<'_> {
             let idx = self.node_lock_with_path(&mut paths, b, ty, hash_val)?;
             let ret = f(&mut paths, idx);
 
-            self.node_unlock(&mut paths, idx, b.level.get().into());
+            self.node_unlock(&mut paths, idx, b.level());
             self.path_put(&mut paths, idx, true);
             ret
         })
@@ -620,24 +617,20 @@ impl BtreeTrans<'_> {
     /// With @restart, a failure restarts the transaction with it.
     fn path_get_locks(&self, paths: &mut Paths<'_>, idx: PathIdx, upgrade: bool,
                       restart: Option<Errcode>) -> Result<(), GetLocksFail> {
-        for l in paths[idx].level() as usize.. {
-            if paths[idx].node(l).is_null() {
-                break;
-            }
+        let mut level = paths[idx].level();
 
+        while let Some(l) = level && !paths[idx].node(l).is_null() {
             if !(if upgrade { self.node_upgrade(paths, idx, l) } else { self.node_relock(paths, idx, l) }) {
                 return Err(self.path_get_locks_err(paths, idx, l, upgrade, restart));
             }
 
-            if l + 1 >= paths[idx].locks_want() as usize {
-                break;
-            }
+            level = l.parent().filter(|l| l.get() < paths[idx].locks_want());
         }
 
         Ok(())
     }
 
-    fn path_get_locks_err(&self, paths: &mut Paths<'_>, idx: PathIdx, l: usize, upgrade: bool,
+    fn path_get_locks_err(&self, paths: &mut Paths<'_>, idx: PathIdx, l: Level, upgrade: bool,
                           restart: Option<Errcode>) -> GetLocksFail {
         let path = &paths[idx];
         let f = GetLocksFail {
@@ -655,7 +648,7 @@ impl BtreeTrans<'_> {
             let _ = self.restart(e);
         } else if paths[idx].should_be_locked() && self.restarted().is_none() {
             if upgrade {
-                paths[idx].bits.set_locks_want(l as u8);
+                paths[idx].bits.set_locks_want(l.get());
             }
             return f;
         }
@@ -672,14 +665,14 @@ impl BtreeTrans<'_> {
         } else {
             Errcode::no_btree_node_relock
         };
-        for level in &mut paths[idx].l[..=l] {
-            level.b = NodePtr::err(err.into());
+        for level in levels().filter(|&level| level <= l) {
+            paths[idx].l[level].b = NodePtr::err(err.into());
         }
 
         f
     }
 
-    pub(crate) fn node_relock(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) -> bool {
+    pub(crate) fn node_relock(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) -> bool {
         let path = &mut paths[idx];
         ebug_assert!(!(path.locked(level) && !path.write_locked(level) &&
                               path.locked_type(level) as i32 != path.lock_want_six(level) as i32),
@@ -689,7 +682,7 @@ impl BtreeTrans<'_> {
             (path.l[level].b.is_node() && self.node_relock_slowpath(paths, idx, level, true))
     }
 
-    pub(crate) fn node_relock_notrace(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) -> bool {
+    pub(crate) fn node_relock_notrace(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) -> bool {
         let path = &paths[idx];
         ebug_assert!(!(path.locked(level) && path.locked_type_nowrite(level) as i32 != path.lock_want_six(level) as i32),
                      "relocking level {level}: held lock isn't the one wanted");
@@ -698,7 +691,7 @@ impl BtreeTrans<'_> {
             (path.l[level].b.is_node() && self.node_relock_slowpath(paths, idx, level, false))
     }
 
-    pub(crate) fn node_relock_slowpath(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize, trace: bool) -> bool {
+    pub(crate) fn node_relock_slowpath(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level, trace: bool) -> bool {
         let want = paths[idx].lock_want_six(level);
 
         let relocked = !race_fault() && {
@@ -710,7 +703,7 @@ impl BtreeTrans<'_> {
             let path = &mut paths[idx];
             /* a matching seq must mean the node is still the one we had: */
             let b = path.locked_node(level).expect("a relocked level has its node");
-            ebug_assert!(u32::from(b.btree_id.get()) == path.btree_id().0 && b.level.get() as usize == level,
+            ebug_assert!(u32::from(b.btree_id.get()) == path.btree_id().0 && b.level() == level,
                                 "relocked a node that isn't the path's");
             path.lock_taken(level);
             return true;
@@ -727,7 +720,7 @@ impl BtreeTrans<'_> {
 
     /* upgrade */
 
-    pub(crate) fn node_upgrade(&self, paths: &mut Paths<'_>, idx: PathIdx, level: usize) -> bool {
+    pub(crate) fn node_upgrade(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level) -> bool {
         use BtreeNodeLockedType::*;
 
         let path = &mut paths[idx];
@@ -804,7 +797,7 @@ impl BtreeTrans<'_> {
 
     pub(crate) fn path_set_should_be_locked(&self, paths: &mut Paths<'_>, idx: PathIdx) {
         let path = &mut paths[idx];
-        ebug_assert!(path.locked(path.level() as usize));
+        ebug_assert!(path.locked(path.level()));
 
         if !path.should_be_locked() {
             path.bits.set_should_be_locked(true);
@@ -941,13 +934,12 @@ impl BtreeTrans<'_> {
 
         path.bits.set_locks_want(new_locks_want as u8);
 
-        while paths[idx].nodes_locked != 0 {
+        while let Some(l) = paths[idx].highest_level_locked() {
             let path = &mut paths[idx];
-            let l = path.highest_level_locked();
-            if l < path.locks_want() as usize {
+            if l.get() < path.locks_want() {
                 break;
             }
-            if l <= path.level() as usize {
+            if path.level().is_none_or(|p| l <= p) {
                 path.downgrade_level(l);
                 break;
             }
@@ -965,13 +957,13 @@ impl BtreeTrans<'_> {
 
     pub(crate) fn path_downgrade(&self, paths: &mut Paths<'_>, idx: PathIdx) {
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
-            crate::warn_once!(paths[idx].l[0].b == btree_path_poison(), self.fs(),
+            crate::warn_once!(paths[idx].l[Level::LEAF].b == btree_path_poison(), self.fs(),
                               "{}: btree path {:x} outlived trans->paths ({:x})",
                               self.fn_name(), ptr::from_ref(&paths[idx]).addr(), paths.as_ptr().addr());
         }
 
         let path = &mut paths[idx];
-        let new_locks_want = path.level() as usize + (path.intent_ref != 0) as usize;
+        let new_locks_want = usize::from(level_into_bits(path.level())) + (path.intent_ref != 0) as usize;
 
         if path.locks_want() as usize > new_locks_want {
             self.path_downgrade_to(paths, idx, new_locks_want);
@@ -1110,8 +1102,8 @@ impl BtreeTrans<'_> {
 
         for i in self.path_idxs() {
             let path = &mut paths[i];
-            if path.cached() && !path.locked(0) {
-                path.l[0].b = NodePtr::err(Errcode::no_btree_node_srcu_reset.into());
+            if path.cached() && !path.locked(Level::LEAF) {
+                path.l[Level::LEAF].b = NodePtr::err(Errcode::no_btree_node_srcu_reset.into());
             }
         }
 
@@ -1257,7 +1249,7 @@ impl BtreeTrans<'_> {
 
     pub(crate) fn unlock_write(&self, paths: &mut Paths<'_>) {
         for i in self.path_idxs() {
-            for l in 0..BTREE_MAX_DEPTH as usize {
+            for l in levels() {
                 if paths[i].write_locked(l) {
                     self.node_unlock_write(paths, i, l);
                 }
@@ -1301,13 +1293,13 @@ impl BtreeTrans<'_> {
              * there is no node at path->level, which generally means we were
              * iterating over all nodes and got to the end of the btree
              */
-            assert!(path.node(path.level() as usize).is_null() ||
+            assert!(path.node(path.level()).is_null() ||
                     !(path.should_be_locked() && self.locked() && self.restarted().is_none()),
                     "path that should be locked has nothing locked, in a locked transaction");
             return;
         }
 
-        for l in 0..BTREE_MAX_DEPTH as usize {
+        for l in levels() {
             let want = path.lock_want(l);
             let have = path.locked_type_nowrite(l);
 
@@ -1362,6 +1354,11 @@ impl BtreeBkeyCachedCommon {
                 Ok(())
             })
         }
+    }
+
+    // XXX: Volatile<Level>, once Level is NoUninit
+    pub fn level(&self) -> Level {
+        Level::new(self.level.get()).expect("a node's level")
     }
 }
 

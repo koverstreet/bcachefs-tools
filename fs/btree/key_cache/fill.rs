@@ -14,13 +14,14 @@ use crate::c;
 use crate::data_structures::cuckoo::Entry;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
+use crate::format::Level;
 use crate::locking::{six::{SixHold, SixLockType::SIX_LOCK_read}, MemallocFlags};
 use crate::prt;
 
 impl BtreeTrans<'_> {
     fn btree_path_cached_set(&self, paths: &mut Paths<'_>, idx: PathIdx, ck: &BkeyCached, held: SixHold<'_>) {
-        paths[idx].put_level(0, &ck.c, held);
-        paths[idx].lock_taken(0);
+        paths[idx].put_level(Level::LEAF, &ck.c, held);
+        paths[idx].lock_taken(Level::LEAF);
     }
 
     /// Whether it made one: false if it raced with another fill.
@@ -70,7 +71,7 @@ impl BtreeTrans<'_> {
 
         let ret = (|| {
             if key_u64s > ck.contents().key_room() {
-                paths[ck_path].mark_locked_noreset(0, BTREE_NODE_UNLOCKED);
+                paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
 
                 let new_k = match t.allocate_dropping_locks_in(paths, || {
                     key_buf(key_u64s).ok_or(BchError::from(Errcode::ENOMEM_btree_key_cache_fill))
@@ -88,7 +89,7 @@ impl BtreeTrans<'_> {
                 ck.contents_mut().k = Some(new_k);
             }
 
-            paths[ck_path].mark_locked_noreset(0, BTREE_NODE_UNLOCKED);
+            paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
             t.allocate_dropping_locks_in(paths, || bc.bkey_cached_keys_add(&mut ck))?;
             t.allocate_dropping_locks_in(paths, || {
                 bc.table.make_room().map_err(|_| BchError::from(Errcode::ENOMEM_btree_key_cache_insert))
@@ -96,7 +97,7 @@ impl BtreeTrans<'_> {
 
             ck.contents_mut().set_key(k);
 
-            let level = paths[path].level() as usize;
+            let level = paths[path].level().expect("a key cache fill's btree path, at its node");
             self.node_lock_write(paths, path, level)?;
 
             let ret = {
@@ -119,7 +120,7 @@ impl BtreeTrans<'_> {
             let (ck, held) = ck.into_parts();
             let intent = held.downgrade();
 
-            let lock_want = paths[ck_path].lock_want_six(0);
+            let lock_want = paths[ck_path].lock_want_six(Level::LEAF);
             let held = if lock_want == SIX_LOCK_read { intent.downgrade() } else { intent };
             self.btree_path_cached_set(paths, ck_path, ck, held);
             return Ok(true);
@@ -127,7 +128,7 @@ impl BtreeTrans<'_> {
 
         ck.ck.node().listed.unlist();
         bc.bkey_cached_free(self, ck);
-        paths[ck_path].mark_locked_noreset(0, BTREE_NODE_UNLOCKED);
+        paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
 
         ret
     }
@@ -138,7 +139,7 @@ impl BtreeTrans<'_> {
                             flags: BtreeIterFlags) -> Result<bool, BchError>
     {
         if flags.contains(BtreeIterFlags::CACHED_NOFILL) {
-            paths[ck_path].l[0].b = NodePtr::null();
+            paths[ck_path].l[Level::LEAF].b = NodePtr::null();
             return Ok(true);
         }
 
@@ -200,9 +201,9 @@ impl BtreeTrans<'_> {
 
             ebug_assert!(ck.c.cached);
 
-            let lock_want = paths[idx].lock_want_six(0);
+            let lock_want = paths[idx].lock_want_six(Level::LEAF);
 
-            let held = self.node_lock(paths, idx, &ck.c, 0, lock_want)?;
+            let held = self.node_lock(paths, idx, &ck.c, Level::LEAF, lock_want)?;
 
             if ck.key.get() != (BkeyCachedKey { btree_id: btree.0, pos }) {
                 drop(held);
@@ -221,7 +222,7 @@ impl BtreeTrans<'_> {
     pub(crate) fn btree_path_traverse_cached(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
                                              flags: BtreeIterFlags) -> Result<(), BchError>
     {
-        ebug_assert!(paths[idx].level() == 0);
+        ebug_assert!(paths[idx].level() == Some(Level::LEAF));
 
         let ret = loop {
             match self.btree_path_traverse_cached_fast(paths, idx) {
@@ -237,11 +238,11 @@ impl BtreeTrans<'_> {
 
         match ret {
             Err(e) if !e.matches(Errcode::transaction_restart) => {
-                self.node_unlock(paths, idx, 0);
-                paths[idx].l[0].b = NodePtr::err(e);
+                self.node_unlock(paths, idx, Level::LEAF);
+                paths[idx].l[Level::LEAF].b = NodePtr::err(e);
             }
             Ok(()) if !flags.contains(BtreeIterFlags::CACHED_NOFILL) => {
-                assert!(paths[idx].locked(0), "a cached path traversed with no lock");
+                assert!(paths[idx].locked(Level::LEAF), "a cached path traversed with no lock");
             }
             _ => {}
         }

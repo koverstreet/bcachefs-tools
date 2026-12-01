@@ -294,7 +294,7 @@ fn new_node_keys_set(t: &TransAttempt<'_, '_>, u: &BtreeUpdate, commit_lock: &mu
     let new_nodes = u.new_nodes_locked(commit_lock);
 
     for (iter, i) in key_changed {
-        let (idx, level) = (iter.raw.path, usize::from(paths[iter.raw.path].level()));
+        let (idx, level) = (iter.raw.path, paths[iter.raw.path].level().expect("a new node, its path at it"));
         trans.node_lock_write_nofail(&mut paths, idx, level);
         paths[idx].locked_btree_node_mut(level).expect("a new node, write locked").set_key(&*new_nodes[*i].key);
         trans.node_unlock_write(&mut paths, idx, level);
@@ -480,7 +480,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
          * its level is read once it's locked.
          */
         let _ = trans.node_locked_do(&b.c, SIX_LOCK_intent, 0, |paths, idx| {
-            let level = usize::from(b.c.level.get());
+            let level = b.c.level();
             trans.node_lock_write(paths, idx, level)?;
 
             let pending = slot != b.flags.write_idx();
@@ -552,7 +552,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
          * write kicked.
          */
         let _ = trans.node_locked_do(&b.c, SIX_LOCK_read, 0, |paths, idx| {
-            node_write_if_need(&trans, paths, idx, b.c.level.get().into());
+            node_write_if_need(&trans, paths, idx, b.c.level());
             Ok(())
         });
     }

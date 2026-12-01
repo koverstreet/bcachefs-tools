@@ -17,7 +17,7 @@ use crate::btree::bkey::{BkeyI, BkeyV};
 use crate::btree::cache::OwnedNode;
 use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitOpts, TransAttempt, Watermark};
 use crate::btree::node::{BtreeNode, NodeKey};
-use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
+use crate::btree::path::{level_into_bits, LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
 use crate::btree::FsBtree;
 use crate::c;
@@ -29,7 +29,7 @@ use crate::data_structures::fifo::FifoRead;
 use crate::data_structures::list::ListLinks;
 use crate::data_structures::ref_cell::RefCell;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree, Deleted, JSET_KEYS_U64s, JsetEntryType,
+use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree, Deleted, JSET_KEYS_U64s, JsetEntryType, Level,
     REPLICAS_MAX};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::{entries::{EntryWriter, NoRoom}, journal::JournalFlag, pins::Pin};
@@ -588,7 +588,7 @@ impl<'u> NewNode<'u> {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct TakenNode {
     pub(crate) path:  PathIdx,
-    pub(crate) level: usize,
+    pub(crate) level: Level,
 }
 
 struct Taken {
@@ -621,7 +621,7 @@ impl Drop for NewNode<'_> {
 impl<'t> InteriorUpdate<'t> {
     /// An update for @path's node at @level, its reserve the worst case: every
     /// level above splitting, up to a new root.
-    pub(crate) fn start(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level: usize,
+    pub(crate) fn start(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                         opts: StartOpts) -> Result<Self, BchError> {
         let ip = crate::ret_ip!();
         let trans = t.trans();
@@ -662,7 +662,7 @@ impl<'t> InteriorUpdate<'t> {
     /// leaf level and above. Not inlined: its initializer's copies aren't
     /// needed in the frame the reserve allocates under.
     #[inline(never)]
-    fn start_in(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level_start: usize,
+    fn start_in(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level_start: Level,
                 StartOpts { mut split, target: _, mut commit, write: _, new_key_u64s, range }: StartOpts,
                 ip_started: usize) -> Result<(Self, [usize; 2]), BchError>
     {
@@ -712,18 +712,17 @@ impl<'t> InteriorUpdate<'t> {
         }
 
         let mut nr_nodes = [0usize; 2];
-        let mut level_end = level_start;
-        loop {
-            nr_nodes[usize::from(level_end != 0)] += 1 + usize::from(split);
-            level_end += 1;
+        let mut level = level_start;
+        let level_end = loop {
+            nr_nodes[usize::from(level != Level::LEAF)] += 1 + usize::from(split);
 
-            trans.path_upgrade(paths, path, level_end + 1, crate::ret_ip!())?;
+            trans.path_upgrade(paths, path, usize::from(level) + 2, crate::ret_ip!())?;
 
-            let Some(b) = paths[path].locked_btree_node(level_end) else {
+            let above = level.parent();
+            let Some(b) = paths[path].locked_btree_node(above) else {
                 /* Allocating new root? */
                 nr_nodes[1] += usize::from(split);
-                level_end = BTREE_MAX_DEPTH as usize;
-                break;
+                break None;
             };
 
             /*
@@ -731,11 +730,12 @@ impl<'t> InteriorUpdate<'t> {
              * split at prior level - it might have been a merge instead:
              */
             if b.insert_fits(b.contents(), fs, BKEY_BTREE_PTR_U64s_MAX * 2) {
-                break;
+                break above;
             }
 
             split = usize::from(b.contents().nr.live_u64s) > split_merge::split_threshold(fs);
-        }
+            level = b.c.level();
+        };
 
         // the update lives while the filesystem does: being on the live list is
         // its ref on it
@@ -766,8 +766,8 @@ impl<'t> InteriorUpdate<'t> {
             ip_started,
             flags:        commit,
             btree,
-            level_start:  level_start as u8,
-            level_end:    AtomicU8::new(level_end as u8),
+            level_start:  level_start.get(),
+            level_end:    AtomicU8::new(level_into_bits(level_end)),
             node,
             new_key_u64s,
             pending:      AtomicU32::new(1),
@@ -861,7 +861,7 @@ impl<'t> InteriorUpdate<'t> {
 
     /// The pointer at @pos to a node at @level deleted from the parent, and
     /// the deletion journalled with the update.
-    pub(crate) fn unlink(&self, pos: Bpos, level: usize) {
+    pub(crate) fn unlink(&self, pos: Bpos, level: Level) {
         let delete = BkeyI::<Deleted>::at(pos);
         let delete = delete.as_ref();
 
@@ -869,7 +869,7 @@ impl<'t> InteriorUpdate<'t> {
 
         let mut key = NodeKey::default();
         key.set_key(delete);
-        self.push_new_node(NewPointer { level: level as u8, key, to: Pointee::Deleted });
+        self.push_new_node(NewPointer { level: level.get(), key, to: Pointee::Deleted });
     }
 
     /// The parent keys that go in @n inserted into it, @path's at its level.
@@ -880,7 +880,7 @@ impl<'t> InteriorUpdate<'t> {
 
     /// The parent keys that go in the node path @path holds at @level inserted
     /// into it from the path's iterator there.
-    fn insert_parent_keys_at(&self, paths: &mut Paths<'_>, path: PathIdx, level: usize) -> Result<(), BchError> {
+    fn insert_parent_keys_at(&self, paths: &mut Paths<'_>, path: PathIdx, level: Level) -> Result<(), BchError> {
         let node_iter = paths[path].l[level].iter;
         split_merge::insert_keys_interior(self.t, paths, path, level, node_iter,
                                           &mut self.owned.borrow_mut().parent_keys)
@@ -894,15 +894,15 @@ impl<'t> InteriorUpdate<'t> {
     /// What link() added, inserted into @path's node above @level - splitting
     /// it, and up, if it doesn't fit.
     pub(crate) fn insert_into_parent(&self, paths: &mut Paths<'_>, path: PathIdx,
-                                     level: usize) -> Result<(), BchError> {
-        split_merge::insert_node(self, paths, path, level + 1)
+                                     level: Level) -> Result<(), BchError> {
+        split_merge::insert_node(self, paths, path, level.parent().expect("a node with a parent"))
     }
 
     /// The nodes at @level of paths @old swapped for @new, linked in: the old
     /// nodes freed in memory before the new are visible to the transaction's
     /// other paths, so nothing relocks an old node and sees what the new one
     /// replaced. @new in the order they're written.
-    pub(crate) fn replace(&self, paths: &mut Paths<'_>, level: usize, old: &[PathIdx], new: &[TakenNode]) {
+    pub(crate) fn replace(&self, paths: &mut Paths<'_>, level: Level, old: &[PathIdx], new: &[TakenNode]) {
         let fs = self.fs();
         let mut freed: ArrayVec<*const BtreeNode, UPDATE_NODES_MAX> = ArrayVec::new();
         for &idx in old {

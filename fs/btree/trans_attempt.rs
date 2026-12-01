@@ -862,7 +862,6 @@ impl<'a, 't> TransAttempt<'a, 't> {
     {
         let trans = self.trans();
         let fs = self.fs();
-        let lvl = level as usize;
 
         let mut iter = BtreeNodeIter::new(self, btree, key.k().p, level + 1, level, BtreeIterFlags::INTENT);
         if iter.peek(self)?.is_none() {
@@ -871,6 +870,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
         let idx = iter.raw.path;
         let mut paths = trans.paths();
+        let lvl = paths[idx].level().expect("a node peeked, its path at it");
 
         trans.node_lock_write_prep(self, &mut paths.paths_and_updates(), idx, lvl)?;
 
@@ -919,7 +919,9 @@ impl<'a, 't> TransAttempt<'a, 't> {
         }
 
         let idx = iter.raw.path;
-        node_write_trans(trans, &mut trans.paths(), idx, level as usize, BtreeWriteType::interior, BtreeWriteFlags::empty());
+        let mut paths = trans.paths();
+        let level = paths[idx].level().expect("a node peeked, its path at it");
+        node_write_trans(trans, &mut paths, idx, level, BtreeWriteType::interior, BtreeWriteFlags::empty());
         Ok(())
     }
 

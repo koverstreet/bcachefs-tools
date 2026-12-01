@@ -98,9 +98,10 @@ impl Op {
         if self.op == AsyncBtreeOp::Rewrite {
             t.btree_node_rewrite(iter.iter(), b, 0, CommitOpts::new(), WriteFlags::empty())
         } else {
-            let trans = t.trans();
-            foreground_maybe_merge(t, &mut trans.paths(), iter.iter().path, level as usize,
-                                   CommitOpts::new(), None)
+            let mut paths = t.trans().paths();
+            let path = iter.iter().path;
+            let level = paths[path].level().expect("a node peeked, its path at it");
+            foreground_maybe_merge(t, &mut paths, path, level, CommitOpts::new(), None)
         }
     }
 }

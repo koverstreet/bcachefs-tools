@@ -24,7 +24,7 @@ use crate::data::{durability::BkeyVDurability, extents::{cut_back_s, cut_front_s
 use crate::data_structures::dst_room::DstRoom;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Bpos, Btree, BtreeFlags, Deleted, JsetEntry, JsetEntryType,
+use crate::format::{Bkey, BkeyType, Bpos, Btree, BtreeFlags, Deleted, JsetEntry, JsetEntryType, Level,
     MetadataVersion, Set, Val};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
@@ -49,7 +49,7 @@ nest! {
         #>[bitfield(u16)]
         pub bits: pub struct BtreeInsertEntryBits {
             #[bits(8)] pub btree_id: Btree,
-            level:                     u3,
+            #[bits(3)] level:          Level,
             cached:                    bool,
             insert_trigger_run:        bool,
             overwrite_trigger_run:     bool,
@@ -111,17 +111,17 @@ impl<V: ?Sized> From<&mut TransBkey<'_, '_, V>> for QueuedKey {
 
 impl BtreeInsertEntry {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(key: QueuedKey, path: PathIdx, btree: Btree, level: u32, cached: bool,
+    pub(crate) fn new(key: QueuedKey, path: PathIdx, btree: Btree, level: Level, cached: bool,
                       flags: u32, ip: usize) -> Self {
         let mut bits = BtreeInsertEntryBits::default();
         bits.set_btree_id(btree);
-        bits.set_level(level as u8);
+        bits.set_level(level);
         bits.set_cached(cached);
 
         BtreeInsertEntry {
             flags,
             sort_order:     btree.trigger_order(),
-            bkey_type:      BtreeNodeType::of(level, btree).0 as u8,
+            bkey_type:      BtreeNodeType::of(level.into(), btree).0 as u8,
             bits,
             old_btree_u64s: 0,
             k_buf_u64s:     key.buf_u64s,
@@ -949,7 +949,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
          */
         let path = &paths[path_idx];
         if !flags.contains(UpdateTriggerFlags::KEY_CACHE_RECLAIM) &&
-           !path.cached() && path.level() == 0 && btree_id_cached(path.btree_id()) {
+           !path.cached() && path.level() == Some(Level::LEAF) && btree_id_cached(path.btree_id()) {
             self.update_get_key_cache(&mut paths, iter)?;
 
             path_idx = iter.key_cache_path.get();
@@ -983,7 +983,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         let t = self.trans();
 
         let path = &paths[path_idx];
-        let (btree, level) = (path.btree_id(), u32::from(path.level()));
+        let (btree, level) = (path.btree_id(), path.level().expect("an update's path, at a node"));
         let n = BtreeInsertEntry::new(key, path_idx, btree, level, path.cached(), flags.bits(), ip);
         let k_p = n.key().k.p;
 
@@ -992,7 +992,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
                      "{} updates queued, and {} paths", t.nr_updates.get(), t.nr_paths.get());
         ebug_assert!(k_p == path.pos, "update at {k_p}, path at {}", path.pos);
 
-        t.set_has_interior_updates(t.has_interior_updates() || path.level() != 0);
+        t.set_has_interior_updates(t.has_interior_updates() || level != Level::LEAF);
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             for w in paths.updates().windows(2) {
@@ -1039,7 +1039,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             u.old_btree_u64s = if !old_k.key_type().is_deleted() { old_k.u64s } else { 0 };
 
             if let Some(jk) = self.journal_keys() {
-                if let Some(j_k) = journal_overlay::peek_slot(jk, btree, level, k_p) {
+                if let Some(j_k) = journal_overlay::peek_slot(jk, btree, level.into(), k_p) {
                     u.old_k = j_k.k;
                     u.old_v = (&raw const j_k.v).cast();
                 }
@@ -1105,7 +1105,8 @@ impl<'a, 't> TransAttempt<'a, 't> {
             let intent = iter.flags & BtreeIterFlags::INTENT.bits() != 0;
             if iter.key_cache_path.get() == 0 {
                 let flags = if intent { BtreeIterFlags::INTENT } else { BtreeIterFlags::empty() } | BtreeIterFlags::CACHED;
-                iter.key_cache_path.set(t.path_get(paths, iter.btree(), iter.pos(), 1, 0, flags, crate::ret_ip!()));
+                iter.key_cache_path.set(t.path_get(paths, iter.btree(), iter.pos(), 1, Some(Level::LEAF), flags,
+                                                   crate::ret_ip!()));
             }
 
             iter.key_cache_path.set(t.path_set_pos(paths, iter.key_cache_path.get(), iter.pos(), intent,

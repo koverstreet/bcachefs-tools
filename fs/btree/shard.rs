@@ -8,7 +8,7 @@ use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitOpts, TransAttempt
 use crate::btree::node::{BtreeNode, NodeContents};
 use crate::c;
 use crate::errcode::BchError;
-use crate::format::{Bpos, Btree};
+use crate::format::{Bpos, Btree, Level};
 use crate::fs::Fs;
 use crate::util::refcount::TryRefcount;
 use crate::{btree_trans, message, prt};
@@ -143,7 +143,7 @@ fn split_at_shard_boundary(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos) ->
     let path = iter.iter().path;
 
     let mut paths = t.trans().paths();
-    let b = paths[path].locked_btree_node(0).expect("the leaf its iterator traversed to");
+    let b = paths[path].locked_btree_node(Level::LEAF).expect("the leaf its iterator traversed to");
     let pivot = b.shard_pivot(b.contents(), t.fs());
     if pivot == POS_MIN || pivot == b.key().k.p {
         return Ok(false);

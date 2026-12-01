@@ -12,7 +12,7 @@ use crate::btree::update::BtreeInsertEntry;
 use crate::c;
 use crate::data_structures::sort::heapsort_by;
 use crate::errcode::{BchError, Errcode};
-use crate::format::Btree;
+use crate::format::{Btree, Level};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
 use crate::journal::pins::{JournalPinType::JOURNAL_PIN_TYPE_key_cache, PinHolder};
@@ -151,9 +151,9 @@ fn btree_key_cache_flush_pos(t: &TransAttempt<'_, '_>, key: BkeyCachedKey, journ
             }
         }
 
-        trans.node_lock_write_nofail(&mut paths, path, 0);
+        trans.node_lock_write_nofail(&mut paths, path, Level::LEAF);
 
-        let (node, held) = paths[path].take_level(0).expect("a flushed cached path not locked");
+        let (node, held) = paths[path].take_level(Level::LEAF).expect("a flushed cached path not locked");
         let mut ck = LockedEntry::new(BkeyCached::from_common(node).expect("a flushed path's btree node"), held);
         if ck.dirty() {
             ck.clear_flag(BKEY_CACHED_DIRTY);
@@ -208,7 +208,7 @@ impl PinHolder<crate::field!(journal)> for BkeyCached {
             } else {
                 true
             };
-            trans.node_unlock(&mut paths, path_idx, 0);
+            trans.node_unlock(&mut paths, path_idx, Level::LEAF);
             trans.path_put(&mut paths, path_idx, true);
             drop(paths);
 
@@ -368,7 +368,7 @@ pub fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, 
 pub fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx) {
     let fs = trans.fs();
     let bc = &fs.btree.key_cache;
-    let (dropped, held) = paths[idx].take_level(0).expect("a key cache drop of an entry not locked");
+    let (dropped, held) = paths[idx].take_level(Level::LEAF).expect("a key cache drop of an entry not locked");
     let mut ck = LockedEntry::new(BkeyCached::from_common(dropped).expect("a key cache drop of a btree node"), held);
     let dropped = ptr::from_ref(dropped);
 
@@ -387,7 +387,7 @@ pub fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: 
     bc.bkey_cached_free(trans, ck);
 
     for i in trans.path_idxs() {
-        if paths[i].l[0].b.is(dropped) {
+        if paths[i].l[Level::LEAF].b.is(dropped) {
             /*
              * It's safe to clear should_be_locked here because
              * we're evicting from the key cache, and we still have
@@ -397,7 +397,7 @@ pub fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: 
              */
             paths[i].bits.set_should_be_locked(false);
             trans.path_unlock(paths, i);
-            paths[i].l[0].b = NodePtr::err(Errcode::no_btree_node_drop.into());
+            paths[i].l[Level::LEAF].b = NodePtr::err(Errcode::no_btree_node_drop.into());
         }
     }
 
