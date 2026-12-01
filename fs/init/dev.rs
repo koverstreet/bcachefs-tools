@@ -511,6 +511,13 @@ impl core::ops::DerefMut for FsSb {
     }
 }
 
+impl FsSb {
+    pub fn fs_member_mut(&mut self, dev_idx: u32) -> &mut Member {
+        self.member_mut(dev_idx)
+            .expect("a member, whole: members_v2_init() grew them at open")
+    }
+}
+
 pub type SbBio = Option<BioBox<'static, Bio>>;
 
 /// A device's superblock, what reads and writes it, and the block device it's
@@ -1996,32 +2003,30 @@ impl blkdev::HolderOps for Holder {
 
 // ── Resizing on mount ────────────────────────────────────────────────────
 
-impl DevIoRef<DevReadRefKind> {
-    /// The disk it's on, in sectors: get_capacity()
-    fn disk_sectors(&self) -> u64 {
-        blkdev::capacity(self.bdev())
-    }
+/// The disk @ca is on, in sectors: get_capacity()
+fn disk_sectors(ca: &DevIoRef<DevReadRefKind>) -> u64 {
+    blkdev::capacity(ca.bdev())
+}
 
-    fn will_resize_on_mount(&self) -> bool {
-        let mi = self.mi.get();
-        mi.resize_on_mount && mi.nbuckets < self.disk_sectors() / u64::from(mi.bucket_size)
-    }
+fn will_resize_on_mount(ca: &DevIoRef<DevReadRefKind>) -> bool {
+    let mi = ca.mi.get();
+    mi.resize_on_mount && mi.nbuckets < disk_sectors(ca) / u64::from(mi.bucket_size)
 }
 
 impl Fs {
     pub(crate) fn will_resize_on_mount(&self) -> bool {
-        self.online_members().any(|ca| ca.will_resize_on_mount())
+        self.online_members().any(|ca| will_resize_on_mount(&ca))
     }
 
     pub fn resize_on_mount(&self, state: &StateLockWrite<'_>) -> Result<(), BchError> {
         for ca in self.online_members() {
-            if !ca.will_resize_on_mount() {
+            if !will_resize_on_mount(&ca) {
                 continue;
             }
 
             let mi = ca.mi.get();
             let old_nbuckets = mi.nbuckets;
-            let new_nbuckets = ca.disk_sectors() / u64::from(mi.bucket_size);
+            let new_nbuckets = disk_sectors(&ca) / u64::from(mi.bucket_size);
 
             ca.log().info(crate::message!(
                 "resizing to size {}", new_nbuckets * u64::from(mi.bucket_size)));

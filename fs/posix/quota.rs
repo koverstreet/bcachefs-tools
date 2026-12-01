@@ -82,9 +82,15 @@ pub struct MemquotaType {
     pub limits:       [QuotaLimit; QuotaCounter::NR as usize],
     #[pin]
     pub(crate) lock:  Locked<SpinLock>,
-    pub(crate) table: SharedGenRadix<crate::locking::LockedBy<Memquota, (), MemquotaType>>,
+    pub(crate) table: SharedGenRadix<MemquotaEntry>,
 }
-crate::genradix_entry!(crate::locking::LockedBy<Memquota, (), MemquotaType>);
+
+/// An id's counters, in the table: a type of ours, for the genradix's leaf -
+/// a LockedBy is the library's.
+#[repr(transparent)]
+#[derive(::pin_init::Zeroable)]
+pub(crate) struct MemquotaEntry(crate::locking::LockedBy<Memquota, (), MemquotaType>);
+crate::genradix_entry!(MemquotaEntry);
 
 impl MemquotaType {
     fn new(lock: impl PinInit<Locked<SpinLock>>) -> impl PinInit<Self> {
@@ -423,17 +429,17 @@ mod vfs {
         }
 
         fn get(&self, idx: usize) -> Option<&Memquota> {
-            self.q.table.get(idx).map(|e| self.get_of(e))
+            self.q.table.get(idx).map(|e| self.get_of(&e.0))
         }
 
         /// @idx's entry, which the caller preallocated.
         fn get_mut(&mut self, idx: usize) -> &mut Memquota {
             let q = self.q;
-            self.get_mut_of(q.table.get(idx).expect("preallocated"))
+            self.get_mut_of(&q.table.get(idx).expect("preallocated").0)
         }
 
         fn iter_from(&self, idx: usize) -> impl Iterator<Item = (usize, &Memquota)> {
-            self.q.table.iter_from(idx).map(move |(pos, e)| (pos, self.get_of(e)))
+            self.q.table.iter_from(idx).map(move |(pos, e)| (pos, self.get_of(&e.0)))
         }
 
         /// Whether @idx may have @v more of @counter, and the warnings that

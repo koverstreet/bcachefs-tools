@@ -20,7 +20,7 @@ use crate::journal::journal::{Journal, JournalEntryRes};
 use crate::opts::{AtomicOptsMask, Opts, OPT_SHOW_MOUNT_STYLE, OptFlags, PublishedOpts,
     PublishedOptsWriter};
 use crate::posix::{logged_ops::FsLoggedOps, quota::Quotas};
-use crate::sb::members_format::{Member, MEMBERS_MAX};
+use crate::sb::members_format::MEMBERS_MAX;
 use crate::snapshots::{FsSnapshots, subvolume::SubvolInum};
 use crate::util::clock::IoClock;
 #[cfg(kernel)]
@@ -90,11 +90,6 @@ pub type SbLockGuard<'a> =
     ExclusiveGuard<'a, Noio<Mutex>, FsSb, SbCpu, Exclusive, crate::at!(Fs.sb)>;
 
 impl SbLockGuard<'_> {
-    pub fn fs_member_mut(&mut self, dev_idx: u32) -> &mut Member {
-        self.member_mut(dev_idx)
-            .expect("a member, whole: members_v2_init() grew them at open")
-    }
-
     /// The superblock, and @F of each of the filesystem's devices, at once.
     pub(crate) fn split_devs<F>(&mut self) -> (&mut FsSb, DevPieces<'_, crate::at!(Fs.sb), F>)
     where

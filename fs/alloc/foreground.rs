@@ -93,7 +93,7 @@ use crate::util::rcu::read_lock;
 use crate::util::refcount::{RefBorrow, RefGuard, RefSlot, Refcount};
 use crate::util::task::Resume;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::Plain;
+use crate::util::vstructs::NonZeroPlain;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, percpu_field, published};
 use cstruct_macros::{bch_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, NonZeroWord,
@@ -132,9 +132,7 @@ pub struct OpenBucketIdx(core::num::NonZero<u16>);
 
 // SAFETY: None is all zeroes, as an Option of a NonZero is
 unsafe impl pin_init::ZeroableOption for OpenBucketIdx {}
-
-// SAFETY: a u16, any of which is an Option of one - 0 None
-unsafe impl Plain for Option<OpenBucketIdx> {}
+unsafe impl NonZeroPlain for OpenBucketIdx {}
 
 impl OpenBucketIdx {
     /// Slot @idx's index - None for 0, the sentinel's.

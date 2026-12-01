@@ -406,12 +406,6 @@ pub fn hash_info_init_unchecked<'f>(fs: &'f Fs, inode: &InodeUnpacked) -> HashIn
     info
 }
 
-impl PartialEq for SIPHASH_KEY {
-    fn eq(&self, other: &Self) -> bool {
-        self.k0 == other.k0 && self.k1 == other.k1
-    }
-}
-
 /// Field by field: memcmp() would compare padding.
 impl PartialEq for HashInfo<'_> {
     fn eq(&self, other: &Self) -> bool {

@@ -22,7 +22,7 @@ use crate::util::alloc::{AllocError, Vec};
 use crate::util::futex::EventCount;
 use crate::util::late::Late;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
-use crate::util::rcu::Detach;
+use crate::util::rcu::{Detach, NothingToDetach};
 use crate::util::refcount::TryRefcount;
 use crate::util::sleep::Sleep;
 use crate::util::task::spawn;
@@ -77,6 +77,8 @@ impl Detach for Op {
         }
     }
 }
+
+impl !NothingToDetach for Op {}
 
 impl Op {
     fn run(&self, t: &TransAttempt<'_, '_>) -> Result<(), BchError> {

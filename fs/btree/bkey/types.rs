@@ -56,7 +56,6 @@ use crate::btree::{bkey::{ops, BkeySCToText, Ops, UNKNOWN_OPS}, iter::{BtreeIter
 use crate::format::{Bkey, BkeyType, BkeyTypeFlags, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
-use crate::util::projections::Floored;
 use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InPlace, InState,
     SelfSized, State, Unsized, Unvalidated, VStruct, VStructError, Validated, Whole};
 
@@ -629,10 +628,6 @@ pub unsafe trait SizedVal: Sized + 'static {}
 unsafe impl<T> BkeyWhole for T
     where T: SizedVal + BkeyTag + BkeyFamily + InFamily<AllTypes> + ValidatedVal
 {}
-
-unsafe impl<T: SizedVal> Floored for T {
-    type Min = Self;
-}
 
 /// The types of a key family, F in FamilyVal<F>: which keys are one.
 pub trait FamilyTypes: 'static {

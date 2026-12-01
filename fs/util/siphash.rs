@@ -37,6 +37,12 @@ pub struct SIPHASH_KEY {
     pub k1: Le64,
 }
 
+impl PartialEq for SIPHASH_KEY {
+    fn eq(&self, other: &Self) -> bool {
+        self.k0 == other.k0 && self.k1 == other.k1
+    }
+}
+
 /// SipHash with @C compression and @D finalization rounds, as it runs.
 #[derive(Clone)]
 pub struct SipHasher<const C: usize, const D: usize> {

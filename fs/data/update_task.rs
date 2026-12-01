@@ -47,7 +47,7 @@ use crate::os::workqueue::Queue;
 use crate::util::alloc::Global;
 use crate::util::gather::Gather;
 use crate::util::task::{waiter, Exclusive, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
-use crate::util::rcu::{Detach, RcuDropMember};
+use crate::util::rcu::{Detach, NothingToDetach, RcuDropMember};
 use crate::util::Printbuf;
 use core::future::Future;
 use core::ops::{Deref, DerefMut};
@@ -269,6 +269,8 @@ impl Detach for Update {
         self.u.rbio.detach();
     }
 }
+
+impl !NothingToDetach for Update {}
 
 // SAFETY: the task is dropped and its memory freed a grace period after it's
 // done, its key buffer with it. A promote's to_text() also reads the

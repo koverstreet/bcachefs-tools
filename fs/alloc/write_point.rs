@@ -35,7 +35,7 @@ use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
 use crate::util::task::RunQueue;
-use crate::util::vstructs::Plain;
+use crate::util::vstructs::NonZeroPlain;
 use crate::util::{HumanReadable, Nsecs, Printbuf, ToText};
 use crate::{new_lock, prt, published};
 use cstruct_macros::{Init, MaybeZeroable, NonZeroWord};
@@ -52,9 +52,7 @@ pub struct WritePointIdx(core::num::NonZero<u8>);
 
 // SAFETY: None is all zeroes, as an Option of a NonZero is
 unsafe impl pin_init::ZeroableOption for WritePointIdx {}
-
-// SAFETY: a u8, any of which is an Option of one - 0 None
-unsafe impl Plain for Option<WritePointIdx> {}
+unsafe impl NonZeroPlain for WritePointIdx {}
 
 impl WritePointIdx {
     pub fn new(idx: usize) -> Self {

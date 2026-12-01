@@ -21,10 +21,13 @@
 
 use core::iter::Enumerate;
 use core::marker::PhantomData;
+use core::ptr::NonNull;
 use core::slice;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::util::alloc::{AllocError, AllocGfp, Box, Flags, Global};
 use crate::util::once_either::{Either, OnceEither};
+use crate::util::thin::ThinBox;
+use crate::util::vstructs::SelfSized;
 use pin_init::{init_zeroed, Zeroable};
 
 pub const NODE_SIZE: usize = 512;
@@ -49,6 +52,12 @@ macro_rules! genradix_entry {
             type Leaf = [$t; $crate::data_structures::genradix::NODE_SIZE / ::core::mem::size_of::<$t>()];
         }
     )+};
+}
+
+// genradix_entry!()'s, which can't size a generic leaf: a thin box is a
+// pointer, whatever it holds - and the crate above it can't name an Option
+impl<T: ?Sized + SelfSized> Entry for Option<ThinBox<T>> {
+    type Leaf = [Self; NODE_SIZE / size_of::<NonNull<()>>()];
 }
 
 const fn per_leaf<T: Entry>() -> usize {

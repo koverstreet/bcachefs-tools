@@ -26,7 +26,7 @@ use crate::util::par::{self, Backend};
 use crate::util::thin::ThinBox;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, UnvalidatedWalk, Head, SelfSized, Unvalidated};
 use crate::util::{DateTime, Printbuf, ToText};
-use crate::{field, fs_fatal_error, fsck_err, fsck_err_on, genradix_entry, message, new_lock, prt,
+use crate::{field, fs_fatal_error, fsck_err, fsck_err_on, message, new_lock, prt,
     ratelimit, warn_on};
 use pin_init::{stack_pin_init, zeroed, Zeroable};
 
@@ -146,8 +146,6 @@ pub fn replay_devs(fs: &Fs, i: &JournalReplay) -> DevsList {
 
 /// kvmalloc()'d, its jset in it: C's journal_replay *, null for an empty slot.
 pub type Replay = ThinBox<JournalReplay>;
-
-genradix_entry!(Option<Replay>);
 
 /// By seq, from journal_entries_base_seq - the fs's, not ours: C reads it too.
 #[repr(transparent)]

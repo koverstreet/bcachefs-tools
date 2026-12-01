@@ -34,5 +34,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#detaches)*
             }
         }
+
+        impl #impl_g !crate::util::rcu::NothingToDetach for #name #ty_g #where_c {}
     })
 }

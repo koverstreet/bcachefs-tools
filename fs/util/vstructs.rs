@@ -124,6 +124,15 @@ non_zero_word!(u8, u16, u32, u64, usize);
 
 unsafe impl<T: NonZeroWord> NoUninit for Option<T> {}
 
+/// A NonZeroWord whose every other bit pattern is one - a NonZero's: an
+/// Option of it is Plain, None its zeroes.
+///
+/// # Safety
+/// Every bit pattern of size_of::<Self>() bytes but all zeroes is a Self.
+pub unsafe trait NonZeroPlain: NonZeroWord {}
+
+unsafe impl<T: NonZeroPlain> Plain for Option<T> {}
+
 /// Plain data: any bytes are a valid value, and every byte of one is part of
 /// a field - so a value can be read from bytes, and its bytes read back.
 ///
@@ -692,6 +701,10 @@ impl InPlace for Validated {
 pub struct Whole;
 
 validated_state!(Whole, F::Whole);
+
+// Not a definition in place - so a family's X<Whole> has impls of its own,
+// beside X<S: InPlace>'s, in the crate that defines X.
+impl !InPlace for Whole {}
 
 /// A family's type, X<S>, in another state: In<T> is X<T> - for code generic
 /// over X that names it in a state, X<Validated> from X. State is S.
