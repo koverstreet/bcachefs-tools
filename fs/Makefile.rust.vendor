@@ -21,7 +21,7 @@ vr-upstream = $(strip $(shell awk -v v='$(1)' '$$1 == v && $$2 == ":=" { f = 1; 
 # wouldn't be here. Redo for $(RUSTC) what the kernel decided by its version.
 # KBUILD_RUSTFLAGS is rewritten in place: every rule expands it lazily.
 
-bch-rust-L := -L$(VRD)
+bch-rust-L := -L$(VRD_ABS)
 
 # target.json, where the kernel's flags use one (x86; the other architectures
 # use rustc's builtin targets, and the generator refuses them): a Rust-off
@@ -131,7 +131,49 @@ quiet_cmd_bch_vr_bindgen = BINDGEN $@
 	--no-debug '.*' --enable-function-attribute-detection -o $@ \
 	-- $(bch-vr-bindgen-cflags) $(rs-bindgen-cflags) $(rs-post)
 
-# The proc-macros, on Makefile.rust's host crates:
+# Proc-macros, for the host.
+quiet_cmd_bch_procmacro = RUSTC P  $@
+      cmd_bch_procmacro = $(RUSTC) $(filter-out --edition=%,$(rust_common_flags)) \
+	@$(bch-rustc-cfg) $(bch-edition) $(rs-flags) \
+	-Clinker-flavor=gcc -Clinker=$(HOSTCC) \
+	-Clink-args='$(call escsq,$(KBUILD_PROCMACROLDFLAGS))' \
+	--extern proc_macro --crate-type proc-macro --crate-name $(bch-crate) \
+	--emit=dep-info=$(depfile) --emit=link=$@ $<
+
+# proc-macro2, quote, syn: host rlibs, for the proc-macros below.
+bch-host := $(obj)/rust-host
+
+quiet_cmd_bch_host = RUSTC H  $@
+      cmd_bch_host = $(RUSTC) $(filter-out --edition=%,$(rust_common_flags)) \
+	$(bch-edition) $(rs-flags) --cap-lints=allow -L$(bch-host) \
+	--crate-type rlib --crate-name $(bch-crate) --emit=dep-info=$(depfile) \
+	--emit=metadata=$@ --emit=link=$(bch-host)/lib$(bch-crate).rlib $<
+
+$(bch-host)/libproc_macro2.rmeta: private rs-flags := --cfg 'feature="proc-macro"' \
+	--cfg wrap_proc_macro \
+	$(if $(call bch-rustc-min,108800),--cfg proc_macro_span_file --cfg proc_macro_span_location)
+$(bch-host)/libproc_macro2.rmeta: $(VENDOR)/proc-macro2/lib.rs FORCE
+	$(call if_changed_dep,bch_host)
+
+$(bch-host)/libquote.rmeta: private rs-edition := 2018
+$(bch-host)/libquote.rmeta: private rs-flags := --cfg 'feature="proc-macro"' \
+	--extern proc_macro2=$(bch-host)/libproc_macro2.rlib
+$(bch-host)/libquote.rmeta: $(VENDOR)/quote/lib.rs $(bch-host)/libproc_macro2.rmeta FORCE
+	$(call if_changed_dep,bch_host)
+
+$(bch-host)/libsyn.rmeta: private rs-flags := $(foreach f,clone-impls derive extra-traits \
+	full parsing printing proc-macro visit visit-mut,--cfg 'feature="$(f)"') \
+	--extern proc_macro2=$(bch-host)/libproc_macro2.rlib --extern quote=$(bch-host)/libquote.rlib
+$(bch-host)/libsyn.rmeta: $(VENDOR)/syn/lib.rs $(bch-host)/libquote.rmeta FORCE
+	$(call if_changed_dep,bch_host)
+
+targets += $(addprefix rust-host/,libproc_macro2.rmeta libquote.rmeta libsyn.rmeta)
+
+bch-pmac := --cap-lints=allow -L$(bch-host) --extern proc_macro2=$(bch-host)/libproc_macro2.rlib \
+	--extern quote=$(bch-host)/libquote.rlib --extern syn=$(bch-host)/libsyn.rlib
+bch-pmac-deps := $(bch-host)/libsyn.rmeta FORCE
+
+# The proc-macros, on them:
 $(VRD)/libmacros.so: private rs-flags := $(bch-pmac)
 $(VRD)/libzerocopy_derive.so: private rs-flags := $(bch-pmac) \
 	$(patsubst %,--cfg='%',$(call vr-upstream,zerocopy_derive-cfgs))
@@ -150,7 +192,7 @@ vr-redirect-intrinsics := __addsf3 __eqsf2 __extendsfdf2 __gesf2 __lesf2 __ltsf2
 	__mulsf3 __nesf2 __truncdfsf2 __unordsf2 __adddf3 __eqdf2 __ledf2 __ltdf2 \
 	__muldf3 __unorddf2 __muloti4 __multi3 __udivmodti4 __udivti3 __umodti3
 $(VRD)/core.o: private rs-edition := $(shell sed -n 's/^edition *= *"\(.*\)"/\1/p' $(RUST_LIB_SRC)/core/Cargo.toml)
-$(VRD)/core.o: private rs-flags := --cap-lints=allow --cfg no_fp_fmt_parse
+$(VRD)/core.o: private rs-flags := --cap-lints=allow $(bch-core-cfgs)
 $(VRD)/core.o: private rs-post = ; $(OBJCOPY) $(foreach s,$(vr-redirect-intrinsics),--redefine-sym $(s)=__rust$(s)) $@
 $(VRD)/core.o: $(RUST_LIB_SRC)/core/src/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
@@ -162,13 +204,10 @@ $(VRD)/compiler_builtins.o: private rs-post = ; $(OBJCOPY) -w -W '__*' $@
 $(VRD)/compiler_builtins.o: $(VENDOR)/compiler_builtins.rs $(VRD)/core.o FORCE
 	$(call if_changed_dep,bch_rlib)
 
-# Everything else is built on those two - our leaf crates too:
+# Everything else is built on those two - bch_builtins too:
 vr-base := $(vr-core) --extern compiler_builtins=$(VRD)/libcompiler_builtins.rmeta
 vr-base-deps := $(VRD)/compiler_builtins.o FORCE
-$(obj)/deranged.o $(obj)/uuid.o \
-	$(obj)/g2poly.o $(obj)/g2p_kernels.o $(obj)/g2p.o \
-	$(obj)/cfg_if.o $(obj)/funty.o $(obj)/tap.o $(obj)/radium.o $(obj)/wyz.o $(obj)/bitvec.o \
-	$(obj)/bch_builtins.o: $(VRD)/compiler_builtins.o
+$(obj)/bch_builtins.o: $(VRD)/compiler_builtins.o
 
 $(VRD)/ffi.o $(VRD)/build_error.o: private rs-flags := $(vr-base)
 $(VRD)/ffi.o: $(VENDOR)/ffi.rs $(vr-base-deps)
@@ -247,45 +286,17 @@ $(VRD)/helpers.o: $(VENDOR)/helpers/helpers.c $(wildcard $(VENDOR)/helpers/*.c) 
 	$(Q)mkdir -p $(@D)
 	$(call if_changed_dep,bch_vr_helpers)
 
-# ---- mod.o: bcachefs's Rust, against the vendored crates --------------------
-# What kbuild's Rust rule does on the kernel's-Rust path - its per-object flags
-# included - but with our externs and cfgs. It supplies no_std and OBJTREE as
-# that rule does; mod.rs mustn't (a no_std attribute there is a duplicate on
-# the kbuild path: unused_attributes, fatal under CONFIG_WERROR).
-quiet_cmd_bch_vr_mod = RUSTC M  $@
-      cmd_bch_vr_mod = OUT_DIR=$(abspath $(obj)/rust) OBJTREE=$(VRD_ABS) RUST_MODFILE=$(modfile) \
-	$(RUSTC) $(filter-out --edition=%,$(_rust_flags)) $(modkern_rustflags) $(bch-rust-gc-flags) @$(bch-rustc-cfg) \
-	--edition=2024 -Awarnings -Zunstable-options --sysroot=/dev/null \
-	-L$(VRD) -Zcrate-attr=no_std -Zcrate-attr='feature($(rust_allowed_features))' \
-	--crate-type rlib --crate-name bcachefs_mod \
-	--extern core=$(VRD)/libcore.rmeta --extern kernel=$(VRD)/libkernel.rmeta \
-	--extern pin_init=$(VRD)/libpin_init.rmeta --extern bindings=$(VRD)/libbindings.rmeta \
-	--extern zerocopy=$(VRD)/libzerocopy.rmeta --extern zerocopy_derive=$(VRD)/libzerocopy_derive.so \
-	--emit=obj=$@ $<
-$(obj)/mod.o: $(src)/mod.rs $(obj)/rust/bindings.rs $(VRD)/kernel.o $(VRD)/zerocopy.o \
-	$(VRD)/libzerocopy_derive.so FORCE
-	$(call if_changed,bch_vr_mod)
-
-# errno/, futex/ and vstructs/ (Makefile.rust), against these crates too.
-bch-errno-externs := --extern core=$(VRD)/libcore.rmeta --extern kernel=$(VRD)/libkernel.rmeta \
-	--extern bindings=$(VRD)/libbindings.rmeta
-$(obj)/bcachefs_errno.o: private rs-flags += -Awarnings
-$(obj)/bcachefs_errno.o: $(VRD)/kernel.o
-bch-futex-externs := --extern core=$(VRD)/libcore.rmeta --extern kernel=$(VRD)/libkernel.rmeta \
-	--extern bindings=$(VRD)/libbindings.rmeta --extern bcachefs_errno=$(obj)/libbcachefs_errno.rmeta
-$(obj)/bcachefs_futex.o: private rs-flags += -Awarnings
-$(obj)/bcachefs_futex.o: $(VRD)/kernel.o
-bch-vstructs-externs := --extern core=$(VRD)/libcore.rmeta --extern pin_init=$(VRD)/libpin_init.rmeta \
-	--extern zerocopy=$(VRD)/libzerocopy.rmeta --extern bitvec=$(obj)/libbitvec.rmeta
-$(obj)/bcachefs_vstructs.o: private rs-flags += -Awarnings
-$(obj)/bcachefs_vstructs.o: $(VRD)/kernel.o $(VRD)/zerocopy.o
-bch-bitvec-externs := --extern pin_init=$(VRD)/libpin_init.rmeta --extern zerocopy=$(VRD)/libzerocopy.rmeta \
-	--extern zerocopy_derive=$(VRD)/libzerocopy_derive.so
-$(obj)/bitvec.o: $(VRD)/pin_init.o $(VRD)/zerocopy.o $(VRD)/libzerocopy_derive.so
-bch-sum-refinements-externs := --extern core=$(VRD)/libcore.rmeta \
-	--extern sum_refinements_macros=$(obj)/libsum_refinements_macros.so
-$(obj)/sum_refinements.o: private rs-flags += -Awarnings
-$(obj)/sum_refinements.o: $(VRD)/kernel.o
+# ---- cargo's crates, against the vendored crates ---------------------------
+# Makefile.rust's cargo build, with the vendored crates where kbuild has the
+# kernel's: by path, OBJTREE ours. Any feature is allowed, and warnings, as
+# for the vendored crates.
+bch-rust-externs := $(foreach c,core:libcore.rmeta kernel:libkernel.rmeta \
+	pin_init:libpin_init.rmeta bindings:libbindings.rmeta zerocopy:libzerocopy.rmeta \
+	zerocopy_derive:libzerocopy_derive.so,--extern $(subst :,=$(VRD_ABS)/,$(c)))
+bch-rust-objtree := $(VRD_ABS)
+bch-rust-allow-features :=
+bch-rust-lints-extra := -Awarnings
+$(obj)/mod.rlibs: $(VRD)/kernel.o $(VRD)/zerocopy.o $(VRD)/libzerocopy_derive.so
 
 # The Rust goes into rust.o (Makefile.rust), its C helpers into the module.
 bch-vr-objs := $(addprefix vrust/,core.o compiler_builtins.o ffi.o build_error.o \

@@ -67,8 +67,11 @@
 // CONFIG_ is code silently compiled out. And the kernel version checks,
 // cfg(linux_ge = "X.Y"), are declared only by a kernel build: userspace has
 // no kernel version, so one there - not inside #[cfg(kernel)] - is a mistake.
-// (kbuild doesn't check cfgs; userspace's build.rs declares them.)
-#![deny(unexpected_cfgs)]
+// Not in the kernel build: its cfgs are the kernel's .config's, and an option
+// a kernel doesn't have that the code tests must be code compiled out, not a
+// failed build.
+#![cfg_attr(not(kernel), deny(unexpected_cfgs))]
+#![cfg_attr(kernel, allow(unexpected_cfgs))]
 
 #[cfg(kernel)]
 const __LOG_PREFIX: &[u8] = b"bcachefs\0";
@@ -303,7 +306,7 @@ pub mod c {
     #[cfg(kernel)]
     pub use kernel::bindings::*;
     #[cfg(kernel)]
-    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+    include!(concat!(env!("BCACHEFS_GEN_DIR"), "/bindings.rs"));
 
     // kernel::bindings', private here so they're unnameable: a Bio's bvecs
     // are its vec, which C's fillers would write behind

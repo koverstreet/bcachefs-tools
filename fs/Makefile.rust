@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0
 #
-# bcachefs's Rust, for the kernel build; included from fs/Makefile. mod.o is
-# a member object of bcachefs.ko. It include!s the bindings to the kernel APIs
+# bcachefs's Rust, for the kernel build; included from fs/Makefile. cargo
+# builds our crate, mod.rs, and the crates it depends on, which rust.o links
+# into bcachefs.ko. It include!s the bindings to the kernel APIs
 # kernel::bindings doesn't cover (rust/bindings.rs), with C wrappers for those
 # that are static inlines (rust/extern.c): codegen.rs, the kernel's counterpart
 # of bcachefs-shim, built and run as a host tool.
@@ -90,7 +91,7 @@ endif
 
 # Where the leaf crates find core: the kernel's, or the vendored stack's - never
 # both, or rustc may pick a stale one (E0464).
-bch-rust-L := -L$(objtree)/rust
+bch-rust-L := -L$(abspath $(objtree))/rust
 
 # bindgen has to see the headers as the C build does, or struct layouts diverge
 # silently (-fplan9-extensions changes struct filename): so the kernel's full
@@ -201,22 +202,14 @@ endif
 # one of its own in .text.unlikely: the code that runs is denser.
 RUSTFLAGS_mod.o += -Cllvm-args=-hot-cold-split=true
 
-# Our crate is edition 2024; kbuild's flags have the kernel's, 2021, and rustc
-# takes one --edition.
-RUSTFLAGS_REMOVE_mod.o += --edition=2021
-RUSTFLAGS_mod.o += --edition=2024
-
 # mod.rs's auto_traits, negative_impls, min_specialization, rustc_attrs,
 # context_ext, local_waker, type_alias_impl_trait, async_fn_traits,
 # unboxed_closures, allocator_api, marker_trait_attr, with_negative_coherence,
 # unsize, coerce_unsized, const_type_name, ptr_metadata, layout_for_ptr,
-# nonzero_internals (types.rs's Biased) and
-# core_intrinsics (for bch_return_address),
-# which kbuild's -Zallow-features doesn't list - and it's after RUSTFLAGS_mod.o,
-# the last one being what rustc takes. So another, its list and ours, after it:
-# rust_common_cmd is expanded when mod.o's recipe runs, by then with kbuild's
-# list. (The vendored path allows any feature.)
-$(obj)/mod.o: private rust_common_cmd += -Zallow-features=$(rust_allowed_features),auto_traits,negative_impls,min_specialization,rustc_attrs,context_ext,local_waker,type_alias_impl_trait,async_fn_traits,unboxed_closures,allocator_api,marker_trait_attr,with_negative_coherence,associated_type_defaults,unsize,coerce_unsized,const_type_name,ptr_metadata,layout_for_ptr,nonzero_internals,core_intrinsics
+# nonzero_internals (types.rs's Biased) and core_intrinsics (for
+# bch_return_address), which kbuild's -Zallow-features doesn't list. (The
+# vendored path allows any feature.)
+bch-rust-allow-features := -Zallow-features=$(rust_allowed_features),auto_traits,negative_impls,min_specialization,rustc_attrs,context_ext,local_waker,type_alias_impl_trait,async_fn_traits,unboxed_closures,allocator_api,marker_trait_attr,with_negative_coherence,associated_type_defaults,unsize,coerce_unsized,const_type_name,ptr_metadata,layout_for_ptr,nonzero_internals,core_intrinsics
 
 # And our CONFIG defines, which the kernel's rustc_cfg doesn't have, not being
 # in its .config: -DCONFIG_FOO=1 is --cfg CONFIG_FOO. The Rust tests them as
@@ -242,8 +235,7 @@ $(obj)/linux_version_cfgs: $(src)/scripts/linux_version_cfgs.rs FORCE
 
 targets += linux_version_cfgs
 
-RUSTFLAGS_mod.o += @$(bch-linux-version-cfgs)
-$(obj)/mod.o: $(bch-linux-version-cfgs)
+RUSTFLAGS_mod.o += @$(abspath $(bch-linux-version-cfgs))
 
 # ---- crates kbuild doesn't build for us -------------------------------------
 # These, and Makefile.rust.vendor's. The crate name comes from the target -
@@ -252,7 +244,7 @@ $(obj)/mod.o: $(bch-linux-version-cfgs)
 #
 # The cfgs describing the kernel config and its rustc; Makefile.rust.vendor
 # points this at a copy describing ours.
-bch-rustc-cfg = $(objtree)/include/generated/rustc_cfg
+bch-rustc-cfg = $(abspath $(objtree))/include/generated/rustc_cfg
 bch-crate = $(patsubst lib%,%,$(basename $(notdir $@)))
 bch-edition = --edition=$(or $(rs-edition),2021)
 
@@ -265,154 +257,22 @@ quiet_cmd_bch_rlib = RUSTC L  $@
 	--emit=dep-info=$(depfile) --emit=metadata=$(dir $@)lib$(bch-crate).rmeta \
 	--emit=obj=$@ $<$(rs-post)
 
-# Proc-macros, for the host.
-quiet_cmd_bch_procmacro = RUSTC P  $@
-      cmd_bch_procmacro = $(RUSTC) $(filter-out --edition=%,$(rust_common_flags)) \
-	@$(bch-rustc-cfg) $(bch-edition) $(rs-flags) \
-	-Clinker-flavor=gcc -Clinker=$(HOSTCC) \
-	-Clink-args='$(call escsq,$(KBUILD_PROCMACROLDFLAGS))' \
-	--extern proc_macro --crate-type proc-macro --crate-name $(bch-crate) \
-	--emit=dep-info=$(depfile) --emit=link=$@ $<
-
 # Our rustc's version, as CONFIG_RUSTC_VERSION has it: 1.85.0 is 108500.
 bch-rustc-version := $(shell $(RUSTC) --version 2>/dev/null | \
 	awk '{ split($$2, v, "."); print v[1] * 100000 + v[2] * 100 + v[3] }')
 bch-rustc-min = $(shell [ "$(bch-rustc-version)" -ge $(1) ] 2>/dev/null && echo y)
 
-# core::intrinsics::return_address(), for C's _RET_IP_: rustc 1.97+.
-ifeq ($(call bch-rustc-min,109700),y)
-RUSTFLAGS_mod.o += --cfg bch_return_address
-endif
-
-# proc-macro2, quote, syn: host rlibs, for the proc-macros - bitfield-struct's
-# here, the vendored stack's in Makefile.rust.vendor - with either Rust: the
-# kernel doesn't ship its own built for the host. From the vendored stack's
-# sources.
-bch-host := $(obj)/rust-host
-bch-host-src := $(src)/../os/linux_kernel/vendor
-
-quiet_cmd_bch_host = RUSTC H  $@
-      cmd_bch_host = $(RUSTC) $(filter-out --edition=%,$(rust_common_flags)) \
-	$(bch-edition) $(rs-flags) --cap-lints=allow -L$(bch-host) \
-	--crate-type rlib --crate-name $(bch-crate) --emit=dep-info=$(depfile) \
-	--emit=metadata=$@ --emit=link=$(bch-host)/lib$(bch-crate).rlib $<
-
-$(bch-host)/libproc_macro2.rmeta: private rs-flags := --cfg 'feature="proc-macro"' \
-	--cfg wrap_proc_macro \
-	$(if $(call bch-rustc-min,108800),--cfg proc_macro_span_file --cfg proc_macro_span_location)
-$(bch-host)/libproc_macro2.rmeta: $(bch-host-src)/proc-macro2/lib.rs FORCE
-	$(call if_changed_dep,bch_host)
-
-$(bch-host)/libquote.rmeta: private rs-edition := 2018
-$(bch-host)/libquote.rmeta: private rs-flags := --cfg 'feature="proc-macro"' \
-	--extern proc_macro2=$(bch-host)/libproc_macro2.rlib
-$(bch-host)/libquote.rmeta: $(bch-host-src)/quote/lib.rs $(bch-host)/libproc_macro2.rmeta FORCE
-	$(call if_changed_dep,bch_host)
-
-$(bch-host)/libsyn.rmeta: private rs-flags := $(foreach f,clone-impls derive extra-traits \
-	full parsing printing proc-macro visit visit-mut,--cfg 'feature="$(f)"') \
-	--extern proc_macro2=$(bch-host)/libproc_macro2.rlib --extern quote=$(bch-host)/libquote.rlib
-$(bch-host)/libsyn.rmeta: $(bch-host-src)/syn/lib.rs $(bch-host)/libquote.rmeta FORCE
-	$(call if_changed_dep,bch_host)
-
-# The proc-macros on them:
-bch-pmac-externs := -L$(bch-host) --extern proc_macro2=$(bch-host)/libproc_macro2.rlib \
-	--extern quote=$(bch-host)/libquote.rlib --extern syn=$(bch-host)/libsyn.rlib
-bch-pmac := --cap-lints=allow $(bch-pmac-externs)
-bch-pmac-deps := $(bch-host)/libsyn.rmeta FORCE
-
-# The crates.io and git crates are cargo's own sources, which install_dkms
-# stages as vendor/NAME (dkms/install.rs), at the versions Cargo.lock has.
-#
-# They get --cap-lints=allow: the kernel's lints are about how our
-# own code is written, not whether someone else's is correct (as cargo does for
-# dependencies) - and a rustc bump would otherwise break the build (#830).
-# cstruct-macros is ours, and gets the lints.
-$(obj)/libpaste.so $(obj)/deranged.o \
-	$(obj)/uuid.o $(obj)/cfg_if.o $(obj)/funty.o $(obj)/tap.o: private rs-flags := --cap-lints=allow
-$(obj)/libbitfield_struct.so $(obj)/libnestify.so: private rs-flags := $(bch-pmac)
-
-$(obj)/libpaste.so: $(src)/vendor/paste/src/lib.rs FORCE
-	$(call if_changed_dep,bch_procmacro)
-$(obj)/libcstruct_macros.so: private rs-edition := 2024
-$(obj)/libcstruct_macros.so: private rs-flags := $(bch-pmac-externs)
-$(obj)/libcstruct_macros.so: $(src)/cstruct-macros/src/lib.rs $(bch-pmac-deps)
-	$(call if_changed_dep,bch_procmacro)
-$(obj)/libbitfield_struct.so: $(src)/vendor/bitfield-struct/src/lib.rs $(bch-pmac-deps)
-	$(call if_changed_dep,bch_procmacro)
-# nestify: tagged_union! hands it the arm types defined in its block - our
-# fork's.
-$(obj)/libnestify.so: $(src)/vendor/nestify/src/lib.rs $(bch-pmac-deps)
-	$(call if_changed_dep,bch_procmacro)
-
-$(obj)/deranged.o: private rs-edition := 2024
-$(obj)/deranged.o: $(src)/vendor/deranged/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-$(obj)/uuid.o: $(src)/vendor/uuid/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-
-# bitvec: bitmaps - our fork, with the zerocopy and pin-init impls our structs
-# need, against the kernel's zerocopy and pin_init - and the crates it's built
-# on: radium (plain or atomic storage, one interface), funty (generic
-# integers), wyz (mutability as a type parameter) and tap; cfg-if, radium's.
-$(obj)/cfg_if.o: private rs-edition := 2018
-$(obj)/cfg_if.o: $(src)/vendor/cfg-if/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-$(obj)/funty.o: private rs-edition := 2018
-# the kernel's core is built without float formatting and parsing
-$(obj)/funty.o: private rs-flags += --cfg no_fp_fmt_parse
-$(obj)/funty.o: $(src)/vendor/funty/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-$(obj)/tap.o: private rs-edition := 2015
-$(obj)/tap.o: $(src)/vendor/tap/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-$(obj)/radium.o: private rs-flags := --cap-lints=allow --extern cfg_if=$(obj)/libcfg_if.rmeta
-$(obj)/radium.o: $(src)/vendor/radium/src/lib.rs $(obj)/cfg_if.o FORCE
-	$(call if_changed_dep,bch_rlib)
-$(obj)/wyz.o: private rs-edition := 2018
-$(obj)/wyz.o: private rs-flags := --cap-lints=allow --extern tap=$(obj)/libtap.rmeta
-$(obj)/wyz.o: $(src)/vendor/wyz/src/lib.rs $(obj)/tap.o FORCE
-	$(call if_changed_dep,bch_rlib)
-bch-bitvec-externs := --extern pin_init --extern zerocopy --extern zerocopy_derive
-$(obj)/bitvec.o: private rs-flags = --cap-lints=allow --cfg 'feature="zerocopy"' --cfg 'feature="pin-init"' \
-	$(bch-bitvec-externs) --extern funty=$(obj)/libfunty.rmeta --extern radium=$(obj)/libradium.rmeta \
-	--extern tap=$(obj)/libtap.rmeta --extern wyz=$(obj)/libwyz.rmeta
-$(obj)/bitvec.o: $(src)/vendor/bitvec/src/lib.rs $(obj)/funty.o $(obj)/radium.o $(obj)/tap.o \
-	$(obj)/wyz.o FORCE
-	$(call if_changed_dep,bch_rlib)
+# The kernel's core has no float parsing: what reads its cfgs - funty, and
+# core itself, which Makefile.rust.vendor and the hard-float kernels build -
+# leaves it out.
+bch-core-cfgs := --cfg no_fp_fmt_parse
 
 # g2p: GF(2^8), and buffers multiplied by matrices of it - a stripe's parity.
-# g2gen, its macro, small-tables: without a table of every product, 64K
-# nothing here multiplies by. g2poly is g2gen's too, built for the host.
-#
 # On x86 and arm64, g2p-kernels' kernels use vector registers, which nothing
 # built for the kernel's target has: there it's built twice (its lib.rs) -
-# here what calls the kernels, and the kernels in a compilation of their own,
-# hard-float (below).
+# what calls the kernels by cargo, and the kernels in a compilation of their
+# own, hard-float (below).
 bch-g2pk-hf := $(filter x86 arm64,$(SRCARCH))
-bch-g2pk-flags := --cap-lints=allow $(if $(call bch-rustc-min,108900),--cfg g2p_avx512)
-
-$(bch-host)/libg2poly.rmeta: private rs-edition := 2018
-$(bch-host)/libg2poly.rmeta: $(src)/vendor/g2poly/src/lib.rs FORCE
-	$(call if_changed_dep,bch_host)
-$(obj)/libg2gen.so: private rs-edition := 2018
-$(obj)/libg2gen.so: private rs-flags := $(bch-pmac) --cfg 'feature="small-tables"' \
-	--extern g2poly=$(bch-host)/libg2poly.rlib
-$(obj)/libg2gen.so: $(src)/vendor/g2gen/src/lib.rs $(bch-host)/libg2poly.rmeta $(bch-pmac-deps)
-	$(call if_changed_dep,bch_procmacro)
-
-$(obj)/g2poly.o: private rs-edition := 2018
-$(obj)/g2poly.o: private rs-flags := --cap-lints=allow
-$(obj)/g2poly.o: $(src)/vendor/g2poly/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-$(obj)/g2p_kernels.o: private rs-flags := $(bch-g2pk-flags) $(if $(bch-g2pk-hf),--cfg g2p_extern)
-$(obj)/g2p_kernels.o: $(src)/vendor/g2p-kernels/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-$(obj)/g2p.o: private rs-flags := --cap-lints=allow --extern g2gen=$(obj)/libg2gen.so \
-	--extern g2poly=$(obj)/libg2poly.rmeta --extern g2p_kernels=$(obj)/libg2p_kernels.rmeta
-$(obj)/g2p.o: $(src)/vendor/g2p/src/lib.rs $(obj)/libg2gen.so $(obj)/g2poly.o \
-	$(obj)/g2p_kernels.o FORCE
-	$(call if_changed_dep,bch_rlib)
 
 # Rust's library source - rust-src, which either path needs: RUST_LIB_SRC if
 # given, else rustc's - as the kernel's rust/Makefile, since some packagings
@@ -448,82 +308,75 @@ $(obj)/rust/jump_label_asm.rs: $(src)/../os/linux_kernel/jump_label_asm.rs.S FOR
 
 targets += $(bch-arch-asm-rs)
 
-# errno/: a crate mod.o is built on, by the rlib rule - no_std, against the
-# kernel crate, whose bindings have the numbers, with the feature it uses that
-# kbuild's -Zallow-features doesn't list.
-bch-errno-externs := --extern kernel
-$(obj)/bcachefs_errno.o: private rs-edition := 2024
-$(obj)/bcachefs_errno.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no_std --cfg kernel \
-	-Zallow-features=$(rust_allowed_features),allocator_api $(bch-errno-externs)
-$(obj)/bcachefs_errno.o: $(src)/../errno/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
+targets += codegen rust/bindings.rs
 
-# futex/ too: against the kernel crate, whose bindings have its waits, and
-# errno/, which a sleep's signal is.
-bch-futex-externs := --extern kernel --extern bcachefs_errno=$(obj)/libbcachefs_errno.rmeta
-$(obj)/bcachefs_futex.o: private rs-edition := 2024
-$(obj)/bcachefs_futex.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no_std --cfg kernel \
-	$(bch-futex-externs)
-$(obj)/bcachefs_futex.o: $(src)/../futex/lib.rs $(obj)/bcachefs_errno.o FORCE
-	$(call if_changed_dep,bch_rlib)
+# ---- our crate, and the crates it depends on: cargo -------------------------
+# cargo builds fs/ - bcachefs-kernel - and its dependencies for the kernel's
+# target, with the flags kbuild has for mod.o: per object (KASAN, KCOV,
+# RUSTFLAGS_mod.o), as the kernel builds its own crates. As RUSTFLAGS they
+# reach every crate built for the target - proc-macros and build scripts are
+# the host's, and get none; the lints are our crate's alone, after the --.
+# fs/build.rs declares the cfgs these flags set.
+#
+# The externs are what kbuild gives a module's Rust (Makefile.rust.vendor has
+# the vendored stack's); the generated Rust is found by BCACHEFS_GEN_DIR. A
+# crate that would bring its own pin_init or zerocopy - bitvec - mustn't: the
+# _extern cfgs say they're supplied.
+bch-rust-externs := --extern pin_init --extern kernel --extern zerocopy --extern zerocopy_derive
+bch-rust-extern-cfgs := --cfg pin_init_extern --cfg zerocopy_extern
+bch-rust-objtree := $(abspath $(objtree))
+bch-kernel-target = $(patsubst --target=%,%,$(filter --target=%,$(KBUILD_RUSTFLAGS)))
 
-# vstructs/ too: against the kernel's pin_init and zerocopy, and bitvec, with the
-# features it uses.
-bch-vstructs-externs := --extern pin_init --extern zerocopy --extern bitvec=$(obj)/libbitvec.rmeta
-$(obj)/bcachefs_vstructs.o: private rs-edition := 2024
-$(obj)/bcachefs_vstructs.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no_std --cfg kernel \
-	$(bch-vstructs-externs) -Ldependency=$(obj) -Zallow-features=$(rust_allowed_features),allocator_api,marker_trait_attr,negative_impls,rustc_attrs,with_negative_coherence,nonzero_internals
-$(obj)/bcachefs_vstructs.o: $(src)/../vstructs/lib.rs $(obj)/bitvec.o FORCE
-	$(call if_changed_dep,bch_rlib)
+bch-rust-lints = $(filter -W% -A% -D% -F%,$(_rust_flags)) $(bch-rust-lints-extra)
+bch-cargo-rustflags = $(filter-out --target=% --edition=% -W% -A% -D% -F%,$(_rust_flags)) \
+	$(modkern_rustflags) $(bch-core-cfgs) @$(bch-rustc-cfg) -Zunstable-options \
+	--sysroot=/dev/null $(bch-rust-L) -Zcrate-attr=no_std \
+	-Zcrate-attr='feature($(rust_allowed_features))' $(bch-rust-externs) $(bch-rust-extern-cfgs) \
+	$(bch-rust-allow-features) $(if $(bch-g2pk-hf),--cfg g2p_extern)
 
-# sum_refinements/: the key families' library, no_std, and its proc-macros.
-$(obj)/libsum_refinements_macros.so: private rs-edition := 2024
-$(obj)/libsum_refinements_macros.so: private rs-flags := $(bch-pmac-externs)
-$(obj)/libsum_refinements_macros.so: $(src)/../sum_refinements/macros/src/lib.rs $(bch-pmac-deps)
-	$(call if_changed_dep,bch_procmacro)
-bch-sum-refinements-externs := --extern sum_refinements_macros=$(obj)/libsum_refinements_macros.so
-$(obj)/sum_refinements.o: private rs-edition := 2024
-$(obj)/sum_refinements.o: private rs-flags = $(modkern_rustflags) --cfg kernel $(bch-sum-refinements-externs)
-$(obj)/sum_refinements.o: $(src)/../sum_refinements/src/lib.rs $(obj)/libsum_refinements_macros.so FORCE
-	$(call if_changed_dep,bch_rlib)
+# Where cargo puts what it builds for the target: under its name - a target
+# spec's file name, or the builtin target's.
+bch-cargo-target-dir = $(bch-cargo-target)/$(basename $(notdir $(bch-kernel-target)))/release
+# A target spec, as x86's: newer cargo needs -Zjson-target-spec for one, which
+# older cargo doesn't know - by its list of them: cargo --version doesn't check
+# -Z flags.
+bch-cargo-json-flag := $(shell RUSTC_BOOTSTRAP=1 $(CARGO) -Z help 2>/dev/null \
+	| grep -q json-target-spec && echo -Zjson-target-spec)
 
-# mod.o gets them as externs, and the codegen output via OUT_DIR, as in
-# userspace.
-bch-externs := paste:libpaste.so \
-	cstruct_macros:libcstruct_macros.so bitfield_struct:libbitfield_struct.so \
-	nestify:libnestify.so \
-	deranged:libderanged.rmeta \
-	funty:libfunty.rmeta uuid:libuuid.rmeta \
-	g2p:libg2p.rmeta bcachefs_errno:libbcachefs_errno.rmeta bcachefs_futex:libbcachefs_futex.rmeta \
-	bcachefs_vstructs:libbcachefs_vstructs.rmeta sum_refinements:libsum_refinements.rmeta \
-	bitvec:libbitvec.rmeta
-RUSTFLAGS_mod.o += $(foreach e,$(bch-externs),--extern $(subst :,=$(obj)/,$(e)))
-# and where what they depend on is: g2p's crates
-RUSTFLAGS_mod.o += -Ldependency=$(obj)
-$(obj)/mod.o: export OUT_DIR := $(abspath $(obj)/rust)
-$(obj)/mod.o: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) $(obj)/libpaste.so \
-	$(obj)/libcstruct_macros.so $(obj)/libbitfield_struct.so $(obj)/libnestify.so \
-	$(obj)/deranged.o $(obj)/funty.o $(obj)/uuid.o $(obj)/g2p.o \
-	$(obj)/bcachefs_errno.o $(obj)/bcachefs_futex.o $(obj)/bcachefs_vstructs.o $(obj)/sum_refinements.o \
-	$(obj)/bitvec.o
+# What it writes is the rlibs of what it built for the target - listed in its
+# messages - rewritten only when they changed. Not cargo's profile's
+# debuginfo: the kernel build's is kbuild's (below).
+quiet_cmd_bch_cargo = CARGO   $@
+      cmd_bch_cargo = flags=$$(printf '%s\037' $(bch-cargo-rustflags)) && \
+	env -u RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$${flags%?}" \
+	RUSTC='$(RUSTC)' RUSTC_BOOTSTRAP=1 CARGO_PROFILE_RELEASE_DEBUG=false \
+	OBJTREE='$(bch-rust-objtree)' RUST_MODFILE='$(modfile)' \
+	BCACHEFS_GEN_DIR='$(abspath $(obj)/rust)' \
+	$(CARGO) $(if $(filter %.json,$(bch-kernel-target)),$(bch-cargo-json-flag)) \
+	rustc --quiet --release --locked --lib --no-default-features \
+	--manifest-path '$(abspath $(src))/Cargo.toml' \
+	--target '$(if $(filter %.json,$(bch-kernel-target)),$(abspath $(bch-kernel-target)),$(bch-kernel-target))' \
+	--target-dir '$(bch-cargo-target)' \
+	--message-format=json-render-diagnostics -- $(bch-rust-lints) >$@.json && \
+	grep -o '"$(bch-cargo-target-dir)/[^"]*\.rlib"' $@.json | tr -d '"' | sort -u >$@.new && \
+	if cmp -s $@.new $@ && [ -z "$$(find $$(cat $@.new) -newer $@)" ]; \
+	then rm $@.new; else mv $@.new $@; fi
 
-targets += codegen rust/bindings.rs libpaste.so \
-	libcstruct_macros.so libbitfield_struct.so libnestify.so libg2gen.so libsum_refinements_macros.so \
-	$(addprefix rust-host/,libproc_macro2.rmeta libquote.rmeta libsyn.rmeta libg2poly.rmeta)
+$(obj)/mod.rlibs: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) \
+	$(bch-linux-version-cfgs) FORCE
+	+$(call cmd,bch_cargo)
 
-# The Rust objects, linked into the module as one: rust.o, below.
-bch-rust-gc-in := mod.o bcachefs_errno.o bcachefs_futex.o bcachefs_vstructs.o sum_refinements.o \
-	deranged.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o \
-	cfg_if.o funty.o tap.o radium.o wyz.o bitvec.o
+# The Rust objects, linked into the module as one: rust.o, below, with the
+# objects of mod.rlibs' rlibs.
+bch-rust-gc-in := bch_builtins.o
 bcachefs-y += rust.o rust/extern.o
 
 # And what those rules write besides their targets: the rest of the codegen's
 # output, the rlibs' metadata, and the vendored stack's directory - here, as
 # clean doesn't always read Makefile.rust.vendor.
-clean-files += rust rust-host rust-hf vrust lib*.rmeta linux-version-cfgs cargo-target cargo-home
+clean-files += rust rust-host rust-hf vrust lib*.rmeta linux-version-cfgs cargo-target cargo-home mod.rlibs*
 
-# Makefile.rust.vendor builds mod.o against the vendored stack; otherwise kbuild
-# builds it.
+# Makefile.rust.vendor builds the vendored stack, and points cargo at it.
 ifeq ($(bcachefs-vendor-rust),y)
 include $(src)/Makefile.rust.vendor
 endif
@@ -539,7 +392,6 @@ endif
 # After Makefile.rust.vendor: its target.json is the kernel's target then.
 ifneq ($(bch-g2pk-hf),)
 bch-hf := $(obj)/rust-hf
-bch-kernel-target := $(patsubst --target=%,%,$(filter --target=%,$(KBUILD_RUSTFLAGS)))
 bch-hf-target := $(if $(filter x86,$(SRCARCH)),$(bch-hf)/target.json,$(patsubst %-softfloat,%,$(bch-kernel-target)))
 bch-hf-metas := $(bch-hf)/libcore.rmeta $(bch-hf)/libcompiler_builtins.rmeta
 
@@ -566,16 +418,17 @@ quiet_cmd_bch_hf = RUSTC HF $@
 
 $(bch-hf-metas): private rs-emit = metadata=$@
 $(bch-hf)/libcore.rmeta: private rs-edition := $(shell sed -n 's/^edition *= *"\(.*\)"/\1/p' $(RUST_LIB_SRC)/core/Cargo.toml)
-$(bch-hf)/libcore.rmeta: private rs-flags := --cap-lints=allow --cfg no_fp_fmt_parse -Zalways-encode-mir
+$(bch-hf)/libcore.rmeta: private rs-flags := --cap-lints=allow $(bch-core-cfgs) -Zalways-encode-mir
 $(bch-hf)/libcore.rmeta: $(RUST_LIB_SRC)/core/src/lib.rs $(filter $(bch-hf)/%,$(bch-hf-target)) FORCE
 	$(Q)mkdir -p $(@D)
 	$(call if_changed_dep,bch_hf)
 $(bch-hf)/libcompiler_builtins.rmeta: private rs-flags := --cap-lints=allow -Zalways-encode-mir
-$(bch-hf)/libcompiler_builtins.rmeta: $(bch-host-src)/compiler_builtins.rs $(bch-hf)/libcore.rmeta FORCE
+$(bch-hf)/libcompiler_builtins.rmeta: $(src)/../os/linux_kernel/vendor/compiler_builtins.rs $(bch-hf)/libcore.rmeta FORCE
 	$(call if_changed_dep,bch_hf)
 
 $(obj)/g2p_kernels_hf.o: private rs-emit = obj=$@
-$(obj)/g2p_kernels_hf.o: private rs-flags := $(bch-g2pk-flags) --cfg g2p_export
+$(obj)/g2p_kernels_hf.o: private rs-flags := --cap-lints=allow --cfg g2p_export \
+	$(if $(call bch-rustc-min,108900),--cfg g2p_avx512)
 $(obj)/g2p_kernels_hf.o: private rs-post = ; if $(NM) -u $@ | grep -E ' (_R|_ZN)'; then \
 	echo >&2 "bcachefs: $@ calls the Rust above, built without its kernels' ISA"; rm $@; false; fi
 $(obj)/g2p_kernels_hf.o: $(src)/vendor/g2p-kernels/src/lib.rs $(bch-hf-metas) FORCE
@@ -621,23 +474,23 @@ bch-rust-gc-objs := $(addprefix $(obj)/,$(bch-rust-gc-in))
 # And the hard-float core's metadata: sanitizers are part of the ABI, and it
 # has to have the kernels'.
 ifeq ($(CONFIG_BCACHEFS_FS),m)
-$(bch-rust-gc-objs) $(bch-hf-metas): private part-of-module := y
+$(bch-rust-gc-objs) $(obj)/mod.rlibs $(bch-hf-metas): private part-of-module := y
 else
-$(bch-rust-gc-objs) $(bch-hf-metas): private part-of-builtin := y
+$(bch-rust-gc-objs) $(obj)/mod.rlibs $(bch-hf-metas): private part-of-builtin := y
 endif
-OBJECT_FILES_NON_STANDARD_mod.o := y
 $(obj)/rust.o: private objtool-args += --link
 
 quiet_cmd_bch_rust_gc = LD $(quiet_modtag)  $@
-      cmd_bch_rust_gc = LD='$(LD) $(ld_flags)' NM='$(NM)' OBJCOPY='$(OBJCOPY)' READELF='$(READELF)' \
-	$(obj)/rust_gc_link $@ $(obj)/rust $(bch-rust-gc-objs) $(cmd_objtool)
+      cmd_bch_rust_gc = AR='$(AR)' LD='$(LD) $(ld_flags)' \
+	NM='$(NM)' OBJCOPY='$(OBJCOPY)' READELF='$(READELF)' \
+	$(obj)/rust_gc_link $@ $(obj)/rust $(bch-rust-gc-objs) $$(cat $(obj)/mod.rlibs) $(cmd_objtool)
 
 define rule_bch_rust_gc
 	$(call cmd_and_savecmd,bch_rust_gc)
 	$(call cmd,gen_objtooldep)
 endef
 
-$(obj)/rust.o: $(bch-rust-gc-objs) $(obj)/rust_gc_link FORCE
+$(obj)/rust.o: $(bch-rust-gc-objs) $(obj)/mod.rlibs $(obj)/rust_gc_link FORCE
 	$(call if_changed_rule,bch_rust_gc)
 
 $(obj)/rust_gc_link: $(src)/scripts/rust_gc_link.rs FORCE

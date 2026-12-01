@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! rust_gc_link OUT WORKDIR OBJ...
+//! rust_gc_link OUT WORKDIR OBJ|RLIB...
 //!
-//! Link bcachefs's Rust objects into one, leaving out the code nothing reaches:
+//! Link bcachefs's Rust objects - and those of cargo's rlibs - into one,
+//! leaving out the code nothing reaches:
 //! ld -r --gc-sections. kbuild links a module without section GC, and rustc
 //! compiles every function of a crate that a dependent could call - all of
 //! core's and the vendored crates' - so without this, all of it is in the
@@ -37,8 +38,9 @@
 //!   with a hash of the whole added, unique and the same each build. DWARF
 //!   keeps the long name, so what resolves by it (perf probe) misses them.
 //!
-//! Takes LD (with its flags), NM, OBJCOPY and READELF from the environment;
-//! leaves gc.lds and the symbol lists objcopy took in WORKDIR.
+//! Takes AR, LD (with its flags), NM, OBJCOPY and READELF from the
+//! environment; leaves gc.lds, the symbol lists objcopy took, and the rlibs'
+//! objects in WORKDIR.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -149,9 +151,29 @@ fn write(path: &str, contents: &str) -> Result<(), String> {
     std::fs::write(path, contents).map_err(|e| format!("writing {path}: {e}"))
 }
 
-fn gc_link(out: &str, work: &str, objs: &[String]) -> Result<(), String> {
+/// The objects of @input: itself, or an rlib's - cargo's - extracted into
+/// @work/NAME/; the rest of an rlib is rustc's metadata.
+fn objects(ar: &str, work: &str, input: &str) -> Result<Vec<String>, String> {
+    let Some(name) = input.strip_suffix(".rlib") else {
+        return Ok(vec![input.to_string()]);
+    };
+    let dir = format!("{work}/{}", name.rsplit('/').next().unwrap_or(name));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("creating {dir}: {e}"))?;
+
+    let members = run(ar, &["t", input])?;
+    let members: Vec<&str> = members.lines().filter(|m| m.ends_with(".o")).collect();
+    run(ar, &[&["x", "--output", dir.as_str(), input], &members[..]].concat())?;
+    Ok(members.iter().map(|m| format!("{dir}/{m}")).collect())
+}
+
+fn gc_link(out: &str, work: &str, inputs: &[String]) -> Result<(), String> {
     let tool = |var: &str| std::env::var(var).map_err(|_| format!("{var} isn't set"));
-    let (ld, nm, objcopy, readelf) = (tool("LD")?, tool("NM")?, tool("OBJCOPY")?, tool("READELF")?);
+    let (ar, ld, nm) = (tool("AR")?, tool("LD")?, tool("NM")?);
+    let (objcopy, readelf) = (tool("OBJCOPY")?, tool("READELF")?);
+    let mut objs = Vec::new();
+    for i in inputs {
+        objs.extend(objects(&ar, work, i)?);
+    }
     let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
 
     let sections = run(&readelf, &[&["-SW"], &objs[..]].concat())?;
@@ -181,11 +203,11 @@ fn gc_link(out: &str, work: &str, objs: &[String]) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [out, work, objs @ ..] = &args[..] else {
-        eprintln!("usage: rust_gc_link OUT WORKDIR OBJ...");
+    let [out, work, inputs @ ..] = &args[..] else {
+        eprintln!("usage: rust_gc_link OUT WORKDIR OBJ|RLIB...");
         exit(2);
     };
-    if let Err(e) = gc_link(out, work, objs) {
+    if let Err(e) = gc_link(out, work, inputs) {
         eprintln!("rust_gc_link: {out}: {e}");
         exit(1);
     }

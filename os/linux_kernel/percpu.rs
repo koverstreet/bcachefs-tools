@@ -192,7 +192,7 @@ mod arch {
     use super::{PerCpuWord, Pinned};
     use crate::util::ffi::c_ulong;
 
-    include!(concat!(env!("OUT_DIR"), "/percpu_asm.rs"));
+    include!(concat!(env!("BCACHEFS_GEN_DIR"), "/percpu_asm.rs"));
 
     /* local_irq_save() and _restore() only pushf/cli and sti, or their
      * paravirt patch sites - not traced - and local_lock_irqsave() only that:
@@ -393,7 +393,7 @@ mod arch {
     use crate::util::ffi::c_ulong;
     use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-    include!(concat!(env!("OUT_DIR"), "/percpu_asm.rs"));
+    include!(concat!(env!("BCACHEFS_GEN_DIR"), "/percpu_asm.rs"));
 
     /// This CPU's copy of @pcp - while the task stays on it.
     #[inline(always)]

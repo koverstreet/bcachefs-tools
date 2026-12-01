@@ -5,6 +5,9 @@
 
 // no_std comes from the kernel builds' command lines, as fs/mod.rs says.
 #![feature(allocator_api)]
+// The kernel build's cfgs are its .config's, which this crate doesn't declare,
+// as fs/mod.rs says.
+#![cfg_attr(kernel, allow(unexpected_cfgs))]
 
 use core::alloc::AllocError;
 use core::fmt;

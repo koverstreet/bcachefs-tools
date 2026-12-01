@@ -82,6 +82,9 @@
 // IntRepr's Bits: a machine integer - ZeroablePrimitive, core's bound for them.
 #![feature(nonzero_internals)]
 #![allow(internal_features)]
+// The kernel build's cfgs are its .config's, which this crate doesn't declare,
+// as fs/mod.rs says.
+#![cfg_attr(kernel, allow(unexpected_cfgs))]
 
 pub mod dst_room;
 pub mod typeinfo;

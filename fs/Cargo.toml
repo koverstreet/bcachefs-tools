@@ -22,20 +22,18 @@ default = ["std"]
 # wipes key material with a hand-rolled volatile memset instead (see mod.rs).
 std = ["bcachefs-errno/std", "dep:zeroize", "dep:linux-keyutils"]
 
-# The dependencies the module builds too (Makefile.rust), from the sources
-# cargo has: install_dkms copies them (dkms/install.rs).
+# What the module builds of a dependency outside cargo (Makefile.rust): g2p's
+# kernels, hard-float. install_dkms copies its source, from cargo's
+# (dkms/install.rs).
 [package.metadata.dkms]
-crates = ["bitfield-struct", "bitvec", "cfg-if", "deranged", "funty", "g2gen", "g2p", "g2p-kernels", "g2poly", "nestify", "paste", "radium", "tap", "uuid", "wyz"]
+crates = ["g2p-kernels"]
 
+# Both builds', as the kernel takes them - no std: each build's table below
+# adds its own.
 [dependencies]
 bcachefs-errno = { path = "../errno", default-features = false }
 bcachefs-futex = { path = "../futex" }
 bcachefs-vstructs = { path = "../vstructs" }
-bcachefs-shim = { path = "../os/linux_user/shim" }
-# The kernel build has pin_init as a crate too - --extern pin_init, the
-# kernel's or the vendored stack's: #[pin_data] and pin_init!() expand to
-# ::pin_init paths.
-pin-init = { workspace = true }
 bcachefs-cstruct-macros = { path = "cstruct-macros" }
 sum-refinements = { path = "../sum_refinements" }
 bitfield-struct = "0.13"
@@ -46,45 +44,58 @@ funty = { version = "2.0", default-features = false }
 paste    = "1.0.15"
 # Integers known to be in a range: format.rs's Level, a btree level.
 deranged = { version = "0.5", default-features = false }
-# Userspace only: std's legacy-mangled names, in backtraces. v0 names are
-# util/demangle.rs's, and in the kernel every Rust name is v0
-rustc-demangle = "0.1.27"
+uuid     = { version = "1.2.2", default-features = false }
+# GF(2^8), and buffers multiplied by matrices of it: a stripe's parity.
+g2p = { git = "https://github.com/koverstreet/g2p.git", branch = "bcachefs", default-features = false }
+
+[target.'cfg(kernel)'.dependencies]
+# Without a table of every product: 64K nothing here multiplies by.
+g2p = { git = "https://github.com/koverstreet/g2p.git", branch = "bcachefs", default-features = false, features = ["small-tables"] }
+
+# The kernel has its own pin_init and zerocopy: the kernel crate's, or the
+# vendored stack's.
+[target.'cfg(not(kernel))'.dependencies]
 uuid     = "1.2.2"
+# Choosing SIMD kernels for the CPU it runs on.
+g2p = { git = "https://github.com/koverstreet/g2p.git", branch = "bcachefs" }
+bcachefs-shim = { path = "../os/linux_user/shim" }
+# #[pin_data] and pin_init!() expand to ::pin_init paths.
+pin-init = { workspace = true }
+# std's legacy-mangled names, in backtraces. v0 names are util/demangle.rs's,
+# and in the kernel every Rust name is v0
+rustc-demangle = "0.1.27"
 # The target's ioctl number layout (util/ioctl.rs) and errnos (errcode.rs):
-# bindgen output of each architecture's own headers. Userspace only.
+# bindgen output of each architecture's own headers.
 linux-raw-sys = { version = "0.12", default-features = false, features = ["errno", "general", "no_std"] }
 # Endian-typed integers for the on-disk format: byteorder::{little,big}_endian.
 zerocopy = "0.8"
 # Its derives, by their own crate's name, as the kernel has them: FromZeros
 # and FromBytes for an RcuArray's elements.
 zerocopy-derive = "0.8"
-# GF(2^8), and buffers multiplied by matrices of it: a stripe's parity.
-g2p = { git = "https://github.com/koverstreet/g2p.git", branch = "bcachefs" }
-# Userspace only: os/linux_user/kernel.rs's random_bytes(), the OS's CSPRNG.
+# os/linux_user/kernel.rs's random_bytes(), the OS's CSPRNG.
 getrandom = "0.4"
-# Userspace only, util/prompt's: asking on the terminal - polled, echo off
-# for a passphrase - or through systemd's password agents; and the shim's
-# scheduler's futexes and gettid() (os/linux_user/sched.rs), and its clocks
-# (os/linux_user/kernel.rs).
+# util/prompt's: asking on the terminal - polled, echo off for a passphrase -
+# or through systemd's password agents; and the shim's scheduler's futexes and
+# gettid() (os/linux_user/sched.rs), and its clocks (os/linux_user/kernel.rs).
 rustix   = { version = "1.1.4", features = ["event", "fs", "mm", "system", "termios", "thread", "time"] }
-# Userspace only: os/linux_user/blkdev.rs's preadv()/pwritev2(), and
-# stacktrace.rs's signal and symbol lookups.
+# os/linux_user/blkdev.rs's preadv()/pwritev2(), and stacktrace.rs's signal
+# and symbol lookups.
 libc     = "0.2.69"
-# Userspace only: os/linux_user/blkdev.rs's IO.
+# os/linux_user/blkdev.rs's IO.
 io-uring = "0.7"
-# Userspace only: os/linux_user/stacktrace.rs's unwinding and symbols.
+# os/linux_user/stacktrace.rs's unwinding and symbols.
 backtrace = "0.3"
-# Userspace only: os/linux_user/checksum.rs's crc32c(), in hardware on x86 and arm64.
+# os/linux_user/checksum.rs's crc32c(), in hardware on x86 and arm64.
 crc32c   = "0.6"
-# Userspace only: os/linux_user/checksum.rs's Xxh64.
+# os/linux_user/checksum.rs's Xxh64.
 twox-hash = { version = "2.1", default-features = false, features = ["xxhash64"] }
-# Userspace only: os/linux_user/crypto.rs's ChaCha20, Poly1305 and SHA-256.
+# os/linux_user/crypto.rs's ChaCha20, Poly1305 and SHA-256.
 chacha20 = { version = "0.10", features = ["zeroize"] }
 poly1305 = { version = "0.9", features = ["zeroize"] }
 sha2     = { version = "0.11", default-features = false }
-# Userspace only: data/checksum.rs's derive_passphrase().
+# data/checksum.rs's derive_passphrase().
 scrypt   = { version = "0.12", default-features = false }
-# Userspace only: os/linux_user's Mutex, RwSem and PercpuRwSem.
+# os/linux_user's Mutex, RwSem and PercpuRwSem.
 parking_lot = "0.12"
 owo-colors = "4"
 log      = { version = "0.4", features = ["std"] }

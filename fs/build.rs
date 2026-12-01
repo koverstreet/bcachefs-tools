@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-//! Userspace (cargo) build script: the build configuration's cfgs. The fs
+//! Build script, for both builds: the build configuration's cfgs. The fs
 //! crate's C interface - its types, and the C functions it calls - is Rust's
 //! own (types.rs), so nothing here reads the C.
 
@@ -32,7 +32,11 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(bch_version)");
     println!("cargo:rerun-if-changed=build_config.rs");
 
-    emit_userspace_config_cfgs();
+    // cfg(kernel), in RUSTFLAGS: the module's build (fs/Makefile.rust), whose
+    // configuration is the kernel's, in the same
+    if std::env::var_os("CARGO_CFG_KERNEL").is_none() {
+        emit_userspace_config_cfgs();
+    }
 
     // systemd-ask-password, where it is: a mount helper may be run with no
     // PATH, or one without it. A packager says - NixOS has no one place, but a

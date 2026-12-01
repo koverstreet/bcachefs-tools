@@ -22,7 +22,7 @@ mod common;
 pub use common::StaticKeyFalse;
 
 #[cfg(all(CONFIG_JUMP_LABEL, any(target_arch = "x86_64", target_arch = "aarch64")))]
-include!(concat!(env!("OUT_DIR"), "/jump_label_asm.rs"));
+include!(concat!(env!("BCACHEFS_GEN_DIR"), "/jump_label_asm.rs"));
 
 #[cfg(all(CONFIG_JUMP_LABEL, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) use static_branch_asm;

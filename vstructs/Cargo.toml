@@ -9,11 +9,14 @@ rust-version = "1.89.0"
 path = "lib.rs"
 
 [lints.rust]
-unexpected_cfgs = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
 
-# Both the kernel's own in the kernel build, by --extern.
-[dependencies]
+# The kernel has its own pin_init and zerocopy: the kernel crate's, or the
+# vendored stack's.
+[target.'cfg(not(kernel))'.dependencies]
 pin-init = { workspace = true }
 zerocopy = "0.8"
+
+[dependencies]
 # A bit-array of words is Plain, as our bitmaps are bitvec's.
 bitvec = { workspace = true }
