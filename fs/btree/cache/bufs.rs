@@ -148,6 +148,12 @@ pub struct NodeBufs {
     byte_order: u32,
 }
 
+impl BtreeNode {
+    pub(crate) fn data_unlocked(&self) -> *mut u64 {
+        unsafe { core::ptr::read_volatile(&raw const (*self.contents.data_ptr()).bufs.data) }
+    }
+}
+
 impl NodeBufs {
     pub fn new(fs: &Fs) -> Self {
         Self {
@@ -189,15 +195,6 @@ impl NodeBufs {
     fn aux_raw(&self) -> *mut [u64] {
         assert!(!self.aux_data.is_null(), "the aux trees of a node with none");
         core::ptr::slice_from_raw_parts_mut(self.aux_data, self.aux_data_bytes() / size_of::<u64>())
-    }
-
-    /// The data buffer of the bufs at @this, read without the node's lock:
-    /// the cache's state transitions, a seq peek.
-    ///
-    /// # Safety
-    /// @this is a NodeBufs, live.
-    pub unsafe fn data_unlocked(this: *const Self) -> *mut u64 {
-        unsafe { core::ptr::read_volatile(&raw const (*this).data) }
     }
 
     /// BtreeNode::buf_bytes(), of the node these are for

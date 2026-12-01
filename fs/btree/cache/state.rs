@@ -5,7 +5,7 @@ use core::sync::atomic::{fence, Ordering::SeqCst};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{BkeyI, BkeySC};
 use crate::btree::cache::{btree_ptr_hash_val, cached_node, node_key_hash_val, BtreeCacheGuard,
-    BtreeCacheLists, BtreeNodeCacheState as State, BtreeNodeList, NodeBufs};
+    BtreeCacheLists, BtreeNodeCacheState as State, BtreeNodeList};
 use crate::btree::node::BtreeNode;
 use crate::data_structures::cuckoo::{Cuckoo, Entry};
 use crate::errcode::{BchError, Errcode};
@@ -127,7 +127,7 @@ impl Fs {
         let old = b.cache_state(lists);
         let mut pinned = b.flags.pinned();
         let mut ret = Ok(());
-        let data = unsafe { NodeBufs::data_unlocked(&raw const (*b.contents.data_ptr()).bufs) };
+        let data = b.data_unlocked();
 
         /*
          * Write lock required for transitions that touch the data buffer or
