@@ -14,8 +14,8 @@
 //! clock's timers are a vec, sorted latest first, under timer_lock: the next
 //! to expire is the last, so expiring is a pop. There are a few - copygc's
 //! and reconcile's - so an insert's shift is nothing. The vec grows on
-//! demand: a waiter that finds it full makes it room with the lock dropped,
-//! and if that fails, checks the clock once a second, trying again each time.
+//! demand, NOFAIL: a waiter that finds it full makes it room with the lock
+//! dropped.
 //!
 //! A clock moving on wakes - and drops - the timers it's passed, under the
 //! lock, from IO submission. The waiter, its condition true or not, takes its
@@ -31,11 +31,10 @@ use core::panic::Location;
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use crate::c;
 use crate::locking::{Locked, SpinLockIrq};
-use crate::os::kernel::HZ;
 use crate::os::percpu::{CpuGuard, PerCpu};
 use crate::os::sched;
-use crate::util::alloc::{AllocError, Vec};
-use crate::util::sleep::{sleep_until, Sleep, SleepEnd, SleepError};
+use crate::util::alloc::{flags, Vec};
+use crate::util::sleep::{sleep_until, Sleep, SleepEnd};
 use crate::util::errno::Errno;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, prt};
@@ -85,33 +84,34 @@ impl IoClock {
 
     /// Puts @t on the clock - unless the clock's already reached its time,
     /// which the waiter's next check sees - making room if it's full.
-    fn add(&self, mut t: Timer) -> Result<(), AllocError> {
+    fn add(&self, mut t: Timer) {
         loop {
             let mut timers = self.timers.lock();
             if reached(self.now(), t.expire) {
-                return Ok(());
+                return;
             }
 
             let i = timers.partition_point(|x| x.expire >= t.expire);
             match timers.push_within_capacity(t) {
                 Ok(()) => {
                     timers[i..].rotate_right(1);
-                    return Ok(());
+                    return;
                 }
                 Err(full) => t = full.0,
             }
 
             let cap = timers.capacity();
             drop(timers);
-            self.grow(cap)?;
+            self.grow(cap);
         }
     }
 
     /// Room for twice @cap timers, unless another waiter's made it since:
-    /// allocated unlocked, swapped in under the lock, and the old buffer -
-    /// empty - freed once the lock's dropped.
-    fn grow(&self, cap: usize) -> Result<(), AllocError> {
-        let mut new = Vec::with_capacity((cap * 2).max(4))?;
+    /// allocated unlocked, NOFAIL, swapped in under the lock, and the old
+    /// buffer - empty - freed once the lock's dropped.
+    fn grow(&self, cap: usize) {
+        let mut new = Vec::new();
+        new.reserve_gfp((cap * 2).max(4), flags::NOFAIL).expect("io clock timers past isize::MAX bytes");
         let mut timers = self.timers.lock();
         if timers.capacity() == cap {
             for t in timers.drain_all() {
@@ -121,7 +121,6 @@ impl IoClock {
             }
             core::mem::swap(&mut *timers, &mut new);
         }
-        Ok(())
     }
 
     /// Takes @task's timer off the clock, if it's still on.
@@ -132,33 +131,21 @@ impl IoClock {
     /// Sleep, as @how says, until the clock reaches @until - None - or
     /// @cond() says otherwise, checked after every wake: kthread_should_stop()
     /// say. @cond runs in the sleep's task state, so it mustn't sleep.
-    ///
-    /// With no room for a timer, and none to be had, it sleeps a second at a
-    /// time, trying again after each: a timeout in @how, which no caller
-    /// gives, is a second's, each time.
     #[track_caller]
     pub fn wait_until<T, E: SleepEnd>(&self, until: u64, how: Sleep<E>,
                                       mut cond: impl FnMut() -> Option<T>) -> Result<Option<T>, E> {
         let caller = Location::caller();
-        let mut done = || match cond() {
+        let done = || match cond() {
             Some(v) => Some(Some(v)),
             None    => reached(self.now(), until).then_some(None),
         };
 
         // SAFETY: of the current thread
         let task = sched::current();
-        loop {
-            if self.add(Timer { expire: until, task, caller }).is_ok() {
-                let ret = sleep_until(how, &mut done);
-                self.del(task);
-                return ret;
-            }
-
-            match sleep_until(how.timeout(HZ), &mut done) {
-                Err(SleepError::Timeout) => {}
-                r => return r.map_err(E::early),
-            }
-        }
+        self.add(Timer { expire: until, task, caller });
+        let ret = sleep_until(how, done);
+        self.del(task);
+        ret
     }
 }
 
