@@ -34,7 +34,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, Poll};
 use crate::util::sleep::Sleep;
-use crate::util::task::{park_on, waiter, Done, DynDone, Resumable, WaitSync, Waiter};
+use crate::util::task::{park_on, waiter, Done, DynDone, Resumable, Resume, ResumeAt, Resumed, WaitSync, Waiter};
 
 pub struct Select<W: Waiter, const N: usize> {
     done:      Done<W>,
@@ -120,6 +120,14 @@ pub struct Next<'w, 'a, const N: usize>(&'w mut SelectWait<'a, waiter::Async, N>
 
 impl<const N: usize> Resumable for Next<'_, '_, N> {
     type Output = u32;
+
+    /// Not inline: what holds an input waits out its completer - a timer's
+    /// delete_sync(), a waitlist entry's taken - and resumed inline, the
+    /// Select's task would be running inside it.
+    fn resume_on(self, r: Resume<'_>) -> Resumed<'_, Self> {
+        assert!(!matches!(r.get(), ResumeAt::Inline), "a Select resumed inline, inside its input's completer");
+        Resumed { inner: self, target: r, cpu: None, recorded: None, _pin: PhantomPinned }
+    }
 
     fn poll_resume(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
         let w = &mut *self.get_mut().0;

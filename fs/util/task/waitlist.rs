@@ -15,7 +15,9 @@
 //! completes them once it's dropped it: a completion may run a task's next
 //! step, which may take the lock. A waiter going without a wake cancels,
 //! taking its own off; if a wake took it first, the completion is the wake's,
-//! and the waiter waits for it - the wake's last touch of its memory.
+//! and the waiter waits for it - the wake's last touch of its memory. It
+//! spins, so the wake keeps interrupts off from taking to completing, as it
+//! would holding the lock throughout.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::CStr;
@@ -26,6 +28,7 @@ use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use crate::data_structures::list::{List, ListLinks};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::lockdep::LockClass;
+use crate::os::percpu::IrqGuard;
 use crate::util::task::{Completion, Done, DynDone, Waiter};
 
 /// What a waitlist completes, in place, from any context - an endio's too.
@@ -66,8 +69,9 @@ impl<'a> DynComplete<'a> {
 impl Complete for DynComplete<'_> {
     unsafe fn complete(&self) {
         let done = unsafe { (*self.done.get()).take() }.expect("a DynComplete completed twice");
-        self.taken.store(true, Ordering::Release);
         done.complete();
+        // its last touch: done() once what it completes is done with it
+        self.taken.store(true, Ordering::Release);
     }
 
     fn done(&self) -> bool {
@@ -108,6 +112,8 @@ impl<K> WaitList<K> {
             return 0;
         }
 
+        // from taken to completed, its waiter spins on it
+        let _irq = IrqGuard::new();
         let mut taken = List::<Waiting<K>, 0>::new();
         let mut woken = 0;
         {
@@ -207,6 +213,9 @@ impl<'a, K, W: Waiter> WaitlistCompletion<'a, K, Done<W>> {
 impl<K, T: Complete> Drop for WaitlistCompletion<'_, K, T> {
     fn drop(&mut self) {
         self.cancel();
-        assert!(self.done.done(), "a waitlist wait dropped before it was done: wait on it, or await it, first");
+        // a wake that took it is completing it
+        while !self.done.done() {
+            core::hint::spin_loop();
+        }
     }
 }

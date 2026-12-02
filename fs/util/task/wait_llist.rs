@@ -9,7 +9,8 @@
 //! A waiter goes on the list, then checks its condition; a waker changes it,
 //! then wakes - a full fence in each, as a WaitList's. A waiter whose entry a
 //! wake took waits for that wake's completion of it, the wake's last touch
-//! of its memory.
+//! of its memory - spinning, so what takes entries completes them with
+//! interrupts off, as a lock's holder would.
 
 use core::marker::PhantomPinned;
 use core::mem::ManuallyDrop;
@@ -18,6 +19,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{fence, Ordering};
 use crate::data_structures::llist::{Llist, LlistNode, LlistOwned};
 use crate::llist;
+use crate::os::percpu::IrqGuard;
 use crate::util::task::{Complete, Completion, Done, Waiter};
 
 /* What the list sees of a WaitLlistCompletion, whatever its completion */
@@ -67,6 +69,7 @@ impl WaitLlist {
     pub fn wake(&self) {
         fence(Ordering::SeqCst);
         if !self.0.is_empty() {
+            let _irq = IrqGuard::new();
             drop(self.0.take());
         }
     }
@@ -117,6 +120,7 @@ impl<'a, T: Complete> WaitLlistCompletion<'a, T> {
             return false;
         }
         let me = NonNull::from(&self.w);
+        let _irq = IrqGuard::new();
         self.list.0.take().any(|w| w.0 == me)
     }
 }
@@ -137,6 +141,9 @@ impl<'a, W: Waiter> WaitLlistCompletion<'a, Done<W>> {
 impl<T: Complete> Drop for WaitLlistCompletion<'_, T> {
     fn drop(&mut self) {
         self.cancel();
-        assert!(self.done.done(), "a waitlist wait dropped before it was done: wait on it, or await it, first");
+        // a wake that took it is completing it
+        while !self.done.done() {
+            core::hint::spin_loop();
+        }
     }
 }
