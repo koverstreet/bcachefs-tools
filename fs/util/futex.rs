@@ -4,14 +4,14 @@
 //! state that isn't a futex word - on the futex crate's futex, bcachefs-futex,
 //! which this module re-exports.
 
-use core::pin::pin;
+use core::pin::{pin, Pin};
 use core::ptr;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
 use crate::os::kernel::jiffies;
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
-use crate::util::task::{waiter, Resumable, Resume, WaitLlist, WaitLlistCompletion};
-use crate::util::timer::with_timeout;
-use pin_init::Zeroable;
+use crate::util::task::{waiter, DynComplete, DynDone, Resumable, Resume, Select, WaitLlist, WaitLlistCompletion};
+use crate::util::timer::Timer;
+use pin_init::{stack_pin_init, Zeroable};
 
 pub use bcachefs_futex::{futex_wait, futex_wake, FutexWord};
 
@@ -90,10 +90,41 @@ impl EventCount {
     }
 
     /// wait_async(), for at most @timeout jiffies: Err(Timeout) if it ran out.
+    /// A Select of the wait's input and a Timer: a wake that took the wait
+    /// before its cancel is waited for, to the Select's bit for it - the
+    /// wake's last touch of the wait.
     pub async fn wait_async_timeout(&self, seen: u32, timeout: usize, at: Resume<'_>)
         -> Result<(), SleepError>
     {
-        with_timeout(timeout, at, &self.waiters, || !self.waiting(seen)).await
+        const WOKEN: u32 = 1 << 0;
+
+        let mut select = pin!(None);
+        let (mut first, [woken, timed_out]) = Select::new(select.as_mut(), waiter::Async::current().await);
+        let mut slot = pin!(None);
+        let wait = self.input(slot.as_mut(), seen, woken);
+
+        let mut ended = {
+            stack_pin_init!(let _timer = Timer::new(timed_out, timeout));
+            first.next().resume_on(at).await
+        };
+        let woken = ended & WOKEN != 0 || !wait.cancel();
+        while ended & WOKEN == 0 {
+            ended |= first.next().resume_on(at).await;
+        }
+        if woken { Ok(()) } else { Err(SleepError::Timeout) }
+    }
+
+    /// A Select's input, @done, completed by a wake() after @seen - at once,
+    /// if there's been one: on the list in @slot, till it drops.
+    pub fn input<'a, 's>(&'a self, slot: Pin<&'s mut Option<WaitLlistCompletion<'a, DynComplete<'a>>>>, seen: u32,
+                         done: DynDone<'a>) -> &'s WaitLlistCompletion<'a, DynComplete<'a>>
+    {
+        WaitLlistCompletion::new(slot, &self.waiters, DynComplete::new(done), || !self.waiting(seen))
+    }
+
+    /// The wakes so far, for messages.
+    pub fn wakes(&self) -> u32 {
+        self.count.load(Ordering::Relaxed) / WAKE
     }
 
     pub fn wake(&self) {

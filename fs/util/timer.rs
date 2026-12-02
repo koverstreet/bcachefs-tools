@@ -3,24 +3,17 @@
 //! A delay's completion: its input - a DynDone, a Select's - completed once
 //! the delay's passed, by a timer; or as it's dropped, if that's first, the
 //! timer deleted. Either way exactly once, and before the drop returns.
-//!
-//! with_timeout() is a WaitLlist wait with one: a Select of the wait's
-//! completion and a Timer. A wake that took the wait before its cancel is
-//! waited for, to the Select's bit for it - the wake's last touch of the
-//! wait.
 
 use core::cell::UnsafeCell;
 use core::convert::Infallible;
 use core::mem::offset_of;
-use core::pin::{pin, Pin};
+use core::pin::Pin;
 use core::ptr::NonNull;
 use crate::new_timer;
 use crate::os::kernel::jiffies;
 use crate::os::timer::{run_raw, RawTimer, TimerList};
-use crate::util::sleep::SleepError;
-use crate::util::task::{waiter, DynComplete, DynDone, Resumable, Resume, Select, WaitLlist,
-    WaitLlistCompletion};
-use pin_init::{pin_data, pin_init, pinned_drop, stack_pin_init, PinInit};
+use crate::util::task::DynDone;
+use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 
 #[pin_data(PinnedDrop)]
 pub struct Timer<'a> {
@@ -63,28 +56,4 @@ impl PinnedDrop for Timer<'_> {
             unsafe { (*self.done.get()).take() }.expect("a deleted timer, completed").complete();
         }
     }
-}
-
-/// Waits on @list for a wake - or for @ready(), checked once it's on, as
-/// WaitLlistCompletion::new() does - for at most @timeout jiffies:
-/// Err(Timeout) if the timeout came first.
-pub async fn with_timeout(timeout: usize, at: Resume<'_>, list: &WaitLlist,
-                          ready: impl FnOnce() -> bool) -> Result<(), SleepError>
-{
-    const DONE: u32 = 1 << 0;
-
-    let mut select = pin!(None);
-    let (mut first, [done, timer_done]) = Select::new(select.as_mut(), waiter::Async::current().await);
-    let mut slot = pin!(None);
-    let wait = WaitLlistCompletion::new(slot.as_mut(), list, DynComplete::new(done), ready);
-
-    let mut ended = {
-        stack_pin_init!(let _timer = Timer::new(timer_done, timeout));
-        first.next().resume_on(at).await
-    };
-    let woken = ended & DONE != 0 || !wait.cancel();
-    while ended & DONE == 0 {
-        ended |= first.next().resume_on(at).await;
-    }
-    if woken { Ok(()) } else { Err(SleepError::Timeout) }
 }
