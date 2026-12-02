@@ -454,6 +454,16 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
         prt!(out, "offset {} sectors {} bytes {}\n{}", b.written.get(), w.sectors, w.bytes, b.pos_to_text(fs));
     });
 
+    start_write(fs, fs_ref, b, w, ty, start_time);
+}
+
+/// @w, sealed, given to a write task. Not inlined: the node's key and the
+/// task's closure would sit in submit_write()'s frame, under the sort and the
+/// seal's validate - deep in a commit that split a node.
+#[inline(never)]
+fn start_write(fs: &Fs, fs_ref: BackRef<Fs>, b: LockedNode<'_, BtreeNode>, w: BsetWrite, ty: BtreeWriteType,
+               start_time: u64) {
+    let contents = b.contents();
     let mut key = NodeKey::default();
     key.set_key(b.key());
 
