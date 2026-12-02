@@ -92,6 +92,7 @@
 //! through; queue.rs, the RunQueue; box.rs, a task in a box with what it's
 //! the task of (TaskBox).
 
+mod attachable;
 mod r#box;
 pub mod completion;
 mod list;
@@ -100,6 +101,7 @@ mod select;
 mod wait_llist;
 mod waitlist;
 
+pub use attachable::{Attachable, Attached};
 pub use completion::{waiter, Armable, Completion, CompletionReturn, Done, DoneWith, DynDone, Return, Unarmed, Waiter};
 pub use list::{TaskList, TASKS};
 pub use queue::RunQueue;
