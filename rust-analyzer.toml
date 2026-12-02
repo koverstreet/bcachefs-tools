@@ -1,4 +1,14 @@
+# No cargo check after every save: checking the workspace takes ~10GB a
+# rustc for fs/, and several editors and agent sessions each running one
+# took a 62GB machine out.
+checkOnSave = false
+
 # fs/ as the kernel build compiles it: the kernel crate and its bindings
 # aren't in the cargo workspace, so what's typed through them is unresolved.
 [cargo]
 cfgs = ["kernel", "__KERNEL__"]
+
+# The check rust-analyzer still runs, for build scripts and proc macros at
+# startup: one rustc at a time.
+[cargo.extraEnv]
+CARGO_BUILD_JOBS = "1"
