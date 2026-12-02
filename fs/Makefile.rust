@@ -402,6 +402,16 @@ $(obj)/rust/jump_label_asm.rs: $(src)/../os/linux_kernel/jump_label_asm.rs.S FOR
 
 targets += $(bch-arch-asm-rs)
 
+# errno/: a crate mod.o is built on, by the rlib rule - no_std, against the
+# kernel crate, whose bindings have the numbers, with the feature it uses that
+# kbuild's -Zallow-features doesn't list.
+bch-errno-externs := --extern kernel
+$(obj)/bcachefs_errno.o: private rs-edition := 2024
+$(obj)/bcachefs_errno.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no_std --cfg kernel \
+	-Zallow-features=$(rust_allowed_features),allocator_api $(bch-errno-externs)
+$(obj)/bcachefs_errno.o: $(src)/../errno/lib.rs FORCE
+	$(call if_changed_dep,bch_rlib)
+
 # mod.o gets them as externs, and the codegen output via OUT_DIR, as in
 # userspace.
 bch-externs := paste:libpaste.so \
@@ -409,21 +419,22 @@ bch-externs := paste:libpaste.so \
 	nestify:libnestify.so \
 	bitflags:libbitflags.rmeta deranged:libderanged.rmeta \
 	num_traits:libnum_traits.rmeta uuid:libuuid.rmeta \
-	g2p:libg2p.rmeta
+	g2p:libg2p.rmeta bcachefs_errno:libbcachefs_errno.rmeta
 RUSTFLAGS_mod.o += $(foreach e,$(bch-externs),--extern $(subst :,=$(obj)/,$(e)))
 # and where what they depend on is: g2p's crates
 RUSTFLAGS_mod.o += -Ldependency=$(obj)
 $(obj)/mod.o: export OUT_DIR := $(abspath $(obj)/rust)
 $(obj)/mod.o: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) $(obj)/libpaste.so \
 	$(obj)/libcstruct_macros.so $(obj)/libbitfield_struct.so $(obj)/libnestify.so \
-	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o
+	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o \
+	$(obj)/bcachefs_errno.o
 
 targets += codegen rust/bindings.rs libpaste.so \
 	libcstruct_macros.so libbitfield_struct.so libnestify.so libg2gen.so \
 	$(addprefix rust-host/,libproc_macro2.rmeta libquote.rmeta libsyn.rmeta libg2poly.rmeta)
 
 # The Rust objects, linked into the module as one: rust.o, below.
-bch-rust-gc-in := mod.o bitflags.o deranged.o num_traits.o uuid.o \
+bch-rust-gc-in := mod.o bcachefs_errno.o bitflags.o deranged.o num_traits.o uuid.o \
 	g2poly.o g2p_kernels.o g2p.o bch_builtins.o
 bcachefs-y += rust.o rust/extern.o
 

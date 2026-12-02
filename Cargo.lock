@@ -142,11 +142,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bcachefs-errno"
+version = "0.1.0"
+dependencies = [
+ "linux-raw-sys 0.12.1",
+ "rustix 1.1.4",
+]
+
+[[package]]
 name = "bcachefs-kernel"
 version = "0.1.0"
 dependencies = [
  "backtrace",
  "bcachefs-cstruct-macros",
+ "bcachefs-errno",
  "bcachefs-shim",
  "bitfield-struct",
  "bitflags",

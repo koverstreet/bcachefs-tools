@@ -1,0 +1,22 @@
+[package]
+name = "bcachefs-errno"
+version = "0.1.0"
+authors = [ "Kent Overstreet <kent.overstreet@linux.dev>" ]
+edition = "2024"
+rust-version = "1.89.0"
+
+[lib]
+path = "lib.rs"
+
+[features]
+default = ["std"]
+# The conversions from std's and rustix's errors.
+std = ["dep:rustix"]
+
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
+
+# The numbers, in userspace: the kernel build's are the kernel crate's bindings.
+[target.'cfg(not(kernel))'.dependencies]
+linux-raw-sys = { version = "0.12", default-features = false, features = ["errno", "no_std"] }
+rustix = { version = "1.1.4", optional = true }

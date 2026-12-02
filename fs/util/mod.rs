@@ -4,7 +4,6 @@ pub mod backref;
 pub mod backtrace;
 pub mod clock;
 pub mod demangle;
-pub mod errno;
 pub mod ffi;
 pub mod futex;
 pub mod gather;
@@ -44,6 +43,7 @@ pub mod varint;
 pub mod volatile;
 pub mod vstructs;
 
+pub use bcachefs_errno as errno;
 pub use printbuf::{parse_human_u64, prt_arg, text_fmt, Bytes, DateTime, HumanReadable, Join, Msg, Nsecs,
     Printbuf, Sectors, ToText};
 

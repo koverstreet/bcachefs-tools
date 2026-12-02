@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Errno: the OS saying no - a Linux errno, as C returns one: what the
-//! library's own errors come down to. Its numbers are c::'s - the kernel's
-//! bindings, or linux-raw-sys's in userspace - and its name, "ENOENT", ours in
-//! both builds.
+//! Errno: a Linux errno - what C returns, and userspace gets back. Its numbers
+//! are the kernel's bindings', or linux-raw-sys's in userspace.
+
+// no_std comes from the kernel builds' command lines, as fs/mod.rs says.
+#![feature(allocator_api)]
 
 use core::alloc::AllocError;
 use core::fmt;
 use core::num::NonZeroU16;
 use core::ptr::NonNull;
-use crate::c;
+#[cfg(kernel)]
+use kernel::bindings as c;
+#[cfg(not(kernel))]
+use linux_raw_sys::errno as c;
 
 /// An errno: positive, as C's -errno is only at the boundary, and never 0 -
 /// success isn't an error, and Option<Errno> is the same two bytes.
