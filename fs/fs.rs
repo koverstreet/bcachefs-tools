@@ -242,7 +242,7 @@ pub struct Fs {
     pub state_lock: Placed<Locked<RwSem>, crate::at!(Fs.state_lock)>,
 
     /* Counts outstanding writes, for clean transition to read-only */
-    #[init(crate::util::alloc::init_or(
+    #[init(crate::errcode::init_or(
         crate::util::refcount::PercpuRef::new_dead::<crate::init::rw::WritesDisabled>(),
         Errcode::ENOMEM_fs_other_alloc))]
     #[pin]
@@ -308,7 +308,7 @@ pub struct Fs {
     pub(crate) maybe_schedule_btree_bitmap_gc: DelayedWork<btree_bitmap_gc_schedule, crate::field!(ro_ref)>,
 
     #[pin]
-    #[init(crate::util::alloc::init_or(FsCounters::init(), Errcode::ENOMEM_fs_counters_init))]
+    #[init(crate::errcode::init_or(FsCounters::init(), Errcode::ENOMEM_fs_counters_init))]
     pub counters: FsCounters,
     #[pin]
     pub(crate) counters_recent: DelayedWork<recent_counters, crate::field!(ro_ref)>,
@@ -783,7 +783,7 @@ impl Fs {
 /// leaving their handles zeroed; on failure, it's exited.
 fn alloc(sbs: &mut Vec<SbHandle>, opts: &Opts, holder: Arc<Holder>,
          user_key: Option<&Key>, out: &mut Printbuf) -> Result<OpenFs, BchError> {
-    let mut b = crate::util::alloc::alloc_pinned_or(Fs::init(opts), Errcode::ENOMEM_fs_alloc)?;
+    let mut b = crate::errcode::alloc_pinned_or(Fs::init(opts), Errcode::ENOMEM_fs_alloc)?;
     // nothing else reaches it till init_from() registers it; if init_early()
     // fails, the OpenFs exits it
     let early = b.as_pin_mut().init_early(sbs, holder);

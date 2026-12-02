@@ -15,12 +15,11 @@ use core::mem::MaybeUninit;
 use core::ops::CoerceUnsized;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
-use crate::errcode::{BchError, Errcode};
 use crate::os::kernel::PAGE_SIZE;
-use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, MaybeRcuAlloc, RcuFreeing};
+use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
 use crate::util::vstructs::Unsized;
-use pin_init::{init_from_closure, pin_init_from_closure, Init, PinInit, Zeroable, ZeroableOption};
+use pin_init::{init_from_closure, Init, PinInit, Zeroable, ZeroableOption};
 
 // ── Allocators ───────────────────────────────────────────────────────────
 //
@@ -622,27 +621,6 @@ impl<T: ?Sized, const ALIGN: usize> Drop for AlignedBox<T, ALIGN> {
 
 pub use crate::data_structures::vec::{DrainAll, IntoIter, PushError, Vec};
 
-/// A @T, kvmalloc()'d, the allocation failing with @err - @init with its own.
-pub fn alloc_pinned_or<T>(init: impl PinInit<T, BchError>, err: Errcode)
-    -> Result<MaybeRcuAlloc<T, KVmalloc>, BchError>
-{
-    enum Failed {
-        Alloc,
-        Init(BchError),
-    }
-    impl From<AllocError> for Failed {
-        fn from(_: AllocError) -> Self {
-            Failed::Alloc
-        }
-    }
-
-    let init = unsafe { pin_init_from_closure(move |slot| init_at(init, slot).map_err(Failed::Init)) };
-    MaybeRcuAlloc::new(init).map_err(|e| match e {
-        Failed::Alloc   => err.into(),
-        Failed::Init(e) => e,
-    })
-}
-
 /// A KBox frees when it drops, without waiting out RCU readers: what they may
 /// reach, which isn't FreeAnytime, can't be in one.
 pub fn kbox_pin_init<T: FreeAnytime, E: From<AllocError>>(init: impl PinInit<T, E>)
@@ -703,11 +681,4 @@ pub fn init_with<T>(make: impl FnOnce() -> T) -> impl Init<T> {
             Ok(())
         })
     }
-}
-
-/// @init, failing with @err: an allocation's ENOMEM, as the error that says
-/// which it was
-pub fn init_or<T, E>(init: impl PinInit<T, E>, err: Errcode)
-    -> impl PinInit<T, BchError> {
-    unsafe { pin_init_from_closure(move |slot| init_at(init, slot).map_err(|_| err.into())) }
 }

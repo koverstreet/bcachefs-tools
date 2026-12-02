@@ -42,7 +42,7 @@ use pin_init::pin_data;
 #[derive(MaybeZeroable, TypeInfo, Init, Late)]
 pub struct FsVfs {
     #[pin]
-    #[init(crate::util::alloc::init_or(FastList::new(), Errcode::ENOMEM_fs_other_alloc))]
+    #[init(crate::errcode::init_or(FastList::new(), Errcode::ENOMEM_fs_other_alloc))]
     pub inodes: FastList<InodeInfo>,
     /* every VFS inode of ours, and which subvolumes hold an inode number */
     #[pin]

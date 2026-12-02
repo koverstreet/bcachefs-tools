@@ -16,9 +16,9 @@
 
 use crate::data::{read::Rbio, update_task::Update};
 use crate::data_structures::fast_list::FastList;
-use crate::errcode::Errcode;
+use crate::errcode::{init_or, Errcode};
 use crate::fs::Fs;
-use crate::util::{alloc::init_or, task::TaskList, Printbuf};
+use crate::util::{task::TaskList, Printbuf};
 use cstruct_macros::{placed, Init, MaybeZeroable};
 use pin_init::pin_data;
 

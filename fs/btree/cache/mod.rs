@@ -292,7 +292,7 @@ pub struct FsBtreeCache {
      * aren't the cache's, and are freed while we run: they're not on it.
      */
     #[pin]
-    #[init(crate::util::alloc::init_or(FastList::new(), Errcode::ENOMEM_fs_btree_cache_init))]
+    #[init(crate::errcode::init_or(FastList::new(), Errcode::ENOMEM_fs_btree_cache_init))]
     pub nodes: FastList<BtreeNode>,
 
     /* Number of nodes with BTREE_NODE_write_in_flight set. */

@@ -270,7 +270,7 @@ pub(crate) fn initializer(a: &Attribute, name: &Ident) -> syn::Result<TokenStrea
     match errcode {
         Some((i, err)) => {
             let init: TokenStream = toks[..i].iter().cloned().collect();
-            Ok(quote!(crate::util::alloc::init_or(#init, crate::errcode::Errcode::#err)))
+            Ok(quote!(crate::errcode::init_or(#init, crate::errcode::Errcode::#err)))
         }
         None if !toks.is_empty() => Ok(toks.into_iter().collect()),
         None => {
