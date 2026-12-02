@@ -20,7 +20,7 @@ use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, jiffies, jiffies_to_msecs, msecs_to_jiffies, time_after,
     time_in_range, totalram_bytes, HZ};
-use crate::os::kthread::{self, Daemon, Kthread};
+use crate::os::kthread::{self, Daemon};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
 use crate::util::backref::BackRef;
@@ -576,7 +576,8 @@ impl Journal {
          */
         let _noio = MemallocFlags::noio();
 
-        while !Kthread::should_stop() {
+        /* direct reclaim is one pass, for its caller; the reclaim thread's stop is its Daemon's */
+        while direct || !self.reclaim_thread.should_stop() {
             self.error()?;
 
             let Ok(()) = bc.nr_in_flight_wait.wait_until(Sleep::UNINTERRUPTIBLE,
