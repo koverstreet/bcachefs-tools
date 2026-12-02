@@ -456,12 +456,14 @@ impl<E: Plain, A: AllocGfp, L: LenUint> Storage for Vec<E, A, L> {
 }
 
 impl<E: Plain + Copy + Zeroable, A: AllocGfp, L: LenUint> VecStorage for Vec<E, A, L> {
+    type Gfp = Flags;
+
     fn capacity(&self) -> usize {
         Vec::capacity(self)
     }
 
-    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        Vec::reserve(self, additional)
+    fn reserve(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
+        Vec::reserve_gfp(self, additional, gfp)
     }
 
     fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {

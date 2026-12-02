@@ -76,7 +76,7 @@ use core::convert::Infallible;
 use core::ops::{Deref, DerefMut, Range};
 use crate::data_structures::dst_room::{DstRoom, Cursor, Storage, VecStorage};
 use crate::types::{ArmOf, Determinant};
-use crate::util::alloc::{self, AllocError, Flags};
+use core::alloc::AllocError;
 
 /// Every byte of every value initialized - no padding, and no variant that
 /// leaves some unwritten, as a None in a niche can - so a value can be
@@ -1622,7 +1622,7 @@ where
     }
 
     pub fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        self.words.reserve(additional)
+        self.words.reserve(additional, Default::default())
     }
 
     pub fn clear(&mut self) {
@@ -1798,15 +1798,15 @@ where
     }
 }
 
-/// A list in a Vec: what reaches its entries apart, as a write buffer's
+/// A list that grows: what reaches its entries apart, as a write buffer's
 /// flush does, has their offsets in its words.
-impl<E: ?Sized, End> List<E, Validated, End, alloc::Vec<u64>> {
-    pub fn reserve_gfp(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
-        self.words.reserve_gfp(additional, gfp)
+impl<E: ?Sized, End, B: VecStorage<Elem = u64>> List<E, Validated, End, B> {
+    pub fn reserve_gfp(&mut self, additional: usize, gfp: B::Gfp) -> Result<(), AllocError> {
+        self.words.reserve(additional, gfp)
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut u64 {
-        self.words.as_mut_ptr()
+        self.words.elems_mut().as_mut_ptr()
     }
 }
 

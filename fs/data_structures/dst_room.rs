@@ -70,9 +70,12 @@ impl<E: Plain, const N: usize> Storage for [E; N] {
 /// A Storage as long as what's in it, within its capacity: a Vec's, an
 /// InlineVec's - what a List that grows keeps its words in.
 pub trait VecStorage: Storage + Default {
+    /// What its reserve() takes besides the count: a Vec's allocation flags.
+    type Gfp: Copy + Default;
+
     fn capacity(&self) -> usize;
 
-    fn reserve(&mut self, additional: usize) -> Result<(), AllocError>;
+    fn reserve(&mut self, additional: usize, gfp: Self::Gfp) -> Result<(), AllocError>;
 
     /// @n more, zeroed, if there's room for them: None, never a reallocation,
     /// if there isn't.

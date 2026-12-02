@@ -10,7 +10,7 @@ use core::ops::{BitAnd, BitOr, BitOrAssign, Not};
 /// Flags to allocate memory with, from the [`flags`] module: combined with
 /// `|`, `&` and `!`.
 #[repr(transparent)]
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Flags(u32);
 
 impl Flags {

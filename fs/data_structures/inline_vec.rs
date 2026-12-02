@@ -320,11 +320,13 @@ impl<E: Plain, const N: usize, L: LenUint, A: Alloc + Copy> Storage for InlineVe
 }
 
 impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for InlineVec<E, N, L> {
+    type Gfp = ();
+
     fn capacity(&self) -> usize {
         InlineVec::capacity(self)
     }
 
-    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+    fn reserve(&mut self, additional: usize, (): ()) -> Result<(), AllocError> {
         InlineVec::reserve(self, additional)
     }
 
