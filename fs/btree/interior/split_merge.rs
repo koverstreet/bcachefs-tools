@@ -591,6 +591,58 @@ fn btree_split(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx
     ret
 }
 
+/// btree_split_in()'s new nodes, for the node @path holds at @level: two
+/// with @split, else one, compacted - with the update's parent keys, with
+/// @insert_parent_keys - built, linked into the update, and each given a
+/// path. Not inlined: the layouts and nodes they're built through would sit
+/// in btree_split_in()'s frame, across the insert into the parent, which
+/// splits the parent the same way if it's full.
+#[inline(never)]
+fn replacement_nodes(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+                     split: bool, has_parent: bool, insert_parent_keys: bool)
+    -> Result<ArrayVec<TakenNode, 2>, BchError>
+{
+    let b = paths[path].locked_btree_node(level).expect("a node to split, held by its path");
+    let mut nodes: ArrayVec<NewNode<'_>, 2> = if split {
+        let layout = split_layout(update.t(), b, insert_parent_keys.then_some(update));
+        let data = b.contents().data();
+        let mut dsts = layout.dsts(data.min_key, data.max_key).map(|l| alloc_dst(update, &[b], l));
+
+        pack_into_dsts(update.t(), &[b], &mut dsts);
+        dsts.into_iter().collect()
+    } else {
+        [update.alloc_replacement(b)].into_iter().collect()
+    };
+
+    if insert_parent_keys {
+        for n in &mut nodes {
+            update.insert_parent_keys(paths, path, n)?;
+        }
+        assert!(update.parent_keys_u64s() == 0, "parent keys left over from a split");
+    }
+
+    for n in nodes.iter_mut().rev() {
+        let mut v = n.locked();
+        build_aux_trees(v.node(), v.contents_mut());
+    }
+
+    /*
+     * Note that on recursive we're inserting parent_keys, so we
+     * can't start adding new keys to parent_keys before emptying it
+     * out (which we did with insert_parent_keys() above)
+     */
+    if split || has_parent {
+        for n in &mut nodes {
+            update.link(n);
+        }
+    } else {
+        /* Root filled up but didn't need to be split */
+        update.set_root(paths, path, &mut nodes[0]);
+    }
+
+    Ok(nodes.into_iter().map(|n| update.take_path(paths, n)).collect())
+}
+
 fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                   insert_parent_keys: bool) -> Result<(), BchError> {
     let trans = update.trans();
@@ -645,44 +697,7 @@ fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: Path
     let stat = if split { TimeStat::btree_node_split } else { TimeStat::btree_node_compact };
     let _timer = fs.times.get(stat as usize).timer();
 
-    let mut nodes: ArrayVec<NewNode<'_>, 2> = if split {
-        let layout = split_layout(update.t(), b, insert_parent_keys.then_some(update));
-        let data = b.contents().data();
-        let mut dsts = layout.dsts(data.min_key, data.max_key).map(|l| alloc_dst(update, &[b], l));
-
-        pack_into_dsts(update.t(), &[b], &mut dsts);
-        dsts.into_iter().collect()
-    } else {
-        [update.alloc_replacement(b)].into_iter().collect()
-    };
-
-    if insert_parent_keys {
-        for n in &mut nodes {
-            update.insert_parent_keys(paths, path, n)?;
-        }
-        assert!(update.parent_keys_u64s() == 0, "parent keys left over from a split");
-    }
-
-    for n in nodes.iter_mut().rev() {
-        let mut v = n.locked();
-        build_aux_trees(v.node(), v.contents_mut());
-    }
-
-    /*
-     * Note that on recursive we're inserting parent_keys, so we
-     * can't start adding new keys to parent_keys before emptying it
-     * out (which we did with insert_parent_keys() above)
-     */
-    if split || has_parent {
-        for n in &mut nodes {
-            update.link(n);
-        }
-    } else {
-        /* Root filled up but didn't need to be split */
-        update.set_root(paths, path, &mut nodes[0]);
-    }
-
-    let new_nodes: ArrayVec<TakenNode, 2> = nodes.into_iter().map(|n| update.take_path(paths, n)).collect();
+    let new_nodes = replacement_nodes(update, paths, path, level, split, has_parent, insert_parent_keys)?;
 
     /* New nodes all written, now make them visible: */
 
