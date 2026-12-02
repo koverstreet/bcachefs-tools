@@ -206,3 +206,113 @@ impl<T: ?Sized + SelfSized, A: Alloc + Copy> Drop for ThinBox<T, A> {
         unsafe { <T as RcuFreeing>::free(NonNull::from(&mut **self), &a) }
     }
 }
+
+#[cfg(test)]
+#[allow(non_camel_case_types)]
+mod unsized_tests {
+    use crate::util::vstructs::*;
+    use crate::types::{Le16, Le32};
+    use crate::util::thin::ThinRef;
+    use cstruct_macros::{unsized_vstruct, MaybeZeroable, Plain};
+
+    /// A container of tents: 8 bytes of header, its u64s counting what follows.
+    #[unsized_vstruct(u64s = u64s, entries = Tent)]
+    #[repr(C)]
+    #[derive(Default, MaybeZeroable, Plain)]
+    pub struct Tcont {
+        u64s:      Le32,
+        pub tag:   u32,
+        pub start: [Head<Tent>; 0],
+        pub _data: [u64; 0],
+    }
+
+    /// An entry, its u64s counting itself, as a superblock field's does.
+    #[unsized_vstruct(u64s = u64s, start = 0)]
+    #[repr(C)]
+    #[derive(Default, MaybeZeroable, Plain)]
+    pub struct Tent {
+        u64s:      Le16,
+        pub ty:    u16,
+        pub pad:   u32,
+        pub _data: [u64; 0],
+    }
+
+    /// A Tcont of entries @sizes long, in u64s, typed 1, 2, ...: and @extra
+    /// u64s past it, all ones - what's next, not its.
+    fn buf(sizes: &[u16], extra: usize) -> Vec<u64> {
+        let total: usize = sizes.iter().map(|&s| s as usize).sum();
+        let mut buf = vec![0u64; 1 + total + extra];
+        let mut h = Head::<Tcont>::default();
+        h.set_u64s(total);
+        h.tag = 7;
+        buf[0] = u64::from_le_bytes(plain_bytes(&h).try_into().unwrap());
+        let mut at = 1;
+        for (i, &s) in sizes.iter().enumerate() {
+            let mut e = Head::<Tent>::default();
+            e.set_u64s(s as usize);
+            e.ty = i as u16 + 1;
+            buf[at] = u64::from_le_bytes(plain_bytes(&e).try_into().unwrap());
+            at += s as usize;
+        }
+        buf[1 + total..].fill(u64::MAX);
+        buf
+    }
+
+    fn bytes(buf: &[u64]) -> &[u8] {
+        plain_bytes(buf)
+    }
+
+    /// A reference has the value's length - every byte of it, none past -
+    /// and its walk the entries', in its state.
+    #[test]
+    fn unsized_reference_is_the_value() {
+        let buf = buf(&[1, 3, 2], 2);
+
+        let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
+        assert_eq!((c.u64s(), c.tag, c.start.as_bytes().len(), size_of_val(c)), (6, 7, 48, 56));
+        let mut walk = c.start.iter();
+        let e: Vec<(u16, usize)> = walk.by_ref().map(|e| (e.ty, e.as_bytes().len())).collect();
+        assert!(walk.error().is_none());
+        assert_eq!(e, [(1, 8), (2, 24), (3, 16)]);
+
+        // validated, through a thin pointer - its address alone
+        // SAFETY: valid, as built
+        let c = unsafe { c.assume_validated() };
+        let c = ThinRef::from(c).get();
+        assert_eq!(c.as_bytes().len(), 56);
+        assert_eq!(c.start.iter().map(|e| e.ty).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(c.as_bytes().as_ptr(), buf.as_ptr().cast::<u8>());
+        let e = c.start.iter().nth(1).unwrap();
+        assert_eq!((e.u64s(), e._data.len()), (3, 2));
+    }
+
+    /// An Unvalidated container's count past its bytes, or an entry's past
+    /// the container's, is an error.
+    #[test]
+    fn unsized_overrun() {
+        let buf = buf(&[1, 3], 0);
+        assert!(matches!(Tcont::<Unvalidated>::from_bytes(&bytes(&buf)[..24]),
+                         Err(VStructError::Overrun { want: 40, have: 24, .. })));
+
+        // the second entry says 5, in 3
+        let mut buf = buf;
+        buf[2] = 5 | (2 << 16);
+        let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
+        let mut walk = c.start.iter();
+        assert_eq!(walk.by_ref().count(), 1);
+        assert!(matches!(walk.error(), Some(VStructError::Overrun { want: 40, have: 24, .. })));
+    }
+
+    /// Walked mutably, each entry is its own bytes - and an error ends it.
+    #[test]
+    fn unsized_entries_mut() {
+        let mut buf = buf(&[2, 1], 1);
+        let mut b = bytes(&buf).to_vec();
+        let c = Tcont::<Unvalidated>::from_bytes_mut(&mut b).unwrap();
+        for e in c.start.iter_mut() {
+            e._data.fill(0x5a);
+        }
+        buf[2] = 0x5a;
+        assert_eq!(b, bytes(&buf));
+    }
+}

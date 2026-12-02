@@ -157,6 +157,7 @@ dependencies = [
  "bcachefs-cstruct-macros",
  "bcachefs-errno",
  "bcachefs-shim",
+ "bcachefs-vstructs",
  "bitfield-struct",
  "bitflags",
  "chacha20",
@@ -223,6 +224,14 @@ dependencies = [
  "tiny_http",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "bcachefs-vstructs"
+version = "0.1.0"
+dependencies = [
+ "pin-init",
+ "zerocopy",
 ]
 
 [[package]]

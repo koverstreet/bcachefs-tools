@@ -69,12 +69,26 @@
 //! types we define - and, for a reference from a pointer to its header, the
 //! count a family's from_thin() reads, which #[unsized_vstruct] and
 //! #[counted] generate from the field the struct declares.
+//!
+//! dst_room.rs is the storage a value is built in, and typeinfo.rs what a
+//! struct's layout is to what prints it: vstruct!() derives it.
+
+// no_std comes from the kernel builds' command lines, as fs/mod.rs says.
+// SelfSized is for DSTs alone, by a negative impl for every sized type, which
+// impls for Sized and for SelfSized rely on to not overlap; Plain's impls
+// overlap as a #[marker] trait's. AllocError is allocator_api's; DstRoom
+// takes the filesystem's methods by rustc_attrs (#[incoherent]).
+#![feature(allocator_api, marker_trait_attr, negative_impls, rustc_attrs, with_negative_coherence)]
+#![allow(internal_features)]
+
+pub mod dst_room;
+pub mod typeinfo;
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::convert::Infallible;
 use core::ops::{Deref, DerefMut, Range};
-use crate::data_structures::dst_room::{DstRoom, Cursor, Storage, VecStorage};
+use crate::dst_room::{DstRoom, Cursor, Storage, VecStorage};
 use core::alloc::AllocError;
 
 /// Every byte of every value initialized - no padding, and no variant that
@@ -334,10 +348,11 @@ count_zerocopy_le!(U16, U32, U64);
 /// count of its own reads as u64s(), on the header, which each state derefs
 /// to, and is set by set_u64s() on a header alone: no state derefs to it
 /// mutably, so it's set only by what has the room for it.
+#[macro_export]
 macro_rules! vstruct {
     (unsized $head:ident, $($args:tt)*) => {
-        $crate::util::vstructs::vstruct!(@start $head, $($args)*);
-        $crate::util::vstructs::vstruct!(@count $head, $($args)*);
+        $crate::vstruct!(@start $head, $($args)*);
+        $crate::vstruct!(@count $head, $($args)*);
 
         // its length - a count of u64s from a u64 aligned start, as @aligned
         // asserts - is a whole number of its alignment, its head's, if that's
@@ -350,15 +365,15 @@ macro_rules! vstruct {
         impl $head {
             /// Its count, as a usize.
             pub fn $count(&self) -> usize {
-                $crate::util::vstructs::Count::count(&{ self.$count })
+                $crate::Count::count(&{ self.$count })
             }
 
             /// Set its count, by what holds it, which has room for it; panics
             /// if its field can't hold @u64s.
             #[inline]
             pub fn set_u64s(&mut self, u64s: usize) {
-                self.$count = $crate::util::vstructs::Count::from_count(u64s).unwrap_or_else(||
-                    $crate::util::vstructs::count_overflow(stringify!($head), stringify!($count), u64s));
+                self.$count = $crate::Count::from_count(u64s).unwrap_or_else(||
+                    $crate::count_overflow(stringify!($head), stringify!($count), u64s));
             }
         }
     };
@@ -367,20 +382,19 @@ macro_rules! vstruct {
     (@count $head:ident, $($embedded:tt)*) => {};
     // where the u64s it counts start
     (@start $t:ty, $($count:ident).+, start = $start:expr) => {
-        $crate::util::vstructs::vstruct!(@aligned $t, $start);
+        $crate::vstruct!(@aligned $t, $start);
     };
     (@start $t:ty, $count:ident) => {
-        $crate::util::vstructs::vstruct!(@aligned $t, ::core::mem::size_of::<$t>());
+        $crate::vstruct!(@aligned $t, ::core::mem::size_of::<$t>());
     };
     (@start $t:ty, $hdr:ident . $count:ident) => {
-        $crate::util::vstructs::vstruct!(@aligned $t,
-            ::core::mem::offset_of!($t, $hdr) + $crate::util::vstructs::field_size(|p: $t| p.$hdr) as usize);
+        $crate::vstruct!(@aligned $t,
+            ::core::mem::offset_of!($t, $hdr) + $crate::field_size(|p: $t| p.$hdr) as usize);
     };
     (@aligned $t:ty, $start:expr) => {
         const _: () = assert!(($start) % 8 == 0, concat!(stringify!($t), ": a vstruct's u64s start u64 aligned"));
     };
 }
-pub(crate) use vstruct;
 
 // Out of line: set_u64s() is on the btree's insert path
 #[cold]
@@ -428,8 +442,7 @@ impl core::fmt::Display for VStructError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for VStructError {}
+impl core::error::Error for VStructError {}
 
 /// How many of @bytes the T at their start spans, as many as @len says its
 /// head claims - a T's SelfSized::len_in(), @len its own: an error if they
@@ -605,11 +618,11 @@ pub trait State: 'static {
 }
 
 /// A check made when a value was made - validate's, or a typed key's arm() -
-/// failed on it: unreachable, asserted in CONFIG_BCACHEFS_DEBUG builds.
+/// failed on it: unreachable, asserted in debug builds.
 #[inline(always)]
 #[track_caller]
 fn made_check_failed() -> ! {
-    if cfg!(CONFIG_BCACHEFS_DEBUG) {
+    if cfg!(debug_assertions) {
         panic!("a check made when the value was, failed on it");
     }
     unsafe { core::hint::unreachable_unchecked() }
@@ -745,7 +758,7 @@ macro_rules! vstruct_family {
     // fields, then its tail of @elem from @tail_at: it derefs to @deref, as
     // long as its reference says.
     (dst [$($g:tt)*] $ty:ty, $head:ty, $deref:ty, $elem:ty, $tail_at:expr) => { const _: () = {
-        use $crate::util::vstructs::*;
+        use $crate::*;
 
         impl<$($g)*> ::core::ops::Deref for $ty {
             type Target = $deref;
@@ -825,9 +838,9 @@ macro_rules! vstruct_family {
             #[allow(dead_code)]
             pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8]
             where
-                Self: $crate::util::vstructs::AnyBytes,
+                Self: $crate::AnyBytes,
             {
-                $crate::util::vstructs::bytes_of_mut(self)
+                $crate::bytes_of_mut(self)
             }
         }
     }; };
@@ -839,25 +852,25 @@ macro_rules! vstruct_family {
         #[doc = $doc]
         #[repr(transparent)]
         #[allow(non_camel_case_types)]
-        pub struct $name<S: $crate::util::vstructs::State = $crate::util::vstructs::Whole> {
+        pub struct $name<S: $crate::State = $crate::Whole> {
             _state:   ::core::marker::PhantomData<S>,
             /// Its definition in state S - for offset_of!(), repr.field.
             ///
             /// XXX: known soundness issue w.r.t. value type: pub, so a
             /// definition - any bytes - can be assigned over a Validated one.
-            pub repr: <S as $crate::util::vstructs::State>::Of<$fam>,
+            pub repr: <S as $crate::State>::Of<$fam>,
         }
 
         // transparent over its definition: zeroed when that may be
-        unsafe impl<S: $crate::util::vstructs::State> ::pin_init::Zeroable for $name<S>
-            where <S as $crate::util::vstructs::State>::Of<$fam>: ::pin_init::Zeroable {}
+        unsafe impl<S: $crate::State> ::pin_init::Zeroable for $name<S>
+            where <S as $crate::State>::Of<$fam>: ::pin_init::Zeroable {}
 
         $crate::vstruct_family!(@in_state $name);
     };
 
     (@in_state $name:ident) => {
-        impl<S: $crate::util::vstructs::State> $crate::util::vstructs::InState for $name<S> {
-            type In<T: $crate::util::vstructs::State> = $name<T>;
+        impl<S: $crate::State> $crate::InState for $name<S> {
+            type In<T: $crate::State> = $name<T>;
             type State = S;
         }
     };
@@ -865,7 +878,7 @@ macro_rules! vstruct_family {
     // To its definition in each state: Whole's, and in place its definition
     // in S, for code generic over the state
     (@deref $name:ident, $fam:ident) => { const _: () = {
-        use $crate::util::vstructs::{Family, InPlace};
+        use $crate::{Family, InPlace};
 
         $crate::vstruct_family!(@deref_to_def $name, $fam, Whole);
 
@@ -881,7 +894,7 @@ macro_rules! vstruct_family {
         }
     }; };
     (@deref_to_def $name:ident, $fam:ident, $($st:ident),*) => { $(const _: () = {
-        use $crate::util::vstructs::{$st, State};
+        use $crate::{$st, State};
 
         impl ::core::ops::Deref for $name<$st> {
             type Target = <$st as State>::Of<$fam>;
@@ -898,8 +911,8 @@ macro_rules! vstruct_family {
     // An arm of what a Validated one is an arm of - the struct, X<Whole> -
     // and in place, laid out as its definition in S is
     (@arm $name:ident, $fam:ident) => { const _: () = {
-        use $crate::util::vstructs::ArmOf;
-        use $crate::util::vstructs::{ArmRef, Family, InPlace, Validated, Whole};
+        use $crate::ArmOf;
+        use $crate::{ArmRef, Family, InPlace, Validated, Whole};
 
         impl<U: ?Sized> ArmOf<U> for $name<Whole>
         where
@@ -925,7 +938,7 @@ macro_rules! vstruct_family {
     // Unsized as its definition @def is, a reference to it made one to @ty by
     // @of - in a state, or generic over the impl's [@g]
     (@unsized [$($g:tt)*] $ty:ty, $def:ty, |$p:ident| $of:expr, |$q:ident| $of_mut:expr) => { const _: () = {
-        use $crate::util::vstructs::{DstHead, Unsized};
+        use $crate::{DstHead, Unsized};
 
         impl<$($g)*> DstHead for $ty {
             type Head = <$def as DstHead>::Head;
@@ -954,8 +967,8 @@ macro_rules! vstruct_family {
     // a Validated or Whole one is had by validating
     (@any_bytes $name:ident, Unvalidated, $def:ty) => {
         // SAFETY: as its definition is
-        unsafe impl $crate::util::vstructs::AnyBytes for $name<$crate::util::vstructs::Unvalidated>
-            where $def: $crate::util::vstructs::AnyBytes {}
+        unsafe impl $crate::AnyBytes for $name<$crate::Unvalidated>
+            where $def: $crate::AnyBytes {}
     };
     (@any_bytes $name:ident, $st:ident, $def:ty) => {};
 
@@ -963,9 +976,9 @@ macro_rules! vstruct_family {
     // long as its reference says - one impl over the state, so code generic
     // over it has one
     (@in_place $name:ident, $fam:ident, $def:ident) => {
-        $crate::vstruct_family!(@unsized [S: $crate::util::vstructs::InPlace] $name<S>, $def<S>,
+        $crate::vstruct_family!(@unsized [S: $crate::InPlace] $name<S>, $def<S>,
             |p| S::of_ptr::<$fam>(p), |p| S::of_ptr_mut::<$fam>(p));
-        $crate::vstruct_family!(@any_bytes $name, Unvalidated, $def<$crate::util::vstructs::Unvalidated>);
+        $crate::vstruct_family!(@any_bytes $name, Unvalidated, $def<$crate::Unvalidated>);
         $crate::vstruct_family!(@restate $name, Validated, Unvalidated);
     };
 
@@ -973,15 +986,15 @@ macro_rules! vstruct_family {
     // generic over the state
     (@restate $name:ident, $($st:ident),*) => { $(
         // SAFETY: in place, both states are the one generic definition
-        unsafe impl $crate::util::vstructs::Restate for $name<$crate::util::vstructs::$st> {
-            type Unvalidated = $name<$crate::util::vstructs::Unvalidated>;
+        unsafe impl $crate::Restate for $name<$crate::$st> {
+            type Unvalidated = $name<$crate::Unvalidated>;
         }
     )* };
 
     // An unsized type in state @st: made from a pointer to its header, @head,
     // or bytes, or from the other state
     (@state $name:ident, $st:ident, $head:ident, |$h:ident| $len:expr) => { const _: () = {
-        use $crate::util::vstructs::*;
+        use $crate::*;
 
         // SAFETY: its header's count says how long it is, and that's a
         // private field - Deref is to the header, to read
@@ -1056,7 +1069,7 @@ macro_rules! vstruct_family {
     // X<Whole>, a sized type's: the struct @whole, with the value traits it
     // derives that are X<Whole>'s too
     (@whole $name:ident, $whole:ident $(, $derive:ident)*) => { const _: () = {
-        use $crate::util::vstructs::*;
+        use $crate::*;
 
         $crate::vstruct_family!(@unsized [] $name<Whole>, $whole, |p| p, |p| p);
         $($crate::vstruct_family!(@whole_derive $derive, $name, $whole);)*
@@ -2169,8 +2182,7 @@ impl<T: core::fmt::Debug> core::fmt::Display for ArmError<T> {
     }
 }
 
-#[cfg(feature = "std")]
-impl<T: core::fmt::Debug> std::error::Error for ArmError<T> {}
+impl<T: core::fmt::Debug> core::error::Error for ArmError<T> {}
 
 /// A tagged union read off bytes, each value as long as the arm its tag
 /// selects - tagged_union!'s `size: arm`: an ACL's entries. Every arm starts
@@ -2269,115 +2281,4 @@ impl<T: core::fmt::Debug> core::fmt::Display for ArmWalkError<T> {
     }
 }
 
-#[cfg(feature = "std")]
-impl<T: core::fmt::Debug> std::error::Error for ArmWalkError<T> {}
-
-#[cfg(test)]
-#[allow(non_camel_case_types)]
-mod unsized_tests {
-    use super::*;
-    use crate::types::{Le16, Le32};
-    use crate::util::thin::ThinRef;
-    use cstruct_macros::{unsized_vstruct, MaybeZeroable, Plain};
-
-    /// A container of tents: 8 bytes of header, its u64s counting what follows.
-    #[unsized_vstruct(u64s = u64s, entries = Tent)]
-    #[repr(C)]
-    #[derive(Default, MaybeZeroable, Plain)]
-    pub struct Tcont {
-        u64s:      Le32,
-        pub tag:   u32,
-        pub start: [Head<Tent>; 0],
-        pub _data: [u64; 0],
-    }
-
-    /// An entry, its u64s counting itself, as a superblock field's does.
-    #[unsized_vstruct(u64s = u64s, start = 0)]
-    #[repr(C)]
-    #[derive(Default, MaybeZeroable, Plain)]
-    pub struct Tent {
-        u64s:      Le16,
-        pub ty:    u16,
-        pub pad:   u32,
-        pub _data: [u64; 0],
-    }
-
-    /// A Tcont of entries @sizes long, in u64s, typed 1, 2, ...: and @extra
-    /// u64s past it, all ones - what's next, not its.
-    fn buf(sizes: &[u16], extra: usize) -> Vec<u64> {
-        let total: usize = sizes.iter().map(|&s| s as usize).sum();
-        let mut buf = vec![0u64; 1 + total + extra];
-        let mut h = Head::<Tcont>::default();
-        h.set_u64s(total);
-        h.tag = 7;
-        buf[0] = u64::from_le_bytes(plain_bytes(&h).try_into().unwrap());
-        let mut at = 1;
-        for (i, &s) in sizes.iter().enumerate() {
-            let mut e = Head::<Tent>::default();
-            e.set_u64s(s as usize);
-            e.ty = i as u16 + 1;
-            buf[at] = u64::from_le_bytes(plain_bytes(&e).try_into().unwrap());
-            at += s as usize;
-        }
-        buf[1 + total..].fill(u64::MAX);
-        buf
-    }
-
-    fn bytes(buf: &[u64]) -> &[u8] {
-        plain_bytes(buf)
-    }
-
-    /// A reference has the value's length - every byte of it, none past -
-    /// and its walk the entries', in its state.
-    #[test]
-    fn unsized_reference_is_the_value() {
-        let buf = buf(&[1, 3, 2], 2);
-
-        let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        assert_eq!((c.u64s(), c.tag, c.start.as_bytes().len(), size_of_val(c)), (6, 7, 48, 56));
-        let mut walk = c.start.iter();
-        let e: Vec<(u16, usize)> = walk.by_ref().map(|e| (e.ty, e.as_bytes().len())).collect();
-        assert!(walk.error().is_none());
-        assert_eq!(e, [(1, 8), (2, 24), (3, 16)]);
-
-        // validated, through a thin pointer - its address alone
-        // SAFETY: valid, as built
-        let c = unsafe { c.assume_validated() };
-        let c = ThinRef::from(c).get();
-        assert_eq!(c.as_bytes().len(), 56);
-        assert_eq!(c.start.iter().map(|e| e.ty).collect::<Vec<_>>(), [1, 2, 3]);
-        assert_eq!(c.as_bytes().as_ptr(), buf.as_ptr().cast::<u8>());
-        let e = c.start.iter().nth(1).unwrap();
-        assert_eq!((e.u64s(), e._data.len()), (3, 2));
-    }
-
-    /// An Unvalidated container's count past its bytes, or an entry's past
-    /// the container's, is an error.
-    #[test]
-    fn unsized_overrun() {
-        let buf = buf(&[1, 3], 0);
-        assert!(matches!(Tcont::<Unvalidated>::from_bytes(&bytes(&buf)[..24]),
-                         Err(VStructError::Overrun { want: 40, have: 24, .. })));
-
-        // the second entry says 5, in 3
-        let mut buf = buf;
-        buf[2] = 5 | (2 << 16);
-        let c = Tcont::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
-        let mut walk = c.start.iter();
-        assert_eq!(walk.by_ref().count(), 1);
-        assert!(matches!(walk.error(), Some(VStructError::Overrun { want: 40, have: 24, .. })));
-    }
-
-    /// Walked mutably, each entry is its own bytes - and an error ends it.
-    #[test]
-    fn unsized_entries_mut() {
-        let mut buf = buf(&[2, 1], 1);
-        let mut b = bytes(&buf).to_vec();
-        let c = Tcont::<Unvalidated>::from_bytes_mut(&mut b).unwrap();
-        for e in c.start.iter_mut() {
-            e._data.fill(0x5a);
-        }
-        buf[2] = 0x5a;
-        assert_eq!(b, bytes(&buf));
-    }
-}
+impl<T: core::fmt::Debug> core::error::Error for ArmWalkError<T> {}

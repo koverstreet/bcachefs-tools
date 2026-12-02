@@ -1,0 +1,17 @@
+[package]
+name = "bcachefs-vstructs"
+version = "0.1.0"
+authors = [ "Kent Overstreet <kent.overstreet@linux.dev>" ]
+edition = "2024"
+rust-version = "1.89.0"
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unexpected_cfgs = "deny"
+
+# Both the kernel's own in the kernel build, by --extern.
+[dependencies]
+pin-init = { path = "../os/linux_user/shim/pin-init" }
+zerocopy = "0.8"

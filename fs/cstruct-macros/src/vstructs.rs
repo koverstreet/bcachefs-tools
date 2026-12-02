@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-//! What util/vstructs.rs's traits need of a type, from its
+//! What vstructs/lib.rs's traits need of a type, from its
 //! definition: #[derive(Plain)] - and #[bitfield], every one of which is -
 //! #[derive(View)], its fields' projections on a View of it, and the
 //! families, a type's X<S> in each state: #[unsized_vstruct], an unsized
@@ -473,7 +473,7 @@ pub(crate) fn derive_view(input: TokenStream) -> Result<TokenStream, String> {
     })
 }
 
-// ---- Families: a type in each state, X<S> (util/vstructs.rs' Family) ----
+// ---- Families: a type in each state, X<S> (vstructs/lib.rs' Family) ----
 
 /// A family attribute's arguments: `#[counted(PATH, tail = ..)]`,
 /// `#[unsized_vstruct(tail = ..)]`, `#[grown(from = FIELD)]`; `bkey`, for a
@@ -891,7 +891,7 @@ fn own_count_family(name: &Ident, shape: &Shape<'_>, len: TokenStream) -> Result
     Ok(out)
 }
 
-/// #[unsized_vstruct]: an unsized vstruct's family (util/vstructs.rs'
+/// #[unsized_vstruct]: an unsized vstruct's family (vstructs/lib.rs'
 /// Family), from the struct as written.
 ///
 /// The item is the header, renamed X_head, with #[type_name(X)]: Head<X>.

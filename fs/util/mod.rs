@@ -41,9 +41,9 @@ pub mod time_stats;
 pub mod timer;
 pub mod varint;
 pub mod volatile;
-pub mod vstructs;
 
 pub use bcachefs_errno as errno;
+pub use bcachefs_vstructs as vstructs;
 pub use printbuf::{parse_human_u64, prt_arg, text_fmt, Bytes, DateTime, HumanReadable, Join, Msg, Nsecs,
     Printbuf, Sectors, ToText};
 

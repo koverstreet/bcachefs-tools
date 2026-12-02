@@ -215,7 +215,7 @@ pub mod locking;
 #[cfg_attr(kernel, path = "../os/linux_kernel/mod.rs")]
 #[cfg_attr(not(kernel), path = "../os/linux_user/mod.rs")]
 pub mod os;
-pub mod typeinfo;
+pub use bcachefs_vstructs::{typeinfo, vstruct_family};
 pub mod util;
 /// The VFS, for its Rust entry points - kernel only.
 #[cfg(kernel)]

@@ -4,7 +4,7 @@
 use proc_macro2::{Group, Ident, Spacing, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 
-/// util/vstructs.rs, where what the generated code uses is.
+/// vstructs/lib.rs, where what the generated code uses is.
 pub(crate) fn vs() -> TokenStream {
     quote!(crate::util::vstructs)
 }

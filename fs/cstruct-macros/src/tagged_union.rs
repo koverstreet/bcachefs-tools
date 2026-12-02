@@ -76,7 +76,7 @@
 //!    named DiskAccountingPos to TypeInfo; Plain, its pad being
 //!    every byte of it;
 //!  - `DiskAccountingPos<S>`, the storage in a state, Validated unless
-//!    named, as a family's types are (util/vstructs.rs): Unvalidated, bytes
+//!    named, as a family's types are (vstructs/lib.rs): Unvalidated, bytes
 //!    from outside - `from_bytes()`; Validated, what validate passed, or
 //!    what's made here from an arm. One generic newtype, not a definition
 //!    per state: the states differ only in what get() does with an arm
@@ -112,7 +112,7 @@
 //!
 //! Or, `#[storage(STORAGE)] #[size(header)]`, the storage is another's: a
 //! header, then its arm, as far as the header's count says - a journal
-//! entry's, a superblock field's: an unsized vstruct (util/vstructs.rs), each
+//! entry's, a superblock field's: an unsized vstruct (vstructs/lib.rs), each
 //! reference to which has its bytes. An arm is what's past the header, its
 //! payload, as a key value is what's past the key; the header is the
 //! storage's alone. Its tag is the header's field - or with `#[tag(by FN:
@@ -122,7 +122,7 @@
 //! storage, X<S> - generic over its state - payload(), its arm's bytes, and
 //! typed(): the arm its tag selects, over those bytes, in the storage's
 //! state, S - every arm type has a family
-//! (util/vstructs.rs), so an Unvalidated storage's arms are Unvalidated. An
+//! (vstructs/lib.rs), so an Unvalidated storage's arms are Unvalidated. An
 //! arm may be shorter than its type - written by an older version, before the
 //! type grew - so it's what its definition's ArmRef says: a grown type's at
 //! the arm's length, its later fields zero past the end. arm::<A>() is
@@ -219,7 +219,7 @@ enum Size {
     /// holds every arm, and a value of plain data.
     Pad,
     /// Its header's count: a union over another's storage, an unsized
-    /// vstruct - a family (util/vstructs.rs), each state's reference to which
+    /// vstruct - a family (vstructs/lib.rs), each state's reference to which
     /// has its bytes - its arms what's past the header, as far as the count
     /// says: the header the storage's alone.
     Header,

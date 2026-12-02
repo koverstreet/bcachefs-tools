@@ -18,7 +18,7 @@
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::alloc::AllocError;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, write_counted, AnyBytes, CountedHead, DstHead,
+use crate::{plain_bytes, plain_bytes_mut, write_counted, AnyBytes, CountedHead, DstHead,
     InState, LastField, Plain, SelfSized, Unsized, Validated};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 

@@ -1,6 +1,6 @@
-# fs/ and errno/ use unstable features (util/rcu.rs's FreeAnytime, an auto
-# trait), as the kernel build lets them: kbuild exports RUSTC_BOOTSTRAP=1.
-# Here it's for those crates alone, by name, so no dependency builds as if on
-# nightly.
+# fs/, errno/ and vstructs/ use unstable features (util/rcu.rs's FreeAnytime,
+# an auto trait), as the kernel build lets them: kbuild exports
+# RUSTC_BOOTSTRAP=1. Here it's for those crates alone, by name, so no
+# dependency builds as if on nightly.
 [env]
-RUSTC_BOOTSTRAP = "bcachefs_kernel,bcachefs_errno"
+RUSTC_BOOTSTRAP = "bcachefs_kernel,bcachefs_errno,bcachefs_vstructs"

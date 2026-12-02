@@ -24,7 +24,7 @@
 //!                        storage, the tag a Determinant of it, declared as
 //!                        an enum, the arms its variants (tagged_union.rs)
 //!   #[derive(TypeInfo)]  runtime type information, for kvdb (typeinfo.rs)
-//!   #[derive(Plain)]     util/vstructs.rs's Plain, checked at compile time;
+//!   #[derive(Plain)]     vstructs/lib.rs's Plain, checked at compile time;
 //!                        a #[bitfield] is Plain too (vstructs.rs)
 //!   #[derive(View)]      a projection for each field on a View of the type:
 //!                        its fields read as zero past a short value's end
@@ -196,14 +196,14 @@ pub fn derive_to_text(input: proc_macro::TokenStream) -> proc_macro::TokenStream
     expand_syn("#[derive(ToText)]", || to_text::derive(syn::parse(input)?))
 }
 
-/// `#[derive(Plain)]`: util/vstructs.rs's Plain, checked at compile time -
+/// `#[derive(Plain)]`: vstructs/lib.rs's Plain, checked at compile time -
 /// see vstructs.rs.
 #[proc_macro_derive(Plain, attributes(plain))]
 pub fn derive_plain(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand("#[derive(Plain)]", || vstructs::derive_plain(input.into()))
 }
 
-/// `#[derive(NoUninit)]`: util/vstructs.rs's NoUninit, checked at compile
+/// `#[derive(NoUninit)]`: vstructs/lib.rs's NoUninit, checked at compile
 /// time - see vstructs.rs.
 #[proc_macro_derive(NoUninit)]
 pub fn derive_no_uninit(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -217,14 +217,14 @@ pub fn derive_volatile_value(input: proc_macro::TokenStream) -> proc_macro::Toke
     expand("#[derive(VolatileValue)]", || vstructs::derive_volatile_value(input.into()))
 }
 
-/// `#[derive(NonZeroWord)]`: util/vstructs.rs's NonZeroWord, checked at
+/// `#[derive(NonZeroWord)]`: vstructs/lib.rs's NonZeroWord, checked at
 /// compile time - see vstructs.rs.
 #[proc_macro_derive(NonZeroWord)]
 pub fn derive_non_zero_word(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand("#[derive(NonZeroWord)]", || vstructs::derive_non_zero_word(input.into()))
 }
 
-/// `#[derive(SelfSized)]`: util/vstructs.rs's SelfSized, for a struct ending in
+/// `#[derive(SelfSized)]`: vstructs/lib.rs's SelfSized, for a struct ending in
 /// a DST that is - see vstructs.rs.
 #[proc_macro_derive(SelfSized)]
 pub fn derive_self_sized(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -238,7 +238,7 @@ pub fn sized_val(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -
     expand("#[sized_val]", || vstructs::sized_val(attr.into(), item.into()))
 }
 
-/// `#[derive(View)]`: a projection for each field, on util/vstructs.rs's
+/// `#[derive(View)]`: a projection for each field, on vstructs/lib.rs's
 /// View and ViewMut of the type - see vstructs.rs.
 #[proc_macro_derive(View)]
 pub fn derive_view(input: proc_macro::TokenStream) -> proc_macro::TokenStream {

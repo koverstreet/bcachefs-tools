@@ -8,7 +8,7 @@
 //!
 //!   #[type_name(NAME)] on the struct: its name to TypeInfo, where the item's
 //!   differs - a family's definition, X_head, whose name the family's type
-//!   X<S> has (util/vstructs.rs).
+//!   X<S> has (vstructs/lib.rs).
 //!
 //!   xmacro! { NAME { (args), (args), ... } }: an x-macro list - a
 //!   macro, NAME!(cb), that hands the whole list to cb!.
@@ -29,7 +29,7 @@ pub(crate) struct StructDef {
     pub(crate) ident:     syn::Ident,
     /// #[type_name(NAME)]: the type's name, where the item's differs - a
     /// family's definition, X_head, whose name the family's type X<S> has
-    /// (util/vstructs.rs).
+    /// (vstructs/lib.rs).
     pub(crate) type_name: Option<syn::Ident>,
     pub(crate) attrs:     Vec<syn::Attribute>,
     pub(crate) generics:  syn::Generics,

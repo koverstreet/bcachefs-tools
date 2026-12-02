@@ -4,7 +4,7 @@ pub mod array_vec;
 pub mod bitmap;
 pub mod cuckoo;
 pub mod dst_array;
-pub mod dst_room;
+pub use bcachefs_vstructs::dst_room;
 pub mod dst_vec;
 pub mod eytzinger;
 pub mod fast_list;
