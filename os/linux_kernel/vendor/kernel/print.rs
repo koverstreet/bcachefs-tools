@@ -27,6 +27,13 @@ use crate::{
 /// on the stack) and centralizes the bounds/NUL handling so no call site touches
 /// raw buffer math. Lines longer than the buffer truncate; the pointer is valid
 /// only for the duration of `f`.
+///
+/// Out of line, and cold: the buffer is in this frame alone, while it prints.
+/// Inlined, it was in the frame of everything that can print - a kilobyte in
+/// `to_result()`'s, for `Error::from_errno()`'s warning, under every C call
+/// it wraps.
+#[inline(never)]
+#[cold]
 pub(crate) fn with_formatted<R>(args: fmt::Arguments<'_>, f: impl FnOnce(*const c_char) -> R) -> R {
     use fmt::Write;
     // The kernel caps a printk line at PRINTK_MESSAGE_MAX (2048); 1024 covers
