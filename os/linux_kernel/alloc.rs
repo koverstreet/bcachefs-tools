@@ -29,10 +29,6 @@ pub type KVBox<T> = kernel::alloc::Box<T, KVmalloc>;
 /// kmalloc()'s limit where it can.
 pub use crate::util::alloc::KVmalloc as Global;
 
-impl Kmalloc {
-    pub const MAX_SIZE: usize = super::kernel::PAGE_SIZE << c::MAX_PAGE_ORDER;
-}
-
 /// What a plain allocation may do that NOWAIT, ATOMIC and NOIO take away.
 const GFP_DIRECT: c::gfp_t = c::__GFP_DIRECT_RECLAIM | c::__GFP_IO | c::__GFP_FS;
 

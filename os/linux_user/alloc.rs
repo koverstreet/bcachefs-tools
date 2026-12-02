@@ -27,12 +27,6 @@ pub type KVBox<T> = std::boxed::Box<T>;
 /// What a box or array is allocated by, unless it says otherwise: std's allocator.
 pub use crate::util::alloc::KVmalloc as Global;
 
-impl Kmalloc {
-    /// The kernel's, PAGE_SIZE << MAX_PAGE_ORDER: what's too big for a
-    /// kmalloc() there is here.
-    pub const MAX_SIZE: usize = super::kernel::PAGE_SIZE << 10;
-}
-
 macro_rules! allocs {
     ($($a:ident),*) => {$(
         unsafe impl Allocator for $a {

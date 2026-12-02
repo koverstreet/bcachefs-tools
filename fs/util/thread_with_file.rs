@@ -31,7 +31,6 @@
 //!    typing is no hung task.
 
 use core::pin::Pin;
-use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use core::time::Duration;
 use crate::c;
@@ -39,14 +38,14 @@ use crate::data_structures::fifo::FifoRead;
 use crate::errcode::{BchError, Errcode};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
-use crate::os::file::{file_data, Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
+use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
     UserBuf};
 use crate::os::kernel::{current_comm, HZ};
 use crate::os::kthread::Kthread;
 use crate::os::sched::may_sleep;
 use crate::types::Fifo;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
-use crate::util::ffi::{c_char, c_long, c_ulong};
+use crate::util::ffi::{c_long, c_ulong};
 use crate::util::futex::EventCount;
 use crate::util::rcu::{FreeAnytime, NothingToDetach};
 use crate::util::sleep::Sleep;

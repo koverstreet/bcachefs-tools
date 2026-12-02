@@ -127,10 +127,6 @@ impl<T: FsType> FsContext<T> {
         self.log(b'e', true, args)
     }
 
-    pub fn warnfc(&self, args: fmt::Arguments<'_>) {
-        self.log(b'w', true, args)
-    }
-
     /// invalf(): errorf(), and EINVAL to return.
     pub fn invalf(&self, args: fmt::Arguments<'_>) -> T::Error {
         self.errorf(args);

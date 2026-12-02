@@ -30,7 +30,7 @@ use crate::posix::inode::InodeUnpacked;
 use crate::posix::mode::{S_IFDIR, S_IFREG, S_ISGID};
 use crate::posix::inode_format::InodeOptId;
 use crate::posix::quota_format::QuotaType;
-use crate::errcode::{Errcode, ret_to_c, BchError};
+use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
 use crate::posix::quota::QuotaAcctMode;
 use crate::snapshots::subvolume;

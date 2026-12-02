@@ -32,7 +32,6 @@ use crate::util::mempool::Mempool;
 use crate::util::sleep::Sleep;
 use crate::util::task::{exclusive_size, waiter, CompletionReturn, DoneWith, Resume, Return, Spawn, TaskSlot,
                         WaitSync};
-use crate::os::workqueue::Queue;
 use core::pin::{pin, Pin};
 use core::ptr::NonNull;
 use cstruct_macros::{args_stored_once, in_place};

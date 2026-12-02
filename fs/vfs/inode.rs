@@ -57,7 +57,7 @@ use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, SpinLockIrq, TwoSt
     TwoState, TwoStateGuard};
 use crate::{new_lock, published, prt};
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings, Qid};
-use crate::util::{alloc::Flags, ffi::Opaque, place::Placed, projections::Volatile, rcu::read_lock};
+use crate::util::{alloc::Flags, place::Placed, projections::Volatile, rcu::read_lock};
 use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::kernel::HZ;
 use crate::os::workqueue::{run_raw, RawDelayedWork};
@@ -67,7 +67,7 @@ use pin_init::{pin_data, Zeroable};
 
 use super::new_inode::NewInode;
 use super::super_block::SuperBlock;
-use crate::os::{super_block::IsInode, vfs_inode::{DioCount, ILocked, Live, New, VfsInode}};
+use crate::os::vfs_inode::{DioCount, Live, New, VfsInode};
 
 use crate::format::Btree;
 

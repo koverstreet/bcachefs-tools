@@ -29,7 +29,6 @@ use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::os::workqueue::Queue;
 use crate::util::sleep::Sleep;
-use crate::os::ops::from_raw;
 use crate::os::folio::Wbc;
 use super::folio::{Folio, FolioGuard, FolioSpan, Mapping};
 use crate::vfs::folio::Writeback;

@@ -38,7 +38,6 @@ use crate::os::kiocb::Kiocb;
 use super::file::InodeFile;
 use core::ops::ControlFlow;
 use core::pin::Pin;
-use core::ptr;
 use cstruct_macros::in_place;
 use pin_init::{pin_data, pin_init};
 

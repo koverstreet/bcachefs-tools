@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A bio's completion, its reset for another IO, and memory mapped into its
-//! bvecs.
+//! A bio's init and reset for another IO, and memory mapped into its bvecs.
 
 use crate::c;
 use crate::os::kernel::{is_vmalloc_addr, PAGE_SIZE};
-
-/// # Safety
-/// @bio is a bio whose IO is done: nothing else completes it.
-pub unsafe fn endio(bio: *mut c::bio) {
-    unsafe { c::bio_endio(bio) }
-}
 
 /// # Safety
 /// @bio is a bio, not used after.
