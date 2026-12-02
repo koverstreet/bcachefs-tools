@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "futex", "vstructs", "os/linux_user/shim", "os/linux_user/shim/pin-init", "os/linux_user/shim/pin-init/internal", "doc/docgen"]
+members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "futex", "sum_refinements", "sum_refinements/macros", "vstructs", "os/linux_user/shim", "os/linux_user/shim/pin-init", "os/linux_user/shim/pin-init/internal", "doc/docgen"]
 default-members = [".", "errno", "fs", "futex", "vstructs"]
 
 [package]

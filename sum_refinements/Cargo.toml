@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "sum-refinements"
+version = "0.1.0"
+authors = [ "Kent Overstreet <kent.overstreet@linux.dev>" ]
+license = "MIT OR Apache-2.0"
+edition = "2024"
+rust-version = "1.89.0"
+
+[lib]
+name = "sum_refinements"
+path = "src/lib.rs"
+
+[dependencies]
+sum-refinements-macros = { path = "macros" }

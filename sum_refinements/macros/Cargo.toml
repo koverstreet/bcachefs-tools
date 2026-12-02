@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "sum-refinements-macros"
+version = "0.1.0"
+authors = [ "Kent Overstreet <kent.overstreet@linux.dev>" ]
+license = "MIT OR Apache-2.0"
+edition = "2024"
+rust-version = "1.89.0"
+
+[lib]
+name = "sum_refinements_macros"
+path = "src/lib.rs"
+proc-macro = true
+
+# The kernel/DKMS build compiles this with a plain rustc, against the vendored
+# syn, quote and proc-macro2, as it does cstruct-macros: syn's features are
+# those it's built with there.
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "visit", "visit-mut"] }
