@@ -29,6 +29,7 @@ crates = ["bitfield-struct", "bitflags", "deranged", "g2gen", "g2p", "g2p-kernel
 
 [dependencies]
 bcachefs-errno = { path = "../errno", default-features = false }
+bcachefs-futex = { path = "../futex" }
 bcachefs-vstructs = { path = "../vstructs" }
 bcachefs-shim = { path = "../os/linux_user/shim" }
 # The kernel build has pin_init as a crate too - --extern pin_init, the

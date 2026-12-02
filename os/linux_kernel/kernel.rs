@@ -84,15 +84,7 @@ pub fn fatal_signal_pending() -> bool {
     unsafe { c::bch2_fatal_signal_pending() }
 }
 
-/// The jiffies count: a variable the timer interrupt writes, read as
-/// READ_ONCE() would.
-pub fn jiffies() -> crate::util::ffi::c_ulong {
-    // SAFETY: a word, written whole, so a volatile read can't tear
-    unsafe { core::ptr::read_volatile(&raw const ::kernel::bindings::jiffies) as crate::util::ffi::c_ulong }
-}
-
-/// Jiffies a second.
-pub const HZ: crate::util::ffi::c_ulong = c::HZ as crate::util::ffi::c_ulong;
+pub use bcachefs_futex::{jiffies, HZ};
 
 /// The kernel's binding returns its own c_ulong, usize; the same width as
 /// core's.

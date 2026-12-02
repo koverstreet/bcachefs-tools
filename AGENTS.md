@@ -192,12 +192,14 @@ clean and make it easy to compare old vs new or revert.
   module; `os/` is what it runs on, a port per build - `os/linux_user`
   for userspace, `os/linux_kernel` for the module. Under it, `errno/`,
   `bcachefs-errno`: `Errno`, what an error is to C and to userspace -
-  `util::errno`; and `vstructs/`, `bcachefs-vstructs`: variable-size
-  structs, and the storage they're built in - `util::vstructs`,
-  `data_structures::dst_room` and `typeinfo`. Its `c::` is its own
-  types, and bindgen's bindings to the C it calls: `os/linux_user/shim`'s
-  build script binds userspace's libraries, `os/linux_kernel/codegen.rs`
-  the kernel's headers
+  `util::errno`; `futex/`, `bcachefs-futex`: the futex, and `Sleep`, how
+  a thread sleeps - the syscall in userspace, the kernel's
+  `wait_var_event()` in the module; and `vstructs/`, `bcachefs-vstructs`:
+  variable-size structs, and the storage they're built in -
+  `util::vstructs`, `data_structures::dst_room` and `typeinfo`. Its `c::`
+  is its own types, and bindgen's bindings to the C it calls:
+  `os/linux_user/shim`'s build script binds userspace's libraries,
+  `os/linux_kernel/codegen.rs` the kernel's headers
 - Typed bkey dispatch is the key type union's, from the `BCH_BKEY_TYPES`
   x-macro: `k.arm::<T>()` for one type, `NAME_match!` / `NAME_by_tag!` for
   each (cstruct-macros' tagged_union.rs)

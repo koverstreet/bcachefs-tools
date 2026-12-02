@@ -13,17 +13,8 @@ use core::sync::atomic::{fence, AtomicU32, AtomicUsize, Ordering::{Acquire, Rela
 use rustix::thread::futex;
 use std::time::{Duration, Instant};
 
-pub const TASK_RUNNING:         u32 = 0;
-pub const TASK_INTERRUPTIBLE:   u32 = 1;
-pub const TASK_UNINTERRUPTIBLE: u32 = 2;
-pub const TASK_WAKEKILL:        u32 = 128;
-pub const TASK_NOLOAD:          u32 = 1024;
-pub const TASK_FREEZABLE:       u32 = 1 << 14;
-
-/* Convenience macros for the sake of set_task_state */
-pub const TASK_KILLABLE:        u32 = TASK_WAKEKILL | TASK_UNINTERRUPTIBLE;
-
-pub const TASK_IDLE:            u32 = TASK_UNINTERRUPTIBLE | TASK_NOLOAD;
+pub use bcachefs_futex::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
+                         TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 
 pub const TASK_COMM_LEN:        usize = 16;
 
@@ -180,20 +171,6 @@ pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
     let ret = s.swap(TASK_RUNNING, Relaxed) != TASK_RUNNING;
     let _ = futex::wake(s, futex::Flags::PRIVATE, i32::MAX as u32);
     ret as i32
-}
-
-/// Sleep while @w is @val, till a futex_wake() on it, or for at most
-/// @timeout jiffies: false if that ran out. May return spuriously.
-pub fn futex_wait(w: &AtomicU32, val: u32, timeout: Option<usize>) -> bool {
-    let ns = timeout.map(|t| (t as u64).saturating_mul(NSEC_PER_SEC / HZ as u64));
-    let to = ns.map(|ns| futex::Timespec { tv_sec: (ns / NSEC_PER_SEC) as _, tv_nsec: (ns % NSEC_PER_SEC) as _ });
-    futex::wait(w, futex::Flags::PRIVATE, val, to.as_ref()) != Err(rustix::io::Errno::TIMEDOUT)
-}
-
-/// Wake a futex_wait() on @w, by its address alone: it may be gone, which the
-/// syscall only looks up - failing, or waking whatever waits there now.
-pub fn futex_wake(w: *const AtomicU32) {
-    let _ = unsafe { libc::syscall(libc::SYS_futex, w, libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
 }
 
 pub fn schedule() {

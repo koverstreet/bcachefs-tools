@@ -575,7 +575,7 @@ unsafe extern "C" fn work_fn<T: ?Sized + RcuHeadAt<RcuWorkHead>, A: Alloc>(work:
     unsafe { Freeing::<T, RcuWorkHead, A>::from_head(NonNull::new_unchecked(work.cast())) }.drop_free();
 
     if PENDING.fetch_sub(1, Release) == 1 {
-        futex_wake(core::ptr::from_ref(&PENDING).cast(), usize::MAX);
+        futex_wake(core::ptr::from_ref(&PENDING), usize::MAX);
     }
 }
 

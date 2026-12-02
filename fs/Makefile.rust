@@ -412,6 +412,15 @@ $(obj)/bcachefs_errno.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no
 $(obj)/bcachefs_errno.o: $(src)/../errno/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
 
+# futex/ too: against the kernel crate, whose bindings have its waits, and
+# errno/, which a sleep's signal is.
+bch-futex-externs := --extern kernel --extern bcachefs_errno=$(obj)/libbcachefs_errno.rmeta
+$(obj)/bcachefs_futex.o: private rs-edition := 2024
+$(obj)/bcachefs_futex.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no_std --cfg kernel \
+	$(bch-futex-externs)
+$(obj)/bcachefs_futex.o: $(src)/../futex/lib.rs $(obj)/bcachefs_errno.o FORCE
+	$(call if_changed_dep,bch_rlib)
+
 # vstructs/ too: against the kernel's pin_init and zerocopy, with the features
 # it uses.
 bch-vstructs-externs := --extern pin_init --extern zerocopy
@@ -428,7 +437,8 @@ bch-externs := paste:libpaste.so \
 	nestify:libnestify.so \
 	bitflags:libbitflags.rmeta deranged:libderanged.rmeta \
 	num_traits:libnum_traits.rmeta uuid:libuuid.rmeta \
-	g2p:libg2p.rmeta bcachefs_errno:libbcachefs_errno.rmeta bcachefs_vstructs:libbcachefs_vstructs.rmeta
+	g2p:libg2p.rmeta bcachefs_errno:libbcachefs_errno.rmeta bcachefs_futex:libbcachefs_futex.rmeta \
+	bcachefs_vstructs:libbcachefs_vstructs.rmeta
 RUSTFLAGS_mod.o += $(foreach e,$(bch-externs),--extern $(subst :,=$(obj)/,$(e)))
 # and where what they depend on is: g2p's crates
 RUSTFLAGS_mod.o += -Ldependency=$(obj)
@@ -436,15 +446,15 @@ $(obj)/mod.o: export OUT_DIR := $(abspath $(obj)/rust)
 $(obj)/mod.o: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) $(obj)/libpaste.so \
 	$(obj)/libcstruct_macros.so $(obj)/libbitfield_struct.so $(obj)/libnestify.so \
 	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o \
-	$(obj)/bcachefs_errno.o $(obj)/bcachefs_vstructs.o
+	$(obj)/bcachefs_errno.o $(obj)/bcachefs_futex.o $(obj)/bcachefs_vstructs.o
 
 targets += codegen rust/bindings.rs libpaste.so \
 	libcstruct_macros.so libbitfield_struct.so libnestify.so libg2gen.so \
 	$(addprefix rust-host/,libproc_macro2.rmeta libquote.rmeta libsyn.rmeta libg2poly.rmeta)
 
 # The Rust objects, linked into the module as one: rust.o, below.
-bch-rust-gc-in := mod.o bcachefs_errno.o bcachefs_vstructs.o bitflags.o deranged.o num_traits.o uuid.o \
-	g2poly.o g2p_kernels.o g2p.o bch_builtins.o
+bch-rust-gc-in := mod.o bcachefs_errno.o bcachefs_futex.o bcachefs_vstructs.o bitflags.o deranged.o \
+	num_traits.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o
 bcachefs-y += rust.o rust/extern.o
 
 # And what those rules write besides their targets: the rest of the codegen's

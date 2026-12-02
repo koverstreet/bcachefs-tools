@@ -49,6 +49,6 @@ pub fn wait_until_timeout<W: FutexWord>(word: &W, how: Sleep, timeout: usize, mu
 
 /// Wake everyone waiting on @word - after changing what they wait for. From
 /// any context, an endio's included.
-pub fn wake<W>(word: &W) {
-    futex_wake(core::ptr::from_ref(word).cast(), usize::MAX);
+pub fn wake<W: FutexWord>(word: &W) {
+    futex_wake(core::ptr::from_ref(word), usize::MAX);
 }

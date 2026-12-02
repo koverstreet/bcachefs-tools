@@ -93,7 +93,7 @@ impl ByteLock {
 
     fn release(&self) {
         if self.0.swap(UNLOCKED, Ordering::Release) == CONTENDED {
-            futex_wake(core::ptr::from_ref(&self.0).cast(), 1);
+            futex_wake(core::ptr::from_ref(&self.0), 1);
         }
     }
 }

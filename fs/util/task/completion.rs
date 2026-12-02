@@ -143,7 +143,7 @@ impl sealed::Waiter for waiter::Sync {
     // done may be gone: its waiter saw it done and returned
     #[cfg(not(kernel))]
     unsafe fn wake(_p: NonNull<()>, done: NonNull<()>) {
-        crate::os::sched::futex_wake(done.as_ptr().cast());
+        crate::util::futex::futex_wake(done.as_ptr().cast::<core::sync::atomic::AtomicU32>(), 1);
     }
 }
 
@@ -258,7 +258,7 @@ impl Done<waiter::Sync> {
         let futex = unsafe { &*core::ptr::from_ref(&self.word).cast::<core::sync::atomic::AtomicU32>() };
         let start = crate::os::kernel::jiffies();
         while !self.done() {
-            crate::util::sleep::sleep_on_futex(how.since(start), futex, u32::MAX)?;
+            crate::util::futex::futex_wait(futex, u32::MAX, how.since(start))?;
         }
         Ok(())
     }

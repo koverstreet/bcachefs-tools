@@ -17,19 +17,13 @@
 
 use bcachefs_kernel::os::kernel::HZ;
 use bcachefs_kernel::os::workqueue::Queue;
-use bcachefs_kernel::util::futex::{futex_init, EventCount};
+use bcachefs_kernel::util::futex::EventCount;
 use bcachefs_kernel::util::sleep::SleepError;
 use bcachefs_kernel::util::task::{self, Resume, TASKS};
 
 use std::future::Future;
 use std::sync::mpsc;
-use std::sync::Once;
 use std::time::{Duration, Instant};
-
-fn init() {
-    static INIT: Once = Once::new();
-    INIT.call_once(futex_init);
-}
 
 /// @f as a task on the system queue, nothing joining it.
 fn spawn<F: Future<Output = ()> + Send + 'static>(f: F) {
@@ -55,7 +49,6 @@ fn jiffies_to_duration(j: u64) -> Duration {
 
 #[test]
 fn a_wait_with_no_wake_times_out() {
-    init();
     static EV: EventCount = EventCount::new();
 
     let timeout = (HZ as u64 / 10).max(1);
@@ -69,7 +62,6 @@ fn a_wait_with_no_wake_times_out() {
 
 #[test]
 fn a_wake_ends_the_wait_before_its_timeout() {
-    init();
     static EV: EventCount = EventCount::new();
 
     let timeout = 30 * HZ as u64;
@@ -87,7 +79,6 @@ fn a_wake_ends_the_wait_before_its_timeout() {
 #[test]
 #[ignore = "a race the scheduler has to make: run with --ignored"]
 fn a_wake_racing_the_timer() {
-    init();
     static EV: EventCount = EventCount::new();
 
     // a wake about every jiffy: as often as the timer fires, so each wins

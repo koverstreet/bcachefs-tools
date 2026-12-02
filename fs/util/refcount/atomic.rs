@@ -59,7 +59,7 @@ impl<T> AtomicRef<T> {
     #[inline(never)]
     fn release(&self) {
         self.drop_value();
-        futex_wake(core::ptr::from_ref(&self.count).cast(), usize::MAX);
+        futex_wake(core::ptr::from_ref(&self.count), usize::MAX);
     }
 
     /// By the last ref: RELEASED is its last write.

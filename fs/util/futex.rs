@@ -1,117 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A futex: sleep until a word changes from a value we saw, woken by the
-//! word's address. The kernel's are for userspace addresses and aren't
-//! exported, and its syscall implements only 32 bit ones; this is
-//! bcachefs's, in Rust, the same in both builds, on a byte or a word.
-//!
-//! It's wait_event() without the waitlist on the fast path. A waiter reads
-//! the word, checks its condition, and only if it's going to sleep calls
-//! futex_wait() with the value it read - which compares it again once it's
-//! on its bucket's waitlist, so a change in between, and the wake that came
-//! with it, isn't lost: it returns at once. A lock waits on its own word
-//! (ByteLock); an eventcount is a counter every wake bumps.
-//!
-//! Waiters queue in a static table of buckets, hashed by address, as the
-//! kernel's futexes and wait_var_event() do: each a WaitList, keyed by
-//! address. The waiter's on its bucket's list, then reads the word; the
-//! waker writes the word, then wakes - WaitList's ordering, the kernel
-//! futex's: the waiter sees the new value, or the waker sees the waiter.
-//!
-//! An address is hashed and compared, never dereferenced, so waking one
-//! whose memory is gone is fine: whatever's there now is woken spuriously,
-//! and every waiter rechecks.
-//!
-//! A wait is a WaitlistCompletion, a thread's, on its bucket's list: a
-//! futex_wake() takes it off and completes it, or the waiter takes it off
-//! and completes it itself. A waiter whose wait a wake took waits for the
-//! wake's completion, and reports a wake.
+//! An eventcount: a counter every wake bumps, for a wait on a condition over
+//! state that isn't a futex word - on the futex crate's futex, bcachefs-futex,
+//! which this module re-exports.
 
 use core::pin::pin;
 use core::ptr;
-use core::sync::atomic::{fence, AtomicU32, AtomicU8, AtomicUsize, Ordering};
-use crate::lock_class_key;
+use core::sync::atomic::{fence, AtomicU32, Ordering};
 use crate::os::kernel::jiffies;
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
-use crate::util::task::{waiter, Resumable, Resume, WaitList, WaitLlist, WaitLlistCompletion, WaitSync,
-    WaitlistCompletion};
+use crate::util::task::{waiter, Resumable, Resume, WaitLlist, WaitLlistCompletion};
 use crate::util::timer::with_timeout;
 use pin_init::Zeroable;
 
-/// A word futex_wait() can wait on.
-pub trait FutexWord {
-    type Val: Copy + Eq;
-    fn load(&self, order: Ordering) -> Self::Val;
-}
-
-macro_rules! futex_word {
-    ($($atomic:ty: $val:ty),*) => {
-        $(impl FutexWord for $atomic {
-            type Val = $val;
-            fn load(&self, order: Ordering) -> $val {
-                <$atomic>::load(self, order)
-            }
-        })*
-    };
-}
-
-futex_word!(AtomicU8: u8, AtomicU32: u32, AtomicUsize: usize);
-
-const BUCKET_BITS: u32 = 8;
-
-#[repr(align(64))]
-struct WaitBucket(WaitList<usize>);
-
-struct Table([WaitBucket; 1 << BUCKET_BITS]);
-
-// Zeroed, until futex_init() - before anything can wait - makes each
-// bucket's lock a lock.
-static TABLE: Table = unsafe { core::mem::zeroed() };
-
-fn bucket(addr: usize) -> &'static WaitList<usize> {
-    // hash_ptr(): times the golden ratio, the top bits
-    let h = (addr as u64).wrapping_mul(0x61c8864680b583eb) >> (64 - BUCKET_BITS);
-    &TABLE.0[h as usize].0
-}
-
-/// @w's bucket's list, and its key there.
-fn waitlist<W: FutexWord>(w: &W) -> (&'static WaitList<usize>, usize) {
-    let addr = ptr::from_ref(w).addr();
-    (bucket(addr), addr)
-}
-
-/// Before anything can wait: at module init, in both builds.
-pub fn futex_init() {
-    let key = lock_class_key!();
-
-    for b in &TABLE.0 {
-        // SAFETY: zeroed, and nothing can take it until we return; static
-        unsafe { b.0.init_zeroed(c"futex bucket", key) };
-    }
-}
-
-/// Sleep, as @how says, while *@w == @expected, until a futex_wake() on @w.
-/// Returns at once if it isn't equal; may return spuriously - the caller
-/// checks its condition again either way.
-pub fn futex_wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Sleep<E>) -> Result<(), E> {
-    let (list, addr) = waitlist(w);
-    let mut slot = pin!(None);
-    let wait = WaitlistCompletion::waiter(slot.as_mut(), list, addr, waiter::Sync::current(),
-                                          || w.load(Ordering::Relaxed) != expected);
-
-    let ret = wait.sleep_until_done(how);
-    let cancelled = wait.cancel();
-    wait.completion().wait_sync(Sleep::IDLE);
-    // a wake meant for one waiter that we took is a wake we report
-    if cancelled { ret } else { Ok(()) }
-}
-
-/// Wake up to @n waiters on @addr; how many it woke. From any context, an
-/// endio's included.
-pub fn futex_wake(addr: *const (), n: usize) -> usize {
-    let addr = addr.addr();
-    bucket(addr).wake(n, |&a| a == addr)
-}
+pub use bcachefs_futex::{futex_wait, futex_wake, FutexWord};
 
 /// wait_event(), on a futex: for a condition over state that isn't a futex
 /// word. Every change to the state is followed by a wake(), which bumps the
@@ -174,7 +76,7 @@ impl EventCount {
 
     pub fn wake(&self) {
         self.count.fetch_add(1, Ordering::Release);
-        futex_wake(ptr::from_ref(&self.count).cast(), usize::MAX);
+        futex_wake(ptr::from_ref(&self.count), usize::MAX);
         self.waiters.wake();
     }
 }
@@ -228,7 +130,7 @@ impl RareWaitEventCount {
         fence(Ordering::SeqCst);
         if self.waiters.load(Ordering::Relaxed) != 0 {
             self.count.fetch_add(1, Ordering::Release);
-            futex_wake(ptr::from_ref(&self.count).cast(), usize::MAX);
+            futex_wake(ptr::from_ref(&self.count), usize::MAX);
         }
     }
 }

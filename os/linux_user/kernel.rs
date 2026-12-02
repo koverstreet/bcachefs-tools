@@ -73,14 +73,7 @@ pub fn fatal_signal_pending() -> bool {
     false
 }
 
-/// The jiffies count: C's macro computed it from sched_clock(), which is
-/// local_clock() here.
-pub fn jiffies() -> crate::util::ffi::c_ulong {
-    nsecs_to_jiffies(local_clock())
-}
-
-/// Jiffies a second.
-pub const HZ: crate::util::ffi::c_ulong = 1000;
+pub use bcachefs_futex::{jiffies, HZ};
 
 pub fn nsecs_to_jiffies(ns: u64) -> crate::util::ffi::c_ulong {
     (ns / (NSEC_PER_SEC / HZ as u64)) as crate::util::ffi::c_ulong

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "vstructs", "os/linux_user/shim", "os/linux_user/shim/pin-init", "os/linux_user/shim/pin-init/internal", "doc/docgen"]
-default-members = [".", "errno", "fs", "vstructs"]
+members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "futex", "vstructs", "os/linux_user/shim", "os/linux_user/shim/pin-init", "os/linux_user/shim/pin-init/internal", "doc/docgen"]
+default-members = [".", "errno", "fs", "futex", "vstructs"]
 
 [package]
 name = "bcachefs-tools"

@@ -67,7 +67,6 @@ crate::init_fn! {
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         crate::btree::bkey::pack_test();
 
-        crate::util::futex::futex_init();
         // Each of g2p's kernels the CPU can run tested, in a debug build: the
         // machines that test it take the best, which isn't every user's.
         #[cfg(kernel)]

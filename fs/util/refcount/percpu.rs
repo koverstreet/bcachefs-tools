@@ -49,7 +49,7 @@ unsafe extern "C" fn release<F: OnRelease>(r: *mut c::percpu_ref) {
     let r = r.cast::<PercpuRef>();
     let released = unsafe { &raw const (*r).released };
     unsafe { (*released).store(1, Release) };
-    futex_wake(released.cast(), usize::MAX);
+    futex_wake(released, usize::MAX);
     F::released();
 }
 

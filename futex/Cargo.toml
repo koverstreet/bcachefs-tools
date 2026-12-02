@@ -1,0 +1,22 @@
+[package]
+name = "bcachefs-futex"
+version = "0.1.0"
+authors = [ "Kent Overstreet <kent.overstreet@linux.dev>" ]
+edition = "2024"
+rust-version = "1.89.0"
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
+
+# The futex syscall, in userspace: the kernel build's waits are the kernel
+# crate's bindings.
+[target.'cfg(not(kernel))'.dependencies]
+libc   = "0.2.69"
+rustix = { version = "1.1.4", features = ["thread", "time"] }
+
+# A sleep's signal, as an errno: the kernel's ERESTARTSYS.
+[target.'cfg(kernel)'.dependencies]
+bcachefs-errno = { path = "../errno", default-features = false }

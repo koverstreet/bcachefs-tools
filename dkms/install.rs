@@ -4,12 +4,12 @@
 //! make install_dkms and dkms-reload-interactive - what the module build
 //! needs, a directory at a time:
 //!
-//!  - fs/, errno/, vstructs/ and os/, at DEST/src/fs/bcachefs,
-//!    DEST/src/fs/errno, DEST/src/fs/vstructs and DEST/src/fs/os: what git
-//!    has or would have - tracked, or untracked and not ignored - or,
-//!    outside a git tree (a release tarball, made of what git tracked), all
-//!    but dotfiles and objects; but not os/'s userspace-only parts,
-//!    USERSPACE_ONLY;
+//!  - fs/, errno/, futex/, vstructs/ and os/, at DEST/src/fs/bcachefs,
+//!    DEST/src/fs/errno, DEST/src/fs/futex, DEST/src/fs/vstructs and
+//!    DEST/src/fs/os: what git has or would have - tracked, or untracked and
+//!    not ignored - or, outside a git tree (a release tarball, made of what
+//!    git tracked), all but dotfiles and objects; but not os/'s
+//!    userspace-only parts, USERSPACE_ONLY;
 //!  - the crates fs/Makefile.rust builds from crates.io and git - fs/Cargo.toml's
 //!    package.metadata.dkms.crates - whole, from wherever cargo has the source
 //!    of the version fs/ depends on: its registry, a git checkout, or what its
@@ -190,7 +190,7 @@ fn run() -> Result<()> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("dkms/ has no parent")?;
     let src = dest.join("src/fs");
 
-    for (dir, to) in [("fs", "bcachefs"), ("errno", "errno"), ("vstructs", "vstructs"), ("os", "os")] {
+    for (dir, to) in [("fs", "bcachefs"), ("errno", "errno"), ("futex", "futex"), ("vstructs", "vstructs"), ("os", "os")] {
         for f in files(top, dir)?.into_iter().filter(|f| !USERSPACE_ONLY.iter().any(|d| f.starts_with(d))) {
             let rel = f.strip_prefix(dir).map_err(|_| format!("{}: not in {dir}/", f.display()))?;
             copy(&top.join(&f), &src.join(to).join(rel))?;
