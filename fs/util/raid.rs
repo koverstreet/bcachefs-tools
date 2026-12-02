@@ -102,7 +102,9 @@ pub fn recover(blocks: &mut [&mut [u8]], np: usize, failed: &[u8]) {
 }
 
 /// The blocks of @blocks that @lost says, rebuilt: lost block o the sum of
-/// @m(o, k) times the k'th block that @read says.
+/// @m(o, k) times the k'th block that @read says. Not inlined: recover() has
+/// two, each a kilobyte of slices and MulTables in its frame.
+#[inline(never)]
 fn rebuild(blocks: &mut [&mut [u8]], lost: impl Fn(usize) -> bool, read: impl Fn(usize) -> bool,
            m: impl Fn(usize, usize) -> MulTable) {
     let mut outs: ArrayVec<&mut [u8], MAX_PARITY> = ArrayVec::new();
@@ -118,11 +120,13 @@ fn rebuild(blocks: &mut [&mut [u8]], lost: impl Fn(usize) -> bool, read: impl Fn
     // Every lost block at once, a few inputs at a time: a whole matrix's
     // MulTables would be kilobytes of stack
     let cols = (MAX_TABLES / outs.len().max(1)).max(1);
+    // filled in place: collect() builds one and copies it
+    let mut t: ArrayVec<MulTable, MAX_TABLES> = ArrayVec::new();
     for (c, ins) in ins.chunks(cols).enumerate() {
-        let t: ArrayVec<MulTable, MAX_TABLES> = (0..outs.len())
+        t.clear();
+        t.extend((0..outs.len())
             .flat_map(|o| (0..ins.len()).map(move |k| (o, c * cols + k)))
-            .map(|(o, k)| m(o, k))
-            .collect();
+            .map(|(o, k)| m(o, k)));
         simd::with(|| match c {
             0 => bulk::mul_matrix(&mut outs, ins, &t),
             _ => bulk::mul_add_matrix(&mut outs, ins, &t),
