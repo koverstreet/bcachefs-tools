@@ -774,7 +774,7 @@ fn data(fs: &Fs, arg: IoctlData) -> Result<i32, BchError> {
         // SAFETY: integers, and the zeroed state data_job() resets it from
         stats: MoveStats::default(),
     }))?;
-    Ok(job.run(move |job| data_job(job, write_ref))?)
+    Ok(job.run(move |job, _| data_job(job, write_ref))?)
 }
 
 /* The devices */

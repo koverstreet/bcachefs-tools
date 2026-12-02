@@ -9,9 +9,9 @@
 //! mounting task prints to itself, holding the Stdio while it may.
 //!
 //! The thread drops first: release() closes the redirect, waking a thread
-//! blocked on it, then stops the thread - kthread_stop() waits for it - so a
-//! close returns once the thread's gone. The fd is installed last, the thread
-//! already woken: from then userspace may close it.
+//! blocked on it, then stops the thread, a Daemon - kthread_stop() waits for
+//! it - so a close returns once the thread's gone. The fd is installed last,
+//! the thread already started: from then userspace may close it.
 //!
 //! The redirect, as C's:
 //!  - The thread is input's only reader: a line it's seen stays till it takes
@@ -30,6 +30,7 @@
 //!    spinlock keeps and an rtlock saves. readline sleeps TASK_IDLE: someone
 //!    typing is no hung task.
 
+use core::ops::Deref;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use core::time::Duration;
@@ -40,7 +41,7 @@ use crate::new_lock;
 use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
     UserBuf};
 use crate::os::kernel::{current_comm, HZ};
-use crate::os::kthread::Kthread;
+use crate::os::kthread::Daemon;
 use crate::os::sched::may_sleep;
 use crate::types::Fifo;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
@@ -62,16 +63,35 @@ pub trait ThreadFile: FileOps<Data = Inner<Self>, Inode = Any> + FreeAnytime + N
     fn closing(&self) {}
 }
 
+/// What the file and its thread share: @data, and the thread's Daemon - in
+/// the one Arc, which the thread's closure holds, so the thread has the
+/// Daemon it runs out of. Its data's by deref.
+#[pin_data]
+pub struct Shared<T> {
+    #[pin]
+    thread: Daemon,
+    #[pin]
+    data:   T,
+}
+
+impl<T> Deref for Shared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.data
+    }
+}
+
 #[pin_data(PinnedDrop)]
 pub struct Inner<T: ThreadFile> {
-    thread: Option<Kthread>,
-    data:   Arc<T>,
+    data: Arc<Shared<T>>,
 }
 
 #[pinned_drop]
 impl<T: ThreadFile> PinnedDrop for Inner<T> {
     fn drop(self: Pin<&mut Self>) {
         self.data.closing();
+        self.data.thread.stop();
     }
 }
 
@@ -88,20 +108,21 @@ pub struct ThreadWithFile<T: ThreadFile>(Pin<KBox<Inner<T>>>);
 
 impl<T: ThreadFile> ThreadWithFile<T> {
     pub fn new(data: impl PinInit<T, Errno>) -> Result<Self, Errno> {
-        let data = Arc::try_pin_init(data, GFP_KERNEL)?;
-        Ok(ThreadWithFile(kbox_pin_init(pin_init!(Inner::<T> { thread: None, data }? Errno))?))
+        let data = Arc::try_pin_init(pin_init!(Shared::<T> {
+            thread <- Daemon::new(),
+            data   <- data,
+        }? Errno), GFP_KERNEL)?;
+        Ok(ThreadWithFile(kbox_pin_init(pin_init!(Inner::<T> { data }? Errno))?))
     }
 
-    /// The kthread's named for the caller.
-    pub fn run(mut self, f: impl FnOnce(&T) + Send + FreeAnytime + NothingToDetach + 'static) -> Result<i32, Errno> {
-        let data = self.0.data.clone();
-        let thread = Kthread::create(format_args!("{}", current_comm()), move |_| f(&data))?;
-        *self.0.as_mut().project().thread = Some(thread);
-
+    /// The kthread's named for the caller, and handed its Daemon.
+    pub fn run(self, f: impl FnOnce(&T, &Daemon) + Send + FreeAnytime + NothingToDetach + 'static)
+        -> Result<i32, Errno>
+    {
         let file = NewFile::new(self.0)?;
-        if let Some(t) = &file.data().thread {
-            t.wake();
-        }
+        let shared = file.data().data.clone();
+        file.data().data.thread.start(format_args!("{}", current_comm()),
+                                      move || f(&shared.data, &shared.thread))?;
         Ok(file.install())
     }
 }
@@ -418,7 +439,7 @@ impl<T: StdioFile> ThreadWithFile<Stdio<T>> {
     pub fn run_stdio(self, f: impl FnOnce(&T, &Arc<StdioRedirect>) -> i32 + Send + FreeAnytime + NothingToDetach + 'static)
         -> Result<i32, Errno>
     {
-        self.run(move |s: &Stdio<T>| {
+        self.run(move |s: &Stdio<T>, _: &Daemon| {
             s.ret.store(f(&s.data, &s.redirect), Ordering::Relaxed);
             s.redirect.set_done();
         })
@@ -426,7 +447,7 @@ impl<T: StdioFile> ThreadWithFile<Stdio<T>> {
 
     /// No thread: the caller prints, and sets the redirect done when it's
     /// finished. The fd, and the Stdio, to hold while it may print.
-    pub fn get_fd(self) -> Result<(i32, Arc<Stdio<T>>), Errno> {
+    pub fn get_fd(self) -> Result<(i32, Arc<Shared<Stdio<T>>>), Errno> {
         let data = self.0.data.clone();
         Ok((NewFile::new(self.0)?.install(), data))
     }

@@ -16,7 +16,7 @@ use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::chardev::{fs_ioctl, ioctl_ret};
 use crate::util::{loan::Loan, vstructs::plain_bytes, ioctl::Ioctl};
-use crate::util::{alloc::Arc, log::Only, thread_with_file::{Reader, Stdio, StdioFile, ThreadWithFile}};
+use crate::util::{alloc::Arc, log::Only, thread_with_file::{Reader, Shared, Stdio, StdioFile, ThreadWithFile}};
 use crate::util::errno::Errno;
 use core::sync::atomic::Ordering::Relaxed;
 use core::ops::ControlFlow;
@@ -93,7 +93,7 @@ impl StdioFile for StatusFd {
 /// The mount's hold on a status channel, userspace's its fd. Dropped when
 /// the mount's over, however it went: the channel is closed, so a reader gets
 /// EOF rather than waiting for a filesystem that isn't coming.
-pub(crate) struct StatusFile(Arc<Stdio<StatusFd>>);
+pub(crate) struct StatusFile(Arc<Shared<Stdio<StatusFd>>>);
 
 impl StatusFile {
     /// A new status channel: its fd, for userspace, and the mount's ref.
