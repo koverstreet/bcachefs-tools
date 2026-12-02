@@ -15,7 +15,8 @@
 //! is read under RCU, by the in-flight listing, while it's in use.
 
 use crate::btree::bkey::{BkeyI, BkeySC};
-use crate::data_structures::dst_room::{DstRoom, InlineOrBoxed};
+use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::inline_vec::InlineOrBoxed;
 use crate::format::{Bkey, Btree};
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 

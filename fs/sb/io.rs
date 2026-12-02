@@ -1798,16 +1798,13 @@ impl bch_sb_buf {
             return Ok(());
         }
 
-        let enomem = |_| BchError::from(Errcode::ENOMEM_sb_buf_realloc);
-        let u64s = size / size_of::<u64>();
+        let b = SbStorage::try_new_zeroed_slice_gfp(size / size_of::<u64>(), Flags::empty())
+            .map_err(|_| BchError::from(Errcode::ENOMEM_sb_buf_realloc))?;
         match &mut self.data {
-            Some(r) => r.realloc(u64s, Flags::empty()).map_err(enomem),
-            None => {
-                let b = SbStorage::try_new_zeroed_slice_gfp(u64s, Flags::empty()).map_err(enomem)?;
-                self.data = Some(SbRoom::init_storage(b));
-                Ok(())
-            }
+            Some(r) => r.realloc_into(b),
+            None    => self.data = Some(SbRoom::init_storage(b)),
         }
+        Ok(())
     }
 
     /// The buffer freed, and the superblock with it.

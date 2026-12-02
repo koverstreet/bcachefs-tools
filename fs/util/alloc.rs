@@ -15,10 +15,11 @@ use core::mem::MaybeUninit;
 use core::ops::CoerceUnsized;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
+use crate::data_structures::dst_room::Storage;
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
-use crate::util::vstructs::Unsized;
+use crate::util::vstructs::{Plain, Unsized};
 use pin_init::{init_from_closure, Init, PinInit, Zeroable, ZeroableOption};
 
 // ── Allocators ───────────────────────────────────────────────────────────
@@ -526,6 +527,22 @@ impl<T: ?Sized, A: Alloc> Drop for Box<T, A> {
     }
 }
 
+impl<S: ?Sized + Storage, A: Alloc> Storage for Box<S, A> {
+    type Elem = S::Elem;
+
+    fn elems(&self) -> &[S::Elem] {
+        (**self).elems()
+    }
+
+    fn elems_mut(&mut self) -> &mut [S::Elem] {
+        (**self).elems_mut()
+    }
+
+    fn grow(&mut self, n: usize) -> &mut [S::Elem] {
+        (**self).grow(n)
+    }
+}
+
 /// std's: the Vec's allocation, as it is - the Box frees by its capacity.
 impl<T, A: AllocGfp, L: LenUint> From<Vec<T, A, L>> for Box<[T], A> {
     fn from(v: Vec<T, A, L>) -> Self {
@@ -616,6 +633,18 @@ impl<T: ?Sized, const ALIGN: usize> Drop for AlignedBox<T, ALIGN> {
                 KVmalloc.deallocate(self.ptr.cast(), layout);
             }
         }
+    }
+}
+
+impl<E: Plain, const A: usize> Storage for AlignedBox<[E], A> {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        self
     }
 }
 

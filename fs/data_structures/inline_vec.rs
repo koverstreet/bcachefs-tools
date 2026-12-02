@@ -30,10 +30,12 @@ use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_vec::DstVec;
-use crate::util::alloc::{Alloc, AllocError, Global};
+use crate::data_structures::dst_room::{Storage, VecStorage};
+use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu;
-use pin_init::Zeroable;
+use crate::util::vstructs::Plain;
+use pin_init::{zeroed, Zeroable};
 
 #[repr(C)]
 pub struct InlineVec<T, const N: usize, L: LenUint = u32, A: Alloc + Copy = Global> {
@@ -302,6 +304,105 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> DerefMut for InlineVec<T, N
         } else {
             unsafe { slice::from_raw_parts_mut((*self.repr.inline).elems.as_mut_ptr().cast(), len) }
         }
+    }
+}
+
+impl<E: Plain, const N: usize, L: LenUint, A: Alloc + Copy> Storage for InlineVec<E, N, L, A> {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        self
+    }
+}
+
+impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for InlineVec<E, N, L> {
+    fn capacity(&self) -> usize {
+        InlineVec::capacity(self)
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        InlineVec::reserve(self, additional)
+    }
+
+    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
+        let len = self.len();
+        if n > self.capacity() - len {
+            return None;
+        }
+        for _ in 0..n {
+            self.push(zeroed()).expect("within its capacity");
+        }
+        Some(&mut self[len..])
+    }
+
+    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
+        self.reserve(s.len())?;
+        s.iter().try_for_each(|&e| self.push(e))
+    }
+
+    fn truncate(&mut self, len: usize) {
+        InlineVec::truncate(self, len)
+    }
+}
+
+/// @N elements in itself, and once they're outgrown, a boxed slice of at
+/// least @B - grown __GFP_NOFAIL, doubling past that, so a value growing a
+/// word at a time isn't a copy a word. Once boxed it stays boxed. Laid out as
+/// a C tagged union, Inline first: zeroed, it's Inline, all zeroes.
+#[repr(C, u8)]
+pub enum InlineOrBoxed<E, const N: usize, const B: usize> {
+    Inline([E; N]),
+    Boxed(Box<[E]>),
+}
+
+// zeroed, the tag is Inline's, and its elements zeroes
+unsafe impl<E: Zeroable, const N: usize, const B: usize> Zeroable for InlineOrBoxed<E, N, B> {}
+
+impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> Storage for InlineOrBoxed<E, N, B> {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        match self {
+            Self::Inline(a) => a,
+            Self::Boxed(b)  => b,
+        }
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        match self {
+            Self::Inline(a) => a,
+            Self::Boxed(b)  => b,
+        }
+    }
+
+    /// Inline, with room, is all that's inline: the rest - growing, or a
+    /// room that's grown - is grow_slow()'s.
+    #[inline(always)]
+    fn grow(&mut self, n: usize) -> &mut [E] {
+        if n <= N && matches!(self, Self::Inline(_)) {
+            let Self::Inline(a) = self else { unreachable!() };
+            return a;
+        }
+        self.grow_slow(n)
+    }
+}
+
+impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> InlineOrBoxed<E, N, B> {
+    #[cold]
+    #[inline(never)]
+    fn grow_slow(&mut self, n: usize) -> &mut [E] {
+        let have = self.elems().len();
+        if n > have {
+            let mut b = Box::try_zeroed_slice_in(n.max(B).max(have * 2), Global.with_flags(flags::NOFAIL))
+                .expect("a __GFP_NOFAIL allocation");
+            b[..have].copy_from_slice(self.elems());
+            *self = Self::Boxed(Box::into_unflagged(b));
+        }
+        self.elems_mut()
     }
 }
 

@@ -17,8 +17,7 @@
 
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use crate::data_structures::{array_vec::LenUint, inline_vec::InlineVec};
-use crate::util::alloc::{flags, AlignedBox, Alloc, AllocError, AllocGfp, Box, Flags, Global, Vec};
+use core::alloc::AllocError;
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut, write_counted, AnyBytes, CountedHead, DstHead,
     InState, LastField, Plain, SelfSized, Unsized, Validated};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
@@ -68,57 +67,6 @@ impl<E: Plain, const N: usize> Storage for [E; N] {
     }
 }
 
-impl<E: Plain, const A: usize> Storage for AlignedBox<[E], A> {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        self
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        self
-    }
-}
-
-impl<T: ?Sized, E: Plain + Copy + Zeroable, const A: usize> DstRoom<T, AlignedBox<[E], A>> {
-    /// Its room made @n elements, grown or shrunk: as much of its storage as
-    /// fits copied, zeroes past it. The storage, not the T: a T read in parts
-    /// - a superblock's header, before the rest - can say it's longer than
-    /// its room, which is why that's grown.
-    pub fn realloc(&mut self, n: usize, gfp: Flags) -> Result<(), AllocError> {
-        let mut new = AlignedBox::<[E], A>::try_new_zeroed_slice_gfp(n, gfp)?;
-        let keep = self.buf.len().min(n);
-        new[..keep].copy_from_slice(&self.buf[..keep]);
-        self.buf = new;
-        Ok(())
-    }
-}
-
-/// As many elements as it has: what's in it, within its capacity.
-impl<E: Plain, A: AllocGfp, L: LenUint> Storage for Vec<E, A, L> {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        self
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        self
-    }
-}
-
-impl<E: Plain, const N: usize, L: LenUint, A: Alloc + Copy> Storage for InlineVec<E, N, L, A> {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        self
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        self
-    }
-}
-
 /// A Storage as long as what's in it, within its capacity: a Vec's, an
 /// InlineVec's - what a List that grows keeps its words in.
 pub trait VecStorage: Storage + Default {
@@ -135,58 +83,6 @@ pub trait VecStorage: Storage + Default {
     fn truncate(&mut self, len: usize);
 }
 
-impl<E: Plain + Copy + Zeroable, A: AllocGfp, L: LenUint> VecStorage for Vec<E, A, L> {
-    fn capacity(&self) -> usize {
-        Vec::capacity(self)
-    }
-
-    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        Vec::reserve(self, additional)
-    }
-
-    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
-        self.extend_zeroed_within_capacity(n)
-    }
-
-    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
-        Vec::extend_from_slice(self, s)
-    }
-
-    fn truncate(&mut self, len: usize) {
-        Vec::truncate(self, len)
-    }
-}
-
-impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for InlineVec<E, N, L> {
-    fn capacity(&self) -> usize {
-        InlineVec::capacity(self)
-    }
-
-    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        InlineVec::reserve(self, additional)
-    }
-
-    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
-        let len = self.len();
-        if n > self.capacity() - len {
-            return None;
-        }
-        for _ in 0..n {
-            self.push(zeroed()).expect("within its capacity");
-        }
-        Some(&mut self[len..])
-    }
-
-    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
-        self.reserve(s.len())?;
-        s.iter().try_for_each(|&e| self.push(e))
-    }
-
-    fn truncate(&mut self, len: usize) {
-        InlineVec::truncate(self, len)
-    }
-}
-
 impl<S: ?Sized + Storage> Storage for &mut S {
     type Elem = S::Elem;
 
@@ -200,79 +96,6 @@ impl<S: ?Sized + Storage> Storage for &mut S {
 
     fn grow(&mut self, n: usize) -> &mut [S::Elem] {
         (**self).grow(n)
-    }
-}
-
-impl<S: ?Sized + Storage, A: Alloc> Storage for Box<S, A> {
-    type Elem = S::Elem;
-
-    fn elems(&self) -> &[S::Elem] {
-        (**self).elems()
-    }
-
-    fn elems_mut(&mut self) -> &mut [S::Elem] {
-        (**self).elems_mut()
-    }
-
-    fn grow(&mut self, n: usize) -> &mut [S::Elem] {
-        (**self).grow(n)
-    }
-}
-
-/// @N elements in itself, and once they're outgrown, a boxed slice of at
-/// least @B - grown __GFP_NOFAIL, doubling past that, so a value growing a
-/// word at a time isn't a copy a word. Once boxed it stays boxed. Laid out as
-/// a C tagged union, Inline first: zeroed, it's Inline, all zeroes.
-#[repr(C, u8)]
-pub enum InlineOrBoxed<E, const N: usize, const B: usize> {
-    Inline([E; N]),
-    Boxed(Box<[E]>),
-}
-
-// zeroed, the tag is Inline's, and its elements zeroes
-unsafe impl<E: Zeroable, const N: usize, const B: usize> Zeroable for InlineOrBoxed<E, N, B> {}
-
-impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> Storage for InlineOrBoxed<E, N, B> {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        match self {
-            Self::Inline(a) => a,
-            Self::Boxed(b)  => b,
-        }
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        match self {
-            Self::Inline(a) => a,
-            Self::Boxed(b)  => b,
-        }
-    }
-
-    /// Inline, with room, is all that's inline: the rest - growing, or a
-    /// room that's grown - is grow_slow()'s.
-    #[inline(always)]
-    fn grow(&mut self, n: usize) -> &mut [E] {
-        if n <= N && matches!(self, Self::Inline(_)) {
-            let Self::Inline(a) = self else { unreachable!() };
-            return a;
-        }
-        self.grow_slow(n)
-    }
-}
-
-impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> InlineOrBoxed<E, N, B> {
-    #[cold]
-    #[inline(never)]
-    fn grow_slow(&mut self, n: usize) -> &mut [E] {
-        let have = self.elems().len();
-        if n > have {
-            let mut b = Box::try_zeroed_slice_in(n.max(B).max(have * 2), Global.with_flags(flags::NOFAIL))
-                .expect("a __GFP_NOFAIL allocation");
-            b[..have].copy_from_slice(self.elems());
-            *self = Self::Boxed(Box::into_unflagged(b));
-        }
-        self.elems_mut()
     }
 }
 
@@ -337,7 +160,7 @@ impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoom<T, &'a mut [E]> {
 
 /// T's empty value - its head's Default - and the rest room for it to grow
 /// into.
-impl<T: ?Sized + SelfSized + DstHead, E: Plain + Zeroable, const N: usize> Default for DstRoom<T, [E; N]>
+impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> Default for DstRoom<T, B>
 where
     T::Head: Default + Plain,
 {
@@ -361,16 +184,15 @@ where
     }
 }
 
-/// As the array's: T's empty value in its @N inline elements.
-impl<T: ?Sized + SelfSized + DstHead, E: Plain + Copy + Zeroable, const N: usize, const B: usize> Default
-    for DstRoom<T, InlineOrBoxed<E, N, B>>
-where
-    T::Head: Default + Plain,
-{
-    fn default() -> Self {
-        let mut r: Self = DstRoom { _t: PhantomData, buf: InlineOrBoxed::Inline(zeroed()) };
-        r.set_head(T::Head::default());
-        r
+impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoom<T, B> {
+    /// Its room moved to @new, zeroed: as much of its storage as fits copied.
+    /// The storage, not the T: a T read in parts - a superblock's header,
+    /// before the rest - can say it's longer than its room, which is why that's
+    /// grown.
+    pub fn realloc_into(&mut self, mut new: B) {
+        let keep = self.buf.elems().len().min(new.elems().len());
+        new.elems_mut()[..keep].copy_from_slice(&self.buf.elems()[..keep]);
+        self.buf = new;
     }
 }
 
@@ -543,19 +365,21 @@ impl<T: ?Sized + InState, B: Storage> DstRoom<T, B> {
 mod tests {
     use super::*;
     use crate::format::Sb;
+    use crate::util::alloc::{AlignedBox, Flags};
 
-    /// realloc() keeps the storage, not the T: what a T read in parts has
-    /// so far - its header, saying it's longer than its room - is kept, and
-    /// never made a T past its room.
+    /// realloc_into() keeps the storage, not the T: what a T read in parts
+    /// has so far - its header, saying it's longer than its room - is kept,
+    /// and never made a T past its room.
     #[test]
     fn realloc_keeps_storage() {
-        let mut b = AlignedBox::<[u64], 8>::try_new_zeroed_slice_gfp(2, Flags::empty()).unwrap();
+        let zeroed = |n| AlignedBox::<[u64], 8>::try_new_zeroed_slice_gfp(n, Flags::empty()).unwrap();
+        let mut b = zeroed(2);
         b.copy_from_slice(&[u64::MAX, 7]);
         let mut r = DstRoom::<Sb<crate::util::vstructs::Unvalidated>, _>::from_storage(b);
 
-        r.realloc(4, Flags::empty()).unwrap();
+        r.realloc_into(zeroed(4));
         assert_eq!(r.elems(), [u64::MAX, 7, 0, 0]);
-        r.realloc(1, Flags::empty()).unwrap();
+        r.realloc_into(zeroed(1));
         assert_eq!(r.elems(), [u64::MAX]);
     }
 }

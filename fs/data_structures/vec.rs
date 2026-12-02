@@ -11,7 +11,9 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 use core::slice;
 use crate::data_structures::array_vec::LenUint;
+use crate::data_structures::dst_room::{Storage, VecStorage};
 use crate::util::alloc::{flags, stateless, AllocError, AllocGfp, AllocTag, Box, Flags, Global};
+use crate::util::vstructs::Plain;
 use pin_init::Zeroable;
 
 #[repr(C)]
@@ -437,5 +439,40 @@ impl<T, A: AllocGfp, L: LenUint> IntoIterator for Vec<T, A, L> {
     fn into_iter(self) -> IntoIter<T, A, L> {
         let end = self.len();
         IntoIter { v: ManuallyDrop::new(self), start: 0, end }
+    }
+}
+
+/// As many elements as it has: what's in it, within its capacity.
+impl<E: Plain, A: AllocGfp, L: LenUint> Storage for Vec<E, A, L> {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        self
+    }
+}
+
+impl<E: Plain + Copy + Zeroable, A: AllocGfp, L: LenUint> VecStorage for Vec<E, A, L> {
+    fn capacity(&self) -> usize {
+        Vec::capacity(self)
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        Vec::reserve(self, additional)
+    }
+
+    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
+        self.extend_zeroed_within_capacity(n)
+    }
+
+    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
+        Vec::extend_from_slice(self, s)
+    }
+
+    fn truncate(&mut self, len: usize) {
+        Vec::truncate(self, len)
     }
 }
