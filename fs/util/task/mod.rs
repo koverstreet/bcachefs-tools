@@ -120,7 +120,7 @@ use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::task::{Context, ContextBuilder, Poll, Waker};
 use crate::data_structures::{fast_list::Listed, llist::LlistNode};
-use crate::os::kthread::{Kthread, KthreadRef};
+use crate::os::kthread::KthreadRef;
 use crate::os::workqueue::{run_raw, Queue, WorkAt};
 use crate::util::errno::Errno;
 use crate::util::{alloc::init_at, place::Placed};
@@ -654,11 +654,12 @@ impl TaskRef {
     }
 
     unsafe fn run_thread(self) {
-        if Kthread::should_stop() {
+        let header = unsafe { self.0.as_ref() };
+        // stopped before it started: the drop's stop runs us, here
+        if !header.started.get() {
             return;
         }
         loop {
-            let header = unsafe { self.0.as_ref() };
             let Ok(()) = sleep_until(Sleep::IDLE.freezable(),
                 || header.waiting.load(Ordering::Acquire).is_null().then_some(()));
             let finished = unsafe { self.run(header.target.get()) };
