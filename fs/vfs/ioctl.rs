@@ -62,6 +62,7 @@ use crate::os::path::{Creating, Removing, UserPath};
 use crate::os::super_block::IsInode;
 use crate::{message, btree_trans, prt};
 use core::mem::{offset_of, MaybeUninit};
+use core::task::Poll;
 use pin_init::stack_try_pin_init;
 use kernel::uaccess::UserPtr;
 
@@ -178,18 +179,18 @@ pub(crate) fn fs_file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&Fil
 
 /// A 32-bit caller's: the ioctls whose numbers differ only by their
 /// argument's size - misnamed, they take an int either way - as the native
-/// ones, and the label's.
+/// ones, and the label's. None for any other.
 #[cfg(CONFIG_COMPAT)]
 pub(crate) fn fs_file_compat_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
-                                   cmd: u32, arg: usize) -> isize {
+                                   cmd: u32, arg: usize) -> Option<isize> {
     let cmd = match cmd {
         c::FS_IOC32_GETFLAGS   => c::FS_IOC_GETFLAGS,
         c::FS_IOC32_SETFLAGS   => c::FS_IOC_SETFLAGS,
         c::FS_IOC32_GETVERSION => c::FS_IOC_GETVERSION,
         c::FS_IOC_GETFSLABEL | c::FS_IOC_SETFSLABEL => cmd,
-        _ => return -(c::ENOIOCTLCMD as isize),
+        _ => return None,
     };
-    fs_file_ioctl(file, inode, regular, cmd, crate::os::ioctl::compat_ptr(arg as u32))
+    Some(fs_file_ioctl(file, inode, regular, cmd, crate::os::ioctl::compat_ptr(arg as u32)))
 }
 
 /* The handlers */
@@ -380,7 +381,10 @@ fn pread_raw(file: &File<InodeFile>, inode: &InodeInfo, user: UserArg<IoctlPread
     // The reads' completions add to it, under its lock
     stack_try_pin_init!(let report: ReadErrReport =? ReadErrReport::init());
 
-    let mut ret = direct_io_read(&mut kiocb, &mut iter, flags, Some(&*report)).map(|n| n as isize);
+    let mut ret = direct_io_read(&mut kiocb, &mut iter, flags, Some(&*report)).map(|n| match n {
+        Poll::Ready(n) => n as isize,
+        Poll::Pending  => unreachable!("a sync kiocb, queued"),
+    });
 
     let mut errs = report.errs.lock();
     if user.write_at(offset_of!(IoctlPreadRaw, errors), &errs.errors.bits()).is_err() {

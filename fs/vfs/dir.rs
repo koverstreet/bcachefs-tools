@@ -243,7 +243,7 @@ impl FileOps for Dir {
     }
 
     #[cfg(CONFIG_COMPAT)]
-    fn compat_ioctl(&self, file: &File<Self>, cmd: u32, arg: usize) -> isize {
+    fn compat_ioctl(&self, file: &File<Self>, cmd: u32, arg: usize) -> Option<isize> {
         super::ioctl::fs_file_compat_ioctl(file, file.inode(), None, cmd, arg)
     }
 }

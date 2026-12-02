@@ -88,7 +88,7 @@ impl<'a, D> Kiocb<'a, D> {
     /// sync kiocb's always is.
     ///
     /// # Safety
-    /// Without @sync, the call returns -EIOCBQUEUED: the VFS keeps the kiocb,
+    /// Without @sync, the call returns Pending: the VFS keeps the kiocb,
     /// and its file, for the completion then, and only then. With @sync, the
     /// caller waits for it before it returns. Either way the file's held till
     /// the Owed's completed.

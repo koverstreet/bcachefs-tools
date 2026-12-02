@@ -145,8 +145,7 @@ impl StdioBuf {
     }
 
     fn wait_interruptible(&self, mut cond: impl FnMut() -> bool) -> Result<(), Errno> {
-        self.events.wait_until(Sleep::INTERRUPTIBLE, || cond().then_some(()))
-            .map_err(|_| Errno::ERESTARTSYS)
+        Ok(self.events.wait_until(Sleep::INTERRUPTIBLE, || cond().then_some(()))?)
     }
 }
 

@@ -34,6 +34,7 @@ use crate::util::task::{exclusive_size, waiter, CompletionReturn, DoneWith, Resu
                         WaitSync};
 use core::pin::{pin, Pin};
 use core::ptr::NonNull;
+use core::task::Poll;
 use cstruct_macros::{args_stored_once, in_place};
 use pin_init::{pin_data, pin_init, stack_pin_init};
 
@@ -218,7 +219,7 @@ async fn dio_task<'h, P: UserPage>(mut dio: Pin<&'h mut DioBio<P>>, end: End, mu
 }
 
 fn read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F, err_report: Option<&ReadErrReport>)
-    -> Result<usize, BchError>
+    -> Result<Poll<usize>, BchError>
 {
     match iter.user_backed() {
         true  => read_of::<Pinned>(req, iter, flags, err_report),
@@ -227,7 +228,7 @@ fn read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F, err_re
 }
 
 fn read_of<P: UserPage>(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
-                        err_report: Option<&ReadErrReport>) -> Result<usize, BchError>
+                        err_report: Option<&ReadErrReport>) -> Result<Poll<usize>, BchError>
 {
     let inode = req.inode();
     let fs = inode.fs();
@@ -242,7 +243,7 @@ fn read_of<P: UserPage>(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, 
     let count = iter.count() as u64;
     let len = count.min(inode.vfs().size().saturating_sub(offset));
     if len == 0 {
-        return Ok(0);
+        return Ok(Poll::Ready(0));
     }
 
     let rounded = len.next_multiple_of(u64::from(fs.opts().block_size.get()));
@@ -267,13 +268,14 @@ fn read_of<P: UserPage>(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, 
     drop(iter);
 
     match wait {
-        None => Err(c::EIOCBQUEUED.into()),
-        Some(wait) => wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a dio's task, ended with what it read"),
+        None => Ok(Poll::Pending),
+        Some(wait) => wait.wait_sync(Sleep::UNINTERRUPTIBLE)
+            .expect("a dio's task, ended with what it read").map(Poll::Ready),
     }
 }
 
 pub fn direct_io_read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
-                      err_report: Option<&ReadErrReport>) -> Result<usize, BchError> {
+                      err_report: Option<&ReadErrReport>) -> Result<Poll<usize>, BchError> {
     let file = req.file();
     if file.has_pagecache() {
         let pos = req.pos();
@@ -285,7 +287,9 @@ pub fn direct_io_read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, fl
     file.accessed();
 
     let ret = plugged(|| read(req, iter, flags, err_report))?;
-    req.advance(ret as u64);
+    if let Poll::Ready(n) = ret {
+        req.advance(n as u64);
+    }
     Ok(ret)
 }
 

@@ -4,6 +4,8 @@
 //! the clock, need_resched() and whether a task is on a CPU.
 
 use crate::c;
+use crate::util::errno::Errno;
+use crate::util::sleep::SleepError;
 #[cfg(CONFIG_SMP)]
 use crate::util::rcu;
 #[cfg(CONFIG_SMP)]
@@ -105,4 +107,15 @@ pub fn owner_on_cpu(task: NonNull<c::task_struct>, _rcu: &rcu::ReadGuard) -> boo
 #[inline(always)]
 pub fn rt_or_dl_task_current() -> bool {
     unsafe { c::bch2_rt_or_dl_task_current() }
+}
+
+/// A sleep that ended early, as its syscall returns it: a signal's is
+/// ERESTARTSYS, restarted if the handler allows.
+impl From<SleepError> for Errno {
+    fn from(e: SleepError) -> Errno {
+        match e {
+            SleepError::Signal  => Errno::new(c::ERESTARTSYS as i32).unwrap(),
+            SleepError::Timeout => Errno::ETIMEDOUT,
+        }
+    }
 }

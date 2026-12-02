@@ -487,8 +487,9 @@ crate::vfs_ops! {
     };
     #[cfg(kernel)]
     fn unlocked_ioctl(&self = file, file: &File<Self::Data>, cmd: u32, arg: CUlong) -> CLong;
+    /// None: a command it doesn't handle, which the VFS tries itself.
     #[cfg(kernel)]
-    fn compat_ioctl(&self = file, file: &File<Self::Data>, cmd: u32, arg: CUlong) -> CLong;
+    fn compat_ioctl(&self = file, file: &File<Self::Data>, cmd: u32, arg: CUlong) -> Option<CLong>;
     /// The new position.
     #[cfg(kernel)]
     fn llseek(&self = file, file: &File<Self::Data>, fpos: &mut PosLocked<'_, Self>, offset: i64, whence: i32)

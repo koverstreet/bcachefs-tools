@@ -175,9 +175,9 @@ fn global_ioctl(cmd: u32, user: UserPtr) -> Result<isize, BchError> {
     }
 }
 
-/// What the syscall returns: an error as its class.
+/// What the syscall returns: an error as its errno.
 pub fn ioctl_ret(ret: Result<isize, BchError>) -> isize {
-    ret.unwrap_or_else(|e| e.class() as isize)
+    ret.unwrap_or_else(|e| e.errno().to_errno() as isize)
 }
 
 /* The queries */

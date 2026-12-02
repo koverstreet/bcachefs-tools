@@ -328,7 +328,7 @@ fn buffered_write(k: &Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>) -> Result<us
 
 pub(super) fn write_iter(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> isize {
     if k.direct() {
-        return direct_write(k, it);
+        return direct_write(k, it).into_raw();
     }
 
     let inode = k.inode();

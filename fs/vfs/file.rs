@@ -278,7 +278,7 @@ impl FileOps for InodeInfo {
     }
 
     #[cfg(CONFIG_COMPAT)]
-    fn compat_ioctl(&self, file: &File<InodeFile>, cmd: u32, arg: usize) -> isize {
+    fn compat_ioctl(&self, file: &File<InodeFile>, cmd: u32, arg: usize) -> Option<isize> {
         super::ioctl::fs_file_compat_ioctl(file, self, Some(file), cmd, arg)
     }
 }

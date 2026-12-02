@@ -29,7 +29,6 @@ use crate::os::user_pages::{Callers, Pinned, UserPage};
 use crate::os::kernel::{current_id, likely, task_io_account_write, unlikely, Mm};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
-use crate::os::ops::IntoRaw;
 use crate::os::workqueue::Queue;
 use crate::util::refcount::TryRefcount;
 use super::direct::{sync_end, End};
@@ -38,6 +37,7 @@ use crate::os::kiocb::Kiocb;
 use super::file::InodeFile;
 use core::ops::ControlFlow;
 use core::pin::Pin;
+use core::task::Poll;
 use cstruct_macros::in_place;
 use pin_init::{pin_data, pin_init};
 
@@ -318,38 +318,40 @@ async fn dio_write_task<'h, P: UserPage>(dio: Pin<&'h mut Dio<P>>, mut end: End)
     end.complete(dio_write_done(d));
 }
 
-pub fn direct_write(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> isize {
+pub fn direct_write(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> Result<Poll<usize>, BchError> {
     match it.user_backed() {
         true  => direct_write_of::<Pinned>(k, it),
         false => direct_write_of::<Callers>(k, it),
     }
 }
 
-fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> isize {
+fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>)
+    -> Result<Poll<usize>, BchError>
+{
     let mapping = k.file().mapping();
     let inode = k.inode();
     let fs = inode.fs();
 
     let Some(write_ref) = fs.writes.tryget() else {
-        return -(c::EROFS as isize);
+        return Err(c::EROFS.into());
     };
 
     let mut locked = Some(inode.v.lock());
 
     let ret = 'out: {
         match k.write_checks(it) {
-            Ok(0) => break 'out 0,
-            Err(e) => break 'out e.to_errno() as isize,
+            Ok(0) => break 'out Ok(Poll::Ready(0)),
+            Err(e) => break 'out Err(e.into()),
             Ok(_) => {}
         }
 
         if let Err(e) = k.file().remove_privs().and_then(|()| k.file().update_time()) {
-            break 'out e.to_errno() as isize;
+            break 'out Err(e.into());
         }
 
         let (ki_pos, count) = (k.pos(), it.count() as u64);
         if unlikely((ki_pos | count) & (fs.block_bytes() - 1) != 0) {
-            break 'out fs.err(Errcode::EINVAL_unaligned_io).class() as isize;
+            break 'out Err(fs.err(Errcode::EINVAL_unaligned_io));
         }
 
         let started = inode.dio_start();
@@ -361,7 +363,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
 
         if unlikely(!mapping.is_empty()) {
             if let Err(e) = mapping.write_invalidate_range(ki_pos, ki_pos + count - 1) {
-                break 'out e.class() as isize;
+                break 'out Err(e);
             }
         }
 
@@ -389,7 +391,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
             }? BchError)
         }) {
             Ok(dio) => dio,
-            Err(e) => break 'out e.class() as isize,
+            Err(e) => break 'out Err(e),
         };
 
         // the first bio's pages got here, in the caller: if there's more,
@@ -398,7 +400,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
         let d = dio.home().get_mut();
         if let Err(e) = dio_write_pin(d, true) {
             d.wbio.release();
-            break 'out e.class() as isize;
+            break 'out Err(e);
         }
         if unlikely(d.iter.get().count() != 0) && !sync && dio_write_copy_iov(d).is_err() {
             sync = true;
@@ -412,13 +414,13 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
         unsafe { dio.start_unchecked(Spawn::Inline, fs.tasks(), move |d| dio_write_task(d, end)) };
 
         let Some(wait) = wait else {
-            break 'out -(c::EIOCBQUEUED as isize);
+            break 'out Ok(Poll::Pending);
         };
         let ret = wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a dio write's task, ended with what it wrote");
         if let Ok(written) = ret {
             k.advance(written as u64);
         }
-        ret.into_raw()
+        ret.map(Poll::Ready)
     };
 
     drop(locked);

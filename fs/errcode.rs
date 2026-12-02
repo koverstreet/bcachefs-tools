@@ -1090,11 +1090,6 @@ impl BchError {
         NonZeroU16::new(v as u16).map(|code| Self { code, site: Site((v >> 32) as u32 as i32) })
     }
 
-    /// The plain errno this is a case of, negated: for the VFS or userspace.
-    pub fn class(&self) -> i32 {
-        self.errno().to_errno()
-    }
-
     pub fn msg(&self) -> &'static str {
         let e = u32::from(self.code.get());
         let name = if e < START { Errno::new(e as i32).and_then(Errno::name) } else { errcode(e).map(|(name, _)| name) };

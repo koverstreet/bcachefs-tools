@@ -151,6 +151,15 @@ into_raw! {
     /// mkdir's: NULL for the dentry it was given, instantiated.
     Result<(), E> [E: Into<Errno>]    => *mut c::dentry: |r| r.map_or_else(err_ptr_of, |()| core::ptr::null_mut());
     Result<usize, E> [E: Into<Errno>] => isize: |r| r.map_or_else(|e| e.into().to_errno() as isize, |n| n as isize);
+    /// A read or a write's: Pending, the kiocb taken on for its completion, is
+    /// -EIOCBQUEUED.
+    Result<core::task::Poll<usize>, E> [E: Into<Errno>] => isize: |r| match r {
+        Ok(core::task::Poll::Ready(n)) => n as isize,
+        Ok(core::task::Poll::Pending)  => -(c::EIOCBQUEUED as isize),
+        Err(e)                         => e.into().to_errno() as isize,
+    };
+    /// compat_ioctl's: None, a command it doesn't handle, is -ENOIOCTLCMD.
+    Option<crate::util::ffi::c_long> => crate::util::ffi::c_long: |r| r.unwrap_or(-(c::ENOIOCTLCMD as crate::util::ffi::c_long));
 }
 
 /// See the file comment.
