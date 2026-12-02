@@ -176,7 +176,11 @@ pub fn csum_vstruct<T: VStruct + ?Sized>(fs: Option<&Fs>, ty: CsumType, nonce: N
     checksum(fs, ty, nonce, &v.as_bytes()[size_of::<Csum>()..])
 }
 
-/// @data's checksum: Fs::checksum()'s, and checksum_unkeyed()'s.
+/// @data's checksum: Fs::checksum()'s, and checksum_unkeyed()'s. Not inlined,
+/// as checksum_range(): a CsumState is hundreds of bytes, which would sit in
+/// its callers' frames - btree node writes, deep in a commit - for all they
+/// call after.
+#[inline(never)]
 fn checksum(fs: Option<&Fs>, ty: CsumType, nonce: Nonce, data: &[u8]) -> Csum {
     let mut csum = CsumState::new(fs, ty, nonce);
     csum.update(data);
