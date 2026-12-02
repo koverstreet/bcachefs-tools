@@ -22,7 +22,7 @@
 //! whose memory is gone is fine: whatever's there now is woken spuriously,
 //! and every waiter rechecks.
 //!
-//! A wait is a WaitlistCompletion, any waiter's, on its bucket's list: a
+//! A wait is a WaitlistCompletion, a thread's, on its bucket's list: a
 //! futex_wake() takes it off and completes it, or the waiter takes it off
 //! and completes it itself. A waiter whose wait a wake took waits for the
 //! wake's completion, and reports a wake.
@@ -33,7 +33,8 @@ use core::sync::atomic::{fence, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use crate::lock_class_key;
 use crate::os::kernel::jiffies;
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
-use crate::util::task::{waiter, Resumable, Resume, WaitList, WaitSync, WaitlistCompletion};
+use crate::util::task::{waiter, Resumable, Resume, WaitList, WaitLlist, WaitLlistCompletion, WaitSync,
+    WaitlistCompletion};
 use crate::util::timer::with_timeout;
 use pin_init::Zeroable;
 
@@ -105,19 +106,6 @@ pub fn futex_wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Sleep
     if cancelled { ret } else { Ok(()) }
 }
 
-/// futex_wait(), for a task: parked while *@w == @expected, until a
-/// futex_wake() on @w, and resumed @at. As futex_wait(), it may return
-/// spuriously.
-pub async fn futex_wait_async<W: FutexWord + Sync>(w: &W, expected: W::Val, at: Resume<'_>)
-    where W::Val: Send
-{
-    let (list, addr) = waitlist(w);
-    let mut slot = pin!(None);
-    let wait = WaitlistCompletion::waiter(slot.as_mut(), list, addr, waiter::Async::current().await,
-                                          || w.load(Ordering::Relaxed) != expected);
-    wait.completion().resume_on(at).await;
-}
-
 /// Wake up to @n waiters on @addr; how many it woke. From any context, an
 /// endio's included.
 pub fn futex_wake(addr: *const (), n: usize) -> usize {
@@ -128,26 +116,29 @@ pub fn futex_wake(addr: *const (), n: usize) -> usize {
 /// wait_event(), on a futex: for a condition over state that isn't a futex
 /// word. Every change to the state is followed by a wake(), which bumps the
 /// count; a waiter reads the count before checking its condition, so a
-/// change after the check leaves the count moved and the wait returns.
-#[repr(transparent)]
-pub struct EventCount(AtomicU32);
+/// change after the check leaves the count moved and the wait returns. A
+/// task's wait is on a list of its own: a task can't sleep on a futex.
+pub struct EventCount {
+    count:   AtomicU32,
+    waiters: WaitLlist,
+}
 
 // SAFETY: zeroed, it's new()'s
 unsafe impl Zeroable for EventCount {}
 
 impl EventCount {
     pub const fn new() -> Self {
-        EventCount(AtomicU32::new(0))
+        EventCount { count: AtomicU32::new(0), waiters: WaitLlist::new() }
     }
 
     /// Read before checking the condition, for wait().
     pub fn snapshot(&self) -> u32 {
-        self.0.load(Ordering::Acquire)
+        self.count.load(Ordering::Acquire)
     }
 
     /// Sleep until a wake() after @seen - or at once, if there's been one.
     pub fn wait<E: SleepEnd>(&self, seen: u32, how: Sleep<E>) -> Result<(), E> {
-        futex_wait(&self.0, seen, how)
+        futex_wait(&self.count, seen, how)
     }
 
     /// Sleep until @cond, checked after every wake(): whatever it's over, a
@@ -168,20 +159,23 @@ impl EventCount {
 
     /// wait(), for a task: parked until a wake() after @seen, resumed @at.
     pub async fn wait_async(&self, seen: u32, at: Resume<'_>) {
-        futex_wait_async(&self.0, seen, at).await
+        let mut slot = pin!(None);
+        let wait = WaitLlistCompletion::waiter(slot.as_mut(), &self.waiters, waiter::Async::current().await,
+                                               || self.count.load(Ordering::Relaxed) != seen);
+        wait.completion().resume_on(at).await;
     }
 
     /// wait_async(), for at most @timeout jiffies: Err(Timeout) if it ran out.
     pub async fn wait_async_timeout(&self, seen: u32, timeout: usize, at: Resume<'_>)
         -> Result<(), SleepError>
     {
-        let (list, addr) = waitlist(&self.0);
-        with_timeout(timeout, at, list, addr, || self.0.load(Ordering::Relaxed) != seen).await
+        with_timeout(timeout, at, &self.waiters, || self.count.load(Ordering::Relaxed) != seen).await
     }
 
     pub fn wake(&self) {
-        self.0.fetch_add(1, Ordering::Release);
-        futex_wake(ptr::from_ref(&self.0).cast(), usize::MAX);
+        self.count.fetch_add(1, Ordering::Release);
+        futex_wake(ptr::from_ref(&self.count).cast(), usize::MAX);
+        self.waiters.wake();
     }
 }
 
