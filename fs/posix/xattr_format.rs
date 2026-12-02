@@ -17,6 +17,7 @@ pub enum XattrType {
     SECURITY          = 4,
 }
 
+#[sum_refinements::summand]
 #[whole(tail = x_name_and_value: [u8], bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]

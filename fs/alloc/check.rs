@@ -38,7 +38,7 @@ use crate::btree::write_buffer::WbMaybeFlush;
 use crate::c;
 use crate::data::ec::check::check_stripe_refs;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyType, Bpos, Btree, DataType, SbFeature, Set};
+use crate::format::{Bpos, Btree, DataType, Deleted, SbFeature, Set};
 use crate::fs::{Dev, Fs, WriteRef};
 use crate::init::{error::id, passes, progress::Progress};
 use crate::os::kernel::{local_clock, READ};
@@ -60,7 +60,7 @@ fn get_key_or_hole<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<
     -> Result<KeyOrHole<'k>, BchError>
 {
     let (iter, k) = iter.peek_slot_shared(t)?;
-    if k.k.key_type() != BkeyType::deleted {
+    if !k.is::<Deleted>() {
         return Ok(KeyOrHole::Key(k));
     }
 
@@ -214,7 +214,7 @@ fn check_alloc_key<'t>(
     if a.v().data_type() == DataType::need_discard {
         iters.discard.set_pos(NeedDiscardPos::new(bucket, a.v()).to_bpos());
         let (discard_iter, k) = iters.discard.peek_slot_shared(t)?;
-        let missing = k.k.key_type() != BkeyType::set;
+        let missing = !k.is::<Set>();
 
         if missing {
             last_flushed.maybe_flush(t, alloc_k)?;
@@ -286,7 +286,7 @@ fn check_alloc_hole_freespace<'t>(
     *end = bkey_min(k.k.p, *end);
 
     let p = freespace_iter.pos();
-    if fsck_err_on!(t, k.k.key_type() != BkeyType::set, freespace_hole_missing,
+    if fsck_err_on!(t, !k.is::<Set>(), freespace_hole_missing,
                     "hole in alloc btree missing in freespace btree\ndevice {} buckets {}-{}",
                     { p.inode }, { p.offset }, { end.offset })? {
         let size = (end.offset - p.offset).min(u32::MAX.into());
@@ -558,7 +558,7 @@ fn recheck_freespace_key(fs: &Fs, pos: Bbpos) -> Result<(), BchError> {
     trans.lockrestart_do(|t| {
         let mut iter = BtreeIter::new(t, pos.btree, pos.pos, BtreeIterFlags::empty());
         let k = iter.peek_slot(t)?.expect("a slot always has a key");
-        if k.k.key_type() != BkeyType::set {
+        if !k.is::<Set>() {
             return Ok(());
         }
         repair_freespace_key(t, &iter, FreespaceCheck::Recheck)

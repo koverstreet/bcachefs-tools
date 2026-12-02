@@ -430,6 +430,17 @@ $(obj)/bcachefs_vstructs.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr
 $(obj)/bcachefs_vstructs.o: $(src)/../vstructs/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
 
+# sum_refinements/: the key families' library, no_std, and its proc-macros.
+$(obj)/libsum_refinements_macros.so: private rs-edition := 2024
+$(obj)/libsum_refinements_macros.so: private rs-flags := $(bch-pmac-externs)
+$(obj)/libsum_refinements_macros.so: $(src)/../sum_refinements/macros/src/lib.rs $(bch-pmac-deps)
+	$(call if_changed_dep,bch_procmacro)
+bch-sum-refinements-externs := --extern sum_refinements_macros=$(obj)/libsum_refinements_macros.so
+$(obj)/sum_refinements.o: private rs-edition := 2024
+$(obj)/sum_refinements.o: private rs-flags = $(modkern_rustflags) --cfg kernel $(bch-sum-refinements-externs)
+$(obj)/sum_refinements.o: $(src)/../sum_refinements/src/lib.rs $(obj)/libsum_refinements_macros.so FORCE
+	$(call if_changed_dep,bch_rlib)
+
 # mod.o gets them as externs, and the codegen output via OUT_DIR, as in
 # userspace.
 bch-externs := paste:libpaste.so \
@@ -438,7 +449,7 @@ bch-externs := paste:libpaste.so \
 	bitflags:libbitflags.rmeta deranged:libderanged.rmeta \
 	num_traits:libnum_traits.rmeta uuid:libuuid.rmeta \
 	g2p:libg2p.rmeta bcachefs_errno:libbcachefs_errno.rmeta bcachefs_futex:libbcachefs_futex.rmeta \
-	bcachefs_vstructs:libbcachefs_vstructs.rmeta
+	bcachefs_vstructs:libbcachefs_vstructs.rmeta sum_refinements:libsum_refinements.rmeta
 RUSTFLAGS_mod.o += $(foreach e,$(bch-externs),--extern $(subst :,=$(obj)/,$(e)))
 # and where what they depend on is: g2p's crates
 RUSTFLAGS_mod.o += -Ldependency=$(obj)
@@ -446,15 +457,15 @@ $(obj)/mod.o: export OUT_DIR := $(abspath $(obj)/rust)
 $(obj)/mod.o: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) $(obj)/libpaste.so \
 	$(obj)/libcstruct_macros.so $(obj)/libbitfield_struct.so $(obj)/libnestify.so \
 	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o \
-	$(obj)/bcachefs_errno.o $(obj)/bcachefs_futex.o $(obj)/bcachefs_vstructs.o
+	$(obj)/bcachefs_errno.o $(obj)/bcachefs_futex.o $(obj)/bcachefs_vstructs.o $(obj)/sum_refinements.o
 
 targets += codegen rust/bindings.rs libpaste.so \
-	libcstruct_macros.so libbitfield_struct.so libnestify.so libg2gen.so \
+	libcstruct_macros.so libbitfield_struct.so libnestify.so libg2gen.so libsum_refinements_macros.so \
 	$(addprefix rust-host/,libproc_macro2.rmeta libquote.rmeta libsyn.rmeta libg2poly.rmeta)
 
 # The Rust objects, linked into the module as one: rust.o, below.
-bch-rust-gc-in := mod.o bcachefs_errno.o bcachefs_futex.o bcachefs_vstructs.o bitflags.o deranged.o \
-	num_traits.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o
+bch-rust-gc-in := mod.o bcachefs_errno.o bcachefs_futex.o bcachefs_vstructs.o sum_refinements.o bitflags.o \
+	deranged.o num_traits.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o
 bcachefs-y += rust.o rust/extern.o
 
 # And what those rules write besides their targets: the rest of the codegen's

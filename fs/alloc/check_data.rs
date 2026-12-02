@@ -34,7 +34,7 @@ use crate::c;
 use crate::data::checksum::csum_err_msg;
 use crate::data::ec::stripe::ptr_matches_stripe_m;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, ExtentPtr};
-use crate::data::ptrs::{brand, extent_nonce, ptr_data_type, BkeyVPtrs, DecodedPtr,
+use crate::data::ptrs::{brand, extent_nonce, ptr_data_type, BkeyVPtrs, BtreePtrs, DecodedPtr,
     Ptrs, PtrsMut};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
@@ -102,7 +102,7 @@ pub fn bkey_drop_device_and_update(t: &TransAttempt<'_, '_>, btree: Btree, level
     let opts = get_io_opts(t, None, k.into())?;
     n.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change, 0)?;
 
-    if n.k().is_btree_ptr() {
+    if n.is::<BtreePtrs>() {
         if n.as_sc().can_read(fs) {
             return t.btree_node_update_key_at_pos(btree, level, n);
         }
@@ -133,7 +133,7 @@ pub fn kill_replica_if_checksum_bad(t: &TransAttempt<'_, '_>, btree: Btree, leve
     let fs = t.fs();
     let p = k.ptrs_decoded(fs).find(|d| u32::from(d.p.ptr.dev()) == dev).map(|d| d.p)
         .expect("a pointer to the device whose replica it is");
-    let is_btree_ptr = k.k.is_btree_ptr();
+    let is_btree_ptr = k.is::<BtreePtrs>();
 
     if !is_btree_ptr && p.crc.csum_type == CsumType::none {
         return Ok(false);
@@ -233,7 +233,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
     let ptr_gen = p.ptr.generation();
     let data_type = ptr_data_type(fs, k, d);
     // what the messages name it, as C's ptr_data_type(): a stripe's are user data
-    let ptr_type = data_type_str(if k.k.is_btree_ptr() {
+    let ptr_type = data_type_str(if k.is::<BtreePtrs>() {
         DataType::btree
     } else if cached {
         DataType::cached
@@ -415,7 +415,7 @@ pub(crate) fn check_fix_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btr
     // We don't yet do btree key updates correctly for when we're RW
     assert!(!fs.flags.get(FsFlag::rw), "checking a key's pointers with the filesystem rw");
 
-    if !k.k.is_btree_ptr() && !k.can_read(fs) {
+    if !k.is::<BtreePtrs>() && !k.can_read(fs) {
         let repaired = no_valid_pointers_repair(t, btree, k)?;
         return repair_ptrs(t, iter, btree, level, repaired.as_sc());
     }
@@ -468,12 +468,12 @@ fn repair_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btree: Btree, lev
     // there, its only copy, and rewritten once we're rw - a rewrite
     // allocates, which gc, before journal replay, can't
     let readable = new.as_sc().can_read(fs);
-    let mut new = if !readable && !new.k().is_btree_ptr() {
+    let mut new = if !readable && !new.is::<BtreePtrs>() {
         no_valid_pointers_fix(t, btree, new)?
     } else {
         new.into()
     };
-    if !readable && new.k().is_btree_ptr() {
+    if !readable && new.is::<BtreePtrs>() {
         if btree_ptr_unreadable(t, btree, level, new.as_sc(), |iter, _| {
             let held = iter.node(t).expect("the node, held by its iterator");
             let b = held.node();

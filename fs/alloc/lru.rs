@@ -31,7 +31,7 @@ use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::data::ec::format::Stripe;
 use crate::errcode::BchError;
-use crate::format::{BkeyType, Bpos, Btree, MetadataVersion};
+use crate::format::{Bpos, Btree, MetadataVersion, Set};
 use crate::fs::{Dev, Fs};
 use crate::init::{error::BkeyValidate, progress::Progress};
 use crate::util::{rcu::read_lock, vstructs::Unvalidated, Printbuf};
@@ -262,7 +262,7 @@ pub(crate) fn lru_check_set(
     let mut iter = BtreeIter::new(t, Btree::lru, pos.to_bpos(), BtreeIterFlags::empty());
     let lru_k = iter.peek_slot(t)?.expect("a slot always has a key");
 
-    if lru_k.k.key_type() != BkeyType::set {
+    if !lru_k.is::<Set>() {
         last_flushed.maybe_flush(t, referring_k)?;
 
         if fsck_err!(t, alloc_key_to_missing_lru_entry, "missing {} lru entry at pos {}\n{}",

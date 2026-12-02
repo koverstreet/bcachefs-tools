@@ -29,7 +29,7 @@ use crate::btree::trans::TransGuard;
 use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::c;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyType, Bpos, Btree, MetadataVersion};
+use crate::format::{Bpos, Btree, MetadataVersion, Set};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::{count_fsck_err, id, BkeyValidate};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
@@ -533,7 +533,7 @@ fn check_subvol<'a, 't>(
                                                BtreeIterFlags::empty());
         let ck = children_iter.peek_slot(t)?.expect("a slot always has a key");
 
-        if fsck_err_on!(t, ck.k.key_type() != BkeyType::set,
+        if fsck_err_on!(t, !ck.is::<Set>(),
                         subvol_children_not_set,
                         "subvolume not set in subvolume_children btree at {}:{}\n{}",
                         { p.inode }, { p.offset }, s.to_text(fs))? {

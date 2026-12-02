@@ -6,6 +6,7 @@
 
 use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::{DiskReservation, DiskReserved}};
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
+use sum_refinements::Form;
 use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
@@ -325,7 +326,7 @@ pub fn resume_logged_op(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), 
     let get = |idx| trans.lockrestart_do(|t| {
         let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx), BtreeIterFlags::CACHED);
         let k = iter.peek_slot(t)?.expect("a slot always has a key");
-        Ok(k.arm::<Stripe>().is_some().then(|| BkeyBuf::from_key(k)))
+        Ok(k.is::<Stripe>().then(|| BkeyBuf::from_key(k)))
     });
 
     let Some(new) = get(new_idx)? else {

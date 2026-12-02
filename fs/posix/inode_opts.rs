@@ -29,9 +29,9 @@ use crate::opts::{InodeOpts, Opts, OptId};
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::inode_format::{InodeOptId, InodeOptId_arms, InodeFlags};
 use crate::posix::logged_ops_format::LoggedOpInodeOptPropagate;
-use crate::data::ptrs::Ptrs;
+use crate::data::ptrs::{BtreePtrs, Ptrs};
 use crate::data::reconcile::trigger::{BkeyVReconcile, PerSnapshotIoOpts, SnapshotIoOptsEntry};
-use crate::data::reflink::Indirect;
+use crate::data::{extents::UserData, reflink::Indirect, reflink_format::ReflinkP};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::sb::errors::FsckFlags;
@@ -42,7 +42,7 @@ use crate::posix::{inode, logged_ops};
 use core::ffi::CStr;
 use core::ops::ControlFlow;
 use cstruct_macros::MaybeZeroable;
-use crate::format::{Btree, BkeyType, Bkey, CsumOpt, SbCompat};
+use crate::format::{Btree, Bkey, CsumOpt, SbCompat};
 
 /*
  * What changing an inode's options leaves for after the commit: an inode
@@ -315,11 +315,11 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
     enum Mode { Metadata, Reflink, User }
     let fs = t.fs();
 
-    let mode = if k.k.is_btree_ptr() {
+    let mode = if k.is::<BtreePtrs>() {
         Mode::Metadata
-    } else if k.arm::<Indirect>().is_some() {
+    } else if k.is::<Indirect>() {
         Mode::Reflink
-    } else if k.k.is_user_data() || k.k.key_type() == BkeyType::reflink_p {
+    } else if k.is::<UserData>() || k.is::<ReflinkP>() {
         if unlikely(k.k.p.snapshot == 0) {
             fs.log().err(crate::message!("user data key with snapshot == 0\n{}", k.to_text(fs)));
             crate::warn_on!(true);
@@ -716,7 +716,7 @@ impl InodeOptChange {
     /// After the transaction has committed: finish the propagate, if one was
     /// started, and wake reconcile, if there's a scan for it.
     pub fn finish(&mut self, trans: &TransGuard<'_>) -> Result<(), BchError> {
-        let ret = if self.propagate.k.key_type().is::<LoggedOpInodeOptPropagate>() {
+        let ret = if self.propagate.is::<LoggedOpInodeOptPropagate>() {
             propagate_finish(trans, &mut self.propagate)
         } else {
             Ok(())

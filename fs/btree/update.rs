@@ -11,7 +11,8 @@ use core::ops::Range;
 use core::ptr::NonNull;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};
 use crate::btree::bkey::{bkey_eq, bkey_gt, bkey_le, bkey_lt, bkey_maybe_mergable, bkey_merge,
-    bkey_val_to_text, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, MutBkey, ValidatedVal};
+    bkey_val_to_text, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, In, MutBkey, ValidatedVal};
+use sum_refinements::Form;
 use crate::btree::iter::{btree_id_cached, BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
 use crate::btree::journal_overlay;
@@ -25,7 +26,7 @@ use crate::data_structures::dst_room::DstRoom;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, BkeyType, Bpos, Btree, BtreeFlags, Deleted, JsetEntry, JsetEntryType, Level,
-    MetadataVersion, Set, Val};
+    MetadataVersion, Set, Val, Whiteout};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
 use crate::os::kernel::unlikely;
@@ -594,7 +595,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         edit:       impl FnOnce(&mut TransBkey<'a, 't, K>) -> Result<R, BchError>,
     ) -> Result<R, BchError>
     where
-        K::In<Validated>: MutBkey<Mut = K>,
+        In<K, Validated>: MutBkey<Mut = K>,
     {
         let mut iter = BtreeIter::new(self, btree, pos, iter_flags | BtreeIterFlags::INTENT);
         let k = self.bkey_make_mut_noupdate(iter.peek_slot_typed::<K>(self)?)?;
@@ -796,11 +797,11 @@ impl<'a, 't> TransAttempt<'a, 't> {
                  * When KEY_TYPE_whiteout is included, bkey_start_pos is not
                  * monotonically increasing
                  */
-                if k.k.key_type() != BkeyType::whiteout && bkey_le(insert.k().p, k.k.start_pos()) {
+                if !k.is::<Whiteout>() && bkey_le(insert.k().p, k.k.start_pos()) {
                     break;
                 }
 
-                let done = k.k.key_type() != BkeyType::whiteout && bkey_lt(insert.k().p, k.k.p);
+                let done = !k.is::<Whiteout>() && bkey_lt(insert.k().p, k.k.p);
 
                 if k.k.key_type().is_extent_whiteout() {
                     let whiteout_type = extent_whiteout_type(fs, btree, insert.k());
@@ -1321,7 +1322,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
          * to be flushed to the btree strictly in order for journal replay to be
          * able to tell which updates need to be applied:
          */
-        if k.k.key_type() != BkeyType::accounting &&
+        if !k.is::<crate::alloc::accounting::Accounting>() &&
             btree != Btree::need_discard &&
             unlikely(self.trans().journal_replay_not_finished()) {
             let n = self.bkey_copy(k)?;

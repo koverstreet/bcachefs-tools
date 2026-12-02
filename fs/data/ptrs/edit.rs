@@ -15,13 +15,13 @@ use crate::data::extents_format::{ExtentCrc32, bch_extent_flags, BKEY_EXTENT_VAL
 impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Where an entry inserted last goes: the value's end.
     pub fn entries_end(&self) -> EntryPos {
-        EntryPos(self.as_sc().entries().as_u64s().len())
+        EntryPos(self.as_sc().list().as_u64s().len())
     }
 
     /// Drop the entry at @at, whatever it is, the entries after it moving
     /// down. Panics if no entry starts at @at.
     pub fn drop_entry(&mut self, fs: &Fs, at: EntryPos) {
-        let len = self.as_s().into_entries_mut()
+        let len = self.as_s().into_list_mut()
             .remove_by(EntrySizes::of(fs), at.0 * size_of::<u64>())
             .unwrap_or_else(|| panic!("no entry of the key at u64 {} of its entries to drop", at.0));
         let val_u64s = self.k().val_u64s() - len / size_of::<u64>();
@@ -103,7 +103,7 @@ impl EntryKind {
 }
 
 /// @k's last entry before @at, and what kind it is: extent_entry_prev().
-fn entry_before<K: BkeyV<V = PtrsMut>>(k: &K, fs: &Fs, at: EntryPos) -> Option<(EntryPos, EntryKind)> {
+fn entry_before<K: BkeyV<Holds = PtrsMut>>(k: &K, fs: &Fs, at: EntryPos) -> Option<(EntryPos, EntryKind)> {
     k.extent_entries_at(fs)
         .take_while(|(p, _)| *p < at)
         .last()
@@ -116,7 +116,7 @@ impl TransBkey<'_, '_, PtrsMut> {
     /// NoRoom if the key's buffer can't hold it.
     pub fn insert_entry(&mut self, at: EntryPos, entry: &[u64]) -> Result<(), NoRoom> {
         let val_u64s = self.k().val_u64s();
-        let at = val_u64s - self.as_sc().entries().as_u64s().len() + at.0;
+        let at = val_u64s - self.as_sc().list().as_u64s().len() + at.0;
         assert!(at <= val_u64s, "inserting at u64 {at} of a value of {val_u64s}");
 
         self.set_val_u64s(val_u64s + entry.len())?;

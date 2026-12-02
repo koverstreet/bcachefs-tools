@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Inline data extents: a file's data in its extent key - inline_data, or
-//! reflinked, indirect_inline_data - the Inline family, BkeyTypeFlags::inline_data,
+//! reflinked, indirect_inline_data - the Inline family, the InlineVal types,
 //! and where in each type's value the data is. From inline_data_csum (1.40)
 //! their _v2 types carry a checksum of their own over data[]: a node's bset
 //! checksum can't say which of its keys went bad.
 
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::bkey::{bkey_family, BkeyFamily, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut,
-    FamilyVal, KeyState, BkeyOps};
+use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, BkeyOps};
+use sum_refinements::sum_refinement;
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
 use crate::c;
@@ -17,8 +17,7 @@ use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
 use crate::opts::InodeOpts;
 use crate::data::checksum::csum_err_msg;
 use crate::errcode::BchError;
-use crate::format::{Bpos, Btree, BkeyType_arms, Csum, Bkey, CsumOpt,
-    CsumType};
+use crate::format::{Bpos, Btree, Csum, CsumOpt, CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::init::{damage, error::{id, BkeyValidate}};
 use crate::util::refcount::TryRefcount;
@@ -28,72 +27,49 @@ use crate::os::workqueue::Queue;
 use crate::util::Printbuf;
 use crate::{message, ratelimit, bkey_fsck_err_on, btree_trans, prt};
 
-bkey_family!(
-    /// The data itself, inline in the value, direct or indirect,
-    /// BkeyTypeFlags::inline_data: a key armed to it is a BkeySC<'_, Inline>,
-    /// BkeyS<'_, Inline>, &BkeyI<Inline>.
-    Inline: inline_data);
-
-/// An inline data type's value: its data, and the checksum over it if the
-/// type has one.
-pub trait InlineFields {
-    fn fields(&self) -> InlineDataRef<'_>;
-
-    fn fields_mut(&mut self) -> InlineDataMut<'_>;
+/// An inline data type's value, in any state: what makes its key type one of
+/// Inline's - the data itself, inline in the value, direct or indirect. A key
+/// armed to it is a BkeySC<'_, Inline>, BkeyS<'_, Inline>, &BkeyI<Inline>.
+#[sum_refinement(AnyVal => Inline)]
+pub trait InlineVal<'a> {
+    /// Its data, and the checksum over it if the type has one.
+    fn inline_data(self) -> InlineDataRef<'a>;
 }
 
-macro_rules! inline_fields {
+#[sum_refinement(AnyVal)]
+pub trait InlineValMut<'a> {
+    fn into_inline_data_mut(self) -> InlineDataMut<'a>;
+}
+
+macro_rules! inline_vals {
     ($($ty:ident),*; $($csum_ty:ident),*) => {
-        $(impl<S: InPlace> InlineFields for $ty<S> {
-            fn fields(&self) -> InlineDataRef<'_> {
+        $(impl<'a, S: InPlace> InlineVal<'a> for &'a $ty<S> {
+            fn inline_data(self) -> InlineDataRef<'a> {
                 InlineDataRef { csum: None, data: &self.data }
             }
+        }
 
-            fn fields_mut(&mut self) -> InlineDataMut<'_> {
+        impl<'a, S: InPlace> InlineValMut<'a> for &'a mut $ty<S> {
+            fn into_inline_data_mut(self) -> InlineDataMut<'a> {
                 InlineDataMut { csum: None, data: &mut self.data }
             }
         })*
 
-        $(impl<S: InPlace> InlineFields for $csum_ty<S> {
-            fn fields(&self) -> InlineDataRef<'_> {
+        $(impl<'a, S: InPlace> InlineVal<'a> for &'a $csum_ty<S> {
+            fn inline_data(self) -> InlineDataRef<'a> {
                 InlineDataRef { csum: Some(&self.csum), data: &self.data }
             }
+        }
 
-            fn fields_mut(&mut self) -> InlineDataMut<'_> {
+        impl<'a, S: InPlace> InlineValMut<'a> for &'a mut $csum_ty<S> {
+            fn into_inline_data_mut(self) -> InlineDataMut<'a> {
                 let v = &mut **self;
                 InlineDataMut { csum: Some(&mut v.csum), data: &mut v.data }
             }
         })*
     };
 }
-inline_fields!(InlineData, IndirectInlineData; InlineDataV2, IndirectInlineDataV2);
-
-macro_rules! inline_family {
-    ($(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
-        impl<'a, S: KeyState> BkeySC<'a, FamilyVal<InlineTypes, S>> {
-            pub fn inline_data(self) -> InlineDataRef<'a> {
-                match self.typed() {
-                    $(InlineTyped::$name(k) => k.v().fields(),)*
-                }
-            }
-        }
-
-        impl<'a, S: KeyState> BkeyS<'a, FamilyVal<InlineTypes, S>> {
-            pub fn into_inline_data_mut(self) -> InlineDataMut<'a> {
-                match self.typed() {
-                    $(InlineTyped::$name(k) => k.into_v_mut().fields_mut(),)*
-                }
-            }
-        }
-    };
-}
-BkeyType_arms!(cstruct_macros::xmacro_select [inline_data => inline_family]);
-
-impl Bkey {
-    pub fn extent_is_inline_data(&self) -> bool {
-        <Inline as BkeyFamily>::contains(self)
-    }
-}
+inline_vals!(InlineData, IndirectInlineData; InlineDataV2, IndirectInlineDataV2);
 
 /// An inline data key's data[], and the checksum over all of it, if it has
 /// one. A key with one starts @offset sectors into data[]: a cut moves it,
@@ -206,7 +182,7 @@ pub(crate) fn csum_validate<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>, h:
 impl BkeyOps for InlineData {
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, InlineData<Unvalidated>>) {
-        k.v().fields().to_text(out)
+        k.v().inline_data().to_text(out)
     }
 }
 
@@ -217,7 +193,7 @@ impl BkeyOps for InlineDataV2 {
 
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, InlineDataV2<Unvalidated>>) {
-        k.v().fields().to_text(out)
+        k.v().inline_data().to_text(out)
     }
 }
 

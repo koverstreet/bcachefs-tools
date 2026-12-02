@@ -25,7 +25,8 @@ use crate::alloc::replicas_format::{ReplicasEntryV0, ReplicasEntryV1, SbFieldRep
     SbFieldReplicasV0};
 use crate::bcachefs_ioctl::ForceIf;
 use crate::btree::bkey::{BkeySC, BkeyV, ValidateFlags};
-use crate::data::{ec::format::Stripe, ptrs::{BkeyVPtrs, Ptrs}};
+use sum_refinements::Form;
+use crate::data::{ec::format::Stripe, ptrs::{BkeyVPtrs, BtreePtrs, Ptrs}};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoom, Storage}, eytzinger::Eytzinger0,
     strided::StridedBuf};
 use crate::errcode::{BchError, Errcode};
@@ -189,7 +190,7 @@ pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
                 devs.push(p.ptr.dev());
             }
         }
-        (if k.k.is_btree_ptr() { D::btree } else { D::user }, nr_required)
+        (if k.is::<BtreePtrs>() { D::btree } else { D::user }, nr_required)
     } else {
         return ReplicasPadded::default();
     };

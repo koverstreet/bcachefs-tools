@@ -8,9 +8,9 @@
 //!
 //! **Value types and key types.** A key's type is its value's: Extent,
 //! c::Dirent, the c::bch_<name> structs of format.rs's bkey_val. A key type
-//! is a BkeyTag, the tag and minimum size, and a BkeyFamily, the set of just
-//! it, whose Validated is the value as a key read in place
-//! has it, as long as k.u64s says - and Unvalidated, the same from outside.
+//! is a BkeyTag, the tag and minimum size, and a summand of AnyVal, the sum
+//! of every type, whose Validated is the value as a key read in place has
+//! it, as long as k.u64s says - and Unvalidated, the same from outside.
 //! Three kinds of value, each declared at its definition:
 //!  - plain (#[sized_val]): every valid value is all of the struct, X<S> -
 //!    in place it's X<Validated>, BkeyWhole, had by value; Unvalidated,
@@ -22,18 +22,19 @@
 //!    in place it's X<Validated>, as long as its u64s.
 //! A key's state is its value's, and narrowing keeps it: an Unvalidated
 //! key's arms are Unvalidated.
-//! A key of any type's value is FamilyVal<AllTypes>, the family of every
-//! type, the default V. BkeyVal is what a value type is - what V can be:
-//! these, a family, a BkeyWhole's struct.
+//! A key of any type's value is AnyVal, the default V. BkeyVal is what a
+//! value type is - what V can be: these, a family, a BkeyWhole's struct.
 //!
-//! **Key families.** BkeyFamily is a set of key types - what a key narrows
-//! to: one type (every BkeyTag), or a family, the union of several, made
-//! by bkey_family! from the bkey_val arms a flag picks: Ptrs (ptrs,
-//! data/ptrs.rs), Extents (extent, data/extents.rs), Indirect (indirect,
-//! data/reflink.rs). A
-//! family's value is read through typed(), the enum of its types - Typed's
-//! arms but its own, PtrsTyped - and it can require more than the type: an
-//! Extents key's size is nonzero. contains() decides.
+//! **Key families.** A family is a refinement of AnyVal, the types sharing a
+//! trait - each lists it in its #[summand], and sum_refinements checks the
+//! list against the impls: Ptrs (HasPtrs, data/ptrs.rs), Inodes (InodeVal,
+//! posix/inode.rs), Indirect (IndirectVal, data/reflink.rs), Inline
+//! (InlineVal, data/inline_data.rs), Extents (ExtentVal, data/extents.rs),
+//! and there too Allocation, Data and UserData - what a key's type says of
+//! its data - and Generic (bkey/ops.rs), the types a btree that doesn't list
+//! them rejects only at commit: traits with nothing in them. k.is::<F>() asks a key whether it's one of F's.
+//! A family's value is read through typed(), the enum of its types -
+//! AnyValTyped's variants but its own, PtrsTyped.
 //!
 //! **Forms.** A key is held as a BkeySC<V> - borrowed, to read, Copy; a
 //! BkeyS<V> - borrowed, to edit; a BkeyI<V> - header and value inline, by
@@ -43,10 +44,10 @@
 //! its header, as_sc(), and arm() - and the editable ones BkeyVMut, as_s().
 //! The same key in another form keeps V: From - BkeySC::from(&k),
 //! BkeyS::from(&mut k) - or, generic over the form, as_sc(), as_s(). A key
-//! converts to a family it's in by type, by From too, in its form or one it
-//! converts to, in its state or a weaker one - never a stronger: one into()
-//! does all three; untyped() erases keeping the form and state. as_ref() is
-//! the BkeyI a validated key is: an unvalidated one has none.
+//! converts to a family it's in by type, and a family to a wider one and to
+//! AnyVal, by From too, in its form or one it converts to, keeping its
+//! state; untyped() erases keeping the form, of any V. as_ref() is the BkeyI
+//! a validated key is: an unvalidated one has none.
 //!
 //! A key in a btree node is a BkeyP<S> (packed.rs), in the node's format or
 //! unpacked: a BkeyI is one, a BkeyP is a BkeyI only if it isn't packed, and
@@ -63,16 +64,18 @@
 //! if the key isn't one. It consumes the key, as a type change does; to
 //! narrow a borrow, as_s().arm(). typed() on an untyped key - or a family's
 //! - is the match on its type. Lookups narrow the same way:
-//! peek_slot_typed::<K>(). arm() checks the tag, and a family's
-//! constraints, and that the value is as long as its type's shortest: a
-//! typed key's value is whole for its type, in either state. The rest of its
-//! length is validate's, as in C.
+//! peek_slot_typed::<K>(). arm() checks the tag, and that the value is as
+//! long as its type's shortest: a typed key's value is whole for its type,
+//! in either state. The rest of its length is validate's, as in C.
 //!
-//! **Methods by value type.** A value type's trait says what its keys can
-//! do - PtrsVal, its key's entries, by the Ptrs family - and a form trait
-//! gives it to every form of key whose V has it: BkeyVPtrs (the entry
-//! walk), BkeyVPtrsEdit (editing the entries), BkeyVExtents (the unwritten
-//! and reservation tests). bkey::prelude has the form traits.
+//! **Methods by value type.** A family's trait says what its keys can do -
+//! HasPtrs, a key's entries - implemented on a reference to each of its
+//! types' values; sum_refinements gives it to each form of a key armed to
+//! the family, a reference type: the form is passed by value, as the
+//! reference it is. A form trait builds on it for every form of key whose V
+//! has it: BkeyVPtrs (the entry walk), BkeyVPtrsEdit (editing the entries),
+//! BkeyVExtents (the unwritten and reservation tests). bkey::prelude has the
+//! form traits.
 //! What changes a key's size - inserting and dropping entries, dropping
 //! pointers, cutting an extent - is TransBkey's alone: the other forms don't
 //! know where the key is held, and its room does.
@@ -108,7 +111,6 @@ pub use self::packed::*;
 pub use self::text::*;
 pub use self::types::*;
 
-use crate::data::ptrs::BtreePtrs;
 use crate::format::{Bkey, BkeyFormatBits, BkeyType, Bpos, KEY_FORMAT_CURRENT};
 
 /* DOC_LATEX(bkey-structures)
@@ -255,19 +257,9 @@ impl Bkey {
     pub fn start_offset(&self) -> u64 {
         self.p.offset.wrapping_sub(self.size as u64)
     }
-
-    pub fn is_btree_ptr(&self) -> bool {
-        <BtreePtrs as BkeyFamily>::contains(self)
-    }
 }
 
 impl BkeyType {
-    /// Whether it's @K's type: the tag. Not whether its value is long enough
-    /// - that's validate's, as in C.
-    pub fn is<K: BkeyTag + ?Sized>(self) -> bool {
-        self == K::TYPE
-    }
-
     pub fn is_deleted(self) -> bool {
         self == Self::deleted
     }

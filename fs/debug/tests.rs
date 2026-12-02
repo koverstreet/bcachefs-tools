@@ -12,10 +12,10 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::c;
-use crate::data::{ec::open::OpenStripe, ptrs::{ExtentEntry, ExtentEntryMut, Ptrs}};
+use crate::data::{ec::open::OpenStripe, extents_format::Extent, ptrs::{BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs}};
 use crate::data_structures::dst_room::DstRoom;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyType, Btree, Cookie};
+use crate::format::{Btree, Cookie};
 use crate::fs::Fs;
 use crate::os::kernel::{local_clock, random_u64_below};
 use crate::prt;
@@ -483,7 +483,7 @@ fn test_extent_create_dup(fs: &Fs, inum: u64) -> TestRet {
     let ret = trans.commit_do(Some(&res), CommitFlags::empty(), |t| {
         let fs = t.fs();
         let k = fs.require(iter.peek_max(t, pos(inum, u64::MAX))?, Errcode::ENOENT_bkey_type_mismatch)?;
-        fs.ensure(k.k.key_type() == BkeyType::extent, Errcode::ENOENT_bkey_type_mismatch)?;
+        fs.ensure(k.is::<Extent>(), Errcode::ENOENT_bkey_type_mismatch)?;
 
         let mut dup = t.bkey_make_mut_noupdate(k)?;
         let src_end = dup.k().p.offset;
@@ -558,7 +558,7 @@ fn test_btree_ptr_stale_dirty(fs: &Fs, _nr: u64) -> TestRet {
 
         let fs = t.fs();
         let k = fs.require(iter.peek_max_type(t, SPOS_MAX, BtreeIterFlags::empty())?, Errcode::ENOENT_bkey_type_mismatch)?;
-        fs.ensure(k.k.is_btree_ptr(), Errcode::ENOENT_bkey_type_mismatch)?;
+        fs.ensure(k.is::<BtreePtrs>(), Errcode::ENOENT_bkey_type_mismatch)?;
 
         test_btree_ptr_stale_dirty_key(t, k)
     })

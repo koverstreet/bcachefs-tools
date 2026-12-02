@@ -32,6 +32,7 @@ pub struct bch_quota_counter {
 }
 
 #[repr(C, align(8))]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Quota {

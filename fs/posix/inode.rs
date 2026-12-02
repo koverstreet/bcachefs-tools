@@ -33,11 +33,12 @@
 #![allow(non_camel_case_types)]
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_family, pos, spos, BKEY_U64S, BkeyFamily, BkeyI, BkeyS,
-    BkeySC, BkeyVal, FamilyVal, KeyState, POS_MIN, SPOS_MAX, BkeyOps};
+use crate::btree::bkey::{pos, spos, AnyVal, BKEY_U64S, BkeyI, BkeyS,
+    BkeySC, BkeyVal, KeyState, POS_MIN, SPOS_MAX, BkeyOps};
+use sum_refinements::sum_refinement;
 use crate::data_structures::dst_room::DstRoom;
 use crate::os::{unicode::UnicodeMap, kernel::random_u64};
-use crate::util::vstructs::{plain_bytes_mut, Unvalidated, Validated};
+use crate::util::vstructs::{plain_bytes_mut, InPlace, Unvalidated, Validated};
 use crate::c;
 use crate::data::reconcile::format::ExtentReconcile;
 use crate::posix::dirent_format::{DT_MAX, DT_SUBVOL};
@@ -70,7 +71,7 @@ use core::ffi::CStr;
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, TypeInfo};
 use crate::types::Le64;
 use crate::util::projections::Volatile;
-use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature, Bkey, Deleted, StrHashKind,
+use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature, Deleted, StrHashKind,
     Whiteout};
 
 #[allow(non_camel_case_types)]
@@ -247,7 +248,7 @@ fn v1_field(in_: &[u8], _bits: u32) -> Option<(u128, usize)> {
 // result_large_err: Ok is the same bch_inode_unpacked, so boxing Err would
 // shrink nothing
 #[allow(clippy::type_complexity, clippy::result_large_err)]
-fn try_unpack(k: BkeySC<'_, FamilyVal<InodesTypes, Unvalidated>>)
+fn try_unpack(k: BkeySC<'_, Inodes<Unvalidated>>)
     -> Result<InodeUnpacked, (InodeUnpacked, usize)>
 {
     let mut u = InodeUnpacked {
@@ -269,7 +270,7 @@ fn try_unpack(k: BkeySC<'_, FamilyVal<InodesTypes, Unvalidated>>)
             u.bi_sectors     = v.bi_sectors.get();
             u.bi_size        = v.bi_size.get();
             u.bi_version     = v.bi_version.get();
-            u.bi_mode        = umode_t(v.mode());
+            u.bi_mode        = umode_t(v.bi_flags.mode());
 
             unpack_fields(&mut u, true, fields_at(V3_FIELDS_OFFSET), v.nr_fields() as usize, varint_field)
         }
@@ -316,7 +317,7 @@ fn try_unpack(k: BkeySC<'_, FamilyVal<InodesTypes, Unvalidated>>)
 ///
 /// Not the value's to_text: an inode's unpacks it, and would fail here again.
 #[cold]
-fn unpack_error(fs: &Fs, k: BkeySC<'_, FamilyVal<InodesTypes, Unvalidated>>, u: &InodeUnpacked,
+fn unpack_error(fs: &Fs, k: BkeySC<'_, Inodes<Unvalidated>>, u: &InodeUnpacked,
                 fieldnr: usize) {
     macro_rules! names {
         ($($name:ident = $bits:literal,)*) => { &[$(stringify!($name),)*] };
@@ -352,7 +353,7 @@ fn unpack_error(fs: &Fs, k: BkeySC<'_, FamilyVal<InodesTypes, Unvalidated>>, u: 
 
 /// Unpack @k. A field that doesn't decode is reported, and left zero with the
 /// fields after it.
-pub fn unpack<S: KeyState>(fs: &Fs, k: BkeySC<'_, FamilyVal<InodesTypes, S>>) -> InodeUnpacked {
+pub fn unpack<S: KeyState>(fs: &Fs, k: BkeySC<'_, Inodes<S>>) -> InodeUnpacked {
     let k = k.family_as_read();
     try_unpack(k).unwrap_or_else(|(u, fieldnr)| {
         unpack_error(fs, k, &u, fieldnr);
@@ -451,59 +452,57 @@ pub fn pack(inode: &InodeUnpacked) -> DstRoom<BkeyI, [u64; INODE_ROOM_U64S]> {
 
 // ── Reading keys, without unpacking ──────────────────────────────────────
 
-bkey_family!(
-    /// An inode, of any version, BkeyTypeFlags::inode: a key armed to it -
-    /// BkeySC<'_, Inodes>, BkeyS<'_, Inodes>, &BkeyI<Inodes> - is read
-    /// through typed(), or without unpacking through BkeyVInode.
-    Inodes: inode);
-
-/// What every inode version has, read and written without unpacking it, in
-/// whichever form it's held: any BkeyV armed to Inodes.
-pub trait BkeyVInode: BkeyV<V = Inodes> {
-    fn mode(&self) -> umode_t {
-        umode_t(match self.as_sc().typed() {
-            InodesTyped::inode(i)    => i.v().bi_mode.get(),
-            InodesTyped::inode_v2(i) => i.v().bi_mode.get(),
-            InodesTyped::inode_v3(i) => i.v().mode(),
-        })
-    }
+/// An inode's value, of any version, in any state: what makes its key type
+/// one of Inodes' - an inode, of any version - and what every version has,
+/// read without unpacking it, in whichever form it's held. A key armed to it
+/// is a BkeySC<'_, Inodes>, BkeyS<'_, Inodes>, &BkeyI<Inodes>.
+#[sum_refinement(AnyVal => Inodes)]
+pub trait InodeVal<'a> {
+    fn mode(self) -> umode_t;
 
     /// As bkey_inode_flags().
-    fn flags(&self) -> InodeFlags {
-        match self.as_sc().typed() {
-            InodesTyped::inode(i)    => i.v().flags(),
-            InodesTyped::inode_v2(i) => i.v().flags(),
-            InodesTyped::inode_v3(i) => i.v().flags(),
-        }
-    }
+    fn flags(self) -> InodeFlags;
+}
 
+/// InodeVal, written without unpacking.
+#[sum_refinement(AnyVal)]
+pub trait InodeValMut<'a> {
     /// As bkey_inode_flags_set().
-    fn set_flags(&mut self, f: InodeFlags) where Self: BkeyVMut {
-        match self.as_s().typed() {
-            InodesTyped::inode(mut i)    => i.v_mut().set_flags(f),
-            InodesTyped::inode_v2(mut i) => i.v_mut().set_flags(f),
-            InodesTyped::inode_v3(mut i) => i.v_mut().set_flags(f),
-        }
-    }
+    fn set_flags(self, f: InodeFlags);
 
     /// Stamp it with the journal sequence number it's committed in - an inode
     /// v1 has nowhere to: as bkey_inode_journal_seq_set().
-    fn set_journal_seq(&mut self, seq: u64) where Self: BkeyVMut {
-        match self.as_s().typed() {
-            InodesTyped::inode(_)        => {}
-            InodesTyped::inode_v2(mut i) => i.v_mut().bi_journal_seq = seq.into(),
-            InodesTyped::inode_v3(mut i) => i.v_mut().bi_journal_seq = seq.into(),
-        }
-    }
+    fn set_journal_seq(self, seq: u64);
 }
 
-impl<K: BkeyV<V = Inodes>> BkeyVInode for K {}
+impl<'a, S: InPlace> InodeVal<'a> for &'a Inode<S> {
+    fn mode(self) -> umode_t { umode_t(self.bi_mode.get()) }
+    fn flags(self) -> InodeFlags { self.bi_flags.flags() }
+}
 
-impl Bkey {
-    /// Whether it's an inode, of any version: as C's bkey_is_inode().
-    pub fn is_inode(&self) -> bool {
-        <Inodes as BkeyFamily>::contains(self)
-    }
+impl<'a, S: InPlace> InodeVal<'a> for &'a InodeV2<S> {
+    fn mode(self) -> umode_t { umode_t(self.bi_mode.get()) }
+    fn flags(self) -> InodeFlags { self.bi_flags.flags() }
+}
+
+impl<'a, S: InPlace> InodeVal<'a> for &'a InodeV3<S> {
+    fn mode(self) -> umode_t { umode_t(self.bi_flags.mode()) }
+    fn flags(self) -> InodeFlags { self.bi_flags.flags() }
+}
+
+impl<'a, S: InPlace> InodeValMut<'a> for &'a mut Inode<S> {
+    fn set_flags(self, f: InodeFlags) { self.bi_flags.set_flags(f) }
+    fn set_journal_seq(self, _seq: u64) {}
+}
+
+impl<'a, S: InPlace> InodeValMut<'a> for &'a mut InodeV2<S> {
+    fn set_flags(self, f: InodeFlags) { self.bi_flags.set_flags(f) }
+    fn set_journal_seq(self, seq: u64) { self.bi_journal_seq = seq.into() }
+}
+
+impl<'a, S: InPlace> InodeValMut<'a> for &'a mut InodeV3<S> {
+    fn set_flags(self, f: InodeFlags) { self.bi_flags.set_flags(f) }
+    fn set_journal_seq(self, seq: u64) { self.bi_journal_seq = seq.into() }
 }
 
 // ── Lookups and writes ───────────────────────────────────────────────────
@@ -778,7 +777,7 @@ fn validate_str_hash<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>, str_hash:
 }
 
 #[cold]
-fn inode_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, FamilyVal<InodesTypes, Unvalidated>>) {
+fn inode_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Inodes<Unvalidated>>) {
     // with no filesystem - show-super's sb_clean - nothing to report a bad one to
     let inode = match fs {
         Some(fs) => unpack(fs, k),
@@ -1024,7 +1023,7 @@ pub fn create<'a>(
             // Free, and if so the generation a deleted inode left:
             let free = match iter.peek_max(t, spos(0, inum, u32::MAX))? {
                 None => Some(0),
-                Some(k) if k.k.key_type() == BkeyType::inode_generation &&
+                Some(k) if k.is::<InodeGeneration>() &&
                            crate::snapshots::snapshot::is_ancestor(t, snapshot, k.k.p.snapshot) =>
                     Some((k.arm::<InodeGeneration>().expect("a generation").v().bi_generation).get()),
                 Some(_) => None,
@@ -1131,7 +1130,7 @@ pub fn has_child_snapshots(t: &TransAttempt<'_, '_>, p: Bpos) -> Result<bool, Bc
                                   BtreeIterFlags::ALL_SNAPSHOTS);
     let found = iter.find_max_norestart(t, p.predecessor(), |_, k| {
         Ok(crate::snapshots::snapshot::is_ancestor(t, k.k.p.snapshot, p.snapshot) &&
-           k.k.is_inode())
+           k.is::<Inodes>())
     })?;
     Ok(found.is_some())
 }
@@ -1139,14 +1138,14 @@ pub fn has_child_snapshots(t: &TransAttempt<'_, '_>, p: Bpos) -> Result<bool, Bc
 /// The inode @k is first being written in this snapshot: if it has no
 /// versions in descendants after all, its has_child_snapshot goes - and with
 /// @have_child, it's set. As update_inode_has_children().
-fn update_has_children(t: &TransAttempt<'_, '_>, mut k: BkeyS<'_, Inodes>, have_child: bool)
+fn update_has_children(t: &TransAttempt<'_, '_>, k: BkeyS<'_, Inodes>, have_child: bool)
     -> Result<(), BchError>
 {
     if !have_child && has_child_snapshots(t, k.k.p)? {
         return Ok(());
     }
 
-    let mut f = k.flags();
+    let mut f = k.as_sc().flags();
     if have_child != f.contains(InodeFlags::has_child_snapshot) {
         f.set(InodeFlags::has_child_snapshot, have_child);
         k.set_flags(f);
@@ -1172,7 +1171,7 @@ fn update_parent_has_children(t: &TransAttempt<'_, '_>, p: Bpos, have_child: boo
         // As bkey_make_mut(): a copy, queued as the update.
         let mut u = t.bkey_make_mut_noupdate(k)?;
         f.set(InodeFlags::has_child_snapshot, have_child);
-        BkeyS::from(&mut u).set_flags(f);
+        u.as_s().set_flags(f);
         t.update(&iter, u, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
     }
     Ok(())
@@ -1198,7 +1197,7 @@ pub fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(
         op.new.as_s().arm::<Inodes>().expect("inserting an inode").set_journal_seq(seq);
     }
 
-    let nr = op.new.k().is_inode() as i64 - op.old.k.is_inode() as i64;
+    let nr = op.new.is::<Inodes>() as i64 - op.old.is::<Inodes>() as i64;
     if op.flags.intersects(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::GC) && nr != 0 {
         crate::alloc::accounting::add(t, crate::alloc::accounting::NrInodes {}, crate::alloc::accounting::NrInodesCounters { nr },
                                op.flags.contains(UpdateTriggerFlags::GC))?;
@@ -1388,7 +1387,7 @@ fn rm_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u32, BchError>
 
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum.inum, snapshot),
                                   BtreeIterFlags::INTENT | BtreeIterFlags::CACHED);
-    let is_inode = iter.peek_slot(t)?.expect("a slot always has a key").k.is_inode();
+    let is_inode = iter.peek_slot(t)?.expect("a slot always has a key").is::<Inodes>();
 
     if !is_inode {
         fs_inconsistent!(fs, "inode {}:{} not found when deleting", inum.inum, snapshot);
@@ -1596,7 +1595,7 @@ fn kill_i_generation_keys(fs: &Fs) -> Result<(), BchError> {
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_commit(&trans, None, CommitFlags::NO_ENOSPC, |t, iter, k| {
         progress.update(t, iter)?;
-        if k.k.key_type() == BkeyType::inode_generation {
+        if k.is::<InodeGeneration>() {
             t.delete_at(iter, UpdateTriggerFlags::empty())?;
         }
         Ok(())

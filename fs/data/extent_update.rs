@@ -20,17 +20,17 @@
 
 use crate::alloc::{capacity::DiskReserved, buckets::ReservationFlags};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, Typed};
+use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut};
 use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::update::extent_whiteout_type;
-use crate::posix::{inode_format::InodeFlags, inode, inode_opts};
+use crate::posix::{inode_format::{InodeFlags, InodeV3}, inode, inode_opts};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::ReflinkP;
 use crate::opts::InodeOpts;
 use crate::snapshots::subvolume::SubvolInum;
 use crate::journal::flush_wait::Flush;
-use crate::data::extents::Extents;
+use crate::data::extents::{Allocation, Extents};
 use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, Ptrs};
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -40,7 +40,7 @@ use crate::sb::errors::SbErrorId;
 use crate::os::kernel::{likely, unlikely};
 use crate::prt;
 use core::ops::ControlFlow;
-use crate::format::{Bpos, Btree, BkeyType};
+use crate::format::{Bpos, Btree, BkeyType, ExtentWhiteout};
 
 /// The most btree iterators an extent update's transaction may need.
 const EXTENT_ITERS_MAX: u32 = 64;
@@ -145,7 +145,7 @@ impl<'t> TransAttempt<'_, 't> {
                     extent_whiteout_type(fs, iter.btree(), &ins));
 
                 if k.k.p > ins.p {
-                    if k.k.key_type() == BkeyType::extent_whiteout {
+                    if k.is::<ExtentWhiteout>() {
                         break;
                     }
                 } else if k.k.key_type() != whiteout_type {
@@ -226,8 +226,7 @@ impl<'t> TransAttempt<'_, 't> {
             let old_d = old.durability_safe(fs);
 
             s.i_sectors_delta += sectors *
-                (i64::from(new_k.extent_is_allocation()) -
-                 i64::from(old.k.extent_is_allocation()));
+                (i64::from(new.is::<Allocation>()) - i64::from(old.is::<Allocation>()));
 
             /*
              * What the new key will occupy, less what overwriting the old
@@ -297,14 +296,14 @@ impl<'t> TransAttempt<'_, 't> {
         /* Slack for varint::decode_fast(), which reads up to 7 bytes past the end: */
         let mut k_mut: TransBkey<'_, 't> = self.bkey_reassemble_room(k, 0)?;
 
-        if unlikely(k_mut.k().key_type() != BkeyType::inode_v3) {
+        if unlikely(!k_mut.is::<InodeV3>()) {
             k_mut = inode::to_v3(self, k_mut.as_ref())?;
         }
 
         let mut inode_update_flags = UpdateTriggerFlags::NOJOURNAL;
         {
             let mut ks = BkeyS::from(&mut k_mut);
-            let Typed::inode_v3(mut inode) = ks.as_s().typed() else {
+            let AnyValTyped::inode_v3(mut inode) = ks.as_s().typed() else {
                 unreachable!("an inode_v3, made so above")
             };
 

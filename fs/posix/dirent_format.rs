@@ -49,6 +49,7 @@ use zerocopy::byteorder::little_endian as le;
  * collision:
  */
 nest! {
+    #[sum_refinements::summand]
     #[whole(tail = name_block: [u8], bkey)]
     #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]*
     #[derive(BitfieldMembers)]

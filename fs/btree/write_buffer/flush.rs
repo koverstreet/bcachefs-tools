@@ -4,6 +4,7 @@ use core::sync::atomic::fence;
 use crate::alloc::{accounting, accounting_mem};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::{BKEY_U64S, BkeySC, POS_MIN};
+use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
     TransAttempt, UpdateTriggerFlags, Watermark};
 use crate::btree::write_buffer::keys::Shard;
@@ -13,7 +14,7 @@ use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_to_btree,
 use crate::data_structures::sort::heapsort_by_lt;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Btree, Level};
+use crate::format::{Bkey, Btree, Level};
 use crate::fs::FsFlag as Flag;
 use crate::journal::journal::JournalFlag;
 use crate::locking::MemallocFlags;
@@ -150,11 +151,11 @@ fn flush_one<'a>(
 
     iter.traverse(t)?;
 
-    if !*accounting_accumulated && wb.k.k.key_type() == BkeyType::accounting {
+    if !*accounting_accumulated && wb.k.is::<accounting::Accounting>() {
         let mut u = Bkey::new();
         let k = iter.path_peek_slot(t, &mut u);
 
-        if k.k.key_type() == BkeyType::accounting {
+        if k.is::<accounting::Accounting>() {
             accounting::accumulate(&mut wb.k, k);
         }
         if accounting::is_zero(BkeySC::from(&wb.k)) {
@@ -280,7 +281,7 @@ fn flush_sorted_range(
         assert!(k.journal_seq != 0);
 
         if !accounting_replay_done &&
-            k.k.k.key_type() == BkeyType::accounting {
+            k.k.is::<accounting::Accounting>() {
             cnt.slowpath += 1;
             continue;
         }
@@ -488,8 +489,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
         let (k, n) = unsafe { keys.pair_mut(older.idx(), newer.idx()) };
 
         /* Accounting: accumulate older delta into newer entry. */
-        if k.k.k.key_type() == BkeyType::accounting &&
-            n.k.k.key_type() == BkeyType::accounting {
+        if k.k.is::<accounting::Accounting>() && n.k.is::<accounting::Accounting>() {
             accounting::accumulate(&mut n.k, BkeySC::from(&k.k));
             n.journal_seq = n.journal_seq.min(k.journal_seq);
         }
@@ -530,7 +530,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
                 assert!(k.journal_seq <= fs.journal_cur_seq());
 
                 if !accounting_replay_done &&
-                    k.k.k.key_type() == BkeyType::accounting {
+                    k.k.is::<accounting::Accounting>() {
                     could_not_insert += 1;
                     continue;
                 }

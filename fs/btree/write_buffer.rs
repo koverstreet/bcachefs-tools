@@ -20,11 +20,13 @@ pub(in crate::btree) use flush::FlushKey;
 
 use core::sync::atomic::fence;
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC, BkeyV};
+use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::write_buffer::keys::{KeysLive, WbKeys};
 use crate::btree::write_buffer::WbFlushCaller as Caller;
 use crate::btree::FsBtree;
+use crate::data::ptrs::BtreePtrs;
 use crate::data_structures::dst_room::DstRoom;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -595,7 +597,7 @@ impl WbFlush<'_> {
 
             let tmp = BkeyBuf::from_key(referring_k);
 
-            if referring_k.k.is_btree_ptr() &&
+            if referring_k.is::<BtreePtrs>() &&
                 fs.btree_interior_updates_pending() {
                 trans.unlock_long();
                 fs.btree_interior_updates_flush();

@@ -6,12 +6,13 @@
 use core::ptr;
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::{BkeySC, BkeyV, BkeyVal};
+use sum_refinements::Form;
 use crate::btree::node::NodeKey;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::path::Paths;
 use crate::btree::trigger::{key_trigger, TriggerOp};
-use crate::data::reconcile::needs_reconcile::strip_reconcile;
+use crate::data::{ptrs::BtreePtrs, reconcile::needs_reconcile::strip_reconcile};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, JsetEntryType, Level};
 use crate::util::vstructs::Validated;
@@ -26,7 +27,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     fn node_update_key_at_pos(&self, btree: Btree, level: u32, key: TransBkey<'a, 't>) -> Result<(), BchError> {
-        assert!(key.k().is_btree_ptr(), "a node's key made one that isn't a btree pointer");
+        assert!(key.is::<BtreePtrs>(), "a node's key made one that isn't a btree pointer");
 
         let mut iter = BtreeNodeIter::new(self, btree, key.k().p, 0, level - 1, BtreeIterFlags::empty());
         let b = iter.peek_ref(self)?.expect("the node a btree node pointer points to");

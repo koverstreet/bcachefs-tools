@@ -41,7 +41,7 @@ use crate::snapshots::{snapshot, subvolume};
 use crate::util::Printbuf;
 use crate::{message, ratelimit, fsck_err, fsck_err_on, inode_fsck_err};
 use core::ops::ControlFlow;
-use crate::format::{Btree, BkeyType};
+use crate::format::{Btree, Whiteout};
 
 struct CheckDirents<'f> {
     s:                SnapshotsSeen,
@@ -440,7 +440,7 @@ fn check_dirent_to_inode<'t>(
         // whiteouts already committed to make progress, and a dirent no longer
         // visible mustn't be reported again.
         let visible = delete_iter.peek_slot(t)?.expect("a slot always has a key");
-        if visible.k.key_type() != BkeyType::dirent {
+        if !visible.is::<dirent_format::Dirent>() {
             continue;
         }
         let visible_pos = visible.k.p;
@@ -472,7 +472,7 @@ fn check_dirent<'t>(
 
     st.s.update(k.k.p)?;
 
-    if k.k.key_type() == BkeyType::whiteout {
+    if k.is::<Whiteout>() {
         return Ok(());
     }
 

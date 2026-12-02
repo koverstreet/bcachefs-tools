@@ -43,7 +43,7 @@ use crate::btree::scrub::btree_node_scrub;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeLevels, CommitFlags, CommitOpts, TransAttempt};
 use crate::btree::write_buffer::WbMaybeFlush;
 use crate::c;
-use crate::data::ec::format::Stripe;
+use crate::data::{ec::format::Stripe, extents_format::BtreePtrV2};
 
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::bcachefs_ioctl::{DataOp, DataProgressDataTypeSpecial, IoctlData,
@@ -57,7 +57,7 @@ use crate::errcode::{Errcode as err, BchError};
 use crate::data::ec::repair::{scrub_stripe_block, stripe_block_to_scrub};
 use crate::data::moving::{key_sectors, BucketMoves, MoveStats, Moving, MovingCtxt, MoveBucketKey};
 use crate::data::moving_update;
-use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{fail_should_trace, is_scrub, DataUpdateOpts, DataUpdateType};
@@ -68,7 +68,7 @@ use crate::os::kthread::Daemon;
 use crate::util::Printbuf;
 use crate::{message, warn_once};
 use core::ops::Range;
-use crate::format::{Bpos, Btree, DataType, BkeyType, Backpointer, CsumType};
+use crate::format::{Bpos, Btree, DataType, Backpointer, CsumType};
 
 /// What to move: of @k, in @btree, with @io_opts, the move's options filled
 /// in, and whether to. In the walk's attempt, so it can look things up - an
@@ -126,7 +126,7 @@ impl<'a> Moving<'a> {
             return fs.throw(err::device_offline);
         }
 
-        let ret = if !k.k.is_btree_ptr() {
+        let ret = if !k.is::<BtreePtrs>() {
             moving_update::move_extent(self, t, bucket, iter, k, opts, data_opts, found)
         } else if !is_scrub(data_opts.type_) {
             self.move_btree_node(t, opts, data_opts, iter, level, k)
@@ -198,7 +198,7 @@ impl Mover<'_, '_> {
     /// first.
     fn move_key(&mut self, t: &TransAttempt<'_, '_>, mut s: Option<&mut PerSnapshotIoOpts>,
                 iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
-        if !k.k.extent_is_direct_data() {
+        if !k.is::<PtrsMut>() {
             return Ok(());
         }
 
@@ -550,7 +550,7 @@ fn scrub(fs: &Fs, me: &Daemon, stats: &MoveStats, arg: IoctlDataScrub) -> Result
         ..PhysWalk::new(BpWalk::Dev(dev), 0, u64::MAX)
     };
     ctxt.move_data_phys(None, &w, "scrub_pred", &mut |t, _, k, _, data_opts| {
-        if k.k.key_type() != BkeyType::btree_ptr_v2 {
+        if !k.is::<BtreePtrV2>() {
             if let Some(kp) = k.arm::<Ptrs>() {
                 if let Some(d) = kp.ptrs_decoded(t.fs()).find(|d| u32::from(d.p.ptr.dev()) == dev) {
                     if d.p.crc.csum_type == CsumType::none {

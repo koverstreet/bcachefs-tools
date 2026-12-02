@@ -29,7 +29,8 @@
 //! or have none takes the filesystem emergency read-only: it's a bug.
 
 use crate::alloc::{capacity::{DiskReservation, DiskReserved}, buckets::ReservationFlags};
-use crate::btree::bkey::{bkey_le, BkeyFamily, BkeyI, BkeySC, BkeyV};
+use crate::btree::bkey::{bkey_le, AnyVal, BkeyI, BkeySC, BkeyV};
+use sum_refinements::{Form, SumRefinement};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, LoopFlow, TransAttempt,
                          TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -38,7 +39,7 @@ use crate::data::write::WriteOp;
 use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, BkeyVDurability};
-use crate::data::extents::Extents;
+use crate::data::{extents::Extents, extents_format::Extent};
 use crate::data::update::{ptr_bits_to_text, DataUpdate, DataUpdateIndex};
 use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BkeyVPtrsEdit, Branded, PtrMask, Ptrs, PtrsMut};
 use crate::data::reconcile::plan::{offline_devs, park, ParkReason};
@@ -51,7 +52,7 @@ use crate::util::Printbuf;
 use core::mem::size_of;
 use core::ops::ControlFlow;
 use core::sync::atomic::{fence, Ordering};
-use crate::format::{Bpos, BkeyType, REPLICAS_MAX};
+use crate::format::{Bpos, REPLICAS_MAX};
 
 /// Room past a key for set_needs_reconcile(): an entry, and a padding pointer
 /// per replica.
@@ -62,8 +63,8 @@ const RECONCILE_ROOM: usize = (1 + REPLICAS_MAX as usize) * size_of::<u64>();
 // isn't is a bug, and the panic has the key.
 const MATCHED: &str = "matched the update's key but has no pointers";
 
-fn check_is<F: BkeyFamily + ?Sized>(fs: &Fs, k: BkeySC<'_>, what: &str) {
-    assert!(F::contains(k.k), "data update: {what}: {}", k.to_text(fs));
+fn check_is<F: ?Sized + SumRefinement<AnyVal>>(fs: &Fs, k: BkeySC<'_>, what: &str) {
+    assert!(k.is::<F>(), "data update: {what}: {}", k.to_text(fs));
 }
 
 fn extents_mut<'b, 't>(fs: &Fs, k: &'b mut TransBkey<'_, 't>) -> TransBkey<'b, 't, Extents> {
@@ -378,7 +379,7 @@ fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIn
 /// Whether @insert, the keylist's front, is an extent - all a data update's
 /// write writes - logged and counted as an fsck error if it isn't.
 fn insert_is_extent(fs: &Fs, insert: &BkeyI) -> bool {
-    if insert.k().key_type() == BkeyType::extent {
+    if insert.is::<Extent>() {
         return true;
     }
 

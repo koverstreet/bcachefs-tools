@@ -17,6 +17,7 @@
 
 use crate::alloc::{disk_groups::Target, write_point::WritePointSpecifier};
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
+use sum_refinements::Form;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::opts::InodeOpts;
 use crate::util::{time_stats::TimeStat, atomic::try_update, refcount::TryRefcount, task::Resume};
@@ -32,7 +33,8 @@ use crate::prt;
 use crate::os::{kernel::{current_id, local_clock, num_online_cpus}, workqueue::Queue};
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::in_place;
-use crate::format::{Btree, BkeyType};
+use crate::data::reflink_format::ReflinkV;
+use crate::format::Btree;
 
 /// The in-flight limit, per online CPU.
 const PROMOTES_PER_CPU: u32 = 32;
@@ -209,7 +211,7 @@ pub(crate) fn promote_alloc<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, k: BkeySC<
     -> Result<Option<Promoted>, BchError>
 {
     let self_healing = failed.is_some();
-    let btree = if k.k.key_type() == BkeyType::reflink_v {
+    let btree = if k.is::<ReflinkV>() {
         Btree::reflink
     } else {
         Btree::extents

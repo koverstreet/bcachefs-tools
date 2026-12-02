@@ -4,7 +4,8 @@
 
 use crate::posix::{dirent_format, inode};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, AllTypes, BkeyFamily, BkeyI, BkeySC, InFamily, MutBkey, SPOS_MAX};
+use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeySC, BkeyVal, In, MutBkey, SPOS_MAX};
+use sum_refinements::SumRefinement;
 use crate::btree::iter::{
     polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
     UpdateTriggerFlags,
@@ -26,7 +27,7 @@ use crate::util::Printbuf;
 use crate::{fsck_err, fsck_err_on, inode_fsck_err, prt};
 use bitflags::bitflags;
 use cstruct_macros::MaybeZeroable;
-use crate::format::{Bpos, Btree, BkeyType, SbFeature, Deleted, HashWhiteout, StrHashKind,
+use crate::format::{Bpos, Btree, SbFeature, Deleted, HashWhiteout, StrHashKind,
     StrHashOpt};
 
 #[repr(C)]
@@ -50,8 +51,7 @@ pub trait HashTable {
     type Key<'k>: ?Sized;
 
     /// The type of the table's keys - a TableKey, as arm() narrows one.
-    type Val: ?Sized + BkeyFamily<In<Validated>: InFamily<AllTypes> + MutBkey<Mut = TableVal<Self>>>
-        + 'static;
+    type Val: ?Sized + SumRefinement<AnyVal, Of: MutBkey<Mut = TableVal<Self>> + BkeyVal<State = Validated>> + 'static;
 
     const BTREE: Btree;
 
@@ -70,7 +70,7 @@ pub trait HashTable {
 }
 
 /// The value of a key of @T's.
-pub type TableVal<T> = <<T as HashTable>::Val as BkeyFamily>::In<Validated>;
+pub type TableVal<T> = In<<T as HashTable>::Val, Validated>;
 
 /// A key of @T's.
 pub type TableKey<'k, T> = BkeySC<'k, TableVal<T>>;
@@ -221,7 +221,7 @@ pub fn needs_whiteout<'t, T: HashTable>(
             None    => !k.k.key_type().is_hash_whiteout(),
         }))?;
 
-    Ok(found.is_some_and(|k| k.arm::<T::Val>().is_some()))
+    Ok(found.is_some_and(|k| k.is::<T::Val>()))
 }
 
 bitflags! {
@@ -522,7 +522,7 @@ fn dirent_has_target(t: &TransAttempt<'_, '_>, d: BkeySC<'_>) -> Result<bool, Bc
         DirentTarget::Inode(inum) => {
             let mut iter = BtreeIter::new(t, Btree::inodes,
                                           spos(0, inum, d.k.p.snapshot), BtreeIterFlags::empty());
-            Ok(iter.peek_slot(t)?.expect("a slot always has a key").k.is_inode())
+            Ok(iter.peek_slot(t)?.expect("a slot always has a key").is::<inode::Inodes>())
         }
     }
 }
@@ -547,9 +547,9 @@ fn hash_pick_winner<T: HashTable>(t: &TransAttempt<'_, '_>, k: TableKey<'_, T>, 
     } else if k.k.p.snapshot != dup.k.p.snapshot {
         // Delete the older key from the newer snapshot
         if k.k.p.snapshot < dup.k.p.snapshot { DeleteDup } else { DeleteK }
-    } else if T::BTREE != Btree::dirents || !dirent_has_target(t, k.into())? {
+    } else if T::BTREE != Btree::dirents || !dirent_has_target(t, k.untyped())? {
         DeleteK
-    } else if !dirent_has_target(t, dup.into())? {
+    } else if !dirent_has_target(t, dup.untyped())? {
         DeleteDup
     } else {
         RenameK
@@ -694,7 +694,7 @@ impl Repair<'_, '_> {
         }
 
         if rename {
-            self.rename_dirent(t, k.into())?;
+            self.rename_dirent(t, k.untyped())?;
         }
 
         // @dup was found by a lookup from @k's snapshot, so if they're in
@@ -832,8 +832,8 @@ impl Repair<'_, '_> {
             None => {}
         }
 
-        if hash_k.k.key_type() == BkeyType::dirent {
-            self.check_dirent(t, hash_k.into())?;
+        if hash_k.is::<dirent_format::Dirent>() {
+            self.check_dirent(t, hash_k.untyped())?;
         }
         Ok(())
     }

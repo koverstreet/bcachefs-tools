@@ -7,7 +7,7 @@ use crate::btree::bkey::{bkey_ge, pos, spos, BkeyI, BkeySC};
 use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::c;
-use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
+use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Extent};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::opts::InodeOpts;
 use crate::sb::members::DevWriteRefKind;
@@ -21,7 +21,7 @@ use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
 use crate::os::{bio::{Bio, BioHead, BioRange}, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::{Dev, Fs};
-use crate::format::{Btree, DataType, BkeyType, BKEY_PTRS_MAX, REPLICAS_MAX};
+use crate::format::{Btree, DataType, BKEY_PTRS_MAX, REPLICAS_MAX};
 use crate::snapshots::subvolume;
 use crate::util::{rcu::read_lock, task::Resume};
 use crate::{btree_trans, fs_inconsistent};
@@ -33,7 +33,7 @@ type Op = WriteOp;
 fn extent_is_writeable(op: &Op, k: BkeySC<'_>) -> bool {
     let fs = op.fs();
 
-    if k.k.key_type() != BkeyType::extent {
+    if !k.is::<Extent>() {
         return false;
     }
 

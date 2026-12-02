@@ -277,7 +277,7 @@ where
             let (p, inum) = (k.k.p, k.k.p.offset);
 
             if inum != last_handled && snapshot::is_ancestor(t, view, p.snapshot) {
-                if k.k.key_type() != BkeyType::damage {
+                if !k.is::<crate::init::damage_format::Damage>() {
                     last_handled = inum;
                 } else {
                     let n = SubvolInum { subvol: self.dir.subvol, inum };

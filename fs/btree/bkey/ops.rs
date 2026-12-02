@@ -2,17 +2,18 @@
 
 use core::fmt;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeyS, AnyKeySC, BKEY_U64S, BkeyFamily, BkeyS, BkeySC, BkeyVal, POS_MAX, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, BkeyVal, In, POS_MAX, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{BtreeIter, TransAttempt};
 use crate::btree::trigger::Trigger;
 use crate::debug::params::key_merging_disabled;
 use crate::errcode::BchError;
-use crate::format::{Bkey, BkeyType, BkeyTypeFlags, Bpos, Btree, Cookie, Deleted, Error,
+use crate::format::{Bkey, BkeyType, Bpos, Btree, Cookie, Deleted, Error,
     ErrorKeyReason, ExtentWhiteout, HashWhiteout, MetadataVersion, Set, Whiteout};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::BkeyValidate;
 use crate::prt;
 use crate::util::{vstructs::Unvalidated, Printbuf, ToText};
+use sum_refinements::{sum_refinement, SumRefinement};
 use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
 
@@ -60,17 +61,17 @@ nest! {
 
 /// A key type's methods, on its value's type: each a no-op where the type
 /// has none. Those given the key get it as their type: ops() arms it.
-pub trait BkeyOps: BkeyFamily {
-    fn validate(_v: &BkeyValidate<'_, '_, Self::In<Unvalidated>>) -> Result<(), BchError> {
+pub trait BkeyOps: SumRefinement<AnyVal<Unvalidated>, Of: BkeyVal<State = Unvalidated>> {
+    fn validate(_v: &BkeyValidate<'_, '_, In<Self, Unvalidated>>) -> Result<(), BchError> {
         Ok(())
     }
 
     /// The value, which may not have validated: printing one that didn't is
     /// the point.
-    fn to_text(_out: &mut Printbuf, _fs: Option<&Fs>, _k: BkeySC<'_, Self::In<Unvalidated>>) {}
+    fn to_text(_out: &mut Printbuf, _fs: Option<&Fs>, _k: BkeySC<'_, In<Self, Unvalidated>>) {}
 
     /// Its fields byte swapped, read from a filesystem of the other endianness.
-    fn swab(_fs: Option<&Fs>, _k: BkeyS<'_, Self::In<Unvalidated>>) {}
+    fn swab(_fs: Option<&Fs>, _k: BkeyS<'_, In<Self, Unvalidated>>) {}
 
     /// @r merged into @l, which it follows - false if it can't be.
     fn merge(_fs: &Fs, _l: BkeyS<'_>, _r: BkeySC<'_>) -> bool {
@@ -80,7 +81,7 @@ pub trait BkeyOps: BkeyFamily {
     /// An older version's value made the current one, on read, or the other
     /// way on write.
     fn compat(_btree: Btree, _version: MetadataVersion, _big_endian: bool, _write: bool,
-              _k: BkeyS<'_, Self::In<Unvalidated>>) {}
+              _k: BkeyS<'_, In<Self, Unvalidated>>) {}
 
     fn check_repair(_t: &TransAttempt<'_, '_>, _iter: &BtreeIter<'_>, _btree: Btree, _level: u32,
                     _k: BkeySC<'_>) -> Result<(), BchError> {
@@ -250,6 +251,12 @@ impl fmt::Display for NodeType {
     }
 }
 
+/// A value of a key type free to be used in more btrees than list it -
+/// deleted, whiteouts, error, cookie, set: in one that doesn't, it's invalid
+/// at commit, not on read. Generic's.
+#[sum_refinement(AnyVal => Generic)]
+pub trait GenericVal {}
+
 /// The key's header: its type allowed in its btree, its size and position
 /// what its btree's keys' are.
 pub fn bkey_header_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
@@ -274,7 +281,7 @@ pub fn bkey_header_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
     let known = ty.info().is_some();
     let strict = v.from.bits.flags().contains(ValidateFlags::commit) ||
         btree.is_none() ||
-        known && !ty.flags().contains(BkeyTypeFlags::generic);
+        known && !v.k.is::<Generic>();
     let allowed = match btree {
         None    => [BkeyType::deleted, BkeyType::btree_ptr,
                     BkeyType::btree_ptr_v2].iter().fold(0, |m, t| m | 1 << t.0),

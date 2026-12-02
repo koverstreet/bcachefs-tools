@@ -4,6 +4,7 @@
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use crate::alloc::accounting::{self, DiskAccountingPos, DiskAccountingType};
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
+use sum_refinements::Form;
 use crate::btree::write_buffer::flush::move_keys_from_inc_to_flushing;
 use crate::btree::write_buffer::keys::{wb_key_u64s, KeysLiveWriter, WbKeys};
 use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, AccountingKey, Buf,
@@ -11,7 +12,7 @@ use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, Accoun
 use crate::data_structures::eytzinger::Eytzinger0;
 use crate::debug::trace::events;
 use crate::errcode::BchError;
-use crate::format::{jset_entry_write_buffer_keys, Bkey, BkeyType, Btree, JsetEntry, JsetEntryType};
+use crate::format::{jset_entry_write_buffer_keys, Btree, JsetEntry, JsetEntryType};
 use crate::fs::Fs;
 use crate::locking::Guard as _;
 use crate::prt;
@@ -26,8 +27,8 @@ crate::module_param! {
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 static TEST_WB_PIN_STATE: AtomicI32 = AtomicI32::new(0);
 
-fn is_accounting_mem(k: &Bkey) -> bool {
-    k.key_type() == BkeyType::accounting && accounting::is_mem(&DiskAccountingPos::from_bpos(k.p))
+fn is_accounting_mem(k: &BkeyI) -> bool {
+    k.is::<accounting::Accounting>() && accounting::is_mem(&DiskAccountingPos::from_bpos(k.k.p))
 }
 
 /// A write buffered btree's part of a journal intake: its inc locked, and
@@ -230,7 +231,7 @@ impl<'a> Intake<'a> {
 
         ebug_assert!(self.seq != 0, "journal key to the write buffer outside a journal write");
 
-        if is_accounting_mem(&k.k) {
+        if is_accounting_mem(k) {
             self.accounting_key_to_wb(btree, k)
         } else {
             self.key_to_wb_idx(wb_btree_idx(btree), k)

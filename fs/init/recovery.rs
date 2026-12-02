@@ -17,7 +17,7 @@ use crate::btree::journal_overlay::{journal_key, journal_keys_put_initial, keys_
     shoot_down_journal_keys, JournalKeys};
 use crate::data::scrub_journal;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, BkeyType, Btree, ErrorAction, Level,
+use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, Btree, ErrorAction, Level,
     FsUsageType, JsetEntry, JsetEntryRef, MemberInitialized, MetadataVersion, SbCompat, SbCompats,
     SbFeature, SbFeatures, SbFieldClean, ScrubJournalOpt, VersionUpgradeOpt};
 use crate::fs::{btree_id_can_reconstruct, btree_id_is_alloc, Fs, FsFlag as Flag};
@@ -264,7 +264,7 @@ fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: 
     }
 
     let mut new = t.bkey_make_mut_noupdate(BkeySC::from(bk))?;
-    if old.k.key_type() == BkeyType::accounting {
+    if old.is::<accounting::Accounting>() {
         accounting::accumulate(new.as_mut(), old);
     }
 
@@ -318,7 +318,7 @@ fn journal_replay_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: usize) ->
         return Ok(());
     }
 
-    if bk.k.key_type() == BkeyType::accounting {
+    if bk.is::<accounting::Accounting>() {
         return t.subbuf_push_key_with(&t.trans().accounting, bk.k.u64s.into(), |r| r.set_key(bk));
     }
 
@@ -388,7 +388,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     let trans = btree_trans!(fs);
 
     let replays_accounting = |k: &journal_key| {
-        jk.key(k).k.key_type() == BkeyType::accounting && !k.allocated()
+        jk.key(k).is::<accounting::Accounting>() && !k.allocated()
     };
     let accounting_total = keys.iter().filter(|k| replays_accounting(k)).count();
 

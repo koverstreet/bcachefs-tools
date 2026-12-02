@@ -25,7 +25,7 @@ use crate::btree::BtreeNodeType;
 use crate::c;
 use crate::debug::{params::{inject_invalid_keys, journal_seq_verify}, trace::events};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyType, Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef, Level,
+use crate::format::{Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef, Level,
     JsetEntryType, MetadataVersion};
 use crate::fs::FsFlag;
 use crate::init::{error::BkeyValidate, recovery::NotRw};
@@ -347,7 +347,7 @@ impl BtreeTrans<'_> {
          * they're deltas that accumulate.
          */
         let overwritten = paths.update_keys()
-            .filter(|(_, k)| k.k.key_type() != BkeyType::accounting)
+            .filter(|(_, k)| !k.is::<Accounting>())
             .any(|(i, k)| journal_overlay::check_or_overwrite(jk, g, i.btree_id(), i.level().into(), k.k.p, check));
         if overwritten {
             return true;
@@ -679,7 +679,7 @@ impl BtreeTrans<'_> {
              * fsck repairs accounting directly, not as a consequence of
              * another key changing: not derived, and not ours to drop.
              */
-            for_each_entry_key(i, |k| if k.k.key_type() == BkeyType::accounting {
+            for_each_entry_key(i, |k| if k.is::<Accounting>() {
                 Err(BchError::from(c::EINVAL))
             } else {
                 Ok(())

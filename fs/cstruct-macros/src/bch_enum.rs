@@ -5,8 +5,8 @@
 //!
 //!   #[arm_columns(..)]   columns, each a const fn of the enum, a variant's
 //!                        written #[COLUMN(..)]:
-//!     NAME: FLAGS          a set of #[flags] FLAGS, by its names - a key
-//!                          type's flags
+//!     NAME: FLAGS          a set of #[flags] FLAGS, by its names - a
+//!                          btree's flags
 //!     NAME: set(ENUM)      a set of ENUM's values, a u64 a bit each - a
 //!                          btree's key types
 //!     NAME: enum([closed,] K: REPR[, nr])
@@ -19,7 +19,7 @@
 //!                        named as their variants
 //!   NAME_arms!(cb [pre]) cb! { [pre] (name, value, [Type], [column]..), .. }:
 //!                        the variants as a list's rows, for what expands
-//!                        them - a table, xmacro_select
+//!                        them - a table
 //!
 //! An open enum's enum and value columns are Options, for the values no
 //! variant has, and its sets empty. A value is an integer literal or any
@@ -311,7 +311,7 @@ pub(crate) fn generate(e: &EnumDef, arms: &[Arm], columns: &Columns) -> TokenStr
 }
 
 /// NAME_arms!(cb [pre]): cb! { [pre] (name, value, [Type], [column]..), .. },
-/// an entry per arm - a list's form, so xmacro_select can select from it.
+/// an entry per arm - a list's form.
 pub(crate) fn entries(name: &Ident, arms: &[Arm]) -> TokenStream {
     let macro_name = format_ident!("{name}_arms");
     let rows = arms.iter().map(|a| {

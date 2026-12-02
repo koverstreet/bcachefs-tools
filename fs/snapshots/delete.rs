@@ -55,7 +55,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, BkeySC, POS_MIN, Typed};
+use crate::btree::bkey::{pos, spos, AnyValTyped, BkeySC, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
     UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -1177,7 +1177,7 @@ fn fix_child_of_deleted_snapshot(
     let fs = t.fs();
     let id = k.k.p.offset as u32;
 
-    let Typed::snapshot(k) = k.typed() else { return Ok(()) };
+    let AnyValTyped::snapshot(k) = k.typed() else { return Ok(()) };
 
     if live_child_of(deleted, id).is_some() {
         return Ok(());

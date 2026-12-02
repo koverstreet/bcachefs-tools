@@ -11,8 +11,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 
 use bcachefs_kernel::{btree, POS_MIN};
-use bcachefs_kernel::btree::{bkey::{AllTypes, AnyKey, BkeyP, BkeyS, FamilyVal}, read::BsetHolder};
-use bcachefs_kernel::data::inline_data::InlineDataMut;
+use bcachefs_kernel::btree::{bkey::{AnyKey, AnyKeyS, BkeyP, BkeyS}, read::BsetHolder};
+use bcachefs_kernel::data::inline_data::{Inline, InlineDataMut};
 use bcachefs_kernel::posix::dirent_format::{Dirent, RawNames};
 use bcachefs_kernel::data::ptrs::Ptrs;
 use bcachefs_kernel::data::extents_format::{ExtentPtr, InlineDataCsum};
@@ -181,7 +181,7 @@ const MEMBER_INVALID: u8 = members_format::MEMBER_INVALID as u8;
 /// device index and set every other pointer's device to `MEMBER_INVALID`.
 /// Returns whether it changed anything. The surviving replica is the one the
 /// dump actually wrote, and the only one the read path will consider.
-fn derep(fs: &Fs, k: BkeyS<'_, FamilyVal<AllTypes, Unvalidated>>) -> bool {
+fn derep(fs: &Fs, k: AnyKeyS<'_, Unvalidated>) -> bool {
     let Some(mut k) = k.arm::<Ptrs>() else { return false };
     let min_dev = k.ptrs(fs)
         .map(|p| p.dev())
@@ -204,14 +204,14 @@ fn derep(fs: &Fs, k: BkeyS<'_, FamilyVal<AllTypes, Unvalidated>>) -> bool {
 /// filenames). Called for every key in both btree nodes and journal entries, so
 /// de-replication reaches the btree_root pointers carried in the journal as well
 /// as the interior/leaf pointers in btree nodes. Returns whether it modified.
-fn sanitize_val(fs: &Fs, mut k: BkeyS<'_, FamilyVal<AllTypes, Unvalidated>>, opts: SanitizeOpts) -> bool {
+fn sanitize_val(fs: &Fs, mut k: AnyKeyS<'_, Unvalidated>, opts: SanitizeOpts) -> bool {
     const BTREE_PTR:            BkeyType = BkeyType::btree_ptr;
     const BTREE_PTR_V2:         BkeyType = BkeyType::btree_ptr_v2;
     const DIRENT:               BkeyType = BkeyType::dirent;
 
     match k.k.key_type() {
         BTREE_PTR | BTREE_PTR_V2 if opts.single_replica => derep(fs, k),
-        _ if opts.sanitize && k.k.extent_is_inline_data() => {
+        _ if opts.sanitize && k.is::<Inline>() => {
             if let Some(d) = InlineDataMut::of(k.as_s()) {
                 d.data.fill(0);
                 // zeroed, so no checksum: else every read of it fails

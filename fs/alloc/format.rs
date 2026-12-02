@@ -8,6 +8,7 @@ use crate::types::{Le8, Le64};
 use cstruct_macros::{bitfield, grown, sized_val, whole, xmacro, BitfieldMembers, MaybeZeroable,
     Plain, TypeInfo};
 
+#[sum_refinements::summand]
 #[whole(tail = data: [u8], bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
@@ -31,6 +32,7 @@ xmacro! {
     }
 }
 
+#[sum_refinements::summand]
 #[whole(tail = data: [u8], bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
@@ -54,6 +56,7 @@ xmacro! {
     }
 }
 
+#[sum_refinements::summand]
 #[whole(tail = data: [u8], bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
@@ -99,6 +102,7 @@ pub struct AllocV3Flags {
  *     bucket can't be reused until this seq is flushed to disk.
  *     0 means no journal delay needed (noflush/fast discard path).
  */
+#[sum_refinements::summand]
 #[grown(from = journal_seq_empty, bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
@@ -138,6 +142,7 @@ pub struct AllocV4Flags {
 }
 
 #[repr(C, align(8))]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo)]
 pub struct BucketGens {

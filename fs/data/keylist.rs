@@ -10,7 +10,7 @@
 //! at the top, in room reserve() made, by push_with() - which checks what's
 //! appended to it against the room. Its walks are the List's.
 
-use crate::btree::{bkey::{AllTypes, BkeyI, BkeySC, BkeyV, FamilyVal, BKEY_U64S}, iter::{NoRoom, TransBkey}};
+use crate::btree::{bkey::{AnyVal, BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::{NoRoom, TransBkey}};
 use crate::format::Bkey;
 use crate::data_structures::{dst_room::{Cursor, DstRoom, Storage}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
@@ -26,7 +26,7 @@ pub struct Keylist<const N: usize>(List<BkeyI, Validated, Exact, InlineVec<u64, 
 
 /// A keylist's key, to edit where it is.
 pub type KeylistKey<'a, const N: usize> =
-    TransBkey<'a, 'a, FamilyVal<AllTypes>, ListElem<'a, BkeyI, Exact, InlineVec<u64, N>>>;
+    TransBkey<'a, 'a, AnyVal, ListElem<'a, BkeyI, Exact, InlineVec<u64, N>>>;
 
 impl<const N: usize> Keylist<N> {
     pub fn new() -> Self {

@@ -19,6 +19,7 @@ use cstruct_macros::{whole, MaybeZeroable, Plain, TypeInfo};
  * for "what happened": the sb section counts per-filesystem, damage
  * keys count per-inode.
  */
+#[sum_refinements::summand]
 #[whole(tail = entries: [SbFieldErrorEntryV2], bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]

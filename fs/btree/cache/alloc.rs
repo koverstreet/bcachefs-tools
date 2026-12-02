@@ -6,6 +6,7 @@ use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC};
+use sum_refinements::Form;
 use crate::btree::cache::bufs::cache_node_struct_alloc;
 use crate::btree::cache::reclaim::ReclaimFlags;
 use crate::btree::cache::{cached_node, BtreeCacheGuard, BtreeNodeCacheState as State, BtreeNodeList,
@@ -17,7 +18,7 @@ use crate::btree::read::{btree_node_wait_on_read, btree_node_wait_on_write, node
     ReadInFlightNode};
 use crate::btree::write::{node_write, BtreeWriteFlags};
 use crate::c;
-use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
+use crate::data::{extents_format::BKEY_BTREE_PTR_U64s_MAX, ptrs::BtreePtrs};
 use crate::data_structures::list::Walk;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -351,7 +352,7 @@ impl BtreeTrans<'_> {
 
         ebug_assert!(path.is_none_or(|p| level.parent() == paths[p].level()));
 
-        if unlikely(!k.k.is_btree_ptr()) {
+        if unlikely(!k.is::<BtreePtrs>()) {
             let mut msg = fs.log().msg();
             prt!(msg, "attempting to get btree node with non-btree key ");
             bkey_val_to_text(&mut msg, Some(fs), BkeySC::from(k));

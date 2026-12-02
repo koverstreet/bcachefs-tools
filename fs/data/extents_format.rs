@@ -278,6 +278,7 @@ pub struct bch_extent_entry {
     pub _data: [u64; 0],
 }
 
+#[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
 #[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
@@ -287,6 +288,7 @@ pub struct BtreePtr {
     pub start: [u64; 0],
 }
 
+#[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
 #[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
@@ -309,6 +311,8 @@ pub struct BtreePtrV2Flags {
     __:             u15,
 }
 
+#[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, ExtentVal, AllocationVal, DataVal,
+                           UserDataVal)]
 #[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
@@ -360,6 +364,7 @@ pub const BKEY_BTREE_PTR_VAL_U64s_MAX: usize =
 pub const BKEY_BTREE_PTR_U64s_MAX: usize = BKEY_U64s + BKEY_BTREE_PTR_VAL_U64s_MAX;
 
 #[repr(C, align(8))]
+#[sum_refinements::summand(ExtentVal, AllocationVal, UserDataVal)]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Reservation {
@@ -370,6 +375,7 @@ pub struct Reservation {
     pub pad: [u8; 3],
 }
 
+#[sum_refinements::summand(InlineVal, InlineValMut, ExtentVal, AllocationVal, DataVal, UserDataVal)]
 #[whole(tail = data: [u8], bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
@@ -403,6 +409,7 @@ impl InlineDataCsum {
     pub const POISONED: u8 = 1 << 0;
 }
 
+#[sum_refinements::summand(InlineVal, InlineValMut, ExtentVal, AllocationVal, DataVal, UserDataVal)]
 #[whole(tail = data: [u8], bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]

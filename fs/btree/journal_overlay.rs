@@ -44,6 +44,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU64, AtomicUsize};
 use crate::alloc::accounting;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, SPOS_MAX};
+use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{polonius_key, BtreeTrans, TransAttempt};
 use crate::btree::node::{iter::KeyIter, BtreeNode};
@@ -51,7 +52,7 @@ use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::data::extents_format::BtreePtrV2;
 use crate::data_structures::gap_buffer::GapBuffer;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef, Level};
+use crate::format::{Bkey, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef, Level};
 use crate::fs::{btree_id_is_alloc, Fs, FsFlag};
 use crate::init::recovery::NotRw;
 use crate::journal::{journal::JournalRewindRange, read::JournalEntries};
@@ -601,7 +602,7 @@ pub(crate) fn key_deleted_in_journal(t: &TransAttempt<'_, '_>, btree: Btree, lev
     }
 
     let k = jk.key(k);
-    k.k.p == pos && k.k.key_type() == BkeyType::deleted
+    k.k.p == pos && k.is::<Deleted>()
 }
 
 /// The key at @pos overwritten, if the journal has one that isn't - or with
@@ -654,8 +655,7 @@ fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, k: KeyBox) -> R
 
     if let Some(o) = keys.get_mut(idx).filter(|o| jk.key_cmp(&n, o).is_eq()) {
         let ok = jk.key(o);
-        let accounting = jk.key(&n).k.key_type() == BkeyType::accounting &&
-            ok.k.key_type() == BkeyType::accounting;
+        let accounting = jk.key(&n).is::<accounting::Accounting>() && ok.is::<accounting::Accounting>();
 
         if !(accounting && !o.allocated()) {
             if accounting {
@@ -877,7 +877,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
             };
 
             self.pos = k.k.p;
-            if k.k.key_type() != BkeyType::deleted {
+            if !k.is::<Deleted>() {
                 return Some(unsafe { polonius_key(k) });
             }
             self.advance();
@@ -919,7 +919,7 @@ fn sort_dedup(jk: &JournalKeys, keys: &mut GapBuffer<journal_key>) {
 
     let mut dst = 0;
     for src in 0..s.len() {
-        let accounting = jk.key(&s[src]).k.key_type() == BkeyType::accounting;
+        let accounting = jk.key(&s[src]).is::<accounting::Accounting>();
         if !accounting && src + 1 < s.len() && jk.key_cmp(&s[src], &s[src + 1]).is_eq() {
             continue;
         }

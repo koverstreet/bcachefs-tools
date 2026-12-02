@@ -49,6 +49,7 @@ use cstruct_macros::{bch_enum, counters, tagged_union, whole, MaybeZeroable, Pla
  * updates from journal replay to be lost.
  */
 
+#[sum_refinements::summand]
 #[whole(tail = d: [u64], bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]

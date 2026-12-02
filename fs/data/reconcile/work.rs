@@ -56,6 +56,7 @@ use crate::alloc::accounting;
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::backpointers::backpointer_get_key;
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
+use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags,
                          CommitFlags, TransAttempt};
@@ -72,7 +73,7 @@ use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::opts::InodeOpts;
 use crate::data::ec::repair::{stripe_repair, StripeRepair};
 use crate::data::moving::{key_sectors, IoMark, MoveStats, MovingCtxt};
-use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data::ptrs::{BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::data::reconcile::plan::{move_err_parks, park, pending_mod, plan, ParkReason, Plan};
 use crate::data::reconcile::scan::ScanCookie;
@@ -98,7 +99,7 @@ use crate::util::vstructs::Validated;
 use core::cell::Cell;
 use core::ops::ControlFlow;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, Backpointer};
+use crate::format::{Bpos, Btree, MetadataVersion, Backpointer, Set};
 
 /// A scan reconcile's asked for - of what, and for a device's or an
 /// inode's, which.
@@ -250,7 +251,7 @@ impl WorkBuf {
 
                 // leftover scan cookies from rebalance, from before the
                 // reconcile upgrade
-                if k.k.key_type() != BkeyType::set {
+                if !k.is::<Set>() {
                     return Ok(ControlFlow::Continue(()));
                 }
 
@@ -484,10 +485,10 @@ impl<'a, 'f> Walker<'a, 'f> {
            k: BkeySC<'_>, read_dev: Option<u32>) -> Result<Moved, BchError>
     {
         let ctxt = self.ctxt;
-        if k.k.key_type() == BkeyType::stripe {
+        if k.is::<Stripe>() {
             return reconcile_stripe(ctxt, t, k, Some(&mut self.retry)).map(|()| None);
         }
-        if !k.k.extent_is_direct_data() {
+        if !k.is::<PtrsMut>() {
             return Ok(None);
         }
 

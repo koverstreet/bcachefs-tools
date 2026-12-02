@@ -8,22 +8,23 @@
 use crate::fsck_err;
 use crate::alloc::disk_groups::Target;
 use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, BkeyVal};
+use sum_refinements::Form;
 use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::ec::format::Stripe;
 use crate::data::compress::bch_compression_opt;
-use crate::data::extents_format::ExtentPtr;
+use crate::data::{extents_format::ExtentPtr, reflink_format::ReflinkV};
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::init::dev::DevsMask;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::durability::BkeyVDurability;
-use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
+use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
 use crate::data::reconcile::trigger::{extent_reconcile_to_text, BkeyVReconcile,
     PerSnapshotIoOpts, SetNeedsReconcileCtx};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{CompressionType, BkeyType, MetadataVersion, REPLICAS_MAX, Bkey, CsumType};
+use crate::format::{CompressionType, MetadataVersion, REPLICAS_MAX, CsumType};
 use crate::fs::Fs;
 use crate::posix::inode_opts::get_io_opts;
 use crate::os::kernel::unlikely;
@@ -38,8 +39,8 @@ pub(crate) fn rb_bit(o: ReconcileOpt) -> u8 {
 /// Whether a key should carry @r: while it has work - and a reflink_v while
 /// it has any option its inode set, as it has no inode to take them from
 /// after. bkey_should_have_rb_opts().
-fn should_have_rb_opts(k: &Bkey, r: &ExtentReconcile) -> bool {
-    if k.key_type() == BkeyType::reflink_v {
+fn should_have_rb_opts(k: &impl BkeyV, r: &ExtentReconcile) -> bool {
+    if k.is::<ReflinkV>() {
         macro_rules! any_from_inode {
             ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { false $(|| r.[<$name _from_inode>]() != 0)* } };
         }
@@ -67,7 +68,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
 {
     use crate::data::reconcile::format::ReconcileOpt as o;
     let fs = t.fs();
-    let btree = k.k.is_btree_ptr();
+    let btree = k.is::<BtreePtrs>();
 
     if btree && fs.request_incompat_feature(MetadataVersion::reconcile).is_err() {
         return Ok(None);
@@ -79,7 +80,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
     let poisoned = k.poisoned(fs);
     let compression_type = bch_compression_opt::to_type(r.background_compression(), fs);
     let csum_type = if opts.nocow == 0 { fs.data_checksum_type_rb(&r) } else { CsumType::none };
-    let stripe = k.k.key_type() == BkeyType::stripe;
+    let stripe = k.is::<Stripe>();
 
     let (mut incompressible, mut unwritten, mut ec) = (false, false, false);
     let (mut invalid, mut ec_redundancy) = (0u32, 0u32);
@@ -191,7 +192,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
         }
     }
 
-    let should_have = should_have_rb_opts(k.k, &r);
+    let should_have = should_have_rb_opts(&k, &r);
     let changed = invalid_devs != 0 || match old {
         Some(old) => !should_have || old.into_bits() != r.into_bits(),
         None      => should_have,
@@ -290,7 +291,7 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
     // btree node pointers follow the metadata options, so theirs is the
     // metadata cookie
     if scan_cookie_set(t, ReconcileScan::fs, fs_cookie)? ||
-        if k.k().is_btree_ptr() {
+        if k.is::<BtreePtrs>() {
             scan_cookie_set(t, ReconcileScan::metadata, None)?
         } else {
             scan_cookie_set(t, ReconcileScan::inum(k.k().p.inode), inum_cookie)?
@@ -347,7 +348,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
             new_needs_rb_allowed(t, s, &k, ctx, opt_change_cookie, old.as_ref(), &new, new_need_rb)?;
         }
 
-        let should_have = should_have_rb_opts(k.k(), &new);
+        let should_have = should_have_rb_opts(&k, &new);
         let r = k.extent_entries_mut_at(fs).find_map(|(at, e)| match e {
             ExtentEntryMut::reconcile(r) => Some((at, r)),
             _ => None,
@@ -370,7 +371,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
             });
         } else if unlikely(invalid_devs < 0) {
             let n = invalid_devs.unsigned_abs();
-            let sectors: u64 = if k.k().is_btree_ptr() { fs.btree_sectors().into() } else { k.k().size.into() };
+            let sectors: u64 = if k.is::<BtreePtrs>() { fs.btree_sectors().into() } else { k.k().size.into() };
             t.extra_disk_res_add(u64::from(n) * sectors, n);
 
             for _ in 0..n {

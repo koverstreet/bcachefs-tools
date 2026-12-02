@@ -191,6 +191,7 @@ dependencies = [
  "rustix 1.1.4",
  "scrypt",
  "sha2",
+ "sum-refinements",
  "twox-hash",
  "uuid",
  "zerocopy",

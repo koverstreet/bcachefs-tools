@@ -312,77 +312,33 @@ pub enum BkeyField {
     BKEY_NR_FIELDS,
 }
 
-#[bch_enum(flags)]
-#[repr(u32)]
-pub enum BkeyTypeFlags {
-    /*
-     * Free to be used in more btrees than list it - deleted, whiteouts,
-     * error, cookie, set: in one that doesn't, it's invalid at commit, not
-     * on read
-     */
-    generic     = 1 << 0,
-    /* Its value has pointers - extent entries: bch2_bkey_ptrs_c()'s types */
-    ptrs        = 1 << 1,
-    /* An extents btree may hold it - deleted, and what each #[holds] */
-    extent      = 1 << 2,
-    /* An indirect extent - refcounted, in the reflink btree: what a reflink_p points to */
-    indirect    = 1 << 3,
-    /*
-     * Its pointers can be edited in place - its extent entries run to the
-     * value's end, so entries can be inserted and dropped: not a stripe's,
-     * whose checksums and block counts follow them
-     */
-    ptrs_mut    = 1 << 4,
-    /* A btree node pointer: a key above the leaves, or a btree root's */
-    btree_ptr   = 1 << 5,
-    /* Counted in its inode's i_sectors */
-    allocation  = 1 << 6,
-    /* Data a file reads: pointers to it, the data inline, or a reflink_p to it */
-    data        = 1 << 7,
-    /* A file's data in the extents btree, not through a reflink_p */
-    user_data   = 1 << 8,
-    /* The data itself, inline in the value, direct or indirect */
-    inline_data = 1 << 9,
-    /* An inode, of any version */
-    inode       = 1 << 10,
-}
-
 #[bch_enum(open)]
 #[nr]
-#[arm_columns(flags: BkeyTypeFlags)]
 #[repr(u32)]
 pub enum BkeyType {
     /// Transient during btree updates; inserting a deleted key removes any
     /// existing key at that position. Stripped during btree node writes.
-    #[flags(extent, generic)]
     deleted(crate::format::Deleted) = 0,
     /// Blocks visibility of ancestor snapshot versions of a key
-    #[flags(extent, generic)]
     whiteout(crate::format::Whiteout) = 1,
     /// Marks an extent as containing unrecoverable errors: a read of it
     /// fails, as the data was lost with a failed device; a write over it
     /// replaces it
-    #[flags(extent, allocation, generic)]
     error(crate::format::Error) = 2,
     /// Used by reconcile to track option changes via incrementing version
     /// numbers in the reconcile_scan btree
-    #[flags(extent, generic)]
     cookie(crate::format::Cookie) = 3,
     /// Whiteout for hash table btrees (dirents, xattrs) that preserves hash
     /// chain integrity
     hash_whiteout(crate::format::HashWhiteout) = 4,
     /// Btree node pointer (v1, legacy)
-    #[flags(ptrs, ptrs_mut, btree_ptr)]
     btree_ptr(crate::data::extents_format::BtreePtr) = 5,
     /// File data extent with device pointers, checksums, and optional
     /// compression metadata
-    #[flags(ptrs, ptrs_mut, extent, allocation, data, user_data)]
     extent(crate::data::extents_format::Extent) = 6,
     /// Disk space reservation for a file region
-    #[flags(extent, allocation, user_data)]
     reservation(crate::data::extents_format::Reservation) = 7,
     /// Inode metadata (v1, legacy)
-    #[flags(inode)]
     inode(crate::posix::inode_format::Inode) = 8,
     /// Tracks generation numbers for deleted inodes
     inode_generation(crate::posix::inode_format::InodeGeneration) = 9,
@@ -395,24 +351,18 @@ pub enum BkeyType {
     /// Quota counters for a user, group, or project
     quota(crate::posix::quota_format::Quota) = 13,
     /// Erasure code stripe metadata with parity pointers
-    #[flags(ptrs)]
     stripe(crate::data::ec::format::Stripe) = 14,
     /// Pointer from the extents btree to an indirect extent in the reflink
     /// btree
-    #[flags(extent, allocation, data)]
     reflink_p(crate::data::reflink_format::ReflinkP) = 15,
     /// Indirect extent with refcount in the reflink btree
-    #[flags(ptrs, ptrs_mut, extent, indirect, allocation, data)]
     reflink_v(crate::data::reflink_format::ReflinkV) = 16,
     /// Small file data stored inline in the btree
-    #[flags(extent, allocation, data, user_data, inline_data)]
     inline_data(crate::data::extents_format::InlineData) = 17,
     /// Btree node pointer (v2) with sequence number and min_key for more
     /// efficient traversal
-    #[flags(ptrs, ptrs_mut, btree_ptr)]
     btree_ptr_v2(crate::data::extents_format::BtreePtrV2) = 18,
     /// Reflinked inline data with refcount
-    #[flags(extent, indirect, allocation, data, inline_data)]
     indirect_inline_data(crate::data::reflink_format::IndirectInlineData) = 19,
     /// Bucket allocation metadata (v2, legacy)
     alloc_v2(crate::alloc::format::AllocV2) = 20,
@@ -421,12 +371,10 @@ pub enum BkeyType {
     /// Snapshot tree node with parent, children, and subvolume references
     snapshot(crate::snapshots::format::Snapshot) = 22,
     /// Inode metadata (v2) with journal sequence number
-    #[flags(inode)]
     inode_v2(crate::posix::inode_format::InodeV2) = 23,
     /// Bucket allocation metadata (v3, legacy)
     alloc_v3(crate::alloc::format::AllocV3) = 24,
     /// Empty value; presence of the key is the information
-    #[flags(extent, generic)]
     set(crate::format::Set) = 25,
     /// LRU tracking entry for cache eviction
     lru(crate::alloc::lru_format::Lru) = 26,
@@ -435,7 +383,6 @@ pub enum BkeyType {
     /// Reverse pointer from a bucket back to the extent referencing it
     backpointer(crate::format::Backpointer) = 28,
     /// Inode metadata (v3, current) with compact encoding
-    #[flags(inode)]
     inode_v3(crate::posix::inode_format::InodeV3) = 29,
     /// Packed bucket generation numbers (256 per key)
     bucket_gens(crate::alloc::format::BucketGens) = 30,
@@ -451,7 +398,6 @@ pub enum BkeyType {
     inode_alloc_cursor(crate::posix::inode_format::InodeAllocCursor) = 35,
     /// Whiteout specific to the extents btree, blocking visibility of
     /// ancestor snapshot extent versions
-    #[flags(extent)]
     extent_whiteout(crate::format::ExtentWhiteout) = 36,
     /// Logged stripe creation/update operation for crash recovery
     logged_op_stripe_update(crate::posix::logged_ops_format::LoggedOpStripeUpdate) = 37,
@@ -461,14 +407,13 @@ pub enum BkeyType {
     /// Logged propagation of inode io options to ancestor snapshot versions
     logged_op_inode_opt_propagate(crate::posix::logged_ops_format::LoggedOpInodeOptPropagate) = 39,
     /// Small file data stored inline in the btree, with its own checksum
-    #[flags(extent, allocation, data, user_data, inline_data)]
     inline_data_v2(crate::data::extents_format::InlineDataV2) = 40,
     /// Reflinked inline data with refcount and its own checksum
-    #[flags(extent, indirect, allocation, data, inline_data)]
     indirect_inline_data_v2(crate::data::reflink_format::IndirectInlineDataV2) = 41,
 }
 
 #[repr(C)]
+#[sum_refinements::summand(ExtentVal, GenericVal)]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Deleted {
@@ -476,6 +421,7 @@ pub struct Deleted {
 }
 
 #[repr(C)]
+#[sum_refinements::summand(ExtentVal, GenericVal)]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Whiteout {
@@ -483,12 +429,14 @@ pub struct Whiteout {
 }
 
 #[repr(C)]
+#[sum_refinements::summand(ExtentVal)]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct ExtentWhiteout {
     pub v: Val,
 }
 
+#[sum_refinements::summand(ExtentVal, AllocationVal, GenericVal)]
 #[grown(from = err, bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
@@ -535,6 +483,7 @@ pub enum ErrorKeyReason {
 }
 
 #[repr(C)]
+#[sum_refinements::summand(ExtentVal, GenericVal)]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Cookie {
@@ -543,6 +492,7 @@ pub struct Cookie {
 }
 
 #[repr(C)]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct HashWhiteout {
@@ -550,6 +500,7 @@ pub struct HashWhiteout {
 }
 
 #[repr(C)]
+#[sum_refinements::summand(ExtentVal, GenericVal)]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Set {
@@ -565,6 +516,7 @@ pub struct Csum {
 }
 
 #[repr(C, align(8))]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Backpointer {

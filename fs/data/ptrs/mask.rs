@@ -24,7 +24,6 @@
 //! key. Those two are where correctness is the caller's.
 
 use super::*;
-use crate::btree::bkey::BkeyFamily;
 use core::marker::PhantomData;
 use core::ops::{BitAnd, BitOr, BitOrAssign};
 use crate::data::extents_format::ExtentPtr;
@@ -91,13 +90,13 @@ pub struct Branded<'id, K> {
 
 /// @f, with @k branded: its masks can only be used with it, and @f's result
 /// can't keep them.
-pub fn brand<K: BkeyV<V: PtrsBkey>, R>(k: K, f: impl for<'id> FnOnce(Branded<'id, K>) -> R) -> R {
+pub fn brand<K: BkeyV<Holds: PtrsBkey>, R>(k: K, f: impl for<'id> FnOnce(Branded<'id, K>) -> R) -> R {
     f(Branded { k, brand: Brand(PhantomData) })
 }
 
-impl<'id, K: BkeyV<V: PtrsBkey>> Branded<'id, K> {
+impl<'id, K: BkeyV<Holds: PtrsBkey>> Branded<'id, K> {
     /// The key, to read: masks aren't made from it, so it carries no brand.
-    pub fn key(&self) -> BkeySC<'_, K::V> {
+    pub fn key(&self) -> BkeySC<'_, K::Holds> {
         self.k.as_sc()
     }
 
@@ -136,7 +135,7 @@ impl<'id, K: BkeyV<V: PtrsBkey>> Branded<'id, K> {
     /// @m, of this key's pointers, as @new's: for each, the first of @new's
     /// that ptrs_match() it - the same data, wherever each extent now starts
     /// - and none if @new hasn't kept it.
-    pub fn remap<'n, N: BkeyV<V: PtrsBkey>>(&self, fs: &Fs, m: PtrMask<'id>, new: &Branded<'n, N>) -> PtrMask<'n> {
+    pub fn remap<'n, N: BkeyV<Holds: PtrsBkey>>(&self, fs: &Fs, m: PtrMask<'id>, new: &Branded<'n, N>) -> PtrMask<'n> {
         let (ok, nk) = (self.k.k(), new.k.k());
         let bits = self.k.ptrs_decoded(fs).take(16).enumerate()
             .filter(|(i, _)| m.contains(*i))
@@ -168,7 +167,7 @@ impl<'id, K: BkeyV<V: PtrsBkey>> Branded<'id, K> {
 
     /// @copy, a copy of this key, branded as it is: its pointers are the
     /// same, so are their indices.
-    pub fn adopt<T: BkeyV<V: PtrsBkey>>(&self, fs: &Fs, copy: T) -> Branded<'id, T> {
+    pub fn adopt<T: BkeyV<Holds: PtrsBkey>>(&self, fs: &Fs, copy: T) -> Branded<'id, T> {
         assert!(self.k.ptrs(fs).map(|p| (p.dev(), p.offset(), p.generation()))
                 .eq(copy.ptrs(fs).map(|p| (p.dev(), p.offset(), p.generation()))),
                 "adopting a copy of {} with other pointers: {}", self.k.to_text(fs), copy.to_text(fs));
@@ -177,7 +176,7 @@ impl<'id, K: BkeyV<V: PtrsBkey>> Branded<'id, K> {
 }
 
 /// The edits that keep the numbering.
-impl<'id, K: BkeyVMut<V: PtrsBkey>> Branded<'id, K> {
+impl<'id, K: BkeyVMut<Holds: PtrsBkey>> Branded<'id, K> {
     /// Its pointers, to edit in place - not to drop.
     pub fn ptrs_mut<'a>(&'a mut self, fs: &'a Fs) -> impl Iterator<Item = &'a mut ExtentPtr> + 'a {
         self.k.ptrs_mut(fs)
@@ -190,9 +189,9 @@ impl<'id, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'_, 't, V>> {
     /// Its entries, to drop a stripe_ptr from: a key with one has entries
     /// that can be edited.
     fn entries_mut(&mut self, fs: &Fs) -> TransBkey<'_, 't, PtrsMut> {
-        assert!(PtrsMut::contains(self.k.k()), "dropping a stripe_ptr of a key whose entries can't be: {}",
+        assert!(self.k.is::<PtrsMut>(), "dropping a stripe_ptr of a key whose entries can't be: {}",
                 self.k.to_text(fs));
-        self.k.reborrow().into_any().arm::<PtrsMut>().unwrap()
+        self.k.reborrow().arm::<PtrsMut>().unwrap()
     }
 
     pub fn drop_ec(&mut self, fs: &Fs, dev: u32) {

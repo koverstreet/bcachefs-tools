@@ -20,7 +20,7 @@ use crate::init::{dev::DevsMask, damage, error::id, recovery::btree_lost_data};
 use crate::opts::InodeOpts;
 use crate::data::extents::{Extents, ReadFlags};
 use crate::data::moving::{key_sectors, MoveStats, Moving, MovingCtxt};
-use crate::data::ptrs::{extents_match, BkeyVPtrs, Ptrs};
+use crate::data::ptrs::{extents_match, BkeyVPtrs, BtreePtrs, Ptrs};
 use crate::data::update_index::remap_bits;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
@@ -168,7 +168,7 @@ fn scrub_node<'s, 'f: 's>(fs: &'f Fs, nodes: &Scope<'s, Bad, waiter::Sync>, btre
                           k: BkeySC<'_>) -> Result<(), BchError>
 {
     // A v1 pointer carries nothing to check a replica against
-    if k.arm::<BtreePtrV2>().is_none() {
+    if !k.is::<BtreePtrV2>() {
         return Ok(());
     }
 
@@ -287,7 +287,7 @@ fn scrub_range(m: &Moving<'_>, jk: &JournalKeys, start: u64, end: u64) -> Option
          * every root before we run. If that ever changes, they
          * need checking here too.
          */
-        if k.k.is_btree_ptr() {
+        if k.is::<BtreePtrs>() {
             if let Err(e) = scrub_node(fs, &nodes, btree, level, k) {
                 move_ret = Err(e);
             }

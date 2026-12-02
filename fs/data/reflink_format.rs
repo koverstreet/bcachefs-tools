@@ -8,6 +8,7 @@ use crate::types::{Le32, Le64};
 use cstruct_macros::{bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 #[repr(C, align(8))]
+#[sum_refinements::summand(ExtentVal, AllocationVal, DataVal)]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct ReflinkP {
@@ -34,6 +35,8 @@ pub struct ReflinkPIdxFlags {
     __:                 u6,
 }
 
+#[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, IndirectVal, IndirectValMut,
+                           ExtentVal, AllocationVal, DataVal)]
 #[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
@@ -43,6 +46,8 @@ pub struct ReflinkV {
     pub start: [u64; 0],
 }
 
+#[sum_refinements::summand(IndirectVal, IndirectValMut, InlineVal, InlineValMut, ExtentVal, AllocationVal,
+                           DataVal)]
 #[whole(tail = data: [u8], bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
@@ -52,6 +57,8 @@ pub struct IndirectInlineData {
     pub data: [u8; 0],
 }
 
+#[sum_refinements::summand(IndirectVal, IndirectValMut, InlineVal, InlineValMut, ExtentVal, AllocationVal,
+                           DataVal)]
 #[whole(tail = data: [u8], bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]

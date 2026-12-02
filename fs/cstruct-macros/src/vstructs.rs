@@ -1192,9 +1192,6 @@ fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)
             // SAFETY: Plain, as #[grown] requires: no padding, any bytes a value
             unsafe impl crate::btree::bkey::BkeyWhole for #name {}
 
-            // SAFETY: every key is one of AllTypes'
-            unsafe impl crate::btree::bkey::InFamily<crate::btree::bkey::AllTypes> for #name {}
-
             // SAFETY: a BkeyWhole, its key whole
             unsafe impl crate::btree::bkey::MutBkey for #name<#vs::Validated> {
                 type Mut = #name;

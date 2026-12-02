@@ -1,53 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
-//! xmacro! and xmacro_select!: x-macro lists, and the rows of one with a token.
+//! xmacro!: x-macro lists.
 
 use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 
 use crate::cstruct::{parse_xmacro, split_commas, XEntry};
-
-/// xmacro_select!: NAME!(xmacro_select [TOKEN => cb]) - cb! handed the rows
-/// with TOKEN in them.
-pub(crate) fn select(input: TokenStream) -> Result<TokenStream, String> {
-    let mut input = TokenStream::from(input).into_iter();
-    let Some(TokenTree::Group(pre)) = input.next().filter(|t| matches!(t,
-        TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket)) else {
-        return Err("expected [TOKEN => cb] before the list".into());
-    };
-    let pre: Vec<TokenTree> = pre.stream().into_iter().collect();
-    let (token, cb) = match pre.as_slice() {
-        [TokenTree::Ident(token), TokenTree::Punct(eq), TokenTree::Punct(gt), cb @ ..]
-            if eq.as_char() == '=' && gt.as_char() == '>' && !cb.is_empty() => (token.clone(), cb),
-        _ => return Err("expected [TOKEN => cb] before the list".into()),
-    };
-    let (cb, args) = match cb {
-        [cb @ .., TokenTree::Group(g)] if g.delimiter() == Delimiter::Brace => (cb, g.stream()),
-        cb => (cb, TokenStream::new()),
-    };
-    let cb = cb.iter().cloned().collect::<TokenStream>();
-
-    let is_token = |t: &TokenTree| matches!(t, TokenTree::Ident(i) if *i == token);
-    let mut rows = Vec::new();
-    for t in input {
-        match t {
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
-                let set = g.stream().into_iter().find_map(|t| match t {
-                    TokenTree::Group(s) if s.delimiter() == Delimiter::Bracket => Some(s.stream()),
-                    _ => None,
-                });
-                if set.unwrap_or_else(|| g.stream()).into_iter().any(|t| is_token(&t)) {
-                    rows.push(g);
-                }
-            }
-            TokenTree::Punct(p) if p.as_char() == ',' => {}
-            t => return Err(format!("expected a list of (args) rows, found {t}")),
-        }
-    }
-    if rows.is_empty() {
-        return Err(format!("no row has {token}"));
-    }
-    Ok(quote!(#cb! { #args #(#rows),* }))
-}
 
 /// xmacro!'s expansion: NAME!(cb), which calls cb! with the list's rows.
 pub(crate) fn xmacro_expand(input: TokenStream) -> Result<TokenStream, String> {

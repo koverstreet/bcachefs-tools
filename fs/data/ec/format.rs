@@ -9,6 +9,7 @@ use cstruct_macros::{bitfield, whole, MaybeZeroable, Plain, TypeInfo, BitfieldMe
 use nestify::nest;
 
 nest! {
+    #[sum_refinements::summand(HasPtrs, HasPtrsEdit)]
     #[whole(tail = ptrs: [u8], bkey)]
     #[repr(C, align(8))]
     #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers, Plain, TypeInfo)]

@@ -37,6 +37,7 @@ bcachefs-shim = { path = "../os/linux_user/shim" }
 # ::pin_init paths.
 pin-init = { path = "../os/linux_user/shim/pin-init" }
 bcachefs-cstruct-macros = { path = "cstruct-macros" }
+sum-refinements = { path = "../sum_refinements" }
 bitfield-struct = "0.13"
 nestify = { git = "https://github.com/koverstreet/nestify.git", rev = "49f93fbf42c10d7bffe502f0e51287a0a4e767ad" }
 bitflags = "2.11"

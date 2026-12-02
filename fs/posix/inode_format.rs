@@ -9,6 +9,7 @@ use cstruct_macros::{bitfield, bch_enum, xmacro, whole, BitfieldMembers, MaybeZe
 pub const BLOCKDEV_INODE_MAX: u32 = 4096;
 pub const BCACHEFS_ROOT_INO: u32 = 4096;
 
+#[sum_refinements::summand(InodeVal, InodeValMut)]
 #[whole(tail = fields: [u8], bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo, BitfieldMembers)]
@@ -22,6 +23,7 @@ pub struct Inode {
     pub fields: [u8; 0],
 }
 
+#[sum_refinements::summand(InodeVal, InodeValMut)]
 #[whole(tail = fields: [u8], bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo, BitfieldMembers)]
@@ -36,6 +38,7 @@ pub struct InodeV2 {
     pub fields: [u8; 0],
 }
 
+#[sum_refinements::summand(InodeVal, InodeValMut)]
 #[whole(tail = fields: [u8], bkey)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
@@ -56,6 +59,7 @@ pub struct InodeV3 {
 pub const INODEv3_FIELDS_START_INITIAL: u32 = 6;
 
 #[repr(C, align(8))]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct InodeGeneration {
@@ -244,6 +248,7 @@ pub struct InodeV3BiFlags {
 }
 
 #[repr(C)]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct InodeAllocCursor {

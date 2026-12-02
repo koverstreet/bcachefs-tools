@@ -39,6 +39,7 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
 use crate::btree::bkey::*;
+use sum_refinements::{Form, Payload, SumRefinement};
 use crate::btree::bkey_buf::copy_key;
 use crate::btree::cache::btree_ptr_hash_val;
 use crate::btree::commit::CommitJournal;
@@ -64,7 +65,7 @@ use crate::os::kernel::unlikely;
 use crate::types::Le64;
 use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{plain_bytes_mut, State, Unvalidated, Validated};
+use crate::util::vstructs::{plain_bytes_mut, ArmRef, State, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
 
 /// One attempt at @trans: from one begin() to the next.
@@ -261,7 +262,7 @@ impl TransGuard<'_> {
 /// NoRoom. What changes its size is its: @C holds it, a room of its own or a
 /// List's entry, and its length is the key's. Typed, its value is a whole
 /// @V; untyped, any key.
-pub struct TransBkey<'a, 't, V: ?Sized = FamilyVal<AllTypes>, C = DstRoom<BkeyI, &'a mut [u64]>> {
+pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = DstRoom<BkeyI, &'a mut [u64]>> {
     cursor: C,
     t:    PhantomData<&'a mut TransAttempt<'a, 't>>,
     v:    PhantomData<*const V>,
@@ -735,8 +736,8 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// A fresh @K: bkey_init()ed header at `pos`, and `val_u64s` of zeroed
     /// value space - at least a @K's min_val_size.
-    pub fn bkey_alloc_init<K: BkeyTag + BkeyFamily>(&self, val_u64s: usize, pos: Bpos)
-        -> Result<TransBkey<'a, 't, K::In<Validated>>, BchError>
+    pub fn bkey_alloc_init<K: BkeyTag + SumRefinement<AnyVal>>(&self, val_u64s: usize, pos: Bpos)
+        -> Result<TransBkey<'a, 't, In<K, Validated>>, BchError>
     {
         assert!(val_u64s * size_of::<u64>() >= K::MIN_VAL_SIZE,
                 "{val_u64s} u64s of value, shorter than a {:?}'s {}", K::TYPE, K::MIN_VAL_SIZE);
@@ -746,7 +747,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         k.k_mut().u64s = (BKEY_U64S + val_u64s) as u8;
         k.k_mut().type_ = K::TYPE.0 as u8;
         k.k_mut().p = pos;
-        Ok(unsafe { k.arm_unchecked::<K>() })
+        Ok(unsafe { k.cast() })
     }
 
     /// A copy of @k, as long as it was, in a buffer of at least @min_bytes -
@@ -798,7 +799,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         -> Result<K, BchError>
     {
         let mut iter = BtreeIter::new(self, btree, pos, flags);
-        let k = iter.peek_slot_typed::<K>(self)?.untyped();
+        let k = iter.peek_slot_typed::<K>(self)?;
         Ok(K::val_copy_pad(k).expect("peek_slot_typed() checked the type"))
     }
 
@@ -807,7 +808,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         -> Result<BkeyI<K>, BchError>
     {
         let mut iter = BtreeIter::new(self, btree, pos, flags);
-        let k = iter.peek_slot_typed::<K>(self)?.untyped();
+        let k = iter.peek_slot_typed::<K>(self)?;
         Ok(BkeyI::from_key(k).expect("peek_slot_typed() checked the type"))
     }
 
@@ -1076,7 +1077,7 @@ impl<'a, 't, V: BkeyWhole> TransBkey<'a, 't, V> {
     }
 }
 
-impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, FamilyVal<AllTypes>, C> {
+impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, AnyVal, C> {
     /// @cursor's key: one outside the attempt's memory - a trigger's stand-in
     /// for the side of an update that has none, a keylist's, a copy's - to
     /// edit where it is.
@@ -1111,7 +1112,7 @@ impl<'a, 't> TransBkey<'a, 't> {
     /// # Safety
     /// It's of @V's type, and the buffer holds a whole BkeyI<@V>.
     pub(crate) unsafe fn whole_unchecked<V: BkeyWhole>(self) -> TransBkey<'a, 't, V> {
-        debug_assert!(self.k().key_type().is::<V>());
+        debug_assert!(self.is::<V>());
         debug_assert!(self.buf_u64s() as usize * size_of::<u64>() >= size_of::<BkeyI<V>>());
         unsafe { self.cast() }
     }
@@ -1119,26 +1120,29 @@ impl<'a, 't> TransBkey<'a, 't> {
 
 impl<'a, 't, V: ?Sized + ValidatedVal, C: KeyCursor> TransBkey<'a, 't, V, C> {
     /// Any key's, as it's queued: validated, as AsRef<BkeyI> reads it.
-    pub fn into_any(self) -> TransBkey<'a, 't, FamilyVal<AllTypes>, C> {
+    pub fn into_any(self) -> TransBkey<'a, 't, AnyVal, C> {
         TransBkey { cursor: self.cursor, t: PhantomData, v: PhantomData }
     }
 }
 
-/// A key in transaction memory, as a form of key like the others.
-impl<'a, 't, V: ?Sized + BkeyVal, C: KeyCursor> BkeyV for TransBkey<'a, 't, V, C> {
-    type V = V;
-    type As<W: ?Sized + BkeyVal + 'static> = TransBkey<'a, 't, W, C>;
+// A key in transaction memory, as a form of key like the others: types.rs'
+// key_form!, and its value in place, in its room's memory.
 
-    fn as_sc(&self) -> BkeySC<'_, V> {
-        BkeySC::from(self)
-    }
+impl<'a, V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<'a, W> for TransBkey<'a, '_, V> {
+    type Ref = &'a mut W;
 
-    unsafe fn arm_unchecked<K: BkeyFamily + ?Sized>(self) -> TransBkey<'a, 't, Narrowed<K, V>, C> {
-        self.cast()
+    unsafe fn into_payload(self) -> &'a mut W {
+        unsafe { BkeyS::<V>::cast_from(self.cursor.into_mut()) }.cast::<W>().into_v_mut()
     }
 }
 
-impl<V: ?Sized + BkeyVal, C: KeyCursor> BkeyVMut for TransBkey<'_, '_, V, C> {
+impl<V: ?Sized + BkeyVal + 'static, C: KeyCursor> BkeyV for TransBkey<'_, '_, V, C> {
+    fn as_sc(&self) -> BkeySC<'_, V> {
+        BkeySC::from(self)
+    }
+}
+
+impl<V: ?Sized + BkeyVal + 'static, C: KeyCursor> BkeyVMut for TransBkey<'_, '_, V, C> {
     fn as_s(&mut self) -> BkeyS<'_, V> {
         BkeyS::from(self)
     }

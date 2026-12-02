@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use super::*;
+use sum_refinements::Form;
 use crate::alloc::lru_format::Lru;
 use crate::format::{Bkey, BkeyType};
 use crate::posix::inode_format::InodeGeneration;
@@ -36,12 +37,12 @@ fn bkey_typed_short_values() {
     k.v.snapshot = Le32::new(5);
     k.k.set_val_bytes(16);
     match BkeySC::from(k.as_ref()).typed() {
-        Typed::subvolume(s) =>
+        AnyValTyped::subvolume(s) =>
             assert_eq!((s.v().snapshot.get(), s.v().fs_path_parent().get()), (5, 0)),
         _ => panic!("a subvolume"),
     }
     match k.as_ref().typed() {
-        Typed::subvolume(s) =>
+        AnyValTyped::subvolume(s) =>
             assert_eq!((s.v.snapshot.get(), s.v.fs_path_parent().get()), (5, 0)),
         _ => panic!("a subvolume"),
     }
@@ -50,7 +51,7 @@ fn bkey_typed_short_values() {
     g.v.bi_generation = Le32::new(3);
     assert_eq!(BkeySC::from(g.as_ref()).arm::<InodeGeneration>().map(|g| g.v().bi_generation.get()),
                Some(3));
-    assert!(matches!(g.as_ref().typed(), Typed::inode_generation(_)));
+    assert!(matches!(g.as_ref().typed(), AnyValTyped::inode_generation(_)));
 }
 
 /// A snapshot can't be had over fewer bytes than every snapshot has -
@@ -75,7 +76,7 @@ fn bkey_edit_short_value() {
     assert!(k.arm::<Snapshot>().is_none());
 
     let s = BkeyS::from(&mut *k);
-    let Typed::subvolume(mut s) = s.typed() else { panic!("a subvolume") };
+    let AnyValTyped::subvolume(mut s) = s.typed() else { panic!("a subvolume") };
     s.v_mut().snapshot = Le32::new(5);
 
     let mut full = BkeyI::<Subvolume>::new();

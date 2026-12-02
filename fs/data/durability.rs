@@ -15,6 +15,7 @@
 //! The counts are BkeyDurability's u8s, summed as C's are: wrapping.
 
 use crate::btree::bkey::{pos, AnyKeySC, BkeyV, BkeyVal};
+use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::data::ec::format::Stripe;
 use crate::data::extents::{BkeyDurability, ExtentPtrDecoded};
@@ -222,7 +223,7 @@ pub trait BkeyVDurability: BkeyV {
     /// (acct) and the least of it (min_durability, an evacuating device's
     /// none). Its stripes are looked up in @t.
     fn durability(&self, t: &TransAttempt<'_, '_>) -> Result<BkeyDurability, BchError>
-    where Self::V: BkeyVal<State = Validated>
+    where Self::Holds: BkeyVal<State = Validated>
     {
         let key = self.as_sc();
         if let Some(r) = reservation_durability(key.as_read()) {
@@ -302,7 +303,7 @@ pub trait BkeyVDurability: BkeyV {
     /// A btree node pointer's durability, total and online - each pointer's
     /// device counted, unlike a data key's, as often as it's pointed to:
     fn btree_ptr_durability(&self, fs: &Fs) -> BkeyDurability
-    where Self: BkeyV<V = BtreePtrs>
+    where Self: BkeyV<Holds = BtreePtrs>
     {
         let mut ret = BkeyDurability::default();
         let rcu = read_lock();
@@ -323,7 +324,7 @@ pub trait BkeyVDurability: BkeyV {
     /// Whether any of it can be read: a pointer not cached, to a device or
     /// with a stripe.
     fn can_read(&self, fs: &Fs) -> bool
-    where Self::V: BkeyVal<State = Validated>
+    where Self::Holds: BkeyVal<State = Validated>
     {
         self.as_sc().arm::<Ptrs>().is_some_and(|k| {
             k.ptrs_decoded(fs).any(|d| {

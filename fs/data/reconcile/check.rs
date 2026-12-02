@@ -22,6 +22,7 @@ use crate::alloc::backpointers::{backpointer_get_key, backpointers_match, bp_rec
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_backpointers::check_bp_exists;
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN};
+use sum_refinements::Form;
 use crate::btree::iter::{peek_parallel, BtreeIter, BtreeIterFlags, BtreeLevels,
                          CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -42,7 +43,7 @@ use crate::posix::inode_opts::get_io_opts;
 use crate::util::{log::LogLevel, vstructs::plain_bytes, Msg, Printbuf};
 use crate::{fsck_err, fsck_err_on, prt, SPOS_MAX};
 use core::mem::size_of;
-use crate::format::{Bpos, Btree, BkeyType, Backpointer, BTREE_MAX_DEPTH, Deleted};
+use crate::format::{Bpos, Btree, Backpointer, BTREE_MAX_DEPTH, Cookie, Deleted, Set};
 
 const NO_ENOSPC: CommitFlags = CommitFlags::NO_ENOSPC;
 
@@ -69,7 +70,7 @@ fn btrees_to_text(out: &mut Printbuf, want: Option<Btree>, set: u64) {
 fn fix_work_btree(t: &TransAttempt<'_, '_>, want: Option<Btree>, pos: Bpos,
                   (iter, k): WorkKey<'_, '_>) -> Result<(), BchError> {
     let should = Some(iter.btree()) == want;
-    let have = k.is_some_and(|k| k.k.key_type() == BkeyType::set);
+    let have = k.is_some_and(|k| k.is::<Set>());
 
     if should != have {
         t.bit_mod_buffered(iter.btree(), pos, should)?;
@@ -171,7 +172,7 @@ fn check_reconcile_work_one<'t>(t: &TransAttempt<'_, 't>, data_iter: &mut BtreeI
     }
 
     let [rb_w, rb_h, rb_p] = rb;
-    if rb_w.peek(t)?.is_some_and(|k| k.k.key_type() == BkeyType::cookie) {
+    if rb_w.peek(t)?.is_some_and(|k| k.is::<Cookie>()) {
         t.delete_at(rb_w, UpdateTriggerFlags::empty())?;
         t.commit_lazy(None, NO_ENOSPC)?;
     }
@@ -398,7 +399,7 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>
     let want = rb_bp(btree, level, k.into());
     let mut rb_iter = BtreeIter::new(t, Btree::reconcile_scan, bp_pos, BtreeIterFlags::INTENT);
     let bp_k = rb_iter.peek_slot(t)?.expect("a slot");
-    let is_bp = bp_k.k.key_type() == BkeyType::backpointer;
+    let is_bp = bp_k.is::<Backpointer>();
 
     if bp_k.arm::<Backpointer>().is_some_and(|bp| plain_bytes(bp.v()) == plain_bytes(&want)) {
         return Ok(());

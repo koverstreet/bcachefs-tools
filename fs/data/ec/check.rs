@@ -15,6 +15,7 @@
 
 use crate::alloc::{buckets::{bucket_to_u64, u64_to_bucket}, lru::{lru_check_set, LruId, LruPos}};
 use crate::btree::bkey::{pos, BkeySC, BkeyV, POS_MIN};
+use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
@@ -24,7 +25,7 @@ use crate::fs::Fs;
 use crate::sb::errors::FsckFlags;
 use crate::util::{rcu::read_lock, vstructs::Validated};
 use crate::{fsck_err, fsck_err_flags, fsck_err_on};
-use crate::format::{Bpos, Btree, BkeyType};
+use crate::format::{Bpos, Btree, Set};
 
 /// Bucket @bucket's reference to stripe @stripe, added or (!@set) dropped:
 /// its bucket_to_stripe entry, and its alloc key's stripe_refcount.
@@ -63,7 +64,7 @@ fn check_stripe_refs_one(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, last_flushed: 
 
         let mut iter = BtreeIter::new(t, Btree::bucket_to_stripe, pos(bucket_to_u64(bucket), idx),
                                       BtreeIterFlags::empty());
-        let missing = iter.peek_slot(t)?.expect("a slot always has a key").k.key_type() != BkeyType::set;
+        let missing = !iter.peek_slot(t)?.expect("a slot always has a key").is::<Set>();
         if fsck_err_on!(t, missing, stripe_to_missing_bucket_ref,
                         "stripe block {i} missing bucket ref\n{}", k.to_text(fs))? {
             bucket_stripe_ref_mod(t, bucket, idx, true)?;

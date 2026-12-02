@@ -38,7 +38,7 @@ use crate::btree::iter::{
 };
 use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags};
 use crate::posix::check::{self, InodeWalker, SnapshotsSeen};
-use crate::data::{ptrs::{self, Ptrs}, io_misc};
+use crate::data::{extents::Allocation, ptrs::{self, Ptrs}, io_misc};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::init::{damage, progress::Progress};
@@ -46,7 +46,7 @@ use crate::snapshots::snapshot;
 use crate::util::{alloc::Vec, Printbuf};
 use crate::{message, ratelimit, fsck_err_on, inode_fsck_err, prt};
 use crate::posix::namei;
-use crate::format::{Bpos, Btree, BkeyType, Bkey};
+use crate::format::{Bpos, Btree, BkeyType, Bkey, ExtentWhiteout, Whiteout};
 
 /// Where the last extent seen in a snapshot ended.
 struct ExtentEnd {
@@ -92,7 +92,7 @@ fn count_inode_sectors(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Re
                                   BtreeIterFlags::TRIM);
 
     iter.for_each_max_norestart(t, pos(inum, u64::MAX), |_, k| {
-        if k.k.extent_is_allocation() {
+        if k.is::<Allocation>() {
             sectors += k.k.size as u64;
         }
         Ok(core::ops::ControlFlow::<()>::Continue(()))
@@ -170,7 +170,7 @@ fn overwrite_extent<'a, 't>(
     mut old: TransBkey<'a, 't>,
     new:     BkeySC<'_>,
 ) -> Result<(), BchError> {
-    if old.k().key_type() == BkeyType::extent_whiteout {
+    if old.is::<ExtentWhiteout>() {
         old.k_mut().set_key_type(BkeyType::whiteout);
         t.update(iter, old, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
     } else {
@@ -238,8 +238,8 @@ fn overlapping_extents_found(
         return Err(fs.err(Errcode::internal_fsck_err));
     };
 
-    let k1_whiteout = k1.k.key_type() == BkeyType::extent_whiteout;
-    let k2_whiteout = k2.k.key_type() == BkeyType::extent_whiteout;
+    let k1_whiteout = k1.is::<ExtentWhiteout>();
+    let k2_whiteout = k2.is::<ExtentWhiteout>();
     let first = if k1_whiteout || k2_whiteout { k1_whiteout } else { pos1.snapshot >= pos2.p.snapshot };
 
     write!(buf, "\noverwriting {} extent", if first { "first" } else { "second" });
@@ -385,7 +385,7 @@ fn check_extent<'t>(
 
     st.w.walk(t, iter, k)?;
 
-    if k.k.key_type() != BkeyType::whiteout &&
+    if !k.is::<Whiteout>() &&
        check_overlapping_extents(t, &st.res, &mut st.s, &mut st.extent_ends, k)? {
         st.w.set_recalculate_sums();
     }
@@ -399,8 +399,8 @@ fn check_extent<'t>(
 
     let p          = k.k.p;
     let size       = k.k.size as u64;
-    let allocation = k.k.extent_is_allocation();
-    let whiteout   = k.k.key_type() == BkeyType::whiteout;
+    let allocation = k.is::<Allocation>();
+    let whiteout   = k.is::<Whiteout>();
 
     t.commit(Some(&st.res), CommitFlags::NO_ENOSPC)?;
 

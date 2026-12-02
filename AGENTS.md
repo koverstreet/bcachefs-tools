@@ -200,9 +200,10 @@ clean and make it easy to compare old vs new or revert.
   is its own types, and bindgen's bindings to the C it calls:
   `os/linux_user/shim`'s build script binds userspace's libraries,
   `os/linux_kernel/codegen.rs` the kernel's headers
-- Typed bkey dispatch is the key type union's, from the `BCH_BKEY_TYPES`
-  x-macro: `k.arm::<T>()` for one type, `NAME_match!` / `NAME_by_tag!` for
-  each (cstruct-macros' tagged_union.rs)
+- Typed bkey dispatch is sum_refinements': the key types are a sum, `AnyVal`,
+  from the `BkeyType` x-macro, and a key family a refinement of it by a trait
+  (`HasPtrs`, `InodeVal`): `k.arm::<T>()` narrows to a type or family,
+  `k.typed()` matches on each, and the trait's methods dispatch for you
 - Transaction restart handling uses `lockrestart_do` / `for_each`
   patterns that retry on restart errors
 

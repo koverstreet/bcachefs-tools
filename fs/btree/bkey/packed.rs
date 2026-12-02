@@ -4,8 +4,9 @@
 //! other forms.
 
 use core::cmp::Ordering;
-use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeyS, AnyKeySC, BKEY_U64S, BkeyFamily,
-    BkeyS, BkeySC, KeyState};
+use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S,
+    BkeyS, BkeySC, In, KeyState};
+use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
     KEY_FORMAT_CURRENT};
@@ -65,7 +66,7 @@ impl BkeyPHead {
 }
 
 /// Family @K's value in state @S.
-type KeyIn<S, K> = <K as BkeyFamily>::In<<S as KeyState>::Narrow>;
+type KeyIn<S, K> = In<K, <S as KeyState>::Narrow>;
 
 /// A packed key whose u64s don't hold it: short of its fields, or a value
 /// longer than a bkey_i's.
@@ -168,14 +169,15 @@ impl<S: KeyState> BkeyP<S> {
     }
 
     /// Its value, to edit, if the key is a @K - its header unpacked in @b's
-    /// format, for K::contains() - in the key's state: None if it isn't one,
-    /// or its u64s don't hold one.
-    pub fn arm_mut<K: BkeyFamily + ?Sized>(&mut self, b: &NodeMeta) -> Option<&mut KeyIn<S, K>>
+    /// format, for its type - in the key's state: None if it isn't one, or
+    /// its u64s don't hold one.
+    pub fn arm_mut<K>(&mut self, b: &NodeMeta) -> Option<&mut KeyIn<S, K>>
     where
+        K: ?Sized + SumRefinement<AnyVal<S::Narrow>>,
         KeyIn<S, K>: ArmRef,
     {
         let k = self.unpack(b).ok()?;
-        if !K::contains(&k) || !KeyIn::<S, K>::WRITABLE {
+        if !K::has(k.type_.into()) || !KeyIn::<S, K>::WRITABLE {
             return None;
         }
         let at = self.key_bytes(&b.format);

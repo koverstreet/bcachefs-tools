@@ -6,7 +6,7 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{types_with, BkeySC};
+use crate::btree::bkey::{AnyVal, BkeySC};
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::cache::{btree_pos_to_text, Bounce};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
@@ -15,19 +15,20 @@ use crate::c;
 use crate::data::checksum::csum_err_msg;
 use crate::data::extents::ReadFlags;
 use crate::data::extents_format::BtreePtrV2;
-use crate::data::inline_data::InlineDataRef;
+use crate::data::inline_data::{Inline, InlineDataRef};
 use crate::data::moving::{Moving, MovingIo};
 use crate::data::ptrs::BkeyVRead;
 use crate::data::update::dev_ptr_bit;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BKEY_PTRS_MAX, BkeyTypeFlags, Btree, BtreeNodeEntry};
+use crate::format::{btree_node, BKEY_PTRS_MAX, Btree, BtreeNodeEntry};
 use crate::fs::{Dev, Fs, WriteRef};
 use crate::os::{bio::{Bio, BioBox, BioSubmit, Buffer}, workqueue::Queue};
 use crate::prt;
 use crate::sb::members::{DevIoRef, DevReadRefKind};
 use crate::util::task::{spawn, waiter, Resumable, Resume};
 use crate::util::vstructs::{cast_plain, Head, Unvalidated};
+use sum_refinements::SumRefinement;
 use crate::util::{refcount::TryRefcount, Printbuf};
 
 fn replica_bset<H: BsetHolder + ?Sized>(fs: &Fs, buf: &[u8], written: usize, end: usize,
@@ -206,7 +207,7 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
     let good = r.good(read, &key, ", rewriting node");
     drop(r);
 
-    if key.level == 1 && key.btree.key_types() & types_with(BkeyTypeFlags::inline_data) != 0 {
+    if key.level == 1 && key.btree.key_types() & <Inline as SumRefinement<AnyVal>>::TAGS != 0 {
         let bad = inline_data_bad(fs, &key);
         io.stats().sectors_error_uncorrected.fetch_add(bad as i64, Relaxed);
     }
@@ -237,7 +238,7 @@ pub fn btree_node_scrub(m: &Moving<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
     -> Result<(), BchError>
 {
     // A v1 pointer carries nothing to check a replica against
-    if k.arm::<BtreePtrV2>().is_none() {
+    if !k.is::<BtreePtrV2>() {
         return Ok(());
     }
 

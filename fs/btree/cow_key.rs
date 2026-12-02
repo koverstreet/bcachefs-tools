@@ -10,7 +10,7 @@
 //! every repair before it.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BkeySC, BkeySCToText, BkeyWhole, MutBkey};
+use crate::btree::bkey::{BkeySC, BkeySCToText, BkeyWhole, In, MutBkey};
 use crate::btree::iter::{BtreeIter, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::errcode::BchError;
 use crate::format::Bpos;
@@ -20,7 +20,7 @@ use crate::util::vstructs::Validated;
 /// Key @k, of the type whose value is @K, at @iter.
 pub struct CowKey<'i, 'k, 'a, 't, K: BkeyWhole> {
     iter: &'i BtreeIter<'t>,
-    k:    BkeySC<'k, K::In<Validated>>,
+    k:    BkeySC<'k, In<K, Validated>>,
     /// The value as read, zero padded - until there's @u.
     v:    K,
     /// The key as it will be written, once anything has been repaired: its
@@ -30,7 +30,7 @@ pub struct CowKey<'i, 'k, 'a, 't, K: BkeyWhole> {
 
 impl<'i, 'k, 'a, 't, K: BkeyWhole> CowKey<'i, 'k, 'a, 't, K>
 where
-    K::In<Validated>: MutBkey<Mut = K>,
+    In<K, Validated>: MutBkey<Mut = K>,
 {
     /// None if @k isn't of type @K.
     pub fn new(iter: &'i BtreeIter<'t>, k: BkeySC<'k>) -> Option<Self> {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV};
+use sum_refinements::Form;
 use crate::btree::cache::{btree_id_level_to_text, btree_ptr_hash_val, cached_node, OwnedNode};
 use crate::btree::iter::{BtreeIterFlags, BtreeTrans};
 use crate::btree::locking::BtreeNodeLockedType;
@@ -222,7 +223,7 @@ impl BtreeTrans<'_> {
         btree_check_header(fs, locked);
 
         if unlikely(!btree_node_mem_ptr(fs, k).is_some_and(|p| core::ptr::eq(p, b))) &&
-            likely(!self.journal_replay_not_finished() && k.k.key_type() == BkeyType::btree_ptr_v2) {
+            likely(!self.journal_replay_not_finished() && k.is::<BtreePtrV2>()) {
             self.btree_node_mem_ptr_set(paths, idx, parent, b);
         }
 

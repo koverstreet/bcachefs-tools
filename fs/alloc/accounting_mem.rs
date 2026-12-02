@@ -380,7 +380,7 @@ fn accumulate_newer(ctx: &impl FsckErrCtx, fs: &Fs, jk: &JournalKeys, not_rw: &m
     let same_pos = |j: usize| j < keys.len() && jk.key_cmp(&keys[i], &keys[j]).is_eq();
 
     /* Not a key to add deltas into: the accounting keys after it are a run of their own */
-    if BkeySC::from(key(i)).arm::<Accounting>().is_none() {
+    if !key(i).is::<Accounting>() {
         return Ok(i + 1);
     }
 
@@ -392,7 +392,7 @@ fn accumulate_newer(ctx: &impl FsckErrCtx, fs: &Fs, jk: &JournalKeys, not_rw: &m
     let mut version = key(i).k.bversion;
     while same_pos(end) {
         let n = key(end);
-        if BkeySC::from(n).arm::<Accounting>().is_some() {
+        if n.is::<Accounting>() {
             if { n.k.bversion } <= version {
                 let mut buf = Printbuf::new();
                 write!(buf, "accounting keys with out of order versions:");
@@ -415,7 +415,7 @@ fn accumulate_newer(ctx: &impl FsckErrCtx, fs: &Fs, jk: &JournalKeys, not_rw: &m
     let k = jk.key_mut(not_rw, &keys[i]);
     for j in i + 1..end {
         let n = key(j);
-        if BkeySC::from(n).arm::<Accounting>().is_some() {
+        if n.is::<Accounting>() {
             accounting::accumulate(k, BkeySC::from(n));
             jk.mark_overwritten(j);
         }
@@ -454,7 +454,7 @@ fn read_walk(trans: &TransGuard<'_>, journal_keys: &JournalKeys, not_rw: &mut No
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
     iter.clear_flags(BtreeIterFlags::WITH_JOURNAL);
     iter.for_each(trans, |t, _, k| {
-        if k.arm::<Accounting>().is_none() {
+        if !k.is::<Accounting>() {
             return Ok(LoopFlow::Continue);
         }
 

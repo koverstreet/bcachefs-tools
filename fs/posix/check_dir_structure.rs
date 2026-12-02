@@ -152,7 +152,7 @@ fn check_subvol_path(t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchE
 
         parent_iter.set_pos(pos(0, parent as u64));
         match parent_iter.peek_slot(t)? {
-            Some(pk) if pk.arm::<Subvolume>().is_some() => {
+            Some(pk) if pk.is::<Subvolume>() => {
                 cur.set_key(pk);
             }
             _ => {

@@ -16,6 +16,7 @@
 //! Parity is util/raid.rs's, over a buffer's blocks as slices.
 
 use crate::btree::bkey::{BkeySC, BkeyV};
+use sum_refinements::Form;
 use crate::c;
 use crate::data::ec::format::Stripe;
 use crate::data::ec::head::StripeBlockMask;

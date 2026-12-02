@@ -39,7 +39,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, Tra
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::data::extents::Extents;
-use crate::data::extents_format::BtreePtrV2;
+use crate::data::extents_format::{BtreePtrV2, Extent};
 use crate::data::ptrs::{crc_is_compressed, extents_match, BkeyVPtrs, Ptrs};
 use crate::data::reflink::make_extent_indirect;
 use crate::data::reflink_format::ReflinkP;
@@ -92,7 +92,7 @@ pub struct BucketBitmap {
 
 fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_, '_>, k: BkeySC<'_>,
                                       last_flushed: &mut WbMaybeFlush) -> Result<(), BchError> {
-    if k.k.key_type() != BkeyType::backpointer {
+    if !k.is::<Backpointer>() {
         return Ok(());
     }
 
@@ -115,7 +115,7 @@ fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_, '_>, k: BkeySC<'_>,
     let mut alloc_iter = BtreeIter::new(t, Btree::alloc, bucket, BtreeIterFlags::empty());
     let alloc_k = alloc_iter.peek_slot(t)?.expect("a slot always has a key");
 
-    if alloc_k.k.key_type() != BkeyType::alloc_v4 {
+    if !alloc_k.is::<AllocV4>() {
         backpointers_maybe_flush(t, k, last_flushed.borrow())?;
 
         let p = alloc_iter.pos();
@@ -297,7 +297,7 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
     // a regular extent.
     //
     // Only valid for leaf extents; btree pointers can't be reflinked.
-    let is_extent = |k: BkeySC<'_, Ptrs>| k.k.key_type() == BkeyType::extent;
+    let is_extent = |k: BkeySC<'_, Ptrs>| k.is::<Extent>();
     if is_extent(extent) && is_extent(other_extent) {
         let (bp_sub, other_bp_sub) = {
             let rcu = read_lock();

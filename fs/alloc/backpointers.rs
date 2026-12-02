@@ -295,7 +295,7 @@ fn bucket_backpointer_mod_nowritebuffer(t: &TransAttempt<'_, '_>, orig_k: BkeySC
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
 
     let wrong = if insert {
-        k.k.key_type() != BkeyType::deleted
+        !k.is::<Deleted>()
     } else {
         k.arm::<Backpointer>().is_none_or(|found| !backpointers_match(found.v(), &bp.v))
     };

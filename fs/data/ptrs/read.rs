@@ -9,7 +9,7 @@
 //! device failed, or is offline, is read by reconstructing it from its
 //! stripe.
 
-use crate::format::{BkeyType, BKEY_PTRS_MAX, CsumType};
+use crate::format::{Error, BKEY_PTRS_MAX, CsumType};
 use crate::fs::Dev;
 use super::*;
 use crate::debug::params as debug_params;
@@ -257,7 +257,7 @@ fn ptr_better(fs: &Fs, p1: &ExtentPtrDecoded, mut l1: u64, p2: &ExtentPtrDecoded
 }
 
 /// Which replica of a key to read, in whichever form it's held, of any type.
-pub trait BkeyVRead: BkeyV<V: BkeyVal<State = Validated>> {
+pub trait BkeyVRead: BkeyV<Holds: BkeyVal<State = Validated>> {
     /// Which of its pointers to read - preferring @preferred_dev, and with
     /// BCH_READ_hard_require_read_device only it - against @failed, what
     /// failed reading it so far. None if there's nothing to read: it's
@@ -268,7 +268,7 @@ pub trait BkeyVRead: BkeyV<V: BkeyVal<State = Validated>> {
         use crate::errcode::Errcode as e;
         let key = self.as_sc();
 
-        if key.k.key_type() == BkeyType::error {
+        if key.is::<Error>() {
             return fs.throw(e::key_type_error);
         }
 
@@ -352,7 +352,7 @@ pub trait BkeyVRead: BkeyV<V: BkeyVal<State = Validated>> {
             return Ok(Some(p));
         }
 
-        if !have_dirty_ptrs && !matches!(key.k.key_type(), BkeyType::btree_ptr | BkeyType::btree_ptr_v2) {
+        if !have_dirty_ptrs && !key.is::<BtreePtrs>() {
             return Ok(None);
         }
         if have_missing_devs || !have_dirty_ptrs {
@@ -369,4 +369,4 @@ pub trait BkeyVRead: BkeyV<V: BkeyVal<State = Validated>> {
     }
 }
 
-impl<K: BkeyV<V: BkeyVal<State = Validated>>> BkeyVRead for K {}
+impl<K: BkeyV<Holds: BkeyVal<State = Validated>>> BkeyVRead for K {}

@@ -1,5 +1,5 @@
 //! Keys with pointers - btree node pointers, extents, indirect extents,
-//! stripes: the key types flagged BkeyTypeFlags::ptrs. A key
+//! stripes: the key types whose value HasPtrs. A key
 //! narrows to one with arm::<Ptrs>() - BkeySC<'_, Ptrs> and the rest, the
 //! same keys with the other arms dropped. Two families, by what the entries
 //! are: PtrsMut's are a List the value ends in, which edits grow and shrink;
@@ -20,14 +20,15 @@
 //! masks of a key's pointers, ptrs/mask.rs's.
 
 use crate::alloc::disk_groups::Target;
-use crate::btree::bkey::{bkey_family, types_with, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, FamilyVal, InFamily, KeyState};
+use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, KeyState};
 use crate::btree::bkey_methods::SetError;
 use crate::btree::iter::{BtreeIter, KeyCursor, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::checksum::NONCE_EXTENT;
 use crate::data::extents::{BkeyVExtents, ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::errcode::BchError;
 use crate::data::ec::format::Stripe;
-use crate::data::extents_format::{ExtentCrc32, ExtentPtr, CRC32_NONCE_MAX,
+use crate::data::reflink_format::ReflinkV;
+use crate::data::extents_format::{BtreePtr, BtreePtrV2, Extent, ExtentCrc32, ExtentPtr, CRC32_NONCE_MAX,
     ExtentCrc128, ExtentCrc64, ExtentFlags, ExtentCrc64Bits,
     ExtentCrc128Bits, bch_extent_entry, extent_entry_type_at};
 use crate::init::dev::DevsList;
@@ -42,8 +43,9 @@ use crate::util::vstructs::{self, plain_bytes, plain_bytes_mut, Entries, EntryWa
                             Unvalidated, UnvalidatedWalk, Validated, VStructError, WalkState};
 use crate::data_structures::array_vec::ArrayVec;
 use core::mem::size_of;
-use crate::format::{Bversion, CompressionType, DataType, MemberState, Nonce, BkeyType, BkeyTypeFlags,
-    Csum, Bkey, CsumType, BkeyType_arms};
+use crate::format::{Bversion, CompressionType, DataType, MemberState, Nonce, BkeyType,
+    Csum, Bkey, CsumType};
+use sum_refinements::{sum_refinement, Form, Refines};
 
 mod edit;
 mod read;
@@ -194,32 +196,23 @@ impl<'a, S: EntryState> Iterator for ExtentEntriesMut<'a, S> {
 
 // ── keys with pointers ───────────────────────────────────────────────────
 
-/// A value with pointers: its key as the Ptrs family's, whose entries it has.
-/// A member type's or family's converts; Ptrs' is itself - a family isn't
-/// InFamily of itself, as a From of it into itself would be core's.
+/// A value with pointers: its key as Ptrs', whose entries it has - a member
+/// type's or family's, widened.
 pub trait PtrsVal: BkeyVal<State: EntryState> {
-    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, FamilyVal<PtrsTypes, Self::State>>;
+    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, Ptrs<Self::State>>;
 
-    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, FamilyVal<PtrsTypes, Self::State>>;
+    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, Ptrs<Self::State>>;
 }
 
-impl<V: ?Sized + InFamily<PtrsTypes> + BkeyVal<State: EntryState>> PtrsVal for V {
-    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, FamilyVal<PtrsTypes, Self::State>> {
-        k.into()
+impl<V> PtrsVal for V
+    where V: ?Sized + BkeyVal<State: EntryState> + Refines<AnyVal<V::State>, Ptrs<V::State>> + 'static
+{
+    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, Ptrs<Self::State>> {
+        k.widen()
     }
 
-    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, FamilyVal<PtrsTypes, Self::State>> {
-        k.into()
-    }
-}
-
-impl<S: EntryState> PtrsVal for FamilyVal<PtrsTypes, S> {
-    fn ptrs(k: BkeySC<'_, Self>) -> BkeySC<'_, Self> {
-        k
-    }
-
-    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, Self> {
-        k
+    fn ptrs_mut(k: BkeyS<'_, Self>) -> BkeyS<'_, Ptrs<Self::State>> {
+        k.widen()
     }
 }
 
@@ -228,87 +221,88 @@ pub trait PtrsBkey: PtrsVal + BkeyVal<State = Validated> {}
 
 impl<V: ?Sized + PtrsVal + BkeyVal<State = Validated>> PtrsBkey for V {}
 
-bkey_family!(
-    /// Any of the key types with pointers, BkeyTypeFlags::ptrs: a key armed to it -
-    /// BkeySC<'_, Ptrs>, BkeyS<'_, Ptrs>, &BkeyI<Ptrs> - has its value read
-    /// through typed().
-    Ptrs: ptrs);
-bkey_family!(
-    /// The key types with pointers that can be edited in place,
-    /// BkeyTypeFlags::ptrs_mut: their extent entries run to the value's end, so
-    /// entries can be inserted and dropped - every Ptrs type but a stripe.
-    PtrsMut: ptrs_mut);
-bkey_family!(
-    /// A btree node pointer, BkeyTypeFlags::btree_ptr - a key above the leaves, or a
-    /// btree root's: a key armed to it is a BkeySC<'_, BtreePtrs>,
-    /// BkeyS<'_, BtreePtrs>, &BkeyI<BtreePtrs>.
-    BtreePtrs: btree_ptr);
-
-/// A key with pointers' entries: a stripe's are its blocks' pointers - of an
-/// Unvalidated stripe, those its value has room for, as to_text and swab run
-/// before validate has checked nr_blocks against it - and every other type's,
-/// PtrsMut's, the List its value ends in.
-macro_rules! ptrs_entries {
-    ($(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
-        impl<'a, S: EntryState> BkeySC<'a, FamilyVal<PtrsTypes, S>> {
-            pub fn entries(self) -> KeyEntries<'a, S> {
-                match self.typed() {
-                    PtrsTyped::stripe(k) =>
-                        KeyEntries::Stripe(k.v().try_block_ptrs().unwrap_or_else(|e| S::err(e).have)),
-                    $(PtrsTyped::$name(k) => KeyEntries::List(&k.v().start),)*
-                }
-            }
-        }
-
-        impl<'a, S: EntryState> BkeyS<'a, FamilyVal<PtrsTypes, S>> {
-            pub fn into_entries_mut(self) -> KeyEntriesMut<'a, S> {
-                match self.typed() {
-                    PtrsTyped::stripe(k) =>
-                        KeyEntriesMut::Stripe(k.into_v_mut().try_block_ptrs_mut().unwrap_or_else(|e| S::err(e).have)),
-                    $(PtrsTyped::$name(k) => KeyEntriesMut::List(&mut k.into_v_mut().start),)*
-                }
-            }
-        }
-
-        impl<'a, S: KeyState> BkeySC<'a, FamilyVal<PtrsMutTypes, S>> {
-            pub fn entries(self) -> &'a EntryList<S::Narrow> {
-                match self.typed() {
-                    $(PtrsMutTyped::$name(k) => &k.v().start,)*
-                }
-            }
-        }
-
-        impl<'a, S: KeyState> BkeyS<'a, FamilyVal<PtrsMutTypes, S>> {
-            pub fn into_entries_mut(self) -> &'a mut EntryList<S::Narrow> {
-                match self.typed() {
-                    $(PtrsMutTyped::$name(k) => &mut k.into_v_mut().start,)*
-                }
-            }
-        }
-    };
+/// A key type's value with pointers, in any state: what makes it one of the
+/// Ptrs family's - any of them, a key armed to it: BkeySC<'_, Ptrs>,
+/// BkeyS<'_, Ptrs>, &BkeyI<Ptrs>, its value read through typed(). A stripe's
+/// entries are its blocks' pointers - of an Unvalidated stripe, those its
+/// value has room for, as to_text and swab run before validate has checked
+/// nr_blocks against it - and every other type's, PtrsMut's, the List its
+/// value ends in.
+#[sum_refinement(AnyVal => Ptrs)]
+pub trait HasPtrs<'a, S: EntryState> {
+    fn entries(self) -> KeyEntries<'a, S>;
 }
-BkeyType_arms!(cstruct_macros::xmacro_select [ptrs_mut => ptrs_entries]);
 
-const _: () = {
-    assert!(types_with(BkeyTypeFlags::ptrs_mut) & !types_with(BkeyTypeFlags::ptrs) == 0,
-            "a BKEY_TYPE_ptrs_mut type that isn't BKEY_TYPE_ptrs");
-    assert!(types_with(BkeyTypeFlags::btree_ptr) & !types_with(BkeyTypeFlags::ptrs_mut) == 0,
-            "a BKEY_TYPE_btree_ptr type that isn't BKEY_TYPE_ptrs_mut");
-};
+#[sum_refinement(AnyVal)]
+pub trait HasPtrsEdit<'a, S: EntryState> {
+    fn into_entries_mut(self) -> KeyEntriesMut<'a, S>;
+}
 
-// SAFETY: a btree node pointer's type is PtrsMut's, and Ptrs', by the asserts
-unsafe impl<S: KeyState> InFamily<PtrsTypes> for FamilyVal<BtreePtrsTypes, S> {}
-// SAFETY: as above
-unsafe impl<S: KeyState> InFamily<PtrsMutTypes> for FamilyVal<BtreePtrsTypes, S> {}
-// SAFETY: a PtrsMut type is a Ptrs type, by the asserts
-unsafe impl<S: KeyState> InFamily<PtrsTypes> for FamilyVal<PtrsMutTypes, S> {}
+/// One whose pointers' extent entries run to the value's end, so entries
+/// can be inserted and dropped: the PtrsMut family's - every HasPtrs type
+/// but a stripe.
+#[sum_refinement(AnyVal => PtrsMut)]
+pub trait HasPtrsMut<'a, S: EntryState>: HasPtrs<'a, S> {
+    fn list(self) -> &'a EntryList<S>;
+}
+
+#[sum_refinement(AnyVal)]
+pub trait HasPtrsMutEdit<'a, S: EntryState> {
+    fn into_list_mut(self) -> &'a mut EntryList<S>;
+}
+
+/// A btree node pointer's: the BtreePtrs family's - a key above the leaves,
+/// or a btree root's.
+#[sum_refinement(AnyVal => BtreePtrs)]
+pub trait BtreePtrVal<'a, S: EntryState>: HasPtrsMut<'a, S> {}
+
+impl<'a, S: EntryState> HasPtrs<'a, S> for &'a Stripe<S> {
+    fn entries(self) -> KeyEntries<'a, S> {
+        KeyEntries::Stripe(self.try_block_ptrs().unwrap_or_else(|e| S::err(e).have))
+    }
+}
+
+impl<'a, S: EntryState> HasPtrsEdit<'a, S> for &'a mut Stripe<S> {
+    fn into_entries_mut(self) -> KeyEntriesMut<'a, S> {
+        KeyEntriesMut::Stripe(self.try_block_ptrs_mut().unwrap_or_else(|e| S::err(e).have))
+    }
+}
+
+macro_rules! entry_lists {
+    ($($ty:ident),*) => { $(
+        impl<'a, S: EntryState> HasPtrs<'a, S> for &'a $ty<S> {
+            fn entries(self) -> KeyEntries<'a, S> {
+                KeyEntries::List(&self.start)
+            }
+        }
+
+        impl<'a, S: EntryState> HasPtrsEdit<'a, S> for &'a mut $ty<S> {
+            fn into_entries_mut(self) -> KeyEntriesMut<'a, S> {
+                KeyEntriesMut::List(&mut self.start)
+            }
+        }
+
+        impl<'a, S: EntryState> HasPtrsMut<'a, S> for &'a $ty<S> {
+            fn list(self) -> &'a EntryList<S> {
+                &self.start
+            }
+        }
+
+        impl<'a, S: EntryState> HasPtrsMutEdit<'a, S> for &'a mut $ty<S> {
+            fn into_list_mut(self) -> &'a mut EntryList<S> {
+                &mut self.start
+            }
+        }
+    )* };
+}
+entry_lists!(BtreePtr, Extent, ReflinkV, BtreePtrV2);
 
 /// The extent entries of a key with pointers, in whichever form it's held and
 /// whatever its state: any BkeyV whose value is a PtrsVal - armed to Ptrs, or
 /// to one of them.
-pub trait BkeyVPtrs: BkeyV<V: PtrsVal> {
+pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
     fn entry_bytes(&self) -> &[u8] {
-        Self::V::ptrs(self.as_sc()).entries().bytes()
+        Self::Holds::ptrs(self.as_sc()).entries().bytes()
     }
 
     /// Its extent entries, up to where the walk stops if it can't step to the
@@ -318,8 +312,8 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsVal> {
     }
 
     /// extent_entries(), each with where it is.
-    fn extent_entries_at(&self, fs: &Fs) -> ExtentEntries<'_, <Self::V as BkeyVal>::State> {
-        Self::V::ptrs(self.as_sc()).entries().walk(EntrySizes::of(fs))
+    fn extent_entries_at(&self, fs: &Fs) -> ExtentEntries<'_, <Self::Holds as BkeyVal>::State> {
+        Self::Holds::ptrs(self.as_sc()).entries().walk(EntrySizes::of(fs))
     }
 
     fn ptrs(&self, fs: &Fs) -> impl Iterator<Item = &ExtentPtr> {
@@ -464,7 +458,7 @@ pub trait BkeyVPtrs: BkeyV<V: PtrsVal> {
     }
 }
 
-impl<K: BkeyV<V: PtrsVal>> BkeyVPtrs for K {}
+impl<K: BkeyV<Holds: PtrsVal>> BkeyVPtrs for K {}
 
 /// A key with pointers, edited, in whichever form it's held and whatever its
 /// state: its entries as their arms. A Validated key's pointers are dropped
@@ -496,8 +490,8 @@ pub trait BkeyVPtrsEdit: BkeyVPtrs + BkeyVMut {
         self.extent_entries_mut_at(fs).map(|(_, e)| e)
     }
 
-    fn extent_entries_mut_at(&mut self, fs: &Fs) -> ExtentEntriesMut<'_, <Self::V as BkeyVal>::State> {
-        Self::V::ptrs_mut(self.as_s()).into_entries_mut().walk(EntrySizes::of(fs))
+    fn extent_entries_mut_at(&mut self, fs: &Fs) -> ExtentEntriesMut<'_, <Self::Holds as BkeyVal>::State> {
+        Self::Holds::ptrs_mut(self.as_s()).into_entries_mut().walk(EntrySizes::of(fs))
     }
 
     fn ptrs_mut(&mut self, fs: &Fs) -> impl Iterator<Item = &mut ExtentPtr> {
@@ -515,7 +509,7 @@ pub trait BkeyVPtrsEdit: BkeyVPtrs + BkeyVMut {
     }
 }
 
-impl<K: BkeyVMut<V: PtrsVal>> BkeyVPtrsEdit for K {}
+impl<K: BkeyVMut<Holds: PtrsVal>> BkeyVPtrsEdit for K {}
 
 /// Its pointers dropped, which shrinks it: in its room.
 impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
@@ -523,7 +517,7 @@ impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
     /// pointers are its blocks, which can't be dropped: one is made to point
     /// nowhere, its dev MEMBER_INVALID - for fsck's repairs.
     pub fn drop_ptr_noerror(&mut self, fs: &Fs, at: EntryPos) {
-        if let Some(mut k) = self.reborrow().into_any().arm::<PtrsMut>() {
+        if let Some(mut k) = self.reborrow().arm::<PtrsMut>() {
             k.drop_ptr_entries(fs, at);
         } else {
             self.ptr_mut_at(fs, at).expect("a pointer at the position to drop")

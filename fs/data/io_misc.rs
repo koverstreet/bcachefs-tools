@@ -32,7 +32,7 @@ use crate::init::dev::DevsList;
 use crate::opts::InodeOpts;
 use crate::posix::{logged_ops_format::{LoggedOpFinsert, LoggedOpTruncate}, inode, logged_ops};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
-use crate::data::extents::Extents;
+use crate::data::{extents::Extents, ptrs::PtrsMut};
 use crate::data_structures::dst_room::DstRoom;
 use crate::data::reflink;
 use crate::errcode::{Errcode, BchError};
@@ -459,7 +459,7 @@ fn __resume_finsert(
 
                 let from_ancestor = snapshot != k.k.p.snapshot;
                 let ancestor_unwritten = from_ancestor && k.extent_is_unwritten(fs);
-                let shared_data = from_ancestor && !ancestor_unwritten && k.k.extent_is_direct_data();
+                let shared_data = from_ancestor && !ancestor_unwritten && k.is::<PtrsMut>();
                 let k_start = k.k.start_pos();
                 let k_snapshot = k.k.p.snapshot;
 

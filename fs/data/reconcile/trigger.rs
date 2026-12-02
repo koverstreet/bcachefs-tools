@@ -10,6 +10,7 @@
 use crate::alloc::{accounting::ReconcileType, accounting, disk_groups::Target};
 use crate::{bkey_fsck_err_on, fsck_err, prt};
 use crate::btree::bkey::{pos, BkeySC, BkeyV, BkeyVal};
+use sum_refinements::Form;
 use crate::btree::trigger::TriggerOp;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, NoRoom, TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -173,7 +174,7 @@ pub trait BkeyVReconcile: BkeyV {
     /// The work btree it's tracked in - a stripe's by its needs_reconcile, as
     /// stripes have no reconcile entry.
     fn reconcile_work_id(&self, fs: &Fs) -> ReconcileWorkId
-    where Self::V: BkeyVal<State = Validated>
+    where Self::Holds: BkeyVal<State = Validated>
     {
         let key = self.as_sc();
         if let Some(s) = key.arm::<Stripe>() {
@@ -296,7 +297,7 @@ fn trigger_dev_counters(t: &TransAttempt<'_, '_>, sectors: Option<u32>, k: BkeyS
 pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
     let old_r = op.old.arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied());
-    let new_r = BkeySC::from(&op.new).untyped().arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied());
+    let new_r = op.new.as_sc().arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied());
 
     let needs_trigger = |r: Option<ExtentReconcile>| r.is_some_and(|r| r.need_rb() | r.ptrs_moving() != 0);
     if !needs_trigger(old_r) && !needs_trigger(new_r) {

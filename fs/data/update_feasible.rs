@@ -17,6 +17,7 @@
 
 use crate::alloc::{disk_groups::Target, foreground::{AllocWait, Watermark}};
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
+use sum_refinements::Form;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::dev::DevsList;
 use crate::opts::InodeOpts;
@@ -226,7 +227,7 @@ impl TransAttempt<'_, '_> {
         }
 
         let replicas = u32::from(opts.data_replicas);
-        if !k.k.is_btree_ptr() && data_opts.extra_replicas == 0 && keeping >= replicas {
+        if !k.is::<BtreePtrs>() && data_opts.extra_replicas == 0 && keeping >= replicas {
             return Ok(());
         }
 

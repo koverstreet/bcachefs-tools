@@ -82,7 +82,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
                          LoopFlow, TransAttempt, UpdateTriggerFlags};
 use crate::{message, btree_trans, c, fs_inconsistent, ratelimit, prt};
 use crate::data::{compress::{bio_uncompress, decompress_err}, ec,
-                  inline_data::{self, CsumMismatch, InlineDataRef},
+                  inline_data::{self, CsumMismatch, Inline, InlineDataRef},
                   promote::{promote_alloc, Promoted, PromoteTask}, update::read_err_benign};
 use crate::data::ptrs::{crc_is_compressed, extent_nonce, BkeyVPtrs, BkeyVRead, Ptrs, PtrsMut};
 use crate::data::reflink::{lookup_indirect_extent, Indirect};
@@ -912,7 +912,7 @@ fn trace_read<E: Event<Kind = Sectors>>(fs: &Fs, read: &Rbio, e: E, sectors: u64
 fn read_opts<'o>(t: &TransAttempt<'_, '_>, orig: &'o Rbio, k: BkeySC<'_>, indirect: &'o mut Option<InodeOpts>)
     -> Result<&'o InodeOpts, BchError>
 {
-    if k.arm::<Indirect>().is_none() {
+    if !k.is::<Indirect>() {
         return Ok(&orig.opts);
     }
     Ok(indirect.insert(get_io_opts(t, None, k)?))
@@ -1188,7 +1188,7 @@ fn fragment_of<'r, 'k>(t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, mut
     let Extent { read_pos, k, offset: mut offset_into_extent, .. } = e;
     let trans = t.trans();
 
-    if k.k.extent_is_inline_data() {
+    if k.is::<Inline>() {
         return read_inline(t, orig, range, e, flags, failed.is_some()).map(|()| None);
     }
 

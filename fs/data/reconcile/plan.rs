@@ -53,6 +53,7 @@
 
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::{BkeySC, BkeyV};
+use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::c;
@@ -66,11 +67,12 @@ use crate::init::dev::DevsMask;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::durability::BkeyVDurability;
-use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, Branded, ExtentEntryMut, PtrMask, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, Branded, BtreePtrs, ExtentEntryMut, PtrMask, Ptrs,
+    PtrsMut};
 use crate::data::reconcile::needs_reconcile::rb_bit;
 use crate::data::reconcile::trigger::{rb_work_id, BkeyVReconcile};
 use crate::errcode::BchError;
-use crate::format::{BkeyType, CsumOpt};
+use crate::format::CsumOpt;
 use crate::fs::Fs;
 use crate::{ratelimit, warn_on_once};
 use crate::debug::trace::events;
@@ -126,7 +128,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
     };
     // Replicas can't be added to or dropped from btree nodes incrementally:
     // they always need to be able to spill over to the whole filesystem
-    if r.hipri() == 0 && !k.k.is_btree_ptr() {
+    if r.hipri() == 0 && !k.is::<BtreePtrs>() {
         d.write_flags |= w::only_specified_devs;
     }
 
@@ -307,7 +309,7 @@ impl Sim {
 /// What a pending key counts as, in the pending sectors: a btree node
 /// pointer its whole node.
 pub fn pending_sectors(fs: &Fs, k: BkeySC<'_>) -> u64 {
-    if k.k.is_btree_ptr() { fs.btree_sectors().into() } else { k.k.size.into() }
+    if k.is::<BtreePtrs>() { fs.btree_sectors().into() } else { k.k.size.into() }
 }
 
 /// Park @k, at @iter at @level, for @why: traced, and marked pending. A
@@ -479,7 +481,7 @@ pub fn pending_mod(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, level: u32, k
 /// mem_ptr aside: btree_bkey_and_val_eq().
 fn node_key_eq(l: BkeySC<'_>, r: BkeySC<'_>) -> bool {
     let (a, b) = (l.k, r.k);
-    let skip = if a.key_type() == BkeyType::btree_ptr_v2 {
+    let skip = if l.is::<BtreePtrV2>() {
         core::mem::offset_of!(BtreePtrV2, repr.seq)
     } else {
         0

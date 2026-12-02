@@ -14,6 +14,7 @@ pub enum LoggedOpsInum {
 }
 
 #[repr(C)]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpTruncate {
@@ -33,6 +34,7 @@ pub enum LoggedOpFinsertState {
 }
 
 #[repr(C)]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpFinsert {
@@ -60,6 +62,7 @@ pub struct LoggedOpFinsert {
  * that may have changed since.
  */
 #[repr(C)]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpInodeOptPropagate {
@@ -70,6 +73,7 @@ pub struct LoggedOpInodeOptPropagate {
 }
 
 #[repr(C)]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpStripeUpdate {

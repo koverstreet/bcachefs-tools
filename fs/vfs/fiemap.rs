@@ -33,7 +33,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::c;
 use crate::data::reflink_format::{ReflinkP, ReflinkV};
 use crate::data::extents::Extents;
-use crate::data::ptrs::{BkeyVPtrs, PtrsMut};
+use crate::data::{inline_data::Inline, ptrs::{BkeyVPtrs, PtrsMut}};
 use crate::data::reflink::lookup_indirect_extent;
 use crate::errcode::{Errcode, BchError};
 use crate::os::{fiemap::Fiemap, folio::FsMapping};
@@ -79,7 +79,7 @@ impl Mapping {
 
         if let Some(p) = k.arm::<PtrsMut>() {
             let flags = flags |
-                if k.k.key_type().is::<ReflinkV>() { c::FIEMAP_EXTENT_SHARED } else { 0 };
+                if k.is::<ReflinkV>() { c::FIEMAP_EXTENT_SHARED } else { 0 };
 
             for d in p.ptrs_decoded(fs) {
                 let mut flags = flags;
@@ -105,7 +105,7 @@ impl Mapping {
         }
 
         match k.k.key_type() {
-            _ if k.k.extent_is_inline_data() =>
+            _ if k.is::<Inline>() =>
                 fill(start, 0, len, flags | c::FIEMAP_EXTENT_DATA_INLINE),
             BkeyType::reservation =>
                 fill(start, 0, len, flags | c::FIEMAP_EXTENT_DELALLOC | c::FIEMAP_EXTENT_UNWRITTEN),

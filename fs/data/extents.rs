@@ -5,25 +5,24 @@
 #![allow(non_camel_case_types)]
 
 use crate::bkey_fsck_err_on;
-use crate::btree::bkey::{bkey_ge, bkey_gt, bkey_le, bkey_lt, types_with, AllTypes, BkeyFamily,
-    ByFlag, FamilyTypes, FamilyVal, InFamily, KeyState, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut,
-    BkeyI, BkeyOps};
+use crate::btree::bkey::{bkey_ge, bkey_gt, bkey_le, bkey_lt, AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal,
+    BkeyVMut, BkeyI, BkeyOps};
 use crate::btree::trigger::Trigger;
 use crate::btree::iter::{KeyCursor, NoRoom, TransBkey};
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
     CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
 use crate::data::reflink_format::ReflinkP;
-use crate::data::inline_data::{InlineDataMut, InlineDataRef};
+use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
 use crate::data_structures::dst_room::DstRoom;
-use crate::data::ptrs::{crc_is_compressed, crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
+use crate::data::ptrs::{crc_is_compressed, crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::util::{rcu::{read_lock, ReadGuard}, vstructs::{Unvalidated, Validated}, Printbuf};
+use sum_refinements::{sum_refinement, Form, SumRefinement};
 use cstruct_macros::{MaybeZeroable, bch_enum, TypeInfo};
 use crate::types::Le8;
-use crate::format::{Bpos, Btree, BkeyType, BkeyTypeFlags, BkeyTypeFlags_bits,
-    Csum, REPLICAS_MAX, Bkey, CompressionType, CsumType};
+use crate::format::{Bpos, Btree, BkeyType, Csum, REPLICAS_MAX, Bkey, CompressionType, CsumType};
 
 /*
  * Everything one walk of a key's pointer list can say about its replication.
@@ -126,10 +125,18 @@ pub enum ReadFlagBit {
     no_poison_check,
 }
 
+/// A value of a key type an extents btree may hold, in any state: what makes
+/// its key type one of Extents' - a range of its btree, start_pos() to k.p. A
+/// key armed to it is a BkeySC<'_, Extents>, BkeyS<'_, Extents>,
+/// &BkeyI<Extents>. It's one by its type: its size may be 0 - a deletion slot
+/// iteration makes, a cut that left nothing.
+#[sum_refinement(AnyVal => Extents)]
+pub trait ExtentVal {}
+
 /*
- * BkeyTypeFlags::extent flags the key types an extents btree may hold -
- * checked against Btree's, which is what says: deleted, which every btree
- * may, and what each extents btree #[holds].
+ * Extents' types are the key types an extents btree may hold - checked
+ * against Btree's, which is what says: deleted, which every btree may, and
+ * what each extents btree #[holds].
  */
 const _: () = {
     let (mut extents_btrees_key_types, mut id) = (0, 0);
@@ -139,57 +146,23 @@ const _: () = {
         }
         id += 1;
     }
-    assert!(types_with(BkeyTypeFlags::extent) == extents_btrees_key_types,
-            "BkeyTypeFlags::extent isn't on exactly the key types extents btrees hold");
+    assert!(<Extents as SumRefinement<AnyVal>>::TAGS == extents_btrees_key_types,
+            "ExtentVal isn't on exactly the key types extents btrees hold");
 };
 
-/// Any key an extents btree may hold, its size nonzero - a range of its btree,
-/// start_pos() to k.p: a key armed to it is a BkeySC<'_, Extents>,
-/// BkeyS<'_, Extents>, &BkeyI<Extents>. A key is one by its size as well as its
-/// type: a deletion slot iteration makes is one or not by the iterator's mode.
-pub type Extents = FamilyVal<ExtentsTypes>;
+/// A value of a key type counted in its inode's i_sectors: Allocation's.
+#[sum_refinement(AnyVal => Allocation)]
+pub trait AllocationVal {}
 
-pub enum ExtentsTypes {}
+/// One of data a file reads - pointers to it, the data inline, or a
+/// reflink_p to it: Data's.
+#[sum_refinement(AnyVal => Data)]
+pub trait DataVal {}
 
-impl FamilyTypes for ExtentsTypes {
-    fn contains(k: &Bkey) -> bool {
-        ByFlag::<{ BkeyTypeFlags_bits::extent }>::contains(k) && k.size != 0
-    }
-}
-
-// SAFETY: every key is one of AllTypes'
-unsafe impl<S: KeyState> InFamily<AllTypes> for FamilyVal<ExtentsTypes, S> {}
-
-/// A key counted in its inode's i_sectors, BkeyTypeFlags::allocation.
-pub type Allocation = FamilyVal<ByFlag<{ BkeyTypeFlags_bits::allocation }>>;
-
-/// Data a file reads, BkeyTypeFlags::data: pointers to it, the data inline, or a
-/// reflink_p to it.
-pub type Data = FamilyVal<ByFlag<{ BkeyTypeFlags_bits::data }>>;
-
-/// A file's data in the extents btree, not through a reflink_p,
-/// BkeyTypeFlags::user_data.
-pub type UserData = FamilyVal<ByFlag<{ BkeyTypeFlags_bits::user_data }>>;
-
-impl Bkey {
-    pub fn extent_is_allocation(&self) -> bool {
-        <Allocation as BkeyFamily>::contains(self)
-    }
-
-    pub fn extent_is_data(&self) -> bool {
-        <Data as BkeyFamily>::contains(self)
-    }
-
-    pub fn is_user_data(&self) -> bool {
-        <UserData as BkeyFamily>::contains(self)
-    }
-
-    /// Whether its value is pointers to its data, and not to another key's:
-    /// a PtrsMut key - every type with pointers but a stripe.
-    pub fn extent_is_direct_data(&self) -> bool {
-        <PtrsMut as BkeyFamily>::contains(self)
-    }
-}
+/// One of a file's data in the extents btree, not through a reflink_p:
+/// UserData's.
+#[sum_refinement(AnyVal => UserData)]
+pub trait UserDataVal {}
 
 /// What a key does as an extent, in whichever form it's held: its unwritten
 /// and reservation tests.
@@ -197,7 +170,7 @@ pub trait BkeyVExtents: BkeyV {
     /// Whether it has space allocated and not yet written: an unwritten
     /// pointer.
     fn extent_is_unwritten(&self, fs: &Fs) -> bool
-    where Self::V: BkeyVal<State = Validated>
+    where Self::Holds: BkeyVal<State = Validated>
     {
         self.as_sc().arm::<Ptrs>().is_some_and(|k| k.ptrs(fs).any(|p| p.unwritten() != 0))
     }
@@ -205,9 +178,9 @@ pub trait BkeyVExtents: BkeyV {
     /// Whether it reserves space rather than holding data - a reservation, or
     /// an extent with unwritten pointers.
     fn extent_is_reservation(&self, fs: &Fs) -> bool
-    where Self::V: BkeyVal<State = Validated>
+    where Self::Holds: BkeyVal<State = Validated>
     {
-        self.k().key_type() == BkeyType::reservation || self.extent_is_unwritten(fs)
+        self.is::<Reservation>() || self.extent_is_unwritten(fs)
     }
 }
 
@@ -291,7 +264,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, Extents, C> {
                 let v = p.v_mut();
                 v.update_idx(|i| i + sub);
             }
-            _ if k.k.extent_is_inline_data() => {
+            _ if k.is::<Inline>() => {
                 let d = InlineDataMut::of(k.as_s()).expect("inline data");
                 if let Some(h) = d.csum {
                     h.offset.set(h.offset.get() + sub as u32);
@@ -346,7 +319,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, Extents, C> {
 }
 
 /// The change in @k's u64s, never above 0.
-pub fn cut_front_s(c: &Fs, where_: Bpos, k: TransBkey<'_, '_, FamilyVal<AllTypes>, impl KeyCursor>) -> i32 {
+pub fn cut_front_s(c: &Fs, where_: Bpos, k: TransBkey<'_, '_, AnyVal, impl KeyCursor>) -> i32 {
     let u64s = i32::from(k.k().u64s);
     let mut k = k.arm::<Extents>().expect("cutting a key an extents btree can't hold");
     k.cut_front_in_place(c, where_);
@@ -354,7 +327,7 @@ pub fn cut_front_s(c: &Fs, where_: Bpos, k: TransBkey<'_, '_, FamilyVal<AllTypes
 }
 
 /// The change in @k's u64s, never above 0.
-pub fn cut_back_s(where_: Bpos, k: TransBkey<'_, '_, FamilyVal<AllTypes>, impl KeyCursor>) -> i32 {
+pub fn cut_back_s(where_: Bpos, k: TransBkey<'_, '_, AnyVal, impl KeyCursor>) -> i32 {
     let u64s = i32::from(k.k().u64s);
     let mut k = k.arm::<Extents>().expect("cutting a key an extents btree can't hold");
     k.cut_back_in_place(where_);

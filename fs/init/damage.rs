@@ -96,7 +96,7 @@ impl BkeyOps for Damage {
 /// version - the version @snapshot sees.
 pub fn inode_has_damage(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<bool, BchError> {
     let mut iter = BtreeIter::new(t, Btree::damage, spos(0, inum, snapshot), BtreeIterFlags::NOPRESERVE);
-    Ok(iter.peek_slot(t)?.is_some_and(|k| k.k.key_type() == BkeyType::damage))
+    Ok(iter.peek_slot(t)?.is_some_and(|k| k.is::<Damage>()))
 }
 
 /// Inode @inum's damage as @snapshot sees it - its records and its ancestor
@@ -186,7 +186,7 @@ pub fn record_key(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos, err: SbErro
 
 fn inode_exists(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<bool, BchError> {
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, snapshot), BtreeIterFlags::ALL_SNAPSHOTS);
-    Ok(iter.peek_slot(t)?.is_some_and(|k| k.k.is_inode()))
+    Ok(iter.peek_slot(t)?.is_some_and(|k| k.is::<inode::Inodes>()))
 }
 
 /// record_key(), for damage found after the fact, when the file may be gone
@@ -232,7 +232,7 @@ pub fn clear(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<(), BchError>
     let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
 
     let mut iter = BtreeIter::new(t, Btree::damage, spos(0, inum.inum, snapshot), BtreeIterFlags::INTENT);
-    if !iter.peek_slot(t)?.is_some_and(|k| k.k.key_type() == BkeyType::damage) {
+    if !iter.peek_slot(t)?.is_some_and(|k| k.is::<Damage>()) {
         return Ok(());
     }
     t.delete_at(&iter, UpdateTriggerFlags::empty())
@@ -363,7 +363,7 @@ fn check_damage(fs: &Fs) -> Result<(), BchError> {
     let flags = BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::PREFETCH;
     let mut iter = BtreeIter::new(&trans, Btree::damage, POS_MIN, flags);
     iter.for_each_max_commit(&trans, SPOS_MAX, flags, None, CommitFlags::NO_ENOSPC, |t, iter, k| {
-        if k.k.key_type() == BkeyType::damage &&
+        if k.is::<Damage>() &&
            fsck_err_on!(t, !inode_exists(t, k.k.p.offset, k.k.p.snapshot)?, damage_key_no_inode,
                         "damage key with no inode:\n{}", k.to_text(fs))? {
             t.delete_at(iter, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;

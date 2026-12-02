@@ -16,7 +16,7 @@ use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::vfs::inode::PagecacheBlock;
 use crate::data::dev_bio::DevBio;
 use crate::data::durability::BkeyVDurability;
-use crate::data::extents::BkeyVExtents;
+use crate::data::extents::{Allocation, BkeyVExtents, Data};
 use crate::data::{io_misc, reflink};
 use crate::errcode::{Errcode, BchError};
 use crate::util::errno::result_to_ret;
@@ -40,6 +40,7 @@ use crate::os::iattr::{Iattr, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::idmap::MntIdmap;
 use super::inode::{InodeInfo, QuotaReservation};
 use crate::os::vfs_inode::VfsInode;
+use sum_refinements::Form;
 
 impl InodeInfo {
     fn flush_nocow_writes(&self) {
@@ -153,7 +154,7 @@ fn range_has_data(fs: &Fs, subvol: u32, start: Bpos, end: Bpos) -> Result<bool, 
     let mut iter = BtreeIter::new(&trans, Btree::extents, start, BtreeIterFlags::TRIM);
     subvolume::for_each_in_subvolume_max(&trans, &mut iter, end, subvol, BtreeIterFlags::TRIM,
                                                   |_, _, k| {
-        Ok(if k.k.extent_is_data() && !k.extent_is_unwritten(fs) {
+        Ok(if k.is::<Data>() && !k.extent_is_unwritten(fs) {
             ControlFlow::Break(true)
         } else {
             ControlFlow::Continue(())
@@ -511,11 +512,11 @@ impl InodeInfo {
 
                 let mut hole_start  = k.k.start_offset();
                 let mut hole_end    = k.k.p.offset;
-                let is_allocation   = k.k.extent_is_allocation();
+                let is_allocation   = k.is::<Allocation>();
                 /* already reserved */
                 let reserved        = k.extent_is_reservation(fs) &&
                     u32::from(k.durability_safe(fs).nr_overwritable) >= u32::from(opts.data_replicas);
-                let is_data         = k.k.extent_is_data();
+                let is_data         = k.is::<Data>();
 
                 if reserved || (is_data && !zero_range) {
                     iter.advance();
@@ -672,7 +673,7 @@ fn seek_data(inode: &InodeInfo, file: &File, offset: u64) -> Result<u64, BchErro
     let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset >> 9), BtreeIterFlags::TRIM);
     subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX),
                                                   inum.subvol as u32, BtreeIterFlags::TRIM, |_, _, k| {
-        if k.k.extent_is_data() {
+        if k.is::<Data>() {
             next_data = offset.max(k.k.start_offset() << 9);
             Ok(ControlFlow::Break(()))
         } else if k.k.p.offset << 9 > isize {
@@ -707,7 +708,7 @@ fn seek_hole(inode: &InodeInfo, file: &File, mut offset: u64) -> Result<u64, Bch
     let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset >> 9), flags);
     subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX),
                                                   inum.subvol as u32, flags, |t, _, k| {
-        if !k.k.extent_is_data() {
+        if !k.is::<Data>() {
             let start_offset = offset.max(k.k.start_offset() << 9);
             let end_offset = MAX_FILE_SIZE;
 
@@ -757,7 +758,7 @@ fn quota_reserve_range(inode: &InodeInfo, res: &mut QuotaReservation<'_>, start:
     let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, start), BtreeIterFlags::TRIM);
     subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, end),
                                                   inum.subvol as u32, BtreeIterFlags::TRIM, |_, _, k| {
-        if k.k.extent_is_allocation() {
+        if k.is::<Allocation>() {
             assert!(u64::from(k.k.size) <= sectors,
                     "quota_reserve_range: {} sectors left of {start}..{end}, at {}", sectors, k.k);
             sectors -= u64::from(k.k.size);

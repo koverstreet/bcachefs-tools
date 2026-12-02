@@ -22,14 +22,15 @@
 //! over the missing part of its live range - which stops the error from
 //! being reported again, and is cleared if the indirect extent is found.
 //!
-//! An indirect extent is a key of the Indirect family, BKEY_TYPE_indirect: a
+//! An indirect extent is a key of the Indirect family, its value an IndirectVal: a
 //! key narrows to one with arm::<Indirect>() - bkey_is_indirect() - and its
-//! refcount is read and edited through it (BkeyVIndirect), in whichever form
-//! it's held.
+//! refcount is read and edited through it (IndirectVal, IndirectValMut), in
+//! whichever form it's held.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_family, bkey_eq, bkey_ge, bkey_gt, bkey_lt, pos, BkeyI, BkeyS,
-    BkeySC, BkeyV, BkeyVMut, FamilyVal, KeyState, POS_MAX, POS_MIN, BkeyOps};
+use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_gt, bkey_lt, pos, AnyVal, BkeyI, BkeyS,
+    BkeySC, BkeyV, BkeyVMut, POS_MAX, POS_MIN, BkeyOps};
+use sum_refinements::sum_refinement;
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags,
@@ -38,11 +39,11 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2, ReflinkP,
     ReflinkPIdxFlags, ReflinkV};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
-use crate::data::extents::Extents;
+use crate::data::extents::{Data, Extents};
 use crate::data::io_misc::fpunch_one;
 use crate::errcode::{Errcode, BchError};
-use crate::data::inline_data::{InlineDataMut, InlineDataRef, InlineFields};
-use crate::data::ptrs::PtrsMut;
+use crate::data::inline_data::{InlineDataMut, InlineDataRef, InlineVal};
+use crate::data::ptrs::{HasPtrsMut, HasPtrsMutEdit, PtrsMut};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::errors::FsckFlags;
@@ -50,7 +51,7 @@ use crate::data_structures::genradix::SharedGenRadix;
 use crate::types::{Le32, Le64};
 use crate::os::kernel::{fatal_signal_pending, unlikely};
 use crate::util::refcount::TryRefcount;
-use crate::util::vstructs::Unvalidated;
+use crate::util::vstructs::{InPlace, Unvalidated};
 use crate::util::Printbuf;
 use crate::{message, bkey_fsck_err_on, fsck_err_flags, fsck_err_on, inode_fsck_err, prt};
 use crate::posix::inode;
@@ -58,53 +59,41 @@ use core::mem::size_of;
 use core::ops::Range;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use cstruct_macros::MaybeZeroable;
-use crate::format::{Btree, BkeyType, BkeyType_arms, MetadataVersion, SbFeature,
+use crate::format::{Btree, BkeyType, MetadataVersion, SbFeature,
     REPLICAS_MAX, Bkey};
 
-bkey_family!(
-    /// An indirect extent, BKEY_TYPE_indirect - refcounted, in the reflink btree,
-    /// what a reflink_p points to: a key armed to it is a BkeySC<'_, Indirect>,
-    /// BkeyS<'_, Indirect>, &BkeyI<Indirect>.
-    Indirect: indirect);
-
-macro_rules! indirect_refcount {
-    ($(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
-        impl<'a, S: KeyState> BkeySC<'a, FamilyVal<IndirectTypes, S>> {
-            pub fn refcount(self) -> &'a Le64 {
-                match self.typed() {
-                    $(IndirectTyped::$name(k) => &k.v().refcount,)*
-                }
-            }
-        }
-
-        impl<'a, S: KeyState> BkeyS<'a, FamilyVal<IndirectTypes, S>> {
-            pub fn into_refcount_mut(self) -> &'a mut Le64 {
-                match self.typed() {
-                    $(IndirectTyped::$name(k) => &mut k.into_v_mut().refcount,)*
-                }
-            }
-        }
-    };
-}
-BkeyType_arms!(cstruct_macros::xmacro_select [indirect => indirect_refcount]);
-
-/// The refcount of an indirect extent, in whichever form it's held: any BkeyV
-/// armed to Indirect.
-pub trait BkeyVIndirect: BkeyV<V = Indirect> {
+/// An indirect extent's value, of any type, in any state: what makes its key
+/// type one of Indirect's - an indirect extent, refcounted, in the reflink
+/// btree, what a reflink_p points to. A key armed to it is a
+/// BkeySC<'_, Indirect>, BkeyS<'_, Indirect>, &BkeyI<Indirect>.
+#[sum_refinement(AnyVal => Indirect)]
+pub trait IndirectVal<'a> {
     /// bkey_refcount_c().
-    fn refcount(&self) -> &Le64 {
-        self.as_sc().refcount()
-    }
-
-    /// bkey_refcount().
-    fn refcount_mut(&mut self) -> &mut Le64
-    where Self: BkeyVMut
-    {
-        self.as_s().into_refcount_mut()
-    }
+    fn refcount(self) -> &'a Le64;
 }
 
-impl<K: BkeyV<V = Indirect>> BkeyVIndirect for K {}
+#[sum_refinement(AnyVal)]
+pub trait IndirectValMut<'a> {
+    /// bkey_refcount().
+    fn refcount_mut(self) -> &'a mut Le64;
+}
+
+macro_rules! indirect_vals {
+    ($($ty:ident),*) => { $(
+        impl<'a, S: InPlace> IndirectVal<'a> for &'a $ty<S> {
+            fn refcount(self) -> &'a Le64 {
+                &self.refcount
+            }
+        }
+
+        impl<'a, S: InPlace> IndirectValMut<'a> for &'a mut $ty<S> {
+            fn refcount_mut(self) -> &'a mut Le64 {
+                &mut self.refcount
+            }
+        }
+    )* };
+}
+indirect_vals!(ReflinkV, IndirectInlineData, IndirectInlineDataV2);
 
 impl Bkey {
     /// The type a direct extent of its type is, made indirect: deleted for a
@@ -290,7 +279,7 @@ fn gc_write_reflink_key(
         if r_refcount == 0 {
             new.k_mut().set_key_type(BkeyType::deleted);
         } else {
-            *new.refcount_mut() = (r_refcount as u64).into();
+            *new.as_s().refcount_mut() = (r_refcount as u64).into();
         }
         t.update(iter, new, UpdateTriggerFlags::empty())?;
     }
@@ -318,7 +307,7 @@ pub(crate) fn gc_reflink_start(fs: &Fs) {
 /// of the reflink btree, in order, from each key as check_repair left it. A
 /// restart marks a key again, and its entry is the last.
 pub(crate) fn gc_reflink_add(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
-    if k.arm::<Indirect>().is_none() {
+    if !k.is::<Indirect>() {
         return Ok(());
     }
 
@@ -479,7 +468,7 @@ impl BkeyOps for IndirectInlineData {
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineData<Unvalidated>>) {
-        indirect_inline_data_to_text(out, &k.v().refcount, k.v().fields())
+        indirect_inline_data_to_text(out, &k.v().refcount, k.v().inline_data())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);
@@ -492,7 +481,7 @@ impl BkeyOps for IndirectInlineDataV2 {
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineDataV2<Unvalidated>>) {
-        indirect_inline_data_to_text(out, &k.v().refcount, k.v().fields())
+        indirect_inline_data_to_text(out, &k.v().refcount, k.v().inline_data())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);
@@ -575,7 +564,7 @@ fn indirect_extent_missing_error(
             new_end.offset   -= live.end.saturating_sub(missing.end);
 
             let overlap = "the missing range overlaps the live range";
-            new.reborrow().into_any().arm::<Extents>().expect("a reflink_p is an extent")
+            new.reborrow().arm::<Extents>().expect("a reflink_p is an extent")
                 .cut_front(fs, new_start).expect(overlap)
                 .cut_back(new_end).expect(overlap);
 
@@ -613,7 +602,7 @@ pub fn lookup_indirect_extent<'a, 'k>(
     *iter = BtreeIter::new(t, Btree::reflink, pos(0, reflink_offset), iter_flags);
     let k = iter.peek_slot(t)?.expect("peek_slot() returns a key");
 
-    if unlikely(k.arm::<Indirect>().is_none()) {
+    if unlikely(!k.is::<Indirect>()) {
         let missing_end = k.k.p.offset.min(refd.end);
         assert!(reflink_offset != missing_end);
 
@@ -669,7 +658,7 @@ fn trans_trigger_reflink_p_segment(
         p.v.back_pad  = (back_pad as u32).into();
     }
 
-    let refcount = new.refcount_mut();
+    let refcount = new.as_s().refcount_mut();
     *refcount = if overwrite { refcount.get() - 1 } else { refcount.get() + 1 }.into();
 
     iter.set_pos_to_extent_start();
@@ -777,7 +766,7 @@ pub fn make_extent_indirect<'a, 't>(
 ) -> Result<BkeyI<ReflinkP>, BchError> {
     let fs = t.fs();
 
-    if orig.k().key_type() == BkeyType::inline_data {
+    if orig.is::<crate::data::extents_format::InlineData>() {
         fs.check_set_feature(SbFeature::reflink_inline_data);
     }
 
@@ -817,7 +806,7 @@ pub fn make_extent_indirect<'a, 't>(
     k.set_val_bytes(size_of::<Le64>() + orig.k().val_bytes());
 
     /* The refcount, zero, then the extent's value */
-    *r_v.as_s().arm::<Indirect>().expect("an indirect extent, as just made").into_refcount_mut() = Le64::new(0);
+    *r_v.as_s().arm::<Indirect>().expect("an indirect extent, as just made").refcount_mut() = Le64::new(0);
 
     let src = BkeySC::from(&orig);
     if let Some(d) = InlineDataRef::of(src) {
@@ -828,7 +817,7 @@ pub fn make_extent_indirect<'a, 't>(
         }
     } else {
         let src = src.arm::<PtrsMut>().expect("made indirect, a key with pointers or inline data");
-        r_v.as_s().arm::<PtrsMut>().expect("a reflink_v, as just made").into_entries_mut().set(src.entries());
+        r_v.as_s().arm::<PtrsMut>().expect("a reflink_v, as just made").into_list_mut().set(src.list());
     }
 
     r_v.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_other, 0)?;
@@ -909,7 +898,7 @@ pub fn remap_range(
              * moves before we're done with it.
              */
             let src = src_iter.find_max_norestart(t, src_end, |_, k| {
-                Ok(!k.extent_is_unwritten(fs) && k.k.extent_is_data())
+                Ok(!k.extent_is_unwritten(fs) && k.is::<Data>())
             })?
             .map(|k| t.bkey_reassemble_room(k, size_of::<BkeyI<ReflinkP>>()))
             .transpose()?;
@@ -924,7 +913,7 @@ pub fn remap_range(
 
             let src = src.expect("source data: the source iterator didn't move past it");
 
-            let src_p = if src.k().key_type() != BkeyType::reflink_p {
+            let src_p = if !src.is::<ReflinkP>() {
                 src_iter.set_pos_to_extent_start();
 
                 make_extent_indirect(t, &src_iter, src, reflink_p_may_update_opts_field)?

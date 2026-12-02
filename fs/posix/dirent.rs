@@ -36,7 +36,7 @@ use crate::posix::dirent_format::{DIRENT_NAME_MAX, DT_SUBVOL, DirentSubvol, bch_
 use crate::posix::inode::InodeUnpacked;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{Errcode, BchError};
-use crate::format::{Bpos, Btree, BkeyType};
+use crate::format::{Bpos, Btree, Deleted};
 use crate::fs::Fs;
 use crate::posix::str_hash::{self, HashTable, HashInfo};
 use crate::os::unicode::UnicodeMap;
@@ -714,7 +714,7 @@ pub fn rename(
     // snapshot: there's only ever the one dirent for a subvolume, visible in
     // its parent - versions of it in other snapshots would only confuse fsck.
     let new_src_pos = new_src.k().p;
-    let new_src_deleted = new_src.k().key_type() == BkeyType::deleted;
+    let new_src_deleted = new_src.is::<Deleted>();
     let delete_src = old_src.is_subvol() && new_src_pos.snapshot != old_src.snapshot;
     let delete_dst = old_dst.is_some_and(|o| o.is_subvol() && new_dst_pos.snapshot != o.snapshot);
 

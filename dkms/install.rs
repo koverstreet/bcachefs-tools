@@ -190,7 +190,8 @@ fn run() -> Result<()> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("dkms/ has no parent")?;
     let src = dest.join("src/fs");
 
-    for (dir, to) in [("fs", "bcachefs"), ("errno", "errno"), ("futex", "futex"), ("vstructs", "vstructs"), ("os", "os")] {
+    for (dir, to) in [("fs", "bcachefs"), ("errno", "errno"), ("futex", "futex"), ("vstructs", "vstructs"),
+                      ("sum_refinements", "sum_refinements"), ("os", "os")] {
         for f in files(top, dir)?.into_iter().filter(|f| !USERSPACE_ONLY.iter().any(|d| f.starts_with(d))) {
             let rel = f.strip_prefix(dir).map_err(|_| format!("{}: not in {dir}/", f.display()))?;
             copy(&top.join(&f), &src.join(to).join(rel))?;

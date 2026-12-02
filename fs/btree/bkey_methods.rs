@@ -130,7 +130,7 @@ impl TransBkey<'_, '_> {
             MetadataVersion::extented_key_type_error).is_ok() {
             let mut e = BkeyI::<Error>::new_at(self.k());
             e.v.err = err.0 as u8;
-            self.reassemble((&e).into()).unwrap_or_else(|e| panic!("an error key: {e}"));
+            self.reassemble(BkeySC::<Error>::from(&e).untyped()).unwrap_or_else(|e| panic!("an error key: {e}"));
         } else {
             let k = self.k_mut();
             k.set_key_type(BkeyType::error);

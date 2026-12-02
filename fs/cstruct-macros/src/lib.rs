@@ -13,9 +13,6 @@
 //!                        `atomic`, an atomic word of it (bitfield_atomic.rs)
 //!   xmacro! { .. }       an x-macro list: NAME!(cb), handing cb! the whole
 //!                        list
-//!   xmacro_select!       NAME!(xmacro_select [TOKEN => cb]): cb! handed
-//!                        the rows with TOKEN in them - a flag in a flags
-//!                        column
 //!   ioctl! { .. }        ioctl numbers: a marker type for each, its opcode
 //!                        and argument type
 //!   #[bch_enum(..)]      an enum, open, closed or flags: the type that is,
@@ -413,20 +410,6 @@ pub fn whole(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> pr
 #[proc_macro]
 pub fn xmacro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand("xmacro!", || xmacro::xmacro_expand(input.into()))
-}
-
-/// A list's rows, selected: NAME!(xmacro_select [TOKEN => cb]) expands to
-/// cb! { (args), ... } of the rows with the identifier TOKEN in a set of
-/// theirs, a `[..]` - a flag in a flags column, as ptrs is in bkey_val's
-/// (tagged_union!'s #[arm_columns]) - or, in a row without one, among its own
-/// tokens, as BTREE_IS_extents is in BCH_BTREE_IDS()'. None selected is an
-/// error: an empty mask compiles, and runs no triggers. cb may be a path;
-/// [TOKEN => cb { args }] hands it args before the rows, cb! { args (args), ... }.
-/// Selecting in a macro_rules! muncher instead nests an expansion per token,
-/// which runs into the recursion limit as lists grow.
-#[proc_macro]
-pub fn xmacro_select(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    expand("xmacro_select!", || xmacro::select(input.into()))
 }
 
 /// `#[bch_enum(closed|open|flags)]` on `#[repr(uN)] pub enum NAME { .. }`:

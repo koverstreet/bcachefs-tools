@@ -1141,7 +1141,7 @@ fn write_drop_io_error_ptrs(op: &mut Op) -> Result<(), BchError> {
     let failed = &op.failed;
 
     op.insert_keys.try_for_each_shrink(|mut k| {
-        if k.k().extent_is_direct_data() {
+        if k.is::<PtrsMut>() {
             if let Some(mut p) = k.reborrow().arm::<PtrsMut>() {
                 p.drop_ptrs_noerror(fs, |p| failed.dev(p.p.ptr.dev().into()).is_some());
             }

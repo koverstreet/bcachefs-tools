@@ -6,7 +6,7 @@
 use core::fmt;
 #[cfg(feature = "std")]
 use core::str::FromStr;
-use crate::btree::bkey::{bkey_to_text, bkey_val_to_text, AllTypes, BkeySC, BkeyVal, FamilyVal};
+use crate::btree::bkey::{bkey_to_text, bkey_val_to_text, AnyVal, BkeySC, BkeyVal};
 #[cfg(feature = "std")]
 use crate::btree::bkey::{POS_MAX, POS_MIN, SPOS_MAX};
 #[cfg(feature = "std")]
@@ -81,7 +81,7 @@ impl FromStr for Bpos {
     }
 }
 
-pub struct BkeySCToText<'a, 'f, V: ?Sized + BkeyVal = FamilyVal<AllTypes>> {
+pub struct BkeySCToText<'a, 'f, V: ?Sized + BkeyVal = AnyVal> {
     pub(crate) k:  BkeySC<'a, V>,
     pub(crate) fs: &'f Fs,
 }

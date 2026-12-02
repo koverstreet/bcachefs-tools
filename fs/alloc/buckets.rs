@@ -21,12 +21,12 @@ use crate::data::ec::format::Stripe;
 use crate::data::ec::stripe::{ptr_matches_stripe, ptr_matches_stripe_m};
 use crate::data::extents::ExtentPtrDecoded;
 use crate::data::extents_format::{Extent, ExtentPtr, Reservation};
-use crate::data::ptrs::{BkeyVPtrs, DecodedPtr, Ptrs};
+use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, DecodedPtr, Ptrs};
 use crate::data::reconcile::needs_reconcile::extent_trigger_set_needs_reconcile;
 use crate::data::reconcile::trigger::trigger_extent_reconcile;
 use crate::data_structures::bitmap::AtomicBitmap;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BKEY_PTRS_MAX, Bkey, BkeyType, Bpos, Btree, CompressionType, DataType,
+use crate::format::{BKEY_PTRS_MAX, BkeyType, Bpos, Btree, CompressionType, DataType,
     REPLICAS_MAX, Sb, SbCompat, SbCompats};
 use crate::fs::{Dev, Fs, StateLockWrite};
 use crate::init::error::{count_fsck_err, fs_inconsistent, id};
@@ -630,7 +630,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
     let gc = flags.contains(UpdateTriggerFlags::GC);
     let insert = !flags.contains(UpdateTriggerFlags::OVERWRITE);
     let nr: i64 = if insert { 1 } else { -1 };
-    let data_type = if k.k.is_btree_ptr() { DataType::btree } else { DataType::user };
+    let data_type = if k.is::<BtreePtrs>() { DataType::btree } else { DataType::user };
 
     let mut replicas_sectors = 0i64;
     let mut devs = [0u8; BKEY_PTRS_MAX as usize];
@@ -713,7 +713,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
 /// changed, and reconcile's part.
 pub(crate) fn trigger_extent(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     {
-        let (old, new) = (op.old.arm::<Ptrs>(), BkeySC::from(&op.new).untyped().arm::<Ptrs>());
+        let (old, new) = (op.old.arm::<Ptrs>(), op.new.as_sc().arm::<Ptrs>());
         let old_entries = old.as_ref().map_or(&[][..], |k| k.entry_bytes());
         let new_entries = new.as_ref().map_or(&[][..], |k| k.entry_bytes());
         if old_entries == new_entries {
@@ -777,11 +777,11 @@ pub(crate) static RESERVATION: Trigger = Trigger(|t, op| trigger_reservation(t, 
 /// Whether @k counts in its snapshot's keys: not a whiteout - iteration skips
 /// those, so snapshot deletion never sees them - nor an extent or a
 /// reservation, which count themselves.
-fn snapshot_key_counted(k: &Bkey) -> bool {
-    k.p.snapshot != 0 &&
-        !k.key_type().is_extent_whiteout() &&
-        !k.key_type().is::<Extent>() &&
-        !k.key_type().is::<Reservation>()
+fn snapshot_key_counted(k: BkeySC<'_>) -> bool {
+    k.k.p.snapshot != 0 &&
+        !k.k.key_type().is_extent_whiteout() &&
+        !k.is::<Extent>() &&
+        !k.is::<Reservation>()
 }
 
 /// Each (snapshot, btree)'s leaf keys and their bytes, so snapshot deletion
@@ -794,8 +794,8 @@ pub(crate) fn trigger_snapshot_nr_keys(t: &TransAttempt<'_, '_>, op: &TriggerOp<
         return Ok(());
     }
 
-    let counted = |k: &Bkey| snapshot_key_counted(k).then(|| k.bytes() as i64);
-    let (new, old) = (counted(op.new.k()), counted(op.old.k));
+    let counted = |k: BkeySC<'_>| snapshot_key_counted(k).then(|| k.k.bytes() as i64);
+    let (new, old) = (counted(op.new.as_sc()), counted(op.old));
 
     let nr    = i64::from(new.is_some()) - i64::from(old.is_some());
     let bytes = new.unwrap_or(0) - old.unwrap_or(0);

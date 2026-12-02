@@ -23,7 +23,7 @@ use nestify::nest;
 use crate::btree::{bkey::{pos, BkeySC}, iter::{BtreeIter, BtreeIterFlags}};
 use crate::c;
 use self::FolioSectorState as SectorState;
-use crate::data::{durability::BkeyVDurability, extents::BkeyVExtents};
+use crate::data::{durability::BkeyVDurability, extents::{Allocation, BkeyVExtents}, reflink_format::ReflinkV};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, BkeyType};
 use crate::fs::Fs;
@@ -44,6 +44,7 @@ use super::folio::{Folio, FolioGuard, FolioLocked, FolioSpan, FolioStateGuard, H
                    Readahead};
 use super::folio_reservation::FolioReservation;
 use super::inode::InodeInfo;
+use sum_refinements::Form;
 
 #[bch_enum(closed)]
 #[repr(u32)]
@@ -342,7 +343,7 @@ impl SectorState {
     fn of_key(fs: &Fs, k: BkeySC<'_>) -> Self {
         if k.extent_is_reservation(fs) {
             SectorState::reserved
-        } else if k.k.extent_is_allocation() {
+        } else if k.is::<Allocation>() {
             SectorState::allocated
         } else {
             SectorState::unallocated
@@ -458,7 +459,7 @@ impl InodeInfo {
 /// Sectors @sectors of @folios, set as @k has them.
 pub fn folios_state_set<'f>(fs: &Fs, folios: impl Iterator<Item = &'f Folio>, sectors: Range<u64>,
                             k: BkeySC<'_>) {
-    let nr_ptrs = if k.k.key_type() == BkeyType::reflink_v {
+    let nr_ptrs = if k.is::<ReflinkV>() {
         0
     } else {
         u32::from(k.durability_safe(fs).nr_overwritable)

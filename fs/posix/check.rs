@@ -502,7 +502,7 @@ impl InodeWalker {
                 return Ok(());
             }
 
-            if k.k.is_inode() {
+            if k.is::<inode::Inodes>() {
                 inodes.push(WalkerEntry::new(fs, k))?;
             } else {
                 deletes.push(id)?;

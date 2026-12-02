@@ -10,14 +10,14 @@ use crate::data::reconcile::trigger::{extent_rebalance_v1_to_text, extent_reconc
 use crate::data::durability::BkeyVDurability;
 use crate::btree::{bkey::{BkeyOps, ValidateFlags, BkeyValidateFrom}, trigger::Trigger};
 use crate::util::{vstructs::Unvalidated, rcu::ReadGuard, Printbuf, ToText};
-use crate::format::{Btree, CompressionType, BkeyType, MetadataVersion, BKEY_PTRS_MAX,
+use crate::format::{Btree, CompressionType, MetadataVersion, BKEY_PTRS_MAX,
     REPLICAS_MAX};
 
 // ── validate ─────────────────────────────────────────────────────────────
 
 /// A pointer, against the rest of the key and its device: extent_ptr_validate().
 /// One to a device that isn't there passes - check_fix_ptrs() repairs it.
-fn extent_ptr_validate(v: &BkeyValidate<'_, '_, FamilyVal<PtrsTypes, Unvalidated>>, ptr: &ExtentPtr,
+fn extent_ptr_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>, ptr: &ExtentPtr,
                        size_ondisk: u32) -> Result<(), BchError> {
     if u32::from(ptr.dev()) == MEMBER_INVALID {
         return Ok(());
@@ -58,11 +58,11 @@ fn btree_ptr_entry_type_allowed(ty: u32) -> bool {
 }
 
 /// Each entry against the ones before it, then all of them together:
-pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, FamilyVal<PtrsTypes, Unvalidated>>)
+pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
     -> Result<(), BchError>
 {
     let (fs, k) = (v.fs, v.k);
-    let is_btree_ptr = matches!(k.k.key_type(), BkeyType::btree_ptr | BkeyType::btree_ptr_v2);
+    let is_btree_ptr = k.is::<BtreePtrs>();
     let es = k.entries();
 
     // btree_sectors(): a node's on-disk size, where a pointer has no crc
@@ -171,7 +171,7 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, FamilyVal<PtrsTypes, Unvalida
                       "too many ptrs: {} > {}", nr_ptrs, BKEY_PTRS_MAX)?;
     bkey_fsck_err_on!(v, have_written && have_unwritten, extent_ptrs_written_and_unwritten,
                       "extent with unwritten and written ptrs")?;
-    bkey_fsck_err_on!(v, k.k.key_type() != BkeyType::extent && have_unwritten,
+    bkey_fsck_err_on!(v, !k.is::<Extent>() && have_unwritten,
                       extent_ptrs_unwritten, "has unwritten ptrs")?;
     bkey_fsck_err_on!(v, crc_since_last_ptr, extent_ptrs_redundant_crc, "redundant crc entry")?;
     bkey_fsck_err_on!(v, have_ec, extent_ptrs_redundant_stripe, "redundant stripe entry")?;
@@ -240,7 +240,7 @@ fn crc_unpacked_to_text(out: &mut Printbuf, crc: &ExtentCrcUnpacked) {
 /// rejected - that's what it's for - so an entry past the end of the value is
 /// reported, not read, and one of a type this code doesn't know ends it.
 pub fn bkey_ptrs_to_text(out: &mut Printbuf, fs: Option<&Fs>,
-                         k: BkeySC<'_, FamilyVal<PtrsTypes, Unvalidated>>) {
+                         k: BkeySC<'_, Ptrs<Unvalidated>>) {
     let Some(fs) = fs else {
         write!(out, "no filesystem object available");
         return;
@@ -301,7 +301,7 @@ pub fn bkey_ptrs_to_text(out: &mut Printbuf, fs: Option<&Fs>,
 macro_rules! ptrs_ops {
     () => {
         fn swab(fs: Option<&$crate::fs::Fs>,
-                k: $crate::btree::bkey::BkeyS<'_, Self::In<$crate::util::vstructs::Unvalidated>>) {
+                k: $crate::btree::bkey::BkeyS<'_, $crate::btree::bkey::In<Self, $crate::util::vstructs::Unvalidated>>) {
             $crate::data::ptrs::ptr_swab(fs.expect("a filesystem: its extent entries' sizes"), k.into())
         }
 
@@ -422,7 +422,7 @@ impl BkeyOps for Extent {
 ///
 /// This runs before validate. An entry past the end of the value - the walk's
 /// last - is left for validate to report.
-pub fn ptr_swab(fs: &Fs, k: BkeyS<'_, FamilyVal<PtrsTypes, Unvalidated>>) {
+pub fn ptr_swab(fs: &Fs, k: BkeyS<'_, Ptrs<Unvalidated>>) {
     entries_swab(EntrySizes::of(fs), k.into_entries_mut());
 }
 

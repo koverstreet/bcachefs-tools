@@ -14,11 +14,12 @@ use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::alloc::accounting;
 use bcachefs_kernel::alloc::{accounting_mem, replicas::replicas_acct};
 use bcachefs_kernel::util::{vstructs::Head, HumanReadable, Printbuf, ToText};
+use bcachefs_kernel::btree::bkey::prelude::*;
 use bcachefs_kernel::btree::iter::BtreeIter;
 use bcachefs_kernel::c;
 use bcachefs_kernel::alloc::buckets::DevUsageFull;
 use bcachefs_kernel::alloc::write_point::WritePointSpecifier;
-use bcachefs_kernel::data::{write::WriteFlags, moving::{MoveStats, MovingCtxt}};
+use bcachefs_kernel::data::{extents_format::BtreePtrV2, write::WriteFlags, moving::{MoveStats, MovingCtxt}};
 use bcachefs_kernel::errcode::Errcode;
 use bcachefs_kernel::opts::{Opts, OptFlags, OptId};
 use bcachefs_kernel::sb::members::DevReadRefKind;
@@ -158,7 +159,7 @@ fn move_btree(fs: &Fs, move_alloc: bool, target_dev: u32) -> Result<(), anyhow::
                              |_, btree, k, _, opts| {
             opts.target = target;
 
-            if k.k.key_type() != BkeyType::btree_ptr_v2 ||
+            if !k.is::<BtreePtrV2>() ||
                (!move_alloc && btree_id_is_alloc(u32::from(btree))) {
                 return Ok(false);
             }

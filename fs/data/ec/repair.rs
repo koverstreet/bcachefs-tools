@@ -44,7 +44,7 @@ use crate::util::{alloc::KBox, rcu::read_lock, vstructs::Validated};
 use crate::{message, here, ratelimit, prt};
 use core::mem::size_of;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::format::{BkeyType, Bpos, Btree, ErrorKeyReason, Backpointer, CsumType};
+use crate::format::{Bpos, Btree, ErrorKeyReason, Backpointer, CsumType};
 
 // ── Recording the extents of blocks lost ──
 
@@ -451,7 +451,7 @@ fn stripe_open_for_repair<'f>(
     trans.lockrestart_do(|t| {
         let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx),
                                       BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
-        let Some(k) = iter.peek_slot(t)?.filter(|k| k.k.key_type() == BkeyType::stripe) else {
+        let Some(k) = iter.peek_slot(t)?.filter(|k| k.is::<Stripe>()) else {
             return Ok(None);
         };
         // repair drops the locks: it needs a copy

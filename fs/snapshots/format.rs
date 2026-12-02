@@ -9,6 +9,7 @@ use cstruct_macros::{bch_enum, bitfield, grown, sized_val, BitfieldMembers, Mayb
 
 pub const BCACHEFS_ROOT_SUBVOL: u32 = 1;
 
+#[sum_refinements::summand]
 #[grown(from = creation_parent, bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
@@ -63,6 +64,7 @@ pub struct SubvolumeFlags {
     __:                 u29,
 }
 
+#[sum_refinements::summand]
 #[grown(from = depth, bkey)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
@@ -203,6 +205,7 @@ pub struct SnapshotFlags {
  * subvolume that other snapshots were created from:
  */
 #[repr(C)]
+#[sum_refinements::summand]
 #[sized_val]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SnapshotTree {

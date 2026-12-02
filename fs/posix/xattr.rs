@@ -438,7 +438,7 @@ mod vfs {
         let ret = subvolume::for_each_in_subvolume_max_in_trans(
             &trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol as u32,
             BtreeIterFlags::empty(), |_, _, k| {
-                if k.k.key_type() != BkeyType::xattr {
+                if !k.is::<Xattr>() {
                     return Ok(());
                 }
                 let x = xattr(k);

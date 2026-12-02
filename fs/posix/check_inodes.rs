@@ -27,7 +27,7 @@ use crate::posix::xattr::{XattrType, self, Xattrs};
 use crate::{message, fsck_err, fsck_err_on, inode_fsck_err};
 use crate::posix::dirent::{self, Dirent};
 use core::fmt;
-use crate::format::{Bpos, Btree, BkeyType};
+use crate::format::{Bpos, Btree, Set};
 
 struct CheckInodes {
     /// The oldest version the current key sees: every version takes its hash
@@ -89,7 +89,7 @@ fn check_inode_dirent_inode(t: &TransAttempt<'_, '_>, u: &mut InodeUnpacked) -> 
 /// Whether the inode at @pos is on the deleted_inodes list.
 fn on_deleted_list(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<bool, BchError> {
     let mut iter = BtreeIter::new(t, Btree::deleted_inodes, pos, BtreeIterFlags::empty());
-    Ok(iter.peek_slot(t)?.is_some_and(|k| k.k.key_type() == BkeyType::set))
+    Ok(iter.peek_slot(t)?.is_some_and(|k| k.is::<Set>()))
 }
 
 /// What the has_*_acl flags record.

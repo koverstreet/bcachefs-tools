@@ -24,12 +24,13 @@
 #![allow(non_camel_case_types)]
 
 use crate::btree::bkey::BkeySC;
+use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeTrans};
 use crate::btree::trans::{__bch2_trans_get, TransGuard};
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::bcachefs_ioctl::IoctlDataEventRet;
 use crate::btree::bbpos::Bbpos;
-use crate::data::update::DataUpdateIndex;
+use crate::data::{ptrs::BtreePtrs, update::DataUpdateIndex};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, DataType};
 use crate::fs::{Fs, FsFlag};
@@ -130,7 +131,7 @@ impl MoveStats {
 /// @k's sectors, for a walk's progress: an extent's size, a btree node
 /// pointer's node's.
 pub fn key_sectors(fs: &Fs, k: BkeySC<'_>) -> u64 {
-    if k.k.is_btree_ptr() { fs.btree_sectors().into() } else { k.k.size.into() }
+    if k.is::<BtreePtrs>() { fs.btree_sectors().into() } else { k.k.size.into() }
 }
 
 /// A point in a context's IO: io_done() says whether everything issued

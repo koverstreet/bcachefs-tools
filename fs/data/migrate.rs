@@ -52,13 +52,13 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::errcode::{Errcode, BchError};
 use crate::data::ec::repair::record_lost_blocks;
-use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, Ptrs};
 use crate::init::{damage, error::id, progress::{Progress, ProgressIndicator}};
 use crate::posix::inode_opts::{self, get_io_opts};
 use crate::util::{rcu::read_lock, Printbuf};
 use crate::prt;
 use core::mem::size_of;
-use crate::format::{Btree, DataType, MemberState, ErrorKeyReason, BkeyType, Backpointer,
+use crate::format::{Btree, DataType, MemberState, Error, ErrorKeyReason, Backpointer,
     BTREE_MAX_DEPTH};
 
 /// A backpointer to a node being replaced: its replacement isn't reachable
@@ -81,7 +81,7 @@ impl DevDrop<'_> {
         -> Result<Option<TransBkey<'a, 't>>, BchError>
     {
         let fs = t.fs();
-        let metadata = k.k.is_btree_ptr();
+        let metadata = k.is::<BtreePtrs>();
         let (replicas, lost, degraded, room) = if metadata {
             (fs.opts.metadata_replicas.get(), ForceIf::METADATA_LOST, ForceIf::METADATA_DEGRADED,
              BKEY_BTREE_PTR_U64s_MAX)
@@ -128,7 +128,7 @@ impl DevDrop<'_> {
     {
         let Some(mut n) = self.drop_ptrs(t, k)? else { return Ok(()) };
 
-        if n.k().key_type() == BkeyType::error {
+        if n.is::<Error>() {
             damage::record_data_loss(t, iter.btree(), k.k.p, id::data_lost_device_removed)?;
         }
 
@@ -312,13 +312,13 @@ impl DevDrop<'_> {
 
         // For a node pointer, @iter may be at the node or above it: the update
         // needs an iterator holding the node
-        if k.k.is_btree_ptr() {
+        if k.is::<BtreePtrs>() {
             let mut iter = BtreeIter::uninit(t.trans());
             let Some(b) = unless_overwritten(backpointer_get_node(t, bp, &mut iter, last_flushed))? else {
                 return Ok(());
             };
             self.btree_node(t, &mut iter, b)
-        } else if k.k.key_type() == BkeyType::stripe {
+        } else if k.is::<Stripe>() {
             self.stripe(t, iter, k.untyped(), had_open_stripe, recorded_stripe)
         } else {
             self.usrdata_key(t, iter, k)

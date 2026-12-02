@@ -127,7 +127,7 @@ impl TransAttempt<'_, '_> {
     /// Whether @scan is requested: its cookie's there.
     pub fn scan_requested(&self, scan: ReconcileScan) -> Result<bool, BchError> {
         let mut iter = BtreeIter::new(self, Btree::reconcile_scan, scan.cookie_pos(), BtreeIterFlags::empty());
-        Ok(iter.peek_slot(self)?.expect("a slot").arm::<Cookie>().is_some())
+        Ok(iter.peek_slot(self)?.expect("a slot").is::<Cookie>())
     }
 }
 
