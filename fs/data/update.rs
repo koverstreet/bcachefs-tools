@@ -698,7 +698,7 @@ impl DataUpdate {
             }
 
             match t.allocate_dropping_locks(|| {
-                fs.update_table.make_room().map_err(|_| BchError::from(c::ENOMEM))
+                Ok(fs.update_table.make_room()?)
             }) {
                 Err(e) if !e.matches(c::ENOMEM) => return Err(e),
                 _ => {}

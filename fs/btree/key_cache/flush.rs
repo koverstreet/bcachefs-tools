@@ -9,7 +9,6 @@ use crate::btree::key_cache::{BKEY_CACHED_DIRTY, BkeyCached, BkeyCachedKey, Lock
 use crate::btree::path::{LockedNode, NodePtr, PathIdx, PathNode, Paths};
 use crate::btree::trans::BtreeTrans;
 use crate::btree::update::BtreeInsertEntry;
-use crate::c;
 use crate::data_structures::sort::heapsort_by;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Level};
@@ -257,8 +256,7 @@ impl Fs {
          * dirties); on push failure we just flush what we have and
          * walk again to find the rest.
          */
-        keys.reserve(bc.nr_dirty.load(Relaxed) as usize + 64)
-            .map_err(|_| BchError::from(c::ENOMEM))?;
+        keys.reserve(bc.nr_dirty.load(Relaxed) as usize + 64)?;
 
         loop {
             let mut full = false;

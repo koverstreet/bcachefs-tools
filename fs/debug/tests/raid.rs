@@ -8,10 +8,8 @@
 
 #[cfg(not(kernel))]
 use bcachefs_shim as kernel;
-use crate::c;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::tests::TestRet;
-use crate::errcode::BchError;
 use crate::os::bio::{io_buf, IoBuf};
 use crate::os::kernel::local_clock;
 use crate::prt;
@@ -71,7 +69,7 @@ pub fn bench() -> TestRet {
         for &(nd, np) in SHAPES {
             let mut blocks: ArrayVec<IoBuf, 16> = ArrayVec::new();
             for i in 0..nd + np {
-                let mut b = io_buf(bytes, Flags::empty()).map_err(|_| BchError::from(c::ENOMEM))?;
+                let mut b = io_buf(bytes, Flags::empty())?;
                 if i < nd {
                     b.fill_with(|| {
                         seed ^= seed << 13;
