@@ -16,7 +16,7 @@ use crate::data::extents_format::{ExtentStripePtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::posix::{logged_ops_format::LoggedOpStripeUpdate, inode_opts::get_io_opts, logged_ops};
 use crate::data::durability::drop_extra_durability;
-use crate::data::ec::stripe::{carried_blocks, ptr_in_block, Block};
+use crate::data::ec::stripe::{check_block_map, ptr_in_block, Block};
 use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, Ptrs, PtrsMut};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
@@ -286,7 +286,7 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
     -> Result<(), BchError>
 {
     let fs = trans.fs();
-    let carried = carried_blocks(old_block_map, old, new).or_else(|why| {
+    check_block_map(old_block_map, old, new).or_else(|why| {
         fs.log().err(message!("stripe update: block map {old_block_map:?}: {why}\nold: {}\nnew: {}",
                               old.untyped().to_text(fs), new.untyped().to_text(fs)));
         fs.throw(Errcode::erasure_coding_stripe_update_err)
@@ -294,11 +294,14 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
 
     trans.write_buffer_flush_sync()?;
 
+    // each carried block looked up as it's updated, not held in the frame
+    // across every update's commits
     for (j, b) in new.data_blocks().enumerate() {
-        if j != 0 && j == carried.len() {
+        if j != 0 && j == old_block_map.len() {
             stripe_update_inject_crash(trans)?;
         }
-        stripe_update_bucket(trans, carried.get(j).copied().unwrap_or(b), b, watermark)?;
+        let from = old_block_map.get(j).and_then(|&i| old.data_block(i.into())).unwrap_or(b);
+        stripe_update_bucket(trans, from, b, watermark)?;
     }
     Ok(())
 }

@@ -38,7 +38,7 @@ use crate::types::Le16;
 use crate::util::alloc::Vec;
 use crate::util::rcu::read_lock;
 use crate::util::Printbuf;
-use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoom};
+use crate::data_structures::dst_room::DstRoom;
 use core::mem::{offset_of, size_of};
 use core::ops::{Range, RangeInclusive};
 
@@ -481,27 +481,24 @@ impl<'k> Block<'k> {
     }
 }
 
-/// The blocks of @old that block map @map says @new carries - data block j
-/// of @new is @old's map[j], for the first map.len() - checked against the
-/// two: each one of @old's data blocks, none twice, and no more than @new has
-/// data blocks. A stripe update's map is checked here, as a crashed one's
-/// comes from disk.
-pub(crate) fn carried_blocks<'k>(map: &[u8], old: StripeK<'k>, new: StripeK<'_>)
-    -> Result<ArrayVec<Block<'k>, MAX_BLOCKS>, &'static str>
-{
+/// Block map @map - data block j of @new is @old's map[j], for the first
+/// map.len() - checked against the two: each one of @old's data blocks, none
+/// twice, and no more than @new has data blocks. A stripe update's map is
+/// checked here, as a crashed one's comes from disk.
+pub(crate) fn check_block_map(map: &[u8], old: StripeK<'_>, new: StripeK<'_>) -> Result<(), &'static str> {
     if map.len() > new.data_blocks().count() {
         return Err("more blocks mapped than the new stripe has data blocks");
     }
 
-    let mut carried: ArrayVec<Block<'k>, MAX_BLOCKS> = ArrayVec::new();
-    for &i in map {
-        let b = old.data_block(i.into()).ok_or("a block mapped that isn't one of the old stripe's data blocks")?;
-        if carried.iter().any(|c| c.idx == i) {
+    for (n, &i) in map.iter().enumerate() {
+        if old.data_block(i.into()).is_none() {
+            return Err("a block mapped that isn't one of the old stripe's data blocks");
+        }
+        if map[..n].contains(&i) {
             return Err("an old block mapped twice");
         }
-        carried.push(b);
     }
-    Ok(carried)
+    Ok(())
 }
 
 
