@@ -21,7 +21,7 @@
 //! closure_sync_unbounded() does, what C's fan-outs mostly join with.
 //! scope_freezable() is for jobs that freeze in place: its join is
 //! freezable, and so are its kthreads - each job makes its own so
-//! (Kthread::set_freezable()); a workqueue's workers are as the queue is,
+//! (kthread::set_freezable()); a workqueue's workers are as the queue is,
 //! WQ_FREEZABLE.
 //!
 //! A job can't borrow its caller's transaction - BtreeTrans isn't Sync - so
@@ -41,7 +41,7 @@ use core::ffi::CStr;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use crate::os::kthread::Kthread;
+use crate::os::kthread;
 use crate::os::workqueue::{set_worker_desc, Queue};
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::errno::Errno;
@@ -172,7 +172,7 @@ impl<'scope, 'env, E: JobError> Scope<'scope, 'env, E> {
         let home = init!(JobHome { ret: UnsafeCell::new(None), join: UnsafeCell::new(None) });
         let job = TaskSlot::alloc::<_, E>(home)?.init(at, self.tasks, async move |home: &JobHome<E>| {
             if freezable {
-                Kthread::set_freezable();
+                kthread::set_freezable();
             }
             if let Some(desc) = desc {
                 set_worker_desc(CStr::from_bytes_until_nul(&desc).unwrap_or_default());

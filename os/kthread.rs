@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Kthread is a kthread Rust owns, stopped by its drop: for a long-lived
-//! thread, a daemon: the reconcile thread, copygc, journal reclaim - each a
-//! Daemon, which holds it from start to stop for whoever kicks it. Jobs
+//! A Daemon is a long-lived thread, from its start to its stop: the
+//! reconcile thread, copygc, journal reclaim, a ThreadWithFile's job. Jobs
 //! fanned out and joined are util::par's.
 //!
-//! The thread's closure is in an allocation the Kthread owns, freed once the
-//! thread's stopped - not the thread's to free: stopped before it first ran,
-//! the kernel's kthread() never calls its function. Userspace's does, so the
-//! closure isn't run once the thread's been told to stop, in either build.
+//! Its thread is a Kthread: a thread, as std's - spawn()ed running, join()ed
+//! - over the port's KthreadRef. The thread's closure is in an allocation the
+//! Kthread owns, freed once the thread's joined - not the thread's to free:
+//! joined before it first ran, the kernel's kthread() never calls its
+//! function.
 //!
 //! A daemon is kicked when there's work for it - kick(): an EventCount's
 //! wake. Its thread notes the count before a pass and sleeps after it until
@@ -47,18 +47,19 @@ struct Thread<T: ?Sized> {
 // after the thread's stopped
 unsafe impl<T: ?Sized + Send> Sync for Thread<T> {}
 
+/// A thread, as std's: spawn()ed running, then join()ed - or joined as it
+/// drops, not detached, as it owns what the thread runs.
 pub struct Kthread {
     task:    ManuallyDrop<KthreadRef>,
-    /// Dropped after the stop, and never moved out of: the thread holds a
+    /// Dropped after the join, and never moved out of: the thread holds a
     /// reference into it. Not a Pin<KBox>: the kernel's Box coerces to the
     /// dyn, but not in a Pin - it has no PinCoerceUnsized
     _thread: KBox<Thread<dyn Send + FreeAnytime + NothingToDetach>>,
 }
 
 impl Kthread {
-    /// Thread @name, to run @f once woken - created stopped, as
-    /// kthread_create().
-    pub fn create<F: FnOnce() + Send + FreeAnytime + NothingToDetach + 'static>(name: fmt::Arguments<'_>, f: F)
+    /// Thread @name, running @f: thread::Builder::new().name().spawn().
+    pub fn spawn<F: FnOnce() + Send + FreeAnytime + NothingToDetach + 'static>(name: fmt::Arguments<'_>, f: F)
         -> Result<Self, Errno>
     {
         let thread = kbox_pin_init::<_, AllocError>(Ok(Thread { f: UnsafeCell::new(Some(f)) }))?;
@@ -66,22 +67,21 @@ impl Kthread {
         let thread = unsafe { Pin::into_inner_unchecked(thread) };
         let t: &Thread<Option<F>> = &thread;
         let run = move || {
-            if !Kthread::should_stop() {
-                // SAFETY: the thread's, once
-                let f = unsafe { (*t.f.get()).take() }.expect("a kthread's closure run twice");
-                f();
-            }
+            // SAFETY: the thread's, once
+            let f = unsafe { (*t.f.get()).take() }.expect("a kthread's closure run twice");
+            f();
         };
-        // SAFETY: @thread outlives it: it's dropped after the stop
+        // SAFETY: @thread outlives it: it's dropped after the join
         let task = unsafe { KthreadRef::create(name, run) }?;
+        task.wake();
         Ok(Kthread { task: ManuallyDrop::new(task), _thread: thread })
     }
 
-    /// Start it, or wake it from a sleep: wake_up_process().
-    pub fn wake(&self) {
-        self.task.wake();
-    }
+    /// Wait for it to return: kthread_stop(), which in the kernel also sets
+    /// its flag, which nothing reads.
+    pub fn join(self) {}
 
+    /// Its task, for a backtrace: JoinHandle::thread().
     pub fn task(&self) -> KthreadTask {
         self.task.0.clone()
     }
@@ -125,7 +125,7 @@ impl Daemon {
         self.thread.lock().is_some()
     }
 
-    /// Start it, unless it's started: Kthread::create(), then woken.
+    /// Start it, unless it's started: Kthread::spawn().
     pub fn start<F: FnOnce() + Send + FreeAnytime + NothingToDetach + 'static>(
         &self, name: fmt::Arguments<'_>, f: F) -> Result<(), Errno>
     {
@@ -135,8 +135,8 @@ impl Daemon {
         }
 
         self.stop.rearm();
-        let t = Kthread::create(name, f)?;
-        self.thread.lock().insert(t).wake();
+        let t = Kthread::spawn(name, f)?;
+        *self.thread.lock() = Some(t);
         Ok(())
     }
 
@@ -146,7 +146,7 @@ impl Daemon {
         let t = self.thread.lock().take();
         if let Some(t) = t {
             self.stop.complete();
-            drop(t);
+            t.join();
         }
     }
 

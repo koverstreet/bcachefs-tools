@@ -113,17 +113,17 @@ impl Kthread {
         let flags = unsafe { (*get_current()).flags };
         flags & PF_KTHREAD != 0 && kthread_should_stop()
     }
+}
 
-    /// The kernel port's: there's no freezer here.
-    pub fn set_freezable() {}
+/// The kernel port's: there's no freezer here.
+pub fn set_freezable() {}
 
-    pub fn freezing() -> bool {
-        false
-    }
+pub fn freezing() -> bool {
+    false
+}
 
-    pub fn try_to_freeze() -> bool {
-        false
-    }
+pub fn try_to_freeze() -> bool {
+    false
 }
 
 // ── The kthreads: a std thread and the shim's task_struct ──────────────────

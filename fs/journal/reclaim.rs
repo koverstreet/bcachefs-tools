@@ -20,7 +20,7 @@ use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, jiffies, jiffies_to_msecs, msecs_to_jiffies, time_after,
     time_in_range, totalram_bytes, HZ};
-use crate::os::kthread::{Daemon, Kthread};
+use crate::os::kthread::{self, Daemon, Kthread};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
 use crate::util::backref::BackRef;
@@ -940,7 +940,7 @@ pub(crate) fn discard_work(ja: &JournalDevice) {
 fn reclaim_thread(j: &Journal, me: &Daemon) {
     let fs = j.fs();
 
-    Kthread::set_freezable();
+    kthread::set_freezable();
 
     loop {
         let seen = j.reclaim_events.snapshot();

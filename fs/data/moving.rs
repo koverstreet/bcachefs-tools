@@ -37,7 +37,7 @@ use crate::util::projections::Volatile;
 use crate::util::alloc::AllocError;
 use crate::util::backref::BackRef;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
-use crate::os::kthread::Kthread;
+use crate::os::kthread::{self, Kthread};
 use crate::util::task::{waiter, RunQueue, WaitSync};
 use crate::util::sleep::Sleep;
 use crate::data_structures::fifo::FifoRead;
@@ -414,9 +414,9 @@ impl<'a> Moving<'a> {
         if fs.flags.get(FsFlag::going_ro) {
             return fs.throw(Errcode::erofs_no_writes_moving_ratelimit);
         }
-        if Kthread::freezing() {
+        if kthread::freezing() {
             self.trans().unlock_long();
-            Kthread::try_to_freeze();
+            kthread::try_to_freeze();
         }
 
         // XXX: these limits really ought to be per device, SSDs and hard

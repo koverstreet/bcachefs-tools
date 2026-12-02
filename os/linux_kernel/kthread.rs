@@ -107,28 +107,28 @@ impl Kthread {
         // SAFETY: plain; it checks PF_KTHREAD first
         unsafe { c::bch2_kthread_should_stop() }
     }
+}
 
-    /// Make the current kthread one the freezer stops, as set_freezable():
-    /// it's frozen in place in a freezable sleep (Sleep::freezable()), so
-    /// every long sleep it does must be one, or it holds up suspend.
-    pub fn set_freezable() {
-        // SAFETY: of the current task
-        let _ = unsafe { c::set_freezable() };
-    }
+/// Make the current kthread one the freezer stops, as set_freezable():
+/// it's frozen in place in a freezable sleep (Sleep::freezable()), so
+/// every long sleep it does must be one, or it holds up suspend.
+pub fn set_freezable() {
+    // SAFETY: of the current task
+    let _ = unsafe { c::set_freezable() };
+}
 
-    /// Whether the freezer wants the current thread: freezing(current). A
-    /// freezable kthread that can go a long while without a freezable sleep
-    /// - copygc, when there's always more to move - checks between pieces of
-    /// work, and stops to try_to_freeze().
-    pub fn freezing() -> bool {
-        // SAFETY: of the current task
-        unsafe { c::freezing(crate::os::sched::current()) }
-    }
+/// Whether the freezer wants the current thread: freezing(current). A
+/// freezable kthread that can go a long while without a freezable sleep
+/// - copygc, when there's always more to move - checks between pieces of
+/// work, and stops to try_to_freeze().
+pub fn freezing() -> bool {
+    // SAFETY: of the current task
+    unsafe { c::freezing(crate::os::sched::current()) }
+}
 
-    /// Freeze here, if the freezer wants us, until thawed: try_to_freeze().
-    /// Whether it froze. With no locks held - they'd stay held till the thaw.
-    pub fn try_to_freeze() -> bool {
-        // SAFETY: of the current task
-        unsafe { c::try_to_freeze() }
-    }
+/// Freeze here, if the freezer wants us, until thawed: try_to_freeze().
+/// Whether it froze. With no locks held - they'd stay held till the thaw.
+pub fn try_to_freeze() -> bool {
+    // SAFETY: of the current task
+    unsafe { c::try_to_freeze() }
 }

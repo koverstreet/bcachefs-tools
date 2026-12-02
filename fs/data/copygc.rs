@@ -84,7 +84,7 @@ use crate::util::backtrace::prt_task_backtrace;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Private, RegisterError, Registration};
 use crate::util::siphash::SipHash13Key;
 use crate::os::kernel::{cond_resched, WRITE};
-use crate::os::kthread::{Daemon, Kthread};
+use crate::os::kthread::{self, Daemon};
 use crate::util::late::Late;
 use crate::util::rcu::{read_lock, Detach};
 use crate::data_structures::sort::heapsort_by;
@@ -673,7 +673,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         // popped from the end: in the order picked
         batch.reverse();
         while !batch.is_empty() {
-            if self.me.should_stop() || Kthread::freezing() {
+            if self.me.should_stop() || kthread::freezing() {
                 break;
             }
 
@@ -749,7 +749,7 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
     let mut devs = Vec::new();
     let mut kick = me.kick_snapshot();
 
-    Kthread::set_freezable();
+    kthread::set_freezable();
 
     /*
      * We're started before recovery, so that mount can't fail later on
@@ -782,8 +782,8 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
         }
 
         /* Moves in flight stay tracked in @cg across the freeze */
-        if Kthread::freezing() {
-            Kthread::try_to_freeze();
+        if kthread::freezing() {
+            kthread::try_to_freeze();
             continue;
         }
 

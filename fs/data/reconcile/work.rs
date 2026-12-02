@@ -88,7 +88,7 @@ use crate::util::alloc::Vec;
 use crate::util::backtrace::prt_task_backtrace;
 use crate::data_structures::cuckoo::Cuckoo;
 use crate::os::kernel::{cond_resched, ktime_get_ns, WRITE};
-use crate::os::kthread::{Daemon, Kthread};
+use crate::os::kthread::{self, Daemon};
 use crate::os::power_supply::{self, PowerNotifier};
 use crate::util::backref::BackRef;
 use crate::util::par::{self, Backend};
@@ -975,7 +975,7 @@ fn wait(fs: &Fs, me: &Daemon, kick: u32) {
 
 /// The reconcile thread: passes until it's stopped, or one fails.
 fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
-    Kthread::set_freezable();
+    kthread::set_freezable();
 
     // Data moves can't run until check_snapshots has completed, and
     // snapshot_is_ancestor() is available - and until the logged ops we could
