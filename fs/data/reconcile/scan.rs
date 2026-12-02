@@ -40,7 +40,6 @@ use crate::posix::namei::inum_snapshot_to_path;
 use crate::fs::Fs;
 use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
-use crate::os::kthread::Kthread;
 use crate::util::Printbuf;
 use crate::{message, SPOS_MAX};
 use core::ops::Range;
@@ -274,7 +273,7 @@ impl Fs {
 const NO_ENOSPC: CommitFlags = CommitFlags::NO_ENOSPC;
 
 fn stop(fs: &Fs) -> Result<(), BchError> {
-    if Kthread::should_stop() || !fs.reconcile_enabled() {
+    if fs.reconcile.thread.should_stop() || !fs.reconcile_enabled() {
         return Err(Errcode::reconcile_scan_stop.into());
     }
     Ok(())

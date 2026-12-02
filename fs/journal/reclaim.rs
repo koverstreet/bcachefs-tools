@@ -20,7 +20,7 @@ use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, jiffies, jiffies_to_msecs, msecs_to_jiffies, time_after,
     time_in_range, totalram_bytes, HZ};
-use crate::os::kthread::{Kthread, KthreadSelf};
+use crate::os::kthread::{Daemon, Kthread};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
 use crate::util::backref::BackRef;
@@ -28,7 +28,11 @@ use crate::util::backtrace::prt_task_backtrace;
 use crate::util::place::Contained;
 use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
-use crate::util::sleep::{sleep_until, Sleep, SleepError};
+use crate::util::sleep::{Sleep, SleepError};
+use crate::util::task::{waiter, Select, WaitSync};
+use crate::util::timer::Timer;
+use core::pin::pin;
+use pin_init::stack_pin_init;
 use crate::util::time_stats::{TimeStat, TimeStats};
 use crate::util::{Nsecs, Printbuf};
 use crate::{message, prt, published};
@@ -633,14 +637,14 @@ impl Journal {
         let fs = self.fs();
 
         if self.reclaim_thread.started() {
-            self.reclaim_thread.wake();
+            self.reclaim_events.wake();
             return Ok(());
         }
 
         // the thread's stopped before the journal goes - reclaim_stop()
         let fs_ref = unsafe { BackRef::new(fs) };
         let ret = self.reclaim_thread.start(format_args!("bch-reclaim/{}", fs.name().to_str().unwrap_or("?")),
-                                            move |me| reclaim_thread(&fs_ref.journal, me));
+                                            move || reclaim_thread(&fs_ref.journal, &fs_ref.journal.reclaim_thread));
         Ok(fs.log().err_msg(ret, message!("creating journal reclaim thread"))?)
     }
 
@@ -675,7 +679,7 @@ impl Journal {
 
     /* An entry's open: a thread asleep with nothing to reclaim has something */
     pub fn reclaim_wake(&self) {
-        self.reclaim_thread.wake();
+        self.reclaim_events.wake();
     }
 
     fn flush_pins_or_still_flushing(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, types: u32) -> bool {
@@ -867,9 +871,7 @@ impl Journal {
 
         prt!(out, "nr direct reclaim:\t{}\n", self.reclaim_lock.nr_direct_reclaim.get());
         prt!(out, "nr background reclaim:\t{}\n", self.reclaim_lock.nr_background_reclaim.get());
-        if let Some(kicks) = self.reclaim_thread.kicks() {
-            prt!(out, "reclaim kicks:\t{kicks}\n");
-        }
+        prt!(out, "reclaim kicks:\t{}\n", self.reclaim_thread.kicks());
         prt!(out, "last flushed:\t{} ms ago\n", jiffies_to_msecs(now.wrapping_sub(self.reclaim_lock.last_flushed.get())));
         let next = self.next_reclaim.get();
         prt!(out, "next reclaim:\t{} ms\n",
@@ -935,21 +937,26 @@ pub(crate) fn discard_work(ja: &JournalDevice) {
     ca.fs().journal.dev_do_discards(ca);
 }
 
-fn reclaim_thread(j: &Journal, me: &KthreadSelf<'_>) {
+fn reclaim_thread(j: &Journal, me: &Daemon) {
     let fs = j.fs();
 
     Kthread::set_freezable();
 
-    let _ = sleep_until(Sleep::INTERRUPTIBLE.freezable(),
-        || (fs.flags.get(FsFlag::rw) || Kthread::should_stop()).then_some(()));
+    loop {
+        let seen = j.reclaim_events.snapshot();
+        if fs.flags.get(FsFlag::rw) || me.should_stop() {
+            break;
+        }
+        reclaim_wait(j, me, me.kick_snapshot(), seen, None);
+    }
 
     j.reclaim_lock.lock().published().last_flushed.set(jiffies());
 
-    let mut kicks = me.kicks();
+    let mut kicks = me.kick_snapshot();
     let mut ret = Ok(());
 
-    while ret.is_ok() && !Kthread::should_stop() {
-        let now_kicks = me.kicks();
+    while ret.is_ok() && !me.should_stop() {
+        let now_kicks = me.kick_snapshot();
         let kicked = now_kicks != kicks;
         kicks = now_kicks;
 
@@ -972,30 +979,45 @@ fn reclaim_thread(j: &Journal, me: &KthreadSelf<'_>) {
  * Until it's kicked, or stopped, or next_reclaim - with no timeout while the
  * journal's empty: whatever opens an entry wakes it
  */
-fn reclaim_sleep(j: &Journal, me: &KthreadSelf<'_>, kicks: u32) {
-    /* unlocked: front and back read apart, so compared, not subtracted */
-    let empty_now = || {
-        let r = j.pin_range();
-        r.pin_front.get() == r.pin_back.get()
-    };
-
-    while !Kthread::should_stop() && !me.kicked_since(kicks) {
+fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
+    while !me.should_stop() && !me.kicked_since(kicks) {
+        let seen = j.reclaim_events.snapshot();
         let journal_empty = {
             let _j = j.lock.lock();
             j.pin_range().used() == 0
         };
         let timeout = j.next_reclaim.get().wrapping_sub(jiffies()) as isize;
 
-        let how = Sleep::INTERRUPTIBLE.freezable();
-        let how = match (journal_empty, timeout) {
-            (true, _)           => how,
-            (false, t) if t > 0 => how.timeout(t as _),
+        let timeout = match (journal_empty, timeout) {
+            (true, _)           => None,
+            (false, t) if t > 0 => Some(t as usize),
             (false, _)          => return,
         };
 
-        let _ = sleep_until(how, || {
-            (Kthread::should_stop() || me.kicked_since(kicks) || empty_now() != journal_empty).then_some(())
-        });
+        reclaim_wait(j, me, kicks, seen, timeout);
+    }
+}
+
+/* Till a kick since @kicks, the stop, a reclaim_events wake since @seen, or @timeout jiffies */
+fn reclaim_wait(j: &Journal, me: &Daemon, kicks: u32, seen: u32, timeout: Option<usize>) {
+    let mut select = pin!(None);
+    let (mut wait, [kicked, stopped, woken, timed_out]) = Select::new(select.as_mut(), waiter::Sync::current());
+    let (mut kick, mut stop, mut wake) = (pin!(None), pin!(None), pin!(None));
+    me.on_kick(kick.as_mut(), kicks, kicked);
+    me.on_stop(stop.as_mut(), stopped);
+    j.reclaim_events.input(wake.as_mut(), seen, woken);
+
+    let how = Sleep::IDLE.freezable();
+    match timeout {
+        Some(t) => {
+            stack_pin_init!(let _timer = Timer::new(timed_out, t));
+            (&mut wait).wait_sync(how);
+        }
+        // completed as it drops, after the wait
+        None => {
+            let _never = timed_out;
+            (&mut wait).wait_sync(how);
+        }
     }
 }
 

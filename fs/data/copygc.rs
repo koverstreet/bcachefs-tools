@@ -84,10 +84,9 @@ use crate::util::backtrace::prt_task_backtrace;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Private, RegisterError, Registration};
 use crate::util::siphash::SipHash13Key;
 use crate::os::kernel::{cond_resched, WRITE};
-use crate::os::kthread::{Daemon, Kthread, KthreadSelf};
+use crate::os::kthread::{Daemon, Kthread};
 use crate::util::late::Late;
 use crate::util::rcu::{read_lock, Detach};
-use crate::util::sleep::{sleep_until, Sleep};
 use crate::data_structures::sort::heapsort_by;
 use crate::os::workqueue::{Workqueue, WqFlags};
 use crate::util::{HumanReadable, Printbuf};
@@ -335,7 +334,7 @@ fn batch_full(batch: &Batch<'_>, in_flight: usize) -> bool {
 
 struct Copygc<'f, 'w> {
     fs:        &'f Fs,
-    me:        &'w KthreadSelf<'w>,
+    me:        &'w Daemon,
     // dropped before in_flight: its drop waits out every move, which an
     // InFlight's moves, dropped, assert are done
     ctxt:      MovingCtxt<'w>,
@@ -674,7 +673,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         // popped from the end: in the order picked
         batch.reverse();
         while !batch.is_empty() {
-            if Kthread::should_stop() || Kthread::freezing() {
+            if self.me.should_stop() || Kthread::freezing() {
                 break;
             }
 
@@ -737,20 +736,18 @@ impl<'f, 'w> Copygc<'f, 'w> {
 
     fn sleep(&mut self, until: u64, kick: u32) {
         self.wait_done(true);
-        let me = self.me;
-        let _ = self.fs.io_clock[WRITE].wait_until(until, Sleep::INTERRUPTIBLE.freezable(),
-            || (me.kicked_since(kick) || Kthread::should_stop()).then_some(()));
+        self.fs.io_clock[WRITE].wait_until(until, self.me, kick);
     }
 }
 
 // ── The thread ───────────────────────────────────────────────────────────
 
-fn thread(fs: &Fs, me: &KthreadSelf<'_>) -> Result<(), BchError> {
+fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
     // Before what holds an InFlight: it outlives every one registered in it
     let set = InFlightSet::default();
     let set = &set;
     let mut devs = Vec::new();
-    let mut kick = me.kicks();
+    let mut kick = me.kick_snapshot();
 
     Kthread::set_freezable();
 
@@ -762,9 +759,8 @@ fn thread(fs: &Fs, me: &KthreadSelf<'_>) -> Result<(), BchError> {
      * pointers until it's run), and recovery won't resume stripe updates we
      * start (logged_ops::note_unfinished()).
      */
-    let _ = sleep_until(Sleep::INTERRUPTIBLE.freezable(),
-        || (fs.flags.get(FsFlag::rw) || Kthread::should_stop()).then_some(()));
-    if Kthread::should_stop() {
+    me.sleep_until(|| fs.flags.get(FsFlag::rw));
+    if me.should_stop() {
         return Ok(());
     }
 
@@ -776,14 +772,13 @@ fn thread(fs: &Fs, me: &KthreadSelf<'_>) -> Result<(), BchError> {
     let clock = &fs.io_clock[WRITE];
     let mut ret = Ok(());
 
-    while ret.is_ok() && !Kthread::should_stop() {
+    while ret.is_ok() && !me.should_stop() {
         cg.trans().unlock_long();
         cond_resched();
 
         if fs.opts().copygc_enabled.get() == 0 {
             cg.wait_done(true);
-            let _ = sleep_until(Sleep::INTERRUPTIBLE.freezable(),
-                || (fs.opts().copygc_enabled.get() != 0 || Kthread::should_stop()).then_some(()));
+            me.sleep_until(|| fs.opts().copygc_enabled.get() != 0);
         }
 
         /* Moves in flight stay tracked in @cg across the freeze */
@@ -802,16 +797,16 @@ fn thread(fs: &Fs, me: &KthreadSelf<'_>) -> Result<(), BchError> {
             fs.copygc.wait_at.set(last as i64);
             fs.copygc.wait.set(last.wrapping_add(wait) as i64);
             /*
-             * The kick's checked in the sleep's task state: the allocator's
-             * kick is either seen there or wakes the sleep - no lost wakeups
-             * (the io clock only advances with write throughput, which may
-             * be stalled on the kicker).
+             * The kick's checked as the sleep goes on the kicks: the
+             * allocator's kick is either seen there or wakes the sleep - no
+             * lost wakeups (the io clock only advances with write throughput,
+             * which may be stalled on the kicker).
              */
             cg.sleep(last.wrapping_add(wait), kick);
             continue;
         }
 
-        kick = me.kicks();
+        kick = me.kick_snapshot();
         fs.copygc.wait.set(0);
 
         fs.copygc.running.set(true);
@@ -849,7 +844,7 @@ impl Fs {
         // the way to read-only
         let fs = unsafe { BackRef::new(self) };
         let ret = self.copygc.thread.start(format_args!("bch-copygc/{}", self.name().to_str().unwrap_or("?")),
-                                           move |me| { let _ = thread(&fs, me); });
+                                           move || { let _ = thread(&fs, &fs.copygc.thread); });
         Ok(self.log().err_msg(ret, message!("creating copygc thread"))?)
     }
 
@@ -857,23 +852,21 @@ impl Fs {
         self.copygc.thread.stop();
     }
 
-    /// Until a copygc run ends after @run_count, or this kthread's told to
-    /// stop: the run count then. Freezable, as copygc freezes in place; idle,
-    /// as a run can take longer than the hung task timeout.
+    /// Until a copygc run ends after @run_count, or reconcile - what waits on
+    /// copygc - is told to stop: the run count then. Freezable, as copygc
+    /// freezes in place; idle, as a run can take longer than the hung task
+    /// timeout.
     pub fn copygc_wait_run(&self, run_count: u32) -> u32 {
         let cg = &self.copygc;
-        let Ok(()) = cg.run_done.wait_until(Sleep::IDLE.freezable(),
-                                            || (cg.run_count.get() != run_count || Kthread::should_stop()).then_some(()));
+        self.reconcile.thread.sleep_until_on(&cg.run_done, || cg.run_count.get() != run_count);
         cg.run_count.get()
     }
 
-    /// Until copygc isn't running, or this kthread's told to stop: for a moving
-    /// context that waits on copygc, Moving::ratelimit()'s. Freezable - copygc
-    /// freezes in place, mid run - and interruptible, as wait_event_freezable().
+    /// Until copygc isn't running, or reconcile's told to stop: for a moving
+    /// context that waits on copygc, Moving::ratelimit()'s.
     pub fn copygc_wait_not_running(&self) {
         let cg = &self.copygc;
-        let _ = cg.run_done.wait_until(Sleep::INTERRUPTIBLE.freezable(),
-                                       || (!cg.running.get() || Kthread::should_stop()).then_some(()));
+        self.reconcile.thread.sleep_until_on(&cg.run_done, || !cg.running.get());
     }
 
     #[cold]

@@ -8,33 +8,36 @@
 //! from task context, IO submission, so the batch's add is a load and a store
 //! with preemption off.
 //!
-//! A waiter - wait_until() - sleeps until the clock reaches its time, or its
-//! own condition says otherwise. While it waits it has a Timer on the clock:
-//! its time, its thread, and where it waits from, for the debug output. The
-//! clock's timers are a vec, sorted latest first, under timer_lock: the next
-//! to expire is the last, so expiring is a pop. There are a few - copygc's
-//! and reconcile's - so an insert's shift is nothing. The vec grows on
-//! demand, NOFAIL: a waiter that finds it full makes it room with the lock
-//! dropped.
+//! A wait on a clock is a Timer: a Select's input, completed once the clock
+//! reaches its time - a daemon's sleep, wait_until(), selects it with its
+//! kicks and its stop. On the clock, a Timer is its input, its time, and
+//! where it waits from, for the debug output. The clock's timers are a vec,
+//! sorted latest first, under timer_lock: the next to expire is the last, so
+//! expiring is a pop. There are a few - copygc's and reconcile's - so an
+//! insert's shift is nothing. The vec grows on demand, NOFAIL: a waiter that
+//! finds it full makes it room with the lock dropped.
 //!
-//! A clock moving on wakes - and drops - the timers it's passed, under the
-//! lock, from IO submission. The waiter, its condition true or not, takes its
-//! timer off on the way out - if it's still there - under the same lock. So
-//! a Timer holds its thread with no ref, as a wait_queue_entry does: it's
-//! woken under the lock its waiter takes before it returns. A thread waits on
-//! one clock at a time, so its task_struct names its Timer.
+//! A clock moving on completes - and drops - the timers it's passed, under
+//! the lock, from IO submission. A Timer's drop takes it off, if it's still
+//! there, under the same lock. So the clock holds a Timer's input with no
+//! lifetime, as a wait_queue_entry holds its task with no ref: once the
+//! Timer's drop has had the lock, the input's done with, either way.
 //!
-//! now is read and added to Relaxed: the lock orders a waiter's add against
-//! an increment, and the task state and the wake order its recheck after one.
+//! now is read and added to Relaxed: the lock orders a timer's add against
+//! an advance().
 
+use core::marker::PhantomPinned;
+use core::mem;
 use core::panic::Location;
+use core::pin::{pin, Pin};
+use core::ptr;
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
-use crate::c;
 use crate::locking::{Locked, SpinLockIrq};
+use crate::os::kthread::Daemon;
 use crate::os::percpu::{CpuGuard, PerCpu};
-use crate::os::sched;
 use crate::util::alloc::{flags, Vec};
-use crate::util::sleep::{sleep_until, Sleep, SleepEnd};
+use crate::util::sleep::Sleep;
+use crate::util::task::{waiter, DynDone, Select, WaitSync};
 use crate::util::errno::Errno;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, prt};
@@ -57,19 +60,50 @@ pub struct IoClock {
     /// The waiters, latest first: Rust's alone.
     #[pin]
     #[init(new_lock!(Vec::new(), (), "&clock->timer_lock"))]
-    timers: Locked<SpinLockIrq, Vec<Timer>>,
+    timers: Locked<SpinLockIrq, Vec<OnClock>>,
 }
 
-/// A waiter on a clock: wakes @task when the clock reaches @expire.
-pub struct Timer {
+/// A Timer, on its clock: its input, completed when the clock reaches
+/// @expire.
+pub struct OnClock {
     expire: u64,
-    task:   *mut c::task_struct,
+    done:   DynDone<'static>,
+    /// Its Timer, by address: whose drop takes it off
+    timer:  usize,
     caller: &'static Location<'static>,
 }
 
-// SAFETY: @task is only woken under timer_lock, which its waiter takes to
-// take its Timer off before it returns
-unsafe impl Send for Timer {}
+/// A wait on an io clock: a Select's input completed once the clock reaches
+/// its time - or as the Timer's dropped, if that's first.
+struct Timer<'a> {
+    clock: &'a IoClock,
+    _pin:  PhantomPinned,
+}
+
+impl<'a> Timer<'a> {
+    /// @done completed when @clock reaches @expire: held in @slot.
+    #[track_caller]
+    fn new(mut slot: Pin<&mut Option<Self>>, clock: &'a IoClock, expire: u64, done: DynDone<'a>) {
+        let caller = Location::caller();
+        slot.set(Some(Timer { clock, _pin: PhantomPinned }));
+        let timer = ptr::from_ref(slot.as_ref().get_ref().as_ref().expect("just set")).addr();
+        // its drop takes it off, or finds it completed, within 'a
+        let done = unsafe { mem::transmute::<DynDone<'a>, DynDone<'static>>(done) };
+        clock.add(OnClock { expire, done, timer, caller });
+    }
+}
+
+impl Drop for Timer<'_> {
+    fn drop(&mut self) {
+        let me = ptr::from_mut(self).addr();
+        // not there, advance() completed it, under the lock
+        let mine = {
+            let mut timers = self.clock.timers.lock();
+            timers.iter().position(|t| t.timer == me).map(|i| timers.remove(i))
+        };
+        drop(mine);
+    }
+}
 
 /// time_after_eq64(now, t): wrapping, where the timers' order is plain u64,
 /// as C's heap's was
@@ -82,28 +116,29 @@ impl IoClock {
         self.now.load(Relaxed) as u64
     }
 
-    /// Puts @t on the clock - unless the clock's already reached its time,
-    /// which the waiter's next check sees - making room if it's full.
-    fn add(&self, mut t: Timer) {
+    /// Puts @t on the clock, making room if it's full - or completes it, if
+    /// the clock's reached its time.
+    fn add(&self, mut t: OnClock) {
         loop {
-            let mut timers = self.timers.lock();
-            if reached(self.now(), t.expire) {
-                return;
-            }
-
-            let i = timers.partition_point(|x| x.expire >= t.expire);
-            match timers.push_within_capacity(t) {
-                Ok(()) => {
-                    timers[i..].rotate_right(1);
-                    return;
+            let cap = {
+                let mut timers = self.timers.lock();
+                if reached(self.now(), t.expire) {
+                    break;
                 }
-                Err(full) => t = full.0,
-            }
 
-            let cap = timers.capacity();
-            drop(timers);
+                let i = timers.partition_point(|x| x.expire >= t.expire);
+                match timers.push_within_capacity(t) {
+                    Ok(()) => {
+                        timers[i..].rotate_right(1);
+                        return;
+                    }
+                    Err(full) => t = full.0,
+                }
+                timers.capacity()
+            };
             self.grow(cap);
         }
+        t.done.complete();
     }
 
     /// Room for twice @cap timers, unless another waiter's made it since:
@@ -123,29 +158,17 @@ impl IoClock {
         }
     }
 
-    /// Takes @task's timer off the clock, if it's still on.
-    fn del(&self, task: *mut c::task_struct) {
-        self.timers.lock().retain(|t| t.task != task);
-    }
-
-    /// Sleep, as @how says, until the clock reaches @until - None - or
-    /// @cond() says otherwise, checked after every wake: kthread_should_stop()
-    /// say. @cond runs in the sleep's task state, so it mustn't sleep.
+    /// A daemon's sleep: till the clock reaches @until, or @me's kicked since
+    /// @seen, or told to stop.
     #[track_caller]
-    pub fn wait_until<T, E: SleepEnd>(&self, until: u64, how: Sleep<E>,
-                                      mut cond: impl FnMut() -> Option<T>) -> Result<Option<T>, E> {
-        let caller = Location::caller();
-        let done = || match cond() {
-            Some(v) => Some(Some(v)),
-            None    => reached(self.now(), until).then_some(None),
-        };
-
-        // SAFETY: of the current thread
-        let task = sched::current();
-        self.add(Timer { expire: until, task, caller });
-        let ret = sleep_until(how, done);
-        self.del(task);
-        ret
+    pub fn wait_until(&self, until: u64, me: &Daemon, seen: u32) {
+        let mut select = pin!(None);
+        let (mut wait, [clock, kicked, stopped]) = Select::new(select.as_mut(), waiter::Sync::current());
+        let (mut timer, mut kick, mut stop) = (pin!(None), pin!(None), pin!(None));
+        Timer::new(timer.as_mut(), self, until, clock);
+        me.on_kick(kick.as_mut(), seen, kicked);
+        me.on_stop(stop.as_mut(), stopped);
+        (&mut wait).wait_sync(Sleep::IDLE.freezable());
     }
 }
 
@@ -171,15 +194,15 @@ impl IoClock {
     }
 
     /// The clock moving on @sectors - a CPU's batch, or one IO bigger than a
-    /// batch, from increment(): wakes the waiters it's passed.
+    /// batch, from increment(): completes the timers it's passed.
     fn advance(&self, sectors: u64) {
         let now = (self.now.fetch_add(sectors as i64, Relaxed) as u64).wrapping_add(sectors);
 
         let mut timers = self.timers.lock();
         while timers.last().is_some_and(|t| reached(now, t.expire)) {
             let Some(t) = timers.pop() else { break };
-            // SAFETY: under the lock: its waiter's still there - see Timer
-            unsafe { c::wake_up_process(t.task) };
+            // under the lock, which the Timer's drop takes
+            t.done.complete();
         }
     }
 }

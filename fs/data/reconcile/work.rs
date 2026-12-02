@@ -27,7 +27,7 @@
 //! - no work seen, no scan done - waits: on the write io clock, a fraction
 //! of the smallest device's capacity written, or a kick.
 //!
-//! A kick (Kthread::kick()) is for new work: whoever makes it - a scan
+//! A kick (Daemon::kick()) is for new work: whoever makes it - a scan
 //! requested, a device or option change - kicks the thread, and a pass that
 //! sees one starts over from the first phase.
 //!
@@ -88,13 +88,12 @@ use crate::util::alloc::Vec;
 use crate::util::backtrace::prt_task_backtrace;
 use crate::data_structures::cuckoo::Cuckoo;
 use crate::os::kernel::{cond_resched, ktime_get_ns, WRITE};
-use crate::os::kthread::{Kthread, KthreadSelf};
+use crate::os::kthread::{Daemon, Kthread};
 use crate::os::power_supply::{self, PowerNotifier};
 use crate::util::backref::BackRef;
 use crate::util::par::{self, Backend};
 use crate::util::place::{Contained, PlacedDrop};
 use crate::util::{HumanReadable, Nsecs, ToText, Printbuf};
-use crate::util::sleep::{sleep_until, Sleep};
 use crate::util::vstructs::Validated;
 use core::cell::Cell;
 use core::ops::ControlFlow;
@@ -688,7 +687,7 @@ fn reconcile_phys(fs: &Fs, phase: &'static Phase) -> Result<(), BchError> {
 /// The thread's, across passes.
 struct Reconciler<'f, 'm> {
     fs:   &'f Fs,
-    me:   &'m KthreadSelf<'m>,
+    me:   &'m Daemon,
     ctxt: MovingCtxt<'f>,
     /// copygc's run count when parked stripes were last let go, for freed space
     copygc_runs_unparked: Cell<u32>,
@@ -838,7 +837,7 @@ impl<'f> Reconciler<'f, '_> {
         let fs = self.fs;
         let mut p = Pass {
             w:               Walker::new(&self.ctxt)?,
-            kick:            self.me.kicks(),
+            kick:            self.me.kick_snapshot(),
             pending:         None,
             sectors_scanned: 0,
             copygc_runs:     fs.copygc.run_count.get(),
@@ -858,7 +857,7 @@ impl<'f> Reconciler<'f, '_> {
             fs.stripes_unpark();
         }
 
-        if ret.is_ok() && !Kthread::should_stop() && work_stats.sectors_seen() == 0 &&
+        if ret.is_ok() && !self.me.should_stop() && work_stats.sectors_seen() == 0 &&
             p.sectors_scanned == 0 && !self.me.kicked_since(p.kick)
         {
             self.ctxt.flush_all();
@@ -882,7 +881,7 @@ impl<'f> Reconciler<'f, '_> {
         loop {
             // a kick during the last try starts us over here, and what we
             // compare against after
-            p.kick = self.me.kicks();
+            p.kick = self.me.kick_snapshot();
 
             let why = match self.interrupted(p.kick) {
                 None => self.run_phases(p)?,
@@ -900,9 +899,8 @@ impl<'f> Reconciler<'f, '_> {
                 Some(Interrupt::Stopped) => return Ok(()),
                 Some(Interrupt::Disabled) => {
                     self.ctxt.flush_all();
-                    let _ = sleep_until(Sleep::INTERRUPTIBLE.freezable(),
-                                        || (fs.reconcile_enabled() || Kthread::should_stop()).then_some(()));
-                    if Kthread::should_stop() {
+                    self.me.sleep_until(|| fs.reconcile_enabled());
+                    if self.me.should_stop() {
                         return Ok(());
                     }
                 }
@@ -950,7 +948,7 @@ fn hipri_work_pending(fs: &Fs) -> bool {
 /// Wait, after a pass with nothing to do: for the write io clock to reach a
 /// sixty-fourth of the smallest RW device's capacity - 64MiB of writes, with
 /// none - or a kick. reconcile_wait().
-fn wait(fs: &Fs, me: &KthreadSelf<'_>, kick: u32) {
+fn wait(fs: &Fs, me: &Daemon, kick: u32) {
     if hipri_work_pending(fs) {
         cond_resched();
         return;
@@ -970,14 +968,13 @@ fn wait(fs: &Fs, me: &KthreadSelf<'_>, kick: u32) {
     };
     set_status(fs, status);
 
-    let _ = clock.wait_until(iotime_end, Sleep::INTERRUPTIBLE.freezable(),
-                             || (me.kicked_since(kick) || Kthread::should_stop()).then_some(()));
+    clock.wait_until(iotime_end, me, kick);
 }
 
 // ── The thread ───────────────────────────────────────────────────────────
 
 /// The reconcile thread: passes until it's stopped, or one fails.
-fn thread(fs: &Fs, me: &KthreadSelf<'_>) -> Result<(), BchError> {
+fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
     Kthread::set_freezable();
 
     // Data moves can't run until check_snapshots has completed, and
@@ -985,8 +982,8 @@ fn thread(fs: &Fs, me: &KthreadSelf<'_>) -> Result<(), BchError> {
     // start ourselves (stripe creation) have been resumed, or recovery would
     // resume ours while we're running them.
     let ready = || fs.recovery.runner.pass_done.get() > RecoveryPass::resume_logged_ops_early;
-    let _ = sleep_until(Sleep::INTERRUPTIBLE.freezable(), || (ready() || Kthread::should_stop()).then_some(()));
-    if Kthread::should_stop() {
+    me.sleep_until(ready);
+    if me.should_stop() {
         return Ok(());
     }
 
@@ -1000,7 +997,7 @@ fn thread(fs: &Fs, me: &KthreadSelf<'_>) -> Result<(), BchError> {
                                true)?;
     let r = Reconciler { fs, me, ctxt, copygc_runs_unparked: Cell::new(0) };
 
-    while !Kthread::should_stop() {
+    while !me.should_stop() {
         r.pass()?;
     }
     Ok(())
@@ -1035,8 +1032,8 @@ impl Fs {
         // on the way to read-only
         let fs = unsafe { BackRef::new(self) };
         r.thread.start(format_args!("bch-reconcile/{}", self.name().to_str().unwrap_or("?")),
-                       move |me| {
-            if let Err(e) = thread(&fs, me) {
+                       move || {
+            if let Err(e) = thread(&fs, &fs.reconcile.thread) {
                 // going read-only isn't an error, as do_reconcile() has it
                 if !e.matches(c::EROFS) {
                     fs.event_inc_trace(events::reconcile_error, |out| write!(out, "{e}"));
@@ -1049,8 +1046,6 @@ impl Fs {
 
     /// Stop the thread, and wait for it to.
     pub fn reconcile_stop(&self) {
-        // copygc_wait_run() and copygc_wait_not_running() check should_stop()
-        self.copygc.run_done.wake();
         self.reconcile.thread.stop();
     }
 }

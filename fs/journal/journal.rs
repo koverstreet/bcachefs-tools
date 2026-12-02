@@ -625,6 +625,8 @@ nest! {
         #[pin]
         #[init(Daemon::new())]
         pub reclaim_thread: ReclaimThread,
+        /* Its wakes that aren't kicks: it's started again, or an entry's open */
+        pub reclaim_events: EventCount,
         pub next_reclaim: Volatile<usize>,
 
         pub flush_in_progress: AtomicPtr<JournalEntryPin>,
