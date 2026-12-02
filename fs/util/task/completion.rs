@@ -43,7 +43,7 @@ use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::task::{Context, Poll};
 use crate::c;
-use crate::util::rcu;
+use crate::util::rcu::{self, RcuMember};
 use crate::util::sleep::{sleep_until, Sleep};
 use crate::util::task::{current_task, park_on, task_in, Resumable, TaskRef, WaitSync};
 
@@ -92,6 +92,11 @@ mod sealed {
     use core::ptr::NonNull;
 
     pub trait Waiter {
+        /// What a Done of this waiter's makes of the memory it's in: a
+        /// task's run() reads its Done after a completer may have taken the
+        /// task, so that memory's freed a grace period on - RcuMember.
+        type Mem: Send + Sync;
+
         fn as_ptr(self) -> NonNull<()>;
         /// # Safety
         /// @p is a waiter of this kind, from @done's word, which complete()
@@ -104,6 +109,8 @@ mod sealed {
 impl Waiter for waiter::Sync {}
 
 impl sealed::Waiter for waiter::Sync {
+    type Mem = ();
+
     fn as_ptr(self) -> NonNull<()> {
         self.0.cast()
     }
@@ -116,6 +123,8 @@ impl sealed::Waiter for waiter::Sync {
 impl Waiter for waiter::Async {}
 
 impl sealed::Waiter for waiter::Async {
+    type Mem = RcuMember;
+
     fn as_ptr(self) -> NonNull<()> {
         (self.0).0.cast()
     }
@@ -130,7 +139,7 @@ impl sealed::Waiter for waiter::Async {
 #[repr(transparent)]
 pub struct Done<W: Waiter = waiter::Async> {
     word: AtomicPtr<()>,
-    _w:   PhantomData<fn() -> W>,
+    _w:   PhantomData<(fn() -> W, <W as sealed::Waiter>::Mem)>,
 }
 
 impl<W: Waiter> Done<W> {
