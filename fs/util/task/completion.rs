@@ -42,9 +42,10 @@ use core::pin::Pin;
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::task::{Context, Poll};
+#[cfg(kernel)]
 use crate::c;
 use crate::util::rcu::{self, RcuMember};
-use crate::util::sleep::{sleep_until, Sleep};
+use crate::util::sleep::{Sleep, SleepEnd};
 use crate::util::task::{current_task, park_on, task_in, Resumable, TaskRef, WaitSync};
 
 /* Waiters: a thing to wake, and how */
@@ -52,17 +53,30 @@ use crate::util::task::{current_task, park_on, task_in, Resumable, TaskRef, Wait
 /// Who waits on a Done: the current thread, sleeping, or the task polling us,
 /// awaiting it - got the same way, a task's awaited.
 pub mod waiter {
-    use super::{c, current_task, task_in, Context, NonNull, TaskRef};
-    use crate::os::sched;
+    use super::{current_task, task_in, Context, TaskRef};
 
     /// A thread, by its task_struct, with no ref.
+    #[cfg(kernel)]
     #[derive(Clone, Copy)]
-    pub struct Sync(pub(super) NonNull<c::task_struct>);
+    pub struct Sync(pub(super) super::NonNull<crate::c::task_struct>);
 
+    #[cfg(kernel)]
     impl Sync {
         pub fn current() -> Self {
-            Sync(NonNull::new(sched::current())
-                 .expect("a blocking wait needs a task - a kthread, in userspace"))
+            Sync(super::NonNull::new(crate::os::sched::current()).expect("a blocking wait needs a task"))
+        }
+    }
+
+    /// A thread, sleeping on the Done's word: a futex, all ones while it's
+    /// owed.
+    #[cfg(not(kernel))]
+    #[derive(Clone, Copy)]
+    pub struct Sync;
+
+    #[cfg(not(kernel))]
+    impl Sync {
+        pub fn current() -> Self {
+            Sync
         }
     }
 
@@ -111,12 +125,25 @@ impl Waiter for waiter::Sync {}
 impl sealed::Waiter for waiter::Sync {
     type Mem = ();
 
+    #[cfg(kernel)]
     fn as_ptr(self) -> NonNull<()> {
         self.0.cast()
     }
 
+    #[cfg(kernel)]
     unsafe fn wake(p: NonNull<()>, _done: NonNull<()>) {
         unsafe { c::wake_up_process(p.as_ptr().cast()) };
+    }
+
+    #[cfg(not(kernel))]
+    fn as_ptr(self) -> NonNull<()> {
+        NonNull::without_provenance(core::num::NonZero::<usize>::MAX)
+    }
+
+    // done may be gone: its waiter saw it done and returned
+    #[cfg(not(kernel))]
+    unsafe fn wake(_p: NonNull<()>, done: NonNull<()>) {
+        crate::os::sched::futex_wake(done.as_ptr().cast());
     }
 }
 
@@ -216,9 +243,24 @@ impl<W: Waiter> Done<W> {
     fn assert_waited(&self) {
         assert!(self.done(), "a wait dropped before what it waited on was done: wait on it, or await it, first");
     }
+}
 
-    fn sleep_until_done(&self, how: Sleep) {
-        let Ok(()) = sleep_until(how, || self.done().then_some(()));
+impl Done<waiter::Sync> {
+    #[cfg(kernel)]
+    pub(super) fn sleep_until_done<E: SleepEnd>(&self, how: Sleep<E>) -> Result<(), E> {
+        crate::util::sleep::sleep_until(how, || self.done().then_some(()))
+    }
+
+    /// Its word's first 32 bits are a futex: all ones while it's owed, as
+    /// the whole word is, and zeroes once it's done - in either byte order.
+    #[cfg(not(kernel))]
+    pub(super) fn sleep_until_done<E: SleepEnd>(&self, how: Sleep<E>) -> Result<(), E> {
+        let futex = unsafe { &*core::ptr::from_ref(&self.word).cast::<core::sync::atomic::AtomicU32>() };
+        let start = crate::os::kernel::jiffies();
+        while !self.done() {
+            crate::util::sleep::sleep_on_futex(how.since(start), futex, u32::MAX)?;
+        }
+        Ok(())
     }
 }
 
@@ -408,7 +450,7 @@ impl WaitSync for Completion<'_, waiter::Sync> {
     type Output = ();
 
     fn wait_sync(self, how: Sleep) {
-        self.d.sleep_until_done(how);
+        let Ok(()) = self.d.sleep_until_done(how);
     }
 }
 
@@ -479,7 +521,7 @@ impl<T> WaitSync for CompletionReturn<'_, T, waiter::Sync> {
     type Output = Option<T>;
 
     fn wait_sync(self, how: Sleep) -> Option<T> {
-        self.d.done.sleep_until_done(how);
+        let Ok(()) = self.d.done.sleep_until_done(how);
         self.take()
     }
 }

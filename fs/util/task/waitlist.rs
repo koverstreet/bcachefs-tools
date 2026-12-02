@@ -26,7 +26,8 @@ use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use crate::data_structures::list::{List, ListLinks};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::lockdep::LockClass;
-use crate::util::task::{Completion, Done, DynDone, Waiter};
+use crate::util::sleep::{Sleep, SleepEnd};
+use crate::util::task::{waiter, Completion, Done, DynDone, Waiter};
 
 /// What a waitlist completes, in place, from any context - an endio's too.
 /// Seen done, its waiter's memory may go.
@@ -201,6 +202,13 @@ impl<'a, K, W: Waiter> WaitlistCompletion<'a, K, Done<W>> {
 
     pub fn completion(&self) -> Completion<'_, W> {
         Completion::owed(&self.done)
+    }
+}
+
+impl<K> WaitlistCompletion<'_, K, Done<waiter::Sync>> {
+    /// Sleep, as @how says, till it's completed.
+    pub fn sleep_until_done<E: SleepEnd>(&self, how: Sleep<E>) -> Result<(), E> {
+        self.done.sleep_until_done(how)
     }
 }
 

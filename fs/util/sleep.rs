@@ -135,3 +135,14 @@ pub fn sleep_until<T, E: SleepEnd>(how: Sleep<E>, mut cond: impl FnMut() -> Opti
     ret
 }
 
+/// Sleep, as @how says, while @w is @val, till a wake on it: on a futex, not
+/// the task state - a Sync completion's wait, which has no task to wake. May
+/// return spuriously.
+#[cfg(not(kernel))]
+pub fn sleep_on_futex<E: SleepEnd>(how: Sleep<E>, w: &core::sync::atomic::AtomicU32, val: u32) -> Result<(), E> {
+    let timeout = (how.timeout != FOREVER).then_some(how.timeout as usize);
+    match sched::futex_wait(w, val, timeout) {
+        true  => Ok(()),
+        false => Err(E::early(SleepError::Timeout)),
+    }
+}

@@ -32,7 +32,7 @@ use core::ptr;
 use core::sync::atomic::{fence, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use crate::lock_class_key;
 use crate::os::kernel::jiffies;
-use crate::util::sleep::{sleep_until, Sleep, SleepEnd, SleepError};
+use crate::util::sleep::{Sleep, SleepEnd, SleepError};
 use crate::util::task::{waiter, Resumable, Resume, WaitList, WaitSync, WaitlistCompletion};
 use crate::util::timer::with_timeout;
 use pin_init::Zeroable;
@@ -98,7 +98,7 @@ pub fn futex_wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Sleep
     let wait = WaitlistCompletion::waiter(slot.as_mut(), list, addr, waiter::Sync::current(),
                                           || w.load(Ordering::Relaxed) != expected);
 
-    let ret = sleep_until(how, || wait.is_done().then_some(()));
+    let ret = wait.sleep_until_done(how);
     let cancelled = wait.cancel();
     wait.completion().wait_sync(Sleep::IDLE);
     // a wake meant for one waiter that we took is a wake we report

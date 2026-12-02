@@ -182,6 +182,20 @@ pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
     ret as i32
 }
 
+/// Sleep while @w is @val, till a futex_wake() on it, or for at most
+/// @timeout jiffies: false if that ran out. May return spuriously.
+pub fn futex_wait(w: &AtomicU32, val: u32, timeout: Option<usize>) -> bool {
+    let ns = timeout.map(|t| (t as u64).saturating_mul(NSEC_PER_SEC / HZ as u64));
+    let to = ns.map(|ns| futex::Timespec { tv_sec: (ns / NSEC_PER_SEC) as _, tv_nsec: (ns % NSEC_PER_SEC) as _ });
+    futex::wait(w, futex::Flags::PRIVATE, val, to.as_ref()) != Err(rustix::io::Errno::TIMEDOUT)
+}
+
+/// Wake a futex_wait() on @w, by its address alone: it may be gone, which the
+/// syscall only looks up - failing, or waking whatever waits there now.
+pub fn futex_wake(w: *const AtomicU32) {
+    let _ = unsafe { libc::syscall(libc::SYS_futex, w, libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1) };
+}
+
 pub fn schedule() {
     let s = state(get_current());
 

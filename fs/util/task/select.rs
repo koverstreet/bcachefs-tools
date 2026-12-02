@@ -33,7 +33,7 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, Poll};
-use crate::util::sleep::{sleep_until, Sleep};
+use crate::util::sleep::Sleep;
 use crate::util::task::{park_on, waiter, Done, DynDone, Resumable, WaitSync, Waiter};
 
 pub struct Select<W: Waiter, const N: usize> {
@@ -103,7 +103,7 @@ impl<const N: usize> WaitSync for &mut SelectWait<'_, waiter::Sync, N> {
             if let Some(done) = self.poll_next() {
                 return done;
             }
-            let Ok(()) = sleep_until(how, || self.s.done.done().then_some(()));
+            let Ok(()) = self.s.done.sleep_until_done(how);
         }
     }
 }
