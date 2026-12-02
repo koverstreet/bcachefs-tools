@@ -36,6 +36,7 @@ use crate::btree::bkey::{bkey_val_to_text, pos, AllTypes, AnyKeySC, BkeySC, Bkey
     BkeyValidateFrom, FamilyVal, POS_MIN, ValidateFlags};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, TransAttempt};
 use crate::btree::trans::TransGuard;
+use crate::data_structures::sort::heapsort_by;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, ErrorAction, MemberState};
 use crate::fs::{Dev, Fs, FsFlag};
@@ -752,7 +753,8 @@ pub(crate) fn fsck_errs_seen(fs: &Fs) -> bool {
 /// Each kind of error seen, and how often: most often first.
 pub(crate) fn fsck_err_counts_to_text(out: &mut Printbuf, fs: &Fs) {
     let mut st = fs.errors.state.lock();
-    st.msgs.sort_unstable_by(|l, r| r.nr.cmp(&l.nr));
+    // not sort_unstable(): its recursion overflows the kernel stack
+    heapsort_by(&mut st.msgs, |l, r| r.nr.cmp(&l.nr));
     for s in st.msgs.iter() {
         s.id.to_text(out);
         write!(out, "\t{}\n", s.nr);
