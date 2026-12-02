@@ -20,10 +20,18 @@ pub use bcachefs_futex::{futex_wait, futex_wake, FutexWord};
 /// count; a waiter reads the count before checking its condition, so a
 /// change after the check leaves the count moved and the wait returns. A
 /// task's wait is on a list of its own: a task can't sleep on a futex.
+///
+/// The count's low bit is that someone's waiting, on the futex or the list:
+/// set by a waiter that's seen no wake since its snapshot, and cleared by
+/// the wake() that wakes them. A wake() with no one waiting is the count's
+/// bump alone - no futex's wake to look up, and no list to look at.
 pub struct EventCount {
     count:   AtomicU32,
     waiters: WaitLlist,
 }
+
+const WAITING: u32 = 1 << 0;
+const WAKE: u32    = 1 << 1;
 
 // SAFETY: zeroed, it's new()'s
 unsafe impl Zeroable for EventCount {}
@@ -35,12 +43,26 @@ impl EventCount {
 
     /// Read before checking the condition, for wait().
     pub fn snapshot(&self) -> u32 {
-        self.count.load(Ordering::Acquire)
+        self.count.load(Ordering::Acquire) & !WAITING
+    }
+
+    /// Whether there's been no wake() since @seen - noted, if there hasn't,
+    /// for the next wake() to wake: only then, so a waiter that finds the
+    /// count moved leaves no bit for a wake() to clear.
+    fn waiting(&self, seen: u32) -> bool {
+        match self.count.compare_exchange(seen, seen | WAITING, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_)  => true,
+            Err(v) => v == seen | WAITING,
+        }
     }
 
     /// Sleep until a wake() after @seen - or at once, if there's been one.
     pub fn wait<E: SleepEnd>(&self, seen: u32, how: Sleep<E>) -> Result<(), E> {
-        futex_wait(&self.count, seen, how)
+        let start = jiffies();
+        while self.waiting(seen) {
+            futex_wait(&self.count, seen | WAITING, how.since(start))?;
+        }
+        Ok(())
     }
 
     /// Sleep until @cond, checked after every wake(): whatever it's over, a
@@ -63,7 +85,7 @@ impl EventCount {
     pub async fn wait_async(&self, seen: u32, at: Resume<'_>) {
         let mut slot = pin!(None);
         let wait = WaitLlistCompletion::waiter(slot.as_mut(), &self.waiters, waiter::Async::current().await,
-                                               || self.count.load(Ordering::Relaxed) != seen);
+                                               || !self.waiting(seen));
         wait.completion().resume_on(at).await;
     }
 
@@ -71,13 +93,17 @@ impl EventCount {
     pub async fn wait_async_timeout(&self, seen: u32, timeout: usize, at: Resume<'_>)
         -> Result<(), SleepError>
     {
-        with_timeout(timeout, at, &self.waiters, || self.count.load(Ordering::Relaxed) != seen).await
+        with_timeout(timeout, at, &self.waiters, || !self.waiting(seen)).await
     }
 
     pub fn wake(&self) {
-        self.count.fetch_add(1, Ordering::Release);
-        futex_wake(ptr::from_ref(&self.count), usize::MAX);
-        self.waiters.wake();
+        // a task's on the list before it's waiting: what the bump reads of
+        // that, the list's wake() acquires, by its fence
+        if self.count.fetch_add(WAKE, Ordering::Release) & WAITING != 0 {
+            self.count.fetch_and(!WAITING, Ordering::Relaxed);
+            futex_wake(ptr::from_ref(&self.count), usize::MAX);
+            self.waiters.wake();
+        }
     }
 }
 
