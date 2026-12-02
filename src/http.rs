@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 extern crate tiny_http;
 
 fn http_thread(server: tiny_http::Server) {
-    use tiny_http::{Response};
+    use tiny_http::{Method, Response};
+    use bcachefs_kernel::util::errno::Errno;
 
     // The process-wide SIGPIPE disposition is SIG_DFL for normal CLI pipe
     // semantics (see main). A client disconnecting mid-response must not
@@ -17,26 +18,36 @@ fn http_thread(server: tiny_http::Server) {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
 
-    for request in server.incoming_requests() {
-        let (_, path) = request.url().split_once('/').unwrap();
+    for mut request in server.incoming_requests() {
+        let path = request.url().split_once('/').unwrap().1.to_owned();
 
-        let response = match request.method() {
-            tiny_http::Method::Get => {
+        let ret = match request.method().clone() {
+            Method::Get => {
                 let mut body = Vec::new();
-                let ret = match path.strip_prefix("debug").filter(|p| p.is_empty() || p.starts_with('/')) {
+                Some(match path.strip_prefix("debug").filter(|p| p.is_empty() || p.starts_with('/')) {
                     Some(debug_path) => bcachefs_kernel::os::debugfs::read_or_html_dirlist(debug_path, &mut body),
-                    None => bcachefs_kernel::os::kobject::read_or_html_dirlist(path, &mut body),
-                }.map_err(|e| e.to_errno());
-
-                match ret {
-                    Ok(())   => Response::from_string(String::from_utf8_lossy(&body).into_owned()),
-                    Err(ret) => Response::from_string(format!("Error {}", ret))
-                        .with_status_code(403),
-                }
+                    None => bcachefs_kernel::os::kobject::read_or_html_dirlist(&path, &mut body),
+                }.map(|()| String::from_utf8_lossy(&body).into_owned()))
             }
 
-            _ => Response::from_string("Unsupported HTTP method")
-                    .with_status_code(405),
+            // A write, as `echo > file` is to sysfs: a store, or a bin file's
+            // writes.
+            Method::Put | Method::Post => {
+                let mut data = Vec::new();
+                Some(request.as_reader().read_to_end(&mut data).map_err(Errno::from)
+                    .and_then(|_| bcachefs_kernel::os::kobject::write_file(&path, &data))
+                    .map(|()| String::new()))
+            }
+
+            _ => None,
+        };
+
+        let response = match ret {
+            Some(Ok(body)) => Response::from_string(body),
+            Some(Err(e))   => Response::from_string(format!("Error {}", e.to_errno()))
+                .with_status_code(403),
+            None           => Response::from_string("Unsupported HTTP method")
+                .with_status_code(405),
         };
 
         if let Err(e) = request.respond(response) {
