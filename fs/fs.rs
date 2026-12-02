@@ -180,6 +180,8 @@ pub enum FsFlag {
     in_recovery,
     running_recovery_passes,
     in_fsck,
+    /// An fsck's fd closed while it runs: its recovery passes stop
+    recovery_cancelled,
     initial_gc_unfixed,
     error,
     topology_error,

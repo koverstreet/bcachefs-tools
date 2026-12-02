@@ -31,7 +31,6 @@ use crate::init::passes_format::{RecoveryPassEntry, SbFieldRecoveryPasses};
 use crate::init::progress::ProgressIndicator;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLockIrq};
 use crate::os::kernel::{ktime_get_ns, ktime_get_real_seconds, NSEC_PER_SEC};
-use crate::os::kthread::Kthread;
 use crate::os::workqueue::{Queue, ReffedWork};
 use crate::posix::{inode, inode_format::BCACHEFS_ROOT_INO};
 use crate::sb::io::{SbFieldOps, SbResize, SbWrite};
@@ -465,12 +464,12 @@ pub fn will_run(fs: &Fs, pass: Pass) -> bool {
 }
 
 /// Whether recovery work should stop - the filesystem going read-only, or
-/// the kthread running it told to.
+/// the fsck running it cancelled.
 pub fn cancelled(fs: &Fs) -> Result<(), BchError> {
     if fs.flags.get(FsFlag::going_ro) {
         return fs.throw(Errcode::erofs_recovery_cancelled);
     }
-    if Kthread::should_stop() {
+    if fs.flags.get(FsFlag::recovery_cancelled) {
         return fs.throw(Errcode::recovery_cancelled);
     }
     Ok(())
@@ -965,6 +964,8 @@ pub(crate) fn async_runner(recovery: &FsRecovery) {
 
     let ratelimiting = lock(fs).passes_ratelimiting;
     let passes = (required | recovery.runner.scheduled_passes_ephemeral.get()) & !ratelimiting & passes_match(PassFlags::ONLINE);
+    // an online fsck's, closed as it finished: not this run's to stop
+    fs.flags.set(FsFlag::recovery_cancelled, false);
     let _ = run_passes(fs, passes, false);
 }
 

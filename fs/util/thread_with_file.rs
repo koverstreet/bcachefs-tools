@@ -379,6 +379,9 @@ pub trait StdioFile: Send + Sync + FreeAnytime + NothingToDetach + 'static {
     fn ioctl(&self, _cmd: u32, _arg: c_ulong) -> c_long {
         -(c::ENOTTY as c_long)
     }
+
+    /// Closed while its thread runs, before the thread's stopped.
+    fn closing(&self) {}
 }
 
 impl StdioFile for () {}
@@ -422,7 +425,11 @@ impl<T: StdioFile> FileOps for Stdio<T> {
 
 impl<T: StdioFile> ThreadFile for Stdio<T> {
     fn closing(&self) {
+        let running = !self.redirect.done();
         self.redirect.set_done();
+        if running {
+            self.data.closing();
+        }
     }
 }
 

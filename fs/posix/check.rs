@@ -940,8 +940,24 @@ pub mod ioctl {
     use crate::opts::parse_mount_opts_cstr;
     use crate::os::kernel::{capable, Capability};
     use crate::util::refcount::TryRefcount;
-    use crate::util::{alloc::Arc, log::{Log, LogLevel, Only}, names::set, thread_with_file::{Reader, StdioRedirect, ThreadWithFile}};
+    use crate::os::kobject::Kobject;
+    use crate::util::place::Placed;
+    use crate::util::refcount::RefGuard;
+    use crate::util::{alloc::Arc, log::{Log, LogLevel, Only}, names::set,
+                      thread_with_file::{Reader, StdioFile, StdioRedirect, ThreadWithFile}};
     use crate::os::ioctl::{UserStr, UserVstruct};
+
+    /// An fsck's file, by a ref on its filesystem's kobject: closed while the
+    /// fsck runs, it cancels its recovery passes.
+    struct FsckFile(Option<RefGuard<Placed<Kobject, crate::at!(Fs.kobj)>>>);
+
+    impl StdioFile for FsckFile {
+        fn closing(&self) {
+            if let Some(fs) = &self.0 {
+                fs.flags.set(FsFlag::recovery_cancelled, true);
+            }
+        }
+    }
 
     /// The options at user address @addr, or none if it's 0.
     fn user_opts(addr: u64) -> Result<Opts, BchError> {
@@ -970,8 +986,6 @@ pub mod ioctl {
             devs.push(UserStr::read(user_devs.get(i)?, c::PATH_MAX as usize)?)?;
         }
 
-        let thr = ThreadWithFile::new_stdio(Ok(()), Reader::Waited)?;
-
         opts.set_read_only(true);
         opts.set_ratelimit_errors(false);
         // We need request_key() to be called before we punt to kthread:
@@ -994,7 +1008,9 @@ pub mod ioctl {
             }
         }
 
-        Ok(thr.run_stdio(move |(), stdio| fsck_offline_thread(fs, stdio))
+        let file = FsckFile(fs.as_ref().ok().and_then(|(fs, _)| fs.kobj.tryget()));
+        let thr = ThreadWithFile::new_stdio(Ok(file), Reader::Waited)?;
+        Ok(thr.run_stdio(move |_, stdio| fsck_offline_thread(fs, stdio))
             .inspect_err(|e| Log::NO_FS.err(message!("fsck_offline: error starting fsck thread: {}", e)))?)
     }
 
@@ -1053,8 +1069,8 @@ pub mod ioctl {
 
         let fs_ref = fs.require(fs.ro_ref.tryget(), Errcode::erofs_fsck_online_no_ro_ref)?;
 
-        let thr = ThreadWithFile::new_stdio(Ok(()), Reader::Waited)?;
-        Ok(fs.log().err_fn(thr.run_stdio(move |(), stdio| fsck_online_thread(fs_ref, opts, stdio)))?)
+        let thr = ThreadWithFile::new_stdio(Ok(FsckFile(fs.kobj.tryget())), Reader::Waited)?;
+        Ok(fs.log().err_fn(thr.run_stdio(move |_, stdio| fsck_online_thread(fs_ref, opts, stdio)))?)
     }
 
     fn fsck_online_thread(fs_ref: RoRef, opts: Opts, stdio: &Arc<StdioRedirect>) -> i32 {
@@ -1068,6 +1084,8 @@ pub mod ioctl {
             let _ = stdio.write(buf.as_bytes());
             return 8;
         };
+        // a previous fsck's, closed as it finished
+        fs.flags.set(FsFlag::recovery_cancelled, false);
         let _attached = fs.stdio.attach(stdio, Only::Task);
 
         let online = passes_match(PassFlags::ONLINE);
