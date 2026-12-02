@@ -5,7 +5,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{bkey_val_to_text, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::btree::journal_overlay::peek_max;
-use crate::btree::key_cache::{key_buf, BKEY_CACHED_ACCESSED, BKEY_CACHED_IMMEDIATE_FLUSH,
+use crate::btree::key_cache::{key_buf, LockedEntry, BKEY_CACHED_ACCESSED, BKEY_CACHED_IMMEDIATE_FLUSH,
     BkeyCached, BkeyCachedKey};
 use crate::btree::locking::BtreeNodeLockedType::BTREE_NODE_UNLOCKED;
 use crate::btree::path::{NodePtr, PathIdx, Paths};
@@ -24,7 +24,37 @@ impl BtreeTrans<'_> {
         paths[idx].lock_taken(Level::LEAF);
     }
 
-    /// Whether it made one: false if it raced with another fill.
+    /// @ck's key buffer - an entry reused, with a smaller one - replaced with one
+    /// of @key_u64s. Cold, as C's unlikely().
+    #[cold]
+    #[inline(never)]
+    fn key_cache_key_grow(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, ck_path: PathIdx,
+                          ck: &mut LockedEntry<'_>, key_u64s: usize) -> Result<(), BchError>
+    {
+        let fs = self.fs();
+        paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
+
+        let new_k = match t.allocate_dropping_locks_in(paths, || {
+            key_buf(key_u64s).ok_or(BchError::from(Errcode::ENOMEM_btree_key_cache_fill))
+        }) {
+            Ok(new_k) => new_k,
+            Err(e) if e.matches(c::ENOMEM) => {
+                crate::ratelimit!(fs.log()).err(crate::message!(
+                    "error allocating memory for key cache key, btree {} u64s {}",
+                    paths[ck_path].btree_id(), key_u64s));
+                return fs.throw(Errcode::ENOMEM_btree_key_cache_fill);
+            }
+            Err(e) => return Err(e),
+        };
+
+        ck.contents_mut().k = Some(new_k);
+        Ok(())
+    }
+
+    /// Whether it made one: false if it raced with another fill. Not inlined:
+    /// its allocations and table insert would sit in btree_key_cache_fill()'s
+    /// frame under the peek, which can read a node.
+    #[inline(never)]
     fn btree_key_cache_create(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx,
                               ck_path: PathIdx, k: BkeySC<'_>) -> Result<bool, BchError>
     {
@@ -71,22 +101,7 @@ impl BtreeTrans<'_> {
 
         let ret = (|| {
             if key_u64s > ck.contents().key_room() {
-                paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
-
-                let new_k = match t.allocate_dropping_locks_in(paths, || {
-                    key_buf(key_u64s).ok_or(BchError::from(Errcode::ENOMEM_btree_key_cache_fill))
-                }) {
-                    Ok(new_k) => new_k,
-                    Err(e) if e.matches(c::ENOMEM) => {
-                        crate::ratelimit!(fs.log()).err(crate::message!(
-                            "error allocating memory for key cache key, btree {} u64s {}",
-                            btree, key_u64s));
-                        return fs.throw(Errcode::ENOMEM_btree_key_cache_fill);
-                    }
-                    Err(e) => return Err(e),
-                };
-
-                ck.contents_mut().k = Some(new_k);
+                self.key_cache_key_grow(t, paths, ck_path, &mut ck, key_u64s)?;
             }
 
             paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);

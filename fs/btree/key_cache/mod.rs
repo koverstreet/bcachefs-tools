@@ -389,6 +389,9 @@ impl FsBtreeKeyCache {
         self.bkey_cached_free_noassert(ck);
     }
 
+    /// When there's no memory for a new entry: the walk's out of line.
+    #[cold]
+    #[inline(never)]
     fn bkey_cached_reuse<'s>(&'s self, srcu: &'s SrcuReadGuard<'_>) -> Option<LockedEntry<'s>> {
         for (_, ck) in self.keys_from(0, srcu) {
             if !ck.dirty() {
@@ -446,6 +449,9 @@ struct NewEntry<'a, const PCPU: bool> {
 }
 
 impl<'a, const PCPU: bool> NewEntry<'a, PCPU> {
+    /// Not inlined: bkey_cached_alloc() has one for each PCPU, and only one
+    /// runs.
+    #[inline(never)]
     fn alloc(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pending: &'a Pending<PCPU>, key_u64s: usize)
         -> Result<LockedEntry<'a>, BchError>
     {
