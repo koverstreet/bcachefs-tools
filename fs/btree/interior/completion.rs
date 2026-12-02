@@ -188,9 +188,13 @@ type KeyChanged<'t> = ArrayVec<(BtreeNodeIter<'t>, usize), UPDATE_NODES_MAX>;
 /*
  * The transactional part of an interior btree node update, where we journal the
  * update we did to the interior node and update alloc info:
+ *
+ * The new nodes whose keys it changes go in @key_changed, the caller's: returned,
+ * it was in the frame twice over - the Result and what's taken from it - under
+ * the commit.
  */
-fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_lock: &mut CommitGuard<'_>)
-    -> Result<KeyChanged<'t>, BchError>
+fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_lock: &mut CommitGuard<'_>,
+                           key_changed: &mut KeyChanged<'t>) -> Result<(), BchError>
 {
     let fs = t.fs();
     let btree = u.btree;
@@ -215,7 +219,6 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
         t.journal_entry_add(JsetEntryType::overwrite, btree.0 as u8, level as u8, &*i.key)?;
     }
 
-    let mut key_changed = KeyChanged::new();
     for (idx, i) in u.new_nodes_locked(commit_lock).iter_mut().enumerate() {
         let level = u32::from(i.level);
         if let Pointee::Node { update_node_key, .. } = &mut i.to {
@@ -280,7 +283,7 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
         }
     }
 
-    Ok(key_changed)
+    Ok(())
 }
 
 /// The keys the commit changed given to their nodes, each write locked through
@@ -314,26 +317,37 @@ fn btree_node_seq_matches(b: &BtreeNode, seq: Le64) -> bool {
     b_seq == seq
 }
 
+/// The new nodes' keys marked in the superblock's btree bitmap: before the
+/// transaction, as commit_lock is taken outside btree locks. One key copied
+/// out at a time - seven at once were a kilobyte - and not inlined: it would
+/// sit in nodes_written()'s frame under its commit.
+#[inline(never)]
+fn new_nodes_bitmap_mark(fs: &Fs, u: &BtreeUpdate) {
+    let mut dirty = false;
+    for i in 0..UPDATE_NODES_MAX {
+        /* btree_node_update_key() changes a new node's key under commit_lock */
+        let k: NodeKey = {
+            let mut commit_lock = fs.btree.interior_updates.commit_lock.lock();
+            match u.new_nodes_locked(&mut commit_lock).get(i) {
+                Some(n) => n.key.clone(),
+                None    => break,
+            }
+        };
+
+        if !fs.btree_bitmap_marked(BkeySC::from(&*k), true) {
+            dirty |= fs.btree_bitmap_mark_locked(&mut fs.sb_lock(), BkeySC::from(&*k));
+        }
+    }
+    if dirty {
+        fs.write_super(&mut fs.sb_lock());
+    }
+}
+
 fn nodes_written(fs: &Fs, owner: UpdateBox) {
     let u = &*owner;
     let mut journal_seq = 0;
 
-    /* before the transaction: commit_lock is taken outside btree locks */
-    {
-        /* btree_node_update_key() changes a new node's key under commit_lock */
-        let keys: ArrayVec<NodeKey, UPDATE_NODES_MAX> = {
-            let mut commit_lock = fs.btree.interior_updates.commit_lock.lock();
-            u.new_nodes_locked(&mut commit_lock).iter().map(|i| i.key.clone()).collect()
-        };
-
-        if !keys.iter().all(|k| fs.btree_bitmap_marked(BkeySC::from(&**k), true)) {
-            let mut sb = fs.sb_lock();
-            let dirty = keys.iter().fold(false, |d, k| d | fs.btree_bitmap_mark_locked(&mut sb, BkeySC::from(&**k)));
-            if dirty {
-                fs.write_super(&mut sb);
-            }
-        }
-    }
+    new_nodes_bitmap_mark(fs, u);
 
     let trans = crate::btree_trans!(fs);
 
@@ -406,7 +420,8 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
         let mut commit_lock = fs.btree.interior_updates.commit_lock.lock();
 
         let ret = trans.lockrestart_do(|t| {
-            let key_changed = nodes_written_trans(t, u, &mut commit_lock)?;
+            let mut key_changed = KeyChanged::new();
+            nodes_written_trans(t, u, &mut commit_lock, &mut key_changed)?;
             t.commit_journal(Some(&u.disk_res), CommitJournal { flush: None, pin: Some(&u.journal) }, CommitOpts::new()
                      .watermark(Watermark::interior_updates)
                      .flags(CommitFlags::NO_ENOSPC | CommitFlags::NO_CHECK_RW | CommitFlags::JOURNAL_RECLAIM))?;
