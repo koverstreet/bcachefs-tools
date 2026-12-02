@@ -408,7 +408,7 @@ pub(crate) type KeyBuf = DstRoom<BkeyI, Box<[u64]>>;
 
 /// A key buffer of @u64s, holding a deleted key.
 pub(crate) fn key_buf(u64s: usize) -> Option<KeyBuf> {
-    DstRoom::new_boxed_in(u64s, Global).ok()
+    Box::try_zeroed_slice_in(u64s, Global).ok().map(DstRoom::init_storage)
 }
 
 /// What an entry's lock protects: written with it write locked, read with it

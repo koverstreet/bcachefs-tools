@@ -738,7 +738,7 @@ fn test_snapshots(fs: &Fs, _nr: u64) -> TestRet {
 /// Fill @buf with a key of its size, value words counting up from @seed.
 fn bkey_buf_test_key(buf: &mut [u64], seed: u64) -> BkeySC<'_> {
     let u64s = buf.len();
-    let mut k = DstRoom::<BkeyI, _>::new_in(buf);
+    let mut k = DstRoom::<BkeyI, _>::init_storage(buf);
     k.k.u64s = u64s as u8;
     k.k.p.offset = seed;
     for (i, v) in k.val_mut().iter_mut().enumerate() {

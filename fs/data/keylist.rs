@@ -14,7 +14,7 @@ use crate::btree::{bkey::{AllTypes, BkeyI, BkeySC, BkeyV, FamilyVal, BKEY_U64S},
 use crate::format::Bkey;
 use crate::data_structures::{dst_room::{Cursor, DstRoom, Storage}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
-use crate::util::alloc::{Alloc, AllocError, Box};
+use crate::util::alloc::AllocError;
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, ListElem, SelfSized, Unsized, Validated};
 use core::mem::size_of;
 
@@ -116,28 +116,6 @@ impl<const N: usize> Keylist<N> {
 /// DstRoom<BkeyI, [u64; N]>, which zeroed is no key, its u64s 0, short of
 /// its own header, until one's written there. What grows it is checked
 /// against the room.
-#[cstruct_macros::incoherent]
-impl<'a, V: ?Sized + Unsized> DstRoom<BkeyI<V>, &'a mut [u64]>
-where
-    BkeyI<V>: SelfSized,
-{
-    /// A deleted key at the front of @buf, as bkey_init() leaves one.
-    pub fn new_in(buf: &'a mut [u64]) -> Self {
-        Self::init_storage(buf)
-    }
-}
-
-#[cstruct_macros::incoherent]
-impl<V: ?Sized + Unsized, A: Alloc> DstRoom<BkeyI<V>, Box<[u64], A>>
-where
-    BkeyI<V>: SelfSized,
-{
-    /// A deleted key, in a room of @u64s from @alloc.
-    pub fn new_boxed_in(u64s: usize, alloc: A) -> Result<Self, AllocError> {
-        Ok(Self::init_storage(Box::<[u64], A>::try_zeroed_slice_in(u64s, alloc)?))
-    }
-}
-
 #[cstruct_macros::incoherent]
 impl<V: ?Sized + Unsized, B: Storage<Elem = u64>> DstRoom<BkeyI<V>, B>
 where

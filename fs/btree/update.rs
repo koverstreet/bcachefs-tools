@@ -410,7 +410,7 @@ impl TransAttempt<'_, '_> {
         -> Result<R, BchError>
     {
         self.subbuf_alloc(cell, u64s, |words| {
-            let mut room = DstRoom::<BkeyI, _>::new_in(words);
+            let mut room = DstRoom::<BkeyI, _>::init_storage(words);
             let r = f(&mut room);
             assert!(usize::from(room.k.u64s) == u64s, "a sub-buffer key of {} u64s, in a room of {u64s}",
                     room.k.u64s);

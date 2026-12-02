@@ -685,7 +685,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     pub fn bkey_alloc(&self, u64s: u32) -> Result<TransBkey<'a, 't>, BchError> {
         let words = TransBox::leak(self.alloc_slice::<u64>(u64s as usize)?);
 
-        Ok(TransBkey { cursor: DstRoom::new_in(words), t: PhantomData, v: PhantomData })
+        Ok(TransBkey { cursor: DstRoom::init_storage(words), t: PhantomData, v: PhantomData })
     }
 
     pub fn bkey_alloc_typed<K: BkeyWhole>(&self) -> Result<TransBkey<'a, 't, K>, BchError> {
