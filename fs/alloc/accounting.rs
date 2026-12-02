@@ -68,9 +68,8 @@ use crate::fs::{Dev, Fs};
 use crate::init::error::BkeyValidate;
 use crate::os::percpu::Counters as _;
 use crate::sb::members_format::MEMBER_INVALID;
-use crate::types::ArmOf;
 use crate::util::log::Log;
-use crate::util::vstructs::{cast_plain_slice, plain_bytes, plain_bytes_mut, ArmError, Head,
+use crate::util::vstructs::{cast_plain_slice, plain_bytes, plain_bytes_mut, ArmError, ArmOf, Head,
     Unvalidated, VStructError};
 use crate::util::{rcu, Join, Printbuf};
 use crate::{bkey_fsck_err, bkey_fsck_err_on, btree_trans, message, percpu_field};

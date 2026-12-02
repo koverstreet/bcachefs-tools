@@ -5,8 +5,7 @@
 //! journal_entry_set(), bounded by the buffer.
 
 use crate::format::{JSET_KEYS_U64s, JsetEntry, JsetEntryType};
-use crate::types::ArmOf;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Head, NoUninit};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, ArmOf, Head, NoUninit};
 
 /// No room left in the buffer for the entry.
 #[derive(Debug)]

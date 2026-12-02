@@ -589,7 +589,7 @@ fn vstruct_len(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStr
         (Some(start), _) => quote!((#start) + #count),
         (None, [_]) => quote!(::core::mem::size_of::<#head>() + #count),
         (None, [hdr, _]) => quote!(::core::mem::offset_of!(#head, #hdr)
-                                   + crate::types::field_size(|p: #head| p.#hdr) as usize + #count),
+                                   + crate::util::vstructs::field_size(|p: #head| p.#hdr) as usize + #count),
         _ => return Err(format!("{name}: u64s = {u64s} - a field, or a field's, FIELD.COUNT")),
     })
 }
@@ -953,7 +953,7 @@ pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<To
             // the struct as written ends at its last field - its flexible
             // array, or an embedded vstruct's header, which ends where that
             // one's tail starts
-            assert!(::core::mem::offset_of!(#written, #last) + crate::types::field_size(
+            assert!(::core::mem::offset_of!(#written, #last) + crate::util::vstructs::field_size(
                         |p: #written| p.#last) as usize
                     == ::core::mem::size_of::<#written>(),
                     #msg);

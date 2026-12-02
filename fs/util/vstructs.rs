@@ -75,7 +75,6 @@ use core::mem::MaybeUninit;
 use core::convert::Infallible;
 use core::ops::{Deref, DerefMut, Range};
 use crate::data_structures::dst_room::{DstRoom, Cursor, Storage, VecStorage};
-use crate::types::{ArmOf, Determinant};
 use core::alloc::AllocError;
 
 /// Every byte of every value initialized - no padding, and no variant that
@@ -273,6 +272,34 @@ pub trait Count: Sized {
     fn from_count(n: usize) -> Option<Self>;
 }
 
+/// The size of the field @f takes out - by its type, so a field of a packed
+/// struct needs no reference. @f is never called.
+pub const fn field_size<S, F>(_f: fn(S) -> F) -> u64 {
+    core::mem::size_of::<F>() as u64
+}
+
+/// How a tagged_union! says which arm it holds: stabby's IDeterminant
+/// (docs.rs/stabby), n-way, over a layout that's given rather than chosen.
+///
+/// get() is the tag - a function of the whole value; tagged_union!'s is its
+/// stored tag field. A tagged union is written payload first, then set()
+/// marks it as holding that arm - stabby's order, so that a tag that's bits
+/// of the payload would be written after the payload that would otherwise
+/// overwrite it.
+pub trait Determinant<U: ?Sized> {
+    type Tag: Copy + PartialEq;
+    fn get(u: &U) -> Self::Tag;
+    fn set(u: &mut U, tag: Self::Tag);
+}
+
+/// An arm of tagged_union! U, by its type: the tag that selects it - for what's
+/// generic over the arms, U::from_arm(). tagged_union! implements it for each
+/// arm, so two arms of one type are an error.
+pub trait ArmOf<U: ?Sized> {
+    type Tag;
+    const TAG: Self::Tag;
+}
+
 macro_rules! count {
     ($($t:ty),*) => { $(impl Count for $t {
         fn count(&self) -> usize { *self as usize }
@@ -280,14 +307,6 @@ macro_rules! count {
     })* };
 }
 count!(u8, u16, u32, u64);
-
-macro_rules! count_le {
-    ($($t:ident),*) => { $(impl Count for crate::types::$t {
-        fn count(&self) -> usize { self.get() as usize }
-        fn from_count(n: usize) -> Option<Self> { Some(Self::new(n.try_into().ok()?)) }
-    })* };
-}
-count_le!(Le16, Le32, Le64);
 
 // zerocopy's, aligned to 1: a packed struct's
 macro_rules! count_zerocopy_le {
@@ -346,7 +365,7 @@ macro_rules! vstruct {
     };
     (@start $t:ty, $hdr:ident . $count:ident) => {
         $crate::util::vstructs::vstruct!(@aligned $t,
-            ::core::mem::offset_of!($t, $hdr) + $crate::types::field_size(|p: $t| p.$hdr) as usize);
+            ::core::mem::offset_of!($t, $hdr) + $crate::util::vstructs::field_size(|p: $t| p.$hdr) as usize);
     };
     (@aligned $t:ty, $start:expr) => {
         const _: () = assert!(($start) % 8 == 0, concat!(stringify!($t), ": a vstruct's u64s start u64 aligned"));
@@ -866,7 +885,7 @@ macro_rules! vstruct_family {
     // An arm of what a Validated one is an arm of - the struct, X<Whole> -
     // and in place, laid out as its definition in S is
     (@arm $name:ident, $fam:ident) => { const _: () = {
-        use $crate::types::ArmOf;
+        use $crate::util::vstructs::ArmOf;
         use $crate::util::vstructs::{ArmRef, Family, InPlace, Validated, Whole};
 
         impl<U: ?Sized> ArmOf<U> for $name<Whole>

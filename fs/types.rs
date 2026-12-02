@@ -4,12 +4,6 @@
 //! little-endian integers, the container C laid out (Fifo), and
 //! what C reads that Rust defines - CStatic, an ops table.
 
-/// The size of the field @f takes out - by its type, so a field of a packed
-/// struct needs no reference. @f is never called.
-pub const fn field_size<S, F>(_f: fn(S) -> F) -> u64 {
-    core::mem::size_of::<F>() as u64
-}
-
 // ---- C's little-endian integers -------------------------------------------
 
 /// __le16, __le32, __le64 as C has them: little-endian, and aligned as the
@@ -108,28 +102,6 @@ pub trait LeValue<I>: Copy {
     fn into_int(self) -> I;
 }
 
-/// How a tagged_union! says which arm it holds: stabby's IDeterminant
-/// (docs.rs/stabby), n-way, over a layout that's given rather than chosen.
-///
-/// get() is the tag - a function of the whole value; tagged_union!'s is its
-/// stored tag field. A tagged union is written payload first, then set()
-/// marks it as holding that arm - stabby's order, so that a tag that's bits
-/// of the payload would be written after the payload that would otherwise
-/// overwrite it.
-pub trait Determinant<U: ?Sized> {
-    type Tag: Copy + PartialEq;
-    fn get(u: &U) -> Self::Tag;
-    fn set(u: &mut U, tag: Self::Tag);
-}
-
-/// An arm of tagged_union! U, by its type: the tag that selects it - for what's
-/// generic over the arms, U::from_arm(). tagged_union! implements it for each
-/// arm, so two arms of one type are an error.
-pub trait ArmOf<U: ?Sized> {
-    type Tag;
-    const TAG: Self::Tag;
-}
-
 // ---- Rust's own, that C reads ------------------------------------------------
 
 /// What one borrow lends out of another, @A, for as long as it lives: a
@@ -167,6 +139,14 @@ impl<T, P> core::ops::Deref for CStatic<T, P> {
 }
 
 pub use crate::data_structures::genradix::GenRadix;
+
+macro_rules! count_le {
+    ($($t:ident),*) => { $(impl crate::util::vstructs::Count for $t {
+        fn count(&self) -> usize { self.get() as usize }
+        fn from_count(n: usize) -> Option<Self> { Some(Self::new(n.try_into().ok()?)) }
+    })* };
+}
+count_le!(Le16, Le32, Le64);
 
 // Opaque to TypeInfo, as bindgen's were: size only.
 macro_rules! typeinfo_opaque {

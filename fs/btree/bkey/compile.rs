@@ -7,7 +7,7 @@
 use core::mem::offset_of;
 use crate::btree::bkey::{format::{bkey_fields, FIELDS}, BKEY_U64S};
 use crate::format::{BkeyField::{self, *}, BkeyFormat, KEY_FORMAT_CURRENT};
-use crate::types::field_size;
+use crate::util::vstructs::field_size;
 
 struct Emit<'a> {
     out: &'a mut [u8],

@@ -169,7 +169,7 @@ use crate::sb::errors::SbErrorId;
 use crate::sb::errors_format::SbFieldErrorsV2;
 use crate::sb::members::{self, DevReadRefKind, SbMembersMut};
 use crate::sb::members_format::{MEMBERS_MAX, MemberErrorType, SbFieldMembersV2};
-use crate::types::{bits_to_longs, ArmOf, Le32, Le64};
+use crate::types::{bits_to_longs, Le32, Le64};
 use crate::util::alloc::{arc_new, AllocError, Arc, Flags, Vec};
 use crate::util::errno::Errno;
 use crate::util::gather::{Gather, Scope};
@@ -182,7 +182,7 @@ use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut,
-    read_past, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
+    read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
     VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
 use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, prt,

@@ -65,7 +65,7 @@
 //! otherwise puts the union at its alignment, and a new arm could move every
 //! payload.
 //!
-//! The tag is a function of the whole value: a crate::types::Determinant,
+//! The tag is a function of the whole value: a crate::util::vstructs::Determinant,
 //! stabby's idea (docs.rs/stabby), n-way - generated, returning the tag
 //! field, `#[tag(FIELD: TYPE)]`. It's handed out as its open #[tag_enum], a
 //! newtype over an integer the tag widens to - or with none, as it is.
@@ -102,7 +102,7 @@
 //!    overwritten by it. Never a typed copy, which leaves the bytes past a
 //!    short payload undefined. `from_arm_tailed()` writes an arm's flexible
 //!    array too.
-//!  - crate::types::ArmOf for each arm's type, which from_arm() goes by;
+//!  - crate::util::vstructs::ArmOf for each arm's type, which from_arm() goes by;
 //!  - `type_()`, the tag, known or not; `as_bytes()`.
 //!
 //! The storage's bytes are always all written: they come from outside, by
@@ -515,7 +515,7 @@ impl Gen<'_> {
     /// The determinant over the storage.
     fn det(&self) -> TokenStream {
         let (determinant, s_ty) = (&self.determinant, &self.s_ty);
-        quote!(<#determinant as crate::types::Determinant<#s_ty>>)
+        quote!(<#determinant as crate::util::vstructs::Determinant<#s_ty>>)
     }
 
     // ---- The core, what every size is made of: the determinant, the arms'
@@ -528,7 +528,7 @@ impl Gen<'_> {
         let (tag, tag_ty) = (&self.tu.tag_field, &self.tu.tag_ty);
         let doc = format!(" {name}'s tag: its {tag}.");
         let impls = storages.iter().map(|s| quote! {
-            impl crate::types::Determinant<#s> for #determinant {
+            impl crate::util::vstructs::Determinant<#s> for #determinant {
                 type Tag = #tag_ty;
                 fn get(u: &#s) -> #tag_ty {
                     #get
@@ -600,7 +600,7 @@ impl Gen<'_> {
         self.tu.arms.iter().filter_map(|a| {
             let (ty, v) = (ty(a)?, self.as_tag(&a.value));
             Some(quote! {
-                impl crate::types::ArmOf<#of> for #ty {
+                impl crate::util::vstructs::ArmOf<#of> for #ty {
                     type Tag = #tag_ty;
                     const TAG: #tag_ty = #v;
                 }
@@ -821,8 +821,8 @@ impl Gen<'_> {
             Some(f) => (TokenStream::new(), quote!(#f(self)), quote!(),
                         quote!(<Self as #vs::Unsized>::TAIL), quote!(#vs::InPlace)),
             None    => (self.given_storage(&storages),
-                        quote!(<#determinant as crate::types::Determinant<Self>>::get(self)),
-                        quote!(#determinant: crate::types::Determinant<Self, Tag = #tag_ty>,),
+                        quote!(<#determinant as crate::util::vstructs::Determinant<Self>>::get(self)),
+                        quote!(#determinant: crate::util::vstructs::Determinant<Self, Tag = #tag_ty>,),
                         quote!(::core::mem::size_of::<<Self as #vs::DstHead>::Head>()),
                         quote!(#vs::State)),
         };
@@ -835,7 +835,7 @@ impl Gen<'_> {
         out.extend(arms.iter().map(|a| {
             let (ty, v) = (&a.ty, self.as_tag(&a.value));
             quote! {
-                impl<S: #vs::InPlace> crate::types::ArmOf<#s_ty<S>> for #ty<S> {
+                impl<S: #vs::InPlace> crate::util::vstructs::ArmOf<#s_ty<S>> for #ty<S> {
                     type Tag = #tag_ty;
                     const TAG: #tag_ty = #v;
                 }
@@ -850,7 +850,7 @@ impl Gen<'_> {
         });
         let arms_in_s = arms.iter().map(|a| {
             let ty = &a.ty;
-            quote!(#ty<S>: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S>,)
+            quote!(#ty<S>: crate::util::vstructs::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S>,)
         });
         out.extend(quote! {
             impl<S: #state> #s_ty<S>
@@ -881,7 +881,7 @@ impl Gen<'_> {
                 /// storage's state.
                 #vis fn arm<A>(&self) -> Option<&A>
                 where
-                    A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
+                    A: crate::util::vstructs::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
                 {
                     if #get_tag != A::TAG {
                         return None;
@@ -894,7 +894,7 @@ impl Gen<'_> {
                 /// arm(), to edit.
                 #vis fn arm_mut<A>(&mut self) -> Option<&mut A>
                 where
-                    A: crate::types::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
+                    A: crate::util::vstructs::ArmOf<Self, Tag = #tag_ty> + #vs::ArmRef + #vs::InState<State = S> + ?Sized,
                 {
                     if #get_tag != A::TAG || !A::WRITABLE {
                         return None;
@@ -1208,7 +1208,7 @@ impl Gen<'_> {
                 }
 
                 /// From an arm: new(), by the arm's type.
-                #vis fn from_arm<A: crate::types::ArmOf<#s_ty, Tag = #tag_ty>>(arm: A) -> Self {
+                #vis fn from_arm<A: crate::util::vstructs::ArmOf<#s_ty, Tag = #tag_ty>>(arm: A) -> Self {
                     // SAFETY: only arms are ArmOf, each plain data, in bounds - asserted
                     // below
                     Self(unsafe { #vs::from_arm::<#s_ty, #determinant, A>(arm, #payload_offset) },
@@ -1220,7 +1220,7 @@ impl Gen<'_> {
                 /// hold them.
                 #vis fn from_arm_tailed<A>(arm: A, tail: &[<A::Of<#vs::Validated> as #vs::Unsized>::Elem])
                     -> Result<Self, #vs::VStructError>
-                where A: crate::types::ArmOf<#s_ty, Tag = #tag_ty> + #vs::CountedHead
+                where A: crate::util::vstructs::ArmOf<#s_ty, Tag = #tag_ty> + #vs::CountedHead
                 {
                     // SAFETY: as from_arm()'s
                     unsafe { #vs::from_arm_tailed::<#s_ty, #determinant, A>(arm, tail, #payload_offset) }
