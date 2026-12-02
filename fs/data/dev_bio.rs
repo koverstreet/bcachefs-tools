@@ -14,7 +14,7 @@ use pin_init::{pin_data, pin_init, PinInit};
 use crate::c;
 use crate::sb::{members_format::MemberErrorType, members::BlockDev};
 use crate::data_structures::array_vec::ArrayVec;
-use crate::util::{gather::Fold, Printbuf};
+use crate::util::{gather::Fold, rcu_pending::RcuRealloc, Printbuf};
 use crate::os::kernel::{local_clock, READ, WRITE};
 use crate::data::ptrs::dev_to_text;
 use crate::errcode::{blk_status_to_bch_err, BchError, Errcode};
@@ -24,6 +24,7 @@ use crate::os::blkdev::BlockDevice;
 
 #[pin_data]
 #[repr(C)]
+#[derive(cstruct_macros::RcuHead)]
 pub struct DevBio<B: BioOwns = Data> {
     /* the bio's, from its submit till its end */
     ca:          Option<BlockDev>,
@@ -32,10 +33,20 @@ pub struct DevBio<B: BioOwns = Data> {
     unflushed:   bool,
 
     #[pin]
+    #[rcu_head]
     pub bio:     Bio<B>,
 }
 
 crate::has_bio!(DevBio<B>, bio, owns B where B: BioOwns);
+
+// as reusable as its bio: nothing else of it is read under RCU
+unsafe impl<B: BioOwns> RcuRealloc for DevBio<B> {
+    type Claim<'a> = () where Self: 'a;
+
+    fn try_claim(&self) -> Option<()> {
+        Some(())
+    }
+}
 
 impl<B: BioOwns> DevBio<B> {
     /// Made around @bio, where its bioset or its owner has it, for no device

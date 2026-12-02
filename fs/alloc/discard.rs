@@ -78,6 +78,7 @@ use crate::util::futex::{futex_wait, futex_wake};
 use crate::util::gather::{Gather, GatherRef, Scope};
 use crate::util::place::Contained;
 use crate::util::rcu::read_lock;
+use crate::util::rcu_pending::RcuRealloc;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
@@ -179,12 +180,23 @@ struct Worker<'a> {
 /// with - Options, for the endio to take.
 #[pin_data]
 #[repr(C)]
+#[derive(cstruct_macros::RcuHead)]
 pub(crate) struct DiscardBio {
     discard: Option<Discard>,
     #[pin]
+    #[rcu_head]
     bio:     Bio,
 }
 has_bio!(DiscardBio, bio);
+
+// as reusable as its bio: nothing else of it is read under RCU
+unsafe impl RcuRealloc for DiscardBio {
+    type Claim<'a> = () where Self: 'a;
+
+    fn try_claim(&self) -> Option<()> {
+        Some(())
+    }
+}
 
 impl HoldsDev for DiscardBio {
     type Dev = Discard;

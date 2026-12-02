@@ -40,10 +40,12 @@ use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Wait
 use crate::c;
 use crate::data_structures::dst_vec::DstVec;
 use crate::os::blkdev::BlockDevice;
-use crate::util::alloc::{Frees, init_at, Alloc, AllocError, AllocTag, Allocator, Kmalloc, WithAlloc};
+use crate::util::alloc::{Frees, init_at, Alloc, AllocError, AllocGfp, AllocTag, Allocator, Kmalloc, WithAlloc};
 use crate::util::errno::Errno;
 use crate::util::late::LateInit;
 use crate::util::mempool::Mempool;
+use crate::util::rcu::RcuMember;
+use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
 
 /// Where a bio goes in what it's in, and what it's made with, for that one's
 /// initializer: the bio's field's makes it - bio_init() - so a bio is made
@@ -291,13 +293,13 @@ impl BioAlloc {
 }
 
 /// What a set's bios are in: its pool, unbound().
-pub type SetAlloc<T> = &'static Mempool<T>;
+pub type SetAlloc<T> = &'static RcuPool<Pooled<T>>;
 
 /// A set's pool, for its bios to hold.
 ///
 /// # Safety
 /// @pool outlives every bio that takes memory from it.
-unsafe fn unbound<T: ?Sized>(pool: &Mempool<T>) -> &'static Mempool<T> {
+unsafe fn unbound<T: ?Sized, A: AllocGfp>(pool: &Mempool<T, A>) -> &'static Mempool<T, A> {
     unsafe { &*core::ptr::from_ref(pool) }
 }
 
@@ -340,6 +342,7 @@ unsafe fn bio_init(bio: *mut Bio, nr_vecs: u16, opf: u32, bvecs: BioAlloc) -> Re
     unsafe {
         (&raw mut (*bio).data).write(BioData { vecs, at: VecsAt::Own });
         (&raw mut (*bio).bio).write(BioHead(::pin_init::zeroed()));
+        (&raw mut (*bio).rcu).write(RcuMember::default());
         let (b, vecs) = (&mut (*bio).bio.0, &mut (*bio).data.vecs);
         crate::os::bio::sys::init(b, opf);
         bi_io_vec!(b) = vecs.as_mut_ptr().cast();
@@ -351,21 +354,22 @@ unsafe fn bio_init(bio: *mut Bio, nr_vecs: u16, opf: u32, bvecs: BioAlloc) -> Re
 // ── BioSet, BioBox ───────────────────────────────────────────────────────
 
 /// A bioset of T's bios: T's from a pool, each a WithAlloc of the pool, their
-/// bvecs past their inline few from the set's BvecMempool.
+/// bvecs past their inline few from the set's BvecMempool. An RcuPool: a task
+/// that parked on a bio's Done may read it after the task's freed it.
 #[pin_data]
-pub struct BioSet<T: HasBio> {
+pub struct BioSet<T: HasBio + RcuRealloc + 'static> {
     #[pin]
-    pool:  Mempool<T>,
+    pool:  RcuPool<Pooled<T>>,
     #[pin]
     bvecs: BvecMempool,
 }
 
-impl<T: HasBio + 'static> BioSet<T> {
+impl<T: HasBio + RcuRealloc + 'static> BioSet<T> {
     /// @pool_size bios, with BIO_MAX_VECS bvecs each, held in reserve.
     /// Nothing to undo if it fails.
     pub fn new(pool_size: u32) -> impl PinInit<Self, Errno> {
         pin_init!(Self {
-            pool  <- Mempool::with_size(pool_size as usize, size_of::<WithAlloc<T, SetAlloc<T>>>()),
+            pool  <- RcuPool::rcu(pool_size as usize),
             bvecs <- BvecMempool::new(pool_size as usize),
         }? Errno)
     }
@@ -409,15 +413,15 @@ impl<T: HasBio + 'static> BioSet<T> {
     }
 }
 
-unsafe impl<T: HasBio> ::pin_init::Zeroable for BioSet<T> {}
+unsafe impl<T: HasBio + RcuRealloc + 'static> ::pin_init::Zeroable for BioSet<T> {}
 
-impl<T: HasBio> crate::util::late::LateInit for BioSet<T> {
+impl<T: HasBio + RcuRealloc + 'static> crate::util::late::LateInit for BioSet<T> {
     fn is_made(&self) -> bool {
         self.pool.is_made()
     }
 }
 
-impl<T: HasBio> crate::util::late::LateStop for BioSet<T> {}
+impl<T: HasBio + RcuRealloc + 'static> crate::util::late::LateStop for BioSet<T> {}
 
 /// A T, with @A - what it's freed to, a bioset's its BioAlloc - beside it in
 /// its allocation: a pointer, which its endio has back from the bio alone.

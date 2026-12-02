@@ -29,6 +29,7 @@ use crate::os::blkdev::BlockDevice;
 use crate::util::gather::{Fold, Gather, Scope};
 use crate::os::kernel::WRITE;
 use crate::util::rcu::read_lock;
+use crate::util::rcu_pending::RcuRealloc;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Resume, WaitSync, Waiter};
 use crate::os::workqueue::Queue;
@@ -125,15 +126,26 @@ impl RoundBuf for &[u8] {
 /// One bio of a round, from ec.block_bioset: its piece of a block.
 #[pin_data]
 #[repr(C)]
+#[derive(cstruct_macros::RcuHead)]
 pub struct EcBio<M: MapBuf> {
     /// The block's pointer, for the endio's staleness check
     ptr: ExtentPtr,
     idx: u8,
     #[pin]
+    #[rcu_head]
     dev: DevBio<Buffer<M>>,
 }
 
 crate::has_bio!(EcBio<M>, dev.bio, owns Buffer<M> where M: MapBuf);
+
+// as reusable as its bio: nothing else of it is read under RCU
+unsafe impl<M: MapBuf> RcuRealloc for EcBio<M> {
+    type Claim<'a> = () where Self: 'a;
+
+    fn try_claim(&self) -> Option<()> {
+        Some(())
+    }
+}
 
 impl<M: MapBuf> HoldsDev for EcBio<M> {
     type Dev = BlockDev;

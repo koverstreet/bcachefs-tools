@@ -61,6 +61,8 @@ use crate::data_structures::inline_vec::InlineVec;
 use crate::os::blkdev::BlockDevice;
 use crate::util::errno::Errno;
 use crate::util::backtrace::prt_fn_name;
+use crate::util::rcu::{RcuHead, RcuMember};
+use crate::util::rcu_pending::RcuRealloc;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Completion, Done, WaitSync, Waiter, Resumable};
 use crate::util::gather::GatherRef;
@@ -182,9 +184,13 @@ pub(crate) enum VecsAt {
 // are its source's, borrowed for its box's 'a, not by the Bio: swap two boxes'
 // bios and a clone outlives its source.
 #[repr(C)]
+#[derive(cstruct_macros::RcuHead)]
 pub struct Bio<B: BioOwns = Data> {
     bio:  BioHead,
     data: BioData<B>,
+    /* bi_private is a Done: Done<Async>'s RcuMember, which C's field can't carry */
+    #[rcu_head]
+    rcu:  RcuMember<RcuHead>,
     /* last: the plain Bio is every Bio<B>'s first part */
     owns: B,
 }
@@ -247,6 +253,18 @@ impl<B: BioOwns> Drop for Bio<B> {
 // Sync: its head changes under a & - C's in flight, a lent bio's holder's -
 // and what's shared across threads is its BioData.
 unsafe impl<B: BioOwns + Send> Send for Bio<B> {}
+
+// its reader under RCU is the task that parked on its Done, which reads the
+// word only to decide on a cmpxchg of its own @waiting: a bio made here since
+// is as good as this one
+unsafe impl<B: BioOwns> RcuRealloc for Bio<B> {
+    // dropped at its free: memory, claimed by taking it
+    type Claim<'a> = () where Self: 'a;
+
+    fn try_claim(&self) -> Option<()> {
+        Some(())
+    }
+}
 
 /// A value, moved as one, whatever it owns: what it lends is borrowed.
 impl<B: BioOwns> Unpin for Bio<B> {}
@@ -341,6 +359,7 @@ impl Bio {
         let mut bio = Bio {
             bio:  BioHead(::pin_init::zeroed()),
             data: BioData { vecs: BioVecs::<Data>::new_in(BioAlloc::KMALLOC), at: VecsAt::Own },
+            rcu:  RcuMember::default(),
             owns: Data,
         };
         sys::init(&mut bio.bio.0, opf);
