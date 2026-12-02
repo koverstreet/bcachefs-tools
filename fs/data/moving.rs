@@ -37,7 +37,7 @@ use crate::util::projections::Volatile;
 use crate::util::alloc::AllocError;
 use crate::util::backref::BackRef;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
-use crate::os::kthread::{self, Kthread};
+use crate::os::kthread::{self, Daemon};
 use crate::util::task::{waiter, RunQueue, WaitSync};
 use crate::util::sleep::Sleep;
 use crate::data_structures::fifo::FifoRead;
@@ -172,6 +172,8 @@ pub struct MovingContext {
     stats:          Cell<NonNull<MoveStats>>,
     wp:             WritePointSpecifier,
     wait_on_copygc: bool,
+    /* What it runs out of, whose stop its ratelimit() sees: a &'a Daemon */
+    daemon:         Option<NonNull<Daemon>>,
 
     /* A ref each for what's in flight - MovingIo's - which drop waits out */
     #[pin]
@@ -205,11 +207,11 @@ pub struct IoCounts {
 /// Freed - once what's in flight is done - when it's dropped.
 pub struct MovingCtxt<'a> {
     ctxt: MaybeRcuAlloc<MovingContext>,
-    life: PhantomData<(&'a Fs, &'a MoveStats)>,
+    life: PhantomData<(&'a Fs, &'a MoveStats, &'a Daemon)>,
 }
 
 #[repr(transparent)]
-pub struct Moving<'a>(MovingContext, PhantomData<(&'a Fs, &'a MoveStats)>);
+pub struct Moving<'a>(MovingContext, PhantomData<(&'a Fs, &'a MoveStats, &'a Daemon)>);
 
 /// A read or a write in flight: counted in the context's read or write
 /// counts, which ratelimit() throttles on and flush_all() waits out, with a
@@ -258,9 +260,11 @@ impl Drop for MovingIo {
 }
 
 impl<'a> MovingCtxt<'a> {
-    /// Moves counted into @stats, written to @wp; with @wait_on_copygc,
-    /// ratelimit() waits while copygc runs.
-    pub fn new(fs: &'a Fs, stats: &'a MoveStats, wp: WritePointSpecifier, wait_on_copygc: bool)
+    /// Moves counted into @stats, written to @wp, run out of @daemon - its
+    /// stop stops them; with @wait_on_copygc, ratelimit() waits while copygc
+    /// runs.
+    pub fn new(fs: &'a Fs, stats: &'a MoveStats, wp: WritePointSpecifier, wait_on_copygc: bool,
+               daemon: Option<&'a Daemon>)
         -> Result<MovingCtxt<'a>, BchError>
     {
         let init = pin_init!(MovingContext {
@@ -268,6 +272,7 @@ impl<'a> MovingCtxt<'a> {
             stats:          Cell::new(NonNull::from(stats)),
             wp,
             wait_on_copygc,
+            daemon:         daemon.map(NonNull::from),
             in_flight <- Gather::new(),
             io:             Default::default(),
             runq:           MaybeRcuAlloc::new(RunQueue::init())?,
@@ -322,6 +327,12 @@ impl<'a> Moving<'a> {
     pub fn stats(&self) -> &'a MoveStats {
         // SAFETY: set from a &'a MoveStats
         unsafe { self.0.stats.get().as_ref() }
+    }
+
+    /// The daemon it runs out of, if it does.
+    pub fn daemon(&self) -> Option<&'a Daemon> {
+        // SAFETY: from a &'a Daemon
+        self.0.daemon.map(|d| unsafe { d.as_ref() })
     }
 
     pub(crate) fn io(&self) -> &IoCounts {
@@ -400,15 +411,15 @@ impl<'a> Moving<'a> {
 
     /// Wait until fewer than the filesystem's limits are in flight - and, if
     /// it waits on copygc, until copygc isn't running: errors if the
-    /// filesystem's going read-only, or the thread's stopping.
+    /// filesystem's going read-only, or its daemon's stopping.
     pub fn ratelimit(&self) -> Result<(), BchError> {
         let fs = self.trans().fs();
         if self.0.wait_on_copygc && fs.copygc.running.get() {
             self.flush_all();
-            fs.copygc_wait_not_running();
+            fs.copygc_wait_not_running(self.daemon());
         }
 
-        if Kthread::should_stop() {
+        if self.daemon().is_some_and(Daemon::should_stop) {
             return fs.throw(Errcode::kthread_cancelled);
         }
         if fs.flags.get(FsFlag::going_ro) {

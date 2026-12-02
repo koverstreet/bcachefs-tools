@@ -64,6 +64,7 @@ use crate::data::update::{fail_should_trace, is_scrub, DataUpdateOpts, DataUpdat
 use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
 use crate::os::kernel::current_id;
+use crate::os::kthread::Daemon;
 use crate::util::Printbuf;
 use crate::{message, warn_once};
 use core::ops::Range;
@@ -536,8 +537,8 @@ impl Moving<'_> {
 
 /// Scrub: one replica on @arg's device read and checked - of a btree node,
 /// any; of an extent, a checksummed one.
-fn scrub(fs: &Fs, stats: &MoveStats, arg: IoctlDataScrub) -> Result<(), BchError> {
-    let ctxt = MovingCtxt::new(fs, stats, WritePointSpecifier::hashed(current_id()), false)?;
+fn scrub(fs: &Fs, me: &Daemon, stats: &MoveStats, arg: IoctlDataScrub) -> Result<(), BchError> {
+    let ctxt = MovingCtxt::new(fs, stats, WritePointSpecifier::hashed(current_id()), false, Some(me))?;
     stats.at.data_type.set(DataType(DataProgressDataTypeSpecial::DATA_PROGRESS_DATA_TYPE_phys.0));
 
     let _ = ctxt.trans().write_buffer_flush_sync();
@@ -566,8 +567,9 @@ fn scrub(fs: &Fs, stats: &MoveStats, arg: IoctlDataScrub) -> Result<(), BchError
     })
 }
 
-/// The ioctl's data job @op, counted into @stats. Scrub is the only op.
-pub fn data_job(fs: &Fs, stats: &MoveStats, op: &IoctlData) -> Result<(), BchError> {
+/// The ioctl's data job @op, on its thread @me, counted into @stats. Scrub is
+/// the only op.
+pub fn data_job(fs: &Fs, me: &Daemon, stats: &MoveStats, op: &IoctlData) -> Result<(), BchError> {
     stats.reset();
 
     match DataOp(op.op.into()) {
@@ -575,7 +577,7 @@ pub fn data_job(fs: &Fs, stats: &MoveStats, op: &IoctlData) -> Result<(), BchErr
             // so tests don't fail spuriously: every btree node that needs
             // repair is seen
             fs.btree_interior_updates_flush();
-            scrub(fs, stats, op.scrub())
+            scrub(fs, me, stats, op.scrub())
         }
         _ => fs.throw(err::EINVAL_data_job_op),
     }

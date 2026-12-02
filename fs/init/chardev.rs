@@ -67,6 +67,7 @@ use crate::locking::{ByteLock, Locked};
 use crate::os::chrdev::{self, Chrdev, Class, Device};
 use crate::os::file::{Any, File, FileOps, UserBuf};
 use crate::os::ioctl::{Handle as _, UserArg, UserStr, UserVstruct};
+use crate::os::kthread::Daemon;
 use crate::os::kernel::{capable, Capability};
 use crate::os::kobject::Kobject;
 use crate::os::module::{ModuleExit, ThisModule};
@@ -688,9 +689,9 @@ struct DataJob {
 
 impl ThreadFile for DataJob {}
 
-fn data_job(job: &DataJob, _write_ref: WriteRef) {
+fn data_job(job: &DataJob, me: &Daemon, _write_ref: WriteRef) {
     let stats = &job.stats;
-    let ret = crate::data::move_data::data_job(&job.fs, stats, &job.arg);
+    let ret = crate::data::move_data::data_job(&job.fs, me, stats, &job.arg);
 
     if ret.err() == Some(Errcode::device_offline.into()) {
         stats.ret.set(IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_device_offline);
@@ -774,7 +775,7 @@ fn data(fs: &Fs, arg: IoctlData) -> Result<i32, BchError> {
         // SAFETY: integers, and the zeroed state data_job() resets it from
         stats: MoveStats::default(),
     }))?;
-    Ok(job.run(move |job, _| data_job(job, write_ref))?)
+    Ok(job.run(move |job, me| data_job(job, me, write_ref))?)
 }
 
 /* The devices */

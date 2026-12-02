@@ -87,6 +87,7 @@ use crate::os::kernel::{cond_resched, WRITE};
 use crate::os::kthread::{self, Daemon};
 use crate::util::late::Late;
 use crate::util::rcu::{read_lock, Detach};
+use crate::util::sleep::Sleep;
 use crate::data_structures::sort::heapsort_by;
 use crate::os::workqueue::{Workqueue, WqFlags};
 use crate::util::{HumanReadable, Printbuf};
@@ -766,7 +767,7 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
 
     let stats = MoveStats::default();
     stats.reset();
-    let ctxt = fs.log().err_msg(MovingCtxt::new(fs, &stats, WritePointSpecifier::COPYGC, false),
+    let ctxt = fs.log().err_msg(MovingCtxt::new(fs, &stats, WritePointSpecifier::COPYGC, false, Some(me)),
                                 message!("allocating copygc's moving context"))?;
     let mut cg = Copygc { fs, me, ctxt, set, in_flight: Fifo::new() };
     let clock = &fs.io_clock[WRITE];
@@ -852,21 +853,27 @@ impl Fs {
         self.copygc.thread.stop();
     }
 
-    /// Until a copygc run ends after @run_count, or reconcile - what waits on
-    /// copygc - is told to stop: the run count then. Freezable, as copygc
+    /// Until a copygc run ends after @run_count, or @daemon - the thread
+    /// waiting - is told to stop: the run count then. Freezable, as copygc
     /// freezes in place; idle, as a run can take longer than the hung task
     /// timeout.
-    pub fn copygc_wait_run(&self, run_count: u32) -> u32 {
+    pub fn copygc_wait_run(&self, daemon: &Daemon, run_count: u32) -> u32 {
         let cg = &self.copygc;
-        self.reconcile.thread.sleep_until_on(&cg.run_done, || cg.run_count.get() != run_count);
+        daemon.sleep_until_on(&cg.run_done, || cg.run_count.get() != run_count);
         cg.run_count.get()
     }
 
-    /// Until copygc isn't running, or reconcile's told to stop: for a moving
-    /// context that waits on copygc, Moving::ratelimit()'s.
-    pub fn copygc_wait_not_running(&self) {
+    /// Until copygc isn't running, or @daemon - what the waiting moving
+    /// context runs out of - is told to stop: Moving::ratelimit()'s.
+    pub fn copygc_wait_not_running(&self, daemon: Option<&Daemon>) {
         let cg = &self.copygc;
-        self.reconcile.thread.sleep_until_on(&cg.run_done, || !cg.running.get());
+        let not_running = || !cg.running.get();
+        match daemon {
+            Some(d) => d.sleep_until_on(&cg.run_done, not_running),
+            None    => {
+                let Ok(()) = cg.run_done.wait_until(Sleep::IDLE.freezable(), || not_running().then_some(()));
+            }
+        }
     }
 
     #[cold]

@@ -143,7 +143,7 @@ fn move_btree(fs: &Fs, move_alloc: bool, target_dev: u32) -> Result<(), anyhow::
 
     let target = Target::Dev(target_dev).encode();
     let stats = MoveStats::default();
-    let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::hashed(1), false)
+    let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::hashed(1), false, None)
         .map_err(|_| anyhow!("allocating a moving context"))?;
     let btree_id_nr = Btree::NR;
 

@@ -384,7 +384,7 @@ pub fn scrub(fs: &Fs) -> Result<u64, BchError> {
     let stats = MoveStats::default();
     stats.reset();
 
-    let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::default(), false)?;
+    let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::default(), false, None)?;
 
     /*
      * Scrub one flush range at a time, newest first. Within each range,
@@ -533,7 +533,7 @@ pub fn do_repairs(fs: &Fs) {
     let stats = MoveStats::default();
     stats.reset();
 
-    let Ok(ctxt) = MovingCtxt::new(fs, &stats, WritePointSpecifier::RECONCILE, true) else {
+    let Ok(ctxt) = MovingCtxt::new(fs, &stats, WritePointSpecifier::RECONCILE, true, None) else {
         fs.log().err(message!(
             "journal scrub: no memory for a moving context, not repairing {} extents/btree nodes",
             repairs.len()));

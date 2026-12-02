@@ -636,7 +636,7 @@ impl<'a, 'f> Walker<'a, 'f> {
 /// done - or anything fails: the next pass tries again. reconcile_phys_dev().
 fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
     let stats = MoveStats::default();
-    let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::RECONCILE, true)?;
+    let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::RECONCILE, true, Some(&fs.reconcile.thread))?;
     let mut walker = Walker::new(&ctxt)?;
     let mut work_pos = Bbpos { btree: phase.btree, pos: pos(dev.into(), 0) };
 
@@ -792,7 +792,7 @@ impl<'f> Reconciler<'f, '_> {
                 Err(e) if e.matches(err::data_update_fail_need_copygc) => {
                     trans.unlock_long();
                     fs.copygc_wakeup();
-                    p.copygc_runs = fs.copygc_wait_run(p.copygc_runs);
+                    p.copygc_runs = fs.copygc_wait_run(self.me, p.copygc_runs);
                     continue;
                 }
                 Err(e) if e.is_restart() => continue,
@@ -994,7 +994,7 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
     }
 
     let ctxt = MovingCtxt::new(fs, &fs.reconcile.work_stats, WritePointSpecifier::RECONCILE,
-                               true)?;
+                               true, Some(me))?;
     let r = Reconciler { fs, me, ctxt, copygc_runs_unparked: Cell::new(0) };
 
     while !me.should_stop() {
