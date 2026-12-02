@@ -1154,16 +1154,12 @@ impl core::error::Error for BchError {}
 /// A failed syscall, typed. bcachefs's errcodes reach userspace intact -
 /// Errcode::START plus a pinned number, below MAX_ERRNO - so an io::Error off a
 /// bcachefs syscall is worth converting: get_tree() deliberately
-/// doesn't reduce it to its errno. No errno behind it, and it wasn't a syscall:
-/// EIO, which nothing matches by accident.
+/// doesn't reduce it to its errno.
 #[cfg(feature = "std")]
 impl From<std::io::Error> for BchError {
     #[track_caller]
     fn from(e: std::io::Error) -> BchError {
-        const EIO: u32 = 5;
-
-        let errno = e.raw_os_error().filter(|&e| e != 0).unwrap_or(EIO as i32);
-        BchError::new(errno).expect("an errno, not 0")
+        Errno::from(e).into()
     }
 }
 

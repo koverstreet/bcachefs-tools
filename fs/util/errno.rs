@@ -89,6 +89,15 @@ impl From<rustix::io::Errno> for Errno {
     }
 }
 
+/// A failed std I/O call: its errno - or with none behind it, EIO, which
+/// nothing matches by accident.
+#[cfg(feature = "std")]
+impl From<std::io::Error> for Errno {
+    fn from(e: std::io::Error) -> Self {
+        e.raw_os_error().and_then(Errno::new).unwrap_or(Errno::EIO)
+    }
+}
+
 impl fmt::Display for Errno {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.name() {

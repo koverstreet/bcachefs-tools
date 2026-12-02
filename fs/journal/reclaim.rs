@@ -641,7 +641,7 @@ impl Journal {
         let fs_ref = unsafe { BackRef::new(fs) };
         let ret = self.reclaim_thread.start(format_args!("bch-reclaim/{}", fs.name().to_str().unwrap_or("?")),
                                             move |me| reclaim_thread(&fs_ref.journal, me));
-        fs.log().err_msg(ret, message!("creating journal reclaim thread"))
+        Ok(fs.log().err_msg(ret, message!("creating journal reclaim thread"))?)
     }
 
     pub fn reclaim_kick(&self) {

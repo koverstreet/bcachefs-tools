@@ -30,7 +30,7 @@
 
 use super::sched::{get_current, get_task_struct, linux_thread_exit, linux_thread_init, put_task_struct, schedule,
                    task_struct, wake_up_process, PF_KTHREAD, TASK_UNINTERRUPTIBLE};
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::util::alloc::{kbox_pin_init, AllocError, KBox};
 use crate::util::rcu::{FreeAnytime, NothingToDetach};
@@ -88,7 +88,7 @@ impl KthreadRef {
     ///
     /// # Safety
     /// What @f uses lives until it returns, or the thread's stopped.
-    pub unsafe fn create<F: FnOnce() + Send>(name: fmt::Arguments<'_>, f: F) -> Result<Self, BchError> {
+    pub unsafe fn create<F: FnOnce() + Send>(name: fmt::Arguments<'_>, f: F) -> Result<Self, Errno> {
         // the data pointer, as the kernel port's: there, a thread stopped
         // before it ran never calls @f, so it mustn't need dropping
         const {
@@ -164,7 +164,7 @@ impl Kthread {
     /// Thread @name, to run @f once woken - created stopped, as
     /// kthread_create().
     pub fn create<F: FnOnce(&KthreadSelf<'_>) + Send + FreeAnytime + NothingToDetach + 'static>(name: fmt::Arguments<'_>, f: F)
-        -> Result<Self, BchError>
+        -> Result<Self, Errno>
     {
         let thread = kbox_pin_init::<_, AllocError>(Ok(Thread {
             kicks: AtomicU32::new(0),
@@ -255,7 +255,7 @@ impl Daemon {
 
     /// Start it, unless it's started: Kthread::create(), then woken.
     pub fn start<F: FnOnce(&KthreadSelf<'_>) + Send + FreeAnytime + NothingToDetach + 'static>(
-        &self, name: fmt::Arguments<'_>, f: F) -> Result<(), BchError>
+        &self, name: fmt::Arguments<'_>, f: F) -> Result<(), Errno>
     {
         if self.started() {
             return Ok(());
@@ -359,7 +359,7 @@ fn kthread_start_fn(p: Task) {
 /// starts it.
 pub(crate) unsafe fn kthread_create_name(thread_fn: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
                                              thread_data: *mut c_void,
-                                             name: *const c_char) -> Result<NonNull<task_struct>, BchError> {
+                                             name: *const c_char) -> Result<NonNull<task_struct>, Errno> {
     let k = unsafe { std::alloc::alloc_zeroed(Layout::new::<KthreadStruct>()) }.cast::<KthreadStruct>();
     let Some(task) = NonNull::new(k).map(NonNull::cast::<task_struct>) else {
         return Err(AllocError.into());

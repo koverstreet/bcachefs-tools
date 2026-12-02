@@ -850,7 +850,7 @@ impl Fs {
         let fs = unsafe { BackRef::new(self) };
         let ret = self.copygc.thread.start(format_args!("bch-copygc/{}", self.name().to_str().unwrap_or("?")),
                                            move |me| { let _ = thread(&fs, me); });
-        self.log().err_msg(ret, message!("creating copygc thread"))
+        Ok(self.log().err_msg(ret, message!("creating copygc thread"))?)
     }
 
     pub fn copygc_stop(&self) {

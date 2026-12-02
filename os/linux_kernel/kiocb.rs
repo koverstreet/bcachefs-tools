@@ -4,7 +4,7 @@
 //! call it's passed to, or for an async one, queued and completed later.
 
 use crate::c;
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::os::file::{Any, File, FsFile};
 use crate::os::iov_iter::IovIter;
 use crate::os::ops::IntoRaw;
@@ -71,16 +71,16 @@ impl<'a, D> Kiocb<'a, D> {
 
     /// generic_write_checks(): @iter cut to what may be written at pos() -
     /// moved to the end for O_APPEND. How much that is: 0, nothing to write.
-    pub fn write_checks(&mut self, iter: &mut IovIter<'_>) -> Result<usize, BchError> {
+    pub fn write_checks(&mut self, iter: &mut IovIter<'_>) -> Result<usize, Errno> {
         let ret = unsafe { c::generic_write_checks(self.0, iter.as_ptr()) };
-        BchError::from_ret(ret as i64).map_or(Ok(ret as usize), Err)
+        Errno::from_ret(ret as i64).map_or(Ok(ret as usize), Err)
     }
 
     /// The @written bytes just written synced, for O_SYNC and O_DSYNC:
     /// generic_write_sync() - @written, or the error syncing them.
-    pub fn write_sync(&mut self, written: usize) -> Result<usize, BchError> {
+    pub fn write_sync(&mut self, written: usize) -> Result<usize, Errno> {
         let ret = unsafe { c::generic_write_sync(self.0, written as isize) };
-        BchError::from_ret(ret as i64).map_or(Ok(ret as usize), Err)
+        Errno::from_ret(ret as i64).map_or(Ok(ret as usize), Err)
     }
 
     /// What's owed it, once the call's taken it on: an async kiocb's

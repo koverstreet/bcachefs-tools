@@ -27,8 +27,7 @@
 //! Over the kernel's API, through shim.c's wrappers of its macros.
 
 use crate::c;
-use crate::errcode::BchError;
-use crate::util::errno::errptr_to_result;
+use crate::util::errno::{errptr_to_result, Errno};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::util::alloc::{kbox_pin_init, AllocError, KBox};
 use crate::util::rcu::{FreeAnytime, NothingToDetach};
@@ -84,7 +83,7 @@ impl KthreadRef {
     ///
     /// # Safety
     /// What @f uses lives until it returns, or the thread's stopped.
-    pub unsafe fn create<F: FnOnce() + Send>(name: fmt::Arguments<'_>, f: F) -> Result<Self, BchError> {
+    pub unsafe fn create<F: FnOnce() + Send>(name: fmt::Arguments<'_>, f: F) -> Result<Self, Errno> {
         // the data pointer: in-kernel, a thread stopped before it ran never
         // calls @f, so it mustn't need dropping
         const {
@@ -161,7 +160,7 @@ impl Kthread {
     /// Thread @name, to run @f once woken - created stopped, as
     /// kthread_create().
     pub fn create<F: FnOnce(&KthreadSelf<'_>) + Send + FreeAnytime + NothingToDetach + 'static>(name: fmt::Arguments<'_>, f: F)
-        -> Result<Self, BchError>
+        -> Result<Self, Errno>
     {
         let thread = kbox_pin_init::<_, AllocError>(Ok(Thread {
             kicks: AtomicU32::new(0),
@@ -265,7 +264,7 @@ impl Daemon {
 
     /// Start it, unless it's started: Kthread::create(), then woken.
     pub fn start<F: FnOnce(&KthreadSelf<'_>) + Send + FreeAnytime + NothingToDetach + 'static>(
-        &self, name: fmt::Arguments<'_>, f: F) -> Result<(), BchError>
+        &self, name: fmt::Arguments<'_>, f: F) -> Result<(), Errno>
     {
         if self.started() {
             return Ok(());

@@ -12,7 +12,6 @@ use core::mem::ManuallyDrop;
 use core::ptr::read_volatile;
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::errno::{Errno, ret_to_result_void as ret_to_result};
 use crate::os::dentry::Dentry;
 use crate::os::file::File;
@@ -110,7 +109,7 @@ impl<'f> MntIdmap<'f> {
     /// ACL's permissions, and setgid as setattr_copy() keeps it - and @acl
     /// None if the mode says all it would.
     pub fn acl_update_mode<S>(self, inode: &VfsInode<S>, mode: &mut umode_t,
-                                  acl: &mut Option<ManuallyDrop<PosixAcl>>) -> Result<(), BchError> {
+                                  acl: &mut Option<ManuallyDrop<PosixAcl>>) -> Result<(), Errno> {
         let mut raw = acl.as_deref().map_or(core::ptr::null_mut(), PosixAcl::as_raw);
         ret_to_result(unsafe { c::posix_acl_update_mode(self.0, inode.as_ptr(), &mut mode.0, &mut raw) })?;
         if raw.is_null() {

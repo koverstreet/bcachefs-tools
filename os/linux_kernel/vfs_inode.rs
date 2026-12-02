@@ -20,7 +20,6 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{read_volatile, write_volatile, NonNull};
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::errno::{Errno, ret_to_result_void};
 use crate::locking::{ExclusiveGuard, Locked, RwSem, SpinLockIrq};
 use crate::os::dentry::Dentry;
@@ -425,12 +424,12 @@ impl<S, St> VfsInode<S, St> {
 impl<S: SuperOps> VfsInode<S, New> {
     /// A new inode on @sb: inode_init_once(), then inode_init_always_gfp(),
     /// its one reference the caller's - NewInode's.
-    pub fn new(sb: &SuperBlock<S>, gfp: Flags) -> impl PinInit<Self, BchError> + '_ {
+    pub fn new(sb: &SuperBlock<S>, gfp: Flags) -> impl PinInit<Self, Errno> + '_ {
         // SAFETY: inode_init_once() writes all of it
         unsafe {
             ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
                 c::inode_init_once(slot.cast());
-                Ok(ret_to_result_void(c::inode_init_always_gfp(sb.as_ptr(), slot.cast(), gfp.raw()))?)
+                ret_to_result_void(c::inode_init_always_gfp(sb.as_ptr(), slot.cast(), gfp.raw()))
             })
         }
     }

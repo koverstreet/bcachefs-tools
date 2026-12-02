@@ -1043,7 +1043,8 @@ impl Fs {
                 }
                 fs.reconcile.thread_exit_ret.store(Some(e));
             }
-        }).inspect_err(|e| self.log().err(message!("error creating reconcile thread: {e}")))
+        }).inspect_err(|e| self.log().err(message!("error creating reconcile thread: {e}")))?;
+        Ok(())
     }
 
     /// Stop the thread, and wait for it to.

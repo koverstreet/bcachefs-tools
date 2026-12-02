@@ -339,7 +339,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
     let ret = 'out: {
         match k.write_checks(it) {
             Ok(0) => break 'out 0,
-            Err(e) => break 'out e.class() as isize,
+            Err(e) => break 'out e.to_errno() as isize,
             Ok(_) => {}
         }
 

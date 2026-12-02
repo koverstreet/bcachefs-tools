@@ -9,7 +9,6 @@ use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::file::{Any, FileData, FileOps, FileVTable};
 use crate::os::module::{ModuleExit, ThisModule};
@@ -27,14 +26,14 @@ impl Chrdev {
     }
 
     /// A dynamic major, its minors opened as @P's files.
-    pub fn register<P: FileData>(&'static self, _: &ThisModule) -> Result<(), BchError>
+    pub fn register<P: FileData>(&'static self, _: &ThisModule) -> Result<(), Errno>
         where P::Ops: FileOps<Inode = Any>
     {
         // SAFETY: a name, and ops that last
         let major = unsafe {
             c::__register_chrdev(0, 0, 256, self.name.as_ptr().cast(), &FileVTable::<P>::OPS)
         };
-        if let Some(e) = BchError::from_ret(major.into()) {
+        if let Some(e) = Errno::from_ret(major.into()) {
             return Err(e);
         }
         self.major.store(major as u32, Relaxed);
@@ -91,7 +90,7 @@ unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
 impl Device {
-    pub fn create(class: &'static Class, dev: c::dev_t, name: &CStr) -> Result<Device, BchError> {
+    pub fn create(class: &'static Class, dev: c::dev_t, name: &CStr) -> Result<Device, Errno> {
         // SAFETY: a static class, and %s of a string
         let p = unsafe {
             c::device_create(&*class.0, null_mut(), dev, null_mut(), c"%s".as_ptr().cast(), name.as_ptr())

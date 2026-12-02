@@ -366,5 +366,5 @@ pub(super) fn write_iter(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> 
         })()
     };
 
-    ret.and_then(|written| if written != 0 { k.write_sync(written) } else { Ok(0) }).into_raw()
+    ret.and_then(|written| if written != 0 { Ok(k.write_sync(written)?) } else { Ok(0) }).into_raw()
 }

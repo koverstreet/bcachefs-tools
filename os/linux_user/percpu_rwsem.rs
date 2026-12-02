@@ -4,7 +4,7 @@
 //! share it, as the kernel's do; there are no CPUs' counts to allocate, so
 //! init can't fail.
 
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::{RawLock, RawLockBase, RawReadLock, RawRwLock};
 use crate::os::lockdep::LockClass;
 use core::ffi::CStr;
@@ -15,9 +15,9 @@ pub struct PercpuRwSem(parking_lot::RawRwLock);
 
 impl RawLockBase for PercpuRwSem {
     type GuardState = ();
-    type InitError = BchError;
+    type InitError = Errno;
 
-    unsafe fn init(l: *mut Self, _name: &'static CStr, _key: LockClass) -> Result<(), BchError> {
+    unsafe fn init(l: *mut Self, _name: &'static CStr, _key: LockClass) -> Result<(), Errno> {
         unsafe { l.write(PercpuRwSem(parking_lot::RawRwLock::INIT)) };
         Ok(())
     }

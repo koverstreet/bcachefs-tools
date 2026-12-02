@@ -21,7 +21,7 @@ use super::percpu::{CpuGuard, PerCpu};
 use super::rcu::{self, GraceDomain, GpCookie, SrcuReadGuard};
 use super::workqueue::{Queue, RawWork};
 use crate::c;
-use crate::errcode::BchError;
+use crate::util::errno::Errno;
 use crate::locking::{Locked, Mutex};
 use crate::new_lock;
 use crate::os::lockdep::LockClass;
@@ -78,7 +78,7 @@ fn seq_done(s: u64, target: u64) -> bool {
 }
 
 impl Srcu {
-    pub fn new(_name: &'static CStr, _key: LockClass) -> impl PinInit<Self, BchError> {
+    pub fn new(_name: &'static CStr, _key: LockClass) -> impl PinInit<Self, Errno> {
         let cbs = new_lock!(Callbacks {
             head:    ptr::null_mut(),
             tail:    ptr::null_mut(),

@@ -27,7 +27,6 @@
 //! exported to modules.
 
 use crate::c;
-use crate::errcode::BchError;
 use crate::util::alloc::KBox;
 use crate::util::errno::{Errno, result_to_ret};
 use crate::util::ffi::{c_char, Opaque};
@@ -377,7 +376,7 @@ impl<O: FileOps<Data = O>> crate::locking::Alone for PosLocked<'_, O> {}
 
 /// One read, from the start of the file at @path: enough for a sysfs
 /// attribute, which hands over its value in one go.
-pub fn read_file(path: &CStr, buf: &mut [u8]) -> Result<usize, BchError> {
+pub fn read_file(path: &CStr, buf: &mut [u8]) -> Result<usize, Errno> {
     #[cfg(kernel)]
     unsafe {
         let file = c::filp_open(path.as_ptr().cast(), c::O_RDONLY as i32, 0);
@@ -386,7 +385,7 @@ pub fn read_file(path: &CStr, buf: &mut [u8]) -> Result<usize, BchError> {
         let mut pos = 0;
         let r = c::kernel_read(file, buf.as_mut_ptr().cast(), buf.len(), &mut pos);
         c::fput(file);
-        BchError::from_ret(r as i64).map_or(Ok(r as usize), Err)
+        Errno::from_ret(r as i64).map_or(Ok(r as usize), Err)
     }
     #[cfg(not(kernel))]
     {

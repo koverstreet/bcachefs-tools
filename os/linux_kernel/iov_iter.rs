@@ -5,8 +5,7 @@
 use crate::c;
 #[cfg(kernel)]
 use crate::data_structures::inline_vec::InlineVec;
-use crate::errcode::BchError;
-use crate::util::errno::ret_to_result_void;
+use crate::util::errno::{ret_to_result_void, Errno};
 #[cfg(kernel)]
 use crate::util::alloc::AllocError;
 use core::ffi::c_void;
@@ -27,7 +26,7 @@ impl<'a> IovIter<'a> {
     /// Our own, in @slot, over @len bytes of user memory at @addr, to read
     /// into: import_ubuf(), which checks the range is the user's.
     pub fn user_dest(slot: &'a mut MaybeUninit<c::iov_iter>, addr: u64, len: usize)
-        -> Result<Self, BchError>
+        -> Result<Self, Errno>
     {
         ret_to_result_void(unsafe {
             c::import_ubuf(c::ITER_DEST as i32, addr as usize as *mut c_void, len, slot.as_mut_ptr())

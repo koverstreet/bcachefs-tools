@@ -5,8 +5,7 @@
 //! rust_percpu_init_rwsem(), and the rest of its rust_percpu_* wrappers.
 
 use crate::locking::{RawLock, RawLockBase, RawReadLock, RawRwLock};
-use crate::errcode::BchError;
-use crate::util::errno::ret_to_result_void;
+use crate::util::errno::{ret_to_result_void, Errno};
 use crate::util::ffi::Opaque;
 use core::ffi::CStr;
 
@@ -27,10 +26,10 @@ use crate::os::lockdep::{self, LockClass};
 impl RawLockBase for PercpuRwSem {
     type GuardState = ();
     /// The per-CPU counts couldn't be allocated
-    type InitError = BchError;
+    type InitError = Errno;
 
-    unsafe fn init(l: *mut Self, name: &'static CStr, key: LockClass) -> Result<(), BchError> {
-        Ok(ret_to_result_void(unsafe { rust_percpu_init_rwsem(l.cast(), name.as_ptr().cast(), key.as_ptr().cast()) })?)
+    unsafe fn init(l: *mut Self, name: &'static CStr, key: LockClass) -> Result<(), Errno> {
+        ret_to_result_void(unsafe { rust_percpu_init_rwsem(l.cast(), name.as_ptr().cast(), key.as_ptr().cast()) })
     }
 
     unsafe fn destroy(&self) {
