@@ -169,8 +169,8 @@ impl Daemon {
         self.kick_snapshot() != seen
     }
 
-    /// Whether its thread's been told to stop. Set before kthread_stop(), and
-    /// so before Kthread::should_stop(), which is kthread_stop()'s flag.
+    /// Whether its thread's been told to stop: before kthread_stop() waits
+    /// for it.
     pub fn should_stop(&self) -> bool {
         self.stop.done()
     }

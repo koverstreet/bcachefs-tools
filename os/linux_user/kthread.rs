@@ -67,7 +67,7 @@ pub struct KthreadRef(KthreadTask);
 
 impl KthreadRef {
     /// Created stopped, to run @f once it's woken - or once it's stopped, if
-    /// it's stopped first: @f checks Kthread::should_stop().
+    /// it's stopped first: @f checks it was started.
     ///
     /// # Safety
     /// What @f uses lives until it returns, or the thread's stopped.
@@ -103,15 +103,6 @@ impl KthreadRef {
     /// may have returned already, or never have run.
     pub fn stop(self) {
         unsafe { kthread_stop(self.0.as_ptr()) };
-    }
-}
-
-impl Kthread {
-    /// Whether the current thread is a kthread told to stop:
-    /// kthread_should_stop() - false on a thread that isn't one.
-    pub fn should_stop() -> bool {
-        let flags = unsafe { (*get_current()).flags };
-        flags & PF_KTHREAD != 0 && kthread_should_stop()
     }
 }
 

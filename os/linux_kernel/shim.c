@@ -353,11 +353,6 @@ struct task_struct *bch2_kthread_create(int (*fn)(void *), void *data, const cha
 	return kthread_create(fn, data, "%s", name);
 }
 
-bool bch2_kthread_should_stop(void)
-{
-	return (current->flags & PF_KTHREAD) && kthread_should_stop();
-}
-
 /*
  * os/linux_kernel/sched.rs: current and signal_pending_state() are macros, or
  * inlines over current

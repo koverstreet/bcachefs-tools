@@ -83,7 +83,6 @@ bool bch2_bdev_rot(struct block_device *bdev);
 struct workqueue_struct *bch2_alloc_workqueue(const char *name, unsigned flags, int max_active);
 void bch2_set_worker_desc(const char *desc);
 struct task_struct *bch2_kthread_create(int (*fn)(void *), void *data, const char *name);
-bool bch2_kthread_should_stop(void);
 struct task_struct *bch2_current(void);
 bool bch2_signal_pending_state(unsigned int state);
 void bch2_set_current_state(unsigned int state);
