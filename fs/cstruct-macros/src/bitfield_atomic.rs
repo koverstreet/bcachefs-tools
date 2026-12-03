@@ -35,17 +35,19 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
 
     let accessors = members.iter().map(|(m, ty, vis)| {
         let set = format_ident!("set_{m}");
-        let get = quote! { #vis fn #m(&self) -> #ty { self.load().#m() } };
+        let get = quote! { #[inline] #vis fn #m(&self) -> #ty { self.load().#m() } };
         if ty_name(ty) == "bool" {
             let swap = format_ident!("swap_{m}");
             let offset = format_ident!("{}_OFFSET", m.to_string().to_uppercase());
             let mask = quote!(((1 as #storage) << #name::#offset));
             quote! {
                 #get
+                #[inline]
                 #vis fn #set(&self, v: bool) {
                     if v { self.0.fetch_or(#mask, #relaxed); } else { self.0.fetch_and(!#mask, #relaxed); }
                 }
                 /// Set to @v, and what it was.
+                #[inline]
                 #vis fn #swap(&self, v: bool) -> bool {
                     (if v { self.0.fetch_or(#mask, #seqcst) } else { self.0.fetch_and(!#mask, #seqcst) }) & #mask != 0
                 }
@@ -54,6 +56,7 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
             let with = format_ident!("with_{m}");
             quote! {
                 #get
+                #[inline]
                 #vis fn #set(&self, v: #ty) {
                     let _ = self.fetch_update(#relaxed, #relaxed, |o| Some(o.#with(v)));
                 }
@@ -115,14 +118,17 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
                 Self(::core::sync::atomic::#word::new(v.into_bits()))
             }
 
+            #[inline]
             #vis fn load(&self) -> #name {
                 #name::from_bits(self.0.load(#relaxed))
             }
 
+            #[inline]
             #vis fn store(&self, v: #name) {
                 self.0.store(v.into_bits(), #relaxed)
             }
 
+            #[inline]
             #vis fn fetch_update(&self, set: #ordering, fetch: #ordering, mut f: impl FnMut(#name) -> Option<#name>)
                 -> Result<#name, #name>
             {

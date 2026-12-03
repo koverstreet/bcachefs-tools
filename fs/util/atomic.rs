@@ -22,6 +22,7 @@ macro_rules! atomic {
             type V = $v;
 
             #[allow(deprecated)]
+            #[inline]
             fn try_update(&self, set: Ordering, fetch: Ordering, f: impl FnMut($v) -> Option<$v>)
                 -> Result<$v, $v>
             {
@@ -35,6 +36,7 @@ atomic!(AtomicU8: u8, AtomicU16: u16, AtomicU32: u32, AtomicU64: u64, AtomicUsiz
 
 /// @a's value replaced with what @f makes of it, unless @f says None:
 /// Ok(the old value), or Err(it) if @f declined.
+#[inline]
 pub fn try_update<A: Atomic>(a: &A, set: Ordering, fetch: Ordering, f: impl FnMut(A::V) -> Option<A::V>)
     -> Result<A::V, A::V>
 {
