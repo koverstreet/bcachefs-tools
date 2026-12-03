@@ -800,8 +800,9 @@ impl Journal {
      * free anyone else's buckets, and we deadlock in journal_full - with the task
      * taking the device offline wedged in journal_res_get while holding state_lock.
      *
-     * Must run before @dev_idx is pulled from rw_devs[journal], so reclaim can
-     * still use it to write the last_seq advance that frees the remaining devices.
+     * @dev_idx stays in rw_devs[journal] till then, so reclaim can still use it
+     * to write the last_seq advance that frees the remaining devices; it's taken
+     * out here, under the journal lock the others were counted under.
      * Can't fail: the only way out of the loop besides success is the whole
      * filesystem going read-only, which stops reclaim.
      */
@@ -810,8 +811,8 @@ impl Journal {
         let want = fs.journal_replicas() as usize;
 
         loop {
-            let (nr_devs, nr_with_space, flush_needed) = {
-                let g = self.lock.lock();
+            let flush_needed = {
+                let mut g = self.lock.lock();
                 let (mut nr_devs, mut nr_with_space) = (0, 0);
 
                 {
@@ -821,10 +822,27 @@ impl Journal {
                             continue;
                         }
                         nr_devs += 1;
-                        if ca.journal_ring(&g).available(journal_space_discarded, self.lock.last_seq.get()) != 0 {
+                        /*
+                         * A bucket for the flush that frees the rest, and room
+                         * short of the last bucket for the entries in flight,
+                         * which may be noflush:
+                         */
+                        if ca.journal_ring(&g).available(journal_space_discarded, self.lock.last_seq.get()) != 0 &&
+                            self.dev_space_available(&g, ca, journal_space_discarded, 0).next_entry != 0 {
                             nr_with_space += 1;
                         }
                     }
+                }
+
+                /*
+                 * Enough other devices have free journal space that the
+                 * journal can keep writing once @dev_idx leaves the write
+                 * set - out of it now, before an entry opens counting it:
+                 */
+                if nr_with_space >= want.min(nr_devs) {
+                    fs.allocator.rw_devs[DataType::journal].assign(dev_idx as usize, false);
+                    self.space_available(&mut g);
+                    return;
                 }
 
                 /*
@@ -834,16 +852,8 @@ impl Journal {
                  * journal write completes (journal_write_done()). Only
                  * force a write when there's such an advance to persist.
                  */
-                (nr_devs, nr_with_space, self.lock.last_seq_ondisk.get() < self.lock.last_seq.get())
+                self.lock.last_seq_ondisk.get() < self.lock.last_seq.get()
             };
-
-            /*
-             * Enough other devices have free journal space that the journal
-             * can keep writing once @dev_idx leaves the write set:
-             */
-            if nr_with_space >= want.min(nr_devs) {
-                break;
-            }
 
             let ret = if flush_needed {
                 fs.journal_meta()

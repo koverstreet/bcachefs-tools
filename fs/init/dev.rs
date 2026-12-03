@@ -1047,11 +1047,10 @@ impl StateLockWrite<'_> {
         let fs = self.fs();
 
         /*
-         * Push journal reclaim so the remaining devices have free journal space
-         * before we drop ca from the journal write set below. Otherwise, if ca
-         * held the journal's only free space, dropping it strands the journal in
-         * journal_full (see journal.flush_dev_ro()). Must come before
-         * bch2_dev_allocator_remove(), which pulls ca from rw_devs[journal].
+         * ca out of the journal write set, once the remaining devices have free
+         * journal space - pushing reclaim till they do. Otherwise, if ca held
+         * the journal's only free space, dropping it strands the journal in
+         * journal_full (see journal.flush_dev_ro()).
          */
         fs.journal.flush_dev_ro(ca.dev_idx.into());
 

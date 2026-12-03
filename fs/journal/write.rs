@@ -369,7 +369,7 @@ impl Journal {
     }
 }
 
-fn advance_devs_to_next_bucket(j: &Journal, devs: &DevsMask, sectors: u32, seq: u64) {
+fn advance_devs_to_next_bucket(j: &Journal, devs: &DevsMask, sectors: u32, seq: u64, last_seq: u64) {
     let fs = j.fs();
     let rcu = read_lock();
     let mut g = j.lock.lock();
@@ -381,7 +381,7 @@ fn advance_devs_to_next_bucket(j: &Journal, devs: &DevsMask, sectors: u32, seq: 
 
         if sectors > ja.sectors_free.get() &&
             sectors <= bucket_size &&
-            ca.journal_ring(&g).available(journal_space_discarded, j.lock.last_seq.get()) != 0 {
+            ca.journal_ring(&g).available(journal_space_discarded, last_seq) != 0 {
             /* the new cur bucket's seq must always be something sensible: */
             ca.journal_ring_mut(&mut g).next_bucket(seq);
             ja.sectors_free.set(bucket_size);
@@ -499,6 +499,8 @@ fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JournalKey, data: &Jse
     };
     let replicas_want = fs.journal_replicas();
     let seq = data.seq();
+    /* what this write frees: none, if it's noflush (write_prep()) */
+    let last_seq = data.head().last_seq.get();
 
     'target: loop {
         let devs = fs.target_rw_devs(DataType::journal, Target::decode(target.into()));
@@ -506,14 +508,14 @@ fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JournalKey, data: &Jse
         /* The last write's devices, if out of room, move to their next bucket: */
         let mut prev = devs;
         prev.and(&a.wp_prev_devs);
-        advance_devs_to_next_bucket(j, &prev, sectors, seq);
+        advance_devs_to_next_bucket(j, &prev, sectors, seq, last_seq);
 
         __write_alloc(j, a, key, seq, cas, &devs, sectors, replicas, replicas_want);
         if *replicas >= replicas_want {
             break;
         }
 
-        advance_devs_to_next_bucket(j, &devs, sectors, seq);
+        advance_devs_to_next_bucket(j, &devs, sectors, seq, last_seq);
         __write_alloc(j, a, key, seq, cas, &devs, sectors, replicas, replicas_want);
         if *replicas >= replicas_want {
             break;
