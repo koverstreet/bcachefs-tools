@@ -157,8 +157,14 @@
 //! `Payload` are the owner's to write.
 //!
 //! `#[forms(..)]` lists the forms, and the conversions between them, for
-//! generated `From` impls: summand to refinement, refinement to supertrait's
-//! refinement and to the sum. The sum and each refinement get a view,
+//! generated `From` impls: one to each form of the sum, of each refinement
+//! and of each summand, from anything [`Below`] it - generic in what it's
+//! from, so a summand converts to any refinement of it, or the sum, in one
+//! step. `#[order(Trait, mut EditTrait)]` orders the sum's instances,
+//! `Sum<A>: Trait<Sum<B>, Out = Same | Less>`, and a conversion goes up that
+//! order too - for the forms marked `mut`, that edit the value, only where
+//! it's `EditTrait` too: elsewhere, a greater instance could write what the
+//! lesser can't hold. The sum and each refinement get a view,
 //! `NameTyped<K>`, an enum of their variants made by [`Form::typed`].
 //! `#[open(name)]` adds a variant to the sum's view for a tag no row has.
 //!
@@ -203,6 +209,10 @@ pub trait SumRefinement<S: ?Sized + Sum> {
     /// be a bound. Replace with a bound on `TAGS` once `generic_const_exprs`
     /// is stable.
     type Tags;
+
+    /// `Bit<false>` for a summand, `Bit<true>` for a refinement or the sum:
+    /// a summand is below a refinement of the same variants.
+    type Kind;
 
     /// This refinement in `S`'s instance; for a summand, its payload type.
     type Of: ?Sized + 'static;
@@ -392,8 +402,25 @@ pub trait Typed<K: Form> {
 pub trait Refines<S: ?Sized + Sum, W: ?Sized>: SumRefinement<S> {}
 
 impl<S: ?Sized + Sum, R: ?Sized + SumRefinement<S>, W: ?Sized + SumRefinement<S>> Refines<S, W> for R
-    where R::Tags: __private::SubsetOf<W::Tags>
+    where R::Tags: __private::Cmp<W::Tags, S>
 {}
+
+/// A refinement of `S` strictly below `W`, where its instance compares to
+/// `W`'s as `O`: fewer variants, or a summand where `W` is a refinement of
+/// the same, or the same refinement in a lesser instance. What a
+/// shared-header sum's conversions go by - never to the same type, which
+/// `From<T> for T` is.
+pub trait Below<S: ?Sized + Sum, W: ?Sized, O = Same>: SumRefinement<S> {}
+
+impl<S: ?Sized + Sum, R: ?Sized + SumRefinement<S>, W: ?Sized + SumRefinement<S>, O> Below<S, W, O> for R
+    where (R::Kind, R::Tags): __private::Cmp<(W::Kind, W::Tags), S,
+                                             Out: __private::Join<O, S, Out: __private::IsLess<S>>>
+{}
+
+/// How two things compare: the same, or the first less. An order the owner
+/// gives a sum's instances, `#[order(..)]`, says which by its `Out`.
+pub struct Same;
+pub struct Less;
 
 /// An enum of some of a sum's variants, laid out like the sum: a refinement,
 /// or the sum itself. A sum value whose variant is one of these is a value
@@ -507,23 +534,48 @@ pub mod __private {
     /// One variant's bit in [`SumRefinement::Tags`].
     pub struct Bit<const B: bool>;
 
+    use super::{Less, Same};
+
+    // Each of these is generic over the sum, `S`, the owner's type: so the
+    // owner's crate could implement them, and coherence takes the impls here
+    // as all there are. Without it, `Same: IsLess` might be added upstream,
+    // and a conversion's impl From anything below a refinement would overlap
+    // `From<T> for T`.
+
+    /// `Self`'s bits against `B`'s, each no more: Same if they're all equal.
     // A refinement used where a narrower one is expected fails here, at its
     // first variant the narrower one hasn't: this is the error to make read
     // well.
     #[diagnostic::on_unimplemented(message = "a refinement with variants the refinement it's used as hasn't",
                                    label = "has a variant the refinement its bound names hasn't")]
-    pub trait BitLe<B> {}
+    pub trait Cmp<B, S: ?Sized> {
+        type Out;
+    }
 
-    impl BitLe<Bit<false>> for Bit<false> {}
-    impl BitLe<Bit<true>> for Bit<false> {}
-    impl BitLe<Bit<true>> for Bit<true> {}
+    impl<S: ?Sized> Cmp<Bit<false>, S> for Bit<false> { type Out = Same; }
+    impl<S: ?Sized> Cmp<Bit<true>, S> for Bit<false> { type Out = Less; }
+    impl<S: ?Sized> Cmp<Bit<true>, S> for Bit<true> { type Out = Same; }
+    impl<S: ?Sized> Cmp<(), S> for () { type Out = Same; }
 
-    /// Each of `Self`'s bits is no more than `B`'s for the same variant.
-    pub trait SubsetOf<B> {}
+    impl<S: ?Sized, A: Cmp<B, S>, As: Cmp<Bs, S>, B, Bs> Cmp<(B, Bs), S> for (A, As)
+        where A::Out: Join<As::Out, S>
+    {
+        type Out = <A::Out as Join<As::Out, S>>::Out;
+    }
 
-    impl SubsetOf<()> for () {}
+    /// Two [`Cmp`]s together: Same only if both are.
+    pub trait Join<B, S: ?Sized> {
+        type Out;
+    }
 
-    impl<A: BitLe<B>, As: SubsetOf<Bs>, B, Bs> SubsetOf<(B, Bs)> for (A, As) {}
+    impl<S: ?Sized, B> Join<B, S> for Same { type Out = B; }
+    impl<S: ?Sized, B> Join<B, S> for Less { type Out = Less; }
+
+    #[diagnostic::on_unimplemented(message = "a conversion to the type it's from",
+                                   label = "the same refinement: `From<T> for T` is that conversion")]
+    pub trait IsLess<S: ?Sized> {}
+
+    impl<S: ?Sized> IsLess<S> for Less {}
 
     /// A probe's `IS` where the summand doesn't implement the trait. Where
     /// it does, the probe's inherent `IS` is found first.

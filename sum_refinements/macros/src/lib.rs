@@ -32,7 +32,14 @@ pub fn has_sum_refinements(attr: TokenStream, item: TokenStream) -> TokenStream 
 ///   row has.
 /// - `#[forms(for<..> Form<.., _>, .., for<..> A<.., _> => B<.., _>, ..)]`:
 ///   the owner's forms, `_` standing for what they hold, and the
-///   conversions between them that the owner has `From` impls for.
+///   conversions between them that the owner has `From` impls for; `mut`
+///   before one that edits the value. Each form of the sum, of each
+///   refinement and of each summand is `From` the same form of anything
+///   below it.
+/// - `#[order(Trait, mut EditTrait)]`: the sum's instances ordered,
+///   `Sum<A>: Trait<Sum<B>, Out = Same | Less>`: a conversion may go up it
+///   too - in a form that edits, only where it's EditTrait too, if given.
+///   Without it, conversions stay in one instance.
 #[proc_macro]
 pub fn shared_header_sum(input: TokenStream) -> TokenStream {
     expand(shared_sum(input.into()))
@@ -241,8 +248,8 @@ impl SumDecl {
         let this = &at.this;
         // the sum is the refinement of all its variants, and each summand of
         // its one
-        let memberships = core::iter::once(at.membership(this, &variants.iter().collect::<Vec<_>>()))
-            .chain(payloads(variants).map(|(v, ty)| at.membership(ty, &[v])))
+        let memberships = core::iter::once(at.membership(this, &variants.iter().collect::<Vec<_>>(), true))
+            .chain(payloads(variants).map(|(v, ty)| at.membership(ty, &[v], false)))
             .collect::<syn::Result<Vec<_>>>()?;
         let sum_macro = format_ident!("__sum_{name}");
         let items = quote! {
@@ -276,8 +283,9 @@ struct SumAt<'a> {
 impl SumAt<'_> {
     /// @of as the refinement of the variants @own, in any instance of the
     /// sum: the sum's parameters in it replaced by fresh ones, bounded as they
-    /// are. `Of` is @of, in the sum's instance.
-    fn membership(&self, of: &Type, own: &[&Variant]) -> syn::Result<TokenStream2> {
+    /// are. `Of` is @of, in the sum's instance; `Kind`, whether it's a
+    /// @refinement or a summand.
+    fn membership(&self, of: &Type, own: &[&Variant], refinement: bool) -> syn::Result<TokenStream2> {
         let (g, this) = (&self.sum.generics, &self.this);
         if let Type::Path(p) = of && g.decl.type_params().any(|t| p.path.is_ident(&t.ident)) {
             return err(of, "a payload that is the sum's type parameter: a variant is named by its payload's type");
@@ -295,16 +303,27 @@ impl SumAt<'_> {
         let fresh_w = replace(g.w.clone(), &mut fresh_of);
         let has = |v: &Variant| own.iter().any(|o| o.ident == v.ident);
         let tags = own.iter().map(|v| &v.tag);
-        // TAGS as a type, a Bit per variant of the sum
-        let bits = self.sum.variants.iter().rev().fold(quote!(()), |list, v| {
-            let b = has(v);
-            quote!((sum_refinements::__private::Bit<#b>, #list))
-        });
+        // TAGS as a type, a Bit per variant of the sum, in a balanced tree:
+        // compared bit by bit, a list is as deep as the sum has variants, which
+        // can pass the compiler's recursion limit; a tree, its log
+        fn tree(bits: &[bool]) -> TokenStream2 {
+            match bits {
+                []  => quote!(()),
+                [b] => quote!(sum_refinements::__private::Bit<#b>),
+                _   => {
+                    let (l, r) = bits.split_at(bits.len() / 2);
+                    let (l, r) = (tree(l), tree(r));
+                    quote!((#l, #r))
+                }
+            }
+        }
+        let bits = tree(&self.sum.variants.iter().map(has).collect::<Vec<_>>());
         let SumGenerics { p, w, .. } = g;
         Ok(quote! {
             impl<#p #fresh_p> sum_refinements::SumRefinement<#this> for #ty where #w #fresh_w {
                 const TAGS: u64 = 0u64 #(| 1u64 << #tags)*;
                 type Tags = #bits;
+                type Kind = sum_refinements::__private::Bit<#refinement>;
                 type Of = #of;
             }
         })
@@ -457,35 +476,68 @@ impl SumAt<'_> {
         })
     }
 
-    /// `From` impls from each of the owner's forms holding one of @from to
-    /// the same form - or, for a conversion, the other form - holding @to.
-    /// The caller passes only types within @to, and never @to itself, so none
+    /// `From` impls to each of the owner's forms holding @to - the sum, a
+    /// refinement or a summand - from the same form, or for a conversion the
+    /// other form, holding anything `Below` it: in @to's instance, or with
+    /// `#[order(Trait, mut EditTrait)]`, in one below it by Trait -
+    /// EditTrait, for a form that edits. Never from @to itself, so none
     /// overlaps core's `From<T> for T` or the owner's own conversions.
-    fn conversions(&self, from: &[&Type], to: &Type) -> syn::Result<TokenStream2> {
-        let SumGenerics { p, w, .. } = &self.sum.generics;
-        let forms: Vec<FormSpec> = match self.sum.attr("forms") {
-            Some(a) => a.parse_args_with(Punctuated::<FormSpec, Token![,]>::parse_terminated)?.into_iter().collect(),
-            None => Vec::new(),
+    /// @summand: to a summand only from the same form, as nothing is below
+    /// one by variants.
+    fn conversions(&self, to: &Type, summand: bool) -> syn::Result<TokenStream2> {
+        let (g @ SumGenerics { p, w, .. }, this) = (&self.sum.generics, &self.this);
+        // which refinement is below which is the same in every instance:
+        // compared at the defaults, so it's decided even where the instance
+        // isn't yet - the instances, by the owner's order
+        let (this_d, to_d) = (g.at_defaults(this), g.at_defaults(to));
+        let order_spec = self.sum.attr("order").map(Attribute::parse_args::<OrderSpec>).transpose()?;
+        let forms = match self.sum.attr("forms") {
+            Some(a) => a.parse_args_with(Punctuated::<FormSpec, Token![,]>::parse_terminated)?,
+            None => Punctuated::new(),
         };
-        let impls = forms.iter().flat_map(|f| from.iter().map(move |from| {
+        let v: Type = parse_quote!(__V);
+        // between forms, only up the refinements: down the instances is within
+        // one, so the owner's From between forms of one type is the only one
+        // there is, and inference picks it - an impl that could never apply
+        // is still one it weighs
+        let impls = forms.into_iter().filter(|f| !(summand && f.dst.is_some())).map(|f| {
+            let src = holding(&f.src, &v);
+            let (order, out) = match &order_spec {
+                Some(OrderSpec { shared, edits }) => {
+                    // the sum in the instance it's from, against @to's
+                    let from = quote!(<#src as sum_refinements::Form>::Sum);
+                    let edits = edits.as_ref().filter(|_| f.edits).map(|e| quote!(#from: #e<#this>,));
+                    let out = if f.dst.is_none() {
+                        quote!(<#from as #shared<#this>>::Out)
+                    } else {
+                        quote!(sum_refinements::Same)
+                    };
+                    (quote!(#src: sum_refinements::Form, #from: #shared<#this>, #edits), out)
+                }
+                None => (quote!(__V: sum_refinements::SumRefinement<#this, Of = __V>,), quote!(sum_refinements::Same)),
+            };
             let (fp, fw) = (f.generics.params.iter(), f.generics.where_clause.iter().flat_map(|w| &w.predicates));
-            let src = holding(&f.src, from);
-            let (dst, k) = match &f.dst {
-                None => (holding(&f.src, to), quote!(k)),
+            let (dst, d_v, k) = match &f.dst {
+                None => (holding(&f.src, to), src.clone(), quote!(k)),
                 Some(d) => {
-                    let d_from = holding(d, from);
-                    (holding(d, to), quote!(<#d_from as ::core::convert::From<#src>>::from(k)))
+                    let d_v = holding(d, &v);
+                    (holding(d, to), d_v.clone(), quote!(<#d_v as ::core::convert::From<#src>>::from(k)))
                 }
             };
             quote! {
-                impl<#(#fp,)* #p> ::core::convert::From<#src> for #dst where #w #(#fw,)* {
+                impl<#(#fp,)* #p __V: ?Sized> ::core::convert::From<#src> for #dst
+                    where #w #(#fw,)*
+                          __V: sum_refinements::Below<#this_d, #to_d, #out>, #order
+                          #d_v: ::core::convert::From<#src> + sum_refinements::Retype<#to>
+                              + sum_refinements::Form<As<#to> = #dst>,
+                {
                     #[inline(always)]
                     fn from(k: #src) -> Self {
                         unsafe { sum_refinements::Retype::<#to>::retype(#k) }
                     }
                 }
             }
-        }));
+        });
         Ok(quote!(#(#impls)*))
     }
 }
@@ -539,8 +591,10 @@ fn sum(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
 
 fn shared_sum(input: TokenStream2) -> syn::Result<TokenStream2> {
     let mut s: SumDecl = syn::parse2(input)?;
-    if let Some(a) = s.attrs.iter().find(|a| !["hook", "payload", "open", "forms"].iter().any(|n| a.path().is_ident(n))) {
-        return err(a, "shared_header_sum! takes #[hook(..)], #[payload(..)], #[open(..)] and #[forms(..)]");
+    if let Some(a) = s.attrs.iter().find(|a| !["hook", "payload", "open", "forms", "order"].iter()
+                                                 .any(|n| a.path().is_ident(n))) {
+        return err(a, "shared_header_sum! takes #[hook(..)], #[payload(..)], #[open(..)], #[forms(..)] and \
+                       #[order(..)]");
     }
     if s.attr("hook").is_none() {
         return err(&s.name, "a shared-header sum without #[hook(MACRO)], which declares a refinement's type");
@@ -556,15 +610,16 @@ fn shared_sum(input: TokenStream2) -> syn::Result<TokenStream2> {
     }
     let (at, items) = s.items()?;
     let view = at.view(&s.vis, &format_ident!("{}Typed", s.name), None, &s.variants.iter().collect::<Vec<_>>())?;
-    let summands: Vec<&Type> = payloads(&s.variants).map(|(_, ty)| ty).collect();
-    let conversions = at.conversions(&summands, &at.this)?;
-    Ok(quote!(#items #view #conversions))
+    let conversions = core::iter::once((&at.this, false)).chain(payloads(&s.variants).map(|(_, ty)| (ty, true)))
+        .map(|(to, summand)| at.conversions(to, summand)).collect::<syn::Result<Vec<_>>>()?;
+    Ok(quote!(#items #view #(#conversions)*))
 }
 
 /// An entry of `#[forms(..)]`: a form, `for<'a> BkeySC<'a, _>` with `_` for
 /// what it holds, or a conversion the owner has `From` impls for,
 /// `for<'a> &'a BkeyI<_> => BkeySC<'a, _>`.
 struct FormSpec {
+    edits:    bool,
     generics: Generics,
     src:      Type,
     dst:      Option<Type>,
@@ -572,18 +627,29 @@ struct FormSpec {
 
 impl Parse for FormSpec {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let edits = input.parse::<Option<Token![mut]>>()?.is_some();
         let generics = if input.parse::<Option<Token![for]>>()?.is_some() { input.parse()? } else { Generics::default() };
         let src = input.parse()?;
         let dst = input.parse::<Option<Token![=>]>>()?.map(|_| input.parse()).transpose()?;
-        Ok(FormSpec { generics, src, dst })
+        Ok(FormSpec { edits, generics, src, dst })
     }
 }
 
-/// A hidden alias for a shared-header refinement's type, named after its
-/// trait: a subtrait knows only its supertraits' names, and converts to their
-/// refinements through this.
-fn refinement_alias(tr: &Ident) -> Ident {
-    format_ident!("__refinement_{tr}")
+/// `#[order(Trait)]`, or `#[order(Trait, mut EditTrait)]`: how a value's
+/// instance may change in a conversion, and in one by a form that edits.
+struct OrderSpec {
+    shared: Path,
+    edits:  Option<Path>,
+}
+
+impl Parse for OrderSpec {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let shared = input.parse()?;
+        let edits = input.parse::<Option<Token![,]>>()?
+            .map(|_| -> syn::Result<Path> { input.parse::<Token![mut]>()?; input.parse() })
+            .transpose()?;
+        Ok(OrderSpec { shared, edits })
+    }
 }
 
 // ── A summand ────────────────────────────────────────────────────────────
@@ -858,7 +924,7 @@ impl Walk {
         let (own, types): (Vec<&Variant>, Vec<&Type>) = own.into_iter().map(|(vt, _)| vt).unzip();
         let others: Vec<&Type> = others.into_iter().map(|((_, ty), _)| ty).collect();
         let (idents, tags): (Vec<_>, Vec<_>) = own.iter().map(|v| (&v.ident, &v.tag)).unzip();
-        let membership = at.membership(&r_ty, &own)?;
+        let membership = at.membership(&r_ty, &own, true)?;
 
         // The trait, for every form holding a refinement within this one -
         // generated here, so the trait's signatures resolve where they were
@@ -951,29 +1017,15 @@ impl Walk {
             }
         } else if let Some(hook) = self.sum.attr("hook").map(Attribute::parse_args::<Path>).transpose()? {
             // A shared-header sum's refinement: its type, declared by the
-            // owner's hook, and its view; From its summands, and to its
-            // supertraits' refinements - by their aliases - and the sum
+            // owner's hook, and its view; From everything below it
             let view = (!own.is_empty()).then(|| at.view(vis, &format_ident!("{r}Typed"), Some(&r_ty), &own))
                 .transpose()?;
-            let alias = refinement_alias(tr);
-            let into_r = at.conversions(&types, &r_ty)?;
-            let wider = supers.iter().map(|s| {
-                let mut s = (*s).clone();
-                let last = s.segments.last_mut().expect("a path has a segment");
-                last.ident = refinement_alias(&last.ident);
-                last.arguments = PathArguments::AngleBracketed(parse_quote!(<#a>));
-                Type::Path(TypePath { qself: None, path: s })
-            }).chain(Some(this.clone())).map(|to| at.conversions(&[&r_ty], &to)).collect::<syn::Result<Vec<_>>>()?;
+            let into_r = at.conversions(&r_ty, false)?;
             quote! {
                 #hook!(#vis #r: #tr_path);
 
-                #[doc(hidden)]
-                #[allow(non_camel_case_types)]
-                #vis type #alias<#a> = #r_ty;
-
                 #view
                 #into_r
-                #(#wider)*
             }
         } else {
             // An enum's refinement: an enum of some of the sum's variants,
