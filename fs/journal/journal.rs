@@ -2382,7 +2382,7 @@ impl Journal {
             let out = &mut *indent;
             prt!(out, "nr\t{}\n",                       ring.nr());
             prt!(out, "bucket size\t{}\n",              ca.mi.get().bucket_size);
-            prt!(out, "available\t{}:{}\n",             ring.available(journal_space_discarded), ja.sectors_free.get());
+            prt!(out, "available\t{}:{}\n",             ring.available(journal_space_discarded, self.lock.last_seq.get()), ja.sectors_free.get());
             ring.to_text(out);
         }
 

@@ -380,7 +380,7 @@ fn advance_devs_to_next_bucket(j: &Journal, devs: &DevsMask, sectors: u32, seq: 
 
         if sectors > ja.sectors_free.get() &&
             sectors <= bucket_size &&
-            ca.journal_ring(&g).available(journal_space_discarded) != 0 {
+            ca.journal_ring(&g).available(journal_space_discarded, j.lock.last_seq.get()) != 0 {
             /* the new cur bucket's seq must always be something sensible: */
             ca.journal_ring_mut(&mut g).next_bucket(seq);
             ja.sectors_free.set(bucket_size);

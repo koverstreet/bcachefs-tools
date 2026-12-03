@@ -156,7 +156,7 @@ impl Journal {
         self.async_wait.wake();
     }
 
-    fn dev_space_available(&self, g: &JournalGuard<'_>, ca: &Dev, from: SpaceFrom) -> JournalSpace {
+    fn dev_space_available(&self, g: &JournalGuard<'_>, ca: &Dev, from: SpaceFrom, last_seq: u64) -> JournalSpace {
         let fs = self.fs();
         let ja = &ca.journal;
         let bucket_size_aligned = round_down(ca.mi.get().bucket_size.into(), fs.block_sectors());
@@ -204,7 +204,7 @@ impl Journal {
             };
         }
 
-        let mut buckets = ca.journal_ring(g).available(from);
+        let mut buckets = ca.journal_ring(g).available(from, last_seq);
         let mut sectors = round_down(ja.sectors_free.get(), fs.block_sectors());
 
         /*
@@ -248,7 +248,8 @@ impl Journal {
         }
     }
 
-    fn space_available_from(&self, g: &JournalGuard<'_>, nr_devs_want: usize, from: SpaceFrom) -> JournalSpace {
+    fn space_available_from(&self, g: &JournalGuard<'_>, nr_devs_want: usize, from: SpaceFrom,
+                            last_seq: u64) -> JournalSpace {
         let fs = self.fs();
         /* one past: an insert comes before the truncate */
         let mut largest = ArrayVec::<JournalSpace, { REPLICAS_MAX as usize + 1 }>::new();
@@ -265,7 +266,7 @@ impl Journal {
 
             min_bucket_size = min_bucket_size.min(ca.mi.get().bucket_size.into());
 
-            let space = self.dev_space_available(g, ca, from);
+            let space = self.dev_space_available(g, ca, from, last_seq);
             if space.next_entry == 0 {
                 continue;
             }
@@ -356,7 +357,7 @@ impl Journal {
         let nr_devs_want = nr_online.min(fs.journal_replicas() as usize);
 
         for from in [journal_space_discarded, journal_space_clean_ondisk, journal_space_clean, journal_space_total] {
-            let space = self.space_available_from(g, nr_devs_want, from);
+            let space = self.space_available_from(g, nr_devs_want, from, self.lock.last_seq.get());
             g.space[from as usize] = space;
         }
 
@@ -814,7 +815,7 @@ impl Journal {
                             continue;
                         }
                         nr_devs += 1;
-                        if ca.journal_ring(&g).available(journal_space_discarded) != 0 {
+                        if ca.journal_ring(&g).available(journal_space_discarded, self.lock.last_seq.get()) != 0 {
                             nr_with_space += 1;
                         }
                     }

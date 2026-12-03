@@ -193,8 +193,9 @@ impl JournalRing {
         }
     }
 
-    /// The buckets a journal entry may use, counting @from's as free.
-    pub fn available(&self, from: JournalSpaceFrom) -> u32 {
+    /// The buckets a journal entry written with @last_seq may use, counting
+    /// @from's as free.
+    pub fn available(&self, from: JournalSpaceFrom, last_seq: u64) -> u32 {
         use JournalSpaceFrom::*;
 
         let available = self.free(match from {
@@ -205,10 +206,10 @@ impl JournalRing {
         });
 
         /*
-         * Don't use the last bucket unless writing the new last_seq
-         * will make another bucket available:
+         * Don't use the last bucket unless writing @last_seq will
+         * make another bucket available:
          */
-        available - (available != 0 && !self.can_advance(DIRTY_ONDISK)) as u32
+        available - (available != 0 && !self.would_free(last_seq)) as u32
     }
 
     /// cur, on to the next bucket - a free one - which @seq is written to.
@@ -360,7 +361,7 @@ impl Journal {
         }
 
         ring.can_advance(DISCARD) &&
-            ring.available(JournalSpaceFrom::journal_space_discarded) < (ring.nr() / 2).max(4)
+            ring.available(JournalSpaceFrom::journal_space_discarded, self.lock.last_seq.get()) < (ring.nr() / 2).max(4)
     }
 }
 
