@@ -1247,6 +1247,9 @@ impl Fs {
                     return true;
                 }
                 self.copygc_wakeup();
+                if ca.discards_wanted(&req.usage) {
+                    self.discards_await();
+                }
             }
         }
         assert!(found, "waiting on the allocator with no device that failed in the trace");

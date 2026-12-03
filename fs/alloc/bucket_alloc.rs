@@ -504,6 +504,9 @@ impl TransAttempt<'_, '_> {
                 } else if fs.alloc_should_bail(ca, req) {
                     Errcode::bucket_alloc_no_progress
                 } else if !waiting {
+                    if ca.discards_wanted(&req.usage) {
+                        fs.discards_await();
+                    }
                     req.block_on(fs, Blocked::Freelist);
                     waiting = true;
                     continue;

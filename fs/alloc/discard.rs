@@ -32,7 +32,9 @@
 //! Free space short, the worker releases buckets for discard by advancing the
 //! journal's rewind seq, flushing the journal, and flushing the write buffer,
 //! where need_discard updates from the alloc trigger may be:
-//! calculate_discard_sectors_to_release().
+//! calculate_discard_sectors_to_release(). Short is the filesystem's, summed,
+//! or a waiter's (discards_await()) - not a device's alone, which may be
+//! short by how it's used, with nothing wanting room there.
 //!
 //! Invalidates: a device short of free buckets turns over cached ones, its
 //! read lru oldest first, dropping its pointers from what each bucket's
@@ -43,7 +45,7 @@
 //! ref - so going read-only, and a device going offline, wait for them.
 
 use core::pin::Pin;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_get_key, BackpointerPos};
 use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket};
@@ -109,6 +111,10 @@ pub struct FsDiscards {
     #[pin]
     #[init(SeqLock::new(DiscardState::default()))]
     pub(crate) s: SeqLock<DiscardState>,
+
+    /// Something's waiting on buckets waiting on discard: discards_await()'s,
+    /// taken by the worker's next run.
+    pub(crate) awaited: AtomicBool,
 }
 
 
@@ -145,6 +151,7 @@ pub(crate) struct DiscardRelease {
     buffer_clamped: u64,
     release:        i64,
     new_rewind_seq: u64,
+    awaited:        bool,
     flush_journal:  bool,
     flush_wb:       bool,
 }
@@ -246,6 +253,7 @@ impl Fs {
             prt_sectors(&mut out, "reserve", s.r.reserve as i64);
             prt_sectors(&mut out, "buffer_clamped", s.r.buffer_clamped as i64);
             prt_sectors(&mut out, "release", s.r.release);
+            prt!(out, "awaited:\t{}\n", u8::from(s.r.awaited));
             prt!(out, "flush_journal:\t{}\n", u8::from(s.r.flush_journal));
             prt!(out, "flush_wb:\t{}\n", u8::from(s.r.flush_wb));
         }
@@ -589,12 +597,14 @@ impl<'a> Worker<'a> {
 /// rewind seq past them, from @start, where the discard walk stopped - by
 /// each device's own shortfall, so one device's pile-up isn't masked by the
 /// rest's room. And whether to flush the journal, or the write buffer, where
-/// need_discard updates may still be. The figures, and how the walk went.
-fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState, start: Bpos)
+/// need_discard updates may still be: if the filesystem's short, or
+/// @awaited. The figures, and how the walk went.
+fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState, start: Bpos,
+                                        awaited: bool)
     -> (DiscardRelease, Result<(), BchError>)
 {
     let fs = trans.fs();
-    let mut r = DiscardRelease::default();
+    let mut r = DiscardRelease { awaited, ..Default::default() };
 
     {
         let rcu = read_lock();
@@ -626,7 +636,7 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
     // u64s, wrapping as C's: a bucket retried after its device was at its
     // limit is seen once, but may be counted skipped twice
     let seen = s.seen.wrapping_sub(s.bad_data_type).wrapping_sub(s.not_rw);
-    let short = r.free < r.reserve * 2;
+    let short = r.free < r.reserve * 2 || awaited;
     r.flush_wb = seen.wrapping_mul(2) <= r.pending_total && short;
 
     if r.release <= 0 {
@@ -663,6 +673,8 @@ fn do_discards(fs: &Fs) {
     let trans = crate::btree_trans!(fs);
     let s = &d.s;
     let mut flushed_wb = 0;
+    // for the run: a waiter that's still short after it asks again
+    let awaited = d.awaited.swap(false, Ordering::Relaxed);
 
     let ret = loop {
         s.write(|s| *s = DiscardState::default());
@@ -716,7 +728,7 @@ fn do_discards(fs: &Fs) {
         // Calculated whatever the pass's result, for to_text; acted on only
         // if it went well
         let start = last.unwrap_or(POS_MIN);
-        let (r, walked) = calculate_discard_sectors_to_release(&trans, &s.read(), start);
+        let (r, walked) = calculate_discard_sectors_to_release(&trans, &s.read(), start, awaited);
         s.write(|s| s.r = r);
         if let Err(e) = ret.and(walked) {
             break Err(e);
@@ -777,6 +789,13 @@ impl Fs {
     /// it takes its own write ref.
     pub fn do_discards_async(&self) {
         self.discards.work.queue(self.write_ref_wq());
+    }
+
+    /// A waiter on buckets waiting on discard: the worker kicked, its next run
+    /// releasing them as if the filesystem were short.
+    pub fn discards_await(&self) {
+        self.discards.awaited.store(true, Ordering::Relaxed);
+        self.do_discards_async();
     }
 
     /// Going read-only, with free space short on a device with buckets waiting
