@@ -200,17 +200,16 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
     ret
 }
 
-/// Copygc is asking, or no space is coming on the devices that had none -
-/// which this leaves in req.devs_may_alloc.
-fn will_not_allocate(fs: &Fs, req: &mut alloc_request, s: &Internal) -> bool {
-    req.devs_may_alloc.not_and(&s.devs);
-
+/// Copygc is asking, or no space is coming on the devices that failed - those
+/// in @req's trace, whose wait alloc_wait_advanced() wakes.
+fn will_not_allocate(fs: &Fs, req: &alloc_request) -> bool {
     if req.watermark == Watermark::copygc {
         return true;
     }
     let mark = fs.mark_lock().read();
     let rcu = read_lock();
-    let coming = fs.devs_rcu_in(req.devs_may_alloc.iter(), &rcu)
+    let coming = req.trace_failed()
+        .filter_map(|(dev, _)| fs.dev_rcu(dev.into(), &rcu))
         .any(|ca| ca.space_coming(&ca.usage_read_fast(), &mark));
     !coming
 }
@@ -284,7 +283,7 @@ pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc
     let blocked = BchError::from(Errcode::bucket_alloc_blocked);
     let full = ret.err()
         .filter(|&e| may_shrink && (e == blocked || e == BchError::from(Errcode::freelist_empty)))
-        .filter(|_| will_not_allocate(fs, req, s));
+        .filter(|_| will_not_allocate(fs, req));
     if let Some(err) = full {
         let moving = s.blocks.iter().filter(|b| b.moving()).count();
         // The new buckets: all the parity - it's allocated first, so a stripe

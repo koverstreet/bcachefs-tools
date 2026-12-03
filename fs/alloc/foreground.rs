@@ -1175,6 +1175,12 @@ impl<'r, 'f> alloc_request<'r, 'f> {
         }
     }
 
+    /// The attempts that failed on a device: what a wait on the allocator
+    /// waits for space on.
+    pub(crate) fn trace_failed(&self) -> impl Iterator<Item = (u8, &AllocTraceEntry)> {
+        self.trace.iter().filter(|e| e.err.is_some()).filter_map(|e| Some((e.dev?, e)))
+    }
+
     #[cold]
     fn trace_to_text(&self, out: &mut Printbuf) {
         if self.trace.is_empty() {
@@ -1245,7 +1251,7 @@ impl Fs {
     /// retry: a wake of everything, a trace that couldn't be kept, a device
     /// it failed on gone - or woken with buckets now free, or no more space
     /// coming. Woken with neither, copygc's kicked, and it waits again.
-    fn alloc_wait_advanced(&self, req: &mut alloc_request) -> bool {
+    fn alloc_wait_advanced(&self, req: &alloc_request) -> bool {
         if self.allocator.wake_all_counter.load(Relaxed) as u32 != req.wake_all_counter_snapshot ||
            req.bits.trace_alloc_failed() {
             return true;
@@ -1255,16 +1261,16 @@ impl Fs {
         let rcu = read_lock();
         let mut found = false;
 
-        for (dev, e) in req.trace.iter().filter(|e| e.err.is_some()).filter_map(|e| Some((e.dev?, e))) {
+        for (dev, e) in req.trace_failed() {
             found = true;
 
             let Some(ca) = self.dev_rcu(dev.into(), &rcu) else { return true };
             if ca.alloc_wake_counter.load(Relaxed) as u32 != e.wake_counter_snapshot {
-                req.usage = ca.usage_read_fast();
-                if ca.free_buckets_at(&req.usage, req.watermark) > 1 || !ca.space_coming(&req.usage, &mark) {
+                let u = ca.usage_read_fast();
+                if ca.free_buckets_at(&u, req.watermark) > 1 || !ca.space_coming(&u, &mark) {
                     return true;
                 }
-                if ca.discards_wanted(&req.usage) {
+                if ca.discards_wanted(&u) {
                     self.discards_await();
                 }
             }
