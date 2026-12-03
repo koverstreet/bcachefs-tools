@@ -169,6 +169,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
         Ok((kill.bits(), kill_ec.bits()))
     })?;
 
+    let mut ec_stripe_coming = false;
     if need(o::erasure_code) && r.erasure_code() != 0 {
         let target = r.background_target().into();
         let redundancy = u32::from(r.data_replicas()).wrapping_sub(1);
@@ -181,12 +182,12 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
             if only(o::erasure_code) {
                 return Ok(Plan::Park(ParkReason::NoStripe { target, redundancy }));
             }
+        } else if ec_pending(fs, &kp) {
+            // the stripe being made will erasure code it; the rest goes
+            // ahead - an evacuation can't wait on a stripe that may fill
+            // only with writes that never come
+            ec_stripe_coming = true;
         } else {
-            // XXX: we'll need ratelimiting
-            if ec_pending(fs, &kp) {
-                return Ok(Plan::Nothing);
-            }
-
             d.extra_replicas = 1;
             d.bits.set_no_devs_have(true);
             if only(o::erasure_code) {
@@ -199,6 +200,10 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
     d.ptrs_kill_ec = kill_ec;
     if d.ptrs_kill != 0 || d.ptrs_kill_ec != 0 || d.extra_replicas != 0 {
         return Ok(Plan::Move(d));
+    }
+    // XXX: we'll need ratelimiting
+    if ec_stripe_coming {
+        return Ok(Plan::Nothing);
     }
 
     // Devices all durability 2 and replicas 1 or 3 - we can't exactly
