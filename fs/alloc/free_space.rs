@@ -11,8 +11,6 @@
 //! - alloc_wait_advanced() wants more than one free bucket, the rest one.
 //! - The stripe allocator's copygc_can_run_on_devs() is copygc's wait amount
 //!   alone, without the moves in flight can_make_progress() counts.
-//! - A data update is checked feasible at its watermark bits as they are -
-//!   stripe, for reconcile's - and written at write_watermark().
 //! - Short for discards: bucket_alloc(), past what's available or a 128th
 //!   of the device; going read-only and the rewind buffer,
 //!   discard_free_target(); the write buffer flush, half that.

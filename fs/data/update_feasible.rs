@@ -47,12 +47,9 @@ fn no_room<T>(fs: &Fs, need_copygc: bool) -> Result<T, BchError> {
     })
 }
 
-fn watermark(data_opts: &DataUpdateOpts) -> Watermark {
-    Watermark::from_bits(data_opts.commit_flags.bits() & Watermark::MASK)
-}
-
 impl DataUpdateOpts {
-    /// What its write allocates at: its watermark, normal at least.
+    /// What its write allocates at, and so what it's checked feasible at:
+    /// its watermark, normal at least.
     pub fn write_watermark(&self) -> Watermark {
         Watermark::from_bits((self.commit_flags.bits() & Watermark::MASK).max(Watermark::normal as u32))
     }
@@ -71,7 +68,7 @@ impl Fs {
         }
         let mut trace = trace.map(|out| out.indent(2));
 
-        let watermark = watermark(data_opts);
+        let watermark = data_opts.write_watermark();
         let cached = data_opts.write_flags.contains(w::cached);
 
         // Dev::space_coming() reads accounting for dev_leaving
