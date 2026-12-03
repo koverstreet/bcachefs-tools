@@ -796,7 +796,6 @@ impl<'f> Reconciler<'f, '_> {
                 // run ends - which may have changed whether space is coming
                 Err(e) if e.matches(err::data_update_fail_space_coming) => {
                     trans.unlock_long();
-                    fs.copygc_wakeup();
                     self.me.sleep_until_on_either(freelist, &copygc.run_done, || {
                         freelist.snapshot() != freed || copygc.run_count.get() != p.copygc_runs
                     });
