@@ -88,9 +88,9 @@ impl<S: InPlace> Measure<AnyExtentEntry<S>> for EntrySizes {
     }
 }
 
-pub trait EntryState: KeyState<Narrow = Self> + InPlace + WalkState<AnyExtentEntry<Self>> {}
+pub trait EntryState: KeyState + InPlace + WalkState<AnyExtentEntry<Self>> {}
 
-impl<S: KeyState<Narrow = S> + InPlace + WalkState<AnyExtentEntry<S>>> EntryState for S {}
+impl<S: KeyState + InPlace + WalkState<AnyExtentEntry<S>>> EntryState for S {}
 
 type EntryList<S> = List<AnyExtentEntry<S>, S>;
 

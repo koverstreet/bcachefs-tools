@@ -100,7 +100,7 @@ fn bkey_words(k: &Bkey) -> [u64; BKEY_U64S] {
 }
 
 fn packed(k: &[u64]) -> &BkeyP {
-    BkeyP::from_slice(k).expect("a packed key").cast()
+    unsafe { BkeyP::from_slice(k).expect("a packed key").assume_validated() }
 }
 
 /// The key @k starts with, Unvalidated: what the checks here read of what

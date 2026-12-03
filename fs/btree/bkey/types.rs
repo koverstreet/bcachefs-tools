@@ -18,8 +18,9 @@
 //!  - BkeyVal: what V can be - a key type's value, or a family's;
 //!  - KeyState: the state a key is in, its value's (BkeyVal::State) - which
 //!    narrowing keeps: In<K, S> is K's value in a key in S;
-//!  - Implies: what a state is too - itself, and the weaker ones: what a
-//!    conversion may make a key, never stronger;
+//!  - Weaker: the states' order, as AnyVal's instances - what a conversion
+//!    may make a key, never stronger; WeakerMut, what one through a form that
+//!    edits may. Implies is Weaker, as a bound on a state;
 //!  - BkeyTag: a key type's tag and minimum value size - the row's data, all
 //!    key_types! writes for every type;
 //!  - BkeyWhole: a key type whose value can be had by value - BkeyI::new(),
@@ -34,9 +35,9 @@
 //! refinement of it, by the trait its types' #[summand]s list - Ptrs by
 //! HasPtrs, Inodes by InodeVal - its value FamilyVal<F, S>, which
 //! key_family!, AnyVal's hook, declares. sum_refinements makes the rest:
-//! arm()'s narrowing, typed()'s views, each form's From conversions from a
-//! type to its families and the sum, and a family trait's impl for every
-//! form of a key armed to it.
+//! arm()'s narrowing, typed()'s views, each form's From conversions up the
+//! refinements and down the states, by the sum's #[order] - and a family
+//! trait's impl for every form of a key armed to it.
 //!
 //! What's known of a key type as data is BkeyType's: its value's StructInfo,
 //! its shortest value, its methods. A family's field - an indirect extent's
@@ -49,7 +50,7 @@ use crate::btree::{bkey::{ops, BkeySCToText, Ops, UNKNOWN_OPS}, iter::{BtreeIter
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
-use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InPlace, InState,
+use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InState,
     SelfSized, State, Unsized, Unvalidated, VStructError, Validated, Whole};
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 
@@ -158,11 +159,6 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
         self.v
     }
 
-    /// The same key, its value a @W: a form's Retype.
-    pub(crate) fn cast<W: ?Sized>(self) -> BkeySC<'a, W> {
-        BkeySC { k: self.k, v: self.v, iter: PhantomData, val: PhantomData }
-    }
-
     /// Whether its value is as long as its type's shortest, which a key
     /// armed to its type is: a check validate makes, so for an Unvalidated
     /// key, made here - a form's Retype::holds().
@@ -170,25 +166,17 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
         <V::State as State>::check(self.k.key_type().val_fits(self.val_bytes()), || ()).is_ok()
     }
 
-    /// @k, its value a @V.
-    ///
-    /// # Safety
-    /// It is one, in V's state.
-    pub(crate) unsafe fn cast_from(k: &'a BkeyI) -> Self {
-        BkeySC::from(k).cast()
-    }
-
     /// Any key, as read - what every state implies: for what reads a key in
     /// any, checking what it reads - printing it, validating it.
     pub fn as_read(self) -> AnyKeySC<'a, Unvalidated> {
-        self.cast()
+        unsafe { Retype::retype(self) }
     }
 }
 
 impl<'a, F: 'static, S: KeyState> BkeySC<'a, FamilyVal<F, S>> {
     /// as_read(), of a key narrowed to family F: still F's.
     pub fn family_as_read(self) -> BkeySC<'a, FamilyVal<F, Unvalidated>> {
-        self.cast()
+        unsafe { Retype::retype(self) }
     }
 }
 
@@ -205,20 +193,6 @@ impl<'a, V: ?Sized + BkeyVal<State = Unvalidated>> BkeyS<'a, V> {
     pub fn into_val_bytes_mut(self) -> &'a mut [u8] {
         // SAFETY: as val_bytes()'s, for 'a, whose borrow this consumes
         unsafe { core::slice::from_raw_parts_mut(self.v.cast::<u8>(), self.k.val_bytes()) }
-    }
-}
-
-impl<'a, V: ?Sized + BkeyVal> BkeyS<'a, V> {
-    pub(crate) fn cast<W: ?Sized>(self) -> BkeyS<'a, W> {
-        BkeyS { k: self.k, v: self.v, val: PhantomData }
-    }
-
-    /// cast_from(), to edit.
-    ///
-    /// # Safety
-    /// As cast_from()'s.
-    pub(crate) unsafe fn cast_from(k: &'a mut BkeyI) -> Self {
-        BkeyS::from(k).cast()
     }
 }
 
@@ -347,25 +321,29 @@ impl<'a, V: ?Sized + BkeyVal> From<&'a mut BkeyI<V>> for BkeyS<'a, V> {
     }
 }
 
-/// The bkey_i it is, of any type - a validated key's, a key in a state that
-/// implies Validated: an unvalidated one converts by From, to one of its own.
-impl<V: ?Sized + ValidatedVal> AsRef<BkeyI> for BkeyI<V> {
+/// The bkey_i it is, of any type: its upcast, in a state its own implies.
+/// An unvalidated one converts by From, to one of its own.
+impl<V: ?Sized + BkeyVal + 'static> AsRef<BkeyI> for BkeyI<V>
+    where for<'a> &'a BkeyI<V>: Into<&'a BkeyI>
+{
     fn as_ref(&self) -> &BkeyI {
-        unsafe { self.cast() }
+        self.into()
     }
 }
 
-impl<V: ?Sized + ValidatedVal> AsMut<BkeyI> for BkeyI<V> {
+impl<V: ?Sized + BkeyVal + 'static> AsMut<BkeyI> for BkeyI<V>
+    where for<'a> &'a mut BkeyI<V>: Into<&'a mut BkeyI>
+{
     fn as_mut(&mut self) -> &mut BkeyI {
-        unsafe { self.cast_mut() }
+        self.into()
     }
 }
 
-/// The state a key whose value is a @V narrows in: what AnyVal's instance its
+/// The state a key whose value is a @V is in: what AnyVal's instance its
 /// forms' Form::Sum is.
-pub type NarrowOf<V> = <<V as BkeyVal>::State as KeyState>::Narrow;
+pub type StateOf<V> = <V as BkeyVal>::State;
 
-pub trait BkeyV: Sized + Form<Holds: BkeyVal, Sum = AnyVal<NarrowOf<<Self as Form>::Holds>>> {
+pub trait BkeyV: Sized + Form<Holds: BkeyVal, Sum = AnyVal<StateOf<<Self as Form>::Holds>>> {
     fn as_sc(&self) -> BkeySC<'_, Self::Holds>;
 
     fn k(&self) -> &Bkey {
@@ -384,10 +362,10 @@ pub trait BkeyV: Sized + Form<Holds: BkeyVal, Sum = AnyVal<NarrowOf<<Self as For
 
     /// As a @K, if it is one, its value whole for its type: Form::narrow().
     #[allow(clippy::type_complexity)]
-    fn arm<K>(self) -> Option<Self::As<In<K, NarrowOf<Self::Holds>>>>
-        where K: ?Sized + SumRefinement<AnyVal<NarrowOf<<Self as Form>::Holds>>>,
-              Self: Retype<In<K, NarrowOf<<Self as Form>::Holds>>>,
-              <Self as Form>::As<In<K, NarrowOf<<Self as Form>::Holds>>>: Sized
+    fn arm<K>(self) -> Option<Self::As<In<K, StateOf<Self::Holds>>>>
+        where K: ?Sized + SumRefinement<AnyVal<StateOf<<Self as Form>::Holds>>>,
+              Self: Retype<In<K, StateOf<<Self as Form>::Holds>>>,
+              <Self as Form>::As<In<K, StateOf<<Self as Form>::Holds>>>: Sized
     {
         self.narrow::<K>().ok()
     }
@@ -425,7 +403,7 @@ macro_rules! key_form {
     };
     (@form [$($g:tt)*] $form:ty => $as:ty, |$k:ident| $retype:expr) => {
         impl<$($g)* V: ?Sized + BkeyVal + 'static> Form for $form {
-            type Sum = AnyVal<NarrowOf<V>>;
+            type Sum = AnyVal<StateOf<V>>;
             type Holds = V;
             type As<W: ?Sized + 'static> = $as;
 
@@ -446,27 +424,28 @@ macro_rules! key_form {
         }
     };
     (@read<$l:lifetime> [$($g:tt)*] $form:ty) => {
-        impl<$($g)* V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<$l, W> for $form {
+        impl<$($g)* V: ?Sized + BkeyVal + 'static, W: ?Sized + BkeyVal + ArmRef> Payload<$l, W> for $form {
             type Ref = &$l W;
 
             unsafe fn into_payload(self) -> &$l W {
-                BkeySC::from(self).cast::<W>().v()
+                unsafe { Retype::<W>::retype(BkeySC::from(self)) }.v()
             }
         }
     };
     (@edit<$l:lifetime> [$($g:tt)*] $form:ty) => {
-        impl<$($g)* V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<$l, W> for $form {
+        impl<$($g)* V: ?Sized + BkeyVal + 'static, W: ?Sized + BkeyVal + ArmRef> Payload<$l, W> for $form {
             type Ref = &$l mut W;
 
             unsafe fn into_payload(self) -> &$l mut W {
-                BkeyS::from(self).cast::<W>().into_v_mut()
+                unsafe { Retype::<W>::retype(BkeyS::from(self)) }.into_v_mut()
             }
         }
     };
 }
 
-key_form!(['a,] BkeySC<'a, V> => BkeySC<'a, W>, |k| k.cast(), read<'a>);
-key_form!(['a,] BkeyS<'a, V> => BkeyS<'a, W>, |k| k.cast(), edit<'a>);
+key_form!(['a,] BkeySC<'a, V> => BkeySC<'a, W>, |k| BkeySC { k: k.k, v: k.v, iter: PhantomData, val: PhantomData },
+          read<'a>);
+key_form!(['a,] BkeyS<'a, V> => BkeyS<'a, W>, |k| BkeyS { k: k.k, v: k.v, val: PhantomData }, edit<'a>);
 // its Payload is TransBkey's, which can see where it's held
 key_form!(['a, 't, C: KeyCursor,] TransBkey<'a, 't, V, C> => TransBkey<'a, 't, W, C>, |k| unsafe { k.cast() });
 
@@ -474,7 +453,7 @@ key_form!(['a, 't, C: KeyCursor,] TransBkey<'a, 't, V, C> => TransBkey<'a, 't, W
 // and its payload reached through &BkeyI and &mut BkeyI.
 
 impl<V: ?Sized + BkeyVal + 'static> Form for BkeyI<V> {
-    type Sum = AnyVal<NarrowOf<V>>;
+    type Sum = AnyVal<StateOf<V>>;
     type Holds = V;
     type As<W: ?Sized + 'static> = BkeyI<W>;
 
@@ -553,38 +532,44 @@ impl<T: InState<State: KeyState> + ?Sized + 'static> BkeyVal for T {
 }
 
 /// The state a key is in, as its value's is: what narrowing it keeps.
-pub trait KeyState: State {
-    /// What a key in this state narrows in: this state - Validated, for Whole.
-    /// It narrows in itself: a key once narrowed is in place.
-    type Narrow: KeyState<Narrow = Self::Narrow> + InPlace;
-}
+pub trait KeyState: State {}
 
-impl KeyState for Validated {
-    type Narrow = Validated;
-}
-
-impl KeyState for Unvalidated {
-    type Narrow = Unvalidated;
-}
-
-// XXX: a whole key narrows to its value in place - Validated - for now
-impl KeyState for Whole {
-    type Narrow = Validated;
-}
+impl KeyState for Whole {}
+impl KeyState for Validated {}
+impl KeyState for Unvalidated {}
 
 /// @K - a key type, a family, AnyVal - as a key in state @S has it: K's
-/// value in place, in S.
+/// value in S.
 pub type In<K, S> = <K as SumRefinement<AnyVal<S>>>::Of;
 
-/// What a key in state Self is too: itself, and every weaker state - Whole
-/// a Validated key, and Validated an Unvalidated one. Never stronger:
-/// validating is the only way up.
+/// The key states' order, the sum's #[order]: AnyVal<T>: Weaker<AnyVal<S>>
+/// where a key in T is one in S - Same, or Less for a weaker S. On AnyVal,
+/// not the state: where a conversion's state isn't known yet, a bare one
+/// selects no impl, and AnyVal<_> its own.
+pub trait Weaker<S: ?Sized> {
+    type Out;
+}
+
+impl<S: KeyState> Weaker<AnyVal<S>> for AnyVal<S> { type Out = sum_refinements::Same; }
+impl Weaker<AnyVal<Validated>> for AnyVal<Whole> { type Out = sum_refinements::Less; }
+impl Weaker<AnyVal<Unvalidated>> for AnyVal<Whole> { type Out = sum_refinements::Less; }
+impl Weaker<AnyVal<Unvalidated>> for AnyVal<Validated> { type Out = sum_refinements::Less; }
+
+/// Weaker, through a form that edits the key: never to Unvalidated, which
+/// any bytes are - what an edit wrote there, the stronger state can't hold.
+#[diagnostic::on_unimplemented(message = "a key in `{Self}`, edited, isn't one in `{S}`",
+                               label = "what an edit in a weaker state writes, the stronger can't hold")]
+pub trait WeakerMut<S: ?Sized>: Weaker<S> {}
+
+impl<S: KeyState> WeakerMut<AnyVal<S>> for AnyVal<S> {}
+impl WeakerMut<AnyVal<Validated>> for AnyVal<Whole> {}
+
+/// What a key in state Self is too: itself, and every weaker state.
+#[diagnostic::on_unimplemented(message = "a key in state `{Self}` isn't one in `{S}`",
+                               label = "validating is the only way up")]
 pub trait Implies<S: KeyState>: KeyState {}
 
-impl<S: KeyState> Implies<S> for S {}
-impl Implies<Validated> for Whole {}
-impl Implies<Unvalidated> for Whole {}
-impl Implies<Unvalidated> for Validated {}
+impl<T: KeyState, S: KeyState> Implies<S> for T where AnyVal<T>: Weaker<AnyVal<S>> {}
 
 pub trait ValidatedVal: BkeyVal<State: Implies<Validated>> {}
 
@@ -776,23 +761,25 @@ pub(crate) use key_family;
 /// key families refine (sum_refinements), a variant per key type, its tag
 /// the header's.
 ///
-/// Its states are every KeyState, Whole too, though no key narrows in Whole:
-/// a grown or whole type named without its state - Subvolume, as arm::<K>()
-/// names it - is X<Whole>, which is a refinement of the sum in every state
-/// only as a type of it.
+/// Its states are every KeyState, Whole too: a whole key's, upcast from a
+/// key type's X<Whole>, is a Validated one by From. A grown or whole type
+/// named without its state - Subvolume, as arm::<K>() names it - is
+/// X<Whole>, which is a refinement of the sum in every state only as a type
+/// of it.
 pub type AnyVal<S = Validated> = FamilyVal<AllTypes, S>;
 
 BkeyType_arms!(sum_refinements::shared_header_sum [
     #[hook(crate::btree::bkey::key_family)] #[payload(T<S>)] #[open(unknown)]
-    #[forms(for<'a> crate::btree::bkey::BkeySC<'a, _>, for<'a> crate::btree::bkey::BkeyS<'a, _>,
-            for<'a> &'a crate::btree::bkey::BkeyI<_>, for<'a> &'a mut crate::btree::bkey::BkeyI<_>,
-            for<'a, 't, C: crate::btree::iter::KeyCursor> crate::btree::iter::TransBkey<'a, 't, _, C>,
+    #[order(crate::btree::bkey::Weaker, mut crate::btree::bkey::WeakerMut)]
+    #[forms(for<'a> crate::btree::bkey::BkeySC<'a, _>, mut for<'a> crate::btree::bkey::BkeyS<'a, _>,
+            for<'a> &'a crate::btree::bkey::BkeyI<_>, mut for<'a> &'a mut crate::btree::bkey::BkeyI<_>,
+            mut for<'a, 't, C: crate::btree::iter::KeyCursor> crate::btree::iter::TransBkey<'a, 't, _, C>,
             for<'a> &'a crate::btree::bkey::BkeyI<_> => crate::btree::bkey::BkeySC<'a, _>,
             for<'a, 'b> &'a crate::btree::bkey::BkeyS<'b, _> => crate::btree::bkey::BkeySC<'a, _>,
-            for<'a> &'a mut crate::btree::bkey::BkeyI<_> => crate::btree::bkey::BkeyS<'a, _>,
+            mut for<'a> &'a mut crate::btree::bkey::BkeyI<_> => crate::btree::bkey::BkeyS<'a, _>,
             for<'a, 'b, 't, C: crate::btree::iter::KeyCursor>
                 &'a crate::btree::iter::TransBkey<'b, 't, _, C> => crate::btree::bkey::BkeySC<'a, _>,
-            for<'a, 'b, 't, C: crate::btree::iter::KeyCursor>
+            mut for<'a, 'b, 't, C: crate::btree::iter::KeyCursor>
                 &'a mut crate::btree::iter::TransBkey<'b, 't, _, C> => crate::btree::bkey::BkeyS<'a, _>)]
     pub AnyVal<S: crate::btree::bkey::KeyState = crate::util::vstructs::Validated>
 ]);

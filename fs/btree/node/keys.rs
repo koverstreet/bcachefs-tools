@@ -118,7 +118,7 @@ pub(super) fn key_at(buf: &[u64], offset: impl Into<usize>) -> &BkeyP {
     let u64s = key_u64s_at(buf, at);
 
     match BkeyP::from_slice(&buf[at..][..u64s]) {
-        Some(k) => k.cast(),
+        Some(k) => unsafe { k.assume_validated() },
         None    => no_key_at(at, buf.len()),
     }
 }
@@ -157,7 +157,7 @@ fn keys_in_mut(buf: &mut [u64], mut k: usize, end: usize) -> impl Iterator<Item 
         let (key, tail) = core::mem::take(&mut rest).split_at_mut(u64s);
         rest = tail;
         k += u64s;
-        Some(BkeyP::from_slice_mut(key).unwrap_or_else(|| no_key_at(at, end)).cast_mut())
+        Some(unsafe { BkeyP::from_slice_mut(key).unwrap_or_else(|| no_key_at(at, end)).assume_validated_mut() })
     })
 }
 
@@ -328,7 +328,7 @@ impl BsetTreeMut<'_> {
         let u64s = key_u64s_at(self.buf, at);
 
         match BkeyP::from_slice_mut(&mut self.buf[at..][..u64s]) {
-            Some(k) => k.cast_mut(),
+            Some(k) => unsafe { k.assume_validated_mut() },
             None    => no_key_at(at, len),
         }
     }

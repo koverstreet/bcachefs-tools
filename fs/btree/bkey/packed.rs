@@ -65,9 +65,6 @@ impl BkeyPHead {
     }
 }
 
-/// Family @K's value in state @S.
-type KeyIn<S, K> = In<K, <S as KeyState>::Narrow>;
-
 /// A packed key whose u64s don't hold it: short of its fields, or a value
 /// longer than a bkey_i's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,14 +90,6 @@ impl<S: State> BkeyP<S> {
     /// Its u64s, the header's included.
     pub fn as_slice(&self) -> &[u64] {
         cast_plain_slice(self.as_bytes()).expect("a packed key is whole u64s")
-    }
-
-    pub(crate) fn cast<T: State>(&self) -> &BkeyP<T> {
-        unsafe { &*(self as *const Self as *const BkeyP<T>) }
-    }
-
-    pub(crate) fn cast_mut<T: State>(&mut self) -> &mut BkeyP<T> {
-        unsafe { &mut *(self as *mut Self as *mut BkeyP<T>) }
     }
 
     pub fn bytes(&self) -> usize {
@@ -171,18 +160,18 @@ impl<S: KeyState> BkeyP<S> {
     /// Its value, to edit, if the key is a @K - its header unpacked in @b's
     /// format, for its type - in the key's state: None if it isn't one, or
     /// its u64s don't hold one.
-    pub fn arm_mut<K>(&mut self, b: &NodeMeta) -> Option<&mut KeyIn<S, K>>
+    pub fn arm_mut<K>(&mut self, b: &NodeMeta) -> Option<&mut In<K, S>>
     where
-        K: ?Sized + SumRefinement<AnyVal<S::Narrow>>,
-        KeyIn<S, K>: ArmRef,
+        K: ?Sized + SumRefinement<AnyVal<S>>,
+        In<K, S>: ArmRef,
     {
         let k = self.unpack(b).ok()?;
-        if !K::has(k.type_.into()) || !KeyIn::<S, K>::WRITABLE {
+        if !K::has(k.type_.into()) || !In::<K, S>::WRITABLE {
             return None;
         }
         let at = self.key_bytes(&b.format);
-        let len = KeyIn::<S, K>::arm_len(&self.as_bytes()[at..])?;
-        Some(unsafe { &mut *KeyIn::<S, K>::from_raw_mut((self as *mut Self).cast::<u8>().add(at), len) })
+        let len = In::<K, S>::arm_len(&self.as_bytes()[at..])?;
+        Some(unsafe { &mut *In::<K, S>::from_raw_mut((self as *mut Self).cast::<u8>().add(at), len) })
     }
 
     /// The key unpacked into @u, the value where it is: unpack()'s Err if

@@ -1301,7 +1301,7 @@ fn alloc_key(k: &Bkey, a: &AllocV4) -> BkeyI<AllocV4> {
 
 /// @k, as a key of any type.
 fn as_sc(k: &BkeyI<AllocV4>) -> BkeySC<'_> {
-    BkeySC::<AllocV4>::from(k).untyped()
+    BkeySC::<AllocV4>::from(k).into()
 }
 
 /// A transition a trigger shouldn't have seen: @what, the keys going out and

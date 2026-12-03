@@ -39,7 +39,7 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
 use crate::btree::bkey::*;
-use sum_refinements::{Form, Payload, SumRefinement};
+use sum_refinements::{Form, Payload, Retype, SumRefinement};
 use crate::btree::bkey_buf::copy_key;
 use crate::btree::cache::btree_ptr_hash_val;
 use crate::btree::commit::CommitJournal;
@@ -1135,7 +1135,7 @@ impl<'a, V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<'a, W> for T
     type Ref = &'a mut W;
 
     unsafe fn into_payload(self) -> &'a mut W {
-        unsafe { BkeyS::<V>::cast_from(self.cursor.into_mut()) }.cast::<W>().into_v_mut()
+        unsafe { Retype::<W>::retype(BkeyS::from(self.cursor.into_mut())) }.into_v_mut()
     }
 }
 
@@ -1155,21 +1155,22 @@ impl<V: ?Sized + BkeyVal + 'static, C: KeyCursor> BkeyVMut for TransBkey<'_, '_,
 /// there.
 impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V>> for BkeySC<'a, V> {
     fn from(k: TransBkey<'a, '_, V>) -> Self {
-        unsafe { BkeySC::cast_from(k.cursor.into_mut()) }
+        let key: &'a BkeyI = k.cursor.into_mut();
+        unsafe { Retype::<V>::retype(BkeySC::from(key)) }
     }
 }
 
 /// The key, to read, keeping its type.
 impl<'k, V: ?Sized + BkeyVal, C: KeyCursor> From<&'k TransBkey<'_, '_, V, C>> for BkeySC<'k, V> {
     fn from(k: &'k TransBkey<'_, '_, V, C>) -> Self {
-        unsafe { BkeySC::cast_from(&k.cursor) }
+        unsafe { Retype::<V>::retype(BkeySC::from(&*k.cursor)) }
     }
 }
 
 /// The key, to edit, keeping its type.
 impl<'k, V: ?Sized + BkeyVal, C: KeyCursor> From<&'k mut TransBkey<'_, '_, V, C>> for BkeyS<'k, V> {
     fn from(k: &'k mut TransBkey<'_, '_, V, C>) -> Self {
-        unsafe { BkeyS::cast_from(&mut k.cursor) }
+        unsafe { Retype::<V>::retype(BkeyS::from(&mut *k.cursor)) }
     }
 }
 

@@ -80,7 +80,7 @@ pub struct InlineDataRef<'a> {
 
 impl<'a> InlineDataRef<'a> {
     /// None if it isn't inline data.
-    pub fn of<V: ?Sized + BkeyVal>(k: BkeySC<'a, V>) -> Option<Self> {
+    pub fn of<V: ?Sized + BkeyVal<State: InPlace>>(k: BkeySC<'a, V>) -> Option<Self> {
         Some(k.arm::<Inline>()?.inline_data())
     }
 
@@ -134,7 +134,7 @@ pub struct InlineDataMut<'a> {
 
 impl<'a> InlineDataMut<'a> {
     /// None if it isn't inline data.
-    pub fn of<V: ?Sized + BkeyVal>(k: BkeyS<'a, V>) -> Option<Self> {
+    pub fn of<V: ?Sized + BkeyVal<State: InPlace>>(k: BkeyS<'a, V>) -> Option<Self> {
         Some(k.arm::<Inline>()?.into_inline_data_mut())
     }
 }
