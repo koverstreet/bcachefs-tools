@@ -104,6 +104,17 @@ impl MoveStats {
         }
     }
 
+    /// @s's counts added in: a task's, as it's done.
+    pub fn add(&self, s: &MoveStats) {
+        for (n, v) in [(&self.keys_moved, &s.keys_moved), (&self.keys_raced, &s.keys_raced),
+                       (&self.sectors_seen, &s.sectors_seen), (&self.sectors_moved, &s.sectors_moved),
+                       (&self.sectors_raced, &s.sectors_raced),
+                       (&self.sectors_error_corrected, &s.sectors_error_corrected),
+                       (&self.sectors_error_uncorrected, &s.sectors_error_uncorrected)] {
+            n.fetch_add(v.load(Relaxed), Relaxed);
+        }
+    }
+
     pub fn sectors_seen(&self) -> u64 {
         self.sectors_seen.load(Relaxed) as u64
     }

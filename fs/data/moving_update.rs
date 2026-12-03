@@ -34,12 +34,12 @@ use crate::data::read::{read_update, ReadDone};
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::args_stored_once;
 
-/// Counts the read's errors in the context's stats. For a scrub, a poisoned
+/// Counts the read's errors in the update's stats. For a scrub, a poisoned
 /// extent is data already lost even if it reads back clean, as moving it gives
 /// the bad data a new checksum. Not for the journal scrub, where uncorrected
 /// means a rewind, which can't bring it back.
-fn read_error_stats(u: &DataUpdate, read: &ReadDone, moving: &Moving<'_>, size: u32) {
-    let stats = moving.stats();
+fn read_error_stats(u: &DataUpdate, read: &ReadDone, size: u32) {
+    let stats = &u.index.stats;
     let fs = u.op.fs();
     let k = read.poisoned.as_deref().map_or(BkeySC::from(u.index.k.as_ref()), BkeySC::from);
     let poisoned = u.index.opts.type_ == DataUpdateType::scrub &&
@@ -80,7 +80,7 @@ async fn run(mut u: Body<'_>, seq: u64, read_io: MovingIo, bucket: Option<Bucket
         let moving = u.index.moving().expect("a mover's update has its context");
         let size = u.index.k.as_ref().k().size;
         moving.update_write_start(seq);
-        read_error_stats(&u, &read, moving, size);
+        read_error_stats(&u, &read, size);
         moving.io_start(true, size)
     };
     // A device the extent's on is offline: reconcile retrying the move can't
@@ -107,8 +107,9 @@ async fn run(mut u: Body<'_>, seq: u64, read_io: MovingIo, bucket: Option<Bucket
     // off the context's updates once exit() has its nocow locks gone, as what
     // waits for those waits on the context
     let ctxt = u.index.ctxt.take();
-    u.exit(ret);
     let moving = Moving::of(ctxt.as_deref().expect("a mover's update has its context"));
+    moving.stats().add(&u.index.stats);
+    u.exit(ret);
     moving.update_done(seq);
     moving.wake();
     drop(bucket);
