@@ -70,8 +70,10 @@ impl Fs {
 
 // ── The lists, and their debugfs files ───────────────────────────────────
 
+#[cfg(CONFIG_DEBUG_FS)]
 pub(crate) use lists::debugfs_init;
 
+#[cfg(CONFIG_DEBUG_FS)]
 pub mod lists {
 use core::convert::Infallible;
 use core::future::Future;
