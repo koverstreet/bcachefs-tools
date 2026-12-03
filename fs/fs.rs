@@ -540,12 +540,6 @@ impl Fs {
         self.sb.encryption_key.get()
     }
 
-    /// # Safety
-    /// @raw points to a live bch_fs, that outlives 'a.
-    pub unsafe fn borrow_raw<'a>(raw: *mut Fs) -> &'a Fs {
-        unsafe { &*raw }
-    }
-
     pub fn version(&self) -> MetadataVersion {
         self.sb.version.get()
     }
