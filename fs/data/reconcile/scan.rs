@@ -179,6 +179,8 @@ impl ScanCookie {
         })?;
 
         let deleted = now == self.generation;
+        /* an inum scan's text is its path, looked up in a btree_trans of its own */
+        trans.unlock();
         fs.event_inc_trace(events::reconcile_clear_scan, |out| {
             self.scan.to_text(out, fs);
             write!(out, "\nscan started with cookie {} now have {}\n", self.generation, now);
