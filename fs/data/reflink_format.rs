@@ -41,7 +41,6 @@ pub struct ReflinkPIdxFlags {
 pub struct ReflinkV {
     pub v: Val,
     pub refcount: Le64,
-    pub start: [u64; 0],
 }
 
 #[sum_refinements::summand(IndirectVal, IndirectValMut, InlineVal, InlineValMut, ExtentVal, AllocationVal,

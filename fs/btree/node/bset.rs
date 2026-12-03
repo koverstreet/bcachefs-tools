@@ -14,7 +14,7 @@ use crate::os::kernel::{likely, random_u64};
 use crate::prt;
 use crate::types::Le64;
 use crate::util::log::Log;
-use crate::util::vstructs::{plain_bytes_mut, Head};
+use crate::util::vstructs::{plain_bytes_mut, Head, Unsized};
 use crate::util::{Msg, Printbuf};
 use cstruct_macros::{stable_enum, MaybeZeroable};
 /*
@@ -224,7 +224,7 @@ impl BsetTreeEntry {
 
     /// Its first key's offset in the node.
     pub fn first_offset(&self) -> u16 {
-        let first = self.data_offset as usize + offset_of!(Head<Bset>, start) / size_of::<u64>();
+        let first = self.data_offset as usize + <Bset as Unsized>::TAIL / size_of::<u64>();
 
         invariant!(first <= u16::MAX as usize);
         u16::try_from(first).unwrap_or_else(|_| crate::invariant_failed("a bset past the last offset"))

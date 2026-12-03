@@ -650,21 +650,6 @@ fn vstruct_of(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStre
     Ok(quote!(#u64s))
 }
 
-/// The tail of @def, a type whose entries are its tail: its start[], a
-/// List of them, and the fields before it - those after, only other names
-/// for where it starts.
-fn list_tail<'a>(def: &'a StructDef) -> Result<(Ident, syn::Type, &'a [FieldDef]), String> {
-    let name = &def.ident;
-    let start = format_ident!("start");
-    let at = def.fields.iter().position(|f| f.ident == start)
-        .ok_or_else(|| format!("{name}: entries =, but it has no start[] - where its entries start"))?;
-    if let Some(f) = def.fields[at..].iter().find(|f| flex_elem(&f.ty).is_none()) {
-        return Err(format!("{name}.{}: entries =, and a field that isn't a zero-length array where they \
-                            are, from start[] on", f.ident));
-    }
-    Ok((start, parse_quote!(u64), &def.fields[..at]))
-}
-
 /// A field of the struct as written, as a state's definition has it, inline:
 /// pub only where it's pub and holds no count - not the count, written
 /// private or pub(crate), nor an embedded header, Head<..> or an array of
@@ -955,7 +940,7 @@ fn own_count_family(name: &Ident, shape: &Shape<'_>, len: TokenStream) -> Result
 /// `u64s = PATH[, start = EXPR]` is its count, vstruct!()'s; `bytes = FIELD`,
 /// its length in bytes, its header's included, FIELD private in each state's
 /// definition as a #[counted] count is; `entries = E`, what its entries
-/// are: its tail is start, a List of them - and `end = FIELD`, where the List
+/// are, with `tail =`: its tail a List of them - and `end = FIELD`, where the List
 /// ends if not at its end: at an entry whose FIELD is zero.
 pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
     let def = parse_cstruct(&item)?;
@@ -969,11 +954,13 @@ pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<To
     let private = args.bytes.iter().cloned().collect();
     let list = args.entries.clone();
     let (tail, elem, fields, value, tail_at) = match (&list, args.tail, args.tail_value) {
-        (Some(_), None, None) => {
-            let (tail, elem, fields) = list_tail(&def)?;
+        (Some(_), Some(tail), None) => {
+            let (tail, elem, fields) = own_tail(&def, Some(tail), "unsized_vstruct")?;
             (tail, elem, fields, None, None)
         }
-        (Some(_), _, _) => return Err(format!("{name}: entries = and tail = - its entries are its tail")),
+        (Some(_), None, None) => return Err(format!("{name}: entries = without tail = - its entries are in its \
+                                                     tail")),
+        (Some(_), _, _) => return Err(format!("{name}: entries = and a value tail - its entries are its tail")),
         (None, None, Some((tail, v))) => {
             let (field, fields) = def.fields.split_last().expect("fields, checked above");
             if field.ident != tail {
@@ -1157,9 +1144,10 @@ pub(crate) fn grown(attr: TokenStream, item: TokenStream) -> Result<TokenStream,
 /// it starts, for a tail that's more than that array - bch_stripe's
 /// pointers, then checksums and sector counts its header sizes.
 ///
-/// With a tail of u64s, `entries = E`: what its entries are, from its start[]
-/// to the value's end - its tail a List of them; and `end = FIELD`, where the
-/// List ends if not at the value's end: at an entry whose FIELD is zero.
+/// With a tail of u64s, `entries = E`: what its entries are, from where its
+/// fields end to the value's end - its tail, not written, a List of them; and
+/// `end = FIELD`, where the List ends if not at the value's end: at an entry
+/// whose FIELD is zero.
 pub(crate) fn whole(attr: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
     let def = parse_cstruct(&item)?;
     let name = def.name();
@@ -1183,14 +1171,20 @@ pub(crate) fn whole(attr: TokenStream, item: TokenStream) -> Result<TokenStream,
         None => None,
         Some((None, _)) => return Err(format!("{name}: #[whole(tail = NAME: [E])] - the tail is the struct's last \
                                                field, NAME: [E; 0], named")),
+        Some((Some(tail), _)) if list.is_some() => {
+            if def.fields.iter().any(|f| f.ident == tail) {
+                return Err(format!("{name}: #[whole(entries = ..)] and a field {tail} - its entries are its \
+                                    tail, after its fields, not written"));
+            }
+            Some((tail, words, list))
+        }
         Some((Some(tail), elem)) => {
             let at = def.fields.iter().position(|f| f.ident == tail)
                 .ok_or_else(|| format!("{name}: #[whole(tail = {tail}: ..)], but it has no field {tail}"))?;
-            // [E; 0] - or any zero-length array, for a tail of bytes, or of
-            // entries
+            // [E; 0] - or any zero-length array, for a tail of bytes
             let bytes: syn::Type = parse_quote!(u8);
             match flex_elem(&def.fields[at].ty) {
-                Some(e) if *e == elem || elem == bytes || list.is_some() => {}
+                Some(e) if *e == elem || elem == bytes => {}
                 _ => {
                     let elem = quote!(#elem);
                     return Err(format!("{name}: #[whole(tail = {tail}: [{elem}])], but its field {tail} \
@@ -1334,11 +1328,12 @@ fn whole_in_place<'a>(def: &'a StructDef, written: &Ident, tail: Option<(Ident, 
     let name = &def.ident;
     let (fields, tail_name, elem, list, tail_at, doc) = match tail {
         Some((t, e, list)) => {
-            let at = def.fields.iter().position(|f| f.ident == t).unwrap_or(def.fields.len());
+            let at = def.fields.iter().position(|f| f.ident == t);
+            let tail_at = at.map(|_| quote!(::core::mem::offset_of!(#written, #t)));
             let doc = format!(" {name} in place: its fields - those that hold a count private -\n \
                                then {t}, from where the struct has it, as long as the value is. It\n \
                                derefs to the struct as written, to read.");
-            (&def.fields[..at], t.clone(), e, list, Some(quote!(::core::mem::offset_of!(#written, #t))), doc)
+            (&def.fields[..at.unwrap_or(def.fields.len())], t.clone(), e, list, tail_at, doc)
         }
         None => {
             let doc = format!(" {name} in place: its fields - those that hold a count private - then\n \

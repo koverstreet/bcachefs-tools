@@ -30,7 +30,7 @@ use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy};
 use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, Printbuf, ToText};
-use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head, State};
+use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head, State, Unsized};
 use cstruct_macros::{stable_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
 
@@ -640,7 +640,7 @@ impl BtreeNode {
         let t = contents.last_set();
         let bne = if pending { self.unwritten_end(contents, fs) } else { self.written_end() }
             .max(t.end_offset as usize);
-        let keys = (offset_of!(Head<BtreeNodeEntry>, keys) + offset_of!(Head<Bset>, start)) / size_of::<u64>();
+        let keys = (offset_of!(Head<BtreeNodeEntry>, keys) + <Bset as Unsized>::TAIL) / size_of::<u64>();
 
         let want = if self.last_bset_written(contents) {
             self.written.get() as u32 + fs.block_sectors() <= fs.btree_sectors()

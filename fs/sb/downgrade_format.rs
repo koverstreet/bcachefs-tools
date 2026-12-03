@@ -2,7 +2,6 @@
 
 use crate::format::MetadataVersion;
 use crate::types::Le16;
-use crate::util::vstructs::Head;
 use cstruct_macros::{counted, whole, MaybeZeroable, Plain, TypeInfo};
 use zerocopy::byteorder::little_endian as le;
 
@@ -25,6 +24,4 @@ pub struct SbFieldDowngradeEntry {
 #[whole(tail = start: [u64], entries = SbFieldDowngradeEntry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldDowngrade {
-    pub start: [Head<SbFieldDowngradeEntry>; 0],
-}
+pub struct SbFieldDowngrade {}

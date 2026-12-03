@@ -74,7 +74,6 @@ use crate::types::{Le16, Le32, Le64};
 use crate::util::vstructs::{bytes_of_mut, cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, Entries,
                             EntriesMut, Head, State, Unsized, Unvalidated, VStructError, Validated};
 use crate::btree::bkey::{AnyKey, BKEY_U64S};
-use core::mem::offset_of;
 use cstruct_macros::{bitfield, stable_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 
 pub use crate::alloc::accounting_format::{DataType, DataTypes};
@@ -986,8 +985,6 @@ pub struct SbFieldClean {
     pub _read_clock: Le16, /* no longer used */
     pub _write_clock: Le16,
     pub journal_seq: Le64,
-
-    pub start: [u64; 0],
 }
 
 /* sections from before btrees_lost_data are 88 bytes, 80 past their header: what validate accepts */
@@ -1230,7 +1227,7 @@ impl crate::util::projections::TearSafe for SbLayout {}
  *		  superblock is written
  * @features	- enabled incompatible features
  */
-#[unsized_vstruct(u64s = u64s, entries = AnySbField)]
+#[unsized_vstruct(u64s = u64s, tail = start: [u64], entries = AnySbField)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Sb {
@@ -1269,9 +1266,6 @@ pub struct Sb {
     pub compat_hi: Le64,
 
     pub layout: SbLayout,
-
-    pub start: [Head<AnySbField>; 0],
-    pub _data: [Le64; 0],
 }
 
 impl Sb<Unvalidated> {
@@ -1703,11 +1697,9 @@ tagged_union! {
 macro_rules! jset_entry_keys {
     ($($name:ident),*) => { $(
         #[whole(tail = start: [u64], entries = AnyKey)]
-        #[repr(C)]
+        #[repr(C, align(8))]
         #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
-        pub struct $name {
-            pub start: [u64; 0],
-        }
+        pub struct $name {}
     )* };
 }
 jset_entry_keys!(jset_entry_btree_keys, jset_entry_btree_root, jset_entry_overwrite,
@@ -1873,7 +1865,7 @@ pub struct JsetEntryRewind {
  *
  * version is for on disk format changes.
  */
-#[unsized_vstruct(u64s = u64s, entries = JsetEntry)]
+#[unsized_vstruct(u64s = u64s, tail = start: [u64], entries = JsetEntry)]
 #[repr(C, align(8))]
 #[derive(Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Jset {
@@ -1894,9 +1886,6 @@ pub struct Jset {
 
     /* Sequence number of oldest dirty journal entry */
     pub last_seq: Le64,
-
-    pub start: [Head<JsetEntry>; 0],
-    pub _data: [u64; 0],
 }
 
 
@@ -1996,7 +1985,7 @@ pub fn levels() -> impl DoubleEndedIterator<Item = Level> + Clone {
  * On disk a btree node is a list/log of these; within each set the keys are
  * sorted
  */
-#[unsized_vstruct(u64s = u64s, entries = BkeyP)]
+#[unsized_vstruct(u64s = u64s, tail = start: [u64], entries = BkeyP)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Bset {
@@ -2015,8 +2004,6 @@ pub struct Bset {
     pub flags: BsetFlags,
     pub version: Le16<MetadataVersion>,
     u64s: Le16, /* count of d[] in u64s */
-
-    pub start: [Head<BkeyP>; 0],
 }
 
 /// Validated in place: its keys walked by offset - start.at() - and it
@@ -2049,7 +2036,7 @@ impl Bset<Unvalidated> {
 
         let bytes = self.as_bytes_mut();
         cast_plain_mut::<Head<Bset>>(bytes).expect("a bset's header").set_u64s(keys_bytes / 8);
-        from_bytes_mut(&mut bytes[..offset_of!(Head<Bset>, start) + keys_bytes]).expect("a bset, shorter")
+        from_bytes_mut(&mut bytes[..<Bset as Unsized>::TAIL + keys_bytes]).expect("a bset, shorter")
     }
 }
 

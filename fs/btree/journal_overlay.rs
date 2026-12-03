@@ -961,7 +961,7 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
                 let n = JournalKey::new(
                     JournalKeySrc { journal: JournalKeyJournalPos {
                         journal_seq_offset: (seq - fs.journal_entries_base_seq.get()) as u32,
-                        journal_offset: ((k.as_bytes().as_ptr() as usize - i.j._data.as_ptr() as usize)
+                        journal_offset: ((k.as_bytes().as_ptr() as usize - i.j.start.as_u64s().as_ptr() as usize)
                                          / size_of::<u64>()) as u32,
                     } },
                     JournalKeyId::new()

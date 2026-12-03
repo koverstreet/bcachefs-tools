@@ -283,8 +283,6 @@ pub struct AnyExtentEntry {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct BtreePtr {
     pub v: Val,
-
-    pub start: [u64; 0],
 }
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
@@ -301,7 +299,6 @@ pub struct BtreePtrV2 {
     #[members]
     pub flags: BtreePtrV2Flags,
     pub min_key: Bpos,
-    pub start: [u64; 0],
 }
 
 #[bitfield(Le16)]
@@ -317,8 +314,6 @@ pub struct BtreePtrV2Flags {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Extent {
     pub v: Val,
-
-    pub start: [u64; 0],
 }
 
 /* Maximum size (in u64s) a single pointer could be: */

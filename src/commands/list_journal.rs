@@ -356,9 +356,9 @@ fn print_one_entry(
     let mut ind = out.indent(journal_entry_indent(entry));
 
     if f.print_offset {
-        // Compute offset of entry._data relative to p.j._data
+        // Compute offset of entry._data relative to the jset's entries
         let entry_data = entry._data.as_ptr() as usize;
-        let jset_data = p.j._data.as_ptr() as usize;
+        let jset_data = p.j.start.as_u64s().as_ptr() as usize;
         let offset = (entry_data - jset_data) / 8;
         write!(ind, "{offset:4} ");
     }

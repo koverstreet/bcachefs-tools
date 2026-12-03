@@ -257,14 +257,12 @@ mod unsized_tests {
     use cstruct_macros::{unsized_vstruct, MaybeZeroable, Plain};
 
     /// A container of tents: 8 bytes of header, its u64s counting what follows.
-    #[unsized_vstruct(u64s = u64s, entries = Tent)]
-    #[repr(C)]
+    #[unsized_vstruct(u64s = u64s, tail = start: [u64], entries = Tent)]
+    #[repr(C, align(8))]
     #[derive(Default, MaybeZeroable, Plain)]
     pub struct Tcont {
         u64s:      Le32,
         pub tag:   u32,
-        pub start: [Head<Tent>; 0],
-        pub _data: [u64; 0],
     }
 
     /// An entry, its u64s counting itself, as a superblock field's does.
