@@ -111,7 +111,7 @@ impl<'a> Moving<'a> {
     /// extent puts what's bad to @found.
     pub fn move_extent(
         &self,
-        t:         &TransAttempt<'_, 'a>,
+        t:         &TransAttempt<'_, '_>,
         bucket:    Option<&BucketMoves>,
         opts:      &InodeOpts,
         data_opts: &DataUpdateOpts,
@@ -151,7 +151,7 @@ impl<'a> Moving<'a> {
         }
     }
 
-    fn move_btree_node(&self, t: &TransAttempt<'_, 'a>, opts: &InodeOpts, data_opts: &DataUpdateOpts,
+    fn move_btree_node(&self, t: &TransAttempt<'_, '_>, opts: &InodeOpts, data_opts: &DataUpdateOpts,
                        iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
         use crate::alloc::foreground::Watermark as wm;
         let fs = t.fs();
@@ -185,14 +185,14 @@ impl<'a> Moving<'a> {
 
 /// What a walk moves with: the context, the bucket each move holds a ref on,
 /// and the predicate, named for the data_update_pred trace.
-struct Mover<'a, 'p> {
-    moving: &'a Moving<'a>,
+struct Mover<'a, 'm, 'p> {
+    moving: &'a Moving<'m>,
     bucket: Option<&'a BucketMoves>,
     name:   &'a str,
     pred:   &'a mut Pred<'p>,
 }
 
-impl Mover<'_, '_> {
+impl Mover<'_, '_, '_> {
     /// @k moved, if it's data the predicate picks: its io options - cached
     /// across a walk in key order by @s - and reconcile options, committed
     /// first.
@@ -299,8 +299,8 @@ impl PhysWalk {
 }
 
 /// A phys walk under way.
-struct PhysWalker<'a, 'p> {
-    mover:        Mover<'a, 'p>,
+struct PhysWalker<'a, 'm, 'p> {
+    mover:        Mover<'a, 'm, 'p>,
     w:            &'a PhysWalk,
     /// The device, for a walk of a device's backpointers: it's audited
     ca:           Option<&'a Dev>,
@@ -312,7 +312,7 @@ struct PhysWalker<'a, 'p> {
     stripe_scrubbed: Option<Bpos>,
 }
 
-impl PhysWalker<'_, '_> {
+impl PhysWalker<'_, '_, '_> {
     /// The buckets up to @bucket audited.
     fn audit_to(&mut self, bucket: u64) {
         let Some(ca) = self.ca else { return };

@@ -25,7 +25,7 @@
 use crate::btree::bkey::BkeySC;
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeTrans};
-use crate::btree::trans::{__bch2_trans_get, TransGuard};
+use crate::btree::trans::TransGuard;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::bcachefs_ioctl::IoctlDataEventRet;
 use crate::btree::bbpos::Bbpos;
@@ -43,8 +43,6 @@ use crate::util::sleep::Sleep;
 use crate::util::gather::{Gather, GatherRef};
 use crate::util::turns::{Turn, Turns};
 use core::cell::Cell;
-use core::marker::PhantomData;
-use core::ptr::NonNull;
 use core::sync::atomic::{AtomicI32, AtomicI64};
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{MaybeZeroable, TypeInfo};
@@ -167,13 +165,13 @@ pub struct IoMark(u64);
  * drop asserts they have, then waits in_flight's refs out.
  */
 #[pin_data]
-pub struct MovingContext {
-    trans:          TransGuard<'static>,
+pub struct Moving<'a> {
+    trans:          TransGuard<'a>,
     wp:             WritePointSpecifier,
     wait_on_copygc: bool,
-    /* What it runs out of, whose stop its ratelimit() sees: a &'a Daemon */
-    daemon:         Option<NonNull<Daemon>>,
-    stats:          Cell<NonNull<MoveStats>>,
+    /* What it runs out of, whose stop its ratelimit() sees */
+    daemon:         Option<&'a Daemon>,
+    stats:          Cell<&'a MoveStats>,
 
     #[pin]
     shared:         MovingShared,
@@ -212,13 +210,7 @@ pub struct IoCounts {
 }
 
 /// Freed - once what's in flight is done - when it's dropped.
-pub struct MovingCtxt<'a> {
-    ctxt: MaybeRcuAlloc<MovingContext>,
-    life: PhantomData<(&'a Fs, &'a MoveStats, &'a Daemon)>,
-}
-
-#[repr(transparent)]
-pub struct Moving<'a>(MovingContext, PhantomData<(&'a Fs, &'a MoveStats, &'a Daemon)>);
+pub struct MovingCtxt<'a>(MaybeRcuAlloc<Moving<'a>>);
 
 /// IO in flight in a context, with a ref on its in_flight, which its teardown
 /// waits for: a read or a write at a time, counted in the context's read or
@@ -307,12 +299,12 @@ impl<'a> MovingCtxt<'a> {
         -> Result<MovingCtxt<'a>, BchError>
     {
         let runq = MaybeRcuAlloc::new(RunQueue::init())?;
-        let init = pin_init!(MovingContext {
-            trans:          unsafe { TransGuard::from_raw(__bch2_trans_get(fs, crate::trans_fn_idx!())) },
+        let init = pin_init!(Moving {
+            trans:          crate::btree_trans!(fs),
             wp,
             wait_on_copygc,
-            daemon:         daemon.map(NonNull::from),
-            stats:          Cell::new(NonNull::from(stats)),
+            daemon,
+            stats:          Cell::new(stats),
             shared <- pin_init!(MovingShared {
                 in_flight <- Gather::new(),
                 io:         Default::default(),
@@ -322,7 +314,7 @@ impl<'a> MovingCtxt<'a> {
                 done <- Turns::new(),
             }),
         }? BchError);
-        Ok(MovingCtxt { ctxt: MaybeRcuAlloc::new(init)?, life: PhantomData })
+        Ok(MovingCtxt(MaybeRcuAlloc::new(init)?))
     }
 }
 
@@ -330,8 +322,7 @@ impl<'a> core::ops::Deref for MovingCtxt<'a> {
     type Target = Moving<'a>;
 
     fn deref(&self) -> &Moving<'a> {
-        // SAFETY: ours, live and pinned until we're dropped
-        unsafe { &*core::ptr::from_ref::<MovingContext>(&self.ctxt).cast() }
+        &self.0
     }
 }
 
@@ -339,7 +330,7 @@ impl<'a> Moving<'a> {
     /// A read or write of @sectors, in flight in this context until the
     /// MovingIo's dropped.
     pub fn io_start(&self, write: bool, sectors: u32) -> MovingIo {
-        let shared = &self.0.shared;
+        let shared = &self.shared;
         // its ref keeps the context
         let mut io = MovingIo { ctxt: unsafe { BackRef::new(shared) }, counted: None,
                                 _ref: shared.in_flight.get_pinned() };
@@ -348,52 +339,51 @@ impl<'a> Moving<'a> {
     }
 
     pub fn trans(&self) -> &TransGuard<'a> {
-        &self.0.trans
+        &self.trans
     }
 
     /// Count moves from here on into @stats.
     pub fn set_stats(&self, stats: &'a MoveStats) {
         self.reap();
-        self.0.stats.set(NonNull::from(stats))
+        self.stats.set(stats)
     }
 
     pub fn stats(&self) -> &MoveStats {
-        unsafe { self.0.stats.get().as_ref() }
+        self.stats.get()
     }
 
     /// What its tasks have counted, taken into its stats.
     fn reap(&self) {
-        self.stats().take_from(&self.0.shared.stats)
+        self.stats().take_from(&self.shared.stats)
     }
 
     /// The daemon it runs out of, if it does.
     pub fn daemon(&self) -> Option<&'a Daemon> {
-        // SAFETY: from a &'a Daemon
-        self.0.daemon.map(|d| unsafe { d.as_ref() })
+        self.daemon
     }
 
     pub(crate) fn io(&self) -> &IoCounts {
-        &self.0.shared.io
+        &self.shared.io
     }
 
     pub(crate) fn write_point(&self) -> WritePointSpecifier {
-        self.0.wp
+        self.wp
     }
 
     /// Room for one more update, for update_issue().
     pub(crate) fn updates_reserve(&self) -> Result<(), AllocError> {
-        self.0.shared.turns.reserve()?;
-        self.0.shared.done.reserve()
+        self.shared.turns.reserve()?;
+        self.shared.done.reserve()
     }
 
     /// An update issued: its turn to write, and its turn to pass when it's done.
     pub(crate) fn update_issue(&self) -> (Turn<'_>, Turn<'_>) {
-        (self.0.shared.turns.take(), self.0.shared.done.take())
+        (self.shared.turns.take(), self.shared.done.take())
     }
 
     /// No update in flight.
     pub(crate) fn updates_idle(&self) -> bool {
-        self.0.shared.done.idle()
+        self.shared.done.idle()
     }
 
     /// Wait until fewer than the filesystem's limits are in flight - and, if
@@ -401,7 +391,7 @@ impl<'a> Moving<'a> {
     /// filesystem's going read-only, or its daemon's stopping.
     pub fn ratelimit(&self) -> Result<(), BchError> {
         let fs = self.trans().fs();
-        if self.0.wait_on_copygc && fs.copygc.running.get() {
+        if self.wait_on_copygc && fs.copygc.running.get() {
             self.flush_all();
             fs.copygc_wait_not_running(self.daemon());
         }
@@ -479,16 +469,16 @@ impl<'a> Moving<'a> {
     }
 
     pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
-        self.0.shared.runq.as_pin()
+        self.shared.runq.as_pin()
     }
 
     pub fn io_mark(&self) -> IoMark {
-        IoMark(self.0.shared.done.mark())
+        IoMark(self.shared.done.mark())
     }
 
     /// Whether everything issued before @mark has completed.
     pub fn io_done(&self, mark: IoMark) -> bool {
-        self.0.shared.done.passed(mark.0)
+        self.shared.done.passed(mark.0)
     }
 }
 
@@ -509,6 +499,6 @@ impl Drop for MovingCtxt<'_> {
 
         // Putting a transaction mid-restart is an unhandled restart, but a mover
         // can be told to exit before it's retried
-        BtreeTrans::abandon_restart(&self.ctxt.trans);
+        BtreeTrans::abandon_restart(&self.trans);
     }
 }

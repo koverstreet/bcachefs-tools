@@ -493,7 +493,7 @@ impl<'a, 'f> Walker<'a, 'f> {
         }
 
         let fs = t.fs();
-        ctxt.set_stats(&fs.reconcile.work_stats);
+        ctxt.set_stats(&ctxt.trans().fs().reconcile.work_stats);
 
         let opts = get_io_opts(t, Some(&mut self.s), k)?;
         update_reconcile_opts(t, Some(&mut self.s), &opts, iter, level, k,
