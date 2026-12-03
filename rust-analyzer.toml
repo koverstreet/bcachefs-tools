@@ -9,6 +9,10 @@ checkOnSave = false
 cfgs = ["kernel", "__KERNEL__"]
 
 # The check rust-analyzer still runs, for build scripts and proc macros at
-# startup: one rustc at a time.
+# startup - not again on every save of a proc macro's source, which is the
+# same whole-workspace check: one rustc at a time.
+[cargo.buildScripts]
+rebuildOnSave = false
+
 [cargo.extraEnv]
 CARGO_BUILD_JOBS = "1"
