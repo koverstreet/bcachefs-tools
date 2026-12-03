@@ -1243,7 +1243,7 @@ impl Fs {
             let Some(ca) = self.dev_rcu(e.dev.into(), &rcu) else { return true };
             if ca.alloc_wake_counter.load(Relaxed) as u32 != e.wake_counter_snapshot {
                 req.usage = ca.usage_read_fast();
-                if ca.free_buckets_at(&req.usage, req.watermark) > 1 || !ca.space_coming(&mark) {
+                if ca.free_buckets_at(&req.usage, req.watermark) > 1 || !ca.space_coming(&req.usage, &mark) {
                     return true;
                 }
                 self.copygc_wakeup();

@@ -89,10 +89,11 @@ impl Fs {
             }
             let Some(ca) = self.dev_rcu(i as u32, &rcu) else { continue };
 
-            let free = ca.free_buckets_at(&ca.usage_read_fast(), watermark);
+            let usage = ca.usage_read_fast();
+            let free = ca.free_buckets_at(&usage, watermark);
             if free != 0 {
                 ret.durability += if cached { 1 } else { ca.rw_durability() };
-            } else if ca.space_coming(&mark) {
+            } else if ca.space_coming(&usage, &mark) {
                 ret.space_coming = true;
                 self.copygc_wakeup();
             }

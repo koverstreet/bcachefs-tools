@@ -488,7 +488,7 @@ impl TransAttempt<'_, '_> {
             if avail == 0 && !(req.watermark as u32 > Watermark::normal as u32 &&
                                fs.recovery.runner.pass_done.get() <
                                RecoveryPass::check_allocations) {
-                space_coming = ca.space_coming(&fs.mark_lock().read());
+                space_coming = ca.space_coming(&req.usage, &fs.mark_lock().read());
                 if space_coming {
                     req.bits.set_space_coming(true);
                     fs.copygc_wakeup();

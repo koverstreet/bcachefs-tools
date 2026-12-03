@@ -3,6 +3,12 @@
 //! Room on a device: its free buckets at a watermark, what each watermark
 //! holds back, and whether more is coming.
 //!
+//! With none free, whether to wait is one question, space_coming(), for the
+//! allocator, data updates and stripe repair. It only answers - its callers
+//! may hold locks a kick can't be taken under - so a waiter kicks what's
+//! coming. Every bucket becoming free wakes freelist_events (alloc_wake()),
+//! which the allocator waits on; reconcile waits on a copygc run.
+//!
 //! Still inconsistent:
 //! - space_coming() is copygc alone, not discards, gc_gens or invalidation,
 //!   which bucket_alloc() kicks: for buckets about to come back, a write
@@ -52,8 +58,9 @@ impl Dev {
         (free.wrapping_sub(open.into()).wrapping_sub(self.buckets_reserved(watermark)) as i64).max(0) as u64
     }
 
-    /// Whether more free buckets are on their way here: copygc will run.
-    pub(crate) fn space_coming(&self, mark: &impl MarkHeld) -> bool {
+    /// With none free in @usage at a watermark, whether more buckets are on
+    /// their way here: copygc will run.
+    pub(crate) fn space_coming(&self, _usage: &DevUsage, mark: &impl MarkHeld) -> bool {
         copygc::can_make_progress(self, mark)
     }
 

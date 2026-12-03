@@ -280,8 +280,8 @@ fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Strip
     let all = *devs;
     for i in all.iter().filter(|&i| !carried.test(i)) {
         let usable = fs.dev_rcu(i as u32, &rcu).is_some_and(|ca| {
-            ca.free_buckets_at(&ca.usage_read_fast(), Watermark::normal) != 0 ||
-                ca.space_coming(&mark)
+            let usage = ca.usage_read_fast();
+            ca.free_buckets_at(&usage, Watermark::normal) != 0 || ca.space_coming(&usage, &mark)
         });
         if !usable {
             devs.clear(i);
