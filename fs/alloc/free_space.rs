@@ -4,10 +4,10 @@
 //! holds back, and whether more is coming.
 //!
 //! With none free, whether to wait is one question, space_coming(), for the
-//! allocator, data updates and stripe repair. It only answers - its callers
-//! may hold locks a kick can't be taken under - so a waiter kicks what's
-//! coming. Every bucket becoming free wakes freelist_events (alloc_wake()),
-//! which the allocator waits on; reconcile, on that or a copygc run's end.
+//! allocator, data updates and stripe repair; it wakes copygc, if that's
+//! what's coming. Every bucket becoming free wakes freelist_events
+//! (alloc_wake()), which the allocator waits on; reconcile, on that or a
+//! copygc run's end.
 //!
 //! Still inconsistent:
 //! - space_coming() is copygc alone, not discards, gc_gens or invalidation,
@@ -59,9 +59,13 @@ impl Dev {
     }
 
     /// With none free in @usage at a watermark, whether more buckets are on
-    /// their way here: copygc will run.
+    /// their way here: copygc will run - woken.
     pub(crate) fn space_coming(&self, _usage: &DevUsage, mark: &impl MarkHeld) -> bool {
-        copygc::can_make_progress(self, mark)
+        let copygc = copygc::can_make_progress(self, mark);
+        if copygc {
+            self.fs().copygc_wakeup();
+        }
+        copygc
     }
 
     /// The free buckets to keep ahead of discards: short of these, buckets

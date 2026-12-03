@@ -1246,7 +1246,6 @@ impl Fs {
                 if ca.free_buckets_at(&req.usage, req.watermark) > 1 || !ca.space_coming(&req.usage, &mark) {
                     return true;
                 }
-                self.copygc_wakeup();
                 if ca.discards_wanted(&req.usage) {
                     self.discards_await();
                 }

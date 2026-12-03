@@ -491,7 +491,6 @@ impl TransAttempt<'_, '_> {
                 space_coming = ca.space_coming(&req.usage, &fs.mark_lock().read());
                 if space_coming {
                     req.bits.set_space_coming(true);
-                    fs.copygc_wakeup();
                 }
 
                 fs.times.get(TimeStat::blocked_allocate as usize).track_event_change(true);

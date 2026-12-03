@@ -95,7 +95,6 @@ impl Fs {
                 ret.durability += if cached { 1 } else { ca.rw_durability() };
             } else if ca.space_coming(&usage, &mark) {
                 ret.space_coming = true;
-                self.copygc_wakeup();
             }
 
             if let Some(out) = trace.as_deref_mut() {
