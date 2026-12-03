@@ -45,7 +45,6 @@ use crate::data::nocow_locking::{self, NocowKind};
 use crate::data::ptrs::{brand, BkeyVPtrs, Ptrs, PtrsMut};
 use crate::fs::Fs;
 use crate::util::alloc::Flags;
-use crate::util::backref::BackRef;
 use crate::os::{bio::{Bio, BioInPlace, Pages}, kernel::unlikely};
 use crate::sb::members::DevRef;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, RegisterError, Registration};
@@ -123,8 +122,8 @@ pub struct DataUpdateKey {
 }
 
 /// What a data update's write reads of it, for its index update: the extent
-/// it rewrites - its btree and old key - what it does to it, and the moving
-/// context it's counted in.
+/// it rewrites - its btree and old key - what it does to it, and what it
+/// counts.
 #[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct DataUpdateIndex {
@@ -132,13 +131,8 @@ pub struct DataUpdateIndex {
     pub btree_id: Btree,
     pub k: BkeyBuf,
     pub opts: DataUpdateOpts,
-    pub ctxt: Option<BackRef<crate::data::moving::MovingContext>>,
     pub stats: MoveStats,
 }
-
-// borrowed by its write, on whatever thread that runs: @ctxt, its one
-// pointer, is to a moving context that outlives the update
-unsafe impl Sync for DataUpdateIndex {}
 
 #[pin_data]
 pub struct DataUpdate {
@@ -539,9 +533,6 @@ impl DataUpdate {
                 btree_id,
                 k:    BkeyBuf::from_key(k),
                 opts: data_opts,
-                // in flight in its context from here to exit(): the context's
-                // flush_all() waits for it before the context goes
-                ctxt: moving.map(|m| unsafe { BackRef::new(m.context()) }),
                 stats: MoveStats::default(),
             },
             read_done:     AtomicBool::new(false),

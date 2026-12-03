@@ -13,9 +13,9 @@
 //! order, and data written in order is laid out together: an update's Turn,
 //! taken as it's issued, passed once its write has started.
 //!
-//! A read leaves the context's read counts when its task sees it done, and is
-//! counted as a write once its write starts; in between, its done turn is
-//! what flush_all() waits on.
+//! An update's IO is in flight in the context from its issue till it's done:
+//! counted as a read till its task sees the read done, and as a write once its
+//! write starts; in between, its done turn is what flush_all() waits on.
 
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::{BtreeIter, TransAttempt}};
 use crate::c;
@@ -54,20 +54,20 @@ fn read_error_stats(u: &DataUpdate, read: &ReadDone, size: u32) {
     }
 }
 
-/// The body: reads, counted in the context as @read_io; then waits for @turn,
-/// then writes - nothing, if the read failed - and passes @done. @bucket is
-/// the update's ref on the moves off the bucket it's moving data off, until
-/// it's done. A journal scrub's update puts what it finds bad to @found.
-/// @runq is the context's run queue.
+/// The body: reads, counted in the context in @io, its IO there till it's
+/// done; then waits for @turn, then writes - nothing, if the read failed -
+/// and passes @done. @bucket is the update's ref on the moves off the bucket
+/// it's moving data off, until it's done. A journal scrub's update puts what
+/// it finds bad to @found. @runq is the context's run queue.
 #[args_stored_once]
-async fn run(mut u: Body<'_>, read_io: MovingIo, turn: Turn<'_>, done: Turn<'_>, bucket: Option<BucketMove>,
+async fn run(mut u: Body<'_>, mut io: MovingIo, turn: Turn<'_>, done: Turn<'_>, bucket: Option<BucketMove>,
              found: Option<BadRef>, runq: Resume<'_>) {
     let read = {
         let d = &mut *u;
         read_update(d.op.fs(), &mut d.rbio, d.index.k.as_ref(), d.index.btree_id, d.index.opts.read_flags,
                     d.index.opts.read_dev, runq).await
     };
-    drop(read_io);
+    io.end();
     u.read_done.store(true, Relaxed);
 
     turn.wait(runq).await;
@@ -75,12 +75,9 @@ async fn run(mut u: Body<'_>, read_io: MovingIo, turn: Turn<'_>, done: Turn<'_>,
     // already and the wait didn't move us - a read's retry ends where it ran
     requeue(runq).await;
 
-    let write_io = {
-        let moving = u.index.moving().expect("a mover's update has its context");
-        let size = u.index.k.as_ref().k().size;
-        read_error_stats(&u, &read, size);
-        moving.io_start(true, size)
-    };
+    let size = u.index.k.as_ref().k().size;
+    read_error_stats(&u, &read, size);
+    io.start(true, size);
     drop(turn);
     // A device the extent's on is offline: reconcile retrying the move can't
     // read it till that device is back, so it's parked till then. Not an IO
@@ -88,8 +85,8 @@ async fn run(mut u: Body<'_>, read_io: MovingIo, turn: Turn<'_>, done: Turn<'_>,
     let unreadable = u.index.opts.type_ == DataUpdateType::reconcile &&
         read.ret.is_err_and(|e| e.matches(Errcode::no_device_to_read_from));
     let ret = u.write(read, found.as_ref(), runq).await;
-    write_io.stats().take_from(&u.index.stats);
-    drop(write_io);
+    io.stats().take_from(&u.index.stats);
+    io.end();
 
     if unreadable {
         crate::data::update_index::no_device_to_read_from(&u);
@@ -106,11 +103,9 @@ async fn run(mut u: Body<'_>, read_io: MovingIo, turn: Turn<'_>, done: Turn<'_>,
     };
     // done once exit() has its nocow locks gone, as what waits for those waits
     // for the context's updates to be done
-    let ctxt = u.index.ctxt.take();
     u.exit(ret);
-    let moving = Moving::of(ctxt.as_deref().expect("a mover's update has its context"));
     drop(done);
-    moving.wake();
+    drop(io);
     drop(bucket);
 }
 
@@ -138,11 +133,11 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
     let (turn, done) = moving.update_issue();
 
     let size = BkeySC::from(u.index.k.as_ref()).k.size;
-    let read_io = moving.io_start(false, size);
+    let io = moving.io_start(false, size);
     let bucket = bucket.map(BucketMoves::get_pinned);
     let runq = Resume::run_queue(moving.runq());
 
-    u.start(|b| run(b, read_io, turn, done, bucket, found, runq));
+    u.start(|b| run(b, io, turn, done, bucket, found, runq));
 
     moving.stats().keys_moved.fetch_add(1, Relaxed);
     moving.stats().sectors_moved.fetch_add(size.into(), Relaxed);

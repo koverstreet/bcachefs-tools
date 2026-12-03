@@ -29,7 +29,7 @@ use crate::btree::trans::{__bch2_trans_get, TransGuard};
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::bcachefs_ioctl::IoctlDataEventRet;
 use crate::btree::bbpos::Bbpos;
-use crate::data::{ptrs::BtreePtrs, update::DataUpdateIndex};
+use crate::data::ptrs::BtreePtrs;
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, DataType};
 use crate::fs::{Fs, FsFlag};
@@ -189,7 +189,7 @@ struct MovingShared {
 
     /*
      * Its updates' tasks, run in its waits - data/moving_update.rs - whose
-     * EventCount every completion wakes: Moving::wake()
+     * EventCount every completion wakes: a MovingIo's end() and drop
      */
     runq:           MaybeRcuAlloc<RunQueue>,
     /* What its tasks count, taken into its stats in its waits */
@@ -220,18 +220,23 @@ pub struct MovingCtxt<'a> {
 #[repr(transparent)]
 pub struct Moving<'a>(MovingContext, PhantomData<(&'a Fs, &'a MoveStats, &'a Daemon)>);
 
-/// A read or a write in flight: counted in the context's read or write
-/// counts, which ratelimit() throttles on and flush_all() waits out, with a
-/// ref on the context's in_flight, which its teardown waits for. Dropping it
-/// ends the IO: it gives the counts back, wakes the context's waiters, and
-/// puts the ref.
+/// IO in flight in a context, with a ref on its in_flight, which its teardown
+/// waits for: a read or a write at a time, counted in the context's read or
+/// write counts, which ratelimit() throttles on and flush_all() waits out.
+/// Dropping it gives the counts back, wakes the context's waiters, and puts
+/// the ref.
 #[must_use = "the IO is done as soon as it's dropped"]
 pub struct MovingIo {
     ctxt:    BackRef<MovingShared>,
-    write:   bool,
-    sectors: u32,
+    counted: Option<IoCount>,
     /// Dropped last: once it's put, the context may be gone
     _ref:    GatherRef<'static, (), waiter::Sync>,
+}
+
+#[derive(Clone, Copy)]
+struct IoCount {
+    write:   bool,
+    sectors: u32,
 }
 
 /// A bucket's moves, as copygc evacuates it: each holds a ref till its update's
@@ -241,8 +246,34 @@ pub(crate) type BucketMoves = Gather<(), waiter::Sync>;
 /// A move's ref on its bucket's BucketMoves.
 pub(crate) type BucketMove = GatherRef<'static, (), waiter::Sync>;
 
-fn io_counts(io: &IoCounts, write: bool) -> (&AtomicI32, &AtomicI32) {
-    if write { (&io.write_sectors, &io.write_ios) } else { (&io.read_sectors, &io.read_ios) }
+impl IoCount {
+    fn add(self, io: &IoCounts, n: i32) {
+        let (sectors, ios) = if self.write {
+            (&io.write_sectors, &io.write_ios)
+        } else {
+            (&io.read_sectors, &io.read_ios)
+        };
+        sectors.fetch_add(n * self.sectors as i32, Relaxed);
+        ios.fetch_add(n, Relaxed);
+    }
+}
+
+impl MovingIo {
+    /// Its read or write done, still in flight in the context.
+    pub fn end(&mut self) {
+        if let Some(c) = self.counted.take() {
+            c.add(&self.ctxt.io, -1);
+            self.ctxt.wake();
+        }
+    }
+
+    /// A read or write of @sectors, ending the one it was.
+    pub fn start(&mut self, write: bool, sectors: u32) {
+        self.end();
+        let c = IoCount { write, sectors };
+        c.add(&self.ctxt.io, 1);
+        self.counted = Some(c);
+    }
 }
 
 impl MovingIo {
@@ -254,9 +285,9 @@ impl MovingIo {
 
 impl Drop for MovingIo {
     fn drop(&mut self) {
-        let (sectors, ios) = io_counts(&self.ctxt.io, self.write);
-        sectors.fetch_sub(self.sectors as i32, Relaxed);
-        ios.fetch_sub(1, Relaxed);
+        if let Some(c) = self.counted {
+            c.add(&self.ctxt.io, -1);
+        }
         self.ctxt.wake();
     }
 }
@@ -305,27 +336,15 @@ impl<'a> core::ops::Deref for MovingCtxt<'a> {
 }
 
 impl<'a> Moving<'a> {
-    /// Moving through @ctxt, for as long as it's borrowed: its filesystem
-    /// and stats outlive it.
-    pub(crate) fn of(ctxt: &'a MovingContext) -> &'a Self {
-        // repr(transparent) over it
-        unsafe { &*core::ptr::from_ref(ctxt).cast() }
-    }
-
-    /// For a data update's BackRef to the context it's in flight in.
-    pub(crate) fn context(&self) -> &MovingContext {
-        &self.0
-    }
-
     /// A read or write of @sectors, in flight in this context until the
     /// MovingIo's dropped.
     pub fn io_start(&self, write: bool, sectors: u32) -> MovingIo {
-        let (s, ios) = io_counts(self.io(), write);
-        s.fetch_add(sectors as i32, Relaxed);
-        ios.fetch_add(1, Relaxed);
         let shared = &self.0.shared;
         // its ref keeps the context
-        MovingIo { ctxt: unsafe { BackRef::new(shared) }, write, sectors, _ref: shared.in_flight.get_pinned() }
+        let mut io = MovingIo { ctxt: unsafe { BackRef::new(shared) }, counted: None,
+                                _ref: shared.in_flight.get_pinned() };
+        io.start(write, sectors);
+        io
     }
 
     pub fn trans(&self) -> &TransGuard<'a> {
@@ -375,10 +394,6 @@ impl<'a> Moving<'a> {
     /// No update in flight.
     pub(crate) fn updates_idle(&self) -> bool {
         self.0.shared.done.idle()
-    }
-
-    pub(crate) fn wake(&self) {
-        self.0.shared.wake()
     }
 
     /// Wait until fewer than the filesystem's limits are in flight - and, if
@@ -474,13 +489,6 @@ impl<'a> Moving<'a> {
     /// Whether everything issued before @mark has completed.
     pub fn io_done(&self, mark: IoMark) -> bool {
         self.0.shared.done.passed(mark.0)
-    }
-}
-
-impl DataUpdateIndex {
-    /// The moving context the update is in flight in, if it's a mover's.
-    pub(crate) fn moving(&self) -> Option<&Moving<'_>> {
-        self.ctxt.as_deref().map(Moving::of)
     }
 }
 
