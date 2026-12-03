@@ -782,11 +782,7 @@ impl Fs {
     /// Going read-only, with free space short on a device with buckets waiting
     /// for discard: discard them now, before the allocator stops.
     pub fn do_discards_going_ro(&self) {
-        let must = self.rw_devs_rcu(&read_lock()).any(|ca| {
-            let u = ca.usage_read_fast();
-            u.buckets[DataType::free] < ca.discard_free_target() &&
-            u.buckets[DataType::need_discard] != 0
-        });
+        let must = self.rw_devs_rcu(&read_lock()).any(|ca| ca.discards_wanted(&ca.usage_read_fast()));
         if must {
             do_discards(self);
         }

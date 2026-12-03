@@ -70,6 +70,14 @@ impl Dev {
         self.buckets_reserved(Watermark::stripe) * 4
     }
 
+    /// Whether, by @usage, it has buckets waiting on discard and is short of
+    /// discard_free_target(): where the journal rewind buffer holds none of
+    /// them back (calculate_discard_sectors_to_release()).
+    pub fn discards_wanted(&self, usage: &DevUsage) -> bool {
+        usage.buckets[DataType::need_discard] != 0 &&
+            usage.buckets[DataType::free] < self.discard_free_target()
+    }
+
     /// How many buckets it should invalidate: what it's short of a 32nd of
     /// its buckets free past what's held back - at most its cached buckets.
     ///
