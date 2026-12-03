@@ -192,7 +192,8 @@ pub struct JournalBufBits {
     write_done:                 bool,
     empty:                      bool,
     has_overwrites:             bool,
-    __pad:                      u9,
+    flush_only:                 bool,
+    __pad:                      u8,
 }
 
 /* A journal buf's, j->lock's */
@@ -1450,6 +1451,11 @@ impl Journal {
         /* did we promise the allocator this write wouldn't be a commit? */
         if w.must_not_flush() {
             return false;
+        }
+
+        /* opened into room only a flush may write - never demoted: */
+        if g.get_of(&w.bits).flush_only() {
+            return true;
         }
 
         /* does journal reclaim need a flush? */

@@ -388,6 +388,7 @@ pub struct JournalRewindRange {
 #[derive(MaybeZeroable, Init)]
 pub struct JournalLocked {
     pub cur_entry_sectors: u32,
+    pub cur_entry_sectors_noflush: u32,
     pub cur_entry_offset_if_blocked: u32,
     pub flushes_outstanding: u32,
 
@@ -922,6 +923,7 @@ impl Journal {
         prt!(out, "flags:\t");
         for (set, name) in [(b.separate_flush(),             "separate_flush "),
                             (b.need_flush_to_write_buffer(), "need_flush_to_write_buffer "),
+                            (b.flush_only(),                 "flush_only "),
                             (b.write_started(),              "write_started "),
                             (b.write_allocated(),            "write_allocated "),
                             (b.write_done(),                 "write_done")] {
@@ -1414,7 +1416,8 @@ impl Journal {
         *g.get_mut_of(&buf.u64s_reserved) = self.lock.entry_u64s_reserved.get();
         *g.get_mut_of(&buf.bits) = JournalBufBits::new()
             .with_need_flush_to_write_buffer(true)
-            .with_has_overwrites(has_overwrites);
+            .with_has_overwrites(has_overwrites)
+            .with_flush_only(sectors > g.cur_entry_sectors_noflush);
 
         *g.get_mut_of(&buf.key) = JournalKey::empty();
 
@@ -2075,7 +2078,7 @@ impl Journal {
 
     /*
      * Ask the journal not to issue any flushes in the range [start, end) - false
-     * if it can't: one's been flushed
+     * if it can't: one's been flushed, or must be (flush_only)
      */
     pub fn noflush_seq(&self, start: u64, end: u64) -> bool {
         let fs = self.fs();
@@ -2105,8 +2108,10 @@ impl Journal {
          * flushed_seq_ondisk would be past it:
          */
         let in_flight = self.in_flight.locked(&g);
-        (start.max(in_flight.front_idx())..end)
-            .all(|seq| in_flight.get(seq).expect("noflush of a seq not in flight").try_noflush())
+        (start.max(in_flight.front_idx())..end).all(|seq| {
+            let buf = in_flight.get(seq).expect("noflush of a seq not in flight");
+            !g.get_of(&buf.bits).flush_only() && buf.try_noflush()
+        })
     }
 
     /*
@@ -2343,6 +2348,7 @@ impl Journal {
         prt!(out, "blocked:\t{}\n",                     self.lock.blocked.get());
         prt!(out, "flush_wait:\t{}\n",                  u32::from(self.flush_waiting()));
         prt!(out, "current entry sectors:\t{}\n",       g.cur_entry_sectors);
+        prt!(out, "noflush entry sectors:\t{}\n",       g.cur_entry_sectors_noflush);
         prt!(out, "current entry error:\t{}\n",         crate::errcode::display_or(self.lock.cur_entry_error.load(), "(No error)"));
         prt!(out, "current entry:\t");
 

@@ -374,6 +374,12 @@ impl Journal {
         self.set_watermark(g);
 
         g.cur_entry_sectors = g.space[journal_space_discarded as usize].next_entry;
+        /*
+         * Without the last buckets, which are kept for a write that frees
+         * others (available()): bigger entries open flush_only.
+         */
+        g.cur_entry_sectors_noflush =
+            self.space_available_from(g, nr_devs_want, journal_space_discarded, 0).next_entry;
         let cur_entry_error = (g.cur_entry_sectors == 0).then(|| fs.err(Errcode::journal_full));
         g.published().cur_entry_error.store(cur_entry_error);
 
