@@ -14,7 +14,7 @@ use crate::locking::{six::SixLockInitFlags, MemallocFlags};
 use crate::os::{bio::MapBuf, kernel::{account_reclaimed, is_vmalloc_addr}};
 use crate::util::alloc::{flags, kv_layout, AllocError, AllocGfp, AllocTag, Allocator, Box, Flags, Global,
     IoAligned, KVmalloc, Vmalloc, WithFlags};
-use crate::util::maybe_rcu_alloc::RcuFreeing;
+use crate::util::maybe_rcu_alloc::{ByAddr, RcuFreeing};
 use crate::util::mempool::Mempool;
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 use cstruct_macros::MaybeZeroable;
@@ -340,7 +340,7 @@ pub(crate) fn node_mem_alloc(fs: &Fs) -> Option<OwnedNode> {
 /// walks bc->nodes, which could still find it: the cache's are only freed at
 /// exit.
 pub unsafe fn node_mem_free(b: NonNull<BtreeNode>) {
-    unsafe { <BtreeNode as RcuFreeing>::free(b, &Global) }
+    unsafe { <BtreeNode as RcuFreeing>::free::<_, ByAddr>(b, &Global) }
 }
 
 /// @b's buffer swapped, @old for @new: the cache counts the vmalloc'd of its

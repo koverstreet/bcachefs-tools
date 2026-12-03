@@ -10,7 +10,7 @@
 
 use core::alloc::Layout;
 use core::marker::PhantomData;
-use core::mem::{offset_of, ManuallyDrop};
+use core::mem::ManuallyDrop;
 use core::ops::Deref;
 use core::pin::Pin;
 use core::ptr::NonNull;
@@ -120,16 +120,51 @@ impl<T, A: Alloc> Deref for MaybeRcuAlloc<T, A> {
 
 impl<T, A: Alloc> Drop for MaybeRcuAlloc<T, A> {
     fn drop(&mut self) {
-        unsafe { <T as RcuFreeing>::free(self.p, &stateless::<A>()) }
+        unsafe { <T as RcuFreeing>::free::<_, ByAddr>(self.p, &stateless::<A>()) }
     }
 }
 
 // ── Freeing ──────────────────────────────────────────────────────────────
 
-/// The head a free uses: T's own, or one put before it - a Headed<T, H>, or a
-/// DST's maker's allocation at layout_of() - which is then the allocation's
-/// start. A DST isn't reached from a head before it: how far past the head it
-/// is goes by its alignment, which only a reference to it says.
+/// How a free gets back to what it frees from its address - a head's, from a
+/// callback: as its owner's pointer to it does.
+pub trait Reach<T: ?Sized> {
+    /// T's alignment: how far past a head before it a T is.
+    const ALIGN: usize;
+    /// Whether reach() reads the T - which, dropped, it mustn't.
+    const READS: bool;
+
+    /// # Safety
+    /// @p is a T's address, the T still there if READS.
+    unsafe fn reach(p: NonNull<()>) -> NonNull<T>;
+}
+
+/// A sized T's address is all of it: MaybeRcuAlloc's, a box's.
+pub enum ByAddr {}
+
+impl<T> Reach<T> for ByAddr {
+    const ALIGN: usize = align_of::<T>();
+    const READS: bool = false;
+
+    unsafe fn reach(p: NonNull<()>) -> NonNull<T> {
+        p.cast()
+    }
+}
+
+/// A thin pointer to a SelfSized T, which says how long it is: ThinBox's.
+pub enum ByThin {}
+
+impl<T: ?Sized + SelfSized> Reach<T> for ByThin {
+    const ALIGN: usize = T::ALIGN;
+    const READS: bool = true;
+
+    unsafe fn reach(p: NonNull<()>) -> NonNull<T> {
+        unsafe { NonNull::new_unchecked(T::from_thin(p.as_ptr()).cast_mut()) }
+    }
+}
+
+/// The head a free uses: T's own, or one put before it - the allocation's
+/// start, T past it at its alignment.
 trait RcuHeadAt<H: HeadKind> {
     fn alloc<A: AllocGfp, E: From<AllocError>>(init: impl PinInit<Self, E>, gfp: Flags) -> Result<NonNull<Self>, E>
     where
@@ -138,19 +173,16 @@ trait RcuHeadAt<H: HeadKind> {
     /// The allocation a value laid out as @value is in, and its offset there.
     fn layout_of(value: Layout) -> Result<(Layout, usize), AllocError>;
 
-    /// The head, in the allocation @f has.
-    fn head<A: Alloc>(f: &Freeing<Self, H, A>) -> NonNull<H>;
+    /// The head, in the allocation @p is in.
+    fn head(p: NonNull<Self>) -> NonNull<H>;
 
     /// # Safety
     /// @h is head()'s, of a Freeing given up as it.
-    unsafe fn of_head(h: NonNull<H>) -> NonNull<Self>;
-
-    /// The memory alone: what's in it dropped already, or never to be.
-    fn free_mem<A: Alloc>(f: Freeing<Self, H, A>);
+    unsafe fn of_head<R: Reach<Self>>(h: NonNull<H>) -> NonNull<Self>;
 
     /// free_mem(), a grace period on, RCU readers using it till then: by
     /// kvfree_rcu(), batched, if kvfree() frees A's memory, else a callback.
-    fn free_mem_rcu<A: Alloc>(f: Freeing<Self, H, A>);
+    fn free_mem_rcu<A: Alloc, R: Reach<Self>>(f: Freeing<Self, H, A, R>);
 }
 
 #[repr(C)]
@@ -159,8 +191,11 @@ struct Headed<T, H> {
     value: T,
 }
 
-impl<T, H: HeadKind> RcuHeadAt<H> for T {
-    default fn alloc<A: AllocGfp, E: From<AllocError>>(init: impl PinInit<T, E>, gfp: Flags) -> Result<NonNull<T>, E> {
+impl<T: ?Sized, H: HeadKind> RcuHeadAt<H> for T {
+    default fn alloc<A: AllocGfp, E: From<AllocError>>(init: impl PinInit<T, E>, gfp: Flags) -> Result<NonNull<T>, E>
+    where
+        T: Sized,
+    {
         let init = unsafe { pin_init_from_closure(move |slot: *mut Headed<T, H>| init_at(init, &raw mut (*slot).value)) };
         let p = alloc_at::<Headed<T, H>, A, E>(init, gfp)?;
         Ok(unsafe { NonNull::new_unchecked(&raw mut (*p.as_ptr()).value) })
@@ -170,31 +205,33 @@ impl<T, H: HeadKind> RcuHeadAt<H> for T {
         head_before(Layout::new::<H>(), value)
     }
 
-    default fn head<A: Alloc>(f: &Freeing<T, H, A>) -> NonNull<H> {
-        // the allocation's start, a Headed<T, H>
-        unsafe { f.0.byte_sub(offset_of!(Headed<T, H>, value)).cast() }
+    default fn head(p: NonNull<T>) -> NonNull<H> {
+        allocation::<T, H>(p).0.cast()
     }
 
-    default unsafe fn of_head(h: NonNull<H>) -> NonNull<T> {
-        unsafe { h.byte_add(offset_of!(Headed<T, H>, value)).cast() }
+    default unsafe fn of_head<R: Reach<T>>(h: NonNull<H>) -> NonNull<T> {
+        // where layout_of() puts it, past the head: by its alignment alone
+        let (_, at) = head_before(Layout::new::<H>(), Layout::from_size_align(0, R::ALIGN).expect("an alignment"))
+            .expect("a head's layout");
+        unsafe { R::reach(h.byte_add(at).cast()) }
     }
 
-    default fn free_mem<A: Alloc>(f: Freeing<T, H, A>) {
-        let head = <T as RcuHeadAt<H>>::head(&f).cast();
-        unsafe { stateless::<A>().deallocate(head, Layout::new::<Headed<T, H>>()) }
-    }
-
-    default fn free_mem_rcu<A: Alloc>(f: Freeing<T, H, A>) {
+    /// By kvfree_rcu() of the head before it, the allocation's start, if
+    /// kvfree() frees A's memory.
+    default fn free_mem_rcu<A: Alloc, R: Reach<T>>(f: Freeing<T, H, A, R>) {
         if A::KVFREE {
-            let h = <T as RcuHeadAt<H>>::head(&f);
-            return unsafe { kvfree_rcu::<H>(h.cast(), Layout::new::<Headed<T, H>>()) };
+            let (base, layout) = allocation::<T, H>(f.0);
+            return unsafe { kvfree_rcu::<H>(base, layout) };
         }
-        GraceDomain::RCU.call(f, Freeing::free_mem);
+        f.free_mem_later();
     }
 }
 
-impl<T: HasRcuHead, H: HeadKind> RcuHeadAt<H> for T {
-    fn alloc<A: AllocGfp, E: From<AllocError>>(init: impl PinInit<T, E>, gfp: Flags) -> Result<NonNull<T>, E> {
+impl<T: ?Sized + HasRcuHead, H: HeadKind> RcuHeadAt<H> for T {
+    fn alloc<A: AllocGfp, E: From<AllocError>>(init: impl PinInit<T, E>, gfp: Flags) -> Result<NonNull<T>, E>
+    where
+        T: Sized,
+    {
         const { assert!(!H::WORK || T::WORK, "an RcuDropWorkMember's head is an RcuWorkHead, with room for the work") };
         alloc_at::<T, A, E>(init, gfp)
     }
@@ -203,85 +240,29 @@ impl<T: HasRcuHead, H: HeadKind> RcuHeadAt<H> for T {
         Ok((value, 0))
     }
 
-    fn head<A: Alloc>(f: &Freeing<T, H, A>) -> NonNull<H> {
-        unsafe { f.0.byte_add(T::HEAD).cast() }
+    fn head(p: NonNull<T>) -> NonNull<H> {
+        unsafe { p.byte_add(T::HEAD).cast() }
     }
 
-    unsafe fn of_head(h: NonNull<H>) -> NonNull<T> {
-        unsafe { h.byte_sub(T::HEAD).cast() }
+    unsafe fn of_head<R: Reach<T>>(h: NonNull<H>) -> NonNull<T> {
+        unsafe { R::reach(h.byte_sub(T::HEAD).cast()) }
     }
 
-    fn free_mem<A: Alloc>(f: Freeing<T, H, A>) {
-        unsafe { stateless::<A>().deallocate(f.0.cast(), Layout::new::<T>()) }
-    }
-
-    fn free_mem_rcu<A: Alloc>(f: Freeing<T, H, A>) {
-        own_head_free_mem_rcu(f)
-    }
-}
-
-// A DST's head is its own or before it, in the allocation its maker made at
-// layout_of(): what reaches it from its head is from_thin(), and it's sized by
-// its reference.
-impl<T: ?Sized + SelfSized, H: HeadKind> RcuHeadAt<H> for T {
-    default fn alloc<A: AllocGfp, E: From<AllocError>>(_: impl PinInit<T, E>, _: Flags) -> Result<NonNull<T>, E>
-    where
-        T: Sized,
-    {
-        unreachable!("SelfSized is never Sized")
-    }
-
-    default fn layout_of(value: Layout) -> Result<(Layout, usize), AllocError> {
-        head_before(Layout::new::<H>(), value)
-    }
-
-    default fn head<A: Alloc>(f: &Freeing<T, H, A>) -> NonNull<H> {
-        allocation::<T, H>(f.0).0.cast()
-    }
-
-    default unsafe fn of_head(_: NonNull<H>) -> NonNull<T> {
-        let () = NoHead::<T>::ERR;
-        unreachable!()
-    }
-
-    default fn free_mem<A: Alloc>(f: Freeing<T, H, A>) {
-        let (base, layout) = allocation::<T, H>(f.0);
-        unsafe { stateless::<A>().deallocate(base, layout) }
-    }
-
-    /// By kvfree_rcu() of the head before it, the allocation's start: no
-    /// callback, which would have to reach it from its head.
-    default fn free_mem_rcu<A: Alloc>(f: Freeing<T, H, A>) {
-        const { assert!(A::KVFREE, "a DST freed a grace period on with no rcu_head of its own: by kvfree_rcu(), \
-                                    and kvfree() doesn't free its allocator's memory") };
-        let (base, layout) = allocation::<T, H>(f.0);
-        unsafe { kvfree_rcu::<H>(base, layout) }
-    }
-}
-
-impl<T: ?Sized + SelfSized + HasRcuHead, H: HeadKind> RcuHeadAt<H> for T {
-    fn layout_of(value: Layout) -> Result<(Layout, usize), AllocError> {
-        Ok((value, 0))
-    }
-
-    fn head<A: Alloc>(f: &Freeing<T, H, A>) -> NonNull<H> {
-        unsafe { f.0.byte_add(T::HEAD).cast() }
-    }
-
-    unsafe fn of_head(h: NonNull<H>) -> NonNull<T> {
-        unsafe { NonNull::new_unchecked(T::from_thin(h.byte_sub(T::HEAD).as_ptr().cast()).cast_mut()) }
-    }
-
-    fn free_mem_rcu<A: Alloc>(f: Freeing<T, H, A>) {
-        own_head_free_mem_rcu(f)
+    /// By kvfree_rcu() of T, batched, if kvfree() frees A's memory.
+    fn free_mem_rcu<A: Alloc, R: Reach<T>>(f: Freeing<T, H, A, R>) {
+        if A::KVFREE {
+            let (base, layout) = allocation::<T, H>(f.0);
+            return unsafe { kvfree_rcu::<T>(base, layout) };
+        }
+        f.free_mem_later();
     }
 }
 
 struct NoHead<T: ?Sized>(PhantomData<T>);
 
 impl<T: ?Sized> NoHead<T> {
-    const ERR: () = panic!("freed a grace period on with no room for a head before it - a DST dropped by the callback, \
-                            or a box's T: it needs an rcu_head of its own");
+    const ERR: () = panic!("freed a grace period on with no room for a head before it - a box's T: it needs an \
+                            rcu_head of its own");
 }
 
 /// A build error for a T freed a grace period on - !FreeAnytime - with no head
@@ -332,16 +313,6 @@ fn allocation<T: ?Sized + RcuHeadAt<H>, H: HeadKind>(p: NonNull<T>) -> (NonNull<
     (unsafe { p.cast::<u8>().byte_sub(offset) }, layout)
 }
 
-/// free_mem_rcu() by T's own head: kvfree_rcu() of T, batched, if kvfree()
-/// frees A's memory.
-fn own_head_free_mem_rcu<T: ?Sized + HasRcuHead + RcuHeadAt<H>, H: HeadKind, A: Alloc>(f: Freeing<T, H, A>) {
-    if A::KVFREE {
-        let (base, layout) = allocation::<T, H>(f.0);
-        return unsafe { kvfree_rcu::<T>(base, layout) };
-    }
-    GraceDomain::RCU.call(f, Freeing::free_mem);
-}
-
 /// From the most a free has to wait for to the least: dropped after a grace
 /// period on the free queue; dropped after one in the RCU callback; dropped
 /// at once, its memory freed after one; freed at once.
@@ -362,11 +333,14 @@ pub trait RcuFreeing {
     /// with_alloc_layout() has it; what waits out readers, to stateless() or
     /// kvfree_rcu(), none of @a's state kept till then.
     ///
+    /// A callback reaches it back from its head as @R says: its owner's
+    /// pointer's - ByAddr, ByThin.
+    ///
     /// # Safety
     /// @p is @a's: alloc()'s, or a DST's at layout_of() of its value's layout
     /// with @a's - with_alloc_layout()'s. Nothing but RCU readers uses it
     /// after.
-    unsafe fn free<A: Alloc>(p: NonNull<Self>, a: &A);
+    unsafe fn free<A: Alloc, R: Reach<Self>>(p: NonNull<Self>, a: &A);
 
     /// Whether it's dropped at its free, nothing readers reach going with it,
     /// or after a grace period.
@@ -390,10 +364,10 @@ impl<T: ?Sized + RcuHeadAt<RcuHead> + RcuHeadAt<RcuWorkHead>> RcuFreeing for T {
         <T as RcuHeadAt<RcuWorkHead>>::layout_of(value)
     }
 
-    default unsafe fn free<A: Alloc>(p: NonNull<T>, _: &A) {
+    default unsafe fn free<A: Alloc, R: Reach<T>>(p: NonNull<T>, _: &A) {
         <T as Detach>::detach(unsafe { p.as_ref() });
         PENDING.fetch_add(1, Relaxed);
-        GraceDomain::RCU.call(unsafe { Freeing::<T, RcuWorkHead, A>::new(p) }, Freeing::queue);
+        GraceDomain::RCU.call(unsafe { Freeing::<T, RcuWorkHead, A, R>::new(p) }, Freeing::queue);
     }
 
     default fn drops_at_free() -> bool {
@@ -419,9 +393,9 @@ impl<T: ?Sized + RcuHeadAt<RcuHead> + RcuHeadAt<RcuWorkHead> + DropAtomic> RcuFr
         <T as RcuHeadAt<RcuHead>>::layout_of(value)
     }
 
-    default unsafe fn free<A: Alloc>(p: NonNull<T>, _: &A) {
+    default unsafe fn free<A: Alloc, R: Reach<T>>(p: NonNull<T>, _: &A) {
         <T as Detach>::detach(unsafe { p.as_ref() });
-        GraceDomain::RCU.call(unsafe { Freeing::<T, RcuHead, A>::new(p) }, Freeing::drop_free);
+        GraceDomain::RCU.call(unsafe { Freeing::<T, RcuHead, A, R>::new(p) }, Freeing::drop_free);
     }
 
     default fn drops_at_free() -> bool {
@@ -448,9 +422,9 @@ impl<T: ?Sized + RcuHeadAt<RcuHead> + RcuHeadAt<RcuWorkHead> + DropAtomic + Drop
     }
 
     /// No detach: its drop takes it out of readers' way.
-    default unsafe fn free<A: Alloc>(p: NonNull<T>, _: &A) {
+    default unsafe fn free<A: Alloc, R: Reach<T>>(p: NonNull<T>, _: &A) {
         unsafe { core::ptr::drop_in_place(p.as_ptr()) };
-        <T as RcuHeadAt<RcuHead>>::free_mem_rcu(unsafe { Freeing::<T, RcuHead, A>::new(p) });
+        <T as RcuHeadAt<RcuHead>>::free_mem_rcu(unsafe { Freeing::<T, RcuHead, A, R>::new(p) });
     }
 
     default fn drops_at_free() -> bool {
@@ -478,7 +452,7 @@ impl<T: ?Sized + RcuHeadAt<RcuHead> + RcuHeadAt<RcuWorkHead> + DropAtomic + Drop
         Ok((value, 0))
     }
 
-    unsafe fn free<A: Alloc>(p: NonNull<T>, a: &A) {
+    unsafe fn free<A: Alloc, R: Reach<T>>(p: NonNull<T>, a: &A) {
         unsafe {
             let (layout, off) = with_alloc_layout::<A>(Layout::for_value(p.as_ref())).expect("a T's layout, with its allocator");
             core::ptr::drop_in_place(p.as_ptr());
@@ -518,25 +492,25 @@ pub fn free_exit(_: &Quiesced<'_>) {
 }
 
 /// An alloc::<A>()'s, out of readers' reach and its free begun: given up to a
-/// grace period at its head, H.
-struct Freeing<T: ?Sized, H: HeadKind, A: Alloc>(NonNull<T>, PhantomData<(H, A)>);
+/// grace period at its head, H, and reached back from it as R says.
+struct Freeing<T: ?Sized, H: HeadKind, A: Alloc, R>(NonNull<T>, PhantomData<(H, A, R)>);
 
 // memory, and what's in it dropped on whichever thread its callback runs:
 // RcuFreeing's impls hold T to what may be
-unsafe impl<T: ?Sized, H: HeadKind, A: Alloc> Send for Freeing<T, H, A> {}
+unsafe impl<T: ?Sized, H: HeadKind, A: Alloc, R> Send for Freeing<T, H, A, R> {}
 
 // free()'s alone, once it's begun
-unsafe impl<T: ?Sized + RcuHeadAt<H>, H: HeadKind, A: Alloc> RcuOwned for Freeing<T, H, A> {
+unsafe impl<T: ?Sized + RcuHeadAt<H>, H: HeadKind, A: Alloc, R: Reach<T>> RcuOwned for Freeing<T, H, A, R> {
     fn into_head(self) -> NonNull<RcuHead> {
-        <T as RcuHeadAt<H>>::head(&self).cast()
+        <T as RcuHeadAt<H>>::head(self.0).cast()
     }
 
     unsafe fn from_head(head: NonNull<RcuHead>) -> Self {
-        Freeing(unsafe { <T as RcuHeadAt<H>>::of_head(head.cast()) }, PhantomData)
+        Freeing(unsafe { <T as RcuHeadAt<H>>::of_head::<R>(head.cast()) }, PhantomData)
     }
 }
 
-impl<T: ?Sized + RcuHeadAt<H>, H: HeadKind, A: Alloc> Freeing<T, H, A> {
+impl<T: ?Sized + RcuHeadAt<H>, H: HeadKind, A: Alloc, R: Reach<T>> Freeing<T, H, A, R> {
     /// # Safety
     /// @p is alloc::<A>()'s, and nothing but RCU readers uses it after.
     unsafe fn new(p: NonNull<T>) -> Self {
@@ -545,22 +519,32 @@ impl<T: ?Sized + RcuHeadAt<H>, H: HeadKind, A: Alloc> Freeing<T, H, A> {
 
     fn drop_free(self) {
         unsafe { core::ptr::drop_in_place(self.0.as_ptr()) };
-        <T as RcuHeadAt<H>>::free_mem(self);
+        self.free_mem();
     }
 
-    /// What was dropped at once: its memory alone - for what kvfree() doesn't
-    /// free, or userspace's, whose kvfree_rcu() allocates.
+    /// The memory alone: what's in it dropped already, or never to be.
     fn free_mem(self) {
-        <T as RcuHeadAt<H>>::free_mem(self)
+        let (base, layout) = allocation::<T, H>(self.0);
+        unsafe { stateless::<A>().deallocate(base, layout) }
+    }
+
+    /// free_mem() by a callback a grace period on, for what kvfree_rcu()
+    /// doesn't free: dropped already, so the callback mustn't read it to
+    /// reach it.
+    fn free_mem_later(self) {
+        const { assert!(A::KVFREE || !R::READS, "freed a grace period on, dropped already, by a callback that would \
+                                                 read it to reach it: by kvfree_rcu(), and kvfree() doesn't free \
+                                                 its allocator's memory") };
+        GraceDomain::RCU.call(self, Freeing::free_mem);
     }
 }
 
-impl<T: ?Sized + RcuHeadAt<RcuWorkHead>, A: Alloc> Freeing<T, RcuWorkHead, A> {
+impl<T: ?Sized + RcuHeadAt<RcuWorkHead>, A: Alloc, R: Reach<T>> Freeing<T, RcuWorkHead, A, R> {
     /// Its drop needs process context: on the free queue, the rcu_head's
     /// room become the work's.
     fn queue(self) {
-        let work = <T as RcuHeadAt<RcuWorkHead>>::head(&self).cast::<RawWork>().as_ptr();
-        let init = new_work!(work_fn::<T, A>, "rcu_free");
+        let work = <T as RcuHeadAt<RcuWorkHead>>::head(self.0).cast::<RawWork>().as_ptr();
+        let init = new_work!(work_fn::<T, A, R>, "rcu_free");
         let Ok(()) = unsafe { init_at(init, work) };
         let wq = FREE_WQ.load(Acquire);
         assert!(!wq.is_null(), "an RcuDropWorkMember's freed outside module init and exit");
@@ -568,8 +552,13 @@ impl<T: ?Sized + RcuHeadAt<RcuWorkHead>, A: Alloc> Freeing<T, RcuWorkHead, A> {
     }
 }
 
-unsafe extern "C" fn work_fn<T: ?Sized + RcuHeadAt<RcuWorkHead>, A: Alloc>(work: *mut c::work_struct) {
-    unsafe { Freeing::<T, RcuWorkHead, A>::from_head(NonNull::new_unchecked(work.cast())) }.drop_free();
+unsafe extern "C" fn work_fn<T, A, R>(work: *mut c::work_struct)
+where
+    T: ?Sized + RcuHeadAt<RcuWorkHead>,
+    A: Alloc,
+    R: Reach<T>,
+{
+    unsafe { Freeing::<T, RcuWorkHead, A, R>::from_head(NonNull::new_unchecked(work.cast())) }.drop_free();
 
     if PENDING.fetch_sub(1, Release) == 1 {
         futex_wake(core::ptr::from_ref(&PENDING), usize::MAX);

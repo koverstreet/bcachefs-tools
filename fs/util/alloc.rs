@@ -17,7 +17,7 @@ use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_room::Storage;
 use crate::os::kernel::PAGE_SIZE;
-use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, RcuFreeing};
+use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, ByAddr, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
 use crate::util::vstructs::{Plain, Unsized};
 use pin_init::{init_from_closure, pin_init_from_closure, Init, PinInit, Zeroable};
@@ -134,7 +134,7 @@ pub enum AsTypeSays {}
 impl Frees for AsTypeSays {
     unsafe fn free<T, A: Alloc>(p: NonNull<T>, a: &A) {
         assert_head_in_place::<T>();
-        unsafe { <T as RcuFreeing>::free(p, a) }
+        unsafe { <T as RcuFreeing>::free::<_, ByAddr>(p, a) }
     }
 }
 

@@ -18,7 +18,7 @@ use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull, Pointee};
 use crate::util::alloc::{with_alloc_layout, Alloc, AllocError, AllocTag, Box, Global};
-use crate::util::maybe_rcu_alloc::RcuFreeing;
+use crate::util::maybe_rcu_alloc::{ByThin, RcuFreeing};
 use crate::util::rcu::FreeAnytime;
 use crate::util::vstructs::SelfSized;
 use pin_init::PinInit;
@@ -245,7 +245,7 @@ impl<T: ?Sized + SelfSized, A: Alloc + Copy> DerefMut for ThinBox<T, A> {
 impl<T: ?Sized + SelfSized, A: Alloc + Copy> Drop for ThinBox<T, A> {
     fn drop(&mut self) {
         let a = *Self::allocator(self);
-        unsafe { <T as RcuFreeing>::free(NonNull::from(&mut **self), &a) }
+        unsafe { <T as RcuFreeing>::free::<_, ByThin>(NonNull::from(&mut **self), &a) }
     }
 }
 
