@@ -16,7 +16,6 @@ use crate::data::extents_format::ExtentPtr;
 use crate::data::write::WriteFlags;
 use crate::init::dev::{DevsList, DevsMask};
 use crate::sb::members_format::MEMBER_INVALID;
-use crate::data::copygc;
 use crate::data::ec::open::OpenStripe;
 use crate::data::ec::stripe::StripeKey;
 use crate::data::ec::stripe_new::{BlockDevsWriter, Internal, InternalGuard, Slot, StripeBlock};
@@ -218,22 +217,20 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
     ret
 }
 
-/// Whether copygc will run on any of @devs - would free buckets there:
-/// copygc_can_run_on_devs().
-fn copygc_can_run_on_devs(fs: &Fs, devs: &DevsMask) -> bool {
-    let mark = fs.mark_lock().read();
-    let rcu = read_lock();
-    let any = fs.devs_rcu_in(devs.iter(), &rcu).any(|ca| copygc::dev_wait_amount(ca, &mark).0 <= 0);
-    any
-}
-
 /// Whether @s won't get the rest of its buckets: copygc is what's asking, or
-/// won't run on the devices that had none - which this leaves in
+/// no space is coming on the devices that had none - which this leaves in
 /// req.devs_may_alloc.
 fn will_not_allocate(fs: &Fs, req: &mut alloc_request, s: &Internal) -> bool {
     req.devs_may_alloc.not_and(&s.devs);
 
-    req.watermark == Watermark::copygc || !copygc_can_run_on_devs(fs, &req.devs_may_alloc)
+    if req.watermark == Watermark::copygc {
+        return true;
+    }
+    let mark = fs.mark_lock().read();
+    let rcu = read_lock();
+    let coming = fs.devs_rcu_in(req.devs_may_alloc.iter(), &rcu)
+        .any(|ca| ca.space_coming(&ca.usage_read_fast(), &mark));
+    !coming
 }
 
 /// @s cut down to the blocks it got, of @nr_blocks with @nr_parity: its data

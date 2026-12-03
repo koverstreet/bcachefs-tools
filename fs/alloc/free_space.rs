@@ -4,10 +4,10 @@
 //! holds back, and whether more is coming.
 //!
 //! With none free, whether to wait is one question, space_coming(), for the
-//! allocator, data updates and stripe repair; it wakes copygc, if that's
-//! what's coming. Buckets waiting on discard are only for a waiter to ask
-//! for, discards_await(): the discard worker flushes the journal for them.
-//! Every bucket becoming free wakes freelist_events
+//! allocator, data updates, stripe repair and the stripe allocator; it wakes
+//! copygc, if that's what's coming. Buckets waiting on discard are only for
+//! a waiter to ask for, discards_await(): the discard worker flushes the
+//! journal for them. Every bucket becoming free wakes freelist_events
 //! (alloc_wake()), which the allocator waits on; reconcile, on that or a
 //! copygc run's end.
 //!
@@ -17,8 +17,6 @@
 //!   with a copy elsewhere commits degraded (alloc_should_bail()), and
 //!   reconcile parks.
 //! - alloc_wait_advanced() wants more than one free bucket, the rest one.
-//! - The stripe allocator's copygc_can_run_on_devs() is copygc's wait amount
-//!   alone, without the moves in flight can_make_progress() counts.
 //! - Short for discards: bucket_alloc(), past what's available or a 128th
 //!   of the device; going read-only and the rewind buffer,
 //!   discard_free_target(); the write buffer flush, half that.
