@@ -557,7 +557,7 @@ impl DataUpdate {
                 let watermark = (data_opts.commit_flags.bits() & Watermark::MASK).max(Watermark::normal as u32);
                 op.bits.set_watermark(watermark as u8);
 
-                match Self::setup(t, iter, io_opts, pos, index, op, in_flight_key) {
+                match Self::setup(t, iter, moving, io_opts, pos, index, op, in_flight_key) {
                     Ok(h) => *held = Some(h),
                     Err(e) => {
                         if !e.is_restart() {
@@ -580,8 +580,10 @@ impl DataUpdate {
     /// init()'s checks, and what an update holds - its in-flight entry, device
     /// refs, nocow locks - taken. On error, Held's guards - locals till it
     /// returns - are dropped; init() gives back the rest.
-    fn setup(t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, io_opts: &InodeOpts, pos: Bbpos,
-             index: &mut DataUpdateIndex, op: &mut WriteOp, in_flight_key: &mut DataUpdateKey)
+    #[allow(clippy::too_many_arguments)]
+    fn setup(t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
+             io_opts: &InodeOpts, pos: Bbpos, index: &mut DataUpdateIndex, op: &mut WriteOp,
+             in_flight_key: &mut DataUpdateKey)
         -> Result<Held, BchError>
     {
         let fs = op.fs();
@@ -721,7 +723,7 @@ impl DataUpdate {
             held.nocow = Some(match nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy) {
                 Some(l) => l,
                 None => {
-                    let Some(moving) = index.moving() else {
+                    let Some(moving) = moving else {
                         // a promote mustn't block, or they'd pile up
                         return fs.throw(Errcode::nocow_lock_blocked);
                     };
