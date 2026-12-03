@@ -742,6 +742,13 @@ impl<'f> Reconciler<'f, '_> {
             self.fs.stripes_unpark();
         }
 
+        /*
+         * A scan is for options that changed: what was cached before it - a
+         * scan of the same cookie before a kick restarted the phases, say -
+         * is no good to it, nor to the work after it
+         */
+        p.w.s = PerSnapshotIoOpts::new(self.fs);
+
         match cookie.run(&self.ctxt, &mut p.w.s, &mut p.w.last_flushed) {
             Err(e) if e.is_restart() => panic!("transaction restart out of a reconcile scan: {e}"),
             ret => p.sectors_scanned += ret?,
