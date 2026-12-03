@@ -1341,8 +1341,7 @@ impl Fs {
 
             out.make_room(4096);
 
-            let (mut free, mut need_discard, mut target) = (0u64, 0u64, 0u64);
-            {
+            let discards_wanted = {
                 let rcu = read_lock();
 
                 write!(out, "Devices eligible for allocation\n");
@@ -1354,16 +1353,10 @@ impl Fs {
                     Self::dev_alloc_debug_header(out, ca);
                 }
 
-                for ca in self.devs_rcu(&rcu) {
-                    let u = ca.usage_read_fast();
-                    let sectors = u64::from(ca.mi.get().bucket_size);
-                    need_discard += sectors * u.buckets[DataType::need_discard];
-                    free         += sectors * u.buckets[DataType::free];
-                    target       += sectors * ca.discard_free_target();
-                }
-            }
+                self.devs_rcu(&rcu).any(|ca| ca.discards_wanted(&ca.usage_read_fast()))
+            };
 
-            if need_discard > free.saturating_sub(target) {
+            if discards_wanted {
                 write!(out, "Discard debug:\n");
                 self.discards_to_text(&mut out.indent(2));
             }
