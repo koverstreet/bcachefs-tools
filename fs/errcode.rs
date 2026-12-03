@@ -301,7 +301,7 @@ xmacro! {
         (data_update_fail, data_update_fail_in_flight, 233),
         (data_update_fail, data_update_fail_no_snapshot, 234),
         (data_update_fail, data_update_fail_no_rw_devs, 235),
-        (data_update_fail, data_update_fail_need_copygc, 236),
+        (data_update_fail, data_update_fail_space_coming, 236),
         (EPERM, reflink_p_may_update_options_unset, 237),
         (EPERM, EPERM_non_admin, 238),
         (EPERM, EPERM_non_admin_or_owner, 239),

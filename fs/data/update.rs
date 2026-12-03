@@ -165,7 +165,7 @@ pub fn read_err_benign(e: BchError) -> bool {
 }
 
 /// Whether a failure is traced as a data_update_fail event. Routine failures
-/// aren't: in-flight collisions, need_copygc, blocked and would_block, and
+/// aren't: in-flight collisions, space_coming, blocked and would_block, and
 /// no_rw_devs for reconcile and promote, which wait on the pending list.
 /// ec_alloc_failed waits there too, but its transient subtypes and
 /// ec_alloc_failed_pending_race don't, and are traced.
@@ -174,7 +174,7 @@ pub fn fail_should_trace(type_: Type, e: BchError) -> bool {
         e.matches(Errcode::data_update_fail_no_rw_devs);
 
     !(e.matches(Errcode::data_update_fail_in_flight) ||
-      e.matches(Errcode::data_update_fail_need_copygc) ||
+      e.matches(Errcode::data_update_fail_space_coming) ||
       e.matches(Errcode::data_update_fail_would_block) ||
       e.matches(Errcode::operation_blocked) ||
       (e.matches(Errcode::ec_alloc_failed) &&

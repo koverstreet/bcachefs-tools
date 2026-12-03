@@ -7,9 +7,9 @@
 //!
 //! The check is on durability: what the update keeps, plus room on the target
 //! for the rest of the replicas - rw devices without a kept copy, with free
-//! buckets at the update's watermark. If copygc could free buckets, the error
-//! is need_copygc and copygc is woken, so the update can come back later;
-//! otherwise it's no_rw_devs. must_ec also needs a stripe head. Reconcile's
+//! buckets at the write's watermark. If more are coming (Dev::space_coming())
+//! the error is space_coming, and copygc is woken, so the update can come back
+//! later; otherwise it's no_rw_devs. must_ec also needs a stripe head. Reconcile's
 //! btree node rewrites are checked differently: whether a rewrite would
 //! improve anything.
 //!
@@ -34,14 +34,14 @@ use crate::data::write::WriteFlags as w;
 
 #[derive(Clone, Copy, Default)]
 struct Available {
-    durability:  u32,
-    /// A device had no free buckets, but copygc can make some
-    need_copygc: bool,
+    durability:   u32,
+    /// A device had no free buckets, but more are coming
+    space_coming: bool,
 }
 
-fn no_room<T>(fs: &Fs, need_copygc: bool) -> Result<T, BchError> {
-    fs.throw(if need_copygc {
-        Errcode::data_update_fail_need_copygc
+fn no_room<T>(fs: &Fs, space_coming: bool) -> Result<T, BchError> {
+    fs.throw(if space_coming {
+        Errcode::data_update_fail_space_coming
     } else {
         Errcode::data_update_fail_no_rw_devs
     })
@@ -93,7 +93,7 @@ impl Fs {
             if free != 0 {
                 ret.durability += if cached { 1 } else { ca.rw_durability() };
             } else if ca.space_coming(&mark) {
-                ret.need_copygc = true;
+                ret.space_coming = true;
                 self.copygc_wakeup();
             }
 
@@ -155,7 +155,7 @@ impl Fs {
         } else {
             on_target
         };
-        let need_copygc = on_target.need_copygc || on_fs.need_copygc;
+        let space_coming = on_target.space_coming || on_fs.space_coming;
 
         let improves_placement  = on_target.durability > target_durability;
         let improves_durability = durability < replicas && on_fs.durability > durability;
@@ -166,7 +166,7 @@ impl Fs {
         } else {
             (improves_placement || improves_durability) && !degrades
         };
-        if worth_it { Ok(()) } else { no_room(self, need_copygc) }
+        if worth_it { Ok(()) } else { no_room(self, space_coming) }
     }
 
     pub fn data_update_write_feasible(&self, opts: &InodeOpts, data_opts: &DataUpdateOpts,
@@ -195,7 +195,7 @@ impl Fs {
         }
 
         let a = self.durability_available(data_opts, data_type, target, devs_have, trace);
-        if a.durability != 0 { Ok(()) } else { no_room(self, a.need_copygc) }
+        if a.durability != 0 { Ok(()) } else { no_room(self, a.space_coming) }
     }
 }
 

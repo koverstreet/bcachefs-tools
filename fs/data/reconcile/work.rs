@@ -548,7 +548,7 @@ impl<'a, 'f> Walker<'a, 'f> {
         }
         match ret {
             Ok(()) => {}
-            Err(e) if e.is_restart() || e.matches(err::data_update_fail_need_copygc) => return Err(e),
+            Err(e) if e.is_restart() || e.matches(err::data_update_fail_space_coming) => return Err(e),
             Err(e) if move_err_parks(e) => {
                 park(t, iter, level, k, ParkReason::MoveFailed { err: e, opts: &opts, data_opts: &d })?;
             }
@@ -790,7 +790,7 @@ impl<'f> Reconciler<'f, '_> {
             };
 
             match ret {
-                Err(e) if e.matches(err::data_update_fail_need_copygc) => {
+                Err(e) if e.matches(err::data_update_fail_space_coming) => {
                     trans.unlock_long();
                     fs.copygc_wakeup();
                     p.copygc_runs = fs.copygc_wait_run(self.me, p.copygc_runs);
