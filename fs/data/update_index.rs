@@ -123,10 +123,8 @@ fn key_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteOp, u: &DataUpdateIndex, n
 #[inline(never)]
 fn count_key_fail(fs: &Fs, op: &WriteOp, u: &DataUpdateIndex, new: BkeySC<'_>, wrote: BkeySC<'_>,
                   insert: BkeySC<'_>, msg: &str) {
-    if let Some(stats) = u.moving().map(|m| m.stats()) {
-        stats.keys_raced.fetch_add(1, Ordering::Relaxed);
-        stats.sectors_raced.fetch_add(insert.k.size.into(), Ordering::Relaxed);
-    }
+    u.stats.keys_raced.fetch_add(1, Ordering::Relaxed);
+    u.stats.sectors_raced.fetch_add(insert.k.size.into(), Ordering::Relaxed);
 
     fs.event_add_trace(events::data_update_key_fail, insert.k.size.into(), |out| {
         write!(out, "{msg}\n");

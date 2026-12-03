@@ -39,7 +39,7 @@ use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, extent_ptr_durability,
                                BkeyVDurability};
-use crate::data::moving::Moving;
+use crate::data::moving::{MoveStats, Moving};
 use crate::data::scrub_journal::{self, Bad, BadRef};
 use crate::data::nocow_locking::{self, NocowKind};
 use crate::data::ptrs::{brand, BkeyVPtrs, Ptrs, PtrsMut};
@@ -133,6 +133,7 @@ pub struct DataUpdateIndex {
     pub k: BkeyBuf,
     pub opts: DataUpdateOpts,
     pub ctxt: Option<BackRef<crate::data::moving::MovingContext>>,
+    pub stats: MoveStats,
 }
 
 // borrowed by its write, on whatever thread that runs: @ctxt, its one
@@ -541,6 +542,7 @@ impl DataUpdate {
                 // in flight in its context from here to exit(): the context's
                 // flush_all() waits for it before the context goes
                 ctxt: moving.map(|m| unsafe { BackRef::new(m.context()) }),
+                stats: MoveStats::default(),
             },
             read_done:     AtomicBool::new(false),
             in_flight_key: DataUpdateKey::default(),

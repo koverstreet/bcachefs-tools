@@ -42,10 +42,11 @@ use crate::util::task::{waiter, RunQueue, WaitSync};
 use crate::util::sleep::Sleep;
 use crate::util::gather::{Gather, GatherRef};
 use crate::util::turns::{Turn, Turns};
+use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicI32, AtomicI64, AtomicPtr};
-use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicI32, AtomicI64};
+use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{MaybeZeroable, TypeInfo};
 use nestify::nest;
 use pin_init::{pin_data, pin_init};
@@ -95,9 +96,20 @@ impl MoveStats {
         self.at.dev.set(0);
         self.at.offset.set(0);
 
-        for n in [&self.keys_moved, &self.keys_raced, &self.sectors_seen, &self.sectors_moved,
-                  &self.sectors_raced, &self.sectors_error_corrected, &self.sectors_error_uncorrected] {
+        for n in self.counts() {
             n.store(0, Relaxed);
+        }
+    }
+
+    fn counts(&self) -> [&AtomicI64; 7] {
+        [&self.keys_moved, &self.keys_raced, &self.sectors_seen, &self.sectors_moved,
+         &self.sectors_raced, &self.sectors_error_corrected, &self.sectors_error_uncorrected]
+    }
+
+    /// @s's counts added in, and zeroed in @s.
+    pub fn take_from(&self, s: &MoveStats) {
+        for (n, v) in self.counts().into_iter().zip(s.counts()) {
+            n.fetch_add(v.swap(0, Relaxed), Relaxed);
         }
     }
 
@@ -161,6 +173,7 @@ pub struct MovingContext {
     wait_on_copygc: bool,
     /* What it runs out of, whose stop its ratelimit() sees: a &'a Daemon */
     daemon:         Option<NonNull<Daemon>>,
+    stats:          Cell<NonNull<MoveStats>>,
 
     #[pin]
     shared:         MovingShared,
@@ -179,7 +192,8 @@ struct MovingShared {
      * EventCount every completion wakes: Moving::wake()
      */
     runq:           MaybeRcuAlloc<RunQueue>,
-    stats:          AtomicPtr<MoveStats>,
+    /* What its tasks count, taken into its stats in its waits */
+    stats:          MoveStats,
     /* Its updates' turns to write: in the order their reads were issued */
     #[pin]
     turns:          Turns,
@@ -234,7 +248,7 @@ fn io_counts(io: &IoCounts, write: bool) -> (&AtomicI32, &AtomicI32) {
 impl MovingIo {
     /// What the context it's in flight in counts into.
     pub fn stats(&self) -> &MoveStats {
-        self.ctxt.stats()
+        &self.ctxt.stats
     }
 }
 
@@ -248,10 +262,6 @@ impl Drop for MovingIo {
 }
 
 impl MovingShared {
-    fn stats(&self) -> &MoveStats {
-        unsafe { &*self.stats.load(Acquire) }
-    }
-
     fn wake(&self) {
         self.runq.as_pin().events().wake()
     }
@@ -271,11 +281,12 @@ impl<'a> MovingCtxt<'a> {
             wp,
             wait_on_copygc,
             daemon:         daemon.map(NonNull::from),
+            stats:          Cell::new(NonNull::from(stats)),
             shared <- pin_init!(MovingShared {
                 in_flight <- Gather::new(),
                 io:         Default::default(),
                 runq,
-                stats:      AtomicPtr::new(core::ptr::from_ref(stats).cast_mut()),
+                stats:      MoveStats::default(),
                 turns <- Turns::new(),
                 done <- Turns::new(),
             }),
@@ -323,11 +334,17 @@ impl<'a> Moving<'a> {
 
     /// Count moves from here on into @stats.
     pub fn set_stats(&self, stats: &'a MoveStats) {
-        self.0.shared.stats.store(core::ptr::from_ref(stats).cast_mut(), Release)
+        self.reap();
+        self.0.stats.set(NonNull::from(stats))
     }
 
     pub fn stats(&self) -> &MoveStats {
-        self.0.shared.stats()
+        unsafe { self.0.stats.get().as_ref() }
+    }
+
+    /// What its tasks have counted, taken into its stats.
+    fn reap(&self) {
+        self.stats().take_from(&self.0.shared.stats)
     }
 
     /// The daemon it runs out of, if it does.
@@ -434,6 +451,7 @@ impl<'a> Moving<'a> {
             }
             // before @cond, so a wake after it isn't missed
             let seen = events.snapshot();
+            self.reap();
             if let Some(v) = cond() {
                 return v;
             }
@@ -479,6 +497,7 @@ impl Drop for MovingCtxt<'_> {
         }
         // an IO's counts are given back, and its waiters woken, before its ref
         self.0.shared.in_flight.wait_sync(Sleep::IDLE);
+        self.reap();
 
         // Putting a transaction mid-restart is an unhandled restart, but a mover
         // can be told to exit before it's retried

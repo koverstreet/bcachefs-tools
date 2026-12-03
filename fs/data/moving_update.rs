@@ -33,12 +33,12 @@ use crate::data::read::{read_update, ReadDone};
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::args_stored_once;
 
-/// Counts the read's errors in the context's stats. For a scrub, a poisoned
+/// Counts the read's errors in the update's stats. For a scrub, a poisoned
 /// extent is data already lost even if it reads back clean, as moving it gives
 /// the bad data a new checksum. Not for the journal scrub, where uncorrected
 /// means a rewind, which can't bring it back.
-fn read_error_stats(u: &DataUpdate, read: &ReadDone, moving: &Moving<'_>, size: u32) {
-    let stats = moving.stats();
+fn read_error_stats(u: &DataUpdate, read: &ReadDone, size: u32) {
+    let stats = &u.index.stats;
     let fs = u.op.fs();
     let k = read.poisoned.as_deref().map_or(BkeySC::from(u.index.k.as_ref()), BkeySC::from);
     let poisoned = u.index.opts.type_ == DataUpdateType::scrub &&
@@ -78,7 +78,7 @@ async fn run(mut u: Body<'_>, read_io: MovingIo, turn: Turn<'_>, done: Turn<'_>,
     let write_io = {
         let moving = u.index.moving().expect("a mover's update has its context");
         let size = u.index.k.as_ref().k().size;
-        read_error_stats(&u, &read, moving, size);
+        read_error_stats(&u, &read, size);
         moving.io_start(true, size)
     };
     drop(turn);
@@ -88,6 +88,7 @@ async fn run(mut u: Body<'_>, read_io: MovingIo, turn: Turn<'_>, done: Turn<'_>,
     let unreadable = u.index.opts.type_ == DataUpdateType::reconcile &&
         read.ret.is_err_and(|e| e.matches(Errcode::no_device_to_read_from));
     let ret = u.write(read, found.as_ref(), runq).await;
+    write_io.stats().take_from(&u.index.stats);
     drop(write_io);
 
     if unreadable {
