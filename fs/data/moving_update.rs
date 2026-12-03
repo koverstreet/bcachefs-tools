@@ -14,8 +14,8 @@
 //! taken as it's issued, passed once its write has started.
 //!
 //! A read leaves the context's read counts when its task sees it done, and is
-//! counted as a write once its write starts; in between, the fifo is what
-//! flush_all() waits on.
+//! counted as a write once its write starts; in between, its done turn is
+//! what flush_all() waits on.
 
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::{BtreeIter, TransAttempt}};
 use crate::c;
@@ -54,13 +54,13 @@ fn read_error_stats(u: &DataUpdate, read: &ReadDone, moving: &Moving<'_>, size: 
     }
 }
 
-/// The body, @seq in its context's updates: reads, counted in the context as
-/// @read_io; then waits for @turn, then writes - nothing, if the read
-/// failed. @bucket is the update's ref on the moves off the bucket it's
-/// moving data off, until it's done. A journal scrub's update puts what it
-/// finds bad to @found. @runq is the context's run queue.
+/// The body: reads, counted in the context as @read_io; then waits for @turn,
+/// then writes - nothing, if the read failed - and passes @done. @bucket is
+/// the update's ref on the moves off the bucket it's moving data off, until
+/// it's done. A journal scrub's update puts what it finds bad to @found.
+/// @runq is the context's run queue.
 #[args_stored_once]
-async fn run(mut u: Body<'_>, seq: u64, read_io: MovingIo, turn: Turn<'_>, bucket: Option<BucketMove>,
+async fn run(mut u: Body<'_>, read_io: MovingIo, turn: Turn<'_>, done: Turn<'_>, bucket: Option<BucketMove>,
              found: Option<BadRef>, runq: Resume<'_>) {
     let read = {
         let d = &mut *u;
@@ -103,12 +103,12 @@ async fn run(mut u: Body<'_>, seq: u64, read_io: MovingIo, turn: Turn<'_>, bucke
             Err(crate::data::update_index::ec_alloc_failed(&u, e)),
         ret => ret,
     };
-    // off the context's updates once exit() has its nocow locks gone, as what
-    // waits for those waits on the context
+    // done once exit() has its nocow locks gone, as what waits for those waits
+    // for the context's updates to be done
     let ctxt = u.index.ctxt.take();
     u.exit(ret);
     let moving = Moving::of(ctxt.as_deref().expect("a mover's update has its context"));
-    moving.update_done(seq);
+    drop(done);
     moving.wake();
     drop(bucket);
 }
@@ -134,14 +134,14 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
         Err(e) => return Err(e),
     };
     u.rbio.bio.get_mut().set_ioprio(IOPRIO_IDLE);
-    let (seq, turn) = moving.update_issue();
+    let (turn, done) = moving.update_issue();
 
     let size = BkeySC::from(u.index.k.as_ref()).k.size;
     let read_io = moving.io_start(false, size);
     let bucket = bucket.map(BucketMoves::get_pinned);
     let runq = Resume::run_queue(moving.runq());
 
-    u.start(|b| run(b, seq, read_io, turn, bucket, found, runq));
+    u.start(|b| run(b, read_io, turn, done, bucket, found, runq));
 
     moving.stats().keys_moved.fetch_add(1, Relaxed);
     moving.stats().sectors_moved.fetch_add(size.into(), Relaxed);

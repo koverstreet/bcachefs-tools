@@ -9,10 +9,10 @@
 //! woken by a task becoming ready and by every completion counted in the
 //! context.
 //!
-//! The context's updates are a fifo, in the order they were issued: an
-//! update's seq is its index there, and IoMark is a seq, done once everything
-//! issued before it is. The mover's thread's alone, issuing and finishing, so
-//! not locked. Their writes start in the same order, by turns (util/turns.rs).
+//! An update takes two turns as it's issued (util/turns.rs): its write's,
+//! which starts its write in the order the reads were issued, and its done
+//! turn, passed as it completes - what IoMark is, done once everything issued
+//! before it is.
 //!
 //! The context is pinned - its IO holds refs on it - and owns its
 //! transaction, trans(), which ratelimit(), flush_all() and move_extent()
@@ -40,11 +40,8 @@ use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::os::kthread::{self, Daemon};
 use crate::util::task::{waiter, RunQueue, WaitSync};
 use crate::util::sleep::Sleep;
-use crate::data_structures::fifo::FifoRead;
-use crate::types::Fifo;
 use crate::util::gather::{Gather, GatherRef};
 use crate::util::turns::{Turn, Turns};
-use core::cell::{RefCell, RefMut};
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicPtr};
@@ -139,12 +136,6 @@ pub fn key_sectors(fs: &Fs, k: BkeySC<'_>) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoMark(u64);
 
-/// A data update in flight in its context, in the context's updates fifo.
-#[derive(Default)]
-pub struct InFlightUpdate {
-    done:    bool,
-}
-
 /*
  * Tracks in-flight data movement IO for ratelimiting.
  *
@@ -173,11 +164,6 @@ pub struct MovingContext {
 
     #[pin]
     shared:         MovingShared,
-    /*
-     * Its data updates in flight, in the order they were issued, by seq - an
-     * update's index in it. The mover's thread's alone.
-     */
-    updates:        RefCell<Fifo<InFlightUpdate, u64>>,
 }
 
 #[pin_data]
@@ -197,6 +183,9 @@ struct MovingShared {
     /* Its updates' turns to write: in the order their reads were issued */
     #[pin]
     turns:          Turns,
+    /* Its updates in flight, passed as each completes */
+    #[pin]
+    done:           Turns,
 }
 
 /* In flight: what ratelimit() throttles on, and flush_all() waits out */
@@ -288,8 +277,8 @@ impl<'a> MovingCtxt<'a> {
                 runq,
                 stats:      AtomicPtr::new(core::ptr::from_ref(stats).cast_mut()),
                 turns <- Turns::new(),
+                done <- Turns::new(),
             }),
-            updates:        RefCell::new(Fifo::new()),
         }? BchError);
         Ok(MovingCtxt { ctxt: MaybeRcuAlloc::new(init)?, life: PhantomData })
     }
@@ -355,38 +344,20 @@ impl<'a> Moving<'a> {
         self.0.wp
     }
 
-    fn updates(&self) -> RefMut<'_, Fifo<InFlightUpdate, u64>> {
-        self.0.updates.borrow_mut()
-    }
-
     /// Room for one more update, for update_issue().
     pub(crate) fn updates_reserve(&self) -> Result<(), AllocError> {
-        self.updates().reserve(1)?;
-        self.0.shared.turns.reserve()
+        self.0.shared.turns.reserve()?;
+        self.0.shared.done.reserve()
     }
 
-    /// An update issued: its seq, and its turn to write.
-    pub(crate) fn update_issue(&self) -> (u64, Turn<'_>) {
-        let mut f = self.updates();
-        let seq = f.back_idx();
-        if f.push_back(InFlightUpdate::default()).is_err() {
-            unreachable!("an update issued without updates_reserve()");
-        }
-        (seq, self.0.shared.turns.take())
-    }
-
-    /// Update @seq done: off the fifo, once everything issued before it is.
-    pub(crate) fn update_done(&self, seq: u64) {
-        let mut f = self.updates();
-        f.get_mut(seq).expect("an update not in flight").done = true;
-        while f.peek_front().is_some_and(|u| u.done) {
-            f.pop_front();
-        }
+    /// An update issued: its turn to write, and its turn to pass when it's done.
+    pub(crate) fn update_issue(&self) -> (Turn<'_>, Turn<'_>) {
+        (self.0.shared.turns.take(), self.0.shared.done.take())
     }
 
     /// No update in flight.
     pub(crate) fn updates_idle(&self) -> bool {
-        self.updates().is_empty()
+        self.0.shared.done.idle()
     }
 
     pub(crate) fn wake(&self) {
@@ -479,12 +450,12 @@ impl<'a> Moving<'a> {
     }
 
     pub fn io_mark(&self) -> IoMark {
-        IoMark(self.updates().back_idx())
+        IoMark(self.0.shared.done.mark())
     }
 
     /// Whether everything issued before @mark has completed.
     pub fn io_done(&self, mark: IoMark) -> bool {
-        self.updates().front_idx() >= mark.0
+        self.0.shared.done.passed(mark.0)
     }
 }
 
