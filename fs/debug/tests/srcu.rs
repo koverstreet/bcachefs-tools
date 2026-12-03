@@ -20,7 +20,7 @@ use bcachefs_shim as kernel;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use crate::c::{self, rcu_head};
+use crate::c;
 use crate::debug::tests::TestRet;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
@@ -49,13 +49,13 @@ fn wait_for(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
 /// A callback's: whether it's run.
 #[repr(C)]
 struct Flagged {
-    head: rcu_head,
+    head: RcuHead,
     ran:  AtomicBool,
 }
 
 impl Flagged {
     fn new() -> Self {
-        Flagged { head: unsafe { core::mem::zeroed() }, ran: AtomicBool::new(false) }
+        Flagged { head: RcuHead::default(), ran: AtomicBool::new(false) }
     }
 
     /// # Safety
@@ -64,9 +64,6 @@ impl Flagged {
         domain.call(unsafe { Queued::new(self) }, |q| q.0.ran.store(true, Release));
     }
 }
-
-// its rcu_head is the domain's while queued; the rest atomic
-unsafe impl Sync for Flagged {}
 
 /// A test's object, given up to a grace period.
 struct Queued<'a, T>(&'a T);
@@ -162,7 +159,7 @@ const DEAD: u64 = 2;
 
 #[repr(C)]
 struct Obj {
-    head:  rcu_head,
+    head:  RcuHead,
     state: AtomicU64,
     life:  AtomicU64,
     free:  AtomicBool,
@@ -171,7 +168,7 @@ struct Obj {
 impl Obj {
     fn new() -> Self {
         Obj {
-            head:  unsafe { core::mem::zeroed() },
+            head:  RcuHead::default(),
             state: AtomicU64::new(DEAD),
             life:  AtomicU64::new(0),
             free:  AtomicBool::new(true),
@@ -187,10 +184,6 @@ impl Obj {
 impl HasHead for Obj {
     const HEAD: usize = offset_of!(Obj, head);
 }
-
-// its rcu_head is the domain's while queued, and only the writer queues it;
-// the rest atomics
-unsafe impl Sync for Obj {}
 
 /// One domain's torture: its readers' failures and counts, its writer's.
 struct Torture<'a> {
