@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0
+
+//! Room on a device: its free buckets at a watermark, what each watermark
+//! holds back, and whether more is coming.
+//!
+//! Still inconsistent:
+//! - space_coming() is copygc alone, not discards, gc_gens or invalidation,
+//!   which bucket_alloc() kicks: for buckets about to come back, a write
+//!   with a copy elsewhere commits degraded (alloc_should_bail()), and
+//!   reconcile parks.
+//! - alloc_wait_advanced() wants more than one free bucket, the rest one.
+//! - The stripe allocator's copygc_can_run_on_devs() is copygc's wait amount
+//!   alone, without the moves in flight can_make_progress() counts.
+//! - A data update is checked feasible at its watermark bits as they are -
+//!   stripe, for reconcile's - and written at write_watermark().
+//! - Short for discards: bucket_alloc(), past what's available or a 128th
+//!   of the device; going read-only and the rewind buffer,
+//!   discard_free_target(); the write buffer flush, half that.
+//! - Two reserves, buckets_reserved() and reserved_sectors;
+//!   should_invalidate_buckets() holds back the larger.
+//! - copygc's wait amount counts free and leaving sectors, not need_discard.
+
+use crate::alloc::accounting_mem::MarkHeld;
+use crate::alloc::buckets::DevUsage;
+use crate::alloc::foreground::Watermark;
+use crate::data::copygc;
+use crate::format::DataType;
+use crate::fs::Dev;
+
+impl Dev {
+    /// The buckets held back from allocations at @watermark - for those at
+    /// the watermarks under it.
+    pub fn buckets_reserved(&self, watermark: Watermark) -> u64 {
+        let (some, btree) = (self.mi.get().nbuckets >> 6, u64::from(self.nr_btree_reserve));
+
+        match watermark {
+            Watermark::stripe => 2 * some + 2 * btree,
+            Watermark::normal => some + 2 * btree,
+            Watermark::copygc => 2 * btree,
+            Watermark::btree  => btree,
+            Watermark::btree_copygc |
+            Watermark::reclaim |
+            Watermark::interior_updates => 0,
+        }
+    }
+
+    /// Its free buckets in @usage, less the open ones and @watermark's
+    /// reserve, at least 0: __dev_buckets_free(). nr_open_buckets is the
+    /// allocator's, read unlocked, as C does.
+    pub fn free_buckets_at(&self, usage: &DevUsage, watermark: Watermark) -> u64 {
+        let open = self.nr_open_buckets.get();
+        let free = usage.buckets[DataType::free];
+        // as C's: u64s, then max_t(s64, 0, ..)
+        (free.wrapping_sub(open.into()).wrapping_sub(self.buckets_reserved(watermark)) as i64).max(0) as u64
+    }
+
+    /// Whether more free buckets are on their way here: copygc will run.
+    pub(crate) fn space_coming(&self, mark: &impl MarkHeld) -> bool {
+        copygc::can_make_progress(self, mark)
+    }
+
+    /// The free buckets to keep ahead of discards: short of these, buckets
+    /// waiting on discard are wanted now.
+    pub fn discard_free_target(&self) -> u64 {
+        self.buckets_reserved(Watermark::stripe) * 4
+    }
+
+    /// How many buckets it should invalidate: what it's short of a 32nd of
+    /// its buckets free past what's held back - at most its cached buckets.
+    ///
+    /// Held back is the reserve the free space accounting takes off,
+    /// reserved_sectors - the device's share of the copygc reserve,
+    /// gc_reserve_percent (recalc_capacity()) - or the stripe watermark's,
+    /// where that's more. Invalidating is the cheapest way to free space,
+    /// nothing moved: stopping short of reserved_sectors leaves no space
+    /// writable now, with cached buckets sitting unreclaimed.
+    pub fn should_invalidate_buckets(&self, u: &DevUsage) -> u64 {
+        let reserved = self.reserved_sectors.get().div_ceil(self.mi.get().bucket_size.into())
+            .max(self.buckets_reserved(Watermark::stripe));
+        let want_free = reserved + (self.mi.get().nbuckets >> 5);
+        let free = u.buckets[DataType::free];
+        let cached = u.buckets[DataType::cached] as i64;
+        (want_free as i64 - free as i64).clamp(0, cached) as u64
+    }
+}

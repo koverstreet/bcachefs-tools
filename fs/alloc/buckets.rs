@@ -1050,32 +1050,6 @@ impl Dev {
 // ── Usage ────────────────────────────────────────────────────────────────
 
 impl Dev {
-    /// The buckets held back from allocations at @watermark - for those at
-    /// the watermarks under it.
-    pub fn buckets_reserved(&self, watermark: Watermark) -> u64 {
-        let (some, btree) = (self.mi.get().nbuckets >> 6, u64::from(self.nr_btree_reserve));
-
-        match watermark {
-            Watermark::stripe => 2 * some + 2 * btree,
-            Watermark::normal => some + 2 * btree,
-            Watermark::copygc => 2 * btree,
-            Watermark::btree  => btree,
-            Watermark::btree_copygc |
-            Watermark::reclaim |
-            Watermark::interior_updates => 0,
-        }
-    }
-
-    /// Its free buckets in @usage, less the open ones and @watermark's
-    /// reserve, at least 0: __dev_buckets_free(). nr_open_buckets is the
-    /// allocator's, read unlocked, as C does.
-    pub fn free_buckets_at(&self, usage: &DevUsage, watermark: Watermark) -> u64 {
-        let open = self.nr_open_buckets.get();
-        let free = usage.buckets[DataType::free];
-        // as C's: u64s, then max_t(s64, 0, ..)
-        (free.wrapping_sub(open.into()).wrapping_sub(self.buckets_reserved(watermark)) as i64).max(0) as u64
-    }
-
     /// Its buckets by data type, every CPU's count summed - not under any
     /// lock, so only near enough.
     pub fn usage_read_fast(&self) -> DevUsage {

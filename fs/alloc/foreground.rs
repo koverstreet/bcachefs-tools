@@ -67,7 +67,6 @@ use crate::alloc::disk_groups::Target;
 use crate::alloc::write_point::{WRITE_POINT_MAX, WritePoint, WritePointsHash};
 use crate::btree::iter::TransAttempt;
 use crate::btree::trans::TransBox;
-use crate::data::copygc::can_make_progress;
 use crate::data::ec::stripe_new::{IoRef, StripeNew};
 use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::IoFailures;
@@ -352,7 +351,7 @@ nest! {
             will_retry_all_devices:    bool,
             will_retry_target_devices: bool,
             will_retry_set_devices:    bool,
-            copygc_can_make_progress:  bool,
+            space_coming:              bool,
             may_wait:                  bool,
             __pad:                     u2,
         },
@@ -444,7 +443,7 @@ nest! {
             will_retry_all_devices:    bool,
             will_retry_target_devices: bool,
             will_retry_set_devices:    bool,
-            copygc_can_make_progress:  bool,
+            space_coming:              bool,
             trace_alloc_failed:        bool,
             /* failure domains are a hard requirement, not a preference (erasure coding): */
             failure_domains_required:  bool,
@@ -1138,7 +1137,7 @@ impl<'r, 'f> alloc_request<'r, 'f> {
     /// device's wake counter as it was before the attempt waited, or a wake
     /// racing the wait is lost. A trace that can't grow is marked.
     pub fn trace_add(&mut self, dev: u8, err: Option<BchError>, wake_counter_snapshot: u32, free_buckets: u64,
-                     copygc_can_make_progress: bool) {
+                     space_coming: bool) {
         let b = self.bits;
         let e = AllocTraceEntry {
             dev,
@@ -1147,7 +1146,7 @@ impl<'r, 'f> alloc_request<'r, 'f> {
                 .with_will_retry_all_devices(b.will_retry_all_devices())
                 .with_will_retry_target_devices(b.will_retry_target_devices())
                 .with_will_retry_set_devices(b.will_retry_set_devices())
-                .with_copygc_can_make_progress(copygc_can_make_progress)
+                .with_space_coming(space_coming)
                 .with_may_wait(self.may_wait()),
             err,
             wake_counter_snapshot,
@@ -1181,7 +1180,7 @@ impl<'r, 'f> alloc_request<'r, 'f> {
                     write!(out, "{name}");
                 }
             }
-            write!(out, " free {} copygc_progress {}", e.free_buckets, u8::from(b.copygc_can_make_progress()));
+            write!(out, " free {} space_coming {}", e.free_buckets, u8::from(b.space_coming()));
             match e.err {
                 None      => write!(out, " -> ok\n"),
                 Some(err) => write!(out, " -> {err}\n"),
@@ -1226,9 +1225,8 @@ impl<'a, 'f> core::ops::DerefMut for AllocRequest<'a, 'f> {
 impl Fs {
     /// Whether a wake @req's waiter woke to may be for it, and it should
     /// retry: a wake of everything, a trace that couldn't be kept, a device
-    /// it failed on gone - or woken with buckets now free, or nothing copygc
-    /// can do to free more. Woken with neither, copygc's kicked, and it
-    /// waits again.
+    /// it failed on gone - or woken with buckets now free, or no more space
+    /// coming. Woken with neither, copygc's kicked, and it waits again.
     fn alloc_wait_advanced(&self, req: &mut alloc_request) -> bool {
         if self.allocator.wake_all_counter.load(Relaxed) as u32 != req.wake_all_counter_snapshot ||
            req.bits.trace_alloc_failed() {
@@ -1245,7 +1243,7 @@ impl Fs {
             let Some(ca) = self.dev_rcu(e.dev.into(), &rcu) else { return true };
             if ca.alloc_wake_counter.load(Relaxed) as u32 != e.wake_counter_snapshot {
                 req.usage = ca.usage_read_fast();
-                if ca.free_buckets_at(&req.usage, req.watermark) > 1 || !can_make_progress(ca, &mark) {
+                if ca.free_buckets_at(&req.usage, req.watermark) > 1 || !ca.space_coming(&mark) {
                     return true;
                 }
                 self.copygc_wakeup();
@@ -1279,7 +1277,7 @@ impl Fs {
         write!(out, "will_retry_all_devices:\t{}\n", u8::from(b.will_retry_all_devices()));
         write!(out, "will_retry_target_devices:\t{}\n", u8::from(b.will_retry_target_devices()));
         write!(out, "will_retry_set_devices:\t{}\n", u8::from(b.will_retry_set_devices()));
-        write!(out, "copygc_can_make_progress:\t{}\n", u8::from(b.copygc_can_make_progress()));
+        write!(out, "space_coming:\t{}\n", u8::from(b.space_coming()));
         write!(out, "may_wait:\t{}\n", u8::from(req.may_wait()));
 
         if let Some(devs) = req.devs_have.filter(|d| d.nr != 0) {
@@ -1341,7 +1339,7 @@ impl Fs {
 
             out.make_room(4096);
 
-            let (mut free, mut need_discard, mut reserve) = (0u64, 0u64, 0u64);
+            let (mut free, mut need_discard, mut target) = (0u64, 0u64, 0u64);
             {
                 let rcu = read_lock();
 
@@ -1359,11 +1357,11 @@ impl Fs {
                     let sectors = u64::from(ca.mi.get().bucket_size);
                     need_discard += sectors * u.buckets[DataType::need_discard];
                     free         += sectors * u.buckets[DataType::free];
-                    reserve      += sectors * ca.buckets_reserved(Watermark::stripe);
+                    target       += sectors * ca.discard_free_target();
                 }
             }
 
-            if need_discard > free.saturating_sub(reserve * 4) {
+            if need_discard > free.saturating_sub(target) {
                 write!(out, "Discard debug:\n");
                 self.discards_to_text(&mut out.indent(2));
             }

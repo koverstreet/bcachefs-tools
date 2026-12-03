@@ -141,6 +141,7 @@ pub mod alloc {
     pub mod disk_groups_format;
     pub mod format;
     pub mod foreground;
+    pub mod free_space;
     pub mod gc_gens;
     pub mod lru;
     pub mod lru_format;

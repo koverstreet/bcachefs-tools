@@ -37,7 +37,7 @@ use crate::alloc::foreground::AllocBtreeBitmap::{BTREE_BITMAP_ANY, BTREE_BITMAP_
     BTREE_BITMAP_YES};
 use crate::alloc::foreground::{alloc_request, Blocked, OpenBucket, Watermark};
 use crate::btree::{bkey::pos, iter::{BtreeIter, BtreeIterFlags, TransAttempt}};
-use crate::data::{copygc::{can_make_progress, dev_wait_amount}, write::WriteFlags};
+use crate::data::{copygc::dev_wait_amount, write::WriteFlags};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, DataType};
@@ -139,17 +139,17 @@ impl Fs {
 
     /// Whether @req, with nothing free on @ca, should commit what it has
     /// instead of waiting - if it has a copy, and waiting won't help: @ca is
-    /// leaving (device removal waits on our open buckets), copygc can't free
-    /// anything on it, @req is copygc's own - waiting would deadlock it on
-    /// itself (not btree nodes, which mustn't commit degraded: a node on a
-    /// failing device would take the filesystem read-only) - or the devices
-    /// can't hold its copies at all.
+    /// leaving (device removal waits on our open buckets), no space is coming
+    /// on it (Dev::space_coming()), @req is copygc's own - waiting would
+    /// deadlock it on itself (not btree nodes, which mustn't commit degraded:
+    /// a node on a failing device would take the filesystem read-only) - or
+    /// the devices can't hold its copies at all.
     fn alloc_should_bail(&self, ca: &Dev, req: &alloc_request) -> bool {
         let have_replicas = req.nr_effective != 0 || req.devs_have.is_some_and(|d| d.nr != 0);
 
         have_replicas &&
             (!self.allocator.rw_devs[req.data_type].test(ca.dev_idx.into()) ||
-             !req.bits.copygc_can_make_progress() ||
+             !req.bits.space_coming() ||
              (req.watermark == Watermark::copygc && req.data_type != DataType::btree) ||
              self.dev_sizes_mismatched(req))
     }
@@ -460,7 +460,7 @@ impl TransAttempt<'_, '_> {
         let fs = self.fs();
         let freespace = ca.mi.get().freespace_initialized;
         let mut waiting = false;
-        let mut copygc_can_make_progress = false;
+        let mut space_coming = false;
 
         req.btree_bitmap = match req.data_type == DataType::btree {
             true  => BTREE_BITMAP_YES,
@@ -488,9 +488,9 @@ impl TransAttempt<'_, '_> {
             if avail == 0 && !(req.watermark as u32 > Watermark::normal as u32 &&
                                fs.recovery.runner.pass_done.get() <
                                RecoveryPass::check_allocations) {
-                copygc_can_make_progress = can_make_progress(ca, &fs.mark_lock().read());
-                if copygc_can_make_progress {
-                    req.bits.set_copygc_can_make_progress(true);
+                space_coming = ca.space_coming(&fs.mark_lock().read());
+                if space_coming {
+                    req.bits.set_space_coming(true);
                     fs.copygc_wakeup();
                 }
 
@@ -542,7 +542,7 @@ impl TransAttempt<'_, '_> {
             Err(_) => {}
         }
 
-        req.trace_add(ca.dev_idx, ret.as_ref().err().copied(), wake_counter_snapshot, avail, copygc_can_make_progress);
+        req.trace_add(ca.dev_idx, ret.as_ref().err().copied(), wake_counter_snapshot, avail, space_coming);
         ret
     }
 }

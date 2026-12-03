@@ -46,7 +46,7 @@ use core::pin::Pin;
 use core::sync::atomic::Ordering;
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_get_key, BackpointerPos};
-use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket, DevUsage};
+use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_backpointers::check_one_bucket_backpointer_mismatch;
 use crate::alloc::format::AllocV4;
@@ -606,9 +606,10 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
             let pending  = sectors * buckets(DataType::need_discard);
             let free     = sectors * buckets(DataType::free);
             let reserve  = sectors * ca.buckets_reserved(Watermark::stripe);
+            let target   = sectors * ca.discard_free_target();
             let capacity = sectors * ca.mi.get().nbuckets;
             let buffer   = capacity * u64::from(fs.opts.journal_rewind_discard_buffer_percent.get()) / 100;
-            let buffer_clamped = (buffer as i64).min((free as i64 - reserve as i64 * 4).max(0));
+            let buffer_clamped = (buffer as i64).min((free as i64 - target as i64).max(0));
             let release  = pending as i64 - buffer_clamped;
 
             r.pending_total  += pending;
@@ -783,8 +784,7 @@ impl Fs {
     pub fn do_discards_going_ro(&self) {
         let must = self.rw_devs_rcu(&read_lock()).any(|ca| {
             let u = ca.usage_read_fast();
-            u.buckets[DataType::free] <
-                ca.buckets_reserved(Watermark::stripe) * 4 &&
+            u.buckets[DataType::free] < ca.discard_free_target() &&
             u.buckets[DataType::need_discard] != 0
         });
         if must {
@@ -850,26 +850,6 @@ fn dev_is_rw(ca: &Dev) -> bool {
 }
 
 // ── Invalidates ──────────────────────────────────────────────────────────
-
-/// How many buckets @ca should invalidate: what it's short of a 32nd of its
-/// buckets free past what's held back - at most its cached buckets.
-///
-/// Held back is the reserve the free space accounting takes off,
-/// reserved_sectors - the device's share of the copygc reserve,
-/// gc_reserve_percent (recalc_capacity()) - or the stripe watermark's,
-/// where that's more. Invalidating is the cheapest way to free space, nothing
-/// moved: stopping short of reserved_sectors leaves no space writable now,
-/// with cached buckets sitting unreclaimed.
-impl Dev {
-    pub fn should_invalidate_buckets(&self, u: &DevUsage) -> u64 {
-        let reserved = self.reserved_sectors.get().div_ceil(self.mi.get().bucket_size.into())
-            .max(self.buckets_reserved(Watermark::stripe));
-        let want_free = reserved + (self.mi.get().nbuckets >> 5);
-        let free = u.buckets[DataType::free];
-        let cached = u.buckets[DataType::cached] as i64;
-        (want_free as i64 - free as i64).clamp(0, cached) as u64
-    }
-}
 
 /// Drop @ca's pointers from what backpointer @bp points to - its data's lost,
 /// recorded, if that leaves it unreadable.

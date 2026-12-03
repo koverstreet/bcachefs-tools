@@ -23,7 +23,6 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
 use crate::init::{dev::DevsMask, damage};
 use crate::sb::{members_format::MEMBER_INVALID, errors::SbErrorId};
-use crate::data::copygc;
 use crate::data::ec::buf::{blocks_good, blocks_in, validate_msg, MemWait, StripeBuf, PRE};
 use crate::data::ec::delete::stripe_delete;
 use crate::data::ec::head::{dev_stripe_state_get, set_pending};
@@ -262,8 +261,8 @@ impl StripeBlocks {
 /// init_new_stripe_from_old() - and only the blocks on bad devices, and all
 /// the parity, get new buckets. So a device holding a carried block counts
 /// whatever its free space; any other counts only if it can take a new block:
-/// free buckets at the repair's watermark now, or copygc will make some - the
-/// data update path's test, and the allocator's bail-out.
+/// free buckets at the repair's watermark now, or more coming - the data
+/// update path's test, and the allocator's bail-out.
 ///
 /// Counting the full ones too made a repair on a full filesystem look like it
 /// had devices enough, skip narrowing, and fail in the allocator with
@@ -282,7 +281,7 @@ fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Strip
     for i in all.iter().filter(|&i| !carried.test(i)) {
         let usable = fs.dev_rcu(i as u32, &rcu).is_some_and(|ca| {
             ca.free_buckets_at(&ca.usage_read_fast(), Watermark::normal) != 0 ||
-                copygc::can_make_progress(ca, &mark)
+                ca.space_coming(&mark)
         });
         if !usable {
             devs.clear(i);

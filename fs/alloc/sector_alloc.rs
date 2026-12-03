@@ -254,7 +254,7 @@ impl<'f> TransAttempt<'_, 'f> {
             req.wake_all_counter_snapshot = a.wake_all_counter.load(Relaxed) as u32;
             req.bits.set_will_retry_all_devices(req.may_widen());
             req.bits.set_will_retry_target_devices(!req.flags.contains(WriteFlags::alloc_nowait));
-            req.bits.set_copygc_can_make_progress(false);
+            req.bits.set_space_coming(false);
             req.bits.set_trace_alloc_failed(false);
             req.ptrs.nr = 0;
             req.nr_effective = 0;
