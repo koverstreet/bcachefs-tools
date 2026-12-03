@@ -20,7 +20,7 @@ use crate::os::kernel::PAGE_SIZE;
 use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
 use crate::util::vstructs::{Plain, Unsized};
-use pin_init::{init_from_closure, Init, PinInit, Zeroable, ZeroableOption};
+use pin_init::{init_from_closure, pin_init_from_closure, Init, PinInit, Zeroable, ZeroableOption};
 
 // ── Allocators ───────────────────────────────────────────────────────────
 //
@@ -690,6 +690,11 @@ pub fn kvzalloc<T: ?Sized>(size: usize) -> Result<core::ptr::NonNull<u8>, AllocE
 /// As PinInit's: @slot is a T's, and stays put if @init needs it to.
 pub unsafe fn init_at<T: ?Sized, E>(init: impl PinInit<T, E>, slot: *mut T) -> Result<(), E> {
     unsafe { init.__init(slot) }
+}
+
+/// @init, failing with what @f makes of its error: Result::map_err().
+pub fn init_map_err<T: ?Sized, E, F>(init: impl PinInit<T, E>, f: impl FnOnce(E) -> F) -> impl PinInit<T, F> {
+    unsafe { pin_init_from_closure(move |slot| init_at(init, slot).map_err(f)) }
 }
 
 /// An initializer that writes nothing, for a field its owner made already: a

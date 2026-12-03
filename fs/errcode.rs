@@ -21,10 +21,10 @@
 
 use crate::c;
 use crate::os::bio::BlkStatus;
-use crate::util::alloc::{init_at, AllocError, KVmalloc};
+use crate::util::alloc::{init_map_err, AllocError, KVmalloc};
 use crate::util::errno::Errno;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
-use pin_init::{pin_init_from_closure, PinInit};
+use pin_init::PinInit;
 use core::{fmt, iter};
 use core::panic::Location;
 use core::num::NonZeroU16;
@@ -878,7 +878,7 @@ BCH_ERRCODES!(errcode_enum);
 /// @init, failing with @err: an allocation's ENOMEM, as the error that says
 /// which it was
 pub fn init_or<T, E>(init: impl PinInit<T, E>, err: Errcode) -> impl PinInit<T, BchError> {
-    unsafe { pin_init_from_closure(move |slot| init_at(init, slot).map_err(|_| err.into())) }
+    init_map_err(init, move |_| err.into())
 }
 
 /// A @T, kvmalloc()'d, the allocation failing with @err - @init with its own.
@@ -895,8 +895,7 @@ pub fn alloc_pinned_or<T>(init: impl PinInit<T, BchError>, err: Errcode)
         }
     }
 
-    let init = unsafe { pin_init_from_closure(move |slot| init_at(init, slot).map_err(Failed::Init)) };
-    MaybeRcuAlloc::new(init).map_err(|e| match e {
+    MaybeRcuAlloc::new(init_map_err(init, Failed::Init)).map_err(|e| match e {
         Failed::Alloc   => err.into(),
         Failed::Init(e) => e,
     })
