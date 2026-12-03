@@ -10,10 +10,9 @@
 //! context.
 //!
 //! The context's updates are a fifo, in the order they were issued: an
-//! update's seq is its index there. It's what orders their writes - each
-//! starts once every update issued before it has started its - and what
-//! IoMark is: an update's seq, done once everything issued before it is. The
-//! mover's thread's alone, issuing and finishing, so not locked.
+//! update's seq is its index there, and IoMark is a seq, done once everything
+//! issued before it is. The mover's thread's alone, issuing and finishing, so
+//! not locked. Their writes start in the same order, by turns (util/turns.rs).
 //!
 //! The context is pinned - its IO holds refs on it - and owns its
 //! transaction, trans(), which ratelimit(), flush_all() and move_extent()
@@ -44,7 +43,8 @@ use crate::util::sleep::Sleep;
 use crate::data_structures::fifo::FifoRead;
 use crate::types::Fifo;
 use crate::util::gather::{Gather, GatherRef};
-use core::cell::{Cell, RefCell, RefMut};
+use crate::util::turns::{Turn, Turns};
+use core::cell::{RefCell, RefMut};
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicPtr};
@@ -142,10 +142,6 @@ pub struct IoMark(u64);
 /// A data update in flight in its context, in the context's updates fifo.
 #[derive(Default)]
 pub struct InFlightUpdate {
-    /// What holds its turn to write, till every update issued before it has
-    /// started its write
-    turn:    Option<GatherRef<'static, (), waiter::Async>>,
-    started: bool,
     done:    bool,
 }
 
@@ -179,11 +175,9 @@ pub struct MovingContext {
     shared:         MovingShared,
     /*
      * Its data updates in flight, in the order they were issued, by seq - an
-     * update's index in it - and the first whose write hasn't started. The
-     * mover's thread's alone.
+     * update's index in it. The mover's thread's alone.
      */
     updates:        RefCell<Fifo<InFlightUpdate, u64>>,
-    write_next:     Cell<u64>,
 }
 
 #[pin_data]
@@ -200,6 +194,9 @@ struct MovingShared {
      */
     runq:           MaybeRcuAlloc<RunQueue>,
     stats:          AtomicPtr<MoveStats>,
+    /* Its updates' turns to write: in the order their reads were issued */
+    #[pin]
+    turns:          Turns,
 }
 
 /* In flight: what ratelimit() throttles on, and flush_all() waits out */
@@ -290,9 +287,9 @@ impl<'a> MovingCtxt<'a> {
                 io:         Default::default(),
                 runq,
                 stats:      AtomicPtr::new(core::ptr::from_ref(stats).cast_mut()),
+                turns <- Turns::new(),
             }),
             updates:        RefCell::new(Fifo::new()),
-            write_next:     Cell::new(0),
         }? BchError);
         Ok(MovingCtxt { ctxt: MaybeRcuAlloc::new(init)?, life: PhantomData })
     }
@@ -364,45 +361,22 @@ impl<'a> Moving<'a> {
 
     /// Room for one more update, for update_issue().
     pub(crate) fn updates_reserve(&self) -> Result<(), AllocError> {
-        self.updates().reserve(1)
+        self.updates().reserve(1)?;
+        self.0.shared.turns.reserve()
     }
 
-    /// An update issued: its seq. @turn holds its turn to write till every
-    /// update issued before it has started its write.
-    pub(crate) fn update_issue(&self, turn: GatherRef<'static, (), waiter::Async>) -> u64 {
-        let w = self.0.write_next.get();
+    /// An update issued: its seq, and its turn to write.
+    pub(crate) fn update_issue(&self) -> (u64, Turn<'_>) {
         let mut f = self.updates();
         let seq = f.back_idx();
-        let turn = if seq == w {
-            turn.put(());
-            None
-        } else {
-            Some(turn)
-        };
-        if f.push_back(InFlightUpdate { turn, ..Default::default() }).is_err() {
+        if f.push_back(InFlightUpdate::default()).is_err() {
             unreachable!("an update issued without updates_reserve()");
         }
-        seq
-    }
-
-    /// Update @seq's write starting - or, at exit, never to: the next update's
-    /// turn, if every update before it has started.
-    pub(crate) fn update_write_start(&self, seq: u64) {
-        let mut w = self.0.write_next.get();
-        let mut f = self.updates();
-        f.get_mut(seq).expect("an update not in flight").started = true;
-        while f.get(w).is_some_and(|u| u.started) {
-            w += 1;
-        }
-        if let Some(turn) = f.get_mut(w).and_then(|u| u.turn.take()) {
-            turn.put(());
-        }
-        self.0.write_next.set(w);
+        (seq, self.0.shared.turns.take())
     }
 
     /// Update @seq done: off the fifo, once everything issued before it is.
     pub(crate) fn update_done(&self, seq: u64) {
-        self.update_write_start(seq);
         let mut f = self.updates();
         f.get_mut(seq).expect("an update not in flight").done = true;
         while f.peek_front().is_some_and(|u| u.done) {

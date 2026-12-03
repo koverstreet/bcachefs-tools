@@ -39,6 +39,7 @@ pub mod thin;
 pub mod thread_with_file;
 pub mod time_stats;
 pub mod timer;
+pub mod turns;
 pub mod varint;
 pub mod volatile;
 

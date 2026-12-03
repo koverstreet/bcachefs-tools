@@ -45,8 +45,7 @@ use crate::data::promote::InFlight;
 use crate::fs::Fs;
 use crate::os::workqueue::Queue;
 use crate::util::alloc::Global;
-use crate::util::gather::Gather;
-use crate::util::task::{waiter, Exclusive, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
+use crate::util::task::{Exclusive, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
 use crate::util::rcu::{Detach, NothingToDetach, RcuDropMember};
 use crate::util::Printbuf;
 use core::future::Future;
@@ -69,10 +68,6 @@ pub struct Update {
     /// A promote's read, as it came to: given as its task's started
     #[init(None)]
     read:      Option<ReadDone>,
-    /// A mover's turn to write - moving_update.rs; a promote's is never used
-    #[pin]
-    #[init(Gather::new())]
-    turn:      Gather<(), waiter::Async>,
     #[pin]
     #[init(Listed::none())]
     listed:    Placed<Listed<Update>, crate::at!(Update.listed)>,
@@ -176,14 +171,6 @@ pub struct Ready<'q, F, K = Borrowed<'q>> {
     slot: Slot<'q, F>,
     on:   K,
     held: Held,
-}
-
-impl<F: Future + Send, K> Ready<'_, F, K> {
-    /// Its turn to write, as a mover's update: shared, as the moving
-    /// context's updates fifo holds a ref on it.
-    pub fn turn(&self) -> &Gather<(), waiter::Async> {
-        &self.slot.turn
-    }
 }
 
 impl<'q, F: Future<Output = ()> + Send> Ready<'q, F> {
@@ -297,12 +284,6 @@ pub struct Body<'h> {
 }
 
 impl Body<'_> {
-    /// Its turn to write, as a mover's update: shared, as the moving
-    /// context's updates fifo holds a ref on it.
-    pub fn turn(&self) -> &Gather<(), waiter::Async> {
-        &self.up.turn
-    }
-
     /// What the read another did came to: AwaitingRead's, taken once.
     pub fn read(&mut self) -> ReadDone {
         self.up.as_mut().project().read.take().expect("a data update's read, given as its task started")
