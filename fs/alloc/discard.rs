@@ -605,6 +605,9 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
 {
     let fs = trans.fs();
     let mut r = DiscardRelease { awaited, ..Default::default() };
+    // sectors each device has left to release: a bucket counts against its
+    // own device's, or a device with plenty pending would release them all
+    let mut left: Vec<(u64, i64)> = Vec::new();
 
     {
         let rcu = read_lock();
@@ -629,6 +632,9 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
             r.buffer_clamped += buffer_clamped as u64;
             if release > 0 {
                 r.release += release;
+                if let Err(e) = left.push((ca.dev_idx.into(), release)) {
+                    return (r, Err(e.into()));
+                }
             }
         }
     }
@@ -643,20 +649,22 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
         return (r, Ok(()));
     }
 
-    let mut release = r.release;
     let mut iter = BtreeIter::new(trans, Btree::need_discard, start, BtreeIterFlags::empty());
     let walked = iter.for_each(trans, |_, _, k| {
         let journal_seq = k.k.p.inode;
         let bucket = u64_to_bucket(k.k.p.offset);
 
+        let Some((_, l)) = left.iter_mut().find(|(dev, l)| *dev == bucket.inode && *l > 0) else {
+            return Ok(LoopFlow::Continue);
+        };
         if fs.bucket_is_open_safe(bucket.inode as u32, bucket.offset) {
             return Ok(LoopFlow::Continue);
         }
 
         r.new_rewind_seq = r.new_rewind_seq.max(journal_seq + 1);
 
-        release -= dev_bucket_size(fs, bucket.inode) as i64;
-        Ok(if release <= 0 { LoopFlow::Break(()) } else { LoopFlow::Continue })
+        *l -= dev_bucket_size(fs, bucket.inode) as i64;
+        Ok(if left.iter().all(|&(_, l)| l <= 0) { LoopFlow::Break(()) } else { LoopFlow::Continue })
     });
 
     // do_discards() takes a bucket only below the rewind limit on disk
