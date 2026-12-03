@@ -25,12 +25,12 @@ impl ThisModule {
 }
 
 /// A ref on the module, which its unload waits out: __module_get(), put as it
-/// drops. Userspace has no modules, so it's nothing.
+/// drops. Built in - or in userspace - there's no unload, so it's nothing.
 pub struct ModuleRef(());
 
 impl ModuleRef {
     pub fn get() -> Self {
-        #[cfg(kernel)]
+        #[cfg(MODULE)]
         unsafe { crate::c::__module_get(&raw mut kernel::bindings::__this_module) };
         ModuleRef(())
     }
@@ -38,7 +38,7 @@ impl ModuleRef {
 
 impl Drop for ModuleRef {
     fn drop(&mut self) {
-        #[cfg(kernel)]
+        #[cfg(MODULE)]
         unsafe { crate::c::module_put(&raw mut kernel::bindings::__this_module) };
     }
 }

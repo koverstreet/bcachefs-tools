@@ -21,6 +21,8 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(kernel)");
     // The kernel build's, as for C; types defined in Rust test it.
     println!("cargo::rustc-check-cfg=cfg(__KERNEL__)");
+    // Built as a module, as for C: what only a module has, its unload.
+    println!("cargo::rustc-check-cfg=cfg(MODULE)");
     // core::intrinsics::return_address(), for C's _RET_IP_: rustc 1.97+.
     println!("cargo::rustc-check-cfg=cfg(bch_return_address)");
     if rustc_version() >= (1, 97) {
