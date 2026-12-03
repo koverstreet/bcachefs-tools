@@ -57,10 +57,6 @@ use cstruct_macros::Init;
 use pin_init::{pin_data, PinInit};
 use crate::format::Btree;
 
-// SAFETY: its pointers - to the filesystem, its devices, its read - are good
-// on any thread, and an update runs on whichever thread its IO completes on
-unsafe impl Send for DataUpdate {}
-
 #[pin_data]
 #[derive(Init)]
 #[init_args(promote: Option<InFlight>, u: impl PinInit<DataUpdate, BchError>)]
