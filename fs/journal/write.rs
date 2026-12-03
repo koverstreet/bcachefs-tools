@@ -22,7 +22,7 @@ use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::{BkeyVPtrs, IoFailures, Ptrs};
 use crate::data::write::DevWriteRef;
 use crate::data::write_replicas::{InFlight, Refs};
-use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn, fifo::FifoRead};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, BkeyType, DataType, Jset, JsetEntryDatetime, JsetEntryRewindLimit,
@@ -118,7 +118,7 @@ impl JsetBuf {
 
     /// The whole buffer, its jset and the room past it.
     pub fn bytes_mut(&mut self) -> &mut [u8] {
-        plain_bytes_mut(self.elems_mut())
+        plain_bytes_mut(self.storage_mut().elems_mut())
     }
 
     pub fn bytes(&self) -> &[u8] {

@@ -287,7 +287,7 @@ impl BkeyFormat {
         ebug_assert!(k.format_bits.format() as u32 == KEY_FORMAT_CURRENT);
 
         let mut packed = DstRoomIn::deleted_in(self);
-        let mut s = PackState::new(self, packed.elems_mut());
+        let mut s = PackState::new(self, packed.storage_mut());
 
         macro_rules! pack_fields {
             ($( ($id:ident, $($field:ident).+) ),* $(,)?) => {
@@ -429,7 +429,7 @@ impl BkeyFormat {
          */
         let mut k = DstRoomIn::deleted_in(self);
 
-        let mut s = PackState::new(self, k.elems_mut());
+        let mut s = PackState::new(self, k.storage_mut());
         for (f, v) in POS_FIELDS.into_iter().zip(v) {
             s.set_inc_field_unchecked(f, v);
         }
@@ -567,7 +567,7 @@ fn transform_key(out_f: &BkeyFormat, in_f: &BkeyFormat, k: ThinRef<'_, BkeyP<imp
     -> Option<DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]>>
 {
     let mut out = DstRoomIn::deleted_in(out_f);
-    let mut out_s = PackState::new(out_f, out.elems_mut());
+    let mut out_s = PackState::new(out_f, out.storage_mut());
     let mut in_s = UnpackState::new(in_f, k.as_slice());
 
     if !FIELDS.into_iter().all(|f| out_s.set_inc_field(f, in_s.get_inc_field(f))) {

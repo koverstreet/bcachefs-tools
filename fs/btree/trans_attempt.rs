@@ -992,7 +992,7 @@ impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut BkeyI<Val> {
-        self.cursor.elems_mut().as_mut_ptr().cast()
+        core::ptr::from_mut(&mut *self.cursor).cast()
     }
 
     /// XXX: known soundness issue w.r.t. value type: any words written under
