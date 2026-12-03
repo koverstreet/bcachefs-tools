@@ -2125,6 +2125,20 @@ impl Journal {
         g.published().rewind_seq.set(rewind_seq);
     }
 
+    /// The rewind limit advanced to @seq, and on disk: a flush, or if that
+    /// writes nothing - an idle journal - an entry of nothing but metadata.
+    /// The caller holds a write ref, or is going read-only.
+    pub fn rewind_to(&self, seq: u64) -> Result<(), BchError> {
+        self.advance_rewind_seq(seq);
+        if self.lock.rewind_seq_ondisk.get() < seq {
+            self.flush()?;
+        }
+        if self.lock.rewind_seq_ondisk.get() < seq {
+            self.__meta()?;
+        }
+        Ok(())
+    }
+
     /// Write a journal entry with nothing in it but metadata, and wait for it
     /// to be flushed - without a write ref: meta()'s, for callers that hold one.
     pub fn __meta(&self) -> Result<(), BchError> {

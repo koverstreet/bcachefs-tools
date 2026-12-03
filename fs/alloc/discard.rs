@@ -654,17 +654,13 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
         }
 
         r.new_rewind_seq = r.new_rewind_seq.max(journal_seq + 1);
-        if short && fs.journal.lock.flushed_seq_ondisk.get() < fs.journal_cur_seq() {
-            r.flush_journal = true;
-        }
 
         release -= dev_bucket_size(fs, bucket.inode) as i64;
         Ok(if release <= 0 { LoopFlow::Break(()) } else { LoopFlow::Continue })
     });
 
-    if short && r.new_rewind_seq > fs.journal.lock.rewind_seq.get() {
-        r.flush_journal = true;
-    }
+    // do_discards() takes a bucket only below the rewind limit on disk
+    r.flush_journal = short && r.new_rewind_seq > fs.journal.lock.rewind_seq_ondisk.get();
     (r, walked)
 }
 
@@ -733,18 +729,17 @@ fn do_discards(fs: &Fs) {
             break Err(e);
         }
 
-        if r.new_rewind_seq != 0 {
-            fs.journal_advance_rewind_seq(r.new_rewind_seq);
-        }
-
         let mut again = false;
         if r.flush_journal {
             trans.unlock_long();
-            let ret = fs.times.get(TimeStat::blocked_discard_journal_flush as usize).time(|| fs.journal_flush());
+            let ret = fs.times.get(TimeStat::blocked_discard_journal_flush as usize)
+                .time(|| fs.journal.rewind_to(r.new_rewind_seq));
             if let Err(e) = ret {
                 break Err(e);
             }
             again = true;
+        } else if r.new_rewind_seq != 0 {
+            fs.journal_advance_rewind_seq(r.new_rewind_seq);
         }
 
         // need_discard may be empty while buckets are short: the alloc
