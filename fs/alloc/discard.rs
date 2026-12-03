@@ -873,7 +873,7 @@ fn invalidate_one_bp(t: &TransAttempt<'_, '_>, ca: &Dev, bp: BkeySC<'_, Backpoin
 {
     let fs = t.fs();
     let mut iter = BtreeIter::uninit(t.trans());
-    let Some((iter, k)) = backpointer_get_key(t, bp, &mut iter, BtreeIterFlags::empty(), last_flushed)? else {
+    let Some((iter, k)) = backpointer_get_key(t, bp, &mut iter, BtreeIterFlags::INTENT, last_flushed)? else {
         return Ok(());
     };
     let Some(k) = k.arm::<Ptrs>() else { return Ok(()) };
