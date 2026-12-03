@@ -36,7 +36,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::alloc::buckets::{FsPlaceable, FsUsageBase, FsUsageShort, RESERVE_FACTOR,
     ReservationFlags};
 use crate::alloc::dev_select::{Placement, PlacementWriter};
-use crate::alloc::foreground::open_bucket;
+use crate::alloc::foreground::{open_bucket, Watermark};
 use crate::btree::iter::TransAttempt;
 use crate::c;
 use crate::debug::trace::events;
@@ -123,8 +123,7 @@ pub type MarkLockAt = crate::at!(FsCapacity.mark_lock);
 fn dev_reserved_sectors(ca: &Dev, gc_reserve: u64, capacity: u64) -> u64 {
     let dev_sectors = ca.capacity_sectors();
 
-    let alloc_reserve = (u64::from(ca.nr_btree_reserve) * 2 +
-                         (ca.mi.get().nbuckets >> 6) +    // copygc
+    let alloc_reserve = (ca.buckets_reserved(Watermark::normal) +
                          3)                         // btree, copygc, rebalance write points
         * u64::from(ca.mi.get().bucket_size) * 2;
 
