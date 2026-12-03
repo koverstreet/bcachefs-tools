@@ -52,6 +52,13 @@ fn watermark(data_opts: &DataUpdateOpts) -> Watermark {
     Watermark::from_bits(data_opts.commit_flags.bits() & Watermark::MASK)
 }
 
+impl DataUpdateOpts {
+    /// What its write allocates at: its watermark, normal at least.
+    pub fn write_watermark(&self) -> Watermark {
+        Watermark::from_bits((self.commit_flags.bits() & Watermark::MASK).max(Watermark::normal as u32))
+    }
+}
+
 impl Fs {
     /// Durability available to a write to @target, 0 meaning every device. A
     /// cached write counts 1 per device.

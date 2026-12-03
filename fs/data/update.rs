@@ -554,8 +554,7 @@ impl DataUpdate {
                 use crate::data::write::WriteFlags as w;
                 op.set(w::pages_stable | w::pages_owned | w::data_encoded | w::update | data_opts.write_flags);
                 op.bits.set_compression_opt(io_opts.background_compression);
-                let watermark = (data_opts.commit_flags.bits() & Watermark::MASK).max(Watermark::normal as u32);
-                op.bits.set_watermark(watermark as u8);
+                op.bits.set_watermark(data_opts.write_watermark() as u8);
 
                 match Self::setup(t, iter, moving, io_opts, pos, index, op, in_flight_key) {
                     Ok(h) => *held = Some(h),
