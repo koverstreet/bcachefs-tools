@@ -450,18 +450,26 @@ impl BtreeUpdate {
     }
 
     /// A node from the reserve, never written, freed: its space kept in the
-    /// reserve cache if there's room.
+    /// reserve cache if there's room - and its devices are all still rw.
+    ///
+    /// A device leaving the allocator is out of rw_devs before
+    /// open_buckets_stop() drains the cache under its lock, then waits for
+    /// every open bucket on it: cached after the drain, a bucket on it would
+    /// never be put. Checked under the lock, a node freed after the drain sees
+    /// the device gone.
     pub(super) fn reserve_free(&self, Reserved { node, mut ob }: Reserved) {
         let fs = self.fs();
         assert!(node.written.get() == 0, "a reserved node that's been written");
 
         let mut cache = fs.btree.reserve_cache.lock.lock();
-        if (cache.nr as usize) < cache.data.len() {
+        let key = node.key_peek();
+        let devs_rw = BkeySC::from(&*key).arm::<BtreePtrs>().is_some_and(|k| k.devs_rw(fs));
+        if devs_rw && (cache.nr as usize) < cache.data.len() {
             let nr = cache.nr as usize;
             cache.nr += 1;
             let a = &mut cache.data[nr];
             a.ob = core::mem::take(&mut ob);
-            a.k.set_key(&*node.key_peek());
+            a.k.set_key(&*key);
         } else {
             ob.drain(fs).for_each(drop);
         }
