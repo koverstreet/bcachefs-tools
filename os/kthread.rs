@@ -215,6 +215,25 @@ impl Daemon {
         }
     }
 
+    /// sleep_until_on(), on either of two EventCounts: @cond checked after
+    /// every wake of @a or @b.
+    pub fn sleep_until_on_either(&self, a: &EventCount, b: &EventCount, mut cond: impl FnMut() -> bool) {
+        loop {
+            let (seen_a, seen_b) = (a.snapshot(), b.snapshot());
+            if cond() || self.should_stop() {
+                return;
+            }
+
+            let mut select = pin!(None);
+            let (mut wait, [woken_a, woken_b, stopped]) = Select::new(select.as_mut(), waiter::Sync::current());
+            let (mut wake_a, mut wake_b, mut stop) = (pin!(None), pin!(None), pin!(None));
+            a.input(wake_a.as_mut(), seen_a, woken_a);
+            b.input(wake_b.as_mut(), seen_b, woken_b);
+            self.on_stop(stop.as_mut(), stopped);
+            (&mut wait).wait_sync(Sleep::IDLE.freezable());
+        }
+    }
+
     /// Its task, for a backtrace: printed outside the lock, as that allocates.
     pub fn task(&self) -> Option<KthreadTask> {
         self.thread.lock().as_ref().map(Kthread::task)
