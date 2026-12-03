@@ -755,9 +755,11 @@ impl<'f> Reconciler<'f, '_> {
     fn phase_walk(&self, p: &mut Pass<'_, 'f>, phase: &'static Phase) -> Result<(), BchError> {
         let fs = self.fs;
         let mut work_pos = Bbpos { btree: phase.btree, pos: phase.start };
+        let (freelist, copygc) = (&fs.allocator.freelist_events, &fs.copygc);
 
         while self.interrupted(p.kick).is_none() {
             let trans = self.ctxt.trans();
+            let freed = freelist.snapshot();
 
             let ret = match phase.kind {
                 PhaseKind::Scan => {
@@ -790,10 +792,15 @@ impl<'f> Reconciler<'f, '_> {
             };
 
             match ret {
+                // until a bucket's freed since the step looked, or a copygc
+                // run ends - which may have changed whether space is coming
                 Err(e) if e.matches(err::data_update_fail_space_coming) => {
                     trans.unlock_long();
                     fs.copygc_wakeup();
-                    p.copygc_runs = fs.copygc_wait_run(self.me, p.copygc_runs);
+                    self.me.sleep_until_on_either(freelist, &copygc.run_done, || {
+                        freelist.snapshot() != freed || copygc.run_count.get() != p.copygc_runs
+                    });
+                    p.copygc_runs = copygc.run_count.get();
                     continue;
                 }
                 Err(e) if e.is_restart() => continue,

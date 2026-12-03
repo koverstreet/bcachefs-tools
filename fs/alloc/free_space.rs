@@ -7,7 +7,7 @@
 //! allocator, data updates and stripe repair. It only answers - its callers
 //! may hold locks a kick can't be taken under - so a waiter kicks what's
 //! coming. Every bucket becoming free wakes freelist_events (alloc_wake()),
-//! which the allocator waits on; reconcile waits on a copygc run.
+//! which the allocator waits on; reconcile, on that or a copygc run's end.
 //!
 //! Still inconsistent:
 //! - space_coming() is copygc alone, not discards, gc_gens or invalidation,

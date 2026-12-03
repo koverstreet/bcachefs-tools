@@ -853,16 +853,6 @@ impl Fs {
         self.copygc.thread.stop();
     }
 
-    /// Until a copygc run ends after @run_count, or @daemon - the thread
-    /// waiting - is told to stop: the run count then. Freezable, as copygc
-    /// freezes in place; idle, as a run can take longer than the hung task
-    /// timeout.
-    pub fn copygc_wait_run(&self, daemon: &Daemon, run_count: u32) -> u32 {
-        let cg = &self.copygc;
-        daemon.sleep_until_on(&cg.run_done, || cg.run_count.get() != run_count);
-        cg.run_count.get()
-    }
-
     /// Until copygc isn't running, or @daemon - what the waiting moving
     /// context runs out of - is told to stop: Moving::ratelimit()'s.
     pub fn copygc_wait_not_running(&self, daemon: Option<&Daemon>) {
