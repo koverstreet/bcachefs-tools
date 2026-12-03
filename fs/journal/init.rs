@@ -13,7 +13,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::DataType;
 use crate::fs::{Dev, StateLockWrite};
 use crate::journal::journal::{JOURNAL_ENTRY_SIZE_MIN, JOURNAL_SEQ_MAX, JOURNAL_STATE_BUF_MASK,
-    JOURNAL_STATE_BUF_NR, Journal, JournalFlag, JournalResStateBits};
+    JOURNAL_STATE_BUF_NR, Journal, JournalFlag};
 use crate::journal::pins;
 use crate::journal::read::replay_devs;
 use crate::journal::write::jset_buf_alloc;
@@ -211,10 +211,7 @@ impl Journal {
             }
 
             g.last_flush_write = jiffies();
-            let r = &self.lock.hot.reservations;
-            let mut s = JournalResStateBits::from_bits(r.load(Relaxed));
-            s.set_idx((fs.journal_cur_seq() & JOURNAL_STATE_BUF_MASK as u64) as u8);
-            r.store(s.into_bits(), Relaxed);
+            self.lock.hot.reservations.set_idx((fs.journal_cur_seq() & u64::from(JOURNAL_STATE_BUF_MASK)) as u32);
         }
 
         fs.replicas_gc_reffed()

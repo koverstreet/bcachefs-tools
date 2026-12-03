@@ -121,7 +121,7 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::mem;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{fence, AtomicI64, AtomicPtr, AtomicU64,
+use core::sync::atomic::{fence, AtomicI64, AtomicPtr,
     Ordering::{Acquire, Relaxed, SeqCst}};
 use crate::alloc::foreground::Watermark;
 use crate::btree::iter::TransAttempt;
@@ -312,33 +312,31 @@ pub struct JournalRes {
     pub seq: u64,
 }
 
-/// The journal's reservation state, one word: its fields are
-/// JournalResStateBits.
-#[repr(transparent)]
-#[derive(Clone, Copy, MaybeZeroable)]
+/// The journal's reservation state, one word. The four counts are laid out
+/// in order, so count() and inc() index one with a shift, not a switch.
+#[bitfield(u64, atomic)]
 pub struct JournalResState {
-    pub v: u64,
+    #[bits(22)]
+    pub cur_entry:  CurEntry,
+    #[bits(2)]
+    pub idx:        u32,
+    buf0_count:     u10,
+    buf1_count:     u10,
+    buf2_count:     u10,
+    buf3_count:     u10,
 }
 
-/*
- * The bit layout within the word is the same on both byte orders:
- * cur_entry_offset at bit 0, idx at 22, then the four counts at bit
- * 24 + idx*10. That invariant lets count() / inc() / state_buf_put()
- * index a count with a single shift, not a switch.
- */
-#[bitfield(u64)]
-pub struct JournalResStateBits {
-    cur_entry_offset: u22,
-    idx:              u2,
-    buf0_count:       u10,
-    buf1_count:       u10,
-    buf2_count:       u10,
-    buf3_count:       u10,
+/// The current journal entry, as reservations see it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurEntry {
+    /// Open: where its next reservation goes, in u64s
+    Open(u32),
+    /// Open, taking no reservations: its offset's in cur_entry_if_blocked
+    Blocked,
+    Closed,
+    /// The journal's halted
+    Error,
 }
-
-pub const JOURNAL_STATE_BUF_COUNT_BITS: u32 = 10; /* matches bufN_count:10 above */
-pub const JOURNAL_STATE_BUF_COUNT_MAX: u32 = (1 << JOURNAL_STATE_BUF_COUNT_BITS) - 1;
-pub const JOURNAL_STATE_BUF0_SHIFT: u32 = 24; /* cur_entry_offset:22 + idx:2 */
 
 /* bytes: */
 pub const JOURNAL_ENTRY_SIZE_MIN: u32 = 64 << 10; /* 64k */
@@ -351,15 +349,6 @@ pub const JOURNAL_ENTRY_SIZE_MIN: u32 = 64 << 10; /* 64k */
  */
 pub const JOURNAL_ENTRY_SIZE_MAX: u32 = 4 << 20; /* 4M */
 
-/*
- * We stash some journal state as sentinal values in cur_entry_offset:
- * note - cur_entry_offset is in units of u64s
- */
-pub const JOURNAL_ENTRY_OFFSET_MAX: u32 = (1 << 22) - 1;
-
-pub const JOURNAL_ENTRY_BLOCKED_VAL: u32 = JOURNAL_ENTRY_OFFSET_MAX - 2;
-pub const JOURNAL_ENTRY_CLOSED_VAL: u32 = JOURNAL_ENTRY_OFFSET_MAX - 1;
-pub const JOURNAL_ENTRY_ERROR_VAL: u32 = JOURNAL_ENTRY_OFFSET_MAX;
 
 #[bch_enum(closed)]
 #[repr(u32)]
@@ -391,7 +380,8 @@ pub struct JournalRewindRange {
 pub struct JournalLocked {
     pub cur_entry_sectors: u32,
     pub cur_entry_sectors_noflush: u32,
-    pub cur_entry_offset_if_blocked: u32,
+    #[init(CurEntry::Closed)]
+    pub cur_entry_if_blocked: CurEntry,
     pub flushes_outstanding: u32,
 
     pub seq_write_started: u64,
@@ -422,7 +412,7 @@ published! {
     #[derive(MaybeZeroable)]
     pub struct JournalHot {
         pub __align: CacheAligned,
-        pub reservations: AtomicU64,
+        pub reservations: AtomicJournalResState,
         /*
          * seq, as reservations read it: a copy, set with it, so seq's own
          * readers don't share this line with every reservation's cmpxchg
@@ -490,7 +480,7 @@ impl JournalPublished {
     /* No entry open */
     fn closed() -> Self {
         let p: Self = zeroed();
-        p.hot.reservations.store(JOURNAL_ENTRY_CLOSED_VAL.into(), Relaxed);
+        p.hot.reservations.store(JournalResState::new().with_cur_entry(CurEntry::Closed));
         p
     }
 }
@@ -693,7 +683,7 @@ impl Journal {
     }
 
     pub fn halted(&self) -> bool {
-        self.reservations().cur_entry_offset() == JOURNAL_ENTRY_ERROR_VAL
+        self.reservations().cur_entry() == CurEntry::Error
     }
 
     /// journal_shutdown if it's halted.
@@ -706,96 +696,125 @@ impl Journal {
     }
 }
 
-/* idx follows cur_entry_offset's 22 bits, the buf counts idx's 2 */
-const STATE_IDX_SHIFT: u32 = JOURNAL_ENTRY_OFFSET_MAX.count_ones();
+impl CurEntry {
+    /* The states but Open, past any offset an entry has room for: */
+    const BLOCKED: u32 = (1 << 22) - 3;
+    const CLOSED:  u32 = (1 << 22) - 2;
+    const ERROR:   u32 = (1 << 22) - 1;
+
+    /// The furthest an open entry's offset goes
+    pub const OFFSET_MAX: u32 = Self::BLOCKED - 1;
+
+    pub const fn from_bits(v: u32) -> Self {
+        match v {
+            Self::BLOCKED => CurEntry::Blocked,
+            Self::CLOSED  => CurEntry::Closed,
+            Self::ERROR   => CurEntry::Error,
+            offset        => CurEntry::Open(offset),
+        }
+    }
+
+    pub const fn into_bits(self) -> u32 {
+        match self {
+            CurEntry::Open(offset) => {
+                ebug_assert!(offset <= Self::OFFSET_MAX, "an open journal entry's offset past OFFSET_MAX");
+                offset
+            }
+            CurEntry::Blocked      => Self::BLOCKED,
+            CurEntry::Closed       => Self::CLOSED,
+            CurEntry::Error        => Self::ERROR,
+        }
+    }
+
+    /// Open, or open and blocked
+    pub fn is_open(self) -> bool {
+        matches!(self, CurEntry::Open(_) | CurEntry::Blocked)
+    }
+
+    /// Its offset, if it's open with room for @u64s more of the @max it
+    /// holds: one compare, as the other states encode past any @max
+    #[inline(always)]
+    pub fn room(self, u64s: u32, max: u32) -> Option<u32> {
+        let offset = self.into_bits();
+        (offset + u64s <= max).then_some(offset)
+    }
+}
+
+impl ToText for CurEntry {
+    fn to_text(&self, out: &mut Printbuf) {
+        match self {
+            CurEntry::Open(offset) => prt!(out, "{offset}"),
+            CurEntry::Blocked      => prt!(out, "blocked"),
+            CurEntry::Closed       => prt!(out, "closed"),
+            CurEntry::Error        => prt!(out, "error"),
+        }
+    }
+}
 
 impl JournalResState {
-    pub fn from_v(v: u64) -> Self {
-        JournalResState { v }
+    const COUNT_MAX: u32 = (1 << Self::BUF0_COUNT_BITS) - 1;
+
+    const fn count_offset(idx: u32) -> u32 {
+        Self::BUF0_COUNT_OFFSET as u32 + idx * Self::BUF0_COUNT_BITS as u32
     }
 
-    pub fn v(self) -> u64 {
-        self.v
-    }
-
-    fn count_shift(idx: u32) -> u32 {
-        JOURNAL_STATE_BUF0_SHIFT + idx * JOURNAL_STATE_BUF_COUNT_BITS
-    }
-
+    /// Ring slot @idx's buf's refs
     pub fn count(self, idx: u32) -> u32 {
-        (self.v() >> Self::count_shift(idx)) as u32 & JOURNAL_STATE_BUF_COUNT_MAX
-    }
-
-    /// Where the open entry's next reservation goes, in u64s - or one of the
-    /// JOURNAL_ENTRY_*_VALs, for no entry open.
-    pub fn cur_entry_offset(self) -> u32 {
-        (self.v() & u64::from(JOURNAL_ENTRY_OFFSET_MAX)) as u32
-    }
-
-    pub fn set_cur_entry_offset(&mut self, offset: u32) {
-        let mask = u64::from(JOURNAL_ENTRY_OFFSET_MAX);
-        *self = Self::from_v(self.v() & !mask | u64::from(offset) & mask);
-    }
-
-    /// The ring slot of the entry open, or last open.
-    pub fn idx(self) -> u32 {
-        (self.v() >> STATE_IDX_SHIFT) as u32 & JOURNAL_STATE_BUF_MASK
-    }
-
-    /// @idx, wrapped to a ring slot, as C's 2 bit field wraps.
-    pub fn set_idx(&mut self, idx: u32) {
-        let mask = u64::from(JOURNAL_STATE_BUF_MASK) << STATE_IDX_SHIFT;
-        *self = Self::from_v(self.v() & !mask | u64::from(idx) << STATE_IDX_SHIFT & mask);
-    }
-
-    pub fn is_open(self) -> bool {
-        self.cur_entry_offset() < JOURNAL_ENTRY_CLOSED_VAL
+        (self.into_bits() >> Self::count_offset(idx)) as u32 & Self::COUNT_MAX
     }
 
     /// A ref on idx()'s buf - false, and none, if its count is full.
     pub fn inc(&mut self) -> bool {
         let idx = self.idx();
-        if self.count(idx) == JOURNAL_STATE_BUF_COUNT_MAX {
+        if self.count(idx) == Self::COUNT_MAX {
             return false;
         }
-        *self = Self::from_v(self.v() + (1 << Self::count_shift(idx)));
+        *self = Self::from_bits(self.into_bits() + (1 << Self::count_offset(idx)));
         true
     }
 }
 
-const _: () = assert!(STATE_IDX_SHIFT + JOURNAL_STATE_BUF_MASK.count_ones() == JOURNAL_STATE_BUF0_SHIFT,
-                      "journal_res_state: idx between cur_entry_offset and the counts");
+const _: () = assert!(JournalResState::IDX_BITS == JOURNAL_STATE_BUF_BITS as usize,
+                      "journal_res_state: idx, a ring slot");
+const _: () = assert!(JournalResState::BUF1_COUNT_OFFSET == JournalResState::count_offset(1) as usize &&
+                      JournalResState::BUF2_COUNT_OFFSET == JournalResState::count_offset(2) as usize &&
+                      JournalResState::BUF3_COUNT_OFFSET == JournalResState::count_offset(3) as usize,
+                      "journal_res_state: the buf counts in order");
+
+impl AtomicJournalResState {
+    /// A ref put on ring slot @idx's buf: the state after.
+    #[inline]
+    fn buf_put(&self, idx: u32) -> JournalResState {
+        let d = 1u64 << JournalResState::count_offset(idx);
+        JournalResState::from_bits(self.0.fetch_sub(d, SeqCst) - d)
+    }
+
+    #[inline]
+    fn load_acquire(&self) -> JournalResState {
+        JournalResState::from_bits(self.0.load(Acquire))
+    }
+}
 
 impl Journal {
     /// j->reservations, as it is now.
     #[inline]
     pub fn reservations(&self) -> JournalResState {
-        JournalResState::from_v(self.lock.hot.reservations.load(Relaxed))
+        self.lock.hot.reservations.load()
     }
 
     /// @f of the state swapped in, retried until it sticks: Ok(the state before
     /// it), or Err(the state @f gave None for).
     #[inline]
-    pub fn reservations_update(&self, mut f: impl FnMut(JournalResState) -> Option<JournalResState>)
+    pub fn reservations_update(&self, f: impl FnMut(JournalResState) -> Option<JournalResState>)
         -> Result<JournalResState, JournalResState>
     {
-        let mut old = self.reservations();
-        loop {
-            let Some(new) = f(old) else {
-                return Err(old);
-            };
-            match self.lock.hot.reservations.compare_exchange(old.v(), new.v(), SeqCst, Relaxed) {
-                Ok(_) => return Ok(old),
-                Err(v) => old = JournalResState::from_v(v),
-            }
-        }
+        self.lock.hot.reservations.fetch_update(SeqCst, Relaxed, f)
     }
 
     /// A ref put on ring slot @idx's buf: the state after.
     #[inline]
     pub fn state_buf_put(&self, idx: u32) -> JournalResState {
-        let d = 1u64 << JournalResState::count_shift(idx);
-        JournalResState::from_v(self.lock.hot.reservations.fetch_sub(d, SeqCst) - d)
+        self.lock.hot.reservations.buf_put(idx)
     }
 
     /// @seq's buf's reservation count in @s, 0 for a seq too old to have one.
@@ -948,7 +967,7 @@ impl Journal {
         for (seq, buf) in self.in_flight.locked(g).iter_indexed() {
             self.buf_to_text(out, g, buf, seq);
         }
-        prt!(out, "last buf {}\n", if self.reservations().is_open() { "open" } else { "closed" });
+        prt!(out, "last buf {}\n", if self.reservations().cur_entry().is_open() { "open" } else { "closed" });
     }
 
     /*
@@ -1016,7 +1035,7 @@ impl Journal {
         let s = self.state_buf_put(idx);
         if s.count(idx) == 0 {
             self.buf_put_last(seq);
-        } else if unlikely(s.cur_entry_offset() == JOURNAL_ENTRY_BLOCKED_VAL) {
+        } else if unlikely(s.cur_entry() == CurEntry::Blocked) {
             self.wake_async_wait();
         }
     }
@@ -1086,6 +1105,7 @@ impl Journal {
     fn res_get_fast(&self, res: &mut JournalRes, flags: u32) -> bool {
         let u64s = u32::from(res.u64s);
         let mut check_ok = false;
+        let mut offset = 0;
         let Ok(old) = self.reservations_update(|old| {
             let mut new = old;
 
@@ -1095,9 +1115,7 @@ impl Journal {
              * occur before accessing cur_entry_u64s:
              */
             fence(Acquire);
-            if new.cur_entry_offset() + u64s > self.lock.hot.cur_entry_u64s.get() {
-                return None;
-            }
+            offset = new.cur_entry().room(u64s, self.lock.hot.cur_entry_u64s.get())?;
 
             ebug_assert!(new.count(new.idx()) != 0, "journal entry open with no ref on its buf");
 
@@ -1105,7 +1123,7 @@ impl Journal {
                 return None;
             }
 
-            new.set_cur_entry_offset(new.cur_entry_offset() + u64s);
+            new.set_cur_entry(CurEntry::Open(offset + u64s));
 
             /*
              * If the refcount would overflow, we have to wait:
@@ -1126,7 +1144,7 @@ impl Journal {
         };
 
         res.ref_ = true;
-        res.offset = old.cur_entry_offset();
+        res.offset = offset;
         let seq = self.lock.hot.res_seq.load(Relaxed) as u64;
         res.seq = seq - (seq.wrapping_sub(u64::from(old.idx())) & u64::from(JOURNAL_STATE_BUF_MASK));
         res.has_overwrites = self.lock.hot.ring_has_overwrites[state_idx(res.seq) as usize].get();
@@ -1181,32 +1199,26 @@ impl Journal {
      */
     fn entry_close(&self, g: &mut JournalGuard<'_>, how: Close<'_>) {
         let fs = self.fs();
-        let closed_val = match how {
-            Close::Closed(_) => JOURNAL_ENTRY_CLOSED_VAL,
-            Close::Error => JOURNAL_ENTRY_ERROR_VAL,
+        let closed = match how {
+            Close::Closed(_) => CurEntry::Closed,
+            Close::Error => CurEntry::Error,
         };
 
         let Ok(old) = self.reservations_update(|old| {
-            let mut new = old;
-            new.set_cur_entry_offset(closed_val);
-
-            (old.cur_entry_offset() != JOURNAL_ENTRY_ERROR_VAL &&
-             old.cur_entry_offset() != closed_val).then_some(new)
+            (old.cur_entry() != CurEntry::Error && old.cur_entry() != closed)
+                .then_some(old.with_cur_entry(closed))
         }) else {
             return;
         };
 
-        if !old.is_open() {
-            return;
-        }
+        let offset = match (old.cur_entry(), g.cur_entry_if_blocked) {
+            (CurEntry::Open(offset), _) |
+            (CurEntry::Blocked, CurEntry::Open(offset)) => offset,
+            (CurEntry::Blocked, was) => panic!("journal entry blocked from {was:?}, not open"),
+            (CurEntry::Closed | CurEntry::Error, _) => return,
+        };
 
         let seq = fs.journal_cur_seq();
-
-        let offset = if old.cur_entry_offset() == JOURNAL_ENTRY_BLOCKED_VAL {
-            g.cur_entry_offset_if_blocked
-        } else {
-            old.cur_entry_offset()
-        };
 
         let buf = self.in_flight.locked(g).get(seq).expect("the open journal entry is in flight");
         /* Close out old buffer: */
@@ -1298,7 +1310,7 @@ impl Journal {
     fn entry_open(&self, pins: &PinsRead<'_>, g: &mut JournalGuard<'_>) -> Result<(), BchError> {
         let fs = self.fs();
 
-        if self.reservations().is_open() {
+        if self.reservations().cur_entry().is_open() {
             return Ok(());
         }
 
@@ -1376,7 +1388,7 @@ impl Journal {
         let sectors = g.cur_entry_sectors.min(free_size >> 9);
 
         let u64s = (i64::from(sectors << 9) / size_of::<u64>() as i64 - self.entry_overhead())
-            .clamp(0, i64::from(JOURNAL_ENTRY_CLOSED_VAL) - 1);
+            .clamp(0, i64::from(CurEntry::OFFSET_MAX));
 
         if u64s <= g.early_journal_entries.len() as i64 {
             return fs.throw(Errcode::journal_full);
@@ -1474,18 +1486,16 @@ impl Journal {
         g.published().hot.cur_entry_u64s.set(u64s as u32);
 
         let _ = self.reservations_update(|old| {
-            assert!(old.cur_entry_offset() != JOURNAL_ENTRY_ERROR_VAL, "journal entry opened on a halted journal");
+            assert!(old.cur_entry() != CurEntry::Error, "journal entry opened on a halted journal");
 
-            let mut new = old;
-            new.set_idx(old.idx() + 1);
+            let mut new = old.with_idx((old.idx() + 1) & JOURNAL_STATE_BUF_MASK);
             assert!(new.count(new.idx()) == 0, "journal seq {seq} opened on a ring slot with refs");
             assert!(new.idx() == idx, "journal seq {seq} opened on ring slot {}", new.idx());
 
             new.inc();
 
             /* Handle any already added entries */
-            new.set_cur_entry_offset(early.len() as u32);
-            Some(new)
+            Some(new.with_cur_entry(CurEntry::Open(early.len() as u32)))
         });
 
         self.wake_async_wait();
@@ -1508,11 +1518,11 @@ impl Journal {
 
     fn has_flush_waiters(&self, g: &JournalGuard<'_>) -> bool {
         self.flush_waiting() ||
-            (self.reservations().is_open() && self.cur_buf(g).must_flush())
+            (self.reservations().cur_entry().is_open() && self.cur_buf(g).must_flush())
     }
 
     fn should_cycle_for_flush_waiters(&self, g: &JournalGuard<'_>) -> bool {
-        if self.reservations().is_open() {
+        if self.reservations().cur_entry().is_open() {
             self.has_flush_waiters(g) && self.in_flight.locked(g).len() <= 1
         } else {
             self.flush_waiting()
@@ -1520,7 +1530,7 @@ impl Journal {
     }
 
     fn should_close(&self, g: &JournalGuard<'_>, flags: JournalCycleFlags) -> bool {
-        if !self.reservations().is_open() {
+        if !self.reservations().cur_entry().is_open() {
             return false;
         }
 
@@ -1536,7 +1546,7 @@ impl Journal {
     }
 
     fn should_open(&self, flags: JournalCycleFlags) -> bool {
-        !self.reservations().is_open() &&
+        !self.reservations().cur_entry().is_open() &&
             (flags.contains(Cycle::must_open) || self.flush_waiting())
     }
 
@@ -1741,7 +1751,7 @@ impl Journal {
              * and we had room for a bigger entry on disk, signal that we want to
              * realloc the journal bufs:
              */
-            if self.reservations().is_open() {
+            if self.reservations().cur_entry().is_open() {
                 let buf = self.cur_buf(&g);
                 let size = buf.data.size(&g);
                 if size >> 9 < *g.get_of(&buf.disk_sectors) && size < JOURNAL_ENTRY_SIZE_MAX {
@@ -1876,21 +1886,20 @@ impl Journal {
 
         let cur_entry_u64s = (self.lock.hot.cur_entry_u64s.get() as i32 - d).max(0) as u32;
         g.published().hot.cur_entry_u64s.set(cur_entry_u64s);
-        let state = self.reservations();
-
-        if state.cur_entry_offset() >= JOURNAL_ENTRY_CLOSED_VAL {
-            return;
-        }
-
-        if state.cur_entry_offset() > cur_entry_u64s {
-            g.published().hot.cur_entry_u64s.set(cur_entry_u64s + d as u32);
-            /*
-             * Not enough room in current journal entry, have to flush it:
-             */
-            let _ = self.cycle_locked(&pins, &mut g, Cycle::must_close | Cycle::force_close);
-        } else {
-            let buf = self.cur_buf(&g);
-            *g.get_mut_of(&buf.u64s_reserved) += d as u32;
+        match self.reservations().cur_entry() {
+            CurEntry::Closed | CurEntry::Error => {}
+            CurEntry::Open(offset) if offset <= cur_entry_u64s => {
+                let buf = self.cur_buf(&g);
+                *g.get_mut_of(&buf.u64s_reserved) += d as u32;
+            }
+            /* as C has it, a blocked entry too: */
+            CurEntry::Open(_) | CurEntry::Blocked => {
+                g.published().hot.cur_entry_u64s.set(cur_entry_u64s + d as u32);
+                /*
+                 * Not enough room in current journal entry, have to flush it:
+                 */
+                let _ = self.cycle_locked(&pins, &mut g, Cycle::must_close | Cycle::force_close);
+            }
         }
     }
 
@@ -1943,7 +1952,7 @@ impl Journal {
 
         fence(SeqCst);
 
-        let cycle = if self.reservations().is_open() {
+        let cycle = if self.reservations().cur_entry().is_open() {
             self.lock.seq_ondisk.get() + 1 == self.fs().journal_cur_seq()
         } else {
             self.flush_waiting()
@@ -2215,14 +2224,10 @@ impl Journal {
             let blocked = self.lock.blocked.get() - 1;
             g.published().blocked.set(blocked);
             if blocked == 0 &&
-                g.cur_entry_offset_if_blocked < JOURNAL_ENTRY_CLOSED_VAL &&
-                self.reservations().cur_entry_offset() == JOURNAL_ENTRY_BLOCKED_VAL {
-                let offset = g.cur_entry_offset_if_blocked;
-                let _ = self.reservations_update(|old| {
-                    let mut new = old;
-                    new.set_cur_entry_offset(offset);
-                    Some(new)
-                });
+                g.cur_entry_if_blocked.is_open() &&
+                self.reservations().cur_entry() == CurEntry::Blocked {
+                let was = g.cur_entry_if_blocked;
+                let _ = self.reservations_update(|old| Some(old.with_cur_entry(was)));
 
                 self.fs().times.get(TimeStat::blocked_journal_blocked as usize)
                     .track_event_change(false);
@@ -2240,15 +2245,12 @@ impl Journal {
         }
 
         let (Ok(old) | Err(old)) = self.reservations_update(|old| {
-            g.cur_entry_offset_if_blocked = old.cur_entry_offset();
-
-            let mut new = old;
-            new.set_cur_entry_offset(JOURNAL_ENTRY_BLOCKED_VAL);
-            (old.cur_entry_offset() < JOURNAL_ENTRY_CLOSED_VAL).then_some(new)
+            g.cur_entry_if_blocked = old.cur_entry();
+            old.cur_entry().is_open().then_some(old.with_cur_entry(CurEntry::Blocked))
         });
 
-        if old.cur_entry_offset() < JOURNAL_ENTRY_BLOCKED_VAL {
-            self.cur_buf(g).data.header(g).set_u64s(old.cur_entry_offset() as usize);
+        if let CurEntry::Open(offset) = old.cur_entry() {
+            self.cur_buf(g).data.header(g).set_u64s(offset as usize);
         }
     }
 
@@ -2272,13 +2274,13 @@ impl Journal {
             }
 
             if g.get_of(&buf.bits).need_flush_to_write_buffer() {
-                let mut s = JournalResState::from_v(self.lock.hot.reservations.load(Acquire));
+                let mut s = self.lock.hot.reservations.load_acquire();
 
-                let open = u32::from(seq == cur_seq && s.is_open());
+                let open = u32::from(seq == cur_seq && s.cur_entry().is_open());
 
                 if open != 0 && blocked.is_none() {
                     self.__block(&mut g);
-                    s = JournalResState::from_v(self.lock.hot.reservations.load(Acquire));
+                    s = self.lock.hot.reservations.load_acquire();
                     *blocked = Some(JournalBlocked(self));
                 }
 
@@ -2369,12 +2371,11 @@ impl Journal {
         prt!(out, "current entry error:\t{}\n",         crate::errcode::display_or(self.lock.cur_entry_error.load(), "(No error)"));
         prt!(out, "current entry:\t");
 
-        match s.cur_entry_offset() {
-            JOURNAL_ENTRY_ERROR_VAL   => prt!(out, "error\n"),
-            JOURNAL_ENTRY_CLOSED_VAL  => prt!(out, "closed\n"),
-            JOURNAL_ENTRY_BLOCKED_VAL => prt!(out, "blocked\n"),
-            offset => prt!(out, "{offset}/{}\n", self.lock.hot.cur_entry_u64s.get()),
+        s.cur_entry().to_text(out);
+        if let CurEntry::Open(_) = s.cur_entry() {
+            prt!(out, "/{}", self.lock.hot.cur_entry_u64s.get());
         }
+        out.newline();
 
         prt!(out, "unwritten entries:\n");
         self.bufs_to_text(out, g);

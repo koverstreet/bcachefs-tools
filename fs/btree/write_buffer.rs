@@ -367,7 +367,7 @@ fn any_wb_pin_le(fs: &Fs, max_seq: u64, did_work: &mut bool, caller: WbFlushCall
 /*
  * Drive a fan-out flush across all per-btree write buffer instances:
  *
- *   1) fetch from the journal (snapshots cur_entry_offset_if_blocked,
+ *   1) fetch from the journal (snapshots cur_entry_if_blocked,
  *      so max_seq + offset is well-defined),
  *   2) wake every per-btree flush worker, and
  *   3) wait for the workers to drain pins ≤ max_seq.
