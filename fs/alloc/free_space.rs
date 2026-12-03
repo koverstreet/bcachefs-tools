@@ -5,12 +5,14 @@
 //!
 //! With none free, whether to wait is one question, space_coming(), for the
 //! allocator, data updates and stripe repair; it wakes copygc, if that's
-//! what's coming. Every bucket becoming free wakes freelist_events
+//! what's coming. Buckets waiting on discard are only for a waiter to ask
+//! for, discards_await(): the discard worker flushes the journal for them.
+//! Every bucket becoming free wakes freelist_events
 //! (alloc_wake()), which the allocator waits on; reconcile, on that or a
 //! copygc run's end.
 //!
 //! Still inconsistent:
-//! - space_coming() is copygc alone, not discards, gc_gens or invalidation,
+//! - space_coming() counts discards and copygc, not gc_gens or invalidation,
 //!   which bucket_alloc() kicks: for buckets about to come back, a write
 //!   with a copy elsewhere commits degraded (alloc_should_bail()), and
 //!   reconcile parks.
@@ -59,13 +61,14 @@ impl Dev {
     }
 
     /// With none free in @usage at a watermark, whether more buckets are on
-    /// their way here: copygc will run - woken.
-    pub(crate) fn space_coming(&self, _usage: &DevUsage, mark: &impl MarkHeld) -> bool {
+    /// their way here: copygc will run - woken - or there are buckets waiting
+    /// on discard it's short enough to want, discards_wanted().
+    pub(crate) fn space_coming(&self, usage: &DevUsage, mark: &impl MarkHeld) -> bool {
         let copygc = copygc::can_make_progress(self, mark);
         if copygc {
             self.fs().copygc_wakeup();
         }
-        copygc
+        copygc || self.discards_wanted(usage)
     }
 
     /// The free buckets to keep ahead of discards: short of these, buckets

@@ -845,6 +845,7 @@ xmacro! {
         (erofs_no_writes, erofs_no_writes_data_write, 846),
         (erofs_no_writes, erofs_no_writes_journal_meta, 847),
         // 848-849, casefolding's: retired, plain Errnos now - never reused
+        (data_update_fail_space_coming, data_update_fail_space_coming_discard, 850),
     }
 }
 
