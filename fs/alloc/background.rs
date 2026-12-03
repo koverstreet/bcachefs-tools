@@ -712,15 +712,14 @@ impl<'a, 't> TransAttempt<'a, 't> {
                                       BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
         let k = iter.peek_slot(self)?.expect("a slot always has a key");
 
-        if self.in_mem(k.val_ptr().cast()) {
-            let a = k.arm::<AllocV4>().expect("an alloc update, as alloc_to_v4_mut() makes one");
-            // alloc_to_v4_mut() made it, all of an alloc_v4 or longer; by its
-            // value, as C's container_of(): the header @k has may be a copy
-            let u64s = u32::from(a.k.u64s).max((size_of::<BkeyI<AllocV4>>() / size_of::<u64>()) as u32);
+        // an update queued already, all of an alloc_v4 - as alloc_to_v4_mut()
+        // makes one - is edited in place; one queued shorter is replaced
+        let whole = k.arm::<AllocV4>()
+            .filter(|a| a.k.bytes() >= size_of::<BkeyI<AllocV4>>());
+        if let Some(a) = whole && self.in_mem(k.val_ptr().cast()) {
+            // by its value, as C's container_of(): the header @k has may be a copy
             let key = k.val_ptr().cast::<u8>().wrapping_sub(size_of::<Bkey>()).cast_mut();
-            // SAFETY: a key in our memory, its value at k.val_ptr(), with @u64s u64s of room
-            let a = unsafe { TransBkey::from_raw_room(self, key.cast(), u64s) };
-            // SAFETY: all of an alloc_v4
+            let a = unsafe { TransBkey::from_raw_room(self, key.cast(), a.k.u64s.into()) };
             return edit(&mut unsafe { a.whole_unchecked() });
         }
 
