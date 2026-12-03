@@ -47,8 +47,8 @@ use crate::util::gather::{Gather, GatherRef};
 use core::cell::{Cell, RefCell, RefMut};
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicI32, AtomicI64};
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicPtr};
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use cstruct_macros::{MaybeZeroable, TypeInfo};
 use nestify::nest;
 use pin_init::{pin_data, pin_init};
@@ -170,12 +170,24 @@ pub struct InFlightUpdate {
 #[pin_data]
 pub struct MovingContext {
     trans:          TransGuard<'static>,
-    stats:          Cell<NonNull<MoveStats>>,
     wp:             WritePointSpecifier,
     wait_on_copygc: bool,
     /* What it runs out of, whose stop its ratelimit() sees: a &'a Daemon */
     daemon:         Option<NonNull<Daemon>>,
 
+    #[pin]
+    shared:         MovingShared,
+    /*
+     * Its data updates in flight, in the order they were issued, by seq - an
+     * update's index in it - and the first whose write hasn't started. The
+     * mover's thread's alone.
+     */
+    updates:        RefCell<Fifo<InFlightUpdate, u64>>,
+    write_next:     Cell<u64>,
+}
+
+#[pin_data]
+struct MovingShared {
     /* A ref each for what's in flight - MovingIo's - which drop waits out */
     #[pin]
     in_flight:      Gather<(), waiter::Sync>,
@@ -187,13 +199,7 @@ pub struct MovingContext {
      * EventCount every completion wakes: Moving::wake()
      */
     runq:           MaybeRcuAlloc<RunQueue>,
-    /*
-     * Its data updates in flight, in the order they were issued, by seq - an
-     * update's index in it - and the first whose write hasn't started. The
-     * mover's thread's alone.
-     */
-    updates:        RefCell<Fifo<InFlightUpdate, u64>>,
-    write_next:     Cell<u64>,
+    stats:          AtomicPtr<MoveStats>,
 }
 
 /* In flight: what ratelimit() throttles on, and flush_all() waits out */
@@ -221,16 +227,12 @@ pub struct Moving<'a>(MovingContext, PhantomData<(&'a Fs, &'a MoveStats, &'a Dae
 /// puts the ref.
 #[must_use = "the IO is done as soon as it's dropped"]
 pub struct MovingIo {
-    ctxt:    BackRef<MovingContext>,
+    ctxt:    BackRef<MovingShared>,
     write:   bool,
     sectors: u32,
     /// Dropped last: once it's put, the context may be gone
     _ref:    GatherRef<'static, (), waiter::Sync>,
 }
-
-// SAFETY: it touches only the context's counters, which are atomics, and its
-// wait queue: any thread's. Its ref keeps the context.
-unsafe impl Send for MovingIo {}
 
 /// A bucket's moves, as copygc evacuates it: each holds a ref till its update's
 /// done, and copygc doesn't pick the bucket again till they're all put.
@@ -246,17 +248,26 @@ fn io_counts(io: &IoCounts, write: bool) -> (&AtomicI32, &AtomicI32) {
 impl MovingIo {
     /// What the context it's in flight in counts into.
     pub fn stats(&self) -> &MoveStats {
-        Moving::of(&self.ctxt).stats()
+        self.ctxt.stats()
     }
 }
 
 impl Drop for MovingIo {
     fn drop(&mut self) {
-        let moving = Moving::of(&self.ctxt);
-        let (sectors, ios) = io_counts(moving.io(), self.write);
+        let (sectors, ios) = io_counts(&self.ctxt.io, self.write);
         sectors.fetch_sub(self.sectors as i32, Relaxed);
         ios.fetch_sub(1, Relaxed);
-        moving.wake();
+        self.ctxt.wake();
+    }
+}
+
+impl MovingShared {
+    fn stats(&self) -> &MoveStats {
+        unsafe { &*self.stats.load(Acquire) }
+    }
+
+    fn wake(&self) {
+        self.runq.as_pin().events().wake()
     }
 }
 
@@ -268,15 +279,18 @@ impl<'a> MovingCtxt<'a> {
                daemon: Option<&'a Daemon>)
         -> Result<MovingCtxt<'a>, BchError>
     {
+        let runq = MaybeRcuAlloc::new(RunQueue::init())?;
         let init = pin_init!(MovingContext {
             trans:          unsafe { TransGuard::from_raw(__bch2_trans_get(fs, crate::trans_fn_idx!())) },
-            stats:          Cell::new(NonNull::from(stats)),
             wp,
             wait_on_copygc,
             daemon:         daemon.map(NonNull::from),
-            in_flight <- Gather::new(),
-            io:             Default::default(),
-            runq:           MaybeRcuAlloc::new(RunQueue::init())?,
+            shared <- pin_init!(MovingShared {
+                in_flight <- Gather::new(),
+                io:         Default::default(),
+                runq,
+                stats:      AtomicPtr::new(core::ptr::from_ref(stats).cast_mut()),
+            }),
             updates:        RefCell::new(Fifo::new()),
             write_next:     Cell::new(0),
         }? BchError);
@@ -312,8 +326,9 @@ impl<'a> Moving<'a> {
         let (s, ios) = io_counts(self.io(), write);
         s.fetch_add(sectors as i32, Relaxed);
         ios.fetch_add(1, Relaxed);
+        let shared = &self.0.shared;
         // its ref keeps the context
-        MovingIo { ctxt: unsafe { BackRef::new(&self.0) }, write, sectors, _ref: self.0.in_flight.get_pinned() }
+        MovingIo { ctxt: unsafe { BackRef::new(shared) }, write, sectors, _ref: shared.in_flight.get_pinned() }
     }
 
     pub fn trans(&self) -> &TransGuard<'a> {
@@ -322,12 +337,11 @@ impl<'a> Moving<'a> {
 
     /// Count moves from here on into @stats.
     pub fn set_stats(&self, stats: &'a MoveStats) {
-        self.0.stats.set(NonNull::from(stats))
+        self.0.shared.stats.store(core::ptr::from_ref(stats).cast_mut(), Release)
     }
 
-    pub fn stats(&self) -> &'a MoveStats {
-        // SAFETY: set from a &'a MoveStats
-        unsafe { self.0.stats.get().as_ref() }
+    pub fn stats(&self) -> &MoveStats {
+        self.0.shared.stats()
     }
 
     /// The daemon it runs out of, if it does.
@@ -337,7 +351,7 @@ impl<'a> Moving<'a> {
     }
 
     pub(crate) fn io(&self) -> &IoCounts {
-        &self.0.io
+        &self.0.shared.io
     }
 
     pub(crate) fn write_point(&self) -> WritePointSpecifier {
@@ -402,7 +416,7 @@ impl<'a> Moving<'a> {
     }
 
     pub(crate) fn wake(&self) {
-        self.runq().events().wake()
+        self.0.shared.wake()
     }
 
     /// Wait until fewer than the filesystem's limits are in flight - and, if
@@ -487,7 +501,7 @@ impl<'a> Moving<'a> {
     }
 
     pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
-        self.0.runq.as_pin()
+        self.0.shared.runq.as_pin()
     }
 
     pub fn io_mark(&self) -> IoMark {
@@ -519,7 +533,7 @@ impl Drop for MovingCtxt<'_> {
             }
         }
         // an IO's counts are given back, and its waiters woken, before its ref
-        self.0.in_flight.wait_sync(Sleep::IDLE);
+        self.0.shared.in_flight.wait_sync(Sleep::IDLE);
 
         // Putting a transaction mid-restart is an unhandled restart, but a mover
         // can be told to exit before it's retried
