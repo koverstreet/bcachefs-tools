@@ -11,6 +11,7 @@
 //! module's, as a bvec has no room to say whose it is.
 
 use core::alloc::Layout;
+use core::borrow::Borrow;
 use core::ptr::NonNull;
 
 use crate::c;
@@ -95,6 +96,12 @@ pub struct PageBvec(c::bio_vec);
 impl PageBvec {
     pub fn len(&self) -> usize {
         self.0.bv_len as usize
+    }
+}
+
+impl Borrow<c::bio_vec> for PageBvec {
+    fn borrow(&self) -> &c::bio_vec {
+        &self.0
     }
 }
 

@@ -49,6 +49,7 @@
 //! kernel's.
 
 use crate::util::ffi::c_ulong;
+use core::borrow::Borrow;
 use core::marker::PhantomData;
 use core::num::NonZeroU8;
 use core::ops::{Deref, DerefMut};
@@ -398,12 +399,7 @@ impl Bio {
     /// Panics on a clone.
     pub(crate) fn range_all(&self) -> BioRange<'_> {
         assert!(!self.cloned(), "the _all walk of a cloned bio: its bvecs are its parent's");
-        let size = self.data.vecs.iter().map(|bv| bv.bv_len).sum();
-        // INVARIANT: from its first bvec, all of them
-        BioRange {
-            vecs: &self.data.vecs,
-            iter: c::bvec_iter { bi_size: size, ..Default::default() },
-        }
+        BioRange::all(&self.data.vecs)
     }
 
     pub fn has_data(&self) -> bool {
@@ -513,6 +509,21 @@ impl Bio {
     /// A clone's bvecs are its parent's, and its bi_vcnt 0.
     pub fn cloned(&self) -> bool {
         self.bio.0.bi_flags & (1 << c::BIO_CLONED as u32) != 0
+    }
+
+    /// Its bvecs @range's, borrowed, at @range's position: a clone's, made
+    /// with none of its own.
+    fn borrow_range<V: Borrow<c::bio_vec>>(&mut self, range: BioRange<'_, V>) {
+        const {
+            assert!(size_of::<V>() == size_of::<c::bio_vec>() && align_of::<V>() == align_of::<c::bio_vec>(),
+                    "borrowing bvecs not laid out as bio_vecs")
+        };
+        let table = NonNull::slice_from_raw_parts(NonNull::from(range.vecs).cast(), range.vecs.len());
+        self.data.at = VecsAt::Borrowed(table);
+        let b = &mut self.bio.0;
+        b.bi_flags |= 1 << c::BIO_CLONED;
+        b.bi_iter = range.pos();
+        bi_io_vec!(b) = table.as_ptr().cast();
     }
 
     /// A clone's borrow of its source ended, its IO done: a bio of its own,

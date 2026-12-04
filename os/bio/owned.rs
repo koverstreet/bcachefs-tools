@@ -33,8 +33,8 @@ use pin_init::{pin_data, pin_init, PinInit};
 
 use core::task::{ready, Context, Poll};
 
-use super::{bio_of, of_bio, AtEnd, Bio, BioData, BioField, BioHead, BioOwner, BioOwns, BioRange, BioSubmit, Cloned,
-            BioVecs, BlkStatus, Data, HasBio, VecsAt};
+use super::{bio_of, of_bio, AtEnd, Bio, BioData, BioField, BioHead, BioOwner, BioOwns, BioRange, BioSubmit,
+            BioVecs, BlkStatus, Cloned, Data, HasBio, VecsAt};
 use crate::util::gather::{Fold, GatherRef, Width};
 use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Waiter};
 use crate::c;
@@ -86,16 +86,12 @@ impl BioInPlace {
         -> impl PinInit<Bio<Cloned<'a>>, E>
     {
         self.init_from(move |b| {
-            let table = range.vecs;
-            b.data.at = VecsAt::Borrowed(NonNull::from(table));
-            let (b, s) = (&mut b.bio.0, &src.0);
-            assert!(b.bi_bdev.is_null(), "a clone made for a device: it's its submit's");
-            b.bi_flags |= 1 << c::BIO_CLONED;
-            b.bi_ioprio = s.bi_ioprio;
-            clone_hints(b, s);
-            b.bi_iter = range.pos();
-            bi_io_vec!(clone b, s);
-            bi_io_vec!(b) = table.as_ptr().cast_mut();
+            let (h, s) = (&mut b.bio.0, &src.0);
+            assert!(h.bi_bdev.is_null(), "a clone made for a device: it's its submit's");
+            h.bi_ioprio = s.bi_ioprio;
+            clone_hints(h, s);
+            bi_io_vec!(clone h, s);
+            b.borrow_range(range);
             Ok(Cloned(PhantomData))
         })
     }

@@ -15,6 +15,7 @@
 //!   Each folio of a walk is as much of it as the bvec has - not a page at a
 //!   time, as C's bio_for_each_folio() (vfs/io.h), over single-page bvecs, was.
 
+use core::borrow::Borrow;
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -83,18 +84,33 @@ unsafe fn chunk_at(page: NonNull<c::page>, offset: u32, len: u32) -> (At, u32) {
 }
 
 /// # Invariants
-/// @iter is a position of @vecs, a bio's bvecs - its own, or a clone's
-/// source's: within them, bi_size bytes of them after it.
-#[derive(Clone, Copy)]
-pub struct BioRange<'a> {
-    pub(super) vecs: &'a [c::bio_vec],
+/// @iter is a position of @vecs - a bio's, its own or a clone's source's, or
+/// bvecs no bio has: within them, bi_size bytes of them after it.
+pub struct BioRange<'a, V = c::bio_vec> {
+    pub(super) vecs: &'a [V],
     pub(super) iter: c::bvec_iter,
 }
 
-impl<'a> BioRange<'a> {
+impl<V> Clone for BioRange<'_, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for BioRange<'_, V> {}
+
+impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
+    /// All of @vecs.
+    pub fn all(vecs: &'a [V]) -> Self {
+        let size = vecs.iter().map(|bv| bv.borrow().bv_len).sum();
+        // INVARIANT: from the first, all of them
+        BioRange { vecs, iter: c::bvec_iter { bi_size: size, ..Default::default() } }
+    }
+
     /// Whether it's of @bio's bvecs - a clone's, its source's.
     pub fn is_of(&self, bio: &Bio) -> bool {
-        core::ptr::eq(self.vecs, bio.data.table())
+        let table = bio.data.table();
+        self.vecs.as_ptr().cast::<c::bio_vec>() == table.as_ptr() && self.vecs.len() == table.len()
     }
 
     pub fn len(&self) -> u32 {
@@ -131,18 +147,18 @@ impl<'a> BioRange<'a> {
     /// buffer has past its data, a decoded extent's. Panics past its bvecs.
     pub fn resize(mut self, bytes: u32) -> Self {
         let rest = self.vecs.get(self.iter.bi_idx as usize..).unwrap_or_default();
-        let room = rest.iter().map(|bv| bv.bv_len).sum::<u32>() - bi_offset!(self.iter);
+        let room = rest.iter().map(|bv| bv.borrow().bv_len).sum::<u32>() - bi_offset!(self.iter);
         assert!(bytes <= room, "resizing a bio range to {bytes} bytes: its bio has {room} from it");
         self.iter.bi_size = bytes;
         self
     }
 
-    pub fn segments(self) -> Segments<'a> {
+    pub fn segments(self) -> Segments<'a, V> {
         Walk::new(self, segment)
     }
 
     #[cfg(kernel)]
-    pub fn folios(self) -> Folios<'a> {
+    pub fn folios(self) -> Folios<'a, V> {
         Walk::new(self, folio)
     }
 
@@ -244,7 +260,8 @@ impl<'a> BioRange<'a> {
     fn bvec(&self) -> c::bio_vec {
         debug_assert!(!self.is_empty());
         let idx = self.iter.bi_idx;
-        *self.vecs.get(idx as usize).unwrap_or_else(|| panic!("reading bvec {idx} of {}", self.vecs.len()))
+        let bv = self.vecs.get(idx as usize).unwrap_or_else(|| panic!("reading bvec {idx} of {}", self.vecs.len()));
+        *bv.borrow()
     }
 
     /// mp_bvec_iter_offset(): past the bvec's first page, if it spans pages
@@ -272,16 +289,16 @@ impl<'a> BioRange<'a> {
     }
 }
 
-impl<'a> IntoIterator for BioRange<'a> {
+impl<'a, V: Borrow<c::bio_vec>> IntoIterator for BioRange<'a, V> {
     type Item = Chunk<'a>;
-    type IntoIter = Chunks<'a>;
+    type IntoIter = Chunks<'a, V>;
 
-    fn into_iter(self) -> Chunks<'a> {
+    fn into_iter(self) -> Chunks<'a, V> {
         Walk::new(self, chunk)
     }
 }
 
-impl BioRange<'_> {
+impl<V: Borrow<c::bio_vec>> BioRange<'_, V> {
     /// Where it starts - the page, and where in it - and how much of that
     /// bvec it has; None if a walk is done.
     fn head(&self) -> Option<(NonNull<c::page>, u32, u32)> {
@@ -295,27 +312,27 @@ impl BioRange<'_> {
     }
 }
 
-pub struct Walk<'a, T> {
-    rest: BioRange<'a>,
-    step: fn(&mut BioRange<'a>) -> Option<T>,
+pub struct Walk<'a, T, V = c::bio_vec> {
+    rest: BioRange<'a, V>,
+    step: fn(&mut BioRange<'a, V>) -> Option<T>,
 }
 
-pub type Chunks<'a>   = Walk<'a, Chunk<'a>>;
-pub type Segments<'a> = Walk<'a, Segment<'a>>;
+pub type Chunks<'a, V = c::bio_vec>   = Walk<'a, Chunk<'a>, V>;
+pub type Segments<'a, V = c::bio_vec> = Walk<'a, Segment<'a>, V>;
 #[cfg(kernel)]
-pub type Folios<'a>   = Walk<'a, FolioVec<'a>>;
+pub type Folios<'a, V = c::bio_vec>   = Walk<'a, FolioVec<'a>, V>;
 
-impl<'a, T> Walk<'a, T> {
-    pub(super) fn new(rest: BioRange<'a>, step: fn(&mut BioRange<'a>) -> Option<T>) -> Self {
+impl<'a, T, V> Walk<'a, T, V> {
+    pub(super) fn new(rest: BioRange<'a, V>, step: fn(&mut BioRange<'a, V>) -> Option<T>) -> Self {
         Self { rest, step }
     }
 
-    pub fn remaining(&self) -> BioRange<'a> {
+    pub fn remaining(&self) -> BioRange<'a, V> {
         self.rest
     }
 }
 
-impl<T> Iterator for Walk<'_, T> {
+impl<T, V: Borrow<c::bio_vec>> Iterator for Walk<'_, T, V> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
@@ -328,7 +345,7 @@ impl<T> Iterator for Walk<'_, T> {
     }
 }
 
-impl<T> FusedIterator for Walk<'_, T> {}
+impl<T, V: Borrow<c::bio_vec>> FusedIterator for Walk<'_, T, V> {}
 
 // ── Chunks ───────────────────────────────────────────────────────────────
 
@@ -402,7 +419,7 @@ impl Chunk<'_> {
     }
 }
 
-pub(super) fn chunk<'a>(rest: &mut BioRange<'a>) -> Option<Chunk<'a>> {
+pub(super) fn chunk<'a, V: Borrow<c::bio_vec>>(rest: &mut BioRange<'a, V>) -> Option<Chunk<'a>> {
     let (page, offset, len) = rest.head()?;
     // SAFETY: the bvec the walk is in, from where it's at
     let (at, len) = unsafe { chunk_at(page, offset, len) };
@@ -422,7 +439,7 @@ pub struct Segment<'a> {
     _bio:       PhantomData<&'a ()>,
 }
 
-pub(super) fn segment<'a>(rest: &mut BioRange<'a>) -> Option<Segment<'a>> {
+pub(super) fn segment<'a, V: Borrow<c::bio_vec>>(rest: &mut BioRange<'a, V>) -> Option<Segment<'a>> {
     let (page, offset, len) = rest.head()?;
     rest.advance_in_bvec(len);
     Some(Segment { page, offset, len, _bio: PhantomData })
@@ -439,7 +456,7 @@ pub struct FolioVec<'a> {
 }
 
 #[cfg(kernel)]
-pub(super) fn folio<'a>(rest: &mut BioRange<'a>) -> Option<FolioVec<'a>> {
+pub(super) fn folio<'a, V: Borrow<c::bio_vec>>(rest: &mut BioRange<'a, V>) -> Option<FolioVec<'a>> {
     let (page, offset, len) = rest.head()?;
     // SAFETY: a bvec's page, and the folio it's of
     let (folio, offset, len) = unsafe {
@@ -478,7 +495,7 @@ impl Mapped<'_> {
     }
 }
 
-impl<'a> BioRange<'a> {
+impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
     /// None if it can't be: not virtually contiguous, nor whole pages but
     /// where it starts and ends.
     pub fn map(self) -> Option<Mapped<'a>> {
