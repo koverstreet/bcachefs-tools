@@ -80,26 +80,16 @@ mod compat {
     #[cfg(not(linux_ge = "7.3"))]
     macro_rules! bi_offset { (@name) => { "bi_bvec_done" }; ($i:expr) => { $i.bi_bvec_done } }
 
-    // A bio's bvecs: from 7.4 in an anonymous union, with a dma-buf map; a
-    // clone copies the union, as __bio_clone() copies one or the other
+    // A bio's bvecs: from 7.4 in an anonymous union, with a dma-buf map
     #[cfg(linux_ge = "7.4")]
-    macro_rules! bi_io_vec {
-        ($b:expr) => { $b.__bindgen_anon_1.bi_io_vec };
-        (clone $b:expr, $s:expr) => { $b.__bindgen_anon_1 = $s.__bindgen_anon_1 };
-    }
+    macro_rules! bi_io_vec { ($b:expr) => { $b.__bindgen_anon_1.bi_io_vec } }
     #[cfg(not(linux_ge = "7.4"))]
-    macro_rules! bi_io_vec {
-        ($b:expr) => { $b.bi_io_vec };
-        (clone $b:expr, $s:expr) => { $b.bi_io_vec = $s.bi_io_vec };
-    }
+    macro_rules! bi_io_vec { ($b:expr) => { $b.bi_io_vec } }
 }
 #[cfg(not(kernel))]
 macro_rules! bi_offset { (@name) => { "bi_bvec_done" }; ($i:expr) => { $i.bi_bvec_done } }
 #[cfg(not(kernel))]
-macro_rules! bi_io_vec {
-    ($b:expr) => { $b.bi_io_vec };
-    (clone $b:expr, $s:expr) => { $b.bi_io_vec = $s.bi_io_vec };
-}
+macro_rules! bi_io_vec { ($b:expr) => { $b.bi_io_vec } }
 
 mod buffers;
 #[cfg(kernel)]
@@ -360,7 +350,25 @@ impl Bio {
         sys::init(&mut bio.bio.0, opf);
         bio
     }
+}
 
+impl<'a> Bio<Cloned<'a>> {
+    /// A bio for @opf of @range of bvecs no bio has - a buffer's: a clone, of
+    /// no bio's head. A value, as empty()'s.
+    pub fn of<V: Borrow<c::bio_vec>>(range: BioRange<'a, V>, opf: u32) -> Self {
+        let mut bio = Bio {
+            bio:  BioHead(::pin_init::zeroed()),
+            data: BioData { vecs: BioVecs::<Cloned<'a>>::new_in(BioAlloc::KMALLOC), at: VecsAt::Own },
+            rcu:  RcuMember::default(),
+            owns: Cloned(PhantomData),
+        };
+        sys::init(&mut bio.bio.0, opf);
+        bio.borrow_range(range);
+        bio
+    }
+}
+
+impl Bio {
     /// # Safety
     /// @ptr is a Bio's c::bio, its first field, valid for 'a, and not in flight.
     pub unsafe fn from_raw<'a>(ptr: *const c::bio) -> &'a Self {
@@ -524,18 +532,6 @@ impl Bio {
         b.bi_flags |= 1 << c::BIO_CLONED;
         b.bi_iter = range.pos();
         bi_io_vec!(b) = table.as_ptr().cast();
-    }
-
-    /// A clone's borrow of its source ended, its IO done: a bio of its own,
-    /// with no bvecs, so nothing reaches the source through it - which may
-    /// change after. Nothing, on a bio that isn't a clone.
-    pub fn end_clone(&mut self) {
-        if let VecsAt::Borrowed(_) = self.data.at {
-            self.data.at = VecsAt::Own;
-            self.bio.0.bi_flags &= !(1 << c::BIO_CLONED);
-            self.bio.0.bi_iter = Default::default();
-            self.sync(0);
-        }
     }
 }
 

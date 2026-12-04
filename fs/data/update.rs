@@ -6,12 +6,14 @@
 //!
 //! init(), in the caller's transaction, takes everything an update holds: its
 //! in-flight table entry, device refs, nocow locks, a disk reservation, and
-//! the pages its bios share. exit() gives all of it back. Between them the
-//! caller reads into rbio, and read_done() decides whether there's a write.
+//! its buffer. exit() gives all of it back. Between them the caller reads into
+//! the buffer, and read_done() decides whether there's a write.
 //!
-//! The read and write paths hold pointers into the update - into rbio, op and
-//! pages - so it doesn't move after init(). It's freed an RCU grace period
-//! after exit(), as in-flight table lookups may still be reading its key.
+//! The buffer is pages and their bvecs, no bio's: the read's bio and the
+//! write's are clones of it, borrowing it - or, a promote's read, a bounce
+//! lent its pages - and the write frees it, before the index update. The
+//! update's freed an RCU grace period after exit(), as in-flight table
+//! lookups may still be reading its key.
 //!
 //! The in-flight table allows one update per position, except that copygc
 //! conflicts only with copygc: promotes and reconcile mustn't hold up bucket
@@ -44,8 +46,8 @@ use crate::data::scrub_journal::{self, Bad, BadRef};
 use crate::data::nocow_locking::{self, NocowKind};
 use crate::data::ptrs::{brand, BkeyVPtrs, Ptrs, PtrsMut};
 use crate::fs::Fs;
-use crate::util::alloc::Flags;
-use crate::os::{bio::{Bio, BioInPlace, Cloned, Pages}, kernel::unlikely};
+use crate::util::alloc::{init_with, Flags};
+use crate::os::{bio::{pages, Bio, BioRange, BioVecs, Cloned, Pages}, kernel::unlikely};
 use crate::sb::members::DevRef;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, RegisterError, Registration};
 use crate::locking::MemallocFlags;
@@ -146,11 +148,7 @@ pub struct DataUpdate {
     pub in_flight_key: DataUpdateKey,
 
     pub op: WriteOp,
-    /* the bio the write's of, owning the pages the read reads into */
-    #[pin]
-    pub pages: Bio<Pages>,
-    #[pin]
-    pub rbio: Rbio,
+    pub buf: BioVecs<Pages>,
 }
 
 /// The read failed only because the extent changed under it - the key was
@@ -331,9 +329,8 @@ pub fn data_update_inflight_to_text(out: &mut Printbuf, m: &DataUpdate) {
     fs.data_update_opts_to_text(&mut out, &m.op.opts, &m.index.opts);
 
     if !m.read_done.load(Relaxed) {
-        prt!(out, "read:\n");
-        let mut out = out.indent(2);
-        m.rbio.to_text(&mut out);
+        // its read's rbio is on the rbio list
+        prt!(out, "reading\n");
     } else {
         prt!(out, "write:\n");
         let mut out = out.indent(2);
@@ -508,8 +505,8 @@ impl DataUpdate {
     /// has none - what it holds till exit() put to @held: dropped with an
     /// update never started, not a grace period later with the update. On
     /// error everything taken has been given back, and data_update_done_*
-    /// means there's nothing to read. Its pages, and its read's bio, a clone
-    /// of theirs, are made last, once there's a read.
+    /// means there's nothing to read. Its buffer is made last, once there's a
+    /// read.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn init(t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                        wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
@@ -522,11 +519,6 @@ impl DataUpdate {
             pos:   k.k.p,
         };
         let block_size = u32::from(fs.opts().block_size.get());
-        let read_for = if data_opts.type_ == Type::scrub {
-            ReadFor::BCH_READ_FOR_scrub
-        } else {
-            ReadFor::BCH_READ_FOR_update
-        };
         // what the biggest replica reads to
         let buf_bytes = k.arm::<Ptrs>()
             .and_then(|kp| kp.ptrs_decoded(fs).map(|d| d.p.crc.uncompressed_size << 9).max())
@@ -563,15 +555,23 @@ impl DataUpdate {
                     }
                 }
             },
-            pages <- Bio::<Pages>::new(block_size, buf_bytes as usize, Flags::empty()),
-            rbio <- Rbio::update(*io_opts, read_for, BioInPlace::own(0, c::req_op_REQ_OP_READ, |at| unsafe {
-                ::pin_init::cast_pin_init::<Bio<Cloned<'_>>, Bio, _>(at.clone_of(pages.head(), pages.range()))
-            })),
-            _: {
-                rbio.as_mut().get_mut().bio.get_mut().set_sector(BkeySC::from(index.k.as_ref()).k.start_offset());
-                pages.as_mut().get_mut().set_ioprio(IOPRIO_IDLE);
-            },
+            buf: pages::alloc(block_size, buf_bytes as usize, Flags::empty())?,
         }? BchError)
+    }
+
+    /// Its read's rbio, of the extent's start: a clone of its buffer.
+    pub(crate) fn read_rbio(&self) -> impl PinInit<Rbio<Cloned<'_>>, BchError> + '_ {
+        let read_for = if self.index.opts.type_ == Type::scrub {
+            ReadFor::BCH_READ_FOR_scrub
+        } else {
+            ReadFor::BCH_READ_FOR_update
+        };
+        Rbio::update(self.op.opts, read_for, init_with(move || {
+            let mut bio = Bio::of(BioRange::all(&self.buf), c::req_op_REQ_OP_READ);
+            bio.set_sector(self.key().k.start_offset());
+            bio.set_ioprio(IOPRIO_IDLE);
+            bio
+        }))
     }
 
     /// init()'s checks, and what an update holds - its in-flight entry, device
@@ -820,16 +820,9 @@ impl DataUpdate {
     /// it was poisoned - and says whether there's a write for write() to
     /// issue, of what it read, by its replica's crc. There isn't for a failed
     /// read, a scrub with nothing to repair, or IO errors that leave nothing
-    /// to write: then what's returned is the update's result. The read's clone
-    /// of the pages' bio ends here: the write has them after, by &mut. A
-    /// journal scrub's update puts what it finds bad to @found.
+    /// to write: then what's returned is the update's result. A journal
+    /// scrub's update puts what it finds bad to @found.
     pub fn read_done(&mut self, read: ReadDone, found: Option<&BadRef>) -> Result<bool, BchError> {
-        let write = self.read_result(read, found);
-        self.rbio.bio.get_mut().end_clone();
-        write
-    }
-
-    fn read_result(&mut self, read: ReadDone, found: Option<&BadRef>) -> Result<bool, BchError> {
         let fs = self.fs();
         let ReadDone { mut ret, pick, ptrs_io_error, poisoned } = read;
         let mut crc = pick.map(|p| p.crc);
@@ -854,7 +847,7 @@ impl DataUpdate {
                     self.key().arm::<Ptrs>().is_some_and(|k| k.poisoned(fs))) {
             if let Some(crc) = &mut crc {
                 let nonce = crate::data::ptrs::extent_nonce(self.key().k.bversion, crc);
-                let data = self.pages.range().take(crc.compressed_size << 9);
+                let data = BioRange::all(&self.buf).take(crc.compressed_size << 9);
                 crc.csum = fs.checksum_range(crc.csum_type.get(), nonce, data);
                 ret = Ok(());
             }
@@ -879,23 +872,20 @@ impl DataUpdate {
             return Ok(false);
         }
 
-        assert!(self.pages.nr_vecs() != 0, "a data update's write without its pages");
+        assert!(!self.buf.is_empty(), "a data update's write without its buffer");
 
         self.op.crc = crc;
-        self.pages.shrink(crc.compressed_size << 9);
         Ok(true)
     }
 
-    /// Gives back what init() took: @held, the reservation and the pages - the
-    /// read's clone of their bio ended first, if read_done() hasn't; the bios,
-    /// empty, go with the update. A mover's place in its context's updates is
-    /// the mover's to give back, after.
+    /// Gives back what init() took: @held, the reservation and the buffer, if
+    /// the write hasn't. A mover's place in its context's updates is the
+    /// mover's to give back, after.
     pub(crate) fn exit(&mut self, held: Held, ret: Result<(), BchError>) {
         self.index.trace(&self.op, ret);
         drop(held);
         self.op.res.put(self.fs());
-        self.rbio.bio.get_mut().end_clone();
-        self.pages.free_pages();
+        self.buf.clear();
     }
 }
 

@@ -25,7 +25,7 @@ use crate::os::kernel::PAGE_SIZE;
 use pin_init::{pin_data, pin_init, PinInit, Zeroable};
 
 use super::iter::page_address;
-use super::{reserve_bvecs, BioVecs, Pages};
+use super::{reserve_bvecs, BioAlloc, BioVecs, Pages};
 
 /// The bounce pool's element size
 const POOL_LEN: usize = PAGE_SIZE << c::PAGE_ALLOC_COSTLY_ORDER;
@@ -161,9 +161,18 @@ pub(super) fn vecs_len(vecs: &BioVecs<Pages>) -> usize {
     vecs.iter().map(PageBvec::len).sum()
 }
 
+/// @size bytes of pages, from the page allocator alone, each allocation a
+/// multiple of @bs, in bvecs of their own - a bio's to have, or no bio's, a
+/// data update's buffer: failing as it does, with none.
+pub fn alloc(bs: u32, size: usize, gfp: Flags) -> Result<BioVecs<Pages>, Errno> {
+    let mut vecs = BioVecs::<Pages>::new_in(BioAlloc::KMALLOC);
+    alloc_pages(&mut vecs, bs, size, gfp)?;
+    Ok(vecs)
+}
+
 /// Allocates pages onto @vecs up to @size bytes, each allocation a multiple
 /// of @bs. Failing, what was allocated stays on them.
-pub fn alloc_pages(vecs: &mut BioVecs<Pages>, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
+fn alloc_pages(vecs: &mut BioVecs<Pages>, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
     let bs = bs as usize;
     assert!(bs.is_power_of_two() && size % bs == 0, "allocating {size} bytes for a bio of {bs} byte blocks");
 

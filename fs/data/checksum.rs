@@ -26,6 +26,8 @@
 //! the keyring under "bcachefs:<uuid>", or, in userspace, from a passphrase
 //! prompted for.
 
+use core::borrow::Borrow;
+
 use crate::btree::bkey::ValidateFlags;
 use crate::sb_err_on;
 use crate::data::{extents::ExtentCrcUnpacked, reconcile::format::ExtentReconcile};
@@ -35,6 +37,7 @@ use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::{Le32, Le64};
+use crate::c;
 use crate::os::{bio::BioRange, checksum::{Checksum, Crc32c, Crc64, Xxh64}};
 use crate::format::{Bversion, Nonce, Csum, EncryptedKey, Key, Sb,
     SbFieldCrypt, SbFieldCryptWhole, CsumOpt, CsumType, KdfType};
@@ -337,7 +340,7 @@ impl Fs {
     /// The checksum of @r's data. As checksum(). Not inlined: a CsumState is
     /// hundreds of bytes, and the write path, where it's called from, is deep.
     #[inline(never)]
-    pub fn checksum_range(&self, ty: CsumType, nonce: Nonce, r: BioRange<'_>) -> Csum {
+    pub fn checksum_range<V: Borrow<c::bio_vec>>(&self, ty: CsumType, nonce: Nonce, r: BioRange<'_, V>) -> Csum {
         let mut csum = CsumState::new(Some(self), ty, nonce);
         for chunk in r {
             chunk.with_mapped(|p, len| csum.update(unsafe { core::slice::from_raw_parts(p, len) }));

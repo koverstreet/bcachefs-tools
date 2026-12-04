@@ -24,12 +24,14 @@ use crate::errcode::{Errcode, BchError};
 use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data::scrub_journal::BadRef;
-use crate::data::update::{read_err_benign, IOPRIO_IDLE, DataUpdate, DataUpdateOpts,
+use crate::data::update::{read_err_benign, DataUpdate, DataUpdateOpts,
     DataUpdateType};
 use crate::data::update_task::{self, Body};
 use crate::util::task::{requeue, Resume, Spawn};
 use crate::util::turns::Turn;
-use crate::data::read::{read_update, ReadDone};
+use crate::data::read::{read_update, Rbio, ReadDone};
+use crate::os::bio::Cloned;
+use pin_init::stack_try_pin_init;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::args_stored_once;
 
@@ -37,7 +39,7 @@ use cstruct_macros::args_stored_once;
 /// extent is data already lost even if it reads back clean, as moving it gives
 /// the bad data a new checksum. Not for the journal scrub, where uncorrected
 /// means a rewind, which can't bring it back.
-fn read_error_stats(u: &DataUpdate, read: &ReadDone, size: u32) {
+fn read_error_stats(u: &DataUpdate, read: &ReadDone, saw_error: bool, size: u32) {
     let stats = &u.index.stats;
     let fs = u.op.fs();
     let k = read.poisoned.as_deref().map_or(BkeySC::from(u.index.k.as_ref()), BkeySC::from);
@@ -49,7 +51,7 @@ fn read_error_stats(u: &DataUpdate, read: &ReadDone, size: u32) {
         // nothing was read, and nothing was lost
     } else if ret.is_err() || poisoned {
         stats.sectors_error_uncorrected.fetch_add(size.into(), Relaxed);
-    } else if u.rbio.saw_error.load(Relaxed) {
+    } else if saw_error {
         stats.sectors_error_corrected.fetch_add(size.into(), Relaxed);
     }
 }
@@ -62,10 +64,17 @@ fn read_error_stats(u: &DataUpdate, read: &ReadDone, size: u32) {
 #[args_stored_once]
 async fn run(mut u: Body<'_>, mut io: MovingIo, turn: Turn<'_>, done: Turn<'_>, bucket: Option<BucketMove>,
              found: Option<BadRef>, runq: Resume<'_>) {
-    let read = {
-        let d = &mut *u;
-        read_update(d.op.fs(), &mut d.rbio, d.index.k.as_ref(), d.index.btree_id, d.index.opts.read_flags,
-                    d.index.opts.read_dev, runq).await
+    let (read, saw_error) = {
+        let d = &*u;
+        stack_try_pin_init!(let rbio: Rbio<Cloned<'_>> = d.read_rbio());
+        match rbio {
+            Ok(rbio) => {
+                let read = read_update(d.op.fs(), rbio.erased(), d.index.k.as_ref(), d.index.btree_id,
+                                       d.index.opts.read_flags, d.index.opts.read_dev, runq).await;
+                (read, rbio.saw_error.load(Relaxed))
+            }
+            Err(e) => (ReadDone::unretried(Err(e), None), false),
+        }
     };
     io.end();
     u.read_done.store(true, Relaxed);
@@ -76,7 +85,7 @@ async fn run(mut u: Body<'_>, mut io: MovingIo, turn: Turn<'_>, done: Turn<'_>, 
     requeue(runq).await;
 
     let size = u.index.k.as_ref().k().size;
-    read_error_stats(&u, &read, size);
+    read_error_stats(&u, &read, saw_error, size);
     io.start(true, size);
     drop(turn);
     // A device the extent's on is offline: reconcile retrying the move can't
@@ -124,12 +133,11 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
         update_task::spawn(t, Spawn::Run(moving.runq()), t.fs().tasks(), Errcode::ENOMEM_move_extent)
     }?;
     // On error init() has cleaned up, and the task is dropped unstarted
-    let mut u = match task.init(t, Some(iter), Some(moving), moving.write_point(), io_opts, *data_opts, btree, k) {
+    let u = match task.init(t, Some(iter), Some(moving), moving.write_point(), io_opts, *data_opts, btree, k) {
         Ok(u) => u,
         Err(e) if e.matches(Errcode::data_update_done) => return Ok(()),
         Err(e) => return Err(e),
     };
-    u.rbio.bio.get_mut().set_ioprio(IOPRIO_IDLE);
     let (turn, done) = moving.update_issue();
 
     let size = BkeySC::from(u.index.k.as_ref()).k.size;

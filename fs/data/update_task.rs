@@ -5,17 +5,14 @@
 //! async fn that runs it, a mover's (moving_update.rs) or a promote's
 //! (promote.rs) - its future, which has the update as its own.
 //!
-//! The update is pinned in the box: its IO holds pointers into it - the read
-//! into rbio, the write into op.
-//!
 //! Each step of its life has a type:
 //! - spawn() allocates the box, the update not made yet nor its task:
 //!   Spawned - or a promote's, spawn_held(), with its InFlight, whose write
 //!   ref its queue's found through.
 //! - init() makes the update in it, in the spawner's transaction: Ready - or,
 //!   on error, the box is dropped. A mover's starts at once, and reads itself,
-//!   awaiting read_update(), which borrows the update's rbio and key; a
-//!   promote's waits for the read it's made for to read into its rbio -
+//!   awaiting read_update() of a clone of the update's buffer; a promote's
+//!   waits for the read it's made for to read into its buffer, lent it -
 //!   AwaitingRead - which starts it with what it came to.
 //! - The task's future is made as it starts, by its body, from a Body: the
 //!   update, as the task's own, and what init() took, which exit() gives back.
@@ -35,7 +32,7 @@ use crate::c;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::opts::InodeOpts;
 use crate::data::moving::Moving;
-use crate::data::read::{Rbio, ReadDone};
+use crate::data::read::ReadDone;
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{Held, DataUpdate, DataUpdateOpts};
 use crate::data_structures::fast_list::{FastList, Listed};
@@ -43,7 +40,7 @@ use crate::debug::async_objs::{AsyncObj, AsyncObjs};
 use crate::errcode::{BchError, Errcode};
 use crate::data::promote::InFlight;
 use crate::fs::Fs;
-use crate::os::workqueue::Queue;
+use crate::os::{bio::{Bio, Pages}, workqueue::Queue};
 use crate::util::alloc::Global;
 use crate::util::task::{Exclusive, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
 use crate::util::rcu::{Detach, NothingToDetach, RcuDropMember};
@@ -189,7 +186,7 @@ pub trait ReadBody: Send + 'static {
 
 impl<F: Future + Send> Ready<'static, F, WriteHeld> {
     /// The task, to have its future made by @body, for a read another does
-    /// into its rbio - a promote's - to start.
+    /// into its buffer - a promote's - to start.
     pub fn awaiting_read<B: ReadBody<Fut<'static> = F>>(self, body: B) -> AwaitingRead<B> {
         let Ready { slot, on: WriteHeld(on), held } = self;
         AwaitingRead { slot, on, held, body }
@@ -210,7 +207,7 @@ impl<F: Future + Send, K> DerefMut for Ready<'_, F, K> {
     }
 }
 
-/// An update's task, waiting for the read into its rbio: made and started
+/// An update's task, waiting for the read into its buffer: made and started
 /// only with what the read came to, which the body takes with Body::read().
 /// Dropped unstarted, the update is never exit()ed.
 pub struct AwaitingRead<B: ReadBody> {
@@ -221,13 +218,10 @@ pub struct AwaitingRead<B: ReadBody> {
 }
 
 impl<B: ReadBody> AwaitingRead<B> {
-    pub fn rbio(&self) -> &Rbio {
-        &self.slot.data().rbio
-    }
-
-    /// Its rbio, the task not started: the read's, reading into it.
-    pub fn rbio_mut(&mut self) -> &mut Rbio {
-        &mut self.slot.home().data_mut().rbio
+    /// Its buffer's pages and @bio's, traded: lent to the read's bounce, and
+    /// given back once the read's done with them.
+    pub fn swap_buf(&mut self, bio: &mut Bio<Pages>) {
+        bio.swap_pages(&mut self.slot.home().data_mut().buf);
     }
 
     pub fn start(self, read: ReadDone) {
@@ -245,21 +239,18 @@ impl<B: ReadBody> AwaitingRead<B> {
     }
 }
 
-/// Off the lists before its drop's grace period: it, and its read.
+/// Off its list before its drop's grace period.
 impl Detach for Update {
     fn detach(&self) {
         self.listed.unlist();
-        self.u.rbio.detach();
     }
 }
 
 impl !NothingToDetach for Update {}
 
 // SAFETY: the task is dropped and its memory freed a grace period after it's
-// done, its key buffer with it. A promote's to_text() also reads the
-// parent read while read_done isn't set - an Rbio, freed a grace period on
-// too. A mover's doesn't read its context, which isn't freed a grace period
-// after it's done
+// done, its key buffer with it. A mover's doesn't read its context, which
+// isn't freed a grace period after it's done
 unsafe impl AsyncObj for Update {
     fn list(lists: &AsyncObjs) -> &FastList<Self> {
         &lists.data_update
@@ -294,7 +285,8 @@ impl Body<'_> {
         if self.read_done(read, found)? {
             let u = &mut **self;
             use crate::data::write::{write, WriteBio, WriteFor};
-            write(&mut u.op, WriteBio::Update(&mut u.pages), WriteFor::Update(&u.index), resume).await;
+            let len = u.op.crc.compressed_size << 9;
+            write(&mut u.op, WriteBio::Update(&mut u.buf, len), WriteFor::Update(&u.index), resume).await;
             u.op.error.map_or(Ok(()), Err)?;
         }
         Ok(())

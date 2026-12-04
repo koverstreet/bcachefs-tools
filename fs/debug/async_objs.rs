@@ -50,10 +50,10 @@ pub struct AsyncObjs {
 /// XXX: unsound, as C's walk was racy. The walk reads an object through a
 /// &T - from Placed's container() to the list, to to_text() - while its
 /// owner may hold it by &mut on another CPU: an update's task writes its
-/// DataUpdate through Body's and Ready's DerefMut, and its rbio through
-/// AwaitingRead::rbio_mut(), its IO advancing the bio to_text() prints. A
-/// &T beside a &mut T is UB whatever's read, and a field written as it's
-/// read a data race. What the walk needs is a volatile view of T - never a
+/// DataUpdate through Body's and Ready's DerefMut, and a promote's read
+/// trades its buffer through AwaitingRead::swap_buf(). A &T beside a &mut T
+/// is UB whatever's read, and a field written as it's read a data race.
+/// What the walk needs is a volatile view of T - never a
 /// &T, each field loaded as Volatile loads it - and to_text() written
 /// against that; we have no way yet of saying "T, but volatile".
 pub unsafe trait AsyncObj: Sized {

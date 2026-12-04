@@ -8,9 +8,9 @@
 //!
 //! A promote is a data update's task (update_task.rs) on promote_wq.
 //! promote_alloc(), called partway through a read, decides whether to
-//! promote, and if so makes the update and returns its read bio: a bounce
-//! split of the read, for the read path to read into. The update's task is
-//! made but not started: the read path starts it when it frees the split.
+//! promote, and if so makes the update: its task made but not started, whose
+//! buffer the read path lends to a bounce split of the read, to read into.
+//! The read path starts it, the buffer given back, when it frees the split.
 //!
 //! The in-flight limit is one count for the filesystem, PROMOTES_PER_CPU per
 //! online CPU.
@@ -88,7 +88,6 @@ impl Drop for InFlight {
 #[in_place(PromoteFut)]
 pub(crate) async fn run<'h>(mut u: Body<'h>, start_time: u64) {
     let fs = u.op.fs();
-    u.rbio.list(fs);
 
     let read = u.read();
     u.read_done.store(true, Relaxed);
@@ -191,10 +190,10 @@ fn promote_new<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, btree: Btree, k: BkeySC
     Ok(u.awaiting_read(PromoteBody { start_time }))
 }
 
-/// A promote made: its task, whose read bio the read's to read into as its
-/// bounce, and which the read starts with what it read when it's done with
-/// the bio; and whether the read's to be of the whole extent - a self-heal,
-/// or promote_whole_extents.
+/// A promote made: its task, whose buffer the read's bounce is lent to read
+/// into, and which the read starts with what it read when it's done with the
+/// buffer; and whether the read's to be of the whole extent - a self-heal, or
+/// promote_whole_extents.
 pub(crate) struct Promoted {
     pub task:  PromoteTask,
     pub whole: bool,

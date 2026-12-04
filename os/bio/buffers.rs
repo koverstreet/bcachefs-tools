@@ -6,10 +6,8 @@
 use core::ops::Deref;
 use core::ptr::NonNull;
 
-use pin_init::PinInit;
-
 use super::pages::{self, PageBvec};
-use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, HasBio};
+use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVecs, HasBio};
 use crate::c;
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::{flags, AlignedBox, AllocError, Flags, IoAligned};
@@ -53,31 +51,12 @@ impl Bio<Pages> {
         Ok(())
     }
 
-    /// @size bytes of them from the page allocator alone, in its bvecs - none
-    /// till now: alloc_pages()'s, failing as it does, with none.
-    pub fn alloc(&mut self, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
-        if let Err(e) = pages::alloc_pages(&mut self.data.vecs, bs, size, gfp) {
-            self.data.vecs.clear();
-            return Err(e);
-        }
-        self.sync(size as u32);
-        Ok(())
-    }
-
-    /// A Bio owning @size bytes of pages, from the page allocator alone, each
-    /// allocation a multiple of @bs - failing as it does, with nothing made: a
-    /// data update's, whose write is of it.
-    pub fn new(bs: u32, size: usize, gfp: Flags) -> impl PinInit<Self, Errno> {
-        BioInPlace::own(pages::nr_vecs(size), 0, move |at| {
-            at.init().pin_chain(move |b| b.get_mut().alloc(bs, size, gfp))
-        })
-    }
-
-    /// Its pages freed now, before it's dropped: a data update's, once its
-    /// write's data is written, before the index update.
-    pub fn free_pages(&mut self) {
-        self.data.vecs.clear();
-        self.sync(0);
+    /// Its pages and @vecs', traded: a bio of none given pages.rs's alloc()'s,
+    /// or lent a buffer no bio has - a promote's read, of its update's - and
+    /// handing them back.
+    pub fn swap_pages(&mut self, vecs: &mut BioVecs<Pages>) {
+        core::mem::swap(&mut self.data.vecs, vecs);
+        self.sync(pages::vecs_len(&self.data.vecs) as u32);
     }
 }
 
@@ -116,9 +95,9 @@ impl MappedPages {
     /// vmap() does.
     pub fn new(size: usize, gfp: Flags) -> Result<Self, Errno> {
         let gfp = gfp | flags::ZERO;
-        let bio = BioBox::<Bio<Pages>>::new(pages::nr_vecs(size), 0, |at: BioInPlace| {
-            at.init().pin_chain(move |b| b.get_mut().alloc(PAGE_SIZE as u32, size, gfp))
-        })?;
+        let mut vecs = pages::alloc(PAGE_SIZE as u32, size, gfp)?;
+        let mut bio = BioBox::<Bio<Pages>>::new::<Errno, _>(0, 0, |at: BioInPlace| at.init())?;
+        bio.as_mut().get_mut().swap_pages(&mut vecs);
 
         let map = HasBio::bio(&*bio).range().map().ok_or(Errno::ENOMEM)?;
         let (at, len) = (map.data().as_ptr(), map.data().len());

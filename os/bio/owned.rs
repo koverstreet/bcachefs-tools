@@ -23,7 +23,6 @@
 use core::alloc::Layout;
 use core::cell::UnsafeCell;
 use core::future::Future;
-use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
 use core::ops::Deref;
 use core::pin::Pin;
@@ -40,7 +39,8 @@ use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Wait
 use crate::c;
 use crate::data_structures::dst_vec::DstVec;
 use crate::os::blkdev::BlockDevice;
-use crate::util::alloc::{Frees, init_at, Alloc, AllocError, AllocGfp, AllocTag, Allocator, Kmalloc, WithAlloc};
+use crate::util::alloc::{Frees, init_at, init_map_err, init_with, Alloc, AllocError, AllocGfp, AllocTag, Allocator,
+                         Kmalloc, WithAlloc};
 use crate::util::errno::Errno;
 use crate::util::late::LateInit;
 use crate::util::mempool::Mempool;
@@ -75,25 +75,17 @@ impl BioInPlace {
         self.init_from(|_| Ok(B::default()))
     }
 
-    /// A clone of @src, at @range of its bvecs: they, and the data, the
-    /// source's, where they are - borrowed for 'a.
+    /// A clone of @src, at @range of its bvecs: Bio::of(), and @src's head.
     ///
     /// __bio_clone(), which isn't exported - but for its device's half, as a
     /// clone's made for no device and bio_set_dev() associates the blkg, and
     /// the crypt context and integrity payload a source has only once
     /// submitted.
-    pub fn clone_of<'a, E: From<Errno>>(self, src: &BioHead, range: BioRange<'a>)
-        -> impl PinInit<Bio<Cloned<'a>>, E>
-    {
-        self.init_from(move |b| {
-            let (h, s) = (&mut b.bio.0, &src.0);
-            assert!(h.bi_bdev.is_null(), "a clone made for a device: it's its submit's");
-            h.bi_ioprio = s.bi_ioprio;
-            clone_hints(h, s);
-            bi_io_vec!(clone h, s);
-            b.borrow_range(range);
-            Ok(Cloned(PhantomData))
-        })
+    pub fn clone_of<'a, E>(self, src: &BioHead, range: BioRange<'a>) -> impl PinInit<Bio<Cloned<'a>>, E> {
+        let mut b = Bio::of(range, self.opf);
+        b.bio.0.bi_ioprio = src.0.bi_ioprio;
+        clone_hints(&mut b.bio.0, &src.0);
+        init_map_err(init_with(move || b), |e| match e {})
     }
 
     /// A Bio<B>, and what it owns made by @owns from the bio: its bvecs

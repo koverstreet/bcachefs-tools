@@ -26,8 +26,8 @@
 //!
 //! read() reads a range of a file into a read bio, and is awaited. A data
 //! update's read, read_update(), reads its one fragment in the update's own
-//! task, resumed where its caller says, and writes nothing of the update but
-//! its rbio.
+//! task, resumed where its caller says, into the rbio it's given: a clone of
+//! the update's buffer, the update's to write.
 //!
 //! A read walks the extents of its range, and each extent's part of it is a
 //! fragment. fragment_of() picks the replica in the caller's transaction, and
@@ -105,7 +105,7 @@ use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioInPlace, BioLend, Cloned,
                        BlkStatus, BvecMempool, Data, HasBio, Lent, Pages, Typed};
 use crate::util::gather::{Gather, Scope};
 use crate::os::kernel::{local_clock, READ};
-use crate::util::alloc::{flags, init_with, AllocGfp, Flags, Box, Global};
+use crate::util::alloc::{flags, init_map_err, init_with, AllocGfp, Flags, Box, Global};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
@@ -248,11 +248,15 @@ impl RbioHdr {
     }
 }
 
-impl Rbio {
-    pub(crate) fn update<'a>(opts: InodeOpts, read_for: ReadFor, bio: impl PinInit<Bio, BchError> + 'a)
+impl<B: BioOwns> Rbio<B> {
+    pub(crate) fn update<'a, E>(opts: InodeOpts, read_for: ReadFor, bio: impl PinInit<Bio<B>, E> + 'a)
         -> impl PinInit<Self, BchError> + 'a
+    where
+        B: 'a,
+        E: 'a,
+        BchError: From<E>,
     {
-        Self::with(local_clock(), read_for, 0, opts, None, bio)
+        Self::with(local_clock(), read_for, 0, opts, None, init_map_err(bio, BchError::from))
     }
 }
 
@@ -374,7 +378,7 @@ pub struct ReadDone {
 pub type Poisoned = Box<BkeyBuf>;
 
 impl ReadDone {
-    fn unretried(ret: Result<(), BchError>, pick: Option<ExtentPtrDecoded>) -> Self {
+    pub(crate) fn unretried(ret: Result<(), BchError>, pick: Option<ExtentPtrDecoded>) -> Self {
         ReadDone { ret, pick, ptrs_io_error: 0, poisoned: None }
     }
 }
@@ -421,15 +425,24 @@ impl Rbio {
     }
 }
 
+/// A bounce's bio, from FRAGMENT_BOUNCES.
+type BounceBox = BioBox<Rbio<Pages>, &'static RcuPool<Pooled<Rbio<Pages>>>>;
+
+/// A bounce's bio, as the pages it has: what a promote's buffer is lent to.
+fn pages_mut(b: &mut BounceBox) -> &mut Bio<Pages> {
+    Pin::get_mut(b.as_mut().project().bio).get_mut()
+}
+
 /// A fragment's bio - the read's own, or, split, one of its own, and the read
 /// it's of.
 enum Kind<'r> {
     Own(LentBio<'r>),
     Clone(&'r Rbio, BioBox<Rbio<Cloned<'r>>, &'static RcuPool<Pooled<Rbio>>>),
-    Bounce(&'r Rbio, BioBox<Rbio<Pages>, &'static RcuPool<Pooled<Rbio<Pages>>>>),
-    /// The promote's task, reading into its bio, started with what was read
-    /// once the fragment's done with it
-    Promote(&'r Rbio, PromoteTask),
+    Bounce(&'r Rbio, BounceBox),
+    /// A bounce lent the promote's buffer, and the promote's task, started
+    /// with what was read, the buffer given back, once the fragment's done
+    /// with it
+    Promote(&'r Rbio, PromoteTask, BounceBox),
     /// A fragment's task's own bio, in its home: a clone
     HomeClone(&'r Rbio, Pin<&'r mut FragmentBio<Cloned<'r>>>),
     /// ...or bounced into pages of its own
@@ -440,7 +453,7 @@ impl Kind<'_> {
     fn read(&self) -> &Rbio {
         match self {
             Kind::Own(b) => b.rbio,
-            Kind::Clone(read, _) | Kind::Bounce(read, _) | Kind::Promote(read, _) |
+            Kind::Clone(read, _) | Kind::Bounce(read, _) | Kind::Promote(read, ..) |
                 Kind::HomeClone(read, _) | Kind::HomeBounce(read, _) => read,
         }
     }
@@ -448,7 +461,7 @@ impl Kind<'_> {
     fn rbio(&self) -> &Rbio {
         match self {
             Kind::Own(b) => b.rbio,
-            Kind::Promote(_, task) => task.rbio(),
+            Kind::Promote(.., b) => b.erased(),
             Kind::Clone(_, b) => b.erased(),
             Kind::Bounce(_, b) => b.erased(),
             Kind::HomeClone(_, h) => h.rbio.erased(),
@@ -467,7 +480,7 @@ impl BioSubmit for Kind<'_> {
     fn bio_mut(&mut self) -> &mut Bio {
         match self {
             Kind::Own(LentBio { bio, .. }) => bio.bio_mut(),
-            Kind::Promote(_, task) => task.rbio_mut().bio.get_mut(),
+            Kind::Promote(.., b) => b.bio_mut(),
             Kind::Clone(_, b) => b.bio_mut(),
             Kind::Bounce(_, b) => b.bio_mut(),
             Kind::HomeClone(_, h) => h.as_mut().bio_mut(),
@@ -490,9 +503,11 @@ static FRAGMENTS: Late<Mempool<FragmentFut<'static>>, ModuleInit> = ::pin_init::
 
 /// The fragments read in their caller's task - a retry's, a data update's, a
 /// page cache extent's: each caller has one at a time, read and dropped before
-/// the next is made, so one in reserve keeps them all going. A pool each of
-/// clones and of bounces, each bio listed: freed - or handed out again, as
-/// the same type - while the list's walk may be reading it.
+/// the next is made, so one in reserve keeps them all going - as do promotes'
+/// bounces in tasks of their own, each freed once its IO's done, waiting on
+/// nothing else. A pool each of clones and of bounces, each bio listed: freed
+/// - or handed out again, as the same type - while the list's walk may be
+/// reading it.
 static FRAGMENT_CLONES: Late<RcuPool<Pooled<Rbio>>, ModuleInit> = ::pin_init::zeroed();
 static FRAGMENT_BOUNCES: Late<RcuPool<Pooled<Rbio<Pages>>>, ModuleInit> = ::pin_init::zeroed();
 
@@ -610,8 +625,8 @@ impl<'r> Fragment<'r> {
 
         let (read, promote) = match kind {
             Kind::Own(b) => (b.rbio, None),
-            Kind::Promote(read, task) => {
-                task.rbio().set_ret(ret);
+            Kind::Promote(read, mut task, mut b) => {
+                task.swap_buf(pages_mut(&mut b));
                 (read, Some(task))
             }
             Kind::Clone(read, _) | Kind::Bounce(read, _) | Kind::HomeClone(read, _) | Kind::HomeBounce(read, _) =>
@@ -1380,7 +1395,19 @@ impl<'r> Planned<'r, '_> {
         let _noio = MemallocFlags::noio();
         let bvecs = FRAGMENT_BIO_BVECS.alloc();
         let kind = match how {
-            How::Promote(p) => Kind::Promote(orig, p.task),
+            How::Promote(p) => {
+                let mut task = p.task;
+                let mut b = match BioBox::new_in(&*FRAGMENT_BOUNCES, bvecs, 0, 0, |b| Rbio::fragment(orig, b.init())) {
+                    Ok(b) => b,
+                    // the promote ended with the error, not dropped unstarted
+                    Err(e) => {
+                        task.start(ReadDone::unretried(Err(e), None));
+                        return Err(e);
+                    }
+                };
+                task.swap_buf(pages_mut(&mut b));
+                Kind::Promote(orig, task, b)
+            }
             How::Bounce(size, gfp) => {
                 let bs = fs.opts().block_size.get().into();
                 Kind::Bounce(orig, BioBox::new_in(&*FRAGMENT_BOUNCES, bvecs, pages::nr_vecs(size), 0, |b| {
@@ -1969,7 +1996,7 @@ fn update_end<'r>(k: &'r BkeyI, btree: Btree, buf: BioRange<'r>, f: &mut Option<
 }
 
 #[args_stored_once]
-pub async fn read_update(fs: &Fs, rbio: &mut Rbio, k: &BkeyI, btree: Btree, flags: F, dev: u32,
+pub async fn read_update(fs: &Fs, rbio: &Rbio, k: &BkeyI, btree: Btree, flags: F, dev: u32,
                          at: Resume<'_>) -> ReadDone
 {
     let buf = rbio.bio().range();

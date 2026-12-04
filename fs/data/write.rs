@@ -721,7 +721,7 @@ use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, InlineDataCsum};
-use crate::data::update::DataUpdateIndex;
+use crate::data::update::{DataUpdateIndex, IOPRIO_IDLE};
 use crate::init::dev::{AtomicDevsMask, DevsList};
 use crate::opts::InodeOpts;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
@@ -740,7 +740,7 @@ use crate::types::NeBytes;
 use crate::locking::MemallocFlags;
 use crate::debug::trace::events;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
-use crate::os::bio::{Bio, BioBox, BioRange, BioSubmit, Buffer, Pages, SetAlloc};
+use crate::os::bio::{Bio, BioBox, BioRange, BioSubmit, BioVecs, Buffer, Pages, SetAlloc};
 use crate::os::kernel::{local_clock, unlikely, WRITE};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::refcount::TryRefcount;
@@ -1518,11 +1518,12 @@ impl<'a> WriteFor<'a> {
     }
 }
 
-/// A write's bio: its caller's, or a data update's, which owns the pages its
-/// data is in - given back once it's written, before the index update.
+/// A write's data: its caller's bio, or a data update's buffer, its first
+/// bytes - as many as given - written, and the buffer freed once they are,
+/// before the index update.
 pub enum WriteBio<'a> {
     Bio(&'a mut Bio),
-    Update(&'a mut Bio<Pages>),
+    Update(&'a mut BioVecs<Pages>, u32),
 }
 
 /**
@@ -1554,11 +1555,18 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
     let update = of.update();
 
     assert!(update.is_some() == op.has(w::update), "a write's update and its w::update flag disagree");
-    assert!(update.is_some() == matches!(wbio, WriteBio::Update(_)), "a write's update and its bio disagree");
+    assert!(update.is_some() == matches!(wbio, WriteBio::Update(..)), "a write's update and its bio disagree");
 
+    // a data update's buffer, written from a clone of it - gone before the
+    // buffer's freed, once its data's written, before the last index update
+    let mut clone = None;
     let bio: &mut Bio = match &mut wbio {
-        WriteBio::Bio(b)    => b,
-        WriteBio::Update(b) => b,
+        WriteBio::Bio(b) => b,
+        WriteBio::Update(buf, len) => {
+            let b = clone.insert(Bio::of(BioRange::all(buf).take(*len), 0));
+            b.set_ioprio(IOPRIO_IDLE);
+            b
+        }
     };
 
     let len = bio.range().len();
@@ -1639,8 +1647,9 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
 
             let blocked = match end {
                 BatchEnd::Last => {
-                    if let WriteBio::Update(pages) = &mut wbio {
-                        pages.free_pages();
+                    drop(clone);
+                    if let WriteBio::Update(buf, _) = &mut wbio {
+                        buf.clear();
                     }
                     if let Err(e) = index_batch(op, &mut batch, &errs, update, Some(&mut flush)) {
                         op.set_error(e);
