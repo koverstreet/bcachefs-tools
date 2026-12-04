@@ -117,7 +117,7 @@ impl Fs {
         // traced here, not under freelist_lock: pushing onto the trace can
         // allocate
         self.try_alloc_bucket_locked(ca, req, b, generation).inspect_err(|&e| {
-            req.trace_add(u8::MAX, Some(e), 0, 0, false);
+            req.trace_add(None, Some(e), 0, 0, false);
         })
     }
 
@@ -544,7 +544,7 @@ impl TransAttempt<'_, '_> {
             Err(_) => {}
         }
 
-        req.trace_add(ca.dev_idx, ret.as_ref().err().copied(), wake_counter_snapshot, avail, space_coming);
+        req.trace_add(Some(ca.dev_idx), ret.as_ref().err().copied(), wake_counter_snapshot, avail, space_coming);
         ret
     }
 }

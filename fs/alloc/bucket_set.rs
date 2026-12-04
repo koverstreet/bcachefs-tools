@@ -29,7 +29,6 @@ use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::REPLICAS_MAX;
 use crate::fs::Fs;
-use crate::sb::members_format::MEMBER_INVALID;
 use crate::util::ToText;
 
 /// Partial buckets taken while placement was restricted - their devices,
@@ -218,7 +217,7 @@ impl TransAttempt<'_, '_> {
 
         ret?;
         let e = fs.err(Errcode::insufficient_devices);
-        req.trace_add(MEMBER_INVALID as u8, Some(e), 0, 0, false);
+        req.trace_add(None, Some(e), 0, 0, false);
         Err(e)
     }
 

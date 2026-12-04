@@ -82,7 +82,7 @@ use crate::locking::{ByteLock, ExclusiveGuard, Lockdep, Locked, SpinLockIrq};
 use crate::opts::data_type_str;
 use crate::os::kernel::{jiffies, time_after, unlikely, HZ};
 use crate::sb::members::data_types_to_text;
-use crate::sb::members_format::{MEMBERS_MAX, MEMBER_INVALID};
+use crate::sb::members_format::MEMBERS_MAX;
 use crate::util::alloc::init_at;
 use crate::util::futex::EventCount;
 use crate::util::hash::{hash_64, Fold};
@@ -342,7 +342,7 @@ nest! {
     #[repr(C)]
     #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers)]
     pub struct AllocTraceEntry {
-        pub dev: u8,
+        pub dev: Option<u8>,
         #[members]
         #>[bitfield(u8)]
         pub bits: pub struct AllocTraceEntryBits {
@@ -1149,12 +1149,12 @@ impl<'r, 'f> alloc_request<'r, 'f> {
         drop(core::mem::take(&mut self.trace));
     }
 
-    /// An attempt recorded in its trace - on @dev, MEMBER_INVALID for
-    /// none, or U8_MAX for the open bucket pool - for the allocator stuck
-    /// dump, @err its error if it failed. @wake_counter_snapshot is the
-    /// device's wake counter as it was before the attempt waited, or a wake
-    /// racing the wait is lost. A trace that can't grow is marked.
-    pub fn trace_add(&mut self, dev: u8, err: Option<BchError>, wake_counter_snapshot: u32, free_buckets: u64,
+    /// An attempt recorded in its trace - on @dev, if it was on one - for the
+    /// allocator stuck dump, @err its error if it failed.
+    /// @wake_counter_snapshot is the device's wake counter as it was before
+    /// the attempt waited, or a wake racing the wait is lost. A trace that
+    /// can't grow is marked.
+    pub fn trace_add(&mut self, dev: Option<u8>, err: Option<BchError>, wake_counter_snapshot: u32, free_buckets: u64,
                      space_coming: bool) {
         let b = self.bits;
         let e = AllocTraceEntry {
@@ -1186,8 +1186,8 @@ impl<'r, 'f> alloc_request<'r, 'f> {
         for e in self.trace.iter() {
             let b = e.bits;
             match e.dev {
-                u8::MAX => write!(out, "no dev"),
-                dev     => write!(out, "dev {dev}"),
+                None      => write!(out, "no dev"),
+                Some(dev) => write!(out, "dev {dev}"),
             };
             for (set, name) in [(b.new_stripe_alloc(),          " new_stripe"),
                                 (b.will_retry_all_devices(),    " retry_all"),
@@ -1255,10 +1255,10 @@ impl Fs {
         let rcu = read_lock();
         let mut found = false;
 
-        for e in req.trace.iter().filter(|e| e.err.is_some() && u32::from(e.dev) != MEMBER_INVALID) {
+        for (dev, e) in req.trace.iter().filter(|e| e.err.is_some()).filter_map(|e| Some((e.dev?, e))) {
             found = true;
 
-            let Some(ca) = self.dev_rcu(e.dev.into(), &rcu) else { return true };
+            let Some(ca) = self.dev_rcu(dev.into(), &rcu) else { return true };
             if ca.alloc_wake_counter.load(Relaxed) as u32 != e.wake_counter_snapshot {
                 req.usage = ca.usage_read_fast();
                 if ca.free_buckets_at(&req.usage, req.watermark) > 1 || !ca.space_coming(&req.usage, &mark) {
