@@ -465,10 +465,12 @@ impl Moving<'_> {
 
     /// Start moving the data in sectors @start..@end of device @dev off it,
     /// found by backpointer - to the extents' background target - returning
-    /// once the moves are issued.
+    /// once the moves are issued. A stripe's block, to narrow it: the copies
+    /// killed free nothing till it's rebuilt, so the moves reserve them.
     pub fn evacuate_data(&self, dev: u32, start: u64, end: u64) -> Result<(), BchError> {
         self.move_data_phys(None, &PhysWalk::new(BpWalk::Dev(dev), start, end), "evacuate_pred",
                             &mut |t, _, k, io_opts, d| {
+            d.bits.set_reserve_killed(true);
             evacuate_ptrs(t, k, io_opts, d, |p| u32::from(p.ptr.dev()) == dev)
         })
     }

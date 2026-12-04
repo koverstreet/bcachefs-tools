@@ -101,7 +101,9 @@ nest! {
         pub bits: pub struct DataUpdateOptsBits {
             no_devs_have:      bool,
             checksum_paranoia: bool,
-            __pad:             u6,
+            /* the copies killed free nothing yet - a narrowing stripe's: reserved */
+            reserve_killed:    bool,
+            __pad:             u5,
         },
 
         pub read_dev: u32,
@@ -612,7 +614,8 @@ impl DataUpdate {
             for d in kp.ptrs_decoded(fs) {
                 let p = &d.p;
                 if bit & u32::from(index.opts.ptrs_kill) != 0 {
-                    unfreed += u32::from(p.ptr.cached() == 0 && !fs.dev_in_capacity(p.ptr.dev().into(), &read_lock()));
+                    unfreed += u32::from(p.ptr.cached() == 0 &&
+                        (index.opts.bits.reserve_killed() || !fs.dev_in_capacity(p.ptr.dev().into(), &read_lock())));
                 } else {
                     keeping += if bit & u32::from(index.opts.ptrs_kill_ec) != 0 {
                         fs.dev_durability(p.ptr.dev().into(), &read_lock())
