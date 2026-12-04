@@ -57,9 +57,9 @@ struct WithTask<'q, H, F: Future, A: Alloc + Copy> {
     task:  MaybeUninit<Task<'q, F>>,
     home:  H,
     done:  Option<unsafe fn(NonNull<H>)>,
-    /// A scope's task's ref on it, as into_raw() made it: written by
-    /// start_in(), put by scoped_done()
-    scope: *const (),
+    /// A ref the box holds for its task till it's done: start_in()'s on its
+    /// scope, as into_raw() made it, or start_held()'s
+    held:  *const (),
     alloc: A,
     given: usize,
 }
@@ -201,8 +201,48 @@ where
                                             None, scoped_done::<H, _, A, T, Wt, W>)
                 .expect("a task: only a thread's fails to start");
             let w = WithTask::<H, F, A>::of_home(home).as_ptr();
-            (&raw mut (*w).scope).write(s.get().into_raw().cast());
+            (&raw mut (*w).held).write(s.get().into_raw().cast());
             task.start()
+        }
+    }
+}
+
+/// What makes an Exclusive task's future from its home and what the box holds
+/// for it, for every lifetime they're lent for: so only the future can keep
+/// them - a closure handed a lifetime it could name could keep them anywhere.
+pub trait MakeTask<H, R = ()> {
+    type Fut<'h>: Future where H: 'h, R: 'h, Self: 'h;
+
+    fn make<'h>(self, held: &'h R, home: Pin<&'h mut H>) -> Self::Fut<'h> where H: 'h, R: 'h, Self: 'h;
+}
+
+impl<H, F, A: Alloc + Copy> TaskSlot<'static, H, F, A, Exclusive>
+where
+    H: Send + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
+    /// The task of the future @make makes from the home and @held, started on
+    /// the queue @on finds through @held: a ref of at most a word, which the
+    /// box keeps till the task's done, lending it only as &R - so the queue
+    /// outlives the task.
+    pub fn start_held<R, M>(self, held: R, on: impl FnOnce(&R) -> Spawn<'_, '_>, list: &TaskList, make: M)
+    where
+        R: Send + Sync + 'static,
+        M: MakeTask<H, R, Fut<'static> = F> + 'static,
+    {
+        const { assert!(size_of::<R>() <= size_of::<*const ()>() && align_of::<R>() <= align_of::<*const ()>(),
+                        "a task's held ref, more than a word") };
+        let home = ManuallyDrop::new(self).home;
+        unsafe {
+            let w = WithTask::<H, F, A>::of_home(home).as_ptr();
+            let r = (&raw mut (*w).held).cast::<R>();
+            r.write(held);
+            let r = &*r;
+            let at = on(r);
+            init_task::<H, _, A>(home, at, list, move || make.make(r, Pin::new_unchecked(&mut *home.as_ptr())),
+                                 None, held_done::<H, _, A, R>)
+                .expect("a task: only a thread's fails to start")
+                .start()
         }
     }
 }
@@ -348,7 +388,7 @@ unsafe fn free_slot<H, F: Future, A: Alloc + Copy>(home: NonNull<H>) {
 ///
 /// # Safety
 /// The executor's, as the task's done function: @task is finished, and its
-/// box's scope written by start_in().
+/// box's held ref written by start_in().
 unsafe fn scoped_done<'q, H, F, A, T, Wt, W>(task: NonNull<Task<'q, F>>, out: T::Item)
 where
     F: Future<Output = T::Item>,
@@ -359,9 +399,24 @@ where
 {
     unsafe {
         let w = task.byte_sub(core::mem::offset_of!(WithTask<'q, H, F, A>, task)).cast::<WithTask<'q, H, F, A>>();
-        let r = GatherRef::<'q, T, Wt, W>::from_raw((*w.as_ptr()).scope.cast());
+        let r = GatherRef::<'q, T, Wt, W>::from_raw((*w.as_ptr()).held.cast());
         free::<H, F, A>(NonNull::new_unchecked(&raw mut (*w.as_ptr()).home));
         r.put(out);
+    }
+}
+
+/// A held task's done: off its list, and its future dropped - the box freed,
+/// then the ref start_held() kept for it dropped, the last of the task's.
+///
+/// # Safety
+/// The executor's, as the task's done function: @task is finished, and its
+/// box's held ref written by start_held().
+unsafe fn held_done<'q, H, F: Future<Output = ()>, A: Alloc + Copy, R>(task: NonNull<Task<'q, F>>, (): ()) {
+    unsafe {
+        let w = task.byte_sub(core::mem::offset_of!(WithTask<'q, H, F, A>, task)).cast::<WithTask<'q, H, F, A>>();
+        let r = (&raw const (*w.as_ptr()).held).cast::<R>().read();
+        free::<H, F, A>(NonNull::new_unchecked(&raw mut (*w.as_ptr()).home));
+        drop(r);
     }
 }
 
