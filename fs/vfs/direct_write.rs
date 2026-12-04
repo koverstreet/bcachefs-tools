@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! O_DIRECT writes: direct.c's write half. A dio write is a task, its home a
-//! Dio - a write op over the user's pages - in one allocation with the
-//! task and the op's bvecs, from a pool of the module's: freed when its task
-//! is done, after the dio's ended, when the filesystem may be gone. It writes
+//! Dio - the user's pages, each bio of them written by a write op of its
+//! own - in one allocation with the task and the bvecs, from a pool of the
+//! module's: freed when its task is done, after the dio's ended, when the
+//! filesystem may be gone. It writes
 //! a bio's worth of pages at a time, in order, awaiting each write: the
 //! first in its caller's context, started inline, the rest in a worker, in
 //! the caller's address space. Then it's ended, as a read dio is: the
@@ -39,7 +40,7 @@ use core::ops::ControlFlow;
 use core::pin::Pin;
 use core::task::Poll;
 use cstruct_macros::in_place;
-use pin_init::{pin_data, pin_init};
+use pin_init::{pin_data, pin_init, stack_try_pin_init};
 
 /// P is what its bio has of the user's pages: Pinned, a user-backed iter's,
 /// or the caller's.
@@ -56,6 +57,7 @@ struct Dio<P: UserPage> {
     flush:     bool,
     quota_res: QuotaRes,
     written:   u64,
+    error:     Option<BchError>,
 
     iter:      HeldIovIter,
 
@@ -64,8 +66,6 @@ struct Dio<P: UserPage> {
     started:   Option<DioStarted>,
     write_ref: Option<WriteRef>,
 
-    #[pin]
-    op:        WriteOp,
     #[pin]
     wbio:      Bio<Holds<P>>,
 }
@@ -123,9 +123,9 @@ impl<P: UserPage> Dio<P> {
 }
 
 #[inline(never)]
-fn dio_write_check_allocated<P: UserPage>(dio: &Dio<P>) -> bool {
-    check_range_allocated(dio.op.fs(), dio.fdm.mapping().inode().inum(), dio.op.pos.offset, dio.bio_sectors(),
-                          dio.op.opts.data_replicas.into(), dio.op.opts.compression != 0)
+fn dio_write_check_allocated<P: UserPage>(dio: &Dio<P>, op: &WriteOp) -> bool {
+    check_range_allocated(op.fs(), dio.fdm.mapping().inode().inum(), op.pos.offset, dio.bio_sectors(),
+                          op.opts.data_replicas.into(), op.opts.compression != 0)
 }
 
 /*
@@ -162,7 +162,7 @@ fn dio_write_copy_iov<P: UserPage>(dio: &mut Dio<P>) -> Result<(), ()> {
 
 /// What the dio wrote, or its error, what it held given back.
 fn dio_write_done<P: UserPage>(d: &mut Dio<P>) -> Result<usize, BchError> {
-    let ret = d.op.error.map_or(Ok((d.written << 9) as usize), Err);
+    let ret = d.error.map_or(Ok((d.written << 9) as usize), Err);
     drop(d.write_ref.take());
 
     /* inode->i_dio_count is our ref on inode and thus bch_fs */
@@ -171,32 +171,34 @@ fn dio_write_done<P: UserPage>(d: &mut Dio<P>) -> Result<usize, BchError> {
 }
 
 #[inline(always)]
-fn dio_write_end<P: UserPage>(dio: &mut Dio<P>) {
+fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, op: &WriteOp) {
     let mapping = dio.fdm.mapping();
     let inode = mapping.inode();
 
-    dio.pos += u64::from(dio.op.written) << 9;
-    dio.written += u64::from(dio.op.written);
+    dio.pos += u64::from(op.written) << 9;
+    dio.written += u64::from(op.written);
 
     if dio.extending {
         inode.v.size_extend(dio.pos);
     }
 
-    if dio.op.i_sectors_delta != 0 || dio.quota_res.sectors != 0 {
-        inode.i_sectors_acct_put(&mut dio.quota_res, dio.op.i_sectors_delta);
+    if op.i_sectors_delta != 0 || dio.quota_res.sectors != 0 {
+        inode.i_sectors_acct_put(&mut dio.quota_res, op.i_sectors_delta);
     }
 
     dio.wbio.release();
 
-    if unlikely(dio.op.error.is_some()) {
+    if unlikely(op.error.is_some()) {
         inode.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true);
+        dio.error = op.error;
     }
 }
 
 /// The dio's next bio's worth of pages, whole blocks of them: in its caller's
 /// context - or, @in_caller false, a worker, in its caller's address space.
 fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, in_caller: bool) -> Result<(), BchError> {
-    let fs = d.op.fs();
+    let mapping = d.fdm.mapping();
+    let fs = mapping.inode().fs();
 
     loop {
         let iter_count = d.iter.get().count();
@@ -255,8 +257,8 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
     let write_point = WritePointSpecifier::hashed(current_id());
 
     loop {
-        d.op.reinit(fs, opts);
-        let op = &mut d.op;
+        stack_try_pin_init!(let op: WriteOp =? WriteOp::init(fs, opts));
+        let op = op.get_mut();
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;
         op.bits.set_nr_replicas(op.opts.data_replicas);
@@ -264,20 +266,20 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
         op.pos         = pos(inode.inum().inum, d.pos >> 9);
 
         if d.flush {
-            d.op.set(w::flush);
+            op.set(w::flush);
         }
-        d.op.set(w::check_enospc);
+        op.set(w::check_enospc);
 
         let sectors = d.bio_sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
 
-        match d.op.res.add(fs, sectors, d.op.opts.data_replicas.into(), ReservationFlags::empty()) {
+        match op.res.add(fs, sectors, op.opts.data_replicas.into(), ReservationFlags::empty()) {
             Ok(()) => {
-                let nr_replicas = d.op.res.nr_replicas.get();
-                d.op.bits.set_nr_replicas(nr_replicas as u8);
+                let nr_replicas = op.res.nr_replicas.get();
+                op.bits.set_nr_replicas(nr_replicas as u8);
             }
             Err(e) => {
-                if !dio_write_check_allocated(d) {
+                if !dio_write_check_allocated(d, op) {
                     return Err(e);
                 }
             }
@@ -285,13 +287,13 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
 
         task_io_account_write(d.wbio.range().len() as usize);
 
-        write(&mut d.op, WriteBio::Bio(&mut d.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
+        write(op, WriteBio::Bio(&mut d.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
               Resume::queue(Queue::system_dfl()))
             .await;
 
-        dio_write_end(d);
+        dio_write_end(d, op);
 
-        if likely(d.iter.get().count() == 0) || d.op.error.is_some() {
+        if likely(d.iter.get().count() == 0) || op.error.is_some() {
             return Ok(());
         }
 
@@ -309,7 +311,7 @@ async fn dio_write_task<'h, P: UserPage>(dio: Pin<&'h mut Dio<P>>, mut end: End)
     let d = dio.get_mut();
 
     if let Err(e) = dio_write_loop(d).await {
-        d.op.set_error(e);
+        d.error = Some(e);
         d.wbio.release();
         d.fdm.mapping().inode().quota_reservation_put(&mut d.quota_res);
     }
@@ -386,7 +388,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
                 iter:      unsafe { HeldIovIter::new(it) },
                 started:   Some(started),
                 write_ref: Some(write_ref),
-                op         <- WriteOp::init(fs, opts),
+                error:     None,
                 wbio       <- b.init::<BchError, _>(),
             }? BchError)
         }) {

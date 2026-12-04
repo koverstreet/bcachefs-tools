@@ -919,17 +919,6 @@ impl WriteOp {
         unsafe { self.c.get() }
     }
 
-    /// A new op for @fs, with @opts, where this one was: for the next write
-    /// of what owns it, this one's done.
-    pub fn reinit(&mut self, fs: &Fs, opts: InodeOpts) {
-        let op = core::ptr::from_mut(self);
-        // dropped, then made again in place
-        unsafe {
-            core::ptr::drop_in_place(op);
-            crate::util::alloc::init_at(Self::init(fs, opts), op)
-        }.unwrap_or_else(|e| panic!("a write op's init, which can't fail: {e}"));
-    }
-
     pub(crate) fn flags(&self) -> w {
         w::from_bits_retain(self.flags.into())
     }
