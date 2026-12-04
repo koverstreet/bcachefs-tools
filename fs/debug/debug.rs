@@ -390,6 +390,19 @@ impl DebugFile for WritePoints {
     }
 }
 
+/// Not sysfs, which cuts a file off at a page: a few stripes, when it's many
+/// stripes stuck that we're after.
+enum NewStripes {}
+
+impl DebugFile for NewStripes {
+    type Obj = Fs;
+
+    async fn show(fs: &Fs, out: &mut DebugOut) -> Result<(), Errno> {
+        fs.new_stripes_to_text(out);
+        Ok(())
+    }
+}
+
 enum BtreeDeadlock {}
 
 impl DebugFile for BtreeDeadlock {
@@ -501,6 +514,7 @@ pub fn debug_init(fs: &Fs) {
     dir.file::<BtreeNodeScan>(c"btree_node_scan");
     dir.file::<FsckDamagedPaths>(c"fsck_damaged_paths");
     dir.file::<WritePoints>(c"write_points");
+    dir.file::<NewStripes>(c"new_stripes");
 
     async_objs::debugfs_init(fs, dir);
 

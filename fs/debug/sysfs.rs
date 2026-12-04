@@ -85,7 +85,6 @@ const INTERNAL: &[Attr<Fs, BchError>] = &gated(started, [
     Attr::ro(c"inode_cache",            |c, out| c.vfs.inode_cache.to_text(out)),
     Attr::ro(c"btree_reserve_cache",    |c, out| c.btree_reserve_cache_to_text(out)),
     Attr::ro(c"btree_write_buffer",     |c, out| c.btree_write_buffer_to_text(out)),
-    Attr::ro(c"new_stripes",            |c, out| c.new_stripes_to_text(out)),
     Attr::ro(c"open_buckets",           |c, out| c.open_buckets_to_text(out, None)),
     Attr::ro(c"open_buckets_partial",   |c, out| c.open_buckets_partial_to_text(out)),
     Attr::ro(c"discards",               |c, out| c.discards_to_text(out)),
