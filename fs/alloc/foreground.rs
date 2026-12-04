@@ -402,7 +402,7 @@ impl Blocked {
         match self {
             Blocked::Freelist    => &fs.allocator.freelist_events,
             Blocked::OpenBuckets => &fs.allocator.open_buckets_events,
-            Blocked::StripeBuf   => &fs.ec.stripe_buf_freed,
+            Blocked::StripeBuf   => fs.ec.stripe_buf_mem.freed(),
         }
     }
 

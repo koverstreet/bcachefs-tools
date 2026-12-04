@@ -136,7 +136,7 @@ async fn old_stripe_read(fs: &Fs, old: &StripeKey, buf: &mut StripeBuf, required
     if !blocks_good(old.stripe(), buf, required) {
         // let in over the limit: rare, and the task mustn't wait on memory
         for i in blocks_in(all & !required) {
-            buf.alloc_block(i, MemWait::Never)?;
+            buf.alloc_block(fs, i, MemWait::Never)?;
         }
         let errs = {
             stack_pin_init!(let done = Gather::new());
@@ -198,7 +198,7 @@ async fn zip_block(fs: &Fs, s: &StripeNew, w: &mut Working, i: usize, at: Resume
     };
 
     // no writer claimed it; the task mustn't wait on memory
-    if let Err(e) = parity.alloc_block(i, MemWait::Never) {
+    if let Err(e) = parity.alloc_block(fs, i, MemWait::Never) {
         s.err.set_first(e);
         return;
     }

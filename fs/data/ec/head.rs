@@ -482,7 +482,7 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHea
             if i.new_buf.is_none() {
                 i.make_bufs(fs, wait)?;
             }
-            idx.map_or(Ok(()), |idx| i.new_buf.as_mut().expect("a new stripe's buffer").alloc_block(idx, wait))
+            idx.map_or(Ok(()), |idx| i.new_buf.as_mut().expect("a new stripe's buffer").alloc_block(fs, idx, wait))
         })();
         if let (Err(e), AllocWait::Sync(blocked) | AllocWait::Async(blocked)) = (&ret, &mut req.wait) {
             if e.matches(Errcode::stripe_buf_mem_blocked) {

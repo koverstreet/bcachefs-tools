@@ -20,9 +20,9 @@ pub mod update;
 
 use crate::data::{ec::head::{EcDevStripeState, EcStripeHead}, ec::trigger::GcStripe};
 use crate::fs::Fs;
-use crate::locking::{Locked, Mutex, SpinLockIrq};
+use crate::locking::{Locked, Mutex};
 use crate::new_lock;
-use crate::util::futex::EventCount;
+use crate::util::{futex::EventCount, refcount::Budget};
 use crate::os::{bio::BioSet, workqueue::{ReffedWork, Workqueue, WqFlags}};
 use crate::data_structures::{cuckoo::{Cuckoo, IterableCuckoo}, genradix::SharedGenRadix};
 use core::sync::atomic::{AtomicI64, AtomicU64};
@@ -38,9 +38,8 @@ use stripe_new::NewStripes;
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsEc {
     #[pin]
-    #[init(new_lock!(0))]
-    pub(crate) stripe_buf_bytes: Locked<SpinLockIrq, usize>,
-    pub(crate) stripe_buf_freed: EventCount,
+    #[init(Budget::new())]
+    pub(crate) stripe_buf_mem: Budget,
 
     /// See open.rs
     #[pin]

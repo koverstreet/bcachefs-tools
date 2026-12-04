@@ -64,7 +64,7 @@ fn extent_good_in_buf(fs: &Fs, k: BkeySC<'_>, s: BkeySC<'_, Stripe<Validated>>, 
     let block_sectors = u64::from(s.v().sectors.get());
 
     if b.err[PRE][block as usize] != Some(Errcode::stripe_read_csum_err.into()) ||
-       b.data[block as usize].is_none() {
+       !b.has(block as usize) {
         return false;
     }
 

@@ -30,9 +30,9 @@ use crate::fs::Fs;
 use crate::util::{raid, Printbuf};
 use crate::util::alloc::{kbox_pin_init, Flags, KBox};
 use crate::os::bio::{io_buf, IoBuf};
-use crate::util::backref::BackRef;
 use crate::util::log::LogLevel;
 use crate::util::ratelimit::Ratelimit;
+use crate::util::refcount::Charge;
 use crate::util::sleep::Sleep;
 use crate::util::vstructs::Validated;
 use crate::prt;
@@ -62,40 +62,34 @@ impl Fs {
         crate::os::kernel::totalram_bytes() / 100 * usize::from(self.opts().ec_stripe_buf_limit.get())
     }
 
-    fn stripe_buf_mem_get(&self, bytes: usize, wait: MemWait) -> Result<(), BchError> {
-        let limit = self.stripe_buf_limit();
-        let mut in_use = self.ec.stripe_buf_bytes.lock();
-
-        if !matches!(wait, MemWait::Never) && *in_use != 0 && *in_use + bytes > limit {
-            return self.throw(Errcode::stripe_buf_mem_blocked);
+    fn stripe_buf_mem_get(&self, bytes: usize, wait: MemWait) -> Result<Charge, BchError> {
+        let mem = &self.ec.stripe_buf_mem;
+        match wait {
+            MemWait::Never   => Ok(mem.charge(bytes)),
+            MemWait::Blocked => mem.try_charge(bytes, self.stripe_buf_limit())
+                .map_or_else(|| self.throw(Errcode::stripe_buf_mem_blocked), Ok),
         }
-        *in_use += bytes;
-        Ok(())
-    }
-
-    fn stripe_buf_mem_put(&self, bytes: usize) {
-        *self.ec.stripe_buf_bytes.lock() -= bytes;
-        self.ec.stripe_buf_freed.wake();
     }
 
     /// With no btree locks held.
     pub(crate) fn stripe_buf_mem_wait(&self, bytes: usize) {
-        let limit = self.stripe_buf_limit();
-        let Ok(()) = self.ec.stripe_buf_freed.wait_until(Sleep::UNINTERRUPTIBLE, || {
-            let in_use = *self.ec.stripe_buf_bytes.lock();
-            (in_use == 0 || in_use + bytes <= limit).then_some(())
-        });
+        self.ec.stripe_buf_mem.wait_room(bytes, self.stripe_buf_limit(), Sleep::UNINTERRUPTIBLE)
     }
 
     /// In use, and the limit
     pub(crate) fn stripe_buf_mem(&self) -> (usize, usize) {
-        (*self.ec.stripe_buf_bytes.lock(), self.stripe_buf_limit())
+        (self.ec.stripe_buf_mem.used(), self.stripe_buf_limit())
     }
 }
 
+/// A block's memory, and its charge against the limit: moved, or freed,
+/// together.
+struct Block {
+    buf:     IoBuf,
+    _charge: Charge,
+}
+
 pub struct StripeBuf {
-    /// Not a borrow: a stripe being made, which the filesystem owns, holds one
-    fs:         BackRef<Fs>,
     nr_blocks:  u32,
     /// The blocks it has memory for, and each one's bytes
     blocks:     u32,
@@ -103,7 +97,7 @@ pub struct StripeBuf {
     pub(crate) offset: u32,
     pub(crate) size:   u32,
     pub(crate) err:    [[Option<BchError>; MAX_BLOCKS]; 2],
-    pub(crate) data:   [Option<IoBuf>; MAX_BLOCKS],
+    data:       [Option<Block>; MAX_BLOCKS],
     /// Stale when we read the stripe key: an alloc inconsistency
     pub(crate) stale:  StripeBlockMask,
     pub(crate) csum_good: [Csum; MAX_BLOCKS],
@@ -126,9 +120,7 @@ impl StripeBuf {
         let (size, bytes) = (end - offset, ((end - offset) as usize) << 9);
 
         let init = init!(StripeBuf {
-            fs:        unsafe { BackRef::new(fs) },
             nr_blocks: sh.nr_blocks,
-            // what drop gives back
             blocks:    0,
             bytes,
             offset,
@@ -139,13 +131,9 @@ impl StripeBuf {
             csum_good: [Csum::default(); MAX_BLOCKS],
             csum_bad:  [Csum::default(); MAX_BLOCKS],
         }? BchError).chain(|buf| {
-            fs.stripe_buf_mem_get(bytes * blocks.count_ones() as usize, wait)?;
-            buf.blocks = blocks;
+            let mut charge = fs.stripe_buf_mem_get(bytes * blocks.count_ones() as usize, wait)?;
             for i in blocks_in(blocks) {
-                match io_buf(bytes, Flags::empty()) {
-                    Ok(b) => buf.data[i] = Some(b),
-                    Err(_) => return fs.throw(Errcode::ENOMEM_stripe_buf),
-                }
+                buf.add_block(fs, i, charge.split_off(bytes))?;
             }
             Ok(())
         });
@@ -186,22 +174,21 @@ impl StripeBuf {
         self.blocks & 1 << i != 0
     }
 
-    pub(crate) fn alloc_block(&mut self, i: usize, wait: MemWait) -> Result<(), BchError> {
+    pub(crate) fn alloc_block(&mut self, fs: &Fs, i: usize, wait: MemWait) -> Result<(), BchError> {
         if self.has(i) {
             return Ok(());
         }
-        self.fs.stripe_buf_mem_get(self.bytes, wait)?;
-        match io_buf(self.bytes, Flags::empty()) {
-            Ok(b) => {
-                self.data[i] = Some(b);
-                self.blocks |= 1 << i;
-                Ok(())
-            }
-            Err(_) => {
-                self.fs.stripe_buf_mem_put(self.bytes);
-                self.fs.throw(Errcode::ENOMEM_stripe_buf)
-            }
-        }
+        let charge = fs.stripe_buf_mem_get(self.bytes, wait)?;
+        self.add_block(fs, i, charge)
+    }
+
+    fn add_block(&mut self, fs: &Fs, i: usize, charge: Charge) -> Result<(), BchError> {
+        let Ok(buf) = io_buf(self.bytes, Flags::empty()) else {
+            return fs.throw(Errcode::ENOMEM_stripe_buf);
+        };
+        self.data[i] = Some(Block { buf, _charge: charge });
+        self.blocks |= 1 << i;
+        Ok(())
     }
 
     /// With what it's charged; @to of the same window.
@@ -221,7 +208,6 @@ impl StripeBuf {
         self.data[i] = None;
         self.err.iter_mut().for_each(|e| e[i] = None);
         self.blocks &= !(1 << i);
-        self.fs.stripe_buf_mem_put(self.bytes);
     }
 
     /// Data block @i folded into the parity it has, whole.
@@ -252,19 +238,19 @@ impl StripeBuf {
 
     /// Zeroes where nothing's been read or written: a block whose read failed.
     pub(crate) fn block(&self, i: usize) -> &[u8] {
-        let b = self.data[i].as_deref().unwrap_or_else(|| panic!("block {i} of a stripe buffer without it"));
-        &b[..(self.size as usize) << 9]
+        let b = self.data[i].as_ref().unwrap_or_else(|| panic!("block {i} of a stripe buffer without it"));
+        &b.buf[..(self.size as usize) << 9]
     }
 
     pub(crate) fn block_mut(&mut self, i: usize) -> &mut [u8] {
         let bytes = (self.size as usize) << 9;
-        let b = self.data[i].as_deref_mut().unwrap_or_else(|| panic!("block {i} of a stripe buffer without it"));
-        &mut b[..bytes]
+        let b = self.data[i].as_mut().unwrap_or_else(|| panic!("block {i} of a stripe buffer without it"));
+        &mut b.buf[..bytes]
     }
 
     fn blocks_mut(&mut self) -> ArrayVec<&mut [u8], MAX_BLOCKS> {
         let bytes = (self.size as usize) << 9;
-        self.data.iter_mut().flatten().map(|b| &mut b[..bytes]).collect()
+        self.data.iter_mut().flatten().map(|b| &mut b.buf[..bytes]).collect()
     }
 
     pub(crate) fn blocks_apart_mut(&mut self) -> Blocks<&mut [u8]> {
@@ -292,12 +278,6 @@ pub(crate) struct Blocks<M> {
     pub(crate) offset:    u32,
     pub(crate) size:      u32,
     pub(crate) blocks:    [Option<M>; MAX_BLOCKS],
-}
-
-impl Drop for StripeBuf {
-    fn drop(&mut self) {
-        self.fs.stripe_buf_mem_put(self.bytes * self.blocks.count_ones() as usize);
-    }
 }
 
 pub(crate) fn parity_blocks(s: BkeySC<'_, Stripe<Validated>>) -> u32 {
