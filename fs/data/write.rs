@@ -746,7 +746,7 @@ use crate::util::ratelimit::Ratelimit;
 use crate::util::refcount::TryRefcount;
 use crate::util::task::{requeue, waiter, Resumable, Resume, RunQueue};
 use crate::os::workqueue::Queue;
-use crate::util::{Nsecs, Printbuf, ToText};
+use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, ratelimit, prt};
 use self::WriteFlags as w;
 use crate::journal::flush_wait::{Flush, FlushWait};
@@ -784,7 +784,6 @@ nest! {
     pub struct WriteOp {
         #[init(unsafe { crate::util::backref::BackRef::new(fs) })]
         pub c: crate::util::backref::BackRef<Fs>,
-        pub start_time: u64,
 
         pub written: u32, /* sectors */
         pub flags: u16,
@@ -880,10 +879,6 @@ nest! {
         /* what failed writing this round's buckets: */
         #[init(IoFailures::default())]
         pub failed: IoFailures,
-
-        /* c->writes, held till it's done - a data update's holds its own */
-        #[init(None)]
-        pub write_ref: Option<crate::fs::WriteRef>,
     }
 }
 
@@ -1095,7 +1090,7 @@ pub(crate) fn write_op_error(op: &Op, update: Option<&DataUpdateIndex>, offset: 
     prt!(&mut *m, "{msg}");
 }
 
-fn __write_done(op: &mut Op) {
+fn __write_done(op: &mut Op, start_time: u64) {
     let fs = op.fs();
 
     debug_assert!(op.open_buckets.nr == 0, "write done with open buckets");
@@ -1104,10 +1099,9 @@ fn __write_done(op: &mut Op) {
         op.error = fs.journal.error().err();
     }
 
-    fs.times.get(TimeStat::data_write as usize).update(op.start_time);
+    fs.times.get(TimeStat::data_write as usize).update(start_time);
     op.res.put(fs);
 
-    drop(op.write_ref.take());
     op.keys_free();
 }
 
@@ -1115,11 +1109,11 @@ fn __write_done(op: &mut Op) {
 /// context, if it had to wait - and then the op. One no commit attached -
 /// the commit had nothing to commit, or the update failed first - is done
 /// already.
-async fn write_done(op: &mut Op, flush: Option<Pin<&mut FlushWait<'_>>>) {
+async fn write_done(op: &mut Op, start_time: u64, flush: Option<Pin<&mut FlushWait<'_>>>) {
     if let Some(f) = flush {
         f.completion().resume_on(Resume::queue(index_update_wq(op))).await;
     }
-    __write_done(op);
+    __write_done(op, start_time);
 }
 
 #[inline(never)]
@@ -1633,30 +1627,32 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
         op.set(w::alloc_nowait);
     }
 
-    op.start_time = local_clock();
+    let start_time = local_clock();
 
-    let ret = (|| -> Result<(), BchError> {
-        if unlikely(len & (fs.opts().block_size.get() as u32 - 1) != 0) {
-            write_op_error(op, update, op.pos.offset, format_args!("misaligned write"));
-            crate::warn_on!(true);
-            return Err(fs.err(Errcode::data_write_misaligned));
-        }
-
-        if fs.opts().nochanges.get() != 0 {
-            return Err(fs.err(Errcode::erofs_no_writes_data_write_nochanges));
-        }
-
-        if !op.has(w::update) {
-            op.write_ref = Some(fs.writes.tryget().ok_or_else(|| fs.err(Errcode::erofs_no_writes_data_write))?);
-        }
-        Ok(())
-    })();
-
-    if let Err(e) = ret {
-        op.set_error(e);
+    // a write that never starts puts its reservation
+    let fail = |op: &mut Op, e: Errcode| {
+        op.set_error(fs.err(e));
         op.res.put(fs);
-        return;
+    };
+
+    if unlikely(len & (fs.opts().block_size.get() as u32 - 1) != 0) {
+        write_op_error(op, update, op.pos.offset, format_args!("misaligned write"));
+        crate::warn_on!(true);
+        return fail(op, Errcode::data_write_misaligned);
     }
+
+    if fs.opts().nochanges.get() != 0 {
+        return fail(op, Errcode::erofs_no_writes_data_write_nochanges);
+    }
+
+    // c->writes, held till it's done - a data update's holds its own
+    let write_ref = match op.has(w::update) {
+        true  => None,
+        false => match fs.writes.tryget() {
+            Some(r) => Some(r),
+            None    => return fail(op, Errcode::erofs_no_writes_data_write),
+        },
+    };
 
     fs.io_clock[WRITE].increment(sectors);
 
@@ -1676,7 +1672,8 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
 
     // if no commit took it, none had anything to flush: there's nothing to wait for
     drop(flush);
-    write_done(op, slot.as_mut().as_pin_mut()).await;
+    write_done(op, start_time, slot.as_mut().as_pin_mut()).await;
+    drop(write_ref);
     requeue(at).await
 }
 
@@ -1690,8 +1687,6 @@ pub fn __write_op_to_text(out: &mut Printbuf, op: &Op) {
 
     prt!(out, "pos:\t{}\n", op.pos);
     let mut out = out.indent(2);
-
-    prt!(out, "started:\t{}\n", Nsecs(local_clock().wrapping_sub(op.start_time)));
 
     prt!(out, "flags:\t");
     op.flags().to_text(&mut out);
