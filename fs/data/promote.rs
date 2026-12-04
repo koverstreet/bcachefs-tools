@@ -26,7 +26,7 @@ use crate::data::extents::BkeyVExtents;
 use crate::data::ptrs::IoFailures;
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data::read::Rbio;
-use crate::data::update_task::{self, AwaitingRead, Body, ReadBody};
+use crate::data::update_task::{self, AwaitingRead, Body, UpdateBody};
 use crate::debug::trace::events;
 use crate::fs::{Fs, WriteRef};
 use crate::prt;
@@ -52,7 +52,7 @@ impl Fs {
         assert!(n != 0, "promote limit put with no promote in flight");
     }
 
-    fn promote_wq(&self) -> &Queue {
+    pub(crate) fn promote_wq(&self) -> &Queue {
         &self.promote_wq
     }
 }
@@ -137,10 +137,10 @@ pub(crate) struct PromoteBody {
     start_time: u64,
 }
 
-impl ReadBody for PromoteBody {
+impl UpdateBody<InFlight> for PromoteBody {
     type Fut<'h> = PromoteFut<'h>;
 
-    fn make(self, u: Body<'_>) -> PromoteFut<'_> {
+    fn make<'h>(self, _: &'h InFlight, u: Body<'h>) -> PromoteFut<'h> {
         run(u, self.start_time)
     }
 }
@@ -187,7 +187,7 @@ fn promote_new<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, btree: Btree, k: BkeySC
     let in_flight = InFlight::tryget(fs)?;
     let start_time = local_clock();
 
-    let task = update_task::spawn_held(t, in_flight, |fs| fs.promote_wq(), Errcode::nopromote_enomem)?;
+    let task = update_task::spawn_held(t, in_flight, Errcode::nopromote_enomem)?;
     // On error - such as nocow_lock_blocked, ENOSPC_disk_reservation - the
     // box is dropped
     let u = task.init(t, None, None, WritePointSpecifier::hashed(current_id()), opts, update_opts, btree, k)?;

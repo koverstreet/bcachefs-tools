@@ -24,7 +24,7 @@ use crate::posix::inode_opts;
 use crate::os::bio::{Bio, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
 use crate::util::sleep::Sleep;
-use crate::util::task::{exclusive_size, DoneWith, Resume, Spawn, TaskSlot, WaitSync};
+use crate::util::task::{exclusive_size, DoneWith, MakeTask, Resume, Spawn, TaskSlot, WaitSync};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
 use crate::os::user_pages::{Callers, Pinned, UserPage};
 use crate::os::kernel::{current_id, likely, task_io_account_write, unlikely, Mm};
@@ -61,10 +61,8 @@ struct Dio<P: UserPage> {
 
     iter:      HeldIovIter,
 
-    /* the dio count and the page cache blocked, and c->writes: till it's
-     * done */
+    /* the dio count and the page cache blocked: till it's done */
     started:   Option<DioStarted>,
-    write_ref: Option<WriteRef>,
 
     #[pin]
     wbio:      Bio<Holds<P>>,
@@ -163,7 +161,6 @@ fn dio_write_copy_iov<P: UserPage>(dio: &mut Dio<P>) -> Result<(), ()> {
 /// What the dio wrote, or its error, what it held given back.
 fn dio_write_done<P: UserPage>(d: &mut Dio<P>) -> Result<usize, BchError> {
     let ret = d.error.map_or(Ok((d.written << 9) as usize), Err);
-    drop(d.write_ref.take());
 
     /* inode->i_dio_count is our ref on inode and thus bch_fs */
     drop(d.started.take());
@@ -248,7 +245,7 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, in_caller: bool) -> Result<(), Bch
 
 /// The dio's writes, a bio's worth of its pages at a time, the first's
 /// pinned by its caller.
-async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
+async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef) -> Result<(), BchError> {
     let mapping = d.fdm.mapping();
     let inode = mapping.inode();
     let fs = inode.fs();
@@ -257,7 +254,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
     let write_point = WritePointSpecifier::hashed(current_id());
 
     loop {
-        let op = &mut WriteOp::new(d.write_ref.clone().expect("a dio's write ref, held till it's done"), opts);
+        let op = &mut WriteOp::new(write_ref.clone(), opts);
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;
         op.bits.set_nr_replicas(op.opts.data_replicas);
@@ -305,11 +302,21 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
     }
 }
 
+struct DioWrite(End);
+
+impl<P: UserPage> MakeTask<Dio<P>, WriteRef> for DioWrite {
+    type Fut<'h> = DioWriteFut<'h, P>;
+
+    fn make<'h>(self, write_ref: &'h WriteRef, dio: Pin<&'h mut Dio<P>>) -> DioWriteFut<'h, P> where Self: 'h {
+        dio_write_task(dio, write_ref, self.0)
+    }
+}
+
 #[in_place(DioWriteFut)]
-async fn dio_write_task<'h, P: UserPage>(dio: Pin<&'h mut Dio<P>>, mut end: End) {
+async fn dio_write_task<'h, P: UserPage>(dio: Pin<&'h mut Dio<P>>, write_ref: &'h WriteRef, mut end: End) {
     let d = dio.get_mut();
 
-    if let Err(e) = dio_write_loop(d).await {
+    if let Err(e) = dio_write_loop(d, write_ref).await {
         d.error = Some(e);
         d.wbio.release();
         d.fdm.mapping().inode().quota_reservation_put(&mut d.quota_res);
@@ -386,7 +393,6 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
                 written:   0,
                 iter:      unsafe { HeldIovIter::new(it) },
                 started:   Some(started),
-                write_ref: Some(write_ref),
                 error:     None,
                 wbio       <- b.init::<BchError, _>(),
             }? BchError)
@@ -412,7 +418,8 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
         let (caller, wait) = sync_end(sync, &mut slot);
         let end = unsafe { k.owed(caller) };
 
-        unsafe { dio.start_unchecked(Spawn::Inline, fs.tasks(), move |d| dio_write_task(d, end)) };
+        // c->writes, held by the task's box till it's done
+        dio.start_held(write_ref, |_| Spawn::Inline, fs.tasks(), DioWrite(end));
 
         let Some(wait) = wait else {
             break 'out Ok(Poll::Pending);

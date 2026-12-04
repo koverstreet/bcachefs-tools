@@ -40,16 +40,15 @@ use crate::debug::async_objs::{AsyncObj, AsyncObjs};
 use crate::errcode::{BchError, Errcode};
 use crate::data::promote::InFlight;
 use crate::fs::{Fs, WriteRef};
-use crate::os::{bio::{Bio, Pages}, workqueue::Queue};
+use crate::os::bio::{Bio, Pages};
 use crate::util::alloc::Global;
-use crate::util::task::{Exclusive, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
+use crate::util::task::{Exclusive, MakeTask, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
 use crate::util::rcu::{Detach, NothingToDetach, RcuDropMember};
 use crate::util::refcount::TryRefcount;
 use crate::util::Printbuf;
 use core::future::Future;
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
-use core::ptr::NonNull;
 use crate::util::place::Placed;
 use cstruct_macros::Init;
 use pin_init::{pin_data, PinInit};
@@ -57,7 +56,7 @@ use crate::format::Btree;
 
 #[pin_data]
 #[derive(Init)]
-#[init_args(promote: Option<InFlight>, u: impl PinInit<DataUpdate, BchError>)]
+#[init_args(u: impl PinInit<DataUpdate, BchError>)]
 pub struct Update {
     /// A promote's read, as it came to: given as its task's started
     #[init(None)]
@@ -65,10 +64,6 @@ pub struct Update {
     #[pin]
     #[init(Listed::none())]
     listed:    Placed<Listed<Update>, crate::at!(Update.listed)>,
-    /// A promote's - spawn_held()'s: its write ref, what keeps its queue, and
-    /// its place under the limit
-    #[init(promote)]
-    promote:   Option<InFlight>,
     /// Read by the listing's walk
     #[pin]
     #[init(u)]
@@ -91,14 +86,13 @@ impl Update {
 type Slot<'q, F> = TaskSlot<'q, Update, F, Global, Exclusive>;
 
 /// How an update's task has its queue: the spawner's, which it says outlives
-/// the task - spawn()'s - or, a promote's, @on's in the filesystem the
-/// update's write ref keeps - spawn_held()'s.
+/// the task - spawn()'s - or, a promote's, promote_wq in the filesystem its
+/// InFlight's write ref keeps - spawn_held()'s - the InFlight its task's box
+/// holds.
 pub struct Borrowed<'q> {
     at:    Spawn<'q, 'static>,
     tasks: &'q TaskList,
 }
-
-pub struct WriteHeld(fn(&Fs) -> &Queue);
 
 /// The update's box, its home not made: allocated in @t's attempt, its locks
 /// dropped if it has to wait - which init() mustn't, so it's apart. Out of
@@ -122,16 +116,16 @@ pub unsafe fn spawn<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, at: Spawn<'q
     let fs = t.fs();
     // live, not tryget(): copygc moves while going read-only waits for writes
     let write = fs.require(fs.writes.tryget_live(), Errcode::erofs_no_writes_data_write)?;
-    Ok(Spawned { slot: alloc(t, enomem)?, on: Borrowed { at, tasks }, write, promote: None })
+    Ok(Spawned { slot: alloc(t, enomem)?, on: Borrowed { at, tasks }, write })
 }
 
-/// spawn(), for a promote: on the queue @on finds in the filesystem
-/// @in_flight's write ref keeps - which the update holds till it's dropped,
-/// after its task.
-pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: InFlight, on: fn(&Fs) -> &Queue,
-                                           enomem: Errcode) -> Result<Spawned<'static, F, WriteHeld>, BchError> {
+/// spawn(), for a promote: on promote_wq, in the filesystem @in_flight's write
+/// ref keeps - which its task's box holds till it's done.
+pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: InFlight, enomem: Errcode)
+    -> Result<Spawned<'static, F, InFlight>, BchError>
+{
     let write = in_flight.write_ref();
-    Ok(Spawned { slot: alloc(t, enomem)?, on: WriteHeld(on), write, promote: Some(in_flight) })
+    Ok(Spawned { slot: alloc(t, enomem)?, on: in_flight, write })
 }
 
 /// An update's box, its update not made yet, nor its task: freed a grace
@@ -142,7 +136,6 @@ pub struct Spawned<'q, F: Future, K = Borrowed<'q>> {
     on:      K,
     /// The update's op's
     write:   WriteRef,
-    promote: Option<InFlight>,
 }
 
 impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
@@ -152,10 +145,10 @@ impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
     pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                 wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<'q, F, K>, BchError> {
-        let Spawned { slot, on, write, promote } = self;
+        let Spawned { slot, on, write } = self;
         let mut held = None;
         let to = &mut held;
-        let mut slot = slot.init(Update::init(promote,
+        let mut slot = slot.init(Update::init(
             DataUpdate::init(t, iter, moving, wp, io_opts, data_opts, btree, k, write, to)))?;
         let held = held.expect("a data update made, with what it holds");
 
@@ -183,19 +176,35 @@ impl<'q, F: Future<Output = ()> + Send> Ready<'q, F> {
     }
 }
 
-/// What makes an AwaitingRead's future from its update's Body, once the read's
-/// done: for every lifetime of the Body, so it can keep it only in the future.
-pub trait ReadBody: Send + 'static {
-    type Fut<'h>: Future<Output = ()> + Send;
+/// What makes an update's task's future from its Body and what the task's box
+/// holds - a mover's context's ref, a promote's InFlight: for every lifetime
+/// of them, so it can keep them only in the future.
+pub trait UpdateBody<R>: Send + 'static {
+    type Fut<'h>: Future<Output = ()> + Send where R: 'h;
 
-    fn make(self, u: Body<'_>) -> Self::Fut<'_>;
+    fn make<'h>(self, held: &'h R, u: Body<'h>) -> Self::Fut<'h>;
 }
 
-impl<F: Future + Send> Ready<'static, F, WriteHeld> {
+/// An update's body, and what it holds from init() till exit(): its task's
+/// MakeTask.
+struct Start<B> {
+    body: B,
+    held: Held,
+}
+
+impl<R, B: UpdateBody<R>> MakeTask<Update, R> for Start<B> {
+    type Fut<'h> = B::Fut<'h> where R: 'h;
+
+    fn make<'h>(self, r: &'h R, up: Pin<&'h mut Update>) -> B::Fut<'h> where R: 'h, Self: 'h {
+        self.body.make(r, Body { up, held: self.held })
+    }
+}
+
+impl<F: Future + Send> Ready<'static, F, InFlight> {
     /// The task, to have its future made by @body, for a read another does
     /// into its buffer - a promote's - to start.
-    pub fn awaiting_read<B: ReadBody<Fut<'static> = F>>(self, body: B) -> AwaitingRead<B> {
-        let Ready { slot, on: WriteHeld(on), held } = self;
+    pub fn awaiting_read<B: UpdateBody<InFlight, Fut<'static> = F>>(self, body: B) -> AwaitingRead<B> {
+        let Ready { slot, on, held } = self;
         AwaitingRead { slot, on, held, body }
     }
 }
@@ -217,14 +226,14 @@ impl<F: Future + Send, K> DerefMut for Ready<'_, F, K> {
 /// An update's task, waiting for the read into its buffer: made and started
 /// only with what the read came to, which the body takes with Body::read().
 /// Dropped unstarted, the update is never exit()ed.
-pub struct AwaitingRead<B: ReadBody> {
+pub struct AwaitingRead<B: UpdateBody<InFlight>> {
     slot: Slot<'static, B::Fut<'static>>,
-    on:   fn(&Fs) -> &Queue,
+    on:   InFlight,
     held: Held,
     body: B,
 }
 
-impl<B: ReadBody> AwaitingRead<B> {
+impl<B: UpdateBody<InFlight>> AwaitingRead<B> {
     /// Its buffer's pages and @bio's, traded: lent to the read's bounce, and
     /// given back once the read's done with them.
     pub fn swap_buf(&mut self, bio: &mut Bio<Pages>) {
@@ -232,17 +241,11 @@ impl<B: ReadBody> AwaitingRead<B> {
     }
 
     pub fn start(self, read: ReadDone) {
-        let AwaitingRead { mut slot, on, held, body } = self;
+        let AwaitingRead { mut slot, on: in_flight, held, body } = self;
         *slot.home().project().read = Some(read);
-        let fs = NonNull::from(slot.promote.as_ref().expect("a promote's update, with its InFlight").fs());
-        // its queue and task list, through the write ref the update holds -
-        // which the Body never reaches - till it's dropped, after the future;
-        // the body borrows nothing, and its make() can keep the Body, for any
-        // lifetime, only in the future it makes
-        unsafe {
-            let fs = fs.as_ref();
-            slot.start_unchecked(Spawn::Queue(on(fs)), fs.tasks(), move |up| body.make(Body { up, held }))
-        }
+        // its list, through another ref: @in_flight goes to the box
+        let fs = in_flight.write_ref();
+        slot.start_held(in_flight, |p| Spawn::Queue(p.fs().promote_wq()), fs.tasks(), Start { body, held })
     }
 }
 

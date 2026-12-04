@@ -26,7 +26,7 @@ use crate::os::blkdev::plugged;
 use crate::os::bio::{Bio, BioSubmit, Bvec, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
 use crate::util::refcount::TryRefcount;
-use crate::util::task::{exclusive_size, Exclusive, Resume, Spawn, TaskSlot};
+use crate::util::task::{exclusive_size, Exclusive, MakeTask, Resume, Spawn, TaskSlot};
 use crate::os::kernel::{local_clock, unlikely};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
@@ -48,8 +48,6 @@ struct Io {
     write_point: WritePointSpecifier,
     /* its folios' reservations, at one count */
     res:         DiskReserved,
-    /* its op's, taken as it's submitted */
-    write:       Option<WriteRef>,
     new_i_size:  u64,
     /* its folios' dirty sectors, in i_sectors already: off what its write adds */
     i_sectors_delta: i64,
@@ -156,10 +154,10 @@ fn writepage_io_done(io: &mut Io, written: Written) {
 }
 
 #[in_place(WritepageFut)]
-async fn writepage_task<'h>(io: Pin<&'h mut Io>) {
+async fn writepage_task<'h>(io: Pin<&'h mut Io>, write_ref: &'h WriteRef) {
     let io = io.get_mut();
     let inode = io.mapping.inode();
-    let op = &mut WriteOp::new(io.write.take().expect("a writepage io's write ref, taken as it's submitted"), io.opts);
+    let op = &mut WriteOp::new(write_ref.clone(), io.opts);
     op.target      = io.opts.foreground_target;
     op.bits.set_nr_replicas(io.nr_replicas as u8);
     op.res.r       = core::mem::take(&mut io.res);
@@ -189,9 +187,18 @@ fn writepage_do_io(w: &mut WritepageState) {
         let ret = Err(fs.err(Errcode::erofs_no_writes_data_write));
         return writepage_io_done(io, Written { ret, sectors: 0, i_sectors_delta: 0, inline: false });
     };
-    io.write = Some(write);
 
-    unsafe { slot.start_unchecked(Spawn::Inline, fs.tasks(), writepage_task) };
+    slot.start_held(write, |_| Spawn::Inline, fs.tasks(), Writepage);
+}
+
+struct Writepage;
+
+impl MakeTask<Io, WriteRef> for Writepage {
+    type Fut<'h> = WritepageFut<'h>;
+
+    fn make<'h>(self, write_ref: &'h WriteRef, io: Pin<&'h mut Io>) -> WritepageFut<'h> where Self: 'h {
+        writepage_task(io, write_ref)
+    }
 }
 
 /*
@@ -210,7 +217,6 @@ fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
             nr_replicas,
             write_point: WritePointSpecifier::hashed(inode.ei_last_dirtied.get() as usize),
             res:         DiskReserved::default(),
-            write:       None,
             new_i_size:  u64::MAX,
             i_sectors_delta: 0,
             in_flight_sectors: 0,
