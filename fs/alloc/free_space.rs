@@ -30,6 +30,7 @@ use crate::alloc::foreground::Watermark;
 use crate::data::copygc;
 use crate::format::DataType;
 use crate::fs::Dev;
+use core::sync::atomic::Ordering::Relaxed;
 
 impl Dev {
     /// The buckets held back from allocations at @watermark - for those at
@@ -49,10 +50,9 @@ impl Dev {
     }
 
     /// Its free buckets in @usage, less the open ones and @watermark's
-    /// reserve, at least 0: __dev_buckets_free(). nr_open_buckets is the
-    /// allocator's, read unlocked, as C does.
+    /// reserve, at least 0: __dev_buckets_free().
     pub fn free_buckets_at(&self, usage: &DevUsage, watermark: Watermark) -> u64 {
-        let open = self.nr_open_buckets.get();
+        let open = self.nr_open[DataType::free].load(Relaxed);
         let free = usage.buckets[DataType::free];
         // as C's: u64s, then max_t(s64, 0, ..)
         (free.wrapping_sub(open.into()).wrapping_sub(self.buckets_reserved(watermark)) as i64).max(0) as u64
@@ -75,12 +75,17 @@ impl Dev {
         self.buckets_reserved(Watermark::stripe) * 4
     }
 
-    /// Whether, by @usage, it has buckets waiting on discard and is short of
+    /// Its buckets waiting on discard, by @usage, that the discard worker can
+    /// take: an open one isn't its till it's closed.
+    pub fn discardable(&self, usage: &DevUsage) -> u64 {
+        usage.buckets[DataType::need_discard].saturating_sub(self.nr_open[DataType::need_discard].load(Relaxed).into())
+    }
+
+    /// Whether, by @usage, it has buckets discardable() and is short of
     /// discard_free_target(): where the journal rewind buffer holds none of
     /// them back (calculate_discard_sectors_to_release()).
     pub fn discards_wanted(&self, usage: &DevUsage) -> bool {
-        usage.buckets[DataType::need_discard] != 0 &&
-            usage.buckets[DataType::free] < self.discard_free_target()
+        self.discardable(usage) != 0 && usage.buckets[DataType::free] < self.discard_free_target()
     }
 
     /// How many buckets it should invalidate: what it's short of a 32nd of

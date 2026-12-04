@@ -1607,19 +1607,8 @@ fn trigger_alloc(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result
             ca.alloc_wake();
         }
 
-        if changed(is(DataType::free), &old_a, new_a) {
-            // nr_open_buckets counts open buckets that are still free: a
-            // written one is gone from buckets[free] already, and
-            // free_buckets_at() would take it off twice
-            let _freelist = fs.allocator.freelist_lock.lock();
-            if let Some(ob) = fs.open_bucket(dev, b) {
-                let uncount = ceased(is(DataType::free), &old_a, new_a);
-                if ob.free_uncounted.get() != uncount {
-                    let n = ca.nr_open_buckets.get();
-                    ca.nr_open_buckets.set(if uncount { n.wrapping_sub(1) } else { n.wrapping_add(1) });
-                    ob.free_uncounted.set(uncount);
-                }
-            }
+        if old_a.data_type() != new_a.data_type() {
+            fs.open_bucket_recount(&ca, b, new_a.data_type());
         }
 
         // The empty to nonempty transition's journal seq - the first: data

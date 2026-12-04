@@ -613,7 +613,7 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
             let sectors = u64::from(ca.mi.get().bucket_size);
             let buckets = |t: DataType| u.buckets[t];
 
-            let pending  = sectors * buckets(DataType::need_discard);
+            let pending  = sectors * ca.discardable(&u);
             let free     = sectors * buckets(DataType::free);
             let reserve  = sectors * ca.buckets_reserved(Watermark::stripe);
             let target   = sectors * ca.discard_free_target();

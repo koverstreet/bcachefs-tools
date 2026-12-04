@@ -212,7 +212,7 @@
 use core::ffi::CStr;
 use core::pin::Pin;
 use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU64};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64};
 use crate::alloc::accounting::{self, dev_usage_init};
 use crate::alloc::background::dev_remove_alloc;
 use crate::alloc::buckets::{Bucket, BucketGensArray, DevUsageFull};
@@ -412,8 +412,9 @@ pub struct Dev {
     /* Buckets copygc has queued for evacuation on this device: */
     pub copygc_in_flight: AtomicI32,
 
-    /* open buckets still free: under freelist_lock, read without it */
-    pub nr_open_buckets: Volatile<u32>,
+    /* open buckets, by their alloc keys' data type - what of each type is
+     * held: each moved under its bucket's lock (open_bucket_recount()) */
+    pub nr_open: [AtomicU32; DataType::NR as usize],
     /* on the partial list: written under freelist_lock */
     pub nr_partial_buckets: Volatile<u32>,
     pub nr_btree_reserve: u32,

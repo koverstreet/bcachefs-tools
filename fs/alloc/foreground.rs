@@ -186,8 +186,8 @@ nest! {
     ///   it at the close: fixed from the one to the other, and read whole
     ///   without it. Held, the bucket stays open, or closed: taken by what
     ///   looks at slots it holds no pin on - open_buckets_to_text(), and
-    ///   bucket_set_discard_fast(), which sets DO_DISCARDS_FAST under it; the
-    ///   close takes that without it.
+    ///   open_bucket_locked(): DO_DISCARDS_FAST is set under it, which the
+    ///   close takes without it, and @counted moved.
     /// - @idx: fixed from when the table's built.
     /// - @sectors_free: set at the open, then its writer's - written under the
     ///   lock of the write point that has it: alloc_sectors_wp()'s alignment,
@@ -201,7 +201,7 @@ nest! {
     /// - @flags: ON_PARTIAL_LIST and DO_DISCARDS_FAST, set and cleared
     ///   atomically - they're written under different locks, which a shared
     ///   byte's read-modify-writes would lose each other's bits under.
-    /// - @free_uncounted: set at the open; then under freelist_lock.
+    /// - @counted: under @lock, set at the open; the close takes it back.
     /// - @ec, @ec_idx: set when a stripe being made has a writer claim the
     ///   bucket as one of its blocks - OpenBucket::claim(), under the stripe
     ///   head's lock and the stripe's - before the writer has it; @ec cleared
@@ -237,9 +237,8 @@ nest! {
         pub ec_idx: Volatile<u8>,
         /* enum DataType */
         pub data_type: Volatile<u8>,
-        /* handle already removed from ca->nr_open_buckets (bucket left free):
-         * under freelist_lock */
-        pub free_uncounted: Volatile<bool>,
+        /* the data type its device's nr_open counts it under */
+        pub counted: Volatile<DataType>,
         pub flags: AtomicU8,
     }
 }
@@ -797,18 +796,34 @@ impl Fs {
         self.open_bucket(dev, bucket).is_some()
     }
 
-    /// @dev's open @bucket to be discarded as soon as it's freed - false if
-    /// it isn't open. Rechecked under the bucket's lock, which the close
-    /// takes: found without it, it may since have been reopened as another.
-    pub fn bucket_set_discard_fast(&self, dev: u32, bucket: u64) -> bool {
+    /// @f on @dev's @bucket's open bucket, under its lock, if it's open -
+    /// false if not. Rechecked under the lock, which the close takes: found
+    /// without it, it may since have been closed, or reopened as another.
+    fn open_bucket_locked(&self, dev: u32, bucket: u64, f: impl FnOnce(&open_bucket)) -> bool {
         let Some(ob) = self.open_bucket(dev, bucket) else { return false };
         let _l = ob.lock.lock();
         let id = ob.id();
-        if u32::from(id.dev()) != dev || id.bucket() != bucket {
-            return false;
+        let open = id.valid() && u32::from(id.dev()) == dev && id.bucket() == bucket;
+        if open {
+            f(ob);
         }
-        ob.set_flag(open_bucket::DO_DISCARDS_FAST, true);
-        true
+        open
+    }
+
+    /// @dev's open @bucket to be discarded as soon as it's freed - false if
+    /// it isn't open.
+    pub fn bucket_set_discard_fast(&self, dev: u32, bucket: u64) -> bool {
+        self.open_bucket_locked(dev, bucket, |ob| { ob.set_flag(open_bucket::DO_DISCARDS_FAST, true); })
+    }
+
+    /// @ca's @bucket, if it's open, counted under @t: its alloc key's new
+    /// data type.
+    pub fn open_bucket_recount(&self, ca: &Dev, bucket: u64, t: DataType) {
+        self.open_bucket_locked(ca.dev_idx.into(), bucket, |ob| {
+            ca.nr_open[ob.counted.get()].fetch_sub(1, Relaxed);
+            ca.nr_open[t].fetch_add(1, Relaxed);
+            ob.counted.set(t);
+        });
     }
 
     /// bucket_is_open(), and if not, again under freelist_lock, which opening
@@ -894,15 +909,14 @@ impl Fs {
         {
             let mut l = ob.lock.lock();
             ob.sectors_free.set(ca.mi.get().bucket_size.into());
-            ob.free_uncounted.set(false);
+            ob.counted.set(DataType::free);
+            ca.nr_open[DataType::free].fetch_add(1, Relaxed);
             l.published().id.set(OpenBucketId::new()
                 .with_valid(true)
                 .with_dev(dev)
                 .with_generation(generation)
                 .with_bucket(bucket));
         }
-
-        ca.nr_open_buckets.set(ca.nr_open_buckets.get().wrapping_add(1));
         a.hash_add(&g, ob);
 
         times(TimeStat::blocked_allocate_open_bucket).track_event_change(false);
@@ -920,14 +934,18 @@ impl Fs {
         }
 
         let o: &open_bucket = ob;
-        {
+        let ca = ob.ca();
+        let counted = {
             let mut l = o.lock.lock();
             l.published().id.set(o.id().with_valid(false));
             o.data_type.set(0);
-        }
+            let t = o.counted.get();
+            ca.nr_open[t].fetch_sub(1, Relaxed);
+            t
+        };
 
-        let ca = ob.ca();
-        if o.set_flag(open_bucket::DO_DISCARDS_FAST, false) {
+        let fast = o.set_flag(open_bucket::DO_DISCARDS_FAST, false);
+        if fast {
             fast_discard_bucket_add(ca, ob.id().bucket());
         }
 
@@ -940,10 +958,10 @@ impl Fs {
             o.freelist.set(free.open_buckets_freelist);
             free.open_buckets_freelist = Some(o.idx());
             *nr.open_buckets_nr_free.place() += 1;
-
-            if !o.free_uncounted.get() {
-                ca.nr_open_buckets.set(ca.nr_open_buckets.get().wrapping_sub(1));
-            }
+        }
+        // emptied while open: discards_wanted() didn't count it till now
+        if counted == DataType::need_discard && !fast {
+            self.do_discards_async();
         }
 
         // may lift the journal's throttle, which nothing else would notice;
@@ -1520,7 +1538,8 @@ impl Dev {
         writeln!(out);
 
         out.tabstops(&[12, 16]);
-        write!(out, "open buckets\t{}\r\n", self.nr_open_buckets.get() as i32);
+        write!(out, "open buckets\t{}\r\n", self.nr_open[DataType::free].load(Relaxed) as i32);
+        write!(out, "open buckets need_discard\t{}\r\n", self.nr_open[DataType::need_discard].load(Relaxed) as i32);
         write!(out, "buckets to invalidate\t{}\r\n", self.should_invalidate_buckets(&self.usage_read_fast()));
     }
 }
