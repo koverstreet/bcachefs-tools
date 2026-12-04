@@ -141,7 +141,7 @@ use crate::btree::bkey::{pos, BkeyV};
 use crate::alloc::write_point::WritePointLocked;
 use crate::data::ec::head::{StripeBlockMask, EcStripeNewState as State};
 use crate::init::dev::DevsMask;
-use crate::data::ec::buf::{parity_blocks, MemWait, StripeBuf};
+use crate::data::ec::buf::{blocks_in, parity_blocks, MemWait, StripeBuf};
 use crate::data::ec::open::StripeClaim;
 use crate::data::ec::stripe::{StripeKey, MAX_BLOCKS};
 use crate::data::ec::stripe_new_blocks::new_stripe_key;
@@ -797,6 +797,27 @@ pub(crate) fn new_stripe_to_text(out: &mut Printbuf, fs: &Fs, s: &StripeNew) {
         let bucket_size = u32::from(ob.ca().mi.get().bucket_size);
         prt!(out, "(pin {} {}/{})", ob.pin.load(Ordering::Relaxed), bucket_size - ob.sectors_free.get(), bucket_size);
     }
+
+    // the blocks each buffer has memory for: what the stripe holds of the
+    // stripe buffer limit
+    let bufs = |out: &mut Printbuf, name: &str, buf: Option<&StripeBuf>| {
+        let Some(buf) = buf else { return };
+        prt!(out, " {name}");
+        for i in (0..usize::from(v.nr_blocks)).filter(|&i| buf.has(i)) {
+            prt!(out, " {i}");
+        }
+    };
+    bufs(out, "bufs:", i.new_buf.as_deref());
+    bufs(out, "parity:", i.parity_buf.as_deref());
+    // launched, its task took the parity's (stripe_task()) - made before it's
+    // launched, unless the stripe was cancelled
+    if i.parity_buf.is_none() && i.task.is_none() && s.err.load().is_none() {
+        prt!(out, " parity (task's):");
+        for b in blocks_in(parity_blocks(i.new_stripe.stripe())) {
+            prt!(out, " {b}");
+        }
+    }
+    bufs(out, "reuse:", i.reuse.as_ref().and_then(|r| r.buf.as_deref()));
     out.newline();
     prt!(out, "{}\n", i.new_stripe.stripe().to_text(fs));
     prt!(out, "age:\t{}\n", Nsecs(local_clock() - s.start_time));
