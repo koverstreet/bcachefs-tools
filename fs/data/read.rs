@@ -111,7 +111,7 @@ use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
 use crate::util::rcu::{read_lock, Detach, DropAnytime, DropAtomic, RcuHead, RcuMember};
 use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
-use crate::util::task::{exclusive_size, requeue, waiter, Join, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
+use crate::util::task::{exclusive_size, requeue, waiter, Join, MakeTask, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
 use crate::os::workqueue::Queue;
 use crate::util::{Nsecs, Printbuf, ToText};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -449,8 +449,8 @@ fn pages_mut(b: &mut BounceBox) -> &mut Bio<Pages> {
 }
 
 /// A fragment's bio - the read's own, or, split, one of its own, and the read
-/// it's of.
-enum Kind<'r> {
+/// it's of. 'h is a home's borrow: its task's, lent it for every lifetime.
+enum Kind<'r, 'h> {
     Own(LentBio<'r>),
     Clone(&'r Rbio, BioBox<Rbio<Cloned<'r>>, &'static RcuPool<Pooled<Rbio>>>),
     Bounce(&'r Rbio, BounceBox),
@@ -459,12 +459,12 @@ enum Kind<'r> {
     /// with it
     Promote(&'r Rbio, PromoteTask, BounceBox),
     /// A fragment's task's own bio, in its home: a clone
-    HomeClone(&'r Rbio, Pin<&'r mut FragmentBio<Cloned<'r>>>),
+    HomeClone(&'r Rbio, Pin<&'h mut FragmentBio<Cloned<'r>>>),
     /// ...or bounced into pages of its own
-    HomeBounce(&'r Rbio, Pin<&'r mut FragmentBio<Pages>>),
+    HomeBounce(&'r Rbio, Pin<&'h mut FragmentBio<Pages>>),
 }
 
-impl Kind<'_> {
+impl Kind<'_, '_> {
     fn read(&self) -> &Rbio {
         match self {
             Kind::Own(b) => b.rbio,
@@ -487,7 +487,7 @@ impl Kind<'_> {
 
 /// Submitted, whichever of its bios it has: none owns a buffer it could be
 /// remapped from - a bounce's pages, a home's, the read's own bio's.
-impl BioSubmit for Kind<'_> {
+impl BioSubmit for Kind<'_, '_> {
     fn bio(&self) -> &Bio {
         self.rbio().bio()
     }
@@ -514,7 +514,7 @@ crate::has_bio!(FragmentBio<B>, rbio.bio, owns B where B: BioOwns);
 
 /// A fragment's task, in place: freed when it's done, after its read is - so
 /// from a pool of the module's, as the box may outlive the filesystem.
-static FRAGMENTS: Late<Mempool<FragmentFut<'static>>, ModuleInit> = ::pin_init::zeroed();
+static FRAGMENTS: Late<Mempool<FragmentFut<'static, 'static>>, ModuleInit> = ::pin_init::zeroed();
 
 /// The fragments read in their caller's task - a retry's, a data update's, a
 /// page cache extent's: each caller has one at a time, read and dropped before
@@ -531,10 +531,10 @@ static FRAGMENT_BIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 static RETRIES: Late<RetryPool, ModuleInit> = ::pin_init::zeroed();
 
-type Pool = &'static Mempool<FragmentFut<'static>>;
+type Pool = &'static Mempool<FragmentFut<'static, 'static>>;
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<FragmentBio<Pages>, FragmentFut<'static>, Pool>();
+    let size = exclusive_size::<FragmentBio<Pages>, FragmentFut<'static, 'static>, Pool>();
     FRAGMENTS.init(m, || Mempool::with_size(1, size))?;
     FRAGMENT_CLONES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BOUNCES.init(m, || RcuPool::rcu(1))?;
@@ -552,15 +552,15 @@ pub fn pools_exit(q: &Quiesced<'_>) {
     FRAGMENTS.exit(q);
 }
 
-pub(crate) struct Fragment<'r> {
-    kind:   Kind<'r>,
+pub(crate) struct Fragment<'r, 'h> {
+    kind:   Kind<'r, 'h>,
     ca:     Option<DevIoRef<DevReadRefKind>>,
     plan:   Plan,
     dst:    Dst<'r>,
     fs:     &'r Fs,
 }
 
-impl BioSubmit for Fragment<'_> {
+impl BioSubmit for Fragment<'_, '_> {
     fn bio(&self) -> &Bio {
         self.kind.bio()
     }
@@ -570,8 +570,8 @@ impl BioSubmit for Fragment<'_> {
     }
 }
 
-impl<'r> Fragment<'r> {
-    fn new(fs: &'r Fs, kind: Kind<'r>, plan: Plan, dst: Dst<'r>) -> Self {
+impl<'r, 'h> Fragment<'r, 'h> {
+    fn new(fs: &'r Fs, kind: Kind<'r, 'h>, plan: Plan, dst: Dst<'r>) -> Self {
         kind.rbio().list(fs);
         Fragment { kind, ca: None, plan, dst, fs }
     }
@@ -898,7 +898,7 @@ fn should_retry(e: BchError) -> bool {
         e.matches(err::blockdev_io_error)
 }
 
-fn retry_state<'r>(mut f: Fragment<'r>, ret: Result<(), BchError>) -> (RetryState<'r>, &'r Rbio) {
+fn retry_state<'r>(mut f: Fragment<'r, '_>, ret: Result<(), BchError>) -> (RetryState<'r>, &'r Rbio) {
     f.fs.event_inc_trace(events::data_read_retry, |out| f.to_text(out));
     let mut ec_msg = Printbuf::new();
     if let Err(e) = ret {
@@ -919,7 +919,7 @@ fn retry_state<'r>(mut f: Fragment<'r>, ret: Result<(), BchError>) -> (RetryStat
     (RetryState { plan, range, ret, ec_msg }, read)
 }
 
-fn resume_target(f: &Fragment<'_>) -> Resume<'static> {
+fn resume_target(f: &Fragment<'_, '_>) -> Resume<'static> {
     let crc = &f.plan.pick.crc;
     let csum_type = crc.csum_type.get();
     if f.plan.narrow_crcs || matches!(f.kind, Kind::Promote(..)) ||
@@ -1409,7 +1409,7 @@ impl<'r> Planned<'r, '_> {
     /// The fragment, its bio from FRAGMENT_CLONES or FRAGMENT_BOUNCES, made
     /// into @into: for a read awaited in its caller's task - a retry's, a data
     /// update's, a page cache extent's.
-    fn make(self, fs: &'r Fs, orig: &'r Rbio, into: &mut Option<Fragment<'r>>) -> Result<(), BchError> {
+    fn make(self, fs: &'r Fs, orig: &'r Rbio, into: &mut Option<Fragment<'r, 'r>>) -> Result<(), BchError> {
         let Planned { how, plan, range, ca, k } = self;
         let opf = orig.bio().opf();
 
@@ -1466,7 +1466,7 @@ impl<'r> Planned<'r, '_> {
     /// pool, which puts what it read to @reads - or, for the read's own bio,
     /// the walk's last, made into @own for read() to read.
     fn start<'s>(self, t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
-                 split_trace: bool, own: &mut Option<Fragment<'r>>) -> Result<(), BchError>
+                 split_trace: bool, own: &mut Option<Fragment<'r, 'r>>) -> Result<(), BchError>
     where
         'r: 's,
     {
@@ -1476,13 +1476,13 @@ impl<'r> Planned<'r, '_> {
             How::Clone => {
                 let range = self.range;
                 self.start_home(t, fs, orig, reads, split_trace, 0,
-                                |b| b.clone_of(orig.bio().head(), range), Kind::HomeClone)
+                                |b| b.clone_of(orig.bio().head(), range), |o, h| Kind::HomeClone(o, h))
             }
             How::Bounce(size, gfp) => {
                 let bs = fs.opts().block_size.get().into();
                 self.start_home(t, fs, orig, reads, split_trace, pages::nr_vecs(size),
                                 |b| b.init().pin_chain(move |b| Ok(b.get_mut().fill(bs, size, size, gfp)?)),
-                                Kind::HomeBounce)
+                                |o, h| Kind::HomeBounce(o, h))
             }
         }
     }
@@ -1492,7 +1492,8 @@ impl<'r> Planned<'r, '_> {
     #[allow(clippy::too_many_arguments)]
     fn start_home<'s, B, I>(self, t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
                             split_trace: bool, nr_vecs: u16, bio: impl FnOnce(BioInPlace) -> I,
-                            kind: fn(&'s Rbio, Pin<&'s mut FragmentBio<B>>) -> Kind<'s>) -> Result<(), BchError>
+                            kind: for<'h> fn(&'s Rbio, Pin<&'h mut FragmentBio<B>>) -> Kind<'s, 'h>)
+        -> Result<(), BchError>
     where
         'r: 's,
         B: Typed + Send + 's,
@@ -1514,11 +1515,9 @@ impl<'r> Planned<'r, '_> {
             fs.event_inc_trace(events::data_read_split, |out| rb.to_text_atomic(out, plan.read_pos, plan.flags));
         }
 
-        let make = move |home| {
-            let kind = kind(orig, home);
-            fragment_read(Fragment { ca, ..Fragment::new(fs, kind, plan, Dst::Range(range)) })
-        };
-        start_task(t, plan.pick.do_ec_reconstruct, |at| slot.start_in(reads, at, fs.tasks(), make));
+        let reconstruct = plan.pick.do_ec_reconstruct;
+        let make = Home { fs, orig, kind, plan, range, ca };
+        start_task(t, reconstruct, |at| slot.start_in(reads, at, fs.tasks(), make));
         Ok(())
     }
 
@@ -1548,8 +1547,40 @@ impl<'r> Planned<'r, '_> {
                 return Err(e);
             }
         };
-        start_task(t, reconstruct, |at| slot.start_in(reads, at, fs.tasks(), move |_| fragment_read(f)));
+        start_task(t, reconstruct, |at| slot.start_in(reads, at, fs.tasks(), Made(f)));
         Ok(())
+    }
+}
+
+/// A fragment in a home of its own: its task's MakeTask, the fragment @kind
+/// of the home's bio.
+struct Home<'r, B: BioOwns> {
+    fs:    &'r Fs,
+    orig:  &'r Rbio,
+    kind:  for<'h> fn(&'r Rbio, Pin<&'h mut FragmentBio<B>>) -> Kind<'r, 'h>,
+    plan:  Plan,
+    range: BioRange<'r>,
+    ca:    Option<DevIoRef<DevReadRefKind>>,
+}
+
+impl<'r, B: BioOwns> MakeTask<FragmentBio<B>> for Home<'r, B> {
+    type Fut<'h> = FragmentFut<'r, 'h> where Self: 'h;
+
+    fn make<'h>(self, _: &'h (), home: Pin<&'h mut FragmentBio<B>>) -> FragmentFut<'r, 'h> where Self: 'h {
+        let Home { fs, orig, kind, plan, range, ca } = self;
+        fragment_read(Fragment { ca, ..Fragment::new(fs, kind(orig, home), plan, Dst::Range(range)) })
+    }
+}
+
+/// A fragment made already - a promote's - its task's MakeTask, of a home of
+/// nothing.
+struct Made<'r>(Fragment<'r, 'r>);
+
+impl<'r> MakeTask<()> for Made<'r> {
+    type Fut<'h> = FragmentFut<'r, 'r> where Self: 'h;
+
+    fn make<'h>(self, _: &'h (), _: Pin<&'h mut ()>) -> FragmentFut<'r, 'r> where Self: 'h {
+        fragment_read(self.0)
     }
 }
 
@@ -1571,7 +1602,7 @@ fn trace_fragment(fs: &Fs, orig: &Rbio, rb: &Rbio, plan: &Plan, bounced: bool, k
 /// @f's read of its stripe, its own task joined: in a box, made when it's
 /// awaited, so that a fragment's future isn't the size of one.
 #[in_place(EcReadFut)]
-async fn ec_read<'f, 'r: 'f>(f: &'f mut Fragment<'r>, fs: &'f Fs, msg: &'f mut Printbuf,
+async fn ec_read<'f, 'r: 'f + 'h, 'h: 'f>(f: &'f mut Fragment<'r, 'h>, fs: &'f Fs, msg: &'f mut Printbuf,
                              target: Resume<'f>) -> Result<(), BchError>
 {
     let waiter = waiter::Async::current().await;
@@ -1602,13 +1633,13 @@ async fn retry_owned<'a>(fs: &'a Fs, read: &'a Rbio, mut s: RetryState<'a>, at: 
     ReadDone { ret, pick: f.read, ptrs_io_error, poisoned: f.poisoned }
 }
 
-fn device_read_start(f: &mut Fragment<'_>) -> Result<u64, BchError> {
+fn device_read_start(f: &mut Fragment<'_, '_>) -> Result<u64, BchError> {
     let Some(ca) = f.ca.as_deref() else { return Err(f.fs.err(err::data_read_retry_device_offline)) };
     ca.io_done_add(READ, DataType::user, (f.bio().range().len() >> 9).into());
     Ok(local_clock())
 }
 
-fn device_read_done(f: &Fragment<'_>, submit_time: u64, status: Result<(), BlkStatus>) -> Result<(), BchError> {
+fn device_read_done(f: &Fragment<'_, '_>, submit_time: u64, status: Result<(), BlkStatus>) -> Result<(), BchError> {
     if let Some(ca) = f.ca.as_deref() {
         ca.account_io_completion(MemberErrorType::read, submit_time, status.is_ok());
     }
@@ -1616,7 +1647,7 @@ fn device_read_done(f: &Fragment<'_>, submit_time: u64, status: Result<(), BlkSt
 }
 
 #[args_stored_once]
-async fn fragment_io(f: &mut Fragment<'_>, target: Resume<'_>, ec_msg: Option<&mut Printbuf>) -> Result<(), BchError>
+async fn fragment_io(f: &mut Fragment<'_, '_>, target: Resume<'_>, ec_msg: Option<&mut Printbuf>) -> Result<(), BchError>
 {
     let fs = f.fs;
     if f.plan.pick.do_ec_reconstruct {
@@ -1643,7 +1674,7 @@ async fn fragment_io(f: &mut Fragment<'_>, target: Resume<'_>, ec_msg: Option<&m
     fragment_read_done(f)
 }
 
-fn fragment_read_done(f: &mut Fragment<'_>) -> Result<(), BchError> {
+fn fragment_read_done(f: &mut Fragment<'_, '_>) -> Result<(), BchError> {
     let fs = f.fs;
     let no_data_io = fs.opts().no_data_io.get() != 0;
     let (bounced, split, promote) = (f.bounced(), f.split(), matches!(f.kind, Kind::Promote(..)));
@@ -1769,7 +1800,7 @@ fn fragment_read_done(f: &mut Fragment<'_>) -> Result<(), BchError> {
 
 #[inline(never)]
 fn retry_fragment<'r>(fs: &'r Fs, read: &'r Rbio, at: Locate<'_>, walk: &mut Walk<'r>, failed: &mut FailureState,
-                      prev_read: &mut BkeyBuf, f: &mut Option<Fragment<'r>>) -> Result<Step, BchError>
+                      prev_read: &mut BkeyBuf, f: &mut Option<Fragment<'r, 'r>>) -> Result<Step, BchError>
 {
     let trans = btree_trans!(fs);
     trans.lockrestart_do(|t| {
@@ -1781,7 +1812,7 @@ fn retry_fragment<'r>(fs: &'r Fs, read: &'r Rbio, at: Locate<'_>, walk: &mut Wal
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn retry_fragment_of<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, read: &'r Rbio, e: Extent<'_>, walk: &mut Walk<'r>,
-                         failed: &mut FailureState, prev_read: &mut BkeyBuf, f: &mut Option<Fragment<'r>>)
+                         failed: &mut FailureState, prev_read: &mut BkeyBuf, f: &mut Option<Fragment<'r, 'r>>)
     -> Result<Step, BchError>
 {
     if !e.k.and_val_eq(BkeySC::from(&*prev_read)) {
@@ -1869,7 +1900,7 @@ type RetryBox<'a> = Pin<Box<RetryOwnedFut<'a>, &'static RetryPool>>;
 // Out of line, @f ended in it: its RetryState is in this frame, not its
 // caller's
 #[inline(never)]
-fn retry_boxed<'a>(f: Fragment<'a>, ret: Result<(), BchError>, at: Locate<'a>, range: Option<BioRange<'a>>)
+fn retry_boxed<'a>(f: Fragment<'a, '_>, ret: Result<(), BchError>, at: Locate<'a>, range: Option<BioRange<'a>>)
     -> RetryBox<'a>
 {
     // ended - its bio and its device ref given back - before the wait on the
@@ -1888,7 +1919,7 @@ fn retry_boxed<'a>(f: Fragment<'a>, ret: Result<(), BchError>, at: Locate<'a>, r
 /// What's the filesystem's given back before it returns what it read: once
 /// that's put, the read and the filesystem may go.
 #[in_place(FragmentFut)]
-async fn fragment_read<'r>(mut f: Fragment<'r>) -> Result<(), BchError> {
+async fn fragment_read<'r: 'h, 'h>(mut f: Fragment<'r, 'h>) -> Result<(), BchError> {
     let ret = if f.plan.pick.do_ec_reconstruct {
         Ok(())
     } else {
@@ -1957,7 +1988,7 @@ pub(crate) fn extent_make<'a>(fs: &'a Fs, t: &'a TransAttempt<'_, '_>, e: Extent
 /// and isn't timed.
 #[cfg(kernel)]
 #[in_place(ExtentFut)]
-pub(crate) async fn extent_task<'r>(fs: &'r Fs, f: Option<Fragment<'r>>, read: &'r Rbio, restarted: bool) {
+pub(crate) async fn extent_task<'r>(fs: &'r Fs, f: Option<Fragment<'r, 'r>>, read: &'r Rbio, restarted: bool) {
     if restarted {
         return;
     }
@@ -1995,7 +2026,7 @@ pub(crate) fn start_task(t: &TransAttempt<'_, '_>, reconstruct: bool, start: imp
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn update_fragment<'r>(fs: &'r Fs, rbio: &'r Rbio, k: &BkeyI, btree: Btree, buf: BioRange<'r>, flags: F,
-                       dev: u32, f: &mut Option<Fragment<'r>>) -> Result<(), BchError>
+                       dev: u32, f: &mut Option<Fragment<'r, 'r>>) -> Result<(), BchError>
 {
     let e = Extent { read_pos: k.k.start_pos(), btree, k: BkeySC::from(k), offset: 0, sectors: buf.len() >> 9 };
     let trans = btree_trans!(fs);
@@ -2008,7 +2039,7 @@ fn update_fragment<'r>(fs: &'r Fs, rbio: &'r Rbio, k: &BkeyI, btree: Btree, buf:
 }
 
 #[inline(never)]
-fn update_end<'r>(k: &'r BkeyI, btree: Btree, buf: BioRange<'r>, f: &mut Option<Fragment<'r>>,
+fn update_end<'r>(k: &'r BkeyI, btree: Btree, buf: BioRange<'r>, f: &mut Option<Fragment<'r, 'r>>,
                   ret: Result<(), BchError>) -> Result<ReadDone, RetryBox<'r>>
 {
     let f = f.take().expect("an update's fragment, ended once");
@@ -2056,7 +2087,7 @@ pub async fn read_update(fs: &Fs, rbio: &Rbio, k: &BkeyI, btree: Btree, flags: F
 
 #[inline(never)]
 fn read_walk<'s, 'r: 's>(fs: &'r Fs, orig: &'r Rbio, inum: SubvolInum, flags: F, reads: &Reads<'s>,
-                         own: &mut Option<Fragment<'r>>) -> Result<(), BchError>
+                         own: &mut Option<Fragment<'r, 'r>>) -> Result<(), BchError>
 {
     let trans = btree_trans!(fs);
     let mut walk = Walk { range: orig.bio().range(), flags, split: false };

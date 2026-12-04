@@ -30,8 +30,10 @@ use crate::util::alloc::{Global, Vec};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::util::gather::{Fold, Gather, GatherRef, Scope};
 use crate::util::sleep::Sleep;
-use crate::util::task::{waiter, Spawn, TaskSlot, WaitSync};
+use crate::util::task::{waiter, MakeTask, Spawn, TaskSlot, WaitSync};
 use crate::{message, ratelimit, new_lock, prt};
+use core::pin::Pin;
+use cstruct_macros::in_place;
 use pin_init::{stack_pin_init, PinInit};
 use crate::format::Btree;
 
@@ -133,10 +135,28 @@ pub type BadRef = GatherRef<'static, Bad, waiter::Sync>;
  * journal replay: found by replay, it would be too late - we're rw by then.
  */
 
+/// A scrubbed node's task's MakeTask: node_verdict(), of its replicas' reads.
+struct Verdict<'f> {
+    fs:  &'f Fs,
+    key: BtreeKeyBuf,
+}
+
+impl<'f, 'r> MakeTask<Replicas<ReplicaRead<'r>>> for Verdict<'f> {
+    type Fut<'h> = VerdictFut<'h, 'r> where Self: 'h, 'r: 'h;
+
+    fn make<'h>(self, _: &'h (), reads: Pin<&'h mut Replicas<ReplicaRead<'r>>>) -> VerdictFut<'h, 'r>
+        where Self: 'h, 'r: 'h
+    {
+        node_verdict(self.fs, self.key, reads)
+    }
+}
+
 /// The node @key points to, its replicas on the devices that are there read,
 /// and the verdict made: what's bad queued for repair, or the node lost if
 /// every one read is.
-async fn node_verdict(fs: &Fs, key: BtreeKeyBuf, reads: &mut Replicas<ReplicaRead<'_>>) -> Bad {
+#[in_place(VerdictFut)]
+async fn node_verdict<'h, 'r: 'h>(fs: &'h Fs, key: BtreeKeyBuf, reads: Pin<&'h mut Replicas<ReplicaRead<'r>>>) -> Bad {
+    let reads = reads.get_mut();
     let read = read_replicas(reads, &fs.btree.read_complete_wq).await;
 
     let (mut checked, mut bad) = (0, 0);
@@ -194,8 +214,7 @@ fn scrub_node<'s, 'f: 's>(fs: &'f Fs, nodes: &Scope<'s, Bad, waiter::Sync>, btre
 
     if !reads.is_empty() {
         let key = BtreeKeyBuf::new(btree, level, k);
-        slot.start_in(nodes, Spawn::Queue(&fs.btree.read_complete_wq), fs.tasks(),
-                      move |reads| node_verdict(fs, key, reads.get_mut()));
+        slot.start_in(nodes, Spawn::Queue(&fs.btree.read_complete_wq), fs.tasks(), Verdict { fs, key });
     }
     ret
 }

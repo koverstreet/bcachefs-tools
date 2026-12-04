@@ -185,19 +185,20 @@ where
     /// the home - so they may borrow for 'q, @s's, and the home's lent for
     /// it, which what's returned, 'static, can't hold. Its memory's given
     /// back a grace period on, to @A, which outlives that.
-    pub fn start_in<T, Wt, W>(self, s: &Scope<'q, T, Wt, W>, at: Spawn<'q, '_>, list: &'q TaskList,
-                              make: impl FnOnce(Pin<&'q mut H>) -> F + 'q)
+    pub fn start_in<T, Wt, W, M>(self, s: &Scope<'q, T, Wt, W>, at: Spawn<'q, '_>, list: &TaskList, make: M)
     where
         T: Fold<Item: 'static>,
         Wt: Waiter,
         W: Width,
         H: DropAtomic + DropAnytime,
         A: 'static,
+        M: MakeTask<H, (), Fut<'q> = F> + 'q,
         F: Future<Output = T::Item> + 'q,
     {
         let home = ManuallyDrop::new(self).home;
         unsafe {
-            let task = init_task::<H, _, A>(home, at, list, move || make(Pin::new_unchecked(&mut *home.as_ptr())),
+            let task = init_task::<H, _, A>(home, at, list,
+                                            move || make.make(&(), Pin::new_unchecked(&mut *home.as_ptr())),
                                             None, scoped_done::<H, _, A, T, Wt, W>)
                 .expect("a task: only a thread's fails to start");
             let w = WithTask::<H, F, A>::of_home(home).as_ptr();

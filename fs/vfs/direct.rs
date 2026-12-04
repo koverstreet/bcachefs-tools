@@ -30,7 +30,7 @@ use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
 use crate::util::sleep::Sleep;
-use crate::util::task::{exclusive_size, waiter, CompletionReturn, DoneWith, Resume, Return, Spawn, TaskSlot,
+use crate::util::task::{exclusive_size, waiter, CompletionReturn, DoneWith, MakeTask, Resume, Return, Spawn, TaskSlot,
                         WaitSync};
 use core::pin::{pin, Pin};
 use core::ptr::NonNull;
@@ -142,6 +142,22 @@ fn set_up<P: UserPage>(b: &mut Bio<Holds<P>>, iter: &mut IovIter<'_>, offset: &m
     Ok(())
 }
 
+/// A split's task's MakeTask: split_task(), of what it reads into.
+struct Split<'f> {
+    fs:           &'f Fs,
+    inum:         SubvolInum,
+    flags:        F,
+    should_dirty: bool,
+}
+
+impl<'f, P: UserPage> MakeTask<DioBio<P>> for Split<'f> {
+    type Fut<'h> = SplitFut<'h, P> where Self: 'h;
+
+    fn make<'h>(self, _: &'h (), split: Pin<&'h mut DioBio<P>>) -> SplitFut<'h, P> where Self: 'h {
+        split_task(split, self.fs, self.inum, self.flags, self.should_dirty)
+    }
+}
+
 #[in_place(SplitFut)]
 async fn split_task<'h, P: UserPage>(mut split: Pin<&'h mut DioBio<P>>, fs: &'h Fs, inum: SubvolInum,
                                      flags: F, should_dirty: bool) -> Result<(), BchError> {
@@ -173,7 +189,7 @@ async fn read_splits<P: UserPage>(fs: &Fs, rbio: &Rbio, iter: &mut CallersIter, 
             set_up(split.home().pages(), iter.get(), &mut offset, should_dirty).map(|()| split)
         }))
         .try_for_each(|split| {
-            split?.start_in(&splits, Spawn::Inline, fs.tasks(), move |s| split_task(s, fs, inum, flags, should_dirty));
+            split?.start_in(&splits, Spawn::Inline, fs.tasks(), Split { fs, inum, flags, should_dirty });
             Ok(())
         })
     };
