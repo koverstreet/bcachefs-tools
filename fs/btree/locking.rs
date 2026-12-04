@@ -26,9 +26,7 @@ use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, Si
     SixLockInitFlags, SixLockType, SixLockWaiter};
 use crate::locking::{memalloc_flags_restore, memalloc_flags_save, AsLocked, Exclusive,
     ExclusiveGuard, Held, Locked, Mutex, PF_MEMALLOC_NOIO, RawTimedLock};
-#[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
-use crate::os::kernel::local_clock;
-use crate::os::kernel::{jiffies, likely, msecs_to_jiffies, race_fault, time_after, HZ, READ};
+use crate::os::kernel::{jiffies, likely, local_clock, msecs_to_jiffies, race_fault, time_after, HZ, READ};
 use crate::os::percpu::{migrate_disable, migrate_enable, raw_smp_processor_id};
 use crate::prt;
 use crate::util::alloc::Flags;
@@ -217,6 +215,7 @@ impl BtreeTrans<'_> {
         }
 
         self.set_locked(true);
+        self.locked_since.set(local_clock());
         self.last_unlock_ip.set(0);
         #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
         self.dep_map.acquire(trylock, false, 0);

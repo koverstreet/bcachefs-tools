@@ -164,6 +164,7 @@ pub struct BtreeTrans<'f> {
     pub commit_count: Cell<u32>,
 
     pub last_begin_time: Cell<u64>,
+    pub locked_since: Cell<u64>,
     pub last_begin_ip: Cell<usize>,
     pub last_restarted_ip: Cell<usize>,
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -1227,8 +1228,7 @@ impl BtreeTrans<'_> {
             let _ = self.path_traverse_all(paths);
             self.clear_notrace_relock_fail();
         } else if sched::need_resched() ||
-                  time_after64(now, self.locking_wait.trans_start_time.get() +
-                                    BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS as u64) {
+                  time_after64(now, self.locked_since.get() + BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS as u64) {
             self.unlock_from(paths, ret_ip);
             cond_resched();
         }
