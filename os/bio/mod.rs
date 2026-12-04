@@ -10,9 +10,9 @@
 //! - Its data is what the bvecs point at. A position is a bvec_iter: a bvec,
 //!   an offset into it, and the bytes left. The bio's own is bi_iter, which
 //!   the block layer advances as the IO completes. A BioRange is a position
-//!   in the bvecs - the bio's BioData, all a range borrows of it; walking one
-//!   gives chunks, virtually contiguous pieces of the data, or segments, the
-//!   bvecs as they are, or folios (iter.rs).
+//!   in the bvecs, all a range borrows of the bio; walking one gives chunks,
+//!   virtually contiguous pieces of the data, or segments, the bvecs as they
+//!   are, or folios (iter.rs).
 //! - Its owner is what allocated it and holds it (owned.rs). Only the owner
 //!   builds a bio, submits it, and walks all of its bvecs wherever its
 //!   position is - range_all(), C's _all walks. Anything with a &Bio may read
@@ -158,7 +158,7 @@ impl BioOwns for Data {
 }
 
 /// A clone's: its bvecs, and the data, are its source's, borrowed for 'a.
-pub struct Cloned<'a>(PhantomData<&'a BioData>);
+pub struct Cloned<'a>(PhantomData<&'a [c::bio_vec]>);
 
 impl BioOwns for Cloned<'_> {
     type Bvec = c::bio_vec;
@@ -179,15 +179,15 @@ fn reserve_bvecs<V>(vecs: &mut InlineVec<V, BIO_INLINE_VECS, u16, BioAlloc>, add
     Ok(vecs.reserve(additional)?)
 }
 
-/// Where a bio's bvec table is: its own BioVecs, or a clone's source's - read
-/// where they are now, as they move or grow. bi_io_vec is only ever where
+/// Where a bio's bvec table is: its own BioVecs, or a clone's source's, which
+/// can't move or change while it's borrowed. bi_io_vec is only ever where
 /// they were when the bio last went out to C: raw_mut() writes it, and
 /// nothing reads it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VecsAt {
     Own,
-    /// A clone's: its source's BioData, which outlives it
-    Borrowed(NonNull<BioData>),
+    /// A clone's: its source's bvecs, which outlive it
+    Borrowed(NonNull<[c::bio_vec]>),
 }
 
 #[repr(C)]
@@ -217,33 +217,20 @@ impl BioHead {
     }
 }
 
-/// A bio's bvecs: what its ranges read, from any thread, and its clones in
-/// flight, which the block layer reads from whichever CPU completes them.
+/// A bio's bvecs, and where its table is: they, or a clone's source's.
 #[repr(C)]
 pub(crate) struct BioData<B: BioOwns = Data> {
     vecs: BioVecs<B>,
     at:   VecsAt,
 }
 
-// The bvecs change only through &mut Bio - map(), truncate_vecs(), a clone's
-// end_clone() - and a range or a clone borrows them shared, so nothing changes
-// them while one's out; a lent bio's holder leaves them as mapped (BioLend).
-// What they point at, the data, is written through ranges as volatile memory,
-// from any CPU.
-unsafe impl Sync for BioData {}
-
 impl BioData {
-    /// Where its bvecs are: itself, or a clone's source.
-    fn table(&self) -> &BioData {
+    /// Its table: its own bvecs, or a clone's source's.
+    fn table(&self) -> &[c::bio_vec] {
         match self.at {
-            VecsAt::Own         => self,
+            VecsAt::Own         => &self.vecs,
             VecsAt::Borrowed(s) => unsafe { s.as_ref() },
         }
-    }
-
-    /// Its bvec @idx. Panics past them - a clone's source emptied under it.
-    fn bvec(&self, idx: u32) -> c::bio_vec {
-        *self.vecs.get(idx as usize).unwrap_or_else(|| panic!("reading bvec {idx} of {}", self.vecs.len()))
     }
 }
 
@@ -258,7 +245,7 @@ impl<B: BioOwns> Drop for Bio<B> {
 
 // SAFETY: a bio is no thread's - submitted on one, completed on another. Not
 // Sync: its head changes under a & - C's in flight, a lent bio's holder's -
-// and what's shared across threads is its BioData.
+// and what's shared across threads is its bvecs.
 unsafe impl<B: BioOwns + Send> Send for Bio<B> {}
 
 // its reader under RCU is the task that parked on its Done, which reads the
@@ -321,7 +308,7 @@ impl<B: BioOwns> Bio<B> {
     pub(crate) fn raw_mut(&mut self) -> &mut c::bio {
         bi_io_vec!(self.bio.0) = match self.data.at {
             VecsAt::Own         => self.data.vecs.as_mut_ptr().cast(),
-            VecsAt::Borrowed(s) => unsafe { s.as_ref() }.vecs.as_ptr().cast_mut(),
+            VecsAt::Borrowed(s) => s.as_ptr().cast(),
         };
         &mut self.bio.0
     }
@@ -395,7 +382,7 @@ impl Bio {
     }
 
     pub fn range(&self) -> BioRange<'_> {
-        BioRange { data: self.data.table(), iter: self.bio.0.bi_iter }
+        BioRange { vecs: self.data.table(), iter: self.bio.0.bi_iter }
     }
 
     /// Its head, and its range: for its holder to clone it, across waits -
@@ -403,7 +390,7 @@ impl Bio {
     /// holder's.
     pub fn split(&mut self) -> (&mut BioHead, BioRange<'_>) {
         let iter = self.bio.0.bi_iter;
-        (&mut self.bio, BioRange { data: self.data.table(), iter })
+        (&mut self.bio, BioRange { vecs: self.data.table(), iter })
     }
 
     /// All its bvecs, wherever its position is: its owner's walk -
@@ -414,7 +401,7 @@ impl Bio {
         let size = self.data.vecs.iter().map(|bv| bv.bv_len).sum();
         // INVARIANT: from its first bvec, all of them
         BioRange {
-            data: &self.data,
+            vecs: &self.data.vecs,
             iter: c::bvec_iter { bi_size: size, ..Default::default() },
         }
     }
@@ -474,7 +461,7 @@ impl Bio {
     /// At @iter: a position of its bvecs - its own, or a clone's source's.
     /// Panics if it isn't.
     pub fn set_iter(&mut self, iter: c::bvec_iter) {
-        let vecs = &self.data.table().vecs;
+        let vecs = self.data.table();
         let (idx, done) = (iter.bi_idx as usize, u64::from(bi_offset!(iter)));
         let left = vecs.get(idx..).map_or(0, |v| v.iter().map(|bv| u64::from(bv.bv_len)).sum::<u64>());
         assert!(self.no_advance_iter() ||

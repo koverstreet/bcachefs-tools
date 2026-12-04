@@ -25,6 +25,12 @@ impl Default for bio_vec {
     }
 }
 
+// a page, an offset and a length - plain data, no thread's. What it points at
+// is reached only through what owns or borrows its table. The kernel's are
+// vendor-patches/0007's.
+unsafe impl Send for bio_vec {}
+unsafe impl Sync for bio_vec {}
+
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, ::pin_init::MaybeZeroable)]
 pub struct bvec_iter {

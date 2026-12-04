@@ -86,7 +86,7 @@ impl BioInPlace {
         -> impl PinInit<Bio<Cloned<'a>>, E>
     {
         self.init_from(move |b| {
-            let table = range.data;
+            let table = range.vecs;
             b.data.at = VecsAt::Borrowed(NonNull::from(table));
             let (b, s) = (&mut b.bio.0, &src.0);
             assert!(b.bi_bdev.is_null(), "a clone made for a device: it's its submit's");
@@ -95,7 +95,7 @@ impl BioInPlace {
             clone_hints(b, s);
             b.bi_iter = range.pos();
             bi_io_vec!(clone b, s);
-            bi_io_vec!(b) = table.vecs.as_ptr().cast_mut();
+            bi_io_vec!(b) = table.as_ptr().cast_mut();
             Ok(Cloned(PhantomData))
         })
     }
@@ -169,9 +169,8 @@ pub struct BioLend<B: BioOwns = Data> {
 //
 // What's read through & while the bio's lent isn't ordered against the
 // holder, so a & reader reads only what the holder doesn't change: the bvecs
-// as mapped, and the data through a BioRange - which borrows the bvecs, its
-// BioData, and nothing else of the bio - or it's the holder itself, reading
-// its own.
+// as mapped, and the data through a BioRange - which borrows the bvecs and
+// nothing else of the bio - or it's the holder itself, reading its own.
 unsafe impl<B: BioOwns + Send> Sync for BioLend<B> {}
 
 impl<B: BioOwns> BioLend<B> {

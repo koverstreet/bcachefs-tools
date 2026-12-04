@@ -20,7 +20,7 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-use super::{Bio, BioData};
+use super::Bio;
 use crate::util::alloc::{Alloc, Box};
 use crate::util::volatile::VolatileSlice;
 use crate::c;
@@ -83,18 +83,18 @@ unsafe fn chunk_at(page: NonNull<c::page>, offset: u32, len: u32) -> (At, u32) {
 }
 
 /// # Invariants
-/// @iter is a position of @data, a bio's bvecs - its own, or a clone's
+/// @iter is a position of @vecs, a bio's bvecs - its own, or a clone's
 /// source's: within them, bi_size bytes of them after it.
 #[derive(Clone, Copy)]
 pub struct BioRange<'a> {
-    pub(super) data: &'a BioData,
+    pub(super) vecs: &'a [c::bio_vec],
     pub(super) iter: c::bvec_iter,
 }
 
 impl<'a> BioRange<'a> {
     /// Whether it's of @bio's bvecs - a clone's, its source's.
     pub fn is_of(&self, bio: &Bio) -> bool {
-        core::ptr::eq(self.data, bio.data.table())
+        core::ptr::eq(self.vecs, bio.data.table())
     }
 
     pub fn len(&self) -> u32 {
@@ -130,7 +130,7 @@ impl<'a> BioRange<'a> {
     /// @bytes from where it starts, shorter or longer: the bytes a bio's
     /// buffer has past its data, a decoded extent's. Panics past its bvecs.
     pub fn resize(mut self, bytes: u32) -> Self {
-        let rest = self.data.vecs.get(self.iter.bi_idx as usize..).unwrap_or_default();
+        let rest = self.vecs.get(self.iter.bi_idx as usize..).unwrap_or_default();
         let room = rest.iter().map(|bv| bv.bv_len).sum::<u32>() - bi_offset!(self.iter);
         assert!(bytes <= room, "resizing a bio range to {bytes} bytes: its bio has {room} from it");
         self.iter.bi_size = bytes;
@@ -243,7 +243,8 @@ impl<'a> BioRange<'a> {
     /// __bvec_iter_bvec()
     fn bvec(&self) -> c::bio_vec {
         debug_assert!(!self.is_empty());
-        self.data.bvec(self.iter.bi_idx)
+        let idx = self.iter.bi_idx;
+        *self.vecs.get(idx as usize).unwrap_or_else(|| panic!("reading bvec {idx} of {}", self.vecs.len()))
     }
 
     /// mp_bvec_iter_offset(): past the bvec's first page, if it spans pages
