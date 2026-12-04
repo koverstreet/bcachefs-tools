@@ -50,7 +50,7 @@ use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InPlace, InState,
-    SelfSized, State, Unsized, Unvalidated, VStruct, VStructError, Validated, Whole};
+    SelfSized, State, Unsized, Unvalidated, VStructError, Validated, Whole};
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 
 /// V, what it holds, is unbounded here: a form holds any value type, as
@@ -140,12 +140,6 @@ unsafe impl<F: 'static, S: State> SelfSized for BkeyI<FamilyVal<F, S>> {
 
     fn len_in(b: &[u8]) -> Result<usize, VStructError> {
         len_at::<Self>(b, Bkey::bytes)
-    }
-}
-
-impl<F: 'static, S: State> VStruct for BkeyI<FamilyVal<F, S>> {
-    fn as_bytes(&self) -> &[u8] {
-        Self::as_bytes(self)
     }
 }
 
