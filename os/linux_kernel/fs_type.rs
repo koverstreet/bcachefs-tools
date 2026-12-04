@@ -97,8 +97,8 @@ impl<T: FsType> FsTypeTable<T> {
         t.fs_flags = T::FLAGS;
         t.init_fs_context = Some(init_fs_context::<T>);
         t.kill_sb = Some(kill_sb::<T>);
-        // a module reference while mounted
-        #[cfg(kernel)]
+        // a module reference while mounted - built in, there's no module
+        #[cfg(MODULE)]
         {
             t.owner = &raw mut kernel::bindings::__this_module;
         }
