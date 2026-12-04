@@ -274,7 +274,6 @@ struct Working {
     reuse:           Option<KBox<Reuse>>,
     res:             DiskReserved,
     old_block_map:   ArrayVec<u8, MAX_BLOCKS>,
-    allocated:       bool,
     watermark:       Watermark,
 }
 
@@ -287,7 +286,6 @@ impl Working {
             reuse:          None,
             res:            DiskReserved::default(),
             old_block_map:  ArrayVec::new(),
-            allocated:      false,
             watermark       <- init_zeroed(),
         })
     }
@@ -295,7 +293,6 @@ impl Working {
     fn take(&mut self, i: &mut Internal) {
         self.new_stripe.copy_from(&i.new_stripe);
         self.old_block_map   = i.old_block_map();
-        self.allocated       = i.allocated;
         self.watermark       = i.watermark;
         self.swap(i);
     }
@@ -313,13 +310,24 @@ impl Working {
 
 #[args_stored_once]
 async fn create(fs: &Fs, s: &StripeNew, w: &mut Working, at: Resume<'_>) -> Result<(), BchError> {
+    // cancelled: a writer's IO failed, its head gave up on it, or the old
+    // stripe couldn't be read
+    if let Some(e) = s.err.load() {
+        if !e.matches(c::EROFS) {
+            fs.log().err(message!("error creating stripe: {e}"));
+        }
+        return Err(e);
+    }
+    assert!(s.lock().allocated, "creating stripe {}, not allocated", s.idx.load(SeqCst));
+
     w.take(&mut s.lock());
-    let ret = create_iorefs(fs, s, w, at).await;
+    let ret = create_taken(fs, w, at).await;
     w.put_back(&mut s.lock());
     ret
 }
 
-async fn create_iorefs(fs: &Fs, s: &StripeNew, w: &mut Working, at: Resume<'_>) -> Result<(), BchError> {
+#[args_stored_once]
+async fn create_taken(fs: &Fs, w: &mut Working, at: Resume<'_>) -> Result<(), BchError> {
     // Write refs on the blocks we write: not the old stripe's, which the fold
     // moved if it had to, and whose devices may be read-only or offline and
     // still hold them. Device removal is fenced by ->removing, not by these
@@ -330,20 +338,6 @@ async fn create_iorefs(fs: &Fs, s: &StripeNew, w: &mut Working, at: Resume<'_>) 
             return fs.throw(Errcode::stripe_create_device_offline);
         };
         cas.push(ca);
-    }
-
-    create_with_iorefs(fs, s, w, at).await
-}
-
-#[args_stored_once]
-async fn create_with_iorefs(fs: &Fs, s: &StripeNew, w: &mut Working, at: Resume<'_>) -> Result<(), BchError> {
-    // cancelled: a writer's IO failed, its head gave up on it, or the old
-    // stripe couldn't be read
-    if let Some(e) = s.err.load() {
-        if !e.matches(c::EROFS) {
-            fs.log().err(message!("error creating stripe: {e}"));
-        }
-        return Err(e);
     }
 
     // dev_remove() sets ->removing before its data drop, then flushes
@@ -357,9 +351,7 @@ async fn create_with_iorefs(fs: &Fs, s: &StripeNew, w: &mut Working, at: Resume<
         let v = w.new_stripe.stripe().v();
         (v.nr_data() as usize, usize::from(v.nr_blocks))
     };
-    let Working { new_stripe, parity, reuse, old_block_map, allocated, watermark, res, .. } = w;
-
-    assert!(*allocated, "creating stripe {}, not allocated", new_stripe.idx());
+    let Working { new_stripe, parity, reuse, old_block_map, watermark, res, .. } = w;
 
     // every data block's folded in: what's left is the parity
     let buf = parity.as_mut().expect("a new stripe's parity");
