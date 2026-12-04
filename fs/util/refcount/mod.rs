@@ -55,10 +55,12 @@ use crate::util::vstructs::NonZeroWord;
 use pin_init::ZeroableOption;
 
 mod atomic;
+mod budget;
 mod percpu;
 mod placed;
 
 pub use atomic::AtomicRef;
+pub use budget::{Budget, Charge};
 pub use percpu::{OnRelease, PercpuRef};
 
 #[cfg(kernel)]
