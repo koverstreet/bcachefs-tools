@@ -124,16 +124,6 @@ fn nocow_write_convert_unwritten(op: &mut Op, keys: &WriteKeys, mut flush: Optio
     }
 }
 
-/// With w::flush, the last asking for the write's journal flush. @io_error: a
-/// replica of this pass or one before failed.
-fn nocow_write_done(op: &mut Op, keys: &WriteKeys, io_error: bool, flush: Option<&mut Option<Flush<'_>>>) {
-    if unlikely(io_error) {
-        op.set_error(op.fs().err(Errcode::data_write_io));
-    } else if unlikely(op.has(w::convert_unwritten)) {
-        nocow_write_convert_unwritten(op, keys, flush.filter(|_| op.has(w::submitted)));
-    }
-}
-
 /*
  * Take an io_ref per ptr, populating @cas (parallel to @ptrs) and
  * returning the number of refs taken on success.  On partial failure,
@@ -174,13 +164,22 @@ struct NocowExtent<'a> {
 
 type NocowExtents<'a> = ArrayVec<NocowExtent<'a>, { BKEY_PTRS_MAX as usize }>;
 
+/// How a pass of an in-place write ended.
+enum PassEnd {
+    /// The write's data all taken, or the write failed
+    Last,
+    /// Its extents full: another pass goes on from where it stopped
+    More,
+    /// At what can't be written in place: the cow write path writes the rest
+    Fallback,
+}
+
 /// The write's data - @data, a position in its bio, advanced past what's
 /// done - written in place, as much as its extents allow, in @t: each extent
 /// to write in @extents, its buckets locked, and the keys to convert from
-/// unwritten on @keys. Stops, falling back, at what can't be - or,
-/// true, for another pass, with as many as @extents holds.
+/// unwritten on @keys.
 fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>,
-                          extents: &mut NocowExtents<'a>) -> Result<bool, BchError>
+                          extents: &mut NocowExtents<'a>) -> Result<PassEnd, BchError>
 {
     let fs = t.fs();
 
@@ -201,12 +200,12 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
 
         iter.set_pos(spos(op.pos.inode, op.pos.offset, snapshot));
         let Some(k) = iter.peek_slot_max(t, pos(op.pos.inode, op.pos.offset + sectors))? else {
-            return Ok(false);
+            return Ok(PassEnd::Fallback);
         };
 
         /* fall back to normal cow write path? */
         if unlikely(k.k.p.snapshot != snapshot || !extent_is_writeable(op, k)) {
-            return Ok(false);
+            return Ok(PassEnd::Fallback);
         }
 
         /*
@@ -216,17 +215,17 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
          */
         if k.k.p.offset < op.pos.offset + sectors &&
            (k.k.p.offset - op.pos.offset) & (u64::from(fs.block_sectors()) - 1) != 0 {
-            return Ok(false);
+            return Ok(PassEnd::Fallback);
         }
 
         if keys.reserve(k.k.u64s.into()).is_err() {
-            return Ok(false);
+            return Ok(PassEnd::Fallback);
         }
 
         /* Get iorefs before dropping btree locks: */
         let mut refs = [const { None }; BKEY_PTRS_MAX as usize];
         let Some(nr_cas) = bkey_get_dev_iorefs(fs, k.arm::<Ptrs>().expect("a writeable extent"), &mut refs) else {
-            return Ok(false);
+            return Ok(PassEnd::Fallback);
         };
         let cas = &refs[..nr_cas];
         let devs: [Option<&Dev>; BKEY_PTRS_MAX as usize] =
@@ -236,7 +235,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
         /* Unlock before taking nocow locks, doing IO: */
         let mut copy = DstRoom::<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>::default();
         if copy.reassemble(k).is_err() {
-            return Ok(false);
+            return Ok(PassEnd::Fallback);
         }
         let k = BkeySC::from(&*copy);
 
@@ -276,11 +275,10 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
             }
         }
 
-        let bytes = if k.k.p.offset < op.pos.offset + sectors {
-            ((k.k.p.offset - op.pos.offset) as u32) << 9
-        } else {
-            op.set(w::submitted);
-            data.len()
+        let last = k.k.p.offset >= op.pos.offset + sectors;
+        let bytes = match last {
+            true  => data.len(),
+            false => ((k.k.p.offset - op.pos.offset) as u32) << 9,
         };
         let range = data.take(bytes);
         data.advance(bytes);
@@ -294,21 +292,21 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
 
         extents.push(NocowExtent { data: range, k: copy, cas: refs, nr: nr_cas });
 
-        if op.has(w::submitted) {
-            return Ok(false);
+        if last {
+            return Ok(PassEnd::Last);
         }
         if extents.is_full() {
-            return Ok(true);
+            return Ok(PassEnd::More);
         }
     }
 }
 
 /// A pass of the op's in-place write, as a batch is of a cow write's: its
 /// extents, from @data, a position in its bio, @src its head, written - the
-/// keys to convert from unwritten on @keys - true if it stopped with @extents
-/// full, for the next pass to go on from. What waiting it does is resumed @at.
+/// keys to convert from unwritten on @keys. What waiting it does is resumed
+/// @at.
 async fn nocow_write_pass<'a>(op: &mut Op, keys: &mut WriteKeys, src: &mut BioHead, data: &mut BioRange<'a>,
-                              at: Resume<'_>) -> (bool, ReplicaErrs)
+                              at: Resume<'_>) -> (PassEnd, ReplicaErrs)
 {
     let mut extents = NocowExtents::new();
     let ret = {
@@ -316,11 +314,10 @@ async fn nocow_write_pass<'a>(op: &mut Op, keys: &mut WriteKeys, src: &mut BioHe
         trans.lockrestart_do(|t| nocow_write_submit(t, op, keys, data, &mut extents))
     };
     // its transaction gone first: the error's message has one of its own
-    let more = ret.unwrap_or_else(|e| {
+    let end = ret.unwrap_or_else(|e| {
         write_op_error(op, None, op.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
         op.set_error(e);
-        op.set(w::submitted);
-        false
+        PassEnd::Last
     });
 
     /* what was taken before an error is written still: its buckets are locked */
@@ -333,7 +330,7 @@ async fn nocow_write_pass<'a>(op: &mut Op, keys: &mut WriteKeys, src: &mut BioHe
         let refs = Refs::Nocow(&mut e.cas[..e.nr]);
         io.submit::<DevWriteRefKind>(&mut *src, e.data, opf, DataType::user, &e.k, refs, at).await;
     }
-    (more, io.wait(at).await)
+    (end, io.wait(at).await)
 }
 
 /// The op written in place, a pass at a time: true - or, where it can't be,
@@ -357,10 +354,10 @@ pub(crate) async fn nocow_write(op: &mut Op, wbio: &mut Bio, of: WriteFor<'_>,
          */
         let at = Resume::queue(index_update_wq(op));
         let mut keys = WriteKeys::new();
-        let (more, errs, pos) = {
+        let (end, errs, pos) = {
             let (src, mut data) = wbio.split();
-            let (more, errs) = nocow_write_pass(op, &mut keys, src, &mut data, at).await;
-            (more, errs, data.pos())
+            let (end, errs) = nocow_write_pass(op, &mut keys, src, &mut data, at).await;
+            (end, errs, data.pos())
         };
         wbio.set_iter(pos);
         errs.mark_unflushed(of);
@@ -369,15 +366,19 @@ pub(crate) async fn nocow_write(op: &mut Op, wbio: &mut Bio, of: WriteFor<'_>,
             *in_caller = false;
         }
 
-        nocow_write_done(op, &keys, io_error, flush.as_deref_mut());
-
-        if op.has(w::submitted) {
-            return true;
+        // a replica of this pass or one before failed: the write did
+        if unlikely(io_error) {
+            op.set_error(op.fs().err(Errcode::data_write_io));
+        } else if unlikely(op.has(w::convert_unwritten)) {
+            // with the write's last pass, its journal flush
+            let flush = flush.as_deref_mut().filter(|_| matches!(end, PassEnd::Last));
+            nocow_write_convert_unwritten(op, &keys, flush);
         }
 
-        if !more {
-            /* fallback to cow write path */
-            return false;
+        match end {
+            PassEnd::Last     => return true,
+            PassEnd::More     => {}
+            PassEnd::Fallback => return false,
         }
     }
 }

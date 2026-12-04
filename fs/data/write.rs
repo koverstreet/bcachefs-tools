@@ -771,7 +771,6 @@ pub enum WriteFlagBit {
     flush,
     update,
     replicas_best_effort,
-    submitted,
     convert_unwritten,
 }
 
