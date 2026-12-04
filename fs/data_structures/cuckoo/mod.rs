@@ -20,11 +20,13 @@ macro_rules! saw {
     };
 }
 
+mod iterable;
 mod faults;
 mod fixed;
 mod multimap;
 mod table;
 
+pub use iterable::IterableCuckoo;
 pub use fixed::{CuckooFixed, NoRoom, Registered};
 pub use multimap::CuckooMultimap;
 
