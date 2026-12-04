@@ -79,8 +79,7 @@
 //! is under the stripe's lock. The head stages it and claims blocks under its
 //! own lock and the stripe's; writers take it briefly for their buffer; the
 //! task never holds it across an await, so it works on what it takes out into
-//! Working. Writers are never given carried blocks, so the fold can swap them
-//! in beside writers.
+//! Working.
 //!
 //! Lock order: write point, head, btree locks, stripe - staged inside a
 //! transaction but never held across its begin. new_stripes before stripe.
@@ -96,7 +95,7 @@ use crate::data::ec::buf::{blocks_in, parity_blocks, MemWait, StripeBuf};
 use crate::data::ec::open::StripeClaim;
 use crate::data::ec::stripe::{StripeKey, MAX_BLOCKS};
 use crate::data::ec::stripe_new_blocks::new_stripe_key;
-use crate::data::ec::stripe_new_reuse::Reuse;
+use crate::data::ec::stripe_new_reuse::{OldBuf, Reuse};
 use crate::data::ec::stripe_new_tasks::{stripe_done, stripe_task};
 use crate::data::moving::MovingIo;
 use crate::errcode::{Errcode, BchError, AtomicError};
@@ -439,13 +438,22 @@ impl Internal {
         })
     }
 
-    /// Both or neither. The data blocks' is empty: each block's is made as a
-    /// writer claims it, or carried in.
+    /// All or none: the parity's; the data blocks', empty - each block's is
+    /// made as a writer claims it; and a reused stripe's carried blocks', for
+    /// the task to read, unless a repair has read them already. Made once the
+    /// stripe's allocated: its shape is final.
     pub(crate) fn make_bufs(&mut self, fs: &Fs, wait: MemWait) -> Result<(), BchError> {
         let s = self.new_stripe.stripe();
         let sectors = s.v().sectors.get().into();
         let parity = StripeBuf::new(fs, s, parity_blocks(s), 0, sectors, wait)?;
-        self.new_buf = Some(StripeBuf::new(fs, s, 0, 0, sectors, MemWait::Never)?);
+        let new_buf = StripeBuf::new(fs, s, 0, 0, sectors, MemWait::Never)?;
+
+        let carried = self.old_blocks();
+        if let Some(r) = self.reuse.as_mut().filter(|r| r.buf.is_none()) {
+            let old = r.stripe.stripe();
+            r.buf = Some(OldBuf::ToRead(StripeBuf::new(fs, old, carried, 0, old.v().sectors.get().into(), wait)?));
+        }
+        self.new_buf = Some(new_buf);
         self.parity_buf = Some(parity);
         Ok(())
     }
@@ -471,6 +479,11 @@ impl Internal {
     /// Block i is the old stripe's old_block_map()[i].
     pub(crate) fn old_block_map(&self) -> ArrayVec<u8, MAX_BLOCKS> {
         self.blocks.iter().map_while(Slot::old).collect()
+    }
+
+    /// The old stripe's blocks it carries, as a mask of the old stripe's.
+    pub(crate) fn old_blocks(&self) -> u32 {
+        self.old_block_map().iter().fold(0, |m, &b| m | 1 << b)
     }
 
     /// The data was reserved without it.
@@ -666,7 +679,7 @@ pub(crate) fn new_stripe_to_text(out: &mut Printbuf, fs: &Fs, s: &StripeNew) {
             prt!(out, " {b}");
         }
     }
-    bufs(out, "reuse:", i.reuse.as_ref().and_then(|r| r.buf.as_deref()));
+    bufs(out, "reuse:", i.reuse.as_ref().and_then(|r| r.buf.as_ref()).map(OldBuf::buf));
     out.newline();
     prt!(out, "{}\n", i.new_stripe.stripe().to_text(fs));
     prt!(out, "age:\t{}\n", Nsecs(local_clock() - s.start_time));

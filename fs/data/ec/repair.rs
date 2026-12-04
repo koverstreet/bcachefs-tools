@@ -41,8 +41,7 @@ use crate::data::ec::io::{read_sync, scrub_block};
 use crate::data::ec::open::OpenStripe;
 use crate::data::ec::stripe_new::{discard_held, release_held, StripeNew};
 use crate::data::ec::stripe_new_blocks::{new_stripe_alloc_buckets, stripe_idx_alloc};
-use crate::data::ec::stripe_new_reuse::{init_new_stripe_from_old, OldRead, Reuse};
-use crate::data::ec::stripe_new_tasks::old_stripe_carry;
+use crate::data::ec::stripe_new_reuse::{init_new_stripe_from_old, OldBuf, Reuse};
 use crate::data::ec::update::{block_for_each_extent, Extent};
 use crate::data::moving::Moving;
 use crate::data::ptrs::{extent_nonce, ptr_eq, BkeyVPtrs, Ptrs, PtrsMut};
@@ -542,7 +541,7 @@ pub(crate) fn repair_read(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated
 /// Takes over the caller's claim @h and its read @read; the new stripe's task
 /// does the writes.
 fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenStripe<'_>,
-                  mut read: KBox<StripeBuf>, devs: DevsMask, carry: u32, move_: u32)
+                  read: KBox<StripeBuf>, devs: DevsMask, carry: u32, move_: u32)
     -> Result<StripeRepair, BchError>
 {
     let trans = ctxt.trans();
@@ -566,7 +565,10 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     {
         let mut i = ns.lock();
         match Reuse::new(s, h.into_claim()) {
-            Ok(r) => i.reuse = Some(r),
+            Ok(mut r) => {
+                r.buf = Some(OldBuf::Read(read));
+                i.reuse = Some(r);
+            }
             Err(claim) => {
                 claim.put(fs);
                 drop(i);
@@ -633,11 +635,6 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     if !narrowing {
         let _ = i.reserve_parity(fs, ReservationFlags::nofail);
     }
-
-    old_stripe_carry(&mut i, &mut read);
-    let r = i.reuse.as_mut().expect("a rebuild's old stripe");
-    r.read = OldRead::Read;
-    r.buf = Some(read);
 
     let v = i.new_stripe.stripe().v();
     let stripe_sectors = u32::from(v.sectors.get()) * u32::from(v.nr_blocks);

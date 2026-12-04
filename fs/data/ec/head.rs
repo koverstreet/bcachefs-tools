@@ -18,9 +18,8 @@ use crate::alloc::foreground::{AllocWait, Blocked, OpenBucket, alloc_request, Wa
 use crate::btree::{bkey::BkeyV, iter::TransAttempt};
 use crate::alloc::dev_select::DevStripeState;
 use crate::init::dev::DevsMask;
-use crate::data::ec::buf::{MemWait, StripeBuf};
+use crate::data::ec::buf::MemWait;
 use crate::data::ec::stripe_new::{self, Internal, Slot, StripeBlock, StripeNew, StripeNewBox};
-use crate::data::ec::stripe_new_reuse::OldRead;
 use crate::data::ec::stripe_new_blocks::stripe_alloc_or_reuse;
 use crate::errcode::{Errcode, BchError};
 use crate::format::{DataType, MemberState, MetadataVersion, BKEY_PTRS_MAX};
@@ -525,13 +524,7 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHea
                 *blocked = Some((Blocked::StripeBuf, seen));
             }
         }
-        ret?;
-
-        if let Some(r) = i.reuse.as_mut().filter(|r| r.read == OldRead::NoBuf) {
-            r.buf = Some(StripeBuf::new_whole(fs, r.stripe.stripe(), MemWait::Never)?);
-            r.read = OldRead::ToRead;
-        }
-        Ok(())
+        ret
     })?;
 
     s.launch(&mut i);

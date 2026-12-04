@@ -39,16 +39,23 @@ use crate::format::Btree;
 pub(crate) struct Reuse {
     pub(crate) stripe: StripeKey,
     open:              StripeClaim,
-    pub(crate) buf:    Option<KBox<StripeBuf>>,
-    pub(crate) read:   OldRead,
+    /// Its carried blocks, until the task has folded them in
+    pub(crate) buf:    Option<OldBuf>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OldRead {
-    NoBuf,
-    ToRead,
-    /// A repair's, which read every block itself
-    Read,
+pub(crate) enum OldBuf {
+    /// Memory for the carried blocks, for the task to read into
+    ToRead(KBox<StripeBuf>),
+    /// A repair's, which read the stripe itself
+    Read(KBox<StripeBuf>),
+}
+
+impl OldBuf {
+    pub(crate) fn buf(&self) -> &StripeBuf {
+        match self {
+            OldBuf::ToRead(b) | OldBuf::Read(b) => b,
+        }
+    }
 }
 
 impl Reuse {
@@ -63,7 +70,6 @@ impl Reuse {
             stripe <- StripeKey::empty(),
             open:   claim.take().expect("a claim, taken once"),
             buf:    None,
-            read:   OldRead::NoBuf,
         }? BchError).chain(|r| {
             r.stripe.set(old);
             Ok(())

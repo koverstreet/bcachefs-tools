@@ -216,10 +216,6 @@ impl StripeBuf {
         to.blocks |= 1 << to_idx;
     }
 
-    pub(crate) fn move_blocks(&mut self, to: &mut StripeBuf, mask: u32) {
-        blocks_in(mask).for_each(|i| self.move_block(i, to, i));
-    }
-
     pub(crate) fn free_block(&mut self, i: usize) {
         assert!(self.has(i), "freeing block {i} of a stripe buffer without it");
         self.data[i] = None;
