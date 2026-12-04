@@ -20,7 +20,7 @@
 
 use crate::alloc::{capacity::DiskReserved, buckets::ReservationFlags};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut};
+use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, ValidatedVal};
 use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::update::extent_whiteout_type;
@@ -370,13 +370,13 @@ impl<'t> TransAttempt<'_, 't> {
     /// what it overwrites doesn't give back. @flush, if given, waits on the
     /// commit's journal flush - unless @k was cut, the commit not the last.
     #[allow(clippy::too_many_arguments)]
-    pub fn extent_update<V: ?Sized>(&self, _inum: SubvolInum, iter: &mut BtreeIter<'t>,
+    pub fn extent_update<V: ?Sized + ValidatedVal>(&self, _inum: SubvolInum, iter: &mut BtreeIter<'t>,
                                     k: &mut TransBkey<'_, 't, V>, disk_res: &DiskReserved,
                                     new_i_size: u64, i_sectors_delta_total: Option<&mut i64>,
                                     check_enospc: bool, change_cookie: u32,
                                     mut flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError>
     {
-        let mut k: TransBkey<'_, 't> = unsafe { k.reborrow().cast() };
+        let mut k: TransBkey<'_, 't> = k.reborrow().into_any();
 
         /*
          * This traverses us the iterator without changing iter->path->pos to
