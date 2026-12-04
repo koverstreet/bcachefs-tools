@@ -25,6 +25,11 @@
 //! needs its projections - and `#[pin]` on a field whose initializer is a
 //! PinInit, not an Init: a lock, a struct's init().
 //!
+//! Or, with `#[init(by_value)]`, for a struct nothing needs pinned, every
+//! #[init] a value, and no `#[pin_data]`: init() is an Init, by init!(), and
+//! `T::new()` makes it by value, a struct literal - made where its caller has
+//! it, as any value returned - and its drop is a plain Drop.
+//!
 //! `#[init_args(PARAMS)]` on the struct: parameters init() takes, for its
 //! fields' #[init] initializers to use - what a field can't be zeroed
 //! before, as a BackRef to its owner: `#[init_args(fs: &Fs)]`, init(fs). The
@@ -69,8 +74,8 @@
 use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{quote, ToTokens as _};
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Data, DataStruct, DeriveInput, Error, Expr, ExprLit, FnArg, GenericArgument, Ident, Lit,
-          PathArguments, Token, Type};
+use syn::{Attribute, Data, DataStruct, DeriveInput, Error, Expr, ExprLit, Fields, FnArg, GenericArgument, Ident,
+          Lit, PathArguments, Token, Type};
 
 use crate::place;
 
@@ -87,7 +92,11 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let Data::Struct(DataStruct { fields, .. }) = &input.data else {
         return Err(Error::new_spanned(&input, format!("{parent}: #[derive(Init)] is for a struct")));
     };
-    let err = init_error(&input.attrs)?;
+    let (err, by_value) = init_attrs(&input.attrs)?;
+    let new = match by_value {
+        true  => Some(new(&input, &parent, fields, args.clone())?),
+        false => None,
+    };
     let inst = &input.ident;
     let (impl_g, ty_g, where_c) = input.generics.split_for_impl();
     let inst_ty = quote!(#inst #ty_g);
@@ -224,12 +233,18 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         None => quote!(impl #impl_g #inst_ty #where_c),
     };
 
+    let (init_ty, init_mac) = match by_value {
+        true  => (quote!(Init), quote!(init)),
+        false => (quote!(PinInit), quote!(pin_init)),
+    };
+
     Ok(quote! {
+        #new
         #[automatically_derived]
         #init_impl {
             /// Zeroed, but for its #[init] fields: see #[derive(Init)].
-            #vis fn init(#(#params),*) -> impl ::pin_init::PinInit<Self, #err> {
-                ::pin_init::pin_init!(Self {
+            #vis fn init(#(#params),*) -> impl ::pin_init::#init_ty<Self, #err> {
+                ::pin_init::#init_mac!(Self {
                     #(#inits)*
                 }? #err)
             }
@@ -239,19 +254,56 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// A struct's #[init(error = TYPE)]: what its init() fails with.
-pub(crate) fn init_error(attrs: &[Attribute]) -> syn::Result<Type> {
+/// #[init(by_value)]'s new(): a struct literal, each #[init] field its EXPR
+/// and the rest zeroed.
+fn new(input: &DeriveInput, parent: &str, fields: &Fields, args: Option<Punctuated<FnArg, Token![,]>>)
+    -> syn::Result<TokenStream>
+{
+    let inits = fields.iter().map(|f| {
+        let Some(name) = &f.ident else {
+            return Err(Error::new_spanned(f, format!("{parent}: #[derive(Init)] is for named fields")));
+        };
+        let cfg = f.attrs.iter().filter(|a| a.path().is_ident("cfg"));
+        let value = match f.attrs.iter().find(|a| a.path().is_ident("init")) {
+            Some(a) => a.parse_args::<Expr>()?.into_token_stream(),
+            None => quote!(::pin_init::zeroed()),
+        };
+        Ok(quote!(#(#cfg)* #name: #value,))
+    }).collect::<syn::Result<Vec<_>>>()?;
+    let args = args.iter().flatten();
+    let inst = &input.ident;
+    let (impl_g, ty_g, where_c) = input.generics.split_for_impl();
+
+    Ok(quote! {
+        #[automatically_derived]
+        impl #impl_g #inst #ty_g #where_c {
+            /// Zeroed, but for its #[init] fields: see #[derive(Init)].
+            pub fn new(#(#args),*) -> Self {
+                Self { #(#inits)* }
+            }
+        }
+    })
+}
+
+/// A struct's #[init(error = TYPE, by_value)]: what its init() fails with,
+/// and whether it's made by value too, by new().
+pub(crate) fn init_attrs(attrs: &[Attribute]) -> syn::Result<(Type, bool)> {
     let mut err = syn::parse_quote!(crate::InitError);
+    let mut by_value = false;
     if let Some(a) = attrs.iter().find(|a| a.path().is_ident("init")) {
         a.parse_nested_meta(|m| {
-            if !m.path.is_ident("error") {
-                return Err(m.error("#[init(error = TYPE)] on a struct: what its init() fails with"));
+            if m.path.is_ident("error") {
+                err = m.value()?.parse::<Type>()?;
+            } else if m.path.is_ident("by_value") {
+                by_value = true;
+            } else {
+                return Err(m.error("#[init(error = TYPE, by_value)] on a struct: what its init() fails with, \
+                                    and whether it's made by value too, by new()"));
             }
-            err = m.value()?.parse::<Type>()?;
             Ok(())
         })?;
     }
-    Ok(err)
+    Ok((err, by_value))
 }
 
 /// #[ATTR(EXPR)] or #[ATTR(EXPR, ERRCODE)]'s initializer: EXPR, or EXPR

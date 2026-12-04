@@ -237,7 +237,7 @@ pub(crate) fn placed(PlaceAttr { base, field, kind }: PlaceAttr, mut item: ItemS
                     fn drop(&mut self) {}
                 }
             });
-            let err = crate::init::init_error(&item.attrs)?.to_token_stream();
+            let err = crate::init::init_attrs(&item.attrs)?.0.to_token_stream();
             let init_at = init.map(|init| init_at(init, err));
             quote! {
                 #(#cfgs)*
