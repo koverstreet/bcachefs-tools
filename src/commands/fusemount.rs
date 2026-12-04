@@ -57,6 +57,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rustix::mount::MountFlags;
@@ -2198,6 +2199,15 @@ fn fuse_mounted(dev: &Path) -> bool {
         .any(|(_, source)| std::fs::metadata(source).is_ok_and(|m| same(&m, &want)))
 }
 
+/// journald's stream socket - what systemd connects a service's stdout to -
+/// with sd_journal_stream_fd()'s header: identifier, unit, priority, level
+/// prefix, then forwarding to syslog, kmsg and the console.
+fn journal_stream() -> Option<UnixStream> {
+    let mut s = UnixStream::connect("/run/systemd/journal/stdout").ok()?;
+    s.write_all(b"bcachefs\n\n6\n0\n0\n0\n0\n").ok()?;
+    Some(s)
+}
+
 pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     use crate::device_scan::scan_sbs;
 
@@ -2352,10 +2362,15 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     // All three: a caller reading our output through a pipe - `mount ... |
     // tee`, `$(mount ...)` - waits for EOF, and while the daemon has the write
     // end it never comes (xfstests generic/067 hung forever in tee).
-    if let Ok(f) = OpenOptions::new().read(true).write(true).open("/dev/null") {
-        rustix::stdio::dup2_stdin(&f)?;
-        rustix::stdio::dup2_stdout(&f)?;
-        rustix::stdio::dup2_stderr(&f)?;
+    // What it prints - the filesystem's log, a panic and its backtrace - goes
+    // to the journal, as a service's stdout does; without journald, nowhere.
+    let null = OpenOptions::new().read(true).write(true).open("/dev/null").ok();
+    if let Some(null) = &null {
+        rustix::stdio::dup2_stdin(null)?;
+    }
+    if let Some(log) = journal_stream().map(OwnedFd::from).or(null.map(OwnedFd::from)) {
+        rustix::stdio::dup2_stdout(&log)?;
+        rustix::stdio::dup2_stderr(&log)?;
     }
 
     shrinkers_init();
