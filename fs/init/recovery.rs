@@ -238,7 +238,8 @@ fn ignore_journal_rewind_errors(fs: &Fs) {
               id::alloc_key_cached_sectors_wrong, id::alloc_key_stripe_wrong,
               id::alloc_key_stripe_redundancy_wrong, id::need_discard_key_wrong, id::freespace_key_wrong,
               id::freespace_hole_missing, id::bucket_gens_key_wrong, id::alloc_key_to_missing_lru_entry,
-              id::lru_entry_bad, id::accounting_mismatch, id::backpointer_to_missing_ptr] {
+              id::lru_entry_bad, id::accounting_mismatch, id::backpointer_to_missing_ptr,
+              id::ptr_to_missing_backpointer, id::need_discard_freespace_key_bad, id::stale_dirty_ptr] {
         w.set_err_silent(e);
     }
 }
