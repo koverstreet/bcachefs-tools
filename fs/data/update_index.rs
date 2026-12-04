@@ -35,7 +35,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, Com
                          TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
-use crate::data::write::WriteOp;
+use crate::data::write::{WriteKeys, WriteOp};
 use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, BkeyVDurability};
@@ -264,10 +264,10 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIndex, o
     Ok(ControlFlow::Continue(opts))
 }
 
-/// The update of @k, the slot at @iter, by the front of @u's keylist; where
-/// the walk goes on from.
-fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIndex, iter: &BtreeIter<'t>,
-                        k: BkeySC<'_>)
+/// The update of @k, the slot at @iter, by the front of @keys; where the walk
+/// goes on from.
+fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, keys: &WriteKeys, u: &DataUpdateIndex,
+                        iter: &BtreeIter<'t>, k: BkeySC<'_>)
     -> Result<Bpos, BchError>
 {
     let fs = t.fs();
@@ -276,7 +276,7 @@ fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIn
     /* make a local copy, so that we can trace it after the transaction commit: */
     let k = t.bkey_make_mut_noupdate(k)?;
 
-    let front = BkeySC::from(op.insert_keys.front().expect("an index update of an empty keylist"));
+    let front = BkeySC::from(keys.front().expect("an index update of an empty keylist"));
     let mut new: TransBkey<'_, '_> = t.bkey_reassemble_room(front, front.k.bytes() + RECONCILE_ROOM)?;
     // and room for @new's pointers
     let mut insert: TransBkey<'_, '_> =
@@ -389,13 +389,13 @@ fn insert_is_extent(fs: &Fs, insert: &BkeyI) -> bool {
     false
 }
 
-/// @op's keys, its update's - @u's - new pointers, put into the extent it
+/// @keys, @op's update's - @u's - new pointers, put into the extent it
 /// rewrote.
-pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &mut WriteOp, u: &DataUpdateIndex)
+pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &WriteOp, keys: &mut WriteKeys, u: &DataUpdateIndex)
     -> Result<(), BchError>
 {
     let fs = trans.fs();
-    let Some(front) = op.insert_keys.front().filter(|k| insert_is_extent(fs, k)) else { return Ok(()) };
+    let Some(front) = keys.front().filter(|k| insert_is_extent(fs, k)) else { return Ok(()) };
 
     /*
      * Slots, not BTREE_ITER_trim: each key must be whole. Where @insert ends
@@ -408,14 +408,14 @@ pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &mut WriteOp, u: &DataUpd
                                   BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
 
     iter.for_each(trans, |t, iter, k| {
-        let next = index_update_key(t, op, u, iter, k)?;
+        let next = index_update_key(t, op, keys, u, iter, k)?;
 
-        while op.insert_keys.front().is_some_and(|k| bkey_le(k.k().p, next)) {
-            op.insert_keys.pop_front();
+        while keys.front().is_some_and(|k| bkey_le(k.k().p, next)) {
+            keys.pop_front();
         }
 
         // the next key's checked before the walk peeks for it, as C's loop
-        Ok(match op.insert_keys.front() {
+        Ok(match keys.front() {
             Some(front) if insert_is_extent(fs, front) => LoopFlow::ContinueFrom(next),
             _ => LoopFlow::Break(()),
         })

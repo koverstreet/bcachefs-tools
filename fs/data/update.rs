@@ -21,7 +21,7 @@
 #![allow(non_camel_case_types)]
 
 use crate::alloc::capacity::DiskReservation;
-use crate::alloc::foreground::{AllocWait, Watermark};
+use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
 use crate::alloc::disk_groups::Target;
 use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
@@ -34,7 +34,7 @@ use crate::btree::bbpos::Bbpos;
 use crate::btree::update::TransCommitFlags;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
-use crate::data::write::{WriteOp, WriteFlags};
+use crate::data::write::{WriteKeys, WriteOp, WriteFlags};
 use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, extent_ptr_durability,
@@ -444,7 +444,10 @@ impl DataUpdate {
 
     /// An unwritten extent has no data to move: unwritten space is allocated
     /// at the destination a piece at a time, each piece's index update done as
-    /// it's allocated. Runs transactions of its own.
+    /// it's allocated. Runs transactions of its own. Out of line: a piece's
+    /// keylist isn't needed in the frame every update's setup runs in.
+    #[cold]
+    #[inline(never)]
     fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &mut WriteOp)
         -> Result<(), BchError>
     {
@@ -486,15 +489,16 @@ impl DataUpdate {
                     return Err(e);
                 }
             };
-            op.insert_keys.reserve(BKEY_EXTENT_U64s_MAX)?;
-            let (pos, obs) = (op.pos, &mut op.open_buckets);
-            let sectors = op.insert_keys.push_with(BKEY_EXTENT_U64s_MAX, |k| {
-                wp.unwritten_extent(k, pos, (end.offset - pos.offset) as u32, obs)
+            let (mut keys, mut buckets) = (WriteKeys::new(), OpenBuckets::default());
+            keys.reserve(BKEY_EXTENT_U64s_MAX)?;
+            let pos = op.pos;
+            let sectors = keys.push_with(BKEY_EXTENT_U64s_MAX, |k| {
+                wp.unwritten_extent(k, pos, (end.offset - pos.offset) as u32, &mut buckets)
             });
             op.pos.offset += u64::from(sectors);
 
-            let r = crate::data::update_index::index_update(trans, op, index);
-            drop(op.open_buckets.drain(fs));
+            let r = crate::data::update_index::index_update(trans, op, &mut keys, index);
+            drop(buckets.drain(fs));
             r?;
         }
         Ok(())

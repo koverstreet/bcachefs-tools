@@ -13,7 +13,7 @@ use crate::data::update::DataUpdateIndex;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src,
     bch_compression_opt};
 use crate::data::ptrs::{crc_is_compressed, extent_crc_append, extent_nonce};
-use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteOp,
+use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteKeys, WriteOp,
     WriteFlags as w};
 use crate::data::write_replicas::{key_devs, WriteDevs};
 use crate::errcode::{Errcode, BchError};
@@ -31,9 +31,9 @@ fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
 }
 
-/// The extent's key appended, at the op's position: its devices, what its data
-/// is written to.
-fn init_append_extent(op: &mut Op, wp: &mut LockedWritePoint<'_>, version: Bversion,
+/// The extent's key appended to @keys, at the op's position: its devices,
+/// what its data is written to.
+fn init_append_extent(op: &mut Op, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>, version: Bversion,
                       crc: ExtentCrcUnpacked) -> WriteDevs {
     /*
      * The key covers the crc's live data, not all of it: an extent that won't
@@ -43,7 +43,7 @@ fn init_append_extent(op: &mut Op, wp: &mut LockedWritePoint<'_>, version: Bvers
     op.pos.offset += u64::from(crc.live_size);
 
     let (fs, pos, cached) = (op.fs(), op.pos, op.has(w::cached));
-    op.insert_keys.push_with(BKEY_EXTENT_U64s_MAX, |e| {
+    keys.push_with(BKEY_EXTENT_U64s_MAX, |e| {
         e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, bversion: version,
                             ..Bkey::new() };
         e.k.size = crc.live_size;
@@ -369,9 +369,10 @@ pub(crate) struct Extent<'a> {
 }
 
 /// The next of @op's data - @data, a position in its bio, advanced past it -
-/// written out at @wp: its extents' keys appended, and what to submit - a bio
-/// of its own made with @opf - or an error, and no keys appended.
-pub(crate) fn write_extent<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32,
+/// written out at @wp: its extents' keys appended to @keys, and what to
+/// submit - a bio of its own made with @opf - or an error, and no keys
+/// appended.
+pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>, opf: u32,
                                update: Option<&DataUpdateIndex>, wp: &mut LockedWritePoint<'_>)
     -> Result<Extent<'a>, BchError>
 {
@@ -406,7 +407,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32,
                 } else {
                     ExtentData::InPlace(all)
                 };
-                let devs = init_append_extent(op, wp, op.version, op.crc);
+                let devs = init_append_extent(op, keys, wp, op.version, op.crc);
                 let reserved = reserved(&extent, &short);
                 return Ok(Extent { data: extent, more: false, reserved, devs });
             }
@@ -547,7 +548,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32,
                 crc.csum_type.set(csum_type);
             }
 
-            let d = init_append_extent(op, wp, version, crc);
+            let d = init_append_extent(op, keys, wp, version, crc);
             devs.get_or_insert(d);
 
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -565,7 +566,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32,
             if !(room(&out, data) != 0 &&
                  data.len() != 0 &&
                  wp.sectors_free() != 0 &&
-                 op.insert_keys.reserve(BKEY_EXTENT_U64s_MAX).is_ok()) {
+                 keys.reserve(BKEY_EXTENT_U64s_MAX).is_ok()) {
                 return Ok(());
             }
         }
