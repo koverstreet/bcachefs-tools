@@ -78,7 +78,7 @@ impl ExtentEnds {
 }
 
 struct CheckExtents<'f> {
-    res:         DiskReservation<'f>,
+    res:         DiskReservation<&'f Fs>,
     s:           SnapshotsSeen,
     w:           InodeWalker,
     extent_ends: ExtentEnds,
@@ -187,7 +187,7 @@ fn overwrite_extent<'a, 't>(
 /// whether it did.
 fn overlapping_extents_found(
     t:    &TransAttempt<'_, '_>,
-    res:  &DiskReservation<'_>,
+    res:  &DiskReservation<&Fs>,
     e1:   &mut ExtentEnd,
     inum: u64,
     pos2: Bkey,
@@ -281,7 +281,7 @@ fn overlapping_extents_found(
 /// whether any overlap was repaired.
 fn check_overlapping_extents(
     t:           &TransAttempt<'_, '_>,
-    res:         &DiskReservation<'_>,
+    res:         &DiskReservation<&Fs>,
     s:           &mut SnapshotsSeen,
     extent_ends: &mut ExtentEnds,
     k:           BkeySC<'_>,

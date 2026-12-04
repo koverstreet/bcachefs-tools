@@ -114,7 +114,7 @@ enum Reserve {
 /// sectors at the inode's replicas, and quota for those it allocates - put
 /// when it's dropped.
 pub struct FolioReservation<'i> {
-    disk:     DiskReservation<'i>,
+    disk:     DiskReservation<&'i Fs>,
     quota:    QuotaReservation<'i>,
     /* @disk fell back to fewer replicas than the inode asks for */
     degraded: bool,

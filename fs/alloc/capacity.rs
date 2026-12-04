@@ -911,7 +911,7 @@ impl DiskReserved {
     /// @other's sectors, ours now. A reservation lives in one slot: whichever
     /// count is lower is raised first.
     #[cfg(kernel)]
-    pub(crate) fn merge(&self, fs: &Fs, other: DiskReservation<'_>) {
+    pub(crate) fn merge<C: Deref<Target = Fs>>(&self, fs: &Fs, other: DiskReservation<C>) {
         other.r.set_nr_replicas(fs, self.nr_replicas.get());
         self.set_nr_replicas(fs, other.nr_replicas.get());
         self.sectors.set(self.sectors.get() + other.sectors.replace(0));
@@ -1013,22 +1013,22 @@ impl Drop for DiskReserved {
     }
 }
 
-impl<'f> DiskReservation<'f> {
-    pub fn new(fs: &'f Fs) -> Self {
-        DiskReservation { c: fs, r: DiskReserved::default() }
+impl<C: Deref<Target = Fs>> DiskReservation<C> {
+    pub fn new(c: C) -> Self {
+        DiskReservation { c, r: DiskReserved::default() }
     }
 
     #[track_caller]
     pub fn add(&self, sectors: u64, nr_replicas: u32, flags: ReservationFlags) -> Result<(), BchError> {
-        self.r.add(self.c, sectors, nr_replicas, flags)
+        self.r.add(&self.c, sectors, nr_replicas, flags)
     }
 
     pub fn put(&self) {
-        self.r.put(self.c)
+        self.r.put(&self.c)
     }
 }
 
-impl Deref for DiskReservation<'_> {
+impl<C: Deref<Target = Fs>> Deref for DiskReservation<C> {
     type Target = DiskReserved;
 
     fn deref(&self) -> &DiskReserved {
@@ -1036,7 +1036,7 @@ impl Deref for DiskReservation<'_> {
     }
 }
 
-impl Drop for DiskReservation<'_> {
+impl<C: Deref<Target = Fs>> Drop for DiskReservation<C> {
     fn drop(&mut self) {
         self.put();
     }

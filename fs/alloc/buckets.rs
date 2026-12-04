@@ -186,11 +186,12 @@ pub struct DiskReserved {
     pub nr_replicas: Cell<u32>,
 }
 
-/// DiskReserved, and the filesystem it's on, put when it's dropped: for one
-/// a scope holds.
+/// DiskReserved, and the filesystem it's on, put when it's dropped: @C, a
+/// borrow of it, for one a scope holds - or a WriteRef, for one embedded in
+/// what's written with it.
 #[derive(MaybeZeroable)]
-pub struct DiskReservation<'f> {
-    pub c: &'f Fs,
+pub struct DiskReservation<C: core::ops::Deref<Target = Fs>> {
+    pub c: C,
     pub r: DiskReserved,
 }
 

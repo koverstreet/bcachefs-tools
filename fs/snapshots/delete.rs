@@ -870,7 +870,7 @@ fn delete_dead_snapshot_keys_v1(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
 
 fn delete_dead_snapshot_keys_range(
     trans: &TransGuard<'_>,
-    res:   &DiskReservation<'_>,
+    res:   &DiskReservation<&Fs>,
     btree: Btree,
     start: Bpos,
     end:   Bpos,
