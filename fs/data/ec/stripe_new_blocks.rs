@@ -453,7 +453,8 @@ pub(crate) fn stripe_alloc_or_reuse(t: &TransAttempt<'_, '_>, req: &mut alloc_re
     alloc_or_reuse_buckets(t, req, dev_stripe, s)?;
 
     if s.res.sectors() == 0 {
-        let _ = s.reserve_parity(t.fs(), ReservationFlags::nofail);
+        let nr_parity = s.new_stripe.stripe().v().nr_redundant.into();
+        let _ = s.reserve_blocks(t.fs(), nr_parity, ReservationFlags::nofail);
     }
 
     t.allocate_dropping_locks(|| {

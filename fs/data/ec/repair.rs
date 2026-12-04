@@ -29,7 +29,7 @@ use crate::btree::trans::TransGuard;
 use crate::data::ec::format::Stripe;
 use crate::alloc::buckets::ReservationFlags;
 use crate::data::extents::ExtentPtrDecoded;
-use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
+use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
 use crate::init::{dev::DevsMask, damage};
@@ -580,13 +580,21 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
         init_new_stripe_from_old(&mut i, carry, move_, true);
     }
 
-    // A narrower stripe carries more parity per data block: new space, so
-    // reserved here, where a full filesystem fails with ENOSPC, rather than
-    // NOFAIL once the buckets are ours.
+    // New space, reserved here, where a full filesystem fails with ENOSPC,
+    // rather than NOFAIL once the buckets are ours: a narrower stripe's
+    // parity, and blocks moved off a device outside capacity - as a move's
     let narrowing = nr_new_data < nr_data;
+    let (leaving_data, leaving_parity) = {
+        let rcu = read_lock();
+        let leaving = |p: &ExtentPtr| !fs.dev_in_capacity(p.dev().into(), &rcu);
+        let (data, parity) = v.block_ptrs().split_at(nr_data as usize);
+        (data.iter().enumerate().filter(|&(i, p)| move_ & 1 << i != 0 && leaving(p)).count() as u32,
+         parity.iter().filter(|p| leaving(p)).count() as u32)
+    };
+    let new_parity = if narrowing { v.nr_redundant.into() } else { leaving_parity };
 
-    let ret = if narrowing { ns.lock().reserve_parity(fs, ReservationFlags::empty()) } else { Ok(()) }
-        .and_then(|()| trans.lockrestart_do(|t| stripe_idx_alloc(t, &mut ns.lock())));
+    let ret = ns.lock().reserve_blocks(fs, leaving_data + new_parity, ReservationFlags::empty());
+    let ret = ret.and_then(|()| trans.lockrestart_do(|t| stripe_idx_alloc(t, &mut ns.lock())));
     if let Err(e) = ret {
         discard_held(fs, b);
         return Err(e);
@@ -631,9 +639,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     }
     i.allocated = true;
 
-    if !narrowing {
-        let _ = i.reserve_parity(fs, ReservationFlags::nofail);
-    }
+    let _ = i.reserve_blocks(fs, u32::from(v.nr_redundant) - new_parity, ReservationFlags::nofail);
 
     let v = i.new_stripe.stripe().v();
     let stripe_sectors = u32::from(v.sectors.get()) * u32::from(v.nr_blocks);

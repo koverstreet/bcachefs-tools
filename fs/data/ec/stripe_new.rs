@@ -486,11 +486,10 @@ impl Internal {
         self.old_block_map().iter().fold(0, |m, &b| m | 1 << b)
     }
 
-    /// The data was reserved without it.
-    pub(crate) fn reserve_parity(&mut self, fs: &Fs, flags: ReservationFlags) -> Result<(), BchError> {
-        let v = self.new_stripe.stripe().v();
-        let (sectors, nr_parity) = (v.sectors.get().into(), v.nr_redundant.into());
-        self.res.add(fs, sectors, nr_parity, flags)
+    /// @nr of its blocks' sectors.
+    pub(crate) fn reserve_blocks(&mut self, fs: &Fs, nr: u32, flags: ReservationFlags) -> Result<(), BchError> {
+        let sectors = self.new_stripe.stripe().v().sectors.get().into();
+        self.res.add(fs, sectors, nr, flags)
     }
 
     /// For reconcile to leave alone while it's made. None of them on error.
