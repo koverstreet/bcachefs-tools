@@ -35,17 +35,18 @@ use crate::format::{Bpos, DataType};
 use crate::fs::{Fs, FsFlag};
 use crate::util::projections::Volatile;
 use crate::util::alloc::AllocError;
-use crate::util::backref::BackRef;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::os::kthread::{self, Daemon};
-use crate::util::task::{waiter, RunQueue, WaitSync};
+use crate::util::task::{waiter, RunQueue};
 use crate::util::sleep::Sleep;
 use crate::util::gather::{Gather, GatherRef};
+use crate::util::place::Placed;
+use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::turns::{Turn, Turns};
 use core::cell::Cell;
 use core::sync::atomic::{AtomicI32, AtomicI64};
 use core::sync::atomic::Ordering::Relaxed;
-use cstruct_macros::{MaybeZeroable, TypeInfo};
+use cstruct_macros::{Init, MaybeZeroable, TypeInfo};
 use nestify::nest;
 use pin_init::{pin_data, pin_init};
 
@@ -178,25 +179,33 @@ pub struct Moving<'a> {
 }
 
 #[pin_data]
+#[derive(Init)]
+#[init_args(runq: MaybeRcuAlloc<RunQueue>)]
 struct MovingShared {
     /* A ref each for what's in flight - MovingIo's - which drop waits out */
     #[pin]
-    in_flight:      Gather<(), waiter::Sync>,
+    #[init(AtomicRef::new(()))]
+    in_flight:      Placed<AtomicRef<()>, crate::at!(MovingShared.in_flight)>,
 
+    #[init(IoCounts::default())]
     io:             IoCounts,
 
     /*
      * Its updates' tasks, run in its waits - data/moving_update.rs - whose
      * EventCount every completion wakes: a MovingIo's end() and drop
      */
+    #[init(runq)]
     runq:           MaybeRcuAlloc<RunQueue>,
     /* What its tasks count, taken into its stats in its waits */
+    #[init(MoveStats::default())]
     stats:          MoveStats,
     /* Its updates' turns to write: in the order their reads were issued */
     #[pin]
+    #[init(Turns::new())]
     turns:          Turns,
     /* Its updates in flight, passed as each completes */
     #[pin]
+    #[init(Turns::new())]
     done:           Turns,
 }
 
@@ -219,10 +228,9 @@ pub struct MovingCtxt<'a>(MaybeRcuAlloc<Moving<'a>>);
 /// the ref.
 #[must_use = "the IO is done as soon as it's dropped"]
 pub struct MovingIo {
-    ctxt:    BackRef<MovingShared>,
+    /// Put after its Drop: once it's put, the context may be gone
+    ctxt:    RefGuard<Placed<AtomicRef<()>, crate::at!(MovingShared.in_flight)>>,
     counted: Option<IoCount>,
-    /// Dropped last: once it's put, the context may be gone
-    _ref:    GatherRef<'static, (), waiter::Sync>,
 }
 
 #[derive(Clone, Copy)]
@@ -305,14 +313,7 @@ impl<'a> MovingCtxt<'a> {
             wait_on_copygc,
             daemon,
             stats:          Cell::new(stats),
-            shared <- pin_init!(MovingShared {
-                in_flight <- Gather::new(),
-                io:         Default::default(),
-                runq,
-                stats:      MoveStats::default(),
-                turns <- Turns::new(),
-                done <- Turns::new(),
-            }),
+            shared <- MovingShared::init(runq),
         }? BchError);
         Ok(MovingCtxt(MaybeRcuAlloc::new(init)?))
     }
@@ -330,10 +331,8 @@ impl<'a> Moving<'a> {
     /// A read or write of @sectors, in flight in this context until the
     /// MovingIo's dropped.
     pub fn io_start(&self, write: bool, sectors: u32) -> MovingIo {
-        let shared = &self.shared;
-        // its ref keeps the context
-        let mut io = MovingIo { ctxt: unsafe { BackRef::new(shared) }, counted: None,
-                                _ref: shared.in_flight.get_pinned() };
+        let ctxt = self.shared.in_flight.tryget().expect("a moving context's in_flight, stopped only by its drop");
+        let mut io = MovingIo { ctxt, counted: None };
         io.start(write, sectors);
         io
     }
@@ -494,7 +493,8 @@ impl Drop for MovingCtxt<'_> {
             }
         }
         // an IO's counts are given back, and its waiters woken, before its ref
-        self.0.shared.in_flight.wait_sync(Sleep::IDLE);
+        self.0.shared.in_flight.stop();
+        self.0.shared.in_flight.wait();
         self.reap();
 
         // Putting a transaction mid-restart is an unhandled restart, but a mover
