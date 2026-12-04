@@ -55,7 +55,7 @@
 //!
 //! A fragment that needs a reconstruct, or fails with a retryable error, goes
 //! to a retry (Fragment::end()), awaited in its task: its future in a slot of
-//! read_retry_pool, a mempool, so a retry doesn't fail for memory and a
+//! RETRIES, a mempool, so a retry doesn't fail for memory and a
 //! fragment's future isn't the size of one. It rereads the range - the walk
 //! again, each fragment awaited, a transaction per step, as BtreeTrans is
 //! !Send - and reports what failed and how it came out. A retry's walk is one
@@ -514,6 +514,8 @@ static FRAGMENT_BOUNCES: Late<RcuPool<Pooled<Rbio<Pages>>>, ModuleInit> = ::pin_
 static FRAGMENT_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 static FRAGMENT_BIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
+static RETRIES: Late<RetryPool, ModuleInit> = ::pin_init::zeroed();
+
 type Pool = &'static Mempool<FragmentFut<'static>>;
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
@@ -522,10 +524,12 @@ pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
     FRAGMENT_CLONES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BOUNCES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BVECS.init(m, || BvecMempool::new(1))?;
-    Ok(FRAGMENT_BIO_BVECS.init(m, || BvecMempool::new(1))?)
+    FRAGMENT_BIO_BVECS.init(m, || BvecMempool::new(1))?;
+    Ok(RETRIES.init(m, retry_pool)?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {
+    RETRIES.exit(q);
     FRAGMENT_BIO_BVECS.exit(q);
     FRAGMENT_BVECS.exit(q);
     FRAGMENT_BOUNCES.exit(q);
@@ -642,9 +646,9 @@ impl<'r> Fragment<'r> {
 
 type Reads<'s> = Scope<'s, Result<(), BchError>, waiter::Async>;
 
-pub(crate) type RetryPool = Mempool<RetryOwnedFut<'static>>;
+type RetryPool = Mempool<RetryOwnedFut<'static>>;
 
-pub(crate) fn retry_pool() -> impl PinInit<RetryPool, Errno> {
+fn retry_pool() -> impl PinInit<RetryPool, Errno> {
     assert!(align_of::<RetryOwnedFut<'static>>() <= 8, "a retry's future, aligned past a kmalloc()'s");
     Mempool::new(1)
 }
@@ -1841,7 +1845,7 @@ async fn retry(fs: &Fs, read: &Rbio, s: &mut RetryState<'_>, at: Locate<'_>) -> 
     ret
 }
 
-type RetryBox<'a> = Pin<Box<RetryOwnedFut<'a>, &'a RetryPool>>;
+type RetryBox<'a> = Pin<Box<RetryOwnedFut<'a>, &'static RetryPool>>;
 
 // Out of line, @f ended in it: its RetryState is in this frame, not its
 // caller's
@@ -1857,11 +1861,9 @@ fn retry_boxed<'a>(f: Fragment<'a>, ret: Result<(), BchError>, at: Locate<'a>, r
         s.range = range;
     }
     let _noio = MemallocFlags::noio();
-    let b = Box::init_in(init_with(move || retry_owned(fs, read, s, at)), &fs.read_retry_pool)
+    let b = Box::init_in(init_with(move || retry_owned(fs, read, s, at)), &*RETRIES)
         .expect("a retry's slot, outside NORECLAIM");
-    // not Box::into_pin(): the pool's the filesystem's, and the retry's
-    // fragment's task is drained before it goes
-    unsafe { Pin::new_unchecked(b) }
+    Box::into_pin(b)
 }
 
 /// What's the filesystem's given back before it returns what it read: once

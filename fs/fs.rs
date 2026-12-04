@@ -412,9 +412,6 @@ pub struct Fs {
                           WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::UNBOUND, 512),
            ENOMEM_fs_other_alloc)]
     pub btree_update_wq: Late<Workqueue, StateLock>,
-    #[pin]
-    #[init(crate::data::read::retry_pool(), ENOMEM_fs_other_alloc)]
-    pub(crate) read_retry_pool: crate::data::read::RetryPool,
     #[late(BioSet::new(1), ENOMEM_bio_write_init)]
     pub(crate) bio_write: Late<BioSet<crate::data::write::StripeBio>, StateLock>,
     #[pin]
