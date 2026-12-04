@@ -45,7 +45,7 @@ use crate::data::nocow_locking::{self, NocowKind};
 use crate::data::ptrs::{brand, BkeyVPtrs, Ptrs, PtrsMut};
 use crate::fs::Fs;
 use crate::util::alloc::Flags;
-use crate::os::{bio::{Bio, BioInPlace, Pages}, kernel::unlikely};
+use crate::os::{bio::{Bio, BioInPlace, Cloned, Pages}, kernel::unlikely};
 use crate::sb::members::DevRef;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, RegisterError, Registration};
 use crate::locking::MemallocFlags;
@@ -560,8 +560,9 @@ impl DataUpdate {
                 }
             },
             pages <- Bio::<Pages>::new(&op.fs().bio_bounce, block_size, buf_bytes as usize, Flags::empty()),
-            rbio <- Rbio::update(*io_opts, read_for, BioInPlace::own(0, c::req_op_REQ_OP_READ,
-                                 |at| unsafe { at.borrowing() }.clone_of(pages.head(), pages.range()))),
+            rbio <- Rbio::update(*io_opts, read_for, BioInPlace::own(0, c::req_op_REQ_OP_READ, |at| unsafe {
+                ::pin_init::cast_pin_init::<Bio<Cloned<'_>>, Bio, _>(at.clone_of(pages.head(), pages.range()))
+            })),
             _: {
                 rbio.as_mut().get_mut().bio.get_mut().set_sector(BkeySC::from(index.k.as_ref()).k.start_offset());
                 pages.as_mut().get_mut().set_ioprio(IOPRIO_IDLE);

@@ -749,7 +749,7 @@ struct DevReader<'a> {
     ca:      &'a DevIoRef<DevReadRefKind>,
     buckets: Vec<u64>,
     found:   Found,
-    bio:     BioBox<'static, Bio<Buffer<IoBuf>>>,
+    bio:     BioBox<Bio<Buffer<IoBuf>>>,
 }
 
 impl<'a> DevReader<'a> {

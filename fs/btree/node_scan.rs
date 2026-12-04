@@ -163,7 +163,7 @@ struct DevScan<'f> {
     fs:  &'f Fs,
     ca:  &'f DevIoRef<DevReadRefKind>,
     buf: NodeBuf<'f>,
-    bio: BioBox<'static, Bio>,
+    bio: BioBox<Bio>,
 }
 
 impl<'f> DevScan<'f> {

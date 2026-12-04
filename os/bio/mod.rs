@@ -32,7 +32,8 @@
 //!   &mut Bio - its own methods, given one by its owner's bio_mut(). Its C
 //!   view, bi_io_vec, is pointed at its bvecs as it goes out to C.
 //! - A Bio<B> owns what its bvecs point at as B says (BioOwns), and is lent
-//!   as the plain Bio, Bio<Data>, which can't add or free them.
+//!   as the plain Bio, Bio<Data>, which can't add or free them. A clone,
+//!   Bio<Cloned<'a>>, borrows its source's for 'a.
 //!
 //! The generics, below, are those terms as traits. A bio is a field of a
 //! struct of its user's - an rbio, a write op - and HasBio is that
@@ -156,6 +157,15 @@ impl BioOwns for Data {
     type Bvec = c::bio_vec;
 }
 
+/// A clone's: its bvecs, and the data, are its source's, borrowed for 'a.
+pub struct Cloned<'a>(PhantomData<&'a BioData>);
+
+impl BioOwns for Cloned<'_> {
+    type Bvec = c::bio_vec;
+}
+
+impl Typed for Cloned<'_> {}
+
 pub type BioVecs<B = Data> = InlineVec<<B as BioOwns>::Bvec, BIO_INLINE_VECS, u16, BioAlloc>;
 
 /// Room made on @vecs for @additional more bvecs, which can then be pushed
@@ -180,9 +190,6 @@ pub(crate) enum VecsAt {
     Borrowed(NonNull<BioData>),
 }
 
-// XXX: a Bio moves, and is swapped, as any Rust value - but a clone's bvecs
-// are its source's, borrowed for its box's 'a, not by the Bio: swap two boxes'
-// bios and a clone outlives its source.
 #[repr(C)]
 #[derive(cstruct_macros::RcuHead)]
 pub struct Bio<B: BioOwns = Data> {

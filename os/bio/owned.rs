@@ -33,7 +33,7 @@ use pin_init::{pin_data, pin_init, PinInit};
 
 use core::task::{ready, Context, Poll};
 
-use super::{bio_of, of_bio, AtEnd, Bio, BioData, BioField, BioHead, BioOwner, BioOwns, BioRange, BioSubmit,
+use super::{bio_of, of_bio, AtEnd, Bio, BioData, BioField, BioHead, BioOwner, BioOwns, BioRange, BioSubmit, Cloned,
             BioVecs, BlkStatus, Data, HasBio, VecsAt};
 use crate::util::gather::{Fold, GatherRef, Width};
 use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Waiter};
@@ -49,18 +49,15 @@ use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
 
 /// Where a bio goes in what it's in, and what it's made with, for that one's
 /// initializer: the bio's field's makes it - bio_init() - so a bio is made
-/// only once its field is, and dropped by pin-init as any field is. 'a is as
-/// long as it may borrow from what it's made of - a clone's source - and as
-/// long as its box may live. Invariant, so an initializer can't shorten it.
-pub struct BioInPlace<'a> {
+/// only once its field is, and dropped by pin-init as any field is.
+pub struct BioInPlace {
     bio:     *mut c::bio,
     nr_vecs: u16,
     opf:     u32,
     bvecs:   BioAlloc,
-    _a:      PhantomData<fn(&'a ()) -> &'a ()>,
 }
 
-impl BioInPlace<'static> {
+impl BioInPlace {
     /// A Bio<B> in a struct no bio owner made - a data update's, the tools'
     /// write's - @init's, of what bio_init() makes: room for @nr_vecs bvecs of
     /// its own, past its inline few kmalloc()'s.
@@ -73,31 +70,21 @@ impl BioInPlace<'static> {
         bio_in(nr_vecs, opf, BioAlloc::KMALLOC, init)
     }
 
-    /// For what's built in it to borrow for 'a: a task's home, which its
-    /// task holds.
-    ///
-    /// # Safety
-    /// What it's built into doesn't outlive 'a.
-    pub unsafe fn borrowing<'a>(self) -> BioInPlace<'a> {
-        let Self { bio, nr_vecs, opf, bvecs, .. } = self;
-        BioInPlace { bio, nr_vecs, opf, bvecs, _a: PhantomData }
-    }
-}
-
-impl<'a> BioInPlace<'a> {
     /// A Bio<B>, its bvecs empty, and B what owns none yet.
     pub fn init<E: From<Errno>, B: BioOwns + Default>(self) -> impl PinInit<Bio<B>, E> {
         self.init_from(|_| Ok(B::default()))
     }
 
     /// A clone of @src, at @range of its bvecs: they, and the data, the
-    /// source's, where they are - borrowed for 'a, as long as its box lives.
+    /// source's, where they are - borrowed for 'a.
     ///
     /// __bio_clone(), which isn't exported - but for its device's half, as a
     /// clone's made for no device and bio_set_dev() associates the blkg, and
     /// the crypt context and integrity payload a source has only once
     /// submitted.
-    pub fn clone_of<E: From<Errno>>(self, src: &BioHead, range: BioRange<'a>) -> impl PinInit<Bio, E> {
+    pub fn clone_of<'a, E: From<Errno>>(self, src: &BioHead, range: BioRange<'a>)
+        -> impl PinInit<Bio<Cloned<'a>>, E>
+    {
         self.init_from(move |b| {
             let table = range.data;
             b.data.at = VecsAt::Borrowed(NonNull::from(table));
@@ -109,7 +96,7 @@ impl<'a> BioInPlace<'a> {
             b.bi_iter = range.pos();
             bi_io_vec!(clone b, s);
             bi_io_vec!(b) = table.vecs.as_ptr().cast_mut();
-            Ok(Data)
+            Ok(Cloned(PhantomData))
         })
     }
 
@@ -121,7 +108,7 @@ impl<'a> BioInPlace<'a> {
         E: From<Errno>,
         B: BioOwns,
     {
-        let Self { bio, nr_vecs, opf, bvecs, .. } = self;
+        let Self { bio, nr_vecs, opf, bvecs } = self;
         // SAFETY: its slot, checked, made there but what it owns
         unsafe {
             ::pin_init::pin_init_from_closure(move |slot: *mut Bio<B>| {
@@ -386,8 +373,8 @@ impl<T: HasBio + RcuRealloc + 'static> BioSet<T> {
     /// Which deadlocks, if what it waits for is a bio this task holds from
     /// the set, unsubmitted: one at a time, or a pool as big as how many are
     /// held at once.
-    pub fn alloc<'a, E, I>(&self, nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace<'a>) -> I)
-        -> Result<BioBox<'a, T, SetAlloc<T>>, E>
+    pub fn alloc<E, I>(&self, nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace) -> I)
+        -> Result<BioBox<T, SetAlloc<T>>, E>
     where
         I: PinInit<T, E>,
         E: From<Errno>,
@@ -398,8 +385,8 @@ impl<T: HasBio + RcuRealloc + 'static> BioSet<T> {
     /// alloc(), of a U laid out as T - T over a buffer of another lifetime, or
     /// mutability: the set's memory is T's size and alignment, its bio at T's
     /// offset, and nothing else of T's.
-    pub fn alloc_as<'a, U: HasBio, E, I>(&self, nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace<'a>) -> I)
-        -> Result<BioBox<'a, U, SetAlloc<T>>, E>
+    pub fn alloc_as<U: HasBio, E, I>(&self, nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace) -> I)
+        -> Result<BioBox<U, SetAlloc<T>>, E>
     where
         I: PinInit<U, E>,
         E: From<Errno>,
@@ -425,16 +412,13 @@ impl<T: HasBio + RcuRealloc + 'static> crate::util::late::LateStop for BioSet<T>
 
 /// A T, with @A - what it's freed to, a bioset's its BioAlloc - beside it in
 /// its allocation: a pointer, which its endio has back from the bio alone.
-/// 'a: as long as what it was made of may be borrowed - a clone's source -
-/// for most, 'static.
-pub struct BioBox<'a, T: HasBio, A: Alloc + Copy = Kmalloc> {
-    p:     NonNull<WithAlloc<T, A>>,
-    _init: PhantomData<&'a ()>,
+pub struct BioBox<T: HasBio, A: Alloc + Copy = Kmalloc> {
+    p: NonNull<WithAlloc<T, A>>,
 }
 
 // SAFETY: a T, as a Box's: what has the box has the T
-unsafe impl<T: HasBio + Send, A: Alloc + Copy + Send> Send for BioBox<'_, T, A> {}
-unsafe impl<T: HasBio + Sync, A: Alloc + Copy + Sync> Sync for BioBox<'_, T, A> {}
+unsafe impl<T: HasBio + Send, A: Alloc + Copy + Send> Send for BioBox<T, A> {}
+unsafe impl<T: HasBio + Sync, A: Alloc + Copy + Sync> Sync for BioBox<T, A> {}
 
 /// A bio submitted to a Gather: what its T makes of its IO's status, to put
 /// to the gather. It runs where the IO completes - softirq, or an interrupt -
@@ -462,7 +446,7 @@ fn hold_dev<T: HoldsDev>(mut t: Pin<&mut T>, dev: T::Dev, sector: u64) -> *mut c
     t.bio_mut().aim(bdev, sector)
 }
 
-impl<T: HasBio, A: Alloc + Copy> BioBox<'_, T, A> {
+impl<T: HasBio, A: Alloc + Copy> BioBox<T, A> {
     /// Submitted at @sector of @dev's device, which it holds, given up to the
     /// IO with its ref to @r's Gather: once it's done, what its T makes of
     /// the IO's status (Gathered) is put - after the box is dropped, so its
@@ -493,7 +477,7 @@ where
 {
     let (r, mut b) = unsafe {
         (GatherRef::<F, Wt, W>::from_raw((*bio).bi_private.cast()),
-         BioBox::<T, A> { p: NonNull::new_unchecked(WithAlloc::of_t(of_bio::<T>(bio))), _init: PhantomData })
+         BioBox::<T, A> { p: NonNull::new_unchecked(WithAlloc::of_t(of_bio::<T>(bio))) })
     };
     let status = b.bio().status();
     let v = b.as_mut().done(status);
@@ -504,19 +488,19 @@ where
 /// A box submitted: given up to its IO till it's done, and then, awaited,
 /// given back - its bio's status its own. Dropped before that, it asserts.
 #[must_use = "a bio's IO is waited on, or awaited, to its end"]
-pub struct Submitted<'a, T: AtEnd, W: Waiter, A: Alloc + Copy = Kmalloc> {
+pub struct Submitted<T: AtEnd, W: Waiter, A: Alloc + Copy = Kmalloc> {
     /* first: its Done is the box's bi_private, so it's done before the box goes */
     c: Completion<'static, W>,
-    b: Option<BioBox<'a, T, A>>,
+    b: Option<BioBox<T, A>>,
 }
 
 // moving it moves neither the box's allocation nor the Done in it
-impl<T: AtEnd, W: Waiter, A: Alloc + Copy> Unpin for Submitted<'_, T, W, A> {}
+impl<T: AtEnd, W: Waiter, A: Alloc + Copy> Unpin for Submitted<T, W, A> {}
 
-impl<'a, T: AtEnd + HoldsDev, A: Alloc + Copy> BioBox<'a, T, A> {
+impl<T: AtEnd + HoldsDev, A: Alloc + Copy> BioBox<T, A> {
     /// Submitted at @sector of @dev's device, which it holds, its T's
     /// at_end() run in the endio: Submitted's till it's awaited.
-    pub fn submit_owned<W: Waiter>(mut self, dev: T::Dev, sector: u64, waiter: W) -> Submitted<'a, T, W, A> {
+    pub fn submit_owned<W: Waiter>(mut self, dev: T::Dev, sector: u64, waiter: W) -> Submitted<T, W, A> {
         let bio = hold_dev(self.as_mut(), dev, sector);
         let c = unsafe {
             let c = Completion::init_at((&raw mut (*bio).bi_private).cast(), waiter);
@@ -528,8 +512,8 @@ impl<'a, T: AtEnd + HoldsDev, A: Alloc + Copy> BioBox<'a, T, A> {
     }
 }
 
-impl<'a, T: AtEnd, A: Alloc + Copy> Resumable for Submitted<'a, T, waiter::Async, A> {
-    type Output = BioBox<'a, T, A>;
+impl<T: AtEnd, A: Alloc + Copy> Resumable for Submitted<T, waiter::Async, A> {
+    type Output = BioBox<T, A>;
 
     fn poll_resume(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -538,7 +522,7 @@ impl<'a, T: AtEnd, A: Alloc + Copy> Resumable for Submitted<'a, T, waiter::Async
     }
 }
 
-impl<T: HasBio, A: Alloc + Copy> Deref for BioBox<'_, T, A> {
+impl<T: HasBio, A: Alloc + Copy> Deref for BioBox<T, A> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -547,7 +531,7 @@ impl<T: HasBio, A: Alloc + Copy> Deref for BioBox<'_, T, A> {
     }
 }
 
-impl<T: HasBio, A: Alloc + Copy> BioBox<'_, T, A> {
+impl<T: HasBio, A: Alloc + Copy> BioBox<T, A> {
     /// The T, for an owner that keeps the box and reaches it by pointer.
     pub fn as_ptr(&self) -> *mut T {
         WithAlloc::t(self.p.as_ptr())
@@ -560,11 +544,11 @@ impl<T: HasBio, A: Alloc + Copy> BioBox<'_, T, A> {
     }
 }
 
-impl<'a, T: HasBio> BioBox<'a, T> {
+impl<T: HasBio> BioBox<T> {
     /// As BioSet::alloc(), from kmalloc() - its bvecs past its inline few
     /// too. kzalloc(), not kvzalloc(): an endio may drop it, and kvfree()
     /// isn't safe in interrupt context.
-    pub fn new<E, I>(nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace<'a>) -> I) -> Result<Self, E>
+    pub fn new<E, I>(nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace) -> I) -> Result<Self, E>
     where
         I: PinInit<T, E>,
         E: From<Errno>,
@@ -573,11 +557,11 @@ impl<'a, T: HasBio> BioBox<'a, T> {
     }
 }
 
-impl<'a, T: HasBio, A: Alloc + Copy> BioBox<'a, T, A> {
+impl<T: HasBio, A: Alloc + Copy> BioBox<T, A> {
     /// new(), from @alloc - a pool, whose elements are its reserve - and its
     /// bvecs past its inline few from @bvecs.
     pub fn new_in<E, I>(alloc: A, bvecs: BioAlloc, nr_vecs: u16, opf: u32,
-                        init: impl FnOnce(BioInPlace<'a>) -> I) -> Result<Self, E>
+                        init: impl FnOnce(BioInPlace) -> I) -> Result<Self, E>
     where
         I: PinInit<T, E>,
         E: From<Errno>,
@@ -588,7 +572,7 @@ impl<'a, T: HasBio, A: Alloc + Copy> BioBox<'a, T, A> {
         unsafe {
             (&raw mut (*p.as_ptr()).alloc).write(alloc);
             match init_at(bio_in(nr_vecs, opf, bvecs, init), WithAlloc::t(p.as_ptr())) {
-                Ok(()) => Ok(BioBox { p, _init: PhantomData }),
+                Ok(()) => Ok(BioBox { p }),
                 Err(e) => {
                     alloc.deallocate(p.cast(), layout);
                     Err(e)
@@ -598,7 +582,7 @@ impl<'a, T: HasBio, A: Alloc + Copy> BioBox<'a, T, A> {
     }
 }
 
-fn bio_in<'a, T: HasBio, E, I>(nr_vecs: u16, opf: u32, bvecs: BioAlloc, init: impl FnOnce(BioInPlace<'a>) -> I)
+fn bio_in<T: HasBio, E, I>(nr_vecs: u16, opf: u32, bvecs: BioAlloc, init: impl FnOnce(BioInPlace) -> I)
     -> impl PinInit<T, E>
 where
     I: PinInit<T, E>,
@@ -606,7 +590,7 @@ where
 {
     unsafe {
         ::pin_init::pin_init_from_closure(move |t: *mut T| {
-            init_at(init(BioInPlace { bio: bio_of(t), nr_vecs, opf, bvecs, _a: PhantomData }), t)
+            init_at(init(BioInPlace { bio: bio_of(t), nr_vecs, opf, bvecs }), t)
         })
     }
 }
@@ -621,7 +605,7 @@ where
     /// bio, as BioBox::new_in()'s is - which may borrow for 'q, as long as the
     /// home's handed to the task's future.
     pub fn exclusive_bio_in<E, I>(alloc: A, bvecs: &'static BvecMempool, nr_vecs: u16, opf: u32,
-                                  init: impl FnOnce(BioInPlace<'q>) -> I) -> Result<Self, E>
+                                  init: impl FnOnce(BioInPlace) -> I) -> Result<Self, E>
     where
         I: PinInit<T, E>,
         E: From<Errno> + From<AllocError>,
@@ -631,9 +615,9 @@ where
 }
 
 // An Option of one is None as its pointer is null, all zeroes
-unsafe impl<T: HasBio, A: Alloc + Copy> ::pin_init::ZeroableOption for BioBox<'_, T, A> {}
+unsafe impl<T: HasBio, A: Alloc + Copy> ::pin_init::ZeroableOption for BioBox<T, A> {}
 
-impl<T: HasBio, A: Alloc + Copy> BioSubmit for BioBox<'_, T, A> {
+impl<T: HasBio, A: Alloc + Copy> BioSubmit for BioBox<T, A> {
     fn bio(&self) -> &Bio {
         HasBio::bio(&**self)
     }
@@ -644,7 +628,7 @@ impl<T: HasBio, A: Alloc + Copy> BioSubmit for BioBox<'_, T, A> {
 }
 
 // SAFETY: has_bio!() checks T's Owns is its bio's
-unsafe impl<T: HasBio, A: Alloc + Copy> BioOwner for BioBox<'_, T, A> {
+unsafe impl<T: HasBio, A: Alloc + Copy> BioOwner for BioBox<T, A> {
     type Owns = T::Owns;
 }
 
@@ -674,7 +658,7 @@ unsafe impl<T: HasBio> BioOwner for Pin<&mut T> {
     type Owns = T::Owns;
 }
 
-impl<T: HasBio, A: Alloc + Copy> Drop for BioBox<'_, T, A> {
+impl<T: HasBio, A: Alloc + Copy> Drop for BioBox<T, A> {
     fn drop(&mut self) {
         unsafe {
             let a = (*self.p.as_ptr()).alloc;

@@ -519,7 +519,7 @@ impl FsSb {
     }
 }
 
-pub type SbBio = Option<BioBox<'static, Bio>>;
+pub type SbBio = Option<BioBox<Bio>>;
 
 /// A device's superblock, what reads and writes it, and the block device it's
 /// on as it was opened: what changes while the device is a filesystem's,

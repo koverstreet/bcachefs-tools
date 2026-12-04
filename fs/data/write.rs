@@ -1022,7 +1022,7 @@ pub(crate) enum ExtentData<'a> {
 
 /// A bio of an extent's own, its data in it - freed, its buffers with it, as
 /// it's dropped, once its replicas are done.
-pub(crate) type ExtentBio = BioBox<'static, Bio<ExtentBuf>, SetAlloc<Bio<ExtentBuf>>>;
+pub(crate) type ExtentBio = BioBox<Bio<ExtentBuf>, SetAlloc<Bio<ExtentBuf>>>;
 
 pub enum ExtentBuf {
     /// Pages of its own, the extent's data bounced into them: to compress,

@@ -43,13 +43,6 @@ impl<'p> Pages<'p> {
         Ok(Self { pool, used_pool: ret? })
     }
 
-    /// What it holds freed, from @bio, which they were put on beside it, not
-    /// owned by it: a fragment task's home's.
-    pub fn free_from(self, bio: &mut Bio) {
-        unsafe { pages::free_pages_pool(Some(self.pool), &mut bio.data.vecs) };
-        bio.sync(0);
-    }
-
     /// Whether the pool made some of it up: its elements may be its reserve,
     /// and a bio holding those mustn't ask for more till they're freed.
     pub fn used_pool(&self) -> bool {
@@ -99,7 +92,7 @@ pub struct MappedPages {
     vmap: Option<crate::os::vmap::Vmap>,
     at:   NonNull<u8>,
     len:  usize,
-    bio:  BioBox<'static, Bio<AllocPages>>,
+    bio:  BioBox<Bio<AllocPages>>,
 }
 
 // its mapping is of its own pages, the vmap or where they are: they go where
@@ -135,7 +128,7 @@ impl MappedPages {
     /// vmap() does.
     pub fn new(size: usize, gfp: Flags) -> Result<Self, Errno> {
         let gfp = gfp | flags::ZERO;
-        let bio = BioBox::<Bio<AllocPages>>::new(pages::nr_vecs(size), 0, |at: BioInPlace<'static>| {
+        let bio = BioBox::<Bio<AllocPages>>::new(pages::nr_vecs(size), 0, |at: BioInPlace| {
             at.init_from(move |b| {
                 if let Err(e) = pages::alloc_pages(&mut b.data.vecs, PAGE_SIZE as u32, size, gfp) {
                     unsafe { pages::free_pages_pool(None, &mut b.data.vecs) };

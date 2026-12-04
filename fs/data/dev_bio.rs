@@ -58,7 +58,7 @@ impl<B: BioOwns> DevBio<B> {
     /// Its IO done - submit_owned() and awaited - the rest of its end: its
     /// device and status, if it failed. The box goes before the io ref, which
     /// keeps the device's bioset its bio is put back to.
-    pub fn finish(mut b: BioBox<Self, SetAlloc<Self>>) -> Option<(u8, c::blk_status_t)> {
+    pub fn finish(mut b: BioBox<Self, SetAlloc<DevBio>>) -> Option<(u8, c::blk_status_t)> {
         let (ca, status) = b.as_mut().take_end();
         drop(b);
         (status != 0).then_some((ca.dev_idx, status))

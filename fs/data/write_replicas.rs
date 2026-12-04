@@ -20,7 +20,7 @@ use crate::fs::{Dev, Fs};
 use crate::locking::MemallocFlags;
 use crate::os::kernel::WRITE;
 use crate::sb::members::{BlockDev, DevIoRef, IoRefIdx, DevReadRefKind};
-use crate::os::bio::{BioBox, BioHead, BioOwner, BioRange, BioSet, Data, HasBio, Remapped, SetAlloc, Submitted};
+use crate::os::bio::{BioBox, BioHead, BioOwner, BioRange, BioSet, Cloned, Data, HasBio, Remapped, SetAlloc, Submitted};
 use crate::os::workqueue::Queue;
 use crate::util::task::{waiter, Resumable, Resume, ResumeAt};
 use cstruct_macros::args_stored_once;
@@ -72,7 +72,7 @@ impl ReplicaErrs {
 /// A replica in flight, and what its end does besides its DevBio's: a nocow
 /// write's bucket to unlock, and whether it's to be flushed.
 struct Replica<'a> {
-    io:     Submitted<'a, DevBio, waiter::Async, SetAlloc<DevBio>>,
+    io:     Submitted<DevBio<Cloned<'a>>, waiter::Async, SetAlloc<DevBio>>,
     dev:    u8,
     nocow:  Option<(u64, bool)>,
 }
@@ -180,11 +180,13 @@ impl<'a> InFlight<'a> {
     /// A clone of @src at @range for @ca - waited for if nothing's in flight,
     /// else only if its set has one now.
     fn clone_of(&self, ca: &Dev, src: &BioHead, range: BioRange<'a>, opf: u32)
-        -> Option<BioBox<'a, DevBio, SetAlloc<DevBio>>>
+        -> Option<BioBox<DevBio<Cloned<'a>>, SetAlloc<DevBio>>>
     {
         let _noio = MemallocFlags::noio();
         let _nowait = (!self.bios.is_empty()).then(MemallocFlags::noreclaim);
-        let mut n = (self.clones)(ca).alloc::<BchError, _>(0, opf, |b| DevBio::new(b.clone_of(src, range))).ok()?;
+        let mut n = (self.clones)(ca)
+            .alloc_as::<_, BchError, _>(0, opf, |b| DevBio::new(b.clone_of(src, range)))
+            .ok()?;
         if self.ioprio != 0 {
             n.as_mut().bio_mut().set_ioprio(self.ioprio);
         }

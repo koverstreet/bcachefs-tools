@@ -101,7 +101,7 @@ use crate::util::backref::BackRef;
 use crate::util::errno::Errno;
 use crate::util::place::Placed;
 use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
-use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioLend, BioOwns, BioRange, BioSubmit,
+use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioInPlace, BioLend, Cloned, BioOwns, BioRange, BioSubmit,
                        BlkStatus, BvecMempool, Data, HasBio, Lent, Pages, Typed};
 use crate::util::gather::{Gather, Scope};
 use crate::os::kernel::{local_clock, READ};
@@ -109,7 +109,7 @@ use crate::util::alloc::{flags, init_with, AllocGfp, Flags, Box, Global};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
-use crate::util::rcu::{read_lock, Detach, RcuHead, RcuMember};
+use crate::util::rcu::{read_lock, Detach, DropAnytime, DropAtomic, RcuHead, RcuMember};
 use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
 use crate::util::task::{exclusive_size, requeue, waiter, Join, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
 use crate::os::workqueue::Queue;
@@ -425,21 +425,23 @@ impl Rbio {
 /// it's of.
 enum Kind<'r> {
     Own(LentBio<'r>),
-    Clone(&'r Rbio, BioBox<'r, Rbio, &'static RcuPool<Pooled<Rbio>>>),
-    Bounce(&'r Rbio, BioBox<'r, Rbio<Pages<'r>>, &'static RcuPool<Pooled<Rbio<Pages<'static>>>>>),
+    Clone(&'r Rbio, BioBox<Rbio<Cloned<'r>>, &'static RcuPool<Pooled<Rbio>>>),
+    Bounce(&'r Rbio, BioBox<Rbio<Pages<'r>>, &'static RcuPool<Pooled<Rbio<Pages<'static>>>>>),
     /// The promote's task, reading into its bio, started with what was read
     /// once the fragment's done with it
     Promote(&'r Rbio, PromoteTask),
-    /// A fragment's task's own bio, in its home: a clone, or bounced into the
-    /// pages it has
-    Home(&'r Rbio, Pin<&'r mut FragmentBio>, Option<Pages<'r>>),
+    /// A fragment's task's own bio, in its home: a clone
+    HomeClone(&'r Rbio, Pin<&'r mut FragmentBio<Cloned<'r>>>),
+    /// ...or bounced into pages of its own
+    HomeBounce(&'r Rbio, Pin<&'r mut FragmentBio<Pages<'r>>>),
 }
 
 impl Kind<'_> {
     fn read(&self) -> &Rbio {
         match self {
             Kind::Own(b) => b.rbio,
-            Kind::Clone(read, _) | Kind::Bounce(read, _) | Kind::Promote(read, _) | Kind::Home(read, ..) => read,
+            Kind::Clone(read, _) | Kind::Bounce(read, _) | Kind::Promote(read, _) |
+                Kind::HomeClone(read, _) | Kind::HomeBounce(read, _) => read,
         }
     }
 
@@ -447,9 +449,10 @@ impl Kind<'_> {
         match self {
             Kind::Own(b) => b.rbio,
             Kind::Promote(_, task) => task.rbio(),
-            Kind::Clone(_, b) => b,
+            Kind::Clone(_, b) => b.erased(),
             Kind::Bounce(_, b) => b.erased(),
-            Kind::Home(_, h, _) => &h.rbio,
+            Kind::HomeClone(_, h) => h.rbio.erased(),
+            Kind::HomeBounce(_, h) => h.rbio.erased(),
         }
     }
 }
@@ -467,18 +470,19 @@ impl BioSubmit for Kind<'_> {
             Kind::Promote(_, task) => task.rbio_mut().bio.get_mut(),
             Kind::Clone(_, b) => b.bio_mut(),
             Kind::Bounce(_, b) => b.bio_mut(),
-            Kind::Home(_, h, _) => h.as_mut().bio_mut(),
+            Kind::HomeClone(_, h) => h.as_mut().bio_mut(),
+            Kind::HomeBounce(_, h) => h.as_mut().bio_mut(),
         }
     }
 }
 
 #[pin_data]
 #[repr(C)]
-struct FragmentBio {
+struct FragmentBio<B: BioOwns = Data> {
     #[pin]
-    rbio: Rbio,
+    rbio: Rbio<B>,
 }
-crate::has_bio!(FragmentBio, rbio.bio);
+crate::has_bio!(FragmentBio<B>, rbio.bio, owns B where B: BioOwns);
 
 /// A fragment's task, in place: freed when it's done, after its read is - so
 /// from a pool of the module's, as the box may outlive the filesystem.
@@ -498,7 +502,7 @@ static FRAGMENT_BIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 type Pool = &'static Mempool<FragmentFut<'static>>;
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<FragmentBio, FragmentFut<'static>, Pool>();
+    let size = exclusive_size::<FragmentBio<Pages<'static>>, FragmentFut<'static>, Pool>();
     FRAGMENTS.init(m, || Mempool::with_size(1, size))?;
     FRAGMENT_CLONES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BOUNCES.init(m, || RcuPool::rcu(1))?;
@@ -565,7 +569,7 @@ impl<'r> Fragment<'r> {
     }
 
     fn bounced(&self) -> bool {
-        matches!(self.kind, Kind::Bounce(..) | Kind::Promote(..) | Kind::Home(_, _, Some(_)))
+        matches!(self.kind, Kind::Bounce(..) | Kind::Promote(..) | Kind::HomeBounce(..))
     }
 
     #[cold]
@@ -610,11 +614,8 @@ impl<'r> Fragment<'r> {
                 task.rbio().set_ret(ret);
                 (read, Some(task))
             }
-            Kind::Home(read, mut h, Some(pages)) => {
-                pages.free_from(h.as_mut().bio_mut());
-                (read, None)
-            }
-            Kind::Clone(read, _) | Kind::Bounce(read, _) | Kind::Home(read, ..) => (read, None),
+            Kind::Clone(read, _) | Kind::Bounce(read, _) | Kind::HomeClone(read, _) | Kind::HomeBounce(read, _) =>
+                (read, None),
         };
         if let Some(task) = promote {
             let done = ReadDone::unretried(ret, Some(plan.pick));
@@ -1422,42 +1423,51 @@ impl<'r> Planned<'r, '_> {
         'r: 's,
     {
         match self.how {
-            How::Own => return self.make(fs, orig, own),
-            How::Promote(_) => return self.start_promote(t, fs, orig, reads, split_trace),
-            How::Clone | How::Bounce(..) => {}
+            How::Own => self.make(fs, orig, own),
+            How::Promote(_) => self.start_promote(t, fs, orig, reads, split_trace),
+            How::Clone => {
+                let range = self.range;
+                self.start_home(t, fs, orig, reads, split_trace, 0,
+                                |b| b.clone_of(orig.bio().head(), range), Kind::HomeClone)
+            }
+            How::Bounce(size, gfp) => {
+                let bs = fs.opts().block_size.get().into();
+                self.start_home(t, fs, orig, reads, split_trace, pages::nr_vecs(size),
+                                |b| b.init_from(move |bio| Ok(Pages::fill(bio, &fs.bio_bounce, bs, size, size, gfp)?)),
+                                Kind::HomeBounce)
+            }
         }
+    }
 
-        let Planned { how, plan, range, ca, k } = self;
-        let bounce = match how {
-            How::Clone => None,
-            How::Bounce(size, gfp) => Some((size, gfp)),
-            How::Own | How::Promote(_) => unreachable!("a fragment start() made or started above"),
-        };
+    /// start(), for a fragment in a home of its own: its bio @bio's - a clone,
+    /// or a bounce - with room for @nr_vecs bvecs, the fragment @kind of it.
+    #[allow(clippy::too_many_arguments)]
+    fn start_home<'s, B, I>(self, t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
+                            split_trace: bool, nr_vecs: u16, bio: impl FnOnce(BioInPlace) -> I,
+                            kind: fn(&'s Rbio, Pin<&'s mut FragmentBio<B>>) -> Kind<'s>) -> Result<(), BchError>
+    where
+        'r: 's,
+        B: Typed + Send + 's,
+        FragmentBio<B>: DropAtomic + DropAnytime,
+        I: PinInit<Bio<B>, BchError>,
+    {
+        let bounced = matches!(self.how, How::Bounce(..));
+        let Planned { plan, range, ca, k, .. } = self;
         let opf = orig.bio().opf();
 
         let _noio = MemallocFlags::noio();
-        let home = &*FRAGMENTS;
-        let mut slot = match bounce {
-            Some((size, _)) => TaskSlot::exclusive_bio_in(home, &FRAGMENT_BVECS, pages::nr_vecs(size), 0, |b| {
-                pin_init!(FragmentBio { rbio <- Rbio::fragment(orig, b.init()) }? BchError)
-            }),
-            None => TaskSlot::exclusive_bio_in(home, &FRAGMENT_BVECS, 0, 0, |b| {
-                let clone = b.clone_of(orig.bio().head(), range);
-                pin_init!(FragmentBio { rbio <- Rbio::fragment(orig, clone) }? BchError)
-            }),
-        }?;
-        let bs = fs.opts().block_size.get().into();
-        let buffers = bounce.map(|(size, gfp)| Pages::fill(slot.home().bio_mut(), &fs.bio_bounce, bs, size, size, gfp))
-            .transpose()?;
+        let mut slot = TaskSlot::exclusive_bio_in(&*FRAGMENTS, &FRAGMENT_BVECS, nr_vecs, 0, |b| {
+            pin_init!(FragmentBio { rbio <- Rbio::fragment(orig, bio(b)) }? BchError)
+        })?;
         slot.home().bio_mut().set_opf(opf);
-        let rb = &slot.home().into_ref().get_ref().rbio;
-        trace_fragment(fs, orig, rb, &plan, bounce.is_some(), k);
+        let rb = slot.home().into_ref().get_ref().rbio.erased();
+        trace_fragment(fs, orig, rb, &plan, bounced, k);
         if split_trace {
             fs.event_inc_trace(events::data_read_split, |out| rb.to_text_atomic(out, plan.read_pos, plan.flags));
         }
 
         let make = move |home| {
-            let kind = Kind::Home(orig, home, buffers);
+            let kind = kind(orig, home);
             fragment_read(Fragment { ca, ..Fragment::new(fs, kind, plan, Dst::Range(range)) })
         };
         start_task(t, plan.pick.do_ec_reconstruct, |at| slot.start_in(reads, at, fs.tasks(), make));

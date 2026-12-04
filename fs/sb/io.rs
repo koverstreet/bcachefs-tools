@@ -1212,7 +1212,7 @@ impl core::ops::DerefMut for SbHandle {
 impl SbIo {
     /// The bio, set up for an IO by @opf - with the buffer it maps, and the
     /// device it's to, borrowed apart.
-    fn bio(&mut self, opf: u32) -> (&mut BioBox<'static, Bio>, &mut [u8], &BlockDevice) {
+    fn bio(&mut self, opf: u32) -> (&mut BioBox<Bio>, &mut [u8], &BlockDevice) {
         let bio = self.bio.as_mut().expect("superblock IO without a bio: its device not open");
         bio.reset(opf);
         let bdev = self.s_bdev_file.as_ref().expect("superblock IO with no device open").bdev();

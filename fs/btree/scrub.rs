@@ -98,7 +98,7 @@ pub struct ReplicaRead<'f> {
     fs:                &'f Fs,
     pub(super) ca:     DevIoRef<DevReadRefKind>,
     pub(super) sector: u64,
-    pub(super) bio:    BioBox<'static, Bio<Buffer<Bounce<'f>>>>,
+    pub(super) bio:    BioBox<Bio<Buffer<Bounce<'f>>>>,
     pub ptr_bit:       u32,
 }
 
