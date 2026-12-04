@@ -90,7 +90,6 @@ struct RcuGuard;
 
 impl Drop for RcuGuard {
     fn drop(&mut self) {
-        eprintln!("fuse worker thread exiting, unregistering RCU");
         bcachefs_kernel::os::sched::linux_thread_exit();
     }
 }
@@ -111,7 +110,6 @@ fn ensure_thread_init() {
             bcachefs_kernel::os::sched::linux_thread_init();
             RCU_GUARD.with(|g| g.set(Some(RcuGuard)));
             init.set(true);
-            eprintln!("fuse worker thread initialized (current + RCU)");
         }
     });
 }
@@ -973,8 +971,6 @@ fn systime_to_ts(t: SystemTime) -> c::timespec64 {
 
 impl Filesystem for BcachefsFs {
     fn init(&mut self, _req: &Request, config: &mut fuser::KernelConfig) -> std::io::Result<()> {
-        eprintln!("bcachefs fuse: init callback fired");
-
         // File handles (NFS export, open_by_handle_at()) outlive the kernel's
         // inode cache. Without this the kernel can only resolve a handle
         // whose inode is still cached, and returns ESTALE otherwise; with it,
@@ -986,15 +982,12 @@ impl Filesystem for BcachefsFs {
         }
         // Signal parent that mount is established
         if let Some(fd) = self.signal_fd.take() {
-            eprintln!("bcachefs fuse: signaling parent");
             signal_parent(fd, CHILD_OK);
         }
-        eprintln!("bcachefs fuse: init returning Ok");
         Ok(())
     }
 
     fn destroy(&mut self) {
-        eprintln!("bcachefs fuse: destroy");
         ensure_thread_init();
 
         let referenced = self.nodes.lock().unwrap().drain();
@@ -1015,7 +1008,6 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let dir = resolve!(self, parent, reply);
         let name_bytes = name.as_bytes();
-        eprintln!("fuse_lookup(dir={}, name={:?})", dir.inum, name);
 
         let fs = self.fs();
         let lookup = match name_bytes {
@@ -1044,7 +1036,6 @@ impl Filesystem for BcachefsFs {
         let (inum, bi) = match lookup {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("  lookup -> err {}", e);
                 // Negative dentry caching: return empty entry for ENOENT
                 if e.matches(c::ENOENT) {
                     let attr = FileAttr {
@@ -1064,7 +1055,6 @@ impl Filesystem for BcachefsFs {
             }
         };
 
-        eprintln!("  lookup -> ok inum={}", inum.inum);
         let attr = self.inode_to_attr(&bi);
         let node = self.node_get(inum);
         reply.entry_with_nodeid(node, &TTL, &attr, Generation(bi.bi_generation as u64));
@@ -1073,19 +1063,16 @@ impl Filesystem for BcachefsFs {
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         ensure_thread_init();
         let inum = resolve!(self, ino, reply);
-        eprintln!("fuse_getattr(inum={})", inum.inum);
 
         let fs = self.fs();
         let bi = match inode::find_by_inum(fs, inum) {
             Ok(bi) => bi,
             Err(e) => {
-                eprintln!("  getattr -> err {}", e.raw());
                 reply.error(bch_err(&e));
                 return;
             }
         };
 
-        eprintln!("  getattr -> ok");
         reply.attr(&TTL, &self.inode_to_attr(&bi));
     }
 
@@ -1109,7 +1096,6 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let inum = resolve!(self, ino, reply);
-        eprintln!("fuse_setattr(inum={})", inum.inum);
 
         if let Err(e) = self.subvol_writable(inum.subvol) {
             reply.error(e);
@@ -1170,7 +1156,6 @@ impl Filesystem for BcachefsFs {
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
         ensure_thread_init();
         let inum = resolve!(self, ino, reply);
-        eprintln!("fuse_readlink(inum={})", inum.inum);
 
         let fs = self.fs();
         let bi = match inode::find_by_inum(fs, inum) {
@@ -1208,7 +1193,6 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = resolve!(self, parent, reply);
-        eprintln!("fuse_mknod(dir={}, name={:?}, mode={:#o})", dir.inum, name, mode);
 
         let fs = self.fs();
         let new_inode = match fuse_create_inode(fs, req, dir, name, umode_t(mode as u16), dev_t::from_user(rdev as u64)) {
@@ -1230,14 +1214,12 @@ impl Filesystem for BcachefsFs {
         umask: u32,
         reply: ReplyEntry,
     ) {
-        eprintln!("fuse_mkdir(dir={}, name={:?})", parent.0, name);
         self.mknod(req, parent, name, mode | S_IFDIR.0 as u32, umask, 0, reply);
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         ensure_thread_init();
         let dir = resolve!(self, parent, reply);
-        eprintln!("fuse_unlink(dir={}, name={:?})", dir.inum, name);
 
         let fs = self.fs();
         match fuse_unlink(fs, dir, name) {
@@ -1250,7 +1232,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn rmdir(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        eprintln!("fuse_rmdir(dir={}, name={:?})", parent.0, name);
         self.unlink(req, parent, name, reply);
     }
 
@@ -1265,7 +1246,6 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let dir = resolve!(self, parent, reply);
         let link_bytes = link.as_os_str().as_bytes();
-        eprintln!("fuse_symlink(dir={}, name={:?}, link={:?})", dir.inum, name, link);
 
         // Create the symlink inode
         let fs = self.fs();
@@ -1319,8 +1299,6 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let src_dir = resolve!(self, parent, reply);
         let dst_dir = resolve!(self, newparent, reply);
-        eprintln!("fuse_rename(src_dir={}, {:?} -> dst_dir={}, {:?}, flags={})",
-               src_dir.inum, name, dst_dir.inum, newname, flags);
 
         if flags.contains(RenameFlags::RENAME_WHITEOUT) {
             reply.error(Errno::EINVAL);
@@ -1384,8 +1362,6 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let src_inum = resolve!(self, ino, reply);
         let parent = resolve!(self, newparent, reply);
-        eprintln!("fuse_link(ino={}, newparent={}, name={:?})",
-               src_inum.inum, parent.inum, newname);
 
         if let Err(e) = self.subvol_writable(parent.subvol)
             .and_then(|_| self.subvol_writable(src_inum.subvol)) {
@@ -1406,7 +1382,6 @@ impl Filesystem for BcachefsFs {
 
     fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
         ensure_thread_init();
-        eprintln!("fuse_open(ino={})", ino.0);
 
         if flags.acc_mode() != OpenAccMode::O_RDONLY {
             let inum = resolve!(self, ino, reply);
@@ -1436,7 +1411,6 @@ impl Filesystem for BcachefsFs {
     fn release(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _flags: OpenFlags,
                _lock_owner: Option<LockOwner>, _flush: bool, reply: ReplyEmpty) {
         ensure_thread_init();
-        eprintln!("fuse_release(ino={})", ino.0);
 
         // The last open of an inode with no links left: it goes now
         let last = self.nodes.lock().unwrap().release(ino.0);
@@ -1462,7 +1436,6 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let inum = resolve!(self, ino, reply);
         let size = size as usize;
-        eprintln!("fuse_read(ino={}, offset={}, size={})", inum.inum, offset, size);
 
         let fs = self.fs();
         let bi = match inode::find_by_inum(fs, inum) {
@@ -1514,7 +1487,6 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let inum = resolve!(self, ino, reply);
         let size = data.len();
-        eprintln!("fuse_write(ino={}, offset={}, size={})", inum.inum, offset, size);
 
         let fs = self.fs();
         let bi = match inode::find_by_inum(fs, inum) {
@@ -1585,20 +1557,18 @@ impl Filesystem for BcachefsFs {
     // filesystem needs no fsync: it stops asking, and every fsync after that
     // returns success with nothing made durable (xfstests generic/034, files
     // missing after a simulated power failure).
-    fn fsync(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _datasync: bool,
+    fn fsync(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _datasync: bool,
              reply: ReplyEmpty) {
         ensure_thread_init();
-        eprintln!("fuse_fsync(ino={})", ino.0);
         match fuse_fsync(self.fs()) {
             Ok(()) => reply.ok(),
             Err(e) => reply.error(bch_err(&e)),
         }
     }
 
-    fn fsyncdir(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _datasync: bool,
+    fn fsyncdir(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _datasync: bool,
                 reply: ReplyEmpty) {
         ensure_thread_init();
-        eprintln!("fuse_fsyncdir(ino={})", ino.0);
         match fuse_fsync(self.fs()) {
             Ok(()) => reply.ok(),
             Err(e) => reply.error(bch_err(&e)),
@@ -1609,7 +1579,6 @@ impl Filesystem for BcachefsFs {
     /// default - would make the kernel stop asking for the rest of the mount.
     fn syncfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyEmpty) {
         ensure_thread_init();
-        eprintln!("fuse_syncfs");
         match fuse_fsync(self.fs()) {
             Ok(()) => reply.ok(),
             Err(e) => reply.error(bch_err(&e)),
@@ -1626,7 +1595,6 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = resolve!(self, ino, reply);
-        eprintln!("fuse_readdir(dir={}, offset={})", dir.inum, offset);
 
         let fs = self.fs();
         let bi = match inode::find_by_inum(fs, dir) {
@@ -1728,7 +1696,6 @@ impl Filesystem for BcachefsFs {
 
     fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
         ensure_thread_init();
-        eprintln!("fuse_statfs");
 
         let fs = self.fs();
         let usage = fs.usage_read_short();
@@ -1767,19 +1734,16 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = resolve!(self, parent, reply);
-        eprintln!("fuse_create(dir={}, name={:?}, mode={:#o})", dir.inum, name, mode);
 
         let fs = self.fs();
         let new_inode = match fuse_create_inode(fs, req, dir, name, umode_t(mode as u16), dev_t::NONE) {
             Ok(inode) => inode,
             Err(e)    => {
-                eprintln!("  create -> err {}", e);
                 reply.error(bch_err(&e));
                 return;
             }
         };
 
-        eprintln!("  create -> ok inum={}", new_inode.bi_inum);
         let attr = self.inode_to_attr(&new_inode);
         let node = self.node_get(SubvolInum { subvol: dir.subvol, inum: new_inode.bi_inum });
         self.nodes.lock().unwrap().open(node.0);
