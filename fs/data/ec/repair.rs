@@ -585,11 +585,8 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     // NOFAIL once the buckets are ours.
     let narrowing = nr_new_data < nr_data;
 
-    let ret = {
-        let mut i = ns.lock();
-        i.make_bufs(fs, MemWait::Never)
-            .and_then(|()| if narrowing { i.reserve_parity(fs, ReservationFlags::empty()) } else { Ok(()) })
-    }.and_then(|()| trans.lockrestart_do(|t| stripe_idx_alloc(t, &mut ns.lock())));
+    let ret = if narrowing { ns.lock().reserve_parity(fs, ReservationFlags::empty()) } else { Ok(()) }
+        .and_then(|()| trans.lockrestart_do(|t| stripe_idx_alloc(t, &mut ns.lock())));
     if let Err(e) = ret {
         discard_held(fs, b);
         return Err(e);
@@ -624,8 +621,10 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
 
     trans.unlock_long();
 
+    // the buffers once the allocation's settled the stripe's shape: it may
+    // have shrunk
     let mut i = ns.lock();
-    if let Err(e) = i.buckets_add(fs) {
+    if let Err(e) = i.buckets_add(fs).and_then(|()| i.make_bufs(fs, MemWait::Never)) {
         drop(i);
         discard_held(fs, b);
         return Err(e);
