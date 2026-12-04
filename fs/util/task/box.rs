@@ -286,7 +286,7 @@ impl<H, F: Future, A: Alloc + Copy> Drop for UninitSlot<'_, H, F, A> {
 /// @home is an UninitSlot::<H, F, A>'s, made, its task not, and @make's future
 /// borrows nothing of it but the home.
 unsafe fn init_task<'q, H, F: Future + Send, A: Alloc + Copy>(
-    home: NonNull<H>, at: Spawn<'q, '_>, list: &'q TaskList, make: impl FnOnce() -> F,
+    home: NonNull<H>, at: Spawn<'q, '_>, list: &TaskList, make: impl FnOnce() -> F,
     done: Option<unsafe fn(NonNull<H>)>, task_done: unsafe fn(NonNull<Task<'q, F>>, F::Output),
 ) -> Result<TaskRef, Errno> {
     unsafe {

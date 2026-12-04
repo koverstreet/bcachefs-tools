@@ -3,6 +3,9 @@
 //! The tasks there are: every task is on a list from when it's made until it
 //! finishes, for debugfs to walk. A task's memory is freed a grace period
 //! after it's done, so the walk, under RCU, can read what it finds.
+//!
+//! A list's drop drains it: so it outlives every task on it, and a task's
+//! start needn't promise it does.
 
 use core::ptr::NonNull;
 use crate::data_structures::fast_list::{FastList, Listed};
@@ -15,9 +18,10 @@ use crate::util::log::Log;
 use crate::util::rcu::{self, ReadGuard};
 use crate::util::task::{Header, TaskRef};
 use crate::util::{place::Placed, Msg, Printbuf};
-use pin_init::{pin_data, pin_init, zeroed, PinInit, Zeroable};
+use core::pin::Pin;
+use pin_init::{pin_data, pin_init, pinned_drop, zeroed, PinInit, Zeroable};
 
-#[pin_data]
+#[pin_data(PinnedDrop)]
 #[derive(Zeroable)]
 pub struct TaskList {
     #[pin]
@@ -41,7 +45,7 @@ impl TaskList {
     /// The list's a debugging aid: no room isn't an error, the task just
     /// isn't listed.
     pub(super) fn add(&self, listed: &Placed<Listed<Header>, crate::at!(Header.listed)>) {
-        // a Task<'q> is had only for 'q, its list's borrow
+        // the list's drop waits for it to come off
         let _ = unsafe { listed.list(&self.list) };
     }
 
@@ -66,6 +70,15 @@ impl TaskList {
                     }
                 }));
             }
+        }
+    }
+}
+
+#[pinned_drop]
+impl PinnedDrop for TaskList {
+    fn drop(self: Pin<&mut Self>) {
+        if self.is_made() {
+            self.drain();
         }
     }
 }

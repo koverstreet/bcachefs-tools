@@ -408,7 +408,7 @@ unsafe impl<F: Future + Send> Send for Task<'_, F> where F::Output: Send {}
 unsafe impl<F: Future + Send> Sync for Task<'_, F> where F::Output: Send {}
 
 impl<'q, F: Future + Send> Task<'q, F> {
-    pub fn new<'n>(spawn: Spawn<'q, 'n>, list: &'q TaskList, future: impl PinInit<F> + 'n,
+    pub fn new<'n>(spawn: Spawn<'q, 'n>, list: &'n TaskList, future: impl PinInit<F> + 'n,
                    owner_done: unsafe fn(NonNull<Self>, F::Output)) -> impl PinInit<Self, Errno> + 'n
     where
         F: 'n,
