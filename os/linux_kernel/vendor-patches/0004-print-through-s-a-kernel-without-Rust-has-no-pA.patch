@@ -9,13 +9,9 @@ truncating past 1024 bytes, and printk, the KUnit messages and seq_file
 pass it to %s. Needed for as long as bcachefs.ko carries this stack.
 
 ---
- kernel/kunit.rs    | 26 ++++++++------------
- kernel/print.rs    | 60 +++++++++++++++++++++++++++++++---------------
- kernel/seq_file.rs | 14 +++++------
- 3 files changed, 57 insertions(+), 43 deletions(-)
 
 diff --git a/kernel/kunit.rs b/kernel/kunit.rs
-index cdee5f27bd7f..41457f85a70a 100644
+index 25ff272d29b2..0d2e99c26b44 100644
 --- a/kernel/kunit.rs
 +++ b/kernel/kunit.rs
 @@ -18,15 +18,12 @@ pub fn err(args: fmt::Arguments<'_>) {
@@ -61,10 +57,10 @@ index cdee5f27bd7f..41457f85a70a 100644
  
  /// Asserts that a boolean expression is `true` at runtime.
 diff --git a/kernel/print.rs b/kernel/print.rs
-index 6fd84389a858..4892e162c051 100644
+index 0d62beeedca5..21515144a575 100644
 --- a/kernel/print.rs
 +++ b/kernel/print.rs
-@@ -18,7 +18,33 @@ use crate::{
+@@ -18,7 +18,40 @@ use crate::{
      },
  };
  
@@ -78,6 +74,13 @@ index 6fd84389a858..4892e162c051 100644
 +/// on the stack) and centralizes the bounds/NUL handling so no call site touches
 +/// raw buffer math. Lines longer than the buffer truncate; the pointer is valid
 +/// only for the duration of `f`.
++///
++/// Out of line, and cold: the buffer is in this frame alone, while it prints.
++/// Inlined, it was in the frame of everything that can print - a kilobyte in
++/// `to_result()`'s, for `Error::from_errno()`'s warning, under every C call
++/// it wraps.
++#[inline(never)]
++#[cold]
 +pub(crate) fn with_formatted<R>(args: fmt::Arguments<'_>, f: impl FnOnce(*const c_char) -> R) -> R {
 +    use fmt::Write;
 +    // The kernel caps a printk line at PRINTK_MESSAGE_MAX (2048); 1024 covers
@@ -99,7 +102,7 @@ index 6fd84389a858..4892e162c051 100644
  #[expect(clippy::missing_safety_doc)]
  #[export]
  unsafe extern "C" fn rust_fmt_argument(
-@@ -61,10 +87,12 @@ pub mod format_strings {
+@@ -61,10 +94,12 @@ pub mod format_strings {
          }
          assert!(prefix[2] == b'\x00');
  
@@ -114,7 +117,7 @@ index 6fd84389a858..4892e162c051 100644
          };
  
          [
-@@ -109,14 +137,11 @@ pub unsafe fn call_printk(
+@@ -109,14 +144,11 @@ pub unsafe fn call_printk(
  ) {
      // `_printk` does not seem to fail in any path.
      #[cfg(CONFIG_PRINTK)]
@@ -134,7 +137,7 @@ index 6fd84389a858..4892e162c051 100644
  }
  
  /// Prints a message via the kernel's [`_printk`] for the `CONT` level.
-@@ -128,15 +153,12 @@ pub unsafe fn call_printk(
+@@ -128,15 +160,12 @@ pub unsafe fn call_printk(
  #[cfg_attr(not(CONFIG_PRINTK), allow(unused_variables))]
  pub fn call_printk_cont(args: fmt::Arguments<'_>) {
      // `_printk` does not seem to fail in any path.
