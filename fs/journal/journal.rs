@@ -206,6 +206,7 @@ pub struct JournalBuf {
     pub key: BufLocked<JournalKey>,
 
     pub last_seq: BufLocked<u64>, /* copy of data->last_seq */
+    pub rewind_limit: BufLocked<u64>, /* the rewind limit its write carries */
 
     pub sectors: BufLocked<u32>, /* maximum size for current entry */
     pub disk_sectors: BufLocked<u32>, /* maximum size entry could have been, if

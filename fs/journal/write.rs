@@ -244,6 +244,9 @@ struct Closed {
     has_overwrites:             bool,
     sectors:                    u32,
     u64s_reserved:              u32,
+    /* a flush's rewind limit - on the buf too, for what's on disk once it's
+     * done: the journal's can advance while it's in flight */
+    rewind_limit:               u64,
 }
 
 /// What a write decided of its own as it allocated: its devices - the key's
@@ -910,9 +913,10 @@ fn complete_writes<'a>(j: &'a Journal, mut g: JournalGuard<'a>, pins: &PinsRead<
             }
 
             /* replicas refs need to be put first */
+            let rewind_limit = *g.get_of(&w.rewind_limit);
             let p = g.published();
             p.flushed_seq_ondisk.set(seq);
-            p.rewind_seq_ondisk.set(j.lock.rewind_seq.get());
+            p.rewind_seq_ondisk.set(rewind_limit);
         }
 
         if empty {
@@ -1025,7 +1029,7 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
         h.last_seq.set(0);
     } else {
         let mut r = JsetEntryRewindLimit::default();
-        r.seq.set(j.lock.rewind_seq.get().min(seq + 1));
+        r.seq.set(closed.rewind_limit);
         data.append_entries(|ew| ew.push_entry(0, 0, r).expect("rewind_limit_res's room"));
     }
 
@@ -1179,7 +1183,9 @@ fn write_take(w: &JournalBuf, seq: u64, _: &BufLockGuard<'_>) -> (Closed, JsetBu
         has_overwrites:             bits.has_overwrites(),
         sectors:                    *l.get_of(&w.sectors),
         u64s_reserved:              *l.get_of(&w.u64s_reserved),
+        rewind_limit:               w.journal().lock.rewind_seq.get().min(seq + 1),
     };
+    *l.get_mut_of(&w.rewind_limit) = closed.rewind_limit;
 
     (closed, w.write_take_buf(&mut l))
 }

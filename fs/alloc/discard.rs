@@ -684,7 +684,7 @@ fn do_discards(fs: &Fs) {
         let mut w = Worker::new(Scope::new(&g), s, false);
 
         // need_discard, by the journal seq each bucket was emptied at, up to
-        // what the journal's flushed and can no longer rewind past
+        // the rewind limit on disk - flushed, and can no longer be rewound past
         let mut iter = BtreeIter::new(&trans, Btree::need_discard, POS_MIN, BtreeIterFlags::empty());
         let mut ret = iter.for_each(&trans, |t, _, k| {
             let journal_seq = k.k.p.inode;
@@ -692,8 +692,7 @@ fn do_discards(fs: &Fs) {
             let bucket = u64_to_bucket(p.offset);
             let bucket_size = dev_bucket_size(fs, bucket.inode);
 
-            let j = &fs.journal;
-            if journal_seq >= j.lock.rewind_seq_ondisk.get().min(j.lock.flushed_seq_ondisk.get() + 1) {
+            if journal_seq >= fs.journal.lock.rewind_seq_ondisk.get() {
                 return Ok(LoopFlow::Break(()));
             }
 
