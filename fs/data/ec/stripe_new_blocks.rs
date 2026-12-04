@@ -215,30 +215,30 @@ fn will_not_allocate(fs: &Fs, req: &mut alloc_request, s: &Internal) -> bool {
     !coming
 }
 
-/// The parity it got moved down after its data blocks. Past its new pointers
-/// the key is zero: checksums are written at creation.
+/// Only data blocks are dropped - the parity's all there, see the caller -
+/// and the parity moved down after the data blocks it got. Past its new
+/// pointers the key is zero: checksums are written at creation.
 fn shrink_to_gotten(s: &mut Internal, nr_blocks: usize, nr_parity: usize) {
     let old_nr_data = nr_blocks - nr_parity;
-    let parity_gotten = s.blocks[old_nr_data..nr_blocks].iter().filter(|b| b.gotten()).count();
-    let new_nr_data = s.blocks.iter().filter(|b| b.gotten()).count() - parity_gotten;
-    let new_nr_blocks = new_nr_data + parity_gotten;
+    assert!(s.blocks[old_nr_data..nr_blocks].iter().all(Slot::gotten), "shrinking a new stripe short of parity");
+    let new_nr_data = s.blocks[..old_nr_data].iter().filter(|b| b.gotten()).count();
+    let new_nr_blocks = new_nr_data + nr_parity;
 
     // the data blocks it got are a prefix: the old stripe's, then new ones,
     // allocated lowest first
     assert!(s.blocks[new_nr_data..old_nr_data].iter().all(|b| matches!(b, Slot::Empty)),
             "shrinking a new stripe to {new_nr_data} data blocks, with a block past them");
 
-    for k in 0..parity_gotten {
+    for k in 0..nr_parity {
         s.blocks[new_nr_data + k] = core::mem::take(&mut s.blocks[old_nr_data + k]);
     }
     assert!(s.blocks[new_nr_blocks..].iter().all(|b| matches!(b, Slot::Empty)),
             "shrinking a new stripe to {new_nr_blocks} blocks, with a block past them");
 
     let v = s.new_stripe.stripe_mut();
-    v.block_ptrs_mut().copy_within(old_nr_data..old_nr_data + parity_gotten, new_nr_data);
+    v.block_ptrs_mut().copy_within(old_nr_data..nr_blocks, new_nr_data);
     v.block_ptrs_mut()[new_nr_blocks..].fill(ExtentPtr::from_bits(Align8U64(0)));
     v.nr_blocks = new_nr_blocks as u8;
-    v.nr_redundant = parity_gotten as u8;
 
     let mut devs = DevsList::default();
     for (b, p) in s.blocks.iter().zip(v.block_ptrs()) {
@@ -287,8 +287,11 @@ pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc
         .filter(|_| will_not_allocate(fs, req, s));
     if let Some(err) = full {
         let moving = s.blocks.iter().filter(|b| b.moving()).count();
-        // a data block at least, unless one's being moved - and two for a new
-        // stripe, or replication does better
+        // The new buckets: all the parity - it's allocated first, so a stripe
+        // short of it has none for its data blocks; every moving block's -
+        // data blocks fill lowest first, the old stripe's first; and a data
+        // block at least, unless one's being moved - and two for a new stripe,
+        // or replication does better
         let need = moving + nr_parity + usize::from(moving == 0) + usize::from(s.old_block_map().is_empty());
 
         if s.blocks.iter().filter_map(Slot::bucket).count() >= need {
