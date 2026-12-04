@@ -97,10 +97,10 @@ use crate::sb::counters::{Event, Sectors};
 use crate::sb::errors::{decompress_sb_err, SbErrorId};
 use crate::sb::members::{DevIoRef, DevReadRefKind};
 use crate::snapshots::subvolume::{for_each_in_subvolume_max, get_snapshot, SubvolInum};
-use crate::util::backref::BackRef;
 use crate::util::errno::Errno;
 use crate::util::place::Placed;
-use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
+use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
+use pin_init::{pin_data, pin_init, pinned_drop, stack_pin_init, PinInit};
 use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioInPlace, BioLend, Cloned, BioOwns, BioRange, BioSubmit,
                        BlkStatus, BvecMempool, Data, HasBio, Lent, Pages, Typed};
 use crate::util::gather::{Gather, Scope};
@@ -144,14 +144,29 @@ pub struct ReadErrs {
     pub msg:    Printbuf,
 }
 
-#[pin_data]
+/// Its reads hold refs on it, which its drop waits out: a read reports to it
+/// till it's done, whether its owner waited for the read or not.
+#[pin_data(PinnedDrop)]
 #[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct ReadErrReport {
     #[pin]
     #[init(crate::new_lock!(ReadErrs { errors: ReadErr::empty(), msg: Printbuf::new() }, "bch_read_err_report"))]
     pub errs: Locked<Mutex, ReadErrs>,
+    #[pin]
+    #[init(AtomicRef::new(()))]
+    reads: Placed<AtomicRef<()>, crate::at!(ReadErrReport.reads)>,
 }
+
+#[pinned_drop]
+impl PinnedDrop for ReadErrReport {
+    fn drop(self: Pin<&mut Self>) {
+        self.reads.stop();
+        self.reads.wait();
+    }
+}
+
+type ReadErrRef = RefGuard<Placed<AtomicRef<()>, crate::at!(ReadErrReport.reads)>>;
 
 /// A read, apart from its bio: what its fragments read of it, and report to
 /// it, while one of them may have the bio.
@@ -168,7 +183,7 @@ pub struct RbioHdr {
     pub subvol: u32,
     pub opts: InodeOpts,
 
-    pub err_report: Option<BackRef<ReadErrReport>>,
+    pub err_report: Option<ReadErrRef>,
 }
 
 /// B is what its bio owns: nothing, or a page cache extent's folios - read as
@@ -284,17 +299,17 @@ impl<B: BioOwns> Rbio<B> {
         Self::with(orig.start_time, orig.read_for, 0, InodeOpts::default(), None, bio)
     }
 
-    pub fn new<'a>(opts: InodeOpts, subvol: u32, err_report: Option<&'a ReadErrReport>,
+    pub fn new<'a>(opts: InodeOpts, subvol: u32, err_report: Option<&ReadErrReport>,
                    bio: impl PinInit<Bio<B>, BchError> + 'a) -> impl PinInit<Self, BchError> + 'a
     where
         B: 'a,
     {
-        let err_report = err_report.map(|r| unsafe { BackRef::new(r) });
+        let err_report = err_report.map(|r| r.reads.tryget().expect("a read error report, stopped only by its drop"));
         Self::with(local_clock(), ReadFor::BCH_READ_FOR_read, subvol, opts, err_report, bio)
     }
 
     fn with(start_time: u64, read_for: ReadFor, subvol: u32, opts: InodeOpts,
-            err_report: Option<BackRef<ReadErrReport>>, bio: impl PinInit<Bio<B>, BchError>)
+            err_report: Option<ReadErrRef>, bio: impl PinInit<Bio<B>, BchError>)
         -> impl PinInit<Self, BchError>
     {
         Self::init(RbioHdr {
