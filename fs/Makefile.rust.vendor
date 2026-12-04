@@ -237,8 +237,11 @@ $(VRD)/kernel.o: $(VENDOR)/kernel/lib.rs $(VRD)/build_error.o $(VRD)/bindings.o 
 	$(call if_changed_dep,bch_rlib)
 
 # The rust_helper_* C the kernel crate calls; helpers.c #includes helpers/*.c.
+# objtool, as kbuild's own C rule runs it: unless it's delayed to bcachefs.o,
+# nothing else lists the helpers' return sites, and each unpatched return
+# warns ("Unpatched return thunk in use") under UNRET/SRSO.
 quiet_cmd_bch_vr_helpers = CC [M]  $@
-      cmd_bch_vr_helpers = $(CC) $(c_flags) -I$(VENDOR)/include -c -o $@ $<
+      cmd_bch_vr_helpers = $(CC) $(c_flags) -I$(VENDOR)/include -c -o $@ $< $(cmd_objtool)
 $(VRD)/helpers.o: $(VENDOR)/helpers/helpers.c $(wildcard $(VENDOR)/helpers/*.c) FORCE
 	$(Q)mkdir -p $(@D)
 	$(call if_changed_dep,bch_vr_helpers)
