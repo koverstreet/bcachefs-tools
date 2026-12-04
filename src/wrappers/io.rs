@@ -66,8 +66,9 @@ pub fn write(
     let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {
         let mut state = state;
         let WriteState { op, wbio, .. } = &mut *state;
-        write::write(op, write::WriteBio::Bio(wbio), write::WriteFor::Tools, Resume::queue(Queue::system_dfl())).await;
-        op.error.map_or(Ok(WriteResult { sectors_delta: op.i_sectors_delta }), Err)
+        let written = write::write(op, write::WriteBio::Bio(wbio), write::WriteFor::Tools,
+                                   Resume::queue(Queue::system_dfl())).await;
+        written.ret.map(|()| WriteResult { sectors_delta: written.i_sectors_delta })
     }, waiter::Sync::current())?;
     wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a write's task, ended with what it wrote")
 }

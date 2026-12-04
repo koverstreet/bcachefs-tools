@@ -16,7 +16,7 @@ use crate::c;
 use crate::alloc::{buckets::ReservationFlags, write_point::WritePointSpecifier};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::durability::BkeyVDurability;
-use crate::data::write::{write, WriteBio, WriteFor, WriteOp, WriteFlags as w};
+use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written, WriteFlags as w};
 use crate::errcode::{Errcode, BchError};
 use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
@@ -171,26 +171,26 @@ fn dio_write_done<P: UserPage>(d: &mut Dio<P>) -> Result<usize, BchError> {
 }
 
 #[inline(always)]
-fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, op: &WriteOp) {
+fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, written: &Written) {
     let mapping = dio.fdm.mapping();
     let inode = mapping.inode();
 
-    dio.pos += u64::from(op.written) << 9;
-    dio.written += u64::from(op.written);
+    dio.pos += u64::from(written.sectors) << 9;
+    dio.written += u64::from(written.sectors);
 
     if dio.extending {
         inode.v.size_extend(dio.pos);
     }
 
-    if op.i_sectors_delta != 0 || dio.quota_res.sectors != 0 {
-        inode.i_sectors_acct_put(&mut dio.quota_res, op.i_sectors_delta);
+    if written.i_sectors_delta != 0 || dio.quota_res.sectors != 0 {
+        inode.i_sectors_acct_put(&mut dio.quota_res, written.i_sectors_delta);
     }
 
     dio.wbio.release();
 
-    if unlikely(op.error.is_some()) {
+    if let Err(e) = written.ret {
         inode.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true);
-        dio.error = op.error;
+        dio.error = Some(e);
     }
 }
 
@@ -286,13 +286,13 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
 
         task_io_account_write(d.wbio.range().len() as usize);
 
-        write(op, WriteBio::Bio(&mut d.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
-              Resume::queue(Queue::system_dfl()))
+        let written = write(op, WriteBio::Bio(&mut d.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
+                            Resume::queue(Queue::system_dfl()))
             .await;
 
-        dio_write_end(d, op);
+        dio_write_end(d, &written);
 
-        if likely(d.iter.get().count() == 0) || op.error.is_some() {
+        if likely(d.iter.get().count() == 0) || written.ret.is_err() {
             return Ok(());
         }
 

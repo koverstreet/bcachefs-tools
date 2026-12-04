@@ -358,8 +358,8 @@ fn write_prep_encoded_data(op: &mut Op, data: &mut BioRange<'_>, update: Option<
 
 pub(crate) struct Extent<'a> {
     pub data:     ExtentData<'a>,
-    /// Of the op's data, after it
-    pub more:     bool,
+    /// The write's last: its data all written - or failed, after it
+    pub end:      Option<Result<(), BchError>>,
     /// Its memory is - or may be - a mempool's reserve: the write mustn't
     /// ask for more till it's freed
     pub reserved: bool,
@@ -409,7 +409,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut Bio
                 };
                 let devs = init_append_extent(op, keys, wp, op.version, op.crc);
                 let reserved = reserved(&extent, &short);
-                return Ok(Extent { data: extent, more: false, reserved, devs });
+                return Ok(Extent { data: extent, end: Some(Ok(())), reserved, devs });
             }
             Err(e) => return Err(e),
             Ok(()) => {}
@@ -571,15 +571,13 @@ pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut Bio
             }
         }
     })();
-    let more = match ret {
-        Ok(()) => data.len() != 0,
+    let end = match ret {
+        Ok(()) if data.len() != 0 => None,
+        Ok(()) => Some(Ok(())),
         Err(e) if total_input == 0 => return Err(e),
         // keys appended for the pieces before it: those go out, and the write
         // ends there, failed - the rest not written, its extent left as it was
-        Err(e) => {
-            op.set_error(e);
-            false
-        }
+        Err(e) => Some(Err(e)),
     };
 
     let extent = match dst {
@@ -594,5 +592,5 @@ pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut Bio
     };
     let reserved = reserved(&extent, &short);
     let devs = devs.expect("a write with no key");
-    Ok(Extent { data: extent, more, reserved, devs })
+    Ok(Extent { data: extent, end, reserved, devs })
 }

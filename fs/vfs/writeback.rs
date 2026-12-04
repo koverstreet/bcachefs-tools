@@ -14,7 +14,7 @@ use crate::opts::InodeOpts;
 use crate::util::time_stats::TimeStat;
 use crate::vfs::inode::InodeInfoFlag;
 use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
-use crate::data::write::{write, WriteBio, WriteFor, WriteOp, WriteFlags as w};
+use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::posix::inode_opts;
@@ -40,6 +40,8 @@ use pin_init::{pin_data, pin_init};
 struct Io {
     mapping: Mapping,
     op:      WriteOp,
+    /* its folios' dirty sectors, in i_sectors already: off what its write adds */
+    i_sectors_delta: i64,
     #[pin]
     wbio:    Bio<Holds<Writeback>>,
 }
@@ -101,11 +103,12 @@ fn folios_clear_replicas(io: &Io, f: impl Fn(&Folio)) {
     }
 }
 
-fn writepage_io_done(io: &mut Io) {
+fn writepage_io_done(io: &mut Io, written: Written) {
     let mapping = io.mapping;
     let inode = mapping.inode();
+    let i_sectors_delta = io.i_sectors_delta + written.i_sectors_delta;
 
-    if io.op.error.is_some() {
+    if written.ret.is_err() {
         inode.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true);
 
         folios_clear_replicas(io, |folio| {
@@ -113,7 +116,7 @@ fn writepage_io_done(io: &mut Io) {
         });
     }
 
-    if io.op.has(w::wrote_data_inline) {
+    if written.inline {
         folios_clear_replicas(io, |_| {});
     }
 
@@ -121,7 +124,7 @@ fn writepage_io_done(io: &mut Io) {
      * racing with fallocate can cause us to add fewer sectors than
      * expected - but we shouldn't add more sectors than expected:
      */
-    crate::warn_on_once!(io.op.i_sectors_delta > 0);
+    crate::warn_on_once!(i_sectors_delta > 0);
 
     /*
      * (error (due to going RO) halfway through a page can screw that up
@@ -134,7 +137,7 @@ fn writepage_io_done(io: &mut Io) {
      * The writeback flag is effectively our ref on the inode -
      * fixup i_blocks before calling folio_end_writeback:
      */
-    inode.i_sectors_acct(None, io.op.i_sectors_delta);
+    inode.i_sectors_acct(None, i_sectors_delta);
 
     io.wbio.release();
 }
@@ -144,10 +147,10 @@ async fn writepage_task<'h>(io: Pin<&'h mut Io>) {
     let io = io.get_mut();
     let mapping = io.mapping;
     let inode = mapping.inode();
-    write(&mut io.op, WriteBio::Bio(&mut io.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
-          Resume::queue(Queue::system_dfl()))
+    let written = write(&mut io.op, WriteBio::Bio(&mut io.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
+                        Resume::queue(Queue::system_dfl()))
         .await;
-    writepage_io_done(io);
+    writepage_io_done(io, written);
 }
 
 fn writepage_do_io(w: &mut WritepageState) {
@@ -169,6 +172,7 @@ fn writepage_io_alloc(fs: &Fs, wbc: &Wbc, w: &mut WritepageState, mapping: Mappi
         pin_init!(Io {
             mapping,
             op   <- WriteOp::init(fs, opts),
+            i_sectors_delta: 0,
             wbio <- b.init::<BchError, _>(),
         }? BchError)
     }).expect("a writepage io's box: its pool waits for an element, and an op's init can't fail");
@@ -328,7 +332,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
             .expect("a writepage io's bvecs: room for BIO_MAX_VECS, and bio_full() checked");
 
         io.op.res.sectors.set(io.op.res.sectors.get() + reserved_sectors);
-        io.op.i_sectors_delta -= i64::from(dirty_sectors);
+        io.i_sectors_delta -= i64::from(dirty_sectors);
         io.op.new_i_size = i_size;
 
         offset += sectors;
