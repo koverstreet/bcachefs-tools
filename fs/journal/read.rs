@@ -1180,6 +1180,14 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
             fs.log().err(message!("journal rewind: flush entry at seq {} not found", range.to));
             return fs.throw(Errcode::EINVAL_journal_rewind_before_discard);
         };
+        // a bucket emptied in noflush entries is discarded without waiting
+        // on a flush: a rewind into them would reach freed data
+        if p.j.no_flush() {
+            fs.log().err(message!(
+                "journal rewind: entry at seq {} isn't a flush entry, and a rewind can only go to one",
+                range.to));
+            return fs.throw(Errcode::EINVAL_journal_rewind_not_flush);
+        }
 
         need_from = need_from.min(p.j.last_seq.get());
     }
