@@ -22,19 +22,19 @@ use crate::c;
 use crate::opts::InodeOpts;
 use crate::os::kernel::{READ, WRITE};
 use crate::errcode::{Errcode, BchError};
-use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo};
+use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo, MovingRef};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{read_err_benign, DataUpdate, DataUpdateOpts,
     DataUpdateType};
-use crate::data::update_task::{self, Body};
-use crate::util::task::{requeue, Resume, Spawn};
+use crate::data::update_task::{self, Body, UpdateBody};
+use crate::util::task::{requeue, Resume};
 use crate::util::turns::Turn;
 use crate::data::read::{read_update, Rbio, ReadDone};
 use crate::os::bio::Cloned;
 use pin_init::stack_try_pin_init;
 use core::sync::atomic::Ordering::Relaxed;
-use cstruct_macros::args_stored_once;
+use cstruct_macros::in_place;
 
 /// Counts the read's errors in the update's stats. For a scrub, a poisoned
 /// extent is data already lost even if it reads back clean, as moving it gives
@@ -62,9 +62,9 @@ fn read_error_stats(u: &DataUpdate, read: &ReadDone, saw_error: bool, size: u32)
 /// and passes @done. @bucket is the update's ref on the moves off the bucket
 /// it's moving data off, until it's done. A journal scrub's update puts what
 /// it finds bad to @found. @runq is the context's run queue.
-#[args_stored_once]
-async fn run(mut u: Body<'_>, mut io: MovingIo, turn: Turn<'_>, done: Turn<'_>, bucket: Option<BucketMove>,
-             found: Option<BadRef>, runq: Resume<'_>) {
+#[in_place(MoveFut)]
+async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'h>, bucket: Option<BucketMove>,
+                 found: Option<BadRef>, runq: Resume<'h>) {
     let (read, saw_error) = {
         let d = &*u;
         stack_try_pin_init!(let rbio: Rbio<Cloned<'_>> = d.read_rbio());
@@ -119,6 +119,26 @@ async fn run(mut u: Body<'_>, mut io: MovingIo, turn: Turn<'_>, done: Turn<'_>, 
     drop(bucket);
 }
 
+/// A move's update's body, but for what it borrows from its moving context:
+/// its turns, issued as it starts, and its run queue.
+struct Move {
+    io:     MovingIo,
+    bucket: Option<BucketMove>,
+    found:  Option<BadRef>,
+}
+
+impl UpdateBody<MovingRef> for Move {
+    type Fut<'h> = MoveFut<'h>;
+
+    // Inlined, so the future - 16K - is made in its box: called, it's made on
+    // move_extent()'s stack and copied, and that frame alone is past 16K
+    #[inline(always)]
+    fn make<'h>(self, m: &'h MovingRef, u: Body<'h>) -> MoveFut<'h> {
+        let (turn, done) = m.update_issue();
+        run(u, self.io, turn, done, self.bucket, self.found, Resume::run_queue(m.runq()))
+    }
+}
+
 /// Starts moving extent @k: its task, which issues the read - or nothing, if
 /// there's nothing to read.
 pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket: Option<&BucketMoves>,
@@ -129,24 +149,18 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
     t.allocate_dropping_locks(|| moving.updates_reserve().map_err(|_| t.fs().err(Errcode::ENOMEM_move_updates_reserve)))
         .map_err(|e| if e.matches(c::ENOMEM) { t.fs().err(Errcode::ENOMEM_move_extent) } else { e })?;
 
-    // SAFETY: flush_all() waits for every task before the context goes
-    let task = unsafe {
-        update_task::spawn(t, Spawn::Run(moving.runq()), t.fs().tasks(), Errcode::ENOMEM_move_extent)
-    }?;
+    let task = update_task::spawn(t, moving, Errcode::ENOMEM_move_extent)?;
     // On error init() has cleaned up, and the task is dropped unstarted
     let u = match task.init(t, Some(iter), Some(moving), moving.write_point(), io_opts, *data_opts, btree, k) {
         Ok(u) => u,
         Err(e) if e.matches(Errcode::data_update_done) => return Ok(()),
         Err(e) => return Err(e),
     };
-    let (turn, done) = moving.update_issue();
-
     let size = BkeySC::from(u.index.k.as_ref()).k.size;
     let io = moving.io_start(READ, size);
     let bucket = bucket.map(BucketMoves::get_pinned);
-    let runq = Resume::run_queue(moving.runq());
 
-    u.start(|b| run(b, io, turn, done, bucket, found, runq));
+    u.start(t.fs().tasks(), Move { io, bucket, found });
 
     moving.stats().keys_moved.fetch_add(1, Relaxed);
     moving.stats().sectors_moved.fetch_add(size.into(), Relaxed);

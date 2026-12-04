@@ -31,7 +31,7 @@ use crate::btree::{bkey::BkeySC, iter::{BtreeIter, TransAttempt}};
 use crate::c;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::opts::InodeOpts;
-use crate::data::moving::Moving;
+use crate::data::moving::{Moving, MovingRef};
 use crate::data::read::ReadDone;
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{Held, DataUpdate, DataUpdateOpts};
@@ -83,46 +83,34 @@ impl Update {
     }
 }
 
-type Slot<'q, F> = TaskSlot<'q, Update, F, Global, Exclusive>;
-
-/// How an update's task has its queue: the spawner's, which it says outlives
-/// the task - spawn()'s - or, a promote's, promote_wq in the filesystem its
-/// InFlight's write ref keeps - spawn_held()'s - the InFlight its task's box
-/// holds.
-pub struct Borrowed<'q> {
-    at:    Spawn<'q, 'static>,
-    tasks: &'q TaskList,
-}
+type Slot<F> = TaskSlot<'static, Update, F, Global, Exclusive>;
 
 /// The update's box, its home not made: allocated in @t's attempt, its locks
 /// dropped if it has to wait - which init() mustn't, so it's apart. Out of
 /// memory is reported as @enomem.
-fn alloc<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
-    -> Result<UninitSlot<'q, Update, F>, BchError>
+fn alloc<F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
+    -> Result<UninitSlot<'static, Update, F>, BchError>
 {
     let fs = t.fs();
     t.allocate_dropping_locks(|| Ok(UninitSlot::new(Global)?))
         .map_err(|e| if e.matches(c::ENOMEM) { fs.err(enomem) } else { e })
 }
 
-/// Makes the update's box, its task to run on @at. Out of memory is reported
-/// as @enomem.
-///
-/// # Safety
-/// @at, and what the body borrows, outlive the task; the body keeps its Body
-/// only in the future it makes.
-pub unsafe fn spawn<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, at: Spawn<'q, 'static>, tasks: &'q TaskList,
-                                          enomem: Errcode) -> Result<Spawned<'q, F>, BchError> {
+/// Makes the update's box, its task to run on @moving's run queue, holding a
+/// ref on it that its drop waits out. Out of memory is reported as @enomem.
+pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &Moving<'_>, enomem: Errcode)
+    -> Result<Spawned<F, MovingRef>, BchError>
+{
     let fs = t.fs();
     // live, not tryget(): copygc moves while going read-only waits for writes
     let write = fs.require(fs.writes.tryget_live(), Errcode::erofs_no_writes_data_write)?;
-    Ok(Spawned { slot: alloc(t, enomem)?, on: Borrowed { at, tasks }, write })
+    Ok(Spawned { slot: alloc(t, enomem)?, on: moving.get(), write })
 }
 
 /// spawn(), for a promote: on promote_wq, in the filesystem @in_flight's write
 /// ref keeps - which its task's box holds till it's done.
 pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: InFlight, enomem: Errcode)
-    -> Result<Spawned<'static, F, InFlight>, BchError>
+    -> Result<Spawned<F, InFlight>, BchError>
 {
     let write = in_flight.write_ref();
     Ok(Spawned { slot: alloc(t, enomem)?, on: in_flight, write })
@@ -131,20 +119,20 @@ pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: 
 /// An update's box, its update not made yet, nor its task: freed a grace
 /// period after it's done - the async object list's walk may still be
 /// reading it.
-pub struct Spawned<'q, F: Future, K = Borrowed<'q>> {
-    slot:    UninitSlot<'q, Update, F>,
+pub struct Spawned<F: Future, K> {
+    slot:    UninitSlot<'static, Update, F>,
     on:      K,
     /// The update's op's
     write:   WriteRef,
 }
 
-impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
+impl<F: Future + Send, K> Spawned<F, K> {
     /// The update made in its box, by DataUpdate::init(), and readied for its
     /// read: listed. On error the box is dropped.
     #[allow(clippy::too_many_arguments)]
     pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                 wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
-                btree: Btree, k: BkeySC<'_>) -> Result<Ready<'q, F, K>, BchError> {
+                btree: Btree, k: BkeySC<'_>) -> Result<Ready<F, K>, BchError> {
         let Spawned { slot, on, write } = self;
         let mut held = None;
         let to = &mut held;
@@ -160,20 +148,10 @@ impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
 }
 
 /// An update that's set up, its box's task not made yet: the spawner makes it.
-pub struct Ready<'q, F, K = Borrowed<'q>> {
-    slot: Slot<'q, F>,
+pub struct Ready<F, K> {
+    slot: Slot<F>,
     on:   K,
     held: Held,
-}
-
-impl<'q, F: Future<Output = ()> + Send> Ready<'q, F> {
-    /// The task, its future made by @body from the update's Body, started:
-    /// its body reads.
-    pub fn start(self, body: impl FnOnce(Body<'q>) -> F) {
-        let Ready { slot, on: Borrowed { at, tasks }, held } = self;
-        // SAFETY: spawn()'s: its queue, and what the body borrows, outlive it
-        unsafe { slot.start_unchecked(at, tasks, move |up| body(Body { up, held })) };
-    }
 }
 
 /// What makes an update's task's future from its Body and what the task's box
@@ -200,7 +178,16 @@ impl<R, B: UpdateBody<R>> MakeTask<Update, R> for Start<B> {
     }
 }
 
-impl<F: Future + Send> Ready<'static, F, InFlight> {
+impl<F: Future<Output = ()> + Send + 'static> Ready<F, MovingRef> {
+    /// The task, its future made by @body, started on its moving context's
+    /// run queue, on @tasks: its body reads.
+    pub(crate) fn start<B: UpdateBody<MovingRef, Fut<'static> = F>>(self, tasks: &TaskList, body: B) {
+        let Ready { slot, on, held } = self;
+        slot.start_held(on, |m| Spawn::Run(m.runq()), tasks, Start { body, held })
+    }
+}
+
+impl<F: Future + Send> Ready<F, InFlight> {
     /// The task, to have its future made by @body, for a read another does
     /// into its buffer - a promote's - to start.
     pub fn awaiting_read<B: UpdateBody<InFlight, Fut<'static> = F>>(self, body: B) -> AwaitingRead<B> {
@@ -209,7 +196,7 @@ impl<F: Future + Send> Ready<'static, F, InFlight> {
     }
 }
 
-impl<F: Future + Send, K> Deref for Ready<'_, F, K> {
+impl<F: Future + Send, K> Deref for Ready<F, K> {
     type Target = DataUpdate;
 
     fn deref(&self) -> &DataUpdate {
@@ -217,7 +204,7 @@ impl<F: Future + Send, K> Deref for Ready<'_, F, K> {
     }
 }
 
-impl<F: Future + Send, K> DerefMut for Ready<'_, F, K> {
+impl<F: Future + Send, K> DerefMut for Ready<F, K> {
     fn deref_mut(&mut self) -> &mut DataUpdate {
         self.slot.home().data_mut()
     }
@@ -227,7 +214,7 @@ impl<F: Future + Send, K> DerefMut for Ready<'_, F, K> {
 /// only with what the read came to, which the body takes with Body::read().
 /// Dropped unstarted, the update is never exit()ed.
 pub struct AwaitingRead<B: UpdateBody<InFlight>> {
-    slot: Slot<'static, B::Fut<'static>>,
+    slot: Slot<B::Fut<'static>>,
     on:   InFlight,
     held: Held,
     body: B,

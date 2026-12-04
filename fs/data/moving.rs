@@ -162,9 +162,9 @@ pub struct IoMark(u64);
  * Moves (Moving::move_extent()) and stripe repairs (ec/repair.rs)
  * both account through these counters.
  *
- * Lifetime: every in-flight IO holds a ref on in_flight.
- * Moving::flush_all() waits for the counters to drain, and MovingCtxt's
- * drop asserts they have, then waits in_flight's refs out.
+ * Lifetime: every in-flight IO, and every update's task, holds a ref on
+ * in_flight. Moving::flush_all() waits for the counters to drain, and
+ * MovingCtxt's drop asserts they have, then waits in_flight's refs out.
  */
 #[pin_data]
 pub struct Moving<'a> {
@@ -182,8 +182,8 @@ pub struct Moving<'a> {
 #[pin_data]
 #[derive(Init)]
 #[init_args(runq: MaybeRcuAlloc<RunQueue>)]
-struct MovingShared {
-    /* A ref each for what's in flight - MovingIo's - which drop waits out */
+pub(crate) struct MovingShared {
+    /* A MovingRef each for what's in flight, which drop waits out */
     #[pin]
     #[init(AtomicRef::new(()))]
     in_flight:      Placed<AtomicRef<()>, crate::at!(MovingShared.in_flight)>,
@@ -222,7 +222,7 @@ pub struct MovingCtxt<'a>(MaybeRcuAlloc<Moving<'a>>);
 #[must_use = "the IO is done as soon as it's dropped"]
 pub struct MovingIo {
     /// Put after its Drop: once it's put, the context may be gone
-    ctxt:    RefGuard<Placed<AtomicRef<()>, crate::at!(MovingShared.in_flight)>>,
+    ctxt:    MovingRef,
     counted: Option<IoCount>,
 }
 
@@ -273,7 +273,20 @@ impl Drop for MovingIo {
     }
 }
 
+/// A ref on a moving context: what's in flight in it holds one - its IO, its
+/// updates' tasks - and its drop waits them out.
+pub(crate) type MovingRef = RefGuard<Placed<AtomicRef<()>, crate::at!(MovingShared.in_flight)>>;
+
 impl MovingShared {
+    /// An update issued: its turn to write, and its turn to pass when it's done.
+    pub(crate) fn update_issue(&self) -> (Turn<'_>, Turn<'_>) {
+        (self.turns.take(), self.done.take())
+    }
+
+    pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
+        self.runq.as_pin()
+    }
+
     fn wake(&self) {
         self.runq.as_pin().events().wake()
     }
@@ -312,10 +325,14 @@ impl<'a> Moving<'a> {
     /// A READ or WRITE, @rw, of @sectors, in flight in this context until the
     /// MovingIo's dropped.
     pub fn io_start(&self, rw: usize, sectors: u32) -> MovingIo {
-        let ctxt = self.shared.in_flight.tryget().expect("a moving context's in_flight, stopped only by its drop");
-        let mut io = MovingIo { ctxt, counted: None };
+        let mut io = MovingIo { ctxt: self.get(), counted: None };
         io.start(rw, sectors);
         io
+    }
+
+    /// A ref on it, for what's in flight in it.
+    pub(crate) fn get(&self) -> MovingRef {
+        self.shared.in_flight.tryget().expect("a moving context's in_flight, stopped only by its drop")
     }
 
     pub fn trans(&self) -> &TransGuard<'a> {
@@ -354,11 +371,6 @@ impl<'a> Moving<'a> {
     pub(crate) fn updates_reserve(&self) -> Result<(), AllocError> {
         self.shared.turns.reserve()?;
         self.shared.done.reserve()
-    }
-
-    /// An update issued: its turn to write, and its turn to pass when it's done.
-    pub(crate) fn update_issue(&self) -> (Turn<'_>, Turn<'_>) {
-        (self.shared.turns.take(), self.shared.done.take())
     }
 
     /// No update in flight.
@@ -440,7 +452,7 @@ impl<'a> Moving<'a> {
     }
 
     pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
-        self.shared.runq.as_pin()
+        self.shared.runq()
     }
 
     pub fn io_mark(&self) -> IoMark {
