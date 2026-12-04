@@ -26,16 +26,15 @@ fn push_whiteout(b: &mut LockedNode<'_, BtreeNode, Write>, pos: Bpos) {
     assert!(b.keys_u64s_remaining(b.contents()) >= BKEY_U64S, "no room in a node for a whiteout");
     ebug_assert!(!b.flags.just_written());
 
-    let mut k = b.contents().pack_pos_or_unpacked(pos).into_padded();
-    let (buf, at) = k.as_buf_mut();
-    let k = &mut buf[usize::from(at)..];
-    let p = BkeyP::from_slice_mut(k).expect("a key just packed");
-    p.set_needs_whiteout(true);
-    let u64s = p.u64s();
+    let k = b.contents().pack_pos_or_unpacked(pos);
+    let k = k.key().as_slice();
+    let u64s = k.len();
 
     b.whiteout_u64s.set(b.whiteout_u64s.get() + u64s as u16);
     let at = b.unwritten_whiteouts().start;
-    b.contents_mut().bufs.data_mut()[at..at + u64s].copy_from_slice(&k[..u64s]);
+    let w = &mut b.contents_mut().bufs.data_mut()[at..at + u64s];
+    w.copy_from_slice(k);
+    BkeyP::from_slice_mut(w).expect("a whiteout just packed").set_needs_whiteout(true);
 }
 
 /// The key an insert overwrites, marked deleted - if there was one.

@@ -8,14 +8,13 @@ use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, A
 use crate::btree::node::keys::{key_at, BsetTree, BsetTreeMut, Keys, LastBsetMut};
 use crate::btree::node::{check_lookups, BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
-use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyFormat, BkeyPacked, Bpos, Bset, BtreeNodeEntry};
+use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyFormat, Bpos, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
 use crate::os::kernel::{likely, random_u64};
 use crate::prt;
 use crate::types::Le64;
 use crate::util::log::Log;
-use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes,
-    plain_bytes_mut, Head};
+use crate::util::vstructs::{plain_bytes_mut, Head};
 use crate::util::{Msg, Printbuf};
 use cstruct_macros::{stable_enum, MaybeZeroable};
 /*
@@ -225,7 +224,7 @@ impl BsetTreeEntry {
 
     /// Its first key's offset in the node.
     pub fn first_offset(&self) -> u16 {
-        let first = self.data_offset as usize + offset_of!(Head<Bset>, _data) / size_of::<u64>();
+        let first = self.data_offset as usize + offset_of!(Head<Bset>, start) / size_of::<u64>();
 
         invariant!(first <= u16::MAX as usize);
         u16::try_from(first).unwrap_or_else(|_| crate::invariant_failed("a bset past the last offset"))
@@ -592,20 +591,18 @@ impl BsetTreeMut<'_> {
 impl LastBsetMut<'_> {
     pub fn bset_insert(&mut self, where_: u16, insert: &BkeyI, clobber_u64s: u16) {
         let insert_p: &BkeyP = insert.into();
-        let mut packed = ::pin_init::zeroed::<BkeyPacked>();
 
         self.as_ref().bset_verify_rw_aux_tree();
         self.as_keys().verify_insert_pos(where_, insert_p, clobber_u64s);
 
         let s = &mut **self;
         let f = &s.contents.format;
-        let words = cast_plain_slice_mut(plain_bytes_mut(&mut packed)).expect("a bkey_packed is whole u64s");
-        let (src_u64s, src_key): (u16, &[u64]) = if f.pack_key(words, &insert.k) {
-            let key: &[u64] = cast_plain_slice(plain_bytes(&packed)).expect("a bkey_packed is whole u64s");
-            (packed.u64s as u16, &key[..f.key_u64s as usize])
-        } else {
-            (insert.k.u64s as u16, &insert_p.as_slice()[..BKEY_U64S])
+        let (packed, val) = (f.pack_key(&insert.k), insert_p.val(f));
+        let src_key = match &packed {
+            Some(k) => k.as_slice(),
+            None    => &insert_p.as_slice()[..BKEY_U64S],
         };
+        let src_u64s = (src_key.len() + val.len()) as u16;
 
         let (w, clobber, u64s) = (where_ as usize, clobber_u64s as usize, src_u64s as usize);
 
@@ -619,7 +616,8 @@ impl LastBsetMut<'_> {
         }
 
         s.buf[w..w + src_key.len()].copy_from_slice(src_key);
-        s.buf[w + src_key.len()..w + u64s].copy_from_slice(insert_p.val(&s.contents.format));
+        s.buf[w + src_key.len()..w + u64s].copy_from_slice(val);
+        BkeyP::from_slice_mut(&mut s.buf[w..w + u64s]).expect("a key just inserted").set_u64s(u64s);
 
         if !insert.k.key_type().is_deleted() {
             s.contents.nr.account_key_add(s.set, key_at(s.buf, where_));

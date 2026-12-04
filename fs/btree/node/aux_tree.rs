@@ -8,7 +8,7 @@ use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL
 use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, BsetTree, BsetTreeMut, Keys, LastBsetMut};
 use crate::btree::node::{check_lookups, NodeMeta};
 use crate::data_structures::eytzinger::Eytzinger1;
-use crate::format::{BkeyPacked, Bpos, KEY_PACKED_BITS_START};
+use crate::format::{Bkey, Bpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
 use crate::types::{L1_CACHE_BYTES, SMP_CACHE_BYTES};
 use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes, plain_bytes_mut,
@@ -299,13 +299,13 @@ fn bkey_mantissa(buf: &[u64], k: u16, f: &BkeyFloat) -> u16 {
     bkey_mantissa_shift(read_u64(plain_bytes(buf), at), f)
 }
 
-/// The 8 bytes from a u8 exponent's byte are within a BkeyPacked, so the
-/// search key's mantissa is read without a bounds check.
-const _: () = assert!((u8::MAX >> 3) as usize + size_of::<u64>() <= size_of::<BkeyPacked>());
+/// The 8 bytes from a u8 exponent's byte are within a Bkey's, so the search
+/// key's mantissa is read without a bounds check.
+const _: () = assert!((u8::MAX >> 3) as usize + size_of::<u64>() <= size_of::<Bkey>());
 
 /// Of the search key, packed onto the stack.
-fn bkey_mantissa_search(k: &BkeyPacked, f: &BkeyFloat) -> u16 {
-    bkey_mantissa_shift(read_u64(plain_bytes(k), (f.exponent >> 3) as usize), f)
+fn bkey_mantissa_search(k: &PackedPos, f: &BkeyFloat) -> u16 {
+    bkey_mantissa_shift(read_u64(k.key_bytes(), (f.exponent >> 3) as usize), f)
 }
 
 impl BsetTreeMut<'_> {
@@ -657,7 +657,7 @@ impl BsetTree<'_> {
             n = n * 2 + 'dir: {
                 if likely(f.exponent < BFLOAT_FAILED) {
                     let l = f.mantissa;
-                    let r = bkey_mantissa_search(packed_search.packed(), f);
+                    let r = bkey_mantissa_search(packed_search, f);
 
                     if likely(l != r) || !bkey_mantissa_bits_dropped(b, f) {
                         break 'dir (l < r) as usize;

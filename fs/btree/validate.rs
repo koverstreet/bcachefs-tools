@@ -16,7 +16,7 @@ use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyType, Bpos, Bset, Btree, KEY_
 use crate::fs::{Dev, Fs};
 use crate::init::{error::{id, BkeyValidate}, passes::RecoveryPass};
 use crate::sb::{errors::{FsckFlags, SbErrorId}, members_format::MemberErrorType};
-use crate::util::{vstructs::{Head, Unvalidated}, Printbuf, ToText};
+use crate::util::{vstructs::{Head, Unvalidated, VStructError}, Printbuf, ToText};
 use crate::{bkey_fsck_err_on, prt};
 
 /// Which way a node is going: on read, the device it's read from, what's
@@ -451,19 +451,23 @@ enum KeyAction {
 fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unvalidated>,
                   at: usize, prev: Option<&Bkey>) -> Result<KeyAction, BchError> {
     let (fs, contents) = (v.fs, ks.contents);
-    let h = i.key_header(at).expect("a key's first word, before the end of its bset");
-    let (u64s, format, key_u64s) = (h.u64s(), h.format(), h.key_u64s(&contents.format));
     let here = ErrAt::key(i, ks.keys_at + at);
+    /* u64s 0: Short - no key to read a format from */
+    let (u64s, valid, key_u64s) = match i.key(at) {
+        Ok(k) => {
+            if btree_err_on!(v, k.format() as u32 > KEY_FORMAT_CURRENT,
+                             FsckFlags::CAN_FIX,
+                             here,
+                             id::btree_node_bkey_bad_format,
+                             "invalid bkey format {}", k.format())? {
+                return Ok(KeyAction::Drop(k.u64s()));
+            }
+            (k.u64s(), k.u64s_valid(&contents.format), k.key_u64s(&contents.format))
+        }
+        Err(_) => (0, false, contents.format.key_u64s as usize),
+    };
 
-    if btree_err_on!(v, format as u32 > KEY_FORMAT_CURRENT,
-                     FsckFlags::CAN_FIX,
-                     here,
-                     id::btree_node_bkey_bad_format,
-                     "invalid bkey format {}", format)? {
-        return Ok(KeyAction::Drop(u64s));
-    }
-
-    if btree_err_on!(v, !h.u64s_valid(&contents.format),
+    if btree_err_on!(v, !valid,
                      FsckFlags::CAN_FIX,
                      here,
                      id::btree_node_bkey_bad_u64s,
@@ -554,8 +558,8 @@ pub fn validate_bset_keys<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, cont
     };
     let (mut at, mut prev) = (0, None);
 
-    while let Some(h) = i.key_header(at) {
-        if btree_err_on!(v, at + h.u64s() * 8 > i.u64s() * 8,
+    while at < i.u64s() * 8 {
+        if btree_err_on!(v, matches!(i.key(at), Err(VStructError::Overrun { .. })),
                          FsckFlags::CAN_FIX,
                          ErrAt::key(i, ks.keys_at + at),
                          id::btree_node_bkey_past_bset_end,

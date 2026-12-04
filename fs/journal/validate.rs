@@ -7,8 +7,8 @@ use crate::btree::bkey::{bkey_val_to_text, bkey_validate, AnyKey, AnyKeySC, Bkey
 use crate::btree::compat::bkey_compat;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{jset_entry_btree_keys, jset_entry_btree_root, jset_entry_log_bkey,
-    jset_entry_overwrite, jset_entry_write_buffer_keys, BTREE_MAX_DEPTH, BkeyFormatBits,
-    BkeyPacked, Btree, DataType, FsUsageType, Jset, JsetEntry, JsetEntryBlacklist,
+    jset_entry_overwrite, jset_entry_write_buffer_keys, BTREE_MAX_DEPTH, Bkey, BkeyFormatBits,
+    Btree, DataType, FsUsageType, Jset, JsetEntry, JsetEntryBlacklist,
     JsetEntryBlacklistV2, JsetEntryClock, JsetEntryDataUsage, JsetEntryDataUsageWhole,
     JsetEntryDatetime, JsetEntryDevUsage, JsetEntryLog, JsetEntryPrioPtrs, JsetEntryRewind,
     JsetEntryRewindLimit, JsetEntryType, JsetEntryUsage, JsetEntry_by_tag, JsetEntry_match,
@@ -211,7 +211,7 @@ fn journal_validate_key(ctx: &Ctx<'_>, e: &mut [u8], at: usize) -> Result<Key, B
     }
 
     let bytes = u64s * 8;
-    let format = BkeyFormatBits::from_bits(e[at + offset_of!(BkeyPacked, format_bits)]).format();
+    let format = BkeyFormatBits::from_bits(e[at + offset_of!(Bkey, format_bits)]).format();
     if journal_entry_err_on!(ctx, format != KEY_FORMAT_CURRENT as u8,
                              journal_entry_bkey_bad_format, "bad format {}", format) {
         return drop(e, bytes);

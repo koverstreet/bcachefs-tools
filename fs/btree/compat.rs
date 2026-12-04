@@ -11,10 +11,9 @@
 //! Every transform is of metadata not yet validated: the key-level entry
 //! points, ->swab and ->compat, take Unvalidated keys.
 
-use core::mem::offset_of;
 use crate::btree::bkey::{prelude::BkeyVMut, AnyKey, AnyKeyS, BKEY_FORMAT_CURRENT, BkeyP};
 use crate::btree::node::NodeMeta;
-use crate::format::{Bkey, BkeyFormat, BkeyPacked, Bpos, Btree, MetadataVersion};
+use crate::format::{Bkey, BkeyFormat, Bpos, Btree, MetadataVersion};
 use crate::fs::Fs;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
 
@@ -28,7 +27,7 @@ impl Bpos {
 }
 
 fn bkey_swab_key(f: &BkeyFormat, k: &mut BkeyP<Unvalidated>) {
-    k.as_bytes_mut()[offset_of!(BkeyPacked, key_start)..f.key_u64s as usize * size_of::<u64>()].reverse();
+    k.as_bytes_mut()[BkeyP::<Unvalidated>::KEY_START..f.key_u64s as usize * size_of::<u64>()].reverse();
 }
 
 /// @k, in node @b of @btree that @version on a machine @big_endian or not

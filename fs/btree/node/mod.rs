@@ -11,7 +11,7 @@ use core::marker::{PhantomData, PhantomPinned};
 use core::mem::offset_of;
 use core::ops::{ControlFlow, Deref, DerefMut, Range};
 use core::ptr;
-use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyPHead, BkeySC, BkeyV, POS_MIN,
+use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, POS_MIN,
     SPOS_MAX};
 use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCacheLockAt,
     BtreeNodeCacheState, NodeBufs};
@@ -30,7 +30,7 @@ use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy};
 use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, Printbuf, ToText};
-use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head};
+use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head, State};
 use cstruct_macros::{stable_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
 
@@ -106,7 +106,7 @@ pub struct BtreeNrKeys {
 }
 
 impl BtreeNrKeys {
-    fn account_key(&mut self, set: usize, k: &BkeyPHead, sign: i16) {
+    fn account_key(&mut self, set: usize, k: &BkeyP<impl State>, sign: i16) {
         let u64s = k.u64s() as i16 * sign;
 
         self.live_u64s = self.live_u64s.wrapping_add_signed(u64s);
@@ -118,11 +118,11 @@ impl BtreeNrKeys {
         }
     }
 
-    pub fn account_key_add(&mut self, set: usize, k: &BkeyPHead) {
+    pub fn account_key_add(&mut self, set: usize, k: &BkeyP<impl State>) {
         self.account_key(set, k, 1)
     }
 
-    pub fn account_key_drop(&mut self, set: usize, k: &BkeyPHead) {
+    pub fn account_key_drop(&mut self, set: usize, k: &BkeyP<impl State>) {
         self.account_key(set, k, -1)
     }
 
@@ -640,7 +640,7 @@ impl BtreeNode {
         let t = contents.last_set();
         let bne = if pending { self.unwritten_end(contents, fs) } else { self.written_end() }
             .max(t.end_offset as usize);
-        let keys = (offset_of!(Head<BtreeNodeEntry>, keys) + offset_of!(Head<Bset>, _data)) / size_of::<u64>();
+        let keys = (offset_of!(Head<BtreeNodeEntry>, keys) + offset_of!(Head<Bset>, start)) / size_of::<u64>();
 
         let want = if self.last_bset_written(contents) {
             self.written.get() as u32 + fs.block_sectors() <= fs.btree_sectors()

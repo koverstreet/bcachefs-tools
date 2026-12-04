@@ -71,9 +71,9 @@
 use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::types::{Le16, Le32, Le64};
-use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes_mut, Entries, EntriesMut, Head,
-                            Unvalidated, Validated};
-use crate::btree::bkey::{AnyKey, BkeyP, BkeyPHead};
+use crate::util::vstructs::{bytes_of_mut, cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, Entries,
+                            EntriesMut, Head, State, Unsized, Unvalidated, VStructError, Validated};
+use crate::btree::bkey::{AnyKey, BKEY_U64S};
 use core::mem::offset_of;
 use cstruct_macros::{bitfield, stable_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 
@@ -247,13 +247,22 @@ pub struct Bkey {
     pub pad: [u8; 1],
 }
 
+/// A key as a node holds it, in state S: its header, then the rest of its
+/// u64s - as many as its header says, the header's included. The key's own
+/// fields are in the node's format, so they're worked with unpacked -
+/// disassemble() is the key in S, its value any type's, to narrow. Its value
+/// isn't packed: it's where the format says the fields end, laid out as an
+/// unpacked key's - arm_mut().
+///
+/// Its u64s, format and type are its first three bytes, every key's; its
+/// key's bits start past them, at key_start, in the same word. Packed onto
+/// the stack, one is in a room as long as a Bkey, which any packed key fits.
+#[unsized_vstruct(u64s = u64s, start = 0)]
 #[repr(C, align(8))]
-#[derive(Clone, Copy, MaybeZeroable, BitfieldMembers, Plain, TypeInfo)]
-pub struct BkeyPacked {
-    pub _data: [u64; 0],
-
+#[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo)]
+pub struct BkeyP {
     /* Size of combined key and value, in u64s */
-    pub u64s: u8,
+    pub(crate) u64s: u8,
 
     /* Format of key (0 for format local to btree node) */
 
@@ -262,20 +271,30 @@ pub struct BkeyPacked {
      * needs_whiteout - BkeyPacked() will be cheaper if format is the high
      * bits of the bitfield
      */
-    #[members]
-    pub format_bits: BkeyFormatBits,
+    pub(crate) format_bits: BkeyFormatBits,
 
     /* Type of the value */
-    pub type_: u8,
-    pub key_start: [u8; 0],
+    pub(crate) type_: u8,
+    key_start: [u8; 0],
+}
 
-    /*
-     * We copy bkeys with struct assignment in various places, and while
-     * that shouldn't be done with packed bkeys we can't disallow it in C,
-     * and it's legal to cast a bkey to a BkeyPacked  - so padding it out
-     * to the same size as struct bkey should hopefully be safest.
-     */
-    pub pad: [u8; core::mem::size_of::<Bkey>() - 3],
+impl<S: State> BkeyP<S> {
+    /// Where its key's bits start, in bytes: past its u64s, format and type.
+    pub const KEY_START: usize = <Self as Unsized>::TAIL;
+}
+
+#[cstruct_macros::incoherent]
+impl DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]> {
+    /// The deleted key in format @f: as long as its key, every field at its
+    /// offset - its bits zero - for a packer to fill in.
+    pub fn deleted_in(f: &BkeyFormat) -> Self {
+        Self::with_head(BkeyPHead {
+            u64s:        f.key_u64s,
+            format_bits: BkeyFormatBits::new().with_format(KEY_FORMAT_LOCAL_BTREE as u8),
+            type_:       BkeyType::deleted.0 as u8,
+            key_start:   [],
+        })
+    }
 }
 
 #[repr(C)]
@@ -1997,17 +2016,17 @@ pub struct Bset {
     pub version: Le16<MetadataVersion>,
     u64s: Le16, /* count of d[] in u64s */
 
-    pub start: [BkeyPacked; 0],
-    pub _data: [u64; 0],
+    pub start: [Head<BkeyP>; 0],
 }
 
 /// Validated in place: its keys walked by offset - start.at() - and it
 /// shortened - its count, and the reference made over, so it still reaches
 /// all of it and nothing past. The bytes past stay what holds it's.
 impl Bset<Unvalidated> {
-    /// The first word of the key at byte @at, whatever its u64s say.
-    pub fn key_header(&self, at: usize) -> Option<&BkeyPHead> {
-        cast_plain(self.start.as_bytes().get(at..)?)
+    /// The key at byte @at, if all of it is in the bset: Overrun if it runs
+    /// past it, Short if its u64s are 0.
+    pub fn key(&self, at: usize) -> Result<&BkeyP<Unvalidated>, VStructError> {
+        BkeyP::from_bytes(self.start.as_bytes().get(at..).unwrap_or_default())
     }
 
     /// Its keys from byte @at on gone.

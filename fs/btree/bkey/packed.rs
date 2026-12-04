@@ -4,47 +4,17 @@
 //! other forms.
 
 use core::cmp::Ordering;
-use crate::btree::bkey::{types::{cast_unsized, cast_unsized_mut}, AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S,
-    BkeyS, BkeySC, In, KeyState};
+use crate::btree::bkey::{AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, In, KeyState};
 use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
-use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, BkeyPacked, BkeyType, Bpos,
-    KEY_FORMAT_CURRENT};
+use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
-use crate::util::vstructs::{cast_plain, cast_plain_slice, get, plain_bytes, plain_bytes_mut, ArmRef, State, Unsized,
-    Unvalidated};
-use cstruct_macros::{unsized_vstruct, MaybeZeroable, Plain};
+use crate::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, get, plain_bytes, plain_bytes_mut, ArmRef,
+    AnyBytes, State, Unvalidated, Validated};
 
-/// A key as a node holds it, in state S: its header, then the rest of its
-/// u64s - as many as its header says, the header's included. The key's own
-/// fields are in the node's format, so they're worked with unpacked -
-/// disassemble() is the key in S, its value any type's, to narrow. Its value
-/// isn't packed: it's where the format says the fields end, laid out as an
-/// unpacked key's - arm_mut().
-///
-/// Its header, Head<BkeyP>: its first u64, its u64s, format and type the first
-/// three bytes. BkeyPacked itself is padded to a bkey's size, so a reference
-/// to one reaches past a short key. What every key has, so what's read of a
-/// key before its u64s are checked.
-#[unsized_vstruct(tail = [u64], u64s = u64s, start = 0)]
-#[repr(C, align(8))]
-#[derive(MaybeZeroable, Plain)]
-pub struct BkeyP {
-    pub(super) u64s:        u8,
-    pub(super) format_bits: BkeyFormatBits,
-    pub(super) type_:       u8,
-    _key:                   [u8; 5],
-}
+pub use crate::format::BkeyP;
 
-impl BkeyPHead {
-    pub(super) fn of(w: &u64) -> &Self {
-        unsafe { &*(w as *const u64).cast() }
-    }
-
-    pub(super) fn of_mut(w: &mut u64) -> &mut Self {
-        unsafe { &mut *(w as *mut u64).cast() }
-    }
-
+impl<S: State> BkeyP<S> {
     pub fn format(&self) -> u8 {
         self.format_bits.format()
     }
@@ -74,11 +44,6 @@ impl BkeyP<Unvalidated> {
     /// The key @s starts with, if all of it is in @s.
     pub fn from_slice(s: &[u64]) -> Option<&Self> {
         Self::from_bytes(plain_bytes(s)).ok()
-    }
-
-    /// A key in a BkeyPacked of its own, as one packed onto the stack.
-    pub fn from_packed(k: &BkeyPacked) -> Option<&Self> {
-        Self::from_slice(cast_plain_slice(plain_bytes(k)).expect("a bkey_packed is whole u64s"))
     }
 
     pub fn from_slice_mut(s: &mut [u64]) -> Option<&mut Self> {
@@ -157,23 +122,6 @@ impl<S: KeyState> BkeyP<S> {
         }
     }
 
-    /// Its value, to edit, if the key is a @K - its header unpacked in @b's
-    /// format, for its type - in the key's state: None if it isn't one, or
-    /// its u64s don't hold one.
-    pub fn arm_mut<K>(&mut self, b: &NodeMeta) -> Option<&mut In<K, S>>
-    where
-        K: ?Sized + SumRefinement<AnyVal<S>>,
-        In<K, S>: ArmRef,
-    {
-        let k = self.unpack(b).ok()?;
-        if !K::has(k.type_.into()) || !In::<K, S>::WRITABLE {
-            return None;
-        }
-        let at = self.key_bytes(&b.format);
-        let len = In::<K, S>::arm_len(&self.as_bytes()[at..])?;
-        Some(unsafe { &mut *In::<K, S>::from_raw_mut((self as *mut Self).cast::<u8>().add(at), len) })
-    }
-
     /// The key unpacked into @u, the value where it is: unpack()'s Err if
     /// its u64s don't hold it.
     pub fn disassemble<'a>(&'a self, b: &NodeMeta, u: &'a mut Bkey)
@@ -195,6 +143,24 @@ impl<S: KeyState> BkeyP<S> {
     fn split<'a>(&'a self, val: &'a [u64], k: Bkey, u: &'a mut Bkey) -> AnyKeySC<'a, S> {
         *u = k;
         unsafe { BkeySC::from_parts(u, val.as_ptr().cast()) }
+    }
+}
+
+impl BkeyP<Unvalidated> {
+    /// Its value, to edit, if the key is a @K - its header unpacked in @b's
+    /// format, for its type: None if it isn't one, or its u64s don't hold
+    /// one.
+    pub fn arm_mut<K>(&mut self, b: &NodeMeta) -> Option<&mut In<K, Unvalidated>>
+    where
+        K: ?Sized + SumRefinement<AnyVal<Unvalidated>>,
+        In<K, Unvalidated>: ArmRef + AnyBytes,
+    {
+        let k = self.unpack(b).ok()?;
+        if !K::has(k.type_.into()) {
+            return None;
+        }
+        let at = self.key_bytes(&b.format);
+        In::<K, Unvalidated>::arm_mut(&mut self.as_bytes_mut()[at..])
     }
 }
 
@@ -294,39 +260,28 @@ impl NodeMeta {
 /*
  * It's safe to treat an unpacked bkey as a packed one, but not the reverse
  */
-impl<'a, S: State> From<&'a AnyKey<S>> for &'a BkeyP<S> {
-    fn from(k: &'a AnyKey<S>) -> Self {
-        unsafe { &*<BkeyP<S> as Unsized>::from_raw(core::ptr::from_ref(k).cast(), k.k.bytes()) }
+impl<'a> From<&'a AnyKey<Unvalidated>> for &'a BkeyP<Unvalidated> {
+    fn from(k: &'a AnyKey<Unvalidated>) -> Self {
+        BkeyP::from_bytes(k.as_bytes()).expect("a bkey_i is a packed key")
     }
 }
 
-impl<'a, S: State> From<&'a mut AnyKey<S>> for &'a mut BkeyP<S> {
-    fn from(k: &'a mut AnyKey<S>) -> Self {
-        let bytes = k.k.bytes();
-        unsafe { &mut *<BkeyP<S> as Unsized>::from_raw_mut(core::ptr::from_mut(k).cast(), bytes) }
+impl<'a> From<&'a AnyKey<Validated>> for &'a BkeyP {
+    fn from(k: &'a AnyKey<Validated>) -> Self {
+        let k: &AnyKey<Unvalidated> = k.into();
+        unsafe { <&BkeyP<Unvalidated>>::from(k).assume_validated() }
     }
 }
 
 /// Only a key that isn't packed is a bkey_i: the key back if it is.
-impl<'a, S: State> TryFrom<&'a BkeyP<S>> for &'a AnyKey<S> {
-    type Error = &'a BkeyP<S>;
+impl<'a> TryFrom<&'a mut BkeyP<Unvalidated>> for &'a mut AnyKey<Unvalidated> {
+    type Error = &'a mut BkeyP<Unvalidated>;
 
-    fn try_from(k: &'a BkeyP<S>) -> Result<Self, Self::Error> {
+    fn try_from(k: &'a mut BkeyP<Unvalidated>) -> Result<Self, Self::Error> {
         if !k.is_bkey_i() {
             return Err(k);
         }
-        Ok(unsafe { &*cast_unsized(core::ptr::from_ref(k).cast()) })
-    }
-}
-
-impl<'a, S: State> TryFrom<&'a mut BkeyP<S>> for &'a mut AnyKey<S> {
-    type Error = &'a mut BkeyP<S>;
-
-    fn try_from(k: &'a mut BkeyP<S>) -> Result<Self, Self::Error> {
-        if !k.is_bkey_i() {
-            return Err(k);
-        }
-        Ok(unsafe { &mut *cast_unsized_mut(core::ptr::from_mut(k).cast()) })
+        Ok(from_bytes_mut(k.as_bytes_mut()).expect("an unpacked key is a bkey_i"))
     }
 }
 
