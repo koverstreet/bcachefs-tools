@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Stripe repair: rebuilding a degraded stripe, narrowing it, or
-//! rebuilding around what's left of it - and recording, or taking out of
-//! the stripe, the extents of blocks that are lost.
+//! Stripe repair.
+//!
+//! A degraded stripe - a block on a device that's lost its durability:
+//! missing, evacuating, or durability 0 - is rebuilt at its width if there
+//! are devices for it. If not, it's narrowed: enough live data blocks
+//! evacuated that what's left fits, and reconcile repairs it again once the
+//! moves are done. One that can't be reconstructed is rebuilt around the
+//! blocks that read clean, after taking every other block's extents out of it.
+//! Scrub repairs a block that failed the stripe's checksums the same way.
+//!
+//! Repair is a step of the caller's walk: its intent locked iterator holds
+//! the stripe against its trigger until we have it open. Then it drops the
+//! locks to read and write - repair_read(), then repair_rebuild(), which hands
+//! the new stripe to its task - and runs attempts of its own.
 
 use crate::fs::{Dev, Fs};
 use crate::alloc::backpointers::BackpointerPos;
@@ -45,13 +56,8 @@ use core::mem::size_of;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::format::{Bpos, Btree, ErrorKeyReason, Backpointer, CsumType};
 
-// ── Recording the extents of blocks lost ──
-
-/// Whether @k's data is good in block @block of @b, stripe @s as read: the
-/// block failed the stripe checksum, but an extent elsewhere in it is intact
-/// if its own checksum matches what was read. Only for a block that was read
-/// - one on a device offline is a buffer of nothing - and no checksum, no
-/// telling.
+/// A block that failed the stripe checksum may still hold @k intact: if its
+/// own checksum matches what was read.
 fn extent_good_in_buf(fs: &Fs, k: BkeySC<'_>, s: BkeySC<'_, Stripe<Validated>>, b: &StripeBuf, block: u32)
     -> bool
 {
@@ -76,22 +82,17 @@ fn extent_good_in_buf(fs: &Fs, k: BkeySC<'_>, s: BkeySC<'_, Stripe<Validated>>, 
         return false;
     }
 
-    // within the block's buffer, as above
     let start = ((offset - u64::from(b.offset)) << 9) as usize;
     let extent = &b.block(block as usize)[start..start + ((p.crc.compressed_size as usize) << 9)];
     fs.checksum(p.crc.csum_type.get(), extent_nonce(k.k.bversion, &p.crc), extent) == p.crc.csum
 }
 
-/// Damage recorded against every extent in @blocks of stripe @s - found by
-/// @s's pointers, so a block on a device being removed already points at
-/// MEMBER_INVALID. Commits per extent: callers record before
-/// destroying the blocks, not atomically with it.
+/// Commits per extent: callers record before destroying the blocks, not
+/// atomically with it.
 ///
-/// @count: counting the sb error too, as well as recording it. The reuse path
-/// doesn't - the read counted the block that failed to reconstruct, and a
-/// damage record names an error the counters have heard of, not counting it
-/// again per extent. @buf: the stripe as read, if the blocks were read, not
-/// lost to a device - an extent that checks out against it isn't lost.
+/// @count: count the sb error as well as recording it - not when the read
+/// already counted the failure. @buf: the stripe as read, if it was; an extent
+/// that checks out against it isn't lost.
 pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated>>, blocks: u32,
                           err: SbErrorId, count: bool, buf: Option<&StripeBuf>) {
     let fs = trans.fs();
@@ -113,7 +114,6 @@ pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated
             }
         });
 
-        // a block we can't attribute doesn't stop the others
         if let Err(e) = ret {
             fs.log().err(message!(
                 "error recording damage for stripe {} block {block}: {e}", { s.k.p.offset }));
@@ -121,10 +121,6 @@ pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated
     }
 }
 
-// ── Taking a block's extents out of its stripe ──
-
-/// Whether @k can be read now: a copy on a device that's online, or erasure
-/// coded.
 fn readable_now(fs: &Fs, k: BkeySC<'_>) -> bool {
     let rcu = read_lock();
     k.arm::<Ptrs>().is_some_and(|kp| kp.ptrs_decoded(fs).any(|d| {
@@ -133,17 +129,14 @@ fn readable_now(fs: &Fs, k: BkeySC<'_>) -> bool {
     }))
 }
 
-/// Take an extent out of block @block of stripe @idx, which is being left
-/// behind: a pointer to a member device keeps its data and loses the
-/// stripe; a pointer to a removed device goes too, and an extent with no copy
-/// left becomes an error key. Reconcile re-replicates the rest, against their
-/// own checksums. Damage is recorded uncounted: validate counted the stripe's
-/// failure once.
+/// A pointer to a member device keeps its data and loses the stripe; one to a
+/// removed device goes, and an extent with no copy left becomes an error key.
+/// Reconcile re-replicates the rest. Damage is recorded uncounted: validate
+/// counted the failure once.
 fn drop_block_extent(t: &TransAttempt<'_, '_>, idx: u64, block: u32, bp: BkeySC<'_, Backpointer>,
                      ext: Extent<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
 
-    // gone, or a btree node: nothing of ours
     let Some((iter, k)) = ext else { return Ok(()) };
     let Some(kp) = k.arm::<Ptrs>() else { return Ok(()) };
 
@@ -177,7 +170,6 @@ fn drop_block_extent(t: &TransAttempt<'_, '_>, idx: u64, block: u32, bp: BkeySC<
     t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
 
-/// Every extent of block @block of stripe @s taken out of it.
 fn drop_block_extents(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> Result<(), BchError> {
     // set_needs_reconcile() may charge for padding pointers
     let res = DiskReservation::new(trans.fs());
@@ -187,45 +179,18 @@ fn drop_block_extents(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, 
                           |t, bp, ext| drop_block_extent(t, idx, block, bp, ext))
 }
 
-// ── Stripe repair ────────────────────────────────────────────────────────
-//
-// A degraded stripe - a block on a device that's lost its durability:
-// missing, evacuating, or set to durability 0 - is rebuilt at its width if
-// there are devices for it. If there aren't, it's narrowed: enough of its live
-// data blocks evacuated that what's left fits, and reconcile repairs it again
-// once the moves are done. One that can't be reconstructed is rebuilt around
-// the blocks that read clean, after taking every other block's extents out of
-// it. Scrub repairs a block that failed the stripe's checksums the same way,
-// as though it were degraded.
-//
-// Deciding which comes first; reading the stripe and rebuilding it - the IO,
-// and the allocator - after: repair_read(), and repair_rebuild(), which takes
-// over the stripe we have open and our read of it, and hands the new stripe
-// to its task for its writes.
-//
-// Repair is a step of the caller's walk, at an intent locked iterator: that
-// holds the stripe against its trigger - which deletes empty stripes that
-// aren't open, and can't open one - until we have it open. Then it drops the
-// locks to read and write, and runs attempts of its own.
-
-/// How a stripe repair that didn't fail went.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StripeRepair {
-    /// Repaired - rebuilt, handed to stripe creation for its writes, or
-    /// deleted, emptied - or nothing to repair, or someone else has the
-    /// stripe open.
+    /// Repaired, or nothing to repair, or someone else has it open
     Done,
-    /// Not finished: repair it again once the IO issued so far is done.
-    /// Narrowing's evacuations are moves, which complete later; or an
-    /// unrebuildable stripe still had extents in the blocks it was dropping,
-    /// which another try may take out.
+    /// Repair it again once the IO issued so far is done: narrowing's
+    /// evacuations, or extents still in the blocks being dropped
     Retry,
 }
 
-/// What reuse and repair need to know of a stripe's blocks, as masks by block
-/// index: which data blocks hold live data, and which blocks - data or parity -
-/// are on a device that's lost its durability.
+/// Masks by block: data blocks holding live data, and blocks on a device
+/// that's lost its durability.
 #[derive(Clone, Copy)]
 pub(crate) struct StripeBlocks {
     pub(crate) live: u32,
@@ -245,7 +210,6 @@ impl StripeBlocks {
             if i < v.nr_data() && n.get() != 0 {
                 b.live |= 1 << i;
             }
-            // a block on a device of durability 0 is bad
             if fs.dev_durability(ptr.dev().into(), &rcu) == 0 {
                 b.bad |= 1 << i;
             }
@@ -254,19 +218,10 @@ impl StripeBlocks {
     }
 }
 
-/// The devices out of @devs - disk_label_ec_devs()'s - that a repair of @s
-/// can use.
-///
-/// A repair carries the stripe's good data blocks forward where they are -
-/// init_new_stripe_from_old() - and only the blocks on bad devices, and all
-/// the parity, get new buckets. So a device holding a carried block counts
-/// whatever its free space; any other counts only if it can take a new block:
-/// free buckets at the repair's watermark now, or more coming - the data
-/// update path's test, and the allocator's bail-out.
-///
-/// Counting the full ones too made a repair on a full filesystem look like it
-/// had devices enough, skip narrowing, and fail in the allocator with
-/// bucket_alloc_no_progress - every pass, forever.
+/// Good data blocks are carried in place, so a device holding one counts
+/// whatever its free space; any other only if it can take a new block now, or
+/// has space coming. Counting full ones made a repair on a full filesystem
+/// skip narrowing and fail in the allocator every pass, forever.
 fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks,
                              devs: &mut DevsMask) {
     let mut carried = DevsMask::default();
@@ -289,9 +244,8 @@ fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Strip
     }
 }
 
-/// How many of @s's live data blocks have to be evacuated before what's left
-/// fits on the devices a repair can use - 0 if it can be rebuilt at its width
-/// - and those devices.
+/// How many live data blocks to evacuate before what's left fits on the
+/// devices a repair can use, and those devices.
 fn stripe_repair_need_evacuate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks)
     -> (u32, DevsMask)
 {
@@ -299,15 +253,13 @@ fn stripe_repair_need_evacuate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Str
     let (mut devs, _) = fs.disk_label_ec_devs(v.disk_label.into(), v.sectors.get().into());
     stripe_repair_usable_devs(fs, s, b, &mut devs);
 
-    // the allocator puts at most one block of a stripe in a failure domain,
-    // so devices sharing one can't each take a block
+    // at most one block of a stripe per failure domain
     let nr_usable = devs.weight().min(fs.target_nr_domains(&devs));
 
     ((b.live.count_ones() + u32::from(v.nr_redundant)).saturating_sub(nr_usable), devs)
 }
 
-/// Nothing to repair - the device that was evacuating went back to rw, say:
-/// clear needs_reconcile, or the stripe stays on the hipri queue and reconcile
+/// Clear needs_reconcile, or the stripe stays on the hipri queue and reconcile
 /// revisits it forever.
 fn stripe_repair_nothing_to_do(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, s: BkeySC<'_, Stripe<Validated>>)
     -> Result<(), BchError>
@@ -321,9 +273,9 @@ fn stripe_repair_nothing_to_do(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, s
     t.commit(None, CommitFlags::NO_ENOSPC)
 }
 
-/// Too few devices to rebuild @s at its width: start evacuating @need_evacuate
-/// of its live data blocks, so their data goes to other stripes and @s narrows
-/// to what's left - Retry, to repair it again once the moves are done.
+/// Too few devices to rebuild @s at its width: evacuate @need_evacuate of its
+/// live data blocks so it narrows to what's left, and repair it again once the
+/// moves are done.
 fn stripe_repair_narrow(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks,
                         need_evacuate: u32) -> Result<StripeRepair, BchError> {
     let fs = ctxt.trans().fs();
@@ -333,9 +285,7 @@ fn stripe_repair_narrow(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: 
         prt!(out, "evacuating {} blocks\n{}", need_evacuate.min(b.live.count_ones()), s.to_text(fs));
     });
 
-    // Blocks on bad devices first: that's the data that has to move, and the
-    // stripe narrows to the good blocks. Too few devices for even a one block
-    // stripe evacuates every block: the stripe empties, and goes away.
+    // bad devices' blocks first: that data has to move anyway
     let blocks = blocks_in(b.live & b.bad).chain(blocks_in(b.live & !b.bad));
 
     for i in blocks.take(need_evacuate as usize) {
@@ -352,18 +302,16 @@ fn stripe_repair_narrow(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: 
     Ok(StripeRepair::Retry)
 }
 
-/// Stripe @s, again, into @key: our own extent updates change its block
-/// counts.
+/// Our own extent updates change its block counts.
 fn stripe_repair_reload(t: &TransAttempt<'_, '_>, key: &mut BkeyBuf, s: Bpos) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(t, Btree::stripes, s, BtreeIterFlags::empty());
     key.set_key(iter.peek_slot_typed::<Stripe>(t)?.untyped());
     Ok(())
 }
 
-/// Stripe @s, as read into @buf, can't be reconstructed: rebuild a narrower
-/// stripe of the blocks that read clean, in place with new parity, after
-/// taking every other block's extents out of the stripe. Not inlined: it's
-/// rare, and stripe_repair_opened()'s frame is under every move of a repair.
+/// Rebuild around the blocks that read clean, after taking every other
+/// block's extents out of the stripe. Not inlined: rare, and
+/// stripe_repair_opened()'s frame is under every move of a repair.
 #[inline(never)]
 fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'_, Stripe<Validated>>,
                                buf: KBox<StripeBuf>, b: StripeBlocks) -> Result<StripeRepair, BchError>
@@ -372,7 +320,7 @@ fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'
     let fs = trans.fs();
     let clean = b.live & !buf.failed_mask(PRE);
 
-    // every extent in the blocks, found by backpointer
+    // found by backpointer
     trans.write_buffer_flush_sync()?;
 
     for i in blocks_in(b.live & !clean) {
@@ -407,7 +355,6 @@ fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'
     repair_rebuild(ctxt, s, h, buf, devs, b.live & !b.bad, b.live & b.bad)
 }
 
-/// With @s open, as @h: read it, and decide with what we found.
 fn stripe_repair_opened(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, mut b: StripeBlocks,
                         h: OpenStripe<'_>) -> Result<StripeRepair, BchError> {
     let trans = ctxt.trans();
@@ -415,8 +362,6 @@ fn stripe_repair_opened(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, mut
 
     let (mut buf, read_all) = repair_read(trans, s, b.live)?;
 
-    // Too many blocks bad, or a reconstruct that still doesn't check out:
-    // either way, rebuild around the blocks that read clean.
     if read_all && validate_msg(fs, s, &mut buf, true, b.live, here!()).is_err() {
         return stripe_repair_unrebuildable(ctxt, h, s, buf, b);
     }
@@ -436,11 +381,8 @@ fn stripe_repair_opened(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, mut
     repair_rebuild(ctxt, s, h, buf, devs, b.live & !b.bad, b.live & b.bad)
 }
 
-/// Stripe @idx, in an attempt of its own, opened for the repair of the blocks
-/// @blocks says - live, and bad: None if there's nothing to repair, once that's
-/// committed; or if @blocks says None, or someone else has it open. Not
-/// inlined: its iterator and key aren't needed in the frame the repair runs
-/// under.
+/// None if there's nothing to repair, or someone else has it open. Not
+/// inlined: its iterator and key needn't be in the repair's frame.
 #[inline(never)]
 fn stripe_open_for_repair<'f>(
     trans:      &TransGuard<'f>,
@@ -466,18 +408,13 @@ fn stripe_open_for_repair<'f>(
             return Ok(None);
         }
 
-        // Open the stripe, so the stripe trigger and reuse stay off it once we
-        // drop our locks to read it - an open stripe is someone else's to act on,
-        // and reconcile will come back to it. Put when we're done, unless the
-        // rebuild took it.
+        // open, so the trigger and reuse stay off it once we drop our locks;
+        // one already open is someone else's, and reconcile comes back to it
         Ok(OpenStripe::tryget_existing(t, &iter)?.map(|h| (h, copy, b)))
     })
 }
 
-/// Repair stripe @idx if it's degraded: rebuilt at its width if there are
-/// devices for it, narrowed if not, rebuilt around what's left of it if it
-/// can't be reconstructed. In attempts of its own: from inside one, through
-/// TransAttempt::ignore_restarts().
+/// In attempts of its own: from inside one, through ignore_restarts().
 pub fn stripe_repair(ctxt: &Moving<'_>, trans: &TransGuard<'_>, idx: u64) -> Result<StripeRepair, BchError> {
     let fs = trans.fs();
     let Some((h, copy, b)) = stripe_open_for_repair(trans, idx, |s| StripeBlocks::get(fs, s).map(Some))? else {
@@ -487,9 +424,6 @@ pub fn stripe_repair(ctxt: &Moving<'_>, trans: &TransGuard<'_>, idx: u64) -> Res
     stripe_repair_opened(ctxt, s, b, h)
 }
 
-// ── Scrub ────────────────────────────────────────────────────────────────
-
-/// The block of @s on @ca, in the bucket backpointer @bp is in.
 fn stripe_block_at_bp(ca: &Dev, s: BkeySC<'_, Stripe<Validated>>, bp: BkeySC<'_, Backpointer>)
     -> Option<usize>
 {
@@ -498,10 +432,9 @@ fn stripe_block_at_bp(ca: &Dev, s: BkeySC<'_, Stripe<Validated>>, bp: BkeySC<'_,
         .position(|p| u32::from(p.dev()) == u32::from(ca.dev_idx) && ca.sector_to_bucket(p.offset()) == bucket)
 }
 
-/// Block @block of @read bad: the stripe repaired as if it were degraded,
-/// with the block bad - repair can't find it itself: it may be parity, or
-/// not live, and repair only reads the live data blocks. False if the stripe
-/// is gone, or rewritten without that block, since @read was read.
+/// Repair can't find the block itself - it may be parity, or not live, and
+/// repair reads only live data blocks. False if the stripe is gone, or
+/// rewritten without that block, since @read was read.
 fn repair_bad_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, read: BkeySC<'_, Stripe<Validated>>,
                     block: usize) -> Result<bool, BchError> {
     let fs = trans.fs();
@@ -520,17 +453,14 @@ fn repair_bad_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, read: BkeySC<'_, 
 
     if let Some((h, copy, b)) = opened {
         let s = BkeySC::from(&copy).arm::<Stripe>().expect("a stripe");
-        // Retry is success, for scrub: narrowing's evacuation, which reconcile
-        // finishes
+        // Retry is success for scrub: reconcile finishes narrowing
         let _ = stripe_repair_opened(ctxt, s, b, h)?;
     }
     Ok(ours)
 }
 
-/// Stripe @k's block on @ca that a scrub's phys walk came to by backpointer
-/// @bp, and @k copied, for scrub_stripe_block(): None if @k isn't a stripe
-/// with a block there, or the stripe is open - its blocks are being written,
-/// and its checksums aren't final.
+/// None if the stripe is open: its blocks are being written, and its
+/// checksums aren't final.
 pub(crate) fn stripe_block_to_scrub(ca: &Dev, k: BkeySC<'_>, bp: BkeySC<'_, Backpointer>)
     -> Option<(BkeyBuf, usize)>
 {
@@ -539,14 +469,10 @@ pub(crate) fn stripe_block_to_scrub(ca: &Dev, k: BkeySC<'_>, bp: BkeySC<'_, Back
     Some((BkeyBuf::from_key(k), block))
 }
 
-/// Block @block of stripe @s - a copy, with no attempt open - on @ca checked
-/// against the stripe's checksums, and if it's bad the stripe repaired, as
-/// reconcile would a degraded one. Not by invalidating the block: its extents
-/// outside the bad granule are intact, and may be needed if the stripe can't
-/// be reconstructed. A restart is the walk's, which retries the block.
-///
-/// Not inlined: the walk's frame is under every move it issues, and a stripe
-/// repair's locals needn't be.
+/// A bad block is repaired as reconcile would a degraded stripe, not by
+/// invalidating it: its extents outside the bad granule are intact, and may
+/// be needed if the stripe can't be reconstructed. Not inlined: the walk's
+/// frame is under every move it issues.
 #[inline(never)]
 pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: &Dev,
                                  s: BkeySC<'_, Stripe<Validated>>, block: usize) -> Result<(), BchError> {
@@ -556,8 +482,7 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
         Ok(r) if r.bad_sectors > 0 => r,
         Ok(_) => return Ok(()),
         Err(e) if e == Errcode::ENOMEM_stripe_buf.into() => return Err(e),
-        // Couldn't read it: an IO error is counted by the device, and a
-        // stale pointer means the stripe went away under us
+        // an IO error is counted by the device; stale, the stripe went away
         Err(_) => return Ok(()),
     };
 
@@ -586,11 +511,7 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
     ret
 }
 
-// ── Repair: reading the stripe, and rebuilding it ────────────────────────
-
-/// Read @s - which the caller has open - as the fold would: the blocks in
-/// @required, then the rest if one of those is bad (the bool). Waits for
-/// buffer memory with no btree locks held.
+/// The blocks in @required, then the rest if one of those is bad (the bool).
 pub(crate) fn repair_read(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, required: u32)
     -> Result<(KBox<StripeBuf>, bool), BchError>
 {
@@ -618,9 +539,8 @@ pub(crate) fn repair_read(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated
     Ok((buf, read_all))
 }
 
-/// Rebuild @s as a new stripe of the data blocks in @carry and @move_ - see
-/// init_new_stripe_from_old() - taking over the caller's claim @h and its
-/// read of the stripe, @read; its task does the writes.
+/// Takes over the caller's claim @h and its read @read; the new stripe's task
+/// does the writes.
 fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenStripe<'_>,
                   mut read: KBox<StripeBuf>, devs: DevsMask, carry: u32, move_: u32)
     -> Result<StripeRepair, BchError>
@@ -630,8 +550,6 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     let v = s.v();
     let (nr_data, nr_new_data) = (v.nr_data(), (carry | move_).count_ones());
 
-    // Ours until it's set up, as a head holds its stripe until it's handed
-    // on: its room in new_stripes kept, so handing it on can't fail.
     fs.ec.new_stripes.lock().reserve()
         .map_err(|_| fs.err(Errcode::ENOMEM_ec_new_stripe_alloc))?;
     let b = match StripeNew::alloc(fs, devs, Watermark::normal, v.disk_label.into(),
@@ -644,9 +562,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     };
     let ns: &StripeNew = &b;
 
-    // Locked in short sections, never across a transaction's begin - inside
-    // the allocation's transactions, after their btree locks, as a head's
-    // stripe is staged (head_stage()), or with the transaction unlocked.
+    // locked in short sections, never across a transaction's begin
     {
         let mut i = ns.lock();
         match Reuse::new(s, h.into_claim()) {
@@ -662,12 +578,9 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
         init_new_stripe_from_old(&mut i, carry, move_, true);
     }
 
-
-    // A narrower stripe than the one it replaces carries more parity per data
-    // block: new space, so reserve it here, where a full filesystem fails with
-    // -ENOSPC, rather than NOFAIL once the buckets are ours. A same-width
-    // repair replaces parity with as much parity and keeps its NOFAIL
-    // reservation below.
+    // A narrower stripe carries more parity per data block: new space, so
+    // reserved here, where a full filesystem fails with ENOSPC, rather than
+    // NOFAIL once the buckets are ours.
     let narrowing = nr_new_data < nr_data;
 
     let ret = {
@@ -718,12 +631,9 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     i.allocated = true;
 
     if !narrowing {
-        // NOFAIL: it doesn't fail
         let _ = i.reserve_parity(fs, ReservationFlags::nofail);
     }
 
-    // As ec_old_stripe_read(), for an old stripe the caller has already read,
-    // with every block we carry good: ec_old_stripe_take().
     old_stripe_carry(&mut i, &mut read);
     let r = i.reuse.as_mut().expect("a rebuild's old stripe");
     r.read = OldRead::Read;

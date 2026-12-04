@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Stripe block IO - ec/io.c's - and what reads stripes: the read path's
-//! reconstruct, and scrub.
+//! Stripe block IO, and what reads stripes: the read path's reconstruct, and
+//! scrub.
+//!
+//! A round of block IO - the blocks a read or write does together - is a
+//! BlockIo. It borrows the buffer's blocks apart and lends each bio its piece
+//! of one, and is waited on, in a task or synchronously, before the buffer's
+//! had back: a read borrows the buffer &mut, a write &, so everything a write
+//! writes is in the buffer before it begins. A bio's endio doesn't touch the
+//! buffer: its block's error goes into the round's Gather, and the wait hands
+//! them back.
 
 use crate::init::passes::{RecoveryPass, RunRecoveryPassFlags};
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
@@ -42,24 +50,6 @@ use cstruct_macros::args_stored_once;
 use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
 use crate::format::{Bpos, Btree, DataType, Csum, CsumType};
 
-// ── Block IO ─────────────────────────────────────────────────────────────
-//
-// A round of block IO - the blocks a read, or a write, does together - is a
-// BlockIo: it borrows the buffer's blocks apart, for 'a, and lends each bio its
-// piece of one; a Scope<'a> its bios complete into is waited on - in a task,
-// or synchronously - before the buffer's had back. A read borrows the buffer
-// &mut, its bios each their piece &mut; a write borrows it &, as its bios do,
-// so everything a write round writes is in the buffer before it's begun.
-// Each bio holds an io ref on its device, leaked into it as it's submitted
-// and adopted back by its endio, which puts it before its Gather ref. A
-// Gather is used once, so each round has its own, where C reused the
-// buffer's closure. A bio's endio doesn't touch the buffer: its block's error
-// goes into the Gather, and the wait hands them back - recorded to err[PRE],
-// each block's last, as C's endio left it. The key isn't the round's: each
-// submit is handed it, for the block's pointer.
-
-
-/// Each block's error from a round's bios, if it had one.
 #[derive(Clone, Copy, Default)]
 pub struct BlockErrs([Option<BchError>; MAX_BLOCKS]);
 
@@ -85,12 +75,11 @@ impl Fold for BlockErrs {
 }
 
 impl BlockErrs {
-    /// Each block's error, or @other's.
     fn or(self, other: Self) -> Self {
         BlockErrs(core::array::from_fn(|i| self.0[i].or(other.0[i])))
     }
 
-    /// Into @buf's err[PRE]: each block's, its last.
+    /// Each block's last error, as C's endio left it.
     pub(crate) fn record(self, buf: &mut StripeBuf) {
         for (i, e) in self.0.into_iter().enumerate() {
             if e.is_some() {
@@ -100,8 +89,8 @@ impl BlockErrs {
     }
 }
 
-/// What a round's bios map of its blocks: &mut [u8] to be read into, & to be
-/// written from - so which way a round goes is which it borrows.
+/// &mut [u8] to be read into, & to be written from: which way a round goes is
+/// which it borrows.
 pub(crate) trait RoundBuf: MapBuf + Sized + Send {
     type Rw: IoRefIdx;
 
@@ -124,12 +113,11 @@ impl RoundBuf for &[u8] {
     }
 }
 
-/// One bio of a round, from ec.block_bioset: its piece of a block.
 #[pin_data]
 #[repr(C)]
 #[derive(cstruct_macros::RcuHead)]
 pub struct EcBio<M: MapBuf> {
-    /// The block's pointer, for the endio's staleness check
+    /// For the endio's staleness check
     ptr: ExtentPtr,
     idx: u8,
     #[pin]
@@ -160,9 +148,6 @@ impl<M: MapBuf> HoldsDev for EcBio<M> {
     }
 }
 
-/// A round's bio done: its IO accounted against the device, and its block's
-/// error folded into the round's Gather - the device's, or its pointer gone
-/// stale.
 impl<M: MapBuf> Gathered<BlockErrs> for EcBio<M> {
     fn done(self: Pin<&mut Self>, status: Result<(), BlkStatus>) -> BlockErrs {
         let this = self.project();
@@ -178,15 +163,12 @@ impl<M: MapBuf> Gathered<BlockErrs> for EcBio<M> {
     }
 }
 
-/// A round of block IO on a buffer's blocks, M: read into them, or written
-/// from them, as RoundBuf says; waited on by @Wt, its bios gathered in @done.
 pub(crate) struct BlockIo<'a, M: RoundBuf, Wt: Waiter> {
-    /// Waited on before the buffer's had back: its drop asserts it was
+    /// Its drop asserts it was waited on
     done:   Scope<'a, BlockErrs, Wt>,
     fs:     &'a Fs,
-    /// Each block, till a submit lends it out
     blocks: Blocks<M>,
-    /// The blocks whose device was offline, or pointer stale, at submit
+    /// Device offline or pointer stale at submit
     errs:   BlockErrs,
 }
 
@@ -210,16 +192,13 @@ where
         Self { done: Scope::new(done), fs, blocks, errs: BlockErrs::default() }
     }
 
-    /// Block @idx of stripe @s, what the buffer has of it.
     pub(crate) fn submit(&mut self, s: BkeySC<'_, Stripe<Validated>>, idx: usize) {
         let (offset, size) = (self.blocks.offset, self.blocks.size);
         self.submit_range(s, idx, offset, size)
     }
 
-    /// Block @idx of stripe @s, @sectors from @sector_offset - into the
-    /// stripe, within what the buffer has - read into its buffer, or written
-    /// from it. A block's IO is once a round. Its
-    /// device offline, or its pointer stale, is the block's error at once.
+    /// Once per block per round. A device offline or a pointer stale is the
+    /// block's error at once.
     pub(crate) fn submit_range(&mut self, s: BkeySC<'_, Stripe<Validated>>, idx: usize,
                                sector_offset: u32, sectors: u32) {
         let this = self;
@@ -274,7 +253,6 @@ where
     }
 }
 
-/// Every bio done: each block's error, to record() into the buffer.
 impl<M: RoundBuf> WaitSync for &mut BlockIo<'_, M, waiter::Sync> {
     type Output = BlockErrs;
 
@@ -284,13 +262,11 @@ impl<M: RoundBuf> WaitSync for &mut BlockIo<'_, M, waiter::Sync> {
 }
 
 impl<M: RoundBuf> BlockIo<'_, M, waiter::Async> {
-    /// As wait_sync(), awaited: resumed @at.
     pub(crate) async fn wait(&mut self, at: Resume<'_>) -> BlockErrs {
         self.done.wait(at).await.or(self.errs)
     }
 }
 
-/// The blocks of @s in @blocks read into @buf, waited on.
 pub(crate) fn read_sync(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, blocks: u32) {
     let errs = {
         stack_pin_init!(let done = Gather::new());
@@ -303,22 +279,17 @@ pub(crate) fn read_sync(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut Str
     errs.record(buf);
 }
 
-// ── Scrub ────────────────────────────────────────────────────────────────
-
-/// What scrub found of a block: the sectors in granules that don't match its
-/// checksums, and the first one's checksum, as it should be and as it is.
+/// Sectors in granules that don't match, and the first one's checksum.
 pub struct Scrubbed {
     pub bad_sectors: u64,
     pub want:        Csum,
     pub got:         Csum,
 }
 
-/// Scrub: block @block of stripe @s checked against the stripe's checksums
-/// for it, read a checksum granule at a time - parity, and data no extent
-/// references any more, are still inputs to reconstruct, and nothing else
-/// ever reads them. The error if the block couldn't
-/// be read, including its pointer going stale: the stripe deleted, or
-/// reused, under us. Its buffer, of one granule, is its own.
+/// Against the stripe's checksums, a granule at a time: parity, and data no
+/// extent references any more, are still inputs to reconstruct, and nothing
+/// else ever reads them. A stale pointer is an error: the stripe was deleted
+/// or reused under us.
 pub fn scrub_block(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: usize) -> Result<Scrubbed, BchError> {
     let sh = shape(s);
     let mut ret = Scrubbed { bad_sectors: 0, want: Default::default(), got: Default::default() };
@@ -355,19 +326,14 @@ pub fn scrub_block(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: usize) -> R
     Ok(ret)
 }
 
-// ── The read path's reconstruct ──────────────────────────────────────────
-
-/// @pick's extent - at @data_pos in @btree - read into @bio from its stripe instead:
-/// reconstructed from the rest of the stripe, its block having failed. What
-/// went wrong into @msg, for the read's error message.
+/// @pick's extent reconstructed from the rest of its stripe into @bio, its
+/// block having failed. What went wrong into @msg, for the read's error.
 ///
-/// The stripe's pointers are checked for staleness under the btree locks the
-/// stripe key was read with, the extent seen still pointing into it in the
-/// same transaction: a live stripe pointing into a reused bucket is an
-/// allocator inconsistency, open or not. The extent changed is the race a
-/// stale pointer is. After the IO, validate() checks again, and there the
-/// stripe being open is what makes a stale pointer one - the key may have
-/// been deleted while the IO was in flight.
+/// Staleness is checked under the locks the stripe was read with, the extent
+/// still pointing into it in the same transaction: a live stripe pointing into
+/// a reused bucket is an allocator inconsistency, open or not. After the IO,
+/// validate() checks again, and there only an open stripe's stale pointer is
+/// one: the key may have been deleted while the IO was in flight.
 #[args_stored_once]
 pub(crate) async fn read_extent(fs: &Fs, btree: Btree, data_pos: Bpos, bio: &mut Bio,
                                 pick: &ExtentPtrDecoded, flags: ReadFlags, msg: &mut Printbuf)
@@ -390,7 +356,6 @@ pub(crate) async fn read_extent(fs: &Fs, btree: Btree, data_pos: Bpos, bio: &mut
     reconstruct_finish(fs, &key, &mut buf, block, bio, iter, flags, msg)
 }
 
-/// The stripe looked up and checked, and its buffer: everything before the IO.
 fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
                      pick: &ExtentPtrDecoded, flags: ReadFlags, msg: &mut Printbuf)
     -> Result<(BkeyBuf, KBox<StripeBuf>, usize), BchError>
@@ -402,8 +367,8 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
         let trans = crate::btree_trans!(fs);
         trans.lockrestart_do(|t| {
             let mut iter = BtreeIter::new(t, btree, data_pos, BtreeIterFlags::empty());
-            // @pick may have been moved to the part of the extent read, with
-            // @data_pos: matched by where its data starts, as narrow_crcs does
+            // @pick may have been moved to the part of the extent read: matched
+            // by where its data starts, as narrow_crcs does
             let data_offset = data_pos.offset - u64::from(pick.crc.offset);
             let extent = iter.peek_slot(t)?;
             if !extent.is_some_and(|k| k.arm::<Ptrs>().is_some_and(|kp| kp.matches_ptr(fs, &pick.ptr, data_offset))) {
@@ -464,15 +429,13 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
     Ok((key, buf, block))
 }
 
-/// The IO done: what it read checked, and @block's copied into @bio - @iter
-/// its position, at the pick's sector.
 fn reconstruct_finish(fs: &Fs, key: &BkeyBuf, buf: &mut StripeBuf, block: usize, bio: &mut Bio,
                       iter: c::bvec_iter, flags: ReadFlags, msg: &mut Printbuf) -> Result<(), BchError> {
     let s = BkeySC::from(key).arm::<Stripe>().expect("a stripe, as looked up");
     let (sectors, offset) = (iter.bi_size >> 9, (iter.bi_sector - s.v().block_ptrs()[block].offset()) as u32);
 
-    // A block went stale under us: the stripe was deleted or replaced, so
-    // the extent has changed. Retry, as a direct read of a stale pointer is.
+    // stale: the stripe was deleted or replaced and the extent has changed -
+    // retried, as a direct read of a stale pointer is
     let ret = validate(fs, s, buf, false, EC_BLOCKS_ALL);
     if ret.is_err_and(|e| e == BchError::from(Errcode::stripe_reconstruct_stale_race)) {
         return Err(crate::data::read::stale(fs, flags));

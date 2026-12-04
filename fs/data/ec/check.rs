@@ -27,9 +27,7 @@ use crate::util::{rcu::read_lock, vstructs::Validated};
 use crate::{fsck_err, fsck_err_flags, fsck_err_on};
 use crate::format::{Bpos, Btree, Set};
 
-/// Bucket @bucket's reference to stripe @stripe, added or (!@set) dropped:
-/// its bucket_to_stripe entry, and its alloc key's stripe_refcount.
-/// bucket_stripe_ref_mod().
+/// Its bucket_to_stripe entry and its alloc key's stripe_refcount, together.
 fn bucket_stripe_ref_mod(t: &TransAttempt<'_, '_>, bucket: Bpos, stripe: u64, set: bool)
     -> Result<(), BchError>
 {
@@ -42,8 +40,6 @@ fn bucket_stripe_ref_mod(t: &TransAttempt<'_, '_>, bucket: Bpos, stripe: u64, se
     t.bit_mod(Btree::bucket_to_stripe, pos(bucket_to_u64(bucket), stripe), set)
 }
 
-/// Stripe @k's lru entries and its blocks' buckets' refs to it.
-/// check_stripe_refs_one().
 fn check_stripe_refs_one(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, last_flushed: &mut WbMaybeFlush)
     -> Result<(), BchError>
 {
@@ -79,14 +75,12 @@ fn check_stripe_refs_one(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, last_flushed: 
     Ok(())
 }
 
-/// Whether stripe @s has a block in @bucket. bucket_matches_stripe().
 fn bucket_matches_stripe(fs: &Fs, bucket: Bpos, s: &Stripe<Validated>) -> bool {
     s.block_ptrs().iter()
         .any(|ptr| fs.dev_get(ptr.dev().into()).is_some_and(|ca| ca.ptr_bucket_pos(ptr) == bucket))
 }
 
-/// The bucket_to_stripe entry at @r: its stripe there, with a block in its
-/// bucket - dropped if not. check_bucket_to_stripe_ref().
+/// Dropped if its stripe's gone, or has no block in its bucket.
 fn check_bucket_to_stripe_ref(t: &TransAttempt<'_, '_>, r: Bpos) -> Result<(), BchError> {
     let fs = t.fs();
     let bucket = u64_to_bucket(r.inode);
@@ -110,8 +104,7 @@ fn check_bucket_to_stripe_ref(t: &TransAttempt<'_, '_>, r: Bpos) -> Result<(), B
     Ok(())
 }
 
-/// Every stripe's refs, then every bucket_to_stripe entry's stripe, in
-/// check_alloc_to_lru_refs.
+/// Run in check_alloc_to_lru_refs.
 pub fn check_stripe_refs(trans: &TransGuard<'_>) -> Result<(), BchError> {
     let mut last_flushed = WbMaybeFlush::new();
 

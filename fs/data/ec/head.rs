@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Stripe heads - a disk label's, redundancy's and watermark's stripe
-//! being made - and the devices a stripe can be made on: which a head
-//! allocates from, and a disk label's striping state across them.
+//! Stripe heads - the stripe being made for a disk label, algorithm,
+//! redundancy and watermark - and the devices stripes are made on.
 //!
-//! A stripe's devices are its disk label's, 0 for every device's: two views
-//! of them. disk_label_ec_devs() is what a stripe can be made on now - rw
-//! for user data, durable, with one bucket size, the most common - which is
-//! what stripe heads allocate from and what repair has to work with.
-//! disk_label_ec_rw_member_devs() is the configured view, online or not,
-//! that a stripe's can_widen is measured against: so a device going offline
-//! and coming back doesn't have reconcile rewrite every stripe's.
+//! A stripe's devices are its disk label's (label 0: every device), in two
+//! views. disk_label_ec_devs() is what a stripe can be made on now - rw for
+//! user data, durable, with the most common bucket size: what heads allocate
+//! from and repair works with. disk_label_ec_rw_member_devs() is the
+//! configured view, online or not, that can_widen is measured against, so a
+//! device going offline and back doesn't have reconcile rewrite every stripe.
 
 #![allow(non_camel_case_types)]
 
@@ -35,9 +33,8 @@ use crate::{message, new_lock, prt};
 use cstruct_macros::{bch_enum, MaybeZeroable};
 use pin_init::{pin_data, pin_init};
 
-/// A disk label's striping of new stripes' buckets across its devices - in
-/// FsEc.dev_stripe_states, by label, made on first use: shared by the
-/// label's stripe heads, and repairs. Freed only with the filesystem.
+/// How a disk label's new stripes' buckets are spread across its devices:
+/// shared by its heads and repairs, freed only with the filesystem.
 #[pin_data]
 #[repr(C)]
 #[derive(MaybeZeroable)]
@@ -48,9 +45,6 @@ pub struct EcDevStripeState {
     pub disk_label: u32,
 }
 
-/// What an EcDevStripeState's lock protects: how the buckets of new
-/// stripes' data blocks, and of their parity, have been spread across the
-/// devices, for the allocator to go on spreading them.
 #[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable)]
 pub struct DevStripes {
@@ -82,12 +76,9 @@ pub enum EcStripeNewState {
     in_flight,
 }
 
-/// A set of a stripe's blocks, by index.
 pub type StripeBlockMask = BitArray<{ bits_to_longs(BKEY_PTRS_MAX as usize) }>;
 
-/// The sector allocator's source of erasure coded buckets, one per disk label,
-/// algorithm, redundancy and watermark - its key, fixed when it's made - and
-/// the stripe it's filling, @s. In FsEc.stripe_heads, made on first use,
+/// The sector allocator's source of erasure coded buckets. Made on first use,
 /// freed with the filesystem.
 #[pin_data]
 #[repr(C)]
@@ -102,14 +93,10 @@ pub struct EcStripeHead {
     pub watermark: Watermark,
 }
 
-/// The devices a stripe head makes stripes on - its disk label's, as
-/// disk_label_ec_devs() has them - and what follows from them, all as of one
-/// count of the allocator's RW device changes: set together, by
-/// stripe_head_devs_update(), whenever that's moved on.
+/// All as of one rw_devs_change_count, set together.
 #[repr(C)]
 #[derive(Default, MaybeZeroable)]
 pub struct HeadDevs {
-    /// The allocator's rw_devs_change_count they're as of
     pub change_count: usize,
     pub mask:         DevsMask,
     pub nr_active:    u32,
@@ -118,8 +105,6 @@ pub struct HeadDevs {
     pub insufficient: bool,
 }
 
-/// What a stripe head's lock protects: the devices it makes stripes on, and
-/// the stripe being filled - the head's, till it hands it on.
 #[repr(C)]
 #[derive(Default, MaybeZeroable)]
 pub struct HeadState {
@@ -130,16 +115,12 @@ pub struct HeadState {
     pub s: Option<StripeNewBox>,
 }
 
-// ── A stripe's devices ───────────────────────────────────────────────────
-
-/// Disk label @disk_label's target: none for 0.
 fn disk_label_target(disk_label: u32) -> Target {
     if disk_label != 0 { Target::Group(disk_label - 1) } else { Target::Null }
 }
 
 impl Fs {
-    /// The most common bucket size among @devs - on a tie, the smaller:
-    /// pick_blocksize().
+    /// The most common bucket size among @devs; on a tie, the smaller.
     fn ec_pick_blocksize(&self, devs: &DevsMask, rcu: &ReadGuard) -> u32 {
         let sizes = || self.devs_rcu_in(devs.iter(), rcu).map(|ca| u32::from(ca.mi.get().bucket_size));
 
@@ -151,9 +132,7 @@ impl Fs {
             .1
     }
 
-    /// The devices a stripe in @disk_label can be made on now: rw for user
-    /// data, durable, with buckets of @blocksize - or if that's 0, of the
-    /// most common size among them - and the blocksize.
+    /// @blocksize 0: the most common size among them.
     pub fn disk_label_ec_devs(&self, disk_label: u32, blocksize: u32) -> (DevsMask, u32) {
         let mut devs = self.target_rw_devs(DataType::user, disk_label_target(disk_label));
         let rcu = read_lock();
@@ -172,11 +151,9 @@ impl Fs {
         (devs, blocksize)
     }
 
-    /// Whether @devs - disk_label_ec_devs()'s, for @disk_label - can take a
-    /// stripe of @redundancy parity blocks: redundancy + 2 devices, not + 1 -
-    /// one data block plus parity is worse than replication - in as many
-    /// failure domains, which count separately as the allocator won't put two
-    /// blocks in one. Why not, into @out: callers park work on this answer.
+    /// redundancy + 2, not + 1: one data block plus parity is worse than
+    /// replication. Failure domains count separately: the allocator won't put
+    /// two blocks in one.
     pub fn ec_devs_sufficient(&self, devs: &DevsMask, disk_label: u32, redundancy: u32,
                               out: Option<&mut Printbuf>) -> bool {
         let nr_devs = devs.weight();
@@ -195,9 +172,7 @@ impl Fs {
         false
     }
 
-    /// Whether a stripe of @redundancy parity blocks can be made in @target
-    /// now - for reconcile, so it doesn't queue EC work that can't progress,
-    /// which would spin requeueing data_update_fail. Why not, into @trace.
+    /// For reconcile, so it doesn't queue EC work that can't progress.
     pub fn can_form_ec_stripe(&self, target: u32, redundancy: u32, mut trace: Option<&mut Printbuf>) -> bool {
         if redundancy == 0 {
             if let Some(t) = trace.as_deref_mut() {
@@ -207,10 +182,8 @@ impl Fs {
         }
 
         let disk_label = match Target::decode(target) {
-            // A group past U8_MAX can't be a disk label, and the stripe head
-            // lookup refuses it outright: folding it to disk label 0 would ask
-            // about every device, and say yes to a target the allocator won't
-            // serve
+            // not folded to label 0, which would say yes to a target the
+            // allocator won't serve
             Target::Group(g) if g > u8::MAX.into() => {
                 if let Some(t) = trace.as_deref_mut() {
                     write!(t, "target group {g} > U8_MAX");
@@ -225,11 +198,8 @@ impl Fs {
         self.ec_devs_sufficient(&devs, disk_label, redundancy, trace)
     }
 
-    /// The devices in @disk_label configured rw - online or not - durable,
-    /// taking user data, with buckets of @blocksize: what a stripe's can_widen
-    /// is measured against.
-    ///
-    /// As C's, a label whose group is gone counts every device, as label 0.
+    /// Configured rw, online or not: what can_widen is measured against. A
+    /// label whose group is gone counts every device, as label 0.
     pub fn disk_label_ec_rw_member_devs(&self, disk_label: u32, blocksize: u32) -> DevsMask {
         let rcu = read_lock();
         let mut devs = DevsMask::default();
@@ -242,8 +212,7 @@ impl Fs {
 
         for ca in self.devs_rcu_in(0..self.nr_devices() as usize, &rcu).filter(in_label) {
             let mi = ca.mi.get();
-            // its member state, not rw_durability(): that's the allocator's
-            // rw set, which a device leaves going offline
+            // not rw_durability(): a device leaves that going offline
             if mi.state == MemberState::rw &&
                mi.durability != 0 &&
                mi.data_allowed.contains(DataType::user.into()) &&
@@ -255,27 +224,17 @@ impl Fs {
         devs
     }
 
-    /// How many disk_label_ec_rw_member_devs() there are.
     pub fn ec_rw_member_devs_nr(&self, disk_label: u8, sectors: u16) -> u32 {
         self.disk_label_ec_rw_member_devs(disk_label.into(), sectors.into()).weight()
     }
 }
 
-// ── Stripe heads ─────────────────────────────────────────────────────────
-//
-// The sector allocator gets erasure coded buckets from a stripe head - one
-// per disk label, algorithm, redundancy and watermark - which stages the
-// stripe being filled. The head is locked from lookup until
-// stripe_head_put(): head_get(), below, works under the lock between the two
-// - allocating the stripe, its buffers, claiming a bucket of it.
-//
-// A head hands its stripe on - pending, to the create path - when every data
-// block's claimed, when its devices change under a stripe not yet allocated,
-// or when allocation stops: on the filesystem, or a device, going read-only.
+// A head is locked from lookup until stripe_head_put(). It hands its stripe on
+// when every data block's claimed, when its devices change under a stripe not
+// yet allocated, or when the filesystem or a device goes read-only.
 
 pub(crate) type HeadGuard<'f> = ExclusiveGuard<'f, Lockdep<ByteLock>, HeadState>;
 
-/// The stripe @g is filling, if it has one.
 fn head_stripe<'g>(g: &'g HeadGuard<'_>) -> Option<&'g StripeNew> {
     g.s.as_deref()
 }
@@ -290,8 +249,7 @@ fn stripe_head_detach(fs: &Fs, g: &mut HeadGuard<'_>, err: Option<BchError>) {
     set_pending(fs, s);
 }
 
-/// @h's devices, as of the allocator's RW device changes @change_count: a
-/// stripe not yet allocated that some have left is cancelled.
+/// A stripe not yet allocated that devices have left is cancelled.
 fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, change_count: usize) {
     let (mask, blocksize) = fs.disk_label_ec_devs(h.disk_label, 0);
     let mut leaving = mask;
@@ -308,17 +266,14 @@ fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, cha
     }
 }
 
-/// The head for @disk_label, @algo, @redundancy and @watermark - made if
-/// there's none - locked, its devices brought up to date: or the error that
-/// stops erasure coding for it, the filesystem going read-only or the label
-/// too few devices.
+/// Locked, made if there's none, its devices brought up to date.
 pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32, algo: u32, redundancy: u32,
                        watermark: Watermark) -> Result<(&'f EcStripeHead, HeadGuard<'f>), BchError> {
     let fs = t.fs();
     if redundancy == 0 {
         return fs.throw(Errcode::ec_alloc_failed_no_redundancy);
     }
-    // SAFETY: boxed - pinned - and freed only with @fs
+    // boxed, and freed only with @fs
     let fs_lifetime = |h: &EcStripeHead| -> &'f EcStripeHead { unsafe { &*core::ptr::from_ref(h) } };
 
     let mut heads = fs.ec.stripe_heads.lock_trans(t)?;
@@ -333,13 +288,11 @@ pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32, alg
 
     let (h, mut g) = match found {
         Some(h) => {
-            // Not under the list's lock: a writer waiting for one head would
-            // hold up every other head's writers behind it.
+            // not under the list's lock, or one head's waiters hold up every
+            // other head's
             drop(heads);
             let g = h.lock.lock_trans(t)?;
-            // The filesystem's ec stop may have been through this head while we
-            // waited: it sets going_ro before it starts, so anything we
-            // started now would be missed
+            // the ec stop may have been through this head while we waited
             if fs.flags.get(FsFlag::going_ro) {
                 return fs.throw(Errcode::erofs_no_writes_stripe_head_get_waited);
             }
@@ -358,7 +311,6 @@ pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32, alg
                 return fs.throw(Errcode::ENOMEM_stripe_head_alloc);
             }
             let h = fs_lifetime(heads.last().expect("just pushed"));
-            // taken before the list's lock is let go: no one's seen it yet
             let g = h.lock.try_lock().expect("a new stripe head, locked");
             drop(heads);
             (h, g)
@@ -376,8 +328,7 @@ pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32, alg
     Ok((h, g))
 }
 
-/// Unlock the head @g locks, handing on its stripe if every data block's been
-/// claimed: nothing more can go into it.
+/// Its stripe handed on if every data block's been claimed.
 pub(crate) fn stripe_head_put(fs: &Fs, mut g: HeadGuard<'_>) {
     let full = head_stripe(&g).is_some_and(|s| {
         let s = s.lock();
@@ -388,25 +339,21 @@ pub(crate) fn stripe_head_put(fs: &Fs, mut g: HeadGuard<'_>) {
     }
 }
 
-/// Whether stopping device @ca - None: the filesystem - cancels @s: one with a
-/// block on it, freshly allocated or carried from a reused stripe.
-/// should_cancel_stripe().
+/// @ca None: the filesystem.
 fn stripe_on_dev(s: &Internal, ca: Option<&Dev>) -> bool {
     let Some(ca) = ca else { return true };
     let v = s.new_stripe.stripe().v();
 
     (0..usize::from(v.nr_blocks)).any(|i| {
         let ob_dev = s.blocks[i].bucket().map(|b| u32::from(b.id().dev()));
-        // a reused block has no bucket of ours: init_new_stripe_from_old()
-        // copies the old pointer into the key
+        // a carried block has no bucket of ours, only the key's pointer
         ob_dev == Some(ca.dev_idx.into()) ||
             (s.blocks[i].allocated() && v.block_ptrs()[i].dev() == ca.dev_idx)
     })
 }
 
-/// Cancel the stripes the heads are filling with a block on @ca - every one,
-/// for None: for the filesystem going read-only, which it's already set, so
-/// heads stay empty after.
+/// @ca None: every stripe, for going read-only - already set, so heads stay
+/// empty after.
 pub(crate) fn stripe_heads_stop(fs: &Fs, ca: Option<&Dev>) {
     let heads = fs.ec.stripe_heads.lock();
     for h in heads.iter() {
@@ -417,15 +364,12 @@ pub(crate) fn stripe_heads_stop(fs: &Fs, ca: Option<&Dev>) {
     }
 }
 
-/// The recovery pass that read the stripes into memory: there's nothing to
-/// read now, but passes keep their numbers.
+/// Nothing to read now, but passes keep their numbers.
 fn stripes_read(_fs: &Fs) -> Result<(), BchError> {
     Ok(())
 }
 crate::recovery_pass!(stripes_read => stripes_read);
 
-/// At shutdown, free the heads: no stripe's blocks are still allocated - and
-/// with them, the last stripes being made.
 pub fn ec_exit(fs: &Fs) {
     let heads = core::mem::take(&mut *fs.ec.stripe_heads.lock());
 
@@ -443,7 +387,6 @@ pub fn ec_exit(fs: &Fs) {
     assert!(fs.ec.new_stripes.lock().is_empty(), "shutting down with stripes still being made, or room kept for them");
 }
 
-/// Each head's key and the stripe it's filling, for new_stripes_to_text().
 pub(crate) fn stripe_heads_to_text(out: &mut Printbuf, fs: &Fs) {
     let heads = fs.ec.stripe_heads.lock();
     for h in heads.iter() {
@@ -456,13 +399,7 @@ pub(crate) fn stripe_heads_to_text(out: &mut Printbuf, fs: &Fs) {
     }
 }
 
-// ── A disk label's striping ──────────────────────────────────────────────
-
-/// Disk label @disk_label's striping of new stripes' buckets, made if it has
-/// none yet: ec_dev_stripe_state_get(). It's freed only with the filesystem,
-/// so it's the filesystem's to borrow - unlocked: its lock is only for the
-/// allocator's rotation through the devices, which new_stripe_alloc_buckets()
-/// takes it around.
+/// Made on first use, freed only with the filesystem, so borrowed unlocked.
 pub(crate) fn dev_stripe_state_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32)
     -> Result<&'f EcDevStripeState, BchError>
 {
@@ -480,23 +417,18 @@ pub(crate) fn dev_stripe_state_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32
             states.last().expect("just pushed")
         }
     };
-    // SAFETY: boxed - pinned - and freed only with @fs
     Ok(unsafe { &*core::ptr::from_ref::<EcDevStripeState>(s) })
 }
 
-// ── The head's: staging, and claiming blocks ──────────────────────────────
-
-/// A new stripe for @h: as wide as @h's devices allow - one block per
-/// failure domain is a hard requirement, so the width is capped by domains
-/// as well as devices; if a domain goes away the next stripe is narrower
-/// rather than doubling up.
+/// As wide as @h's devices allow, and capped by failure domains: one block per
+/// domain is a hard requirement.
 fn alloc_for_head(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, max_data_blocks: u32)
     -> Result<StripeNewBox, BchError>
 {
     let active = g.devs.nr_active.min(BKEY_PTRS_MAX);
     let nr_data = (active - h.redundancy).min(if max_data_blocks != 0 { max_data_blocks } else { !0 });
 
-    // insufficiency was checked - at least redundancy + 2 domains:
+    // insufficiency was checked: at least redundancy + 2 domains
     let nr_domains = fs.target_nr_domains(&g.devs.mask);
     let nr_data = nr_data.min(nr_domains - h.redundancy);
 
@@ -504,7 +436,6 @@ fn alloc_for_head(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, max_data_blo
         fs.log().err(message!("failed to allocate new stripe"));
         fs.err(Errcode::ENOMEM_ec_new_stripe_alloc)
     };
-    // its room in new_stripes, for when it's handed on
     fs.ec.new_stripes.lock().reserve().map_err(|_| failed())?;
     let s = StripeNew::alloc(fs, g.devs.mask, h.watermark, h.disk_label, h.algo, nr_data, h.redundancy, g.devs.blocksize)
         .map_err(|_| {
@@ -515,9 +446,7 @@ fn alloc_for_head(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, max_data_blo
     Ok(s)
 }
 
-/// Hand @b on to its task, as it is: it's no longer its maker's, and goes in
-/// new_stripes, into the room kept for it, its own io ref put. A head's
-/// caller holds the head's lock.
+/// Into new_stripes, in the room kept for it: no longer its maker's.
 pub(crate) fn set_pending(fs: &Fs, b: StripeNewBox) {
     {
         let i = b.lock();
@@ -530,9 +459,7 @@ pub(crate) fn set_pending(fs: &Fs, b: StripeNewBox) {
     v.last().expect("just pushed").fill(&v);
 }
 
-/// The stripe's first block for this write - on a device it may allocate
-/// from, and no writer's yet - @i its internal state: None if its free ones
-/// are all on devices it's excluded from.
+/// The first unclaimed block on a device this write may allocate from.
 fn pick_block(req: &alloc_request, i: &Internal) -> Option<usize> {
     let nr_data = i.nr_data() as usize;
     req.devs_sorted.data[..req.devs_sorted.nr as usize].iter().find_map(|&dev| {
@@ -540,8 +467,6 @@ fn pick_block(req: &alloc_request, i: &Internal) -> Option<usize> {
     })
 }
 
-/// Block @idx of @s, pick_block()'s, claimed for this write: its bucket, and
-/// its io ref, the writer's.
 fn claim_block(s: &StripeNew, i: &mut Internal, idx: usize) -> OpenBucket {
     let Slot::Bucket(StripeBlock::Pinned(b)) = core::mem::take(&mut i.blocks[idx]) else {
         unreachable!("block {idx}, picked: a pinned block")
@@ -552,9 +477,8 @@ fn claim_block(s: &StripeNew, i: &mut Internal, idx: usize) -> OpenBucket {
     ob
 }
 
-/// @h's stripe staged - allocated, its buffers, its task started - and a
-/// block of it claimed for this write, if it's given @wp_stripe, its write
-/// point's: None if it has none for us.
+/// @h's stripe allocated, its buffers made and its task started, and a block
+/// claimed for this write if given @wp_stripe.
 fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHead, g: &mut HeadGuard<'_>,
               wp_stripe: Option<&mut DevStripeState>) -> Result<Option<OpenBucket>, BchError> {
     let fs = t.fs();
@@ -576,17 +500,14 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHea
         });
     }
 
-    // Has to come after the stripe's own allocation: that runs the bucket
-    // allocator against the stripe's device mask, clobbering devs_sorted.
+    // after the stripe's allocation, which clobbers devs_sorted
     let idx = wp_stripe.and_then(|stripe| {
         fs.dev_alloc_list(stripe, req);
         pick_block(req, &i)
     });
 
-    // The buffers are the stripe's as soon as they're made: the second try,
-    // with the locks dropped, or the attempt after a restart from its relock,
-    // makes only what's still missing - the stripe's, and the block's this
-    // write claims.
+    // the buffers are the stripe's as soon as they're made: a retry makes only
+    // what's still missing
     t.allocate_dropping_locks_big(|| {
         let wait = match req.wait {
             AllocWait::Never => MemWait::Never,
@@ -620,10 +541,8 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHea
     Ok(ob)
 }
 
-/// The stripe head for @req's erasure coding, locked, with a block of its
-/// stripe claimed for this write - if it's given @wp_stripe, its write
-/// point's, and it had one for us: or the error, an ec_alloc_failed subtype
-/// naming the reason.
+/// Errors are ec_alloc_failed subtypes naming the reason: not fatal to the
+/// write, which falls back to replication.
 pub(crate) fn head_get<'f>(t: &TransAttempt<'_, 'f>, req: &mut alloc_request, algo: u32,
                            wp_stripe: Option<&mut DevStripeState>)
     -> Result<(&'f EcStripeHead, HeadGuard<'f>, Option<OpenBucket>), BchError>
@@ -645,7 +564,6 @@ pub(crate) fn head_get<'f>(t: &TransAttempt<'_, 'f>, req: &mut alloc_request, al
         Ok(ob) => Ok((h, g, ob)),
         Err(e) => {
             stripe_head_put(fs, g);
-            // Not fatal to the write - the allocator falls back to replication:
             Err(if e.matches(Errcode::stripe_insufficient_devices) {
                 fs.err(Errcode::ec_alloc_failed_stripe_alloc)
             } else {

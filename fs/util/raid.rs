@@ -18,13 +18,12 @@ use g2p::{GaloisField, GaloisField8, Matrix};
 
 g2p::g2p!(Gf, 8, modulus: 0b1_0001_1101);
 
-/// The most blocks a stripe has.
 const MAX_BLOCKS: usize = BKEY_PTRS_MAX as usize;
 
-/// The most parity blocks: A's rows.
+/// A's rows
 const MAX_PARITY: usize = 6;
 
-/// The most MulTables a multiply is given at once - 640 bytes of stack.
+/// Per multiply: 640 bytes of stack
 const MAX_TABLES: usize = 16;
 
 /// A[r][j]: (x + 1) / (x + 2^-j), x the r'th of ∞, 0, 2, 4, 8 and 16 - P's 1,
@@ -39,10 +38,8 @@ fn coeff(r: usize, j: usize) -> Gf {
     (x + Gf::ONE) / (x + Gf::ONE / two.pow(j))
 }
 
-/// Data block @idx, @data, added to @parity - its first parity.len() rows -
-/// as they'd be made with @data where a zero block was. Parity is linear, so a
-/// stripe's is its data blocks' folded in one by one, in any order, from
-/// zeroes.
+/// Parity is linear, so a stripe's is its data blocks folded in one by one,
+/// in any order, from zeroes.
 pub fn fold(parity: &mut [&mut [u8]], data: &[u8], idx: usize) {
     assert!((1..=MAX_PARITY).contains(&parity.len()) && idx + parity.len() < MAX_BLOCKS,
             "raid: folding data block {idx} into {} parity blocks", parity.len());
@@ -51,8 +48,7 @@ pub fn fold(parity: &mut [&mut [u8]], data: &[u8], idx: usize) {
     simd::with(|| bulk::mul_add_matrix(parity, &[data], &m));
 }
 
-/// The blocks of @blocks that @failed names - in order, parity included -
-/// rebuilt from the rest, @np of them parity.
+/// @failed: in order, parity included. @np: how many of @blocks are parity.
 pub fn recover(blocks: &mut [&mut [u8]], np: usize, failed: &[u8]) {
     let n = blocks.len();
     assert!((1..=MAX_PARITY).contains(&np) && n > np && n <= MAX_BLOCKS &&
@@ -101,9 +97,8 @@ pub fn recover(blocks: &mut [&mut [u8]], np: usize, failed: &[u8]) {
     rebuild(blocks, lost, |i| i < nd || rows.contains(&(i - nd)), |o, k| m[(o, k)].mul_table());
 }
 
-/// The blocks of @blocks that @lost says, rebuilt: lost block o the sum of
-/// @m(o, k) times the k'th block that @read says. Not inlined: recover() has
-/// two, each a kilobyte of slices and MulTables in its frame.
+/// Lost block o is the sum of @m(o, k) times the k'th block @read says. Not
+/// inlined: recover() has two, each a kilobyte of slices and MulTables.
 #[inline(never)]
 fn rebuild(blocks: &mut [&mut [u8]], lost: impl Fn(usize) -> bool, read: impl Fn(usize) -> bool,
            m: impl Fn(usize, usize) -> MulTable) {

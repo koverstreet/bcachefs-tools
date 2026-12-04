@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A stripe being made's old stripe, which it reuses - Reuse - and finding
-//! one to reuse.
+//! Stripe reuse: packing a new stripe into an old one, when devices are low on
+//! space or a full stripe of new buckets can't be had.
 //!
-//! A new stripe can be packed into an old one instead of being cut whole from
-//! new buckets: where the devices are low on space, or a full stripe of new
-//! buckets can't be had. The stripe reuse lru has the stripes by what a new
-//! stripe packed into them must match - algorithm, redundancy, disk label and
-//! block size - then by how many live data blocks they have, fewest first: a
-//! new stripe walks only the range it fits, from the most room. The old
-//! stripe's live data blocks come forward: carried, in place, if their device
-//! is good, moved to a new bucket if not. Its empty blocks and its parity are
-//! left behind, and new buckets fill out the rest.
+//! The reuse lru orders stripes by what must match - algorithm, redundancy,
+//! disk label, block size - then by live data blocks, fewest first, so a new
+//! stripe walks only the range it fits, most room first. The old stripe's live
+//! data blocks come forward (carried in place, or moved if their device is
+//! bad); its empty blocks and parity are dropped, and new buckets fill the
+//! rest.
 //!
-//! The old stripe is held open from when it's picked - its Reuse's claim,
-//! put by the new stripe's teardown - so the stripe trigger and other
-//! reusers stay off it. Its blocks are read, and the carried ones folded into
-//! the new stripe, by the new stripe's task: stripe_new_tasks.rs.
+//! The old stripe is held open from when it's picked until the new stripe's
+//! teardown, keeping the trigger and other reusers off it. The new stripe's
+//! task reads its carried blocks and folds them in.
 //!
-//! A repair's rebuild reuses the stripe it replaces the same way, with every
-//! data block it can keep carried or moved: repair.rs.
+//! A repair's rebuild (repair.rs) reuses the stripe it replaces the same way,
+//! carrying or moving every data block it can.
 
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
@@ -38,42 +34,29 @@ use core::pin::Pin;
 use pin_init::{init, Init};
 use crate::format::Btree;
 
-/// The old stripe a stripe being made reuses - a stripe it's packed into, or
-/// the one a repair rebuilds: held open, its key, and its buffer, which the
-/// carried blocks are folded in from. Which of its blocks come forward is in
-/// the new stripe's slots - Slot::Carried and Moving.
-///
-/// Boxed: it's mostly the key, kilobytes, and Some(Reuse) made by value would
-/// be a copy through the stack of the allocation path. The box is only there
-/// because pin-init can't initialize an Option in place.
+/// The old stripe a stripe being made reuses. Boxed: the key is kilobytes, and
+/// pin-init can't initialize an Option in place.
 pub(crate) struct Reuse {
     pub(crate) stripe: StripeKey,
-    /// The old stripe held open: put with the stripe being made
     open:              StripeClaim,
     pub(crate) buf:    Option<KBox<StripeBuf>>,
     pub(crate) read:   OldRead,
 }
 
-/// What's been read of the old stripe.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OldRead {
-    /// Nothing, and no buffer for it yet
     NoBuf,
-    /// Its buffer's allocated: the task reads it, and folds the carried
-    /// blocks in
     ToRead,
-    /// Every block's in its buffer, read: a repair's, which carried them
+    /// A repair's, which read every block itself
     Read,
 }
 
 impl Reuse {
-    /// @old, held open by @open: nothing of it read yet - or the claim
-    /// back, for the caller to put, if it can't be allocated.
+    /// On allocation failure, the claim back for the caller to put.
     pub(crate) fn new(old: BkeySC<'_, Stripe<Validated>>, open: StripeClaim)
         -> Result<KBox<Self>, StripeClaim>
     {
-        // the initializer runs only once there's memory for it: until then
-        // the claim's ours to give back
+        // the initializer only runs once there's memory for it
         let mut open = Some(open);
         let claim = &mut open;
         let init = init!(Reuse {
@@ -99,10 +82,6 @@ impl Reuse {
 
 // ── Finding one ───────────────────────────────────────────────────────────
 
-/// Whether @s may be packed into @old, @b its blocks: the same disk label,
-/// algorithm, redundancy and size; room for one new block past its live ones;
-/// and, the devices of the blocks it would carry taken out of @s's, more
-/// devices left than parity blocks. may_reuse_stripe().
 fn may_reuse_stripe(s: &Internal, old: &Stripe<Validated>, b: StripeBlocks) -> bool {
     let new = s.new_stripe.stripe().v();
     if old.disk_label != new.disk_label ||
@@ -120,12 +99,10 @@ fn may_reuse_stripe(s: &Internal, old: &Stripe<Validated>, b: StripeBlocks) -> b
     b.live.count_ones() < new.nr_data() && devs.weight() > new.nr_redundant.into()
 }
 
-/// Stripe @idx, if @s may be packed into it: opened, with its key, as @s's
-/// Reuse - and its blocks. None if it's gone or changed - the lru races with
-/// the write buffer - or is open already. get_old_stripe().
-///
-/// An empty one that isn't open is deleted: a commit, and
-/// transaction_restart_commit, for the caller's walk to pick up from.
+/// Stripe @idx opened as @s's Reuse, if @s may be packed into it. None if it's
+/// gone or changed (the lru races with the write buffer) or open already. An
+/// empty one that isn't open is deleted - a commit, restarting the caller's
+/// walk.
 fn get_old_stripe(t: &TransAttempt<'_, '_>, s: &mut Internal, idx: u64)
     -> Result<Option<StripeBlocks>, BchError>
 {
@@ -164,11 +141,8 @@ fn get_old_stripe(t: &TransAttempt<'_, '_>, s: &mut Internal, idx: u64)
     Ok(Some(b))
 }
 
-/// Lay @s out from its old stripe: data blocks in @carry come forward in
-/// place, data blocks in @move_ get new buckets, any other block is left
-/// behind - and the buckets @s had are put, as they may clash with the old
-/// stripe's. A repair may carry every data block; reuse leaves room for a new
-/// one.
+/// The buckets @s had are put: they may clash with the old stripe's. A repair
+/// may carry every data block; reuse leaves room for a new one.
 pub(crate) fn init_new_stripe_from_old(s: &mut Internal, carry: u32, move_: u32, repair: bool) {
     let old_stripe = s.reuse.as_ref().expect("a new stripe laid out from an old one it doesn't have").stripe.stripe();
     let new = s.new_stripe.stripe().v();
@@ -195,8 +169,6 @@ pub(crate) fn init_new_stripe_from_old(s: &mut Internal, carry: u32, move_: u32,
     }
 }
 
-/// Pack @s into the first stripe in the stripe reuse lru it may be packed
-/// into: stripe_alloc_blocked if there's none.
 fn stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(lru) = stripe_reuse_lru(s.new_stripe.stripe().v()) else {
@@ -215,9 +187,8 @@ fn stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchErr
     Ok(())
 }
 
-/// stripe_reuse(), which is an optimization: what can't be reused can be
-/// allocated. Only an error that means allocating can't work either - a
-/// restart, going read-only - is returned.
+/// Reuse is an optimization: only errors that mean allocating can't work
+/// either are returned.
 pub(crate) fn try_stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchError> {
     match stripe_reuse(t, s) {
         Err(e) if e.is_restart() || e.matches(c::EROFS) => Err(e),
@@ -225,15 +196,9 @@ pub(crate) fn try_stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Re
     }
 }
 
-/// Whether @s should be packed into an old stripe before trying for buckets:
-/// if it can't have its nr_blocks on devices that aren't low on space, a new
-/// stripe could only come out of space that is about to be scarce.
-/// ec_should_reuse_stripe(). Where every device is a member of every stripe,
-/// one device short of room is enough.
-///
-/// low_on_space, not wants_space: the latter is exactly copygc's own trigger,
-/// so gating on it would mean we only start packing once copygc already has
-/// work - work made of the half-empty stripes we would not have cut.
+/// Reuse first if @s can't have its blocks on devices that aren't low on
+/// space. low_on_space, not wants_space: that's copygc's own trigger, and
+/// gating on it would start packing only once copygc already has work.
 pub(crate) fn should_reuse_stripe(fs: &Fs, s: &Internal) -> bool {
     let mut avail = s.devs;
     avail.andnot(&fs.copygc.low_on_space.load());

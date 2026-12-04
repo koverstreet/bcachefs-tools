@@ -3,6 +3,12 @@
 //! The stripe update: a block's extents pointed at a new stripe - an old
 //! stripe's, for the blocks the new one carries - as a logged op, resumed
 //! after a crash.
+//!
+//! A block's extents are found by its bucket's backpointers, or for a block on
+//! a device that's gone, by those they were re-keyed on when it went
+//! ((stripe idx << 8) | block, in stripe_backpointers). Walked a backpointer at
+//! a time, committing after each extent: a block's extents won't fit in one
+//! transaction.
 
 use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::{DiskReservation, DiskReserved}};
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
@@ -28,25 +34,13 @@ use core::mem::size_of;
 use core::ops::RangeInclusive;
 use crate::format::{Bpos, Btree, BkeyType, Backpointer};
 
-// ── A stripe block's extents ─────────────────────────────────────────────
-//
-// A block is a bucket, so its extents are found by the bucket's
-// backpointers - or, a block on a device that's gone, by those its extents
-// were re-keyed on when it went: (stripe idx << 8) | block, in
-// stripe_backpointers. Walked a backpointer at a time, committing after each
-// extent: a block's extents won't fit in one transaction.
-
-/// What the walk hands each backpointer's step: the extent, at its
-/// iterator - None for a backpointer that resolves to none, gone or a btree
-/// node.
+/// None for a backpointer that resolves to none, gone or a btree node.
 pub(crate) type Extent<'k, 'a> = Option<(&'k BtreeIter<'a>, BkeySC<'k>)>;
 
-/// Where block @block's backpointers are.
 fn block_bps(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> (Btree, RangeInclusive<Bpos>) {
     let ptr = &s.v().block_ptrs()[block as usize];
 
-    // The error of scheduling the repair of a missing device dev_bkey_tryget()
-    // reports is dropped, as C dropped it
+    // dev_bkey_tryget()'s error scheduling a repair is dropped, as C's
     match fs.dev_bkey_tryget(s.untyped(), ptr.dev().into()).unwrap_or(None) {
         Some(ca) => (Btree::backpointers, BackpointerPos::bucket_range(&ca, ca.ptr_bucket_pos(ptr))),
         None => {
@@ -56,8 +50,7 @@ fn block_bps(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> (Btree, R
     }
 }
 
-/// @f on each extent in block @block of stripe @s, found by backpointer, a
-/// commit after each - and @res put before each.
+/// A commit after each, and @res put before each.
 pub(crate) fn block_for_each_extent<'t, F>(trans: &'t BtreeTrans<'t>, s: BkeySC<'_, Stripe<Validated>>, block: u32,
                                 res: Option<&DiskReserved>, flags: CommitOpts, mut f: F)
     -> Result<(), BchError>
@@ -75,11 +68,10 @@ where
             }
             let Some(bp) = bp_k.arm::<Backpointer>() else { return Ok(()) };
 
-            // the stripe's own
             if bp.v().target().btree == Btree::stripes {
                 return Ok(());
             }
-            // a btree node - not erasure coded, so the caller decides how bad
+            // a btree node: not erasure coded, so the caller decides how bad
             if bp.v().level != 0 {
                 return f(t, bp, None);
             }
@@ -91,9 +83,7 @@ where
         })
 }
 
-// ── Pointing a block's extents at a new stripe ──
-
-/// What a block's update did, as backpointers and their sectors.
+/// Backpointers, and their sectors.
 #[derive(Default)]
 struct UpdateStats {
     bp_to_deleted: (u32, u32),
@@ -107,18 +97,15 @@ fn count(c: &mut (u32, u32), bp: BkeySC<'_, Backpointer>) {
     c.1 += bp.v().bucket_len;
 }
 
-/// Block @old, to be block @new - of the same stripe, for a new one's own
-/// blocks.
+/// Of the same stripe, for a new stripe's own blocks.
 struct BlockUpdate<'o, 'n> {
     old:   Block<'o>,
     new:   Block<'n>,
     stats: UpdateStats,
 }
 
-/// Point an extent in a block of a reused stripe at the new one: its stripe
-/// pointer dropped, its pointer moved to the new block and given the new
-/// stripe's, then the replicas that's made extra dropped - the new pointer
-/// kept.
+/// Its stripe pointer dropped, its pointer moved to the new block with the new
+/// stripe's, then the replicas that's made extra dropped, keeping the new one.
 fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, bp: BkeySC<'_, Backpointer>,
                         ext: Extent<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
@@ -133,8 +120,6 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     }
 
     let Some((iter, k)) = ext else {
-        // the extent's gone - flushing the write buffer and looking again
-        // would say so for sure, but there's no need
         count(&mut u.stats.bp_to_deleted, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
             prt!(out, "backpointer race\n{}\n{}", bp.untyped().to_text(fs), new.untyped().to_text(fs));
@@ -157,8 +142,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         if p.ec.idx() == new_idx {
             return Ok(());
         }
-        // Only carrying an extent of the old stripe's has a stripe pointer to
-        // drop: the new stripe's own blocks - old_idx == new_idx - have none
+        // only a carried extent has a stripe pointer to drop
         if p.ec.idx() != old_idx {
             fsck_err_flags!(t, POS_MIN, FsckFlags::CAN_IGNORE, stripe_update_stale_stripe_ptr,
                             "dropping stale stripe pointer (idx {}) while updating extent\n{}",
@@ -175,18 +159,15 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         return Ok(());
     }
 
-    // C reads them from the edited key: its position and type are @k's,
-    // which is all they're found by
     let opts = get_io_opts(t, None, k)?;
     let mut n = t.bkey_reassemble_room(k, BKEY_EXTENT_U64s_MAX * size_of::<u64>())?;
     {
         let mut kp = n.reborrow().arm::<PtrsMut>().expect("a key with pointers, as it had one to the block");
 
         if p.has_ec {
-            // By (idx, block), not idx alone: an extent can have two of its
-            // blocks in one stripe, and the stripe pointer to drop is the
-            // moved pointer's - dropping its sibling's would leave the moved
-            // one two, which fails validate as a redundant stripe entry
+            // by (idx, block), not idx alone: an extent can have two blocks in
+            // one stripe, and dropping the sibling's would leave the moved
+            // pointer two stripe entries, which fails validate
             let at = kp.extent_entries_at(fs).find_map(|(at, e)| match e {
                 ExtentEntry::stripe_ptr(sp) if sp.idx() == p.ec.idx() && sp.block() == p.ec.block() => Some(at),
                 _ => None,
@@ -213,7 +194,6 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
             .with_idx(new_idx);
         kp.insert_entry(at, &[stripe_ptr.into_bits()]).expect("room: the copy's made with an extent's");
 
-        // the replicas over data_replicas dropped, keeping the one just moved
         brand(kp.reborrow(), |k| {
             let moved = k.where_(fs, |d| u32::from(d.ptr.dev()) == new_dev);
             let others = k.except(fs, moved);
@@ -233,7 +213,6 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     Ok(())
 }
 
-/// Every extent of block @old pointed at block @new.
 fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, watermark: Watermark)
     -> Result<(), BchError>
 {
@@ -258,9 +237,8 @@ fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, 
 
 /// logged_op_fail_next=stripe_update stops a reuse after its carried blocks,
 /// when the old stripe is empty and recovery may delete it before the op
-/// resumes. A running filesystem would reuse the half-built new stripe at
-/// once, so stand in for a crash: flush the journal and go read-only, as a
-/// log-flush shutdown does.
+/// resumes. A running filesystem would reuse the half-built stripe at once,
+/// so it stands in for a crash: flush the journal and go read-only.
 fn stripe_update_inject_crash(trans: &BtreeTrans<'_>) -> Result<(), BchError> {
     let fs = trans.fs();
     let ret = logged_ops::inject_fail(fs, BkeyType::logged_op_stripe_update);
@@ -278,9 +256,9 @@ fn stripe_update_inject_crash(trans: &BtreeTrans<'_>) -> Result<(), BchError> {
     ret
 }
 
-/// Each data block's extents pointed at @new: the first @old_block_map.len()
-/// carried from @old - block old_block_map[j] there - the rest @new's own. A
-/// map that doesn't fit the two - a damaged op, resumed - is an error.
+/// The first @old_block_map.len() data blocks are carried from @old, the rest
+/// @new's own. A map that doesn't fit the two - a damaged op, resumed - is an
+/// error.
 pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, Stripe<Validated>>,
                                         new: BkeySC<'k, Stripe<Validated>>, old_block_map: &[u8],
                                         watermark: Watermark)
@@ -295,8 +273,7 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
 
     trans.write_buffer_flush_sync()?;
 
-    // each carried block looked up as it's updated, not held in the frame
-    // across every update's commits
+    // looked up as each is updated, not held in the frame across the commits
     for (j, b) in new.data_blocks().enumerate() {
         if j != 0 && j == old_block_map.len() {
             stripe_update_inject_crash(trans)?;
@@ -307,17 +284,14 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
     Ok(())
 }
 
-/// Making a stripe completes space already taken, and holds open buckets
-/// and writes until it's done: it can't wait behind the journal's free space
-/// throttle (dev_starved_watermark()), or a full filesystem deadlocks.
+/// Making a stripe completes space already taken and holds open buckets and
+/// writes until it's done: waiting behind the journal's free space throttle
+/// would deadlock a full filesystem.
 pub(crate) fn create_watermark(w: Watermark) -> Watermark {
     use crate::alloc::foreground::Watermark as W;
     if w as u32 > W::copygc as u32 { w } else { W::copygc }
 }
 
-// ── The logged op ────────────────────────────────────────────────────────
-
-/// A stripe update logged op, after a crash.
 pub fn resume_logged_op(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
     let fs = trans.fs();
     let op = op_k.arm::<LoggedOpStripeUpdate>().expect("a stripe update op");
@@ -340,9 +314,8 @@ pub fn resume_logged_op(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), 
     let old = match (old_idx != 0 && old_idx != new_idx).then(|| get(old_idx)).transpose()? {
         Some(Some(old)) => old,
         Some(None) => {
-            // Deleted once empty: the carried blocks' extents are re-keyed
-            // already, and old_block_map doesn't index the new stripe - each
-            // block's re-keyed against itself, as for a new stripe
+            // deleted once empty: the carried blocks' extents are re-keyed
+            // already, so each block is updated against itself
             old_blocks_nr = 0;
             BkeyBuf::from_key(BkeySC::from(&new))
         }

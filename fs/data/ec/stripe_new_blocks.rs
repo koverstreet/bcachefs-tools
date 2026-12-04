@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A stripe being made's blocks: their buckets - allocated new, or carried
-//! and moved from an old stripe it reuses (stripe_new_reuse.rs) - and its
-//! slot.
+//! A stripe being made's buckets, and its slot.
+//!
+//! Its blocks are buckets the allocator opens for it, parity first, then
+//! data, one at a time, each as near as it can be to the centroid - where the
+//! stripe's other blocks are on average, as fractions of their devices - so a
+//! stripe's blocks sit at the same place on each device. Distinct failure
+//! domains are a hard requirement. With too few devices to fill it, a stripe
+//! may shrink to the blocks it got.
 
 use crate::btree::bkey::{bkey_gt, pos};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
@@ -29,17 +34,7 @@ use crate::data_structures::bitmap::Bitmap;
 use core::sync::atomic::Ordering;
 use crate::format::{Btree, DataType, BKEY_PTRS_MAX, BKEY_VAL_U64s_MAX, CsumType};
 
-// ── A new stripe's buckets ───────────────────────────────────────────────
-//
-// A new stripe's blocks are buckets the allocator opens for it, parity
-// first, then data, one at a time - each as near as it can be to the
-// centroid, where the stripe's other blocks are on average as fractions of
-// their devices, so a stripe's blocks are at the same place on each device.
-// Their pins are the stripe's, in blocks[], by block. With too few devices
-// to fill it, a stripe may shrink to the blocks it got.
-
-/// The centroid of @v's blocks so far, those of @blocks that have one:
-/// stripe_blocks_centroid(). 0 for none.
+/// 0 for none.
 fn blocks_centroid(fs: &Fs, v: &Stripe<Validated>, blocks: &[Slot]) -> u64 {
     let rcu = read_lock();
     let (sum, nr) = blocks.iter().enumerate()
@@ -51,8 +46,7 @@ fn blocks_centroid(fs: &Fs, v: &Stripe<Validated>, blocks: &[Slot]) -> u64 {
     if nr != 0 { sum / nr } else { 0 }
 }
 
-/// Blocks @slots of @v, for @want of them, of @data_type, from @stripe's
-/// spreading: one at a time, the centroid moving as they're placed.
+/// One at a time: the centroid moves as they're placed.
 #[allow(clippy::too_many_arguments)]
 fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut alloc_request, stripe: &mut DevStripeState,
                 v: &mut Stripe<Validated>, blocks: &mut [Slot], block_devs: &BlockDevsWriter,
@@ -82,11 +76,6 @@ fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut alloc_request, stripe: &mut 
     Ok(())
 }
 
-/// The buckets @s hasn't got, parity first, @stripes its label's spreading
-/// of them, their lock held: __new_stripe_alloc_buckets(). For erasure
-/// coding, distinct failure domains are a hard requirement, not a
-/// preference: the allocator won't use a device sharing a domain with a
-/// block already placed.
 fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, stripes: &mut DevStripes,
                  s: &mut InternalGuard<'_>) -> Result<(), BchError> {
     let fs = t.fs();
@@ -97,9 +86,8 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, stripes: &mu
 
     req.bits.set_new_stripe_alloc(true);
     req.bits.set_failure_domains_required(true);
-    // rebuilt from the blocks it has: a request can come twice - a full
-    // stripe, then stripe reuse - and the first's released buckets would
-    // wrongly exclude their devices' domains
+    // rebuilt: a request can come twice - a full stripe, then reuse - and the
+    // first's released buckets would exclude their domains
     req.devs_chosen = DevsMask::default();
     // as the sector allocator, which we bypass, would
     req.devs_may_alloc.and(&fs.allocator.rw_devs[DataType::user].load());
@@ -107,11 +95,10 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, stripes: &mu
     let (mut have_data, mut have_parity) = (0, 0);
     for i in (0..nr_blocks).filter(|&i| s.blocks[i].gotten()) {
         let dev = v.block_ptrs()[i].dev();
-        // a block on a failed or removed device isn't repaired here: that
-        // needs its extents updated, by backpointer
+        // a block on a removed device isn't repaired here: that needs its
+        // extents updated
         if u32::from(dev) != MEMBER_INVALID {
             req.devs_may_alloc.clear(dev.into());
-            // the new blocks away from these' domains
             req.devs_chosen.set(dev.into());
         }
         if i < nr_data { have_data += 1 } else { have_parity += 1 }
@@ -126,15 +113,12 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, stripes: &mu
                  0..nr_data, &mut have_data)
 }
 
-/// Once every block's allocated, the centroid's settled: each new block far
-/// from it - by the mean absolute deviation of the others - tried again,
-/// nearer, and kept if that halves its distance.
-/// Only the new ones: those @had - a reused stripe's, carried over - are
-/// anchors, and those a writer's claimed (Slot::allocated()) can't move. Best
-/// effort, so it never makes things worse: an allocation that fails keeps the
-/// original - but a restart, which ends the attempt. Not inlined:
-/// new_stripe_alloc_buckets()'s frame is under every bucket allocation, and
-/// these distances needn't be.
+/// With every block allocated, a new block far from the others' centroid - by
+/// their mean absolute deviation - is tried again, nearer, and kept if that
+/// halves its distance. Blocks @had (a reused stripe's) are anchors; claimed
+/// ones can't move. Best effort: a failed allocation keeps the original.
+/// Not inlined: new_stripe_alloc_buckets()'s frame is under every bucket
+/// allocation.
 #[inline(never)]
 fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mut InternalGuard<'_>,
                        had: &Bitmap) -> Result<(), BchError> {
@@ -170,8 +154,8 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
             continue;
         }
 
-        // the others' centroid and deviation: one large outlier inflates a
-        // deviation of all of them enough to mask itself
+        // the others': an outlier would inflate a deviation of all of them
+        // enough to mask itself
         let centroid = sum.wrapping_sub(fi) / (nr - 1);
         let mad = frac.iter().enumerate()
             .filter_map(|(j, f)| f.filter(|_| j != i))
@@ -200,8 +184,7 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
         let new_ptr = ob.ptr();
         let new_frac = ca.offset_to_frac(new_ptr.offset());
 
-        // nothing's written to a new block yet: swapping it is a put and a
-        // new bucket
+        // nothing's written to a new block yet
         if new_frac.abs_diff(centroid) < dist / 2 {
             block_devs.add(ob.id().dev().into());
             let old = core::mem::replace(&mut s.blocks[i], Slot::Bucket(StripeBlock::Pinned(ob)));
@@ -217,9 +200,8 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
     ret
 }
 
-/// Whether @s won't get the rest of its buckets: copygc is what's asking, or
-/// no space is coming on the devices that had none - which this leaves in
-/// req.devs_may_alloc.
+/// Copygc is asking, or no space is coming on the devices that had none -
+/// which this leaves in req.devs_may_alloc.
 fn will_not_allocate(fs: &Fs, req: &mut alloc_request, s: &Internal) -> bool {
     req.devs_may_alloc.not_and(&s.devs);
 
@@ -233,22 +215,19 @@ fn will_not_allocate(fs: &Fs, req: &mut alloc_request, s: &Internal) -> bool {
     !coming
 }
 
-/// @s cut down to the blocks it got, of @nr_blocks with @nr_parity: its data
-/// blocks, and the parity it got moved down after them. Past its new
-/// pointers the key is zero: checksums are written at creation.
+/// The parity it got moved down after its data blocks. Past its new pointers
+/// the key is zero: checksums are written at creation.
 fn shrink_to_gotten(s: &mut Internal, nr_blocks: usize, nr_parity: usize) {
     let old_nr_data = nr_blocks - nr_parity;
     let parity_gotten = s.blocks[old_nr_data..nr_blocks].iter().filter(|b| b.gotten()).count();
     let new_nr_data = s.blocks.iter().filter(|b| b.gotten()).count() - parity_gotten;
     let new_nr_blocks = new_nr_data + parity_gotten;
 
-    // The data blocks it got are a prefix - the old stripe's first, all of
-    // them with their buckets, as they're allocated lowest first - so what's
-    // past them is empty
+    // the data blocks it got are a prefix: the old stripe's, then new ones,
+    // allocated lowest first
     assert!(s.blocks[new_nr_data..old_nr_data].iter().all(|b| matches!(b, Slot::Empty)),
             "shrinking a new stripe to {new_nr_data} data blocks, with a block past them");
 
-    // down, in order: each to a block that's empty
     for k in 0..parity_gotten {
         s.blocks[new_nr_data + k] = core::mem::take(&mut s.blocks[old_nr_data + k]);
     }
@@ -270,11 +249,10 @@ fn shrink_to_gotten(s: &mut Internal, nr_blocks: usize, nr_parity: usize) {
     }
 }
 
-/// The buckets @s hasn't got, @dev_stripe its label's spreading of them:
-/// new_stripe_alloc_buckets(). With @may_shrink, if the devices it needs are
-/// full and copygc won't free buckets there, a stripe that got enough
-/// shrinks to what it got - else it's stripe_insufficient_devices, for the
-/// write to fall back to replication. The request's left as it was.
+/// With @may_shrink, if the devices it needs are full and no space is coming,
+/// a stripe that got enough shrinks to what it got - else
+/// stripe_insufficient_devices, and the write falls back to replication.
+/// The request's left as it was.
 pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request,
                                        dev_stripe: &EcDevStripeState, s: &mut InternalGuard<'_>,
                                        may_shrink: bool)
@@ -309,8 +287,8 @@ pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc
         .filter(|_| will_not_allocate(fs, req, s));
     if let Some(err) = full {
         let moving = s.blocks.iter().filter(|b| b.moving()).count();
-        // a data block at least, unless a block's being moved - and two, or
-        // replication does better
+        // a data block at least, unless one's being moved - and two for a new
+        // stripe, or replication does better
         let need = moving + nr_parity + usize::from(moving == 0) + usize::from(s.old_block_map().is_empty());
 
         if s.blocks.iter().filter_map(Slot::bucket).count() >= need {
@@ -325,8 +303,7 @@ pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc
         }
     }
 
-    // not after shrinking, which moved blocks under @had: and a stripe we
-    // could barely allocate has no spare buckets to do better with
+    // not after shrinking, which moved blocks under @had
     if ret.is_ok() && !shrunk && gotten(s, nr_blocks) == nr_blocks {
         ret = reallocate_outliers(t, req, s, &had);
     }
@@ -336,9 +313,8 @@ pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc
     ret
 }
 
-/// What new_stripe_alloc_buckets() changes in the caller's request, to put
-/// back: in the transaction's memory, not the stack - the mask is a bit per
-/// member, and this is the bottom of a write path.
+/// In the transaction's memory, not the stack: the mask is a bit per member,
+/// at the bottom of a write path.
 #[derive(::pin_init::Zeroable)]
 struct ReqSaved {
     flags:          WriteFlags,
@@ -369,12 +345,9 @@ impl ReqSaved {
     }
 }
 
-/// A new stripe's key in @buf: @nr_data and @nr_parity blocks of @sectors,
-/// in @disk_label, by @algorithm - ec_stripe_key_init(). Its can_widen is
-/// against the label's RW members, so a new stripe - a repair's replacement
-/// too - is one widening finds, not stuck at 0 until a stripes scan or fsck
-/// visits it. Checksums are per encoded_extent_max, or coarser if that's too
-/// many for a key.
+/// can_widen is set now, or a new stripe isn't one widening finds until a
+/// stripes scan or fsck visits it. Checksums are per encoded_extent_max, or
+/// coarser if that's too many for a key.
 pub(crate) fn new_stripe_key(fs: &Fs, key: &mut StripeKey, algorithm: u8, nr_data: u8, nr_parity: u8, sectors: u16,
                              disk_label: u8) {
     let mut v = Stripe::default();
@@ -398,11 +371,7 @@ pub(crate) fn new_stripe_key(fs: &Fs, key: &mut StripeKey, algorithm: u8, nr_dat
     key.init(&v);
 }
 
-// ── A new stripe ─────────────────────────────────────────────────────────
-
-/// A slot for @s's new stripe - the first free one from the hint, wrapping
-/// round once - held open, its slot_claim, and its key put there, with gc's
-/// copy allocated. ENOSPC_stripe_create if none's free below U32_MAX.
+/// The first free slot from the hint, wrapping once.
 ///
 /// XXX: we're going to need a bitrange btree of free stripes
 pub(crate) fn stripe_idx_alloc(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchError> {
@@ -440,9 +409,8 @@ pub(crate) fn stripe_idx_alloc(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Re
     })
 }
 
-/// @s's buckets: a full stripe of new ones if they can be had without
-/// waiting; else packed into an old stripe, and the rest waited for - the
-/// stripe shrunk to what it got, if they can't be had. Packed first, where
+/// A full stripe of new buckets if they can be had without waiting; else
+/// packed into an old stripe and the rest waited for. Packed first where
 /// devices are low on space.
 fn alloc_or_reuse_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, dev_stripe: &EcDevStripeState,
                           s: &mut InternalGuard<'_>) -> Result<(), BchError> {
@@ -467,8 +435,6 @@ fn alloc_or_reuse_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, dev
     new_stripe_alloc_buckets(t, req, dev_stripe, s, true)
 }
 
-/// @s, unless it is already: a slot, buckets from @dev_stripe, the disk
-/// reservation for its parity, and its buckets in the table of new stripes'.
 pub(crate) fn stripe_alloc_or_reuse(t: &TransAttempt<'_, '_>, req: &mut alloc_request,
                                     dev_stripe: &EcDevStripeState, s: &mut InternalGuard<'_>)
     -> Result<(), BchError>
@@ -479,7 +445,6 @@ pub(crate) fn stripe_alloc_or_reuse(t: &TransAttempt<'_, '_>, req: &mut alloc_re
     alloc_or_reuse_buckets(t, req, dev_stripe, s)?;
 
     if s.res.sectors() == 0 {
-        // NOFAIL: it doesn't fail
         let _ = s.reserve_parity(t.fs(), ReservationFlags::nofail);
     }
 

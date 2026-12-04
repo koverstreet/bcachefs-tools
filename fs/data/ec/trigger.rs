@@ -2,15 +2,13 @@
 
 //! The stripe key's trigger, and gc's copy of the stripes.
 //!
-//! A stripe update's trigger owns: each block's bucket - a parity block's
-//! sectors, every block's stripe_refcount and bucket_to_stripe entry - and
-//! its backpointer; parity replicas, reconcile work and fragmentation
-//! accounting; the stripe lru, whose position (fragmentation_lru_pos()) the
-//! deleter and copygc walk, and the stripe reuse lru (reuse_lru_pos()); and
-//! deleting a stripe gone empty, unless it's open.
-//! Its data blocks' sectors are their extents', counted from the extent
-//! side, trigger_stripe_ptr() in alloc/buckets.rs - which updates the stripe
-//! key, running this.
+//! The trigger owns: each block's bucket - a parity block's sectors, every
+//! block's stripe_refcount and bucket_to_stripe entry - and its backpointer;
+//! parity replicas, reconcile work and fragmentation accounting; the stripe
+//! lru (which the deleter and copygc walk) and the reuse lru; and deleting a
+//! stripe gone empty, unless it's open. Data blocks' sectors are their
+//! extents', counted from the extent side (trigger_stripe_ptr()), which
+//! updates the stripe key and so runs this.
 
 #![allow(non_camel_case_types)]
 
@@ -46,8 +44,7 @@ use crate::locking::{ByteLock, Locked};
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
 
-/// gc's copy of a stripe, which check_allocations counts its blocks' sectors
-/// into.
+/// What check_allocations counts its blocks' sectors into.
 #[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct GcStripe {
@@ -56,9 +53,8 @@ pub struct GcStripe {
 crate::genradix_entry!(GcStripe);
 
 nest! {
-    /// What a gc_stripe's lock protects. Not packed, as a bucket's is:
-    /// @ptrs are referenced, and there's one of these per stripe, not per
-    /// bucket.
+    /// Not packed, as a bucket's is: @ptrs are referenced, and there's one
+    /// per stripe, not per bucket.
     #[repr(C)]
     #[derive(Clone, Copy, MaybeZeroable, BitfieldMembers)]
     pub struct GcStripeData {
@@ -79,10 +75,7 @@ nest! {
     }
 }
 
-// ── A bucket's stripes ───────────────────────────────────────────────────
-
 impl TransAttempt<'_, '_> {
-    /// How many stripes have a block in @bucket, by bucket_to_stripe.
     pub fn bucket_nr_stripes(&self, bucket: Bpos) -> Result<u32, BchError> {
         let b = bucket_to_u64(bucket);
         let mut nr = 0;
@@ -95,36 +88,26 @@ impl TransAttempt<'_, '_> {
     }
 }
 
-// ── gc's stripes ─────────────────────────────────────────────────────────
-
 impl FsEc {
-    /// gc's copy of stripe @idx, if it has one.
     pub fn gc_stripe(&self, idx: u64) -> Option<&GcStripe> {
-        // SAFETY: an entry - a Locked, all of whose state is behind its lock
         self.gc_stripes.get(idx as usize)
     }
 
-    /// gc_stripe(), allocated - zeroed, not alive - if it wasn't.
+    /// Zeroed, not alive, if it wasn't allocated.
     pub fn gc_stripe_alloc(&self, idx: u64) -> Result<&GcStripe, AllocError> {
         self.gc_stripes.prealloc(idx as usize)?;
         Ok(self.gc_stripe(idx).expect("an entry, allocated"))
     }
 }
 
-
-// ── The trigger ──────────────────────────────────────────────────────────
-
-/// @k's stripe, if it's one - not a deletion.
 fn stripe_of(k: BkeySC<'_>) -> Option<StripeK<'_>> {
     k.arm::<Stripe>()
 }
 
-/// Its time in the stripe lru - none for no stripe.
 fn fragmentation_lru_pos(s: Option<StripeK<'_>>) -> u64 {
     s.map_or(0, |s| s.v().fragmentation_lru_pos())
 }
 
-/// Its time in the stripe reuse lru - none for no stripe.
 fn reuse_lru_pos(s: Option<StripeK<'_>>) -> u64 {
     s.map_or(0, |s| s.v().reuse_lru_pos())
 }
@@ -133,7 +116,7 @@ fn needs_reconcile(s: Option<StripeK<'_>>) -> i64 {
     s.map_or(0, |s| s.v().needs_reconcile().into())
 }
 
-/// Whether going from @old to @new changes no block's bucket or backpointer.
+/// No block's bucket or backpointer changes.
 fn blocks_unchanged(old: StripeK<'_>, new: StripeK<'_>) -> bool {
     let (o, n) = (old.v(), new.v());
 
@@ -143,9 +126,9 @@ fn blocks_unchanged(old: StripeK<'_>, new: StripeK<'_>) -> bool {
         plain_bytes(o.block_ptrs()) == plain_bytes(n.block_ptrs())
 }
 
-/// Refresh @new's can_widen from the RW members its disk label has now: else
-/// an update committing after reconcile's stripes scan passed the stripe
-/// would keep a stale one, and the scan's cookie be cleared with it wrong.
+/// Else an update committing after reconcile's stripes scan passed the
+/// stripe would keep a stale one, and the scan's cookie be cleared with it
+/// wrong.
 fn refresh_can_widen(fs: &Fs, new: &mut BkeyS<'_>) {
     let Some(mut s) = new.as_s().arm::<Stripe>() else { return };
     let v = s.v();
@@ -156,9 +139,8 @@ fn refresh_can_widen(fs: &Fs, new: &mut BkeyS<'_>) {
     }
 }
 
-/// stripe_frag accounting, by how many of its data blocks are empty, for
-/// @s - added (@sign 1) or taken away (-1): two mods rather than one delta,
-/// as the position changes when the number of empty blocks does.
+/// Keyed by how many data blocks are empty, so added and taken away as two
+/// mods, not one delta.
 fn stripe_frag_acct(t: &TransAttempt<'_, '_>, s: Option<StripeK<'_>>, gc: bool, sign: i64) -> Result<(), BchError> {
     let Some(s) = s else { return Ok(()) };
     let sectors = i64::from(s.v().sectors.get());
@@ -170,9 +152,8 @@ fn stripe_frag_acct(t: &TransAttempt<'_, '_>, s: Option<StripeK<'_>>, gc: bool, 
     }, gc)
 }
 
-/// dev_stripe_frag accounting, each device's, from @old to @new: summed by
-/// device first, so an unchanged block nets to zero, and the common case is
-/// one mod, not one per block.
+/// Summed by device first, so an unchanged block nets to zero and the common
+/// case is one mod, not one per block.
 fn dev_stripe_frag_acct(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new: Option<StripeK<'_>>, gc: bool)
     -> Result<(), BchError>
 {
@@ -205,27 +186,13 @@ fn dev_stripe_frag_acct(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new:
     Ok(())
 }
 
-/// The alloc key and bucket_to_stripe disagree: we're adding a stripe
-/// reference to a bucket whose refcount is already saturated, or dropping
-/// one from a bucket that has none.
-///
-/// Saturate rather than wrap, because alloc_data_type() derives data_type
-/// from the refcount - so wrapping changes what the bucket *is*, in both
-/// directions:
-///
-///   0 - 1 makes an empty bucket BCH_DATA_stripe, which the alloc trigger
-///   sees as a bucket going nonempty outside an open bucket, and takes the
-///   filesystem read-only.
-///
-///   U32_MAX + 1 is quieter and worse. A stripe block holding no live
-///   extents has no sectors of its own - the refcount is the whole
-///   reservation - so zero reads as empty, and nothing stops the bucket
-///   being discarded and handed out again while the stripe still points at
-///   it.
-///
-/// check_alloc_info recounts stripe_refcount from bucket_to_stripe
-/// (alloc_key_stripe_refcount_wrong, FSCK_AUTOFIX), so leave the true value
-/// to it rather than guessing here.
+/// The alloc key and bucket_to_stripe disagree. Saturate rather than wrap:
+/// alloc_data_type() derives data_type from the refcount, so wrapping changes
+/// what the bucket *is*. 0 - 1 makes an empty bucket a stripe bucket, and the
+/// alloc trigger takes the filesystem read-only. U32_MAX + 1 is worse: a
+/// stripe block with no live extents is held only by the refcount, so zero
+/// reads as empty and the bucket can be discarded and reused while the stripe
+/// still points at it. check_alloc_info recounts the true value.
 #[cold]
 fn stripe_refcount_saturated(fs: &Fs, bucket: Bpos, stripe: u64, overflow: bool) {
     let mut msg = fs.log().msg();
@@ -237,10 +204,8 @@ fn stripe_refcount_saturated(fs: &Fs, bucket: Bpos, stripe: u64, overflow: bool)
                                  RunRecoveryPassFlags::from_bits_retain(0));
 }
 
-/// Block @i's part of @a, the alloc key of its bucket @bucket, for @s going
-/// in or (@deleting) out: __mark_stripe_bucket(). A parity block's sectors
-/// are the stripe's; a data block's are its extents', which their triggers
-/// count.
+/// A parity block's sectors are the stripe's; a data block's are its
+/// extents', which their triggers count.
 #[allow(clippy::too_many_arguments)]
 fn mark_stripe_bucket_alloc(t: &TransAttempt<'_, '_>, ca: &Dev, s: StripeK<'_>, i: u32, deleting: bool,
                             bucket: Bpos, a: &mut AllocV4, flags: UpdateTriggerFlags) -> Result<(), BchError> {
@@ -309,8 +274,6 @@ fn mark_stripe_bucket_alloc(t: &TransAttempt<'_, '_>, ca: &Dev, s: StripeK<'_>, 
     Ok(())
 }
 
-/// Block @i's bucket, for @s going in or (@deleting) out: its alloc key, and
-/// gc's copy with gc.
 fn mark_stripe_bucket(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, deleting: bool, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
 {
@@ -318,8 +281,7 @@ fn mark_stripe_bucket(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, deleting
     let ptr = &s.v().block_ptrs()[i as usize];
     let dev = u32::from(ptr.dev());
 
-    // The error of scheduling the repair of a missing device dev_bkey_tryget()
-    // reports is dropped, as C dropped it
+    // dev_bkey_tryget()'s error scheduling a repair is dropped, as C's
     let Some(ca) = fs.dev_bkey_tryget(s.untyped(), dev).unwrap_or(None) else {
         cold_path();
         if dev != MEMBER_INVALID && !flags.contains(UpdateTriggerFlags::OVERWRITE) {
@@ -344,8 +306,6 @@ fn mark_stripe_bucket(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, deleting
     Ok(())
 }
 
-/// Block @i's backpointer, inserted or deleted - none for a block on no
-/// device.
 fn mark_stripe_bp(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, insert: bool) -> Result<(), BchError> {
     let fs = t.fs();
     let d = s.ptrs_decoded(fs).nth(i as usize).expect("a block of the stripe's");
@@ -357,9 +317,8 @@ fn mark_stripe_bp(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, insert: bool
     bucket_backpointer_mod(t, s.untyped(), &mut bp, insert)
 }
 
-/// Each block whose pointer changed: its bucket - the new one's in, the old
-/// one's out - and its backpointer, which a change in needs_reconcile moves
-/// too (the backpointer carries the reconcile phys bits).
+/// A change in needs_reconcile moves the backpointers too: they carry the
+/// reconcile phys bits.
 fn mark_stripe_buckets(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new: Option<StripeK<'_>>,
                        flags: UpdateTriggerFlags) -> Result<(), BchError> {
     fn block<'a>(s: Option<StripeK<'a>>, i: u32) -> Option<&'a ExtentPtr> {
@@ -396,13 +355,6 @@ fn mark_stripe_buckets(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new: 
     Ok(())
 }
 
-/// The stripe key's trigger.
-///
-/// Transactional: the new key's can_widen refreshed; an empty stripe that
-/// isn't open deleted; its places in the stripe lrus, and its reconcile_hipri
-/// bit. With gc as well: reconcile work, fragmentation and parity replicas
-/// accounting - gc's copy of the stripe made - and each changed block's
-/// bucket and backpointer. Atomic: a stripe gone empty kicks the deleter.
 fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     use UpdateTriggerFlags as F;
     let fs = t.fs();
@@ -440,10 +392,9 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
     if flags.contains(F::TRANSACTIONAL) {
         let (old_lru, new_lru) = (fragmentation_lru_pos(old), fragmentation_lru_pos(new));
 
-        // stripes is key-cached: deleted by an update, which goes through
-        // the key cache's flush - editing @op.new into a deletion would
-        // bypass it, and trip the commit's assert. The btree's delete runs
-        // this trigger again, which cleans up after it.
+        // stripes is key-cached: editing @op.new into a deletion would bypass
+        // the key cache's flush and trip the commit's assert. The btree's
+        // delete runs this trigger again, which cleans up after it.
         if unlikely(new_lru == STRIPE_LRU_POS_EMPTY) && !fs.stripe_is_open(idx) {
             return t.delete(Btree::stripes, op.new.k().p, F::OVERWRITE_TRIGGERED);
         }
@@ -524,11 +475,7 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
 
 pub(super) static STRIPE: Trigger = Trigger(trigger);
 
-// ── gc's copy, before the commit ─────────────────────────────────────────
-
-/// While gc's running, its copy of the stripe at @iter, allocated - the
-/// transaction's locks dropped, if they have to be - before the commit its
-/// trigger fills it in.
+/// While gc's running: allocated before the commit whose trigger fills it in.
 pub fn ec_stripe_mem_alloc(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let idx = iter.pos().offset;
