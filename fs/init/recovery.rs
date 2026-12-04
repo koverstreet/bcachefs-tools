@@ -229,11 +229,17 @@ fn reconstruct_alloc(fs: &Fs) {
     }
 }
 
-/// After a journal rewind, the alloc info is stale for buckets whose state
-/// changed between the rewind point and the original journal head: what
-/// check_alloc_info finds of that, silenced.
-fn ignore_journal_rewind_errors(fs: &Fs) {
+/// After a journal rewind, the alloc info and backpointers are stale for
+/// buckets whose state changed between the rewind point and the original
+/// journal head: the fsck that repairs them - with check_backpointers_to_extents,
+/// which fsck alone doesn't run - and what it finds of that, silenced.
+fn journal_rewind_fsck(fs: &Fs) -> Result<(), BchError> {
+    // printed once sb_lock is dropped
+    let mut msg = fs.log().msg().notice();
     let mut w = fs.sb_write();
+    run_explicit_sb(fs, &mut msg, Pass::check_backpointers_to_extents, RunRecoveryPassFlags::empty(),
+                    Some(&mut w))?;
+
     for e in [id::alloc_key_data_type_wrong, id::alloc_key_gen_wrong, id::alloc_key_dirty_sectors_wrong,
               id::alloc_key_cached_sectors_wrong, id::alloc_key_stripe_wrong,
               id::alloc_key_stripe_redundancy_wrong, id::need_discard_key_wrong, id::freespace_key_wrong,
@@ -242,6 +248,7 @@ fn ignore_journal_rewind_errors(fs: &Fs) {
               id::ptr_to_missing_backpointer, id::need_discard_freespace_key_bad, id::stale_dirty_ptr] {
         w.set_err_silent(e);
     }
+    Ok(())
 }
 
 /* journal replay: */
@@ -798,7 +805,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
 
     if fs.opts.journal_rewind.get() != 0 {
         fs.not_rw().journal_add_rewind_range(journal_start.replay_end, fs.opts.journal_rewind.get())?;
-        ignore_journal_rewind_errors(fs);
+        journal_rewind_fsck(fs)?;
         journal_reread_for_rewind(fs)?;
     }
 
@@ -889,7 +896,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             }
 
             fs.not_rw().journal_add_rewind_range(journal_start.replay_end, rewind_seq)?;
-            ignore_journal_rewind_errors(fs);
+            journal_rewind_fsck(fs)?;
 
             /*
              * Re-read journal buckets to pick up entries that
