@@ -20,12 +20,11 @@ pub mod update;
 
 use crate::data::{ec::head::{EcDevStripeState, EcStripeHead}, ec::trigger::GcStripe};
 use crate::fs::Fs;
-use crate::locking::{ByteLock, Locked, Lockdep, Mutex, SpinLockIrq};
+use crate::locking::{Locked, Mutex, SpinLockIrq};
 use crate::new_lock;
-use crate::util::{alloc::{KBox, Vec}, futex::EventCount};
+use crate::util::futex::EventCount;
 use crate::os::{bio::BioSet, workqueue::{ReffedWork, Workqueue, WqFlags}};
-use crate::data_structures::{cuckoo::Cuckoo, genradix::SharedGenRadix};
-use core::pin::Pin;
+use crate::data_structures::{cuckoo::{Cuckoo, IterableCuckoo}, genradix::SharedGenRadix};
 use core::sync::atomic::{AtomicI64, AtomicU64};
 use cstruct_macros::{placed, MaybeZeroable, Init, TypeInfo};
 use pin_init::pin_data;
@@ -51,15 +50,12 @@ pub struct FsEc {
     #[init(::pin_init::init_zeroed())]
     pub(crate) stripes_new_buckets: Cuckoo,
 
-    /// Boxed: their users hold them without this lock
     #[pin]
-    #[init(new_lock!(Vec::new()))]
-    pub(crate) stripe_heads: Locked<Lockdep<ByteLock>, Vec<Pin<KBox<EcStripeHead>>>>,
-
-    /// Boxed: stripe heads point at them
+    #[init(IterableCuckoo::new())]
+    pub(crate) stripe_heads: IterableCuckoo<EcStripeHead>,
     #[pin]
-    #[init(new_lock!(Vec::new()))]
-    pub(crate) dev_stripe_states: Locked<Lockdep<ByteLock>, Vec<Pin<KBox<EcDevStripeState>>>>,
+    #[init(IterableCuckoo::new())]
+    pub(crate) dev_stripe_states: IterableCuckoo<EcDevStripeState>,
 
     /// See stripe_new.rs
     #[pin]

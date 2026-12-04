@@ -603,7 +603,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     let target = if v.disk_label != 0 { Target::Group(u32::from(v.disk_label) - 1).encode().into() } else { 0 };
 
     let ret = trans.lockrestart_do(|t| {
-        let dev_stripe = dev_stripe_state_get(t, v.disk_label.into())?;
+        let dev_stripe = dev_stripe_state_get(t.fs(), v.disk_label.into())?;
         let mut req = t.alloc_request(target, false, None, 0, 0,
                                       Watermark::normal, WriteFlags::empty(), AllocWait::Sync(None))?;
         let ret = new_stripe_alloc_buckets(t, &mut req, dev_stripe, &mut ns.lock(), true);

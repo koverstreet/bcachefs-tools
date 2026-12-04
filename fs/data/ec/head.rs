@@ -27,8 +27,8 @@ use crate::locking::{ByteLock, ExclusiveGuard, Locked, Lockdep};
 use crate::types::bits_to_longs;
 use crate::data_structures::bitmap::BitArray;
 use crate::debug::trace::events;
-use crate::util::{alloc::kbox_pin_init, rcu::{read_lock, ReadGuard}, Printbuf};
-use crate::{message, new_lock, prt};
+use crate::util::{rcu::{read_lock, ReadGuard}, Printbuf};
+use crate::{keyed_by, message, new_lock, prt};
 use cstruct_macros::{bch_enum, MaybeZeroable};
 use pin_init::{pin_data, pin_init};
 
@@ -43,6 +43,8 @@ pub struct EcDevStripeState {
 
     pub disk_label: u32,
 }
+
+keyed_by!(EcDevStripeState, |s| &s.disk_label => u32);
 
 #[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable)]
@@ -77,6 +79,14 @@ pub enum EcStripeNewState {
 
 pub type StripeBlockMask = BitArray<{ bits_to_longs(BKEY_PTRS_MAX as usize) }>;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HeadKey {
+    pub disk_label: u32,
+    pub algo: u32,
+    pub redundancy: u32,
+    pub watermark: Watermark,
+}
+
 /// The sector allocator's source of erasure coded buckets. Made on first use,
 /// freed with the filesystem.
 #[pin_data]
@@ -86,11 +96,10 @@ pub struct EcStripeHead {
     #[pin]
     pub lock: Locked<Lockdep<ByteLock>, HeadState>,
 
-    pub disk_label: u32,
-    pub algo: u32,
-    pub redundancy: u32,
-    pub watermark: Watermark,
+    pub key: HeadKey,
 }
+
+keyed_by!(EcStripeHead, |h| &h.key => HeadKey);
 
 /// All as of one rw_devs_change_count, set together.
 #[repr(C)]
@@ -250,13 +259,13 @@ fn stripe_head_detach(fs: &Fs, g: &mut HeadGuard<'_>, err: Option<BchError>) {
 
 /// A stripe not yet allocated that devices have left is cancelled.
 fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, change_count: usize) {
-    let (mask, blocksize) = fs.disk_label_ec_devs(h.disk_label, 0);
+    let (mask, blocksize) = fs.disk_label_ec_devs(h.key.disk_label, 0);
     let mut leaving = mask;
     leaving.not_and(&g.devs.mask);
 
     g.devs.change_count = change_count;
     g.devs.nr_active    = mask.weight();
-    g.devs.insufficient = !fs.ec_devs_sufficient(&mask, h.disk_label, h.redundancy, None);
+    g.devs.insufficient = !fs.ec_devs_sufficient(&mask, h.key.disk_label, h.key.redundancy, None);
     g.devs.blocksize    = blocksize;
     g.devs.mask         = mask;
 
@@ -266,55 +275,29 @@ fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, cha
 }
 
 /// Locked, made if there's none, its devices brought up to date.
-pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32, algo: u32, redundancy: u32,
-                       watermark: Watermark) -> Result<(&'f EcStripeHead, HeadGuard<'f>), BchError> {
+pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, key: HeadKey)
+    -> Result<(&'f EcStripeHead, HeadGuard<'f>), BchError>
+{
     let fs = t.fs();
-    if redundancy == 0 {
+    if key.redundancy == 0 {
         return fs.throw(Errcode::ec_alloc_failed_no_redundancy);
     }
-    // boxed, and freed only with @fs
-    let fs_lifetime = |h: &EcStripeHead| -> &'f EcStripeHead { unsafe { &*core::ptr::from_ref(h) } };
-
-    let mut heads = fs.ec.stripe_heads.lock_trans(t)?;
     if fs.flags.get(FsFlag::going_ro) {
         return fs.throw(Errcode::erofs_no_writes_stripe_head_get);
     }
 
-    let found = heads.iter()
-        .find(|h| h.disk_label == disk_label && h.algo == algo && h.redundancy == redundancy &&
-                  h.watermark == watermark)
-        .map(|h| fs_lifetime(h));
+    let h = fs.ec.stripe_heads
+        .get_or_insert(&key, pin_init!(EcStripeHead {
+            lock <- new_lock!(HeadState::default()),
+            key,
+        }? BchError))
+        .or_else(|_| fs.throw(Errcode::ENOMEM_stripe_head_alloc))?;
 
-    let (h, mut g) = match found {
-        Some(h) => {
-            // not under the list's lock, or one head's waiters hold up every
-            // other head's
-            drop(heads);
-            let g = h.lock.lock_trans(t)?;
-            // the ec stop may have been through this head while we waited
-            if fs.flags.get(FsFlag::going_ro) {
-                return fs.throw(Errcode::erofs_no_writes_stripe_head_get_waited);
-            }
-            (h, g)
-        }
-        None => {
-            let new = kbox_pin_init(pin_init!(EcStripeHead {
-                lock <- new_lock!(HeadState::default()),
-                disk_label,
-                algo,
-                redundancy,
-                watermark,
-            }? BchError));
-            let pushed = new.and_then(|h| Ok(heads.push(h)?));
-            if pushed.is_err() {
-                return fs.throw(Errcode::ENOMEM_stripe_head_alloc);
-            }
-            let h = fs_lifetime(heads.last().expect("just pushed"));
-            let g = h.lock.try_lock().expect("a new stripe head, locked");
-            drop(heads);
-            (h, g)
-        }
-    };
+    let mut g = h.lock.lock_trans(t)?;
+    // the ec stop may have been through this head while we waited
+    if fs.flags.get(FsFlag::going_ro) {
+        return fs.throw(Errcode::erofs_no_writes_stripe_head_get_waited);
+    }
 
     let count = fs.allocator.rw_devs_change_count.get();
     if g.devs.change_count != count {
@@ -354,8 +337,7 @@ fn stripe_on_dev(s: &Internal, ca: Option<&Dev>) -> bool {
 /// @ca None: every stripe, for going read-only - already set, so heads stay
 /// empty after.
 pub(crate) fn stripe_heads_stop(fs: &Fs, ca: Option<&Dev>) {
-    let heads = fs.ec.stripe_heads.lock();
-    for h in heads.iter() {
+    for h in fs.ec.stripe_heads.iter() {
         let mut g = h.lock.lock();
         if head_stripe(&g).is_some_and(|s| stripe_on_dev(&s.lock(), ca)) {
             stripe_head_detach(fs, &mut g, Some(BchError::from(Errcode::erofs_no_writes_stripe_heads_stop)));
@@ -370,9 +352,7 @@ fn stripes_read(_fs: &Fs) -> Result<(), BchError> {
 crate::recovery_pass!(stripes_read => stripes_read);
 
 pub fn ec_exit(fs: &Fs) {
-    let heads = core::mem::take(&mut *fs.ec.stripe_heads.lock());
-
-    for h in heads {
+    for h in fs.ec.stripe_heads.iter() {
         let mut g = h.lock.lock();
         if let Some(s) = head_stripe(&g) {
             let s = s.lock();
@@ -387,36 +367,21 @@ pub fn ec_exit(fs: &Fs) {
 }
 
 pub(crate) fn stripe_heads_to_text(out: &mut Printbuf, fs: &Fs) {
-    let heads = fs.ec.stripe_heads.lock();
-    for h in heads.iter() {
+    for h in fs.ec.stripe_heads.iter() {
         let g = h.lock.lock();
         prt!(out, "disk label {} algo {} redundancy {} {} nr created {}:\n",
-             h.disk_label, h.algo, h.redundancy, h.watermark.name(), g.nr_created);
+             h.key.disk_label, h.key.algo, h.key.redundancy, h.key.watermark.name(), g.nr_created);
         if let Some(s) = head_stripe(&g) {
             stripe_new::new_stripe_to_text(out, fs, s);
         }
     }
 }
 
-/// Made on first use, freed only with the filesystem, so borrowed unlocked.
-pub(crate) fn dev_stripe_state_get<'f>(t: &TransAttempt<'_, 'f>, disk_label: u32)
-    -> Result<&'f EcDevStripeState, BchError>
-{
-    let fs = t.fs();
-    let mut states = fs.ec.dev_stripe_states.lock_trans(t)?;
-
-    let s = match states.iter().find(|s| s.disk_label == disk_label) {
-        Some(s) => s,
-        None => {
-            let s = kbox_pin_init(pin_init!(EcDevStripeState {
-                lock <- new_lock!(::pin_init::zeroed::<DevStripes>()),
-                disk_label,
-            }? BchError))?;
-            states.push(s)?;
-            states.last().expect("just pushed")
-        }
-    };
-    Ok(unsafe { &*core::ptr::from_ref::<EcDevStripeState>(s) })
+pub(crate) fn dev_stripe_state_get(fs: &Fs, disk_label: u32) -> Result<&EcDevStripeState, BchError> {
+    fs.ec.dev_stripe_states.get_or_insert(&disk_label, pin_init!(EcDevStripeState {
+        lock <- new_lock!(::pin_init::zeroed::<DevStripes>()),
+        disk_label,
+    }? BchError))
 }
 
 /// As wide as @h's devices allow, and capped by failure domains: one block per
@@ -425,18 +390,18 @@ fn alloc_for_head(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, max_data_blo
     -> Result<StripeNewBox, BchError>
 {
     let active = g.devs.nr_active.min(BKEY_PTRS_MAX);
-    let nr_data = (active - h.redundancy).min(if max_data_blocks != 0 { max_data_blocks } else { !0 });
+    let nr_data = (active - h.key.redundancy).min(if max_data_blocks != 0 { max_data_blocks } else { !0 });
 
     // insufficiency was checked: at least redundancy + 2 domains
     let nr_domains = fs.target_nr_domains(&g.devs.mask);
-    let nr_data = nr_data.min(nr_domains - h.redundancy);
+    let nr_data = nr_data.min(nr_domains - h.key.redundancy);
 
     let failed = || {
         fs.log().err(message!("failed to allocate new stripe"));
         fs.err(Errcode::ENOMEM_ec_new_stripe_alloc)
     };
     fs.ec.new_stripes.lock().reserve().map_err(|_| failed())?;
-    let s = StripeNew::alloc(fs, g.devs.mask, h.watermark, h.disk_label, h.algo, nr_data, h.redundancy, g.devs.blocksize)
+    let s = StripeNew::alloc(fs, g.devs.mask, h.key.watermark, h.key.disk_label, h.key.algo, nr_data, h.key.redundancy, g.devs.blocksize)
         .map_err(|_| {
             stripe_new::release_held(fs);
             failed()
@@ -489,7 +454,7 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHea
     let s = g.s.as_deref().expect("the head's stripe, just made");
     let mut i = s.lock();
     if !i.allocated {
-        stripe_alloc_or_reuse(t, req, dev_stripe_state_get(t, h.disk_label)?, &mut i)?;
+        stripe_alloc_or_reuse(t, req, dev_stripe_state_get(t.fs(), h.key.disk_label)?, &mut i)?;
 
         fs.event_inc_trace(events::stripe_alloc, |out| {
             prt!(out, "\nnew: {}", i.new_stripe.stripe().to_text(fs));
@@ -552,7 +517,7 @@ pub(crate) fn head_get<'f>(t: &TransAttempt<'_, 'f>, req: &mut alloc_request, al
         _ => 0,
     };
 
-    let (h, mut g) = stripe_head_get(t, disk_label, algo, redundancy, req.watermark)?;
+    let (h, mut g) = stripe_head_get(t, HeadKey { disk_label, algo, redundancy, watermark: req.watermark })?;
     match head_stage(t, req, h, &mut g, wp_stripe) {
         Ok(ob) => Ok((h, g, ob)),
         Err(e) => {
