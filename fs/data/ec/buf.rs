@@ -91,12 +91,12 @@ struct Block {
 
 pub struct StripeBuf {
     nr_blocks:  u32,
-    /// The blocks it has memory for, and each one's bytes
-    blocks:     u32,
+    /// Each block's
     bytes:      usize,
     pub(crate) offset: u32,
     pub(crate) size:   u32,
     pub(crate) err:    [[Option<BchError>; MAX_BLOCKS]; 2],
+    /// The blocks it has memory for
     data:       [Option<Block>; MAX_BLOCKS],
     /// Stale when we read the stripe key: an alloc inconsistency
     pub(crate) stale:  StripeBlockMask,
@@ -121,7 +121,6 @@ impl StripeBuf {
 
         let init = init!(StripeBuf {
             nr_blocks: sh.nr_blocks,
-            blocks:    0,
             bytes,
             offset,
             size,
@@ -171,7 +170,11 @@ impl StripeBuf {
     }
 
     pub(crate) fn has(&self, i: usize) -> bool {
-        self.blocks & 1 << i != 0
+        self.data[i].is_some()
+    }
+
+    fn blocks(&self) -> u32 {
+        (0..MAX_BLOCKS).filter(|&i| self.has(i)).fold(0, |m, i| m | 1 << i)
     }
 
     pub(crate) fn alloc_block(&mut self, fs: &Fs, i: usize, wait: MemWait) -> Result<(), BchError> {
@@ -187,7 +190,6 @@ impl StripeBuf {
             return fs.throw(Errcode::ENOMEM_stripe_buf);
         };
         self.data[i] = Some(Block { buf, _charge: charge });
-        self.blocks |= 1 << i;
         Ok(())
     }
 
@@ -196,30 +198,27 @@ impl StripeBuf {
         assert!((to.offset, to.size) == (self.offset, self.size),
                 "moving blocks between stripe buffers of other windows");
         assert!(self.has(i) && !to.has(to_idx),
-                "moving block {i} of a stripe buffer of {:#x} to {to_idx} of one of {:#x}", self.blocks, to.blocks);
+                "moving block {i} of a stripe buffer of {:#x} to {to_idx} of one of {:#x}", self.blocks(), to.blocks());
 
         to.data[to_idx] = self.data[i].take();
-        self.blocks &= !(1 << i);
-        to.blocks |= 1 << to_idx;
     }
 
     pub(crate) fn free_block(&mut self, i: usize) {
         assert!(self.has(i), "freeing block {i} of a stripe buffer without it");
         self.data[i] = None;
         self.err.iter_mut().for_each(|e| e[i] = None);
-        self.blocks &= !(1 << i);
     }
 
     /// Data block @i folded into the parity it has, whole.
     pub(crate) fn fold_block(&mut self, s: BkeySC<'_, Stripe<Validated>>, i: usize) {
-        let (sh, parity) = (self.shape(s), parity_blocks(s));
-        assert!(self.blocks & parity == parity && self.has(i) && i < sh.nr_data as usize &&
+        let (sh, parity, blocks) = (self.shape(s), parity_blocks(s), self.blocks());
+        assert!(blocks & parity == parity && self.has(i) && i < sh.nr_data as usize &&
                 self.offset == 0 && self.size == sh.sectors,
-                "folding block {i} into a stripe buffer of {:#x}", self.blocks);
+                "folding block {i} into a stripe buffer of {blocks:#x}");
 
         // in order: the data blocks it has, then the parity
-        let k = (self.blocks & ((1 << i) - 1)).count_ones() as usize;
-        let nr = (self.blocks & !parity).count_ones() as usize;
+        let k = (blocks & ((1 << i) - 1)).count_ones() as usize;
+        let nr = (blocks & !parity).count_ones() as usize;
         let mut b = self.blocks_mut();
         let (data, parity) = b.split_at_mut(nr);
         raid::fold(parity, data[k], i);
@@ -254,21 +253,15 @@ impl StripeBuf {
     }
 
     pub(crate) fn blocks_apart_mut(&mut self) -> Blocks<&mut [u8]> {
-        let mut b = Blocks { nr_blocks: self.nr_blocks, offset: self.offset, size: self.size,
-                             blocks: core::array::from_fn(|_| None) };
-        for (i, w) in blocks_in(self.blocks).zip(self.blocks_mut()) {
-            b.blocks[i] = Some(w);
-        }
-        b
+        let bytes = (self.size as usize) << 9;
+        Blocks { nr_blocks: self.nr_blocks, offset: self.offset, size: self.size,
+                 blocks: self.data.each_mut().map(|b| b.as_mut().map(|b| &mut b.buf[..bytes])) }
     }
 
     pub(crate) fn blocks_apart(&self) -> Blocks<&[u8]> {
-        let mut b = Blocks { nr_blocks: self.nr_blocks, offset: self.offset, size: self.size,
-                             blocks: core::array::from_fn(|_| None) };
-        for i in blocks_in(self.blocks) {
-            b.blocks[i] = Some(self.block(i));
-        }
-        b
+        let bytes = (self.size as usize) << 9;
+        Blocks { nr_blocks: self.nr_blocks, offset: self.offset, size: self.size,
+                 blocks: self.data.each_ref().map(|b| b.as_ref().map(|b| &b.buf[..bytes])) }
     }
 }
 
@@ -307,7 +300,7 @@ pub(crate) fn block_checksum(s: BkeySC<'_, Stripe<Validated>>, b: &StripeBuf, bl
 }
 
 pub fn generate_checksums(key: &mut StripeKey, buf: &StripeBuf) {
-    blocks_in(buf.blocks).for_each(|i| generate_block_checksums(key, buf, i));
+    blocks_in(buf.blocks()).for_each(|i| generate_block_checksums(key, buf, i));
 }
 
 pub(crate) fn generate_block_checksums(key: &mut StripeKey, buf: &StripeBuf, i: usize) {
@@ -381,7 +374,7 @@ pub fn blocks_good(s: BkeySC<'_, Stripe<Validated>>, buf: &StripeBuf, mask: u32)
 }
 
 fn has_all(buf: &StripeBuf) -> bool {
-    buf.blocks.count_ones() == buf.nr_blocks
+    buf.blocks().count_ones() == buf.nr_blocks
 }
 
 /// Only if a block of @required - those the caller will use - is bad.
