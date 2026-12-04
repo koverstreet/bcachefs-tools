@@ -40,7 +40,7 @@ use core::ops::ControlFlow;
 use core::pin::Pin;
 use core::task::Poll;
 use cstruct_macros::in_place;
-use pin_init::{pin_data, pin_init, stack_try_pin_init};
+use pin_init::{pin_data, pin_init};
 
 /// P is what its bio has of the user's pages: Pinned, a user-backed iter's,
 /// or the caller's.
@@ -257,8 +257,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
     let write_point = WritePointSpecifier::hashed(current_id());
 
     loop {
-        stack_try_pin_init!(let op: WriteOp =? WriteOp::init(fs, opts));
-        let op = op.get_mut();
+        let op = &mut WriteOp::new(fs, opts);
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;
         op.bits.set_nr_replicas(op.opts.data_replicas);

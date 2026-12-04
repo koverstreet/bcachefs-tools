@@ -145,7 +145,6 @@ pub struct DataUpdate {
     /* its key in c->update_table, while it's in: Held's in_flight */
     pub in_flight_key: DataUpdateKey,
 
-    #[pin]
     pub op: WriteOp,
     /* the bio the write's of, owning the pages the read reads into */
     #[pin]
@@ -541,7 +540,6 @@ impl DataUpdate {
             in_flight_key: DataUpdateKey::default(),
             op <- WriteOp::init(fs, *io_opts),
             _: {
-                let op = op.as_mut().get_mut();
                 op.pos = index.k.as_ref().k().start_pos();
                 op.version = index.k.as_ref().k().bversion;
                 op.target = data_opts.target;

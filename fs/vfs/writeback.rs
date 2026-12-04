@@ -39,7 +39,6 @@ use pin_init::{pin_data, pin_init};
 #[pin_data]
 struct Io {
     mapping: Mapping,
-    #[pin]
     op:      WriteOp,
     #[pin]
     wbio:    Bio<Holds<Writeback>>,
