@@ -45,7 +45,7 @@ use crate::data::moving::{MoveStats, Moving};
 use crate::data::scrub_journal::{self, Bad, BadRef};
 use crate::data::nocow_locking::{self, NocowKind};
 use crate::data::ptrs::{brand, BkeyVPtrs, Ptrs, PtrsMut};
-use crate::fs::Fs;
+use crate::fs::{Fs, WriteRef};
 use crate::util::alloc::{init_with, Flags};
 use crate::os::{bio::{pages, Bio, BioRange, BioVecs, Cloned, Pages}, kernel::unlikely};
 use crate::sb::members::DevRef;
@@ -429,7 +429,7 @@ fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_
 }
 
 impl DataUpdate {
-    fn fs(&self) -> &'static Fs {
+    fn fs(&self) -> &Fs {
         self.op.fs()
     }
 
@@ -446,7 +446,7 @@ impl DataUpdate {
     fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &mut WriteOp)
         -> Result<(), BchError>
     {
-        let fs = op.fs();
+        let fs = trans.fs();
 
         let end = BkeySC::from(index.k.as_ref()).k.p;
         while op.pos < end {
@@ -500,15 +500,16 @@ impl DataUpdate {
     }
 
     /// The update of @k, in @t's attempt - @iter points at @k, and a promote
-    /// has none - what it holds till exit() put to @held: dropped with an
-    /// update never started, not a grace period later with the update. On
+    /// has none - its op holding @write, and what it holds till exit() put to
+    /// @held: dropped with an update never started, not a grace period later
+    /// with the update. On
     /// error everything taken has been given back, and data_update_done_*
     /// means there's nothing to read. Its buffer is made last, once there's a
     /// read.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn init(t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                        wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
-                       btree_id: Btree, k: BkeySC<'_>, held: &mut Option<Held>)
+                       btree_id: Btree, k: BkeySC<'_>, write: WriteRef, held: &mut Option<Held>)
         -> impl PinInit<Self, BchError>
     {
         let fs = t.fs();
@@ -532,7 +533,7 @@ impl DataUpdate {
             },
             read_done:     AtomicBool::new(false),
             in_flight_key: DataUpdateKey::default(),
-            op <- WriteOp::init(fs, *io_opts),
+            op <- WriteOp::init(write, *io_opts),
             _: {
                 op.pos = index.k.as_ref().k().start_pos();
                 op.version = index.k.as_ref().k().bversion;
@@ -581,7 +582,7 @@ impl DataUpdate {
              in_flight_key: &mut DataUpdateKey)
         -> Result<Held, BchError>
     {
-        let fs = op.fs();
+        let fs = t.fs();
         let mut held = Held { in_flight: None, nocow: None, devs: Default::default() };
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
@@ -651,7 +652,7 @@ impl DataUpdate {
         // the reservation's first charge: the op's init() made it empty
         let replicas = u32::from(index.opts.extra_replicas) + unfreed;
         if replicas != 0 {
-            op.res.add(fs, k.k.size.into(), replicas, ReservationFlags::empty())?;
+            op.res.add(k.k.size.into(), replicas, ReservationFlags::empty())?;
         }
 
         if !is_scrub(type_) {
@@ -721,7 +722,8 @@ impl DataUpdate {
 
         if fs.opts().nocow_enabled.get() != 0 {
             let devs = &held.devs;
-            held.nocow = Some(match nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy) {
+            let write = &op.res.c;
+            held.nocow = Some(match nocow_locking::bkey_trylock(write, k, devs, NocowKind::Copy) {
                 Some(l) => l,
                 None => {
                     let Some(moving) = moving else {
@@ -731,12 +733,12 @@ impl DataUpdate {
                     // @t's transaction is the mover's own here. Wait for the
                     // locks, or until nothing we have in flight could release
                     // them - then block for them with the transaction unlocked
-                    let locked = moving.wait_until(|| nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy)
+                    let locked = moving.wait_until(|| nocow_locking::bkey_trylock(write, k, devs, NocowKind::Copy)
                         .map(Some)
                         .or_else(|| moving.updates_idle().then_some(None)));
                     locked.unwrap_or_else(|| {
                         t.unlock();
-                        nocow_locking::bkey_lock(fs, Some(t), k, devs, NocowKind::Copy)
+                        nocow_locking::bkey_lock(write, Some(t), k, devs, NocowKind::Copy)
                     })
                 }
             });
@@ -788,7 +790,8 @@ impl DataUpdate {
     #[cold]
     #[inline(never)]
     fn ptrs_io_error_kill(&mut self) -> Result<bool, BchError> {
-        let fs = self.fs();
+        let write_ref = self.op.write_ref();
+        let fs: &Fs = &write_ref;
         let trans = crate::btree_trans!(fs);
         let k = BkeySC::from(self.index.k.as_ref());
         if let Some(kp) = k.arm::<Ptrs>() {
@@ -820,7 +823,8 @@ impl DataUpdate {
     /// to write: then what's returned is the update's result. A journal
     /// scrub's update puts what it finds bad to @found.
     pub fn read_done(&mut self, read: ReadDone, found: Option<&BadRef>) -> Result<bool, BchError> {
-        let fs = self.fs();
+        let write_ref = self.op.write_ref();
+        let fs: &Fs = &write_ref;
         let ReadDone { mut ret, pick, ptrs_io_error, poisoned } = read;
         let mut crc = pick.map(|p| p.crc);
         let type_ = self.index.opts.type_;
@@ -881,7 +885,7 @@ impl DataUpdate {
     pub(crate) fn exit(&mut self, held: Held, ret: Result<(), BchError>) {
         self.index.trace(&self.op, ret);
         drop(held);
-        self.op.res.put(self.fs());
+        self.op.res.put();
         self.buf.clear();
     }
 }

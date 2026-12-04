@@ -74,6 +74,10 @@ impl InFlight {
     pub(crate) fn fs(&self) -> &Fs {
         &self.0
     }
+
+    pub(crate) fn write_ref(&self) -> WriteRef {
+        self.0.clone()
+    }
 }
 
 impl Drop for InFlight {
@@ -87,7 +91,8 @@ impl Drop for InFlight {
 /// The body, started when the read's done: the write.
 #[in_place(PromoteFut)]
 pub(crate) async fn run<'h>(mut u: Body<'h>, start_time: u64) {
-    let fs = u.op.fs();
+    let w = u.op.write_ref();
+    let fs: &Fs = &w;
 
     let read = u.read();
     u.read_done.store(true, Relaxed);

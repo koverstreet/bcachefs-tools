@@ -11,9 +11,9 @@ use bcachefs_kernel::data::{extents::ReadFlags, write::WriteOp, read::{self, Rbi
 use bcachefs_kernel::posix::{inode::InodeUnpacked, inode_opts};
 use bcachefs_kernel::snapshots::subvolume::SubvolInum;
 use bcachefs_kernel::btree::bkey::spos;
-use bcachefs_kernel::errcode::BchError;
+use bcachefs_kernel::errcode::{BchError, Errcode};
 use bcachefs_kernel::fs::Fs;
-use bcachefs_kernel::util::{alloc::init_at, sleep::Sleep, task::{waiter, Join, Resume, WaitSync}};
+use bcachefs_kernel::util::{alloc::init_at, refcount::TryRefcount, sleep::Sleep, task::{waiter, Join, Resume, WaitSync}};
 use bcachefs_kernel::os::{bio::{Bio, BioBox, BioInPlace, BioSubmit, Buffer}, workqueue::Queue};
 
 /// Maximum single IO size.
@@ -43,6 +43,8 @@ pub fn write(
     data: &[u8],
     new_i_size: u64,
 ) -> Result<WriteResult, BchError> {
+    let write = fs.require(fs.writes.tryget(), Errcode::erofs_no_writes_data_write)?;
+
     // Made in place: the write bio's bio, then the op
     let mut state = Box::new(std::mem::MaybeUninit::<WriteState<'_>>::zeroed());
     let p = state.as_mut_ptr();
@@ -50,7 +52,7 @@ pub fn write(
         let bio = &raw mut (*p).wbio;
         init_at(BioInPlace::own(Buffer::nr_vecs(&data), c::req_op_REQ_OP_WRITE,
                                 |at| at.init_from(|b| Ok::<_, BchError>(Buffer::fill(b, data)))), bio)?;
-        init_at(WriteOp::init(fs, inode_opts::get_fs(fs, false)), &raw mut (*p).op)?;
+        init_at(WriteOp::init(write, inode_opts::get_fs(fs, false)), &raw mut (*p).op)?;
         state.assume_init()
     };
     let op = &mut state.op;
@@ -60,7 +62,7 @@ pub fn write(
     op.pos         = spos(inum, offset >> 9, u32::MAX);
     op.new_i_size  = new_i_size;
 
-    op.res.add(fs, (data.len() >> 9) as u64, replicas, ReservationFlags::empty())?;
+    op.res.add((data.len() >> 9) as u64, replicas, ReservationFlags::empty())?;
 
     let mut join = Join::new();
     let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {

@@ -257,7 +257,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
     let write_point = WritePointSpecifier::hashed(current_id());
 
     loop {
-        let op = &mut WriteOp::new(fs, opts);
+        let op = &mut WriteOp::new(d.write_ref.clone().expect("a dio's write ref, held till it's done"), opts);
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;
         op.bits.set_nr_replicas(op.opts.data_replicas);
@@ -272,7 +272,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>) -> Result<(), BchError> {
         let sectors = d.bio_sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
 
-        match op.res.add(fs, sectors, op.opts.data_replicas.into(), ReservationFlags::empty()) {
+        match op.res.add(sectors, op.opts.data_replicas.into(), ReservationFlags::empty()) {
             Ok(()) => {
                 let nr_replicas = op.res.nr_replicas.get();
                 op.bits.set_nr_replicas(nr_replicas as u8);

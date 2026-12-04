@@ -33,7 +33,7 @@ fn csum_differs(a: Csum, b: Csum) -> bool {
 
 /// The extent's key appended to @keys, at the op's position: its devices,
 /// what its data is written to.
-fn init_append_extent(op: &mut Op, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>, version: Bversion,
+fn init_append_extent(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>, version: Bversion,
                       crc: ExtentCrcUnpacked) -> WriteDevs {
     /*
      * The key covers the crc's live data, not all of it: an extent that won't
@@ -42,7 +42,7 @@ fn init_append_extent(op: &mut Op, keys: &mut WriteKeys, wp: &mut LockedWritePoi
      */
     op.pos.offset += u64::from(crc.live_size);
 
-    let (fs, pos, cached) = (op.fs(), op.pos, op.has(w::cached));
+    let (pos, cached) = (op.pos, op.has(w::cached));
     keys.push_with(BKEY_EXTENT_U64s_MAX, |e| {
         e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, bversion: version,
                             ..Bkey::new() };
@@ -68,7 +68,7 @@ struct AllocShort {
 
 /// A bio of the extent's own for @len bytes of the op's data, written with
 /// @opf: bounced into pages of its own, or the write point's stripe buffer.
-fn write_bio_alloc(fs: &'static Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u32, short: &mut AllocShort,
+fn write_bio_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u32, short: &mut AllocShort,
                    buf: Option<NonNull<[u8]>>) -> ExtentBio {
     /*
      * bio_alloc_bioset() is limited to BIO_MAX_VECS: bounce pages are high
@@ -144,10 +144,9 @@ fn write_rechecksum(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, mut new_csum_
  * @bio and @op->crc are untouched unless this returns 0, so a caller that can't
  * use the plaintext still has the extent exactly as it arrived.
  */
-fn write_op_decode(op: &mut Op, data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>)
+fn write_op_decode(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>)
     -> Result<(), BchError>
 {
-    let fs = op.fs();
     let crc = op.crc;
     let dst_len = (crc.uncompressed_size as usize) << 9;
 
@@ -220,11 +219,10 @@ fn csum_err(op: &Op, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
 }
 
 #[inline(never)]
-fn write_prep_encoded_data(op: &mut Op, data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>,
+fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>,
                            wp: &LockedWritePoint<'_>)
     -> Result<(), BchError>
 {
-    let fs = op.fs();
 
     assert!(data.len() >> 9 == op.crc.compressed_size, "an encoded write's bio isn't its extent");
 
@@ -297,7 +295,7 @@ fn write_prep_encoded_data(op: &mut Op, data: &mut BioRange<'_>, update: Option<
          * data won't decompress there is nothing to undo, and writing
          * the extent as we found it is still on the table:
          */
-        if let Err(e) = write_op_decode(op, data, update) {
+        if let Err(e) = write_op_decode(fs, op, data, update) {
             if !e.matches(Errcode::decompress) {
                 return Err(e);
             }
@@ -372,11 +370,10 @@ pub(crate) struct Extent<'a> {
 /// written out at @wp: its extents' keys appended to @keys, and what to
 /// submit - a bio of its own made with @opf - or an error, and no keys
 /// appended.
-pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>, opf: u32,
+pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>, opf: u32,
                                update: Option<&DataUpdateIndex>, wp: &mut LockedWritePoint<'_>)
     -> Result<Extent<'a>, BchError>
 {
-    let fs = op.fs();
     /* a bio of its own - bounced, or the stripe's - or none: written in place */
     let mut dst: Option<ExtentBio> = None;
     let (mut total_output, mut total_input) = (0u32, 0u32);
@@ -396,7 +393,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut Bio
     let ec_buf = wp.ec_buf();
 
     if unlikely(op.has(w::data_encoded)) {
-        match write_prep_encoded_data(op, data, update, wp) {
+        match write_prep_encoded_data(fs, op, data, update, wp) {
             Err(e) if e.matches(Errcode::write_encoded_as_is) => {
                 let all = *data;
                 data.advance(all.len());
@@ -407,7 +404,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut Bio
                 } else {
                     ExtentData::InPlace(all)
                 };
-                let devs = init_append_extent(op, keys, wp, op.version, op.crc);
+                let devs = init_append_extent(fs, op, keys, wp, op.version, op.crc);
                 let reserved = reserved(&extent, &short);
                 return Ok(Extent { data: extent, end: Some(Ok(())), reserved, devs });
             }
@@ -548,7 +545,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, keys: &mut WriteKeys, data: &mut Bio
                 crc.csum_type.set(csum_type);
             }
 
-            let d = init_append_extent(op, keys, wp, version, crc);
+            let d = init_append_extent(fs, op, keys, wp, version, crc);
             devs.get_or_insert(d);
 
             #[cfg(CONFIG_BCACHEFS_DEBUG)]

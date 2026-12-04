@@ -17,14 +17,15 @@ use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
 use crate::data::in_flight::Limit;
 use crate::alloc::capacity::DiskReserved;
 use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written};
-use crate::errcode::BchError;
-use crate::fs::Fs;
+use crate::errcode::{BchError, Errcode};
+use crate::fs::{Fs, WriteRef};
 use crate::posix::inode_opts;
 use crate::locking::MemallocFlags;
 use crate::util::alloc::Box;
 use crate::os::blkdev::plugged;
 use crate::os::bio::{Bio, BioSubmit, Bvec, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
+use crate::util::refcount::TryRefcount;
 use crate::util::task::{exclusive_size, Exclusive, Resume, Spawn, TaskSlot};
 use crate::os::kernel::{local_clock, unlikely};
 use crate::os::module::{Quiesced, ThisModule};
@@ -47,6 +48,8 @@ struct Io {
     write_point: WritePointSpecifier,
     /* its folios' reservations, at one count */
     res:         DiskReserved,
+    /* its op's, taken as it's submitted */
+    write:       Option<WriteRef>,
     new_i_size:  u64,
     /* its folios' dirty sectors, in i_sectors already: off what its write adds */
     i_sectors_delta: i64,
@@ -156,10 +159,10 @@ fn writepage_io_done(io: &mut Io, written: Written) {
 async fn writepage_task<'h>(io: Pin<&'h mut Io>) {
     let io = io.get_mut();
     let inode = io.mapping.inode();
-    let op = &mut WriteOp::new(inode.fs(), io.opts);
+    let op = &mut WriteOp::new(io.write.take().expect("a writepage io's write ref, taken as it's submitted"), io.opts);
     op.target      = io.opts.foreground_target;
     op.bits.set_nr_replicas(io.nr_replicas as u8);
-    op.res         = core::mem::take(&mut io.res);
+    op.res.r       = core::mem::take(&mut io.res);
     op.write_point = io.write_point;
     op.subvol      = inode.inum().subvol as u32;
     op.pos         = pos(inode.inum().inum, io.wbio.raw().bi_iter.bi_sector);
@@ -177,8 +180,16 @@ fn writepage_do_io(w: &mut WritepageState) {
     let mapping = io.mapping;
     let fs = mapping.inode().fs();
 
+    // in flight from here, as writepage_io_done() counts it done either way
     io.in_flight_sectors = io.wbio.range().len() >> 9;
     fs.vfs.writeback_in_flight.start(io.in_flight_sectors);
+
+    let Some(write) = fs.writes.tryget() else {
+        io.res.put(fs);
+        let ret = Err(fs.err(Errcode::erofs_no_writes_data_write));
+        return writepage_io_done(io, Written { ret, sectors: 0, i_sectors_delta: 0, inline: false });
+    };
+    io.write = Some(write);
 
     unsafe { slot.start_unchecked(Spawn::Inline, fs.tasks(), writepage_task) };
 }
@@ -199,6 +210,7 @@ fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
             nr_replicas,
             write_point: WritePointSpecifier::hashed(inode.ei_last_dirtied.get() as usize),
             res:         DiskReserved::default(),
+            write:       None,
             new_i_size:  u64::MAX,
             i_sectors_delta: 0,
             in_flight_sectors: 0,

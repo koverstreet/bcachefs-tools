@@ -23,7 +23,7 @@
 #![allow(non_camel_case_types)]
 
 use crate::data_structures::sort::insertion_sort_by_key;
-use crate::fs::{Dev, Fs};
+use crate::fs::{Dev, Fs, WriteRef};
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
 use crate::util::time_stats::TimeStat;
 use crate::errcode::{Errcode, BchError};
@@ -323,32 +323,32 @@ fn devs_buckets(fs: &Fs, k: BkeySC<'_>, devs: &[Option<DevRef>]) -> Buckets {
 /// A key's buckets, locked one way: dropping it unlocks them. They're worked
 /// out once, as they're locked; unlocking needs nothing but them.
 pub(crate) struct Locked {
-    locks:   &'static NocowLocks,
+    fs:      WriteRef,
     buckets: Buckets,
     kind:    NocowKind,
 }
 
 impl Drop for Locked {
     fn drop(&mut self) {
-        self.locks.unlock(&self.buckets, self.kind)
+        self.fs.nocow_locks.unlock(&self.buckets, self.kind)
     }
 }
 
 /// Locks @k's buckets on the devices in @devs, which is parallel to its
 /// pointers - if they're all free to.
-pub(crate) fn bkey_trylock(fs: &'static Fs, k: BkeySC<'_>, devs: &[Option<DevRef>], kind: NocowKind)
+pub(crate) fn bkey_trylock(fs: &WriteRef, k: BkeySC<'_>, devs: &[Option<DevRef>], kind: NocowKind)
     -> Option<Locked>
 {
     let buckets = devs_buckets(fs, k, devs);
-    fs.nocow_locks.trylock(fs, &buckets, kind).then(|| Locked { locks: &fs.nocow_locks, buckets, kind })
+    fs.nocow_locks.trylock(fs, &buckets, kind).then(|| Locked { fs: fs.clone(), buckets, kind })
 }
 
 /// bkey_trylock(), waiting as NocowLocks::lock() does.
-pub(crate) fn bkey_lock(fs: &'static Fs, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>, devs: &[Option<DevRef>],
+pub(crate) fn bkey_lock(fs: &WriteRef, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>, devs: &[Option<DevRef>],
                         kind: NocowKind) -> Locked {
     let buckets = devs_buckets(fs, k, devs);
     fs.nocow_locks.lock(fs, trans, &buckets, kind);
-    Locked { locks: &fs.nocow_locks, buckets, kind }
+    Locked { fs: fs.clone(), buckets, kind }
 }
 
 /// Locks @k's buckets on the devices of @cas, waiting as NocowLocks::lock()

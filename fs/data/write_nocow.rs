@@ -301,12 +301,12 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
 /// extents, from @data, a position in its bio, @src its head, written - the
 /// keys to convert from unwritten on @keys, its sectors and any error on @written.
 /// What waiting it does is resumed @at.
-async fn nocow_write_pass<'a>(op: &mut Op, keys: &mut WriteKeys, written: &mut Written, src: &mut BioHead,
+async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, written: &mut Written, src: &mut BioHead,
                               data: &mut BioRange<'a>, at: Resume<'_>) -> (PassEnd, ReplicaErrs)
 {
     let mut extents = NocowExtents::new();
     let ret = {
-        let trans = btree_trans!(op.fs());
+        let trans = btree_trans!(fs);
         trans.lockrestart_do(|t| nocow_write_submit(t, op, keys, data, &mut extents))
     };
     // its transaction gone first: the error's message has one of its own
@@ -322,7 +322,7 @@ async fn nocow_write_pass<'a>(op: &mut Op, keys: &mut WriteKeys, written: &mut W
     if op.has(w::flush) {
         opf |= c::REQ_FUA;
     }
-    let mut io = InFlight::new(op.fs());
+    let mut io = InFlight::new(fs);
     for e in extents.iter_mut() {
         let refs = Refs::Nocow(&mut e.cas[..e.nr]);
         io.submit::<DevWriteRefKind>(&mut *src, e.data, opf, DataType::user, &e.k, refs, at).await;
@@ -333,7 +333,7 @@ async fn nocow_write_pass<'a>(op: &mut Op, keys: &mut WriteKeys, written: &mut W
 /// The op written in place, a pass at a time: true - or, where it can't be,
 /// false, for the cow write path to write the rest. @in_caller cleared once
 /// it's waited for IO.
-pub(crate) async fn nocow_write(op: &mut Op, written: &mut Written, wbio: &mut Bio, of: WriteFor<'_>,
+pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, written: &mut Written, wbio: &mut Bio, of: WriteFor<'_>,
                                 mut flush: Option<&mut Option<Flush<'_>>>, in_caller: &mut bool) -> bool
 {
     if op.has(w::update) {
@@ -349,11 +349,11 @@ pub(crate) async fn nocow_write(op: &mut Op, written: &mut Written, wbio: &mut B
          * needs to run out of process context because ei_quota_lock is
          * a mutex
          */
-        let at = Resume::queue(index_update_wq(op));
+        let at = Resume::queue(index_update_wq(fs, op));
         let mut keys = WriteKeys::new();
         let (end, errs, pos) = {
             let (src, mut data) = wbio.split();
-            let (end, errs) = nocow_write_pass(op, &mut keys, written, src, &mut data, at).await;
+            let (end, errs) = nocow_write_pass(fs, op, &mut keys, written, src, &mut data, at).await;
             (end, errs, data.pos())
         };
         wbio.set_iter(pos);
@@ -365,7 +365,7 @@ pub(crate) async fn nocow_write(op: &mut Op, written: &mut Written, wbio: &mut B
 
         // a replica of this pass or one before failed: the write did
         if unlikely(io_error) {
-            written.ret = Err(op.fs().err(Errcode::data_write_io));
+            written.ret = Err(fs.err(Errcode::data_write_io));
         } else if unlikely(op.has(w::convert_unwritten)) {
             // with the write's last pass, its journal flush
             let flush = flush.as_deref_mut().filter(|_| matches!(end, PassEnd::Last));

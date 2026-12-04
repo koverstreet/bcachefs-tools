@@ -39,11 +39,12 @@ use crate::data_structures::fast_list::{FastList, Listed};
 use crate::debug::async_objs::{AsyncObj, AsyncObjs};
 use crate::errcode::{BchError, Errcode};
 use crate::data::promote::InFlight;
-use crate::fs::Fs;
+use crate::fs::{Fs, WriteRef};
 use crate::os::{bio::{Bio, Pages}, workqueue::Queue};
 use crate::util::alloc::Global;
 use crate::util::task::{Exclusive, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
 use crate::util::rcu::{Detach, NothingToDetach, RcuDropMember};
+use crate::util::refcount::TryRefcount;
 use crate::util::Printbuf;
 use core::future::Future;
 use core::ops::{Deref, DerefMut};
@@ -118,7 +119,10 @@ fn alloc<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
 /// only in the future it makes.
 pub unsafe fn spawn<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, at: Spawn<'q, 'static>, tasks: &'q TaskList,
                                           enomem: Errcode) -> Result<Spawned<'q, F>, BchError> {
-    Ok(Spawned { slot: alloc(t, enomem)?, on: Borrowed { at, tasks }, promote: None })
+    let fs = t.fs();
+    // live, not tryget(): copygc moves while going read-only waits for writes
+    let write = fs.require(fs.writes.tryget_live(), Errcode::erofs_no_writes_data_write)?;
+    Ok(Spawned { slot: alloc(t, enomem)?, on: Borrowed { at, tasks }, write, promote: None })
 }
 
 /// spawn(), for a promote: on the queue @on finds in the filesystem
@@ -126,7 +130,8 @@ pub unsafe fn spawn<'q, F: Future + Send>(t: &TransAttempt<'_, '_>, at: Spawn<'q
 /// after its task.
 pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: InFlight, on: fn(&Fs) -> &Queue,
                                            enomem: Errcode) -> Result<Spawned<'static, F, WriteHeld>, BchError> {
-    Ok(Spawned { slot: alloc(t, enomem)?, on: WriteHeld(on), promote: Some(in_flight) })
+    let write = in_flight.write_ref();
+    Ok(Spawned { slot: alloc(t, enomem)?, on: WriteHeld(on), write, promote: Some(in_flight) })
 }
 
 /// An update's box, its update not made yet, nor its task: freed a grace
@@ -135,6 +140,8 @@ pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: 
 pub struct Spawned<'q, F: Future, K = Borrowed<'q>> {
     slot:    UninitSlot<'q, Update, F>,
     on:      K,
+    /// The update's op's
+    write:   WriteRef,
     promote: Option<InFlight>,
 }
 
@@ -145,11 +152,11 @@ impl<'q, F: Future + Send, K> Spawned<'q, F, K> {
     pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                 wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<'q, F, K>, BchError> {
-        let Spawned { slot, on, promote } = self;
+        let Spawned { slot, on, write, promote } = self;
         let mut held = None;
         let to = &mut held;
         let mut slot = slot.init(Update::init(promote,
-            DataUpdate::init(t, iter, moving, wp, io_opts, data_opts, btree, k, to)))?;
+            DataUpdate::init(t, iter, moving, wp, io_opts, data_opts, btree, k, write, to)))?;
         let held = held.expect("a data update made, with what it holds");
 
         // SAFETY: an update is done before its filesystem goes
