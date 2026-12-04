@@ -325,6 +325,8 @@ struct ReqSaved {
     nr_replicas:    u8,
     nr_effective:   u32,
     devs_may_alloc: DevsMask,
+    new_stripe_alloc:         bool,
+    failure_domains_required: bool,
 }
 
 impl ReqSaved {
@@ -335,6 +337,8 @@ impl ReqSaved {
         self.nr_replicas    = req.nr_replicas;
         self.nr_effective   = req.nr_effective;
         self.devs_may_alloc = req.devs_may_alloc;
+        self.new_stripe_alloc         = req.bits.new_stripe_alloc();
+        self.failure_domains_required = req.bits.failure_domains_required();
     }
 
     fn restore(&self, req: &mut alloc_request) {
@@ -344,6 +348,8 @@ impl ReqSaved {
         req.nr_replicas    = self.nr_replicas;
         req.nr_effective   = self.nr_effective;
         req.devs_may_alloc = self.devs_may_alloc;
+        req.bits.set_new_stripe_alloc(self.new_stripe_alloc);
+        req.bits.set_failure_domains_required(self.failure_domains_required);
     }
 }
 
