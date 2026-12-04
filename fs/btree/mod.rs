@@ -106,7 +106,7 @@ pub struct FsBtree {
     pub read_errors_hard: Ratelimit,
 
     #[late(Workqueue::new(c"bcachefs_btree_write_complete",
-                          WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::PERCPU, 1),
+                          WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::PERCPU, 2),
            ENOMEM_fs_other_alloc)]
     pub write_complete_wq: Late<Workqueue, StateLock>,
 
