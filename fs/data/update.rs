@@ -600,22 +600,20 @@ impl DataUpdate {
             })?;
         }
 
-        if index.opts.extra_replicas != 0 {
-            // the reservation's first charge: the op's init() made it empty
-            op.res.add(fs, k.k.size.into(), index.opts.extra_replicas.into(), ReservationFlags::empty())?;
-        }
-
         if index.opts.ptrs_kill != 0 && op.opts.data_checksum != 0 {
             index.opts.checksummed_and_non_checksummed_handling(fs, k);
         }
 
         let mut unwritten = false;
         let mut keeping = 0u32;
+        let mut unfreed = 0u32;
         if let Some(kp) = k.arm::<Ptrs>() {
             let mut bit = 1u32;
             for d in kp.ptrs_decoded(fs) {
                 let p = &d.p;
-                if bit & u32::from(index.opts.ptrs_kill) == 0 {
+                if bit & u32::from(index.opts.ptrs_kill) != 0 {
+                    unfreed += u32::from(p.ptr.cached() == 0 && !fs.dev_in_capacity(p.ptr.dev().into(), &read_lock()));
+                } else {
                     keeping += if bit & u32::from(index.opts.ptrs_kill_ec) != 0 {
                         fs.dev_durability(p.ptr.dev().into(), &read_lock())
                     } else {
@@ -646,6 +644,12 @@ impl DataUpdate {
             }
         }
 
+        // the reservation's first charge: the op's init() made it empty
+        let replicas = u32::from(index.opts.extra_replicas) + unfreed;
+        if replicas != 0 {
+            op.res.add(fs, k.k.size.into(), replicas, ReservationFlags::empty())?;
+        }
+
         if !is_scrub(type_) {
             // A move that only relocates keeps its old pointers if the write
             // comes up short, so a short write isn't degraded; one restoring
@@ -657,9 +661,10 @@ impl DataUpdate {
 
             // Short of data_replicas, don't rereplicate up to it unless
             // extra_replicas asks: rereplicating is an explicit operation, so
-            // users don't get an unexpected ENOSPC
+            // users don't get an unexpected ENOSPC. The unfreed copies reserved
+            // replace killed ones, already counted here
             let mut nr = (i32::from(io_opts.data_replicas) - keeping as i32).max(0) as u32 +
-                op.res.nr_replicas.get();
+                op.res.nr_replicas.get().saturating_sub(unfreed);
             if keeping == 0 {
                 nr = nr.max(1);
                 op.clear(WriteFlags::cached);

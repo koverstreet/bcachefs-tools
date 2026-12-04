@@ -50,7 +50,7 @@ use crate::util::atomic::try_update;
 use crate::util::log::Log;
 use crate::util::place::Placed;
 use crate::util::projections::Volatile;
-use crate::util::rcu::read_lock;
+use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::sleep::Sleep;
 use crate::util::{HumanReadable, Printbuf};
 use crate::{new_lock, percpu_field};
@@ -194,6 +194,13 @@ pub(crate) fn fs_ra_pages(fs: &Fs) -> usize {
 }
 
 impl Fs {
+    /// Whether data on @dev is on space capacity counts (recalc_capacity()):
+    /// a device that has_capacity() - not one that's gone, whose data needs
+    /// new space.
+    pub fn dev_in_capacity(&self, dev: u32, rcu: &ReadGuard) -> bool {
+        self.dev_rcu(dev, rcu).is_some_and(Dev::has_capacity)
+    }
+
     /// The smallest rw device's capacity, in sectors - U64_MAX with none.
     pub fn min_rw_member_capacity(&self) -> u64 {
         let rcu = read_lock();
