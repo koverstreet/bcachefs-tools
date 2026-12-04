@@ -148,7 +148,7 @@ pub struct DataUpdate {
     pub op: WriteOp,
     /* the bio the write's of, owning the pages the read reads into */
     #[pin]
-    pub pages: Bio<Pages<'static>>,
+    pub pages: Bio<Pages>,
     #[pin]
     pub rbio: Rbio,
 }
@@ -559,7 +559,7 @@ impl DataUpdate {
                     }
                 }
             },
-            pages <- Bio::<Pages>::new(&op.fs().bio_bounce, block_size, buf_bytes as usize, Flags::empty()),
+            pages <- Bio::<Pages>::new(block_size, buf_bytes as usize, Flags::empty()),
             rbio <- Rbio::update(*io_opts, read_for, BioInPlace::own(0, c::req_op_REQ_OP_READ, |at| unsafe {
                 ::pin_init::cast_pin_init::<Bio<Cloned<'_>>, Bio, _>(at.clone_of(pages.head(), pages.range()))
             })),

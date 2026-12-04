@@ -8,41 +8,22 @@ use core::ptr::NonNull;
 
 use pin_init::PinInit;
 
-use super::pages::{self, BouncePool};
-use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVecs, HasBio};
+use super::pages::{self, PageBvec};
+use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, HasBio};
 use crate::c;
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::{flags, AlignedBox, AllocError, Flags, IoAligned};
 use crate::util::errno::Errno;
 
-/// Pages of the bio's own, from the page allocator - or what it can't give
-/// from the bounce pool, which waits rather than fails, but in a NORECLAIM
-/// scope.
-pub struct Pages<'p> {
-    pool:      &'p BouncePool,
+/// Pages of the bio's own, its bvecs PageBvecs, which free them: from the
+/// page allocator - or what it can't give from the bounce pool, which waits
+/// rather than fails, but in a NORECLAIM scope.
+#[derive(Default)]
+pub struct Pages {
     used_pool: bool,
 }
 
-impl<'p> Pages<'p> {
-    /// @size bytes of them, in the bvecs of @bio - fresh, with room for
-    /// pages::nr_vecs(@size): each allocation a multiple of @bs, with @gfp,
-    /// and the pool making up all of it, or for a bio that can do with less,
-    /// a write's, @at_least. Failing, it has none.
-    pub fn fill(bio: &mut Bio, pool: &'p BouncePool, bs: u32, size: usize, at_least: usize, gfp: Flags)
-        -> Result<Self, Errno>
-    {
-        assert!(bio.data.vecs.is_empty(), "bouncing into a bio with {} bvecs already: freed as pages, after",
-                bio.data.vecs.len());
-        let ret = pages::alloc_pages_pool(pool, &mut bio.data.vecs, bs, size, at_least, gfp);
-        if ret.is_err() {
-            unsafe { pages::free_pages_pool(Some(pool), &mut bio.data.vecs) };
-        }
-        /* the pool's whole elements may come to more */
-        let covers = pages::vecs_len(&bio.data.vecs).min(if matches!(ret, Ok(true)) { at_least } else { size });
-        bio.sync(covers as u32);
-        Ok(Self { pool, used_pool: ret? })
-    }
-
+impl Pages {
     /// Whether the pool made some of it up: its elements may be its reserve,
     /// and a bio holding those mustn't ask for more till they're freed.
     pub fn used_pool(&self) -> bool {
@@ -50,33 +31,52 @@ impl<'p> Pages<'p> {
     }
 }
 
-impl BioOwns for Pages<'_> {
-    type Bvec = c::bio_vec;
-
-    fn release(&mut self, vecs: &mut BioVecs) {
-        unsafe { pages::free_pages_pool(Some(self.pool), vecs) }
-    }
+impl BioOwns for Pages {
+    type Bvec = PageBvec;
 }
 
-impl<'p> Bio<Pages<'p>> {
+impl Bio<Pages> {
+    /// @size bytes of them, in its bvecs - none till now, with room for
+    /// pages::nr_vecs(@size): each allocation a multiple of @bs, with @gfp,
+    /// and the pool making up all of it, or for a bio that can do with less,
+    /// a write's, @at_least. Failing, it has none.
+    pub fn fill(&mut self, bs: u32, size: usize, at_least: usize, gfp: Flags) -> Result<(), Errno> {
+        assert!(self.data.vecs.is_empty(), "bouncing into a bio with {} bvecs already", self.data.vecs.len());
+        let ret = pages::alloc_pages_pool(&mut self.data.vecs, bs, size, at_least, gfp);
+        if ret.is_err() {
+            self.data.vecs.clear();
+        }
+        /* the pool's whole elements may come to more */
+        let covers = pages::vecs_len(&self.data.vecs).min(if matches!(ret, Ok(true)) { at_least } else { size });
+        self.sync(covers as u32);
+        self.owns.used_pool = ret?;
+        Ok(())
+    }
+
+    /// @size bytes of them from the page allocator alone, in its bvecs - none
+    /// till now: alloc_pages()'s, failing as it does, with none.
+    pub fn alloc(&mut self, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
+        if let Err(e) = pages::alloc_pages(&mut self.data.vecs, bs, size, gfp) {
+            self.data.vecs.clear();
+            return Err(e);
+        }
+        self.sync(size as u32);
+        Ok(())
+    }
+
     /// A Bio owning @size bytes of pages, from the page allocator alone, each
     /// allocation a multiple of @bs - failing as it does, with nothing made: a
     /// data update's, whose write is of it.
-    pub fn new(pool: &'p BouncePool, bs: u32, size: usize, gfp: Flags) -> impl PinInit<Self, Errno> + 'p {
-        BioInPlace::own(pages::nr_vecs(size), 0, move |at| at.init_from(move |b| {
-            if let Err(e) = pages::alloc_pages(&mut b.data.vecs, bs, size, gfp) {
-                unsafe { pages::free_pages_pool(Some(pool), &mut b.data.vecs) };
-                return Err(e);
-            }
-            b.sync(size as u32);
-            Ok(Pages { pool, used_pool: false })
-        }))
+    pub fn new(bs: u32, size: usize, gfp: Flags) -> impl PinInit<Self, Errno> {
+        BioInPlace::own(pages::nr_vecs(size), 0, move |at| {
+            at.init().pin_chain(move |b| b.get_mut().alloc(bs, size, gfp))
+        })
     }
 
     /// Its pages freed now, before it's dropped: a data update's, once its
     /// write's data is written, before the index update.
     pub fn free_pages(&mut self) {
-        unsafe { pages::free_pages_pool(Some(self.owns.pool), &mut self.data.vecs) };
+        self.data.vecs.clear();
         self.sync(0);
     }
 }
@@ -92,7 +92,7 @@ pub struct MappedPages {
     vmap: Option<crate::os::vmap::Vmap>,
     at:   NonNull<u8>,
     len:  usize,
-    bio:  BioBox<Bio<AllocPages>>,
+    bio:  BioBox<Bio<Pages>>,
 }
 
 // its mapping is of its own pages, the vmap or where they are: they go where
@@ -111,32 +111,13 @@ impl crate::data_structures::dst_room::Storage for MappedPages {
     }
 }
 
-/// Pages of the bio's own from alloc_pages() alone, none the bounce pool's:
-/// each freed as it was allocated.
-pub struct AllocPages;
-
-impl BioOwns for AllocPages {
-    type Bvec = c::bio_vec;
-
-    fn release(&mut self, vecs: &mut BioVecs) {
-        unsafe { pages::free_pages_pool(None, vecs) }
-    }
-}
-
 impl MappedPages {
     /// @size bytes of them, zeroed - failing as the page allocator does, or
     /// vmap() does.
     pub fn new(size: usize, gfp: Flags) -> Result<Self, Errno> {
         let gfp = gfp | flags::ZERO;
-        let bio = BioBox::<Bio<AllocPages>>::new(pages::nr_vecs(size), 0, |at: BioInPlace| {
-            at.init_from(move |b| {
-                if let Err(e) = pages::alloc_pages(&mut b.data.vecs, PAGE_SIZE as u32, size, gfp) {
-                    unsafe { pages::free_pages_pool(None, &mut b.data.vecs) };
-                    return Err(e);
-                }
-                b.sync(size as u32);
-                Ok(AllocPages)
-            })
+        let bio = BioBox::<Bio<Pages>>::new(pages::nr_vecs(size), 0, |at: BioInPlace| {
+            at.init().pin_chain(move |b| b.get_mut().alloc(PAGE_SIZE as u32, size, gfp))
         })?;
 
         let map = HasBio::bio(&*bio).range().map().ok_or(Errno::ENOMEM)?;
@@ -288,5 +269,5 @@ impl<M: MapBuf> Bio<Buffer<M>> {
     }
 }
 
-impl super::Typed for Pages<'_> {}
+impl super::Typed for Pages {}
 impl<M: MapBuf> super::Typed for Buffer<M> {}

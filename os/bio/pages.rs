@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Pages a bio owns - bounce buffers, the read path's, the write path's and
-//! the data update's - allocated into its bvecs, and freed from them. Each
-//! allocation is at most the bounce pool's element size, PAGE_SIZE <<
-//! PAGE_ALLOC_COSTLY_ORDER, and page aligned in the kernel, as the device's
-//! DMA alignment isn't known.
+//! the data update's - allocated into its bvecs, PageBvecs, each of which
+//! frees its own as it's dropped. Each allocation is at most the bounce
+//! pool's element size, PAGE_SIZE << PAGE_ALLOC_COSTLY_ORDER, and page
+//! aligned in the kernel, as the device's DMA alignment isn't known.
 //!
-//! Freeing what may have come from the bounce pool, free_pages_pool(), tells
-//! them apart by size: a bvec of exactly the element size goes back to the
-//! pool, if it's given one.
+//! A PageBvec tells what may have come from the bounce pool apart by size: a
+//! bvec of exactly the element size goes back to the pool, which is the
+//! module's, as a bvec has no room to say whose it is.
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::locking::{Locked, Mutex};
-use crate::new_lock;
+use crate::locking::{bytelock::ByteLock, Locked};
+use crate::opts::OptId;
+use crate::os::module::{Quiesced, ThisModule};
 use crate::util::{alloc::{flags, Alloc, AllocError, AllocGfp, Allocator, Flags}, mempool::Mempool};
 use crate::util::errno::Errno;
+use crate::util::late::{Late, LateInit, ModuleInit};
 use crate::os::kernel::PAGE_SIZE;
-use pin_init::{pin_data, pin_init, PinInit};
+use pin_init::{pin_data, pin_init, PinInit, Zeroable};
 
 use super::iter::page_address;
-use super::{reserve_bvecs, BioVecs};
+use super::{reserve_bvecs, BioVecs, Pages};
 
 /// The bounce pool's element size
 const POOL_LEN: usize = PAGE_SIZE << c::PAGE_ALLOC_COSTLY_ORDER;
@@ -31,18 +33,18 @@ const POOL_LEN: usize = PAGE_SIZE << c::PAGE_ALLOC_COSTLY_ORDER;
 /// it's made for. They're handed out whole, to one allocator at a time, as two
 /// each holding part of the pool would deadlock it.
 #[pin_data]
-pub struct BouncePool {
-    #[pin]
-    lock: Locked<Mutex>,
+#[derive(Zeroable)]
+struct BouncePool {
+    lock: Locked<ByteLock>,
     #[pin]
     pool: Mempool<BouncePool, BouncePages>,
 }
 
 impl BouncePool {
     /// For allocations of up to @max bytes.
-    pub fn new(max: usize) -> impl PinInit<Self, Errno> {
+    fn new(max: usize) -> impl PinInit<Self, Errno> {
         pin_init!(Self {
-            lock <- new_lock!((), "&c->bio_bounce_pages_lock"),
+            lock: Locked::new_const((), ()),
             pool <- Mempool::new_in(BouncePages, max / POOL_LEN, POOL_LEN),
         }? Errno)
     }
@@ -52,7 +54,7 @@ impl BouncePool {
     /// left on them. It hands out whole elements, so they may come to more
     /// than @size. Whether it took any: its elements may be the reserve's, and
     /// one holding those mustn't ask again till they're freed.
-    pub fn alloc(&self, vecs: &mut BioVecs, size: usize) -> Result<bool, Errno> {
+    fn alloc(&self, vecs: &mut BioVecs<Pages>, size: usize) -> Result<bool, Errno> {
         let mut have = vecs_len(vecs);
         let took = have < size;
         let _lock = self.lock.lock();
@@ -67,10 +69,58 @@ impl BouncePool {
     }
 }
 
+impl LateInit for BouncePool {
+    fn is_made(&self) -> bool {
+        LateInit::is_made(&self.pool)
+    }
+}
+
+/// The module's: for the largest btree node or extent any filesystem has.
+static BOUNCE: Late<BouncePool, ModuleInit> = pin_init::zeroed();
+
+pub fn pool_init(m: &ThisModule) -> Result<(), Errno> {
+    let max = OptId::btree_node_size.opt().max.max(OptId::encoded_extent_max.opt().max);
+    BOUNCE.init(m, || BouncePool::new(max as usize))
+}
+
+pub fn pool_exit(q: &Quiesced<'_>) {
+    BOUNCE.exit(q);
+}
+
+/// A bvec of an allocation of pages, alloc_pages()'s or the bounce pool's:
+/// freed as it's dropped.
+#[repr(transparent)]
+pub struct PageBvec(c::bio_vec);
+
+impl PageBvec {
+    pub fn len(&self) -> usize {
+        self.0.bv_len as usize
+    }
+}
+
+impl Drop for PageBvec {
+    fn drop(&mut self) {
+        let bv = &self.0;
+        // at offset 0 in the kernel, whole pages, at most the pool's element;
+        // in userspace an allocation is anywhere in its first page, and all
+        // of what alloc_pages() was asked for
+        assert!((cfg!(not(kernel)) || (bv.bv_offset == 0 && self.len() <= POOL_LEN)) && self.len() != 0,
+                "freeing a bounce bvec: page {:p} +{}, {} bytes - not one of its allocations",
+                bv.bv_page, bv.bv_offset, bv.bv_len);
+        unsafe {
+            let p = page_address(NonNull::new(bv.bv_page).expect("a bvec's page")).add(bv.bv_offset as usize);
+            match self.len() == POOL_LEN {
+                true  => BOUNCE.pool.free_raw(p),
+                false => crate::util::alloc::bio_pages_free(p.as_ptr().cast(), self.len()),
+            }
+        }
+    }
+}
+
 /// The bounce pool's elements: data buffers, overwritten before they're
 /// read, so not zeroed.
-#[derive(Clone, Copy)]
-pub struct BouncePages;
+#[derive(Clone, Copy, Zeroable)]
+struct BouncePages;
 
 unsafe impl Allocator for BouncePages {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
@@ -100,13 +150,13 @@ unsafe impl AllocGfp for BouncePages {
     crate::util::alloc::charges_itself_gfp!();
 }
 
-pub(super) fn vecs_len(vecs: &BioVecs) -> usize {
-    vecs.iter().map(|bv| bv.bv_len as usize).sum()
+pub(super) fn vecs_len(vecs: &BioVecs<Pages>) -> usize {
+    vecs.iter().map(PageBvec::len).sum()
 }
 
 /// Allocates pages onto @vecs up to @size bytes, each allocation a multiple
 /// of @bs. Failing, what was allocated stays on them.
-pub fn alloc_pages(vecs: &mut BioVecs, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
+pub fn alloc_pages(vecs: &mut BioVecs<Pages>, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
     let bs = bs as usize;
     assert!(bs.is_power_of_two() && size % bs == 0, "allocating {size} bytes for a bio of {bs} byte blocks");
 
@@ -127,22 +177,23 @@ pub fn alloc_pages(vecs: &mut BioVecs, bs: u32, size: usize, gfp: Flags) -> Resu
 
 /// @len bytes at @p, a fresh allocation in the direct map - one bvec - pushed
 /// where one was reserved.
-fn push_alloc(vecs: &mut BioVecs, p: *mut u8, len: usize) {
+fn push_alloc(vecs: &mut BioVecs<Pages>, p: *mut u8, len: usize) {
     for bv in unsafe { crate::os::bio::sys::bvecs(p, len) } {
-        vecs.push(bv).expect("pushing a bvec reserved");
+        vecs.push(PageBvec(bv)).expect("pushing a bvec reserved");
     }
 }
 
 /// Allocates @size bytes onto @vecs with alloc_pages(), and the rest, up to
-/// @at_least, from @pool - failing as the pool does, what was allocated left
-/// on them. Whether it took from the pool, as BouncePool::alloc() says.
-pub(super) fn alloc_pages_pool(pool: &BouncePool, vecs: &mut BioVecs, bs: u32, size: usize, at_least: usize, gfp: Flags)
+/// @at_least, from the bounce pool - failing as the pool does, what was
+/// allocated left on them. Whether it took from the pool, as
+/// BouncePool::alloc() says.
+pub(super) fn alloc_pages_pool(vecs: &mut BioVecs<Pages>, bs: u32, size: usize, at_least: usize, gfp: Flags)
     -> Result<bool, Errno>
 {
     // short is fine: the pool has the rest
     let _ = alloc_pages(vecs, bs, size, gfp);
     match vecs_len(vecs) < at_least {
-        true  => pool.alloc(vecs, at_least),
+        true  => BOUNCE.alloc(vecs, at_least),
         false => Ok(false),
     }
 }
@@ -158,30 +209,3 @@ pub fn max_size(nr_vecs: u16) -> usize {
     usize::from(nr_vecs) * POOL_LEN
 }
 
-/// Frees what alloc_pages() and the bounce pool, if @pool, put on @vecs, and
-/// empties them.
-///
-/// # Safety
-/// Each of @vecs is a whole allocation of one of them, done with: no bio of
-/// them in flight.
-pub(super) unsafe fn free_pages_pool(pool: Option<&BouncePool>, vecs: &mut BioVecs) {
-    for (i, bv) in vecs.iter().enumerate() {
-        // at offset 0 in the kernel, whole pages, at most the pool's element;
-        // in userspace an allocation is anywhere in its first page, and all
-        // of what alloc_pages() was asked for
-        assert!((cfg!(not(kernel)) || (bv.bv_offset == 0 && bv.bv_len as usize <= POOL_LEN)) && bv.bv_len != 0,
-                "freeing bounce bvec {i} of {}: page {:p} +{}, {} bytes - not one of its allocations",
-                vecs.len(), bv.bv_page, bv.bv_offset, bv.bv_len);
-    }
-    for bv in vecs.iter() {
-        // SAFETY: the caller's: an allocation of bv_len, at its page's address
-        unsafe {
-            let p = page_address(NonNull::new(bv.bv_page).expect("a bvec's page")).add(bv.bv_offset as usize);
-            match pool.filter(|_| bv.bv_len as usize == POOL_LEN) {
-                Some(pool) => pool.pool.free_raw(p),
-                None       => crate::util::alloc::bio_pages_free(p.as_ptr().cast(), bv.bv_len as usize),
-            }
-        }
-    }
-    vecs.clear();
-}

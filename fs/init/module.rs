@@ -4,7 +4,7 @@
 //! filesystem's directory is. What runs them - the kernel's entry points, or
 //! userspace's constructor - is the port's module.rs.
 
-use crate::errcode::BchError;
+use crate::errcode::{BchError, Errcode};
 #[cfg(kernel)]
 use crate::format::MetadataVersion;
 use crate::os::{kobject::{fs_kobj, StaticKobject}, module::{ModuleExit, ThisModule}};
@@ -58,6 +58,7 @@ pub(crate) fn bcachefs_exit(m: &ModuleExit) {
     crate::data::read::pools_exit(&q);
     crate::btree::read::pools_exit(&q);
     crate::btree::write::pools_exit(&q);
+    crate::os::bio::pages::pool_exit(&q);
     crate::util::task::TASKS.exit(&q);
 }
 
@@ -79,6 +80,7 @@ crate::init_fn! {
 
         crate::util::maybe_rcu_alloc::free_init()?;
         crate::util::task::TASKS.init(m, crate::util::task::TaskList::new)?;
+        crate::os::bio::pages::pool_init(m).map_err(|_| BchError::from(Errcode::ENOMEM_bio_bounce_pages_init))?;
         crate::data::read::pools_init(m)?;
         crate::btree::read::pools_init(m)?;
         crate::btree::write::pools_init(m)?;

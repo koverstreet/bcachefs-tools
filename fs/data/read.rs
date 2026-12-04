@@ -426,14 +426,14 @@ impl Rbio {
 enum Kind<'r> {
     Own(LentBio<'r>),
     Clone(&'r Rbio, BioBox<Rbio<Cloned<'r>>, &'static RcuPool<Pooled<Rbio>>>),
-    Bounce(&'r Rbio, BioBox<Rbio<Pages<'r>>, &'static RcuPool<Pooled<Rbio<Pages<'static>>>>>),
+    Bounce(&'r Rbio, BioBox<Rbio<Pages>, &'static RcuPool<Pooled<Rbio<Pages>>>>),
     /// The promote's task, reading into its bio, started with what was read
     /// once the fragment's done with it
     Promote(&'r Rbio, PromoteTask),
     /// A fragment's task's own bio, in its home: a clone
     HomeClone(&'r Rbio, Pin<&'r mut FragmentBio<Cloned<'r>>>),
     /// ...or bounced into pages of its own
-    HomeBounce(&'r Rbio, Pin<&'r mut FragmentBio<Pages<'r>>>),
+    HomeBounce(&'r Rbio, Pin<&'r mut FragmentBio<Pages>>),
 }
 
 impl Kind<'_> {
@@ -494,7 +494,7 @@ static FRAGMENTS: Late<Mempool<FragmentFut<'static>>, ModuleInit> = ::pin_init::
 /// clones and of bounces, each bio listed: freed - or handed out again, as
 /// the same type - while the list's walk may be reading it.
 static FRAGMENT_CLONES: Late<RcuPool<Pooled<Rbio>>, ModuleInit> = ::pin_init::zeroed();
-static FRAGMENT_BOUNCES: Late<RcuPool<Pooled<Rbio<Pages<'static>>>>, ModuleInit> = ::pin_init::zeroed();
+static FRAGMENT_BOUNCES: Late<RcuPool<Pooled<Rbio<Pages>>>, ModuleInit> = ::pin_init::zeroed();
 
 static FRAGMENT_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 static FRAGMENT_BIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
@@ -502,7 +502,7 @@ static FRAGMENT_BIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 type Pool = &'static Mempool<FragmentFut<'static>>;
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<FragmentBio<Pages<'static>>, FragmentFut<'static>, Pool>();
+    let size = exclusive_size::<FragmentBio<Pages>, FragmentFut<'static>, Pool>();
     FRAGMENTS.init(m, || Mempool::with_size(1, size))?;
     FRAGMENT_CLONES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BOUNCES.init(m, || RcuPool::rcu(1))?;
@@ -1384,7 +1384,7 @@ impl<'r> Planned<'r, '_> {
             How::Bounce(size, gfp) => {
                 let bs = fs.opts().block_size.get().into();
                 Kind::Bounce(orig, BioBox::new_in(&*FRAGMENT_BOUNCES, bvecs, pages::nr_vecs(size), 0, |b| {
-                    Rbio::fragment(orig, b.init_from(|bio| Ok(Pages::fill(bio, &fs.bio_bounce, bs, size, size, gfp)?)))
+                    Rbio::fragment(orig, b.init().pin_chain(|b| Ok(b.get_mut().fill(bs, size, size, gfp)?)))
                 })?)
             }
             How::Clone => Kind::Clone(orig, BioBox::new_in(&*FRAGMENT_CLONES, bvecs, 0, 0, |b| {
@@ -1433,7 +1433,7 @@ impl<'r> Planned<'r, '_> {
             How::Bounce(size, gfp) => {
                 let bs = fs.opts().block_size.get().into();
                 self.start_home(t, fs, orig, reads, split_trace, pages::nr_vecs(size),
-                                |b| b.init_from(move |bio| Ok(Pages::fill(bio, &fs.bio_bounce, bs, size, size, gfp)?)),
+                                |b| b.init().pin_chain(move |b| Ok(b.get_mut().fill(bs, size, size, gfp)?)),
                                 Kind::HomeBounce)
             }
         }

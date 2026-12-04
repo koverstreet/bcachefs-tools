@@ -740,7 +740,7 @@ use crate::types::NeBytes;
 use crate::locking::MemallocFlags;
 use crate::debug::trace::events;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
-use crate::os::bio::{Bio, BioBox, BioHead, BioOwns, BioRange, BioSubmit, BioVecs, Buffer, Pages, SetAlloc, Typed};
+use crate::os::bio::{Bio, BioBox, BioHead, BioRange, BioSubmit, Buffer, Pages, SetAlloc};
 use crate::os::kernel::{local_clock, unlikely, WRITE};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::refcount::TryRefcount;
@@ -1020,34 +1020,34 @@ pub(crate) enum ExtentData<'a> {
     Own(ExtentBio),
 }
 
+/// bio_write's bios: a stripe's, and a bounce's, allocated as one.
+pub(crate) type StripeBio = Bio<Buffer<&'static mut [u8]>>;
+
 /// A bio of an extent's own, its data in it - freed, its buffers with it, as
 /// it's dropped, once its replicas are done.
-pub(crate) type ExtentBio = BioBox<Bio<ExtentBuf>, SetAlloc<Bio<ExtentBuf>>>;
-
-pub enum ExtentBuf {
+pub(crate) enum ExtentBio {
     /// Pages of its own, the extent's data bounced into them: to compress,
     /// checksum or encrypt
-    Bounce(Pages<'static>),
+    Bounce(BioBox<Bio<Pages>, SetAlloc<StripeBio>>),
     /// The write point's EC stripe buffer, mapped
-    Stripe(Buffer<&'static mut [u8]>),
+    Stripe(BioBox<StripeBio, SetAlloc<StripeBio>>),
 }
 
-impl BioOwns for ExtentBuf {
-    type Bvec = c::bio_vec;
-
-    fn release(&mut self, vecs: &mut BioVecs) {
+impl BioSubmit for ExtentBio {
+    fn bio(&self) -> &Bio {
         match self {
-            ExtentBuf::Bounce(p) => p.release(vecs),
-            ExtentBuf::Stripe(b) => b.release(vecs),
+            ExtentBio::Bounce(b) => b.bio(),
+            ExtentBio::Stripe(b) => b.bio(),
         }
     }
 
-    fn allows_op(op: u32) -> bool {
-        Pages::allows_op(op) && Buffer::<&mut [u8]>::allows_op(op)
+    fn bio_mut(&mut self) -> &mut Bio {
+        match self {
+            ExtentBio::Bounce(b) => b.bio_mut(),
+            ExtentBio::Stripe(b) => b.bio_mut(),
+        }
     }
 }
-
-impl Typed for ExtentBuf {}
 
 /// A pass's extents of their own bios: their replicas, in flight, borrow them
 /// till the pass is waited on.
@@ -1579,7 +1579,7 @@ impl<'a> WriteFor<'a> {
 /// data is in - given back once it's written, before the index update.
 pub enum WriteBio<'a> {
     Bio(&'a mut Bio),
-    Update(&'a mut Bio<Pages<'static>>),
+    Update(&'a mut Bio<Pages>),
 }
 
 impl WriteBio<'_> {

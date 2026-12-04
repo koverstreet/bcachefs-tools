@@ -5,6 +5,7 @@
 
 use crate::alloc::sector_alloc::LockedWritePoint;
 use crate::util::{alloc::flags, volatile::Out};
+use pin_init::PinInit;
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
@@ -12,14 +13,14 @@ use crate::data::update::DataUpdateIndex;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src,
     bch_compression_opt};
 use crate::data::ptrs::{crc_is_compressed, extent_crc_append, extent_nonce};
-use crate::data::write::{write_op_error, ExtentBio, ExtentBuf, ExtentData, WriteOp,
+use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteOp,
     WriteFlags as w};
 use crate::data::write_replicas::{key_devs, WriteDevs};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::util::errno::Errno;
 use crate::locking::MemallocFlags;
-use crate::os::bio::{pages, BioRange, BioSubmit, Buffer, Pages};
+use crate::os::bio::{pages, Bio, BioRange, BioSubmit, Buffer, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
 use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType};
@@ -85,9 +86,9 @@ fn write_bio_alloc(fs: &'static Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u3
 
     if let Some(mut buf) = buf {
         let buf = unsafe { &mut buf.as_mut()[..output_available as usize] };
-        return fs.bio_write.alloc(Buffer::nr_vecs(&buf), opf,
-                                  |b| b.init_from(|bio| Ok(ExtentBuf::Stripe(Buffer::fill(bio, buf)))))
-            .unwrap_or_else(|e: BchError| panic!("a write's bio for its stripe: its bioset waits, but {e}"));
+        return ExtentBio::Stripe(fs.bio_write.alloc(Buffer::nr_vecs(&buf), opf,
+                                                    |b| b.init_from(|bio| Ok(Buffer::fill(bio, buf))))
+            .unwrap_or_else(|e: BchError| panic!("a write's bio for its stripe: its bioset waits, but {e}")));
     }
 
     /*
@@ -104,14 +105,13 @@ fn write_bio_alloc(fs: &'static Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u3
     let bounce = {
         let _noio = MemallocFlags::noio();
         let size = output_available as usize;
-        fs.bio_write.alloc(pages::nr_vecs(size), opf, |b| b.init_from(|bio| {
-            Pages::fill(bio, &fs.bio_bounce, block_size, size, required as usize, flags::NOIO | flags::SKIP_ZERO)
-                .map(ExtentBuf::Bounce)
+        fs.bio_write.alloc_as::<Bio<Pages>, _, _>(pages::nr_vecs(size), opf, |b| b.init().pin_chain(|b| {
+            b.get_mut().fill(block_size, size, required as usize, flags::NOIO | flags::SKIP_ZERO)
         }))
     }.unwrap_or_else(|e: Errno| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
-    short.pool  = matches!(bounce.owns(), ExtentBuf::Bounce(p) if p.used_pool());
+    short.pool  = bounce.owns().used_pool();
     short.pages = bounce.range().len() < output_available;
-    bounce
+    ExtentBio::Bounce(bounce)
 }
 
 fn write_rechecksum(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, mut new_csum_type: CsumType)
@@ -401,7 +401,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32,
                 data.advance(all.len());
                 let extent = if ec_buf.is_some() {
                     let stripe = write_bio_alloc(fs, wp, all.len(), opf, &mut short, ec_buf);
-                    stripe.range().copy_from_range(all);
+                    stripe.bio().range().copy_from_range(all);
                     ExtentData::Own(stripe)
                 } else {
                     ExtentData::InPlace(all)
@@ -430,7 +430,7 @@ pub(crate) fn write_extent<'a>(op: &mut Op, data: &mut BioRange<'a>, opf: u32,
     }
     let bounce = dst.is_some();
     let start = *data;
-    let mut out = dst.as_ref().map(|d| d.range());
+    let mut out = dst.as_ref().map(|d| d.bio().range());
     let mut devs = None;
 
     let ret = (|| -> Result<(), BchError> {

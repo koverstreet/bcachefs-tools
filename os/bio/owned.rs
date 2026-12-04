@@ -381,9 +381,9 @@ impl<T: HasBio + RcuRealloc + 'static> BioSet<T> {
         self.alloc_as(nr_vecs, opf, init)
     }
 
-    /// alloc(), of a U laid out as T - T over a buffer of another lifetime, or
-    /// mutability: the set's memory is T's size and alignment, its bio at T's
-    /// offset, and nothing else of T's.
+    /// alloc(), of a U laid out as T, or as T's first part - T over a buffer
+    /// of another lifetime, or mutability, or owning less: the set's memory is
+    /// T's size and alignment, its bio at T's offset, and nothing else of T's.
     pub fn alloc_as<U: HasBio, E, I>(&self, nr_vecs: u16, opf: u32, init: impl FnOnce(BioInPlace) -> I)
         -> Result<BioBox<U, SetAlloc<T>>, E>
     where
@@ -391,7 +391,7 @@ impl<T: HasBio + RcuRealloc + 'static> BioSet<T> {
         E: From<Errno>,
     {
         const {
-            assert!(size_of::<U>() == size_of::<T>() && align_of::<U>() == align_of::<T>() &&
+            assert!(size_of::<U>() <= size_of::<T>() && align_of::<U>() == align_of::<T>() &&
                     U::BIO_OFFSET == T::BIO_OFFSET, "a bio allocated from a set of another layout")
         };
         let (alloc, bvecs) = unsafe { (unbound(&self.pool), BioAlloc(Bvecs::Pool(unbound(&self.bvecs.pool)))) };
