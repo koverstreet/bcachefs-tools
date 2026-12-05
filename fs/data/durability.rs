@@ -14,7 +14,7 @@
 //!
 //! The counts are BkeyDurability's u8s, summed as C's are: wrapping.
 
-use crate::btree::bkey::{pos, AnyKeySC, BkeyV, BkeyVal};
+use crate::btree::bkey::{pos, AnyKeySC, BkeySC, BkeyV, BkeyVal};
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::data::ec::format::Stripe;
@@ -92,6 +92,14 @@ fn stripe_durability(t: &TransAttempt<'_, '_>, p: &ExtentPtrDecoded, ret: &mut B
         return Ok(());
     }
 
+    stripe_key_durability(fs, s, ret, seen, desired_total)
+}
+
+/// stripe_durability() of the stripe @s, looked up.
+// not inlined: its devices and mask would be in the frame the lookup runs under
+#[inline(never)]
+fn stripe_key_durability(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, ret: &mut BkeyDurability, seen: &mut Seen,
+                         desired_total: Option<&mut u32>) -> Result<(), BchError> {
     let v = s.v();
 
     // nothing allocates in the read-side section
