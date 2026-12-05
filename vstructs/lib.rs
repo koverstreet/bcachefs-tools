@@ -548,13 +548,13 @@ impl<W: UnvalidatedWalk> EntryWalk for Checked<W> {
 /// Bytes from outside - off a device, from the kernel: a state, an unsized
 /// vstruct's S. Its count was checked against the bytes it was made from;
 /// its entries' are checked as they're walked, each an Unvalidated one.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Unvalidated;
 
 /// What C read and validated: a state, an unsized vstruct's S - the default.
 /// Its counts, and its entries', are trusted, as C trusts them; its entries
 /// are Validated ones.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Validated;
 
 /// A type's definitions, one per state - written by macro, #[unsized_vstruct],
@@ -713,7 +713,7 @@ impl InPlace for Validated {
 
 /// What a Validated value of a type that grew is, extended to the current
 /// type - see Family::Whole.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Whole;
 
 validated_state!(Whole, F::Whole);

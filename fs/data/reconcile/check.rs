@@ -40,7 +40,7 @@ use crate::data::reconcile::trigger::{add_reconcile_bp, data_to_rb_work_pos, rb_
 use crate::errcode::BchError;
 use crate::data::reconcile::trigger::PerSnapshotIoOpts;
 use crate::posix::inode_opts::get_io_opts;
-use crate::util::{log::LogLevel, vstructs::plain_bytes, Msg, Printbuf};
+use crate::util::{log::LogLevel, Msg, Printbuf};
 use crate::{fsck_err, fsck_err_on, prt, SPOS_MAX};
 use core::mem::size_of;
 use crate::format::{Bpos, Btree, Backpointer, BTREE_MAX_DEPTH, Cookie, Deleted, Set};
@@ -401,7 +401,7 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>
     let bp_k = rb_iter.peek_slot(t)?.expect("a slot");
     let is_bp = bp_k.is::<Backpointer>();
 
-    if bp_k.arm::<Backpointer>().is_some_and(|bp| plain_bytes(bp.v()) == plain_bytes(&want)) {
+    if bp_k.arm::<Backpointer>().is_some_and(|bp| *bp.v() == want) {
         return Ok(());
     }
 

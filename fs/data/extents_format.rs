@@ -234,6 +234,7 @@ pub const CRC128_NONCE_MAX: u32 = (1 << 13) - 1;
  * @reservation - pointer hasn't been written to, just reserved
  */
 #[bitfield(u64, align = 8)]
+#[derive(PartialEq, Eq)]
 pub struct ExtentPtr {
     #[bits(default = 1 << ExtentEntryType::ptr.0)]
     pub(self) type_:      u1,

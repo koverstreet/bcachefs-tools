@@ -62,7 +62,7 @@ use crate::os::kernel::{totalram_bytes, unlikely, PAGE_SIZE};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::util::alloc::Vec;
 use crate::util::rcu::read_lock;
-use crate::util::vstructs::{plain_bytes, Unvalidated};
+use crate::util::vstructs::Unvalidated;
 use crate::util::{Printbuf, ToText};
 use crate::{bkey_fsck_err_on, fsck_err, prt};
 
@@ -197,7 +197,7 @@ pub fn backpointers_match(l: &Backpointer, r: &Backpointer) -> bool {
     let (mut l, mut r) = (*l, *r);
     l.set_reconcile_phys(ReconcileWorkId::none);
     r.set_reconcile_phys(ReconcileWorkId::none);
-    plain_bytes(&l) == plain_bytes(&r)
+    l == r
 }
 
 /// Pending work isn't tracked by bucket.

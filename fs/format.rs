@@ -139,7 +139,7 @@ pub struct Bpos {
 
 /* Empty placeholder struct, for container_of() */
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain, TypeInfo)]
 pub struct Val {
     pub __nothing: [u64; 0],
 }
@@ -518,7 +518,7 @@ pub struct Csum {
 #[repr(C, align(8))]
 #[sum_refinements::summand]
 #[sized_val]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Backpointer {
     pub v: Val,
     pub btree_id: u8,
@@ -532,6 +532,7 @@ pub struct Backpointer {
 }
 
 #[bitfield(u32)]
+#[derive(PartialEq, Eq)]
 pub struct BackpointerFlags {
     /*
      * Denormalized cache of "is this bp's extent listed in reconcile_phys?":

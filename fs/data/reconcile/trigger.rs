@@ -24,7 +24,7 @@ use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
 use crate::errcode::BchError;
 use crate::fs::Fs;
-use crate::util::{alloc::Vec, vstructs::{plain_bytes, Validated}, Msg, Printbuf, ToText};
+use crate::util::{alloc::Vec, vstructs::Validated, Msg, Printbuf, ToText};
 use core::mem::size_of;
 use cstruct_macros::{bch_enum, MaybeZeroable};
 use crate::format::{Bpos, Btree, Backpointer};
@@ -230,7 +230,7 @@ fn del_reconcile_bp(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeyS
     let bp_k = iter.peek_slot(t)?.expect("a slot");
     let want = rb_bp(btree, level, k);
 
-    if !bp_k.arm::<Backpointer>().is_some_and(|bp| plain_bytes(bp.v()) == plain_bytes(&want)) {
+    if !bp_k.arm::<Backpointer>().is_some_and(|bp| *bp.v() == want) {
         fsck_err!(t, btree_ptr_to_bad_reconcile_bp,
                   "btree ptr points to bad/missing reconcile bp\n{}\n{}", k.to_text(fs), bp_k.to_text(fs))?;
         return Ok(());

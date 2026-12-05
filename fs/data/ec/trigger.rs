@@ -33,7 +33,7 @@ use crate::data::ec::stripe::{StripeK, STRIPE_LRU_POS_EMPTY};
 use crate::data::ptrs::BkeyVPtrs;
 use crate::data::reconcile::trigger::data_to_rb_work_pos;
 use crate::errcode::{Errcode, BchError};
-use crate::util::{alloc::AllocError, vstructs::plain_bytes};
+use crate::util::alloc::AllocError;
 use crate::os::kernel::{cold_path, unlikely};
 use crate::{message, fs_inconsistent, fsck_err_on, prt};
 use crate::alloc::accounting;
@@ -123,7 +123,7 @@ fn blocks_unchanged(old: StripeK<'_>, new: StripeK<'_>) -> bool {
     o.needs_reconcile() == n.needs_reconcile() &&
         o.nr_blocks == n.nr_blocks &&
         o.nr_redundant == n.nr_redundant &&
-        plain_bytes(o.block_ptrs()) == plain_bytes(n.block_ptrs())
+        o.block_ptrs() == n.block_ptrs()
 }
 
 /// Else an update committing after reconcile's stripes scan passed the
@@ -330,7 +330,7 @@ fn mark_stripe_buckets(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new: 
     for i in 0..nr_blocks(old).max(nr_blocks(new)) {
         let (old_ptr, new_ptr) = (block(old, i), block(new, i));
         let changing = match (old_ptr, new_ptr) {
-            (Some(o), Some(n)) => plain_bytes(o) != plain_bytes(n),
+            (Some(o), Some(n)) => o != n,
             _                  => true,
         };
 
