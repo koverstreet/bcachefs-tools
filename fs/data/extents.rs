@@ -462,10 +462,9 @@ pub fn extent_merge(fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
     // the pair takes:
     let (lk, rk) = (*l.k(), *r.k());
     let size = |k: &Bkey, e: ExtentEntry<'_>| crc_unpack(k, e).expect("a crc entry pair: their types matched").uncompressed_size;
-    for (el, er) in l.extent_entries(fs).zip(r.extent_entries(fs)) {
-        if crc_size_max(el).is_some_and(|max| size(&lk, el) + size(&rk, er) > max) {
-            return false;
-        }
+    if l.extent_entries(fs).zip(r.extent_entries(fs))
+        .any(|(el, er)| crc_size_max(el).is_some_and(|max| size(&lk, el) + size(&rk, er) > max)) {
+        return false;
     }
 
     let mut use_right_ptr = false;

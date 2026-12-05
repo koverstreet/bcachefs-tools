@@ -60,10 +60,8 @@ fn compile_bkey_field(format: &BkeyFormat, out: &mut Emit<'_>, field: BkeyField,
 
         return;
     } else {
-        let mut bit_offset = format.key_u64s as u32 * 64;
-        for &f in &FIELDS[..=field as usize] {
-            bit_offset -= format.bits(f);
-        }
+        let mut bit_offset = format.key_u64s as u32 * 64 -
+            FIELDS[..=field as usize].iter().map(|&f| format.bits(f)).sum::<u32>();
 
         let mut byte = bit_offset / 8;
         bit_offset -= byte * 8;

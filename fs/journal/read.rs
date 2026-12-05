@@ -515,16 +515,8 @@ fn anchor_bucket(nr: usize, seq: &mut impl FnMut(usize) -> u64) -> Option<usize>
         return None;
     }
 
-    let mut step = 1 << (nr - 1).ilog2();
-    while step != 0 {
-        for pos in (step..nr).step_by(step * 2) {
-            if seq(pos) != 0 {
-                return Some(pos);
-            }
-        }
-        step >>= 1;
-    }
-    None
+    core::iter::successors(Some(1 << (nr - 1).ilog2()), |&step| (step > 1).then_some(step >> 1))
+        .find_map(|step| (step..nr).step_by(step * 2).find(|&pos| seq(pos) != 0))
 }
 
 /*

@@ -310,11 +310,8 @@ impl Fs {
             let rw = self.allocator.rw_devs[DataType::user].load();
             let devs = self.target_to_mask(Target::decode(target.into()), &rcu).unwrap_or(&rw);
 
-            let (mut nr, mut total) = (0u64, 0u64);
-            for ca in self.devs_rcu_in(devs.iter(), &rcu) {
-                total += u64::from(ca.congested_read(now));
-                nr += 1;
-            }
+            let (nr, total) = self.devs_rcu_in(devs.iter(), &rcu)
+                .fold((0u64, 0u64), |(nr, total), ca| (nr + 1, total + u64::from(ca.congested_read(now))));
             // no devices: not congested
             nr != 0 && crate::os::kernel::random_u64_below(nr * u64::from(CONGESTED_MAX)) < total
         }

@@ -211,18 +211,15 @@ fn bi_depth_renumber(
     t:                &TransAttempt<'_, '_>,
     path:             &[u64],
     snapshot:         u32,
-    mut new_bi_depth: u32,
+    new_bi_depth:     u32,
 ) -> Result<(), BchError> {
     let fs = t.fs();
 
     // A nested attempt that restarted returns transaction_restart_nested, so the
     // outer one retries too
-    for &inum in path.iter().rev() {
-        fs.log().err_fn(t.nested(|t| bi_depth_renumber_one(t, inum, snapshot, new_bi_depth)))?;
-        new_bi_depth += 1;
-    }
-
-    Ok(())
+    path.iter().rev().zip(new_bi_depth..).try_for_each(|(&inum, depth)| {
+        fs.log().err_fn(t.nested(|t| bi_depth_renumber_one(t, inum, snapshot, depth)))
+    })
 }
 
 fn check_path_loop(t: &TransAttempt<'_, '_>, inode_k: BkeySC<'_, Inodes>) -> Result<(), BchError> {

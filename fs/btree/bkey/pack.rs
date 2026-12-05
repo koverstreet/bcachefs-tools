@@ -563,10 +563,8 @@ fn transform_key(out_f: &BkeyFormat, out: &mut [u64], in_f: &BkeyFormat, k: &Bke
     let mut out_s = PackState::new(out_f, out);
     let mut in_s = UnpackState::new(in_f, k.as_slice());
 
-    for f in FIELDS {
-        if !out_s.set_inc_field(f, in_s.get_inc_field(f)) {
-            return false;
-        }
+    if !FIELDS.into_iter().all(|f| out_s.set_inc_field(f, in_s.get_inc_field(f))) {
+        return false;
     }
 
     /* Can't happen because the val would be too big to unpack: */
