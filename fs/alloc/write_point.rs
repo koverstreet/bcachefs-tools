@@ -273,6 +273,8 @@ impl Fs {
     /// specifier the write point last used for it - or the least recently
     /// used, given it, the write points in use grown first if they may be.
     /// Waiting for its lock may drop the btree locks: the caller relocks.
+    // not inlined: alloc_sectors_req() allocates under its frame
+    #[inline(never)]
     pub(crate) fn writepoint_find<'a>(&'a self, t: &TransAttempt<'_, '_>, spec: WritePointSpec<'a>)
         -> (&'a WritePoint, WritePointGuard<'a>)
     {
