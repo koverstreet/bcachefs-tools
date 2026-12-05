@@ -217,6 +217,16 @@ pub trait MakeTask<H, R = ()> {
     fn make<'h>(self, held: &'h R, home: Pin<&'h mut H>) -> Self::Fut<'h> where H: 'h, R: 'h, Self: 'h;
 }
 
+/// A future that owns all it uses, of a task with no home: handed nothing, it
+/// can keep nothing.
+impl<F: FnOnce() -> Fut, Fut: Future> MakeTask<()> for F {
+    type Fut<'h> = Fut where Self: 'h;
+
+    fn make<'h>(self, _: &'h (), _: Pin<&'h mut ()>) -> Fut where Self: 'h {
+        self()
+    }
+}
+
 impl<H, F, A: Alloc + Copy> TaskSlot<'static, H, F, A, Exclusive>
 where
     H: Send + 'static,
@@ -307,6 +317,21 @@ impl<'q, H, F: Future, A: Alloc + Copy> UninitSlot<'q, H, F, A> {
     /// An Exclusive task's TaskSlot, its home made by @home.
     pub fn init<E>(self, home: impl PinInit<H, E>) -> Result<TaskSlot<'q, H, F, A, Exclusive>, E> {
         Ok(TaskSlot { home: self.make(home)?, free: free_slot::<H, F, A>, _p: PhantomData })
+    }
+}
+
+impl<'q, F: Future + Send, A: Alloc + Copy> UninitSlot<'q, (), F, A> {
+    /// The slot of a task whose future owns all it uses - its home a local of
+    /// its own: started, it lends the future nothing, so its start is safe.
+    pub fn no_home(self) -> TaskSlot<'q, (), F, A, Exclusive> {
+        self.init(()).unwrap_or_else(|e: core::convert::Infallible| match e {})
+    }
+}
+
+impl<F: Future<Output = ()> + Send + 'static, A: Alloc + Copy> TaskSlot<'static, (), F, A, Exclusive> {
+    /// The task of the future @make makes, started @at.
+    pub fn start(self, at: Spawn<'static, 'static>, list: &TaskList, make: impl FnOnce() -> F + 'static) {
+        self.start_held((), move |_| at, list, make)
     }
 }
 

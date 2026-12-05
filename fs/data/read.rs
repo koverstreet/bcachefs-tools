@@ -1547,7 +1547,7 @@ impl<'r> Planned<'r, '_> {
                 return Err(e);
             }
         };
-        start_task(t, reconstruct, |at| slot.start_in(reads, at, fs.tasks(), Made(f)));
+        start_task(t, reconstruct, |at| slot.start_in(reads, at, fs.tasks(), move || fragment_read(f)));
         Ok(())
     }
 }
@@ -1569,18 +1569,6 @@ impl<'r, B: BioOwns> MakeTask<FragmentBio<B>> for Home<'r, B> {
     fn make<'h>(self, _: &'h (), home: Pin<&'h mut FragmentBio<B>>) -> FragmentFut<'r, 'h> where Self: 'h {
         let Home { fs, orig, kind, plan, range, ca } = self;
         fragment_read(Fragment { ca, ..Fragment::new(fs, kind(orig, home), plan, Dst::Range(range)) })
-    }
-}
-
-/// A fragment made already - a promote's - its task's MakeTask, of a home of
-/// nothing.
-struct Made<'r>(Fragment<'r, 'r>);
-
-impl<'r> MakeTask<()> for Made<'r> {
-    type Fut<'h> = FragmentFut<'r, 'r> where Self: 'h;
-
-    fn make<'h>(self, _: &'h (), _: Pin<&'h mut ()>) -> FragmentFut<'r, 'r> where Self: 'h {
-        fragment_read(self.0)
     }
 }
 
