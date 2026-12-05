@@ -20,7 +20,7 @@ use crate::os::kernel::PAGE_SIZE;
 use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
 use crate::util::vstructs::{Plain, Unsized};
-use pin_init::{init_from_closure, pin_init_from_closure, Init, PinInit, Zeroable, ZeroableOption};
+use pin_init::{init_from_closure, pin_init_from_closure, Init, PinInit, Zeroable};
 
 // ── Allocators ───────────────────────────────────────────────────────────
 //
@@ -358,9 +358,6 @@ pub struct Box<T: ?Sized, A: Alloc = Global> {
 unsafe impl<T: ?Sized + Send, A: Alloc + Send> Send for Box<T, A> {}
 unsafe impl<T: ?Sized + Sync, A: Alloc + Sync> Sync for Box<T, A> {}
 
-// None is its pointer null - zeroed - whatever the rest are
-unsafe impl<T: ?Sized, A: Alloc> ZeroableOption for Box<T, A> {}
-
 impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Alloc> CoerceUnsized<Box<U, A>> for Box<T, A> {}
 
 impl<T, A: Alloc> Box<T, A> {
@@ -583,9 +580,6 @@ pub struct AlignedBox<T: ?Sized, const ALIGN: usize> {
 
 unsafe impl<T: ?Sized + Send, const ALIGN: usize> Send for AlignedBox<T, ALIGN> {}
 unsafe impl<T: ?Sized + Sync, const ALIGN: usize> Sync for AlignedBox<T, ALIGN> {}
-
-// None is its pointer null - zeroed
-unsafe impl<T: ?Sized, const ALIGN: usize> ZeroableOption for AlignedBox<T, ALIGN> {}
 
 impl<U, const ALIGN: usize> AlignedBox<[MaybeUninit<U>], ALIGN> {
     pub fn try_new_uninit_slice_gfp(len: usize, gfp: Flags) -> Result<Self, AllocError> {

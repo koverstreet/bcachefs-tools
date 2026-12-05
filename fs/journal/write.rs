@@ -146,10 +146,14 @@ pub fn jset_buf_alloc(size: u32, gfp: Flags) -> Result<(JsetBuf, MaybeRcuAlloc<J
 /// each reservation has its own range, through ring_data
 /// (res_append_entries()). The JsetBuf itself is only put in, as the entry's
 /// opened, and taken out, into its write as it starts.
-#[derive(Zeroable)]
 pub struct BufJset(BufLocked<Option<JsetBuf>>);
 
 impl BufJset {
+    /// With no entry open in its buf.
+    pub fn new() -> Self {
+        BufJset(LockedBy::new(None, ()))
+    }
+
     /// An entry's buffer, in, as it's opened.
     pub fn put(&self, g: &mut JournalGuard<'_>, data: JsetBuf) {
         let old = g.get_mut_of(&self.0).replace(data);

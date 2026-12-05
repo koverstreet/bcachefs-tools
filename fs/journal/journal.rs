@@ -193,6 +193,7 @@ pub const JOURNAL_BUF_NR: u32 = 256;
 #[derive(MaybeZeroable, Init)]
 pub struct JournalBuf {
     /* the entry's jset, till its write starts */
+    #[init(BufJset::new())]
     pub data: BufJset,
     /* and the write, made with it */
     #[init(LockedBy::new(None, ()))]
@@ -397,6 +398,7 @@ pub struct JournalLocked {
     pub last_empty_seq: u64,
 
     /* the next entry's buffer and write: both, or neither */
+    #[init(None)]
     pub free_buf:   Option<JsetBuf>,
     pub free_write: Option<MaybeRcuAlloc<JournalWrite>>,
 
