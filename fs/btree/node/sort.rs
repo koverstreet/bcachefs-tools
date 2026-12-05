@@ -5,7 +5,7 @@ use core::mem::offset_of;
 use core::ops::Range;
 use crate::btree::bkey::{self, BKEY_FORMAT_CURRENT, BKEY_U64S, BkeyP};
 use crate::btree::cache::Bounce;
-use crate::btree::node::bset::{BsetTree, MAX_BSETS};
+use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::{key_at, keys_in, Keys, KeysMut};
 use crate::btree::node::{BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
@@ -341,7 +341,7 @@ pub fn sort_whiteouts<'f>(fs: &'f Fs, keys: &Keys<'_>) -> Option<Bounce<'f>> {
     Some(bounce)
 }
 
-fn should_compact_bset_lazy(nr: &BtreeNrKeys, set: usize, t: &BsetTree) -> bool {
+fn should_compact_bset_lazy(nr: &BtreeNrKeys, set: usize, t: &BsetTreeEntry) -> bool {
     let total_u64s = t.u64s();
     let dead_u64s = total_u64s - nr.bset_u64s[set] as usize;
 
@@ -441,7 +441,7 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
     let bytes = if sorting_entire_node {
         b.buf_bytes()
     } else {
-        (NODE_U64S + sets.iter().map(BsetTree::u64s).sum::<usize>()) * size_of::<u64>()
+        (NODE_U64S + sets.iter().map(BsetTreeEntry::u64s).sum::<usize>()) * size_of::<u64>()
     };
 
     let mut out = Bounce::new(fs, bytes);

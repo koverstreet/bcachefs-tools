@@ -5,7 +5,7 @@
 //! are referred to, as in C, by their offsets in u64s from the node's start.
 
 use crate::btree::bkey::{BkeyP, BkeySC};
-use crate::btree::node::bset::BsetTree;
+use crate::btree::node::bset::BsetTreeEntry;
 use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{btree_node, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
@@ -140,7 +140,7 @@ pub(super) fn keys_between(buf: &[u64], k: u16, end: u16) -> impl Iterator<Item 
 }
 
 /// Set @t's keys in @buf, in order, with their offsets.
-pub(super) fn set_keys<'a>(buf: &'a [u64], t: &BsetTree) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
+pub(super) fn set_keys<'a>(buf: &'a [u64], t: &BsetTreeEntry) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
     keys_between(buf, t.first_offset(), t.end_offset)
 }
 
@@ -196,7 +196,7 @@ impl<'a> Keys<'a> {
     }
 
     /// Set @t's keys, in order, with their offsets.
-    pub fn set_keys(&self, t: &BsetTree) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
+    pub fn set_keys(&self, t: &BsetTreeEntry) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
         set_keys(self.buf, t)
     }
 
@@ -208,7 +208,7 @@ impl<'a> Keys<'a> {
         keys_in(self.buf, r.start, r.end)
     }
 
-    pub fn bset(&self, t: &BsetTree) -> &'a Head<Bset> {
+    pub fn bset(&self, t: &BsetTreeEntry) -> &'a Head<Bset> {
         cast_plain(plain_bytes(&self.buf[t.data_offset as usize..]))
             .unwrap_or_else(|| panic!("no bset at offset {} of a node's {} u64s of keys", t.data_offset, self.buf.len()))
     }

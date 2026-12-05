@@ -4,7 +4,7 @@
 
 use core::cmp::Ordering;
 use crate::btree::bkey::{BkeySC, BkeyV};
-use crate::btree::node::bset::{BsetTree, MAX_BSETS};
+use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::keys::Keys;
 use crate::btree::node::{check_lookups, BtreeNode, BtreeNodeToText, NodeContents};
 use crate::debug::trace::events;
@@ -53,7 +53,7 @@ impl Keys<'_> {
         self.contents().bkey_iter_cmp(self.key_at(l.k), self.key_at(r.k))
     }
 
-    fn bset_tree_find(&self, end_offset: u16) -> Option<&BsetTree> {
+    fn bset_tree_find(&self, end_offset: u16) -> Option<&BsetTreeEntry> {
         self.contents().sets().iter().find(|t| t.end_offset == end_offset)
     }
 }
@@ -261,7 +261,7 @@ impl KeyIter {
         self.sort(keys);
     }
 
-    pub fn bset_pos(&self, t: &BsetTree) -> u16 {
+    pub fn bset_pos(&self, t: &BsetTreeEntry) -> u16 {
         self.set_find(t.end_offset).map_or(t.end_offset, |i| self.data[i].k)
     }
 

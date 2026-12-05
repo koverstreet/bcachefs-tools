@@ -4,7 +4,7 @@
 
 use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
-    BSET_RW_AUX_TREE_VAL, BsetTree};
+    BSET_RW_AUX_TREE_VAL, BsetTreeEntry};
 use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, Keys, KeysMut};
 use crate::btree::node::{check_lookups, NodeMeta};
 use crate::data_structures::eytzinger::Eytzinger1;
@@ -52,7 +52,7 @@ const L1_CACHE_U64S: usize = L1_CACHE_BYTES / size_of::<u64>();
 const BSET_CACHELINE_U64S: usize = BSET_CACHELINE / size_of::<u64>();
 
 /// Set @t's table in @aux, t.size entries.
-fn aux_slice<'a, T: Plain>(aux: &'a [u64], t: &BsetTree) -> &'a [T] {
+fn aux_slice<'a, T: Plain>(aux: &'a [u64], t: &BsetTreeEntry) -> &'a [T] {
     let off = t.aux_data_offset as usize;
     invariant!(off <= aux.len());
 
@@ -65,13 +65,13 @@ fn aux_slice<'a, T: Plain>(aux: &'a [u64], t: &BsetTree) -> &'a [T] {
 
 /// Set @t's table in @aux, to its end: as many entries as the last set's can
 /// grow to.
-fn aux_slice_mut<'a, T: Plain>(aux: &'a mut [u64], t: &BsetTree) -> &'a mut [T] {
+fn aux_slice_mut<'a, T: Plain>(aux: &'a mut [u64], t: &BsetTreeEntry) -> &'a mut [T] {
     let bytes = plain_bytes_mut(&mut aux[t.aux_data_offset as usize..]);
     let len = bytes.len() / size_of::<T>() * size_of::<T>();
     cast_plain_slice_mut(&mut bytes[..len]).expect("a u64 aligned aux tree")
 }
 
-impl BsetTree {
+impl BsetTreeEntry {
     fn eytzinger(&self) -> Eytzinger1<usize> {
         invariant!(self.size >= 2);
         Eytzinger1::<usize>::with_extra(self.size as usize - 1, self.extra as usize)
@@ -111,7 +111,7 @@ impl BsetTree {
  * of the previous key so we can walk backwards to it from t->tree[j]'s key.
  */
 
-impl BsetTree {
+impl BsetTreeEntry {
     fn bset_cacheline(&self, cacheline: usize) -> usize {
         (self.first_offset() as usize & !(L1_CACHE_U64S - 1)) + cacheline * BSET_CACHELINE_U64S
     }
@@ -146,7 +146,7 @@ impl RoAuxTree<'_> {
     }
 
     #[inline]
-    pub(super) fn tree_to_bkey(&self, t: &BsetTree, j: usize) -> u16 {
+    pub(super) fn tree_to_bkey(&self, t: &BsetTreeEntry, j: usize) -> u16 {
         invariant!(j < self.f.len());
         t.cacheline_to_bkey(self.to_inorder(j), self.f[j].key_offset)
     }
@@ -168,7 +168,7 @@ fn rw_aux_tree_entry(contents: &NodeMeta, buf: &[u64], end_offset: u16, k: u16) 
 
 impl<'a> Keys<'a> {
     #[inline]
-    pub fn aux_tree(&self, t: &BsetTree) -> AuxTree<'a> {
+    pub fn aux_tree(&self, t: &BsetTreeEntry) -> AuxTree<'a> {
         match t.aux_tree_type() {
             AuxTreeType::BSET_NO_AUX_TREE => AuxTree::None,
             AuxTreeType::BSET_RO_AUX_TREE => AuxTree::Ro(RoAuxTree { eytz: t.eytzinger(), f: aux_slice(self.aux, t) }),
@@ -184,7 +184,7 @@ impl<'a> Keys<'a> {
         }
     }
 
-    fn __bset_verify_rw_aux_tree(&self, t: &BsetTree) {
+    fn __bset_verify_rw_aux_tree(&self, t: &BsetTreeEntry) {
         let k = t.first_offset();
 
         assert!(!t.has_ro_aux_tree(), "rw aux tree check of a set with a ro aux tree");
@@ -208,13 +208,13 @@ impl<'a> Keys<'a> {
         }
     }
 
-    pub(super) fn bset_verify_rw_aux_tree(&self, t: &BsetTree) {
+    pub(super) fn bset_verify_rw_aux_tree(&self, t: &BsetTreeEntry) {
         if check_lookups() {
             self.__bset_verify_rw_aux_tree(t);
         }
     }
 
-    fn __bset_aux_tree_verify_ro(&self, t: &BsetTree, ro: RoAuxTree<'_>) {
+    fn __bset_aux_tree_verify_ro(&self, t: &BsetTreeEntry, ro: RoAuxTree<'_>) {
         let mut k = t.first_offset();
 
         for j in ro.eytz.iter() {
@@ -259,7 +259,7 @@ impl<'a> Keys<'a> {
 }
 
 /* returns idx of first entry >= offset: */
-pub(super) fn rw_aux_tree_bsearch(t: &BsetTree, rw: &[RwAuxEntry], offset: u16) -> usize {
+pub(super) fn rw_aux_tree_bsearch(t: &BsetTreeEntry, rw: &[RwAuxEntry], offset: u16) -> usize {
     let bset_offs = (offset - t.first_offset()) as usize;
     let bset_u64s = (t.end_offset - t.first_offset()) as usize;
     let mut idx = if bset_u64s != 0 { bset_offs * rw.len() / bset_u64s } else { 0 };
@@ -643,7 +643,7 @@ fn bkey_mantissa_bits_dropped(b: &NodeMeta, f: &BkeyFloat) -> bool {
     }
 }
 
-pub(super) fn bset_search_tree(keys: &Keys<'_>, t: &BsetTree, ro: RoAuxTree<'_>,
+pub(super) fn bset_search_tree(keys: &Keys<'_>, t: &BsetTreeEntry, ro: RoAuxTree<'_>,
                                search: &Bpos, packed_search: &PackedPos) -> u16 {
     let b = keys.contents();
     let packed = packed_search.key();

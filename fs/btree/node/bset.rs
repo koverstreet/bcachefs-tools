@@ -160,7 +160,7 @@ pub const MAX_BSETS: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
-pub struct BsetTree {
+pub struct BsetTreeEntry {
     /*
      * We construct a binary tree in an array as if the array
      * started at 1, so that things line up on the same cachelines
@@ -198,7 +198,7 @@ pub const BSET_RW_AUX_TREE_VAL: u16 = u16::MAX - 1;
  */
 pub const BSET_CACHELINE: usize = 256;
 
-impl BsetTree {
+impl BsetTreeEntry {
     pub fn aux_tree_type(&self) -> AuxTreeType {
         let ty = match self.extra {
             BSET_NO_AUX_TREE_VAL => AuxTreeType::BSET_NO_AUX_TREE,
@@ -447,7 +447,7 @@ impl Keys<'_> {
      * find _some_ key in the same bset as @k that precedes @k - not necessarily the
      * immediate predecessor:
      */
-    fn __bkey_prev(&self, t: &BsetTree, k: u16) -> Option<u16> {
+    fn __bkey_prev(&self, t: &BsetTreeEntry, k: u16) -> Option<u16> {
         ebug_assert!(k >= t.first_offset() && k <= t.end_offset);
 
         if k == t.first_offset() {
@@ -481,7 +481,7 @@ impl Keys<'_> {
         })
     }
 
-    pub fn bkey_prev_filter(&self, t: &BsetTree, orig_k: u16, min_key_type: u32) -> Option<u16> {
+    pub fn bkey_prev_filter(&self, t: &BsetTreeEntry, orig_k: u16, min_key_type: u32) -> Option<u16> {
         let mut k = orig_k;
         let mut ret = None;
 
@@ -505,7 +505,7 @@ impl Keys<'_> {
         ret
     }
 
-    pub fn bkey_prev_all(&self, t: &BsetTree, k: u16) -> Option<u16> {
+    pub fn bkey_prev_all(&self, t: &BsetTreeEntry, k: u16) -> Option<u16> {
         self.bkey_prev_filter(t, k, 0)
     }
 
@@ -698,7 +698,7 @@ impl NodeMeta {
 }
 
 impl Keys<'_> {
-    pub(super) fn __bset_search(&self, t: &BsetTree, search: &Bpos,
+    pub(super) fn __bset_search(&self, t: &BsetTreeEntry, search: &Bpos,
                                      lossy_packed_search: &PackedPos) -> u16 {
         /*
          * First, we search for a cacheline, then lastly we do a linear search
@@ -722,7 +722,7 @@ impl Keys<'_> {
         }
     }
 
-    pub(super) fn bset_search_linear(&self, t: &BsetTree, search: &Bpos,
+    pub(super) fn bset_search_linear(&self, t: &BsetTreeEntry, search: &Bpos,
                                           packed_search: Option<&BkeyP>,
                                           lossy_packed_search: &BkeyP, mut m: u16) -> u16 {
         let end = t.end_offset;

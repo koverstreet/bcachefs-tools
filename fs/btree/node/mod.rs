@@ -19,7 +19,7 @@ use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCache
     BtreeNodeCacheState, NodeBufs};
 use crate::btree::interior::{UpdatesLockAt, WillMakeReachable, WriteBlocked};
 use crate::btree::locking::BtreeBkeyCachedCommon;
-use crate::btree::node::bset::{BsetTree, MAX_BSETS};
+use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::Keys;
 use crate::btree::path::{LockedNode, NodeLock};
@@ -279,7 +279,7 @@ pub struct NodeMeta {
      * to the memory we have allocated for this btree node. Additionally,
      * set[0]->data points to the entire btree node as it exists on disk.
      */
-    pub set: [BsetTree; MAX_BSETS as usize],
+    pub set: [BsetTreeEntry; MAX_BSETS as usize],
 
     pub nr: BtreeNrKeys,
     /*
@@ -467,12 +467,12 @@ impl DerefMut for NodeContents {
 }
 
 impl NodeMeta {
-    pub fn sets(&self) -> &[BsetTree] {
+    pub fn sets(&self) -> &[BsetTreeEntry] {
         invariant!(self.nsets as usize <= self.set.len());
         &self.set[..self.nsets as usize]
     }
 
-    pub fn sets_mut(&mut self) -> &mut [BsetTree] {
+    pub fn sets_mut(&mut self) -> &mut [BsetTreeEntry] {
         invariant!(self.nsets as usize <= self.set.len());
         &mut self.set[..self.nsets as usize]
     }
@@ -501,7 +501,7 @@ impl NodeMeta {
         }
     }
 
-    pub fn last_set(&self) -> &BsetTree {
+    pub fn last_set(&self) -> &BsetTreeEntry {
         self.sets().last().expect("a btree node with no bsets")
     }
 
@@ -558,7 +558,7 @@ impl BtreeNode {
     /* Where writing all that's unwritten can end on disk: room past it is room on disk */
     fn unwritten_end(&self, contents: &NodeContents, fs: &Fs) -> usize {
         let unwritten = usize::from(self.flags.nr_written_bsets())..;
-        let u64s = contents.sets()[unwritten].iter().map(BsetTree::u64s).sum::<usize>();
+        let u64s = contents.sets()[unwritten].iter().map(BsetTreeEntry::u64s).sum::<usize>();
         let bytes = offset_of!(Head<BtreeNodeEntry>, keys) + size_of::<Head<Bset>>() + u64s * size_of::<u64>();
 
         self.written_end() + bytes.next_multiple_of(fs.block_bytes() as usize) / size_of::<u64>()
