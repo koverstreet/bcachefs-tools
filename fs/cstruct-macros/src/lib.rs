@@ -40,7 +40,9 @@
 //!                        its by-value arguments are stored once in its
 //!                        future, not twice (args_stored_once.rs)
 //!   #[in_place(Fut)]     an async fn whose future is named Fut, for a task
-//!                        held in place, or a box's pool, by type (in_place.rs)
+//!                        held in place, or a box's pool, by type; with a
+//!                        Make, its args after its home and their MakeTask
+//!                        (in_place.rs)
 //!
 //! On syn and quote - os/linux_kernel/vendor's: the kernel build compiles this
 //! with a bare rustc.
@@ -341,7 +343,9 @@ pub fn args_stored_once(attr: proc_macro::TokenStream, item: proc_macro::TokenSt
 /// type alias impl Trait the fn defines - for a pool to be sized for its
 /// task's box; its args stored
 /// once, as #[args_stored_once] stores them. `#[in_place(pub(crate) Fut)]`
-/// gives Fut a visibility of its own. See in_place.rs.
+/// gives Fut a visibility of its own. `#[in_place(Fut, Make)]`, on a fn whose
+/// first arg is its task's home, is also Make, a struct of its other args,
+/// and its MakeTask. See in_place.rs.
 #[proc_macro_attribute]
 pub fn in_place(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_syn("#[in_place]", || in_place::in_place(syn::parse(attr)?, syn::parse(item)?))
