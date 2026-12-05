@@ -364,6 +364,8 @@ pub(crate) struct Extent<'a> {
 /// written out at @wp: its extents' keys appended to @keys, and what to
 /// submit - a bio of its own made with @opf - or an error, and no keys
 /// appended.
+// not inlined: next_extent() allocates, through the allocator, under its frame
+#[inline(never)]
 pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>, opf: u32,
                                update: Option<&DataUpdateIndex>, wp: &mut LockedWritePoint<'_>)
     -> Result<Extent<'a>, BchError>
