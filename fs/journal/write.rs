@@ -309,11 +309,16 @@ impl JsetBuf {
         self.bytes_mut().split_at_mut(bytes)
     }
 
+    /// The u64s past its jset: where entries are appended.
+    pub(crate) fn tail_u64s(&mut self) -> &mut [u64] {
+        let (_, tail) = self.jset_and_tail();
+        cast_plain_slice_mut(tail).expect("a journal buf, u64s past its jset")
+    }
+
     /// Entries appended to its jset, by @f: the u64s they took, added to the
     /// header.
     fn append_entries(&mut self, f: impl FnOnce(&mut EntryWriter<'_>)) -> usize {
-        let (_, tail) = self.jset_and_tail();
-        let mut ew = EntryWriter::new(cast_plain_slice_mut(tail).expect("a journal buf, u64s past its jset"));
+        let mut ew = EntryWriter::new(self.tail_u64s());
         f(&mut ew);
         let u64s = ew.len();
 

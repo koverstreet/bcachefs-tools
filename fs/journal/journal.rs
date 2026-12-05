@@ -1046,23 +1046,22 @@ impl Journal {
         self.buf_put_final(&pins, &mut self.lock.lock(), seq);
     }
 
-    /*
-     * Fastpath access to the staging buffer (jset) for a held reservation. No
-     * lock required: the reservation holds a count on the ring slot's state
-     * index, so the slot still points at the data for res->seq until the
-     * reservation is released.
-     */
-    fn res_entry(&self, res: &JournalRes) -> *mut Head<JsetEntry> {
-        let data = self.lock.hot.ring_data[state_idx(res.seq) as usize].load(Relaxed);
-        unsafe { data.byte_add(size_of::<Head<Jset>>()).cast::<u64>().add(res.offset as usize).cast() }
-    }
-
     /// Entries written into @res, from where it's at, using all of it: what @f
     /// doesn't write is empty entries.
     pub fn res_append_entries<R>(&self, res: &mut JournalRes, f: impl FnOnce(&mut EntryWriter<'_>) -> R) -> R {
         ebug_assert!(res.ref_, "entries into a journal reservation not held");
 
-        let buf = unsafe { core::slice::from_raw_parts_mut(self.res_entry(res).cast::<u64>(), res.u64s.into()) };
+        /*
+         * Fastpath access to the staging buffer (jset) for a held reservation. No
+         * lock required: the reservation holds a count on the ring slot's state
+         * index, so the slot still points at the data for res->seq until the
+         * reservation is released.
+         */
+        let data = self.lock.hot.ring_data[state_idx(res.seq) as usize].load(Relaxed);
+        // SAFETY: the jset's body follows its header, and @res's range of it
+        // is @res's alone while it's held
+        let buf = unsafe { core::slice::from_raw_parts_mut(data.add(1).cast::<u64>().add(res.offset as usize),
+                                                           res.u64s.into()) };
         let mut w = EntryWriter::new(buf);
         let ret = f(&mut w);
         w.pad();
@@ -1413,7 +1412,12 @@ impl Journal {
         data.head_mut().seq.set(seq);
         data.head_mut().set_u64s(0);
 
+        /*
+         * What was journalled before the journal started, as the body's first
+         * reservation: no other is taken till the entry's opened below.
+         */
         let early = mem::take(&mut g.early_journal_entries);
+        data.tail_u64s()[..early.len()].copy_from_slice(&early);
         let data_ptr = data.as_ptr();
 
         /*
@@ -1472,13 +1476,6 @@ impl Journal {
         let idx = state_idx(seq);
         self.lock.hot.ring_data[idx as usize].store(data_ptr, Relaxed);
         g.published().hot.ring_has_overwrites[idx as usize].set(has_overwrites);
-
-        /*
-         * What was journalled before the journal started, as the body's first
-         * reservation: no other is taken till the entry's opened below.
-         */
-        let early_res = JournalRes { seq, ..Default::default() };
-        unsafe { self.res_entry(&early_res).cast::<u64>().copy_from_nonoverlapping(early.as_ptr(), early.len()) };
 
         /*
          * Must be set before marking the journal entry as open:
