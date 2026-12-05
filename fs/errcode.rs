@@ -1208,6 +1208,29 @@ impl From<Errno> for BchError {
     }
 }
 
+/// An error borrowed from a Result left where it was returned - r.as_ref()?
+/// - as itself, its site and all.
+///
+/// A workaround, to delete once rustc moves in place: a ? on the Result itself
+/// moves the payload out, through a ControlFlow, into a local of its own - a
+/// copy of the payload on the stack, two if its layout puts a niche in it -
+/// as rustc can't make the binding the payload where it lies:
+/// rust-lang/rust#42047, and the 2026 MIR move elimination project goal
+/// (goals.rust-lang.org/2026/mir-move-elimination.html). Where that costs
+/// stack, the site borrows instead, marked with the issue.
+impl From<&BchError> for BchError {
+    fn from(e: &BchError) -> BchError {
+        *e
+    }
+}
+
+/// r.as_mut()?, as r.as_ref()? above.
+impl From<&mut BchError> for BchError {
+    fn from(e: &mut BchError) -> BchError {
+        *e
+    }
+}
+
 /// What can't fail - an infallible initializer, where a fallible one goes.
 impl From<core::convert::Infallible> for BchError {
     fn from(e: core::convert::Infallible) -> BchError {

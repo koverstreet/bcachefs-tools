@@ -189,29 +189,38 @@ impl<'a> Log<'a> {
     /// As C's bch_err_fn(): report an error from @result, saying where -
     /// unless it's a restart, which isn't one. @result, so it can wrap the
     /// call: `fs.log().err_fn(f())?`.
+    ///
+    /// Inlined, the report out of line: @result stays in its caller's slot -
+    /// as a call, it's copied in and out, an inode's 170 bytes twice.
     #[track_caller]
+    #[inline(always)]
     pub fn err_fn<T, E: Copy + Into<BchError>>(self, result: Result<T, E>) -> Result<T, E> {
         if let Err(e) = &result {
-            let e: BchError = (*e).into();
-            if !e.is_restart() {
-                let at = Location::caller();
-                self.err(message!("{}:{}: error {}", at.file(), at.line(), e));
-            }
+            self.err_at((*e).into(), None, Location::caller());
         }
         result
     }
 
     /// err_fn(), saying what we were doing.
     #[track_caller]
+    #[inline(always)]
     pub fn err_msg<T, E: Copy + Into<BchError>>(self, result: Result<T, E>, msg: &dyn ToText) -> Result<T, E> {
         if let Err(e) = &result {
-            let e: BchError = (*e).into();
-            if !e.is_restart() {
-                let at = Location::caller();
-                self.err(message!("{}:{}: error {} {}", at.file(), at.line(), msg, e));
-            }
+            self.err_at((*e).into(), Some(msg), Location::caller());
         }
         result
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_at(self, e: BchError, msg: Option<&dyn ToText>, at: &'static Location<'static>) {
+        if e.is_restart() {
+            return;
+        }
+        match msg {
+            Some(msg) => self.err(message!("{}:{}: error {} {}", at.file(), at.line(), msg, e)),
+            None      => self.err(message!("{}:{}: error {}", at.file(), at.line(), e)),
+        }
     }
 }
 
