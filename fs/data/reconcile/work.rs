@@ -578,10 +578,12 @@ impl<'a, 'f> Walker<'a, 'f> {
         let copy = BkeyBuf::from_key(k);
         let k = BkeySC::from(&copy);
 
-        let moved = self.key(t, work, &mut iter, 0, k, None)?;
+        // as_ref(): ? would copy the result's payload into a second stack slot
+        let moved = self.key(t, work, &mut iter, 0, k, None);
+        let moved = moved.as_ref()?;
 
         fs.event_add_trace(events::reconcile_data, k.k.size.into(), |out| {
-            trace_moved(out, fs, |out| write!(out, "{}", k.to_text(fs)), &moved);
+            trace_moved(out, fs, |out| write!(out, "{}", k.to_text(fs)), moved);
         });
         Ok(())
     }
@@ -604,11 +606,13 @@ impl<'a, 'f> Walker<'a, 'f> {
         let copy = BkeyBuf::from_key(k);
         let k = BkeySC::from(&copy);
 
-        let moved = self.key(t, work, &mut iter, bp.v.level.into(), k, Some(work.pos.inode as u32))?;
+        // as_ref(), as in extent()
+        let moved = self.key(t, work, &mut iter, bp.v.level.into(), k, Some(work.pos.inode as u32));
+        let moved = moved.as_ref()?;
 
         fs.event_add_trace(events::reconcile_phys, k.k.size.into(), |out| {
             trace_moved(out, fs, |out| write!(out, "{}\n{}", BkeySC::<Backpointer>::from(&bp).to_text(fs),
-                                              k.to_text(fs)), &moved);
+                                              k.to_text(fs)), moved);
         });
         Ok(())
     }
@@ -619,13 +623,16 @@ impl<'a, 'f> Walker<'a, 'f> {
     {
         let fs = t.fs();
         let mut iter = BtreeIter::uninit(t.trans());
-        let Some(copy) = reconcile_bp_get_key(t, &mut iter, BkeySC::from(bp))? else { return Ok(()) };
-        let k = BkeySC::from(&copy);
+        // as_ref(), as in extent()
+        let copy = reconcile_bp_get_key(t, &mut iter, BkeySC::from(bp));
+        let Some(copy) = copy.as_ref()? else { return Ok(()) };
+        let k = BkeySC::from(copy);
 
-        let moved = self.key(t, work, &mut iter, bp.v.level.into(), k, None)?;
+        let moved = self.key(t, work, &mut iter, bp.v.level.into(), k, None);
+        let moved = moved.as_ref()?;
 
         fs.event_add_trace(events::reconcile_btree, fs.btree_sectors().into(), |out| {
-            trace_moved(out, fs, |out| write!(out, "{}", k.to_text(fs)), &moved);
+            trace_moved(out, fs, |out| write!(out, "{}", k.to_text(fs)), moved);
         });
         Ok(())
     }
