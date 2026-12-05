@@ -82,7 +82,7 @@ fn first_try(gfp: Flags) -> Flags {
 }
 
 fn drain<A: AllocGfp>(alloc: &A, reserve: &mut Vec<Element>, layout: Layout) {
-    for e in reserve.drain_all() {
+    for e in reserve.drain(..) {
         unsafe { alloc.deallocate(e.0, layout) };
     }
 }

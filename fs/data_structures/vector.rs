@@ -270,6 +270,21 @@ impl<B: Buf> Vector<B> {
         drop(g);
     }
 
+    /// Each run of elements @same_bucket calls the same collapsed to its
+    /// first: as std's - it's called on (later, kept), the later dropped if
+    /// it says so.
+    pub fn dedup_by(&mut self, mut same_bucket: impl FnMut(&mut B::Elem, &mut B::Elem) -> bool) {
+        let mut kept = 0;
+        for i in 1..self.len() {
+            let (l, r) = self.split_at_mut(i);
+            if !same_bucket(&mut r[0], &mut l[kept]) {
+                kept += 1;
+                self.swap(kept, i);
+            }
+        }
+        self.truncate(kept + 1);
+    }
+
     /// Returns the remaining spare capacity of the vector as a slice of
     /// `MaybeUninit<T>`.
     ///

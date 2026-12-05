@@ -174,7 +174,7 @@ impl<T: Send> Fold for Vec<T> {
 
         let mut new = Vec::with_capacity((len + refs).max(cap * 2))?;
         let mut v = acc.lock();
-        for x in v.drain_all() {
+        for x in v.drain(..) {
             // puts since are no more than the refs that were out: they fit
             let pushed = new.push_within_capacity(x).is_ok();
             debug_assert!(pushed);

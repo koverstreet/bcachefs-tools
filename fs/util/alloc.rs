@@ -648,7 +648,7 @@ impl<E: Plain, const A: usize> Storage for AlignedBox<[E], A> {
     }
 }
 
-pub use crate::data_structures::vec::{DrainAll, IntoIter, PushError, Vec};
+pub use crate::data_structures::vec::{PushError, Vec};
 
 /// A KBox frees when it drops, without waiting out RCU readers: what they may
 /// reach, which isn't FreeAnytime, can't be in one.

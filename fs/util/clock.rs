@@ -149,7 +149,7 @@ impl IoClock {
         new.reserve_gfp((cap * 2).max(4), flags::NOFAIL).expect("io clock timers past isize::MAX bytes");
         let mut timers = self.timers.lock();
         if timers.capacity() == cap {
-            for t in timers.drain_all() {
+            for t in timers.drain(..) {
                 // no more than @cap of them
                 let pushed = new.push_within_capacity(t).is_ok();
                 debug_assert!(pushed);

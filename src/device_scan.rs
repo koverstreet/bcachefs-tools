@@ -231,7 +231,7 @@ pub fn filter_current_sbs(
 	filter_dead(&mut handles, opts, None)?;
 
 	let mut filtered = Vec::with_capacity(handles.len());
-	for sb in handles.drain_all() {
+	for sb in handles.drain(..) {
 		let path = sb_handle_path(&sb);
 		let path = preferred_multipath_devnode(&path).unwrap_or(path);
 		filtered.push((path, sb));

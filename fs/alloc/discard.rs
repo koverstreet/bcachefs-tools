@@ -577,7 +577,7 @@ impl<'a> Worker<'a> {
     fn reap(&mut self, trans: &BtreeTrans<'_>) -> Result<(), BchError> {
         let mut done = core::mem::take(&mut self.done);
         let ret = match self.g.take(&mut done) {
-            Ok(())  => self.mark_free(trans, done.drain_all()),
+            Ok(())  => self.mark_free(trans, done.drain(..)),
             Err(_)  => Ok(()),
         };
         self.done = done;
