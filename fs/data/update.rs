@@ -541,7 +541,7 @@ impl DataUpdate {
     /// read.
     pub(crate) fn setup(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>,
                         moving: Option<&Moving<'_>>, io_opts: &InodeOpts) -> Result<(), BchError> {
-        let r = self.take_held(t, iter, moving, io_opts);
+        let r = self.check(t, iter, io_opts).and_then(|unwritten| self.hold(t, iter, moving, unwritten));
         if let Err(e) = r {
             self.held = None;
             if !e.is_restart() {
@@ -567,19 +567,15 @@ impl DataUpdate {
         }))
     }
 
-    /// setup(), but for giving back on error what Held doesn't.
-    fn take_held(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
-                 io_opts: &InodeOpts) -> Result<(), BchError>
+    /// The update's checks: its pointers walked, their durability looked up,
+    /// what it writes, and whether it can. Whether its extent's unwritten.
+    fn check(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, io_opts: &InodeOpts)
+        -> Result<bool, BchError>
     {
         let fs = t.fs();
-        let DataUpdate { index, op, in_flight_key, buf, held, .. } = self;
-        let held = held.insert(Held { in_flight: None, nocow: None, devs: Default::default() });
+        let DataUpdate { index, op, .. } = self;
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
-        let pos = Bbpos {
-            btree: iter.map_or(Btree::extents, |i| i.btree()),
-            pos:   k.k.p,
-        };
 
         let snapshot = k.k.p.snapshot;
         if type_ != Type::scrub_no_repair && snapshot != 0 && unlikely(!fs.snapshots.exists(snapshot)) {
@@ -694,19 +690,37 @@ impl DataUpdate {
             if type_ != Type::copygc && !drop_only {
                 fs.data_update_write_feasible(io_opts, &index.opts, &op.devs_have, k, None)?;
             }
+        } else if unwritten {
+            return fs.throw(Errcode::data_update_done_unwritten);
+        }
+        Ok(unwritten)
+    }
 
+    /// What the update holds till exit() taken - its place in c->update_table,
+    /// a ref on each pointer's device, its nocow locks - then, unlocked, its
+    /// buffer made.
+    // not inlined: its frame would be check()'s, under its durability lookups
+    #[inline(never)]
+    fn hold(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
+            unwritten: bool) -> Result<(), BchError>
+    {
+        let fs = t.fs();
+        let DataUpdate { index, op, in_flight_key, buf, held, .. } = self;
+        let held = held.insert(Held { in_flight: None, nocow: None, devs: Default::default() });
+        let type_ = index.opts.type_;
+        let k = BkeySC::from(index.k.as_ref());
+
+        if !is_scrub(type_) {
             match t.allocate_dropping_locks(|| {
                 Ok(fs.update_table.make_room()?)
             }) {
                 Err(e) if !e.matches(c::ENOMEM) => return Err(e),
                 _ => {}
             }
+            let pos = Bbpos { btree: iter.map_or(Btree::extents, |i| i.btree()), pos: k.k.p };
             held.in_flight = fs.data_update_in_flight_add(type_, in_flight_key, pos)?;
-        } else if unwritten {
-            return fs.throw(Errcode::data_update_done_unwritten);
         }
 
-        let k = BkeySC::from(index.k.as_ref());
         if let Some(kp) = k.arm::<Ptrs>() {
             for (i, ptr) in kp.ptrs(fs).enumerate() {
                 // the error is a missing device's repair being scheduled
