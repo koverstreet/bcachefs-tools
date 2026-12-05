@@ -1135,26 +1135,7 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
     subvolume::initialize(fs)?;
     snapshots_read(fs)?;
     fs.presplit_shard_boundaries();
-
-    let mut root_inode = inode::init(fs, 0, 0, S_IFDIR | umode_t(0o755), dev_t::NONE, None);
-    root_inode.bi_inum = BCACHEFS_ROOT_INO.into();
-    root_inode.bi_subvol = BCACHEFS_ROOT_SUBVOL;
-    let mut packed_inode = inode::pack(&root_inode);
-    packed_inode.k.p.snapshot = u32::MAX;
-
-    fs.log().err_msg(fs.btree_insert(Btree::inodes, &*packed_inode, None,
-                                     CommitFlags::empty(), BtreeIterFlags::empty()),
-                     message!("creating root directory"))?;
-
-    let mut lostfound_inode = InodeUnpacked::default();
-    inode::init_early(fs, &mut lostfound_inode);
-
-    let mut new_subvol = Subvolume::default();
-    fs.log().err_msg(fs.trans_commit_do(None, CommitFlags::empty(), |t| {
-        namei::create_trans(t, SubvolInum::ROOT, &mut root_inode, &mut lostfound_inode, &mut new_subvol,
-                            Some(OsStr::from_bytes(b"lost+found")), 0, 0, S_IFDIR | umode_t(0o700), dev_t::NONE,
-                            None, None, SubvolInum::default(), CreateFlags::empty())
-    }), message!("creating lost+found"))?;
+    create_root(fs)?;
 
     passes::set_pass_done(fs, passes::LAST);
 
@@ -1183,5 +1164,32 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
         w.dirty();
     }
 
+    Ok(())
+}
+
+/// A new filesystem's root directory, and lost+found in it.
+// Out of line: its inodes would be in fs_initialize()'s frame, under
+// journal_replay() - the deepest of a new filesystem's stacks
+#[inline(never)]
+fn create_root(fs: &Fs) -> Result<(), BchError> {
+    let mut root_inode = inode::init(fs, 0, 0, S_IFDIR | umode_t(0o755), dev_t::NONE, None);
+    root_inode.bi_inum = BCACHEFS_ROOT_INO.into();
+    root_inode.bi_subvol = BCACHEFS_ROOT_SUBVOL;
+    let mut packed_inode = inode::pack(&root_inode);
+    packed_inode.k.p.snapshot = u32::MAX;
+
+    fs.log().err_msg(fs.btree_insert(Btree::inodes, &*packed_inode, None,
+                                     CommitFlags::empty(), BtreeIterFlags::empty()),
+                     message!("creating root directory"))?;
+
+    let mut lostfound_inode = InodeUnpacked::default();
+    inode::init_early(fs, &mut lostfound_inode);
+
+    let mut new_subvol = Subvolume::default();
+    fs.log().err_msg(fs.trans_commit_do(None, CommitFlags::empty(), |t| {
+        namei::create_trans(t, SubvolInum::ROOT, &mut root_inode, &mut lostfound_inode, &mut new_subvol,
+                            Some(OsStr::from_bytes(b"lost+found")), 0, 0, S_IFDIR | umode_t(0o700), dev_t::NONE,
+                            None, None, SubvolInum::default(), CreateFlags::empty())
+    }), message!("creating lost+found"))?;
     Ok(())
 }
