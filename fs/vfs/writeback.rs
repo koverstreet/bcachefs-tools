@@ -183,6 +183,8 @@ fn writepage_do_io(w: &mut WritepageState) {
  * Get a writepage io and add @page to it - appending to an existing one if
  * possible, else allocating a new one:
  */
+// not inlined: its Io, made then moved, would stay in writepages()' frame, under every io it starts
+#[inline(never)]
 fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
                       sector: u64, nr_replicas: u32, res_nr_replicas: u32) {
     let inode = mapping.inode();
