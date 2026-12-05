@@ -255,6 +255,13 @@ pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
     }
 }
 
+/// get_inode() of the inode @k.
+// not inlined: its unpacked inode would be in its callers' frames, under their lookups
+#[inline(never)]
+pub fn get_inode_key(fs: &Fs, k: BkeySC<'_, inode::Inodes>) -> InodeOpts {
+    get_inode(fs, &inode::unpack(fs, k))
+}
+
 /// @inode's io options: its own where it sets them, the filesystem's where it
 /// doesn't, and for each which.
 pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
@@ -337,8 +344,11 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
         None => {
             let mut opts = get_fs(fs, metadata);
             if matches!(mode, Mode::User) {
-                match inode::find_by_inum_snapshot(t, inum, k.k.p.snapshot, BtreeIterFlags::CACHED) {
-                    Ok(inode) => opts = get_inode(fs, &inode),
+                let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, k.k.p.snapshot), BtreeIterFlags::CACHED);
+                match iter.peek_slot(t) {
+                    Ok(k) => if let Some(k) = k.and_then(|k| k.arm::<inode::Inodes>()) {
+                        opts = get_inode_key(fs, k);
+                    },
                     Err(e) if e.is_restart() => return Err(e),
                     Err(_) => {}
                 }
@@ -366,10 +376,9 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
                                                   BtreeIterFlags::ALL_SNAPSHOTS);
                     iter.for_each_max_norestart(t, spos(0, inum, u32::MAX), |_, inode_k| {
                         if let Some(inode_k) = inode_k.arm::<inode::Inodes>() {
-                            let inode = inode::unpack(fs, inode_k);
                             let e = SnapshotIoOptsEntry {
                                 snapshot: inode_k.k.p.snapshot,
-                                io_opts:  get_inode(fs, &inode),
+                                io_opts:  get_inode_key(fs, inode_k),
                             };
                             d.push(e)?;
                         }
