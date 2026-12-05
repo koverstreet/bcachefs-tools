@@ -15,7 +15,8 @@
 //!   waits for the read it's made for to read into its buffer, lent it -
 //!   AwaitingRead - which starts it with what it came to.
 //! - The task's future is made as it starts, by its body, from a Body: the
-//!   update, as the task's own, and what init() took, which exit() gives back.
+//!   update, as the task's own, holding what init() took till exit() gives it
+//!   back - or, if the task never starts, its Ready or AwaitingRead's drop.
 //!
 //! Body derefs to the DataUpdate. While its IO is in flight the IO writes the
 //! update, so no other reference to it may be live then: write() takes the
@@ -34,7 +35,7 @@ use crate::opts::InodeOpts;
 use crate::data::moving::{Moving, MovingRef};
 use crate::data::read::ReadDone;
 use crate::data::scrub_journal::BadRef;
-use crate::data::update::{Held, DataUpdate, DataUpdateOpts};
+use crate::data::update::{DataUpdate, DataUpdateOpts};
 use crate::data_structures::fast_list::{FastList, Listed};
 use crate::debug::async_objs::{AsyncObj, AsyncObjs};
 use crate::errcode::{BchError, Errcode};
@@ -132,20 +133,52 @@ impl<F: Future + Send, K> Spawned<F, K> {
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<F, K>, BchError> {
         let Spawned { slot, on, write } = self;
         let mut slot = slot.init(Update::init(DataUpdate::init(wp, io_opts, data_opts, btree, k, write)))?;
-        let held = slot.home().data_mut().setup(t, iter, moving, io_opts)?;
+        slot.home().data_mut().setup(t, iter, moving, io_opts)?;
 
         // SAFETY: an update is done before its filesystem goes
         let _ = unsafe { slot.home().listed.list(&t.fs().async_objs.data_update) };
 
-        Ok(Ready { slot, on, held })
+        Ok(Ready { slot: Unstarted(Some(slot)), on })
+    }
+}
+
+/// An update's box, set up, its task not started. Dropped, what setup() took
+/// is given back at once, not with the box a grace period on: a restart's
+/// retry would find its own key still in flight.
+struct Unstarted<F>(Option<Slot<F>>);
+
+impl<F> Unstarted<F> {
+    fn take(mut self) -> Slot<F> {
+        self.0.take().expect("an update's task, started once")
+    }
+}
+
+impl<F> Deref for Unstarted<F> {
+    type Target = Slot<F>;
+
+    fn deref(&self) -> &Slot<F> {
+        self.0.as_ref().expect("an update's box, before its task's started")
+    }
+}
+
+impl<F> DerefMut for Unstarted<F> {
+    fn deref_mut(&mut self) -> &mut Slot<F> {
+        self.0.as_mut().expect("an update's box, before its task's started")
+    }
+}
+
+impl<F> Drop for Unstarted<F> {
+    fn drop(&mut self) {
+        if let Some(slot) = &mut self.0 {
+            slot.home().data_mut().held = None;
+        }
     }
 }
 
 /// An update that's set up, its box's task not made yet: the spawner makes it.
 pub struct Ready<F, K> {
-    slot: Slot<F>,
+    slot: Unstarted<F>,
     on:   K,
-    held: Held,
 }
 
 /// What makes an update's task's future, as a MakeTask does: from its Body,
@@ -157,11 +190,9 @@ pub trait UpdateBody<R, I = ()>: Send + 'static {
     fn make<'h>(self, held: &'h R, u: Body<'h>, input: I) -> Self::Fut<'h>;
 }
 
-/// An update's body, what it holds from setup() till exit(), and what it's
-/// started with: its task's MakeTask.
+/// An update's body, and what it's started with: its task's MakeTask.
 struct Start<B, I> {
     body:  B,
-    held:  Held,
     input: I,
 }
 
@@ -169,7 +200,7 @@ impl<R, I: 'static, B: UpdateBody<R, I>> MakeTask<Update, R> for Start<B, I> {
     type Fut<'h> = B::Fut<'h> where R: 'h;
 
     fn make<'h>(self, r: &'h R, up: Pin<&'h mut Update>) -> B::Fut<'h> where R: 'h, Self: 'h {
-        self.body.make(r, Body { up, held: self.held }, self.input)
+        self.body.make(r, Body { up }, self.input)
     }
 }
 
@@ -177,8 +208,8 @@ impl<F: Future<Output = ()> + Send + 'static> Ready<F, MovingRef> {
     /// The task, its future made by @body, started on its moving context's
     /// run queue, on @tasks: its body reads.
     pub(crate) fn start<B: UpdateBody<MovingRef, Fut<'static> = F>>(self, tasks: &TaskList, body: B) {
-        let Ready { slot, on, held } = self;
-        slot.start_held(on, |m| Spawn::Run(m.runq()), tasks, Start { body, held, input: () })
+        let Ready { slot, on } = self;
+        slot.take().start_held(on, |m| Spawn::Run(m.runq()), tasks, Start { body, input: () })
     }
 }
 
@@ -186,8 +217,8 @@ impl<F: Future + Send> Ready<F, InFlight> {
     /// The task, to have its future made by @body, for a read another does
     /// into its buffer - a promote's - to start.
     pub fn awaiting_read<B: UpdateBody<InFlight, ReadDone, Fut<'static> = F>>(self, body: B) -> AwaitingRead<B> {
-        let Ready { slot, on, held } = self;
-        AwaitingRead { slot, on, held, body }
+        let Ready { slot, on } = self;
+        AwaitingRead { slot, on, body }
     }
 }
 
@@ -209,9 +240,8 @@ impl<F: Future + Send, K> DerefMut for Ready<F, K> {
 /// only with what the read came to, its body's input. Dropped unstarted, the
 /// update is never exit()ed.
 pub struct AwaitingRead<B: UpdateBody<InFlight, ReadDone>> {
-    slot: Slot<B::Fut<'static>>,
+    slot: Unstarted<B::Fut<'static>>,
     on:   InFlight,
-    held: Held,
     body: B,
 }
 
@@ -223,10 +253,11 @@ impl<B: UpdateBody<InFlight, ReadDone>> AwaitingRead<B> {
     }
 
     pub fn start(self, read: ReadDone) {
-        let AwaitingRead { slot, on: in_flight, held, body } = self;
+        let AwaitingRead { slot, on: in_flight, body } = self;
         // its list, through another ref: @in_flight goes to the box
         let fs = in_flight.write_ref();
-        slot.start_held(in_flight, |p| Spawn::Queue(p.fs().promote_wq()), fs.tasks(), Start { body, held, input: read })
+        slot.take().start_held(in_flight, |p| Spawn::Queue(p.fs().promote_wq()), fs.tasks(),
+                               Start { body, input: read })
     }
 }
 
@@ -255,10 +286,9 @@ unsafe impl AsyncObj for Update {
 
 // ── Body ─────────────────────────────────────────────────────────────────
 
-/// The update, its task's own, and what it holds from init() till exit().
+/// The update, its task's own.
 pub struct Body<'h> {
-    up:   Pin<&'h mut Update>,
-    held: Held,
+    up: Pin<&'h mut Update>,
 }
 
 impl Body<'_> {
@@ -277,12 +307,11 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// Takes the update off its async object list, and exit()s it with what
-    /// it held.
+    /// Takes the update off its async object list, and exit()s it.
     pub fn exit(self, ret: Result<(), BchError>) {
-        let Body { up, held } = self;
+        let Body { up } = self;
         up.listed.unlist();
-        up.data_mut().exit(held, ret)
+        up.data_mut().exit(ret)
     }
 }
 

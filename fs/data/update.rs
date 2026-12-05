@@ -150,6 +150,10 @@ pub struct DataUpdate {
 
     pub op: WriteOp,
     pub buf: BioVecs<Pages>,
+
+    /* what setup() took, till exit() - or the drop of its unstarted box -
+     * gives it back */
+    pub(crate) held: Option<Held>,
 }
 
 /// The read failed only because the extent changed under it - the key was
@@ -526,6 +530,7 @@ impl DataUpdate {
                 op.bits.set_watermark(data_opts.write_watermark() as u8);
             },
             buf: pages::none(),
+            held: None,
         }? BchError)
     }
 
@@ -535,9 +540,10 @@ impl DataUpdate {
     /// has been given back, and data_update_done_* means there's nothing to
     /// read.
     pub(crate) fn setup(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>,
-                        moving: Option<&Moving<'_>>, io_opts: &InodeOpts) -> Result<Held, BchError> {
+                        moving: Option<&Moving<'_>>, io_opts: &InodeOpts) -> Result<(), BchError> {
         let r = self.take_held(t, iter, moving, io_opts);
         if let Err(e) = r {
+            self.held = None;
             if !e.is_restart() {
                 self.index.trace(&self.op, Err(e));
             }
@@ -563,11 +569,11 @@ impl DataUpdate {
 
     /// setup(), but for giving back on error what Held doesn't.
     fn take_held(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
-                 io_opts: &InodeOpts) -> Result<Held, BchError>
+                 io_opts: &InodeOpts) -> Result<(), BchError>
     {
         let fs = t.fs();
-        let DataUpdate { index, op, in_flight_key, buf, .. } = self;
-        let mut held = Held { in_flight: None, nocow: None, devs: Default::default() };
+        let DataUpdate { index, op, in_flight_key, buf, held, .. } = self;
+        let held = held.insert(Held { in_flight: None, nocow: None, devs: Default::default() });
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
         let pos = Bbpos {
@@ -746,7 +752,7 @@ impl DataUpdate {
             .unwrap_or(0)
             .next_multiple_of(block_size);
         *buf = pages::alloc(block_size, buf_bytes as usize, Flags::empty())?;
-        Ok(held)
+        Ok(())
     }
 
     /// A failed read's error, recorded where the data is: at btree_id, not
@@ -874,12 +880,12 @@ impl DataUpdate {
         Ok(true)
     }
 
-    /// Gives back what setup() took: @held, the reservation and the buffer, if
-    /// the write hasn't. A mover's place in its context's updates is the
-    /// mover's to give back, after.
-    pub(crate) fn exit(&mut self, held: Held, ret: Result<(), BchError>) {
+    /// Gives back what setup() took: what it holds, the reservation and the
+    /// buffer, if the write hasn't. A mover's place in its context's updates
+    /// is the mover's to give back, after.
+    pub(crate) fn exit(&mut self, ret: Result<(), BchError>) {
         self.index.trace(&self.op, ret);
-        drop(held);
+        self.held = None;
         self.op.res.put();
         self.buf.clear();
     }
