@@ -890,10 +890,10 @@ pub fn read_done(fs: &Fs, ca: &Dev, node: &mut ReadInFlightNode, failed: Option<
         .time(|| node_read_done(&mut NodeValidate { fs, b, io: NodeIo::Read { ca, failed, err_msg } }, contents))
 }
 
-#[in_place(NodeReadFut)]
-async fn read_task<'h>(home: Pin<&'h mut NodeReadBio>, fs: BackRef<Fs>, node: ReadInFlightNode,
+#[in_place(NodeReadFut, Start)]
+async fn read_task<'h>(home: Pin<&'h mut NodeReadBio>, fs: &'h BackRef<Fs>, node: ReadInFlightNode,
                        pick: ExtentPtrDecoded, ca: Option<DevIoRef<DevReadRefKind>>) {
-    let fs = &*fs;
+    let fs = &**fs;
     let mut r = NodeRead {
         fs,
         io: home,
@@ -968,9 +968,9 @@ pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
     }.expect("a node read's box: its pool waits for an element");
 
     let fs_ref = unsafe { BackRef::new(fs) };
-    let (q, tasks) = (&fs.btree.read_complete_wq, fs.tasks());
-    let at = if ca.is_some() { Spawn::Inline } else { Spawn::Queue(q) };
-    unsafe { slot.start_unchecked(at, tasks, move |home| read_task(home, fs_ref, node, pick, ca)) };
+    let inline = ca.is_some();
+    slot.start_held(fs_ref, |fs| if inline { Spawn::Inline } else { Spawn::Queue(&fs.btree.read_complete_wq) },
+                    fs.tasks(), Start(node, pick, ca));
 
     if sync {
         b.wait_on_flag(BtreeNodeFlags::read_in_flight);
