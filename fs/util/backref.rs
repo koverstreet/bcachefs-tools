@@ -31,10 +31,11 @@
 
 use core::ops::Deref;
 use core::ptr::NonNull;
-use pin_init::ZeroableOption;
+use cstruct_macros::NonZeroWord;
 
 /// A pointer, to C: repr(transparent), for a field C reads as T *.
 #[repr(transparent)]
+#[derive(NonZeroWord)]
 pub struct BackRef<T: ?Sized>(NonNull<T>);
 
 impl<T: ?Sized> BackRef<T> {
@@ -65,9 +66,6 @@ impl<T: ?Sized> Deref for BackRef<T> {
         unsafe { self.0.as_ref() }
     }
 }
-
-// None is a null NonNull: all zeroes
-unsafe impl<T> ZeroableOption for BackRef<T> {}
 
 // SAFETY: a &T for as long as it lives, by new()'s contract - and a &T is
 // Send and Sync when T is Sync

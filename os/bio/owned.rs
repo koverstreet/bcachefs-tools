@@ -46,6 +46,7 @@ use crate::util::late::LateInit;
 use crate::util::mempool::Mempool;
 use crate::util::rcu::RcuMember;
 use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
+use cstruct_macros::NonZeroWord;
 
 /// Where a bio goes in what it's in, and what it's made with, for that one's
 /// initializer: the bio's field's makes it - bio_init() - so a bio is made
@@ -399,6 +400,8 @@ impl<T: HasBio + RcuRealloc + 'static> crate::util::late::LateStop for BioSet<T>
 
 /// A T, with @A - what it's freed to, a bioset's its BioAlloc - beside it in
 /// its allocation: a pointer, which its endio has back from the bio alone.
+#[repr(transparent)]
+#[derive(NonZeroWord)]
 pub struct BioBox<T: HasBio, A: Alloc + Copy = Kmalloc> {
     p: NonNull<WithAlloc<T, A>>,
 }
@@ -600,9 +603,6 @@ where
         Self::exclusive_in(alloc, bio_in(nr_vecs, opf, bvecs.alloc(), init))
     }
 }
-
-// An Option of one is None as its pointer is null, all zeroes
-unsafe impl<T: HasBio, A: Alloc + Copy> ::pin_init::ZeroableOption for BioBox<T, A> {}
 
 impl<T: HasBio, A: Alloc + Copy> BioSubmit for BioBox<T, A> {
     fn bio(&self) -> &Bio {
