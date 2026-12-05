@@ -2,10 +2,11 @@
 
 //! Buffered writeback: buffered.c's writepages. A writeback walk's dirty
 //! sectors, gathered into ios - one bio's worth of contiguous sectors at one
-//! replica count each. Each io is a value, its folios added, then moved into
-//! the future of a task of its own, in a box from a pool of the module's - its
+//! replica count each. Each io is made in the box of a task of its own, from a
+//! pool of the module's, its folios added there, then its task started - its
 //! write awaited there, and its folios' writeback ended.
 
+use core::pin::Pin;
 use crate::btree::bkey::pos;
 use crate::c;
 use crate::alloc::{foreground::{OPEN_BUCKETS_COUNT, Watermark}, write_point::WritePointSpecifier};
@@ -24,7 +25,7 @@ use crate::os::blkdev::plugged;
 use crate::os::bio::{Bio, BioSubmit, Bvec, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
 use crate::util::refcount::TryRefcount;
-use crate::util::task::{exclusive_size, Resume, Spawn, UninitSlot};
+use crate::util::task::{exclusive_size, Exclusive, Resume, Spawn, TaskSlot};
 use crate::os::kernel::{local_clock, unlikely};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
@@ -34,9 +35,12 @@ use crate::os::folio::Wbc;
 use super::folio::{Folio, FolioGuard, FolioSpan, Mapping};
 use crate::vfs::folio::Writeback;
 use cstruct_macros::in_place;
+use pin_init::{pin_data, pin_init};
 
-/// Its op's made as it's submitted, of what it's gathered: a value, moved
-/// into its task's future when it's started.
+/// Its op's made as it's submitted, of what it's gathered: the home of its
+/// task's box, made in the box, the task started on it once it's gathered.
+#[pin_data]
+#[repr(C)]
 struct Io {
     mapping:     Mapping,
     opts:        InodeOpts,
@@ -49,16 +53,19 @@ struct Io {
     i_sectors_delta: i64,
     /* what it's counted as in the filesystem's writeback_in_flight, once started */
     in_flight_sectors: u32,
+    #[pin]
     wbio:        Bio<Holds<Writeback>>,
 }
+crate::has_bio!(Io, wbio, owns Holds<Writeback>);
 
-type Pool = &'static Mempool<WritepageFut>;
+type Pool = &'static Mempool<WritepageFut<'static>>;
+type Slot = TaskSlot<'static, Io, WritepageFut<'static>, Pool, Exclusive>;
 
-static WRITEPAGES: Late<Mempool<WritepageFut>, ModuleInit> = ::pin_init::zeroed();
+static WRITEPAGES: Late<Mempool<WritepageFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 static WRITEPAGE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<(), WritepageFut, Pool>();
+    let size = exclusive_size::<Io, WritepageFut<'static>, Pool>();
     WRITEPAGES.init(m, || Mempool::with_size(4, size))?;
     Ok(WRITEPAGE_BVECS.init(m, || BvecMempool::new(4))?)
 }
@@ -69,7 +76,7 @@ pub fn pools_exit(q: &Quiesced<'_>) {
 }
 
 struct WritepageState {
-    io:   Option<Io>,
+    io:   Option<Slot>,
     opts: InodeOpts,
 }
 
@@ -140,8 +147,8 @@ fn writepage_io_done(io: &mut Io, written: Written) {
     fs.vfs.writeback_done.wake();
 }
 
-#[in_place(WritepageFut)]
-async fn writepage_task(mut io: Io, write_ref: WriteRef) {
+#[in_place(WritepageFut, Start)]
+async fn writepage_task<'h>(io: &'h mut Io, write_ref: WriteRef) {
     let inode = io.mapping.inode();
     let op = &mut WriteOp::new(write_ref, io.opts);
     op.target      = io.opts.foreground_target;
@@ -155,11 +162,12 @@ async fn writepage_task(mut io: Io, write_ref: WriteRef) {
     let written = write(op, WriteBio::Bio(&mut io.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
                         Resume::queue(Queue::system_dfl()))
         .await;
-    writepage_io_done(&mut io, written);
+    writepage_io_done(io, written);
 }
 
 fn writepage_do_io(w: &mut WritepageState) {
-    let mut io = w.io.take().expect("writepage_do_io() with no io");
+    let mut slot = w.io.take().expect("writepage_do_io() with no io");
+    let io = Pin::into_inner(slot.home());
     let mapping = io.mapping;
     let fs = mapping.inode().fs();
 
@@ -170,39 +178,40 @@ fn writepage_do_io(w: &mut WritepageState) {
     let Some(write) = fs.writes.tryget() else {
         io.res.put(fs);
         let ret = Err(fs.err(Errcode::erofs_no_writes_data_write));
-        return writepage_io_done(&mut io, Written { ret, sectors: 0, i_sectors_delta: 0, inline: false });
+        return writepage_io_done(io, Written { ret, sectors: 0, i_sectors_delta: 0, inline: false });
     };
 
-    UninitSlot::new(&*WRITEPAGES)
-        .expect("a writepage io's box: its pool waits for an element").no_home()
-        .start(Spawn::Inline, fs.tasks(), move || writepage_task(io, write));
+    slot.start_held((), |_| Spawn::Inline, fs.tasks(), Start(write));
 }
 
 /*
  * Get a writepage io and add @page to it - appending to an existing one if
  * possible, else allocating a new one:
  */
-// not inlined: its Io, made then moved, would stay in writepages()' frame, under every io it starts
+// not inlined: making the io would be in writepages()' frame, under every io it starts
 #[inline(never)]
 fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
                       sector: u64, nr_replicas: u32, res_nr_replicas: u32) {
     let inode = mapping.inode();
-    let mut wbio = Bio::<Holds<Writeback>>::with_room(&WRITEPAGE_BVECS, c::BIO_MAX_VECS as u16, wbc.write_flags());
-    wbio.set_sector(sector);
     let res = DiskReserved::default();
     res.nr_replicas.set(res_nr_replicas);
 
-    w.io = Some(Io {
+    // by reference: pin_init!() would hold a copy
+    let opts = &w.opts;
+    let mut io = Slot::exclusive_bio_in(&*WRITEPAGES, &WRITEPAGE_BVECS, c::BIO_MAX_VECS as u16, wbc.write_flags(),
+                                        |bio| pin_init!(Io {
         mapping,
-        opts:        w.opts,
+        opts:        *opts,
         nr_replicas,
         write_point: WritePointSpecifier::hashed(inode.ei_last_dirtied.get() as usize),
         res,
         new_i_size:  u64::MAX,
         i_sectors_delta: 0,
         in_flight_sectors: 0,
-        wbio,
-    });
+        wbio <- bio.init::<BchError, _>(),
+    }? BchError)).expect("a writepage io's box: its pool waits for an element");
+    Pin::into_inner(io.home()).wbio.set_sector(sector);
+    w.io = Some(io);
 }
 
 fn throttle_writes(fs: &Fs) {
@@ -329,7 +338,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
             writepage_io_alloc(wbc, w, mapping, sector, nr_replicas_this_write, res_nr_replicas);
         }
 
-        let io = w.io.as_mut().expect("an io, just made");
+        let io = Pin::into_inner(w.io.as_mut().expect("an io, just made").home());
         assert!(io.mapping == mapping, "a writepage io of another inode");
         io.wbio.push(Bvec::new(folio.share(), start << 9, run.len() << 9))
             .expect("a writepage io's bvecs: room for BIO_MAX_VECS, checked above");
