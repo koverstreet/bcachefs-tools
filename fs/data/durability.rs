@@ -222,7 +222,10 @@ pub trait BkeyVDurability: BkeyV {
         let fs = t.fs();
         let mut seen = Seen::default();
 
-        for d in k.ptrs_decoded(fs) {
+        // not a for: into_iter() would move the iterator, 160 bytes, to a
+        // second slot of the frame its stripes are looked up under
+        let mut iter = k.ptrs_decoded(fs);
+        while let Some(d) = iter.next() {
             let p = &d.p;
             if p.ptr.cached() != 0 {
                 continue;
