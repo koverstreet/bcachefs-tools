@@ -21,7 +21,7 @@ use crate::util::alloc::{with_alloc_layout, Alloc, AllocError, AllocTag, Box, Gl
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu::FreeAnytime;
 use crate::util::vstructs::SelfSized;
-use pin_init::{PinInit, ZeroableOption};
+use pin_init::PinInit;
 
 /// A &'a T, thin.
 pub struct ThinRef<'a, T: ?Sized + SelfSized> {
@@ -131,9 +131,6 @@ pub struct ThinBox<T: ?Sized + SelfSized, A: Alloc + Copy = Global> {
 // a Box<T>'s
 unsafe impl<T: ?Sized + SelfSized + Send, A: Alloc + Copy> Send for ThinBox<T, A> {}
 unsafe impl<T: ?Sized + SelfSized + Sync, A: Alloc + Copy> Sync for ThinBox<T, A> {}
-
-// None is its pointer null - zeroed
-unsafe impl<T: ?Sized + SelfSized, A: Alloc + Copy> ZeroableOption for ThinBox<T, A> {}
 
 impl<T: ?Sized + SelfSized + Pointee<Metadata = usize>, A: Alloc + Copy> ThinBox<T, A> {
     /// What one @nr long - its tail array's length - is allocated as from A:

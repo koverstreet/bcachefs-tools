@@ -204,7 +204,9 @@ pub(crate) fn derive_no_uninit(input: TokenStream) -> Result<TokenStream, String
 /// #[derive(NonZeroWord)]: on a #[repr(transparent)] struct whose first field
 /// is a NonZeroWord and whose others are PhantomData - so it's that field, all
 /// of it, and an Option of it is laid out as the field's, as the language
-/// promises. Checked: an impl only where the field is one.
+/// promises. Checked: an impl only where the field is one. pin_init's
+/// ZeroableOption too, which says the same - None all zeroes - and which a
+/// blanket impl over NonZeroWord can't give: it's another crate's trait.
 pub(crate) fn derive_non_zero_word(input: TokenStream) -> Result<TokenStream, String> {
     let item: syn::DeriveInput = syn::parse2(input).map_err(|e| e.to_string())?;
     let name = &item.ident;
@@ -227,6 +229,7 @@ pub(crate) fn derive_non_zero_word(input: TokenStream) -> Result<TokenStream, St
     let where_clause = bounded(where_clause, &[word], quote!(crate::util::vstructs::NonZeroWord));
     Ok(quote! {
         unsafe impl #impl_generics crate::util::vstructs::NonZeroWord for #name #ty_generics #where_clause {}
+        unsafe impl #impl_generics ::pin_init::ZeroableOption for #name #ty_generics #where_clause {}
     })
 }
 

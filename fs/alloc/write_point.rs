@@ -50,8 +50,6 @@ pub const WRITE_POINT_MAX: u32 = 32;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, NonZeroWord)]
 pub struct WritePointIdx(core::num::NonZero<u8>);
 
-// SAFETY: None is all zeroes, as an Option of a NonZero is
-unsafe impl pin_init::ZeroableOption for WritePointIdx {}
 unsafe impl NonZeroPlain for WritePointIdx {}
 
 impl WritePointIdx {

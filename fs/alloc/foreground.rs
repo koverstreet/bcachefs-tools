@@ -129,8 +129,6 @@ pub const OPEN_BUCKETS_COUNT: u32 = 4096;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, NonZeroWord)]
 pub struct OpenBucketIdx(core::num::NonZero<u16>);
 
-// SAFETY: None is all zeroes, as an Option of a NonZero is
-unsafe impl pin_init::ZeroableOption for OpenBucketIdx {}
 unsafe impl NonZeroPlain for OpenBucketIdx {}
 
 impl OpenBucketIdx {

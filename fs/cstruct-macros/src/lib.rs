@@ -214,8 +214,8 @@ pub fn derive_volatile_value(input: proc_macro::TokenStream) -> proc_macro::Toke
     expand("#[derive(VolatileValue)]", || vstructs::derive_volatile_value(input.into()))
 }
 
-/// `#[derive(NonZeroWord)]`: vstructs/lib.rs's NonZeroWord, checked at
-/// compile time - see vstructs.rs.
+/// `#[derive(NonZeroWord)]`: vstructs/lib.rs's NonZeroWord, and pin_init's
+/// ZeroableOption, checked at compile time - see vstructs.rs.
 #[proc_macro_derive(NonZeroWord)]
 pub fn derive_non_zero_word(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand("#[derive(NonZeroWord)]", || vstructs::derive_non_zero_word(input.into()))

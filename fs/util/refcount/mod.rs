@@ -52,7 +52,6 @@ use core::ops::Deref;
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use crate::util::vstructs::NonZeroWord;
-use pin_init::ZeroableOption;
 
 mod atomic;
 mod budget;
@@ -120,9 +119,6 @@ pub struct RefGuard<T: Refcount + ?Sized> {
 // SAFETY: a &T, for as long as the ref keeps T: Send and Sync as &T is
 unsafe impl<T: Refcount + ?Sized + Sync> Send for RefGuard<T> {}
 unsafe impl<T: Refcount + ?Sized + Sync> Sync for RefGuard<T> {}
-
-// None is a null NonNull: all zeroes
-unsafe impl<T: Refcount> ZeroableOption for RefGuard<T> {}
 
 impl<T: Refcount + ?Sized> RefGuard<T> {
     pub unsafe fn get(t: &T) -> Self {

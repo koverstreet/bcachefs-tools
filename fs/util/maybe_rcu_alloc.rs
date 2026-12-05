@@ -26,7 +26,7 @@ use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, FreeAnytime
     NothingToDetach, RcuHead, RcuOwned, RcuWorkHead};
 use crate::util::sleep::Sleep;
 use crate::util::vstructs::SelfSized;
-use pin_init::{pin_init_from_closure, PinInit, ZeroableOption};
+use pin_init::{pin_init_from_closure, PinInit};
 
 pub(crate) fn alloc_at<T, A: AllocGfp, E: From<AllocError>>(init: impl PinInit<T, E>, gfp: Flags)
     -> Result<NonNull<T>, E>
@@ -59,9 +59,6 @@ unsafe impl<T, A: Alloc> FreeAnytime for MaybeRcuAlloc<T, A> {}
 unsafe impl<T, A: Alloc> DropAnytime for MaybeRcuAlloc<T, A> {}
 unsafe impl<T, A: Alloc> DropAtomic for MaybeRcuAlloc<T, A> {}
 unsafe impl<T, A: Alloc> NothingToDetach for MaybeRcuAlloc<T, A> {}
-
-// None is its pointer null - zeroed
-unsafe impl<T, A: Alloc> ZeroableOption for MaybeRcuAlloc<T, A> {}
 
 impl<T, A: Alloc> MaybeRcuAlloc<T, A> {
     /// @init's T, in memory that starts zeroed - padding too. Fails with
