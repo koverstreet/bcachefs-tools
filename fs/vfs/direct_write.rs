@@ -21,7 +21,7 @@ use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
 use crate::os::bio::{Bio, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
-use crate::util::task::{exclusive_size, Resume, Spawn, UninitSlot};
+use crate::util::task::{exclusive_size, Exclusive, Resume, Spawn, TaskSlot};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
 use crate::os::user_pages::{Callers, Pinned, UserPage};
 use crate::os::kernel::{current_id, likely, task_io_account_write, unlikely};
@@ -34,11 +34,15 @@ use crate::vfs::{fdm::FdmEntry, inode::{DioStarted, InodeInfoFlag, QuotaRes}};
 use crate::os::kiocb::{Kiocb, Taken};
 use super::file::InodeFile;
 use core::ops::ControlFlow;
+use core::pin::Pin;
 use cstruct_macros::in_place;
+use pin_init::{pin_data, pin_init};
 
 /// P is what its bio has of the user's pages: Pinned, a user-backed iter's,
-/// or the caller's. A value: its first bio's pages pinned in its caller,
-/// then moved into its task's future.
+/// or the caller's. Its task's box's home: made in the box, its first bio's
+/// pages pinned by its caller, then its task started on it.
+#[pin_data]
+#[repr(C)]
 struct Dio<P: UserPage> {
     /* where its next bio's written: the kiocb's, moved on as it's done */
     pos:       u64,
@@ -57,17 +61,20 @@ struct Dio<P: UserPage> {
     /* the dio count and the page cache blocked: till it's done */
     started:   Option<DioStarted>,
 
+    #[pin]
     wbio:      Bio<Holds<P>>,
 }
+crate::has_bio!(Dio<P>, wbio, owns Holds<P> where P: UserPage);
 
-type Pool = &'static Mempool<DioWriteFut<Pinned>>;
+type Pool = &'static Mempool<DioWriteFut<'static, Pinned>>;
+type Slot<P> = TaskSlot<'static, Dio<P>, DioWriteFut<'static, P>, Pool, Exclusive>;
 
-static DIO_WRITES: Late<Mempool<DioWriteFut<Pinned>>, ModuleInit> = ::pin_init::zeroed();
+static DIO_WRITES: Late<Mempool<DioWriteFut<'static, Pinned>>, ModuleInit> = ::pin_init::zeroed();
 static DIO_WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<(), DioWriteFut<Pinned>, Pool>()
-        .max(exclusive_size::<(), DioWriteFut<Callers>, Pool>());
+    let size = exclusive_size::<Dio<Pinned>, DioWriteFut<'static, Pinned>, Pool>()
+        .max(exclusive_size::<Dio<Callers>, DioWriteFut<'static, Callers>, Pool>());
     DIO_WRITES.init(m, || Mempool::with_size(4, size))?;
     Ok(DIO_WRITE_BVECS.init(m, || BvecMempool::new(4))?)
 }
@@ -292,16 +299,16 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
     }
 }
 
-#[in_place(DioWriteFut)]
-async fn dio_write_task<P: UserPage>(mut d: Dio<P>, write_ref: WriteRef, mut end: End) {
-    if let Err(e) = dio_write_loop(&mut d, &write_ref, &mut end).await {
+#[in_place(DioWriteFut, Start)]
+async fn dio_write_task<'h, P: UserPage>(d: &'h mut Dio<P>, write_ref: WriteRef, mut end: End) {
+    if let Err(e) = dio_write_loop(d, &write_ref, &mut end).await {
         d.error = Some(e);
         d.wbio.release();
         d.fdm.mapping().inode().quota_reservation_put(&mut d.quota_res);
     }
 
     end.advance(d.written << 9);
-    end.complete(dio_write_done(&mut d));
+    end.complete(dio_write_done(d));
 }
 
 pub fn direct_write<'k>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> Result<Taken<'k, usize>, BchError> {
@@ -358,8 +365,8 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
         let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
 
-        let wbio = Bio::<Holds<P>>::with_room(&DIO_WRITE_BVECS, nr_vecs, c::req_op_REQ_OP_WRITE | c::REQ_SYNC | c::REQ_IDLE);
-        let mut d = Dio::<P> {
+        let opf = c::req_op_REQ_OP_WRITE | c::REQ_SYNC | c::REQ_IDLE;
+        let mut task = Slot::<P>::exclusive_bio_in(&*DIO_WRITES, &DIO_WRITE_BVECS, nr_vecs, opf, |bio| pin_init!(Dio::<P> {
             pos:       ki_pos,
             fdm:       FdmEntry::new(mapping),
             extending,
@@ -370,25 +377,24 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
             iter:      unsafe { HeldIovIter::new(it) },
             started:   Some(started),
             error:     None,
-            wbio,
-        };
+            wbio <- bio.init::<BchError, _>(),
+        }? BchError)).expect("a dio write's box: its pool waits for an element");
+        let d = Pin::into_inner(task.home());
 
         // the first bio's pages got here, in the caller: if there's more,
         // an async kiocb's iovec - which may be on its caller's stack - is
         // copied, or the dio is waited for here
-        if let Err(e) = dio_write_pin(&mut d, None) {
+        if let Err(e) = dio_write_pin(d, None) {
             d.wbio.release();
             break 'out Err(e);
         }
-        if unlikely(d.iter.get().count() != 0) && !sync && dio_write_copy_iov(&mut d).is_err() {
+        if unlikely(d.iter.get().count() != 0) && !sync && dio_write_copy_iov(d).is_err() {
             sync = true;
         }
         d.sync = sync;
 
         // c->writes, held by the task's future till it's done
-        k.take_on(sync, |end| UninitSlot::new(&*DIO_WRITES)
-            .expect("a dio write's box: its pool waits for an element").no_home()
-            .start(Spawn::Inline, fs.tasks(), move || dio_write_task(d, write_ref, end)))
+        k.take_on(sync, |end| task.start_held((), |_| Spawn::Inline, fs.tasks(), Start(write_ref, end)))
             .transpose()
     };
 
