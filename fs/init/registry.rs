@@ -236,9 +236,9 @@ impl FsHandle {
     }
 }
 
-pub enum Claim {
-    /// Ours to open; the Opening ends when it's dropped
-    Ours(Opening, Claimed),
+pub enum Claim<C = Claimed> {
+    /// Ours to open - or, @C, opened; the Opening ends when it's dropped
+    Ours(Opening, C),
     /// Its UUID already open: not pinned, as FsHandle::Open
     Open(NonNull<Fs>, [u8; 16]),
     /// Another mount was opening it, and has finished: look again

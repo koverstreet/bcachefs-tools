@@ -127,26 +127,35 @@ impl Bcachefs {
     /// Open the filesystem and mount it, no superblock existing yet; None if
     /// another mount was opening it, to look again.
     fn open(fc: &mut FsContext<Self>, opening: Opening) -> Result<Option<Root<Self>>, BchError> {
-        let mut opts = fc.ctx().opts;
-        opts.set_read_only(fc.rdonly());
-        opts.set_nostart(true);
-
-        match opening.claim(fc.ctx().devs.iter().map(DevPath::as_cstr), &mut opts)? {
+        match Self::claim(fc, opening)? {
             Claim::Open(fs, uuid) => Self::mounted(fc, fs, FsKey::Uuid(uuid)),
             Claim::Retry => Ok(None),
             // the Opening held until the superblock exists, for other mounts to share
-            Claim::Ours(_opening, claimed) => {
-                let fs = Self::start(fc, claimed, &mut opts)?;
+            Claim::Ours(_opening, fs) => {
+                Self::start(fc, &fs)?;
                 Self::new_super(fc, fs).map(Some)
             }
         }
     }
 
+    /// Its devices claimed, and if they're ours, the filesystem opened.
+    // Out of line: its options and what it claims, inlined, would stay in the
+    // frame under all of recovery
+    #[inline(never)]
+    fn claim(fc: &mut FsContext<Self>, opening: Opening) -> Result<Claim<OpenFs>, BchError> {
+        let mut opts = fc.ctx().opts;
+        opts.set_read_only(fc.rdonly());
+        opts.set_nostart(true);
+
+        Ok(match opening.claim(fc.ctx().devs.iter().map(DevPath::as_cstr), &mut opts)? {
+            Claim::Ours(opening, claimed) => Claim::Ours(opening, Self::open_opts(fc.ctx(), claimed, &mut opts)?),
+            Claim::Open(fs, uuid) => Claim::Open(fs, uuid),
+            Claim::Retry => Claim::Retry,
+        })
+    }
+
     /// Open the filesystem, its mount options set: those parsed only once it's
     /// open too.
-    // Out of line: @later is a bch_opts, which inlined would stay in the frame
-    // under all of recovery
-    #[inline(never)]
     fn open_opts(p: &MountParams, claimed: Claimed, opts: &mut Opts) -> Result<OpenFs, BchError> {
         let fs = claimed.open(opts, p.user_key.as_ref())?;
 
@@ -163,11 +172,8 @@ impl Bcachefs {
         Ok(fs)
     }
 
-    /// Open and start the filesystem, no superblock existing yet.
-    fn start(fc: &mut FsContext<Self>, claimed: Claimed, opts: &mut Opts) -> Result<OpenFs, BchError> {
-        let p = fc.ctx();
-        let fs = Self::open_opts(p, claimed, opts)?;
-
+    /// Start the filesystem, opened, no superblock existing yet.
+    fn start(fc: &mut FsContext<Self>, fs: &OpenFs) -> Result<(), BchError> {
         #[cfg(not(CONFIG_TRANSPARENT_HUGEPAGE))]
         if fs.opts().block_size.get() as usize > crate::os::kernel::PAGE_SIZE {
             fc.errorfc(format_args!("cannot mount bs > ps filesystem without CONFIG_TRANSPARENT_HUGEPAGE"));
@@ -177,12 +183,10 @@ impl Bcachefs {
         // The status channel is scoped to recovery: attached for it, and its
         // filesystem mustn't outlive @fs, which an error tears down. An online
         // fsck later attaches its own.
-        match &p.status {
-            Some(s) => s.attached(&fs, || fs.start()),
+        match &fc.ctx().status {
+            Some(s) => s.attached(fs, || fs.start()),
             None    => fs.start(),
-        }?;
-
-        Ok(fs)
+        }
     }
 
     /// Its superblock, made and filled: the mount's root.
