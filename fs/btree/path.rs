@@ -368,12 +368,14 @@ impl Drop for Paths<'_> {
 impl Deref for Paths<'_> {
     type Target = [BtreePath];
 
+    #[inline]
     fn deref(&self) -> &[BtreePath] {
         self.arrays().paths
     }
 }
 
 impl DerefMut for Paths<'_> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut [BtreePath] {
         self.arrays_mut().paths
     }
@@ -628,8 +630,19 @@ struct ArraysMut<'a> {
 }
 
 impl<'t> Paths<'t> {
-    fn arrays(&self) -> Arrays<'_> {
+    /// Paths in the table: grown by doubling, to BTREE_ITER_MAX - so its
+    /// layout's arithmetic can't overflow, and needs no checks.
+    #[inline]
+    fn nr(&self) -> usize {
         let nr = self.table.len();
+        invariant!(nr <= BTREE_ITER_MAX as usize);
+        nr
+    }
+
+    // inlined: out of line, every path access returns all four arrays through a stack slot
+    #[inline]
+    fn arrays(&self) -> Arrays<'_> {
+        let nr = self.nr();
         let (_, sorted, updates) = table_arrays(self.table.cast(), nr);
         unsafe {
             Arrays {
@@ -640,8 +653,9 @@ impl<'t> Paths<'t> {
         }
     }
 
+    #[inline]
     fn arrays_mut(&mut self) -> ArraysMut<'_> {
-        let nr = self.table.len();
+        let nr = self.nr();
         let (allocated, sorted, updates) = table_arrays(self.table.cast(), nr);
         unsafe {
             ArraysMut {
