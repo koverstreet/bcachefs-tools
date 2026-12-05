@@ -209,9 +209,35 @@ pub(crate) fn derive_no_uninit(input: TokenStream) -> Result<TokenStream, String
 /// blanket impl over NonZeroWord can't give: it's another crate's trait.
 pub(crate) fn derive_non_zero_word(input: TokenStream) -> Result<TokenStream, String> {
     let item: syn::DeriveInput = syn::parse2(input).map_err(|e| e.to_string())?;
+    let word = transparent_word(&item)?;
     let name = &item.ident;
-    if !has_attr(&item, "repr", "transparent") {
-        return Err(format!("{name}: not #[repr(transparent)] - nothing promises an Option of it is laid out as its field's"));
+    let (impl_generics, ty_generics, where_clause) = item.generics.split_for_impl();
+    let where_clause = bounded(where_clause, &[word], quote!(crate::util::vstructs::NonZeroWord));
+    Ok(quote! {
+        unsafe impl #impl_generics crate::util::vstructs::NonZeroWord for #name #ty_generics #where_clause {}
+        unsafe impl #impl_generics ::pin_init::ZeroableOption for #name #ty_generics #where_clause {}
+    })
+}
+
+/// #[derive(NonZeroPlain)]: as NonZeroWord's, its field a NonZeroPlain - so
+/// every bit pattern but zeroes is one of it, as it is of the field.
+pub(crate) fn derive_non_zero_plain(input: TokenStream) -> Result<TokenStream, String> {
+    let item: syn::DeriveInput = syn::parse2(input).map_err(|e| e.to_string())?;
+    let word = transparent_word(&item)?;
+    let name = &item.ident;
+    let (impl_generics, ty_generics, where_clause) = item.generics.split_for_impl();
+    let where_clause = bounded(where_clause, &[word], quote!(crate::util::vstructs::NonZeroPlain));
+    Ok(quote! {
+        unsafe impl #impl_generics crate::util::vstructs::NonZeroPlain for #name #ty_generics #where_clause {}
+    })
+}
+
+/// The field a #[repr(transparent)] struct is: its first, the others
+/// PhantomData.
+fn transparent_word(item: &syn::DeriveInput) -> Result<&syn::Type, String> {
+    let name = &item.ident;
+    if !has_attr(item, "repr", "transparent") {
+        return Err(format!("{name}: not #[repr(transparent)] - nothing promises it's laid out as its field"));
     }
     let syn::Data::Struct(s) = &item.data else {
         return Err(format!("{name}: not a struct"));
@@ -225,12 +251,7 @@ pub(crate) fn derive_non_zero_word(input: TokenStream) -> Result<TokenStream, St
             return Err(format!("{name}: a field after the first that isn't PhantomData"));
         }
     }
-    let (impl_generics, ty_generics, where_clause) = item.generics.split_for_impl();
-    let where_clause = bounded(where_clause, &[word], quote!(crate::util::vstructs::NonZeroWord));
-    Ok(quote! {
-        unsafe impl #impl_generics crate::util::vstructs::NonZeroWord for #name #ty_generics #where_clause {}
-        unsafe impl #impl_generics ::pin_init::ZeroableOption for #name #ty_generics #where_clause {}
-    })
+    Ok(word)
 }
 
 /// #[derive(VolatileValue)], on a struct: a Volatile of it loads and stores it

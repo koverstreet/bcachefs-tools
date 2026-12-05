@@ -132,7 +132,10 @@ unsafe impl<T> NonZeroWord for core::ptr::NonNull<T> {}
 unsafe impl<T> NonZeroWord for &T {}
 
 macro_rules! non_zero_word {
-    ($($t:ty),*) => { $(unsafe impl NonZeroWord for core::num::NonZero<$t> {})* };
+    ($($t:ty),*) => { $(
+        unsafe impl NonZeroWord for core::num::NonZero<$t> {}
+        unsafe impl NonZeroPlain for core::num::NonZero<$t> {}
+    )* };
 }
 non_zero_word!(u8, u16, u32, u64, usize);
 

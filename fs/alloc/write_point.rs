@@ -35,10 +35,9 @@ use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
 use crate::util::task::RunQueue;
-use crate::util::vstructs::NonZeroPlain;
 use crate::util::{HumanReadable, Nsecs, Printbuf, ToText};
 use crate::{new_lock, prt, published};
-use cstruct_macros::{Init, MaybeZeroable, NonZeroWord};
+use cstruct_macros::{Init, MaybeZeroable, NonZeroPlain, NonZeroWord};
 use pin_init::pin_data;
 
 pub const WRITE_POINT_HASH_NR: u32 = 32;
@@ -47,10 +46,8 @@ pub const WRITE_POINT_MAX: u32 = 32;
 /// A write point's index in c->allocator.write_points, plus one: a link in
 /// the write point hash, which C has as a u8, 0 for none.
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, NonZeroWord)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, NonZeroWord, NonZeroPlain)]
 pub struct WritePointIdx(core::num::NonZero<u8>);
-
-unsafe impl NonZeroPlain for WritePointIdx {}
 
 impl WritePointIdx {
     pub fn new(idx: usize) -> Self {

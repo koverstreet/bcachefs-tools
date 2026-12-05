@@ -92,11 +92,10 @@ use crate::util::rcu::read_lock;
 use crate::util::refcount::{RefBorrow, RefGuard, RefSlot, Refcount};
 use crate::util::task::Resume;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::NonZeroPlain;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, percpu_field, published};
-use cstruct_macros::{bch_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, NonZeroWord,
-    TypeInfo};
+use cstruct_macros::{bch_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, NonZeroPlain,
+    NonZeroWord, TypeInfo};
 use nestify::nest;
 use pin_init::pin_data;
 
@@ -126,10 +125,8 @@ pub const OPEN_BUCKETS_COUNT: u32 = 4096;
 /// being the sentinel - so an optional one, 0 for none, is an
 /// Option<OpenBucketIdx>, laid out as the u16. A count is a u16.
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, NonZeroWord)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, NonZeroWord, NonZeroPlain)]
 pub struct OpenBucketIdx(core::num::NonZero<u16>);
-
-unsafe impl NonZeroPlain for OpenBucketIdx {}
 
 impl OpenBucketIdx {
     /// Slot @idx's index - None for 0, the sentinel's.

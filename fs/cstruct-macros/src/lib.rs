@@ -228,6 +228,13 @@ pub fn derive_non_zero_word(input: proc_macro::TokenStream) -> proc_macro::Token
     expand("#[derive(NonZeroWord)]", || vstructs::derive_non_zero_word(input.into()))
 }
 
+/// `#[derive(NonZeroPlain)]`: vstructs/lib.rs's NonZeroPlain, checked at
+/// compile time - see vstructs.rs.
+#[proc_macro_derive(NonZeroPlain)]
+pub fn derive_non_zero_plain(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand("#[derive(NonZeroPlain)]", || vstructs::derive_non_zero_plain(input.into()))
+}
+
 /// `#[derive(SelfSized)]`: vstructs/lib.rs's SelfSized, for a struct ending in
 /// a DST that is - see vstructs.rs.
 #[proc_macro_derive(SelfSized)]
