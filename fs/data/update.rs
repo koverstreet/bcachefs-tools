@@ -4,10 +4,11 @@
 //! it, add replicas, recompress or scrub it - then replaces the old pointers
 //! in the extent with the new ones (update_index.rs).
 //!
-//! init(), in the caller's transaction, takes everything an update holds: its
-//! in-flight table entry, device refs, nocow locks, a disk reservation, and
-//! its buffer. exit() gives all of it back. Between them the caller reads into
-//! the buffer, and read_done() decides whether there's a write.
+//! init() makes an update, and setup(), in the caller's transaction, takes
+//! everything it holds: its in-flight table entry, device refs, nocow locks, a
+//! disk reservation, and its buffer. exit() gives all of it back. Between them
+//! the caller reads into the buffer, and read_done() decides whether there's a
+//! write.
 //!
 //! The buffer is pages and their bvecs, no bio's: the read's bio and the
 //! write's are clones of it, borrowing it - or, a promote's read, a bounce
@@ -224,7 +225,7 @@ impl Fs {
     }
 }
 
-/// What an update holds from init() to exit(), released as it's dropped, in
+/// What an update holds from setup() to exit(), released as it's dropped, in
 /// no order that matters: its in-flight entry, its nocow locks, a ref on each
 /// pointer's device - what the nocow locks were worked out from, not
 /// c->devs[], which a device removal may clear while the ref pins the device.
@@ -499,31 +500,11 @@ impl DataUpdate {
         Ok(())
     }
 
-    /// The update of @k, in @t's attempt - @iter points at @k, and a promote
-    /// has none - its op holding @write, and what it holds till exit() put to
-    /// @held: dropped with an update never started, not a grace period later
-    /// with the update. On
-    /// error everything taken has been given back, and data_update_done_*
-    /// means there's nothing to read. Its buffer is made last, once there's a
-    /// read.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn init(t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
-                       wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
-                       btree_id: Btree, k: BkeySC<'_>, write: WriteRef, held: &mut Option<Held>)
-        -> impl PinInit<Self, BchError>
+    /// The update of @k, its op holding @write: readied by setup(), in its
+    /// place.
+    pub(crate) fn init(wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
+                       btree_id: Btree, k: BkeySC<'_>, write: WriteRef) -> impl PinInit<Self, BchError>
     {
-        let fs = t.fs();
-        let pos = Bbpos {
-            btree: iter.map_or(Btree::extents, |i| i.btree()),
-            pos:   k.k.p,
-        };
-        let block_size = u32::from(fs.opts().block_size.get());
-        // what the biggest replica reads to
-        let buf_bytes = k.arm::<Ptrs>()
-            .and_then(|kp| kp.ptrs_decoded(fs).map(|d| d.p.crc.uncompressed_size << 9).max())
-            .unwrap_or(0)
-            .next_multiple_of(block_size);
-
         pin_init!(DataUpdate {
             index: DataUpdateIndex {
                 btree_id,
@@ -543,19 +524,26 @@ impl DataUpdate {
                 op.set(w::pages_stable | w::pages_owned | w::data_encoded | w::update | data_opts.write_flags);
                 op.bits.set_compression_opt(io_opts.background_compression);
                 op.bits.set_watermark(data_opts.write_watermark() as u8);
-
-                match Self::setup(t, iter, moving, io_opts, pos, index, op, in_flight_key) {
-                    Ok(h) => *held = Some(h),
-                    Err(e) => {
-                        if !e.is_restart() {
-                            index.trace(op, Err(e));
-                        }
-                        return Err(e);
-                    }
-                }
             },
-            buf: pages::alloc(block_size, buf_bytes as usize, Flags::empty())?,
+            buf: pages::none(),
         }? BchError)
+    }
+
+    /// The update readied, in @t's attempt - @iter points at its key, and a
+    /// promote has none: its checks, what it holds till exit() taken, and
+    /// its buffer made, last, once there's a read. On error everything taken
+    /// has been given back, and data_update_done_* means there's nothing to
+    /// read.
+    pub(crate) fn setup(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>,
+                        moving: Option<&Moving<'_>>, io_opts: &InodeOpts) -> Result<Held, BchError> {
+        let r = self.take_held(t, iter, moving, io_opts);
+        if let Err(e) = r {
+            if !e.is_restart() {
+                self.index.trace(&self.op, Err(e));
+            }
+            self.op.res.put();
+        }
+        r
     }
 
     /// Its read's rbio, of the extent's start: a clone of its buffer.
@@ -573,19 +561,19 @@ impl DataUpdate {
         }))
     }
 
-    /// init()'s checks, and what an update holds - its in-flight entry, device
-    /// refs, nocow locks - taken. On error, Held's guards - locals till it
-    /// returns - are dropped; init() gives back the rest.
-    #[allow(clippy::too_many_arguments)]
-    fn setup(t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
-             io_opts: &InodeOpts, pos: Bbpos, index: &mut DataUpdateIndex, op: &mut WriteOp,
-             in_flight_key: &mut DataUpdateKey)
-        -> Result<Held, BchError>
+    /// setup(), but for giving back on error what Held doesn't.
+    fn take_held(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
+                 io_opts: &InodeOpts) -> Result<Held, BchError>
     {
         let fs = t.fs();
+        let DataUpdate { index, op, in_flight_key, buf, .. } = self;
         let mut held = Held { in_flight: None, nocow: None, devs: Default::default() };
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
+        let pos = Bbpos {
+            btree: iter.map_or(Btree::extents, |i| i.btree()),
+            pos:   k.k.p,
+        };
 
         let snapshot = k.k.p.snapshot;
         if type_ != Type::scrub_no_repair && snapshot != 0 && unlikely(!fs.snapshots.exists(snapshot)) {
@@ -751,6 +739,13 @@ impl DataUpdate {
 
         t.unlock();
 
+        let block_size = u32::from(fs.opts().block_size.get());
+        // what the biggest replica reads to
+        let buf_bytes = k.arm::<Ptrs>()
+            .and_then(|kp| kp.ptrs_decoded(fs).map(|d| d.p.crc.uncompressed_size << 9).max())
+            .unwrap_or(0)
+            .next_multiple_of(block_size);
+        *buf = pages::alloc(block_size, buf_bytes as usize, Flags::empty())?;
         Ok(held)
     }
 
@@ -879,7 +874,7 @@ impl DataUpdate {
         Ok(true)
     }
 
-    /// Gives back what init() took: @held, the reservation and the buffer, if
+    /// Gives back what setup() took: @held, the reservation and the buffer, if
     /// the write hasn't. A mover's place in its context's updates is the
     /// mover's to give back, after.
     pub(crate) fn exit(&mut self, held: Held, ret: Result<(), BchError>) {

@@ -161,6 +161,11 @@ pub(super) fn vecs_len(vecs: &BioVecs<Pages>) -> usize {
     vecs.iter().map(PageBvec::len).sum()
 }
 
+/// No pages: a buffer alloc() makes later.
+pub fn none() -> BioVecs<Pages> {
+    BioVecs::<Pages>::new_in(BioAlloc::KMALLOC)
+}
+
 /// @size bytes of pages, from the page allocator alone, each allocation a
 /// multiple of @bs, in bvecs of their own - a bio's to have, or no bio's, a
 /// data update's buffer: failing as it does, with none.

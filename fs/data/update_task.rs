@@ -127,18 +127,15 @@ pub struct Spawned<F: Future, K> {
 }
 
 impl<F: Future + Send, K> Spawned<F, K> {
-    /// The update made in its box, by DataUpdate::init(), and readied for its
-    /// read: listed. On error the box is dropped.
+    /// The update made in its box by DataUpdate::init(), set up, and readied
+    /// for its read: listed. On error the box is dropped.
     #[allow(clippy::too_many_arguments)]
     pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                 wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<F, K>, BchError> {
         let Spawned { slot, on, write } = self;
-        let mut held = None;
-        let to = &mut held;
-        let mut slot = slot.init(Update::init(
-            DataUpdate::init(t, iter, moving, wp, io_opts, data_opts, btree, k, write, to)))?;
-        let held = held.expect("a data update made, with what it holds");
+        let mut slot = slot.init(Update::init(DataUpdate::init(wp, io_opts, data_opts, btree, k, write)))?;
+        let held = slot.home().data_mut().setup(t, iter, moving, io_opts)?;
 
         // SAFETY: an update is done before its filesystem goes
         let _ = unsafe { slot.home().listed.list(&t.fs().async_objs.data_update) };
