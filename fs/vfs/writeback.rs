@@ -18,7 +18,6 @@ use crate::alloc::capacity::DiskReserved;
 use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, WriteRef};
-use crate::posix::inode_opts;
 use crate::locking::MemallocFlags;
 use crate::util::alloc::Box;
 use crate::os::blkdev::plugged;
@@ -354,7 +353,7 @@ pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
     }.expect("a pool's allocation: it waits for an element");
     let mut w = WritepageState {
         io:   None,
-        opts: inode_opts::get_inode(fs, &inode.inode()),
+        opts: inode.io_opts(),
     };
 
     let ret = plugged(|| {

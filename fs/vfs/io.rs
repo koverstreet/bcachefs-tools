@@ -10,7 +10,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::init::{dev::DevsMask, error::{count_fsck_err, id}};
-use crate::posix::{inode::InodeUnpacked, inode, inode_opts};
+use crate::posix::{inode::InodeUnpacked, inode};
 use crate::sb::members::DevWriteRefKind;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::vfs::inode::PagecacheBlock;
@@ -485,7 +485,7 @@ impl InodeInfo {
         let fs = self.fs();
         let inum = self.inum();
         let end_pos = pos(inum.inum, end_sector);
-        let opts = inode_opts::get_inode(fs, &self.inode());
+        let opts = self.io_opts();
         let zero_range = mode & c::FALLOC_FL_ZERO_RANGE != 0;
         let mapping = self.mapping();
 

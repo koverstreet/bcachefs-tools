@@ -53,7 +53,8 @@ use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::posix::{inode, quota};
-use crate::posix::inode_opts::{InodeOpt, InodeOptChange};
+use crate::posix::inode_opts::{self, InodeOpt, InodeOptChange};
+use crate::opts::InodeOpts;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, SpinLockIrq, TwoStateLock,
     TwoState, TwoStateGuard};
 use crate::{new_lock, published, prt};
@@ -355,6 +356,12 @@ impl<St> InodeInfo<St> {
     /// A copy of ei_inode.
     pub fn inode(&self) -> InodeUnpacked {
         self.ei_inode.get()
+    }
+
+    // not inlined: its copy of the inode would be in every IO entry point's frame
+    #[inline(never)]
+    pub fn io_opts(&self) -> InodeOpts {
+        inode_opts::get_inode(self.fs(), &self.inode())
     }
 
     /// Update the VFS inode to @bi, just committed in @trans - which still

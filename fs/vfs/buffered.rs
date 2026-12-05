@@ -32,7 +32,6 @@ use crate::errcode::{Errcode as err, BchError};
 use crate::format::{Bpos, Btree, CompressionType, CsumType};
 use crate::fs::Fs;
 use crate::init::error::inum_offset_err_msg_trans;
-use crate::posix::inode_opts::get_inode;
 use crate::data_structures::fifo::FifoRead;
 use crate::types::Fifo;
 use crate::os::blkdev::plugged;
@@ -328,7 +327,7 @@ pub(crate) fn readahead(mut ra: Readahead<'_>) {
     let mapping = ra.mapping();
     let inode = mapping.inode();
     let fs = inode.fs();
-    let opts = get_inode(fs, &inode.inode());
+    let opts = inode.io_opts();
 
     /*
      * Besides being a general performance optimization, plugging helps with
@@ -365,7 +364,7 @@ pub(crate) fn read_single_folio(folio: &FolioLocked, mapping: Mapping, extend: b
 
     let inode = mapping.inode();
     let fs = inode.fs();
-    let opts = get_inode(fs, &inode.inode());
+    let opts = inode.io_opts();
 
     stack_pin_init!(let single = Single::new());
     let single: &Single = &single;

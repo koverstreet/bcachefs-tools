@@ -13,7 +13,7 @@ use crate::alloc::{accounting, capacity::avail_factor};
 use crate::c;
 use crate::format::{BCACHEFS_STATFS_MAGIC, REPLICAS_MAX};
 use crate::opts::{OptsMask, OPT_SHOW_MOUNT_STYLE, OptFlags};
-use crate::posix::{dirent_format::DIRENT_NAME_MAX, inode_opts};
+use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, FsFlag};
 use crate::locking::Guard as _;
@@ -94,7 +94,7 @@ impl SuperOps for Fs {
         // A reservation at the inode's replica count, from placeable space -
         // whole free buckets - which applications size fallocate() from; and
         // never more than capacity less used
-        let opts = inode_opts::get_inode(self, &inode.inode());
+        let opts = inode.io_opts();
         let nr_replicas = (opts.data_replicas as usize).clamp(1, REPLICAS_MAX as usize);
         let placeable = self.sectors_placeable().eventual[nr_replicas - 1];
         let avail = avail_factor(usage.free).min(placeable) / nr_replicas as u64;

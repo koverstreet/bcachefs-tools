@@ -19,7 +19,6 @@ use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written, WriteFlags
 use crate::errcode::{Errcode, BchError};
 use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
-use crate::posix::inode_opts;
 use crate::os::bio::{Bio, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
 use crate::util::sleep::Sleep;
@@ -243,8 +242,7 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, in_caller: bool) -> Result<(), Bch
 async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef) -> Result<(), BchError> {
     let mapping = d.fdm.mapping();
     let inode = mapping.inode();
-    let fs = inode.fs();
-    let opts = inode_opts::get_inode(fs, &inode.inode());
+    let opts = inode.io_opts();
     // its caller's, not a worker's: every bio of the dio to the same one
     let write_point = WritePointSpecifier::hashed(current_id());
 
@@ -360,7 +358,7 @@ fn direct_write_of<P: UserPage>(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'
 
         let mut sync = k.is_sync() || extending;
         let flush = k.is_dsync() && fs.opts().journal_flush_disabled.get() == 0;
-        let opts = inode_opts::get_inode(fs, &inode.inode());
+        let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
 
         let wbio = Bio::<Holds<P>>::with_room(&DIO_WRITE_BVECS, nr_vecs, c::req_op_REQ_OP_WRITE | c::REQ_SYNC | c::REQ_IDLE);

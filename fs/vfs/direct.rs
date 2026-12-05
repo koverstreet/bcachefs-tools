@@ -20,7 +20,6 @@ use crate::snapshots::subvolume::SubvolInum;
 use crate::vfs::inode::PagecacheAdd;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
-use crate::posix::inode_opts::get_inode;
 use crate::os::blkdev::plugged;
 use crate::os::bio::{Bio, BvecMempool, Holds};
 use crate::util::gather::{Gather, Scope};
@@ -226,7 +225,7 @@ fn read_of<P: UserPage>(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, 
     let inode = req.inode();
     let fs = inode.fs();
     let offset = req.pos();
-    let opts = get_inode(fs, &inode.inode());
+    let opts = inode.io_opts();
 
     /* bios must be 512 byte aligned: */
     if (offset | iter.count() as u64) & (c::SECTOR_SIZE as u64 - 1) != 0 {
