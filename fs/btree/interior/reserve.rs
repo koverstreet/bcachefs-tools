@@ -13,11 +13,11 @@ use crate::alloc::foreground::{alloc_request, AllocWait, OpenBuckets};
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::cache::BtreeNodeCacheState;
-use crate::btree::interior::{BTREE_RESERVE_MAX, BtreeUpdate, InteriorUpdate, NewNode, Reserved,
+use crate::btree::interior::{BTREE_RESERVE_MAX, BtreeAlloc, BtreeUpdate, InteriorUpdate, NewNode, Reserved,
     Taken, TakenNode};
 use crate::btree::iter::CommitOpts;
 use crate::btree::node::sort::{btree_sort_into, build_aux_trees};
-use crate::btree::node::{BtreeNode, NodeContents};
+use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
 use crate::c;
@@ -233,26 +233,28 @@ impl<'t> InteriorUpdate<'t> {
 
             let mut n = b.locked();
 
+            let target = if req.flags.contains(WriteFlags::only_specified_devs) {
+                req.target
+            } else {
+                0
+            };
+
             let mut cache = fs.btree.reserve_cache.lock.lock();
-            while cache.nr != 0 {
-                cache.nr -= 1;
-                let nr = cache.nr as usize;
-                let a = &mut cache.data[nr];
-
+            // the last of it in place, not popped by value: a key's worth of stack
+            while let Some(a) = cache.last_mut() {
                 /* check if it has sufficient durability */
-
-                let target = if req.flags.contains(WriteFlags::only_specified_devs) {
-                    req.target
-                } else {
-                    0
-                };
-                if can_use_btree_node(fs, &self.disk_res, target, BkeySC::from(&*a.k)) {
+                let usable = can_use_btree_node(fs, &self.disk_res, target, BkeySC::from(&*a.k));
+                if usable {
                     n.set_key(&*a.k);
-                    ob = core::mem::take(&mut a.ob);
+                    ob = a.ob.take();
+                }
+                a.ob.drain(..).for_each(|i| i.put(fs));
+                let len = cache.len();
+                cache.truncate(len - 1);
+
+                if usable {
                     return Ok(());
                 }
-
-                a.ob.drain(..).for_each(|i| i.put(fs));
             }
             drop(cache);
 
@@ -457,21 +459,19 @@ impl BtreeUpdate {
     /// every open bucket on it: cached after the drain, a bucket on it would
     /// never be put. Checked under the lock, a node freed after the drain sees
     /// the device gone.
-    pub(super) fn reserve_free(&self, Reserved { node, mut ob }: Reserved) {
+    pub(super) fn reserve_free(&self, Reserved { node, ob }: Reserved) {
         let fs = self.fs();
         assert!(node.written.get() == 0, "a reserved node that's been written");
 
         let mut cache = fs.btree.reserve_cache.lock.lock();
         let key = node.key_peek();
         let devs_rw = BkeySC::from(&*key).arm::<BtreePtrs>().is_some_and(|k| k.devs_rw(fs));
-        if devs_rw && (cache.nr as usize) < cache.data.len() {
-            let nr = cache.nr as usize;
-            cache.nr += 1;
-            let a = &mut cache.data[nr];
-            a.ob = core::mem::take(&mut ob);
-            a.k.set_key(&*key);
+        if devs_rw && !cache.is_full() {
+            let mut k = NodeKey::default();
+            k.set_key(&*key);
+            cache.push(BtreeAlloc { ob, k });
         } else {
-            ob.drain(..).for_each(|i| i.put(fs));
+            ob.into_iter().for_each(|i| i.put(fs));
         }
         drop(cache);
 

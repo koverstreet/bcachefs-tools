@@ -1459,7 +1459,7 @@ impl Fs {
             self.capacity.sectors_available.iter().map(|s| s.load(Relaxed)));
 
         writeln!(out);
-        write!(out, "btree reserve cache\t{}\n", self.btree.reserve_cache.lock.lock().nr);
+        write!(out, "btree reserve cache\t{}\n", self.btree.reserve_cache.lock.lock().len());
         writeln!(out);
     }
 }

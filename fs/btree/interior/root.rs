@@ -211,7 +211,7 @@ impl Fs {
     #[cold]
     pub fn btree_reserve_cache_to_text(&self, out: &mut Printbuf) {
         let cache = self.btree.reserve_cache.lock.lock();
-        for a in &cache.data[..cache.nr as usize] {
+        for a in cache.iter() {
             self.btree_alloc_to_text(out, a);
         }
     }

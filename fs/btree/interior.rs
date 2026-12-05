@@ -75,7 +75,7 @@ pub(crate) use split_merge::{check_topology, check_topology_msg, foreground_mayb
                              node_rewrite, split_leaf};
 
 #[repr(C)]
-#[derive(Default, MaybeZeroable)]
+#[derive(MaybeZeroable)]
 pub struct BtreeAlloc {
     pub ob: OpenBuckets,
     pub k: NodeKey,
@@ -93,28 +93,14 @@ pub const BTREE_NODE_RESERVE: u32 = BTREE_RESERVE_MAX * 4;
  * through the allocator (which exposes us to a livelock when allocating btree
  * reserves fail halfway through) - instead, we can stick them here:
  */
-#[repr(C)]
-pub struct BtreeReserveCache {
-    pub nr: u32,
-    pub data: [BtreeAlloc; BTREE_NODE_RESERVE as usize * 2],
-}
-
-impl BtreeReserveCache {
-    /// Empty, made in place: a stack frame's worth of keys.
-    fn init() -> impl pin_init::Init<Self> {
-        init!(BtreeReserveCache {
-            nr: 0,
-            data <- pin_init::init_array_from_fn(|_| BtreeAlloc::default()),
-        })
-    }
-}
+pub type BtreeReserveCache = ArrayVec<BtreeAlloc, { BTREE_NODE_RESERVE as usize * 2 }>;
 
 #[pin_data]
 #[repr(C)]
 #[derive(TypeInfo, Init)]
 pub struct FsBtreeReserveCache {
     #[pin]
-    #[init(new_lock!(<- BtreeReserveCache::init(), (), "&c->btree.reserve_cache.lock"))]
+    #[init(new_lock!(<- init_zeroed(), (), "&c->btree.reserve_cache.lock"))]
     pub lock: Locked<Mutex, BtreeReserveCache>,
 }
 

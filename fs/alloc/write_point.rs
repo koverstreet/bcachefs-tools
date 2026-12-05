@@ -351,11 +351,7 @@ impl Fs {
 
         {
             let mut g = self.btree.reserve_cache.lock.lock();
-            while g.nr != 0 {
-                g.nr -= 1;
-                let nr = g.nr as usize;
-                g.data[nr].ob.drain(..).for_each(|i| i.put(self));
-            }
+            g.drain(..).flat_map(|a| a.ob).for_each(|i| i.put(self));
         }
 
         self.open_buckets_partial_stop(ca, ec);
