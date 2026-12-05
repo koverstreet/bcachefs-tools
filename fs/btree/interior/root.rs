@@ -202,7 +202,7 @@ impl Fs {
         out.indent_add(2);
         prt!(out, "{}\n", (&*a.k).to_text(self));
 
-        for ob in a.ob.iter(self) {
+        for ob in a.ob.iter().map(|i| i.get(self)) {
             ob.to_text(out);
         }
         out.indent_sub(2);

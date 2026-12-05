@@ -938,7 +938,7 @@ impl<'t> InteriorUpdate<'t> {
         for Taken { at, ob } in taken.into_iter().rev() {
             let b = paths[at.path].cached_btree_node(fs, at.level).expect("a new node, held by the path it was given to");
             if b.flags.will_make_reachable() {
-                assert!(ob.nr == 0, "a written node's open buckets, not the update's");
+                assert!(ob.is_empty(), "a written node's open buckets, not the update's");
                 continue;
             }
 

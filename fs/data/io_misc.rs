@@ -124,7 +124,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
         }
         _ => {}
     }
-    drop(obs.drain(fs));
+    obs.into_iter().for_each(|i| i.put(fs));
     ret
 }
 

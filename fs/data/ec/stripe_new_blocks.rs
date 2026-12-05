@@ -55,15 +55,13 @@ fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut alloc_request, stripe: &mut 
 {
     let fs = t.fs();
     while *have < slots.len() {
-        // the caller's, saved: not ours to put
-        req.ptrs.nr = 0;
         req.nr_replicas = (*have + 1) as u8;
         req.nr_effective = *have as u32;
         req.data_type = data_type;
         req.target_frac = blocks_centroid(fs, v, blocks);
 
         let ret = t.bucket_alloc_set(req, stripe);
-        for ob in req.ptrs.drain(fs) {
+        for ob in req.ptrs.drain(..).map(|i| i.into_ob(fs)) {
             let j = slots.clone().find(|&j| !blocks[j].gotten()).expect("a block left to fill");
             req.devs_may_alloc.clear(ob.id().dev().into());
             v.block_ptrs_mut()[j] = ob.ptr();
@@ -330,10 +328,10 @@ struct ReqSaved {
 }
 
 impl ReqSaved {
-    fn save(&mut self, req: &alloc_request) {
+    fn save(&mut self, req: &mut alloc_request) {
         self.flags          = req.flags;
         self.data_type      = req.data_type;
-        self.ptrs           = req.ptrs;
+        self.ptrs           = req.ptrs.take();
         self.nr_replicas    = req.nr_replicas;
         self.nr_effective   = req.nr_effective;
         self.devs_may_alloc = req.devs_may_alloc;
@@ -341,10 +339,10 @@ impl ReqSaved {
         self.failure_domains_required = req.bits.failure_domains_required();
     }
 
-    fn restore(&self, req: &mut alloc_request) {
+    fn restore(&mut self, req: &mut alloc_request) {
         req.flags          = self.flags;
         req.data_type      = self.data_type;
-        req.ptrs           = self.ptrs;
+        req.ptrs           = self.ptrs.take();
         req.nr_replicas    = self.nr_replicas;
         req.nr_effective   = self.nr_effective;
         req.devs_may_alloc = self.devs_may_alloc;

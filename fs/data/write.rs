@@ -1210,7 +1210,7 @@ fn index_batch(op: &Op, batch: &mut Batch<'_>, errs: &ReplicaErrs, written: &mut
         }
     })();
 
-    batch.buckets.drain(fs).for_each(drop);
+    batch.buckets.drain(..).for_each(|i| i.put(fs));
     ret
 }
 
@@ -1225,7 +1225,7 @@ fn replicas_failed(op: &Op, batch: &mut Batch<'_>, errs: &ReplicaErrs, update: O
     let failed = errs.failures(fs);
 
     /* If some a bucket wasn't written, we can't erasure code it: */
-    batch.buckets.write_errors(fs, &failed);
+    fs.open_buckets_write_errors(&batch.buckets, &failed);
 
     match batch.keys.is_empty() {
         true  => Ok(()),
@@ -1276,7 +1276,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: &m
     let WriteAlloc { in_caller, stuck, ref mut retried_for_encoded } = *alloc;
     let _noio = MemallocFlags::noio();
     let trans = btree_trans!(fs);
-    let io_in_flight = buckets.nr != 0;
+    let io_in_flight = !buckets.is_empty();
     let mut blocked = None;
     let failed = |op: &Op, e: BchError| {
         /* Extra info on errors from the allocator: */
@@ -1400,7 +1400,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: 
 
         let end = loop {
             /* +1 for possible cache device: */
-            if usize::from(batch.buckets.nr) + usize::from(op.bits.nr_replicas()) + 1 > batch.buckets.v.len() ||
+            if usize::from(op.bits.nr_replicas()) + 1 > batch.buckets.remaining_capacity() ||
                batch.keys.reserve(BKEY_EXTENT_U64s_MAX).is_err() {
                 break BatchEnd::More(None);
             }

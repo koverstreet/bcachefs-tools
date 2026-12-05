@@ -252,7 +252,7 @@ impl<'t> InteriorUpdate<'t> {
                     return Ok(());
                 }
 
-                a.ob.drain(fs).for_each(drop);
+                a.ob.drain(..).for_each(|i| i.put(fs));
             }
             drop(cache);
 
@@ -471,7 +471,7 @@ impl BtreeUpdate {
             a.ob = core::mem::take(&mut ob);
             a.k.set_key(&*key);
         } else {
-            ob.drain(fs).for_each(drop);
+            ob.drain(..).for_each(|i| i.put(fs));
         }
         drop(cache);
 

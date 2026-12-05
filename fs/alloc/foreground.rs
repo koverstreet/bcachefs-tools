@@ -144,24 +144,46 @@ impl OpenBucketIdx {
     }
 }
 
-// The OpenBucketIdx we want is linear (util/linear.rs): an index that holds
-// a pin, which can't be copied or dropped - only consumed, into an OpenBucket
-// with the filesystem, or into a list that keeps the pin. Then every holder
-// of one - a write point's list, the partial list, a btree update, a stripe's
-// blocks - is checked for leaks, and OpenBucket::from_idx() needs no unsafe:
-// the index is the proof of the pin.
+/// An open bucket by index, and a pin on it: an OpenBucket in two bytes, for
+/// the lists that hold them. Not Copy: a pin is moved, never duplicated.
+#[repr(transparent)]
+#[derive(Debug, NonZeroWord)]
+pub struct OpenBucketIdxRef(OpenBucketIdx);
+
+impl OpenBucketIdxRef {
+    pub fn idx(&self) -> OpenBucketIdx {
+        self.0
+    }
+
+    /// Borrowed: its pin keeps it open while it is.
+    pub fn get<'a>(&'a self, fs: &'a Fs) -> RefBorrow<'a, OpenBucketRef> {
+        // SAFETY: its pin, held while it's borrowed
+        unsafe { RefBorrow::new(OpenBucketRef::from_idx(fs, self.0)) }
+    }
+
+    /// Its pin, as an OpenBucket.
+    pub fn into_ob(self, fs: &Fs) -> OpenBucket {
+        // SAFETY: its pin, handed over
+        unsafe { OpenBucket::from_idx(fs, self.0) }
+    }
+
+    pub fn put(self, fs: &Fs) {
+        drop(self.into_ob(fs));
+    }
+}
+
+// The OpenBucketIdxRef we want is linear (util/linear.rs) too: not dropped,
+// only consumed, into an OpenBucket with the filesystem. Then every holder of
+// one - a write point's list, the partial list, a btree update, a stripe's
+// blocks - is checked for leaks.
 //
 //     #[repr(transparent)]
 //     #[derive(PartialEq, Eq, Debug, Linear)]
-//     pub struct OpenBucketIdx(core::num::NonZero<u16>);
+//     pub struct OpenBucketIdxRef(OpenBucketIdx);
 //
-// Tried 2026-10-26: it compiles with small changes, and doesn't link. What it
-// needs:
+// Tried 2026-10-26, on OpenBucketIdx when it was the links' type too: it
+// compiles with small changes, and doesn't link. What it needs:
 //
-// - A second, Copy type for the indices that are links, not pins:
-//   open_bucket's freelist and hash, and the allocator's freelist and hash
-//   chains. Only open_buckets.v, open_buckets_partial[] and a btree update's
-//   open_buckets[] hold pins.
 // - Filesystem teardown that consumes them: the lists that hold pins are in
 //   C-shared structs inside Fs - the allocator, btree, journal, copygc - and
 //   Fs's drop glue reaches every one.
@@ -262,12 +284,7 @@ published! {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable)]
-pub struct OpenBuckets {
-    pub nr: u16,
-    pub v: [Option<OpenBucketIdx>; BKEY_PTRS_MAX as usize],
-}
+pub type OpenBuckets = ArrayVec<OpenBucketIdxRef, { BKEY_PTRS_MAX as usize }, u8>;
 
 #[placed(Fs.allocator)]
 #[pin_data]
@@ -316,7 +333,7 @@ pub struct FsAllocator {
 #[derive(MaybeZeroable)]
 pub struct OpenBucketsFree {
     pub open_buckets_freelist: Option<OpenBucketIdx>,
-    pub open_buckets_partial: [Option<OpenBucketIdx>; OPEN_BUCKETS_COUNT as usize],
+    pub open_buckets_partial: [Option<OpenBucketIdxRef>; OPEN_BUCKETS_COUNT as usize],
 }
 
 published! {
@@ -494,8 +511,6 @@ nest! {
             pub skipped_mi_btree_bitmap: u64,
         },
 
-        pub scratch_ptrs: OpenBuckets,
-
         /* Allocation attempt trace — dumped on allocator stuck */
         pub(crate) trace: AllocTrace,
     }
@@ -521,7 +536,7 @@ impl OpenBucketRef {
 
     /// # Safety
     /// Open bucket @idx is open, and held open for 'a.
-    pub unsafe fn from_idx<'a>(fs: &'a Fs, idx: OpenBucketIdx) -> &'a Self {
+    unsafe fn from_idx<'a>(fs: &'a Fs, idx: OpenBucketIdx) -> &'a Self {
         // SAFETY: the caller's
         unsafe { Self::from_c(&fs.allocator.open_buckets[idx.get()]) }
     }
@@ -587,15 +602,15 @@ pub type OpenBucket = RefGuard<OpenBucketRef>;
 impl RefGuard<OpenBucketRef> {
     /// # Safety
     /// The caller holds a pin on open bucket @idx, and hands it over.
-    pub unsafe fn from_idx(fs: &Fs, idx: OpenBucketIdx) -> Self {
+    unsafe fn from_idx(fs: &Fs, idx: OpenBucketIdx) -> Self {
         // SAFETY: the caller's
         unsafe { RefGuard::adopt(OpenBucketRef::from_idx(fs, idx)) }
     }
 
-    pub fn into_idx(self) -> OpenBucketIdx {
+    pub fn into_idx(self) -> OpenBucketIdxRef {
         let idx = self.idx();
         self.leak();
-        idx
+        OpenBucketIdxRef(idx)
     }
 
     /// Claimed by the writer of block @ec_idx of stripe @ec: its pin, given
@@ -640,66 +655,6 @@ impl Drop for EcOpenBucket {
         // open only for its stripe, which this ends
         ob.ec.store(core::ptr::null_mut(), Relaxed);
         self.fs().open_bucket_close(self);
-    }
-}
-
-impl OpenBuckets {
-    /// Its buckets, borrowed: the list's pins keep them open while it is.
-    pub fn iter<'a>(&'a self, fs: &'a Fs) -> impl Iterator<Item = RefBorrow<'a, OpenBucketRef>> + 'a {
-        self.v[..usize::from(self.nr)].iter().map(move |&i| {
-            // SAFETY: the list's pin, held while the list's borrowed
-            unsafe { RefBorrow::new(OpenBucketRef::from_idx(fs, i.expect("a bucket of the list"))) }
-        })
-    }
-
-    /// @ob added, the list holding its pin.
-    pub fn push(&mut self, ob: OpenBucket) {
-        let nr = usize::from(self.nr);
-        assert!(nr < self.v.len(), "open bucket list full");
-        self.v[nr] = Some(ob.into_idx());
-        self.nr += 1;
-    }
-
-    /// Its @i'th taken out, the rest moving down: its pin, which the list no
-    /// longer has.
-    pub fn remove(&mut self, fs: &Fs, i: usize) -> OpenBucket {
-        let nr = usize::from(self.nr);
-        let idx = self.v[..nr][i].expect("a bucket of the list");
-        self.v.copy_within(i + 1..nr, i);
-        self.nr -= 1;
-        // SAFETY: the list's pin, which it no longer has
-        unsafe { OpenBucket::from_idx(fs, idx) }
-    }
-
-    /// Its pins, taken one by one - a list holds one on each of its buckets -
-    /// leaving it empty: the rest put when the iterator's dropped. Not
-    /// collected: a list of them is a copy, on the stack, of what the list
-    /// already has.
-    pub fn drain<'f>(&mut self, fs: &'f Fs) -> OpenBucketsDrain<'f, '_> {
-        let nr = core::mem::take(&mut self.nr) as usize;
-        OpenBucketsDrain { fs, idxs: self.v[..nr].iter() }
-    }
-}
-
-/// open_buckets::drain()'s: pins the list no longer has.
-pub struct OpenBucketsDrain<'f, 'l> {
-    fs:   &'f Fs,
-    idxs: core::slice::Iter<'l, Option<OpenBucketIdx>>,
-}
-
-impl<'f> Iterator for OpenBucketsDrain<'f, '_> {
-    type Item = OpenBucket;
-
-    fn next(&mut self) -> Option<OpenBucket> {
-        let idx = self.idxs.next()?.expect("a bucket of the list");
-        // SAFETY: the list's pin, which it no longer has, handed out once
-        Some(unsafe { OpenBucket::from_idx(self.fs, idx) })
-    }
-}
-
-impl Drop for OpenBucketsDrain<'_, '_> {
-    fn drop(&mut self) {
-        self.for_each(drop);
     }
 }
 
@@ -853,9 +808,10 @@ impl FsAllocator {
         -> impl DoubleEndedIterator<Item = &'a OpenBucketRef> + ExactSizeIterator + 'a
     {
         let n = usize::from(self.freelist_lock.open_buckets_partial_nr.get());
-        g.open_buckets_partial[..n].iter().map(move |&i| {
+        g.open_buckets_partial[..n].iter().map(move |i| {
+            let i = i.as_ref().expect("a bucket of the partial list").idx();
             // SAFETY: the partial list's pin, which it holds while the lock is
-            unsafe { OpenBucketRef::from_c(&self.open_buckets[i.expect("a bucket of the partial list").get()]) }
+            unsafe { OpenBucketRef::from_c(&self.open_buckets[i.get()]) }
         })
     }
 }
@@ -995,12 +951,11 @@ impl Fs {
     pub(crate) fn open_buckets_partial_take(&self, g: &mut FreelistGuard<'_>, i: usize) -> OpenBucket {
         let (free, nr) = g.parts();
         let n = usize::from(nr.open_buckets_partial_nr.get());
-        let idx = free.open_buckets_partial[..n][i].expect("a bucket of the partial list");
-        free.open_buckets_partial.copy_within(i + 1..n, i);
+        let idx = free.open_buckets_partial[..n][i].take().expect("a bucket of the partial list");
+        free.open_buckets_partial[i..n].rotate_left(1);
         *nr.open_buckets_partial_nr.place() -= 1;
 
-        // SAFETY: the partial list's pin, which it no longer has
-        let ob = unsafe { OpenBucket::from_idx(self, idx) };
+        let ob = idx.into_ob(self);
         ob.set_flag(open_bucket::ON_PARTIAL_LIST, false);
         let ca = ob.ca();
         ca.nr_partial_buckets.set(ca.nr_partial_buckets.get() - 1);
@@ -1600,13 +1555,13 @@ pub fn allocator_foreground_init(fs: &Fs) {
     fs.write_points_init();
 }
 
-impl OpenBuckets {
-    /// The stripes its buckets on each device of @failed are blocks of,
-    /// cancelled with its error: the writes to it failed.
-    pub fn write_errors(&self, fs: &Fs, failed: &IoFailures) {
+impl Fs {
+    /// The stripes @obs on each device of @failed are blocks of, cancelled
+    /// with its error: the writes to it failed.
+    pub fn open_buckets_write_errors(&self, obs: &OpenBuckets, failed: &IoFailures) {
         for f in failed.devs() {
             let err = f.err.unwrap_or(Errcode::data_write_io.into());
-            self.iter(fs).filter(|ob| u32::from(ob.id().dev()) == u32::from(f.dev))
+            obs.iter().map(|i| i.get(self)).filter(|ob| u32::from(ob.id().dev()) == u32::from(f.dev))
                 .filter_map(|ob| ob.into_ref().stripe()).for_each(|s| s.err.set_first(err));
         }
     }

@@ -840,18 +840,32 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         // When finished, remaining tail of the vec is copied back to cover
         // the hole, and the vector length is restored to the new length.
         //
-        let len = self.len();
-        let start = match range.start_bound() {
-            Bound::Unbounded => 0,
-            Bound::Included(&i) => i,
-            Bound::Excluded(&i) => i.saturating_add(1),
-        };
-        let end = match range.end_bound() {
-            Bound::Excluded(&j) => j,
-            Bound::Included(&j) => j.saturating_add(1),
-            Bound::Unbounded => len,
-        };
+        let (start, end) = bounds(range, self.len());
         self.drain_range(start, end)
+    }
+
+    /// The elements in `range` that `filter` picks, removed as the iterator
+    /// gets to them, the rest staying in order: as `Vec::extract_if()`. Each
+    /// removal shifts the elements after it down, as `remove()` does.
+    ///
+    /// **Panics** if the starting point is greater than the end point or if
+    /// the end point is greater than the length of the vector.
+    ///
+    /// ```
+    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
+    ///
+    /// let mut v1 = ArrayVec::from([1, 2, 3, 4]);
+    /// let v2: ArrayVec<_, 4> = v1.extract_if(.., |x| *x & 1 == 0).collect();
+    /// assert_eq!(&v1[..], &[1, 3]);
+    /// assert_eq!(&v2[..], &[2, 4]);
+    /// ```
+    pub fn extract_if<F, R>(&mut self, range: R, filter: F) -> ExtractIf<'_, T, CAP, L, F>
+        where F: FnMut(&mut T) -> bool,
+              R: RangeBounds<usize>
+    {
+        let (start, end) = bounds(range, self.len());
+        assert!(start <= end && end <= self.len(), "extract_if: {start}..{end} out of 0..{}", self.len());
+        ExtractIf { vec: self, idx: start, end, filter }
     }
 
     fn drain_range(&mut self, start: usize, end: usize) -> Drain<'_, T, CAP, L>
@@ -1160,6 +1174,46 @@ where
         f.debug_list()
             .entries(&self.v[self.index..])
             .finish()
+    }
+}
+
+fn bounds<R: RangeBounds<usize>>(range: R, len: usize) -> (usize, usize) {
+    let start = match range.start_bound() {
+        Bound::Unbounded => 0,
+        Bound::Included(&i) => i,
+        Bound::Excluded(&i) => i.saturating_add(1),
+    };
+    let end = match range.end_bound() {
+        Bound::Excluded(&j) => j,
+        Bound::Included(&j) => j.saturating_add(1),
+        Bound::Unbounded => len,
+    };
+    (start, end)
+}
+
+/// `ArrayVec::extract_if()`'s.
+pub struct ExtractIf<'a, T, const CAP: usize, L: LenUint, F> {
+    vec: &'a mut ArrayVec<T, CAP, L>,
+    idx: usize,
+    end: usize,
+    filter: F,
+}
+
+impl<T, const CAP: usize, L: LenUint, F: FnMut(&mut T) -> bool> Iterator for ExtractIf<'_, T, CAP, L, F> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        let Some(i) = self.vec[self.idx..self.end].iter_mut().position(&mut self.filter) else {
+            self.idx = self.end;
+            return None;
+        };
+        self.idx += i;
+        self.end -= 1;
+        Some(self.vec.remove(self.idx))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.end - self.idx))
     }
 }
 

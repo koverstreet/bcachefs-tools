@@ -272,7 +272,7 @@ impl Fs {
         };
 
         let mut g = wp.alloc.lock.lock_trans_norelock(t);
-        g.ptrs.drain(self).for_each(|ob| self.open_bucket_free_unused(ob));
+        g.ptrs.drain(..).for_each(|i| self.open_bucket_free_unused(i.into_ob(self)));
         true
     }
 
@@ -337,13 +337,7 @@ impl Fs {
     /// @wp's buckets that go - see open_bucket_should_drop() - put.
     fn writepoint_stop(&self, wp: &WritePoint, ca: Option<&Dev>, ec: bool) {
         let mut g = wp.alloc.lock.lock();
-        let mut keep = OpenBuckets::default();
-        for ob in g.ptrs.drain(self) {
-            if !self.open_bucket_should_drop(&ob, ca, ec) {
-                keep.push(ob);
-            }
-        }
-        g.ptrs = keep;
+        g.ptrs.extract_if(.., |i| self.open_bucket_should_drop(&i.get(self), ca, ec)).for_each(|i| i.put(self));
     }
 
     /// The open buckets that would keep writing to @ca - or with @ec, to
@@ -360,7 +354,7 @@ impl Fs {
             while g.nr != 0 {
                 g.nr -= 1;
                 let nr = g.nr as usize;
-                g.data[nr].ob.drain(self).for_each(drop);
+                g.data[nr].ob.drain(..).for_each(|i| i.put(self));
             }
         }
 
@@ -422,7 +416,7 @@ impl Fs {
         writeln!(out);
 
         let mut out = out.indent(2);
-        g.ptrs.iter(self).for_each(|ob| ob.to_text(&mut out));
+        g.ptrs.iter().map(|i| i.get(self)).for_each(|ob| ob.to_text(&mut out));
     }
 
     #[cold]

@@ -494,7 +494,7 @@ impl DataUpdate {
             op.pos.offset += u64::from(sectors);
 
             let r = crate::data::update_index::index_update(trans, op, &mut keys, index);
-            drop(buckets.drain(fs));
+            buckets.into_iter().for_each(|i| i.put(fs));
             r?;
         }
         Ok(())

@@ -110,7 +110,7 @@ impl InteriorUpdate<'_> {
         {
             let owned = &mut *self.owned.borrow_mut();
             let taken = owned.taken.iter_mut().find(|t| t.at == at).expect("a new node the update gave a path");
-            owned.open_buckets.extend(taken.ob.drain(fs));
+            owned.open_buckets.extend(taken.ob.drain(..).map(|i| i.into_ob(fs)));
         }
 
         node_write_locked(self.trans(), &mut n, BtreeWriteType::initial, BtreeWriteFlags::empty());

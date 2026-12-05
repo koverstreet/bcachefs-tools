@@ -51,7 +51,7 @@ impl alloc_request<'_, '_> {
         self.devs_may_alloc.clear(dev);
         self.devs_chosen.set(dev);
         self.nr_effective += durability;
-        self.ptrs.push(ob);
+        self.ptrs.push(ob.into_idx());
 
         self.nr_effective >= u32::from(self.nr_replicas) ||
             self.flags.contains(WriteFlags::cached) || ec || durability == 0
@@ -69,23 +69,18 @@ impl alloc_request<'_, '_> {
 
 impl Fs {
     /// From @wp's buckets, those @req wants - until it's done - the rest
-    /// left there. Not inlined, nor are the partial list's or a cached copy's
-    /// picks: their iterators, lists and traces aren't needed in the frame a
-    /// fresh bucket's allocation runs under.
+    /// left there: a bucket it doesn't want, it won't after another's added.
+    /// Not inlined, nor are the partial list's or a cached copy's picks:
+    /// their iterators, lists and traces aren't needed in the frame a fresh
+    /// bucket's allocation runs under.
     #[inline(never)]
     fn bucket_alloc_set_writepoint(&self, req: &mut alloc_request, wp: &mut WritePointLocked) -> bool {
-        let mut done = false;
-
-        req.scratch_ptrs.nr = 0;
-        for ob in wp.ptrs.drain(self) {
-            if !done && req.want_bucket(&ob) {
-                done = req.add_new_bucket(ob);
-            } else {
-                req.scratch_ptrs.push(ob);
+        loop {
+            let Some(i) = wp.ptrs.iter().map(|i| i.get(self)).position(|ob| req.want_bucket(&ob)) else { return false };
+            if req.add_new_bucket(wp.ptrs.remove(i).into_ob(self)) {
+                return true;
             }
         }
-        wp.ptrs = req.scratch_ptrs;
-        done
     }
 
     /// The partial list's @i'th, freelist_lock held, added to @req - into
@@ -262,9 +257,9 @@ impl TransAttempt<'_, '_> {
     {
         let fs = self.fs();
 
-        let mine = wp.ptrs.iter(fs).position(|ob| req.devs_may_alloc.test(ob.id().dev().into()));
+        let mine = wp.ptrs.iter().map(|i| i.get(fs)).position(|ob| req.devs_may_alloc.test(ob.id().dev().into()));
         if let Some(i) = mine {
-            req.add_new_bucket(wp.ptrs.remove(fs, i));
+            req.add_new_bucket(wp.ptrs.remove(i).into_ob(fs));
             return Ok(());
         }
 

@@ -590,7 +590,7 @@ impl StripeNew {
 /// Where @wp's writes go in its stripe's buffer, if one of its open buckets is
 /// a block of a stripe being made.
 pub(crate) fn writepoint_ec_buf(fs: &Fs, wp: &WritePointLocked) -> Option<NonNull<[u8]>> {
-    let (ob, s) = wp.ptrs.iter(fs).find_map(|ob| Some((ob, ob.into_ref().stripe()?)))?;
+    let (ob, s) = wp.ptrs.iter().map(|i| i.get(fs)).find_map(|ob| Some((ob, ob.into_ref().stripe()?)))?;
 
     let offset = u32::from(ob.ca().mi.get().bucket_size) - ob.sectors_free.get();
     let mut s = s.lock();
