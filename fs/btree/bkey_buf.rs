@@ -4,7 +4,7 @@
 //! struct, a bigger one on the heap.
 //!
 //! The C version points bkey_buf.k at whichever buffer is in use - into
-//! itself, while the key is small - so it can't be moved. Here it's a DstRoom
+//! itself, while the key is small - so it can't be moved. Here it's a DstRoomIn
 //! over an InlineOrBoxed, which knows which it's in, and a BkeyBuf moves like
 //! any other value.
 //!
@@ -15,7 +15,7 @@
 //! is read under RCU, by the in-flight listing, while it's in use.
 
 use crate::btree::bkey::{BkeyI, BkeySC};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::inline_vec::InlineOrBoxed;
 use crate::format::{Bkey, Btree};
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
@@ -26,10 +26,10 @@ const ONSTACK_U64S: usize = 12;
 /// C's kmalloc(2048).
 const HEAP_U64S: usize = 256;
 
-pub type BkeyBuf = DstRoom<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>>;
+pub type BkeyBuf = DstRoomIn<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>>;
 
 #[cstruct_macros::incoherent]
-impl DstRoom<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>> {
+impl DstRoomIn<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>> {
     /// Holding a deleted key. Out of line:
     /// it zeroes the whole room, and no hot path makes one.
     #[inline(never)]

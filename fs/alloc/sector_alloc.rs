@@ -31,7 +31,7 @@ use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, W
     WritePointSpecifier};
 use crate::btree::{bkey::{prelude::*, BkeyI, BkeyS}, iter::TransAttempt};
 use crate::data::{extents::bkey_append_ptr, ptrs::PtrsMut, write::WriteFlags};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, BkeyType, Bpos, DataType};
@@ -349,7 +349,7 @@ impl LockedWritePoint<'_> {
     /// takes them from what's free. @k is a key with pointers - btree_ptr,
     /// btree_ptr_v2, extent - on none of their devices, with room for one per
     /// bucket.
-    pub fn append_ptrs(&mut self, k: &mut DstRoom<BkeyI, &mut [u64]>, sectors: u32, cached: bool) {
+    pub fn append_ptrs(&mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, sectors: u32, cached: bool) {
         let (fs, user) = (self.fs, self.wp.alloc.data_type == DataType::user);
         let g = self.g.as_mut().expect("locked till it's dropped");
         assert!(sectors <= g.sectors_free, "{sectors} sectors from a write point with {} free", g.sectors_free);
@@ -369,7 +369,7 @@ impl LockedWritePoint<'_> {
     /// Builds in @k an unwritten extent from @pos: up to @sectors, as many as
     /// are free, its buckets pinned in @ptrs for the index update. Returns
     /// its size.
-    pub fn unwritten_extent(mut self, k: &mut DstRoom<BkeyI, &mut [u64]>, pos: Bpos, sectors: u32,
+    pub fn unwritten_extent(mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, pos: Bpos, sectors: u32,
                             ptrs: &mut OpenBuckets) -> u32 {
         let sectors = sectors.min(self.sectors_free());
         k.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, ..Bkey::new() };

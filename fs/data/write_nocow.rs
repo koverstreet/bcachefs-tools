@@ -13,7 +13,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::opts::InodeOpts;
 use crate::sb::members::DevWriteRefKind;
 use crate::journal::flush_wait::Flush;
-use crate::data_structures::{dst_room::DstRoom, array_vec::ArrayVec};
+use crate::data_structures::{dst_room::DstRoomIn, array_vec::ArrayVec};
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{crc_is_encoded, extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteState, WriteFor, WriteKeys, WriteArgs,
@@ -153,7 +153,7 @@ fn inode_get_i_size(t: &TransAttempt<'_, '_>, inode_pos: crate::format::Bpos) ->
 /// overwrites, and an io ref for each of its pointers, its buckets locked.
 struct NocowExtent<'a> {
     data: BioRange<'a>,
-    k:    DstRoom<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>,
+    k:    DstRoomIn<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>,
     cas:  [Option<DevWriteRef>; BKEY_PTRS_MAX as usize],
     nr:   usize,
 }
@@ -230,7 +230,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
         let devs = &devs[..nr_cas];
 
         /* Unlock before taking nocow locks, doing IO: */
-        let mut copy = DstRoom::<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>::default();
+        let mut copy = DstRoomIn::<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>::default();
         if copy.reassemble(k).is_err() {
             return Ok(PassEnd::Fallback);
         }

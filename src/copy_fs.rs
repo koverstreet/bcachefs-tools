@@ -28,7 +28,7 @@ use bcachefs_kernel::snapshots::{format::Subvolume, subvolume};
 use bcachefs_kernel::btree::bkey::{spos, BkeyI, BkeyV, BKEY_U64S};
 use bcachefs_kernel::btree::iter::{CommitFlags, UpdateTriggerFlags};
 use bcachefs_kernel::data::extents::bkey_append_ptr;
-use bcachefs_kernel::data_structures::dst_room::DstRoom;
+use bcachefs_kernel::data_structures::dst_room::DstRoomIn;
 use bcachefs_kernel::format::{BkeyType, Btree, Bkey};
 use bcachefs_kernel::posix::inode_opts::get_io_opts;
 use bcachefs_kernel::util::rcu::read_lock;
@@ -463,7 +463,7 @@ fn link_data(
         let b = ca.sector_to_bucket(physical);
         let sectors = (bucket_size - (physical & (bucket_size - 1))).min(length);
 
-        let mut k = DstRoom::<BkeyI, [u64; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
+        let mut k = DstRoomIn::<BkeyI, [u64; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
         k.k = Bkey {
             type_: BkeyType::extent.0 as u8,
             p:     spos(dst.bi_inum, logical + sectors, u32::MAX),

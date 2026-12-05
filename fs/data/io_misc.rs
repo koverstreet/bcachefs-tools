@@ -33,7 +33,7 @@ use crate::opts::InodeOpts;
 use crate::posix::{logged_ops_format::{LoggedOpFinsert, LoggedOpTruncate}, inode, logged_ops};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::{extents::Extents, ptrs::PtrsMut};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::data::reflink;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
@@ -106,7 +106,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
             }
             Err(e) => return Err(e),
         };
-        let got = wp.unwritten_extent(&mut DstRoom::<BkeyI, _>::init_storage(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
+        let got = wp.unwritten_extent(&mut DstRoomIn::<BkeyI, _>::init_storage(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
         sectors_allocated = got.into();
         t.extent_update(inum, iter, &mut e, &res, 0, Some(&mut *i_sectors_delta), true, 0, None)
     })();

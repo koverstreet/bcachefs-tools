@@ -30,7 +30,7 @@ use core::fmt;
 use crate::btree::{bkey::{prelude::*, AnyKey, BkeyI, BkeyP, BkeyS, BkeySC}, bkey_buf::copy_key,
     iter::{NoRoom, TransBkey}};
 use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, Ptrs};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::format::{BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
 use crate::fs::Fs;
 use crate::posix::{dirent, inode::{self, InodeUnpacked}};
@@ -141,7 +141,7 @@ impl TransBkey<'_, '_> {
 
 /// A key to set() fields of: Unvalidated - what's written needn't validate,
 /// and may be meant not to - in room for any key's u64s.
-pub type SetKey = DstRoom<AnyKey<Unvalidated>, [u64; u8::MAX as usize]>;
+pub type SetKey = DstRoomIn<AnyKey<Unvalidated>, [u64; u8::MAX as usize]>;
 
 #[cstruct_macros::incoherent]
 impl SetKey {

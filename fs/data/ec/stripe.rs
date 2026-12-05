@@ -31,7 +31,7 @@ use crate::types::Le16;
 use crate::util::alloc::Vec;
 use crate::util::rcu::read_lock;
 use crate::util::Printbuf;
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use core::mem::{offset_of, size_of};
 use core::ops::{Range, RangeInclusive};
 
@@ -507,13 +507,13 @@ pub(crate) fn shape(s: BkeySC<'_, Stripe<Validated>>) -> Shape {
 #[repr(C)]
 #[derive(Clone)]
 pub struct StripeKey {
-    room: DstRoom<BkeyI, [u64; BKEY_U64s_MAX as usize]>,
+    room: DstRoomIn<BkeyI, [u64; BKEY_U64s_MAX as usize]>,
 }
 
 impl StripeKey {
     /// Made in place: kilobytes, too many for the stack.
     pub(crate) fn empty() -> impl ::pin_init::Init<Self> {
-        ::pin_init::init!(StripeKey { room <- DstRoom::init_default() })
+        ::pin_init::init!(StripeKey { room <- DstRoomIn::init_default() })
     }
 
     pub(crate) fn stripe(&self) -> BkeySC<'_, Stripe<Validated>> {

@@ -20,7 +20,7 @@ use crate::util::alloc::{Box, Global};
 use crate::btree::write_buffer::insert_checks;
 use crate::btree::BtreeNodeType;
 use crate::data::{durability::BkeyVDurability, extents::{cut_back_s, cut_front_s}};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, BkeyType, Bpos, Btree, BtreeFlags, Deleted, JsetEntry, JsetEntryType, Level,
@@ -405,11 +405,11 @@ impl TransAttempt<'_, '_> {
     /// A key built by @f in @u64s at the sub-buffer's end, in a room of them:
     /// as a keylist's are, its whole room checked to be its.
     pub fn subbuf_push_key_with<R>(&self, cell: &Cell<BtreeTransSubbuf<BkeyI>>, u64s: usize,
-                                   f: impl FnOnce(&mut DstRoom<BkeyI, &mut [u64]>) -> R)
+                                   f: impl FnOnce(&mut DstRoomIn<BkeyI, &mut [u64]>) -> R)
         -> Result<R, BchError>
     {
         self.subbuf_alloc(cell, u64s, |words| {
-            let mut room = DstRoom::<BkeyI, _>::init_storage(words);
+            let mut room = DstRoomIn::<BkeyI, _>::init_storage(words);
             let r = f(&mut room);
             assert!(usize::from(room.k.u64s) == u64s, "a sub-buffer key of {} u64s, in a room of {u64s}",
                     room.k.u64s);

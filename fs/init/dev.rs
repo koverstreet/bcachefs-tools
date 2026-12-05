@@ -230,7 +230,7 @@ use crate::data::migrate::{dev_data_drop, dev_data_drop_by_backpointers, dev_rem
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::data_structures::bitmap::{AtomicBitArray, AtomicBitflags, AtomicULong, BitArray};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::genradix::SharedGenRadix;
 use crate::debug::sysfs::{DEV_GROUPS, DevDir};
 use crate::errcode::{BchError, Errcode};
@@ -473,7 +473,7 @@ pub struct Dev {
 /// What a superblock's read into, and kept in: IO-aligned, as it's read and
 /// written in place.
 pub(crate) type SbStorage = AlignedBox<[u64], IO_ALIGN>;
-pub(crate) type SbRoom = DstRoom<Sb, SbStorage>;
+pub(crate) type SbRoom = DstRoomIn<Sb, SbStorage>;
 
 /// A superblock in memory, in a buffer that grows: a power of two, zeroes past
 /// the superblock, page aligned - it's read and written in place, O_DIRECT in

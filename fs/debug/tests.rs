@@ -13,7 +13,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef,
     TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::os::kernel::NSEC_PER_SEC;
 use crate::data::{ec::open::OpenStripe, extents_format::Extent, ptrs::{BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs}};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Cookie};
 use crate::fs::Fs;
@@ -738,7 +738,7 @@ fn test_snapshots(fs: &Fs, _nr: u64) -> TestRet {
 /// Fill @buf with a key of its size, value words counting up from @seed.
 fn bkey_buf_test_key(buf: &mut [u64], seed: u64) -> BkeySC<'_> {
     let u64s = buf.len();
-    let mut k = DstRoom::<BkeyI, _>::init_storage(buf);
+    let mut k = DstRoomIn::<BkeyI, _>::init_storage(buf);
     k.k.u64s = u64s as u8;
     k.k.p.offset = seed;
     for (i, v) in k.val_mut().iter_mut().enumerate() {

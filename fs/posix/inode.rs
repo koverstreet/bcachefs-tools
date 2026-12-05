@@ -36,7 +36,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, AnyVal, BKEY_U64S, BkeyI, BkeyS,
     BkeySC, POS_MIN, SPOS_MAX, BkeyOps};
 use sum_refinements::sum_refinement;
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::os::{unicode::UnicodeMap, kernel::random_u64};
 use crate::util::vstructs::{plain_bytes_mut, InPlace, Unvalidated, Validated};
 use crate::c;
@@ -384,8 +384,8 @@ fn v3_mut(k: &mut BkeyI) -> &mut InodeV3<Validated> {
 /// @inode packed, as an inode_v3 key at snapshot 0 - the caller's to set.
 /// The key ends at the last nonzero field, and has_inode_opts is recomputed -
 /// pack is what maintains it.
-pub fn pack(inode: &InodeUnpacked) -> DstRoom<BkeyI, [u64; INODE_ROOM_U64S]> {
-    let mut out = DstRoom::<BkeyI, [u64; INODE_ROOM_U64S]>::default();
+pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [u64; INODE_ROOM_U64S]> {
+    let mut out = DstRoomIn::<BkeyI, [u64; INODE_ROOM_U64S]>::default();
 
     let mut flags = inode.flags();
     flags.set(InodeFlags::has_inode_opts, inode.has_opts());

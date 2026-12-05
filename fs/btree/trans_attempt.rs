@@ -56,7 +56,7 @@ use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
 use crate::data::{extents_format::BKEY_BTREE_PTR_U64s_MAX, keylist::key_set_val_u64s, write::WriteFlags};
-use crate::data_structures::dst_room::{DstRoom, Cursor};
+use crate::data_structures::dst_room::{DstRoomIn, Cursor};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
 use crate::fs::Fs;
@@ -266,7 +266,7 @@ impl TransGuard<'_> {
 /// NoRoom. What changes its size is its: @C holds it, a room of its own or a
 /// List's entry, and its length is the key's. Typed, its value is a whole
 /// @V; untyped, any key.
-pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = DstRoom<BkeyI, &'a mut [u64]>> {
+pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = DstRoomIn<BkeyI, &'a mut [u64]>> {
     cursor: C,
     t:    PhantomData<&'a mut TransAttempt<'a, 't>>,
     v:    PhantomData<*const V>,
@@ -690,7 +690,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     pub fn bkey_alloc(&self, u64s: u32) -> Result<TransBkey<'a, 't>, BchError> {
         let words = TransBox::leak(self.alloc_slice::<u64>(u64s as usize)?);
 
-        Ok(TransBkey { cursor: DstRoom::init_storage(words), t: PhantomData, v: PhantomData })
+        Ok(TransBkey { cursor: DstRoomIn::init_storage(words), t: PhantomData, v: PhantomData })
     }
 
     pub fn bkey_alloc_typed<K: BkeyWhole>(&self) -> Result<TransBkey<'a, 't, K>, BchError> {
@@ -1103,7 +1103,7 @@ impl<'a, 't> TransBkey<'a, 't> {
     pub(crate) unsafe fn from_raw_room(_t: &TransAttempt<'_, '_>, ptr: *mut BkeyI<Val>, buf_u64s: u32) -> Self {
         assert!(!ptr.is_null(), "a key with room");
         let room = unsafe {
-            DstRoom::from_storage_unchecked(core::slice::from_raw_parts_mut(ptr.cast::<u64>(), buf_u64s as usize))
+            DstRoomIn::from_storage_unchecked(core::slice::from_raw_parts_mut(ptr.cast::<u64>(), buf_u64s as usize))
         };
         let k = TransBkey { cursor: room, t: PhantomData, v: PhantomData };
         assert!(buf_u64s >= k.k().u64s.into(), "a key's buffer of {buf_u64s} u64s, shorter than it is");

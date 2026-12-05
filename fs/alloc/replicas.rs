@@ -26,7 +26,7 @@ use crate::bcachefs_ioctl::ForceIf;
 use crate::btree::bkey::{BkeySC, BkeyV, ValidateFlags};
 use sum_refinements::Form;
 use crate::data::{ec::format::Stripe, ptrs::{BkeyVPtrs, BtreePtrs, Ptrs}};
-use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoom, Storage}, eytzinger::Eytzinger0,
+use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, eytzinger::Eytzinger0,
     strided::StridedBuf};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, DataType, DataTypes, MetadataVersion, Sb, SbFieldType};
@@ -60,7 +60,7 @@ type Entry = ReplicasEntryV1<Validated>;
 const DEVS: usize = offset_of!(Head<ReplicasEntryV1>, devs);
 
 /// An entry in room for a key's worth of devices.
-pub type ReplicasPadded = DstRoom<Entry, [u8; ENTRY_BYTES]>;
+pub type ReplicasPadded = DstRoomIn<Entry, [u8; ENTRY_BYTES]>;
 
 /// Where a replicas section's entries start - either section's.
 const SECTION_HEAD: usize = size_of::<Head<SbFieldReplicas>>();
@@ -153,7 +153,7 @@ const ENTRY_BYTES: usize = DEVS + BKEY_PTRS_MAX as usize;
 
 /// @room's entry made the one for @data_type data on @devs, @nr_required of
 /// them needed: its devices sorted.
-fn set_entry<B: Storage<Elem = u8>>(room: &mut DstRoom<Entry, B>, data_type: DataType, nr_required: u8,
+fn set_entry<B: Storage<Elem = u8>>(room: &mut DstRoomIn<Entry, B>, data_type: DataType, nr_required: u8,
                                     devs: &[u8]) {
     let mut h = Head::<Entry>::default();
     h.data_type.set(data_type);

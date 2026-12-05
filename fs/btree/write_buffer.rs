@@ -25,7 +25,7 @@ use crate::btree::write_buffer::keys::{KeysLive, WbKeys};
 use crate::btree::write_buffer::WbFlushCaller as Caller;
 use crate::btree::FsBtree;
 use crate::data::ptrs::BtreePtrs;
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, Bpos, Btree, BtreeFlags};
@@ -133,7 +133,7 @@ const _: () = assert!(SEQ_U64S == 1);
 
 /* BTREE_WRITE_BUFERED_VAL_U64s_MAX only applies to accounting keys */
 type AccountingKey =
-    DstRoom<BtreeWriteBufferedKey, [u64; SEQ_U64S + BKEY_U64S + BTREE_WRITE_BUFERED_VAL_U64s_MAX as usize]>;
+    DstRoomIn<BtreeWriteBufferedKey, [u64; SEQ_U64S + BKEY_U64S + BTREE_WRITE_BUFERED_VAL_U64s_MAX as usize]>;
 
 #[stable_enum(closed)]
 #[nr]

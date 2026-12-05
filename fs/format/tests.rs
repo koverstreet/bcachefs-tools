@@ -246,7 +246,7 @@ mod dst_room {
         let zeroed = |n| AlignedBox::<[u64], 8>::try_new_zeroed_slice_gfp(n, Flags::empty()).unwrap();
         let mut b = zeroed(2);
         b.copy_from_slice(&[u64::MAX, 7]);
-        let mut r = DstRoom::<Sb<crate::util::vstructs::Unvalidated>, _>::from_storage(b);
+        let mut r = DstRoomIn::<Sb<crate::util::vstructs::Unvalidated>, _>::from_storage(b);
 
         r.realloc_into(zeroed(4));
         assert_eq!(r.elems(), [u64::MAX, 7, 0, 0]);
@@ -257,7 +257,7 @@ mod dst_room {
 
 mod strided {
     use crate::alloc::replicas_format::ReplicasEntryV1;
-    use crate::data_structures::dst_room::DstRoom;
+    use crate::data_structures::dst_room::DstRoomIn;
     use crate::data_structures::strided::*;
     use crate::util::vstructs::{Head, Validated};
 
@@ -269,7 +269,7 @@ mod strided {
         let entry = |devs: &[u8]| {
             let mut h = Head::<E>::default();
             h.nr_devs = devs.len() as u8;
-            let mut r = DstRoom::<E, [u8; 8]>::default();
+            let mut r = DstRoomIn::<E, [u8; 8]>::default();
             r.set_counted(h, devs);
             r
         };

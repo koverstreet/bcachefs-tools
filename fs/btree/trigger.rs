@@ -7,7 +7,7 @@ use crate::btree::iter::{TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::journal_overlay;
 use crate::btree::path::Paths;
 use crate::btree::update::{peek_slot_exact, BtreeInsertEntry};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::errcode::BchError;
 use crate::format::{Bkey, BkeyType, Bpos, Btree, Deleted};
 use crate::prt;
@@ -171,8 +171,8 @@ unsafe fn update_op<'a, 't>(t: &'a TransAttempt<'_, 't>, i: &BtreeInsertEntry, o
 }
 
 /// A deletion at @p: an op's new key, where it has none.
-pub(crate) fn deleted_room(p: Bpos) -> DstRoom<BkeyI, [u64; BKEY_U64S]> {
-    let mut room = DstRoom::<BkeyI, [u64; BKEY_U64S]>::default();
+pub(crate) fn deleted_room(p: Bpos) -> DstRoomIn<BkeyI, [u64; BKEY_U64S]> {
+    let mut room = DstRoomIn::<BkeyI, [u64; BKEY_U64S]>::default();
     room.k.p = p;
     room
 }

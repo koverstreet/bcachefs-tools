@@ -11,7 +11,7 @@ use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
     CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
 use crate::data::reflink_format::ReflinkP;
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::data::ptrs::{crc_is_compressed, crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs};
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -339,7 +339,7 @@ pub fn cut_back_s(where_: Bpos, k: TransBkey<'_, '_, AnyVal, impl KeyCursor>) ->
 /// @ptr after @k's value - its last entry - and @k a u64 longer: @k a key
 /// with pointers - btree_ptr, btree_ptr_v2, extent - and @ptr to a device it
 /// has none on.
-pub fn bkey_append_ptr(k: &mut DstRoom<BkeyI, &mut [u64]>, ptr: ExtentPtr) -> Result<(), NoRoom> {
+pub fn bkey_append_ptr(k: &mut DstRoomIn<BkeyI, &mut [u64]>, ptr: ExtentPtr) -> Result<(), NoRoom> {
     let t = k.k.key_type();
     assert!(matches!(t, BkeyType::btree_ptr | BkeyType::btree_ptr_v2 | BkeyType::extent),
             "a pointer appended to a key of type {}", t.0);

@@ -27,7 +27,7 @@ use crate::btree::FsBtree;
 #[cfg(kernel)]
 use crate::c;
 use crate::util::errno::Errno;
-use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoom, fast_list::{FastList, Listed}};
+use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoomIn, fast_list::{FastList, Listed}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};
 use crate::fs::{Fs, FsFlag};
@@ -409,11 +409,11 @@ impl FsBtreeKeyCache {
 }
 
 /// An entry's key buffer: the commit path reallocates it as its key grows.
-pub(crate) type KeyBuf = DstRoom<BkeyI, Box<[u64]>>;
+pub(crate) type KeyBuf = DstRoomIn<BkeyI, Box<[u64]>>;
 
 /// A key buffer of @u64s, holding a deleted key.
 pub(crate) fn key_buf(u64s: usize) -> Option<KeyBuf> {
-    Box::try_zeroed_slice_in(u64s, Global).ok().map(DstRoom::init_storage)
+    Box::try_zeroed_slice_in(u64s, Global).ok().map(DstRoomIn::init_storage)
 }
 
 /// What an entry's lock protects: written with it write locked, read with it

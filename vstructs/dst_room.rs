@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! DstRoom<T, B>: one T - SelfSized, its head saying how long it is - at the
+//! DstRoomIn<T, B>: one T - SelfSized, its head saying how long it is - at the
 //! front of its storage B, the rest room for it to grow into: ArrayVec's, for
 //! a single value. B is [E; N], its room a type parameter, or &mut [E], words
 //! it borrows - a List's, a transaction's memory, another room's, as
@@ -24,12 +24,12 @@ use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
 #[repr(transparent)]
 #[rustc_has_incoherent_inherent_impls]
-pub struct DstRoom<T: ?Sized, B> {
+pub struct DstRoomIn<T: ?Sized, B> {
     _t:  PhantomData<fn() -> *const T>,
     buf: B,
 }
 
-/// A DstRoom's storage: an array of plain elements, its length a type
+/// A DstRoomIn's storage: an array of plain elements, its length a type
 /// parameter or a value - or an InlineOrBoxed's, which grows.
 pub trait Storage {
     type Elem: Plain;
@@ -108,7 +108,7 @@ fn write_head<H: Plain, E: Plain>(elems: &mut [E], h: H) {
     plain_bytes_mut(elems)[..size_of::<H>()].copy_from_slice(plain_bytes(&h));
 }
 
-impl<T: ?Sized + SelfSized + DstHead, B: Storage> DstRoom<T, B>
+impl<T: ?Sized + SelfSized + DstHead, B: Storage> DstRoomIn<T, B>
 where
     T::Head: Default + Plain,
 {
@@ -116,11 +116,11 @@ where
     /// of storage it owns, or borrows.
     pub fn init_storage(mut buf: B) -> Self {
         write_head(buf.elems_mut(), T::Head::default());
-        DstRoom { _t: PhantomData, buf }
+        DstRoomIn { _t: PhantomData, buf }
     }
 }
 
-impl<T, B> DstRoom<T, B>
+impl<T, B> DstRoomIn<T, B>
 where
     T: ?Sized + Unsized + DstHead<Head: CountedHead + Plain>,
     B: Storage,
@@ -135,24 +135,24 @@ where
     }
 }
 
-impl<T: ?Sized + LastField, B: Storage> DstRoom<T, B> {
+impl<T: ?Sized + LastField, B: Storage> DstRoomIn<T, B> {
     /// Its T's last field's room: the storage past its sized fields - what
     /// the last field grows into, growing its T.
-    pub fn last_mut(&mut self) -> DstRoom<T::Last, &mut [B::Elem]> {
+    pub fn last_mut(&mut self) -> DstRoomIn<T::Last, &mut [B::Elem]> {
         let elem = size_of::<B::Elem>();
         const { assert!(T::LAST_AT % size_of::<B::Elem>() == 0, "a last field between a room's elements") };
-        DstRoom { _t: PhantomData, buf: &mut self.buf.elems_mut()[T::LAST_AT / elem..] }
+        DstRoomIn { _t: PhantomData, buf: &mut self.buf.elems_mut()[T::LAST_AT / elem..] }
     }
 }
 
-impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoom<T, &'a mut [E]> {
+impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoomIn<T, &'a mut [E]> {
     /// Its first @n elements, as a room holding its T: past them isn't the
     /// T's to grow into. Panics if the T is longer.
     pub fn cut(self, n: usize) -> Self {
         let have = size_of_val::<T>(&self);
         let room = &mut self.buf[..n];
         assert!(have <= size_of_val(room), "a room cut to {} bytes, its T {have}", size_of_val(room));
-        DstRoom { _t: PhantomData, buf: room }
+        DstRoomIn { _t: PhantomData, buf: room }
     }
 
     /// Its T, for as long as it was lent: the room given up.
@@ -164,18 +164,18 @@ impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoom<T, &'a mut [E]> {
 
 /// T's empty value - its head's Default - and the rest room for it to grow
 /// into.
-impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> Default for DstRoom<T, B>
+impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> Default for DstRoomIn<T, B>
 where
     T::Head: Default + Plain,
 {
     fn default() -> Self {
-        let mut r: Self = DstRoom { _t: PhantomData, buf: zeroed() };
+        let mut r: Self = DstRoomIn { _t: PhantomData, buf: zeroed() };
         r.set_head(T::Head::default());
         r
     }
 }
 
-impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> DstRoom<T, B>
+impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> DstRoomIn<T, B>
 where
     T::Head: Default + Plain,
 {
@@ -188,7 +188,7 @@ where
     }
 }
 
-impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoom<T, B> {
+impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoomIn<T, B> {
     /// Its room moved to @new, zeroed: as much of its storage as fits copied.
     /// The storage, not the T: a T read in parts - a superblock's header,
     /// before the rest - can say it's longer than its room, which is why that's
@@ -200,7 +200,7 @@ impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoom<T, B> {
     }
 }
 
-impl<T: ?Sized, B: Storage> DstRoom<T, B> {
+impl<T: ?Sized, B: Storage> DstRoomIn<T, B> {
     /// Its room, in bytes: the most the T may grow to.
     pub fn capacity(&self) -> usize {
         size_of_val(self.buf.elems())
@@ -233,14 +233,14 @@ impl<T: ?Sized, B: Storage> DstRoom<T, B> {
 
     /// The same room, lent: its elements, holding its T - what's passed on,
     /// as BorrowedCursor::reborrow() passes a cursor on.
-    pub fn reborrow(&mut self) -> DstRoom<T, &mut [B::Elem]> {
-        DstRoom { _t: PhantomData, buf: self.buf.elems_mut() }
+    pub fn reborrow(&mut self) -> DstRoomIn<T, &mut [B::Elem]> {
+        DstRoomIn { _t: PhantomData, buf: self.buf.elems_mut() }
     }
 }
 
-impl<T: ?Sized + SelfSized, B: Storage> DstRoom<T, B> {
+impl<T: ?Sized + SelfSized, B: Storage> DstRoomIn<T, B> {
     const ALIGNED: () = assert!(T::ALIGN <= align_of::<B::Elem>(),
-                                "a DstRoom's storage, less aligned than what it holds");
+                                "a DstRoomIn's storage, less aligned than what it holds");
 
     /// @h written at the front of its storage, the T's head: what it says
     /// the T is.
@@ -253,7 +253,7 @@ impl<T: ?Sized + SelfSized, B: Storage> DstRoom<T, B> {
     }
 }
 
-impl<T: ?Sized + SelfSized, B: Storage> Deref for DstRoom<T, B> {
+impl<T: ?Sized + SelfSized, B: Storage> Deref for DstRoomIn<T, B> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -262,13 +262,13 @@ impl<T: ?Sized + SelfSized, B: Storage> Deref for DstRoom<T, B> {
     }
 }
 
-impl<T: ?Sized + SelfSized, B: Storage> DerefMut for DstRoom<T, B> {
+impl<T: ?Sized + SelfSized, B: Storage> DerefMut for DstRoomIn<T, B> {
     fn deref_mut(&mut self) -> &mut T {
         self.reborrow().into_mut()
     }
 }
 
-/// What holds a T in place, and its room - a DstRoom, or a List's entry in
+/// What holds a T in place, and its room - a DstRoomIn, or a List's entry in
 /// the List's words: what a T that changes its size is edited through.
 pub trait Cursor<T: ?Sized>: DerefMut<Target = T> {
     type Elem: Plain;
@@ -288,12 +288,12 @@ pub trait Cursor<T: ?Sized>: DerefMut<Target = T> {
     fn reborrow(&mut self) -> Self::Reborrow<'_>;
 }
 
-impl<T: ?Sized + SelfSized, B: Storage> Cursor<T> for DstRoom<T, B> {
+impl<T: ?Sized + SelfSized, B: Storage> Cursor<T> for DstRoomIn<T, B> {
     type Elem = B::Elem;
-    type Reborrow<'b> = DstRoom<T, &'b mut [B::Elem]> where Self: 'b;
+    type Reborrow<'b> = DstRoomIn<T, &'b mut [B::Elem]> where Self: 'b;
 
     fn elems(&self) -> &[B::Elem] {
-        DstRoom::elems(self)
+        DstRoomIn::elems(self)
     }
 
     fn grow(&mut self, n: usize) {
@@ -305,34 +305,34 @@ impl<T: ?Sized + SelfSized, B: Storage> Cursor<T> for DstRoom<T, B> {
         &mut self.buf.elems_mut()[len..]
     }
 
-    fn reborrow(&mut self) -> DstRoom<T, &mut [B::Elem]> {
-        DstRoom::reborrow(self)
+    fn reborrow(&mut self) -> DstRoomIn<T, &mut [B::Elem]> {
+        DstRoomIn::reborrow(self)
     }
 }
 
-impl<T: ?Sized, E: Plain + Copy, const N: usize> Clone for DstRoom<T, [E; N]> {
+impl<T: ?Sized, E: Plain + Copy, const N: usize> Clone for DstRoomIn<T, [E; N]> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: ?Sized, E: Plain + Copy, const N: usize> Copy for DstRoom<T, [E; N]> {}
+impl<T: ?Sized, E: Plain + Copy, const N: usize> Copy for DstRoomIn<T, [E; N]> {}
 
 // #[repr(transparent)] over B: zeroed, it's zeroed storage, which holds a T
 // if zeroes are one
-unsafe impl<T: ?Sized + Zeroable, B: Zeroable> Zeroable for DstRoom<T, B> {}
+unsafe impl<T: ?Sized + Zeroable, B: Zeroable> Zeroable for DstRoomIn<T, B> {}
 
 // #[repr(transparent)] over B: None is its None
-unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoom<T, B> {}
+unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoomIn<T, B> {}
 
 /// Any storage as a room holding what it holds: a T any bytes are -
 /// Unvalidated. A Validated T's room is made holding one: init_storage(),
 /// T's empty value; validate(); cut(), last_mut() or reborrow(), of a room
 /// holding one.
-impl<T: ?Sized + AnyBytes, B: Storage> DstRoom<T, B> {
+impl<T: ?Sized + AnyBytes, B: Storage> DstRoomIn<T, B> {
     /// @buf as a room, holding what it holds.
     pub fn from_storage(buf: B) -> Self {
-        DstRoom { _t: PhantomData, buf }
+        DstRoomIn { _t: PhantomData, buf }
     }
 
     /// What it's stored in, to edit: as any bytes are a T.
@@ -341,26 +341,26 @@ impl<T: ?Sized + AnyBytes, B: Storage> DstRoom<T, B> {
     }
 }
 
-impl<T: ?Sized, B: Storage> DstRoom<T, B> {
+impl<T: ?Sized, B: Storage> DstRoomIn<T, B> {
     /// from_storage(), of a T that not any bytes are.
     ///
     /// # Safety
     /// @buf holds a T, in T's state.
     pub unsafe fn from_storage_unchecked(buf: B) -> Self {
-        DstRoom { _t: PhantomData, buf }
+        DstRoomIn { _t: PhantomData, buf }
     }
 }
 
-impl<T: ?Sized + InState, B: Storage> DstRoom<T, B> {
+impl<T: ?Sized + InState, B: Storage> DstRoomIn<T, B> {
     /// The same room, its T Validated: @validate is given its storage, and
     /// returns the Validated T it made of its front - or an error.
     pub fn validate<E>(mut self, validate: impl FnOnce(&mut [B::Elem]) -> Result<&mut T::In<Validated>, E>)
-        -> Result<DstRoom<T::In<Validated>, B>, E>
+        -> Result<DstRoomIn<T::In<Validated>, B>, E>
     {
         let elems = self.buf.elems_mut();
         let front = elems.as_ptr();
         let v = validate(elems)?;
         assert!(core::ptr::addr_eq(v, front), "a room validated as a value that isn't at its front");
-        Ok(DstRoom { _t: PhantomData, buf: self.buf })
+        Ok(DstRoomIn { _t: PhantomData, buf: self.buf })
     }
 }

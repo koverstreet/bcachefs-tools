@@ -23,7 +23,7 @@ use crate::btree::node::keys::Keys;
 use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
 use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
-use crate::data_structures::{dst_room::DstRoom, fast_list::{Listed, Slot}, list::ListLinks};
+use crate::data_structures::{dst_room::DstRoomIn, fast_list::{Listed, Slot}, list::ListLinks};
 use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups};
 use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
@@ -288,7 +288,7 @@ pub struct NodeMeta {
     pub unpack_fn_len: u8,
 }
 
-pub type NodeKey = DstRoom<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
+pub type NodeKey = DstRoomIn<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
 
 /// A node's key, published: stored word by word with the node held for
 /// write, read with it held any way - and peeked at without it.

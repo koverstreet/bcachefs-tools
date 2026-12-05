@@ -6,13 +6,13 @@
 //! Keylist is an InlineVec of u64s: a write op's, in the op until its keys
 //! outgrow it, and an interior update's parent keys, which never do.
 //!
-//! Its words are a List of Validated keys: each built in a room, a DstRoom -
+//! Its words are a List of Validated keys: each built in a room, a DstRoomIn -
 //! at the top, in room reserve() made, by push_with() - which checks what's
 //! appended to it against the room. Its walks are the List's.
 
 use crate::btree::{bkey::{AnyVal, BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::{NoRoom, TransBkey}};
 use crate::format::Bkey;
-use crate::data_structures::{dst_room::{Cursor, DstRoom, Storage}, inline_vec::InlineVec};
+use crate::data_structures::{dst_room::{Cursor, DstRoomIn, Storage}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
 use crate::util::alloc::AllocError;
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, ListElem, SelfSized, Unsized, Validated};
@@ -53,7 +53,7 @@ impl<const N: usize> Keylist<N> {
 
     /// A key built by @f at the top, in @room u64s of what reserve() made,
     /// added. Panics if the room wasn't reserved.
-    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoom<BkeyI, &mut [u64]>) -> R) -> R {
+    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoomIn<BkeyI, &mut [u64]>) -> R) -> R {
         self.0.push_with(room, f)
     }
 
@@ -113,11 +113,11 @@ impl<const N: usize> Keylist<N> {
 
 /// A key built in place, in a room: a keylist's top, a builder's own buffer,
 /// or a key kept in a struct - C's "struct bkey_i key; u64 key_pad[N];", a
-/// DstRoom<BkeyI, [u64; N]>, which zeroed is no key, its u64s 0, short of
+/// DstRoomIn<BkeyI, [u64; N]>, which zeroed is no key, its u64s 0, short of
 /// its own header, until one's written there. What grows it is checked
 /// against the room.
 #[cstruct_macros::incoherent]
-impl<V: ?Sized + Unsized, B: Storage<Elem = u64>> DstRoom<BkeyI<V>, B>
+impl<V: ?Sized + Unsized, B: Storage<Elem = u64>> DstRoomIn<BkeyI<V>, B>
 where
     BkeyI<V>: SelfSized,
 {

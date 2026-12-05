@@ -22,7 +22,7 @@ use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::{BkeyVPtrs, IoFailures, Ptrs};
 use crate::data::write::DevWriteRef;
 use crate::data::write_replicas::{InFlight, Refs};
-use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoom, fifo::FifoRead};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, BkeyType, DataType, Jset, JsetEntryDatetime, JsetEntryRewindLimit,
@@ -68,13 +68,13 @@ use pin_init::{pin_data, pin_init, stack_pin_init, PinInit, Zeroable};
 /// nothing: the two go from j->free_buf to an open entry's buf, side by side;
 /// the buffer into the write as it starts, then its task, and back as it's
 /// done.
-pub type JsetBuf = DstRoom<Jset<Unvalidated>, Box<MappedPages>>;
+pub type JsetBuf = DstRoomIn<Jset<Unvalidated>, Box<MappedPages>>;
 
 #[cstruct_macros::incoherent]
 impl JsetBuf {
     pub fn new(size: u32, gfp: Flags) -> Result<Self, BchError> {
         let pages = MappedPages::new(size as usize, gfp)?;
-        Ok(DstRoom::from_storage(Box::into_unflagged(Box::init_in(init_with(|| pages), Global.with_flags(gfp))?)))
+        Ok(DstRoomIn::from_storage(Box::into_unflagged(Box::init_in(init_with(|| pages), Global.with_flags(gfp))?)))
     }
 
     /// The bio it's written from, split: by clones, which borrow the range.
@@ -201,7 +201,7 @@ pub type BufLocked<T> = LockedBy<T, (), JournalLockAt>;
 pub type BufLockGuard<'a> = ExclusiveGuard<'a, Noio<Mutex>>;
 
 /* A journal entry's extent key: a pointer for each device it's written to */
-pub type JsetExtent = DstRoom<BkeyI, [u64; BKEY_U64S + REPLICAS_MAX as usize]>;
+pub type JsetExtent = DstRoomIn<BkeyI, [u64; BKEY_U64S + REPLICAS_MAX as usize]>;
 
 #[cstruct_macros::incoherent]
 impl JsetExtent {

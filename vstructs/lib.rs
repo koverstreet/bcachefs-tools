@@ -76,7 +76,7 @@
 // no_std comes from the kernel builds' command lines, as fs/mod.rs says.
 // SelfSized is for DSTs alone, by a negative impl for every sized type, which
 // impls for Sized and for SelfSized rely on to not overlap; Plain's impls
-// overlap as a #[marker] trait's. AllocError is allocator_api's; DstRoom
+// overlap as a #[marker] trait's. AllocError is allocator_api's; DstRoomIn
 // takes the filesystem's methods by rustc_attrs (#[incoherent]).
 #![feature(allocator_api, marker_trait_attr, negative_impls, rustc_attrs, with_negative_coherence)]
 #![allow(internal_features)]
@@ -88,7 +88,7 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::convert::Infallible;
 use core::ops::{Deref, DerefMut, Range};
-use crate::dst_room::{DstRoom, Cursor, Storage, VecStorage};
+use crate::dst_room::{DstRoomIn, Cursor, Storage, VecStorage};
 use core::alloc::AllocError;
 
 /// Every byte of every value initialized - no padding, and no variant that
@@ -216,7 +216,7 @@ native_byteorder!(U16: u16, U32: u32, U64: u64, U128: u128, I16: i16, I32: i32, 
 
 /// A struct ending in a DST of ours, its last field - #[derive(SelfSized)]'s,
 /// which says what it is and where: what a room of one reaches it by,
-/// DstRoom::last_mut().
+/// DstRoomIn::last_mut().
 ///
 /// # Safety
 /// Its last field is a Last, at LAST_AT.
@@ -1387,7 +1387,7 @@ fn entry_len<E: Unsized + ?Sized>(b: &[u8], len: usize) -> Result<usize, VStruct
 /// the tail of a Validated container; Unvalidated, each checked against
 /// what's left, an error ending the walk.
 ///
-/// Its words are B's, a DstRoom's Storage: a container's tail's, [u64]; or
+/// Its words are B's, a DstRoomIn's Storage: a container's tail's, [u64]; or
 /// its own, a Vec - a list that grows, its entries what its own methods put
 /// there.
 #[repr(transparent)]
@@ -1679,13 +1679,13 @@ where
 
     /// An entry built by @f at its end, in @room u64s of its capacity, from
     /// E's empty value - its head's Default. Panics if the room isn't there.
-    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoom<E, &mut [u64]>) -> R) -> R {
+    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoomIn<E, &mut [u64]>) -> R) -> R {
         let () = Self::WHOLE_WORDS;
         let at = self.words.elems().len();
         let cap = self.words.capacity();
         let words = self.words.extend_zeroed(room)
             .unwrap_or_else(|| panic!("a List entry built in {room} u64s at {at} of {cap}"));
-        let mut e = DstRoom::<E, _>::init_storage(words);
+        let mut e = DstRoomIn::<E, _>::init_storage(words);
         let r = f(&mut e);
         let len = size_of_val::<E>(&e) / size_of::<u64>();
         self.words.truncate(at + len);

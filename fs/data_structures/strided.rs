@@ -15,7 +15,7 @@
 //! an index is one the owner has, so past the end is a bug, as a slice's.
 
 use core::marker::PhantomData;
-use crate::data_structures::dst_room::DstRoom;
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::util::alloc::{flags, AllocError, Vec};
 use crate::util::projections::View;
 use crate::util::vstructs::{cast_plain_mut, plain_bytes, DstHead, Plain, SelfSized, VStruct};
@@ -152,14 +152,14 @@ impl<T: ?Sized + VStruct> StridedBuf<T> {
 
     /// A T built by @f in a new slot, its room, from T's empty value - its
     /// head's Default.
-    pub fn push_with<R>(&mut self, f: impl FnOnce(&mut DstRoom<T, &mut [u8]>) -> R) -> Result<R, AllocError>
+    pub fn push_with<R>(&mut self, f: impl FnOnce(&mut DstRoomIn<T, &mut [u8]>) -> R) -> Result<R, AllocError>
     where
         T: DstHead<Head: Default + Plain>,
     {
         let () = Self::BYTE_ALIGNED;
         self.bytes.reserve(self.stride)?;
         let slot = self.bytes.extend_zeroed_within_capacity(self.stride).expect("room just reserved");
-        Ok(f(&mut DstRoom::init_storage(slot)))
+        Ok(f(&mut DstRoomIn::init_storage(slot)))
     }
 
     /// A copy of @t in a new slot, zero past it. Panics if it's longer than
