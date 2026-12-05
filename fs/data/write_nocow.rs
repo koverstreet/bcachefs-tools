@@ -15,8 +15,8 @@ use crate::journal::flush_wait::Flush;
 use crate::data_structures::{dst_room::DstRoom, array_vec::ArrayVec};
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{crc_is_encoded, extents_match, Ptrs, PtrsMut};
-use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteFor, WriteKeys, WriteOp, Written,
-    WriteFlags as w};
+use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteState, WriteFor, WriteKeys, WriteOp,
+    Written, WriteFlags as w};
 use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
 use crate::os::{bio::{Bio, BioHead, BioRange}, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
@@ -171,33 +171,33 @@ enum PassEnd {
     Fallback,
 }
 
-/// The write's data - @data, a position in its bio, advanced past what's
-/// done - written in place, as much as its extents allow, in @t: each extent
-/// to write in @extents, its buckets locked, and the keys to convert from
-/// unwritten on @keys - once @convert_unwritten is set, which is then the
-/// whole write's.
-fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>,
-                          extents: &mut NocowExtents<'a>, convert_unwritten: &mut bool) -> Result<PassEnd, BchError>
+/// The write's data - @data, a position in its bio, and @st, advanced past
+/// what's done - written in place, as much as its extents allow, in @t: each
+/// extent to write in @extents, its buckets locked. Once @st's
+/// convert_unwritten is set, each extent's key also goes on @keys, to convert
+/// from unwritten.
+fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &Op, st: &mut WriteState, keys: &mut WriteKeys,
+                          data: &mut BioRange<'a>, extents: &mut NocowExtents<'a>) -> Result<PassEnd, BchError>
 {
     let fs = t.fs();
 
     let snapshot = subvolume::get_snapshot(t, op.subvol)?;
 
-    let i_size = inode_get_i_size(t, spos(0, op.pos.inode, snapshot))?;
+    let i_size = inode_get_i_size(t, spos(0, st.pos.inode, snapshot))?;
 
     if op.new_i_size > i_size {
-        *convert_unwritten = true;
+        st.convert_unwritten = true;
     }
 
-    let mut iter = BtreeIter::new(t, Btree::extents, spos(op.pos.inode, op.pos.offset, snapshot),
+    let mut iter = BtreeIter::new(t, Btree::extents, spos(st.pos.inode, st.pos.offset, snapshot),
                                   BtreeIterFlags::SLOTS | BtreeIterFlags::TRIM);
     loop {
         let sectors = u64::from(data.len() >> 9);
 
         t.relock()?;
 
-        iter.set_pos(spos(op.pos.inode, op.pos.offset, snapshot));
-        let Some(k) = iter.peek_slot_max(t, pos(op.pos.inode, op.pos.offset + sectors))? else {
+        iter.set_pos(spos(st.pos.inode, st.pos.offset, snapshot));
+        let Some(k) = iter.peek_slot_max(t, pos(st.pos.inode, st.pos.offset + sectors))? else {
             return Ok(PassEnd::Fallback);
         };
 
@@ -211,8 +211,8 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
          * truncate). Can't split a nocow bio at a non-aligned
          * point — fall back to COW which allocates new blocks.
          */
-        if k.k.p.offset < op.pos.offset + sectors &&
-           (k.k.p.offset - op.pos.offset) & (u64::from(fs.block_sectors()) - 1) != 0 {
+        if k.k.p.offset < st.pos.offset + sectors &&
+           (k.k.p.offset - st.pos.offset) & (u64::from(fs.block_sectors()) - 1) != 0 {
             return Ok(PassEnd::Fallback);
         }
 
@@ -268,22 +268,22 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
                 }
 
                 if ptr.unwritten() != 0 {
-                    *convert_unwritten = true;
+                    st.convert_unwritten = true;
                 }
             }
         }
 
-        let last = k.k.p.offset >= op.pos.offset + sectors;
+        let last = k.k.p.offset >= st.pos.offset + sectors;
         let bytes = match last {
             true  => data.len(),
-            false => ((k.k.p.offset - op.pos.offset) as u32) << 9,
+            false => ((k.k.p.offset - st.pos.offset) as u32) << 9,
         };
         let range = data.take(bytes);
         data.advance(bytes);
 
-        op.pos.offset += u64::from(bytes >> 9);
+        st.pos.offset += u64::from(bytes >> 9);
 
-        if *convert_unwritten {
+        if st.convert_unwritten {
             keys.push_key(&copy);
         }
 
@@ -303,18 +303,18 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
 /// keys to convert from unwritten on @keys, its sectors and any error on @written.
 /// What waiting it does is resumed @at.
 #[allow(clippy::too_many_arguments)]
-async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, written: &mut Written, src: &mut BioHead,
-                              data: &mut BioRange<'a>, convert_unwritten: &mut bool, at: Resume<'_>)
+async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, st: &mut WriteState, keys: &mut WriteKeys,
+                              written: &mut Written, src: &mut BioHead, data: &mut BioRange<'a>, at: Resume<'_>)
     -> (PassEnd, ReplicaErrs)
 {
     let mut extents = NocowExtents::new();
     let ret = {
         let trans = btree_trans!(fs);
-        trans.lockrestart_do(|t| nocow_write_submit(t, op, keys, data, &mut extents, convert_unwritten))
+        trans.lockrestart_do(|t| nocow_write_submit(t, op, st, keys, data, &mut extents))
     };
     // its transaction gone first: the error's message has one of its own
     let end = ret.unwrap_or_else(|e| {
-        write_op_error(op, None, op.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
+        write_op_error(op, None, st.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
         written.ret = Err(e);
         PassEnd::Last
     });
@@ -334,16 +334,15 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, writte
 }
 
 /// The op written in place, a pass at a time: true - or, where it can't be,
-/// false, for the cow write path to write the rest. @in_caller cleared once
-/// it's waited for IO.
-pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, written: &mut Written, wbio: &mut Bio, of: WriteFor<'_>,
-                                mut flush: Option<&mut Option<Flush<'_>>>, in_caller: &mut bool) -> bool
+/// false, for the cow write path to write the rest, from @st. @st's in_caller
+/// cleared once it's waited for IO.
+pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, st: &mut WriteState, written: &mut Written,
+                                wbio: &mut Bio, of: WriteFor<'_>, mut flush: Option<&mut Option<Flush<'_>>>) -> bool
 {
     if op.has(w::update) {
         return false;
     }
 
-    let mut convert_unwritten = false;
     let mut io_error = false;
     loop {
         /*
@@ -355,21 +354,20 @@ pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, written: &mut Written, wbi
         let mut keys = WriteKeys::new();
         let (end, errs, pos) = {
             let (src, mut data) = wbio.split();
-            let (end, errs) = nocow_write_pass(fs, op, &mut keys, written, src, &mut data, &mut convert_unwritten,
-                                               at).await;
+            let (end, errs) = nocow_write_pass(fs, op, st, &mut keys, written, src, &mut data, at).await;
             (end, errs, data.pos())
         };
         wbio.set_iter(pos);
         errs.mark_unflushed(of);
         io_error |= errs.failed().next().is_some();
         if written.sectors != 0 {
-            *in_caller = false;
+            st.in_caller = false;
         }
 
         // a replica of this pass or one before failed: the write did
         if unlikely(io_error) {
             written.ret = Err(fs.err(Errcode::data_write_io));
-        } else if unlikely(convert_unwritten) {
+        } else if unlikely(st.convert_unwritten) {
             // with the write's last pass, its journal flush
             let flush = flush.as_deref_mut().filter(|_| matches!(end, PassEnd::Last));
             if let Err(e) = nocow_write_convert_unwritten(op, &keys, flush) {

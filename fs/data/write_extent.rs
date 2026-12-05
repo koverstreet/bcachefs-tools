@@ -13,7 +13,7 @@ use crate::data::update::DataUpdateIndex;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src,
     bch_compression_opt};
 use crate::data::ptrs::{crc_is_compressed, extent_crc_append, extent_nonce};
-use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteKeys, WriteOp,
+use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteState, WriteKeys, WriteOp,
     WriteFlags as w};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
@@ -30,17 +30,17 @@ fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
 }
 
-/// The extent's key appended to @keys, at the op's position.
-fn init_append_extent(op: &mut Op, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>, version: Bversion,
-                      crc: ExtentCrcUnpacked) {
+/// The extent's key appended to @keys, at @st's position, advanced past it.
+fn init_append_extent(op: &Op, st: &mut WriteState, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>,
+                      version: Bversion, crc: ExtentCrcUnpacked) {
     /*
      * The key covers the crc's live data, not all of it: an extent that won't
      * decompress is written as is, untrimmed - its crc's offset and
      * uncompressed size still those of the whole extent it was cut from:
      */
-    op.pos.offset += u64::from(crc.live_size);
+    st.pos.offset += u64::from(crc.live_size);
 
-    let (pos, cached) = (op.pos, op.has(w::cached));
+    let (pos, cached) = (st.pos, op.has(w::cached));
     keys.push_with(BKEY_EXTENT_U64s_MAX, |e| {
         e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, bversion: version,
                             ..Bkey::new() };
@@ -111,23 +111,23 @@ fn write_bio_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u32, short
     ExtentBio::Bounce(bounce)
 }
 
-fn write_rechecksum(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, mut new_csum_type: CsumType)
+fn write_rechecksum(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_>, mut new_csum_type: CsumType)
     -> Result<(), BchError>
 {
     let mut new_crc = ExtentCrcUnpacked::default();
 
     /* bch2_rechecksum_bio() can't encrypt or decrypt data: */
 
-    if op.crc.csum_type.get().is_encryption() != new_csum_type.is_encryption() {
-        new_csum_type = op.crc.csum_type.get();
+    if st.crc.csum_type.get().is_encryption() != new_csum_type.is_encryption() {
+        new_csum_type = st.crc.csum_type.get();
     }
 
-    fs.rechecksum_bio(*data, op.version, op.crc, None, Some(&mut new_crc),
-                      op.crc.offset.into(), op.crc.live_size, new_csum_type)?;
+    fs.rechecksum_bio(*data, op.version, st.crc, None, Some(&mut new_crc),
+                      st.crc.offset.into(), st.crc.live_size, new_csum_type)?;
 
-    data.advance(u32::from(op.crc.offset) << 9);
-    *data = data.take(op.crc.live_size << 9);
-    op.crc = new_crc;
+    data.advance(u32::from(st.crc.offset) << 9);
+    *data = data.take(st.crc.live_size << 9);
+    st.crc = new_crc;
     Ok(())
 }
 
@@ -138,21 +138,22 @@ fn write_rechecksum(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, mut new_csum_
  * why it lives here - the decode is a write-path concern, and compress.c owns
  * the primitives it's built from.
  *
- * @bio and @op->crc are untouched unless this returns 0, so a caller that can't
+ * @bio and @st.crc are untouched unless this returns 0, so a caller that can't
  * use the plaintext still has the extent exactly as it arrived.
  */
-fn write_op_decode(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>)
+fn write_op_decode(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_>,
+                   update: Option<&DataUpdateIndex>)
     -> Result<(), BchError>
 {
-    let crc = op.crc;
+    let crc = st.crc;
     let dst_len = (crc.uncompressed_size as usize) << 9;
 
     assert!(data.len() == crc.compressed_size << 9, "decoding a bio that isn't its extent");
 
     if crc.uncompressed_size << 9 > fs.opts().encoded_extent_max.get() {
-        write_op_error(op, update, op.pos.offset, format_args!("extent too big to decompress ({} > {})",
-                                                               crc.uncompressed_size << 9,
-                                                               fs.opts().encoded_extent_max.get()));
+        write_op_error(op, update, st.pos.offset, format_args!("extent too big to decompress ({} > {})",
+                                                                crc.uncompressed_size << 9,
+                                                                fs.opts().encoded_extent_max.get()));
         return decompress_err(fs, Err(fs.err(Errcode::decompress_exceeded_max_encoded_extent)));
     }
 
@@ -181,7 +182,7 @@ fn write_op_decode(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update: Option
         // nothing was read: there's nothing to copy
         Err(_) if fs.opts().no_data_io.get() != 0 => None,
         Err(e) => {
-            write_op_error(op, update, op.pos.offset, format_args!("{e}"));
+            write_op_error(op, update, st.pos.offset, format_args!("{e}"));
             return decompress_err(fs, Err(e));
         }
     };
@@ -194,7 +195,7 @@ fn write_op_decode(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update: Option
         data.copy_from_volatile(decoded.sub(offset..offset + ((crc.live_size as usize) << 9)));
     }
 
-    let crc = &mut op.crc;
+    let crc = &mut st.crc;
     crc.csum_type.set(CsumType::none);
     crc.compression_type.set(CompressionType::none);
     crc.compressed_size   = crc.live_size;
@@ -204,35 +205,36 @@ fn write_op_decode(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update: Option
     Ok(())
 }
 
-fn csum_err(op: &Op, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
+fn csum_err(op: &Op, st: &WriteState, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
     let fs = op.fs();
-    let ty = op.crc.csum_type.get();
+    let ty = st.crc.csum_type.get();
     let ty_name: &dyn core::fmt::Display = if ty.0 < CsumType::NR { &ty } else { &"(unknown)" };
-    write_op_error(op, update, op.pos.offset, format_args!(
+    write_op_error(op, update, st.pos.offset, format_args!(
         "error verifying existing checksum while moving existing data (memory corruption?)\n  \
          expected {:0x}:{:0x} got {:0x}:{:0x} type {}",
-        op.crc.csum.hi.get(), op.crc.csum.lo.get(), csum.hi.get(), csum.lo.get(), ty_name));
+        st.crc.csum.hi.get(), st.crc.csum.lo.get(), csum.hi.get(), csum.lo.get(), ty_name));
     fs.err(Errcode::data_write_csum)
 }
 
 #[inline(never)]
-fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>,
+fn write_prep_encoded_data(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_>,
+                           update: Option<&DataUpdateIndex>,
                            wp: &LockedWritePoint<'_>)
     -> Result<(), BchError>
 {
 
-    assert!(data.len() >> 9 == op.crc.compressed_size, "an encoded write's bio isn't its extent");
+    assert!(data.len() >> 9 == st.crc.compressed_size, "an encoded write's bio isn't its extent");
 
     /* Can we just write the entire extent as is? */
-    if op.crc.uncompressed_size == op.crc.live_size &&
-       op.crc.uncompressed_size <= fs.opts().encoded_extent_max.get() >> 9 &&
-       op.crc.compressed_size <= wp.sectors_free() &&
-       op.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() &&
-       (op.crc.compression_type == bch_compression_opt::to_type(op.compression(), fs) ||
+    if st.crc.uncompressed_size == st.crc.live_size &&
+       st.crc.uncompressed_size <= fs.opts().encoded_extent_max.get() >> 9 &&
+       st.crc.compressed_size <= wp.sectors_free() &&
+       st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() &&
+       (st.crc.compression_type == bch_compression_opt::to_type(op.compression(), fs) ||
         op.bits.incompressible() != 0) {
-        if op.crc.csum_type != op.bits.csum_type() {
-            if !crc_is_compressed(&op.crc) {
-                write_rechecksum(fs, op, data, op.bits.csum_type())?;
+        if st.crc.csum_type != op.bits.csum_type() {
+            if !crc_is_compressed(&st.crc) {
+                write_rechecksum(fs, op, st, data, op.bits.csum_type())?;
             } else {
                 /*
                  * bch2_rechecksum_bio() works in uncompressed
@@ -249,7 +251,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
                  * and unencrypted checksum types, per the
                  * encryption check above:
                  */
-                debug_assert!(op.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption());
+                debug_assert!(st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption());
 
                 /*
                  * Calculate the new checksum first, then
@@ -257,16 +259,16 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
                  * caught on read, instead of being blessed
                  * with a fresh valid checksum:
                  */
-                let nonce = extent_nonce(op.version, &op.crc);
+                let nonce = extent_nonce(op.version, &st.crc);
                 let new_csum = fs.checksum_range(op.bits.csum_type(), nonce, *data);
 
-                let csum = fs.checksum_range(op.crc.csum_type.get(), nonce, *data);
-                if csum_differs(op.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
-                    return Err(csum_err(op, update, csum));
+                let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
+                if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
+                    return Err(csum_err(op, st, update, csum));
                 }
 
-                op.crc.csum_type.set(op.bits.csum_type());
-                op.crc.csum = new_csum;
+                st.crc.csum_type.set(op.bits.csum_type());
+                st.crc.csum = new_csum;
             }
         }
 
@@ -277,22 +279,22 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
      * If the data is compressed and we couldn't write the entire extent as
      * is, we have to decompress it:
      */
-    if crc_is_compressed(&op.crc) {
+    if crc_is_compressed(&st.crc) {
         /* Last point we can still verify checksum: */
-        let nonce = extent_nonce(op.version, &op.crc);
-        let csum = fs.checksum_range(op.crc.csum_type.get(), nonce, *data);
-        if csum_differs(op.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
-            return Err(csum_err(op, update, csum));
+        let nonce = extent_nonce(op.version, &st.crc);
+        let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
+        if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
+            return Err(csum_err(op, st, update, csum));
         }
 
         /*
          * Decryption happens inside bch2_write_op_decode(), on
-         * its own copy - @bio and @op->crc are left exactly as they are
+         * its own copy - @bio and @st.crc are left exactly as they are
          * until the decompressed data is ready to go back. So if the
          * data won't decompress there is nothing to undo, and writing
          * the extent as we found it is still on the table:
          */
-        if let Err(e) = write_op_decode(fs, op, data, update) {
+        if let Err(e) = write_op_decode(fs, op, st, data, update) {
             if !e.matches(Errcode::decompress) {
                 return Err(e);
             }
@@ -301,7 +303,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
              * Nothing will ever decompress this. Preserve what we
              * have rather than failing the write: the extent goes
              * out byte-for-byte as it came in, still encrypted,
-             * still compressed, @op->crc still describing it.
+             * still compressed, @st.crc still describing it.
              *
              * A compressed extent can't be split, so this needs a
              * write point with room for the whole thing. If we
@@ -310,7 +312,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
              * only ever happens here, so healthy compressed data
              * never pays the fragmentation for it.
              */
-            if op.crc.compressed_size > wp.sectors_free() {
+            if st.crc.compressed_size > wp.sectors_free() {
                 return Err(fs.err(Errcode::data_write_need_fresh_buckets));
             }
 
@@ -327,25 +329,25 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
      * If the data is checksummed and we're only writing a subset,
      * rechecksum and adjust bio to point to currently live data:
      */
-    if op.crc.live_size != op.crc.uncompressed_size || op.crc.csum_type != op.bits.csum_type() {
-        write_rechecksum(fs, op, data, op.bits.csum_type())?;
+    if st.crc.live_size != st.crc.uncompressed_size || st.crc.csum_type != op.bits.csum_type() {
+        write_rechecksum(fs, op, st, data, op.bits.csum_type())?;
     }
 
     /*
      * If we want to compress the data, it has to be decrypted:
      */
-    if op.crc.csum_type.get().is_encryption() &&
-       (op.compression() != 0 || op.crc.csum_type != op.bits.csum_type()) {
-        let nonce = extent_nonce(op.version, &op.crc);
-        let csum = fs.checksum_range(op.crc.csum_type.get(), nonce, *data);
-        if csum_differs(op.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
-            return Err(csum_err(op, update, csum));
+    if st.crc.csum_type.get().is_encryption() &&
+       (op.compression() != 0 || st.crc.csum_type != op.bits.csum_type()) {
+        let nonce = extent_nonce(op.version, &st.crc);
+        let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
+        if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
+            return Err(csum_err(op, st, update, csum));
         }
 
         fs.encrypt_range(nonce, *data)?;
 
-        op.crc.csum_type.set(CsumType::none);
-        op.crc.csum = Csum::default();
+        st.crc.csum_type.set(CsumType::none);
+        st.crc.csum = Csum::default();
     }
 
     Ok(())
@@ -360,14 +362,15 @@ pub(crate) struct Extent<'a> {
     pub reserved: bool,
 }
 
-/// The next of @op's data - @data, a position in its bio, advanced past it -
-/// written out at @wp: its extents' keys appended to @keys, and what to
+/// The next of @op's data - @data, a position in its bio, advanced past it,
+/// and @st with it - written out at @wp: its extents' keys appended to @keys, and what to
 /// submit - a bio of its own made with @opf - or an error, and no keys
 /// appended.
 // not inlined: next_extent() allocates, through the allocator, under its frame
 #[inline(never)]
-pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>, opf: u32,
-                               update: Option<&DataUpdateIndex>, wp: &mut LockedWritePoint<'_>)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_extent<'a>(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut WriteKeys, data: &mut BioRange<'a>,
+                               opf: u32, update: Option<&DataUpdateIndex>, wp: &mut LockedWritePoint<'_>)
     -> Result<Extent<'a>, BchError>
 {
     /* a bio of its own - bounced, or the stripe's - or none: written in place */
@@ -385,7 +388,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
     let ec_buf = wp.ec_buf();
 
     if unlikely(op.has(w::data_encoded)) {
-        match write_prep_encoded_data(fs, op, data, update, wp) {
+        match write_prep_encoded_data(fs, op, st, data, update, wp) {
             Err(e) if e.matches(Errcode::write_encoded_as_is) => {
                 let all = *data;
                 data.advance(all.len());
@@ -396,7 +399,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 } else {
                     ExtentData::InPlace(all)
                 };
-                init_append_extent(op, keys, wp, op.version, op.crc);
+                init_append_extent(op, st, keys, wp, op.version, st.crc);
                 let reserved = reserved(&extent, &short);
                 return Ok(Extent { data: extent, end: Some(Ok(())), reserved });
             }
@@ -439,7 +442,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
             }
 
             assert!(!(op.compression() != 0 && op.has(w::data_encoded) &&
-                      op.crc.csum_type.get().is_encryption()), "compressing data still encrypted");
+                      st.crc.csum_type.get().is_encryption()), "compressing data still encrypted");
             assert!(!(op.compression() != 0 && !bounce), "compressing without bouncing");
 
             crc.compression_type.set(if op.bits.incompressible() != 0 {
@@ -448,7 +451,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 let (mut d, mut s) = (0usize, 0usize);
                 let dst_r = out.expect("compressing into a bio of its own");
                 let t = bio_compress(fs, dst_r, &mut d, *data, &mut s, op.compression().into(),
-                                     op.pos, !op.has(w::pages_stable));
+                                     st.pos, !op.has(w::pages_stable));
                 (dst_len, src_len) = (d as u32, s as u32);
                 t
             } else {
@@ -476,14 +479,14 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 if version == Bversion::default() {
                     version.lo = (fs.key_version.fetch_add(1, core::sync::atomic::Ordering::SeqCst) + 1) as u64;
                 } else {
-                    crc.nonce = op.nonce;
-                    op.nonce += (src_len >> 9) as u16;
+                    crc.nonce = st.nonce;
+                    st.nonce += (src_len >> 9) as u16;
                 }
             }
 
             if op.has(w::data_encoded) &&
                !crc_is_compressed(&crc) &&
-               op.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() {
+               st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() {
                 let compression_type = crc.compression_type;
                 let nonce = crc.nonce;
                 /*
@@ -498,10 +501,10 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                  * data can't be modified (by userspace) while it's in
                  * flight.
                  */
-                let old = op.crc;
+                let old = st.crc;
                 let csum_type = op.bits.csum_type();
                 fs.rechecksum_bio(*data, version, old,
-                                  Some(&mut crc), Some(&mut op.crc),
+                                  Some(&mut crc), Some(&mut st.crc),
                                   src_len >> 9,
                                   (src_size >> 9) - (src_len >> 9),
                                   csum_type)?;
@@ -514,9 +517,9 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 crc.nonce = nonce;
             } else {
                 if op.has(w::data_encoded) {
-                    let old = op.crc;
+                    let old = st.crc;
                     fs.rechecksum_bio(*data, version, old,
-                                      None, Some(&mut op.crc),
+                                      None, Some(&mut st.crc),
                                       src_len >> 9,
                                       (src_size >> 9) - (src_len >> 9),
                                       old.csum_type.get())?;
@@ -536,7 +539,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 crc.csum_type.set(csum_type);
             }
 
-            init_append_extent(op, keys, wp, version, crc);
+            init_append_extent(op, st, keys, wp, version, crc);
 
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
             if write_corrupt_ratio != 0 && crate::os::kernel::random_u64_below(write_corrupt_ratio.into()) == 0 {

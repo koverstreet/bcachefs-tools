@@ -448,16 +448,17 @@ impl DataUpdate {
     /// keylist isn't needed in the frame every update's setup runs in.
     #[cold]
     #[inline(never)]
-    fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &mut WriteOp)
+    fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &WriteOp)
         -> Result<(), BchError>
     {
         let fs = trans.fs();
 
+        let mut pos = op.pos;
         let end = BkeySC::from(index.k.as_ref()).k.p;
-        while op.pos < end {
+        while pos < end {
             let ours = BkeySC::from(index.k.as_ref());
             if !trans.lockrestart_do(|t| {
-                let mut iter = BtreeIter::new(t, index.btree_id, op.pos, BtreeIterFlags::SLOTS);
+                let mut iter = BtreeIter::new(t, index.btree_id, pos, BtreeIterFlags::SLOTS);
                 let k = iter.peek_slot(t)?.expect("a slot always has a key");
                 Ok(crate::data::ptrs::extents_match(fs, k, ours))
             })? {
@@ -491,11 +492,10 @@ impl DataUpdate {
             };
             let (mut keys, mut buckets) = (WriteKeys::new(), OpenBuckets::default());
             keys.reserve(BKEY_EXTENT_U64s_MAX)?;
-            let pos = op.pos;
             let sectors = keys.push_with(BKEY_EXTENT_U64s_MAX, |k| {
                 wp.unwritten_extent(k, pos, (end.offset - pos.offset) as u32, &mut buckets)
             });
-            op.pos.offset += u64::from(sectors);
+            pos.offset += u64::from(sectors);
 
             let r = crate::data::update_index::index_update(trans, op, &mut keys, index);
             buckets.into_iter().for_each(|i| i.put(fs));

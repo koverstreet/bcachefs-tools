@@ -1149,6 +1149,32 @@ fn write_io_error_keys(op: &Op, keys: &mut WriteKeys, failed: &IoFailures, updat
     ret
 }
 
+/// What a write keeps track of as it goes. pos, crc and nonce start as copies
+/// of its op's: pos is where the next extent starts. For an encoded write, crc
+/// describes the data in the buffer right now, and nonce is the next encrypted
+/// extent's.
+pub(crate) struct WriteState {
+    pub(crate) pos:   Bpos,
+    pub(crate) crc:   ExtentCrcUnpacked,
+    pub(crate) nonce: u16,
+
+    /*
+     * Sync or no?
+     *
+     * If we're running asynchronously, wne may still want to block
+     * synchronously here if we weren't able to submit all of the IO at
+     * once, as that signals backpressure to the caller.
+     */
+    /* in its caller's context, where it may block, till it first waits for IO */
+    pub(crate) in_caller:         bool,
+    /* its last wait on the allocator ran out allocator_stuck_timeout: blocked again, it's reported */
+    stuck:                        bool,
+    /* fresh buckets for an extent that wouldn't decompress: once only */
+    retried_for_encoded:          bool,
+    /* nocow: from here on, its extents' keys are converted from unwritten */
+    pub(crate) convert_unwritten: bool,
+}
+
 /// A batch of a write: its extents' keys, for its index update, the open
 /// buckets they're in, and the write point it last allocated from.
 struct Batch<'f> {
@@ -1256,38 +1282,21 @@ enum Next<'a> {
     End(BatchEnd),
 }
 
-/// How a write uses the allocator, across its batches.
-struct WriteAlloc {
-    /*
-     * Sync or no?
-     *
-     * If we're running asynchronously, wne may still want to block
-     * synchronously here if we weren't able to submit all of the IO at
-     * once, as that signals backpressure to the caller.
-     */
-    /* in its caller's context, where it may block, till it first waits for IO */
-    in_caller:           bool,
-    /* its last wait on the allocator ran out allocator_stuck_timeout: blocked again, it's reported */
-    stuck:               bool,
-    /* fresh buckets for an extent that wouldn't decompress: once only */
-    retried_for_encoded: bool,
-}
-
 /// The batch's next extent, its sectors allocated - its key and open buckets
 /// on @batch - and its data written out of @data. Out of line and not async:
 /// its transaction and memalloc scope go before its replicas are waited on.
-fn next_extent<'s, 'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: &mut WriteAlloc, data: &mut BioRange<'s>, opf: u32,
-                   update: Option<&DataUpdateIndex>) -> Next<'s> {
+fn next_extent<'s, 'f>(fs: &'f Fs, op: &Op, st: &mut WriteState, batch: &mut Batch<'f>,
+                       data: &mut BioRange<'s>, opf: u32, update: Option<&DataUpdateIndex>) -> Next<'s> {
     let Batch { keys, buckets, wp } = batch;
-    let WriteAlloc { in_caller, stuck, ref mut retried_for_encoded } = *alloc;
+    let (in_caller, stuck) = (st.in_caller, st.stuck);
     let _noio = MemallocFlags::noio();
     let trans = btree_trans!(fs);
     let io_in_flight = !buckets.is_empty();
     let mut blocked = None;
-    let failed = |op: &Op, e: BchError| {
+    let failed = |st: &WriteState, e: BchError| {
         /* Extra info on errors from the allocator: */
         if update.is_none() {
-            write_op_error(op, None, op.pos.offset, format_args!("write next_extent(): {e}"));
+            write_op_error(op, None, st.pos.offset, format_args!("write next_extent(): {e}"));
         }
         Next::End(BatchEnd::Last(Err(e)))
     };
@@ -1342,11 +1351,11 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: &m
         Ok(l) => l,
         Err(_) if io_in_flight => return Next::End(BatchEnd::More(None)),
         Err(e) if e.matches(Errcode::operation_blocked) => return Next::End(BatchEnd::More(blocked)),
-        Err(e) => return failed(op, e),
+        Err(e) => return failed(st, e),
     };
 
     l.open_buckets_get(buckets);
-    let ret = write_extent(fs, op, keys, data, opf, update, &mut l);
+    let ret = write_extent(fs, op, st, keys, data, opf, update, &mut l);
 
     /*
      * The extent wouldn't decompress, so it has to go out as it came
@@ -1361,16 +1370,16 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: &m
      * fails, which is what happened before any of this.
      */
     if unlikely(ret.as_ref().is_err_and(|e| e.matches(Errcode::data_write_need_fresh_buckets))) &&
-       !*retried_for_encoded {
-        *retried_for_encoded = true;
-        l.retire_short(op.crc.compressed_size);
+       !st.retried_for_encoded {
+        st.retried_for_encoded = true;
+        l.retire_short(st.crc.compressed_size);
         return Next::Again;
     }
 
     *wp = Some(l.done());
     match ret {
         Ok(e)  => Next::Extent(e),
-        Err(e) => failed(op, e),
+        Err(e) => failed(st, e),
     }
 }
 
@@ -1396,10 +1405,11 @@ fn write_opf(op: &Op) -> u32 {
 }
 
 /// @batch's extents - as many as its open buckets and keylist take -
-/// allocated and written out from @bio, advanced past them, and their IO
-/// waited on, its failures returned.
-async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: &mut WriteAlloc, bio: &mut Bio,
-                     update: Option<&DataUpdateIndex>, at: Resume<'_>) -> (BatchEnd, ReplicaErrs) {
+/// allocated and written out from @bio, advanced past them as @st is, and
+/// their IO waited on, its failures returned.
+async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, st: &mut WriteState, batch: &mut Batch<'f>, bio: &mut Bio,
+                         update: Option<&DataUpdateIndex>, at: Resume<'_>) -> (BatchEnd, ReplicaErrs)
+{
     // the split of @bio, and what's in flight borrowing it, gone before its
     // position's set
     let (end, errs, pos) = {
@@ -1417,7 +1427,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: 
             }
 
             let nr_keys = batch.keys.iter().count();
-            let next = next_extent(fs, op, batch, alloc, &mut data, opf, update);
+            let next = next_extent(fs, op, st, batch, &mut data, opf, update);
             let Extent { data: written, end, reserved } = match next {
                 Next::Extent(e) => e,
                 Next::Again => continue,
@@ -1447,7 +1457,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: 
         /* failed before finding a write point: nothing submitted, nothing to wait for */
         let errs = match batch.wp {
             Some(wp) => {
-                alloc.in_caller = false;
+                st.in_caller = false;
                 io.wait(Resume::run_queue(wp.index_updates())).await
             }
             None => ReplicaErrs::default(),
@@ -1458,10 +1468,11 @@ async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: 
     (end, errs)
 }
 
-/// @data_len of @data written into a key, inline, on @keys: its caller's to
-/// index.
-fn write_data_inline(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data: BioRange<'_>, data_len: u32) -> Result<(), BchError> {
-
+/// @data_len of @data written into a key, inline, on @keys, at @st's position
+/// and advancing it: its caller's to index.
+fn write_data_inline(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut WriteKeys, data: BioRange<'_>, data_len: u32)
+    -> Result<(), BchError>
+{
     fs.check_set_feature(SbFeature::inline_data);
 
     // with a checksum of its own, if the filesystem may have them
@@ -1473,7 +1484,7 @@ fn write_data_inline(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data: BioRange<
     };
 
     let sectors = data.len() >> 9;
-    let p = Bpos { offset: op.pos.offset + u64::from(sectors), ..op.pos };
+    let p = Bpos { offset: st.pos.offset + u64::from(sectors), ..st.pos };
     let k = Bkey { type_: ty.0 as u8, p, size: sectors, bversion: op.version, ..Bkey::new() };
 
     let len = data_len as usize;
@@ -1481,7 +1492,7 @@ fn write_data_inline(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data: BioRange<
     let val_u64s = (k.key_type().min_val_size() + len).div_ceil(8);
     let room = crate::btree::bkey::BKEY_U64S + val_u64s;
     keys.reserve(room)?;
-    op.pos = p;
+    st.pos = p;
 
     keys.push_with(room, |id| {
         id.k = k;
@@ -1618,12 +1629,15 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
     let data_len = u64::from(len).min(op.new_i_size.wrapping_sub(op.pos.offset << 9));
     let inline = fs.opts().inline_data.get() != 0 && data_len <= u64::from((fs.block_bytes() / 2).min(1024));
 
-    let mut alloc = WriteAlloc { in_caller: true, stuck: false, retried_for_encoded: false };
+    let mut st = WriteState {
+        pos: op.pos, crc: op.crc, nonce: op.nonce,
+        in_caller: true, stuck: false, retried_for_encoded: false, convert_unwritten: false,
+    };
     let mut written = Written { ret: Ok(()), sectors: 0, i_sectors_delta: 0, inline };
 
     'write: {
         if !inline && unlikely(op.opts.nocow != 0 && fs.opts().nocow_enabled.get() != 0) &&
-           nocow_write(fs, op, &mut written, bio, of, Some(&mut flush), &mut alloc.in_caller).await {
+           nocow_write(fs, op, &mut st, &mut written, bio, of, Some(&mut flush)).await {
             break 'write;
         }
 
@@ -1633,10 +1647,10 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
             let (end, errs) = match inline {
                 // its data in its one key: a batch of no IO, the write's last
                 true  => {
-                    let ret = write_data_inline(fs, op, &mut batch.keys, bio.range(), data_len as u32);
+                    let ret = write_data_inline(fs, op, &mut st, &mut batch.keys, bio.range(), data_len as u32);
                     (BatchEnd::Last(ret), ReplicaErrs::default())
                 }
-                false => write_batch(fs, op, &mut batch, &mut alloc, bio, update, at).await,
+                false => write_batch(fs, op, &mut st, &mut batch, bio, update, at).await,
             };
             errs.mark_unflushed(of);
 
@@ -1662,7 +1676,7 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
                 break 'write;
             }
 
-            alloc.stuck = match blocked {
+            st.stuck = match blocked {
                 Some((on, seen)) => match on.wait_async(fs, seen, at).await {
                     Ok(stuck) => stuck,
                     Err(e) => {
