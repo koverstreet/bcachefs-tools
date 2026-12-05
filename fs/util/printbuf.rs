@@ -165,9 +165,10 @@ impl Printbuf {
      * spaces.
      */
     pub fn indent_add_nextline(&mut self, spaces: u32) {
-        let spaces = if warn_on_once!(self.indent.checked_add(spaces).is_none()) { 0 } else { spaces };
-
-        self.indent += spaces;
+        match self.indent.checked_add(spaces) {
+            Some(indent) => self.indent = indent,
+            None         => { warn_on_once!(true); }
+        }
     }
 
     /*

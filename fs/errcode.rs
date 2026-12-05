@@ -1330,8 +1330,8 @@ pub fn err_ptr<T>(e: BchError) -> *mut T {
 /// PTR_ERR() of what err_ptr() made: the error, with no site, or None for a
 /// pointer.
 pub fn ptr_err<T>(p: *const T) -> Option<BchError> {
-    let ret = p.addr() as isize;
-    if (-4095..0).contains(&ret) { BchError::opt_from_bits(-ret as u16) } else { None }
+    let errno = p.addr().wrapping_neg();
+    if (1..4096).contains(&errno) { BchError::opt_from_bits(errno as u16) } else { None }
 }
 
 #[cfg(test)]
