@@ -1405,8 +1405,9 @@ async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: 
                 break BatchEnd::More(None);
             }
 
+            let nr_keys = batch.keys.iter().count();
             let next = next_extent(fs, op, batch, alloc, &mut data, opf, update);
-            let Extent { data: written, end, reserved, devs } = match next {
+            let Extent { data: written, end, reserved } = match next {
                 Next::Extent(e) => e,
                 Next::Again => continue,
                 Next::End(end) => break end,
@@ -1419,7 +1420,9 @@ async fn write_batch<'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: 
                     slot.insert(b).bio_mut().split()
                 }
             };
-            io.submit_devs::<DevWriteRefKind>(src, range, opf, DataType::user, devs, Refs::Get, at).await;
+            // its first key: where its pointers point is where the extent's data starts
+            let k = batch.keys.iter().nth(nr_keys).expect("an extent with no key");
+            io.submit::<DevWriteRefKind>(src, range, opf, DataType::user, k, Refs::Get, at).await;
 
             if let Some(ret) = end {
                 break BatchEnd::Last(ret);

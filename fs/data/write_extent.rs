@@ -15,7 +15,6 @@ use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompre
 use crate::data::ptrs::{crc_is_compressed, extent_crc_append, extent_nonce};
 use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteKeys, WriteOp,
     WriteFlags as w};
-use crate::data::write_replicas::{key_devs, WriteDevs};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::util::errno::Errno;
@@ -31,10 +30,9 @@ fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
 }
 
-/// The extent's key appended to @keys, at the op's position: its devices,
-/// what its data is written to.
-fn init_append_extent(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>, version: Bversion,
-                      crc: ExtentCrcUnpacked) -> WriteDevs {
+/// The extent's key appended to @keys, at the op's position.
+fn init_append_extent(op: &mut Op, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>, version: Bversion,
+                      crc: ExtentCrcUnpacked) {
     /*
      * The key covers the crc's live data, not all of it: an extent that won't
      * decompress is written as is, untrimmed - its crc's offset and
@@ -53,7 +51,6 @@ fn init_append_extent(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, wp: &mut Locke
         }
 
         wp.append_ptrs(e, crc.compressed_size, cached);
-        key_devs(fs, e)
     })
 }
 
@@ -361,9 +358,6 @@ pub(crate) struct Extent<'a> {
     /// Its memory is - or may be - a mempool's reserve: the write mustn't
     /// ask for more till it's freed
     pub reserved: bool,
-    /// Its first key's devices: all of it is written to them, each key's
-    /// pointers the next of the same buckets
-    pub devs:     WriteDevs,
 }
 
 /// The next of @op's data - @data, a position in its bio, advanced past it -
@@ -404,9 +398,9 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 } else {
                     ExtentData::InPlace(all)
                 };
-                let devs = init_append_extent(fs, op, keys, wp, op.version, op.crc);
+                init_append_extent(op, keys, wp, op.version, op.crc);
                 let reserved = reserved(&extent, &short);
-                return Ok(Extent { data: extent, end: Some(Ok(())), reserved, devs });
+                return Ok(Extent { data: extent, end: Some(Ok(())), reserved });
             }
             Err(e) => return Err(e),
             Ok(()) => {}
@@ -429,7 +423,6 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
     let bounce = dst.is_some();
     let start = *data;
     let mut out = dst.as_ref().map(|d| d.bio().range());
-    let mut devs = None;
 
     let ret = (|| -> Result<(), BchError> {
         loop {
@@ -545,8 +538,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 crc.csum_type.set(csum_type);
             }
 
-            let d = init_append_extent(fs, op, keys, wp, version, crc);
-            devs.get_or_insert(d);
+            init_append_extent(op, keys, wp, version, crc);
 
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
             if write_corrupt_ratio != 0 && crate::os::kernel::random_u64_below(write_corrupt_ratio.into()) == 0 {
@@ -588,6 +580,5 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
         }
     };
     let reserved = reserved(&extent, &short);
-    let devs = devs.expect("a write with no key");
-    Ok(Extent { data: extent, end, reserved, devs })
+    Ok(Extent { data: extent, end, reserved })
 }
