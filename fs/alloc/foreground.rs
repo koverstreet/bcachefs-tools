@@ -83,7 +83,6 @@ use crate::opts::data_type_str;
 use crate::os::kernel::{jiffies, time_after, unlikely, HZ};
 use crate::sb::members::data_types_to_text;
 use crate::sb::members_format::MEMBERS_MAX;
-use crate::util::alloc::init_at;
 use crate::util::futex::EventCount;
 use crate::util::hash::{hash_64, Fold};
 use crate::util::place::Contained;
@@ -97,7 +96,7 @@ use crate::{new_lock, percpu_field, published};
 use cstruct_macros::{bch_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, NonZeroPlain,
     NonZeroWord, TypeInfo};
 use nestify::nest;
-use pin_init::pin_data;
+use pin_init::{init, pin_data};
 
 /// How deep into the reserves an allocation - or a commit, its flags word's low
 /// bits - may dip. Usually unset: 0, stripe, is normal for the ENOSPC gate.
@@ -383,7 +382,8 @@ pub enum AllocBtreeBitmap {
 }
 
 /// How an allocation that can't be had now waits for one that can.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, MaybeZeroable)]
+#[repr(u8)]
 pub enum AllocWait {
     /// It doesn't: it fails.
     Never,
@@ -434,6 +434,7 @@ impl Blocked {
 }
 
 nest! {
+    #[derive(MaybeZeroable)]
     pub struct alloc_request<'r, 'f> {
         pub wait: AllocWait,
         pub wake_all_counter_snapshot: u32,
@@ -493,7 +494,7 @@ nest! {
 
         pub btree_bitmap: AllocBtreeBitmap,
 
-        #>[derive(Clone, Copy, Default)]
+        #>[derive(Clone, Copy, Default, MaybeZeroable)]
         pub counters: pub struct AllocRequestCounters {
             pub buckets_seen: u64,
             pub skipped_open: u64,
@@ -1044,31 +1045,26 @@ impl<'a, 't> TransAttempt<'a, 't> {
 }
 
 impl<'r, 'f> alloc_request<'r, 'f> {
-    /// alloc_request_get()'s: zeroed, but for what it's given, and its trace.
+    /// alloc_request_get()'s: zeroed, but for what it's given.
     #[allow(clippy::too_many_arguments)]
     fn new(fs: &Fs, target: u32, erasure_code: bool, devs_have: Option<&'r DevsList>, nr_replicas: u32,
            ec_replicas: u32, watermark: Watermark, flags: WriteFlags,
            wait: AllocWait)
         -> impl ::pin_init::Init<Self, Infallible>
     {
-        // SAFETY: zeroed - each of its fields but the trace valid zeroed, its
-        // references None; the trace's storage, bytes - then each written in place,
-        // through the pointer: no reference to it till the trace is made
-        unsafe {
-            ::pin_init::init_from_closure(move |slot: *mut Self| {
-                slot.write_bytes(0, 1);
-                (&raw mut (*slot).wait).write(wait);
-                (&raw mut (*slot).wake_all_counter_snapshot).write(fs.allocator.wake_all_counter.load(Relaxed) as u32);
-                (&raw mut (*slot).nr_replicas).write(nr_replicas as u8);
-                (&raw mut (*slot).ec_replicas).write(ec_replicas as u8);
-                (&raw mut (*slot).bits).write(AllocRequestBits::new().with_ec(erasure_code && ec_replicas >= 2));
-                (&raw mut (*slot).target).write(target);
-                (&raw mut (*slot).watermark).write(watermark);
-                (&raw mut (*slot).flags).write(flags);
-                (&raw mut (*slot).devs_have).write(devs_have);
-                init_at(InlineVec::new(), &raw mut (*slot).trace)
-            })
-        }
+        let ec = erasure_code && ec_replicas >= 2;
+        init!(Self {
+            wait,
+            wake_all_counter_snapshot: fs.allocator.wake_all_counter.load(Relaxed) as u32,
+            nr_replicas: nr_replicas as u8,
+            ec_replicas: ec_replicas as u8,
+            bits: AllocRequestBits::new().with_ec(ec),
+            target,
+            watermark,
+            flags,
+            devs_have,
+            ..Zeroable::init_zeroed()
+        })
     }
 
     /// Its trace emptied - its storage freed, if it spilled to the heap - for
