@@ -18,7 +18,7 @@ use crate::init::error::{fs_inconsistent, id, mustfix_fsck_err, sb_error_count, 
 use crate::init::recovery::btree_lost_data;
 use crate::sb::{errors::SbErrorId, members::DevName};
 use crate::types::Le64;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, cast_plain_slice_mut, from_bytes, AnyBytes,
+use crate::util::vstructs::{cast_plain, cast_plain_mut, cast_plain_slice_mut, from_bytes, Plain,
     ArmRef, Head, Unvalidated, VStructError};
 use crate::util::{DateTime, Printbuf, ToText};
 use crate::{message, prt};
@@ -301,7 +301,7 @@ enum Size {
 
 /// A journal entry type's checks, made on its bytes as read and repaired
 /// there, and how it prints.
-trait EntryOps: ArmRef + AnyBytes {
+trait EntryOps: ArmRef + Plain {
     /// Checked before validate(): one that's bad is nulled. Any, for a type
     /// whose validate() checks it.
     const SIZE: Size = Size::Any;

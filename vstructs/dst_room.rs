@@ -18,7 +18,7 @@
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::alloc::AllocError;
-use crate::{plain_bytes, plain_bytes_mut, write_counted, AnyBytes, CountedHead, DstHead,
+use crate::{plain_bytes, plain_bytes_mut, write_counted, CountedHead, DstHead,
     InState, LastField, Plain, SelfSized, Unsized, Validated};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
@@ -176,7 +176,7 @@ where
 }
 
 /// Any bytes are a T: the one its head says.
-impl<T: ?Sized + SelfSized + AnyBytes + DstHead<Head: Plain>, B: Storage + Zeroable> DstRoomIn<T, B> {
+impl<T: ?Sized + SelfSized + Plain + DstHead<Head: Plain>, B: Storage + Zeroable> DstRoomIn<T, B> {
     /// The T @head says, zeroes past it. Panics if the room can't hold as
     /// many as it says.
     pub fn with_head(head: T::Head) -> Self {
@@ -343,7 +343,7 @@ unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoomIn<T, B> {}
 /// Unvalidated. A Validated T's room is made holding one: init_storage(),
 /// T's empty value; validate(); cut(), last_mut() or reborrow(), of a room
 /// holding one.
-impl<T: ?Sized + AnyBytes, B: Storage> DstRoomIn<T, B> {
+impl<T: ?Sized + Plain, B: Storage> DstRoomIn<T, B> {
     /// @buf as a room, holding what it holds.
     pub fn from_storage(buf: B) -> Self {
         DstRoomIn { _t: PhantomData, buf }

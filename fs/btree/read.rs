@@ -76,7 +76,7 @@ use crate::util::task::{exclusive_size, waiter, Resumable, Resume, Spawn, TaskSl
 use crate::util::thin::ThinRef;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
-    plain_bytes_mut, AnyBytes, Head, Unvalidated, VStruct};
+    plain_bytes_mut, Head, Plain, Unsized, Unvalidated, VStruct};
 use crate::util::{Msg, Printbuf};
 use crate::{fs_fatal_error, prt, ratelimit};
 use cstruct_macros::in_place;
@@ -363,7 +363,7 @@ impl BsetHead {
     }
 }
 
-pub trait BsetHolder: AnyBytes + VStruct {
+pub trait BsetHolder: Unsized + Plain + VStruct {
     const BSET: usize;
     const KEYS: usize = Self::BSET + size_of::<Head<Bset>>();
 

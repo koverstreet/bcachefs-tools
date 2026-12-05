@@ -180,7 +180,7 @@ use crate::util::refcount::{RefGuard, Refcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut,
+use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut,
     read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
     VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
@@ -335,7 +335,7 @@ fn sb_field_drop_partial(sb: &mut Sb<Unvalidated>, f: usize, len: usize, end: us
     let whole = end.next_multiple_of(size_of::<u64>());
     let dropped = len - whole;
 
-    let bytes = bytes_of_mut(sb);
+    let bytes = plain_bytes_mut(sb);
     bytes[f + end..f + whole].fill(0);
     bytes.copy_within(f + len.., f + whole);
     let sb_end = bytes.len();

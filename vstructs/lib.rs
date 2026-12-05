@@ -154,8 +154,8 @@ unsafe impl<T: NonZeroPlain> Plain for Option<T> {}
 /// a field - so a value can be read from bytes, and its bytes read back.
 ///
 /// # Safety
-/// Every bit pattern of size_of::<Self>() bytes must be a valid Self, and
-/// Self must have no padding.
+/// Every bit pattern of a Self's bytes - size_of_val()'s, for a DST - must
+/// be a valid Self, and Self must have no padding.
 pub unsafe trait Plain: NoUninit {}
 
 macro_rules! plain {
@@ -854,9 +854,9 @@ macro_rules! vstruct_family {
             #[allow(dead_code)]
             pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8]
             where
-                Self: $crate::AnyBytes,
+                Self: $crate::Plain,
             {
-                $crate::bytes_of_mut(self)
+                $crate::plain_bytes_mut(self)
             }
         }
     }; };
@@ -981,12 +981,12 @@ macro_rules! vstruct_family {
 
     // Any bytes are one Unvalidated, as its definition's are - and only then:
     // a Validated or Whole one is had by validating
-    (@any_bytes $name:ident, Unvalidated, $def:ty) => {
+    (@plain $name:ident, Unvalidated, $def:ty) => {
         // SAFETY: as its definition is
-        unsafe impl $crate::AnyBytes for $name<$crate::Unvalidated>
-            where $def: $crate::AnyBytes {}
+        unsafe impl $crate::Plain for $name<$crate::Unvalidated>
+            where $def: $crate::Plain {}
     };
-    (@any_bytes $name:ident, $st:ident, $def:ty) => {};
+    (@plain $name:ident, $st:ident, $def:ty) => {};
 
     // In place, Validated or Unvalidated: its DST in that state, @def<S>, as
     // long as its reference says - one impl over the state, so code generic
@@ -994,7 +994,7 @@ macro_rules! vstruct_family {
     (@in_place $name:ident, $fam:ident, $def:ident) => {
         $crate::vstruct_family!(@unsized [S: $crate::InPlace] $name<S>, $def<S>,
             |p| S::of_ptr::<$fam>(p), |p| S::of_ptr_mut::<$fam>(p));
-        $crate::vstruct_family!(@any_bytes $name, Unvalidated, $def<$crate::Unvalidated>);
+        $crate::vstruct_family!(@plain $name, Unvalidated, $def<$crate::Unvalidated>);
         $crate::vstruct_family!(@restate $name, Validated, Unvalidated);
     };
 
@@ -1185,7 +1185,7 @@ pub type Head<T> = <T as DstHead>::Head;
 /// tail's first bytes - bch_inode's fields end at 14, its size is 16 - has its
 /// tail from where it starts, TAIL, inside its head (#[whole(tail = ..)]).
 ///
-/// Its layout, only: what bytes are a value is AnyBytes', or validation's.
+/// Its layout, only: what bytes are a value is Plain's, or validation's.
 ///
 /// # Safety
 /// Self is its head's fields, then its tail at TAIL - where the head ends, or
@@ -1225,7 +1225,7 @@ pub unsafe trait Unsized {
 /// and what bytes are an Unvalidated one, as memory, are a Self.
 pub unsafe trait Restate: InState + Unsized {
     /// Itself Unvalidated: what its bytes are read as, checked.
-    type Unvalidated: ?Sized + Unsized + ArmRef + AnyBytes;
+    type Unvalidated: ?Sized + Unsized + ArmRef + Plain;
 }
 
 /// @v's Unvalidated view, to edit as bytes. Its users write sections' bytes;
@@ -1238,25 +1238,17 @@ pub unsafe fn unvalidated_mut<T: Restate + ?Sized>(v: &mut T) -> &mut T::Unvalid
     unsafe { &mut *<T::Unvalidated as Unsized>::from_raw_mut((v as *mut T).cast(), size_of_val(v)) }
 }
 
-/// Any bytes Unsized can lay it over are one: a value from outside, as read
-/// - an Unvalidated one, or a type with no state. What cast() and
-/// from_bytes() make. Not a Validated one: validating is what makes that.
-///
-/// # Safety
-/// Every bit pattern of its head's fields and its tail's elements is valid.
-pub unsafe trait AnyBytes: Unsized {}
-
 /// The T at the start of @bytes, as many as its count says - an error if they
 /// don't hold its header, aligned, or that many, or it says fewer than its
 /// header: T::from_bytes(), for an Unvalidated T. Its length is len_in()'s,
 /// and any bytes that long are a T.
-pub fn from_bytes<T: SelfSized + AnyBytes + ?Sized>(bytes: &[u8]) -> Result<&T, VStructError> {
+pub fn from_bytes<T: SelfSized + Unsized + Plain + ?Sized>(bytes: &[u8]) -> Result<&T, VStructError> {
     let len = T::len_in(bytes)?;
     Ok(cast(&bytes[..len]).expect("as len_in() said"))
 }
 
 /// from_bytes(), mutably: T::from_bytes_mut().
-pub fn from_bytes_mut<T: SelfSized + AnyBytes + ?Sized>(bytes: &mut [u8]) -> Result<&mut T, VStructError> {
+pub fn from_bytes_mut<T: SelfSized + Unsized + Plain + ?Sized>(bytes: &mut [u8]) -> Result<&mut T, VStructError> {
     let len = T::len_in(bytes)?;
     Ok(cast_mut(&mut bytes[..len]).expect("as len_in() said"))
 }
@@ -1290,14 +1282,14 @@ pub fn whole_len<T: Unsized + ?Sized>(len: usize) -> Option<usize> {
 
 /// @b as a T, every byte of it - an arm, as long as what holds it says: None
 /// if it can't be one, fits().
-pub fn cast<T: AnyBytes + ?Sized>(b: &[u8]) -> Option<&T> {
+pub fn cast<T: Plain + Unsized + ?Sized>(b: &[u8]) -> Option<&T> {
     // SAFETY: fits(): its head is there, aligned, and the reference claims
     // exactly @b; any bytes are a T's
     fits::<T>(b).then(|| unsafe { &*T::from_raw(b.as_ptr(), b.len()) })
 }
 
 /// cast(), mutably.
-pub fn cast_mut<T: AnyBytes + ?Sized>(b: &mut [u8]) -> Option<&mut T> {
+pub fn cast_mut<T: Plain + Unsized + ?Sized>(b: &mut [u8]) -> Option<&mut T> {
     // SAFETY: as cast()
     fits::<T>(b).then(|| unsafe { &mut *T::from_raw_mut(b.as_mut_ptr(), b.len()) })
 }
@@ -1349,14 +1341,6 @@ pub fn plain_bytes_mut<T: Plain + ?Sized>(v: &mut T) -> &mut [u8] {
     let len = size_of_val(v);
     // SAFETY: Plain - every byte a field's, and any bytes a value
     unsafe { core::slice::from_raw_parts_mut((v as *mut T).cast(), len) }
-}
-
-/// @v's bytes, mutably - for the walks over a container's entries, not for
-/// its owner to hand out: through them, a count could change.
-pub fn bytes_of_mut<T: AnyBytes + ?Sized>(v: &mut T) -> &mut [u8] {
-    let len = size_of_val(v);
-    // SAFETY: the value's own bytes, any of which are a value: AnyBytes
-    unsafe { core::slice::from_raw_parts_mut((v as *mut T).cast::<u8>(), len) }
 }
 
 /// Where a List ends, if not at its last byte: its container's rule, by what
@@ -1519,7 +1503,7 @@ where
 
 impl<E, End, B> List<E, Unvalidated, End, B>
 where
-    E: SelfSized + AnyBytes + ?Sized,
+    E: SelfSized + Unsized + Plain + ?Sized,
     End: ListEnd<E>,
     B: Storage<Elem = u64> + ?Sized,
 {
@@ -1961,7 +1945,7 @@ impl<E: Unsized + ?Sized> WalkState<E> for Validated {
     }
 }
 
-impl<E: AnyBytes + Unsized + ?Sized> WalkState<E> for Unvalidated {
+impl<E: Plain + Unsized + ?Sized> WalkState<E> for Unvalidated {
     fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError> {
         let (e, rest) = rest.split_at(entry_len::<E>(rest, m.len_in(rest)?)?);
         Ok((cast(e).expect("as entry_len() said"), rest))
@@ -2101,14 +2085,14 @@ pub trait ArmRef: Unsized {
     }
 
     fn arm_ref(b: &[u8]) -> Option<&Self>
-        where Self: AnyBytes
+        where Self: Plain
     {
         cast(b.get(..Self::arm_len(b)?)?)
     }
 
     /// None if it has padding, which a write would put over what follows.
     fn arm_mut(b: &mut [u8]) -> Option<&mut Self>
-        where Self: AnyBytes
+        where Self: Plain
     {
         Self::WRITABLE.then_some(())?;
         let len = Self::arm_len(b)?;
@@ -2120,7 +2104,7 @@ pub trait ArmRef: Unsized {
 /// says are its - one longer than it, written by a version since, is still
 /// all of it. A key value that's in place whole (SizedVal), a #[whole] or
 /// #[grown] type's struct. Its layout, in any state: whether any bytes are
-/// one is AnyBytes'.
+/// one is Plain's.
 pub trait SizedArm: Sized + 'static {
     /// Whether it's edited in place: not if it has padding - a key value's
     /// header, rounded up into its tail - which a write would put over the

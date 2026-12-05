@@ -41,7 +41,7 @@ use crate::sb::errors_format::SbErrorId;
 use crate::util::backtrace::{prt_current_backtrace, prt_symbol};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{bytes_of_mut, plain_bytes_mut, unvalidated_mut, EntryWalk, Validated};
+use crate::util::vstructs::{plain_bytes_mut, unvalidated_mut, EntryWalk, Validated};
 use crate::{fs_fatal_error, fs_inconsistent, message, prt};
 
 const JSET_ENTRY_LOG_U64S: usize = 4;
@@ -865,7 +865,7 @@ impl BtreeTrans<'_> {
             }
 
             self.journal_entries.get().iter_mut(t, |mut entries| entries.try_for_each(|e| {
-                journal_entry_validate(fs, bytes_of_mut(unsafe { unvalidated_mut(e) }), MetadataVersion::CURRENT,
+                journal_entry_validate(fs, plain_bytes_mut(unsafe { unvalidated_mut(e) }), MetadataVersion::CURRENT,
                                        cfg!(target_endian = "big"), validate_context)
             })).map_err(|err| self.commit_invalid_entry(err))?;
 

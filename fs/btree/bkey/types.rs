@@ -50,7 +50,7 @@ use crate::btree::{bkey::{ops, BkeySCToText, Ops, UNKNOWN_OPS}, iter::{BtreeIter
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
-use crate::util::vstructs::{checked, len_at, AnyBytes, ArmRef, DstHead, InState,
+use crate::util::vstructs::{checked, len_at, ArmRef, DstHead, InState, Plain,
     SelfSized, State, Unsized, Unvalidated, VStructError, Validated, Whole};
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 
@@ -127,7 +127,7 @@ unsafe impl<V: Unsized + ?Sized> Unsized for BkeyI<V> {
 }
 
 // SAFETY: a bkey, Plain, and a V
-unsafe impl<V: AnyBytes + ?Sized> AnyBytes for BkeyI<V> {}
+unsafe impl<V: Plain + ?Sized> Plain for BkeyI<V> {}
 
 // XXX: what it reads its length from, k.u64s, can change through a &mut
 // Self - the XXX on BkeyI
@@ -713,7 +713,7 @@ unsafe impl<F: 'static, S: State> Unsized for FamilyVal<F, S> {
 
 // SAFETY: u64s, any of which are one - from outside, Unvalidated: a
 // Validated value is what validating makes it
-unsafe impl<F: 'static> AnyBytes for FamilyVal<F, Unvalidated> {}
+unsafe impl<F: 'static> Plain for FamilyVal<F, Unvalidated> {}
 
 impl<F: 'static, S: KeyState> BkeyVal for FamilyVal<F, S> {
     type State = S;

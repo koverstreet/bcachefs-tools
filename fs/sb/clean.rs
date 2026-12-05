@@ -22,7 +22,7 @@ use crate::journal::validate::{journal_entry_to_text, journal_entry_validate};
 use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::{Le32, Le64};
 use crate::util::alloc::{Box, Global};
-use crate::util::vstructs::{bytes_of_mut, cast_plain_slice_mut, unvalidated_mut, ArmRef, Head, Unvalidated,
+use crate::util::vstructs::{cast_plain_slice_mut, plain_bytes_mut, unvalidated_mut, ArmRef, Head, Unvalidated,
     Validated};
 use crate::util::{Printbuf, ToText};
 use crate::{fsck_err, message, mustfix_fsck_err_on, prt};
@@ -68,7 +68,7 @@ fn validate_late(fs: &Fs, version: MetadataVersion, big_endian: bool, f: &mut Se
     from.set_flags(if write { ValidateFlags::write } else { ValidateFlags::empty() });
 
     for e in f.start.iter_mut() {
-        journal_entry_validate(fs, bytes_of_mut(unsafe { unvalidated_mut(e) }), version, big_endian, from)?;
+        journal_entry_validate(fs, plain_bytes_mut(unsafe { unvalidated_mut(e) }), version, big_endian, from)?;
     }
     Ok(())
 }
@@ -210,7 +210,7 @@ pub(crate) fn fs_mark_clean(fs: &Fs, guard: &mut SbLockGuard<'_>) {
     // Trying to catch outstanding bug:
     assert!(f.journal_seq.get() <= i64::MAX as u64, "journal seq {} past S64_MAX", f.journal_seq.get());
 
-    let entries = cast_plain_slice_mut::<u64>(&mut bytes_of_mut(unsafe { unvalidated_mut(f) })[SECTION_HEAD..])
+    let entries = cast_plain_slice_mut::<u64>(&mut plain_bytes_mut(unsafe { unvalidated_mut(f) })[SECTION_HEAD..])
         .expect("the clean section, u64s past its header");
     let mut w = EntryWriter::new(entries);
     if super_entries_add_common(fs, &mut w).and_then(|()| btree_roots_to_journal_entries(fs, &mut w, 0)).is_err() {

@@ -11,7 +11,7 @@ use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
 use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, get, plain_bytes, plain_bytes_mut, ArmRef,
-    AnyBytes, State, Unvalidated, Validated};
+    Plain, State, Unvalidated, Validated};
 
 pub use crate::format::BkeyP;
 
@@ -154,7 +154,7 @@ impl BkeyP<Unvalidated> {
     pub fn arm_mut<K>(&mut self, b: &NodeMeta) -> Option<&mut In<K, Unvalidated>>
     where
         K: ?Sized + SumRefinement<AnyVal<Unvalidated>>,
-        In<K, Unvalidated>: ArmRef + AnyBytes,
+        In<K, Unvalidated>: ArmRef + Plain,
     {
         let k = self.unpack(b).ok()?;
         if !K::has(k.type_.into()) {

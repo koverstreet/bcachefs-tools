@@ -107,9 +107,6 @@ pub(crate) fn sized_val(attr: TokenStream, item: TokenStream) -> Result<TokenStr
             const WRITABLE: bool = ::core::mem::size_of::<Self>() == 0 #(+ ::core::mem::size_of::<#tys>())*;
         }
 
-        // its fields each Plain, as asserted above: from outside, any bytes
-        unsafe impl #vs::AnyBytes for #name<#vs::Unvalidated> {}
-
         // SAFETY: Min is all of it
         unsafe impl crate::util::projections::Floored for #name<#vs::Unvalidated> {
             type Min = Self;
@@ -793,8 +790,8 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
     });
     // a value tail's own tail is ours, past its header: TAIL is where that
     // starts, and the bytes are a value Unvalidated only where its are
-    let (inner_tail, any_bytes_where) = match value {
-        Some(v) => (quote!(<#v as #vs::Unsized>::TAIL), quote!(where #v<#vs::Unvalidated>: #vs::AnyBytes)),
+    let (inner_tail, plain_where) = match value {
+        Some(v) => (quote!(<#v as #vs::Unsized>::TAIL), quote!(where #v<#vs::Unvalidated>: #vs::Plain)),
         None    => (quote!(0usize), quote!()),
     };
     let tail_at = tail_at.clone().unwrap_or_else(|| quote!(::core::mem::size_of::<#head>()));
@@ -839,7 +836,7 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
 
         // its head's fields and its tail each Plain, asserted below: any bytes
         // are one Unvalidated, what bytes from outside are
-        unsafe impl #vs::AnyBytes for #ty<#vs::Unvalidated> #any_bytes_where {}
+        unsafe impl #vs::Plain for #ty<#vs::Unvalidated> #plain_where {}
 
         const _: () = {
             #(#plain_fields)*

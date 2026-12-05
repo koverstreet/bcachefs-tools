@@ -71,7 +71,7 @@
 use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::types::{Le16, Le32, Le64};
-use crate::util::vstructs::{bytes_of_mut, cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, Entries,
+use crate::util::vstructs::{cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, plain_bytes_mut, Entries,
                             EntriesMut, Head, State, Unsized, Unvalidated, VStructError, Validated};
 use crate::btree::bkey::{AnyKey, BKEY_U64S};
 use cstruct_macros::{bitfield, stable_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
@@ -1272,7 +1272,7 @@ impl Sb<Unvalidated> {
     /// Its count less @u64s, for a section shrunk in place, the sections after
     /// it moved down: sb/io.rs's, as validate repairs one.
     pub(crate) fn sub_u64s(&mut self, u64s: u32) {
-        let h = cast_plain_mut::<SbHead>(bytes_of_mut(self)).expect("a superblock's head");
+        let h = cast_plain_mut::<SbHead>(plain_bytes_mut(self)).expect("a superblock's head");
         h.u64s = Le32::new(h.u64s.get() - u64s);
     }
 }
