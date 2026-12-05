@@ -486,9 +486,13 @@ fn repair_children(trans: &BtreeTrans<'_>, btree: Btree, level: Level, node: &Bk
         let mut have_child = false;
         let mut again = false;
 
-        while let Some(k) = trans.lockrestart_do(|t| next_child(t, btree, level, node, pos))? {
-            if repair_topology_recurse(trans, btree, child_level(level), &k)? == Repair::DropThis {
-                drop_node(trans, btree, level, &k)?;
+        loop {
+            // as_ref(): ? would copy the key onto the stack, at every level of the recursion
+            let next = trans.lockrestart_do(|t| next_child(t, btree, level, node, pos));
+            let Some(k) = next.as_ref()? else { break };
+
+            if repair_topology_recurse(trans, btree, child_level(level), k)? == Repair::DropThis {
+                drop_node(trans, btree, level, k)?;
                 again = true;
             }
             have_child = true;
