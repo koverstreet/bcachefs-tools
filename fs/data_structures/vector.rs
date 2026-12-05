@@ -123,6 +123,19 @@ impl<B: Buf> Vector<B> {
         }
     }
 
+    /// Clones of @other's elements, added: none if there isn't room for all
+    /// of them, and it can't grow to make it.
+    pub fn extend_from_slice(&mut self, other: &[B::Elem]) -> Result<(), B::Error>
+    where
+        B::Elem: Clone,
+    {
+        self.reserve(other.len())?;
+        for e in other {
+            unsafe { self.push_unchecked(e.clone()) };
+        }
+        Ok(())
+    }
+
     /// @n more, zeroed, if there's room for them: None, never a reallocation,
     /// if there isn't.
     pub fn extend_zeroed_within_capacity(&mut self, n: usize) -> Option<&mut [B::Elem]>
@@ -444,17 +457,6 @@ impl<B: Buf<Error = AllocError>> Vector<B> {
         assert!(index <= len, "inserting at {index} in a vector of {len}");
         self.push(element)?;
         self[index..].rotate_right(1);
-        Ok(())
-    }
-
-    pub fn extend_from_slice(&mut self, other: &[B::Elem]) -> Result<(), AllocError>
-    where
-        B::Elem: Clone,
-    {
-        self.reserve(other.len())?;
-        for e in other {
-            unsafe { self.push_unchecked(e.clone()) };
-        }
         Ok(())
     }
 }

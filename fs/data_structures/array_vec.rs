@@ -11,8 +11,7 @@ use core::cmp;
 use core::fmt;
 use core::iter;
 use core::marker::PhantomData;
-use core::mem::{self, ManuallyDrop, MaybeUninit};
-use core::ptr;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use crate::data_structures::vector::{Buf, Vector};
 use pin_init::Zeroable;
 
@@ -225,23 +224,11 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     /// array.push(2);
     /// assert_eq!(&array[..], &[1, 2]);
     /// assert_eq!(array.capacity(), 16);
+    ///
+    /// static ARRAY: ArrayVec<u8, 1024> = ArrayVec::new();
     /// ```
     #[inline]
-    #[track_caller]
-    pub fn new() -> ArrayVec<T, CAP, L> {
-        Vector(ArrayBuf::new())
-    }
-
-    /// Create a new empty `ArrayVec` (const fn).
-    ///
-    /// The maximum capacity is given by the generic parameter `CAP`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// static ARRAY: ArrayVec<u8, 1024> = ArrayVec::new_const();
-    /// ```
-    pub const fn new_const() -> ArrayVec<T, CAP, L> {
+    pub const fn new() -> ArrayVec<T, CAP, L> {
         Vector(ArrayBuf::new())
     }
 
@@ -297,11 +284,6 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         }
     }
 
-    /// Get pointer to where element at `index` would be
-    unsafe fn get_unchecked_ptr(&mut self, index: usize) -> *mut T {
-        self.as_mut_ptr().add(index)
-    }
-
     /// Insert `element` at position `index`.
     ///
     /// Shift up all elements after `index`.
@@ -351,85 +333,9 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         if index > self.len() {
             panic_oob!("try_insert", index, self.len())
         }
-        if self.len() == self.capacity() {
-            return Err(CapacityError::new(element));
-        }
-        let len = self.len();
-
-        // follows is just like Vec<T>
-        unsafe { // infallible
-            // The spot to put the new value
-            {
-                let p: *mut _ = self.get_unchecked_ptr(index);
-                // Shift everything over to make space. (Duplicating the
-                // `index`th element into two consecutive places.)
-                ptr::copy(p, p.offset(1), len - index);
-                // Write it in, overwriting the first copy of the `index`th
-                // element.
-                ptr::write(p, element);
-            }
-            self.set_len(len + 1);
-        }
+        self.try_push(element)?;
+        self[index..].rotate_right(1);
         Ok(())
-    }
-
-    /// Copy all elements from the slice and append to the `ArrayVec`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut vec: ArrayVec<usize, 10> = ArrayVec::new();
-    /// vec.push(1);
-    /// vec.try_extend_from_slice(&[2, 3]).unwrap();
-    /// assert_eq!(&vec[..], &[1, 2, 3]);
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// This method will return an error if the capacity left (see
-    /// [`remaining_capacity`]) is smaller then the length of the provided
-    /// slice.
-    ///
-    /// [`remaining_capacity`]: #method.remaining_capacity
-    pub fn try_extend_from_slice(&mut self, other: &[T]) -> Result<(), CapacityError>
-        where T: Copy,
-    {
-        if self.remaining_capacity() < other.len() {
-            return Err(CapacityError::new(()));
-        }
-
-        let self_len = self.len();
-        let other_len = other.len();
-
-        unsafe {
-            let dst = self.get_unchecked_ptr(self_len);
-            ptr::copy_nonoverlapping(other.as_ptr(), dst, other_len);
-            self.set_len(self_len + other_len);
-        }
-        Ok(())
-    }
-
-    /// Return the inner fixed size array, if it is full to its capacity.
-    ///
-    /// Return an `Ok` value with the array if length equals capacity,
-    /// return an `Err` with self otherwise.
-    pub fn into_inner(self) -> Result<[T; CAP], Self> {
-        if self.len() < self.capacity() {
-            Err(self)
-        } else {
-            unsafe { Ok(self.into_inner_unchecked()) }
-        }
-    }
-
-    /// Return the inner fixed size array.
-    ///
-    /// Safety:
-    /// This operation is safe if and only if length equals capacity.
-    pub unsafe fn into_inner_unchecked(self) -> [T; CAP] {
-        debug_assert_eq!(self.len(), self.capacity());
-        let self_ = ManuallyDrop::new(self);
-        let array = ptr::read(self_.as_ptr() as *const [T; CAP]);
-        array
     }
 }
 
@@ -459,6 +365,7 @@ impl<T, const CAP: usize> From<[T; CAP]> for ArrayVec<T, CAP> {
     }
 }
 
+
 /// Try to create an `ArrayVec` from a slice. This will return an error if the slice was too big to
 /// fit.
 ///
@@ -476,29 +383,9 @@ impl<T, const CAP: usize, L: LenUint> core::convert::TryFrom<&[T]> for ArrayVec<
     type Error = CapacityError;
 
     fn try_from(slice: &[T]) -> Result<Self, Self::Error> {
-        if CAP < slice.len() {
-            Err(CapacityError::new(()))
-        } else {
-            let mut array = Self::new();
-            array.extend_from_slice(slice);
-            Ok(array)
-        }
-    }
-}
-
-struct ScopeExitGuard<T, Data, F>
-    where F: FnMut(&Data, &mut T)
-{
-    value: T,
-    data: Data,
-    f: F,
-}
-
-impl<T, Data, F> Drop for ScopeExitGuard<T, Data, F>
-    where F: FnMut(&Data, &mut T)
-{
-    fn drop(&mut self) {
-        (self.f)(&self.data, &mut self.value)
+        let mut array = Self::new();
+        array.extend_from_slice(slice)?;
+        Ok(array)
     }
 }
 
@@ -511,88 +398,19 @@ impl<T, const CAP: usize, L: LenUint> Extend<T> for ArrayVec<T, CAP, L> {
     /// ***Panics*** if extending the vector exceeds its capacity.
     #[track_caller]
     fn extend<I: IntoIterator<Item=T>>(&mut self, iter: I) {
-        unsafe {
-            self.extend_from_iter::<_, true>(iter)
+        for elt in iter {
+            if self.try_push(elt).is_err() {
+                extend_panic();
+            }
         }
     }
 }
 
-#[inline(never)]
 #[cold]
+#[inline(never)]
 #[track_caller]
-fn extend_panic() {
+fn extend_panic() -> ! {
     panic!("ArrayVec: capacity exceeded in extend/from_iter");
-}
-
-impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
-    /// Extend the arrayvec from the iterable.
-    ///
-    /// ## Safety
-    ///
-    /// Unsafe because if CHECK is false, the length of the input is not checked.
-    /// The caller must ensure the length of the input fits in the capacity.
-    #[track_caller]
-    pub(crate) unsafe fn extend_from_iter<I, const CHECK: bool>(&mut self, iterable: I)
-        where I: IntoIterator<Item = T>
-    {
-        let take = self.capacity() - self.len();
-        let len = self.len();
-        let mut ptr = raw_ptr_add(self.as_mut_ptr(), len);
-        let end_ptr = raw_ptr_add(ptr, take);
-        // Keep the length in a separate variable, write it back on scope
-        // exit. To help the compiler with alias analysis and stuff.
-        // We update the length to handle panic in the iteration of the
-        // user's iterator, without dropping any elements on the floor.
-        let mut guard = ScopeExitGuard {
-            value: &mut self.0.len,
-            data: len,
-            f: move |&len, self_len| {
-                **self_len = L::from_usize(len);
-            }
-        };
-        let mut iter = iterable.into_iter();
-        loop {
-            if let Some(elt) = iter.next() {
-                if ptr == end_ptr && CHECK { extend_panic(); }
-                debug_assert_ne!(ptr, end_ptr);
-                if mem::size_of::<T>() != 0 {
-                    ptr.write(elt);
-                } else {
-                    // The ZST element has logically been moved into the vector.
-                    // There is no memory to write, but dropping `elt` here would
-                    // drop it once now and once again when the vector is dropped.
-                    mem::forget(elt);
-                }
-                ptr = raw_ptr_add(ptr, 1);
-                guard.data += 1;
-            } else {
-                return; // success
-            }
-        }
-    }
-
-    /// Extend the ArrayVec with clones of elements from the slice;
-    /// the length of the slice must be <= the remaining capacity in the arrayvec.
-    pub(crate) fn extend_from_slice(&mut self, slice: &[T])
-        where T: Clone
-    {
-        let take = self.capacity() - self.len();
-        debug_assert!(slice.len() <= take);
-        unsafe {
-            let slice = if take < slice.len() { &slice[..take] } else { slice };
-            self.extend_from_iter::<_, false>(slice.iter().cloned());
-        }
-    }
-}
-
-/// Rawptr add but uses arithmetic distance for ZST
-unsafe fn raw_ptr_add<T>(ptr: *mut T, offset: usize) -> *mut T {
-    if mem::size_of::<T>() == 0 {
-        // Special case for ZST
-        ptr.cast::<u8>().wrapping_add(offset).cast::<T>()
-    } else {
-        ptr.add(offset)
-    }
 }
 
 /// Create an `ArrayVec` from an iterator.
@@ -602,6 +420,7 @@ impl<T, const CAP: usize, L: LenUint> iter::FromIterator<T> for ArrayVec<T, CAP,
     /// Create an `ArrayVec` from an iterator.
     ///
     /// ***Panics*** if the number of elements in the iterator exceeds the arrayvec's capacity.
+    #[track_caller]
     fn from_iter<I: IntoIterator<Item=T>>(iter: I) -> Self {
         let mut array = ArrayVec::new();
         array.extend(iter);
@@ -625,8 +444,7 @@ impl<T, const CAP: usize, L: LenUint> Clone for ArrayVec<T, CAP, L>
             // rhs was shorter
             self.truncate(prefix);
         } else {
-            let rhs_elems = &rhs[self.len()..];
-            self.extend_from_slice(rhs_elems);
+            self.extend(rhs[self.len()..].iter().cloned());
         }
     }
 }
