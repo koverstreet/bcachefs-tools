@@ -15,7 +15,7 @@ use crate::util::time_stats::TimeStat;
 use crate::vfs::inode::InodeInfoFlag;
 use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
 use crate::data::in_flight::Limit;
-use crate::alloc::capacity::DiskReserved;
+use crate::alloc::capacity::{DiskReservation, DiskReserved};
 use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, WriteRef};
@@ -150,16 +150,16 @@ fn writepage_io_done(io: &mut Io, written: Written) {
 #[in_place(WritepageFut, Start)]
 async fn writepage_task<'h>(io: &'h mut Io, write_ref: WriteRef) {
     let inode = io.mapping.inode();
-    let op = &mut WriteOp::new(write_ref, io.opts);
+    let op = &mut WriteOp::new(&write_ref, io.opts);
     op.target      = io.opts.foreground_target;
     op.bits.set_nr_replicas(io.nr_replicas as u8);
-    op.res.r       = core::mem::take(&mut io.res);
     op.write_point = io.write_point;
     op.subvol      = inode.inum().subvol as u32;
     op.pos         = pos(inode.inum().inum, io.wbio.raw().bi_iter.bi_sector);
     op.new_i_size  = io.new_i_size;
 
-    let written = write(op, WriteBio::Bio(&mut io.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
+    let mut res = DiskReservation { c: write_ref, r: core::mem::take(&mut io.res) };
+    let written = write(op, &mut res, WriteBio::Bio(&mut io.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
                         Resume::queue(Queue::system_dfl()))
         .await;
     writepage_io_done(io, written);

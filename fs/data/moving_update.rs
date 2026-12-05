@@ -42,7 +42,7 @@ use cstruct_macros::in_place;
 /// means a rewind, which can't bring it back.
 fn read_error_stats(u: &DataUpdate, read: &ReadDone, saw_error: bool, size: u32) {
     let stats = &u.index.stats;
-    let fs = u.op.fs();
+    let fs = u.fs();
     let k = read.poisoned.as_deref().map_or(BkeySC::from(u.index.k.as_ref()), BkeySC::from);
     let poisoned = u.index.opts.type_ == DataUpdateType::scrub &&
         k.arm::<Ptrs>().is_some_and(|k| k.poisoned(fs));
@@ -70,7 +70,7 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
         stack_try_pin_init!(let rbio: Rbio<Cloned<'_>> = d.read_rbio());
         match rbio {
             Ok(rbio) => {
-                let read = read_update(d.op.fs(), rbio.erased(), d.index.k.as_ref(), d.index.btree_id,
+                let read = read_update(d.fs(), rbio.erased(), d.index.k.as_ref(), d.index.btree_id,
                                        d.index.opts.read_flags, d.index.opts.read_dev, runq).await;
                 (read, rbio.saw_error.load(Relaxed))
             }

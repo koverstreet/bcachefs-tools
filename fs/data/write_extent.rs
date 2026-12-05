@@ -151,9 +151,9 @@ fn write_op_decode(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_
     assert!(data.len() == crc.compressed_size << 9, "decoding a bio that isn't its extent");
 
     if crc.uncompressed_size << 9 > fs.opts().encoded_extent_max.get() {
-        write_op_error(op, update, st.pos.offset, format_args!("extent too big to decompress ({} > {})",
-                                                                crc.uncompressed_size << 9,
-                                                                fs.opts().encoded_extent_max.get()));
+        write_op_error(fs, op, update, st.pos.offset, format_args!("extent too big to decompress ({} > {})",
+                                                                    crc.uncompressed_size << 9,
+                                                                    fs.opts().encoded_extent_max.get()));
         return decompress_err(fs, Err(fs.err(Errcode::decompress_exceeded_max_encoded_extent)));
     }
 
@@ -182,7 +182,7 @@ fn write_op_decode(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_
         // nothing was read: there's nothing to copy
         Err(_) if fs.opts().no_data_io.get() != 0 => None,
         Err(e) => {
-            write_op_error(op, update, st.pos.offset, format_args!("{e}"));
+            write_op_error(fs, op, update, st.pos.offset, format_args!("{e}"));
             return decompress_err(fs, Err(e));
         }
     };
@@ -205,11 +205,10 @@ fn write_op_decode(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_
     Ok(())
 }
 
-fn csum_err(op: &Op, st: &WriteState, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
-    let fs = op.fs();
+fn csum_err(fs: &Fs, op: &Op, st: &WriteState, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
     let ty = st.crc.csum_type.get();
     let ty_name: &dyn core::fmt::Display = if ty.0 < CsumType::NR { &ty } else { &"(unknown)" };
-    write_op_error(op, update, st.pos.offset, format_args!(
+    write_op_error(fs, op, update, st.pos.offset, format_args!(
         "error verifying existing checksum while moving existing data (memory corruption?)\n  \
          expected {:0x}:{:0x} got {:0x}:{:0x} type {}",
         st.crc.csum.hi.get(), st.crc.csum.lo.get(), csum.hi.get(), csum.lo.get(), ty_name));
@@ -264,7 +263,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut Bio
 
                 let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
                 if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
-                    return Err(csum_err(op, st, update, csum));
+                    return Err(csum_err(fs, op, st, update, csum));
                 }
 
                 st.crc.csum_type.set(op.bits.csum_type());
@@ -284,7 +283,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut Bio
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
         if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
-            return Err(csum_err(op, st, update, csum));
+            return Err(csum_err(fs, op, st, update, csum));
         }
 
         /*
@@ -341,7 +340,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut Bio
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
         if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
-            return Err(csum_err(op, st, update, csum));
+            return Err(csum_err(fs, op, st, update, csum));
         }
 
         fs.encrypt_range(nonce, *data)?;

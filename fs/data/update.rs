@@ -149,6 +149,8 @@ pub struct DataUpdate {
     pub in_flight_key: DataUpdateKey,
 
     pub op: WriteOp,
+    /// What its write's reserved, and the update's write ref
+    pub res: DiskReservation<WriteRef>,
     pub buf: BioVecs<Pages>,
 
     /* what setup() took, till exit() - or the drop of its unstarted box -
@@ -284,8 +286,7 @@ impl Fs {
 impl DataUpdateIndex {
     /// The update, @op its write.
     #[cold]
-    pub(crate) fn to_text(&self, out: &mut Printbuf, op: &WriteOp) {
-        let fs = op.fs();
+    pub(crate) fn to_text(&self, out: &mut Printbuf, fs: &Fs, op: &WriteOp) {
         fs.data_update_opts_to_text(out, &op.opts, &self.opts);
         out.newline();
 
@@ -293,17 +294,16 @@ impl DataUpdateIndex {
         out.newline();
 
         prt!(out, "write: ");
-        crate::data::write::__write_op_to_text(out, op);
+        crate::data::write::__write_op_to_text(out, fs, op);
     }
 }
 
 impl DataUpdateIndex {
     /// The update, @op its write, traced as @ret says it ended.
-    fn trace(&self, op: &WriteOp, ret: Result<(), BchError>) {
-        let fs = op.fs();
+    fn trace(&self, fs: &Fs, op: &WriteOp, ret: Result<(), BchError>) {
         let size = u64::from(BkeySC::from(self.k.as_ref()).k.size);
         let msg = |out: &mut Printbuf| {
-            self.to_text(out, op);
+            self.to_text(out, fs, op);
             if let Err(e) = ret {
                 prt!(out, "\nret:\t{e}\n");
             }
@@ -320,13 +320,13 @@ impl DataUpdateIndex {
 impl ToText for DataUpdate {
     #[cold]
     fn to_text(&self, out: &mut Printbuf) {
-        self.index.to_text(out, &self.op);
+        self.index.to_text(out, self.fs(), &self.op);
     }
 }
 
 #[cold]
 pub fn data_update_inflight_to_text(out: &mut Printbuf, m: &DataUpdate) {
-    let fs = m.op.fs();
+    let fs = m.fs();
     prt!(out, "{}", BkeySC::from(m.index.k.as_ref()).to_text(fs));
     out.newline();
 
@@ -339,7 +339,7 @@ pub fn data_update_inflight_to_text(out: &mut Printbuf, m: &DataUpdate) {
     } else {
         prt!(out, "write:\n");
         let mut out = out.indent(2);
-        crate::data::write::__write_op_to_text(&mut out, &m.op);
+        crate::data::write::__write_op_to_text(&mut out, fs, &m.op);
     }
 }
 
@@ -434,8 +434,8 @@ fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_
 }
 
 impl DataUpdate {
-    fn fs(&self) -> &Fs {
-        self.op.fs()
+    pub(crate) fn fs(&self) -> &Fs {
+        &self.res.c
     }
 
     fn key(&self) -> BkeySC<'_> {
@@ -448,7 +448,8 @@ impl DataUpdate {
     /// keylist isn't needed in the frame every update's setup runs in.
     #[cold]
     #[inline(never)]
-    fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &WriteOp)
+    fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &WriteOp,
+                               res: &DiskReservation<WriteRef>)
         -> Result<(), BchError>
     {
         let fs = trans.fs();
@@ -497,15 +498,15 @@ impl DataUpdate {
             });
             pos.offset += u64::from(sectors);
 
-            let r = crate::data::update_index::index_update(trans, op, &mut keys, index);
+            let r = crate::data::update_index::index_update(trans, op, res, &mut keys, index);
             buckets.into_iter().for_each(|i| i.put(fs));
             r?;
         }
         Ok(())
     }
 
-    /// The update of @k, its op holding @write: readied by setup(), in its
-    /// place.
+    /// The update of @k, its reservation holding @write: readied by setup(), in
+    /// its place.
     pub(crate) fn init(wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
                        btree_id: Btree, k: BkeySC<'_>, write: WriteRef) -> impl PinInit<Self, BchError>
     {
@@ -518,7 +519,7 @@ impl DataUpdate {
             },
             read_done:     AtomicBool::new(false),
             in_flight_key: DataUpdateKey::default(),
-            op <- WriteOp::init(write, *io_opts),
+            op <- WriteOp::init(&write, *io_opts),
             _: {
                 op.pos = index.k.as_ref().k().start_pos();
                 op.version = index.k.as_ref().k().bversion;
@@ -529,6 +530,7 @@ impl DataUpdate {
                 op.bits.set_compression_opt(io_opts.background_compression);
                 op.bits.set_watermark(data_opts.write_watermark() as u8);
             },
+            res: DiskReservation::new(write),
             buf: pages::none(),
             held: None,
         }? BchError)
@@ -545,9 +547,9 @@ impl DataUpdate {
         if let Err(e) = r {
             self.held = None;
             if !e.is_restart() {
-                self.index.trace(&self.op, Err(e));
+                self.index.trace(&self.res.c, &self.op, Err(e));
             }
-            self.op.res.put();
+            self.res.put();
         }
         r
     }
@@ -573,7 +575,7 @@ impl DataUpdate {
         -> Result<bool, BchError>
     {
         let fs = t.fs();
-        let DataUpdate { index, op, .. } = self;
+        let DataUpdate { index, op, res, .. } = self;
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
 
@@ -582,7 +584,7 @@ impl DataUpdate {
             let r = match crate::snapshots::check_snapshots::check_key_has_snapshot(t, iter, k) {
                 Ok(false) => Ok(()),
                 // the key was deleted
-                Ok(true) => t.commit(Some(&op.res), CommitFlags::NO_ENOSPC)
+                Ok(true) => t.commit(Some(res), CommitFlags::NO_ENOSPC)
                     .and_then(|()| fs.throw(Errcode::data_update_fail_no_snapshot)),
                 Err(e) => Err(e),
             };
@@ -645,7 +647,7 @@ impl DataUpdate {
         // the reservation's first charge: the op's init() made it empty
         let replicas = u32::from(index.opts.extra_replicas) + unfreed;
         if replicas != 0 {
-            op.res.add(k.k.size.into(), replicas, ReservationFlags::empty())?;
+            res.add(k.k.size.into(), replicas, ReservationFlags::empty())?;
         }
 
         if !is_scrub(type_) {
@@ -662,7 +664,7 @@ impl DataUpdate {
             // users don't get an unexpected ENOSPC. The unfreed copies reserved
             // replace killed ones, already counted here
             let mut nr = (i32::from(io_opts.data_replicas) - keeping as i32).max(0) as u32 +
-                op.res.nr_replicas.get().saturating_sub(unfreed);
+                res.nr_replicas.get().saturating_sub(unfreed);
             if keeping == 0 {
                 nr = nr.max(1);
                 op.clear(WriteFlags::cached);
@@ -708,7 +710,7 @@ impl DataUpdate {
             unwritten: bool) -> Result<(), BchError>
     {
         let fs = t.fs();
-        let DataUpdate { index, op, in_flight_key, buf, held, .. } = self;
+        let DataUpdate { index, op, res, in_flight_key, buf, held, .. } = self;
         let held = held.insert(Held { in_flight: None, nocow: None, devs: Default::default() });
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
@@ -733,7 +735,7 @@ impl DataUpdate {
 
         if fs.opts().nocow_enabled.get() != 0 {
             let devs = &held.devs;
-            let write = &op.res.c;
+            let write = &res.c;
             held.nocow = Some(match nocow_locking::bkey_trylock(write, k, devs, NocowKind::Copy) {
                 Some(l) => l,
                 None => {
@@ -756,7 +758,7 @@ impl DataUpdate {
         }
 
         if unwritten {
-            t.ignore_restarts(|trans| Self::update_unwritten_extent(trans, index, op))?;
+            t.ignore_restarts(|trans| Self::update_unwritten_extent(trans, index, op, res))?;
             return fs.throw(Errcode::data_update_done_unwritten);
         }
 
@@ -808,7 +810,7 @@ impl DataUpdate {
     #[cold]
     #[inline(never)]
     fn ptrs_io_error_kill(&mut self) -> Result<bool, BchError> {
-        let write_ref = self.op.write_ref();
+        let write_ref = self.res.c.clone();
         let fs: &Fs = &write_ref;
         let trans = crate::btree_trans!(fs);
         let k = BkeySC::from(self.index.k.as_ref());
@@ -841,7 +843,7 @@ impl DataUpdate {
     /// to write: then what's returned is the update's result. A journal
     /// scrub's update puts what it finds bad to @found.
     pub fn read_done(&mut self, read: ReadDone, found: Option<&BadRef>) -> Result<bool, BchError> {
-        let write_ref = self.op.write_ref();
+        let write_ref = self.res.c.clone();
         let fs: &Fs = &write_ref;
         let ReadDone { mut ret, pick, ptrs_io_error, poisoned } = read;
         let mut crc = pick.map(|p| p.crc);
@@ -901,9 +903,9 @@ impl DataUpdate {
     /// buffer, if the write hasn't. A mover's place in its context's updates
     /// is the mover's to give back, after.
     pub(crate) fn exit(&mut self, ret: Result<(), BchError>) {
-        self.index.trace(&self.op, ret);
+        self.index.trace(&self.res.c, &self.op, ret);
         self.held = None;
-        self.op.res.put();
+        self.res.put();
         self.buf.clear();
     }
 }

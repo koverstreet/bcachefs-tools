@@ -43,7 +43,7 @@ use crate::data::{extents::Extents, extents_format::Extent};
 use crate::data::update::{ptr_bits_to_text, DataUpdate, DataUpdateIndex};
 use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BkeyVPtrsEdit, Branded, PtrMask, Ptrs, PtrsMut};
 use crate::data::reconcile::plan::{offline_devs, park, ParkReason};
-use crate::fs::Fs;
+use crate::fs::{Fs, WriteRef};
 use crate::init::error::{count_fsck_err, id};
 use crate::posix::inode_opts::get_io_opts;
 use crate::btree::bkey_buf::BkeyBuf;
@@ -183,7 +183,7 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIndex, o
                     ptr_bits_to_text(out, conflicts.bits(), "conflicted");
                     write!(out, "wrote: {}", n.key().to_text(fs));
                     out.newline();
-                    u.to_text(out, op);
+                    u.to_text(out, fs, op);
                 });
                 n.drop_ptrs_mask(fs, conflicts);
             }
@@ -266,8 +266,8 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIndex, o
 
 /// The update of @k, the slot at @iter, by the front of @keys; where the walk
 /// goes on from.
-fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, keys: &WriteKeys, u: &DataUpdateIndex,
-                        iter: &BtreeIter<'t>, k: BkeySC<'_>)
+fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, res: &DiskReservation<WriteRef>,
+                        keys: &WriteKeys, u: &DataUpdateIndex, iter: &BtreeIter<'t>, k: BkeySC<'_>)
     -> Result<Bpos, BchError>
 {
     let fs = t.fs();
@@ -309,7 +309,6 @@ fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, keys: &WriteKeys
 
     let s = t.sum_sector_overwrites(iter, insert.as_ref())?;
 
-    let res = &op.res;
     if s.disk_sectors_delta > res.sectors() as i64 {
         res.add_physical(fs, (s.disk_sectors_delta - res.sectors() as i64) as u64, s.new_nr_replicas,
                          if s.usage_increasing { ReservationFlags::empty() }
@@ -391,7 +390,8 @@ fn insert_is_extent(fs: &Fs, insert: &BkeyI) -> bool {
 
 /// @keys, @op's update's - @u's - new pointers, put into the extent it
 /// rewrote.
-pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &WriteOp, keys: &mut WriteKeys, u: &DataUpdateIndex)
+pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &WriteOp, res: &DiskReservation<WriteRef>,
+                           keys: &mut WriteKeys, u: &DataUpdateIndex)
     -> Result<(), BchError>
 {
     let fs = trans.fs();
@@ -408,7 +408,7 @@ pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &WriteOp, keys: &mut Writ
                                   BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
 
     iter.for_each(trans, |t, iter, k| {
-        let next = index_update_key(t, op, keys, u, iter, k)?;
+        let next = index_update_key(t, op, res, keys, u, iter, k)?;
 
         while keys.front().is_some_and(|k| bkey_le(k.k().p, next)) {
             keys.pop_front();
@@ -489,7 +489,7 @@ pub(crate) fn index_update_nowrite(trans: &TransGuard<'_>, u: &DataUpdate) -> Re
 /// instead of the main scan: whether it was - not if it was rewritten or
 /// deleted while the update was in flight.
 fn park_update(u: &DataUpdate, why: ParkReason<'_>) -> Result<bool, BchError> {
-    let fs = u.op.fs();
+    let fs = u.fs();
     let trans = crate::btree_trans!(fs);
     let old = BkeySC::from(u.index.k.as_ref());
     let mut parked = false;
@@ -510,7 +510,7 @@ fn park_update(u: &DataUpdate, why: ParkReason<'_>) -> Result<bool, BchError> {
 /// needs erasure coding. Mark it pending so reconcile retries from the pending
 /// list instead of the main scan. The error the update ends with is returned.
 pub(crate) fn ec_alloc_failed(u: &DataUpdate, err: BchError) -> BchError {
-    let fs = u.op.fs();
+    let fs = u.fs();
     let parked = park_update(u, ParkReason::UpdateFailed { err, opts: &u.op.opts, data_opts: &u.index.opts });
 
     /*
@@ -529,7 +529,7 @@ pub(crate) fn ec_alloc_failed(u: &DataUpdate, err: BchError) -> BchError {
 /// no retry can move it till that device is back. Parked till then - unless
 /// it's back already, and the next try can read it.
 pub(crate) fn no_device_to_read_from(u: &DataUpdate) {
-    let fs = u.op.fs();
+    let fs = u.fs();
     let devs = offline_devs(fs, BkeySC::from(u.index.k.as_ref()));
     if !devs.is_empty() {
         let _ = fs.park_for_devs(&devs, || park_update(u, ParkReason::DevsOffline(devs)));

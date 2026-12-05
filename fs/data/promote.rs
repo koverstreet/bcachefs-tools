@@ -91,7 +91,7 @@ impl Drop for InFlight {
 /// The body, started when the read's done: the write.
 #[in_place(PromoteFut)]
 pub(crate) async fn run<'h>(mut u: Body<'h>, read: ReadDone, start_time: u64) {
-    let w = u.op.write_ref();
+    let w = u.res.c.clone();
     let fs: &Fs = &w;
 
     u.read_done.store(true, Relaxed);

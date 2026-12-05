@@ -20,7 +20,8 @@ use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteStat
 use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
 use crate::os::{bio::{Bio, BioHead, BioRange}, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
-use crate::fs::{Dev, Fs};
+use crate::alloc::capacity::DiskReservation;
+use crate::fs::{Dev, Fs, WriteRef};
 use crate::format::{Btree, DataType, BKEY_PTRS_MAX, REPLICAS_MAX};
 use crate::snapshots::subvolume;
 use crate::util::{rcu::read_lock, task::Resume};
@@ -30,9 +31,7 @@ use core::ops::ControlFlow;
 
 type Op = WriteOp;
 
-fn extent_is_writeable(op: &Op, k: BkeySC<'_>) -> bool {
-    let fs = op.fs();
-
+fn extent_is_writeable(fs: &Fs, op: &Op, k: BkeySC<'_>) -> bool {
     if !k.is::<Extent>() {
         return false;
     }
@@ -89,10 +88,11 @@ fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeI
     t.update(iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)
 }
 
-fn nocow_write_convert_unwritten(op: &Op, keys: &WriteKeys, mut flush: Option<&mut Option<Flush<'_>>>)
+fn nocow_write_convert_unwritten(op: &Op, res: &DiskReservation<WriteRef>, keys: &WriteKeys,
+                                 mut flush: Option<&mut Option<Flush<'_>>>)
     -> Result<(), BchError>
 {
-    let fs = op.fs();
+    let fs: &Fs = &res.c;
 
     let ret = {
         let trans = btree_trans!(fs);
@@ -109,7 +109,7 @@ fn nocow_write_convert_unwritten(op: &Op, keys: &WriteKeys, mut flush: Option<&m
                 let flush = flush.as_deref_mut().filter(|_| is_last && bkey_ge(k.k.p, orig.k().p));
 
                 nocow_write_convert_one_unwritten(t, iter, op, orig, k)?;
-                t.commit_journal(Some(&op.res), CommitJournal { flush, pin: None }, CommitFlags::NO_ENOSPC)?;
+                t.commit_journal(Some(res), CommitJournal { flush, pin: None }, CommitFlags::NO_ENOSPC)?;
                 Ok(ControlFlow::<()>::Continue(()))
             }).map(|_| ())
         })
@@ -118,7 +118,7 @@ fn nocow_write_convert_unwritten(op: &Op, keys: &WriteKeys, mut flush: Option<&m
     if let Err(e) = &ret {
         if !e.matches(c::EROFS) {
             let insert = keys.front().expect("keys left by an index update's error");
-            write_op_error(op, None, insert.k().start_offset(), format_args!("btree update error: {e}"));
+            write_op_error(fs, op, None, insert.k().start_offset(), format_args!("btree update error: {e}"));
         }
     }
     ret
@@ -202,7 +202,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &Op, st: &mut WriteState
         };
 
         /* fall back to normal cow write path? */
-        if unlikely(k.k.p.snapshot != snapshot || !extent_is_writeable(op, k)) {
+        if unlikely(k.k.p.snapshot != snapshot || !extent_is_writeable(fs, op, k)) {
             return Ok(PassEnd::Fallback);
         }
 
@@ -303,7 +303,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &Op, st: &mut WriteState
 /// keys to convert from unwritten on @keys, its sectors and any error on @written.
 /// What waiting it does is resumed @at.
 #[allow(clippy::too_many_arguments)]
-async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, st: &mut WriteState, keys: &mut WriteKeys,
+async fn nocow_write_pass<'a>(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut WriteKeys,
                               written: &mut Written, src: &mut BioHead, data: &mut BioRange<'a>, at: Resume<'_>)
     -> (PassEnd, ReplicaErrs)
 {
@@ -314,7 +314,7 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, st: &mut WriteState, keys: &
     };
     // its transaction gone first: the error's message has one of its own
     let end = ret.unwrap_or_else(|e| {
-        write_op_error(op, None, st.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
+        write_op_error(fs, op, None, st.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
         written.ret = Err(e);
         PassEnd::Last
     });
@@ -333,12 +333,15 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, st: &mut WriteState, keys: &
     (end, io.wait(at).await)
 }
 
-/// The op written in place, a pass at a time: true - or, where it can't be,
-/// false, for the cow write path to write the rest, from @st. @st's in_caller
-/// cleared once it's waited for IO.
-pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, st: &mut WriteState, written: &mut Written,
-                                wbio: &mut Bio, of: WriteFor<'_>, mut flush: Option<&mut Option<Flush<'_>>>) -> bool
+/// The op written in place, a pass at a time, with its reservation @res:
+/// true - or, where it can't be, false, for the cow write path to write the
+/// rest, from @st. @st's in_caller cleared once it's waited for IO.
+pub(crate) async fn nocow_write(op: &Op, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
+                                written: &mut Written, wbio: &mut Bio, of: WriteFor<'_>,
+                                mut flush: Option<&mut Option<Flush<'_>>>) -> bool
 {
+    let fs: &Fs = &res.c;
+
     if op.has(w::update) {
         return false;
     }
@@ -370,7 +373,7 @@ pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, st: &mut WriteState, writt
         } else if unlikely(st.convert_unwritten) {
             // with the write's last pass, its journal flush
             let flush = flush.as_deref_mut().filter(|_| matches!(end, PassEnd::Last));
-            if let Err(e) = nocow_write_convert_unwritten(op, &keys, flush) {
+            if let Err(e) = nocow_write_convert_unwritten(op, res, &keys, flush) {
                 written.ret = Err(e);
             }
         }

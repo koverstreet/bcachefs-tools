@@ -12,7 +12,7 @@
 use crate::btree::{bkey::{pos, spos}, iter::{BtreeIter, BtreeIterFlags}};
 use crate::btree_trans;
 use crate::c;
-use crate::alloc::{buckets::ReservationFlags, write_point::WritePointSpecifier};
+use crate::alloc::{buckets::ReservationFlags, capacity::DiskReservation, write_point::WritePointSpecifier};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::durability::BkeyVDurability;
 use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written, WriteFlags as w};
@@ -119,8 +119,8 @@ impl<P: UserPage> Dio<P> {
 }
 
 #[inline(never)]
-fn dio_write_check_allocated<P: UserPage>(dio: &Dio<P>, op: &WriteOp) -> bool {
-    check_range_allocated(op.fs(), dio.fdm.mapping().inode().inum(), op.pos.offset, dio.bio_sectors(),
+fn dio_write_check_allocated<P: UserPage>(fs: &Fs, dio: &Dio<P>, op: &WriteOp) -> bool {
+    check_range_allocated(fs, dio.fdm.mapping().inode().inum(), op.pos.offset, dio.bio_sectors(),
                           op.opts.data_replicas.into(), op.opts.compression != 0)
 }
 
@@ -251,7 +251,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
     let write_point = WritePointSpecifier::hashed(current_id());
 
     loop {
-        let op = &mut WriteOp::new(write_ref.clone(), opts);
+        let op = &mut WriteOp::new(write_ref, opts);
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;
         op.bits.set_nr_replicas(op.opts.data_replicas);
@@ -266,13 +266,14 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
         let sectors = d.bio_sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
 
-        match op.res.add(sectors, op.opts.data_replicas.into(), ReservationFlags::empty()) {
+        let mut res = DiskReservation::new(write_ref.clone());
+        match res.add(sectors, op.opts.data_replicas.into(), ReservationFlags::empty()) {
             Ok(()) => {
-                let nr_replicas = op.res.nr_replicas.get();
+                let nr_replicas = res.nr_replicas.get();
                 op.bits.set_nr_replicas(nr_replicas as u8);
             }
             Err(e) => {
-                if !dio_write_check_allocated(d, op) {
+                if !dio_write_check_allocated(write_ref, d, op) {
                     return Err(e);
                 }
             }
@@ -280,7 +281,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
 
         task_io_account_write(d.wbio.range().len() as usize);
 
-        let written = write(op, WriteBio::Bio(&mut d.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
+        let written = write(op, &mut res, WriteBio::Bio(&mut d.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
                             Resume::queue(Queue::system_dfl()))
             .await;
 

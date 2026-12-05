@@ -6,7 +6,7 @@
 // for it.
 
 use bcachefs_kernel::c;
-use bcachefs_kernel::alloc::{buckets::ReservationFlags, write_point::WritePointSpecifier};
+use bcachefs_kernel::alloc::{buckets::ReservationFlags, capacity::DiskReservation, write_point::WritePointSpecifier};
 use bcachefs_kernel::data::{extents::ReadFlags, write::WriteOp, read::{self, Rbio}, write};
 use bcachefs_kernel::posix::{inode::InodeUnpacked, inode_opts};
 use bcachefs_kernel::snapshots::subvolume::SubvolInum;
@@ -24,9 +24,8 @@ pub struct WriteResult {
     pub sectors_delta: i64,
 }
 
-// A write's op and its bio, which maps @data: on the heap, made in place.
+// A write's bio, which maps @data: on the heap, made in place.
 struct WriteState<'a> {
-    op:   WriteOp,
     wbio: Bio<Buffer<&'a [u8]>>,
 }
 
@@ -45,30 +44,29 @@ pub fn write(
 ) -> Result<WriteResult, BchError> {
     let write = fs.require(fs.writes.tryget(), Errcode::erofs_no_writes_data_write)?;
 
-    // Made in place: the write bio's bio, then the op
     let mut state = Box::new(std::mem::MaybeUninit::<WriteState<'_>>::zeroed());
     let p = state.as_mut_ptr();
-    let mut state = unsafe {
+    let state = unsafe {
         let bio = &raw mut (*p).wbio;
         init_at(BioInPlace::own(Buffer::nr_vecs(&data), c::req_op_REQ_OP_WRITE,
                                 |at| at.init_from(|b| Ok::<_, BchError>(Buffer::fill(b, data)))), bio)?;
-        init_at(WriteOp::init(write, inode_opts::get_fs(fs, false)), &raw mut (*p).op)?;
         state.assume_init()
     };
-    let op = &mut state.op;
+
+    let mut op = WriteOp::new(&write, inode_opts::get_fs(fs, false));
     op.write_point = WritePointSpecifier::hashed(0);
     op.bits.set_nr_replicas(replicas as u8);
     op.subvol      = subvol;
     op.pos         = spos(inum, offset >> 9, u32::MAX);
     op.new_i_size  = new_i_size;
 
-    op.res.add((data.len() >> 9) as u64, replicas, ReservationFlags::empty())?;
+    let mut res = DiskReservation::new(write);
+    res.add((data.len() >> 9) as u64, replicas, ReservationFlags::empty())?;
 
     let mut join = Join::new();
     let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {
         let mut state = state;
-        let WriteState { op, wbio, .. } = &mut *state;
-        let written = write::write(op, write::WriteBio::Bio(wbio), write::WriteFor::Tools,
+        let written = write::write(&op, &mut res, write::WriteBio::Bio(&mut state.wbio), write::WriteFor::Tools,
                                    Resume::queue(Queue::system_dfl())).await;
         written.ret.map(|()| WriteResult { sectors_delta: written.i_sectors_delta })
     }, waiter::Sync::current())?;

@@ -302,7 +302,7 @@ impl Body<'_> {
             let u = &mut **self;
             use crate::data::write::{write, WriteBio, WriteFor};
             let len = u.op.crc.compressed_size << 9;
-            write(&mut u.op, WriteBio::Update(&mut u.buf, len), WriteFor::Update(&u.index), resume).await.ret?;
+            write(&u.op, &mut u.res, WriteBio::Update(&mut u.buf, len), WriteFor::Update(&u.index), resume).await.ret?;
         }
         Ok(())
     }
