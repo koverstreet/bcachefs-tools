@@ -451,16 +451,7 @@ impl JournalKeys {
 
     /// The keys marked overwritten dropped, the rest kept in order.
     pub(crate) fn drop_overwritten(&self, not_rw: &mut NotRw<'_>) {
-        let keys = not_rw.get_mut_of(&self.keys);
-        let s = keys.make_contiguous();
-        let mut nr = 0;
-        for i in 0..s.len() {
-            if !s[i].is_overwritten() {
-                s.swap(nr, i);
-                nr += 1;
-            }
-        }
-        keys.truncate(nr);
+        not_rw.get_mut_of(&self.keys).retain(|k| !k.is_overwritten());
     }
 
     /// Key @k, to edit in place: its own, or in the journal entry it was read
@@ -1052,18 +1043,9 @@ pub fn shoot_down_journal_keys(fs: &Fs, btree: Btree, level_min: u32, level_max:
     let Some(jk) = fs.journal_keys_get() else { return };
     let jk = jk.value();
     let mut not_rw = fs.not_rw();
-    let keys = not_rw.get_mut_of(&jk.keys);
-    let s = keys.make_contiguous();
-    let mut dst = 0;
-
-    for src in 0..s.len() {
-        let i = &s[src];
-        if !(i.btree_id() == btree &&
-             (level_min..=level_max).contains(&u32::from(i.level())) &&
-             (start..=end).contains(&jk.key_pos(i))) {
-            s.swap(dst, src);
-            dst += 1;
-        }
-    }
-    keys.truncate(dst);
+    not_rw.get_mut_of(&jk.keys).retain(|i| {
+        !(i.btree_id() == btree &&
+          (level_min..=level_max).contains(&u32::from(i.level())) &&
+          (start..=end).contains(&jk.key_pos(i)))
+    });
 }

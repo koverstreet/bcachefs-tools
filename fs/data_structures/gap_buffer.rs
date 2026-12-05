@@ -96,6 +96,19 @@ impl<T> GapBuffer<T> {
         self.gap = len;
     }
 
+    /// Those @keep says to, in order; the rest dropped.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        let s = self.make_contiguous();
+        let mut kept = 0;
+        for i in 0..s.len() {
+            if keep(&s[i]) {
+                s.swap(kept, i);
+                kept += 1;
+            }
+        }
+        self.truncate(kept);
+    }
+
     /// Room for one more: if it's full, grown to twice the size, the gap at
     /// the end.
     pub fn reserve(&mut self) -> Result<(), AllocError> {
