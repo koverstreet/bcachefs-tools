@@ -55,6 +55,7 @@ pub use crate::format::CompressionType;
 pub use crate::data::reconcile::format::ReconcileType;
 
 use core::ops::Range;
+use crate::data_structures::sort::insertion_sort;
 use crate::alloc::accounting_mem::{self, mem_read, mem_read_locked, usage_of, Delta, MarkHeld};
 use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::replicas::{replicas_acct, SbEntry};
@@ -330,7 +331,7 @@ fn normalized_bpos(pos: &DiskAccountingPos) -> Bpos {
             let mut devs = [0u8; BPOS_SIZE];
             let devs = &mut devs[..r.devs.len()];
             devs.copy_from_slice(&r.devs);
-            devs.sort_unstable();
+            insertion_sort(devs);
             replicas_acct(r.data_type.get(), r.nr_required, devs).to_bpos()
         }
         _ => pos.to_bpos(),

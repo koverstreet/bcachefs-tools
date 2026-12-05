@@ -35,6 +35,7 @@
 
 #![allow(non_camel_case_types)]
 
+use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data_structures::{array_vec::ArrayVec, bitmap::AtomicBitflags, fast_list::{Listed, Slot}};
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
@@ -508,7 +509,7 @@ pub fn evict_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
 /// @inodes in address order, each once, with its lockdep subclass - so two
 /// lockers of the same inodes can't deadlock.
 fn lock_order<const N: usize>(mut inodes: [&InodeInfo; N]) -> impl Iterator<Item = (u32, &InodeInfo)> {
-    inodes.sort_unstable_by_key(|i| core::ptr::from_ref(*i));
+    insertion_sort_by_key(&mut inodes, |i| core::ptr::from_ref(*i));
 
     // C's subclasses start at 1
     (0..N).filter(move |&i| i == 0 || !core::ptr::eq(inodes[i], inodes[i - 1]))

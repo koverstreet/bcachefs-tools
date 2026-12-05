@@ -461,7 +461,7 @@ mod tests {
     fn get_and_walk() {
         let mut g: GenRadix<u64> = pin_init::Zeroable::zeroed();
         let mut want: Vec<usize> = indices().collect();
-        want.sort_unstable();
+        crate::data_structures::sort::insertion_sort(&mut want);
         want.dedup();
 
         for &i in &want {

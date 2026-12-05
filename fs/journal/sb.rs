@@ -5,6 +5,7 @@
 //! buckets per entry. Both are validated as runs - v1's of one bucket.
 
 use core::ops::Range;
+use crate::data_structures::sort::heapsort_by;
 use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Sb, SbFieldJournal, SbFieldJournalV2};
@@ -25,7 +26,7 @@ fn invalid() -> BchError {
 fn runs_validate<S: SbState>(sb: &Sb<S>, mut runs: Vec<Range<u64>>, err: &mut Printbuf)
     -> Result<(), BchError>
 {
-    runs.sort_unstable_by_key(|r| r.start);
+    heapsort_by(&mut runs, |a, b| a.start.cmp(&b.start));
 
     let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
         return Ok(());

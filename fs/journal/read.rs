@@ -2,6 +2,7 @@
 
 use core::mem::offset_of;
 use core::ops::Range;
+use crate::data_structures::sort::heapsort_by;
 use crate::alloc::accounting_format::DataTypes;
 use crate::btree::{bkey::ValidateFlags, journal_overlay::{JournalPtr, JournalReplay}};
 use crate::c;
@@ -906,7 +907,7 @@ impl<'a> DevReader<'a> {
          * we've read past what we keep (last_seq, or the journal
          * scrub's start), all remaining buckets are dead — stop.
          */
-        order.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        heapsort_by(&mut order, |a, b| b.1.cmp(&a.1));
 
         let mut last_seq_idx = 0;
         let mut nr_read = 0;

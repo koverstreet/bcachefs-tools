@@ -15,6 +15,7 @@ use core::ffi::c_void;
 use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering::{Relaxed, Release, SeqCst}};
+use crate::data_structures::sort::insertion_sort;
 use crate::alloc::replicas::SbEntry;
 use crate::data_structures::list::{List, ListLinks};
 use crate::debug::trace::events;
@@ -798,7 +799,7 @@ impl<'a> PinsRead<'a> {
         let out = &mut *out.indent(2);
 
         let mut devs = l.devs.get();
-        devs.devs[..devs.nr as usize].sort_unstable();
+        insertion_sort(&mut devs.devs[..devs.nr as usize]);
         SbEntry { data_type: DataType::journal, nr_required: Some(1), devs: devs.as_slice() }.to_text(out);
         out.newline();
 

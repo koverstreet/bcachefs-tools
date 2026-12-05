@@ -137,7 +137,7 @@ mod tests {
                 *min += 25;
                 want[i] = *min;
             }
-            want.sort_unstable();
+            crate::data_structures::sort::insertion_sort(&mut want);
 
             let mut got = Vec::new();
             while let Some(min) = heap.peek_mut() {

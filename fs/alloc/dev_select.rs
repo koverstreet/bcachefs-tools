@@ -17,6 +17,7 @@
 //! lopsided enough that a device only fills if every write puts a copy on
 //! it), then the clock hands.
 
+use crate::data_structures::sort::insertion_sort_by_key;
 use crate::alloc::{buckets::DevUsage, foreground::{alloc_request, DevAllocList, Watermark}};
 use crate::debug::trace::events;
 use crate::format::REPLICAS_MAX;
@@ -123,7 +124,7 @@ impl DevStripeState {
 
         ret.clear();
         ret.extend(devs.iter().map(|i| i as u8));
-        ret.sort_unstable_by_key(|&d| {
+        insertion_sort_by_key(ret, |&d| {
             let d = usize::from(d);
             (domain_keys[d], required.is_some_and(|r| !r.test(d)), self.next_alloc[d], d)
         });

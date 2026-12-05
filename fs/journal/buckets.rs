@@ -13,6 +13,7 @@
 //! The journal lock's; the list changes with sb_lock held too, as the
 //! superblock does.
 
+use crate::data_structures::sort::heapsort_by;
 use crate::alloc::buckets::{trans_mark_metadata_bucket, DiskReservation, ReservationFlags};
 use crate::alloc::foreground::{AllocWait, Watermark};
 use crate::btree::iter::UpdateTriggerFlags;
@@ -409,7 +410,7 @@ pub fn load(ca: &Dev, sb: &Sb) -> Result<(), BchError> {
 pub(crate) fn sort(fs: &Fs, sb: &mut SbLockGuard<'_>, ca: &Dev) -> Result<(), BchError> {
     let mut buckets = Vec::from_elem(0, ca.journal.nr() as usize).map_err(enomem(fs))?;
     ca.with_journal_ring(|ring| {
-        ring.buckets.sort_unstable();
+        heapsort_by(&mut ring.buckets, Ord::cmp);
         buckets.copy_from_slice(ring.buckets());
     });
     buckets_to_sb(fs, sb, ca, &buckets)

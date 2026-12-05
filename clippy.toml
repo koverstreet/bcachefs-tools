@@ -1,0 +1,5 @@
+disallowed-methods = [
+    { path = "slice::sort_unstable", reason = "core's quicksort recurses on the kernel stack: data_structures::sort - insertion_sort() for a few elements, heapsort_by() for many" },
+    { path = "slice::sort_unstable_by", reason = "core's quicksort recurses on the kernel stack: data_structures::sort - insertion_sort_by() for a few elements, heapsort_by() for many" },
+    { path = "slice::sort_unstable_by_key", reason = "core's quicksort recurses on the kernel stack: data_structures::sort - insertion_sort_by_key() for a few elements, heapsort_by() for many" },
+]

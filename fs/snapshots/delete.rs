@@ -53,6 +53,7 @@
 
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
+use crate::data_structures::sort::insertion_sort;
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, AnyValTyped, BkeySC, POS_MIN};
@@ -728,7 +729,7 @@ pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Sna
 
     v.depth = fs.snapshots.depth(parent_id).into();
     let mut skip: [u32; 3] = core::array::from_fn(|_| fs.snapshots.skiplist_get(parent_id));
-    skip.sort_unstable();
+    insertion_sort(&mut skip);
     v.skip = skip.map(Into::into);
 
     Ok(())
@@ -1213,7 +1214,7 @@ fn fix_child_of_deleted_snapshot(
                 *s = nth_parent_skip(fs, parent, n, deleted);
             }
         }
-        skip.sort_unstable();
+        insertion_sort(&mut skip);
         v.skip = skip.map(Into::into);
     }
 

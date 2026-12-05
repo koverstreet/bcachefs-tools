@@ -27,6 +27,7 @@
 //! written by every repair, so one repair can't lose another's.
 
 use core::fmt;
+use crate::data_structures::sort::{heapsort_by, insertion_sort_by_key};
 use crate::alloc::accounting;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, BkeyI, BkeySC, POS_MAX, POS_MIN, SPOS_MAX};
@@ -655,7 +656,7 @@ fn recreate(t: &TransAttempt<'_, '_>, id: u32, place: Place) -> Result<(), BchEr
     for skip in &mut v.skip {
         *skip = fs.snapshots.skiplist_get(place.parent).into();
     }
-    v.skip.sort_unstable_by_key(|s| (*s).get());
+    insertion_sort_by_key(&mut v.skip, |s| (*s).get());
     v.subvol    = subvol_claiming(t, id)?.unwrap_or(0).into();
     v.set_state(SnapshotState::live);
 
@@ -1089,7 +1090,7 @@ fn check_skiplists<'a, 't>(
             *skip = fs.snapshots.skiplist_get(parent_id).into();
         }
         // Kept sorted: is_ancestor() tries the highest first.
-        v.skip.sort_unstable_by_key(|s| (*s).get());
+        insertion_sort_by_key(&mut v.skip, |s| (*s).get());
     }
     Ok(())
 }
@@ -1449,7 +1450,7 @@ fn reconstruct_snapshots(fs: &Fs) -> Result<(), BchError> {
     // Highest first, and the table rebuilt after each: a missing interior node
     // is back before its missing children are placed.
     for tree in r.trees.iter_mut() {
-        tree.sort_unstable_by(|a, b| b.cmp(a));
+        heapsort_by(tree, |a, b| b.cmp(a));
     }
     for tree in r.trees.iter() {
         for &id in tree.iter() {

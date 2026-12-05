@@ -19,6 +19,7 @@
 use core::fmt;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use crate::data_structures::sort::insertion_sort;
 use crate::alloc::accounting::{replicas_entry, CounterSet, DiskAccountingPos, ReplicasCounters};
 use crate::alloc::accounting_mem;
 use crate::alloc::replicas_format::{ReplicasEntryV0, ReplicasEntryV1, SbFieldReplicas,
@@ -161,7 +162,7 @@ fn set_entry<B: Storage<Elem = u8>>(room: &mut DstRoom<Entry, B>, data_type: Dat
     h.nr_devs     = devs.len() as u8;
     h.nr_required = nr_required;
     room.set_counted(h, devs);
-    room.devs.sort_unstable();
+    insertion_sort(&mut room.devs);
 }
 
 /// The entry for @k's data: its pointers' devices, the cached ones aside -

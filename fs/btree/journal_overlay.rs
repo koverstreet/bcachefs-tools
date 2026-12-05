@@ -57,7 +57,7 @@ use crate::fs::{btree_id_is_alloc, Fs, FsFlag};
 use crate::init::recovery::NotRw;
 use crate::journal::{journal::JournalRewindRange, read::JournalEntries};
 use crate::locking::{ExclusiveGuard, Guard as _, Locked, LockedBy, Mut, Mutex, Ref};
-use crate::os::kernel::cond_resched;
+use crate::os::kernel::{cond_resched, sort_nonatomic};
 use crate::util::alloc::{Box, Global, Vec};
 use crate::util::log::LogLevel;
 use crate::util::place::Placed;
@@ -897,15 +897,7 @@ fn sort_cmp(jk: &JournalKeys, l: &journal_key, r: &journal_key) -> Ordering {
 /// which replay compares each against the btree's version.
 fn sort_dedup(jk: &JournalKeys, keys: &mut GapBuffer<journal_key>) {
     let s = keys.make_contiguous();
-    let mut cmps = 0u32;
-    s.sort_unstable_by(|l, r| {
-        cmps = cmps.wrapping_add(1);
-        if cmps % 1024 == 0 {
-            cond_resched();
-        }
-        sort_cmp(jk, l, r)
-    });
-
+    sort_nonatomic(s, |l, r| sort_cmp(jk, l, r));
     cond_resched();
 
     let mut dst = 0;

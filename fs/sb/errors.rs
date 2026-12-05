@@ -14,7 +14,8 @@
 //! An error id is a permanent on-disk number, never reused or renumbered:
 //! the ids are checked at build time to be exactly 0..=MAX.
 
-use core::cmp::{Ordering, Reverse};
+use core::cmp::Ordering;
+use crate::data_structures::sort::heapsort_by;
 use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Sb, SbFieldType};
@@ -161,7 +162,7 @@ fn to_text<E: ErrorEntry>(out: &mut Printbuf, entries: &[E]) {
     let mut sorted = Vec::new();
     let entries = match sorted.extend_from_slice(entries) {
         Ok(()) => {
-            sorted.sort_unstable_by_key(|e: &E| Reverse(e.last()));
+            heapsort_by(&mut sorted, |a: &E, b: &E| b.last().cmp(&a.last()));
             &sorted[..]
         }
         Err(_) => entries,

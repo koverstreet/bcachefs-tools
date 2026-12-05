@@ -82,6 +82,28 @@ pub fn heapsort_by_lt<T>(v: &mut [T], mut is_less: impl FnMut(&T, &T) -> bool) {
     }
 }
 
+/// @v sorted by @is_less, stably - of equal elements, the first first: an
+/// insertion sort, for the few elements a device list or a skip list has. No
+/// recursion and no scratch, as core's quicksort has; quadratic, so not for
+/// a slice of unbounded length - heapsort_by()'s.
+pub fn insertion_sort_by<T>(v: &mut [T], mut is_less: impl FnMut(&T, &T) -> bool) {
+    for i in 1..v.len() {
+        let mut at = i;
+        while at > 0 && is_less(&v[at], &v[at - 1]) {
+            v.swap(at, at - 1);
+            at -= 1;
+        }
+    }
+}
+
+pub fn insertion_sort_by_key<T, K: Ord>(v: &mut [T], mut key: impl FnMut(&T) -> K) {
+    insertion_sort_by(v, |a, b| key(a) < key(b))
+}
+
+pub fn insertion_sort<T: Ord>(v: &mut [T]) {
+    insertion_sort_by(v, |a, b| a < b)
+}
+
 /// Vec::dedup_by(), on a slice: each element @same_bucket(it, kept) says
 /// belongs with the last one kept is dropped - the callback can merge it in
 /// first. The kept ones are moved to the front; their count is returned, to
@@ -132,7 +154,7 @@ mod tests {
                 (s >> 40) as u32 % 50
             }).collect();
             let mut want = v.clone();
-            want.sort_unstable_by(|a, b| b.cmp(a));
+            super::insertion_sort_by(&mut want, |a, b| b < a);
             let mut w = v.clone();
             heapsort_by(&mut v, |a, b| b.cmp(a));
             assert_eq!(v, want, "n = {n}");

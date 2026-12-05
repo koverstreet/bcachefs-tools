@@ -148,7 +148,7 @@ pub fn move_u64s_down(buf: &mut [u64], from: usize, len: usize, to: usize) {
 /// the comparisons, the one call of ours the sort makes.
 pub fn sort_nonatomic<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> core::cmp::Ordering) {
     let mut n = 0u32;
-    v.sort_unstable_by(|a, b| {
+    crate::data_structures::sort::heapsort_by(v, |a, b| {
         n = n.wrapping_add(1);
         if n % 4096 == 0 {
             cond_resched();

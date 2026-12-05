@@ -18,6 +18,7 @@ use crate::btree::bkey::{pos, AnyKeySC, BkeyV, BkeyVal};
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::data::ec::format::Stripe;
+use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data::extents::{BkeyDurability, ExtentPtrDecoded};
 use crate::data::extents_format::Reservation;
 use crate::init::dev::DevsMask;
@@ -113,20 +114,6 @@ fn stripe_durability(t: &TransAttempt<'_, '_>, p: &ExtentPtrDecoded, ret: &mut B
     Ok(())
 }
 
-/// Sorted by @key, stably - as C's insertion sort: of equal keys, the first
-/// in block order first.
-fn sort_stable_by_key(devs: &mut [StripeDev], key: impl Fn(&StripeDev) -> u8) {
-    for i in 1..devs.len() {
-        let d = devs[i];
-        let mut at = i;
-        while at > 0 && key(&d) < key(&devs[at - 1]) {
-            devs[at] = devs[at - 1];
-            at -= 1;
-        }
-        devs[at] = d;
-    }
-}
-
 /// stripe_durability()'s sums, over @devs, its blocks' devices in block order
 /// - left sorted.
 ///
@@ -142,7 +129,7 @@ fn stripe_devs_durability(devs: &mut [StripeDev], nr_blocks: u8, nr_redundant: u
     let online_keep = online_count as i32 - nr_data as i32 + 1;
     let mut online_taken = 0u32;
 
-    sort_stable_by_key(devs, |d| d.durability);
+    insertion_sort_by_key(devs, |d| d.durability);
     for (i, d) in devs.iter().enumerate() {
         if (i as u32) < total_keep && !seen.total.test_and_set(d.dev.into()) {
             ret.total = ret.total.wrapping_add(d.durability);
@@ -157,7 +144,7 @@ fn stripe_devs_durability(devs: &mut [StripeDev], nr_blocks: u8, nr_redundant: u
     }
 
     if let Some(desired_total) = desired_total {
-        sort_stable_by_key(devs, |d| d.durability_desired);
+        insertion_sort_by_key(devs, |d| d.durability_desired);
 
         let mut desired_seen = DevsMask::default();
         for d in devs.iter().take(total_keep as usize) {

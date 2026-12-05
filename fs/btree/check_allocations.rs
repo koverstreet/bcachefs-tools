@@ -8,6 +8,7 @@
 use core::cmp::Ordering;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;
+use crate::data_structures::sort::insertion_sort_by_key;
 use crate::alloc::accounting::dev_usage_init;
 use crate::alloc::accounting_mem::{accounting_gc_free, gc_accounting_done, gc_accounting_start,
     MarkWrite};
@@ -264,7 +265,7 @@ fn gc_btrees(fs: &Fs) -> Result<(), BchError> {
     let progress = Progress::recovery_masks(fs, c"check_allocations", !0, !0);
 
     let mut ids: [Btree; Btree::NR as usize] = core::array::from_fn(|i| Btree(i as u32));
-    ids.sort_unstable_by_key(|&b| gc_btree_order(b));
+    insertion_sort_by_key(&mut ids, |&b| gc_btree_order(b));
 
     let btrees = ids.into_iter().chain((Btree::NR..fs.btree_id_nr_alive()).map(Btree));
     let ret = btrees.filter(|b| fs.btree_id_root(b.0).is_some()).try_for_each(|btree| {

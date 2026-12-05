@@ -138,6 +138,7 @@
 
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use crate::data_structures::sort::insertion_sort_by_key;
 use crate::alloc::disk_groups_format::SbFieldDiskGroups;
 use crate::alloc::replicas::SbReplicas;
 use crate::alloc::replicas_format::SbFieldReplicas;
@@ -2678,7 +2679,7 @@ impl Fs {
             return self.write_super_flags(sb, SbWriteFlags::empty());
         }
 
-        m.sort_unstable_by_key(|&(_, sectors)| sectors);
+        insertion_sort_by_key(&mut m, |&(_, sectors)| sectors);
 
         let budget = total / 100 * SB_SKIP_META_PCT;
         let (mut skipped, mut nr_skipped) = (0, 0);

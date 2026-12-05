@@ -296,6 +296,7 @@
 use core::fmt;
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU32, Ordering};
+use crate::data_structures::sort::insertion_sort;
 use crate::alloc::accounting;
 use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, BkeyI, BkeyOps, BkeySC,
     BkeyVal, BkeyValidateFrom, BkeyWhole, POS_MAX, POS_MIN};
@@ -1337,7 +1338,7 @@ fn create_snapids(
         v.btime.hi = 0u64.into();
 
         let mut skip: [u32; 3] = core::array::from_fn(|_| fs.snapshots.skiplist_get(parent));
-        skip.sort_unstable();
+        insertion_sort(&mut skip);
         v.skip = skip.map(Into::into);
 
         v.set_state(SnapshotState::live);

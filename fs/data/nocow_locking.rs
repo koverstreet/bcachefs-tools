@@ -22,6 +22,7 @@
 
 #![allow(non_camel_case_types)]
 
+use crate::data_structures::sort::insertion_sort_by_key;
 use crate::fs::{Dev, Fs};
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
 use crate::util::time_stats::TimeStat;
@@ -217,7 +218,7 @@ impl NocowLocks {
         // in hash bucket order: we never wait holding what another waits for
         let mut order: ArrayVec<(u64, &NocowLockBucket), { BKEY_PTRS_MAX as usize }> =
             buckets.iter().map(|&b| (b, self.bucket(b))).collect();
-        order.sort_unstable_by_key(|&(_, l)| core::ptr::from_ref(l) as usize);
+        insertion_sort_by_key(&mut order, |&(_, l)| core::ptr::from_ref(l) as usize);
         warn_on_once!(order.len() > NR_SLOTS);
 
         'retake_all: loop {
