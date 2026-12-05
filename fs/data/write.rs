@@ -769,7 +769,6 @@ pub enum WriteFlagBit {
     flush,
     update,
     replicas_best_effort,
-    convert_unwritten,
 }
 
 nest! {
@@ -862,7 +861,7 @@ nest! {
     }
 }
 
-const _: () = assert!((WriteFlagBit::convert_unwritten as u32) < u16::BITS,
+const _: () = assert!((WriteFlagBit::replicas_best_effort as u32) < u16::BITS,
                       "the write flags don't fit in bch_write_op's flags");
 
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -904,6 +903,14 @@ impl WriteOp {
 
     pub(crate) fn clear(&mut self, f: w) {
         self.flags &= !(f.bits() as u16);
+    }
+
+    /// The compression to use: none if the data is incompressible.
+    pub(crate) fn compression(&self) -> u8 {
+        match self.bits.incompressible() {
+            0 => self.bits.compression_opt(),
+            _ => 0,
+        }
     }
 }
 
@@ -1285,6 +1292,11 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: &m
         Next::End(BatchEnd::Last(Err(e)))
     };
 
+    let mut flags = op.flags();
+    if op.has(w::only_specified_devs) {
+        flags |= w::alloc_nowait;
+    }
+
     let ret = trans.lockrestart_do(|t| {
         let wait = match (io_in_flight, in_caller) {
             (true, _)      => AllocWait::Never,
@@ -1297,7 +1309,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &mut Op, batch: &mut Batch<'f>, alloc: &m
                                       op.bits.nr_replicas().into(),
                                       op.opts.data_replicas.into(),
                                       Watermark::from_bits(op.bits.watermark().into()),
-                                      op.flags(),
+                                      flags,
                                       wait)?;
         req.ec_max_data_blocks = fs.opts().ec_max_data_blocks.get() as _;
 
@@ -1576,10 +1588,6 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
     assert!(op.bits.nr_replicas() != 0, "a write of no replicas");
     assert!(op.write_point.v != 0, "a write with no write point");
     assert!(op.pos != crate::POS_MAX, "a write at POS_MAX");
-
-    if op.has(w::only_specified_devs) {
-        op.set(w::alloc_nowait);
-    }
 
     let start_time = local_clock();
 

@@ -228,7 +228,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
        op.crc.uncompressed_size <= fs.opts().encoded_extent_max.get() >> 9 &&
        op.crc.compressed_size <= wp.sectors_free() &&
        op.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() &&
-       (op.crc.compression_type == bch_compression_opt::to_type(op.bits.compression_opt(), fs) ||
+       (op.crc.compression_type == bch_compression_opt::to_type(op.compression(), fs) ||
         op.bits.incompressible() != 0) {
         if op.crc.csum_type != op.bits.csum_type() {
             if !crc_is_compressed(&op.crc) {
@@ -335,7 +335,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &mut Op, data: &mut BioRange<'_>, update
      * If we want to compress the data, it has to be decrypted:
      */
     if op.crc.csum_type.get().is_encryption() &&
-       (op.bits.compression_opt() != 0 || op.crc.csum_type != op.bits.csum_type()) {
+       (op.compression() != 0 || op.crc.csum_type != op.bits.csum_type()) {
         let nonce = extent_nonce(op.version, &op.crc);
         let csum = fs.checksum_range(op.crc.csum_type.get(), nonce, *data);
         if csum_differs(op.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
@@ -380,10 +380,6 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
     /* what it has room for still: its own bio's, or, in place, the data's */
     let room = |out: &Option<BioRange<'_>>, data: &BioRange<'_>| out.map_or(data.len(), |o| o.len());
 
-    if op.bits.incompressible() != 0 {
-        op.bits.set_compression_opt(0);
-    }
-
     assert!(data.len() >> 9 != 0, "writing an empty bio");
 
     let ec_buf = wp.ec_buf();
@@ -410,7 +406,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
     }
 
     if ec_buf.is_some() ||
-       op.bits.compression_opt() != 0 ||
+       op.compression() != 0 ||
        (op.bits.csum_type() != CsumType::none && !op.has(w::pages_stable)) ||
        (op.bits.csum_type().is_encryption() && !op.has(w::pages_owned)) {
         dst = Some(write_bio_alloc(fs, wp, data.len(), opf, &mut short, ec_buf));
@@ -442,16 +438,16 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, data:
                 return Ok(());
             }
 
-            assert!(!(op.bits.compression_opt() != 0 && op.has(w::data_encoded) &&
+            assert!(!(op.compression() != 0 && op.has(w::data_encoded) &&
                       op.crc.csum_type.get().is_encryption()), "compressing data still encrypted");
-            assert!(!(op.bits.compression_opt() != 0 && !bounce), "compressing without bouncing");
+            assert!(!(op.compression() != 0 && !bounce), "compressing without bouncing");
 
             crc.compression_type.set(if op.bits.incompressible() != 0 {
                 CompressionType::incompressible
-            } else if op.bits.compression_opt() != 0 {
+            } else if op.compression() != 0 {
                 let (mut d, mut s) = (0usize, 0usize);
                 let dst_r = out.expect("compressing into a bio of its own");
-                let t = bio_compress(fs, dst_r, &mut d, *data, &mut s, op.bits.compression_opt().into(),
+                let t = bio_compress(fs, dst_r, &mut d, *data, &mut s, op.compression().into(),
                                      op.pos, !op.has(w::pages_stable));
                 (dst_len, src_len) = (d as u32, s as u32);
                 t

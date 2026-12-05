@@ -174,9 +174,10 @@ enum PassEnd {
 /// The write's data - @data, a position in its bio, advanced past what's
 /// done - written in place, as much as its extents allow, in @t: each extent
 /// to write in @extents, its buckets locked, and the keys to convert from
-/// unwritten on @keys.
+/// unwritten on @keys - once @convert_unwritten is set, which is then the
+/// whole write's.
 fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut WriteKeys, data: &mut BioRange<'a>,
-                          extents: &mut NocowExtents<'a>) -> Result<PassEnd, BchError>
+                          extents: &mut NocowExtents<'a>, convert_unwritten: &mut bool) -> Result<PassEnd, BchError>
 {
     let fs = t.fs();
 
@@ -185,7 +186,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
     let i_size = inode_get_i_size(t, spos(0, op.pos.inode, snapshot))?;
 
     if op.new_i_size > i_size {
-        op.set(w::convert_unwritten);
+        *convert_unwritten = true;
     }
 
     let mut iter = BtreeIter::new(t, Btree::extents, spos(op.pos.inode, op.pos.offset, snapshot),
@@ -267,7 +268,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
                 }
 
                 if ptr.unwritten() != 0 {
-                    op.set(w::convert_unwritten);
+                    *convert_unwritten = true;
                 }
             }
         }
@@ -282,7 +283,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
 
         op.pos.offset += u64::from(bytes >> 9);
 
-        if op.has(w::convert_unwritten) {
+        if *convert_unwritten {
             keys.push_key(&copy);
         }
 
@@ -301,13 +302,15 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &mut Op, keys: &mut Writ
 /// extents, from @data, a position in its bio, @src its head, written - the
 /// keys to convert from unwritten on @keys, its sectors and any error on @written.
 /// What waiting it does is resumed @at.
+#[allow(clippy::too_many_arguments)]
 async fn nocow_write_pass<'a>(fs: &Fs, op: &mut Op, keys: &mut WriteKeys, written: &mut Written, src: &mut BioHead,
-                              data: &mut BioRange<'a>, at: Resume<'_>) -> (PassEnd, ReplicaErrs)
+                              data: &mut BioRange<'a>, convert_unwritten: &mut bool, at: Resume<'_>)
+    -> (PassEnd, ReplicaErrs)
 {
     let mut extents = NocowExtents::new();
     let ret = {
         let trans = btree_trans!(fs);
-        trans.lockrestart_do(|t| nocow_write_submit(t, op, keys, data, &mut extents))
+        trans.lockrestart_do(|t| nocow_write_submit(t, op, keys, data, &mut extents, convert_unwritten))
     };
     // its transaction gone first: the error's message has one of its own
     let end = ret.unwrap_or_else(|e| {
@@ -340,8 +343,7 @@ pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, written: &mut Written, wbi
         return false;
     }
 
-    op.clear(w::convert_unwritten);
-
+    let mut convert_unwritten = false;
     let mut io_error = false;
     loop {
         /*
@@ -353,7 +355,8 @@ pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, written: &mut Written, wbi
         let mut keys = WriteKeys::new();
         let (end, errs, pos) = {
             let (src, mut data) = wbio.split();
-            let (end, errs) = nocow_write_pass(fs, op, &mut keys, written, src, &mut data, at).await;
+            let (end, errs) = nocow_write_pass(fs, op, &mut keys, written, src, &mut data, &mut convert_unwritten,
+                                               at).await;
             (end, errs, data.pos())
         };
         wbio.set_iter(pos);
@@ -366,7 +369,7 @@ pub(crate) async fn nocow_write(fs: &Fs, op: &mut Op, written: &mut Written, wbi
         // a replica of this pass or one before failed: the write did
         if unlikely(io_error) {
             written.ret = Err(fs.err(Errcode::data_write_io));
-        } else if unlikely(op.has(w::convert_unwritten)) {
+        } else if unlikely(convert_unwritten) {
             // with the write's last pass, its journal flush
             let flush = flush.as_deref_mut().filter(|_| matches!(end, PassEnd::Last));
             if let Err(e) = nocow_write_convert_unwritten(op, &keys, flush) {
