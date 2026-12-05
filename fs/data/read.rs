@@ -99,7 +99,7 @@ use crate::sb::members::{DevIoRef, DevReadRefKind};
 use crate::snapshots::subvolume::{for_each_in_subvolume_max, get_snapshot, SubvolInum};
 use crate::util::errno::Errno;
 use crate::util::place::Placed;
-use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
+use crate::util::refcount::{AtomicRef, RefGuard, WaitableRef};
 use pin_init::{pin_data, pin_init, pinned_drop, stack_pin_init, PinInit};
 use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioInPlace, BioLend, Cloned, BioOwns, BioRange, BioSubmit,
                        BlkStatus, BvecMempool, Data, HasBio, Lent, Pages, Typed};
@@ -166,7 +166,15 @@ impl PinnedDrop for ReadErrReport {
     }
 }
 
-type ReadErrRef = RefGuard<Placed<AtomicRef<()>, crate::at!(ReadErrReport.reads)>>;
+pub(crate) type ReadErrRef = RefGuard<Placed<AtomicRef<()>, crate::at!(ReadErrReport.reads)>>;
+
+impl ReadErrReport {
+    #[cfg(kernel)]
+    pub(crate) fn get(&self) -> ReadErrRef {
+        use crate::util::refcount::TryRefcount;
+        self.reads.tryget().expect("a read error report, stopped only by its drop")
+    }
+}
 
 /// A read, apart from its bio: what its fragments read of it, and report to
 /// it, while one of them may have the bio.
@@ -299,12 +307,11 @@ impl<B: BioOwns> Rbio<B> {
         Self::with(orig.start_time, orig.read_for, 0, InodeOpts::default(), None, bio)
     }
 
-    pub fn new<'a>(opts: InodeOpts, subvol: u32, err_report: Option<&ReadErrReport>,
+    pub fn new<'a>(opts: InodeOpts, subvol: u32, err_report: Option<ReadErrRef>,
                    bio: impl PinInit<Bio<B>, BchError> + 'a) -> impl PinInit<Self, BchError> + 'a
     where
         B: 'a,
     {
-        let err_report = err_report.map(|r| r.reads.tryget().expect("a read error report, stopped only by its drop"));
         Self::with(local_clock(), ReadFor::BCH_READ_FOR_read, subvol, opts, err_report, bio)
     }
 
