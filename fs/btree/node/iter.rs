@@ -140,6 +140,8 @@ impl KeyIter {
                     self.bad(Some(keys), "push into a full iterator");
                 }
             }
+            // one set per bset, and a node has no more than NR
+            invariant!(pos < NR);
 
             self.data[pos] = KeyIterSet { k, end };
         }

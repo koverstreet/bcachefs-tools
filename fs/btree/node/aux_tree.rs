@@ -121,6 +121,8 @@ impl BsetTree {
     }
 
     pub(super) fn bkey_to_cacheline(&self, k: u16) -> usize {
+        // a key of this set's, at or past its first
+        invariant!(k as usize >= self.bset_cacheline(0));
         (k as usize - self.bset_cacheline(0)) / BSET_CACHELINE_U64S
     }
 

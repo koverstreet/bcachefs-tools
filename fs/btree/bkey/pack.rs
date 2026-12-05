@@ -130,11 +130,17 @@ impl<'a> PackState<'a> {
         Self { format, k, bits: 64 - HIGH_BIT_OFFSET, w: 0, p: high_word_offset(format) }
     }
 
+    /// The current word stored: inside the key, as a valid format's fields
+    /// fit its key_u64s.
     #[inline(always)]
-    fn finish(self) {
-        ebug_assert!(self.p < self.format.key_u64s as u32);
-
+    fn store(&mut self) {
+        invariant!(self.p < self.format.key_u64s as u32, (self.p as usize) < self.k.len());
         self.k[self.p as usize] = self.w;
+    }
+
+    #[inline(always)]
+    fn finish(mut self) {
+        self.store();
     }
 
     #[inline(always)]
@@ -147,7 +153,7 @@ impl<'a> PackState<'a> {
                 /* avoid shift by 64 if bits is 64 - bits is never 0 here: */
                 self.w |= (v >> 1) >> (bits - 1);
 
-                self.k[self.p as usize] = self.w;
+                self.store();
                 self.p = next_word(self.p);
                 self.w = 0;
                 self.bits = 64;

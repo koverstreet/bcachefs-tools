@@ -199,6 +199,8 @@ impl NodeBufs {
 
     /// BtreeNode::buf_bytes(), of the node these are for
     fn data_bytes(&self) -> usize {
+        // a u32's ilog2
+        invariant!(self.byte_order < u32::BITS);
         1 << self.byte_order
     }
 

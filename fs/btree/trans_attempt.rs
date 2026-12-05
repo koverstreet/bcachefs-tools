@@ -87,6 +87,8 @@ pub struct TransAttempt<'a, 't> {
 impl<'a, 't> TransAttempt<'a, 't> {
     /// For @trans's begin(), and C's attempt in progress.
     pub(super) fn new(trans: &'a BtreeTrans<'t>, restart_count: u32) -> Self {
+        // live attempts are nested calls: a handful
+        invariant!(trans.attempts_live() < u8::MAX);
         trans.set_attempts_live(trans.attempts_live() + 1);
         TransAttempt {
             trans,
@@ -98,6 +100,8 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     fn end(&self) {
         if self.live.replace(false) {
+            // this one, counted
+            invariant!(self.trans.attempts_live() != 0);
             self.trans.set_attempts_live(self.trans.attempts_live() - 1);
         }
     }

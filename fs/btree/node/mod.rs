@@ -563,8 +563,10 @@ impl BtreeNode {
     }
 
     pub fn unwritten_whiteouts(&self) -> Range<usize> {
-        let end = self.buf_bytes() / size_of::<u64>();
-        end - self.whiteout_u64s.get() as usize..end
+        let (end, whiteouts) = (self.buf_bytes() / size_of::<u64>(), self.whiteout_u64s.get() as usize);
+        // kept at the end of the buffer
+        invariant!(whiteouts <= end);
+        end - whiteouts..end
     }
 
     pub fn u64s_remaining(&self, end: usize) -> isize {
