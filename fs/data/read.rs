@@ -630,7 +630,7 @@ impl<'r> Fragment<'r> {
         if let Err(e) = ret {
             self.kind.read().saw_error.store(true, Relaxed);
             mark_failure(&self.plan.pick, &mut failed.io, e);
-            failed_bio_to_text(&mut failed.io, self.bio(), e);
+            failed_bio_to_text(&mut failed.io.ec_msg, self.bio(), e);
         }
         self.free(ret);
         ret
@@ -674,11 +674,14 @@ struct FailureState {
     poisoned: Option<Poisoned>,
 }
 
+/// What a fragment ended with, for its retry. Its failures aren't: they're
+/// mostly an empty array of a device's each, made where the retry lives.
 struct RetryState<'r> {
-    plan:     Plan,
-    range:    BioRange<'r>,
-    ret:      Result<(), BchError>,
-    failures: FailureState,
+    plan:   Plan,
+    range:  BioRange<'r>,
+    ret:    Result<(), BchError>,
+    /* the failing bio, for BLK_STS_INVAL: the failures start from it */
+    ec_msg: Printbuf,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -897,9 +900,9 @@ fn should_retry(e: BchError) -> bool {
 
 fn retry_state<'r>(mut f: Fragment<'r>, ret: Result<(), BchError>) -> (RetryState<'r>, &'r Rbio) {
     f.fs.event_inc_trace(events::data_read_retry, |out| f.to_text(out));
-    let mut failures = FailureState { io: IoFailures::default(), read: f.plan.landed.then_some(f.plan.pick), poisoned: None };
+    let mut ec_msg = Printbuf::new();
     if let Err(e) = ret {
-        failed_bio_to_text(&mut failures.io, f.bio(), e);
+        failed_bio_to_text(&mut ec_msg, f.bio(), e);
     }
     if !f.split() {
         f.bio_mut().set_status(0);
@@ -913,7 +916,7 @@ fn retry_state<'r>(mut f: Fragment<'r>, ret: Result<(), BchError>) -> (RetryStat
         Dst::Range(r) => r,
         Dst::Own(_) => read.bio().range(),
     };
-    (RetryState { plan, range, ret, failures }, read)
+    (RetryState { plan, range, ret, ec_msg }, read)
 }
 
 fn resume_target(f: &Fragment<'_>) -> Resume<'static> {
@@ -1125,9 +1128,8 @@ fn ptrs_io_error(fs: &Fs, k: BkeySC<'_>, failed: &IoFailures) -> u16 {
     })
 }
 
-fn failed_bio_to_text(failed: &mut IoFailures, bio: &Bio, e: BchError) {
+fn failed_bio_to_text(msg: &mut Printbuf, bio: &Bio, e: BchError) {
     if e == err::BLK_STS_INVAL.into() {
-        let msg = &mut failed.ec_msg;
         write!(msg, "Failing bio, after block layer completion:\n");
         bio.to_text(&mut msg.indent(2));
     }
@@ -1590,8 +1592,9 @@ async fn ec_read<'f, 'r: 'f>(f: &'f mut Fragment<'r>, fs: &'f Fs, msg: &'f mut P
 async fn retry_owned<'a>(fs: &'a Fs, read: &'a Rbio, mut s: RetryState<'a>, at: Locate<'a>)
     -> ReadDone
 {
-    let ret = retry(fs, read, &mut s, at).await;
-    let f = s.failures;
+    let mut f = FailureState { io: IoFailures::default(), read: s.plan.landed.then_some(s.plan.pick), poisoned: None };
+    f.io.ec_msg = core::mem::replace(&mut s.ec_msg, Printbuf::new());
+    let ret = retry(fs, read, &s, &mut f, at).await;
     let ptrs_io_error = match at {
         Locate::Key(k, _) => ptrs_io_error(fs, BkeySC::from(k), &f.io),
         Locate::Inode(_)  => 0,
@@ -1839,9 +1842,10 @@ fn retry_key(fs: &Fs, data_btree: Btree, data_pos: Bpos, pick: &ExtentPtrDecoded
 }
 
 #[args_stored_once]
-async fn retry(fs: &Fs, read: &Rbio, s: &mut RetryState<'_>, at: Locate<'_>) -> Result<(), BchError> {
-    let RetryState { plan: Plan { flags, read_pos, data_btree, data_pos, pick, .. }, range, ret: orig_ret,
-                     ref mut failures } = *s;
+async fn retry(fs: &Fs, read: &Rbio, s: &RetryState<'_>, failures: &mut FailureState, at: Locate<'_>)
+    -> Result<(), BchError>
+{
+    let RetryState { plan: Plan { flags, read_pos, data_btree, data_pos, pick, .. }, range, ret: orig_ret, .. } = *s;
     let mut sk = BkeyBuf::new();
     retry_key(fs, data_btree, data_pos, &pick, &mut sk);
 
