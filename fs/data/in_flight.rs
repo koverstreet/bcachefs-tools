@@ -30,6 +30,11 @@ impl Limit {
         let opts = fs.opts();
         Limit { sectors: opts.move_bytes_in_flight.get() >> 9, ios: opts.move_ios_in_flight.get() }
     }
+
+    pub fn writeback(fs: &Fs) -> Self {
+        let opts = fs.opts();
+        Limit { sectors: opts.writeback_bytes_in_flight.get() >> 9, ios: opts.writeback_ios_in_flight.get() }
+    }
 }
 
 impl InFlight {

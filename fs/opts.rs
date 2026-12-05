@@ -392,6 +392,14 @@ pub struct Opts {
     #[opt(uint(1, 1024), flags = fs | mount | runtime | nodoc, default = 64)]
     pub move_ios_in_flight: u32,
 
+    /// Maximum amount of IO to keep in flight by writeback
+    #[opt(uint(1024, u32::MAX), flags = human_readable | fs | mount | runtime | nodoc, default = 64 << 20)]
+    pub writeback_bytes_in_flight: u32,
+
+    /// Maximum number of IOs to keep in flight by writeback
+    #[opt(uint(1, 1024), flags = fs | mount | runtime | nodoc, default = 64)]
+    pub writeback_ios_in_flight: u32,
+
     /// Run fsck on mount
     #[opt(bool, flags = fs | mount)]
     pub fsck: u8,

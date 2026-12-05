@@ -29,7 +29,9 @@ pub mod super_block;
 pub mod ioctl;
 pub mod writeback;
 
+use crate::data::in_flight::InFlight;
 use crate::data_structures::fast_list::FastList;
+use crate::util::futex::EventCount;
 use crate::errcode::Errcode;
 use crate::vfs::{inode::InodeInfo, pagecache::{FolioSector, WRITEPAGE_BUF_BYTES}};
 use crate::os::{workqueue::{Workqueue, WqFlags}, bio::BioSet};
@@ -58,4 +60,9 @@ pub struct FsVfs {
                           WqFlags::MEM_RECLAIM | WqFlags::FREEZABLE | WqFlags::UNBOUND, 1),
            ENOMEM_fs_other_alloc)]
     pub writeback_wq: Late<Workqueue, StateLock>,
+
+    /* Writeback's IO in flight, which writepages waits to be under its limit */
+    pub writeback_in_flight: InFlight,
+    /* Woken as each of it completes */
+    pub writeback_done: EventCount,
 }

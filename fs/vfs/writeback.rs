@@ -14,6 +14,7 @@ use crate::opts::InodeOpts;
 use crate::util::time_stats::TimeStat;
 use crate::vfs::inode::InodeInfoFlag;
 use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
+use crate::data::in_flight::Limit;
 use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written};
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -42,6 +43,8 @@ struct Io {
     op:      WriteOp,
     /* its folios' dirty sectors, in i_sectors already: off what its write adds */
     i_sectors_delta: i64,
+    /* what it's counted as in the filesystem's writeback_in_flight, once started */
+    in_flight_sectors: u32,
     #[pin]
     wbio:    Bio<Holds<Writeback>>,
 }
@@ -140,6 +143,10 @@ fn writepage_io_done(io: &mut Io, written: Written) {
     inode.i_sectors_acct(None, i_sectors_delta);
 
     io.wbio.release();
+
+    let fs = io.op.fs();
+    fs.vfs.writeback_in_flight.done(io.in_flight_sectors);
+    fs.vfs.writeback_done.wake();
 }
 
 #[in_place(WritepageFut)]
@@ -155,7 +162,11 @@ async fn writepage_task<'h>(io: Pin<&'h mut Io>) {
 
 fn writepage_do_io(w: &mut WritepageState) {
     let mut slot = w.io.take().expect("writepage_do_io() with no io");
-    let fs = io_of(&mut slot).op.fs();
+    let io = io_of(&mut slot);
+    let fs = io.op.fs();
+
+    io.in_flight_sectors = io.wbio.range().len() >> 9;
+    fs.vfs.writeback_in_flight.start(io.in_flight_sectors);
 
     unsafe { slot.start_unchecked(Spawn::Inline, fs.tasks(), writepage_task) };
 }
@@ -173,6 +184,7 @@ fn writepage_io_alloc(fs: &Fs, wbc: &Wbc, w: &mut WritepageState, mapping: Mappi
             mapping,
             op   <- WriteOp::init(fs, opts),
             i_sectors_delta: 0,
+            in_flight_sectors: 0,
             wbio <- b.init::<BchError, _>(),
         }? BchError)
     }).expect("a writepage io's box: its pool waits for an element, and an op's init can't fail");
@@ -196,13 +208,17 @@ fn throttle_writes(fs: &Fs) {
     let reserved = OPEN_BUCKETS_COUNT -
         (OPEN_BUCKETS_COUNT - crate::alloc::foreground::open_buckets_reserved(Watermark::normal)) / 2;
 
+    let limit = Limit::writeback(fs);
+
     let mut start = 0;
     loop {
         let open_buckets_seen = fs.allocator.open_buckets_events.snapshot();
         let journal_seen = fs.journal.async_wait.snapshot();
+        let in_flight_seen = fs.vfs.writeback_done.snapshot();
         let open_buckets_low = unlikely(u32::from(fs.allocator.freelist_lock.open_buckets_nr_free.get()) <= reserved);
         let journal_low = (Watermark::normal as u32) < fs.journal.watermark() as u32 && fs.journal.error().is_ok();
-        if !open_buckets_low && !journal_low {
+        let in_flight_full = !fs.vfs.writeback_in_flight.under(limit);
+        if !open_buckets_low && !journal_low && !in_flight_full {
             break;
         }
 
@@ -212,8 +228,10 @@ fn throttle_writes(fs: &Fs) {
 
         let Ok(()) = if open_buckets_low {
             fs.allocator.open_buckets_events.wait(open_buckets_seen, Sleep::UNINTERRUPTIBLE)
-        } else {
+        } else if journal_low {
             fs.journal.async_wait.wait(journal_seen, Sleep::UNINTERRUPTIBLE)
+        } else {
+            fs.vfs.writeback_done.wait(in_flight_seen, Sleep::UNINTERRUPTIBLE)
         };
     }
 
