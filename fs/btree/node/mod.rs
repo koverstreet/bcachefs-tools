@@ -363,6 +363,8 @@ impl BtreeNode {
 
     /// Its key changed by @f, by @contents' lock held for write: on a copy,
     /// stored whole, as a peek may be reading it meanwhile.
+    // not inlined: its copy, a key's room, would be in its callers' frames, under the allocator
+    #[inline(never)]
     pub fn update_key<R>(&self, contents: &mut NodeContents, f: impl FnOnce(&mut NodeKey) -> R) -> R {
         let mut k = *self.key_room(contents);
         let ret = f(&mut k);
