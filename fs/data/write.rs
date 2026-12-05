@@ -777,16 +777,16 @@ nest! {
     #[derive(BitfieldMembers, TypeInfo, Init)]
     #[init(by_value)]
     #[init_args(fs: &Fs, opts: InodeOpts)]
-    pub struct WriteOp {
+    pub struct WriteArgs {
         pub flags: u16,
 
         #[members]
-        #[init(WriteOpBits::new()
+        #[init(WriteArgsBits::new()
                .with_csum_type(fs.data_checksum_type(&opts))
                .with_compression_opt(opts.compression)
                .with_watermark(Watermark::normal as u8))]
         #>[bitfield(u32, repr = NeBytes<3>, from = NeBytes::<3>::from_u32, into = NeBytes::<3>::to_u32)]
-        pub bits: pub struct WriteOpBits {
+        pub bits: pub struct WriteArgsBits {
             /*
              * What we want the data to be. Seeded from @opts at init
              * (bch2_write_op_init()), but allowed to diverge from it: the data
@@ -865,8 +865,6 @@ crate::module_param! {
     perm = 0o644, desc = "";
 }
 
-type Op = WriteOp;
-
 /// A batch of a write's keys, for its index update: room for two extents
 /// inline.
 pub(crate) type WriteKeys = Keylist<{ BKEY_EXTENT_U64s_MAX * 2 }>;
@@ -874,7 +872,7 @@ pub(crate) type WriteKeys = Keylist<{ BKEY_EXTENT_U64s_MAX * 2 }>;
 /// A write bio's io ref on its device.
 pub(crate) type DevWriteRef = DevIoRef<DevWriteRefKind>;
 
-impl WriteOp {
+impl WriteArgs {
     pub(crate) fn flags(&self) -> w {
         w::from_bits_retain(self.flags.into())
     }
@@ -912,7 +910,7 @@ pub struct Written {
 /// Not inlined: its attempt's key and iterator aren't needed in the frame a
 /// data update's index update runs under.
 #[inline(never)]
-fn write_index_default(op: &Op, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, i_sectors_delta: &mut i64,
+fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, i_sectors_delta: &mut i64,
                        mut flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
     let fs: &Fs = &res.c;
     let subvol = op.subvol;
@@ -965,7 +963,7 @@ fn write_index_default(op: &Op, res: &DiskReservation<WriteRef>, keys: &mut Writ
     }
 }
 
-pub(crate) fn index_update_wq<'f>(fs: &'f Fs, op: &Op) -> &'f Queue {
+pub(crate) fn index_update_wq<'f>(fs: &'f Fs, op: &WriteArgs) -> &'f Queue {
     if op.bits.watermark() == Watermark::copygc as u8 {
         &fs.copygc.wq
     } else {
@@ -1037,7 +1035,7 @@ fn keylist_sectors<const N: usize>(keys: &Keylist<N>) -> u64 {
 
 /* Writes */
 
-fn log_write_error_start(out: &mut Printbuf, fs: &Fs, op: &Op, update: Option<&DataUpdateIndex>, offset: u64) {
+fn log_write_error_start(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>, offset: u64) {
     prt!(out, "error writing data at ");
 
     let pos = Bpos { offset, ..op.pos };
@@ -1049,7 +1047,7 @@ fn log_write_error_start(out: &mut Printbuf, fs: &Fs, op: &Op, update: Option<&D
     write_op_to_text(out, fs, op, update);
 }
 
-pub(crate) fn write_op_error(fs: &Fs, op: &Op, update: Option<&DataUpdateIndex>, offset: u64,
+pub(crate) fn write_op_error(fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>, offset: u64,
                              msg: fmt::Arguments<'_>) {
     let mut m = ratelimit!(fs.log()).msg();
 
@@ -1070,8 +1068,8 @@ fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: u64, writt
 /// context, if it had to wait - and then the op, @res put. One no commit
 /// attached - the commit had nothing to commit, or the update failed first -
 /// is done already.
-async fn write_done(fs: &Fs, op: &Op, res: &mut DiskReservation<WriteRef>, start_time: u64, written: &mut Written,
-                    flush: Option<Pin<&mut FlushWait<'_>>>) {
+async fn write_done(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, start_time: u64,
+                    written: &mut Written, flush: Option<Pin<&mut FlushWait<'_>>>) {
     if let Some(f) = flush {
         f.completion().resume_on(Resume::queue(index_update_wq(fs, op))).await;
     }
@@ -1096,7 +1094,7 @@ fn write_drop_io_error_ptrs(fs: &Fs, keys: &mut WriteKeys, failed: &IoFailures) 
 
 /// The failed devices' pointers dropped from the keys of a write that got IO
 /// errors - an error if a key's left with none - and logged.
-fn write_io_error_keys(fs: &Fs, op: &Op, keys: &mut WriteKeys, failed: &IoFailures,
+fn write_io_error_keys(fs: &Fs, op: &WriteArgs, keys: &mut WriteKeys, failed: &IoFailures,
                        update: Option<&DataUpdateIndex>) -> Result<(), BchError>
 {
     let ret = write_drop_io_error_ptrs(fs, keys, failed);
@@ -1177,7 +1175,7 @@ impl Batch<'_> {
 
 /// @keys indexed, to point to their new data - with @flush, asking for the
 /// write's journal flush: the sectors that took added to @written.
-fn index_keys(op: &Op, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, written: &mut Written,
+fn index_keys(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, written: &mut Written,
               update: Option<&DataUpdateIndex>, flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
     let fs: &Fs = &res.c;
     let sectors_start = keylist_sectors(keys);
@@ -1206,7 +1204,7 @@ fn index_keys(op: &Op, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, wr
 /// A batch's keys indexed - with @flush, the write's last batch, asking for
 /// its journal flush - its replicas' failures, @errs, dropped from them; and
 /// its open buckets put.
-fn index_batch(op: &Op, res: &DiskReservation<WriteRef>, batch: &mut Batch<'_>, errs: &ReplicaErrs,
+fn index_batch(op: &WriteArgs, res: &DiskReservation<WriteRef>, batch: &mut Batch<'_>, errs: &ReplicaErrs,
                written: &mut Written, update: Option<&DataUpdateIndex>, flush: Option<&mut Option<Flush<'_>>>)
     -> Result<(), BchError>
 {
@@ -1238,7 +1236,7 @@ fn index_batch(op: &Op, res: &DiskReservation<WriteRef>, batch: &mut Batch<'_>, 
 /// erasure coding, and its keys' pointers to them dropped.
 #[cold]
 #[inline(never)]
-fn replicas_failed(fs: &Fs, op: &Op, batch: &mut Batch<'_>, errs: &ReplicaErrs, update: Option<&DataUpdateIndex>)
+fn replicas_failed(fs: &Fs, op: &WriteArgs, batch: &mut Batch<'_>, errs: &ReplicaErrs, update: Option<&DataUpdateIndex>)
     -> Result<(), BchError>
 {
     let failed = errs.failures(fs);
@@ -1272,7 +1270,7 @@ enum Next<'a> {
 /// The batch's next extent, its sectors allocated - its key and open buckets
 /// on @batch - and its data written out of @data. Out of line and not async:
 /// its transaction and memalloc scope go before its replicas are waited on.
-fn next_extent<'s, 'f>(fs: &'f Fs, op: &Op, st: &mut WriteState, batch: &mut Batch<'f>,
+fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
                        data: &mut BioRange<'s>, opf: u32, update: Option<&DataUpdateIndex>) -> Next<'s> {
     let Batch { keys, buckets, wp } = batch;
     let (in_caller, stuck) = (st.in_caller, st.stuck);
@@ -1371,7 +1369,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &Op, st: &mut WriteState, batch: &mut Bat
 }
 
 /// What an op's replicas are written with, besides its bio's.
-fn write_opf(fs: &Fs, op: &Op) -> u32 {
+fn write_opf(fs: &Fs, op: &WriteArgs) -> u32 {
     let mut opf = c::req_op_REQ_OP_WRITE;
 
     if op.has(w::update) {
@@ -1393,7 +1391,7 @@ fn write_opf(fs: &Fs, op: &Op) -> u32 {
 /// @batch's extents - as many as its open buckets and keylist take -
 /// allocated and written out from @bio, advanced past them as @st is, and
 /// their IO waited on, its failures returned.
-async fn write_batch<'f>(fs: &'f Fs, op: &Op, st: &mut WriteState, batch: &mut Batch<'f>, bio: &mut Bio,
+async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>, bio: &mut Bio,
                          update: Option<&DataUpdateIndex>, at: Resume<'_>) -> (BatchEnd, ReplicaErrs)
 {
     // the split of @bio, and what's in flight borrowing it, gone before its
@@ -1456,8 +1454,8 @@ async fn write_batch<'f>(fs: &'f Fs, op: &Op, st: &mut WriteState, batch: &mut B
 
 /// @data_len of @data written into a key, inline, on @keys, at @st's position
 /// and advancing it: its caller's to index.
-fn write_data_inline(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut WriteKeys, data: BioRange<'_>, data_len: u32)
-    -> Result<(), BchError>
+fn write_data_inline(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys, data: BioRange<'_>,
+                     data_len: u32) -> Result<(), BchError>
 {
     fs.check_set_feature(SbFeature::inline_data);
 
@@ -1495,7 +1493,7 @@ fn write_data_inline(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut WriteKeys
 
 #[cold]
 #[inline(never)]
-fn data_write_trace(out: &mut Printbuf, fs: &Fs, op: &Op, update: Option<&DataUpdateIndex>) {
+fn data_write_trace(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>) {
     write_op_to_text(out, fs, op, update)
 }
 
@@ -1553,7 +1551,7 @@ pub enum WriteBio<'a> {
 /// allocation waits on the completions queued behind it. Done, its task
 /// resumed @at - not left where its last wait was. @res is the reservation
 /// it's written with, put when it's done.
-pub async fn write(op: &Op, res: &mut DiskReservation<WriteRef>, mut wbio: WriteBio<'_>, of: WriteFor<'_>,
+pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio: WriteBio<'_>, of: WriteFor<'_>,
                    at: Resume<'_>) -> Written {
     // not borrowed from @res, which is lent out beside it
     let write_ref = res.c.clone();
@@ -1688,7 +1686,7 @@ pub async fn write(op: &Op, res: &mut DiskReservation<WriteRef>, mut wbio: Write
 }
 
 #[cold]
-pub fn __write_op_to_text(out: &mut Printbuf, fs: &Fs, op: &Op) {
+pub fn __write_op_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteArgs) {
     if out.nr_tabstops() == 0 {
         out.tabstop_push(32);
     }
@@ -1713,7 +1711,7 @@ pub fn __write_op_to_text(out: &mut Printbuf, fs: &Fs, op: &Op) {
 }
 
 #[cold]
-pub fn write_op_to_text(out: &mut Printbuf, fs: &Fs, op: &Op, update: Option<&DataUpdateIndex>) {
+pub fn write_op_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>) {
     __write_op_to_text(out, fs, op);
 
     if let Some(u) = update {

@@ -7,7 +7,7 @@
 
 use bcachefs_kernel::c;
 use bcachefs_kernel::alloc::{buckets::ReservationFlags, capacity::DiskReservation, write_point::WritePointSpecifier};
-use bcachefs_kernel::data::{extents::ReadFlags, write::WriteOp, read::{self, Rbio}, write};
+use bcachefs_kernel::data::{extents::ReadFlags, write::WriteArgs, read::{self, Rbio}, write};
 use bcachefs_kernel::posix::{inode::InodeUnpacked, inode_opts};
 use bcachefs_kernel::snapshots::subvolume::SubvolInum;
 use bcachefs_kernel::btree::bkey::spos;
@@ -53,7 +53,7 @@ pub fn write(
         state.assume_init()
     };
 
-    let mut op = WriteOp::new(&write, inode_opts::get_fs(fs, false));
+    let mut op = WriteArgs::new(&write, inode_opts::get_fs(fs, false));
     op.write_point = WritePointSpecifier::hashed(0);
     op.bits.set_nr_replicas(replicas as u8);
     op.subvol      = subvol;

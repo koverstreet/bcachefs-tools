@@ -15,7 +15,7 @@ use crate::c;
 use crate::alloc::{buckets::ReservationFlags, capacity::DiskReservation, write_point::WritePointSpecifier};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::durability::BkeyVDurability;
-use crate::data::write::{write, WriteBio, WriteFor, WriteOp, Written, WriteFlags as w};
+use crate::data::write::{write, WriteBio, WriteFor, WriteArgs, Written, WriteFlags as w};
 use crate::errcode::{Errcode, BchError};
 use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
@@ -119,7 +119,7 @@ impl<P: UserPage> Dio<P> {
 }
 
 #[inline(never)]
-fn dio_write_check_allocated<P: UserPage>(fs: &Fs, dio: &Dio<P>, op: &WriteOp) -> bool {
+fn dio_write_check_allocated<P: UserPage>(fs: &Fs, dio: &Dio<P>, op: &WriteArgs) -> bool {
     check_range_allocated(fs, dio.fdm.mapping().inode().inum(), op.pos.offset, dio.bio_sectors(),
                           op.opts.data_replicas.into(), op.opts.compression != 0)
 }
@@ -251,7 +251,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
     let write_point = WritePointSpecifier::hashed(current_id());
 
     loop {
-        let op = &mut WriteOp::new(write_ref, opts);
+        let op = &mut WriteArgs::new(write_ref, opts);
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;
         op.bits.set_nr_replicas(op.opts.data_replicas);

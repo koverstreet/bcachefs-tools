@@ -37,7 +37,7 @@ use crate::btree::bbpos::Bbpos;
 use crate::btree::update::TransCommitFlags;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
-use crate::data::write::{WriteKeys, WriteOp, WriteFlags};
+use crate::data::write::{WriteKeys, WriteArgs, WriteFlags};
 use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, extent_ptr_durability,
@@ -148,7 +148,7 @@ pub struct DataUpdate {
     /* its key in c->update_table, while it's in: Held's in_flight */
     pub in_flight_key: DataUpdateKey,
 
-    pub op: WriteOp,
+    pub op: WriteArgs,
     /// What its write's reserved, and the update's write ref
     pub res: DiskReservation<WriteRef>,
     pub buf: BioVecs<Pages>,
@@ -286,7 +286,7 @@ impl Fs {
 impl DataUpdateIndex {
     /// The update, @op its write.
     #[cold]
-    pub(crate) fn to_text(&self, out: &mut Printbuf, fs: &Fs, op: &WriteOp) {
+    pub(crate) fn to_text(&self, out: &mut Printbuf, fs: &Fs, op: &WriteArgs) {
         fs.data_update_opts_to_text(out, &op.opts, &self.opts);
         out.newline();
 
@@ -300,7 +300,7 @@ impl DataUpdateIndex {
 
 impl DataUpdateIndex {
     /// The update, @op its write, traced as @ret says it ended.
-    fn trace(&self, fs: &Fs, op: &WriteOp, ret: Result<(), BchError>) {
+    fn trace(&self, fs: &Fs, op: &WriteArgs, ret: Result<(), BchError>) {
         let size = u64::from(BkeySC::from(self.k.as_ref()).k.size);
         let msg = |out: &mut Printbuf| {
             self.to_text(out, fs, op);
@@ -448,7 +448,7 @@ impl DataUpdate {
     /// keylist isn't needed in the frame every update's setup runs in.
     #[cold]
     #[inline(never)]
-    fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &WriteOp,
+    fn update_unwritten_extent(trans: &BtreeTrans<'_>, index: &DataUpdateIndex, op: &WriteArgs,
                                res: &DiskReservation<WriteRef>)
         -> Result<(), BchError>
     {
@@ -519,7 +519,7 @@ impl DataUpdate {
             },
             read_done:     AtomicBool::new(false),
             in_flight_key: DataUpdateKey::default(),
-            op <- WriteOp::init(&write, *io_opts),
+            op <- WriteArgs::init(&write, *io_opts),
             _: {
                 op.pos = index.k.as_ref().k().start_pos();
                 op.version = index.k.as_ref().k().bversion;

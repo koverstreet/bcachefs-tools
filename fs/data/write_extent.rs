@@ -13,7 +13,7 @@ use crate::data::update::DataUpdateIndex;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src,
     bch_compression_opt};
 use crate::data::ptrs::{crc_is_compressed, extent_crc_append, extent_nonce};
-use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteState, WriteKeys, WriteOp,
+use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteState, WriteKeys, WriteArgs,
     WriteFlags as w};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
@@ -24,14 +24,12 @@ use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
 use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType};
 
-type Op = WriteOp;
-
 fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
 }
 
 /// The extent's key appended to @keys, at @st's position, advanced past it.
-fn init_append_extent(op: &Op, st: &mut WriteState, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>,
+fn init_append_extent(op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys, wp: &mut LockedWritePoint<'_>,
                       version: Bversion, crc: ExtentCrcUnpacked) {
     /*
      * The key covers the crc's live data, not all of it: an extent that won't
@@ -111,8 +109,8 @@ fn write_bio_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u32, short
     ExtentBio::Bounce(bounce)
 }
 
-fn write_rechecksum(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_>, mut new_csum_type: CsumType)
-    -> Result<(), BchError>
+fn write_rechecksum(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioRange<'_>,
+                    mut new_csum_type: CsumType) -> Result<(), BchError>
 {
     let mut new_crc = ExtentCrcUnpacked::default();
 
@@ -141,7 +139,7 @@ fn write_rechecksum(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'
  * @bio and @st.crc are untouched unless this returns 0, so a caller that can't
  * use the plaintext still has the extent exactly as it arrived.
  */
-fn write_op_decode(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_>,
+fn write_op_decode(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioRange<'_>,
                    update: Option<&DataUpdateIndex>)
     -> Result<(), BchError>
 {
@@ -205,7 +203,7 @@ fn write_op_decode(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_
     Ok(())
 }
 
-fn csum_err(fs: &Fs, op: &Op, st: &WriteState, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
+fn csum_err(fs: &Fs, op: &WriteArgs, st: &WriteState, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
     let ty = st.crc.csum_type.get();
     let ty_name: &dyn core::fmt::Display = if ty.0 < CsumType::NR { &ty } else { &"(unknown)" };
     write_op_error(fs, op, update, st.pos.offset, format_args!(
@@ -216,7 +214,7 @@ fn csum_err(fs: &Fs, op: &Op, st: &WriteState, update: Option<&DataUpdateIndex>,
 }
 
 #[inline(never)]
-fn write_prep_encoded_data(fs: &Fs, op: &Op, st: &mut WriteState, data: &mut BioRange<'_>,
+fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioRange<'_>,
                            update: Option<&DataUpdateIndex>,
                            wp: &LockedWritePoint<'_>)
     -> Result<(), BchError>
@@ -368,8 +366,9 @@ pub(crate) struct Extent<'a> {
 // not inlined: next_extent() allocates, through the allocator, under its frame
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn write_extent<'a>(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut WriteKeys, data: &mut BioRange<'a>,
-                               opf: u32, update: Option<&DataUpdateIndex>, wp: &mut LockedWritePoint<'_>)
+pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
+                               data: &mut BioRange<'a>, opf: u32, update: Option<&DataUpdateIndex>,
+                               wp: &mut LockedWritePoint<'_>)
     -> Result<Extent<'a>, BchError>
 {
     /* a bio of its own - bounced, or the stripe's - or none: written in place */

@@ -15,7 +15,7 @@ use crate::journal::flush_wait::Flush;
 use crate::data_structures::{dst_room::DstRoom, array_vec::ArrayVec};
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{crc_is_encoded, extents_match, Ptrs, PtrsMut};
-use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteState, WriteFor, WriteKeys, WriteOp,
+use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteState, WriteFor, WriteKeys, WriteArgs,
     Written, WriteFlags as w};
 use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
 use crate::os::{bio::{Bio, BioHead, BioRange}, kernel::unlikely};
@@ -29,9 +29,7 @@ use crate::{btree_trans, fs_inconsistent};
 use crate::posix::inode;
 use core::ops::ControlFlow;
 
-type Op = WriteOp;
-
-fn extent_is_writeable(fs: &Fs, op: &Op, k: BkeySC<'_>) -> bool {
+fn extent_is_writeable(fs: &Fs, op: &WriteArgs, k: BkeySC<'_>) -> bool {
     if !k.is::<Extent>() {
         return false;
     }
@@ -50,7 +48,7 @@ fn extent_is_writeable(fs: &Fs, op: &Op, k: BkeySC<'_>) -> bool {
     replicas >= op.opts.data_replicas.into()
 }
 
-fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeIter<'t>, op: &Op,
+fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeIter<'t>, op: &WriteArgs,
                                          orig: &BkeyI, k: BkeySC<'_>)
     -> Result<(), BchError>
 {
@@ -88,7 +86,7 @@ fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeI
     t.update(iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)
 }
 
-fn nocow_write_convert_unwritten(op: &Op, res: &DiskReservation<WriteRef>, keys: &WriteKeys,
+fn nocow_write_convert_unwritten(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &WriteKeys,
                                  mut flush: Option<&mut Option<Flush<'_>>>)
     -> Result<(), BchError>
 {
@@ -176,7 +174,7 @@ enum PassEnd {
 /// extent to write in @extents, its buckets locked. Once @st's
 /// convert_unwritten is set, each extent's key also goes on @keys, to convert
 /// from unwritten.
-fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &Op, st: &mut WriteState, keys: &mut WriteKeys,
+fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
                           data: &mut BioRange<'a>, extents: &mut NocowExtents<'a>) -> Result<PassEnd, BchError>
 {
     let fs = t.fs();
@@ -303,7 +301,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &Op, st: &mut WriteState
 /// keys to convert from unwritten on @keys, its sectors and any error on @written.
 /// What waiting it does is resumed @at.
 #[allow(clippy::too_many_arguments)]
-async fn nocow_write_pass<'a>(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut WriteKeys,
+async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
                               written: &mut Written, src: &mut BioHead, data: &mut BioRange<'a>, at: Resume<'_>)
     -> (PassEnd, ReplicaErrs)
 {
@@ -336,7 +334,7 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &Op, st: &mut WriteState, keys: &mut 
 /// The op written in place, a pass at a time, with its reservation @res:
 /// true - or, where it can't be, false, for the cow write path to write the
 /// rest, from @st. @st's in_caller cleared once it's waited for IO.
-pub(crate) async fn nocow_write(op: &Op, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
+pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
                                 written: &mut Written, wbio: &mut Bio, of: WriteFor<'_>,
                                 mut flush: Option<&mut Option<Flush<'_>>>) -> bool
 {

@@ -35,7 +35,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, Com
                          TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
-use crate::data::write::{WriteKeys, WriteOp};
+use crate::data::write::{WriteKeys, WriteArgs};
 use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, BkeyVDurability};
@@ -103,7 +103,7 @@ pub(crate) fn remap_bits(fs: &Fs, old: BkeySC<'_>, bits: u32, new: BkeySC<'_>) -
 /// that went wrong: @new, the key in the btree, @wrote, what the write wrote,
 /// cut to it, @insert, what was going in.
 #[cold]
-fn key_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteOp, u: &DataUpdateIndex, new: BkeySC<'_>,
+fn key_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, u: &DataUpdateIndex, new: BkeySC<'_>,
                wrote: BkeySC<'_>, insert: BkeySC<'_>) {
     let old = BkeySC::from(u.k.as_ref());
 
@@ -121,7 +121,7 @@ fn key_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteOp, u: &DataUpdateIndex, n
 /// A key the update skipped, counted in its stats and traced.
 #[cold]
 #[inline(never)]
-fn count_key_fail(fs: &Fs, op: &WriteOp, u: &DataUpdateIndex, new: BkeySC<'_>, wrote: BkeySC<'_>,
+fn count_key_fail(fs: &Fs, op: &WriteArgs, u: &DataUpdateIndex, new: BkeySC<'_>, wrote: BkeySC<'_>,
                   insert: BkeySC<'_>, msg: &str) {
     u.stats.keys_raced.fetch_add(1, Ordering::Relaxed);
     u.stats.sectors_raced.fetch_add(insert.k.size.into(), Ordering::Relaxed);
@@ -138,7 +138,7 @@ fn count_key_fail(fs: &Fs, op: &WriteOp, u: &DataUpdateIndex, new: BkeySC<'_>, w
 /// iterators and decoded pointers aren't needed in the frame the update's
 /// commit runs under.
 #[inline(never)]
-fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIndex, old: BkeySC<'_, Ptrs>,
+fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, u: &DataUpdateIndex, old: BkeySC<'_, Ptrs>,
                   k: BkeySC<'_>, front: BkeySC<'_>, new: &mut TransBkey<'_, 't>, insert: &mut TransBkey<'_, 't>,
                   next_pos: Bpos)
     -> Result<ControlFlow<Bpos, InodeOpts>, BchError>
@@ -266,7 +266,7 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, u: &DataUpdateIndex, o
 
 /// The update of @k, the slot at @iter, by the front of @keys; where the walk
 /// goes on from.
-fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteOp, res: &DiskReservation<WriteRef>,
+fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, res: &DiskReservation<WriteRef>,
                         keys: &WriteKeys, u: &DataUpdateIndex, iter: &BtreeIter<'t>, k: BkeySC<'_>)
     -> Result<Bpos, BchError>
 {
@@ -390,7 +390,7 @@ fn insert_is_extent(fs: &Fs, insert: &BkeyI) -> bool {
 
 /// @keys, @op's update's - @u's - new pointers, put into the extent it
 /// rewrote.
-pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &WriteOp, res: &DiskReservation<WriteRef>,
+pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &WriteArgs, res: &DiskReservation<WriteRef>,
                            keys: &mut WriteKeys, u: &DataUpdateIndex)
     -> Result<(), BchError>
 {
