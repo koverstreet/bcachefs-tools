@@ -99,36 +99,7 @@ impl BtreeTrans<'_> {
         ck.key.set(BkeyCachedKey { btree_id: btree.0, pos });
         ck.flags.store(1 << BKEY_CACHED_ACCESSED, Relaxed);
 
-        let ret = (|| {
-            if key_u64s > ck.contents().key_room() {
-                self.key_cache_key_grow(t, paths, ck_path, &mut ck, key_u64s)?;
-            }
-
-            paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
-            t.allocate_dropping_locks_in(paths, || bc.bkey_cached_keys_add(&mut ck))?;
-            t.allocate_dropping_locks_in(paths, || {
-                bc.table.make_room().map_err(|_| BchError::from(Errcode::ENOMEM_btree_key_cache_insert))
-            })?;
-
-            ck.contents_mut().set_key(k);
-
-            let level = paths[path].level().expect("a key cache fill's btree path, at its node");
-            self.node_lock_write(paths, path, level)?;
-
-            let ret = {
-                let _noreclaim = MemallocFlags::noreclaim();
-                bc.table.insert_new(unsafe { Entry::new(NonNull::from(&*ck)) })
-            };
-
-            self.node_unlock_write(paths, path, level);
-
-            match ret {
-                Ok(Ok(())) => Ok(true),
-                /* raced with another fill? */
-                Ok(Err(_)) => Ok(false),
-                Err(_)     => fs.throw(Errcode::ENOMEM_btree_key_cache_insert),
-            }
-        })();
+        let ret = self.btree_key_cache_insert(t, paths, path, ck_path, &mut ck, k, key_u64s);
 
         if let Ok(true) = ret {
             bc.nr_keys.fetch_add(1, Relaxed);
@@ -146,6 +117,49 @@ impl BtreeTrans<'_> {
         paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
 
         ret
+    }
+
+    /// @ck, a new entry, given @k - grown to @key_u64s first, if it has less
+    /// room - and inserted in the table under @path's node's write lock:
+    /// whether it went in, false if another fill raced it. Out of line: its
+    /// values would be spilled in btree_key_cache_create()'s frame, under the
+    /// allocation that calls.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn btree_key_cache_insert(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, ck_path: PathIdx,
+                              ck: &mut LockedEntry<'_>, k: BkeySC<'_>, key_u64s: usize) -> Result<bool, BchError>
+    {
+        let fs = self.fs();
+        let bc = &fs.btree.key_cache;
+
+        if key_u64s > ck.contents().key_room() {
+            self.key_cache_key_grow(t, paths, ck_path, ck, key_u64s)?;
+        }
+
+        paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
+        t.allocate_dropping_locks_in(paths, || bc.bkey_cached_keys_add(ck))?;
+        t.allocate_dropping_locks_in(paths, || {
+            bc.table.make_room().map_err(|_| BchError::from(Errcode::ENOMEM_btree_key_cache_insert))
+        })?;
+
+        ck.contents_mut().set_key(k);
+
+        let level = paths[path].level().expect("a key cache fill's btree path, at its node");
+        self.node_lock_write(paths, path, level)?;
+
+        let ret = {
+            let _noreclaim = MemallocFlags::noreclaim();
+            bc.table.insert_new(unsafe { Entry::new(NonNull::from(&**ck)) })
+        };
+
+        self.node_unlock_write(paths, path, level);
+
+        match ret {
+            Ok(Ok(())) => Ok(true),
+            /* raced with another fill? */
+            Ok(Err(_)) => Ok(false),
+            Err(_)     => fs.throw(Errcode::ENOMEM_btree_key_cache_insert),
+        }
     }
 
     /// Whether the path has its entry: false if another fill raced it in.
