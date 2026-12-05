@@ -29,6 +29,7 @@ use crate::btree::trans::TransGuard;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::bcachefs_ioctl::IoctlDataEventRet;
 use crate::btree::bbpos::Bbpos;
+use crate::data::in_flight::{InFlight, Limit};
 use crate::data::ptrs::BtreePtrs;
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, DataType};
@@ -44,7 +45,7 @@ use crate::util::place::Placed;
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::turns::{Turn, Turns};
 use core::cell::Cell;
-use core::sync::atomic::{AtomicI32, AtomicI64};
+use core::sync::atomic::AtomicI64;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{Init, MaybeZeroable, TypeInfo};
 use nestify::nest;
@@ -150,12 +151,11 @@ pub struct IoMark(u64);
 /*
  * Tracks in-flight data movement IO for ratelimiting.
  *
- * Four atomic counters track sectors and IOs in flight:
- *  - read_sectors/read_ios: extent read submit -> its task taking the
- *    completed read
- *  - write_sectors/write_ios: then -> write completion
+ * Two InFlights track sectors and IOs in flight:
+ *  - read: extent read submit -> its task taking the completed read
+ *  - write: then -> write completion
  *
- * Moving::ratelimit() blocks the caller until all counters are below
+ * Moving::ratelimit() blocks the caller until both are under
  * c->opts.move_bytes_in_flight / move_ios_in_flight.
  *
  * Moves (Moving::move_extent()) and stripe repairs (ec/repair.rs)
@@ -212,10 +212,8 @@ struct MovingShared {
 /* In flight: what ratelimit() throttles on, and flush_all() waits out */
 #[derive(Default)]
 pub struct IoCounts {
-    pub read_sectors:  AtomicI32,
-    pub write_sectors: AtomicI32,
-    pub read_ios:      AtomicI32,
-    pub write_ios:     AtomicI32,
+    pub read:  InFlight,
+    pub write: InFlight,
 }
 
 /// Freed - once what's in flight is done - when it's dropped.
@@ -247,14 +245,16 @@ pub(crate) type BucketMoves = Gather<(), waiter::Sync>;
 pub(crate) type BucketMove = GatherRef<'static, (), waiter::Sync>;
 
 impl IoCount {
-    fn add(self, io: &IoCounts, n: i32) {
-        let (sectors, ios) = if self.write {
-            (&io.write_sectors, &io.write_ios)
-        } else {
-            (&io.read_sectors, &io.read_ios)
-        };
-        sectors.fetch_add(n * self.sectors as i32, Relaxed);
-        ios.fetch_add(n, Relaxed);
+    fn start(self, io: &IoCounts) {
+        self.of(io).start(self.sectors);
+    }
+
+    fn done(self, io: &IoCounts) {
+        self.of(io).done(self.sectors);
+    }
+
+    fn of(self, io: &IoCounts) -> &InFlight {
+        if self.write { &io.write } else { &io.read }
     }
 }
 
@@ -262,7 +262,7 @@ impl MovingIo {
     /// Its read or write done, still in flight in the context.
     pub fn end(&mut self) {
         if let Some(c) = self.counted.take() {
-            c.add(&self.ctxt.io, -1);
+            c.done(&self.ctxt.io);
             self.ctxt.wake();
         }
     }
@@ -271,7 +271,7 @@ impl MovingIo {
     pub fn start(&mut self, write: bool, sectors: u32) {
         self.end();
         let c = IoCount { write, sectors };
-        c.add(&self.ctxt.io, 1);
+        c.start(&self.ctxt.io);
         self.counted = Some(c);
     }
 }
@@ -286,7 +286,7 @@ impl MovingIo {
 impl Drop for MovingIo {
     fn drop(&mut self) {
         if let Some(c) = self.counted {
-            c.add(&self.ctxt.io, -1);
+            c.done(&self.ctxt.io);
         }
         self.ctxt.wake();
     }
@@ -406,25 +406,17 @@ impl<'a> Moving<'a> {
             kthread::try_to_freeze();
         }
 
-        // XXX: these limits really ought to be per device, SSDs and hard
-        // drives will want different limits
-        let opts = fs.opts();
-        let (sectors, ios) = (opts.move_bytes_in_flight.get() >> 9, opts.move_ios_in_flight.get());
-        // compared unsigned, so a count gone negative is over the limit
-        let under = |n: &core::sync::atomic::AtomicI32, max: u32| (n.load(Relaxed) as u32) < max;
+        let limit = Limit::moves(fs);
         let io = self.io();
-        self.wait_until(|| {
-            (under(&io.write_sectors, sectors) && under(&io.read_sectors, sectors) &&
-             under(&io.write_ios, ios) && under(&io.read_ios, ios)).then_some(())
-        });
+        self.wait_until(|| (io.read.under(limit) && io.write.under(limit)).then_some(()));
         Ok(())
     }
 
     pub fn wait_for_io(&self) {
-        let w = &self.io().write_sectors;
-        let pending = w.load(Relaxed);
+        let w = &self.io().write;
+        let pending = w.sectors();
         self.wait_until(|| {
-            let now = w.load(Relaxed);
+            let now = w.sectors();
             (now == 0 || now != pending).then_some(())
         })
     }
@@ -434,8 +426,7 @@ impl<'a> Moving<'a> {
     pub fn flush_all(&self) {
         let io = self.io();
         self.wait_until(|| {
-            (io.read_ios.load(Relaxed) == 0 && io.write_ios.load(Relaxed) == 0 &&
-             self.updates_idle()).then_some(())
+            (io.read.ios() == 0 && io.write.ios() == 0 && self.updates_idle()).then_some(())
         });
         self.trans().unlock_long();
     }
@@ -488,8 +479,8 @@ impl Drop for MovingCtxt<'_> {
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         {
             let io = self.io();
-            for n in [&io.read_sectors, &io.write_sectors, &io.read_ios, &io.write_ios] {
-                assert!(n.load(Relaxed) == 0, "a moving context's IO still counted at exit");
+            for n in [&io.read, &io.write] {
+                assert!(n.sectors() == 0 && n.ios() == 0, "a moving context's IO still counted at exit");
             }
         }
         // an IO's counts are given back, and its waiters woken, before its ref

@@ -239,6 +239,7 @@ pub mod data {
     pub mod extents_format;
     pub mod extents_sb;
     pub mod extents_sb_format;
+    pub mod in_flight;
     pub mod inline_data;
     pub mod io_misc;
     pub mod keylist;
