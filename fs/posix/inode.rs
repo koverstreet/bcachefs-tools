@@ -353,6 +353,8 @@ fn unpack_error(fs: &Fs, k: BkeySC<'_, Inodes<Unvalidated>>, u: &InodeUnpacked,
 
 /// Unpack @k. A field that doesn't decode is reported, and left zero with the
 /// fields after it.
+// not inlined: the unpacked inode would be in the frame its lookup runs under
+#[inline(never)]
 pub fn unpack<S: KeyState>(fs: &Fs, k: BkeySC<'_, Inodes<S>>) -> InodeUnpacked {
     let k = k.family_as_read();
     try_unpack(k).unwrap_or_else(|(u, fieldnr)| {
