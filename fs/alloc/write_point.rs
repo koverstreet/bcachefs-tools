@@ -182,16 +182,12 @@ impl FsAllocator {
     /// The write point last used for @write_point, if a walk without the
     /// lock finds it: one may be missed, or moved since.
     fn wp_hash_find(&self, write_point: usize) -> Option<&WritePoint> {
-        let mut i = self.write_points_hash_lock.write_points_hash[Self::wp_hash_slot(write_point)].get();
-        // bounded: a link followed racing a move may lead anywhere
-        for _ in 0..self.write_points.len() {
-            let wp = &self.write_points[i?.get()];
-            if wp.alloc.lock.write_point.get() == write_point {
-                return Some(wp);
-            }
-            i = wp.alloc.hash_next.get();
-        }
-        None
+        let at = |i: WritePointIdx| &self.write_points[i.get()];
+        let first = self.write_points_hash_lock.write_points_hash[Self::wp_hash_slot(write_point)].get().map(at);
+        core::iter::successors(first, |wp| wp.alloc.hash_next.get().map(at))
+            // bounded: a link followed racing a move may lead anywhere
+            .take(self.write_points.len())
+            .find(|wp| wp.alloc.lock.write_point.get() == write_point)
     }
 
     /// Write point @i into the hash, by its specifier.

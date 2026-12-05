@@ -712,16 +712,12 @@ impl Fs {
     /// and closing hold.
     pub fn open_bucket(&self, dev: u32, bucket: u64) -> Option<&open_bucket> {
         let a = &self.allocator;
-        let mut i = a.hash_slot(dev, bucket).get();
-        while let Some(idx) = i {
-            let ob = a.slot(idx);
-            let id = ob.id();
-            if u32::from(id.dev()) == dev && id.bucket() == bucket {
-                return Some(ob);
-            }
-            i = ob.hash.get();
-        }
-        None
+        let first = a.hash_slot(dev, bucket).get().map(|i| a.slot(i));
+        core::iter::successors(first, |ob| ob.hash.get().map(|i| a.slot(i)))
+            .find(|ob| {
+                let id = ob.id();
+                u32::from(id.dev()) == dev && id.bucket() == bucket
+            })
     }
 
     /// Whether @dev's @bucket is open, as open_bucket() finds it.
@@ -1192,13 +1188,12 @@ impl Fs {
             return true;
         }
 
+        assert!(req.trace_failed().next().is_some(),
+                "waiting on the allocator with no device that failed in the trace");
+
         let mark = self.mark_lock().read();
         let rcu = read_lock();
-        let mut found = false;
-
         for (dev, e) in req.trace_failed() {
-            found = true;
-
             let Some(ca) = self.dev_rcu(dev.into(), &rcu) else { return true };
             if ca.alloc_wake_counter.load(Relaxed) as u32 != e.wake_counter_snapshot {
                 let u = ca.usage_read_fast();
@@ -1210,7 +1205,6 @@ impl Fs {
                 }
             }
         }
-        assert!(found, "waiting on the allocator with no device that failed in the trace");
         false
     }
 

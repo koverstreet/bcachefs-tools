@@ -179,8 +179,7 @@ impl TransAttempt<'_, '_> {
         }
 
         let mut ret = Ok(());
-        loop {
-            let mut progress = false;
+        'sorted: loop {
             let nr = req.devs_sorted.len();
 
             for i in 0..nr {
@@ -194,8 +193,8 @@ impl TransAttempt<'_, '_> {
                         if req.add_new_bucket(ob) {
                             return Ok(());
                         }
-                        progress = true;
-                        break;
+                        fs.dev_alloc_list(stripe, req);
+                        continue 'sorted;
                     }
                     Err(e) if e.is_restart() ||
                               e.matches(Errcode::operation_blocked) ||
@@ -203,11 +202,7 @@ impl TransAttempt<'_, '_> {
                     Err(e) => ret = Err(e),
                 }
             }
-
-            if !progress {
-                break;
-            }
-            fs.dev_alloc_list(stripe, req);
+            break;
         }
 
         ret?;
