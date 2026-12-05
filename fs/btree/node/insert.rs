@@ -35,7 +35,7 @@ fn push_whiteout(b: &mut LockedNode<'_, BtreeNode, Write>, pos: Bpos) {
 
     b.whiteout_u64s.set(b.whiteout_u64s.get() + u64s as u16);
     let at = b.unwritten_whiteouts().start;
-    b.keys_mut().buf[at..at + u64s].copy_from_slice(&k[..u64s]);
+    b.contents_mut().bufs.data_mut()[at..at + u64s].copy_from_slice(&k[..u64s]);
 }
 
 /// The key an insert overwrites, marked deleted - if there was one.
@@ -122,12 +122,12 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
 
     if let Some(k) = k {
         let needs_whiteout = {
-            let mut keys = b.keys_mut();
-            let set = keys.as_keys().bkey_to_bset(k);
+            let set = b.keys(b.contents()).bkey_to_bset(k);
+            let mut t = b.set_mut(set);
 
-            keys.contents.nr.account_key_drop(set, key_at(keys.buf, k));
+            t.contents.nr.account_key_drop(set, key_at(t.buf, k));
 
-            let key = keys.key_at_mut(k);
+            let key = t.key_at_mut(k);
             key.set_key_type(BkeyType::deleted);
             if k_writeable {
                 clobber_u64s = key.u64s() as u16;
@@ -156,22 +156,22 @@ fn bset_insert(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter, in
                ow: Overwrite) -> KeyInsert {
     let modified = ow.modified();
     let Overwrite { deleting, k, k_writeable, clobber_u64s } = ow;
-    let mut keys = b.keys_mut();
+    let mut t = b.last_set_mut();
 
     let (where_, new_u64s) = if deleting {
         let k = k.expect("a deletion with no key to delete returned above");
         if k_writeable {
-            keys.bset_delete(k, clobber_u64s);
+            t.bset_delete(k, clobber_u64s);
         }
         (k, 0)
     } else {
         let where_ = match k {
             Some(k) if k_writeable => k,
-            _ => node_iter.bset_pos(keys.contents.sets().last().expect("a node has a bset")),
+            _ => node_iter.bset_pos(t.entry()),
         };
 
-        keys.bset_insert(where_, insert, clobber_u64s);
-        (where_, key_at(keys.buf, where_).u64s() as u16)
+        t.bset_insert(where_, insert, clobber_u64s);
+        (where_, key_at(t.buf, where_).u64s() as u16)
     };
 
     KeyInsert { where_, clobber_u64s, new_u64s, modified }
@@ -373,9 +373,8 @@ impl BtreeTrans<'_> {
             false
         } else {
             {
-                let set = b.contents().last_set().data_offset;
-                let mut keys = b.keys_mut();
-                let i = keys.bset_head_mut(set);
+                let mut t = b.last_set_mut();
+                let i = t.bset_mut();
                 i.journal_seq = Le64::new(journal_seq.max(i.journal_seq.get()));
             }
 

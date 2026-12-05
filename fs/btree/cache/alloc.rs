@@ -324,7 +324,7 @@ impl BtreeTrans<'_> {
         contents.sib_u64s[0].set(0);
         contents.sib_u64s[1].set(0);
         b.whiteout_u64s.set(0);
-        b.keys_mut(contents).btree_keys_init();
+        contents.btree_keys_init();
 
         fs.times.get(TimeStat::btree_node_mem_alloc as usize).update(start_time);
 

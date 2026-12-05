@@ -5,7 +5,7 @@
 use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
     BSET_RW_AUX_TREE_VAL, BsetTreeEntry};
-use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, BsetTree, Keys, KeysMut};
+use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, BsetTree, BsetTreeMut, Keys, LastBsetMut};
 use crate::btree::node::{check_lookups, NodeMeta};
 use crate::data_structures::eytzinger::Eytzinger1;
 use crate::format::{BkeyPacked, Bpos, KEY_PACKED_BITS_START};
@@ -308,9 +308,9 @@ fn bkey_mantissa_search(k: &BkeyPacked, f: &BkeyFloat) -> u16 {
     bkey_mantissa_shift(read_u64(plain_bytes(k), (f.exponent >> 3) as usize), f)
 }
 
-impl KeysMut<'_> {
-    fn make_bfloat(&mut self, set: usize, j: usize, min_key: &BkeyP, max_key: &BkeyP) {
-        let t = self.contents.sets()[set];
+impl BsetTreeMut<'_> {
+    fn make_bfloat(&mut self, j: usize, min_key: &BkeyP, max_key: &BkeyP) {
+        let t = *self.entry();
         let f: &mut [BkeyFloat] = aux_slice_mut(self.aux, &t);
 
         let m = t.tree_to_bkey(f, j);
@@ -385,16 +385,16 @@ impl KeysMut<'_> {
     }
 
     /* bytes remaining - only valid for last bset: */
-    fn __bset_tree_capacity(&self, set: usize) -> usize {
+    fn __bset_tree_capacity(&self) -> usize {
         self.as_keys().bset_aux_tree_verify();
 
-        (self.aux.len() - self.contents.sets()[set].aux_data_offset as usize) * size_of::<u64>()
+        (self.aux.len() - self.entry().aux_data_offset as usize) * size_of::<u64>()
     }
 
     #[inline(never)]
-    fn __build_rw_aux_tree(&mut self, set: usize) {
-        let capacity = self.__bset_tree_capacity(set) / size_of::<RwAuxEntry>();
-        let mut t = self.contents.sets()[set];
+    fn __build_rw_aux_tree(&mut self) {
+        let (set, capacity) = (self.set, self.__bset_tree_capacity() / size_of::<RwAuxEntry>());
+        let mut t = *self.entry();
         let rw: &mut [RwAuxEntry] = aux_slice_mut(self.aux, &t);
 
         t.size = 1;
@@ -415,9 +415,9 @@ impl KeysMut<'_> {
     }
 
     #[inline(never)]
-    fn __build_ro_aux_tree(&mut self, set: usize) {
-        let capacity = self.__bset_tree_capacity(set) / size_of::<BkeyFloat>();
-        let mut t = self.contents.sets()[set];
+    fn __build_ro_aux_tree(&mut self) {
+        let (set, capacity) = (self.set, self.__bset_tree_capacity() / size_of::<BkeyFloat>());
+        let mut t = *self.entry();
         let f: &mut [BkeyFloat] = aux_slice_mut(self.aux, &t);
 
         t.size = t.bkey_to_cacheline(t.end_offset).min(capacity) as u16;
@@ -463,11 +463,12 @@ impl KeysMut<'_> {
 
         /* Then we build the tree */
         for j in eytz.iter() {
-            self.make_bfloat(set, j, min_key, max_key);
+            self.make_bfloat(j, min_key, max_key);
         }
     }
 
-    fn bset_alloc_tree(&mut self, set: usize) {
+    fn bset_alloc_tree(&mut self) {
+        let set = self.set;
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             for (i, t) in self.contents.sets()[..set].iter().enumerate() {
                 assert!(!t.has_rw_aux_tree(), "set {i} has a rw aux tree, before set {set}'s");
@@ -483,33 +484,36 @@ impl KeysMut<'_> {
         self.as_keys().bset_aux_tree_verify();
     }
 
-    pub fn bset_build_aux_tree(&mut self, set: usize, writeable: bool) {
-        let t = &self.contents.sets()[set];
+    pub fn bset_build_aux_tree(&mut self, writeable: bool) {
+        let t = self.entry();
         let has = if writeable { t.has_rw_aux_tree() } else { t.has_ro_aux_tree() };
         if has {
             return;
         }
 
-        self.bset_alloc_tree(set);
+        self.bset_alloc_tree();
 
-        if self.__bset_tree_capacity(set) == 0 {
+        if self.__bset_tree_capacity() == 0 {
             return;
         }
 
         if writeable {
-            self.__build_rw_aux_tree(set);
+            self.__build_rw_aux_tree();
         } else {
-            self.__build_ro_aux_tree(set);
+            self.__build_ro_aux_tree();
         }
 
         self.as_keys().bset_aux_tree_verify();
     }
+}
 
-    /* Insert */
+/* Insert */
 
-    fn rw_aux_tree_insert_entry(&mut self, set: usize, idx: usize) {
-        let t = self.contents.sets()[set];
-        let rw: &mut [RwAuxEntry] = aux_slice_mut(self.aux, &t);
+impl LastBsetMut<'_> {
+    fn rw_aux_tree_insert_entry(&mut self, idx: usize) {
+        let s = &mut **self;
+        let (set, t) = (s.set, *s.entry());
+        let rw: &mut [RwAuxEntry] = aux_slice_mut(s.aux, &t);
         let size = t.size as usize;
 
         ebug_assert!(idx != 0 && idx <= size);
@@ -518,27 +522,29 @@ impl KeysMut<'_> {
 
         if size < rw.len() &&
            (end - start) as usize * size_of::<u64>() > L1_CACHE_BYTES {
-            let k = keys_between(self.buf, start, end).skip(1)
+            let k = keys_between(s.buf, start, end).skip(1)
                 .find(|&(k, _)| (k - start) as usize * size_of::<u64>() >= L1_CACHE_BYTES);
 
             if let Some((k, _)) = k {
                 rw.copy_within(idx..size, idx + 1);
-                rw[idx] = rw_aux_tree_entry(self.contents, self.buf, t.end_offset, k);
-                self.contents.sets_mut()[set].size += 1;
+                rw[idx] = rw_aux_tree_entry(s.contents, s.buf, t.end_offset, k);
+                s.contents.sets_mut()[set].size += 1;
             }
         }
     }
 
-    fn __bset_fix_lookup_table(&mut self, set: usize, where_: u16, clobber_u64s: u16, new_u64s: u16) {
+    fn __bset_fix_lookup_table(&mut self, where_: u16, clobber_u64s: u16, new_u64s: u16) {
         let shift = new_u64s as i32 - clobber_u64s as i32;
-        let mut t = self.contents.sets()[set];
-        let rw: &mut [RwAuxEntry] = aux_slice_mut(self.aux, &t);
+        let s = &mut **self;
+        let set = s.set;
+        let mut t = *s.entry();
+        let rw: &mut [RwAuxEntry] = aux_slice_mut(s.aux, &t);
 
         ebug_assert!(!t.has_ro_aux_tree());
 
         if where_ > rw[t.size as usize - 1].offset {
             let size = t.size as usize;
-            self.rw_aux_tree_insert_entry(set, size);
+            self.rw_aux_tree_insert_entry(size);
             return;
         }
 
@@ -549,14 +555,14 @@ impl KeysMut<'_> {
             if idx == 0 { /* never delete first entry */
                 idx += 1;
             } else if where_ < t.end_offset {
-                rw[idx] = rw_aux_tree_entry(self.contents, self.buf, t.end_offset, where_);
+                rw[idx] = rw_aux_tree_entry(s.contents, s.buf, t.end_offset, where_);
                 idx += 1;
             } else {
                 ebug_assert!(where_ == t.end_offset);
                 t.size -= 1;
-                self.contents.sets_mut()[set] = t;
+                s.contents.sets_mut()[set] = t;
                 let size = t.size as usize;
-                self.rw_aux_tree_insert_entry(set, size);
+                self.rw_aux_tree_insert_entry(size);
                 return;
             }
         }
@@ -574,14 +580,14 @@ impl KeysMut<'_> {
 
         ebug_assert!(idx == t.size as usize || rw[idx].offset != rw[idx - 1].offset);
 
-        self.contents.sets_mut()[set] = t;
-        self.rw_aux_tree_insert_entry(set, idx);
+        s.contents.sets_mut()[set] = t;
+        self.rw_aux_tree_insert_entry(idx);
     }
 
-    pub(super) fn bset_fix_lookup_table(&mut self, set: usize, where_: u16, clobber_u64s: u16, new_u64s: u16) {
-        if self.contents.sets()[set].has_rw_aux_tree() {
-            self.__bset_fix_lookup_table(set, where_, clobber_u64s, new_u64s);
-            self.as_keys().set(set).bset_verify_rw_aux_tree();
+    pub(super) fn bset_fix_lookup_table(&mut self, where_: u16, clobber_u64s: u16, new_u64s: u16) {
+        if self.entry().has_rw_aux_tree() {
+            self.__bset_fix_lookup_table(where_, clobber_u64s, new_u64s);
+            self.as_ref().bset_verify_rw_aux_tree();
             self.as_keys().bset_aux_tree_verify();
         }
     }

@@ -530,9 +530,9 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
                 if ret.is_ok() {
                     let mut w = paths[idx].locked_btree_node_mut(level).expect("an interior update's node, write locked");
                     /* the last of its write's bsets */
-                    let t = w.contents().set[usize::from(w.contents().nsets) - 1 - usize::from(pending)];
-                    let mut keys = w.keys_mut();
-                    let last = keys.bset_head_mut(t.data_offset);
+                    let set = usize::from(w.contents().nsets) - 1 - usize::from(pending);
+                    let mut t = w.set_mut(set);
+                    let last = t.bset_mut();
 
                     last.journal_seq = Le64::new(journal_seq.max(last.journal_seq.get()));
 

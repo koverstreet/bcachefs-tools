@@ -241,7 +241,7 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
     });
 
     let contents = locked.contents_mut();
-    n.keys_mut(contents).bset_init_first();
+    n.bset_init_first(contents);
     build_aux_trees(n, contents);
 
     contents.data_mut().flags = Default::default();

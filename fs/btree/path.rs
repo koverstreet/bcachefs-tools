@@ -15,7 +15,7 @@ use crate::btree::iter::{BtreeIterFlags, BtreeNodeRef, BtreeTrans};
 use crate::btree::key_cache::{BkeyCached, EntryContents};
 use crate::btree::locking::{BtreeBkeyCachedCommon, BtreeNodeLockedType::{self, *}};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::{Keys, KeysMut};
+use crate::btree::node::keys::{BsetTreeMut, Keys, LastBsetMut};
 use crate::btree::node::{BtreeNode, NodeContents, NodeKey, PublishedKey};
 use crate::btree::traverse::advance_to_pos;
 use crate::btree::update::BtreeInsertEntry;
@@ -1933,9 +1933,14 @@ impl<'p> LockedNode<'p, BtreeNode> {
 }
 
 impl LockedNode<'_, BtreeNode, Write> {
-    pub fn keys_mut(&mut self) -> KeysMut<'_> {
+    pub fn set_mut(&mut self, set: usize) -> BsetTreeMut<'_> {
         let b = self.node;
-        b.keys_mut(self.contents_mut())
+        b.set_mut(self.contents_mut(), set)
+    }
+
+    pub fn last_set_mut(&mut self) -> LastBsetMut<'_> {
+        let b = self.node;
+        b.last_set_mut(self.contents_mut())
     }
 
     pub fn key(&self) -> &BkeyI {

@@ -501,8 +501,8 @@ fn alloc_dst<'u>(update: &'u InteriorUpdate<'_>, srcs: &[Node<'_>],
 fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNode<'_>; 2]) {
     let pivot = dsts[0].held().contents().data().max_key;
     let mut dsts = dsts.each_mut().map(|n| n.locked());
-    let mut out = dsts.each_mut().map(|n| n.keys_mut());
-    let mut at = out.each_ref().map(|keys| keys.contents.sets()[0].first_offset() as usize);
+    let mut out = dsts.each_mut().map(|n| n.set_mut(0));
+    let mut at = out.each_ref().map(|t| t.entry().first_offset() as usize);
 
     for src in srcs {
         let src_contents = src.contents();
@@ -518,15 +518,14 @@ fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNo
         }
     }
 
-    for (side, mut keys) in out.into_iter().enumerate() {
-        let t = keys.contents.sets()[0];
-        keys.bset_head_mut(t.data_offset).set_u64s(at[side] - t.first_offset() as usize);
-        keys.set_bset_end(0);
+    for (side, mut t) in out.into_iter().enumerate() {
+        let first = t.entry().first_offset() as usize;
+        t.set_u64s(at[side] - first);
     }
 
     for n in dsts.iter_mut() {
         n.reset_sib_u64s(n.contents());
-        n.keys_mut().verify_btree_nr_keys();
+        n.keys(n.contents()).verify_btree_nr_keys();
 
         assert!(check_topology(t, n.held()).is_ok(), "a packed node's topology bad:\n{}", n.held().to_text(t.fs()));
     }

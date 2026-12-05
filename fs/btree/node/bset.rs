@@ -7,7 +7,7 @@ use core::fmt;
 use core::mem::offset_of;
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
 use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, AuxTree, BFLOAT_FAILED};
-use crate::btree::node::keys::{key_at, BsetTree, Keys, KeysMut};
+use crate::btree::node::keys::{key_at, BsetTree, BsetTreeMut, Keys, LastBsetMut};
 use crate::btree::node::{check_lookups, BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
 use crate::format::{btree_node, Bkey, BkeyFormat, BkeyPacked, Bpos, Bset, BtreeNodeEntry};
@@ -16,7 +16,7 @@ use crate::os::kernel::{likely, random_u64};
 use crate::prt;
 use crate::types::Le64;
 use crate::util::log::Log;
-use crate::util::vstructs::{cast_plain_mut, cast_plain_slice, cast_plain_slice_mut, plain_bytes,
+use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes,
     plain_bytes_mut, Head};
 use crate::util::{Msg, Printbuf};
 use cstruct_macros::{bch_enum, MaybeZeroable};
@@ -514,90 +514,93 @@ impl BsetTree<'_> {
 
 /* Insert */
 
-impl KeysMut<'_> {
+impl NodeMeta {
     pub fn btree_keys_init(&mut self) {
-        self.contents.clear_sets();
-        self.contents.nr = BtreeNrKeys::default();
+        self.clear_sets();
+        self.nr = BtreeNrKeys::default();
+    }
+}
+
+impl BtreeNode {
+    /// The bset at @offset, with its first set's seq, as a new set.
+    fn bset_init(&self, contents: &mut NodeContents, offset: u16, seq: Le64) {
+        let set = contents.push_set();
+        self.set_mut(contents, set).bset_init(offset, seq);
     }
 
-    pub(crate) fn bset_head_mut(&mut self, offset: u16) -> &mut Head<Bset> {
-        let len = self.buf.len();
-        cast_plain_mut(plain_bytes_mut(&mut self.buf[offset as usize..]))
-            .unwrap_or_else(|| panic!("no room for a bset at offset {offset} of a {len} u64 node"))
+    /// The node's first bset, in its header.
+    pub fn bset_init_first(&self, contents: &mut NodeContents) {
+        assert!(contents.sets().is_empty(), "first bset of a node with {} already", contents.sets().len());
+
+        let offset = offset_of!(Head<btree_node>, keys) / size_of::<u64>();
+        self.bset_init(contents, offset as u16, Le64::new(random_u64()));
     }
 
-    /// Every set's keys before @min and after @max gone.
+    /// @bne the offset of a BtreeNodeEntry, its bset after its csum.
+    pub fn bset_init_next(&self, contents: &mut NodeContents, bne: u16) {
+        let last_end = contents.sets().last().expect("a btree node with no bsets").end_offset;
+        let buf_u64s = contents.bufs.data_raw().len();
+
+        assert!((bne as usize) < buf_u64s, "btree node entry at {bne}, past a {buf_u64s} u64 node");
+        assert!(bne >= last_end, "btree node entry at {bne}, before the last bset's end at {last_end}");
+        assert!(contents.sets().len() < MAX_BSETS as usize, "a btree node's {} bsets, full", contents.sets().len());
+
+        let seq = self.keys(contents).set(0).bset().seq;
+        let keys = offset_of!(Head<BtreeNodeEntry>, keys) / size_of::<u64>();
+        self.bset_init(contents, bne + keys as u16, seq);
+    }
+}
+
+impl BsetTreeMut<'_> {
+    /// Its keys before @min and after @max gone.
     pub fn drop_keys_outside(&mut self, min: Bpos, max: Bpos) {
-        for set in 0..self.contents.sets().len() {
-            let t = self.contents.sets()[set];
-            let keys = self.as_keys();
-            let k = keys.keys_between(t.first_offset(), t.end_offset)
-                .find(|&(at, _)| keys.unpack_pos(at) >= min)
-                .map_or(t.end_offset, |(at, _)| at);
+        let t = *self.entry();
+        let keys = self.as_keys();
+        let k = keys.keys_between(t.first_offset(), t.end_offset)
+            .find(|&(at, _)| keys.unpack_pos(at) >= min)
+            .map_or(t.end_offset, |(at, _)| at);
 
-            if k != t.first_offset() {
-                let shift = k - t.first_offset();
+        if k != t.first_offset() {
+            let shift = k - t.first_offset();
 
-                self.buf.copy_within(k as usize..t.end_offset as usize, t.first_offset() as usize);
-                self.bset_head_mut(t.data_offset).set_u64s(t.u64s() - shift as usize);
-                self.set_bset_end(set);
-            }
+            self.buf.copy_within(k as usize..t.end_offset as usize, t.first_offset() as usize);
+            self.set_u64s(t.u64s() - shift as usize);
+        }
 
-            let t = self.contents.sets()[set];
-            let keys = self.as_keys();
-            let past = keys.keys_between(t.first_offset(), t.end_offset)
-                .find(|&(at, _)| keys.unpack_pos(at) > max)
-                .map(|(at, _)| at);
+        let t = *self.entry();
+        let keys = self.as_keys();
+        let past = keys.keys_between(t.first_offset(), t.end_offset)
+            .find(|&(at, _)| keys.unpack_pos(at) > max)
+            .map(|(at, _)| at);
 
-            if let Some(k) = past {
-                self.bset_head_mut(t.data_offset).set_u64s((k - t.first_offset()) as usize);
-                self.set_bset_end(set);
-            }
+        if let Some(k) = past {
+            self.set_u64s((k - t.first_offset()) as usize);
         }
     }
 
-    /// The bset at @offset, with its first set's seq, as a new set.
+    /// Its bset, new and empty, at @offset with seq @seq.
     fn bset_init(&mut self, offset: u16, seq: Le64) {
-        let i = self.bset_head_mut(offset);
+        self.contents.sets_mut()[self.set].data_offset = offset;
 
+        let i = self.bset_mut();
         plain_bytes_mut(i).fill(0);
         i.seq = seq;
         i.set_big_endian(cfg!(target_endian = "big") as _);
 
-        let set = self.contents.push_set();
-        self.set_bset(set, offset);
+        self.set_bset_end();
     }
+}
 
-    /// The node's first bset, in its header.
-    pub fn bset_init_first(&mut self) {
-        assert!(self.contents.sets().is_empty(), "first bset of a node with {} already", self.contents.sets().len());
-
-        let offset = offset_of!(Head<btree_node>, keys) / size_of::<u64>();
-        self.bset_init(offset as u16, Le64::new(random_u64()));
-    }
-
-    /// @bne the offset of a BtreeNodeEntry, its bset after its csum.
-    pub fn bset_init_next(&mut self, bne: u16) {
-        let last_end = self.contents.sets().last().expect("a btree node with no bsets").end_offset;
-
-        assert!((bne as usize) < self.buf.len(), "btree node entry at {bne}, past a {} u64 node", self.buf.len());
-        assert!(bne >= last_end, "btree node entry at {bne}, before the last bset's end at {last_end}");
-        assert!(self.contents.sets().len() < MAX_BSETS as usize, "a btree node's {} bsets, full", self.contents.sets().len());
-
-        let seq = self.as_keys().set(0).bset().seq;
-        let keys = offset_of!(Head<BtreeNodeEntry>, keys) / size_of::<u64>();
-        self.bset_init(bne + keys as u16, seq);
-    }
-
+impl LastBsetMut<'_> {
     pub fn bset_insert(&mut self, where_: u16, insert: &BkeyI, clobber_u64s: u16) {
-        let f = &self.contents.format;
-        let set = self.contents.sets().len() - 1;
         let insert_p: &BkeyP = insert.into();
         let mut packed = ::pin_init::zeroed::<BkeyPacked>();
 
-        self.as_keys().set(set).bset_verify_rw_aux_tree();
+        self.as_ref().bset_verify_rw_aux_tree();
         self.as_keys().verify_insert_pos(where_, insert_p, clobber_u64s);
 
+        let s = &mut **self;
+        let f = &s.contents.format;
         let words = cast_plain_slice_mut(plain_bytes_mut(&mut packed)).expect("a bkey_packed is whole u64s");
         let (src_u64s, src_key): (u16, &[u64]) = if f.pack_key(words, &insert.k) {
             let key: &[u64] = cast_plain_slice(plain_bytes(&packed)).expect("a bkey_packed is whole u64s");
@@ -609,51 +612,40 @@ impl KeysMut<'_> {
         let (w, clobber, u64s) = (where_ as usize, clobber_u64s as usize, src_u64s as usize);
 
         if src_u64s != clobber_u64s {
-            let t = self.contents.sets()[set];
+            let t = *s.entry();
 
             ebug_assert!(t.u64s() as isize >= clobber as isize - u64s as isize);
 
-            self.buf.copy_within(w + clobber..t.end_offset as usize, w + u64s);
-            let bset_u64s = t.u64s() + u64s - clobber;
-            self.bset_head_mut(t.data_offset).set_u64s(bset_u64s);
-            self.set_bset_end(set);
+            s.buf.copy_within(w + clobber..t.end_offset as usize, w + u64s);
+            s.set_u64s(t.u64s() + u64s - clobber);
         }
 
-        self.buf[w..w + src_key.len()].copy_from_slice(src_key);
-        self.buf[w + src_key.len()..w + u64s].copy_from_slice(insert_p.val(&self.contents.format));
+        s.buf[w..w + src_key.len()].copy_from_slice(src_key);
+        s.buf[w + src_key.len()..w + u64s].copy_from_slice(insert_p.val(&s.contents.format));
 
         if !insert.k.key_type().is_deleted() {
-            self.contents.nr.account_key_add(set, key_at(self.buf, where_));
+            s.contents.nr.account_key_add(s.set, key_at(s.buf, where_));
         }
 
         if src_u64s != clobber_u64s {
-            self.bset_fix_lookup_table(set, where_, clobber_u64s, src_u64s);
+            self.bset_fix_lookup_table(where_, clobber_u64s, src_u64s);
         }
 
-        self.verify_btree_nr_keys();
+        self.as_keys().verify_btree_nr_keys();
     }
 
     pub fn bset_delete(&mut self, where_: u16, clobber_u64s: u16) {
-        let set = self.contents.sets().len() - 1;
-        let t = self.contents.sets()[set];
+        let t = *self.entry();
         let (w, clobber) = (where_ as usize, clobber_u64s as usize);
 
-        self.as_keys().set(set).bset_verify_rw_aux_tree();
+        self.as_ref().bset_verify_rw_aux_tree();
 
         ebug_assert!(t.u64s() >= clobber);
 
         self.buf.copy_within(w + clobber..t.end_offset as usize, w);
-        let bset_u64s = t.u64s() - clobber;
-        self.bset_head_mut(t.data_offset).set_u64s(bset_u64s);
-        self.set_bset_end(set);
+        self.set_u64s(t.u64s() - clobber);
 
-        self.bset_fix_lookup_table(set, where_, clobber_u64s, 0);
-    }
-
-    pub(crate) fn verify_btree_nr_keys(&self) {
-        if cfg!(CONFIG_BCACHEFS_DEBUG) && debug_check_btree_accounting() {
-            self.as_keys().__verify_btree_nr_keys(&self.contents.nr);
-        }
+        self.bset_fix_lookup_table(where_, clobber_u64s, 0);
     }
 }
 

@@ -769,7 +769,7 @@ pub(in crate::btree) fn init_next(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_,
 fn maybe_new_bset(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents) {
     let Some((bne, pending)) = b.want_new_bset(contents, fs) else { return };
 
-    b.keys_mut(contents).bset_init_next(bne);
+    b.bset_init_next(contents, bne);
 
     if pending {
         let _ = b.flags.fetch_update(SeqCst, Relaxed, |f| Some(f

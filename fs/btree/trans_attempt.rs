@@ -891,9 +891,8 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
                 let ins = trans.bset_insert_key(&mut b, &mut node_iter, &pos, key.as_mut());
 
-                let set = b.contents().last_set().data_offset;
-                let mut keys = b.keys_mut();
-                let i = keys.bset_head_mut(set);
+                let mut t = b.last_set_mut();
+                let i = t.bset_mut();
                 i.journal_seq = Le64::new(fs.journal.lock.seq_ondisk.get().max(i.journal_seq.get()));
 
                 fs.btree_node_set_dirty(b.node());

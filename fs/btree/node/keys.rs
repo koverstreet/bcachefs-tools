@@ -10,8 +10,8 @@ use crate::btree::node::bset::{AuxTreeType, BsetTreeEntry};
 use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{btree_node, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
-use crate::util::vstructs::{cast_plain, plain_bytes, Head};
-use core::ops::Deref;
+use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head};
+use core::ops::{Deref, DerefMut};
 
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
@@ -34,13 +34,19 @@ pub struct BsetTree<'a> {
     pub(super) aux:  AuxTree<'a>,
 }
 
-/// Keys, to change: the contents, and the buffers they point to.
-pub struct KeysMut<'a> {
-    pub(super) node: &'a BtreeNode,
-    pub contents:    &'a mut NodeMeta,
-    pub buf:         &'a mut [u64],
-    pub aux:         &'a mut [u64],
+/// One of a node's sets, to change: the node's contents and buffers, had
+/// mutably - one set's view of them at a time.
+pub struct BsetTreeMut<'a> {
+    node:                &'a BtreeNode,
+    pub(super) contents: &'a mut NodeMeta,
+    pub(super) buf:      &'a mut [u64],
+    pub(super) aux:      &'a mut [u64],
+    pub(super) set:      usize,
 }
+
+/// The node's last set, unwritten: what's inserted into the node goes in it,
+/// and only it has a rw aux tree.
+pub struct LastBsetMut<'a>(BsetTreeMut<'a>);
 
 impl BtreeNode {
     /// The aux trees' cachelines are the buffer's, by offset: rounding an
@@ -67,13 +73,23 @@ impl BtreeNode {
         Keys { node: self, contents, buf, aux: contents.bufs.aux() }
     }
 
-    /// The buffer and the aux trees are the contents', had mutably with them.
-    pub fn keys_mut<'a>(&'a self, contents: &'a mut NodeContents) -> KeysMut<'a> {
+    /// Set @set, to change: the buffer and the aux trees are the contents',
+    /// had mutably with them.
+    pub fn set_mut<'a>(&'a self, contents: &'a mut NodeContents, set: usize) -> BsetTreeMut<'a> {
         self.own_contents(contents);
+        assert!(set < contents.sets().len(), "set {set} of a node's {}", contents.sets().len());
         let NodeContents { meta, bufs } = contents;
         let (buf, aux) = bufs.data_aux_mut();
         Self::buf_aligned(buf);
-        KeysMut { node: self, contents: meta, buf, aux }
+        BsetTreeMut { node: self, contents: meta, buf, aux, set }
+    }
+
+    /// The last set, to insert into: unwritten.
+    pub fn last_set_mut<'a>(&'a self, contents: &'a mut NodeContents) -> LastBsetMut<'a> {
+        ebug_assert!(!self.last_bset_written(contents), "inserting into a written bset");
+        let nsets = contents.sets().len();
+        assert!(nsets != 0, "a btree node with no bsets");
+        LastBsetMut(self.set_mut(contents, nsets - 1))
     }
 }
 
@@ -154,6 +170,12 @@ pub(super) fn keys_between(buf: &[u64], k: u16, end: u16) -> impl Iterator<Item 
 /// Set @t's keys in @buf, in order, with their offsets.
 pub(super) fn set_keys<'a>(buf: &'a [u64], t: &BsetTreeEntry) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
     keys_between(buf, t.first_offset(), t.end_offset)
+}
+
+/// The bset at @offset in @buf: its header, the node's set table's.
+fn bset_at(buf: &[u64], offset: u16) -> &Head<Bset> {
+    cast_plain(plain_bytes(&buf[offset as usize..]))
+        .unwrap_or_else(|| panic!("no bset at offset {offset} of a node's {} u64s of keys", buf.len()))
 }
 
 impl<'a> Keys<'a> {
@@ -259,9 +281,7 @@ impl Deref for BsetTree<'_> {
 
 impl<'a> BsetTree<'a> {
     pub fn bset(&self) -> &'a Head<Bset> {
-        let (buf, off) = (self.node.buf, self.t.data_offset);
-        cast_plain(plain_bytes(&buf[off as usize..]))
-            .unwrap_or_else(|| panic!("no bset at offset {off} of a node's {} u64s of keys", buf.len()))
+        bset_at(self.node.buf, self.t.data_offset)
     }
 
     /// Its keys, in order, with their offsets.
@@ -270,48 +290,74 @@ impl<'a> BsetTree<'a> {
     }
 }
 
-impl KeysMut<'_> {
+impl<'a> Deref for LastBsetMut<'a> {
+    type Target = BsetTreeMut<'a>;
+
+    fn deref(&self) -> &BsetTreeMut<'a> {
+        &self.0
+    }
+}
+
+impl DerefMut for LastBsetMut<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl BsetTreeMut<'_> {
+    pub fn entry(&self) -> &BsetTreeEntry {
+        &self.contents.sets()[self.set]
+    }
+
+    /// The node's keys, all of its buffer.
     pub fn as_keys(&self) -> Keys<'_> {
         Keys { node: self.node, contents: self.contents, buf: self.buf, aux: self.aux }
     }
 
-    /// Every set's keys, set by set, mutably: the sets are in buffer order.
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut BkeyP> {
-        let (mut rest, mut base) = (&mut *self.buf, 0);
+    pub fn as_ref(&self) -> BsetTree<'_> {
+        self.as_keys().set(self.set)
+    }
 
-        self.contents.sets().iter().flat_map(move |t| {
-            let (first, end) = (t.first_offset() as usize, t.end_offset as usize);
-            let (set, tail) = core::mem::take(&mut rest)[first - base..].split_at_mut(end - first);
-
-            (rest, base) = (tail, end);
-            keys_in_mut(set, 0, set.len())
-        })
+    pub fn keys_mut(&mut self) -> impl Iterator<Item = &mut BkeyP> {
+        let t = self.contents.sets()[self.set];
+        keys_in_mut(self.buf, t.first_offset().into(), t.end_offset.into())
     }
 
     pub fn key_at_mut(&mut self, offset: u16) -> &mut BkeyP {
         let (at, len) = (offset as usize, self.buf.len());
-        let u64s = key_u64s_at(self.buf, offset.into());
+        let u64s = key_u64s_at(self.buf, at);
 
         match BkeyP::from_slice_mut(&mut self.buf[at..][..u64s]) {
             Some(k) => k.cast_mut(),
-            None    => no_key_at(offset.into(), len),
+            None    => no_key_at(at, len),
         }
     }
 
-    /// Set @set's bset is at @data_offset.
-    pub fn set_bset(&mut self, set: usize, data_offset: u16) {
-        self.contents.sets_mut()[set].data_offset = data_offset;
-        self.set_bset_end(set);
+    pub fn bset_mut(&mut self) -> &mut Head<Bset> {
+        let (offset, len) = (self.entry().data_offset, self.buf.len());
+        cast_plain_mut(plain_bytes_mut(&mut self.buf[offset as usize..]))
+            .unwrap_or_else(|| panic!("no room for a bset at offset {offset} of a {len} u64 node"))
     }
 
-    /// Set @set's end, from its bset's u64s.
-    pub fn set_bset_end(&mut self, set: usize) {
-        let s = self.as_keys().set(set);
-        let end = s.first_offset() as usize + s.bset().u64s();
+    /// Its bset is at @data_offset.
+    pub fn set_bset(&mut self, data_offset: u16) {
+        self.contents.sets_mut()[self.set].data_offset = data_offset;
+        self.set_bset_end();
+    }
+
+    /// Its end, from its bset's u64s.
+    pub fn set_bset_end(&mut self) {
+        let t = &self.contents.sets()[self.set];
+        let end = t.first_offset() as usize + bset_at(self.buf, t.data_offset).u64s();
 
         invariant!(end <= u16::MAX as usize);
-        self.contents.sets_mut()[set].end_offset = u16::try_from(end)
+        self.contents.sets_mut()[self.set].end_offset = u16::try_from(end)
             .unwrap_or_else(|_| crate::invariant_failed("a bset past the last offset"));
     }
-}
 
+    /// Its bset @u64s long, and its end with it.
+    pub fn set_u64s(&mut self, u64s: usize) {
+        self.bset_mut().set_u64s(u64s);
+        self.set_bset_end();
+    }
+}

@@ -559,14 +559,15 @@ pub fn node_ondisk_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode, contents:
 pub fn drop_keys_outside_node(b: &BtreeNode, contents: &mut NodeContents) {
     let (min_key, max_key) = (contents.data().min_key, contents.data().max_key);
 
-    let mut keys = b.keys_mut(contents);
-    keys.drop_keys_outside(min_key, max_key);
+    for set in 0..contents.sets().len() {
+        b.set_mut(contents, set).drop_keys_outside(min_key, max_key);
+    }
 
     /*
      * Always rebuild search trees: eytzinger search tree nodes directly
      * depend on the values of min/max key:
      */
-    keys.contents.set_no_aux_tree(0);
+    contents.set_no_aux_tree(0);
     build_aux_trees(b, contents);
     contents.nr = b.keys(contents).btree_node_count_keys();
 
@@ -771,7 +772,7 @@ fn sort_bsets(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, runs: &mut So
 
     contents.nsets = 1;
     b.flags.set_nr_written_bsets(1);
-    b.keys_mut(contents).set_bset(0, (offset_of!(Head<btree_node>, keys) / 8) as u16);
+    b.set_mut(contents, 0).set_bset((offset_of!(Head<btree_node>, keys) / 8) as u16);
 
     let i = &mut contents.data_mut().keys;
     i.journal_seq = Le64::new(journal_seq);
@@ -822,7 +823,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
         at += k.bytes();
     }
 
-    b.keys_mut(contents).set_bset_end(0);
+    b.set_mut(contents, 0).set_bset_end();
     Ok(())
 }
 
@@ -866,7 +867,7 @@ fn node_read_done(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resu
     sort_bsets(fs, b, contents, &mut runs, max_journal_seq);
     validate_vals(v, contents)?;
 
-    b.keys_mut(contents).bset_build_aux_tree(0, false);
+    b.set_mut(contents, 0).bset_build_aux_tree(false);
 
     b.reset_sib_u64s(contents);
 

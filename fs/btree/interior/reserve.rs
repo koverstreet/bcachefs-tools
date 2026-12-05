@@ -305,7 +305,7 @@ impl<'t> InteriorUpdate<'t> {
         n.flags.set_accessed(true);
 
         let contents = locked.contents_mut();
-        n.keys_mut(contents).bset_init_first();
+        n.bset_init_first(contents);
 
         contents.nr = Default::default();
         let data = contents.data_mut();
