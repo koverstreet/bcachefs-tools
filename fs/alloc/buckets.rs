@@ -1064,6 +1064,18 @@ impl Dev {
         u.clamp_nonnegative()
     }
 
+    /// Its fragmented sectors by data type, as usage_read_fast(): copygc's,
+    /// another third of each CPU's usage
+    pub fn fragmented_read_fast(&self) -> [u64; DataType::NR as usize] {
+        let mut f = [0u64; DataType::NR as usize];
+        for cpu in self.usage.get().cpus() {
+            for (i, s) in f.iter_mut().enumerate() {
+                *s = s.wrapping_add(percpu_field!(cpu, d[i].fragmented).get());
+            }
+        }
+        f.clamp_nonnegative()
+    }
+
     /// All of its usage, as usage_read_fast().
     pub fn usage_full_read_fast(&self) -> DevUsageFull {
         self.usage.sum_nonnegative()

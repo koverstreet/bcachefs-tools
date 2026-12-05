@@ -58,7 +58,7 @@ use crate::fs::{Dev, FsFlag, Fs, StateLock};
 use crate::alloc::accounting;
 use crate::alloc::accounting_mem::MarkHeld;
 use crate::alloc::background::alloc_to_v4;
-use crate::alloc::buckets::{u64_to_bucket, DevUsage};
+use crate::alloc::buckets::u64_to_bucket;
 use crate::alloc::lru::{LruId, LruPos};
 use crate::btree::bkey::{pos, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
@@ -257,11 +257,7 @@ const _: () = assert!(COPYGC_FREE_THRESHOLD_PCT * 5 == 100);
 /// mustn't take the kernel with it.
 pub(crate) fn dev_wait_amount(ca: &Dev, mark: &impl MarkHeld) -> (i64, bool) {
     let fs = ca.fs();
-    let usage_full = ca.usage_full_read_fast();
-    let mut usage = DevUsage::default();
-    for (b, d) in usage.buckets.iter_mut().zip(&usage_full.d) {
-        *b = d.buckets;
-    }
+    let usage = ca.usage_read_fast();
 
     /*
      * Sectors that reconcile is scheduled to move off this device count as
@@ -287,9 +283,9 @@ pub(crate) fn dev_wait_amount(ca: &Dev, mark: &impl MarkHeld) -> (i64, bool) {
     let watermark = Watermark::stripe;
     let fragmented_allowed = (ca.free_buckets_at(&usage, watermark).wrapping_add(ca.buckets_reserved(watermark))
         .wrapping_mul(bucket_size).wrapping_add(leaving as u64) >> 1) as i64;
-    let fragmented = usage_full.d.iter().enumerate()
+    let fragmented = ca.fragmented_read_fast().iter().enumerate()
         .filter(|&(i, _)| DataType(i as u32).is_movable())
-        .fold(0u64, |f, (_, d)| f.wrapping_add(d.fragmented)) as i64;
+        .fold(0u64, |f, (_, &s)| f.wrapping_add(s)) as i64;
 
     (fragmented_allowed.wrapping_sub(fragmented), low_on_space)
 }
