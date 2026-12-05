@@ -85,6 +85,12 @@ mod compat {
     macro_rules! bi_io_vec { ($b:expr) => { $b.__bindgen_anon_1.bi_io_vec } }
     #[cfg(not(linux_ge = "7.4"))]
     macro_rules! bi_io_vec { ($b:expr) => { $b.bi_io_vec } }
+
+    // A polled bio's cookie: in an anonymous union, the second from 7.4
+    #[cfg(linux_ge = "7.4")]
+    macro_rules! bi_cookie { ($b:expr) => { $b.__bindgen_anon_2.bi_cookie } }
+    #[cfg(not(linux_ge = "7.4"))]
+    macro_rules! bi_cookie { ($b:expr) => { $b.__bindgen_anon_1.bi_cookie } }
 }
 #[cfg(not(kernel))]
 macro_rules! bi_offset { (@name) => { "bi_bvec_done" }; ($i:expr) => { $i.bi_bvec_done } }

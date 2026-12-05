@@ -12,8 +12,15 @@ pub unsafe fn uninit(bio: *mut c::bio) {
 }
 
 /// @bio made a bio for @opf: no device, no bvecs - they're set at each submit.
+/// bio_init()'s, in Rust: a bio's made as a value, and one handed to C on the
+/// way can't be made where it's moved to - each move is a copy on the stack.
+/// With no device, bio_init() associates no blkg: the rest is zeroes.
 pub fn init(bio: &mut c::bio, opf: u32) {
-    unsafe { c::bio_init(bio, core::ptr::null_mut(), core::ptr::null_mut(), 0, opf) }
+    *bio = ::pin_init::zeroed();
+    bio.bi_opf = opf;
+    bio.__bi_remaining.counter = 1;
+    bio.__bi_cnt.counter = 1;
+    bi_cookie!(bio) = c::BLK_QC_T_NONE;
 }
 
 /// # Safety
