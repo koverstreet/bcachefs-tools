@@ -302,9 +302,7 @@ fn report_write_error(fs: &Fs, b: &BtreeNode, key: &NodeKey, ret: Result<(), Bch
         Ok(()) => {
             prt!(&mut *msg, "wrote degraded to ");
             let mut d = BkeySC::from(&**key).arm::<Ptrs>().expect("a btree node pointer, with pointers").devs(fs);
-            for f in failed.devs() {
-                d.drop(f.dev);
-            }
+            d.retain(|dev| !failed.devs().iter().any(|f| f.dev == *dev));
             fs.devs_list_to_text(&mut msg, &d);
             msg.newline();
         }

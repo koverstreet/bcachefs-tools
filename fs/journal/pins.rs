@@ -189,8 +189,8 @@ impl PinDevs {
      * and by replay_devs() (journal start)
      */
     fn new(d: &DevsList) -> Self {
-        debug_assert!(u32::from(d.nr) <= REPLICAS_MAX,
-                      "journal entry on {} devices, past REPLICAS_MAX", d.nr);
+        debug_assert!(d.len() <= REPLICAS_MAX as usize,
+                      "journal entry on {} devices, past REPLICAS_MAX", d.len());
         let devs = d.as_slice();
         let devs = &devs[..devs.len().min(REPLICAS_MAX as usize)];
         let mut r = Self { nr: devs.len() as u8, ..Self::default() };
@@ -203,9 +203,7 @@ impl PinDevs {
     }
 
     fn list(self) -> DevsList {
-        let mut l = DevsList { nr: self.nr, ..Default::default() };
-        l.data[..self.as_slice().len()].copy_from_slice(self.as_slice());
-        l
+        self.as_slice().iter().copied().collect()
     }
 
     fn has(self, dev: u8) -> bool {

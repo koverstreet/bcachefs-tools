@@ -230,6 +230,7 @@ use crate::data::dev_bio::DevBio;
 use crate::data::migrate::{dev_data_drop, dev_data_drop_by_backpointers, dev_remove_stripes,
     DevDrop};
 use crate::data::reconcile::work::ReconcileScan;
+use crate::data_structures::array_vec::ArrayVec;
 use crate::data_structures::bitmap::{AtomicBitArray, AtomicBitflags, AtomicULong, BitArray};
 use crate::data_structures::dst_room::DstRoom;
 use crate::data_structures::genradix::SharedGenRadix;
@@ -602,12 +603,8 @@ pub type DevsMask = BitArray<{ bits_to_longs(MEMBERS_MAX as usize) }>;
 /// declared as such where it's a field.
 pub type AtomicDevsMask = AtomicBitArray<{ bits_to_longs(MEMBERS_MAX as usize) }>;
 
-#[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
-pub struct DevsList {
-    pub nr: u8,
-    pub data: [u8; BKEY_PTRS_MAX as usize],
-}
+/// Devices, by index: a key's, a journal entry's.
+pub type DevsList = ArrayVec<u8, { BKEY_PTRS_MAX as usize }, u8>;
 
 fn may_add(fs: &Fs, sb: &Sb) -> Result<(), BchError> {
     let m = sb_member(sb, sb.dev_idx.into()).unwrap_or_else(::pin_init::zeroed);

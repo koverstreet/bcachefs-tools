@@ -131,7 +131,10 @@ impl JournalReplay {
 pub fn replay_devs(fs: &Fs, i: &JournalReplay) -> DevsList {
     let mut devs = DevsList::default();
     for p in i.ptrs() {
-        if !devs.has(p.dev) && u32::from(devs.nr) >= REPLICAS_MAX {
+        if devs.contains(&p.dev) {
+            continue;
+        }
+        if devs.len() >= REPLICAS_MAX as usize {
             let mut buf = Printbuf::new();
             journal_ptrs_to_text(&mut buf, fs, i);
             fs.log().err(message!(
@@ -139,7 +142,7 @@ pub fn replay_devs(fs: &Fs, i: &JournalReplay) -> DevsList {
                 i.j.seq.get(), REPLICAS_MAX, buf));
             return DevsList::default();
         }
-        devs.add(p.dev);
+        devs.push(p.dev);
     }
     devs
 }

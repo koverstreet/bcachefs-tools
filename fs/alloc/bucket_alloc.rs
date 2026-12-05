@@ -145,7 +145,7 @@ impl Fs {
     /// a node on a failing device would take the filesystem read-only) - or
     /// the devices can't hold its copies at all.
     fn alloc_should_bail(&self, ca: &Dev, req: &alloc_request) -> bool {
-        let have_replicas = req.nr_effective != 0 || req.devs_have.is_some_and(|d| d.nr != 0);
+        let have_replicas = req.nr_effective != 0 || req.devs_have.is_some_and(|d| !d.is_empty());
 
         have_replicas &&
             (!self.allocator.rw_devs[req.data_type].test(ca.dev_idx.into()) ||

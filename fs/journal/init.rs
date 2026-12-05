@@ -188,8 +188,8 @@ impl Journal {
 
             let seq_devs = if !info.clean { replay_devs(fs, i) } else { Default::default() };
 
-            if seq_devs.nr != 0 {
-                let r = DevlistEntry::new(DataType::journal, seq_devs);
+            if !seq_devs.is_empty() {
+                let r = DevlistEntry::new(DataType::journal, seq_devs.clone());
 
                 fsck_err_on!(fs, !self.flags.get(JournalFlag::degraded) && !fs.replicas_marked(&r),
                              journal_entry_replicas_not_marked,

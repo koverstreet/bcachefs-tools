@@ -426,7 +426,7 @@ pub(crate) fn set_pending(fs: &Fs, b: StripeNewBox) {
 /// The first unclaimed block on a device this write may allocate from.
 fn pick_block(req: &alloc_request, i: &Internal) -> Option<usize> {
     let nr_data = i.nr_data() as usize;
-    req.devs_sorted.data[..req.devs_sorted.nr as usize].iter().find_map(|&dev| {
+    req.devs_sorted.as_slice().iter().find_map(|&dev| {
         (0..nr_data).find(|&j| matches!(&i.blocks[j], Slot::Bucket(StripeBlock::Pinned(b)) if b.id().dev() == dev))
     })
 }

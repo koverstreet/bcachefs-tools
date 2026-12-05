@@ -94,7 +94,7 @@ impl Fs {
         let mut ret = Available::default();
 
         for i in devs.iter() {
-            if devs_have.has(i as u8) {
+            if devs_have.contains(&(i as u8)) {
                 continue;
             }
             let Some(ca) = self.dev_rcu(i as u32, &rcu) else { continue };
@@ -232,8 +232,8 @@ impl TransAttempt<'_, '_> {
                     } else {
                         extent_ptr_durability(self, p)?
                     };
-                    if !data_opts.bits.no_devs_have() && p.ptr.cached() == 0 {
-                        devs_have.add(p.ptr.dev());
+                    if !data_opts.bits.no_devs_have() && p.ptr.cached() == 0 && !devs_have.contains(&p.ptr.dev()) {
+                        devs_have.push(p.ptr.dev());
                     }
                 }
                 bit <<= 1;

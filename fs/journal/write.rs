@@ -59,7 +59,7 @@ use crate::util::vstructs::{cast_plain, cast_plain_mut, cast_plain_slice_mut, pl
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{fs_fatal_error, prt, warn_on, warn_once};
 use cstruct_macros::{bitfield, in_place};
-use pin_init::{pin_data, pin_init, stack_pin_init, zeroed, PinInit, Zeroable};
+use pin_init::{pin_data, pin_init, stack_pin_init, PinInit, Zeroable};
 
 /// A journal entry's buffer, freed with it. Its pages a bio's own, in high
 /// order allocations, which the CPU sees as one buffer: up to 4M, written by
@@ -294,7 +294,7 @@ impl Written {
             } else {
                 self.failed.set_blk_status(fs, dev.into(), status);
             }
-            self.devs.drop(dev);
+            self.devs.retain(|x| *x != dev);
         }
     }
 }
@@ -426,12 +426,12 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JournalKey, seq: u64
          * one pick per sort, since each pick changes the occupancy
          * the next should avoid:
          */
-        let mut devs_sorted = zeroed::<DevAllocList>();
+        let mut devs_sorted = DevAllocList::new();
         fs.dev_alloc_list_devs(&mut a.stripe, devs, &chosen, &mut a.wp_domain_keys, &mut devs_sorted);
 
         /* The lowest score in the best failure domain, ties in sort order: */
         let mut ca: Option<DevIoRef<DevWriteRefKind>> = None;
-        for &i in &devs_sorted.data[..devs_sorted.nr as usize] {
+        for &i in devs_sorted.as_slice() {
             if ca.as_ref().is_some_and(|ca| a.wp_domain_keys[usize::from(i)] != a.wp_domain_keys[usize::from(ca.dev_idx)]) {
                 break;
             }
@@ -606,7 +606,7 @@ fn update_last_seq_ondisk(j: &Journal, pins: &PinsRead<'_>, g: &mut JournalGuard
     for seq in j.lock.last_seq_ondisk.get()..last_seq_ondisk {
         let devs = pins.seq_devs(seq);
 
-        if devs.nr != 0 {
+        if !devs.is_empty() {
             let devs_r = DevlistEntry::new(DataType::journal, devs);
 
             match refs.iter_mut().find(|(r, _)| *r == devs_r) {
@@ -698,15 +698,15 @@ fn write_done(w: &JournalBuf, written: Written) {
         pins.seq_set_devs(seq_wrote, &DevsList::default());
     }
 
-    if pins.seq_devs(seq_wrote).nr == 0 && !written.empty {
-        err = fs.replicas_entry_get(&DevlistEntry::new(DataType::journal, written.devs));
+    if pins.seq_devs(seq_wrote).is_empty() && !written.empty {
+        err = fs.replicas_entry_get(&DevlistEntry::new(DataType::journal, written.devs.clone()));
         if err.is_ok() {
             pins.seq_set_devs(seq_wrote, &written.devs);
         }
     }
 
     if unlikely(write_failed || flush_failed || err.is_err()) {
-        if written.devs.nr == 0 {
+        if written.devs.is_empty() {
             err = Err(fs.err(Errcode::journal_write_err));
         }
 
@@ -740,7 +740,7 @@ fn write_done(w: &JournalBuf, written: Written) {
         match err {
             Ok(()) => {
                 let key = *j.lock.lock().get_of(&w.key);
-                if written.devs.nr < BkeySC::from(&*key).arm::<Ptrs>().map_or(0, |k| k.devs(fs).nr) {
+                if written.devs.len() < BkeySC::from(&*key).arm::<Ptrs>().map_or(0, |k| k.devs(fs).len()) {
                     prt!(&mut *msg, "wrote degraded to ");
                     fs.devs_list_to_text(&mut msg, &written.devs);
                     msg.newline();
@@ -994,7 +994,7 @@ fn write_preflush(w: &JournalBuf, devs: &DevsList, g: &Gather<PreflushErrs, wait
          * flush has nothing for this flush to make durable:
          */
         if !ca.flags.swap(DevFlag::unflushed_writes, false) &&
-            !devs.has(ca.dev_idx) {
+            !devs.contains(&ca.dev_idx) {
             continue;
         }
 
@@ -1275,7 +1275,7 @@ fn write_start(w: &JournalBuf, seq: u64, b: BufLockGuard<'_>, closed: &Closed, w
          */
         let pins = j.pins();
 
-        if let Err(e) = fs.replicas_entry_get(&DevlistEntry::new(DataType::journal, written.devs)) {
+        if let Err(e) = fs.replicas_entry_get(&DevlistEntry::new(DataType::journal, written.devs.clone())) {
             pins.seq_set_devs(seq, &DevsList::default());
             return Err(e);
         }

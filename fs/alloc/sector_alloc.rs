@@ -45,7 +45,7 @@ impl alloc_request<'_, '_> {
     /// The devices it has copies on: its caller's, and the buckets it's got.
     fn devs_used(&self, fs: &Fs) -> DevsMask {
         let mut used = DevsMask::default();
-        for &dev in self.devs_have.map_or(&[][..], |d| &d.data[..d.nr as usize]) {
+        for &dev in self.devs_have.into_iter().flatten() {
             used.set(dev.into());
         }
         for ob in self.ptrs.iter(fs) {

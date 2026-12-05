@@ -121,13 +121,9 @@ impl DevStripeState {
                   required: Option<&DevsMask>, ret: &mut DevAllocList) {
         self.sync(devs);
 
-        ret.nr = 0;
-        for i in devs.iter() {
-            ret.data[ret.nr as usize] = i as u8;
-            ret.nr += 1;
-        }
-
-        ret.data[..ret.nr as usize].sort_unstable_by_key(|&d| {
+        ret.clear();
+        ret.extend(devs.iter().map(|i| i as u8));
+        ret.sort_unstable_by_key(|&d| {
             let d = usize::from(d);
             (domain_keys[d], required.is_some_and(|r| !r.test(d)), self.next_alloc[d], d)
         });

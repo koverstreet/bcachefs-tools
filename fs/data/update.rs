@@ -623,8 +623,8 @@ impl DataUpdate {
                     } else {
                         extent_ptr_durability(t, p)?
                     };
-                    if !index.opts.bits.no_devs_have() && p.ptr.cached() == 0 {
-                        op.devs_have.add(p.ptr.dev());
+                    if !index.opts.bits.no_devs_have() && p.ptr.cached() == 0 && !op.devs_have.contains(&p.ptr.dev()) {
+                        op.devs_have.push(p.ptr.dev());
                     }
                 }
 
@@ -800,7 +800,7 @@ impl DataUpdate {
                         nr += dur;
                     }
                     self.index.opts.ptrs_kill |= bit as u16;
-                    self.op.devs_have.drop(d.p.ptr.dev());
+                    self.op.devs_have.retain(|x| *x != d.p.ptr.dev());
                 }
                 bit <<= 1;
             }

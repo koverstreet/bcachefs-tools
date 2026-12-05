@@ -179,17 +179,17 @@ impl TransAttempt<'_, '_> {
         fs.dev_alloc_list(stripe, req);
         // the whole allocation's, for tracing and bailing: not to flip as the
         // list shrinks
-        if req.devs_sorted.nr <= 1 {
+        if req.devs_sorted.len() <= 1 {
             req.bits.set_will_retry_target_devices(false);
         }
 
         let mut ret = Ok(());
         loop {
             let mut progress = false;
-            let nr = req.devs_sorted.nr as usize;
+            let nr = req.devs_sorted.len();
 
             for i in 0..nr {
-                let Some(ca) = fs.dev_get(req.devs_sorted.data[i].into()) else { continue };
+                let Some(ca) = fs.dev_get(req.devs_sorted[i].into()) else { continue };
                 req.bits.set_will_retry_set_devices(i + 1 < nr);
 
                 match self.bucket_alloc(req, &ca) {

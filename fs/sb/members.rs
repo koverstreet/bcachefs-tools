@@ -13,7 +13,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bpos, DataType, DataTypes, MemberInitialized, MemberState,
     MetadataVersion, Sb, SbFeatures, SbFieldType};
 use crate::fs::{Dev, Fs, SbLockGuard};
-use crate::init::dev::{bch_sb_buf, read_identity, DevFlag, DevsList, DevsMask};
+use crate::init::dev::{bch_sb_buf, read_identity, DevFlag, DevsMask};
 use crate::init::error::{count_fsck_err, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::locking::{AsLockedBy, MemallocFlags};
@@ -956,43 +956,6 @@ pub(crate) fn btree_bitmap_gc_schedule(fs: &Fs) {
 // for as long as the reader's ReadGuard; one that has to outlive it takes a
 // ref, Fs::dev_get().
 // ---------------------------------------------------------------------------
-
-/// A short list of devices - an extent's, a write point's: at most
-/// BKEY_PTRS_MAX, no repeats.
-impl DevsList {
-    /// Just @dev.
-    pub fn single(dev: u8) -> Self {
-        let mut l = Self::default();
-        l.add(dev);
-        l
-    }
-
-    pub fn as_slice(&self) -> &[u8] {
-        &self.data[..self.nr as usize]
-    }
-
-    pub fn has(&self, dev: u8) -> bool {
-        self.as_slice().contains(&dev)
-    }
-
-    /// Add @dev, if it isn't in it already. A list already full is a bug, as
-    /// C's BUG_ON().
-    pub fn add(&mut self, dev: u8) {
-        if !self.has(dev) {
-            assert!((self.nr as usize) < self.data.len(), "bch_devs_list full adding device {dev}");
-            self.data[self.nr as usize] = dev;
-            self.nr += 1;
-        }
-    }
-
-    /// Remove @dev, keeping the rest in order.
-    pub fn drop(&mut self, dev: u8) {
-        if let Some(i) = self.as_slice().iter().position(|&d| d == dev) {
-            self.data.copy_within(i + 1..self.nr as usize, i);
-            self.nr -= 1;
-        }
-    }
-}
 
 impl Fs {
     /// c->devs[@dev], for as long as @rcu's section. None past the

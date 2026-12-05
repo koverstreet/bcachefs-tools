@@ -397,12 +397,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
 
     /// The devices it points to, MEMBER_INVALID placeholders skipped:
     fn devs(&self, fs: &Fs) -> DevsList {
-        let mut d = DevsList::default();
-        for p in self.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID) {
-            d.data[usize::from(d.nr)] = p.dev();
-            d.nr += 1;
-        }
-        d
+        self.ptrs(fs).map(|p| p.dev()).filter(|&d| u32::from(d) != MEMBER_INVALID).collect()
     }
 
     /// Whether it has its data in target @target - a pointer there that isn't

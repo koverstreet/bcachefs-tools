@@ -72,7 +72,7 @@ use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::IoFailures;
 use crate::data::write::WriteFlags;
 use crate::data_structures::bitmap::AtomicULong;
-use crate::data_structures::inline_vec::InlineVec;
+use crate::data_structures::{array_vec::ArrayVec, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, DataType};
@@ -331,12 +331,8 @@ published! {
 }
 
 
-#[repr(C)]
-#[derive(Clone, Copy, MaybeZeroable)]
-pub struct DevAllocList {
-    pub nr: u32,
-    pub data: [u8; MEMBERS_MAX as usize],
-}
+/// Devices, in the order to allocate from them.
+pub type DevAllocList = ArrayVec<u8, { MEMBERS_MAX as usize }>;
 
 nest! {
     #[repr(C)]
@@ -1306,9 +1302,9 @@ impl Fs {
         write!(out, "space_coming:\t{}\n", u8::from(b.space_coming()));
         write!(out, "may_wait:\t{}\n", u8::from(req.may_wait()));
 
-        if let Some(devs) = req.devs_have.filter(|d| d.nr != 0) {
+        if let Some(devs) = req.devs_have.filter(|d| !d.is_empty()) {
             write!(out, "devs_have:\t");
-            for (i, &dev) in devs.data[..devs.nr as usize].iter().enumerate() {
+            for (i, &dev) in devs.iter().enumerate() {
                 if i != 0 {
                     write!(out, " ");
                 }
@@ -1322,7 +1318,7 @@ impl Fs {
             write!(out, "{i} ");
         }
         write!(out, "\ndevs_sorted:\t");
-        for i in &req.devs_sorted.data[..req.devs_sorted.nr as usize] {
+        for i in req.devs_sorted.as_slice() {
             write!(out, "{i} ");
         }
         write!(out, "\nallocated:\t{}\n", req.nr_effective);

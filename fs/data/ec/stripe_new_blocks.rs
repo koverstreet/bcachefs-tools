@@ -243,8 +243,8 @@ fn shrink_to_gotten(s: &mut Internal, nr_blocks: usize, nr_parity: usize) {
     for (b, p) in s.blocks.iter().zip(v.block_ptrs()) {
         let ob_dev = b.bucket().map(|b| u32::from(b.id().dev()));
         assert!(ob_dev.is_none_or(|d| d == u32::from(p.dev())), "a shrunk stripe's block not on its bucket's device");
-        assert!(!devs.has(p.dev()), "a shrunk stripe with two blocks on device {}", p.dev());
-        devs.add(p.dev());
+        assert!(!devs.contains(&p.dev()), "a shrunk stripe with two blocks on device {}", p.dev());
+        devs.push(p.dev());
     }
 }
 
