@@ -58,7 +58,6 @@
 
 use core::convert::Infallible;
 use core::ops::Deref;
-use core::ptr::NonNull;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8};
 use crate::alloc::buckets::DevUsage;
@@ -83,6 +82,7 @@ use crate::opts::data_type_str;
 use crate::os::kernel::{jiffies, time_after, unlikely, HZ};
 use crate::sb::members::data_types_to_text;
 use crate::sb::members_format::MEMBERS_MAX;
+use crate::util::backref::BackRef;
 use crate::util::futex::EventCount;
 use crate::util::hash::{hash_64, Fold};
 use crate::util::place::Contained;
@@ -602,7 +602,9 @@ impl RefGuard<OpenBucketRef> {
         self.ec_idx.set(ec_idx);
         self.ec.store(core::ptr::from_ref(ec).cast_mut(), Relaxed);
         self.ec_io.set(io);
-        (EcOpenBucket { ob: NonNull::from(&**self) }, self)
+        // SAFETY: in the allocator, which outlives its stripes; open, by its
+        // ->ec, till the EcOpenBucket's dropped
+        (EcOpenBucket { ob: unsafe { BackRef::new(&*self) } }, self)
     }
 }
 
@@ -610,20 +612,14 @@ impl RefGuard<OpenBucketRef> {
 /// past its last pin, and closed when it's dropped - once the stripe's done
 /// with it.
 pub struct EcOpenBucket {
-    ob: NonNull<open_bucket>,
+    ob: BackRef<OpenBucketRef>,
 }
-
-// SAFETY: as OpenBucket's: closing it takes the allocator's locks, and what's
-// read while it's open is fixed
-unsafe impl Send for EcOpenBucket {}
-unsafe impl Sync for EcOpenBucket {}
 
 impl Deref for EcOpenBucket {
     type Target = OpenBucketRef;
 
     fn deref(&self) -> &OpenBucketRef {
-        // SAFETY: it holds it open while it's borrowed
-        unsafe { OpenBucketRef::held(self.ob.as_ref()) }
+        &self.ob
     }
 }
 
