@@ -30,9 +30,8 @@ use crate::util::alloc::{Global, Vec};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::util::gather::{Fold, Gather, GatherRef, Scope};
 use crate::util::sleep::Sleep;
-use crate::util::task::{waiter, MakeTask, Spawn, TaskSlot, WaitSync};
+use crate::util::task::{waiter, Spawn, UninitSlot, WaitSync};
 use crate::{message, ratelimit, new_lock, prt};
-use core::pin::Pin;
 use cstruct_macros::in_place;
 use pin_init::{stack_pin_init, PinInit};
 use crate::format::Btree;
@@ -88,6 +87,9 @@ pub struct Bad {
     nodes:  u32,
     btrees: u64,
     devs:   DevsMask,
+    /// A node's task's error, setting up its replicas' reads: the range's, as
+    /// an extent's move's is
+    err:    Option<BchError>,
 }
 
 impl Bad {
@@ -97,6 +99,7 @@ impl Bad {
         self.nodes += o.nodes;
         self.btrees |= o.btrees;
         self.devs.or(&o.devs);
+        self.err = self.err.or(o.err);
     }
 }
 
@@ -135,29 +138,33 @@ pub type BadRef = GatherRef<'static, Bad, waiter::Sync>;
  * journal replay: found by replay, it would be too late - we're rw by then.
  */
 
-/// A scrubbed node's task's MakeTask: node_verdict(), of its replicas' reads.
-struct Verdict<'f> {
-    fs:  &'f Fs,
-    key: BtreeKeyBuf,
-}
-
-impl<'f, 'r> MakeTask<Replicas<ReplicaRead<'r>>> for Verdict<'f> {
-    type Fut<'h> = VerdictFut<'h, 'r> where Self: 'h, 'r: 'h;
-
-    fn make<'h>(self, _: &'h (), reads: Pin<&'h mut Replicas<ReplicaRead<'r>>>) -> VerdictFut<'h, 'r>
-        where Self: 'h, 'r: 'h
-    {
-        node_verdict(self.fs, self.key, reads)
-    }
-}
-
 /// The node @key points to, its replicas on the devices that are there read,
 /// and the verdict made: what's bad queued for repair, or the node lost if
 /// every one read is.
 #[in_place(VerdictFut)]
-async fn node_verdict<'h, 'r: 'h>(fs: &'h Fs, key: BtreeKeyBuf, reads: Pin<&'h mut Replicas<ReplicaRead<'r>>>) -> Bad {
-    let reads = reads.get_mut();
-    let read = read_replicas(reads, &fs.btree.read_complete_wq).await;
+async fn node_verdict<'f>(fs: &'f Fs, key: BtreeKeyBuf) -> Bad {
+    // in the task's box: room for BKEY_PTRS_MAX replicas is a kilobyte, and
+    // the scrub can be under the moves flush_all() runs on its stack -
+    // made in the first poll, its caller's, inline
+    let mut reads = Replicas::new();
+    let mut err = None;
+
+    {
+        let kp = key.key().arm::<Ptrs>().expect("a btree node pointer has pointers");
+        for dev in kp.ptrs(fs).map(|p| p.dev().into()) {
+            /* same as extents: an absent device tells us nothing */
+            if !fs.dev_idx_is_online(dev) {
+                continue;
+            }
+            match ReplicaRead::new(fs, key.key(), dev) {
+                Ok(Some(r)) => reads.push(r),
+                Ok(None)    => err = err.or(Some(fs.err(Errcode::no_device_to_read_from))),
+                Err(e)      => err = err.or(Some(e)),
+            }
+        }
+    }
+
+    let read = read_replicas(&mut reads, &fs.btree.read_complete_wq).await;
 
     let (mut checked, mut bad) = (0, 0);
     for (r, read) in reads.iter().zip(read) {
@@ -167,23 +174,24 @@ async fn node_verdict<'h, 'r: 'h>(fs: &'h Fs, key: BtreeKeyBuf, reads: Pin<&'h m
         }
     }
 
-    if bad != 0 && bad == checked {
+    let verdict = if bad != 0 && bad == checked {
         /* just the devices, for reporting: uncorrected sectors mean a rewind */
         Bad { nodes: 1, btrees: 1 << key.btree.0, devs: mask_devs(fs, key.key(), bad), ..Default::default() }
     } else if bad != 0 {
         queue(fs, key.btree, key.level, key.key(), bad, None)
     } else {
         Bad::default()
-    }
+    };
+    Bad { err, ..verdict }
 }
 
 /// The node @k points to, at @level of @btree, its replicas on the devices
 /// that are there read back - in a task of @nodes, whose verdict it gathers.
 ///
-/// On read_complete_wq, not the moving context's run queue, which runs only
-/// in its waits: the replicas' buffers can be the bounce pool's, which this
-/// thread may wait on for the next node - and a task the thread runs would
-/// never give them back.
+/// Started inline, then on read_complete_wq, not the moving context's run
+/// queue, which runs only in its waits: the replicas' buffers can be the bounce
+/// pool's, which this thread may wait on for the next node - and a task the
+/// thread runs would never give them back.
 fn scrub_node<'s, 'f: 's>(fs: &'f Fs, nodes: &Scope<'s, Bad, waiter::Sync>, btree: Btree, level: u32,
                           k: BkeySC<'_>) -> Result<(), BchError>
 {
@@ -192,31 +200,10 @@ fn scrub_node<'s, 'f: 's>(fs: &'f Fs, nodes: &Scope<'s, Bad, waiter::Sync>, btre
         return Ok(());
     }
 
-    // made in the task's box, its home: room for BKEY_PTRS_MAX replicas
-    // is a kilobyte, and this can be under scrub(), under the moves
-    // flush_all() runs on its stack
-    let mut slot = TaskSlot::exclusive_in::<_, BchError>(Global, ::pin_init::init_zeroed::<Replicas<ReplicaRead<'s>>>())?;
-    let reads = slot.home().get_mut();
-    let mut ret = Ok(());
-
-    let kp = k.arm::<Ptrs>().expect("a btree node pointer has pointers");
-    for dev in kp.ptrs(fs).map(|p| p.dev().into()) {
-        /* same as extents: an absent device tells us nothing */
-        if !fs.dev_idx_is_online(dev) {
-            continue;
-        }
-        match ReplicaRead::new(fs, k, dev) {
-            Ok(Some(r)) => reads.push(r),
-            Ok(None)    => ret = ret.and(fs.throw(Errcode::no_device_to_read_from)),
-            Err(e)      => ret = ret.and(Err(e)),
-        }
-    }
-
-    if !reads.is_empty() {
-        let key = BtreeKeyBuf::new(btree, level, k);
-        slot.start_in(nodes, Spawn::Queue(&fs.btree.read_complete_wq), fs.tasks(), Verdict { fs, key });
-    }
-    ret
+    let key = BtreeKeyBuf::new(btree, level, k);
+    UninitSlot::new(Global)?.no_home()
+        .start_in(nodes, Spawn::Inline, fs.tasks(), move || node_verdict(fs, key));
+    Ok(())
 }
 
 /// The extent @k, at @level of @btree, its replica on @dev read back -
@@ -333,6 +320,9 @@ fn scrub_range(m: &Moving<'_>, jk: &JournalKeys, start: u64, end: u64) -> Option
     m.flush_all();
     let mut bad = found.wait_sync(Sleep::IDLE);
     bad.add(nodes.wait_sync(Sleep::IDLE));
+    if let Some(e) = bad.err.take() {
+        move_ret = Err(e);
+    }
 
     if let Err(e) = move_ret {
         fs.log().err(message!(
