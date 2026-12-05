@@ -13,6 +13,7 @@ use bcachefs_kernel::format::{SbFeatures, Sb, SbLayout};
 use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::fs::{Dev, FsFlag};
 use std::ffi::CString;
+use std::ops::Range;
 use std::{fs, io};
 use std::os::fd::{AsFd, BorrowedFd};
 
@@ -30,71 +31,39 @@ use crate::commands::format::take_opt_value;
 use crate::commands::opts::{find_opt_negated, parse_opt_val};
 use crate::key::{KeyHandle, Keyring, Passphrase};
 use crate::commands::format_util::{format_opts_default, DevOpts, FormatOpts};
-use crate::util::fmt_bytes_human;
+use crate::util::{fmt_bytes_human, ranges_sort_merge, Ranges};
 
 use fiemap::FiemapExtentFlags;
 
 /// Iterate over physical extents of a file via FIEMAP ioctl.
-fn fiemap_iter(fd: BorrowedFd<'_>) -> Result<Vec<CRange>> {
+fn fiemap_iter(fd: BorrowedFd<'_>) -> Result<Ranges> {
     let bad_flags = FiemapExtentFlags::UNKNOWN
         | FiemapExtentFlags::ENCODED
         | FiemapExtentFlags::NOT_ALIGNED
         | FiemapExtentFlags::DATA_INLINE;
 
-    let mut ranges = Vec::new();
+    let mut ranges = Ranges::new();
 
     for extent in fiemap::Fiemap::new(fd) {
         let e = extent?;
         if e.fe_flags.intersects(bad_flags) {
             bail!("Unable to continue: metadata file not fully mapped");
         }
-        ranges.push(CRange { start: e.fe_physical, end: e.fe_physical + e.fe_length });
+        ranges.push(e.fe_physical..e.fe_physical + e.fe_length);
     }
 
     ranges_sort_merge(&mut ranges);
     Ok(ranges)
 }
 
-// ---- Range utilities ----
-
-/// Matches the C `struct range { u64 start; u64 end; }`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct CRange {
-    start: u64,
-    end:   u64,
-}
-
-fn ranges_sort_merge(ranges: &mut Vec<CRange>) {
-    ranges.sort_by_key(|r| r.start);
-    let mut merged = Vec::with_capacity(ranges.len());
-    for r in ranges.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            let last: &mut CRange = last;
-            if last.end >= r.start {
-                last.end = last.end.max(r.end);
-                continue;
-            }
-        }
-        merged.push(r);
-    }
-    *ranges = merged;
-}
-
-/// Iterate over holes in the range [0, max) not covered by `ranges`.
+/// The holes in the range [0, max) not covered by `ranges`.
 /// `ranges` must be sorted and non-overlapping.
-fn for_each_hole(ranges: &[CRange], max: u64) -> Vec<CRange> {
-    let mut holes = Vec::new();
-    let mut pos = 0u64;
-    for r in ranges {
-        if r.start > pos {
-            holes.push(CRange { start: pos, end: r.start });
-        }
-        pos = r.end;
-    }
-    if pos < max {
-        holes.push(CRange { start: pos, end: max });
-    }
+fn for_each_hole(ranges: &[Range<u64>], max: u64) -> Ranges {
+    let mut holes = Ranges::new();
+    let _ = crate::util::for_each_hole(ranges, max, |start, end| {
+        holes.push(start..end);
+        Ok(())
+    });
     holes
 }
 
@@ -164,7 +133,7 @@ fn mark_nouse_range(ca: &Dev, sector_from: u64, sector_to: u64) {
 
 /// Mark all space NOT covered by the reserved extents as nouse,
 /// plus the space for the default superblock layout.
-fn mark_unreserved_space(fs: &Fs, extents: &[CRange]) {
+fn mark_unreserved_space(fs: &Fs, extents: &[Range<u64>]) {
     let ca = fs.dev_get(0).expect("device 0");
     let mi = ca.mi.get();
     let (bucket_size, nbuckets) = (mi.bucket_size as u32, mi.nbuckets);
@@ -216,7 +185,7 @@ fn reserve_new_fs_space(
     dev_size: u64,
     dev: u64,
     force: bool,
-) -> Result<(Vec<CRange>, u64)> {
+) -> Result<(Ranges, u64)> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let mut open_opts = std::fs::OpenOptions::new();
@@ -263,7 +232,7 @@ fn reserve_new_fs_space(
 }
 
 /// fallocate() the reservation and return the physical extents backing it.
-fn reserve_extents(file: &fs::File, block_size: u32, size: u64) -> Result<Vec<CRange>> {
+fn reserve_extents(file: &fs::File, block_size: u32, size: u64) -> Result<Ranges> {
     let vfs = rustix::fs::fstatvfs(file).map_err(|e| anyhow!("fstatvfs: {}", e))?;
     let free = vfs.f_bavail.saturating_mul(vfs.f_frsize);
 
@@ -299,7 +268,7 @@ fn reserve_extents(file: &fs::File, block_size: u32, size: u64) -> Result<Vec<CR
 /// @bucket_bytes is the bucket_size option, which is in bytes - only the
 /// superblock member field it maps to is in sectors (sb_field_sectors).
 /// @sb_size is in sectors.
-fn find_superblock_space(extents: &[CRange], sb_size: u32, bucket_bytes: u32) -> Result<(u64, u64)> {
+fn find_superblock_space(extents: &[Range<u64>], sb_size: u32, bucket_bytes: u32) -> Result<(u64, u64)> {
     let bucket_bytes = bucket_bytes as u64;
     let sb_bytes = (sb_size as u64) << 9;
 
@@ -493,7 +462,7 @@ fn migrate_fs(
     );
     // Pre-populate with metadata reservation ranges
     for e in &extents {
-        s.extents.push((e.start, e.end));
+        s.extents.push(e.clone());
     }
 
     let copy_ret = crate::copy_fs::copy_fs(&fs, &mut s, fs_file.as_fd(), &fs_path_cstr);
