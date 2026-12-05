@@ -212,6 +212,8 @@ impl<C: KeyCursor> TransBkey<'_, '_, Extents, C> {
     /// into its data, a reflink_p's idx, inline data dropped - and a cut that
     /// leaves nothing makes it a deletion. The u64s its value gives up are
     /// zeroed. cut_front_s().
+    // not inlined: its walk of the entries would be in the frame of a write's index update
+    #[inline(never)]
     pub fn cut_front_in_place(&mut self, fs: &Fs, where_: Bpos) {
         let mut k = self.as_s().untyped();
         if bkey_le(where_, k.k.start_pos()) {
