@@ -21,6 +21,7 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
 use crate::c;
+use crate::data_structures::array_vec::CapacityError;
 use crate::data::durability::BkeyVDurability;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data::ptrs::{BkeyVPtrs, BtreePtrs};
@@ -34,6 +35,7 @@ use crate::os::kernel::WRITE;
 use crate::prt;
 use crate::types::Le64;
 use crate::util::{rcu::read_lock, sleep::Sleep};
+use pin_init::init;
 
 /**
  * bch2_btree_node_format_fits - check if we could rewrite node with a new format
@@ -467,9 +469,10 @@ impl BtreeUpdate {
         let key = node.key_peek();
         let devs_rw = BkeySC::from(&*key).arm::<BtreePtrs>().is_some_and(|k| k.devs_rw(fs));
         if devs_rw && !cache.is_full() {
-            let mut k = NodeKey::default();
-            k.set_key(&*key);
-            cache.push(BtreeAlloc { ob, k });
+            // made in place: a key's worth of stack
+            let a = cache.push_init(init!(BtreeAlloc { ob, k <- NodeKey::init_default() }? CapacityError))
+                .expect("room in the reserve cache, checked under its lock");
+            a.k.set_key(&*key);
         } else {
             ob.into_iter().for_each(|i| i.put(fs));
         }
