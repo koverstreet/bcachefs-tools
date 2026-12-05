@@ -648,21 +648,27 @@ pub fn alloc_to_v4<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> 
     // A v4 by its length: fields past it are zero, as written before they
     // existed. Not by BACKPOINTERS_START - a key widened without updating
     // it has fields written past it since
-    let mut a = AllocV4::val_copy_pad(k.as_sc()).unwrap_or_else(|| {
-        let u = AllocUnpacked::new(k.as_read());
-        let mut a = AllocV4::default();
-        a.journal_seq_nonempty = u.journal_seq;
-        a.set_need_discard(u.need_discard);
-        a.generation           = u.generation;
-        a.oldest_gen           = u.oldest_gen;
-        a.data_type.set(DataType(u.data_type.into()));
-        a.dirty_sectors        = u.dirty_sectors;
-        a.cached_sectors       = u.cached_sectors;
-        a.io_time              = [u.read_time, u.write_time];
-        a.stripe_refcount      = (u.stripe != 0).into();
-        a
-    });
+    let mut a = AllocV4::val_copy_pad(k.as_sc()).unwrap_or_else(|| alloc_v4_of_old(k.as_read()));
     a.set_backpointers_start(AllocV4::U64s as u8);
+    a
+}
+
+/// alloc_to_v4() of a key older than v4, or a bucket's slot with none.
+// not inlined: its unpacked key would be in every alloc_to_v4() caller's frame
+#[cold]
+#[inline(never)]
+fn alloc_v4_of_old(k: AnyKeySC<'_, Unvalidated>) -> AllocV4 {
+    let u = AllocUnpacked::new(k);
+    let mut a = AllocV4::default();
+    a.journal_seq_nonempty = u.journal_seq;
+    a.set_need_discard(u.need_discard);
+    a.generation           = u.generation;
+    a.oldest_gen           = u.oldest_gen;
+    a.data_type.set(DataType(u.data_type.into()));
+    a.dirty_sectors        = u.dirty_sectors;
+    a.cached_sectors       = u.cached_sectors;
+    a.io_time              = [u.read_time, u.write_time];
+    a.stripe_refcount      = (u.stripe != 0).into();
     a
 }
 
