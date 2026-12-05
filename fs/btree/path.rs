@@ -407,6 +407,7 @@ impl Paths<'_> {
     pub(crate) fn pair(&mut self, a: PathIdx, b: PathIdx) -> (&BtreePath, &mut BtreePath) {
         assert!(a != b, "a path paired with itself");
         let (a, b) = (a as usize, b as usize);
+        invariant!(a < self.len(), b < self.len());
         if a < b {
             let (l, r) = self.split_at_mut(b);
             (&l[a], &mut r[0])
@@ -451,8 +452,7 @@ impl Paths<'_> {
         let t = self.trans;
         ebug_assert!(idx < t.nr_paths.get());
         ebug_assert!(t.path_allocated(idx));
-        ebug_assert!(self[idx].ref_ != 0);
-        ebug_assert!(self[idx].intent_ref != 0 || !intent);
+        invariant!(self[idx].ref_ != 0, self[idx].intent_ref != 0 || !intent);
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         t.fs().event_trace(events::btree_path_put_ll, |out| {
             prt!(out, "{}: path {:3} ref {} btree {} pos {}",
@@ -667,8 +667,18 @@ impl<'t> Paths<'t> {
         }
     }
 
+    /// Every allocated path but the sentinel, path 0: fewer than the table's.
     pub(crate) fn sorted(&self) -> &[PathIdx] {
-        &self.arrays().sorted[..self.trans.nr_sorted.get() as usize]
+        let nr = self.trans.nr_sorted.get() as usize;
+        invariant!(nr < self.nr());
+        &self.arrays().sorted[..nr]
+    }
+
+    /// Where @idx, a listed path, is in sorted().
+    fn sorted_idx(&self, idx: PathIdx) -> usize {
+        let i = self[idx].sorted_idx as usize;
+        invariant!(i < self.sorted().len());
+        i
     }
 
     /// All of the array: longer than the list, for list_add() to insert into.
@@ -680,9 +690,14 @@ impl<'t> Paths<'t> {
     /// table's allocation, after the paths - growing moves them, and the
     /// transaction beginning drops them, both with the table borrowed mutably.
     pub(crate) fn updates(&self) -> &[BtreeInsertEntry] {
-        let (updates, nr) = (self.arrays().updates, self.trans.nr_updates.get() as usize);
-        invariant!(nr <= updates.len());
-        &updates[..nr]
+        &self.arrays().updates[..self.nr_updates()]
+    }
+
+    /// Updates queued: one per path at most, insert_update() checks.
+    fn nr_updates(&self) -> usize {
+        let nr = self.trans.nr_updates.get() as usize;
+        invariant!(nr <= self.nr());
+        nr
     }
 
     /// updates(), each with its key: in the transaction's memory while it's
@@ -692,7 +707,7 @@ impl<'t> Paths<'t> {
     }
 
     pub(crate) fn update_mut(&mut self, i: usize) -> &mut BtreeInsertEntry {
-        let nr = self.trans.nr_updates.get() as usize;
+        let nr = self.nr_updates();
         &mut self.arrays_mut().updates[..nr][i]
     }
 
@@ -711,14 +726,14 @@ impl<'t> Paths<'t> {
     }
 
     pub(in crate::btree) fn paths_and_updates(&mut self) -> PathsUpdates<'_, 't> {
-        let nr = self.trans.nr_updates.get() as usize;
+        let nr = self.nr_updates();
         let updates = self.arrays_mut().updates;
-        invariant!(nr <= updates.len());
         let updates: *mut [BtreeInsertEntry] = &mut updates[..nr];
         PathsUpdates { paths: self, updates: unsafe { &mut *updates } }
     }
 
     fn set_allocated(&mut self, idx: PathIdx, allocated: bool) {
+        invariant!((idx as usize) < self.nr());
         let bitmap = self.arrays_mut().allocated;
         if allocated {
             bitmap.set(idx as usize);
@@ -735,8 +750,7 @@ impl<'t> Paths<'t> {
     }
 
     fn list_remove(&mut self, idx: PathIdx) {
-        let (i, nr) = (self[idx].sorted_idx as usize, self.sorted().len());
-        ebug_assert!(i < nr);
+        let (i, nr) = (self.sorted_idx(idx), self.sorted().len());
 
         self.sorted_buf().copy_within(i + 1..nr, i);
         self.trans.nr_sorted.set(nr as PathIdx - 1);
@@ -745,7 +759,7 @@ impl<'t> Paths<'t> {
 
     fn list_add(&mut self, pos: PathIdx, idx: PathIdx) {
         let nr = self.sorted().len();
-        let i = if pos != 0 { self[pos].sorted_idx as usize + 1 } else { nr };
+        let i = if pos != 0 { self.sorted_idx(pos) + 1 } else { nr };
 
         let sorted = self.sorted_buf();
         sorted.copy_within(i..nr, i + 1);
@@ -757,14 +771,12 @@ impl<'t> Paths<'t> {
     }
 
     fn prev_sorted(&self, idx: PathIdx) -> Option<PathIdx> {
-        let i = self[idx].sorted_idx as usize;
+        let i = self.sorted_idx(idx);
         (i != 0).then(|| self.sorted()[i - 1])
     }
 
     fn next_sorted(&self, idx: PathIdx) -> Option<PathIdx> {
-        let i = self[idx].sorted_idx as usize + 1;
-        ebug_assert!(i <= self.sorted().len());
-        self.sorted().get(i).copied()
+        self.sorted().get(self.sorted_idx(idx) + 1).copied()
     }
 
     pub(crate) fn sort(&mut self) {
@@ -810,6 +822,7 @@ impl<'t> Paths<'t> {
 
     /// Entries @i and @i + 1 swapped if they're out of order: whether they were.
     fn sort_swap(&mut self, i: usize) -> bool {
+        invariant!(i < self.sorted().len(), i + 1 < self.sorted().len());
         let (a, b) = (self.sorted()[i], self.sorted()[i + 1]);
         let out_of_order = self[a].lock_order(&self[b]).is_gt();
         if out_of_order {
