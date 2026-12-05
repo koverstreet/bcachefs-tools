@@ -250,6 +250,8 @@ impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<I, S, W, M>
     }
 
     /// With @nofail, growing the table can't fail: __GFP_NOFAIL.
+    // not inlined: inserts are deep in stacks - the key cache's, under a node's write lock
+    #[inline(never)]
     pub(super) fn put(&self, item: I, replace: bool, nofail: bool) -> Result<Option<I>, AllocError> {
         assert!(item.storable(), "cuckoo: an item that can't be in a table");
 

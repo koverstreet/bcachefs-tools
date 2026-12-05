@@ -449,6 +449,9 @@ impl<I: CuckooItem, const N: usize, S: CuckooHasher, const W: usize, const UNIQU
 
     /// @item, if nothing has its key: else what does, as the error, and @item
     /// isn't in. NoRoom if it can't be placed.
+    // not inlined: the DIO path registers its mapping in the frame it pins user
+    // pages under, and pinning can fault into the filesystem
+    #[inline(never)]
     pub fn insert_new(&self, item: I) -> Result<Result<(), I>, NoRoom> {
         assert!(item.storable(), "cuckoo: an item that can't be in a table");
         let key = key_of(&item);
