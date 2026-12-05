@@ -299,6 +299,8 @@ fn buffered_write_chunk(inode: &InodeInfo, mapping: Mapping, iter: &mut IovIter<
     }
 }
 
+// not inlined: write_iter() would carry its folios for an O_DIRECT write too
+#[inline(never)]
 fn buffered_write(k: &Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>) -> Result<usize, BchError> {
     let mapping = k.file().mapping();
     let inode = k.inode();
