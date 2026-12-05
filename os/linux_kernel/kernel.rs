@@ -196,17 +196,18 @@ impl Mm {
     /// kthread_use_mm(): this kthread in it, till the guard's dropped.
     ///
     /// # Safety
-    /// It's live while the guard is: its task's IO, which this is, holds it.
-    pub unsafe fn use_in_kthread(self) -> KthreadMm {
+    /// It's live for 'a: something of its task's holds it.
+    pub unsafe fn use_in_kthread<'a>(self) -> KthreadMm<'a> {
         unsafe { c::kthread_use_mm(self.0.as_ptr()) };
-        KthreadMm(self)
+        KthreadMm(self, core::marker::PhantomData)
     }
 }
 
-/// A kthread in a user task's address space: kthread_unuse_mm() on drop.
-pub struct KthreadMm(Mm);
+/// A kthread in a user task's address space, for as long as what holds it is
+/// borrowed: kthread_unuse_mm() on drop.
+pub struct KthreadMm<'a>(Mm, core::marker::PhantomData<&'a ()>);
 
-impl Drop for KthreadMm {
+impl Drop for KthreadMm<'_> {
     fn drop(&mut self) {
         unsafe { c::kthread_unuse_mm(self.0.0.as_ptr()) }
     }

@@ -151,12 +151,12 @@ into_raw! {
     /// mkdir's: NULL for the dentry it was given, instantiated.
     Result<(), E> [E: Into<Errno>]    => *mut c::dentry: |r| r.map_or_else(err_ptr_of, |()| core::ptr::null_mut());
     Result<usize, E> [E: Into<Errno>] => isize: |r| r.map_or_else(|e| e.into().to_errno() as isize, |n| n as isize);
-    /// A read or a write's: Pending, the kiocb taken on for its completion, is
+    /// A read or a write's: Queued, the kiocb taken on for its completion, is
     /// -EIOCBQUEUED.
-    Result<core::task::Poll<usize>, E> [E: Into<Errno>] => isize: |r| match r {
-        Ok(core::task::Poll::Ready(n)) => n as isize,
-        Ok(core::task::Poll::Pending)  => -(c::EIOCBQUEUED as isize),
-        Err(e)                         => e.into().to_errno() as isize,
+    Result<crate::os::kiocb::Taken<'_, usize>, E> [E: Into<Errno>] => isize: |r| match r {
+        Ok(crate::os::kiocb::Taken::Done(n))   => n as isize,
+        Ok(crate::os::kiocb::Taken::Queued(q)) => q.into_raw(),
+        Err(e)                                 => e.into().to_errno() as isize,
     };
     /// compat_ioctl's: None, a command it doesn't handle, is -ENOIOCTLCMD.
     Option<crate::util::ffi::c_long> => crate::util::ffi::c_long: |r| r.unwrap_or(-(c::ENOIOCTLCMD as crate::util::ffi::c_long));
@@ -172,7 +172,7 @@ macro_rules! vfs_ops {
         $( type $Assoc:ident $(: $(?$Relax:ident +)? $AssocBound:path)? $(= $AssocDefault:ty)?; )*
         $( const $Const:ident: $ConstTy:ty = $ConstV:expr; )*
         $( $(#[doc = $doc:expr])* $(#[cfg($cfg:meta)])*
-           fn $name:ident ( $(&self = $sa:ident ,)? $($arg:ident : $ty:ty),* $(,)? )
+           fn $name:ident $(<$($lt:lifetime),+>)? ( $(&self = $sa:ident ,)? $($arg:ident : $ty:ty),* $(,)? )
               $(-> $ret:ty)? $({ $($body:tt)* })?
               $(=> extern ( $($xarg:ident : $xty:ty),* ) $(-> $xret:ty)? { $($xbody:tt)* })? ; )*
         $( unsafe {
@@ -189,13 +189,13 @@ macro_rules! vfs_ops {
                 $(#[cfg($cfg)])*
                 const [<HAS_ $name:upper>]: bool = $crate::vfs_ops!(@has $({ $($body)* })?);
                 $crate::vfs_ops!(@method [$(#[doc = $doc])* $(#[cfg($cfg)])*] [] [$($sa)?]
-                                 $name [$($arg: $ty),*] [$($ret)?] [$($($body)*)?]);
+                                 $name [$($($lt),+)?] [$($arg: $ty),*] [$($ret)?] [$($($body)*)?]);
             )*
             $($(
                 $(#[cfg($ucfg)])*
                 const [<HAS_ $uname:upper>]: bool = $crate::vfs_ops!(@has $({ $($ubody)* })?);
                 $crate::vfs_ops!(@method [$(#[doc = $udoc])* $(#[cfg($ucfg)])*] [unsafe] [$($usa)?]
-                                 $uname [$($uarg: $uty),*] [$($uret)?] [$($($ubody)*)?]);
+                                 $uname [] [$($uarg: $uty),*] [$($uret)?] [$($($ubody)*)?]);
             )*)?
         }
 
@@ -253,15 +253,15 @@ macro_rules! vfs_ops {
 
     // The trait method: &self for a `&self = arg` op; the body given, or one
     // that can't be reached - it's not in the vtable
-    (@method [$($attr:tt)*] [$($u:ident)?] [$sa:ident] $name:ident [$($arg:ident: $ty:ty),*]
-             [$($ret:ty)?] [$($body:tt)*]) => {
-        $($attr)* $($u)? fn $name(&self, $($arg: $ty),*) $(-> $ret)? {
+    (@method [$($attr:tt)*] [$($u:ident)?] [$sa:ident] $name:ident [$($lt:lifetime),*]
+             [$($arg:ident: $ty:ty),*] [$($ret:ty)?] [$($body:tt)*]) => {
+        $($attr)* $($u)? fn $name<$($lt),*>(&self, $($arg: $ty),*) $(-> $ret)? {
             $crate::vfs_ops!(@body [$($arg)*] $($body)*)
         }
     };
-    (@method [$($attr:tt)*] [$($u:ident)?] [] $name:ident [$($arg:ident: $ty:ty),*]
-             [$($ret:ty)?] [$($body:tt)*]) => {
-        $($attr)* $($u)? fn $name($($arg: $ty),*) $(-> $ret)? {
+    (@method [$($attr:tt)*] [$($u:ident)?] [] $name:ident [$($lt:lifetime),*]
+             [$($arg:ident: $ty:ty),*] [$($ret:ty)?] [$($body:tt)*]) => {
+        $($attr)* $($u)? fn $name<$($lt),*>($($arg: $ty),*) $(-> $ret)? {
             $crate::vfs_ops!(@body [$($arg)*] $($body)*)
         }
     };

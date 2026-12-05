@@ -10,8 +10,7 @@
 //! any, then the first; and the dio's ended: the kiocb's completion, or the
 //! caller waiting for it.
 
-use crate::os::kiocb::{Kiocb, Owed, SyncEnd};
-use crate::os::ops::IntoRaw;
+use crate::os::kiocb::{Kiocb, Owed, Taken};
 use super::file::InodeFile;
 use crate::c;
 use crate::data::{extents::ReadFlags, read::{self, ReadErrRef, ReadErrReport, Rbio}};
@@ -29,12 +28,9 @@ use crate::os::kernel::unlikely;
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
-use crate::util::sleep::Sleep;
-use crate::util::task::{exclusive_size, waiter, CompletionReturn, DoneWith, Resume, Return, Spawn, UninitSlot,
-                        WaitSync};
+use crate::util::task::{exclusive_size, waiter, Resume, Spawn, UninitSlot};
 use core::pin::pin;
 use core::ptr::NonNull;
-use core::task::Poll;
 use cstruct_macros::{args_stored_once, in_place};
 use pin_init::{stack_pin_init, stack_try_pin_init};
 
@@ -70,28 +66,7 @@ type Ret = Result<usize, BchError>;
 
 /// A dio's end - the read's and the write's: what it owes its kiocb, which
 /// lends it the inode, and the filesystem, till it's completed.
-pub(super) type End = Owed<CallerEnd, InodeFile>;
-
-/// A sync dio's end: what it returns its caller, who waits.
-pub(super) struct CallerEnd(Return<Ret, waiter::Sync>);
-
-impl SyncEnd<Ret> for CallerEnd {
-    fn complete(self, ret: Ret) {
-        self.0.complete(ret)
-    }
-}
-
-/// If @sync, the dio's caller's end: @slot's return, for the dio, and its
-/// wait, for the caller.
-pub(super) fn sync_end(sync: bool, slot: &mut DoneWith<Ret, waiter::Sync>)
-    -> (Option<CallerEnd>, Option<CompletionReturn<'_, Ret, waiter::Sync>>)
-{
-    if !sync {
-        return (None, None);
-    }
-    let (wait, r) = CompletionReturn::new(slot, waiter::Sync::current());
-    (Some(CallerEnd(r)), Some(wait))
-}
+pub(super) type End = Owed<Ret, InodeFile>;
 
 /// A bio's read, P what its bio has of the user's pages: Pinned, a
 /// user-backed iter's, or the caller's.
@@ -210,8 +185,8 @@ async fn dio_task<P: UserPage>(end: End, mut iter: CallersIter, mut offset: u64,
     dio.get_mut().bio.get_mut().release_user_pages(should_dirty).await;
 }
 
-fn read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F, err_report: Option<&ReadErrReport>)
-    -> Result<Poll<usize>, BchError>
+fn read<'k>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F, err_report: Option<&ReadErrReport>)
+    -> Result<Taken<'k, usize>, BchError>
 {
     match iter.user_backed() {
         true  => read_of::<Pinned>(req, iter, flags, err_report),
@@ -219,8 +194,8 @@ fn read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F, err_re
     }
 }
 
-fn read_of<P: UserPage>(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
-                        err_report: Option<&ReadErrReport>) -> Result<Poll<usize>, BchError>
+fn read_of<'k, P: UserPage>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
+                            err_report: Option<&ReadErrReport>) -> Result<Taken<'k, usize>, BchError>
 {
     let inode = req.inode();
     let fs = inode.fs();
@@ -235,7 +210,7 @@ fn read_of<P: UserPage>(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, 
     let count = iter.count() as u64;
     let len = count.min(inode.vfs().size().saturating_sub(offset));
     if len == 0 {
-        return Ok(Poll::Ready(0));
+        return Ok(Taken::Done(0));
     }
 
     let rounded = len.next_multiple_of(u64::from(fs.opts().block_size.get()));
@@ -246,24 +221,15 @@ fn read_of<P: UserPage>(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, 
     let flags = F::retry_if_stale | F::may_promote | F::user_mapped | flags;
     let err_report = err_report.map(ReadErrReport::get);
 
-    let mut slot = DoneWith::new();
-    let (caller, wait) = sync_end(req.is_sync(), &mut slot);
-    let end = unsafe { req.owed(caller) };
-
     let callers = unsafe { CallersIter::new(&mut iter) };
-    dio.start(Spawn::Inline, fs.tasks(),
-              move || dio_task::<P>(end, callers, offset, opts, err_report, inum, flags, len as usize));
+    let ret = req.take_on(false, |end| dio.start(Spawn::Inline, fs.tasks(),
+        move || dio_task::<P>(end, callers, offset, opts, err_report, inum, flags, len as usize)));
     drop(iter);
-
-    match wait {
-        None => Ok(Poll::Pending),
-        Some(wait) => wait.wait_sync(Sleep::UNINTERRUPTIBLE)
-            .expect("a dio's task, ended with what it read").map(Poll::Ready),
-    }
+    ret.transpose()
 }
 
-pub fn direct_io_read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
-                      err_report: Option<&ReadErrReport>) -> Result<Poll<usize>, BchError> {
+pub fn direct_io_read<'k>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
+                          err_report: Option<&ReadErrReport>) -> Result<Taken<'k, usize>, BchError> {
     let file = req.file();
     if file.has_pagecache() {
         let pos = req.pos();
@@ -274,22 +240,20 @@ pub fn direct_io_read(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, fl
 
     file.accessed();
 
-    let ret = plugged(|| read(req, iter, flags, err_report))?;
-    if let Poll::Ready(n) = ret {
-        req.advance(n as u64);
-    }
-    Ok(ret)
+    plugged(move || read(req, iter, flags, err_report))
 }
 
-pub(super) fn read_iter(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>) -> isize {
+pub(super) fn read_iter<'k>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>)
+    -> Result<Taken<'k, usize>, BchError>
+{
     if iter.count() == 0 {
-        return 0; /* skip atime */
+        return Ok(Taken::Done(0)); /* skip atime */
     }
 
     if req.direct() {
-        direct_io_read(req, iter, F::empty(), None).into_raw()
+        direct_io_read(req, iter, F::empty(), None)
     } else {
         let _add = req.inode().ei_pagecache_lock.lock::<PagecacheAdd>();
-        req.filemap_read(iter)
+        Ok(Taken::Done(req.filemap_read(iter)?))
     }
 }

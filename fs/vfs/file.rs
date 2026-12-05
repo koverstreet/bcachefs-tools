@@ -75,7 +75,7 @@ use crate::snapshots::subvolume;
 use crate::types::CStatic;
 use crate::os::file::{File, FileOps, FileVTable, InodeFileOps, Opening, PosLocked};
 use crate::os::iov_iter::IovIter;
-use crate::os::kiocb::Kiocb;
+use crate::os::kiocb::{Kiocb, Taken};
 use crate::os::kernel::{current_id, PAGE_SIZE};
 use crate::os::super_block::IsInode;
 use crate::os::vm::{VmArea, VmFault, VmFaultRet, VmOps, VmVTable};
@@ -230,11 +230,15 @@ impl FileOps for InodeInfo {
     const MODULE_REF: bool = false;
     const PAGECACHE: bool = true;
 
-    fn read_iter(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>) -> isize {
+    fn read_iter<'k>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>)
+        -> Result<Taken<'k, usize>, BchError>
+    {
         super::direct::read_iter(req, iter)
     }
 
-    fn write_iter(req: &mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>) -> isize {
+    fn write_iter<'k>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>)
+        -> Result<Taken<'k, usize>, BchError>
+    {
         super::buffered_write::write_iter(req, iter)
     }
 

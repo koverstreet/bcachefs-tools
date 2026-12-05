@@ -7,9 +7,12 @@ use crate::c;
 use crate::util::errno::Errno;
 use crate::os::file::{Any, File, FsFile};
 use crate::os::iov_iter::IovIter;
+use crate::os::kernel::{KthreadMm, Mm};
 use crate::os::ops::IntoRaw;
+use crate::util::sleep::Sleep;
+use crate::util::task::{waiter, CompletionReturn, DoneWith, Return, WaitSync};
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::NonNull;
 
 /// A kiocb of a file of D's, borrowed from the VFS for a call.
@@ -53,9 +56,10 @@ impl<'a, D> Kiocb<'a, D> {
         self.0.ki_flags & c::IOCB_DIRECT as i32 != 0
     }
 
-    /// filemap_read(): a buffered read, through the page cache.
-    pub fn filemap_read(&mut self, iter: &mut IovIter<'_>) -> isize {
-        unsafe { c::filemap_read(self.0, iter.as_ptr(), 0) }
+    /// filemap_read(): a buffered read, through the page cache - what it read.
+    pub fn filemap_read(&mut self, iter: &mut IovIter<'_>) -> Result<usize, Errno> {
+        let ret = unsafe { c::filemap_read(self.0, iter.as_ptr(), 0) };
+        Errno::from_ret(ret as i64).map_or(Ok(ret as usize), Err)
     }
 
     /// is_sync_kiocb(): done by the call, not completed later.
@@ -83,18 +87,72 @@ impl<'a, D> Kiocb<'a, D> {
         Errno::from_ret(ret as i64).map_or(Ok(ret as usize), Err)
     }
 
-    /// What's owed it, once the call's taken it on: an async kiocb's
-    /// completion - or @sync, the end of a caller that waits for it, which a
-    /// sync kiocb's always is.
+    /// Taken on by @start, which is handed what's owed the kiocb, to complete
+    /// once its IO's done: an async kiocb's completion - and Queued, which
+    /// the VFS keeps the kiocb for - or, @sync, as a sync kiocb always is,
+    /// this caller's end, waited for here: Done, what the IO completed it
+    /// with, the kiocb's position moved past what it did.
     ///
-    /// # Safety
-    /// Without @sync, the call returns Pending: the VFS keeps the kiocb,
-    /// and its file, for the completion then, and only then. With @sync, the
-    /// caller waits for it before it returns. Either way the file's held till
-    /// the Owed's completed.
-    pub unsafe fn owed<S>(&mut self, sync: Option<S>) -> Owed<S, D> {
-        assert!(sync.is_some() || !self.is_sync(), "a sync kiocb, owed a completion");
-        Owed { kiocb: NonNull::from(&mut *self.0), sync, _d: PhantomData }
+    /// Either way the kiocb's borrowed for 'k: once it's queued, the IO may
+    /// complete and the VFS free it, and nothing of the call's may reach it.
+    pub fn take_on<'k, E>(&'k mut self, sync: bool, start: impl FnOnce(Owed<Result<usize, E>, D>))
+        -> Taken<'k, Result<usize, E>>
+    {
+        let mut slot = DoneWith::new();
+        let (wait, ret) = match sync || self.is_sync() {
+            true  => {
+                let (wait, ret) = CompletionReturn::new(&mut slot, waiter::Sync::current());
+                (Some(wait), Some(ret))
+            }
+            false => (None, None),
+        };
+        start(Owed { kiocb: NonNull::from(&mut *self.0), sync: ret, mm: Mm::current(), _d: PhantomData });
+
+        let Some(wait) = wait else {
+            return Taken::Queued(Queued(PhantomData));
+        };
+        let ret = wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a kiocb's IO, ended with what it did");
+        if let Ok(n) = ret {
+            self.advance(n as u64);
+        }
+        Taken::Done(ret)
+    }
+}
+
+/// A call that's taken its kiocb on: Done, with what its IO completed it
+/// with - or Queued, the IO in flight, the kiocb the VFS's to keep.
+pub enum Taken<'k, R> {
+    Done(R),
+    Queued(Queued<'k>),
+}
+
+impl<'k, T, E> Taken<'k, Result<T, E>> {
+    pub fn transpose(self) -> Result<Taken<'k, T>, E> {
+        match self {
+            Taken::Done(r)   => r.map(Taken::Done),
+            Taken::Queued(q) => Ok(Taken::Queued(q)),
+        }
+    }
+}
+
+/// An async kiocb, taken on for its completion, and borrowed for as long as
+/// this is: take_on()'s alone to make, and given back to the VFS,
+/// -EIOCBQUEUED, by into_raw() - os's alone to call, as the call returns.
+/// Dropped instead, the VFS would be told the call's done and free the kiocb
+/// under its IO: that's a bug, which panics.
+#[must_use = "the VFS keeps a queued kiocb only if it's told: return it"]
+pub struct Queued<'k>(PhantomData<&'k mut ()>);
+
+impl Queued<'_> {
+    pub(in crate::os) fn into_raw(self) -> isize {
+        let _ = ManuallyDrop::new(self);
+        -(c::EIOCBQUEUED as isize)
+    }
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        panic!("a queued kiocb, dropped: the VFS would free it under its IO");
     }
 }
 
@@ -104,29 +162,27 @@ impl<'a, D: FsFile> Kiocb<'a, D> {
     }
 }
 
-/// What a call owes its kiocb, once it's taken it on: an async kiocb's
-/// completion, or S, the end of a caller that waits for it - what it read or
-/// wrote, or its error, given once. While it's owed, the kiocb's file is held
-/// - the aio or io_uring request's, put once it's completed, or the
-/// caller's, which waits - so file() and inode() lend it, and complete() ends
-/// the loan.
-pub struct Owed<S, D = Any> {
+/// What a call owes its kiocb, once take_on() has it: an async kiocb's
+/// completion, or the end of a caller that waits for it - R, what it read or
+/// wrote, or its error, given once. Made by take_on() alone, which either
+/// waits for it or has the VFS keep the kiocb: so while it's owed, the
+/// kiocb's file is held - the aio or io_uring request's, put once it's
+/// completed, or the caller's, which waits - and file() and inode() lend it,
+/// complete() ending the loan. And so is its submitter's address space,
+/// which use_mm() lends.
+pub struct Owed<R, D = Any> {
     kiocb: NonNull<c::kiocb>,
     /// The caller's end, if it waits; else the kiocb's ki_complete
-    sync:  Option<S>,
+    sync:  Option<Return<R, waiter::Sync>>,
+    /// The submitter's - None for a kthread's
+    mm:    Option<Mm>,
     _d:    PhantomData<fn() -> D>,
 }
 
-/// The end of a call whose caller waits for it: what an Owed's completion
-/// is, for a kiocb that's done once the call returns.
-pub trait SyncEnd<R> {
-    fn complete(self, ret: R);
-}
-
 // completed by whichever thread finishes the IO
-unsafe impl<S: Send, D> Send for Owed<S, D> {}
+unsafe impl<R: Send, D> Send for Owed<R, D> {}
 
-impl<S, D> Owed<S, D> {
+impl<R, D> Owed<R, D> {
     pub fn file(&self) -> &File<D> {
         unsafe { &*(*self.kiocb.as_ptr()).ki_filp.cast::<File<D>>() }
     }
@@ -139,9 +195,18 @@ impl<S, D> Owed<S, D> {
         }
     }
 
-    pub fn complete<R: IntoRaw<isize>>(self, ret: R)
+    /// Its submitter's address space, this kthread in it till the guard's
+    /// dropped: for a worker doing its IO. None if a kthread submitted it.
+    pub fn use_mm(&self) -> Option<KthreadMm<'_>> {
+        // SAFETY: the submitter's, held while its IO is: an async kiocb's
+        // address space outlives the requests it has in flight, and a sync
+        // one's caller waits
+        self.mm.map(|mm| unsafe { mm.use_in_kthread() })
+    }
+
+    pub fn complete(self, ret: R)
     where
-        S: SyncEnd<R>,
+        R: IntoRaw<isize>,
     {
         match self.sync {
             Some(s) => s.complete(ret),
@@ -153,7 +218,7 @@ impl<S, D> Owed<S, D> {
     }
 }
 
-impl<S, D: FsFile> Owed<S, D> {
+impl<R, D: FsFile> Owed<R, D> {
     pub fn inode(&self) -> &D::Inode {
         self.file().inode()
     }

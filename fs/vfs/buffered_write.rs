@@ -8,7 +8,7 @@ use super::folio::{FolioSpan, LockedFolio, Mapping};
 use crate::os::folio::fgf_set_order;
 use super::folio_reservation::FolioReservation;
 use super::inode::InodeInfo;
-use crate::os::kiocb::Kiocb;
+use crate::os::kiocb::{Kiocb, Taken};
 use super::file::InodeFile;
 use super::pagecache::ContigFolios;
 use crate::c;
@@ -18,7 +18,6 @@ use crate::errcode::{BchError, Errcode};
 use crate::util::alloc::{kbox_new_uninit, KBox};
 use crate::os::iov_iter::IovIter;
 use crate::os::kernel::{cond_resched, current_id, fatal_signal_pending, likely, unlikely, PAGE_SIZE};
-use crate::os::ops::IntoRaw;
 use kernel::page::PAGE_SHIFT;
 
 /// What write_begin() leaves write_end(): the inode's page cache held for
@@ -328,9 +327,11 @@ fn buffered_write(k: &Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>) -> Result<us
     Ok(written)
 }
 
-pub(super) fn write_iter(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> isize {
+pub(super) fn write_iter<'k>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>)
+    -> Result<Taken<'k, usize>, BchError>
+{
     if k.direct() {
-        return direct_write(k, it).into_raw();
+        return direct_write(k, it);
     }
 
     let inode = k.inode();
@@ -368,5 +369,5 @@ pub(super) fn write_iter(k: &mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -> 
         })()
     };
 
-    ret.and_then(|written| if written != 0 { Ok(k.write_sync(written)?) } else { Ok(0) }).into_raw()
+    ret.and_then(|written| if written != 0 { Ok(k.write_sync(written)?) } else { Ok(0) }).map(Taken::Done)
 }

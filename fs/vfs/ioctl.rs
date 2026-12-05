@@ -55,14 +55,13 @@ use crate::os::kernel::{capable, current_fsgid, current_fsuid, current_umask, Ca
 use crate::util::Printbuf;
 use crate::os::iov_iter::IovIter;
 use crate::vfs::{direct::direct_io_read, inode::{InodeInfo, InodeRef}};
-use crate::os::kiocb::Kiocb;
+use crate::os::kiocb::{Kiocb, Taken};
 use crate::os::idmap::MntIdmap;
 use crate::os::mount::WriteAccess;
 use crate::os::path::{Creating, Removing, UserPath};
 use crate::os::super_block::IsInode;
 use crate::{message, btree_trans, prt};
 use core::mem::{offset_of, MaybeUninit};
-use core::task::Poll;
 use pin_init::stack_try_pin_init;
 use kernel::uaccess::UserPtr;
 
@@ -382,8 +381,8 @@ fn pread_raw(file: &File<InodeFile>, inode: &InodeInfo, user: UserArg<IoctlPread
     stack_try_pin_init!(let report: ReadErrReport =? ReadErrReport::init());
 
     let mut ret = direct_io_read(&mut kiocb, &mut iter, flags, Some(&*report)).map(|n| match n {
-        Poll::Ready(n) => n as isize,
-        Poll::Pending  => unreachable!("a sync kiocb, queued"),
+        Taken::Done(n)   => n as isize,
+        Taken::Queued(_) => unreachable!("a sync kiocb, queued"),
     });
 
     let mut errs = report.errs.lock();

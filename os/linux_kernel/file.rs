@@ -44,7 +44,8 @@ use {
     crate::os::dir_context::DirContext,
     crate::os::folio::{FsMapping, Mapping},
     crate::os::iov_iter::IovIter,
-    crate::os::kiocb::Kiocb,
+    crate::os::kiocb::{Kiocb, Taken},
+    crate::os::ops::IntoRaw,
     crate::os::super_block::IsInode,
     core::ffi::c_void,
     core::mem::MaybeUninit,
@@ -461,19 +462,24 @@ crate::vfs_ops! {
         let r = unsafe { P::ops_of(file).write(File::<P>::of_raw(file), &mut u) };
         u.ret(r)
     };
+    /// What it read - or Queued, the kiocb taken on, which only the VFS may
+    /// reach from here: given back as the call returns.
     #[cfg(kernel)]
-    fn read_iter(req: &mut Kiocb<'_, Self::Data>, iter: &mut IovIter<'_>) -> isize
+    fn read_iter<'k>(req: &'k mut Kiocb<'_, Self::Data>, iter: &mut IovIter<'_>)
+        -> Result<Taken<'k, usize>, Self::Error>
         => extern (iocb: *mut c::kiocb, iter: *mut c::iov_iter) -> isize
     {
         let (mut k, mut i) = unsafe { (Kiocb::<P>::from_raw(iocb), IovIter::from_raw(iter)) };
-        <P::Ops>::read_iter(&mut k, &mut i)
+        <P::Ops>::read_iter(&mut k, &mut i).into_raw()
     };
+    /// What it wrote, or Queued, as read_iter()'s.
     #[cfg(kernel)]
-    fn write_iter(req: &mut Kiocb<'_, Self::Data>, iter: &mut IovIter<'_>) -> isize
+    fn write_iter<'k>(req: &'k mut Kiocb<'_, Self::Data>, iter: &mut IovIter<'_>)
+        -> Result<Taken<'k, usize>, Self::Error>
         => extern (iocb: *mut c::kiocb, iter: *mut c::iov_iter) -> isize
     {
         let (mut k, mut i) = unsafe { (Kiocb::<P>::from_raw(iocb), IovIter::from_raw(iter)) };
-        <P::Ops>::write_iter(&mut k, &mut i)
+        <P::Ops>::write_iter(&mut k, &mut i).into_raw()
     };
     #[cfg(kernel)]
     fn poll(&self = file, file: &File<Self::Data>, pt: PollTable<'_>) -> u32;
