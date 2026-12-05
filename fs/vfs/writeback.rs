@@ -88,10 +88,6 @@ impl BioSubmit for Io {
     }
 }
 
-fn bio_full(bio: &Bio, len: u32) -> bool {
-    bio.nr_vecs() >= bio.max_vecs() || bio.range().len() > u32::MAX - len
-}
-
 /// Every sector of each of the io's folios left with no replicas - after
 /// @f, on the folio.
 fn folios_clear_replicas(io: &Io, f: impl Fn(&Folio)) {
@@ -244,7 +240,6 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
     let mapping = folio.mapping().expect("a folio in writeback with no mapping");
     let inode = mapping.inode();
     let fs = inode.fs();
-    let mut nr_replicas_this_write = u32::MAX;
     let i_size = inode.v.size();
 
     debug_assert!(folio.uptodate(), "writing back a folio that isn't uptodate");
@@ -283,14 +278,11 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
 
     /* Before unlocking the page, get copy of reservations: */
     let tmp = &mut tmp[..f_sectors];
-    let res_nr_replicas = {
+    let (nr_replicas_this_write, res_nr_replicas) = {
         let mut st = folio.lock_state();
 
         tmp.copy_from_slice(st.sectors());
-
-        for x in st.sectors().iter().filter(|x| x.has_data()) {
-            nr_replicas_this_write = nr_replicas_this_write.min(x.replicas());
-        }
+        let nr_replicas_this_write = tmp.iter().filter(|x| x.has_data()).map(|x| x.replicas()).min().unwrap_or(u32::MAX);
 
         for x in st.sectors().iter_mut().filter(|x| x.has_data()) {
             x.bits.set_nr_replicas(if w.opts.compression != 0 { 0 } else { nr_replicas_this_write as u8 });
@@ -299,31 +291,20 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
         }
 
         st.reserved_degraded = false;
-        u32::from(st.replicas_reserved_at)
+        (nr_replicas_this_write, u32::from(st.replicas_reserved_at))
     };
 
     let folio = folio.start_writeback();
 
     let mut offset = 0;
-    loop {
-        let (mut sectors, mut dirty_sectors, mut reserved_sectors) = (0, 0u32, 0u64);
-
-        while offset < f_sectors && !tmp[offset].has_data() {
-            offset += 1;
+    for run in tmp.chunk_by(|a, b| a.has_data() == b.has_data()) {
+        let start = offset;
+        offset += run.len();
+        if !run[0].has_data() {
+            continue;
         }
 
-        if offset == f_sectors {
-            break;
-        }
-
-        while offset + sectors < f_sectors && tmp[offset + sectors].has_data() {
-            reserved_sectors += u64::from(tmp[offset + sectors].bits.replicas_reserved());
-            dirty_sectors += u32::from(tmp[offset + sectors].state() == SectorState::dirty);
-            sectors += 1;
-        }
-        assert!(sectors != 0, "a run of no dirty sectors");
-
-        let sector = folio.sector() + offset as u64;
+        let sector = folio.sector() + start as u64;
 
         /*
          * One io's reservation is charged at one count, so a folio in
@@ -331,11 +312,11 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
          */
         if let Some(slot) = w.io.as_mut() {
             let io = io_of(slot);
-            let bio = io.wbio.raw();
             if u32::from(io.op.bits.nr_replicas()) != nr_replicas_this_write ||
                io.op.res.nr_replicas.get() != res_nr_replicas ||
-               bio_full(&io.wbio, (sectors << 9) as u32) ||
-               bio.bi_iter.bi_sector + u64::from(bio.bi_iter.bi_size >> 9) != sector {
+               io.wbio.nr_vecs() >= io.wbio.max_vecs() ||
+               io.wbio.range().len() > u32::MAX - (run.len() << 9) as u32 ||
+               io.op.pos.offset + u64::from(io.wbio.range().len() >> 9) != sector {
                 writepage_do_io(w);
             }
         }
@@ -346,14 +327,13 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
 
         let io = io_of(w.io.as_mut().expect("an io, just made"));
         assert!(io.mapping == mapping, "a writepage io of another inode");
-        io.wbio.push(Bvec::new(folio.share(), offset << 9, sectors << 9))
-            .expect("a writepage io's bvecs: room for BIO_MAX_VECS, and bio_full() checked");
+        io.wbio.push(Bvec::new(folio.share(), start << 9, run.len() << 9))
+            .expect("a writepage io's bvecs: room for BIO_MAX_VECS, checked above");
 
-        io.op.res.sectors.set(io.op.res.sectors.get() + reserved_sectors);
-        io.i_sectors_delta -= i64::from(dirty_sectors);
+        io.op.res.sectors.set(io.op.res.sectors.get() +
+                              run.iter().map(|x| u64::from(x.bits.replicas_reserved())).sum::<u64>());
+        io.i_sectors_delta -= run.iter().filter(|x| x.state() == SectorState::dirty).count() as i64;
         io.op.new_i_size = i_size;
-
-        offset += sectors;
     }
 
     drop(folio);
