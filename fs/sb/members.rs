@@ -150,22 +150,14 @@ fn sb_member_find_slot(fs: &Fs, sb: &Sb) -> Result<u32, BchError> {
         return Ok(nr);
     }
 
-    let mut best: Option<(u64, u32)> = None;
-    let mut nr_deleted = 0;
+    let members = || (0..MEMBERS_MAX).filter(|&i| i != MEMBER_INVALID)
+        .map(|dev| (dev, sb_member(sb, dev).unwrap_or_else(zeroed)));
 
-    for dev in (0..MEMBERS_MAX).filter(|&i| i != MEMBER_INVALID) {
-        let m = sb_member(sb, dev).unwrap_or_else(zeroed);
-        nr_deleted += m.deleted() as u32;
-
-        let last_mount = m.last_mount.get();
-        if m.uuid.b == [0; 16] && best.is_none_or(|(l, _)| last_mount < l) {
-            best = Some((last_mount, dev));
-        }
-    }
-
-    if let Some((_, dev)) = best {
+    if let Some((dev, _)) = members().filter(|(_, m)| m.uuid.b == [0; 16]).min_by_key(|(_, m)| m.last_mount.get()) {
         return Ok(dev);
     }
+
+    let nr_deleted = members().filter(|(_, m)| m.deleted()).count();
     if nr_deleted != 0 {
         fs.log().err(message!(
             "unable to allocate new member, but have {nr_deleted} deleted: run fsck"));

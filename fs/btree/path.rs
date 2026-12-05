@@ -1152,14 +1152,9 @@ impl BtreeTrans<'_> {
         }
         locks_want = locks_want.min(BTREE_MAX_DEPTH);
 
-        let mut path_pos = 0;
-        for i in 0..paths.sorted().len() {
-            let idx = paths.sorted()[i];
-            if paths[idx].cmp_to(btree, cached, pos, level).is_gt() {
-                break;
-            }
-            path_pos = idx;
-        }
+        let path_pos = paths.sorted().iter().copied()
+            .take_while(|&idx| !paths[idx].cmp_to(btree, cached, pos, level).is_gt())
+            .last().unwrap_or(0);
 
         let reuse = path_pos != 0 && {
             let path = &paths[path_pos];
