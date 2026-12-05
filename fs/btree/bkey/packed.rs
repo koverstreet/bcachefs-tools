@@ -9,6 +9,7 @@ use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
+use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, get, plain_bytes, plain_bytes_mut, ArmRef,
     AnyBytes, State, Unvalidated, Validated};
 
@@ -116,7 +117,7 @@ impl<S: KeyState> BkeyP<S> {
     pub fn unpack(&self, b: &NodeMeta) -> Result<Bkey, S::Err<BadU64s>> {
         self.check(&b.format)?;
         if likely(self.is_packed()) {
-            Ok(b.format.unpack_key(self))
+            Ok(b.format.unpack_key(self.into()))
         } else {
             self.try_unpacked_header()
         }
@@ -183,7 +184,7 @@ impl BkeyP {
     /// Just its position.
     pub fn unpack_pos(&self, b: &NodeMeta) -> Bpos {
         if likely(self.is_packed()) {
-            b.format.unpack_pos(self)
+            b.format.unpack_pos(self.into())
         } else {
             let Ok(k) = self.try_unpacked_header();
             k.p
@@ -213,13 +214,13 @@ impl BkeyP {
 
 /// Keys validate made compared: their u64s hold their fields.
 impl NodeMeta {
-    pub fn cmp_packed(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
+    pub fn cmp_packed(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
         self.cmp_packed_inlined(l, r)
     }
 
     /// For the sorts' merge loops.
     #[inline(always)]
-    pub fn cmp_packed_inlined(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
+    pub fn cmp_packed_inlined(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
         if likely(l.is_packed() && r.is_packed()) {
             self.cmp_packed_format_checked(l, r)
         } else {
@@ -229,13 +230,13 @@ impl NodeMeta {
 
     #[cold]
     #[inline(never)]
-    fn cmp_mixed(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
+    fn cmp_mixed(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
         l.unpack_pos(self).cmp(&r.unpack_pos(self))
     }
 
     /// Both keys packed.
     #[inline(always)]
-    pub fn cmp_packed_format_checked(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
+    pub fn cmp_packed_format_checked(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
         let f = &self.format;
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
@@ -252,7 +253,7 @@ impl NodeMeta {
         ret
     }
 
-    pub fn cmp_left_packed(&self, l: &BkeyP, r: &Bpos) -> Ordering {
+    pub fn cmp_left_packed(&self, l: ThinRef<'_, BkeyP>, r: &Bpos) -> Ordering {
         l.unpack_pos(self).cmp(r)
     }
 }

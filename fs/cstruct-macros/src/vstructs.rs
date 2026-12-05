@@ -1000,6 +1000,25 @@ pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<To
     });
     out.extend(own_count_family(name, &shape, len)?);
     out.extend(vstruct);
+
+    // a List counted in u64s by a field of its own, from where its header
+    // ends: edited as a Vec is, by what holds it
+    let count = args.u64s.as_ref().and_then(|c| syn::parse2::<Ident>(c.clone()).ok());
+    if let (Some(e), Some(_), None) = (&shape.list, count, &args.start) {
+        let (vs, tail) = (vs(), &shape.tail);
+        out.extend(quote! {
+            #[cstruct_macros::incoherent]
+            impl<B: #vs::dst_room::Storage<Elem = u64>> #vs::dst_room::DstRoomIn<#name<#vs::Validated>, B> {
+                /// The entries @keep says to, in order, moved down, the rest
+                /// dropped: Vec::retain(), its count following - its room's
+                /// zeroes past them.
+                pub fn retain(&mut self, keep: impl FnMut(&#e<#vs::Validated>) -> bool) {
+                    let kept = (**self).#tail.retain_front(keep);
+                    (**self).set_u64s(kept / ::core::mem::size_of::<u64>());
+                }
+            }
+        });
+    }
     Ok(out)
 }
 

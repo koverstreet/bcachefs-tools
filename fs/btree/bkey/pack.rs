@@ -15,6 +15,7 @@ use crate::format::BkeyField::{self, *};
 use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, Bpos,
     KEY_FORMAT_CURRENT, KEY_FORMAT_LOCAL_BTREE, KEY_PACKED_BITS_START};
 use crate::os::kernel::unlikely;
+use crate::util::thin::ThinRef;
 use crate::util::vstructs::{dst_room::{DstRoomIn, Storage}, plain_bytes, plain_bytes_mut, State, Unvalidated};
 use crate::util::{Printbuf, ToText};
 
@@ -58,8 +59,8 @@ impl PackedPos {
         PackedPos(DstRoomIn::from_storage(w))
     }
 
-    pub fn key(&self) -> &BkeyP {
-        unsafe { self.0.assume_validated() }
+    pub fn key(&self) -> ThinRef<'_, BkeyP> {
+        unsafe { self.0.assume_validated() }.into()
     }
 
     /// Its key's words, and those past them, a Bkey's worth.
@@ -114,14 +115,14 @@ fn bkey_words(k: &Bkey) -> [u64; BKEY_U64S] {
     w
 }
 
-fn packed(k: &[u64]) -> &BkeyP {
-    unsafe { BkeyP::from_slice(k).expect("a packed key").assume_validated() }
+fn packed(k: &[u64]) -> ThinRef<'_, BkeyP> {
+    unsafe { BkeyP::from_slice(k).expect("a packed key").assume_validated() }.into()
 }
 
 /// The key @k starts with, Unvalidated: what the checks here read of what
 /// they've packed.
-fn packed_as_read(k: &[u64]) -> &BkeyP<Unvalidated> {
-    BkeyP::from_slice(k).expect("a packed key")
+fn packed_as_read(k: &[u64]) -> ThinRef<'_, BkeyP<Unvalidated>> {
+    BkeyP::from_slice(k).expect("a packed key").into()
 }
 
 struct PackState<'a> {
@@ -232,7 +233,7 @@ impl<'a> UnpackState<'a> {
 }
 
 impl BkeyFormat {
-    pub fn unpack_key(&self, k: &BkeyP<impl State>) -> Bkey {
+    pub fn unpack_key(&self, k: ThinRef<'_, BkeyP<impl State>>) -> Bkey {
         let mut s = UnpackState::new(self, k.as_slice());
 
         ebug_assert!(self.nr_fields as usize == NR_FIELDS);
@@ -260,7 +261,7 @@ impl BkeyFormat {
 
     /// Just its position: BadU64s if its u64s don't hold its fields - a check
     /// validate makes.
-    pub fn try_unpack_pos<S: State>(&self, k: &BkeyP<S>) -> Result<Bpos, S::Err<BadU64s>> {
+    pub fn try_unpack_pos<S: State>(&self, k: ThinRef<'_, BkeyP<S>>) -> Result<Bpos, S::Err<BadU64s>> {
         let mut s = UnpackState::new(self, k.as_slice());
 
         ebug_assert!(self.nr_fields as usize == NR_FIELDS);
@@ -273,7 +274,7 @@ impl BkeyFormat {
         Ok(Bpos { inode, offset, snapshot })
     }
 
-    pub fn unpack_pos(&self, k: &BkeyP) -> Bpos {
+    pub fn unpack_pos(&self, k: ThinRef<'_, BkeyP>) -> Bpos {
         let Ok(p) = self.try_unpack_pos(k);
         p
     }
@@ -300,7 +301,7 @@ impl BkeyFormat {
         packed.type_ = k.type_;
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) && debug_check_bkey_unpack() {
-            self.pack_verify(&packed, k);
+            self.pack_verify(ThinRef::from(&*packed), k);
         }
         Some(packed)
     }
@@ -308,7 +309,7 @@ impl BkeyFormat {
     /// @packed, pack_key()'s of @unpacked, unpacks to it - but for its value.
     #[cold]
     #[inline(never)]
-    fn pack_verify(&self, packed: &BkeyP<Unvalidated>, unpacked: &Bkey) {
+    fn pack_verify(&self, packed: ThinRef<'_, BkeyP<Unvalidated>>, unpacked: &Bkey) {
         assert!(packed.u64s() == self.key_u64s as usize,
                 "packed to {} u64s, its format's key {}", packed.u64s(), self.key_u64s);
 
@@ -439,7 +440,7 @@ impl BkeyFormat {
      * Bits are indexed from 0 - return is [0, nr_key_bits)
      */
     pub fn greatest_differing_bit(&self, mut nr_key_bits: u32,
-                                  l: &BkeyP<impl State>, r: &BkeyP<impl State>) -> u32 {
+                                  l: ThinRef<'_, BkeyP<impl State>>, r: ThinRef<'_, BkeyP<impl State>>) -> u32 {
         let (l, r) = (l.as_slice(), r.as_slice());
         let mut p = high_word_offset(self);
         let mut word_bits = 64 - HIGH_BIT_OFFSET;
@@ -475,7 +476,7 @@ impl BkeyFormat {
 
     /// BadU64s if a key's u64s don't hold its fields - a check validate makes.
     #[inline(always)]
-    pub(super) fn try_cmp_bits<S: State>(&self, mut nr_key_bits: u32, l: &BkeyP<S>, r: &BkeyP<S>)
+    pub(super) fn try_cmp_bits<S: State>(&self, mut nr_key_bits: u32, l: ThinRef<'_, BkeyP<S>>, r: ThinRef<'_, BkeyP<S>>)
         -> Result<Ordering, S::Err<BadU64s>>
     {
         let (l, r) = (l.as_slice(), r.as_slice());
@@ -560,7 +561,7 @@ fn packed_to_binary_text(out: &mut Printbuf, f: &BkeyFormat, k: &[u64]) {
  * Also: doesn't work on extents - it doesn't preserve the invariant that
  * if k is packed bkey_start_pos(k) will successfully pack
  */
-fn transform_key(out_f: &BkeyFormat, in_f: &BkeyFormat, k: &BkeyP<impl State>)
+fn transform_key(out_f: &BkeyFormat, in_f: &BkeyFormat, k: ThinRef<'_, BkeyP<impl State>>)
     -> Option<DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]>>
 {
     let mut out = DstRoomIn::deleted_in(out_f);
@@ -582,7 +583,7 @@ fn transform_key(out_f: &BkeyFormat, in_f: &BkeyFormat, k: &BkeyP<impl State>)
 }
 
 /// @k in @out_f, its value too, at the front of @out: false if it doesn't fit.
-pub fn transform(out_f: &BkeyFormat, out: &mut [u64], in_f: &BkeyFormat, k: &BkeyP<impl State>) -> bool {
+pub fn transform(out_f: &BkeyFormat, out: &mut [u64], in_f: &BkeyFormat, k: ThinRef<'_, BkeyP<impl State>>) -> bool {
     let Some(key) = transform_key(out_f, in_f, k) else {
         return false;
     };
@@ -878,7 +879,7 @@ impl NodeMeta {
 
             assert!(packed.as_slice() == check.as_slice(),
                     "packed by the node's constants to {:?}, by its format to {:?}",
-                    self.format.try_unpack_pos(packed), self.format.try_unpack_pos(&*check));
+                    self.format.try_unpack_pos(packed), self.format.try_unpack_pos(ThinRef::from(&*check)));
         }
         k
     }

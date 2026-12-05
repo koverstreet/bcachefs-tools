@@ -27,7 +27,7 @@ fn push_whiteout(b: &mut LockedNode<'_, BtreeNode, Write>, pos: Bpos) {
     ebug_assert!(!b.flags.just_written());
 
     let k = b.contents().pack_pos_or_unpacked(pos);
-    let k = k.key().as_slice();
+    let k = k.key().get().as_slice();
     let u64s = k.len();
 
     b.whiteout_u64s.set(b.whiteout_u64s.get() + u64s as u16);
@@ -126,7 +126,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
 
             t.contents.nr.account_key_drop(set, key_at(t.buf, k));
 
-            let key = t.key_at_mut(k);
+            let mut key = t.key_at_mut(k);
             key.set_key_type(BkeyType::deleted);
             if k_writeable {
                 clobber_u64s = key.u64s() as u16;

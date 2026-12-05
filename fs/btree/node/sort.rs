@@ -14,10 +14,11 @@ use crate::data_structures::array_vec::ArrayVec;
 use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
-use crate::os::kernel::{copy_u64s_small, local_clock, mem_alloc_profiling_enabled, move_u64s_down};
+use crate::os::kernel::{copy_u64s_small, local_clock, mem_alloc_profiling_enabled};
 use crate::types::Le64;
 use crate::util::alloc::Box;
 use crate::util::mempool::Mempool;
+use crate::util::thin::ThinRef;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::Head;
 use cstruct_macros::{stable_enum, Plain};
@@ -123,7 +124,7 @@ struct Merge<'a, T> {
     tie_break: T,
 }
 
-impl<'a, T: Fn(usize, &BkeyP, usize, &BkeyP) -> Ordering> Merge<'a, T> {
+impl<'a, T: Fn(usize, ThinRef<'_, BkeyP>, usize, ThinRef<'_, BkeyP>) -> Ordering> Merge<'a, T> {
     #[inline]
     fn new(keys: &'a Keys<'a>, sets: &'a mut [SortRun], tie_break: T) -> Self {
         assert!(sets.iter().all(|s| s.end as usize <= keys.buf.len()), "a sort's run past the keys it has");
@@ -134,7 +135,7 @@ impl<'a, T: Fn(usize, &BkeyP, usize, &BkeyP) -> Ordering> Merge<'a, T> {
     }
 
     #[inline]
-    fn key_at(&self, at: usize) -> &'a BkeyP {
+    fn key_at(&self, at: usize) -> ThinRef<'a, BkeyP> {
         key_at(self.keys.buf, at)
     }
 
@@ -203,7 +204,7 @@ impl<'a, T: Fn(usize, &BkeyP, usize, &BkeyP) -> Ordering> Merge<'a, T> {
     /// The keys in order that @keep keeps, but those should_drop_next_key()
     /// drops: @keep first, the cheaper test.
     #[inline]
-    fn unique(mut self, keep: impl Fn(usize, &BkeyP) -> bool) -> impl Iterator<Item = (usize, &'a BkeyP)> {
+    fn unique(mut self, keep: impl Fn(usize, ThinRef<'_, BkeyP>) -> bool) -> impl Iterator<Item = (usize, ThinRef<'a, BkeyP>)> {
         core::iter::from_fn(move || loop {
             let at = self.peek()?;
             let k = self.key_at(at);
@@ -217,8 +218,8 @@ impl<'a, T: Fn(usize, &BkeyP, usize, &BkeyP) -> Ordering> Merge<'a, T> {
     }
 }
 
-impl<'a, T: Fn(usize, &BkeyP, usize, &BkeyP) -> Ordering> Iterator for Merge<'a, T> {
-    type Item = (usize, &'a BkeyP);
+impl<'a, T: Fn(usize, ThinRef<'_, BkeyP>, usize, ThinRef<'_, BkeyP>) -> Ordering> Iterator for Merge<'a, T> {
+    type Item = (usize, ThinRef<'a, BkeyP>);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -232,7 +233,7 @@ impl<'a, T: Fn(usize, &BkeyP, usize, &BkeyP) -> Ordering> Iterator for Merge<'a,
 /// The sorted keys fit their room: a sort only drops keys, and the room is as
 /// big as its input.
 #[inline(always)]
-fn copy_key(dst: &mut [u64], out: usize, k: &BkeyP, f: impl FnOnce(&mut [u64])) -> usize {
+fn copy_key(dst: &mut [u64], out: usize, k: ThinRef<'_, BkeyP>, f: impl FnOnce(&mut [u64])) -> usize {
     let src = k.as_slice();
 
     invariant!(out <= dst.len(), src.len() <= dst.len() - out);
@@ -378,12 +379,10 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
         ret |= moved.is_some();
 
         let compact = should_compact_bset(b, contents, set, ret, mode);
-        let mut s = b.set_mut(contents, set);
 
         if let Some((src, dst)) = moved {
-            let u64s = ENTRY_U64S + if compact { 0 } else { t.u64s() };
-
-            s.buf.copy_within(src..src + u64s, dst);
+            let mut s = b.set_mut(contents, set);
+            s.buf.copy_within(src..src + ENTRY_U64S + t.u64s(), dst);
             s.set_bset((dst + ENTRY_KEYS) as u16);
         }
 
@@ -391,25 +390,11 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
             continue;
         }
 
-        let (mut k, end) = (t.first_offset() as usize, t.end_offset as usize);
-        let first = s.entry().first_offset() as usize;
-        let mut out = first;
-
-        while k != end {
-            let key = key_at(s.buf, k);
-            let u64s = key.u64s();
-
-            if !key.key_type().is_deleted() {
-                move_u64s_down(s.buf, k, u64s, out);
-                out += u64s;
-            } else {
-                assert!(!key.needs_whiteout(), "dropping a whiteout at {k} that needs writing");
-            }
-            k += u64s;
-        }
-
-        s.set_u64s(out - first);
-        s.contents.set_no_aux_tree(set);
+        b.set_mut(contents, set).retain(|k| {
+            let deleted = k.key_type().is_deleted();
+            assert!(!deleted || !k.needs_whiteout(), "dropping a whiteout in set {set} that needs writing");
+            !deleted
+        });
         ret = true;
     }
 
@@ -502,7 +487,7 @@ impl BsetTreeMut<'_> {
     /// @k, a key of node @src's, at @out in this set - copied, or if @repack in
     /// this node's format, unpacked if it doesn't pack there - not needing a
     /// whiteout, and accounted: the u64s it takes.
-    pub(crate) fn repack_key(&mut self, out: usize, src: &NodeMeta, k: &BkeyP, repack: bool) -> usize {
+    pub(crate) fn repack_key(&mut self, out: usize, src: &NodeMeta, k: ThinRef<'_, BkeyP>, repack: bool) -> usize {
         let room = &mut self.buf[out..];
 
         if !repack {
@@ -522,7 +507,7 @@ impl BsetTreeMut<'_> {
         let k = BkeyP::from_slice_mut(room).expect("a repacked key");
         k.set_needs_whiteout(false);
 
-        let k = &*k;
+        let k = ThinRef::from(&*k);
         self.contents.nr.account_key_add(self.set, k);
         k.u64s()
     }
@@ -607,7 +592,7 @@ impl WriteSortRuns {
 
 pub fn btree_node_set_needs_whiteout(b: &mut LockedNode<'_, BtreeNode, Write>) {
     for set in 0..b.contents().sets().len() {
-        b.set_mut(set).keys_mut().for_each(|k| k.set_needs_whiteout(true));
+        b.set_mut(set).keys_mut().for_each(|mut k| k.set_needs_whiteout(true));
     }
 }
 

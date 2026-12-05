@@ -129,29 +129,6 @@ pub fn copy_u64s_small(dst: &mut [u64], src: &[u64]) {
     }
 }
 
-/// memmove_u64s_down(): @len u64s of @buf from @from down to @to, inline.
-/// Raw pointers: a safe loop keeps a bounds check per u64, and copy_within()
-/// is a memmove() call.
-#[inline(always)]
-pub fn move_u64s_down(buf: &mut [u64], from: usize, len: usize, to: usize) {
-    assert!(to <= from && from + len <= buf.len(),
-            "moving {len} u64s from {from} to {to} of a {} u64 buffer", buf.len());
-
-    let p = buf.as_mut_ptr();
-    let mut i = 0;
-    unsafe {
-        while i + 2 <= len {
-            let (a, b) = (p.add(from + i).read(), p.add(from + i + 1).read());
-            p.add(to + i).write(a);
-            p.add(to + i + 1).write(b);
-            i += 2;
-        }
-        if i < len {
-            p.add(to + i).write(p.add(from + i).read());
-        }
-    }
-}
-
 /// For a slice big enough that sorting it would hog the CPU: it yields from
 /// the comparisons, the one call of ours the sort makes.
 pub fn sort_nonatomic<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> core::cmp::Ordering) {

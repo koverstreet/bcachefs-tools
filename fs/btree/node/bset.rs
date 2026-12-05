@@ -14,6 +14,7 @@ use crate::os::kernel::{likely, random_u64};
 use crate::prt;
 use crate::types::Le64;
 use crate::util::log::Log;
+use crate::util::thin::ThinRef;
 use crate::util::vstructs::{plain_bytes_mut, Head, Unsized};
 use crate::util::{Msg, Printbuf};
 use cstruct_macros::{stable_enum, MaybeZeroable};
@@ -340,7 +341,7 @@ impl Keys<'_> {
 
     #[cold]
     #[inline(never)]
-    fn insert_pos_bad(&self, msg: &str, l_name: &str, l: &BkeyP, r_name: &str, r: &BkeyP) -> ! {
+    fn insert_pos_bad(&self, msg: &str, l_name: &str, l: ThinRef<'_, BkeyP>, r_name: &str, r: ThinRef<'_, BkeyP>) -> ! {
         let b = self.contents();
         let mut buf = Printbuf::new();
 
@@ -355,7 +356,7 @@ impl Keys<'_> {
         panic!("__verify_insert_pos");
     }
 
-    fn __verify_insert_pos(&self, where_: u16, insert: &BkeyP, clobber_u64s: u16) {
+    fn __verify_insert_pos(&self, where_: u16, insert: ThinRef<'_, BkeyP>, clobber_u64s: u16) {
         let b = self.contents();
         let t = self.set(self.bkey_to_bset(where_));
         let next = where_ + clobber_u64s;
@@ -375,7 +376,7 @@ impl Keys<'_> {
         }
     }
 
-    fn verify_insert_pos(&self, where_: u16, insert: &BkeyP, clobber_u64s: u16) {
+    fn verify_insert_pos(&self, where_: u16, insert: ThinRef<'_, BkeyP>, clobber_u64s: u16) {
         if check_lookups() {
             self.__verify_insert_pos(where_, insert, clobber_u64s);
         }
@@ -593,7 +594,7 @@ impl LastBsetMut<'_> {
         let insert_p: &BkeyP = insert.into();
 
         self.as_ref().bset_verify_rw_aux_tree();
-        self.as_keys().verify_insert_pos(where_, insert_p, clobber_u64s);
+        self.as_keys().verify_insert_pos(where_, insert_p.into(), clobber_u64s);
 
         let s = &mut **self;
         let f = &s.contents.format;
@@ -649,8 +650,8 @@ impl LastBsetMut<'_> {
 
 impl Keys<'_> {
     /* packed or unpacked */
-    #[inline]
-    pub(super) fn cmp_p_or_unp(&self, l: u16, r_packed: Option<&BkeyP>, r: &Bpos) -> Ordering {
+    #[inline(always)]
+    pub(super) fn cmp_p_or_unp(&self, l: u16, r_packed: Option<ThinRef<'_, BkeyP>>, r: &Bpos) -> Ordering {
         ebug_assert!(r_packed.is_none_or(|r| r.is_packed()));
 
         let k = self.key_at(l);
@@ -660,7 +661,7 @@ impl Keys<'_> {
         }
     }
 
-    fn bkey_iter_cmp_p_or_unp(&self, l: u16, r_packed: Option<&BkeyP>, r: &Bpos) -> Ordering {
+    fn bkey_iter_cmp_p_or_unp(&self, l: u16, r_packed: Option<ThinRef<'_, BkeyP>>, r: &Bpos) -> Ordering {
         self.cmp_p_or_unp(l, r_packed, r)
             .then_with(|| if self.key_at(l).key_type().is_deleted() { Ordering::Less } else { Ordering::Equal })
     }
@@ -679,7 +680,7 @@ impl NodeMeta {
      * XXX: only need to compare pointers for keys that are both within a
      * btree_node_iterator - we need to break ties for prev() to work correctly
      */
-    pub(super) fn bkey_iter_cmp(&self, l: &BkeyP, r: &BkeyP) -> Ordering {
+    pub(super) fn bkey_iter_cmp(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
         self.cmp_packed(l, r)
             .then_with(|| r.key_type().is_deleted().cmp(&l.key_type().is_deleted()))
             .then_with(|| l.as_slice().as_ptr().cmp(&r.as_slice().as_ptr()))
@@ -710,8 +711,8 @@ impl BsetTree<'_> {
         }
     }
 
-    pub(super) fn bset_search_linear(&self, search: &Bpos, packed_search: Option<&BkeyP>,
-                                     lossy_packed_search: &BkeyP, mut m: u16) -> u16 {
+    pub(super) fn bset_search_linear(&self, search: &Bpos, packed_search: Option<ThinRef<'_, BkeyP>>,
+                                     lossy_packed_search: ThinRef<'_, BkeyP>, mut m: u16) -> u16 {
         let keys = &self.node;
         let end = self.end_offset;
 

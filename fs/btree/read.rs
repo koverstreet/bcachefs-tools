@@ -73,6 +73,7 @@ use crate::util::late::{Late, ModuleInit};
 use crate::util::log::LogLevel;
 use crate::util::mempool::Mempool;
 use crate::util::task::{exclusive_size, waiter, Resumable, Resume, Spawn, TaskSlot};
+use crate::util::thin::ThinRef;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
     plain_bytes_mut, AnyBytes, Head, Unvalidated, VStruct};
@@ -818,7 +819,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
         };
 
         if drop_key {
-            meta.nr.account_key_drop(0, k);
+            meta.nr.account_key_drop(0, ThinRef::from(&*k));
 
             let bytes = k.bytes();
             i = i.remove(at, bytes);

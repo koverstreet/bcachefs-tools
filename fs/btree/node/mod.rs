@@ -30,6 +30,7 @@ use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy};
 use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, Printbuf, ToText};
+use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head, State, Unsized};
 use cstruct_macros::{stable_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
@@ -106,7 +107,7 @@ pub struct BtreeNrKeys {
 }
 
 impl BtreeNrKeys {
-    fn account_key(&mut self, set: usize, k: &BkeyP<impl State>, sign: i16) {
+    fn account_key(&mut self, set: usize, k: ThinRef<'_, BkeyP<impl State>>, sign: i16) {
         let u64s = k.u64s() as i16 * sign;
 
         self.live_u64s = self.live_u64s.wrapping_add_signed(u64s);
@@ -118,11 +119,11 @@ impl BtreeNrKeys {
         }
     }
 
-    pub fn account_key_add(&mut self, set: usize, k: &BkeyP<impl State>) {
+    pub fn account_key_add(&mut self, set: usize, k: ThinRef<'_, BkeyP<impl State>>) {
         self.account_key(set, k, 1)
     }
 
-    pub fn account_key_drop(&mut self, set: usize, k: &BkeyP<impl State>) {
+    pub fn account_key_drop(&mut self, set: usize, k: ThinRef<'_, BkeyP<impl State>>) {
         self.account_key(set, k, -1)
     }
 

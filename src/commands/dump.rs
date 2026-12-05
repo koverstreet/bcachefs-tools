@@ -380,7 +380,7 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
                         .and_then(BkeyP::from_slice)
                         .ok_or_else(|| anyhow!("btree node bset at {pos:#x}: key at {key_pos:#x} not 8 byte aligned"))?;
 
-                    u = format.unpack_key(key);
+                    u = format.unpack_key(key.into());
                     let v = buf[vs..].as_mut_ptr().cast::<Val>();
                     // SAFETY: the value after the packed key, in the node's
                     // buffer: as long as the unpacked key's u64s says

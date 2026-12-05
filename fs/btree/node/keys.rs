@@ -10,7 +10,8 @@ use crate::btree::node::bset::{AuxTreeType, BsetTreeEntry};
 use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head};
+use crate::util::thin::{ThinMut, ThinRef};
+use crate::util::vstructs::{cast_plain, cast_plain_mut, dst_room::DstRoomIn, plain_bytes, plain_bytes_mut, Head};
 use core::ops::{Deref, DerefMut};
 
 #[derive(Clone, Copy)]
@@ -113,12 +114,12 @@ fn key_u64s_at(buf: &[u64], at: usize) -> usize {
 /// The key at @offset in @buf: a node's keys are validated. A usize for the
 /// unwritten whiteouts, which run to the buffer's end.
 #[inline(always)]
-pub(super) fn key_at(buf: &[u64], offset: impl Into<usize>) -> &BkeyP {
+pub(super) fn key_at(buf: &[u64], offset: impl Into<usize>) -> ThinRef<'_, BkeyP> {
     let at = offset.into();
     let u64s = key_u64s_at(buf, at);
 
     match BkeyP::from_slice(&buf[at..][..u64s]) {
-        Some(k) => unsafe { k.assume_validated() },
+        Some(k) => unsafe { k.assume_validated() }.into(),
         None    => no_key_at(at, buf.len()),
     }
 }
@@ -134,7 +135,7 @@ pub(super) fn bkey_p_next(buf: &[u64], k: u16) -> u16 {
 
 /// The keys in @buf from @k to @end, in order, with their offsets.
 #[inline(always)]
-pub(super) fn keys_in(buf: &[u64], mut k: usize, end: usize) -> impl Iterator<Item = (usize, &BkeyP)> {
+pub(super) fn keys_in(buf: &[u64], mut k: usize, end: usize) -> impl Iterator<Item = (usize, ThinRef<'_, BkeyP>)> {
     core::iter::from_fn(move || {
         if k == end {
             return None;
@@ -147,7 +148,7 @@ pub(super) fn keys_in(buf: &[u64], mut k: usize, end: usize) -> impl Iterator<It
 }
 
 /// keys_in(), mutably.
-fn keys_in_mut(buf: &mut [u64], mut k: usize, end: usize) -> impl Iterator<Item = &mut BkeyP> {
+fn keys_in_mut(buf: &mut [u64], mut k: usize, end: usize) -> impl Iterator<Item = ThinMut<'_, BkeyP>> {
     let mut rest = &mut buf[k..end];
     core::iter::from_fn(move || {
         if rest.is_empty() {
@@ -157,18 +158,18 @@ fn keys_in_mut(buf: &mut [u64], mut k: usize, end: usize) -> impl Iterator<Item 
         let (key, tail) = core::mem::take(&mut rest).split_at_mut(u64s);
         rest = tail;
         k += u64s;
-        Some(unsafe { BkeyP::from_slice_mut(key).unwrap_or_else(|| no_key_at(at, end)).assume_validated_mut() })
+        Some(unsafe { BkeyP::from_slice_mut(key).unwrap_or_else(|| no_key_at(at, end)).assume_validated_mut() }.into())
     })
 }
 
 /// keys_in(), between a node's offsets.
 #[inline(always)]
-pub(super) fn keys_between(buf: &[u64], k: u16, end: u16) -> impl Iterator<Item = (u16, &BkeyP)> {
+pub(super) fn keys_between(buf: &[u64], k: u16, end: u16) -> impl Iterator<Item = (u16, ThinRef<'_, BkeyP>)> {
     keys_in(buf, k.into(), end.into()).map(|(at, k)| (at as u16, k))
 }
 
 /// Set @t's keys in @buf, in order, with their offsets.
-pub(super) fn set_keys<'a>(buf: &'a [u64], t: &BsetTreeEntry) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
+pub(super) fn set_keys<'a>(buf: &'a [u64], t: &BsetTreeEntry) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
     keys_between(buf, t.first_offset(), t.end_offset)
 }
 
@@ -188,7 +189,7 @@ impl<'a> Keys<'a> {
     }
 
     #[inline(always)]
-    pub fn key_at(&self, offset: u16) -> &'a BkeyP {
+    pub fn key_at(&self, offset: u16) -> ThinRef<'a, BkeyP> {
         key_at(self.buf, offset)
     }
 
@@ -208,10 +209,10 @@ impl<'a> Keys<'a> {
 
     /// The key at @k unpacked into @u, the value where it is.
     pub fn disassemble<'u>(&self, k: u16, u: &'u mut Bkey) -> BkeySC<'u> where 'a: 'u {
-        self.key_at(k).disassembled(&self.contents().format, self.unpack(k), u)
+        self.key_at(k).get().disassembled(&self.contents().format, self.unpack(k), u)
     }
 
-    pub fn key_offset(&self, k: &BkeyP) -> u16 {
+    pub fn key_offset(&self, k: ThinRef<'_, BkeyP>) -> u16 {
         self.offset_of(k.as_slice().as_ptr())
     }
 
@@ -225,7 +226,7 @@ impl<'a> Keys<'a> {
     }
 
     #[inline(always)]
-    pub fn keys_between(&self, k: u16, end: u16) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
+    pub fn keys_between(&self, k: u16, end: u16) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
         keys_between(self.buf, k, end)
     }
 
@@ -252,7 +253,7 @@ impl<'a> Keys<'a> {
 
     /// The unwritten whiteouts, at the buffer's end, with their offsets: past
     /// a 512k node's last u16, so not a u16's - of a write's keys alone.
-    pub fn unwritten_whiteouts(&self) -> impl Iterator<Item = (usize, &'a BkeyP)> + use<'a> {
+    pub fn unwritten_whiteouts(&self) -> impl Iterator<Item = (usize, ThinRef<'a, BkeyP>)> + use<'a> {
         let r = self.node().unwritten_whiteouts();
         assert!(r.end <= self.buf.len(), "the unwritten whiteouts, of keys that end before them");
         keys_in(self.buf, r.start, r.end)
@@ -285,7 +286,7 @@ impl<'a> BsetTree<'a> {
     }
 
     /// Its keys, in order, with their offsets.
-    pub fn keys(&self) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
+    pub fn keys(&self) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
         set_keys(self.node.buf, self.t)
     }
 }
@@ -318,17 +319,38 @@ impl BsetTreeMut<'_> {
         self.as_keys().set(self.set)
     }
 
-    pub fn keys_mut(&mut self) -> impl Iterator<Item = &mut BkeyP> {
+    /// Its bset, validated, where the node's set table says - in its room, its
+    /// own u64s.
+    fn bset_room(&mut self) -> DstRoomIn<Bset, &mut [u64]> {
+        let t = self.contents.sets()[self.set];
+        let room = &mut self.buf[t.data_offset as usize..t.end_offset as usize];
+        unsafe { DstRoomIn::from_storage_unchecked(room) }
+    }
+
+    /// Its keys @keep says to, in order, moved down: Vec::retain(), its end
+    /// following, its lookup table to be built again.
+    pub fn retain(&mut self, mut keep: impl FnMut(ThinRef<'_, BkeyP>) -> bool) {
+        let first = self.entry().first_offset() as usize;
+        let mut i = self.bset_room();
+        i.retain(|k| keep(k.into()));
+        let end = first + i.u64s();
+
+        invariant!(end <= u16::MAX as usize);
+        self.contents.sets_mut()[self.set].end_offset = end as u16;
+        self.contents.set_no_aux_tree(self.set);
+    }
+
+    pub fn keys_mut(&mut self) -> impl Iterator<Item = ThinMut<'_, BkeyP>> {
         let t = self.contents.sets()[self.set];
         keys_in_mut(self.buf, t.first_offset().into(), t.end_offset.into())
     }
 
-    pub fn key_at_mut(&mut self, offset: u16) -> &mut BkeyP {
+    pub fn key_at_mut(&mut self, offset: u16) -> ThinMut<'_, BkeyP> {
         let (at, len) = (offset as usize, self.buf.len());
         let u64s = key_u64s_at(self.buf, at);
 
         match BkeyP::from_slice_mut(&mut self.buf[at..][..u64s]) {
-            Some(k) => unsafe { k.assume_validated_mut() },
+            Some(k) => unsafe { k.assume_validated_mut() }.into(),
             None    => no_key_at(at, len),
         }
     }

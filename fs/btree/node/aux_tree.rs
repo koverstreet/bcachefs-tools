@@ -11,6 +11,7 @@ use crate::data_structures::eytzinger::Eytzinger1;
 use crate::format::{Bkey, Bpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
 use crate::types::{L1_CACHE_BYTES, SMP_CACHE_BYTES};
+use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes, plain_bytes_mut,
     Plain};
 use cstruct_macros::Plain;
@@ -309,7 +310,7 @@ fn bkey_mantissa_search(k: &PackedPos, f: &BkeyFloat) -> u16 {
 }
 
 impl BsetTreeMut<'_> {
-    fn make_bfloat(&mut self, j: usize, min_key: &BkeyP, max_key: &BkeyP) {
+    fn make_bfloat(&mut self, j: usize, min_key: ThinRef<'_, BkeyP>, max_key: ThinRef<'_, BkeyP>) {
         let t = *self.entry();
         let f: &mut [BkeyFloat] = aux_slice_mut(self.aux, &t);
 
