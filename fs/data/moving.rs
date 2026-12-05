@@ -37,6 +37,7 @@ use crate::fs::{Fs, FsFlag};
 use crate::util::projections::Volatile;
 use crate::util::alloc::AllocError;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
+use crate::os::kernel::WRITE;
 use crate::os::kthread::{self, Daemon};
 use crate::util::task::{waiter, RunQueue};
 use crate::util::sleep::Sleep;
@@ -152,8 +153,8 @@ pub struct IoMark(u64);
  * Tracks in-flight data movement IO for ratelimiting.
  *
  * Two InFlights track sectors and IOs in flight:
- *  - read: extent read submit -> its task taking the completed read
- *  - write: then -> write completion
+ *  - READ: extent read submit -> its task taking the completed read
+ *  - WRITE: then -> write completion
  *
  * Moving::ratelimit() blocks the caller until both are under
  * c->opts.move_bytes_in_flight / move_ios_in_flight.
@@ -187,8 +188,9 @@ struct MovingShared {
     #[init(AtomicRef::new(()))]
     in_flight:      Placed<AtomicRef<()>, crate::at!(MovingShared.in_flight)>,
 
-    #[init(IoCounts::default())]
-    io:             IoCounts,
+    /* In flight, READ and WRITE: what ratelimit() throttles on, and flush_all() waits out */
+    #[init(<[InFlight; 2]>::default())]
+    io:             [InFlight; 2],
 
     /*
      * Its updates' tasks, run in its waits - data/moving_update.rs - whose
@@ -209,13 +211,6 @@ struct MovingShared {
     done:           Turns,
 }
 
-/* In flight: what ratelimit() throttles on, and flush_all() waits out */
-#[derive(Default)]
-pub struct IoCounts {
-    pub read:  InFlight,
-    pub write: InFlight,
-}
-
 /// Freed - once what's in flight is done - when it's dropped.
 pub struct MovingCtxt<'a>(MaybeRcuAlloc<Moving<'a>>);
 
@@ -233,7 +228,7 @@ pub struct MovingIo {
 
 #[derive(Clone, Copy)]
 struct IoCount {
-    write:   bool,
+    rw:      usize,
     sectors: u32,
 }
 
@@ -244,34 +239,20 @@ pub(crate) type BucketMoves = Gather<(), waiter::Sync>;
 /// A move's ref on its bucket's BucketMoves.
 pub(crate) type BucketMove = GatherRef<'static, (), waiter::Sync>;
 
-impl IoCount {
-    fn start(self, io: &IoCounts) {
-        self.of(io).start(self.sectors);
-    }
-
-    fn done(self, io: &IoCounts) {
-        self.of(io).done(self.sectors);
-    }
-
-    fn of(self, io: &IoCounts) -> &InFlight {
-        if self.write { &io.write } else { &io.read }
-    }
-}
-
 impl MovingIo {
     /// Its read or write done, still in flight in the context.
     pub fn end(&mut self) {
         if let Some(c) = self.counted.take() {
-            c.done(&self.ctxt.io);
+            self.ctxt.io[c.rw].done(c.sectors);
             self.ctxt.wake();
         }
     }
 
-    /// A read or write of @sectors, ending the one it was.
-    pub fn start(&mut self, write: bool, sectors: u32) {
+    /// A READ or WRITE, @rw, of @sectors, ending the one it was.
+    pub fn start(&mut self, rw: usize, sectors: u32) {
         self.end();
-        let c = IoCount { write, sectors };
-        c.start(&self.ctxt.io);
+        let c = IoCount { rw, sectors };
+        self.ctxt.io[c.rw].start(c.sectors);
         self.counted = Some(c);
     }
 }
@@ -286,7 +267,7 @@ impl MovingIo {
 impl Drop for MovingIo {
     fn drop(&mut self) {
         if let Some(c) = self.counted {
-            c.done(&self.ctxt.io);
+            self.ctxt.io[c.rw].done(c.sectors);
         }
         self.ctxt.wake();
     }
@@ -328,12 +309,12 @@ impl<'a> core::ops::Deref for MovingCtxt<'a> {
 }
 
 impl<'a> Moving<'a> {
-    /// A read or write of @sectors, in flight in this context until the
+    /// A READ or WRITE, @rw, of @sectors, in flight in this context until the
     /// MovingIo's dropped.
-    pub fn io_start(&self, write: bool, sectors: u32) -> MovingIo {
+    pub fn io_start(&self, rw: usize, sectors: u32) -> MovingIo {
         let ctxt = self.shared.in_flight.tryget().expect("a moving context's in_flight, stopped only by its drop");
         let mut io = MovingIo { ctxt, counted: None };
-        io.start(write, sectors);
+        io.start(rw, sectors);
         io
     }
 
@@ -361,7 +342,7 @@ impl<'a> Moving<'a> {
         self.daemon
     }
 
-    pub(crate) fn io(&self) -> &IoCounts {
+    fn io(&self) -> &[InFlight; 2] {
         &self.shared.io
     }
 
@@ -408,12 +389,12 @@ impl<'a> Moving<'a> {
 
         let limit = Limit::moves(fs);
         let io = self.io();
-        self.wait_until(|| (io.read.under(limit) && io.write.under(limit)).then_some(()));
+        self.wait_until(|| io.iter().all(|n| n.under(limit)).then_some(()));
         Ok(())
     }
 
     pub fn wait_for_io(&self) {
-        let w = &self.io().write;
+        let w = &self.io()[WRITE];
         let pending = w.sectors();
         self.wait_until(|| {
             let now = w.sectors();
@@ -426,7 +407,7 @@ impl<'a> Moving<'a> {
     pub fn flush_all(&self) {
         let io = self.io();
         self.wait_until(|| {
-            (io.read.ios() == 0 && io.write.ios() == 0 && self.updates_idle()).then_some(())
+            (io.iter().all(|n| n.ios() == 0) && self.updates_idle()).then_some(())
         });
         self.trans().unlock_long();
     }
@@ -479,7 +460,7 @@ impl Drop for MovingCtxt<'_> {
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         {
             let io = self.io();
-            for n in [&io.read, &io.write] {
+            for n in io {
                 assert!(n.sectors() == 0 && n.ios() == 0, "a moving context's IO still counted at exit");
             }
         }

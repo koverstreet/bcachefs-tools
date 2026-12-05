@@ -20,6 +20,7 @@
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::{BtreeIter, TransAttempt}};
 use crate::c;
 use crate::opts::InodeOpts;
+use crate::os::kernel::{READ, WRITE};
 use crate::errcode::{Errcode, BchError};
 use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
@@ -86,7 +87,7 @@ async fn run(mut u: Body<'_>, mut io: MovingIo, turn: Turn<'_>, done: Turn<'_>, 
 
     let size = u.index.k.as_ref().k().size;
     read_error_stats(&u, &read, saw_error, size);
-    io.start(true, size);
+    io.start(WRITE, size);
     drop(turn);
     // A device the extent's on is offline: reconcile retrying the move can't
     // read it till that device is back, so it's parked till then. Not an IO
@@ -141,7 +142,7 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
     let (turn, done) = moving.update_issue();
 
     let size = BkeySC::from(u.index.k.as_ref()).k.size;
-    let io = moving.io_start(false, size);
+    let io = moving.io_start(READ, size);
     let bucket = bucket.map(BucketMoves::get_pinned);
     let runq = Resume::run_queue(moving.runq());
 

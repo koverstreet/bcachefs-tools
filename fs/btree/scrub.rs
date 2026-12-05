@@ -8,6 +8,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{AnyVal, BkeySC};
 use crate::btree::bkey_buf::BtreeKeyBuf;
+use crate::os::kernel::READ;
 use crate::btree::cache::{btree_pos_to_text, Bounce};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
 use crate::btree::read::{BsetHolder, NodePtr};
@@ -246,7 +247,7 @@ pub fn btree_node_scrub(m: &Moving<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
     // the task's filesystem: going read-only waits for it
     let write = fs.writes.tryget().ok_or_else(|| fs.err(Errcode::erofs_no_writes_btree_node_scrub))?;
     let key = BtreeKeyBuf::new(btree, level, k);
-    let io = m.io_start(false, fs.btree_sectors());
+    let io = m.io_start(READ, fs.btree_sectors());
 
     Ok(spawn(write, |w| (&w.btree.read_complete_wq, w.tasks()),
              async move |w: &WriteRef| rewrite_if_bad(w, key, dev, io).await)?)

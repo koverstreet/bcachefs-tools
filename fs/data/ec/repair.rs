@@ -19,6 +19,7 @@ use crate::fs::{Dev, Fs};
 use crate::alloc::backpointers::BackpointerPos;
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, Watermark};
+use crate::os::kernel::WRITE;
 use crate::alloc::disk_groups::Target;
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey::prelude::*;
@@ -643,7 +644,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
 
     let v = i.new_stripe.stripe().v();
     let stripe_sectors = u32::from(v.sectors.get()) * u32::from(v.nr_blocks);
-    i.write = Some(ctxt.io_start(true, stripe_sectors));
+    i.write = Some(ctxt.io_start(WRITE, stripe_sectors));
     drop(i);
 
     set_pending(fs, b);
