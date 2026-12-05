@@ -344,16 +344,37 @@ impl<B: BioOwns> Bio<B> {
     }
 }
 
+impl<B: BioOwns> Bio<B> {
+    /// A bio for @opf, a value, of @vecs: its own, as @owns has them.
+    #[inline]
+    fn of_vecs(vecs: BioVecs<B>, owns: B, opf: u32) -> Self {
+        let mut bio = Bio {
+            bio:  BioHead(::pin_init::zeroed()),
+            data: BioData { vecs, at: VecsAt::Own },
+            rcu:  RcuMember::default(),
+            owns,
+        };
+        sys::init(&mut bio.bio.0, opf);
+        bio
+    }
+}
+
 impl Bio {
     /// A bio for @opf with no bvecs - a flush's: a value, nothing allocated.
     pub fn empty(opf: u32) -> Self {
-        let mut bio = Bio {
-            bio:  BioHead(::pin_init::zeroed()),
-            data: BioData { vecs: BioVecs::<Data>::new_in(BioAlloc::KMALLOC), at: VecsAt::Own },
-            rcu:  RcuMember::default(),
-            owns: Data,
-        };
-        sys::init(&mut bio.bio.0, opf);
+        Self::of_vecs(BioVecs::<Data>::new_in(BioAlloc::KMALLOC), Data, opf)
+    }
+}
+
+impl<B: BioOwns + Default> Bio<B> {
+    /// A bio for @opf with room for @nr_vecs bvecs, at most BIO_MAX_VECS, past
+    /// its inline few from @bvecs: a value, as empty()'s, its bvecs pushed after.
+    #[inline]
+    pub fn with_room(bvecs: &'static BvecMempool, nr_vecs: u16, opf: u32) -> Self {
+        let mut vecs = BioVecs::<B>::new_in(bvecs.alloc());
+        reserve_bvecs(&mut vecs, nr_vecs.into()).expect("bvecs from a pool, which waits for them");
+        let mut bio = Self::of_vecs(vecs, B::default(), opf);
+        bio.sync(0);
         bio
     }
 }
@@ -362,13 +383,7 @@ impl<'a> Bio<Cloned<'a>> {
     /// A bio for @opf of @range of bvecs no bio has - a buffer's: a clone, of
     /// no bio's head. A value, as empty()'s.
     pub fn of<V: Borrow<c::bio_vec>>(range: BioRange<'a, V>, opf: u32) -> Self {
-        let mut bio = Bio {
-            bio:  BioHead(::pin_init::zeroed()),
-            data: BioData { vecs: BioVecs::<Cloned<'a>>::new_in(BioAlloc::KMALLOC), at: VecsAt::Own },
-            rcu:  RcuMember::default(),
-            owns: Cloned(PhantomData),
-        };
-        sys::init(&mut bio.bio.0, opf);
+        let mut bio = Self::of_vecs(BioVecs::<Cloned<'a>>::new_in(BioAlloc::KMALLOC), Cloned(PhantomData), opf);
         bio.borrow_range(range);
         bio
     }

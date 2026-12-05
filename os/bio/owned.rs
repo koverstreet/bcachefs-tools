@@ -39,7 +39,7 @@ use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Wait
 use crate::c;
 use crate::data_structures::dst_vec::DstVec;
 use crate::os::blkdev::BlockDevice;
-use crate::util::alloc::{Frees, init_at, init_map_err, init_with, Alloc, AllocError, AllocGfp, AllocTag, Allocator,
+use crate::util::alloc::{Frees, init_at, Alloc, AllocError, AllocGfp, AllocTag, Allocator,
                          Kmalloc, WithAlloc};
 use crate::util::errno::Errno;
 use crate::util::late::LateInit;
@@ -85,7 +85,7 @@ impl BioInPlace {
         let mut b = Bio::of(range, self.opf);
         b.bio.0.bi_ioprio = src.0.bi_ioprio;
         clone_hints(&mut b.bio.0, &src.0);
-        init_map_err(init_with(move || b), |e| match e {})
+        Ok(b)
     }
 
     /// A Bio<B>, and what it owns made by @owns from the bio: its bvecs
