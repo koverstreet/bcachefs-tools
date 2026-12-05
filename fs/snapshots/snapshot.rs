@@ -709,10 +709,9 @@ impl FsSnapshots {
 
     /// An error if there's no such snapshot.
     pub fn is_leaf(&self, id: u32) -> Result<bool, BchError> {
-        match self.with_table(|t| t.entry(id).map(|s| s.children()[0])) {
-            Some(child) => Ok(child == 0),
-            None        => self.fs().throw(Errcode::invalid_snapshot_node),
-        }
+        let child = self.fs().require(self.with_table(|t| t.entry(id).map(|s| s.children()[0])),
+                                      Errcode::invalid_snapshot_node)?;
+        Ok(child == 0)
     }
 
     /// 0 if there's no such snapshot.

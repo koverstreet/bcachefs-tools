@@ -1601,10 +1601,10 @@ pub async fn write(op: &mut Op, mut wbio: WriteBio<'_>, of: WriteFor<'_>, at: Re
     // c->writes, held till it's done - a data update's holds its own
     let write_ref = match op.has(w::update) {
         true  => None,
-        false => match fs.writes.tryget() {
-            Some(r) => Some(r),
-            None    => return fail(op, Errcode::erofs_no_writes_data_write),
-        },
+        false => {
+            let Some(r) = fs.writes.tryget() else { return fail(op, Errcode::erofs_no_writes_data_write) };
+            Some(r)
+        }
     };
 
     fs.io_clock[WRITE].increment(sectors);

@@ -388,11 +388,7 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
         }
     };
 
-    let old = if matches!(mode, Mode::Reflink) {
-        k.arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied())
-    } else {
-        None
-    };
+    let old = k.arm::<Ptrs>().filter(|_| matches!(mode, Mode::Reflink)).and_then(|k| k.reconcile_opts(fs).copied());
     if let Some(old) = old {
         macro_rules! from_inode {
             ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { $(

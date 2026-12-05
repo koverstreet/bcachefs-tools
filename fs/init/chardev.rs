@@ -385,11 +385,8 @@ fn disk_get_idx(fs: &Fs, arg: IoctlDiskGetIdx) -> Result<i32, BchError> {
     }
 
     let rcu = read_lock();
-    let idx = fs.online_devs_rcu(&rcu).find(|ca| ca.dev.get() == dev).map(|ca| ca.dev_idx);
-    match idx {
-        Some(idx) => Ok(idx.into()),
-        None      => fs.throw(Errcode::ENOENT_dev_idx_not_found),
-    }
+    let idx = fs.online_devs_rcu(&rcu).find(|ca| ca.dev.get() == dev).map(|ca| ca.dev_idx.into());
+    fs.require(idx, Errcode::ENOENT_dev_idx_not_found)
 }
 
 fn query_btree_keys(fs: &Fs, arg: &mut IoctlQueryBtreeKeys) -> Result<(), BchError> {

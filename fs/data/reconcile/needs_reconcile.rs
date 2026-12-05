@@ -141,11 +141,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
         // both ways: a device that stops evacuating leaves the bit set on
         // stripes that no longer need anything (#929)
         let needs = r.need_rb() & rb_bit(o::data_replicas) != 0;
-        return Ok(if needs != (s.v().needs_reconcile() != 0) {
-            Some(NeedsReconcile { r, invalid_devs: 0 })
-        } else {
-            None
-        });
+        return Ok((needs != (s.v().needs_reconcile() != 0)).then_some(NeedsReconcile { r, invalid_devs: 0 }));
     }
 
     if unwritten || incompressible {

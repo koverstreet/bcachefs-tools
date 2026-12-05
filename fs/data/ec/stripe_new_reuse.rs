@@ -188,7 +188,7 @@ fn stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchErr
         })
     })?;
 
-    let Some(b) = found else { return fs.throw(Errcode::stripe_alloc_blocked) };
+    let b = fs.require(found, Errcode::stripe_alloc_blocked)?;
     init_new_stripe_from_old(s, b.live & !b.bad, b.live & b.bad, false);
     Ok(())
 }

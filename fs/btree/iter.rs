@@ -371,10 +371,7 @@ bitflags! {
 /// @k as a @K, its value in place, if it's one: ENOENT_bkey_type_mismatch if
 /// it isn't.
 fn bkey_arm<'k, K: ?Sized + SumRefinement<AnyVal>>(fs: &Fs, k: BkeySC<'k>) -> Result<BkeySC<'k, In<K, Validated>>, BchError> {
-    match k.arm::<K>() {
-        Some(k) => Ok(k),
-        None    => fs.throw(Errcode::ENOENT_bkey_type_mismatch),
-    }
+    fs.require(k.arm::<K>(), Errcode::ENOENT_bkey_type_mismatch)
 }
 
 /*

@@ -1099,13 +1099,13 @@ impl BtreeTrans<'_> {
             self.commit_extra_disk_res(t, disk_res, flags)?;
         }
 
-        let _write = if !has(flags, CommitFlags::NO_CHECK_RW) {
-            match fs.writes.tryget() {
-                Some(w) => Some(w),
-                None    => return paths.lend(|| self.commit_to_journal_replay(t, disk_res, flags)),
-            }
-        } else {
+        let _write = if has(flags, CommitFlags::NO_CHECK_RW) {
             None
+        } else {
+            let Some(w) = fs.writes.tryget() else {
+                return paths.lend(|| self.commit_to_journal_replay(t, disk_res, flags));
+            };
+            Some(w)
         };
 
         ebug_assert!(!fs.flags.get(FsFlag::clean_shutdown));

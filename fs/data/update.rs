@@ -731,10 +731,9 @@ impl DataUpdate {
                     // @t's transaction is the mover's own here. Wait for the
                     // locks, or until nothing we have in flight could release
                     // them - then block for them with the transaction unlocked
-                    let locked = moving.wait_until(|| match nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy) {
-                        Some(l) => Some(Some(l)),
-                        None => moving.updates_idle().then_some(None),
-                    });
+                    let locked = moving.wait_until(|| nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy)
+                        .map(Some)
+                        .or_else(|| moving.updates_idle().then_some(None)));
                     locked.unwrap_or_else(|| {
                         t.unlock();
                         nocow_locking::bkey_lock(fs, Some(t), k, devs, NocowKind::Copy)
