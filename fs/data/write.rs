@@ -811,8 +811,7 @@ nest! {
             nr_replicas:     u4,
             watermark:       u3,
             incompressible:  u1,
-            stripe_waited:   u1,
-            __pad:           u11,
+            __pad:           u12,
         },
 
         pub devs_have: DevsList,
