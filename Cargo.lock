@@ -671,7 +671,7 @@ dependencies = [
 [[package]]
 name = "g2gen"
 version = "1.2.2"
-source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#822e816429736c209a24f6b376c2672f4625a671"
+source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#68ffe39fb3b7604ff56c3128d81f7adad3ae58b5"
 dependencies = [
  "g2poly",
  "proc-macro2",
@@ -682,7 +682,7 @@ dependencies = [
 [[package]]
 name = "g2p"
 version = "1.2.2"
-source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#822e816429736c209a24f6b376c2672f4625a671"
+source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#68ffe39fb3b7604ff56c3128d81f7adad3ae58b5"
 dependencies = [
  "g2gen",
  "g2p-kernels",
@@ -692,12 +692,12 @@ dependencies = [
 [[package]]
 name = "g2p-kernels"
 version = "0.1.0"
-source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#822e816429736c209a24f6b376c2672f4625a671"
+source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#68ffe39fb3b7604ff56c3128d81f7adad3ae58b5"
 
 [[package]]
 name = "g2poly"
 version = "1.2.2"
-source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#822e816429736c209a24f6b376c2672f4625a671"
+source = "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#68ffe39fb3b7604ff56c3128d81f7adad3ae58b5"
 
 [[package]]
 name = "getrandom"
