@@ -210,6 +210,18 @@ pub trait Resumable {
     {
         Resumed { inner: self, target: Resume::queue(q), cpu: Some(cpu), recorded: None, _pin: PhantomPinned }
     }
+
+    /// Polled from a function that isn't inlined. An awaited future is
+    /// normally inlined into its awaiter's poll, so its locals make that frame
+    /// bigger on every poll, even polls that never reach it. Use this for an
+    /// await on an uncommon path, and box the future first to keep its state
+    /// out of the awaiter's future as well.
+    fn outlined(self) -> Outlined<Self>
+    where
+        Self: Sized,
+    {
+        Outlined { inner: self }
+    }
 }
 
 impl<F: Future> Resumable for F {
@@ -281,6 +293,23 @@ impl<A> PinnedDrop for Resumed<'_, A> {
                 target.set(recorded.prev);
             }
         }
+    }
+}
+
+#[must_use = "a future does nothing unless awaited"]
+#[pin_data]
+pub struct Outlined<A> {
+    #[pin]
+    inner: A,
+}
+
+impl<A: Resumable> Future for Outlined<A> {
+    type Output = A::Output;
+
+    // not inlined: that's the point
+    #[inline(never)]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<A::Output> {
+        self.project().inner.poll_resume(cx)
     }
 }
 

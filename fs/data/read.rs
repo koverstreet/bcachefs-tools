@@ -111,7 +111,7 @@ use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
 use crate::util::rcu::{read_lock, Detach, DropAnytime, DropAtomic, RcuHead, RcuMember};
 use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
-use crate::util::task::{exclusive_size, requeue, waiter, Join, MakeTask, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
+use crate::util::task::{exclusive_size, requeue, waiter, MakeTask, Outlined, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
 use crate::os::workqueue::Queue;
 use crate::util::{Nsecs, Printbuf, ToText};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -1594,23 +1594,6 @@ fn trace_fragment(fs: &Fs, orig: &Rbio, rb: &Rbio, plan: &Plan, bounced: bool, k
     fs.io_clock[READ].increment(sectors);
 }
 
-/// @f's read of its stripe, its own task joined: in a box, made when it's
-/// awaited, so that a fragment's future isn't the size of one.
-#[in_place(EcReadFut)]
-async fn ec_read<'f, 'r: 'f + 'h, 'h: 'f>(f: &'f mut Fragment<'r, 'h>, fs: &'f Fs, msg: &'f mut Printbuf,
-                             target: Resume<'f>) -> Result<(), BchError>
-{
-    let waiter = waiter::Async::current().await;
-    let (bio, p) = (f.kind.bio_mut(), &f.plan);
-    let mut join = Join::new();
-    let wait = {
-        let _noio = MemallocFlags::noio();
-        join.spawn(Queue::system_dfl(), fs.tasks(),
-                   move || ec::io::read_extent(fs, p.data_btree, p.data_pos, bio, &p.pick, p.flags, msg), waiter)
-    }.map_err(|_| fs.err(err::ENOMEM_ec_read_extent))?;
-    wait.resume_on(target).await.expect("a joined task's output, handed back")
-}
-
 /// A retry, its state and its future together in an element of the
 /// filesystem's retry pool: a fragment's future holds neither. Its
 /// failures stay in it: what they come to is what the awaiter gets.
@@ -1645,14 +1628,16 @@ fn device_read_done(f: &Fragment<'_, '_>, submit_time: u64, status: Result<(), B
 async fn fragment_io(f: &mut Fragment<'_, '_>, target: Resume<'_>, ec_msg: Option<&mut Printbuf>) -> Result<(), BchError>
 {
     let fs = f.fs;
-    if f.plan.pick.do_ec_reconstruct {
+    let ret = if f.plan.pick.do_ec_reconstruct {
         let msg = ec_msg.expect("a reconstruct, in a retry");
-        let f = &mut *f;
+        let (bio, p) = (f.kind.bio_mut(), &f.plan);
+        // boxed: a fragment's future isn't the size of a stripe read's
         let ec = {
             let _noio = MemallocFlags::noio();
-            Box::init_in(init_with(move || ec_read(f, fs, msg, target)), Global)
+            Box::init_in(init_with(move || ec::io::read_extent(fs, p.data_btree, p.data_pos, bio,
+                                                               &p.pick, p.flags, msg)), Global)
         }.map_err(|_| fs.err(err::ENOMEM_ec_read_extent))?;
-        Box::into_pin(ec).await?;
+        Box::into_pin(ec).outlined().await
     } else {
         let submit_time = device_read_start(f)?;
         let status = if fs.opts().no_data_io.get() != 0 {
@@ -1660,12 +1645,12 @@ async fn fragment_io(f: &mut Fragment<'_, '_>, target: Resume<'_>, ec_msg: Optio
         } else {
             f.submit_read(waiter::Async::current().await).resume_on(Resume::INLINE).await
         };
-        let ret = device_read_done(f, submit_time, status);
-        if !matches!(target.get(), ResumeAt::Inline) {
-            requeue(target).await;
-        }
-        ret?;
+        device_read_done(f, submit_time, status)
+    };
+    if !matches!(target.get(), ResumeAt::Inline) {
+        requeue(target).await;
     }
+    ret?;
     fragment_read_done(f)
 }
 
@@ -1890,7 +1875,7 @@ async fn retry(fs: &Fs, read: &Rbio, s: &RetryState<'_>, failures: &mut FailureS
     ret
 }
 
-type RetryBox<'a> = Pin<Box<RetryOwnedFut<'a>, &'static RetryPool>>;
+type RetryBox<'a> = Outlined<Pin<Box<RetryOwnedFut<'a>, &'static RetryPool>>>;
 
 // Out of line, @f ended in it: its RetryState is in this frame, not its
 // caller's
@@ -1908,7 +1893,7 @@ fn retry_boxed<'a>(f: Fragment<'a, '_>, ret: Result<(), BchError>, at: Locate<'a
     let _noio = MemallocFlags::noio();
     let b = Box::init_in(init_with(move || retry_owned(fs, read, s, at)), &*RETRIES)
         .expect("a retry's slot, outside NORECLAIM");
-    Box::into_pin(b)
+    Box::into_pin(b).outlined()
 }
 
 /// What's the filesystem's given back before it returns what it read: once
