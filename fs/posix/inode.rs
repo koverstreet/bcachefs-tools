@@ -578,6 +578,35 @@ pub fn peek_snapshot<'a>(
     __peek_snapshot(t, iter, inum, snapshot, flags, None)
 }
 
+/// peek(), into @out: an inode its caller has room for, as namei's do.
+pub fn peek_into<'a>(
+    t:     &TransAttempt<'a, '_>,
+    iter:  &mut BtreeIter<'a>,
+    inum:  SubvolInum,
+    flags: BtreeIterFlags,
+    out:   &mut InodeUnpacked,
+) -> Result<(), BchError> {
+    let found = peek(t, iter, inum, flags);
+    found.as_ref()?; // not found?, which copies it: rust-lang/rust#42047
+    *out = found.unwrap();
+    Ok(())
+}
+
+/// peek_snapshot(), into @out.
+pub fn peek_snapshot_into<'a>(
+    t:        &TransAttempt<'a, '_>,
+    iter:     &mut BtreeIter<'a>,
+    inum:     SubvolInum,
+    snapshot: u32,
+    flags:    BtreeIterFlags,
+    out:      &mut InodeUnpacked,
+) -> Result<(), BchError> {
+    let found = peek_snapshot(t, iter, inum, snapshot, flags);
+    found.as_ref()?; // not found?, which copies it: rust-lang/rust#42047
+    *out = found.unwrap();
+    Ok(())
+}
+
 /// Inode @inum as seen in @snapshot: ENOENT_inode if there's no inode there.
 /// In the caller's transaction attempt.
 pub fn find_by_inum_snapshot(

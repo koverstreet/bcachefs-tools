@@ -134,7 +134,7 @@ pub fn create_trans(
     let mut dir_snapshot = new_subvol.snapshot();
     let mut child_snapshot = dir_snapshot;
 
-    *dir_u = inode::peek_snapshot(t, &mut dir_iter, dir, dir_snapshot, BtreeIterFlags::INTENT)?;
+    inode::peek_snapshot_into(t, &mut dir_iter, dir, dir_snapshot, BtreeIterFlags::INTENT, dir_u)?;
 
     if !flags.contains(CreateFlags::SNAPSHOT) {
         // Normal create path - allocate a new inode:
@@ -164,7 +164,7 @@ pub fn create_trans(
             snapshot_src.inum = s.inode.get();
         }
 
-        *new_inode = inode::peek(t, &mut inode_iter, snapshot_src, BtreeIterFlags::INTENT)?;
+        inode::peek_into(t, &mut inode_iter, snapshot_src, BtreeIterFlags::INTENT, new_inode)?;
 
         // Not a subvolume root?
         if new_inode.bi_subvol as u64 != snapshot_src.subvol {
@@ -282,12 +282,12 @@ pub fn link_trans(
         return fs.throw(Errcode::EXDEV_link_cross_subvol);
     }
 
-    *inode_u = inode::peek(t, &mut inode_iter, inum, BtreeIterFlags::INTENT)?;
+    inode::peek_into(t, &mut inode_iter, inum, BtreeIterFlags::INTENT, inode_u)?;
 
     inode_u.bi_ctime = now;
     inode::nlink_inc(t, inode_u)?;
 
-    *dir_u = inode::peek(t, &mut dir_iter, dir, BtreeIterFlags::INTENT)?;
+    inode::peek_into(t, &mut dir_iter, dir, BtreeIterFlags::INTENT, dir_u)?;
 
     if reinherit_attrs(inode_u, dir_u) {
         return fs.throw(Errcode::EXDEV_link_reinherit_attrs);
@@ -358,7 +358,7 @@ pub fn unlink_trans(
         subvolume::get_snapshot(t, dir.subvol as u32)?
     };
 
-    *dir_u = inode::peek_snapshot(t, &mut dir_iter, dir, snapshot, BtreeIterFlags::INTENT)?;
+    inode::peek_snapshot_into(t, &mut dir_iter, dir, snapshot, BtreeIterFlags::INTENT, dir_u)?;
 
     let dir_hash = str_hash::hash_info_init(fs, dir_u)?;
 
@@ -369,7 +369,7 @@ pub fn unlink_trans(
         report_bad_unlink(t, inode, inum, name)?;
     }
 
-    *inode_u = inode::peek(t, &mut inode_iter, inum, BtreeIterFlags::INTENT)?;
+    inode::peek_into(t, &mut inode_iter, inum, BtreeIterFlags::INTENT, inode_u)?;
 
     if !deleting_subvol && inode_u.is_dir() {
         dirent::empty_dir_trans(t, inum)?;
@@ -472,13 +472,13 @@ pub fn rename_trans(
     *src_opt_change = InodeOptChange::new();
     *dst_opt_change = InodeOptChange::new();
 
-    *src_dir_u = inode::peek(t, &mut src_dir_iter, src_dir, BtreeIterFlags::INTENT)?;
+    inode::peek_into(t, &mut src_dir_iter, src_dir, BtreeIterFlags::INTENT, src_dir_u)?;
 
     let src_hash = str_hash::hash_info_init(fs, src_dir_u)?;
 
     let dst_dir_hash;
     let dst_hash = if !same_dir {
-        *dst_dir_u = inode::peek(t, &mut dst_dir_iter, dst_dir, BtreeIterFlags::INTENT)?;
+        inode::peek_into(t, &mut dst_dir_iter, dst_dir, BtreeIterFlags::INTENT, dst_dir_u)?;
 
         dst_dir_hash = str_hash::hash_info_init(fs, dst_dir_u)?;
         &dst_dir_hash
@@ -489,12 +489,12 @@ pub fn rename_trans(
     let r = dirent::rename(t, src_dir, &src_hash, dst_dir, dst_hash, src_name, dst_name, mode)?;
     let (src_inum, dst_inum) = (r.src_inum, r.dst_inum);
 
-    *src_inode_u = inode::peek(t, &mut src_inode_iter, src_inum, BtreeIterFlags::INTENT)?;
+    inode::peek_into(t, &mut src_inode_iter, src_inum, BtreeIterFlags::INTENT, src_inode_u)?;
     let src_old_r = inode::reconcile_opts_get(fs, src_inode_u);
 
     let mut dst_old_r = ExtentReconcile::default();
     if dst_inum.inum != 0 {
-        *dst_inode_u = inode::peek(t, &mut dst_inode_iter, dst_inum, BtreeIterFlags::INTENT)?;
+        inode::peek_into(t, &mut dst_inode_iter, dst_inum, BtreeIterFlags::INTENT, dst_inode_u)?;
         dst_old_r = inode::reconcile_opts_get(fs, dst_inode_u);
     }
 
@@ -1117,14 +1117,15 @@ fn propagate_has_case_insensitive(t: &TransAttempt<'_, '_>, mut inum: SubvolInum
 {
     loop {
         let mut iter = BtreeIter::uninit(t.trans());
-        let mut inode = inode::peek(t, &mut iter, inum, BtreeIterFlags::empty())?;
+        let mut found = inode::peek(t, &mut iter, inum, BtreeIterFlags::empty());
+        let inode = found.as_mut()?; // not found?, which copies it: rust-lang/rust#42047
 
         if inode.flag(InodeFlags::has_case_insensitive) {
             break;
         }
 
         inode.set_flag(InodeFlags::has_case_insensitive, true);
-        inode::write(t, &mut iter, &mut inode)?;
+        inode::write(t, &mut iter, inode)?;
 
         if subvol_inum_eq(inum, SubvolInum::ROOT) {
             break;
@@ -1209,7 +1210,9 @@ pub fn check_inode_has_case_insensitive(
             snapshot = subvolume::get_snapshot(t, dir.bi_parent_subvol)?;
         }
 
-        dir = inode::find_by_inum_snapshot(t, dir.bi_dir, snapshot, BtreeIterFlags::empty())?;
+        let found = inode::find_by_inum_snapshot(t, dir.bi_dir, snapshot, BtreeIterFlags::empty());
+        found.as_ref()?; // not found?, which copies it: rust-lang/rust#42047
+        dir = found.unwrap();
 
         if !dir.flag(InodeFlags::has_case_insensitive) {
             let mut buf = Printbuf::new();

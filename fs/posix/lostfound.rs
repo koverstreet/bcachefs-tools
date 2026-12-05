@@ -152,13 +152,14 @@ fn restore_lostfound(
 
     // Normally still visible here; if the directory was deleted rather than
     // unlinked, only in the root snapshot
-    let mut lostfound = fs.log().err_msg(
+    let mut r = fs.log().err_msg(
         match inode::find_by_inum_snapshot(t, inum, snapshot, BtreeIterFlags::empty()) {
             Err(e) if e.matches(c::ENOENT) =>
                 inode::find_by_inum_snapshot(t, inum, root_snapshot, BtreeIterFlags::empty()),
-            r => r,
+            found => found,
         },
-        message!("looking up lost+found inode {inum} in snapshot {snapshot} or {root_snapshot}"))?;
+        message!("looking up lost+found inode {inum} in snapshot {snapshot} or {root_snapshot}"));
+    let lostfound = r.as_mut()?; // not r?, which copies it: rust-lang/rust#42047
 
     let mut msg = fs.log().msg().notice();
     write!(msg, "restoring ");
@@ -172,8 +173,8 @@ fn restore_lostfound(
     create_lostfound_dirent(t, &mut msg, root_inum, root_inode, snapshot, inum,
                             &mut lostfound.bi_dir_offset)?;
 
-    inode::fsck_write(t, &mut lostfound)?;
-    Ok(lostfound)
+    inode::fsck_write(t, lostfound)?;
+    r
 }
 
 /// Written at @snapshot, not where the version it reads lives: that would give
@@ -181,11 +182,11 @@ fn restore_lostfound(
 fn lostfound_dir_link(t: &TransAttempt<'_, '_>, dir_inum: u64, snapshot: u32)
     -> Result<(), BchError>
 {
-    let mut dir = inode::find_by_inum_snapshot(t, dir_inum, snapshot,
-                                               BtreeIterFlags::empty())?;
-    inode::nlink_add(t, &mut dir, 1)?;
+    let mut r = inode::find_by_inum_snapshot(t, dir_inum, snapshot, BtreeIterFlags::empty());
+    let dir = r.as_mut()?; // not r?, which copies it: rust-lang/rust#42047
+    inode::nlink_add(t, dir, 1)?;
     dir.bi_snapshot = snapshot;
-    inode::fsck_write(t, &mut dir)
+    inode::fsck_write(t, dir)
 }
 
 /// @snapshot has no lost+found: the tree has none, or it was deleted here.
@@ -247,18 +248,19 @@ fn lookup_lostfound(t: &TransAttempt<'_, '_>, snapshot: u32)
 
     // The subvolume key's snapshot says whether the root inode is missing or
     // we're looking in the wrong place
-    let mut root_inode = fs.log().err_msg(
+    let mut r = fs.log().err_msg(
         inode::find_by_inum_snapshot(t, root_inum.inum, snapshot, BtreeIterFlags::empty()),
         message!("looking up root inode {} in snapshot {snapshot}, from\n  {}",
-        root_inum.inum, (&subvol).to_text(fs)))?;
+        root_inum.inum, (&subvol).to_text(fs)));
+    let root_inode = r.as_mut()?; // not r?, which copies it: rust-lang/rust#42047
 
-    let root_hash = str_hash::hash_info_init(fs, &root_inode)?;
+    let root_hash = str_hash::hash_info_init(fs, root_inode)?;
 
     let Some(inum) = fs.log().err_msg(lostfound_dirent(t, &root_hash, root_inum, snapshot),
                                       message!("looking up lost+found"))? else {
         // Commits, so this returns a restart
         return fs.log().err_msg(create_or_restore_lostfound(t, tree, snapshot, root_inum,
-                                                            &mut root_inode, &root_hash),
+                                                            root_inode, &root_hash),
                                 message!("getting lost+found for snapshot {snapshot}"));
     };
 

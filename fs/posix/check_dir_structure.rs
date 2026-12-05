@@ -84,15 +84,16 @@ fn remove_backpointer(
 fn reattach_subvol(t: &TransAttempt<'_, '_>, root: SubvolInum) -> Result<(), BchError> {
     let fs = t.fs();
 
-    let mut inode = inode::find_by_inum_trans(t, root, here!())?;
+    let mut r = inode::find_by_inum_trans(t, root, here!());
+    let inode = r.as_mut()?; // not r?, which copies it: rust-lang/rust#42047
 
-    let ret = remove_backpointer(t, &mut inode);
+    let ret = remove_backpointer(t, inode);
     if !matches!(&ret, Err(e) if e.matches(c::ENOENT)) {
         fs.log().err_msg(ret, message!("removing dirent"))?;
     }
     ret?;
 
-    fs.log().err_msg(lostfound::reattach_inode(t, &mut inode),
+    fs.log().err_msg(lostfound::reattach_inode(t, inode),
                      message!("reattaching inode {}", inode.bi_inum))
 }
 
@@ -134,7 +135,7 @@ fn check_subvol_path(t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchE
 
         let root = SubvolInum { subvol: s.k.p.offset, inum: sv.inode.get() };
 
-        inode::find_by_inum_trans(t, root, here!())?;
+        inode::find_by_inum_trans(t, root, here!()).as_ref()?; // not ?: rust-lang/rust#42047
 
         let parent = sv.fs_path_parent.get();
         let inode_pos = spos(0, sv.inode.get(), sv.snapshot.get());
