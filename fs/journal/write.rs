@@ -98,14 +98,6 @@ impl JsetBuf {
         cast_plain_mut(self.bytes_mut()).expect("a journal buffer, a jset's header at its start")
     }
 
-    /// The header, to write, while the body may be another's.
-    ///
-    /// # Safety
-    /// j->lock is held, and nothing else refers to the header.
-    unsafe fn header_mut(&self) -> &mut Head<Jset> {
-        unsafe { &mut *self.as_ptr() }
-    }
-
     /// Where the body's first @u64s are, the entries, without the header: for
     /// the write buffer's flush, which has them by buf_lock.
     pub(crate) fn entries_ptr(&self, u64s: usize) -> NonNull<[u8]> {
@@ -165,9 +157,12 @@ impl BufJset {
         g.get_mut_of(&self.0).take().expect("a journal write's buffer, in its buf")
     }
 
+    /// The header, to write, while the body may be another's.
     pub fn header<'g>(&'g self, g: &'g mut JournalGuard<'_>) -> &'g mut Head<Jset> {
         let data = (*g).get_of(&self.0).as_ref().expect("an open journal entry's buffer");
-        unsafe { data.header_mut() }
+        // SAFETY: j->lock, held by @g for as long as it's borrowed, is the
+        // header's: nothing else refers to it
+        unsafe { &mut *data.as_ptr() }
     }
 
     pub fn size(&self, g: &JournalGuard<'_>) -> u32 {
