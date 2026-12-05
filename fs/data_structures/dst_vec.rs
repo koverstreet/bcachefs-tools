@@ -4,15 +4,16 @@
 //! capacity the count, owned by a ThinBox - so it's a single pointer, its low
 //! bit clear: InlineVec tags it. Its allocator is kept before its buffer, so
 //! one with state - a bio's BioAlloc - is what it grows from and frees to.
+//! What any vector does is Vector's (vector.rs): this is its buffer.
 
 use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit};
-use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::Release};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_array::DstArray;
+use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{Alloc, AllocError, Global};
 use crate::util::thin::ThinBox;
 use crate::util::vstructs::{FlexArray, SelfSized};
@@ -22,11 +23,15 @@ pub struct DstVecHead<L> {
     len: L,
 }
 
-type Buf<T, L> = DstArray<DstVecHead<L>, MaybeUninit<T>, L>;
+type Elems<T, L> = DstArray<DstVecHead<L>, MaybeUninit<T>, L>;
 
+pub type DstVec<T, L = u32, A = Global> = Vector<ThinBuf<T, L, A>>;
+
+/// A DstVec's buffer: the allocation, which the ThinBox frees - the
+/// elements are dropped by then, Vector's drop having cleared them.
 #[repr(transparent)]
-pub struct DstVec<T, L: LenUint = u32, A: Alloc + Copy = Global> {
-    buf: ThinBox<Buf<T, L>, A>,
+pub struct ThinBuf<T, L: LenUint = u32, A: Alloc + Copy = Global> {
+    buf: ThinBox<Elems<T, L>, A>,
     _t:  PhantomData<T>,
 }
 
@@ -39,7 +44,7 @@ impl<T, L: LenUint> DstVec<T, L> {
     /// type is a bug.
     pub fn with_capacity_nofail(cap: usize) -> Self {
         assert!(cap <= L::MAX, "a DstVec of {cap}, past its length type");
-        Self { buf: Buf::<T, L>::alloc_nofail(cap, DstVecHead { len: L::ZERO }), _t: PhantomData }
+        Vector(ThinBuf { buf: Elems::<T, L>::alloc_nofail(cap, DstVecHead { len: L::ZERO }), _t: PhantomData })
     }
 }
 
@@ -50,59 +55,19 @@ impl<T, L: LenUint, A: Alloc + Copy> DstVec<T, L, A> {
         if cap > L::MAX {
             return Err(AllocError);
         }
-        Ok(Self { buf: Buf::<T, L>::alloc_in(cap, DstVecHead { len: L::ZERO }, &alloc)?, _t: PhantomData })
+        Ok(Vector(ThinBuf { buf: Elems::<T, L>::alloc_in(cap, DstVecHead { len: L::ZERO }, &alloc)?, _t: PhantomData }))
     }
 
     /// What one with room for @cap is allocated as, its allocator before it:
     /// a mempool's element, for a pool of them.
     pub fn alloc_size(cap: usize) -> usize {
-        Buf::<T, L>::layout::<A>(cap).expect("a DstVec's layout").0.size()
-    }
-
-    pub fn len(&self) -> usize {
-        self.buf.head().len.to_usize()
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.buf.nr()
-    }
-
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        self.buf.elems.as_mut_ptr().cast()
-    }
-
-    /// # Safety
-    /// The first @len are initialized, and @len is within its capacity.
-    pub unsafe fn set_len(&mut self, len: usize) {
-        self.buf.head_mut().len = L::from_usize(len);
-    }
-
-    /// Room for @additional more: if there isn't, a new allocation at least
-    /// twice the size, from its allocator; what it's grown out of freed as its
-    /// elements say.
-    pub fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        let len = self.len();
-        let want = len.checked_add(additional).ok_or(AllocError)?;
-        if want <= self.capacity() {
-            return Ok(());
-        }
-        if want > L::MAX {
-            return Err(AllocError);
-        }
-
-        let cap = want.max(self.capacity().saturating_mul(2)).min(L::MAX);
-        let a = *ThinBox::allocator(&self.buf);
-        let new = unsafe { Buf::<T, L>::realloc_in(&self.buf, len, cap, DstVecHead { len: L::from_usize(len) }, &a)? };
-        // by a release: an RCU reader that sees @new sees what was copied
-        let word = unsafe { AtomicPtr::from_ptr((&raw mut self.buf).cast::<*mut ()>()) };
-        let old = word.swap(ThinBox::into_raw(new).as_ptr(), Release);
-        drop(unsafe { ThinBox::<Buf<T, L>, A>::from_raw(NonNull::new_unchecked(old)) });
-        Ok(())
+        Elems::<T, L>::layout::<A>(cap).expect("a DstVec's layout").0.size()
     }
 
     /// Its buffer, owned by the caller, as a word: from_raw()'s to take back.
     pub(crate) fn into_raw(self) -> NonNull<()> {
-        ThinBox::as_ptr(&ManuallyDrop::new(self).buf)
+        let v = ManuallyDrop::new(self);
+        ThinBox::as_ptr(&v.0.buf)
     }
 
     /// The elements of the buffer at @p, as an RCU reader sees them, their
@@ -112,7 +77,7 @@ impl<T, L: LenUint, A: Alloc + Copy> DstVec<T, L, A> {
     /// As InlineVec::read_rcu()'s, @p a DstVec's into_raw().
     pub(crate) unsafe fn read_rcu<'a>(p: *mut ()) -> &'a [T] {
         unsafe {
-            let buf = Buf::<T, L>::from_thin(p);
+            let buf = Elems::<T, L>::from_thin(p);
             let len = ptr::read_volatile(&raw const (*p.cast::<DstVecHead<L>>()).len).to_usize();
             slice::from_raw_parts((&raw const (*buf).elems).cast::<T>(), len)
         }
@@ -127,34 +92,54 @@ impl<T, L: LenUint, A: Alloc + Copy> DstVec<T, L, A> {
         }
         Ok(())
     }
-
-    pub fn clear(&mut self) {
-        let elems: *mut [T] = &mut **self;
-        unsafe {
-            self.set_len(0);
-            ptr::drop_in_place(elems);
-        }
-    }
 }
 
-impl<T, L: LenUint, A: Alloc + Copy> Drop for DstVec<T, L, A> {
-    fn drop(&mut self) {
-        self.clear();
+// SAFETY: its buffer is nr() slots, the first len initialized
+unsafe impl<T, L: LenUint, A: Alloc + Copy> Buf for ThinBuf<T, L, A> {
+    type Elem = T;
+    type Error = AllocError;
+
+    fn len(&self) -> usize {
+        self.buf.head().len.to_usize()
     }
-}
 
-impl<T, L: LenUint, A: Alloc + Copy> Deref for DstVec<T, L, A> {
-    type Target = [T];
-
-    fn deref(&self) -> &[T] {
-        unsafe { slice::from_raw_parts(self.buf.elems.as_ptr().cast(), self.len()) }
+    unsafe fn set_len(&mut self, len: usize) {
+        self.buf.head_mut().len = L::from_usize(len);
     }
-}
 
-impl<T, L: LenUint, A: Alloc + Copy> DerefMut for DstVec<T, L, A> {
-    fn deref_mut(&mut self) -> &mut [T] {
+    fn capacity(&self) -> usize {
+        self.buf.nr()
+    }
+
+    fn as_ptr(&self) -> *const T {
+        self.buf.elems.as_ptr().cast()
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut T {
+        self.buf.elems.as_mut_ptr().cast()
+    }
+
+    /// Room for @additional more: if there isn't, a new allocation at least
+    /// twice the size, from its allocator; what it's grown out of freed as its
+    /// elements say.
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
         let len = self.len();
-        unsafe { slice::from_raw_parts_mut(self.as_mut_ptr(), len) }
+        let want = len.checked_add(additional).ok_or(AllocError)?;
+        if want <= self.capacity() {
+            return Ok(());
+        }
+        if want > L::MAX {
+            return Err(AllocError);
+        }
+
+        let cap = want.max(self.capacity().saturating_mul(2)).min(L::MAX);
+        let a = *ThinBox::allocator(&self.buf);
+        let new = unsafe { Elems::<T, L>::realloc_in(&self.buf, len, cap, DstVecHead { len: L::from_usize(len) }, &a)? };
+        // by a release: an RCU reader that sees @new sees what was copied
+        let word = unsafe { AtomicPtr::from_ptr((&raw mut self.buf).cast::<*mut ()>()) };
+        let old = word.swap(ThinBox::into_raw(new).as_ptr(), Release);
+        drop(unsafe { ThinBox::<Elems<T, L>, A>::from_raw(NonNull::new_unchecked(old)) });
+        Ok(())
     }
 }
 
@@ -204,7 +189,7 @@ mod tests {
     fn freed_by_what_it_was_given() {
         let freed = core::cell::Cell::new(None);
         let v = DstVec::<u64, u16, _>::with_capacity_in(2, Rounding(&freed)).unwrap();
-        assert_eq!(v.capacity(), (256 - size_of::<Rounding>() - Buf::<u64, u16>::TAIL) / 8,
+        assert_eq!(v.capacity(), (256 - size_of::<Rounding>() - Elems::<u64, u16>::TAIL) / 8,
                    "its room is what the allocator gave, past the allocator kept before it");
         drop(v);
         assert_eq!(freed.get(), Some(256), "freed as the size it was given, not asked for");

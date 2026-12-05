@@ -15,7 +15,8 @@
 //!
 //! Its elements are a slice, Deref'd: the slice's methods - iteration,
 //! indexing, sort_unstable - are its. Growing it is reserve(), push() and
-//! insert(), each fallible as the allocation under it is.
+//! insert(), each fallible as the allocation under it is. What any vector
+//! does is Vector's (vector.rs): this is its buffer.
 //!
 //! RCU readers may read it - read_rcu() - while its writer, its lock's holder,
 //! changes it. A spill or a grow writes only the first word, with a release,
@@ -24,21 +25,25 @@
 //! period on if they aren't FreeAnytime.
 
 use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
-use core::ops::{Deref, DerefMut};
 use core::ptr;
 use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_vec::DstVec;
 use crate::data_structures::dst_room::{Storage, VecStorage};
+use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu;
 use crate::util::vstructs::Plain;
 use pin_init::{zeroed, Zeroable};
 
+pub type InlineVec<T, const N: usize, L = u32, A = Global> = Vector<InlineBuf<T, N, L, A>>;
+
+/// An InlineVec's buffer: inline, or a DstVec, which its drop frees - the
+/// elements are dropped by then, Vector's drop having cleared them.
 #[repr(C)]
-pub struct InlineVec<T, const N: usize, L: LenUint = u32, A: Alloc + Copy = Global> {
+pub struct InlineBuf<T, const N: usize, L: LenUint = u32, A: Alloc + Copy = Global> {
     repr:  Repr<T, N, L, A>,
     alloc: A,
 }
@@ -57,63 +62,20 @@ struct Inline<T, const N: usize, L: LenUint> {
     elems: [MaybeUninit<T>; N],
 }
 
-unsafe impl<T: Send, const N: usize, L: LenUint, A: Alloc + Copy + Send> Send for InlineVec<T, N, L, A> {}
-unsafe impl<T: Sync, const N: usize, L: LenUint, A: Alloc + Copy + Sync> Sync for InlineVec<T, N, L, A> {}
+unsafe impl<T: Send, const N: usize, L: LenUint, A: Alloc + Copy + Send> Send for InlineBuf<T, N, L, A> {}
+unsafe impl<T: Sync, const N: usize, L: LenUint, A: Alloc + Copy + Sync> Sync for InlineBuf<T, N, L, A> {}
 
-impl<T, const N: usize, L: LenUint> InlineVec<T, N, L> {
-    pub const fn new() -> Self {
-        Self::new_in(Global)
-    }
-
-    /// new(), its inline room zeroes: so what an RCU reader may see before
-    /// it's pushed - a length is published before the element it counts - is
-    /// an element.
-    pub const fn new_zeroed() -> Self
-    where
-        T: Zeroable,
-    {
-        const { assert!(N <= L::MAX >> 1, "InlineVec: its inline capacity doesn't fit its length type") };
-
-        let inline = Inline { pad: L::WORD_PAD, tag: L::ONE, elems: [const { MaybeUninit::zeroed() }; N] };
-        Self { repr: Repr { inline: ManuallyDrop::new(inline) }, alloc: Global }
-    }
-}
-
-impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
-    /// new(), spilling into what @alloc gives.
-    pub const fn new_in(alloc: A) -> Self {
+impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineBuf<T, N, L, A> {
+    const fn new_in(alloc: A) -> Self {
         const { assert!(N <= L::MAX >> 1, "InlineVec: its inline capacity doesn't fit its length type") };
 
         let inline = Inline { pad: L::WORD_PAD, tag: L::ONE, elems: [const { MaybeUninit::uninit() }; N] };
         Self { repr: Repr { inline: ManuallyDrop::new(inline) }, alloc }
     }
 
-    /// Whether its elements are on the heap.
-    pub fn spilled(&self) -> bool {
+    fn spilled(&self) -> bool {
         // spilled, these are the pointer's low bytes
         unsafe { self.repr.inline.tag.to_usize() & 1 == 0 }
-    }
-
-    pub fn len(&self) -> usize {
-        if self.spilled() {
-            unsafe { self.repr.heap.len() }
-        } else {
-            unsafe { self.repr.inline.tag.to_usize() >> 1 }
-        }
-    }
-
-    pub fn capacity(&self) -> usize {
-        if self.spilled() { unsafe { self.repr.heap.capacity() } } else { N }
-    }
-
-    /// Where its elements are, all capacity() of them: for what writes them
-    /// in place, the length its own - C's.
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        if self.spilled() {
-            unsafe { (*self.repr.heap).as_mut_ptr() }
-        } else {
-            unsafe { (*self.repr.inline).elems.as_mut_ptr().cast() }
-        }
     }
 
     /// # Safety
@@ -144,6 +106,107 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
         let word = unsafe { AtomicPtr::from_ptr((&raw mut self.repr.heap).cast::<*mut ()>()) };
         word.store(heap.into_raw().as_ptr(), Release);
     }
+}
+
+// SAFETY: inline, N slots after the tag, the first tag >> 1 initialized;
+// spilled, its DstVec's
+unsafe impl<T, const N: usize, L: LenUint, A: Alloc + Copy> Buf for InlineBuf<T, N, L, A> {
+    type Elem = T;
+    type Error = AllocError;
+
+    fn len(&self) -> usize {
+        if self.spilled() {
+            unsafe { self.repr.heap.len() }
+        } else {
+            unsafe { self.repr.inline.tag.to_usize() >> 1 }
+        }
+    }
+
+    unsafe fn set_len(&mut self, len: usize) {
+        if self.spilled() {
+            unsafe { (*self.repr.heap).set_len(len) };
+        } else {
+            unsafe { self.set_inline_len(len) };
+        }
+    }
+
+    fn capacity(&self) -> usize {
+        if self.spilled() { unsafe { self.repr.heap.capacity() } } else { N }
+    }
+
+    fn as_ptr(&self) -> *const T {
+        if self.spilled() {
+            unsafe { self.repr.heap.as_ptr() }
+        } else {
+            unsafe { self.repr.inline.elems.as_ptr().cast() }
+        }
+    }
+
+    /// Where its elements are, all capacity() of them: for what writes them
+    /// in place, the length its own - C's.
+    fn as_mut_ptr(&mut self) -> *mut T {
+        if self.spilled() {
+            unsafe { (*self.repr.heap).as_mut_ptr() }
+        } else {
+            unsafe { (*self.repr.inline).elems.as_mut_ptr().cast() }
+        }
+    }
+
+    /// Room for @additional more, moving to the heap if they don't fit
+    /// inline: darray_make_room().
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        if self.spilled() {
+            return unsafe { (*self.repr.heap).reserve(additional) };
+        }
+
+        let want = self.len().checked_add(additional).ok_or(AllocError)?;
+        if want > N { self.spill(want) } else { Ok(()) }
+    }
+}
+
+impl<T, const N: usize, L: LenUint, A: Alloc + Copy> Drop for InlineBuf<T, N, L, A> {
+    fn drop(&mut self) {
+        if self.spilled() {
+            unsafe { ManuallyDrop::drop(&mut self.repr.heap) };
+        }
+    }
+}
+
+impl<T, const N: usize, L: LenUint> Default for InlineBuf<T, N, L> {
+    fn default() -> Self {
+        Self::new_in(Global)
+    }
+}
+
+impl<T, const N: usize, L: LenUint> InlineVec<T, N, L> {
+    pub const fn new() -> Self {
+        Self::new_in(Global)
+    }
+
+    /// new(), its inline room zeroes: so what an RCU reader may see before
+    /// it's pushed - a length is published before the element it counts - is
+    /// an element.
+    pub const fn new_zeroed() -> Self
+    where
+        T: Zeroable,
+    {
+        const { assert!(N <= L::MAX >> 1, "InlineVec: its inline capacity doesn't fit its length type") };
+
+        let inline = Inline { pad: L::WORD_PAD, tag: L::ONE, elems: [const { MaybeUninit::zeroed() }; N] };
+        Vector(InlineBuf { repr: Repr { inline: ManuallyDrop::new(inline) }, alloc: Global })
+    }
+}
+
+impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
+    /// new(), spilling into what @alloc gives.
+    pub const fn new_in(alloc: A) -> Self {
+        Vector(InlineBuf::new_in(alloc))
+    }
+
+    /// Whether its elements are on the heap.
+    pub fn spilled(&self) -> bool {
+        self.0.spilled()
+    }
 
     /// Its elements moved into @into, if it has more room - allocated before,
     /// as under a spinlock it must be - and what they were in freed, as they
@@ -159,11 +222,11 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
             into.set_len(len);
         }
         if self.spilled() {
-            let mut old = unsafe { ManuallyDrop::take(&mut self.repr.heap) };
-            self.set_heap(into);
+            let mut old = unsafe { ManuallyDrop::take(&mut self.0.repr.heap) };
+            self.0.set_heap(into);
             unsafe { old.set_len(0) };
         } else {
-            self.set_heap(into);
+            self.0.set_heap(into);
         }
         Ok(())
     }
@@ -183,26 +246,15 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
                         "InlineVec: RCU readers need its elements past the first word, which a spill rewrites") };
 
         unsafe {
-            let inline = (&raw const (*v).repr.inline).cast::<Inline<T, N, L>>();
+            let inline = (&raw const (*v).0.repr.inline).cast::<Inline<T, N, L>>();
             let tag = ptr::read_volatile(&raw const (*inline).tag).to_usize();
             if tag & 1 != 0 {
                 slice::from_raw_parts((&raw const (*inline).elems).cast::<T>(), tag >> 1)
             } else {
-                let word = AtomicPtr::from_ptr((&raw const (*v).repr.heap).cast::<*mut ()>().cast_mut());
+                let word = AtomicPtr::from_ptr((&raw const (*v).0.repr.heap).cast::<*mut ()>().cast_mut());
                 DstVec::<T, L, A>::read_rcu(word.load(Acquire))
             }
         }
-    }
-
-    /// Room for @additional more, moving to the heap if they don't fit
-    /// inline: darray_make_room().
-    pub fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        if self.spilled() {
-            return unsafe { (*self.repr.heap).reserve(additional) };
-        }
-
-        let want = self.len().checked_add(additional).ok_or(AllocError)?;
-        if want > N { self.spill(want) } else { Ok(()) }
     }
 
     /// @x, added last.
@@ -210,52 +262,14 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
         let len = self.len();
         if !self.spilled() && len < N {
             unsafe {
-                (*self.repr.inline).elems[len].write(x);
-                self.set_inline_len(len + 1);
+                (*self.0.repr.inline).elems[len].write(x);
+                self.0.set_inline_len(len + 1);
             }
             return Ok(());
         }
 
         self.reserve(1)?;
-        unsafe { (*self.repr.heap).push(x) }
-    }
-
-    /// Empty, keeping what it's allocated: a darray's nr = 0.
-    pub fn clear(&mut self) {
-        if self.spilled() {
-            unsafe { (*self.repr.heap).clear() };
-            return;
-        }
-
-        let elems: *mut [T] = &mut **self;
-        unsafe {
-            self.set_inline_len(0);
-            ptr::drop_in_place(elems);
-        }
-    }
-
-    /// The first @len kept, the rest dropped; nothing, if it's no longer.
-    pub fn truncate(&mut self, len: usize) {
-        if len >= self.len() {
-            return;
-        }
-
-        let tail: *mut [T] = &mut self[len..];
-        unsafe {
-            self.set_len(len);
-            ptr::drop_in_place(tail);
-        }
-    }
-
-    /// # Safety
-    /// @len is at most its capacity, and the first @len are initialized: as
-    /// Vec::set_len().
-    unsafe fn set_len(&mut self, len: usize) {
-        if self.spilled() {
-            unsafe { (*self.repr.heap).set_len(len) };
-        } else {
-            unsafe { self.set_inline_len(len) };
-        }
+        unsafe { (*self.0.repr.heap).push(x) }
     }
 
     /// @x, inserted at @i, the elements from @i on moving up. Panics past the
@@ -265,45 +279,6 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
         self.push(x)?;
         self[i..].rotate_right(1);
         Ok(())
-    }
-}
-
-impl<T, const N: usize, L: LenUint, A: Alloc + Copy> Drop for InlineVec<T, N, L, A> {
-    fn drop(&mut self) {
-        if self.spilled() {
-            unsafe { ManuallyDrop::drop(&mut self.repr.heap) };
-        } else {
-            self.clear();
-        }
-    }
-}
-
-impl<T, const N: usize, L: LenUint> Default for InlineVec<T, N, L> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T, const N: usize, L: LenUint, A: Alloc + Copy> Deref for InlineVec<T, N, L, A> {
-    type Target = [T];
-
-    fn deref(&self) -> &[T] {
-        if self.spilled() {
-            unsafe { &self.repr.heap }
-        } else {
-            unsafe { slice::from_raw_parts(self.repr.inline.elems.as_ptr().cast(), self.len()) }
-        }
-    }
-}
-
-impl<T, const N: usize, L: LenUint, A: Alloc + Copy> DerefMut for InlineVec<T, N, L, A> {
-    fn deref_mut(&mut self) -> &mut [T] {
-        let len = self.len();
-        if self.spilled() {
-            unsafe { &mut *self.repr.heap }
-        } else {
-            unsafe { slice::from_raw_parts_mut((*self.repr.inline).elems.as_mut_ptr().cast(), len) }
-        }
     }
 }
 
@@ -323,11 +298,11 @@ impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for Inli
     type Gfp = ();
 
     fn capacity(&self) -> usize {
-        InlineVec::capacity(self)
+        Vector::capacity(self)
     }
 
     fn reserve(&mut self, additional: usize, (): ()) -> Result<(), AllocError> {
-        InlineVec::reserve(self, additional)
+        Vector::reserve(self, additional)
     }
 
     fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
@@ -347,7 +322,7 @@ impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for Inli
     }
 
     fn truncate(&mut self, len: usize) {
-        InlineVec::truncate(self, len)
+        Vector::truncate(self, len)
     }
 }
 
