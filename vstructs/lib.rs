@@ -79,8 +79,8 @@
 // no_std comes from the kernel builds' command lines, as fs/mod.rs says.
 // Whole isn't InPlace, by a negative impl, which a family's impls for X<Whole>
 // and for X<S: InPlace> rely on to not overlap; Plain's impls overlap as a
-// #[marker] trait's. AllocError is allocator_api's; DstRoomIn
-// takes the filesystem's methods by rustc_attrs (#[incoherent]).
+// #[marker] trait's. AllocError is allocator_api's; DstRoom and DstRoomIn
+// take the filesystem's methods by rustc_attrs (#[incoherent]).
 #![feature(allocator_api, marker_trait_attr, negative_impls, rustc_attrs, with_negative_coherence)]
 // IntRepr's Bits: a machine integer - ZeroablePrimitive, core's bound for them.
 #![feature(nonzero_internals)]
@@ -191,8 +191,8 @@ pub mod typeinfo;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::convert::Infallible;
-use core::ops::{Deref, DerefMut, Range};
-use crate::dst_room::{DstRoomIn, Cursor, Storage, VecStorage};
+use core::ops::Range;
+use crate::dst_room::{DstInit, DstRoom, DstRoomIn, NoRoom, Storage, VecStorage};
 use core::alloc::AllocError;
 
 /// Every byte of every value initialized - no padding, and no variant that
@@ -1363,6 +1363,24 @@ pub trait DstHead {
 /// one, names.
 pub type Head<T> = <T as DstHead>::Head;
 
+/// A SelfSized type whose length is its head's: what a cursor resizing one,
+/// or an entry in it, sets - the one place that does.
+pub trait SetLen: SelfSized + DstHead<Head: Plain> {
+    /// The most its head can say.
+    const MAX_BYTES: usize;
+
+    /// @h made to say @bytes.
+    fn set_len(h: &mut Self::Head, bytes: usize);
+
+    /// @bytes, if its head can say it.
+    fn fits(bytes: usize) -> Result<usize, NoRoom> {
+        if bytes > Self::MAX_BYTES {
+            return Err(NoRoom { need: bytes, have: Self::MAX_BYTES });
+        }
+        Ok(bytes)
+    }
+}
+
 /// A DST of ours, in a state: a sized head's fields, inline, then its tail -
 /// a slice. Its references are fat, with the tail's length, so a reference
 /// reaches every byte of the value and none past it. It derefs to its head,
@@ -1405,6 +1423,22 @@ pub unsafe trait Unsized {
 
     /// The value at @p, @bytes long, mutably.
     fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self;
+}
+
+/// Elements, from the start: a DST's tail, as a collect makes it.
+unsafe impl<E: Plain> Unsized for [E] {
+    type Elem = E;
+    const TAIL: usize = 0;
+    const MIN_BYTES: usize = 0;
+    const ALIGN: usize = align_of::<E>();
+
+    fn from_raw(p: *const u8, bytes: usize) -> *const Self {
+        core::ptr::slice_from_raw_parts(p.cast::<E>(), bytes / size_of::<E>())
+    }
+
+    fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self {
+        core::ptr::slice_from_raw_parts_mut(p.cast::<E>(), bytes / size_of::<E>())
+    }
 }
 
 /// A type laid out as its Unvalidated self is - the same bytes, at the same
@@ -1581,6 +1615,13 @@ impl<E: ?Sized> ListEnd<E> for Exact {
 /// knows types newer than this code. The walk checks it against the bytes.
 pub trait Measure<E: ?Sized> {
     fn len_in(&self, b: &[u8]) -> Result<usize, VStructError>;
+
+    /// Panics unless @b, an entry just written, measures as long as it is:
+    /// what its walk reads back is what was written.
+    fn assert_len(&self, b: &[u8]) {
+        let len = self.len_in(b).unwrap_or_else(|e| panic!("an entry its List can't measure: {e}"));
+        assert_eq!(len, b.len(), "{}: an entry its List measures as another length", core::any::type_name::<E>());
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1649,6 +1690,22 @@ impl<E: ?Sized, S: State, End, B: Storage<Elem = u64> + ?Sized> List<E, S, End, 
     /// No entries.
     pub fn is_empty(&self) -> bool {
         self.words.elems().is_empty()
+    }
+}
+
+/// Its words: a DST's tail, as a collect makes it - whole u64s.
+unsafe impl<E: ?Sized, S: State, End> Unsized for List<E, S, End> {
+    type Elem = u64;
+    const TAIL: usize = 0;
+    const MIN_BYTES: usize = 0;
+    const ALIGN: usize = align_of::<u64>();
+
+    fn from_raw(p: *const u8, bytes: usize) -> *const Self {
+        <[u64]>::from_raw(p, bytes) as *const Self
+    }
+
+    fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self {
+        <[u64]>::from_raw_mut(p, bytes) as *mut Self
     }
 }
 
@@ -1777,6 +1834,7 @@ where
         self.walk_from(at)
     }
 
+    /// walk_from(), to edit.
     fn walk_from_mut(&mut self, at: usize) -> EntriesMut<'_, E, Validated, End> {
         let rest = plain_bytes_mut(self.words.elems_mut()).get_mut(at..).unwrap_or_default();
         EntriesMut { rest, at, m: SelfLen, err: None, _entry: PhantomData }
@@ -1807,20 +1865,22 @@ where
     }
 }
 
-impl<E, End, B> List<E, Validated, End, B>
-where
-    E: SelfSized + Unsized + ?Sized,
-    B: Storage<Elem = u64> + ?Sized,
-{
+impl<E: ?Sized, End, B: Storage<Elem = u64> + ?Sized> List<E, Validated, End, B> {
     /// Its entries replaced by @f's, one after another from its start, and
     /// zeroes past the last: what a section's list ends at, or pads to its
     /// end with.
     pub fn rewrite<R>(&mut self, f: impl FnOnce(&mut ListWriter<'_, E>) -> R) -> R {
         let rest = plain_bytes_mut(self.words.elems_mut());
         rest.fill(0);
-        f(&mut ListWriter { rest, _entry: PhantomData })
+        f(&mut ListWriter { rest, m: SelfLen, _entry: PhantomData })
     }
+}
 
+impl<E, End, B> List<E, Validated, End, B>
+where
+    E: SelfSized + Unsized + ?Sized,
+    B: Storage<Elem = u64> + ?Sized,
+{
     /// The entries @keep says to, moved to its front, and zeroes past them:
     /// the bytes they take.
     pub fn retain_front(&mut self, mut keep: impl FnMut(&E) -> bool) -> usize
@@ -1842,62 +1902,43 @@ where
 }
 
 /// A List being rewritten: what's past the entries written so far, zeroes.
-pub struct ListWriter<'a, E: ?Sized> {
+/// Each entry is as long as M says, as its walk's are.
+pub struct ListWriter<'a, E: ?Sized, M = SelfLen> {
     rest:   &'a mut [u8],
+    m:      M,
     _entry: PhantomData<fn(&E)>,
 }
 
-impl<E: SelfSized + Unsized + ?Sized> ListWriter<'_, E> {
+impl<'a, E: ?Sized, M> ListWriter<'a, E, M> {
     fn overrun(&self, want: usize) -> VStructError {
         VStructError::Overrun { ty: core::any::type_name::<E>(), want, have: self.rest.len() }
     }
 
-    fn advance(&mut self, len: usize) {
-        self.rest = &mut core::mem::take(&mut self.rest)[len..];
+    /// The next @len bytes, an entry's - taken before it's written, so
+    /// what's left needn't be checked again after.
+    fn take(&mut self, len: usize) -> &'a mut [u8] {
+        let (slot, rest) = core::mem::take(&mut self.rest).split_at_mut(len);
+        self.rest = rest;
+        slot
     }
 
-    /// A copy of @e, next.
-    pub fn push(&mut self, e: &E) -> Result<(), VStructError>
+    /// The entry @init makes, next: as long as M measures it, so the walk
+    /// reads it back.
+    pub fn push(&mut self, init: impl DstInit<E>) -> Result<(), VStructError>
     where
-        E: VStruct,
+        E: Unsized,
+        M: Measure<E>,
     {
-        let b = e.as_bytes();
-        if b.len() > self.rest.len() {
-            return Err(self.overrun(b.len()));
+        let len = init.size().map_err(|e| self.overrun(e.need))?;
+        if len > self.rest.len() {
+            return Err(self.overrun(len));
         }
-        self.rest[..b.len()].copy_from_slice(b);
-        self.advance(b.len());
+        let slot = self.take(len);
+        unsafe { init.init(E::from_raw_mut(slot.as_mut_ptr(), len)) };
+        let measured = self.m.len_in(slot)?;
+        assert_eq!(measured, len, "{}: an entry its List measures as another length", core::any::type_name::<E>());
         Ok(())
     }
-
-    /// An entry of @head and the elements it counts, @tail, next.
-    pub fn push_counted(&mut self, head: &E::Head, tail: &[<E as Unsized>::Elem]) -> Result<(), VStructError>
-    where
-        E: DstHead<Head: CountedHead + Plain>,
-    {
-        let len = write_counted::<E>(self.rest, head, tail)?;
-        self.advance(len);
-        Ok(())
-    }
-}
-
-/// @head and the elements it counts, @tail, at the front of @b, as a T is laid
-/// out: its length - an error if @b can't hold them. Panics if they aren't as
-/// many as @head says. What's between them, a T's padding, is @b's.
-pub(crate) fn write_counted<T>(b: &mut [u8], head: &T::Head, tail: &[<T as Unsized>::Elem])
-    -> Result<usize, VStructError>
-where
-    T: ?Sized + Unsized + DstHead<Head: CountedHead + Plain>,
-{
-    let ty = core::any::type_name::<T>();
-    assert_eq!(head.nr(), tail.len(), "{ty}: its head's count, and the elements given");
-    let len = T::TAIL + size_of_val(tail);
-    if len > b.len() {
-        return Err(VStructError::Overrun { ty, want: len, have: b.len() });
-    }
-    b[..size_of::<T::Head>()].copy_from_slice(plain_bytes(head));
-    b[T::TAIL..len].copy_from_slice(plain_bytes(tail));
-    Ok(len)
 }
 
 impl<E: ?Sized, S: State, End, B: VecStorage<Elem = u64>> Default for List<E, S, End, B> {
@@ -1993,109 +2034,38 @@ where
         self.words.truncate(kept / size_of::<u64>());
     }
 
-    /// @f on each entry, in a room of its own u64s, which it may shrink, the
-    /// entries after it moving down - stopping at @f's error, with the
-    /// entries it hadn't reached moved down too, after the one it failed on.
-    pub fn try_for_each_shrink<Err>(&mut self, mut f: impl FnMut(&mut ListElem<'_, E, Exact, B>) -> Result<(), Err>)
+    /// @f on each entry, where it is, which it may shrink - the entries after
+    /// it moving down - stopping at @f's error.
+    pub fn try_for_each_shrink<Err>(&mut self, mut f: impl FnMut(&mut DstRoom<E>) -> Result<(), Err>)
                                     -> Result<(), Err> {
-        let (mut src, mut dst) = (0, 0);
-        let mut ret = Ok(());
-        while src < self.words.elems().len() {
-            let (r, len, shrunk) = self.shrink_at(src, &mut f);
-            ret = r;
-
-            self.words.elems_mut().copy_within(src..src + shrunk, dst);
-            dst += shrunk;
-            src += len;
-
-            if ret.is_err() {
-                let end = self.words.elems().len();
-                self.words.elems_mut().copy_within(src..end, dst);
-                dst += end - src;
-                break;
-            }
+        let mut at = 0;
+        while at < self.words.elems().len() {
+            let (ret, len) = self.shrink_at(at, &mut f);
+            at += len;
+            ret?;
         }
-        self.words.truncate(dst);
-        ret
+        Ok(())
     }
 
     /// @f on the first entry, as try_for_each_shrink()'s on each.
-    pub fn shrink_front<R>(&mut self, f: impl FnOnce(&mut ListElem<'_, E, Exact, B>) -> R) -> R {
-        let (ret, len, shrunk) = self.shrink_at(0, f);
-        let end = self.words.elems().len();
-        self.words.elems_mut().copy_within(len..end, shrunk);
-        self.words.truncate(end - (len - shrunk));
-        ret
+    pub fn shrink_front<R>(&mut self, f: impl FnOnce(&mut DstRoom<E>) -> R) -> R {
+        self.shrink_at(0, f).0
     }
 
-    /// @f on the entry at word @at, in a room of its own u64s, and its u64s
-    /// before and after.
-    fn shrink_at<R>(&mut self, at: usize, f: impl FnOnce(&mut ListElem<'_, E, Exact, B>) -> R) -> (R, usize, usize) {
-        let e = self.walk_from(at * size_of::<u64>()).next().expect("an entry where the last one ended");
+    /// @f on the entry at u64 @at, in its own room, which it may shrink in;
+    /// those after it moved down to it: and its u64s after.
+    fn shrink_at<R>(&mut self, at: usize, f: impl FnOnce(&mut DstRoom<E>) -> R) -> (R, usize) {
+        let e = self.walk_from_mut(at * size_of::<u64>()).next().expect("an entry where the last one ended");
         let len = size_of_val(e) / size_of::<u64>();
-        let mut e = ListElem { list: self, at, len };
-        let ret = f(&mut e);
-        let shrunk = size_of_val::<E>(&e) / size_of::<u64>();
+        let e = DstRoom::of_mut(e);
+        let ret = f(e);
+        let shrunk = size_of_val::<E>(e).div_ceil(size_of::<u64>());
         assert!(shrunk <= len, "a List entry grown in place, {len} u64s to {shrunk}");
-        (ret, len, shrunk)
-    }
-}
 
-/// The entry at word @at of a List, to edit in place: reached by the List's
-/// walk, its room its own @len u64s - what it may shrink in.
-pub struct ListElem<'a, E: ?Sized, End, B: ?Sized> {
-    list: &'a mut List<E, Validated, End, B>,
-    at:   usize,
-    len:  usize,
-}
-
-impl<E, End, B> Deref for ListElem<'_, E, End, B>
-where
-    E: SelfSized + Unsized + ?Sized,
-    End: ListEnd<E>,
-    B: Storage<Elem = u64> + ?Sized,
-{
-    type Target = E;
-
-    fn deref(&self) -> &E {
-        self.list.walk_from(self.at * size_of::<u64>()).next().expect("a List's entry, where it was")
-    }
-}
-
-impl<E, End, B> DerefMut for ListElem<'_, E, End, B>
-where
-    E: SelfSized + Unsized + ?Sized,
-    End: ListEnd<E>,
-    B: Storage<Elem = u64> + ?Sized,
-{
-    fn deref_mut(&mut self) -> &mut E {
-        self.list.walk_from_mut(self.at * size_of::<u64>()).next().expect("a List's entry, where it was")
-    }
-}
-
-impl<E, End, B> Cursor<E> for ListElem<'_, E, End, B>
-where
-    E: SelfSized + Unsized + ?Sized,
-    End: ListEnd<E>,
-    B: Storage<Elem = u64> + ?Sized,
-{
-    type Elem = u64;
-    type Reborrow<'b> = ListElem<'b, E, End, B> where Self: 'b;
-
-    fn elems(&self) -> &[u64] {
-        &self.list.words.elems()[self.at..][..self.len]
-    }
-
-    /// Its room is its own u64s, which don't grow.
-    fn grow(&mut self, _n: usize) {}
-
-    fn spare_mut(&mut self) -> &mut [u64] {
-        let len = size_of_val::<E>(self) / size_of::<u64>();
-        &mut self.list.words.elems_mut()[self.at..][len..self.len]
-    }
-
-    fn reborrow(&mut self) -> ListElem<'_, E, End, B> {
-        ListElem { list: &mut *self.list, at: self.at, len: self.len }
+        let end = self.words.elems().len();
+        self.words.elems_mut().copy_within(at + len..end, at + shrunk);
+        self.words.truncate(end - (len - shrunk));
+        (ret, shrunk)
     }
 }
 

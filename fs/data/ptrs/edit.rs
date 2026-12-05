@@ -5,12 +5,17 @@
 //! it moves.
 
 use super::*;
-use crate::btree::{bkey::{BkeyI, BKEY_U64S}, iter::{KeyCursor, NoRoom, TransBkey}};
+use crate::btree::{bkey::{BkeyI, BkeyS, BKEY_U64S}, iter::{KeyCursor, NoRoom, TransBkey}};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::util::vstructs::plain_bytes;
 use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, BKEY_EXTENT_VAL_U64s_MAX,
     ExtentEntryType, ExtentCrc128, ExtentCrc64, ExtentFlags};
+
+/// A key with pointers' entries: its value's List.
+fn key_entries(k: &mut BkeyI) -> &mut EntryList<Validated> {
+    BkeyS::from(k).arm::<PtrsMut>().expect("a key with pointers").into_list_mut()
+}
 
 impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Where an entry inserted last goes: the value's end.
@@ -21,11 +26,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Drop the entry at @at, whatever it is, the entries after it moving
     /// down. Panics if no entry starts at @at.
     pub fn drop_entry(&mut self, fs: &Fs, at: EntryPos) {
-        let len = self.as_s().into_list_mut()
-            .remove_by(EntrySizes::of(fs), at.0 * size_of::<u64>())
-            .unwrap_or_else(|| panic!("no entry of the key at u64 {} of its entries to drop", at.0));
-        let val_u64s = self.k().val_u64s() - len / size_of::<u64>();
-        self.set_val_u64s(val_u64s).expect("a key shrunk, in its room");
+        self.remove_at(key_entries, at.0 * size_of::<u64>(), EntrySizes::of(fs));
     }
 
     /// Drop the pointer at @at and what was only its: the stripe_ptr before

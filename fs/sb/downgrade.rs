@@ -17,6 +17,7 @@ use crate::sb::errors::{prt_error_ids, SbErrorId};
 use crate::sb::errors_format::SbErrorIds;
 use crate::sb::io::{SbFieldOps, SbResize};
 use crate::util::alloc::{AllocError, Vec};
+use crate::data_structures::dst_room::collect;
 use crate::util::vstructs::{ArmRef, Head, Unsized, Unvalidated, Validated};
 use crate::util::Printbuf;
 use crate::{prt, sb_err_on};
@@ -89,7 +90,7 @@ impl SbFieldOps for Section {
             let _ = fs.err(Errcode::ENOSPC_sb_downgrade);
             return Ok(());
         };
-        d.start.rewrite(|w| table.iter().try_for_each(|e| w.push_counted(&e.head, &e.errors)))
+        d.start.rewrite(|w| table.iter().try_for_each(|e| w.push(collect(e.head, e.errors.iter().copied()))))
             .expect("a downgrade section sized for its entries");
         Ok(())
     }

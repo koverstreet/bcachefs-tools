@@ -412,13 +412,26 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
     }
     // as many as the struct has, where it has them: a field it's built without
     // is one its twin is
+    let cfgs = |f: &syn::Field| f.attrs.iter().filter(|a| a.path().is_ident("cfg")).cloned().collect::<Vec<_>>();
+    // its constructor's: each sized field as it's declared, and written
+    let init_fields: Vec<_> = sized.iter().map(|f| {
+        let (c, v, i, t) = (cfgs(f), &f.vis, &f.ident, &f.ty);
+        quote!(#(#c)* #v #i: #t)
+    }).collect();
+    let init_writes: Vec<_> = sized.iter().map(|f| {
+        let (c, i) = (cfgs(f), &f.ident);
+        quote!(#(#c)* (&raw mut (*slot).#i).write(self.#i);)
+    }).collect();
     let sized: Vec<_> = sized.iter().map(|f| {
-        let (i, t) = (&f.ident, &f.ty);
-        let cfgs = f.attrs.iter().filter(|a| a.path().is_ident("cfg"));
-        quote!(#(#cfgs)* #i: #t)
+        let (c, i, t) = (cfgs(f), &f.ident, &f.ty);
+        quote!(#(#c)* #i: #t)
     }).collect();
     let at = format_ident!("{}_AT", last_ident.to_string().to_uppercase());
     let vis = &item.vis;
+    let last_vis = &last.vis;
+    let init_name = format_ident!("{}Init", name);
+    let init_doc = format!("A {name} as its struct literal makes it, its last field, {last_ident}, made by its \
+                            constructor.");
     let vs = vs();
     // its sized fields, laid out as they are in it, and where they end
     let twin = quote! {
@@ -466,6 +479,31 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
         unsafe impl #vs::LastField for #name {
             type Last = #last_ty;
             const LAST_AT: usize = Self::#at;
+        }
+
+        #[doc = #init_doc]
+        #vis struct #init_name<I> {
+            #(#init_fields,)*
+            #last_vis #last_ident: I,
+        }
+
+        impl<I: #vs::dst_room::DstInit<#last_ty>> #vs::dst_room::DstInit<#name> for #init_name<I> {
+            fn size(&self) -> Result<usize, #vs::dst_room::NoRoom> {
+                Ok((#name::#at + self.#last_ident.size()?).next_multiple_of(<#name as #vs::SelfSized>::ALIGN))
+            }
+
+            unsafe fn init(self, slot: *mut #name) {
+                let size = self.size().expect("a constructor's size, as its slot was made");
+                let len = self.#last_ident.size().expect("a last field's size, as its struct's was");
+                let b = slot.cast::<u8>();
+                unsafe {
+                    // the padding between its sized fields too
+                    b.write_bytes(0, #name::#at);
+                    #(#init_writes)*
+                    self.#last_ident.init(<#last_ty as #vs::Unsized>::from_raw_mut(b.add(#name::#at), len));
+                    b.add(#name::#at + len).write_bytes(0, size - #name::#at - len);
+                }
+            }
         }
 
         // laid out as its last field is, past its sized ones: as BkeyI is,

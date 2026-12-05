@@ -11,14 +11,14 @@
 //!
 //! StridedBuf<T> owns its slots, for a table built and rebuilt in memory -
 //! c->replicas, its entries all the size of the biggest. Each slot holds a
-//! T, copied in by push(), at its start as long as it says, zeroes past it;
+//! T, made by push(), at its start as long as it says, zeroes past it;
 //! an index is one the owner has, so past the end is a bug, as a slice's.
 
 use core::marker::PhantomData;
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::data_structures::dst_room::{DstInit, DstRoomIn};
 use crate::util::alloc::{flags, AllocError, AllocGfp, Global, Vec};
 use crate::util::projections::View;
-use crate::util::vstructs::{cast_plain_mut, plain_bytes, DstHead, Plain, SelfSized, VStruct};
+use crate::util::vstructs::{cast_plain_mut, plain_bytes, Plain, SelfSized, Unsized, VStruct};
 
 pub struct Strided<'a, T> {
     bytes:  &'a [u8],
@@ -150,26 +150,16 @@ impl<T: ?Sized + VStruct> StridedBuf<T> {
         (0..self.len()).map(|i| self.slot(i))
     }
 
-    /// A T built by @f in a new slot, its room, from T's empty value - its
-    /// head's Default.
-    pub fn push_with<R>(&mut self, f: impl FnOnce(&mut DstRoomIn<T, &mut [u8]>) -> R) -> Result<R, AllocError>
+    /// The T @init makes, in a new slot, zero past it. Panics if it's longer
+    /// than a slot.
+    pub fn push(&mut self, init: impl DstInit<T>) -> Result<(), AllocError>
     where
-        T: DstHead<Head: Default + Plain>,
+        T: Unsized,
     {
         let () = Self::BYTE_ALIGNED;
         self.bytes.reserve(self.stride)?;
         let slot = self.bytes.extend_zeroed_within_capacity(self.stride).expect("room just reserved");
-        Ok(f(&mut DstRoomIn::init_storage(slot)))
-    }
-
-    /// A copy of @t in a new slot, zero past it. Panics if it's longer than
-    /// a slot.
-    pub fn push(&mut self, t: &T) -> Result<(), AllocError> {
-        let () = Self::BYTE_ALIGNED;
-        let (b, stride) = (t.as_bytes(), self.stride);
-        assert!(b.len() <= stride, "{} of {} bytes, in a slot of {stride}", core::any::type_name::<T>(), b.len());
-        self.bytes.reserve(stride)?;
-        self.bytes.extend_zeroed_within_capacity(stride).expect("room just reserved")[..b.len()].copy_from_slice(b);
+        DstRoomIn::new_with(slot, init).unwrap_or_else(|e| panic!("a strided buffer's entry: {e}"));
         Ok(())
     }
 

@@ -64,8 +64,8 @@ use crate::btree::bkey::{BkeySC, BkeyV, ValidateFlags};
 use crate::btree::write_buffer::Intake;
 use sum_refinements::Form;
 use crate::data::{ec::format::Stripe, ptrs::{BkeyVPtrs, BtreePtrs, Ptrs}};
-use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, enum_array::EnumArray,
-    eytzinger::Eytzinger0, strided::StridedBuf};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::{collect, CopyOf, DstInit, DstRoomIn}, enum_array::EnumArray, eytzinger::Eytzinger0,
+    strided::StridedBuf};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, Bversion, DataType, DataTypes, MetadataVersion, Sb, SbFieldType};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
@@ -174,10 +174,16 @@ fn entry_head(data_type: DataType, nr_required: u8, devs: &[u8]) -> Head<Entry> 
     h
 }
 
-fn set_entry<B: Storage<Elem = u8>>(room: &mut DstRoomIn<Entry, B>, data_type: DataType, nr_required: u8,
-                                    devs: &[u8]) {
-    room.set_counted(entry_head(data_type, nr_required, devs), devs);
-    insertion_sort(&mut room.devs);
+fn entry(data_type: DataType, nr_required: u8, devs: &[u8]) -> impl DstInit<Entry> {
+    let mut sorted = [0; ENTRY_BYTES];
+    sorted[..devs.len()].copy_from_slice(devs);
+    insertion_sort(&mut sorted[..devs.len()]);
+    collect::<Entry, _, _>(entry_head(data_type, nr_required, devs), sorted.into_iter().take(devs.len()))
+}
+
+fn padded(data_type: DataType, nr_required: u8, devs: &[u8]) -> ReplicasPadded {
+    DstRoomIn::new_with([0; ENTRY_BYTES], entry(data_type, nr_required, devs))
+        .unwrap_or_else(|e| panic!("a replicas entry of {} devices: {e}", devs.len()))
 }
 
 pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
@@ -204,9 +210,7 @@ pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
         return ReplicasPadded::default();
     };
 
-    let mut r = ReplicasPadded::default();
-    set_entry(&mut r, data_type, nr_required, &devs);
-    r
+    padded(data_type, nr_required, &devs)
 }
 
 pub fn replicas_acct(data_type: DataType, nr_required: u8, devs: &[u8]) -> DiskAccountingPos {
@@ -228,9 +232,7 @@ impl DevlistEntry {
                 data_type.known().is_some(),
                 "replicas entry of data type {}", data_type.0);
 
-        let mut r = ReplicasPadded::default();
-        set_entry(&mut r, data_type, 1, devs.as_slice());
-        DevlistEntry(r)
+        DevlistEntry(padded(data_type, 1, devs.as_slice()))
     }
 }
 
@@ -446,7 +448,7 @@ impl ReplicasCpu {
                                   unwritten: false };
 
         for e in kept() {
-            r.entries.push_with(|room| set_entry(room, e.data_type, e.nr_required.unwrap_or(1), e.devs))?;
+            r.entries.push(entry(e.data_type, e.nr_required.unwrap_or(1), e.devs))?;
             r.slots.push(Slot::default())?;
         }
         r.sort();
@@ -484,7 +486,7 @@ impl ReplicasCpu {
         // nofail: intake adds an entry the journal write it's in can't go without
         let mut entries = self.entries.restrided(self.entries.stride().max(e.as_bytes().len()), 1);
         self.slots.push_in(Slot::default(), Global.with_flags(flags::NOFAIL)).expect("replicas slots past isize::MAX");
-        entries.push(e).expect("room restrided() made");
+        entries.push(CopyOf(e)).expect("room restrided() made");
         self.entries = entries;
         self.unwritten = true;
         Eytzinger0::<usize>::new(self.len()).insert_last(self, Self::cmp_slots, Self::swap)
@@ -531,7 +533,7 @@ impl ReplicasCpu {
         if self.entries().any(|e| e.nr_required != 1) {
             let bytes = self.entries().map(|e| e.as_bytes().len()).sum();
             let Some(f) = section::<SbFieldReplicas>(sb, bytes, SbFieldType::replicas_v0) else { return false };
-            f.start.rewrite(|w| self.entries().try_for_each(|e| w.push(e))).expect(what);
+            f.start.rewrite(|w| self.entries().try_for_each(|e| w.push(CopyOf(e)))).expect(what);
         } else {
             // v0's entries are v1's without nr_required
             let bytes = self.entries().map(|e| e.as_bytes().len() - 1).sum();
@@ -540,7 +542,7 @@ impl ReplicasCpu {
                 let mut h = Head::<ReplicasEntryV0>::default();
                 h.data_type.set(e.data_type.get());
                 h.nr_devs = e.devs.len() as u8;
-                w.push_counted(&h, &e.devs)
+                w.push(collect(h, e.devs.iter().copied()))
             })).expect(what);
         }
         true
@@ -908,9 +910,7 @@ mod tests {
     const USER: DataType = DataType::user;
 
     fn entry(data_type: DataType, nr_required: u8, devs: &[u8]) -> ReplicasPadded {
-        let mut r = ReplicasPadded::default();
-        set_entry(&mut r, data_type, nr_required, devs);
-        r
+        padded(data_type, nr_required, devs)
     }
 
     fn same(a: &ReplicasCpu, b: &ReplicasCpu) -> bool {

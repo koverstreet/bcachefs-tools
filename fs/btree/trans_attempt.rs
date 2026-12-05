@@ -40,7 +40,6 @@
 pub use crate::alloc::foreground::Watermark;
 
 use core::alloc::Layout;
-use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
@@ -63,7 +62,7 @@ use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
 use crate::data::{keylist::key_set_val_u64s, write::WriteFlags};
-use crate::data_structures::dst_room::{DstRoomIn, Cursor};
+use crate::data_structures::dst_room::{Cursor, DstRoom, DstRoomIn};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
 use crate::fs::Fs;
@@ -71,7 +70,7 @@ use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
 use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{plain_bytes_mut, ArmRef, State, Unvalidated, Validated};
+use crate::util::vstructs::{plain_bytes_mut, ArmRef, List, ListEnd, Measure, State, Unvalidated, Validated, WalkState};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
@@ -328,19 +327,8 @@ pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = DstRoomIn<BkeyI, &'a mut [u
     v:    PhantomData<*const V>,
 }
 
-/// A key that won't fit: @need_u64s, header and all, where its buffer - or a
-/// key's u8 of u64s - has @have_u64s.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoRoom {
-    pub need_u64s: usize,
-    pub have_u64s: usize,
-}
-
-impl fmt::Display for NoRoom {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "key needs {} u64s, buffer has {}", self.need_u64s, self.have_u64s)
-    }
-}
+/// A key that won't fit, in its buffer or a key's u8 of u64s: a room's.
+pub use crate::data_structures::dst_room::NoRoom;
 
 impl<'t> TransAttempt<'t> {
     pub fn raw(&self) -> *mut BtreeTrans<'_> {
@@ -1018,9 +1006,13 @@ impl<'t> TransAttempt<'t> {
 }
 
 /// What holds a TransBkey's key: a room of its own, or a List's entry.
-pub trait KeyCursor: Cursor<BkeyI, Elem = u64> {}
+pub trait KeyCursor: Cursor<BkeyI> {}
 
-impl<C: Cursor<BkeyI, Elem = u64>> KeyCursor for C {}
+impl<C: Cursor<BkeyI>> KeyCursor for C {}
+
+/// A key where it is, not to be moved: a List's entry - grown only within the
+/// room it has.
+pub type KeyInPlace<'a> = &'a mut DstRoom<BkeyI>;
 
 impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
     /// Where the key is, and its room, in u64s - for an update to queue.
@@ -1047,13 +1039,26 @@ impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
 }
 
 impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
+    /// The entry at byte @at of its key's List @list taken out, the key as
+    /// much shorter: Cursor::remove_at()'s.
+    pub fn remove_at<E, End, M>(&mut self, list: impl FnOnce(&mut BkeyI) -> &mut List<E, Validated, End>, at: usize,
+                                m: M)
+    where
+        E: ?Sized,
+        Validated: WalkState<E>,
+        End: ListEnd<E>,
+        M: Measure<E>,
+    {
+        self.cursor.remove_at(list, at, m)
+    }
+
     pub fn as_ptr(&self) -> *const BkeyI<Val> {
-        self.cursor.elems().as_ptr().cast()
+        core::ptr::from_ref(self.cursor.room()).cast()
     }
 
     /// Its room, in u64s: what it may grow to.
     pub fn buf_u64s(&self) -> u32 {
-        self.cursor.elems().len() as u32
+        (self.cursor.room().capacity() / size_of::<u64>()) as u32
     }
 
     /// The key as a @W's, unchecked: whole_unchecked(), arm(), for a @W that
@@ -1072,11 +1077,11 @@ impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
     }
 
     pub fn k(&self) -> &Bkey {
-        &self.cursor.k
+        &self.cursor.room().k
     }
 
     pub fn k_mut(&mut self) -> &mut Bkey {
-        &mut self.cursor.k
+        &mut self.cursor.room_mut().k
     }
 
     /// Make it a deletion - KEY_TYPE_deleted, no value - in place, wherever
@@ -1086,11 +1091,6 @@ impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
         k.set_key_type(BkeyType::deleted);
         k.u64s  = BKEY_U64s as u8;
     }
-
-    /// Its buffer, all buf_u64s of it - the room the key has, not its u64s.
-    pub fn as_u64s(&self) -> &[u64] {
-        self.cursor.elems()
-    }
 }
 
 /// A key of a family - any key's, or a family's - is as long as its header
@@ -1098,7 +1098,7 @@ impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
 /// value, whatever its u64s.
 impl<'a, 't, F: 'static, S: State, C: KeyCursor> TransBkey<'a, 't, FamilyVal<F, S>, C> {
     /// Its value made @val_u64s long, within its buffer: as its room's.
-    pub fn set_val_u64s(&mut self, val_u64s: usize) -> Result<(), NoRoom> {
+    pub fn set_val_u64s(&mut self, val_u64s: usize) -> Result<(), C::Err> {
         key_set_val_u64s(&mut self.cursor, val_u64s)
     }
 }
@@ -1207,14 +1207,14 @@ impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V>> for BkeySC<'a, V> {
 /// The key, to read, keeping its type.
 impl<'k, V: ?Sized + BkeyVal, C: KeyCursor> From<&'k TransBkey<'_, '_, V, C>> for BkeySC<'k, V> {
     fn from(k: &'k TransBkey<'_, '_, V, C>) -> Self {
-        unsafe { Retype::<V>::retype(BkeySC::from(&*k.cursor)) }
+        unsafe { Retype::<V>::retype(BkeySC::from(&**k.cursor.room())) }
     }
 }
 
 /// The key, to edit, keeping its type.
 impl<'k, V: ?Sized + BkeyVal, C: KeyCursor> From<&'k mut TransBkey<'_, '_, V, C>> for BkeyS<'k, V> {
     fn from(k: &'k mut TransBkey<'_, '_, V, C>) -> Self {
-        unsafe { Retype::<V>::retype(BkeyS::from(&mut *k.cursor)) }
+        unsafe { Retype::<V>::retype(BkeyS::from(&mut **k.cursor.room_mut())) }
     }
 }
 
@@ -1223,13 +1223,13 @@ impl<'k, V: ?Sized + BkeyVal, C: KeyCursor> From<&'k mut TransBkey<'_, '_, V, C>
 /// them - grows the key, in its buffer - takes it again after.
 impl<V: ?Sized + ValidatedVal, C: KeyCursor> AsRef<BkeyI> for TransBkey<'_, '_, V, C> {
     fn as_ref(&self) -> &BkeyI {
-        &self.cursor
+        self.cursor.room()
     }
 }
 
 impl<V: ?Sized + ValidatedVal, C: KeyCursor> AsMut<BkeyI> for TransBkey<'_, '_, V, C> {
     fn as_mut(&mut self) -> &mut BkeyI {
-        &mut self.cursor
+        self.cursor.room_mut()
     }
 }
 

@@ -53,7 +53,7 @@ use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::vstructs::{checked, len_at, ArmRef, DstHead, InState, Plain,
-    SelfSized, State, Unsized, Unvalidated, VStructError, Validated, Whole};
+    SelfSized, SetLen, State, Unsized, Unvalidated, VStructError, Validated, Whole};
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 
 /// V, what it holds, is unbounded here: a form holds any value type, as
@@ -107,6 +107,18 @@ pub type AnyKeyS<'a, S> = BkeyS<'a, AnyVal<S>>;
 
 impl<V: ?Sized> DstHead for BkeyI<V> {
     type Head = Bkey;
+}
+
+/// Its header's u64s: what a cursor resizing it, or an entry in it, sets.
+impl<V: ?Sized> SetLen for BkeyI<V>
+where
+    BkeyI<V>: SelfSized,
+{
+    const MAX_BYTES: usize = u8::MAX as usize * size_of::<u64>();
+
+    fn set_len(h: &mut Bkey, bytes: usize) {
+        h.u64s = (bytes / size_of::<u64>()) as u8;
+    }
 }
 
 /* u64s 0 is no key - a room starts as bkey_init()'s, and len_in() refuses one -

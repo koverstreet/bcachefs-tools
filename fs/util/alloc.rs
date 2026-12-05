@@ -15,11 +15,11 @@ use core::mem::MaybeUninit;
 use core::ops::CoerceUnsized;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
-use crate::data_structures::dst_room::Storage;
+use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom, NoRoom, Storage};
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, ByAddr, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
-use crate::util::vstructs::{Plain, Unsized};
+use crate::util::vstructs::{Plain, SelfSized, Unsized};
 use pin_init::{init_from_closure, pin_init_from_closure, Init, PinInit, Zeroable};
 
 // ── Allocators ───────────────────────────────────────────────────────────
@@ -52,6 +52,15 @@ pub unsafe trait Alloc: Allocator {
 
     /// How a T it gave is freed: as T says, or at once.
     type Frees: Frees = AsTypeSays;
+
+    /// What an allocation it couldn't make is, to what grows in it: NoRoom -
+    /// or what it says instead.
+    type Exhausted: From<NoRoom> + core::fmt::Debug = NoRoom;
+
+    /// Allocating @need bytes failed: what that is.
+    fn exhausted(&self, need: usize) -> Self::Exhausted {
+        NoRoom { need, have: 0 }.into()
+    }
 
     /// deallocate() of each of @ps, all @layout: in one call where the
     /// allocator has one - kfree_bulk().
@@ -439,17 +448,6 @@ impl<U, A: Alloc> Box<[U], A> {
     pub unsafe fn from_raw_slice_in(p: NonNull<U>, len: usize, given: usize, alloc: A) -> Self {
         Box { ptr: NonNull::slice_from_raw_parts(p, len), given, alloc }
     }
-
-    /// The same allocation, as a T - a DST over these Us - by @cast of its
-    /// pointer, which keeps its metadata.
-    ///
-    /// # Safety
-    /// What @cast makes is a valid T, of these bytes.
-    pub unsafe fn cast_unsized<T: ?Sized>(b: Self, cast: impl FnOnce(*mut [U]) -> *mut T) -> Box<T, A> {
-        let b = core::mem::ManuallyDrop::new(b);
-        let ptr = unsafe { NonNull::new_unchecked(cast(b.ptr.as_ptr())) };
-        Box { ptr, given: b.given, alloc: unsafe { core::ptr::read(&b.alloc) } }
-    }
 }
 
 impl<T: ?Sized + Unsized, A: Alloc> Box<T, A> {
@@ -555,6 +553,62 @@ impl<T: ?Sized, A: Alloc> Drop for Box<T, A> {
                 self.alloc.deallocate(self.ptr.cast(), Layout::from_size_align_unchecked(self.given, align));
             }
         }
+    }
+}
+
+/// A T's room of its own, from A: as long as what A gave, grown by A as the T
+/// is - in place if A can, else moved.
+impl<T: ?Sized + SelfSized + Unsized, A: Alloc> Box<DstRoom<T>, A> {
+    fn layout(bytes: usize) -> Result<Layout, NoRoom> {
+        Layout::from_size_align(bytes, <T as SelfSized>::ALIGN).map_err(|_| NoRoom { need: bytes, have: 0 })
+    }
+
+    /// The T @init makes, in a room of its own from @alloc, as long as it:
+    /// what A makes of the allocation it didn't get, if it can't be.
+    pub fn new_in(init: impl DstInit<T>, alloc: A) -> Result<Self, A::Exhausted> {
+        Self::with_capacity_in(init, 0, alloc)
+    }
+
+    /// new_in(), its room at least @bytes long: the T's guess at what it'll
+    /// grow to.
+    pub fn with_capacity_in(init: impl DstInit<T>, bytes: usize, alloc: A) -> Result<Self, A::Exhausted> {
+        let need = init.size()?;
+        let mem = alloc.allocate_zeroed_tagged(Self::layout(need.max(bytes))?, AllocTag::of::<T>())
+            .map_err(|AllocError| alloc.exhausted(need.max(bytes)))?;
+        let p = mem.cast::<u8>().as_ptr();
+        let room = unsafe {
+            init.init(T::from_raw_mut(p, need));
+            DstRoom::from_raw_mut(p, mem.len())
+        };
+        Ok(Box { ptr: NonNull::from(room), given: mem.len(), alloc })
+    }
+}
+
+impl<T: ?Sized + SelfSized + Unsized, A: Alloc> Cursor<T> for Box<DstRoom<T>, A> {
+    type Err = A::Exhausted;
+    type Reborrow<'b> = &'b mut Self where Self: 'b;
+
+    fn room(&self) -> &DstRoom<T> {
+        self
+    }
+
+    fn room_mut(&mut self) -> &mut DstRoom<T> {
+        self
+    }
+
+    fn reserve(&mut self, bytes: usize) -> Result<(), A::Exhausted> {
+        if bytes > self.capacity() {
+            let (old, new) = (Self::layout(self.given)?, Self::layout(bytes)?);
+            let mem = unsafe { self.alloc.realloc_tagged(Some(self.ptr.cast()), old, new, true, AllocTag::of::<T>()) }
+                .map_err(|AllocError| self.alloc.exhausted(bytes))?;
+            self.ptr = NonNull::from(unsafe { DstRoom::from_raw_mut(mem.cast::<u8>().as_ptr(), mem.len()) });
+            self.given = mem.len();
+        }
+        Ok(())
+    }
+
+    fn reborrow(&mut self) -> &mut Self {
+        self
     }
 }
 

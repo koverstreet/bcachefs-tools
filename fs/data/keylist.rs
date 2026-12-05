@@ -10,12 +10,12 @@
 //! at the top, in room reserve() made, by push_with() - which checks what's
 //! appended to it against the room. Its walks are the List's.
 
-use crate::btree::{bkey::{AnyVal, BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::{NoRoom, TransBkey}};
+use crate::btree::{bkey::{AnyVal, BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::{KeyInPlace, TransBkey}};
 use crate::format::Bkey;
-use crate::data_structures::{dst_room::{Cursor, DstRoomIn, Storage}, inline_vec::InlineVec};
+use crate::data_structures::{dst_room::{Cursor, DstRoomIn, NoRoom, Storage}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
 use crate::util::alloc::AllocError;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, ListElem, SelfSized, Unsized, Validated};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, SelfSized, Unsized, Validated};
 use core::mem::size_of;
 
 
@@ -26,8 +26,7 @@ use core::mem::size_of;
 pub struct Keylist<const N: usize = 16>(List<BkeyI, Validated, Exact, InlineVec<u64, N>>);
 
 /// A keylist's key, to edit where it is.
-pub type KeylistKey<'a, const N: usize> =
-    TransBkey<'a, 'a, AnyVal, ListElem<'a, BkeyI, Exact, InlineVec<u64, N>>>;
+pub type KeylistKey<'a> = TransBkey<'a, 'a, AnyVal, KeyInPlace<'a>>;
 
 impl<const N: usize> Keylist<N> {
     pub fn new() -> Self {
@@ -92,15 +91,15 @@ impl<const N: usize> Keylist<N> {
     /// @f on each key, where it is, which it may shrink, the keys after it
     /// moving down - stopping at @f's error, the keys it hadn't reached moved
     /// down too.
-    pub fn try_for_each_shrink<E>(&mut self, mut f: impl FnMut(KeylistKey<'_, N>) -> Result<(), E>)
+    pub fn try_for_each_shrink<E>(&mut self, mut f: impl FnMut(KeylistKey<'_>) -> Result<(), E>)
                                   -> Result<(), E> {
-        self.0.try_for_each_shrink(|k| f(TransBkey::from_cursor(k.reborrow())))
+        self.0.try_for_each_shrink(|k| f(TransBkey::from_cursor(k)))
     }
 
     /// @f on the front key, as try_for_each_shrink()'s on each.
-    pub fn shrink_front<R>(&mut self, f: impl FnOnce(KeylistKey<'_, N>) -> R) -> R {
+    pub fn shrink_front<R>(&mut self, f: impl FnOnce(KeylistKey<'_>) -> R) -> R {
         assert!(!self.is_empty(), "editing the front of an empty keylist");
-        self.0.shrink_front(|k| f(TransBkey::from_cursor(k.reborrow())))
+        self.0.shrink_front(|k| f(TransBkey::from_cursor(k)))
     }
 
     /// The rest of the keys move down.
@@ -190,29 +189,14 @@ where
 /// @k's value made @val_u64s long, where its cursor holds it - its room grown,
 /// if it grows. Grown, the new u64s are zeroes - what fields past an older
 /// value read as; shrunk, the u64s it gave up are zeroed, as a cut's are.
-/// NoRoom past the room, or what a key's u8 of u64s holds.
-pub(crate) fn key_set_val_u64s<V, C>(k: &mut C, val_u64s: usize) -> Result<(), NoRoom>
+/// Its room's error past the room, or past what a key's u8 of u64s holds.
+pub(crate) fn key_set_val_u64s<V, C>(k: &mut C, val_u64s: usize) -> Result<(), C::Err>
 where
     V: ?Sized,
-    BkeyI<V>: SelfSized,
-    C: Cursor<BkeyI<V>, Elem = u64>,
+    BkeyI<V>: SelfSized + Unsized,
+    C: Cursor<BkeyI<V>>,
 {
-    let need_u64s = BKEY_U64S + val_u64s;
-    k.grow(need_u64s);
-    let have_u64s = k.elems().len().min(u8::MAX.into());
-    if need_u64s > have_u64s {
-        return Err(NoRoom { need_u64s, have_u64s });
-    }
-
-    let u64s = usize::from(k.k.u64s);
-    if need_u64s > u64s {
-        k.spare_mut()[..need_u64s - u64s].fill(0);
-    }
-    k.k.u64s = need_u64s as u8;
-    if need_u64s < u64s {
-        k.spare_mut()[..u64s - need_u64s].fill(0);
-    }
-    Ok(())
+    k.resize((BKEY_U64S + val_u64s) * size_of::<u64>())
 }
 
 /// A key - header @k, value @val - copied into @room: one copy of the code for

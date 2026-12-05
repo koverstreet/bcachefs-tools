@@ -487,7 +487,7 @@ impl<B: Buf<Error = AllocError>> Vector<B> {
 }
 
 /// As many elements as it has: what's in it, within its capacity.
-impl<B: Buf> Storage for Vector<B> where B::Elem: Plain {
+impl<B: Buf> Storage for Vector<B> where B::Elem: Plain + Zeroable {
     type Elem = B::Elem;
 
     fn elems(&self) -> &[B::Elem] {
@@ -495,6 +495,17 @@ impl<B: Buf> Storage for Vector<B> where B::Elem: Plain {
     }
 
     fn elems_mut(&mut self) -> &mut [B::Elem] {
+        self
+    }
+
+    /// Grown as its buffer grows, zeroes past what it had - as it was, if it
+    /// can't be.
+    fn grow(&mut self, n: usize) -> &mut [B::Elem] {
+        if let Some(more) = n.checked_sub(self.len()).filter(|&m| m != 0)
+            && self.reserve(more).is_ok()
+        {
+            self.extend_zeroed_within_capacity(more).expect("room, just reserved");
+        }
         self
     }
 }

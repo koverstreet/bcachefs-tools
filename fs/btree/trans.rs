@@ -1042,6 +1042,21 @@ unsafe impl Allocator for TransAlloc<'_, '_> {
         self.allocate(layout)
     }
 
+    /// Where it is, if it's the top - the last allocated - else moved.
+    unsafe fn grow(&self, p: NonNull<u8>, old: Layout, new: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        let (old_u64s, new_u64s) = (old.size().div_ceil(size_of::<u64>()), new.size().div_ceil(size_of::<u64>()));
+        if self.0.mem_grow_top(p.cast(), old_u64s, new_u64s) {
+            return Ok(NonNull::slice_from_raw_parts(p, new_u64s * size_of::<u64>()));
+        }
+        let n = self.allocate(new)?;
+        unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), n.cast::<u8>().as_ptr(), old.size()) };
+        Ok(n)
+    }
+
+    unsafe fn grow_zeroed(&self, p: NonNull<u8>, old: Layout, new: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        unsafe { self.grow(p, old, new) }
+    }
+
     unsafe fn deallocate(&self, _p: NonNull<u8>, _layout: Layout) {}
 }
 
@@ -1164,6 +1179,13 @@ impl BtreeTrans<'_> {
         unsafe { p.write_bytes(0, u64s) };
         self.attempt_mem_top.set((top + u64s) as u32);
         Some(NonNull::new(p).unwrap_or(NonNull::dangling()))
+    }
+
+    /// @p's @old u64s made @new where they are, the rest zeroed, if they're
+    /// the top: whether they were.
+    fn mem_grow_top(&self, p: NonNull<u64>, old: usize, new: usize) -> bool {
+        let top = self.mem_base().wrapping_add(self.attempt_mem_top.get() as usize);
+        p.as_ptr().wrapping_add(old) == top && self.mem_alloc(new - old).is_some()
     }
 
     pub(crate) fn mem_top_bytes(&self) -> usize {

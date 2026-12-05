@@ -313,7 +313,7 @@ impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> Storage for Inl
     }
 
     /// Inline, with room, is all that's inline: the rest - growing, or a
-    /// room that's grown - is grow_slow()'s.
+    /// room that's grown - is grow_slow()'s. It doesn't fail: __GFP_NOFAIL.
     #[inline(always)]
     fn grow(&mut self, n: usize) -> &mut [E] {
         if n <= N && matches!(self, Self::Inline(_)) {

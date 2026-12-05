@@ -72,7 +72,8 @@ use crate::os::time::Instant;
 use crate::os::workqueue::Queue;
 use crate::sb::{members::{DevIoRef, DevReadRefKind}, members_format::MemberErrorType};
 use crate::types::{GenRadix, Le32};
-use crate::util::alloc::{kvzalloc, AllocError, Flags, Vec};
+use crate::data_structures::dst_room::CopyOf;
+use crate::util::alloc::{AllocError, Flags, Vec};
 use crate::util::par::{self, Backend};
 use crate::util::thin::{ThinBox, ThinRef};
 use crate::util::vstructs::{cast_plain, cast_plain_mut, UnvalidatedWalk, Head, SelfSized, Unvalidated};
@@ -151,14 +152,10 @@ pub struct JournalReplay {
 }
 
 impl JournalReplay {
-    fn alloc(fs: &Fs, j: &[u8], csum_good: bool) -> Result<Replay, BchError> {
-        let p = kvzalloc::<Self>(Self::J_AT + j.len()).map_err(|_| fs.err(Errcode::ENOMEM_journal_entry_add))?;
-        let mut r: Replay = unsafe {
-            core::ptr::copy_nonoverlapping(j.as_ptr(), p.as_ptr().cast::<u8>().add(Self::J_AT), j.len());
-            ThinBox::from_raw(p.cast())
-        };
-        r.csum_good = csum_good;
-        Ok(r)
+    fn alloc(fs: &Fs, j: &Jset<Unvalidated>, csum_good: bool) -> Result<Replay, BchError> {
+        ThinBox::init(JournalReplayInit { ptrs: Vec::new(), csum_good, ignore_blacklisted: false,
+                                          ignore_not_dirty: false, j: CopyOf(j) })
+            .map_err(|_| fs.err(Errcode::ENOMEM_journal_entry_add))
     }
 
     /// XXX: validate_entries() validates the jset in place, and nothing in the
@@ -483,7 +480,7 @@ impl ReadState<'_> {
             }
         }
 
-        let mut i = JournalReplay::alloc(fs, bytes, entry_ptr.csum_good)?;
+        let mut i = JournalReplay::alloc(fs, j, entry_ptr.csum_good)?;
 
         match slot.take() {
             /* The first ptr should represent the jset we kept: */

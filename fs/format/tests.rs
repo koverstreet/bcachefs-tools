@@ -257,26 +257,24 @@ mod dst_room {
 
 mod strided {
     use crate::alloc::replicas_format::ReplicasEntryV1;
-    use crate::data_structures::dst_room::DstRoomIn;
+    use crate::data_structures::dst_room::{collect, DstInit};
     use crate::data_structures::strided::*;
     use crate::util::vstructs::{Head, Validated};
 
-    /// A push copies a T into a slot, zero past it; a restride keeps each
+    /// A push makes a T in a slot, zero past it; a restride keeps each
     /// slot's bytes at its start, zero after; swap and copy move whole slots.
     #[test]
     fn buf() {
         type E = ReplicasEntryV1<Validated>;
-        let entry = |devs: &[u8]| {
+        fn entry(devs: &[u8]) -> impl DstInit<E> + '_ {
             let mut h = Head::<E>::default();
             h.nr_devs = devs.len() as u8;
-            let mut r = DstRoomIn::<E, [u8; 8]>::default();
-            r.set_counted(h, devs);
-            r
-        };
+            collect::<E, _, _>(h, devs.iter().copied())
+        }
 
         let mut b = StridedBuf::<E>::with_capacity(3, 5).unwrap();
         for devs in [&[1][..], &[2], &[3, 4]] {
-            b.push(&entry(devs)).unwrap();
+            b.push(entry(devs)).unwrap();
         }
         assert!(b.slots().map(|e| &e.devs).eq([&[1][..], &[2], &[3, 4]]));
 
