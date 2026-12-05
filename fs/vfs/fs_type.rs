@@ -105,8 +105,9 @@ fn set_mount_opts(fs: &Fs, opts: &Opts) {
 }
 
 impl Bcachefs {
-    /// Mount @fs, already open, through its superblock; None if @fs has gone
-    /// away and @key should be looked up again.
+    /// Mount @fs, already open and mounted, through its superblock; None if
+    /// @fs has started going away since it was looked up, and @key should be
+    /// looked up again - which waits for it.
     fn mounted(fc: &mut FsContext<Self>, fs: NonNull<Fs>, key: FsKey<'_>)
         -> Result<Option<Root<Self>>, BchError>
     {
@@ -114,13 +115,7 @@ impl Bcachefs {
         // freed and another filesystem allocated at the same address, so
         // check that @key still finds it
         let sb = fc.find_super(fs.as_ptr())?;
-        if registry::find(key) != Some(fs) {
-            return Ok(None);
-        }
-        let Some(sb) = sb else {
-            fc.errorfc(format_args!("filesystem {key} open but not mounted - by an offline fsck?"));
-            return Err(Errcode::EBUSY_mount_open_not_mounted.into());
-        };
+        let Some(sb) = sb.filter(|_| registry::find(key) == Some(fs)) else { return Ok(None) };
 
         // Don't summarily change the RO/RW state
         if fc.rdonly() != sb.sb().rdonly() {

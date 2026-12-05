@@ -1222,7 +1222,7 @@ impl Fs {
 fn exit(fs: FsRef) -> Result<(), BchError> {
     let ret = fs.stop();
 
-    crate::init::registry::deregister(&fs);
+    crate::init::registry::close(&fs);
 
     fs.journal.writes_in_flight.stop();
     fs.journal.writes_in_flight.wait();
@@ -1236,6 +1236,8 @@ fn exit(fs: FsRef) -> Result<(), BchError> {
             dev_exit(ca);
         }
     }
+    crate::init::registry::deregister(&fs);
+
     // their drops are a grace period on, and need what the filesystem frees
     crate::util::maybe_rcu_alloc::barrier();
 

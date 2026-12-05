@@ -808,7 +808,7 @@ xmacro! {
         (EINVAL, EINVAL_registry_no_devices, 777),
         (EBUSY, EBUSY_fs_opening_by_other, 778),
         (EBUSY, EBUSY_fs_already_open, 779),
-        (EINTR, EINTR_wait_opening, 780),
+        (EINTR, EINTR_wait_registry, 780),
         (EINVAL, EINVAL_fix_errors_selection, 781),
         (EINVAL, EINVAL_opt_parse_utf8, 782),
         (ENOMEM, ENOMEM_mount_opt_parse_later, 783),
