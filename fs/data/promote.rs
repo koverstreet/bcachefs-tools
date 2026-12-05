@@ -25,7 +25,7 @@ use crate::errcode::{Errcode, BchError};
 use crate::data::extents::BkeyVExtents;
 use crate::data::ptrs::IoFailures;
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
-use crate::data::read::Rbio;
+use crate::data::read::{ReadDone, Rbio};
 use crate::data::update_task::{self, AwaitingRead, Body, UpdateBody};
 use crate::debug::trace::events;
 use crate::fs::{Fs, WriteRef};
@@ -90,11 +90,10 @@ impl Drop for InFlight {
 
 /// The body, started when the read's done: the write.
 #[in_place(PromoteFut)]
-pub(crate) async fn run<'h>(mut u: Body<'h>, start_time: u64) {
+pub(crate) async fn run<'h>(mut u: Body<'h>, read: ReadDone, start_time: u64) {
     let w = u.op.write_ref();
     let fs: &Fs = &w;
 
-    let read = u.read();
     u.read_done.store(true, Relaxed);
     if read.ret.is_err() {
         return u.exit(Err(fs.err(Errcode::EIO_promote_read)));
@@ -132,16 +131,17 @@ fn should_promote(fs: &Fs, k: BkeySC<'_>, opts: &InodeOpts) -> Result<(), BchErr
     Ok(())
 }
 
-/// A promote's body, once its read's done: run(), from when it began.
+/// A promote's body, once its read's done: run(), of what it read, from when
+/// it began.
 pub(crate) struct PromoteBody {
     start_time: u64,
 }
 
-impl UpdateBody<InFlight> for PromoteBody {
+impl UpdateBody<InFlight, ReadDone> for PromoteBody {
     type Fut<'h> = PromoteFut<'h>;
 
-    fn make<'h>(self, _: &'h InFlight, u: Body<'h>) -> PromoteFut<'h> {
-        run(u, self.start_time)
+    fn make<'h>(self, _: &'h InFlight, u: Body<'h>, read: ReadDone) -> PromoteFut<'h> {
+        run(u, read, self.start_time)
     }
 }
 

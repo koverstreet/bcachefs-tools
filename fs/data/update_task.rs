@@ -58,9 +58,6 @@ use crate::format::Btree;
 #[derive(Init)]
 #[init_args(u: impl PinInit<DataUpdate, BchError>)]
 pub struct Update {
-    /// A promote's read, as it came to: given as its task's started
-    #[init(None)]
-    read:      Option<ReadDone>,
     #[pin]
     #[init(Listed::none())]
     listed:    Placed<Listed<Update>, crate::at!(Update.listed)>,
@@ -151,27 +148,28 @@ pub struct Ready<F, K> {
     held: Held,
 }
 
-/// What makes an update's task's future from its Body and what the task's box
-/// holds - a mover's context's ref, a promote's InFlight: for every lifetime
-/// of them, so it can keep them only in the future.
-pub trait UpdateBody<R>: Send + 'static {
+/// What makes an update's task's future, as a MakeTask does: from its Body,
+/// what its box holds - a mover's context's ref, a promote's InFlight - and
+/// @I, what it's started with - a promote's read.
+pub trait UpdateBody<R, I = ()>: Send + 'static {
     type Fut<'h>: Future<Output = ()> + Send where R: 'h;
 
-    fn make<'h>(self, held: &'h R, u: Body<'h>) -> Self::Fut<'h>;
+    fn make<'h>(self, held: &'h R, u: Body<'h>, input: I) -> Self::Fut<'h>;
 }
 
-/// An update's body, and what it holds from init() till exit(): its task's
-/// MakeTask.
-struct Start<B> {
-    body: B,
-    held: Held,
+/// An update's body, what it holds from setup() till exit(), and what it's
+/// started with: its task's MakeTask.
+struct Start<B, I> {
+    body:  B,
+    held:  Held,
+    input: I,
 }
 
-impl<R, B: UpdateBody<R>> MakeTask<Update, R> for Start<B> {
+impl<R, I: 'static, B: UpdateBody<R, I>> MakeTask<Update, R> for Start<B, I> {
     type Fut<'h> = B::Fut<'h> where R: 'h;
 
     fn make<'h>(self, r: &'h R, up: Pin<&'h mut Update>) -> B::Fut<'h> where R: 'h, Self: 'h {
-        self.body.make(r, Body { up, held: self.held })
+        self.body.make(r, Body { up, held: self.held }, self.input)
     }
 }
 
@@ -180,14 +178,14 @@ impl<F: Future<Output = ()> + Send + 'static> Ready<F, MovingRef> {
     /// run queue, on @tasks: its body reads.
     pub(crate) fn start<B: UpdateBody<MovingRef, Fut<'static> = F>>(self, tasks: &TaskList, body: B) {
         let Ready { slot, on, held } = self;
-        slot.start_held(on, |m| Spawn::Run(m.runq()), tasks, Start { body, held })
+        slot.start_held(on, |m| Spawn::Run(m.runq()), tasks, Start { body, held, input: () })
     }
 }
 
 impl<F: Future + Send> Ready<F, InFlight> {
     /// The task, to have its future made by @body, for a read another does
     /// into its buffer - a promote's - to start.
-    pub fn awaiting_read<B: UpdateBody<InFlight, Fut<'static> = F>>(self, body: B) -> AwaitingRead<B> {
+    pub fn awaiting_read<B: UpdateBody<InFlight, ReadDone, Fut<'static> = F>>(self, body: B) -> AwaitingRead<B> {
         let Ready { slot, on, held } = self;
         AwaitingRead { slot, on, held, body }
     }
@@ -208,16 +206,16 @@ impl<F: Future + Send, K> DerefMut for Ready<F, K> {
 }
 
 /// An update's task, waiting for the read into its buffer: made and started
-/// only with what the read came to, which the body takes with Body::read().
-/// Dropped unstarted, the update is never exit()ed.
-pub struct AwaitingRead<B: UpdateBody<InFlight>> {
+/// only with what the read came to, its body's input. Dropped unstarted, the
+/// update is never exit()ed.
+pub struct AwaitingRead<B: UpdateBody<InFlight, ReadDone>> {
     slot: Slot<B::Fut<'static>>,
     on:   InFlight,
     held: Held,
     body: B,
 }
 
-impl<B: UpdateBody<InFlight>> AwaitingRead<B> {
+impl<B: UpdateBody<InFlight, ReadDone>> AwaitingRead<B> {
     /// Its buffer's pages and @bio's, traded: lent to the read's bounce, and
     /// given back once the read's done with them.
     pub fn swap_buf(&mut self, bio: &mut Bio<Pages>) {
@@ -225,11 +223,10 @@ impl<B: UpdateBody<InFlight>> AwaitingRead<B> {
     }
 
     pub fn start(self, read: ReadDone) {
-        let AwaitingRead { mut slot, on: in_flight, held, body } = self;
-        *slot.home().project().read = Some(read);
+        let AwaitingRead { slot, on: in_flight, held, body } = self;
         // its list, through another ref: @in_flight goes to the box
         let fs = in_flight.write_ref();
-        slot.start_held(in_flight, |p| Spawn::Queue(p.fs().promote_wq()), fs.tasks(), Start { body, held })
+        slot.start_held(in_flight, |p| Spawn::Queue(p.fs().promote_wq()), fs.tasks(), Start { body, held, input: read })
     }
 }
 
@@ -265,11 +262,6 @@ pub struct Body<'h> {
 }
 
 impl Body<'_> {
-    /// What the read another did came to: AwaitingRead's, taken once.
-    pub fn read(&mut self) -> ReadDone {
-        self.up.as_mut().project().read.take().expect("a data update's read, given as its task started")
-    }
-
     /// The write of what @read read, if read_done() says there is one,
     /// resumed @resume once it's done: the update's result. A journal scrub's
     /// update puts what it finds bad to @found.
