@@ -20,3 +20,4 @@ pub mod ref_cell;
 pub mod sort;
 pub mod strided;
 pub mod vec;
+pub mod vector;

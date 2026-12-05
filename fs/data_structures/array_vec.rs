@@ -2,20 +2,18 @@
 //
 // Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
 //
-// Forked from arrayvec 0.7.8: its ArrayVec, with the error type, helpers and
-// the impl trait it shares with ArrayString, in one file; the crate's
-// optional std, serde, borsh and zeroize support left out.
+// Forked from arrayvec 0.7.8: its ArrayVec, with the error type and helpers,
+// in one file; the crate's optional std, serde, borsh and zeroize support
+// left out. What any vector does is Vector's (vector.rs): this is what's
+// ArrayVec's own - its buffer, and what it does when it's full.
 
-use core::borrow::{Borrow, BorrowMut};
 use core::cmp;
 use core::fmt;
-use core::hash::{Hash, Hasher};
 use core::iter;
 use core::marker::PhantomData;
 use core::mem::{self, ManuallyDrop, MaybeUninit};
-use core::ops::{Bound, Deref, DerefMut, RangeBounds};
 use core::ptr;
-use core::slice;
+use crate::data_structures::vector::{Buf, Vector};
 use pin_init::Zeroable;
 
 mod sealed {
@@ -107,6 +105,13 @@ impl<T> fmt::Display for CapacityError<T> {
     }
 }
 
+/// For what can't fail to be made - an infallible init, given room.
+impl From<core::convert::Infallible> for CapacityError {
+    fn from(e: core::convert::Infallible) -> Self {
+        match e {}
+    }
+}
+
 impl<T> fmt::Debug for CapacityError<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}: {}", "CapacityError", CAPERROR)
@@ -123,93 +128,8 @@ impl<T, const N: usize> MakeMaybeUninit<T, N> {
     pub(crate) const ARRAY: [MaybeUninit<T>; N] = [Self::VALUE; N];
 }
 
-// ── ArrayVecImpl ──
-
-/// Implements basic arrayvec methods - based on a few required methods
-/// for length and element access.
-pub(crate) trait ArrayVecImpl {
-    type Item;
-    const CAPACITY: usize;
-
-    fn len(&self) -> usize;
-
-    unsafe fn set_len(&mut self, new_len: usize);
-
-    /// Return a slice containing all elements of the vector.
-    fn as_slice(&self) -> &[Self::Item] {
-        let len = self.len();
-        unsafe {
-            slice::from_raw_parts(self.as_ptr(), len)
-        }
-    }
-
-    /// Return a mutable slice containing all elements of the vector.
-    fn as_mut_slice(&mut self) -> &mut [Self::Item] {
-        let len = self.len();
-        unsafe {
-            core::slice::from_raw_parts_mut(self.as_mut_ptr(), len)
-        }
-    }
-
-    /// Return a raw pointer to the vector's buffer.
-    fn as_ptr(&self) -> *const Self::Item;
-
-    /// Return a raw mutable pointer to the vector's buffer.
-    fn as_mut_ptr(&mut self) -> *mut Self::Item;
-
-    #[track_caller]
-    fn push(&mut self, element: Self::Item) {
-        self.try_push(element).unwrap()
-    }
-
-    fn try_push(&mut self, element: Self::Item) -> Result<(), CapacityError<Self::Item>> {
-        if self.len() < Self::CAPACITY {
-            unsafe {
-                self.push_unchecked(element);
-            }
-            Ok(())
-        } else {
-            Err(CapacityError::new(element))
-        }
-    }
-
-    unsafe fn push_unchecked(&mut self, element: Self::Item) {
-        let len = self.len();
-        debug_assert!(len < Self::CAPACITY);
-        ptr::write(self.as_mut_ptr().add(len), element);
-        self.set_len(len + 1);
-    }
-
-    fn pop(&mut self) -> Option<Self::Item> {
-        if self.len() == 0 {
-            return None;
-        }
-        unsafe {
-            let new_len = self.len() - 1;
-            self.set_len(new_len);
-            Some(ptr::read(self.as_ptr().add(new_len)))
-        }
-    }
-
-    fn clear(&mut self) {
-        self.truncate(0)
-    }
-
-    fn truncate(&mut self, new_len: usize) {
-        unsafe {
-            let len = self.len();
-            if new_len < len {
-                self.set_len(new_len);
-                let tail = slice::from_raw_parts_mut(self.as_mut_ptr().add(new_len), len - new_len);
-                ptr::drop_in_place(tail);
-            }
-        }
-    }
-}
 
 // ── ArrayVec ──
-
-// extra traits
 
 /// A vector with a fixed capacity.
 ///
@@ -225,21 +145,63 @@ pub(crate) trait ArrayVecImpl {
 ///
 /// It offers a simple API but also dereferences to a slice, so that the full slice API is
 /// available. The ArrayVec can be converted into a by value iterator.
+pub type ArrayVec<T, const CAP: usize, L = u32> = Vector<ArrayBuf<T, CAP, L>>;
+
+/// An ArrayVec's buffer.
 #[repr(C)]
-pub struct ArrayVec<T, const CAP: usize, L: LenUint = u32> {
+pub struct ArrayBuf<T, const CAP: usize, L: LenUint = u32> {
     len: L,
     // the `len` first elements of the array are initialized
     xs: [MaybeUninit<T>; CAP],
 }
 
 // zeroed is empty
-unsafe impl<T, const CAP: usize, L: LenUint + Zeroable> Zeroable for ArrayVec<T, CAP, L> {}
+unsafe impl<T, const CAP: usize, L: LenUint + Zeroable> Zeroable for ArrayBuf<T, CAP, L> {}
 
-impl<T, const CAP: usize, L: LenUint> Drop for ArrayVec<T, CAP, L> {
-    fn drop(&mut self) {
-        self.clear();
+impl<T, const CAP: usize, L: LenUint> ArrayBuf<T, CAP, L> {
+    const CAPACITY_FITS: () = assert!(CAP <= L::MAX, "ArrayVec: capacity doesn't fit its length type");
 
-        // MaybeUninit inhibits array's drop
+    const fn new() -> Self {
+        let () = Self::CAPACITY_FITS;
+        ArrayBuf { xs: MakeMaybeUninit::ARRAY, len: L::ZERO }
+    }
+}
+
+impl<T, const CAP: usize, L: LenUint> Default for ArrayBuf<T, CAP, L> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// SAFETY: xs is CAP slots, the first len initialized
+unsafe impl<T, const CAP: usize, L: LenUint> Buf for ArrayBuf<T, CAP, L> {
+    type Elem = T;
+    type Error = CapacityError;
+
+    #[inline(always)]
+    fn len(&self) -> usize { self.len.to_usize() }
+
+    unsafe fn set_len(&mut self, length: usize) {
+        debug_assert!(length <= CAP);
+        self.len = L::from_usize(length);
+    }
+
+    #[inline(always)]
+    fn capacity(&self) -> usize { CAP }
+
+    fn as_ptr(&self) -> *const T {
+        self.xs.as_ptr() as _
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut T {
+        self.xs.as_mut_ptr() as _
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<(), CapacityError> {
+        match additional <= CAP - self.len() {
+            true  => Ok(()),
+            false => Err(CapacityError::new(())),
+        }
     }
 }
 
@@ -251,11 +213,6 @@ macro_rules! panic_oob {
 }
 
 impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
-    /// Capacity
-    const CAPACITY: usize = CAP;
-
-    const CAPACITY_FITS: () = assert!(CAP <= L::MAX, "ArrayVec: capacity doesn't fit its length type");
-
     /// Create a new empty `ArrayVec`.
     ///
     /// The maximum capacity is given by the generic parameter `CAP`.
@@ -272,10 +229,7 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     #[inline]
     #[track_caller]
     pub fn new() -> ArrayVec<T, CAP, L> {
-        let () = Self::CAPACITY_FITS;
-        unsafe {
-            ArrayVec { xs: MaybeUninit::uninit().assume_init(), len: L::ZERO }
-        }
+        Vector(ArrayBuf::new())
     }
 
     /// Create a new empty `ArrayVec` (const fn).
@@ -288,68 +242,7 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     /// static ARRAY: ArrayVec<u8, 1024> = ArrayVec::new_const();
     /// ```
     pub const fn new_const() -> ArrayVec<T, CAP, L> {
-        let () = Self::CAPACITY_FITS;
-        ArrayVec { xs: MakeMaybeUninit::ARRAY, len: L::ZERO }
-    }
-
-    /// Return the number of elements in the `ArrayVec`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3]);
-    /// array.pop();
-    /// assert_eq!(array.len(), 2);
-    /// ```
-    #[inline(always)]
-    pub fn len(&self) -> usize { self.len.to_usize() }
-
-    /// Returns whether the `ArrayVec` is empty.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1]);
-    /// array.pop();
-    /// assert_eq!(array.is_empty(), true);
-    /// ```
-    #[inline]
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
-
-    /// Return the capacity of the `ArrayVec`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let array = ArrayVec::from([1, 2, 3]);
-    /// assert_eq!(array.capacity(), 3);
-    /// ```
-    #[inline(always)]
-    pub const fn capacity(&self) -> usize { CAP }
-
-    /// Return true if the `ArrayVec` is completely filled to its capacity, false otherwise.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::<_, 1>::new();
-    /// assert!(!array.is_full());
-    /// array.push(1);
-    /// assert!(array.is_full());
-    /// ```
-    pub fn is_full(&self) -> bool { self.len() == self.capacity() }
-
-    /// Returns the capacity left in the `ArrayVec`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3]);
-    /// array.pop();
-    /// assert_eq!(array.remaining_capacity(), 1);
-    /// ```
-    pub fn remaining_capacity(&self) -> usize {
-        self.capacity() - self.len()
+        Vector(ArrayBuf::new())
     }
 
     /// Push `element` to the end of the vector.
@@ -368,7 +261,7 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     /// ```
     #[track_caller]
     pub fn push(&mut self, element: T) {
-        ArrayVecImpl::push(self, element)
+        self.try_push(element).unwrap()
     }
 
     /// Push `element` to the end of the vector.
@@ -394,7 +287,14 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     /// assert!(overflow.is_err());
     /// ```
     pub fn try_push(&mut self, element: T) -> Result<(), CapacityError<T>> {
-        ArrayVecImpl::try_push(self, element)
+        if self.len() < CAP {
+            unsafe {
+                self.push_unchecked(element);
+            }
+            Ok(())
+        } else {
+            Err(CapacityError::new(element))
+        }
     }
 
     /// Push `element` to the end of the vector without checking the capacity.
@@ -419,31 +319,10 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     /// assert_eq!(&array[..], &[1, 2]);
     /// ```
     pub unsafe fn push_unchecked(&mut self, element: T) {
-        ArrayVecImpl::push_unchecked(self, element)
-    }
-
-    /// Shortens the vector, keeping the first `len` elements and dropping
-    /// the rest.
-    ///
-    /// If `len` is greater than the vector’s current length this has no
-    /// effect.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3, 4, 5]);
-    /// array.truncate(3);
-    /// assert_eq!(&array[..], &[1, 2, 3]);
-    /// array.truncate(4);
-    /// assert_eq!(&array[..], &[1, 2, 3]);
-    /// ```
-    pub fn truncate(&mut self, new_len: usize) {
-        ArrayVecImpl::truncate(self, new_len)
-    }
-
-    /// Remove all elements in the vector.
-    pub fn clear(&mut self) {
-        ArrayVecImpl::clear(self)
+        let len = self.len();
+        debug_assert!(len < CAP);
+        ptr::write(self.as_mut_ptr().add(len), element);
+        self.set_len(len + 1);
     }
 
     /// Get pointer to where element at `index` would be
@@ -522,257 +401,6 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         Ok(())
     }
 
-    /// Remove the last element in the vector and return it.
-    ///
-    /// Return `Some(` *element* `)` if the vector is non-empty, else `None`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::<_, 2>::new();
-    ///
-    /// array.push(1);
-    ///
-    /// assert_eq!(array.pop(), Some(1));
-    /// assert_eq!(array.pop(), None);
-    /// ```
-    pub fn pop(&mut self) -> Option<T> {
-        ArrayVecImpl::pop(self)
-    }
-
-    /// Remove the element at `index` and swap the last element into its place.
-    ///
-    /// This operation is O(1).
-    ///
-    /// Return the *element* if the index is in bounds, else panic.
-    ///
-    /// ***Panics*** if the `index` is out of bounds.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3]);
-    ///
-    /// assert_eq!(array.swap_remove(0), 1);
-    /// assert_eq!(&array[..], &[3, 2]);
-    ///
-    /// assert_eq!(array.swap_remove(1), 2);
-    /// assert_eq!(&array[..], &[3]);
-    /// ```
-    pub fn swap_remove(&mut self, index: usize) -> T {
-        self.swap_pop(index)
-            .unwrap_or_else(|| {
-                panic_oob!("swap_remove", index, self.len())
-            })
-    }
-
-    /// Remove the element at `index` and swap the last element into its place.
-    ///
-    /// This is a checked version of `.swap_remove`.  
-    /// This operation is O(1).
-    ///
-    /// Return `Some(` *element* `)` if the index is in bounds, else `None`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3]);
-    ///
-    /// assert_eq!(array.swap_pop(0), Some(1));
-    /// assert_eq!(&array[..], &[3, 2]);
-    ///
-    /// assert_eq!(array.swap_pop(10), None);
-    /// ```
-    pub fn swap_pop(&mut self, index: usize) -> Option<T> {
-        let len = self.len();
-        if index >= len {
-            return None;
-        }
-        self.swap(index, len - 1);
-        self.pop()
-    }
-
-    /// Remove the element at `index` and shift down the following elements.
-    ///
-    /// The `index` must be strictly less than the length of the vector.
-    ///
-    /// ***Panics*** if the `index` is out of bounds.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3]);
-    ///
-    /// let removed_elt = array.remove(0);
-    /// assert_eq!(removed_elt, 1);
-    /// assert_eq!(&array[..], &[2, 3]);
-    /// ```
-    pub fn remove(&mut self, index: usize) -> T {
-        self.pop_at(index)
-            .unwrap_or_else(|| {
-                panic_oob!("remove", index, self.len())
-            })
-    }
-
-    /// Remove the element at `index` and shift down the following elements.
-    ///
-    /// This is a checked version of `.remove(index)`. Returns `None` if there
-    /// is no element at `index`. Otherwise, return the element inside `Some`.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3]);
-    ///
-    /// assert!(array.pop_at(0).is_some());
-    /// assert_eq!(&array[..], &[2, 3]);
-    ///
-    /// assert!(array.pop_at(2).is_none());
-    /// assert!(array.pop_at(10).is_none());
-    /// ```
-    pub fn pop_at(&mut self, index: usize) -> Option<T> {
-        if index >= self.len() {
-            None
-        } else {
-            self.drain(index..index + 1).next()
-        }
-    }
-
-    /// Retains only the elements specified by the predicate.
-    ///
-    /// In other words, remove all elements `e` such that `f(&mut e)` returns false.
-    /// This method operates in place and preserves the order of the retained
-    /// elements.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::from([1, 2, 3, 4]);
-    /// array.retain(|x| *x & 1 != 0 );
-    /// assert_eq!(&array[..], &[1, 3]);
-    /// ```
-    pub fn retain<F>(&mut self, mut f: F)
-        where F: FnMut(&mut T) -> bool
-    {
-        // Check the implementation of
-        // https://doc.rust-lang.org/std/vec/struct.Vec.html#method.retain
-        // for safety arguments (especially regarding panics in f and when
-        // dropping elements). Implementation closely mirrored here.
-
-        let original_len = self.len();
-        unsafe { self.set_len(0) };
-
-        struct BackshiftOnDrop<'a, T, const CAP: usize, L: LenUint> {
-            v: &'a mut ArrayVec<T, CAP, L>,
-            processed_len: usize,
-            deleted_cnt: usize,
-            original_len: usize,
-        }
-
-        impl<T, const CAP: usize, L: LenUint> Drop for BackshiftOnDrop<'_, T, CAP, L> {
-            fn drop(&mut self) {
-                if self.deleted_cnt > 0 {
-                    unsafe {
-                        ptr::copy(
-                            self.v.as_ptr().add(self.processed_len),
-                            self.v.as_mut_ptr().add(self.processed_len - self.deleted_cnt),
-                            self.original_len - self.processed_len
-                        );
-                    }
-                }
-                unsafe {
-                    self.v.set_len(self.original_len - self.deleted_cnt);
-                }
-            }
-        }
-
-        let mut g = BackshiftOnDrop { v: self, processed_len: 0, deleted_cnt: 0, original_len };
-
-        #[inline(always)]
-        fn process_one<F: FnMut(&mut T) -> bool, T, const CAP: usize, L: LenUint, const DELETED: bool>(
-            f: &mut F,
-            g: &mut BackshiftOnDrop<'_, T, CAP, L>
-        ) -> bool {
-            let cur = unsafe { g.v.as_mut_ptr().add(g.processed_len) };
-            if !f(unsafe { &mut *cur }) {
-                g.processed_len += 1;
-                g.deleted_cnt += 1;
-                unsafe { ptr::drop_in_place(cur) };
-                return false;
-            }
-            if DELETED {
-                unsafe {
-                    let hole_slot = cur.sub(g.deleted_cnt);
-                    ptr::copy_nonoverlapping(cur, hole_slot, 1);
-                }
-            }
-            g.processed_len += 1;
-            true
-        }
-
-        // Stage 1: Nothing was deleted.
-        while g.processed_len != original_len {
-            if !process_one::<F, T, CAP, L, false>(&mut f, &mut g) {
-                break;
-            }
-        }
-
-        // Stage 2: Some elements were deleted.
-        while g.processed_len != original_len {
-            process_one::<F, T, CAP, L, true>(&mut f, &mut g);
-        }
-
-        drop(g);
-    }
-
-    /// Returns the remaining spare capacity of the vector as a slice of
-    /// `MaybeUninit<T>`.
-    ///
-    /// The returned slice can be used to fill the vector with data (e.g. by
-    /// reading from a file) before marking the data as initialized using the
-    /// [`set_len`] method.
-    ///
-    /// [`set_len`]: ArrayVec::set_len
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// // Allocate vector big enough for 10 elements.
-    /// let mut v: ArrayVec<i32, 10> = ArrayVec::new();
-    ///
-    /// // Fill in the first 3 elements.
-    /// let uninit = v.spare_capacity_mut();
-    /// uninit[0].write(0);
-    /// uninit[1].write(1);
-    /// uninit[2].write(2);
-    ///
-    /// // Mark the first 3 elements of the vector as being initialized.
-    /// unsafe {
-    ///     v.set_len(3);
-    /// }
-    ///
-    /// assert_eq!(&v[..], &[0, 1, 2]);
-    /// ```
-    pub fn spare_capacity_mut(&mut self) -> &mut [MaybeUninit<T>] {
-        let len = self.len();
-        &mut self.xs[len..]
-    }
-
-    /// Set the vector’s length without dropping or moving out elements
-    ///
-    /// This method is `unsafe` because it changes the notion of the
-    /// number of “valid” elements in the vector. Use with care.
-    ///
-    /// This method uses *debug assertions* to check that `length` is
-    /// not greater than the capacity.
-    pub unsafe fn set_len(&mut self, length: usize) {
-        // type invariant that capacity always fits in L
-        debug_assert!(length <= self.capacity());
-        self.len = L::from_usize(length);
-    }
-
     /// Copy all elements from the slice and append to the `ArrayVec`.
     ///
     /// ```
@@ -809,86 +437,6 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         Ok(())
     }
 
-    /// Create a draining iterator that removes the specified range in the vector
-    /// and yields the removed items from start to end. The element range is
-    /// removed even if the iterator is not consumed until the end.
-    ///
-    /// Note: It is unspecified how many elements are removed from the vector,
-    /// if the `Drain` value is leaked.
-    ///
-    /// **Panics** if the starting point is greater than the end point or if
-    /// the end point is greater than the length of the vector.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut v1 = ArrayVec::from([1, 2, 3]);
-    /// let v2: ArrayVec<_, 3> = v1.drain(0..2).collect();
-    /// assert_eq!(&v1[..], &[3]);
-    /// assert_eq!(&v2[..], &[1, 2]);
-    /// ```
-    pub fn drain<R>(&mut self, range: R) -> Drain<'_, T, CAP, L>
-        where R: RangeBounds<usize>
-    {
-        // Memory safety
-        //
-        // When the Drain is first created, it shortens the length of
-        // the source vector to make sure no uninitialized or moved-from elements
-        // are accessible at all if the Drain's destructor never gets to run.
-        //
-        // Drain will ptr::read out the values to remove.
-        // When finished, remaining tail of the vec is copied back to cover
-        // the hole, and the vector length is restored to the new length.
-        //
-        let (start, end) = bounds(range, self.len());
-        self.drain_range(start, end)
-    }
-
-    /// The elements in `range` that `filter` picks, removed as the iterator
-    /// gets to them, the rest staying in order: as `Vec::extract_if()`. Each
-    /// removal shifts the elements after it down, as `remove()` does.
-    ///
-    /// **Panics** if the starting point is greater than the end point or if
-    /// the end point is greater than the length of the vector.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut v1 = ArrayVec::from([1, 2, 3, 4]);
-    /// let v2: ArrayVec<_, 4> = v1.extract_if(.., |x| *x & 1 == 0).collect();
-    /// assert_eq!(&v1[..], &[1, 3]);
-    /// assert_eq!(&v2[..], &[2, 4]);
-    /// ```
-    pub fn extract_if<F, R>(&mut self, range: R, filter: F) -> ExtractIf<'_, T, CAP, L, F>
-        where F: FnMut(&mut T) -> bool,
-              R: RangeBounds<usize>
-    {
-        let (start, end) = bounds(range, self.len());
-        assert!(start <= end && end <= self.len(), "extract_if: {start}..{end} out of 0..{}", self.len());
-        ExtractIf { vec: self, idx: start, end, filter }
-    }
-
-    fn drain_range(&mut self, start: usize, end: usize) -> Drain<'_, T, CAP, L>
-    {
-        let len = self.len();
-
-        // bounds check happens here (before length is changed!)
-        let range_slice: *const _ = &self[start..end];
-
-        // Calling `set_len` creates a fresh and thus unique mutable references, making all
-        // older aliases we created invalid. So we cannot call that function.
-        self.len = L::from_usize(start);
-
-        unsafe {
-            Drain {
-                tail_start: end,
-                tail_len: len - end,
-                iter: (*range_slice).iter(),
-                vec: self as *mut _,
-            }
-        }
-    }
-
     /// Return the inner fixed size array, if it is full to its capacity.
     ///
     /// Return an `Ok` value with the array if length equals capacity,
@@ -911,74 +459,6 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         let array = ptr::read(self_.as_ptr() as *const [T; CAP]);
         array
     }
-
-    /// Returns the ArrayVec, replacing the original with a new empty ArrayVec.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut v = ArrayVec::from([0, 1, 2, 3]);
-    /// assert_eq!([0, 1, 2, 3], v.take().into_inner().unwrap());
-    /// assert!(v.is_empty());
-    /// ```
-    pub fn take(&mut self) -> Self  {
-        mem::replace(self, Self::new())
-    }
-
-    /// Return a slice containing all elements of the vector.
-    pub fn as_slice(&self) -> &[T] {
-        ArrayVecImpl::as_slice(self)
-    }
-
-    /// Return a mutable slice containing all elements of the vector.
-    pub fn as_mut_slice(&mut self) -> &mut [T] {
-        ArrayVecImpl::as_mut_slice(self)
-    }
-
-    /// Return a raw pointer to the vector's buffer.
-    pub fn as_ptr(&self) -> *const T {
-        ArrayVecImpl::as_ptr(self)
-    }
-
-    /// Return a raw mutable pointer to the vector's buffer.
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        ArrayVecImpl::as_mut_ptr(self)
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> ArrayVecImpl for ArrayVec<T, CAP, L> {
-    type Item = T;
-    const CAPACITY: usize = CAP;
-
-    fn len(&self) -> usize { self.len() }
-
-    unsafe fn set_len(&mut self, length: usize) {
-        debug_assert!(length <= CAP);
-        self.len = L::from_usize(length);
-    }
-
-    fn as_ptr(&self) -> *const Self::Item {
-        self.xs.as_ptr() as _
-    }
-
-    fn as_mut_ptr(&mut self) -> *mut Self::Item {
-        self.xs.as_mut_ptr() as _
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> Deref for ArrayVec<T, CAP, L> {
-    type Target = [T];
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.as_slice()
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> DerefMut for ArrayVec<T, CAP, L> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.as_mut_slice()
-    }
 }
 
 /// Create an `ArrayVec` from an array.
@@ -1000,7 +480,7 @@ impl<T, const CAP: usize> From<[T; CAP]> for ArrayVec<T, CAP> {
         let mut vec = <ArrayVec<T, CAP>>::new();
         unsafe {
             (&*array as *const [T; CAP] as *const [MaybeUninit<T>; CAP])
-                .copy_to_nonoverlapping(&mut vec.xs as *mut [MaybeUninit<T>; CAP], 1);
+                .copy_to_nonoverlapping(&mut vec.0.xs as *mut [MaybeUninit<T>; CAP], 1);
             vec.set_len(CAP);
         }
         vec
@@ -1024,259 +504,12 @@ impl<T, const CAP: usize, L: LenUint> core::convert::TryFrom<&[T]> for ArrayVec<
     type Error = CapacityError;
 
     fn try_from(slice: &[T]) -> Result<Self, Self::Error> {
-        if Self::CAPACITY < slice.len() {
+        if CAP < slice.len() {
             Err(CapacityError::new(()))
         } else {
             let mut array = Self::new();
             array.extend_from_slice(slice);
             Ok(array)
-        }
-    }
-}
-
-/// Iterate the `ArrayVec` with references to each element.
-///
-/// ```
-/// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-///
-/// let array = ArrayVec::from([1, 2, 3]);
-///
-/// for elt in &array {
-///     // ...
-/// }
-/// ```
-impl<'a, T: 'a, const CAP: usize, L: LenUint> IntoIterator for &'a ArrayVec<T, CAP, L> {
-    type Item = &'a T;
-    type IntoIter = slice::Iter<'a, T>;
-    fn into_iter(self) -> Self::IntoIter { self.iter() }
-}
-
-/// Iterate the `ArrayVec` with mutable references to each element.
-///
-/// ```
-/// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-///
-/// let mut array = ArrayVec::from([1, 2, 3]);
-///
-/// for elt in &mut array {
-///     // ...
-/// }
-/// ```
-impl<'a, T: 'a, const CAP: usize, L: LenUint> IntoIterator for &'a mut ArrayVec<T, CAP, L> {
-    type Item = &'a mut T;
-    type IntoIter = slice::IterMut<'a, T>;
-    fn into_iter(self) -> Self::IntoIter { self.iter_mut() }
-}
-
-/// Iterate the `ArrayVec` with each element by value.
-///
-/// The vector is consumed by this operation.
-///
-/// ```
-/// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-///
-/// for elt in ArrayVec::from([1, 2, 3]) {
-///     // ...
-/// }
-/// ```
-impl<T, const CAP: usize, L: LenUint> IntoIterator for ArrayVec<T, CAP, L> {
-    type Item = T;
-    type IntoIter = IntoIter<T, CAP, L>;
-    fn into_iter(self) -> IntoIter<T, CAP, L> {
-        IntoIter { index: 0, v: self, }
-    }
-}
-
-/// By-value iterator for `ArrayVec`.
-pub struct IntoIter<T, const CAP: usize, L: LenUint = u32> {
-    index: usize,
-    v: ArrayVec<T, CAP, L>,
-}
-impl<T, const CAP: usize, L: LenUint> IntoIter<T, CAP, L> {
-    /// Returns the remaining items of this iterator as a slice.
-    pub fn as_slice(&self) -> &[T] {
-        &self.v[self.index..]
-    }
-
-    /// Returns the remaining items of this iterator as a mutable slice.
-    pub fn as_mut_slice(&mut self) -> &mut [T] {
-        &mut self.v[self.index..]
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> Iterator for IntoIter<T, CAP, L> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.index == self.v.len() {
-            None
-        } else {
-            unsafe {
-                let index = self.index;
-                self.index = index + 1;
-                Some(ptr::read(self.v.get_unchecked_ptr(index)))
-            }
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let len = self.v.len() - self.index;
-        (len, Some(len))
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> DoubleEndedIterator for IntoIter<T, CAP, L> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        if self.index == self.v.len() {
-            None
-        } else {
-            unsafe {
-                let new_len = self.v.len() - 1;
-                self.v.set_len(new_len);
-                Some(ptr::read(self.v.get_unchecked_ptr(new_len)))
-            }
-        }
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> ExactSizeIterator for IntoIter<T, CAP, L> { }
-
-impl<T, const CAP: usize, L: LenUint> Drop for IntoIter<T, CAP, L> {
-    fn drop(&mut self) {
-        // panic safety: Set length to 0 before dropping elements.
-        let index = self.index;
-        let len = self.v.len();
-        unsafe {
-            self.v.set_len(0);
-            let elements = slice::from_raw_parts_mut(
-                self.v.get_unchecked_ptr(index),
-                len - index);
-            ptr::drop_in_place(elements);
-        }
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> Clone for IntoIter<T, CAP, L>
-where T: Clone,
-{
-    fn clone(&self) -> IntoIter<T, CAP, L> {
-        let mut v = ArrayVec::new();
-        v.extend_from_slice(&self.v[self.index..]);
-        v.into_iter()
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> fmt::Debug for IntoIter<T, CAP, L>
-where
-    T: fmt::Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_list()
-            .entries(&self.v[self.index..])
-            .finish()
-    }
-}
-
-fn bounds<R: RangeBounds<usize>>(range: R, len: usize) -> (usize, usize) {
-    let start = match range.start_bound() {
-        Bound::Unbounded => 0,
-        Bound::Included(&i) => i,
-        Bound::Excluded(&i) => i.saturating_add(1),
-    };
-    let end = match range.end_bound() {
-        Bound::Excluded(&j) => j,
-        Bound::Included(&j) => j.saturating_add(1),
-        Bound::Unbounded => len,
-    };
-    (start, end)
-}
-
-/// `ArrayVec::extract_if()`'s.
-pub struct ExtractIf<'a, T, const CAP: usize, L: LenUint, F> {
-    vec: &'a mut ArrayVec<T, CAP, L>,
-    idx: usize,
-    end: usize,
-    filter: F,
-}
-
-impl<T, const CAP: usize, L: LenUint, F: FnMut(&mut T) -> bool> Iterator for ExtractIf<'_, T, CAP, L, F> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<T> {
-        let Some(i) = self.vec[self.idx..self.end].iter_mut().position(&mut self.filter) else {
-            self.idx = self.end;
-            return None;
-        };
-        self.idx += i;
-        self.end -= 1;
-        Some(self.vec.remove(self.idx))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, Some(self.end - self.idx))
-    }
-}
-
-/// A draining iterator for `ArrayVec`.
-pub struct Drain<'a, T: 'a, const CAP: usize, L: LenUint = u32> {
-    /// Index of tail to preserve
-    tail_start: usize,
-    /// Length of tail
-    tail_len: usize,
-    /// Current remaining range to remove
-    iter: slice::Iter<'a, T>,
-    vec: *mut ArrayVec<T, CAP, L>,
-}
-
-unsafe impl<'a, T: Sync, const CAP: usize, L: LenUint> Sync for Drain<'a, T, CAP, L> {}
-unsafe impl<'a, T: Send, const CAP: usize, L: LenUint> Send for Drain<'a, T, CAP, L> {}
-
-impl<'a, T: 'a, const CAP: usize, L: LenUint> Iterator for Drain<'a, T, CAP, L> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.iter.next().map(|elt|
-            unsafe {
-                ptr::read(elt as *const _)
-            }
-        )
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.iter.size_hint()
-    }
-}
-
-impl<'a, T: 'a, const CAP: usize, L: LenUint> DoubleEndedIterator for Drain<'a, T, CAP, L>
-{
-    fn next_back(&mut self) -> Option<Self::Item> {
-        self.iter.next_back().map(|elt|
-            unsafe {
-                ptr::read(elt as *const _)
-            }
-        )
-    }
-}
-
-impl<'a, T: 'a, const CAP: usize, L: LenUint> ExactSizeIterator for Drain<'a, T, CAP, L> {}
-
-impl<'a, T: 'a, const CAP: usize, L: LenUint> Drop for Drain<'a, T, CAP, L> {
-    fn drop(&mut self) {
-        // len is currently 0 so panicking while dropping will not cause a double drop.
-
-        // exhaust self first
-        while let Some(_) = self.next() { }
-
-        if self.tail_len > 0 {
-            unsafe {
-                let source_vec = &mut *self.vec;
-                // memmove back untouched tail, update to new length
-                let start = source_vec.len();
-                let tail = self.tail_start;
-                let ptr = source_vec.as_mut_ptr();
-                ptr::copy(ptr.add(tail), ptr.add(start), self.tail_len);
-                source_vec.set_len(start + self.tail_len);
-            }
         }
     }
 }
@@ -1298,11 +531,11 @@ impl<T, Data, F> Drop for ScopeExitGuard<T, Data, F>
 }
 
 /// Extend the `ArrayVec` with an iterator.
-/// 
+///
 /// ***Panics*** if extending the vector exceeds its capacity.
 impl<T, const CAP: usize, L: LenUint> Extend<T> for ArrayVec<T, CAP, L> {
     /// Extend the `ArrayVec` with an iterator.
-    /// 
+    ///
     /// ***Panics*** if extending the vector exceeds its capacity.
     #[track_caller]
     fn extend<I: IntoIterator<Item=T>>(&mut self, iter: I) {
@@ -1339,7 +572,7 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         // We update the length to handle panic in the iteration of the
         // user's iterator, without dropping any elements on the floor.
         let mut guard = ScopeExitGuard {
-            value: &mut self.len,
+            value: &mut self.0.len,
             data: len,
             f: move |&len, self_len| {
                 **self_len = L::from_usize(len);
@@ -1391,11 +624,11 @@ unsafe fn raw_ptr_add<T>(ptr: *mut T, offset: usize) -> *mut T {
 }
 
 /// Create an `ArrayVec` from an iterator.
-/// 
+///
 /// ***Panics*** if the number of elements in the iterator exceeds the arrayvec's capacity.
 impl<T, const CAP: usize, L: LenUint> iter::FromIterator<T> for ArrayVec<T, CAP, L> {
     /// Create an `ArrayVec` from an iterator.
-    /// 
+    ///
     /// ***Panics*** if the number of elements in the iterator exceeds the arrayvec's capacity.
     fn from_iter<I: IntoIterator<Item=T>>(iter: I) -> Self {
         let mut array = ArrayVec::new();
@@ -1423,86 +656,5 @@ impl<T, const CAP: usize, L: LenUint> Clone for ArrayVec<T, CAP, L>
             let rhs_elems = &rhs[self.len()..];
             self.extend_from_slice(rhs_elems);
         }
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> Hash for ArrayVec<T, CAP, L>
-    where T: Hash
-{
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Hash::hash(&**self, state)
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> PartialEq for ArrayVec<T, CAP, L>
-    where T: PartialEq
-{
-    fn eq(&self, other: &Self) -> bool {
-        **self == **other
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> PartialEq<[T]> for ArrayVec<T, CAP, L>
-    where T: PartialEq
-{
-    fn eq(&self, other: &[T]) -> bool {
-        **self == *other
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> Eq for ArrayVec<T, CAP, L> where T: Eq { }
-
-impl<T, const CAP: usize, L: LenUint> Borrow<[T]> for ArrayVec<T, CAP, L> {
-    fn borrow(&self) -> &[T] { self }
-}
-
-impl<T, const CAP: usize, L: LenUint> BorrowMut<[T]> for ArrayVec<T, CAP, L> {
-    fn borrow_mut(&mut self) -> &mut [T] { self }
-}
-
-impl<T, const CAP: usize, L: LenUint> AsRef<[T]> for ArrayVec<T, CAP, L> {
-    fn as_ref(&self) -> &[T] { self }
-}
-
-impl<T, const CAP: usize, L: LenUint> AsMut<[T]> for ArrayVec<T, CAP, L> {
-    fn as_mut(&mut self) -> &mut [T] { self }
-}
-
-impl<T, const CAP: usize, L: LenUint> fmt::Debug for ArrayVec<T, CAP, L> where T: fmt::Debug {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) }
-}
-
-impl<T, const CAP: usize, L: LenUint> Default for ArrayVec<T, CAP, L> {
-    /// Return an empty array
-    fn default() -> ArrayVec<T, CAP, L> {
-        ArrayVec::new()
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> PartialOrd for ArrayVec<T, CAP, L> where T: PartialOrd {
-    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
-        (**self).partial_cmp(other)
-    }
-
-    fn lt(&self, other: &Self) -> bool {
-        (**self).lt(other)
-    }
-
-    fn le(&self, other: &Self) -> bool {
-        (**self).le(other)
-    }
-
-    fn ge(&self, other: &Self) -> bool {
-        (**self).ge(other)
-    }
-
-    fn gt(&self, other: &Self) -> bool {
-        (**self).gt(other)
-    }
-}
-
-impl<T, const CAP: usize, L: LenUint> Ord for ArrayVec<T, CAP, L> where T: Ord {
-    fn cmp(&self, other: &Self) -> cmp::Ordering {
-        (**self).cmp(other)
     }
 }
