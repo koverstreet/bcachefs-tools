@@ -44,7 +44,7 @@ use crate::util::mempool::Mempool;
 use crate::util::names::Names;
 use crate::util::task::{exclusive_size, requeue, requeue_on_cpu, Resume, Spawn, TaskSlot};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, plain_bytes, Head, Unvalidated};
+use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, Head, Unvalidated};
 use crate::util::{HumanReadable, Printbuf};
 use crate::{btree_trans, fs_fatal_error, fs_inconsistent, prt};
 use cstruct_macros::{bch_enum, in_place, MaybeZeroable};
@@ -397,7 +397,7 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
     assert!(b.written.get() & (fs.block_sectors() as u16 - 1) == 0);
     assert!(!b.last_bset_written(contents));
     assert!(contents.data().magic.get() == fs.bset_magic());
-    assert!(plain_bytes(&contents.data().format) == plain_bytes(&contents.format));
+    assert!(contents.data().format == contents.format);
 
     let mut claim = WriteClaim(&b);
     if let Some(mut sorted) = sort_whiteouts(fs, &claim.keys(contents)) {

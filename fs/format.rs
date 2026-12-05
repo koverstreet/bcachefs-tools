@@ -100,7 +100,7 @@ impl crate::util::ToText for __uuid_t {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain, TypeInfo)]
 pub struct BkeyFormat {
     pub key_u64s: u8,
     pub nr_fields: u8,

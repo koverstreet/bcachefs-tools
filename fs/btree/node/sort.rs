@@ -19,7 +19,7 @@ use crate::types::Le64;
 use crate::util::alloc::Box;
 use crate::util::mempool::Mempool;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{plain_bytes, Head};
+use crate::util::vstructs::Head;
 use cstruct_macros::{bch_enum, Plain};
 
 /// [k, end), offsets into the node's buffer: u32s, as the unwritten whiteouts
@@ -544,7 +544,7 @@ pub fn btree_sort_into(fs: &Fs, dst: &mut LockedNode<'_, BtreeNode, Write>, src:
 
     /* Sort + repack in a new format: */
     let t = *dst.entry();
-    let repack = plain_bytes(&dst.contents.format) != plain_bytes(&src_contents.format);
+    let repack = dst.contents.format != src_contents.format;
     let mut out = t.end_offset as usize;
 
     while let Some(i) = src_iter.peek(&src_keys) {
