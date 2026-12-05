@@ -138,7 +138,7 @@ impl Fs {
                 }
 
                 let ca = ob.ca();
-                req.usage = ca.usage_read_fast();
+                ca.usage_read_fast_into(&mut req.usage);
                 if ca.free_buckets_at(&req.usage, req.watermark) + u64::from(ca.nr_partial_buckets.get()) == 0 {
                     continue;
                 }

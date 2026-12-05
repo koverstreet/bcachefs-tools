@@ -1054,15 +1054,24 @@ impl Dev {
     /// Its buckets by data type, every CPU's count summed - not under any
     /// lock, so only near enough.
     pub fn usage_read_fast(&self) -> DevUsage {
+        let mut u = DevUsage::default();
+        self.usage_read_fast_into(&mut u);
+        u
+    }
+
+    /// usage_read_fast(), into @u: the allocator's, into its request.
+    // not inlined, and not returned: either way it's made in the allocator's frame, and copied
+    #[inline(never)]
+    pub fn usage_read_fast_into(&self, u: &mut DevUsage) {
         // The allocator's: one sweep over the CPUs, reading only the bucket
         // counts, a third of each CPU's usage
-        let mut u = DevUsage::default();
+        *u = DevUsage::default();
         for cpu in self.usage.get().cpus() {
             for (i, b) in u.buckets.iter_mut().enumerate() {
                 *b = b.wrapping_add(percpu_field!(cpu, d[i].buckets).get());
             }
         }
-        u.clamp_nonnegative()
+        *u = u.clamp_nonnegative();
     }
 
     /// Its fragmented sectors by data type, as usage_read_fast(): copygc's,

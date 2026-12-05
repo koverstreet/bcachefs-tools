@@ -469,7 +469,7 @@ impl TransAttempt<'_, '_> {
 
         let (ret, wake_counter_snapshot, avail) = loop {
             let wake_counter_snapshot = ca.alloc_wake_counter.load(Relaxed) as u32;
-            req.usage = ca.usage_read_fast();
+            ca.usage_read_fast_into(&mut req.usage);
             let avail = ca.free_buckets_at(&req.usage, req.watermark);
 
             if req.usage.buckets[DataType::need_discard] > avail.min(ca.mi.get().nbuckets >> 7) {
