@@ -23,7 +23,6 @@ use core::iter::Enumerate;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::slice;
-use crate::data_structures::array_vec::ArrayVec;
 use crate::util::alloc::{AllocError, AllocGfp, Box, Flags, Global};
 use crate::util::once_either::{Either, OnceEither};
 use crate::util::thin::ThinBox;
@@ -99,11 +98,15 @@ fn alloc_node<N: Zeroable>(gfp: Flags) -> Result<Box<N>, AllocError> {
     Box::init_in(init_zeroed(), Global.with_flags(gfp)).map(Box::into_unflagged)
 }
 
-/// @idx's leaf number, its place in the leaf, and its tree: the depth its
-/// leaf number needs.
+/// Leaf @q's tree: the depth its number needs.
+fn tree(q: usize) -> usize {
+    ((usize::BITS - q.leading_zeros()) as usize).div_ceil(ARY_SHIFT)
+}
+
+/// @idx's leaf number, its place in the leaf, and its tree.
 fn split<T: Entry>(idx: usize) -> (usize, usize, usize) {
     let q = idx / per_leaf::<T>();
-    (q, idx % per_leaf::<T>(), ((usize::BITS - q.leading_zeros()) as usize).div_ceil(ARY_SHIFT))
+    (q, idx % per_leaf::<T>(), tree(q))
 }
 
 /// The child of a node at @height that leaf @q is under.
@@ -202,27 +205,36 @@ impl<T: Entry> Trees<T> {
         Ok(())
     }
 
-    fn iter_from(&self, idx: usize) -> Walk<'_, T, &Link<T>, false> {
-        Walk::new(self.roots.iter(), idx)
+    fn iter_from(&self, idx: usize) -> impl Iterator<Item = (usize, &T)> + '_ {
+        Iter::<T, _, _, false>::new(move |d| self.roots.get(d), idx)
     }
 
-    fn iter_rev(&self) -> Walk<'_, T, &Link<T>, true> {
-        Walk::new(self.roots.iter(), 0)
+    fn iter_rev(&self) -> impl Iterator<Item = (usize, &T)> + '_ {
+        Iter::<T, _, _, true>::new(move |d| self.roots.get(d), 0)
     }
 
-    fn iter_mut_from(&mut self, idx: usize) -> Walk<'_, T, &mut Link<T>, false> {
-        Walk::new(self.roots.iter_mut(), idx)
+    fn iter_mut_from(&mut self, idx: usize) -> impl Iterator<Item = (usize, &mut T)> + '_ {
+        Iter::<T, _, _, false>::new(self.roots_mut(), idx)
     }
 
-    fn iter_rev_mut(&mut self) -> Walk<'_, T, &mut Link<T>, true> {
-        Walk::new(self.roots.iter_mut(), 0)
+    fn iter_rev_mut(&mut self) -> impl Iterator<Item = (usize, &mut T)> + '_ {
+        Iter::<T, _, _, true>::new(self.roots_mut(), 0)
+    }
+
+    /// The roots, for a mutable walk to descend from each time it moves to the
+    /// next leaf. This goes through a pointer because the entries the walk
+    /// already returned are still borrowed - but a descent only touches
+    /// interior nodes and the new leaf, never those entries.
+    fn roots_mut<'a>(&'a mut self) -> impl FnMut(usize) -> Option<&'a mut Link<T>> + 'a {
+        let roots = NonNull::from(&mut self.roots);
+        move |d| unsafe { (*roots.as_ptr()).get_mut(d) }
     }
 }
 
 /// A link, shared or not: what a walk opens it to.
 trait Access<'a>: Sized {
     type Entry;
-    type Links: DoubleEndedIterator<Item = Self> + ExactSizeIterator;
+    type Links: Iterator<Item = Self>;
     type Entries: DoubleEndedIterator<Item = Self::Entry> + ExactSizeIterator;
 
     fn open(self) -> Option<Either<Self::Links, Self::Entries>>;
@@ -258,36 +270,57 @@ fn step<I: DoubleEndedIterator, const REV: bool>(it: &mut I) -> Option<I::Item> 
     if REV { it.next_back() } else { it.next() }
 }
 
-/// A node being walked: the first leaf number under it, its height, and its
-/// children.
-struct Frame<I> {
-    q:      usize,
-    height: usize,
-    it:     Enumerate<I>,
+/// Every entry of each allocated leaf, written or not, in index order from
+/// @start, or in reverse from the last. Like C's genradix_iter, it finds each
+/// leaf by walking down from the roots; it keeps only the current leaf.
+struct Iter<'a, T: Entry, A: Access<'a>, R, const REV: bool> {
+    roots: R,
+    /* the leaf number to look at next: None past the last one */
+    next:  Option<usize>,
+    leaf:  Option<(usize, Enumerate<A::Entries>)>,
+    start: usize,
+    _t:    PhantomData<&'a T>,
 }
 
-/// Every entry of each allocated leaf, written or not, in index order - or
-/// reversed, from the last - and forward, from @start.
-struct Walk<'a, T: Entry, A: Access<'a>, const REV: bool> {
-    start:  usize,
-    roots:  Enumerate<A::Links>,
-    frames: ArrayVec<Frame<A::Links>, ROOTS>,
-    leaf:   Option<(usize, Enumerate<A::Entries>)>,
-    _t:     PhantomData<&'a T>,
-}
+impl<'a, T: Entry, A: Access<'a>, R: FnMut(usize) -> Option<A>, const REV: bool> Iter<'a, T, A, R, REV> {
+    fn new(roots: R, start: usize) -> Self {
+        let q = (if REV { usize::MAX } else { start }) / per_leaf::<T>();
+        Iter { roots, next: Some(q), leaf: None, start, _t: PhantomData }
+    }
 
-impl<'a, T: Entry, A: Access<'a>, const REV: bool> Walk<'a, T, A, REV> {
-    fn new(roots: A::Links, start: usize) -> Self {
-        Walk { start, roots: roots.enumerate(), frames: ArrayVec::new(), leaf: None, _t: PhantomData }
+    /// The first allocated leaf numbered @q or after (before, if @REV), and
+    /// its number.
+    fn seek(&mut self, mut q: usize) -> Option<(usize, A::Entries)> {
+        'from_root: loop {
+            let d = tree(q);
+            let (mut link, mut h) = ((self.roots)(d)?, d);
+            loop {
+                let Some(e) = link.open() else {
+                    // nothing here: skip this link's subtree - if it's a
+                    // tree's root, to the next or previous tree
+                    let shift = (ARY_SHIFT * h) as u32;
+                    let first = q.checked_shr(shift).and_then(|f| f.checked_shl(shift)).unwrap_or(0);
+                    q = match (REV, h == d && d > 0) {
+                        (false, _)    => first.checked_add(1usize.checked_shl(shift)?)?,
+                        (true, false) => first.checked_sub(1)?,
+                        (true, true)  => (1 << (ARY_SHIFT * (d - 1))) - 1,
+                    };
+                    continue 'from_root;
+                };
+                if h == 0 {
+                    return Some((q, leaf(e)));
+                }
+                link = interior(e).nth(child(q, h)).expect("an interior node's child");
+                h -= 1;
+            }
+        }
     }
 }
 
-impl<'a, T: Entry, A: Access<'a>, const REV: bool> Iterator for Walk<'a, T, A, REV> {
+impl<'a, T: Entry, A: Access<'a>, R: FnMut(usize) -> Option<A>, const REV: bool> Iterator for Iter<'a, T, A, R, REV> {
     type Item = (usize, A::Entry);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let start_q = self.start / per_leaf::<T>();
-
         loop {
             if let Some((base, entries)) = &mut self.leaf {
                 match step::<_, REV>(entries) {
@@ -296,38 +329,9 @@ impl<'a, T: Entry, A: Access<'a>, const REV: bool> Iterator for Walk<'a, T, A, R
                     None    => self.leaf = None,
                 }
             }
-
-            let (q, height, link) = match self.frames.last_mut() {
-                Some(f) => match step::<_, REV>(&mut f.it) {
-                    Some((c, link)) => (f.q + (c << (ARY_SHIFT * (f.height - 1))), f.height - 1, link),
-                    None => {
-                        self.frames.pop();
-                        continue;
-                    }
-                },
-                None => {
-                    let (d, link) = step::<_, REV>(&mut self.roots)?;
-                    (0, d, link)
-                }
-            };
-
-            /* forward, past what's all before @start */
-            let prefix = |q: usize| q.checked_shr((ARY_SHIFT * height) as u32).unwrap_or(0);
-            if !REV && prefix(q) < prefix(start_q) {
-                continue;
-            }
-
-            match link.open() {
-                None => {}
-                Some(Either::Left(children)) => {
-                    assert!(height > 0, "genradix: an interior node where a leaf goes");
-                    self.frames.push(Frame { q, height, it: children.enumerate() });
-                }
-                Some(Either::Right(entries)) => {
-                    assert!(height == 0, "genradix: a leaf where an interior node goes");
-                    self.leaf = Some((q * per_leaf::<T>(), entries.enumerate()));
-                }
-            }
+            let (q, entries) = self.seek(self.next?)?;
+            self.next = if REV { q.checked_sub(1) } else { q.checked_add(1) };
+            self.leaf = Some((q * per_leaf::<T>(), entries.enumerate()));
         }
     }
 }
