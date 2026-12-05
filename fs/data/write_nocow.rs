@@ -39,16 +39,15 @@ fn extent_is_writeable(op: &Op, k: BkeySC<'_>) -> bool {
 
     let Some(e) = k.arm::<Ptrs>() else { return false };
 
-    let rcu = read_lock();
-    let mut replicas = 0;
-    for p in e.ptrs_decoded(fs) {
-        if crc_is_encoded(&p.p.crc) || p.p.has_ec {
-            return false;
-        }
-
-        replicas += if p.ptr.cached() == 0 { fs.dev_durability(p.ptr.dev().into(), &rcu) } else { 0 };
+    if e.ptrs_decoded(fs).any(|p| crc_is_encoded(&p.p.crc) || p.p.has_ec) {
+        return false;
     }
 
+    let rcu = read_lock();
+    let replicas: u32 = e.ptrs_decoded(fs)
+        .filter(|p| p.ptr.cached() == 0)
+        .map(|p| fs.dev_durability(p.ptr.dev().into(), &rcu))
+        .sum();
     replicas >= op.opts.data_replicas.into()
 }
 
@@ -133,13 +132,10 @@ fn nocow_write_convert_unwritten(op: &Op, keys: &WriteKeys, mut flush: Option<&m
  * still pins the dev.
  */
 fn bkey_get_dev_iorefs(fs: &Fs, k: BkeySC<'_, Ptrs>, cas: &mut [Option<DevWriteRef>]) -> Option<usize> {
-    let mut i = 0;
-    for ptr in k.ptrs(fs) {
-        cas[i] = Some(fs.dev_get_ioref::<DevWriteRefKind>(ptr.dev().into())?);
-        i += 1;
-    }
-
-    Some(i)
+    k.ptrs(fs).zip(cas).map(|(ptr, ca)| {
+        *ca = Some(fs.dev_get_ioref::<DevWriteRefKind>(ptr.dev().into())?);
+        Some(1)
+    }).sum()
 }
 
 fn inode_get_i_size(t: &TransAttempt<'_, '_>, inode_pos: crate::format::Bpos) -> Result<u64, BchError> {

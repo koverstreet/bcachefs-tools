@@ -597,19 +597,14 @@ impl<'f, 'w> Copygc<'f, 'w> {
          * evacuate - the emptiest lru head across the devices that need
          * copygc:
          */
-        let mut bucket_frag_ratio = 0;
-        for d in devs.iter() {
+        let bucket_frag_ratio = devs.iter().filter_map(|d| {
             let lru = fragmentation_lru(d.dev);
             let end = lru.end().to_bpos();
             let mut iter = BtreeIter::new(trans, Btree::lru, lru.start().to_bpos(), BtreeIterFlags::empty());
 
-            if let Ok(Some(p)) = trans.lockrestart_do(|t| Ok(iter.peek_max(t, end)?.map(|k| k.k.p))) {
-                let time = LruPos::from_bpos(p).time;
-                if bucket_frag_ratio == 0 || time < bucket_frag_ratio {
-                    bucket_frag_ratio = time;
-                }
-            }
-        }
+            trans.lockrestart_do(|t| Ok(iter.peek_max(t, end)?.map(|k| k.k.p))).ok().flatten()
+                .map(|p| LruPos::from_bpos(p).time)
+        }).min().unwrap_or(0);
 
         /* Prefer normal bucket copygc */
         stripe_frag_ratio != 0 && stripe_frag_ratio * 2 < bucket_frag_ratio

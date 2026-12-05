@@ -362,17 +362,15 @@ impl DataUpdateOpts {
             return;
         }
 
-        let mut rewrite_found = false;
-        for (i, ptr) in kp.ptrs(fs).enumerate() {
-            let bit = 1u16 << i;
-            if bit & self.ptrs_kill != 0 && ptr.cached() == 0 {
-                if !rewrite_found {
-                    rewrite_found = true;
-                    self.read_dev = ptr.dev().into();
-                } else {
-                    self.ptrs_kill &= !bit;
-                }
-            }
+        let kill = self.ptrs_kill;
+        let mut rewrites = kp.ptrs(fs).enumerate()
+            .filter(|(i, ptr)| kill & (1u16 << i) != 0 && ptr.cached() == 0)
+            .map(|(i, ptr)| (1u16 << i, ptr.dev()));
+        if let Some((_, dev)) = rewrites.next() {
+            self.read_dev = dev.into();
+        }
+        for (bit, _) in rewrites {
+            self.ptrs_kill &= !bit;
         }
     }
 }
