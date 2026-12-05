@@ -188,9 +188,11 @@ unsafe extern "C" fn kill_sb<T: FsType>(sb: *mut c::super_block) {
     unsafe {
         c::kill_anon_super(sb);
 
+        // still set while it drops: a mount racing this one's end finds the
+        // superblock by it, and sget waits for it to be dead
         if let Some(data) = NonNull::new((*sb).s_fs_info.cast()) {
-            (*sb).s_fs_info = core::ptr::null_mut();
             drop(T::Data::from_raw(data));
+            (*sb).s_fs_info = core::ptr::null_mut();
         }
     }
 }
