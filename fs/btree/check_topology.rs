@@ -218,6 +218,8 @@ fn bounds(paths: &Paths<'_>, iter: &BtreeNodeIter<'_>) -> Bounds {
 /// The children @prev and @cur of @b, a node at @level, against each other:
 /// repaired by their paths, after the fsck error - its message is allocated in
 /// the transaction, which may borrow the path table to drop locks.
+// not inlined: keeps the repair path off check_children()'s frame, which node reads run under
+#[inline(never)]
 fn check_node_boundaries(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, b: &Bounds,
                          prev: Option<&Bounds>, cur: &Bounds) -> Result<Repair, BchError> {
     let fs = t.fs();
@@ -369,6 +371,8 @@ fn check_child(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &Bkey
     Ok(Some((cur_k, repair)))
 }
 
+// not inlined: keeps the repair path off check_children()'s frame, which node reads run under
+#[inline(never)]
 fn repair_node_end(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &BkeyI,
                    last: &BkeyI) -> Result<Repair, BchError> {
     let fs = t.fs();
