@@ -1077,7 +1077,7 @@ impl<'r, 'f> alloc_request<'r, 'f> {
     /// Its trace emptied - its storage freed, if it spilled to the heap - for
     /// a retry, and when its AllocRequest is dropped.
     pub(crate) fn trace_reset(&mut self) {
-        drop(core::mem::take(&mut self.trace));
+        self.trace.clear();
     }
 
     /// An attempt recorded in its trace - on @dev, if it was on one - for the
