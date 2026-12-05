@@ -181,7 +181,7 @@ fn writepage_do_io(w: &mut WritepageState) {
         return writepage_io_done(io, Written { ret, sectors: 0, i_sectors_delta: 0, inline: false });
     };
 
-    slot.start_held((), |_| Spawn::Inline, fs.tasks(), Start(write));
+    slot.start(Spawn::Inline, fs.tasks(), Start(write));
 }
 
 /*

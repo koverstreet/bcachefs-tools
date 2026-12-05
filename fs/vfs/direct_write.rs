@@ -394,7 +394,7 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
         d.sync = sync;
 
         // c->writes, held by the task's future till it's done
-        k.take_on(sync, |end| task.start_held((), |_| Spawn::Inline, fs.tasks(), Start(write_ref, end)))
+        k.take_on(sync, |end| task.start(Spawn::Inline, fs.tasks(), Start(write_ref, end)))
             .transpose()
     };
 

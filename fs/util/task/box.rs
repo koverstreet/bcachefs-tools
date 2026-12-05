@@ -256,6 +256,12 @@ where
                 .start()
         }
     }
+
+    /// The task of the future @make makes from the home, started @at.
+    pub fn start(self, at: Spawn<'static, 'static>, list: &TaskList,
+                 make: impl MakeTask<H, Fut<'static> = F> + 'static) {
+        self.start_held((), move |_| at, list, make)
+    }
 }
 
 /// The size of an Exclusive box of @H and @F's task, from @A: what a pool's
@@ -325,13 +331,6 @@ impl<'q, F: Future + Send, A: Alloc + Copy> UninitSlot<'q, (), F, A> {
     /// its own: started, it lends the future nothing, so its start is safe.
     pub fn no_home(self) -> TaskSlot<'q, (), F, A, Exclusive> {
         self.init(()).unwrap_or_else(|e: core::convert::Infallible| match e {})
-    }
-}
-
-impl<F: Future<Output = ()> + Send + 'static, A: Alloc + Copy> TaskSlot<'static, (), F, A, Exclusive> {
-    /// The task of the future @make makes, started @at.
-    pub fn start(self, at: Spawn<'static, 'static>, list: &TaskList, make: impl FnOnce() -> F + 'static) {
-        self.start_held((), move |_| at, list, make)
     }
 }
 
