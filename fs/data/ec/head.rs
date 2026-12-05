@@ -275,6 +275,8 @@ fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, cha
 }
 
 /// Locked, made if there's none, its devices brought up to date.
+// not inlined: head_get() allocates the stripe's buckets under its frame
+#[inline(never)]
 pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, key: HeadKey)
     -> Result<(&'f EcStripeHead, HeadGuard<'f>), BchError>
 {
