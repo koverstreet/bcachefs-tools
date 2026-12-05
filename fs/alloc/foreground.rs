@@ -11,9 +11,9 @@
 //! index: a bucket handed out to be written, kept open by its pins - ->pin, a
 //! refcount. The last put closes it: back on the freelist, or for a block of
 //! a stripe being made, its ->ec's io ref dropped. Pins move by index - an
-//! open_buckets list (a write point's, an alloc_request's) - and an
+//! OpenBucketIdxRef, in a list (a write point's, an alloc_request's) - and an
 //! OpenBucket is one Rust holds, a RefGuard on the bucket's pins: into_idx()
-//! hands it to such a list, from_idx() takes one back. While it's pinned, its
+//! makes it an OpenBucketIdxRef, into_ob() takes it back. While it's pinned, its
 //! identity - OpenBucketId: dev, generation, bucket - doesn't change;
 //! sectors_free is its writer's.
 //!
@@ -151,20 +151,16 @@ impl OpenBucketIdx {
 pub struct OpenBucketIdxRef(OpenBucketIdx);
 
 impl OpenBucketIdxRef {
-    pub fn idx(&self) -> OpenBucketIdx {
-        self.0
-    }
-
     /// Borrowed: its pin keeps it open while it is.
     pub fn get<'a>(&'a self, fs: &'a Fs) -> RefBorrow<'a, OpenBucketRef> {
         // SAFETY: its pin, held while it's borrowed
-        unsafe { RefBorrow::new(OpenBucketRef::from_idx(fs, self.0)) }
+        unsafe { RefBorrow::new(OpenBucketRef::held(fs.allocator.slot(self.0))) }
     }
 
     /// Its pin, as an OpenBucket.
     pub fn into_ob(self, fs: &Fs) -> OpenBucket {
         // SAFETY: its pin, handed over
-        unsafe { OpenBucket::from_idx(fs, self.0) }
+        unsafe { OpenBucket::adopt(OpenBucketRef::held(fs.allocator.slot(self.0))) }
     }
 
     pub fn put(self, fs: &Fs) {
@@ -529,16 +525,9 @@ pub struct OpenBucketRef(open_bucket);
 impl OpenBucketRef {
     /// # Safety
     /// @ob is open, and held open for 'a.
-    pub unsafe fn from_c<'a>(ob: *const open_bucket) -> &'a Self {
+    pub unsafe fn held(ob: &open_bucket) -> &Self {
         // SAFETY: a transparent open_bucket; the caller's
-        unsafe { &*ob.cast() }
-    }
-
-    /// # Safety
-    /// Open bucket @idx is open, and held open for 'a.
-    unsafe fn from_idx<'a>(fs: &'a Fs, idx: OpenBucketIdx) -> &'a Self {
-        // SAFETY: the caller's
-        unsafe { Self::from_c(&fs.allocator.open_buckets[idx.get()]) }
+        unsafe { &*core::ptr::from_ref(ob).cast() }
     }
 
     /// Its filesystem: its allocator's.
@@ -600,13 +589,6 @@ pub type OpenBucket = RefGuard<OpenBucketRef>;
 
 #[cstruct_macros::incoherent]
 impl RefGuard<OpenBucketRef> {
-    /// # Safety
-    /// The caller holds a pin on open bucket @idx, and hands it over.
-    unsafe fn from_idx(fs: &Fs, idx: OpenBucketIdx) -> Self {
-        // SAFETY: the caller's
-        unsafe { RefGuard::adopt(OpenBucketRef::from_idx(fs, idx)) }
-    }
-
     pub fn into_idx(self) -> OpenBucketIdxRef {
         let idx = self.idx();
         self.leak();
@@ -643,7 +625,7 @@ impl Deref for EcOpenBucket {
 
     fn deref(&self) -> &OpenBucketRef {
         // SAFETY: it holds it open while it's borrowed
-        unsafe { OpenBucketRef::from_c(self.ob.as_ptr()) }
+        unsafe { OpenBucketRef::held(self.ob.as_ref()) }
     }
 }
 
@@ -692,7 +674,7 @@ impl open_bucket {
     /// clears.
     pub fn open_ref<'a>(&'a self, _lock: &'a ObGuard<'_>) -> Option<&'a OpenBucketRef> {
         // SAFETY: valid under its lock: open till the lock's dropped
-        self.id().valid().then(|| unsafe { OpenBucketRef::from_c(self) })
+        self.id().valid().then(|| unsafe { OpenBucketRef::held(self) })
     }
 }
 
@@ -717,7 +699,7 @@ impl FsAllocator {
         let id = ob.id();
         let mut slot = self.hash_slot(id.dev().into(), id.bucket());
         while slot.get() != me {
-            slot = &self.open_buckets[slot.get().expect("an open bucket in its hash chain").get()].hash;
+            slot = &self.slot(slot.get().expect("an open bucket in its hash chain")).hash;
         }
         slot.set(ob.hash.get());
         ob.hash.set(None);
@@ -732,7 +714,7 @@ impl Fs {
         let a = &self.allocator;
         let mut i = a.hash_slot(dev, bucket).get();
         while let Some(idx) = i {
-            let ob = &a.open_buckets[idx.get()];
+            let ob = a.slot(idx);
             let id = ob.id();
             if u32::from(id.dev()) == dev && id.bucket() == bucket {
                 return Some(ob);
@@ -808,11 +790,13 @@ impl FsAllocator {
         -> impl DoubleEndedIterator<Item = &'a OpenBucketRef> + ExactSizeIterator + 'a
     {
         let n = usize::from(self.freelist_lock.open_buckets_partial_nr.get());
-        g.open_buckets_partial[..n].iter().map(move |i| {
-            let i = i.as_ref().expect("a bucket of the partial list").idx();
-            // SAFETY: the partial list's pin, which it holds while the lock is
-            unsafe { OpenBucketRef::from_c(&self.open_buckets[i.get()]) }
-        })
+        let fs = self.container();
+        g.open_buckets_partial[..n].iter()
+            .map(move |i| i.as_ref().expect("a bucket of the partial list").get(fs).into_ref())
+    }
+
+    pub fn slot(&self, idx: OpenBucketIdx) -> &open_bucket {
+        &self.open_buckets[idx.get()]
     }
 }
 
@@ -853,7 +837,7 @@ impl Fs {
 
         // a slot off the freelist, with its first pin
         let (free, nr) = g.parts();
-        let ob = &a.open_buckets[free.open_buckets_freelist.expect("a free open bucket").get()];
+        let ob = a.slot(free.open_buckets_freelist.expect("a free open bucket"));
         free.open_buckets_freelist = ob.freelist.get();
         *nr.open_buckets_nr_free.place() -= 1;
         ob.pin.store(1, Relaxed);
@@ -874,7 +858,7 @@ impl Fs {
         times(TimeStat::blocked_allocate_open_bucket).track_event_change(false);
         times(TimeStat::blocked_allocate).track_event_change(false);
         // SAFETY: the pin just taken, ours
-        Ok(Some(unsafe { OpenBucket::from_idx(self, ob.idx()) }))
+        Ok(Some(unsafe { OpenBucket::adopt(OpenBucketRef::held(ob)) }))
     }
 
     /// Open bucket @ob closed, its last pin put: back on the freelist - or
