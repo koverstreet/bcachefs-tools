@@ -198,6 +198,14 @@ pub struct SectorOverwrites {
     pub new_nr_replicas:    u32,
 }
 
+/// @k's own io options, the inode unpacked: out of line, as an unpacked inode
+/// would be a slot of every data write's index update.
+#[inline(never)]
+fn inode_opts_of(fs: &Fs, k: BkeySC<'_>) -> InodeOpts {
+    let k = k.arm::<inode::Inodes>().expect("an inode: to_v3() is ENOENT for anything else");
+    inode_opts::get_inode(fs, &inode::unpack(fs, k))
+}
+
 impl<'t> TransAttempt<'_, 't> {
     /// @new's SectorOverwrites, from @extent_iter at @new's start.
     pub fn sum_sector_overwrites(&self, extent_iter: &BtreeIter<'t>, new: &BkeyI) -> Result<SectorOverwrites, BchError> {
@@ -316,8 +324,7 @@ impl<'t> TransAttempt<'_, 't> {
             *opts = if likely(!inode.v().flags().contains(InodeFlags::has_inode_opts)) {
                 inode_opts::get_fs(fs, false)
             } else {
-                let k = k.arm::<inode::Inodes>().expect("an inode: to_v3() is ENOENT for anything else");
-                inode_opts::get_inode(fs, &inode::unpack(fs, k))
+                inode_opts_of(fs, k)
             };
 
             /*

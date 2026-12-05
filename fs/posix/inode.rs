@@ -775,6 +775,8 @@ pub fn write_cached(fs: &Fs, inode: &InodeUnpacked) -> Result<(), BchError> {
 
 /// @k, an inode of any version, as an inode_v3 - at no snapshot, as packing
 /// leaves it - in transaction memory. ENOENT if it isn't an inode.
+// not inlined: its unpacked inode would be a slot of every data write's index update
+#[inline(never)]
 pub fn to_v3<'a, 't>(t: &TransAttempt<'a, 't>, k: &BkeyI) -> Result<TransBkey<'a, 't>, BchError> {
     let Some(k) = BkeySC::from(k).arm::<Inodes>() else {
         return t.fs().throw(Errcode::ENOENT_inode_to_v3_not_inode);
