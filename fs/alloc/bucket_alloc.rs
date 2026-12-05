@@ -191,21 +191,19 @@ impl Fs {
 }
 
 impl TransAttempt<'_, '_> {
-    /// Freespace btree offset @p of @ca - genbits | bucket - checked against
-    /// the bucket's alloc key, and opened.
-    fn try_alloc_bucket_pos(&self, ca: &Dev, req: &mut alloc_request, p: u64)
+    /// The freespace entry @iter is at - @ca's, genbits | bucket - checked
+    /// against the bucket's alloc key, and opened.
+    fn try_alloc_bucket_pos(&self, ca: &Dev, req: &mut alloc_request, iter: &BtreeIter<'_>)
         -> Result<Option<OpenBucket>, BchError>
     {
         let fs = self.fs();
-        let b = p & BUCKET_MASK;
+        let b = iter.pos().offset & BUCKET_MASK;
 
         if !fs.may_alloc_bucket(req, pos(ca.dev_idx.into(), b)) {
             return Ok(None);
         }
 
-        let iter = BtreeIter::new(self, Btree::freespace, pos(ca.dev_idx.into(), p),
-                                  BtreeIterFlags::NOPRESERVE);
-        let (generation, journal_seq_empty) = match check_freespace_key(self, &iter, FreespaceCheck::Allocator) {
+        let (generation, journal_seq_empty) = match check_freespace_key(self, iter, FreespaceCheck::Allocator) {
             Err(e) if e == Errcode::bucket_not_allocatable.into() => return Ok(None),
             r => r?,
         };
@@ -353,7 +351,8 @@ impl TransAttempt<'_, '_> {
                 continue;
             }
 
-            if let Some(ob) = self.try_alloc_bucket_pos(ca, req, cand)? {
+            iter.set_pos(pos(dev, cand));
+            if let Some(ob) = self.try_alloc_bucket_pos(ca, req, &iter)? {
                 return Ok(Some(ob));
             }
 
