@@ -56,13 +56,11 @@ pub enum JournalPinType {
 pub type PinFlushFn = fn(&Fs, &JournalEntryPin, u64) -> Result<(), BchError>;
 
 /* A pin's, its seq's pin list lock's: the list it's on, and what it's on it as */
+#[derive(MaybeZeroable)]
 pub struct PinLocked {
     pub list:     ListLinks,
     pub pin_type: Cell<JournalPinType>,
 }
-
-// Zeroed, it's a pin never set: on no list, JOURNAL_PIN_TYPE_btree3
-unsafe impl Zeroable for PinLocked {}
 
 pub type PinLockedBy = LockedBy<PinLocked>;
 
