@@ -23,7 +23,6 @@ mod sealed {
 pub trait LenUint: Copy + sealed::Sealed {
     const MAX: usize;
     const ZERO: Self;
-    const ONE: Self;
 
     /// Bytes that, before one, put it where a pointer's low byte is: InlineVec
     /// tags a length there.
@@ -45,7 +44,6 @@ macro_rules! len_uint {
         impl LenUint for $t {
             const MAX: usize = <$t>::MAX as usize;
             const ZERO: Self = 0;
-            const ONE: Self = 1;
 
             #[cfg(target_endian = "little")]
             type WordPad = [u8; 0];

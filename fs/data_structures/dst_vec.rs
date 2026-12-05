@@ -70,6 +70,12 @@ impl<T, L: LenUint, A: Alloc + Copy> DstVec<T, L, A> {
         ThinBox::as_ptr(&v.0.buf)
     }
 
+    /// # Safety
+    /// @p is a DstVec<T, L, A>'s into_raw(), this the one from_raw() of it.
+    pub(crate) unsafe fn from_raw(p: NonNull<()>) -> Self {
+        Vector(ThinBuf { buf: unsafe { ThinBox::from_raw(p) }, _t: PhantomData })
+    }
+
     /// The elements of the buffer at @p, as an RCU reader sees them, their
     /// length read whole: as InlineVec::read_rcu().
     ///
