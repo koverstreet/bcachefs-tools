@@ -307,7 +307,7 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
     /// The @additional past its length are initialized, and within its
     /// capacity.
     pub unsafe fn inc_len(&mut self, additional: usize) {
-        debug_assert!(self.len() + additional <= self.capacity());
+        invariant!(self.len() <= self.capacity(), additional <= self.capacity() - self.len());
         self.nr = L::from_usize(self.len() + additional);
     }
 

@@ -10,6 +10,8 @@ use crate::util::alloc::Vec;
 /// @cmp.
 pub(crate) fn sift_down<T>(v: &mut [T], mut node: usize, cmp: &mut impl FnMut(&T, &T) -> Ordering) {
     loop {
+        // the caller's, then a child checked below
+        invariant!(node < v.len());
         let mut child = 2 * node + 1;
         if child >= v.len() {
             break;
@@ -62,7 +64,9 @@ impl<T, F: FnMut(&T, &T) -> Ordering> MinHeap<T, F> {
         let last = self.v.len().checked_sub(1)?;
         self.v.swap(0, last);
         let min = self.v.pop();
-        self.sift_down(0);
+        if !self.v.is_empty() {
+            self.sift_down(0);
+        }
         min
     }
 

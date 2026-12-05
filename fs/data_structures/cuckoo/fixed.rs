@@ -67,6 +67,8 @@ pub(super) type Seeds = [u64; 3];
 pub(super) fn key_slots<const W: usize, S: CuckooHasher, K: ?Sized + Hash>((seeds, bits): (Seeds, u32), key: &K) -> [usize; W] {
     const { assert!(W == 2 || W == 3, "cuckoo: two ways or three") };
     let hash = |k0| S::from([k0, seeds[1]]).hash_one(key);
+    // the trailing zeros of a table's size, never 0
+    invariant!(bits < usize::BITS);
     let mask = (1usize << bits) - 1;
     let top = |h: u64| h.wrapping_shr(64 - bits) as usize & mask;
     let h = hash(seeds[0]);
@@ -189,6 +191,12 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
         key_slots::<W, S, K>((self.core.seeds, self.bits()), key)
     }
 
+    /// Slot @i: an index() of some key, masked to the table's size.
+    fn slot(&self, i: usize) -> &'a Slot<I> {
+        invariant!(i < self.slots.len());
+        &self.slots[i]
+    }
+
     pub(super) fn probe<Q: ?Sized + Equivalent<I::Target>>(&self, key: &Q, slots: [usize; W]) -> Probe<'a, I> {
         let mut unstable = false;
         for i in slots {
@@ -239,7 +247,7 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
     /// returned is a copy of it in the caller's frame.
     fn find_path(&self, key: &I::Target, chain: &mut Chain<I>) -> Result<(), NotIn> {
         let own = self.index(key);
-        if let Some(i) = own.into_iter().find(|&i| self.slots[i].is_empty()) {
+        if let Some(i) = own.into_iter().find(|&i| self.slot(i).is_empty()) {
             chain.steps.clear();
             chain.end = i;
             return Ok(());
@@ -254,7 +262,7 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
         steps.clear();
 
         loop {
-            let item = match self.slots[s].load() {
+            let item = match self.slot(s).load() {
                 Contents::Empty => {
                     chain.end = s;
                     return Ok(());
@@ -267,7 +275,7 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
 
             let on_chain = |o: usize| steps.iter().any(|&(c, _)| c == o);
             let others = self.index(key_of(&item)).into_iter().filter(|&o| !on_chain(o));
-            let empty = others.clone().find(|&o| self.slots[o].is_empty());
+            let empty = others.clone().find(|&o| self.slot(o).is_empty());
             s = empty.or_else(|| others.last()).ok_or(NotIn::NoChain)?;
         }
     }
@@ -291,16 +299,16 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
     /// off from here to its store. Busy, with every claim let go, if anything
     /// on @chain changed since it was found.
     fn claim_room(&self, chain: &Chain<I>) -> Result<&'a Slot<I>, NotIn> {
-        let end = &self.slots[chain.end];
+        let end = self.slot(chain.end);
         if !end.cas(Contents::Empty, Contents::Claimed) {
             saw!(self.faults, busy);
             return Err(NotIn::Busy);
         }
         for (n, &(c, x)) in chain.steps.iter().enumerate().rev() {
             self.faults.move_window();
-            if !self.slots[c].cas(Contents::Item(x), Contents::Unstable(x)) {
+            if !self.slot(c).cas(Contents::Item(x), Contents::Unstable(x)) {
                 for &(c, x) in &chain.steps[n + 1..] {
-                    self.slots[c].store(Contents::Item(x));
+                    self.slot(c).store(Contents::Item(x));
                 }
                 end.store(Contents::Empty);
                 saw!(self.faults, busy);
@@ -315,7 +323,7 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
         let to_of = |n: usize| chain.steps.get(n + 1).map_or(chain.end, |&(c, _)| c);
         if chain.steps.iter().enumerate().any(|(n, (_, x))| !self.index(key_of(x)).contains(&to_of(n))) {
             for &(c, x) in &chain.steps {
-                self.slots[c].store(Contents::Item(x));
+                self.slot(c).store(Contents::Item(x));
             }
             end.store(Contents::Empty);
             saw!(self.faults, busy);
@@ -329,7 +337,7 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
             self.core.moves.fetch_add(1, Release);
             saw!(self.faults, moved);
             self.faults.move_window();
-            to = &self.slots[c];
+            to = self.slot(c);
         }
         Ok(to)
     }
@@ -339,7 +347,7 @@ impl<'a, I: CuckooItem, S: CuckooHasher, const W: usize> Table<'a, I, S, W> {
     fn rival(&self, key: &I::Target, but: *const Slot<I>) -> Option<Rival> {
         self.unmoved(|| {
             let mut marked = false;
-            for o in self.index(key).into_iter().map(|i| &self.slots[i]).filter(|&o| !core::ptr::eq(o, but)) {
+            for o in self.index(key).into_iter().map(|i| self.slot(i)).filter(|&o| !core::ptr::eq(o, but)) {
                 match o.load() {
                     Contents::Item(x) if key_of(&x) == key => return Some(Rival::In),
                     Contents::Unstable(x) if key_of(&x) == key => marked = true,
@@ -362,7 +370,7 @@ where
     T: Iterator<Item = Table<'a, I, S, W>>,
 {
     let key = key_of(&item);
-    let first = core::ptr::eq(s, &t.slots[t.index(key)[0]]);
+    let first = core::ptr::eq(s, t.slot(t.index(key)[0]));
 
     let withdraw = || {
         s.store(Contents::Empty);

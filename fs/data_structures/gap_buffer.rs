@@ -29,6 +29,7 @@ pub struct GapBuffer<T> {
 
 impl<T> GapBuffer<T> {
     fn free(&self) -> usize {
+        invariant!(self.nr <= self.size);
         self.size - self.nr
     }
 
