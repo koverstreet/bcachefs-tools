@@ -256,19 +256,6 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
             }
         }
     }
-
-}
-
-impl<E: Plain, const N: usize, L: LenUint, A: Alloc + Copy> Storage for InlineVec<E, N, L, A> {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        self
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        self
-    }
 }
 
 impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for InlineVec<E, N, L> {

@@ -10,7 +10,7 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
-use crate::data_structures::dst_room::{Storage, VecStorage};
+use crate::data_structures::dst_room::VecStorage;
 use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{flags, stateless, AllocError, AllocGfp, AllocTag, Box, Flags, Global};
 use crate::util::vstructs::Plain;
@@ -225,19 +225,6 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
     pub fn into_raw_parts(self) -> (*mut T, usize, usize) {
         let mut v = ManuallyDrop::new(self);
         (v.as_mut_ptr(), v.len(), v.capacity())
-    }
-}
-
-/// As many elements as it has: what's in it, within its capacity.
-impl<E: Plain, A: AllocGfp, L: LenUint> Storage for Vec<E, A, L> {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        self
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        self
     }
 }
 

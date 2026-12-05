@@ -15,7 +15,9 @@ use core::mem::{self, MaybeUninit};
 use core::ops::{Bound, Deref, DerefMut, RangeBounds};
 use core::ptr;
 use core::slice;
+use crate::data_structures::dst_room::Storage;
 use crate::util::alloc::{init_at, AllocError};
+use crate::util::vstructs::Plain;
 use pin_init::{Init, Zeroable};
 
 /// Where a vector's elements are, and how it grows: users name the vector,
@@ -454,6 +456,19 @@ impl<B: Buf<Error = AllocError>> Vector<B> {
             unsafe { self.push_unchecked(e.clone()) };
         }
         Ok(())
+    }
+}
+
+/// As many elements as it has: what's in it, within its capacity.
+impl<B: Buf> Storage for Vector<B> where B::Elem: Plain {
+    type Elem = B::Elem;
+
+    fn elems(&self) -> &[B::Elem] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [B::Elem] {
+        self
     }
 }
 
