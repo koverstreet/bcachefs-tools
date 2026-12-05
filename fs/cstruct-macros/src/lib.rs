@@ -4,7 +4,8 @@
 //! the item, and expands to its Rust side:
 //!
 //!   #[derive(MaybeZeroable)]
-//!                        a struct or union: Zeroable if its fields are
+//!                        a struct or union: Zeroable if its fields are;
+//!                        an enum with a tag, if its zero variant's are
 //!   #[derive(BitfieldMembers)]
 //!                        a #[members] field's bitfield members, on the
 //!                        struct
@@ -107,11 +108,17 @@ pub fn derive_options(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 }
 
 /// `#[derive(MaybeZeroable)]`: a struct or union's Zeroable impl, if every
-/// field is - see zeroable.rs.
+/// field is; an enum's, if its zero variant's are - see zeroable.rs.
 /// `#[type_name_of(NAME)]` is what #[type_name] leaves for the derives.
 #[proc_macro_derive(MaybeZeroable, attributes(type_name_of))]
 pub fn derive_maybe_zeroable(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    expand("#[derive(MaybeZeroable)]", || Ok(zeroable::maybe_zeroable(&parse_cstruct(&input.into())?)))
+    let input: TokenStream = input.into();
+    if let Ok(item) = syn::parse2::<syn::DeriveInput>(input.clone())
+        && let syn::Data::Enum(e) = &item.data
+    {
+        return expand_syn("#[derive(MaybeZeroable)]", || zeroable::maybe_zeroable_enum(&item, e));
+    }
+    expand("#[derive(MaybeZeroable)]", || Ok(zeroable::maybe_zeroable(&parse_cstruct(&input)?)))
 }
 
 /// `#[derive(BitfieldMembers)]`: the members of a `#[members]` field - one of

@@ -3,6 +3,7 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
+use syn::punctuated::Punctuated;
 
 use crate::cstruct::{self, generic_arg};
 
@@ -27,6 +28,44 @@ pub(crate) fn maybe_zeroable(def: &cstruct::StructDef) -> TokenStream {
         #[automatically_derived]
         unsafe impl #generics ::pin_init::Zeroable for #name #over #whr {}
     }
+}
+
+/// An enum's, by its repr: C's or an integer's puts its tag first, so zeroed
+/// it's the variant whose discriminant is 0 - the first, unless it says
+/// otherwise, or one that says `= 0` - Zeroable when that one's fields are.
+pub(crate) fn maybe_zeroable_enum(item: &syn::DeriveInput, e: &syn::DataEnum) -> syn::Result<TokenStream> {
+    let tagged = item.attrs.iter().filter(|a| a.path().is_ident("repr")).any(|a| {
+        a.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).is_ok_and(|args| {
+            args.iter().filter_map(|m| m.path().get_ident()).any(|i| matches!(i.to_string().as_str(),
+                "C" | "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize"))
+        })
+    });
+    if !tagged {
+        return Err(syn::Error::new_spanned(&item.ident,
+            "an enum without #[repr(C)] or an integer #[repr]: neither its tag's place nor its zero is defined"));
+    }
+
+    let is_zero = |(i, v): &(usize, &syn::Variant)| match &v.discriminant {
+        None => *i == 0,
+        Some((_, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }))) => n.base10_digits() == "0",
+        Some(_) => false,
+    };
+    let Some((_, zero)) = e.variants.iter().enumerate().find(is_zero) else {
+        return Err(syn::Error::new_spanned(&item.ident, "no variant whose discriminant is 0: the first, or one `= 0`"));
+    };
+
+    let mut generics = item.generics.clone();
+    generics.make_where_clause().predicates.extend(zero.fields.iter()
+        .map(|f| &f.ty)
+        .map(|ty| -> syn::WherePredicate { syn::parse_quote!(#ty: for<'__dummy> ::pin_init::Zeroable) }));
+    let (generics, over, whr) = generics.split_for_impl();
+    let name = &item.ident;
+    Ok(quote! {
+        // SAFETY: zeroed, its tag is the zero variant's, and that one's fields
+        // Zeroable
+        #[automatically_derived]
+        unsafe impl #generics ::pin_init::Zeroable for #name #over #whr {}
+    })
 }
 
 /// One of core::sync::atomic's integer, bool or pointer atomics, by any path

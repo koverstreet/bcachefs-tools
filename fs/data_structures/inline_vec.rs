@@ -36,6 +36,7 @@ use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu;
 use crate::util::vstructs::Plain;
+use cstruct_macros::MaybeZeroable;
 use pin_init::Zeroable;
 
 pub type InlineVec<T, const N: usize, L = u32, A = Global> = Vector<InlineBuf<T, N, L, A>>;
@@ -287,13 +288,11 @@ impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for Inli
 /// word at a time isn't a copy a word. Once boxed it stays boxed. Laid out as
 /// a C tagged union, Inline first: zeroed, it's Inline, all zeroes.
 #[repr(C, u8)]
+#[derive(MaybeZeroable)]
 pub enum InlineOrBoxed<E, const N: usize, const B: usize> {
     Inline([E; N]),
     Boxed(Box<[E]>),
 }
-
-// zeroed, the tag is Inline's, and its elements zeroes
-unsafe impl<E: Zeroable, const N: usize, const B: usize> Zeroable for InlineOrBoxed<E, N, B> {}
 
 impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> Storage for InlineOrBoxed<E, N, B> {
     type Elem = E;
