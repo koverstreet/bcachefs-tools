@@ -7,7 +7,7 @@ use crate::btree::bkey::{self, BKEY_FORMAT_CURRENT, BKEY_U64S, BkeyP};
 use crate::btree::cache::Bounce;
 use crate::btree::node::bset::{BsetTree, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::{key_at, keys_in, Keys};
+use crate::btree::node::keys::{key_at, keys_in, Keys, KeysMut};
 use crate::btree::node::{BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
@@ -501,6 +501,36 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
     keys.verify_btree_nr_keys();
 }
 
+impl KeysMut<'_> {
+    /// @k, a key of node @src's, at @out in set 0 - copied, or if @repack in
+    /// this node's format, unpacked if it doesn't pack there - not needing a
+    /// whiteout, and accounted: the u64s it takes.
+    pub(crate) fn repack_key(&mut self, out: usize, src: &NodeMeta, k: &BkeyP, repack: bool) -> usize {
+        let room = &mut self.buf[out..];
+
+        if !repack {
+            copy_key(room, 0, k, |_| {});
+        } else {
+            assert!(room.len() >= BKEY_U64S + k.val_u64s(&src.format),
+                    "repacking a {} u64 key into a node with {} u64s left", k.u64s(), room.len());
+
+            let k_f = if k.is_packed() { &src.format } else { &BKEY_FORMAT_CURRENT };
+            if bkey::transform(&self.contents.format, room, k_f, k) {
+                BkeyP::from_slice_mut(room).expect("a transformed key").set_format(KEY_FORMAT_LOCAL_BTREE as u8);
+            } else {
+                k.unpack_into(src, room);
+            }
+        }
+
+        let k = BkeyP::from_slice_mut(room).expect("a repacked key");
+        k.set_needs_whiteout(false);
+
+        let k = &*k;
+        self.contents.nr.account_key_add(0, k);
+        k.u64s()
+    }
+}
+
 pub fn btree_sort_into(fs: &Fs, dst: &mut LockedNode<'_, BtreeNode, Write>, src: LockedNode<'_, BtreeNode>) {
     let start_time = local_clock();
 
@@ -516,37 +546,13 @@ pub fn btree_sort_into(fs: &Fs, dst: &mut LockedNode<'_, BtreeNode, Write>, src:
     src_iter.init_from_start(&src_keys);
 
     /* Sort + repack in a new format: */
-    let (in_f, out_f) = (&src_contents.format, &dst.contents.format);
-    let transform = plain_bytes(out_f) != plain_bytes(in_f);
+    let repack = plain_bytes(&dst.contents.format) != plain_bytes(&src_contents.format);
     let t = dst.contents.sets()[0];
     let mut out = t.end_offset as usize;
 
     while let Some(i) = src_iter.peek(&src_keys) {
-        let k = src_keys.key_at(i);
-
+        out += dst.repack_key(out, src_contents, src_keys.key_at(i), repack);
         src_iter.advance(&src_keys);
-
-        if !transform {
-            copy_key(dst.buf, out, k, |_| {});
-        } else {
-            let room = &mut dst.buf[out..];
-            assert!(room.len() >= BKEY_U64S + k.val_u64s(in_f),
-                    "repacking a {} u64 key into a node with {} u64s left", k.u64s(), room.len());
-
-            let k_f = if k.is_packed() { in_f } else { &BKEY_FORMAT_CURRENT };
-            if bkey::transform(out_f, room, k_f, k) {
-                BkeyP::from_slice_mut(room).expect("a transformed key").set_format(KEY_FORMAT_LOCAL_BTREE as u8);
-            } else {
-                k.unpack_into(src_contents, room);
-            }
-        }
-
-        let k = BkeyP::from_slice_mut(&mut dst.buf[out..]).expect("a repacked key");
-        k.set_needs_whiteout(false);
-
-        let k = &*k;
-        dst.contents.nr.account_key_add(0, k);
-        out += k.u64s();
     }
 
     dst.bset_head_mut(t.data_offset).set_u64s(out - t.first_offset() as usize);

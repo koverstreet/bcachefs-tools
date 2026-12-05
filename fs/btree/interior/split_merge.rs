@@ -4,8 +4,8 @@
 
 use core::ptr;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
-use crate::btree::bkey::{self, bkey_validate, BKEY_FORMAT_CURRENT, BkeyFormatState, BkeyI, BkeyP,
-    BkeySC, BkeyV, POS_MIN, SPOS_MAX, ValidateFlags};
+use crate::btree::bkey::{bkey_validate, BkeyFormatState, BkeyI, BkeySC, BkeyV, POS_MIN, SPOS_MAX,
+    ValidateFlags};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::cache::btree_ptr_hash_val;
 use crate::btree::interior::{reserve, InteriorUpdate, NewNode, ParentKeys, StartOpts, TakenNode};
@@ -25,8 +25,7 @@ use crate::data::{extents_format::BtreePtrV2, write::WriteFlags};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos, Btree, Level,
-    KEY_FORMAT_LOCAL_BTREE};
+use crate::format::{btree_node, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos, Btree, Level};
 use crate::fs::Fs;
 use crate::init::{error::{count_fsck_err, BkeyValidate}, progress::Progress};
 use crate::locking::MemallocFlags;
@@ -512,24 +511,8 @@ fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNo
         iter.init_from_start(&src_keys);
 
         while let Some(i) = iter.peek(&src_keys) {
-            let k = src_keys.key_at(i);
             let side = usize::from(src_keys.unpack_pos(i) > pivot);
-            let dst = &mut out[side];
-
-            let room = &mut dst.buf[at[side]..];
-            let k_f = if k.is_packed() { &src_contents.format } else { &BKEY_FORMAT_CURRENT };
-            if bkey::transform(&dst.contents.format, room, k_f, k) {
-                BkeyP::from_slice_mut(room).expect("a transformed key").set_format(KEY_FORMAT_LOCAL_BTREE as u8);
-            } else {
-                k.unpack_into(src_contents, room);
-            }
-
-            let k = BkeyP::from_slice_mut(&mut dst.buf[at[side]..]).expect("a packed key");
-            k.set_needs_whiteout(false);
-
-            let k = &*k;
-            dst.contents.nr.account_key_add(0, k);
-            at[side] += k.u64s();
+            at[side] += out[side].repack_key(at[side], src_contents, src_keys.key_at(i), true);
 
             iter.advance(&src_keys);
         }
