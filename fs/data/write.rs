@@ -1102,10 +1102,7 @@ fn write_drop_io_error_ptrs(fs: &Fs, keys: &mut WriteKeys, failed: &IoFailures) 
 }
 
 /// The failed devices' pointers dropped from the keys of a write that got IO
-/// errors - an error if a key's left with none - and logged. Not inlined: its
-/// message isn't needed in the frame the index update runs under.
-#[cold]
-#[inline(never)]
+/// errors - an error if a key's left with none - and logged.
 fn write_io_error_keys(op: &Op, keys: &mut WriteKeys, failed: &IoFailures, update: Option<&DataUpdateIndex>)
     -> Result<(), BchError>
 {
@@ -1161,16 +1158,10 @@ impl Batch<'_> {
 }
 
 /// @keys indexed, to point to their new data - with @flush, asking for the
-/// write's journal flush - first dropping their pointers to the devices
-/// that @failed: the sectors that took added to @written.
-fn index_keys(op: &Op, keys: &mut WriteKeys, failed: &IoFailures, written: &mut Written,
+/// write's journal flush: the sectors that took added to @written.
+fn index_keys(op: &Op, keys: &mut WriteKeys, written: &mut Written,
               update: Option<&DataUpdateIndex>, flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
     let fs = op.fs();
-
-    if unlikely(!failed.is_empty()) {
-        write_io_error_keys(op, keys, failed, update)?;
-    }
-
     let sectors_start = keylist_sectors(keys);
 
     let ret = match update {
@@ -1200,7 +1191,6 @@ fn index_keys(op: &Op, keys: &mut WriteKeys, failed: &IoFailures, written: &mut 
 fn index_batch(op: &Op, batch: &mut Batch<'_>, errs: &ReplicaErrs, written: &mut Written,
                update: Option<&DataUpdateIndex>, flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
     let fs = op.fs();
-    let failed = errs.failures(fs);
 
     /*
      * the btree code sets PF_MEMALLOC_NOIO when it has btree locks held,
@@ -1210,16 +1200,37 @@ fn index_batch(op: &Op, batch: &mut Batch<'_>, errs: &ReplicaErrs, written: &mut
      */
     let _noio = MemallocFlags::noio();
 
-    let ret = match batch.keys.is_empty() {
-        true  => Ok(()),
-        false => index_keys(op, &mut batch.keys, &failed, written, update, flush),
-    };
+    let ret = (|| {
+        if unlikely(errs.any_failed()) {
+            replicas_failed(op, batch, errs, update)?;
+        }
+        match batch.keys.is_empty() {
+            true  => Ok(()),
+            false => index_keys(op, &mut batch.keys, written, update, flush),
+        }
+    })();
+
+    batch.buckets.drain(fs).for_each(drop);
+    ret
+}
+
+/// A batch's replicas that failed: its buckets on their devices left out of
+/// erasure coding, and its keys' pointers to them dropped.
+#[cold]
+#[inline(never)]
+fn replicas_failed(op: &Op, batch: &mut Batch<'_>, errs: &ReplicaErrs, update: Option<&DataUpdateIndex>)
+    -> Result<(), BchError>
+{
+    let fs = op.fs();
+    let failed = errs.failures(fs);
 
     /* If some a bucket wasn't written, we can't erasure code it: */
     batch.buckets.write_errors(fs, &failed);
 
-    batch.buckets.drain(fs).for_each(drop);
-    ret
+    match batch.keys.is_empty() {
+        true  => Ok(()),
+        false => write_io_error_keys(op, &mut batch.keys, &failed, update),
+    }
 }
 
 /// How a batch ended: with more to write, back once the allocator's

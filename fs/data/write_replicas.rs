@@ -56,6 +56,10 @@ impl ReplicaErrs {
         self.failed.iter().copied()
     }
 
+    pub fn any_failed(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
     pub fn failures(&self, fs: &Fs) -> IoFailures {
         let mut failed = IoFailures::default();
         for (dev, status) in self.failed() {
