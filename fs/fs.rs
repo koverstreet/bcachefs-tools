@@ -1480,6 +1480,19 @@ impl Fs {
 /// While one is held, the filesystem can't finish going read-only
 pub type WriteRef = RefGuard<Placed<PercpuRef, crate::at!(Fs.writes)>>;
 
+impl WriteRef {
+    /// @make's future, run on the queue @on picks, holding the write ref -
+    /// going read-only waits for it - and handed it.
+    pub fn spawn<M>(self, on: impl FnOnce(&Fs) -> &crate::os::workqueue::Queue, make: M)
+        -> Result<(), crate::util::errno::Errno>
+    where
+        M: for<'w> AsyncFnOnce<(&'w WriteRef,), Output = ()> + 'static,
+        for<'w> <M as AsyncFnOnce<(&'w WriteRef,)>>::CallOnceFuture: Send,
+    {
+        crate::util::task::spawn(self, |w| (on(w), w.tasks()), make)
+    }
+}
+
 impl Fs {
     /// For work holding a write ref: going read-only drains it
     pub fn write_ref_wq(&self) -> &crate::os::workqueue::Queue {
@@ -1494,7 +1507,7 @@ impl Fs {
         for<'w> <M as AsyncFnOnce<(&'w WriteRef,)>>::CallOnceFuture: Send,
     {
         let w: WriteRef = self.require(RefGuard::tryget(&self.writes), Errcode::erofs_no_writes_spawn_write)?;
-        Ok(crate::util::task::spawn(w, |w| (w.write_ref_wq(), w.tasks()), make)?)
+        Ok(w.spawn(Fs::write_ref_wq, make)?)
     }
 }
 

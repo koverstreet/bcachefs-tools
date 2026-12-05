@@ -25,7 +25,6 @@ use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::rcu::{Detach, NothingToDetach};
 use crate::util::refcount::TryRefcount;
 use crate::util::sleep::Sleep;
-use crate::util::task::spawn;
 use cstruct_macros::{Init, Late};
 use pin_init::pin_data;
 
@@ -164,9 +163,7 @@ impl Fs {
     /// @a run, counted in running already: under the lock that took it, for
     /// flush to see it.
     fn async_btree_op_start(&self, write: WriteRef, a: OpBox) {
-        // the task holds its write ref: going read-only waits for that
-        if spawn(write, |w| (&w.btree.async_ops.worker, w.tasks()),
-                 async move |w: &WriteRef| task(w, a).await).is_err() {
+        if write.spawn(|fs| &fs.btree.async_ops.worker, async move |w: &WriteRef| task(w, a).await).is_err() {
             self.btree.async_ops.op_done();
         }
     }

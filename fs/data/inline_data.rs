@@ -21,7 +21,6 @@ use crate::format::{Bpos, Btree, Csum, CsumOpt, CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::init::{damage, error::{id, BkeyValidate}};
 use crate::util::refcount::TryRefcount;
-use crate::util::task::spawn;
 use crate::util::vstructs::{InPlace, Unvalidated};
 use crate::os::workqueue::Queue;
 use crate::util::Printbuf;
@@ -204,12 +203,10 @@ impl BkeyOps for InlineDataV2 {
 /// commit mustn't wait under. Nothing on a read-only filesystem, as a
 /// pointer extent's poisoning.
 pub(crate) fn poison(fs: &Fs, btree: Btree, k: BkeySC<'_>, read_pos: Bpos, record: bool) {
-    // the task holds its write ref: going read-only waits for that
     let Some(write) = fs.writes.tryget() else { return };
     let key = BtreeKeyBuf::new(btree, 0, k);
 
-    if let Err(e) = spawn(write, |w| (Queue::system_dfl(), w.tasks()),
-                          async move |w: &WriteRef| poison_task(w, key, read_pos, record).await) {
+    if let Err(e) = write.spawn(|_| Queue::system_dfl(), async move |w: &WriteRef| poison_task(w, key, read_pos, record).await) {
         ratelimit!(fs.log()).err(message!(
             "poisoning inline data that failed its checksum: {}", e));
     }

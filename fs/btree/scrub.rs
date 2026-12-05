@@ -27,7 +27,7 @@ use crate::fs::{Dev, Fs, WriteRef};
 use crate::os::{bio::{Bio, BioBox, BioSubmit, Buffer}, workqueue::Queue};
 use crate::prt;
 use crate::sb::members::{DevIoRef, DevReadRefKind};
-use crate::util::task::{spawn, waiter, Resumable, Resume};
+use crate::util::task::{waiter, Resumable, Resume};
 use crate::util::vstructs::{cast_plain, Head, Unvalidated};
 use sum_refinements::SumRefinement;
 use crate::util::{refcount::TryRefcount, Printbuf};
@@ -244,11 +244,9 @@ pub fn btree_node_scrub(m: &Moving<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
     }
 
     let fs = m.trans().fs();
-    // the task's filesystem: going read-only waits for it
     let write = fs.writes.tryget().ok_or_else(|| fs.err(Errcode::erofs_no_writes_btree_node_scrub))?;
     let key = BtreeKeyBuf::new(btree, level, k);
     let io = m.io_start(READ, fs.btree_sectors());
 
-    Ok(spawn(write, |w| (&w.btree.read_complete_wq, w.tasks()),
-             async move |w: &WriteRef| rewrite_if_bad(w, key, dev, io).await)?)
+    Ok(write.spawn(|fs| &fs.btree.read_complete_wq, async move |w: &WriteRef| rewrite_if_bad(w, key, dev, io).await)?)
 }
