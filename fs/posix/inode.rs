@@ -703,15 +703,11 @@ pub fn find_any_snapshot(t: &TransAttempt<'_, '_>, inum: u64)
 
     let mut iter = BtreeIter::new(t, Btree::inodes, pos(0, inum),
                                   BtreeIterFlags::ALL_SNAPSHOTS);
-    iter.for_each_norestart(t, |_, k| Ok(
-        if k.k.p.offset != inum {
-            ControlFlow::Break(None)
-        } else if let Some(k) = k.arm::<Inodes>() {
-            ControlFlow::Break(Some(unpack(fs, k)))
-        } else {
-            ControlFlow::Continue(())
-        }))?
-        .ok_or_else(|| fs.err(Errcode::ENOENT_inode))
+    let found = iter.find_max_norestart(t, spos(0, inum, u32::MAX), |_, k| Ok(k.is::<Inodes>()))?;
+    let Some(k) = found.and_then(|k| k.arm::<Inodes>()) else {
+        return fs.throw(Errcode::ENOENT_inode);
+    };
+    Ok(unpack(fs, k))
 }
 
 /// @inode packed, in transaction memory - at no snapshot, which is for the

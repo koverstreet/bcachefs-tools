@@ -522,11 +522,10 @@ fn merge_into_ancestor(
 }
 
 /// The inode at @iter's position, if there's one.
-fn peek_inode<'t>(t: &TransAttempt<'_, 't>, iter: &mut BtreeIter<'t>)
-    -> Result<Option<InodeUnpacked>, BchError>
+fn peek_inode<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<'t>)
+    -> Result<Option<BkeySC<'k, inode::Inodes>>, BchError>
 {
-    let k = iter.peek_slot(t)?.expect("a slot always has a key");
-    Ok(k.arm::<inode::Inodes>().map(|k| inode::unpack(t.fs(), k)))
+    Ok(iter.peek_slot(t)?.expect("a slot always has a key").arm::<inode::Inodes>())
 }
 
 /*
@@ -547,15 +546,17 @@ fn propagate_one(
 ) -> Result<ControlFlow<()>, BchError> {
     let mut src_iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, origin_snapshot),
                                       BtreeIterFlags::ALL_SNAPSHOTS);
-    let Some(src) = peek_inode(t, &mut src_iter)? else {
+    let Some(k) = peek_inode(t, &mut src_iter)? else {
         return Ok(ControlFlow::Break(()));
     };
+    let src = inode::unpack(t.fs(), k);
 
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, ancestor),
                                   BtreeIterFlags::INTENT | BtreeIterFlags::ALL_SNAPSHOTS);
-    let Some(mut ancestor_inode) = peek_inode(t, &mut iter)? else {
+    let Some(k) = peek_inode(t, &mut iter)? else {
         return Ok(ControlFlow::Continue(()));
     };
+    let mut ancestor_inode = inode::unpack(t.fs(), k);
 
     let claimed = claimed_off_path(t, inum, ancestor, origin_snapshot)?;
     let src_is_master = snapshot_is_master_subvol(t, origin_snapshot)?;

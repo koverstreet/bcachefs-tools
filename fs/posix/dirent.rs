@@ -744,31 +744,12 @@ pub fn rename(
 
 // ── fsck ─────────────────────────────────────────────────────────────────
 
-/// The first version of inode @inum, in any snapshot.
-fn lookup_first_inode(t: &TransAttempt<'_, '_>, inum: u64)
-    -> Result<InodeUnpacked, BchError>
-{
-    let fs = t.fs();
-    let mut iter = BtreeIter::new(t, Btree::inodes, pos(0, inum),
-                                  BtreeIterFlags::ALL_SNAPSHOTS);
-
-    let ret = iter.for_each_norestart(t, |_, k| Ok(
-        if k.k.p.offset != inum {
-            ControlFlow::Break(None)
-        } else if let Some(k) = k.arm::<inode::Inodes>() {
-            ControlFlow::Break(Some(inode::unpack(fs, k)))
-        } else {
-            ControlFlow::Continue(())
-        }))
-        .and_then(|found| found.ok_or_else(|| fs.err(Errcode::ENOENT_inode)));
-
-    fs.log().err_msg(ret, crate::message!("fetching inode {inum}"))
-}
-
 /// Delete the dirent at @pos, as fsck repair.
 pub fn fsck_remove(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<(), BchError> {
-    let dir = lookup_first_inode(t, pos.inode)?;
-    let hash_info = str_hash::hash_info_init_unchecked(t.fs(), &dir);
+    let inum = pos.inode;
+    let dir = t.fs().log().err_msg(inode::find_any_snapshot(t, inum),
+                                   crate::message!("fetching inode {inum}"));
+    let hash_info = str_hash::hash_info_init_unchecked(t.fs(), dir.as_ref()?); // not dir?, which copies it: rust-lang/rust#42047
 
     let mut iter = BtreeIter::new(t, Btree::dirents, pos, BtreeIterFlags::INTENT);
     iter.traverse(t)?;

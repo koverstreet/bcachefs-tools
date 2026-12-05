@@ -190,6 +190,8 @@ fn lostfound_dir_link(t: &TransAttempt<'_, '_>, dir_inum: u64, snapshot: u32)
 }
 
 /// @snapshot has no lost+found: the tree has none, or it was deleted here.
+#[cold]
+#[inline(never)]
 fn create_or_restore_lostfound(
     t:          &TransAttempt<'_, '_>,
     tree:       u32,
@@ -427,14 +429,14 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
                                   BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::INTENT);
     while let Some(k) = iter.peek_prev_min(t, pos(0, inode.bi_inum))? {
         let id = k.k.p.snapshot;
-        let child = k.arm::<inode::Inodes>().map(|k| inode::unpack(fs, k));
+        let mut child = k.arm::<inode::Inodes>().map(|k| inode::unpack(fs, k));
 
         // An update per version can overflow the transaction: commit as we go.
         // The restart re-drives us, the adopt path above resumes, and versions
         // already fixed are skipped below.
         t.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
 
-        let child = child.filter(|child| {
+        let child = child.as_mut().filter(|child| {
             snapshot::is_ancestor(t, id, inode.bi_snapshot) &&
             !whiteouts_done.iter().any(|&w| snapshot::is_ancestor(t, id, w)) &&
             // Fixed by an earlier partial commit. Before inode_should_reattach():
@@ -442,12 +444,12 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
             (child.bi_dir, child.bi_dir_offset) != (inode.bi_dir, inode.bi_dir_offset)
         });
 
-        if let Some(mut child) = child {
-            if inode_should_reattach(&child) {
+        if let Some(child) = child {
+            if inode_should_reattach(child) {
                 iter.set_snapshot(id);
                 child.bi_dir        = inode.bi_dir;
                 child.bi_dir_offset = inode.bi_dir_offset;
-                inode::write_flags(t, &mut iter, &mut child,
+                inode::write_flags(t, &mut iter, child,
                                    UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
             } else {
                 maybe_delete_dirent(t, spos(lostfound.bi_inum, inode.bi_dir_offset,

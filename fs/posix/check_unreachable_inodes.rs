@@ -96,11 +96,12 @@ fn find_attached_dirent_in_descendant<'a, 't>(
         return Ok(None);
     }
 
-    let Some(child) = attached_descendant_version(t, inode)? else { return Ok(None) };
+    let found = attached_descendant_version(t, inode);
+    let Some(child) = found.as_ref()? else { return Ok(None) }; // not found?, which copies it: rust-lang/rust#42047
 
     let mut snapshot = child.bi_snapshot;
     let mut dirent_iter = BtreeIter::uninit(t.trans());
-    let Some(d) = namei::inode_get_dirent(t, &mut dirent_iter, &child, &mut snapshot).found()? else {
+    let Some(d) = namei::inode_get_dirent(t, &mut dirent_iter, child, &mut snapshot).found()? else {
         return Ok(None);
     };
 
