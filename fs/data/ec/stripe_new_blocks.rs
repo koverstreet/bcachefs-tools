@@ -124,15 +124,18 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
     let fs = t.fs();
     let (s, block_devs) = s.parts();
 
-    // as device fractions: devices' sizes may differ
-    let mut frac = [None::<u64>; MAX];
+    // as device fractions: devices' sizes may differ. Kept as u32s - a
+    // pointer's is below one - as the array is in the frame the allocations
+    // run under
+    let narrow = |f: u64| u32::try_from(f).expect("a pointer on its device, its fraction of it below one");
+    let mut frac = [None::<u32>; MAX];
     {
         let v = s.new_stripe.stripe().v();
         let rcu = read_lock();
         for i in (0..MAX).filter(|&i| s.blocks[i].gotten()) {
             let Some(p) = v.block_ptrs().get(i) else { continue };
             if u32::from(p.dev()) != MEMBER_INVALID {
-                frac[i] = fs.dev_rcu(p.dev().into(), &rcu).map(|ca| ca.offset_to_frac(p.offset()));
+                frac[i] = fs.dev_rcu(p.dev().into(), &rcu).map(|ca| narrow(ca.offset_to_frac(p.offset())));
             }
         }
     }
@@ -140,14 +143,14 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
     if nr < 3 {
         return Ok(());
     }
-    let mut sum = frac.iter().flatten().fold(0u64, |sum, &f| sum.wrapping_add(f));
+    let mut sum = frac.iter().flatten().fold(0u64, |sum, &f| sum.wrapping_add(f.into()));
 
     let flags = req.flags;
     req.flags |= WriteFlags::alloc_nowait;
     let mut ret = Ok(());
 
     for i in 0..MAX {
-        let Some(fi) = frac[i] else { continue };
+        let Some(fi) = frac[i].map(u64::from) else { continue };
         if had.test(i) || s.blocks[i].allocated() {
             continue;
         }
@@ -157,7 +160,7 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
         let centroid = sum.wrapping_sub(fi) / (nr - 1);
         let mad = frac.iter().enumerate()
             .filter_map(|(j, f)| f.filter(|_| j != i))
-            .fold(0u64, |mad, f| mad.wrapping_add(f.abs_diff(centroid))) / (nr - 1);
+            .fold(0u64, |mad, f| mad.wrapping_add(u64::from(f).abs_diff(centroid))) / (nr - 1);
         let dist = fi.abs_diff(centroid);
         if dist <= mad.wrapping_mul(2) {
             continue;
@@ -188,7 +191,7 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut alloc_request, s: &mu
             let old = core::mem::replace(&mut s.blocks[i], Slot::Bucket(StripeBlock::Pinned(ob)));
             assert!(matches!(old, Slot::Bucket(_)), "reallocating a stripe block that isn't a new bucket");
             sum = sum.wrapping_add(new_frac).wrapping_sub(fi);
-            frac[i] = Some(new_frac);
+            frac[i] = Some(narrow(new_frac));
             s.new_stripe.stripe_mut().block_ptrs_mut()[i] = new_ptr;
         }
     }
