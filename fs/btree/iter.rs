@@ -1579,6 +1579,36 @@ impl<'t> BtreeIter<'t> {
         self.peek_prev_min_in(t, paths, POS_MIN)
     }
 
+    /// For __peek_slot() of an extent, or filtering snapshots: the first key up
+    /// to @search_end that isn't a whiteout, found by a copy of this iterator -
+    /// its key taken here, if there's one.
+    // not inlined: the copy would be in every slot peek's frame, the key cache fill's too
+    #[inline(never)]
+    fn peek_slot_past_whiteouts(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, search_end: Bpos) -> Peeked {
+        let mut iter2 = self.copy_in(paths);
+        iter2.set_flags(BtreeIterFlags::NOFILTER_WHITEOUTS);
+        /* k below is iter2's value under iter->k, a copy of iter2.k: untrimmed, they agree */
+        iter2.clear_flags(BtreeIterFlags::TRIM);
+
+        let k = loop {
+            let k = iter2.peek_max_in(t, paths, search_end);
+            if iter2.is_extents() && matches!(k, Ok(Some(_))) &&
+               iter2.k.key_type() == BkeyType::whiteout {
+                iter2.set_pos_in(paths, iter2.k.p);
+                continue;
+            }
+
+            break k;
+        };
+
+        if let Ok(Some(_)) = k {
+            self.key_cache_path.swap(&iter2.key_cache_path);
+            self.k = iter2.k;
+        }
+        iter2.exit_in(paths);
+        k
+    }
+
     fn __peek_slot(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos, ip: usize) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
@@ -1675,27 +1705,7 @@ impl<'t> BtreeIter<'t> {
 
                     ebug_assert!(paths[self.path].level() == Some(Level::LEAF));
 
-                    let mut iter2 = self.copy_in(paths);
-                    iter2.set_flags(BtreeIterFlags::NOFILTER_WHITEOUTS);
-                    /* k below is iter2's value under iter->k, a copy of iter2.k: untrimmed, they agree */
-                    iter2.clear_flags(BtreeIterFlags::TRIM);
-
-                    k = loop {
-                        let k = iter2.peek_max_in(t, paths, search_end);
-                        if iter2.is_extents() && matches!(k, Ok(Some(_))) &&
-                           iter2.k.key_type() == BkeyType::whiteout {
-                            iter2.set_pos_in(paths, iter2.k.p);
-                            continue;
-                        }
-
-                        break k;
-                    };
-
-                    if let Ok(Some(_)) = k {
-                        self.key_cache_path.swap(&iter2.key_cache_path);
-                        self.k = iter2.k;
-                    }
-                    iter2.exit_in(paths);
+                    k = self.peek_slot_past_whiteouts(t, paths, search_end);
 
                     let Ok(v) = k else {
                         break 'out;
