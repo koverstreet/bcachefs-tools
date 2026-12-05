@@ -149,7 +149,7 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
     t.allocate_dropping_locks(|| moving.updates_reserve().map_err(|_| t.fs().err(Errcode::ENOMEM_move_updates_reserve)))
         .map_err(|e| if e.matches(c::ENOMEM) { t.fs().err(Errcode::ENOMEM_move_extent) } else { e })?;
 
-    let task = update_task::spawn(t, moving, Errcode::ENOMEM_move_extent)?;
+    let task = update_task::spawn(t, moving, data_opts.type_, Errcode::ENOMEM_move_extent)?;
     // On error init() has cleaned up, and the task is dropped unstarted
     let u = match task.init(t, Some(iter), Some(moving), moving.write_point(), io_opts, *data_opts, btree, k) {
         Ok(u) => u,

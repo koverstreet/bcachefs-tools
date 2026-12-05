@@ -46,7 +46,7 @@ use crate::data::moving::{MoveStats, Moving};
 use crate::data::scrub_journal::{self, Bad, BadRef};
 use crate::data::nocow_locking::{self, NocowKind};
 use crate::data::ptrs::{brand, BkeyVPtrs, Ptrs, PtrsMut};
-use crate::fs::{Fs, WriteRef};
+use crate::fs::{Fs, RoRef, WriteRef};
 use crate::util::alloc::{init_with, Flags};
 use crate::os::{bio::{pages, Bio, BioRange, BioVecs, Cloned, Pages}, kernel::unlikely};
 use crate::sb::members::DevRef;
@@ -56,6 +56,7 @@ use crate::util::rcu::read_lock;
 use crate::util::{Printbuf, ToText};
 use crate::{message, ratelimit, here_str, prt};
 use crate::debug::trace::events;
+use core::ops::Deref;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{MaybeZeroable, bitfield, bch_enum, BitfieldMembers};
@@ -149,13 +150,73 @@ pub struct DataUpdate {
     pub in_flight_key: DataUpdateKey,
 
     pub op: WriteArgs,
-    /// What its write's reserved, and the update's write ref
-    pub res: DiskReservation<WriteRef>,
+    pub side: UpdateSide,
     pub buf: BioVecs<Pages>,
 
     /* what setup() took, till exit() - or the drop of its unstarted box -
      * gives it back */
     pub(crate) held: Option<Held>,
+}
+
+/// The ref an update holds on its filesystem. Updates that write hold a write
+/// ref. scrub_no_repair updates only read, and run during recovery before
+/// writes are allowed, so they hold a ro ref. spawn() picks which by the
+/// update's type.
+#[derive(Clone)]
+pub enum UpdateRef {
+    Write(WriteRef),
+    Read(RoRef),
+}
+
+impl Deref for UpdateRef {
+    type Target = Fs;
+
+    fn deref(&self) -> &Fs {
+        match self {
+            UpdateRef::Write(w) => w,
+            UpdateRef::Read(r)  => r,
+        }
+    }
+}
+
+/// How an update holds its filesystem. Write: the disk reservation for its
+/// write, which holds the write ref. Read: a ro ref; the update doesn't
+/// write.
+pub enum UpdateSide {
+    Write(DiskReservation<WriteRef>),
+    Read(RoRef),
+}
+
+impl UpdateSide {
+    fn new(fs: UpdateRef) -> Self {
+        match fs {
+            UpdateRef::Write(w) => UpdateSide::Write(DiskReservation::new(w)),
+            UpdateRef::Read(r)  => UpdateSide::Read(r),
+        }
+    }
+
+    pub fn fs(&self) -> &Fs {
+        match self {
+            UpdateSide::Write(res) => &res.c,
+            UpdateSide::Read(ro)   => ro,
+        }
+    }
+
+    /// A new ref, for code that needs the filesystem while the update is
+    /// borrowed mutably.
+    pub(crate) fn fs_ref(&self) -> UpdateRef {
+        match self {
+            UpdateSide::Write(res) => UpdateRef::Write(res.c.clone()),
+            UpdateSide::Read(ro)   => UpdateRef::Read(ro.clone()),
+        }
+    }
+
+    pub fn res(&self) -> Option<&DiskReservation<WriteRef>> {
+        match self {
+            UpdateSide::Write(res) => Some(res),
+            UpdateSide::Read(_)    => None,
+        }
+    }
 }
 
 /// The read failed only because the extent changed under it - the key was
@@ -237,7 +298,7 @@ impl Fs {
 /// c->devs[], which a device removal may clear while the ref pins the device.
 pub(crate) struct Held {
     in_flight: Option<InFlightReg>,
-    nocow:     Option<nocow_locking::Locked>,
+    nocow:     Option<nocow_locking::Locked<UpdateRef>>,
     devs:      [Option<DevRef>; BKEY_PTRS_MAX as usize],
 }
 
@@ -435,7 +496,7 @@ fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_
 
 impl DataUpdate {
     pub(crate) fn fs(&self) -> &Fs {
-        &self.res.c
+        self.side.fs()
     }
 
     fn key(&self) -> BkeySC<'_> {
@@ -505,10 +566,10 @@ impl DataUpdate {
         Ok(())
     }
 
-    /// The update of @k, its reservation holding @write: readied by setup(), in
-    /// its place.
+    /// The update of @k, holding @fs (in its reservation, if it's a write
+    /// ref): readied by setup(), in its place.
     pub(crate) fn init(wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
-                       btree_id: Btree, k: BkeySC<'_>, write: WriteRef) -> impl PinInit<Self, BchError>
+                       btree_id: Btree, k: BkeySC<'_>, fs: UpdateRef) -> impl PinInit<Self, BchError>
     {
         pin_init!(DataUpdate {
             index: DataUpdateIndex {
@@ -519,7 +580,7 @@ impl DataUpdate {
             },
             read_done:     AtomicBool::new(false),
             in_flight_key: DataUpdateKey::default(),
-            op <- WriteArgs::init(&write, *io_opts),
+            op <- WriteArgs::init(&fs, *io_opts),
             _: {
                 op.pos = index.k.as_ref().k().start_pos();
                 op.version = index.k.as_ref().k().bversion;
@@ -530,7 +591,7 @@ impl DataUpdate {
                 op.bits.set_compression_opt(io_opts.background_compression);
                 op.bits.set_watermark(data_opts.write_watermark() as u8);
             },
-            res: DiskReservation::new(write),
+            side: UpdateSide::new(fs),
             buf: pages::none(),
             held: None,
         }? BchError)
@@ -547,9 +608,11 @@ impl DataUpdate {
         if let Err(e) = r {
             self.held = None;
             if !e.is_restart() {
-                self.index.trace(&self.res.c, &self.op, Err(e));
+                self.index.trace(self.side.fs(), &self.op, Err(e));
             }
-            self.res.put();
+            if let Some(res) = self.side.res() {
+                res.put();
+            }
         }
         r
     }
@@ -575,7 +638,7 @@ impl DataUpdate {
         -> Result<bool, BchError>
     {
         let fs = t.fs();
-        let DataUpdate { index, op, res, .. } = self;
+        let DataUpdate { index, op, side, .. } = self;
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
 
@@ -584,7 +647,7 @@ impl DataUpdate {
             let r = match crate::snapshots::check_snapshots::check_key_has_snapshot(t, iter, k) {
                 Ok(false) => Ok(()),
                 // the key was deleted
-                Ok(true) => t.commit(Some(res), CommitFlags::NO_ENOSPC)
+                Ok(true) => t.commit(side.res().map(|res| &res.r), CommitFlags::NO_ENOSPC)
                     .and_then(|()| fs.throw(Errcode::data_update_fail_no_snapshot)),
                 Err(e) => Err(e),
             };
@@ -644,9 +707,9 @@ impl DataUpdate {
             }
         }
 
-        // the reservation's first charge: the op's init() made it empty
+        // the reservation's first charge: init() made it empty
         let replicas = u32::from(index.opts.extra_replicas) + unfreed;
-        if replicas != 0 {
+        if replicas != 0 && let Some(res) = side.res() {
             res.add(k.k.size.into(), replicas, ReservationFlags::empty())?;
         }
 
@@ -664,7 +727,7 @@ impl DataUpdate {
             // users don't get an unexpected ENOSPC. The unfreed copies reserved
             // replace killed ones, already counted here
             let mut nr = (i32::from(io_opts.data_replicas) - keeping as i32).max(0) as u32 +
-                res.nr_replicas.get().saturating_sub(unfreed);
+                side.res().map_or(0, |res| res.nr_replicas.get()).saturating_sub(unfreed);
             if keeping == 0 {
                 nr = nr.max(1);
                 op.clear(WriteFlags::cached);
@@ -710,7 +773,7 @@ impl DataUpdate {
             unwritten: bool) -> Result<(), BchError>
     {
         let fs = t.fs();
-        let DataUpdate { index, op, res, in_flight_key, buf, held, .. } = self;
+        let DataUpdate { index, op, side, in_flight_key, buf, held, .. } = self;
         let held = held.insert(Held { in_flight: None, nocow: None, devs: Default::default() });
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
@@ -735,8 +798,9 @@ impl DataUpdate {
 
         if fs.opts().nocow_enabled.get() != 0 {
             let devs = &held.devs;
-            let write = &res.c;
-            held.nocow = Some(match nocow_locking::bkey_trylock(write, k, devs, NocowKind::Copy) {
+            let side = &*side;
+            let fs_ref = || side.fs_ref();
+            held.nocow = Some(match nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy, fs_ref) {
                 Some(l) => l,
                 None => {
                     let Some(moving) = moving else {
@@ -746,18 +810,19 @@ impl DataUpdate {
                     // @t's transaction is the mover's own here. Wait for the
                     // locks, or until nothing we have in flight could release
                     // them - then block for them with the transaction unlocked
-                    let locked = moving.wait_until(|| nocow_locking::bkey_trylock(write, k, devs, NocowKind::Copy)
+                    let locked = moving.wait_until(|| nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy, fs_ref)
                         .map(Some)
                         .or_else(|| moving.updates_idle().then_some(None)));
                     locked.unwrap_or_else(|| {
                         t.unlock();
-                        nocow_locking::bkey_lock(write, Some(t), k, devs, NocowKind::Copy)
+                        nocow_locking::bkey_lock(fs, Some(t), k, devs, NocowKind::Copy, fs_ref)
                     })
                 }
             });
         }
 
-        if unwritten {
+        // a scrub of an unwritten extent returned in check()
+        if unwritten && let Some(res) = side.res() {
             t.ignore_restarts(|trans| Self::update_unwritten_extent(trans, index, op, res))?;
             return fs.throw(Errcode::data_update_done_unwritten);
         }
@@ -810,8 +875,8 @@ impl DataUpdate {
     #[cold]
     #[inline(never)]
     fn ptrs_io_error_kill(&mut self) -> Result<bool, BchError> {
-        let write_ref = self.res.c.clone();
-        let fs: &Fs = &write_ref;
+        let fs_ref = self.side.fs_ref();
+        let fs: &Fs = &fs_ref;
         let trans = crate::btree_trans!(fs);
         let k = BkeySC::from(self.index.k.as_ref());
         if let Some(kp) = k.arm::<Ptrs>() {
@@ -843,8 +908,8 @@ impl DataUpdate {
     /// to write: then what's returned is the update's result. A journal
     /// scrub's update puts what it finds bad to @found.
     pub fn read_done(&mut self, read: ReadDone, found: Option<&BadRef>) -> Result<bool, BchError> {
-        let write_ref = self.res.c.clone();
-        let fs: &Fs = &write_ref;
+        let fs_ref = self.side.fs_ref();
+        let fs: &Fs = &fs_ref;
         let ReadDone { mut ret, pick, ptrs_io_error, poisoned } = read;
         let mut crc = pick.map(|p| p.crc);
         let type_ = self.index.opts.type_;
@@ -903,9 +968,11 @@ impl DataUpdate {
     /// buffer, if the write hasn't. A mover's place in its context's updates
     /// is the mover's to give back, after.
     pub(crate) fn exit(&mut self, ret: Result<(), BchError>) {
-        self.index.trace(&self.res.c, &self.op, ret);
+        self.index.trace(self.side.fs(), &self.op, ret);
         self.held = None;
-        self.res.put();
+        if let Some(res) = self.side.res() {
+            res.put();
+        }
         self.buf.clear();
     }
 }

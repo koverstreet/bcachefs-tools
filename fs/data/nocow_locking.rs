@@ -22,8 +22,10 @@
 
 #![allow(non_camel_case_types)]
 
+use core::ops::Deref;
+
 use crate::data_structures::sort::insertion_sort_by_key;
-use crate::fs::{Dev, Fs, WriteRef};
+use crate::fs::{Dev, Fs};
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
 use crate::util::time_stats::TimeStat;
 use crate::errcode::{Errcode, BchError};
@@ -321,34 +323,38 @@ fn devs_buckets(fs: &Fs, k: BkeySC<'_>, devs: &[Option<DevRef>]) -> Buckets {
 }
 
 /// A key's buckets, locked one way: dropping it unlocks them. They're worked
-/// out once, as they're locked; unlocking needs nothing but them.
-pub(crate) struct Locked {
-    fs:      WriteRef,
+/// out once, as they're locked. Unlocking needs only them and @fs, a ref on
+/// the filesystem of whatever kind the locker holds.
+pub(crate) struct Locked<R: Deref<Target = Fs>> {
+    fs:      R,
     buckets: Buckets,
     kind:    NocowKind,
 }
 
-impl Drop for Locked {
+impl<R: Deref<Target = Fs>> Drop for Locked<R> {
     fn drop(&mut self) {
         self.fs.nocow_locks.unlock(&self.buckets, self.kind)
     }
 }
 
 /// Locks @k's buckets on the devices in @devs, which is parallel to its
-/// pointers - if they're all free to.
-pub(crate) fn bkey_trylock(fs: &WriteRef, k: BkeySC<'_>, devs: &[Option<DevRef>], kind: NocowKind)
-    -> Option<Locked>
+/// pointers - if they're all free to. @fs_ref makes the ref the lock keeps
+/// for unlocking; it's only called if the lock is taken.
+pub(crate) fn bkey_trylock<R: Deref<Target = Fs>>(fs: &Fs, k: BkeySC<'_>, devs: &[Option<DevRef>], kind: NocowKind,
+                                                 fs_ref: impl FnOnce() -> R) -> Option<Locked<R>>
 {
     let buckets = devs_buckets(fs, k, devs);
-    fs.nocow_locks.trylock(fs, &buckets, kind).then(|| Locked { fs: fs.clone(), buckets, kind })
+    fs.nocow_locks.trylock(fs, &buckets, kind).then(|| Locked { fs: fs_ref(), buckets, kind })
 }
 
 /// bkey_trylock(), waiting as NocowLocks::lock() does.
-pub(crate) fn bkey_lock(fs: &WriteRef, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>, devs: &[Option<DevRef>],
-                        kind: NocowKind) -> Locked {
+pub(crate) fn bkey_lock<R: Deref<Target = Fs>>(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>,
+                                              devs: &[Option<DevRef>], kind: NocowKind, fs_ref: impl FnOnce() -> R)
+    -> Locked<R>
+{
     let buckets = devs_buckets(fs, k, devs);
     fs.nocow_locks.lock(fs, trans, &buckets, kind);
-    Locked { fs: fs.clone(), buckets, kind }
+    Locked { fs: fs_ref(), buckets, kind }
 }
 
 /// Locks @k's buckets on the devices of @cas, waiting as NocowLocks::lock()

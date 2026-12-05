@@ -1514,7 +1514,6 @@ impl Fs {
 /// A ref on the Fs itself: its last put releases it.
 pub type FsRef = RefGuard<Placed<Kobject, crate::at!(Fs.kobj)>>;
 
-#[cfg(kernel)]
 pub(crate) type RoRef = RefGuard<Placed<AtomicRef<()>, crate::at!(Fs.ro_ref)>>;
 
 pub fn btree_id_is_alloc(id: u32) -> bool {

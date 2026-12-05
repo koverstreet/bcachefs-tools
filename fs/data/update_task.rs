@@ -35,12 +35,12 @@ use crate::opts::InodeOpts;
 use crate::data::moving::{Moving, MovingRef};
 use crate::data::read::ReadDone;
 use crate::data::scrub_journal::BadRef;
-use crate::data::update::{DataUpdate, DataUpdateOpts};
+use crate::data::update::{DataUpdate, DataUpdateOpts, DataUpdateType, UpdateRef, UpdateSide};
 use crate::data_structures::fast_list::{FastList, Listed};
 use crate::debug::async_objs::{AsyncObj, AsyncObjs};
 use crate::errcode::{BchError, Errcode};
 use crate::data::promote::InFlight;
-use crate::fs::{Fs, WriteRef};
+use crate::fs::Fs;
 use crate::os::bio::{Bio, Pages};
 use crate::util::alloc::Global;
 use crate::util::task::{Exclusive, MakeTask, Resume, Spawn, TaskList, TaskSlot, UninitSlot};
@@ -95,14 +95,20 @@ fn alloc<F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
 }
 
 /// Makes the update's box, its task to run on @moving's run queue, holding a
-/// ref on it that its drop waits out. Out of memory is reported as @enomem.
-pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &Moving<'_>, enomem: Errcode)
-    -> Result<Spawned<F, MovingRef>, BchError>
+/// ref on it that its drop waits out. Also takes the update's ref on the
+/// filesystem, as its @type_ needs: see UpdateRef. Out of memory is reported
+/// as @enomem.
+pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &Moving<'_>, type_: DataUpdateType,
+                                      enomem: Errcode) -> Result<Spawned<F, MovingRef>, BchError>
 {
     let fs = t.fs();
-    // live, not tryget(): copygc moves while going read-only waits for writes
-    let write = fs.require(fs.writes.tryget_live(), Errcode::erofs_no_writes_data_write)?;
-    Ok(Spawned { slot: alloc(t, enomem)?, on: moving.get(), write })
+    let fs_ref = if type_ == DataUpdateType::scrub_no_repair {
+        UpdateRef::Read(fs.require(fs.ro_ref.tryget(), Errcode::erofs_data_update_no_ro_ref)?)
+    } else {
+        // live, not tryget(): copygc moves while going read-only waits for writes
+        UpdateRef::Write(fs.require(fs.writes.tryget_live(), Errcode::erofs_no_writes_data_write)?)
+    };
+    Ok(Spawned { slot: alloc(t, enomem)?, on: moving.get(), fs_ref })
 }
 
 /// spawn(), for a promote: on promote_wq, in the filesystem @in_flight's write
@@ -110,8 +116,8 @@ pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &Moving<
 pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: InFlight, enomem: Errcode)
     -> Result<Spawned<F, InFlight>, BchError>
 {
-    let write = in_flight.write_ref();
-    Ok(Spawned { slot: alloc(t, enomem)?, on: in_flight, write })
+    let fs_ref = UpdateRef::Write(in_flight.write_ref());
+    Ok(Spawned { slot: alloc(t, enomem)?, on: in_flight, fs_ref })
 }
 
 /// An update's box, its update not made yet, nor its task: freed a grace
@@ -120,8 +126,7 @@ pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: 
 pub struct Spawned<F: Future, K> {
     slot:    UninitSlot<'static, Update, F>,
     on:      K,
-    /// The update's op's
-    write:   WriteRef,
+    fs_ref:  UpdateRef,
 }
 
 impl<F: Future + Send, K> Spawned<F, K> {
@@ -131,8 +136,8 @@ impl<F: Future + Send, K> Spawned<F, K> {
     pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                 wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<F, K>, BchError> {
-        let Spawned { slot, on, write } = self;
-        let mut slot = slot.init(Update::init(DataUpdate::init(wp, io_opts, data_opts, btree, k, write)))?;
+        let Spawned { slot, on, fs_ref } = self;
+        let mut slot = slot.init(Update::init(DataUpdate::init(wp, io_opts, data_opts, btree, k, fs_ref)))?;
         slot.home().data_mut().setup(t, iter, moving, io_opts)?;
 
         // SAFETY: an update is done before its filesystem goes
@@ -299,10 +304,13 @@ impl Body<'_> {
         -> Result<(), BchError>
     {
         if self.read_done(read, found)? {
-            let u = &mut **self;
+            let DataUpdate { op, side, buf, index, .. } = &mut **self;
+            let UpdateSide::Write(res) = side else {
+                panic!("a data update that writes, holding no write ref");
+            };
             use crate::data::write::{write, WriteBio, WriteFor};
-            let len = u.op.crc.compressed_size << 9;
-            write(&u.op, &mut u.res, WriteBio::Update(&mut u.buf, len), WriteFor::Update(&u.index), resume).await.ret?;
+            let len = op.crc.compressed_size << 9;
+            write(op, res, WriteBio::Update(buf, len), WriteFor::Update(index), resume).await.ret?;
         }
         Ok(())
     }

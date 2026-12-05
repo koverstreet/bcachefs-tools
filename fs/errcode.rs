@@ -847,6 +847,7 @@ xmacro! {
         // 848-849, casefolding's: retired, plain Errnos now - never reused
         (data_update_fail_space_coming, data_update_fail_space_coming_discard, 850),
         (EINVAL, EINVAL_journal_rewind_not_flush, 851),
+        (EROFS, erofs_data_update_no_ro_ref, 852),
     }
 }
 
