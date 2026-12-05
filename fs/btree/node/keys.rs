@@ -215,7 +215,7 @@ impl<'a> Keys<'a> {
 
     /// Just the key at @k, not the value.
     pub fn unpack(&self, k: u16) -> Bkey {
-        self.contents().unpack_key_at(self.buf, k)
+        self.contents().unpack_key_at(plain_bytes(self.buf), k as usize * size_of::<u64>())
     }
 
     /// The key at @k unpacked into @u, the value where it is.

@@ -115,8 +115,10 @@ fn bkey_words(k: &Bkey) -> [u64; BKEY_U64S] {
     w
 }
 
-fn packed(k: &[u64]) -> ThinRef<'_, BkeyP> {
-    unsafe { BkeyP::from_slice(k).expect("a packed key").assume_validated() }.into()
+/// The key at byte @at of @bytes, a node's or a bset's.
+fn packed_at(bytes: &[u8], at: usize) -> ThinRef<'_, BkeyP> {
+    // XXX: key positions - @at is a key's
+    unsafe { BkeyP::from_bytes(&bytes[at..]).expect("a packed key").assume_validated() }.into()
 }
 
 /// The key @k starts with, Unvalidated: what the checks here read of what
@@ -699,8 +701,8 @@ impl NodeMeta {
 
     /// Just the key at @at in @buf, not the value: by the node's unpack
     /// constants, if it's packed and the format's byte aligned.
-    pub fn unpack_key_at(&self, buf: &[u64], at: u16) -> Bkey {
-        let k = packed(&buf[at as usize..]);
+    pub fn unpack_key_at(&self, bytes: &[u8], at: usize) -> Bkey {
+        let k = packed_at(bytes, at);
 
         if unlikely(!k.is_packed()) {
             let Ok(u) = k.unpack(self);
@@ -722,7 +724,7 @@ impl NodeMeta {
             return self.format.unpack_key(k);
         }
 
-        let (bytes, kb) = (plain_bytes(buf), at as u32 * 8);
+        let kb = at as u32;
         invariant!(at >= 1, kb as usize + 8 <= bytes.len());
 
         /*
@@ -775,8 +777,7 @@ impl NodeMeta {
      * per-call cost on byte-aligned formats - which is the common case.
      */
     pub fn unpack_pos_at(&self, bytes: &[u8], at: usize) -> Bpos {
-        // XXX: key positions - @at is a key's
-        let k: ThinRef<'_, BkeyP> = unsafe { BkeyP::from_bytes(&bytes[at..]).expect("a packed key").assume_validated() }.into();
+        let k = packed_at(bytes, at);
 
         if unlikely(!k.is_packed()) {
             return k.unpack_pos(self);
