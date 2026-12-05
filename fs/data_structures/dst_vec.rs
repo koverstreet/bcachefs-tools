@@ -82,16 +82,6 @@ impl<T, L: LenUint, A: Alloc + Copy> DstVec<T, L, A> {
             slice::from_raw_parts((&raw const (*buf).elems).cast::<T>(), len)
         }
     }
-
-    pub fn push(&mut self, x: T) -> Result<(), AllocError> {
-        self.reserve(1)?;
-        let len = self.len();
-        unsafe {
-            self.as_mut_ptr().add(len).write(x);
-            self.set_len(len + 1);
-        }
-        Ok(())
-    }
 }
 
 // SAFETY: its buffer is nr() slots, the first len initialized

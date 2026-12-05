@@ -297,34 +297,6 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         }
     }
 
-    /// Push `element` to the end of the vector without checking the capacity.
-    ///
-    /// It is up to the caller to ensure the capacity of the vector is
-    /// sufficiently large.
-    ///
-    /// This method uses *debug assertions* to check that the arrayvec is not full.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::<_, 2>::new();
-    ///
-    /// if array.len() + 2 <= array.capacity() {
-    ///     unsafe {
-    ///         array.push_unchecked(1);
-    ///         array.push_unchecked(2);
-    ///     }
-    /// }
-    ///
-    /// assert_eq!(&array[..], &[1, 2]);
-    /// ```
-    pub unsafe fn push_unchecked(&mut self, element: T) {
-        let len = self.len();
-        debug_assert!(len < CAP);
-        ptr::write(self.as_mut_ptr().add(len), element);
-        self.set_len(len + 1);
-    }
-
     /// Get pointer to where element at `index` would be
     unsafe fn get_unchecked_ptr(&mut self, index: usize) -> *mut T {
         self.as_mut_ptr().add(index)

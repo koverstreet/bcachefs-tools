@@ -36,7 +36,7 @@ use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu;
 use crate::util::vstructs::Plain;
-use pin_init::{zeroed, Zeroable};
+use pin_init::Zeroable;
 
 pub type InlineVec<T, const N: usize, L = u32, A = Global> = Vector<InlineBuf<T, N, L, A>>;
 
@@ -257,29 +257,6 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
         }
     }
 
-    /// @x, added last.
-    pub fn push(&mut self, x: T) -> Result<(), AllocError> {
-        let len = self.len();
-        if !self.spilled() && len < N {
-            unsafe {
-                (*self.0.repr.inline).elems[len].write(x);
-                self.0.set_inline_len(len + 1);
-            }
-            return Ok(());
-        }
-
-        self.reserve(1)?;
-        unsafe { (*self.0.repr.heap).push(x) }
-    }
-
-    /// @x, inserted at @i, the elements from @i on moving up. Panics past the
-    /// end, as slices do.
-    pub fn insert(&mut self, i: usize, x: T) -> Result<(), AllocError> {
-        assert!(i <= self.len(), "inserting at {i} of {}", self.len());
-        self.push(x)?;
-        self[i..].rotate_right(1);
-        Ok(())
-    }
 }
 
 impl<E: Plain, const N: usize, L: LenUint, A: Alloc + Copy> Storage for InlineVec<E, N, L, A> {
@@ -306,19 +283,11 @@ impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for Inli
     }
 
     fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
-        let len = self.len();
-        if n > self.capacity() - len {
-            return None;
-        }
-        for _ in 0..n {
-            self.push(zeroed()).expect("within its capacity");
-        }
-        Some(&mut self[len..])
+        self.extend_zeroed_within_capacity(n)
     }
 
     fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
-        self.reserve(s.len())?;
-        s.iter().try_for_each(|&e| self.push(e))
+        InlineVec::extend_from_slice(self, s)
     }
 
     fn truncate(&mut self, len: usize) {

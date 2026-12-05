@@ -9,7 +9,6 @@ use core::alloc::Layout;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
-use core::slice;
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_room::{Storage, VecStorage};
 use crate::data_structures::vector::{Buf, Vector};
@@ -182,22 +181,6 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
         self.0.reserve_gfp(additional, gfp)
     }
 
-    /// # Safety
-    /// There's room.
-    unsafe fn push_unchecked(&mut self, v: T) {
-        let len = self.len();
-        unsafe {
-            self.as_mut_ptr().add(len).write(v);
-            self.inc_len(1);
-        }
-    }
-
-    pub fn push(&mut self, v: T) -> Result<(), AllocError> {
-        self.reserve(1)?;
-        unsafe { self.push_unchecked(v) };
-        Ok(())
-    }
-
     /// push(), with flags of its own: what may run in interrupt context.
     pub fn push_gfp(&mut self, v: T, gfp: Flags) -> Result<(), AllocError> {
         self.reserve_gfp(1, gfp)?;
@@ -215,44 +198,6 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
             return Err(PushError(v));
         }
         unsafe { self.push_unchecked(v) };
-        Ok(())
-    }
-
-    /// @n more, zeroed, if there's room for them: None, never a reallocation,
-    /// if there isn't.
-    pub fn extend_zeroed_within_capacity(&mut self, n: usize) -> Option<&mut [T]>
-    where
-        T: Zeroable,
-    {
-        let len = self.len();
-        if n > self.capacity() - len {
-            return None;
-        }
-        unsafe {
-            let p = self.as_mut_ptr().add(len);
-            p.write_bytes(0, n);
-            self.inc_len(n);
-            Some(slice::from_raw_parts_mut(p, n))
-        }
-    }
-
-    pub fn extend_from_slice(&mut self, other: &[T]) -> Result<(), AllocError>
-    where
-        T: Clone,
-    {
-        self.reserve(other.len())?;
-        for v in other {
-            unsafe { self.push_unchecked(v.clone()) };
-        }
-        Ok(())
-    }
-
-    /// @v put at @index, those after it moved up: std's, if it can allocate.
-    pub fn insert(&mut self, index: usize, v: T) -> Result<(), AllocError> {
-        let len = self.len();
-        assert!(index <= len, "inserting at {index} in a vector of {len}");
-        self.push(v)?;
-        self[index..].rotate_right(1);
         Ok(())
     }
 

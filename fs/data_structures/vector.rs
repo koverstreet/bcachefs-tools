@@ -15,7 +15,7 @@ use core::mem::{self, MaybeUninit};
 use core::ops::{Bound, Deref, DerefMut, RangeBounds};
 use core::ptr;
 use core::slice;
-use crate::util::alloc::init_at;
+use crate::util::alloc::{init_at, AllocError};
 use pin_init::{Init, Zeroable};
 
 /// Where a vector's elements are, and how it grows: users name the vector,
@@ -103,6 +103,39 @@ impl<B: Buf> Vector<B> {
             init_at(init, slot)?;
             self.set_len(len + 1);
             Ok(&mut *slot)
+        }
+    }
+
+    /// Push `element` to the end of the vector without checking the capacity.
+    ///
+    /// It is up to the caller to ensure the capacity of the vector is
+    /// sufficiently large.
+    ///
+    /// This method uses *debug assertions* to check that the vector is not full.
+    pub unsafe fn push_unchecked(&mut self, element: B::Elem) {
+        let len = self.len();
+        debug_assert!(len < self.capacity());
+        unsafe {
+            ptr::write(self.as_mut_ptr().add(len), element);
+            self.set_len(len + 1);
+        }
+    }
+
+    /// @n more, zeroed, if there's room for them: None, never a reallocation,
+    /// if there isn't.
+    pub fn extend_zeroed_within_capacity(&mut self, n: usize) -> Option<&mut [B::Elem]>
+    where
+        B::Elem: Zeroable,
+    {
+        let len = self.len();
+        if n > self.remaining_capacity() {
+            return None;
+        }
+        unsafe {
+            let p = self.as_mut_ptr().add(len);
+            p.write_bytes(0, n);
+            self.set_len(len + n);
+            Some(slice::from_raw_parts_mut(p, n))
         }
     }
 
@@ -390,6 +423,37 @@ impl<B: Buf> Vector<B> {
     /// Return a raw mutable pointer to the vector's buffer.
     pub fn as_mut_ptr(&mut self) -> *mut B::Elem {
         self.0.as_mut_ptr()
+    }
+}
+
+/// A vector that allocates: what's added when it's full grows it, failing as
+/// its allocation can - ArrayVec, which doesn't grow, has its own.
+impl<B: Buf<Error = AllocError>> Vector<B> {
+    pub fn push(&mut self, element: B::Elem) -> Result<(), AllocError> {
+        self.reserve(1)?;
+        unsafe { self.push_unchecked(element) };
+        Ok(())
+    }
+
+    /// @element put at @index, those after it moved up: std's, if it can
+    /// allocate.
+    pub fn insert(&mut self, index: usize, element: B::Elem) -> Result<(), AllocError> {
+        let len = self.len();
+        assert!(index <= len, "inserting at {index} in a vector of {len}");
+        self.push(element)?;
+        self[index..].rotate_right(1);
+        Ok(())
+    }
+
+    pub fn extend_from_slice(&mut self, other: &[B::Elem]) -> Result<(), AllocError>
+    where
+        B::Elem: Clone,
+    {
+        self.reserve(other.len())?;
+        for e in other {
+            unsafe { self.push_unchecked(e.clone()) };
+        }
+        Ok(())
     }
 }
 
