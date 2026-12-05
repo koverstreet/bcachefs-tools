@@ -24,7 +24,7 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 use crate::errcode::{BchError, Errcode};
 use crate::format::__uuid_t;
-use crate::fs::{Claimed, Fs, FsFlag, OpenFs};
+use crate::fs::{Claimed, Fs, FsFlag, FsRef, OpenFs};
 use crate::locking::{ByteLock, Locked};
 use crate::opts::Opts;
 use crate::os::blkdev;
@@ -32,7 +32,6 @@ use crate::posix::dev::dev_t;
 use crate::prt;
 use crate::sb::io::Holder;
 use crate::util::alloc::{flags, Arc, Vec};
-use crate::util::backref::BackRef;
 use crate::util::futex::EventCount;
 use crate::util::log::Log;
 use crate::util::rcu::read_lock;
@@ -103,10 +102,10 @@ struct OpeningEntry {
     uuid:   Option<[u8; 16]>,
 }
 
-/// A registered filesystem. Alive while it's here: exit() deregisters it
-/// before freeing it.
+/// A registered filesystem, and the registry's ref on it: put by
+/// deregister(), before exit() puts the last.
 struct FsEntry {
-    fs:     BackRef<Fs>,
+    fs:     FsRef,
     /// Who opened it: None for an open no Opening was for, userspace's
     by:     Option<Opener>,
     /// From close(): the devices it still holds. Its Devs aren't read after
@@ -280,17 +279,16 @@ pub fn find(key: FsKey<'_>) -> Option<NonNull<Fs>> {
     REGISTRY.lock().find(key).filter(|e| e.closed.is_none()).map(|e| NonNull::from(&*e.fs))
 }
 
-pub fn register(fs: &Fs) -> Result<(), BchError> {
+pub fn register(fs: FsRef) -> Result<(), BchError> {
     let mut registry = REGISTRY.lock();
 
-    if fs.sb.multi_device.get() && registry.fs.iter().any(|e| fs_uuid(&e.fs) == fs_uuid(fs)) {
+    if fs.sb.multi_device.get() && registry.fs.iter().any(|e| fs_uuid(&e.fs) == fs_uuid(&fs)) {
         return fs.throw(Errcode::filesystem_uuid_already_open);
     }
     let by = fs.holder.as_ref()
         .and_then(|h| registry.opening.iter().find(|o| Arc::ptr_eq(&o.holder, h)))
         .map(|o| o.by);
-    // SAFETY: exit() deregisters it before freeing it
-    Ok(registry.fs.push(FsEntry { fs: unsafe { BackRef::new(fs) }, by, closed: None })?)
+    Ok(registry.fs.push(FsEntry { fs, by, closed: None })?)
 }
 
 /// @fs, stopped, closing: the devices it holds recorded, as exit() is about

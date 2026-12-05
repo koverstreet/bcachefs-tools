@@ -782,12 +782,16 @@ impl Fs {
 fn alloc(sbs: &mut Vec<SbHandle>, opts: &Opts, holder: Arc<Holder>,
          user_key: Option<&Key>, out: &mut Printbuf) -> Result<OpenFs, BchError> {
     let mut b = crate::errcode::alloc_pinned_or(Fs::init(opts), Errcode::ENOMEM_fs_alloc)?;
-    // nothing else reaches it till init_from() registers it; if init_early()
-    // fails, the OpenFs exits it
+    // nothing else reaches it till it's registered; if init_early() fails,
+    // the OpenFs exits it
     let early = b.as_pin_mut().init_early(sbs, holder);
     let fs = OpenFs::from_ref(into_ref(b));
     early?;
     fs.init_from(sbs, user_key, out)?;
+
+    /* first: a UUID already open fails as that, not as a sysfs name taken */
+    register(fs.get_ref())?;
+    fs.online()?;
     Ok(fs)
 }
 
@@ -895,9 +899,7 @@ impl Fs {
             prt!(out, "*** DEBUG BUILD ***\n");
         }
 
-        /* first: a UUID already open fails as that, not as a sysfs name taken */
-        register(self)?;
-        self.online()
+        Ok(())
     }
 
     #[inline(never)]
@@ -1042,6 +1044,10 @@ impl OpenFs {
     /// Open with @fs: the ref alloc() made, or into_raw()'s, handed back.
     pub(crate) fn from_ref(fs: FsRef) -> Self {
         OpenFs(Some(fs))
+    }
+
+    pub(crate) fn get_ref(&self) -> FsRef {
+        self.0.clone().expect("an OpenFs, exited")
     }
 
     /// @key unwraps the superblock's key, instead of the keyring
