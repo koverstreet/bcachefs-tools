@@ -408,7 +408,7 @@ unsafe impl<F: Future + Send> Send for Task<'_, F> where F::Output: Send {}
 unsafe impl<F: Future + Send> Sync for Task<'_, F> where F::Output: Send {}
 
 impl<'q, F: Future + Send> Task<'q, F> {
-    pub fn new<'n>(spawn: Spawn<'q, 'n>, list: &'n TaskList, future: impl PinInit<F> + 'n,
+    pub fn new<'n>(spawn: Spawn<'q, 'n>, list: &'n TaskList, make: impl FnOnce() -> F + 'n,
                    owner_done: unsafe fn(NonNull<Self>, F::Output)) -> impl PinInit<Self, Errno> + 'n
     where
         F: 'n,
@@ -420,9 +420,12 @@ impl<'q, F: Future + Send> Task<'q, F> {
             Spawn::Run(rq)   => Target::Run(NonNull::from(rq.get_ref())),
             Spawn::Thread(_) => Target::UNUSED,
         };
+        // made where it lives, by @make: a future is its whole state machine,
+        // and a move of one is a copy of all of it
         let body = unsafe {
             pin_init_from_closure(move |slot: *mut Body<F, F::Output>| {
-                init_at(future, (&raw mut (*slot).future).cast::<F>())
+                (&raw mut (*slot).future).cast::<F>().write(make());
+                Ok::<_, core::convert::Infallible>(())
             })
         };
         pin_init!(Self {
@@ -509,13 +512,13 @@ pub struct TaskInPlace<'q, F: Future> {
 }
 
 impl<F: Future + Send + 'static> TaskInPlace<'static, F> {
-    /// A task of @future, made where the last one was - dropped first - and
-    /// started.
+    /// A task of the future @make makes, made where the last one was - dropped
+    /// first - and started.
     pub fn start<'n>(self: Pin<&mut Self>, spawn: Spawn<'static, 'n>, list: &'static TaskList,
-                     future: impl PinInit<F> + 'n, done: fn(NonNull<Task<'static, F>>, F::Output))
+                     make: impl FnOnce() -> F + 'n, done: fn(NonNull<Task<'static, F>>, F::Output))
         -> Result<(), Errno>
     {
-        let task = self.make(Task::new(spawn, list, future, done))?;
+        let task = self.make(Task::new(spawn, list, make, done))?;
         unsafe { task.task().start() };
         Ok(())
     }

@@ -27,7 +27,7 @@ use core::ops::AsyncFnOnce;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use crate::os::workqueue::Queue;
-use crate::util::alloc::{init_at, init_with, kvfree_rcu, Alloc, AllocError, AllocTag, Global};
+use crate::util::alloc::{init_at, kvfree_rcu, Alloc, AllocError, AllocTag, Global};
 use crate::util::errno::Errno;
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, HasRcuHead, RcuHead, RcuOwned};
@@ -358,11 +358,7 @@ unsafe fn init_task<'q, H, F: Future + Send, A: Alloc + Copy>(
     unsafe {
         let w = WithTask::<'q, H, F, A>::of_home(home).as_ptr();
         (&raw mut (*w).done).write(done);
-        // made where it lives: a future is its whole state machine, and a
-        // move of one is a copy of all of it - what's moved here is what
-        // @make holds, its args
-        let future = init_with(make);
-        let task = Task::new(at, list, future, task_done);
+        let task = Task::new(at, list, make, task_done);
         if let Err(e) = init_at(task, (&raw mut (*w).task).cast()) {
             free_slot::<H, F, A>(home);
             return Err(e);
