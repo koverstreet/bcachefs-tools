@@ -232,16 +232,16 @@ impl KeyIter {
         let lossy_packed_search = p.key();
         let packed_search = exact.then_some(lossy_packed_search);
 
-        for (k, t) in k.iter_mut().zip(keys.contents().sets()) {
-            *k = keys.__bset_search(t, search, &p);
-            prefetch_four_cachelines(keys.buf.as_ptr().wrapping_add(*k as usize));
+        for (k, t) in k.iter_mut().zip(keys.sets()) {
+            *k = t.__bset_search(search, &p);
+            prefetch_four_cachelines(keys.buf.as_ptr().wrapping_add(*k as usize).cast());
         }
 
         let mut pos = 0;
-        for (k, t) in k.iter_mut().zip(keys.contents().sets()) {
+        for (k, t) in k.iter_mut().zip(keys.sets()) {
             let end = t.end_offset;
 
-            *k = keys.bset_search_linear(t, search, packed_search, lossy_packed_search, *k);
+            *k = t.bset_search_linear(search, packed_search, lossy_packed_search, *k);
             if *k != end {
                 invariant!(pos < NR);
                 self.data[pos] = KeyIterSet { k: *k, end };
@@ -364,8 +364,8 @@ impl KeyIter {
 
         self.verify(keys);
 
-        for t in keys.contents().sets() {
-            if let Some(k) = keys.bkey_prev_all(t, self.bset_pos(t)) {
+        for t in keys.sets() {
+            if let Some(k) = t.bkey_prev_all(self.bset_pos(&t)) {
                 if prev.is_none_or(|p| b.bkey_iter_cmp(keys.key_at(k), keys.key_at(p)).is_gt()) {
                     prev = Some(k);
                     end = t.end_offset;
@@ -530,16 +530,16 @@ impl KeyIter {
             let b = keys.contents();
             let k = keys.key_at(self.__peek_all());
 
-            for t in keys.contents().sets() {
+            for t in keys.sets() {
                 if self.data[0].end == t.end_offset {
                     continue;
                 }
 
-                let mut k2 = self.bset_pos(t);
+                let mut k2 = self.bset_pos(&t);
                 let mut set_pos = false;
 
                 loop {
-                    let Some(p) = keys.bkey_prev_all(t, k2) else { break };
+                    let Some(p) = t.bkey_prev_all(k2) else { break };
                     if b.bkey_iter_cmp(k, keys.key_at(p)).is_ge() {
                         break;
                     }
@@ -620,12 +620,12 @@ impl KeyIter {
 
         let k = keys.key_at(self.__peek_all());
 
-        for t in keys.contents().sets() {
+        for t in keys.sets() {
             if self.data[0].end == t.end_offset {
                 continue;
             }
 
-            if let Some(p) = keys.bkey_prev_all(t, self.bset_pos(t)) {
+            if let Some(p) = t.bkey_prev_all(self.bset_pos(&t)) {
                 assert!(!b.bkey_iter_cmp(k, keys.key_at(p)).is_lt(),
                         "btree node iterator at {}, past a key at {p} of the bset ending at {}",
                         self.data[0].k, t.end_offset);

@@ -6,9 +6,8 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::mem::offset_of;
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
-use crate::btree::node::aux_tree::{bset_search_tree, bset_search_write_set, rw_aux_tree_bsearch,
-    AuxTree, BFLOAT_FAILED};
-use crate::btree::node::keys::{key_at, Keys, KeysMut};
+use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, AuxTree, BFLOAT_FAILED};
+use crate::btree::node::keys::{key_at, BsetTree, Keys, KeysMut};
 use crate::btree::node::{check_lookups, BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
 use crate::format::{btree_node, Bkey, BkeyFormat, BkeyPacked, Bpos, Bset, BtreeNodeEntry};
@@ -320,10 +319,10 @@ impl Keys<'_> {
     pub fn btree_node_count_keys(&self) -> BtreeNrKeys {
         let mut nr = BtreeNrKeys::default();
 
-        for (set, t) in self.contents().sets().iter().enumerate() {
-            for (_, k) in self.set_keys(t) {
+        for t in self.sets() {
+            for (_, k) in t.keys() {
                 if !k.key_type().is_deleted() {
-                    nr.account_key_add(set, k);
+                    nr.account_key_add(t.set, k);
                 }
             }
         }
@@ -361,10 +360,10 @@ impl Keys<'_> {
 
     fn __verify_insert_pos(&self, where_: u16, insert: &BkeyP, clobber_u64s: u16) {
         let b = self.contents();
-        let t = &self.contents().sets()[self.bkey_to_bset(where_)];
+        let t = self.set(self.bkey_to_bset(where_));
         let next = where_ + clobber_u64s;
 
-        if let Some(prev) = self.bkey_prev_all(t, where_) {
+        if let Some(prev) = t.bkey_prev_all(where_) {
             let prev = self.key_at(prev);
             if b.bkey_iter_cmp(prev, insert).is_gt() {
                 self.insert_pos_bad("prev > insert", "prev   ", prev, "insert ", insert);
@@ -388,15 +387,15 @@ impl Keys<'_> {
 
 impl Keys<'_> {
     pub fn btree_keys_stats(&self, stats: &mut BsetStats) {
-        for t in self.contents().sets() {
+        for t in self.sets() {
             let ty = t.aux_tree_type() as usize;
 
             stats.sets[ty].nr += 1;
             stats.sets[ty].bytes += t.u64s() * size_of::<u64>();
 
-            if let AuxTree::Ro(ro) = self.aux_tree(t) {
+            if let AuxTree::Ro(f) = t.aux {
                 stats.floats += t.size as usize - 1;
-                stats.failed += ro.f[1..t.size as usize].iter().filter(|f| f.exponent == BFLOAT_FAILED).count();
+                stats.failed += f[1..].iter().filter(|f| f.exponent == BFLOAT_FAILED).count();
             }
         }
     }
@@ -410,21 +409,21 @@ impl BtreeNode {
     #[cold]
     pub fn bfloat_to_text(&self, contents: &NodeContents, out: &mut Printbuf, k: u16) {
         let keys = self.keys(contents);
-        let t = &keys.contents().sets()[keys.bkey_to_bset(k)];
+        let t = keys.set(keys.bkey_to_bset(k));
 
-        let AuxTree::Ro(ro) = keys.aux_tree(t) else { return };
+        let AuxTree::Ro(f) = t.aux else { return };
 
         let inorder = t.bkey_to_cacheline(k);
         if inorder == 0 || inorder >= t.size as usize {
             return;
         }
 
-        let j = ro.eytz.from_inorder(inorder);
-        if k != ro.tree_to_bkey(t, j) {
+        let j = t.eytzinger().from_inorder(inorder);
+        if k != t.tree_to_bkey(f, j) {
             return;
         }
 
-        if ro.f[j].exponent == BFLOAT_FAILED {
+        if f[j].exponent == BFLOAT_FAILED {
             let Ok(uk) = keys.key_at(k).unpack(contents);
             prt!(out, "    failed unpacked at depth {}\n\t", j.ilog2());
             prt!(out, "{}\n", uk.p);
@@ -442,30 +441,32 @@ impl Keys<'_> {
         ebug_assert!(k >= self.contents().sets()[i].first_offset());
         i
     }
+}
 
+impl BsetTree<'_> {
     /*
      * find _some_ key in the same bset as @k that precedes @k - not necessarily the
      * immediate predecessor:
      */
-    fn __bkey_prev(&self, t: &BsetTreeEntry, k: u16) -> Option<u16> {
-        ebug_assert!(k >= t.first_offset() && k <= t.end_offset);
+    fn __bkey_prev(&self, k: u16) -> Option<u16> {
+        ebug_assert!(k >= self.first_offset() && k <= self.end_offset);
 
-        if k == t.first_offset() {
+        if k == self.first_offset() {
             return None;
         }
 
-        Some(match self.aux_tree(t) {
-            AuxTree::None => t.first_offset(),
-            AuxTree::Ro(ro) => {
-                let mut j = (t.size as usize - 1).min(t.bkey_to_cacheline(k));
+        Some(match self.aux {
+            AuxTree::None => self.first_offset(),
+            AuxTree::Ro(f) => {
+                let mut j = (self.size as usize - 1).min(self.bkey_to_cacheline(k));
 
                 loop {
                     let p = if j != 0 {
-                        let n = ro.eytz.from_inorder(j);
+                        let n = self.eytzinger().from_inorder(j);
                         j -= 1;
-                        ro.tree_to_bkey(t, n)
+                        self.tree_to_bkey(f, n)
                     } else {
-                        t.first_offset()
+                        self.first_offset()
                     };
 
                     if p < k {
@@ -474,21 +475,22 @@ impl Keys<'_> {
                 }
             }
             AuxTree::Rw(rw) => {
-                let j = rw_aux_tree_bsearch(t, rw, k);
+                let j = rw_aux_tree_bsearch(self, rw, k);
 
-                if j != 0 { rw[j - 1].offset } else { t.first_offset() }
+                if j != 0 { rw[j - 1].offset } else { self.first_offset() }
             }
         })
     }
 
-    pub fn bkey_prev_filter(&self, t: &BsetTreeEntry, orig_k: u16, min_key_type: u32) -> Option<u16> {
+    pub fn bkey_prev_filter(&self, orig_k: u16, min_key_type: u32) -> Option<u16> {
+        let keys = &self.node;
         let mut k = orig_k;
         let mut ret = None;
 
         while ret.is_none() {
-            let Some(p) = self.__bkey_prev(t, k) else { break };
+            let Some(p) = self.__bkey_prev(k) else { break };
 
-            ret = self.keys_between(p, k).filter(|(_, key)| key.key_type().0 >= min_key_type)
+            ret = keys.keys_between(p, k).filter(|(_, key)| key.key_type().0 >= min_key_type)
                 .last().map(|(i, _)| i);
             k = p;
         }
@@ -496,7 +498,7 @@ impl Keys<'_> {
         if check_lookups() {
             assert!(ret.is_none_or(|r| r < orig_k), "prev of key at {orig_k} at {ret:?}");
 
-            for (i, key) in self.keys_between(ret.map_or(t.first_offset(), |r| self.bkey_p_next(r)), orig_k) {
+            for (i, key) in keys.keys_between(ret.map_or(self.first_offset(), |r| keys.bkey_p_next(r)), orig_k) {
                 assert!(key.key_type().0 < min_key_type,
                         "key at {i} of type {} skipped, before key at {orig_k}", key.key_type().0);
             }
@@ -505,10 +507,9 @@ impl Keys<'_> {
         ret
     }
 
-    pub fn bkey_prev_all(&self, t: &BsetTreeEntry, k: u16) -> Option<u16> {
-        self.bkey_prev_filter(t, k, 0)
+    pub fn bkey_prev_all(&self, k: u16) -> Option<u16> {
+        self.bkey_prev_filter(k, 0)
     }
-
 }
 
 /* Insert */
@@ -583,7 +584,7 @@ impl KeysMut<'_> {
         assert!(bne >= last_end, "btree node entry at {bne}, before the last bset's end at {last_end}");
         assert!(self.contents.sets().len() < MAX_BSETS as usize, "a btree node's {} bsets, full", self.contents.sets().len());
 
-        let seq = self.as_keys().bset(&self.contents.sets()[0]).seq;
+        let seq = self.as_keys().set(0).bset().seq;
         let keys = offset_of!(Head<BtreeNodeEntry>, keys) / size_of::<u64>();
         self.bset_init(bne + keys as u16, seq);
     }
@@ -594,7 +595,7 @@ impl KeysMut<'_> {
         let insert_p: &BkeyP = insert.into();
         let mut packed = ::pin_init::zeroed::<BkeyPacked>();
 
-        self.as_keys().bset_verify_rw_aux_tree(&self.contents.sets()[set]);
+        self.as_keys().set(set).bset_verify_rw_aux_tree();
         self.as_keys().verify_insert_pos(where_, insert_p, clobber_u64s);
 
         let words = cast_plain_slice_mut(plain_bytes_mut(&mut packed)).expect("a bkey_packed is whole u64s");
@@ -637,7 +638,7 @@ impl KeysMut<'_> {
         let t = self.contents.sets()[set];
         let (w, clobber) = (where_ as usize, clobber_u64s as usize);
 
-        self.as_keys().bset_verify_rw_aux_tree(&t);
+        self.as_keys().set(set).bset_verify_rw_aux_tree();
 
         ebug_assert!(t.u64s() >= clobber);
 
@@ -697,9 +698,8 @@ impl NodeMeta {
     }
 }
 
-impl Keys<'_> {
-    pub(super) fn __bset_search(&self, t: &BsetTreeEntry, search: &Bpos,
-                                     lossy_packed_search: &PackedPos) -> u16 {
+impl BsetTree<'_> {
+    pub(super) fn __bset_search(&self, search: &Bpos, lossy_packed_search: &PackedPos) -> u16 {
         /*
          * First, we search for a cacheline, then lastly we do a linear search
          * within that cacheline.
@@ -715,31 +715,31 @@ impl Keys<'_> {
          *    bset_search_tree()
          */
 
-        match self.aux_tree(t) {
-            AuxTree::None   => t.first_offset(),
+        match self.aux {
+            AuxTree::None   => self.first_offset(),
             AuxTree::Rw(rw) => bset_search_write_set(rw, search),
-            AuxTree::Ro(ro) => bset_search_tree(self, t, ro, search, lossy_packed_search),
+            AuxTree::Ro(f)  => self.bset_search_tree(f, search, lossy_packed_search),
         }
     }
 
-    pub(super) fn bset_search_linear(&self, t: &BsetTreeEntry, search: &Bpos,
-                                          packed_search: Option<&BkeyP>,
-                                          lossy_packed_search: &BkeyP, mut m: u16) -> u16 {
-        let end = t.end_offset;
+    pub(super) fn bset_search_linear(&self, search: &Bpos, packed_search: Option<&BkeyP>,
+                                     lossy_packed_search: &BkeyP, mut m: u16) -> u16 {
+        let keys = &self.node;
+        let end = self.end_offset;
 
-        m = self.keys_between(m, end)
-            .find(|&(at, _)| !self.bkey_iter_cmp_p_or_unp(at, Some(lossy_packed_search), search).is_lt())
+        m = keys.keys_between(m, end)
+            .find(|&(at, _)| !keys.bkey_iter_cmp_p_or_unp(at, Some(lossy_packed_search), search).is_lt())
             .map_or(end, |(at, _)| at);
 
         if packed_search.is_none() {
-            m = self.keys_between(m, end)
-                .find(|&(at, _)| !self.bkey_iter_pos_cmp(at, search).is_lt())
+            m = keys.keys_between(m, end)
+                .find(|&(at, _)| !keys.bkey_iter_pos_cmp(at, search).is_lt())
                 .map_or(end, |(at, _)| at);
         }
 
         if check_lookups() {
-            if let Some(prev) = self.bkey_prev_all(t, m) {
-                assert!(self.bkey_iter_cmp_p_or_unp(prev, packed_search, search).is_lt(),
+            if let Some(prev) = self.bkey_prev_all(m) {
+                assert!(keys.bkey_iter_cmp_p_or_unp(prev, packed_search, search).is_lt(),
                         "bset search for {search}: key at {prev}, before the result at {m}, isn't before it");
             }
         }

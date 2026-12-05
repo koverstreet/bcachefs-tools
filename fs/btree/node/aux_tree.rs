@@ -5,7 +5,7 @@
 use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
     BSET_RW_AUX_TREE_VAL, BsetTreeEntry};
-use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, Keys, KeysMut};
+use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, BsetTree, Keys, KeysMut};
 use crate::btree::node::{check_lookups, NodeMeta};
 use crate::data_structures::eytzinger::Eytzinger1;
 use crate::format::{BkeyPacked, Bpos, KEY_PACKED_BITS_START};
@@ -36,23 +36,18 @@ pub struct RwAuxEntry {
 }
 
 /// A set's lookup table, as its extra says.
+#[derive(Clone, Copy)]
 pub enum AuxTree<'a> {
     None,
-    Ro(RoAuxTree<'a>),
+    Ro(&'a [BkeyFloat]),
     Rw(&'a [RwAuxEntry]),
-}
-
-#[derive(Clone, Copy)]
-pub struct RoAuxTree<'a> {
-    pub(super) eytz: Eytzinger1<usize>,
-    pub(super) f:    &'a [BkeyFloat],
 }
 
 const L1_CACHE_U64S: usize = L1_CACHE_BYTES / size_of::<u64>();
 const BSET_CACHELINE_U64S: usize = BSET_CACHELINE / size_of::<u64>();
 
 /// Set @t's table in @aux, t.size entries.
-fn aux_slice<'a, T: Plain>(aux: &'a [u64], t: &BsetTreeEntry) -> &'a [T] {
+pub(super) fn aux_slice<'a, T: Plain>(aux: &'a [u64], t: &BsetTreeEntry) -> &'a [T] {
     let off = t.aux_data_offset as usize;
     invariant!(off <= aux.len());
 
@@ -72,7 +67,7 @@ fn aux_slice_mut<'a, T: Plain>(aux: &'a mut [u64], t: &BsetTreeEntry) -> &'a mut
 }
 
 impl BsetTreeEntry {
-    fn eytzinger(&self) -> Eytzinger1<usize> {
+    pub(super) fn eytzinger(&self) -> Eytzinger1<usize> {
         invariant!(self.size >= 2);
         Eytzinger1::<usize>::with_extra(self.size as usize - 1, self.extra as usize)
     }
@@ -132,23 +127,22 @@ impl BsetTreeEntry {
         ebug_assert!(m <= u8::MAX as usize);
         m as u8
     }
-}
 
-impl RoAuxTree<'_> {
-    /// Node @j's cacheline: its inorder position, 1-based, below f.len() - the
-    /// eytzinger is the table's size - 1 nodes.
+    /// Node @j's cacheline: its inorder position, 1-based, below the length of
+    /// its ro table @f - the eytzinger is the table's size - 1 nodes.
     #[inline]
-    fn to_inorder(&self, j: usize) -> usize {
-        invariant!(j != 0, j <= self.eytz.size());
-        let inorder = self.eytz.to_inorder(j);
-        invariant!(inorder != 0, inorder < self.f.len());
+    fn to_inorder(&self, f: &[BkeyFloat], j: usize) -> usize {
+        let eytz = self.eytzinger();
+        invariant!(j != 0, j <= eytz.size());
+        let inorder = eytz.to_inorder(j);
+        invariant!(inorder != 0, inorder < f.len());
         inorder
     }
 
     #[inline]
-    pub(super) fn tree_to_bkey(&self, t: &BsetTreeEntry, j: usize) -> u16 {
-        invariant!(j < self.f.len());
-        t.cacheline_to_bkey(self.to_inorder(j), self.f[j].key_offset)
+    pub(super) fn tree_to_bkey(&self, f: &[BkeyFloat], j: usize) -> u16 {
+        invariant!(j < f.len());
+        self.cacheline_to_bkey(self.to_inorder(f, j), f[j].key_offset)
     }
 }
 
@@ -167,63 +161,11 @@ fn rw_aux_tree_entry(contents: &NodeMeta, buf: &[u64], end_offset: u16, k: u16) 
 }
 
 impl<'a> Keys<'a> {
-    #[inline]
-    pub fn aux_tree(&self, t: &BsetTreeEntry) -> AuxTree<'a> {
-        match t.aux_tree_type() {
-            AuxTreeType::BSET_NO_AUX_TREE => AuxTree::None,
-            AuxTreeType::BSET_RO_AUX_TREE => AuxTree::Ro(RoAuxTree { eytz: t.eytzinger(), f: aux_slice(self.aux, t) }),
-            AuxTreeType::BSET_RW_AUX_TREE => AuxTree::Rw(aux_slice(self.aux, t)),
-        }
-    }
-
     fn aux_tree_buf_start(&self, set: usize) -> usize {
         if set == 0 {
             (self.contents().unpack_fn_len as usize).div_ceil(8)
         } else {
             self.contents().sets()[set - 1].aux_tree_buf_end()
-        }
-    }
-
-    fn __bset_verify_rw_aux_tree(&self, t: &BsetTreeEntry) {
-        let k = t.first_offset();
-
-        assert!(!t.has_ro_aux_tree(), "rw aux tree check of a set with a ro aux tree");
-
-        let AuxTree::Rw(rw) = self.aux_tree(t) else { return };
-
-        assert!(!rw.is_empty(), "rw aux tree of no entries");
-        assert!(rw[0].offset == k, "rw aux tree's first entry at {}, its set's first key at {k}", rw[0].offset);
-
-        let mut keys = self.set_keys(t);
-
-        for j in 1..rw.len() {
-            assert!(rw[j].offset > rw[j - 1].offset,
-                    "rw aux tree entry {j} at {}, not past entry {} at {}", rw[j].offset, j - 1, rw[j - 1].offset);
-
-            let (k, _) = keys.find(|&(k, _)| k == rw[j].offset)
-                .unwrap_or_else(|| panic!("rw aux tree entry {j} at {}, not at a key of its set", rw[j].offset));
-
-            assert!(rw[j].k == self.unpack_pos(k),
-                    "rw aux tree entry {j} at {}: {}, its key at {}", k, rw[j].k, self.unpack_pos(k));
-        }
-    }
-
-    pub(super) fn bset_verify_rw_aux_tree(&self, t: &BsetTreeEntry) {
-        if check_lookups() {
-            self.__bset_verify_rw_aux_tree(t);
-        }
-    }
-
-    fn __bset_aux_tree_verify_ro(&self, t: &BsetTreeEntry, ro: RoAuxTree<'_>) {
-        let mut k = t.first_offset();
-
-        for j in ro.eytz.iter() {
-            while ro.tree_to_bkey(t, j) > k && k != t.end_offset {
-                k = self.bkey_p_next(k);
-            }
-
-            assert!(ro.tree_to_bkey(t, j) == k,
-                    "ro aux tree node {j} at {}, not at a key of its set", ro.tree_to_bkey(t, j));
         }
     }
 
@@ -243,9 +185,10 @@ impl<'a> Keys<'a> {
             assert!(offset <= aux_u64s, "set {i}'s aux tree at {offset}, past the aux data's {aux_u64s} u64s");
             assert!(end <= aux_u64s, "set {i}'s aux tree ends at {end}, past the aux data's {aux_u64s} u64s");
 
-            match self.aux_tree(t) {
-                AuxTree::Ro(ro) => self.__bset_aux_tree_verify_ro(t, ro),
-                AuxTree::Rw(_)  => self.__bset_verify_rw_aux_tree(t),
+            let t = self.set(i);
+            match t.aux {
+                AuxTree::Ro(f)  => t.__bset_aux_tree_verify_ro(f),
+                AuxTree::Rw(_)  => t.__bset_verify_rw_aux_tree(),
                 AuxTree::None   => {}
             }
         }
@@ -254,6 +197,52 @@ impl<'a> Keys<'a> {
     pub(super) fn bset_aux_tree_verify(&self) {
         if check_lookups() {
             self.__bset_aux_tree_verify();
+        }
+    }
+}
+
+impl BsetTree<'_> {
+    fn __bset_verify_rw_aux_tree(&self) {
+        let k = self.first_offset();
+
+        assert!(!self.has_ro_aux_tree(), "rw aux tree check of a set with a ro aux tree");
+
+        let AuxTree::Rw(rw) = self.aux else { return };
+
+        assert!(!rw.is_empty(), "rw aux tree of no entries");
+        assert!(rw[0].offset == k, "rw aux tree's first entry at {}, its set's first key at {k}", rw[0].offset);
+
+        let mut keys = self.keys();
+        let node = &self.node;
+
+        for j in 1..rw.len() {
+            assert!(rw[j].offset > rw[j - 1].offset,
+                    "rw aux tree entry {j} at {}, not past entry {} at {}", rw[j].offset, j - 1, rw[j - 1].offset);
+
+            let (k, _) = keys.find(|&(k, _)| k == rw[j].offset)
+                .unwrap_or_else(|| panic!("rw aux tree entry {j} at {}, not at a key of its set", rw[j].offset));
+
+            assert!(rw[j].k == node.unpack_pos(k),
+                    "rw aux tree entry {j} at {}: {}, its key at {}", k, rw[j].k, node.unpack_pos(k));
+        }
+    }
+
+    pub(super) fn bset_verify_rw_aux_tree(&self) {
+        if check_lookups() {
+            self.__bset_verify_rw_aux_tree();
+        }
+    }
+
+    fn __bset_aux_tree_verify_ro(&self, f: &[BkeyFloat]) {
+        let mut k = self.first_offset();
+
+        for j in self.eytzinger().iter() {
+            while self.tree_to_bkey(f, j) > k && k != self.end_offset {
+                k = self.node.bkey_p_next(k);
+            }
+
+            assert!(self.tree_to_bkey(f, j) == k,
+                    "ro aux tree node {j} at {}, not at a key of its set", self.tree_to_bkey(f, j));
         }
     }
 }
@@ -323,18 +312,17 @@ impl KeysMut<'_> {
     fn make_bfloat(&mut self, set: usize, j: usize, min_key: &BkeyP, max_key: &BkeyP) {
         let t = self.contents.sets()[set];
         let f: &mut [BkeyFloat] = aux_slice_mut(self.aux, &t);
-        let ro = RoAuxTree { eytz: t.eytzinger(), f: &*f };
 
-        let m = ro.tree_to_bkey(&t, j);
+        let m = t.tree_to_bkey(f, j);
         let l = if j.is_power_of_two() {
             min_key
         } else {
-            key_at(self.buf, ro.tree_to_bkey(&t, j >> (j.trailing_zeros() + 1)))
+            key_at(self.buf, t.tree_to_bkey(f, j >> (j.trailing_zeros() + 1)))
         };
         let r = if (j + 1).is_power_of_two() {
             max_key
         } else {
-            key_at(self.buf, ro.tree_to_bkey(&t, j >> (j.trailing_ones() + 1)))
+            key_at(self.buf, t.tree_to_bkey(f, j >> (j.trailing_ones() + 1)))
         };
 
         /*
@@ -461,7 +449,7 @@ impl KeysMut<'_> {
                 f[j].key_offset = t.bkey_to_cacheline_offset(cacheline, k);
                 cacheline += 1;
 
-                ebug_assert!(RoAuxTree { eytz: t.eytzinger(), f: &*f }.tree_to_bkey(&t, j) == k);
+                ebug_assert!(t.tree_to_bkey(f, j) == k);
             }
             break;
         }
@@ -593,7 +581,7 @@ impl KeysMut<'_> {
     pub(super) fn bset_fix_lookup_table(&mut self, set: usize, where_: u16, clobber_u64s: u16, new_u64s: u16) {
         if self.contents.sets()[set].has_rw_aux_tree() {
             self.__bset_fix_lookup_table(set, where_, clobber_u64s, new_u64s);
-            self.as_keys().bset_verify_rw_aux_tree(&self.contents.sets()[set]);
+            self.as_keys().set(set).bset_verify_rw_aux_tree();
             self.as_keys().bset_aux_tree_verify();
         }
     }
@@ -643,60 +631,62 @@ fn bkey_mantissa_bits_dropped(b: &NodeMeta, f: &BkeyFloat) -> bool {
     }
 }
 
-pub(super) fn bset_search_tree(keys: &Keys<'_>, t: &BsetTreeEntry, ro: RoAuxTree<'_>,
-                               search: &Bpos, packed_search: &PackedPos) -> u16 {
-    let b = keys.contents();
-    let packed = packed_search.key();
-    /* t.size bounds it, so n * 2 can't overflow: the optimizer sees that */
-    let base = &ro.f[..t.size as usize];
-    /* a ro tree has at least two nodes: the loop runs at least once, as C's do-while */
-    let mut f = &base[1];
-    let mut n = 1;
+impl BsetTree<'_> {
+    pub(super) fn bset_search_tree(&self, f: &[BkeyFloat], search: &Bpos, packed_search: &PackedPos) -> u16 {
+        let keys = &self.node;
+        let b = keys.contents();
+        let packed = packed_search.key();
+        /* t.size bounds it, so n * 2 can't overflow: the optimizer sees that */
+        let base = &f[..self.size as usize];
+        /* a ro tree has at least two nodes: the loop runs at least once, as C's do-while */
+        let mut f = &base[1];
+        let mut n = 1;
 
-    while n < base.len() {
-        if likely(n << 4 < base.len()) {
-            prefetch(base.as_ptr().wrapping_add(n << 4));
-        }
+        while n < base.len() {
+            if likely(n << 4 < base.len()) {
+                prefetch(base.as_ptr().wrapping_add(n << 4));
+            }
 
-        f = &base[n];
-        n = n * 2 + 'dir: {
-            if likely(f.exponent < BFLOAT_FAILED) {
-                let l = f.mantissa;
-                let r = bkey_mantissa_search(packed_search.packed(), f);
+            f = &base[n];
+            n = n * 2 + 'dir: {
+                if likely(f.exponent < BFLOAT_FAILED) {
+                    let l = f.mantissa;
+                    let r = bkey_mantissa_search(packed_search.packed(), f);
 
-                if likely(l != r) || !bkey_mantissa_bits_dropped(b, f) {
-                    break 'dir (l < r) as usize;
+                    if likely(l != r) || !bkey_mantissa_bits_dropped(b, f) {
+                        break 'dir (l < r) as usize;
+                    }
                 }
-            }
 
-            let k = ro.tree_to_bkey(t, n);
-            let cmp = keys.cmp_p_or_unp(k, Some(packed), search);
-            if cmp.is_eq() {
-                return k;
-            }
+                let k = self.tree_to_bkey(base, n);
+                let cmp = keys.cmp_p_or_unp(k, Some(packed), search);
+                if cmp.is_eq() {
+                    return k;
+                }
 
-            cmp.is_lt() as usize
-        };
-    }
-
-    /* the last node the loop visited */
-    let j = n >> 1;
-    let mut inorder = ro.to_inorder(j);
-
-    /*
-     * n would have been the node we recursed to - the low bit tells us if
-     * we recursed left or recursed right.
-     */
-    if likely(n & 1 == 0) {
-        inorder -= 1;
-        if unlikely(inorder == 0) {
-            return t.first_offset();
+                cmp.is_lt() as usize
+            };
         }
 
-        let prev = ro.eytz.prev(j);
-        invariant!(prev < base.len());
-        f = &base[prev];
-    }
+        /* the last node the loop visited */
+        let j = n >> 1;
+        let mut inorder = self.to_inorder(base, j);
 
-    t.cacheline_to_bkey(inorder, f.key_offset)
+        /*
+         * n would have been the node we recursed to - the low bit tells us if
+         * we recursed left or recursed right.
+         */
+        if likely(n & 1 == 0) {
+            inorder -= 1;
+            if unlikely(inorder == 0) {
+                return self.first_offset();
+            }
+
+            let prev = self.eytzinger().prev(j);
+            invariant!(prev < base.len());
+            f = &base[prev];
+        }
+
+        self.cacheline_to_bkey(inorder, f.key_offset)
+    }
 }

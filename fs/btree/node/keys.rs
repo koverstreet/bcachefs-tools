@@ -5,11 +5,13 @@
 //! are referred to, as in C, by their offsets in u64s from the node's start.
 
 use crate::btree::bkey::{BkeyP, BkeySC};
-use crate::btree::node::bset::BsetTreeEntry;
+use crate::btree::node::aux_tree::{aux_slice, AuxTree};
+use crate::btree::node::bset::{AuxTreeType, BsetTreeEntry};
 use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{btree_node, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::vstructs::{cast_plain, plain_bytes, Head};
+use core::ops::Deref;
 
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
@@ -20,6 +22,16 @@ pub struct Keys<'a> {
     pub buf:  &'a [u64],
     /// The bsets' lookup tables, each at its set's aux_data_offset.
     pub aux:  &'a [u64],
+}
+
+/// One of a node's sets, as C's bset_tree pointer is: its entry in the set
+/// table, its bset and keys, and its lookup table, as the entry says it is.
+#[derive(Clone, Copy)]
+pub struct BsetTree<'a> {
+    pub(super) node: Keys<'a>,
+    pub(super) set:  usize,
+    t:               &'a BsetTreeEntry,
+    pub(super) aux:  AuxTree<'a>,
 }
 
 /// Keys, to change: the contents, and the buffers they point to.
@@ -195,9 +207,25 @@ impl<'a> Keys<'a> {
         keys_between(self.buf, k, end)
     }
 
-    /// Set @t's keys, in order, with their offsets.
-    pub fn set_keys(&self, t: &BsetTreeEntry) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
-        set_keys(self.buf, t)
+    pub fn set(&self, set: usize) -> BsetTree<'a> {
+        let t = &self.contents.sets()[set];
+        let aux = match t.aux_tree_type() {
+            AuxTreeType::BSET_NO_AUX_TREE => AuxTree::None,
+            AuxTreeType::BSET_RO_AUX_TREE => AuxTree::Ro(aux_slice(self.aux, t)),
+            AuxTreeType::BSET_RW_AUX_TREE => AuxTree::Rw(aux_slice(self.aux, t)),
+        };
+        BsetTree { node: *self, set, t, aux }
+    }
+
+    pub fn sets(&self) -> impl Iterator<Item = BsetTree<'a>> + use<'a> {
+        let keys = *self;
+        (0..self.contents.sets().len()).map(move |set| keys.set(set))
+    }
+
+    pub fn last_set(&self) -> BsetTree<'a> {
+        let nsets = self.contents.sets().len();
+        assert!(nsets != 0, "a btree node with no bsets");
+        self.set(nsets - 1)
     }
 
     /// The unwritten whiteouts, at the buffer's end, with their offsets: past
@@ -206,11 +234,6 @@ impl<'a> Keys<'a> {
         let r = self.node().unwritten_whiteouts();
         assert!(r.end <= self.buf.len(), "the unwritten whiteouts, of keys that end before them");
         keys_in(self.buf, r.start, r.end)
-    }
-
-    pub fn bset(&self, t: &BsetTreeEntry) -> &'a Head<Bset> {
-        cast_plain(plain_bytes(&self.buf[t.data_offset as usize..]))
-            .unwrap_or_else(|| panic!("no bset at offset {} of a node's {} u64s of keys", t.data_offset, self.buf.len()))
     }
 
     pub fn header(&self) -> &'a Head<btree_node> {
@@ -223,6 +246,27 @@ impl<'a> Keys<'a> {
 
     pub fn max_key(&self) -> Bpos {
         self.header().max_key
+    }
+}
+
+impl Deref for BsetTree<'_> {
+    type Target = BsetTreeEntry;
+
+    fn deref(&self) -> &BsetTreeEntry {
+        self.t
+    }
+}
+
+impl<'a> BsetTree<'a> {
+    pub fn bset(&self) -> &'a Head<Bset> {
+        let (buf, off) = (self.node.buf, self.t.data_offset);
+        cast_plain(plain_bytes(&buf[off as usize..]))
+            .unwrap_or_else(|| panic!("no bset at offset {off} of a node's {} u64s of keys", buf.len()))
+    }
+
+    /// Its keys, in order, with their offsets.
+    pub fn keys(&self) -> impl Iterator<Item = (u16, &'a BkeyP)> + use<'a> {
+        set_keys(self.node.buf, self.t)
     }
 }
 
@@ -262,8 +306,8 @@ impl KeysMut<'_> {
 
     /// Set @set's end, from its bset's u64s.
     pub fn set_bset_end(&mut self, set: usize) {
-        let t = &self.contents.sets()[set];
-        let end = t.first_offset() as usize + self.as_keys().bset(t).u64s();
+        let s = self.as_keys().set(set);
+        let end = s.first_offset() as usize + s.bset().u64s();
 
         invariant!(end <= u16::MAX as usize);
         self.contents.sets_mut()[set].end_offset = u16::try_from(end)

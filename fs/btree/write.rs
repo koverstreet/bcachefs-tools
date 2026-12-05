@@ -531,8 +531,8 @@ impl BsetWrite {
         bytes += whiteouts.len() * size_of::<u64>();
 
         let mut seq = 0;
-        for t in &contents.sets()[sets] {
-            let i = keys.bset(t);
+        for t in sets.map(|set| keys.set(set)) {
+            let i = t.bset();
             bytes += i.u64s() * size_of::<u64>();
             runs.add(t.first_offset() as usize..t.end_offset as usize);
             seq = seq.max(i.journal_seq.get());

@@ -417,8 +417,8 @@ impl BtreeNode {
     /// Every bset's live keys added to @s.
     pub fn format_add_keys(&self, contents: &NodeContents, s: &mut BkeyFormatState) {
         let keys = self.keys(contents);
-        for t in contents.sets() {
-            for (i, k) in keys.set_keys(t) {
+        for t in keys.sets() {
+            for (i, k) in t.keys() {
                 if !k.key_type().is_deleted() {
                     s.add_key(&keys.unpack(i));
                 }

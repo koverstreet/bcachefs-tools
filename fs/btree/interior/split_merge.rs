@@ -724,7 +724,7 @@ pub(crate) fn insert_node(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, pa
     let fs = trans.fs();
 
     let u64s_and_live = |b: &BtreeNode, contents: &NodeContents| {
-        (b.keys(contents).bset(contents.last_set()).u64s(), contents.nr.live_u64s)
+        (b.keys(contents).last_set().bset().u64s(), contents.nr.live_u64s)
     };
 
     assert!(level > Level::LEAF, "inserting pointers into a leaf");
