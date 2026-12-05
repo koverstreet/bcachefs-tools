@@ -1558,7 +1558,7 @@ fn trace_fragment(fs: &Fs, orig: &Rbio, rb: &Rbio, plan: &Plan, bounced: bool, k
     if bounced {
         fs.event_inc_trace(events::data_read_bounce, |out| rb.to_text_atomic(out, read_pos, flags));
     }
-    let sectors = (rb.bio().raw().bi_iter.bi_size >> 9).into();
+    let sectors = (rb.bio().range().len() >> 9).into();
     if orig.is_update() {
         trace_read(fs, rb, events::data_update_read, sectors, k, read_pos, flags);
     } else {
@@ -1604,7 +1604,7 @@ async fn retry_owned<'a>(fs: &'a Fs, read: &'a Rbio, mut s: RetryState<'a>, at: 
 
 fn device_read_start(f: &mut Fragment<'_>) -> Result<u64, BchError> {
     let Some(ca) = f.ca.as_deref() else { return Err(f.fs.err(err::data_read_retry_device_offline)) };
-    ca.io_done_add(READ, DataType::user, (f.bio().raw().bi_iter.bi_size >> 9).into());
+    ca.io_done_add(READ, DataType::user, (f.bio().range().len() >> 9).into());
     Ok(local_clock())
 }
 
