@@ -138,7 +138,7 @@ fn make_task(vis: &Visibility, fut: &Ident, make: &Ident, f: &ItemFn) -> syn::Re
         #vis struct #make #struct_params (#(#vis #tys),*);
 
         impl #impl_params crate::util::task::MakeTask<#h, #r> for #make #struct_args #where_clause {
-            type Fut<#lt> = #fut #fut_args;
+            type Fut<#lt> = #fut #fut_args where Self: #lt;
 
             fn make<#lt>(self, #held_pat: &#lt #r, home: ::core::pin::Pin<&#lt mut #h>) -> #fut #fut_args where Self: #lt {
                 #name(#home, #held_arg #(self.#fields),*)
