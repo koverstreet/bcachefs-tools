@@ -139,7 +139,9 @@ impl OpenBucketIdx {
         core::num::NonZero::new(idx).map(OpenBucketIdx)
     }
 
+    /// A slot of the allocator's open_buckets.
     pub fn get(self) -> usize {
+        invariant!(u32::from(self.0.get()) < OPEN_BUCKETS_COUNT);
         self.0.get().into()
     }
 }
