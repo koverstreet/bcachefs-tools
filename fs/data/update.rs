@@ -603,7 +603,10 @@ impl DataUpdate {
         let mut unfreed = 0u32;
         if let Some(kp) = k.arm::<Ptrs>() {
             let mut bit = 1u32;
-            for d in kp.ptrs_decoded(fs) {
+            // not a for: into_iter() would move the iterator, 160 bytes, to a
+            // second slot of the frame its durability is looked up under
+            let mut ptrs = kp.ptrs_decoded(fs);
+            while let Some(d) = ptrs.next() {
                 let p = &d.p;
                 if bit & u32::from(index.opts.ptrs_kill) != 0 {
                     unfreed += u32::from(p.ptr.cached() == 0 &&
