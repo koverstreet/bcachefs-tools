@@ -146,19 +146,46 @@ pub trait BioOwns: Sized {
     }
 }
 
+/// A `c::bio_vec` wrapper that is `Send` and `Sync` even when the kernel's
+/// `bindings::bio_vec` is not (on `CONFIG_RUST=y` kernels without the vendor
+/// patch).
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct BioVec(pub(crate) c::bio_vec);
+
+// SAFETY: a bio_vec is plain (page, offset, len) data with no thread affinity;
+// access to the pointed-at pages is synchronized by whatever owns or borrows
+// the bvec table.
+unsafe impl Send for BioVec {}
+unsafe impl Sync for BioVec {}
+
+impl Deref for BioVec {
+    type Target = c::bio_vec;
+
+    fn deref(&self) -> &c::bio_vec {
+        &self.0
+    }
+}
+
+impl Borrow<c::bio_vec> for BioVec {
+    fn borrow(&self) -> &c::bio_vec {
+        &self.0
+    }
+}
+
 /// Plain data buffers, which the bio doesn't own: it reads and writes them.
 #[derive(Default)]
 pub struct Data;
 
 impl BioOwns for Data {
-    type Bvec = c::bio_vec;
+    type Bvec = BioVec;
 }
 
 /// A clone's: its bvecs, and the data, are its source's, borrowed for 'a.
-pub struct Cloned<'a>(PhantomData<&'a [c::bio_vec]>);
+pub struct Cloned<'a>(PhantomData<&'a [BioVec]>);
 
 impl BioOwns for Cloned<'_> {
-    type Bvec = c::bio_vec;
+    type Bvec = BioVec;
 }
 
 impl Typed for Cloned<'_> {}
@@ -184,7 +211,7 @@ fn reserve_bvecs<V>(vecs: &mut InlineVec<V, BIO_INLINE_VECS, u16, BioAlloc>, add
 pub(crate) enum VecsAt {
     Own,
     /// A clone's: its source's bvecs, which outlive it
-    Borrowed(NonNull<[c::bio_vec]>),
+    Borrowed(NonNull<[BioVec]>),
 }
 
 #[repr(C)]
@@ -223,7 +250,7 @@ pub(crate) struct BioData<B: BioOwns = Data> {
 
 impl BioData {
     /// Its table: its own bvecs, or a clone's source's.
-    fn table(&self) -> &[c::bio_vec] {
+    fn table(&self) -> &[BioVec] {
         match self.at {
             VecsAt::Own         => &self.vecs,
             VecsAt::Borrowed(s) => unsafe { s.as_ref() },
@@ -453,7 +480,7 @@ impl Bio {
         let len32 = u32::try_from(len).expect("mapping a buffer of 4G or more into a bio");
         reserve_bvecs(&mut self.data.vecs, buf_nr_bvecs(buf, len))?;
         for bv in unsafe { crate::os::bio::sys::bvecs(buf, len) } {
-            self.data.vecs.push(bv).expect("a buffer's bvecs, reserved");
+            self.data.vecs.push(BioVec(bv)).expect("a buffer's bvecs, reserved");
         }
         self.sync(self.bio.0.bi_iter.bi_size + len32);
         Ok(())

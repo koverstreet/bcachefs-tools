@@ -33,7 +33,7 @@ use pin_init::{pin_data, pin_init, PinInit};
 use core::task::{ready, Context, Poll};
 
 use super::{bio_of, of_bio, AtEnd, Bio, BioData, BioField, BioHead, BioOwner, BioOwns, BioRange, BioSubmit,
-            BioVecs, BlkStatus, Cloned, Data, HasBio, VecsAt};
+            BioVec, BioVecs, BlkStatus, Cloned, Data, HasBio, VecsAt};
 use crate::util::gather::{Fold, GatherRef, Width};
 use crate::util::task::{waiter, Completion, Exclusive, Resumable, TaskSlot, Waiter};
 use crate::c;
@@ -223,7 +223,7 @@ impl<B: BioOwns> Drop for Lent<'_, B> {
 #[derive(::pin_init::Zeroable)]
 pub struct BvecMempool {
     #[pin]
-    pool: Mempool<[c::bio_vec]>,
+    pool: Mempool<[BioVec]>,
 }
 
 impl BvecMempool {
@@ -235,7 +235,7 @@ impl BvecMempool {
     }
 
     fn element_size() -> usize {
-        DstVec::<c::bio_vec, u16, BioAlloc>::alloc_size(c::BIO_MAX_VECS as usize)
+        DstVec::<BioVec, u16, BioAlloc>::alloc_size(c::BIO_MAX_VECS as usize)
     }
 }
 
@@ -259,7 +259,7 @@ pub struct BioAlloc(Bvecs);
 
 #[derive(Clone, Copy)]
 enum Bvecs {
-    Pool(&'static Mempool<[c::bio_vec]>),
+    Pool(&'static Mempool<[BioVec]>),
     Kmalloc,
 }
 
