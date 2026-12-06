@@ -36,7 +36,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::alloc::buckets::{FsPlaceable, FsUsageBase, FsUsageShort, RESERVE_FACTOR,
     ReservationFlags};
 use crate::alloc::dev_select::{Placement, PlacementWriter};
-use crate::alloc::foreground::{open_bucket, Watermark};
+use crate::alloc::foreground::{OpenBucketSlot, Watermark};
 use crate::btree::iter::TransAttempt;
 use crate::c;
 use crate::debug::trace::events;
@@ -244,7 +244,7 @@ impl Fs {
 fn dev_has_open_write_point(fs: &Fs, ca: &Dev) -> bool {
     fs.allocator.open_buckets.iter().any(|ob| {
         let id = ob.id();
-        id.valid() && id.dev() == ca.dev_idx && !ob.flag(open_bucket::ON_PARTIAL_LIST)
+        id.valid() && id.dev() == ca.dev_idx && !ob.flag(OpenBucketSlot::ON_PARTIAL_LIST)
     })
 }
 

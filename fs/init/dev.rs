@@ -1059,9 +1059,9 @@ impl StateLockWrite<'_> {
         recalc_capacity(fs);
 
         /*
-         * bch2_dev_allocator_remove() above blocks until every open_bucket on
+         * bch2_dev_allocator_remove() above blocks until every open bucket on
          * this device has been released. Submitting write bios and taking
-         * write io_refs both happen while we hold open_bucket refs, so that
+         * write io_refs both happen while we hold open bucket pins, so that
          * drain also waits for any in-flight submits to complete. Only then
          * is it safe to stop write io_refs: stopping them sooner would cause
          * bch2_dev_get_ioref() to fail at submit time for in-flight writes,

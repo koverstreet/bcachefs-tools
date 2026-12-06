@@ -372,7 +372,7 @@ fn no_valid_pointers_fix<'a, 't>(t: &TransAttempt<'_, '_>, btree: Btree, mut new
 
     // We can only flip a pointer from cached -> dirty without contortions
     // here, when we're also repairing alloc info - to do this at runtime we'd
-    // have to pin the bucket with an open_bucket
+    // have to pin the bucket with an open bucket
     let found_good_cached_ptr = {
         let rcu = read_lock();
         let mut found = false;

@@ -232,9 +232,9 @@ nest! {
     #[pin_data]
     #[repr(C)]
     #[derive(MaybeZeroable, Init)]
-    pub struct open_bucket {
+    pub struct OpenBucketSlot {
         #[pin]
-        #[init(new_lock!((), ::pin_init::zeroed(), "open_bucket::lock"))]
+        #[init(new_lock!((), ::pin_init::zeroed(), "OpenBucketSlot::lock"))]
         pub lock: Locked<SpinLockIrq, (), OpenBucketIdentity>,
         pub pin: AtomicI32,
         pub sectors_free: Volatile<u32>,
@@ -246,7 +246,7 @@ nest! {
 
         /*
          * When an open bucket has an ec_stripe attached, this is the index of
-         * the block in the stripe this open_bucket corresponds to:
+         * the block in the stripe this open bucket corresponds to:
          */
         pub ec_idx: Volatile<u8>,
         /* enum DataType */
@@ -301,7 +301,7 @@ pub struct FsAllocator {
 
     pub open_buckets_events: EventCount,
     #[pin]
-    pub open_buckets: [open_bucket; OPEN_BUCKETS_COUNT as usize],
+    pub open_buckets: [OpenBucketSlot; OPEN_BUCKETS_COUNT as usize],
     pub open_buckets_hash: [Volatile<Option<OpenBucketIdx>>; OPEN_BUCKETS_COUNT as usize],
 
     #[pin]
@@ -516,15 +516,15 @@ const _: () = assert!(OPEN_BUCKETS_COUNT.is_power_of_two());
 
 /// An open bucket, borrowed while it's held open - by a pin, or its ->ec.
 /// Every field written meanwhile - by C, or another's Rust - is an atomic, a
-/// Volatile, or its lock; what's read when is open_bucket's (alloc/types.rs).
+/// Volatile, or its lock; OpenBucketSlot says what's read when.
 #[repr(transparent)]
-pub struct OpenBucketRef(open_bucket);
+pub struct OpenBucketRef(OpenBucketSlot);
 
 impl OpenBucketRef {
     /// # Safety
     /// @ob is open, and held open for 'a.
-    pub unsafe fn held(ob: &open_bucket) -> &Self {
-        // SAFETY: a transparent open_bucket; the caller's
+    pub unsafe fn held(ob: &OpenBucketSlot) -> &Self {
+        // SAFETY: a transparent OpenBucketSlot; the caller's
         unsafe { &*core::ptr::from_ref(ob).cast() }
     }
 
@@ -554,9 +554,9 @@ impl OpenBucketRef {
 }
 
 impl Deref for OpenBucketRef {
-    type Target = open_bucket;
+    type Target = OpenBucketSlot;
 
-    fn deref(&self) -> &open_bucket {
+    fn deref(&self) -> &OpenBucketSlot {
         &self.0
     }
 }
@@ -625,7 +625,7 @@ impl Deref for EcOpenBucket {
 
 impl Drop for EcOpenBucket {
     fn drop(&mut self) {
-        let ob: &open_bucket = self;
+        let ob: &OpenBucketSlot = self;
         assert_eq!(ob.pin.load(SeqCst), 0,
                    "closing open bucket {}, claimed by a writer still holding its pin", self.idx().get());
         // open only for its stripe, which this ends
@@ -640,7 +640,7 @@ pub(crate) type FreelistGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, OpenBucketsF
 /// An open bucket's lock, held.
 pub(crate) type ObGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, (), OpenBucketIdentity>;
 
-impl open_bucket {
+impl OpenBucketSlot {
     pub const ON_PARTIAL_LIST: u8  = 1 << 0;
     pub const DO_DISCARDS_FAST: u8 = 1 << 1;
 
@@ -680,7 +680,7 @@ impl FsAllocator {
     }
 
     /// @ob into the hash, at its chain's head.
-    fn hash_add(&self, _g: &FreelistGuard<'_>, ob: &open_bucket) {
+    fn hash_add(&self, _g: &FreelistGuard<'_>, ob: &OpenBucketSlot) {
         let id = ob.id();
         let slot = self.hash_slot(id.dev().into(), id.bucket());
         ob.hash.set(slot.get());
@@ -688,7 +688,7 @@ impl FsAllocator {
     }
 
     /// @ob out of the hash: its chain walked to the link to it.
-    fn hash_remove(&self, _g: &FreelistGuard<'_>, ob: &open_bucket) {
+    fn hash_remove(&self, _g: &FreelistGuard<'_>, ob: &OpenBucketSlot) {
         let me = Some(ob.idx());
         let id = ob.id();
         let mut slot = self.hash_slot(id.dev().into(), id.bucket());
@@ -704,7 +704,7 @@ impl Fs {
     /// The open bucket @dev's @bucket is, if it's open - found racing the
     /// allocator, so to be relied on only under freelist_lock, which opening
     /// and closing hold.
-    pub fn open_bucket(&self, dev: u32, bucket: u64) -> Option<&open_bucket> {
+    pub fn open_bucket(&self, dev: u32, bucket: u64) -> Option<&OpenBucketSlot> {
         let a = &self.allocator;
         let first = a.hash_slot(dev, bucket).get().map(|i| a.slot(i));
         core::iter::successors(first, |ob| ob.hash.get().map(|i| a.slot(i)))
@@ -722,7 +722,7 @@ impl Fs {
     /// @f on @dev's @bucket's open bucket, under its lock, if it's open -
     /// false if not. Rechecked under the lock, which the close takes: found
     /// without it, it may since have been closed, or reopened as another.
-    fn open_bucket_locked(&self, dev: u32, bucket: u64, f: impl FnOnce(&open_bucket)) -> bool {
+    fn open_bucket_locked(&self, dev: u32, bucket: u64, f: impl FnOnce(&OpenBucketSlot)) -> bool {
         let Some(ob) = self.open_bucket(dev, bucket) else { return false };
         let _l = ob.lock.lock();
         let id = ob.id();
@@ -736,7 +736,7 @@ impl Fs {
     /// @dev's open @bucket to be discarded as soon as it's freed - false if
     /// it isn't open.
     pub fn bucket_set_discard_fast(&self, dev: u32, bucket: u64) -> bool {
-        self.open_bucket_locked(dev, bucket, |ob| { ob.set_flag(open_bucket::DO_DISCARDS_FAST, true); })
+        self.open_bucket_locked(dev, bucket, |ob| { ob.set_flag(OpenBucketSlot::DO_DISCARDS_FAST, true); })
     }
 
     /// @ca's @bucket, if it's open, counted under @t: its alloc key's new
@@ -785,7 +785,7 @@ impl FsAllocator {
             .map(move |i| i.as_ref().expect("a bucket of the partial list").get(fs).into_ref())
     }
 
-    pub fn slot(&self, idx: OpenBucketIdx) -> &open_bucket {
+    pub fn slot(&self, idx: OpenBucketIdx) -> &OpenBucketSlot {
         &self.open_buckets[idx.get()]
     }
 }
@@ -859,7 +859,7 @@ impl Fs {
             return;
         }
 
-        let o: &open_bucket = ob;
+        let o: &OpenBucketSlot = ob;
         let ca = ob.ca();
         let counted = {
             let mut l = o.lock.lock();
@@ -870,7 +870,7 @@ impl Fs {
             t
         };
 
-        let fast = o.set_flag(open_bucket::DO_DISCARDS_FAST, false);
+        let fast = o.set_flag(OpenBucketSlot::DO_DISCARDS_FAST, false);
         if fast {
             fast_discard_bucket_add(ca, ob.id().bucket());
         }
@@ -910,7 +910,7 @@ impl Fs {
 
             let ca = ob.ca();
             ca.nr_partial_buckets.set(ca.nr_partial_buckets.get() + 1);
-            ob.set_flag(open_bucket::ON_PARTIAL_LIST, true);
+            ob.set_flag(OpenBucketSlot::ON_PARTIAL_LIST, true);
             free.open_buckets_partial[n] = Some(ob.into_idx());
             *nr.open_buckets_partial_nr.place() += 1;
         }
@@ -930,7 +930,7 @@ impl Fs {
         *nr.open_buckets_partial_nr.place() -= 1;
 
         let ob = idx.into_ob(self);
-        ob.set_flag(open_bucket::ON_PARTIAL_LIST, false);
+        ob.set_flag(OpenBucketSlot::ON_PARTIAL_LIST, false);
         let ca = ob.ca();
         ca.nr_partial_buckets.set(ca.nr_partial_buckets.get() - 1);
         ob
@@ -1496,7 +1496,7 @@ impl ToText for OpenBucketRef {
         if let Some(s) = self.stripe() {
             write!(out, " ec idx {}", s.idx.load(Relaxed));
         }
-        if self.flag(open_bucket::ON_PARTIAL_LIST) {
+        if self.flag(OpenBucketSlot::ON_PARTIAL_LIST) {
             write!(out, " partial");
         }
         writeln!(out);

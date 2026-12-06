@@ -550,7 +550,7 @@ fn gc(fs: &Fs) -> Result<(), BchError> {
  *  - also, references move around in the course of index updates and
  *    various other crap: everything needs to agree on the ordering
  *    references are allowed to move around in - e.g., we're allowed to
- *    start with a reference owned by an open_bucket (the allocator) and
+ *    start with a reference owned by an open bucket (the allocator) and
  *    move it to the btree, but not the reverse.
  *
  *    This is necessary to ensure that gc doesn't miss references that
