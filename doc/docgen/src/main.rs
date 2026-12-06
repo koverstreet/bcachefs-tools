@@ -651,7 +651,7 @@ const ENUM_LISTS: &[EnumList] = &[
     },
     EnumList {
         key: "jset-entry-types",
-        enum_name: "jset_entry",
+        enum_name: "JsetEntry",
         default: None,
         doc_field: Some(2),
         flags_field: None,
