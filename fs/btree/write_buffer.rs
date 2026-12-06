@@ -25,7 +25,7 @@ use crate::btree::write_buffer::keys::{KeysLive, WbKeys};
 use crate::btree::write_buffer::WbFlushCaller as Caller;
 use crate::btree::FsBtree;
 use crate::data::ptrs::BtreePtrs;
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::data_structures::{dst_room::DstRoomIn, enum_array::EnumArray};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, Bpos, Btree, BtreeFlags};
@@ -169,7 +169,7 @@ crate::published! {
         pub keys:              KeysLive,
         pub sorted:            KeysLive,
         pub nr_flushes:        Volatile<u64>,
-        pub nr_flushes_caller: [Volatile<u64>; WbFlushCaller::NR as usize],
+        pub nr_flushes_caller: EnumArray<WbFlushCaller, Volatile<u64>>,
         pub nr_keys_flushed:   Volatile<u64>,
         pub nr_keys_fast:      Volatile<u64>,
         pub nr_keys_slowpath:  Volatile<u64>,
@@ -661,9 +661,7 @@ impl Fs {
             prt!(out, "sorted:\t{}/{}\n",              f.sorted.nr.get(), f.sorted.size.get());
 
             prt!(out, "nr flushes:\t{}\n",             f.nr_flushes.get());
-            for (j, n) in f.nr_flushes_caller.iter().enumerate() {
-                prt!(out, "  {}:\t{}\n", WbFlushCaller::from_bits(j as u32).name(), n.get());
-            }
+            f.nr_flushes_caller.map(Volatile::get).to_text(&mut out.indent(2));
             prt!(out, "keys flushed:\t{}\n",           f.nr_keys_flushed.get());
             prt!(out, "keys fast:\t{}\n",              f.nr_keys_fast.get());
             prt!(out, "keys slowpath:\t{}\n",          f.nr_keys_slowpath.get());

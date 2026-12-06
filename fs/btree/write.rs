@@ -42,7 +42,6 @@ use crate::types::{Le16, Le64};
 use crate::util::backref::BackRef;
 use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
-use crate::util::names::Names;
 use crate::util::task::{exclusive_size, requeue, requeue_on_cpu, Resume, Spawn, TaskSlot};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, Head, Unvalidated};
@@ -865,12 +864,11 @@ impl Fs {
 
         prt!(out, "\tnr\tsize\n");
 
-        for &(name, i) in <BtreeWriteType as Names>::ENTRIES {
-            let s = &self.btree.write_stats[i as usize];
+        for (ty, s) in self.btree.write_stats.iter() {
             let nr = s.nr.load(Relaxed) as u64;
             let bytes = s.bytes.load(Relaxed) as u64;
 
-            prt!(out, "{name}:\t{nr}\t{}\n", HumanReadable(if nr != 0 { bytes / nr } else { 0 }));
+            prt!(out, "{ty}:\t{nr}\t{}\n", HumanReadable(if nr != 0 { bytes / nr } else { 0 }));
         }
     }
 }

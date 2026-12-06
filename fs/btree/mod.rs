@@ -51,6 +51,7 @@ use crate::btree::node_scan::NodeScan;
 use crate::btree::trans::FsBtreeTrans;
 use crate::btree::write::BtreeWriteStats;
 use crate::btree::write_buffer::{FsBtreeWriteBuffer, WbBtree};
+use crate::data_structures::enum_array::EnumArray;
 #[cfg(feature = "std")]
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BtreeNodeFirstEntry, BkeyType, Btree, BtreeFlags};
@@ -87,7 +88,7 @@ pub struct FsBtree {
            ENOMEM_fs_other_alloc)]
     pub bounce_pool: Mempool<Bounce<'static>, BounceBufs>,
 
-    pub write_stats: [BtreeWriteStats; BtreeWriteType::NR as usize],
+    pub write_stats: EnumArray<BtreeWriteType, BtreeWriteStats>,
 
     #[pin]
     #[init(fill_iter_pool(opts), ENOMEM_fs_other_alloc)]
