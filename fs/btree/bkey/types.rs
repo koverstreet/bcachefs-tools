@@ -601,11 +601,12 @@ pub trait BkeyTag {
 /// A plain type, or a grown type's struct - not a type with a tail.
 ///
 /// # Safety
-/// All zeroes are a valid Self, and so is a valid value of its type, shorter
-/// than it - an older version's - zero padded: val_copy_pad() copies a
-/// Validated key's bytes over a zeroed one. Padding may hold anything.
+/// Zeroes are valid for its extension: a valid value of its type, shorter
+/// than it - an older version's - zero padded, is a valid Self.
+/// val_copy_pad() copies a Validated key's bytes over a zeroed one. Padding
+/// may hold anything.
 pub unsafe trait BkeyWhole: Sized + BkeyTag + SumRefinement<AnyVal, Of: BkeyVal<State = Validated>> + ValidatedVal {
-    /// All zeroes: a value, as any bytes are.
+    /// All zeroes.
     fn zeroed() -> Self {
         unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
     }
@@ -646,8 +647,7 @@ unsafe impl<T: BkeyWhole + BkeyVal> MutBkey for T {
 /// A key value that's itself in place, all of it: #[sized_val].
 ///
 /// # Safety
-/// As BkeyWhole's: zeroes are a valid Self, and a shorter valid value zero
-/// padded.
+/// As BkeyWhole's: a shorter valid value, zero padded, is a valid Self.
 pub unsafe trait SizedVal: Sized + 'static {}
 
 // SAFETY: SizedVal's

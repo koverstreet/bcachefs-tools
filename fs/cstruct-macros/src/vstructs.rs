@@ -121,8 +121,8 @@ pub(crate) fn sized_val(attr: TokenStream, item: TokenStream) -> Result<TokenStr
             type Unvalidated = #name<#vs::Unvalidated>;
         }
 
-        // SAFETY: its fields each Plain, as asserted above: zeroes are a value,
-        // and a shorter one, zero padded, has the fields it had
+        // SAFETY: its fields each Plain, as asserted above: a shorter value,
+        // zero padded, has the fields it had
         unsafe impl crate::btree::bkey::SizedVal for #name {}
         unsafe impl crate::util::projections::Floored for #name {
             type Min = Self;
