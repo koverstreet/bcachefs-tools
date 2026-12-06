@@ -758,9 +758,9 @@ macro_rules! vstruct_family {
     };
 
     // A DST definition, $ty - with impl generics [$g] - its head @head's
-    // fields, then its tail of @elem from @tail_at: it derefs to @deref, as
-    // long as its reference says.
-    (dst [$($g:tt)*] $ty:ty, $head:ty, $deref:ty, $elem:ty, $tail_at:expr) => { const _: () = {
+    // fields, then its tail of @elem from @tail_at, aligned to @align: it
+    // derefs to @deref, as long as its reference says.
+    (dst [$($g:tt)*] $ty:ty, $head:ty, $deref:ty, $elem:ty, $tail_at:expr, $align:expr) => { const _: () = {
         use $crate::*;
 
         impl<$($g)*> ::core::ops::Deref for $ty {
@@ -800,7 +800,7 @@ macro_rules! vstruct_family {
             type Elem = $elem;
             const TAIL: usize = $tail_at;
             const MIN_BYTES: usize = size_of::<$head>();
-            const ALIGN: usize = align_of::<$head>();
+            const ALIGN: usize = $align;
             #[inline]
             fn from_raw(p: *const u8, bytes: usize) -> *const Self {
                 let n = (bytes - Self::TAIL) / size_of::<$elem>();

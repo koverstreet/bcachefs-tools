@@ -711,6 +711,25 @@ fn repr_attrs(def: &StructDef) -> TokenStream {
     quote!(#(#repr)*)
 }
 
+/// @item, its #[repr]s without align(), and the align() they said: the
+/// struct of an unsized vstruct's fields, which the type it's the head of -
+/// laid out by the #[repr]s as written - aligns. Its fields alone, aligned,
+/// would be padded: a packed key's three bytes.
+fn take_align(item: TokenStream) -> Result<(TokenStream, Option<syn::Expr>), String> {
+    let mut s: syn::ItemStruct = syn::parse2(item).map_err(|e| e.to_string())?;
+    let mut align = None;
+    for a in s.attrs.iter_mut().filter(|a| a.path().is_ident("repr")) {
+        let reprs = a.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+            .map_err(|e| e.to_string())?;
+        let (aligns, kept): (Vec<_>, Vec<_>) = reprs.into_iter().partition(|m| m.path().is_ident("align"));
+        if let Some(syn::Meta::List(l)) = aligns.into_iter().next() {
+            align = Some(syn::parse2(l.tokens).map_err(|e| e.to_string())?);
+        }
+        *a = parse_quote!(#[repr(#(#kept),*)]);
+    }
+    Ok((s.into_token_stream(), align))
+}
+
 /// What a state's definition is laid out as, for dst().
 struct Shape<'a> {
     /// The item's #[repr]s, as written.
@@ -736,6 +755,9 @@ struct Shape<'a> {
     /// head being the struct as written, rounded up into the tail's first
     /// bytes - a key value's (#[whole(tail = ..)]).
     tail_at: Option<TokenStream>,
+    /// Its alignment, if more than @head's: an unsized vstruct's, which
+    /// its #[repr] says and its head - its fields alone - can't be padded to.
+    align:   Option<syn::Expr>,
 }
 
 /// A type in place, @ty<S> - in every state laid out alike - as @shape: a
@@ -751,7 +773,7 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
     let vs = vs();
     let (decl, params, args, state) = (quote!(<S: #vs::State = #vs::Validated>), quote!(S: #vs::State),
                                        quote!(<S>), quote!(_state: ::core::marker::PhantomData<S>,));
-    let Shape { repr, fields, private, head, deref, tail, elem, list, end, value, tail_at } = shape;
+    let Shape { repr, fields, private, head, deref, tail, elem, list, end, value, tail_at, align } = shape;
     let end_ty = crate::tokens::derived(ty, "end");
     let tail_ty = match (list, end, value) {
         (Some(e), Some(_), _) => quote!(#vs::List<#e<S>, S, #end_ty>),
@@ -783,7 +805,7 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
             #ends
 
             const _: () = {
-                assert!(::core::mem::align_of::<#head>() == 8, #head_msg);
+                assert!(<#ty as #vs::Unsized>::ALIGN == 8, #head_msg);
                 assert!(<#ty as #vs::Unsized>::TAIL % 8 == 0, #at_msg);
                 assert!(<#e<#vs::Validated> as #vs::Unsized>::ALIGN <= 8, #entry_msg);
             };
@@ -796,6 +818,10 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
         None    => (quote!(0usize), quote!()),
     };
     let tail_at = tail_at.clone().unwrap_or_else(|| quote!(::core::mem::size_of::<#head>()));
+    let align = match align {
+        Some(n) => quote!(#vs::align_max(::core::mem::align_of::<#head>(), #n)),
+        None    => quote!(::core::mem::align_of::<#head>()),
+    };
     let plain_fields = fields.iter().map(|f| {
         let ty = &f.ty;
         quote!(#vs::assert_plain::<#ty>();)
@@ -829,7 +855,7 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
             pub #tail: #tail_ty,
         }
 
-        crate::vstruct_family!(dst [#params] #ty #args, #head, #deref, #elem, #tail_at);
+        crate::vstruct_family!(dst [#params] #ty #args, #head, #deref, #elem, #tail_at, #align);
 
         // its head's fields and its tail each Plain, asserted below: any bytes
         // are one Unvalidated, what bytes from outside are
@@ -973,8 +999,9 @@ pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<To
     if args.end.is_some() && list.is_none() {
         return Err(format!("{name}: end = without entries = - it's where its entries end"));
     }
+    let (item, align) = take_align(item)?;
     let shape = Shape { repr: repr_attrs(&def), fields, private, head: written.clone(),
-                        deref: written.clone(), tail, elem, list, end: args.end, value, tail_at };
+                        deref: written.clone(), tail, elem, list, end: args.end, value, tail_at, align };
 
     let mut out = rename_struct(item, &def, &written)?;
     let msg = format!("{name}: its tail starts where its header ends");
@@ -1037,7 +1064,7 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
     };
     let shape = Shape { repr: repr_attrs(&def), fields, private: vec![count_field.clone()], head: written.clone(),
                         deref: written.clone(), tail, elem: elem.clone(), list: None, end: None, value: None,
-                        tail_at: None };
+                        tail_at: None, align: None };
 
     let mut out = rename_struct(item, &def, &written)?;
     let msg = format!("{name}: its elements aren't a whole number of its alignment");
@@ -1332,7 +1359,8 @@ fn whole_in_place<'a>(def: &'a StructDef, written: &Ident, tail: Option<(Ident, 
     // Validated one's alone
     let (list, end) = list.map_or((None, None), |(e, end)| (Some(e), end));
     let shape = Shape { repr: repr_attrs(def), fields, private: Vec::new(), head: written.clone(),
-                        deref: written.clone(), tail: tail_name, elem, list, end, value: None, tail_at };
+                        deref: written.clone(), tail: tail_name, elem, list, end, value: None, tail_at,
+                        align: None };
     let vs = vs();
     let methods = match derive_names(def).iter().any(|d| d == "Clone") {
         true => quote! {
@@ -1453,7 +1481,7 @@ fn grown_in_place<'a>(name: &Ident, fl: &Ident, ty: &Ident, written: &Ident, flo
                                field it gained later is a getter, zero where the value ends.");
     let shape = Shape { repr: quote!(#[repr(C)]), fields: floor, private: Vec::new(), head: fl.clone(),
                         deref: fl.clone(), tail: format_ident!("_rest"), elem: parse_quote!(u8), list: None, end: None,
-                        value: None, tail_at: None };
+                        value: None, tail_at: None, align: None };
     Ok((shape, methods, dst_doc, generic_doc))
 }
 
