@@ -13,7 +13,8 @@
 use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::{DiskReservation, DiskReserved}};
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
 use sum_refinements::Form;
-use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf};
+use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf, ToText};
+use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
                          UpdateTriggerFlags, Watermark};
@@ -83,25 +84,30 @@ where
         })
 }
 
-/// Backpointers, and their sectors.
-#[derive(Default)]
-struct UpdateStats {
-    bp_to_deleted: (u32, u32),
-    no_match:      (u32, u32),
-    cached:        (u32, u32),
-    done:          (u32, u32),
-}
-
-fn count(c: &mut (u32, u32), bp: BkeySC<'_, Backpointer>) {
-    c.0 += 1;
-    c.1 += bp.v().bucket_len;
+/// What became of a backpointer to the old block.
+#[derive(Clone, Copy, ToText, ArrayEnum)]
+#[allow(non_camel_case_types)]
+enum BpOutcome {
+    bp_to_deleted,
+    no_match,
+    cached,
+    done,
 }
 
 /// Of the same stripe, for a new stripe's own blocks.
 struct BlockUpdate<'o, 'n> {
     old:   Block<'o>,
     new:   Block<'n>,
-    stats: UpdateStats,
+    /* backpointers, and their sectors */
+    stats: EnumArray<BpOutcome, (u32, u32)>,
+}
+
+impl BlockUpdate<'_, '_> {
+    fn count(&mut self, o: BpOutcome, bp: BkeySC<'_, Backpointer>) {
+        let c = &mut self.stats[o];
+        c.0 += 1;
+        c.1 += bp.v().bucket_len;
+    }
 }
 
 /// Its stripe pointer dropped, its pointer moved to the new block with the new
@@ -120,7 +126,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     }
 
     let Some((iter, k)) = ext else {
-        count(&mut u.stats.bp_to_deleted, bp);
+        u.count(BpOutcome::bp_to_deleted, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
             prt!(out, "backpointer race\n{}\n{}", bp.to_text(fs), new.to_text(fs));
         });
@@ -130,7 +136,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     let p = k.arm::<Ptrs>().and_then(|kp| kp.has_device_decode(fs, old_dev).map(|d| d.p))
         .filter(|p| ptr_in_block(&old_block, &p.ptr, old.v().sectors.get().into()));
     let Some(p) = p else {
-        count(&mut u.stats.no_match, bp);
+        u.count(BpOutcome::no_match, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
             prt!(out, "block {}: nomatch\n{}\n{}\n{}", u.new.idx(), bp.to_text(fs), k.to_text(fs),
                  new.to_text(fs));
@@ -152,7 +158,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
 
     if p.ptr.cached() != 0 {
         assert!(!p.has_ec, "a cached pointer with a stripe");
-        count(&mut u.stats.cached, bp);
+        u.count(BpOutcome::cached, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
             prt!(out, "block {}: cached pointer\n{}\n{}", u.new.idx(), k.to_text(fs), new.to_text(fs));
         });
@@ -206,7 +212,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         .then(|| BkeyBuf::from_key(n.as_sc()));
     t.update(iter, n, UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)?;
 
-    count(&mut u.stats.done, bp);
+    u.count(BpOutcome::done, bp);
     fs.event_inc_trace(events::stripe_update_extent, |out| if let Some(n) = &traced {
         prt!(out, "{}", BkeySC::from(n).to_text(fs));
     });
@@ -217,20 +223,18 @@ fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, 
     -> Result<(), BchError>
 {
     let fs = trans.fs();
-    let mut u = BlockUpdate { old, new, stats: UpdateStats::default() };
+    let mut u = BlockUpdate { old, new, stats: EnumArray::default() };
     let res = DiskReservation::new(fs);
 
     block_for_each_extent(trans, old.stripe(), old.idx().into(), Some(&res),
                           CommitOpts::new().watermark(watermark).flags(CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC),
                           |t, bp, ext| stripe_update_extent(t, &mut u, bp, ext))?;
 
-    let s = &u.stats;
     fs.event_inc_trace(events::stripe_update_bucket, |out| {
         prt!(out, "Updating block {}\n{}\n", new.idx(), new.stripe().to_text(fs));
-        prt!(out, "bp_to_deleted:\t{} {}\n", s.bp_to_deleted.0, s.bp_to_deleted.1);
-        prt!(out, "no_match:\t{} {}\n", s.no_match.0, s.no_match.1);
-        prt!(out, "cached:\t{} {}\n", s.cached.0, s.cached.1);
-        prt!(out, "done:\t{} {}\n", s.done.0, s.done.1);
+        for (o, (nr, sectors)) in u.stats.iter() {
+            prt!(out, "{o}:\t{nr} {sectors}\n");
+        }
     });
     Ok(())
 }
