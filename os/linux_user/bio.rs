@@ -26,10 +26,15 @@ impl Default for bio_vec {
 }
 
 // a page, an offset and a length - plain data, no thread's. What it points at
-// is reached only through what owns or borrows its table. The kernel's are
-// vendor-patches/0007's.
+// is reached only through what owns or borrows its table.
 unsafe impl Send for bio_vec {}
 unsafe impl Sync for bio_vec {}
+
+/// A bvec, as the bios' tables hold them: the kernel's BioVec, which its
+/// bindings need for Send and Sync, here only so both builds have one type.
+#[repr(transparent)]
+#[derive(Clone, Copy, ::pin_init::MaybeZeroable)]
+pub struct BioVec(pub bio_vec);
 
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, ::pin_init::MaybeZeroable)]
@@ -45,12 +50,12 @@ pub struct bvec_iter {
 ///
 /// # Safety
 /// @buf is the allocators', @len bytes of it.
-pub unsafe fn bvecs(buf: *mut u8, len: usize) -> impl Iterator<Item = c::bio_vec> {
-    core::iter::once(c::bio_vec {
+pub unsafe fn bvecs(buf: *mut u8, len: usize) -> impl Iterator<Item = BioVec> {
+    core::iter::once(BioVec(c::bio_vec {
         bv_page:   buf.map_addr(|a| a & !(PAGE_SIZE - 1)).cast(),
         bv_len:    u32::try_from(len).expect("a bvec of 4G or more"),
         bv_offset: (buf.addr() & (PAGE_SIZE - 1)) as u32,
-    })
+    }))
 }
 
 /// How many bvecs mapping @len bytes at @p takes: one.

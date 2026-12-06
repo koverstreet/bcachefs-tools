@@ -7,7 +7,8 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 
 use super::pages::{self, PageBvec};
-use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVecs, HasBio};
+use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVec, BioVecs,
+            HasBio};
 use crate::c;
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::{flags, AlignedBox, AllocError, Flags, IoAligned};
@@ -228,7 +229,7 @@ impl<M: MapBuf> Buffer<M> {
 }
 
 impl<M: MapBuf> BioOwns for Buffer<M> {
-    type Bvec = c::bio_vec;
+    type Bvec = BioVec;
 
     fn allows_op(op: u32) -> bool {
         M::allows_op(op)

@@ -21,7 +21,7 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-use super::Bio;
+use super::{Bio, BioVec};
 use crate::util::alloc::{Alloc, Box};
 use crate::util::volatile::VolatileSlice;
 use crate::c;
@@ -86,7 +86,7 @@ unsafe fn chunk_at(page: NonNull<c::page>, offset: u32, len: u32) -> (At, u32) {
 /// # Invariants
 /// @iter is a position of @vecs - a bio's, its own or a clone's source's, or
 /// bvecs no bio has: within them, bi_size bytes of them after it.
-pub struct BioRange<'a, V = c::bio_vec> {
+pub struct BioRange<'a, V = BioVec> {
     pub(super) vecs: &'a [V],
     pub(super) iter: c::bvec_iter,
 }
@@ -110,7 +110,7 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
     /// Whether it's of @bio's bvecs - a clone's, its source's.
     pub fn is_of(&self, bio: &Bio) -> bool {
         let table = bio.data.table();
-        self.vecs.as_ptr().cast::<c::bio_vec>() == table.as_ptr() && self.vecs.len() == table.len()
+        self.vecs.as_ptr().cast::<BioVec>() == table.as_ptr() && self.vecs.len() == table.len()
     }
 
     pub fn len(&self) -> u32 {
@@ -312,15 +312,15 @@ impl<V: Borrow<c::bio_vec>> BioRange<'_, V> {
     }
 }
 
-pub struct Walk<'a, T, V = c::bio_vec> {
+pub struct Walk<'a, T, V = BioVec> {
     rest: BioRange<'a, V>,
     step: fn(&mut BioRange<'a, V>) -> Option<T>,
 }
 
-pub type Chunks<'a, V = c::bio_vec>   = Walk<'a, Chunk<'a>, V>;
-pub type Segments<'a, V = c::bio_vec> = Walk<'a, Segment<'a>, V>;
+pub type Chunks<'a, V = BioVec>   = Walk<'a, Chunk<'a>, V>;
+pub type Segments<'a, V = BioVec> = Walk<'a, Segment<'a>, V>;
 #[cfg(kernel)]
-pub type Folios<'a, V = c::bio_vec>   = Walk<'a, FolioVec<'a>, V>;
+pub type Folios<'a, V = BioVec>   = Walk<'a, FolioVec<'a>, V>;
 
 impl<'a, T, V> Walk<'a, T, V> {
     pub(super) fn new(rest: BioRange<'a, V>, step: fn(&mut BioRange<'a, V>) -> Option<T>) -> Self {

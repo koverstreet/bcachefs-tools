@@ -5,6 +5,18 @@
 use crate::c;
 use crate::os::kernel::{is_vmalloc_addr, PAGE_SIZE};
 
+/// A bvec, as the bios' tables hold them. The kernel crate's bio_vec has a
+/// raw pointer in it, so it's neither Send nor Sync, and the kernel's own
+/// crate is a crate we can't add that to.
+#[repr(transparent)]
+#[derive(Clone, Copy, ::pin_init::MaybeZeroable)]
+pub struct BioVec(pub c::bio_vec);
+
+// a page, an offset and a length - plain data, no thread's. What it points at
+// is reached only through what owns or borrows its table.
+unsafe impl Send for BioVec {}
+unsafe impl Sync for BioVec {}
+
 /// # Safety
 /// @bio is a bio, not used after.
 pub unsafe fn uninit(bio: *mut c::bio) {
@@ -35,7 +47,7 @@ pub unsafe fn reset(bio: *mut c::bio, bdev: *mut crate::os::blkdev::BlockDevice,
 ///
 /// # Safety
 /// @buf is the allocators' - the direct map, or vmalloc - @len bytes of it.
-pub unsafe fn bvecs(buf: *mut u8, len: usize) -> impl Iterator<Item = c::bio_vec> {
+pub unsafe fn bvecs(buf: *mut u8, len: usize) -> impl Iterator<Item = BioVec> {
     let vmalloc = is_vmalloc_addr(buf);
     let (mut p, mut left) = (buf, len);
     core::iter::from_fn(move || {
@@ -62,7 +74,7 @@ pub unsafe fn bvecs(buf: *mut u8, len: usize) -> impl Iterator<Item = c::bio_vec
             }
         };
         (p, left) = (p.wrapping_add(n), left - n);
-        Some(bv)
+        Some(BioVec(bv))
     })
 }
 

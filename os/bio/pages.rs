@@ -25,7 +25,7 @@ use crate::os::kernel::PAGE_SIZE;
 use pin_init::{pin_data, pin_init, PinInit, Zeroable};
 
 use super::iter::page_address;
-use super::{reserve_bvecs, BioAlloc, BioVecs, Pages};
+use super::{reserve_bvecs, BioAlloc, BioVec, BioVecs, Pages};
 
 /// The bounce pool's element size
 const POOL_LEN: usize = PAGE_SIZE << c::PAGE_ALLOC_COSTLY_ORDER;
@@ -91,7 +91,7 @@ pub fn pool_exit(q: &Quiesced<'_>) {
 /// A bvec of an allocation of pages, alloc_pages()'s or the bounce pool's:
 /// freed as it's dropped.
 #[repr(transparent)]
-pub struct PageBvec(c::bio_vec);
+pub struct PageBvec(BioVec);
 
 impl PageBvec {
     pub fn len(&self) -> usize {
@@ -101,7 +101,7 @@ impl PageBvec {
 
 impl Borrow<c::bio_vec> for PageBvec {
     fn borrow(&self) -> &c::bio_vec {
-        &self.0
+        self.0.borrow()
     }
 }
 

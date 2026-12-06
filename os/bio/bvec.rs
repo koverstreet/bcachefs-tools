@@ -8,7 +8,7 @@
 //! bvec_set_folio() makes them: every folio is a page, so a bvec of ours
 //! holds a folio.
 
-use super::{Bio, BioOwns};
+use super::{Bio, BioOwns, BioVec};
 use crate::c;
 use crate::os::folio::Folio;
 use crate::util::errno::Errno;
@@ -40,7 +40,7 @@ pub unsafe trait FolioHold: Sized {
 /// @len bytes of a folio from @offset, and what it holds of it: H.
 #[repr(transparent)]
 pub struct Bvec<H: FolioHold> {
-    bv: c::bio_vec,
+    bv: BioVec,
     _h: PhantomData<H>,
 }
 
@@ -50,7 +50,7 @@ impl<H: FolioHold> Bvec<H> {
         let size = unsafe { c::folio_size(h.folio().as_ptr()) };
         assert!(offset + len <= size, "a bvec of {len} bytes at {offset} of a folio of {size}");
         Bvec {
-            bv: c::bio_vec { bv_page: h.into_folio().as_ptr().cast(), bv_len: len as u32, bv_offset: offset as u32 },
+            bv: BioVec(c::bio_vec { bv_page: h.into_folio().as_ptr().cast(), bv_len: len as u32, bv_offset: offset as u32 }),
             _h: PhantomData,
         }
     }

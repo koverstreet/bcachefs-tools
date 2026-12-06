@@ -125,7 +125,21 @@ fn req_op(opf: u32) -> u32 {
 #[cfg_attr(not(kernel), path = "../linux_user/bio.rs")]
 pub(super) mod sys;
 
-pub use sys::{buf_bio_bytes, buf_nr_bvecs};
+pub use sys::{buf_bio_bytes, buf_nr_bvecs, BioVec};
+
+impl Deref for BioVec {
+    type Target = c::bio_vec;
+
+    fn deref(&self) -> &c::bio_vec {
+        &self.0
+    }
+}
+
+impl Borrow<c::bio_vec> for BioVec {
+    fn borrow(&self) -> &c::bio_vec {
+        &self.0
+    }
+}
 
 pub const BIO_INLINE_VECS: usize = 4;
 
@@ -151,14 +165,14 @@ pub trait BioOwns: Sized {
 pub struct Data;
 
 impl BioOwns for Data {
-    type Bvec = c::bio_vec;
+    type Bvec = BioVec;
 }
 
 /// A clone's: its bvecs, and the data, are its source's, borrowed for 'a.
-pub struct Cloned<'a>(PhantomData<&'a [c::bio_vec]>);
+pub struct Cloned<'a>(PhantomData<&'a [BioVec]>);
 
 impl BioOwns for Cloned<'_> {
-    type Bvec = c::bio_vec;
+    type Bvec = BioVec;
 }
 
 impl Typed for Cloned<'_> {}
@@ -184,7 +198,7 @@ fn reserve_bvecs<V>(vecs: &mut InlineVec<V, BIO_INLINE_VECS, u16, BioAlloc>, add
 pub(crate) enum VecsAt {
     Own,
     /// A clone's: its source's bvecs, which outlive it
-    Borrowed(NonNull<[c::bio_vec]>),
+    Borrowed(NonNull<[BioVec]>),
 }
 
 #[repr(C)]
@@ -223,7 +237,7 @@ pub(crate) struct BioData<B: BioOwns = Data> {
 
 impl BioData {
     /// Its table: its own bvecs, or a clone's source's.
-    fn table(&self) -> &[c::bio_vec] {
+    fn table(&self) -> &[BioVec] {
         match self.at {
             VecsAt::Own         => &self.vecs,
             VecsAt::Borrowed(s) => unsafe { s.as_ref() },

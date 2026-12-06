@@ -51,12 +51,6 @@ mod bindings_raw {
     // 6.18 - is zero-sized: nothing to zero.
     unsafe impl<T> Zeroable for __IncompleteArrayField<T> {}
 
-    // vendored: a bvec is a page, an offset and a length - plain data, no
-    // thread's. What it points at is reached only through what owns or
-    // borrows its table.
-    unsafe impl Send for bio_vec {}
-    unsafe impl Sync for bio_vec {}
-
     // Use glob import here to expose all helpers.
     // Symbols defined within the module will take precedence to the glob import.
     pub use super::bindings_helper::*;
