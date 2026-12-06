@@ -84,7 +84,7 @@ crate::published! {
 #[derive(MaybeZeroable, Init)]
 pub struct BucketBitmap {
     #[pin]
-    #[init(crate::new_lock!((), ::pin_init::zeroed(), "&ca->bucket_bitmap.lock"))]
+    #[init(crate::new_lock!((), ::pin_init::zeroed(), "BucketBitmap::bits"))]
     pub bits: Locked<Mutex, (), BucketBits>,
 }
 

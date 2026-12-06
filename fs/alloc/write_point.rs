@@ -95,7 +95,7 @@ pub struct WritePointAlloc {
     #[init(data_type)]
     pub data_type: DataType,
     #[pin]
-    #[init(new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "&wp->lock"))]
+    #[init(new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "WritePointAlloc::lock"))]
     pub lock: Locked<Lockdep<ByteLock>, WritePointLocked, WritePointId>,
 }
 

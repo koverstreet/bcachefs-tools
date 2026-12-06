@@ -274,7 +274,7 @@ crate::published! {
 #[derive(MaybeZeroable, Init)]
 pub struct BtreeTransactionStats {
     #[pin]
-    #[init(crate::new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "&s->lock"))]
+    #[init(crate::new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "BtreeTransactionStats::lock"))]
     pub lock: Locked<Mutex, TransStatsLocked, TransStatsMax>,
 }
 
@@ -287,7 +287,7 @@ pub const TRANSACTIONS_NR: u32 = 128;
 pub struct FsBtreeTrans {
     #[pin]
     /* the filesystem's transactions: zeroed, it's empty - List's first push sets it up */
-    #[init(new_lock!(::pin_init::zeroed(), "&c->btree.trans.lock"))]
+    #[init(new_lock!(::pin_init::zeroed(), "FsBtreeTrans::list"))]
     pub list: Locked<Seqmutex, crate::btree::trans::TransList>,
     #[pin]
     #[init(Mempool::new(1))]
@@ -318,7 +318,7 @@ pub struct FsBtreeTrans {
     pub lock_wait_times: TimeStatsArray<TimeStats, { TRANSACTIONS_NR as usize }>,
 
     #[pin]
-    #[init(new_lock!(TransStatsJson { buf: Printbuf::new() }, "&c->btree.trans.stats_json_lock"))]
+    #[init(new_lock!(TransStatsJson { buf: Printbuf::new() }, "FsBtreeTrans::stats_json"))]
     pub stats_json: Locked<Mutex, TransStatsJson>,
 }
 

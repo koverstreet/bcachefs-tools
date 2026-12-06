@@ -260,7 +260,7 @@ impl BtreeCacheLive {
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsBtreeCache {
     #[pin]
-    #[init(crate::new_lock!(<- BtreeRoots::init(), ::pin_init::zeroed(), "&bc->root_lock"))]
+    #[init(crate::new_lock!(<- BtreeRoots::init(), ::pin_init::zeroed(), "FsBtreeCache::roots"))]
     pub roots: Locked<Mutex, BtreeRoots, BtreeRootsLive>,
 
     #[pin]
@@ -280,7 +280,7 @@ pub struct FsBtreeCache {
      * should never grow past ~2-3 nodes in practice.
      */
     #[pin]
-    #[init(crate::new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "&bc->lock"))]
+    #[init(crate::new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "FsBtreeCache::lock"))]
     pub lock: Placed<Locked<BtreeCacheMutex, BtreeCacheLists, BtreeCacheLive>, BtreeCacheLockAt>,
     #[pin]
     pub shrinkers: [BtreeCacheShrinker; 2],

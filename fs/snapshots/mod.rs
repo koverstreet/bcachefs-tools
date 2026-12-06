@@ -47,7 +47,7 @@ pub struct FsSnapshots {
     #[init(AtomicBool::new(false))]
     pub(crate) need_table_rebuild: AtomicBool,
     #[pin]
-    #[init(new_lock!((), "&c->snapshots.create_lock"))]
+    #[init(new_lock!((), "FsSnapshots::create_lock"))]
     pub create_lock: Locked<PercpuRwSem>,
     /// Snapshot deletion's state: Rust's alone - snapshots/delete.rs.
     #[pin]

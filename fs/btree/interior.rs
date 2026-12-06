@@ -100,7 +100,7 @@ pub type BtreeReserveCache = ArrayVec<BtreeAlloc, { BTREE_NODE_RESERVE as usize 
 #[derive(TypeInfo, Init)]
 pub struct FsBtreeReserveCache {
     #[pin]
-    #[init(new_lock!(<- init_zeroed(), (), "&c->btree.reserve_cache.lock"))]
+    #[init(new_lock!(<- init_zeroed(), (), "FsBtreeReserveCache::lock"))]
     pub lock: Locked<Mutex, BtreeReserveCache>,
 }
 
@@ -168,7 +168,7 @@ pub struct FsBtreeInteriorUpdates {
     #[late(Mempool::new(1), ENOMEM_btree_interior_update_pool_init)]
     pub(crate) pool: Late<Mempool<BtreeUpdate>, StateLock>,
     #[pin]
-    #[init(new_lock!(Updates::default(), (), "&c->btree.interior_updates.lock"))]
+    #[init(new_lock!(Updates::default(), (), "FsBtreeInteriorUpdates::lock"))]
     lock: Placed<Locked<Mutex, Updates>, UpdatesLockAt>,
     /*
      * btree_interior_update_commit_lock is needed for synchronization with
@@ -176,7 +176,7 @@ pub struct FsBtreeInteriorUpdates {
      * sucks, we'll need to watch for contention
      */
     #[pin]
-    #[init(new_lock!((), (), "&c->btree.interior_updates.commit_lock"))]
+    #[init(new_lock!((), (), "FsBtreeInteriorUpdates::commit_lock"))]
     pub(crate) commit_lock: Placed<Locked<Mutex>, CommitLockAt>,
     pub wait: EventCount,
 

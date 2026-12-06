@@ -96,7 +96,7 @@ pub struct InodeInfo<St = Live> {
     #[init(new_lock!(InodeReserved { ei_reserved_replicas: 0, ei_reserved_state: 0 },
                      InodeReservedRange { ei_reserved_start: Zeroable::zeroed(),
                                           ei_reserved_end: Zeroable::zeroed() },
-                     "&inode->ei_reserved_lock"))]
+                     "InodeInfo::ei_reserved"))]
     pub ei_reserved: Locked<SpinLockIrq, InodeReserved, InodeReservedRange>,
 
     /* its place on the filesystem's list, from before it's made: on it once it's in the cache */
@@ -106,7 +106,7 @@ pub struct InodeInfo<St = Live> {
     pub ei_flags: AtomicBitflags<InodeInfoFlag>,
 
     #[pin]
-    #[init(new_lock!((), "&inode->ei_update_lock"))]
+    #[init(new_lock!((), "InodeInfo::ei_update_lock"))]
     pub ei_update_lock: Locked<Mutex>,
     pub ei_last_dirtied: Volatile<usize>,
     #[pin]
@@ -120,7 +120,7 @@ pub struct InodeInfo<St = Live> {
      * under either.
      */
     #[pin]
-    #[init(new_lock!(InodeQuota { ei_qid: Default::default(), ei_quota_reserved: 0 }, "&inode->ei_quota_lock"))]
+    #[init(new_lock!(InodeQuota { ei_qid: Default::default(), ei_quota_reserved: 0 }, "InodeInfo::ei_quota"))]
     pub ei_quota: Locked<SpinLock, InodeQuota>,
 
     /*
@@ -142,7 +142,7 @@ pub struct InodeInfo<St = Live> {
     pub ei_inode: VolatileInodeUnpacked,
 
     #[pin]
-    #[init(crate::new_delayed_work!(run_raw::<InodeInfo>, "&inode->ei_writeback_timer"))]
+    #[init(crate::new_delayed_work!(run_raw::<InodeInfo>, "InodeInfo::ei_writeback_timer"))]
     pub ei_writeback_timer: RawDelayedWork,
 }
 

@@ -231,7 +231,7 @@ pub struct TimeStatsLocked {
 #[init(error = Errno)]
 pub struct TimeStats {
     #[pin]
-    #[init(new_lock!(TimeStatsLocked::new(), "&stats->lock"))]
+    #[init(new_lock!(TimeStatsLocked::new(), "TimeStats::lock"))]
     pub lock: Locked<SpinLockIrq, TimeStatsLocked>,
     /* a state change event in progress since: track_event_change()'s, unlocked */
     pub last_event_start: Volatile<u64>,

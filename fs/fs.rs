@@ -248,7 +248,7 @@ pub struct Fs {
 
     /* ro/rw, add/remove/resize devices: */
     #[pin]
-    #[init(new_lock!((), "&c->state_lock"))]
+    #[init(new_lock!((), "Fs::state_lock"))]
     pub state_lock: Placed<Locked<RwSem>, crate::at!(Fs.state_lock)>,
 
     /* Counts outstanding writes, for clean transition to read-only */
@@ -284,7 +284,7 @@ pub struct Fs {
     #[init(LockedBy::new((), (*options).into()))]
     pub opts: LockedBy<(), PublishedOpts, crate::at!(Fs.sb)>,
     #[pin]
-    #[init(new_lock!((), "&c->opt_change_lock"))]
+    #[init(new_lock!((), "Fs::opt_change_lock"))]
     pub opt_change_lock: Locked<Mutex>,
     /// Odd while options change, bumped under opt_change_lock by
     /// OptChange, taking it and dropping it; read without it.
@@ -297,7 +297,7 @@ pub struct Fs {
     /// in - and what of it is read without the lock, c->sb, which it
     /// publishes.
     #[pin]
-    #[init(crate::new_lock!(Default::default(), ::pin_init::zeroed(), "&c->sb_lock"))]
+    #[init(crate::new_lock!(Default::default(), ::pin_init::zeroed(), "Fs::sb"))]
     pub sb: Placed<MutexNoio<FsSb, SbCpu>, crate::at!(Fs.sb)>,
     pub incompat_versions_requested: crate::data_structures::bitmap::AtomicBitArray<{
         bits_to_longs(MetadataVersion::CURRENT.minor() as usize) }>,
@@ -374,7 +374,7 @@ pub struct Fs {
     pub(crate) accounting: LockedBy<crate::alloc::accounting_mem::Table, (), MarkLockAt>,
     /// The replicas table, behind its own lock: alloc/replicas.rs's alone.
     #[pin]
-    #[init(crate::new_lock!(crate::alloc::replicas::ReplicasCpu::new(), "&c->replicas"))]
+    #[init(crate::new_lock!(crate::alloc::replicas::ReplicasCpu::new(), "Fs::replicas"))]
     pub(crate) replicas: PercpuRwsemNoio<crate::alloc::replicas::ReplicasCpu>,
     pub disk_groups: LockedBy<(), crate::alloc::disk_groups::DiskGroups, crate::at!(Fs.sb)>,
     #[pin]

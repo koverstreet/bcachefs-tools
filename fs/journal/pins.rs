@@ -243,7 +243,7 @@ pub struct PinList {
 impl PinList {
     fn new() -> impl PinInit<Self> {
         pin_init!(PinList {
-            lists <- new_lock!(Zeroable::zeroed(), (), "&pin_list->lock"),
+            lists <- new_lock!(Zeroable::zeroed(), (), "PinList::lists"),
             count: AtomicI32::new(0),
             unreplayed: Zeroable::zeroed(),
             devs: Zeroable::zeroed(),

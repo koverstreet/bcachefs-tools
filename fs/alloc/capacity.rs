@@ -99,14 +99,14 @@ pub struct FsCapacity {
 
     /* the reservation caches' recompute, and the placement it decides */
     #[pin]
-    #[init(new_lock!((), ::pin_init::zeroed(), "&c->capacity.sectors_available_lock"))]
+    #[init(new_lock!((), ::pin_init::zeroed(), "FsCapacity::sectors_available_lock"))]
     pub sectors_available_lock: Locked<SpinLockIrq, (), Placement>,
 
     #[init(PerCpu::init())]
     pub pcpu: PerCpu<FsCapacityPcpu>,
 
     #[pin]
-    #[init(new_lock!((), "&c->capacity.mark_lock"))]
+    #[init(new_lock!((), "FsCapacity::mark_lock"))]
     pub mark_lock: Placed<PercpuRwsemNoio, MarkLockAt>,
 }
 

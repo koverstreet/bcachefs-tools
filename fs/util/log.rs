@@ -433,7 +433,7 @@ pub struct Attached {
 #[derive(MaybeZeroable, Init)]
 pub struct StdioAttach {
     #[pin]
-    #[init(crate::new_lock!(None, "&c->stdio"))]
+    #[init(crate::new_lock!(None, "StdioAttach::attached"))]
     attached: Locked<SpinLockIrq, Option<Attached>>,
     /*
      * Someone is polling BCH_IOCTL_RECOVERY_STATUS on the redirect, so

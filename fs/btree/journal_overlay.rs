@@ -186,7 +186,7 @@ pub struct JournalKeys {
     pub(crate) entries: LockedBy<JournalEntries, (), NotRw<'static>>,
 
     #[pin]
-    #[init(new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "&keys->overwrite_lock"))]
+    #[init(new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "JournalKeys::overwrites"))]
     pub overwrites: Locked<Mutex, OverwriteRanges, OverwriteRangesLive>,
 }
 

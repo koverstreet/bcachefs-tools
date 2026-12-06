@@ -188,12 +188,12 @@ type FlushingGuard<'a> = ExclusiveGuard<'a, Mutex, Flushing, FlushingLive>;
 #[derive(TypeInfo, Init)]
 pub struct FsBtreeWriteBuffer {
     #[pin]
-    #[init(new_lock!(Inc::default(), ::pin_init::zeroed(), "&wb->inc.lock"))]
+    #[init(new_lock!(Inc::default(), ::pin_init::zeroed(), "FsBtreeWriteBuffer::inc"))]
     pub inc: Locked<Mutex, Inc, KeysLive>,
     pub inc_pin: Pin,
 
     #[pin]
-    #[init(new_lock!(Flushing::default(), ::pin_init::zeroed(), "&wb->flushing.lock"))]
+    #[init(new_lock!(Flushing::default(), ::pin_init::zeroed(), "FsBtreeWriteBuffer::flushing"))]
     pub flushing: Locked<Mutex, Flushing, FlushingLive>,
     pub flushing_pin: Pin,
 

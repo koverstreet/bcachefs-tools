@@ -151,7 +151,7 @@ pub struct ReadErrs {
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct ReadErrReport {
     #[pin]
-    #[init(crate::new_lock!(ReadErrs { errors: ReadErr::empty(), msg: Printbuf::new() }, "bch_read_err_report"))]
+    #[init(crate::new_lock!(ReadErrs { errors: ReadErr::empty(), msg: Printbuf::new() }, "ReadErrReport::errs"))]
     pub errs: Locked<Mutex, ReadErrs>,
     #[pin]
     #[init(AtomicRef::new(()))]

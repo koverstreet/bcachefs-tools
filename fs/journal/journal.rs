@@ -513,7 +513,7 @@ nest! {
         pub __align: CacheAligned,
 
         #[pin]
-        #[init_locked(JournalPublished::closed(), "&j->lock")]
+        #[init_locked(JournalPublished::closed(), "Journal::lock")]
         pub lock: Placed<Locked<SpinLockIrq, JournalLocked, JournalPublished>, JournalLockAt>,
 
         #[pin]
@@ -530,7 +530,7 @@ nest! {
          * and the journal write path:
          */
         #[pin]
-        #[init(new_lock!((), "&j->buf_lock"))]
+        #[init(new_lock!((), "Journal::buf_lock"))]
         pub buf_lock: MutexNoio,
 
         /*
@@ -587,7 +587,7 @@ nest! {
          */
         #[pin]
         #[init(new_lock!(PinBuf { entries: Vec::new() }, zeroed(),
-                         "&j->pin_resize_lock"))]
+                         "Journal::pin_resize_lock"))]
         pub pin_resize_lock: Locked<PercpuRwSem, PinBuf, PinRange>,
         #[pin]
         pub(crate) pin_resize_work: ReffedWork<pin_resize, FsRoRef>,
@@ -604,11 +604,11 @@ nest! {
 
         /* the allocating write's: journal writes allocate one at a time, in order */
         #[pin]
-        #[init(new_lock!(<- init_zeroed(), (), "&j->write_alloc"))]
+        #[init(new_lock!(<- init_zeroed(), (), "Journal::write_alloc"))]
         pub write_alloc: Locked<Mutex, WriteAlloc>,
 
         #[pin]
-        #[init(new_lock!((), zeroed(), "&j->reclaim_lock"))]
+        #[init(new_lock!((), zeroed(), "Journal::reclaim_lock"))]
         pub reclaim_lock: Locked<Mutex, (), ReclaimPublished>,
         /*
          * Used for waiting until journal reclaim has freed up space in the

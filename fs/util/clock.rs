@@ -59,7 +59,7 @@ pub struct IoClock {
 
     /// The waiters, latest first: Rust's alone.
     #[pin]
-    #[init(new_lock!(Vec::new(), (), "&clock->timer_lock"))]
+    #[init(new_lock!(Vec::new(), (), "IoClock::timers"))]
     timers: Locked<SpinLockIrq, Vec<OnClock>>,
 }
 

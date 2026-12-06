@@ -257,7 +257,7 @@ unsafe impl Zeroable for Ida {}
 
 impl Ida {
     pub fn new() -> impl PinInit<Self> {
-        pin_init!(Self { tree <- new_lock!(Tree { depth: 0, nodes: Vec::new() }, "&ida->lock") })
+        pin_init!(Self { tree <- new_lock!(Tree { depth: 0, nodes: Vec::new() }, "Ida::tree") })
     }
 
     /// The lowest free id in [@min, @max] - @max no more than INT_MAX, as the

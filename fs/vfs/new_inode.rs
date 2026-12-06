@@ -109,7 +109,7 @@ impl WorkAt for InodeInfo {
 /// At module init: the inode cache, then the filesystem type. Failed, module
 /// exit undoes what was done.
 pub fn vfs_init(m: &ThisModule) -> Result<(), BchError> {
-    INODE_CACHE.create(c"bch_inode_info", c::SLAB_RECLAIM_ACCOUNT | c::SLAB_ACCOUNT)?;
+    INODE_CACHE.create(c"bcachefs::InodeInfo", c::SLAB_RECLAIM_ACCOUNT | c::SLAB_ACCOUNT)?;
     super::direct::pools_init(m)?;
     super::direct_write::pools_init(m)?;
     super::writeback::pools_init(m)?;

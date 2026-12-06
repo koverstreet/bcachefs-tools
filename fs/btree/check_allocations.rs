@@ -147,7 +147,7 @@ pub struct FsGc {
      * it's not while a gc is in progress.
      */
     #[pin]
-    #[init(new_lock!((), "&c->gc.lock"))]
+    #[init(new_lock!((), "FsGc::lock"))]
     pub lock: Locked<RwSem>,
 }
 

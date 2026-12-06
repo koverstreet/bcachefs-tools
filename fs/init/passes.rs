@@ -132,12 +132,12 @@ pub struct FsRecovery {
 
     /* the runner's state, under its lock, and what it publishes */
     #[pin]
-    #[init(new_lock!(::pin_init::zeroed(), ::pin_init::zeroed(), "&c->recovery.lock"))]
+    #[init(new_lock!(::pin_init::zeroed(), ::pin_init::zeroed(), "FsRecovery::runner"))]
     pub runner: Locked<SpinLockIrq, RecoveryRunner, RecoveryWords>,
 
     /* passes run under it - and what runs as a pass, it serializes */
     #[pin]
-    #[init(new_lock!((), "&c->recovery.run_lock"))]
+    #[init(new_lock!((), "FsRecovery::run_lock"))]
     pub run_lock: Locked<Mutex>,
 
     /* the async runner: run_async() */

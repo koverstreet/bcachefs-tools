@@ -234,7 +234,7 @@ nest! {
     #[derive(MaybeZeroable, Init)]
     pub struct open_bucket {
         #[pin]
-        #[init(new_lock!((), ::pin_init::zeroed(), "&ob->lock"))]
+        #[init(new_lock!((), ::pin_init::zeroed(), "open_bucket::lock"))]
         pub lock: Locked<SpinLockIrq, (), OpenBucketIdentity>,
         pub pin: AtomicI32,
         pub sectors_free: Volatile<u32>,
@@ -293,7 +293,7 @@ pub struct FsAllocator {
 
     /* the open buckets not in use, and the partial list */
     #[pin]
-    #[init(new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "&c->allocator.freelist_lock"))]
+    #[init(new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "FsAllocator::freelist_lock"))]
     pub freelist_lock: Locked<SpinLockIrq, OpenBucketsFree, OpenBucketsFreeNr>,
     pub freelist_events: EventCount,
     /* jiffies at the last allocator stuck dump; claimed by cmpxchg */
@@ -309,7 +309,7 @@ pub struct FsAllocator {
     pub write_points: [WritePoint; WRITE_POINT_MAX as usize],
     /* the write point hash's writers, and write_points_nr's */
     #[pin]
-    #[init(new_lock!((), ::pin_init::zeroed(), "&c->allocator.write_points_hash_lock"))]
+    #[init(new_lock!((), ::pin_init::zeroed(), "FsAllocator::write_points_hash_lock"))]
     pub write_points_hash_lock: Locked<Lockdep<ByteLock>, (), WritePointsHash>,
 
     #[pin]

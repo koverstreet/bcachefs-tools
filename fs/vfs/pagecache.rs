@@ -279,7 +279,7 @@ impl FolioPrivate for FolioSectors {
             partially_uptodate: AtomicU16::new(0),
         };
         let state = init!(FolioState { state_uptodate: false, replicas_reserved_at: 0, reserved_degraded: false }? AllocError);
-        ThinBox::pin_init(size >> 9, new_lock!(<- DstArray::new(state), shared, "FolioSectors.state")).ok()
+        ThinBox::pin_init(size >> 9, new_lock!(<- DstArray::new(state), shared, "FolioSectors")).ok()
     }
 
     /// Uptodate if the window covered it and no extent's read of it failed.

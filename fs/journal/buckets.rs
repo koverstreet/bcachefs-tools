@@ -66,7 +66,7 @@ pub struct JournalDevice {
     pub bio_set: Late<BioSet<DevBio>, StateLock>,
 
     #[pin]
-    #[init(new_lock!((), "&ca->journal.discard_lock"))]
+    #[init(new_lock!((), "JournalDevice::discard_lock"))]
     pub discard_lock: Locked<Mutex>,
     #[pin]
     pub(crate) discard: ReffedWork<discard_work, field!(super.io_ref_write)>,

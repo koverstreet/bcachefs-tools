@@ -1503,7 +1503,7 @@ pub unsafe fn six_lock_exit(lock: *mut SixLock) {
 pub unsafe fn __six_lock_init(lock: *mut SixLock, name: *const c_char, key: LockClass,
                               flags: SixLockInitFlags, gfp: Flags) {
     let wait_lock = crate::new_lock!(SixLockWaiters { next_free_hint: 0, list: ManuallyDrop::new(WaitList::new_zeroed()) },
-                                     "&lock->wait_lock");
+                                     "SixLock::wait_lock");
     unsafe {
         (*lock).state.store(0, Relaxed);
         let Ok(()) = init_at(wait_lock, &raw mut (*lock).wait_lock);
