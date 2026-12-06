@@ -10,13 +10,13 @@
 //!
 //! An edit that keeps the numbering - a pointer's cached bit, a stripe_ptr, a
 //! cut, a crc - takes &mut Branded and keeps the brand. One that renumbers -
-//! dropping a pointer; set_cached(), which can drop cached pointers and the
-//! pointer itself; inserting one, which lands under its crc - consumes the
-//! Branded or isn't Branded's, so the brand's masks have no key left. A copy
-//! has its key's numbering: adopt() gives it the brand, checked. So every
-//! Branded of a brand has the brand's numbering, each its own key: none is a
-//! view of another's, which a renumbering through it would renumber under the
-//! other.
+//! dropping a pointer; set_ptrs_cached_mask(), which can drop cached
+//! pointers, including the ones it made cached; inserting one, which lands
+//! under its crc - consumes the Branded or isn't Branded's, so the brand's
+//! masks have no key left. A copy has its key's numbering: adopt() gives it
+//! the brand, checked. So every Branded of a brand has the brand's numbering,
+//! each its own key: none is a view of another's, which a renumbering through
+//! it would renumber under the other.
 //!
 //! Masks stay within their key's pointers - assume() clips - so C's ~m is
 //! except(m). At rest, in DataUpdateOpts, a mask is raw bits relative to a
@@ -222,16 +222,17 @@ impl<'id, 'a, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'a, 't, V>> {
         self.k
     }
 
-    /// set_cached() each pointer of @m, the highest first. The mask is read as
-    /// devices before any is made cached - set_cached() can drop cached
-    /// pointers anywhere in the key, moving the ones after them.
+    /// Makes @m's pointers cached, then drops the cached pointers the key
+    /// shouldn't keep (drop_extra_cached_ptrs()). That can include some of
+    /// @m's own: an erasure coded one, one outside the cache target, or one
+    /// after another cached pointer.
     pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &InodeOpts, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
-        let devs: ArrayVec<u32, { BKEY_PTRS_MAX as usize }> =
-            self.ptrs_in(fs, m).map(|p| u32::from(p.dev())).collect();
-
-        for dev in devs.into_iter().rev() {
-            self.k.set_cached(fs, opts, dev);
+        for (i, ptr) in self.ptrs_mut(fs).enumerate() {
+            if m.contains(i) {
+                ptr.set_cached(1);
+            }
         }
+        self.k.drop_extra_cached_ptrs(fs, opts);
         self.k
     }
 }

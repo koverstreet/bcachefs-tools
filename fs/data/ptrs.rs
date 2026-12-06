@@ -584,62 +584,6 @@ impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
         }
     }
 
-    /// Its pointer to @dev made cached, after its cached pointers that
-    /// shouldn't be are dropped - and dropped itself if it shouldn't be, or
-    /// if the first walk finds it erasure coded.
-    ///
-    /// XXX: C's - if a walk dropped the pointer itself, C dereferences NULL
-    /// where this panics; only cached pointers are dropped, and the callers
-    /// pass pointers that aren't.
-    pub fn set_cached(&mut self, fs: &Fs, opts: &InodeOpts, dev: u32) {
-        // C's pointer to it, forgotten once a drop moves the entries
-        let mut ptr_known = true;
-
-        let have_cached = loop {
-            let rcu = read_lock();
-            let mut have_cached = false;
-            let mut to_drop = None;
-
-            for d in self.ptrs_decoded(fs) {
-                if ptr_known && u32::from(d.ptr.dev()) == dev && d.p.has_ec {
-                    to_drop = Some((d.pos, "ptr->cached && ec currently incompatible", true));
-                    break;
-                }
-                if let Some(why) = cached_ptr_drop_reason(fs, opts, &d, have_cached, &rcu) {
-                    to_drop = Some((d.pos, why, false));
-                    break;
-                }
-                have_cached |= d.ptr.cached() != 0;
-            }
-            drop(rcu);
-
-            match to_drop {
-                Some((at, why, done)) => {
-                    self.drop_cached_ptr(fs, at, why);
-                    if done {
-                        return;
-                    }
-                    ptr_known = false;
-                }
-                None => break have_cached,
-            }
-        };
-
-        let at = self.ptrs_decoded(fs).filter(|d| u32::from(d.ptr.dev()) == dev).last()
-            .unwrap_or_else(|| panic!("making the pointer to dev {dev} cached, which a walk dropped"))
-            .pos;
-        self.ptr_mut_at(fs, at).expect("the pointer just found").set_cached(1);
-
-        let why = {
-            let rcu = read_lock();
-            let d = self.ptrs_decoded(fs).find(|d| d.pos == at).expect("the pointer just found");
-            cached_ptr_drop_reason(fs, opts, &d, have_cached, &rcu)
-        };
-        if let Some(why) = why {
-            self.drop_cached_ptr(fs, at, why);
-        }
-    }
-
     /// Its stale cached pointers dropped - and its cached pointers to devices
     /// that aren't there, which has_stale_ptrs() doesn't count:
     pub fn drop_stale_ptrs(&mut self, fs: &Fs) {
