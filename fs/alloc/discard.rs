@@ -62,6 +62,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, Com
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::c;
+use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::util::errno::Errno;
 use crate::data::ptrs::Ptrs;
 use crate::debug::trace::events;
@@ -85,7 +86,7 @@ use crate::util::rcu_pending::RcuRealloc;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::{HumanReadable, Printbuf};
+use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{fsck_err, has_bio, message, new_lock, prt};
 use cstruct_macros::{placed, Init, MaybeZeroable, TypeInfo};
 use pin_init::{pin_data, pin_init, stack_pin_init};
@@ -123,21 +124,29 @@ const DEV_IN_FLIGHT_MAX: u8 = 4;
 
 // ── State ────────────────────────────────────────────────────────────────
 
-/// What became of the buckets a discard worker looked at, in sectors: each
-/// bucket counted once, by why it was passed over or what was done.
+/// What became of the buckets a discard worker looked at: each bucket
+/// counted once, by why it was passed over or what was done.
+#[derive(Clone, Copy, ToText, ArrayEnum)]
+#[allow(non_camel_case_types)]
+enum DiscardCount {
+    seen,
+    not_rw,
+    eexist,
+    eagain,
+    open,
+    need_journal_commit,
+    need_rewind_advance,
+    bad_data_type,
+    discarded,
+    committed,
+}
+
+/// The buckets a discard worker looked at, in sectors, and what it last
+/// released.
 #[derive(Clone, Copy, Default)]
 pub struct DiscardState {
-    seen:                u64,
-    not_rw:              u64,
-    eexist:              u64,
-    eagain:              u64,
-    open:                u64,
-    need_journal_commit: u64,
-    need_rewind_advance: u64,
-    bad_data_type:       u64,
-    discarded:           u64,
-    committed:           u64,
-    r:                   DiscardRelease,
+    n: EnumArray<DiscardCount, u64>,
+    r: DiscardRelease,
 }
 
 /// What the worker releases for discard when free space is short, in
@@ -219,20 +228,6 @@ impl HoldsDev for DiscardBio {
 
 // ── to_text ──────────────────────────────────────────────────────────────
 
-fn discard_state_to_text(out: &mut Printbuf, s: &DiscardState) {
-    out.tabstop_push(32);
-    prt!(out, "seen:\t{}\n", s.seen);
-    prt!(out, "not_rw:\t{}\n", s.not_rw);
-    prt!(out, "eexist:\t{}\n", s.eexist);
-    prt!(out, "eagain:\t{}\n", s.eagain);
-    prt!(out, "open:\t{}\n", s.open);
-    prt!(out, "need_journal_commit:\t{}\n", s.need_journal_commit);
-    prt!(out, "need_rewind_advance:\t{}\n", s.need_rewind_advance);
-    prt!(out, "bad_data_type:\t{}\n", s.bad_data_type);
-    prt!(out, "discarded:\t{}\n", s.discarded);
-    prt!(out, "committed:\t{}\n", s.committed);
-}
-
 /// Sectors, as bytes - the release calculation's figures are all sectors.
 fn prt_sectors(out: &mut Printbuf, label: &str, sectors: i64) {
     prt!(out, "{label}:\t{}\n", HumanReadable(sectors << 9));
@@ -242,7 +237,8 @@ impl Fs {
     pub fn discards_to_text(&self, out: &mut Printbuf) {
         let d = &self.discards;
         let s = d.s.read();
-        discard_state_to_text(out, &s);
+        out.tabstop_push(32);
+        s.n.to_text(out);
 
         prt!(out, "Discard release:\n");
         {
@@ -436,15 +432,19 @@ impl<'a> Worker<'a> {
         Worker { g, done: Vec::new(), s, fastpath }
     }
 
+    fn count(&self, c: DiscardCount, bucket_size: u64) {
+        self.s.write(|s| s.n[c] += bucket_size);
+    }
+
     /// Counted, by why: one in flight for it, or none to be had.
     fn refused(&self, n: NotAdded, bucket_size: u64) -> Result<(), BchError> {
         match n {
             NotAdded::Exists => {
-                self.s.write(|s| s.eexist += bucket_size);
+                self.count(DiscardCount::eexist, bucket_size);
                 Ok(())
             }
             NotAdded::Full(e) => {
-                self.s.write(|s| s.eagain += bucket_size);
+                self.count(DiscardCount::eagain, bucket_size);
                 Err(e)
             }
         }
@@ -469,30 +469,30 @@ impl<'a> Worker<'a> {
         let (flushed, rewind_ondisk) = (fs.journal.lock.flushed_seq_ondisk.get(), fs.journal.lock.rewind_seq_ondisk.get());
 
         // Why not yet, if not: the count it goes in
-        let skip: Option<fn(&mut DiscardState) -> &mut u64> = if self.fastpath && seq_empty != 0 {
+        let skip = if self.fastpath && seq_empty != 0 {
             // Queued to the fast path, but emptied again since by a transaction
             // whose journal entry needs a flush
-            Some(|s| &mut s.need_journal_commit)
+            Some(DiscardCount::need_journal_commit)
         } else if seq_empty > flushed {
-            Some(|s| &mut s.need_journal_commit)
+            Some(DiscardCount::need_journal_commit)
         } else if seq_empty >= rewind_ondisk {
-            Some(|s| &mut s.need_rewind_advance)
+            Some(DiscardCount::need_rewind_advance)
         } else if data_type != DataType::need_discard {
             // an expected race: the write buffer
-            Some(|s| &mut s.bad_data_type)
+            Some(DiscardCount::bad_data_type)
         } else if fs.bucket_is_open_safe(bucket.inode as u32, bucket.offset) {
             // checked having looked at the alloc key, and locked it
-            Some(|s| &mut s.open)
+            Some(DiscardCount::open)
         } else {
             None
         };
-        if let Some(count) = skip {
-            self.s.write(|s| *count(s) += bucket_size);
+        if let Some(c) = skip {
+            self.count(c, bucket_size);
             return Ok(());
         }
 
         let Some(ca) = fs.dev_get_ioref::<DevWriteRefKind>(bucket.inode as u32) else {
-            self.s.write(|s| s.not_rw += bucket_size);
+            self.count(DiscardCount::not_rw, bucket_size);
             return Ok(());
         };
 
@@ -510,7 +510,7 @@ impl<'a> Worker<'a> {
             Ok((r, d)) => {
                 t.unlock();
                 d.submit(fs, r);
-                self.s.write(|s| s.discarded += bucket_size);
+                self.count(DiscardCount::discarded, bucket_size);
                 Ok(())
             }
             Err(n) => self.refused(n, bucket_size),
@@ -551,7 +551,7 @@ impl<'a> Worker<'a> {
             fs.event_inc_trace(events::bucket_discard, |out| prt!(out, "{}", orig.to_text(fs)));
         }
         let bucket_size = dev_bucket_size(fs, iter.pos().inode);
-        self.s.write(|s| s.committed += bucket_size);
+        self.count(DiscardCount::committed, bucket_size);
         Ok(())
     }
 
@@ -641,7 +641,8 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
 
     // u64s, wrapping as C's: a bucket retried after its device was at its
     // limit is seen once, but may be counted skipped twice
-    let seen = s.seen.wrapping_sub(s.bad_data_type).wrapping_sub(s.not_rw);
+    let seen = s.n[DiscardCount::seen].wrapping_sub(s.n[DiscardCount::bad_data_type])
+        .wrapping_sub(s.n[DiscardCount::not_rw]);
     let short = r.free < r.reserve * 2 || awaited;
     r.flush_wb = seen.wrapping_mul(2) <= r.pending_total && short;
 
@@ -701,7 +702,7 @@ fn do_discards(fs: &Fs) {
             }
 
             if last != Some(p) {
-                s.write(|s| s.seen += bucket_size);
+                s.write(|s| s.n[DiscardCount::seen] += bucket_size);
             }
             last = Some(p);
 
@@ -844,7 +845,8 @@ pub(crate) fn do_discards_fast(ca: &Dev) {
     fs.event_inc_trace(events::bucket_discard_fast_worker, |out| {
         prt!(out, "dev {}: ret {}\n", ca,
              crate::errcode::display_or(ret.as_ref().err().copied(), "0"));
-        discard_state_to_text(out, &s.read());
+        out.tabstop_push(32);
+        s.read().n.to_text(out);
     });
 }
 
