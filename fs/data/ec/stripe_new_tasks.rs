@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A stripe being made's task: folding in an old stripe's carried blocks,
-//! folding its new data blocks into the parity as they're written till it's
-//! in flight, creating the stripe, and tearing it down - see stripe_new.rs.
+//! A stripe being made's task: it folds each new data block into the parity
+//! as it's written, and a reused stripe's carried blocks once its subtask has
+//! read them; then it creates the stripe and tears it down. See stripe_new.rs.
 
 use crate::alloc::{capacity::{DiskReservation, DiskReserved}, foreground::Watermark};
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
@@ -17,7 +17,7 @@ use crate::data::ec::buf::{blocks_good, blocks_in, generate_block_checksums, gen
 use crate::data::ec::delete::stripe_delete;
 use crate::data::ec::io::BlockIo;
 use crate::util::refcount::TryRefcount;
-use crate::util::gather::Gather;
+use crate::util::gather::{Gather, Scope};
 use crate::data::ec::repair::record_lost_blocks;
 use crate::data::ec::stripe::{StripeKey, MAX_BLOCKS};
 use crate::data::ec::stripe_new::{new_stripes_take, Internal, Slot, StripeBlock, StripeNew};
@@ -27,9 +27,9 @@ use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::debug::trace::events;
 use crate::sb::{errors::SbErrorId, members::{DevIoRef, DevWriteRefKind}};
-use crate::util::alloc::KBox;
+use crate::util::alloc::{Global, KBox};
 use crate::util::rcu::read_lock;
-use crate::util::task::{waiter, Resume};
+use crate::util::task::{waiter, Resume, Spawn, UninitSlot};
 use crate::util::vstructs::Validated;
 use crate::{message, btree_trans, fs_inconsistent, prt};
 use crate::data_structures::array_vec::ArrayVec;
@@ -48,21 +48,32 @@ pub(crate) async fn stripe_task(fs: &Fs, s: &StripeNew) {
     // None if the stripe was cancelled before it was made
     w.parity = s.lock().parity_buf.take();
 
+    // A reused stripe's carried blocks are read by a subtask, so the new data
+    // blocks are folded in as they're written rather than after that read
+    stack_pin_init!(let old = Gather::<(), waiter::Async>::new());
+    let old = Scope::new(&old);
     if w.parity.is_some() && s.lock().reuse.as_ref().is_some_and(|r| r.buf.is_some()) {
-        old_stripe_fold(fs, s, w, at).await;
+        let started = UninitSlot::new(Global).map(|slot| slot.no_home()
+            .start_in(&old, Spawn::Queue(&fs.ec.stripe_create_wq), fs.tasks(), move || old_stripe_io(fs, s)));
+        if started.is_err() {
+            old_stripe_io(fs, s).await;
+        }
     }
 
     loop {
-        let seen = s.io_ref_put.snapshot();
+        let seen = s.progress.snapshot();
         let in_flight = s.in_flight();
+        carried_fold(s, w);
         while let Some(i) = next_written(s, w, in_flight) {
             zip_block(fs, s, w, i, at).await;
         }
         if in_flight {
             break;
         }
-        s.io_ref_put.wait_async(seen, at).await;
+        s.progress.wait_async(seen, at).await;
     }
+    old.wait(at).await;
+    carried_fold(s, w);
     s.in_flight.wait(at).await;
 
     // Not tryget(): going read-only puts full stripes' last buckets after
@@ -74,43 +85,77 @@ pub(crate) async fn stripe_task(fs: &Fs, s: &StripeNew) {
     unsafe { teardown(s) };
 }
 
-/// The old stripe's carried blocks folded into the parity, each as a new data
-/// block is once it's written - a moving one written to its new bucket first.
-/// A failed read cancels the stripe: the reuse is abandoned.
+/// The old stripe's subtask: reads the carried blocks, reconstructing them if
+/// it must, puts each in its slot of the new stripe, writes the moving ones to
+/// their new buckets, and hands them to the task in Internal.carried. A failed
+/// read cancels the stripe: the reuse is abandoned.
 #[args_stored_once]
-async fn old_stripe_fold(fs: &Fs, s: &StripeNew, w: &mut Working, at: Resume<'_>) {
-    let Working { new_stripe, parity, reuse, .. } = w;
-    let parity = parity.as_mut().expect("the parity, checked by stripe_task()");
+async fn old_stripe_io(fs: &Fs, s: &StripeNew) {
+    let at = Resume::queue(&fs.ec.stripe_create_wq);
+    stack_pin_init!(let new_stripe = StripeKey::empty());
+    let new_stripe = new_stripe.get_mut();
 
     // block i of the new stripe: the old stripe's block, and whether it moves
-    let (carried, required) = {
+    let (mut reuse, carried, required) = {
         let mut i = s.lock();
-        core::mem::swap(reuse, &mut i.reuse);
         new_stripe.copy_from(&i.new_stripe);
         let carried: ArrayVec<(u8, bool), MAX_BLOCKS> =
             i.blocks.iter().map_while(|b| Some((b.old()?, b.moving()))).collect();
-        (carried, i.old_blocks())
+        (i.reuse.take(), carried, i.old_blocks())
     };
 
     let r = reuse.as_deref_mut().expect("a stripe it reuses");
-    let ret = match r.buf.take().expect("the old stripe's buffer") {
-        OldBuf::ToRead(mut buf) => old_stripe_read(fs, &r.stripe, &mut buf, required, at).await.map(|()| buf),
-        OldBuf::Read(buf)       => Ok(buf),
-    };
-
-    match ret {
-        Ok(mut buf) => for (i, &(j, moving)) in carried.iter().enumerate() {
-            buf.move_block(usize::from(j), parity, i);
-            if moving {
-                let sectors = parity.size;
-                write_block(fs, s, new_stripe, parity, i, 0, sectors, "moving a block", at).await;
+    let ret: Result<_, BchError> = async {
+        let mut old = match r.buf.take().expect("the old stripe's buffer") {
+            OldBuf::ToRead(mut buf) => {
+                old_stripe_read(fs, &r.stripe, &mut buf, required, at).await?;
+                buf
             }
-            fold_in(s, new_stripe, parity, i);
-        },
-        Err(e) => s.err.set_first(e),
-    }
+            OldBuf::Read(buf) => buf,
+        };
 
-    core::mem::swap(reuse, &mut s.lock().reuse);
+        let mut buf = {
+            let v = new_stripe.stripe();
+            StripeBuf::new(fs, v, 0, 0, v.v().sectors.get().into(), MemWait::Never)?
+        };
+        for (i, &(j, moving)) in carried.iter().enumerate() {
+            old.move_block(usize::from(j), &mut buf, i);
+            if moving {
+                let sectors = buf.size;
+                write_block(fs, s, new_stripe, &mut buf, i, 0, sectors, "moving a block", at).await;
+            }
+        }
+        Ok(buf)
+    }.await;
+
+    {
+        let mut i = s.lock();
+        i.reuse = reuse;
+        match ret {
+            Ok(buf) => i.carried = Some(buf),
+            Err(e)  => s.err.set_first(e),
+        }
+    }
+    s.progress.wake();
+}
+
+/// The carried blocks the old stripe's subtask has handed over, if it has,
+/// folded into the parity.
+fn carried_fold(s: &StripeNew, w: &mut Working) {
+    let Some(mut carried) = s.lock().carried.take() else { return };
+    if s.err.load().is_some() {
+        return;
+    }
+    let Working { new_stripe, parity, .. } = w;
+    let parity = parity.as_mut().expect("the parity: the subtask's started with it, create takes it");
+
+    new_stripe.copy_from(&s.lock().new_stripe);
+    for i in 0..MAX_BLOCKS {
+        if carried.has(i) {
+            carried.move_block(i, parity, i);
+            fold_in(s, new_stripe, parity, i);
+        }
+    }
 }
 
 /// Only @required - the carried blocks - is read, unless one of them is bad:
@@ -217,20 +262,20 @@ async fn zip_block(fs: &Fs, s: &StripeNew, w: &mut Working, i: usize, at: Resume
     fold_in(s, new_stripe, parity, i);
 }
 
-/// Block @i, in the parity's buffer, @sectors from @offset written to its
-/// bucket. An error cancels the stripe.
+/// Block @i of @buf, @sectors from @offset, written to its bucket. An error
+/// cancels the stripe.
 #[allow(clippy::too_many_arguments)]
 #[args_stored_once]
-async fn write_block(fs: &Fs, s: &StripeNew, new_stripe: &StripeKey, parity: &mut StripeBuf, i: usize,
+async fn write_block(fs: &Fs, s: &StripeNew, new_stripe: &StripeKey, buf: &mut StripeBuf, i: usize,
                      offset: u32, sectors: u32, what: &str, at: Resume<'_>) {
     let errs = {
         stack_pin_init!(let done = Gather::new());
-        let mut io = BlockIo::<_, waiter::Async>::write(fs, parity, &done);
+        let mut io = BlockIo::<_, waiter::Async>::write(fs, buf, &done);
         io.submit_range(new_stripe.stripe(), i, offset, sectors);
         io.wait(at).await
     };
-    errs.record(parity);
-    if parity.failed_mask(PRE) != 0 {
+    errs.record(buf);
+    if buf.failed_mask(PRE) != 0 {
         fs.log().err(message!("error creating stripe: error {what}"));
         s.err.set_first(fs.err(Errcode::ec_block_write));
     }

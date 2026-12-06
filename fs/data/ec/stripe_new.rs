@@ -69,8 +69,9 @@
 //! writers are done, not when the task next runs.
 //!
 //! The task is made with it, in its box, so starting it can't fail. It folds
-//! in carried blocks, folds each new data block into parity as it's written,
-//! creates the stripe and tears it down; its done frees the stripe. Its borrow
+//! each new data block into parity as it's written, and a reused stripe's
+//! carried blocks once a subtask has read them; then it creates the stripe
+//! and tears it down. Its done frees the stripe. Its borrow
 //! of the filesystem is sound because every await resumes on stripe_create_wq:
 //! going read-only waits for new_stripes to empty and for the task's write
 //! ref, and destroying the workqueue drains the task.
@@ -136,7 +137,8 @@ pub struct StripeNew {
     pub(crate) err:       AtomicError,
     /// An EcStripeNewState
     state:                AtomicU32,
-    pub(crate) io_ref_put:           EventCount,
+    /// Woken by each io ref put, and by the old stripe's subtask when it's done
+    pub(crate) progress:             EventCount,
 
     #[pin]
     internal:             Locked<Mutex, Internal, BlockDevs>,
@@ -256,6 +258,9 @@ pub(crate) struct Internal {
     pub(crate) slot_claim:       Option<StripeClaim>,
 
     pub(crate) reuse:            Option<KBox<Reuse>>,
+    /// The carried blocks, read and in their new slots: handed over by the old
+    /// stripe's subtask, for the task to fold in
+    pub(crate) carried:          Option<KBox<StripeBuf>>,
 }
 
 /// 'static: stripe_create_wq is the filesystem's, and destroying it drains the
@@ -326,7 +331,7 @@ impl StripeNew {
             seq:        AtomicU64::new(0),
             err:        AtomicError::new(),
             state:      AtomicU32::new(State::open as u32),
-            io_ref_put: EventCount::new(),
+            progress:   EventCount::new(),
             internal    <- new_lock!(<- Internal::new(devs, watermark), ::pin_init::zeroed(), "stripe_new.internal"),
         }? BchError);
 
@@ -402,7 +407,7 @@ unsafe impl Refcount for StripeNew {
     unsafe fn dec(&self) {
         let fs = &*self.fs;
         // before the put: after it the task may free it
-        self.io_ref_put.wake();
+        self.progress.wake();
         let v = self.io_refs.fetch_sub(1, Ordering::AcqRel);
         assert!(v > 0, "stripe {} io ref put with none held", self.idx.load(Ordering::Relaxed));
         if v != 1 {
@@ -413,7 +418,7 @@ unsafe impl Refcount for StripeNew {
         self.state.store(State::in_flight as u32, Ordering::Relaxed);
         self.seq.store(fs.ec.stripe_new_seq.fetch_add(1, Ordering::Relaxed) as u64 + 1, Ordering::Release);
         fs.ec.new_stripes_changed.wake();
-        self.io_ref_put.wake();
+        self.progress.wake();
         self.in_flight_ref.take().expect("the io refs' ref on its in flight, put once").put(());
     }
 }
@@ -435,6 +440,7 @@ impl Internal {
             parity_buf:          None,
             slot_claim:          None,
             reuse:               None,
+            carried:             None,
         })
     }
 
@@ -679,6 +685,7 @@ pub(crate) fn new_stripe_to_text(out: &mut Printbuf, fs: &Fs, s: &StripeNew) {
         }
     }
     bufs(out, "reuse:", i.reuse.as_ref().and_then(|r| r.buf.as_ref()).map(OldBuf::buf));
+    bufs(out, "carried:", i.carried.as_deref());
     out.newline();
     prt!(out, "{}\n", i.new_stripe.stripe().to_text(fs));
     prt!(out, "age:\t{}\n", Nsecs(local_clock() - s.start_time));
