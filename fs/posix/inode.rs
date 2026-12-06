@@ -553,8 +553,8 @@ pub(crate) fn __peek<'a>(
 ) -> Result<InodeUnpacked, BchError> {
     // C passes @warn on as the bool saying whether to warn:
     let snapshot = match warn {
-        Some(_) => subvolume::get_snapshot(t, inum.subvol as u32)?,
-        None    => subvolume::get_snapshot_nowarn(t, inum.subvol as u32)?,
+        Some(_) => subvolume::get_snapshot(t, inum.subvol)?,
+        None    => subvolume::get_snapshot_nowarn(t, inum.subvol)?,
     };
     __peek_snapshot(t, iter, inum, snapshot, flags, warn)
 }
@@ -1374,7 +1374,7 @@ fn may_delete_deleted_inode(
 /// may_delete_deleted_inode(), for inode @inum: as may_delete_deleted_inum().
 fn may_delete_deleted_inum(t: &TransAttempt<'_, '_>, inum: SubvolInum,
                            inode: &mut InodeUnpacked) -> Result<bool, BchError> {
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
     may_delete_deleted_inode(t, spos(0, inum.inum, snapshot), inode, false)
 }
 
@@ -1394,7 +1394,7 @@ fn delete_keys(trans: &TransGuard<'_>, inum: SubvolInum, btree: Btree)
     let mut iter = BtreeIter::new(trans, btree, pos(inum.inum, 0),
                                   BtreeIterFlags::INTENT | BtreeIterFlags::TRIM);
 
-    subvolume::for_each_in_subvolume_max_commit(trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol as u32,
+    subvolume::for_each_in_subvolume_max_commit(trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
                                                 BtreeIterFlags::empty(), Some(&res), CommitFlags::NO_ENOSPC,
                                                 |t, iter, k| {
         let mut delete = t.bkey_alloc_init::<Deleted>(0, iter.pos())?;
@@ -1409,7 +1409,7 @@ fn delete_keys(trans: &TransGuard<'_>, inum: SubvolInum, btree: Btree)
 /// being there is an inconsistency.
 fn rm_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u32, BchError> {
     let fs = t.fs();
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
 
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum.inum, snapshot),
                                   BtreeIterFlags::INTENT | BtreeIterFlags::CACHED);

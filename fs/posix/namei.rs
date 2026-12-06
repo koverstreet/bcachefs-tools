@@ -77,7 +77,7 @@ fn is_root(inode: &InodeUnpacked) -> bool {
 /// subvolume, for a subvolume's root.
 pub(crate) fn parent_inum(inum: SubvolInum, inode: &InodeUnpacked) -> SubvolInum {
     SubvolInum {
-        subvol: if inode.bi_parent_subvol != 0 { inode.bi_parent_subvol as u64 } else { inum.subvol },
+        subvol: if inode.bi_parent_subvol != 0 { inode.bi_parent_subvol } else { inum.subvol },
         inum:   inode.bi_dir,
     }
 }
@@ -124,7 +124,7 @@ pub fn create_trans(
     let mut inode_iter = BtreeIter::uninit(t.trans());
     let now = fs.current_time();
 
-    *new_subvol = subvolume::get(t, dir.subvol as u32, true)?;
+    *new_subvol = subvolume::get(t, dir.subvol, true)?;
     if new_subvol.ro() ||
        new_subvol.state_decoded() == Some(SubvolumeState::unlinked) {
         return fs.throw(Errcode::erofs_create_subvol_ro);
@@ -159,14 +159,14 @@ pub fn create_trans(
         // and update it (in the new snapshot):
         if snapshot_src.inum == 0 {
             // Inode wasn't specified, just snapshot:
-            let s = subvolume::get(t, snapshot_src.subvol as u32, true)?;
+            let s = subvolume::get(t, snapshot_src.subvol, true)?;
             snapshot_src.inum = s.inode.get();
         }
 
         inode::peek_into(t, &mut inode_iter, snapshot_src, BtreeIterFlags::INTENT, new_inode)?;
 
         // Not a subvolume root?
-        if new_inode.bi_subvol as u64 != snapshot_src.subvol {
+        if new_inode.bi_subvol != snapshot_src.subvol {
             return Err(fs.err(Errcode::EINVAL_snapshot_not_subvol_root));
         }
 
@@ -182,18 +182,18 @@ pub fn create_trans(
     let mut dir_target = DirentTarget::Inode { inum: new_inode.bi_inum, d_type: mode.d_type() };
 
     if flags.contains(CreateFlags::SUBVOL) {
-        let created = subvolume::create(t, new_inode.bi_inum, dir.subvol as u32,
-                                        snapshot_src.subvol as u32,
+        let created = subvolume::create(t, new_inode.bi_inum, dir.subvol,
+                                        snapshot_src.subvol,
                                         flags.contains(CreateFlags::SNAPSHOT_RO))?;
         child_snapshot = created.snapshot;
         *new_subvol    = created.v;
 
-        new_inode.bi_parent_subvol = dir.subvol as u32;
+        new_inode.bi_parent_subvol = dir.subvol;
         new_inode.bi_subvol        = created.subvol;
         dir_target                 = DirentTarget::Subvol { child: created.subvol,
-                                                            parent: dir.subvol as u32 };
+                                                            parent: dir.subvol };
 
-        dir_snapshot = subvolume::get_snapshot(t, dir.subvol as u32)?;
+        dir_snapshot = subvolume::get_snapshot(t, dir.subvol)?;
 
         dir_iter.set_snapshot(dir_snapshot);
         dir_iter.traverse(t)?;
@@ -208,7 +208,7 @@ pub fn create_trans(
             // In the new subvolume, if one was made:
             let new_inum = SubvolInum {
                 subvol: if flags.contains(CreateFlags::SUBVOL) {
-                    new_inode.bi_subvol as u64
+                    new_inode.bi_subvol
                 } else {
                     dir.subvol
                 },
@@ -232,7 +232,7 @@ pub fn create_trans(
         dir_u.bi_ctime = now;
 
         let mut dir_offset = 0;
-        dirent::create_snapshot(t, dir.subvol as u32, dir_snapshot, dir_u, name, dir_target, &mut dir_offset,
+        dirent::create_snapshot(t, dir.subvol, dir_snapshot, dir_u, name, dir_target, &mut dir_offset,
                                 str_hash::SetFlags::MUST_CREATE,
                                 UpdateTriggerFlags::empty())?;
         inode::write(t, &mut dir_iter, dir_u)?;
@@ -242,7 +242,7 @@ pub fn create_trans(
     }
 
     if mode.is_dir() {
-        let subvol = if new_inode.bi_subvol != 0 { new_inode.bi_subvol as u64 } else { dir.subvol };
+        let subvol = if new_inode.bi_subvol != 0 { new_inode.bi_subvol } else { dir.subvol };
         let inum = SubvolInum { subvol, inum: new_inode.bi_inum };
         maybe_propagate_has_case_insensitive(t, inum, new_inode)?;
     }
@@ -350,9 +350,9 @@ pub fn unlink_trans(
     let now = fs.current_time();
 
     let snapshot = if !deleting_subvol {
-        subvolume::is_ro_trans(t, dir.subvol as u32)?
+        subvolume::is_ro_trans(t, dir.subvol)?
     } else {
-        subvolume::get_snapshot(t, dir.subvol as u32)?
+        subvolume::get_snapshot(t, dir.subvol)?
     };
 
     inode::peek_snapshot_into(t, &mut dir_iter, dir, snapshot, BtreeIterFlags::INTENT, dir_u)?;
@@ -496,14 +496,14 @@ pub fn rename_trans(
     }
 
     if src_inode_u.bi_subvol != 0 &&
-       dst_dir.subvol != src_inode_u.bi_parent_subvol as u64 {
-        subvol_update_parent(t, src_inode_u.bi_subvol, dst_dir.subvol as u32)?;
+       dst_dir.subvol != src_inode_u.bi_parent_subvol {
+        subvol_update_parent(t, src_inode_u.bi_subvol, dst_dir.subvol)?;
     }
 
     if mode == BCH_RENAME_EXCHANGE &&
        dst_inode_u.bi_subvol != 0 &&
-       src_dir.subvol != dst_inode_u.bi_parent_subvol as u64 {
-        subvol_update_parent(t, dst_inode_u.bi_subvol, src_dir.subvol as u32)?;
+       src_dir.subvol != dst_inode_u.bi_parent_subvol {
+        subvol_update_parent(t, dst_inode_u.bi_subvol, src_dir.subvol)?;
     }
 
     // Can't move across subvolumes, unless it's a subvolume root:
@@ -514,11 +514,11 @@ pub fn rename_trans(
     }
 
     if src_inode_u.bi_parent_subvol != 0 {
-        src_inode_u.bi_parent_subvol = dst_dir.subvol as u32;
+        src_inode_u.bi_parent_subvol = dst_dir.subvol;
     }
 
     if mode == BCH_RENAME_EXCHANGE && dst_inode_u.bi_parent_subvol != 0 {
-        dst_inode_u.bi_parent_subvol = src_dir.subvol as u32;
+        dst_inode_u.bi_parent_subvol = src_dir.subvol;
     }
 
     src_inode_u.bi_dir        = dst_dir_u!().bi_inum;
@@ -810,14 +810,14 @@ fn __inum_to_path(
 pub fn inum_to_path(t: &TransAttempt<'_, '_>, inum: SubvolInum, out: &mut Printbuf)
     -> Result<(), BchError>
 {
-    __inum_to_path(t, inum.subvol as u32, inum.inum, 0, 0, false, out)
+    __inum_to_path(t, inum.subvol, inum.inum, 0, 0, false, out)
 }
 
 /// @inum's path from subvolume @stop_subvol's root: an error if the walk
 /// can't get there.
 pub fn inum_to_path_in_subvol(t: &TransAttempt<'_, '_>, inum: SubvolInum, stop_subvol: u32,
                               out: &mut Printbuf) -> Result<(), BchError> {
-    __inum_to_path(t, inum.subvol as u32, inum.inum, 0, stop_subvol, true, out)
+    __inum_to_path(t, inum.subvol, inum.inum, 0, stop_subvol, true, out)
 }
 
 /// Print the path of inode @inum as seen in @snapshot. In the caller's
@@ -840,14 +840,14 @@ pub fn inum_is_descendant(
     inum:     SubvolInum,
     ancestor: SubvolInum,
 ) -> Result<bool, BchError> {
-    let mut subvol = inum.subvol as u32;
+    let mut subvol = inum.subvol;
     let mut cur = inum.inum;
     let mut seen: Vec<(u32, u64)> = Vec::new();
 
     let mut snapshot = subvolume::get_snapshot(t, subvol)?;
 
     loop {
-        if subvol as u64 == ancestor.subvol && cur == ancestor.inum {
+        if subvol == ancestor.subvol && cur == ancestor.inum {
             return Ok(true);
         }
 

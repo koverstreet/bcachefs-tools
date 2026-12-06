@@ -175,7 +175,7 @@ pub fn lookup<'i, 'a, T: HashTable>(
     key:       &T::Key<'_>,
     flags:     BtreeIterFlags,
 ) -> Result<TableKey<'i, T>, BchError> {
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
     lookup_in_snapshot::<T>(t, iter, hash_info, inum, key, flags, snapshot)
 }
 
@@ -189,7 +189,7 @@ pub fn hole<'a, T: HashTable>(
     inum:      SubvolInum,
     key:       &T::Key<'_>,
 ) -> Result<(), BchError> {
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
     let flags = BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT;
     *iter = BtreeIter::new(t, T::BTREE.0,
                            spos(inum.inum, T::hash_key(hash_info, key), snapshot), flags);
@@ -328,7 +328,7 @@ pub fn set<'a, 't, T: HashTable>(
 ) -> Result<Bpos, BchError> {
     insert.k_mut().p.inode = inum.inum;
 
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
     set_in_snapshot::<T>(t, hash_info, inum, snapshot, insert, set_flags, update_flags)
 }
 

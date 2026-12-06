@@ -87,7 +87,7 @@ fn create_lostfound_dirent(
     inum:       u64,
     dir_offset: &mut u64,
 ) -> Result<(), BchError> {
-    let r = dirent::create_snapshot(t, root_inum.subvol as u32, snapshot, root_inode,
+    let r = dirent::create_snapshot(t, root_inum.subvol, snapshot, root_inode,
                                     OsStr::from_bytes(LOSTFOUND),
                                     DirentTarget::Inode { inum, d_type: DType::dir },
                                     dir_offset,
@@ -246,7 +246,7 @@ fn lookup_lostfound(t: &TransAttempt<'_, '_>, snapshot: u32)
     let subvol = fs.log().err_msg(subvolume::get_key(t, subvolid, false),
                                   message!("looking up subvol {subvolid} for snapshot {snapshot}"))?;
 
-    let root_inum = SubvolInum { subvol: subvolid as u64, inum: subvol.v.inode.get() };
+    let root_inum = SubvolInum { subvol: subvolid, inum: subvol.v.inode.get() };
 
     // The subvolume key's snapshot says whether the root inode is missing or
     // we're looking in the wrong place
@@ -357,7 +357,7 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
         let mut d_iter = BtreeIter::uninit(t.trans());
         let existing = str_hash::lookup_in_snapshot::<Dirents>(
             t, &mut d_iter, &lostfound_hash,
-            SubvolInum { subvol: inode.bi_parent_subvol as u64, inum: lostfound.bi_inum },
+            SubvolInum { subvol: inode.bi_parent_subvol, inum: lostfound.bi_inum },
             probe.as_os_str(), BtreeIterFlags::empty(), dirent_snapshot).found()?;
 
         match existing {

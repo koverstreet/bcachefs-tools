@@ -1615,7 +1615,7 @@ fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result
                     Err(e) if e.is_restart() => return Err(e),
                     Err(e) => { let _ = write!(out, "{}", e); }
                     Ok(sv) => inum_to_path(
-                        t, SubvolInum { subvol: subvol as u64, inum: sv.inode.get() }, out)?,
+                        t, SubvolInum { subvol: subvol, inum: sv.inode.get() }, out)?,
                 }
             }
             out.tab();

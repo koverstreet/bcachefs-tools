@@ -313,7 +313,7 @@ pub fn set_trans(
 ) -> Result<(), BchError> {
     let fs = t.fs();
 
-    subvolume::is_ro_trans(t, inum.subvol as u32)?;
+    subvolume::is_ro_trans(t, inum.subvol)?;
 
     let mut inode_iter = BtreeIter::uninit(t.trans());
     *inode = inode::peek(t, &mut inode_iter, inum, BtreeIterFlags::INTENT)?;
@@ -435,7 +435,7 @@ mod vfs {
                                       BtreeIterFlags::empty());
 
         let ret = subvolume::for_each_in_subvolume_max_in_trans(
-            &trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol as u32,
+            &trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
             BtreeIterFlags::empty(), |_, _, k| {
                 if !k.is::<Xattr>() {
                     return Ok(());

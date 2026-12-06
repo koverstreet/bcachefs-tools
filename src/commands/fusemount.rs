@@ -71,7 +71,7 @@ use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IRWXUGO};
 use bcachefs_kernel::posix::inode_opts::InodeOptChange;
 use bcachefs_kernel::posix::xattr_format::Xattr;
-use bcachefs_kernel::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
+use bcachefs_kernel::snapshots::{format::{BCACHEFS_ROOT_SUBVOL, Subvolume}, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::btree;
@@ -135,7 +135,6 @@ use fuser::{
 
 const TTL: Duration = Duration::MAX;
 
-const BCACHEFS_ROOT_SUBVOL: u64 = 1;
 const BCACHEFS_ROOT_INO: u64 = 4096;
 
 fn map_root_ino(ino: INodeNo) -> SubvolInum {
@@ -268,7 +267,7 @@ fn xattr_names(fs: &Fs, inum: SubvolInum, show_trusted: bool) -> Result<Vec<u8>,
     let trans = bcachefs_kernel::btree_trans!(fs);
     let mut iter = BtreeIter::new(&trans, Btree::xattrs, pos(inum.inum, 0), BtreeIterFlags::empty());
     let mut names = Vec::new();
-    subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol as u32,
+    subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
                                          BtreeIterFlags::empty(), |_, _, k| {
         let Some(x) = k.arm::<Xattr>() else { return Ok(()) };
         let ty = x.v().ty();
@@ -526,7 +525,7 @@ fn fuse_truncate(fs: &Fs, inum: SubvolInum, new_size: u64) -> Result<(), BchErro
         if buf[tail..].iter().any(|&b| b != 0) {
             buf[tail..].fill(0);
             let replicas = std::cmp::max(inode_opts::get_inode(fs, &bi).data_replicas as u32, 1);
-            fs.write(bi.bi_inum, block_start, inum.subvol as u32, replicas, &buf, new_size)?;
+            fs.write(bi.bi_inum, block_start, inum.subvol, replicas, &buf, new_size)?;
         }
     }
 
@@ -669,7 +668,7 @@ struct NodeRef {
 /// stale, and can never come to stand for a different inode.
 struct NodeMap {
     by_node:  HashMap<u64, NodeRef>,
-    by_inum:  HashMap<(u64, u64), u64>,
+    by_inum:  HashMap<SubvolInum, u64>,
     next_alt: u64,
     /// Root subvolume inodes at or above ALT_NODE_BASE that were given their
     /// own number: they keep it, and the alternate counter skips it.
@@ -702,12 +701,11 @@ impl NodeMap {
 
     /// A reference to @inum's node ID, counted until put().
     fn get(&mut self, inum: SubvolInum) -> u64 {
-        let key = (inum.subvol, inum.inum);
-        let node = match self.by_inum.get(&key) {
+        let node = match self.by_inum.get(&inum) {
             Some(&node) => node,
             None => {
                 let node = self.own_node(inum).unwrap_or_else(|| self.alloc_alt());
-                self.by_inum.insert(key, node);
+                self.by_inum.insert(inum, node);
                 self.by_node.insert(node, NodeRef { inum, nlookup: 0, opens: 0, deleted: false });
                 node
             }
@@ -753,7 +751,7 @@ impl NodeMap {
         if r.deleted {
             return None;
         }
-        self.by_inum.remove(&(r.inum.subvol, r.inum.inum));
+        self.by_inum.remove(&r.inum);
         Some(r.inum)
     }
 
@@ -784,13 +782,12 @@ impl NodeMap {
     /// mustn't evict it again, and the inode number is free to be reused - by
     /// an inode that mustn't be handed this node (own_node()).
     fn delete(&mut self, inum: SubvolInum) -> bool {
-        let key = (inum.subvol, inum.inum);
 
-        match self.by_inum.get(&key).and_then(|node| self.by_node.get_mut(node)) {
+        match self.by_inum.get(&inum).and_then(|node| self.by_node.get_mut(node)) {
             Some(r) if r.opens == 0 => r.deleted = true,
             _ => return false,
         }
-        self.by_inum.remove(&key);
+        self.by_inum.remove(&inum);
         true
     }
 
@@ -852,8 +849,8 @@ impl BcachefsFs {
     /// xattr changes there itself; opening for write, setattr, link and rename
     /// the kernel driver refuses in its VFS ops (open() and friends),
     /// which our handlers stand in for.
-    fn subvol_writable(&self, subvol: u64) -> Result<(), Errno> {
-        subvolume::is_ro(self.fs(), subvol as u32).map_err(|e| bch_err(&e))
+    fn subvol_writable(&self, subvol: u32) -> Result<(), Errno> {
+        subvolume::is_ro(self.fs(), subvol).map_err(|e| bch_err(&e))
     }
 
     /// forget: drop @nlookup references to @node; with the last, evict.
@@ -1010,11 +1007,11 @@ impl Filesystem for BcachefsFs {
             // subvolume.
             b"." => inode::find_by_inum(fs, dir).map(|bi| (dir, bi)),
             b".." => inode::find_by_inum(fs, dir).and_then(|dir_u| {
-                let parent = if (dir.subvol, dir.inum) == (BCACHEFS_ROOT_SUBVOL, BCACHEFS_ROOT_INO) {
+                let parent = if dir == SubvolInum::ROOT {
                     dir
                 } else {
                     SubvolInum {
-                        subvol: if dir_u.bi_parent_subvol != 0 { dir_u.bi_parent_subvol as u64 } else { dir.subvol },
+                        subvol: if dir_u.bi_parent_subvol != 0 { dir_u.bi_parent_subvol } else { dir.subvol },
                         inum:   dir_u.bi_dir,
                     }
                 };
@@ -1262,7 +1259,7 @@ impl Filesystem for BcachefsFs {
         buf[..link_bytes.len()].copy_from_slice(link_bytes);
 
         let sym_inum = SubvolInum { subvol: dir.subvol, inum: new_inode.bi_inum };
-        if let Err(e) = fs.write(new_inode.bi_inum, 0, dir.subvol as u32, 1, &buf, link_bytes.len() as u64) {
+        if let Err(e) = fs.write(new_inode.bi_inum, 0, dir.subvol, 1, &buf, link_bytes.len() as u64) {
             reply.error(bch_err(&e));
             return;
         }
@@ -1532,7 +1529,7 @@ impl Filesystem for BcachefsFs {
         // lies past it, and a write into the middle of the file would lose the
         // rest of its last block (stored as a short inline extent).
         let new_i_size = std::cmp::max(bi.bi_size, offset + size as u64);
-        if let Err(e) = fs.write(bi.bi_inum, aligned_start, inum.subvol as u32, replicas, buf, new_i_size) {
+        if let Err(e) = fs.write(bi.bi_inum, aligned_start, inum.subvol, replicas, buf, new_i_size) {
             reply.error(bch_err(&e));
             return;
         }
@@ -1595,7 +1592,7 @@ impl Filesystem for BcachefsFs {
             Err(e) => { reply.error(bch_err(&e)); return; }
         };
         fuse_touch_atime(fs, self.atime, dir, &bi);
-        let parent_inum = if dir.inum == BCACHEFS_ROOT_INO && dir.subvol == BCACHEFS_ROOT_SUBVOL {
+        let parent_inum = if dir == SubvolInum::ROOT {
             dir.inum
         } else {
             bi.bi_dir
@@ -2493,7 +2490,7 @@ mod tests {
         assert!(mount_options.contains(&MountOption::Suid));
     }
 
-    fn inum(subvol: u64, inum: u64) -> SubvolInum {
+    fn inum(subvol: u32, inum: u64) -> SubvolInum {
         SubvolInum { subvol, inum }
     }
 

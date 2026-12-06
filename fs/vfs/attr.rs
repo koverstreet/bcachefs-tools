@@ -123,7 +123,7 @@ impl InodeAttrs for InodeInfo {
         stat.blksize = block_bytes;
         stat.blocks  = v.blocks();
 
-        stat.subvol = self.inum().subvol;
+        stat.subvol = self.inum().subvol.into();
         stat.result_mask |= c::STATX_SUBVOL;
 
         if request_mask & c::STATX_DIOALIGN != 0 && v.is_reg() {
@@ -201,7 +201,7 @@ impl InodeAttrs for InodeInfo {
 
         {
             let lock = self.update_lock();
-            subvolume::is_ro(fs, self.inum().subvol as u32)?;
+            subvolume::is_ro(fs, self.inum().subvol)?;
             if s.project.is_some() {
                 lock.set_projid(fa.fsx_projid)?;
             }
@@ -218,7 +218,7 @@ impl InodeAttrs for InodeInfo {
         -> Result<(), BchError>
     {
         self.vfs().assert_locked();
-        subvolume::is_ro(self.fs(), self.inum().subvol as u32)?;
+        subvolume::is_ro(self.fs(), self.inum().subvol)?;
         idmap.setattr_prepare(dentry, attr)?;
 
         if attr.ia_valid & ATTR_SIZE != 0 {

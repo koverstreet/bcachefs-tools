@@ -264,7 +264,7 @@ fn check_dirent_to_subvol<'t>(
 
     if fs_path_parent != parent {
         let mut path = Printbuf::new();
-        namei::inum_to_path(t, SubvolInum { subvol: child as u64, inum: target_inum }, &mut path)?;
+        namei::inum_to_path(t, SubvolInum { subvol: child, inum: target_inum }, &mut path)?;
 
         if fsck_err!(t, subvol_fs_path_parent_wrong,
                      "subvol with wrong fs_path_parent, should be {parent}\n{path}\n{}",

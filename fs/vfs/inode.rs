@@ -237,7 +237,7 @@ impl InodeInfo {
         if let Some(inode) = t.fs().vfs.inode_cache.find(Some(t), inum)? {
             return Ok(inode);
         }
-        let subvol = subvolume::get(t, inum.subvol as u32, warn.is_some())?;
+        let subvol = subvolume::get(t, inum.subvol, warn.is_some())?;
         let bi = inode::find_by_inum_in_snapshot(t, inum, subvol.snapshot.get(), warn)?;
         Self::cache_insert(t, inum, &bi, &subvol)
     }
@@ -472,7 +472,7 @@ pub fn evict_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
     //
     // The scan tracks position by slot, so we can drop rcu around the dcache
     // work (held safe by our igrab ref) and resume from the next slot.
-    let ours = |inode: &InodeInfo| subvols.contains(&(inode.inum().subvol as u32));
+    let ours = |inode: &InodeInfo| subvols.contains(&(inode.inum().subvol));
 
     let mut pos = 0;
     loop {

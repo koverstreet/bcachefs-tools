@@ -762,7 +762,7 @@ fn locate<'a>(t: &TransAttempt<'a, '_>, at: Locate<'a>, range: BioRange<'_>) -> 
         Locate::Inode(inum) => {
             let mut iter = BtreeIter::new(t, Btree::extents, pos(inum.inum, range.pos().bi_sector),
                                           BtreeIterFlags::SLOTS);
-            iter.set_snapshot(get_snapshot(t, inum.subvol as u32)?);
+            iter.set_snapshot(get_snapshot(t, inum.subvol)?);
             let read_pos = iter.pos();
             let k = iter.peek_slot(t)?.expect("peek_slot() returns a key");
             return extent_of(t, read_pos, k);
@@ -1929,7 +1929,7 @@ async fn fragment_read<'r: 'h, 'h>(mut f: Fragment<'r, 'h>) -> Result<(), BchErr
         ret
     };
     // the retry's state goes in its box, before the await: not in this future
-    let inum = SubvolInum { subvol: f.kind.read().subvol.into(), inum: f.plan.read_pos.inode };
+    let inum = SubvolInum { subvol: f.kind.read().subvol, inum: f.plan.read_pos.inode };
     let retry = match f.end(ret, Locate::Inode(inum), None) {
         Ok(ret) => return ret,
         Err(retry) => retry,
@@ -2073,7 +2073,7 @@ fn read_walk<'s, 'r: 's>(fs: &'r Fs, orig: &'r Rbio, inum: SubvolInum, flags: F,
     let mut walk = Walk { range: orig.bio().range(), flags, split: false };
     let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, walk.range().pos().bi_sector),
                                   BtreeIterFlags::SLOTS);
-    let ret = for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol as u32,
+    let ret = for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
                                         BtreeIterFlags::SLOTS, |t, iter, k| {
         let step = extent_of(t, iter.pos(), k).and_then(|e| {
             let (range, step) = walk.fragment(&e);

@@ -697,7 +697,7 @@ mod vfs {
          * handle that is to just skip it here:
          */
         let Some(u) = inode::find_by_inum_nowarn_trans(t, SubvolInum {
-            subvol: master_subvol as u64,
+            subvol: master_subvol,
             inum:   k.k.p.offset,
         }).found()? else { return Ok(()) };
 

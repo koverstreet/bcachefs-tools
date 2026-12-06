@@ -406,7 +406,7 @@ impl InodeInfo {
         let flags = BtreeIterFlags::SLOTS | BtreeIterFlags::TRIM;
         let trans = crate::btree_trans!(fs);
         let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset), flags);
-        subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol as u32, flags,
+        subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol, flags,
                                              |_, _, k| {
             let nr_ptrs = u32::from(k.durability_safe(fs).nr_overwritable);
             let state = SectorState::of_key(fs, k);

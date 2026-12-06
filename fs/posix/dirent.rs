@@ -117,7 +117,7 @@ impl HashTable for Dirents {
     /// A subvolume's dirent lists only in its parent subvolume.
     fn is_visible(inum: SubvolInum, k: BkeySC<'_, dirent_format::Dirent<Validated>>) -> bool {
         match Dirent::from(k).target() {
-            DirentTarget::Subvol { parent, .. } => u64::from(parent) == inum.subvol,
+            DirentTarget::Subvol { parent, .. } => parent == inum.subvol,
             DirentTarget::Inode { .. }          => true,
         }
     }
@@ -256,7 +256,7 @@ pub fn create_snapshot(
     assert!(!matches!(target, DirentTarget::Subvol { parent, .. } if parent != subvol),
             "a subvolume's dirent listed in subvolume {subvol}, not its parent: {target:?}");
 
-    let dir_inum = SubvolInum { subvol: subvol as u64, inum: dir.bi_inum };
+    let dir_inum = SubvolInum { subvol: subvol, inum: dir.bi_inum };
     let hash_info = str_hash::hash_info_init(t.fs(), dir)?;
 
     let k = create_key(t, &hash_info, dir.bi_inum, name, None, target)?;
@@ -334,10 +334,10 @@ pub fn read_target(
     d:   Dirent<'_>,
 ) -> Result<Option<SubvolInum>, BchError> {
     match d.target() {
-        DirentTarget::Subvol { parent, .. } if u64::from(parent) != dir.subvol => Ok(None),
+        DirentTarget::Subvol { parent, .. } if parent != dir.subvol => Ok(None),
         DirentTarget::Subvol { child, .. } => {
             let s = subvolume::get(t, child, true)?;
-            Ok(Some(SubvolInum { subvol: child as u64, inum: s.inode.get() }))
+            Ok(Some(SubvolInum { subvol: child, inum: s.inode.get() }))
         }
         DirentTarget::Inode { inum, .. } => Ok(Some(SubvolInum { subvol: dir.subvol, inum })),
     }
@@ -434,8 +434,8 @@ pub fn empty_dir_snapshot(
 /// Whether directory @dir is empty, as its subvolume sees it.
 /// ENOTEMPTY_dir_not_empty if it isn't.
 pub fn empty_dir_trans(t: &TransAttempt<'_, '_>, dir: SubvolInum) -> Result<(), BchError> {
-    let snapshot = subvolume::get_snapshot(t, dir.subvol as u32)?;
-    empty_dir_snapshot(t, dir.inum, dir.subvol as u32, snapshot)
+    let snapshot = subvolume::get_snapshot(t, dir.subvol)?;
+    empty_dir_snapshot(t, dir.inum, dir.subvol, snapshot)
 }
 
 /// Where readdir's entries go, and where it resumes from: a dir_context -
@@ -499,7 +499,7 @@ pub fn readdir(
                                   BtreeIterFlags::empty());
 
     subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, pos(dir.inum, u64::MAX),
-                                                  dir.subvol as u32, BtreeIterFlags::empty(), |t, _, k| {
+                                                  dir.subvol, BtreeIterFlags::empty(), |t, _, k| {
         let Some(d) = Dirent::new(k) else { return Ok(ControlFlow::Continue(())) };
 
         let mut need_second_pass = false;
@@ -546,7 +546,7 @@ impl OldDirent {
 fn set_subvol_parent(k: &mut TransBkey<'_, '_>, dir: SubvolInum) {
     if let Some(d) = k.as_mut().arm::<dirent_format::Dirent>().map(|k| k.v_mut()) {
         if d.d_type() == DType::subvol {
-            d.set_parent_subvol(dir.subvol as u32);
+            d.set_parent_subvol(dir.subvol);
         }
     }
 }

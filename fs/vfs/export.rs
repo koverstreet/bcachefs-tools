@@ -61,13 +61,13 @@ const WITH_PARENT: u32    = c::fid_type_FILEID_BCACHEFS_WITH_PARENT;
 impl InodeInfo {
     fn fid(&self) -> Fid {
         let inum = self.inum();
-        Fid { inum: inum.inum, subvol: inum.subvol as u32, generation: self.ei_inode.bi_generation.get() }
+        Fid { inum: inum.inum, subvol: inum.subvol, generation: self.ei_inode.bi_generation.get() }
     }
 }
 
 impl Fs {
     fn nfs_get_inode(&self, fid: Fid) -> Result<InodeRef, BchError> {
-        let inode = InodeInfo::get(self, SubvolInum { subvol: fid.subvol as u64, inum: fid.inum })?;
+        let inode = InodeInfo::get(self, SubvolInum { subvol: fid.subvol, inum: fid.inum })?;
         if inode.vfs().generation() != fid.generation {
             return Err(Errcode::ESTALE_nfs_get_inode_generation.into());
         }
@@ -89,7 +89,7 @@ impl ExportOps for Fs {
         let (dir_inum, inum) = (dir.inum(), child.inode().inum());
         let trans = crate::btree_trans!(self);
         trans.lockrestart_do(|t| {
-            let snapshot = subvolume::get_snapshot(t, dir_inum.subvol as u32)?;
+            let snapshot = subvolume::get_snapshot(t, dir_inum.subvol)?;
             let bi = inode::find_by_inum_trans(t, inum, crate::here!())?;
 
             if bi.bi_dir == dir_inum.inum {
@@ -129,7 +129,7 @@ impl ExportOps for Fs {
         let inode = child.inode();
         let parent_subvol = inode.ei_inode.bi_parent_subvol.get();
         let parent = SubvolInum {
-            subvol: if parent_subvol != 0 { parent_subvol as u64 } else { inode.inum().subvol },
+            subvol: if parent_subvol != 0 { parent_subvol } else { inode.inum().subvol },
             inum:   inode.ei_inode.bi_dir.get(),
         };
         Dentry::obtain_alias(InodeInfo::get(self, parent))

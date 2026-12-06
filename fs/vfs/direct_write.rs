@@ -92,7 +92,7 @@ fn check_range_allocated(fs: &Fs, inum: SubvolInum, mut offset: u64, size: u64,
     let mut allocated = true;
 
     let ret = trans.lockrestart_do(|t| {
-        let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+        let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
 
         let mut iter = BtreeIter::new(t, Btree::extents, spos(inum.inum, offset, snapshot),
                                       BtreeIterFlags::SLOTS | BtreeIterFlags::TRIM);
@@ -256,7 +256,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
         op.target      = op.opts.foreground_target;
         op.write_point = write_point;
         op.bits.set_nr_replicas(op.opts.data_replicas);
-        op.subvol      = inode.inum().subvol as u32;
+        op.subvol      = inode.inum().subvol;
         op.pos         = pos(inode.inum().inum, d.pos >> 9);
 
         if d.flush {

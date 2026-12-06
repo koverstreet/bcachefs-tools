@@ -117,7 +117,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
             let mut buf = Printbuf::new();
             let pos = iter.pos();
             let _ = t.trans().lockrestart_do(|t| {
-                crate::init::error::inum_offset_err_msg(t, &mut buf, inum.subvol as u32, pos)
+                crate::init::error::inum_offset_err_msg(t, &mut buf, inum.subvol, pos)
             });
             write!(buf, "fallocate error: {e}");
             ratelimit!(fs.log()).err(message!("{}", buf.as_str()));
@@ -169,7 +169,7 @@ pub fn fpunch_one<'t>(
     let end_pos = pos(inum.inum, end);
     let res = DiskReservation::new(t.fs());
 
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
     iter.set_snapshot(snapshot);
 
     // Trimmed through a copy, @iter's flags being the caller's; @iter is
@@ -247,7 +247,7 @@ fn __resume_truncate(
     i_sectors_delta: Option<&mut i64>,
 ) -> Result<(), BchError> {
     let fs = trans.fs();
-    let inum = SubvolInum { subvol: op.v.subvol.get() as u64, inum: op.v.inum.get() };
+    let inum = SubvolInum { subvol: op.v.subvol.get(), inum: op.v.inum.get() };
     let new_i_size = op.v.new_i_size.get();
     let warn_errors = i_sectors_delta.is_some();
 
@@ -280,7 +280,7 @@ pub fn truncate(fs: &Fs, inum: SubvolInum, new_i_size: u64, i_sectors_delta: &mu
     -> Result<(), BchError>
 {
     let mut op = BkeyI::<LoggedOpTruncate>::new();
-    op.v.subvol     = (inum.subvol as u32).into();
+    op.v.subvol     = (inum.subvol).into();
     op.v.inum       = inum.inum.into();
     op.v.new_i_size = new_i_size.into();
 
@@ -398,7 +398,7 @@ fn __resume_finsert(
     use crate::posix::logged_ops_format::LoggedOpFinsertState as S;
 
     let fs = trans.fs();
-    let inum = SubvolInum { subvol: op.v.subvol.get() as u64, inum: op.v.inum.get() };
+    let inum = SubvolInum { subvol: op.v.subvol.get(), inum: op.v.inum.get() };
     let dst_offset = op.v.dst_offset.get();
     let src_offset = op.v.src_offset.get();
     let shift = dst_offset.wrapping_sub(src_offset) as i64;
@@ -412,7 +412,7 @@ fn __resume_finsert(
      * check for missing subvolume before fpunch, as in resume we don't want
      * it to be a fatal error
      */
-    trans.lockrestart_do(|t| subvolume::__get_snapshot(t, inum.subvol as u32, warn_errors))?;
+    trans.lockrestart_do(|t| subvolume::__get_snapshot(t, inum.subvol, warn_errors))?;
 
     let ret = (|| {
         let mut iter = BtreeIter::new(trans, Btree::extents, pos(inum.inum, 0), BtreeIterFlags::INTENT);
@@ -442,7 +442,7 @@ fn __resume_finsert(
         loop {
             let done = trans.lockrestart_do(|t| -> Result<bool, BchError> {
                 let disk_res = DiskReservation::new(fs);
-                let snapshot = subvolume::__get_snapshot(t, inum.subvol as u32, warn_errors)?;
+                let snapshot = subvolume::__get_snapshot(t, inum.subvol, warn_errors)?;
 
                 iter.set_snapshot(snapshot);
                 iter.set_pos(spos(inum.inum, shift_pos, snapshot));
@@ -554,7 +554,7 @@ pub fn fcollapse_finsert(
     let shift = if insert { len as i64 } else { (len as i64).wrapping_neg() };
 
     let mut op = BkeyI::<LoggedOpFinsert>::new();
-    op.v.subvol     = (inum.subvol as u32).into();
+    op.v.subvol     = (inum.subvol).into();
     op.v.inum       = inum.inum.into();
     op.v.dst_offset = offset.wrapping_add_signed(shift).into();
     op.v.src_offset = offset.into();

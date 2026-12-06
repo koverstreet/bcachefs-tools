@@ -52,14 +52,13 @@ use cstruct_macros::MaybeZeroable;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, MaybeZeroable)]
 pub struct SubvolInum {
-    /* we can't have padding in this struct: */
-    pub subvol: u64,
+    pub subvol: u32,
     pub inum: u64,
 }
 
 impl SubvolInum {
     /// The root directory, in the root subvolume.
-    pub const ROOT: Self = Self { subvol: BCACHEFS_ROOT_SUBVOL as u64, inum: BCACHEFS_ROOT_INO as u64 };
+    pub const ROOT: Self = Self { subvol: BCACHEFS_ROOT_SUBVOL, inum: BCACHEFS_ROOT_INO as u64 };
 }
 
 /// Whether subvolume key @k is long enough to have @field.
@@ -537,7 +536,7 @@ fn check_subvol<'a, 't>(
         }
     }
 
-    let root = SubvolInum { subvol: id, inum: s.v().inode.get() };
+    let root = SubvolInum { subvol: id as u32, inum: s.v().inode.get() };
     match inode::peek(t, &mut BtreeIter::uninit(t.trans()), root, BtreeIterFlags::empty()) {
         Ok(mut inode) => {
             if fsck_err_on!(t, inode.bi_subvol as u64 != id, subvol_root_wrong_bi_subvol,

@@ -229,7 +229,7 @@ pub fn delete(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<(), 
 /// one does - snapshots keep their view, and the whiteout hides inherited
 /// damage from this view and its descendants. A clean file's is nothing.
 pub fn clear(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<(), BchError> {
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
 
     let mut iter = BtreeIter::new(t, Btree::damage, spos(0, inum.inum, snapshot), BtreeIterFlags::INTENT);
     if !iter.peek_slot(t)?.is_some_and(|k| k.is::<Damage>()) {

@@ -155,7 +155,7 @@ async fn writepage_task<'h>(io: &'h mut Io, write_ref: WriteRef) {
     op.target      = io.opts.foreground_target;
     op.bits.set_nr_replicas(io.nr_replicas as u8);
     op.write_point = io.write_point;
-    op.subvol      = inode.inum().subvol as u32;
+    op.subvol      = inode.inum().subvol;
     op.pos         = pos(inode.inum().inum, io.wbio.raw().bi_iter.bi_sector);
     op.new_i_size  = io.new_i_size;
 

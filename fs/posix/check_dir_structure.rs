@@ -115,7 +115,7 @@ fn check_subvol_path(t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchE
                                          BtreeIterFlags::empty());
 
     let start = SubvolInum {
-        subvol: k.k.p.offset,
+        subvol: k.k.p.offset as u32,
         inum:   start_sv.inode.get(),
     };
 
@@ -133,7 +133,7 @@ fn check_subvol_path(t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchE
 
         subvol_path.push(s.k.p.offset as u32)?;
 
-        let root = SubvolInum { subvol: s.k.p.offset, inum: sv.inode.get() };
+        let root = SubvolInum { subvol: s.k.p.offset as u32, inum: sv.inode.get() };
 
         inode::find_by_inum_trans(t, root, here!()).as_ref()?; // not ?: rust-lang/rust#42047
 

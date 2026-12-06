@@ -229,7 +229,7 @@ impl Drop for Held<'_> {
 
 /// @inum as by_inum has it: its inode number, held by its subvolume.
 fn holder(inum: SubvolInum) -> (u64, u32) {
-    (inum.inum, inum.subvol as u32)
+    (inum.inum, inum.subvol)
 }
 
 /// Whether the inode at @pos, or a version of it in a descendant snapshot, is

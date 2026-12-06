@@ -97,7 +97,7 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
     -> Result<isize, BchError>
 {
     let fs = inode.fs();
-    let subvol = inode.inum().subvol as u32;
+    let subvol = inode.inum().subvol;
 
     match cmd {
         <FS_IOC_GETVERSION as Ioctl>::OPCODE =>
@@ -516,7 +516,7 @@ fn subvol_accessible(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>,
      */
     let mut dirs: Vec<InodeRef> = Vec::new();
     while dir != 0 {
-        let i = InodeInfo::get_trans(t, SubvolInum { subvol: parent_sv.into(), inum: dir })?;
+        let i = InodeInfo::get_trans(t, SubvolInum { subvol: parent_sv, inum: dir })?;
         let (subvol, _, next) = up(&i);
         dirs.push(i)?;
         if subvol == parent {

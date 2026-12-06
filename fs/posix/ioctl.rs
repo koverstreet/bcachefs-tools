@@ -126,7 +126,7 @@ pub fn get_damage(fs: &Fs, inum: SubvolInum, user: UserVstruct<IoctlGetDamage>)
     let errors = {
         let trans = btree_trans!(fs);
         trans.lockrestart_do(|t| {
-            let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+            let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
             damage::accumulate(t, inum.inum, snapshot)
         })?
     };
@@ -166,7 +166,7 @@ fn readdir_filter(t: &TransAttempt<'_, '_>, flags: ReaddirFlags, dir: SubvolInum
     } else if filter == ReaddirFlags::DAMAGED {
         // a subvolume's root is in its own snapshot
         let snapshot = if target.subvol != dir.subvol {
-            subvolume::get_snapshot(t, target.subvol as u32)?
+            subvolume::get_snapshot(t, target.subvol)?
         } else {
             view
         };
@@ -182,13 +182,13 @@ fn readdir_plain(fs: &Fs, dir: SubvolInum, flags: ReaddirFlags, out: &mut Entrie
     -> Result<u64, BchError>
 {
     let trans = btree_trans!(fs);
-    let view = trans.lockrestart_do(|t| subvolume::get_snapshot(t, dir.subvol as u32))?;
+    let view = trans.lockrestart_do(|t| subvolume::get_snapshot(t, dir.subvol))?;
 
     let mut cursor = pos;
     let mut iter = BtreeIter::new(&trans, Btree::dirents, bkey::pos(dir.inum, pos),
                                   BtreeIterFlags::empty());
     subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, bkey::pos(dir.inum, u64::MAX),
-                                                  dir.subvol as u32, BtreeIterFlags::empty(), |t, _, k| {
+                                                  dir.subvol, BtreeIterFlags::empty(), |t, _, k| {
         let Some(d) = Dirent::new(k) else { return Ok(ControlFlow::Continue(())) };
         let Some(target) = dirent::read_target(t, dir, d)? else { return Ok(ControlFlow::Continue(())) };
         let next = k.k.p.offset + 1;
@@ -264,7 +264,7 @@ where
         let trans = btree_trans!(fs);
         let view = trans.lockrestart_do(|t| {
             self.dir_path.reset();
-            let view = subvolume::get_snapshot(t, self.dir.subvol as u32)?;
+            let view = subvolume::get_snapshot(t, self.dir.subvol)?;
             namei::inum_to_path(t, self.dir, &mut self.dir_path)?;
             Ok(view)
         })?;
@@ -316,7 +316,7 @@ where
 
             if let Some(s) = subvolume::val(k) {
                 if s.state_decoded() == Some(SubvolumeState::live) {
-                    let n = SubvolInum { subvol, inum: s.inode.get() };
+                    let n = SubvolInum { subvol: subvol as u32, inum: s.inode.get() };
                     if let Emitted::Full = self.emit(t, n, DType::subvol)? {
                         return Ok(ControlFlow::Break(()));
                     }
@@ -654,7 +654,7 @@ pub fn reflink_p_set_may_update_opts(fs: &Fs, inum: SubvolInum) -> Result<(), Bc
     let flags = BtreeIterFlags::INTENT | BtreeIterFlags::TRIM;
     let mut iter = BtreeIter::new(&trans, Btree::extents, bkey::pos(inum.inum, 0), flags);
     subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, bkey::pos(inum.inum, u64::MAX),
-                                                  inum.subvol as u32, flags, |t, iter, k| {
+                                                  inum.subvol, flags, |t, iter, k| {
         res.put();
         let Some(p) = k.arm::<ReflinkP>() else { return Ok(()) };
         if p.v().may_update_options() {
@@ -680,7 +680,7 @@ pub fn reflink_p_propagate_opts(fs: &Fs, inum: SubvolInum) -> Result<(), BchErro
     let flags = BtreeIterFlags::TRIM;
     let mut iter = BtreeIter::new(&trans, Btree::extents, bkey::pos(inum.inum, 0), flags);
     subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, bkey::pos(inum.inum, u64::MAX),
-                                                  inum.subvol as u32, flags, |t, _, k| {
+                                                  inum.subvol, flags, |t, _, k| {
         let Some(p) = k.arm::<ReflinkP>() else { return Ok(()) };
         if !p.v().may_update_options() {
             return if capable(Capability::SysAdmin) {
@@ -750,7 +750,7 @@ pub fn unpoison(fs: &Fs, inum: SubvolInum, owner: impl FnOnce() -> bool, arg: Io
     let trans = btree_trans!(fs);
     let res = DiskReservation::new(fs);
     let mut iter = BtreeIter::new(&trans, Btree::extents, start, BtreeIterFlags::INTENT);
-    subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, end, inum.subvol as u32,
+    subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, end, inum.subvol,
                                                   BtreeIterFlags::INTENT, |t, iter, k| {
         res.put();
         match k.arm::<ReflinkP>() {

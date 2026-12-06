@@ -41,9 +41,6 @@ use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::os::{kernel::PAGE_SIZE, bio::io_buf};
 use bcachefs_kernel::util::alloc::{AlignedBox, Flags};
 
-const BCACHEFS_ROOT_INO: u64 = 4096;
-const BCACHEFS_ROOT_SUBVOL: u64 = 1;
-
 /// DT_* constants (from dirent.h)
 const DT_DIR: u8  = 4;
 const DT_REG: u8  = 8;
@@ -122,20 +119,8 @@ impl CopyFsState {
     }
 }
 
-fn root_subvol_inum() -> subvolume::SubvolInum {
-    subvolume::SubvolInum { subvol: BCACHEFS_ROOT_SUBVOL, inum: BCACHEFS_ROOT_INO }
-}
-
 fn subvol_inum(inum: u64) -> subvolume::SubvolInum {
-    subvolume::SubvolInum { subvol: 1, inum }
-}
-
-fn subvol_inum_eq(a: subvolume::SubvolInum, b: subvolume::SubvolInum) -> bool {
-    a.subvol == b.subvol && a.inum == b.inum
-}
-
-fn zeroed_subvol_inum() -> subvolume::SubvolInum {
-    subvolume::SubvolInum { subvol: 0, inum: 0 }
+    subvolume::SubvolInum { subvol: subvolume::SubvolInum::ROOT.subvol, inum }
 }
 
 fn unlink_and_rm(
@@ -155,7 +140,7 @@ fn unlink_and_rm(
                 t,
                 dir_inum,
                 dir,
-                zeroed_subvol_inum(),
+                subvolume::SubvolInum::default(),
                 &mut child,
                 child_name,
                 false,
@@ -192,7 +177,7 @@ fn create_or_update_link(
         }
         Err(e) => return Err(e),
         Ok(old_inum) => {
-            if subvol_inum_eq(inum, old_inum) {
+            if inum == old_inum {
                 return Ok(());
             }
             unlink_and_rm(fs, dir_inum, dir, name)?;
@@ -263,7 +248,7 @@ fn create_or_update_file(
                     rdev,
                     None,
                     None,
-                    zeroed_subvol_inum(),
+                    subvolume::SubvolInum::default(),
                     namei::CreateFlags::empty(),
                 )
             },
@@ -850,7 +835,7 @@ fn delete_non_matching_dirents(
             && dirent_cmp_key(&src_dirents[src_idx]) == dirent_cmp_key_de(dst_d);
 
         if !matches {
-            if subvol_inum_eq(dst_dir_inum, root_subvol_inum())
+            if dst_dir_inum == subvolume::SubvolInum::ROOT
                 && dst_d.name.to_bytes() == b"lost+found"
             {
                 continue;
@@ -1074,7 +1059,7 @@ pub fn copy_fs(
         rustix::fs::syncfs(src_fd)?;
     }
 
-    let mut root_inode = inode::find_by_inum(fs, root_subvol_inum())?;
+    let mut root_inode = inode::find_by_inum(fs, subvolume::SubvolInum::ROOT)?;
 
     rustix::process::fchdir(src_fd)?;
 

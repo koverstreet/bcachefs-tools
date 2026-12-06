@@ -263,7 +263,7 @@ fn read_extent(t: &TransAttempt<'_, '_>, w: &PagecacheRead<'_>, iter: &mut Reada
     }
 
     let to = iter.bio_end(end);
-    let (subvol, nr_vecs) = (w.inode.inum().subvol as u32, iter.nr_parts(to) as u16);
+    let (subvol, nr_vecs) = (w.inode.inum().subvol, iter.nr_parts(to) as u16);
     /* not waited for with btree locks held: its pool's wait is for an extent's read in flight */
     let mut slot = t.allocate_dropping_locks_norelock(|| {
         TaskSlot::exclusive_bio_in(&*READS, &READ_BVECS, nr_vecs, c::req_op_REQ_OP_READ,
@@ -301,7 +301,7 @@ fn read_pagecache(w: &PagecacheRead<'_>, iter: &mut ReadaheadIter) -> Result<(),
     let inum = w.inode.inum();
     let trans = btree_trans!(w.fs);
     let mut btree_iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, iter.pos), BtreeIterFlags::SLOTS);
-    let ret = for_each_in_subvolume_max(&trans, &mut btree_iter, pos(inum.inum, u64::MAX), inum.subvol as u32,
+    let ret = for_each_in_subvolume_max(&trans, &mut btree_iter, pos(inum.inum, u64::MAX), inum.subvol,
                                         BtreeIterFlags::SLOTS, |t, btree_iter, k| {
         match read_extent(t, w, iter, btree_iter.pos(), k) {
             /* everything asked for is issued; the rest isn't worth a retry */
@@ -318,7 +318,7 @@ fn read_pagecache(w: &PagecacheRead<'_>, iter: &mut ReadaheadIter) -> Result<(),
     if let Err(e) = ret {
         let mut m = ratelimit!(w.fs.log()).msg();
         write!(m, "data read error at ");
-        inum_offset_err_msg_trans(&trans, &mut m, inum.subvol as u32, pos(inum.inum, iter.pos));
+        inum_offset_err_msg_trans(&trans, &mut m, inum.subvol, pos(inum.inum, iter.pos));
         write!(m, ": data read error: {e}");
     }
     ret

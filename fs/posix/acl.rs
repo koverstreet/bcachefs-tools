@@ -310,7 +310,7 @@ mod vfs {
         trans.lockrestart_do(|t| {
             let mut acl = acl.map(PosixAcl::borrowed);
 
-            subvolume::is_ro_trans(t, inum.subvol as u32)?;
+            subvolume::is_ro_trans(t, inum.subvol)?;
 
             let mut inode_iter = BtreeIter::uninit(t.trans());
             let mut inode = inode::peek(t, &mut inode_iter, inum, BtreeIterFlags::INTENT)?;

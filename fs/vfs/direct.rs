@@ -138,7 +138,7 @@ async fn read_splits<P: UserPage>(fs: &Fs, rbio: &Rbio, iter: &mut CallersIter, 
         let (opts, err_report) = (rbio.opts, rbio.err_report.clone());
         let nr_vecs = iter.get().bio_pages();
         let mut split = TaskSlot::exclusive_bio_in(&*SPLITS, &SPLIT_BVECS, nr_vecs, c::req_op_REQ_OP_READ,
-            |b| pin_init!(DioRead::<P> { rbio <- Rbio::new(opts, inum.subvol as u32, err_report, b.init()) }? BchError))
+            |b| pin_init!(DioRead::<P> { rbio <- Rbio::new(opts, inum.subvol, err_report, b.init()) }? BchError))
             .expect("a split's box: its pool waits for an element");
         let pages = split.home().get_mut().rbio.bio.get_mut();
         set_up(pages, iter.get(), &mut offset, should_dirty).map(|()| split)
@@ -222,7 +222,7 @@ fn read_of<'k, P: UserPage>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIte
     let flags = F::retry_if_stale | F::may_promote | F::user_mapped | flags;
     let err_report = err_report.map(ReadErrReport::get);
     let dio = TaskSlot::exclusive_bio_in(&*DIOS, &DIO_BVECS, iter.bio_pages(), c::req_op_REQ_OP_READ,
-        |b| pin_init!(DioRead::<P> { rbio <- Rbio::new(opts, inum.subvol as u32, err_report, b.init()) }? BchError))
+        |b| pin_init!(DioRead::<P> { rbio <- Rbio::new(opts, inum.subvol, err_report, b.init()) }? BchError))
         .expect("a dio's box: its pool waits for an element");
 
     let callers = unsafe { CallersIter::new(&mut iter) };

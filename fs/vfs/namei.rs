@@ -106,7 +106,7 @@ impl InodeInfo {
             }
 
             let inum = SubvolInum {
-                subvol: if inode_u.bi_subvol != 0 { inode_u.bi_subvol.into() } else { self.inum().subvol },
+                subvol: if inode_u.bi_subvol != 0 { inode_u.bi_subvol } else { self.inum().subvol },
                 inum:   inode_u.bi_inum,
             };
 
@@ -180,7 +180,7 @@ impl InodeInfo {
             // past which no restart can be taken
             let mut subvol = Subvolume::default();
             let ret = (|| {
-                subvol = subvolume::get(t, inum.subvol as u32, true)?;
+                subvol = subvolume::get(t, inum.subvol, true)?;
                 let mut bi = inode::find_by_inum_snapshot(t, inum.inum, subvol.snapshot.get(),
                                                           BtreeIterFlags::CACHED)?;
                 namei::check_dirent_target(t, iter, d, &mut bi, false)?;
@@ -322,8 +322,8 @@ impl InodeOps for DirOps {
         inode.vfs().assert_locked();
 
         let fs = dir.fs();
-        subvolume::is_ro(fs, dir.inum().subvol as u32)?;
-        subvolume::is_ro(fs, inode.inum().subvol as u32)?;
+        subvolume::is_ro(fs, dir.inum().subvol)?;
+        subvolume::is_ro(fs, inode.inum().subvol)?;
         inode.link(dir, dentry.name())?;
         dentry.instantiate(ARef::from(inode));
         Ok(())
@@ -397,8 +397,8 @@ impl InodeOps for DirOps {
             let trans = crate::btree_trans!(fs);
 
             trans.lockrestart_do(|t| {
-                subvolume::is_ro_trans(t, src_dir.inum().subvol as u32)?;
-                subvolume::is_ro_trans(t, dst_dir.inum().subvol as u32)?;
+                subvolume::is_ro_trans(t, src_dir.inum().subvol)?;
+                subvolume::is_ro_trans(t, dst_dir.inum().subvol)?;
                 Ok(())
             })?;
 

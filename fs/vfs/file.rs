@@ -191,7 +191,7 @@ impl InodeFileOps for InodeInfo {
     fn check_open(f: Opening<'_, InodeFile>) -> Result<(), BchError> {
         let inode = f.file().inode();
         if f.file().flags() & (c::O_WRONLY | c::O_RDWR) != 0 {
-            subvolume::is_ro(inode.fs(), inode.inum().subvol as u32)?;
+            subvolume::is_ro(inode.fs(), inode.inum().subvol)?;
         }
         f.set_can_odirect();
         Ok(f.generic_open()?)

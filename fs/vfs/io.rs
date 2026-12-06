@@ -195,7 +195,7 @@ impl InodeInfo {
                  * folio
                  */
                 let sector = index << PAGE_SECTORS_SHIFT;
-                if !range_has_data(fs, inum.subvol as u32, pos(inum.inum, sector),
+                if !range_has_data(fs, inum.subvol, pos(inum.inum, sector),
                                    pos(inum.inum, sector + PAGE_SECTORS))? {
                     return Ok(false);
                 }
@@ -506,7 +506,7 @@ impl InodeInfo {
                 let mut i_sectors_delta = 0;
                 let mut quota_res = self.quota_reservation();
 
-                let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+                let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
                 iter.set_snapshot(snapshot);
 
                 let Some(k) = iter.peek_slot_max(t, end_pos)? else { return Ok(true) };
@@ -673,7 +673,7 @@ fn seek_data(inode: &InodeInfo, file: &File, offset: u64) -> Result<u64, BchErro
     let trans = crate::btree_trans!(inode.fs());
     let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset >> 9), BtreeIterFlags::TRIM);
     subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX),
-                                                  inum.subvol as u32, BtreeIterFlags::TRIM, |_, _, k| {
+                                                  inum.subvol, BtreeIterFlags::TRIM, |_, _, k| {
         if k.is::<Data>() {
             next_data = offset.max(k.k.start_offset() << 9);
             Ok(ControlFlow::Break(()))
@@ -708,7 +708,7 @@ fn seek_hole(inode: &InodeInfo, file: &File, mut offset: u64) -> Result<u64, Bch
     let trans = crate::btree_trans!(inode.fs());
     let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset >> 9), flags);
     subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX),
-                                                  inum.subvol as u32, flags, |t, _, k| {
+                                                  inum.subvol, flags, |t, _, k| {
         if !k.is::<Data>() {
             let start_offset = offset.max(k.k.start_offset() << 9);
             let end_offset = MAX_FILE_SIZE;
@@ -758,7 +758,7 @@ fn quota_reserve_range(inode: &InodeInfo, res: &mut QuotaReservation<'_>, start:
     let trans = crate::btree_trans!(inode.fs());
     let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, start), BtreeIterFlags::TRIM);
     subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, end),
-                                                  inum.subvol as u32, BtreeIterFlags::TRIM, |_, _, k| {
+                                                  inum.subvol, BtreeIterFlags::TRIM, |_, _, k| {
         if k.is::<Allocation>() {
             assert!(u64::from(k.k.size) <= sectors,
                     "quota_reserve_range: {} sectors left of {start}..{end}, at {}", sectors, k.k);
@@ -794,7 +794,7 @@ pub(super) fn remap_file_range(src: &InodeInfo, file_src: &File, pos_src: i64, f
      * writing, but that doesn't cover dedupe: may_dedupe_file() admits a
      * destination opened read-only, for its owner or CAP_SYS_ADMIN.
      */
-    subvolume::is_ro(fs, dst.inum().subvol as u32)?;
+    subvolume::is_ro(fs, dst.inum().subvol)?;
 
     let _i_rwsems = VfsInode::lock_two_nondirectories(src.vfs(), dst.vfs());
     let _pagecache_block = InodeInfo::pagecache_block_all([src, dst]);

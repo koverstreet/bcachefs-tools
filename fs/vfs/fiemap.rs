@@ -147,7 +147,7 @@ fn next_mapping(t: &TransAttempt<'_, '_>, inode: &InodeInfo, start: u64, end: u6
 {
     let fs = t.fs();
     let inum = inode.inum();
-    let snapshot = subvolume::get_snapshot(t, inum.subvol as u32)?;
+    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
 
     let mut iter = BtreeIter::new(t, Btree::extents, spos(inum.inum, start, snapshot),
                                   BtreeIterFlags::TRIM);
