@@ -51,7 +51,7 @@ use bcachefs_shim as kernel;
 use core::ptr::NonNull;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release}};
-use crate::c;
+use crate::os::kernel::NSEC_PER_SEC;
 use crate::data_structures::cuckoo::{Cuckoo, CuckooHasher, CuckooItem, CuckooMultimap, Entry,
     Faults, Registration};
 use crate::debug::tests::TestRet;
@@ -451,7 +451,7 @@ fn round<I: TestItem, S: CuckooHasher, const W: usize>(table: &str, name: &str, 
     let writers_left = AtomicU32::new(WRITERS as u32);
     let (checked, raced, ops) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let start = local_clock();
-    let end = start + secs * c::NSEC_PER_SEC as u64;
+    let end = start + secs * NSEC_PER_SEC;
 
     let ret = par::scope::<BchError, _>(Backend::Kthreads, &TASKS, |s| {
         for i in 0..readers {
@@ -612,7 +612,7 @@ fn shared<I: TestItem, S: CuckooHasher, const W: usize>(table: &str, name: &str,
     let writers_left = AtomicU32::new(WRITERS as u32);
     let (passes, checked) = (AtomicU64::new(0), AtomicU64::new(0));
     let start = local_clock();
-    let end = start + secs * c::NSEC_PER_SEC as u64;
+    let end = start + secs * NSEC_PER_SEC;
 
     let ret = par::scope::<BchError, _>(Backend::Kthreads, &TASKS, |s| {
         // Within a pass - between two meets - a key found is found as the same
@@ -730,7 +730,7 @@ fn multimap(secs: u64) -> TestRet {
     pin_init::stack_pin_init!(let fails: Failures = new_lock!(None, pin_init::Zeroable::zeroed()));
     let fails: &Failures = &fails;
     let ops = &AtomicU64::new(0);
-    let end = local_clock() + secs * c::NSEC_PER_SEC as u64;
+    let end = local_clock() + secs * NSEC_PER_SEC;
 
     let ret = par::scope::<BchError, _>(Backend::Kthreads, &TASKS, |s| {
         for w in 0..WRITERS as u32 {

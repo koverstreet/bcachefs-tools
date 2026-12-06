@@ -20,7 +20,7 @@ use bcachefs_shim as kernel;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use crate::c;
+use crate::os::kernel::NSEC_PER_SEC;
 use crate::debug::tests::TestRet;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
@@ -36,7 +36,7 @@ fn failed(what: core::fmt::Arguments<'_>) -> TestRet {
 
 /// Waits up to @secs for @cond, a grace period to end: whether it did.
 fn wait_for(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
-    let end = local_clock() + secs * c::NSEC_PER_SEC as u64;
+    let end = local_clock() + secs * NSEC_PER_SEC;
     while !cond() {
         if local_clock() > end {
             return false;
@@ -277,7 +277,7 @@ impl<'a> Torture<'a> {
 }
 
 fn torture(secs: u64) -> TestRet {
-    let end = local_clock() + secs * c::NSEC_PER_SEC as u64;
+    let end = local_clock() + secs * NSEC_PER_SEC;
 
     stack_try_pin_init!(let a =? new_srcu!("test_srcu_torture.a"));
     stack_try_pin_init!(let b =? new_srcu!("test_srcu_torture.b"));

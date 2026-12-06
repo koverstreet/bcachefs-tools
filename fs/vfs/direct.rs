@@ -13,6 +13,7 @@
 use crate::os::kiocb::{Kiocb, Owed, Taken};
 use super::file::InodeFile;
 use crate::c;
+use crate::os::kernel::SECTOR_SIZE;
 use crate::data::{extents::ReadFlags, read::{self, ReadErrRef, ReadErrReport, Rbio}};
 use crate::opts::InodeOpts;
 use crate::snapshots::subvolume::SubvolInum;
@@ -204,7 +205,7 @@ fn read_of<'k, P: UserPage>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIte
     let opts = inode.io_opts();
 
     /* bios must be 512 byte aligned: */
-    if (offset | iter.count() as u64) & (c::SECTOR_SIZE as u64 - 1) != 0 {
+    if (offset | iter.count() as u64) & (SECTOR_SIZE - 1) != 0 {
         return Err(fs.err(Errcode::EINVAL_unaligned_io));
     }
 

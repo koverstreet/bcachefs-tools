@@ -18,6 +18,7 @@
 
 use crate::btree::{bkey::{pos, spos}, iter::{BtreeIter, BtreeIterFlags}};
 use crate::c;
+use crate::os::kernel::NAME_MAX;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::posix::{dirent::{self, Dirent}, inode, namei::subvol_inum_eq};
 use crate::errcode::{Errcode, BchError};
@@ -34,7 +35,7 @@ use crate::format::Btree;
 /// @d's name, as get_name returns it: cut at NAME_MAX.
 fn copy_name(out: &mut NameBuf, d: Dirent<'_>) {
     let name = d.name().as_bytes();
-    let len = name.len().min(c::NAME_MAX as usize);
+    let len = name.len().min(NAME_MAX);
     out[..len].copy_from_slice(&name[..len]);
     out[len] = 0;
 }

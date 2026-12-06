@@ -62,6 +62,11 @@ pub mod zlib {
     use core::mem::MaybeUninit;
 
     pub const DEF_MEM_LEVEL: i32 = c::DEF_MEM_LEVEL as i32;
+    pub const MAX_WBITS: i32 = c::MAX_WBITS as i32;
+    pub const DEFAULT_COMPRESSION: i32 = c::Z_DEFAULT_COMPRESSION as i32;
+    pub const BEST_SPEED: i32 = c::Z_BEST_SPEED as i32;
+    pub const BEST_COMPRESSION: i32 = c::Z_BEST_COMPRESSION as i32;
+    pub const DEFAULT_STRATEGY: i32 = c::Z_DEFAULT_STRATEGY as i32;
 
     pub fn deflate_workspace_size(window_bits: i32, mem_level: i32) -> usize {
         unsafe { c::zlib_deflate_workspacesize(window_bits, mem_level) as usize }

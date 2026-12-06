@@ -20,6 +20,8 @@
 //! fails.
 
 use crate::c;
+#[cfg(kernel)]
+use crate::os::kernel::KSYM_SYMBOL_LEN;
 use crate::os::sched;
 use crate::prt;
 use crate::util::alloc::{AllocError, Vec};
@@ -72,7 +74,7 @@ pub fn prt_symbol(out: &mut Printbuf, addr: usize) {
     // It writes KSYM_SYMBOL_LEN at most, its nul included, and
     // symbol_offset_inc() a byte more.
     let written = unsafe {
-        out.write_in_place(c::KSYM_SYMBOL_LEN as usize, |buf| {
+        out.write_in_place(KSYM_SYMBOL_LEN, |buf| {
             let len = c::sprint_symbol(buf.cast(), addr.wrapping_sub(1) as _) as usize;
             symbol_offset_inc(core::slice::from_raw_parts_mut(buf, len + 1), len)
         })
@@ -91,7 +93,7 @@ pub fn prt_fn_name(out: &mut Printbuf, f: usize) {
     let start = out.as_bytes().len();
 
     let written = unsafe {
-        out.write_in_place(c::KSYM_SYMBOL_LEN as usize, |buf| {
+        out.write_in_place(KSYM_SYMBOL_LEN, |buf| {
             c::sprint_symbol_no_offset(buf.cast(), f as _) as usize
         })
     };

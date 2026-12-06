@@ -11,6 +11,15 @@ pub use kernel::sync::SetOnce;
 pub const PAGE_SIZE: usize = kernel::page::PAGE_SIZE;
 pub const MAX_FILE_SIZE: u64 = c::MAX_LFS_FILESIZE as u64;
 
+/// A path's longest, its NUL included.
+pub const PATH_MAX: usize = c::PATH_MAX as usize;
+/// A name's longest, one component of a path.
+pub const NAME_MAX: usize = c::NAME_MAX as usize;
+/// A filesystem label's longest, through FS_IOC_GETFSLABEL/SETFSLABEL.
+pub const FSLABEL_MAX: usize = c::FSLABEL_MAX as usize;
+/// sprint_symbol()'s buffer.
+pub const KSYM_SYMBOL_LEN: usize = c::KSYM_SYMBOL_LEN as usize;
+
 /// The kernel panicked, with @msg: panic().
 pub fn panic(msg: &core::ffi::CStr) -> ! {
     unsafe { c::panic(c"%s".as_ptr().cast(), msg.as_ptr()) }

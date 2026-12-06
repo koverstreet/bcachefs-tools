@@ -35,7 +35,7 @@ use crate::btree::iter::{polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, T
     UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
-use crate::c;
+use crate::os::kernel::NSEC_PER_SEC;
 use crate::data::ec::check::check_stripe_refs;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, DataType, Deleted, SbFeature, Set};
@@ -768,7 +768,7 @@ pub(crate) fn dev_freespace_init(fs: &Fs, ca: &Dev, bucket_start: u64, bucket_en
 
     let mut last_updated = local_clock();
     while bkey_lt(iter.pos(), end) {
-        if local_clock() > last_updated + 10 * u64::from(c::NSEC_PER_SEC) {
+        if local_clock() > last_updated + 10 * NSEC_PER_SEC {
             fs.log().info(message!("{}: dev_freespace_init: currently at {}/{}",
                                    ca, { iter.pos().offset }, ca.mi.get().nbuckets));
             last_updated = local_clock();

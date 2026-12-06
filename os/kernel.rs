@@ -12,6 +12,12 @@ pub const READ:  usize = 0;
 pub const WRITE: usize = 1;
 
 pub const NSEC_PER_SEC: u64 = 1_000_000_000;
+pub const NSEC_PER_MSEC: u64 = 1_000_000;
+
+/// The bytes in a sector: block IO's unit.
+pub const SECTOR_SIZE: u64 = c::SECTOR_SIZE as u64;
+/// A block device's name, its NUL included: bdevname()'s buffer.
+pub const BDEVNAME_SIZE: usize = c::BDEVNAME_SIZE as usize;
 
 /// PAGE_SIZE, for byte positions.
 pub const PAGE_BYTES: u64 = PAGE_SIZE as u64;

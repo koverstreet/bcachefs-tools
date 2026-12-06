@@ -23,6 +23,7 @@
 
 use crate::btree::iter::{CommitFlags, TransAttempt};
 use crate::c;
+use crate::os::kernel::FSLABEL_MAX;
 use crate::alloc::disk_groups_format;
 use crate::bcachefs_ioctl::{IoctlPreadRaw, IoctlSubvolume, IoctlSubvolumeV2,
     FSOP_GOING_FLAGS_DEFAULT, FSOP_GOING_FLAGS_LOGFLUSH, FSOP_GOING_FLAGS_NOLOGFLUSH,
@@ -65,7 +66,6 @@ use core::mem::{offset_of, MaybeUninit};
 use pin_init::stack_try_pin_init;
 use kernel::uaccess::UserPtr;
 
-const FSLABEL_MAX: usize = c::FSLABEL_MAX as usize;
 const LABEL_SIZE: usize = disk_groups_format::LABEL_SIZE as usize;
 
 pub struct FS_IOC_GETVERSION;

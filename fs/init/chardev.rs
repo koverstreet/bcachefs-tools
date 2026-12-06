@@ -57,6 +57,7 @@ use crate::bcachefs_ioctl::{BCH_IOCTL_DATA, BCH_IOCTL_DEV_USAGE, BCH_IOCTL_DEV_U
 use crate::btree::for_each::Keys;
 use crate::btree::iter::{btree_iter_params_valid, BtreeIter, BtreeIterFlags};
 use crate::c;
+use crate::os::kernel::PATH_MAX;
 use crate::data::moving::MoveStats;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, Btree, DataType, MemberState, REPLICAS_MAX, SbCompat};
@@ -544,7 +545,7 @@ fn dev_lookup(fs: &Fs, dev: u64, flags: IoctlFlags) -> Result<DevRef, BchError> 
         }
         fs.require(fs.dev_get(dev as u32), Errcode::EINVAL_dev_lookup_no_dev)
     } else {
-        let path = UserStr::read(dev, c::PATH_MAX as usize)?;
+        let path = UserStr::read(dev, PATH_MAX)?;
         fs.dev_lookup(path.as_cstr())
     }
 }
@@ -562,7 +563,7 @@ fn disk_add(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<()
     if a.flags != 0 || a.pad != 0 {
         return fs.throw(bad_flags);
     }
-    let path = UserStr::read(a.dev, c::PATH_MAX as usize)?;
+    let path = UserStr::read(a.dev, PATH_MAX)?;
 
     let mut err = Printbuf::new();
     let ret = fs.dev_add(path.as_cstr(), &mut err);
@@ -591,7 +592,7 @@ fn disk_online(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result
     if a.flags != 0 || a.pad != 0 {
         return fs.throw(bad_flags);
     }
-    let path = UserStr::read(a.dev, c::PATH_MAX as usize)?;
+    let path = UserStr::read(a.dev, PATH_MAX)?;
 
     let mut err = Printbuf::new();
     let ret = fs.dev_bring_online(path.as_cstr(), &mut err);

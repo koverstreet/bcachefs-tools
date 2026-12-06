@@ -20,6 +20,7 @@ use crate::btree::trans_attempt::AttemptKey;
 use crate::btree::update::{BtreeInsertEntry, BtreeTransSubbuf, CommitHook};
 use crate::btree::FsBtree;
 use crate::c::{self, rcu_head};
+use crate::os::kernel::NSEC_PER_MSEC;
 use crate::data_structures::{bitmap::Bitmap, ref_cell::RefCell};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -53,7 +54,7 @@ use pin_init::pin_data;
 
 pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 16;
 
-pub const BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS: isize = c::NSEC_PER_MSEC as isize;
+pub const BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS: isize = NSEC_PER_MSEC as isize;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]

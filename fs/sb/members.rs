@@ -6,7 +6,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::disk_groups;
 use crate::btree::bkey::{BkeySC, BkeyV, POS_MIN, ValidateFlags};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter};
-use crate::c;
+use crate::os::kernel::BDEVNAME_SIZE;
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data_structures::strided::{Strided, StridedMut};
 use crate::errcode::{BchError, Errcode};
@@ -1320,14 +1320,14 @@ where
 /// name's, and the last a NUL, as every name's is.
 #[repr(transparent)]
 #[derive(Clone, Copy, Zeroable, Plain)]
-pub struct DevName([c_char; c::BDEVNAME_SIZE as usize]);
+pub struct DevName([c_char; BDEVNAME_SIZE]);
 
 impl TearSafe for DevName {}
 
 impl DevName {
     /// @s, up to a NUL in it, truncated to leave room for its own.
     pub fn new(s: &[u8]) -> Self {
-        let mut n = Self([0; c::BDEVNAME_SIZE as usize]);
+        let mut n = Self([0; BDEVNAME_SIZE]);
         strscpy(&mut n.0, s);
         n
     }

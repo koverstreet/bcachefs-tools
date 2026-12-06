@@ -8,7 +8,7 @@ use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
 };
 #[cfg(kernel)]
-use crate::c;
+use crate::os::kernel::PATH_MAX;
 use crate::util::errno::Errno;
 use crate::posix::{inode::InodeUnpacked, inode, dirent::{Dirent, DirentTarget}};
 use crate::posix::dev::dev_t;
@@ -991,7 +991,7 @@ pub mod ioctl {
         let user_devs = user.tail(&arg);
         let mut devs = Vec::with_capacity(user_devs.len())?;
         for i in 0..user_devs.len() {
-            devs.push(UserStr::read(user_devs.get(i)?, c::PATH_MAX as usize)?)?;
+            devs.push(UserStr::read(user_devs.get(i)?, PATH_MAX)?)?;
         }
 
         opts.set_read_only(true);

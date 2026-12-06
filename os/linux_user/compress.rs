@@ -64,6 +64,11 @@ pub mod zlib {
 
     /// zlib's default, which it keeps to itself: zutil.h's
     pub const DEF_MEM_LEVEL: i32 = 8;
+    pub const MAX_WBITS: i32 = c::MAX_WBITS as i32;
+    pub const DEFAULT_COMPRESSION: i32 = c::Z_DEFAULT_COMPRESSION as i32;
+    pub const BEST_SPEED: i32 = c::Z_BEST_SPEED as i32;
+    pub const BEST_COMPRESSION: i32 = c::Z_BEST_COMPRESSION as i32;
+    pub const DEFAULT_STRATEGY: i32 = c::Z_DEFAULT_STRATEGY as i32;
 
     const VERSION: *const core::ffi::c_char = c::ZLIB_VERSION.as_ptr().cast();
     const STREAM_SIZE: i32 = size_of::<z_stream>() as i32;

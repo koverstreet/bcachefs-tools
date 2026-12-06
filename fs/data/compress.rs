@@ -299,7 +299,7 @@ pub(crate) fn buf_uncompress<'a>(fs: &Fs, dst: Out<'a>, src: VolatileSlice<'_>, 
             }
         }
         CompressionType::gzip => {
-            match zlib::inflate(src, dst, ws, -(c::MAX_WBITS as i32)) {
+            match zlib::inflate(src, dst, ws, -zlib::MAX_WBITS) {
                 None => return fs.throw(e::decompress_gzip),
                 Some(d) if d.len() == dst_len => d,
                 Some(_) => return fs.throw(e::decompress_gzip_size_mismatch),
@@ -403,7 +403,7 @@ fn compress_workspace_size(fs: &Fs, t: usize, level: u32) -> usize {
     match opts(t as u32) {
         opts::lz4 if level < lz4::HC_MIN_CLEVEL => lz4::MEM_COMPRESS,
         opts::lz4 => lz4::HC_MEM_COMPRESS,
-        opts::gzip => zlib::deflate_workspace_size(c::MAX_WBITS as i32, zlib::DEF_MEM_LEVEL),
+        opts::gzip => zlib::deflate_workspace_size(zlib::MAX_WBITS, zlib::DEF_MEM_LEVEL),
         opts::zstd => zstd::cctx_workspace_bound(&zstd_params(fs, level)),
         _ => panic!("compression opt type {t}"),
     }
@@ -437,11 +437,11 @@ fn attempt_compress<'a>(fs: &Fs, ws: &mut [MaybeUninit<u8>], dst: Out<'a>, src: 
         }
         opts::gzip => {
             let level = match level {
-                0 => c::Z_DEFAULT_COMPRESSION as i32,
-                l => (l as i32).clamp(c::Z_BEST_SPEED as i32, c::Z_BEST_COMPRESSION as i32),
+                0 => zlib::DEFAULT_COMPRESSION,
+                l => (l as i32).clamp(zlib::BEST_SPEED, zlib::BEST_COMPRESSION),
             };
-            zlib::deflate(src, dst, ws, level, -(c::MAX_WBITS as i32), zlib::DEF_MEM_LEVEL,
-                          c::Z_DEFAULT_STRATEGY as i32)
+            zlib::deflate(src, dst, ws, level, -zlib::MAX_WBITS, zlib::DEF_MEM_LEVEL,
+                          zlib::DEFAULT_STRATEGY)
                 .ok_or(0)
         }
         opts::zstd => {
@@ -638,7 +638,7 @@ pub(crate) fn check_set_has_compressed_data(fs: &Fs, compression_opt: u8) -> Res
 fn init_features(fs: &Fs, sb: &SbLockGuard<'_>, features: SbFeatures) -> Result<(), BchError> {
     let types = [
         (opts::lz4, lz4::MEM_COMPRESS.max(lz4::HC_MEM_COMPRESS), 0),
-        (opts::gzip, zlib::deflate_workspace_size(c::MAX_WBITS as i32, zlib::DEF_MEM_LEVEL),
+        (opts::gzip, zlib::deflate_workspace_size(zlib::MAX_WBITS, zlib::DEF_MEM_LEVEL),
          zlib::inflate_workspace_size()),
         (opts::zstd, zstd::cctx_workspace_bound(&zstd::get_params(zstd::max_clevel(), extent_max(fs) as u64)),
          zstd::dctx_workspace_bound()),

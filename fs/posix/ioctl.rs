@@ -13,6 +13,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{self, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::c;
+use crate::os::kernel::FSLABEL_MAX;
 use crate::bcachefs_ioctl::{IoctlGetDamage, IoctlReaddirFlags, IoctlSnapshotNode,
     IoctlSnapshotNodeV2, IoctlSnapshotTreeQuery, IoctlSnapshotTreeQueryV2,
     IoctlSubvolReaddir, IoctlSubvolToPath, IoctlUnpoison, ReaddirFlags, IoctlReaddirEntryHead,
@@ -40,9 +41,9 @@ use crate::format::{Btree, BkeyType, MetadataVersion};
 
 /// FS_IOC_GETFSLABEL's: the label, without its NUL - and if it fills its
 /// field, without its last byte, as C had it.
-pub fn get_label(fs: &Fs, user: UserArg<[u8; c::FSLABEL_MAX as usize]>) -> Result<(), BchError> {
+pub fn get_label(fs: &Fs, user: UserArg<[u8; FSLABEL_MAX]>) -> Result<(), BchError> {
     const LABEL_SIZE: usize = disk_groups_format::LABEL_SIZE as usize;
-    const { assert!(LABEL_SIZE < c::FSLABEL_MAX as usize) };
+    const { assert!(LABEL_SIZE < FSLABEL_MAX) };
 
     let label = fs.sb_lock().sb().label;
     let mut len = label.iter().position(|&b| b == 0).unwrap_or(LABEL_SIZE);

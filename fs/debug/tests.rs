@@ -11,7 +11,7 @@ use crate::btree::bkey::{pos, spos, BkeyI, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     TransAttempt, TransBkey, UpdateTriggerFlags};
-use crate::c;
+use crate::os::kernel::NSEC_PER_SEC;
 use crate::data::{ec::open::OpenStripe, extents_format::Extent, ptrs::{BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs}};
 use crate::data_structures::dst_room::DstRoom;
 use crate::errcode::{BchError, Errcode};
@@ -1039,7 +1039,7 @@ fn print_perf_result(
     per_sec:       u64,
 ) {
     let name = core::str::from_utf8(name).unwrap_or("<invalid>");
-    let secs = time / c::NSEC_PER_SEC as u64;
+    let secs = time / NSEC_PER_SEC;
 
     // Through a printbuf: pr_info!() takes the kernel crate's Display, which
     // HumanReadable isn't
@@ -1083,7 +1083,7 @@ pub fn btree_perf_test(fs: &Fs, testname: &str, nr: u64, nr_threads: u32) -> Res
     // build BUGs on the overflow check). saturating_mul caps instead: real perf
     // runs (sane nr) stay exact, the unit tests get a bounded-nonsense number.
     // NOT u128 — 128-bit division pulls in __udivti3, which the kernel lacks.
-    let per_sec = nr.saturating_mul(c::NSEC_PER_SEC as u64).checked_div(time).unwrap_or(0);
+    let per_sec = nr.saturating_mul(NSEC_PER_SEC).checked_div(time).unwrap_or(0);
 
     let nsec_per_iter = (time * nr_threads as u64).checked_div(nr).unwrap_or(0);
 
