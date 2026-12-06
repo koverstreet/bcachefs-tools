@@ -175,6 +175,20 @@ where
     }
 }
 
+/// Any bytes are a T: the one its head says.
+impl<T: ?Sized + SelfSized + AnyBytes + DstHead<Head: Plain>, B: Storage + Zeroable> DstRoomIn<T, B> {
+    /// The T @head says, zeroes past it. Panics if the room can't hold as
+    /// many as it says.
+    pub fn with_head(head: T::Head) -> Self {
+        let mut r: Self = DstRoomIn { _t: PhantomData, buf: zeroed() };
+        r.set_head(head);
+        if let Err(e) = T::len_in(plain_bytes(r.buf.elems())) {
+            panic!("{e}, in its room");
+        }
+        r
+    }
+}
+
 impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> DstRoomIn<T, B>
 where
     T::Head: Default + Plain,
