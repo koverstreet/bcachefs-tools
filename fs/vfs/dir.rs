@@ -205,7 +205,7 @@ impl FileOps for Dir {
 
         let ret = if !dirents_32bit(file) {
             match emit_dots(file, &mut ctx) {
-                true  => dirent::readdir(fs, inode.inum(), hash, ctx),
+                true  => dirent::readdir(fs, inode.inum(), hash, &mut ctx),
                 false => Ok(()),
             }
         } else {

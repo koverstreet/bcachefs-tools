@@ -1624,7 +1624,7 @@ impl Filesystem for BcachefsFs {
             Err(e) => { reply.error(bch_err(&e)); return; }
         };
 
-        let ret = dirent::readdir(fs, dir, &mut hash, FuseDir { pos, reply: &mut reply });
+        let ret = dirent::readdir(fs, dir, &mut hash, &mut FuseDir { pos, reply: &mut reply });
         match ret {
             Ok(()) => reply.ok(),
             Err(e) => reply.error(bch_err(&e)),

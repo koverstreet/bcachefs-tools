@@ -447,20 +447,6 @@ pub trait DirEmit {
     fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: DType) -> bool;
 }
 
-impl<E: DirEmit> DirEmit for &mut E {
-    fn pos(&self) -> u64 {
-        (**self).pos()
-    }
-
-    fn set_pos(&mut self, pos: u64) {
-        (**self).set_pos(pos)
-    }
-
-    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: DType) -> bool {
-        (**self).emit(name, pos, ino, d_type)
-    }
-}
-
 /// Emit @d, pointing at @target, unlocking @t. False once the buffer is
 /// full.
 fn dir_emit(ctx: &mut impl DirEmit, t: &TransAttempt<'_, '_>, d: Dirent<'_>, target: SubvolInum) -> bool {
@@ -506,7 +492,7 @@ pub fn readdir(
     fs:        &Fs,
     dir:       SubvolInum,
     hash_info: &mut HashInfo,
-    mut ctx:   impl DirEmit,
+    ctx:       &mut impl DirEmit,
 ) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
     let mut iter = BtreeIter::new(&trans, Btree::dirents, pos(dir.inum, ctx.pos()),
@@ -527,7 +513,7 @@ pub fn readdir(
             return Ok(ControlFlow::Continue(()));
         };
 
-        Ok(if dir_emit(&mut ctx, t, d, target) {
+        Ok(if dir_emit(&mut *ctx, t, d, target) {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())

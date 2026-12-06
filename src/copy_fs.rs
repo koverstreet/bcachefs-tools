@@ -801,7 +801,7 @@ fn simple_readdir(
     let mut hash_info = str_hash::hash_info_init(fs, dir)?;
 
     let mut entries = Vec::new();
-    dirent::readdir(fs, dir_inum, &mut hash_info, DirEntries { pos: 0, entries: &mut entries })?;
+    dirent::readdir(fs, dir_inum, &mut hash_info, &mut DirEntries { pos: 0, entries: &mut entries })?;
 
     // Sort by (type, name) like the C code
     entries.sort_by(|a, b| {
