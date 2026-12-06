@@ -229,7 +229,7 @@ impl NocowLocks {
                     continue;
                 }
 
-                let _contended = fs.times.get(TimeStat::nocow_lock_contended as usize).timer();
+                let _contended = fs.time(TimeStat::nocow_lock_contended).timer();
                 if ret.as_ref().is_err_and(is_contended) {
                     ret = l.wait_until(trans, || {
                         let r = l.trylock(fs, b, kind);

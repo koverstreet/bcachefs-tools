@@ -741,7 +741,7 @@ fn do_discards(fs: &Fs) {
         let mut again = false;
         if r.flush_journal {
             trans.unlock_long();
-            let ret = fs.times.get(TimeStat::blocked_discard_journal_flush as usize)
+            let ret = fs.time(TimeStat::blocked_discard_journal_flush)
                 .time(|| fs.journal.rewind_to(r.new_rewind_seq));
             if let Err(e) = ret {
                 break Err(e);

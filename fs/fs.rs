@@ -75,7 +75,7 @@ use crate::os::unicode::UnicodeMap;
 use crate::os::workqueue::{DelayedWork, ReffedWork, Workqueue, WqFlags};
 use crate::sb::{counters::recent_counters, members::btree_bitmap_gc_schedule};
 use crate::types::bits_to_longs;
-use crate::util::{projections::Volatile, time_stats::{TimeStatsArray, TimeStats, TimeStat}};
+use crate::util::{projections::Volatile, time_stats::{TimeStatsArray, TimeStats, TimeStatsRef, TimeStat}};
 #[cfg(kernel)]
 use kernel::sync::SetOnce;
 #[cfg(not(kernel))]
@@ -562,6 +562,11 @@ impl Fs {
 
     pub fn journal_cur_seq(&self) -> u64 {
         self.journal.lock.seq.load(core::sync::atomic::Ordering::Relaxed) as u64
+    }
+
+    /// Time stat @t's.
+    pub fn time(&self, t: TimeStat) -> TimeStatsRef<'_, TimeStats> {
+        self.times.get(t as usize)
     }
 
     pub fn sb_lock(&self) -> SbLockGuard<'_> {

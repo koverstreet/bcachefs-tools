@@ -1059,7 +1059,7 @@ fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: u64, writt
         written.ret = fs.journal.error();
     }
 
-    fs.times.get(TimeStat::data_write as usize).update(start_time);
+    fs.time(TimeStat::data_write).update(start_time);
     res.put();
 }
 

@@ -104,7 +104,7 @@ pub(crate) async fn run<'h>(mut u: Body<'h>, read: ReadDone, start_time: u64) {
     }
 
     let _ = u.write(read, None, Resume::queue(fs.promote_wq())).await;
-    fs.times.get(TimeStat::data_promote as usize).update(start_time);
+    fs.time(TimeStat::data_promote).update(start_time);
     u.exit(Ok(()));
 }
 

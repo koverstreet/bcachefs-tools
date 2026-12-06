@@ -373,10 +373,10 @@ fn flush_sorted_sharded(
                     let trans = btree_trans!(fs);
                     let wb = &fs.btree.write_buffer[wb_idx];
 
-                    fs.times.get(TimeStat::btree_write_buffer_flush_shard_sched_delay as usize)
+                    fs.time(TimeStat::btree_write_buffer_flush_shard_sched_delay)
                         .update(queued_time);
 
-                    fs.times.get(TimeStat::btree_write_buffer_flush_shard_work as usize)
+                    fs.time(TimeStat::btree_write_buffer_flush_shard_work)
                         .time(|| flush_sorted_range(&trans, wb, shard, accounting_replay_done, cnt))
                 }).inspect_err(|_| spawn_failed = true)?;
             }
@@ -588,7 +588,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
         fs_fatal_error!(fs, "{}", e);
     }
 
-    fs.times.get(TimeStat::btree_write_buffer_flush as usize).update(start_time);
+    fs.time(TimeStat::btree_write_buffer_flush).update(start_time);
 
     *live.nr_flushes.place()                     += 1;
     *live.nr_flushes_caller[caller].place() += 1;

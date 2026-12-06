@@ -899,7 +899,7 @@ fn node_read_done(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resu
 pub fn read_done(fs: &Fs, ca: &Dev, node: &mut ReadInFlightNode, failed: Option<&mut IoFailures>,
                  err_msg: &mut Printbuf) -> Result<(), BchError> {
     let (b, contents) = node.parts();
-    fs.times.get(TimeStat::btree_node_read_done as usize)
+    fs.time(TimeStat::btree_node_read_done)
         .time(|| node_read_done(&mut NodeValidate { fs, b, io: NodeIo::Read { ca, failed, err_msg } }, contents))
 }
 
@@ -921,7 +921,7 @@ async fn read_task<'h>(home: Pin<&'h mut NodeReadBio>, fs: &'h BackRef<Fs>, node
     let ret = r.read(&mut err).await;
     r.report(ret, &err);
 
-    fs.times.get(TimeStat::btree_node_read as usize).update(r.start_time);
+    fs.time(TimeStat::btree_node_read).update(r.start_time);
     if ret.is_ok() {
         r.maybe_merge();
     }

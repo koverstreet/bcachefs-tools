@@ -116,12 +116,11 @@ impl Journal {
 
         let watermark = watermark.max(open_buckets.into());
 
-        let times = |t: TimeStat| fs.times.get(t as usize);
         let mut changed = false;
-        changed |= times(TimeStat::blocked_journal_low_on_space).track_event_change(low_on_space);
-        changed |= times(TimeStat::blocked_journal_low_on_pin).track_event_change(low_on_pin);
-        changed |= times(TimeStat::blocked_journal_low_on_open_buckets).track_event_change(open_buckets > 0);
-        changed |= times(TimeStat::blocked_write_buffer_full).track_event_change(low_on_wb);
+        changed |= fs.time(TimeStat::blocked_journal_low_on_space).track_event_change(low_on_space);
+        changed |= fs.time(TimeStat::blocked_journal_low_on_pin).track_event_change(low_on_pin);
+        changed |= fs.time(TimeStat::blocked_journal_low_on_open_buckets).track_event_change(open_buckets > 0);
+        changed |= fs.time(TimeStat::blocked_write_buffer_full).track_event_change(low_on_wb);
 
         if changed {
             fs.event_inc_trace(events::journal_full, |out| {
@@ -519,7 +518,7 @@ impl Journal {
             } else {
                 TimeStat::journal_pin_flush_other
             };
-            let ok = fs.times.get(flush_time as usize).time(|| flushing.run());
+            let ok = fs.time(flush_time).time(|| flushing.run());
 
             drop(flushing);
 
@@ -906,7 +905,7 @@ impl Journal {
         for (name, t) in [("  btree",     TimeStat::journal_pin_flush_btree),
                           ("  key_cache", TimeStat::journal_pin_flush_key_cache),
                           ("  other",     TimeStat::journal_pin_flush_other)] {
-            time_stats_summary_to_text(out, name, fs.times.get(t as usize).stats());
+            time_stats_summary_to_text(out, name, fs.time(t).stats());
         }
 
         out.newline();
@@ -917,7 +916,7 @@ impl Journal {
                           ("  max_in_flight",       TimeStat::blocked_journal_max_in_flight),
                           ("  max_open",            TimeStat::blocked_journal_max_open),
                           ("  write_buffer_full",   TimeStat::blocked_write_buffer_full)] {
-            time_stats_summary_to_text(out, name, fs.times.get(t as usize).stats());
+            time_stats_summary_to_text(out, name, fs.time(t).stats());
         }
 
         out.newline();

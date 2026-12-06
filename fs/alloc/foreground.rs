@@ -804,13 +804,12 @@ impl Fs {
                                           generation: u8) -> Result<Option<OpenBucket>, BchError>
     {
         let a = &self.allocator;
-        let times = |t: TimeStat| self.times.get(t as usize);
         let dev = ca.dev_idx;
 
         let mut g = a.freelist_lock.lock();
 
         if unlikely(u32::from(a.freelist_lock.open_buckets_nr_free.get()) <= open_buckets_reserved(req.watermark)) {
-            times(TimeStat::blocked_allocate_open_bucket).track_event_change(true);
+            self.time(TimeStat::blocked_allocate_open_bucket).track_event_change(true);
             return Err(self.err(match req.block_on(self, Blocked::OpenBuckets) {
                 true  => Errcode::open_bucket_alloc_blocked,
                 false => Errcode::open_buckets_empty,
@@ -843,8 +842,8 @@ impl Fs {
         }
         a.hash_add(&g, ob);
 
-        times(TimeStat::blocked_allocate_open_bucket).track_event_change(false);
-        times(TimeStat::blocked_allocate).track_event_change(false);
+        self.time(TimeStat::blocked_allocate_open_bucket).track_event_change(false);
+        self.time(TimeStat::blocked_allocate).track_event_change(false);
         // SAFETY: the pin just taken, ours
         Ok(Some(unsafe { OpenBucket::adopt(OpenBucketRef::held(ob)) }))
     }

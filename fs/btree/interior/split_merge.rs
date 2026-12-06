@@ -677,7 +677,7 @@ fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: Path
         b.shard_pivot(contents, fs) != POS_MIN;
 
     let stat = if split { TimeStat::btree_node_split } else { TimeStat::btree_node_compact };
-    let _timer = fs.times.get(stat as usize).timer();
+    let _timer = fs.time(stat).timer();
 
     let new_nodes = replacement_nodes(update, paths, path, level, split, has_parent, insert_parent_keys)?;
 
@@ -1196,7 +1196,7 @@ pub(crate) fn merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathI
 
     let ret = merge_in(t, paths, path, level, commit, &mut srcs);
     if matches!(ret, Ok(true)) {
-        fs.times.get(TimeStat::btree_node_merge as usize).update(start_time);
+        fs.time(TimeStat::btree_node_merge).update(start_time);
         if let Some(n) = merge_count {
             *n += 1;
         }

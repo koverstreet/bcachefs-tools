@@ -2585,7 +2585,7 @@ fn write_report(fs: &Fs, sb: &SbLockGuard<'_>, devs: Option<&DevsMask>, cas: &Wr
 #[track_caller]
 fn write_super_devs(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>,
                     flags: SbWriteFlags) -> Result<(), BchError> {
-    let _timer = fs.times.get(TimeStat::sb_write as usize).timer();
+    let _timer = fs.time(TimeStat::sb_write).timer();
 
     let dirty = core::mem::take(&mut sb.dirty);
     let ret = write_super_locked(fs, sb, devs, flags);

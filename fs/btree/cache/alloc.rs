@@ -271,7 +271,7 @@ impl BtreeTrans<'_> {
                     self.unlock_keep_cannibalize(paths, crate::ret_ip!());
                     bufs.alloc(fs, flags::NOWARN, true).is_ok()
                 };
-                fs.times.get(TimeStat::btree_node_buf_alloc as usize).update(buf_start);
+                fs.time(TimeStat::btree_node_buf_alloc).update(buf_start);
                 if !got {
                     bufs.free();
                     break 'err;
@@ -300,7 +300,7 @@ impl BtreeTrans<'_> {
                 break 'got_mem (n, None);
             }
 
-            fs.times.get(TimeStat::btree_node_mem_alloc as usize).update(start_time);
+            fs.time(TimeStat::btree_node_mem_alloc).update(start_time);
             return Err(Errcode::ENOMEM_btree_node_mem_alloc.into());
         };
 
@@ -325,7 +325,7 @@ impl BtreeTrans<'_> {
         b.whiteout_u64s.set(0);
         contents.btree_keys_init();
 
-        fs.times.get(TimeStat::btree_node_mem_alloc as usize).update(start_time);
+        fs.time(TimeStat::btree_node_mem_alloc).update(start_time);
 
         /*
          * Room in the table for the node's hash insert, which grows it under

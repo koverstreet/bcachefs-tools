@@ -189,7 +189,7 @@ impl Fs {
         lists.nr_freed     += freed;
         lists.nr_requested += nr;
 
-        self.times.get(TimeStat::btree_node_cache_scan as usize).update(start_time);
+        self.time(TimeStat::btree_node_cache_scan).update(start_time);
 
         self.event_inc_trace(events::btree_cache_scan, |out| {
             prt!(out, "scanned {nr_to_scan} nodes, can free {can_free}, freed {freed}, writing {writeback}")

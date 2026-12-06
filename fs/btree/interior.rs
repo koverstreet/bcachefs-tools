@@ -953,7 +953,7 @@ impl<'t> InteriorUpdate<'t> {
         this.reserve_put();
         this.pending_put();
 
-        fs.times.get(TimeStat::btree_interior_update_foreground as usize).update(start_time);
+        fs.time(TimeStat::btree_interior_update_foreground).update(start_time);
     }
 }
 
@@ -982,7 +982,7 @@ fn update_free(fs: &Fs, owner: UpdateBox) {
     u.disk_res.put(fs);
     u.reserve_put();
 
-    fs.times.get(TimeStat::btree_interior_update_total as usize).update(u.start_time);
+    fs.time(TimeStat::btree_interior_update_total).update(u.start_time);
 
     let updates = &fs.btree.interior_updates;
     let mut g = updates.lock.lock();

@@ -91,7 +91,7 @@ fn recalc_oldest_gens(fs: &Fs, start_time: u64) -> Result<(), BchError> {
 
     fs.gc_gens.pos.set(Bbpos::default());
 
-    fs.times.get(TimeStat::btree_gc as usize).update(start_time);
+    fs.time(TimeStat::btree_gc).update(start_time);
     fs.event_inc_trace(events::gc_gens_end, |_| {});
 
     if !fs.compat(SbCompat::no_stale_ptrs) {

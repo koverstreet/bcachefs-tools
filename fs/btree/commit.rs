@@ -449,7 +449,7 @@ impl BtreeTrans<'_> {
                      kc.nr_keys.load(Relaxed), kc.nr_dirty.load(Relaxed), kc.dirty_over_max());
             });
 
-            let times = fs.times.get(TimeStat::blocked_key_cache_flush as usize);
+            let times = fs.time(TimeStat::blocked_key_cache_flush);
             times.track_event_change(true);
             let ret = fs.journal.key_cache_reclaim_wait(|| self.unlock_long_from(paths, crate::ret_ip!()));
             times.track_event_change(false);

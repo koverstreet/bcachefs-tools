@@ -682,7 +682,7 @@ fn write_done(w: &JournalBuf, written: Written) {
     } else {
         TimeStat::journal_flush_write
     };
-    fs.times.get(time as usize).update(j.write_start_time.get());
+    fs.time(time).update(j.write_start_time.get());
 
     /*
      * pin_resize_lock held across the journal pin FIFO updates below; it
@@ -812,7 +812,7 @@ fn write_done(w: &JournalBuf, written: Written) {
         j.update_last_seq(&pins, &mut g);
         j.space_available(&mut g);
 
-        fs.times.get(TimeStat::blocked_journal_max_in_flight as usize).track_event_change(false);
+        fs.time(TimeStat::blocked_journal_max_in_flight).track_event_change(false);
 
         j.wake_async_wait();
     }

@@ -266,7 +266,7 @@ impl RbioHdr {
     /// request, not a split.
     fn done(&self, fs: &Fs) {
         if self.start_time != 0 {
-            fs.times.get(TimeStat::data_read as usize).update(self.start_time);
+            fs.time(TimeStat::data_read).update(self.start_time);
         }
     }
 }

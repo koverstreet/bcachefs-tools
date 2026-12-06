@@ -247,7 +247,7 @@ fn throttle_writes(fs: &Fs) {
     }
 
     if start != 0 {
-        fs.times.get(TimeStat::blocked_writeback_throttle as usize).update(start);
+        fs.time(TimeStat::blocked_writeback_throttle).update(start);
     }
 }
 

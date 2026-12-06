@@ -258,7 +258,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
         }
     }
 
-    fs.times.get(TimeStat::btree_node_write as usize).update(start_time);
+    fs.time(TimeStat::btree_node_write).update(start_time);
 
     trans.lockrestart_do(|_| {
         /* identity pinned: write_in_flight (cleared below) blocks reclaim */

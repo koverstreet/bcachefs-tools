@@ -635,7 +635,7 @@ impl FsBtreeKeyCache {
 
         self.shrink_iter.store(pos, Relaxed);
 
-        fs.times.get(TimeStat::btree_key_cache_scan as usize).update(start_time);
+        fs.time(TimeStat::btree_key_cache_scan).update(start_time);
 
         Some(freed)
     }

@@ -1708,7 +1708,7 @@ impl Journal {
                   TimeStat::blocked_journal_pin_full,
                   TimeStat::blocked_journal_buf_enomem,
                   TimeStat::blocked_journal_stuck] {
-            fs.times.get(t as usize).track_event_change(false);
+            fs.time(t).track_event_change(false);
         }
     }
 
@@ -1781,7 +1781,7 @@ impl Journal {
                        (Errcode::journal_stuck,         TimeStat::blocked_journal_stuck)]
             .into_iter().find(|&(e, _)| err == e.into());
         if let Some((_, t)) = blocked {
-            fs.times.get(t as usize).track_event_change(true);
+            fs.time(t).track_event_change(true);
         }
 
         if err.matches(Errcode::operation_blocked) {
@@ -2059,7 +2059,7 @@ impl Journal {
 
         /* Don't update time_stats when @seq is already flushed: */
         if ret == Ok(false) {
-            fs.times.get(TimeStat::journal_flush_seq as usize).update(start_time);
+            fs.time(TimeStat::journal_flush_seq).update(start_time);
         }
 
         if self.lock.err_seq.get() != 0 && seq > self.lock.flushed_seq_ondisk.get() {
@@ -2224,7 +2224,7 @@ impl Journal {
                 let was = g.cur_entry_if_blocked;
                 let _ = self.reservations_update(|old| Some(old.with_cur_entry(was)));
 
-                self.fs().times.get(TimeStat::blocked_journal_blocked as usize)
+                self.fs().time(TimeStat::blocked_journal_blocked)
                     .track_event_change(false);
             }
         }

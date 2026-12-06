@@ -492,7 +492,7 @@ impl TransAttempt<'_, '_> {
                     req.bits.set_space_coming(true);
                 }
 
-                fs.times.get(TimeStat::blocked_allocate as usize).track_event_change(true);
+                fs.time(TimeStat::blocked_allocate).track_event_change(true);
 
                 let may_block = req.may_wait() &&
                     !req.flags.contains(WriteFlags::alloc_nowait) &&
