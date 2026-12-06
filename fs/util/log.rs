@@ -18,6 +18,7 @@ use crate::os::printk::{printk, printk_line};
 use crate::util::{ratelimit::Ratelimit, Printbuf, ToText};
 #[cfg(kernel)]
 use {crate::locking::{Locked, SpinLockIrq},
+     crate::os::kernel::ThreadId,
      crate::util::{alloc::Arc, thread_with_file::StdioRedirect},
      core::sync::atomic::AtomicBool,
      cstruct_macros::{Init, MaybeZeroable},
@@ -424,8 +425,8 @@ pub enum Only {
 pub struct Attached {
     redirect: Arc<StdioRedirect>,
     only:     Only,
-    /// The attaching task's address, for Only::Task.
-    task:     usize,
+    /// The attaching thread, for Only::Task.
+    task:     ThreadId,
 }
 
 #[cfg(kernel)]
@@ -453,7 +454,7 @@ pub struct AttachGuard<'a>(&'a StdioAttach);
 impl StdioAttach {
     /// @redirect, to get the messages @only says until the guard drops.
     pub fn attach(&self, redirect: &Arc<StdioRedirect>, only: Only) -> AttachGuard<'_> {
-        let task = crate::os::sched::current().addr();
+        let task = ThreadId::current();
         let old = self.attached.lock().replace(Attached { redirect: redirect.clone(), only, task });
         assert!(old.is_none(), "a stdio redirect attached over another");
         AttachGuard(self)
@@ -465,7 +466,7 @@ impl StdioAttach {
         let attached = self.attached.lock();
         let a = attached.as_ref()?;
         if (!user && a.only == Only::User) ||
-           (a.only == Only::Task && a.task != crate::os::sched::current().addr()) {
+           (a.only == Only::Task && a.task != ThreadId::current()) {
             return None;
         }
         Some(a.redirect.clone())
