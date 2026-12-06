@@ -95,7 +95,7 @@ impl InodeInfo {
             *flushed_seq = inode_journal_seq(t, self.inum())?;
             Ok(())
         })?;
-        fs.journal.flush_seq(*flushed_seq, c::TASK_INTERRUPTIBLE)?;
+        fs.journal.flush_seq(*flushed_seq)?;
         self.flush_nocow_writes();
         Ok(())
     }

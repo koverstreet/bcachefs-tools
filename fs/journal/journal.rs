@@ -2020,7 +2020,7 @@ impl Journal {
         Ok(false)
     }
 
-    pub fn flush_seq(&self, seq: u64, _task_state: u32) -> Result<(), BchError> {
+    pub fn flush_seq(&self, seq: u64) -> Result<(), BchError> {
         let fs = self.fs();
         let start_time = local_clock();
 
@@ -2082,7 +2082,7 @@ impl Journal {
 
     /// Everything committed before the call is on disk when it returns
     pub fn flush(&self) -> Result<(), BchError> {
-        self.flush_seq(self.lock.seq.load(Relaxed) as u64, c::TASK_UNINTERRUPTIBLE)
+        self.flush_seq(self.lock.seq.load(Relaxed) as u64)
     }
 
     /*
