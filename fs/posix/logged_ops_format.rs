@@ -4,9 +4,9 @@
 
 use crate::format::Val;
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bch_enum, MaybeZeroable, Plain, TypeInfo, sized_val};
+use cstruct_macros::{stable_enum, MaybeZeroable, Plain, TypeInfo, sized_val};
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum LoggedOpsInum {
     LOGGED_OPS_INUM_logged_ops,
@@ -25,7 +25,7 @@ pub struct LoggedOpTruncate {
     pub new_i_size: Le64,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum LoggedOpFinsertState {
     LOGGED_OP_FINSERT_start,

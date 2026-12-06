@@ -20,7 +20,7 @@ use crate::util::alloc::Box;
 use crate::util::mempool::Mempool;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::Head;
-use cstruct_macros::{bch_enum, Plain};
+use cstruct_macros::{stable_enum, Plain};
 
 /// [k, end), offsets into the node's buffer: u32s, as the unwritten whiteouts
 /// run to its end, past a 512k node's last u16.
@@ -103,7 +103,7 @@ impl<'p> SortRuns<'p> {
     }
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum CompactMode {
     COMPACT_LAZY,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-//! An enum's declaration, #[bch_enum]'s: each variant
+//! An enum's declaration, #[stable_enum]'s: each variant
 //! with its doc, its columns and its value - and a key type's, its value's
 //! type, `deleted(c::Deleted)`:
 //!
@@ -46,7 +46,7 @@ pub(crate) struct Arm {
     pub cols:  Vec<Cell>,
 }
 
-/// An #[arm_columns] column: a set of a #[bch_enum(flags)]'s flags, or of
+/// An #[arm_columns] column: a set of a #[stable_enum(flags)]'s flags, or of
 /// another enum's values, a bit each; another enum's variant, of the arm's
 /// name; or a value of a type.
 pub(crate) enum Column {
@@ -164,7 +164,7 @@ pub(crate) fn arms(body: TokenStream, columns: &Columns, typed: bool) -> Result<
     Ok(arms)
 }
 
-/// The #[bch_enum(@kind)] @item: `#[repr(uN)] pub enum NAME { arms }`.
+/// The #[stable_enum(@kind)] @item: `#[repr(uN)] pub enum NAME { arms }`.
 pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenStream, String> {
     let name = item.ident.clone();
     let err = |m: String| format!("{name}: {m}");
@@ -181,7 +181,7 @@ pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenSt
             Some("doc")         => docs.extend(doc_of(a)),
             _ => {
                 let path = a.path();
-                return Err(err(format!("#[{}]: not one of #[bch_enum]'s", quote!(#path))));
+                return Err(err(format!("#[{}]: not one of #[stable_enum]'s", quote!(#path))));
             }
         }
     }

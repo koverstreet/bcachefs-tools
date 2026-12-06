@@ -29,7 +29,7 @@ use crate::data_structures::bitmap::BitArray;
 use crate::debug::trace::events;
 use crate::util::{rcu::{read_lock, ReadGuard}, Printbuf};
 use crate::{keyed_by, message, new_lock, prt};
-use cstruct_macros::{bch_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, MaybeZeroable};
 use pin_init::{pin_data, pin_init};
 
 /// How a disk label's new stripes' buckets are spread across its devices:
@@ -68,7 +68,7 @@ pub struct DevStripes {
  * writers can go away), so blocking on one can deadlock, while an in_flight
  * stripe always drains.
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum EcStripeNewState {

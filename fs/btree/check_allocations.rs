@@ -34,11 +34,11 @@ use crate::os::kernel::READ;
 use crate::types::Le16;
 use crate::util::Printbuf;
 use crate::{btree_trans, fsck_err_on, message, mustfix_fsck_err_on, new_lock, prt};
-use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, Init, MaybeZeroable, TypeInfo};
 use nestify::nest;
 use pin_init::pin_data;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum GcPhase {
     not_running,

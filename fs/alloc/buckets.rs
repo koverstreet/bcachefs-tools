@@ -38,11 +38,11 @@ use crate::sb::{errors::SbErrorId, members_format::MEMBER_INVALID};
 use crate::types::bits_to_longs;
 use crate::util::{rcu::{read_lock, RcuArray, RcuArrayWriter, ReadGuard}, Printbuf, ToText};
 use crate::{btree_trans, fsck_err_on, message, percpu_field, prt, ratelimit};
-use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, Fieldwise, MaybeZeroable, Plain,
+use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, Fieldwise, MaybeZeroable, Plain,
     TypeInfo};
 use nestify::nest;
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum ReservationFlags {
     nofail = 1 << 0,

@@ -6,7 +6,7 @@ use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::format::{Bpos, Val};
 use crate::types::Le8;
 use crate::util::vstructs::Head;
-use cstruct_macros::{bch_enum, counters, tagged_union, whole, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{stable_enum, counters, tagged_union, whole, MaybeZeroable, Plain, TypeInfo};
 
 /*
  * Disk accounting - KEY_TYPE_accounting - on disk format:
@@ -62,7 +62,7 @@ impl Accounting {
     pub const MAX_COUNTERS: u32 = 3;
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[mask(DataTypes: u32)]
 #[repr(u32)]

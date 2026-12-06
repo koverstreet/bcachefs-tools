@@ -123,7 +123,7 @@ pub(crate) struct EnumDef {
     pub(crate) repr:     syn::Ident,
     pub(crate) variants: Vec<EnumVariant>,
     /// #[own_to_text]: it prints as more than its name - an open or flags
-    /// enum #[bch_enum] otherwise gives ToText.
+    /// enum #[stable_enum] otherwise gives ToText.
     pub(crate) own_to_text: bool,
     /// #[nr]: NR, past the largest value - a number, not one of its values.
     pub(crate) nr:       bool,

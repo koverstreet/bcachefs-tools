@@ -129,7 +129,7 @@ use crate::util::projections::Volatile;
 use crate::util::sleep::Sleep;
 use crate::util::vstructs::Head;
 use crate::util::{HumanReadable, Printbuf, ToText};
-use cstruct_macros::{bch_enum, placed, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
 
 /*
@@ -139,7 +139,7 @@ use pin_init::pin_data;
  * See DOC(btree-node-cache), in btree/cache/mod.rs, for the state machine and
  * the bookkeeping each state implies.
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum BtreeNodeCacheState {
     NONE,           /* off all lists; not in cache (kzalloc default) */
@@ -149,7 +149,7 @@ pub enum BtreeNodeCacheState {
     DIRTY,          /* on bc->live[pinned].dirty; hashed; has data */
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum BtreeCacheNotFreedReason {

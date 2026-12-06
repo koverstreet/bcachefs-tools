@@ -3,9 +3,9 @@
 #![allow(non_camel_case_types)]
 
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bch_enum, bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{stable_enum, bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum PassFlags {
     SILENT = 1 << 0,
@@ -21,7 +21,7 @@ pub enum PassFlags {
  * Passes may be reordered, but a pass's #[stable] id is persistent, and must
  * never change:
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[arm_columns(stable: enum(RecoveryPassStable: u32),
               when: PassFlags, depends: set(RecoveryPass))]

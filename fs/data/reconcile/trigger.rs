@@ -26,10 +26,10 @@ use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::util::{alloc::Vec, vstructs::Validated, Msg, Printbuf, ToText};
 use core::mem::size_of;
-use cstruct_macros::{bch_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, MaybeZeroable};
 use crate::format::{Bpos, Btree, Backpointer};
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum SetNeedsReconcileCtx {
     SET_NEEDS_RECONCILE_opt_change,

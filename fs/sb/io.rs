@@ -188,14 +188,14 @@ use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, plain_byte
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
 use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, prt,
     published};
-use cstruct_macros::{bch_enum, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, MaybeZeroable, TypeInfo};
 use pin_init::{init, stack_pin_init, zeroed, Init, Zeroable};
 
 /*
  * bringup: this write is part of bringing the filesystem up - allowed before
  * a start has begun, see __bch2_write_super()
  */
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum SbWriteFlags {
     bringup = 1 << 0,

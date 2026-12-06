@@ -47,7 +47,7 @@ use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, Head, Unvalidated};
 use crate::util::{HumanReadable, Printbuf};
 use crate::{btree_trans, fs_fatal_error, fs_inconsistent, prt};
-use cstruct_macros::{bch_enum, in_place, MaybeZeroable};
+use cstruct_macros::{stable_enum, in_place, MaybeZeroable};
 
 #[repr(C)]
 #[derive(MaybeZeroable)]
@@ -79,7 +79,7 @@ pub fn pools_exit(q: &Quiesced<'_>) {
     NODE_WRITES.exit(q)
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[mask(BtreeWriteFlags: u32)]
 #[repr(u32)]
 pub enum BtreeWriteFlagBit {

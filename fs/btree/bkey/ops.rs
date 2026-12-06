@@ -14,10 +14,10 @@ use crate::init::error::BkeyValidate;
 use crate::prt;
 use crate::util::{vstructs::Unvalidated, Printbuf, ToText};
 use sum_refinements::{sum_refinement, SumRefinement};
-use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, MaybeZeroable};
+use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum ValidateFlags {
     write = 1 << 0,
@@ -25,7 +25,7 @@ pub enum ValidateFlags {
     silent = 1 << 2,
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum BkeyValidateFrom {
     unknown,

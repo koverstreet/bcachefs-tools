@@ -42,9 +42,9 @@ use crate::util::alloc::{AllocError, Vec};
 use crate::util::rcu::read_lock;
 use crate::util::vstructs::{ArmRef, Head, State, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
-use cstruct_macros::bch_enum;
+use cstruct_macros::stable_enum;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum WriteCheck {
     /* Starting: is there anywhere to write each data type at all? */

@@ -4,7 +4,7 @@
 
 use crate::format::{Le128, Val};
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bch_enum, bitfield, grown, sized_val, BitfieldMembers, MaybeZeroable, Plain,
+use cstruct_macros::{stable_enum, bitfield, grown, sized_val, BitfieldMembers, MaybeZeroable, Plain,
     TypeInfo};
 
 pub const BCACHEFS_ROOT_SUBVOL: u32 = 1;
@@ -35,7 +35,7 @@ pub struct Subvolume {
     pub pad: Le32,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 /*
  * Subvolume lifecycle state: same codeword scheme as Snapshot.state
  * (below), additionally >= 14 bit flips from every snapshot state so a value
@@ -85,7 +85,7 @@ pub struct Snapshot {
     pub pad: Le32,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 /*
  * WILL_DELETE: leaf node that's no longer referenced by a subvolume, still has
  * keys, will be deleted by delete_dead_snapshots

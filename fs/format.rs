@@ -78,7 +78,7 @@ use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes
                             Unvalidated, Validated};
 use crate::btree::bkey::{AnyKey, BkeyP, BkeyPHead};
 use core::mem::offset_of;
-use cstruct_macros::{bitfield, bch_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
+use cstruct_macros::{bitfield, stable_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 
 pub use crate::alloc::accounting_format::{DataType, DataTypes};
 pub use crate::sb::members_format::{MemberInitialized, MemberState};
@@ -300,7 +300,7 @@ pub const KEY_PACKED_BITS_START: u32 = 24;
 pub const KEY_FORMAT_LOCAL_BTREE: u32 = 0;
 pub const KEY_FORMAT_CURRENT: u32 = 1;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum BkeyField {
     BKEY_FIELD_INODE,
@@ -312,7 +312,7 @@ pub enum BkeyField {
     BKEY_NR_FIELDS,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum BkeyType {
@@ -458,7 +458,7 @@ pub struct Error {
  * table that produces the sb error ids, so the two can't drift - adding a
  * decompress error id without a reason here breaks the build.
  */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum ErrorKeyReason {
     unknown = 0,
@@ -569,7 +569,7 @@ pub struct AnySbField {
     pub type_: Le32,
 }
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum BtreeFlags {
     extents = 1 << 0,
@@ -581,7 +581,7 @@ pub enum BtreeFlags {
     atomic_triggers = 1 << 6,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[own_to_text]
 #[nr]
 #[arm_columns(flags: BtreeFlags, holds: set(BkeyType))]
@@ -929,7 +929,7 @@ pub struct SbFieldCryptFlags {
     __:                     u60,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum KdfType {
@@ -1022,7 +1022,7 @@ pub struct SbFieldExtFlags0 {
 #[allow(non_snake_case)]
 pub const fn BCH_VERSION(major: u64, minor: u64) -> u64 { (major << 10) | minor }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[own_to_text]
 #[nr]
 #[repr(u32)]
@@ -1438,7 +1438,7 @@ impl SbFeatures {
         .union(Self::incompat_version_field);
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[mask(SbFeatures: u64)]
 #[repr(u32)]
@@ -1474,7 +1474,7 @@ pub enum SbFeature {
     no_default_sb = 23,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[mask(SbCompats: u64)]
 #[repr(u32)]
@@ -1490,7 +1490,7 @@ pub enum SbCompat {
 
 /* options: */
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum VersionUpgradeOpt {
     compatible = 0,
@@ -1502,7 +1502,7 @@ pub const REPLICAS_MAX: u32 = 4;
 
 pub const BKEY_PTRS_MAX: u32 = 16;
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum ErrorAction {
@@ -1521,7 +1521,7 @@ pub enum ErrorAction {
     ro = 3,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum DegradedAction {
     ask = 0,
@@ -1541,7 +1541,7 @@ pub enum DegradedAction {
  * user built, and the honest answer there is -ENOSPC rather than quietly
  * dropping below the replica count they asked for.
  */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum WriteDegradedAction {
@@ -1550,7 +1550,7 @@ pub enum WriteDegradedAction {
     no = 2,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum StrHashKind {
@@ -1560,7 +1560,7 @@ pub enum StrHashKind {
     siphash = 3,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum StrHashOpt {
@@ -1569,7 +1569,7 @@ pub enum StrHashOpt {
     siphash = 2,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum CsumType {
@@ -1583,7 +1583,7 @@ pub enum CsumType {
     xxhash = 7,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum CsumOpt {
@@ -1593,7 +1593,7 @@ pub enum CsumOpt {
     xxhash = 3,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum CompressionType {
@@ -1605,7 +1605,7 @@ pub enum CompressionType {
     incompressible = 5,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum CompressionOpt {
@@ -1620,7 +1620,7 @@ pub enum CompressionOpt {
  * scrub without having to be told to. Which means 0 is an *enabled* value:
  * nothing here may test this option for truthiness.
  */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum ScrubJournalOpt {
@@ -1759,7 +1759,7 @@ pub struct JsetEntryBlacklistV2 {
     pub end: Le64,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum FsUsageType {

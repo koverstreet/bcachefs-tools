@@ -5,7 +5,7 @@
 use crate::data::reconcile::format::{ExtentReconcile, ExtentReconcileBp};
 use crate::types::{Le8, Le16, Le32, Le64};
 use crate::util::vstructs::InPlace;
-use cstruct_macros::{bitfield, bch_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
+use cstruct_macros::{bitfield, stable_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
 use crate::format::{Bpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
     CsumType};
@@ -255,7 +255,7 @@ pub struct ExtentStripePtr {
     idx:        u47,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[mask(ExtentFlags: u64)]
 #[repr(u32)]
 pub enum ExtentFlag {

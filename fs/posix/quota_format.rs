@@ -4,10 +4,10 @@
 
 use crate::format::Val;
 use crate::types::{Le32, Le64};
-use cstruct_macros::{bch_enum, whole, MaybeZeroable, Plain, TypeInfo, sized_val};
+use cstruct_macros::{stable_enum, whole, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 /* KEY_TYPE_quota: */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum QuotaType {
@@ -16,7 +16,7 @@ pub enum QuotaType {
     QTYP_PRJ = 2,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum QuotaCounter {

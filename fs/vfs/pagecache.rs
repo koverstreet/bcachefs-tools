@@ -14,7 +14,7 @@ use core::ops::{ControlFlow, Range};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 use pin_init::init;
 
-use cstruct_macros::{bitfield, bch_enum, vtable, BitfieldMembers, Fields, MaybeZeroable, TypeInfo};
+use cstruct_macros::{bitfield, stable_enum, vtable, BitfieldMembers, Fields, MaybeZeroable, TypeInfo};
 use kernel::page::PAGE_SHIFT;
 use nestify::nest;
 
@@ -45,7 +45,7 @@ use super::folio_reservation::FolioReservation;
 use super::inode::InodeInfo;
 use sum_refinements::Form;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum FolioSectorState {
     unallocated,

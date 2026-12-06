@@ -33,7 +33,7 @@ use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy};
 use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, Printbuf, ToText};
 use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head};
-use cstruct_macros::{bch_enum, bitfield, Init, MaybeZeroable};
+use cstruct_macros::{stable_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
 
 /// The checks behind debug_check_bset_lookups, in debug builds.
@@ -41,7 +41,7 @@ fn check_lookups() -> bool {
     cfg!(CONFIG_BCACHEFS_DEBUG) && debug_check_bset_lookups()
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum BtreeWriteType {

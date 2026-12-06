@@ -6,7 +6,7 @@ use crate::sb::errors_format::SbFieldErrorEntryV2;
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::util::{ffi::c_char, vstructs::{plain_bytes, read_plain, Head}};
 use bitflags::bitflags;
-use cstruct_macros::{bch_enum, ioctl, counted, unsized_vstruct, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{stable_enum, ioctl, counted, unsized_vstruct, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
 use crate::format::{Bpos, __uuid_t, REPLICAS_MAX};
 
@@ -343,7 +343,7 @@ pub struct IoctlDiskSetStateV2 {
     pub err: IoctlErrMsg,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum DataOp {
@@ -410,7 +410,7 @@ const _: () = assert!(core::mem::size_of::<IoctlQueryAccounting>() ==
 const _: () = assert!(core::mem::size_of::<IoctlQueryAccountingV2>() ==
                       core::mem::offset_of!(IoctlQueryAccountingV2, accounting));
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum DataEvent {
     BCH_DATA_EVENT_PROGRESS = 0,
@@ -418,7 +418,7 @@ pub enum DataEvent {
     BCH_DATA_EVENT_NR = 1,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum DataProgressDataTypeSpecial {
     DATA_PROGRESS_DATA_TYPE_phys = 254,
@@ -439,7 +439,7 @@ pub struct IoctlDataProgress {
     pub sectors_error_uncorrected: u64,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum IoctlDataEventRet {
     BCH_IOCTL_DATA_EVENT_RET_done = 1,
@@ -927,7 +927,7 @@ pub struct IoctlSnapshotTreeQueryV2 {
  * What a progress indicator is counting: this is uapi because
  * BCH_IOCTL_RECOVERY_STATUS reports it, and a string wouldn't survive the trip.
  */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum ProgressUnit {
     nodes = 0,

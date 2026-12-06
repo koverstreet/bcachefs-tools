@@ -16,7 +16,7 @@
 //!                        list
 //!   ioctl! { .. }        ioctl numbers: a marker type for each, its opcode
 //!                        and argument type
-//!   #[bch_enum(..)]      an enum, open, closed or flags: the type that is,
+//!   #[stable_enum(..)]   an enum, open, closed or flags: the type that is,
 //!                        and its values
 //!   tagged_union! { .. } a tagged union with a stable representation: its
 //!                        storage, the tag a Determinant of it, declared as
@@ -54,7 +54,7 @@ mod cstruct;
 use cstruct::{parse_cstruct, parse_ioctl, EnumKind};
 
 mod args_stored_once;
-mod bch_enum;
+mod stable_enum;
 mod bitfield;
 mod bitfield_atomic;
 mod in_place;
@@ -430,7 +430,7 @@ pub fn xmacro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand("xmacro!", || xmacro::xmacro_expand(input.into()))
 }
 
-/// `#[bch_enum(closed|open|flags)]` on `#[repr(uN)] pub enum NAME { .. }`:
+/// `#[stable_enum(closed|open|flags)]` on `#[repr(uN)] pub enum NAME { .. }`:
 /// what its values can be, and the type that is.
 ///
 ///   closed  a Rust enum
@@ -452,9 +452,9 @@ pub fn xmacro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 /// prints as more than its name, by its own ToText.
 ///
 /// A variant is written with its doc, and its columns - `#[arm_columns(..)]`,
-/// bch_enum.rs - each made a const fn of the enum:
+/// stable_enum.rs - each made a const fn of the enum:
 ///
-///   #[bch_enum(open)]
+///   #[stable_enum(open)]
 ///   #[nr]
 ///   #[arm_columns(flags: BtreeFlags, holds: set(BkeyType))]
 ///   #[repr(u32)]
@@ -466,15 +466,15 @@ pub fn xmacro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ///       ...
 ///   }
 #[proc_macro_attribute]
-pub fn bch_enum(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    expand("#[bch_enum]", || {
+pub fn stable_enum(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand("#[stable_enum]", || {
         let kind = match syn::parse::<Ident>(attr).map(|k| k.to_string()).as_deref() {
             Ok("closed") => EnumKind::Closed,
             Ok("open")   => EnumKind::Open,
             Ok("flags")  => EnumKind::Flags,
             _ => return Err("takes closed, open or flags".into()),
         };
-        bch_enum::declaration(kind, syn::parse(item).map_err(|e| e.to_string())?)
+        stable_enum::declaration(kind, syn::parse(item).map_err(|e| e.to_string())?)
     })
 }
 

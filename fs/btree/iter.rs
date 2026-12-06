@@ -163,10 +163,10 @@ use crate::fs::Fs;
 use crate::prt;
 use crate::snapshots::snapshot::is_ancestor;
 use crate::util::{max_of, vstructs::Validated, Printbuf};
-use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, MaybeZeroable};
+use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[mask(BtreeIterUpdateTriggerFlags: u32)]
 #[repr(u32)]
 pub enum BtreeIterFlagBit {

@@ -19,7 +19,7 @@ use crate::util::log::Log;
 use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes,
     plain_bytes_mut, Head};
 use crate::util::{Msg, Printbuf};
-use cstruct_macros::{bch_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, MaybeZeroable};
 /*
  * BKEYS:
  *
@@ -239,7 +239,7 @@ impl BsetTreeEntry {
     }
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum AuxTreeType {
     BSET_NO_AUX_TREE,

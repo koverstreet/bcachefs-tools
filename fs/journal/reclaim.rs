@@ -36,7 +36,7 @@ use pin_init::stack_pin_init;
 use crate::util::time_stats::{TimeStat, TimeStats};
 use crate::util::{Nsecs, Printbuf};
 use crate::{message, prt, published};
-use cstruct_macros::{bch_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, MaybeZeroable};
 use self::JournalSpaceFrom::{self as SpaceFrom, *};
 
 #[repr(C)]
@@ -47,7 +47,7 @@ pub struct JournalSpace {
     pub total: u32,
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum JournalSpaceFrom {
     journal_space_discarded,

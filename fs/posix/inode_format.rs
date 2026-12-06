@@ -4,7 +4,7 @@
 
 use crate::format::{Val, StrHashKind};
 use crate::types::{Le16, Le32, Le64};
-use cstruct_macros::{bitfield, bch_enum, xmacro, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, sized_val};
+use cstruct_macros::{bitfield, stable_enum, xmacro, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 pub const BLOCKDEV_INODE_MAX: u32 = 4096;
 pub const BCACHEFS_ROOT_INO: u32 = 4096;
@@ -135,7 +135,7 @@ xmacro! {
     }
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[arm_columns(bits: value(u32))]
 /* subset of BCH_INODE_FIELDS */
@@ -156,7 +156,7 @@ pub enum InodeOptId {
 }
 
 /* bits 20+ reserved for packed fields below: */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[mask(InodeFlags: u32)]
 /*
  * BCH_INODE_unlinked means we definitively know that there isn't, and

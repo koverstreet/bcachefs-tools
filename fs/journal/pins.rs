@@ -33,7 +33,7 @@ use crate::util::place::{up, FieldPath};
 use crate::util::projections::Volatile;
 use crate::util::Printbuf;
 use crate::{message, new_lock, prt, warn_once};
-use cstruct_macros::{bch_enum, MaybeZeroable, NoUninit};
+use cstruct_macros::{stable_enum, MaybeZeroable, NoUninit};
 use pin_init::{pin_data, pin_init, PinInit, Zeroable};
 use self::JournalPinType as PinType;
 
@@ -41,7 +41,7 @@ use self::JournalPinType as PinType;
  * Something that makes a journal entry dirty - i.e. a btree node that has to be
  * flushed:
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum JournalPinType {
     JOURNAL_PIN_TYPE_btree3,

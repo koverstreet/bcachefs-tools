@@ -10,9 +10,9 @@
 
 #![allow(non_camel_case_types)]
 
-use cstruct_macros::bch_enum;
+use cstruct_macros::stable_enum;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum RenameMode {
     BCH_RENAME,

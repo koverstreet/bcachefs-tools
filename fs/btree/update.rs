@@ -35,7 +35,7 @@ use crate::snapshots::snapshot::{has_overwrites, is_ancestor, overwrites};
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut, DstHead, Entries, EntriesMut, EntryWalk, Exact, Head,
     List, Plain, SelfSized, Unsized, Validated};
 use crate::util::{Printbuf, ToText};
-use cstruct_macros::{bch_enum, bitfield, BitfieldMembers, MaybeZeroable};
+use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
 
 /* Transaction types: */
@@ -179,7 +179,7 @@ impl BtreeInsertEntry {
     }
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[mask(TransCommitFlags: u32)]
 #[repr(u32)]
 pub enum TransCommitFlagBit {

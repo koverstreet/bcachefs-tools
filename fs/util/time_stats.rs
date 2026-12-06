@@ -45,10 +45,10 @@ use crate::util::projections::Volatile;
 use crate::util::errno::Errno;
 use crate::util::{Nsecs, Printbuf, ToText};
 use crate::{new_lock, percpu_field, warn_on_once};
-use cstruct_macros::{bch_enum, Init, MaybeZeroable};
+use cstruct_macros::{stable_enum, Init, MaybeZeroable};
 use pin_init::{pin_data, pin_init, pin_init_array_from_fn, pinned_drop, PinInit, Zeroable};
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum TimeStat {

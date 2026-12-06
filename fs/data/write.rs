@@ -751,10 +751,10 @@ use self::WriteFlags as w;
 use crate::journal::flush_wait::{Flush, FlushWait};
 use core::fmt;
 use core::pin::Pin;
-use cstruct_macros::{Init, bitfield, bch_enum, TypeInfo, BitfieldMembers};
+use cstruct_macros::{Init, bitfield, stable_enum, TypeInfo, BitfieldMembers};
 use nestify::nest;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[mask(WriteFlags: u32)]
 #[repr(u32)]
 pub enum WriteFlagBit {

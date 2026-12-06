@@ -24,7 +24,7 @@ use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::io::SbFieldOps;
 use crate::{bkey_fsck_err_on, new_lock};
-use cstruct_macros::{bch_enum, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, MaybeZeroable, TypeInfo};
 use crate::locking::{Locked, SpinLock};
 use crate::data_structures::genradix::SharedGenRadix;
 use core::sync::atomic::AtomicU32;
@@ -38,7 +38,7 @@ pub struct Qid {
     pub q: [u32; QuotaType::NR as usize],
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum QuotaAcctMode {
     PREALLOC,

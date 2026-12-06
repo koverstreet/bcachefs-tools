@@ -20,7 +20,7 @@ use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::util::{rcu::{read_lock, ReadGuard}, vstructs::{Unvalidated, Validated}, Printbuf};
 use sum_refinements::{sum_refinement, Form, SumRefinement};
-use cstruct_macros::{MaybeZeroable, bch_enum, TypeInfo};
+use cstruct_macros::{MaybeZeroable, stable_enum, TypeInfo};
 use crate::types::Le8;
 use crate::format::{Bpos, Btree, BkeyType, Csum, REPLICAS_MAX, Bkey, CompressionType, CsumType};
 
@@ -112,7 +112,7 @@ pub struct ExtentPtrDecoded {
     pub ec: ExtentStripePtr,
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[mask(ReadFlags: u32)]
 #[repr(u32)]
 pub enum ReadFlagBit {

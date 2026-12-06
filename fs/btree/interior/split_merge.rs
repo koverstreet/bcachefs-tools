@@ -36,9 +36,9 @@ use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::Head;
 use crate::util::Printbuf;
 use crate::{btree_trans, message, prt};
-use cstruct_macros::bch_enum;
+use cstruct_macros::stable_enum;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum BtreeNodeSibling {
     btree_prev_sib,

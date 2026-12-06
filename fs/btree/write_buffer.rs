@@ -43,7 +43,7 @@ use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::DstHead;
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, new_lock, prt};
-use cstruct_macros::{bch_enum, placed, Init, MaybeZeroable, Plain, SelfSized, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Plain, SelfSized, TypeInfo};
 use pin_init::pin_data;
 
 /*
@@ -52,7 +52,7 @@ use pin_init::pin_data;
  * be kept in sync with BCH_BTREE_IDS() — adding BTREE_IS_write_buffer to a new
  * btree requires a matching entry here.
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum WbBtree {
@@ -137,7 +137,7 @@ const _: () = assert!(SEQ_U64S == 1);
 type AccountingKey =
     DstRoom<BtreeWriteBufferedKey, [u64; SEQ_U64S + BKEY_U64S + BTREE_WRITE_BUFERED_VAL_U64s_MAX as usize]>;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum WbFlushCaller {

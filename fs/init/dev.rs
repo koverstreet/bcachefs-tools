@@ -272,7 +272,7 @@ use crate::util::time_stats::{TimeStatsArray, TimeStatsQuantiles};
 use crate::util::vstructs::Validated;
 use crate::util::{DateTime, Nsecs, Printbuf, ToText};
 use crate::{message, new_lock, prt};
-use cstruct_macros::{bch_enum, Fieldwise, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, Fieldwise, Init, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
 #[cfg(kernel)]
 use {crate::fs::RoRef, crate::util::sleep::Sleep, core::sync::atomic::Ordering::Acquire};
@@ -284,7 +284,7 @@ pub struct IoCount {
     pub sectors: [[u64; DataType::NR as usize]; 2],
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum DevFlag {
     /// a write completed that the device may still hold in its volatile

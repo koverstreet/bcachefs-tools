@@ -4,7 +4,7 @@
 
 use crate::data::extents_format::ExtentEntryType;
 use crate::opts::InodeOpts;
-use cstruct_macros::{bitfield, bch_enum};
+use cstruct_macros::{bitfield, stable_enum};
 
 /*
  * rebalance on disk data structures:
@@ -106,7 +106,7 @@ pub struct ExtentReconcileBp {
     idx:   u55,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 /* subset of BCH_INODE_OPTS */
 #[repr(u32)]
 pub enum ReconcileOpt {
@@ -157,7 +157,7 @@ impl ExtentReconcile {
     }
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum ReconcileType {
     replicas = 0,
@@ -170,7 +170,7 @@ pub enum ReconcileType {
     stripes = 7,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum ReconcileWorkId {
     none,

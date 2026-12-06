@@ -323,7 +323,7 @@ use crate::util::rcu::{RcuArray, RcuArrayWriter};
 use crate::util::vstructs::{InPlace, Unvalidated, Validated, Whole};
 use crate::util::{HumanReadable, Printbuf};
 use crate::{bkey_fsck_err_on, fs_inconsistent, message, prt};
-use cstruct_macros::{bch_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, MaybeZeroable};
 
 pub const IS_ANCESTOR_BITMAP: u32 = 128;
 
@@ -341,7 +341,7 @@ pub const IS_ANCESTOR_BITMAP: u32 = 128;
  * Read under RCU; partial is_ancestor[] updates are tolerable since readers
  * fall back to the skiplist.
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum SnapshotIdState {
     SNAPSHOT_ID_empty,

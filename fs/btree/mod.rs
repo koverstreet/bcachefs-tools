@@ -71,7 +71,7 @@ use crate::util::mempool::Mempool;
 use crate::util::names::{value_of, Names};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::vstructs::Head;
-use cstruct_macros::{bch_enum, placed, Init, Late, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, Late, MaybeZeroable, TypeInfo};
 use pin_init::{pin_data, PinInit};
 #[cfg(feature = "std")]
 use std::str::FromStr;
@@ -187,7 +187,7 @@ fn fill_iter_pool(opts: &Opts) -> impl PinInit<Mempool<[SortRun]>, Errno> {
 }
 
 /* Btree ID properties: */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum BtreeNodeType {
     btree,

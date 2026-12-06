@@ -30,14 +30,14 @@ use crate::os::{bio::BioSet, kernel::totalram_bytes, workqueue::ReffedWork};
 use crate::sb::io::DevSbMut;
 use crate::util::{alloc::{AllocError, Vec}, late::Late, projections::Volatile, Printbuf};
 use crate::{btree_trans, field, message, new_lock, prt, recovery_pass};
-use cstruct_macros::{bch_enum, placed, Init, MaybeZeroable};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable};
 use pin_init::pin_data;
 use self::JournalBucketStage::{self as Stage, JOURNAL_BUCKET_cur as CUR,
     JOURNAL_BUCKET_dirty as DIRTY, JOURNAL_BUCKET_dirty_ondisk as DIRTY_ONDISK,
     JOURNAL_BUCKET_discard as DISCARD};
 
 /* Where each stage of a journal bucket's life starts: journal/buckets.rs */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum JournalBucketStage {
     JOURNAL_BUCKET_discard,

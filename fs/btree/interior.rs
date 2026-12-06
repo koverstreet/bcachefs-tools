@@ -51,10 +51,10 @@ use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::plain_bytes_mut;
 use crate::util::Printbuf;
 use crate::{new_lock, prt};
-use cstruct_macros::{bch_enum, placed, Init, Late, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, Late, MaybeZeroable, TypeInfo};
 use pin_init::{init, init_zeroed, pin_data};
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum BtreeNodeRewriteReason {
     none,

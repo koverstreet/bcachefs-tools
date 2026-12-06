@@ -3,16 +3,16 @@
 #![allow(non_camel_case_types)]
 
 use crate::types::Le64;
-use cstruct_macros::{bch_enum, whole, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{stable_enum, whole, MaybeZeroable, Plain, TypeInfo};
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum CounterFlags {
     counter = 1 << 0,  /* event counters */
     sectors = 1 << 1,  /* amount counters, the unit is sectors */
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[arm_columns(stable: enum(PersistentCounterStable: u32, nr),
               flags: CounterFlags)]

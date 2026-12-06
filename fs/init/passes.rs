@@ -41,10 +41,10 @@ use crate::util::projections::Volatile;
 use crate::util::vstructs::{Head, Unvalidated, Validated};
 use crate::util::{names, DateTime, Nsecs, Printbuf};
 use crate::{here, message, new_lock, prt, published};
-use cstruct_macros::{bch_enum, placed, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum RunRecoveryPassFlags {
     ratelimit = 1 << 0,

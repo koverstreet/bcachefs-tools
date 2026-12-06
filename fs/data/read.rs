@@ -117,7 +117,7 @@ use crate::util::{Nsecs, Printbuf, ToText};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use core::ops::ControlFlow;
 use core::pin::Pin;
-use cstruct_macros::{args_stored_once, bch_enum, in_place, MaybeZeroable, Init, TypeInfo};
+use cstruct_macros::{args_stored_once, stable_enum, in_place, MaybeZeroable, Init, TypeInfo};
 use crate::format::{Bpos, Btree, Bversion, DataType, MetadataVersion, Nonce, CsumType};
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded, ReadFlags};
 use crate::data::ptrs::IoFailures;
@@ -129,7 +129,7 @@ use crate::util::time_stats::TimeStat;
 
 type F = ReadFlags;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum ReadFor {
     BCH_READ_FOR_read,

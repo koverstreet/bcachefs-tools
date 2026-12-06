@@ -48,7 +48,7 @@ use crate::format::{CompressionOpt, CsumOpt, ErrorAction, StrHashOpt, VersionUpg
     WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt, SbFieldExtWhole,
     SbFieldExtFlags0, DegradedAction, ScrubJournalOpt, DataType};
 use crate::types::bits_to_longs;
-use cstruct_macros::{MaybeZeroable, bch_enum, Options, TypeInfo};
+use cstruct_macros::{MaybeZeroable, stable_enum, Options, TypeInfo};
 
 /*
  * Mount options; we also store defaults in the superblock.
@@ -63,7 +63,7 @@ use cstruct_macros::{MaybeZeroable, bch_enum, Options, TypeInfo};
  */
 
 /* When can be set: */
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum OptFlags {
     fs = 1 << 0,                /* Filesystem option */
@@ -92,7 +92,7 @@ pub const BCACHEFS_VERBOSE_DEFAULT: bool = cfg!(CONFIG_BCACHEFS_DEBUG);
 pub const OPT_SHOW_FULL_LIST: u32 = 1 << 0;
 pub const OPT_SHOW_MOUNT_STYLE: u32 = 1 << 1;
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum FsckErrOpt {
     exit = 0,

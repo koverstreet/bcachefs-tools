@@ -24,9 +24,9 @@ use crate::util::ffi::c_char;
 use crate::util::projections::Volatile;
 use crate::util::rcu::{self, FreeAnytime};
 use crate::util::sleep::{sleep_until, Sleep};
-use cstruct_macros::{bch_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, MaybeZeroable};
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum SixLockType {
     SIX_LOCK_read,
@@ -103,7 +103,7 @@ pub struct SixLock {
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 unsafe impl Sync for SixLock {}
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum SixLockInitFlags {
     pcpu = 1 << 0,

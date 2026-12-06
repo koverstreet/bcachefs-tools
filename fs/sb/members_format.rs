@@ -5,7 +5,7 @@
 use crate::alloc::accounting_format::DataTypes;
 use crate::format::__uuid_t;
 use crate::types::{Le16, Le32, Le64};
-use cstruct_macros::{bch_enum, bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{stable_enum, bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
 
 /*
  * We refer to members with bitmasks in various places - but we need to get rid
@@ -18,7 +18,7 @@ pub const MEMBERS_MAX: u32 = 256;
  */
 pub const MEMBER_INVALID: u32 = 255;
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum IopsMeasurement {
     seqread = 0,
@@ -27,7 +27,7 @@ pub enum IopsMeasurement {
     randwrite = 3,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum MemberErrorType {
@@ -119,7 +119,7 @@ pub struct MemberFlags {
     __:                             u16,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u8)]
 pub enum MemberState {
@@ -129,7 +129,7 @@ pub enum MemberState {
     spare = 3,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[repr(u8)]
 pub enum MemberInitialized {

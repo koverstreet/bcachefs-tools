@@ -59,7 +59,7 @@ use crate::debug::trace::events;
 use core::ops::Deref;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
-use cstruct_macros::{MaybeZeroable, bitfield, bch_enum, BitfieldMembers};
+use cstruct_macros::{MaybeZeroable, bitfield, stable_enum, BitfieldMembers};
 use self::DataUpdateType as Type;
 use crate::data::read::{ReadFor, ReadDone, Rbio};
 use core::sync::atomic::AtomicBool;
@@ -67,7 +67,7 @@ use nestify::nest;
 use pin_init::{pin_data, pin_init, PinInit};
 use crate::format::{Bpos, Btree, CompressionType, BKEY_PTRS_MAX, CsumType};
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum DataUpdateType {
     other,

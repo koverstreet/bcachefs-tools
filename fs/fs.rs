@@ -67,7 +67,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 pub use crate::sb::members::DevRef;
 use core::sync::atomic::{AtomicI64, AtomicPtr, AtomicU16, AtomicU32};
-use cstruct_macros::{bch_enum, Init, Late, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, Init, Late, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
 use crate::data_structures::bitmap::AtomicBitflags;
 use crate::init::rw::read_only_work;
@@ -158,7 +158,7 @@ pub use crate::init::dev::Dev;
  * error
  * topology error
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum FsFlag {
     new_fs,

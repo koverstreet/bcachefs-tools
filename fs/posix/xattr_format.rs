@@ -4,10 +4,10 @@
 
 use crate::format::Val;
 use crate::types::Le16;
-use cstruct_macros::{bch_enum, whole, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, whole, MaybeZeroable, TypeInfo};
 
 /* An xattr's type - its namespace; Xattr.x_type: */
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum XattrType {
     USER              = 0,

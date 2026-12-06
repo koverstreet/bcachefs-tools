@@ -33,10 +33,10 @@ use crate::util::vstructs::{Head, InPlace, Unvalidated, Validated};
 use crate::util::{Bytes, DateTime, HumanReadable, Nsecs, Printbuf, Sectors, ToText};
 use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, names_by_value,
     percpu_field, prt, recovery_pass, sb_err_on};
-use cstruct_macros::{bch_enum, MaybeZeroable, Plain, TypeInfo, VolatileValue};
+use cstruct_macros::{stable_enum, MaybeZeroable, Plain, TypeInfo, VolatileValue};
 use pin_init::{zeroed, Zeroable};
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum DevReadRefKind {
@@ -53,7 +53,7 @@ pub enum DevReadRefKind {
     io_read,
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum DevWriteRefKind {

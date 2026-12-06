@@ -39,7 +39,7 @@ use crate::util::sleep::Sleep;
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::util::time_stats::{TimeStats, TimeStatsArray, TimeStatsRef};
 use crate::util::Printbuf;
-use cstruct_macros::{bch_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, MaybeZeroable};
 
 #[repr(C)]
 #[derive(MaybeZeroable)]
@@ -152,7 +152,7 @@ pub struct BtreeBkeyCachedCommon {
 /* path lock state */
 
 /* matches six lock types */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(i32)]
 pub enum BtreeNodeLockedType {
     BTREE_NODE_UNLOCKED = -1,

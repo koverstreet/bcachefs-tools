@@ -4,7 +4,7 @@
 
 use crate::format::Val;
 use crate::types::Le64;
-use cstruct_macros::{bch_enum, sized_val, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{stable_enum, sized_val, MaybeZeroable, Plain, TypeInfo};
 
 #[repr(C, align(8))]
 #[sum_refinements::summand]
@@ -15,7 +15,7 @@ pub struct Lru {
     pub idx: Le64,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[repr(u32)]
 pub enum LruType {
     read = 0,

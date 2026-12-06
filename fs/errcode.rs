@@ -29,7 +29,7 @@ use core::{fmt, iter};
 use core::panic::Location;
 use core::num::NonZeroU16;
 use core::sync::atomic::{AtomicU64, Ordering};
-use cstruct_macros::{bch_enum, xmacro, MaybeZeroable};
+use cstruct_macros::{stable_enum, xmacro, MaybeZeroable};
 
 xmacro! {
     BLK_ERRS {
@@ -866,7 +866,7 @@ const fn max_nr(nrs: &[u32]) -> u32 {
 
 macro_rules! errcode_enum {
     ($(($class:tt, $err:tt, $nr:tt)),* $(,)?) => {
-        #[bch_enum(open)]
+        #[stable_enum(open)]
         #[repr(u32)]
         pub enum Errcode {
             START = 2048,

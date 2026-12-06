@@ -20,7 +20,7 @@
 //! It makes, from the fields in order - each one's id, OptId::name:
 //!
 //! ```text
-//! OptId               the ids, and NR - a #[bch_enum(open)]
+//! OptId               the ids, and NR - a #[stable_enum(open)]
 //! bch_opts::TABLE          each option's Opt (opts.rs), by id
 //! bch_opts::DEFAULTS       each one's default, all defined
 //! get(), set(), defined(), apply()   by id; set() sets it defined, in the
@@ -218,7 +218,7 @@ fn accessor(f: &Opt<'_>) -> (TokenStream, Conv, TokenStream) {
     let ty = f.ty;
     match (f.attr.kind.to_string().as_str(), f.attr.args.as_slice()) {
         ("bool", []) => (quote!(bool), Box::new(|x| quote!(#x != 0)), quote!(v as #ty)),
-        // through #[bch_enum]'s from_bits() and into_bits(): a closed enum's
+        // through #[stable_enum]'s from_bits() and into_bits(): a closed enum's
         // from_bits() panics on a value that isn't one, and a string option's
         // value is an index into its choices - so one, unless something set
         // it around the parser
@@ -371,7 +371,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                    format!(" through PublishedOptsWriter. Laid out as {name} is.")];
 
     Ok(quote! {
-        #[cstruct_macros::bch_enum(open)]
+        #[cstruct_macros::stable_enum(open)]
         #[nr]
         #[repr(u32)]
         pub enum OptId {

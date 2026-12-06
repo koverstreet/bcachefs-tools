@@ -63,7 +63,7 @@ use crate::util::{alloc::Flags, place::Placed, projections::Volatile, rcu::read_
 use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::kernel::HZ;
 use crate::os::workqueue::{run_raw, RawDelayedWork};
-use cstruct_macros::{bch_enum, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, Init, MaybeZeroable, TypeInfo};
 use kernel::sync::aref::ARef;
 use pin_init::{pin_data, Zeroable};
 
@@ -146,7 +146,7 @@ pub struct InodeInfo<St = Live> {
     pub ei_writeback_timer: RawDelayedWork,
 }
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum InodeInfoFlag {
     /*

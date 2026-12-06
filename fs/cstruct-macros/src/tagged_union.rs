@@ -44,7 +44,7 @@
 //! written: the definition keeps its tokens' spans.
 //!
 //! `#[tag_enum(NAME: REPR[, nr])]`:
-//! the tag's enum, an open #[bch_enum] of the arms (bch_enum.rs). NAME_arms!
+//! the tag's enum, an open #[stable_enum] of the arms (stable_enum.rs). NAME_arms!
 //! is the arms as a list, (name, value, Type), for what's made from each.
 //!
 //! A type whose bytes come from outside - off a device, from the kernel -
@@ -167,7 +167,7 @@ use syn::parse::ParseStream;
 use syn::{parse_quote, Token};
 
 use crate::cstruct::{EnumDef, EnumKind};
-use crate::bch_enum::{self, arm_path};
+use crate::stable_enum::{self, arm_path};
 use crate::tokens::vs;
 
 /// A tagged_union!'s declaration, as generate() takes it.
@@ -331,7 +331,7 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
                 let field = if by.is_some() { format_ident!("ty") } else { field };
                 Ok((field, by, i.parse()?))
             }).map_err(|_| err("#[tag(FIELD: TYPE)] or #[tag(by FN: TYPE)]"))?),
-            "tag_enum" => tag_enum = Some(bch_enum::tag_enum(a.parse_args().map_err(bad)?)
+            "tag_enum" => tag_enum = Some(stable_enum::tag_enum(a.parse_args().map_err(bad)?)
                 .map_err(|m| err(&format!("#[tag_enum(..)]: {m}")))?),
             "storage" => storage = Some(a.parse_args().map_err(bad)?),
             "pad"     => pad = Some(a.parse_args().map_err(bad)?),
@@ -352,12 +352,12 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
     let (tag_field, tag_by, tag_ty) = tag.ok_or_else(|| err("no #[tag(..)]"))?;
 
     let (body, defs) = arm_defs(body);
-    let arms = bch_enum::arms(body, &Vec::new(), true).map_err(|m| err(&m))?;
+    let arms = stable_enum::arms(body, &Vec::new(), true).map_err(|m| err(&m))?;
     let mut out = TokenStream::new();
     if let Some(e) = &tag_enum {
-        out.extend(bch_enum::generate(e, &arms, &Vec::new()));
+        out.extend(stable_enum::generate(e, &arms, &Vec::new()));
     }
-    out.extend(bch_enum::entries(&name, &arms));
+    out.extend(stable_enum::entries(&name, &arms));
 
     if tag_enum.as_ref().is_some_and(|e| e.kind == EnumKind::Closed) {
         return Err(err("#[tag_enum(..)]: an open enum - a tag from outside may be one it doesn't know"));

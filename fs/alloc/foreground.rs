@@ -93,14 +93,14 @@ use crate::util::task::Resume;
 use crate::util::time_stats::TimeStat;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, percpu_field, published};
-use cstruct_macros::{bch_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, NonZeroPlain,
+use cstruct_macros::{stable_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, NonZeroPlain,
     NonZeroWord, TypeInfo};
 use nestify::nest;
 use pin_init::{init, pin_data};
 
 /// How deep into the reserves an allocation - or a commit, its flags word's low
 /// bits - may dip. Usually unset: 0, stripe, is normal for the ENOSPC gate.
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[nr]
 #[repr(u32)]
 pub enum Watermark {
@@ -373,7 +373,7 @@ pub(crate) type AllocTrace = InlineVec<AllocTraceEntry, 16>;
  * alloc_request.btree_bitmap: whether the bucket must be in a region the
  * device's btree bitmap marks (YES), must not be (NO), or may be either (ANY)
  */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum AllocBtreeBitmap {
     BTREE_BITMAP_NO,

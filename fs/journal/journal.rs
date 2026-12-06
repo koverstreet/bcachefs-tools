@@ -163,7 +163,7 @@ use crate::util::timer::Timer;
 use crate::util::vstructs::{plain_bytes, Head};
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{at, field, new_lock, prt, published, warn_once};
-use cstruct_macros::{bch_enum, bitfield, placed, Init, Late, MaybeZeroable};
+use cstruct_macros::{stable_enum, bitfield, placed, Init, Late, MaybeZeroable};
 use nestify::nest;
 use pin_init::{init_zeroed, pin_data, stack_pin_init, zeroed};
 use self::JournalCycleFlags as Cycle;
@@ -350,7 +350,7 @@ pub const JOURNAL_ENTRY_SIZE_MIN: u32 = 64 << 10; /* 64k */
 pub const JOURNAL_ENTRY_SIZE_MAX: u32 = 4 << 20; /* 4M */
 
 
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum JournalFlag {
     degraded,
@@ -657,7 +657,7 @@ pub struct JournalEntryRes {
     pub u64s: Volatile<u32>,
 }
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum JournalCycleFlags {
     must_close = 1 << 0,
@@ -666,7 +666,7 @@ pub enum JournalCycleFlags {
 }
 
 /* First bits for BCH_WATERMARK: */
-#[bch_enum(closed)]
+#[stable_enum(closed)]
 #[repr(u32)]
 pub enum JournalResFlag {
     __JOURNAL_RES_GET_NONBLOCK = Watermark::BITS,

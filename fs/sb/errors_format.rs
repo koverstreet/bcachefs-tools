@@ -3,11 +3,11 @@
 #![allow(non_camel_case_types)]
 
 use crate::types::Le64;
-use cstruct_macros::{bch_enum, bitfield, whole, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{stable_enum, bitfield, whole, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
 use zerocopy::byteorder::little_endian as le;
 
-#[bch_enum(flags)]
+#[stable_enum(flags)]
 #[repr(u32)]
 pub enum FsckFlags {
     CAN_FIX = 1 << 0,
@@ -17,7 +17,7 @@ pub enum FsckFlags {
     ERR_SILENT = 1 << 4,
 }
 
-#[bch_enum(open)]
+#[stable_enum(open)]
 #[nr]
 #[arm_columns(flags: FsckFlags)]
 #[repr(u32)]
