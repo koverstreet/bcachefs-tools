@@ -7,6 +7,7 @@ use crate::btree::bkey::{BkeySC, BkeyV, POS_MIN, ValidateFlags};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter};
 use crate::os::kernel::BDEVNAME_SIZE;
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::data_structures::strided::{Strided, StridedMut};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bpos, DataType, DataTypes, MemberInitialized, MemberState,
@@ -356,7 +357,6 @@ impl<T: SbResize + ?Sized> SbMembersMut for T {}
 // ── Validating, and printing ─────────────────────────────────────────────
 
 /// By value, as a member's arrays of them are.
-const MEMBER_ERROR_NAMES: &[&str] = names_by_value!(MemberErrorType);
 const IOPS_NAMES: &[&str] = names_by_value!(IopsMeasurement);
 
 /// A __nonstring field: NUL terminated only if shorter than the field.
@@ -481,8 +481,8 @@ impl SbFieldOps for SbFieldMembersV2<Validated> {
         let rcu = read_lock();
         for ca in fs.devs_rcu(&rcu) {
             let m = sb.fs_member_mut(ca.dev_idx.into());
-            for (d, e) in m.errors.iter_mut().zip(&ca.errors) {
-                *d = (e.load(Relaxed) as u64).into();
+            for (ty, e) in ca.errors.iter() {
+                m.errors[ty] = (e.load(Relaxed) as u64).into();
             }
         }
         Ok(())
@@ -528,8 +528,8 @@ pub fn member_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, id
     prt!(out, "UUID:\t{}\n", m.uuid);
     prt!(out, "Size:\t{}\n", Sectors(m.nbuckets.get() * bucket_size));
 
-    for (name, e) in MEMBER_ERROR_NAMES.iter().zip(&m.errors) {
-        write!(out, "{name} errors:\t{}\n", e.get());
+    for &ty in MemberErrorType::ALL {
+        write!(out, "{ty} errors:\t{}\n", m.errors[ty].get());
     }
     for (name, iops) in IOPS_NAMES.iter().zip(&m.iops) {
         write!(out, "{name} iops:\t{}\n", iops.get());
@@ -1446,26 +1446,17 @@ impl Dev {
     /// were last reset.
     pub fn io_errors_to_text(&self, out: &mut Printbuf) {
         let m = sb_member(self.fs().sb_lock().sb(), self.dev_idx.into()).unwrap_or_else(zeroed);
-        let errors = || MEMBER_ERROR_NAMES.iter().zip(&self.errors).map(|(n, e)| (n, e.load(Relaxed) as u64));
+        let errors = self.errors.map(|e| e.load(Relaxed) as u64);
+        let since_reset = EnumArray::from_fn(|ty| errors[ty].wrapping_sub(m.errors_at_reset[ty].get()));
 
         out.tabstop_push(12);
 
         write!(out, "IO errors since filesystem creation\n");
-        {
-            let mut out = out.indent(2);
-            for (name, n) in errors() {
-                write!(out, "{name}:\t{n}\n");
-            }
-        }
+        errors.to_text(&mut out.indent(2));
 
         let since = (ktime_get_real_seconds() as u64).wrapping_sub(m.errors_reset_time.get());
         prt!(out, "IO errors since {} ago\n", Nsecs(since.wrapping_mul(NSEC_PER_SEC)));
-        {
-            let mut out = out.indent(2);
-            for ((name, n), at_reset) in errors().zip(&m.errors_at_reset) {
-                write!(out, "{name}:\t{}\n", n.wrapping_sub(at_reset.get()));
-            }
-        }
+        since_reset.to_text(&mut out.indent(2));
 
         if m.flush_errors.get() != 0 {
             write!(out, "Flush errors (device not honoring FUA/flush):\t{}\n", m.flush_errors.get());
@@ -1478,8 +1469,8 @@ impl Dev {
         let mut sb = fs.sb_lock();
         let m = sb.fs_member_mut(self.dev_idx.into());
 
-        for (r, e) in m.errors_at_reset.iter_mut().zip(&self.errors) {
-            *r = (e.load(Relaxed) as u64).into();
+        for (ty, e) in self.errors.iter() {
+            m.errors_at_reset[ty] = (e.load(Relaxed) as u64).into();
         }
         m.errors_reset_time = (ktime_get_real_seconds() as u64).into();
 

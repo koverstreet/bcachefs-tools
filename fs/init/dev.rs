@@ -228,7 +228,7 @@ use crate::data::dev_bio::DevBio;
 use crate::data::migrate::{dev_data_drop, dev_data_drop_by_backpointers, dev_remove_stripes,
     DevDrop};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::data_structures::array_vec::ArrayVec;
+use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray};
 use crate::data_structures::bitmap::{AtomicBitArray, AtomicBitflags, AtomicULong, BitArray};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::genradix::SharedGenRadix;
@@ -346,7 +346,7 @@ pub struct Dev {
      */
     pub mi: Volatile<MemberCpu>,
     pub btree_allocated_bitmap_gc: Volatile<u64>,
-    pub errors: [AtomicI64; MemberErrorType::NR as usize],
+    pub errors: EnumArray<MemberErrorType, AtomicI64>,
     /// Written racing C's plain reads and stores, as C's are: atomic here,
     /// so Rust's are through a shared bch_dev.
     pub write_errors_start: AtomicULong,
@@ -811,8 +811,8 @@ fn dev_alloc(fs: &Fs, member: &Member) -> Option<NewDev> {
     ca.mi.set(member.to_cpu());
     ca.btree_allocated_bitmap_gc.set(member.btree_allocated_bitmap.get());
 
-    for (e, m) in ca.errors.iter().zip(member.errors.iter()) {
-        e.store(m.get() as i64, Relaxed);
+    for (ty, e) in ca.errors.iter() {
+        e.store(member.errors[ty].get() as i64, Relaxed);
     }
 
     {
