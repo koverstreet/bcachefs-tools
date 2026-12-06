@@ -160,6 +160,8 @@ pub fn prt_task_backtrace(out: &mut Printbuf, task: *mut c::task_struct, skipnr:
     ret
 }
 
+/// This thread's stack, @skipnr frames in from the caller's, to @out.
+#[inline(always)]
 pub fn prt_current_backtrace(out: &mut Printbuf, skipnr: u32) -> Result<(), AllocError> {
     prt_task_backtrace(out, sched::current(), skipnr)
 }
@@ -170,6 +172,6 @@ pub fn dump_stack() {
     use std::io::Write;
 
     let mut out = Printbuf::new();
-    let _ = prt_task_backtrace(&mut out, sched::current(), 0);
+    let _ = prt_current_backtrace(&mut out, 0);
     let _ = std::io::stderr().write_all(out.as_str().as_bytes());
 }

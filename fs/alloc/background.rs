@@ -1311,7 +1311,7 @@ fn transition_text(fs: &Fs, what: core::fmt::Arguments<'_>, old: BkeySC<'_>, new
     let out = &mut buf;
     prt!(out, "{what}\nold: {}\nnew: {}\n", old.to_text(fs), new.to_text(fs));
     // skipping this frame, as C's from the trigger did
-    let _ = prt_current_backtrace(&mut buf, 1);
+    let _ = prt_current_backtrace(&mut buf, 0);
     buf
 }
 

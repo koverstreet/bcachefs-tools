@@ -1323,7 +1323,7 @@ impl BtreeTrans<'_> {
         {
             let _noreclaim = MemallocFlags::noreclaim();
             let mut trace = self.last_restarted_trace.take();
-            let _ = crate::os::stacktrace::save(&mut trace, sched::current(), 0);
+            let _ = crate::os::stacktrace::save_current(&mut trace, 0);
             self.last_restarted_trace.set(trace);
         }
         err.into()

@@ -211,7 +211,7 @@ fn six_lock_record_acquire(lock: &SixLock, ty: SixLockType) {
         // a trylock's caller may hold a C spinlock, which isn't a scope
         let _noreclaim = crate::locking::MemallocFlags::noreclaim();
         let _ = unsafe {
-            crate::os::stacktrace::save(&mut *lock.owner_stack.get(), sched::current(), 1)
+            crate::os::stacktrace::save_current(&mut *lock.owner_stack.get(), 1)
         };
     }
     #[cfg(not(CONFIG_BCACHEFS_DEBUG))]

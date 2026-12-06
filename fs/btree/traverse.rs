@@ -21,9 +21,9 @@ use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{levels, Bkey, BkeyType, Bpos, Btree, Level};
 use crate::fs::{Fs, FsFlag};
-use crate::os::{kernel::race_fault, sched::current};
+use crate::os::kernel::race_fault;
 use crate::prt;
-use crate::util::backtrace::prt_task_backtrace;
+use crate::util::backtrace::prt_current_backtrace;
 
 // ── A level: its node, and its node iterator ────────────────────────────────
 
@@ -443,7 +443,7 @@ impl BtreeTrans<'_> {
             prt!(&mut *msg, "\n");
         }
 
-        let _ = prt_task_backtrace(&mut msg, current(), 1);
+        let _ = prt_current_backtrace(&mut msg, 1);
 
         let mut msg = msg.indent(2);
         match check_topology_msg(t, b, &mut msg) {

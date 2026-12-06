@@ -29,9 +29,9 @@ use crate::format::{btree_node, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos, Btree, 
 use crate::fs::Fs;
 use crate::init::{error::{count_fsck_err, BkeyValidate}, progress::Progress};
 use crate::locking::MemallocFlags;
-use crate::os::{kernel::{dump_stack, local_clock}, sched};
+use crate::os::kernel::{dump_stack, local_clock};
 use crate::sb::errors::SbErrorId;
-use crate::util::backtrace::prt_task_backtrace;
+use crate::util::backtrace::prt_current_backtrace;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::Head;
 use crate::util::Printbuf;
@@ -144,7 +144,7 @@ fn interior_insert_done(t: &TransAttempt<'_, '_>, b: Node<'_>, list: &mut Parent
         }
         msg.indent_sub(2);
 
-        let _ = prt_task_backtrace(&mut msg, sched::current(), 0);
+        let _ = prt_current_backtrace(&mut msg, 0);
         fs.emergency_read_only(&mut msg);
         return Err(e);
     }
@@ -192,7 +192,7 @@ pub(crate) fn split_insert_keys(t: &TransAttempt<'_, '_>, pos: &Bpos, b: &mut Lo
 fn topology_err(fs: &Fs, b: Node<'_>, out: &mut Printbuf) -> BchError {
     prt!(out, "in parent node:\n{}\n", b.pos_to_text(fs));
     let e = fs.topology_error(out);
-    let _ = prt_task_backtrace(out, sched::current(), 1);
+    let _ = prt_current_backtrace(out, 1);
     e
 }
 

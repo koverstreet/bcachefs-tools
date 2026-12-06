@@ -1116,7 +1116,7 @@ impl BtreeTrans<'_> {
                  jiffies().wrapping_sub(lock_time) / HZ);
             fs.counters.recent_to_text(&mut msg);
 
-            let _ = prt_current_backtrace(&mut msg, 1);
+            let _ = prt_current_backtrace(&mut msg, 0);
         }
 
         drop(unsafe { SrcuReadGuard::from_raw(&fs.btree.trans.barrier, self.srcu_idx.get()) });

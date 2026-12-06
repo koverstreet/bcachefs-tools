@@ -1169,7 +1169,7 @@ impl Fs {
         let mut buf = self.log().msg();
         write!(buf, "pointer to {} device {dev}\n",
                if self.devs_removed.test(dev as usize) { "removed" } else { "nonexistent" });
-        let _ = prt_current_backtrace(&mut buf, 1);
+        let _ = prt_current_backtrace(&mut buf, 0);
         self.inconsistent_error(&mut buf);
     }
 }

@@ -36,9 +36,9 @@ use crate::journal::flush_wait::Flush;
 use crate::journal::pins::{JournalEntryPin, JournalPinType};
 use crate::journal::validate::journal_entry_validate;
 use crate::locking::MemallocFlags;
-use crate::os::{kernel::{likely, prefetch, unlikely}, sched};
+use crate::os::kernel::{likely, prefetch, unlikely};
 use crate::sb::errors_format::SbErrorId;
-use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
+use crate::util::backtrace::{prt_current_backtrace, prt_symbol};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{bytes_of_mut, plain_bytes_mut, unvalidated_mut, EntryWalk, Validated};
@@ -316,7 +316,7 @@ impl BtreeTrans<'_> {
         self.updates_to_text(&mut msg);
         fs.sb_error_count(SbErrorId::validate_error_in_commit);
         fs.emergency_read_only(&mut msg);
-        let _ = prt_task_backtrace(&mut msg, sched::current(), 1);
+        let _ = prt_current_backtrace(&mut msg, 1);
         err
     }
 
@@ -331,7 +331,7 @@ impl BtreeTrans<'_> {
         self.updates_to_text(&mut msg);
         fs.sb_error_count(SbErrorId::validate_error_in_commit);
         fs.emergency_read_only(&mut msg);
-        let _ = prt_task_backtrace(&mut msg, sched::current(), 1);
+        let _ = prt_current_backtrace(&mut msg, 1);
         err
     }
 

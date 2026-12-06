@@ -33,3 +33,10 @@ pub fn save(stack: &mut Vec<usize>, task: *mut c::task_struct, skipnr: u32) -> R
         Ok(())
     }
 }
+
+/// This thread's stack, @skipnr frames in from the caller's: inline, so it's
+/// no frame of its own.
+#[inline(always)]
+pub fn save_current(stack: &mut Vec<usize>, skipnr: u32) -> Result<(), AllocError> {
+    save(stack, sched::current(), skipnr)
+}

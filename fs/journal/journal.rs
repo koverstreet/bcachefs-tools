@@ -1236,7 +1236,7 @@ impl Journal {
 
             prt!(out, "entry size: {}\n", HumanReadable(entry_bytes as u64));
             let _g = MemallocFlags::for_gfp(flags::NOWAIT);
-            let _ = prt_current_backtrace(out, 1);
+            let _ = prt_current_backtrace(out, 0);
         });
 
         let u64s_reserved = *g.get_of(&buf.u64s_reserved);
