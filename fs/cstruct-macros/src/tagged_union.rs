@@ -1026,11 +1026,6 @@ impl Gen<'_> {
             };
             quote!(Ok(#en_ref::#arm(#got)))
         });
-        // a family is SelfSized in each state, not over every one
-        let counted_in_s = arms.iter().filter(|a| !declared(a)).map(|a| {
-            let ty = &a.ty;
-            quote!(<#ty as #vs::CountedHead>::Of<S>: #vs::SelfSized,)
-        });
         let st_use_s = stated.then(|| quote!(, S));
         let news = arms.iter().map(|a| {
             let arm = &a.name;
@@ -1183,7 +1178,6 @@ impl Gen<'_> {
                 fn arm_in(&self) -> Result<#en_ref<'_ #st_use_s>, #vs::ArmError<#tag_enum>>
                 where
                     S: #vs::State,
-                    #(#counted_in_s)*
                 {
                     let t: #tag_ty = #det::get(&self.0);
                     let b = &self.as_bytes()[#payload_offset..];

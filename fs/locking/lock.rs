@@ -350,9 +350,7 @@ impl<R: RawLockBase, H, T, L: LenUint, P> Locked<R, DstArray<H, T, L>, P> {
 }
 
 // The array's, from G_AT: what's before it is sized, and the array says how
-// long it is - a pointer to it is one to Self, its tail. A DstArray's, not any
-// SelfSized G's: impl<T> !SelfSized for T covers a Locked of a sized G, and
-// coherence can't see that a SelfSized G never is one.
+// long it is - a pointer to it is one to Self, its tail.
 unsafe impl<R: RawLockBase, H, T, L: LenUint, P> SelfSized for Locked<R, DstArray<H, T, L>, P> {
     const ALIGN: usize = align_max(align_max(align_of::<P>(), align_of::<R>()), DstArray::<H, T, L>::ALIGN);
     const MIN_BYTES: usize = (Self::G_AT + DstArray::<H, T, L>::MIN_BYTES).next_multiple_of(Self::ALIGN);

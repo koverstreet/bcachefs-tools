@@ -74,9 +74,9 @@
 //! struct's layout is to what prints it: vstruct!() derives it.
 
 // no_std comes from the kernel builds' command lines, as fs/mod.rs says.
-// SelfSized is for DSTs alone, by a negative impl for every sized type, which
-// impls for Sized and for SelfSized rely on to not overlap; Plain's impls
-// overlap as a #[marker] trait's. AllocError is allocator_api's; DstRoomIn
+// Whole isn't InPlace, by a negative impl, which a family's impls for X<Whole>
+// and for X<S: InPlace> rely on to not overlap; Plain's impls overlap as a
+// #[marker] trait's. AllocError is allocator_api's; DstRoomIn
 // takes the filesystem's methods by rustc_attrs (#[incoherent]).
 #![feature(allocator_api, marker_trait_attr, negative_impls, rustc_attrs, with_negative_coherence)]
 #![allow(internal_features)]
@@ -225,9 +225,10 @@ pub unsafe trait LastField: SelfSized {
     const LAST_AT: usize;
 }
 
-/// A DST whose head records its length: so a thin pointer, the value's
-/// address alone, reaches all of one (util/thin.rs's pointer types). Never a
-/// sized type: a pointer to one is already thin.
+/// A type whose value says how long it is: so a thin pointer, the value's
+/// address alone, reaches all of one (util/thin.rs's pointer types). A DST
+/// whose head records its length - or a sized type that says so, its length
+/// its type's.
 ///
 /// # Safety
 /// from_thin() of the address of a valid Self is a pointer to all of it. What
@@ -265,8 +266,6 @@ pub unsafe trait SelfSized {
         self.bytes().next_multiple_of(512 << block_bits) >> 9
     }
 }
-
-impl<T> !SelfSized for T {}
 
 /// The greater of two alignments, in a const: Ord::max() isn't const.
 pub const fn align_max(a: usize, b: usize) -> usize {
@@ -472,6 +471,19 @@ where
         return Err(VStructError::Ragged { ty, len });
     }
     Ok(len)
+}
+
+/// How many of @bytes the sized T at their start spans, its size: a sized
+/// T's SelfSized::len_in() - an error if they don't hold one, aligned.
+pub fn sized_len_in<T>(bytes: &[u8]) -> Result<usize, VStructError> {
+    let ty = core::any::type_name::<T>();
+    if bytes.len() < size_of::<T>() {
+        return Err(VStructError::Overrun { ty, want: size_of::<T>(), have: bytes.len() });
+    }
+    if bytes.as_ptr() as usize % align_of::<T>() != 0 {
+        return Err(VStructError::Misaligned { ty, align: align_of::<T>() });
+    }
+    Ok(size_of::<T>())
 }
 
 /// The plain T at the start of @b, by value, at any alignment: an error if
@@ -752,8 +764,9 @@ macro_rules! vstruct_family {
     // as @len, of the header @h, says
     (unsized $name:ident, $head:ident, |$h:ident| $len:expr) => {
         $crate::vstruct_family!(@in_state $name);
-        $crate::vstruct_family!(@state $name, Unvalidated, $head, |$h| $len);
-        $crate::vstruct_family!(@state $name, Validated, $head, |$h| $len);
+        $crate::vstruct_family!(@self_sized $name, $head, |$h| $len);
+        $crate::vstruct_family!(@state $name, Unvalidated);
+        $crate::vstruct_family!(@state $name, Validated);
         $crate::vstruct_family!(@restate $name, Unvalidated, Validated);
     };
 
@@ -994,14 +1007,15 @@ macro_rules! vstruct_family {
         }
     )* };
 
-    // An unsized type in state @st: made from a pointer to its header, @head,
-    // or bytes, or from the other state
-    (@state $name:ident, $st:ident, $head:ident, |$h:ident| $len:expr) => { const _: () = {
+    // An unsized type, in any state: made from a pointer to its header, @head,
+    // as long as @len, of it, says
+    (@self_sized $name:ident, $head:ident, |$h:ident| $len:expr) => { const _: () = {
         use $crate::*;
 
         // SAFETY: its header's count says how long it is, and that's a
-        // private field - Deref is to the header, to read
-        unsafe impl SelfSized for $name<$st> {
+        // private field - Deref is to the header, to read - in every state
+        // alike
+        unsafe impl<S: State> SelfSized for $name<S> {
             const ALIGN: usize = align_max(<Self as Unsized>::ALIGN, align_of::<<Self as Unsized>::Elem>());
             const MIN_BYTES: usize = <Self as Unsized>::MIN_BYTES;
 
@@ -1014,6 +1028,11 @@ macro_rules! vstruct_family {
                 len_at::<Self>(b, |$h: &$head| $len)
             }
         }
+    }; };
+
+    // An unsized type in state @st: made from bytes, or from the other state
+    (@state $name:ident, $st:ident) => { const _: () = {
+        use $crate::*;
 
         // every family's way in, whether or not this one's used
         #[allow(dead_code)]
@@ -1075,8 +1094,25 @@ macro_rules! vstruct_family {
         use $crate::*;
 
         $crate::vstruct_family!(@unsized [] $name<Whole>, $whole, |p| p, |p| p);
+        $crate::vstruct_family!(@sized_self_sized [] $name<Whole>);
         $($crate::vstruct_family!(@whole_derive $derive, $name, $whole);)*
     }; };
+
+    // A sized type, as long as its type: with impl generics [$g]
+    (@sized_self_sized [$($g:tt)*] $ty:ty) => {
+        unsafe impl<$($g)*> $crate::SelfSized for $ty {
+            const ALIGN: usize = ::core::mem::align_of::<Self>();
+            const MIN_BYTES: usize = ::core::mem::size_of::<Self>();
+
+            unsafe fn from_thin(p: *const ()) -> *const Self {
+                p.cast()
+            }
+
+            fn len_in(b: &[u8]) -> Result<usize, $crate::VStructError> {
+                $crate::sized_len_in::<Self>(b)
+            }
+        }
+    };
 
     (@whole_derive Clone, $name:ident, $whole:ident) => {
         impl Clone for $name<Whole> {

@@ -144,6 +144,10 @@ unsafe impl<F: 'static, S: State> SelfSized for BkeyI<FamilyVal<F, S>> {
     }
 }
 
+// A whole key's value is as long as its type: so is the key, whatever its
+// u64s - an older version's, shorter, is zero padded
+crate::vstruct_family!(@sized_self_sized [V: SelfSized] BkeyI<V>);
+
 impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
     /// The same key, header and value: bkey_and_val_eq().
     pub fn and_val_eq<W: ?Sized + BkeyVal>(&self, r: BkeySC<'_, W>) -> bool {

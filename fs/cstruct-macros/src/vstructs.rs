@@ -97,6 +97,8 @@ pub(crate) fn sized_val(attr: TokenStream, item: TokenStream) -> Result<TokenStr
             type State = S;
         }
 
+        crate::vstruct_family!(@sized_self_sized [S: #vs::State] #name<S>);
+
         const _: () = { #(#vs::assert_plain::<#tys>();)* };
 
         // edited in place only without padding, which a write would put over
@@ -636,15 +638,14 @@ fn vstruct_of(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStre
         return Err(format!("{name}: bytes = and u64s = - its length is one or the other"));
     }
     let start = args.start.as_ref().map(|s| quote!(, start = #s));
-    let u64s = args.u64s.as_ref().map(|c| {
-        let impls = states().map(|st| quote! {
-            impl #vs::VStruct for #name<#vs::#st> {
-                fn as_bytes(&self) -> &[u8] {
-                    Self::as_bytes(self)
-                }
+    let u64s = args.u64s.as_ref().map(|c| quote! {
+        #vs::vstruct!(unsized #head, #c #start);
+
+        impl<S: #vs::State> #vs::VStruct for #name<S> {
+            fn as_bytes(&self) -> &[u8] {
+                Self::as_bytes(self)
             }
-        });
-        quote!(#vs::vstruct!(unsized #head, #c #start); #(#impls)*)
+        }
     });
     Ok(quote!(#u64s))
 }
@@ -662,12 +663,6 @@ fn list_tail<'a>(def: &'a StructDef) -> Result<(Ident, syn::Type, &'a [FieldDef]
                             are, from start[] on", f.ident));
     }
     Ok((start, parse_quote!(u64), &def.fields[..at]))
-}
-
-/// The states an own-count family's X<S> is SelfSized in: those it's had
-/// in place, Whole being Validated.
-fn states() -> impl Iterator<Item = Ident> {
-    ["Unvalidated", "Validated"].into_iter().map(|s| format_ident!("{s}"))
 }
 
 /// A field of the struct as written, as a state's definition has it, inline:
@@ -1069,8 +1064,8 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
     let mut out = rename_struct(item, &def, &written)?;
     let msg = format!("{name}: its elements aren't a whole number of its alignment");
     let count_path = quote!(#(#count).*);
-    out.extend(states().map(|st| quote! {
-        impl #vs::FlexArray for #name<#vs::#st> {
+    out.extend(quote! {
+        impl<S: #vs::State> #vs::FlexArray for #name<S> {
             type Elem = #elem;
 
             fn nr(&self) -> usize {
@@ -1079,13 +1074,12 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
             }
         }
 
-        impl #vs::VStruct for #name<#vs::#st> {
+        impl<S: #vs::State> #vs::VStruct for #name<S> {
             fn as_bytes(&self) -> &[u8] {
                 Self::as_bytes(self)
             }
         }
-    }));
-    out.extend(quote! {
+
         impl #vs::CountedHead for #written {
             type Of<S: #vs::State> = #name<S>;
 
