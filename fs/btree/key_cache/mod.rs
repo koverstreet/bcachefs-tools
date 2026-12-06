@@ -27,7 +27,8 @@ use crate::btree::FsBtree;
 #[cfg(kernel)]
 use crate::c;
 use crate::util::errno::Errno;
-use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoomIn, fast_list::{FastList, Listed}};
+use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoomIn, enum_array::{ArrayEnum, EnumArray},
+                             fast_list::{FastList, Listed}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};
 use crate::fs::{Fs, FsFlag};
@@ -134,28 +135,14 @@ fn btree_uses_pcpu_readers(id: Btree) -> bool {
 
 static KEY_CACHE: KmemCache<BkeyCached> = KmemCache::new();
 
-/// The shrinker's counts: bumped by concurrent scans, as C's plain counters
-/// were.
-pub struct ShrinkStats {
-    freed:             AtomicUsize,
-    skipped_dirty:     AtomicUsize,
-    skipped_accessed:  AtomicUsize,
-    skipped_lock_fail: AtomicUsize,
-}
-
-impl ShrinkStats {
-    pub(crate) const fn new() -> Self {
-        Self {
-            freed:             AtomicUsize::new(0),
-            skipped_dirty:     AtomicUsize::new(0),
-            skipped_accessed:  AtomicUsize::new(0),
-            skipped_lock_fail: AtomicUsize::new(0),
-        }
-    }
-}
-
-fn inc(n: &AtomicUsize) {
-    n.fetch_add(1, Relaxed);
+/// What the shrinker did with an entry.
+#[derive(Clone, Copy, ToText, ArrayEnum)]
+#[allow(non_camel_case_types)]
+pub enum Shrunk {
+    freed,
+    skipped_dirty,
+    skipped_accessed,
+    skipped_lock_fail,
 }
 
 /// An entry, by its lock's readers: percpu, or not. Reused before the btree
@@ -233,10 +220,8 @@ pub struct FsBtreeKeyCache {
     pub nr_keys: AtomicIsize,
     pub nr_dirty: AtomicIsize,
 
-    /* shrinker stats */
-    #[pin]
-    #[init(ShrinkStats::new())]
-    pub(crate) stats: ShrinkStats,
+    /* shrinker stats: bumped by concurrent scans, as C's plain counters were */
+    pub(crate) stats: EnumArray<Shrunk, AtomicUsize>,
 }
 
 impl FsBtreeKeyCache {
@@ -566,6 +551,10 @@ impl FsBtreeKeyCache {
         (nr - 128).max(0) as usize
     }
 
+    fn shrunk(&self, s: Shrunk) {
+        self.stats[s].fetch_add(1, Relaxed);
+    }
+
     fn scan(&self, nr: usize) -> Option<usize> {
         let fs = self.fs();
         let (mut scanned, mut freed) = (0, 0);
@@ -593,18 +582,18 @@ impl FsBtreeKeyCache {
                 }
 
                 if ck.dirty() {
-                    inc(&self.stats.skipped_dirty);
+                    self.shrunk(Shrunk::skipped_dirty);
                 } else if ck.accessed() {
                     ck.clear_flag(BKEY_CACHED_ACCESSED);
-                    inc(&self.stats.skipped_accessed);
+                    self.shrunk(Shrunk::skipped_accessed);
                 } else if let Some(mut ck) = bkey_cached_lock_for_evict(ck) {
                     if self.bkey_cached_evict(&mut ck) {
                         evicted = Some(ck);
-                        inc(&self.stats.freed);
+                        self.shrunk(Shrunk::freed);
                         freed += 1;
                     }
                 } else {
-                    inc(&self.stats.skipped_lock_fail);
+                    self.shrunk(Shrunk::skipped_lock_fail);
                 }
 
                 pos = i + 1;
@@ -706,10 +695,7 @@ impl ToText for FsBtreeKeyCache {
         prt!(out, "table size:\t{}\r\n",         self.table.capacity());
         out.newline();
         prt!(out, "shrinker:\n");
-        prt!(out, "freed:\t{}\r\n",              self.stats.freed.load(Relaxed));
-        prt!(out, "skipped_dirty:\t{}\r\n",      self.stats.skipped_dirty.load(Relaxed));
-        prt!(out, "skipped_accessed:\t{}\r\n",   self.stats.skipped_accessed.load(Relaxed));
-        prt!(out, "skipped_lock_fail:\t{}\r\n",  self.stats.skipped_lock_fail.load(Relaxed));
+        self.stats.map(|n| n.load(Relaxed)).to_text(out);
         out.newline();
         prt!(out, "pending:\t{}\r\n",            self.pending.nr_pending() + self.pending_pcpu.nr_pending());
     }
