@@ -1586,6 +1586,15 @@ impl Fs {
     pub fn dev_bring_online(&self, path: &CStr, err: &mut Printbuf) -> Result<(), BchError> {
         let mut opts = Opts::default();
 
+        /*
+         * Read before taking state_lock: the read touches nothing of the
+         * filesystem's, and on a slow device it takes seconds. udev runs this
+         * for members already online on every change event, and under
+         * state_lock it held up going read-only for as long as the read took.
+         */
+        let mut sb = read_super(path, &mut opts, Some(self.holder()))
+            .inspect_err(|e| prt!(err, "error reading superblock: {}\n", e))?;
+
         let state = self.state_lock_write();
 
         /*
@@ -1597,9 +1606,6 @@ impl Fs {
             prt!(err, "filesystem is shutting down\n");
             return self.throw(Errcode::ioctl_fs_stopping);
         }
-
-        let mut sb = read_super(path, &mut opts, Some(self.holder()))
-            .inspect_err(|e| prt!(err, "error reading superblock: {}\n", e))?;
 
         let dev_idx = u32::from(sb.sb().dev_idx);
 
