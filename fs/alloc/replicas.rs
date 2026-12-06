@@ -14,8 +14,6 @@
 //! for a key's worth of devices, BKEY_PTRS_MAX: C's bch_replicas_padded,
 //! or a disk_accounting_pos, whose replicas entry is that size exactly.
 
-#![allow(non_camel_case_types)]
-
 use core::fmt;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};

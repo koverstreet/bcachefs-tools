@@ -20,8 +20,6 @@
 //! MovingCtxt owns one; moving through it is Moving's, a borrow of one. IO
 //! that outlives the borrow, counted in the context, is a MovingIo.
 
-#![allow(non_camel_case_types)]
-
 use crate::btree::bkey::BkeySC;
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeTrans};

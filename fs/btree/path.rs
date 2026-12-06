@@ -2,8 +2,6 @@
 
 //! btree_path: the low level path to a btree node, which holds its locks.
 
-#![allow(non_camel_case_types)]
-
 use core::cmp::Ordering;
 use core::marker::PhantomData;
 use core::mem::{offset_of, ManuallyDrop};

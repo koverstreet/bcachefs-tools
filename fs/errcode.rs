@@ -17,8 +17,6 @@
 //! separately, and mount.bcachefs acts on the errcode a syscall returned, so a
 //! newer module can return one this build doesn't know.
 
-#![allow(non_camel_case_types)]
-
 use crate::os::bio::BlkStatus;
 use crate::util::alloc::{init_map_err, AllocError, KVmalloc};
 use crate::util::errno::Errno;

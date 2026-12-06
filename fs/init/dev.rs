@@ -207,8 +207,6 @@
 //! kobject's last ref is put: after dev_free()'s teardown, which leaves what it
 //! freed nulled for those fields' Drops to find.
 
-#![allow(non_camel_case_types)]
-
 use core::ffi::CStr;
 use core::pin::Pin;
 use core::sync::atomic::Ordering::Relaxed;
@@ -1146,9 +1144,9 @@ impl StateLockWrite<'_> {
         let do_reconcile_scan = new_state == MemberState::rw || new_state == MemberState::evacuating;
 
         let s = if new_state == MemberState::rw {
-            ReconcileScan::pending
+            ReconcileScan::Pending
         } else {
-            ReconcileScan::device(u32::from(ca.dev_idx))
+            ReconcileScan::Device(u32::from(ca.dev_idx))
         };
 
         /* empty stripes hold their buckets until deleted: */
@@ -1199,7 +1197,7 @@ impl StateLockWrite<'_> {
          * still need the scan to converge.
          */
         if new_state == MemberState::rw || was_rw {
-            fs.request_scan(ReconcileScan::stripes, false)?;
+            fs.request_scan(ReconcileScan::Stripes, false)?;
         }
 
         if do_reconcile_scan {
@@ -1476,7 +1474,7 @@ impl Fs {
 
         let ca = self.require(dev_alloc(self, &dev_mi), Errcode::ENOMEM_dev_add_alloc)?;
         let started = self.flags.get(FsFlag::started);
-        let s = ReconcileScan::pending;
+        let s = ReconcileScan::Pending;
 
         self.log().err_fn((|| -> Result<(), BchError> {
             let state = self.state_lock_write();
@@ -1683,7 +1681,7 @@ impl Fs {
          * that right we need to at least note somewhere /which/ targets have
          * extents on the pending list:
          */
-        self.request_scan(ReconcileScan::pending, true)?;
+        self.request_scan(ReconcileScan::Pending, true)?;
         self.unpark_marks_clear();
         Ok(())
     }
@@ -1728,7 +1726,7 @@ impl Fs {
         }
 
         let wakeup_reconcile_pending = nbuckets > old_nbuckets;
-        let s = ReconcileScan::pending;
+        let s = ReconcileScan::Pending;
         if wakeup_reconcile_pending {
             self.request_scan(s, false)?;
         }

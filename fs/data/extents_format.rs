@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 use crate::data::reconcile::format::{ExtentReconcile, ExtentReconcileBp};
 use crate::types::{Le8, Le16, Le32, Le64};
 use crate::util::vstructs::InPlace;

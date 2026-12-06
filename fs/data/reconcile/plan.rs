@@ -381,7 +381,7 @@ impl Fs {
     {
         self.unpark_mark(devs);
         if park()? && devs.iter().any(|d| self.devs_online.test(d)) {
-            self.request_scan(ReconcileScan::pending, true)?;
+            self.request_scan(ReconcileScan::Pending, true)?;
         }
         Ok(())
     }

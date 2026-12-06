@@ -23,7 +23,6 @@
 //! Changing an option on a running filesystem is an OptChange, and the
 //! hooks either side of the change: opts/change.rs.
 
-#![allow(non_camel_case_types)]
 
 use crate::fs::{Dev, Fs};
 use crate::util::errno::Errno;

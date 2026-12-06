@@ -82,7 +82,6 @@
  * against the expected key to detect reuse.
  */
 
-#![allow(non_camel_case_types)]
 
 mod alloc;
 mod bufs;

@@ -2,8 +2,6 @@
 
 //! Btree updates: queueing a transaction's, and the helpers that make them.
 
-#![allow(non_camel_case_types)]
-
 use core::cell::Cell;
 use core::cmp::Ordering;
 use core::marker::PhantomData;

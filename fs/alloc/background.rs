@@ -470,8 +470,6 @@
 //! background.h's alloc_freespace_genbits(), which FreespacePos must agree
 //! with exactly - to the C integer types, wrapping and all.
 
-#![allow(non_camel_case_types)]
-
 use core::mem::offset_of;
 use core::sync::atomic::Ordering;
 use crate::alloc::accounting;

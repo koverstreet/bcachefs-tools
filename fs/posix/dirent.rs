@@ -8,7 +8,6 @@
 //! them - is dirent_format.rs. A dirent's consistency with the inode it names
 //! is namei's (namei.rs, as in C).
 
-#![allow(non_camel_case_types)]
 
 use cstruct_macros::stable_enum;
 

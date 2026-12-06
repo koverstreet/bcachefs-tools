@@ -499,7 +499,7 @@ fn check_stripe_can_widen(trans: &TransGuard<'_>) -> Result<(), BchError> {
 
     let mut cache = WidenCache::new();
     let scan_pending = trans.lockrestart_do(|t| {
-        t.scan_requested(ReconcileScan::stripes)
+        t.scan_requested(ReconcileScan::Stripes)
     })?;
 
     let mut iter = BtreeIter::new(trans, Btree::stripes, POS_MIN, BtreeIterFlags::PREFETCH);

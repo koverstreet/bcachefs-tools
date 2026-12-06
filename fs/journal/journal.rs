@@ -115,7 +115,6 @@
  * journal is unreadable, recovery proceeds from the other copies.
  */
 
-#![allow(non_camel_case_types)]
 
 use core::cell::Cell;
 use core::ffi::c_void;

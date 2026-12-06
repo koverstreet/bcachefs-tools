@@ -2,8 +2,6 @@
 //! cut, merged and counted as file data. Their pointers, where they have
 //! them, are data/ptrs.rs's.
 
-#![allow(non_camel_case_types)]
-
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_ge, bkey_gt, bkey_le, bkey_lt, AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal,
     BkeyVMut, BkeyI, BkeyOps};

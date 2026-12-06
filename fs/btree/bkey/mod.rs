@@ -87,8 +87,6 @@
 //! key keeping its V where the copy is still one (Mut = V). from_key() is
 //! an owned copy of a plain or grown key, its u64s clamped to what it holds.
 
-#![allow(non_camel_case_types)]
-
 mod bpos;
 mod cmp;
 #[cfg(target_arch = "x86_64")]

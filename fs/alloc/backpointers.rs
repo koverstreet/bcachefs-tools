@@ -32,8 +32,6 @@
 //! None for it - as looping on a restart wouldn't see the deletion without
 //! another flush: the caller moves on to the next backpointer.
 
-#![allow(non_camel_case_types)]
-
 use core::ops::{ControlFlow, RangeInclusive};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::prelude::*;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 use crate::format::Val;
 use crate::types::Le64;
 use cstruct_macros::{stable_enum, sized_val, MaybeZeroable, Plain, TypeInfo};

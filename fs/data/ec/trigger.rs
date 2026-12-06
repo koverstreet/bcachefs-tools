@@ -10,8 +10,6 @@
 //! extents', counted from the extent side (trigger_stripe_ptr()), which
 //! updates the stripe key and so runs this.
 
-#![allow(non_camel_case_types)]
-
 use crate::init::{passes::{RecoveryPass, RunRecoveryPassFlags}, passes};
 use crate::fs::{Dev, Fs};
 use crate::alloc::accounting::ReconcileType;

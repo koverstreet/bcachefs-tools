@@ -48,8 +48,6 @@
 //! goes idle instead of retrying it back to back - until data moves, copygc
 //! frees space, or devices change.
 
-#![allow(non_camel_case_types)]
-
 use crate::init::passes::RecoveryPass;
 use crate::alloc::accounting::ReconcileType;
 use crate::alloc::accounting;
@@ -103,15 +101,14 @@ use crate::format::{Bpos, Btree, MetadataVersion, Backpointer, Set};
 
 /// A scan reconcile's asked for - of what, and for a device's or an
 /// inode's, which.
-#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconcileScan {
-    fs,
-    metadata,
-    pending,
-    stripes,
-    device(u32),
-    inum(u64),
+    Fs,
+    Metadata,
+    Pending,
+    Stripes,
+    Device(u32),
+    Inum(u64),
 }
 
 impl Fs {
@@ -742,7 +739,7 @@ impl<'f> Reconciler<'f, '_> {
 
     /// The scan phase's entry: a requested scan, done.
     fn scan_step(&self, p: &mut Pass<'_, 'f>, cookie: ScanCookie) -> Result<(), BchError> {
-        if cookie.scan == ReconcileScan::pending {
+        if cookie.scan == ReconcileScan::Pending {
             p.pending = Some(cookie);
             // what retries pending work - a device added, resized, its state
             // or label changed
@@ -1013,7 +1010,7 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
 
     // work parked till a device was back, and it is: mounted with it
     if fs.unpark_marked() {
-        fs.request_scan(ReconcileScan::pending, true)?;
+        fs.request_scan(ReconcileScan::Pending, true)?;
         fs.unpark_marks_clear();
     }
 
@@ -1035,7 +1032,7 @@ impl Fs {
 
     /// Have reconcile scan for pending work, and kick it.
     pub fn reconcile_pending_wakeup(&self) -> Result<(), BchError> {
-        self.request_scan(ReconcileScan::pending, true)
+        self.request_scan(ReconcileScan::Pending, true)
     }
 
     /// Start the thread, unless it's running.
@@ -1111,9 +1108,9 @@ impl Fs {
             Status::Running { phase: None, .. } => write!(out, "between phases\n"),
             Status::Running { phase: Some(phase), pos } if phase.kind == PhaseKind::Scan => {
                 write!(out, "scanning: ");
-                let scan = ReconcileScan::from_cookie(pos.offset).unwrap_or(ReconcileScan::fs);
+                let scan = ReconcileScan::from_cookie(pos.offset).unwrap_or(ReconcileScan::Fs);
                 scan.to_text(out, self);
-                if matches!(scan, ReconcileScan::fs | ReconcileScan::metadata) {
+                if matches!(scan, ReconcileScan::Fs | ReconcileScan::Metadata) {
                     write!(out, " ");
                     self.reconcile.progress.to_text(out);
                 }

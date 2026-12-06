@@ -226,7 +226,7 @@ fn dev_scan_cookie_set(t: &TransAttempt<'_, '_>, k: &impl BkeyVPtrs, cache: Opti
         return Ok(true);
     }
     for dev in devs() {
-        if scan_cookie_set(t, ReconcileScan::device(dev), None)? {
+        if scan_cookie_set(t, ReconcileScan::Device(dev), None)? {
             if let Some(m) = cache {
                 m.set(dev as usize);
             }
@@ -287,11 +287,11 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
 
     // btree node pointers follow the metadata options, so theirs is the
     // metadata cookie
-    if scan_cookie_set(t, ReconcileScan::fs, fs_cookie)? ||
+    if scan_cookie_set(t, ReconcileScan::Fs, fs_cookie)? ||
         if k.is::<BtreePtrs>() {
-            scan_cookie_set(t, ReconcileScan::metadata, None)?
+            scan_cookie_set(t, ReconcileScan::Metadata, None)?
         } else {
-            scan_cookie_set(t, ReconcileScan::inum(k.k().p.inode), inum_cookie)?
+            scan_cookie_set(t, ReconcileScan::Inum(k.k().p.inode), inum_cookie)?
         } {
         return Ok(());
     }

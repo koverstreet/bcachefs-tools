@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 use crate::sb::errors_format::SbFieldErrorEntryV2;
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::util::{ffi::c_char, vstructs::{plain_bytes, read_plain, Head}};

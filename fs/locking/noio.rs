@@ -21,8 +21,6 @@
 //! applies them. What can't sleep - spinlocks, RCU, preemption or interrupts
 //! off - holds a NORECLAIM scope with its guard.
 
-#![allow(non_camel_case_types)]
-
 use core::ffi::CStr;
 use crate::locking::{AsLocked, Exclusive, ExclusiveGuard, Locked, Mutex, PercpuRwSem, RawLock, RawLockBase,
     RawReadLock, RawRwLock, RawTryLock, Shared, SharedGuard};

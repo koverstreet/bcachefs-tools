@@ -3,8 +3,6 @@
 //! check_allocations: every reference to a bucket walked, and the alloc info
 //! recomputed from them.
 
-#![allow(non_camel_case_types)]
-
 use core::cmp::Ordering;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;

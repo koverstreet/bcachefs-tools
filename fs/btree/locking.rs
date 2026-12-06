@@ -4,8 +4,6 @@
 //! upgrading and dropping them - and taking another lock inside a transaction
 //! attempt without blocking on it while holding them.
 
-#![allow(non_camel_case_types)]
-
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{fence, Ordering::{Acquire, Relaxed}};
 use crate::btree::bbpos::Bbpos;

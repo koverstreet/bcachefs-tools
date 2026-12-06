@@ -13,8 +13,6 @@
 //! propagated from a parent. Nothing outside this file should touch
 //! bi_<option> directly.
 
-#![allow(non_camel_case_types)]
-
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{spos, BkeyI, BkeySC, POS_MIN};
 use crate::util::{vstructs::Unvalidated, ffi::c_str, Printbuf, ToText};
@@ -608,7 +606,7 @@ impl crate::btree::bkey::BkeyOps for LoggedOpInodeOptPropagate {
 /// A reconcile scan of @inum's data, for options it may have that its data
 /// doesn't.
 fn needs_scan(t: &TransAttempt<'_, '_>, inum: u64) -> Result<(), BchError> {
-    t.request_scan(ReconcileScan::inum(inum))
+    t.request_scan(ReconcileScan::Inum(inum))
 }
 
 /// Climb from the op's cursor to the root, a commit per level.

@@ -709,8 +709,6 @@
  * \texttt{bcachefs data scrub}. Nocow data cannot be scrubbed (no checksums).
  */
 
-#![allow(non_camel_case_types)]
-
 use crate::alloc::foreground::{AllocWait, Blocked, OpenBuckets, Watermark};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, BkeyS, BkeySC};

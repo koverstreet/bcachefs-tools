@@ -41,7 +41,6 @@
 //! grow. A type's compression pool being there is its being marked in the
 //! superblock.
 
-#![allow(non_camel_case_types)]
 
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;

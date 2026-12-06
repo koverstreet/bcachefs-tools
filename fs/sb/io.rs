@@ -134,8 +134,6 @@
  * superblock-recorded state matches the actual on-disk data.
  */
 
-#![allow(non_camel_case_types)]
-
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use crate::data_structures::sort::insertion_sort_by_key;

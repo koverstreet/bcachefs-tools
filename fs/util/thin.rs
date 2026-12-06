@@ -250,7 +250,6 @@ impl<T: ?Sized + SelfSized, A: Alloc + Copy> Drop for ThinBox<T, A> {
 }
 
 #[cfg(test)]
-#[allow(non_camel_case_types)]
 mod unsized_tests {
     use crate::util::vstructs::*;
     use crate::types::{Le16, Le32};

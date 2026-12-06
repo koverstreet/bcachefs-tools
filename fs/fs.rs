@@ -3,8 +3,6 @@
 //! Fs - struct bch_fs - its accessors and locks, and OpenFs, the handle that
 //! exits a filesystem when dropped.
 
-#![allow(non_camel_case_types)]
-
 use crate::init::passes::{RecoveryPass, FsRecovery};
 use crate::btree::{node::BtreeNode, FsBtree, check_allocations::FsGc};
 use crate::c;

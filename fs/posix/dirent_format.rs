@@ -16,8 +16,6 @@
 //! takes nothing on faith and is for those two alone, and dirent.rs's Dirent,
 //! which reads a valid dirent with nothing to check.
 
-#![allow(non_camel_case_types)]
-
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeySC, KeyState, ValidateFlags, BkeyValidateFrom};
 use crate::util::vstructs::{cast_plain, plain_bytes, InPlace, Unvalidated, Validated};

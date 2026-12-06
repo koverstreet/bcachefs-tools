@@ -9,8 +9,6 @@
 //! div64_u64() did - a negative sum isn't a negative mean; time_stats', the
 //! one user, sums durations.
 
-#![allow(non_camel_case_types)]
-
 use cstruct_macros::MaybeZeroable;
 
 /*

@@ -17,8 +17,6 @@
 //! come from where they are - over what only the runner reads, publishing
 //! what others read unlocked, a word at a time.
 
-#![allow(non_camel_case_types)]
-
 pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPassStable};
 
 use crate::data_structures::bitmap::LeBitmap;
@@ -179,6 +177,7 @@ pub const LAST: Pass = Pass::from_bits(NR as u32 - 1);
 /// A type per pass, for its function to be implemented on. A module of their
 /// own: a unit struct's name is a value too, and two passes' functions here
 /// have theirs.
+#[allow(non_camel_case_types)]
 pub mod pass {
     use crate::init::passes_format::RecoveryPass_arms;
 

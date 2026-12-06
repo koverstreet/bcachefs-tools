@@ -12,8 +12,6 @@
 //! only, as C's #ifdef CONFIG_BCACHEFS_QUOTA; the superblock section and the
 //! keys are both builds'.
 
-#![allow(non_camel_case_types)]
-
 use crate::btree::bkey::BkeySC;
 use crate::format::Sb;
 use crate::posix::inode::InodeUnpacked;

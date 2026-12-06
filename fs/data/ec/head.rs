@@ -10,8 +10,6 @@
 //! configured view, online or not, that can_widen is measured against, so a
 //! device going offline and back doesn't have reconcile rewrite every stripe.
 
-#![allow(non_camel_case_types)]
-
 use crate::fs::{Dev, FsFlag, Fs};
 use crate::alloc::disk_groups::Target;
 use crate::alloc::foreground::{AllocWait, Blocked, OpenBucket, AllocRequest, Watermark};

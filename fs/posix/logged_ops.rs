@@ -6,8 +6,6 @@
 //! can resume it. The ops are in io_misc.rs, ec/create.c and inode_opts.rs;
 //! this is starting and finishing one, and recovery resuming what's left.
 
-#![allow(non_camel_case_types)]
-
 use crate::btree::bkey::{pos, BkeyI, BkeySC, POS_MIN};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey_buf::BkeyBuf;

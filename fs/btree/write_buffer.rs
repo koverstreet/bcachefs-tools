@@ -9,8 +9,6 @@
  * same key and amortizing the cost of btree traversal across many updates.
  */
 
-#![allow(non_camel_case_types)]
-
 mod flush;
 mod intake;
 mod keys;

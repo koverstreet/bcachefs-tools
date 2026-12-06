@@ -1,4 +1,3 @@
-#![allow(non_camel_case_types)]
 
 use core::ffi::CStr;
 use core::marker::PhantomData;

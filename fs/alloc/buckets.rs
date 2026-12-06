@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
 
 use core::cell::Cell;
 use core::convert::Infallible;
@@ -72,7 +71,7 @@ nest! {
     pub struct BucketData {
         #[members]
         #>[bitfield(u8)]
-        pub bits: pub struct bucket_bits {
+        pub bits: pub struct BucketBits {
             gen_valid: u1,
             #[bits(7)] data_type: DataType,
         },

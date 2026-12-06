@@ -16,8 +16,6 @@
 //! A zeroed indicator is a valid one, never initialized - as bch_fs embeds
 //! them, allocated zeroed; a C local is `= {}`.
 
-#![allow(non_camel_case_types)]
-
 use core::ffi::CStr;
 use crate::alloc::accounting;
 use crate::bcachefs_ioctl::ProgressUnit;

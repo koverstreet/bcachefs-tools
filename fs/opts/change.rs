@@ -32,13 +32,13 @@ impl Fs {
 fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bool)
     -> Result<(), BchError>
 {
-    use crate::data::reconcile::work::ReconcileScan as scan;
+    use crate::data::reconcile::work::ReconcileScan as S;
 
     if !fs.flags.get(FsFlag::started) {
         return Ok(());
     }
 
-    let bracket = |s: scan| if post { fs.opt_change_scan_post(s) } else { fs.opt_change_scan_pre(s) };
+    let bracket = |s: S| if post { fs.opt_change_scan_post(s) } else { fs.opt_change_scan_pre(s) };
     let dev = || u32::from(ca.expect("a device option").dev_idx);
 
     match id {
@@ -49,7 +49,7 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
         // and a filesystem scan would walk every extent for nothing
         OptId::foreground_target if inum == 0 && fs.opts.background_target.get() != 0 => {
             if fs.opts.metadata_target.get() == 0 {
-                bracket(scan::metadata)?;
+                bracket(S::Metadata)?;
             }
         }
         OptId::foreground_target |
@@ -61,21 +61,21 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
         OptId::data_replicas |
         OptId::erasure_code |
         OptId::nocow => bracket(if inum == 0 {
-            scan::fs
+            S::Fs
         } else {
-            scan::inum(inum)
+            S::Inum(inum)
         })?,
         OptId::metadata_target |
         OptId::metadata_checksum |
-        OptId::metadata_replicas => bracket(scan::metadata)?,
+        OptId::metadata_replicas => bracket(S::Metadata)?,
         OptId::durability => {
             if !post && v > ca.expect("a device option").mi.get().durability.into() {
-                fs.request_scan(scan::pending, false)?;
+                fs.request_scan(S::Pending, false)?;
             }
-            bracket(scan::device(dev()))?;
+            bracket(S::Device(dev()))?;
         }
         // The cap is in stripe.can_widen: existing stripes converge to it
-        OptId::ec_max_data_blocks => bracket(scan::stripes)?,
+        OptId::ec_max_data_blocks => bracket(S::Stripes)?,
         OptId::label | OptId::failure_domain => {
             // The in-memory label tree before the scan wakes: reconcile reads
             // the groups' devs masks. An error (ENOMEM) leaves it stale until
@@ -87,9 +87,9 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
             // Only the label is in targets: a failure domain only spreads
             // future allocations
             if id == OptId::label {
-                bracket(scan::pending)?;
+                bracket(S::Pending)?;
                 // Data on the device may now be outside its target
-                bracket(scan::device(dev()))?;
+                bracket(S::Device(dev()))?;
             }
         }
         _ => {}

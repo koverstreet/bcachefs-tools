@@ -514,7 +514,6 @@ impl BtreeTrans<'_> {
 
 /// The key cache's shrinker, Sync - a shrinker's owner is - as the key cache,
 /// with its per-CPU counter and fast_list, isn't.
-#[allow(non_camel_case_types)]
 #[placed(FsBtreeKeyCache.shrinker)]
 #[pin_data]
 #[repr(C)]

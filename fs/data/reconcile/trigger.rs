@@ -5,8 +5,6 @@
 //! btree node pointer's reconcile_bp entry, its backpointer's position in the
 //! reconcile_scan btree.
 
-#![allow(non_camel_case_types)]
-
 use crate::alloc::{accounting::ReconcileType, accounting, disk_groups::Target};
 use crate::{bkey_fsck_err_on, fsck_err, prt};
 use crate::btree::bkey::{pos, BkeySC, BkeyV, BkeyVal};

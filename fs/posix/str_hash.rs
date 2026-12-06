@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 use crate::posix::{dirent_format, inode};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeySC, BkeyVal, In, MutBkey, SPOS_MAX};

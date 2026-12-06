@@ -25,8 +25,6 @@
 //! per field - it's SipHash proper, whatever the writes: a key whose fields
 //! lost bytes to the above would hash alike under every key.
 
-#![allow(non_camel_case_types)]
-
 use crate::types::Le64;
 use cstruct_macros::{MaybeZeroable, Plain};
 

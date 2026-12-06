@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 pub mod async_ops;
 pub mod bbpos;
 pub mod bkey;

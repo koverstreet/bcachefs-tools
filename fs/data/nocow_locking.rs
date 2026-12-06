@@ -20,8 +20,6 @@
 //! An in-place write holds them by bucket, till each bio's endio; a data
 //! update from init to exit.
 
-#![allow(non_camel_case_types)]
-
 use core::ops::Deref;
 
 use crate::data_structures::sort::insertion_sort_by_key;

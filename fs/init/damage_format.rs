@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 use crate::format::Val;
 use crate::sb::errors_format::SbFieldErrorEntryV2;
 use cstruct_macros::{whole, MaybeZeroable, Plain, TypeInfo};

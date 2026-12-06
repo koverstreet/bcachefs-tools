@@ -5,8 +5,6 @@
 //! as journal entries: what every journal write, and the clean section,
 //! records of where each btree's root is.
 
-#![allow(non_camel_case_types)]
-
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};

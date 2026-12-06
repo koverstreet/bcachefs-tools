@@ -5,8 +5,6 @@
 //! meanwhile, relock(). C's struct, with C's API in seqmutex.h. C reads the
 //! count plainly, outside the lock; Rust, as an atomic.
 
-#![allow(non_camel_case_types)]
-
 use core::convert::Infallible;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicU32, Ordering};

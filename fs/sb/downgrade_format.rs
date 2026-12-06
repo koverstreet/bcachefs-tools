@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 use crate::format::MetadataVersion;
 use crate::types::Le16;
 use crate::util::vstructs::Head;

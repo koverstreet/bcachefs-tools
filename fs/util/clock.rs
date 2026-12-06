@@ -47,7 +47,6 @@ use pin_init::pin_data;
 /* Amount to buffer up on a percpu counter */
 pub const IO_CLOCK_PCPU_SECTORS: u32 = 128;
 
-#[allow(non_camel_case_types)]
 #[pin_data]
 #[repr(C)]
 #[derive(MaybeZeroable, Init)]

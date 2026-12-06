@@ -21,7 +21,6 @@
 //! evacuation. Inserting fails if the key is already there, so two updates
 //! can't both pass the check.
 
-#![allow(non_camel_case_types)]
 
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};

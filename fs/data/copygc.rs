@@ -52,8 +52,6 @@
 //! condition with it, and C calls in. The wake's release orders the fields
 //! for a waiter, whose snapshot acquires.
 
-#![allow(non_camel_case_types)]
-
 use crate::fs::{Dev, FsFlag, Fs, StateLock};
 use crate::alloc::accounting;
 use crate::alloc::accounting_mem::MarkHeld;

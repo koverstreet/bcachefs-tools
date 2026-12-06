@@ -49,12 +49,12 @@ impl ReconcileScan {
     /// Its cookie's offset in its position: the encoding.
     fn cookie(&self) -> u64 {
         match *self {
-            Self::fs       => RECONCILE_SCAN_COOKIE_fs.into(),
-            Self::metadata => RECONCILE_SCAN_COOKIE_metadata.into(),
-            Self::pending  => RECONCILE_SCAN_COOKIE_pending.into(),
-            Self::stripes  => RECONCILE_SCAN_COOKIE_stripes.into(),
-            Self::device(d) => u64::from(RECONCILE_SCAN_COOKIE_device + d),
-            Self::inum(i)  => i,
+            Self::Fs       => RECONCILE_SCAN_COOKIE_fs.into(),
+            Self::Metadata => RECONCILE_SCAN_COOKIE_metadata.into(),
+            Self::Pending  => RECONCILE_SCAN_COOKIE_pending.into(),
+            Self::Stripes  => RECONCILE_SCAN_COOKIE_stripes.into(),
+            Self::Device(d) => u64::from(RECONCILE_SCAN_COOKIE_device + d),
+            Self::Inum(i)  => i,
         }
     }
 
@@ -67,13 +67,13 @@ impl ReconcileScan {
     /// doesn't know.
     pub fn from_cookie(cookie: u64) -> Option<Self> {
         Some(match cookie {
-            v if v >= BCACHEFS_ROOT_INO.into() => Self::inum(v),
+            v if v >= BCACHEFS_ROOT_INO.into() => Self::Inum(v),
             v if v >= RECONCILE_SCAN_COOKIE_device.into() =>
-                Self::device((v - u64::from(RECONCILE_SCAN_COOKIE_device)) as u32),
-            v if v == RECONCILE_SCAN_COOKIE_pending.into()  => Self::pending,
-            v if v == RECONCILE_SCAN_COOKIE_stripes.into()  => Self::stripes,
-            v if v == RECONCILE_SCAN_COOKIE_metadata.into() => Self::metadata,
-            v if v == RECONCILE_SCAN_COOKIE_fs.into()       => Self::fs,
+                Self::Device((v - u64::from(RECONCILE_SCAN_COOKIE_device)) as u32),
+            v if v == RECONCILE_SCAN_COOKIE_pending.into()  => Self::Pending,
+            v if v == RECONCILE_SCAN_COOKIE_stripes.into()  => Self::Stripes,
+            v if v == RECONCILE_SCAN_COOKIE_metadata.into() => Self::Metadata,
+            v if v == RECONCILE_SCAN_COOKIE_fs.into()       => Self::Fs,
             _ => return None,
         })
     }
@@ -83,7 +83,7 @@ impl ReconcileScan {
     fn at_cookie(fs: &Fs, cookie: u64) -> Self {
         Self::from_cookie(cookie).unwrap_or_else(|| {
             fs.log().err(message!("unknown reconcile scan cookie {cookie}"));
-            Self::fs
+            Self::Fs
         })
     }
 
@@ -91,15 +91,15 @@ impl ReconcileScan {
     /// in a transaction of its own.
     pub fn to_text(&self, out: &mut Printbuf, fs: &Fs) {
         match *self {
-            Self::fs       => write!(out, "fs"),
-            Self::metadata => write!(out, "metadata"),
-            Self::pending  => write!(out, "pending"),
-            Self::stripes  => write!(out, "stripes"),
-            Self::device(d) => {
+            Self::Fs       => write!(out, "fs"),
+            Self::Metadata => write!(out, "metadata"),
+            Self::Pending  => write!(out, "pending"),
+            Self::Stripes  => write!(out, "stripes"),
+            Self::Device(d) => {
                 write!(out, "device: ");
                 fs.member_name_to_text(out, d);
             }
-            Self::inum(i) => {
+            Self::Inum(i) => {
                 write!(out, "inum: ");
                 let trans = crate::btree_trans!(fs);
                 let _ = trans.lockrestart_do(|t| {
@@ -306,15 +306,15 @@ impl ScanCookie {
 
         let scan = &self.scan;
         match *scan {
-            S::fs        => scan_fs(ctxt, scan, s, false)?,
-            S::metadata  => scan_fs(ctxt, scan, s, true)?,
-            S::device(d) => scan_device(ctxt, scan, d, last_flushed)?,
-            S::stripes   => scan_stripes(ctxt)?,
-            S::inum(i)   => scan_btree(ctxt, scan, s, Btree::extents, 0..1, pos(i, 0), pos(i, u64::MAX))?,
-            S::pending   => {}
+            S::Fs        => scan_fs(ctxt, scan, s, false)?,
+            S::Metadata  => scan_fs(ctxt, scan, s, true)?,
+            S::Device(d) => scan_device(ctxt, scan, d, last_flushed)?,
+            S::Stripes   => scan_stripes(ctxt)?,
+            S::Inum(i)   => scan_btree(ctxt, scan, s, Btree::extents, 0..1, pos(i, 0), pos(i, u64::MAX))?,
+            S::Pending   => {}
         }
 
-        if *scan != S::pending {
+        if *scan != S::Pending {
             self.complete(ctxt.trans())?;
         }
         Ok(stats.sectors_seen() + 1)
@@ -456,12 +456,12 @@ fn update_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, opts
 
     use crate::data::reconcile::work::ReconcileScan as S;
     match scan {
-        S::fs        => fs.event_add_trace(events::reconcile_scan_fs, sectors, msg),
-        S::metadata  => fs.event_add_trace(events::reconcile_scan_metadata, sectors, msg),
-        S::pending   => fs.event_add_trace(events::reconcile_scan_pending, sectors, msg),
-        S::stripes   => fs.event_add_trace(events::reconcile_scan_stripes, sectors, msg),
-        S::device(_) => fs.event_add_trace(events::reconcile_scan_device, sectors, msg),
-        S::inum(_)   => fs.event_add_trace(events::reconcile_scan_inum, sectors, msg),
+        S::Fs        => fs.event_add_trace(events::reconcile_scan_fs, sectors, msg),
+        S::Metadata  => fs.event_add_trace(events::reconcile_scan_metadata, sectors, msg),
+        S::Pending   => fs.event_add_trace(events::reconcile_scan_pending, sectors, msg),
+        S::Stripes   => fs.event_add_trace(events::reconcile_scan_stripes, sectors, msg),
+        S::Device(_) => fs.event_add_trace(events::reconcile_scan_device, sectors, msg),
+        S::Inum(_)   => fs.event_add_trace(events::reconcile_scan_inum, sectors, msg),
     }
 
     update_reconcile_opts(t, s, opts, iter, level, k, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change)
@@ -469,4 +469,4 @@ fn update_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, opts
 
 // The set_fs_needs_reconcile recovery pass, once, upgrading from
 // rebalance_work: an fs scan, which gives every extent its reconcile state.
-crate::recovery_pass!(set_fs_needs_reconcile => |fs: &Fs| fs.request_scan(ReconcileScan::fs, true));
+crate::recovery_pass!(set_fs_needs_reconcile => |fs: &Fs| fs.request_scan(ReconcileScan::Fs, true));

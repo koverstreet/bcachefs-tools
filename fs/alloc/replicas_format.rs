@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 use crate::alloc::accounting_format::DataType;
 use crate::types::Le8;
 use crate::util::vstructs::Head;
