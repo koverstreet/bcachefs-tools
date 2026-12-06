@@ -214,8 +214,7 @@ impl Fs {
 fn dev_allocator_set_rw(fs: &Fs, ca: &Dev, rw: bool) {
     let allowed = |t: DataType| ca.mi.get().data_allowed.contains(t.into());
 
-    for (i, devs) in fs.allocator.rw_devs.iter().enumerate() {
-        let t = DataType(i as u32);
+    for (t, devs) in fs.allocator.rw_devs.iter() {
         let data_type_rw = rw && match t {
             DataType::free   => true,
             DataType::cached => allowed(DataType::user) && ca.mi.get().durability == 0,

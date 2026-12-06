@@ -26,8 +26,8 @@ use crate::bcachefs_ioctl::ForceIf;
 use crate::btree::bkey::{BkeySC, BkeyV, ValidateFlags};
 use sum_refinements::Form;
 use crate::data::{ec::format::Stripe, ptrs::{BkeyVPtrs, BtreePtrs, Ptrs}};
-use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, eytzinger::Eytzinger0,
-    strided::StridedBuf};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, enum_array::EnumArray,
+    eytzinger::Eytzinger0, strided::StridedBuf};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, DataType, DataTypes, MetadataVersion, Sb, SbFieldType};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
@@ -358,29 +358,27 @@ pub(crate) fn can_write_with_devs(fs: &Fs, devs: &DevsMask, check: WriteCheck,
     type D = DataType;
 
     // have: what the rw set has now; online: what @devs would have
-    let mut have = [0u32; DataType::NR as usize];
-    let mut online = [0u32; DataType::NR as usize];
+    let mut have = EnumArray::<D, u32>::default();
+    let mut online = have;
 
     let rcu = read_lock();
-    for ca in fs.devs_rcu_in(fs.allocator.rw_devs[0].iter(), &rcu) {
+    for ca in fs.devs_rcu_in(fs.allocator.rw_devs[D::free].iter(), &rcu) {
         let durability = u32::from(ca.mi.get().durability);
         if durability == 0 {
             continue;
         }
 
         let is_online = devs.test(ca.dev_idx.into());
-        for (i, (h, o)) in have.iter_mut().zip(&mut online).enumerate() {
-            if ca.mi.get().data_allowed.contains(DataType(i as u32).into()) {
+        for (t, h) in have.iter_mut() {
+            if ca.mi.get().data_allowed.contains(t.into()) {
                 *h += durability;
-                *o += durability * is_online as u32;
+                online[t] += durability * is_online as u32;
             }
         }
     }
     drop(rcu);
 
-    let (j, b, u) = (D::journal.0 as usize, D::btree.0 as usize, D::user.0 as usize);
-
-    for (t, name) in [(j, "journal"), (b, "btree"), (u, "user data")] {
+    for (t, name) in [(D::journal, "journal"), (D::btree, "btree"), (D::user, "user data")] {
         if online[t] == 0 {
             write!(err, "No rw {name} devices online\n");
             return false;
@@ -396,7 +394,7 @@ pub(crate) fn can_write_with_devs(fs: &Fs, devs: &DevsMask, check: WriteCheck,
         0 => opts.metadata_replicas.get(),
         r => r,
     };
-    let want = |t: usize, force: ForceIf, name: &str, replicas: u8, err: &mut Printbuf| {
+    let want = |t: D, force: ForceIf, name: &str, replicas: u8, err: &mut Printbuf| {
         if !flags.intersects(force) && online[t] < have[t] && online[t] < u32::from(replicas) {
             write!(err, "Insufficient rw {name} devices ({} < {replicas}) online\n", online[t]);
             return false;
@@ -404,9 +402,9 @@ pub(crate) fn can_write_with_devs(fs: &Fs, devs: &DevsMask, check: WriteCheck,
         true
     };
 
-    want(j, ForceIf::METADATA_DEGRADED, "journal", journal_replicas, err) &&
-    want(b, ForceIf::METADATA_DEGRADED, "btree", opts.metadata_replicas.get(), err) &&
-    want(u, ForceIf::DATA_DEGRADED, "user data", opts.data_replicas.get(), err)
+    want(D::journal, ForceIf::METADATA_DEGRADED, "journal", journal_replicas, err) &&
+    want(D::btree, ForceIf::METADATA_DEGRADED, "btree", opts.metadata_replicas.get(), err) &&
+    want(D::user, ForceIf::DATA_DEGRADED, "user data", opts.data_replicas.get(), err)
 }
 
 // ── In memory: c->replicas ───────────────────────────────────────────────

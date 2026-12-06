@@ -69,7 +69,7 @@ use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::IoFailures;
 use crate::data::write::WriteFlags;
 use crate::data_structures::bitmap::AtomicULong;
-use crate::data_structures::{array_vec::ArrayVec, inline_vec::InlineVec};
+use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, DataType};
@@ -279,7 +279,7 @@ pub type OpenBuckets = ArrayVec<OpenBucketIdxRef, { BKEY_PTRS_MAX as usize }, u8
 #[pin_data]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsAllocator {
-    pub rw_devs: [AtomicDevsMask; DataType::NR as usize],
+    pub rw_devs: EnumArray<DataType, AtomicDevsMask>,
     /* bumped as a device goes read-write or read-only, under state_lock;
      * read without it */
     pub rw_devs_change_count: Volatile<usize>,
@@ -1361,9 +1361,9 @@ impl Fs {
         }
 
         let a = &self.allocator;
-        let mut nr = [0u32; DataType::NR as usize];
+        let mut nr = EnumArray::<DataType, u32>::default();
         for ob in a.open_buckets.iter().filter(|ob| ob.pin.load(Relaxed) != 0) {
-            if let Some(n) = nr.get_mut(usize::from(ob.data_type.get())) {
+            if let Some(n) = nr.get_mut(DataType(ob.data_type.get().into())) {
                 *n += 1;
             }
         }
@@ -1371,8 +1371,8 @@ impl Fs {
         write!(out, "open buckets allocated\t{}\n",
                OPEN_BUCKETS_COUNT - u32::from(a.freelist_lock.open_buckets_nr_free.get()));
         write!(out, "open buckets total\t{}\n", OPEN_BUCKETS_COUNT);
-        for (i, n) in nr.into_iter().enumerate().filter(|&(_, n)| n != 0) {
-            write!(out, "open_buckets {}:\t{n}\n", data_type_str(DataType(i as u32)));
+        for (t, n) in nr.iter().filter(|&(_, &n)| n != 0) {
+            write!(out, "open_buckets {}:\t{n}\n", data_type_str(t));
         }
     }
 

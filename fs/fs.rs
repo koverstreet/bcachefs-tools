@@ -80,7 +80,7 @@ use crate::util::{projections::Volatile, time_stats::{TimeStatsArray, TimeStats,
 use kernel::sync::SetOnce;
 #[cfg(not(kernel))]
 use bcachefs_shim::sync::SetOnce;
-use crate::format::{Bpos, Btree, MemberState, MetadataVersion, SbFeature, Key, Sb,
+use crate::format::{Bpos, Btree, DataType, MemberState, MetadataVersion, SbFeature, Key, Sb,
     JsetEntryRewindLimit, SbCompat};
 
 /// sb_lock, held: the superblock, and c->sb, which it publishes
@@ -1452,7 +1452,7 @@ impl Fs {
         };
 
         let online = self.devs_online.load();
-        let rw = self.allocator.rw_devs[0].load();
+        let rw = self.allocator.rw_devs[DataType::free].load();
         if !self.can_read_fs_with_devs(&online, flags, Some(&mut *err)) ||
            (self.opts().read_only.get() == 0 &&
             !can_write_with_devs(self, &rw, WriteCheck::BCH_WRITE_CHECK_start, flags, err)) {

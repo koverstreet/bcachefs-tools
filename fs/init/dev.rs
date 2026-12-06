@@ -413,7 +413,7 @@ pub struct Dev {
 
     /* open buckets, by their alloc keys' data type - what of each type is
      * held: each moved under its bucket's lock (open_bucket_recount()) */
-    pub nr_open: [AtomicU32; DataType::NR as usize],
+    pub nr_open: EnumArray<DataType, AtomicU32>,
     /* on the partial list: written under freelist_lock */
     pub nr_partial_buckets: Volatile<u32>,
     pub nr_btree_reserve: u32,
@@ -1122,7 +1122,7 @@ impl StateLockWrite<'_> {
         let rw = MemberState::rw;
 
         if ca.mi.get().state == rw && new_state != rw {
-            let mut new_rw_devs = fs.allocator.rw_devs[0].load();
+            let mut new_rw_devs = fs.allocator.rw_devs[DataType::free].load();
             new_rw_devs.clear(ca.dev_idx.into());
 
             return can_write_with_devs(fs, &new_rw_devs, WriteCheck::BCH_WRITE_CHECK_dev_leaving_rw,
@@ -1211,7 +1211,7 @@ impl StateLockWrite<'_> {
         let mut new_devs = fs.devs_online.load();
         new_devs.clear(ca.dev_idx.into());
 
-        let mut new_rw_devs = fs.allocator.rw_devs[0].load();
+        let mut new_rw_devs = fs.allocator.rw_devs[DataType::free].load();
         new_rw_devs.clear(ca.dev_idx.into());
 
         if !fs.can_read_fs_with_devs(&new_devs, flags, Some(err)) ||
