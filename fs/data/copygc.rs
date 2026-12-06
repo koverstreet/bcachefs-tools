@@ -114,6 +114,8 @@ pub struct FsCopygc {
     pub wait_at: Volatile<i64>,
     pub wait: Volatile<i64>,
     pub running: Volatile<bool>,
+    /// trigger_copygc's: the next pass takes every device, needing it or not
+    pub forced: Volatile<bool>,
     pub run_count: Volatile<u32>,
     /// Woken as a run ends: data/copygc.rs
     pub run_done: EventCount,
@@ -337,6 +339,8 @@ struct Copygc<'f, 'w> {
     ctxt:      MovingCtxt<'w>,
     set:       &'w InFlightSet<'f>,
     in_flight: Fifo<Pin<KBox<InFlight<'f>>>>,
+    /// This pass was triggered: every device is in it, and stays in it
+    forced:    bool,
 }
 
 impl<'f, 'w> Copygc<'f, 'w> {
@@ -376,7 +380,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
                 }
 
                 /* No allocating under rcu - skip if a device raced in: */
-                if v <= 0 && devs.len() < devs.capacity() {
+                if (v <= 0 || self.forced) && devs.len() < devs.capacity() {
                     let d = CopygcDev { dev: ca.dev_idx.into(), wait: v, pos: Bpos::default(), done: false };
                     devs.push(d).expect("within capacity");
                 } else if v > 0 {
@@ -397,6 +401,9 @@ impl<'f, 'w> Copygc<'f, 'w> {
     /// bring a device back under its allowance mid batch - pop it off the
     /// list when it no longer needs copygc.
     fn dev_still_needed(&self, dev: u32) -> bool {
+        if self.forced {
+            return true;
+        }
         let mark = self.fs.mark_lock().read();
         let rcu = read_lock();
         self.fs.dev_rcu(dev, &rcu).is_some_and(|ca| can_make_progress(ca, &mark))
@@ -760,7 +767,7 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
     stats.reset();
     let ctxt = fs.log().err_msg(MovingCtxt::new(fs, &stats, WritePointSpecifier::COPYGC, false, Some(me)),
                                 message!("allocating copygc's moving context"))?;
-    let mut cg = Copygc { fs, me, ctxt, set, in_flight: Fifo::new() };
+    let mut cg = Copygc { fs, me, ctxt, set, in_flight: Fifo::new(), forced: false };
     let clock = &fs.io_clock[WRITE];
     let mut ret = Ok(());
 
@@ -780,6 +787,7 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
         }
 
         let last = clock.now.load(Relaxed) as u64;
+        cg.forced = fs.copygc.forced.replace(false);
         let wait = match cg.dev_list(&mut devs) {
             Ok(wait) => wait,
             Err(e) => { ret = Err(e); break; }
@@ -824,6 +832,13 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
 impl Fs {
     pub fn copygc_wakeup(&self) {
         self.copygc.thread.kick();
+    }
+
+    /// A copygc pass now, over every device, whether or not any needs it:
+    /// trigger_copygc, for tests that need copygc to have run.
+    pub fn copygc_trigger(&self) {
+        self.copygc.forced.set(true);
+        self.copygc_wakeup();
     }
 
     /// And its workqueue, for the btree updates of its moves.

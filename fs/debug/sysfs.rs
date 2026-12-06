@@ -103,6 +103,7 @@ const INTERNAL: &[Attr<Fs, BchError>] = &gated(started, [
     Attr::wo(c"trigger_recalc_capacity", |c, _| Ok(c.state_lock_read().recalc_capacity())),
     Attr::wo(c"trigger_reconcile_wakeup", |c, _| Ok(c.reconcile_wakeup())),
     Attr::wo(c"trigger_reconcile_pending_wakeup", |c, _| c.reconcile_pending_wakeup()),
+    Attr::wo(c"trigger_copygc",         |c, _| Ok(c.copygc_trigger())),
     Attr::rw(c"logged_op_fail_next",    |c, out| c.logged_op_fail_next_to_text(out),
                                         |c, s| c.logged_op_fail_next_set(s)),
 
