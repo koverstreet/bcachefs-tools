@@ -30,6 +30,7 @@ use crate::data::reconcile::format::{RECONCILE_SCAN_COOKIE_device, RECONCILE_SCA
 use crate::data::reconcile::trigger::{PerSnapshotIoOpts, SetNeedsReconcileCtx};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data::reflink_format::ReflinkP;
+use crate::data_structures::array_vec::ArrayVec;
 use crate::opts::InodeOpts;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::data::ec::stripe::WidenCache;
@@ -209,16 +210,7 @@ impl ScanCookie {
 const OPT_CHANGE_SCANS_MAX: usize = 4;
 
 /// The scans the option change in progress has requested, by cookie.
-pub struct OptChangeScans {
-    nr:      usize,
-    cookies: [u64; OPT_CHANGE_SCANS_MAX],
-}
-
-impl OptChangeScans {
-    pub const fn new() -> Self {
-        OptChangeScans { nr: 0, cookies: [0; OPT_CHANGE_SCANS_MAX] }
-    }
-}
+pub type OptChangeScans = ArrayVec<u64, OPT_CHANGE_SCANS_MAX>;
 
 impl Fs {
     /// An option change is about to change what @scan covers: registered,
@@ -228,10 +220,8 @@ impl Fs {
         self.opt_change_lock.assert_held();
         {
             let mut s = self.reconcile.opt_change_scans.lock();
-            assert!(s.nr < OPT_CHANGE_SCANS_MAX, "an option change requesting more than {OPT_CHANGE_SCANS_MAX} scans");
-            let nr = s.nr;
-            s.cookies[nr] = scan.cookie();
-            s.nr += 1;
+            assert!(!s.is_full(), "an option change requesting more than {OPT_CHANGE_SCANS_MAX} scans");
+            s.push(scan.cookie());
         }
         let trans = crate::btree_trans!(self);
         trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| t.request_scan(scan))
@@ -249,14 +239,13 @@ impl Fs {
 
     /// The option change is done, landed or not: OptChange's drop.
     pub fn opt_change_scans_done(&self) {
-        self.reconcile.opt_change_scans.lock().nr = 0;
+        self.reconcile.opt_change_scans.lock().clear();
     }
 
     /// Whether the option change in progress has requested the scan of
     /// @cookie: the reconcile thread doesn't start it.
     pub fn scan_in_flight(&self, cookie: u64) -> bool {
-        let s = self.reconcile.opt_change_scans.lock();
-        s.cookies[..s.nr].contains(&cookie)
+        self.reconcile.opt_change_scans.lock().contains(&cookie)
     }
 }
 
