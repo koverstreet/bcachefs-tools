@@ -1426,6 +1426,16 @@ impl<E: ?Sized, S: State, End, B: Storage<Elem = u64> + ?Sized> List<E, S, End, 
     pub fn as_u64s(&self) -> &[u64] {
         self.words.elems()
     }
+
+    /// The u64s its entries take.
+    pub fn u64s(&self) -> usize {
+        self.words.elems().len()
+    }
+
+    /// No entries.
+    pub fn is_empty(&self) -> bool {
+        self.words.elems().is_empty()
+    }
 }
 
 /// A list that isn't a container's tail - a transaction's sub-buffer - had on

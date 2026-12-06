@@ -15,7 +15,7 @@ use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, BKEY_EXTENT_VAL
 impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Where an entry inserted last goes: the value's end.
     pub fn entries_end(&self) -> EntryPos {
-        EntryPos(self.as_sc().list().as_u64s().len())
+        EntryPos(self.as_sc().list().u64s())
     }
 
     /// Drop the entry at @at, whatever it is, the entries after it moving

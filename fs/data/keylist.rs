@@ -38,7 +38,7 @@ impl<const N: usize> Keylist<N> {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.u64s() == 0
+        self.0.is_empty()
     }
 
     pub fn clear(&mut self) {
