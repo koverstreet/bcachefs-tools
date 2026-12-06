@@ -159,10 +159,7 @@ fn trans_stats(c: &Fs) -> impl Iterator<Item = (&'static [u8], usize)> {
 fn trans_stats_json(c: &Fs, out: &mut Printbuf) {
     let t = &c.btree.trans;
     write!(out, "{{");
-    for (name, i) in trans_stats(c) {
-        if i > 0 {
-            write!(out, ",");
-        }
+    out.join(",", trans_stats(c), |out, (name, i)| {
         write!(out, "\"");
         out.write_bytes(name);
         write!(out, "\":{{");
@@ -180,7 +177,7 @@ fn trans_stats_json(c: &Fs, out: &mut Printbuf) {
         }
 
         write!(out, "}}");
-    }
+    });
     write!(out, "}}\n");
 }
 

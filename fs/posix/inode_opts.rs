@@ -243,13 +243,10 @@ pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
             [$((crate::opts::OptId::$name, opts.$name as u64)),*]
         };
     }
-    for (i, (id, v)) in InodeOptId_arms!(values).into_iter().enumerate() {
-        if i != 0 {
-            write!(out, ",");
-        }
+    out.join(",", InodeOptId_arms!(values), |out, (id, v)| {
         write!(out, "{}=", id.opt().name);
         opts::opt_to_text(out, Some(fs), None, id.opt(), v, 0);
-    }
+    });
 }
 
 /// get_inode() of the inode @k.

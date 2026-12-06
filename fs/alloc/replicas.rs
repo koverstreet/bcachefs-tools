@@ -68,16 +68,6 @@ const _: () = assert!(SECTION_HEAD == size_of::<Head<SbFieldReplicasV0>>());
 
 // ── Entries ──────────────────────────────────────────────────────────────
 
-/// @items, a space between each.
-fn prt_spaced<T>(out: &mut Printbuf, items: impl IntoIterator<Item = T>, mut f: impl FnMut(&mut Printbuf, T)) {
-    for (i, t) in items.into_iter().enumerate() {
-        if i != 0 {
-            write!(out, " ");
-        }
-        f(out, t);
-    }
-}
-
 /// An entry as the superblock lists it, either section's: replicas_v0's have
 /// no nr_required - it's 1.
 #[derive(Clone, Copy)]
@@ -106,7 +96,7 @@ impl SbEntry<'_> {
             Some(r) => write!(out, ": {r}/{} [", self.devs.len()),
             None    => write!(out, ": {} [", self.devs.len()),
         };
-        prt_spaced(out, self.devs, |out, d| write!(out, "{d}"));
+        out.join(" ", self.devs, |out, d| write!(out, "{d}"));
         write!(out, "]");
     }
 
@@ -641,7 +631,7 @@ impl ReplicasCpu {
 
 impl ToText for ReplicasCpu {
     fn to_text(&self, out: &mut Printbuf) {
-        prt_spaced(out, self.with_slots(), |out, (e, s)| {
+        out.join(" ", self.with_slots(), |out, (e, s)| {
             write!(out, "ref={} seq={} dead_at={} ", s.refs.load(Ordering::Relaxed) as u32,
                    s.seq.load(Ordering::Relaxed), s.dead_at.load(Ordering::Relaxed));
             e.to_text(out);
@@ -677,7 +667,7 @@ fn section_validate<'a, I: Iterator<Item = SbEntry<'a>>>(sb: &Sb<Unvalidated>, w
 }
 
 fn section_to_text<'a>(out: &mut Printbuf, entries: impl Iterator<Item = SbEntry<'a>>) {
-    prt_spaced(out, entries, |out, e| e.to_text(out));
+    out.join(" ", entries, |out, e| e.to_text(out));
     out.newline();
 }
 

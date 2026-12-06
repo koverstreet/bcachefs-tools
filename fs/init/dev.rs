@@ -1805,15 +1805,10 @@ impl Fs {
         out.make_room(1024);
         let rcu = read_lock();
 
-        for (i, &dev) in devs.as_slice().iter().enumerate() {
-            if i != 0 {
-                write!(out, " ");
-            }
-            match self.dev_rcu(dev.into(), &rcu) {
-                Some(ca) => write!(out, "{ca}"),
-                None     => write!(out, "(invalid device {dev})"),
-            }
-        }
+        out.join(" ", devs.iter(), |out, &dev| match self.dev_rcu(dev.into(), &rcu) {
+            Some(ca) => write!(out, "{ca}"),
+            None     => write!(out, "(invalid device {dev})"),
+        });
     }
 }
 

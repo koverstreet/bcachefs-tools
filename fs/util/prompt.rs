@@ -105,21 +105,14 @@ impl<A: Copy + PartialEq> Question<'_, A> {
 
     /// The choices with a blurb, a line each.
     pub fn lines(&self, out: &mut Printbuf) {
-        for (i, c) in self.choices.iter().filter(|c| !c.blurb.is_empty()).enumerate() {
-            if i > 0 {
-                prt!(out, "\n");
-            }
-            prt!(out, "  {}  {}", c.key, c.blurb);
-        }
+        out.join("\n", self.choices.iter().filter(|c| !c.blurb.is_empty()),
+                 |out, c| prt!(out, "  {}  {}", c.key, c.blurb));
     }
 
     /// The answer silence resolves to is the one shown capitalised.
     pub fn brief(&self, out: &mut Printbuf) {
         prt!(out, "[");
-        for (i, c) in self.choices.iter().enumerate() {
-            if i > 0 {
-                prt!(out, " / ");
-            }
+        out.join(" / ", self.choices, |out, c| {
             if Some(c.answer) == self.silence {
                 prt!(out, "{}", c.key.to_ascii_uppercase());
             } else if c.short.is_empty() {
@@ -127,7 +120,7 @@ impl<A: Copy + PartialEq> Question<'_, A> {
             } else {
                 prt!(out, "{}={}", c.key, c.short);
             }
-        }
+        });
         prt!(out, "]");
     }
 

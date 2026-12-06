@@ -958,12 +958,7 @@ impl Fs {
 
         if self.sb.multi_device.get() {
             prt!(out, "with devices: ");
-            for (i, ca) in self.online_members().enumerate() {
-                if i > 0 {
-                    out.write_bytes(b",");
-                }
-                out.write_bytes(ca.name().to_bytes());
-            }
+            out.join(",", self.online_members(), |out, ca| out.write_bytes(ca.name().to_bytes()));
             out.newline();
         }
 

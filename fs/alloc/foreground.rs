@@ -1205,12 +1205,7 @@ impl Fs {
 
         if let Some(devs) = req.devs_have.filter(|d| !d.is_empty()) {
             write!(out, "devs_have:\t");
-            for (i, &dev) in devs.iter().enumerate() {
-                if i != 0 {
-                    write!(out, " ");
-                }
-                self.member_name_to_text(out, dev.into());
-            }
+            out.join(" ", devs.iter(), |out, &dev| self.member_name_to_text(out, dev.into()));
             write!(out, "\n");
         }
 

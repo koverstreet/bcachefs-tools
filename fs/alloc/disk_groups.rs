@@ -631,11 +631,7 @@ impl SbFieldOps for SbFieldDiskGroups<Validated> {
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldDiskGroups<Unvalidated>) {
-        for (i, g) in f.entries.iter().enumerate() {
-            if i > 0 {
-                write!(out, " ");
-            }
-
+        out.join(" ", f.entries.iter(), |out, g| {
             if g.deleted() {
                 write!(out, "[deleted]");
             } else {
@@ -643,7 +639,7 @@ impl SbFieldOps for SbFieldDiskGroups<Validated> {
                 out.write_bytes(g.label());
                 write!(out, "]");
             }
-        }
+        });
     }
 
     /// The table. Without a disk groups section it's left as it is.

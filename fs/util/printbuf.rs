@@ -274,6 +274,17 @@ impl Printbuf {
         fmt::Write::write_fmt(self, format_args!("{}", sub)).unwrap();
     }
 
+    /// Each of @items, printed by @f, with @sep between them. Join is this in a
+    /// format string, for items that are Display.
+    pub fn join<T>(&mut self, sep: &str, items: impl IntoIterator<Item = T>, mut f: impl FnMut(&mut Printbuf, T)) {
+        for (i, t) in items.into_iter().enumerate() {
+            if i != 0 {
+                write!(self, "{sep}");
+            }
+            f(self, t);
+        }
+    }
+
     /// Where the text stands, for state_restore() to go back to.
     pub fn state_save(&self) -> PrintbufState {
         PrintbufState {
@@ -409,12 +420,7 @@ impl Printbuf {
     /// end of @names has none, and isn't printed.
     pub fn bitflags(&mut self, names: &[&str], flags: u64) {
         let set = names.iter().enumerate().filter(|&(i, _)| i < 64 && flags & 1 << i != 0);
-        for (n, (_, name)) in set.enumerate() {
-            if n != 0 {
-                self.write_bytes(b",");
-            }
-            self.write_bytes_indented(name.as_bytes());
-        }
+        self.join(",", set, |out, (_, name)| out.write_bytes_indented(name.as_bytes()));
     }
 
     /// Shadows fmt::Write's - an inherent method wins - so write!() has no
@@ -882,9 +888,7 @@ pub struct Join<'s, I>(pub &'s str, pub I);
 
 impl<I: Iterator<Item: fmt::Display> + Clone> ToText for Join<'_, I> {
     fn to_text(&self, out: &mut Printbuf) {
-        for (i, x) in self.1.clone().enumerate() {
-            write!(out, "{}{x}", if i != 0 { self.0 } else { "" });
-        }
+        out.join(self.0, self.1.clone(), |out, x| write!(out, "{x}"));
     }
 }
 

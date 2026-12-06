@@ -310,13 +310,10 @@ impl LockGraph {
         }
         self.printed_chain = true;
 
-        for (n, i) in self.frames().iter().enumerate() {
+        out.join("<- ", self.frames(), |out, i| {
             let task = Trans(i.trans).task();
-            if n != 0 {
-                write!(out, "<- ");
-            }
             write!(out, "{} ", if task.is_null() { 0 } else { unsafe { task_pid(task) } });
-        }
+        });
         out.newline();
     }
 

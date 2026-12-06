@@ -397,15 +397,10 @@ impl<T: BitEnum> AtomicBitflags<T> {
 impl<T: BitEnum + ToText> ToText for AtomicBitflags<T> {
     /// The flags set, by name - by number, a bit the enum has no name for.
     fn to_text(&self, out: &mut Printbuf) {
-        for (i, bit) in self.0.iter().enumerate() {
-            if i > 0 {
-                prt!(out, ",");
-            }
-            match T::from_bit(bit) {
-                Some(f) => f.to_text(out),
-                None    => prt!(out, "{bit}"),
-            }
-        }
+        out.join(",", self.0.iter(), |out, bit| match T::from_bit(bit) {
+            Some(f) => f.to_text(out),
+            None    => prt!(out, "{bit}"),
+        });
     }
 }
 

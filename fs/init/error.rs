@@ -845,12 +845,7 @@ pub fn damaged_path_to_text(out: &mut Printbuf, trans: &TransGuard<'_>, p: &Fsck
         Err(_) => write!(out, "inum {}:{}", p.inum, p.snapshot),
     }
     write!(out, ": ");
-    for (j, e) in p.errors.iter().enumerate() {
-        if j != 0 {
-            write!(out, ", ");
-        }
-        e.to_text(out);
-    }
+    out.join(", ", &p.errors, |out, e| e.to_text(out));
     out.newline();
 }
 

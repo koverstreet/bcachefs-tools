@@ -50,12 +50,7 @@ nest! {
 
 /// @ids by name, comma separated.
 pub fn prt_error_ids(out: &mut Printbuf, ids: impl IntoIterator<Item = SbErrorId>) {
-    for (i, id) in ids.into_iter().enumerate() {
-        if i != 0 {
-            write!(out, ",");
-        }
-        prt!(out, "{}", id);
-    }
+    out.join(",", ids, |out, id| prt!(out, "{}", id));
 }
 
 /// A v2 count, which saturates: one that did is a floor, not an exact value.

@@ -1291,29 +1291,15 @@ pub fn opt_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: Option<&Sb<Unvalidat
 #[cold]
 pub fn opts_to_text(out: &mut Printbuf, opts: &Opts, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>,
                     mask: Option<&OptsMask>, show_mask: u32, hide_mask: u32, flags: u32) {
-    let mut first = true;
+    let shown = OPTS.iter()
+        .filter(|opt| {
+            let f = opt.flags.bits();
+            f & hide_mask == 0 && f & show_mask != 0 && mask.is_none_or(|m| m.test(opt.id))
+        })
+        .map(|opt| (opt, opts.get(opt.id)))
+        .filter(|&(opt, v)| v != DEFAULTS.get(opt.id));
 
-    for opt in &OPTS {
-        let f = opt.flags.bits();
-        if f & hide_mask != 0 || f & show_mask == 0 {
-            continue;
-        }
-        if mask.is_some_and(|m| !m.test(opt.id)) {
-            continue;
-        }
-
-        let v = opts.get(opt.id);
-        if v == DEFAULTS.get(opt.id) {
-            continue;
-        }
-
-        if !first {
-            write!(out, ",");
-        }
-        first = false;
-
-        opt_to_text(out, fs, sb, opt, v, flags);
-    }
+    out.join(",", shown, |out, (opt, v)| opt_to_text(out, fs, sb, opt, v, flags));
 }
 
 // ── The superblock ───────────────────────────────────────────────────────

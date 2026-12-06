@@ -65,12 +65,7 @@ impl SbFieldOps for Section {
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldJournalSeqBlacklist<Unvalidated>) {
-        for (i, e) in f.start.iter().enumerate() {
-            if i != 0 {
-                write!(out, " ");
-            }
-            write!(out, "{}-{}", e.start.get(), e.end.get());
-        }
+        out.join(" ", &f.start, |out, e| write!(out, "{}-{}", e.start.get(), e.end.get()));
         out.newline();
     }
 

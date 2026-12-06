@@ -250,12 +250,7 @@ fn journal_ptr_to_text(out: &mut Printbuf, fs: &Fs, p: &JournalPtr) {
 }
 
 pub fn journal_ptrs_to_text(out: &mut Printbuf, fs: &Fs, j: &JournalReplay) {
-    for (n, p) in j.ptrs().iter().enumerate() {
-        if n != 0 {
-            prt!(out, " ");
-        }
-        journal_ptr_to_text(out, fs, p);
-    }
+    out.join(" ", j.ptrs(), |out, p| journal_ptr_to_text(out, fs, p));
 }
 
 fn journal_datetime_to_text(out: &mut Printbuf, j: &Jset<Unvalidated>) {
