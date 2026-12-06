@@ -1010,7 +1010,7 @@ fn check_dirent_inode_dirent(
 
         if target.bi_subvol != 0 &&
            dirent_is_subvol_root_name(d, target) &&
-           !dirent_is_subvol_root_name(Dirent::new(bp.untyped()).expect("a dirent"), target) {
+           !dirent_is_subvol_root_name(Dirent::new(bp.into()).expect("a dirent"), target) {
             remove              = bp.k.p;
             repoint_backpointer = true;
 

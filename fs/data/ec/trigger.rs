@@ -20,7 +20,6 @@ use crate::alloc::buckets::bucket_to_u64;
 use crate::alloc::lru::{lru_change, LruId};
 use crate::alloc::replicas::{bkey_replicas_acct, bkey_to_replicas, entry_acct, ReplicasPadded};
 use crate::btree::bkey::{pos, BkeyS, BkeySC, BkeyV, BkeyVMut};
-use sum_refinements::Form;
 use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, UpdateTriggerFlags};
 use crate::data::ec::format::Stripe;
@@ -219,7 +218,7 @@ fn mark_stripe_bucket_alloc(t: &TransAttempt<'_, '_>, ca: &Dev, s: StripeK<'_>, 
     if sectors != 0 {
         let sectors = if deleting { -sectors } else { sectors };
         let (generation, mut bucket_data_type) = (a.generation, a.data_type());
-        let ret = t.bucket_ref_update(ca, s.untyped(), ptr, sectors, data_type, generation, &mut bucket_data_type,
+        let ret = t.bucket_ref_update(ca, s.into(), ptr, sectors, data_type, generation, &mut bucket_data_type,
                                       &mut a.dirty_sectors);
         // as C's, even on error
         a.data_type.set(bucket_data_type);
@@ -282,7 +281,7 @@ fn mark_stripe_bucket(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, deleting
     let dev = u32::from(ptr.dev());
 
     // dev_bkey_tryget()'s error scheduling a repair is dropped, as C's
-    let Some(ca) = fs.dev_bkey_tryget(s.untyped(), dev).unwrap_or(None) else {
+    let Some(ca) = fs.dev_bkey_tryget(s.into(), dev).unwrap_or(None) else {
         cold_path();
         if dev != MEMBER_INVALID && !flags.contains(UpdateTriggerFlags::OVERWRITE) {
             return fs.throw(Errcode::mark_stripe);
@@ -313,8 +312,8 @@ fn mark_stripe_bp(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, insert: bool
         return Ok(());
     }
 
-    let mut bp = extent_ptr_to_bp(fs, Btree::stripes, 0, s.untyped(), &d);
-    bucket_backpointer_mod(t, s.untyped(), &mut bp, insert)
+    let mut bp = extent_ptr_to_bp(fs, Btree::stripes, 0, s.into(), &d);
+    bucket_backpointer_mod(t, s.into(), &mut bp, insert)
 }
 
 /// A change in needs_reconcile moves the backpointers too: they carry the
@@ -458,7 +457,7 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
 
     let parity = DataType::parity;
     if let Some(n) = new {
-        let r = bkey_to_replicas(fs, n.untyped());
+        let r = bkey_to_replicas(fs, n.into());
         let sectors = i64::from(n.v().sectors.get()) * i64::from(n.v().nr_redundant);
         accounting::add_at(t, &entry_acct(&r, parity), &[sectors], gc)?;
         if let Some(m) = m {
@@ -467,7 +466,7 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
     }
     if let Some(o) = old {
         let sectors = -(i64::from(o.v().sectors.get()) * i64::from(o.v().nr_redundant));
-        accounting::add_at(t, &bkey_replicas_acct(fs, o.untyped(), parity), &[sectors], gc)?;
+        accounting::add_at(t, &bkey_replicas_acct(fs, o.into(), parity), &[sectors], gc)?;
     }
 
     mark_stripe_buckets(t, old, new, flags)

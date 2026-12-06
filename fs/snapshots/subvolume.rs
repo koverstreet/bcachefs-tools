@@ -460,7 +460,7 @@ fn check_subvol<'a, 't>(
         }
         Err(e) => return Err(e),
     };
-    let mut n = CowKey::<Snapshot>::new(snap_iter, sk.untyped()).expect("a snapshot");
+    let mut n = CowKey::<Snapshot>::new(snap_iter, sk.into()).expect("a snapshot");
 
     // The repairs below assume we own this snapshot. If it backrefs another
     // subvolume that also points at it, that one is the owner - don't let

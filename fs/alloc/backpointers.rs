@@ -376,7 +376,7 @@ fn backpointer_target_not_found(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpoi
     // at may have already been deleted - failure to find what it pointed to
     // is not an error:
     if let Some(last_flushed) = last_flushed {
-        backpointers_maybe_flush(t, bp.untyped(), last_flushed)?;
+        backpointers_maybe_flush(t, bp.into(), last_flushed)?;
     }
 
     let mut buf = Printbuf::new();
@@ -429,7 +429,7 @@ fn get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>, iter: &mu
         let Some(n) = iter.peek_node(t)? else {
             // Backpointer for nonexistent tree depth:
             let hole = BkeyI::<Deleted>::at(v.pos);
-            backpointer_target_not_found(t, bp, BkeySC::<Deleted>::from(&hole).untyped(), last_flushed, commit)?;
+            backpointer_target_not_found(t, bp, BkeySC::<Deleted>::from(&hole).into(), last_flushed, commit)?;
             return Ok(None);
         };
         let b = n.node();
@@ -471,7 +471,7 @@ pub(super) fn get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, Backpo
     // peek_slot() doesn't normally return None - except when we ask for a
     // key at a btree level that doesn't exist:
     let hole = BkeyI::<Deleted>::at(v.pos);
-    let k = iter.peek_slot(t)?.unwrap_or_else(|| BkeySC::<Deleted>::from(&hole).untyped());
+    let k = iter.peek_slot(t)?.unwrap_or_else(|| BkeySC::<Deleted>::from(&hole).into());
 
     if extent_matches_bp(fs, btree, v.level.into(), k, bp) {
         // SAFETY: returned, ending this function's use of @iter

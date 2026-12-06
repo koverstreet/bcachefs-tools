@@ -239,7 +239,7 @@ fn ptrs_to_drop<'id>(t: &TransAttempt<'_, '_>, k: &Branded<'id, BkeySC<'_, Ptrs>
 {
     let fs = t.fs();
     let want = u32::from(r.data_replicas());
-    let durability = k.key().untyped().durability(t)?;
+    let durability = k.key().durability(t)?;
 
     if u32::from(durability.total) <= want {
         let rcu = read_lock();
@@ -248,7 +248,7 @@ fn ptrs_to_drop<'id>(t: &TransAttempt<'_, '_>, k: &Branded<'id, BkeySC<'_, Ptrs>
 
     let offline = |dev: u32| dev == MEMBER_INVALID || !fs.devs_online.test(dev as usize);
 
-    let mut sim = Sim::new(k.key().untyped());
+    let mut sim = Sim::new(k.key().into());
     let mut n = k.adopt(fs, sim.key_mut());
     let mut cur = durability;
     let (mut kill, mut kill_ec) = (k.none(), k.none());
@@ -269,7 +269,7 @@ fn ptrs_to_drop<'id>(t: &TransAttempt<'_, '_>, k: &Branded<'id, BkeySC<'_, Ptrs>
 
             let force = fs.dev_bad_or_evacuating(dev, &read_lock());
             n.ptrs_mut(fs).nth(i).expect("a pointer of the copy's").set_cached(1);
-            let d = n.key().untyped().durability(t)?;
+            let d = n.key().durability(t)?;
 
             if floor(&d) >= want && (force || floor(&d) < floor(&cur)) {
                 kill |= bit;
@@ -282,10 +282,10 @@ fn ptrs_to_drop<'id>(t: &TransAttempt<'_, '_>, k: &Branded<'id, BkeySC<'_, Ptrs>
         let ec = n.where_(fs, |p| p.p.has_ec && p.p.ptr.cached() == 0 && (online_floor || offline(p.p.ptr.dev().into())));
 
         for (_, bit) in ec.iter() {
-            let mut sim = Sim::new(n.key().untyped());
+            let mut sim = Sim::new(n.key().into());
             let mut m = n.adopt(fs, sim.key_mut());
             m.drop_ec_mask(fs, bit);
-            let d = m.key().untyped().durability(t)?;
+            let d = m.key().durability(t)?;
 
             if floor(&d) >= want {
                 kill_ec |= bit;

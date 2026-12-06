@@ -41,7 +41,7 @@ fn block_bps(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> (Btree, R
     let ptr = &s.v().block_ptrs()[block as usize];
 
     // dev_bkey_tryget()'s error scheduling a repair is dropped, as C's
-    match fs.dev_bkey_tryget(s.untyped(), ptr.dev().into()).unwrap_or(None) {
+    match fs.dev_bkey_tryget(s.into(), ptr.dev().into()).unwrap_or(None) {
         Some(ca) => (Btree::backpointers, BackpointerPos::bucket_range(&ca, ca.ptr_bucket_pos(ptr))),
         None => {
             let dev = BackpointerPos::ec_removed_dev(s.k.p.offset, block);
@@ -115,14 +115,14 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     let (old_dev, new_dev) = (u32::from(old_block.dev()), u32::from(new_block.dev()));
 
     if bp.v().level != 0 {
-        fs_inconsistent!(fs, "found btree node in erasure coded bucket:\n{}", bp.untyped().to_text(fs));
+        fs_inconsistent!(fs, "found btree node in erasure coded bucket:\n{}", bp.to_text(fs));
         return fs.throw(Errcode::erasure_coding_found_btree_node);
     }
 
     let Some((iter, k)) = ext else {
         count(&mut u.stats.bp_to_deleted, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
-            prt!(out, "backpointer race\n{}\n{}", bp.untyped().to_text(fs), new.untyped().to_text(fs));
+            prt!(out, "backpointer race\n{}\n{}", bp.to_text(fs), new.to_text(fs));
         });
         return Ok(());
     };
@@ -132,8 +132,8 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     let Some(p) = p else {
         count(&mut u.stats.no_match, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
-            prt!(out, "block {}: nomatch\n{}\n{}\n{}", u.new.idx(), bp.untyped().to_text(fs), k.to_text(fs),
-                 new.untyped().to_text(fs));
+            prt!(out, "block {}: nomatch\n{}\n{}\n{}", u.new.idx(), bp.to_text(fs), k.to_text(fs),
+                 new.to_text(fs));
         });
         return Ok(());
     };
@@ -154,7 +154,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         assert!(!p.has_ec, "a cached pointer with a stripe");
         count(&mut u.stats.cached, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
-            prt!(out, "block {}: cached pointer\n{}\n{}", u.new.idx(), k.to_text(fs), new.untyped().to_text(fs));
+            prt!(out, "block {}: cached pointer\n{}\n{}", u.new.idx(), k.to_text(fs), new.to_text(fs));
         });
         return Ok(());
     }
@@ -226,7 +226,7 @@ fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, 
 
     let s = &u.stats;
     fs.event_inc_trace(events::stripe_update_bucket, |out| {
-        prt!(out, "Updating block {}\n{}\n", new.idx(), new.stripe().untyped().to_text(fs));
+        prt!(out, "Updating block {}\n{}\n", new.idx(), new.stripe().to_text(fs));
         prt!(out, "bp_to_deleted:\t{} {}\n", s.bp_to_deleted.0, s.bp_to_deleted.1);
         prt!(out, "no_match:\t{} {}\n", s.no_match.0, s.no_match.1);
         prt!(out, "cached:\t{} {}\n", s.cached.0, s.cached.1);
@@ -267,7 +267,7 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
     let fs = trans.fs();
     check_block_map(old_block_map, old, new).or_else(|why| {
         fs.log().err(message!("stripe update: block map {old_block_map:?}: {why}\nold: {}\nnew: {}",
-                              old.untyped().to_text(fs), new.untyped().to_text(fs)));
+                              old.to_text(fs), new.to_text(fs)));
         fs.throw(Errcode::erasure_coding_stripe_update_err)
     })?;
 

@@ -10,7 +10,6 @@
 use crate::alloc::{accounting::ReconcileType, accounting, disk_groups::Target};
 use crate::{bkey_fsck_err_on, fsck_err, prt};
 use crate::btree::bkey::{pos, BkeySC, BkeyV, BkeyVal};
-use sum_refinements::Form;
 use crate::btree::trigger::TriggerOp;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, NoRoom, TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -347,7 +346,7 @@ pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut Trigge
     }
 
     if flags.intersects(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::GC) {
-        let new = BkeySC::from(&op.new).untyped();
+        let new = BkeySC::from(&op.new);
         // a btree node's sectors, where its pointer's size is 0
         let sectors = (op.level != 0).then(|| fs.btree_sectors());
         let old_size = i64::from(sectors.unwrap_or(op.old.k.size));
@@ -464,7 +463,7 @@ pub(crate) fn reconcile_bp_get_key<'t>(t: &TransAttempt<'t, '_>, iter: &mut Btre
 
     if v.level == 0 {
         if fsck_err!(t, reconcile_bp_to_leaf_node_key, "reconcile bp to leaf node key\n{}",
-                     bp.untyped().to_text(fs))? {
+                     bp.to_text(fs))? {
             delete_bp(t, bp)?;
         }
         return Ok(None);
@@ -494,7 +493,7 @@ pub(crate) fn reconcile_bp_get_key<'t>(t: &TransAttempt<'t, '_>, iter: &mut Btre
         None    => prt!(out, "(no key)"),
     });
     if fsck_err!(t, reconcile_bp_to_missing_btree_ptr, "reconcile backpointer to missing/incorrect btree ptr\n{}\n{}",
-                 bp.untyped().to_text(fs), node_key)? {
+                 bp.to_text(fs), node_key)? {
         delete_bp(t, bp)?;
     }
     Ok(None)

@@ -109,7 +109,7 @@ fn reconcile_phys_wrong(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>, w
     });
 
     if fsck_err!(t, backpointer_reconcile_phys_wrong, "backpointer reconcile phys should be {}, is {}\n{}{}",
-                 want, bp.v().reconcile_phys(), bp.untyped().to_text(fs), for_extent)? {
+                 want, bp.v().reconcile_phys(), bp.to_text(fs), for_extent)? {
         backpointer_set_reconcile_phys(t, bp, want)?;
         return Ok(true);
     }
@@ -195,7 +195,7 @@ fn check_reconcile_work_one<'t>(t: &TransAttempt<'_, 't>, data_iter: &mut BtreeI
     let set = btrees_set(&work);
 
     if set != want.map_or(0, |b| 1 << b.0) {
-        let shown = match data_k { Some(k) => k, None => BkeySC::<Deleted>::from(&deleted).untyped() };
+        let shown = match data_k { Some(k) => k, None => BkeySC::<Deleted>::from(&deleted).into() };
         last_flushed.maybe_flush(t, shown)?;
 
         if fsck_err!(t, reconcile_work_incorrectly_set, "extent should be set in {}\n{}: {}",
@@ -306,7 +306,7 @@ fn check_reconcile_work_phys_one<'t>(t: &TransAttempt<'_, 't>, bp_iter: &mut Btr
             Some((_, k)) => {
                 let want = bp_reconcile_phys(fs, bp_v.v().level.into(), bp_v.k.p.inode as u32, k);
                 if want != w {
-                    last_flushed.maybe_flush(t, bp_v.untyped())?;
+                    last_flushed.maybe_flush(t, bp_v.into())?;
                     // the repair moved its phys btree entry too
                     if reconcile_phys_wrong(t, bp_v, want, Some(k))? {
                         return Ok(());
@@ -320,7 +320,7 @@ fn check_reconcile_work_phys_one<'t>(t: &TransAttempt<'_, 't>, bp_iter: &mut Btr
     let set = btrees_set(&work);
 
     if set != want.map_or(0, |b| 1 << b.0) {
-        let shown = match bp { Some(bp) => bp.untyped(), None => BkeySC::<Deleted>::from(&deleted).untyped() };
+        let shown: BkeySC<'_> = match bp { Some(bp) => bp.into(), None => BkeySC::<Deleted>::from(&deleted).into() };
         last_flushed.maybe_flush(t, shown)?;
 
         if fsck_err!(t, reconcile_work_phys_incorrectly_set, "backpointer should be set in {}\n{}",

@@ -117,7 +117,7 @@ impl DevDrop<'_> {
         -> Result<(), BchError>
     {
         /* a copy: drop_ptrs() looks up the io options */
-        let k = BkeyBuf::from_key(iter.node(t).expect("a node pointer's node, held by its iterator").key().untyped());
+        let k = BkeyBuf::from_key(iter.node(t).expect("a node pointer's node, held by its iterator").key().into());
         let k = BkeySC::from(&*k).arm::<Ptrs>().expect("a btree node's key, a pointer");
         let Some(n) = self.drop_ptrs(t, k)? else { return Ok(()) };
         t.btree_node_update_key(iter, b, n, CommitFlags::empty(), false)
@@ -242,7 +242,7 @@ impl DevDrop<'_> {
                                   SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change, 0)?;
 
             let user = DataType::user;
-            accounting::add_at(t, &bkey_replicas_acct(fs, s.as_sc().untyped(), user), &[-sectors], false)?;
+            accounting::add_at(t, &bkey_replicas_acct(fs, s.as_sc().into(), user), &[-sectors], false)?;
 
             for p in s.v_mut().block_ptrs_mut().iter_mut().filter(|p| u32::from(p.dev()) == self.dev) {
                 p.set_dev(MEMBER_INVALID as u8);
@@ -251,7 +251,7 @@ impl DevDrop<'_> {
             // made of the device
             s.v_mut().bits.set_needs_reconcile(1u8.into());
 
-            accounting::add_at(t, &bkey_replicas_acct(fs, s.as_sc().untyped(), user), &[sectors], false)
+            accounting::add_at(t, &bkey_replicas_acct(fs, s.as_sc().into(), user), &[sectors], false)
         })
     }
 
@@ -319,7 +319,7 @@ impl DevDrop<'_> {
             };
             self.btree_node(t, &mut iter, b)
         } else if k.is::<Stripe>() {
-            self.stripe(t, iter, k.untyped(), had_open_stripe, recorded_stripe)
+            self.stripe(t, iter, k.into(), had_open_stripe, recorded_stripe)
         } else {
             self.usrdata_key(t, iter, k)
         }

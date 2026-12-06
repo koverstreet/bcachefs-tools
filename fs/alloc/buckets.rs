@@ -592,7 +592,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
         let n = &mut s.v_mut().blockcounts_mut().expect("a checksum type this version knows")[usize::from(block)];
         n.set((i64::from(n.get()) + sectors) as u16);
 
-        let acct = bkey_replicas_acct(fs, s.as_sc().untyped(), data_type);
+        let acct = bkey_replicas_acct(fs, s.as_sc().into(), data_type);
         t.update(&iter, s, UpdateTriggerFlags::empty())?;
         return accounting::add_at(t, &acct, &[sectors], false);
     }

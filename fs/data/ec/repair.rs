@@ -267,8 +267,8 @@ fn stripe_repair_nothing_to_do(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, s
     let fs = t.fs();
     fs.event_inc_trace(events::stripe_repair_race, |out| prt!(out, "{}", s.to_text(fs)));
 
-    let opts = get_io_opts(t, None, s.untyped())?;
-    update_reconcile_opts(t, None, &opts, iter, 0, s.untyped(),
+    let opts = get_io_opts(t, None, s.into())?;
+    update_reconcile_opts(t, None, &opts, iter, 0, s.into(),
                           SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_other)?;
     t.commit(None, CommitFlags::NO_ENOSPC)
 }
@@ -305,7 +305,7 @@ fn stripe_repair_narrow(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: 
 /// Our own extent updates change its block counts.
 fn stripe_repair_reload(t: &TransAttempt<'_, '_>, key: &mut BkeyBuf, s: Bpos) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(t, Btree::stripes, s, BtreeIterFlags::empty());
-    key.set_key(iter.peek_slot_typed::<Stripe>(t)?.untyped());
+    key.set_key(iter.peek_slot_typed::<Stripe>(t)?);
     Ok(())
 }
 

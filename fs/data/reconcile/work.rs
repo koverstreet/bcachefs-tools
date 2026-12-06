@@ -346,7 +346,7 @@ fn reconcile_stripe(ctxt: &MovingCtxt<'_>, t: &TransAttempt<'_, '_>, k: BkeySC<'
     // Repair drops our locks to do IO: @k points into the btree - into the
     // key cache, for a retry - and may be freed or reused by the time it
     // returns. A copy, then:
-    let copy = BkeyBuf::from_key(s.untyped());
+    let copy = BkeyBuf::from_key(s.into());
     let s = BkeySC::from(&copy).arm::<Stripe>().expect("a copy of a stripe");
     let idx = s.k.p.offset;
 

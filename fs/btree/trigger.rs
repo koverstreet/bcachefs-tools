@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::alloc::buckets::trigger_snapshot_nr_keys;
-use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_to_text, BKEY_U64S, BkeyI, BkeySC};
 use crate::btree::check_allocations::{GcPhase, GcPos};
 use crate::btree::iter::{TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -79,7 +78,7 @@ impl<'a, 't> TriggerOp<'a, 't> {
             f(self.old, self.flags - UpdateTriggerFlags::INSERT)?;
         }
         if !self.new.k().key_type().is_deleted() {
-            f(BkeySC::from(&self.new).untyped(), self.flags - UpdateTriggerFlags::OVERWRITE)?;
+            f(BkeySC::from(&self.new), self.flags - UpdateTriggerFlags::OVERWRITE)?;
         }
         Ok(())
     }

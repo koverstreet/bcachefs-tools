@@ -363,7 +363,7 @@ pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &Inode
         }
         ptr.set_cached(1);
 
-        if n.key().untyped().durability(t)?.online >= opts.data_replicas {
+        if n.key().durability(t)?.online >= opts.data_replicas {
             ptrs_kill |= bit;
         } else {
             n.ptrs_mut(fs).nth(i).expect("a mask's pointer, within its key's").set_cached(0);
@@ -395,7 +395,7 @@ pub fn drop_extra_ec_durability<'id>(t: &TransAttempt<'_, '_>, opts: &InodeOpts,
         let mut n = t.bkey_make_mut_noupdate(k.key())?;
         n.drop_ec(fs, dev);
 
-        if n.as_sc().untyped().durability(t)?.online >= opts.data_replicas {
+        if n.as_sc().durability(t)?.online >= opts.data_replicas {
             k.drop_ec(fs, dev);
         }
     }

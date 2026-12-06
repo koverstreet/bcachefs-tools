@@ -18,7 +18,6 @@
 //! waited on, so dropping one waits for nothing.
 
 use crate::btree::bkey::{BkeySC, BkeyV};
-use sum_refinements::Form;
 use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::data::ec::head::StripeBlockMask;
@@ -538,7 +537,7 @@ pub fn validate_msg(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeB
     let mut msg = fs.log().msg().with_level(level);
     write!(msg, "{}: {}:\n", caller.to_str().unwrap_or("?"),
            if ret.is_err() || damage_matters { "error reading stripe" } else { "damaged stripe blocks, none in use" });
-    prt!(&mut msg, "{}\n", s.untyped().to_text(fs));
+    prt!(&mut msg, "{}\n", s.to_text(fs));
     errs_to_text(&mut msg, fs, s, buf, is_open, required);
 
     match &ret {
