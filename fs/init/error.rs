@@ -284,15 +284,8 @@ pub struct BkeyValidate<'a, 'k, V: ?Sized + BkeyVal = AnyVal<Unvalidated>> {
 }
 
 impl<'a, 'k> BkeyValidate<'a, 'k> {
-    pub fn new<V: ?Sized + BkeyVal>(fs: &'a Fs, k: BkeySC<'k, V>, from: &'a BkeyValidateContext) -> Self {
-        BkeyValidate { fs, k: k.as_read(), from }
-    }
-}
-
-impl<'a, 'k, V: ?Sized + BkeyVal> BkeyValidate<'a, 'k, V> {
-    /// Of any key: for what's shared between types.
-    pub fn as_read(&self) -> BkeyValidate<'a, 'k> {
-        BkeyValidate { fs: self.fs, k: self.k.as_read(), from: self.from }
+    pub fn new(fs: &'a Fs, k: impl Into<AnyKeySC<'k, Unvalidated>>, from: &'a BkeyValidateContext) -> Self {
+        BkeyValidate { fs, k: k.into(), from }
     }
 }
 
@@ -737,7 +730,7 @@ pub fn bkey_fsck_err_verdict(fs: &Fs, k: AnyKeySC<'_, Unvalidated>, from: &BkeyV
         }
         let btree = from.btree;
         write!(out, " btree={btree} level={}: ", from.level);
-        bkey_val_to_text(out, Some(fs), k.into());
+        bkey_val_to_text(out, Some(fs), k);
         out.newline();
         msg.to_text(out);
         write!(out, ", delete?");
@@ -1085,7 +1078,7 @@ macro_rules! __fsck_err_id {
 #[macro_export]
 macro_rules! bkey_fsck_err {
     ($v:expr, $err:tt, $($msg:tt)*) => {
-        $crate::init::error::outlined(|| $crate::init::error::bkey_fsck_err(&($v).as_read(), $crate::__fsck_err_id!($err), $crate::message!($($msg)*)))
+        $crate::init::error::outlined(|| $crate::init::error::bkey_fsck_err(&$crate::init::error::BkeyValidate::from($v), $crate::__fsck_err_id!($err), $crate::message!($($msg)*)))
     };
 }
 

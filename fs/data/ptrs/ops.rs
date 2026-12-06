@@ -148,7 +148,7 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
                 bkey_fsck_err_on!(v, have_ec, ptr_stripe_redundant, "redundant stripe entry")?;
                 have_ec = true;
             }
-            ExtentEntry::reconcile(r) => extent_reconcile_validate(&v.as_read(), r)?,
+            ExtentEntry::reconcile(r) => extent_reconcile_validate(&v.into(), r)?,
             ExtentEntry::flags(_) =>
                 bkey_fsck_err_on!(v, i != 0, extent_flags_not_at_start,
                                   "extent flags entry not at start")?,

@@ -170,7 +170,7 @@ impl InlineDataCsum {
     }
 }
 
-pub(crate) fn csum_validate<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>, h: &InlineDataCsum)
+pub(crate) fn csum_validate(v: &BkeyValidate<'_, '_>, h: &InlineDataCsum)
     -> Result<(), BchError>
 {
     let ty = h.csum_type.get();
@@ -187,7 +187,7 @@ impl BkeyOps for InlineData {
 
 impl BkeyOps for InlineDataV2 {
     fn validate(v: &BkeyValidate<'_, '_, InlineDataV2<Unvalidated>>) -> Result<(), BchError> {
-        csum_validate(v, &v.k.v().csum)
+        csum_validate(&v.into(), &v.k.v().csum)
     }
 
     #[cold]

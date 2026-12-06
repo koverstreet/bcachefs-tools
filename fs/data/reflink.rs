@@ -435,7 +435,7 @@ fn indirect_pos_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
 
 impl BkeyOps for ReflinkV {
     fn validate(v: &BkeyValidate<'_, '_, ReflinkV<Unvalidated>>) -> Result<(), BchError> {
-        indirect_pos_validate(&v.as_read())?;
+        indirect_pos_validate(&v.into())?;
         crate::data::ptrs::bkey_ptrs_validate(&v.into())
     }
 
@@ -464,7 +464,7 @@ fn indirect_inline_data_to_text(out: &mut Printbuf, refcount: &Le64, d: InlineDa
 
 impl BkeyOps for IndirectInlineData {
     fn validate(v: &BkeyValidate<'_, '_, IndirectInlineData<Unvalidated>>) -> Result<(), BchError> {
-        indirect_pos_validate(&v.as_read())
+        indirect_pos_validate(&v.into())
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineData<Unvalidated>>) {
@@ -476,8 +476,8 @@ impl BkeyOps for IndirectInlineData {
 
 impl BkeyOps for IndirectInlineDataV2 {
     fn validate(v: &BkeyValidate<'_, '_, IndirectInlineDataV2<Unvalidated>>) -> Result<(), BchError> {
-        indirect_pos_validate(&v.as_read())?;
-        crate::data::inline_data::csum_validate(v, &v.k.v().csum)
+        indirect_pos_validate(&v.into())?;
+        crate::data::inline_data::csum_validate(&v.into(), &v.k.v().csum)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, IndirectInlineDataV2<Unvalidated>>) {

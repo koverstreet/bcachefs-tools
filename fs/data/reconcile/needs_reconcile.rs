@@ -246,7 +246,8 @@ fn dev_scan_cookie_set(t: &TransAttempt<'_, '_>, k: &impl BkeyVPtrs, cache: Opti
 /// Checking for scan cookies is cached in @s - only their being set, so a
 /// cookie set meanwhile isn't missed.
 #[allow(clippy::too_many_arguments)]
-fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, k: &impl BkeyVPtrs,
+fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
+                        k: &impl BkeyVPtrs<Holds: BkeyVal<State = Validated>>,
                         ctx: SetNeedsReconcileCtx, opt_change_cookie: u32,
                         old: Option<&ExtentReconcile>, new: &ExtentReconcile,
                         mut new_need_rb: u8) -> Result<(), BchError> {
@@ -311,7 +312,7 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
         ReconcileOpt_arms!(diff);
     });
     fsck_err!(t, extent_io_opts_not_set, "extent with incorrect/missing reconcile opts:\n{}\nnew reconcile : {}{}",
-              k.as_sc().untyped().to_text(fs), Msg(|out: &mut Printbuf| extent_reconcile_to_text(out, Some(fs), new)), diff)?;
+              k.to_text(fs), Msg(|out: &mut Printbuf| extent_reconcile_to_text(out, Some(fs), new)), diff)?;
     Ok(())
 }
 

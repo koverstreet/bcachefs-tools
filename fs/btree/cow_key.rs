@@ -78,6 +78,6 @@ where
     }
 
     pub fn to_text<'f>(&self, fs: &'f Fs) -> BkeySCToText<'_, 'f> {
-        BkeySCToText { k: self.key().untyped(), fs }
+        BkeySCToText { k: self.key().into(), fs }
     }
 }

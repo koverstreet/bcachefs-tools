@@ -648,7 +648,7 @@ pub fn alloc_to_v4<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> 
     // A v4 by its length: fields past it are zero, as written before they
     // existed. Not by BACKPOINTERS_START - a key widened without updating
     // it has fields written past it since
-    let mut a = AllocV4::val_copy_pad(k.as_sc()).unwrap_or_else(|| alloc_v4_of_old(k.as_read()));
+    let mut a = AllocV4::val_copy_pad(k.as_sc()).unwrap_or_else(|| alloc_v4_of_old(k.untyped().into()));
     a.set_backpointers_start(AllocV4::U64s as u8);
     a
 }
@@ -789,7 +789,7 @@ impl BkeyOps for Alloc {
     }
 
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Alloc<Unvalidated>>) {
-        alloc_to_text(out, fs, k.as_read())
+        alloc_to_text(out, fs, k.into())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
@@ -801,7 +801,7 @@ impl BkeyOps for AllocV2 {
     }
 
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, AllocV2<Unvalidated>>) {
-        alloc_to_text(out, fs, k.as_read())
+        alloc_to_text(out, fs, k.into())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
@@ -813,7 +813,7 @@ impl BkeyOps for AllocV3 {
     }
 
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, AllocV3<Unvalidated>>) {
-        alloc_to_text(out, fs, k.as_read())
+        alloc_to_text(out, fs, k.into())
     }
 
     const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
@@ -826,7 +826,7 @@ impl BkeyOps for AllocV4 {
 
     #[cold]
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, AllocV4<Unvalidated>>) {
-        alloc_v4_to_text(out, fs, k.as_read(), k.v());
+        alloc_v4_to_text(out, fs, k.into(), k.v());
     }
 
     /// Only the fields the value has: one from before the struct grew ends

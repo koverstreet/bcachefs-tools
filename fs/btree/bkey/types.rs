@@ -165,19 +165,6 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
     pub(crate) fn fits(&self) -> bool {
         <V::State as State>::check(self.k.key_type().val_fits(self.val_bytes()), || ()).is_ok()
     }
-
-    /// Any key, as read - what every state implies: for what reads a key in
-    /// any, checking what it reads - printing it, validating it.
-    pub fn as_read(self) -> AnyKeySC<'a, Unvalidated> {
-        unsafe { Retype::retype(self) }
-    }
-}
-
-impl<'a, F: 'static, S: KeyState> BkeySC<'a, FamilyVal<F, S>> {
-    /// as_read(), of a key narrowed to family F: still F's.
-    pub fn family_as_read(self) -> BkeySC<'a, FamilyVal<F, Unvalidated>> {
-        unsafe { Retype::retype(self) }
-    }
 }
 
 impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeySC<'a, V> {
@@ -356,8 +343,10 @@ pub trait BkeyV: Sized + Form<Holds: BkeyVal, Sum = AnyVal<StateOf<<Self as Form
         self.as_sc().v()
     }
 
-    fn to_text<'f>(&self, fs: &'f Fs) -> BkeySCToText<'_, 'f, Self::Holds> {
-        BkeySCToText { k: self.as_sc(), fs }
+    fn to_text<'f>(&self, fs: &'f Fs) -> BkeySCToText<'_, 'f>
+        where for<'b> AnyKeySC<'b, StateOf<Self::Holds>>: Into<AnyKeySC<'b, Unvalidated>>
+    {
+        BkeySCToText { k: self.as_sc().untyped().into(), fs }
     }
 
     /// As a @K, if it is one, its value whole for its type: Form::narrow().

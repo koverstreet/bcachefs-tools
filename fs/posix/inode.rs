@@ -34,7 +34,7 @@
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, AnyVal, BKEY_U64S, BkeyI, BkeyS,
-    BkeySC, BkeyVal, KeyState, POS_MIN, SPOS_MAX, BkeyOps};
+    BkeySC, POS_MIN, SPOS_MAX, BkeyOps};
 use sum_refinements::sum_refinement;
 use crate::data_structures::dst_room::DstRoom;
 use crate::os::{unicode::UnicodeMap, kernel::random_u64};
@@ -356,8 +356,8 @@ fn unpack_error(fs: &Fs, k: BkeySC<'_, Inodes<Unvalidated>>, u: &InodeUnpacked,
 /// fields after it.
 // not inlined: the unpacked inode would be in the frame its lookup runs under
 #[inline(never)]
-pub fn unpack<S: KeyState>(fs: &Fs, k: BkeySC<'_, Inodes<S>>) -> InodeUnpacked {
-    let k = k.family_as_read();
+pub fn unpack<'k>(fs: &Fs, k: impl Into<BkeySC<'k, Inodes<Unvalidated>>>) -> InodeUnpacked {
+    let k = k.into();
     try_unpack(k).unwrap_or_else(|(u, fieldnr)| {
         unpack_error(fs, k, &u, fieldnr);
         u
@@ -434,7 +434,7 @@ pub fn pack(inode: &InodeUnpacked) -> DstRoom<BkeyI, [u64; INODE_ROOM_U64S]> {
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     {
-        let u = try_unpack(packed_sc(&out).family_as_read())
+        let u = try_unpack(packed_sc(&out).into())
             .unwrap_or_else(|(_, fieldnr)| panic!("packed inode doesn't unpack, at field {fieldnr}"));
 
         macro_rules! check {
@@ -791,7 +791,7 @@ pub fn to_v3<'a, 't>(t: &TransAttempt<'a, 't>, k: &BkeyI) -> Result<TransBkey<'a
 
 /// What every inode version is validated for: its position - inode 0, and
 /// above the block device range.
-fn validate_pos<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>) -> Result<(), BchError> {
+fn validate_pos(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
     bkey_fsck_err_on!(v, v.k.k.p.inode != 0, inode_pos_inode_nonzero,
                       "nonzero k.p.inode")?;
 
@@ -800,7 +800,7 @@ fn validate_pos<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>) -> Result<(), 
 }
 
 /// A str_hash type that isn't one.
-fn validate_str_hash<V: ?Sized + BkeyVal>(v: &BkeyValidate<'_, '_, V>, str_hash: StrHashKind) -> Result<(), BchError> {
+fn validate_str_hash(v: &BkeyValidate<'_, '_>, str_hash: StrHashKind) -> Result<(), BchError> {
     let (str_hash, nr) = (str_hash.0, StrHashKind::NR);
     bkey_fsck_err_on!(v, str_hash >= nr, inode_str_hash_invalid,
                       "invalid str hash type ({str_hash} >= {nr})")
@@ -818,8 +818,8 @@ fn inode_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Inodes<Unval
 
 impl BkeyOps for Inode {
     fn validate(v: &BkeyValidate<'_, '_, Inode<Unvalidated>>) -> Result<(), BchError> {
-        validate_str_hash(v, v.k.v().str_hash())?;
-        validate_pos(v)
+        validate_str_hash(&v.into(), v.k.v().str_hash())?;
+        validate_pos(&v.into())
     }
 
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Inode<Unvalidated>>) {
@@ -831,8 +831,8 @@ impl BkeyOps for Inode {
 
 impl BkeyOps for InodeV2 {
     fn validate(v: &BkeyValidate<'_, '_, InodeV2<Unvalidated>>) -> Result<(), BchError> {
-        validate_str_hash(v, v.k.v().str_hash())?;
-        validate_pos(v)
+        validate_str_hash(&v.into(), v.k.v().str_hash())?;
+        validate_pos(&v.into())
     }
 
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, InodeV2<Unvalidated>>) {
@@ -853,8 +853,8 @@ impl BkeyOps for InodeV3 {
         bkey_fsck_err_on!(v, start < min || start > max, inode_v3_fields_start_bad,
                           "invalid fields_start (got {start}, min {min} max {max})")?;
 
-        validate_str_hash(v, i.str_hash())?;
-        validate_pos(v)
+        validate_str_hash(&v.into(), i.str_hash())?;
+        validate_pos(&v.into())
     }
 
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, InodeV3<Unvalidated>>) {
@@ -1991,7 +1991,7 @@ mod tests {
     fn pack_unpack_round_trip() {
         let u = sample();
         let packed = pack(&u);
-        let v = try_unpack(packed_sc(&packed).family_as_read()).expect("unpacks");
+        let v = try_unpack(packed_sc(&packed).into()).expect("unpacks");
 
         assert_eq!(v.bi_inum, u.bi_inum);
         assert_eq!(v.bi_hash_seed, u.bi_hash_seed);
@@ -2018,7 +2018,7 @@ mod tests {
         let nr_fields = v3_mut(&mut packed).nr_fields();
         set_fields_len(&mut packed, 8, nr_fields);
 
-        let (v, fieldnr) = try_unpack(packed_sc(&packed).family_as_read())
+        let (v, fieldnr) = try_unpack(packed_sc(&packed).into())
             .expect_err("a truncated value doesn't unpack");
 
         assert_eq!(fieldnr, 1);
@@ -2044,7 +2044,7 @@ mod tests {
         len += varint::encode(&mut fields[len..], 1 << 40);
         set_fields_len(&mut packed, len, 5);
 
-        let (v, fieldnr) = try_unpack(packed_sc(&packed).family_as_read())
+        let (v, fieldnr) = try_unpack(packed_sc(&packed).into())
             .expect_err("an oversized field doesn't unpack");
         assert_eq!(fieldnr, 4);
         assert_eq!(v.bi_uid, 0);

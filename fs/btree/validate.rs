@@ -3,7 +3,7 @@
 use core::cmp::Ordering;
 use core::ops::RangeInclusive;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, BKEY_U64S, BkeyI, BkeyP, BkeySC, BkeyVal,
+use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, AnyKeySC, BKEY_U64S, BkeyI, BkeyP, BkeySC,
     BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
 use crate::btree::compat;
 use crate::btree::node::{BtreeNode, NodeMeta};
@@ -381,12 +381,12 @@ pub(crate) fn validate_from(b: &BtreeNode, flags: ValidateFlags) -> BkeyValidate
     from
 }
 
-pub fn btree_node_bkey_val_validate<V: ?Sized + BkeyVal>(fs: &Fs, b: &BtreeNode, k: BkeySC<'_, V>,
+pub fn btree_node_bkey_val_validate<'k>(fs: &Fs, b: &BtreeNode, k: impl Into<AnyKeySC<'k, Unvalidated>>,
                                                           flags: ValidateFlags) -> Result<(), BchError> {
     bkey_val_validate(&BkeyValidate::new(fs, k, &validate_from(b, flags)))
 }
 
-fn bset_key_validate<V: ?Sized + BkeyVal>(fs: &Fs, range: &RangeInclusive<Bpos>, k: BkeySC<'_, V>,
+fn bset_key_validate<'k>(fs: &Fs, range: &RangeInclusive<Bpos>, k: impl Into<AnyKeySC<'k, Unvalidated>>,
                                           updated_range: bool, from: &BkeyValidateContext)
     -> Result<(), BchError>
 {

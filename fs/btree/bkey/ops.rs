@@ -131,13 +131,13 @@ impl BkeyOps for Cookie {
 
 impl BkeyOps for HashWhiteout {
     fn validate(v: &BkeyValidate<'_, '_, HashWhiteout<Unvalidated>>) -> Result<(), BchError> {
-        empty_val_validate(&v.as_read())
+        empty_val_validate(&v.into())
     }
 }
 
 impl BkeyOps for Set {
     fn validate(v: &BkeyValidate<'_, '_, Set<Unvalidated>>) -> Result<(), BchError> {
-        empty_val_validate(&v.as_read())
+        empty_val_validate(&v.into())
     }
 
     fn merge(_fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
@@ -191,8 +191,8 @@ pub fn bkey_to_text(out: &mut Printbuf, k: &Bkey) {
 /// The value, by its type's to_text - which may not have
 /// validated: printing one that didn't is the point.
 #[cold]
-pub fn val_to_text<V: ?Sized + BkeyVal>(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, V>) {
-    let k = k.as_read();
+pub fn val_to_text<'k>(out: &mut Printbuf, fs: Option<&Fs>, k: impl Into<AnyKeySC<'k, Unvalidated>>) {
+    let k = k.into();
     /*
      * Printing a key that failed to validate is the entire point of being
      * able to print it, so val_to_text() methods run on unvalidated values
@@ -213,8 +213,8 @@ pub fn val_to_text<V: ?Sized + BkeyVal>(out: &mut Printbuf, fs: Option<&Fs>, k: 
 
 /// the header, and the value.
 #[cold]
-pub fn bkey_val_to_text<V: ?Sized + BkeyVal>(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, V>) {
-    let k = k.as_read();
+pub fn bkey_val_to_text<'k>(out: &mut Printbuf, fs: Option<&Fs>, k: impl Into<AnyKeySC<'k, Unvalidated>>) {
+    let k = k.into();
     if usize::from(k.k.u64s) < BKEY_U64S {
         prt!(out, "(invalid, u64s {} < {})", k.k.u64s, BKEY_U64S);
         return;

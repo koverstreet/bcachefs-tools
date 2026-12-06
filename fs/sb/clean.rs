@@ -8,7 +8,7 @@
 //! in the journal, after a header saying which journal seq they're as of.
 
 use core::sync::atomic::Ordering::Relaxed;
-use crate::btree::bkey::{AnyKey, BkeySCToText, BkeyValidateContext, BkeyValidateFrom,
+use crate::btree::bkey::{AnyKey, BkeyV, BkeyValidateContext, BkeyValidateFrom,
     ValidateFlags};
 use crate::btree::interior::btree_roots_to_journal_entries;
 use crate::errcode::{BchError, Errcode};
@@ -119,7 +119,7 @@ impl ToText for RootText<'_> {
         match self.1 {
             None               => write!(out, "(none)"),
             Some((l, None))    => write!(out, "l={l} (no key)"),
-            Some((l, Some(k))) => prt!(out, "l={l} {}", BkeySCToText { k: (*k).into(), fs: self.0 }),
+            Some((l, Some(k))) => prt!(out, "l={l} {}", k.to_text(self.0)),
         }
     }
 }

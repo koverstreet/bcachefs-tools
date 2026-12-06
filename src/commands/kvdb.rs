@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, bail, Result};
 use bcachefs_kernel::init::passes::RecoveryPass;
-use bcachefs_kernel::btree::bkey::{AnyKeySC, BkeySC, BkeyVal, POS_MIN, SPOS_MAX};
+use bcachefs_kernel::btree::bkey::{AnyKeySC, POS_MIN, SPOS_MAX};
 use bcachefs_kernel::btree::bkey::prelude::*;
 use bcachefs_kernel::btree::bkey_methods::{self, SetKey};
 use bcachefs_kernel::btree::iter::{
@@ -451,8 +451,8 @@ enum Render<'a> {
     RawFields(&'a [&'a str]),
 }
 
-fn render_read<V: ?Sized + BkeyVal>(fs: &Fs, k: &BkeySC<'_, V>, how: Render<'_>) -> Result<String> {
-    let k = k.as_read();
+fn render_read<'k>(fs: &Fs, k: impl Into<AnyKeySC<'k, Unvalidated>>, how: Render<'_>) -> Result<String> {
+    let k = k.into();
     match how {
         Render::Full => Ok(render_key(fs, k, false)),
         Render::KeyOnly => Ok(render_key(fs, k, true)),
@@ -498,7 +498,7 @@ fn cmd_read(fs: &Fs, op: ReadOp, btree: Btree, pos: Bpos, level: u32, filtered: 
             }
         }?;
         match out {
-            Some(k) => render_read(fs, &k, how).map_err(|e| {
+            Some(k) => render_read(fs, k, how).map_err(|e| {
                 // Render errors (bad field path, no key for a field read)
                 // are the user's, not the transaction's: stash and abort
                 // the retry loop with a stand-in errcode.
@@ -610,7 +610,7 @@ fn online_one_key(handle: &BcachefsHandle, fs: &Fs,
 					if flags.contains(QueryBtreeKeysFlags::PREV) { POS_MIN } else { SPOS_MAX },
 					flags, 4096);
     match iter.next().map_err(|e| anyhow!("BCH_IOCTL_QUERY_BTREE_KEYS: {e}"))? {
-        Some(k) => render_read(fs, &k, how),
+        Some(k) => render_read(fs, k, how),
         None => Ok("(no key)\n".to_string()),
     }
 }

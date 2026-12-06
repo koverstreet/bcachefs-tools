@@ -221,7 +221,7 @@ pub trait BkeyVDurability: BkeyV {
     where Self::Holds: BkeyVal<State = Validated>
     {
         let key = self.as_sc();
-        if let Some(r) = reservation_durability(key.as_read()) {
+        if let Some(r) = reservation_durability(key.untyped().into()) {
             return Ok(r);
         }
 
@@ -270,8 +270,10 @@ pub trait BkeyVDurability: BkeyV {
     /// erasure coded pointer counts as its redundancy plus one, and online
     /// isn't counted. For reserving space to rewrite a key: tolerates
     /// bad pointers.
-    fn durability_safe(&self, fs: &Fs) -> BkeyDurability {
-        let key = self.as_sc().as_read();
+    fn durability_safe(&self, fs: &Fs) -> BkeyDurability
+        where for<'b> BkeySC<'b, Self::Holds>: Into<AnyKeySC<'b, Unvalidated>>
+    {
+        let key: AnyKeySC<'_, Unvalidated> = self.as_sc().into();
         if let Some(r) = reservation_durability(key) {
             return r;
         }

@@ -6,7 +6,7 @@
 use core::fmt;
 #[cfg(feature = "std")]
 use core::str::FromStr;
-use crate::btree::bkey::{bkey_to_text, bkey_val_to_text, AnyVal, BkeySC, BkeyVal};
+use crate::btree::bkey::{bkey_to_text, bkey_val_to_text, AnyKeySC};
 #[cfg(feature = "std")]
 use crate::btree::bkey::{POS_MAX, POS_MIN, SPOS_MAX};
 #[cfg(feature = "std")]
@@ -14,6 +14,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, Bpos};
 use crate::fs::Fs;
 use crate::util::{Printbuf, ToText};
+use crate::util::vstructs::Unvalidated;
 
 /// As Display.
 impl fmt::Debug for Bpos {
@@ -81,19 +82,19 @@ impl FromStr for Bpos {
     }
 }
 
-pub struct BkeySCToText<'a, 'f, V: ?Sized + BkeyVal = AnyVal> {
-    pub(crate) k:  BkeySC<'a, V>,
+/// A key in any state: printed as read.
+pub struct BkeySCToText<'a, 'f> {
+    pub(crate) k:  AnyKeySC<'a, Unvalidated>,
     pub(crate) fs: &'f Fs,
 }
 
-/// A key in any state: printed as read.
-impl<V: ?Sized + BkeyVal> ToText for BkeySCToText<'_, '_, V> {
+impl ToText for BkeySCToText<'_, '_> {
     fn to_text(&self, out: &mut Printbuf) {
         bkey_val_to_text(out, Some(self.fs), self.k)
     }
 }
 
-crate::display_via_to_text!(impl[V: ?Sized + BkeyVal] BkeySCToText<'_, '_, V>);
+crate::display_via_to_text!(BkeySCToText<'_, '_>);
 
 /// Without its value.
 impl ToText for Bkey {
