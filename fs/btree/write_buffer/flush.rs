@@ -591,7 +591,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
     fs.times.get(TimeStat::btree_write_buffer_flush as usize).update(start_time);
 
     *live.nr_flushes.place()                     += 1;
-    *live.nr_flushes_caller[caller as usize].place() += 1;
+    *live.nr_flushes_caller[caller].place() += 1;
     *live.nr_keys_flushed.place()                += nr_flushing as u64;
     *live.nr_keys_fast.place()                   += cnt.fast as u64;
     *live.nr_keys_slowpath.place()               += cnt.slowpath as u64;

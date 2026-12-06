@@ -14,8 +14,8 @@ use crate::fs::{Dev, FsFlag};
 use crate::journal::buckets::{JournalBucketStage::{JOURNAL_BUCKET_cur, JOURNAL_BUCKET_discard},
     JournalDevice};
 use crate::journal::journal::{Journal, JournalCycleFlags, JournalFlag, JournalGuard};
-use crate::journal::pins::{JournalEntryPin, JournalPinType::{JOURNAL_PIN_TYPE_NR,
-    JOURNAL_PIN_TYPE_btree0, JOURNAL_PIN_TYPE_key_cache}, PinsRead};
+use crate::journal::pins::{JournalEntryPin, JournalPinType::{self, JOURNAL_PIN_TYPE_btree0,
+    JOURNAL_PIN_TYPE_key_cache}, PinsRead};
 use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, jiffies, jiffies_to_msecs, msecs_to_jiffies, time_after,
@@ -48,13 +48,13 @@ pub struct JournalSpace {
 }
 
 #[stable_enum(closed)]
+#[nr]
 #[repr(u32)]
 pub enum JournalSpaceFrom {
     journal_space_discarded,
     journal_space_clean_ondisk,
     journal_space_clean,
     journal_space_total,
-    journal_space_nr,
 }
 
 published! {
@@ -98,8 +98,8 @@ impl Journal {
 
     pub fn set_watermark(&self, g: &mut JournalGuard<'_>) {
         let fs = self.fs();
-        let clean = u64::from(g.space[journal_space_clean as usize].total);
-        let total = u64::from(g.space[journal_space_total as usize].total);
+        let clean = u64::from(g.space[journal_space_clean].total);
+        let total = u64::from(g.space[journal_space_total].total);
 
         let med_on_space = clean * 4 <= total * 3;
 
@@ -358,22 +358,21 @@ impl Journal {
 
         for from in [journal_space_discarded, journal_space_clean_ondisk, journal_space_clean, journal_space_total] {
             let space = self.space_available_from(g, nr_devs_want, from, self.lock.last_seq.get());
-            g.space[from as usize] = space;
+            g.space[from] = space;
         }
 
-        let space = |from: SpaceFrom| g.space[from as usize];
-        let clean_ondisk = space(journal_space_clean_ondisk).total;
-        let clean        = space(journal_space_clean).total;
-        let total        = space(journal_space_total).total;
+        let clean_ondisk = g.space[journal_space_clean_ondisk].total;
+        let clean        = g.space[journal_space_clean].total;
+        let total        = g.space[journal_space_total].total;
 
-        let may_skip_flush = space(journal_space_clean_ondisk).next_entry < clean_ondisk &&
+        let may_skip_flush = g.space[journal_space_clean_ondisk].next_entry < clean_ondisk &&
             clean.wrapping_sub(clean_ondisk) <= total / 8 &&
             u64::from(clean_ondisk) * 2 > u64::from(clean);
         self.flags.set(JournalFlag::may_skip_flush, may_skip_flush);
 
         self.set_watermark(g);
 
-        g.cur_entry_sectors = g.space[journal_space_discarded as usize].next_entry;
+        g.cur_entry_sectors = g.space[journal_space_discarded].next_entry;
         /*
          * Without the last buckets, which are kept for a write that frees
          * others (available()): bigger entries open flush_only.
@@ -702,7 +701,7 @@ impl Journal {
 
         let mut reclaim = self.reclaim_lock.lock();
 
-        for ty in (0..JOURNAL_PIN_TYPE_NR as u32).rev() {
+        for ty in (0..JournalPinType::NR).rev() {
             if self.flush_pins_or_still_flushing(&mut reclaim, seq_to_flush, 1 << ty) {
                 *did_work = true;
 

@@ -391,7 +391,7 @@ pub struct JournalLocked {
     pub free_write: Option<MaybeRcuAlloc<JournalWrite>>,
 
     pub dirty_entry_bytes: usize,
-    pub space: [JournalSpace; JournalSpaceFrom::journal_space_nr as usize],
+    pub space: [JournalSpace; JournalSpaceFrom::NR as usize],
     pub last_flush_write: usize,
     pub nr_flush_writes: u64,
     pub nr_noflush_writes: u64,
@@ -2383,7 +2383,7 @@ impl Journal {
                                  ("clean ondisk", journal_space_clean_ondisk),
                                  ("clean",        journal_space_clean),
                                  ("total",        journal_space_total)] {
-                let space = &g.space[from as usize];
+                let space = &g.space[from];
                 prt!(out, "{name}\t{}:{}\n", space.next_entry, space.total);
             }
         }

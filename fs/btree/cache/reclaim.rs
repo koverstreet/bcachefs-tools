@@ -47,7 +47,7 @@ bitflags! {
 
 impl Fs {
     fn noreclaim(&self, lists: &mut BtreeCacheGuard<'_>, flags: ReclaimFlags, reason: NotFreed) -> BchError {
-        lists.not_freed[reason as usize] += flags.contains(ReclaimFlags::SHRINKER) as u64;
+        lists.not_freed[reason] += flags.contains(ReclaimFlags::SHRINKER) as u64;
         self.err(Errcode::ENOMEM_btree_node_reclaim)
     }
 
@@ -131,7 +131,7 @@ impl Fs {
                 writeback = (nr - can_free).min(bc.lock.live_nr[idx].nr_dirty.get());
             }
 
-            lists.not_freed[NotFreed::cache_reserve as usize] += (nr - can_free - writeback) as u64;
+            lists.not_freed[NotFreed::cache_reserve] += (nr - can_free - writeback) as u64;
             nr = can_free;
         }
 
@@ -170,7 +170,7 @@ impl Fs {
 
                 if b.flags.accessed() {
                     b.flags.set_accessed(false);
-                    lists.not_freed[NotFreed::access_bit as usize] += 1;
+                    lists.not_freed[NotFreed::access_bit] += 1;
                     touched -= 1;
                 } else if let Ok(held) = self.btree_node_reclaim(lists, b, ReclaimFlags::SHRINKER) {
                     self.btree.evicted_size.record(b.hash_val(),

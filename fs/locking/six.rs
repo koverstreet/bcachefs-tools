@@ -27,6 +27,7 @@ use crate::util::sleep::{sleep_until, Sleep};
 use cstruct_macros::{stable_enum, MaybeZeroable};
 
 #[stable_enum(closed)]
+#[nr]
 #[repr(u32)]
 pub enum SixLockType {
     SIX_LOCK_read,
@@ -112,7 +113,7 @@ pub enum SixLockInitFlags {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct SixLockCount {
-    pub n: [u32; 3],
+    pub n: [u32; SixLockType::NR as usize],
 }
 
 /*
@@ -151,7 +152,7 @@ struct SixLockVals {
     unlock_wakeup: SixLockType,
 }
 
-static L: [SixLockVals; 3] = [
+static L: [SixLockVals; SixLockType::NR as usize] = [
     SixLockVals {
         lock_val:      1 << SIX_LOCK_HELD_read_OFFSET,
         lock_fail:     SIX_LOCK_HELD_write,
@@ -244,7 +245,7 @@ enum Trylock {
 #[inline(always)]
 fn __do_six_trylock(lock: &SixLock, ty: SixLockType, task: *mut c::task_struct, try_: bool) -> Trylock {
     use SixLockType::*;
-    let l = &L[ty as usize];
+    let l = &L[ty];
     let mut old = 0;
 
     ebug_assert!(ty != SIX_LOCK_write || lock.owner.load(Relaxed) == task);
@@ -960,7 +961,7 @@ pub fn six_lock_contended<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, 
 
 #[inline(always)]
 fn do_six_unlock_type(lock: &SixLock, ty: SixLockType) {
-    let l = &L[ty as usize];
+    let l = &L[ty];
     let state;
 
     if ty == SixLockType::SIX_LOCK_intent {
@@ -1099,7 +1100,7 @@ pub unsafe fn six_lock_increment_ip(lock: &SixLock, ty: SixLockType, ip: usize) 
                 lock.readers.get().add(1);
             } else {
                 ebug_assert!(atomic_read(lock) & (SIX_LOCK_HELD_read | SIX_LOCK_HELD_intent) != 0);
-                lock.state.fetch_add(L[ty as usize].lock_val as i32, Relaxed);
+                lock.state.fetch_add(L[ty].lock_val as i32, Relaxed);
             }
         }
         SIX_LOCK_write | SIX_LOCK_intent => {
@@ -1163,14 +1164,14 @@ pub fn six_lock_write_held(lock: &SixLock) -> bool {
 pub fn six_lock_counts(lock: &SixLock) -> SixLockCount {
     let mut ret = SixLockCount::default();
 
-    ret.n[SixLockType::SIX_LOCK_read as usize] = if !lock.readers.allocated() {
+    ret.n[SixLockType::SIX_LOCK_read] = if !lock.readers.allocated() {
         atomic_read(lock) & SIX_LOCK_HELD_read
     } else {
         pcpu_read_count(lock)
     };
-    ret.n[SixLockType::SIX_LOCK_intent as usize] = (atomic_read(lock) & SIX_LOCK_HELD_intent != 0) as u32 +
+    ret.n[SixLockType::SIX_LOCK_intent] = (atomic_read(lock) & SIX_LOCK_HELD_intent != 0) as u32 +
         lock.intent_lock_recurse.get();
-    ret.n[SixLockType::SIX_LOCK_write as usize] = (atomic_read(lock) & SIX_LOCK_HELD_write != 0) as u32;
+    ret.n[SixLockType::SIX_LOCK_write] = (atomic_read(lock) & SIX_LOCK_HELD_write != 0) as u32;
 
     ret
 }
@@ -1385,7 +1386,7 @@ impl<'a, G: Sync, P> SixHold<'a, G, P> {
 
             if !lock.readers.allocated() {
                 ebug_assert!(new & SIX_LOCK_HELD_read != 0);
-                new = new.wrapping_sub(L[SixLockType::SIX_LOCK_read as usize].lock_val);
+                new = new.wrapping_sub(L[SixLockType::SIX_LOCK_read].lock_val);
             }
 
             new |= SIX_LOCK_HELD_intent;

@@ -42,6 +42,7 @@ use self::JournalPinType as PinType;
  * flushed:
  */
 #[stable_enum(closed)]
+#[nr]
 #[repr(u32)]
 pub enum JournalPinType {
     JOURNAL_PIN_TYPE_btree3,
@@ -50,7 +51,6 @@ pub enum JournalPinType {
     JOURNAL_PIN_TYPE_btree0,
     JOURNAL_PIN_TYPE_key_cache,
     JOURNAL_PIN_TYPE_other,
-    JOURNAL_PIN_TYPE_NR,
 }
 
 pub type PinFlushFn = fn(&Fs, &JournalEntryPin, u64) -> Result<(), BchError>;
@@ -212,7 +212,7 @@ impl PinDevs {
 
 #[derive(Zeroable)]
 struct PinLists {
-    unflushed: [PinListHead; JournalPinType::JOURNAL_PIN_TYPE_NR as usize],
+    unflushed: [PinListHead; JournalPinType::NR as usize],
     flushed:   PinListHead,
 }
 
@@ -552,7 +552,7 @@ impl<'a> PinsRead<'a> {
         pin.seq.set(seq);
         self.locked(pin, new_lists).pin_type.set(ty);
 
-        let list = &mut new_lists.unflushed[ty as usize];
+        let list = &mut new_lists.unflushed[ty];
         if list.is_empty() {
             self.wake_flushers();
         }

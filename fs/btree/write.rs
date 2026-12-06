@@ -473,7 +473,7 @@ fn start_write(fs: &Fs, fs_ref: BackRef<Fs>, b: LockedNode<'_, BtreeNode>, w: Bs
         v2.v_mut().sectors_written = Le16::new(b.written.get());
     }
 
-    let stats = &fs.btree.write_stats[ty as usize];
+    let stats = &fs.btree.write_stats[ty];
     stats.nr.fetch_add(1, Relaxed);
     stats.bytes.fetch_add(w.bytes as i64, Relaxed);
 
@@ -738,7 +738,7 @@ pub(in crate::btree) fn init_next(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_,
     let fs = trans.fs();
     let mut reinit_iter = false;
 
-    ebug_assert!(six_lock_counts(b.c.lock.six()).n[SixLockType::SIX_LOCK_write as usize] != 0);
+    ebug_assert!(six_lock_counts(b.c.lock.six()).n[SixLockType::SIX_LOCK_write] != 0);
     let contents = b.contents();
     assert!(!b.bset_written(1));
     assert!(!b.flags.just_written());

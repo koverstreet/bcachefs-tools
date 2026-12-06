@@ -315,7 +315,7 @@ impl Paths<'_> {
         -> Result<(), BchError>
     {
         let (node, intent) = self[idx].hold_marked_write(level);
-        let readers = self.trans.node_lock_counts(self, None, NonNull::from(node), level).n[SixLockType::SIX_LOCK_read as usize] as i32;
+        let readers = self.trans.node_lock_counts(self, None, NonNull::from(node), level).n[SixLockType::SIX_LOCK_read] as i32;
 
         match unsafe { ManuallyDrop::into_inner(intent).write_waiting_over(readers, wait, should_sleep_fn, ip) } {
             Ok(write) => {

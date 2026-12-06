@@ -538,14 +538,19 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
         out.extend(quote!(impl #name { pub const NR: #repr = #nr; }));
     }
     // An array of a value per variant is indexed by it
-    if e.kind == EnumKind::Open && nr.is_some() {
+    let idx = match e.kind {
+        EnumKind::Open   => Some(quote!(i.0 as usize)),
+        EnumKind::Closed => Some(quote!(i as usize)),
+        EnumKind::Flags  => None,
+    };
+    if let (Some(idx), Some(_)) = (idx, &nr) {
         out.extend(quote! {
             impl<T> core::ops::Index<#name> for [T; #name::NR as usize] {
                 type Output = T;
-                fn index(&self, i: #name) -> &T { &self[i.0 as usize] }
+                fn index(&self, i: #name) -> &T { &self[#idx] }
             }
             impl<T> core::ops::IndexMut<#name> for [T; #name::NR as usize] {
-                fn index_mut(&mut self, i: #name) -> &mut T { &mut self[i.0 as usize] }
+                fn index_mut(&mut self, i: #name) -> &mut T { &mut self[#idx] }
             }
         });
     }

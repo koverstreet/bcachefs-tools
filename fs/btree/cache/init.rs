@@ -36,9 +36,9 @@ fn btree_cache_exit_locked_dump(fs: &Fs, lists: &BtreeCacheGuard<'_>, b: &BtreeN
          b.c.btree_id.get(), b.c.level.get(), state as u32, b.flags.load().into_bits(), b.hash_val());
     prt!(msg, "lock state=0x{:x} read={} intent={} write={} (recurse intent={} write={})\n",
          lock.state.load(Relaxed),
-         counts.n[SIX_LOCK_read as usize],
-         counts.n[SIX_LOCK_intent as usize],
-         counts.n[SIX_LOCK_write as usize],
+         counts.n[SIX_LOCK_read],
+         counts.n[SIX_LOCK_intent],
+         counts.n[SIX_LOCK_write],
          lock.intent_lock_recurse.get(),
          lock.write_lock_recurse.get());
 
