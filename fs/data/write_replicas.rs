@@ -29,7 +29,7 @@ const PTRS: usize = BKEY_PTRS_MAX as usize;
 
 /// @k's pointers, those to an invalid device aside: the devices its data is
 /// written to. For nocow, bkey_get_dev_iorefs would have bailed if it hit an
-/// invalid ptr, so cas_idx stays in sync with the iterator.
+/// invalid ptr, so its refs line up with these.
 fn key_devs(fs: &Fs, k: &BkeyI) -> ArrayVec<ExtentPtr, PTRS> {
     let ptrs = BkeySC::from(k).arm::<Ptrs>().expect("writing a key with no pointers");
     ptrs.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID).copied().collect()
@@ -95,16 +95,18 @@ pub(crate) struct InFlight<'a> {
     errs:   ReplicaErrs,
 }
 
+/// An io ref for each of a key's pointers, in order.
+pub(crate) type IoRefs<R> = ArrayVec<DevIoRef<R>, PTRS>;
+
 /// The io refs a write's replicas are submitted with, each of R's: a btree
 /// node write's a read ref, a data write's or the journal's a write ref.
-pub(crate) enum Refs<'r, R: IoRefIdx> {
+pub(crate) enum Refs<R: IoRefIdx> {
     /// Each device's, got for the write
     Get,
-    /// The caller's, one per pointer
-    Given(&'r mut [Option<DevIoRef<R>>]),
-    /// A nocow write's, one per pointer: its buckets, locked, unlocked as each
-    /// replica's done
-    Nocow(&'r mut [Option<DevIoRef<R>>]),
+    /// The caller's
+    Given(IoRefs<R>),
+    /// A nocow write's: its buckets, locked, unlocked as each replica's done
+    Nocow(IoRefs<R>),
 }
 
 impl<'a> InFlight<'a> {
@@ -122,7 +124,7 @@ impl<'a> InFlight<'a> {
     /// its own clones, then a set - is resumed @at: not inline, as a set's wait
     /// may follow.
     pub async fn submit<R: IoRefIdx>(&mut self, src: &mut BioHead, range: BioRange<'a>, opf: u32, ty: DataType,
-                                     k: &BkeyI, mut refs: Refs<'_, R>, at: Resume<'_>)
+                                     k: &BkeyI, refs: Refs<R>, at: Resume<'_>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
@@ -133,14 +135,17 @@ impl<'a> InFlight<'a> {
         assert!(!devs.is_empty(), "writing with no devices");
 
         let nocow = matches!(refs, Refs::Nocow(_));
+        let mut given = match refs {
+            Refs::Get => None,
+            Refs::Given(cas) | Refs::Nocow(cas) => Some(cas.into_iter()),
+        };
         let fua = opf & c::REQ_FUA != 0;
         let waiter = waiter::Async::current().await;
 
-        for (i, ptr) in devs.iter().enumerate() {
-            let ca = match &mut refs {
-                Refs::Get => fs.dev_get_ioref::<R>(ptr.dev().into()),
-                Refs::Given(cas) | Refs::Nocow(cas) =>
-                    Some(cas[i].take().expect("a write's io refs, one per pointer")),
+        for ptr in &devs {
+            let ca = match &mut given {
+                None      => fs.dev_get_ioref::<R>(ptr.dev().into()),
+                Some(cas) => Some(cas.next().expect("a write's io refs, one per pointer")),
             };
             let Some(ca) = ca else {
                 self.errs.fail(ptr.dev(), BLK_STS_REMOVED);

@@ -20,8 +20,7 @@ use crate::data::dev_bio::{DevBio, DevErrs};
 use crate::data::extents::bkey_append_ptr;
 use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::{BkeyVPtrs, IoFailures, Ptrs};
-use crate::data::write::DevWriteRef;
-use crate::data::write_replicas::{InFlight, Refs};
+use crate::data::write_replicas::{InFlight, IoRefs, Refs};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -235,7 +234,7 @@ const IOPRIO_RT: u16 = 1 << 13;
  * re-derive ca via c->devs[idx], which dev_remove may have cleared while our
  * io_ref still pins the dev object.
  */
-type Cas = [Option<DevWriteRef>; REPLICAS_MAX as usize];
+type Cas = IoRefs<DevWriteRefKind>;
 
 /// What close settled of an entry, read once as its write starts.
 struct Closed {
@@ -485,13 +484,10 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
             .expect("a journal key's pointers fit in key_pad");
         chosen.set(ca.dev_idx.into());
 
-        /* Stash ca alongside the just-appended ptr; submit + no_io
-         * walk @key.k.u64s ptrs in order, so the index lines up. */
-        let idx = key.k.val_u64s() - 1;
-
         ja.sectors_free.set(ja.sectors_free.get() - sectors);
         *replicas += u32::from(ca.mi.get().durability);
-        cas[idx] = Some(ca);
+        /* in the order of the key's pointers, as submit takes them */
+        cas.push(ca);
     }
 }
 
@@ -1348,13 +1344,13 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
             written.note_failed(fs, errs.0, true);
         }
 
-        let Allocated { key, mut cas, separate_flush } = a;
+        let Allocated { key, cas, separate_flush } = a;
         let (opf, bytes) = write_opf(fs, &written.data, &key, separate_flush);
         // the replicas are clones of the buffer's bio, from the journal's own set:
         // they don't wait behind data writes'
         let mut io = InFlight::with(fs, |ca| &ca.journal.bio_set, IOPRIO_RT);
         let (head, range) = written.data.split();
-        io.submit::<DevWriteRefKind>(head, range.take(bytes), opf, DataType::journal, &key, Refs::Given(&mut cas),
+        io.submit::<DevWriteRefKind>(head, range.take(bytes), opf, DataType::journal, &key, Refs::Given(cas),
                                      Resume::queue(wq)).await;
         let errs = io.wait(Resume::INLINE).await;
         written.note_failed(fs, errs.failed(), false);

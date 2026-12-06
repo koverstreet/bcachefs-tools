@@ -29,6 +29,7 @@ use crate::util::time_stats::TimeStat;
 use crate::errcode::{Errcode, BchError};
 use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data::write::DevWriteRef;
 use crate::sb::members::DevRef;
 use crate::locking::{self, SpinLockIrq};
 use crate::{new_lock, warn_on_once};
@@ -311,9 +312,9 @@ fn buckets<'a>(fs: &Fs, k: BkeySC<'_>, dev: impl Fn(usize) -> Option<&'a Dev>) -
 }
 
 /// buckets(), from the write path's cas[]: cas[i] is the device of @k's i'th
-/// pointer if the caller holds a ref on it.
-fn cas_buckets(fs: &Fs, k: BkeySC<'_>, cas: &[Option<&Dev>]) -> Buckets {
-    buckets(fs, k, |i| cas.get(i).copied().flatten())
+/// pointer, which the caller holds a ref on.
+fn cas_buckets(fs: &Fs, k: BkeySC<'_>, cas: &[DevWriteRef]) -> Buckets {
+    buckets(fs, k, |i| cas.get(i).map(|ca| &**ca))
 }
 
 fn devs_buckets(fs: &Fs, k: BkeySC<'_>, devs: &[Option<DevRef>]) -> Buckets {
@@ -358,13 +359,13 @@ pub(crate) fn bkey_lock<R: Deref<Target = Fs>>(fs: &Fs, trans: Option<&TransAtte
 /// Locks @k's buckets on the devices of @cas, waiting as NocowLocks::lock()
 /// does: the write path's, which unlocks them bucket by bucket as its bios
 /// complete.
-pub(crate) fn bkey_lock_cas(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>, cas: &[Option<&Dev>],
+pub(crate) fn bkey_lock_cas(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>, cas: &[DevWriteRef],
                             kind: NocowKind) {
     fs.nocow_locks.lock(fs, trans, &cas_buckets(fs, k, cas), kind)
 }
 
 /// With @cas as it was when they were locked.
-pub(crate) fn bkey_unlock_cas(fs: &Fs, k: BkeySC<'_>, cas: &[Option<&Dev>], kind: NocowKind) {
+pub(crate) fn bkey_unlock_cas(fs: &Fs, k: BkeySC<'_>, cas: &[DevWriteRef], kind: NocowKind) {
     fs.nocow_locks.unlock(&cas_buckets(fs, k, cas), kind)
 }
 

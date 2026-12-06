@@ -16,13 +16,13 @@ use crate::journal::flush_wait::Flush;
 use crate::data_structures::{dst_room::DstRoomIn, array_vec::ArrayVec};
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{crc_is_encoded, extents_match, Ptrs, PtrsMut};
-use crate::data::write::{index_update_wq, write_op_error, DevWriteRef, WriteState, WriteFor, WriteKeys, WriteArgs,
+use crate::data::write::{index_update_wq, write_op_error, WriteState, WriteFor, WriteKeys, WriteArgs,
     Written, WriteFlags as w};
-use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
+use crate::data::write_replicas::{InFlight, IoRefs, Refs, ReplicaErrs};
 use crate::os::{bio::{Bio, BioHead, BioRange}, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
 use crate::alloc::capacity::DiskReservation;
-use crate::fs::{Dev, Fs, WriteRef};
+use crate::fs::{Fs, WriteRef};
 use crate::format::{Btree, DataType, BKEY_PTRS_MAX, REPLICAS_MAX};
 use crate::snapshots::subvolume;
 use crate::util::{rcu::read_lock, task::Resume};
@@ -124,17 +124,12 @@ fn nocow_write_convert_unwritten(op: &WriteArgs, res: &DiskReservation<WriteRef>
 }
 
 /*
- * Take an io_ref per ptr, populating @cas (parallel to @ptrs) and
- * returning the number of refs taken on success.  On partial failure,
- * the refs taken so far go with cas[] — never re-derived via
- * c->devs[idx], which dev_remove may have cleared while our io_ref
- * still pins the dev.
+ * An io_ref per ptr, in order - or None, those taken dropped, if one can't be
+ * had. They're carried to the write, never re-derived via c->devs[idx], which
+ * dev_remove may have cleared while our io_ref still pins the dev.
  */
-fn bkey_get_dev_iorefs(fs: &Fs, k: BkeySC<'_, Ptrs>, cas: &mut [Option<DevWriteRef>]) -> Option<usize> {
-    k.ptrs(fs).zip(cas).map(|(ptr, ca)| {
-        *ca = Some(fs.dev_get_ioref::<DevWriteRefKind>(ptr.dev().into())?);
-        Some(1)
-    }).sum()
+fn bkey_get_dev_iorefs(fs: &Fs, k: BkeySC<'_, Ptrs>) -> Option<IoRefs<DevWriteRefKind>> {
+    k.ptrs(fs).map(|ptr| fs.dev_get_ioref::<DevWriteRefKind>(ptr.dev().into())).collect()
 }
 
 fn inode_get_i_size(t: &TransAttempt<'_, '_>, inode_pos: crate::format::Bpos) -> Result<u64, BchError> {
@@ -154,8 +149,7 @@ fn inode_get_i_size(t: &TransAttempt<'_, '_>, inode_pos: crate::format::Bpos) ->
 struct NocowExtent<'a> {
     data: BioRange<'a>,
     k:    DstRoomIn<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>,
-    cas:  [Option<DevWriteRef>; BKEY_PTRS_MAX as usize],
-    nr:   usize,
+    cas:  IoRefs<DevWriteRefKind>,
 }
 
 type NocowExtents<'a> = ArrayVec<NocowExtent<'a>, { BKEY_PTRS_MAX as usize }>;
@@ -220,14 +214,9 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
         }
 
         /* Get iorefs before dropping btree locks: */
-        let mut refs = [const { None }; BKEY_PTRS_MAX as usize];
-        let Some(nr_cas) = bkey_get_dev_iorefs(fs, k.arm::<Ptrs>().expect("a writeable extent"), &mut refs) else {
+        let Some(refs) = bkey_get_dev_iorefs(fs, k.arm::<Ptrs>().expect("a writeable extent")) else {
             return Ok(PassEnd::Fallback);
         };
-        let cas = &refs[..nr_cas];
-        let devs: [Option<&Dev>; BKEY_PTRS_MAX as usize] =
-            core::array::from_fn(|i| cas.get(i).and_then(Option::as_deref));
-        let devs = &devs[..nr_cas];
 
         /* Unlock before taking nocow locks, doing IO: */
         let mut copy = DstRoomIn::<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>::default();
@@ -238,7 +227,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
 
         t.unlock();
 
-        bkey_lock_cas(fs, Some(t), k, devs, NocowKind::Update);
+        bkey_lock_cas(fs, Some(t), k, &refs, NocowKind::Update);
 
         /*
          * This could be handled better: If we're able to trylock the
@@ -248,7 +237,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
         {
             let rcu = read_lock();
             let ptrs = k.arm::<Ptrs>().expect("a writeable extent");
-            for (ptr, ca) in ptrs.ptrs(fs).zip(devs.iter().flatten()) {
+            for (ptr, ca) in ptrs.ptrs(fs).zip(&refs) {
                 let stale = ca.ptr_stale(ptr, &rcu);
                 if unlikely(stale != Some(0)) {
                     let ret = if stale.is_none() {
@@ -260,7 +249,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
                         fs.err(Errcode::transaction_restart)
                     };
 
-                    bkey_unlock_cas(fs, k, devs, NocowKind::Update);
+                    bkey_unlock_cas(fs, k, &refs, NocowKind::Update);
 
                     /* Fall back to COW path: */
                     return Err(ret);
@@ -286,7 +275,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
             keys.push_key(&copy);
         }
 
-        extents.push(NocowExtent { data: range, k: copy, cas: refs, nr: nr_cas });
+        extents.push(NocowExtent { data: range, k: copy, cas: refs });
 
         if last {
             return Ok(PassEnd::Last);
@@ -325,9 +314,8 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys
         opf |= c::REQ_FUA;
     }
     let mut io = InFlight::new(fs);
-    for e in extents.iter_mut() {
-        let refs = Refs::Nocow(&mut e.cas[..e.nr]);
-        io.submit::<DevWriteRefKind>(&mut *src, e.data, opf, DataType::user, &e.k, refs, at).await;
+    for e in extents {
+        io.submit::<DevWriteRefKind>(&mut *src, e.data, opf, DataType::user, &e.k, Refs::Nocow(e.cas), at).await;
     }
     (end, io.wait(at).await)
 }
