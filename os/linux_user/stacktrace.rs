@@ -12,6 +12,10 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Mutex, Once};
 
+#[path = "../stacktrace.rs"]
+mod common;
+pub use common::*;
+
 /*
  * The unwind has to run in the target thread's own context, which means
  * a signal handler. We use SIGRTMIN: real-time, designed for app use,

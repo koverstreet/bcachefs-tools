@@ -22,7 +22,7 @@
 use crate::c;
 #[cfg(kernel)]
 use crate::os::kernel::KSYM_SYMBOL_LEN;
-use crate::os::sched;
+use crate::os::{sched, stacktrace};
 use crate::prt;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::demangle::prt_demangled;
@@ -149,40 +149,13 @@ pub fn prt_backtrace(out: &mut Printbuf, stack: &[usize]) {
     }
 }
 
-/// @task's stack, @skipnr frames in - and the frame saving it, for current -
-/// into @stack, grown till it fits: an error if it can't be, what fit kept.
-pub fn save_backtrace(stack: &mut Vec<usize>, task: *mut c::task_struct, skipnr: u32) -> Result<(), AllocError> {
-    #[cfg(CONFIG_STACKTRACE)]
-    {
-        stack.clear();
-        stack.reserve(32)?;
-
-        let skipnr = skipnr + (task == sched::current()) as u32;
-        loop {
-            let size = stack.capacity();
-            stack.clear();
-            let nr = unsafe { crate::os::stacktrace::save_tsk(task, stack.as_mut_ptr(), size, skipnr) };
-            unsafe { stack.inc_len(nr) };
-            if nr < size {
-                return Ok(());
-            }
-            stack.reserve(size)?;
-        }
-    }
-    #[cfg(not(CONFIG_STACKTRACE))]
-    {
-        let _ = (stack, task, skipnr);
-        Ok(())
-    }
-}
-
 /// @task's stack, @skipnr frames in, to @out: what fit, if growing to fit
 /// failed.
 pub fn prt_task_backtrace(out: &mut Printbuf, task: *mut c::task_struct, skipnr: u32) -> Result<(), AllocError> {
     let skipnr = skipnr + (task == sched::current()) as u32;
 
     let mut stack = Vec::new();
-    let ret = save_backtrace(&mut stack, task, skipnr);
+    let ret = stacktrace::save(&mut stack, task, skipnr);
     prt_backtrace(out, &stack);
     ret
 }

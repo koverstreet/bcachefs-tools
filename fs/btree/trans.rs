@@ -37,7 +37,7 @@ use crate::os::sched;
 use crate::types::{bits_to_longs, NeBytes};
 use crate::util::alloc::{charges_itself, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
-use crate::util::backtrace::{prt_backtrace, save_backtrace};
+use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
 use crate::util::ffi::Opaque;
 use crate::util::log::Log;
@@ -1323,7 +1323,7 @@ impl BtreeTrans<'_> {
         {
             let _noreclaim = MemallocFlags::noreclaim();
             let mut trace = self.last_restarted_trace.take();
-            let _ = save_backtrace(&mut trace, sched::current(), 0);
+            let _ = crate::os::stacktrace::save(&mut trace, sched::current(), 0);
             self.last_restarted_trace.set(trace);
         }
         err.into()

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0
+
+//! What of saving a task's stack both ports have alike: each port's
+//! stacktrace.rs brings it in beside its own save_tsk().
+
+use crate::c;
+use crate::os::sched;
+use crate::util::alloc::{AllocError, Vec};
+
+/// @task's stack, @skipnr frames in - and the frame saving it, for current -
+/// into @stack, grown till it fits: an error if it can't be, what fit kept.
+pub fn save(stack: &mut Vec<usize>, task: *mut c::task_struct, skipnr: u32) -> Result<(), AllocError> {
+    #[cfg(CONFIG_STACKTRACE)]
+    {
+        stack.clear();
+        stack.reserve(32)?;
+
+        let skipnr = skipnr + (task == sched::current()) as u32;
+        loop {
+            let size = stack.capacity();
+            stack.clear();
+            let nr = unsafe { super::save_tsk(task, stack.as_mut_ptr(), size, skipnr) };
+            unsafe { stack.inc_len(nr) };
+            if nr < size {
+                return Ok(());
+            }
+            stack.reserve(size)?;
+        }
+    }
+    #[cfg(not(CONFIG_STACKTRACE))]
+    {
+        let _ = (stack, task, skipnr);
+        Ok(())
+    }
+}

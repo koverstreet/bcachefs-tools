@@ -5,6 +5,10 @@
 use crate::c;
 use crate::util::ffi::c_ulong;
 
+#[path = "../stacktrace.rs"]
+mod common;
+pub use common::*;
+
 /// stack_trace_save_tsk(): @task's stack, @skipnr frames in, into the @size
 /// at @store - how many there were.
 ///
