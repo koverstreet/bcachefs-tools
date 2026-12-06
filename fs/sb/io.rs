@@ -1247,7 +1247,7 @@ impl SbIo {
 
 /// Its checksum, of its csum_type() - never an encryption type, which would
 /// want the key that's inside it.
-impl Sb<Unvalidated> {
+impl<S: State> Sb<S> {
     pub fn checksum(&self) -> Csum {
         let ty = self.csum_type();
         assert!(!ty.is_encryption(), "a superblock checksum of encryption type {ty}");
@@ -1376,7 +1376,7 @@ fn rewrite_primary_super(sb: &mut SbHandle) -> Result<(), BchError> {
     let s = io.buf.sb_mut();
     s.offset = s.layout.sb_offset[0];
     let sector = s.offset.get();
-    let csum = io.buf.sb().as_unvalidated().checksum();
+    let csum = io.buf.sb().checksum();
     io.buf.sb_mut().csum = csum;
 
     let bytes = io.buf.sb_bytes().len().next_multiple_of(block);
@@ -2219,7 +2219,7 @@ impl DevSbMut<'_> {
         s.set_csum_type(ty);
         let sector = s.offset.get();
 
-        let csum = self.io.buf.sb().as_unvalidated().checksum();
+        let csum = self.io.buf.sb().checksum();
         self.io.buf.sb_mut().csum = csum;
 
         let block = logical_block_size(self.io.bdev().expect("an attached device's superblock, with no device open")) as usize;
