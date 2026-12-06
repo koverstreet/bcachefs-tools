@@ -14,6 +14,7 @@ use crate::posix::mode::{umode_t, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S
 use crate::snapshots::format::{Snapshot, SnapshotState, SnapshotTree, Subvolume, SubvolumeState};
 use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
+use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::snapshots::{snapshot, subvolume};
 use crate::alloc::capacity::DiskReservation;
 use crate::util::{alloc::Vec, Printbuf};
@@ -392,6 +393,14 @@ impl InodeWalker {
                 let Some(g) = good_ancestor else {
                     reconstruct_inode(t, btree, k.k.p.snapshot, k.k.p.inode, None)?;
                     t.commit(None, CommitFlags::NO_ENOSPC)?;
+
+                    // No dirent names it: it's in lost+found once
+                    // check_unreachable_inodes runs, which this run of
+                    // fsck may not have scheduled. Unlocked: scheduling
+                    // takes sb_lock
+                    t.unlock_long();
+                    passes::run_explicit(fs, &mut fs.log().msg(), RecoveryPass::check_unreachable_inodes,
+                                         RunRecoveryPassFlags::empty())?;
                     return Err(t.restart(Errcode::transaction_restart_commit));
                 };
 
