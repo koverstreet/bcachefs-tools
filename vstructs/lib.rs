@@ -1560,6 +1560,15 @@ where
         Entries { rest, at, m: SelfLen, err: None, _entry: PhantomData }
     }
 
+    /// Its entries from byte @at on - for what keeps where its entries are,
+    /// as a btree node's sets do.
+    ///
+    /// # Safety
+    /// As at_mut()'s.
+    pub unsafe fn iter_from(&self, at: usize) -> Entries<'_, E, Validated, End> {
+        self.walk_from(at)
+    }
+
     fn walk_from_mut(&mut self, at: usize) -> EntriesMut<'_, E, Validated, End> {
         let rest = plain_bytes_mut(self.words.elems_mut()).get_mut(at..).unwrap_or_default();
         EntriesMut { rest, at, m: SelfLen, err: None, _entry: PhantomData }

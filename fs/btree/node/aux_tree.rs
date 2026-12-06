@@ -157,7 +157,7 @@ fn rw_aux_tree_entry(contents: &NodeMeta, buf: &[u64], end_offset: u16, k: u16) 
     RwAuxEntry {
         offset: k,
         _pad:   0,
-        k:      contents.unpack_pos_at(buf, k),
+        k:      contents.unpack_pos_at(plain_bytes(buf), k as usize * size_of::<u64>()),
     }
 }
 
@@ -214,7 +214,6 @@ impl BsetTree<'_> {
         assert!(rw[0].offset == k, "rw aux tree's first entry at {}, its set's first key at {k}", rw[0].offset);
 
         let mut keys = self.keys();
-        let node = &self.node;
 
         for j in 1..rw.len() {
             assert!(rw[j].offset > rw[j - 1].offset,
@@ -223,8 +222,8 @@ impl BsetTree<'_> {
             let (k, _) = keys.find(|&(k, _)| k == rw[j].offset)
                 .unwrap_or_else(|| panic!("rw aux tree entry {j} at {}, not at a key of its set", rw[j].offset));
 
-            assert!(rw[j].k == node.unpack_pos(k),
-                    "rw aux tree entry {j} at {}: {}, its key at {}", k, rw[j].k, node.unpack_pos(k));
+            assert!(rw[j].k == self.unpack_pos(k),
+                    "rw aux tree entry {j} at {}: {}, its key at {}", k, rw[j].k, self.unpack_pos(k));
         }
     }
 
@@ -239,7 +238,7 @@ impl BsetTree<'_> {
 
         for j in self.eytzinger().iter() {
             while self.tree_to_bkey(f, j) > k && k != self.end_offset {
-                k = self.node.bkey_p_next(k);
+                k = self.bkey_p_next(k);
             }
 
             assert!(self.tree_to_bkey(f, j) == k,
@@ -640,8 +639,7 @@ fn bkey_mantissa_bits_dropped(b: &NodeMeta, f: &BkeyFloat) -> bool {
 
 impl BsetTree<'_> {
     pub(super) fn bset_search_tree(&self, f: &[BkeyFloat], search: &Bpos, packed_search: &PackedPos) -> u16 {
-        let keys = &self.node;
-        let b = keys.contents();
+        let b = self.meta;
         let packed = packed_search.key();
         /* t.size bounds it, so n * 2 can't overflow: the optimizer sees that */
         let base = &f[..self.size as usize];
@@ -666,7 +664,7 @@ impl BsetTree<'_> {
                 }
 
                 let k = self.tree_to_bkey(base, n);
-                let cmp = keys.cmp_p_or_unp(k, Some(packed), search);
+                let cmp = self.cmp_p_or_unp(k, Some(packed), search);
                 if cmp.is_eq() {
                     return k;
                 }

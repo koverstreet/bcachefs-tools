@@ -11,7 +11,7 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
-use crate::util::vstructs::{cast_plain, cast_plain_mut, dst_room::DstRoomIn, plain_bytes, plain_bytes_mut, Head};
+use crate::util::vstructs::{cast_plain, cast_plain_mut, dst_room::DstRoomIn, plain_bytes, plain_bytes_mut, EntryWalk, Head};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -26,13 +26,14 @@ pub struct Keys<'a> {
     pub aux:  &'a [u64],
 }
 
-/// One of a node's sets, as C's bset_tree pointer is: its entry in the set
-/// table, its bset and keys, and its lookup table, as the entry says it is.
+/// One of a node's sets, as C's bset_tree pointer is: its bset, its lookup
+/// table as its entry in the set table says it is, and the node's format to
+/// read its keys by. Keys are by their offsets in the node, as in C.
 #[derive(Clone, Copy)]
 pub struct BsetTree<'a> {
-    pub(super) node: Keys<'a>,
+    pub(super) meta: &'a NodeMeta,
     pub(super) set:  usize,
-    t:               &'a BsetTreeEntry,
+    bset:            ThinRef<'a, Bset>,
     pub(super) aux:  AuxTree<'a>,
 }
 
@@ -209,7 +210,7 @@ impl<'a> Keys<'a> {
     }
 
     pub fn unpack_pos(&self, k: u16) -> Bpos {
-        self.contents().unpack_pos_at(self.buf, k)
+        self.contents().unpack_pos_at(plain_bytes(self.buf), k as usize * size_of::<u64>())
     }
 
     /// Just the key at @k, not the value.
@@ -247,7 +248,7 @@ impl<'a> Keys<'a> {
             AuxTreeType::BSET_RO_AUX_TREE => AuxTree::Ro(aux_slice(self.aux, t)),
             AuxTreeType::BSET_RW_AUX_TREE => AuxTree::Rw(aux_slice(self.aux, t)),
         };
-        BsetTree { node: *self, set, t, aux }
+        BsetTree { meta: self.contents, set, bset: bset_at(self.buf, t.data_offset), aux }
     }
 
     pub fn sets(&self) -> impl Iterator<Item = BsetTree<'a>> + use<'a> {
@@ -286,19 +287,49 @@ impl Deref for BsetTree<'_> {
     type Target = BsetTreeEntry;
 
     fn deref(&self) -> &BsetTreeEntry {
-        self.t
+        &self.meta.sets()[self.set]
     }
 }
 
 impl<'a> BsetTree<'a> {
-    /// Its bset, where the node's set table says - a position, as key_at()'s.
     pub fn bset(&self) -> ThinRef<'a, Bset> {
-        bset_at(self.node.buf, self.t.data_offset)
+        self.bset
+    }
+
+    /// Its keys from node offset @k on - a position, as key_at()'s.
+    #[inline(always)]
+    fn keys_from(&self, k: u16) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
+        let first = self.first_offset();
+        let at = (k - first) as usize * size_of::<u64>();
+        // XXX: key positions, as key_at()'s
+        // a walk's offsets are from its list's start, not from @at
+        unsafe { self.bset.get().start.iter_from(at) }.with_offsets()
+            .map(move |(o, key)| (first + (o / size_of::<u64>()) as u16, ThinRef::from(key)))
+    }
+
+    #[inline(always)]
+    pub fn key_at(&self, k: u16) -> ThinRef<'a, BkeyP> {
+        let (_, key) = self.keys_from(k).next().unwrap_or_else(|| panic!("no key at offset {k}, its bset's end"));
+        key
+    }
+
+    #[inline(always)]
+    pub fn bkey_p_next(&self, k: u16) -> u16 {
+        k + self.key_at(k).u64s() as u16
+    }
+
+    pub fn unpack_pos(&self, k: u16) -> Bpos {
+        self.meta.unpack_pos_at(self.bset.get().as_bytes(), (k - self.data_offset) as usize * size_of::<u64>())
+    }
+
+    #[inline(always)]
+    pub fn keys_between(&self, k: u16, end: u16) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
+        self.keys_from(k).take_while(move |&(at, _)| at < end)
     }
 
     /// Its keys, in order, with their offsets.
     pub fn keys(&self) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
-        set_keys(self.node.buf, self.t)
+        self.keys_from(self.first_offset())
     }
 }
 

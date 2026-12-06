@@ -774,8 +774,9 @@ impl NodeMeta {
      * machine. unpack_field_fast() is ~3 insns/field, so this trims ~70%+ of the
      * per-call cost on byte-aligned formats - which is the common case.
      */
-    pub fn unpack_pos_at(&self, buf: &[u64], at: u16) -> Bpos {
-        let k = packed(&buf[at as usize..]);
+    pub fn unpack_pos_at(&self, bytes: &[u8], at: usize) -> Bpos {
+        // XXX: key positions - @at is a key's
+        let k: ThinRef<'_, BkeyP> = unsafe { BkeyP::from_bytes(&bytes[at..]).expect("a packed key").assume_validated() }.into();
 
         if unlikely(!k.is_packed()) {
             return k.unpack_pos(self);
@@ -789,7 +790,7 @@ impl NodeMeta {
             return self.format.unpack_pos(k);
         }
 
-        let (bytes, kb) = (plain_bytes(buf), at as u32 * 8);
+        let kb = at as u32;
         let field = |f: BkeyField| unpack_field_fast(bytes, kb, &self.unpack[f as usize], self.format.offset(f));
 
         let out = Bpos {

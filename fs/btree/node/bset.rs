@@ -481,14 +481,13 @@ impl BsetTree<'_> {
     }
 
     pub fn bkey_prev_filter(&self, orig_k: u16, min_key_type: u32) -> Option<u16> {
-        let keys = &self.node;
         let mut k = orig_k;
         let mut ret = None;
 
         while ret.is_none() {
             let Some(p) = self.__bkey_prev(k) else { break };
 
-            ret = keys.keys_between(p, k).filter(|(_, key)| key.key_type().0 >= min_key_type)
+            ret = self.keys_between(p, k).filter(|(_, key)| key.key_type().0 >= min_key_type)
                 .last().map(|(i, _)| i);
             k = p;
         }
@@ -496,7 +495,7 @@ impl BsetTree<'_> {
         if check_lookups() {
             assert!(ret.is_none_or(|r| r < orig_k), "prev of key at {orig_k} at {ret:?}");
 
-            for (i, key) in keys.keys_between(ret.map_or(self.first_offset(), |r| keys.bkey_p_next(r)), orig_k) {
+            for (i, key) in self.keys_between(ret.map_or(self.first_offset(), |r| self.bkey_p_next(r)), orig_k) {
                 assert!(key.key_type().0 < min_key_type,
                         "key at {i} of type {} skipped, before key at {orig_k}", key.key_type().0);
             }
@@ -648,7 +647,19 @@ impl LastBsetMut<'_> {
 
 /* Lookup */
 
+/* deleted keys compare first */
+fn deleted_first(k: ThinRef<'_, BkeyP>) -> Ordering {
+    if k.key_type().is_deleted() { Ordering::Less } else { Ordering::Equal }
+}
+
 impl Keys<'_> {
+    /* These assume r (the search key) is not a deleted key: */
+    pub(crate) fn bkey_iter_pos_cmp(&self, l: u16, r: &Bpos) -> Ordering {
+        self.unpack_pos(l).cmp(r).then_with(|| deleted_first(self.key_at(l)))
+    }
+}
+
+impl BsetTree<'_> {
     /* packed or unpacked */
     #[inline(always)]
     pub(super) fn cmp_p_or_unp(&self, l: u16, r_packed: Option<ThinRef<'_, BkeyP>>, r: &Bpos) -> Ordering {
@@ -656,20 +667,18 @@ impl Keys<'_> {
 
         let k = self.key_at(l);
         match r_packed {
-            Some(r_packed) if likely(k.is_packed()) => self.contents().cmp_packed_format_checked(k, r_packed),
+            Some(r_packed) if likely(k.is_packed()) => self.meta.cmp_packed_format_checked(k, r_packed),
             _ => self.unpack_pos(l).cmp(r),
         }
     }
 
     fn bkey_iter_cmp_p_or_unp(&self, l: u16, r_packed: Option<ThinRef<'_, BkeyP>>, r: &Bpos) -> Ordering {
-        self.cmp_p_or_unp(l, r_packed, r)
-            .then_with(|| if self.key_at(l).key_type().is_deleted() { Ordering::Less } else { Ordering::Equal })
+        self.cmp_p_or_unp(l, r_packed, r).then_with(|| deleted_first(self.key_at(l)))
     }
 
     /* These assume r (the search key) is not a deleted key: */
-    pub(crate) fn bkey_iter_pos_cmp(&self, l: u16, r: &Bpos) -> Ordering {
-        self.unpack_pos(l).cmp(r)
-            .then_with(|| if self.key_at(l).key_type().is_deleted() { Ordering::Less } else { Ordering::Equal })
+    fn bkey_iter_pos_cmp(&self, l: u16, r: &Bpos) -> Ordering {
+        self.unpack_pos(l).cmp(r).then_with(|| deleted_first(self.key_at(l)))
     }
 }
 
@@ -713,22 +722,21 @@ impl BsetTree<'_> {
 
     pub(super) fn bset_search_linear(&self, search: &Bpos, packed_search: Option<ThinRef<'_, BkeyP>>,
                                      lossy_packed_search: ThinRef<'_, BkeyP>, mut m: u16) -> u16 {
-        let keys = &self.node;
         let end = self.end_offset;
 
-        m = keys.keys_between(m, end)
-            .find(|&(at, _)| !keys.bkey_iter_cmp_p_or_unp(at, Some(lossy_packed_search), search).is_lt())
+        m = self.keys_between(m, end)
+            .find(|&(at, _)| !self.bkey_iter_cmp_p_or_unp(at, Some(lossy_packed_search), search).is_lt())
             .map_or(end, |(at, _)| at);
 
         if packed_search.is_none() {
-            m = keys.keys_between(m, end)
-                .find(|&(at, _)| !keys.bkey_iter_pos_cmp(at, search).is_lt())
+            m = self.keys_between(m, end)
+                .find(|&(at, _)| !self.bkey_iter_pos_cmp(at, search).is_lt())
                 .map_or(end, |(at, _)| at);
         }
 
         if check_lookups() {
             if let Some(prev) = self.bkey_prev_all(m) {
-                assert!(keys.bkey_iter_cmp_p_or_unp(prev, packed_search, search).is_lt(),
+                assert!(self.bkey_iter_cmp_p_or_unp(prev, packed_search, search).is_lt(),
                         "bset search for {search}: key at {prev}, before the result at {m}, isn't before it");
             }
         }
