@@ -330,15 +330,9 @@ macro_rules! sb_err_on {
     };
 }
 
-/// The section at @f in @sb, @len bytes, read with a partial entry past its
-/// whole ones, which end at @end, or bytes there that aren't zeroes - C's
-/// readers ignored them, and a trusting walk would read them as an entry:
-/// shrunk to its entries, the rest of its last u64 zeroed as a writer leaves
-/// it, the sections after it moved down, and a warning in @err. Repaired as
-/// it's read, as validate() repairs version_incompat_allowed, and written whole
-/// with the next superblock write; unrepaired, a reader would find no
-/// section, or not all of it. The section itself doesn't move, so
-/// validate()'s walk goes on from where the next one now is.
+/// C's readers ignored a partial entry at a section's end; ours would read it
+/// as an entry. The section itself doesn't move, so a walk over the sections
+/// goes on from it.
 fn sb_field_drop_partial(sb: &mut Sb<Unvalidated>, f: usize, len: usize, end: usize, err: &mut Printbuf) {
     let whole = end.next_multiple_of(size_of::<u64>());
     let dropped = len - whole;
@@ -360,10 +354,17 @@ fn field(sb: &Sb<Unvalidated>, off: usize) -> &bch_sb_field<Unvalidated> {
     bch_sb_field::<Unvalidated>::from_bytes(&sb.as_bytes()[off..]).expect("a section, its extent checked")
 }
 
-/// The section at @off of @sb validated as its type says: a partial entry at
-/// its end repaired at read, invalid at write; then its type's own checks.
-/// Nothing to do for a type this version doesn't know.
-fn validate_at(sb: &mut Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: &mut Printbuf)
+/// The section's length, and where its whole entries end.
+fn partial_entry(sb: &Sb<Unvalidated>, off: usize) -> Option<(usize, usize)> {
+    let f = field(sb, off);
+    bch_sb_field_by_tag!(f.type_.get(), _A => Some(()), _ => None)?;
+    let (len, end) = (size_of_val(f), f.entries_end()?);
+    let past = &sb.as_bytes()[off + end..off + len];
+    (end.next_multiple_of(size_of::<u64>()) < len || past.iter().any(|&b| b != 0)).then_some((len, end))
+}
+
+/// A partial entry is an error here: a read has had repair() drop it.
+fn validate_at(sb: &Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: &mut Printbuf)
     -> Result<(), BchError>
 {
     let ty = field(sb, off).type_.get();
@@ -378,21 +379,14 @@ fn validate_at(sb: &mut Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: 
     };
 
     let f = field(sb, off);
-    let len = size_of_val(f);
-    let Some(end) = f.entries_end() else {
-        return too_short(err, len);
-    };
-    let past = &sb.as_bytes()[off + end..off + len];
-    if end.next_multiple_of(size_of::<u64>()) < len || past.iter().any(|&b| b != 0) {
-        if flags.contains(ValidateFlags::write) {
-            write!(err, "{} bytes past its last whole entry", len - end);
-            return invalid();
-        }
-        sb_field_drop_partial(sb, off, len, end, err);
+    if f.entries_end().is_none() {
+        return too_short(err, size_of_val(f));
+    }
+    if let Some((len, end)) = partial_entry(sb, off) {
+        write!(err, "{} bytes past its last whole entry", len - end);
+        return invalid();
     }
 
-    let sb = &*sb;
-    let f = field(sb, off);
     f.validate(sb, flags, err).unwrap_or_else(|| too_short(err, f.as_bytes().len()))
 }
 
@@ -435,10 +429,7 @@ impl SbFieldType {
     }
 }
 
-/// The section at @off validated by its type's ops - and if it's invalid,
-/// said so in @err, with what it holds. A repair made as it's read is said
-/// too.
-fn field_validate(sb: &mut Sb<Unvalidated>, off: usize,
+fn field_validate(sb: &Sb<Unvalidated>, off: usize,
                   flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
     let ty = field(sb, off).type_.get();
     let name = SbFieldType(ty).name().unwrap_or("(unknown)");
@@ -522,13 +513,57 @@ fn sb_compatible(sb: &Head<Sb>, out: &mut Printbuf) -> Result<(), BchError> {
     Ok(())
 }
 
-/// Superblock @sb checked - its header, its layout, every section - before
-/// anything trusts it: as read from @read_offset, or about to be written,
-/// BCH_VALIDATE_write. Read, a few things are repaired in place: an
-/// incompat_allowed older versions didn't downgrade, a partial entry at a
-/// section's end. What passes is Validated.
-pub fn validate<'a>(sb: &'a mut Sb<Unvalidated>, opts: &Opts, read_offset: u64,
-                    flags: ValidateFlags, out: &mut Printbuf) -> Result<&'a mut Sb, BchError> {
+/// Run before a write's validate() too: changes since the read can leave these
+/// stale.
+pub fn normalize<S: SbState>(sb: &mut Sb<S>) {
+    // old versions didn't know to downgrade this field
+    if sb.version_incompat_allowed() > sb.version.get() {
+        let v = sb.version.get();
+        sb.set_version_incompat_allowed(v);
+    }
+
+    if sb.nr_devices > 1 {
+        sb.set_multi_device(true);
+    }
+
+    #[cfg(kernel)]
+    if sb.shard_inums_nbits() == 0 {
+        let btree_node_bytes = u64::from(sb.btree_node_size()) << 9;
+        // the members, as C reads them - not yet validated
+        let fs_size = (0..sb.number_of_devices()).map(|i| {
+            let m = members::sb_member(sb, i).unwrap_or_else(zeroed);
+            m.nbuckets.get() * u64::from(m.bucket_size.get())
+        }).sum::<u64>();
+        let bits = crate::posix::inode::shard_bits_default(
+            crate::os::kernel::num_online_cpus(), fs_size << 9, btree_node_bytes);
+        sb.set_shard_inums_nbits(bits as u8);
+    }
+}
+
+/// Only on a read: a write with these wrong is a bug, and validate() fails it.
+fn repair(sb: &mut Sb<Unvalidated>, out: &mut Printbuf) {
+    if sb.version_incompat() > sb.version_incompat_allowed() {
+        prt!(out, "Invalid version_incompat {} > incompat_allowed {}, raised",
+             sb.version_incompat(), sb.version_incompat_allowed());
+        let v = sb.version_incompat();
+        sb.set_version_incompat_allowed(v);
+    }
+
+    let mut off = size_of::<Head<Sb>>();
+    while off < sb.as_bytes().len() {
+        if let Some((len, end)) = partial_entry(sb, off) {
+            let name = SbFieldType(field(sb, off).type_.get()).name().unwrap_or("(unknown)");
+            write!(out, "Superblock section {name}: ");
+            sb_field_drop_partial(sb, off, len, end, out);
+            out.newline();
+        }
+        off += size_of_val(field(sb, off));
+    }
+}
+
+/// Checks only: normalize() first, and on a read repair().
+pub fn validate(sb: &Sb<Unvalidated>, opts: &Opts, read_offset: u64,
+                flags: ValidateFlags, out: &mut Printbuf) -> Result<(), BchError> {
     let write = flags.contains(ValidateFlags::write);
 
     sb_compatible(sb, out)?;
@@ -567,37 +602,10 @@ pub fn validate<'a>(sb: &'a mut Sb<Unvalidated>, opts: &Opts, read_offset: u64,
     sb_err_on!(out, precision == 0 || u64::from(precision) > NSEC_PER_SEC, invalid_sb_time_precision,
                "Invalid time precision: {precision} (min 1, max {NSEC_PER_SEC})")?;
 
-    // old versions didn't know to downgrade this field
-    if sb.version_incompat_allowed() > sb.version.get() {
-        let v = sb.version.get();
-        sb.set_version_incompat_allowed(v);
-    }
-
     if sb.version_incompat() > sb.version_incompat_allowed() {
         prt!(out, "Invalid version_incompat {} > incompat_allowed {}",
              sb.version_incompat(), sb.version_incompat_allowed());
-        if write {
-            return Err(Errcode::invalid_sb_version.into());
-        }
-        let v = sb.version_incompat();
-        sb.set_version_incompat_allowed(v);
-    }
-
-    if sb.nr_devices > 1 {
-        sb.set_multi_device(true);
-    }
-
-    #[cfg(kernel)]
-    if sb.shard_inums_nbits() == 0 {
-        let btree_node_bytes = u64::from(sb.btree_node_size()) << 9;
-        // the members, as C reads them - not yet validated
-        let fs_size = (0..sb.number_of_devices()).map(|i| {
-            let m = members::sb_member(sb, i).unwrap_or_else(zeroed);
-            m.nbuckets.get() * u64::from(m.bucket_size.get())
-        }).sum::<u64>();
-        let bits = crate::posix::inode::shard_bits_default(
-            crate::os::kernel::num_online_cpus(), fs_size << 9, btree_node_bytes);
-        sb.set_shard_inums_nbits(bits as u8);
+        return Err(Errcode::invalid_sb_version.into());
     }
 
     validate_layout(&sb.layout, out)?;
@@ -642,19 +650,21 @@ pub fn validate<'a>(sb: &'a mut Sb<Unvalidated>, opts: &Opts, read_offset: u64,
                    "Invalid superblock: member seq {} != sb seq {}", m.seq.get(), sb.seq.get())?;
     }
 
-    // SAFETY: what Validated says of it is true - every check above passed
-    Ok(unsafe { sb.assume_validated_mut() })
+    Ok(())
 }
 
-/// validate(), of the superblock at the start of @buf - read into it whole:
-/// its count saying it's longer than @buf is an error too.
 pub fn validate_bytes<'a>(buf: &'a mut [u8], opts: &Opts, read_offset: u64,
                           flags: ValidateFlags, out: &mut Printbuf) -> Result<&'a mut Sb, BchError> {
     let sb = Sb::<Unvalidated>::from_bytes_mut(buf).map_err(|e| {
         write!(out, "Invalid superblock: {e}");
         BchError::from(Errcode::invalid_sb_too_big)
     })?;
-    validate(sb, opts, read_offset, flags, out)
+    normalize(sb);
+    if !flags.contains(ValidateFlags::write) {
+        repair(sb, out);
+    }
+    validate(sb, opts, read_offset, flags, out)?;
+    Ok(unsafe { sb.assume_validated_mut() })
 }
 
 // ── Versions ─────────────────────────────────────────────────────────────
@@ -2195,11 +2205,10 @@ impl SbReadScratch {
 }
 
 impl DevSbMut<'_> {
-    /// Valid to be written, as validate() checks one about to be.
     fn validate_write(&mut self, err: &mut Printbuf) -> Result<(), BchError> {
-        let opts = Opts::default();
-        validate_bytes(self.io.buf.buffer_mut(), &opts, 0, ValidateFlags::write, err)
-            .map(drop)
+        normalize(self.io.buf.sb_mut());
+        let sb = Sb::<Unvalidated>::from_bytes(self.io.buf.sb_bytes()).expect("a superblock's own bytes");
+        validate(sb, &Opts::default(), 0, ValidateFlags::write, err)
     }
 
     /// Made its copy for layout slot @idx - its offset, and its checksum, of
@@ -2988,6 +2997,9 @@ pub(crate) fn sb_copy(sb: &bch_sb_buf) -> DstRoom<Sb<Unvalidated>, Vec<u64>> {
 pub(crate) fn validate_section<F: SbSection + ?Sized>(sb: &mut Sb<Unvalidated>, flags: ValidateFlags,
                                                     err: &mut Printbuf) -> Result<(), BchError> {
     let off = field_offset(&*sb, F::Arm::FIELD_TYPE).expect("the section");
+    if let Some((len, end)) = partial_entry(sb, off).filter(|_| !flags.contains(ValidateFlags::write)) {
+        sb_field_drop_partial(sb, off, len, end, err);
+    }
     validate_at(sb, off, flags, err)
 }
 
