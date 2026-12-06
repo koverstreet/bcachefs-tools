@@ -9,17 +9,17 @@ use cstruct_macros::{stable_enum, whole, MaybeZeroable, Plain, TypeInfo, sized_v
 #[nr]
 #[repr(u32)]
 pub enum QuotaType {
-    QTYP_USR = 0,
-    QTYP_GRP = 1,
-    QTYP_PRJ = 2,
+    #[label("user")]    QTYP_USR = 0,
+    #[label("group")]   QTYP_GRP = 1,
+    #[label("project")] QTYP_PRJ = 2,
 }
 
 #[stable_enum(open)]
 #[nr]
 #[repr(u32)]
 pub enum QuotaCounter {
-    Q_SPC = 0,
-    Q_INO = 1,
+    #[label("space")]  Q_SPC = 0,
+    #[label("inodes")] Q_INO = 1,
 }
 
 #[repr(C)]

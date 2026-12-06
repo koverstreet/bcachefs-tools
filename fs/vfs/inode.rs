@@ -554,8 +554,8 @@ impl<'i> UpdateLock<'i> {
         let mut q = inode.ei_quota.lock();
 
         let qtypes = quota::set_qtypes(qtypes & quota::enabled_qtypes(fs))
-            .filter(|&i| qid.q[i] != q.ei_qid.q[i])
-            .fold(0, |m, i| m | 1 << i);
+            .filter(|&t| qid.q[t] != q.ei_qid.q[t])
+            .fold(0, |m, t| m | 1 << t.0);
         if qtypes == 0 {
             return Ok(());
         }

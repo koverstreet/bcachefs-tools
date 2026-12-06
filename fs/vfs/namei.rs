@@ -23,7 +23,7 @@ use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO, WHITEOUT_MODE};
 use crate::posix::inode_opts::InodeOptChange;
 use crate::posix::namei::CreateFlags;
-use crate::posix::quota_format::{QuotaCounter, QuotaType};
+use crate::posix::quota_format::QuotaType;
 use crate::posix::str_hash::HashInfo;
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::vfs::inode::InodeInfoFlag;
@@ -440,7 +440,7 @@ impl InodeOps for DirOps {
                                         S_IFCHR | WHITEOUT_MODE, dev_t::NONE,
                                         None, None, SubvolInum::default(), CreateFlags::empty())?;
                     if !src_dir.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
-                        quota::acct(fs, quota::qid(&w), QuotaCounter::Q_INO.0 as usize, 1,
+                        quota::acct(fs, quota::qid(&w), quota::Q_INO, 1,
                                     QuotaAcctMode::PREALLOC, &mut QuotaWarnings::new(fs))?;
                     }
                 }

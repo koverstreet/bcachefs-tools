@@ -24,7 +24,7 @@ use crate::sb::io::SbFieldOps;
 use crate::{bkey_fsck_err_on, new_lock};
 use cstruct_macros::{stable_enum, MaybeZeroable, TypeInfo};
 use crate::locking::{Locked, SpinLock};
-use crate::data_structures::genradix::SharedGenRadix;
+use crate::data_structures::{enum_array::ArrayEnum, genradix::SharedGenRadix};
 use core::sync::atomic::AtomicU32;
 use pin_init::{pin_data, pin_init, PinInit};
 #[cfg(CONFIG_BCACHEFS_QUOTA)]
@@ -121,29 +121,31 @@ impl Quotas {
             prj <- MemquotaType::new(new_lock!(())),
         })
     }
+}
 
-    /// Type @qtype's: a QuotaType.
-    pub fn get(&self, qtype: usize) -> &MemquotaType {
+impl core::ops::Index<QuotaType> for Quotas {
+    type Output = MemquotaType;
+
+    fn index(&self, qtype: QuotaType) -> &MemquotaType {
         match qtype {
-            0 => &self.usr,
-            1 => &self.grp,
-            2 => &self.prj,
-            _ => panic!("quota type {qtype} out of range"),
+            QuotaType::QTYP_USR => &self.usr,
+            QuotaType::QTYP_GRP => &self.grp,
+            QuotaType::QTYP_PRJ => &self.prj,
+            _ => panic!("quota type {} out of range", qtype.0),
         }
     }
 }
-
-const TYPES: [&str; QuotaType::NR as usize] = ["user", "group", "project"];
-const COUNTERS: [&str; QuotaCounter::NR as usize] = ["space", "inodes"];
 
 // ── The superblock section ───────────────────────────────────────────────
 
 impl SbFieldOps for SbFieldQuota<Validated> {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 q: &SbFieldQuota<Unvalidated>) {
-        for (t, name) in q.q.iter().zip(TYPES) {
-            write!(out, "{name}: flags {:x}", t.flags.get());
-            for (c, counter) in t.c.iter().zip(COUNTERS) {
+        for &ty in QuotaType::ALL {
+            let t = &q.q[ty];
+            write!(out, "{ty}: flags {:x}", t.flags.get());
+            for &counter in QuotaCounter::ALL {
+                let c = &t.c[counter];
                 write!(out, " {counter} timelimit {} warnlimit {}", c.timelimit.get(), c.warnlimit.get());
             }
             writeln!(out);
@@ -164,7 +166,8 @@ impl crate::btree::bkey::BkeyOps for Quota {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Quota<Unvalidated>>) {
         let q = k.v();
 
-        for (c, counter) in q.c.iter().zip(COUNTERS) {
+        for &counter in QuotaCounter::ALL {
+            let c = &q.c[counter];
             write!(out, "{counter} hardlimit {} softlimit {}", c.hardlimit.get(), c.softlimit.get());
         }
     }
@@ -177,9 +180,14 @@ pub fn enabled_qtypes(fs: &Fs) -> u32 {
     (fs.opts.prjquota.get() as u32) << QuotaType::QTYP_PRJ.0
 }
 
+/// Whether quota type @t is turned on.
+pub fn enabled(fs: &Fs, t: QuotaType) -> bool {
+    enabled_qtypes(fs) & (1 << t.0) != 0
+}
+
 /// The quota types in mask @qtypes.
-pub fn set_qtypes(qtypes: u32) -> impl Iterator<Item = usize> {
-    (0..QuotaType::NR as usize).filter(move |i| qtypes & (1 << i) != 0)
+pub fn set_qtypes(qtypes: u32) -> impl Iterator<Item = QuotaType> {
+    QuotaType::ALL.iter().copied().filter(move |t| qtypes & (1 << t.0) != 0)
 }
 
 /// The ids an inode's usage is charged to.
@@ -191,8 +199,8 @@ pub fn qid(u: &InodeUnpacked) -> Qid {
 pub use vfs::*;
 
 /// The space and inode counters, as acct() takes them.
-pub const Q_SPC: usize = QuotaCounter::Q_SPC.0 as usize;
-pub const Q_INO: usize = QuotaCounter::Q_INO.0 as usize;
+pub const Q_SPC: QuotaCounter = QuotaCounter::Q_SPC;
+pub const Q_INO: QuotaCounter = QuotaCounter::Q_INO;
 
 /// Without quotas, nothing's counted, and there's nothing to warn of.
 #[cfg(not(CONFIG_BCACHEFS_QUOTA))]
@@ -206,7 +214,7 @@ impl<'f> QuotaWarnings<'f> {
 }
 
 #[cfg(not(CONFIG_BCACHEFS_QUOTA))]
-pub fn acct(_fs: &Fs, _qid: Qid, _counter: usize, _v: i64, _mode: QuotaAcctMode,
+pub fn acct(_fs: &Fs, _qid: Qid, _counter: QuotaCounter, _v: i64, _mode: QuotaAcctMode,
             _w: &mut QuotaWarnings<'_>) -> Result<(), BchError> {
     Ok(())
 }
@@ -315,7 +323,7 @@ mod vfs {
         }
 
         /// The netlink warning for this, on @counter.
-        fn nl(self, counter: usize) -> u32 {
+        fn nl(self, counter: QuotaCounter) -> u32 {
             let spc = counter == Q_SPC;
             match self {
                 QuotaMsg::HardWarn     => if spc { c::QUOTA_NL_BHARDWARN }     else { c::QUOTA_NL_IHARDWARN },
@@ -337,7 +345,7 @@ mod vfs {
     pub struct QuotaWarnings<'f> {
         fs: &'f Fs,
         nr: usize,
-        m:  [(usize, u32, u32); QTYP_NR * QuotaCounter::NR as usize * 2],
+        m:  [(QuotaType, u32, u32); QTYP_NR * QuotaCounter::NR as usize * 2],
     }
 
     impl<'f> QuotaWarnings<'f> {
@@ -345,7 +353,7 @@ mod vfs {
             QuotaWarnings { fs, nr: 0, m: Default::default() }
         }
 
-        fn prepare(&mut self, qtype: usize, id: usize, counter: usize, msg: QuotaMsg) {
+        fn prepare(&mut self, qtype: QuotaType, id: usize, counter: QuotaCounter, msg: QuotaMsg) {
             assert!(self.nr < self.m.len());
 
             self.m[self.nr] = (qtype, id as u32, msg.nl(counter));
@@ -353,7 +361,7 @@ mod vfs {
         }
 
         /// Once, until usage goes back below the limit.
-        fn prepare_warning(&mut self, qc: &mut MemquotaCounter, qtype: usize, id: usize, counter: usize,
+        fn prepare_warning(&mut self, qc: &mut MemquotaCounter, qtype: QuotaType, id: usize, counter: QuotaCounter,
                            msg: QuotaMsg) {
             if qc.warning_issued & msg.bit() != 0 {
                 return;
@@ -372,7 +380,7 @@ mod vfs {
             // Charged only through the VFS:
             let sb = self.fs.vfs_super().expect("quota warnings, but not mounted");
             for &(qtype, id, msg) in &self.m[..self.nr] {
-                c::kqid::new(qtype as c::quota_type, id).send_warning(sb.dev(), msg as c_char);
+                c::kqid::new(qtype.0 as c::quota_type, id).send_warning(sb.dev(), msg as c_char);
             }
         }
     }
@@ -403,7 +411,7 @@ mod vfs {
 
     /// One quota type, locked: its counters are touched only through this.
     struct Locked<'a> {
-        qtype:  usize,
+        qtype:  QuotaType,
         q:      &'a MemquotaType,
         _guard: ExclusiveGuard<'a, SpinLock>,
     }
@@ -421,8 +429,8 @@ mod vfs {
     impl crate::locking::Alone for Locked<'_> {}
 
     impl<'a> Locked<'a> {
-        fn new(fs: &'a Fs, qtype: usize) -> Self {
-            let q = fs.quotas.get(qtype);
+        fn new(fs: &'a Fs, qtype: QuotaType) -> Self {
+            let q = &fs.quotas[qtype];
             Locked { qtype, q, _guard: q.lock.lock() }
         }
 
@@ -445,7 +453,7 @@ mod vfs {
         fn check_limit(
             &mut self,
             idx:     usize,
-            counter: usize,
+            counter: QuotaCounter,
             v:       i64,
             mode:    QuotaAcctMode,
             msgs:    &mut QuotaWarnings<'_>,
@@ -501,8 +509,8 @@ mod vfs {
         f:      impl FnOnce(&mut [Option<Locked<'a>>; QTYP_NR]) -> Result<(), BchError>,
     ) -> Result<(), BchError> {
         let mut locked = [None, None, None];
-        for i in set_qtypes(qtypes) {
-            locked[i] = Some(Locked::new(fs, i));
+        for t in set_qtypes(qtypes) {
+            locked[t] = Some(Locked::new(fs, t));
         }
         let ret = f(&mut locked);
         // unlocked last taken first: each is a NORECLAIM scope, which restores
@@ -517,8 +525,8 @@ mod vfs {
     /// under a lock - an inode's ei_quota - needs made first, as it can't
     /// allocate there.
     pub fn prealloc(fs: &Fs, qid: Qid) -> Result<(), BchError> {
-        for i in set_qtypes(enabled_qtypes(fs)) {
-            fs.quotas.get(i).table.prealloc(qid.q[i] as usize)?;
+        for t in set_qtypes(enabled_qtypes(fs)) {
+            fs.quotas[t].table.prealloc(qid.q[t] as usize)?;
         }
         Ok(())
     }
@@ -528,7 +536,7 @@ mod vfs {
     pub fn acct(
         fs:      &Fs,
         qid:     Qid,
-        counter: usize,
+        counter: QuotaCounter,
         v:       i64,
         mode:    QuotaAcctMode,
         w:       &mut QuotaWarnings<'_>,
@@ -593,10 +601,10 @@ mod vfs {
     /// The limits in quota key @k, into memory; and from quotactl, @qdq's
     /// timers and warning counts.
     fn set(fs: &Fs, k: BkeySC<'_>, qdq: Option<&c::qc_dqblk>) -> Result<(), BchError> {
-        let ty = k.k.p.inode as usize;
-        assert!(ty < QTYP_NR);
+        // validated: a type there is
+        let ty = QuotaType(k.k.p.inode as u32);
 
-        if (1 << ty) & enabled_qtypes(fs) == 0 {
+        if !enabled(fs, ty) {
             return Ok(());
         }
 
@@ -605,7 +613,7 @@ mod vfs {
         };
 
         let id = k.k.p.offset as usize;
-        fs.quotas.get(ty).table.prealloc(id)?;
+        fs.quotas[ty].table.prealloc(id)?;
         let mut l = Locked::new(fs, ty);
         let mq = l.get_mut(id);
 
@@ -666,8 +674,9 @@ mod vfs {
             return;
         };
 
-        for (i, t) in sb_quota.q.iter().enumerate() {
-            for (l, c) in fs.quotas.get(i).limits.iter().zip(&t.c) {
+        for &ty in QuotaType::ALL {
+            for &counter in QuotaCounter::ALL {
+                let (l, c) = (&fs.quotas[ty].limits[counter], &sb_quota.q[ty].c[counter]);
                 l.timelimit.store(c.timelimit.get(), Ordering::Relaxed);
                 l.warnlimit.store(c.warnlimit.get(), Ordering::Relaxed);
             }
@@ -827,20 +836,17 @@ mod vfs {
     }
 
     fn get_state(fs: &Fs, state: &mut c::qc_state) {
-        let qtypes = enabled_qtypes(fs);
-
         *state = ::pin_init::zeroed();
 
-        for (i, s) in state.s_state.iter_mut().enumerate() {
+        for s in &mut state.s_state {
             s.flags |= c::QCI_SYSFILE;
+        }
 
-            if qtypes & (1 << i) == 0 {
-                continue;
-            }
-
+        for t in set_qtypes(enabled_qtypes(fs)) {
+            let s = &mut state.s_state[t.0 as usize];
             s.flags |= c::QCI_ACCT_ENABLED;
 
-            let l = &fs.quotas.get(i).limits;
+            let l = &fs.quotas[t].limits;
             s.spc_timelimit = l[Q_SPC].timelimit.load(Ordering::Relaxed);
             s.spc_warnlimit = l[Q_SPC].warnlimit.load(Ordering::Relaxed);
 
@@ -859,12 +865,11 @@ mod vfs {
             return fs.throw(Errcode::erofs_quota_set_info);
         }
 
-        let ty = ty as usize;
-        if ty >= QTYP_NR {
+        let Some(ty) = u32::try_from(ty).ok().map(QuotaType).filter(|t| t.0 < QuotaType::NR) else {
             return fs.throw(Errcode::EINVAL_quota_set_info_bad_type);
-        }
+        };
 
-        if (1 << ty) & enabled_qtypes(fs) == 0 {
+        if !enabled(fs, ty) {
             return fs.throw(Errcode::ESRCH_quota_set_info_not_enabled);
         }
 
@@ -923,7 +928,7 @@ mod vfs {
     fn get_quota(fs: &Fs, kqid: c::kqid, qdq: &mut c::qc_dqblk) {
         let qid = kqid.id();
 
-        let l = Locked::new(fs, kqid.type_ as usize);
+        let l = Locked::new(fs, QuotaType(kqid.type_ as u32));
         *qdq = l.get(qid as usize).map_or_else(|| ::pin_init::zeroed(), dqblk);
     }
 
@@ -931,7 +936,7 @@ mod vfs {
         let ty = kqid.type_;
         let qid = kqid.id();
 
-        let l = Locked::new(fs, ty as usize);
+        let l = Locked::new(fs, QuotaType(ty as u32));
         let Some((pos, mq)) = l.iter_from(qid as usize).find(|(_, mq)| **mq != Memquota::default()) else {
             return Err(Errcode::ENOENT_quota_get_next.into());
         };
