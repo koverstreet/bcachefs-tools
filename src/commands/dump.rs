@@ -1,5 +1,5 @@
 use bcachefs_kernel::format::{BkeyType, SbLayout, Val, Bkey,
-    BkeyFormat, BKEY_U64s, Bset, BTREE_MAX_DEPTH, btree_node, BtreeNodeEntry, DegradedAction,
+    BkeyFormat, BKEY_U64s, Bset, BTREE_MAX_DEPTH, BtreeNodeFirstEntry, BtreeNodeEntry, DegradedAction,
     ErrorAction, Jset};
 use bcachefs_kernel::fs::Dev;
 use bcachefs_kernel::sb::members::{DevIoRef, DevReadRefKind};
@@ -32,7 +32,7 @@ use crate::qcow2::{self, Qcow2Image, Ranges, range_add, ranges_sort};
 /// Decrypted, or encrypted again: ChaCha20 is its own inverse.
 fn bset_encrypt(fs: &Fs, buf: &mut [u8], first: bool, offset: u32) -> Result<(), BchError> {
     if first {
-        btree_node::<Unvalidated>::of_mut(buf).crypt(fs, offset)
+        BtreeNodeFirstEntry::<Unvalidated>::of_mut(buf).crypt(fs, offset)
     } else {
         BtreeNodeEntry::<Unvalidated>::of_mut(buf).crypt(fs, offset)
     }
@@ -44,7 +44,7 @@ fn bset_csum_set(fs: &Fs, buf: &mut [u8], first: bool, offset: u32) {
     }
 
     if first {
-        set(fs, btree_node::<Unvalidated>::of_mut(buf), offset)
+        set(fs, BtreeNodeFirstEntry::<Unvalidated>::of_mut(buf), offset)
     } else {
         set(fs, BtreeNodeEntry::<Unvalidated>::of_mut(buf), offset)
     }
@@ -293,8 +293,9 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
     let bset_magic = fs.sb_lock().sb().bset_magic();
     let block_bits = fs.block_bits();
 
-    // The node's packed-key format, from the btree_node header at the start of
-    // the buffer, once it's decrypted: packed keys are unpacked against it.
+    // The node's packed-key format, from the BtreeNodeFirstEntry header at the
+    // start of the buffer, once it's decrypted: packed keys are unpacked
+    // against it.
     let mut format = BkeyFormat::default();
 
     let mut first = true;
@@ -310,13 +311,13 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
     while pos < buf.len() {
         // where the bset is, and the whole's bytes and sectors
         let (bset_off, vstruct_bytes, sectors, csum_type) = if first {
-            let Some(n) = cast_plain::<Head<btree_node>>(&buf[pos..]) else { break };
+            let Some(n) = cast_plain::<Head<BtreeNodeFirstEntry>>(&buf[pos..]) else { break };
             if n.magic.get() != bset_magic {
                 break;
             }
-            let n = btree_node::<Unvalidated>::from_bytes(&buf[pos..]).map_err(|e| overrun(pos, e))?;
+            let n = BtreeNodeFirstEntry::<Unvalidated>::from_bytes(&buf[pos..]).map_err(|e| overrun(pos, e))?;
             seq = n.keys.seq.get();
-            (pos + std::mem::offset_of!(Head<btree_node>, keys), n.bytes(), n.sectors(block_bits),
+            (pos + std::mem::offset_of!(Head<BtreeNodeFirstEntry>, keys), n.bytes(), n.sectors(block_bits),
              n.keys.csum_type())
         } else {
             let Some(n) = cast_plain::<Head<BtreeNodeEntry>>(&buf[pos..]) else { break };
@@ -341,7 +342,7 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
 
         // the node's header from its flags on is encrypted with its first bset
         if first {
-            format = cast_plain::<Head<btree_node>>(buf).expect("a btree node's header, read above").format;
+            format = cast_plain::<Head<BtreeNodeFirstEntry>>(buf).expect("a btree node's header, read above").format;
         }
 
         // Walk packed keys in bset data region
@@ -400,7 +401,7 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
 
         if modified {
             // Re-encrypt (symmetric) if encrypted, then recompute the bset csum
-            // over the btree_node (first bset) or BtreeNodeEntry.
+            // over the BtreeNodeFirstEntry (first bset) or BtreeNodeEntry.
             if csum_type.is_encryption() {
                 bset_encrypt(&fs, &mut buf[pos..], first, bset_byte_offset as u32)
                     .map_err(|e| anyhow!("re-encrypting btree node bset at {pos:#x}: {e}"))?;

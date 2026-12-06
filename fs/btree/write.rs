@@ -29,7 +29,7 @@ use crate::data::write_replicas::write_replicas;
 use crate::data_structures::list::Walk;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, Bset, Btree, BtreeNodeEntry, DataType, Level, MetadataVersion};
+use crate::format::{BtreeNodeFirstEntry, Bset, Btree, BtreeNodeEntry, DataType, Level, MetadataVersion};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::locking::{six::{six_lock_counts, six_lock_write_held, SixLockType}, MemallocFlags};
@@ -503,7 +503,8 @@ fn lifecycle_violated(fs: &Fs, b: &BtreeNode, ty: BtreeWriteType, old: BtreeNode
 }
 
 /// A node's unwritten bsets and whiteouts, sorted into one bset in a bounce
-/// buffer: in a btree_node if it's the node's first, else a BtreeNodeEntry.
+/// buffer: in a BtreeNodeFirstEntry if it's the node's first, else a
+/// BtreeNodeEntry.
 struct BsetWrite {
     bounce:  Bounce<'static>,
     first:   bool,
@@ -522,7 +523,7 @@ impl BsetWrite {
 
         let first = b.written.get() == 0;
         let (mut bytes, keys_at) = if first {
-            (size_of::<Head<btree_node>>(), offset_of!(Head<btree_node>, keys))
+            (size_of::<Head<BtreeNodeFirstEntry>>(), offset_of!(Head<BtreeNodeFirstEntry>, keys))
         } else {
             (size_of::<Head<BtreeNodeEntry>>(), offset_of!(Head<BtreeNodeEntry>, keys))
         };
@@ -549,7 +550,7 @@ impl BsetWrite {
         let buf = bounce.as_bytes_mut();
 
         if first {
-            *cast_plain_mut::<Head<btree_node>>(buf).expect(HEADER) = *contents.data();
+            *cast_plain_mut::<Head<BtreeNodeFirstEntry>>(buf).expect(HEADER) = *contents.data();
         } else {
             cast_plain_mut::<Head<BtreeNodeEntry>>(buf).expect(HEADER).keys = contents.data().keys;
         }
@@ -603,7 +604,7 @@ impl BsetWrite {
 
     fn validate(&mut self, fs: &Fs, b: &BtreeNode, contents: &NodeContents) -> Result<(), BchError> {
         if self.first {
-            validate_bset_for_write(fs, b, contents, btree_node::<Unvalidated>::of_mut(&mut self.bounce))
+            validate_bset_for_write(fs, b, contents, BtreeNodeFirstEntry::<Unvalidated>::of_mut(&mut self.bounce))
         } else {
             validate_bset_for_write(fs, b, contents, BtreeNodeEntry::<Unvalidated>::of_mut(&mut self.bounce))
         }
@@ -623,7 +624,7 @@ impl BsetWrite {
 
         let offset = (b.written.get() as u32) << 9;
         let ret = if self.first {
-            seal_bset(fs, btree_node::<Unvalidated>::of_mut(&mut self.bounce), offset)
+            seal_bset(fs, BtreeNodeFirstEntry::<Unvalidated>::of_mut(&mut self.bounce), offset)
         } else {
             seal_bset(fs, BtreeNodeEntry::<Unvalidated>::of_mut(&mut self.bounce), offset)
         };

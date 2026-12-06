@@ -16,7 +16,7 @@ use crate::data_structures::eytzinger::Eytzinger0;
 use crate::data_structures::heap::{MinHeap, PeekMut};
 use crate::data_structures::sort::dedup_by;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, DataType,
+use crate::format::{BtreeNodeFirstEntry, BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, DataType,
     MetadataVersion, REPLICAS_MAX};
 use crate::fs::{btree_id_can_reconstruct, btree_id_recovers_from_scan, Fs};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
@@ -219,7 +219,8 @@ impl<'f> DevScan<'f> {
             }
 
             let nonce = bn.keys.nonce(0);
-            let (flags, keys) = (offset_of!(Head<btree_node>, flags), offset_of!(Head<btree_node>, keys));
+            let (flags, keys) = (offset_of!(Head<BtreeNodeFirstEntry>, flags),
+                                 offset_of!(Head<BtreeNodeFirstEntry>, keys));
             let _ = self.buf.with_bytes(keys, |b| fs.encrypt(csum_type, nonce, &mut b[flags..]));
         }
 

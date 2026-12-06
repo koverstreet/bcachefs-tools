@@ -8,7 +8,7 @@ use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, A
 use crate::btree::node::keys::{key_at, BsetTree, BsetTreeMut, Keys, LastBsetMut};
 use crate::btree::node::{check_lookups, BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
-use crate::format::{btree_node, Bkey, BkeyFormat, BkeyPacked, Bpos, Bset, BtreeNodeEntry};
+use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyFormat, BkeyPacked, Bpos, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
 use crate::os::kernel::{likely, random_u64};
 use crate::prt;
@@ -530,7 +530,7 @@ impl BtreeNode {
     pub fn bset_init_first(&self, contents: &mut NodeContents) {
         assert!(contents.sets().is_empty(), "first bset of a node with {} already", contents.sets().len());
 
-        let offset = offset_of!(Head<btree_node>, keys) / size_of::<u64>();
+        let offset = offset_of!(Head<BtreeNodeFirstEntry>, keys) / size_of::<u64>();
         self.bset_init(contents, offset as u16, Le64::new(random_u64()));
     }
 

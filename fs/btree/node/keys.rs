@@ -8,7 +8,7 @@ use crate::btree::bkey::{BkeyP, BkeySC};
 use crate::btree::node::aux_tree::{aux_slice, AuxTree};
 use crate::btree::node::bset::{AuxTreeType, BsetTreeEntry};
 use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
-use crate::format::{btree_node, Bkey, Bpos, Bset};
+use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head};
 use core::ops::{Deref, DerefMut};
@@ -258,7 +258,7 @@ impl<'a> Keys<'a> {
         keys_in(self.buf, r.start, r.end)
     }
 
-    pub fn header(&self) -> &'a Head<btree_node> {
+    pub fn header(&self) -> &'a Head<BtreeNodeFirstEntry> {
         cast_plain(plain_bytes(self.buf)).expect("a btree node's buffer holds its header")
     }
 

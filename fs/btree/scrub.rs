@@ -23,7 +23,7 @@ use crate::data::ptrs::BkeyVRead;
 use crate::data::update::dev_ptr_bit;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BKEY_PTRS_MAX, Btree, BtreeNodeEntry};
+use crate::format::{BtreeNodeFirstEntry, BKEY_PTRS_MAX, Btree, BtreeNodeEntry};
 use crate::fs::{Dev, Fs, WriteRef};
 use crate::os::{bio::{Bio, BioBox, BioSubmit, Buffer}, workqueue::Queue};
 use crate::prt;
@@ -61,7 +61,7 @@ pub fn node_replica_good(fs: &Fs, k: BkeySC<'_>, buf: &[u8], err: &mut Printbuf)
     // A corrupt key's sectors_written can't take the walk past the buffer
     let end = p.end.min(buf.len() >> 9);
 
-    let bn = cast_plain::<Head<btree_node>>(buf).expect("a btree node's worth of buffer");
+    let bn = cast_plain::<Head<BtreeNodeFirstEntry>>(buf).expect("a btree node's worth of buffer");
     if bn.magic.get() != fs.bset_magic() {
         prt!(err, "bad magic: want {:x}, got {:x}", fs.bset_magic(), bn.magic.get());
         return false;
@@ -75,7 +75,7 @@ pub fn node_replica_good(fs: &Fs, k: BkeySC<'_>, buf: &[u8], err: &mut Printbuf)
     let mut written = 0;
     while written < end {
         let sectors = if written == 0 {
-            replica_bset::<btree_node<Unvalidated>>(fs, buf, written, end, err)
+            replica_bset::<BtreeNodeFirstEntry<Unvalidated>>(fs, buf, written, end, err)
         } else if BtreeNodeEntry::<Unvalidated>::head(&buf[written << 9..]).seq != bn.keys.seq {
             break;
         } else {

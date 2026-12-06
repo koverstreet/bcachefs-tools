@@ -25,7 +25,7 @@ use crate::btree::read::node_ondisk_to_text;
 use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data_structures::{dst_room::DstRoom, fast_list::{Listed, Slot}, list::ListLinks};
 use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups};
-use crate::format::{btree_node, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
+use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy};
@@ -441,11 +441,11 @@ impl NodeContents {
         ::pin_init::zeroed()
     }
 
-    pub fn data(&self) -> &Head<btree_node> {
+    pub fn data(&self) -> &Head<BtreeNodeFirstEntry> {
         cast_plain(plain_bytes(self.bufs.data_to(sort::NODE_U64S))).expect("a node's header, in its buffer")
     }
 
-    pub fn data_mut(&mut self) -> &mut Head<btree_node> {
+    pub fn data_mut(&mut self) -> &mut Head<BtreeNodeFirstEntry> {
         cast_plain_mut(plain_bytes_mut(self.bufs.data_mut())).expect("a node's buffer, past its header")
     }
 }
@@ -528,7 +528,7 @@ impl BtreeNode {
     /// Whether a node of @u64s of keys fits its buffer: strictly less than,
     /// as format_fits() and the write's slop have it.
     pub fn fits_u64s(&self, u64s: usize) -> bool {
-        size_of::<Head<btree_node>>() + u64s * size_of::<u64>() < self.buf_bytes()
+        size_of::<Head<BtreeNodeFirstEntry>>() + u64s * size_of::<u64>() < self.buf_bytes()
     }
 }
 
@@ -607,7 +607,8 @@ impl BtreeNode {
     pub fn compact_fits(&self, contents: &NodeContents, fs: &Fs, new_key_u64s: usize) -> bool {
         let sectors = |bytes: usize| (bytes as u64).next_multiple_of(fs.block_bytes()) >> 9;
 
-        let initial  = size_of::<Head<btree_node>>() + usize::from(contents.nr.live_u64s) * size_of::<u64>() + 8;
+        let initial  = size_of::<Head<BtreeNodeFirstEntry>>() +
+            usize::from(contents.nr.live_u64s) * size_of::<u64>() + 8;
         let followon = size_of::<Head<BtreeNodeEntry>>() + new_key_u64s * size_of::<u64>() + 8;
 
         sectors(initial) + sectors(followon) <= u64::from(fs.btree_sectors())

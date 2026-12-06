@@ -25,7 +25,7 @@ use crate::data::reconcile::needs_reconcile::strip_reconcile;
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data_structures::{array_vec::ArrayVec, fifo::FifoRead};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, Deleted, JsetEntryType};
+use crate::format::{BtreeNodeFirstEntry, Deleted, JsetEntryType};
 use crate::fs::Fs;
 use crate::fs_fatal_error;
 use crate::journal::pins::JournalPinType;
@@ -65,7 +65,7 @@ impl InteriorUpdate<'_> {
     pub(super) fn emit_new_node_key(&self, n: &mut NewNode<'_>) {
         let fs = self.fs();
         let mut n = n.locked();
-        let bytes = size_of::<Head<btree_node>>() + n.contents().data().keys.u64s() * size_of::<u64>();
+        let bytes = size_of::<Head<BtreeNodeFirstEntry>>() + n.contents().data().keys.u64s() * size_of::<u64>();
         let sectors = (bytes.next_multiple_of(fs.block_bytes() as usize) >> 9) as u16;
 
         n.update_key(|k| if let Some(mut p) = (&mut **k).as_s().arm::<BtreePtrV2>() {
@@ -312,7 +312,7 @@ fn btree_node_seq_matches(b: &BtreeNode, seq: Le64) -> bool {
         return false;
     }
 
-    let data = b.data_unlocked().cast::<Head<btree_node>>();
+    let data = b.data_unlocked().cast::<Head<BtreeNodeFirstEntry>>();
     let b_seq = if data.is_null() { Le64::default() } else { unsafe { ptr::read_volatile(&raw const (*data).keys.seq) } };
     b_seq == seq
 }

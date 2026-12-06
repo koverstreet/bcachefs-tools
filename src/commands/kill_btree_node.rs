@@ -20,11 +20,11 @@
 //         bset and the btree.
 //
 // The checksum covers [sizeof(Csum), vstruct_end), and vstruct_end is
-// sizeof(btree_node) + keys.u64s * 8 - not the whole block. So the byte to flip
-// has to be one the bset actually reaches: presplit_shard_boundaries leaves
-// plenty of nodes whose first bset is empty, and on those the first key byte is
-// already past the end, so flipping it changes nothing and the injection is a
-// silent no-op.
+// sizeof(BtreeNodeFirstEntry) + keys.u64s * 8 - not the whole block. So the
+// byte to flip has to be one the bset actually reaches:
+// presplit_shard_boundaries leaves plenty of nodes whose first bset is empty,
+// and on those the first key byte is already past the end, so flipping it
+// changes nothing and the injection is a silent no-op.
 //
 // Anything that stops the requested damage from landing is a hard error here,
 // never a warning: this is a test instrument, and a caller that asked for
@@ -52,7 +52,7 @@ use bcachefs_kernel::btree::{bkey::BkeySC, iter::{BtreeIterFlags, BtreeNodeIter}
 use bcachefs_kernel::data::ptrs::Ptrs;
 use bcachefs_kernel::util::vstructs::{cast_plain, Head, SelfSized, Unvalidated};
 use clap::Parser;
-use bcachefs_kernel::format::{Bpos, Btree, Bset, btree_node, BtreeNodeEntry};
+use bcachefs_kernel::format::{Bpos, Btree, Bset, BtreeNodeFirstEntry, BtreeNodeEntry};
 use bcachefs_kernel::os::kernel::PAGE_SIZE;
 use bcachefs_kernel::util::alloc::{AlignedBox, Flags};
 
@@ -143,9 +143,9 @@ fn parse_kill_node(s: &str) -> Result<KillNode> {
 /// accept-vs-reject behaviour we're trying to exercise never runs.
 ///
 /// Layout is what node read's read_done() walks: the first bset is the
-/// btree_node itself, each later one a BtreeNodeEntry at the running sector
-/// offset, each occupying vstruct_sectors i.e. round_up(header + u64s * 8,
-/// block_size).
+/// BtreeNodeFirstEntry itself, each later one a BtreeNodeEntry at the running
+/// sector offset, each occupying vstruct_sectors i.e. round_up(header +
+/// u64s * 8, block_size).
 struct BsetLoc {
     /// byte offset of the bset within the node
     at:     usize,
@@ -161,10 +161,10 @@ struct BsetLoc {
 /// empty still has to be corruptible: on a freshly formatted filesystem every
 /// btree leaf is one of those, which is exactly what the spin repro formats.
 fn first_bset(node: &[u8]) -> BsetLoc {
-    let n = cast_plain::<Head<btree_node>>(node).expect("node buffer: aligned, at least a block");
+    let n = cast_plain::<Head<BtreeNodeFirstEntry>>(node).expect("node buffer: aligned, at least a block");
 
     BsetLoc {
-        at:     std::mem::offset_of!(Head<btree_node>, keys),
+        at:     std::mem::offset_of!(Head<BtreeNodeFirstEntry>, keys),
         sector: 0,
         u64s:   n.keys.u64s(),
     }
@@ -176,8 +176,8 @@ fn first_bset_with_keys(node: &[u8], written_sectors: usize, block_bits: u32) ->
     while off < written_sectors * 512 {
         // where the bset is, its u64s, and its container's sectors
         let (bset_at, u64s, sectors) = if off == 0 {
-            let n = btree_node::<Unvalidated>::from_bytes(&node[off..]).ok()?;
-            (std::mem::offset_of!(Head<btree_node>, keys), n.keys.u64s(), n.sectors(block_bits))
+            let n = BtreeNodeFirstEntry::<Unvalidated>::from_bytes(&node[off..]).ok()?;
+            (std::mem::offset_of!(Head<BtreeNodeFirstEntry>, keys), n.keys.u64s(), n.sectors(block_bits))
         } else {
             let n = BtreeNodeEntry::<Unvalidated>::from_bytes(&node[off..]).ok()?;
             (off + std::mem::offset_of!(Head<BtreeNodeEntry>, keys), n.keys.u64s(), n.sectors(block_bits))

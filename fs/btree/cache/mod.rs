@@ -113,7 +113,7 @@ use crate::data::extents_format::BtreePtrV2;
 use crate::data_structures::{dst_room::{DstRoom, Storage}, fast_list::FastList};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BkeyType, Btree};
+use crate::format::{BtreeNodeFirstEntry, BkeyType, Btree};
 use crate::fs::Fs;
 use crate::locking::{Exclusive, ExclusiveGuard, Locked, Memalloc, Mutex, PF_MEMALLOC_NOIO,
     PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN};
@@ -635,7 +635,7 @@ pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, keys: &Keys<'_>) {
     prt!(out, "    unpack fn len: {}\n", contents.unpack_fn_len);
     prt!(out, "    bytes used {}/{} ({}% full)\n",
          usize::from(nr.live_u64s) * size_of::<u64>(),
-         b.buf_bytes() - size_of::<Head<btree_node>>(),
+         b.buf_bytes() - size_of::<Head<BtreeNodeFirstEntry>>(),
          usize::from(nr.live_u64s) * 100 / fs.btree_max_u64s());
     prt!(out, "    sib u64s: {}, {} (merge threshold {})\n",
          contents.sib_u64s[0].get(), contents.sib_u64s[1].get(), fs.btree.foreground_merge_threshold);

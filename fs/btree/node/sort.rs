@@ -11,7 +11,7 @@ use crate::btree::node::keys::{key_at, keys_in, BsetTreeMut, Keys};
 use crate::btree::node::{BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
-use crate::format::{btree_node, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
+use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::{copy_u64s_small, local_clock, mem_alloc_profiling_enabled, move_u64s_down};
@@ -110,7 +110,7 @@ pub enum CompactMode {
     COMPACT_ALL,
 }
 
-pub(super) const NODE_U64S: usize = size_of::<Head<btree_node>>() / size_of::<u64>();
+pub(super) const NODE_U64S: usize = size_of::<Head<BtreeNodeFirstEntry>>() / size_of::<u64>();
 const ENTRY_U64S: usize = size_of::<Head<BtreeNodeEntry>>() / size_of::<u64>();
 const ENTRY_KEYS: usize = offset_of!(Head<BtreeNodeEntry>, keys) / size_of::<u64>();
 

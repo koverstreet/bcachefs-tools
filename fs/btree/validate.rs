@@ -12,7 +12,7 @@ use crate::data::extents::ReadFlags;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data::ptrs::{BkeyVRead, IoFailures};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, Bkey, BkeyType, Bpos, Bset, Btree, KEY_FORMAT_CURRENT, MetadataVersion};
+use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyType, Bpos, Bset, Btree, KEY_FORMAT_CURRENT, MetadataVersion};
 use crate::fs::{Dev, Fs};
 use crate::init::{error::{id, BkeyValidate}, passes::RecoveryPass};
 use crate::sb::{errors::{FsckFlags, SbErrorId}, members_format::MemberErrorType};
@@ -229,7 +229,7 @@ pub fn bkey_in_btree_node(v: &BkeyValidate<'_, '_>, range: &RangeInclusive<Bpos>
 }
 
 /* A node header as a machine of @big_endian wrote it, made this one's, or back */
-fn compat_btree_node(big_endian: bool, bn: &mut btree_node<Unvalidated>) {
+fn compat_btree_node(big_endian: bool, bn: &mut BtreeNodeFirstEntry<Unvalidated>) {
     if big_endian != cfg!(target_endian = "big") {
         bn.min_key.swab();
         bn.max_key.swab();

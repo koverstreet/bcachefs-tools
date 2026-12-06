@@ -53,7 +53,7 @@ use crate::btree::write::BtreeWriteStats;
 use crate::btree::write_buffer::{FsBtreeWriteBuffer, WbBtree};
 #[cfg(feature = "std")]
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BkeyType, Btree, BtreeFlags};
+use crate::format::{BtreeNodeFirstEntry, BkeyType, Btree, BtreeFlags};
 use crate::fs::{Fs, StateLock};
 use crate::journal::journal::JournalEntryRes;
 use crate::new_lock;
@@ -175,8 +175,8 @@ pub struct FsBtree {
 /// What a node of @btree_node_size bytes has room for, past its header.
 pub fn btree_max_u64s(btree_node_size: u32) -> usize {
     // the option's least, 512, is past it
-    invariant!(btree_node_size as usize >= size_of::<Head<btree_node>>());
-    (btree_node_size as usize - size_of::<Head<btree_node>>()) / size_of::<u64>()
+    invariant!(btree_node_size as usize >= size_of::<Head<BtreeNodeFirstEntry>>());
+    (btree_node_size as usize - size_of::<Head<BtreeNodeFirstEntry>>()) / size_of::<u64>()
 }
 
 fn fill_iter_pool(opts: &Opts) -> impl PinInit<Mempool<[SortRun]>, Errno> {

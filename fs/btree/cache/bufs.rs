@@ -8,7 +8,7 @@ use crate::btree::node::aux_tree::BkeyFloat;
 use crate::btree::node::bset::BSET_CACHELINE;
 use crate::btree::node::{BtreeNode, NodeContents};
 use crate::errcode::{BchError, Errcode};
-use crate::format::btree_node;
+use crate::format::BtreeNodeFirstEntry;
 use crate::fs::Fs;
 use crate::locking::{six::SixLockInitFlags, MemallocFlags};
 use crate::os::{bio::MapBuf, kernel::{account_reclaimed, is_vmalloc_addr}};
@@ -239,7 +239,7 @@ impl NodeBufs {
                  * page allocation if we're GFP_NOWAIT, otherwise straight to
                  * vmalloc.
                  */
-                self.data = alloc_raw::<btree_node>(Mem::Vmalloc, layout, gfp);
+                self.data = alloc_raw::<BtreeNodeFirstEntry>(Mem::Vmalloc, layout, gfp);
             }
             /*
              * mm is cursed: vmalloc can fail for no sane reason, even on 64
@@ -247,7 +247,7 @@ impl NodeBufs {
              * fails
              */
             if self.data.is_null() {
-                self.data = alloc_raw::<btree_node>(Mem::Kvmalloc, layout, gfp);
+                self.data = alloc_raw::<BtreeNodeFirstEntry>(Mem::Kvmalloc, layout, gfp);
             }
             if self.data.is_null() {
                 return fs.throw(Errcode::ENOMEM_btree_node_mem_alloc);

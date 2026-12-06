@@ -42,8 +42,8 @@
 //! BTREE:
 //!
 //! bcachefs btrees are copy on write b+ trees, where nodes are big (typically
-//! 128k-256k) and log structured. We use struct btree_node for writing the first
-//! entry in a given node (offset 0), and struct BtreeNodeEntry for all
+//! 128k-256k) and log structured. We use struct BtreeNodeFirstEntry for writing
+//! the first entry in a given node (offset 0), and struct BtreeNodeEntry for all
 //! subsequent writes.
 //!
 //! After the header, btree node entries contain a list of keys in sorted order.
@@ -67,9 +67,6 @@
 //! bkey_format in that node is used to unpack it. Packed bkeys mean that we can
 //! be generous with field sizes in the common part of the key format (64 bit
 //! inode number, 64 bit offset, 96 bit version field, etc.) for negligible cost.
-
-#![allow(non_camel_case_types)]
-
 
 use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
@@ -2052,13 +2049,13 @@ pub struct BsetFlags {
 #[unsized_vstruct(tail = keys: Bset, u64s = keys.u64s)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
-pub struct btree_node {
+pub struct BtreeNodeFirstEntry {
     pub csum: Csum,
     pub magic: Le64,
 
     /* this flags field is encrypted, unlike bset->flags: */
     #[members]
-    pub flags: btree_node_flags,
+    pub flags: BtreeNodeFirstEntryFlags,
 
     /* Closed interval: */
     pub min_key: Bpos,
@@ -2071,7 +2068,7 @@ pub struct btree_node {
 }
 
 #[bitfield(Le64)]
-pub struct btree_node_flags {
+pub struct BtreeNodeFirstEntryFlags {
     id_lo:                          u4,
     level:                          u4,
     new_extent_overwrite:           bool,
@@ -2082,7 +2079,7 @@ pub struct btree_node_flags {
 }
 
 /// The btree id, in two fields: id_hi is the bits it grew.
-impl btree_node_head {
+impl BtreeNodeFirstEntryHead {
     pub fn btree_id(&self) -> Btree {
         Btree(u32::from(self.id_lo()) | u32::from(self.id_hi()) << 4)
     }

@@ -25,7 +25,7 @@ use crate::data::{extents_format::BtreePtrV2, write::WriteFlags};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{btree_node, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos, Btree, Level};
+use crate::format::{BtreeNodeFirstEntry, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos, Btree, Level};
 use crate::fs::Fs;
 use crate::init::{error::{count_fsck_err, BkeyValidate}, progress::Progress};
 use crate::locking::MemallocFlags;
@@ -395,7 +395,7 @@ fn split_layout(t: &TransAttempt<'_, '_>, b: Node<'_>, inserting: Option<&Interi
     };
 
     for i in 0..2 {
-        if size_of::<Head<btree_node>>() + layout.size[i] * size_of::<u64>() > b.buf_bytes() {
+        if size_of::<Head<BtreeNodeFirstEntry>>() + layout.size[i] * size_of::<u64>() > b.buf_bytes() {
             layout.format[i] = contents.format;
         }
     }
