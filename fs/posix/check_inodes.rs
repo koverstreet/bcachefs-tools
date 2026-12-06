@@ -330,9 +330,7 @@ fn check_inode<'t>(
 
     // An unlinked subvolume root is the subvolume path's to delete -
     // check_subvols() resumes it - not the inode reaper's
-    if u.flag(InodeFlags::unlinked) &&
-       !u.is_subvolume_root() &&
-       !u.flag(InodeFlags::has_child_snapshot) {
+    if inode::to_delete(u.flags()) && !u.is_subvolume_root() {
         if !fs.flags.get(FsFlag::started) {
             // Offline, only make sure it's on the deleted list: a logged
             // operation may still refer to it - a crash mid-truncate of an open

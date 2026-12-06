@@ -1115,7 +1115,7 @@ impl BkeyOps for InodeAllocCursor {
 
 /// An unlinked inode that no descendant snapshot has a version of: one to
 /// delete. As bkey_is_unlinked_inode().
-fn is_unlinked(flags: InodeFlags) -> bool {
+pub(crate) fn to_delete(flags: InodeFlags) -> bool {
     flags.contains(InodeFlags::unlinked) && !flags.contains(InodeFlags::has_child_snapshot)
 }
 
@@ -1164,15 +1164,12 @@ pub fn has_child_snapshots(t: &TransAttempt<'_, '_>, p: Bpos) -> Result<bool, Bc
     Ok(found.is_some())
 }
 
-/// The inode @k is first being written in this snapshot: if it has no
-/// versions in descendants after all, its has_child_snapshot goes - and with
-/// @have_child, it's set. As update_inode_has_children().
-fn update_has_children(t: &TransAttempt<'_, '_>, k: BkeyS<'_, Inodes>, have_child: bool)
-    -> Result<(), BchError>
-{
-    if !have_child && has_child_snapshots(t, k.k.p)? {
-        return Ok(());
-    }
+/// Sets has_child_snapshot on @k, an inode being written in this snapshot for
+/// the first time, to whether this snapshot's descendants have versions of it.
+/// @k is a copy of the version it inherited, whose flag is about that
+/// version's snapshot, not this one.
+fn set_has_child_snapshot(t: &TransAttempt<'_, '_>, k: BkeyS<'_, Inodes>) -> Result<(), BchError> {
+    let have_child = has_child_snapshots(t, k.k.p)?;
 
     let mut f = k.as_sc().flags();
     if have_child != f.contains(InodeFlags::has_child_snapshot) {
@@ -1211,11 +1208,14 @@ fn update_parent_has_children(t: &TransAttempt<'_, '_>, p: Bpos, have_child: boo
 ///  - Atomic, on insert: the key going in is stamped with the journal
 ///    sequence number it's committed in.
 ///  - Transactional or gc: the inode count goes up or down.
-///  - Transactional: an inode becoming unlinked - and not kept by a
-///    descendant - goes on the deleted_inodes list, and comes off it when
-///    it's no longer; an inode made or deleted in a snapshot with a parent
-///    updates has_child_snapshot on the version it inherited, and one first
-///    written here, its own.
+///  - Transactional, in this order:
+///    1. a version first written in this snapshot gets its own
+///       has_child_snapshot;
+///    2. from the final old and new keys, the inode goes on the deleted_inodes
+///       list if it's now unlinked and not kept by a descendant, and comes off
+///       it when that's no longer true;
+///    3. an inode made or deleted in a snapshot with a parent updates
+///       has_child_snapshot on the version it inherited.
 pub fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
 
@@ -1233,25 +1233,27 @@ pub fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(
     }
 
     if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
-        let unlinked = |k: BkeySC<'_>| k.arm::<Inodes>().is_some_and(|k| is_unlinked(k.flags()));
-        let unlinked_delta = unlinked(op.new.as_sc()) as i32 - unlinked(op.old) as i32;
-        if unlinked_delta != 0 {
-            t.bit_mod_buffered(Btree::deleted_inodes, op.new.k().p, unlinked_delta > 0)?;
+        // An inode first written in this snapshot is a copy of the version it
+        // inherited, has_child_snapshot included. Make the flag its own first:
+        // whether it goes on the deleted_inodes list, below, depends on it.
+        // Otherwise unlinking a file whose inherited version has a child
+        // snapshot leaves it off the list
+        if nr > 0 {
+            set_has_child_snapshot(t, op.new.as_s().arm::<Inodes>().expect("an inode made"))?;
+        }
+
+        let on_list = |k: BkeySC<'_>| k.arm::<Inodes>().is_some_and(|k| to_delete(k.flags()));
+        let (was, is) = (on_list(op.old), on_list(op.new.as_sc()));
+        if was != is {
+            t.bit_mod_buffered(Btree::deleted_inodes, op.new.k().p, is)?;
         }
 
         // Creating or deleting an inode at this snapshot ID, with maybe an
         // inode in a parent snapshot ID: we might need to set or clear the
-        // has_child_snapshot flag on the parent.
-        let deleted_delta = nr;
-        if deleted_delta != 0 &&
-           fs.snapshots.parent(op.new.k().p.snapshot).is_some() {
-            update_parent_has_children(t, op.new.k().p, deleted_delta > 0)?;
-        }
-
-        // When an inode is first updated in a new snapshot, we may need to
-        // clear has_child_snapshot
-        if deleted_delta > 0 {
-            update_has_children(t, op.new.as_s().arm::<Inodes>().expect("an inode made"), false)?;
+        // has_child_snapshot flag on the parent - an update of its own, whose
+        // trigger updates its place on the deleted_inodes list.
+        if nr != 0 && fs.snapshots.parent(op.new.k().p.snapshot).is_some() {
+            update_parent_has_children(t, op.new.k().p, nr > 0)?;
         }
     }
 
@@ -1539,7 +1541,7 @@ fn delete_ancestor_snapshot_inodes(trans: &BtreeTrans<'_>, mut p: Bpos) -> Resul
     loop {
         let parent = trans.lockrestart_do(|t| {
             let mut iter = BtreeIter::uninit(t.trans());
-            Ok(snapshot_parent(t, &mut iter, p)?.map(|k| (k.k.p, is_unlinked(k.flags()))))
+            Ok(snapshot_parent(t, &mut iter, p)?.map(|k| (k.k.p, to_delete(k.flags()))))
         })?;
 
         let Some((parent, true)) = parent else { return Ok(()) };
