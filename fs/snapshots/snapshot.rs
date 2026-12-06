@@ -303,7 +303,7 @@ use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, BkeyI, BkeyOps, BkeySC,
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::trigger::{Trigger, TriggerOp};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data_structures::bitmap::{AtomicBitArray, BitArray};
 use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{Bpos, Btree, MetadataVersion};
@@ -1274,7 +1274,7 @@ impl BkeyOps for SnapshotTree {
 pub fn tree_lookup(t: &TransAttempt<'_, '_>, id: u32) -> Result<SnapshotTree, BchError> {
     t.bkey_get_val::<SnapshotTree>(Btree::snapshot_trees, pos(0, id as u64),
                                    BtreeIterFlags::empty())
-        .map_err(|e| if e.matches(c::ENOENT) {
+        .map_err(|e| if e.matches(Errno::ENOENT) {
             t.fs().err(Errcode::ENOENT_snapshot_tree)
         } else {
             e
@@ -1362,7 +1362,7 @@ fn node_create_children(
 
     let mut iter = BtreeIter::new(t, Btree::snapshots, pos(0, parent as u64), BtreeIterFlags::INTENT);
     let n_parent = match iter.peek_slot_typed::<Snapshot>(t) {
-        Err(e) if e.matches(c::ENOENT) => {
+        Err(e) if e.matches(Errno::ENOENT) => {
             fs.log().err(message!("snapshot {parent} not found"));
             return Err(e);
         }
@@ -1513,10 +1513,8 @@ pub(crate) fn edit_node_opt<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
     -> Result<Option<R>, BchError>
 {
     let mut iter = BtreeIter::new(t, Btree::snapshots, pos(0, id as u64), BtreeIterFlags::INTENT);
-    let k = match iter.peek_slot_typed::<Snapshot>(t) {
-        Err(e) if e.matches(c::ENOENT) => return Ok(None),
-        k => t.bkey_make_mut_noupdate(k?)?,
-    };
+    let Some(k) = iter.peek_slot_typed::<Snapshot>(t).found()? else { return Ok(None) };
+    let k = t.bkey_make_mut_noupdate(k)?;
     t.edit_update(&iter, k, UpdateTriggerFlags::empty(), edit).map(Some)
 }
 

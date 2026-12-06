@@ -12,6 +12,7 @@
 use crate::btree::{bkey::{pos, spos}, iter::{BtreeIter, BtreeIterFlags}};
 use crate::btree_trans;
 use crate::c;
+use crate::util::errno::Errno;
 use crate::alloc::{buckets::ReservationFlags, capacity::DiskReservation, write_point::WritePointSpecifier};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::durability::BkeyVDurability;
@@ -327,7 +328,7 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
     let fs = inode.fs();
 
     let Some(write_ref) = fs.writes.tryget() else {
-        return Err(c::EROFS.into());
+        return Err(Errno::EROFS.into());
     };
 
     let mut locked = Some(inode.v.lock());

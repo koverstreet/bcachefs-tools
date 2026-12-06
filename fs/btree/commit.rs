@@ -22,7 +22,7 @@ use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths, PathsUpdates};
 use crate::btree::trigger::{run_mem_triggers, run_trans_triggers, verify_update_old_key};
 use crate::btree::update::BtreeInsertEntry;
 use crate::btree::BtreeNodeType;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::debug::{params::{inject_invalid_keys, journal_seq_verify}, trace::events};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef, Level,
@@ -471,7 +471,7 @@ impl BtreeTrans<'_> {
 
         assert!(ret.as_ref().is_err_and(BchError::is_restart) == (self.restarted().is_some()));
 
-        if let Some(err) = ret.as_ref().err().filter(|e| e.matches(c::ENOSPC) && has(flags, CommitFlags::NO_ENOSPC)) {
+        if let Some(err) = ret.as_ref().err().filter(|e| e.matches(Errno::ENOSPC) && has(flags, CommitFlags::NO_ENOSPC)) {
             fs_inconsistent!(fs, "commit_error: incorrectly got {err}\n");
         }
         ret
@@ -672,7 +672,7 @@ impl BtreeTrans<'_> {
 
         for_each_journal_entry(t, |i| {
             if JsetEntryType(i.type_.into()) != JsetEntryType::write_buffer_keys {
-                return Err(BchError::from(c::EINVAL));
+                return Err(BchError::from(Errno::EINVAL));
             }
 
             /*
@@ -680,7 +680,7 @@ impl BtreeTrans<'_> {
              * another key changing: not derived, and not ours to drop.
              */
             for_each_entry_key(i, |k| if k.is::<Accounting>() {
-                Err(BchError::from(c::EINVAL))
+                Err(BchError::from(Errno::EINVAL))
             } else {
                 Ok(())
             })

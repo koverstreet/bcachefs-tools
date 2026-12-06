@@ -10,7 +10,7 @@ use crate::btree::key_cache::{key_buf, LockedEntry, BKEY_CACHED_ACCESSED, BKEY_C
 use crate::btree::locking::BtreeNodeLockedType::BTREE_NODE_UNLOCKED;
 use crate::btree::path::{NodePtr, PathIdx, Paths};
 use crate::btree::trans::BtreeTrans;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data_structures::cuckoo::Entry;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -38,7 +38,7 @@ impl BtreeTrans<'_> {
             key_buf(key_u64s).ok_or(BchError::from(Errcode::ENOMEM_btree_key_cache_fill))
         }) {
             Ok(new_k) => new_k,
-            Err(e) if e.matches(c::ENOMEM) => {
+            Err(e) if e.matches(Errno::ENOMEM) => {
                 crate::ratelimit!(fs.log()).err(crate::message!(
                     "error allocating memory for key cache key, btree {} u64s {}",
                     paths[ck_path].btree_id(), key_u64s));

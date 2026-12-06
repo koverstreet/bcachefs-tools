@@ -6,7 +6,7 @@ use crate::alloc::{background::alloc_to_v4, capacity::DiskReservation};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::POS_MIN;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ptrs::drop_stale_ptrs;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -120,7 +120,7 @@ fn gc_gens(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(gc_gens => |fs: &Fs| match gc_gens(fs) {
     /* going read-only isn't the pass failing */
-    Err(e) if e.matches(c::EROFS) => Ok(()),
+    Err(e) if e.matches(Errno::EROFS) => Ok(()),
     ret => ret,
 });
 
@@ -131,7 +131,7 @@ impl Fs {
 
         let ret = gc_gens(self);
         if let Err(e) = &ret {
-            if !e.matches(c::EROFS) {
+            if !e.matches(Errno::EROFS) {
                 self.log().err(message!("gc_gens(): error {}", e));
             }
         }

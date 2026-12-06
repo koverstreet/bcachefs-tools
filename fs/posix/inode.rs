@@ -40,6 +40,7 @@ use crate::data_structures::dst_room::DstRoom;
 use crate::os::{unicode::UnicodeMap, kernel::random_u64};
 use crate::util::vstructs::{plain_bytes_mut, InPlace, Unvalidated, Validated};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::data::reconcile::format::ExtentReconcile;
 use crate::posix::dirent_format::{DT_MAX, DT_SUBVOL};
 use crate::posix::inode_format::{BLOCKDEV_INODE_MAX, Inode, InodeAllocCursor, InodeGeneration,
@@ -1316,7 +1317,7 @@ fn may_delete_deleted_inode(
 
     if inode.is_dir() {
         let ret = dirent::empty_dir_snapshot(t, p.offset, 0, p.snapshot);
-        let not_empty = matches!(&ret, Err(e) if e.matches(c::ENOTEMPTY));
+        let not_empty = matches!(&ret, Err(e) if e.matches(Errno::ENOTEMPTY));
         if fsck_err_on!(t, from_deleted_inodes && not_empty, deleted_inode_is_dir,
                         "non empty directory {}:{} in deleted_inodes btree",
                         { p.offset }, { p.snapshot })? {
@@ -1440,7 +1441,7 @@ pub fn rm(fs: &Fs, inum: SubvolInum) -> Result<(), BchError> {
     let mut inode = InodeUnpacked::default();
     let mut ret = trans.lockrestart_do(|t| may_delete_deleted_inum(t, inum, &mut inode));
 
-    if matches!(&ret, Err(e) if !e.matches(c::EIO) && !e.matches(c::EROFS)) {
+    if matches!(&ret, Err(e) if !e.matches(Errno::EIO) && !e.matches(Errno::EROFS)) {
         let mut buf = Printbuf::new();
         writeln!(buf, "VFS incorrectly tried to delete inode");
         {

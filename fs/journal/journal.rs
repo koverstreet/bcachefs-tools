@@ -521,7 +521,7 @@ nest! {
 
         pub flags: AtomicBitflags<JournalFlag>,
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
-        #[init(AtomicPtr::new((-(c::EROFS as isize)) as *mut c::task_struct))]
+        #[init(AtomicPtr::new(crate::util::errno::Errno::EROFS.err_ptr()))]
         pub stop_thread: AtomicPtr<c::task_struct>,
 
         /*

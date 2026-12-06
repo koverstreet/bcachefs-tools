@@ -39,7 +39,7 @@ use crate::posix::mode::{umode_t, S_IFDIR};
 use crate::posix::namei::CreateFlags;
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::{dirent, str_hash, namei};
-use crate::errcode::{Errcode, BchError};
+use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
 use crate::posix::inode_opts::reinherit_attrs as reinherit;
 use crate::util::os_str::{OsStr, OsStrExt};
@@ -472,10 +472,7 @@ fn clear_damage(file: &File, inode: &InodeInfo) -> Result<(), BchError> {
 /// it, or an inode's gone.
 fn path_accessible(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>,
                    n: SubvolInum, dir: SubvolInum) -> Result<bool, BchError> {
-    let get = |inum| match InodeInfo::get_trans(t, inum) {
-        Err(e) if e.matches(c::ENOENT) => Ok(None),
-        r => r.map(Some),
-    };
+    let get = |inum| InodeInfo::get_trans(t, inum).found();
     let parent = |i: &InodeRef, inum| namei::parent_inum(inum, &i.inode());
 
     let Some(inode) = get(n)? else { return Ok(false) };

@@ -234,12 +234,13 @@ pub fn prealloc(_fs: &Fs, _qid: Qid) -> Result<(), BchError> {
 mod vfs {
     use super::*;
     use crate::c;
+    use crate::util::errno::Errno;
     use crate::init::dev::DiskSb;
     use crate::snapshots::subvolume::SubvolInum;
     use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyWhole, POS_MIN};
     use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitOpts, LoopFlow,
                              TransAttempt, UpdateTriggerFlags};
-    use crate::errcode::Errcode;
+    use crate::errcode::{Errcode, Found};
     use crate::locking::{ExclusiveGuard, Guard as _};
     use crate::sb::io::SbResize;
     use crate::util::ffi::c_char;
@@ -683,7 +684,7 @@ mod vfs {
         let tree = fs.snapshots.tree(k.k.p.snapshot);
 
         let s_t = snapshot::tree_lookup(t, tree).inspect_err(|e| {
-            if e.matches(c::ENOENT) {
+            if e.matches(Errno::ENOENT) {
                 fs_inconsistent!(fs, "{}: snapshot tree {tree} not found", crate::here_str!());
             }
         })?;
@@ -693,17 +694,14 @@ mod vfs {
             return Ok(());
         }
 
-        let u = match inode::find_by_inum_nowarn_trans(t, SubvolInum {
+        /*
+         * Inode might be deleted in this snapshot - the easiest way to
+         * handle that is to just skip it here:
+         */
+        let Some(u) = inode::find_by_inum_nowarn_trans(t, SubvolInum {
             subvol: master_subvol as u64,
             inum:   k.k.p.offset,
-        }) {
-            /*
-             * Inode might be deleted in this snapshot - the easiest way to
-             * handle that is to just skip it here:
-             */
-            Err(e) if e.matches(c::ENOENT) => return Ok(()),
-            r => r?,
-        };
+        }).found()? else { return Ok(()) };
 
         // NOCHECK: nothing to warn of
         let w = &mut QuotaWarnings::new(fs);

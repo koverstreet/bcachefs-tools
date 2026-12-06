@@ -16,11 +16,12 @@ use crate::posix::{acl, inode};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{BKEY_U64S, BkeySC, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
+#[cfg(kernel)]
 use crate::c;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::xattr_format::Xattr;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::{BchError, Errcode, Found};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::posix::str_hash::{self, HashTable, HashInfo};
@@ -330,11 +331,9 @@ pub fn set_trans(
         None        => str_hash::delete::<Xattrs>(t, &hash_info, inum, &XattrKey { ty, name }),
     };
 
-    match ret {
-        Err(e) if e.matches(c::ENOENT) && flags & XATTR_REPLACE != 0 =>
-            Err(Errcode::ENODATA_xattr_replace_missing.into()),
-        Err(e) if e.matches(c::ENOENT) => Ok(()),
-        r => r,
+    match ret.found()? {
+        None if flags & XATTR_REPLACE != 0 => Err(Errcode::ENODATA_xattr_replace_missing.into()),
+        _ => Ok(()),
     }
 }
 
@@ -461,7 +460,7 @@ mod vfs {
         let name = OsStr::from_bytes(name.to_bytes());
         let trans = crate::btree_trans!(v.fs());
         trans.lockrestart_do(|t| get_trans(t, &v.inode(), v.inum(), ty, name, buffer.as_deref_mut()))
-            .map_err(|e| if e.matches(c::ENOENT) { Errcode::ENODATA_xattr_get.into() } else { e })
+            .found()?.ok_or_else(|| Errcode::ENODATA_xattr_get.into())
     }
 
     /// Xattr @name of @ty on @v set to @value, or with None removed: the user,

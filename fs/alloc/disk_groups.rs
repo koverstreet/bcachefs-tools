@@ -661,7 +661,7 @@ impl SbFieldOps for SbFieldDiskGroups<Validated> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c;
+    use crate::util::errno::Errno;
     use crate::init::dev::SbHandle;
     use crate::sb::members_format::{Member, SbFieldMembersV2};
     use crate::util::vstructs::Head;
@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(path(sb_groups(sb.sb()), 0).as_bytes(), full);
 
         for bad in [&over[..], b"", b".a", b"x..", b"x..y"] {
-            assert!(sb.disk_path_find_or_create(bad).unwrap_err().matches(c::EINVAL));
+            assert!(sb.disk_path_find_or_create(bad).unwrap_err().matches(Errno::EINVAL));
         }
         assert_eq!(sb_groups(sb.sb()).len(), 1);
     }

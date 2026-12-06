@@ -9,6 +9,7 @@
 use core::pin::Pin;
 use crate::btree::bkey::pos;
 use crate::c;
+use crate::util::errno::Errno;
 use crate::alloc::{foreground::{OPEN_BUCKETS_COUNT, Watermark}, write_point::WritePointSpecifier};
 use crate::opts::InodeOpts;
 use crate::util::time_stats::TimeStat;
@@ -113,7 +114,7 @@ fn writepage_io_done(io: &mut Io, written: Written) {
         inode.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true);
 
         folios_clear_replicas(io, |folio| {
-            folio.mapping().expect("a folio in writeback with no mapping").set_error(-(c::EIO as i32))
+            folio.mapping().expect("a folio in writeback with no mapping").set_error(Errno::EIO.to_errno())
         });
     }
 

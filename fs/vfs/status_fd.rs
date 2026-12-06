@@ -10,7 +10,6 @@
 //! as it goes. The channel outlives the fs_context - userspace still holds
 //! the fd - and the mount holds it for as long as anything may print there.
 
-use crate::c;
 use crate::bcachefs_ioctl::{IoctlRecoveryStatus, BCH_IOCTL_RECOVERY_STATUS};
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -42,7 +41,7 @@ impl StdioFile for StatusFd {
     fn ioctl(&self, cmd: u32, arg: usize) -> isize {
         let status = self.fs.with(|fs| {
             let Some(fs) = fs else {
-                return ControlFlow::Break(-(c::ENODEV as isize));
+                return ControlFlow::Break(Errno::ENODEV.to_errno() as isize);
             };
             let mut status = IoctlRecoveryStatus::default();
 
@@ -85,7 +84,7 @@ impl StdioFile for StatusFd {
         match UserSlice::new(UserPtr::from_addr(arg as usize), size_of_val(&status)).writer()
             .write_slice(plain_bytes(&status)) {
             Ok(()) => 0,
-            Err(_) => -(c::EFAULT as isize),
+            Err(_) => Errno::EFAULT.to_errno() as isize,
         }
     }
 }

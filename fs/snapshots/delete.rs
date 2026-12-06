@@ -60,9 +60,9 @@ use crate::btree::bkey::{pos, spos, AnyValTyped, BkeySC, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
     UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data_structures::eytzinger::Eytzinger1;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{BkeyType, Bpos, Btree, MetadataVersion};
 use crate::fs::Fs;
 use crate::init::damage;
@@ -583,10 +583,7 @@ fn in_tree(v: &Snapshot) -> bool {
 /// that doesn't descend is corruption, and stops it.
 fn relink_target(t: &TransAttempt<'_, '_>, mut child_id: u32) -> Result<u32, BchError> {
     while child_id != 0 {
-        let child = match snapshot::lookup_key(t, child_id) {
-            Err(e) if e.matches(c::ENOENT) => break,
-            r => r?,
-        };
+        let Some(child) = snapshot::lookup_key(t, child_id).found()? else { break };
 
         if in_tree(child.v()) {
             return Ok(child_id);
@@ -716,10 +713,7 @@ pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Sna
             }
             Ok(())
         });
-        match r {
-            Err(e) if e.matches(c::ENOENT) => {}
-            r => r?,
-        }
+        r.found()?;
     }
 
     let v = u.v_mut();
@@ -1439,7 +1433,7 @@ fn delete_dead_interior_snapshots(fs: &Fs) -> Result<(), BchError> {
 
         for i in delete.iter() {
             let ret = trans.commit_do(None, CommitFlags::empty(), |t| node_delete(t, i.id));
-            if !ret.is_err_and(|e| e.matches(c::EROFS)) {
+            if !ret.is_err_and(|e| e.matches(Errno::EROFS)) {
                 let _ = fs.log().err_msg(ret, message!("deleting snapshot {}", i.id));
             }
             ret?;

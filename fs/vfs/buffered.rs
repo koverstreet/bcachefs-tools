@@ -45,6 +45,7 @@ use crate::util::mempool::Mempool;
 use crate::util::sleep::Sleep;
 use crate::util::task::{exclusive_size, waiter, TaskSlot, WaitSync};
 use crate::{btree_trans, c, ratelimit};
+use crate::util::errno::Errno;
 use core::pin::Pin;
 use pin_init::{pin_data, pin_init, pinned_drop, stack_pin_init};
 use crate::opts::InodeOpts;
@@ -359,7 +360,7 @@ pub(crate) fn read_single_folio(folio: &FolioLocked, mapping: Mapping, extend: b
     assert!(!folio.uptodate() && !folio.dirty(), "reading a folio uptodate or dirty");
 
     if folio.create_private().is_none() {
-        return Err(BchError::from(c::ENOMEM));
+        return Err(BchError::from(Errno::ENOMEM));
     }
 
     let inode = mapping.inode();

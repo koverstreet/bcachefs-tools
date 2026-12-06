@@ -716,6 +716,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, BkeyS, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::alloc::buckets::DiskReservation;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::extents::ExtentCrcUnpacked;
@@ -1193,7 +1194,7 @@ fn index_keys(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteK
     written.sectors += (sectors_start - keylist_sectors(keys)) as u32;
 
     if let Err(e) = &ret {
-        if !e.matches(c::EROFS) {
+        if !e.matches(Errno::EROFS) {
             let insert = keys.front().expect("keys left by an index update's error");
             write_op_error(fs, op, update, insert.k().start_offset(), format_args!("btree update error: {e}"));
         }

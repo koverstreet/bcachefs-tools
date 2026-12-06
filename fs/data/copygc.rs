@@ -63,7 +63,7 @@ use crate::alloc::lru::{LruId, LruPos};
 use crate::btree::bkey::{pos, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
 use crate::btree::trans::TransGuard;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::alloc::foreground::Watermark;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
@@ -641,7 +641,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         let fs = self.fs;
 
         match self.trans().write_buffer_tryflush() {
-            Err(e) if e.matches(c::EROFS) => return Err(e),
+            Err(e) if e.matches(Errno::EROFS) => return Err(e),
             Err(e) => {
                 fs_fatal_error!(fs, "{}: from write_buffer_tryflush()", e);
                 return Err(e);
@@ -700,13 +700,13 @@ impl<'f, 'w> Copygc<'f, 'w> {
 
         let ret = match ret {
             /* no entries in LRU btree found, or got to end: */
-            Err(e) if e.matches(c::ENOENT) => Ok(()),
+            Err(e) if e.matches(Errno::ENOENT) => Ok(()),
             /* we're being stopped - normal, not something to report: */
             Err(e) if e.matches(Errcode::kthread_cancelled) => Ok(()),
             r => r,
         };
         let ret = match ret {
-            Err(e) if !e.matches(c::EROFS) => fs.log().err_msg(Err(e), message!(
+            Err(e) if !e.matches(Errno::EROFS) => fs.log().err_msg(Err(e), message!(
                 "from pick_and_evacuate()")),
             r => r,
         };

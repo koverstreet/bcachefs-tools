@@ -11,7 +11,7 @@
 
 use crate::btree::bkey::{bkey_gt, pos};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::dev_select::DevStripeState;
@@ -434,7 +434,7 @@ fn alloc_or_reuse_buckets(t: &TransAttempt<'_, '_>, req: &mut alloc_request, dev
     (req.watermark, req.flags) = saved;
 
     match ret {
-        Err(e) if !e.is_restart() && !e.matches(c::ENOMEM) => {}
+        Err(e) if !e.is_restart() && !e.matches(Errno::ENOMEM) => {}
         ret => return ret,
     }
 

@@ -8,6 +8,7 @@ use pin_init::stack_pin_init;
 use crate::btree::bkey::{bkey_ge, pos};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::init::{dev::DevsMask, error::{count_fsck_err, id}};
 use crate::posix::{inode::InodeUnpacked, inode};
@@ -128,7 +129,7 @@ pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::lo
         file.write_and_wait_range(start as u64, end as u64)?;
         inode.vfs().sync_metadata()?;
         inode.flush(&mut flushed_seq)
-    })().map_err(|e| if e.matches(c::EROFS) { Errcode::EIO_fsync_erofs.into() } else { e });
+    })().map_err(|e| if e.matches(Errno::EROFS) { Errcode::EIO_fsync_erofs.into() } else { e });
 
     let wb_err = file.check_and_advance_wb_err();
     let ret = ret.and_then(|()| Ok(wb_err?));
@@ -566,7 +567,7 @@ impl InodeInfo {
             };
         }
 
-        if zero_range && ret.is_err_and(|e| e.matches(c::ENOSPC)) {
+        if zero_range && ret.is_err_and(|e| e.matches(Errno::ENOSPC)) {
             let mut i_sectors_delta = 0;
 
             let _ = io_misc::fpunch_at(&trans, &mut iter, inum, end_sector, Some(&mut i_sectors_delta));
@@ -607,7 +608,7 @@ impl InodeInfo {
          * On -ENOSPC in ZERO_RANGE mode, we still want to do the inode update,
          * so that the VFS cache i_size is consistent with the btree i_size:
          */
-        if ret.is_err_and(|e| !(zero_range && e.matches(c::ENOSPC))) {
+        if ret.is_err_and(|e| !(zero_range && e.matches(Errno::ENOSPC))) {
             return ret;
         }
 

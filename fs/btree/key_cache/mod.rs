@@ -24,7 +24,9 @@ use crate::btree::locking::BtreeBkeyCachedCommon;
 use crate::btree::path::{LockedNode, NodeLock, Paths, Write};
 use crate::btree::trans::BtreeTrans;
 use crate::btree::FsBtree;
+#[cfg(kernel)]
 use crate::c;
+use crate::util::errno::Errno;
 use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoom, fast_list::{FastList, Listed}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};
@@ -502,7 +504,7 @@ impl BtreeTrans<'_> {
         };
         match ck {
             Ok(ck) => Ok(Some(ck)),
-            Err(e) if e.matches(c::ENOMEM) => Ok(None),
+            Err(e) if e.matches(Errno::ENOMEM) => Ok(None),
             Err(e) => Err(e),
         }
     }

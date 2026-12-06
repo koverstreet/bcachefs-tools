@@ -35,7 +35,7 @@ use crate::btree::cow_key::CowKey;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
     UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree, MetadataVersion};
 use crate::fs::{Fs, FsFlag};
@@ -162,7 +162,7 @@ fn check_snapshot_tree<'t>(
     let root_id = st.root_snapshot.get();
 
     let root = match snapshot::lookup_key(t, root_id) {
-        Err(e) if !e.matches(c::ENOENT) => return Err(e),
+        Err(e) if !e.matches(Errno::ENOENT) => return Err(e),
         r => r,
     };
 

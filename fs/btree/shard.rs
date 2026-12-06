@@ -6,7 +6,7 @@ use crate::btree::bkey::{spos, POS_MIN};
 use crate::btree::interior::split_leaf;
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitOpts, TransAttempt};
 use crate::btree::node::{BtreeNode, NodeContents};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::errcode::BchError;
 use crate::format::{Bpos, Btree, Level};
 use crate::fs::Fs;
@@ -187,7 +187,7 @@ impl Fs {
             }
 
             if let Err(e) = ret {
-                if !e.matches(c::ENOSPC) {
+                if !e.matches(Errno::ENOSPC) {
                     self.log().err(message!(
                         "presplit_shard_boundaries: error splitting btree {btree} at its shard boundaries, \
                          after {split_count} splits: {}; the rest left as they are", e));

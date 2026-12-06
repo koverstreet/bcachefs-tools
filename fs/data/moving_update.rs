@@ -18,7 +18,7 @@
 //! write starts; in between, its done turn is what flush_all() waits on.
 
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::{BtreeIter, TransAttempt}};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::opts::InodeOpts;
 use crate::os::kernel::{READ, WRITE};
 use crate::errcode::{Errcode, BchError};
@@ -147,7 +147,7 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
     let btree = iter.btree();
 
     t.allocate_dropping_locks(|| moving.updates_reserve().map_err(|_| t.fs().err(Errcode::ENOMEM_move_updates_reserve)))
-        .map_err(|e| if e.matches(c::ENOMEM) { t.fs().err(Errcode::ENOMEM_move_extent) } else { e })?;
+        .map_err(|e| if e.matches(Errno::ENOMEM) { t.fs().err(Errcode::ENOMEM_move_extent) } else { e })?;
 
     let task = update_task::spawn(t, moving, data_opts.type_, Errcode::ENOMEM_move_extent)?;
     // On error init() has cleaned up, and the task is dropped unstarted

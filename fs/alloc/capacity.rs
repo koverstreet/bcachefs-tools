@@ -38,7 +38,7 @@ use crate::alloc::buckets::{FsPlaceable, FsUsageBase, FsUsageShort, RESERVE_FACT
 use crate::alloc::dev_select::{Placement, PlacementWriter};
 use crate::alloc::foreground::{OpenBucketSlot, Watermark};
 use crate::btree::iter::TransAttempt;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{DataType, WriteDegradedAction};
@@ -933,7 +933,7 @@ impl DiskReserved {
             }
 
             match ret {
-                Err(e) if e.matches(c::ENOSPC) && nr_replicas > 1 && fs.write_degraded_ok() => {
+                Err(e) if e.matches(Errno::ENOSPC) && nr_replicas > 1 && fs.write_degraded_ok() => {
                     // the failed attempt set the count; retry one lower
                     nr_replicas -= 1;
                     self.move_slot(fs, nr_replicas);

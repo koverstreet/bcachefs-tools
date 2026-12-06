@@ -62,6 +62,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, Com
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ptrs::Ptrs;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -776,7 +777,7 @@ fn do_discards(fs: &Fs) {
             prt!(out, "ret {}\n", e);
             fs.discards_to_text(out);
         });
-        if !e.matches(c::EROFS) {
+        if !e.matches(Errno::EROFS) {
             let _ = fs.log().err_fn(ret);
         }
     }

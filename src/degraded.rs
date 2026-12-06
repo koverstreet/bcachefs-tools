@@ -268,7 +268,7 @@ pub fn append_opt(fs_opts: Option<String>, opt: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bcachefs_kernel::c;
+    use bcachefs_kernel::util::errno::Errno;
     use bcachefs_kernel::util::Printbuf;
 
     fn q(prompt: &str) -> Question<'_, Answer> {
@@ -366,7 +366,7 @@ mod tests {
             BchError::from(Errcode::EINVAL_opt_parse_str_required),
             // A flattened errno, which is what the mount(2) fallback gives us:
             // the same EINVAL a typo'd option produces.
-            BchError::from(c::EINVAL),
+            BchError::from(Errno::EINVAL),
             // A code from a kernel module newer than this binary - the normal
             // state of affairs for a filesystem that ships DKMS-only. The
             // errcode parent-chain walk BUG_ON()s rather than bounds-checking,

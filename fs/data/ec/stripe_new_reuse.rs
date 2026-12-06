@@ -19,7 +19,7 @@
 
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::data::ec::buf::{blocks_in, StripeBuf};
 use crate::data::ec::open::{OpenStripe, StripeClaim};
@@ -197,7 +197,7 @@ fn stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchErr
 /// either are returned.
 pub(crate) fn try_stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchError> {
     match stripe_reuse(t, s) {
-        Err(e) if e.is_restart() || e.matches(c::EROFS) => Err(e),
+        Err(e) if e.is_restart() || e.matches(Errno::EROFS) => Err(e),
         _ => Ok(()),
     }
 }

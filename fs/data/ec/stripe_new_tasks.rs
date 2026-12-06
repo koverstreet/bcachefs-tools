@@ -8,7 +8,7 @@ use crate::alloc::{capacity::{DiskReservation, DiskReserved}, foreground::Waterm
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts, TransAttempt,
                          UpdateTriggerFlags};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::posix::{logged_ops_format::LoggedOpStripeUpdate, inode_opts, logged_ops};
@@ -358,7 +358,7 @@ async fn create(fs: &Fs, s: &StripeNew, w: &mut Working, at: Resume<'_>) -> Resu
     // cancelled: a writer's IO failed, its head gave up on it, or the old
     // stripe couldn't be read
     if let Some(e) = s.err.load() {
-        if !e.matches(c::EROFS) {
+        if !e.matches(Errno::EROFS) {
             fs.log().err(message!("error creating stripe: {e}"));
         }
         return Err(e);

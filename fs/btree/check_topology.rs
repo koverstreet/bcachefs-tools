@@ -21,7 +21,7 @@ use crate::btree::node_scan::{btree_has_scanned_nodes, btree_node_is_stale, get_
 use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::read::drop_keys_outside_node;
 use crate::btree::trans::BtreeTrans;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::extents_format::BtreePtrV2;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level};
@@ -686,7 +686,7 @@ fn check_topology(fs: &Fs) -> Result<(), BchError> {
                 trans.lockrestart_do(|t| drop_root(t, btree, level, &root_k))?;
 
                 if !reconstructed_root {
-                    fs.btree_id_root_set_error(i, Some(c::EIO.into()));
+                    fs.btree_id_root_set_error(i, Some(Errno::EIO.into()));
                     continue;
                 }
 

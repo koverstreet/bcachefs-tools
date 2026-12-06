@@ -377,7 +377,7 @@ impl StdioRedirect {
 
 pub trait StdioFile: Send + Sync + FreeAnytime + NothingToDetach + 'static {
     fn ioctl(&self, _cmd: u32, _arg: c_ulong) -> c_long {
-        -(c::ENOTTY as c_long)
+        Errno::ENOTTY.to_errno() as c_long
     }
 
     /// Closed while its thread runs, before the thread's stopped.
@@ -415,7 +415,7 @@ impl<T: StdioFile> FileOps for Stdio<T> {
     /// What close(2) returns: the thread's status once it's done - stored before
     /// done is set - and EINTR for a close that comes first, stopping it.
     fn flush(&self, _file: &File<Self::Data>) -> i32 {
-        if self.redirect.done() { self.ret.load(Ordering::Relaxed) } else { -(c::EINTR as i32) }
+        if self.redirect.done() { self.ret.load(Ordering::Relaxed) } else { Errno::EINTR.to_errno() }
     }
 
     fn unlocked_ioctl(&self, _file: &File<Self::Data>, cmd: u32, arg: c_ulong) -> c_long {

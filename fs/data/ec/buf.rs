@@ -19,7 +19,7 @@
 
 use crate::btree::bkey::{BkeySC, BkeyV};
 use sum_refinements::Form;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::data::ec::head::StripeBlockMask;
 use crate::format::{Csum, CsumType};
@@ -139,7 +139,7 @@ impl StripeBuf {
         // the box's own allocation is the one bare ENOMEM
         match kbox_pin_init(init) {
             Ok(buf) => Ok(Pin::into_inner(buf)),
-            Err(e) if e == BchError::from(c::ENOMEM) => fs.throw(Errcode::ENOMEM_stripe_buf),
+            Err(e) if e == BchError::from(Errno::ENOMEM) => fs.throw(Errcode::ENOMEM_stripe_buf),
             Err(e) => Err(e),
         }
     }

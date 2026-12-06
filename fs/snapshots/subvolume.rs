@@ -27,8 +27,8 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, Com
     Keys, LoopControl, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::trigger::{Trigger, TriggerOp};
-use crate::c;
-use crate::errcode::{BchError, Errcode};
+use crate::util::errno::Errno;
+use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{Bpos, Btree, MetadataVersion, Set};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::{count_fsck_err, id, BkeyValidate};
@@ -98,7 +98,7 @@ pub fn get_key(
         ret = Err(fs.err(Errcode::ENOENT_subvolume_deleted));
     }
     if let Err(e) = &ret {
-        if e.matches(c::ENOENT) && inconsistent_if_not_found {
+        if e.matches(Errno::ENOENT) && inconsistent_if_not_found {
             missing(fs, subvol)?;
         }
     }
@@ -121,7 +121,7 @@ pub(crate) fn __get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) 
     match iter.peek_slot_typed::<Subvolume>(t) {
         Ok(k) => Ok(k.v().snapshot()),
         Err(e) => {
-            if warn && e.matches(c::ENOENT) {
+            if warn && e.matches(Errno::ENOENT) {
                 missing(fs, subvol)?;
             }
             Err(e)
@@ -141,11 +141,7 @@ pub fn get_snapshot_nowarn(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32,
 /// Unlinked is the only state in which a subvolume's root may be an unlinked
 /// directory.
 pub fn is_unlinked(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<bool, BchError> {
-    match get(t, subvol, false) {
-        Ok(s) => Ok(s.state_decoded() == Some(SubvolumeState::unlinked)),
-        Err(e) if e.matches(c::ENOENT) => Ok(false),
-        Err(e) => Err(e),
-    }
+    Ok(get(t, subvol, false).found()?.is_some_and(|s| s.state_decoded() == Some(SubvolumeState::unlinked)))
 }
 
 /// EROFS if @subvol is read-only or unlinked, else its snapshot.
@@ -438,7 +434,7 @@ fn check_subvol<'a, 't>(
     let parent = s.v().creation_parent.get();
     if parent != 0 {
         match __get_snapshot(t, parent, false) {
-            Err(e) if e.matches(c::ENOENT) => {
+            Err(e) if e.matches(Errno::ENOENT) => {
                 if fsck_err!(t, subvol_creation_parent_missing,
                              "subvolume {id} has creation_parent {parent}, which doesn't exist:\n{}",
                              s.to_text(fs))? {
@@ -455,7 +451,7 @@ fn check_subvol<'a, 't>(
                                        BtreeIterFlags::INTENT);
     let (snap_iter, sk) = match snap_iter.peek_slot_typed_shared::<Snapshot>(t) {
         Ok(r) => r,
-        Err(e) if e.matches(c::ENOENT) => {
+        Err(e) if e.matches(Errno::ENOENT) => {
             let mut msg = fs.log().msg().notice();
             prt!(&mut msg, "subvolume points to missing snapshot\n{}\n", s.to_text(fs));
             passes::run_explicit(fs, &mut msg, RecoveryPass::reconstruct_snapshots,
@@ -479,7 +475,7 @@ fn check_subvol<'a, 't>(
                                  s.to_text(fs), n.v());
                 return fs.throw(Errcode::fsck_repair_unimplemented);
             }
-            Err(e) if !e.matches(c::ENOENT) => return Err(e),
+            Err(e) if !e.matches(Errno::ENOENT) => return Err(e),
             _ => {}
         }
     }
@@ -553,7 +549,7 @@ fn check_subvol<'a, 't>(
                 inode::fsck_write(t, &mut inode)?;
             }
         }
-        Err(e) if e.matches(c::ENOENT) => {
+        Err(e) if e.matches(Errno::ENOENT) => {
             if fsck_err!(t, subvol_to_missing_root,
                          "subvolume {id} points to missing subvolume root {}:{}",
                          root.inum, s.v().snapshot())? {
@@ -580,7 +576,7 @@ fn check_subvol<'a, 't>(
         let st = match snapshot::tree_lookup(t, tree) {
             Ok(st) => st,
             Err(e) => {
-                if e.matches(c::ENOENT) {
+                if e.matches(Errno::ENOENT) {
                     fs_inconsistent!(fs, "check_subvol: snapshot tree {tree} not found");
                 }
                 return Err(e);
@@ -651,7 +647,7 @@ fn lookup_mut<'a, 't>(t: &TransAttempt<'a, 't>, subvol: u32)
     let mut iter = BtreeIter::new(t, Btree::subvolumes, pos(0, subvol as u64),
                                   BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
     let k = match iter.peek_slot_typed::<Subvolume>(t) {
-        Err(e) if e.matches(c::ENOENT) => {
+        Err(e) if e.matches(Errno::ENOENT) => {
             missing(t.fs(), subvol)?;
             return Err(e);
         }
@@ -720,7 +716,7 @@ fn __set_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> 
     let mut iter = BtreeIter::new(t, Btree::subvolumes, pos(0, subvol as u64),
                                   BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
     let k = match iter.peek_slot_typed::<Subvolume>(t) {
-        Err(e) if e.matches(c::ENOENT) => {
+        Err(e) if e.matches(Errno::ENOENT) => {
             missing(fs, subvol)?;
             return Err(e);
         }
@@ -731,7 +727,7 @@ fn __set_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> 
     let mut snapshot_iter = BtreeIter::new(t, Btree::snapshots, pos(0, snapid as u64),
                                            BtreeIterFlags::empty());
     let sk = snapshot_iter.peek_slot_typed::<Snapshot>(t)
-        .inspect_err(|e| if e.matches(c::ENOENT) {
+        .inspect_err(|e| if e.matches(Errno::ENOENT) {
             fs_inconsistent!(fs, "missing snapshot {snapid}");
         })?;
     let tree = sk.v().tree();
@@ -740,7 +736,7 @@ fn __set_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> 
                                        BtreeIterFlags::empty());
     let (tree_iter, tk) = tree_iter
         .peek_slot_typed_shared::<SnapshotTree>(t)
-        .inspect_err(|e| if e.matches(c::ENOENT) {
+        .inspect_err(|e| if e.matches(Errno::ENOENT) {
             fs_inconsistent!(fs, "missing snapshot tree {tree}");
         })?;
 

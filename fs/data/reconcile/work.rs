@@ -62,7 +62,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags,
                          CommitFlags, TransAttempt};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::bbpos::Bbpos;
@@ -553,8 +553,8 @@ impl<'a, 'f> Walker<'a, 'f> {
                 park(t, iter, level, k, ParkReason::MoveFailed { err: e, opts: &opts, data_opts: &d })?;
             }
             Err(e) => {
-                warn_once!(!(e.matches(c::EROFS) ||
-                             e.matches(c::ENOMEM) ||
+                warn_once!(!(e.matches(Errno::EROFS) ||
+                             e.matches(Errno::ENOMEM) ||
                              e.matches(err::snapshot) ||
                              e.matches(err::data_update_fail_no_snapshot) ||
                              e.matches(err::data_update_fail_in_flight) ||
@@ -890,7 +890,7 @@ impl<'f> Reconciler<'f, '_> {
         }
 
         if let Err(e) = &ret {
-            if !e.matches(c::EROFS) {
+            if !e.matches(Errno::EROFS) {
                 fs.log().err(message!("do_reconcile(): error {e}"));
             }
         }
@@ -1059,7 +1059,7 @@ impl Fs {
                        move || {
             if let Err(e) = thread(&fs, &fs.reconcile.thread) {
                 // going read-only isn't an error, as do_reconcile() has it
-                if !e.matches(c::EROFS) {
+                if !e.matches(Errno::EROFS) {
                     fs.event_inc_trace(events::reconcile_error, |out| write!(out, "{e}"));
                 }
                 fs.reconcile.thread_exit_ret.store(Some(e));

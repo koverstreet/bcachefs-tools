@@ -20,7 +20,7 @@ use crate::btree::node::sort::{btree_sort_into, build_aux_trees};
 use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data_structures::array_vec::CapacityError;
 use crate::data::durability::BkeyVDurability;
 use crate::data::extents_format::BtreePtrV2;
@@ -140,12 +140,12 @@ impl<'t> InteriorUpdate<'t> {
                                                     watermark, write, AllocWait::Never))?;
 
         let ret = match self.reserve_get(paths, nr_nodes, &mut req, false) {
-            Err(e) if e.matches(c::EAGAIN) || e.matches(c::ENOMEM) => {
+            Err(e) if e.matches(Errno::EAGAIN) || e.matches(Errno::ENOMEM) => {
                 /*
                  * XXX: this should probably be a separate BTREE_INSERT_NONBLOCK
                  * flag
                  */
-                if e.matches(c::EAGAIN) &&
+                if e.matches(Errno::EAGAIN) &&
                    flags.contains(TransCommitFlags::journal_reclaim) &&
                    (watermark as u32) < wm::reclaim as u32 {
                     return fs.throw(Errcode::journal_reclaim_would_deadlock);

@@ -18,6 +18,7 @@ use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
 };
 use crate::c;
+use crate::util::errno::Errno;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFDIR};
@@ -154,7 +155,7 @@ fn restore_lostfound(
     // unlinked, only in the root snapshot
     let mut r = fs.log().err_msg(
         match inode::find_by_inum_snapshot(t, inum, snapshot, BtreeIterFlags::empty()) {
-            Err(e) if e.matches(c::ENOENT) =>
+            Err(e) if e.matches(Errno::ENOENT) =>
                 inode::find_by_inum_snapshot(t, inum, root_snapshot, BtreeIterFlags::empty()),
             found => found,
         },

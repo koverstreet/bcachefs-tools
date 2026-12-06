@@ -29,6 +29,7 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 
 use crate::c;
+use crate::util::errno::Errno;
 use crate::format::{BCACHEFS_STATFS_MAGIC, Key};
 use crate::opts::Opts;
 use crate::snapshots::subvolume::SubvolInum;
@@ -408,7 +409,7 @@ impl FsType for Bcachefs {
             // An -EROFS derived errcode from recovery - from the journal, on
             // an inconsistency - would have util-linux retry the mount
             // read-only, which is confusing
-            if e.matches(c::EROFS) && e.raw() != c::EROFS as i32 {
+            if e.matches(Errno::EROFS) && e.raw() != i32::from(Errno::EROFS.get()) {
                 Errcode::EIO_mount_erofs_derived.into()
             } else {
                 e

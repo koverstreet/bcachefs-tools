@@ -17,6 +17,7 @@ use crate::btree::bkey::BkeyV;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts,
                          TransAttempt};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO, WHITEOUT_MODE};
@@ -190,7 +191,7 @@ impl InodeInfo {
             match ret {
                 // The dirent stays: check_inodes may find an inode that points
                 // back to it
-                Err(e) if e.matches(c::ENOENT) => {
+                Err(e) if e.matches(Errno::ENOENT) => {
                     dirent_to_missing_inode(t, d, dir, inum, subvol.snapshot.get(), &e)?;
                     Err(e)
                 }

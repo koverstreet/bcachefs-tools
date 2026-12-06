@@ -42,7 +42,7 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::scrub::btree_node_scrub;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeLevels, CommitFlags, CommitOpts, TransAttempt};
 use crate::btree::write_buffer::WbMaybeFlush;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::{ec::format::Stripe, extents_format::BtreePtrV2};
 
 use crate::alloc::write_point::WritePointSpecifier;
@@ -143,7 +143,7 @@ impl<'a> Moving<'a> {
 
         match ret {
             // wait for some IO to finish, and retry
-            Err(e) if e.matches(c::ENOMEM) => {
+            Err(e) if e.matches(Errno::ENOMEM) => {
                 self.wait_for_io();
                 Err(t.restart(err::transaction_restart_nested))
             }
@@ -176,7 +176,7 @@ impl<'a> Moving<'a> {
                                            data_opts.write_flags);
 
         // ENOMEM becomes a restart, retried: not an outcome
-        if !matches!(&ret, Err(e) if e.is_restart() || e.matches(c::ENOMEM)) {
+        if !matches!(&ret, Err(e) if e.is_restart() || e.matches(Errno::ENOMEM)) {
             move_btree_node_trace(fs, opts, data_opts, BkeySC::from(&node_key), ret);
         }
         ret
@@ -253,9 +253,9 @@ impl Moving<'_> {
                 // failure for this key: go on
                 Err(e) if e.matches(err::data_update_fail) => {}
                 // a topology error, a btree node read error
-                Err(e) if e.is_restart() || e.matches(c::EROFS) || e.matches(c::EIO) => return Err(e),
+                Err(e) if e.is_restart() || e.matches(Errno::EROFS) || e.matches(Errno::EIO) => return Err(e),
                 Err(e) => {
-                    warn_once!(!e.matches(c::EAGAIN), fs, "unhandled error from move_extent: {e}");
+                    warn_once!(!e.matches(Errno::EAGAIN), fs, "unhandled error from move_extent: {e}");
                 }
             }
             self.stats().walked(iter, sectors);
@@ -380,7 +380,7 @@ impl PhysWalker<'_, '_, '_> {
             Ok(()) => Ok(()),
             // failure for this key: go on
             Err(e) if e.matches(err::data_update_fail) => Ok(()),
-            Err(e) if e.matches(c::EAGAIN) || e.matches(c::EROFS) || e.matches(c::EIO) ||
+            Err(e) if e.matches(Errno::EAGAIN) || e.matches(Errno::EROFS) || e.matches(Errno::EIO) ||
                       e.matches(err::device_offline) => Err(e),
             Err(e) => {
                 warn_once!(true, fs, "unhandled error from move_extent: {e}");
@@ -437,7 +437,7 @@ impl Moving<'_> {
         let mut bp_iter = BtreeIter::new(trans, bp_btree, pos(bp_dev, w.start << shift), BtreeIterFlags::empty());
 
         match trans.write_buffer_tryflush() {
-            Err(e) if e.matches(c::EROFS) => return Err(e),
+            Err(e) if e.matches(Errno::EROFS) => return Err(e),
             r => fs.log().err_msg(r, message!("flushing btree write buffer"))?,
         }
 

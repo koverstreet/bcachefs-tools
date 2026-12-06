@@ -21,7 +21,6 @@ use crate::util::{vstructs::Unvalidated, ffi::c_str, Printbuf, ToText};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
                          TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
-use crate::c;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
@@ -32,7 +31,7 @@ use crate::posix::logged_ops_format::LoggedOpInodeOptPropagate;
 use crate::data::ptrs::{BtreePtrs, Ptrs};
 use crate::data::reconcile::trigger::{BkeyVReconcile, PerSnapshotIoOpts, SnapshotIoOptsEntry};
 use crate::data::{extents::UserData, reflink::Indirect, reflink_format::ReflinkP};
-use crate::errcode::{Errcode, BchError};
+use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
 use crate::sb::errors::FsckFlags;
 use crate::snapshots::{snapshot, subvolume};
@@ -476,20 +475,14 @@ fn claimed_off_path(t: &TransAttempt<'_, '_>, inum: u64, ancestor: u32, origin_s
  * not an error.
  */
 fn snapshot_is_master_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<bool, BchError> {
-    let st = match snapshot::tree_lookup(t, t.fs().snapshots.tree(snapshot)) {
-        Err(e) if e.matches(c::ENOENT) => return Ok(false),
-        r => r?,
-    };
+    let Some(st) = snapshot::tree_lookup(t, t.fs().snapshots.tree(snapshot)).found()? else { return Ok(false) };
 
     let master_subvol = st.master_subvol.get();
     if master_subvol == 0 {
         return Ok(false);
     }
 
-    match subvolume::get(t, master_subvol, false) {
-        Err(e) if e.matches(c::ENOENT) => Ok(false),
-        r => Ok(r?.snapshot.get() == snapshot),
-    }
+    Ok(subvolume::get(t, master_subvol, false).found()?.is_some_and(|s| s.snapshot.get() == snapshot))
 }
 
 /*

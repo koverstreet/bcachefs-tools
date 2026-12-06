@@ -183,7 +183,7 @@ impl Mapping {
         if fs.is_empty() {
             ret?;
             if fgp_flags & c::FGP_CREAT != 0 {
-                return Err(BchError::from(c::ENOMEM));
+                return Err(BchError::from(Errno::ENOMEM));
             }
         }
         Ok(ContigFolios { folios: fs, pos: start, end: end.min(pos) })

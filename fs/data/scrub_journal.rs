@@ -11,7 +11,6 @@ use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, CommitFlags,
                          TransAttempt};
 use crate::btree::scrub::{read_replicas, ReplicaRead, Replicas};
-use crate::c;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::journal_overlay::JournalKeys;
 use crate::data::extents_format::BtreePtrV2;
@@ -22,7 +21,7 @@ use crate::data::extents::{Extents, ReadFlags};
 use crate::data::moving::{key_sectors, MoveStats, Moving, MovingCtxt};
 use crate::data::ptrs::{extents_match, BkeyVPtrs, BtreePtrs, Ptrs};
 use crate::data::update_index::remap_bits;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::{BchError, Errcode, Found};
 use crate::fs::Fs;
 use crate::posix::inode_opts::{get_fs, get_io_opts};
 use crate::debug::trace::events;
@@ -465,11 +464,10 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_, '_>, r: &Repair) -> Result<Ou
      * since, and there's nothing left to repair.
      */
     if level != 0 {
-        return match t.btree_node_rewrite_key(btree, level - 1, stashed, CommitFlags::empty()) {
-            Ok(())                         => Ok(Outcome::Repaired),
-            Err(e) if e.matches(c::ENOENT) => Ok(Outcome::Unchanged),
-            Err(e)                         => Err(e),
-        };
+        return Ok(match t.btree_node_rewrite_key(btree, level - 1, stashed, CommitFlags::empty()).found()? {
+            Some(()) => Outcome::Repaired,
+            None     => Outcome::Unchanged,
+        });
     }
 
     let mut iter = BtreeIter::new(t, btree, stashed.k.start_pos(), BtreeIterFlags::INTENT);

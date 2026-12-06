@@ -28,7 +28,7 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt,
 };
-use crate::c;
+use crate::util::errno::Errno;
 use crate::posix::inode_format::InodeFlags;
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume, SubvolumeState};
 use crate::snapshots::subvolume::SubvolInum;
@@ -88,7 +88,7 @@ fn reattach_subvol(t: &TransAttempt<'_, '_>, root: SubvolInum) -> Result<(), Bch
     let inode = r.as_mut()?; // not r?, which copies it: rust-lang/rust#42047
 
     let ret = remove_backpointer(t, inode);
-    if !matches!(&ret, Err(e) if e.matches(c::ENOENT)) {
+    if !matches!(&ret, Err(e) if e.matches(Errno::ENOENT)) {
         fs.log().err_msg(ret, message!("removing dirent"))?;
     }
     ret?;
@@ -255,7 +255,7 @@ fn check_path_loop(t: &TransAttempt<'_, '_>, inode_k: BkeySC<'_, Inodes>) -> Res
                                              BtreeIterFlags::empty());
 
         if let Err(e) = dirent_iter.peek_slot_typed::<dirent_format::Dirent>(t) {
-            if !e.matches(c::ENOENT) {
+            if !e.matches(Errno::ENOENT) {
                 return Err(e);
             }
 

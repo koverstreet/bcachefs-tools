@@ -20,7 +20,7 @@ use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::{level_into_bits, LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
 use crate::btree::FsBtree;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data::keylist::Keylist;
 use crate::data::write::WriteFlags;
@@ -630,8 +630,8 @@ impl<'t> InteriorUpdate<'t> {
             .and_then(|()| trans.relock_from(paths));
         if let Err(e) = ret {
             if !e.is_restart() &&
-               !e.matches(c::ENOSPC) &&
-               !e.matches(c::EROFS) &&
+               !e.matches(Errno::ENOSPC) &&
+               !e.matches(Errno::EROFS) &&
                e != BchError::from(Errcode::journal_reclaim_would_deadlock) &&
                e != BchError::from(Errcode::journal_shutdown) {
                 crate::ratelimit!(fs.log()).err(crate::message!(

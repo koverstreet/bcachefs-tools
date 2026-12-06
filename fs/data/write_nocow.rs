@@ -7,6 +7,7 @@ use crate::btree::bkey::{bkey_ge, pos, spos, BkeyI, BkeySC};
 use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Extent};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::opts::InodeOpts;
@@ -114,7 +115,7 @@ fn nocow_write_convert_unwritten(op: &WriteArgs, res: &DiskReservation<WriteRef>
     };
 
     if let Err(e) = &ret {
-        if !e.matches(c::EROFS) {
+        if !e.matches(Errno::EROFS) {
             let insert = keys.front().expect("keys left by an index update's error");
             write_op_error(fs, op, None, insert.k().start_offset(), format_args!("btree update error: {e}"));
         }

@@ -19,7 +19,6 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::c;
 use crate::os::bio::BlkStatus;
 use crate::util::alloc::{init_map_err, AllocError, KVmalloc};
 use crate::util::errno::Errno;
@@ -1042,13 +1041,6 @@ impl From<Errcode> for BchError {
     }
 }
 
-impl From<u32> for BchError {
-    #[track_caller]
-    fn from(errno: u32) -> Self {
-        Self::new(errno as i32).expect("an errno, not 0")
-    }
-}
-
 impl BchError {
     /// An error code of either sign - C's -errcode, or an errno - and None for
     /// 0, success.
@@ -1136,9 +1128,9 @@ pub trait Found<T> {
 impl<T> Found<T> for Result<T, BchError> {
     fn found(self) -> Result<Option<T>, BchError> {
         match self {
-            Ok(v)                           => Ok(Some(v)),
-            Err(e) if e.matches(c::ENOENT)  => Ok(None),
-            Err(e)                          => Err(e),
+            Ok(v)                              => Ok(Some(v)),
+            Err(e) if e.matches(Errno::ENOENT) => Ok(None),
+            Err(e)                             => Err(e),
         }
     }
 }
@@ -1197,7 +1189,7 @@ impl From<std::io::Error> for BchError {
 impl From<rustix::io::Errno> for BchError {
     #[track_caller]
     fn from(e: rustix::io::Errno) -> BchError {
-        BchError::from(e.raw_os_error() as u32)
+        Errno::new(e.raw_os_error()).expect("a syscall's errno, not 0").into()
     }
 }
 
@@ -1244,7 +1236,7 @@ impl From<core::convert::Infallible> for BchError {
 impl From<crate::util::alloc::AllocError> for BchError {
     #[track_caller]
     fn from(_: crate::util::alloc::AllocError) -> BchError {
-        c::ENOMEM.into()
+        Errno::ENOMEM.into()
     }
 }
 
@@ -1349,16 +1341,16 @@ mod tests {
     #[test]
     fn a_question_mark_is_its_site() {
         let (e, line) = ((|| -> Result<(), BchError> { Err(AllocError)? })().unwrap_err(), line!());
-        assert!(e.matches(c::ENOMEM));
+        assert!(e.matches(Errno::ENOMEM));
         assert_eq!(at(e), (file!(), line));
         assert!(e.to_string().ends_with(&format!("errcode.rs:{line}")), "{e}");
     }
 
     #[test]
     fn an_errno_is_sited_where_the_filesystem_got_it() {
-        let ret = || -> Result<(), BchError> { Ok(ret_to_result_void(-(c::EIO as i32))?) };
+        let ret = || -> Result<(), BchError> { Ok(ret_to_result_void(Errno::EIO.to_errno())?) };
         let (e, line) = (ret().unwrap_err(), line!() - 1);
-        assert!(e.matches(c::EIO));
+        assert!(e.matches(Errno::EIO));
         assert_eq!(at(e), (file!(), line));
     }
 
@@ -1374,7 +1366,7 @@ mod tests {
     fn an_atomic_error_keeps_its_site() {
         let a = AtomicError::new();
         let line = line!(); a.set_first(Errcode::ENOMEM_stripe_buf);
-        a.set_first(c::EIO);
+        a.set_first(Errno::EIO);
         let e = a.load().expect("the first error set");
         assert_eq!(e, Errcode::ENOMEM_stripe_buf.into());
         assert_eq!(at(e), (file!(), line));
@@ -1382,14 +1374,14 @@ mod tests {
 
     #[test]
     fn an_errno_has_its_name() {
-        assert_eq!(BchError::from(c::ENOMEM).msg(), "ENOMEM");
-        assert_eq!(BchError::from(c::EHWPOISON).msg(), "EHWPOISON");
+        assert_eq!(BchError::from(Errno::ENOMEM).msg(), "ENOMEM");
+        assert_eq!(BchError::from(Errno::EHWPOISON).msg(), "EHWPOISON");
     }
 
     #[test]
     fn a_bitfield_keeps_the_code_alone() {
-        let e = BchError::opt_from_bits(BchError::opt_into_bits(Some(c::EIO.into())));
-        assert_eq!(e, Some(c::EIO.into()));
+        let e = BchError::opt_from_bits(BchError::opt_into_bits(Some(Errno::EIO.into())));
+        assert_eq!(e, Some(Errno::EIO.into()));
         assert!(e.and_then(|e| e.site()).is_none());
     }
 

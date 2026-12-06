@@ -54,7 +54,7 @@ use crate::btree::trans::{BTREE_TRANS_MEM_MAX, BtreeTrans, TransAlloc, TransBox,
 use crate::btree::update::TransCommitFlags;
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::{extents_format::BKEY_BTREE_PTR_U64s_MAX, keylist::key_set_val_u64s, write::WriteFlags};
 use crate::data_structures::dst_room::{DstRoom, Cursor};
 use crate::errcode::{BchError, Errcode};
@@ -591,12 +591,12 @@ impl<'a, 't> TransAttempt<'a, 't> {
             alloc()
         };
         match first {
-            Err(e) if e.matches(c::ENOMEM) => {}
+            Err(e) if e.matches(Errno::ENOMEM) => {}
             r => return r,
         }
         unlock(locks);
         let v = alloc().map_err(|e| {
-            if e.matches(c::ENOMEM) { self.fs().err(e) } else { e }
+            if e.matches(Errno::ENOMEM) { self.fs().err(e) } else { e }
         })?;
         relock(locks)?;
         Ok(v)
@@ -612,7 +612,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             alloc()
         };
         match first {
-            Err(e) if e.matches(c::ENOMEM) => {}
+            Err(e) if e.matches(Errno::ENOMEM) => {}
             r => return r,
         }
         self.unlock();

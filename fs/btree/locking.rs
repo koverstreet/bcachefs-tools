@@ -17,7 +17,7 @@ use crate::btree::path::{btree_path_poison, level_into_bits, BtreePath, NodePtr,
     PathSnapshot, Paths};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::btree::trans::TRANSACTIONS_NR;
-use crate::c;
+use crate::util::errno::Errno;
 use crate::debug::{params::debug_check_btree_locking, trace::{events, TraceEvent}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{levels, BTREE_MAX_DEPTH, Bpos, Btree, Level};
@@ -395,7 +395,7 @@ impl BtreeTrans<'_> {
 
         let ret = lock(&self.locking_wait, &mut || six_check_for_deadlock(self, b)).map_err(|e| {
             assert!(!lock_may_not_fail, "a lock that may not fail failed: {}", e);
-            if e == BchError::from(c::ENOMEM) {
+            if e == BchError::from(Errno::ENOMEM) {
                 self.restart(Errcode::transaction_restart_lock_waitlist_alloc)
             } else {
                 e

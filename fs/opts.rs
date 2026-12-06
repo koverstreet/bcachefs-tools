@@ -30,6 +30,7 @@
 
 use crate::fs::{Dev, Fs};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::alloc::accounting_format::DataTypes_bits;
 use crate::init::{dev::DiskSb, passes_format::RecoveryPass};
 use crate::posix::dirent_format::{DT_MAX, DT_SUBVOL};
@@ -1119,7 +1120,7 @@ pub fn opt_parse(fs: Option<&Fs>, opt: &Opt, val: Option<&[u8]>, mut err: Option
             };
             match choices.iter().position(|c| c.as_bytes() == val) {
                 Some(i) => i as u64,
-                None    => fail!(c::EINVAL, "invalid selection"),
+                None    => fail!(Errno::EINVAL, "invalid selection"),
             }
         }
         OptType::Bitfield { choices, allowed } => {
@@ -1137,7 +1138,7 @@ pub fn opt_parse(fs: Option<&Fs>, opt: &Opt, val: Option<&[u8]>, mut err: Option
                 fail!(Errcode::EINVAL_opt_parse_str_required, "required value");
             };
             if val.len() > size {
-                fail!(c::ENAMETOOLONG, "too long (max {size} bytes)");
+                fail!(Errno::ENAMETOOLONG, "too long (max {size} bytes)");
             }
             // Set in the member directly, by opt_set_sb()
             0

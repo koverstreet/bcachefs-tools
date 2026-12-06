@@ -31,6 +31,7 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::bbpos::Bbpos;
@@ -782,7 +783,7 @@ impl DataUpdate {
             match t.allocate_dropping_locks(|| {
                 Ok(fs.update_table.make_room()?)
             }) {
-                Err(e) if !e.matches(c::ENOMEM) => return Err(e),
+                Err(e) if !e.matches(Errno::ENOMEM) => return Err(e),
                 _ => {}
             }
             let pos = Bbpos { btree: iter.map_or(Btree::extents, |i| i.btree()), pos: k.k.p };

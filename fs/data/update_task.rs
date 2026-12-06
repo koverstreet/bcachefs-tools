@@ -29,7 +29,7 @@
 //! then too - an RcuDropMember's.
 
 use crate::btree::{bkey::BkeySC, iter::{BtreeIter, TransAttempt}};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::opts::InodeOpts;
 use crate::data::moving::{Moving, MovingRef};
@@ -91,7 +91,7 @@ fn alloc<F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
 {
     let fs = t.fs();
     t.allocate_dropping_locks(|| Ok(UninitSlot::new(Global)?))
-        .map_err(|e| if e.matches(c::ENOMEM) { fs.err(enomem) } else { e })
+        .map_err(|e| if e.matches(Errno::ENOMEM) { fs.err(enomem) } else { e })
 }
 
 /// Makes the update's box, its task to run on @moving's run queue, holding a

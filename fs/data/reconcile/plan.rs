@@ -56,7 +56,7 @@ use crate::btree::bkey::{BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents::BkeyDurability;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, BtreePtrV2};
@@ -438,7 +438,7 @@ pub fn move_err_parks(e: BchError) -> bool {
     !e.matches(err::ec_alloc_failed_transient) &&
         (e.matches(err::data_update_fail_no_rw_devs) ||
          e.matches(err::insufficient_devices) ||
-         e.matches(c::ENOSPC))
+         e.matches(Errno::ENOSPC))
 }
 
 /// @k's reconcile entry marked pending, if @set, or not - committed, @k at

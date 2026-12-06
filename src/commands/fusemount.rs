@@ -400,7 +400,7 @@ fn dirent_exists(fs: &Fs, dir: SubvolInum, name: &OsStr) -> Result<bool, BchErro
 
     match lookup {
         Ok(_) => Ok(true),
-        Err(e) if e.matches(c::ENOENT) => Ok(false),
+        Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -1037,7 +1037,7 @@ impl Filesystem for BcachefsFs {
             Ok(v) => v,
             Err(e) => {
                 // Negative dentry caching: return empty entry for ENOENT
-                if e.matches(c::ENOENT) {
+                if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) {
                     let attr = FileAttr {
                         ino: INodeNo(0),
                         size: 0, blocks: 0,
@@ -1658,7 +1658,7 @@ impl Filesystem for BcachefsFs {
         });
         match value {
             // as the VFS's getxattr: a missing xattr is ENODATA
-            Err(e) if e.matches(c::ENOENT) => reply.error(Errno::ENODATA),
+            Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => reply.error(Errno::ENODATA),
             value => reply_xattr(reply, size, value),
         }
     }

@@ -13,6 +13,7 @@ use crate::btree::cache::{btree_pos_to_text, Bounce};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
 use crate::btree::read::{BsetHolder, NodePtr};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::data::checksum::csum_err_msg;
 use crate::data::extents::ReadFlags;
 use crate::data::extents_format::BtreePtrV2;
@@ -223,13 +224,13 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
     });
 
     // ENOENT: the node was rewritten since, its bad replica with it
-    if !ret.as_ref().is_err_and(|e| e.matches(c::ENOENT)) {
+    if !ret.as_ref().is_err_and(|e| e.matches(Errno::ENOENT)) {
         let stats = io.stats();
         let n = if ret.is_ok() { &stats.sectors_error_corrected } else { &stats.sectors_error_uncorrected };
         n.fetch_add(fs.btree_sectors().into(), Relaxed);
     }
 
-    if let Some(e) = ret.err().filter(|e| !e.matches(c::ENOENT) && !e.matches(c::EROFS)) {
+    if let Some(e) = ret.err().filter(|e| !e.matches(Errno::ENOENT) && !e.matches(Errno::EROFS)) {
         crate::ratelimit!(fs.log()).err(crate::message!(
             "btree node scrub: error rewriting node: {}", e));
     }

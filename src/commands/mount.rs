@@ -12,7 +12,8 @@ use anyhow::{ensure, Result};
 use bcachefs_kernel::opts::Opts;
 use bcachefs_kernel::init::dev::SbHandle;
 use bcachefs_kernel::errcode::{BchError, Errcode};
-use bcachefs_kernel::{c, path_to_cstr};
+use bcachefs_kernel::path_to_cstr;
+use bcachefs_kernel::util::errno::Errno;
 use clap::Parser;
 use log::{debug, error, info, warn};
 use rustix::mount::MountFlags;
@@ -415,7 +416,7 @@ fn mount_legacy(
         let code = BchError::from(e);
         Err(MountError {
             code,
-            text: if code.matches(c::EBUSY) {
+            text: if code.matches(Errno::EBUSY) {
                 format!("{}: {src:?} already mounted or mount point busy",
                         target.to_string_lossy())
             } else {

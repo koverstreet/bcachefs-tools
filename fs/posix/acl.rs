@@ -177,8 +177,8 @@ mod vfs {
     use crate::message;
     use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags,
                              TransAttempt, TransBkey, UpdateTriggerFlags};
-    use crate::c;
-    use crate::errcode::{Errcode, BchError};
+    use crate::util::errno::Errno;
+    use crate::errcode::{Errcode, BchError, Found};
     use crate::posix::inode;
     use crate::snapshots::subvolume;
     use crate::posix::str_hash;
@@ -220,11 +220,8 @@ mod vfs {
         fn lookup<'a>(t: &TransAttempt<'a, '_>, iter: &mut BtreeIter<'a>,
                       inode: &InodeUnpacked, inum: SubvolInum, ty: AclType,
                       flags: BtreeIterFlags) -> Result<Option<Self>, BchError> {
-            match xattr::lookup(t, iter, inode, inum, ty.xattr_type(), OsStr::from_bytes(b""), flags) {
-                Ok(k)                          => Self::from_disk(t, xattr::value(k)),
-                Err(e) if e.matches(c::ENOENT) => Ok(None),
-                Err(e)                         => Err(e),
-            }
+            xattr::lookup(t, iter, inode, inum, ty.xattr_type(), OsStr::from_bytes(b""), flags).found()?
+                .map_or(Ok(None), |k| Self::from_disk(t, xattr::value(k)))
         }
 
         /// The xattr key storing it: E2BIG if it doesn't fit in a key.
@@ -240,7 +237,7 @@ mod vfs {
             let entries = || entries().map(|e| e.expect("checked above"));
 
             let mut k = xattr::new_key(t, ty.xattr_type(), b"", encoded_len(entries()))?
-                .ok_or(BchError::from(c::E2BIG))?;
+                .ok_or(BchError::from(Errno::E2BIG))?;
             encode(entries(), xattr::value_mut(&mut k));
             Ok(k)
         }
@@ -293,10 +290,7 @@ mod vfs {
             inode.set_flag(ty.inode_flag(), true);
         } else {
             let search = xattr::XattrKey { ty: ty.xattr_type(), name: OsStr::from_bytes(b"") };
-            match str_hash::delete::<Xattrs>(t, &hash_info, inum, &search) {
-                Err(e) if e.matches(c::ENOENT) => {}
-                r => r?,
-            }
+            str_hash::delete::<Xattrs>(t, &hash_info, inum, &search).found()?;
             inode.set_flag(ty.inode_flag(), false);
         }
         Ok(())

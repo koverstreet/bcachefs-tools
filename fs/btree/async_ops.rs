@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU32, Ordering::{AcqRel, Acquire}};
 use crate::btree::interior::foreground_maybe_merge;
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitOpts, TransAttempt};
 use crate::btree::node::{BtreeNode, NodeContents};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::write::WriteFlags;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Registration};
 use crate::errcode::{BchError, Errcode};
@@ -144,7 +144,7 @@ impl AsyncOps {
 async fn task(fs: &Fs, a: OpBox) {
     let trans = crate::btree_trans!(fs);
     if let Err(e) = trans.lockrestart_do(|t| a.run(t)) {
-        if !e.matches(c::ENOENT) && !e.matches(c::EROFS) &&
+        if !e.matches(Errno::ENOENT) && !e.matches(Errno::EROFS) &&
            !e.matches(Errcode::no_btree_node_nofill) {
             crate::ratelimit!(fs.log()).err(crate::message!(
                 "{}: error {}", crate::here_str!(), e));

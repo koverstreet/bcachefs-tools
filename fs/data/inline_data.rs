@@ -11,7 +11,7 @@ use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, BkeyOp
 use sum_refinements::sum_refinement;
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataV2};
 use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
 use crate::opts::InodeOpts;
@@ -239,7 +239,7 @@ async fn poison_task(fs: &Fs, key: BtreeKeyBuf, read_pos: Bpos, record: bool) {
         Ok(())
     });
 
-    if let Some(e) = ret.err().filter(|e| !e.matches(c::EROFS)) {
+    if let Some(e) = ret.err().filter(|e| !e.matches(Errno::EROFS)) {
         ratelimit!(fs.log()).err(message!(
             "poisoning inline data that failed its checksum: {}\n  {}",
             e, key.key().to_text(fs)));

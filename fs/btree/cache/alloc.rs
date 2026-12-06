@@ -17,7 +17,7 @@ use crate::btree::path::{btree_path_to_text, LockedNode, PathIdx, Paths, Write};
 use crate::btree::read::{btree_node_wait_on_read, btree_node_wait_on_write, node_read,
     ReadInFlightNode};
 use crate::btree::write::{node_write, BtreeWriteFlags};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::{extents_format::BKEY_BTREE_PTR_U64s_MAX, ptrs::BtreePtrs};
 use crate::data_structures::list::Walk;
 use crate::debug::trace::events;
@@ -375,7 +375,7 @@ impl BtreeTrans<'_> {
         }
 
         let mut n = match self.btree_node_mem_alloc(paths, level != Level::LEAF) {
-            Err(e) if e.matches(c::ENOMEM) => {
+            Err(e) if e.matches(Errno::ENOMEM) => {
                 let Some(p) = path else { return Err(e) };
 
                 self.set_memory_allocation_failure(true);

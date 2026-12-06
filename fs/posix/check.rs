@@ -7,7 +7,9 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
 };
+#[cfg(kernel)]
 use crate::c;
+use crate::util::errno::Errno;
 use crate::posix::{inode::InodeUnpacked, inode, dirent::{Dirent, DirentTarget}};
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
@@ -639,7 +641,7 @@ pub fn reconstruct_inode(
     // another's; a random seed would put every existing dirent at the wrong
     // offset, and the directory quietly becomes untraversable.
     let hash_src = match inode::find_oldest_snapshot(t, inum, snapshot) {
-        Err(e) if e.matches(c::ENOENT) => inode::find_any_snapshot(t, inum),
+        Err(e) if e.matches(Errno::ENOENT) => inode::find_any_snapshot(t, inum),
         r => r,
     }.found()?;
     if let Some(src) = hash_src {
@@ -711,11 +713,8 @@ pub fn subvol_root_at(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Option<
 
 /// Where root inode @root, at @snapshot, says its subvolume is mounted.
 fn root_fs_path_parent(t: &TransAttempt<'_, '_>, snapshot: u32, root: u64) -> Result<u32, BchError> {
-    match inode::find_by_inum_snapshot(t, root, snapshot, BtreeIterFlags::empty()) {
-        Ok(u)                          => Ok(u.bi_parent_subvol),
-        Err(e) if e.matches(c::ENOENT) => Ok(0),
-        Err(e)                         => Err(e),
-    }
+    Ok(inode::find_by_inum_snapshot(t, root, snapshot, BtreeIterFlags::empty()).found()?
+        .map_or(0, |u| u.bi_parent_subvol))
 }
 
 /// Point subvolume @subvol at leaf @snapshot, which backrefs it, with root

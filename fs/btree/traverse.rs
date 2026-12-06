@@ -15,7 +15,7 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::Keys;
 use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::{BtreePath, KeyVal, LockedNode, NodePtr, PathIdx, Paths};
-use crate::c;
+use crate::util::errno::Errno;
 use crate::data::extents_format::BtreePtrV2;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -583,7 +583,7 @@ impl BtreeTrans<'_> {
 
                     match ret {
                         Err(e) if e.matches(Errcode::transaction_restart) ||
-                                  e.matches(c::ENOMEM) => continue 'retry_all,
+                                  e.matches(Errno::ENOMEM) => continue 'retry_all,
                         Err(e) => break 'retry_all Err(e),
                         Ok(()) => {}
                     }

@@ -21,6 +21,7 @@ use crate::btree::read::BsetHolder;
 use crate::btree::trans::BtreeTrans;
 use crate::btree::validate::{validate_bset, validate_bset_keys, NodeIo, NodeValidate};
 use crate::c;
+use crate::util::errno::Errno;
 use crate::data::extents_format::{BKEY_BTREE_PTR_U64s_MAX, BtreePtrV2};
 use crate::data::ptrs::{IoFailures, Ptrs, PtrsMut};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
@@ -252,7 +253,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
             b.flags.set_noevict(true);
         }
 
-        if ret.is_err_and(|e| !e.matches(c::EROFS)) || !failed.is_empty() {
+        if ret.is_err_and(|e| !e.matches(Errno::EROFS)) || !failed.is_empty() {
             report_write_error(fs, &b, &key, ret, &failed);
         }
     }
