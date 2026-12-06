@@ -11,7 +11,7 @@ use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
 use crate::data::update::DataUpdateIndex;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src,
-    bch_compression_opt};
+    CompressionOptValue};
 use crate::data::ptrs::{crc_is_compressed, extent_crc_append, extent_nonce};
 use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteState, WriteKeys, WriteArgs,
     WriteFlags as w};
@@ -227,7 +227,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
        st.crc.uncompressed_size <= fs.opts().encoded_extent_max.get() >> 9 &&
        st.crc.compressed_size <= wp.sectors_free() &&
        st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() &&
-       (st.crc.compression_type == bch_compression_opt::to_type(op.compression(), fs) ||
+       (st.crc.compression_type == CompressionOptValue::to_type(op.compression(), fs) ||
         op.bits.incompressible() != 0) {
         if st.crc.csum_type != op.bits.csum_type() {
             if !crc_is_compressed(&st.crc) {

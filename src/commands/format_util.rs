@@ -8,7 +8,7 @@ use std::os::unix::io::RawFd;
 
 use bcachefs_kernel::c;
 use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target};
-use bcachefs_kernel::init::dev::{bch_sb_buf, SbHandle};
+use bcachefs_kernel::init::dev::{DiskSb, SbHandle};
 use bcachefs_kernel::opts::{Opts, OptId};
 use bcachefs_kernel::sb::members_format::{Member, SbFieldMembersV2};
 use bcachefs_kernel::os::blkdev;
@@ -122,7 +122,7 @@ fn parse_target(
 }
 
 /// Set all sb options from a bch_opts struct.
-fn opt_set_sb_all(sb: &mut bch_sb_buf, dev_idx: Option<u32>, opts: &mut Opts) {
+fn opt_set_sb_all(sb: &mut DiskSb, dev_idx: Option<u32>, opts: &mut Opts) {
     use bcachefs_kernel::opts;
 
     for opt in &opts::OPTS {

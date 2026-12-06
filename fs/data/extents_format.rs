@@ -134,7 +134,7 @@ use crate::format::{Bpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
 
 tagged_union! {
     in crate::data::extents_format;
-    #[storage(crate::data::extents_format::bch_extent_entry)]
+    #[storage(crate::data::extents_format::AnyExtentEntry)]
     #[tag(by crate::data::extents_format::extent_entry_type: u32)]
     #[tag_enum(ExtentEntryType: u32, nr)]
     #[size(table)]
@@ -145,7 +145,7 @@ tagged_union! {
         crc128(crate::data::extents_format::ExtentCrc128) = 3,
         stripe_ptr(crate::data::extents_format::ExtentStripePtr) = 4,
         rebalance_v1(crate::data::reconcile::format::ExtentRebalanceV1) = 5,
-        flags(crate::data::extents_format::bch_extent_flags) = 6,
+        flags(crate::data::extents_format::ExtentFlagsEntry) = 6,
         reconcile(crate::data::reconcile::format::ExtentReconcile) = 7,
         reconcile_bp(crate::data::reconcile::format::ExtentReconcileBp) = 8,
     }
@@ -153,7 +153,7 @@ tagged_union! {
 
 /// An entry's type, the lowest set bit of its first word: u32::MAX if it has
 /// none.
-pub(crate) fn extent_entry_type<S: InPlace>(e: &bch_extent_entry<S>) -> u32 {
+pub(crate) fn extent_entry_type<S: InPlace>(e: &AnyExtentEntry<S>) -> u32 {
     e._data.first().map_or(u32::MAX, |&w| word_type(w))
 }
 
@@ -263,7 +263,7 @@ pub enum ExtentFlag {
 }
 
 #[bitfield(u64)]
-pub struct bch_extent_flags {
+pub struct ExtentFlagsEntry {
     #[bits(default = 1 << ExtentEntryType::flags.0)]
     pub(self) type_: u7,
     #[bits(57, from = ExtentFlags::from_bits_retain)] flags: ExtentFlags,
@@ -275,12 +275,12 @@ pub struct bch_extent_flags {
 #[whole(tail = _data: [u64])]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct bch_extent_entry {
+pub struct AnyExtentEntry {
     pub _data: [u64; 0],
 }
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
-#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
+#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct BtreePtr {
@@ -290,7 +290,7 @@ pub struct BtreePtr {
 }
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
-#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
+#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
 #[repr(C, align(8))]
 #[derive(Clone, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct BtreePtrV2 {
@@ -314,7 +314,7 @@ pub struct BtreePtrV2Flags {
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, ExtentVal, AllocationVal, DataVal,
                            UserDataVal)]
-#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
+#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Extent {

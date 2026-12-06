@@ -64,7 +64,7 @@
  * what a future rewrite pass would need to move.
  */
 
-use crate::alloc::disk_groups_format::{bch_disk_group, DiskGroupFlags, LABEL_SIZE,
+use crate::alloc::disk_groups_format::{DiskGroupEntry, DiskGroupFlags, LABEL_SIZE,
     SbFieldDiskGroups};
 use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
@@ -72,7 +72,7 @@ use crate::format::{DataType, Sb};
 use crate::fs::{Fs, SbLockGuard};
 #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
 use crate::init::dev::CONGESTED_MAX;
-use crate::init::dev::{bch_sb_buf, DevsMask};
+use crate::init::dev::{DiskSb, DevsMask};
 use crate::locking::Guard as _;
 use crate::opts::OptFn;
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
@@ -148,7 +148,7 @@ trait GroupEntry {
     fn label(&self) -> &[u8];
 }
 
-impl GroupEntry for bch_disk_group {
+impl GroupEntry for DiskGroupEntry {
     fn deleted(&self) -> bool { self.flags0.deleted() }
     fn parent(&self)  -> u32  { self.flags0.parent() }
     fn label(&self)   -> &[u8] { label_bytes(&self.label) }
@@ -190,7 +190,7 @@ fn disk_path_to_text_in<G: GroupEntry>(out: &mut Printbuf, groups: &[G], mut v: 
     }
 }
 
-fn sb_groups<S: SbState>(sb: &Sb<S>) -> &[bch_disk_group] {
+fn sb_groups<S: SbState>(sb: &Sb<S>) -> &[DiskGroupEntry] {
     S::field::<SbFieldDiskGroups>(sb).map_or(&[], |g| &g.entries)
 }
 
@@ -203,7 +203,7 @@ fn label_valid(name: &[u8]) -> bool {
     !name.is_empty() && name.len() <= LABEL_SIZE as usize
 }
 
-fn group_find(groups: &[bch_disk_group], parent: u32, name: &[u8]) -> Option<u32> {
+fn group_find(groups: &[DiskGroupEntry], parent: u32, name: &[u8]) -> Option<u32> {
     if !label_valid(name) {
         return None;
     }
@@ -249,7 +249,7 @@ fn group_add(sb: &mut (impl SbResize + ?Sized), parent: u32, name: &[u8]) -> u32
     i as u32
 }
 
-impl bch_sb_buf {
+impl DiskSb {
     pub fn disk_path_find(&self, name: &[u8]) -> Option<u32> {
         let groups = sb_groups(self.sb());
         // index + 1: path_labels() yields at least one label
@@ -428,7 +428,7 @@ fn target_to_text_sb<S: SbState>(out: &mut Printbuf, sb: &Sb<S>, target: Target)
 
 // ── The table ────────────────────────────────────────────────────────────
 
-fn groups_to_cpu(dst: &mut [DiskGroup], src: &[bch_disk_group], sb: &Sb) {
+fn groups_to_cpu(dst: &mut [DiskGroup], src: &[DiskGroupEntry], sb: &Sb) {
     for (d, s) in dst.iter_mut().zip(src.iter()) {
         d.deleted = s.flags0.deleted();
         d.parent  = s.flags0.parent() as u16;
@@ -579,7 +579,7 @@ fn invalid() -> Result<(), BchError> {
 }
 
 /// Parents are walked, so must be in range; a deleted parent is allowed.
-fn disk_groups_validate<S: SbState>(sb: &Sb<S>, groups: &[bch_disk_group], err: &mut Printbuf)
+fn disk_groups_validate<S: SbState>(sb: &Sb<S>, groups: &[DiskGroupEntry], err: &mut Printbuf)
     -> Result<(), BchError>
 {
     let nr = groups.len();
@@ -694,8 +694,8 @@ mod tests {
     }
 
     /// @parent: index + 1.
-    fn group(name: &str, parent: u32, deleted: bool) -> bch_disk_group {
-        let mut g = bch_disk_group { label: label(name), ..Default::default() };
+    fn group(name: &str, parent: u32, deleted: bool) -> DiskGroupEntry {
+        let mut g = DiskGroupEntry { label: label(name), ..Default::default() };
         g.flags0.set_parent(parent);
         g.flags0.set_deleted(deleted);
         g
@@ -707,7 +707,7 @@ mod tests {
         out.as_str().to_owned()
     }
 
-    fn validate(sb: &SbHandle, groups: &[bch_disk_group]) -> Result<(), String> {
+    fn validate(sb: &SbHandle, groups: &[DiskGroupEntry]) -> Result<(), String> {
         let mut err = Printbuf::new();
         disk_groups_validate(sb.sb(), groups, &mut err).map_err(|e| {
             assert_eq!(e, Errcode::invalid_sb_disk_groups.into());
@@ -828,7 +828,7 @@ mod tests {
                   group("fast", 0, false), group("fast", 1, true)];
         assert_eq!(validate(&sb, &ok), Ok(()));
 
-        let bad = |groups: &[bch_disk_group]| validate(&sb, groups).unwrap_err();
+        let bad = |groups: &[DiskGroupEntry]| validate(&sb, groups).unwrap_err();
         assert_eq!(bad(&[group("ssd", 0, false), group("ssd", 0, false)]),
                    "duplicate label 0.ssd");
         assert_eq!(bad(&[group("a", 0, false), group("b", 1, false), group("c", 0, false),

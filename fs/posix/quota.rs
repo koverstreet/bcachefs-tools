@@ -234,7 +234,7 @@ pub fn prealloc(_fs: &Fs, _qid: Qid) -> Result<(), BchError> {
 mod vfs {
     use super::*;
     use crate::c;
-    use crate::init::dev::bch_sb_buf;
+    use crate::init::dev::DiskSb;
     use crate::snapshots::subvolume::SubvolInum;
     use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyWhole, POS_MIN};
     use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitOpts, LoopFlow,
@@ -663,7 +663,7 @@ mod vfs {
     }
 
     /// The superblock's time and warning limits, into memory.
-    fn sb_quota_read(fs: &Fs, sb: &bch_sb_buf) {
+    fn sb_quota_read(fs: &Fs, sb: &DiskSb) {
         let Some(sb_quota) = sb.field::<SbFieldQuota>() else {
             return;
         };
@@ -745,7 +745,7 @@ mod vfs {
 
     // ── quotactl ────────────────────────────────────────────────────────
 
-    fn set_sb_quotas(sb: &mut bch_sb_buf, uflags: u32, on: bool) {
+    fn set_sb_quotas(sb: &mut DiskSb, uflags: u32, on: bool) {
         let sb = sb.sb_mut();
         if uflags & c::FS_QUOTA_UDQ_ENFD != 0 {
             sb.set_usrquota(on);

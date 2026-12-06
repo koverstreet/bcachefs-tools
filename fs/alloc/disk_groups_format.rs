@@ -9,7 +9,7 @@ pub const LABEL_SIZE: u32 = 32;
 
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct bch_disk_group {
+pub struct DiskGroupEntry {
     pub label: [u8; LABEL_SIZE as usize],
     pub flags0: DiskGroupFlags,
     pub flags1: Le64,
@@ -23,9 +23,9 @@ pub struct DiskGroupFlags {
     __:                         u40,
 }
 
-#[whole(tail = entries: [bch_disk_group])]
+#[whole(tail = entries: [DiskGroupEntry])]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldDiskGroups {
-    pub entries: [bch_disk_group; 0],
+    pub entries: [DiskGroupEntry; 0],
 }

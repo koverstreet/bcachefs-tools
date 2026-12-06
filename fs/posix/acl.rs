@@ -14,7 +14,7 @@
 use core::mem::size_of;
 
 use crate::posix::inode_format::InodeFlags;
-use crate::posix::acl_format::{AclEntry, ACL_VERSION, bch_acl_entry, AclHeader};
+use crate::posix::acl_format::{AclEntry, ACL_VERSION, AclEntryLong, AclHeader};
 use crate::init::error::id;
 use crate::os::posix_acl::AclType;
 use crate::sb::errors::SbErrorId;
@@ -26,7 +26,7 @@ impl AclEntry {
     /// Err(the tag) for a tag ACLs don't have. Read as a long entry, whose
     /// start a short one is.
     pub fn new(tag: u16, perm: u16, id: u32) -> Result<Self, u16> {
-        let e = bch_acl_entry { e_tag: tag.into(), e_perm: perm.into(), e_id: id.into() };
+        let e = AclEntryLong { e_tag: tag.into(), e_perm: perm.into(), e_id: id.into() };
         Self::read(plain_bytes(&e)).map_err(|_| tag)
     }
 

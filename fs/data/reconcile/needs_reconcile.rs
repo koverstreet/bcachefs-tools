@@ -12,7 +12,7 @@ use sum_refinements::Form;
 use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::ec::format::Stripe;
-use crate::data::compress::bch_compression_opt;
+use crate::data::compress::CompressionOptValue;
 use crate::data::{extents_format::ExtentPtr, reflink_format::ReflinkV};
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
@@ -78,7 +78,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
     let need = |r: &mut ExtentReconcile, opt| r.update_need_rb(|n| n | rb_bit(opt));
 
     let poisoned = k.poisoned(fs);
-    let compression_type = bch_compression_opt::to_type(r.background_compression(), fs);
+    let compression_type = CompressionOptValue::to_type(r.background_compression(), fs);
     let csum_type = if opts.nocow == 0 { fs.data_checksum_type_rb(&r) } else { CsumType::none };
     let stripe = k.is::<Stripe>();
 

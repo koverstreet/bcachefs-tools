@@ -13,7 +13,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bpos, DataType, DataTypes, MemberInitialized, MemberState,
     MetadataVersion, Sb, SbFeatures, SbFieldType};
 use crate::fs::{Dev, Fs, SbLockGuard};
-use crate::init::dev::{bch_sb_buf, read_identity, DevFlag, DevsMask};
+use crate::init::dev::{DiskSb, read_identity, DevFlag, DevsMask};
 use crate::init::error::{count_fsck_err, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::locking::{AsLockedBy, MemallocFlags};
@@ -283,7 +283,7 @@ fn members_v2_mut(mi: &mut SbFieldMembersV2<Validated>) -> Option<StridedMut<'_,
     StridedMut::new(&mut mi._members, stride)
 }
 
-impl bch_sb_buf {
+impl DiskSb {
     /// Member @idx, to edit: None if there's no such member in the section,
     /// or it's shorter than a Member - written before it grew.
     pub fn member_mut(&mut self, idx: u32) -> Option<&mut Member> {

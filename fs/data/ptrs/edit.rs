@@ -9,7 +9,7 @@ use crate::btree::{bkey::{BkeyI, BKEY_U64S}, iter::{KeyCursor, NoRoom, TransBkey
 use crate::data_structures::dst_room::DstRoom;
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::util::vstructs::plain_bytes;
-use crate::data::extents_format::{ExtentCrc32, bch_extent_flags, BKEY_EXTENT_VAL_U64s_MAX,
+use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, BKEY_EXTENT_VAL_U64s_MAX,
     ExtentEntryType, ExtentCrc128, ExtentCrc64, ExtentFlags};
 
 impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
@@ -138,7 +138,7 @@ impl TransBkey<'_, '_, PtrsMut> {
             return Ok(());
         }
 
-        self.insert_entry(EntryPos(0), &[bch_extent_flags::new().with_flags(flags).into_bits()])
+        self.insert_entry(EntryPos(0), &[ExtentFlagsEntry::new().with_flags(flags).into_bits()])
     }
 
     /// @p inserted where its crc applies: its pointer, after its stripe_ptr if

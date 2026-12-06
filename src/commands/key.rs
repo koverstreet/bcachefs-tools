@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Context, Result};
 use bcachefs_kernel::format::{Key, EncryptedKey, SbFieldCrypt};
-use bcachefs_kernel::init::dev::bch_sb_buf;
+use bcachefs_kernel::init::dev::DiskSb;
 use bcachefs_kernel::opts::Opts;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::fs::{Fs, OpenFs, SbLockGuard};
@@ -130,7 +130,7 @@ fn open_and_verify(devs: &[PathBuf]) -> Result<(OpenFs, Key)> {
 }
 
 /// Write a new encrypted key to the crypt superblock field.
-fn set_crypt_key(sb: &mut bch_sb_buf, key: EncryptedKey) {
+fn set_crypt_key(sb: &mut DiskSb, key: EncryptedKey) {
     sb.field_mut::<SbFieldCrypt>()
         .expect("filesystem has no crypt field")
         .key = key;

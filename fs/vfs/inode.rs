@@ -165,7 +165,7 @@ pub enum InodeInfoFlag {
 
 /*
  * Cached extent allocation state for [start, end), for skipping btree
- * lookups when initializing bch_folio state in sequential buffered
+ * lookups when initializing FolioSectors state in sequential buffered
  * writes.
  *
  * Staleness contract: extents may change toward allocated without

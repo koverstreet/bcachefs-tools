@@ -641,7 +641,7 @@ const ENUM_LISTS: &[EnumList] = &[
     },
     EnumList {
         key: "sb-fields",
-        enum_name: "bch_sb_field",
+        enum_name: "AnySbField",
         default: None,
         doc_field: Some(2),
         flags_field: None,

@@ -17,7 +17,7 @@ use crate::bcachefs_ioctl::{IoctlGetDamage, IoctlReaddirFlags, IoctlSnapshotNode
     IoctlSnapshotNodeV2, IoctlSnapshotTreeQuery, IoctlSnapshotTreeQueryV2,
     IoctlSubvolReaddir, IoctlSubvolToPath, IoctlUnpoison, ReaddirFlags, IoctlReaddirEntryHead,
     IoctlSubvolDirentHead};
-use crate::data::extents_format::{bch_extent_flags, ExtentFlags};
+use crate::data::extents_format::{ExtentFlagsEntry, ExtentFlags};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::ReflinkP;
 use crate::opts::InodeOpts;
@@ -706,7 +706,7 @@ fn unpoison_extent(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>
     fs.request_incompat_feature(MetadataVersion::extent_flags)?;
 
     // room for a flags entry, if it has none
-    let room = (usize::from(k.k.u64s) + size_of::<bch_extent_flags>() / size_of::<u64>()) * size_of::<u64>();
+    let room = (usize::from(k.k.u64s) + size_of::<ExtentFlagsEntry>() / size_of::<u64>()) * size_of::<u64>();
     let mut n = t.bkey_reassemble_room(k, room)?;
     n.extent_flags_set(fs, flags - ExtentFlags::poisoned).expect("room for a flags entry: reassembled with it");
     t.update(iter, n, UpdateTriggerFlags::empty())

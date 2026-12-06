@@ -150,12 +150,12 @@ use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
 use crate::data_structures::{array_vec::ArrayVec, bitmap::LeBitmap, dst_room::DstRoom};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{__uuid_t, bch_sb_field, bch_sb_field_by_tag, bch_sb_field_match, BCH_VERSION,
+use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
     Btree, Csum, CsumType, DataType, DegradedAction, ErrorAction, Key, MetadataVersion, Nonce,
     SINGLE_DEVICE_SB_FIELDS, Sb, SbCompat, SbCompats, SbFeature, SbFeatures, SbFieldCrypt,
     SbFieldExt, SbFieldExtWhole, SbFieldType, SbHead, SbLayout};
 use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
-use crate::init::dev::{bch_sb_buf, DevsMask, FsSb, SbBio, SbHandle, SbIo, SbRoom, SbStorage};
+use crate::init::dev::{DiskSb, DevsMask, FsSb, SbBio, SbHandle, SbIo, SbRoom, SbStorage};
 use crate::init::passes::{self, passes_from_stable};
 use crate::locking::Guard as _;
 use crate::opts::{opt_from_sb, opt_to_text, OPTS, OPT_SHOW_FULL_LIST, OptFlags, OptId, Opts};
@@ -249,17 +249,17 @@ pub struct SbCpu {
 }
 }
 
-/// A superblock section's type: an arm of tagged_union! bch_sb_field, which
+/// A superblock section's type: an arm of tagged_union! AnySbField, which
 /// gives its field type - handed out as its ArmRef says, a short one, written
 /// before its type grew, reading as zero past its end. An arm of the section
 /// in @S.
-pub trait SbField<S: State = Validated>: ArmOf<bch_sb_field<S>, Tag = u32> + ArmRef + InState<State = S> {
+pub trait SbField<S: State = Validated>: ArmOf<AnySbField<S>, Tag = u32> + ArmRef + InState<State = S> {
     const FIELD_TYPE: SbFieldType = SbFieldType(Self::TAG);
     /// Each device has its own: copy_super() leaves it.
     const SINGLE_DEVICE: bool = SINGLE_DEVICE_SB_FIELDS & (1 << Self::TAG) != 0;
 }
 
-impl<S: State, F: ArmOf<bch_sb_field<S>, Tag = u32> + ArmRef + InState<State = S> + ?Sized> SbField<S> for F {}
+impl<S: State, F: ArmOf<AnySbField<S>, Tag = u32> + ArmRef + InState<State = S> + ?Sized> SbField<S> for F {}
 
 /// A section type named by its family, in any state: what a superblock's
 /// accessors take, handing out its Arm - the section in the superblock's
@@ -273,7 +273,7 @@ impl<F: InState + ?Sized> SbSection for F where F::In<Validated>: SbField {
 }
 
 /// A section's header, its type and count: its arm is what's past it.
-const FIELD_HEAD: usize = size_of::<Head<bch_sb_field>>();
+const FIELD_HEAD: usize = size_of::<Head<AnySbField>>();
 
 /// How a section type is validated and printed: implemented on its family in
 /// Validated, X<Validated> - an arm in every family, which the dispatch by
@@ -342,7 +342,7 @@ fn sb_field_drop_partial(sb: &mut Sb<Unvalidated>, f: usize, len: usize, end: us
     bytes.copy_within(f + len.., f + whole);
     let sb_end = bytes.len();
     bytes[sb_end - dropped..].fill(0);
-    cast_plain_mut::<Head<bch_sb_field>>(&mut bytes[f..]).expect("a section's header")
+    cast_plain_mut::<Head<AnySbField>>(&mut bytes[f..]).expect("a section's header")
         .set_u64s(whole / size_of::<u64>());
     sb.sub_u64s((dropped / size_of::<u64>()) as u32);
 
@@ -350,14 +350,14 @@ fn sb_field_drop_partial(sb: &mut Sb<Unvalidated>, f: usize, len: usize, end: us
 }
 
 /// The section at @off of @sb, as read: its extent checked.
-fn field(sb: &Sb<Unvalidated>, off: usize) -> &bch_sb_field<Unvalidated> {
-    bch_sb_field::<Unvalidated>::from_bytes(&sb.as_bytes()[off..]).expect("a section, its extent checked")
+fn field(sb: &Sb<Unvalidated>, off: usize) -> &AnySbField<Unvalidated> {
+    AnySbField::<Unvalidated>::from_bytes(&sb.as_bytes()[off..]).expect("a section, its extent checked")
 }
 
 /// The section's length, and where its whole entries end.
 fn partial_entry(sb: &Sb<Unvalidated>, off: usize) -> Option<(usize, usize)> {
     let f = field(sb, off);
-    bch_sb_field_by_tag!(f.type_.get(), _A => Some(()), _ => None)?;
+    AnySbField_by_tag!(f.type_.get(), _A => Some(()), _ => None)?;
     let (len, end) = (size_of_val(f), f.entries_end()?);
     let past = &sb.as_bytes()[off + end..off + len];
     (end.next_multiple_of(size_of::<u64>()) < len || past.iter().any(|&b| b != 0)).then_some((len, end))
@@ -368,7 +368,7 @@ fn validate_at(sb: &Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: &mut
     -> Result<(), BchError>
 {
     let ty = field(sb, off).type_.get();
-    let Some(min_len) = bch_sb_field_by_tag!(ty, A => Some(<A<Unvalidated> as ArmRef>::MIN_LEN), _ => None)
+    let Some(min_len) = AnySbField_by_tag!(ty, A => Some(<A<Unvalidated> as ArmRef>::MIN_LEN), _ => None)
         else { return Ok(()) };
 
     let invalid = || Err(Errcode::invalid_sb_field_size.into());
@@ -393,15 +393,15 @@ fn validate_at(sb: &Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: &mut
 // ── The sections, by type ────────────────────────────────────────────────
 
 const FIELD_NR: usize = SbFieldType::NR as usize;
-const _: () = assert!(FIELD_NR <= 64, "bch_sb_buf.dirty: a bit per section type");
+const _: () = assert!(FIELD_NR <= 64, "DiskSb.dirty: a bit per section type");
 
-impl bch_sb_field<Unvalidated> {
+impl AnySbField<Unvalidated> {
     /// Where its whole entries end, from its start, as its type says: None if
     /// it's too short to be one, or of a type this version doesn't know. By
     /// the tag, not typed() - it's what finds a partial entry, which typed()
     /// can't read the arm past.
     fn entries_end(&self) -> Option<usize> {
-        bch_sb_field_by_tag!(self.type_.get(), A => <A<Validated> as SbFieldOps>::entries_end(self.payload()),
+        AnySbField_by_tag!(self.type_.get(), A => <A<Validated> as SbFieldOps>::entries_end(self.payload()),
                              _ => None).map(|end| FIELD_HEAD + end)
     }
 
@@ -410,14 +410,14 @@ impl bch_sb_field<Unvalidated> {
         -> Option<Result<(), BchError>>
     {
         let r = self.typed().ok()?;
-        Some(bch_sb_field_match!(r, f: A => <A<Validated> as SbFieldOps>::validate(sb, f, flags, err)))
+        Some(AnySbField_match!(r, f: A => <A<Validated> as SbFieldOps>::validate(sb, f, flags, err)))
     }
 
     /// Its type's to_text(): nothing, if it's too short to be one, or of a
     /// type this version doesn't know.
     fn to_text(&self, out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>) {
         if let Ok(r) = self.typed() {
-            bch_sb_field_match!(r, f: A => <A<Validated> as SbFieldOps>::to_text(out, fs, sb, f))
+            AnySbField_match!(r, f: A => <A<Validated> as SbFieldOps>::to_text(out, fs, sb, f))
         }
     }
 }
@@ -440,7 +440,7 @@ fn field_validate(sb: &Sb<Unvalidated>, off: usize,
     if ret.is_err() {
         write!(err, "Invalid superblock section {name}: {}", field_err.as_str());
         err.newline();
-        let f = bch_sb_field::<Unvalidated>::from_bytes(&sb.as_bytes()[off..])
+        let f = AnySbField::<Unvalidated>::from_bytes(&sb.as_bytes()[off..])
             .expect("a section, its extent checked");
         field_to_text(err, None, sb, f);
     } else if !field_err.as_str().is_empty() {
@@ -453,7 +453,7 @@ fn field_validate(sb: &Sb<Unvalidated>, off: usize,
 
 /// Section @f as its type's ops print it.
 pub fn field_ops_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>,
-                         f: &bch_sb_field<Unvalidated>) {
+                         f: &AnySbField<Unvalidated>) {
     if out.nr_tabstops() == 0 {
         out.tabstop_push(32);
     }
@@ -463,7 +463,7 @@ pub fn field_ops_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidate
 
 /// Section @f: its type, its size, and what it holds.
 pub fn field_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>,
-                     f: &bch_sb_field<Unvalidated>) {
+                     f: &AnySbField<Unvalidated>) {
     write!(out, "{}", SbFieldType(f.type_.get()));
     write!(out, " (size {}):", f.as_bytes().len());
     out.newline();
@@ -614,7 +614,7 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &Opts, read_offset: u64,
     let b = sb.as_bytes();
     let mut off = size_of::<Head<Sb>>();
     while off < b.len() {
-        let Some(f) = cast_plain::<Head<bch_sb_field>>(&b[off..]) else {
+        let Some(f) = cast_plain::<Head<AnySbField>>(&b[off..]) else {
             write!(out, "Invalid superblock: optional field extends past end of superblock");
             return Err(Errcode::invalid_sb_field_size.into());
         };
@@ -906,7 +906,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
         layout_to_text(&mut out.indent(2), &sb.layout);
     }
 
-    let printed = |f: &&bch_sb_field<Unvalidated>| 1u32.checked_shl(f.type_.get()).is_some_and(|b| fields & b != 0);
+    let printed = |f: &&AnySbField<Unvalidated>| 1u32.checked_shl(f.type_.get()).is_some_and(|b| fields & b != 0);
     for f in sb.start.iter().filter(printed) {
         out.newline();
         field_to_text(out, fs, sb, f);
@@ -999,7 +999,7 @@ impl Fs {
     }
 }
 
-impl bch_sb_buf {
+impl DiskSb {
     pub fn sb(&self) -> &Sb {
         self.data.as_deref().expect("a superblock's buffer: it's read, or made")
     }
@@ -1205,15 +1205,15 @@ impl SbHandle {
 }
 
 impl core::ops::Deref for SbHandle {
-    type Target = bch_sb_buf;
+    type Target = DiskSb;
 
-    fn deref(&self) -> &bch_sb_buf {
+    fn deref(&self) -> &DiskSb {
         &self.io().buf
     }
 }
 
 impl core::ops::DerefMut for SbHandle {
-    fn deref_mut(&mut self) -> &mut bch_sb_buf {
+    fn deref_mut(&mut self) -> &mut DiskSb {
         &mut self.io_mut().buf
     }
 }
@@ -1734,7 +1734,7 @@ impl Drop for SbWrite<'_> {
 /// checked, and the walk ends at one that doesn't fit - which validate
 /// reports.
 pub trait SbState: InPlace + SbReplicas + Sized {
-    fn field_by_type(sb: &Sb<Self>, ty: SbFieldType) -> Option<&bch_sb_field<Self>>;
+    fn field_by_type(sb: &Sb<Self>, ty: SbFieldType) -> Option<&AnySbField<Self>>;
 
     /// Its section of type @F, F's arm in this state: F, its family, is an
     /// arm in both.
@@ -1745,7 +1745,7 @@ pub trait SbState: InPlace + SbReplicas + Sized {
 }
 
 impl SbState for Validated {
-    fn field_by_type(sb: &Sb, ty: SbFieldType) -> Option<&bch_sb_field> {
+    fn field_by_type(sb: &Sb, ty: SbFieldType) -> Option<&AnySbField> {
         field_get_id(sb, ty)
     }
 
@@ -1759,7 +1759,7 @@ impl SbState for Validated {
 }
 
 impl SbState for Unvalidated {
-    fn field_by_type(sb: &Sb<Unvalidated>, ty: SbFieldType) -> Option<&bch_sb_field<Unvalidated>> {
+    fn field_by_type(sb: &Sb<Unvalidated>, ty: SbFieldType) -> Option<&AnySbField<Unvalidated>> {
         sb.start.iter().find(|f| f.type_.get() == ty.0)
     }
 
@@ -1774,7 +1774,7 @@ impl SbState for Unvalidated {
 
 /// The section of type @ty in @sb: the walk trusts the sections' counts, a
 /// validated superblock's.
-fn field_get_id(sb: &Sb, ty: SbFieldType) -> Option<&bch_sb_field<Validated>> {
+fn field_get_id(sb: &Sb, ty: SbFieldType) -> Option<&AnySbField<Validated>> {
     sb.start.iter().find(|f| f.type_.get() == ty.0)
 }
 
@@ -1799,7 +1799,7 @@ fn head_of(buf: &[u8]) -> &Head<Sb> {
     cast_plain(buf).expect("a superblock buffer, holding a header")
 }
 
-impl bch_sb_buf {
+impl DiskSb {
     /// Room for a superblock of @u64s - 0, the minimum - in a buffer a power
     /// of two, at least @min bytes: grown if it's smaller, the superblock kept
     /// and zeroes after.
@@ -1838,7 +1838,7 @@ impl bch_sb_buf {
 
         // a section's u64s count its header
         let old = off.map_or(0, |off| {
-            cast_plain::<Head<bch_sb_field>>(&buf[off..]).expect("a section's head").u64s() * size_of::<u64>()
+            cast_plain::<Head<AnySbField>>(&buf[off..]).expect("a section's head").u64s() * size_of::<u64>()
         });
         let new_end = end + new - old;
         assert!(new_end <= buf.len(), "superblock resized past its buffer ({new_end} > {})", buf.len());
@@ -1847,7 +1847,7 @@ impl bch_sb_buf {
             None if u64s == 0 => None,
             None => {
                 buf[end..new_end].fill(0);
-                let h = cast_plain_mut::<Head<bch_sb_field>>(&mut buf[end..]).expect("a section's head");
+                let h = cast_plain_mut::<Head<AnySbField>>(&mut buf[end..]).expect("a section's head");
                 h.set_u64s(u64s as usize);
                 h.type_ = Le32::new(ty.0);
                 Some(end)
@@ -1859,7 +1859,7 @@ impl bch_sb_buf {
                     if dst > src {
                         buf[src..dst].fill(0);
                     }
-                    cast_plain_mut::<Head<bch_sb_field>>(&mut buf[off..]).expect("a section's head")
+                    cast_plain_mut::<Head<AnySbField>>(&mut buf[off..]).expect("a section's head")
                         .set_u64s(u64s as usize);
                 }
                 (u64s != 0).then_some(off)
@@ -1891,7 +1891,7 @@ impl Drop for FsSb {
 /// filesystem's, whose devices' superblocks are copies of it. They're grown
 /// with it so that a resize fails, -ENOSPC or -ENOMEM, before anything
 /// depends on the section, not the superblock write after.
-pub trait SbResize: core::ops::DerefMut<Target = bch_sb_buf> {
+pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
     /// Room for a superblock of @u64s - 0, the minimum.
     fn sb_realloc(&mut self, u64s: u32) -> Result<(), BchError>;
 
@@ -1972,15 +1972,15 @@ impl Fs {
 }
 
 impl core::ops::Deref for FsSbResize<'_> {
-    type Target = bch_sb_buf;
+    type Target = DiskSb;
 
-    fn deref(&self) -> &bch_sb_buf {
+    fn deref(&self) -> &DiskSb {
         &**self.disk_sb
     }
 }
 
 impl core::ops::DerefMut for FsSbResize<'_> {
-    fn deref_mut(&mut self) -> &mut bch_sb_buf {
+    fn deref_mut(&mut self) -> &mut DiskSb {
         &mut **self.disk_sb
     }
 }
@@ -2032,7 +2032,7 @@ impl Fs {
     }
 
     /// @ca's superblock, under sb_lock: None if it has none, not attached.
-    pub fn dev_sb<'a>(&self, sb: &'a SbLockGuard<'_>, ca: &'a Dev) -> Option<&'a bch_sb_buf> {
+    pub fn dev_sb<'a>(&self, sb: &'a SbLockGuard<'_>, ca: &'a Dev) -> Option<&'a DiskSb> {
         self.dev_sb_check(sb, ca);
         let io = sb.get_of(&ca.disk_sb);
         io.buf.is_allocated().then_some(&io.buf)
@@ -2082,7 +2082,7 @@ impl DevSbMut<'_> {
         self.io.buf.sb_mut().dev_idx = dev_idx;
     }
 
-    /// bch_sb_buf::edit_header(), for the tools: of what's shared, the next
+    /// DiskSb::edit_header(), for the tools: of what's shared, the next
     /// sync() keeps nothing.
     pub fn edit_header<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> Result<R, Printbuf> {
         self.io.buf.edit_header(f)
@@ -2099,15 +2099,15 @@ struct DevSbResize<'a> {
 }
 
 impl core::ops::Deref for DevSbResize<'_> {
-    type Target = bch_sb_buf;
+    type Target = DiskSb;
 
-    fn deref(&self) -> &bch_sb_buf {
+    fn deref(&self) -> &DiskSb {
         &self.io.buf
     }
 }
 
 impl core::ops::DerefMut for DevSbResize<'_> {
-    fn deref_mut(&mut self) -> &mut bch_sb_buf {
+    fn deref_mut(&mut self) -> &mut DiskSb {
         &mut self.io.buf
     }
 }
@@ -2380,7 +2380,7 @@ fn write_prepare(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<(
 
     // each section's from_cpu() - sb_to_fs() made those that make their own
     for t in section_types(sb.sb(), |_| true) {
-        bch_sb_field_by_tag!(t, A => <A<Validated> as SbFieldOps>::from_cpu(fs, sb), _ => Ok(()))?;
+        AnySbField_by_tag!(t, A => <A<Validated> as SbFieldOps>::from_cpu(fs, sb), _ => Ok(()))?;
     }
     // members_v2's, mirrored - as C, failing doesn't stop the write
     let _ = fs.sb_resize(sb).members_cpy_v2_v1();
@@ -2610,14 +2610,14 @@ fn write_super_devs(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>,
 fn sections_to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>, dirty: u64) -> Result<(), BchError> {
     let types = section_types(sb.sb(), |f| dirty & 1u64.checked_shl(f.type_.get()).unwrap_or(0) != 0);
     types.into_iter().fold(Ok(()), |ret, t| {
-        ret.and(bch_sb_field_by_tag!(t, A => <A<Validated> as SbFieldOps>::to_cpu(fs, sb), _ => Ok(())))
+        ret.and(AnySbField_by_tag!(t, A => <A<Validated> as SbFieldOps>::to_cpu(fs, sb), _ => Ok(())))
     })
 }
 
 /// The types this version knows of the sections @sb has that @keep passes -
 /// collected, for the walk borrows the superblock, and each type's ops are
 /// called with it.
-fn section_types(sb: &Sb, keep: impl Fn(&bch_sb_field) -> bool) -> ArrayVec<u32, FIELD_NR> {
+fn section_types(sb: &Sb, keep: impl Fn(&AnySbField) -> bool) -> ArrayVec<u32, FIELD_NR> {
     // validated: one of each type at most
     sb.start.iter().filter(|s| keep(s)).map(|s| s.type_.get()).filter(|&t| (t as usize) < FIELD_NR)
         .take(FIELD_NR).collect()
@@ -2984,7 +2984,7 @@ impl SbBuf<Validated> {
 /// A copy of @sb's superblock, Unvalidated - as a read of it gives it: for
 /// tests, to make one invalid and validate it.
 #[cfg(test)]
-pub(crate) fn sb_copy(sb: &bch_sb_buf) -> DstRoom<Sb<Unvalidated>, Vec<u64>> {
+pub(crate) fn sb_copy(sb: &DiskSb) -> DstRoom<Sb<Unvalidated>, Vec<u64>> {
     let bytes = sb.sb_bytes();
     let mut words = Vec::from_elem(0u64, bytes.len() / size_of::<u64>()).expect("a superblock's copy");
     plain_bytes_mut(&mut words[..]).copy_from_slice(bytes);
@@ -3010,7 +3010,7 @@ mod tests {
     use crate::util::vstructs::UnvalidatedWalk;
     use crate::data_structures::dst_room::DstRoom;
     use crate::errcode::{ret_to_c, Errcode};
-    use crate::format::{bch_sb_field, BchSbFieldRef, Sb, SbFieldClean, SbFieldCrypt, SbFieldExt,
+    use crate::format::{AnySbField, AnySbFieldRef, Sb, SbFieldClean, SbFieldCrypt, SbFieldExt,
         SbFieldType};
     use crate::init::dev::SbHandle;
     use crate::posix::quota_format::SbFieldQuota;
@@ -3024,11 +3024,11 @@ mod tests {
     /// @buf as a superblock field of type @ty, @u64s long - its header written
     /// - as a superblock's walk would give it: as many bytes as it says. Taken
     /// as Validated, as the tests here need, whatever its section holds.
-    fn field(buf: &mut [u64], ty: SbFieldType, u64s: usize) -> &bch_sb_field {
-        let h = cast_plain_mut::<Head<bch_sb_field>>(plain_bytes_mut(&mut *buf)).expect("room for a field's header");
+    fn field(buf: &mut [u64], ty: SbFieldType, u64s: usize) -> &AnySbField {
+        let h = cast_plain_mut::<Head<AnySbField>>(plain_bytes_mut(&mut *buf)).expect("room for a field's header");
         h.set_u64s(u64s);
         h.type_ = Le32::new(ty.0);
-        unsafe { DstRoom::<bch_sb_field, _>::from_storage_unchecked(buf) }.into_mut()
+        unsafe { DstRoom::<AnySbField, _>::from_storage_unchecked(buf) }.into_mut()
     }
 
     /// A superblock field is the section its type says - and one this code
@@ -3041,7 +3041,7 @@ mod tests {
         let f = field(&mut buf, T::journal, 3);
         assert_eq!(f.as_bytes().len(), 24);
         assert_eq!(f.u64s(), 3);
-        assert!(matches!(f.typed(), Ok(BchSbFieldRef::journal(j)) if j.buckets.len() == 2));
+        assert!(matches!(f.typed(), Ok(AnySbFieldRef::journal(j)) if j.buckets.len() == 2));
 
         let f = field(&mut buf, T::from_bits(T::NR), 3);
         assert!(matches!(f.typed(), Err(t) if t == T::from_bits(T::NR)));
@@ -3091,7 +3091,7 @@ mod tests {
         buf[3] = 0x5a;                          // errors_silent[0]
         let f = field(&mut buf, SbFieldType::ext, 11);
 
-        let Ok(BchSbFieldRef::ext(e)) = f.typed() else { panic!("an ext section") };
+        let Ok(AnySbFieldRef::ext(e)) = f.typed() else { panic!("an ext section") };
         assert_eq!(e.errors_silent[0].get(), 0x5a);
         assert_eq!(e.btrees_lost_data().get(), 0);
         assert_eq!(e.btrees_clean().get(), 0);
@@ -3113,7 +3113,7 @@ mod tests {
         buf[3] = 1 | 7 << 32;                   // an entry: u64s 1, type 7
         let f = field(&mut buf, SbFieldType::clean, 6);
 
-        let Ok(BchSbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
+        let Ok(AnySbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
         assert_eq!((clean.journal_seq.get(), clean.as_bytes().len()), (42, 40));
         let es: Vec<_> = clean.start.iter().map(|e| (e.u64s(), e.type_)).collect();
         assert_eq!(es, [(1, 7), (0, 0)]);
@@ -3131,8 +3131,8 @@ mod tests {
         field(&mut buf, SbFieldType::clean, 6);
 
         let b = plain_bytes(&buf[..]);
-        let f = bch_sb_field::<Unvalidated>::from_bytes(b).unwrap();
-        let Ok(BchSbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
+        let f = AnySbField::<Unvalidated>::from_bytes(b).unwrap();
+        let Ok(AnySbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
         let mut es = clean.start.iter();
         assert_eq!(es.by_ref().count(), 1);
         assert!(matches!(es.error(), Some(VStructError::Overrun { want: 48, have: 8, .. })));

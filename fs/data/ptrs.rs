@@ -30,7 +30,7 @@ use crate::data::ec::format::Stripe;
 use crate::data::reflink_format::ReflinkV;
 use crate::data::extents_format::{BtreePtr, BtreePtrV2, Extent, ExtentCrc32, ExtentPtr, CRC32_NONCE_MAX,
     ExtentCrc128, ExtentCrc64, ExtentFlags, ExtentCrc64Bits,
-    ExtentCrc128Bits, bch_extent_entry, extent_entry_type_at};
+    ExtentCrc128Bits, AnyExtentEntry, extent_entry_type_at};
 use crate::init::dev::DevsList;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
@@ -77,22 +77,22 @@ impl EntrySizes {
 
 /// An entry's length, its type's in the table: an error for a type the
 /// filesystem doesn't know - so not its length either - where a walk stops.
-impl<S: InPlace> Measure<bch_extent_entry<S>> for EntrySizes {
+impl<S: InPlace> Measure<AnyExtentEntry<S>> for EntrySizes {
     fn len_in(&self, b: &[u8]) -> Result<usize, VStructError> {
         let ty = extent_entry_type_at(b);
         let known = &self.u64s[..usize::from(self.nr).min(self.u64s.len())];
         match known.get(ty as usize) {
             Some(&u64s) if u64s != 0 => Ok(usize::from(u64s) * size_of::<u64>()),
-            _ => Err(VStructError::UnknownTag { ty: "bch_extent_entry", tag: ty.into() }),
+            _ => Err(VStructError::UnknownTag { ty: "AnyExtentEntry", tag: ty.into() }),
         }
     }
 }
 
-pub trait EntryState: KeyState<Narrow = Self> + InPlace + WalkState<bch_extent_entry<Self>> {}
+pub trait EntryState: KeyState<Narrow = Self> + InPlace + WalkState<AnyExtentEntry<Self>> {}
 
-impl<S: KeyState<Narrow = S> + InPlace + WalkState<bch_extent_entry<S>>> EntryState for S {}
+impl<S: KeyState<Narrow = S> + InPlace + WalkState<AnyExtentEntry<S>>> EntryState for S {}
 
-type EntryList<S> = List<bch_extent_entry<S>, S>;
+type EntryList<S> = List<AnyExtentEntry<S>, S>;
 
 /// A key's extent entries, in its state S: its List - or a stripe's pointers,
 /// which aren't one: nr_blocks of them, or of an Unvalidated stripe those its
@@ -119,7 +119,7 @@ impl<'a, S: EntryState> KeyEntries<'a, S> {
 }
 
 enum Walk<'a, S: EntryState> {
-    List(Entries<'a, bch_extent_entry<S>, S, Exact, EntrySizes>),
+    List(Entries<'a, AnyExtentEntry<S>, S, Exact, EntrySizes>),
     Stripe(core::iter::Enumerate<core::slice::Iter<'a, ExtentPtr>>),
 }
 
@@ -174,7 +174,7 @@ impl KeyEntriesMut<'_, Unvalidated> {
 }
 
 enum WalkMut<'a, S: EntryState> {
-    List(vstructs::EntriesMut<'a, bch_extent_entry<S>, S, Exact, EntrySizes>),
+    List(vstructs::EntriesMut<'a, AnyExtentEntry<S>, S, Exact, EntrySizes>),
     Stripe(core::iter::Enumerate<core::slice::IterMut<'a, ExtentPtr>>),
 }
 
@@ -1019,7 +1019,7 @@ mod tests {
     #[test]
     fn extent_entries_each_as_long_as_its_arm() {
         // crc32, ptr, ptr, crc64, ptr, stripe_ptr, crc128, and a ptr at the
-        // very end - shorter than a bch_extent_entry
+        // very end - shorter than a AnyExtentEntry
         assert_eq!(walk(&ours(), vec![word(1, 5), word(0, 6), word(0, 7), word(2, 8), 0, word(0, 9),
                                       word(4, 10), word(3, 11), 0, 0, word(0, 12)]),
                    [(1, 0), (0, 1), (0, 2), (2, 3), (0, 5), (4, 6), (3, 7), (0, 10)]);
@@ -1041,7 +1041,7 @@ mod tests {
     #[test]
     fn extent_entry_arm_by_type() {
         fn arm(w: &mut [u64]) -> ExtentEntryMut<'_> {
-            <bch_extent_entry<Unvalidated> as ArmRef>::arm_mut(bytes(w)).unwrap().typed_mut()
+            <AnyExtentEntry<Unvalidated> as ArmRef>::arm_mut(bytes(w)).unwrap().typed_mut()
         }
         assert!(matches!(arm(&mut [word(4, 3)]), ExtentEntryMut::stripe_ptr(_)));
         assert!(matches!(arm(&mut [word(3, 0)]), ExtentEntryMut::Unknown { ty: 3, .. }),

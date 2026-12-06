@@ -23,7 +23,7 @@
 //! roots.
 //!
 //! The superblock is extensible, and most of the contents of the superblock are
-//! in variable length, type tagged fields; see struct bch_sb_field.
+//! in variable length, type tagged fields; see struct AnySbField.
 //!
 //! Backup superblocks do not reside in a fixed location; also, superblocks do
 //! not have a fixed size. To locate backup superblocks we have struct
@@ -564,7 +564,7 @@ pub struct BackpointerFlags {
 #[unsized_vstruct(tail = [u64], u64s = u64s, start = 0)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct bch_sb_field {
+pub struct AnySbField {
     u64s: Le32,
     pub type_: Le32,
 }
@@ -722,11 +722,11 @@ crate::display_via_to_text!(Btree);
 /* A superblock field is one of its sections, by its type: */
 tagged_union! {
     in crate::format;
-    #[storage(crate::format::bch_sb_field)]
+    #[storage(crate::format::AnySbField)]
     #[tag(type_: u32)]
     #[tag_enum(SbFieldType: u32, nr)]
     #[size(header)]
-    pub enum bch_sb_field {
+    pub enum AnySbField {
         /// Journal bucket list for this device
         journal(crate::format::SbFieldJournal) = 0,
         /// Member device list (v1)
@@ -1214,7 +1214,7 @@ impl crate::util::projections::TearSafe for SbLayout {}
  *		  superblock is written
  * @features	- enabled incompatible features
  */
-#[unsized_vstruct(u64s = u64s, entries = bch_sb_field)]
+#[unsized_vstruct(u64s = u64s, entries = AnySbField)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Sb {
@@ -1254,7 +1254,7 @@ pub struct Sb {
 
     pub layout: SbLayout,
 
-    pub start: [Head<bch_sb_field>; 0],
+    pub start: [Head<AnySbField>; 0],
     pub _data: [Le64; 0],
 }
 

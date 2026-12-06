@@ -483,7 +483,7 @@ pub(crate) type SbRoom = DstRoom<Sb, SbStorage>;
 /// format builds.
 #[repr(C)]
 #[derive(Default, MaybeZeroable, TypeInfo)]
-pub struct bch_sb_buf {
+pub struct DiskSb {
     pub(crate) data: Option<SbRoom>,
     /// The section types edited since the last write, by bit: set by
     /// field_mut() and resizing, for the filesystem's to_cpu() to read.
@@ -491,24 +491,24 @@ pub struct bch_sb_buf {
 }
 
 /// The filesystem's superblock, c->disk_sb: what its devices' are copied
-/// from. Edited in place through its bch_sb_buf; resized only through
+/// from. Edited in place through its DiskSb; resized only through
 /// Fs::sb_resize(), which grows its devices' with it.
 #[repr(C)]
 #[derive(Default, MaybeZeroable, TypeInfo)]
 pub struct FsSb {
-    buf: bch_sb_buf,
+    buf: DiskSb,
 }
 
 impl core::ops::Deref for FsSb {
-    type Target = bch_sb_buf;
+    type Target = DiskSb;
 
-    fn deref(&self) -> &bch_sb_buf {
+    fn deref(&self) -> &DiskSb {
         &self.buf
     }
 }
 
 impl core::ops::DerefMut for FsSb {
-    fn deref_mut(&mut self) -> &mut bch_sb_buf {
+    fn deref_mut(&mut self) -> &mut DiskSb {
         &mut self.buf
     }
 }
@@ -530,7 +530,7 @@ pub type SbBio = Option<BioBox<Bio>>;
 #[derive(MaybeZeroable, TypeInfo)]
 pub struct SbIo {
     /// Read and validated, or made: never what a read hasn't checked
-    pub buf: bch_sb_buf,
+    pub buf: DiskSb,
     /// Its bio, as big as the buffer, while its device is open: Rust's alone
     pub bio: SbBio,
     /// The last seq written

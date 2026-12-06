@@ -60,7 +60,7 @@ nest! {
         /* Target inode number: */
         #>[repr(C)]
         #>[derive(Plain)]
-        pub target: pub union bch_dirent_target {
+        pub target: pub union DirentTargetRaw {
             pub d_inum: Le64,
             /* DT_SUBVOL */
             #>[repr(C)]

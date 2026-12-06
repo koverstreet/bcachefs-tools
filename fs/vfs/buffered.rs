@@ -18,7 +18,7 @@
  * and an extent's bio has parts of the folios at its ends. Every folio is
  * unlocked exactly once, by its read's last count: the window's, given up as
  * it passes the folio or stops, or an extent's bio's. The folio we stop inside
- * isn't uptodate, and folio_end_read() can't express that. bch_folio.
+ * isn't uptodate, and folio_end_read() can't express that. FolioSectors.
  * partially_uptodate does.
  */
 

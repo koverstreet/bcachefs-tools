@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A page cache folio's bcachefs state - bch_folio, vfs/pagecache.c's; the
+//! A page cache folio's bcachefs state - FolioSectors, vfs/pagecache.c's; the
 //! folios, the page cache and its operations are os::folio's, typed by
 //! InodeInfo, whose address space operations they have.
 //!
@@ -9,7 +9,7 @@
 //! lock, lock_state()'s.
 
 use super::inode::InodeInfo;
-use crate::vfs::pagecache::{bch_folio, FolioSector, FolioState};
+use crate::vfs::pagecache::{FolioSectors, FolioSector, FolioState};
 use crate::errcode::BchError;
 use crate::util::errno::Errno;
 use crate::locking::{Exclusive, Held};
@@ -39,11 +39,11 @@ impl FolioLocked {
 impl Folio {
     /// Panics if it has no bcachefs state.
     pub fn partially_uptodate(&self) -> u16 {
-        self.private().expect("a folio's bch_folio").partially_uptodate.load(Relaxed)
+        self.private().expect("a folio's FolioSectors").partially_uptodate.load(Relaxed)
     }
 
     pub fn set_partially_uptodate(&self, sectors: u16) {
-        self.private().expect("a folio's bch_folio").partially_uptodate.store(sectors, Relaxed)
+        self.private().expect("a folio's FolioSectors").partially_uptodate.store(sectors, Relaxed)
     }
 
     /// Its bcachefs state, locked, if it has any.
@@ -54,12 +54,12 @@ impl Folio {
     /// Its bcachefs state, locked: its caller made it first. Panics if it
     /// has none.
     pub fn lock_state(&self) -> FolioStateGuard<'_> {
-        self.lock_state_if_any().expect("a folio's bch_folio")
+        self.lock_state_if_any().expect("a folio's FolioSectors")
     }
 }
 
 /// A folio's bcachefs state, its lock held.
-pub struct FolioStateGuard<'a>(Held<'a, bch_folio, Exclusive>);
+pub struct FolioStateGuard<'a>(Held<'a, FolioSectors, Exclusive>);
 
 impl Deref for FolioStateGuard<'_> {
     type Target = FolioState;
@@ -97,7 +97,7 @@ pub type ReadPart = folio::HoldRef<InodeInfo, FolioGuard<'static>>;
 impl ReadPart {
     /// The window handed out all of it, from read_from on.
     pub fn covered(&self) {
-        self.private().expect("a folio read with no bch_folio").read_covered.store(true, Relaxed);
+        self.private().expect("a folio read with no FolioSectors").read_covered.store(true, Relaxed);
     }
 }
 
@@ -105,7 +105,7 @@ impl ReadPart {
 impl Folio {
     /// An extent's read of part of it failed: its read ends not uptodate.
     pub fn read_failed(&self) {
-        self.private().expect("a folio read with no bch_folio").read_failed.store(true, Relaxed);
+        self.private().expect("a folio read with no FolioSectors").read_failed.store(true, Relaxed);
     }
 }
 

@@ -12,7 +12,7 @@ use crate::data_structures::bitmap::LeBitmap;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, MetadataVersion, Sb, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
-use crate::init::{dev::bch_sb_buf, passes::{self, RecoveryPass}};
+use crate::init::{dev::DiskSb, passes::{self, RecoveryPass}};
 use crate::sb::downgrade_format::{SbFieldDowngrade, SbFieldDowngradeEntry};
 use crate::sb::errors::{prt_error_ids, SbErrorId};
 use crate::sb::io::{SbFieldOps, SbResize};
@@ -235,13 +235,13 @@ const DOWNGRADE_STRIPES: &[UpDown] = table! {
 // ── Applying them ────────────────────────────────────────────────────────────
 
 /// Every superblock has one from mount on.
-pub(crate) fn ext(sb: &mut bch_sb_buf) -> &mut SbFieldExt<Validated> {
+pub(crate) fn ext(sb: &mut DiskSb) -> &mut SbFieldExt<Validated> {
     sb.field_mut::<SbFieldExt>().expect("an ext section")
 }
 
 /// Upgrading from @old to @new: what each version past @old, up to @new,
 /// needs, into the ext section's recovery_passes_required and errors_silent.
-fn set_upgrade(sb: &mut bch_sb_buf, table: &[UpDown], old: MetadataVersion, new: MetadataVersion) {
+fn set_upgrade(sb: &mut DiskSb, table: &[UpDown], old: MetadataVersion, new: MetadataVersion) {
     let ext = ext(sb);
     for i in table.iter().filter(|i| old < i.version && i.version <= new) {
         let fsck = if i.all_fsck { passes::fsck_passes() } else { 0 };
@@ -254,12 +254,12 @@ fn set_upgrade(sb: &mut bch_sb_buf, table: &[UpDown], old: MetadataVersion, new:
 }
 
 /// set_upgrade(), by the table for upgrades.
-pub(crate) fn sb_set_upgrade(sb: &mut bch_sb_buf, old: MetadataVersion, new: MetadataVersion) {
+pub(crate) fn sb_set_upgrade(sb: &mut DiskSb, old: MetadataVersion, new: MetadataVersion) {
     set_upgrade(sb, UPGRADE, old, new)
 }
 
 /// set_upgrade(), by the table for allowing incompatible features.
-pub(crate) fn set_upgrade_incompat(sb: &mut bch_sb_buf, old: MetadataVersion, new: MetadataVersion) {
+pub(crate) fn set_upgrade_incompat(sb: &mut DiskSb, old: MetadataVersion, new: MetadataVersion) {
     set_upgrade(sb, UPGRADE_INCOMPAT, old, new)
 }
 

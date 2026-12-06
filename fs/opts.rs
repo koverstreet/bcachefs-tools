@@ -31,7 +31,7 @@
 use crate::fs::{Dev, Fs};
 use crate::c;
 use crate::alloc::accounting_format::DataTypes_bits;
-use crate::init::{dev::bch_sb_buf, passes_format::RecoveryPass};
+use crate::init::{dev::DiskSb, passes_format::RecoveryPass};
 use crate::posix::dirent_format::{DT_MAX, DT_SUBVOL};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
@@ -783,7 +783,7 @@ pub trait SbOpt: Sync {
     fn get(&self, sb: &Sb<Unvalidated>, dev: u32) -> Option<u64>;
     /// Whether it changed: None if the struct it's on isn't there, Err if @v
     /// doesn't fit in the field.
-    fn set(&self, sb: &mut bch_sb_buf, dev: u32, v: u64) -> Result<Option<bool>, BchError>;
+    fn set(&self, sb: &mut DiskSb, dev: u32, v: u64) -> Result<Option<bool>, BchError>;
 }
 
 /// What an option's superblock field is on, found in a superblock: the
@@ -796,7 +796,7 @@ pub trait OptHost: 'static {
     type Host;
     const MEMBER: bool;
     fn with<R>(sb: &Sb<Unvalidated>, dev: u32, f: impl FnOnce(&Self::Host) -> R) -> Option<R>;
-    fn with_mut<R>(sb: &mut bch_sb_buf, dev: u32, f: impl FnOnce(&mut Self::Host) -> R) -> Option<R>;
+    fn with_mut<R>(sb: &mut DiskSb, dev: u32, f: impl FnOnce(&mut Self::Host) -> R) -> Option<R>;
 }
 
 impl OptHost for SbHead {
@@ -807,7 +807,7 @@ impl OptHost for SbHead {
         Some(f(sb))
     }
 
-    fn with_mut<R>(sb: &mut bch_sb_buf, _: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    fn with_mut<R>(sb: &mut DiskSb, _: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         Some(f(sb.sb_mut()))
     }
 }
@@ -828,7 +828,7 @@ impl OptHost for SbFieldExt {
         Some(f(&ext))
     }
 
-    fn with_mut<R>(sb: &mut bch_sb_buf, _: u32, f: impl FnOnce(&mut Self::Host) -> R) -> Option<R> {
+    fn with_mut<R>(sb: &mut DiskSb, _: u32, f: impl FnOnce(&mut Self::Host) -> R) -> Option<R> {
         sb.field_mut::<Self>().and_then(|e| e.whole_mut()).map(|e| f(&mut e.repr))
     }
 }
@@ -842,7 +842,7 @@ impl OptHost for Member {
         members::sb_member(sb, dev).filter(|m| m.alive()).map(|m| f(&m))
     }
 
-    fn with_mut<R>(sb: &mut bch_sb_buf, dev: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    fn with_mut<R>(sb: &mut DiskSb, dev: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         members::sb_member(sb.sb(), dev).filter(|m| m.alive())?;
         sb.member_mut(dev).map(f)
     }
@@ -864,7 +864,7 @@ impl<T: OptHost + ?Sized> SbOpt for Field<T> {
         T::with(sb, dev, |t| (self.get)(t))
     }
 
-    fn set(&self, sb: &mut bch_sb_buf, dev: u32, v: u64) -> Result<Option<bool>, BchError> {
+    fn set(&self, sb: &mut DiskSb, dev: u32, v: u64) -> Result<Option<bool>, BchError> {
         T::with_mut(sb, dev, |t| {
             let changed = v != (self.get)(t);
             (self.set)(t, v)
@@ -1396,7 +1396,7 @@ pub fn fs_opts(sb: &Sb<Unvalidated>, opts: &Opts, out: &mut Printbuf) -> Result<
 /// Set @opt in @sb, to @v - for a device option in member @dev's - @val its
 /// string for a member string option: whether it changed. Err if @v doesn't
 /// fit in its field: options with no max have only the field's.
-pub fn opt_set_sb(sb: &mut bch_sb_buf, dev: Option<u32>, opt: &Opt, v: u64, val: Option<&[u8]>)
+pub fn opt_set_sb(sb: &mut DiskSb, dev: Option<u32>, opt: &Opt, v: u64, val: Option<&[u8]>)
     -> Result<bool, BchError>
 {
     let v = opt.to_sb_field(v);

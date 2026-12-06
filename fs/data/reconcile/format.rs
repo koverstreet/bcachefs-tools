@@ -70,7 +70,7 @@ pub struct ExtentRebalanceV1 {
     erasure_code:                      u1,
     data_checksum:                     u4,
     data_replicas:                     u4,
-    background_compression:            u8, /* enum bch_compression_opt */
+    background_compression:            u8, /* a CompressionOptValue */
     background_target:                 u16,
 }
 
@@ -94,7 +94,7 @@ pub struct ExtentReconcile {
     data_replicas:                     u3,
     data_checksum:                     u4,
     erasure_code:                      u1,
-    background_compression:            u8, /* enum bch_compression_opt */
+    background_compression:            u8, /* a CompressionOptValue */
     background_target:                 u10,
     promote_target:                    u10,
 }

@@ -57,7 +57,7 @@ impl SbFieldOps for Section {
 mod tests {
     use super::*;
     use crate::btree::btree_id_str;
-    use crate::format::{bch_sb_field, SbFieldType};
+    use crate::format::{AnySbField, SbFieldType};
     use crate::sb::io::field_ops_to_text;
     use crate::types::Le32;
     use crate::util::vstructs::{cast_plain_mut, plain_bytes_mut, Head};
@@ -72,10 +72,10 @@ mod tests {
         let sb = Sb::<Unvalidated>::from_bytes(sb_bytes).unwrap();
 
         let b = plain_bytes_mut(buf);
-        let f = cast_plain_mut::<Head<bch_sb_field>>(b).unwrap();
+        let f = cast_plain_mut::<Head<AnySbField>>(b).unwrap();
         f.set_u64s(u64s);
         f.type_ = Le32::new(SbFieldType::ext.0);
-        let f = bch_sb_field::<Unvalidated>::from_bytes(b).unwrap();
+        let f = AnySbField::<Unvalidated>::from_bytes(b).unwrap();
 
         let mut out = Printbuf::new();
         field_ops_to_text(&mut out, None, sb, f);

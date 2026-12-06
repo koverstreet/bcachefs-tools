@@ -62,12 +62,12 @@ use cstruct_macros::bitfield;
 /// A compression option's value: a type, and a level - 0 for the type's
 /// default.
 #[bitfield(u8)]
-pub struct bch_compression_opt {
+pub struct CompressionOptValue {
     type_: u4,
     level: u4,
 }
 
-impl bch_compression_opt {
+impl CompressionOptValue {
     /// The compression type opt type @t writes, if it's one.
     pub fn type_of(t: u8) -> Option<CompressionType> {
         macro_rules! map {
@@ -477,9 +477,9 @@ fn compress<'a>(fs: &Fs, dst: Out<'a>, src: &[u8], src_len: &mut usize,
         return (CompressionType::incompressible, None);
     }
 
-    let bits = bch_compression_opt::from_bits(compression_opt);
+    let bits = CompressionOptValue::from_bits(compression_opt);
     let (t, level) = (bits.type_() as usize, bits.level() as u32);
-    let Some(compression_type) = bch_compression_opt::type_of(t as u8) else {
+    let Some(compression_type) = CompressionOptValue::type_of(t as u8) else {
         panic!("compressing with opt {compression_opt:#x}");
     };
 
@@ -613,7 +613,7 @@ pub(crate) fn bio_compress(fs: &Fs, dst: BioRange<'_>, dst_len: &mut usize,
 // ── Setup ────────────────────────────────────────────────────────────────
 
 pub(crate) fn check_set_has_compressed_data(fs: &Fs, compression_opt: u8) -> Result<(), BchError> {
-    let t = bch_compression_opt::from_bits(compression_opt).type_() as usize;
+    let t = CompressionOptValue::from_bits(compression_opt).type_() as usize;
     assert!(t < OPT_NR, "compression opt {compression_opt:#x}");
     if t == 0 {
         return Ok(());
@@ -665,7 +665,7 @@ fn init_features(fs: &Fs, sb: &SbLockGuard<'_>, features: SbFeatures) -> Result<
 }
 
 pub fn compress_init(fs: &Fs) -> Result<(), BchError> {
-    let opt = |v: u8| opt_feature(bch_compression_opt::from_bits(v).type_().into());
+    let opt = |v: u8| opt_feature(CompressionOptValue::from_bits(v).type_().into());
     let f = fs.sb.features.get() | opt(fs.opts().compression.get()) | opt(fs.opts().background_compression.get());
     init_features(fs, &fs.sb_lock(), f)
 }
@@ -712,11 +712,11 @@ fn opt_parse(val: Option<&[u8]>, err: Option<&mut Printbuf>) -> Result<u64, BchE
             }
         };
     }
-    Ok(bch_compression_opt::new().with_type_(t as u8).with_level(level as u8).into_bits().into())
+    Ok(CompressionOptValue::new().with_type_(t as u8).with_level(level as u8).into_bits().into())
 }
 
 pub fn opt_to_text(out: &mut Printbuf, v: u64) {
-    let bits = bch_compression_opt::from_bits(v as u8);
+    let bits = CompressionOptValue::from_bits(v as u8);
     opts(bits.type_().into()).to_text(out);
     if bits.level() != 0 {
         write!(out, ":{}", bits.level());
@@ -724,7 +724,7 @@ pub fn opt_to_text(out: &mut Printbuf, v: u64) {
 }
 
 fn opt_validate(v: u64, err: Option<&mut Printbuf>) -> Result<(), BchError> {
-    if !bch_compression_opt::valid(v as u8) {
+    if !CompressionOptValue::valid(v as u8) {
         if let Some(err) = err {
             write!(err, "invalid compression opt {v}");
         }

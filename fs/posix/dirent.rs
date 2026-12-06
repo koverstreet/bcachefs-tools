@@ -32,7 +32,7 @@ use crate::btree::iter::{
 };
 use crate::c;
 use crate::posix::{dirent_format, inode};
-use crate::posix::dirent_format::{DIRENT_NAME_MAX, DT_SUBVOL, DirentSubvol, bch_dirent_target};
+use crate::posix::dirent_format::{DIRENT_NAME_MAX, DT_SUBVOL, DirentSubvol, DirentTargetRaw};
 use crate::posix::inode::InodeUnpacked;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{Errcode, BchError};
@@ -568,7 +568,7 @@ pub fn readdir(
 #[derive(Clone, Copy)]
 struct OldDirent {
     d_type:   u8,
-    target:   bch_dirent_target,
+    target:   DirentTargetRaw,
     snapshot: u32,
 }
 

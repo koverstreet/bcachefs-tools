@@ -121,7 +121,7 @@ use cstruct_macros::{args_stored_once, bch_enum, in_place, MaybeZeroable, Init, 
 use crate::format::{Bpos, Btree, Bversion, DataType, MetadataVersion, Nonce, CsumType};
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded, ReadFlags};
 use crate::data::ptrs::IoFailures;
-use crate::data::extents_format::{bch_extent_flags, ExtentPtr, ExtentCrc128, ExtentFlags};
+use crate::data::extents_format::{ExtentFlagsEntry, ExtentPtr, ExtentCrc128, ExtentFlags};
 use crate::data::reflink_format::ReflinkP;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MemberErrorType;
@@ -1202,7 +1202,7 @@ fn maybe_poison_extent(t: &TransAttempt<'_, '_>, read: &Rbio, e: Extent<'_>, fla
 
     fs.request_incompat_feature(MetadataVersion::extent_flags)?;
     let mut new = t.bkey_reassemble_room(k, usize::from(k.k.u64s) * size_of::<u64>() +
-                                             size_of::<bch_extent_flags>())?;
+                                             size_of::<ExtentFlagsEntry>())?;
     new.reborrow().arm::<PtrsMut>().expect("poisoning an extent whose entries can't be edited")
         .extent_flags_set(fs, extent_flags | ExtentFlags::poisoned).expect("room for an extent flags entry: made for it");
     let poisoned = read.is_update().then(|| {

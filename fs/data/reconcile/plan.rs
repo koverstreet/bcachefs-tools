@@ -57,7 +57,7 @@ use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::c;
-use crate::data::compress::bch_compression_opt;
+use crate::data::compress::CompressionOptValue;
 use crate::data::extents::BkeyDurability;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, BtreePtrV2};
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileWorkId};
@@ -140,11 +140,11 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
     if u32::from(rb.data_checksum()) >= CsumOpt::NR {
         rb.set_data_checksum(opts.data_checksum);
     }
-    if !bch_compression_opt::valid(rb.background_compression()) {
+    if !CompressionOptValue::valid(rb.background_compression()) {
         rb.set_background_compression(opts.background_compression);
     }
     let csum_type = fs.data_checksum_type_rb(&rb);
-    let compression_type = bch_compression_opt::to_type(rb.background_compression(), fs);
+    let compression_type = CompressionOptValue::to_type(rb.background_compression(), fs);
 
     // Before the parking below, which doesn't need them: they're only read
     let (kill, kill_ec) = brand(kp, |kb| -> Result<_, BchError> {

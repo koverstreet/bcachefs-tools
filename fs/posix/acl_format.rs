@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! POSIX ACLs on disk: an xattr of type POSIX_ACL_ACCESS or _DEFAULT, with an
-//! empty name, its value a AclHeader and then the entries - each as long
-//! as its tag says, a AclEntryShort or, for ACL_USER and ACL_GROUP,
-//! which carry an id, a bch_acl_entry.
+//! empty name, its value an AclHeader and then the entries - each as long
+//! as its tag says, an AclEntryShort or, for ACL_USER and ACL_GROUP,
+//! which carry an id, an AclEntryLong.
 
 #![allow(non_camel_case_types)]
 
@@ -14,7 +14,7 @@ pub const ACL_VERSION: u32 = 0x0001;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct bch_acl_entry {
+pub struct AclEntryLong {
     pub e_tag: Le16,
     pub e_perm: Le16,
     pub e_id: Le32,
@@ -41,9 +41,9 @@ tagged_union! {
     #[size(arm)]
     pub enum acl_entry {
         user_obj(crate::posix::acl_format::AclEntryShort)  = 0x01,
-        user(crate::posix::acl_format::bch_acl_entry)            = 0x02,
+        user(crate::posix::acl_format::AclEntryLong)       = 0x02,
         group_obj(crate::posix::acl_format::AclEntryShort) = 0x04,
-        group(crate::posix::acl_format::bch_acl_entry)           = 0x08,
+        group(crate::posix::acl_format::AclEntryLong)      = 0x08,
         mask(crate::posix::acl_format::AclEntryShort)      = 0x10,
         other(crate::posix::acl_format::AclEntryShort)     = 0x20,
     }

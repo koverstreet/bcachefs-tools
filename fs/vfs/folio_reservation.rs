@@ -2,7 +2,7 @@
 
 //! Reserving for writing folios back, and dirtying them: a folio's sectors
 //! each hold the disk reservation for the copies writeback will write, at
-//! the count its bch_folio's replicas_reserved_at says, and a write's
+//! the count its FolioSectors's replicas_reserved_at says, and a write's
 //! FolioReservation the disk space and quota it hands them as it dirties
 //! them.
 

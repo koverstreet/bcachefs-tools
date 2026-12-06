@@ -110,7 +110,7 @@ nest! {
 pub const WRITEPAGE_BUF_BYTES: usize =
     ((crate::os::kernel::PAGE_SIZE >> 9) << crate::c::MAX_PAGECACHE_ORDER) * core::mem::size_of::<FolioSector>();
 
-/// A folio's sector state, under its bch_folio's lock: written by writeback
+/// A folio's sector state, under its FolioSectors' lock: written by writeback
 /// completion with the folio unlocked, so the folio lock doesn't cover it.
 /// The head of its sectors, a sector of the folio each.
 #[repr(C)]
@@ -129,7 +129,7 @@ pub struct FolioState {
 
 /// A folio's bcachefs state: what's published, its holds and its read's,
 /// then its sectors', under the lock - as long as the folio, a sector each.
-pub type bch_folio = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>, FolioShared>;
+pub type FolioSectors = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>, FolioShared>;
 
 /// What of a folio's state is read and written with its lock not held.
 #[repr(C)]
@@ -269,7 +269,7 @@ impl FolioSector {
     }
 }
 
-impl FolioPrivate for bch_folio {
+impl FolioPrivate for FolioSectors {
     fn alloc(size: usize) -> Option<ThinBox<Self>> {
         let shared = FolioShared {
             writeback:          SharedHold::new(),
@@ -279,7 +279,7 @@ impl FolioPrivate for bch_folio {
             partially_uptodate: AtomicU16::new(0),
         };
         let state = init!(FolioState { state_uptodate: false, replicas_reserved_at: 0, reserved_degraded: false }? AllocError);
-        ThinBox::pin_init(size >> 9, new_lock!(<- DstArray::new(state), shared, "bch_folio.state")).ok()
+        ThinBox::pin_init(size >> 9, new_lock!(<- DstArray::new(state), shared, "FolioSectors.state")).ok()
     }
 
     /// Uptodate if the window covered it and no extent's read of it failed.
@@ -356,7 +356,7 @@ impl InodeInfo {
     }
 
     /*
-     * Initialize bch_folio state (allocated/unallocated, nr_replicas) from the
+     * Initialize FolioSectors state (allocated/unallocated, nr_replicas) from the
      * extents btree:
      */
     pub fn read_folio_state<F: Borrow<FolioLocked>>(&self, folios: &[F]) -> Result<(), BchError> {
@@ -565,7 +565,7 @@ impl FsMapping for InodeInfo {
 impl AddressSpaceOps for InodeInfo {
     type Error = BchError;
     type FsData = WriteBegun;
-    type Private = bch_folio;
+    type Private = FolioSectors;
 
     fn read_folio(_file: *mut c::file, folio: FolioGuard<'_>) -> Result<(), BchError> {
         let mapping = folio.mapping().expect("a folio to read, in its mapping");

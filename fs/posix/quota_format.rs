@@ -26,7 +26,7 @@ pub enum QuotaCounter {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct bch_quota_counter {
+pub struct QuotaLimits {
     pub hardlimit: Le64,
     pub softlimit: Le64,
 }
@@ -37,7 +37,7 @@ pub struct bch_quota_counter {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Quota {
     pub v: Val,
-    pub c: [bch_quota_counter; QuotaCounter::NR as usize],
+    pub c: [QuotaLimits; QuotaCounter::NR as usize],
 }
 
 /* BCH_SB_FIELD_quota: */

@@ -2,7 +2,7 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::data::extents_format::{bch_extent_entry, InlineDataCsum};
+use crate::data::extents_format::{AnyExtentEntry, InlineDataCsum};
 use crate::format::Val;
 use crate::types::{Le32, Le64};
 use cstruct_macros::{bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, sized_val};
@@ -37,7 +37,7 @@ pub struct ReflinkPIdxFlags {
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, IndirectVal, IndirectValMut,
                            ExtentVal, AllocationVal, DataVal)]
-#[whole(tail = start: [u64], bkey, entries = bch_extent_entry)]
+#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct ReflinkV {

@@ -6,7 +6,7 @@
 mod vstructs {
     use crate::util::vstructs::*;
     use crate::format::{JsetEntryRef, JsetEntryType, SbFieldType};
-    use crate::format::{Sb, bch_sb_field, SbFieldClean, BtreeNodeEntry, Jset, JsetEntry};
+    use crate::format::{Sb, AnySbField, SbFieldClean, BtreeNodeEntry, Jset, JsetEntry};
     use crate::types::{Le32, Le64};
     use crate::util::projections::{View, ViewMut};
     use cstruct_macros::{Plain, View};
@@ -90,10 +90,10 @@ mod vstructs {
         put(&mut buf, 0, &entry(3));
         assert_eq!(JsetEntry::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().bytes(), 8 + 24);
 
-        let mut f = Head::<bch_sb_field>::default();
+        let mut f = Head::<AnySbField>::default();
         f.set_u64s(3);
         put(&mut buf, 0, &f);
-        assert_eq!(bch_sb_field::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().bytes(), 24);
+        assert_eq!(AnySbField::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().bytes(), 24);
 
         let mut b = ::pin_init::zeroed::<Head<BtreeNodeEntry>>();
         b.keys.set_u64s(3);
@@ -108,7 +108,7 @@ mod vstructs {
         let mut sb = ::pin_init::zeroed::<Head<Sb>>();
         sb.set_u64s(1);
         put(&mut buf, 0, &sb);
-        let mut f = Head::<bch_sb_field>::default();
+        let mut f = Head::<AnySbField>::default();
         f.set_u64s(field_u64s);
         put(&mut buf, hdr, &f);
         buf
@@ -154,15 +154,15 @@ mod vstructs {
     /// ones, each as long as it says.
     #[test]
     fn entries_start_at_start() {
-        let (hdr, start) = (size_of::<Head<bch_sb_field>>(), size_of::<SbFieldClean>());
+        let (hdr, start) = (size_of::<Head<AnySbField>>(), size_of::<SbFieldClean>());
         let mut buf = vec![0u64; (hdr + start) / 8 + 2];
-        let mut f = Head::<bch_sb_field>::default();
+        let mut f = Head::<AnySbField>::default();
         f.set_u64s(buf.len());
         f.type_ = Le32::new(SbFieldType::clean.0);
         put(&mut buf, 0, &f);
         put(&mut buf, hdr + start, &entry(1));
         // SAFETY: valid, as built
-        let f = unsafe { bch_sb_field::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
+        let f = unsafe { AnySbField::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
         let clean = f.arm::<SbFieldClean<Validated>>().expect("a clean section");
         assert_eq!(clean.as_bytes().len(), buf.len() * 8 - hdr);
         let es: Vec<_> = clean.start.iter().collect();

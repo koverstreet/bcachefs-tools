@@ -91,7 +91,7 @@ impl SbFieldOps for SbFieldExtentTypeU64s<Validated> {
 mod tests {
     use super::*;
     use crate::format::SbFieldType;
-    use crate::format::bch_sb_field;
+    use crate::format::AnySbField;
     use crate::types::Le32;
     use crate::util::vstructs::{cast_plain_mut, plain_bytes_mut, Head};
 
@@ -99,11 +99,11 @@ mod tests {
     fn section<'a>(buf: &'a mut [u64], sizes: &[u8]) -> &'a SbFieldExtentTypeU64s<Unvalidated> {
         let u64s = buf.len();
         let b = plain_bytes_mut(buf);
-        let f = cast_plain_mut::<Head<bch_sb_field>>(b).unwrap();
+        let f = cast_plain_mut::<Head<AnySbField>>(b).unwrap();
         f.set_u64s(u64s);
         f.type_ = Le32::new(SbFieldType::extent_type_u64s.0);
-        b[size_of::<Head<bch_sb_field>>()..][..sizes.len()].copy_from_slice(sizes);
-        bch_sb_field::<Unvalidated>::from_bytes(b).unwrap().arm().unwrap()
+        b[size_of::<Head<AnySbField>>()..][..sizes.len()].copy_from_slice(sizes);
+        AnySbField::<Unvalidated>::from_bytes(b).unwrap().arm().unwrap()
     }
 
     /// An older version's section has fewer types, a newer one's more: ours
