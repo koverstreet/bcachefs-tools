@@ -164,18 +164,16 @@ impl GroupEntry for DiskGroup {
 /// "invalid label N" if the walk up hits a missing or deleted group (N), or
 /// nests too deep.
 fn disk_path_to_text_in<G: GroupEntry>(out: &mut Printbuf, groups: &[G], mut v: u32) {
-    let mut path = [0u16; DISK_PATH_MAX];
-    let mut nr = 0;
+    let mut path = ArrayVec::<u16, DISK_PATH_MAX>::new();
 
     loop {
         let e = groups.get(v as usize).filter(|e| !e.deleted());
-        let Some(e) = e.filter(|_| nr < path.len()) else {
+        let Some(e) = e.filter(|_| !path.is_full()) else {
             write!(out, "invalid label {v}");
             return;
         };
 
-        path[nr] = v as u16;
-        nr += 1;
+        path.push(v as u16);
 
         if e.parent() == 0 {
             break;
@@ -183,12 +181,7 @@ fn disk_path_to_text_in<G: GroupEntry>(out: &mut Printbuf, groups: &[G], mut v: 
         v = e.parent() - 1;
     }
 
-    for (i, &g) in path[..nr].iter().rev().enumerate() {
-        out.write_bytes(groups[g as usize].label());
-        if i + 1 < nr {
-            write!(out, ".");
-        }
-    }
+    out.join(".", path.iter().rev(), |out, &g| out.write_bytes(groups[g as usize].label()));
 }
 
 fn sb_groups<S: SbState>(sb: &Sb<S>) -> &[DiskGroupEntry] {
