@@ -372,6 +372,9 @@ async fn create_taken(fs: &Fs, w: &mut Working, at: Resume<'_>) -> Result<(), Bc
         return fs.throw(Errcode::ec_block_write);
     }
 
+    // Nothing past here reads it, and updating every extent can take a while
+    *parity = None;
+
     let new = new_stripe.stripe();
     let old_idx = reuse.as_ref().map_or(0, |r| r.stripe.idx());
     let new_idx = new_stripe.idx();
