@@ -8,7 +8,7 @@ use crate::os::kernel::{jiffies, HZ, NSEC_PER_SEC};
 use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_void};
 use crate::util::ffi::{c_long, c_ulong};
-use core::ptr::null_mut;
+use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{fence, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 use rustix::thread::futex;
 use std::time::{Duration, Instant};
@@ -148,6 +148,32 @@ pub unsafe fn put_task_struct(t: *mut task_struct) {
     if unsafe { (*t).usage.fetch_sub(1, Release) } == 1 {
         fence(Acquire);
         unsafe { __put_task_struct(t) }
+    }
+}
+
+/// A ref on a thread's task_struct: to look at it - its backtrace - from
+/// another thread, after it's exited too.
+pub struct ThreadRef(pub(super) NonNull<task_struct>);
+
+unsafe impl Send for ThreadRef {}
+unsafe impl Sync for ThreadRef {}
+
+impl ThreadRef {
+    pub fn as_ptr(&self) -> *mut task_struct {
+        self.0.as_ptr()
+    }
+}
+
+impl Clone for ThreadRef {
+    fn clone(&self) -> Self {
+        unsafe { get_task_struct(self.0.as_ptr()) };
+        Self(self.0)
+    }
+}
+
+impl Drop for ThreadRef {
+    fn drop(&mut self) {
+        unsafe { put_task_struct(self.0.as_ptr()) };
     }
 }
 

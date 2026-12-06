@@ -13,7 +13,7 @@
 //! function, then exit, which kthread_stop() joins.
 
 use super::sched::{get_current, get_task_struct, linux_thread_exit, linux_thread_init, put_task_struct, schedule,
-                   task_struct, wake_up_process, PF_KTHREAD, TASK_UNINTERRUPTIBLE};
+                   task_struct, wake_up_process, ThreadRef, PF_KTHREAD, TASK_UNINTERRUPTIBLE};
 use crate::util::alloc::AllocError;
 use crate::util::errno::Errno;
 use crate::util::Printbuf;
@@ -36,34 +36,8 @@ unsafe extern "C" fn run_raw<F: FnOnce()>(data: *mut c_void) -> c_int {
     0
 }
 
-/// A ref on a kthread's task_struct: to look at it - its backtrace - from
-/// another thread, after it's exited too.
-pub struct KthreadTask(NonNull<task_struct>);
-
-unsafe impl Send for KthreadTask {}
-unsafe impl Sync for KthreadTask {}
-
-impl KthreadTask {
-    pub fn as_ptr(&self) -> *mut task_struct {
-        self.0.as_ptr()
-    }
-}
-
-impl Clone for KthreadTask {
-    fn clone(&self) -> Self {
-        unsafe { get_task_struct(self.0.as_ptr()) };
-        Self(self.0)
-    }
-}
-
-impl Drop for KthreadTask {
-    fn drop(&mut self) {
-        unsafe { put_task_struct(self.0.as_ptr()) };
-    }
-}
-
 /// A kthread, by a ref on its task_struct.
-pub struct KthreadRef(KthreadTask);
+pub struct KthreadRef(ThreadRef);
 
 impl KthreadRef {
     /// Created stopped, to run @f once it's woken - or once it's stopped, if
@@ -91,7 +65,7 @@ impl KthreadRef {
         }?;
         // so it can be stopped after it's exited
         unsafe { get_task_struct(task.as_ptr()) };
-        Ok(Self(KthreadTask(task)))
+        Ok(Self(ThreadRef(task)))
     }
 
     /// Start it, or wake it from a sleep: wake_up_process().

@@ -11,6 +11,7 @@
 //! Over the kernel's API, through shim.c's wrappers of its macros.
 
 use crate::c;
+use super::sched::ThreadRef;
 use crate::util::errno::{errptr_to_result, Errno};
 use crate::util::Printbuf;
 use core::ffi::{c_int, c_void};
@@ -29,34 +30,8 @@ unsafe extern "C" fn run_raw<F: FnOnce()>(data: *mut c_void) -> c_int {
     0
 }
 
-/// A ref on a kthread's task_struct: to look at it - its backtrace - from
-/// another thread, after it's exited too.
-pub struct KthreadTask(NonNull<c::task_struct>);
-
-unsafe impl Send for KthreadTask {}
-unsafe impl Sync for KthreadTask {}
-
-impl KthreadTask {
-    pub fn as_ptr(&self) -> *mut c::task_struct {
-        self.0.as_ptr()
-    }
-}
-
-impl Clone for KthreadTask {
-    fn clone(&self) -> Self {
-        unsafe { c::get_task_struct(self.0.as_ptr()) };
-        Self(self.0)
-    }
-}
-
-impl Drop for KthreadTask {
-    fn drop(&mut self) {
-        unsafe { c::put_task_struct(self.0.as_ptr()) };
-    }
-}
-
 /// A kthread, by a ref on its task_struct.
-pub struct KthreadRef(KthreadTask);
+pub struct KthreadRef(ThreadRef);
 
 impl KthreadRef {
     /// Created stopped, to run @f once it's woken - or, in userspace, once
@@ -85,7 +60,7 @@ impl KthreadRef {
         let task = errptr_to_result(NonNull::new(task).expect("kthread_create() gives a task or an error"))?;
         // so it can be stopped after it's exited
         unsafe { c::get_task_struct(task.as_ptr()) };
-        Ok(Self(KthreadTask(task)))
+        Ok(Self(ThreadRef(task)))
     }
 
     /// Start it, or wake it from a sleep: wake_up_process().

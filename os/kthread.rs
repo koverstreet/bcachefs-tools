@@ -23,7 +23,8 @@
 //! Both ports have them alike, over each one's KthreadRef: its kthread.rs
 //! brings this in beside its own.
 
-use super::{KthreadRef, KthreadTask};
+use super::KthreadRef;
+use crate::os::sched::ThreadRef;
 use crate::util::errno::Errno;
 use crate::locking::{Locked, Mutex, SpinLockIrq};
 use crate::util::alloc::{kbox_pin_init, AllocError, KBox};
@@ -81,8 +82,8 @@ impl Kthread {
     /// its flag, which nothing reads.
     pub fn join(self) {}
 
-    /// Its task, for a backtrace: JoinHandle::thread().
-    pub fn task(&self) -> KthreadTask {
+    /// Its thread, for a backtrace: JoinHandle::thread().
+    pub fn thread(&self) -> ThreadRef {
         self.task.0.clone()
     }
 }
@@ -234,9 +235,9 @@ impl Daemon {
         }
     }
 
-    /// Its task, for a backtrace: printed outside the lock, as that allocates.
-    pub fn task(&self) -> Option<KthreadTask> {
-        self.thread.lock().as_ref().map(Kthread::task)
+    /// Its thread, for a backtrace: printed outside the lock, as that allocates.
+    pub fn thread(&self) -> Option<ThreadRef> {
+        self.thread.lock().as_ref().map(Kthread::thread)
     }
 }
 

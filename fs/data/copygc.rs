@@ -899,8 +899,8 @@ impl Fs {
             }
         }
 
-        if let Some(task) = cg.thread.task() {
-            let _ = prt_task_backtrace(out, task.as_ptr(), 0);
+        if let Some(thread) = cg.thread.thread() {
+            let _ = prt_task_backtrace(out, thread.as_ptr(), 0);
         }
     }
 }

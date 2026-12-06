@@ -927,9 +927,9 @@ impl Journal {
 
         out.newline();
 
-        if let Some(task) = self.reclaim_thread.task() {
+        if let Some(thread) = self.reclaim_thread.thread() {
             prt!(out, "Reclaim thread:\n");
-            let _ = prt_task_backtrace(&mut out.indent(2), task.as_ptr(), 0);
+            let _ = prt_task_backtrace(&mut out.indent(2), thread.as_ptr(), 0);
         } else {
             prt!(out, "Reclaim thread not running\n");
         }

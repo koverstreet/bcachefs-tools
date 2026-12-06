@@ -1131,14 +1131,14 @@ impl Fs {
         }
 
         write!(out, "\n");
-        let task = self.reconcile.thread.task();
+        let thread = self.reconcile.thread.thread();
 
         if let Some(e) = self.reconcile.thread_exit_ret.load() {
             write!(out, "Reconcile thread exited: {e}\n");
-        } else if let Some(task) = task {
+        } else if let Some(thread) = thread {
             write!(out, "Reconcile thread backtrace:\n");
             out.indent_add(2);
-            let _ = prt_task_backtrace(out, task.as_ptr(), 0);
+            let _ = prt_task_backtrace(out, thread.as_ptr(), 0);
             out.indent_sub(2);
         } else {
             write!(out, "Reconcile thread not running\n");

@@ -6,8 +6,33 @@
 use crate::c;
 #[cfg(CONFIG_SMP)]
 use crate::util::rcu;
-#[cfg(CONFIG_SMP)]
 use core::ptr::NonNull;
+
+/// A ref on a thread's task_struct: to look at it - its backtrace - from
+/// another thread, after it's exited too.
+pub struct ThreadRef(pub(super) NonNull<c::task_struct>);
+
+unsafe impl Send for ThreadRef {}
+unsafe impl Sync for ThreadRef {}
+
+impl ThreadRef {
+    pub fn as_ptr(&self) -> *mut c::task_struct {
+        self.0.as_ptr()
+    }
+}
+
+impl Clone for ThreadRef {
+    fn clone(&self) -> Self {
+        unsafe { c::get_task_struct(self.0.as_ptr()) };
+        Self(self.0)
+    }
+}
+
+impl Drop for ThreadRef {
+    fn drop(&mut self) {
+        unsafe { c::put_task_struct(self.0.as_ptr()) };
+    }
+}
 
 /// This thread's task: current.
 #[inline(always)]
