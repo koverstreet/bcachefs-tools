@@ -179,7 +179,7 @@ impl Fs {
                 new = State::FREEABLE;
             } else {
                 lists.nr_vmalloc += is_vmalloc_addr(data) as usize;
-                if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree_id.get() as usize) {
+                if let Some(nr) = lists.nr_by_btree.get_mut(Btree(b.c.btree_id.get().into())) {
                     *nr += 1;
                 }
             }
@@ -207,7 +207,7 @@ impl Fs {
             fence(SeqCst);
             six_lock_wakeup_all(b.c.lock.six());
 
-            if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree_id.get() as usize) {
+            if let Some(nr) = lists.nr_by_btree.get_mut(Btree(b.c.btree_id.get().into())) {
                 *nr -= 1;
             }
             lists.nr_vmalloc -= is_vmalloc_addr(data) as usize;

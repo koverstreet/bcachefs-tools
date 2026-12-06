@@ -99,6 +99,7 @@ pub use bufs::{bounce_bufs, node_mem_free, Bounce, BounceBufs, NodeBuf};
 pub use pins::BtreeCachePins;
 pub(crate) use state::NodeTable;
 
+use core::fmt::Display;
 use core::mem::offset_of;
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64};
@@ -110,7 +111,7 @@ use crate::btree::node::bset::BsetStats;
 use crate::btree::node::{keys::Keys, BtreeNode, BtreeNodeFlags};
 use crate::btree::FsBtree;
 use crate::data::extents_format::BtreePtrV2;
-use crate::data_structures::{dst_room::{DstRoomIn, Storage}, fast_list::FastList};
+use crate::data_structures::{dst_room::{DstRoomIn, Storage}, enum_array::EnumArray, fast_list::FastList};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BtreeNodeFirstEntry, BkeyType, Btree};
@@ -194,7 +195,7 @@ pub struct BtreeCacheLists {
     pub freed_nonpcpu: BtreeNodeList,
 
     pub nr_vmalloc: usize,
-    pub nr_by_btree: [usize; Btree::NR as usize],
+    pub nr_by_btree: EnumArray<Btree, usize>,
 
     pub pinned_nodes_start: Bbpos,
     pub pinned_nodes_end: Bbpos,
@@ -204,7 +205,7 @@ pub struct BtreeCacheLists {
     /* shrinker stats */
     pub nr_freed: usize,
     pub nr_requested: usize,
-    pub not_freed: [u64; BtreeCacheNotFreedReason::NR as usize],
+    pub not_freed: EnumArray<BtreeCacheNotFreedReason, u64>,
 }
 
 /// bc->lock: its holder never enters reclaim, which would take it again
@@ -640,7 +641,7 @@ pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, keys: &Keys<'_>) {
     prt!(out, "    failed unpacked {}\n", stats.failed);
 }
 
-fn prt_btree_cache_line(out: &mut Printbuf, fs: &Fs, label: &str, nr: usize) {
+fn prt_btree_cache_line(out: &mut Printbuf, fs: &Fs, label: impl Display, nr: usize) {
     prt!(out, "{label}\t{} ({nr})\n", HumanReadable(nr as u64 * u64::from(fs.opts.btree_node_size.get())));
 }
 
@@ -666,9 +667,8 @@ impl ToText for FsBtreeCache {
         prt!(out, "cannibalize lock:\t{}\n", if self.alloc_lock.get().is_none() { "not held" } else { "held" });
         out.newline();
 
-        for (i, &nr) in l.nr_by_btree.iter().enumerate() {
-            prt!(out, "{}\t{} ({nr})\n", Btree(i as u32),
-                 HumanReadable(nr as u64 * u64::from(fs.opts.btree_node_size.get())));
+        for (id, &nr) in l.nr_by_btree.iter() {
+            prt_btree_cache_line(out, fs, id, nr);
         }
 
         out.newline();
@@ -677,10 +677,7 @@ impl ToText for FsBtreeCache {
         prt!(out, "freed:\t{}\n", l.nr_freed);
         prt!(out, "self reclaim:\t{}\n", self.nr_self_reclaim.load(Relaxed));
         prt!(out, "not freed:\n");
-
-        for (i, &nr) in l.not_freed.iter().enumerate() {
-            prt!(out, "  {}\t{nr}\n", BtreeCacheNotFreedReason::from_bits(i as u32));
-        }
+        l.not_freed.to_text(&mut out.indent(2));
     }
 }
 

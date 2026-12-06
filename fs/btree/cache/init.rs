@@ -158,8 +158,8 @@ impl PlacedDrop for FsBtreeCache {
                 }
             }
 
-            for (i, &nr) in lists.nr_by_btree.iter().enumerate() {
-                assert!(nr == 0, "{nr} nodes of btree {i} at cache exit");
+            for (id, &nr) in lists.nr_by_btree.iter() {
+                assert!(nr == 0, "{nr} nodes of btree {id} at cache exit");
             }
             let live = &bc.lock.live_nr;
             crate::warn_on!(live[0].nr_clean.get() != 0);
