@@ -27,6 +27,7 @@ use crate::journal::reclaim::{discard_work, JournalSpaceFrom};
 use crate::journal::sb::buckets_to_sb;
 use crate::locking::{Guard as _, Locked, LockedBy, Mutex};
 use crate::os::{bio::BioSet, kernel::totalram_bytes, workqueue::ReffedWork};
+use crate::sb::io::DevSbMut;
 use crate::util::{alloc::{AllocError, Vec}, late::Late, projections::Volatile, Printbuf};
 use crate::{btree_trans, field, message, new_lock, prt, recovery_pass};
 use cstruct_macros::{bch_enum, placed, Init, MaybeZeroable};
@@ -417,13 +418,13 @@ pub fn load(ca: &Dev, sb: &Sb) -> Result<(), BchError> {
 
 /// Sorted, in the superblock too: at a clean mount, before the journal read
 /// has given them seqs.
-pub(crate) fn sort(fs: &Fs, sb: &mut SbLockGuard<'_>, ca: &Dev) -> Result<(), BchError> {
+pub(crate) fn sort(fs: &Fs, dev_sb: DevSbMut<'_>, ca: &Dev) -> Result<(), BchError> {
     let mut buckets = Vec::from_elem(0, ca.journal.nr() as usize).map_err(enomem(fs))?;
     ca.with_journal_ring(|ring| {
         heapsort_by(&mut ring.buckets, Ord::cmp);
         buckets.copy_from_slice(ring.buckets());
     });
-    buckets_to_sb(fs, sb, ca, &buckets)
+    buckets_to_sb(fs, dev_sb, &buckets)
 }
 
 /*
@@ -436,7 +437,11 @@ pub(crate) fn sort(fs: &Fs, sb: &mut SbLockGuard<'_>, ca: &Dev) -> Result<(), Bc
  */
 fn splice(fs: &Fs, sb: &mut SbLockGuard<'_>, ca: &Dev, removed: usize, inserted: &[u64],
           pos: impl FnOnce(&mut JournalRing) -> Result<Option<usize>, BchError>) -> Result<bool, BchError> {
-    /* sb_lock held, the list doesn't change between our looks at it */
+    /* sb_lock held: the device can't go offline, nor the list change, between our looks */
+    let Some(dev_sb) = fs.dev_sb_mut(sb, ca) else {
+        return Err(fs.err(Errcode::device_offline));
+    };
+
     let alloc = || Vec::from_elem(0, ca.journal.nr() as usize + inserted.len()).map_err(enomem(fs));
     let (mut list, mut buckets, mut seq) = (alloc()?, alloc()?, alloc()?);
 
@@ -466,7 +471,7 @@ fn splice(fs: &Fs, sb: &mut SbLockGuard<'_>, ca: &Dev, removed: usize, inserted:
     };
     drop(old);
 
-    buckets_to_sb(fs, sb, ca, &list)?;
+    buckets_to_sb(fs, dev_sb, &list)?;
     fs.write_super_ret(sb)?;
 
     if let Some((s, buckets, seq)) = pending {
@@ -669,7 +674,9 @@ pub(crate) fn drop_retired(j: &Journal) {
     let fs = j.fs();
     for ca in fs.members() {
         while splice(fs, &mut fs.sb_lock(), &ca, 1, &[], |ring| Ok(ring.retired_awaiting_discard()))
-            .inspect_err(|e| ca.log().err(message!("error dropping retired journal bucket: {}", e)))
+            .inspect_err(|e| if !e.matches(Errcode::device_offline) {
+                ca.log().err(message!("error dropping retired journal bucket: {}", e))
+            })
             .unwrap_or(false) {}
     }
 
@@ -681,12 +688,15 @@ pub(crate) fn drop_retired(j: &Journal) {
  * Going read-only, the journal flushed: the retired buckets reclaim hasn't
  * dropped - discard may never have reached them. Retired is only in memory:
  * left in the superblock, a bucket is the journal's again at the next mount,
- * over the data fsck found in it.
+ * over the data fsck found in it. An offline device's are, since its
+ * superblock can't be written.
  */
 pub(crate) fn drop_retired_going_ro(fs: &Fs) {
     for ca in fs.members() {
         while splice(fs, &mut fs.sb_lock(), &ca, 1, &[], |ring| Ok(ring.retired_unneeded()))
-            .inspect_err(|e| ca.log().err(message!("error dropping retired journal bucket: {}", e)))
+            .inspect_err(|e| if !e.matches(Errcode::device_offline) {
+                ca.log().err(message!("error dropping retired journal bucket: {}", e))
+            })
             .unwrap_or(false) {}
     }
 }

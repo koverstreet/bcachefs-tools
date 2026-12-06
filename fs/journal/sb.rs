@@ -9,9 +9,9 @@ use crate::data_structures::sort::heapsort_by;
 use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Sb, SbFieldJournal, SbFieldJournalV2};
-use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
+use crate::fs::{Fs, FsFlag};
 use crate::journal::buckets;
-use crate::sb::{io::{sb_field_u64s, SbFieldOps, SbState}, members::sb_member};
+use crate::sb::{io::{sb_field_u64s, DevSbMut, SbFieldOps, SbState}, members::sb_member};
 use crate::types::Le64;
 use crate::util::{alloc::Vec, vstructs::{Unvalidated, Validated}, Printbuf};
 use crate::{prt, sb_err_on};
@@ -95,18 +95,14 @@ impl SbFieldOps for SbFieldJournalV2<Validated> {
     }
 }
 
-/// @ca's journal buckets, in ring order, to its superblock: journal_v2, a
-/// run of contiguous buckets per entry, replacing v1.
+/// A device's journal buckets, in ring order, to its superblock @dev_sb:
+/// journal_v2, a run of contiguous buckets per entry, replacing v1.
 ///
 /// v1 goes once v2 is written: deleting a field moves those after it down -
 /// v2, if it was added after v1 - so v2 can't be written through a pointer
 /// from before (C did: its entries landed v1's size past v2). And on failure,
 /// the superblock is as it was.
-pub(crate) fn buckets_to_sb(fs: &Fs, sb: &mut SbLockGuard<'_>, ca: &Dev, buckets: &[u64])
-    -> Result<(), BchError>
-{
-    let mut dev_sb = fs.dev_sb_mut(sb, ca).expect("journal buckets: a device with no superblock");
-
+pub(crate) fn buckets_to_sb(fs: &Fs, mut dev_sb: DevSbMut<'_>, buckets: &[u64]) -> Result<(), BchError> {
     if buckets.is_empty() {
         dev_sb.field_delete::<SbFieldJournal>();
         dev_sb.field_delete::<SbFieldJournalV2>();
@@ -138,13 +134,13 @@ pub(crate) fn sb_journal_sort(fs: &Fs) -> Result<(), BchError> {
     let mut dirty = false;
 
     for ca in fs.online_members() {
-        let Some(dev_sb) = fs.dev_sb(&sb, &ca) else { continue };
-        let Some(j) = dev_sb.field::<SbFieldJournalV2>() else { continue };
+        let Some(dev_sb) = fs.dev_sb_mut(&mut sb, &ca) else { continue };
+        let Some(j) = dev_sb.sb().field::<SbFieldJournalV2>() else { continue };
 
         if !j.d.is_sorted_by_key(|d| d.start.get()) ||
-           dev_sb.field::<SbFieldJournal>().is_some() {
+           dev_sb.sb().field::<SbFieldJournal>().is_some() {
             // As C: if it fails, the superblock's as it was, and still valid
-            let _ = buckets::sort(fs, &mut sb, &ca);
+            let _ = buckets::sort(fs, dev_sb, &ca);
             dirty = true;
         }
     }
