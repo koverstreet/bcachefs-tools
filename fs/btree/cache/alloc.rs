@@ -27,7 +27,6 @@ use crate::fs::Fs;
 use crate::locking::six::SixHold;
 use crate::locking::six::SixLockType::{self, SIX_LOCK_intent, SIX_LOCK_read, SIX_LOCK_write};
 use crate::os::kernel::{cond_resched, local_clock, mem_available_bytes, totalram_bytes, unlikely};
-use crate::os::sched::current;
 use crate::prt;
 use crate::util::{alloc::{flags, Flags}, time_stats::TimeStat};
 
@@ -295,7 +294,7 @@ impl BtreeTrans<'_> {
             }
 
             /* Try to cannibalize another cached btree node: */
-            if bc.alloc_lock.load(Relaxed) == current() {
+            if bc.alloc_lock.is_current() {
                 let n = self.btree_node_cannibalize(paths, pcpu_read_locks);
                 fs.event_inc_trace(events::btree_cache_cannibalize, |out| prt!(out, "{}", self.fn_name()));
                 break 'got_mem (n, None);

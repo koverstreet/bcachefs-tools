@@ -73,7 +73,7 @@
  *   bc->lock         — list membership, hash table mutation, counters
  *   bc->root_lock    — roots_known[]/roots_extra slot
  *   b->c.lock        — per-node SixLock (read/intent/write)
- *   bc->alloc_lock   — cmpxchg'd task pointer; serialises cannibalize so
+ *   bc->alloc_lock   — cmpxchg'd owning thread; serialises cannibalize so
  *                      only one thread reclaims under memory pressure
  *
  * Hash table lookups are RCU-safe; lookups can race any LIVE↔NONE
@@ -101,7 +101,7 @@ pub use pins::BtreeCachePins;
 pub(crate) use state::NodeTable;
 
 use core::mem::offset_of;
-use core::sync::atomic::Ordering::{Relaxed, Release, SeqCst};
+use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{bkey_val_to_text, val_to_text, BKEY_U64S, BkeyI, BkeySC, BkeyVal};
@@ -110,7 +110,6 @@ use crate::btree::iter::BtreeTrans;
 use crate::btree::node::bset::BsetStats;
 use crate::btree::node::{keys::Keys, BtreeNode, BtreeNodeFlags};
 use crate::btree::FsBtree;
-use crate::c;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data_structures::{dst_room::{DstRoom, Storage}, fast_list::FastList};
 use crate::debug::trace::events;
@@ -119,7 +118,7 @@ use crate::format::{btree_node, BkeyType, Btree};
 use crate::fs::Fs;
 use crate::locking::{Exclusive, ExclusiveGuard, Locked, Memalloc, Mutex, PF_MEMALLOC_NOIO,
     PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN};
-use crate::os::{kernel::SetOnce, sched::current, shrinker::{Shrink, Shrinker}};
+use crate::os::{kernel::{AtomicThreadId, SetOnce}, shrinker::{Shrink, Shrinker}};
 use crate::prt;
 use crate::types::CacheAligned;
 use crate::util::alloc::{Box, Global};
@@ -321,8 +320,8 @@ pub struct FsBtreeCache {
      * this at a time:
      */
     #[pin]
-    #[init(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()))]
-    pub alloc_lock: core::sync::atomic::AtomicPtr<c::task_struct>,
+    #[init(AtomicThreadId::none())]
+    pub alloc_lock: AtomicThreadId,
     #[pin]
     #[init(EventCount::new())]
     pub alloc_wait: EventCount,
@@ -490,22 +489,18 @@ impl BtreeTrans<'_> {
     /// this. Not @blocking, ENOMEM_btree_cache_cannibalize_lock.
     pub fn btree_cache_cannibalize_trylock(&self, blocking: bool) -> Result<(), BchError> {
         let fs = self.fs();
-        let me = current();
 
-        match fs.btree.cache.alloc_lock.compare_exchange(core::ptr::null_mut(), me, SeqCst, Relaxed) {
-            Err(old) if old != me => {
-                fs.event_inc_trace(events::btree_cache_cannibalize_lock_fail, |out| prt!(out, "{}", self.fn_name()));
-                fs.throw(if blocking {
-                    Errcode::btree_cache_cannibalize_lock_blocked
-                } else {
-                    Errcode::ENOMEM_btree_cache_cannibalize_lock
-                })
-            }
-            _ => {
-                self.set_btree_cache_cannibalize_locked(true);
-                fs.event_inc_trace(events::btree_cache_cannibalize_lock, |out| prt!(out, "{}", self.fn_name()));
-                Ok(())
-            }
+        if fs.btree.cache.alloc_lock.try_take() {
+            self.set_btree_cache_cannibalize_locked(true);
+            fs.event_inc_trace(events::btree_cache_cannibalize_lock, |out| prt!(out, "{}", self.fn_name()));
+            Ok(())
+        } else {
+            fs.event_inc_trace(events::btree_cache_cannibalize_lock_fail, |out| prt!(out, "{}", self.fn_name()));
+            fs.throw(if blocking {
+                Errcode::btree_cache_cannibalize_lock_blocked
+            } else {
+                Errcode::ENOMEM_btree_cache_cannibalize_lock
+            })
         }
     }
 
@@ -525,10 +520,10 @@ impl BtreeTrans<'_> {
         let fs = self.fs();
         let bc = &fs.btree.cache;
 
-        if bc.alloc_lock.load(Relaxed) == current() {
+        if bc.alloc_lock.is_current() {
             fs.event_inc_trace(events::btree_cache_cannibalize_unlock, |out| prt!(out, "{}", self.fn_name()));
             // before the wake: a waiter whose snapshot sees it sees the lock free
-            bc.alloc_lock.store(core::ptr::null_mut(), Release);
+            bc.alloc_lock.clear();
             bc.alloc_wait.wake();
         }
         self.set_btree_cache_cannibalize_locked(false);
@@ -674,7 +669,7 @@ impl ToText for FsBtreeCache {
         prt_btree_cache_line(out, fs, "freeable:",  self.lock.nr_freeable.get());
         prt_btree_cache_line(out, fs, "dirty:",     live[0].nr_dirty.get() + live[1].nr_dirty.get());
         prt_btree_cache_line(out, fs, "in flight:", self.nr_in_flight.load(Relaxed) as usize);
-        prt!(out, "cannibalize lock:\t{}\n", if self.alloc_lock.load(Relaxed).is_null() { "not held" } else { "held" });
+        prt!(out, "cannibalize lock:\t{}\n", if self.alloc_lock.get().is_none() { "not held" } else { "held" });
         out.newline();
 
         for (i, &nr) in l.nr_by_btree.iter().enumerate() {

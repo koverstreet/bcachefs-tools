@@ -1042,7 +1042,7 @@ pub mod ioctl {
             fs.log().info(&opened);
         }
 
-        fs.recovery_task.store(crate::os::sched::current(), core::sync::atomic::Ordering::Relaxed);
+        fs.recovery_task.set_current();
 
         let ret = match fs.start() {
             Err(e) => {

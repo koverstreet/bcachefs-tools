@@ -31,7 +31,6 @@ use crate::journal::seq_blacklist::blacklist_entries_gc;
 use crate::locking::{Alone, Guard, HoldsRef};
 use crate::opts::{opts_hooks_pre_set, FsckErrOpt};
 use crate::os::kernel::{cond_resched, sort_nonatomic, unlikely};
-use crate::os::sched::current;
 use crate::posix::dev::dev_t;
 use crate::posix::inode::{self, InodeUnpacked};
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
@@ -84,7 +83,7 @@ impl Fs {
         assert!(!self.flags.get(Flag::rw));
         /* the journal keys are frozen for the scrub, whose reads run on workqueues */
         assert!(!self.flags.get(Flag::scrub_journal));
-        assert!(self.recovery_task.load(Relaxed) == current());
+        assert!(self.recovery_task.is_current());
 
         NotRw { fs: self, _task: core::marker::PhantomData }
     }

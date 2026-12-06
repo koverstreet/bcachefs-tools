@@ -4,6 +4,8 @@
 //! brings it in beside its own.
 
 use crate::c;
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{cond_resched, random_u64, HZ, PAGE_SIZE};
 
@@ -202,6 +204,55 @@ pub const fn jiffies_to_msecs(j: crate::util::ffi::c_ulong) -> u32 {
 /// - there's nothing, so u64::MAX is "to the end".
 pub fn loff(pos: u64) -> c::loff_t {
     pos.min(i64::MAX as u64) as c::loff_t
+}
+
+/// A thread, as current_id() numbers it: equal to another only if it's the
+/// same thread, while both live.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ThreadId(NonZeroUsize);
+
+impl ThreadId {
+    pub fn current() -> Self {
+        Self(NonZeroUsize::new(super::current_id()).expect("a thread's id is an address"))
+    }
+}
+
+/// A thread, or none: whose a thing is - a lock's owner. Only its thread
+/// sets or clears it, so only that thread's is_current() needs to see it.
+pub struct AtomicThreadId(AtomicUsize);
+
+impl AtomicThreadId {
+    pub const fn none() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    pub fn get(&self) -> Option<ThreadId> {
+        NonZeroUsize::new(self.0.load(Ordering::Relaxed)).map(ThreadId)
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.get() == Some(ThreadId::current())
+    }
+
+    pub fn set_current(&self) {
+        self.0.store(ThreadId::current().0.get(), Ordering::Relaxed)
+    }
+
+    /// None again, after what this thread did with it: a thread that sees it
+    /// none sees that.
+    pub fn clear(&self) {
+        self.0.store(0, Ordering::Release)
+    }
+
+    /// This thread, if it's none or this thread already - false if another
+    /// thread has it.
+    pub fn try_take(&self) -> bool {
+        let me = ThreadId::current().0.get();
+        match self.0.compare_exchange(0, me, Ordering::SeqCst, Ordering::Relaxed) {
+            Ok(_)    => true,
+            Err(old) => old == me,
+        }
+    }
 }
 
 /// A capability, as the kernel's CAP_* - the values are ABI

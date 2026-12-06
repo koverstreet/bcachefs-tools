@@ -51,7 +51,7 @@ use crate::util::{Printbuf, ToText};
 use crate::util::alloc::{Arc, Vec};
 use crate::util::refcount::{PercpuRef, RefGuard, WaitableRef, AtomicRef};
 use crate::util::ffi::c_char;
-use crate::os::kernel::READ;
+use crate::os::kernel::{AtomicThreadId, READ};
 use crate::os::sched;
 use crate::os::kobject::{into_ref, GroupList, KobjOwner, Kobject};
 use crate::os::module::ModuleRef;
@@ -66,7 +66,7 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 pub use crate::sb::members::DevRef;
-use core::sync::atomic::{AtomicI64, AtomicPtr, AtomicU16, AtomicU32};
+use core::sync::atomic::{AtomicI64, AtomicU16, AtomicU32};
 use cstruct_macros::{stable_enum, Init, Late, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
 use crate::data_structures::bitmap::AtomicBitflags;
@@ -244,7 +244,8 @@ pub struct Fs {
      * Certain operations are only allowed in single threaded mode, during
      * recovery, and we want to assert that this is the case:
      */
-    pub recovery_task: AtomicPtr<c::task_struct>,
+    #[init(AtomicThreadId::none())]
+    pub recovery_task: AtomicThreadId,
 
     /* ro/rw, add/remove/resize devices: */
     #[pin]
@@ -806,7 +807,7 @@ impl Fs {
     fn init_early(mut self: Pin<&mut Self>, sbs: &Vec<SbHandle>,
                   holder: Arc<Holder>) -> Result<(), BchError> {
         *self.as_mut().project().holder = Some(holder);
-        self.recovery_task.store(sched::current(), Relaxed);
+        self.recovery_task.set_current();
         *self.as_mut().project().module_ref = Some(ModuleRef::get());
 
         allocator_foreground_init(&self);
@@ -1347,7 +1348,7 @@ impl Fs {
 
     fn start_to(&self, err: &mut Printbuf) -> Result<(), BchError> {
         let ret = self.bring_up(err);
-        self.recovery_task.store(core::ptr::null_mut(), Relaxed);
+        self.recovery_task.clear();
         ret
     }
 

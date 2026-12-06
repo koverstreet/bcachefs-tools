@@ -743,7 +743,7 @@ impl<'f> TransGuard<'f> {
          */
         ebug_assert!(c.flags.get(FsFlag::may_go_rw) ||
                      c.flags.get(FsFlag::scrub_journal) ||
-                     sched::current() == c.recovery_task.load(Ordering::Relaxed));
+                     c.recovery_task.is_current());
 
         let trans = TransGuard { trans: trans_alloc(c) };
         #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
