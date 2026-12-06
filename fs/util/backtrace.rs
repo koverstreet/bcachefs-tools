@@ -22,7 +22,7 @@
 use crate::c;
 #[cfg(kernel)]
 use crate::os::kernel::KSYM_SYMBOL_LEN;
-use crate::os::{sched, stacktrace};
+use crate::os::{sched::{self, ThreadRef}, stacktrace};
 use crate::prt;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::demangle::prt_demangled;
@@ -156,6 +156,14 @@ pub fn prt_task_backtrace(out: &mut Printbuf, task: *mut c::task_struct, skipnr:
 
     let mut stack = Vec::new();
     let ret = stacktrace::save(&mut stack, task, skipnr);
+    prt_backtrace(out, &stack);
+    ret
+}
+
+/// @thread's stack, to @out: what fit, if growing to fit failed.
+pub fn prt_thread_backtrace(out: &mut Printbuf, thread: &ThreadRef) -> Result<(), AllocError> {
+    let mut stack = Vec::new();
+    let ret = stacktrace::save_thread(&mut stack, thread);
     prt_backtrace(out, &stack);
     ret
 }

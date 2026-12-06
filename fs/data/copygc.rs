@@ -80,7 +80,7 @@ use crate::types::Fifo;
 use crate::{prt, message, fs_fatal_error};
 use crate::util::alloc::{kbox_pin_init, KBox, Vec};
 use crate::util::backref::BackRef;
-use crate::util::backtrace::prt_task_backtrace;
+use crate::util::backtrace::prt_thread_backtrace;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Private, RegisterError, Registration};
 use crate::util::siphash::SipHash13Key;
 use crate::os::kernel::{cond_resched, WRITE};
@@ -900,7 +900,7 @@ impl Fs {
         }
 
         if let Some(thread) = cg.thread.thread() {
-            let _ = prt_task_backtrace(out, thread.as_ptr(), 0);
+            let _ = prt_thread_backtrace(out, &thread);
         }
     }
 }

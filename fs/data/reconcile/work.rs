@@ -86,7 +86,7 @@ use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
 use crate::{prt, message, ratelimit, warn_once, SPOS_MAX};
 use crate::util::alloc::Vec;
-use crate::util::backtrace::prt_task_backtrace;
+use crate::util::backtrace::prt_thread_backtrace;
 use crate::data_structures::cuckoo::Cuckoo;
 use crate::os::kernel::{cond_resched, ktime_get_ns, WRITE};
 use crate::os::kthread::{self, Daemon};
@@ -1138,7 +1138,7 @@ impl Fs {
         } else if let Some(thread) = thread {
             write!(out, "Reconcile thread backtrace:\n");
             out.indent_add(2);
-            let _ = prt_task_backtrace(out, thread.as_ptr(), 0);
+            let _ = prt_thread_backtrace(out, &thread);
             out.indent_sub(2);
         } else {
             write!(out, "Reconcile thread not running\n");

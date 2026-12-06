@@ -24,7 +24,7 @@ use crate::os::kthread::{self, Daemon};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
 use crate::util::backref::BackRef;
-use crate::util::backtrace::prt_task_backtrace;
+use crate::util::backtrace::prt_thread_backtrace;
 use crate::util::place::Contained;
 use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
@@ -929,7 +929,7 @@ impl Journal {
 
         if let Some(thread) = self.reclaim_thread.thread() {
             prt!(out, "Reclaim thread:\n");
-            let _ = prt_task_backtrace(&mut out.indent(2), thread.as_ptr(), 0);
+            let _ = prt_thread_backtrace(&mut out.indent(2), &thread);
         } else {
             prt!(out, "Reclaim thread not running\n");
         }

@@ -4,7 +4,7 @@
 //! stacktrace.rs brings it in beside its own save_tsk().
 
 use crate::c;
-use crate::os::sched;
+use crate::os::sched::{self, ThreadRef};
 use crate::util::alloc::{AllocError, Vec};
 
 /// @task's stack, @skipnr frames in - and the frame saving it, for current -
@@ -32,6 +32,11 @@ pub fn save(stack: &mut Vec<usize>, task: *mut c::task_struct, skipnr: u32) -> R
         let _ = (stack, task, skipnr);
         Ok(())
     }
+}
+
+/// @thread's stack.
+pub fn save_thread(stack: &mut Vec<usize>, thread: &ThreadRef) -> Result<(), AllocError> {
+    save(stack, thread.as_ptr(), 0)
 }
 
 /// This thread's stack, @skipnr frames in from the caller's: inline, so it's
