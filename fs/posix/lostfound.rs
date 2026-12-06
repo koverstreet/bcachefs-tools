@@ -17,7 +17,6 @@ use crate::btree::bkey::{pos, spos, POS_MIN};
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
 };
-use crate::c;
 use crate::util::errno::Errno;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::dev::dev_t;
@@ -26,7 +25,7 @@ use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags};
 use crate::posix::str_hash::HashInfo;
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, Subvolume};
 use crate::snapshots::subvolume::SubvolInum;
-use crate::posix::dirent::{self, Dirent, DirentTarget, Dirents};
+use crate::posix::dirent::{self, DType, Dirent, DirentTarget, Dirents};
 use crate::errcode::{Errcode, BchError, Found};
 use crate::posix::{inode, inode_opts, namei, str_hash};
 use crate::snapshots::{snapshot, subvolume};
@@ -57,7 +56,7 @@ fn lostfound_dirent(
 
     let d = Dirent::from(k);
     match d.target() {
-        DirentTarget::Inode(inum) if d.d_type() as u32 == c::DT_DIR => Ok(Some(inum)),
+        DirentTarget::Inode(inum) if d.d_type() == DType::dir => Ok(Some(inum)),
         _ => {
             fs.log().err(message!("lost+found in snapshot {snapshot} is not a directory:\n  {}",
                                   k.to_text(fs)));
@@ -89,7 +88,7 @@ fn create_lostfound_dirent(
     dir_offset: &mut u64,
 ) -> Result<(), BchError> {
     let r = dirent::create_snapshot(t, root_inum.subvol as u32, snapshot, root_inode,
-                                    c::DT_DIR as u8, OsStr::from_bytes(LOSTFOUND),
+                                    DType::dir, OsStr::from_bytes(LOSTFOUND),
                                     DirentTarget::Inode(inum),
                                     dir_offset,
                                     CREATE.0, CREATE.1);

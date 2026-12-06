@@ -20,7 +20,7 @@ pub enum RenameMode {
     BCH_RENAME_EXCHANGE,
 }
 
-pub use super::dirent_format::{d_type_str, set_field, DirentName, DirentTarget, RawNames};
+pub use super::dirent_format::{set_field, DType, DirentName, DirentTarget, RawNames};
 use crate::btree::bkey::prelude::*;
 
 use crate::btree::bkey::{pos, spos, BKEY_U64S, BkeyS, BkeySC, KeyState};
@@ -30,9 +30,8 @@ use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, TransAttempt, TransBkey,
     UpdateTriggerFlags,
 };
-use crate::c;
 use crate::posix::{dirent_format, inode};
-use crate::posix::dirent_format::{DIRENT_NAME_MAX, DT_SUBVOL, DirentSubvol, DirentTargetRaw};
+use crate::posix::dirent_format::{DIRENT_NAME_MAX, DirentSubvol, DirentTargetRaw};
 use crate::posix::inode::InodeUnpacked;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{Errcode, BchError};
@@ -64,7 +63,7 @@ impl<'k> Dirent<'k> {
 
     pub fn v(&self) -> &'k dirent_format::Dirent<Validated> { self.v }
 
-    pub fn d_type(&self) -> u8 { self.v.d_type() }
+    pub fn d_type(&self) -> DType { self.v.d_type() }
 
     pub fn target(&self) -> DirentTarget { self.v.target() }
 
@@ -238,7 +237,7 @@ pub fn create_key<'a, 't>(
     t:         &TransAttempt<'a, 't>,
     hash_info: &HashInfo,
     dir:       SubvolInum,
-    d_type:    u8,
+    d_type:    DType,
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
     target:    u64,
@@ -247,7 +246,7 @@ pub fn create_key<'a, 't>(
 
     let d = k.v_mut();
     d.set_d_type(d_type);
-    if d_type as u32 != DT_SUBVOL {
+    if d_type != DType::subvol {
         d.target.d_inum = target.into();
     } else {
         d.target.subvol = DirentSubvol {
@@ -268,7 +267,7 @@ pub fn create_snapshot(
     subvol:       u32,
     snapshot:     u32,
     dir:          &InodeUnpacked,
-    d_type:       u8,
+    d_type:       DType,
     name:         &OsStr,
     target:       DirentTarget,
     dir_offset:   &mut u64,
@@ -297,7 +296,7 @@ pub fn create(
     t:            &TransAttempt<'_, '_>,
     dir:          SubvolInum,
     dir_u:        &InodeUnpacked,
-    d_type:       u8,
+    d_type:       DType,
     name:         &OsStr,
     target:       u64,
     dir_offset:   &mut u64,
@@ -470,7 +469,7 @@ pub trait DirEmit {
     fn pos(&self) -> u64;
     fn set_pos(&mut self, pos: u64);
     /// @name, inode @ino of type @d_type, at @pos: false once full.
-    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: u32) -> bool;
+    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: DType) -> bool;
 }
 
 impl<E: DirEmit> DirEmit for &mut E {
@@ -482,7 +481,7 @@ impl<E: DirEmit> DirEmit for &mut E {
         (**self).set_pos(pos)
     }
 
-    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: u32) -> bool {
+    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: DType) -> bool {
         (**self).emit(name, pos, ino, d_type)
     }
 }
@@ -503,9 +502,9 @@ fn dir_emit(ctx: &mut impl DirEmit, t: &TransAttempt<'_, '_>, d: Dirent<'_>, tar
     let k = BkeyBuf::from_key(d.k().into());
     let d = Dirent::new(BkeySC::from(&k)).expect("a dirent");
     let name = d.name().as_bytes();
-    let d_type = match d.d_type() as u32 {
-        DT_SUBVOL => c::DT_DIR,
-        d_type       => d_type,
+    let d_type = match d.d_type() {
+        DType::subvol => DType::dir,
+        d_type        => d_type,
     };
 
     // The actor copies to userspace and can fault, so it can't run with
@@ -567,7 +566,7 @@ pub fn readdir(
 /// moves the iterator that found it.
 #[derive(Clone, Copy)]
 struct OldDirent {
-    d_type:   u8,
+    d_type:   DType,
     target:   DirentTargetRaw,
     snapshot: u32,
 }
@@ -578,7 +577,7 @@ impl OldDirent {
     }
 
     fn is_subvol(&self) -> bool {
-        self.d_type as u32 == DT_SUBVOL
+        self.d_type == DType::subvol
     }
 
     /// Point @dst at what this pointed at: as dirent_copy_target().
@@ -593,7 +592,7 @@ impl OldDirent {
 /// directory it's being moved into.
 fn set_subvol_parent(k: &mut TransBkey<'_, '_>, dir: SubvolInum) {
     if let Some(d) = k.as_mut().arm::<dirent_format::Dirent>().map(|k| k.v_mut()) {
-        if d.d_type() as u32 == DT_SUBVOL {
+        if d.d_type() == DType::subvol {
             d.set_parent_subvol(dir.subvol as u32);
         }
     }
@@ -663,7 +662,7 @@ pub fn rename(
 
     // Untyped, as new_src may be a deletion or a whiteout:
     let mut new_dst: TransBkey<'_, '_> = {
-        let mut k = create_key(t, dst_hash, dst_dir, 0, dst_name, cf(dst_hash, dst_lookup), 0)?;
+        let mut k = create_key(t, dst_hash, dst_dir, DType::unknown, dst_name, cf(dst_hash, dst_lookup), 0)?;
         old_src.copy_target_to(&mut k);
         k.k_mut().p = dst_pos;
         k.into()
@@ -674,7 +673,7 @@ pub fn rename(
     let lt = |l: Bpos, r: Bpos| (l.inode, l.offset) <  (r.inode, r.offset);
 
     let mut new_src = if mode == BCH_RENAME_EXCHANGE {
-        let mut k = create_key(t, src_hash, src_dir, 0, src_name, cf(src_hash, src_lookup), 0)?;
+        let mut k = create_key(t, src_hash, src_dir, DType::unknown, src_name, cf(src_hash, src_lookup), 0)?;
         old_dst.expect("exchange looked dst up").copy_target_to(&mut k);
         k.k_mut().p = src_pos;
         Some(k.into())

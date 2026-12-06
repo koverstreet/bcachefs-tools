@@ -65,7 +65,7 @@ use rustix::mount::MountFlags;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
 use bcachefs_kernel::opts::Opts;
-use bcachefs_kernel::posix::dirent::RenameMode;
+use bcachefs_kernel::posix::dirent::{DType, RenameMode};
 use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IRWXUGO};
@@ -137,13 +137,6 @@ const TTL: Duration = Duration::MAX;
 
 const BCACHEFS_ROOT_SUBVOL: u64 = 1;
 const BCACHEFS_ROOT_INO: u64 = 4096;
-const DT_FIFO: u32 = 1;
-const DT_CHR:  u32 = 2;
-const DT_DIR:  u32 = 4;
-const DT_BLK:  u32 = 6;
-const DT_REG:  u32 = 8;
-const DT_LNK:  u32 = 10;
-const DT_SOCK: u32 = 12;
 
 fn map_root_ino(ino: INodeNo) -> SubvolInum {
     let ino: u64 = ino.0;
@@ -185,7 +178,7 @@ impl dirent::DirEmit for FuseDir<'_> {
         self.pos = pos;
     }
 
-    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: u32) -> bool {
+    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: DType) -> bool {
         // A fuse dirent's offset field is the cookie to resume the listing
         // *after* that entry; pos is the entry's own dirent offset
         // (dir_emit() sets ctx->pos before emitting). If we reject on a
@@ -196,16 +189,16 @@ impl dirent::DirEmit for FuseDir<'_> {
     }
 }
 
-fn dtype_to_filetype(dtype: u32) -> FileType {
+fn dtype_to_filetype(dtype: DType) -> FileType {
     match dtype {
-        DT_DIR  => FileType::Directory,
-        DT_REG  => FileType::RegularFile,
-        DT_LNK  => FileType::Symlink,
-        DT_BLK  => FileType::BlockDevice,
-        DT_CHR  => FileType::CharDevice,
-        DT_FIFO => FileType::NamedPipe,
-        DT_SOCK => FileType::Socket,
-        _       => FileType::RegularFile,
+        DType::dir  => FileType::Directory,
+        DType::reg  => FileType::RegularFile,
+        DType::lnk  => FileType::Symlink,
+        DType::blk  => FileType::BlockDevice,
+        DType::chr  => FileType::CharDevice,
+        DType::fifo => FileType::NamedPipe,
+        DType::sock => FileType::Socket,
+        _           => FileType::RegularFile,
     }
 }
 

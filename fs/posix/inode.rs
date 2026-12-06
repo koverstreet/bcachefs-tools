@@ -42,7 +42,7 @@ use crate::util::vstructs::{plain_bytes_mut, InPlace, Unvalidated, Validated};
 use crate::c;
 use crate::util::errno::Errno;
 use crate::data::reconcile::format::ExtentReconcile;
-use crate::posix::dirent_format::{DT_MAX, DT_SUBVOL};
+use crate::posix::dirent_format::DType;
 use crate::posix::inode_format::{BLOCKDEV_INODE_MAX, Inode, InodeAllocCursor, InodeGeneration,
     InodeOptId, InodeV2, InodeV3, INODEv3_FIELDS_START_INITIAL, InodeOptId_arms, InodeFlags,
     BCH_INODE_FIELDS_v3};
@@ -881,13 +881,7 @@ impl BkeyOps for InodeGeneration {
 fn fields_to_text(out: &mut Printbuf, inode: &InodeUnpacked) {
     out.newline();
 
-    let d_type = inode.bi_mode.d_type();
-    let d_type_name = if (d_type as u32) < DT_MAX {
-        dirent::d_type_str(d_type)
-    } else {
-        "unknown"
-    };
-    writeln!(out, "mode={:o} ({d_type_name})", inode.bi_mode);
+    writeln!(out, "mode={:o} ({})", inode.bi_mode, inode.bi_mode.d_type());
 
     write!(out, "flags=");
     inode.flags().to_text(out);
@@ -1846,9 +1840,9 @@ impl InodeUnpacked {
     }
 
     /// The dirent type naming it: as inode_d_type().
-    pub fn d_type(&self) -> u8 {
+    pub fn d_type(&self) -> DType {
         if self.bi_subvol != 0 {
-            DT_SUBVOL as u8
+            DType::subvol
         } else {
             self.bi_mode.d_type()
         }

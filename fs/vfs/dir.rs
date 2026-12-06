@@ -33,7 +33,7 @@ use core::pin::Pin;
 
 use crate::c;
 use crate::format::StrHashKind;
-use crate::posix::{str_hash::HashInfo, dirent::{self, DirEmit}, str_hash};
+use crate::posix::{str_hash::HashInfo, dirent::{self, DType, DirEmit}, str_hash};
 use crate::os::dir_context::DirContext;
 use crate::errcode::{BchError, Errcode};
 use crate::locking::{Guard, LockedBy};
@@ -114,11 +114,11 @@ impl DirEmit for Readdir32<'_, '_> {
         self.pos = pos;
     }
 
-    fn emit(&mut self, name: &[u8], offset: u64, ino: u64, d_type: u32) -> bool {
+    fn emit(&mut self, name: &[u8], offset: u64, ino: u64, d_type: DType) -> bool {
         let cookie = pos_to_32(self.shift, offset);
         let ino = (ino as u32).max(1);
 
-        let emitted = self.dst.emit(name, cookie as u64, ino as u64, d_type);
+        let emitted = self.dst.emit(name, cookie as u64, ino as u64, d_type.0.into());
         if emitted {
             *self.cookie = Cookie { valid: true, cookie, next_pos: offset + 1 };
         } else {
@@ -137,8 +137,8 @@ impl DirEmit for DirContext<'_> {
         DirContext::set_pos(self, pos)
     }
 
-    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: u32) -> bool {
-        DirContext::emit(self, name, pos, ino, d_type)
+    fn emit(&mut self, name: &[u8], pos: u64, ino: u64, d_type: DType) -> bool {
+        DirContext::emit(self, name, pos, ino, d_type.0.into())
     }
 }
 
@@ -147,7 +147,7 @@ impl DirEmit for DirContext<'_> {
 fn emit_dots(file: &File<Dir>, e: &mut impl DirEmit) -> bool {
     let dentry = file.dentry();
     if e.pos() == 0 {
-        if !e.emit(b".", 0, file.inode().vfs().ino(), c::DT_DIR) {
+        if !e.emit(b".", 0, file.inode().vfs().ino(), DType::dir) {
             return false;
         }
         e.set_pos(1);
@@ -155,7 +155,7 @@ fn emit_dots(file: &File<Dir>, e: &mut impl DirEmit) -> bool {
     if e.pos() == 1 {
         // a root is its own parent
         let ino = dentry.with_parent_inode(|p| p.map(|p| p.vfs().ino())).unwrap_or(file.inode().vfs().ino());
-        if !e.emit(b"..", 1, ino, c::DT_DIR) {
+        if !e.emit(b"..", 1, ino, DType::dir) {
             return false;
         }
         e.set_pos(2);

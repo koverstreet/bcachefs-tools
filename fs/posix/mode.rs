@@ -7,6 +7,7 @@
 
 use core::fmt;
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
+use crate::posix::dirent_format::DType;
 use cstruct_macros::NoUninit;
 use pin_init::Zeroable;
 
@@ -50,8 +51,8 @@ impl umode_t {
     }
 
     /// The dirent type of its file type: S_DT().
-    pub const fn d_type(self) -> u8 {
-        (self.file_type().0 >> 12) as u8
+    pub const fn d_type(self) -> DType {
+        DType((self.file_type().0 >> 12) as u8)
     }
 }
 

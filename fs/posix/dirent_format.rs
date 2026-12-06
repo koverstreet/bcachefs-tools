@@ -32,7 +32,7 @@ use crate::typeinfo::AccessError;
 use crate::types::{Le32, Le64};
 use crate::util::os_str::{OsStr, OsStrExt};
 use crate::util::Printbuf;
-use cstruct_macros::{bitfield, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, BitfieldMembers};
+use cstruct_macros::{bitfield, stable_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, BitfieldMembers};
 use nestify::nest;
 use zerocopy::byteorder::little_endian as le;
 
@@ -79,7 +79,7 @@ nest! {
         #>[derive(Clone, Copy, MaybeZeroable, TypeInfo)]-
         #>[bitfield(u8)]
         pub bits: pub struct DirentBits {
-            d_type:     u5,
+            #[bits(5)] d_type: DType,
             d_unused:   u2,
             d_casefold: u1,
         },
@@ -135,8 +135,23 @@ pub struct DirentCf {
     pub d_names: [u8; 0],
 }
 
-pub const DT_SUBVOL: u32 = 16;
-pub const DT_MAX: u32 = 17;
+/// What a dirent names: its target's file type, as the kernel's DT_* say it -
+/// its mode's bits 12-15 - or a subvolume.
+#[stable_enum(open)]
+#[nr]
+#[repr(u8)]
+pub enum DType {
+    unknown  = 0,
+    fifo     = 1,
+    chr      = 2,
+    dir      = 4,
+    blk      = 6,
+    reg      = 8,
+    lnk      = 10,
+    sock     = 12,
+    whiteout = 14,
+    subvol   = 16,
+}
 
 pub const DIRENT_NAME_MAX: u32 = 512;
 
@@ -159,7 +174,7 @@ impl<S: InPlace> Dirent<S> {
 
     /// The target, read through the half of the union d_type says is live.
     pub fn target(&self) -> DirentTarget {
-        if self.d_type() as u32 == DT_SUBVOL {
+        if self.d_type() == DType::subvol {
             let s = cast_plain::<DirentSubvol>(plain_bytes(&self.target)).expect("an arm of the union");
             DirentTarget::Subvol {
                 child:  s.d_child_subvol.get(),
@@ -174,7 +189,7 @@ impl<S: InPlace> Dirent<S> {
 impl Dirent<Validated> {
     /// Set the subvolume a DT_SUBVOL dirent lives in.
     pub fn set_parent_subvol(&mut self, subvol: u32) {
-        assert_eq!(self.d_type() as u32, DT_SUBVOL);
+        assert_eq!(self.d_type(), DType::subvol);
         self.target.subvol.d_parent_subvol = subvol.into();
     }
 }
@@ -311,15 +326,7 @@ pub fn to_text(out: &mut Printbuf, k: BkeySC<'_, Dirent<Unvalidated>>) {
         DirentTarget::Subvol { child, parent } => write!(out, " -> {parent} -> {child}"),
     }
 
-    write!(out, " type {}", d_type_str(d.d_type()));
-}
-
-/// @d_type's name.
-pub fn d_type_str(d_type: u8) -> &'static str {
-    match crate::opts::D_TYPES.get(d_type as usize) {
-        Some(&name) if !name.is_empty() => name,
-        _ => "(bad d_type)",
-    }
+    write!(out, " type {}", d.d_type());
 }
 
 impl crate::btree::bkey::BkeyOps for Dirent {
@@ -368,7 +375,7 @@ pub fn validate(v: &BkeyValidate<'_, '_, Dirent<Unvalidated>>) -> Result<(), Bch
     bkey_fsck_err_on!(v, name.contains(&b'/'), dirent_name_has_slash,
                       "name with /")?;
 
-    bkey_fsck_err_on!(v, d.d_type() as u32 != DT_SUBVOL && d.d_inum() == v.k.k.p.inode,
+    bkey_fsck_err_on!(v, d.d_type() != DType::subvol && d.d_inum() == v.k.k.p.inode,
                       dirent_to_itself,
                       "dirent points to own directory")?;
 
@@ -427,7 +434,7 @@ pub fn set_field<'p>(k: &mut SetKey, fs: &Fs, field: &'p str, val: &'p str)
                     err: AccessError::BitsOverflow { bits: 5, val: v },
                 });
             }
-            d.set_d_type(v as u8);
+            d.set_d_type(DType(v as u8));
         }
         "d_inum" => d.target.d_inum = v.into(),
         _ => {

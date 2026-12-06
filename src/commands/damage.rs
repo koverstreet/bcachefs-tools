@@ -14,10 +14,9 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use bcachefs_kernel::c;
 use bcachefs_kernel::bcachefs_ioctl::{IoctlGetDamage, IoctlReaddirEntry,
     IoctlReaddirFlags, ReaddirFlags};
-use bcachefs_kernel::posix::dirent_format::DT_SUBVOL;
+use bcachefs_kernel::posix::dirent_format::DType;
 use bcachefs_kernel::sb::errors::SbErrorId;
 use bcachefs_kernel::util::vstructs::{plain_bytes, Entries, UnvalidatedWalk, Head, Unvalidated};
 use clap::{Parser, Subcommand};
@@ -168,17 +167,17 @@ fn readdir_flags(fd: &OwnedFd, flags: ReaddirFlags, pos: &mut [u64; 2]) -> Resul
 /// we can open and ioctl (a device node's fd would take the ioctl to
 /// the device driver). Recursive mode reports DT_UNKNOWN, so stat then.
 fn entry_errors(dir: &OwnedFd, e: &Entry) -> Option<Vec<DamageEntry>> {
-    let mut d_type = u32::from(e.d_type);
-    if d_type == c::DT_UNKNOWN {
+    let mut d_type = DType(e.d_type);
+    if d_type == DType::unknown {
         let st = rustix::fs::statat(dir, &*e.name,
                                     rustix::fs::AtFlags::SYMLINK_NOFOLLOW).ok()?;
         d_type = match rustix::fs::FileType::from_raw_mode(st.st_mode) {
-            rustix::fs::FileType::RegularFile => c::DT_REG,
-            rustix::fs::FileType::Directory   => c::DT_DIR,
+            rustix::fs::FileType::RegularFile => DType::reg,
+            rustix::fs::FileType::Directory   => DType::dir,
             _ => return None,
         };
     }
-    if d_type != c::DT_REG && d_type != c::DT_DIR && d_type != DT_SUBVOL {
+    if ![DType::reg, DType::dir, DType::subvol].contains(&d_type) {
         return None;
     }
 

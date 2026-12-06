@@ -22,18 +22,13 @@
 //!
 //! Changing an option on a running filesystem is an OptChange, and the
 //! hooks either side of the change: opts/change.rs.
-//!
-//! Also here, as opts.c had them: the dirent types' names. The format's
-//! enums' are theirs - util/names.rs.
 
 #![allow(non_camel_case_types)]
 
 use crate::fs::{Dev, Fs};
-use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::accounting_format::DataTypes_bits;
 use crate::init::{dev::DiskSb, passes_format::RecoveryPass};
-use crate::posix::dirent_format::{DT_MAX, DT_SUBVOL};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
 use crate::sb::{io::SbState, members, members_format::{MemberState, Member, MemberFlags}};
@@ -710,22 +705,6 @@ pub const DEFAULTS: Opts = Opts::DEFAULTS;
 pub fn data_type_str(t: DataType) -> &'static str {
     t.name().unwrap_or("(invalid data type)")
 }
-
-/// The dirent d_types' names, by DT_*.
-pub const D_TYPES: [&str; DT_MAX as usize] = {
-    let mut t = [""; DT_MAX as usize];
-    t[c::DT_UNKNOWN as usize] = "unknown";
-    t[c::DT_FIFO as usize]    = "fifo";
-    t[c::DT_CHR as usize]     = "chr";
-    t[c::DT_DIR as usize]     = "dir";
-    t[c::DT_BLK as usize]     = "blk";
-    t[c::DT_REG as usize]     = "reg";
-    t[c::DT_LNK as usize]     = "lnk";
-    t[c::DT_SOCK as usize]    = "sock";
-    t[c::DT_WHT as usize]     = "whiteout";
-    t[DT_SUBVOL as usize]  = "subvol";
-    t
-};
 
 // ── The options ──────────────────────────────────────────────────────────
 

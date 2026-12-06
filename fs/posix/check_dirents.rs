@@ -27,13 +27,12 @@ use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt,
     UpdateTriggerFlags,
 };
-use crate::c;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::posix::str_hash::HashInfo;
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume, SubvolumeState};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::check::{self, InodeWalker, SnapshotsSeen};
-use crate::posix::dirent::{self, Dirent, DirentTarget, Dirents};
+use crate::posix::dirent::{self, DType, Dirent, DirentTarget, Dirents};
 use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
 use crate::init::progress::Progress;
@@ -63,7 +62,7 @@ fn count_subdirs(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<u
                                   BtreeIterFlags::empty());
 
     iter.for_each_max_norestart(t, pos(inum, u64::MAX), |_, k| {
-        if Dirent::new(k).is_some_and(|d| d.d_type() as u32 == c::DT_DIR) {
+        if Dirent::new(k).is_some_and(|d| d.d_type() == DType::dir) {
             subdirs += 1;
         }
         Ok(())
@@ -306,7 +305,7 @@ fn maybe_reconstruct_inum(
     t:        &TransAttempt<'_, '_>,
     inum:     u64,
     snapshot: u32,
-    d_type:   u8,
+    d_type:   DType,
 ) -> Result<bool, BchError> {
     for (btree, type_) in [(Btree::extents, "reg"),
                            (Btree::dirents, "dir"),
@@ -504,7 +503,7 @@ fn check_dirent<'t>(
     let Some(d) = Dirent::new(k) else { return Ok(()) };
     let d_snapshot = k.k.p.snapshot;
     // Key values aren't valid after a commit without revalidating:
-    let have_dir = d.d_type() as u32 == c::DT_DIR;
+    let have_dir = d.d_type() == DType::dir;
 
     match d.target() {
         DirentTarget::Subvol { child, parent } => check_dirent_to_subvol(t, iter, d, child, parent)?,

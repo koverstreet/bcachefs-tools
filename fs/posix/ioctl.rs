@@ -12,7 +12,6 @@ use crate::{message, btree_trans};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{self, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, TransAttempt, UpdateTriggerFlags};
-use crate::c;
 use crate::os::kernel::FSLABEL_MAX;
 use crate::bcachefs_ioctl::{IoctlGetDamage, IoctlReaddirFlags, IoctlSnapshotNode,
     IoctlSnapshotNodeV2, IoctlSnapshotTreeQuery, IoctlSnapshotTreeQueryV2,
@@ -22,7 +21,7 @@ use crate::data::extents_format::{ExtentFlagsEntry, ExtentFlags};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::ReflinkP;
 use crate::opts::InodeOpts;
-use crate::posix::dirent_format::DT_SUBVOL;
+use crate::posix::dirent_format::DType;
 use crate::snapshots::format::{SnapshotState, SnapshotTree, SubvolumeState};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::data::ptrs::{BkeyVPtrs, PtrsMut};
@@ -173,7 +172,7 @@ fn readdir_filter(t: &TransAttempt<'_, '_>, flags: ReaddirFlags, dir: SubvolInum
         };
         damage::inode_has_damage(t, target.inum, snapshot)
     } else if filter == ReaddirFlags::SUBVOLUMES_ONLY {
-        Ok(u32::from(d.d_type()) == DT_SUBVOL)
+        Ok(d.d_type() == DType::subvol)
     } else {
         t.fs().throw(Errcode::EINVAL_readdir_filter_flags)
     }
@@ -196,7 +195,7 @@ fn readdir_plain(fs: &Fs, dir: SubvolInum, flags: ReaddirFlags, out: &mut Entrie
 
         if readdir_filter(t, flags, dir, view, d, target)? &&
            !out.emit(t, d.name().as_bytes(), |reclen| IoctlReaddirEntryHead {
-               reclen, d_type: d.d_type(), inum: target.inum, ..Default::default()
+               reclen, d_type: d.d_type().0, inum: target.inum, ..Default::default()
            })? {
             return Ok(ControlFlow::Break(()));
         }
@@ -228,7 +227,7 @@ where
 {
     /// Qualify @n and emit it, named by its path from the directory: not the
     /// directory itself, whose path from itself is empty.
-    fn emit(&mut self, t: &TransAttempt<'_, '_>, n: SubvolInum, d_type: u8)
+    fn emit(&mut self, t: &TransAttempt<'_, '_>, n: SubvolInum, d_type: DType)
         -> Result<Emitted, BchError>
     {
         if !namei::inum_is_descendant(t, n, self.dir)? {
@@ -251,7 +250,7 @@ where
             return Ok(Emitted::Skipped);
         }
 
-        let hdr = |reclen| IoctlReaddirEntryHead { reclen, d_type, inum: n.inum, ..Default::default() };
+        let hdr = |reclen| IoctlReaddirEntryHead { reclen, d_type: d_type.0, inum: n.inum, ..Default::default() };
         Ok(if self.out.emit(t, name, hdr)? { Emitted::Yes } else { Emitted::Full })
     }
 
@@ -282,7 +281,7 @@ where
                     last_handled = inum;
                 } else {
                     let n = SubvolInum { subvol: self.dir.subvol, inum };
-                    match self.emit(t, n, c::DT_UNKNOWN as u8)? {
+                    match self.emit(t, n, DType::unknown)? {
                         Emitted::Full    => return Ok(ControlFlow::Break(())),
                         Emitted::Yes     => last_handled = inum,
                         Emitted::Skipped => {}
@@ -318,7 +317,7 @@ where
             if let Some(s) = subvolume::val(k) {
                 if s.state_decoded() == Some(SubvolumeState::live) {
                     let n = SubvolInum { subvol, inum: s.inode.get() };
-                    if let Emitted::Full = self.emit(t, n, DT_SUBVOL as u8)? {
+                    if let Emitted::Full = self.emit(t, n, DType::subvol)? {
                         return Ok(ControlFlow::Break(()));
                     }
                 }

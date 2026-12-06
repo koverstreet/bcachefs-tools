@@ -10,7 +10,7 @@ use crate::btree::iter::{
 #[cfg(kernel)]
 use crate::os::kernel::PATH_MAX;
 use crate::util::errno::Errno;
-use crate::posix::{inode::InodeUnpacked, inode, dirent::{Dirent, DirentTarget}};
+use crate::posix::{inode::InodeUnpacked, inode, dirent::{DType, Dirent, DirentTarget}};
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 use crate::snapshots::format::{Snapshot, SnapshotState, SnapshotTree, Subvolume, SubvolumeState};
@@ -603,7 +603,7 @@ fn extents_end(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<u64
 }
 
 /// The inode mode for dirent type @d_type, if it's a file type.
-fn d_type_mode(d_type: u8) -> Option<umode_t> {
+fn d_type_mode(d_type: DType) -> Option<umode_t> {
     [S_IFREG, S_IFDIR, S_IFLNK, S_IFCHR, S_IFBLK, S_IFIFO, S_IFSOCK]
         .into_iter()
         .find(|m| m.d_type() == d_type)
@@ -618,7 +618,7 @@ pub fn reconstruct_inode(
     btree:    Btree,
     snapshot: u32,
     inum:     u64,
-    d_type:   Option<u8>,
+    d_type:   Option<DType>,
 ) -> Result<(), BchError> {
     let fs = t.fs();
 

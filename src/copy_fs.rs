@@ -22,6 +22,7 @@ use bcachefs_kernel::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX,
 use bcachefs_kernel::data::reconcile::trigger::SetNeedsReconcileCtx;
 use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::posix::dev::dev_t;
+use bcachefs_kernel::posix::dirent::DType;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFREG};
 use bcachefs_kernel::snapshots::{format::Subvolume, subvolume};
 use bcachefs_kernel::btree::bkey::{spos, BkeyI, BkeyV, BKEY_U64S};
@@ -785,9 +786,9 @@ impl dirent::DirEmit for DirEntries<'_> {
         self.pos = pos;
     }
 
-    fn emit(&mut self, name: &[u8], _pos: u64, inum: u64, d_type: u32) -> bool {
+    fn emit(&mut self, name: &[u8], _pos: u64, inum: u64, d_type: DType) -> bool {
         let cname = CString::new(name).unwrap_or_else(|_| CString::new("?").unwrap());
-        self.entries.push(DirEntry { inum, dtype: d_type as u8, name: cname });
+        self.entries.push(DirEntry { inum, dtype: d_type.0, name: cname });
         true
     }
 }

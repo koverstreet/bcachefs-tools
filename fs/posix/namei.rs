@@ -36,14 +36,14 @@ use crate::btree::iter::{
 use crate::c;
 use crate::data::reconcile::format::ExtentReconcile;
 use crate::posix::{dirent_format, inode, str_hash};
-use crate::posix::dirent_format::DT_SUBVOL;
+use crate::posix::dirent_format::DType;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::umode_t;
 use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags};
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume, SubvolumeState};
 use crate::snapshots::subvolume::SubvolInum;
-use crate::posix::dirent::{self, d_type_str, Dirent, DirentTarget, Dirents, RenameMode};
+use crate::posix::dirent::{self, Dirent, DirentTarget, Dirents, RenameMode};
 use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
 use crate::init::error::{count_fsck_err, id};
@@ -193,7 +193,7 @@ pub fn create_trans(
         new_inode.bi_subvol        = created.subvol;
         dir_target                 = DirentTarget::Subvol { child: created.subvol,
                                                             parent: dir.subvol as u32 };
-        dir_type                   = DT_SUBVOL as u8;
+        dir_type                   = DType::subvol;
 
         dir_snapshot = subvolume::get_snapshot(t, dir.subvol as u32)?;
 
@@ -925,7 +925,7 @@ impl ToText for DirentInodeMismatch<'_, '_> {
 /// root it also accepts a DT_DIR dirent naming bi_inum, which is exactly
 /// what a reattach into lost+found manufactures.
 fn dirent_is_subvol_root_name(d: Dirent<'_>, target: &InodeUnpacked) -> bool {
-    d.d_type() as u32 == DT_SUBVOL && dirent_points_to_inode(d, target)
+    d.d_type() == DType::subvol && dirent_points_to_inode(d, target)
 }
 
 /// @d names @target: check that @target's backpointer is @d, or failing that
@@ -1045,7 +1045,7 @@ fn check_dirent_inode_dirent(
         if fsck_err_on!(t, target.bi_nlink == 0, inode_multiple_links_but_nlink_0,
                         "inode {}:{} type {} has multiple links but i_nlink 0\n{}",
                         target.bi_inum, target.bi_snapshot,
-                        d_type_str(d.d_type()), buf)? {
+                        d.d_type(), buf)? {
             target.bi_nlink = target.bi_nlink.wrapping_add(1);
             target.set_flag(InodeFlags::unlinked, false);
             inode::fsck_write(t, target)?;
@@ -1071,14 +1071,14 @@ fn __check_dirent_target(
 
     if fsck_err_on!(t, d.d_type() != d_type, dirent_d_type_wrong,
                     "incorrect d_type: got {}, should be {}:\n{}",
-                    d_type_str(d.d_type()),
-                    d_type_str(d_type),
+                    d.d_type(),
+                    d_type,
                     d.k().to_text(fs))? {
         let mut n = t.bkey_reassemble(d.k())?;
         let v = n.v_mut();
 
         v.set_d_type(d_type);
-        if d_type as u32 == DT_SUBVOL {
+        if d_type == DType::subvol {
             v.target.subvol.d_parent_subvol = target.bi_parent_subvol.into();
             v.target.subvol.d_child_subvol  = target.bi_subvol.into();
         } else {

@@ -17,10 +17,9 @@ use crate::btree::bkey::{pos, spos, BkeySC, POS_MIN};
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt,
 };
-use crate::c;
 use crate::posix::inode_format::InodeFlags;
 use crate::posix::check::SnapshotsSeen;
-use crate::posix::dirent::{Dirent, DirentTarget};
+use crate::posix::dirent::{DType, Dirent, DirentTarget};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::{fsck_err_on, message};
@@ -137,7 +136,7 @@ fn check_nlinks_walk_dirents(
 
         if let Some(d) = Dirent::new(k) {
             match d.target() {
-                DirentTarget::Inode(inum) if d.d_type() as u32 != c::DT_DIR =>
+                DirentTarget::Inode(inum) if d.d_type() != DType::dir =>
                     inc_link(t, &mut s, links, range_start, range_end,
                              inum, k.k.p.snapshot),
                 _ => {}
