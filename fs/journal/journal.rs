@@ -125,7 +125,6 @@ use core::sync::atomic::{fence, AtomicI64, AtomicPtr,
     Ordering::{Acquire, Relaxed, SeqCst}};
 use crate::alloc::foreground::Watermark;
 use crate::btree::iter::TransAttempt;
-use crate::c;
 use crate::data_structures::{bitmap::AtomicBitflags, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError, Errcode};
@@ -521,8 +520,8 @@ nest! {
 
         pub flags: AtomicBitflags<JournalFlag>,
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
-        #[init(AtomicPtr::new(crate::util::errno::Errno::EROFS.err_ptr()))]
-        pub stop_thread: AtomicPtr<c::task_struct>,
+        #[init(crate::os::kernel::AtomicThreadId::none())]
+        pub stop_thread: crate::os::kernel::AtomicThreadId,
 
         /*
          * Protects journal_buf->data, when accessing without a jorunal
@@ -1171,8 +1170,8 @@ impl Journal {
         ebug_assert!(self.flags.get(JournalFlag::running), "journal reservation before the journal is running");
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         {
-            let t = self.stop_thread.load(Relaxed);
-            assert!(t.is_null() || t == crate::os::sched::current() || self.halted(),
+            let t = self.stop_thread.get();
+            assert!(t.is_none() || t == Some(crate::os::kernel::ThreadId::current()) || self.halted(),
                     "journal reservation after the journal stopped");
         }
 

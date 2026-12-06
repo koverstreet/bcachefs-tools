@@ -311,7 +311,7 @@ impl StateLockWrite<'_> {
             fs.journal.flags.set(JournalFlag::need_flush_write, true);
             fs.journal.flags.set(JournalFlag::running, true);
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
-            fs.journal.stop_thread.store(core::ptr::null_mut(), Relaxed);
+            fs.journal.stop_thread.clear();
             fs.journal.space_available(&mut g);
         }
 

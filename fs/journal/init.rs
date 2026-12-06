@@ -5,8 +5,6 @@
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::replicas::DevlistEntry;
 use crate::btree::bkey::prelude::*;
-#[cfg(CONFIG_BCACHEFS_DEBUG)]
-use crate::util::errno::Errno;
 use crate::data::ptrs::Ptrs;
 use crate::data_structures::fifo::FifoRead;
 use crate::errcode::{BchError, Errcode};
@@ -83,7 +81,7 @@ impl Journal {
         self.reclaim_stop();
 
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
-        self.stop_thread.store(crate::os::sched::current(), Relaxed);
+        self.stop_thread.set_current();
         self.flush_pins(u64::MAX);
 
         /*
@@ -94,9 +92,6 @@ impl Journal {
 
         self.shutdown_quiesce();
         self.write_work.cancel_sync();
-
-        #[cfg(CONFIG_BCACHEFS_DEBUG)]
-        self.stop_thread.store(Errno::EROFS.err_ptr(), Relaxed);
 
         let fs = self.fs();
         let replay_done = self.error().is_ok() && self.flags.get(JournalFlag::replay_done);
