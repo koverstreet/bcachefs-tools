@@ -42,15 +42,39 @@ pub fn need_resched() -> bool {
     flags & (1 << c::TIF_NEED_RESCHED) != 0
 }
 
+pub const PF_MEMALLOC_NOIO:      u32 = c::PF_MEMALLOC_NOIO;
+pub const PF_MEMALLOC_NORECLAIM: u32 = c::PF_MEMALLOC_NORECLAIM;
+pub const PF_MEMALLOC_NOWARN:    u32 = c::PF_MEMALLOC_NOWARN;
+
 /// current->flags: the memalloc scopes the task is in.
 pub fn memalloc_flags() -> u32 {
     unsafe { (*current()).flags }
 }
 
+/// current->flags, which only current writes.
+fn current_flags() -> &'static mut u32 {
+    unsafe { &mut (*current()).flags }
+}
+
+/// Set @flags in current->flags: those of them that were, for
+/// memalloc_flags_restore().
+pub fn memalloc_flags_save(flags: u32) -> u32 {
+    let f = current_flags();
+    let was = *f & flags;
+    *f |= flags;
+    was
+}
+
+/// @flags back as memalloc_flags_save() found them: @was set, the rest not.
+pub fn memalloc_flags_restore(flags: u32, was: u32) {
+    let f = current_flags();
+    *f = *f & !flags | was;
+}
+
 /// Not in an interrupt - where current is whoever was interrupted - nor a
 /// NORECLAIM scope, which every context of ours that can't sleep holds.
 pub fn may_sleep() -> bool {
-    !unsafe { c::rust_in_interrupt() } && memalloc_flags() & c::PF_MEMALLOC_NORECLAIM == 0
+    !unsafe { c::rust_in_interrupt() } && memalloc_flags() & PF_MEMALLOC_NORECLAIM == 0
 }
 
 /// This task's state, @state, ordered before what it then checks:

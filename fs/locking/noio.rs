@@ -26,35 +26,11 @@
 use core::ffi::CStr;
 use crate::locking::{AsLocked, Exclusive, ExclusiveGuard, Locked, Mutex, PercpuRwSem, RawLock, RawLockBase,
     RawReadLock, RawRwLock, RawTryLock, Shared, SharedGuard};
-use crate::os::{lockdep::LockClass, sched};
+use crate::os::lockdep::LockClass;
 use crate::util::alloc::{flags, Flags};
 
-pub use crate::c::{PF_MEMALLOC_NOIO, PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN};
-
-/// current->flags, which only current writes. None in a userspace thread the
-/// shim didn't start, which has no task: and no scope, which its allocator
-/// doesn't take anyway.
-fn current_flags() -> Option<&'static mut u32> {
-    let t = sched::current();
-
-    unsafe { t.as_mut() }.map(|t| &mut t.flags)
-}
-
-/// Set @flags in current->flags: those of them that were, for
-/// memalloc_flags_restore().
-pub fn memalloc_flags_save(flags: u32) -> u32 {
-    let Some(f) = current_flags() else { return flags };
-    let was = *f & flags;
-    *f |= flags;
-    was
-}
-
-/// @flags back as memalloc_flags_save() found them: @was set, the rest not.
-pub fn memalloc_flags_restore(flags: u32, was: u32) {
-    if let Some(f) = current_flags() {
-        *f = *f & !flags | was;
-    }
-}
+pub use crate::os::sched::{memalloc_flags_restore, memalloc_flags_save, PF_MEMALLOC_NOIO, PF_MEMALLOC_NORECLAIM,
+                           PF_MEMALLOC_NOWARN};
 
 /// A PF_MEMALLOC_* scope, until it's dropped. NOIO: allocations may not
 /// recurse into reclaim IO. NORECLAIM and NOWARN, which only our allocators

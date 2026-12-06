@@ -11,8 +11,7 @@ pub use super::blkdev::blk_holder_ops;
 pub use super::fs::*;
 pub use super::jump_label::static_key_false;
 pub use super::sched::{get_task_struct, put_task_struct, task_struct, wake_up_process,
-                       PF_KTHREAD, PF_MEMALLOC_NOIO, PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN,
-                       TASK_COMM_LEN, TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE,
+                       PF_KTHREAD, TASK_COMM_LEN, TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE,
                        TASK_NOLOAD, TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 pub use super::workqueue::{delayed_work, work_struct, workqueue_struct};
 use core::ffi::c_void;

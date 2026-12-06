@@ -336,9 +336,9 @@ held_pointers!(FreeAnytime, DropAnytime, DropAtomic, NothingToDetach);
 /// NOIO and NOFS: NORECLAIM takes direct reclaim, and the IO and FS that mean
 /// nothing without it; NOWARN adds NOWARN.
 fn memalloc_scope() -> (bool, bool) {
-    use crate::locking::{PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN};
+    use super::sched::{memalloc_flags, PF_MEMALLOC_NORECLAIM, PF_MEMALLOC_NOWARN};
 
-    let pf = crate::os::sched::memalloc_flags();
+    let pf = memalloc_flags();
     (pf & PF_MEMALLOC_NORECLAIM != 0, pf & PF_MEMALLOC_NOWARN != 0)
 }
 

@@ -87,6 +87,13 @@ pub fn need_resched() -> bool {
     false
 }
 
+/// No memalloc scope: std's allocator takes none.
+pub fn memalloc_flags_save(_flags: u32) -> u32 {
+    0
+}
+
+pub fn memalloc_flags_restore(_flags: u32, _was: u32) {}
+
 
 /// This task's state, @state, ordered before what it then checks: as
 /// set_current_state()'s smp_store_mb().
