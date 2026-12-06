@@ -738,7 +738,7 @@ pub(in crate::btree) fn init_next(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_,
     let fs = trans.fs();
     let mut reinit_iter = false;
 
-    ebug_assert!(six_lock_counts(b.c.lock.six()).n[SixLockType::SIX_LOCK_write] != 0);
+    ebug_assert!(six_lock_counts(b.c.lock.six())[SixLockType::SIX_LOCK_write] != 0);
     let contents = b.contents();
     assert!(!b.bset_written(1));
     assert!(!b.flags.just_written());

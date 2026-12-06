@@ -36,7 +36,7 @@ use crate::util::rcu::SrcuReadGuard;
 use crate::util::sleep::Sleep;
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::util::time_stats::{TimeStats, TimeStatsArray, TimeStatsRef};
-use crate::util::Printbuf;
+use crate::util::{Join, Printbuf};
 use cstruct_macros::{stable_enum, MaybeZeroable};
 
 #[repr(C)]
@@ -272,7 +272,7 @@ impl BtreeTrans<'_> {
         for i in self.path_idxs().filter(|&i| Some(i) != skip) {
             let path = &paths[i];
             if path.l[level].b.is(b.as_ptr()) && path.locked(level) {
-                ret.n[path.locked_type(level) as usize] += 1;
+                ret[path.locked_type(level).six()] += 1;
             }
         }
 
@@ -598,9 +598,9 @@ impl BtreeTrans<'_> {
                 prt!(out, "{}", seq);
 
                 let c = self.node_lock_counts(paths, None, b, f.l);
-                prt!(out, " self locked {}.{}.{}", c.n[0], c.n[1], c.n[2]);
+                prt!(out, " self locked {}", Join(".", c.values()));
 
-                prt!(out, " total locked {}.{}.{}", total.n[0], total.n[1], total.n[2]);
+                prt!(out, " total locked {}", Join(".", total.values()));
             }
             Ok(None) => prt!(out, "(No error)"),
             Err(e)   => prt!(out, "{}", e),
@@ -902,7 +902,7 @@ impl BtreeTrans<'_> {
             prt!(out, "path seq {} node seq {}", node.map_or(0, |(_, seq, _)| seq), path.l[f.l].lock_seq);
 
             if let Some((.., c)) = node {
-                prt!(out, " locked {}.{}.{}", c.n[0], c.n[1], c.n[2]);
+                prt!(out, " locked {}", Join(".", c.values()));
             }
             prt!(out, "\npath idx {}", idx);
             #[cfg(any(CONFIG_BCACHEFS_LOCK_TIME_STATS, CONFIG_BCACHEFS_DEBUG))]

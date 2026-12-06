@@ -9,7 +9,7 @@ use core::ptr::{self, null_mut, NonNull};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr};
 use crate::c;
-use crate::data_structures::{dst_vec::DstVec, inline_vec::InlineVec};
+use crate::data_structures::{dst_vec::DstVec, enum_array::EnumArray, inline_vec::InlineVec};
 #[cfg(CONFIG_SMP)]
 use crate::debug::params::six_optimistic_spin_disabled;
 use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawReadLock, RawSixLock,
@@ -108,11 +108,7 @@ pub enum SixLockInitFlags {
     pcpu = 1 << 0,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable)]
-pub struct SixLockCount {
-    pub n: [u32; SixLockType::NR as usize],
-}
+pub type SixLockCount = EnumArray<SixLockType, u32>;
 
 /*
  * Wait list entry: cached {waiter pointer, start_time + lock_want} pair.
@@ -1162,14 +1158,14 @@ pub fn six_lock_write_held(lock: &SixLock) -> bool {
 pub fn six_lock_counts(lock: &SixLock) -> SixLockCount {
     let mut ret = SixLockCount::default();
 
-    ret.n[SixLockType::SIX_LOCK_read] = if !lock.readers.allocated() {
+    ret[SixLockType::SIX_LOCK_read] = if !lock.readers.allocated() {
         atomic_read(lock) & SIX_LOCK_HELD_read
     } else {
         pcpu_read_count(lock)
     };
-    ret.n[SixLockType::SIX_LOCK_intent] = (atomic_read(lock) & SIX_LOCK_HELD_intent != 0) as u32 +
+    ret[SixLockType::SIX_LOCK_intent] = (atomic_read(lock) & SIX_LOCK_HELD_intent != 0) as u32 +
         lock.intent_lock_recurse.get();
-    ret.n[SixLockType::SIX_LOCK_write] = (atomic_read(lock) & SIX_LOCK_HELD_write != 0) as u32;
+    ret[SixLockType::SIX_LOCK_write] = (atomic_read(lock) & SIX_LOCK_HELD_write != 0) as u32;
 
     ret
 }

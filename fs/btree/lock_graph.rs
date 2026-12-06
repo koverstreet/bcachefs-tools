@@ -29,7 +29,7 @@ use crate::util::alloc::AllocError;
 use crate::util::backtrace::prt_task_backtrace;
 use crate::util::rcu::{self, ReadGuard};
 use crate::util::refcount::RefGuard;
-use crate::util::Printbuf;
+use crate::util::{Join, Printbuf};
 
 /// A transaction the walk reaches, of whichever thread: it's read as C reads
 /// it, never through a reference - another thread's is changing under us.
@@ -180,7 +180,7 @@ fn bkey_cached_common_to_text(out: &mut Printbuf, b: &BtreeBkeyCachedCommon) {
 
     prt!(out, "\t{:p} {} {} l={}:{}", b, if b.cached { 'c' } else { 'b' },
          Btree(b.btree_id.get().into()), b.level.get(), btree_node_pos(b));
-    prt!(out, "\t locks {}:{}:{} held by pid {}", c.n[0], c.n[1], c.n[2], pid);
+    prt!(out, "\t locks {} held by pid {}", Join(":", c.values()), pid);
 }
 
 fn btree_lock_type_char(lock_type: i32) -> char {

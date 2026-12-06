@@ -136,7 +136,7 @@ impl Fs {
          * lists and is safe under bc->lock alone.
          */
         ebug_assert!((state_hashed(old) && state_hashed(new)) ||
-                     six_lock_counts(b.c.lock.six()).n[SixLockType::SIX_LOCK_write] != 0,
+                     six_lock_counts(b.c.lock.six())[SixLockType::SIX_LOCK_write] != 0,
                      "cache state {old:?} -> {new:?} without the node write locked");
         assert!(!(state_has_buffer(old) || state_has_buffer(new)) || !data.is_null(),
                 "cache state {old:?} -> {new:?} of a node with no buffer");
