@@ -561,19 +561,15 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
     Ok(true)
 }
 
-/// Schedules check_extents_to_backpointers - ratelimited from copygc, until 1/128
-/// of the device's buckets are short.
-pub(crate) fn check_one_bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: &Dev, bucket: u64,
-                                         copygc: bool, mut last_flushed: WbFlush<'_>)
-    -> Result<(), BchError>
+/// check_bucket_backpointer_mismatch() of one bucket, in its own transaction.
+fn bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: &Dev, bucket: u64, mut last_flushed: WbFlush<'_>)
+    -> Result<bool, BchError>
 {
-    let fs = ca.fs();
-
     // Outside the restart loop: after checking a bucket with too many
     // backpointers against their extents, check_bucket_backpointer_mismatch()
     // restarts - reset this and it does that forever.
     let mut checked_bad = POS_MAX;
-    let had_mismatch = trans.lockrestart_do(|t| {
+    trans.lockrestart_do(|t| {
         // Not BTREE_ITER_cached: scrub calls this once per bucket for a whole
         // device (move_data_phys() fills in the gaps between
         // backpointers), and a cached iterator would leave a key cache entry
@@ -585,9 +581,18 @@ pub(crate) fn check_one_bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: 
                                             BtreeIterFlags::empty());
         let k = alloc_iter.peek_slot(t)?.expect("a slot always has a key");
         check_bucket_backpointer_mismatch(t, k, last_flushed.reborrow(), &mut checked_bad)
-    })?;
+    })
+}
 
-    if !had_mismatch {
+/// Schedules check_extents_to_backpointers - ratelimited from copygc, until 1/128
+/// of the device's buckets are short.
+pub(crate) fn check_one_bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: &Dev, bucket: u64,
+                                         copygc: bool, last_flushed: WbFlush<'_>)
+    -> Result<(), BchError>
+{
+    let fs = ca.fs();
+
+    if !bucket_backpointer_mismatch(trans, ca, bucket, last_flushed)? {
         return Ok(());
     }
 
@@ -909,6 +914,9 @@ fn check_extents_to_backpointers(fs: &Fs) -> Result<(), BchError> {
         trans.write_buffer_flush_sync()?;
         for ca in fs.members() {
             for b in (0..ca.mi.get().nbuckets).filter(|&b| ca.bucket_backpointer_mismatch.test(b)) {
+                // The walk put back the missing ones: if the bucket is over
+                // now, it had bad ones the shortfall hid, which this deletes
+                bucket_backpointer_mismatch(&trans, &ca, b, s.last_flushed.borrow())?;
                 trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| bucket_multiple_resolved(t, &ca, b))?;
             }
         }
