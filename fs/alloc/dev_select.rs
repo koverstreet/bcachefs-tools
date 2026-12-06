@@ -18,7 +18,7 @@
 //! it), then the clock hands.
 
 use crate::data_structures::sort::insertion_sort_by_key;
-use crate::alloc::{buckets::DevUsage, foreground::{AllocRequest, DevAllocList, Watermark}};
+use crate::alloc::{buckets::DevUsage, disk_groups::ChosenDomains, foreground::{AllocRequest, DevAllocList, Watermark}};
 use crate::debug::trace::events;
 use crate::format::REPLICAS_MAX;
 use crate::fs::{Dev, Fs};
@@ -26,7 +26,7 @@ use crate::init::dev::DevsMask;
 use crate::os::kernel::likely;
 use crate::published;
 use crate::sb::members_format::MEMBERS_MAX;
-use crate::util::{projections::Volatile, rcu::read_lock};
+use crate::util::{projections::Volatile, rcu::{read_lock, ReadGuard}};
 use cstruct_macros::MaybeZeroable;
 
 /*
@@ -62,9 +62,6 @@ published! {
         pub placement_required: [Volatile<DevsMask>; REPLICAS_MAX as usize],
     }
 }
-
-
-const NR_DEVS: usize = MEMBERS_MAX as usize;
 
 const HAND_RESCALE: u64 = 1 << 62;    /* rescale past this */
 const HAND_MAX: u64     = 1 << 56;    /* the most, after a rescale */
@@ -116,9 +113,9 @@ impl DevStripeState {
         }
     }
 
-    /// @devs into @ret, ordered for allocation: by @domain_keys, then those
+    /// @devs into @ret, ordered for allocation: by @domain_key, then those
     /// @required, then the hands - ties as they came, by device index.
-    fn alloc_list(&mut self, devs: &DevsMask, domain_keys: &[u64; NR_DEVS],
+    fn alloc_list(&mut self, devs: &DevsMask, domain_key: impl Fn(usize) -> u64,
                   required: Option<&DevsMask>, ret: &mut DevAllocList) {
         self.sync(devs);
 
@@ -126,7 +123,7 @@ impl DevStripeState {
         ret.extend(devs.iter().map(|i| i as u8));
         insertion_sort_by_key(ret, |&d| {
             let d = usize::from(d);
-            (domain_keys[d], required.is_some_and(|r| !r.test(d)), self.next_alloc[d], d)
+            (domain_key(d), required.is_some_and(|r| !r.test(d)), self.next_alloc[d], d)
         });
     }
 }
@@ -152,32 +149,29 @@ impl AllocRequest<'_, '_> {
 }
 
 impl Fs {
-    /// @req's domain_keys, for every device it may allocate from - recomputed
-    /// as each copy's chosen, which changes what the next should avoid. For
-    /// erasure coding, failure domains are a hard requirement: a device
-    /// sharing one with a chosen block is excluded.
-    pub(crate) fn domain_keys_update(&self, req: &mut AllocRequest) {
-        let may = req.devs_may_alloc;
-        {
-            let rcu = read_lock();
-            for i in may.iter() {
-                req.domain_keys[i] = self.dev_domain_key(&req.devs_chosen, i as u32, &rcu);
-            }
-        }
-
+    /// For erasure coding, failure domains are a hard requirement: the devices
+    /// @req may allocate from that share one with a chosen block, excluded -
+    /// as each block's chosen, which changes what the next must avoid. The
+    /// failure domains chosen, returned.
+    pub(crate) fn domain_exclude(&self, req: &mut AllocRequest, rcu: &ReadGuard) -> ChosenDomains {
+        let chosen = ChosenDomains::new(self, &req.devs_chosen, rcu);
         if req.bits.failure_domains_required() {
-            for i in may.iter().filter(|&i| req.domain_keys[i] != 0) {
+            let may = req.devs_may_alloc;
+            for i in may.iter().filter(|&i| chosen.key(self, i, rcu) != 0) {
                 req.devs_may_alloc.clear(i);
             }
         }
+        chosen
     }
 
     /// @req's devs_sorted: its devs_may_alloc, in the order to allocate from
     /// them, @stripe's hands breaking ties.
     pub fn dev_alloc_list(&self, stripe: &mut DevStripeState, req: &mut AllocRequest) {
-        self.domain_keys_update(req);
+        let rcu = read_lock();
+        let chosen = self.domain_exclude(req, &rcu);
         let required = req.devs_required();
-        stripe.alloc_list(&req.devs_may_alloc, &req.domain_keys, required.as_ref(), &mut req.devs_sorted);
+        stripe.alloc_list(&req.devs_may_alloc, |d| chosen.key(self, d, &rcu), required.as_ref(),
+                          &mut req.devs_sorted);
     }
 
     /// The devices a replicated write of @req's has to put a copy on: when
@@ -222,16 +216,10 @@ impl Fs {
         });
     }
 
-    /// The journal's: its domain keys in @domain_keys, not an AllocRequest.
-    pub fn dev_alloc_list_devs(&self, stripe: &mut DevStripeState, devs: &DevsMask,
-                               devs_chosen: &DevsMask, domain_keys: &mut [u64; NR_DEVS],
-                               ret: &mut DevAllocList) {
-        {
-            let rcu = read_lock();
-            for i in devs.iter() {
-                domain_keys[i] = self.dev_domain_key(devs_chosen, i as u32, &rcu);
-            }
-        }
-        stripe.alloc_list(devs, domain_keys, None, ret);
+    /// The journal's: @devs ordered for allocation, spread by @chosen.
+    pub(crate) fn dev_alloc_list_devs(&self, stripe: &mut DevStripeState, devs: &DevsMask,
+                                      chosen: &ChosenDomains, ret: &mut DevAllocList) {
+        let rcu = read_lock();
+        stripe.alloc_list(devs, |d| chosen.key(self, d, &rcu), None, ret);
     }
 }

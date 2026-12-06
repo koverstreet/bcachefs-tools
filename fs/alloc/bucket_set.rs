@@ -29,7 +29,7 @@ use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::REPLICAS_MAX;
 use crate::fs::Fs;
-use crate::util::ToText;
+use crate::util::{rcu::read_lock, ToText};
 
 /// Partial buckets taken while placement was restricted - their devices,
 /// and the copies the request had before each - traced once freelist_lock
@@ -126,31 +126,27 @@ impl Fs {
                                        restricted: &mut Restricted) -> bool {
         let a = &self.allocator;
         while a.freelist_lock.open_buckets_partial_nr.get() != 0 {
-            // each pick changes devs_chosen, and so the keys
-            self.domain_keys_update(req);
+            let best = {
+                // each pick changes devs_chosen, and so the keys
+                let rcu = read_lock();
+                let chosen = self.domain_exclude(req, &rcu);
 
-            // from the end, as C's: of equal keys, the last
-            let mut best = None;
-            let mut best_key = u64::MAX;
-            for (i, ob) in a.partial(g).enumerate().rev() {
-                if !req.want_bucket(ob) || !req.required_leaves_room(ob.id().dev().into()) {
-                    continue;
-                }
+                // from the end, as C's: of equal keys, the last
+                a.partial(g).enumerate().rev()
+                    .filter_map(|(i, ob)| {
+                        if !req.want_bucket(ob) || !req.required_leaves_room(ob.id().dev().into()) {
+                            return None;
+                        }
+                        let ca = ob.ca();
+                        ca.usage_read_fast_into(&mut req.usage);
+                        let free = ca.free_buckets_at(&req.usage, req.watermark) +
+                            u64::from(ca.nr_partial_buckets.get());
+                        (free != 0).then(|| (i, chosen.key(self, ob.id().dev().into(), &rcu)))
+                    })
+                    .min_by_key(|&(_, key)| key)
+            };
 
-                let ca = ob.ca();
-                ca.usage_read_fast_into(&mut req.usage);
-                if ca.free_buckets_at(&req.usage, req.watermark) + u64::from(ca.nr_partial_buckets.get()) == 0 {
-                    continue;
-                }
-
-                let key = req.domain_keys[usize::from(ob.id().dev())];
-                if key < best_key {
-                    best = Some(i);
-                    best_key = key;
-                }
-            }
-
-            let Some(best) = best else { return false };
+            let Some((best, _)) = best else { return false };
             if self.partial_bucket_alloc(g, req, best, restricted) {
                 return true;
             }

@@ -475,7 +475,6 @@ nest! {
 
         /* bch2_bucket_alloc_set_trans(): */
         pub devs_sorted: DevAllocList,
-        pub domain_keys: [u64; MEMBERS_MAX as usize],
         pub usage: DevUsage,
 
         /*

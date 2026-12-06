@@ -8,7 +8,7 @@ use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use crate::alloc::dev_select::DevStripeState;
-use crate::alloc::disk_groups::Target;
+use crate::alloc::disk_groups::{ChosenDomains, Target};
 use crate::alloc::foreground::{DevAllocList, Watermark};
 use crate::alloc::replicas::DevlistEntry;
 use crate::btree::bkey::prelude::*;
@@ -216,8 +216,6 @@ impl JsetExtent {
 pub struct WriteAlloc {
     /* The round robin over devices journal writes take: */
     pub stripe: DevStripeState,
-    /* Failure domain keys scratch for journal_write_alloc(): */
-    pub wp_domain_keys: [u64; MEMBERS_MAX as usize],
     /* The devices the last journal write went to, which the next one prefers: */
     pub wp_prev_devs: DevsMask,
 }
@@ -429,13 +427,15 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
          * one pick per sort, since each pick changes the occupancy
          * the next should avoid:
          */
+        let domains = ChosenDomains::new(fs, &chosen, &read_lock());
+        let domain_key = |d: usize| domains.key(fs, d, &read_lock());
         let mut devs_sorted = DevAllocList::new();
-        fs.dev_alloc_list_devs(&mut a.stripe, devs, &chosen, &mut a.wp_domain_keys, &mut devs_sorted);
+        fs.dev_alloc_list_devs(&mut a.stripe, devs, &domains, &mut devs_sorted);
 
         /* The lowest score in the best failure domain, ties in sort order: */
         let mut ca: Option<DevIoRef<DevWriteRefKind>> = None;
         for &i in devs_sorted.as_slice() {
-            if ca.as_ref().is_some_and(|ca| a.wp_domain_keys[usize::from(i)] != a.wp_domain_keys[usize::from(ca.dev_idx)]) {
+            if ca.as_ref().is_some_and(|ca| domain_key(i.into()) != domain_key(ca.dev_idx.into())) {
                 break;
             }
 

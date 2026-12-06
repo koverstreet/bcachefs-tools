@@ -68,7 +68,8 @@ use crate::alloc::disk_groups_format::{DiskGroupEntry, DiskGroupFlags, LABEL_SIZ
     SbFieldDiskGroups};
 use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{DataType, Sb};
+use crate::data_structures::array_vec::ArrayVec;
+use crate::format::{DataType, Sb, BKEY_PTRS_MAX};
 use crate::fs::{Fs, SbLockGuard};
 #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
 use crate::init::dev::CONGESTED_MAX;
@@ -362,15 +363,28 @@ impl Fs {
         self.dev_rcu(dev as u32, rcu).map_or(0, |ca| ca.mi.get().failure_domain)
     }
 
+}
+
+/// The failure domains of the copies chosen so far - a request's existing
+/// copies, or a stripe's blocks, and those it's placed - one for each that
+/// has one.
+pub(crate) struct ChosenDomains(ArrayVec<u16, { 2 * BKEY_PTRS_MAX as usize }>);
+
+impl ChosenDomains {
+    /// Those of the devices @chosen has.
+    pub(crate) fn new(fs: &Fs, chosen: &DevsMask, rcu: &ReadGuard) -> Self {
+        ChosenDomains(chosen.iter().map(|i| fs.dev_failure_domain(i, rcu)).filter(|&d| d != 0).collect())
+    }
+
     /// Spreading key for candidate device @dev: the number of copies already
-    /// chosen - @chosen - in its failure domain. Sorting candidates by this
-    /// ascending fills empty domains first, then doubles up. A device with no
-    /// failure domain (id 0) always keys 0: it never shares a domain, so it
-    /// sorts first and is never excluded.
-    pub(crate) fn dev_domain_key(&self, chosen: &DevsMask, dev: u32, rcu: &ReadGuard) -> u64 {
-        match self.dev_failure_domain(dev as usize, rcu) {
+    /// chosen in its failure domain. Sorting candidates by this ascending
+    /// fills empty domains first, then doubles up. A device with no failure
+    /// domain (id 0) always keys 0: it never shares a domain, so it sorts
+    /// first and is never excluded.
+    pub(crate) fn key(&self, fs: &Fs, dev: usize, rcu: &ReadGuard) -> u64 {
+        match fs.dev_failure_domain(dev, rcu) {
             0 => 0,
-            d => chosen.iter().filter(|&i| self.dev_failure_domain(i, rcu) == d).count() as u64,
+            d => self.0.iter().filter(|&&x| x == d).count() as u64,
         }
     }
 }
