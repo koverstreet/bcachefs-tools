@@ -18,7 +18,7 @@
 //! it), then the clock hands.
 
 use crate::data_structures::sort::insertion_sort_by_key;
-use crate::alloc::{buckets::DevUsage, foreground::{alloc_request, DevAllocList, Watermark}};
+use crate::alloc::{buckets::DevUsage, foreground::{AllocRequest, DevAllocList, Watermark}};
 use crate::debug::trace::events;
 use crate::format::REPLICAS_MAX;
 use crate::fs::{Dev, Fs};
@@ -131,7 +131,7 @@ impl DevStripeState {
     }
 }
 
-impl alloc_request<'_, '_> {
+impl AllocRequest<'_, '_> {
     /// The devices placement requires of it - dev_alloc_required()'s - read
     /// now: None if none are.
     pub fn devs_required(&self) -> Option<DevsMask> {
@@ -156,7 +156,7 @@ impl Fs {
     /// as each copy's chosen, which changes what the next should avoid. For
     /// erasure coding, failure domains are a hard requirement: a device
     /// sharing one with a chosen block is excluded.
-    pub(crate) fn domain_keys_update(&self, req: &mut alloc_request) {
+    pub(crate) fn domain_keys_update(&self, req: &mut AllocRequest) {
         let may = req.devs_may_alloc;
         {
             let rcu = read_lock();
@@ -174,7 +174,7 @@ impl Fs {
 
     /// @req's devs_sorted: its devs_may_alloc, in the order to allocate from
     /// them, @stripe's hands breaking ties.
-    pub fn dev_alloc_list(&self, stripe: &mut DevStripeState, req: &mut alloc_request) {
+    pub fn dev_alloc_list(&self, stripe: &mut DevStripeState, req: &mut AllocRequest) {
         self.domain_keys_update(req);
         let required = req.devs_required();
         stripe.alloc_list(&req.devs_may_alloc, &req.domain_keys, required.as_ref(), &mut req.devs_sorted);
@@ -188,7 +188,7 @@ impl Fs {
     /// decision: @req may use one of them, and has more devices to choose
     /// from than copies left to place. Not for erasure coding, whose
     /// nr_replicas is a block count.
-    pub(crate) fn dev_alloc_required(&self, req: &alloc_request) -> Option<&Volatile<DevsMask>> {
+    pub(crate) fn dev_alloc_required(&self, req: &AllocRequest) -> Option<&Volatile<DevsMask>> {
         let n = u32::from(req.nr_replicas);
         let p = &self.capacity.sectors_available_lock;
 
@@ -205,7 +205,7 @@ impl Fs {
     /// An allocation of @req's made on @dev while placement was restricted,
     /// @have its copies before it: counted, and traced - which builds its
     /// message in a printbuf, so not under a spinlock.
-    pub(crate) fn placement_restricted_count(&self, req: &alloc_request, dev: u32, have: u32) {
+    pub(crate) fn placement_restricted_count(&self, req: &AllocRequest, dev: u32, have: u32) {
         let Some(required) = req.devs_required() else { return };
 
         self.event_inc_trace(events::bucket_alloc_placement_restricted, |out| {
@@ -222,7 +222,7 @@ impl Fs {
         });
     }
 
-    /// The journal's: its domain keys in @domain_keys, not an alloc_request.
+    /// The journal's: its domain keys in @domain_keys, not an AllocRequest.
     pub fn dev_alloc_list_devs(&self, stripe: &mut DevStripeState, devs: &DevsMask,
                                devs_chosen: &DevsMask, domain_keys: &mut [u64; NR_DEVS],
                                ret: &mut DevAllocList) {

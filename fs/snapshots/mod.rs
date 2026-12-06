@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 pub mod check_snapshots;
 pub mod delete;
 pub mod format;

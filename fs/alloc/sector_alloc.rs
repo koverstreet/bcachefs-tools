@@ -26,7 +26,7 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::disk_groups::Target;
-use crate::alloc::foreground::{alloc_request, OpenBuckets};
+use crate::alloc::foreground::{AllocRequest, OpenBuckets};
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
 use crate::btree::{bkey::{prelude::*, BkeyI, BkeyS}, iter::TransAttempt};
@@ -41,7 +41,7 @@ use crate::opts::data_type_str;
 use crate::os::kernel::unlikely;
 use crate::sb::errors::SbErrorId;
 
-impl alloc_request<'_, '_> {
+impl AllocRequest<'_, '_> {
     /// The devices it has copies on: its caller's, and the buckets it's got.
     fn devs_used(&self, fs: &Fs) -> DevsMask {
         let mut used = DevsMask::default();
@@ -64,7 +64,7 @@ impl alloc_request<'_, '_> {
 impl Fs {
     /// Buckets @req got beyond its copies, back to its write point, while
     /// the copies it keeps still make up its durability.
-    fn deallocate_extra_replicas(&self, req: &mut alloc_request, wp: &mut WritePointLocked) {
+    fn deallocate_extra_replicas(&self, req: &mut AllocRequest, wp: &mut WritePointLocked) {
         let mut extra = req.nr_effective - u32::from(req.nr_replicas);
 
         wp.ptrs.extend(req.ptrs.extract_if(.., |i| {
@@ -82,7 +82,7 @@ impl<'f> TransAttempt<'_, 'f> {
     /// @req's buckets, its write point @wp locked: Ok(false) if alignment
     /// left it no space, and it's to be retried. @orig_target is the target
     /// its caller asked for, which a widened attempt clears from @req.
-    fn alloc_sectors_wp(&self, req: &mut alloc_request<'_, 'f>, wp: &mut WritePointGuard<'_>, orig_target: u32)
+    fn alloc_sectors_wp(&self, req: &mut AllocRequest<'_, 'f>, wp: &mut WritePointGuard<'_>, orig_target: u32)
         -> Result<bool, BchError>
     {
         let fs = self.fs();
@@ -239,7 +239,7 @@ impl<'f> TransAttempt<'_, 'f> {
     /// Space for a write of @req's, from the write point @spec names: that,
     /// locked, its buckets @req's copies, as much as all of them have free
     /// in its sectors_free.
-    pub(crate) fn alloc_sectors_req(&self, req: &mut alloc_request<'_, 'f>, spec: WritePointSpec<'f>)
+    pub(crate) fn alloc_sectors_req(&self, req: &mut AllocRequest<'_, 'f>, spec: WritePointSpec<'f>)
         -> Result<(&'f WritePoint, WritePointGuard<'f>), BchError>
     {
         let fs = self.fs();
@@ -317,7 +317,7 @@ pub struct LockedWritePoint<'f> {
 
 impl<'f> TransAttempt<'_, 'f> {
     /// @write_point, locked, with buckets allocated for @req.
-    pub fn alloc_sectors(&self, req: &mut alloc_request<'_, 'f>, write_point: WritePointSpecifier)
+    pub fn alloc_sectors(&self, req: &mut AllocRequest<'_, 'f>, write_point: WritePointSpecifier)
         -> Result<LockedWritePoint<'f>, BchError>
     {
         let (wp, g) = self.alloc_sectors_req(req, write_point.spec(self.fs()))?;

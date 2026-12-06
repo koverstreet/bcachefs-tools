@@ -5,8 +5,6 @@
 //! as its tag says, an AclEntryShort or, for ACL_USER and ACL_GROUP,
 //! which carry an id, an AclEntryLong.
 
-#![allow(non_camel_case_types)]
-
 use crate::types::{Le16, Le32};
 use cstruct_macros::{tagged_union, MaybeZeroable, Plain, TypeInfo};
 
@@ -39,7 +37,7 @@ tagged_union! {
     #[storage(crate::posix::acl_format::AclEntryShort)]
     #[tag(e_tag: u16)]
     #[size(arm)]
-    pub enum acl_entry {
+    pub enum AclEntry {
         user_obj(crate::posix::acl_format::AclEntryShort)  = 0x01,
         user(crate::posix::acl_format::AclEntryLong)       = 0x02,
         group_obj(crate::posix::acl_format::AclEntryShort) = 0x04,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#![allow(non_camel_case_types)]
-
 /* DOC_LATEX(btree-programmer-interface)
  *
  * This section describes the btree interface from a programmer's perspective:
@@ -163,7 +161,7 @@ use crate::fs::Fs;
 use crate::prt;
 use crate::snapshots::snapshot::is_ancestor;
 use crate::util::{max_of, vstructs::Validated, Printbuf};
-use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable};
+use cstruct_macros::{stable_enum, bitfield, BitfieldMembers};
 use nestify::nest;
 
 #[stable_enum(closed)]
@@ -285,19 +283,6 @@ impl BtreeIter<'_> {
     pub(in crate::btree) fn set_btree(&mut self, btree: Btree) {
         self.bits.set_btree_id(btree);
     }
-}
-
-
-/*
- * Exempt bch2_trans_begin() from the dropped-updates warning for a scope (see
- * begin_may_drop_updates), restoring the previous value on exit, so exemptions
- * nest: an inner one ending doesn't end the outer.
- */
-#[repr(C)]
-#[derive(Clone, Copy, MaybeZeroable)]
-pub struct trans_may_drop_updates {
-    pub trans: *mut BtreeTrans<'static>,
-    pub old: bool,
 }
 
 bitflags! {

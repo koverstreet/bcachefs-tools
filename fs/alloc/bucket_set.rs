@@ -20,7 +20,7 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::dev_select::DevStripeState;
-use crate::alloc::foreground::{alloc_request, AllocWait, FreelistGuard, OpenBucket, OpenBucketRef};
+use crate::alloc::foreground::{AllocRequest, AllocWait, FreelistGuard, OpenBucket, OpenBucketRef};
 use crate::alloc::write_point::WritePointLocked;
 use crate::btree::iter::TransAttempt;
 use crate::data::{ec::head::{head_get, stripe_head_put}, write::WriteFlags};
@@ -37,7 +37,7 @@ use crate::util::ToText;
 /// that's as many as there can be.
 type Restricted = ArrayVec<(u32, u32), { REPLICAS_MAX as usize }>;
 
-impl alloc_request<'_, '_> {
+impl AllocRequest<'_, '_> {
     /// @ob, added: its device chosen, its durability counted, its pin in
     /// ptrs. Whether that's the request done: its durability met, or the one
     /// copy of a cached write, a stripe's block, or a cache device's bucket.
@@ -74,7 +74,7 @@ impl Fs {
     /// their iterators, lists and traces aren't needed in the frame a fresh
     /// bucket's allocation runs under.
     #[inline(never)]
-    fn bucket_alloc_set_writepoint(&self, req: &mut alloc_request, wp: &mut WritePointLocked) -> bool {
+    fn bucket_alloc_set_writepoint(&self, req: &mut AllocRequest, wp: &mut WritePointLocked) -> bool {
         loop {
             let Some(i) = wp.ptrs.iter().map(|i| i.get(self)).position(|ob| req.want_bucket(&ob)) else { return false };
             if req.add_new_bucket(wp.ptrs.remove(i).into_ob(self)) {
@@ -85,7 +85,7 @@ impl Fs {
 
     /// The partial list's @i'th, freelist_lock held, added to @req - into
     /// @restricted, if placement's restricted, for its trace.
-    fn partial_bucket_alloc(&self, g: &mut FreelistGuard<'_>, req: &mut alloc_request, i: usize,
+    fn partial_bucket_alloc(&self, g: &mut FreelistGuard<'_>, req: &mut AllocRequest, i: usize,
                             restricted: &mut Restricted) -> bool {
         let ob = self.open_buckets_partial_take(g, i);
         if req.devs_required().is_some() {
@@ -99,7 +99,7 @@ impl Fs {
     }
 
     /// @restricted traced, freelist_lock dropped.
-    fn partial_restricted_trace(&self, req: &alloc_request, restricted: &Restricted) {
+    fn partial_restricted_trace(&self, req: &AllocRequest, restricted: &Restricted) {
         for &(dev, have) in restricted {
             self.placement_restricted_count(req, dev, have);
         }
@@ -110,7 +110,7 @@ impl Fs {
     /// and first fit would undo bucket_alloc_set()'s spreading of fresh
     /// buckets - until it's done, or none will do.
     #[inline(never)]
-    fn bucket_alloc_set_partial(&self, req: &mut alloc_request) -> bool {
+    fn bucket_alloc_set_partial(&self, req: &mut AllocRequest) -> bool {
         let a = &self.allocator;
         if a.freelist_lock.open_buckets_partial_nr.get() == 0 {
             return false;
@@ -122,7 +122,7 @@ impl Fs {
         done
     }
 
-    fn bucket_alloc_set_partial_locked(&self, g: &mut FreelistGuard<'_>, req: &mut alloc_request,
+    fn bucket_alloc_set_partial_locked(&self, g: &mut FreelistGuard<'_>, req: &mut AllocRequest,
                                        restricted: &mut Restricted) -> bool {
         let a = &self.allocator;
         while a.freelist_lock.open_buckets_partial_nr.get() != 0 {
@@ -165,7 +165,7 @@ impl TransAttempt<'_, '_> {
     /// it got before an error. Running out of devices, the last one's error,
     /// or insufficient_devices, traced. A restart, a blocked allocation or no
     /// open buckets end it at once: no other device will do better.
-    pub fn bucket_alloc_set(&self, req: &mut alloc_request, stripe: &mut DevStripeState)
+    pub fn bucket_alloc_set(&self, req: &mut AllocRequest, stripe: &mut DevStripeState)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -213,7 +213,7 @@ impl TransAttempt<'_, '_> {
 
     /// For an erasure coded write: a block of the stripe @req's stripe head
     /// is making, if it has one for us - placed by @wp's round robin.
-    fn bucket_alloc_from_stripe(&self, req: &mut alloc_request, wp: &mut WritePointLocked)
+    fn bucket_alloc_from_stripe(&self, req: &mut AllocRequest, wp: &mut WritePointLocked)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -229,7 +229,7 @@ impl TransAttempt<'_, '_> {
 
     /// A write's buckets: @wp's own, the partial list's, then fresh ones -
     /// a stripe's, if it's erasure coded.
-    pub(crate) fn write_point_buckets(&self, req: &mut alloc_request, wp: &mut WritePointLocked)
+    pub(crate) fn write_point_buckets(&self, req: &mut AllocRequest, wp: &mut WritePointLocked)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -247,7 +247,7 @@ impl TransAttempt<'_, '_> {
     /// for its cached copy, and not getting one isn't an error. Only a
     /// restart is.
     #[inline(never)]
-    pub(crate) fn bucket_alloc_cached(&self, req: &mut alloc_request, wp: &mut WritePointLocked)
+    pub(crate) fn bucket_alloc_cached(&self, req: &mut AllocRequest, wp: &mut WritePointLocked)
         -> Result<(), BchError>
     {
         let fs = self.fs();

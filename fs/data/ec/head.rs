@@ -14,7 +14,7 @@
 
 use crate::fs::{Dev, FsFlag, Fs};
 use crate::alloc::disk_groups::Target;
-use crate::alloc::foreground::{AllocWait, Blocked, OpenBucket, alloc_request, Watermark};
+use crate::alloc::foreground::{AllocWait, Blocked, OpenBucket, AllocRequest, Watermark};
 use crate::btree::{bkey::BkeyV, iter::TransAttempt};
 use crate::alloc::dev_select::DevStripeState;
 use crate::init::dev::DevsMask;
@@ -426,7 +426,7 @@ pub(crate) fn set_pending(fs: &Fs, b: StripeNewBox) {
 }
 
 /// The first unclaimed block on a device this write may allocate from.
-fn pick_block(req: &alloc_request, i: &Internal) -> Option<usize> {
+fn pick_block(req: &AllocRequest, i: &Internal) -> Option<usize> {
     let nr_data = i.nr_data() as usize;
     req.devs_sorted.as_slice().iter().find_map(|&dev| {
         (0..nr_data).find(|&j| matches!(&i.blocks[j], Slot::Bucket(StripeBlock::Pinned(b)) if b.id().dev() == dev))
@@ -445,7 +445,7 @@ fn claim_block(s: &StripeNew, i: &mut Internal, idx: usize) -> OpenBucket {
 
 /// @h's stripe allocated, its buffers made and its task started, and a block
 /// claimed for this write if given @wp_stripe.
-fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHead, g: &mut HeadGuard<'_>,
+fn head_stage(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, h: &EcStripeHead, g: &mut HeadGuard<'_>,
               wp_stripe: Option<&mut DevStripeState>) -> Result<Option<OpenBucket>, BchError> {
     let fs = t.fs();
     if g.s.is_none() {
@@ -503,7 +503,7 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut alloc_request, h: &EcStripeHea
 
 /// Errors are ec_alloc_failed subtypes naming the reason: not fatal to the
 /// write, which falls back to replication.
-pub(crate) fn head_get<'f>(t: &TransAttempt<'_, 'f>, req: &mut alloc_request, algo: u32,
+pub(crate) fn head_get<'f>(t: &TransAttempt<'_, 'f>, req: &mut AllocRequest, algo: u32,
                            wp_stripe: Option<&mut DevStripeState>)
     -> Result<(&'f EcStripeHead, HeadGuard<'f>, Option<OpenBucket>), BchError>
 {

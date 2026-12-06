@@ -34,8 +34,6 @@
 //!    BtreeAndJournalIter's pos if that's later: what's before either it
 //!    never returns.
 
-#![allow(non_camel_case_types)]
-
 use core::cmp::Ordering;
 use core::mem::ManuallyDrop;
 use core::pin::Pin;
@@ -102,7 +100,7 @@ nest! {
     #[derive(MaybeZeroable)]*
     #[derive(BitfieldMembers)]
     #[repr(C)]
-    pub struct journal_key {
+    pub struct JournalKey {
         #>[repr(C)]
         pub src: pub union JournalKeySrc {
             #>[repr(C)]
@@ -167,7 +165,7 @@ published! {
 #[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct JournalKeys {
-    pub keys: LockedBy<GapBuffer<journal_key>, (), NotRw<'static>>,
+    pub keys: LockedBy<GapBuffer<JournalKey>, (), NotRw<'static>>,
     /* Bumped by each insert: an iterator that saw another searches again */
     pub seq: AtomicU64,
 
@@ -177,7 +175,7 @@ pub struct JournalKeys {
      * the reset in journal_keys_sort and get merged into the main
      * array after sorting. Written as the keys are.
      */
-    pub pre_sort: LockedBy<Vec<journal_key>, (), NotRw<'static>>,
+    pub pre_sort: LockedBy<Vec<JournalKey>, (), NotRw<'static>>,
 
     /*
      * What the journal read kept, by seq from journal_entries_base_seq: the
@@ -210,7 +208,7 @@ impl Fs {
     }
 }
 
-impl journal_key {
+impl JournalKey {
     pub(crate) fn is_overwritten(&self) -> bool {
         self.overwritten.get() != 0
     }
@@ -221,7 +219,7 @@ impl journal_key {
     }
 
     fn new(src: JournalKeySrc, id: JournalKeyId, flags: JournalKeyFlags) -> Self {
-        journal_key { src, id, flags, overwritten: ::pin_init::zeroed(), overwritten_range: ::pin_init::zeroed() }
+        JournalKey { src, id, flags, overwritten: ::pin_init::zeroed(), overwritten_range: ::pin_init::zeroed() }
     }
 
     fn new_allocated(btree: Btree, level: u32, k: KeyBox) -> Self {
@@ -242,7 +240,7 @@ impl journal_key {
     }
 }
 
-impl Drop for journal_key {
+impl Drop for JournalKey {
     fn drop(&mut self) {
         if self.allocated() {
             unsafe { ManuallyDrop::drop(&mut self.src.allocated_k) }
@@ -254,14 +252,14 @@ impl Drop for journal_key {
 type KeyBox = ThinBox<BkeyI>;
 
 #[inline]
-fn btree_cmp(btree: Btree, level: u32, r: &journal_key) -> Ordering {
+fn btree_cmp(btree: Btree, level: u32, r: &JournalKey) -> Ordering {
     u32::from(r.level()).cmp(&level).then(btree.0.cmp(&r.btree_id().0))
 }
 
 impl Fs {
     /// The seq of the journal entry @k was read from: None for a key inserted
     /// since.
-    pub(crate) fn journal_key_seq(&self, k: &journal_key) -> Option<u64> {
+    pub(crate) fn journal_key_seq(&self, k: &JournalKey) -> Option<u64> {
         k.journal_pos().map(|pos| self.journal_entries_base_seq.get() + u64::from(pos.journal_seq_offset))
     }
 }
@@ -269,7 +267,7 @@ impl Fs {
 impl JournalKeys {
     /// Key @k: its own, or in the journal entry it was read from.
     #[inline]
-    fn key_k(&self, k: &journal_key) -> NonNull<()> {
+    fn key_k(&self, k: &JournalKey) -> NonNull<()> {
         // SAFETY: a key read from the journal is in an entry that lives as
         // long as the keys, at its offset
         unsafe {
@@ -285,21 +283,21 @@ impl JournalKeys {
     }
 
     #[inline]
-    pub(crate) fn key<'a>(&'a self, k: &'a journal_key) -> &'a BkeyI {
+    pub(crate) fn key<'a>(&'a self, k: &'a JournalKey) -> &'a BkeyI {
         unsafe { ThinRef::<BkeyI>::from_raw(self.key_k(k)) }.get()
     }
 
     #[inline]
-    pub(crate) fn key_pos(&self, k: &journal_key) -> Bpos {
+    pub(crate) fn key_pos(&self, k: &JournalKey) -> Bpos {
         self.key(k).k.p
     }
 
     #[inline]
-    pub(crate) fn key_cmp_pos(&self, btree: Btree, level: u32, pos: Bpos, r: &journal_key) -> Ordering {
+    pub(crate) fn key_cmp_pos(&self, btree: Btree, level: u32, pos: Bpos, r: &JournalKey) -> Ordering {
         btree_cmp(btree, level, r).then_with(|| pos.cmp(&self.key_pos(r)))
     }
 
-    pub(crate) fn key_cmp(&self, l: &journal_key, r: &journal_key) -> Ordering {
+    pub(crate) fn key_cmp(&self, l: &JournalKey, r: &JournalKey) -> Ordering {
         self.key_cmp_pos(l.btree_id(), l.level().into(), self.key_pos(l), r)
     }
 
@@ -341,7 +339,7 @@ impl JournalKeys {
         unsafe { &*self.entries.data_ptr() }
     }
 
-    pub fn keys(&self) -> &GapBuffer<journal_key> {
+    pub fn keys(&self) -> &GapBuffer<JournalKey> {
         unsafe { &*self.keys.data_ptr() }
     }
 
@@ -441,7 +439,7 @@ impl JournalKeys {
 
     /// The keys freed, what they own and the buffer, and the overwrite
     /// ranges.
-    fn reset(keys: &mut GapBuffer<journal_key>, overwrites: &Locked<Mutex, OverwriteRanges, OverwriteRangesLive>) {
+    fn reset(keys: &mut GapBuffer<JournalKey>, overwrites: &Locked<Mutex, OverwriteRanges, OverwriteRangesLive>) {
         keys.clear();
 
         let mut g = overwrites.lock();
@@ -456,7 +454,7 @@ impl JournalKeys {
 
     /// Key @k, to edit in place: its own, or in the journal entry it was read
     /// from - had alone, not rw.
-    pub(crate) fn key_mut<'a>(&'a self, _not_rw: &'a mut NotRw<'_>, k: &journal_key) -> &'a mut BkeyI {
+    pub(crate) fn key_mut<'a>(&'a self, _not_rw: &'a mut NotRw<'_>, k: &JournalKey) -> &'a mut BkeyI {
         unsafe { ThinMut::<BkeyI>::from_raw(self.key_k(k)) }.into_mut()
     }
 }
@@ -633,7 +631,7 @@ fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, k: KeyBox) -> R
     let fs = not_rw.fs;
     let jk = fs.journal_keys_get().expect("journal keys inserted after recovery was done with them");
     let jk = jk.value();
-    let mut n = journal_key::new_allocated(btree, level, k);
+    let mut n = JournalKey::new_allocated(btree, level, k);
 
     if !fs.flags.get(FsFlag::btree_running) {
         return not_rw.get_mut_of(&jk.pre_sort).push(n)
@@ -881,7 +879,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
 /// Journal keys @l and @r in sort order: of equal keys, the oldest first - of
 /// two a rewind undoes, the newest - and what was read before what was
 /// inserted.
-fn sort_cmp(jk: &JournalKeys, l: &journal_key, r: &journal_key) -> Ordering {
+fn sort_cmp(jk: &JournalKeys, l: &JournalKey, r: &JournalKey) -> Ordering {
     jk.key_cmp(l, r).then_with(|| {
         if l.allocated() || r.allocated() {
             return l.allocated().cmp(&r.allocated());
@@ -895,7 +893,7 @@ fn sort_cmp(jk: &JournalKeys, l: &journal_key, r: &journal_key) -> Ordering {
 
 /// The keys sorted, and of equal keys the newest kept - but accounting keys,
 /// which replay compares each against the btree's version.
-fn sort_dedup(jk: &JournalKeys, keys: &mut GapBuffer<journal_key>) {
+fn sort_dedup(jk: &JournalKeys, keys: &mut GapBuffer<JournalKey>) {
     let s = keys.make_contiguous();
     sort_nonatomic(s, |l, r| sort_cmp(jk, l, r));
     cond_resched();
@@ -960,7 +958,7 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
             }
 
             for k in entry_keys {
-                let n = journal_key::new(
+                let n = JournalKey::new(
                     JournalKeySrc { journal: JournalKeyJournalPos {
                         journal_seq_offset: (seq - fs.journal_entries_base_seq.get()) as u32,
                         journal_offset: ((k.as_bytes().as_ptr() as usize - i.j._data.as_ptr() as usize)

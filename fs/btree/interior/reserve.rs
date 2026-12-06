@@ -9,7 +9,7 @@ use core::ptr;
 use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::capacity::DiskReserved;
 use crate::alloc::disk_groups::Target;
-use crate::alloc::foreground::{alloc_request, AllocWait, OpenBuckets};
+use crate::alloc::foreground::{AllocRequest, AllocWait, OpenBuckets};
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::cache::BtreeNodeCacheState;
@@ -188,7 +188,7 @@ impl<'t> InteriorUpdate<'t> {
     /// allocator, which drops it: the nodes come from other cached nodes when
     /// memory can't be had, and the update with the lock gets all of them -
     /// two reserving at once, each with part, could deadlock.
-    fn reserve_get(&self, paths: &mut Paths<'_>, nr_nodes: [usize; 2], req: &mut alloc_request<'_, 't>,
+    fn reserve_get(&self, paths: &mut Paths<'_>, nr_nodes: [usize; 2], req: &mut AllocRequest<'_, 't>,
                    low_mem: bool) -> Result<(), BchError>
     {
         let trans = self.trans();
@@ -214,7 +214,7 @@ impl<'t> InteriorUpdate<'t> {
         ret
     }
 
-    fn node_alloc_from_allocator(&self, paths: &mut Paths<'_>, interior: bool, req: &mut alloc_request<'_, 't>)
+    fn node_alloc_from_allocator(&self, paths: &mut Paths<'_>, interior: bool, req: &mut AllocRequest<'_, 't>)
         -> Result<Reserved, BchError>
     {
         let t = self.t();

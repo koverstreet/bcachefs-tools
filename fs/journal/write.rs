@@ -201,10 +201,10 @@ pub type BufLocked<T> = LockedBy<T, (), JournalLockAt>;
 pub type BufLockGuard<'a> = ExclusiveGuard<'a, Noio<Mutex>>;
 
 /* A journal entry's extent key: a pointer for each device it's written to */
-pub type JournalKey = DstRoom<BkeyI, [u64; BKEY_U64S + REPLICAS_MAX as usize]>;
+pub type JsetExtent = DstRoom<BkeyI, [u64; BKEY_U64S + REPLICAS_MAX as usize]>;
 
 #[cstruct_macros::incoherent]
-impl JournalKey {
+impl JsetExtent {
     pub fn empty() -> Self {
         let mut key = Self::default();
         key.k = Bkey::new();
@@ -252,7 +252,7 @@ struct Closed {
 /// pointers, an io ref on each - and whether its flush goes as a preflush of
 /// its own. The key and separate_flush are published on the buf.
 struct Allocated {
-    key:            JournalKey,
+    key:            JsetExtent,
     cas:            Cas,
     separate_flush: bool,
 }
@@ -412,7 +412,7 @@ fn dev_score(a: &WriteAlloc, ca: &Dev) -> u64 {
     }
 }
 
-fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JournalKey, seq: u64, cas: &mut Cas,
+fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64, cas: &mut Cas,
                  devs: &DevsMask, sectors: u32, replicas: &mut u32, replicas_want: u32) {
     let fs = j.fs();
 
@@ -495,7 +495,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JournalKey, seq: u64
     }
 }
 
-fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JournalKey, data: &JsetBuf, cas: &mut Cas,
+fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, data: &JsetBuf, cas: &mut Cas,
                replicas: &mut u32) -> Result<(), BchError>
 {
     let fs = j.fs();
@@ -963,7 +963,7 @@ type PreflushErrs = DevErrs<{ MEMBERS_MAX as usize }>;
 
 /// The entry's write: its op, FUA for a flush and PREFLUSH if there's no
 /// separate one, traced, and its bytes.
-fn write_opf(fs: &Fs, data: &JsetBuf, key: &JournalKey, separate_flush: bool) -> (u32, u32) {
+fn write_opf(fs: &Fs, data: &JsetBuf, key: &JsetExtent, separate_flush: bool) -> (u32, u32) {
     let sectors = data.jset().sectors(fs.block_bits()) as u32;
     let flush = !data.head().no_flush();
 
@@ -1216,7 +1216,7 @@ fn write_start(w: &JournalBuf, seq: u64, b: BufLockGuard<'_>, closed: &Closed, w
         ret?;
     }
 
-    let mut key = JournalKey::empty();
+    let mut key = JsetExtent::empty();
     let mut cas = Cas::default();
     let mut replicas_allocated = 0;
     let ret = loop {

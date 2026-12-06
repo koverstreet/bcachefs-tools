@@ -16,7 +16,7 @@
 //! count or empty every CPU's buffer first - time_stat_buffer has the races.
 //!
 //! A device's IO latency stats have quantiles too, written under the stats'
-//! lock and read without it, by the congestion accounting. The Quantiles
+//! lock and read without it, by the congestion accounting. The MaybeQuantiles
 //! trait is what an event's duration goes to besides the stats - quantiles,
 //! or () - and TimeStatsKind is a bare TimeStats or a
 //! TimeStatsQuantiles.
@@ -27,8 +27,6 @@
 //!
 //! The time units durations print in, from nanoseconds to eons, are here
 //! too: Nsecs prints in them.
-
-#![allow(non_camel_case_types)]
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
@@ -172,7 +170,7 @@ pub struct QuantileEntry {
 
 #[repr(C)]
 #[derive(MaybeZeroable)]
-pub struct quantiles {
+pub struct Quantiles {
     pub entries: [QuantileEntry; NR_QUANTILES as usize],
 }
 
@@ -245,7 +243,7 @@ pub struct TimeStatsQuantiles {
     #[pin]
     #[init(TimeStats::init())]
     pub stats: TimeStats,
-    pub quantiles: quantiles,
+    pub quantiles: Quantiles,
 }
 
 // ── Time units ───────────────────────────────────────────────────────────
@@ -304,7 +302,7 @@ type StatsGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, TimeStatsLocked>;
 
 /// What an event's duration goes to besides the stats' own: a
 /// TimeStatsQuantiles' quantiles, or nothing - ().
-pub trait Quantiles {
+pub trait MaybeQuantiles {
     /// @v, an event's duration, with the stats' lock held: @g.
     fn update(&self, g: &mut StatsGuard<'_>, v: u64);
     /// Their line, at the end of the stats' to_text().
@@ -313,13 +311,13 @@ pub trait Quantiles {
     fn json_to_text(&self, out: &mut Printbuf);
 }
 
-impl Quantiles for () {
+impl MaybeQuantiles for () {
     fn update(&self, _g: &mut StatsGuard<'_>, _v: u64) {}
     fn to_text(&self, _out: &mut Printbuf) {}
     fn json_to_text(&self, _out: &mut Printbuf) {}
 }
 
-impl quantiles {
+impl Quantiles {
     /// The @i'th quantile, in order: QUANTILE_IDX()'s entry's estimate.
     pub fn at(&self, i: u32) -> u64 {
         let e = Eytzinger0::<u32>::new(NR_QUANTILES);
@@ -338,7 +336,7 @@ impl quantiles {
 /// An estimate per node of an eytzinger tree, stepped toward each duration
 /// down the tree from the root until one's at or below it: the steps are
 /// C's unsigned ints.
-impl Quantiles for quantiles {
+impl MaybeQuantiles for Quantiles {
     fn update(&self, _g: &mut StatsGuard<'_>, v: u64) {
         let mut i = 0;
         while i < NR_QUANTILES {
@@ -405,7 +403,7 @@ fn since(last: u64, end: u64) -> Option<u64> {
 
 /// An event's steps of the estimators and quantiles: what must be counted in
 /// order.
-fn step(g: &mut StatsGuard<'_>, q: &impl Quantiles, duration: Option<u64>, freq: Option<u64>) {
+fn step(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, duration: Option<u64>, freq: Option<u64>) {
     let w = TIME_STATS_MV_WEIGHT as u8;
 
     if let Some(d) = duration {
@@ -420,7 +418,7 @@ fn step(g: &mut StatsGuard<'_>, q: &impl Quantiles, duration: Option<u64>, freq:
 }
 
 /// An event, from @start to @end.
-fn count(g: &mut StatsGuard<'_>, q: &impl Quantiles, start: u64, end: u64) {
+fn count(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, start: u64, end: u64) {
     let (d, f) = (duration(start, end), since(g.last_event, end));
     step(g, q, d, f);
 
@@ -439,7 +437,7 @@ fn count(g: &mut StatsGuard<'_>, q: &impl Quantiles, start: u64, end: u64) {
 /// @b's events counted, and @b emptied - another CPU's, perhaps, racing its
 /// owner: only its first nr are real, and nr is bounded, as a bad one
 /// mustn't walk off the end.
-fn count_buffer(g: &mut StatsGuard<'_>, q: &impl Quantiles, b: &TimeStatBuffer) {
+fn count_buffer(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, b: &TimeStatBuffer) {
     let nr = (b.nr.get() as usize).min(b.entries.len());
     for e in &b.entries[..nr] {
         count(g, q, e.start.get(), e.end.get());
@@ -489,7 +487,7 @@ impl BufferSummary {
 }
 
 /// @b's events counted, @b full and this CPU's: as count() of each, in order.
-fn count_full_buffer(g: &mut StatsGuard<'_>, q: &impl Quantiles, b: &TimeStatBuffer, s: &BufferSummary) {
+fn count_full_buffer(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, b: &TimeStatBuffer, s: &BufferSummary) {
     if let Some(f) = since(g.last_event, s.first_end) {
         g.min_freq = g.min_freq.min(f);
         g.max_freq = g.max_freq.max(f);
@@ -515,7 +513,7 @@ fn count_full_buffer(g: &mut StatsGuard<'_>, q: &impl Quantiles, b: &TimeStatBuf
 /// A TimeStats, or one with quantiles: the stats, and what its events'
 /// durations go to besides.
 pub trait TimeStatsKind: Sized {
-    type Quantiles: Quantiles;
+    type Quantiles: MaybeQuantiles;
 
     fn init() -> impl PinInit<Self, Errno>;
     fn stats(&self) -> &TimeStats;
@@ -539,7 +537,7 @@ impl TimeStatsKind for TimeStats {
 }
 
 impl TimeStatsKind for TimeStatsQuantiles {
-    type Quantiles = quantiles;
+    type Quantiles = Quantiles;
 
     fn init() -> impl PinInit<Self, Errno> {
         TimeStatsQuantiles::init()
@@ -549,7 +547,7 @@ impl TimeStatsKind for TimeStatsQuantiles {
         &self.stats
     }
 
-    fn quantiles(&self) -> &quantiles {
+    fn quantiles(&self) -> &Quantiles {
         &self.quantiles
     }
 }

@@ -356,7 +356,7 @@ pub enum SnapshotIdState {
  */
 #[repr(C)]
 #[derive(MaybeZeroable, zerocopy_derive::FromBytes)]
-pub struct snapshot_t {
+pub struct SnapshotEntry {
     pub state: AtomicU32,
     pub parent: AtomicU32,
     /* skiplist: random ancestors, sorted ascending; try [2] first */
@@ -370,17 +370,16 @@ pub struct snapshot_t {
 }
 
 /// c->snapshots.table, published under RCU.
-pub type SnapshotTable = RcuArray<snapshot_t>;
+pub type SnapshotTable = RcuArray<SnapshotEntry>;
 
 // ── The table ────────────────────────────────────────────────────────────
 
-/// The in-memory snapshot table: C's array of snapshot_t, indexed by
-/// U32_MAX - id. Ids descend, so a table covering a node covers its
+/// The in-memory snapshot table, indexed by U32_MAX - id. Ids descend, so a table covering a node covers its
 /// ancestors.
-struct Table<'g>(&'g [snapshot_t]);
+struct Table<'g>(&'g [SnapshotEntry]);
 
 impl<'g> Table<'g> {
-    fn entry(&self, id: u32) -> Option<&'g snapshot_t> {
+    fn entry(&self, id: u32) -> Option<&'g SnapshotEntry> {
         let e = self.0.get(table_idx(id));
         if e.is_none() {
             cold_path();
@@ -399,7 +398,7 @@ impl<'g> Table<'g> {
     }
 
     /// For the walks, which only reach nodes the table has: as C's, no check.
-    fn walked(&self, id: u32) -> &'g snapshot_t {
+    fn walked(&self, id: u32) -> &'g SnapshotEntry {
         self.entry(id).unwrap_or_else(|| panic!("snapshot tree walk: {id} not in the table"))
     }
 
@@ -530,7 +529,7 @@ fn table_idx(id: u32) -> usize {
 
 /// An entry's fields, each read on its own: one being rewritten can mix old
 /// and new - see mark_snapshot().
-impl snapshot_t {
+impl SnapshotEntry {
     fn state(&self) -> SnapshotIdState {
         SnapshotIdState::from_bits(self.state.load(Ordering::Relaxed))
     }
@@ -546,12 +545,12 @@ impl snapshot_t {
 
 /// table_lock, held: the table's write side, and the only way to it.
 pub(crate) struct TableWrite<'a> {
-    table: &'a RcuArray<snapshot_t>,
+    table: &'a RcuArray<SnapshotEntry>,
     _lock: ExclusiveGuard<'a, Mutex>,
 }
 
 impl TableWrite<'_> {
-    fn writer(&self) -> &RcuArrayWriter<snapshot_t> {
+    fn writer(&self) -> &RcuArrayWriter<SnapshotEntry> {
         // SAFETY: we hold table_lock, for as long as we're borrowed
         unsafe { self.table.writer() }
     }

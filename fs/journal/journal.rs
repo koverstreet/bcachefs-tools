@@ -138,7 +138,7 @@ use crate::journal::flush_wait::{BufWait, FlushEntry, FlushWait, JOURNAL_BUF_FLU
 use crate::journal::pins::{flush_degraded, pin_resize, JournalEntryPin, PinBuf, PinRange, PinsRead};
 use crate::journal::reclaim::{JournalSpace, JournalSpaceFrom, ReclaimPublished};
 use crate::journal::write::{jset_buf_alloc, BufJset, BufLockGuard, BufLocked, JournalBufBits,
-    JournalKey, JournalWrite, JournalWriteRef, JsetBuf, WriteAlloc};
+    JournalWrite, JournalWriteRef, JsetBuf, JsetExtent, WriteAlloc};
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, MemallocFlags,
     Mutex, MutexNoio, PercpuRwSem, SpinLockIrq};
 use crate::os::kernel::{jiffies, jiffies_to_msecs, local_clock, msecs_to_jiffies, time_after,
@@ -203,7 +203,7 @@ pub struct JournalBuf {
 
     /* its write's, published as it's allocated */
     #[init(LockedBy::new(Default::default(), ()))]
-    pub key: BufLocked<JournalKey>,
+    pub key: BufLocked<JsetExtent>,
 
     pub last_seq: BufLocked<u64>, /* copy of data->last_seq */
     pub rewind_limit: BufLocked<u64>, /* the rewind limit its write carries */
@@ -1437,7 +1437,7 @@ impl Journal {
             .with_has_overwrites(has_overwrites)
             .with_flush_only(sectors > g.cur_entry_sectors_noflush);
 
-        *g.get_mut_of(&buf.key) = JournalKey::empty();
+        *g.get_mut_of(&buf.key) = JsetExtent::empty();
 
         /* if filesystem is clean, the first journal write must be a flush */
         if fs.sb.clean.get() != 0 {

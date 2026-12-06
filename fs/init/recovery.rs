@@ -13,8 +13,8 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::interior::roots_journal_u64s;
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitFlags, CommitOpts, TransAttempt,
     UpdateTriggerFlags, Watermark};
-use crate::btree::journal_overlay::{journal_key, journal_keys_put_initial, keys_sort,
-    shoot_down_journal_keys, JournalKeys};
+use crate::btree::journal_overlay::{JournalKey, JournalKeys, journal_keys_put_initial, keys_sort,
+    shoot_down_journal_keys};
 use crate::data::scrub_journal;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, Btree, ErrorAction, Level,
@@ -252,7 +252,7 @@ fn journal_rewind_fsck(fs: &Fs) -> Result<(), BchError> {
 
 /* journal replay: */
 
-fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: &journal_key)
+fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: &JournalKey)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -367,7 +367,7 @@ fn journal_replay_key_no_node(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: u
     Err(t.restart(Errcode::transaction_restart_nested))
 }
 
-fn journal_sort_seq_cmp(l: &journal_key, r: &journal_key) -> Ordering {
+fn journal_sort_seq_cmp(l: &JournalKey, r: &JournalKey) -> Ordering {
     match (l.journal_pos(), r.journal_pos()) {
         (Some(l), Some(r)) => l.journal_seq_offset.cmp(&r.journal_seq_offset),
         _                  => l.allocated().cmp(&r.allocated()),
@@ -394,7 +394,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
 
     let trans = btree_trans!(fs);
 
-    let replays_accounting = |k: &journal_key| {
+    let replays_accounting = |k: &JournalKey| {
         jk.key(k).is::<accounting::Accounting>() && !k.allocated()
     };
     let accounting_total = keys.iter().filter(|k| replays_accounting(k)).count();
