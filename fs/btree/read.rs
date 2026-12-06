@@ -74,7 +74,7 @@ use crate::util::log::LogLevel;
 use crate::util::mempool::Mempool;
 use crate::util::task::{exclusive_size, waiter, Resumable, Resume, Spawn, TaskSlot};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{bytes_of_mut, cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
+use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
     plain_bytes_mut, AnyBytes, Head, Unvalidated, VStruct};
 use crate::util::{Msg, Printbuf};
 use crate::{fs_fatal_error, prt, ratelimit};
@@ -376,13 +376,9 @@ pub trait BsetHolder: AnyBytes + VStruct {
 
     fn bset_mut(&mut self) -> &mut Bset<Unvalidated>;
 
-    fn csum(&self) -> Csum {
-        *cast_plain(self.as_bytes()).expect("a csum, at the start of what holds a bset")
-    }
+    fn csum(&self) -> Csum;
 
-    fn set_csum(&mut self, csum: Csum) {
-        *cast_plain_mut(bytes_of_mut(self)).expect("a csum, at the start of what holds a bset") = csum;
-    }
+    fn set_csum(&mut self, csum: Csum);
 
     fn checksum(&self, fs: &Fs, offset: u32) -> Csum {
         let i = self.bset();
@@ -427,6 +423,14 @@ impl BsetHolder for btree_node<Unvalidated> {
         &mut self.keys
     }
 
+    fn csum(&self) -> Csum {
+        self.csum
+    }
+
+    fn set_csum(&mut self, csum: Csum) {
+        self.csum = csum;
+    }
+
     fn crypt(&mut self, fs: &Fs, offset: u32) -> Result<(), BchError> {
         let (ty, nonce) = (self.keys.csum_type(), self.keys.nonce(offset));
         let (flags, keys) = (offset_of!(Head<btree_node>, flags), Self::BSET);
@@ -447,6 +451,14 @@ impl BsetHolder for BtreeNodeEntry<Unvalidated> {
 
     fn bset_mut(&mut self) -> &mut Bset<Unvalidated> {
         &mut self.keys
+    }
+
+    fn csum(&self) -> Csum {
+        self.csum
+    }
+
+    fn set_csum(&mut self, csum: Csum) {
+        self.csum = csum;
     }
 
     fn crypt(&mut self, fs: &Fs, offset: u32) -> Result<(), BchError> {
