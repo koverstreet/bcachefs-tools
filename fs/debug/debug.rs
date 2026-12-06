@@ -348,7 +348,7 @@ impl DebugFile for FsckDamagedPaths {
             loop {
                 // Copied under the lock, resolved outside it: resolving takes
                 // btree locks, and fsck's error paths take the errors lock under those
-                let entry = fs.errors.state.lock().damaged_paths.get(next).copied();
+                let entry = fs.errors.state.lock().damaged_paths.get(next).cloned();
                 let Some(entry) = entry else {
                     return Ok(false);
                 };

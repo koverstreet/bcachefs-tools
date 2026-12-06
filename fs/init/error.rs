@@ -37,7 +37,7 @@ use crate::btree::bkey::{bkey_val_to_text, pos, AnyKeySC, AnyVal, BkeySC, BkeyVa
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, TransAttempt};
 use sum_refinements::Form;
 use crate::btree::trans::TransGuard;
-use crate::data_structures::sort::heapsort_by;
+use crate::data_structures::{array_vec::ArrayVec, sort::heapsort_by};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, ErrorAction, MemberState};
 use crate::fs::{Dev, Fs, FsFlag};
@@ -61,19 +61,16 @@ use pin_init::pin_data;
 /*
  * A path that fsck damaged or couldn't fully recover, remembered so we can
  * print a short per-path summary at the end instead of burying it in the error
- * firehose. Keyed by (inum, snapshot); reasons is a bitmask of enum
- * bch_fsck_damage_type - deduped and OR'd on insert, so one line per path lists
- * everything that happened to it, and re-recording on transaction restart is a
- * no-op.
+ * firehose. Keyed by (inum, snapshot); its errors are deduped on insert, so
+ * one line per path lists everything that happened to it, and re-recording on
+ * transaction restart is a no-op.
  */
-#[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable)]
+#[derive(Clone)]
 pub struct FsckDamagedPath {
     pub inum: u64,
     pub snapshot: u32,
-    /* SbErrorId, deduped; 0 terminated (error 0 is fs-level) */
-    pub nr_errors: u16,
-    pub errors: [u16; 7],
+    /* deduped; past the first 7, dropped */
+    pub errors: ArrayVec<SbErrorId, 7, u8>,
 }
 
 /// One kind of fsck error's state this mount: how often it's been seen, the
@@ -783,10 +780,8 @@ const DAMAGED_PATHS_PRINT: usize = 200;
 
 impl FsckDamagedPath {
     fn add_err(&mut self, err: SbErrorId) {
-        let nr = usize::from(self.nr_errors);
-        if !self.errors[..nr].contains(&(err.0 as u16)) && nr < self.errors.len() {
-            self.errors[nr] = err.0 as u16;
-            self.nr_errors += 1;
+        if !self.errors.contains(&err) {
+            let _ = self.errors.try_push(err);
         }
     }
 }
@@ -804,8 +799,7 @@ pub fn fsck_damaged(fs: &Fs, pos: Bpos, err: SbErrorId) {
         return;
     }
 
-    let mut p = FsckDamagedPath { inum, snapshot: pos.snapshot, nr_errors: 1, ..Default::default() };
-    p.errors[0] = err.0 as u16;
+    let p = FsckDamagedPath { inum, snapshot: pos.snapshot, errors: [err].into_iter().collect() };
     if paths.len() >= DAMAGED_PATHS_MAX || paths.push(p).is_err() {
         st.damaged_paths_alloc_err = true;
     }
@@ -851,11 +845,11 @@ pub fn damaged_path_to_text(out: &mut Printbuf, trans: &TransGuard<'_>, p: &Fsck
         Err(_) => write!(out, "inum {}:{}", p.inum, p.snapshot),
     }
     write!(out, ": ");
-    for (j, &e) in p.errors[..usize::from(p.nr_errors)].iter().enumerate() {
+    for (j, e) in p.errors.iter().enumerate() {
         if j != 0 {
             write!(out, ", ");
         }
-        SbErrorId(e.into()).to_text(out);
+        e.to_text(out);
     }
     out.newline();
 }
@@ -881,7 +875,7 @@ pub(crate) fn fsck_damaged_paths_to_text(out: &mut Printbuf, fs: &Fs) {
     for i in 0..nr.min(DAMAGED_PATHS_PRINT) {
         // copied under the lock, resolved outside it: resolving takes btree
         // locks, which the lock is taken under
-        let Some(p) = fs.errors.state.lock().damaged_paths.get(i).copied() else { break };
+        let Some(p) = fs.errors.state.lock().damaged_paths.get(i).cloned() else { break };
         damaged_path_to_text(out, &trans, &p);
     }
     if nr > DAMAGED_PATHS_PRINT {
