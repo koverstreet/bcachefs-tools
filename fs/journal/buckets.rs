@@ -385,8 +385,18 @@ fn sb_buckets(sb: &Sb) -> impl Iterator<Item = u64> + '_ {
         .chain(v1.into_iter().flat_map(|j| &j.buckets).map(|b| b.get()))
 }
 
-/// @ca's buckets, from its superblock @sb: at device online.
+/// @ca's buckets, from its superblock @sb, the first time it comes online.
+///
+/// After that, offline and online keep the ring. Its cursors, seqs and
+/// sectors_free are where the device's journal is now; reset, the next write
+/// would go to the start of the ring, over entries that may still be needed.
+/// The list itself can't change while the device is offline: changing it
+/// writes the device's superblock, which offline closes.
 pub fn load(ca: &Dev, sb: &Sb) -> Result<(), BchError> {
+    if ca.journal.nr() != 0 {
+        return Ok(());
+    }
+
     let fs = ca.fs();
     let enomem = |_| fs.err(Errcode::ENOMEM_dev_journal_init);
     let mut buckets = Vec::from_elem(0, sb_buckets(sb).count()).map_err(enomem)?;
