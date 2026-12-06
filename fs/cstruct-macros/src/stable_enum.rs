@@ -553,6 +553,8 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
                 fn index_mut(&mut self, i: #name) -> &mut T { &mut self[#idx] }
             }
         });
+        let open = (e.kind == EnumKind::Open).then_some(repr);
+        out.extend(crate::array_enum::impl_for(name, &names, open));
     }
 
     out.extend(names_gen(e, name));

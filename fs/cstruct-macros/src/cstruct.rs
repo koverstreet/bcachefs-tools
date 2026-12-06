@@ -318,7 +318,7 @@ pub(crate) fn parse_variant(v: proc_macro2::TokenStream)
 }
 
 /// @ty's generic arguments, if it's @name<..> by any path.
-fn generic_args<'a>(ty: &'a syn::Type, name: &str) -> Option<Vec<&'a syn::GenericArgument>> {
+pub(crate) fn generic_args<'a>(ty: &'a syn::Type, name: &str) -> Option<Vec<&'a syn::GenericArgument>> {
     let syn::Type::Path(p) = ty else { return None };
     let (last, path) = p.path.segments.iter().collect::<Vec<_>>().split_last().map(|(l, p)| (*l, p.to_vec()))?;
     if p.qself.is_some() || last.ident != name || path.iter().any(|s| !s.arguments.is_none()) {

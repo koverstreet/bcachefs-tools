@@ -69,9 +69,12 @@ pub(crate) fn maybe_zeroable_enum(item: &syn::DeriveInput, e: &syn::DataEnum) ->
 }
 
 /// One of core::sync::atomic's integer, bool or pointer atomics, by any path
-/// - or an array of one, of any depth - or data_structures/bitmap.rs's
-/// AtomicULong, AtomicUsize as C's unsigned long.
+/// - or an array or EnumArray of one, of any depth - or
+/// data_structures/bitmap.rs's AtomicULong, AtomicUsize as C's unsigned long.
 pub(crate) fn is_core_atomic(ty: &syn::Type) -> bool {
+    if let Some([_, syn::GenericArgument::Type(t)]) = cstruct::generic_args(ty, "EnumArray").as_deref() {
+        return is_core_atomic(t);
+    }
     match ty {
         syn::Type::Array(a) => is_core_atomic(&a.elem),
         syn::Type::Path(p) => p.path.segments.last().is_some_and(|s| matches!(s.ident.to_string().as_str(),

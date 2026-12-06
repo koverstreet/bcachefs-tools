@@ -6,6 +6,7 @@ pub mod cuckoo;
 pub mod dst_array;
 pub use bcachefs_vstructs::dst_room;
 pub mod dst_vec;
+pub mod enum_array;
 pub mod eytzinger;
 pub mod fast_list;
 pub mod fifo;

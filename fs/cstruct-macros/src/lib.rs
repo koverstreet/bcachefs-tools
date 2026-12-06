@@ -54,6 +54,7 @@ mod cstruct;
 use cstruct::{parse_cstruct, parse_ioctl, EnumKind};
 
 mod args_stored_once;
+mod array_enum;
 mod stable_enum;
 mod bitfield;
 mod bitfield_atomic;
@@ -193,6 +194,13 @@ pub fn derive_rcu_head(input: proc_macro::TokenStream) -> proc_macro::TokenStrea
 #[proc_macro_derive(Fieldwise, attributes(fieldwise))]
 pub fn derive_fieldwise(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_syn("#[derive(Fieldwise)]", || fieldwise::derive(syn::parse(input)?))
+}
+
+/// `#[derive(ArrayEnum)]`: a fieldless enum as the index of an EnumArray -
+/// see array_enum.rs.
+#[proc_macro_derive(ArrayEnum)]
+pub fn derive_array_enum(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand_syn("#[derive(ArrayEnum)]", || array_enum::derive(syn::parse(input)?))
 }
 
 /// `#[derive(ToText)]`: a fieldless enum printed as its variant's name, or
