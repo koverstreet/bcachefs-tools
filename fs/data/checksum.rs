@@ -457,7 +457,7 @@ impl Fs {
         let differ = ((merged.lo.get() ^ crc_old.csum.lo.get()) | (merged.hi.get() ^ crc_old.csum.hi.get())) != 0;
         if differ && fs.opts().no_data_io.get() == 0 {
             let mut msg = crate::ratelimit!(fs.log()).msg().warn();
-            write!(msg, "checksum error in bch2_rechecksum_bio() (memory corruption or bug?)\n  \
+            write!(msg, "checksum error in rechecksum_bio() (memory corruption or bug?)\n  \
                          expected {:x}:{:x} got {:x}:{:x} (old type {old_ty} new type {new_ty})",
                    crc_old.csum.hi.get(), crc_old.csum.lo.get(), merged.hi.get(), merged.lo.get());
             if !msg.is_suppressed() {

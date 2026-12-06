@@ -766,7 +766,7 @@ impl ExtentPtr {
             "offset"    => (44, |p, v| p.set_offset(v)),
             "dev"       => (8,  |p, v| p.set_dev(v as u8)),
             "gen"       => (8,  |p, v| p.set_generation(v as u8)),
-            _ => return Err(ResolveError::NoSuchField { st: "bch_extent_ptr", field }.into()),
+            _ => return Err(ResolveError::NoSuchField { st: "ExtentPtr", field }.into()),
         };
         if v >> bits != 0 {
             return Err(SetError::Access { field, err: AccessError::BitsOverflow { bits, val: v } });

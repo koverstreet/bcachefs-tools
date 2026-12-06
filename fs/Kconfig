@@ -72,6 +72,6 @@ config BCACHEFS_PATH_TRACEPOINTS
 	normally want these enabled because they happen at very high rates.
 
 config BCACHEFS_TRANS_KMALLOC_TRACE
-	bool "Trace bch2_trans_kmalloc() calls"
+	bool "Trace btree transactions' memory allocations"
 	depends on BCACHEFS_FS
 

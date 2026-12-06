@@ -893,7 +893,7 @@ fn check_extents_to_backpointers(fs: &Fs) -> Result<(), BchError> {
 
             if start == POS_MIN && end != SPOS_MAX {
                 fs.log().info(crate::message!(
-                    "bch2_check_extents_to_backpointers(): alloc info does not fit in ram, \
+                    "check_extents_to_backpointers(): alloc info does not fit in ram, \
                      running in multiple passes with {} nodes per pass",
                     pins.budget() / u64::from(fs.opts.btree_node_size.get())));
             }
@@ -989,7 +989,7 @@ fn check_backpointers_to_extents(fs: &Fs) -> Result<(), BchError> {
 
         if start == Bbpos::MIN && end != Bbpos::MAX {
             fs.log().verbose(crate::message!(
-                "bch2_check_backpointers_to_extents(): extents do not fit in ram, \
+                "check_backpointers_to_extents(): extents do not fit in ram, \
                  running in multiple passes with {} nodes per pass",
                 pins.budget() / u64::from(fs.opts.btree_node_size.get())));
         }

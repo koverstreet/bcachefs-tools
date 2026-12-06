@@ -96,7 +96,7 @@ impl StrHash {
                 let k = &info.siphash_key;
                 Self::SipHash(SipHash24::new(k.k0.get(), k.k1.get()))
             }
-            t => panic!("bch_hash_info: str_hash type {} isn't one", t.0),
+            t => panic!("HashInfo: str_hash type {} isn't one", t.0),
         }
     }
 

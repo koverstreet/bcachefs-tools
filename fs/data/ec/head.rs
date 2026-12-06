@@ -174,7 +174,7 @@ impl Fs {
 
         if let Some(out) = out {
             write!(out, "disk_label {disk_label}: {nr_devs} devs, {nr_domains} domains, need {need} of each\n\
-                         (bch2_disk_label_ec_devs() drops durability 0, and every\n\
+                         (disk_label_ec_devs() drops durability 0, and every\n\
                          device whose bucket size isn't the most common one)");
         }
         false

@@ -1764,7 +1764,7 @@ pub fn reconcile_opts_get(fs: &Fs, inode: &InodeUnpacked) -> ExtentReconcile {
 
     for (name, v) in ExtentReconcile::too_big(&opts) {
         fs.log().warn(message!(
-            "inode {}: io option {name} = {v} doesn't fit in bch_extent_reconcile, truncated",
+            "inode {}: io option {name} = {v} doesn't fit in ExtentReconcile, truncated",
             inode.bi_inum));
     }
     ExtentReconcile::from_io_opts(&opts)

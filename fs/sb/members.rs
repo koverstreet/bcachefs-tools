@@ -41,7 +41,6 @@ use pin_init::{zeroed, Zeroable};
 #[repr(u32)]
 pub enum DevReadRefKind {
     rust,
-    bch2_online_devs,
     read_fua_test,
     journal_read,
     fs_journal_alloc,

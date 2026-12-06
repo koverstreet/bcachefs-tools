@@ -395,7 +395,7 @@ fn scan_for_btree_nodes(fs: &Fs) -> Result<(), BchError> {
         } else {
             let out = ignored.get_or_insert_with(|| {
                 let mut out = Printbuf::new();
-                prt!(&mut out, "bch2_scan_for_btree_nodes: \
+                prt!(&mut out, "scan_for_btree_nodes: \
                                 ignoring stale, excess or same-device copies of btree nodes:\n");
                 out.indent_add(2);
                 out

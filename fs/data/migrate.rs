@@ -386,7 +386,7 @@ pub(crate) fn dev_data_drop_by_backpointers(fs: &Fs, ca: &Dev, mut d: DevDrop<'_
         } else {
             nr_stalled += 1;
             if nr_stalled >= MAX_STALLED {
-                prt!(d.err, "bch2_dev_data_drop_by_backpointers(): no progress after {nr_stalled} scans, \
+                prt!(d.err, "dev_data_drop_by_backpointers(): no progress after {nr_stalled} scans, \
                              {data_buckets} data buckets remain\n");
                 return fs.throw(Errcode::remove_by_backpointer_did_not_terminate);
             }

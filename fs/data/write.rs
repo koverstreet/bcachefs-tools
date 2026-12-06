@@ -857,7 +857,7 @@ nest! {
 }
 
 const _: () = assert!((WriteFlagBit::replicas_best_effort as u32) < u16::BITS,
-                      "the write flags don't fit in bch_write_op's flags");
+                      "the write flags don't fit in WriteArgs's flags");
 
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 crate::module_param! {
