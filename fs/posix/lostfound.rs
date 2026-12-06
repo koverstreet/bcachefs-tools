@@ -56,7 +56,7 @@ fn lostfound_dirent(
 
     let d = Dirent::from(k);
     match d.target() {
-        DirentTarget::Inode(inum) if d.d_type() == DType::dir => Ok(Some(inum)),
+        DirentTarget::Inode { inum, d_type: DType::dir } => Ok(Some(inum)),
         _ => {
             fs.log().err(message!("lost+found in snapshot {snapshot} is not a directory:\n  {}",
                                   k.to_text(fs)));
@@ -88,8 +88,8 @@ fn create_lostfound_dirent(
     dir_offset: &mut u64,
 ) -> Result<(), BchError> {
     let r = dirent::create_snapshot(t, root_inum.subvol as u32, snapshot, root_inode,
-                                    DType::dir, OsStr::from_bytes(LOSTFOUND),
-                                    DirentTarget::Inode(inum),
+                                    OsStr::from_bytes(LOSTFOUND),
+                                    DirentTarget::Inode { inum, d_type: DType::dir },
                                     dir_offset,
                                     CREATE.0, CREATE.1);
     match &r {
@@ -361,7 +361,7 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
             probe.as_os_str(), BtreeIterFlags::empty(), dirent_snapshot).found()?;
 
         match existing {
-            Some(k) if Dirent::from(k).target() == inode.dirent_target() => {
+            Some(k) if namei::dirent_points_to_inode(Dirent::from(k), inode) => {
                 inode.bi_dir        = lostfound.bi_inum;
                 inode.bi_dir_offset = k.k.p.offset;
                 adopted = true;
@@ -398,11 +398,10 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
     if !adopted {
         inode.bi_dir = lostfound.bi_inum;
 
-        let d_type = inode.d_type();
         let target = inode.dirent_target();
         fs.log().err_msg(
             dirent::create_snapshot(t, inode.bi_parent_subvol, dirent_snapshot, &lostfound,
-                                    d_type, name.as_os_str(), target, &mut inode.bi_dir_offset,
+                                    name.as_os_str(), target, &mut inode.bi_dir_offset,
                                     CREATE.0, CREATE.1),
             message!("error creating dirent"))?;
     }

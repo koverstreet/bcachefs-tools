@@ -123,7 +123,6 @@ pub fn create_trans(
     let mut dir_iter = BtreeIter::uninit(t.trans());
     let mut inode_iter = BtreeIter::uninit(t.trans());
     let now = fs.current_time();
-    let mut dir_type = mode.d_type();
 
     *new_subvol = subvolume::get(t, dir.subvol as u32, true)?;
     if new_subvol.ro() ||
@@ -180,7 +179,7 @@ pub fn create_trans(
         flags |= CreateFlags::SUBVOL;
     }
 
-    let mut dir_target = DirentTarget::Inode(new_inode.bi_inum);
+    let mut dir_target = DirentTarget::Inode { inum: new_inode.bi_inum, d_type: mode.d_type() };
 
     if flags.contains(CreateFlags::SUBVOL) {
         let created = subvolume::create(t, new_inode.bi_inum, dir.subvol as u32,
@@ -193,7 +192,6 @@ pub fn create_trans(
         new_inode.bi_subvol        = created.subvol;
         dir_target                 = DirentTarget::Subvol { child: created.subvol,
                                                             parent: dir.subvol as u32 };
-        dir_type                   = DType::subvol;
 
         dir_snapshot = subvolume::get_snapshot(t, dir.subvol as u32)?;
 
@@ -234,8 +232,7 @@ pub fn create_trans(
         dir_u.bi_ctime = now;
 
         let mut dir_offset = 0;
-        dirent::create_snapshot(t, dir.subvol as u32, dir_snapshot, dir_u, dir_type, name,
-                                dir_target, &mut dir_offset,
+        dirent::create_snapshot(t, dir.subvol as u32, dir_snapshot, dir_u, name, dir_target, &mut dir_offset,
                                 str_hash::SetFlags::MUST_CREATE,
                                 UpdateTriggerFlags::empty())?;
         inode::write(t, &mut dir_iter, dir_u)?;
@@ -296,8 +293,8 @@ pub fn link_trans(
     dir_u.bi_mtime = now;
     dir_u.bi_ctime = now;
 
-    dirent::create(t, dir, dir_u, inode_u.bi_mode.d_type(), name, inum.inum,
-                   &mut dir_offset, str_hash::SetFlags::MUST_CREATE,
+    let target = DirentTarget::Inode { inum: inum.inum, d_type: inode_u.bi_mode.d_type() };
+    dirent::create(t, dir, dir_u, name, target, &mut dir_offset, str_hash::SetFlags::MUST_CREATE,
                    UpdateTriggerFlags::empty())?;
 
     inode_u.bi_dir        = dir.inum;
@@ -884,7 +881,7 @@ pub fn inum_is_descendant(
 pub fn dirent_points_to_inode(d: Dirent<'_>, inode: &InodeUnpacked) -> bool {
     match d.target() {
         DirentTarget::Subvol { child, .. } => child == inode.bi_subvol,
-        DirentTarget::Inode(inum)          => inum == inode.bi_inum,
+        DirentTarget::Inode { inum, .. }   => inum == inode.bi_inum,
     }
 }
 

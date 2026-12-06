@@ -30,7 +30,7 @@ use crate::btree::iter::{
     UpdateTriggerFlags,
 };
 use crate::posix::{dirent_format, inode};
-use crate::posix::dirent_format::{DIRENT_NAME_MAX, DirentSubvol, DirentTargetRaw};
+use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::posix::inode::InodeUnpacked;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{Errcode, BchError};
@@ -118,7 +118,7 @@ impl HashTable for Dirents {
     fn is_visible(inum: SubvolInum, k: BkeySC<'_, dirent_format::Dirent<Validated>>) -> bool {
         match Dirent::from(k).target() {
             DirentTarget::Subvol { parent, .. } => u64::from(parent) == inum.subvol,
-            DirentTarget::Inode(_)              => true,
+            DirentTarget::Inode { .. }          => true,
         }
     }
 }
@@ -132,18 +132,11 @@ pub fn hash(info: &HashInfo, name: &OsStr) -> u64 {
 // ── Making dirents ───────────────────────────────────────────────────────
 
 /// A dirent key at @pos with room for any name, to be filled in with
-/// copy_target() and init_name().
+/// set_target() and init_name().
 pub fn alloc_max<'a, 't>(t: &TransAttempt<'a, 't>, pos: Bpos)
     -> Result<TransBkey<'a, 't, dirent_format::Dirent<Validated>>, BchError>
 {
     t.bkey_alloc_init::<dirent_format::Dirent>(u8::MAX as usize - BKEY_U64S, pos)
-}
-
-/// Point @dst at what @src points at: as dirent_copy_target().
-pub fn copy_target(dst: &mut TransBkey<'_, '_, dirent_format::Dirent<Validated>>, src: Dirent<'_>) {
-    let d = dst.v_mut();
-    d.target = src.v().target;
-    d.set_d_type(src.d_type());
 }
 
 /// Give @k, sized to the room it has, the name @name, and size it to fit. In
@@ -229,31 +222,19 @@ fn casefold_name<S: KeyState + InPlace>(
     match *map {}
 }
 
-/// A new dirent in directory @dir named @name, of type @d_type, pointing at
-/// @target - an inode, or for DT_SUBVOL a subvolume - its casefolded name
-/// @cf_name if the caller has it. Its position is for the caller to fill in.
+/// A new dirent in directory @dir named @name, pointing at @target, its
+/// casefolded name @cf_name if the caller has it. Its position in the
+/// directory is for the caller to fill in.
 pub fn create_key<'a, 't>(
     t:         &TransAttempt<'a, 't>,
     hash_info: &HashInfo,
-    dir:       SubvolInum,
-    d_type:    DType,
+    dir:       u64,
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
-    target:    u64,
+    target:    DirentTarget,
 ) -> Result<TransBkey<'a, 't, dirent_format::Dirent<Validated>>, BchError> {
-    let mut k = alloc_max(t, pos(dir.inum, 0))?;
-
-    let d = k.v_mut();
-    d.set_d_type(d_type);
-    if d_type != DType::subvol {
-        d.target.d_inum = target.into();
-    } else {
-        d.target.subvol = DirentSubvol {
-            d_child_subvol:  (target as u32).into(),
-            d_parent_subvol: (dir.subvol as u32).into(),
-        };
-    }
-
+    let mut k = alloc_max(t, pos(dir, 0))?;
+    k.v_mut().set_target(target);
     init_name(t.fs(), k.as_s(), hash_info, name, cf_name)?;
     Ok(k)
 }
@@ -266,45 +247,40 @@ pub fn create_snapshot(
     subvol:       u32,
     snapshot:     u32,
     dir:          &InodeUnpacked,
-    d_type:       DType,
     name:         &OsStr,
     target:       DirentTarget,
     dir_offset:   &mut u64,
     set_flags:    str_hash::SetFlags,
     update_flags: UpdateTriggerFlags,
 ) -> Result<(), BchError> {
+    assert!(!matches!(target, DirentTarget::Subvol { parent, .. } if parent != subvol),
+            "a subvolume's dirent listed in subvolume {subvol}, not its parent: {target:?}");
+
     let dir_inum = SubvolInum { subvol: subvol as u64, inum: dir.bi_inum };
     let hash_info = str_hash::hash_info_init(t.fs(), dir)?;
 
-    // A subvolume dirent's parent is @subvol:
-    let target = match target {
-        DirentTarget::Subvol { child, .. } => child as u64,
-        DirentTarget::Inode(inum)          => inum,
-    };
-
-    let k = create_key(t, &hash_info, dir_inum, d_type, name, None, target)?;
+    let k = create_key(t, &hash_info, dir.bi_inum, name, None, target)?;
     *dir_offset = str_hash::set_in_snapshot::<Dirents>(t, &hash_info, dir_inum, snapshot, k,
                                                        set_flags, update_flags)?.offset;
     Ok(())
 }
 
-/// Create dirent @name in directory @dir, pointing at @target - for
-/// DT_SUBVOL, a subvolume. Where it went is returned in @dir_offset.
+/// Create dirent @name in directory @dir, pointing at @target. Where it went
+/// is returned in @dir_offset.
 #[allow(clippy::too_many_arguments)]
 pub fn create(
     t:            &TransAttempt<'_, '_>,
     dir:          SubvolInum,
     dir_u:        &InodeUnpacked,
-    d_type:       DType,
     name:         &OsStr,
-    target:       u64,
+    target:       DirentTarget,
     dir_offset:   &mut u64,
     set_flags:    str_hash::SetFlags,
     update_flags: UpdateTriggerFlags,
 ) -> Result<(), BchError> {
     let hash_info = str_hash::hash_info_init(t.fs(), dir_u)?;
 
-    let k = create_key(t, &hash_info, dir, d_type, name, None, target)?;
+    let k = create_key(t, &hash_info, dir.inum, name, None, target)?;
     *dir_offset = str_hash::set::<Dirents>(t, &hash_info, dir, k, set_flags, update_flags)?.offset;
     Ok(())
 }
@@ -363,7 +339,7 @@ pub fn read_target(
             let s = subvolume::get(t, child, true)?;
             Ok(Some(SubvolInum { subvol: child as u64, inum: s.inode.get() }))
         }
-        DirentTarget::Inode(inum) => Ok(Some(SubvolInum { subvol: dir.subvol, inum })),
+        DirentTarget::Inode { inum, .. } => Ok(Some(SubvolInum { subvol: dir.subvol, inum })),
     }
 }
 
@@ -565,25 +541,17 @@ pub fn readdir(
 /// moves the iterator that found it.
 #[derive(Clone, Copy)]
 struct OldDirent {
-    d_type:   DType,
-    target:   DirentTargetRaw,
+    target:   DirentTarget,
     snapshot: u32,
 }
 
 impl OldDirent {
     fn of(d: Dirent<'_>) -> Self {
-        OldDirent { d_type: d.d_type(), target: d.v().target, snapshot: d.k().k.p.snapshot }
+        OldDirent { target: d.target(), snapshot: d.k().k.p.snapshot }
     }
 
     fn is_subvol(&self) -> bool {
-        self.d_type == DType::subvol
-    }
-
-    /// Point @dst at what this pointed at: as dirent_copy_target().
-    fn copy_target_to(&self, dst: &mut TransBkey<'_, '_, dirent_format::Dirent<Validated>>) {
-        let d = dst.v_mut();
-        d.target = self.target;
-        d.set_d_type(self.d_type);
+        matches!(self.target, DirentTarget::Subvol { .. })
     }
 }
 
@@ -661,8 +629,7 @@ pub fn rename(
 
     // Untyped, as new_src may be a deletion or a whiteout:
     let mut new_dst: TransBkey<'_, '_> = {
-        let mut k = create_key(t, dst_hash, dst_dir, DType::unknown, dst_name, cf(dst_hash, dst_lookup), 0)?;
-        old_src.copy_target_to(&mut k);
+        let mut k = create_key(t, dst_hash, dst_dir.inum, dst_name, cf(dst_hash, dst_lookup), old_src.target)?;
         k.k_mut().p = dst_pos;
         k.into()
     };
@@ -672,8 +639,8 @@ pub fn rename(
     let lt = |l: Bpos, r: Bpos| (l.inode, l.offset) <  (r.inode, r.offset);
 
     let mut new_src = if mode == BCH_RENAME_EXCHANGE {
-        let mut k = create_key(t, src_hash, src_dir, DType::unknown, src_name, cf(src_hash, src_lookup), 0)?;
-        old_dst.expect("exchange looked dst up").copy_target_to(&mut k);
+        let old_dst = old_dst.expect("exchange looked dst up");
+        let mut k = create_key(t, src_hash, src_dir.inum, src_name, cf(src_hash, src_lookup), old_dst.target)?;
         k.k_mut().p = src_pos;
         Some(k.into())
     } else if le(dst_hashed, src_pos) && lt(src_pos, dst_pos) {

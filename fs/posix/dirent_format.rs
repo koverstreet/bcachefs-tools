@@ -155,11 +155,12 @@ pub const DIRENT_NAME_MAX: u32 = 512;
 
 // ── The target ───────────────────────────────────────────────────────────
 
-/// What a dirent names, by d_type: for DT_SUBVOL, a subvolume (child) and
-/// the subvolume the dirent lives in (parent); otherwise an inode.
+/// What a dirent names, and lists it as: an inode, of its file type, or for
+/// DT_SUBVOL a subvolume (child) and the subvolume the dirent lives in
+/// (parent).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DirentTarget {
-    Inode(u64),
+    Inode { inum: u64, d_type: DType },
     Subvol { child: u32, parent: u32 },
 }
 
@@ -179,12 +180,26 @@ impl<S: InPlace> Dirent<S> {
                 parent: s.d_parent_subvol.get(),
             }
         } else {
-            DirentTarget::Inode(self.d_inum())
+            DirentTarget::Inode { inum: self.d_inum(), d_type: self.d_type() }
         }
     }
 }
 
 impl Dirent<Validated> {
+    /// Point it at @target.
+    pub fn set_target(&mut self, target: DirentTarget) {
+        match target {
+            DirentTarget::Inode { inum, d_type } => {
+                self.set_d_type(d_type);
+                self.target.d_inum = inum.into();
+            }
+            DirentTarget::Subvol { child, parent } => {
+                self.set_d_type(DType::subvol);
+                self.target.subvol = DirentSubvol { d_child_subvol: child.into(), d_parent_subvol: parent.into() };
+            }
+        }
+    }
+
     /// Set the subvolume a DT_SUBVOL dirent lives in.
     pub fn set_parent_subvol(&mut self, subvol: u32) {
         assert_eq!(self.d_type(), DType::subvol);
@@ -320,7 +335,7 @@ pub fn to_text(out: &mut Printbuf, k: BkeySC<'_, Dirent<Unvalidated>>) {
     }
 
     match d.target() {
-        DirentTarget::Inode(inum)              => write!(out, " -> {inum}"),
+        DirentTarget::Inode { inum, .. }       => write!(out, " -> {inum}"),
         DirentTarget::Subvol { child, parent } => write!(out, " -> {parent} -> {child}"),
     }
 

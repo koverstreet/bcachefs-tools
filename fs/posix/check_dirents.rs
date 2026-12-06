@@ -507,7 +507,7 @@ fn check_dirent<'t>(
 
     match d.target() {
         DirentTarget::Subvol { child, parent } => check_dirent_to_subvol(t, iter, d, child, parent)?,
-        DirentTarget::Inode(inum) => {
+        DirentTarget::Inode { inum, .. } => {
             if check_dirent_to_inode(t, iter, k, inum, st)? {
                 return Ok(());
             }

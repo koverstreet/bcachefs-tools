@@ -136,7 +136,7 @@ fn check_nlinks_walk_dirents(
 
         if let Some(d) = Dirent::new(k) {
             match d.target() {
-                DirentTarget::Inode(inum) if d.d_type() != DType::dir =>
+                DirentTarget::Inode { inum, d_type } if d_type != DType::dir =>
                     inc_link(t, &mut s, links, range_start, range_end,
                              inum, k.k.p.snapshot),
                 _ => {}

@@ -1854,7 +1854,7 @@ impl InodeUnpacked {
         if self.bi_subvol != 0 {
             DirentTarget::Subvol { child: self.bi_subvol, parent: self.bi_parent_subvol }
         } else {
-            DirentTarget::Inode(self.bi_inum)
+            DirentTarget::Inode { inum: self.bi_inum, d_type: self.bi_mode.d_type() }
         }
     }
 

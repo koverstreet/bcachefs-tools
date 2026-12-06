@@ -517,7 +517,7 @@ fn dirent_has_target(t: &TransAttempt<'_, '_>, d: BkeySC<'_>) -> Result<bool, Bc
     match Dirent::new(d).expect("a dirent").target() {
         DirentTarget::Subvol { child, .. } =>
             Ok(subvolume::get(t, child, false).found()?.is_some()),
-        DirentTarget::Inode(inum) => {
+        DirentTarget::Inode { inum, .. } => {
             let mut iter = BtreeIter::new(t, Btree::inodes,
                                           spos(0, inum, d.k.p.snapshot), BtreeIterFlags::empty());
             Ok(iter.peek_slot(t)?.expect("a slot always has a key").is::<inode::Inodes>())
@@ -631,7 +631,7 @@ impl Repair<'_, '_> {
         let dir = SubvolInum { subvol: 0, inum: old.k.p.inode };
 
         let mut new = dirent::alloc_max(t, old.k.p)?;
-        dirent::copy_target(&mut new, old_d);
+        new.v_mut().set_target(old_d.target());
 
         // printed only if every name is taken, with a sample of the dirents
         // already at the fsck_renamed-N names
@@ -777,16 +777,7 @@ impl Repair<'_, '_> {
             return Ok(());
         }
 
-        let (dir, target) = match d.target() {
-            DirentTarget::Subvol { child, parent } =>
-                (SubvolInum { subvol: parent as u64, inum: 0 }, child as u64),
-            DirentTarget::Inode(inum) =>
-                (SubvolInum { subvol: 0, inum: 0 }, inum),
-        };
-
-        let mut new = dirent::create_key(t, self.hash_info, dir, d.d_type(),
-                                         d.name(), None, target)?;
-        new.k_mut().p.inode    = k.k.p.inode;
+        let mut new = dirent::create_key(t, self.hash_info, k.k.p.inode, d.name(), None, d.target())?;
         new.k_mut().p.snapshot = k.k.p.snapshot;
 
         let mut iter = BtreeIter::new(t, Btree::dirents, k.k.p, BtreeIterFlags::SLOTS);

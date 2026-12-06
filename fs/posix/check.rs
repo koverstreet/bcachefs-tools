@@ -882,7 +882,7 @@ pub fn fsck_update_backpointers(
             root.bi_dir_offset = offset;
             inode::fsck_write(t, &mut root)
         }
-        DirentTarget::Inode(inum) => {
+        DirentTarget::Inode { inum, .. } => {
             let mut target = InodeWalker::new();
             target.get_visible(t, s, inum)?;
 
