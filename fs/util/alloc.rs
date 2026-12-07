@@ -550,9 +550,9 @@ impl<S: ?Sized + Storage, A: Alloc> Storage for Box<S, A> {
 /// std's: the Vec's allocation, as it is - the Box frees by its capacity.
 impl<T, A: AllocGfp, L: LenUint> From<Vec<T, A, L>> for Box<[T], A> {
     fn from(v: Vec<T, A, L>) -> Self {
-        let (p, len, cap) = v.into_raw_parts();
+        let (p, len, cap, alloc) = v.into_raw_parts_with_alloc();
         let ptr = NonNull::slice_from_raw_parts(NonNull::new(p).expect("a vec's pointer, dangling if none"), len);
-        Box { ptr, given: cap * size_of::<T>(), alloc: stateless() }
+        Box { ptr, given: cap * size_of::<T>(), alloc }
     }
 }
 

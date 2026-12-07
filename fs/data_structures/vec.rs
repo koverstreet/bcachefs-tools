@@ -22,10 +22,12 @@ pub type Vec<T, A = Global, L = usize> = Vector<HeapBuf<T, A, L>>;
 /// dropped by then, Vector's drop having cleared them.
 #[repr(C)]
 pub struct HeapBuf<T, A: AllocGfp = Global, L: LenUint = usize> {
-    nr:   L,
-    size: L,
-    data: Option<NonNull<T>>,
-    _p:   PhantomData<(T, A)>,
+    nr:    L,
+    size:  L,
+    data:  Option<NonNull<T>>,
+    _p:    PhantomData<T>,
+    /// what it allocates from: nothing, past the darray, for a stateless one
+    alloc: A,
 }
 
 unsafe impl<T: Send, A: AllocGfp, L: LenUint> Send for HeapBuf<T, A, L> {}
@@ -34,14 +36,15 @@ unsafe impl<T: Sync, A: AllocGfp, L: LenUint> Sync for HeapBuf<T, A, L> {}
 // Its elements are on the heap, and don't move with it: as a Box's
 impl<T, A: AllocGfp, L: LenUint> Unpin for HeapBuf<T, A, L> {}
 
-// zeroed is empty: nr and size 0, data NULL - as a kzalloc()'d darray
-unsafe impl<T, A: AllocGfp, L: LenUint> Zeroable for HeapBuf<T, A, L> {}
+// zeroed is empty: nr and size 0, data NULL - as a kzalloc()'d darray - from
+// an allocator zeroes are
+unsafe impl<T, A: AllocGfp + Zeroable, L: LenUint> Zeroable for HeapBuf<T, A, L> {}
 
 impl<T, A: AllocGfp, L: LenUint> HeapBuf<T, A, L> {
     const ZST: bool = size_of::<T>() == 0;
 
-    const fn empty() -> Self {
-        HeapBuf { nr: L::ZERO, size: L::ZERO, data: None, _p: PhantomData }
+    const fn empty(alloc: A) -> Self {
+        HeapBuf { nr: L::ZERO, size: L::ZERO, data: None, _p: PhantomData, alloc }
     }
 
     fn layout(cap: usize) -> Result<Layout, AllocError> {
@@ -51,7 +54,8 @@ impl<T, A: AllocGfp, L: LenUint> HeapBuf<T, A, L> {
     /// Room for @additional more, from @realloc - A's allocate() or grow(),
     /// of the old allocation, if any, charged to [T] - if there isn't.
     fn grow(&mut self, additional: usize,
-            realloc: impl FnOnce(Option<NonNull<u8>>, Layout, Layout, AllocTag) -> Result<NonNull<[u8]>, AllocError>)
+            realloc: impl FnOnce(&A, Option<NonNull<u8>>, Layout, Layout, AllocTag)
+                -> Result<NonNull<[u8]>, AllocError>)
         -> Result<(), AllocError>
     {
         let (len, cap) = (self.len(), self.capacity());
@@ -64,7 +68,7 @@ impl<T, A: AllocGfp, L: LenUint> HeapBuf<T, A, L> {
         }
 
         let new_cap = want.max(cap.saturating_mul(2)).min(L::MAX);
-        let p = realloc(self.data.map(NonNull::cast), Self::layout(new_cap)?, Self::layout(cap)?,
+        let p = realloc(&self.alloc, self.data.map(NonNull::cast), Self::layout(new_cap)?, Self::layout(cap)?,
                         AllocTag::of::<[T]>())?;
         self.data = Some(p.cast());
         self.size = L::from_usize(new_cap);
@@ -72,9 +76,8 @@ impl<T, A: AllocGfp, L: LenUint> HeapBuf<T, A, L> {
     }
 
     fn reserve_gfp(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
-        let a = stateless::<A>();
         // SAFETY: @p is A's, of @old
-        self.grow(additional, |p, new, old, tag| match p {
+        self.grow(additional, |a, p, new, old, tag| match p {
             None    => a.allocate_gfp_tagged(new, gfp, tag),
             Some(p) => unsafe { a.grow_gfp_tagged(p, old, new, gfp, tag) },
         })
@@ -109,9 +112,8 @@ unsafe impl<T, A: AllocGfp, L: LenUint> Buf for HeapBuf<T, A, L> {
     /// Room for @additional more: if there isn't, reallocated at least twice
     /// the size.
     fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        let a = stateless::<A>();
         // SAFETY: @p is A's, of @old
-        self.grow(additional, |p, new, old, tag| match p {
+        self.grow(additional, |a, p, new, old, tag| match p {
             None    => a.allocate_tagged(new, tag),
             Some(p) => unsafe { a.grow_tagged(p, old, new, tag) },
         })
@@ -122,14 +124,14 @@ impl<T, A: AllocGfp, L: LenUint> Drop for HeapBuf<T, A, L> {
     fn drop(&mut self) {
         if let Some(p) = self.data {
             let layout = Self::layout(self.capacity()).expect("its own layout");
-            unsafe { stateless::<A>().deallocate(p.cast(), layout) };
+            unsafe { self.alloc.deallocate(p.cast(), layout) };
         }
     }
 }
 
 impl<T, A: AllocGfp, L: LenUint> Default for HeapBuf<T, A, L> {
     fn default() -> Self {
-        Self::empty()
+        Self::empty(stateless())
     }
 }
 
@@ -138,7 +140,7 @@ pub struct PushError<T>(pub T);
 
 impl<T> Vec<T> {
     pub const fn new() -> Self {
-        Vector(HeapBuf::empty())
+        Vector(HeapBuf::empty(Global))
     }
 
     pub fn with_capacity(capacity: usize) -> Result<Self, AllocError> {
@@ -161,16 +163,12 @@ impl<T> Vec<T> {
 }
 
 impl<T, A: AllocGfp> Vec<T, A> {
-    /// Our allocators are stateless: @alloc only says which.
-    pub const fn new_in(_alloc: A) -> Self
-    where
-        A: Copy,
-    {
-        Vector(HeapBuf::empty())
+    pub const fn new_in(alloc: A) -> Self {
+        Vector(HeapBuf::empty(alloc))
     }
 
-    pub fn with_capacity_in(capacity: usize, _alloc: A) -> Result<Self, AllocError> {
-        let mut v = Vector(HeapBuf::empty());
+    pub fn with_capacity_in(capacity: usize, alloc: A) -> Result<Self, AllocError> {
+        let mut v = Vector(HeapBuf::empty(alloc));
         v.reserve(capacity)?;
         Ok(v)
     }
@@ -214,7 +212,8 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
     /// @length initialized.
     pub unsafe fn from_raw_parts(ptr: *mut T, length: usize, capacity: usize) -> Self {
         let data = if capacity != 0 && !HeapBuf::<T, A, L>::ZST { NonNull::new(ptr) } else { None };
-        Vector(HeapBuf { nr: L::from_usize(length), size: L::from_usize(capacity), data, _p: PhantomData })
+        Vector(HeapBuf { nr: L::from_usize(length), size: L::from_usize(capacity), data, _p: PhantomData,
+                         alloc: stateless() })
     }
 
     pub fn into_boxed_slice(self) -> Box<[T], A> {
@@ -223,8 +222,15 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
 
     /// Its allocation - dangling for none - length and capacity, the caller's.
     pub fn into_raw_parts(self) -> (*mut T, usize, usize) {
+        let (p, len, cap, _) = self.into_raw_parts_with_alloc();
+        (p, len, cap)
+    }
+
+    /// into_raw_parts(), and what it allocated from.
+    pub fn into_raw_parts_with_alloc(self) -> (*mut T, usize, usize, A) {
         let mut v = ManuallyDrop::new(self);
-        (v.as_mut_ptr(), v.len(), v.capacity())
+        let alloc = unsafe { core::ptr::read(&v.0.alloc) };
+        (v.as_mut_ptr(), v.len(), v.capacity(), alloc)
     }
 }
 
