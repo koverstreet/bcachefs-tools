@@ -287,14 +287,11 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, held: &mut
 /// path that's held it since: nofail, as nothing after the commit can restart.
 /// Under commit_lock, as btree_node_update_key() changes a new node's key.
 fn new_node_keys_set(t: &TransAttempt<'_, '_>, held: &Held<'_>) {
-    let trans = t.trans();
-    let mut paths = trans.paths();
+    let mut paths = t.trans().paths();
 
     for (iter, k) in held {
-        let (idx, level) = (iter.raw.path, paths[iter.raw.path].level().expect("a new node, its path at it"));
-        trans.node_lock_write_nofail(&mut paths, idx, level);
-        paths[idx].locked_btree_node_mut(level).expect("a new node, write locked").set_key(k.as_sc());
-        trans.node_unlock_write(&mut paths, idx, level);
+        let level = paths[iter.raw.path].level().expect("a new node, its path at it");
+        t.node_key_set(&mut paths, iter.raw.path, level, k.as_sc());
     }
 }
 

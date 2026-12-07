@@ -10,7 +10,7 @@ use sum_refinements::Form;
 use crate::btree::node::NodeKey;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
-use crate::btree::path::Paths;
+use crate::btree::path::{PathIdx, Paths};
 use crate::btree::trigger::{key_trigger, TriggerOp};
 use crate::data::{ptrs::BtreePtrs, reconcile::needs_reconcile::strip_reconcile};
 use crate::errcode::{BchError, Errcode};
@@ -84,7 +84,28 @@ impl<'a, 't> TransAttempt<'a, 't> {
         };
 
         if new_node {
-            return self.new_node_update_key(iter, key);
+            // A new node's key is b->key, under commit_lock: the update that
+            // will make it reachable gives it to the parent as it commits - the
+            // parent's until then is the split's, never journaled
+            let mut paths = trans.paths();
+            let _commit_lock = trans.mutex_lock(&mut paths, &fs.btree.interior_updates.commit_lock)?;
+
+            if !paths[iter.path].locked_btree_node(level).expect("a new node, held by its path").will_make_reachable() {
+                return Err(trans.restart(Errcode::transaction_restart_nested));
+            }
+
+            /*
+             * Reconcile state on a new node's key is computed, with
+             * triggers, by btree_update_nodes_written_trans() - which
+             * strips it again if the node is freed before it becomes
+             * reachable. The update that frees it runs trigger_old on
+             * b->key, so b->key mustn't carry reconcile state that
+             * trigger_new never saw:
+             */
+            strip_reconcile(fs, key.reborrow());
+
+            self.node_key_set(&mut paths, iter.path, level, key.as_sc());
+            return Ok(());
         }
 
         let pos = key.k().p;
@@ -169,45 +190,17 @@ impl<'a, 't> TransAttempt<'a, 't> {
             return Ok(());
         }
 
-        self.node_key_set(&mut paths, iter, level, BkeySC::from(&*key));
+        self.node_key_set(&mut paths, iter.path, level, BkeySC::from(&*key));
         Ok(())
     }
 
-    /// A new node's key: b->key, which the update that will make it reachable
-    /// gives the parent as it commits, under commit_lock - the parent's until
-    /// then is the split's, never journaled.
-    fn new_node_update_key(&self, iter: &BtreeIter<'a>, mut key: TransBkey<'_, 't>) -> Result<(), BchError> {
-        let trans = self.trans();
-        let fs = self.fs();
-        let mut paths = trans.paths();
-        let level = paths[iter.path].level().expect("a node's key update, its path at the node");
-
-        let _commit_lock = trans.mutex_lock(&mut paths, &fs.btree.interior_updates.commit_lock)?;
-
-        if !paths[iter.path].locked_btree_node(level).expect("a new node, held by its path").will_make_reachable() {
-            return Err(trans.restart(Errcode::transaction_restart_nested));
-        }
-
-        /*
-         * Reconcile state on a new node's key is computed, with
-         * triggers, by btree_update_nodes_written_trans() - which
-         * strips it again if the node is freed before it becomes
-         * reachable. The update that frees it runs trigger_old on
-         * b->key, so b->key mustn't carry reconcile state that
-         * trigger_new never saw:
-         */
-        strip_reconcile(fs, key.reborrow());
-
-        self.node_key_set(&mut paths, iter, level, key.as_sc());
-        Ok(())
-    }
-
-    /// The node at @level's own copy of its key made @key, under its write lock.
-    fn node_key_set(&self, paths: &mut Paths<'_>, iter: &BtreeIter<'a>, level: Level, key: BkeySC<'_>) {
+    /// The node @path holds at @level, its own copy of its key made @key,
+    /// under its write lock: nofail.
+    pub(super) fn node_key_set(&self, paths: &mut Paths<'_>, path: PathIdx, level: Level, key: BkeySC<'_>) {
         let trans = self.trans();
 
-        trans.node_lock_write_nofail(paths, iter.path, level);
-        paths[iter.path].locked_btree_node_mut(level).expect("a node write locked for its key").set_key(key);
-        trans.node_unlock_write(paths, iter.path, level);
+        trans.node_lock_write_nofail(paths, path, level);
+        paths[path].locked_btree_node_mut(level).expect("a node write locked for its key").set_key(key);
+        trans.node_unlock_write(paths, path, level);
     }
 }
