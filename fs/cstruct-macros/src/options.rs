@@ -358,8 +358,8 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let published = Place {
         load:    &|n| quote!(self.#n.get()),
         store:   &|n, v| quote!(self.#n.set(#v)),
-        defined: &|id| quote!(self.defined.test(#id.0 as usize)),
-        define:  &|id| quote!(self.defined.set(#id.0 as usize)),
+        defined: &|id| quote!(self.defined.test(#id)),
+        define:  &|id| quote!(self.defined.set(#id)),
         recv:    quote!(&self),
     };
     let (plain_readers, plain_writers) = (readers(&plain), writers(&plain));
@@ -405,7 +405,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             pub fn load(&self) -> #name {
                 #name {
                     #(#names: self.#names.get(),)*
-                    defined: OptsMask::load(&self.defined),
+                    defined: self.defined.load(),
                 }
             }
 

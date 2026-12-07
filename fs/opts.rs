@@ -35,6 +35,7 @@ use crate::prt;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
 use crate::util::log::Log;
 use crate::util::names::{self, Names};
+use crate::util::projections::VolatilePeek;
 use crate::util::{parse_human_u64, HumanReadable, Printbuf};
 use crate::os::sysfs::parse_int;
 use core::ffi::CStr;
@@ -100,23 +101,14 @@ pub enum FsckErrOpt {
 pub const OPTS_MAX: u32 = 128;
 
 /* options, by OptId: which are set */
-#[repr(transparent)]
-#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+#[repr(C)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Publish, TypeInfo)]
 pub struct OptsMask {
     pub d: [usize; bits_to_longs(OPTS_MAX as usize)],
 }
 
-/// A OptsMask that changes while it's read: the filesystem's options', and
-/// c->mount_opts.
+/// A OptsMask that changes while it's read: c->mount_opts.
 pub type AtomicOptsMask = crate::data_structures::bitmap::AtomicBitArray<{ bits_to_longs(OPTS_MAX as usize) }>;
-
-unsafe impl crate::locking::Publish for OptsMask {
-    type Peek = AtomicOptsMask;
-    type Mut = AtomicOptsMask;
-}
-
-const _: () = assert!(size_of::<OptsMask>() == size_of::<AtomicOptsMask>() &&
-                      align_of::<OptsMask>() == align_of::<AtomicOptsMask>());
 
 /*
  * The options, a field each: its #[opt] - its type, when it may be set, its
@@ -974,6 +966,24 @@ impl OptsMask {
     pub fn load(mask: &AtomicOptsMask) -> Self {
         let words = mask.load();
         Self { d: core::array::from_fn(|i| words.words()[i] as _) }
+    }
+}
+
+impl OptsMaskPeek {
+    /// A copy, a word at a time.
+    pub fn load(&self) -> OptsMask {
+        OptsMask { d: self.d.each_ref().map(VolatilePeek::get) }
+    }
+
+    pub fn test(&self, id: OptId) -> bool {
+        self.load().test(id)
+    }
+}
+
+impl OptsMaskMut {
+    pub fn set(&self, id: OptId) {
+        let (i, bits) = (id.0 as usize, usize::BITS as usize);
+        *self.d[i / bits].place() |= 1 << (i % bits);
     }
 }
 
