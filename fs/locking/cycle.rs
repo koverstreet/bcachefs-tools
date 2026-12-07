@@ -5,7 +5,7 @@
 //! it's already been through. What a waiter holds is its place's to say:
 //! SixWaiterPlace.
 
-use core::ptr;
+use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;
 use crate::c;
 use crate::data_structures::{array_vec::ArrayVec, inline_vec::InlineVec};
@@ -13,7 +13,7 @@ use crate::locking::six::{SixLock, SixLockType, SixLockWaiter, SixPlace};
 use crate::locking::{Locked, MemallocFlags};
 use crate::os::kernel::time_after64;
 use crate::os::sched::task_pid;
-use crate::util::place::Placed;
+use crate::util::place::{self, Placed};
 use crate::util::rcu::ReadGuard;
 use crate::util::Printbuf;
 
@@ -33,6 +33,15 @@ pub trait SixWaiterPlace<'a>: Sized {
 
 /// A waiter placed at W.
 pub(crate) type Waiter<W> = Placed<SixLockWaiter, W>;
+
+impl<'a, W: SixWaiterPlace<'a>> Waiter<W> {
+    /// The lock it's waiting on, while it is - at W::LockAt, as SixPlace says -
+    /// and as what.
+    pub(crate) fn waiting_on(&'a self) -> Option<(&'a Placed<Locked<SixLock>, W::LockAt>, SixLockType)> {
+        let lock = NonNull::new(self.lock.load(Relaxed))?;
+        Some((unsafe { place::up::<_, crate::field!(value.raw)>(lock.as_ref()) }, self.lock_want.get()))
+    }
+}
 
 /// What stopped a walk, for its caller to act on, the frames it stopped with
 /// still the graph's.

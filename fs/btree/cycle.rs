@@ -26,7 +26,7 @@ use crate::os::sched::{set_current_wake_cpu, task_pid};
 use crate::prt;
 use crate::util::alloc::AllocError;
 use crate::util::backtrace::prt_task_backtrace;
-use crate::util::place::container_of_raw;
+use crate::util::place::{container_of_raw, Contained};
 use crate::util::rcu::{self, ReadGuard};
 use crate::util::{Join, Printbuf};
 
@@ -43,16 +43,8 @@ impl<'a> Trans<'a> {
         Trans(unsafe { container_of_raw(w.cast_mut()) })
     }
 
-    fn locking(self) -> *mut BtreeBkeyCachedCommon {
-        unsafe { (&raw const (*self.0).locking).cast::<*mut BtreeBkeyCachedCommon>().read_volatile() }
-    }
-
     fn wait(self) -> &'a TransWaiter<'a> {
         unsafe { &(*self.0).locking_wait }
-    }
-
-    fn lock_want(self) -> SixLockType {
-        self.wait().lock_want.get()
     }
 
     fn task(self) -> *mut c::task_struct {
@@ -209,11 +201,10 @@ impl Trans<'_> {
             }
         }
 
-        let b = self.locking();
-        if !b.is_null() {
+        if let Some((lock, want)) = self.wait().waiting_on() {
             prt!(out, "  blocked on:\n");
-            prt!(out, "    {}", lock_type_char(self.lock_want()));
-            bkey_cached_common_to_text(out, unsafe { &*b });
+            prt!(out, "    {}", lock_type_char(want));
+            bkey_cached_common_to_text(out, lock.container());
             prt!(out, "\n");
         }
     }

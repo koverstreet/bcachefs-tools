@@ -12,6 +12,7 @@ use crate::c;
 use crate::data_structures::{dst_vec::DstVec, enum_array::EnumArray, inline_vec::InlineVec};
 #[cfg(CONFIG_SMP)]
 use crate::debug::params::six_optimistic_spin_disabled;
+use crate::locking::cycle::SixWaiterPlace;
 use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawSixLock,
     RawSpinLock, SharedGuard, SixIntent, SixRead, SixWriteIntent};
 use crate::os::kernel::time_after64;
@@ -39,9 +40,9 @@ pub enum SixLockType {
 /// A place six locks live at, and where their waiters do: a wait on a lock
 /// placed here is by a SixLockWaiter placed at WaiterAt, so it's had back from
 /// the lock's wait list as one - at the lifetime of the RCU read lock it's
-/// read under.
-pub trait SixPlace {
-    type WaiterAt<'w>;
+/// read under. A waiter there waits only on locks here: WaiterAt's LockAt.
+pub trait SixPlace: Sized {
+    type WaiterAt<'w>: SixWaiterPlace<'w, LockAt = Self> where Self: 'w;
 }
 
 /* its own thread's, read by the waker and by other threads' cycle detectors */
@@ -52,7 +53,7 @@ pub struct SixLockWaiter {
     pub task: AtomicPtr<c::task_struct>,
     /* the lock it's waiting on, while it is */
     pub(super) lock: AtomicPtr<SixLock>,
-    pub lock_want: Volatile<SixLockType>,
+    pub(super) lock_want: Volatile<SixLockType>,
     /* never chosen to abort: a cycle of only these is a bug */
     pub(super) may_not_fail: Volatile<bool>,
     /* the waker's handoff: set, the waiter may return and reuse this */
@@ -1261,14 +1262,14 @@ impl<G: Sync, P> Locked<SixLock, G, P> {
 
 /// A six lock placed in its parent: waited for only through its place, by its
 /// place's waiters.
-impl<G: Sync, P, A: SixPlace> Placed<Locked<SixLock, G, P>, A> {
+impl<A: SixPlace> Placed<Locked<SixLock>, A> {
     /// six_lock_contended(), for a caller whose trylock just failed: @wait on
     /// the lock's waitlist while it waits, where other threads' cycle detection
     /// reads it - never aborted by it if @may_not_fail; @should_sleep_fn's
     /// error if it gives up.
     pub fn lock_waiting_as<'w, E: From<AllocError>>(&self, ty: SixLockType, wait: &Placed<SixLockWaiter, A::WaiterAt<'w>>,
                            may_not_fail: bool, should_sleep_fn: impl FnMut() -> Result<(), E>,
-                           ip: usize) -> Result<SixHold<'_, G, P>, E> {
+                           ip: usize) -> Result<SixHold<'_>, E> {
         assert!(ty != SixLockType::SIX_LOCK_write, "a six write lock is taken over intent");
         wait.begin(may_not_fail);
         six_lock_contended(self.six(), ty, wait, should_sleep_fn, ip)?;
@@ -1282,10 +1283,10 @@ impl<G: Sync, P, A: SixPlace> Placed<Locked<SixLock, G, P>, A> {
     ///
     /// # Safety
     /// @readers are read holds the caller has on the lock.
-    pub unsafe fn write_waiting_over<'a, E: From<AllocError>>(&self, intent: SixHold<'a, G, P>, readers: i32,
+    pub unsafe fn write_waiting_over<'a, E: From<AllocError>>(&self, intent: SixHold<'a>, readers: i32,
                                      wait: &Placed<SixLockWaiter, A::WaiterAt<'_>>, may_not_fail: bool,
                                      should_sleep_fn: impl FnMut() -> Result<(), E>,
-                                     ip: usize) -> Result<SixHold<'a, G, P>, (SixHold<'a, G, P>, E)> {
+                                     ip: usize) -> Result<SixHold<'a>, (SixHold<'a>, E)> {
         assert!(intent.ty() == SixLockType::SIX_LOCK_intent, "a six write lock taken over a hold that isn't intent");
         let locked = intent.lock();
         assert!(ptr::eq(locked, &**self), "a six write lock taken over another lock's intent");

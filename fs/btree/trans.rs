@@ -13,7 +13,6 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::alloc::buckets::FsUsageBase;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC};
-use crate::btree::locking::BtreeBkeyCachedCommon;
 use crate::btree::node::NodeKey;
 use crate::btree::path::{table_arrays, trans_paths_exit, trans_paths_init, BTREE_ITER_INITIAL,
     BtreePath, BtreeTransPaths, PathIdx, Paths};
@@ -172,13 +171,12 @@ pub struct BtreeTrans<'f> {
     pub srcu_idx: Cell<i32>,
     pub locking_root_id: Cell<Btree>,
 
-    pub locking_hash_val: Cell<u64>,
-    pub locking: Cell<*mut BtreeBkeyCachedCommon>,
     /*
-     * Snapshot of locking->{btree}.hash_val at lock-attempt time, used by
+     * Snapshot of the node's hash_val at lock-attempt time, used by
      * six_check_for_deadlock() to detect that the node identity
      * rotated while we were about to sleep on it. 0 for cached entries.
      */
+    pub locking_hash_val: Cell<u64>,
     pub locking_wait: TransWaiter<'f>,
 
     /* update path: */

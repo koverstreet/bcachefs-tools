@@ -412,8 +412,6 @@ impl BtreeTrans<'_> {
                            lock: impl FnOnce(&TransWaiter<'_>, bool, &mut dyn FnMut() -> Result<(), BchError>)
                                              -> Result<H, BchError>)
                            -> Result<H, BchError> {
-        self.locking.set(ptr::from_ref(b).cast_mut());
-
         /* trans->locking_hash_val is set by the caller; it must be the
          * hash of the key used to look up this node (not the node's
          * current hash_val), so that six_check_for_deadlock catches
@@ -428,8 +426,6 @@ impl BtreeTrans<'_> {
                 e
             }
         });
-
-        self.locking.set(ptr::null_mut());
 
         self.maybe_disable_migrate();
 

@@ -145,6 +145,12 @@ unsafe impl<R: RawLockBase, G: ?Sized, P: Publish> Field<{ name("published") }> 
 
 impl<R: RawLockBase, G: ?Sized, P: Publish> PathField<{ name("published") }> for Locked<R, G, P> {}
 
+// the lock itself: up() from it is the Locked it's in
+unsafe impl<R: RawLockBase, G: ?Sized, P> Field<{ name("raw") }> for Locked<R, G, P> {
+    type Type = R;
+    const OFFSET: usize = offset_of!(Self, raw);
+}
+
 impl<R: RawLockBase, G: ?Sized, P> Locked<R, G, P> {
     /// new_lock!()'s, which has a static lockdep key per call site.
     #[doc(hidden)]
