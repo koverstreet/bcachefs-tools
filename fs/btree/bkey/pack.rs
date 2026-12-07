@@ -145,6 +145,8 @@ struct PackState<'a> {
 impl<'a> PackState<'a> {
     #[inline(always)]
     fn new(format: &'a BkeyFormat, k: &'a mut [u64]) -> Self {
+        // a validated format's: its header's bits are in its key
+        invariant!(format.key_u64s != 0);
         Self { format, k, bits: 64 - HIGH_BIT_OFFSET, w: 0, p: high_word_offset(format) }
     }
 
@@ -164,6 +166,8 @@ impl<'a> PackState<'a> {
     #[inline(always)]
     fn set_inc_field_unchecked(&mut self, f: BkeyField, v: u64) {
         let mut bits = self.format.bits(f);
+        // a validated format's fields are no wider than an unpacked key's
+        invariant!(bits <= 64, self.bits <= 64);
 
         if bits != 0 {
             if bits > self.bits {
@@ -177,8 +181,8 @@ impl<'a> PackState<'a> {
                 self.bits = 64;
             }
 
-            self.bits -= bits;
-            self.w |= v << self.bits;
+            self.bits = self.bits.wrapping_sub(bits);
+            self.w |= v.wrapping_shl(self.bits);
         }
     }
 
