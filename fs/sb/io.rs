@@ -1040,35 +1040,6 @@ impl DiskSb {
     pub fn sb_bytes(&self) -> &[u8] {
         self.sb().as_bytes()
     }
-
-    /// Its header - C's struct Sb, every field at its offset - edited as
-    /// bytes by @f: kvdb's sb set, a field and a value from the user. A copy
-    /// is edited, then validated as a superblock about to be written, and only
-    /// then made its header. Not its count, u64s, which changes only with what
-    /// it counts: an error if @f changed it, or the copy isn't valid, the
-    /// header left as it was.
-    pub fn edit_header<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> Result<R, Printbuf> {
-        const N: usize = size_of::<Head<Sb>>();
-        let mut err = Printbuf::new();
-        let bytes = self.sb_bytes();
-        let Ok(mut copy) = Vec::from_elem(0u64, bytes.len() / size_of::<u64>()) else {
-            write!(err, "allocating a copy of the superblock to edit");
-            return Err(err);
-        };
-        plain_bytes_mut(&mut copy[..]).copy_from_slice(bytes);
-
-        let r = f(&mut plain_bytes_mut(&mut copy[..])[..N]);
-        if read_past::<Head<Sb>>(plain_bytes(&copy[..]), 0).u64s() != self.sb().u64s() {
-            write!(err, "u64s is the superblock's count: it changes with the fields it counts");
-            return Err(err);
-        }
-
-        let edited = validate_bytes(plain_bytes_mut(&mut copy[..]), &Opts::default(), 0,
-                                    ValidateFlags::write, &mut err);
-        let Ok(edited) = edited else { return Err(err) };
-        **self.sb_mut() = **edited;
-        Ok(r)
-    }
 }
 
 /// The device closed, and its holder put.
@@ -2049,6 +2020,10 @@ impl DevSbMut<'_> {
         self.io.buf.sb()
     }
 
+    pub fn sb_mut(&mut self) -> &mut Sb {
+        self.io.buf.sb_mut()
+    }
+
     /// The filesystem's superblock copied in, all but each device's own.
     pub fn sync(&mut self) -> Result<(), BchError> {
         let src = self.fs_sb;
@@ -2078,12 +2053,6 @@ impl DevSbMut<'_> {
 
     pub fn set_dev_idx(&mut self, dev_idx: u8) {
         self.io.buf.sb_mut().dev_idx = dev_idx;
-    }
-
-    /// DiskSb::edit_header(), for the tools: of what's shared, the next
-    /// sync() keeps nothing.
-    pub fn edit_header<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> Result<R, Printbuf> {
-        self.io.buf.edit_header(f)
     }
 
     fn resize(&mut self) -> DevSbResize<'_> {

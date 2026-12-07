@@ -54,7 +54,7 @@ use bcachefs_kernel::posix::{inode::InodeUnpacked, inode};
 use bcachefs_kernel::errcode::{Errcode, BchError};
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::typeinfo::{self, StructInfo, TypeInfo};
-use bcachefs_kernel::util::vstructs::{Head, Unvalidated};
+use bcachefs_kernel::util::vstructs::{plain_bytes_mut, unvalidated_mut, Head, Unvalidated};
 use bcachefs_kernel::format::DegradedAction;
 use clap::Parser;
 
@@ -917,14 +917,17 @@ fn cmd_sb_set(fs: &Fs, dev: Option<u32>, field: &str, v: u64) -> Result<String> 
 
     let mut sb = fs.sb_lock();
 
-    let edited = match &ca {
-        Some(ca) => fs.dev_sb_mut(&mut sb, ca)
-            .ok_or_else(|| anyhow!("device {} has no superblock", ca.dev_idx))?
-            .edit_header(|h| typeinfo::write_scalar(h, &target, v)),
-        None     => sb.edit_header(|h| typeinfo::write_scalar(h, &target, v)),
+    let mut dev_sb;
+    let s = match &ca {
+        Some(ca) => {
+            dev_sb = fs.dev_sb_mut(&mut sb, ca)
+                .ok_or_else(|| anyhow!("device {} has no superblock", ca.dev_idx))?;
+            dev_sb.sb_mut()
+        }
+        None => sb.sb_mut(),
     };
-    edited
-        .map_err(|e| anyhow!("{field}: {e}"))?
+    // a debugging tool: the user's value is written as given, valid or not
+    typeinfo::write_scalar(plain_bytes_mut(unsafe { unvalidated_mut(s) }), &target, v)
         .map_err(|e| anyhow!("{field}: {e}"))?;
 
     // Only --rw (started) and --nostart (opened will_not_start, which makes
