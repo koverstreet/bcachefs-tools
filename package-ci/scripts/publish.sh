@@ -151,16 +151,27 @@ for distro in "${!DISTRO_DONE[@]}"; do
     # which can corrupt pool files shared across repos
     aptly repo remove "$REPO_NAME" 'Name (% bcachefs-*)' 2>/dev/null || true
 
-    # Build list of dirs to include: source + all arches for this distro
-    INCLUDE_DIRS=("$SRC_DIR")
+    # Build list to include: source + all arches for this distro.
+    # Every arch's build makes the Architecture: all packages too, each copy
+    # signed on its own so they differ, and aptly refuses a second, different
+    # file for a package it has: those come from the first arch only.
+    INCLUDE=("$SRC_DIR")
+    have_all=
     for job_dir in "$BUILD_DIR/${distro}"-*/; do
         [ -d "$job_dir/result" ] && \
-            [ "$(cat "$job_dir/status" 2>/dev/null)" = "done" ] && \
-            INCLUDE_DIRS+=("$job_dir/result")
+            [ "$(cat "$job_dir/status" 2>/dev/null)" = "done" ] || continue
+        if [ -z "$have_all" ]; then
+            INCLUDE+=("$job_dir/result")
+            have_all=1
+        else
+            mapfile -t -O "${#INCLUDE[@]}" INCLUDE < <(
+                find "$job_dir/result" -maxdepth 1 \
+                    \( -name '*.deb' -o -name '*.ddeb' \) ! -name '*_all.deb')
+        fi
     done
 
     # repo add takes .deb/.dsc files directly (avoids needing signed .changes)
-    aptly repo add "$REPO_NAME" "${INCLUDE_DIRS[@]}"
+    aptly repo add "$REPO_NAME" "${INCLUDE[@]}"
 
     echo "--- $distro: snapshot $SNAPSHOT_NAME ---"
     aptly snapshot create "$SNAPSHOT_NAME" from repo "$REPO_NAME"
@@ -195,6 +206,9 @@ echo "--- Exporting GPG public keys ---"
 gpg --export $GPG_PUBLISHED_KEYS > "$PUBLISH_ROOT/apt.bcachefs.org.pgp"
 # shellcheck disable=SC2086
 gpg --armor --export $GPG_PUBLISHED_KEYS > "$PUBLISH_ROOT/apt.bcachefs.org.asc"
+# what a new user bootstraps from: the bcachefs-archive-keyring package's
+# file, at the path it installs it to (DebianRepository/UseThirdParty)
+cp "$PUBLISH_ROOT/apt.bcachefs.org.pgp" "$PUBLISH_ROOT/bcachefs-archive-keyring.pgp"
 
 # Generate landing page footer (nginx fancyindex_footer)
 echo "--- Generating landing page ---"
@@ -202,9 +216,7 @@ mkdir -p "$PUBLISH_ROOT/.footer"
 cat > "$PUBLISH_ROOT/.footer/README.html" << 'FOOTER'
 <hr>
 <h2>Adding this repository</h2>
-<pre><code>sudo install -d -m 0755 /etc/apt/keyrings
-wget -qO- https://apt.bcachefs.org/apt.bcachefs.org.asc | sudo tee /etc/apt/keyrings/apt.bcachefs.org.asc &gt; /dev/null
-sudo chmod 0644 /etc/apt/keyrings/apt.bcachefs.org.asc
+<pre><code>sudo wget -qO /usr/share/keyrings/bcachefs-archive-keyring.pgp https://apt.bcachefs.org/bcachefs-archive-keyring.pgp
 FOOTER
 
 # Inject the real fingerprints
@@ -220,12 +232,17 @@ URIs: https://apt.bcachefs.org/$(. /etc/os-release && echo ${UBUNTU_CODENAME:-$V
 Suites: bcachefs-tools-release
 Components: main
 Architectures: $(dpkg --print-architecture)
-Signed-By: /etc/apt/keyrings/apt.bcachefs.org.asc
+Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp
 SOURCES
 
 sudo apt update
 sudo apt install bcachefs-tools
 </code></pre>
+<p>bcachefs-tools pulls in <code>bcachefs-archive-keyring</code>, which takes over
+the downloaded keyring: when the repository's signing key changes, the new
+key arrives as an upgrade of that package. A setup from the older
+instructions - the key in <code>/etc/apt/keyrings</code> - is moved over to it
+when the package is installed.</p>
 <p><strong>Important:</strong> packages are built per distribution — the URI must
 name <em>your</em> release codename (the snippet above fills it in from
 <code>/etc/os-release</code> — for a derivative such as Mint, the Ubuntu release

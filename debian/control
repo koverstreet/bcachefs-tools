@@ -31,7 +31,8 @@ Testsuite: autopkgtest-pkg-dkms
 
 Package: bcachefs-tools
 Architecture: linux-any
-Depends: ${shlibs:Depends}, ${misc:Depends}
+Depends: ${shlibs:Depends}, ${misc:Depends},
+         bcachefs-archive-keyring (= ${source:Version}),
 Recommends: bcachefs-kernel-dkms (= ${binary:Version}),
             initramfs-tools | linux-initramfs-tool,
             mokutil,
@@ -100,3 +101,13 @@ Description: bcachefs kernel module DKMS source
  .
  It's the job of the filesystem to never lose your data:
  anything that can be repaired, will be.
+
+Package: bcachefs-archive-keyring
+Architecture: all
+Multi-Arch: foreign
+Depends: ${misc:Depends}
+Description: OpenPGP keys of the apt.bcachefs.org repository
+ The keys apt.bcachefs.org is signed with, in
+ /usr/share/keyrings/bcachefs-archive-keyring.pgp, for the repository's
+ Signed-By. Updates to them - a new signing key - arrive as upgrades of this
+ package.

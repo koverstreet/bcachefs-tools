@@ -1,0 +1,36 @@
+#!/bin/sh
+set -e
+
+# apt.bcachefs.org used to be set up by hand, with its key fetched into
+# /etc/apt/keyrings: a key that never changes after that. Repoint the
+# documented sources file at this package's keyring, so the repository's key
+# changes reach it as upgrades of this package. Only that file, only when it is
+# still the documented setup - its one Signed-By the old key - and only that
+# line; anything else is the admin's, and gets a note.
+
+SOURCES=/etc/apt/sources.list.d/apt.bcachefs.org.sources
+OLD="Signed-By: /etc/apt/keyrings/apt.bcachefs.org.asc"
+NEW="Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp"
+
+if [ "$1" = configure ]; then
+	if [ -f "$SOURCES" ] &&
+	   grep -q '^URIs: *https://apt\.bcachefs\.org/' "$SOURCES" &&
+	   [ "$(grep -c '^Signed-By:' "$SOURCES")" = 1 ] &&
+	   grep -qxF "$OLD" "$SOURCES"; then
+		awk -v old="$OLD" -v new="$NEW" '$0 == old { $0 = new } { print }' \
+			"$SOURCES" > "$SOURCES.dpkg-new"
+		chmod 644 "$SOURCES.dpkg-new"
+		mv "$SOURCES.dpkg-new" "$SOURCES"
+		echo "bcachefs-archive-keyring: $SOURCES now uses the packaged keyring;"
+		echo "  /etc/apt/keyrings/apt.bcachefs.org.asc is no longer used and can be removed."
+	elif grep -rqs 'apt\.bcachefs\.org' /etc/apt/sources.list.d/ &&
+	     ! grep -rqs 'bcachefs-archive-keyring\.pgp' /etc/apt/sources.list.d/; then
+		echo "bcachefs-archive-keyring: apt.bcachefs.org's sources don't use this package's keyring;"
+		echo "  set Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp there, so the"
+		echo "  repository's key changes reach you as upgrades."
+	fi
+fi
+
+#DEBHELPER#
+
+exit 0

@@ -1,20 +1,25 @@
 To add this repository to your computer, do:
 ```bash
-sudo install -d -m 0755 /etc/apt/keyrings
-wget -qO- https://apt.bcachefs.org/apt.bcachefs.org.asc | sudo tee /etc/apt/keyrings/apt.bcachefs.org.asc > /dev/null
-sudo chmod 0644 /etc/apt/keyrings/apt.bcachefs.org.asc
+sudo wget -qO /usr/share/keyrings/bcachefs-archive-keyring.pgp https://apt.bcachefs.org/bcachefs-archive-keyring.pgp
 # Fingerprint: EA483B991020C72A8A5035ADA0620B5E0E01C1DD
+# Fingerprint: 68C3CC14755B2B98D83AA6C7B9880B260030E5AE
 sudo tee /etc/apt/sources.list.d/apt.bcachefs.org.sources > /dev/null <<EOF
 Types: deb deb-src
 URIs: https://apt.bcachefs.org/$(. /etc/os-release && echo ${UBUNTU_CODENAME:-$VERSION_CODENAME})/
 Suites: bcachefs-tools-release
 Components: main
 Architectures: $(dpkg --print-architecture)
-Signed-By: /etc/apt/keyrings/apt.bcachefs.org.asc
+Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp
 EOF
 sudo apt update
 sudo apt install bcachefs-tools
 ```
+
+bcachefs-tools pulls in `bcachefs-archive-keyring`, which takes over the
+downloaded keyring: when the repository's signing key changes, the new key
+arrives as an upgrade of that package. A setup from the older instructions -
+the key in `/etc/apt/keyrings` - is moved over to it when the package is
+installed.
 
 > **_NOTE:_**
 Packages are built per distribution: the URI must name your release's
