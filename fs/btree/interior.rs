@@ -144,10 +144,7 @@ unsafe impl Send for Updates {}
 
 /// interior_updates.lock, held.
 pub(crate) type UpdatesGuard<'a> = ExclusiveGuard<'a, Mutex, Updates, (), Exclusive, UpdatesLockAt>;
-/// commit_lock, held.
-pub(crate) type CommitGuard<'a> = ExclusiveGuard<'a, Mutex, (), (), Exclusive, CommitLockAt>;
-
-/// The two locks' places, for what they cover to name.
+/// The two locks' places.
 pub(crate) type UpdatesLockAt = crate::at!(FsBtreeInteriorUpdates.lock);
 pub(crate) type CommitLockAt = crate::at!(FsBtreeInteriorUpdates.commit_lock);
 
@@ -246,8 +243,6 @@ impl NewPointer {
     }
 }
 
-type NewPointers = ArrayVec<NewPointer, UPDATE_NODES_MAX>;
-
 /// The node an update starts at, as it was: for to_text().
 struct StartNode {
     start:          Bpos,
@@ -297,6 +292,7 @@ struct Owned {
     /* take_path()'s, put before the update lets go of its nodes */
     paths:        ArrayVec<PathIdx, UPDATE_NODES_MAX>,
     old_nodes:    ArrayVec<OldNode, UPDATE_NODES_MAX>,
+    new_nodes:    ArrayVec<NewPointer, UPDATE_NODES_MAX>,
     open_buckets: ArrayVec<OpenBucket, { UPDATE_NODES_MAX * REPLICAS_MAX as usize }>,
     gc_lock:      Option<GcReadLock>,
 
@@ -360,8 +356,6 @@ pub struct BtreeUpdate {
     journal:      Pin,
     disk_res:     DiskReserved,
     owned:        RefCell<Owned>,
-    /* The update's alone until done(), then its completion's, under commit_lock */
-    new_nodes:    LockedBy<NewPointers, (), CommitLockAt>,
 
     /* interior_updates.lock's: None until updated_node() or updated_root() */
     mode:               LockedBy<Option<Mode>, (), UpdatesLockAt>,
@@ -424,10 +418,6 @@ impl BtreeUpdate {
 
     fn set_mode(&self, updates: &mut UpdatesGuard<'_>, mode: Mode) {
         *updates.get_mut_of(&self.mode) = Some(mode)
-    }
-
-    fn new_nodes_locked<'a>(&'a self, commit_lock: &'a mut CommitGuard<'_>) -> &'a mut NewPointers {
-        commit_lock.get_mut_of(&self.new_nodes)
     }
 
     fn to_text(&self, out: &mut Printbuf, mode: Option<Mode>) {
@@ -740,11 +730,11 @@ impl<'t> InteriorUpdate<'t> {
                 taken        <- init_zeroed(),
                 paths        <- init_zeroed(),
                 old_nodes    <- init_zeroed(),
+                new_nodes    <- init_zeroed(),
                 open_buckets <- init_zeroed(),
                 gc_lock:      Some(gc_lock),
                 parent_keys:  Keylist::new(),
             })),
-            new_nodes    <- init_zeroed(),
             mode:               LockedBy::new(None, ()),
             write_blocked_list: ListLinks::new(),
         }? BchError), &*fs_ref.btree.interior_updates.pool)?;
@@ -808,10 +798,8 @@ impl<'t> InteriorUpdate<'t> {
         self.owned.borrow_mut().parent_keys.push_key(k)
     }
 
-    /// @p onto the new nodes: the foreground's alone till done(), as the field
-    /// says. Not Sync, and nothing in it borrows them across this.
     fn push_new_node(&self, p: NewPointer) {
-        unsafe { self.new_nodes.protected_mut() }.push(p)
+        self.owned.borrow_mut().new_nodes.push(p)
     }
 
     /// @n's pointer, its sectors_written stamped, added to what the parent

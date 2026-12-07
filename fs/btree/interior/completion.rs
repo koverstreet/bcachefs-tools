@@ -10,8 +10,8 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BkeyVMut};
 use crate::btree::cache::btree_ptr_hash_val;
 use crate::btree::commit::CommitJournal;
-use crate::btree::interior::{update_free, write_blocked, BtreeUpdate, CommitGuard, InteriorUpdate,
-    Mode, NewNode, NewPointer, NodeKey, OldNode, Pointee, TakenNode, UPDATE_NODES_MAX, UpdateBox,
+use crate::btree::interior::{update_free, write_blocked, BtreeUpdate, InteriorUpdate,
+    Mode, NewNode, NewPointer, OldNode, Pointee, TakenNode, UPDATE_NODES_MAX, UpdateBox,
     WriteBlocked};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags, CommitOpts,
     TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
@@ -192,9 +192,7 @@ type Held<'t> = ArrayVec<(BtreeNodeIter<'t>, TransBkey<'t, 't>), UPDATE_NODES_MA
  * it was in the frame twice over - the Result and what's taken from it - under
  * the commit.
  */
-fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_lock: &mut CommitGuard<'_>,
-                           held: &mut Held<'t>) -> Result<(), BchError>
-{
+fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, held: &mut Held<'t>) -> Result<(), BchError> {
     let fs = t.fs();
     let btree = u.btree;
     let opts = crate::posix::inode_opts::get_fs(fs, true);
@@ -218,7 +216,7 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
         t.journal_entry_add(JsetEntryType::overwrite, btree.0 as u8, level as u8, &*i.key)?;
     }
 
-    for i in u.new_nodes_locked(commit_lock).iter() {
+    for i in u.owned.borrow().new_nodes.iter() {
         let level = u32::from(i.level);
         let (b, root) = match i.to {
             Pointee::Node { b, root } => (b.node(fs), root),
@@ -320,15 +318,12 @@ fn btree_node_seq_matches(b: &BtreeNode, seq: Le64) -> bool {
 #[inline(never)]
 fn new_nodes_bitmap_mark(fs: &Fs, u: &BtreeUpdate) {
     let mut dirty = false;
-    for i in 0..UPDATE_NODES_MAX {
+    for i in u.owned.borrow().new_nodes.iter() {
+        let Pointee::Node { b, .. } = i.to else { continue };
         /* btree_node_update_key() changes a new node's key under commit_lock */
-        let k: NodeKey = {
-            let mut commit_lock = fs.btree.interior_updates.commit_lock.lock();
-            match u.new_nodes_locked(&mut commit_lock).get(i) {
-                Some(NewPointer { to: Pointee::Node { b, .. }, .. }) => b.node(fs).key_peek(),
-                Some(_) => continue,
-                None    => break,
-            }
+        let k = {
+            let _commit_lock = fs.btree.interior_updates.commit_lock.lock();
+            b.node(fs).key_peek()
         };
 
         if !fs.btree_bitmap_marked(BkeySC::from(&*k), true) {
@@ -414,11 +409,11 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
     trans.unlock();
     let mut new_nodes: ArrayVec<BtreeNodeRef, UPDATE_NODES_MAX> = ArrayVec::new();
     let ret = {
-        let mut commit_lock = fs.btree.interior_updates.commit_lock.lock();
+        let _commit_lock = fs.btree.interior_updates.commit_lock.lock();
 
         let ret = trans.lockrestart_do(|t| {
             let mut held = Held::new();
-            nodes_written_trans(t, u, &mut commit_lock, &mut held)?;
+            nodes_written_trans(t, u, &mut held)?;
             t.commit_journal(Some(&u.disk_res), CommitJournal { flush: None, pin: Some(&u.journal) }, CommitOpts::new()
                      .watermark(Watermark::interior_updates)
                      .flags(CommitFlags::NO_ENOSPC | CommitFlags::NO_CHECK_RW | CommitFlags::JOURNAL_RECLAIM))?;
@@ -436,7 +431,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
          * Clear will_make_reachable under commit_lock, to avoid racing with
          * btree_node_update_key():
          */
-        for i in u.new_nodes_locked(&mut commit_lock).iter() {
+        for i in u.owned.borrow().new_nodes.iter() {
             let Pointee::Node { b: r, .. } = i.to else { continue };
             let b = r.node(fs);
 
