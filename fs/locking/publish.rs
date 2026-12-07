@@ -65,6 +65,13 @@ impl<T> Published<T> {
     pub const fn new(v: T) -> Self {
         Self(UnsafeCell::new(v))
     }
+
+    /// # Safety
+    /// The lock that publishes it is held, for as long as the reference lives,
+    /// and nothing writes it meanwhile.
+    pub unsafe fn get(&self) -> &T {
+        unsafe { &*self.0.get() }
+    }
 }
 
 impl<T: Publish> Published<T> {

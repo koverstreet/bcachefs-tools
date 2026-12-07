@@ -14,7 +14,7 @@ use crate::btree::key_cache::{BkeyCached, EntryContents};
 use crate::btree::locking::{BtreeBkeyCachedCommon, BtreeNodeLockedType::{self, *}};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::{BsetTreeMut, Keys, LastBsetMut};
-use crate::btree::node::{BtreeNode, NodeContents, NodeKey, PublishedKey};
+use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::traverse::advance_to_pos;
 use crate::btree::update::BtreeInsertEntry;
 use crate::data_structures::bitmap::Bitmap;
@@ -1813,9 +1813,9 @@ pub struct NodeLock<T>(PhantomData<T>);
 
 impl PathNodeContents for BtreeNode {
     type Contents = NodeContents;
-    type Published = PublishedKey;
+    type Published = NodeKey;
 
-    fn locked_contents(&self) -> &LockedBy<NodeContents, PublishedKey, NodeLock<Self>> {
+    fn locked_contents(&self) -> &LockedBy<NodeContents, NodeKey, NodeLock<Self>> {
         &self.contents
     }
 }

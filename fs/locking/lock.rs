@@ -885,6 +885,13 @@ impl<G, P, L> LockedBy<G, P, L> {
     pub unsafe fn protected_mut(&self) -> &mut G {
         unsafe { &mut *self.protected.get() }
     }
+
+    /// # Safety
+    /// The lock that publishes it is held, for as long as the reference
+    /// lives, and nothing writes it meanwhile.
+    pub unsafe fn published(&self) -> &P {
+        unsafe { self.published.get() }
+    }
 }
 
 impl<G, P: Publish, L> LockedBy<G, P, L> {
@@ -898,8 +905,8 @@ impl<G, P: Publish, L> LockedBy<G, P, L> {
     }
 
     /// @P as its writer has it, by @g: a &mut of the G it protects, which only
-    /// whoever holds the lock alone has.
-    pub fn writer_by(&self, g: &mut G) -> &P::Mut {
+    /// whoever holds the lock alone has - and keeps, while it writes.
+    pub fn writer_by<'a>(&'a self, g: &'a mut G) -> &'a P::Mut {
         assert!(core::ptr::eq(g, self.data_ptr()), "a LockedBy's writer by another's data");
         unsafe { self.published_writer() }
     }

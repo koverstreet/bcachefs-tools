@@ -10,7 +10,6 @@ pub mod sort;
 use core::marker::{PhantomData, PhantomPinned};
 use core::mem::offset_of;
 use core::ops::{ControlFlow, Deref, DerefMut, Range};
-use core::ptr;
 use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, POS_MIN,
     SPOS_MAX};
 use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCacheLockAt,
@@ -175,8 +174,8 @@ pub struct BtreeNode {
     pub byte_order: u8,
 
     /* Key/pointer for this btree node: its published half */
-    #[init(LockedBy::new(NodeContents::new(), PublishedKey::new()))]
-    pub contents: LockedBy<NodeContents, PublishedKey, NodeLock<BtreeNode>>,
+    #[init(LockedBy::new(NodeContents::new(), empty_key()))]
+    pub contents: LockedBy<NodeContents, NodeKey, NodeLock<BtreeNode>>,
 
     /* the journal pins of its writes, back from write_idx: accumulating, pending, in flight */
     pub writes: [Pin; 3],
@@ -285,29 +284,31 @@ pub struct NodeMeta {
 
 pub type NodeKey = DstRoomIn<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
 
-/// A node's key, published: stored word by word with the node held for
-/// write, read with it held any way - and peeked at without it.
-#[repr(transparent)]
-pub struct PublishedKey([Volatile<u64>; BKEY_BTREE_PTR_U64s_MAX]);
-
-/// A PublishedKey, as its node's write lock holder has it.
-#[repr(transparent)]
-pub struct PublishedKeyWriter(PublishedKey);
-
-// read as itself, Volatile words; written as its transparent writer
-unsafe impl Publish for PublishedKey {
-    type Peek = Self;
-    type Mut = PublishedKeyWriter;
+/// A new node's: an empty btree_ptr.
+fn empty_key() -> NodeKey {
+    let mut k = NodeKey::default();
+    k.k.set_key_type(BkeyType::btree_ptr);
+    k
 }
 
-impl PublishedKey {
-    /// A new node's: an empty btree_ptr.
-    fn new() -> Self {
-        let mut k = NodeKey::default();
-        k.k.set_key_type(BkeyType::btree_ptr);
-        PublishedKey(core::array::from_fn(|i| Volatile::new(k.elems()[i])))
-    }
+/// A node's key, as it's peeked at unlocked: its words.
+#[repr(transparent)]
+pub struct NodeKeyPeek([Volatile<u64>; BKEY_BTREE_PTR_U64s_MAX]);
 
+/// A node's key, as its write lock holder stores it.
+#[repr(transparent)]
+pub struct NodeKeyMut(NodeKeyPeek);
+
+const _: () = assert!(size_of::<NodeKey>() == size_of::<NodeKeyPeek>() &&
+                      align_of::<NodeKey>() == align_of::<NodeKeyPeek>());
+
+// a NodeKey is its words, as both views are
+unsafe impl Publish for NodeKey {
+    type Peek = NodeKeyPeek;
+    type Mut = NodeKeyMut;
+}
+
+impl NodeKeyPeek {
     /// A copy, unlocked: torn, if an update's storing it meanwhile.
     pub fn peek(&self) -> NodeKey {
         let mut k = NodeKey::default();
@@ -318,7 +319,7 @@ impl PublishedKey {
     }
 }
 
-impl PublishedKeyWriter {
+impl NodeKeyMut {
     /// @k's room, every word of it.
     pub fn store(&self, k: &NodeKey) {
         for (w, &v) in self.0.0.iter().zip(k.elems()) {
@@ -347,7 +348,8 @@ impl<'b, 'f> BtreeNode {
 
 impl BtreeNode {
     fn key_room<'a>(&'a self, _contents: &'a NodeMeta) -> &'a NodeKey {
-        unsafe { &*ptr::from_ref(&*self.contents).cast::<NodeKey>() }
+        // @_contents: its lock held, and no writer_by() its &mut meanwhile
+        unsafe { self.contents.published() }
     }
 
     pub fn key<'a>(&'a self, contents: &'a NodeMeta) -> &'a BkeyI {
