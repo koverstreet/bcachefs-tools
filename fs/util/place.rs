@@ -429,6 +429,13 @@ pub trait Contained: Sized {
     #[doc(hidden)]
     type AtField: FieldPath<Self, To: Place<Type = Self, Base: Enclosing<Visible = Self::Parent>>>;
 
+    /// The parent, as a pointer: for one another thread may be changing, read
+    /// without a reference to it.
+    fn container_ptr(&self) -> *const Self::Parent {
+        // SAFETY: a Self, borrowed
+        unsafe { container_of_raw(core::ptr::from_ref(self).cast_mut()) }
+    }
+
     /// The parent this is the field of.
     fn container(&self) -> &Self::Parent {
         // SAFETY: a Self, borrowed

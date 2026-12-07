@@ -25,7 +25,7 @@ use crate::os::sched::set_current_wake_cpu;
 use crate::prt;
 use crate::util::alloc::AllocError;
 use crate::util::backtrace::prt_task_backtrace;
-use crate::util::place::{container_of_raw, Contained};
+use crate::util::place::Contained;
 use crate::util::rcu::{self, ReadGuard};
 use crate::util::{Join, Printbuf};
 
@@ -37,9 +37,8 @@ use crate::util::{Join, Printbuf};
 struct Trans<'a>(*mut BtreeTrans<'a>);
 
 impl<'a> Trans<'a> {
-    /// A waiter's transaction, by its place.
-    fn of(w: *const TransWaiter<'a>) -> Self {
-        Trans(unsafe { container_of_raw(w.cast_mut()) })
+    fn of(w: &'a TransWaiter<'a>) -> Self {
+        Trans(w.container_ptr().cast_mut())
     }
 
     fn wait(self) -> &'a TransWaiter<'a> {
