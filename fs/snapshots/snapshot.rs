@@ -309,7 +309,7 @@ use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{Bpos, Btree, MetadataVersion};
 use crate::fs::{Fs, FsFlag};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
-use crate::locking::{ExclusiveGuard, Mutex};
+use crate::locking::{ExclusiveGuard, Mutex, Published};
 use crate::os::kernel::{cold_path, likely, random_u64, random_u64_below, unlikely};
 use crate::posix::namei::inum_to_path;
 use crate::snapshots::format::{Snapshot, SnapshotState, SnapshotTree};
@@ -318,7 +318,6 @@ use crate::snapshots::{check_snapshots, delete, FsSnapshots};
 use crate::types::bits_to_longs;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::place::Contained;
-use crate::util::projections::Publish;
 use crate::util::rcu::{RcuArray, RcuArrayWriter};
 use crate::util::vstructs::{InPlace, Unvalidated, Validated, Whole};
 use crate::util::{HumanReadable, Printbuf};
@@ -370,7 +369,7 @@ pub struct SnapshotEntry {
 }
 
 /// c->snapshots.table, published under RCU.
-pub type SnapshotTable = RcuArray<SnapshotEntry>;
+pub type SnapshotTable = Published<RcuArray<SnapshotEntry>>;
 
 // ── The table ────────────────────────────────────────────────────────────
 
@@ -545,7 +544,7 @@ impl SnapshotEntry {
 
 /// table_lock, held: the table's write side, and the only way to it.
 pub(crate) struct TableWrite<'a> {
-    table: &'a RcuArray<SnapshotEntry>,
+    table: &'a SnapshotTable,
     _lock: ExclusiveGuard<'a, Mutex>,
 }
 

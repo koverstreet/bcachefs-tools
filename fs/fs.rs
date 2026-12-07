@@ -15,8 +15,7 @@ use crate::debug::async_objs::AsyncObjs;
 #[cfg(CONFIG_DEBUG_FS)]
 use crate::debug::debug::BtreeDebug;
 use crate::journal::journal::{Journal, JournalEntryRes};
-use crate::opts::{AtomicOptsMask, Opts, OPT_SHOW_MOUNT_STYLE, OptFlags, PublishedOpts,
-    PublishedOptsWriter};
+use crate::opts::{AtomicOptsMask, Opts, OPT_SHOW_MOUNT_STYLE, OptFlags, OptsMut, OptsPeek};
 use crate::posix::{logged_ops::FsLoggedOps, quota::Quotas};
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::snapshots::{FsSnapshots, subvolume::SubvolInum};
@@ -280,8 +279,8 @@ pub struct Fs {
 
     /// The options: read by anyone, an option at a time - written under
     /// sb_lock, which publishes them - Fs::opts_writer().
-    #[init(LockedBy::new((), (*options).into()))]
-    pub opts: LockedBy<(), PublishedOpts, crate::at!(Fs.sb)>,
+    #[init(LockedBy::new((), *options))]
+    pub opts: LockedBy<(), Opts, crate::at!(Fs.sb)>,
     #[pin]
     #[init(new_lock!((), "Fs::opt_change_lock"))]
     pub opt_change_lock: Locked<Mutex>,
@@ -496,11 +495,11 @@ impl Fs {
         -1
     }
 
-    pub fn opts(&self) -> &PublishedOpts {
+    pub fn opts(&self) -> &OptsPeek {
         &self.opts
     }
 
-    pub fn opts_writer<'a>(&'a self, sb: &'a mut SbLockGuard<'_>) -> &'a PublishedOptsWriter {
+    pub fn opts_writer<'a>(&'a self, sb: &'a mut SbLockGuard<'_>) -> &'a OptsMut {
         sb.writer::<crate::field!(opts)>()
     }
 

@@ -29,11 +29,11 @@
 //!                          string option's as its enum - and setting it,
 //!                          defined
 //! name_or_default()        its value, or its default if it isn't defined
-//! PublishedOpts            bch_opts laid out the same, each option a Volatile:
+//! OptsPeek                 the struct as published, #[derive(Publish)]'s:
 //!                          the filesystem's, c->opts, which anyone reads an
 //!                          option at a time and its lock's holder writes -
 //!                          the readers above, and load(), a bch_opts copy
-//! PublishedOptsWriter      it, as its writer has it: the writers above
+//! OptsMut                  it, as its writer has it: the writers above
 //! ```
 //!
 //! A field without #[opt] isn't an option: `defined`.
@@ -365,10 +365,9 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let (plain_readers, plain_writers) = (readers(&plain), writers(&plain));
     let (pub_readers, pub_writers) = (readers(&published), writers(&published));
 
-    let (names, tys): (Vec<_>, Vec<_>) = opts.iter().map(|f| (f.name, f.ty)).unzip();
+    let names: Vec<_> = opts.iter().map(|f| f.name).collect();
     let nr = Literal::usize_unsuffixed(opts.len());
-    let pub_doc = [format!(" {name}, read an option at a time while its lock's holder writes it,"),
-                   format!(" through PublishedOptsWriter. Laid out as {name} is.")];
+    let (peek, mutn) = (format_ident!("{name}Peek"), format_ident!("{name}Mut"));
 
     Ok(quote! {
         #[cstruct_macros::stable_enum(open)]
@@ -400,31 +399,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             #plain_writers
         }
 
-        crate::published! {
-            #(#[doc = #pub_doc])*
-            pub struct PublishedOpts {
-                #(pub #names: crate::util::projections::Volatile<#tys>,)*
-                pub defined: AtomicOptsMask,
-            }
-        }
-
-        // SAFETY: Volatile words: zeroes are options, none defined
-        unsafe impl ::pin_init::Zeroable for PublishedOpts {}
-
-        // Field for field as the options struct, each Volatile its type's
-        // size: checked
-        const _: () = {
-            assert!(core::mem::size_of::<#name>() == core::mem::size_of::<PublishedOpts>());
-            assert!(core::mem::align_of::<#name>() == core::mem::align_of::<PublishedOpts>());
-        };
-
-        impl From<#name> for PublishedOpts {
-            fn from(o: #name) -> Self {
-                unsafe { core::mem::transmute(o) }
-            }
-        }
-
-        impl PublishedOpts {
+        impl #peek {
             /// A copy: each option as it was when it was read, not all as of one
             /// moment.
             pub fn load(&self) -> #name {
@@ -437,7 +412,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             #pub_readers
         }
 
-        impl PublishedOptsWriter {
+        impl #mutn {
             #pub_writers
         }
     })

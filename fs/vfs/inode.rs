@@ -57,13 +57,13 @@ use crate::posix::inode_opts::{self, InodeOpt, InodeOptChange};
 use crate::opts::InodeOpts;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, SpinLockIrq, TwoStateLock,
     TwoState, TwoStateGuard};
-use crate::{new_lock, published, prt};
+use crate::{new_lock, prt};
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings, Qid};
 use crate::util::{alloc::Flags, place::Placed, projections::Volatile, rcu::read_lock};
 use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::kernel::HZ;
 use crate::os::workqueue::{run_raw, RawDelayedWork};
-use cstruct_macros::{stable_enum, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, Init, MaybeZeroable, Publish, TypeInfo};
 use kernel::sync::aref::ARef;
 use pin_init::{pin_data, Zeroable};
 
@@ -184,14 +184,13 @@ pub struct InodeReserved {
     pub ei_reserved_state: u8,
 }
 
-published! {
-    /// InodeReserved's range: written under ei_reserved_lock, and read without
-    /// it by the buffered write path, to take the lock only for a folio in it.
-    #[derive(MaybeZeroable)]
-    pub struct InodeReservedRange {
-        pub ei_reserved_start: Volatile<u64>,
-        pub ei_reserved_end: Volatile<u64>,
-    }
+/// InodeReserved's range: written under ei_reserved_lock, and read without
+/// it by the buffered write path, to take the lock only for a folio in it.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct InodeReservedRange {
+    pub ei_reserved_start: u64,
+    pub ei_reserved_end: u64,
 }
 
 /// An inode's quota accounting, under ei_quota_lock.

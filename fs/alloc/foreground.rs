@@ -84,14 +84,14 @@ use crate::util::backref::BackRef;
 use crate::util::futex::EventCount;
 use crate::util::hash::{hash_64, Fold};
 use crate::util::place::Contained;
-use crate::util::projections::Volatile;
+use crate::util::projections::{Volatile, VolatilePeek};
 use crate::util::rcu::read_lock;
 use crate::util::refcount::{RefBorrow, RefGuard, RefSlot, Refcount};
 use crate::util::task::Resume;
 use crate::util::time_stats::TimeStat;
 use crate::util::{Printbuf, ToText};
-use crate::{new_lock, percpu_field, published};
-use cstruct_macros::{stable_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, NonZeroPlain,
+use crate::{new_lock, percpu_field};
+use cstruct_macros::{stable_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, Publish, NonZeroPlain,
     NonZeroWord, TypeInfo};
 use nestify::nest;
 use pin_init::{init, pin_data};
@@ -264,13 +264,12 @@ pub struct OpenBucketId {
     pub bucket: u47,
 }
 
-published! {
-    /// An open bucket's identity: written under its lock, read without it.
-    #[derive(MaybeZeroable, BitfieldMembers)]
-    pub struct OpenBucketIdentity {
-        #[members]
-        pub id: Volatile<OpenBucketId>,
-    }
+/// An open bucket's identity: written under its lock, read without it.
+#[repr(C)]
+#[derive(MaybeZeroable, BitfieldMembers, Publish)]
+pub struct OpenBucketIdentity {
+    #[members]
+    pub id: OpenBucketId,
 }
 
 pub type OpenBuckets = ArrayVec<OpenBucketIdxRef, { BKEY_PTRS_MAX as usize }, u8>;
@@ -323,15 +322,14 @@ pub struct OpenBucketsFree {
     pub open_buckets_partial: [Option<OpenBucketIdxRef>; OPEN_BUCKETS_COUNT as usize],
 }
 
-published! {
-    /// How many there are of each, read without freelist_lock: whether
-    /// there's an open bucket to be had, whether the partial list is worth
-    /// taking the lock for.
-    #[derive(MaybeZeroable)]
-    pub struct OpenBucketsFreeNr {
-        pub open_buckets_nr_free: Volatile<u16>,
-        pub open_buckets_partial_nr: Volatile<u16>,
-    }
+/// How many there are of each, read without freelist_lock: whether
+/// there's an open bucket to be had, whether the partial list is worth
+/// taking the lock for.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct OpenBucketsFreeNr {
+    pub open_buckets_nr_free: u16,
+    pub open_buckets_partial_nr: u16,
 }
 
 
@@ -467,7 +465,7 @@ nest! {
         pub devs_chosen: DevsMask,
 
         /* devices this allocation should use first, see dev_alloc_required() */
-        pub devs_required: Option<&'f Volatile<DevsMask>>,
+        pub devs_required: Option<&'f VolatilePeek<DevsMask>>,
 
         /* bch2_bucket_alloc_set_trans(): */
         pub devs_sorted: DevAllocList,

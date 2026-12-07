@@ -28,8 +28,8 @@ use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups
 use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
 use crate::journal::pins::Pin;
-use crate::locking::{six::SixLockInitFlags, LockedBy};
-use crate::util::{alloc::Flags, place::Placed, projections::{Publish, Volatile}, Printbuf, ToText};
+use crate::locking::{six::SixLockInitFlags, LockedBy, Publish};
+use crate::util::{alloc::Flags, place::Placed, projections::Volatile, Printbuf, ToText};
 use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head, State, Unsized};
 use cstruct_macros::{stable_enum, bitfield, Init, MaybeZeroable};
@@ -294,9 +294,10 @@ pub struct PublishedKey([Volatile<u64>; BKEY_BTREE_PTR_U64s_MAX]);
 #[repr(transparent)]
 pub struct PublishedKeyWriter(PublishedKey);
 
-// its words' stores are atomic
-impl Publish for PublishedKey {
-    type Writer = PublishedKeyWriter;
+// read as itself, Volatile words; written as its transparent writer
+unsafe impl Publish for PublishedKey {
+    type Peek = Self;
+    type Mut = PublishedKeyWriter;
 }
 
 impl PublishedKey {

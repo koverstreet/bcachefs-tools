@@ -39,7 +39,7 @@ use core::hash::{BuildHasher, Hash};
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
-use crate::locking::{ByteLock, ExclusiveGuard, Locked};
+use crate::locking::{ByteLock, ExclusiveGuard, Locked, Published};
 use crate::types::CacheAligned;
 use crate::util::alloc::AllocError;
 use crate::util::backref::BackRef;
@@ -362,7 +362,7 @@ impl<S: BuildHasher + From<[u64; 2]>> CuckooHasher for S {}
 #[derive(MaybeZeroable)]
 pub struct Cuckoo<I: CuckooItem = u64, S = SipHash13Key, const W: usize = 2, M: Mode = Shared> {
     mirror:  Mirror,
-    tables:  RcuArray<Slot<I>, Head>,
+    tables:  Published<RcuArray<Slot<I>, Head>>,
     faults:  Faults,
     _writer: CacheAligned,
     /// Rehashes', and clear()'s

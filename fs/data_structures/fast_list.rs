@@ -31,8 +31,9 @@ use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Relaxed};
 use crate::data_structures::{array_vec::ArrayVec, genradix::{self, SharedGenRadix}, ida::Ida};
 use crate::util::errno::Errno;
+use crate::locking::Published;
 use crate::os::percpu::{IrqGuard, PerCpu};
-use crate::util::{alloc::AllocError, maybe_rcu_alloc::RcuFreeing, place::{Contained, Placed}, projections::Publish,
+use crate::util::{alloc::AllocError, maybe_rcu_alloc::RcuFreeing, place::{Contained, Placed},
     rcu::{Detach, DetachMember, FreeAnytime, ReadGuard, RcuPtr, RcuPtrWriter}};
 use crate::warn_on;
 use cstruct_macros::{MaybeZeroable, NonZeroWord};
@@ -71,7 +72,7 @@ impl<T> Deref for ItemPtr<T> {
 
 /// A slot's item: other CPUs change it as it's read.
 #[repr(transparent)]
-struct Item<T>(RcuPtr<ItemPtr<T>>);
+struct Item<T>(Published<RcuPtr<ItemPtr<T>>>);
 
 // zeroed is None, no item
 unsafe impl<T> Zeroable for Item<T> {}

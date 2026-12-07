@@ -113,10 +113,7 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
 
         unsafe impl ::pin_init::Zeroable for #atomic {}
 
-        // its writes are atomic, so its writer is itself
-        impl crate::util::projections::Publish for #atomic {
-            type Writer = Self;
-        }
+        crate::publish_itself!(#atomic);
 
         impl #atomic {
             #vis const fn new(v: #name) -> Self {

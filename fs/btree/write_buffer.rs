@@ -35,13 +35,13 @@ use crate::locking::{ExclusiveGuard, Locked, MemallocFlags, Mutex};
 use crate::os::workqueue::{OnQueue, Own, ReffedWork};
 use crate::util::alloc::{flags, AllocError, Flags, Vec};
 use crate::util::place::{Contained, FieldPath};
-use crate::util::projections::Volatile;
+use crate::util::projections::{Volatile, VolatilePeek};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::DstHead;
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, new_lock, prt};
-use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Plain, SelfSized, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, Plain, SelfSized, TypeInfo};
 use pin_init::pin_data;
 
 /*
@@ -161,20 +161,19 @@ pub struct Flushing {
     sorted: Vec<WbKeyRef>,
 }
 
-crate::published! {
-    /// What flushing.lock's holder publishes: its keys' and its sorted refs'
-    /// length and capacity, and the flush stats - read by to_text().
-    #[derive(::pin_init::Zeroable)]
-    pub struct FlushingLive {
-        pub keys:              KeysLive,
-        pub sorted:            KeysLive,
-        pub nr_flushes:        Volatile<u64>,
-        pub nr_flushes_caller: EnumArray<WbFlushCaller, Volatile<u64>>,
-        pub nr_keys_flushed:   Volatile<u64>,
-        pub nr_keys_fast:      Volatile<u64>,
-        pub nr_keys_slowpath:  Volatile<u64>,
-        pub nr_shards_total:   Volatile<u64>,
-    }
+/// What flushing.lock's holder publishes: its keys' and its sorted refs'
+/// length and capacity, and the flush stats - read by to_text().
+#[repr(C)]
+#[derive(::pin_init::Zeroable, Publish)]
+pub struct FlushingLive {
+    pub keys:              KeysLive,
+    pub sorted:            KeysLive,
+    pub nr_flushes:        u64,
+    pub nr_flushes_caller: EnumArray<WbFlushCaller, u64>,
+    pub nr_keys_flushed:   u64,
+    pub nr_keys_fast:      u64,
+    pub nr_keys_slowpath:  u64,
+    pub nr_shards_total:   u64,
 }
 
 type IncGuard<'a> = ExclusiveGuard<'a, Mutex, Inc, KeysLive>;
@@ -661,7 +660,7 @@ impl Fs {
             prt!(out, "sorted:\t{}/{}\n",              f.sorted.nr.get(), f.sorted.size.get());
 
             prt!(out, "nr flushes:\t{}\n",             f.nr_flushes.get());
-            f.nr_flushes_caller.map(Volatile::get).to_text(&mut out.indent(2));
+            f.nr_flushes_caller.map(VolatilePeek::get).to_text(&mut out.indent(2));
             prt!(out, "keys flushed:\t{}\n",           f.nr_keys_flushed.get());
             prt!(out, "keys fast:\t{}\n",              f.nr_keys_fast.get());
             prt!(out, "keys slowpath:\t{}\n",          f.nr_keys_slowpath.get());

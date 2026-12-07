@@ -90,6 +90,10 @@ pub struct PinRange {
     pub pin_size:  Volatile<u64>,
 }
 
+// written under j->lock as well as by its lock's holder: Volatile words,
+// itself to both
+crate::publish_itself!(PinRange);
+
 const JOURNAL_PIN: u64 = 32 * 1024;
 
 /*

@@ -9,25 +9,24 @@ use crate::btree::write_buffer::{BtreeWriteBufferedKey, REF_HI_MI_LO, REF_IDX, R
 use crate::format::{Bkey, Bpos};
 use crate::os::kernel::prefetch;
 use crate::util::alloc::{AllocError, Flags, Vec};
-use crate::util::projections::Volatile;
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut, EntryWalk, Exact, List, SelfSized, Validated};
+use cstruct_macros::Publish;
 
 /// Its size in the write buffer: the key, and its journal seq.
 pub(super) fn wb_key_u64s(k: &Bkey) -> usize {
     usize::from(k.u64s) + SEQ_U64S
 }
 
-crate::published! {
-    /// A buffer's length and capacity, in u64s, as they're seen without its
-    /// lock: by must_wait(), the flush triggers and to_text().
-    #[derive(::pin_init::Zeroable)]
-    pub struct KeysLive {
-        pub nr:   Volatile<usize>,
-        pub size: Volatile<usize>,
-    }
+/// A buffer's length and capacity, in u64s, as they're seen without its
+/// lock: by must_wait(), the flush triggers and to_text().
+#[repr(C)]
+#[derive(::pin_init::Zeroable, Publish)]
+pub struct KeysLive {
+    pub nr:   usize,
+    pub size: usize,
 }
 
-impl KeysLiveWriter {
+impl KeysLiveMut {
     pub(super) fn set(&self, nr: usize, size: usize) {
         self.nr.set(nr);
         self.size.set(size);
@@ -62,12 +61,12 @@ impl WbKeys {
         self.capacity() - self.len()
     }
 
-    fn publish(&self, live: &KeysLiveWriter) {
+    fn publish(&self, live: &KeysLiveMut) {
         live.set(self.len(), self.capacity());
     }
 
     /// Room for @new_size u64s, as resize_gfp() makes it.
-    pub(super) fn resize(&mut self, live: &KeysLiveWriter, new_size: usize, gfp: Flags)
+    pub(super) fn resize(&mut self, live: &KeysLiveMut, new_size: usize, gfp: Flags)
         -> Result<(), AllocError>
     {
         let ret = match new_size <= self.capacity() {
@@ -78,13 +77,13 @@ impl WbKeys {
         ret
     }
 
-    pub(super) fn clear(&mut self, live: &KeysLiveWriter) {
+    pub(super) fn clear(&mut self, live: &KeysLiveMut) {
         self.0.clear();
         self.publish(live);
     }
 
     /// @self's keys and @other's traded, buffers and all.
-    pub(super) fn swap(&mut self, live: &KeysLiveWriter, other: &mut WbKeys, other_live: &KeysLiveWriter) {
+    pub(super) fn swap(&mut self, live: &KeysLiveMut, other: &mut WbKeys, other_live: &KeysLiveMut) {
         core::mem::swap(self, other);
         self.publish(live);
         other.publish(other_live);
@@ -126,7 +125,7 @@ impl WbKeys {
     }
 
     /// @k, from journal entry @seq, in room the caller checked.
-    pub(super) fn push(&mut self, live: &KeysLiveWriter, seq: u64, k: &BkeyI) {
+    pub(super) fn push(&mut self, live: &KeysLiveMut, seq: u64, k: &BkeyI) {
         self.0.push_with(wb_key_u64s(&k.k), |r| {
             r.journal_seq = seq;
             r.last_mut().set_key(k);
@@ -135,7 +134,7 @@ impl WbKeys {
     }
 
     /// All of @src's keys added, in room the caller checked; @src left empty.
-    pub(super) fn append(&mut self, live: &KeysLiveWriter, src: &mut WbKeys, src_live: &KeysLiveWriter) {
+    pub(super) fn append(&mut self, live: &KeysLiveMut, src: &mut WbKeys, src_live: &KeysLiveMut) {
         self.0.append(&mut src.0).expect("room checked");
         self.publish(live);
         src.publish(src_live);
@@ -143,7 +142,7 @@ impl WbKeys {
 
     /// As many of @src's keys as fit in @room u64s, in all, moved to the end
     /// of these: whole keys, from the front.
-    pub(super) fn move_from(&mut self, live: &KeysLiveWriter, src: &mut WbKeys, src_live: &KeysLiveWriter,
+    pub(super) fn move_from(&mut self, live: &KeysLiveMut, src: &mut WbKeys, src_live: &KeysLiveMut,
                             room: usize) {
         self.0.move_from(&mut src.0, room).expect("room checked");
         self.publish(live);
@@ -151,7 +150,7 @@ impl WbKeys {
     }
 
     /// The keys not yet flushed - with a seq - moved down, the rest dropped.
-    pub(super) fn retain_unflushed(&mut self, live: &KeysLiveWriter) {
+    pub(super) fn retain_unflushed(&mut self, live: &KeysLiveMut) {
         self.0.retain(|k| k.journal_seq != 0);
         self.publish(live);
     }

@@ -42,14 +42,13 @@ use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
 use crate::util::ffi::Opaque;
 use crate::util::log::Log;
 use crate::util::mempool::Mempool;
-use crate::util::projections::Volatile;
 use crate::util::rcu::{self, Srcu};
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::time_stats::{TimeStats, TimeStatsArray};
 use crate::util::vstructs::Validated;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, prt};
-use cstruct_macros::{bitfield, placed, BitfieldMembers, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{bitfield, placed, BitfieldMembers, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 
 pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 16;
@@ -256,14 +255,13 @@ pub struct TransStatsLocked {
     pub max_paths_text: Printbuf,
 }
 
-crate::published! {
-    /// Its high water marks: raised under the lock, read without it - by
-    /// btree_trans!(), sizing the transaction it gets.
-    #[derive(MaybeZeroable)]
-    pub struct TransStatsMax {
-        pub nr_max_paths: Volatile<u32>,
-        pub max_mem: Volatile<u32>,
-    }
+/// Its high water marks: raised under the lock, read without it - by
+/// btree_trans!(), sizing the transaction it gets.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct TransStatsMax {
+    pub nr_max_paths: u32,
+    pub max_mem: u32,
 }
 
 #[pin_data]

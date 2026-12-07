@@ -36,8 +36,8 @@ use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
 use crate::util::task::RunQueue;
 use crate::util::{HumanReadable, Nsecs, Printbuf, ToText};
-use crate::{new_lock, prt, published};
-use cstruct_macros::{Init, MaybeZeroable, NonZeroPlain, NonZeroWord};
+use crate::{new_lock, prt};
+use cstruct_macros::{Init, MaybeZeroable, Publish, NonZeroPlain, NonZeroWord};
 use pin_init::pin_data;
 
 pub const WRITE_POINT_HASH_NR: u32 = 32;
@@ -72,15 +72,14 @@ pub struct WritePointLocked {
     pub sectors_allocated: u64,
 }
 
-published! {
-    /// Which write point it is, and when it was last used: written under its
-    /// lock - and the identity under write_points_hash_lock too - and read
-    /// without either, to find one or the one to reuse.
-    #[derive(MaybeZeroable)]
-    pub struct WritePointId {
-        pub last_used: Volatile<u64>,
-        pub write_point: Volatile<usize>,
-    }
+/// Which write point it is, and when it was last used: written under its
+/// lock - and the identity under write_points_hash_lock too - and read
+/// without either, to find one or the one to reuse.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct WritePointId {
+    pub last_used: u64,
+    pub write_point: usize,
 }
 
 #[pin_data]
@@ -118,15 +117,14 @@ pub struct WritePointSpecifier {
     pub v: usize,
 }
 
-published! {
-    /// The write points in use, of write_points[], and their hash, by the
-    /// specifier each was last used for: read without write_points_hash_lock
-    /// - write_point.rs.
-    #[derive(MaybeZeroable)]
-    pub struct WritePointsHash {
-        pub write_points_nr: Volatile<u32>,
-        pub write_points_hash: [Volatile<Option<WritePointIdx>>; WRITE_POINT_HASH_NR as usize],
-    }
+/// The write points in use, of write_points[], and their hash, by the
+/// specifier each was last used for: read without write_points_hash_lock
+/// - write_point.rs.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct WritePointsHash {
+    pub write_points_nr: u32,
+    pub write_points_hash: [Option<WritePointIdx>; WRITE_POINT_HASH_NR as usize],
 }
 
 /// write_points_hash_lock, held.

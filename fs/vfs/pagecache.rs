@@ -148,6 +148,9 @@ pub struct FolioShared {
     pub partially_uptodate: AtomicU16,
 }
 
+// holds and atomics: itself to anyone and to its lock's holder
+crate::publish_itself!(FolioShared);
+
 #[cstruct_macros::incoherent]
 impl Mapping {
     /// The folios over [@start, @end), contiguous from @start, as

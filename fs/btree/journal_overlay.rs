@@ -64,8 +64,8 @@ use crate::util::rcu::{self, RcuArray, ReadGuard};
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::thin::{ThinBox, ThinMut, ThinRef};
 use crate::util::vstructs::{Head, Unvalidated};
-use crate::{field, message, new_lock, prt, published};
-use cstruct_macros::{bitfield, BitfieldMembers, Init, MaybeZeroable, SelfSized};
+use crate::{field, message, new_lock, prt};
+use cstruct_macros::{bitfield, BitfieldMembers, Init, MaybeZeroable, Publish, SelfSized};
 use nestify::nest;
 use pin_init::{pin_data, pinned_drop};
 
@@ -148,13 +148,12 @@ pub struct OverwriteRanges {
     pub overwrites_nr: usize,
 }
 
-published! {
-    /// The ranges, read without overwrite_lock under RCU: a key's
-    /// overwritten_range indexes them.
-    #[derive(MaybeZeroable)]
-    pub struct OverwriteRangesLive {
-        pub ranges: RcuArray<OverwriteRange>,
-    }
+/// The ranges, read without overwrite_lock under RCU: a key's
+/// overwritten_range indexes them.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct OverwriteRangesLive {
+    pub ranges: RcuArray<OverwriteRange>,
 }
 
 /// The value of the filesystem's AtomicRef, Fs.journal_keys: recovery's ref

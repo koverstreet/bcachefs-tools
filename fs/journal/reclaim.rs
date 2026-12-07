@@ -26,7 +26,6 @@ use crate::util::alloc::flags;
 use crate::util::backref::BackRef;
 use crate::util::backtrace::prt_thread_backtrace;
 use crate::util::place::Contained;
-use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
 use crate::util::sleep::{Sleep, SleepError};
 use crate::util::task::{waiter, Select, WaitSync};
@@ -35,8 +34,8 @@ use core::pin::pin;
 use pin_init::stack_pin_init;
 use crate::util::time_stats::{TimeStat, TimeStats};
 use crate::util::{Nsecs, Printbuf};
-use crate::{message, prt, published};
-use cstruct_macros::{stable_enum, MaybeZeroable};
+use crate::{message, prt};
+use cstruct_macros::{stable_enum, MaybeZeroable, Publish};
 use self::JournalSpaceFrom::{self as SpaceFrom, *};
 
 #[repr(C)]
@@ -57,14 +56,13 @@ pub enum JournalSpaceFrom {
     journal_space_total,
 }
 
-published! {
-    /// reclaim_lock's: written by reclaim, read by anyone.
-    #[derive(MaybeZeroable)]
-    pub struct ReclaimPublished {
-        pub last_flushed: Volatile<usize>,
-        pub nr_direct_reclaim: Volatile<u64>,
-        pub nr_background_reclaim: Volatile<u64>,
-    }
+/// reclaim_lock's: written by reclaim, read by anyone.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct ReclaimPublished {
+    pub last_flushed: usize,
+    pub nr_direct_reclaim: u64,
+    pub nr_background_reclaim: u64,
 }
 
 type ReclaimGuard<'a> = ExclusiveGuard<'a, Mutex, (), ReclaimPublished>;

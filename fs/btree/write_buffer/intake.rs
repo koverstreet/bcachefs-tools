@@ -6,7 +6,7 @@ use crate::alloc::accounting::{self, DiskAccountingPos, DiskAccountingType};
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::write_buffer::flush::move_keys_from_inc_to_flushing;
-use crate::btree::write_buffer::keys::{wb_key_u64s, KeysLiveWriter, WbKeys};
+use crate::btree::write_buffer::keys::{wb_key_u64s, KeysLiveMut, WbKeys};
 use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, AccountingKey, Buf,
     FlushingGuard, FsBtreeWriteBuffer, IncGuard, WB_RESIZE_GFP, WbBtree, WbFlushCaller as Caller};
 use crate::data_structures::eytzinger::Eytzinger0;
@@ -95,7 +95,7 @@ impl<'a> IntakeBtree<'a> {
     }
 
     /// buf()'s keys, and what publishes them.
-    fn dst(&mut self) -> (&mut WbKeys, &KeysLiveWriter) {
+    fn dst(&mut self) -> (&mut WbKeys, &KeysLiveMut) {
         match &mut self.flushing {
             Some(f) => {
                 let (f, live) = f.parts();

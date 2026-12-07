@@ -270,7 +270,7 @@ use crate::util::time_stats::{TimeStatsArray, TimeStatsQuantiles};
 use crate::util::vstructs::Validated;
 use crate::util::{DateTime, Nsecs, Printbuf, ToText};
 use crate::{message, new_lock, prt};
-use cstruct_macros::{stable_enum, Fieldwise, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, Fieldwise, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 #[cfg(kernel)]
 use {crate::fs::RoRef, crate::util::sleep::Sleep, core::sync::atomic::Ordering::Acquire};
@@ -553,13 +553,12 @@ impl Default for SbIo {
     }
 }
 
-crate::published! {
-    /// The block device a superblock was read from, open: fixed while the
-    /// device is a filesystem's, and read without sb_lock.
-    #[derive(MaybeZeroable)]
-    pub struct SbBdev {
-        pub bdev: Volatile<*mut BlockDevice>,
-    }
+/// The block device a superblock was read from, open: fixed while the
+/// device is a filesystem's, and read without sb_lock.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct SbBdev {
+    pub bdev: *mut BlockDevice,
 }
 
 /// A superblock read from a device and held alone: read_super()'s. A
@@ -581,8 +580,12 @@ impl SbHandle {
         self.0.get_mut()
     }
 
-    pub fn dev(&self) -> &SbBdev {
+    pub fn dev(&self) -> &SbBdevPeek {
         &self.0
+    }
+
+    pub fn dev_mut(&mut self) -> &SbBdevMut {
+        self.0.published_writer_mut()
     }
 
     /// Its block device, which it has open: from read_super() till attaching
@@ -996,7 +999,7 @@ fn attach_bdev(state: &StateLockWrite<'_>, ca: &Dev, sb: &mut SbHandle, err: &mu
         let mut fs_sb = fs.sb_lock();
         *fs_sb.get_mut_of(&ca.disk_sb) = core::mem::take(sb.io_mut());
         fs_sb.writer_of(&ca.disk_sb).bdev.set(sb.dev().bdev.get());
-        sb.dev().bdev.set(core::ptr::null_mut());
+        sb.dev_mut().bdev.set(core::ptr::null_mut());
     }
 
     ca.name.set(DevName::new(name.as_bytes()));
@@ -1537,7 +1540,8 @@ impl Fs {
                  * c->sb.nr_devices, write_super won't write to the new
                  * device:
                  */
-                self.sb.nr_devices.set(w.sb().nr_devices);
+                let nr_devices = w.sb().nr_devices;
+                w.published().nr_devices.set(nr_devices);
 
                 /* We just added a device: the write isn't optional, and
                  * we need its error. On a filesystem not yet started

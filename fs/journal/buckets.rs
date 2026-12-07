@@ -325,7 +325,7 @@ impl Splice {
 }
 
 /* The ring, and its nr for those without the lock */
-pub type JournalBuckets = LockedBy<JournalRing, Volatile<u32>, JournalLockAt>;
+pub type JournalBuckets = LockedBy<JournalRing, u32, JournalLockAt>;
 
 pub fn new() -> JournalBuckets {
     let ring = JournalRing {
@@ -335,7 +335,7 @@ pub fn new() -> JournalBuckets {
         retired: Vec::new(),
         highest_seq_found: 0,
     };
-    LockedBy::new(ring, pin_init::Zeroable::zeroed())
+    LockedBy::new(ring, 0)
 }
 
 impl Dev {
@@ -406,7 +406,7 @@ pub fn load(ca: &Dev, sb: &Sb) -> Result<(), BchError> {
     let seq = Vec::from_elem(0, buckets.len()).map_err(enomem)?;
 
     let old = ca.with_journal_ring(|ring| {
-        ca.journal.buckets.set(buckets.len() as u32);
+        ca.journal.buckets.writer_by(ring).set(buckets.len() as u32);
         ring.cursors = [0; STAGES.len()];
         ring.retired.clear();
         ring.replace(buckets, seq)
@@ -445,7 +445,7 @@ fn splice(fs: &Fs, sb: &mut SbLockGuard<'_>, ca: &Dev, removed: usize, inserted:
     let (mut list, mut buckets, mut seq) = (alloc()?, alloc()?, alloc()?);
 
     let commit = |ring: &mut JournalRing, s, buckets: Vec<u64>, seq| {
-        ca.journal.buckets.set(buckets.len() as u32);
+        ca.journal.buckets.writer_by(ring).set(buckets.len() as u32);
         ring.splice(s, buckets, seq)
     };
 

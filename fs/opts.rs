@@ -43,7 +43,7 @@ use crate::format::{CompressionOpt, CsumOpt, ErrorAction, StrHashOpt, VersionUpg
     WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt, SbFieldExtWhole,
     SbFieldExtFlags0, DegradedAction, ScrubJournalOpt, DataType};
 use crate::types::bits_to_longs;
-use cstruct_macros::{MaybeZeroable, stable_enum, Options, TypeInfo};
+use cstruct_macros::{MaybeZeroable, stable_enum, Options, Publish, TypeInfo};
 
 /*
  * Mount options; we also store defaults in the superblock.
@@ -100,14 +100,23 @@ pub enum FsckErrOpt {
 pub const OPTS_MAX: u32 = 128;
 
 /* options, by OptId: which are set */
+#[repr(transparent)]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct OptsMask {
     pub d: [usize; bits_to_longs(OPTS_MAX as usize)],
 }
 
-/// A OptsMask that changes while it's read: PublishedOpts', and
+/// A OptsMask that changes while it's read: the filesystem's options', and
 /// c->mount_opts.
 pub type AtomicOptsMask = crate::data_structures::bitmap::AtomicBitArray<{ bits_to_longs(OPTS_MAX as usize) }>;
+
+unsafe impl crate::locking::Publish for OptsMask {
+    type Peek = AtomicOptsMask;
+    type Mut = AtomicOptsMask;
+}
+
+const _: () = assert!(size_of::<OptsMask>() == size_of::<AtomicOptsMask>() &&
+                      align_of::<OptsMask>() == align_of::<AtomicOptsMask>());
 
 /*
  * The options, a field each: its #[opt] - its type, when it may be set, its
@@ -117,7 +126,7 @@ pub type AtomicOptsMask = crate::data_structures::bitmap::AtomicBitArray<{ bits_
  * those this bch_opts sets - mount options as parsed have only those given.
  */
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo, Options)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Publish, TypeInfo, Options)]
 pub struct Opts {
     /// Filesystem block size
     #[opt(uint(512, 1 << 15),

@@ -54,25 +54,23 @@ use crate::init::progress::Progress;
 use crate::locking::{Locked, Mutex};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::types::bits_to_longs;
-use crate::util::projections::Volatile;
 use crate::util::rcu::{read_lock, RcuArray, ReadGuard};
 use crate::util::{Printbuf, ToText};
 use crate::{fsck_err, inode_fsck_err, prt};
-use cstruct_macros::{Init, MaybeZeroable};
+use cstruct_macros::{Init, MaybeZeroable, Publish};
 use pin_init::pin_data;
 
 /// A BucketBitmap's words: replaced by a copy when the device grows.
 pub type BucketBitmapWords = RcuArray<AtomicULong>;
 
-crate::published! {
-    /// A BucketBitmap's bits: read without its lock - by copygc, while a
-    /// check sets and frees them - so they're atomic words under RCU.
-    #[derive(MaybeZeroable)]
-    pub struct BucketBits {
-        pub buckets: BucketBitmapWords,
-        /// Bits set
-        pub nr:      Volatile<u64>,
-    }
+/// A BucketBitmap's bits: read without its lock - by copygc, while a
+/// check sets and frees them - so they're atomic words under RCU.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct BucketBits {
+    pub buckets: BucketBitmapWords,
+    /// Bits set
+    pub nr:      u64,
 }
 
 /// One bit per bucket of a device, allocated when the first is set:

@@ -26,7 +26,6 @@ use crate::util::alloc::{charges_itself, current_gfp_context, flags, kv_layout, 
     AllocTag, Allocator, Flags, Global, Vec};
 use crate::util::futex::EventCount;
 use crate::util::late::{LateInit, LateStop};
-use crate::util::projections::Volatile;
 use crate::util::sleep::Sleep;
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit, Zeroable};
 
@@ -36,7 +35,7 @@ use pin_init::{pin_data, pin_init, pinned_drop, PinInit, Zeroable};
 pub struct Mempool<T: ?Sized, A: AllocGfp = Global> {
     /* the reserve, and its length published, for free_raw()'s unlocked check */
     #[pin]
-    reserve: Locked<SpinLockIrq, Vec<Element>, Volatile<usize>>,
+    reserve: Locked<SpinLockIrq, Vec<Element>, usize>,
     /* bumped by every element freed to the reserve, for alloc_raw() to wait on */
     freed:   EventCount,
     min_nr:  usize,
@@ -105,7 +104,7 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
         Errno: From<E>,
     {
         pin_init!(Self {
-            reserve <- new_lock!(Vec::with_capacity(min_nr)?, Volatile::new(0), "mempool"),
+            reserve <- new_lock!(Vec::with_capacity(min_nr)?, 0, "mempool"),
             freed: EventCount::new(),
             min_nr,
             size: layout?.size(),

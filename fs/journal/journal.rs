@@ -160,8 +160,8 @@ use crate::util::time_stats::TimeStat;
 use crate::util::timer::Timer;
 use crate::util::vstructs::{plain_bytes, Head};
 use crate::util::{HumanReadable, Printbuf, ToText};
-use crate::{at, field, new_lock, prt, published, warn_once};
-use cstruct_macros::{stable_enum, bitfield, placed, Init, Late, MaybeZeroable};
+use crate::{at, field, new_lock, prt, warn_once};
+use cstruct_macros::{stable_enum, bitfield, placed, Init, Late, MaybeZeroable, Publish};
 use nestify::nest;
 use pin_init::{init_zeroed, pin_data, stack_pin_init, zeroed};
 use self::JournalCycleFlags as Cycle;
@@ -399,74 +399,72 @@ pub struct JournalLocked {
     pub early_journal_entries: Vec<u64>,
 }
 
-published! {
-    /// Everything a reservation reads, in one cacheline, beside the counter
-    /// its cmpxchg takes the line exclusive for.
-    #[derive(MaybeZeroable)]
-    pub struct JournalHot {
-        pub __align: CacheAligned,
-        pub reservations: AtomicJournalResState,
-        /*
-         * seq, as reservations read it: a copy, set with it, so seq's own
-         * readers don't share this line with every reservation's cmpxchg
-         */
-        pub res_seq: AtomicI64,
-        /* Max size of current journal entry */
-        pub cur_entry_u64s: Volatile<u32>,
-        pub watermark: Volatile<u32>,
-        /*
-         * Each open reservation's ring slot, indexed by seq &
-         * JOURNAL_STATE_BUF_MASK: its journal_buf's data, and whether the
-         * entry has overwrites - copies, so a reservation doesn't touch the
-         * journal_buf. Set in journal_entry_open().
-         */
-        pub ring_data: [AtomicPtr<Head<Jset>>; JOURNAL_STATE_BUF_NR as usize],
-        pub ring_has_overwrites: [Volatile<bool>; JOURNAL_STATE_BUF_NR as usize],
-    }
+/// Everything a reservation reads, in one cacheline, beside the counter
+/// its cmpxchg takes the line exclusive for.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct JournalHot {
+    pub __align: CacheAligned,
+    pub reservations: AtomicJournalResState,
+    /*
+     * seq, as reservations read it: a copy, set with it, so seq's own
+     * readers don't share this line with every reservation's cmpxchg
+     */
+    pub res_seq: AtomicI64,
+    /* Max size of current journal entry */
+    pub cur_entry_u64s: u32,
+    pub watermark: u32,
+    /*
+     * Each open reservation's ring slot, indexed by seq &
+     * JOURNAL_STATE_BUF_MASK: its journal_buf's data, and whether the
+     * entry has overwrites - copies, so a reservation doesn't touch the
+     * journal_buf. Set in journal_entry_open().
+     */
+    pub ring_data: [AtomicPtr<Head<Jset>>; JOURNAL_STATE_BUF_NR as usize],
+    pub ring_has_overwrites: [bool; JOURNAL_STATE_BUF_NR as usize],
 }
 
-published! {
-    /// j->lock's, written under it and read without it.
-    #[derive(MaybeZeroable)]
-    pub struct JournalPublished {
-        pub hot: JournalHot,
+/// j->lock's, written under it and read without it.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct JournalPublished {
+    pub hot: JournalHot,
 
-        /* Sequence number of most recent journal entry (last entry in @pin) */
-        pub seq: AtomicI64,
+    /* Sequence number of most recent journal entry (last entry in @pin) */
+    pub seq: AtomicI64,
 
-        /*
-         * -ENOSPC if waiting on journal reclaim, or -EROFS if insufficient
-         * devices:
-         */
-        pub cur_entry_error: AtomicError,
-        /* if nonzero, we may not open a new journal entry: */
-        pub blocked: Volatile<u32>,
-        pub can_discard: Volatile<bool>,
+    /*
+     * -ENOSPC if waiting on journal reclaim, or -EROFS if insufficient
+     * devices:
+     */
+    pub cur_entry_error: AtomicError,
+    /* if nonzero, we may not open a new journal entry: */
+    pub blocked: u32,
+    pub can_discard: bool,
 
-        /*
-         * We have to ratelimit at the journal for the allocator because the
-         * btree write buffer allocates btree nodes after the journal -
-         * otherwise we'd get HOL blocking and priority inversion:
-         */
-        pub watermark_open_buckets: Volatile<u8>,
+    /*
+     * We have to ratelimit at the journal for the allocator because the
+     * btree write buffer allocates btree nodes after the journal -
+     * otherwise we'd get HOL blocking and priority inversion:
+     */
+    pub watermark_open_buckets: u8,
 
-        /* Reserved space in journal entry to be used just prior to write */
-        pub entry_u64s_reserved: Volatile<u32>,
+    /* Reserved space in journal entry to be used just prior to write */
+    pub entry_u64s_reserved: u32,
 
-        /* seq, last_seq from the most recent journal entry successfully written */
-        pub seq_ondisk: Volatile<u64>,
-        pub last_seq_ondisk: Volatile<u64>,
-        pub err_seq: Volatile<u64>,
-        pub last_seq: Volatile<u64>,
-        pub replay_journal_seq_end: Volatile<u64>,
+    /* seq, last_seq from the most recent journal entry successfully written */
+    pub seq_ondisk: u64,
+    pub last_seq_ondisk: u64,
+    pub err_seq: u64,
+    pub last_seq: u64,
+    pub replay_journal_seq_end: u64,
 
-        pub flushed_seq_ondisk: Volatile<u64>,
-        /* Oldest journal seq that is safe to rewind to — discards of buckets
-         * freed at >= this seq have not yet been issued */
-        pub rewind_seq: Volatile<u64>,
-        pub rewind_seq_ondisk: Volatile<u64>,
-        pub buf_size_want: Volatile<u32>,
-    }
+    pub flushed_seq_ondisk: u64,
+    /* Oldest journal seq that is safe to rewind to — discards of buckets
+     * freed at >= this seq have not yet been issued */
+    pub rewind_seq: u64,
+    pub rewind_seq_ondisk: u64,
+    pub buf_size_want: u32,
 }
 
 impl JournalPublished {

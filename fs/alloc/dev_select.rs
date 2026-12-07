@@ -24,10 +24,9 @@ use crate::format::REPLICAS_MAX;
 use crate::fs::{Dev, Fs};
 use crate::init::dev::DevsMask;
 use crate::os::kernel::likely;
-use crate::published;
 use crate::sb::members_format::MEMBERS_MAX;
-use crate::util::{projections::Volatile, rcu::{read_lock, ReadGuard}};
-use cstruct_macros::MaybeZeroable;
+use crate::util::{projections::VolatilePeek, rcu::{read_lock, ReadGuard}};
+use cstruct_macros::{MaybeZeroable, Publish};
 
 /*
  * Per-(write_point, target) WFQ state: next_alloc[i] is the virtual time at
@@ -48,18 +47,17 @@ pub struct DevStripeState {
     pub cached_devs: DevsMask,
 }
 
-published! {
-    /// Where copies have to go, when free space is lopsided enough that it
-    /// decides how much fits: recomputed with the reservation caches - from
-    /// what it was, for hysteresis - and read without the lock by the
-    /// allocator, as a placement preference - see dev_alloc_required().
-    #[derive(MaybeZeroable)]
-    pub struct Placement {
-        /* bit n - 1: placement decides how much fits at n replicas */
-        pub placement_constrained: Volatile<usize>,
-        /* at n replicas, the devices every such allocation has to use */
-        pub placement_required: [Volatile<DevsMask>; REPLICAS_MAX as usize],
-    }
+/// Where copies have to go, when free space is lopsided enough that it
+/// decides how much fits: recomputed with the reservation caches - from
+/// what it was, for hysteresis - and read without the lock by the
+/// allocator, as a placement preference - see dev_alloc_required().
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct Placement {
+    /* bit n - 1: placement decides how much fits at n replicas */
+    pub placement_constrained: usize,
+    /* at n replicas, the devices every such allocation has to use */
+    pub placement_required: [DevsMask; REPLICAS_MAX as usize],
 }
 
 const HAND_RESCALE: u64 = 1 << 62;    /* rescale past this */
@@ -131,7 +129,7 @@ impl AllocRequest<'_, '_> {
     /// The devices placement requires of it - dev_alloc_required()'s - read
     /// now: None if none are.
     pub fn devs_required(&self) -> Option<DevsMask> {
-        self.devs_required.map(Volatile::get)
+        self.devs_required.map(VolatilePeek::get)
     }
 
     /// Whether taking a partial bucket on @dev leaves the copies still to
@@ -181,7 +179,7 @@ impl Fs {
     /// decision: @req may use one of them, and has more devices to choose
     /// from than copies left to place. Not for erasure coding, whose
     /// nr_replicas is a block count.
-    pub(crate) fn dev_alloc_required(&self, req: &AllocRequest) -> Option<&Volatile<DevsMask>> {
+    pub(crate) fn dev_alloc_required(&self, req: &AllocRequest) -> Option<&VolatilePeek<DevsMask>> {
         let n = u32::from(req.nr_replicas);
         let p = &self.capacity.sectors_available_lock;
 

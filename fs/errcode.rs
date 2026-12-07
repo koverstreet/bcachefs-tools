@@ -1256,10 +1256,7 @@ pub struct AtomicError {
     code: AtomicU64,
 }
 
-// its writes are atomic, so its writer is itself
-impl crate::util::projections::Publish for AtomicError {
-    type Writer = Self;
-}
+crate::publish_itself!(AtomicError);
 
 impl AtomicError {
     pub const fn new() -> Self {

@@ -6,7 +6,8 @@ use core::fmt::Display;
 use core::ops::{Index, IndexMut};
 
 use crate::prt;
-use crate::util::{projections::Publish, Printbuf, ToText};
+use crate::locking::Publish;
+use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
 pub use cstruct_macros::ArrayEnum;
@@ -97,9 +98,13 @@ impl<E: ArrayEnum, T: Clone> Clone for EnumArray<E, T> {
 
 impl<E: ArrayEnum, T: Copy> Copy for EnumArray<E, T> where E::Array<T>: Copy {}
 
-// as [T; N]'s
-impl<E: ArrayEnum, T: Publish> Publish for EnumArray<E, T> {
-    type Writer = EnumArray<E, T::Writer>;
+// a transparent E::Array<T>, published as it is
+unsafe impl<E: ArrayEnum, T: Publish> Publish for EnumArray<E, T>
+where
+    E::Array<T>: Publish<Peek = E::Array<T::Peek>, Mut = E::Array<T::Mut>>,
+{
+    type Peek = EnumArray<E, T::Peek>;
+    type Mut = EnumArray<E, T::Mut>;
 }
 
 impl<E: ArrayEnum + ToText, T: Display> ToText for EnumArray<E, T> {

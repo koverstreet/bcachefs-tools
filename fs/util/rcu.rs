@@ -48,7 +48,8 @@ use crate::data_structures::dst_array::DstArray;
 use crate::os::workqueue::RawWork;
 use crate::util::alloc::{init_at, AllocError};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
-use crate::util::projections::{Publish, Volatile};
+use crate::locking::{Publish, Published};
+use crate::util::projections::Volatile;
 use crate::util::refcount::{ARef, AlwaysRefCounted};
 use crate::util::thin::ThinBox;
 use crate::util::vstructs::NonZeroWord;
@@ -329,8 +330,10 @@ impl<P: Deref + NonZeroWord> RcuPtr<P> {
     }
 }
 
-impl<P: Deref + NonZeroWord> Publish for RcuPtr<P> {
-    type Writer = RcuPtrWriter<P>;
+// read as itself, by RCU
+unsafe impl<P: Deref + NonZeroWord> Publish for RcuPtr<P> {
+    type Peek = Self;
+    type Mut = RcuPtrWriter<P>;
 }
 
 #[repr(transparent)]
@@ -434,7 +437,7 @@ pub type RcuArrayBox<T, H = ()> = ThinBox<RcuArrayBuf<T, H>>;
 /// FromBytes there.
 #[repr(transparent)]
 #[rustc_has_incoherent_inherent_impls]
-pub struct RcuArray<T: Sync, H: Sync = ()>(RcuPtr<RcuArrayBox<T, H>>);
+pub struct RcuArray<T: Sync, H: Sync = ()>(Published<RcuPtr<RcuArrayBox<T, H>>>);
 
 unsafe impl<T: Sync, H: Sync> Zeroable for RcuArray<T, H> {}
 
@@ -478,8 +481,10 @@ impl<T: Sync, H: Sync> RcuArray<T, H> {
     }
 }
 
-impl<T: Sync, H: Sync> Publish for RcuArray<T, H> {
-    type Writer = RcuArrayWriter<T, H>;
+// as RcuPtr's
+unsafe impl<T: Sync, H: Sync> Publish for RcuArray<T, H> {
+    type Peek = Self;
+    type Mut = RcuArrayWriter<T, H>;
 }
 
 /// Readers' methods, read() and with(), in a read-side section: nothing it's

@@ -124,11 +124,10 @@ use crate::types::CacheAligned;
 use crate::util::alloc::{Box, Global};
 use crate::util::futex::EventCount;
 use crate::util::place::{Contained, Placed, PlacedDrop};
-use crate::util::projections::Volatile;
 use crate::util::sleep::Sleep;
 use crate::util::vstructs::Head;
 use crate::util::{HumanReadable, Printbuf, ToText};
-use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 
 /*
@@ -220,27 +219,25 @@ pub type BtreeCacheGuard<'a> =
 /// bc->lock's place, for what it covers to name.
 pub type BtreeCacheLockAt = crate::at!(FsBtreeCache.lock);
 
-crate::published! {
-    /// A live list's nodes, clean and dirty: changed with its list, read
-    /// without bc->lock - the shrinker's count, the write throttle.
-    #[derive(MaybeZeroable)]
-    pub struct BtreeCacheLiveNr {
-        pub nr_clean: Volatile<usize>,
-        pub nr_dirty: Volatile<usize>,
-    }
+/// A live list's nodes, clean and dirty: changed with its list, read
+/// without bc->lock - the shrinker's count, the write throttle.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct BtreeCacheLiveNr {
+    pub nr_clean: usize,
+    pub nr_dirty: usize,
 }
 
-crate::published! {
-    #[derive(MaybeZeroable)]
-    pub struct BtreeCacheLive {
-        pub live_nr: [BtreeCacheLiveNr; 2],
-        /* read by the shrinker's count and the allocator, without bc->lock */
-        pub nr_freeable: Volatile<usize>,
-        pub nr_reserve: Volatile<usize>,
-    }
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct BtreeCacheLive {
+    pub live_nr: [BtreeCacheLiveNr; 2],
+    /* read by the shrinker's count and the allocator, without bc->lock */
+    pub nr_freeable: usize,
+    pub nr_reserve: usize,
 }
 
-impl BtreeCacheLive {
+impl BtreeCacheLivePeek {
     pub fn nr_live(&self) -> usize {
         self.live_nr.iter().map(|l| l.nr_clean.get() + l.nr_dirty.get()).sum()
     }

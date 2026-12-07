@@ -89,7 +89,6 @@ use crate::data_structures::cuckoo::fixed::{key_of, key_slots, settle, Core, Not
 use crate::os::kernel::random_u64;
 use crate::prt;
 use crate::util::alloc::AllocError;
-use crate::util::projections::Publish;
 use crate::util::rcu::{read_lock, RcuArray, RcuArrayBox, RcuArrayBuf, RcuArrayHead,
     RcuArrayWriter, ReadGuard};
 use crate::util::thin::{ThinBox, ThinRef};

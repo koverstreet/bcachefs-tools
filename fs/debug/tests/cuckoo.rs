@@ -64,7 +64,6 @@ use crate::prt;
 use crate::util::alloc::Vec;
 use crate::util::hash::GoldenRatio;
 use crate::util::par::{self, Backend};
-use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
 use crate::util::siphash::SipHash13Key;
 use crate::util::task::TASKS;
@@ -271,7 +270,7 @@ struct Failure {
 }
 
 /// The first failure, and how many: nonzero stops every thread.
-type Failures = Locked<SpinLockIrq, Option<Failure>, Volatile<u64>>;
+type Failures = Locked<SpinLockIrq, Option<Failure>, u64>;
 
 fn fail(fails: &Failures, what: &'static str, key: u64, seq: u64, want: u64, got: u64) {
     let mut g = fails.lock();

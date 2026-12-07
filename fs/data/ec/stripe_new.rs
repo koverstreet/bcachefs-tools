@@ -110,14 +110,14 @@ use crate::util::refcount::{RefGuard, RefSlot, Refcount};
 use crate::os::kernel::local_clock;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, TaskBox, TaskRef, TaskSlot};
-use crate::util::projections::Volatile;
 use crate::util::{HumanReadable, Nsecs, Printbuf};
-use crate::{new_lock, published, prt};
+use crate::{new_lock, prt};
 use crate::data_structures::array_vec::ArrayVec;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
+use cstruct_macros::Publish;
 
 #[pin_data(PinnedDrop)]
 pub struct StripeNew {
@@ -144,16 +144,15 @@ pub struct StripeNew {
     internal:             Locked<Mutex, Internal, BlockDevs>,
 }
 
-published! {
-    /// For stopping a device, under the allocator's spinlocks. Never cleared:
-    /// a stale bit only makes a stop drop a bucket it needn't have.
-    #[derive(::pin_init::Zeroable)]
-    pub(crate) struct BlockDevs {
-        pub(crate) block_devs: Volatile<DevsMask>,
-    }
+/// For stopping a device, under the allocator's spinlocks. Never cleared:
+/// a stale bit only makes a stop drop a bucket it needn't have.
+#[repr(C)]
+#[derive(::pin_init::Zeroable, Publish)]
+pub(crate) struct BlockDevs {
+    pub(crate) block_devs: DevsMask,
 }
 
-impl BlockDevsWriter {
+impl BlockDevsMut {
     pub(crate) fn add(&self, dev: u32) {
         let mut devs = self.block_devs.get();
         devs.set(dev as usize);

@@ -22,11 +22,10 @@
 //!   calling them: callers need no import - fs.sb.version.get() - and the
 //!   traits are for what's generic over places, FakePlaceRef first.
 //!
-//! - Publishing: Publish and published!(), projection faked by a mirror, for
-//!   what a Locked publishes (locking/): a struct and its Writer,
-//!   laid out the same, so the guard's published() is the &P::Writer of its
-//!   own P, and field syntax reaches each leaf as its writer has it. The
-//!   mirror goes; the lock stays.
+//! - Publishing: Publish and Published, what a Locked publishes
+//!   (locking/) as itself, plain values - projection faked by two mirrors laid
+//!   out as it is, Peek for anyone and Mut for its lock's holder, so field
+//!   syntax reaches each leaf as each has it. The mirrors go; the lock stays.
 //!
 //! - Volatile words: Volatile, a word read by anyone and written one writer
 //!   at a time - not an atomic, whose writers race each other - and
@@ -62,9 +61,8 @@ use core::mem::{transmute_copy, ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering,
     Ordering::Relaxed};
-use crate::locking::{ExclusiveGuard, RawLock};
+use crate::locking::{ExclusiveGuard, Publish, RawLock};
 use crate::os::kernel::SetOnce;
-use crate::types::CacheAligned;
 use crate::util::vstructs::{Native, NoUninit, NonZeroWord, Plain};
 use pin_init::Zeroable;
 
@@ -131,104 +129,6 @@ impl<P: FakePlaceWrite> Drop for FakePlaceRef<'_, P> {
             self.place.set(self.v);
         }
     }
-}
-
-// ── Publishing ───────────────────────────────────────────────────────────
-
-/// What a Locked publishes: read through &Self by anyone, held or not
-/// - and written through &Self::Writer, which only its lock's guard hands
-/// out: the same bytes, its leaves able to write. A struct of them is
-/// published!(); its leaves are Volatile words and RcuArrays.
-///
-/// Writer is laid out as Self: a &Self is a valid &Writer. What Writer
-/// writes, &Self's readers may read meanwhile: each leaf's writes are atomic,
-/// or published as RCU publishes.
-pub trait Publish {
-    type Writer;
-
-    /// Self as its writer has it: what the lock's guard hands out, for what
-    /// holds the lock another way - a Locked's or LockedBy's own, or a lock
-    /// of its owner's.
-    ///
-    /// # Safety
-    /// The lock that publishes it is held, for as long as the reference lives.
-    unsafe fn writer(&self) -> &Self::Writer
-    where
-        Self: Sized,
-    {
-        // Writer is laid out as Self
-        unsafe { &*core::ptr::from_ref(self).cast::<Self::Writer>() }
-    }
-}
-
-// nothing to write
-impl Publish for () {
-    type Writer = ();
-}
-
-// element for element, each T's
-impl<T: Publish, const N: usize> Publish for [T; N] {
-    type Writer = [T::Writer; N];
-}
-
-// its writes are atomic, so its writer is itself
-impl Publish for core::sync::atomic::AtomicU64 {
-    type Writer = Self;
-}
-
-// as AtomicU64's
-impl Publish for core::sync::atomic::AtomicI64 {
-    type Writer = Self;
-}
-
-// as AtomicU64's
-impl<T> Publish for core::sync::atomic::AtomicPtr<T> {
-    type Writer = Self;
-}
-
-// no bytes
-impl Publish for CacheAligned {
-    type Writer = Self;
-}
-
-/// A struct a Locked publishes, and its writer: the struct as declared,
-/// #[repr(C)], and NameWriter - each field as its writer has it, the Publish
-/// Writer of its type - which the lock's guard hands out. Fields are Publish
-/// types: Volatile words, RcuArrays, arrays of them, other published!()
-/// structs.
-#[macro_export]
-macro_rules! published {
-    (
-        $(#[$m:meta])*
-        $vis:vis struct $name:ident {
-            $($(#[$fm:meta])* $fvis:vis $field:ident: $ty:ty),* $(,)?
-        }
-    ) => { ::paste::paste! {
-        $(#[$m])*
-        #[repr(C)]
-        $vis struct $name {
-            $($(#[$fm])* $fvis $field: $ty),*
-        }
-
-        #[doc = ::core::concat!(::core::stringify!($name), ", as its lock's holder has it.")]
-        #[repr(C)]
-        $vis struct [<$name Writer>] {
-            $($fvis $field: <$ty as $crate::util::projections::Publish>::Writer),*
-        }
-
-        // field for field, each its type's Writer - laid out as it is
-        // (Publish), and checked
-        impl $crate::util::projections::Publish for $name {
-            type Writer = [<$name Writer>];
-        }
-
-        const _: () = {
-            assert!(::core::mem::size_of::<$name>() == ::core::mem::size_of::<[<$name Writer>]>());
-            assert!(::core::mem::align_of::<$name>() == ::core::mem::align_of::<[<$name Writer>]>());
-            $(assert!(::core::mem::offset_of!($name, $field) ==
-                      ::core::mem::offset_of!([<$name Writer>], $field));)*
-        };
-    } };
 }
 
 // ── Volatile words ───────────────────────────────────────────────────────
@@ -452,11 +352,6 @@ impl<T: Default> Default for Volatile<T> {
 unsafe impl<T: Plain> Plain for Volatile<T> {}
 unsafe impl<T: NoUninit> NoUninit for Volatile<T> {}
 
-// VolatileWriter is a Volatile; its stores are atomic
-impl<T> Publish for Volatile<T> {
-    type Writer = VolatileWriter<T>;
-}
-
 /// A Volatile, as its writer has it: the other writers excluded, so a
 /// read-modify-write through place() is whole.
 #[repr(transparent)]
@@ -549,9 +444,9 @@ impl<T> PublishedOnceWriter<T> {
 // SAFETY: SetOnce's zeroes are its unset state
 unsafe impl<T> Zeroable for PublishedOnce<T> {}
 
-// the same SetOnce, whose set is atomic
-impl<T> Publish for PublishedOnce<T> {
-    type Writer = PublishedOnceWriter<T>;
+unsafe impl<T> Publish for PublishedOnce<T> {
+    type Peek = Self;
+    type Mut = PublishedOnceWriter<T>;
 }
 
 /// A Volatile, as anyone but its writer has it: read only.

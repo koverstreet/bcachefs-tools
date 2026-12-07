@@ -35,7 +35,7 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::alloc::buckets::{FsPlaceable, FsUsageBase, FsUsageShort, RESERVE_FACTOR,
     ReservationFlags};
-use crate::alloc::dev_select::{Placement, PlacementWriter};
+use crate::alloc::dev_select::{Placement, PlacementMut};
 use crate::alloc::foreground::{OpenBucketSlot, Watermark};
 use crate::btree::iter::TransAttempt;
 use crate::util::errno::Errno;
@@ -745,7 +745,7 @@ impl Fs {
     /// others, and not linearly, so they only stay honest recomputed
     /// together. The free space, and how much the caches may hand out before
     /// the placement could change.
-    fn reservation_recompute(&self, placement: &PlacementWriter) -> (FreeSpace, u64) {
+    fn reservation_recompute(&self, placement: &PlacementMut) -> (FreeSpace, u64) {
         // A zero racing a CPU's take from its own cache can be lost: what
         // that cache held is handed out twice, as it was with C's
         for caches in percpu_field!(self.capacity.pcpu.get(), sectors_available).each_cpu() {

@@ -10,7 +10,7 @@ use crate::typeinfo::{Shape, StructInfo, TypeInfo};
 use crate::util::alloc::init_at;
 use crate::util::place::{name, Contained, Field, FieldOf, Here, Path, PathField, Place, Placed,
     RefValue, Wrapper};
-use crate::util::projections::Publish;
+use super::publish::{Publish, Published};
 use crate::util::refcount::AtomicRef;
 use crate::util::sharing::{self, Sharing};
 use crate::data_structures::{array_vec::LenUint, dst_array::DstArray};
@@ -121,7 +121,7 @@ pub trait RawSixLock: RawReadLock {
 #[repr(C)]
 #[rustc_has_incoherent_inherent_impls]
 pub struct Locked<R: RawLockBase, G: ?Sized = (), P = ()> {
-    published: P,
+    published: Published<P>,
     raw:       R,
     // pinned - a kernel lock mustn't move - in a PhantomData: a bare
     // PhantomPinned isn't FFI-safe in a repr(C) struct, and C's hold these
@@ -139,13 +139,14 @@ unsafe impl<R: RawLockBase, G, P> Wrapper for Locked<R, G, P> {
 unsafe impl<R: RawLockBase + Send, G: ?Sized + Send, P: Send> Send for Locked<R, G, P> {}
 unsafe impl<R: RawLockBase + Sync, G: ?Sized + Send, P: Sync> Sync for Locked<R, G, P> {}
 
-// what's published, by path: a field of it is had through field!(published.x)
-unsafe impl<R: RawLockBase, G: ?Sized, P> Field<{ name("published") }> for Locked<R, G, P> {
-    type Type = P;
+// what's published, by path, as anyone reads it: a field of it is had through
+// field!(published.x)
+unsafe impl<R: RawLockBase, G: ?Sized, P: Publish> Field<{ name("published") }> for Locked<R, G, P> {
+    type Type = P::Peek;
     const OFFSET: usize = offset_of!(Self, published);
 }
 
-impl<R: RawLockBase, G: ?Sized, P> PathField<{ name("published") }> for Locked<R, G, P> {}
+impl<R: RawLockBase, G: ?Sized, P: Publish> PathField<{ name("published") }> for Locked<R, G, P> {}
 
 impl<R: RawLockBase, G: ?Sized, P> Locked<R, G, P> {
     /// new_lock!()'s, which has a static lockdep key per call site.
@@ -160,7 +161,7 @@ impl<R: RawLockBase, G: ?Sized, P> Locked<R, G, P> {
             ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
                 R::init(&raw mut (*slot).raw, name, key)?;
                 (&raw mut (*slot).protected).write(UnsafeCell::new(g));
-                (&raw mut (*slot).published).write(p);
+                (&raw mut (*slot).published).write(Published::new(p));
                 Ok(())
             })
         }
@@ -179,7 +180,7 @@ impl<R: RawLockBase, G: ?Sized, P> Locked<R, G, P> {
             ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
                 let Ok(()) = R::init(&raw mut (*slot).raw, name, key);
                 init_at(g, UnsafeCell::raw_get(&raw const (*slot).protected))?;
-                (&raw mut (*slot).published).write(p);
+                (&raw mut (*slot).published).write(Published::new(p));
                 Ok(())
             })
         }
@@ -198,7 +199,7 @@ impl<R: RawLockBase, G: ?Sized, P> Locked<R, G, P> {
         Self {
             raw:       unsafe { core::mem::zeroed() },
             protected: UnsafeCell::new(g),
-            published: p,
+            published: Published::new(p),
             _pin:      PhantomData,
         }
     }
@@ -261,10 +262,10 @@ impl<R: RawLock, G: ?Sized, P> Locked<R, G, P> {
     }
 }
 
-impl<R: RawLockBase, G: ?Sized, P> Deref for Locked<R, G, P> {
-    type Target = P;
+impl<R: RawLockBase, G: ?Sized, P: Publish> Deref for Locked<R, G, P> {
+    type Target = P::Peek;
 
-    fn deref(&self) -> &P {
+    fn deref(&self) -> &P::Peek {
         &self.published
     }
 }
@@ -324,7 +325,7 @@ pub unsafe trait AsLocked {
     type P;
     fn raw(&self) -> &Self::R;
     fn protected(&self) -> &UnsafeCell<Self::G>;
-    fn published(&self) -> &Self::P;
+    fn published(&self) -> &Published<Self::P>;
 }
 
 // G is reached only through its guards, and get_mut()
@@ -338,7 +339,7 @@ unsafe impl<R: RawLockBase, G: ?Sized, P> AsLocked for Locked<R, G, P> {
     fn protected(&self) -> &UnsafeCell<G> {
         &self.protected
     }
-    fn published(&self) -> &P {
+    fn published(&self) -> &Published<P> {
         &self.published
     }
 }
@@ -517,7 +518,7 @@ impl<L: AsLocked + ?Sized, U: Unlock<L::R> + Excludes, A> Held<'_, L, U, A> {
     /// Borrows the guard mutably, so writers had through it are one at a time:
     /// a FakePlaceRef held across another's store is caught, as far as it can
     /// be.
-    pub fn published(&mut self) -> &<L::P as Publish>::Writer
+    pub fn published(&mut self) -> &<L::P as Publish>::Mut
     where
         L::P: Publish,
     {
@@ -525,7 +526,7 @@ impl<L: AsLocked + ?Sized, U: Unlock<L::R> + Excludes, A> Held<'_, L, U, A> {
     }
 
     /// The guard's G and published() at once: borrowing it once for both.
-    pub fn parts(&mut self) -> (&mut L::G, &<L::P as Publish>::Writer)
+    pub fn parts(&mut self) -> (&mut L::G, &<L::P as Publish>::Mut)
     where
         L::P: Publish,
     {
@@ -586,7 +587,7 @@ pub trait Guard {
 
     fn root(&self) -> &Self::Root;
 
-    fn writer<'g, F>(&'g self) -> &'g <<F::To as AsLockedBy>::P as Publish>::Writer
+    fn writer<'g, F>(&'g self) -> &'g <<F::To as AsLockedBy>::P as Publish>::Mut
     where
         F: Path<Self::Root>,
         F::To: AsLockedBy<L = Self::Name, G: 'g, P: Publish + 'g> + 'g,
@@ -622,7 +623,7 @@ pub trait Guard {
         unsafe { inner.protected_mut() }
     }
 
-    fn writer_of<'g, C>(&'g self, c: &'g C) -> &'g <C::P as Publish>::Writer
+    fn writer_of<'g, C>(&'g self, c: &'g C) -> &'g <C::P as Publish>::Mut
     where
         C: AsLockedBy<L = Self::Name, P: Publish>,
     {
@@ -828,7 +829,7 @@ where
 /// with none. Shared's Sync is its LockCell's.
 pub struct LockedBy<G, P = (), L = (), S: Sharing = sharing::Shared> {
     protected: S::Cell<G>,
-    published: P,
+    published: Published<P>,
     _lock:     PhantomData<fn() -> L>,
 }
 
@@ -839,7 +840,7 @@ where
 
 impl<G, P, L, S: Sharing> LockedBy<G, P, L, S> {
     pub fn new(protected: G, published: P) -> Self {
-        LockedBy { protected: S::cell(protected), published, _lock: PhantomData }
+        LockedBy { protected: S::cell(protected), published: Published::new(published), _lock: PhantomData }
     }
 
     /// G, had through the only reference to its owner.
@@ -847,8 +848,12 @@ impl<G, P, L, S: Sharing> LockedBy<G, P, L, S> {
         S::cell_get_mut(&mut self.protected)
     }
 
-    pub fn split_mut(&mut self) -> (&mut G, &mut P) {
-        (S::cell_get_mut(&mut self.protected), &mut self.published)
+    /// @P as its writer has it, through the only reference to it.
+    pub fn published_writer_mut(&mut self) -> &P::Mut
+    where
+        P: Publish,
+    {
+        unsafe { self.published.writer() }
     }
 }
 
@@ -888,27 +893,22 @@ impl<G, P: Publish, L> LockedBy<G, P, L> {
     ///
     /// # Safety
     /// The lock that publishes it is held, for as long as the reference lives.
-    pub unsafe fn published_writer(&self) -> &P::Writer {
+    pub unsafe fn published_writer(&self) -> &P::Mut {
         unsafe { self.published.writer() }
-    }
-
-    /// @P as its writer has it, through the only reference to it.
-    pub fn published_writer_mut(&mut self) -> &P::Writer {
-        unsafe { self.published_writer() }
     }
 
     /// @P as its writer has it, by @g: a &mut of the G it protects, which only
     /// whoever holds the lock alone has.
-    pub fn writer_by(&self, g: &mut G) -> &P::Writer {
+    pub fn writer_by(&self, g: &mut G) -> &P::Mut {
         assert!(core::ptr::eq(g, self.data_ptr()), "a LockedBy's writer by another's data");
         unsafe { self.published_writer() }
     }
 }
 
-impl<G, P, L, S: Sharing> Deref for LockedBy<G, P, L, S> {
-    type Target = P;
+impl<G, P: Publish, L, S: Sharing> Deref for LockedBy<G, P, L, S> {
+    type Target = P::Peek;
 
-    fn deref(&self) -> &P {
+    fn deref(&self) -> &P::Peek {
         &self.published
     }
 }

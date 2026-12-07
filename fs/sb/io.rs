@@ -174,7 +174,7 @@ use crate::util::errno::Errno;
 use crate::util::gather::{Gather, Scope};
 use crate::util::log::Log;
 use crate::util::names::{self, Names};
-use crate::util::projections::{PublishedOnce, Volatile, VolatileValue, VolatileWriter};
+use crate::util::projections::{PublishedOnce, VolatilePeek, VolatileValue, VolatileWriter};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::refcount::{RefGuard, Refcount};
 use crate::util::sleep::Sleep;
@@ -184,9 +184,8 @@ use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes
     read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
     VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
-use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, prt,
-    published};
-use cstruct_macros::{stable_enum, MaybeZeroable, TypeInfo};
+use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, prt};
+use cstruct_macros::{stable_enum, MaybeZeroable, Publish, TypeInfo};
 use pin_init::{init, stack_pin_init, zeroed, Init, Zeroable};
 
 /*
@@ -203,40 +202,40 @@ pub enum SbWriteFlags {
  * Updated by sb_update(): what's read of the superblock without sb_lock,
  * a field at a time - written only under it. sb_lock publishes it.
  */
-published! {
-#[derive(MaybeZeroable, TypeInfo)]
+#[repr(C)]
+#[derive(MaybeZeroable, Publish, TypeInfo)]
 pub struct SbCpu {
-    pub uuid: [Volatile<u8>; 16],
-    pub user_uuid: [Volatile<u8>; 16],
+    pub uuid: [u8; 16],
+    pub user_uuid: [u8; 16],
 
-    pub version: Volatile<MetadataVersion>,
-    pub version_incompat: Volatile<MetadataVersion>,
-    pub version_incompat_allowed: Volatile<MetadataVersion>,
-    pub version_min: Volatile<MetadataVersion>,
-    pub version_upgrade_complete: Volatile<MetadataVersion>,
+    pub version: MetadataVersion,
+    pub version_incompat: MetadataVersion,
+    pub version_incompat_allowed: MetadataVersion,
+    pub version_min: MetadataVersion,
+    pub version_upgrade_complete: MetadataVersion,
 
-    pub nr_devices: Volatile<u8>,
-    pub clean: Volatile<u8>,
+    pub nr_devices: u8,
+    pub clean: u8,
     /* true if we've ever had more than one device */
-    pub multi_device: Volatile<bool>,
-    pub dirents_sanitized: Volatile<bool>,
+    pub multi_device: bool,
+    pub dirents_sanitized: bool,
 
-    pub encryption_type: Volatile<u8>,
+    pub encryption_type: u8,
 
-    pub extent_type_u64s: [Volatile<u8>; 31],
-    pub extent_types_known: Volatile<u8>,
-    pub extent_bp_shift: Volatile<u8>,
+    pub extent_type_u64s: [u8; 31],
+    pub extent_types_known: u8,
+    pub extent_bp_shift: u8,
 
-    pub time_base_lo: Volatile<u64>,
-    pub time_base_hi: Volatile<u32>,
-    pub time_units_per_sec: Volatile<u32>,
-    pub nsec_per_time_unit: Volatile<u32>,
-    pub features: Volatile<SbFeatures>,
-    pub compat: Volatile<SbCompats>,
-    pub recovery_passes_required: Volatile<u64>,
-    pub errors_silent: [Volatile<usize>; bits_to_longs(SbErrorId::NR as usize)],
-    pub btrees_lost_data: Volatile<u64>,
-    pub btrees_clean: Volatile<u64>,
+    pub time_base_lo: u64,
+    pub time_base_hi: u32,
+    pub time_units_per_sec: u32,
+    pub nsec_per_time_unit: u32,
+    pub features: SbFeatures,
+    pub compat: SbCompats,
+    pub recovery_passes_required: u64,
+    pub errors_silent: [usize; bits_to_longs(SbErrorId::NR as usize)],
+    pub btrees_lost_data: u64,
+    pub btrees_clean: u64,
 
     /*
      * The filesystem's key: the superblock's, decrypted at mount - or made
@@ -244,7 +243,6 @@ pub struct SbCpu {
      * by every encrypted IO, without it.
      */
     pub encryption_key: PublishedOnce<Key>,
-}
 }
 
 /// A superblock section's type: an arm of tagged_union! AnySbField, which
@@ -1441,7 +1439,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Hold
 
     let bdev = core::ptr::from_ref(file.bdev()).cast_mut();
     io.s_bdev_file = Some(file);
-    sb.dev().bdev.set(bdev);
+    sb.dev_mut().bdev.set(bdev);
 
     // what's read goes into the superblock's room only once it's validated
     let io = sb.io_mut();
@@ -2688,8 +2686,8 @@ pub fn sb_field_u64s<F: SbSection<Arm: Unsized> + ?Sized>(nr: usize) -> u32 {
 // ── The filesystem's copies ──────────────────────────────────────────────
 
 /// c->sb's words of @a, as they are.
-fn get_all<T: Copy + VolatileValue, const N: usize>(a: &[Volatile<T>; N]) -> [T; N] {
-    a.each_ref().map(Volatile::get)
+fn get_all<T: Copy + VolatileValue, const N: usize>(a: &[VolatilePeek<T>; N]) -> [T; N] {
+    a.each_ref().map(VolatilePeek::get)
 }
 
 /// c->sb's words of @a set to @v: @a as sb_lock's holder has it.
@@ -2700,7 +2698,7 @@ pub(crate) fn set_all<T: Copy + VolatileValue, const N: usize>(a: &[VolatileWrit
 }
 
 /// c->sb: what's read of the superblock without sb_lock.
-impl SbCpu {
+impl SbCpuPeek {
     pub fn uuid(&self) -> __uuid_t {
         __uuid_t { b: get_all(&self.uuid) }
     }

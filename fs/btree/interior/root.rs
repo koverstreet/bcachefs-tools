@@ -18,10 +18,9 @@ use crate::fs::Fs;
 use crate::locking::{ExclusiveGuard, Mutex};
 use crate::prt;
 use crate::util::alloc::Vec;
-use crate::util::projections::Volatile;
 use crate::util::vstructs::Validated;
 use crate::util::{Printbuf, ToText};
-use cstruct_macros::{Init, MaybeZeroable};
+use cstruct_macros::{Init, MaybeZeroable, Publish};
 use pin_init::pin_data;
 
 /* On disk root - see async splits: */
@@ -86,21 +85,20 @@ impl BtreeRootsGuard<'_> {
 /* A packed root's level, in its node pointer's low bits */
 pub const BTREE_ROOT_LEVEL_BITS: u32 = 3;
 
-crate::published! {
-    /// The roots as they're read without root_lock, by btree id: the root
-    /// node, packed with its level - so btree_path_lock_root() reads both in
-    /// one load, without a miss into the node - and the error reading it
-    /// left; and how many btrees there are past the known ones. Fixed at
-    /// BTREE_ID_NR_MAX, so nothing here moves when roots_extra grows.
-    #[derive(MaybeZeroable)]
-    pub struct BtreeRootsLive {
-        pub roots_b: [Volatile<usize>; BTREE_ID_NR_MAX as usize],
-        pub roots_error: [AtomicError; BTREE_ID_NR_MAX as usize],
-        pub roots_nr_extra: Volatile<u32>,
-    }
+/// The roots as they're read without root_lock, by btree id: the root
+/// node, packed with its level - so btree_path_lock_root() reads both in
+/// one load, without a miss into the node - and the error reading it
+/// left; and how many btrees there are past the known ones. Fixed at
+/// BTREE_ID_NR_MAX, so nothing here moves when roots_extra grows.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct BtreeRootsLive {
+    pub roots_b: [usize; BTREE_ID_NR_MAX as usize],
+    pub roots_error: [AtomicError; BTREE_ID_NR_MAX as usize],
+    pub roots_nr_extra: u32,
 }
 
-impl BtreeRootsLive {
+impl BtreeRootsLivePeek {
     /// Btree @id's root node.
     pub fn node(&self, id: u32) -> Option<&BtreeNode> {
         let b = self.roots_b.get(id as usize)?.get() & !((1 << BTREE_ROOT_LEVEL_BITS) - 1);

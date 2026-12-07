@@ -35,11 +35,10 @@ use crate::sb::io::{SbFieldOps, SbResize, SbWrite};
 use crate::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::{self, SubvolInum}};
 use crate::types::{Le32, Le64};
 use crate::util::place::Contained;
-use crate::util::projections::Volatile;
 use crate::util::vstructs::{Head, Unvalidated, Validated};
 use crate::util::{names, DateTime, Nsecs, Printbuf};
-use crate::{here, message, new_lock, prt, published};
-use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, TypeInfo};
+use crate::{here, message, new_lock, prt};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 
 #[stable_enum(flags)]
@@ -99,20 +98,19 @@ pub struct RecoveryRunner {
 }
 // rewound_from and rewound_to zeroed are pass 0, recovery_pass_empty: none
 
-published! {
-    /// What the runner publishes: read without its lock - by C, by the
-    /// allocator, a word at a time - and written by the runner under it.
-    #[derive(MaybeZeroable)]
-    pub struct RecoveryWords {
-        /* counterpart to c->sb.recovery_passes_required */
-        pub scheduled_passes_ephemeral: Volatile<u64>,
-        pub current_passes: Volatile<u64>,
-        pub current_pass: Volatile<RecoveryPass>,
-        /* never rewinds version of curr_pass */
-        pub pass_done: Volatile<RecoveryPass>,
-        /* bitmask of recovery passes that we actually ran */
-        pub passes_complete: Volatile<u64>,
-    }
+/// What the runner publishes: read without its lock - by C, by the
+/// allocator, a word at a time - and written by the runner under it.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct RecoveryWords {
+    /* counterpart to c->sb.recovery_passes_required */
+    pub scheduled_passes_ephemeral: u64,
+    pub current_passes: u64,
+    pub current_pass: RecoveryPass,
+    /* never rewinds version of curr_pass */
+    pub pass_done: RecoveryPass,
+    /* bitmask of recovery passes that we actually ran */
+    pub passes_complete: u64,
 }
 
 #[placed(Fs.recovery)]

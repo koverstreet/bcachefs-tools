@@ -23,7 +23,7 @@ use crate::init::dev::{DevsList, DevsMask};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ec::open::OpenStripe;
 use crate::data::ec::stripe::StripeKey;
-use crate::data::ec::stripe_new::{BlockDevsWriter, Internal, InternalGuard, Slot, StripeBlock};
+use crate::data::ec::stripe_new::{BlockDevsMut, Internal, InternalGuard, Slot, StripeBlock};
 use crate::data::ec::stripe_new_reuse::{should_reuse_stripe, try_stripe_reuse};
 use crate::data::ec::trigger::ec_stripe_mem_alloc;
 use crate::errcode::{Errcode, BchError};
@@ -49,7 +49,7 @@ fn blocks_centroid(fs: &Fs, v: &Stripe<Validated>, blocks: &[Slot]) -> u64 {
 /// One at a time: the centroid moves as they're placed.
 #[allow(clippy::too_many_arguments)]
 fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripe: &mut DevStripeState,
-                v: &mut Stripe<Validated>, blocks: &mut [Slot], block_devs: &BlockDevsWriter,
+                v: &mut Stripe<Validated>, blocks: &mut [Slot], block_devs: &BlockDevsMut,
                 data_type: DataType, slots: core::ops::Range<usize>, have: &mut usize)
     -> Result<(), BchError>
 {

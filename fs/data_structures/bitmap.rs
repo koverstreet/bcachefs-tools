@@ -28,7 +28,8 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::prt;
 use crate::types::Le64;
-use crate::util::projections::{Publish, TearSafe};
+use crate::locking::Publish;
+use crate::util::projections::TearSafe;
 use crate::util::vstructs::Plain;
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
@@ -337,9 +338,9 @@ impl<const W: usize> AtomicBitArray<W> {
     }
 }
 
-// its writes are atomic, so its writer is itself
-impl<const W: usize> Publish for AtomicBitArray<W> {
-    type Writer = Self;
+unsafe impl<const W: usize> Publish for AtomicBitArray<W> {
+    type Peek = Self;
+    type Mut = Self;
 }
 
 impl<const W: usize> Default for AtomicBitArray<W> {
