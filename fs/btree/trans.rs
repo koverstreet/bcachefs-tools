@@ -53,7 +53,7 @@ use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::os::time::{Coarse, Duration, Instant, Local};
 use crate::types::bits_to_longs;
-use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, Allocator, Box, Global, Vec};
+use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, AllocGfp, Allocator, Box, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_thread_backtrace};
@@ -1225,7 +1225,7 @@ impl BtreeTrans<'_> {
         if self.kmalloc_trace_begin_time.replace(begin) != begin {
             trace.clear();
         }
-        let _ = trace.push_gfp(e, flags::NOWAIT | flags::NOWARN);
+        let _ = trace.push_in(e, Global.with_flags(flags::NOWAIT | flags::NOWARN));
         self.trans_kmalloc_trace.set(trace);
     }
 

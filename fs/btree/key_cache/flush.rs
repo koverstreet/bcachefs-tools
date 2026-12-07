@@ -16,7 +16,7 @@ use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
 use crate::journal::pins::{JournalPinType::JOURNAL_PIN_TYPE_key_cache, PinHolder};
 use crate::locking::six::SixLockType::SIX_LOCK_intent;
-use crate::util::alloc::{flags, Vec};
+use crate::util::alloc::{flags, AllocGfp, Global, Vec};
 use crate::{fs_fatal_error, prt};
 
 /*
@@ -267,7 +267,7 @@ impl Fs {
                     continue;
                 }
 
-                if keys.push_gfp(ck.key.get(), flags::NOWAIT | flags::NOWARN).is_err() {
+                if keys.push_in(ck.key.get(), Global.with_flags(flags::NOWAIT | flags::NOWARN)).is_err() {
                     full = true;
                     break;
                 }

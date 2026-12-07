@@ -16,7 +16,7 @@
 
 use core::marker::PhantomData;
 use crate::data_structures::dst_room::DstRoomIn;
-use crate::util::alloc::{flags, AllocError, Vec};
+use crate::util::alloc::{flags, AllocError, AllocGfp, Global, Vec};
 use crate::util::projections::View;
 use crate::util::vstructs::{cast_plain_mut, plain_bytes, DstHead, Plain, SelfSized, VStruct};
 
@@ -196,7 +196,8 @@ impl<T: ?Sized + VStruct> StridedBuf<T> {
     pub fn restrided(&self, stride: usize, extra: usize) -> Self {
         assert!(stride >= self.stride);
         let mut bytes = Vec::new();
-        bytes.reserve_gfp((self.len() + extra) * stride, flags::NOFAIL).expect("a strided buffer past isize::MAX bytes");
+        bytes.reserve_in((self.len() + extra) * stride, Global.with_flags(flags::NOFAIL))
+            .expect("a strided buffer past isize::MAX bytes");
         for i in 0..self.len() {
             let s = self.slot_bytes(i);
             bytes.extend_zeroed_within_capacity(stride).expect("room just reserved")[..s.len()].copy_from_slice(s);

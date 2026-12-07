@@ -35,7 +35,7 @@ use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::kthread::Daemon;
 use crate::os::percpu::{CpuGuard, PerCpu};
-use crate::util::alloc::{flags, Vec};
+use crate::util::alloc::{flags, AllocGfp, Global, Vec};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, DynDone, Select, WaitSync};
 use crate::util::errno::Errno;
@@ -144,7 +144,7 @@ impl IoClock {
     /// buffer - empty - freed once the lock's dropped.
     fn grow(&self, cap: usize) {
         let mut new = Vec::new();
-        new.reserve_gfp((cap * 2).max(4), flags::NOFAIL).expect("io clock timers past isize::MAX bytes");
+        new.reserve_in((cap * 2).max(4), Global.with_flags(flags::NOFAIL)).expect("io clock timers past isize::MAX bytes");
         let mut timers = self.timers.lock();
         if timers.capacity() == cap {
             for t in timers.drain(..) {

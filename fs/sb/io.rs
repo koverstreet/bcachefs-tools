@@ -224,7 +224,7 @@ use crate::sb::errors_format::{SbErrorIds, SbFieldErrorsV2};
 use crate::sb::members::{self, DevReadRefKind, SbMembersMut};
 use crate::sb::members_format::{MEMBERS_MAX, MemberErrorType, SbFieldMembersV2};
 use crate::types::{Le32, Le64};
-use crate::util::alloc::{arc_new, AllocError, Arc, Flags, Vec};
+use crate::util::alloc::{arc_new, flags, AllocError, AllocGfp, Arc, Flags, Global, Vec};
 use crate::util::errno::Errno;
 use crate::util::gather::{Gather, Scope};
 use crate::util::log::Log;
@@ -2218,7 +2218,7 @@ fn write_prepare(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<(
 fn dev_sbs<'a>(fs: &Fs, sb: &'a mut SbLockGuard<'_>, cas: &'a WriteDevs) -> Result<Vec<DevSbMut<'a>>, BchError> {
     let mut sbs = Vec::with_capacity(cas.len()).map_err(|_| fs.err(Errcode::ENOMEM_write_super_dev_sbs))?;
     for dev_sb in fs.dev_sbs_mut(sb, cas).flatten() {
-        sbs.push_nofail(dev_sb);
+        sbs.push_in(dev_sb, Global.with_flags(flags::NOFAIL)).expect("superblocks past isize::MAX");
     }
     Ok(sbs)
 }

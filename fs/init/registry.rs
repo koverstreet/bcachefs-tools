@@ -31,7 +31,7 @@ use crate::os::blkdev;
 use crate::posix::dev::dev_t;
 use crate::prt;
 use crate::sb::io::Holder;
-use crate::util::alloc::{flags, Arc, Vec};
+use crate::util::alloc::{flags, AllocGfp, Arc, Global, Vec};
 use crate::util::futex::EventCount;
 use crate::util::log::Log;
 use crate::util::rcu::read_lock;
@@ -295,7 +295,7 @@ pub fn register(fs: FsRef) -> Result<(), BchError> {
 /// to free its Devs. Busy till it deregisters, once they're released.
 pub fn close(fs: &Fs) {
     let mut held = Vec::new();
-    held.reserve_gfp(fs.nr_devices() as usize, flags::NOFAIL).expect("a NOFAIL allocation");
+    held.reserve_in(fs.nr_devices() as usize, Global.with_flags(flags::NOFAIL)).expect("a NOFAIL allocation");
     {
         let rcu = read_lock();
         for ca in fs.devs_rcu(&rcu).filter(|ca| !ca.disk_sb.bdev.get().is_null()) {

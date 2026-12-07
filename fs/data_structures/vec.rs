@@ -12,7 +12,7 @@ use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_room::VecStorage;
 use crate::data_structures::vector::{Buf, Vector};
-use crate::util::alloc::{flags, stateless, AllocError, AllocGfp, AllocTag, Box, Flags, Global};
+use crate::util::alloc::{stateless, Alloc, AllocError, AllocFor, AllocGfp, AllocTag, Box, Flags, Global};
 use crate::util::vstructs::Plain;
 use pin_init::Zeroable;
 
@@ -21,7 +21,7 @@ pub type Vec<T, A = Global, L = usize> = Vector<HeapBuf<T, A, L>>;
 /// A Vec's buffer: its allocation, which its drop frees - the elements are
 /// dropped by then, Vector's drop having cleared them.
 #[repr(C)]
-pub struct HeapBuf<T, A: AllocGfp = Global, L: LenUint = usize> {
+pub struct HeapBuf<T, A: Alloc = Global, L: LenUint = usize> {
     nr:    L,
     size:  L,
     data:  Option<NonNull<T>>,
@@ -30,17 +30,17 @@ pub struct HeapBuf<T, A: AllocGfp = Global, L: LenUint = usize> {
     alloc: A,
 }
 
-unsafe impl<T: Send, A: AllocGfp, L: LenUint> Send for HeapBuf<T, A, L> {}
-unsafe impl<T: Sync, A: AllocGfp, L: LenUint> Sync for HeapBuf<T, A, L> {}
+unsafe impl<T: Send, A: Alloc, L: LenUint> Send for HeapBuf<T, A, L> {}
+unsafe impl<T: Sync, A: Alloc, L: LenUint> Sync for HeapBuf<T, A, L> {}
 
 // Its elements are on the heap, and don't move with it: as a Box's
-impl<T, A: AllocGfp, L: LenUint> Unpin for HeapBuf<T, A, L> {}
+impl<T, A: Alloc, L: LenUint> Unpin for HeapBuf<T, A, L> {}
 
 // zeroed is empty: nr and size 0, data NULL - as a kzalloc()'d darray - from
 // an allocator zeroes are
-unsafe impl<T, A: AllocGfp + Zeroable, L: LenUint> Zeroable for HeapBuf<T, A, L> {}
+unsafe impl<T, A: Alloc + Zeroable, L: LenUint> Zeroable for HeapBuf<T, A, L> {}
 
-impl<T, A: AllocGfp, L: LenUint> HeapBuf<T, A, L> {
+impl<T, A: Alloc, L: LenUint> HeapBuf<T, A, L> {
     const ZST: bool = size_of::<T>() == 0;
 
     const fn empty(alloc: A) -> Self {
@@ -75,17 +75,19 @@ impl<T, A: AllocGfp, L: LenUint> HeapBuf<T, A, L> {
         Ok(())
     }
 
-    fn reserve_gfp(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
+    /// Room for @additional more, from @alloc: an allocator for A - A with
+    /// flags.
+    fn reserve_in<B: AllocFor<A>>(&mut self, additional: usize, alloc: B) -> Result<(), AllocError> {
         // SAFETY: @p is A's, of @old
-        self.grow(additional, |a, p, new, old, tag| match p {
-            None    => a.allocate_gfp_tagged(new, gfp, tag),
-            Some(p) => unsafe { a.grow_gfp_tagged(p, old, new, gfp, tag) },
+        self.grow(additional, |_, p, new, old, tag| match p {
+            None    => alloc.allocate_tagged(new, tag),
+            Some(p) => unsafe { alloc.grow_tagged(p, old, new, tag) },
         })
     }
 }
 
 // SAFETY: data is size slots - dangling for none - the first nr initialized
-unsafe impl<T, A: AllocGfp, L: LenUint> Buf for HeapBuf<T, A, L> {
+unsafe impl<T, A: Alloc, L: LenUint> Buf for HeapBuf<T, A, L> {
     type Elem = T;
     type Error = AllocError;
 
@@ -120,7 +122,7 @@ unsafe impl<T, A: AllocGfp, L: LenUint> Buf for HeapBuf<T, A, L> {
     }
 }
 
-impl<T, A: AllocGfp, L: LenUint> Drop for HeapBuf<T, A, L> {
+impl<T, A: Alloc, L: LenUint> Drop for HeapBuf<T, A, L> {
     fn drop(&mut self) {
         if let Some(p) = self.data {
             let layout = Self::layout(self.capacity()).expect("its own layout");
@@ -129,7 +131,7 @@ impl<T, A: AllocGfp, L: LenUint> Drop for HeapBuf<T, A, L> {
     }
 }
 
-impl<T, A: AllocGfp, L: LenUint> Default for HeapBuf<T, A, L> {
+impl<T, A: Alloc, L: LenUint> Default for HeapBuf<T, A, L> {
     fn default() -> Self {
         Self::empty(stateless())
     }
@@ -162,7 +164,7 @@ impl<T> Vec<T> {
     }
 }
 
-impl<T, A: AllocGfp> Vec<T, A> {
+impl<T, A: Alloc> Vec<T, A> {
     pub const fn new_in(alloc: A) -> Self {
         Vector(HeapBuf::empty(alloc))
     }
@@ -174,21 +176,18 @@ impl<T, A: AllocGfp> Vec<T, A> {
     }
 }
 
-impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
-    pub fn reserve_gfp(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
-        self.0.reserve_gfp(additional, gfp)
+impl<T, A: Alloc, L: LenUint> Vec<T, A, L> {
+    /// reserve(), from @alloc: an allocator for A - A with flags.
+    pub fn reserve_in<B: AllocFor<A>>(&mut self, additional: usize, alloc: B) -> Result<(), AllocError> {
+        self.0.reserve_in(additional, alloc)
     }
 
-    /// push(), with flags of its own: what may run in interrupt context.
-    pub fn push_gfp(&mut self, v: T, gfp: Flags) -> Result<(), AllocError> {
-        self.reserve_gfp(1, gfp)?;
+    /// push(), grown from @alloc: A with flags - what mustn't fail, or may
+    /// run in interrupt context.
+    pub fn push_in<B: AllocFor<A>>(&mut self, v: T, alloc: B) -> Result<(), AllocError> {
+        self.reserve_in(1, alloc)?;
         unsafe { self.push_unchecked(v) };
         Ok(())
-    }
-
-    /// push(), for what mustn't fail to allocate.
-    pub fn push_nofail(&mut self, v: T) {
-        self.push_gfp(v, flags::NOFAIL).expect("a vector grown past its length type")
     }
 
     pub fn push_within_capacity(&mut self, v: T) -> Result<(), PushError<T>> {
@@ -234,7 +233,7 @@ impl<T, A: AllocGfp, L: LenUint> Vec<T, A, L> {
     }
 }
 
-impl<E: Plain + Copy + Zeroable, A: AllocGfp, L: LenUint> VecStorage for Vec<E, A, L> {
+impl<E: Plain + Copy + Zeroable, A: AllocGfp + Copy, L: LenUint> VecStorage for Vec<E, A, L> {
     type Gfp = Flags;
 
     fn capacity(&self) -> usize {
@@ -242,7 +241,8 @@ impl<E: Plain + Copy + Zeroable, A: AllocGfp, L: LenUint> VecStorage for Vec<E, 
     }
 
     fn reserve(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
-        Vec::reserve_gfp(self, additional, gfp)
+        let alloc = self.0.alloc;
+        Vec::reserve_in(self, additional, alloc.with_flags(gfp))
     }
 
     fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {

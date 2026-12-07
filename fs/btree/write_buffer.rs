@@ -33,7 +33,7 @@ use crate::fs::{Fs, FsFlag as Flag};
 use crate::journal::pins::{JournalPinType::JOURNAL_PIN_TYPE_other, Pin, PinHolder};
 use crate::locking::{ExclusiveGuard, Locked, MemallocFlags, Mutex};
 use crate::os::workqueue::{OnQueue, Own, ReffedWork};
-use crate::util::alloc::{flags, AllocError, Flags, Vec};
+use crate::util::alloc::{flags, AllocError, AllocGfp, Flags, Global, Vec};
 use crate::util::place::{Contained, FieldPath};
 use crate::util::projections::{Volatile, VolatilePeek};
 use crate::util::refcount::TryRefcount;
@@ -243,7 +243,7 @@ fn resize_gfp<T>(v: &mut Vec<T>, new_size: usize, gfp: Flags) -> Result<(), Allo
     if new_size <= v.capacity() {
         return Ok(());
     }
-    v.reserve_gfp(new_size.next_power_of_two() - v.len(), gfp)
+    v.reserve_in(new_size.next_power_of_two() - v.len(), Global.with_flags(gfp))
 }
 
 /// A write buffer's two key buffers, as its journal pins are named.

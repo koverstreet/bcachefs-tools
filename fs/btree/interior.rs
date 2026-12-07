@@ -35,7 +35,7 @@ use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Mu
     SharedGuard};
 use crate::os::{time::{Instant, Local}, workqueue::{OnQueue, Own, ReffedWork, Workqueue, WqFlags}};
 use crate::types::Le64;
-use crate::util::alloc::{Box, Vec};
+use crate::util::alloc::{flags, AllocGfp, Box, Global, Vec};
 use crate::util::atomic::try_update;
 use crate::util::backref::BackRef;
 use crate::util::backtrace::prt_symbol;
@@ -774,7 +774,7 @@ impl<'t> InteriorUpdate<'t> {
 
         {
             let mut g = fs.btree.interior_updates.lock.lock();
-            g.live.push_nofail(raw);
+            g.live.push_in(raw, Global.with_flags(flags::NOFAIL)).expect("live interior updates past isize::MAX");
             /* each live update goes on unwritten once: updated_node()'s push can't fail */
             let more = g.live.len() - g.unwritten.len();
             g.unwritten.reserve_nofail(more);

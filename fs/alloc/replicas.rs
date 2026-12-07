@@ -74,7 +74,7 @@ use crate::os::kernel::{cold_path, likely};
 use crate::sb::io::{SbFieldOps, SbResize, SbSection, SbState};
 use crate::sb::members::member_exists;
 use crate::sb::members_format::MEMBER_INVALID;
-use crate::util::alloc::{AllocError, Vec};
+use crate::util::alloc::{flags, AllocError, AllocGfp, Global, Vec};
 use crate::util::rcu::read_lock;
 use crate::util::vstructs::{ArmRef, Head, State, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
@@ -483,7 +483,7 @@ impl ReplicasCpu {
 
         // nofail: intake adds an entry the journal write it's in can't go without
         let mut entries = self.entries.restrided(self.entries.stride().max(e.as_bytes().len()), 1);
-        self.slots.push_nofail(Slot::default());
+        self.slots.push_in(Slot::default(), Global.with_flags(flags::NOFAIL)).expect("replicas slots past isize::MAX");
         entries.push(e).expect("room restrided() made");
         self.entries = entries;
         self.unwritten = true;

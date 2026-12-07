@@ -194,14 +194,6 @@ pub unsafe trait AllocGfp: Alloc {
         unsafe { self.realloc_gfp_tagged(None, layout, layout, gfp, tag) }
     }
 
-    /// # Safety
-    /// As Allocator::grow()'s.
-    unsafe fn grow_gfp_tagged(&self, p: NonNull<u8>, old: Layout, new: Layout, gfp: Flags, tag: AllocTag)
-        -> Result<NonNull<[u8]>, AllocError>
-    {
-        unsafe { self.realloc_gfp_tagged(Some(p), old, new, gfp, tag) }
-    }
-
     /// This allocator, its allocations with @gfp: how what takes an
     /// allocator - a Box - allocates specially.
     fn with_flags(self, gfp: Flags) -> WithFlags<Self>
@@ -264,6 +256,16 @@ unsafe impl<A: AllocGfp> AllocGfp for WithFlags<A> {
         unsafe { self.0.realloc_gfp_tagged(p, old, new, gfp | self.1, tag) }
     }
 }
+
+/// What this allocates, @A grows and frees: so what holds an A's allocation
+/// may grow it from one of these - with flags of its own.
+///
+/// # Safety
+/// A grows and frees what this allocates, and this grows what A did.
+pub unsafe trait AllocFor<A: Alloc>: Alloc {}
+
+// flags don't change whose it is
+unsafe impl<A: AllocGfp> AllocFor<A> for WithFlags<A> {}
 
 /// A T and the allocator it returns to, in one allocation: so what holds only
 /// a pointer to it - a box, a bio C hands back - frees it to where it came
@@ -548,7 +550,7 @@ impl<S: ?Sized + Storage, A: Alloc> Storage for Box<S, A> {
 }
 
 /// std's: the Vec's allocation, as it is - the Box frees by its capacity.
-impl<T, A: AllocGfp, L: LenUint> From<Vec<T, A, L>> for Box<[T], A> {
+impl<T, A: Alloc, L: LenUint> From<Vec<T, A, L>> for Box<[T], A> {
     fn from(v: Vec<T, A, L>) -> Self {
         let (p, len, cap, alloc) = v.into_raw_parts_with_alloc();
         let ptr = NonNull::slice_from_raw_parts(NonNull::new(p).expect("a vec's pointer, dangling if none"), len);
