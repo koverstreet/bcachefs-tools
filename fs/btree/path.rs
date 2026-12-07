@@ -7,6 +7,7 @@ use core::marker::PhantomData;
 use core::mem::{offset_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut, Index, IndexMut};
 use core::ptr::{self, NonNull};
+use core::sync::atomic::AtomicUsize;
 use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, BkeyI, BkeyV};
 use crate::btree::cache::{btree_id_level_to_text, OwnedNode};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeRef, BtreeTrans};
@@ -18,7 +19,7 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::traverse::advance_to_pos;
 use crate::btree::trans::TransWaiter;
 use crate::btree::update::BtreeInsertEntry;
-use crate::data_structures::bitmap::Bitmap;
+use crate::data_structures::bitmap::{AtomicBitmap, Bitmap};
 use crate::debug::{params::debug_check_iterators, trace::{events, TraceEvent}};
 use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
 use crate::format::{levels, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level, Val};
@@ -522,6 +523,17 @@ pub(crate) fn table_arrays(paths: *mut BtreePath, nr: usize)
     let l = TableLayout::of(nr);
     let start = paths.cast::<u8>().wrapping_sub(l.paths);
     (start.cast(), start.wrapping_add(l.sorted).cast(), start.wrapping_add(l.updates).cast())
+}
+
+/// trans_paths_allocated() and trans_paths_nr(), of a path table another
+/// thread may be using: the bitmap, then nr_paths, sit before the paths.
+///
+/// # Safety
+/// @paths is a path table that stays live for 'a: the RCU read lock is held.
+pub(crate) unsafe fn paths_allocated<'a>(paths: *mut BtreePath) -> (&'a AtomicBitmap, usize) {
+    let nr = unsafe { (*table_header(paths)).nr_paths };
+    let words = table_arrays(paths, nr).0.cast::<AtomicUsize>();
+    (AtomicBitmap::from_words(unsafe { core::slice::from_raw_parts(words, bits_to_longs(nr)) }), nr)
 }
 
 impl BtreeTrans<'_> {

@@ -15,7 +15,7 @@ use crate::btree::path::{btree_path_poison, level_into_bits, BtreePath, NodePtr,
     PathSnapshot, Paths};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::btree::trans::TRANSACTIONS_NR;
-use crate::btree::trans::TransWaiter;
+use crate::btree::trans::{TransWaiter, TransWaiterAt};
 use crate::util::errno::Errno;
 use crate::debug::{params::debug_check_btree_locking, trace::{events, TraceEvent}};
 use crate::errcode::{BchError, Errcode};
@@ -59,11 +59,12 @@ pub struct BtreeBkeyCachedCommon {
 }
 
 /// A node's six lock, placed in its common part.
-pub type NodeSixLock = Placed<Locked<SixLock>, crate::at!(BtreeBkeyCachedCommon.lock)>;
+pub type NodeSixLock = Placed<Locked<SixLock>, NodeLockAt>;
+pub type NodeLockAt = crate::at!(BtreeBkeyCachedCommon.lock);
 
 /// What waits on a node's lock: a transaction.
-impl SixPlace for crate::at!(BtreeBkeyCachedCommon.lock) {
-    type WaiterAt<'w> = crate::at!(BtreeTrans<'w>.locking_wait);
+impl SixPlace for NodeLockAt {
+    type WaiterAt<'w> = TransWaiterAt<'w>;
 }
 
 fn node_lock(flags: SixLockInitFlags, gfp: Flags) -> impl PinInit<Locked<SixLock>> {

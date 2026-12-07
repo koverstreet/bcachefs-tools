@@ -179,7 +179,7 @@ pub struct BtreeTrans<'f> {
      * six_check_for_deadlock() to detect that the node identity
      * rotated while we were about to sleep on it. 0 for cached entries.
      */
-    pub locking_wait: Placed<SixLockWaiter, crate::at!(BtreeTrans<'f>.locking_wait)>,
+    pub locking_wait: TransWaiter<'f>,
 
     /* update path: */
     pub journal_entries: Cell<BtreeTransSubbuf<JsetEntry<Validated>>>,
@@ -591,7 +591,7 @@ impl ListedTrans {
 
     /// The cycle, if it's in one, written to @out.
     pub fn check_for_deadlock(&self, out: &mut Printbuf) -> bool {
-        crate::btree::cycle::check_for_deadlock(self.trans, Some(out)).is_err()
+        unsafe { crate::btree::cycle::cycle_to_text(out, self.trans) }
     }
 }
 
