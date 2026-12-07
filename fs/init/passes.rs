@@ -19,7 +19,7 @@
 
 pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPassStable};
 
-use crate::data_structures::bitmap::LeBitmap;
+use crate::data_structures::{bitmap::LeBitmap, enum_array::{ArrayEnum, EnumArray}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Sb, SbFeature, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
@@ -93,9 +93,9 @@ pub struct RecoveryRunner {
      * but we still want the same last_run/last_runtime throttle so automatic
      * recovery doesn't hammer a pass that keeps failing.
      */
-    pub passes_failing_ratelimit: [RecoveryPassEntry; RecoveryPass::NR as usize],
+    pub passes_failing_ratelimit: EnumArray<RecoveryPass, RecoveryPassEntry>,
     /* Consecutive failures, for exponential backoff; zeroed on success */
-    pub passes_failing_nr: [u8; RecoveryPass::NR as usize],
+    pub passes_failing_nr: EnumArray<RecoveryPass, u8>,
 }
 // rewound_from and rewound_to zeroed are pass 0, recovery_pass_empty: none
 
@@ -772,7 +772,7 @@ pub fn require(fs: &Fs, out: &mut Printbuf, pass: Pass) -> Result<(), BchError> 
 /// SELF_HEAL_RATELIMIT: that one throttles repairs that succeed.
 const FAILING_RATELIMIT: u32 = 20;
 
-fn failing_pass_backoff(r: &Runner, pass: usize) -> u32 {
+fn failing_pass_backoff(r: &Runner, pass: Pass) -> u32 {
     match r.passes_failing_nr[pass] {
         nr @ 0..5 => (1 << nr).min(FAILING_RATELIMIT),
         _ => FAILING_RATELIMIT,
@@ -794,10 +794,9 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
             let runtime = (end_time - start_time).max(0);
 
             let mut r = lock(fs);
-            let p = pass as usize;
             r.passes_failing |= bit(pass);
-            r.passes_failing_nr[p] = r.passes_failing_nr[p].saturating_add(1);
-            let (nr, backoff) = (r.passes_failing_nr[p], failing_pass_backoff(&r, p));
+            r.passes_failing_nr[pass] = r.passes_failing_nr[pass].saturating_add(1);
+            let (nr, backoff) = (r.passes_failing_nr[pass], failing_pass_backoff(&r, pass));
             /*
              * Ratelimit retries the same way the sb ratelimits expensive
              * passes, but in memory - a failing pass doesn't get to write
@@ -805,7 +804,7 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
              * to passes the sb marks NO_RATELIMIT: that flag is about not
              * throttling successful reruns, not about hammering failures.
              */
-            r.passes_failing_ratelimit[p] = RecoveryPassEntry {
+            r.passes_failing_ratelimit[pass] = RecoveryPassEntry {
                 last_run:     Le64::new(end_time as u64),
                 last_runtime: Le32::new(runtime as u32),
                 ..Default::default()
@@ -824,7 +823,7 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
 
     let mut r = lock(fs);
     r.passes_failing = 0;
-    r.passes_failing_nr[pass as usize] = 0;
+    r.passes_failing_nr[pass] = 0;
     drop(r);
 
     if !fs.flags.get(FsFlag::error) {
@@ -866,9 +865,9 @@ pub fn run_passes(fs: &Fs, mut passes: u64, failfast: bool) -> Result<(), BchErr
      * rather than silently returning success having done nothing.
      */
     if !fs.flags.get(FsFlag::in_fsck) {
-        for p in (0..NR).filter(|&p| r.passes_failing & 1 << p != 0) {
+        for &p in Pass::ALL.iter().filter(|&&p| r.passes_failing & bit(p) != 0) {
             if entry_ratelimited(&r.passes_failing_ratelimit[p], failing_pass_backoff(&r, p)) {
-                passes &= !(1 << p);
+                passes &= !bit(p);
             }
         }
     }
