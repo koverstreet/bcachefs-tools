@@ -412,7 +412,9 @@ pub(crate) fn extent_trigger_set_needs_reconcile(t: &TransAttempt<'_, '_>, op: &
 /// @k, at @iter, with its reconcile state brought in line with @opts, as an
 /// update - or for a btree node pointer, @level the level it's at, the
 /// pointer to the node below, updated in place: committed, and the
-/// transaction restarted. Nothing if it's right already:
+/// transaction restarted. Nothing if it's right already, or if the node isn't
+/// reachable yet - its pointer, @k, is the split's, and completion computes its
+/// reconcile state:
 pub fn update_reconcile_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
                              opts: &InodeOpts, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>,
                              ctx: SetNeedsReconcileCtx) -> Result<(), BchError> {
@@ -433,7 +435,9 @@ pub fn update_reconcile_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapsho
         return t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE);
     }
 
-    t.btree_node_edit_key(iter.btree(), level, iter.pos(), |n| n.set_needs_reconcile(t, s, opts, ctx, 0))?;
+    if !t.btree_node_edit_key(iter.btree(), level, iter.pos(), |n| n.set_needs_reconcile(t, s, opts, ctx, 0))? {
+        return Ok(());
+    }
     Err(t.restart(Errcode::transaction_restart_commit))
 }
 
