@@ -9,7 +9,7 @@ use core::cell::Cell;
 use core::mem::offset_of;
 use core::ops::ControlFlow;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::alloc::buckets::FsUsageBase;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC};
 use crate::btree::locking::BtreeBkeyCachedCommon;
@@ -75,7 +75,6 @@ pub struct TransMem {
 
 #[bitfield(u64, repr = NeBytes<6>, from = NeBytes::<6>::from_u64, into = NeBytes::<6>::to_u64)]
 pub struct BtreeTransBits {
-    lock_may_not_fail:              bool,
     locked:                         bool,
     migrate_disabled:               bool,
     write_locked:                   bool,
@@ -111,7 +110,7 @@ pub struct BtreeTransBits {
     paths_borrowed:                 bool,
     /* Rust's: the TransAttempts made and not yet ended */
     #[bits(8)] attempts_live:       u8,
-    __pad25:                        u7,
+    __pad24:                        u8,
     #[bits(16, from = BchError::opt_from_bits, into = BchError::opt_into_bits)]
     pub restarted: Option<BchError>,
     __pad:                          u16,
@@ -149,7 +148,6 @@ pub struct BtreeTrans<'f> {
     pub nr_updates: Cell<PathIdx>,
     pub shard_cpu: Cell<i16>,
     pub fn_idx: Cell<u8>,
-    pub lock_must_abort: AtomicU8,
     #[members]
     pub bits: Cell<BtreeTransBits>,
     pub restart_count: Cell<u32>,

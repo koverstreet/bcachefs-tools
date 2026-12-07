@@ -381,8 +381,8 @@ impl BtreeTrans<'_> {
                            lock: impl FnOnce(&SixLockWaiter, &mut dyn FnMut() -> Result<(), BchError>)
                                              -> Result<H, BchError>)
                            -> Result<H, BchError> {
-        self.set_lock_may_not_fail(lock_may_not_fail);
-        self.lock_must_abort.store(0, Relaxed);
+        self.locking_wait.may_not_fail.set(lock_may_not_fail);
+        self.locking_wait.must_abort.store(false, Relaxed);
         self.locking.set(ptr::from_ref(b).cast_mut());
 
         /* trans->locking_hash_val is set by the caller; it must be the

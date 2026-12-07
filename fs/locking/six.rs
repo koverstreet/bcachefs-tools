@@ -41,24 +41,30 @@ pub enum SixLockType {
 pub struct SixLockWaiter {
     pub trans_start_time: Volatile<u64>,
     pub task: AtomicPtr<c::task_struct>,
+    /* the lock it's waiting on, while it is */
+    pub lock: AtomicPtr<SixLock>,
     pub lock_want: Volatile<SixLockType>,
+    /* never chosen to abort: a cycle of only these is a bug */
+    pub may_not_fail: Volatile<bool>,
     /* the waker's handoff: set, the waiter may return and reuse this */
-    pub lock_acquired: AtomicBool,
+    lock_acquired: AtomicBool,
+    /* set by another thread's cycle detector, to break a cycle */
+    pub must_abort: AtomicBool,
     /* Index in the wait list, set on insert, used for O(1) self-remove. */
-    pub slot_idx: Volatile<u16>,
+    slot_idx: Volatile<u16>,
 }
 
 /* filled under wait_lock, read without it by the cycle detector: @w last */
 #[derive(Default, MaybeZeroable)]
-pub struct SixLockWaitSlot {
-    pub w: AtomicPtr<SixLockWaiter>,
-    pub start_time: Volatile<u64>,
+struct SixLockWaitSlot {
+    w: AtomicPtr<SixLockWaiter>,
+    start_time: Volatile<u64>,
 }
 
 /* the cycle detector reads them under RCU */
 impl !FreeAnytime for SixLockWaitSlot {}
 
-pub const SIX_LOCK_INLINE_WAITERS: u32 = 8;
+const SIX_LOCK_INLINE_WAITERS: u32 = 8;
 
 type WaitList = InlineVec<SixLockWaitSlot, { SIX_LOCK_INLINE_WAITERS as usize }, usize>;
 
@@ -74,10 +80,10 @@ type WaitList = InlineVec<SixLockWaitSlot, { SIX_LOCK_INLINE_WAITERS as usize },
  * the free.
  */
 #[derive(MaybeZeroable)]
-pub struct SixLockWaiters {
-    pub next_free_hint: u16,
+struct SixLockWaiters {
+    next_free_hint: u16,
     /* C has no use for it; six_lock_exit() frees it */
-    pub list: ManuallyDrop<WaitList>,
+    list: ManuallyDrop<WaitList>,
 }
 
 #[repr(C)]
@@ -93,7 +99,7 @@ pub struct SixLock {
     /* the intent lock's holder's */
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     pub owner_stack: core::cell::UnsafeCell<crate::util::alloc::Vec<usize>>,
-    pub wait_lock: Locked<RawSpinLock, SixLockWaiters>,
+    wait_lock: Locked<RawSpinLock, SixLockWaiters>,
     pub dep_map: LockdepMap,
 }
 
@@ -121,8 +127,8 @@ pub type SixLockCount = EnumArray<SixLockType, u32>;
  * of the same lock_want are unaffected — the low bits are equal — so callers
  * can compare @start_time directly without masking.
  */
-pub const SIX_LOCK_WANT_BITS: u32 = 2;
-pub const SIX_LOCK_WANT_MASK: u32 = (1 << SIX_LOCK_WANT_BITS) - 1;
+const SIX_LOCK_WANT_BITS: u32 = 2;
+const SIX_LOCK_WANT_MASK: u32 = (1 << SIX_LOCK_WANT_BITS) - 1;
 
 const SIX_LOCK_HELD_read_OFFSET: u32 = 0;
 const SIX_LOCK_HELD_read: u32 = !(!0u32 << 26);
@@ -375,15 +381,17 @@ impl SixLock {
         unsafe { WaitList::read_rcu((&raw const (*self.wait_lock.data_ptr()).list).cast(), rcu) }
     }
 
-    /// Its waiters and the lock type each wants, read without wait_lock: for
-    /// the cycle detector. A slot's waiter is read with acquire, before its
-    /// start_time - the publish in WaitListLocked::insert() is a release.
-    pub fn waiters<'a>(&'a self, rcu: &'a rcu::ReadGuard)
-        -> impl Iterator<Item = (NonNull<SixLockWaiter>, SixLockType)> + 'a
+    /// Its waiters that want it in a way that conflicts with a hold of @held,
+    /// read without wait_lock: for the cycle detector. A slot's waiter is read
+    /// with acquire, before its start_time - the publish in
+    /// WaitListLocked::insert() is a release.
+    pub fn conflicting_waiters<'a>(&'a self, held: SixLockType, rcu: &'a rcu::ReadGuard)
+        -> impl Iterator<Item = NonNull<SixLockWaiter>> + 'a
     {
-        self.wait_list_rcu(rcu).iter().filter_map(|slot| {
+        self.wait_list_rcu(rcu).iter().filter_map(move |slot| {
             let w = NonNull::new(slot.w.load(Acquire))?;
-            Some((w, SixLockType::from_bits((slot.start_time.get() & SIX_LOCK_WANT_MASK as u64) as u32)))
+            let want = SixLockType::from_bits((slot.start_time.get() & SIX_LOCK_WANT_MASK as u64) as u32);
+            (held as u32 + want as u32 > 1).then_some(w)
         })
     }
 }
@@ -749,6 +757,7 @@ fn __six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wai
     lock.dep_map.contended(ip);
 
     wait.task.store(sched::current(), Relaxed);
+    wait.lock.store(ptr::from_ref(lock).cast_mut(), Relaxed);
     wait.lock_want.set(ty);
     wait.lock_acquired.store(false, Relaxed);
 
@@ -851,6 +860,7 @@ fn __six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wai
         }
     }
 
+    wait.lock.store(null_mut(), Relaxed);
     trace_contention_end(lock, 0);
 
     ret
