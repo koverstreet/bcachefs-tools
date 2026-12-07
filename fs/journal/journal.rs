@@ -235,7 +235,6 @@ impl JournalBuf {
  */
 #[placed(Journal.in_flight)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct InFlight {
     #[pin]
@@ -265,7 +264,6 @@ impl InFlight {
 /// InFlight's bufs, as the fifo they are with j->lock held.
 #[placed(InFlight.locked)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct InFlightLocked {
     #[pin]
@@ -300,7 +298,6 @@ unsafe impl FifoRead for InFlightLocked {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct JournalRes {
     pub ref_: bool,
@@ -363,7 +360,6 @@ pub enum JournalFlag {
     stuck_reported,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct JournalRewindRange {
     pub from: u64,
@@ -373,7 +369,6 @@ pub struct JournalRewindRange {
 /* j->lock's: reached only with it held */
 #[placed(Journal.lock.*)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct JournalLocked {
     pub cur_entry_sectors: u32,
@@ -648,7 +643,6 @@ impl Journal {
 /*
  * journal_entry_res - reserve space in every journal entry:
  */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct JournalEntryRes {
     /* written by entry_res_resize(), under j->lock */

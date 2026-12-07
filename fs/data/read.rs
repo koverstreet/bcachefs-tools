@@ -137,7 +137,6 @@ pub enum ReadFor {
     BCH_READ_FOR_scrub,
 }
 
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct ReadErrs {
     pub errors: ReadErr,
@@ -147,7 +146,6 @@ pub struct ReadErrs {
 /// Its reads hold refs on it, which its drop waits out: a read reports to it
 /// till it's done, whether its owner waited for the read or not.
 #[pin_data(PinnedDrop)]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct ReadErrReport {
     #[pin]
@@ -179,7 +177,6 @@ impl ReadErrReport {
 /// A read, apart from its bio: what its fragments read of it, and report to
 /// it, while one of them may have the bio.
 #[derive(MaybeZeroable, TypeInfo)]
-#[repr(C)]
 pub struct RbioHdr {
     pub start_time: u64,
 

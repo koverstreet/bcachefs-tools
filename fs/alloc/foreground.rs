@@ -228,7 +228,6 @@ nest! {
     /// sentinel, has one too.
     #[placed(FsAllocator.open_buckets[], index = idx: u16)]
     #[pin_data]
-    #[repr(C)]
     #[derive(MaybeZeroable, Init)]
     pub struct OpenBucketSlot {
         #[pin]
@@ -278,7 +277,6 @@ pub type OpenBuckets = ArrayVec<OpenBucketIdxRef, { BKEY_PTRS_MAX as usize }, u8
 
 #[placed(Fs.allocator)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsAllocator {
     pub rw_devs: [AtomicDevsMask; DataType::NR as usize],
@@ -319,7 +317,6 @@ pub struct FsAllocator {
 }
 
 /* freelist_lock's: the open buckets not in use, and the partial list */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct OpenBucketsFree {
     pub open_buckets_freelist: Option<OpenBucketIdx>,
@@ -342,7 +339,6 @@ published! {
 pub type DevAllocList = ArrayVec<u8, { MEMBERS_MAX as usize }>;
 
 nest! {
-    #[repr(C)]
     #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers)]
     pub struct AllocTraceEntry {
         pub dev: Option<u8>,

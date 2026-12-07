@@ -155,7 +155,6 @@ use cstruct_macros::{stable_enum, MaybeZeroable};
 
 pub const MAX_BSETS: u32 = 3;
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct BsetTreeEntry {
     /*
@@ -248,14 +247,12 @@ pub enum AuxTreeType {
 pub const BSET_TREE_NR_TYPES: u32 = 3;
 
 /* bset_stats.sets[]: the counts for one bset tree type */
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct BsetStatsSet {
     pub nr: usize,
     pub bytes: usize,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct BsetStats {
     pub sets: [BsetStatsSet; BSET_TREE_NR_TYPES as usize],

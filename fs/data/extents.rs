@@ -43,7 +43,6 @@ use crate::format::{Bpos, Btree, BkeyType, Csum, REPLICAS_MAX, Bkey, Compression
  * single-value helpers report as v->nr_replicas. Callers that need that still
  * special-case it themselves.
  */
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct BkeyDurability {
     pub online: u8,
@@ -99,7 +98,6 @@ pub struct ExtentCrcUnpacked {
     pub csum: Csum,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct ExtentPtrDecoded {
     pub has_ec: bool,

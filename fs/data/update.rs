@@ -91,7 +91,6 @@ pub enum DataUpdateType {
  * that will keep widening onto devices the data was never supposed to touch.
  */
 nest! {
-    #[repr(C)]
     #[derive(Clone, Copy, MaybeZeroable, BitfieldMembers)]
     pub struct DataUpdateOpts {
         pub type_: DataUpdateType,
@@ -119,7 +118,6 @@ nest! {
 
 /// An update's key in the in-flight table: where it is, and whether it's
 /// copygc's - so one of each can be in flight at a position.
-#[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, MaybeZeroable)]
 pub struct DataUpdateKey {
     pub btree: Btree,
@@ -130,7 +128,6 @@ pub struct DataUpdateKey {
 /// What a data update's write reads of it, for its index update: the extent
 /// it rewrites - its btree and old key - what it does to it, and what it
 /// counts.
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct DataUpdateIndex {
     /* extent being updated: */

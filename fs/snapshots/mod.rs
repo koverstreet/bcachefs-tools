@@ -33,7 +33,6 @@ use pin_init::pin_data;
  */
 #[placed(Fs.snapshots)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsSnapshots {
     pub table: SnapshotTable,

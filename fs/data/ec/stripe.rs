@@ -504,7 +504,6 @@ pub(crate) fn shape(s: BkeySC<'_, Stripe<Validated>>) -> Shape {
 
 /// Room for any stripe's value: a stripe being made's key, edited as its
 /// blocks are allocated. Made empty, it's a deleted key.
-#[repr(C)]
 #[derive(Clone)]
 pub struct StripeKey {
     room: DstRoomIn<BkeyI, [u64; BKEY_U64s_MAX as usize]>,

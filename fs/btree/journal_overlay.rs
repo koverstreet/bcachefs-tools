@@ -143,7 +143,6 @@ pub struct OverwriteRange {
 }
 
 /* overwrite_lock's: how many of the ranges are in use, the first a sentinel */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct OverwriteRanges {
     pub overwrites_nr: usize,
@@ -162,7 +161,6 @@ published! {
 /// is its owner's, stopped once replay's done with the keys, and the last
 /// put drops them.
 #[pin_data(PinnedDrop)]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct JournalKeys {
     pub keys: LockedBy<GapBuffer<JournalKey>, (), NotRw<'static>>,
@@ -682,7 +680,6 @@ pub(crate) fn delete(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, pos: Bpos
  * A btree and level's journal keys, from @pos: at index @idx, as of the keys'
  * seq @seq - after an insert, searched for again
  */
-#[repr(C)]
 #[derive(Default, Clone, Copy, MaybeZeroable)]
 pub struct JournalIter {
     pub btree_id: Btree,

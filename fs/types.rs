@@ -166,7 +166,6 @@ typeinfo_opaque!(Fifo<T, I>, T, I: crate::data_structures::fifo::FifoIdx);
 
 /// FIFO(T), FIFO_U16_IDX(T)... - data_structures/fifo.h: __FIFO(T, I). Its methods are
 /// data_structures/fifo.rs's.
-#[repr(C)]
 pub struct Fifo<T, I: crate::data_structures::fifo::FifoIdx = usize> {
     pub front: I,
     pub back:  I,

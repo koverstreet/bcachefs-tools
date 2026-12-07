@@ -77,7 +77,6 @@ pub struct DevIdentity {
 }
 
 // ca->mi: read by anyone, a field at a time - a copy half made is one
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, VolatileValue, TypeInfo)]
 pub struct MemberCpu {
     pub nbuckets: u64, /* device size */

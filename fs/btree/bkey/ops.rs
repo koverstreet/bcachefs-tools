@@ -37,7 +37,6 @@ pub enum BkeyValidateFrom {
 }
 
 nest! {
-    #[repr(C)]
     #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers)]
     pub struct BkeyValidateContext {
         #[members]

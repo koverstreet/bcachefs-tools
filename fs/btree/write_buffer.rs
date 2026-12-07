@@ -182,7 +182,6 @@ type FlushingGuard<'a> = ExclusiveGuard<'a, Mutex, Flushing, FlushingLive>;
 
 #[placed(FsBtree.write_buffer[], index = idx: u32)]
 #[pin_data]
-#[repr(C)]
 #[derive(TypeInfo, Init)]
 pub struct FsBtreeWriteBuffer {
     #[pin]

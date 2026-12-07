@@ -58,7 +58,6 @@ fn fiemap_iter(fd: BorrowedFd<'_>) -> Result<Vec<CRange>> {
 // ---- Range utilities ----
 
 /// Matches the C `struct range { u64 start; u64 end; }`.
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct CRange {
     start: u64,

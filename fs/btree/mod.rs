@@ -76,7 +76,6 @@ use std::str::FromStr;
 
 #[placed(Fs.btree)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init, Late)]
 #[init_args(opts: &Opts)]
 pub struct FsBtree {

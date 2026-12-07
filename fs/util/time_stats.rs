@@ -161,20 +161,17 @@ pub const NR_QUANTILES: u32 = 15;
 
 /* written under the stats' lock, read without it - write.c's congestion
  * accounting, the device's congested_to_text() */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct QuantileEntry {
     pub m: Volatile<u64>,
     pub step: Volatile<u64>,
 }
 
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct Quantiles {
     pub entries: [QuantileEntry; NR_QUANTILES as usize],
 }
 
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct TimeStatBufferEntry {
     pub start: Volatile<u64>,
@@ -205,7 +202,6 @@ unsafe impl CpuShared for TimeStatBuffer {}
 pub const TIME_STATS_MV_WEIGHT: u32 = 8;
 
 /* the stats' lock's: all in nanoseconds */
-#[repr(C)]
 #[derive(Default, Clone, Copy, MaybeZeroable)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct TimeStatsLocked {
@@ -224,7 +220,6 @@ pub struct TimeStatsLocked {
 }
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 #[init(error = Errno)]
 pub struct TimeStats {
@@ -236,7 +231,6 @@ pub struct TimeStats {
 }
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 #[init(error = Errno)]
 pub struct TimeStatsQuantiles {

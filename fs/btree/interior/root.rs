@@ -37,7 +37,6 @@ pub struct BtreeRoot {
 /// record it - key, level, alive. The known btrees', and the rest's, which
 /// early journal replay adds as it finds them: the slots only move then.
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct BtreeRoots {
     #[init(::pin_init::init_array_from_fn(|_| BtreeRoot::default()))]

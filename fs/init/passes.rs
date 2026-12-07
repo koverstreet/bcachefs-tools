@@ -65,7 +65,6 @@ pub enum RunRecoveryPassFlags {
 
 /// What the runner keeps under its lock - taken with interrupts off, as
 /// scheduling can come from where they are. Nothing else reads it.
-#[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
 pub struct RecoveryRunner {
     /*
@@ -118,7 +117,6 @@ published! {
 
 #[placed(Fs.recovery)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsRecovery {
     /*

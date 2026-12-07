@@ -36,7 +36,6 @@ pub enum SetNeedsReconcileCtx {
 }
 
 /* Inodes in different snapshots may have different IO options: */
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct SnapshotIoOptsEntry {
     pub snapshot: u32,

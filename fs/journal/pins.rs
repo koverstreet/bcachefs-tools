@@ -73,7 +73,6 @@ pub struct JournalEntryPin {
 }
 
 /* pin_resize_lock's: the journal pin fifo's entries, a power of two of them */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct PinBuf {
     pub entries: Vec<PinList>,
@@ -83,7 +82,6 @@ pub struct PinBuf {
  * The fifo's live entries, [pin_front, pin_back), and how many there may be:
  * j->lock's, and pin_resize_lock's writer's while it replaces the buffer
  */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct PinRange {
     pub pin_front: Volatile<u64>,

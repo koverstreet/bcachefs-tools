@@ -78,7 +78,6 @@ nest! {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, MaybeZeroable)]
 pub struct MoveBucketKey {
     pub bucket: Bpos,

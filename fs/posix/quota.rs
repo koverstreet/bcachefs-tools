@@ -30,7 +30,6 @@ use pin_init::{pin_data, pin_init, PinInit};
 #[cfg(CONFIG_BCACHEFS_QUOTA)]
 use crate::format::Btree;
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct Qid {
     pub q: [u32; QuotaType::NR as usize],

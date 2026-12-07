@@ -72,7 +72,6 @@ pub use split_merge::BtreeNodeSibling;
 pub(crate) use split_merge::{check_topology, check_topology_msg, foreground_maybe_merge, increase_depth, merge,
                              node_rewrite, split_leaf};
 
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct BtreeAlloc {
     pub ob: OpenBuckets,
@@ -94,7 +93,6 @@ pub const BTREE_NODE_RESERVE: u32 = BTREE_RESERVE_MAX * 4;
 pub type BtreeReserveCache = ArrayVec<BtreeAlloc, { BTREE_NODE_RESERVE as usize * 2 }>;
 
 #[pin_data]
-#[repr(C)]
 #[derive(TypeInfo, Init)]
 pub struct FsBtreeReserveCache {
     #[pin]
@@ -160,7 +158,6 @@ fn write_blocked<'a>(b: &'a BtreeNode, slot: u8, updates: &'a mut UpdatesGuard<'
 
 #[placed(FsBtree.interior_updates)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init, Late)]
 pub struct FsBtreeInteriorUpdates {
     #[late(Mempool::new(1), ENOMEM_btree_interior_update_pool_init)]

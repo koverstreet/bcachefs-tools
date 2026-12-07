@@ -56,7 +56,6 @@ pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 16;
 
 pub const BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS: isize = NSEC_PER_MSEC as isize;
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct TransKmallocTrace {
     pub ip: usize,
@@ -66,7 +65,6 @@ pub struct TransKmallocTrace {
 /// The transaction's memory: a vector of u64s, bump-allocated from - what it
 /// hands out is in use, by reference - and cleared on every begin; so it's
 /// reallocated only by begin, when nothing it handed out is used again.
-#[repr(C)]
 #[derive(MaybeZeroable, Default)]
 pub struct TransMem {
     pub(crate) buf:                    Vec<u64, Global, u32>,
@@ -244,7 +242,6 @@ impl BtreeTrans<'_> {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable)]
 pub struct BtreeTransBuf {
     pub trans: *mut BtreeTrans<'static>,
@@ -252,7 +249,6 @@ pub struct BtreeTransBuf {
 
 /// A transaction function's stats' lock's: what's kept of its biggest - its
 /// memory's allocations, and its paths, as text.
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct TransStatsLocked {
     #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
@@ -271,7 +267,6 @@ crate::published! {
 }
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct BtreeTransactionStats {
     #[pin]
@@ -283,7 +278,6 @@ pub const TRANSACTIONS_NR: u32 = 128;
 
 #[placed(FsBtree.trans)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsBtreeTrans {
     #[pin]
@@ -325,7 +319,6 @@ pub struct FsBtreeTrans {
 
 /// The transaction stats as JSON, for sysfs: made at a read's offset 0, read
 /// a page at a time after.
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct TransStatsJson {
     pub buf: Printbuf,

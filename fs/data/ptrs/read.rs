@@ -32,7 +32,6 @@ crate::module_param! {
 
 /// What failed on one device: an io error, a reconstruct's, and how many
 /// checksum errors.
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct DevIoFailures {
     pub dev: u8,
@@ -43,7 +42,6 @@ pub struct DevIoFailures {
 
 /// What failed, a device at a time, with room for @N devices - and an erasure
 /// coded reconstruct's message. All zeroes is empty.
-#[repr(C)]
 #[derive(Default)]
 pub struct IoFailures<const N: usize = { BKEY_PTRS_MAX as usize }> {
     devs: ArrayVec<DevIoFailures, N>,

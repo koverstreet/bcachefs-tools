@@ -98,7 +98,6 @@ use crate::util::projections::Volatile;
 use crate::format::{Bpos, Btree, DataType};
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init, Late)]
 pub struct FsCopygc {
     /* The thread, from start to stop: data/copygc.rs */

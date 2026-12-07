@@ -113,7 +113,6 @@ pub const WRITEPAGE_BUF_BYTES: usize =
 /// A folio's sector state, under its FolioSectors' lock: written by writeback
 /// completion with the folio unlocked, so the folio lock doesn't cover it.
 /// The head of its sectors, a sector of the folio each.
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo)]
 pub struct FolioState {
     /* are the sectors up to date with the btree? says nothing about the data */
@@ -132,7 +131,6 @@ pub struct FolioState {
 pub type FolioSectors = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>, FolioShared>;
 
 /// What of a folio's state is read and written with its lock not held.
-#[repr(C)]
 #[derive(Fields)]
 pub struct FolioShared {
     pub writeback: SharedHold<FolioWriteback<InodeInfo>>,

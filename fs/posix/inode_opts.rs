@@ -46,7 +46,6 @@ use crate::format::{Btree, Bkey, CsumOpt, SbCompat};
  * option change has to reach existing data (a reconcile scan) and older
  * snapshots of the inode (the propagate logged op, finished after commit).
  */
-#[repr(C)]
 #[derive(Default, MaybeZeroable)]
 pub struct InodeOptChange {
     pub reconcile_changed: bool,

@@ -479,7 +479,6 @@ pub(crate) type SbRoom = DstRoomIn<Sb, SbStorage>;
 /// the superblock, page aligned - it's read and written in place, O_DIRECT in
 /// userspace. Each of a device's superblock, the filesystem's copy, and what
 /// format builds.
-#[repr(C)]
 #[derive(Default, MaybeZeroable, TypeInfo)]
 pub struct DiskSb {
     pub(crate) data: Option<SbRoom>,
@@ -491,7 +490,6 @@ pub struct DiskSb {
 /// The filesystem's superblock, c->disk_sb: what its devices' are copied
 /// from. Edited in place through its DiskSb; resized only through
 /// Fs::sb_resize(), which grows its devices' with it.
-#[repr(C)]
 #[derive(Default, MaybeZeroable, TypeInfo)]
 pub struct FsSb {
     buf: DiskSb,

@@ -31,7 +31,6 @@ macro_rules! new_lockdep_map {
 
 /// Lock @R, which lockdep knows about. No caller ip: C's is the call site's,
 /// _THIS_IP_, which Rust has no equivalent of.
-#[repr(C)]
 pub struct Lockdep<R> {
     raw:     R,
     dep_map: LockdepMap,

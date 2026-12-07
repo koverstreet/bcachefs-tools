@@ -43,7 +43,6 @@ use cstruct_macros::MaybeZeroable;
  * ioctl - copy it out whole while the work updates it. C embeds one, zeroed,
  * and goes through init/progress.rs's functions.
  */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct ProgressIndicator {
     pub(crate) state: SeqLock<ProgressState>,

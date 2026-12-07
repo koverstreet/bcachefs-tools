@@ -100,7 +100,6 @@ pub enum FsckErrOpt {
 pub const OPTS_MAX: u32 = 128;
 
 /* options, by OptId: which are set */
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct OptsMask {
     pub d: [usize; bits_to_longs(OPTS_MAX as usize)],
@@ -677,7 +676,6 @@ macro_rules! __bch_inode_opts_1 {
             }
         };
 
-        #[repr(C)]
         #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
         pub struct InodeOpts {
             $($acc)*

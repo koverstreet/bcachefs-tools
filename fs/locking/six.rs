@@ -49,7 +49,6 @@ pub struct SixLockWaiter {
 }
 
 /* filled under wait_lock, read without it by the cycle detector: @w last */
-#[repr(C)]
 #[derive(Default, MaybeZeroable)]
 pub struct SixLockWaitSlot {
     pub w: AtomicPtr<SixLockWaiter>,
@@ -74,7 +73,6 @@ type WaitList = InlineVec<SixLockWaitSlot, { SIX_LOCK_INLINE_WAITERS as usize },
  * is kvfree_rcu'd, its slots not FreeAnytime, so lockless readers can outrun
  * the free.
  */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct SixLockWaiters {
     pub next_free_hint: u16,

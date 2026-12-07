@@ -826,7 +826,6 @@ where
 ///
 /// No Send or Sync impls: one for LockedBy<.., Shared> would leave Unshared
 /// with none. Shared's Sync is its LockCell's.
-#[repr(C)]
 pub struct LockedBy<G, P = (), L = (), S: Sharing = sharing::Shared> {
     protected: S::Cell<G>,
     published: P,

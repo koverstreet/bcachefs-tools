@@ -88,7 +88,6 @@ pub struct HeadKey {
 /// The sector allocator's source of erasure coded buckets. Made on first use,
 /// freed with the filesystem.
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct EcStripeHead {
     #[pin]
@@ -100,7 +99,6 @@ pub struct EcStripeHead {
 keyed_by!(EcStripeHead, |h| &h.key => HeadKey);
 
 /// All as of one rw_devs_change_count, set together.
-#[repr(C)]
 #[derive(Default, MaybeZeroable)]
 pub struct HeadDevs {
     pub change_count: usize,
@@ -111,7 +109,6 @@ pub struct HeadDevs {
     pub insufficient: bool,
 }
 
-#[repr(C)]
 #[derive(Default, MaybeZeroable)]
 pub struct HeadState {
     pub devs: HeadDevs,

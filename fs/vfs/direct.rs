@@ -72,7 +72,6 @@ pub(super) type End = Owed<Ret, InodeFile>;
 /// A bio's read, P what its bio has of the user's pages: Pinned, a
 /// user-backed iter's, or the caller's - the home of its task's box.
 #[pin_data]
-#[repr(C)]
 struct DioRead<P: UserPage> {
     #[pin]
     rbio: Rbio<Holds<P>>,

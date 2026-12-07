@@ -32,7 +32,6 @@ use stripe_new::NewStripes;
 
 #[placed(Fs.ec)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsEc {
     #[pin]

@@ -47,7 +47,6 @@ use cstruct_macros::MaybeZeroable;
  *
  * @clean:	Last flush entry was empty (filesystem was clean).
  */
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct JournalStartInfo {
     pub last_seq: u64,

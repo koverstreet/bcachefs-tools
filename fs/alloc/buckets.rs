@@ -85,7 +85,6 @@ nest! {
 
 /// The header of a device's bucket generations: C's bucket_gens fields
 /// between nbuckets and b[].
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct BucketGensHead {
     pub first_bucket: u16,
@@ -148,7 +147,6 @@ impl FsUsageBase {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct FsUsageShort {
     pub capacity: u64,
@@ -157,7 +155,6 @@ pub struct FsUsageShort {
 }
 
 /* Free space by the replica count it's placeable at: [n - 1] at n or more */
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct FsPlaceable {
     /* waiting on copygc, if need be */

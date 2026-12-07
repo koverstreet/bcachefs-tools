@@ -48,7 +48,6 @@ use pin_init::pin_data;
 pub const IO_CLOCK_PCPU_SECTORS: u32 = 128;
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 #[init(error = Errno)]
 pub struct IoClock {

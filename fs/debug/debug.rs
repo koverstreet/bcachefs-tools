@@ -446,7 +446,6 @@ static DEBUG_ROOT: DebugRoot = DebugRoot::new();
 /// the rest, and debug_exit() removes it before that, as the filesystem stops.
 #[placed(Fs.fs_debug_dir)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct FsDebugDir {
     #[init(DebugDir::new())]

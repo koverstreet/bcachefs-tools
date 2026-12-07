@@ -46,7 +46,6 @@ pub enum GcPhase {
 }
 
 nest! {
-    #[repr(C)]
     #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers)]
     pub struct GcPos {
         #[members]
@@ -134,7 +133,6 @@ impl PartialEq for GcPos {
 impl Eq for GcPos {}
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsGc {
     /// How far gc's walk has got: not_running, when there's none.

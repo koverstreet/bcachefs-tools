@@ -338,7 +338,6 @@ impl Fs {
 /// A commit hook: commit_hook()'s.
 pub type CommitHook = Box<dyn Fn(&TransAttempt<'_, '_>) -> Result<(), BchError>>;
 
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct BtreeTransSubbuf<T: ?Sized> {
     base:     u16,

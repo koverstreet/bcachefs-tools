@@ -200,7 +200,6 @@ pub(crate) type Pending<const PCPU: bool> = RcuPending<Cached<PCPU>, &'static Km
 
 #[placed(FsBtree.key_cache)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 #[init_args(srcu: &Srcu)]
 pub struct FsBtreeKeyCache {
@@ -516,7 +515,6 @@ impl BtreeTrans<'_> {
 /// with its per-CPU counter and fast_list, isn't.
 #[placed(FsBtreeKeyCache.shrinker)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct BtreeKeyCacheShrinker {
     pub(crate) shrink: Shrinker<Self>,

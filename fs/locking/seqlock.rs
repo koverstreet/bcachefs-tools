@@ -24,7 +24,6 @@ use crate::os::percpu::CpuGuard;
 /// overlapped it, so a torn copy (half a bbpos, a bool mid-store) is
 /// never a T at all. Rust's memory model would want atomic word-by-word
 /// copies for that race; the kernel's, which this follows, doesn't.
-#[repr(C)]
 pub struct SeqLock<T: Copy> {
     seq:  AtomicU32,
     data: UnsafeCell<T>,

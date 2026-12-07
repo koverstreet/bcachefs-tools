@@ -67,7 +67,6 @@ pub struct FsCapacityCounters {
     pub online_reserved: [u64; REPLICAS_MAX],
 }
 
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo)]
 pub struct FsCapacityPcpu {
     pub counters: FsCapacityCounters,
@@ -80,7 +79,6 @@ pub struct FsCapacityPcpu {
 
 /// See alloc/capacity.rs.
 #[pin_data(PinnedDrop)]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsCapacity {
     /* sectors: recalc_capacity()'s, under state_lock, read without it */

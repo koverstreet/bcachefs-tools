@@ -169,7 +169,6 @@ pub enum BtreeCacheNotFreedReason {
 /// while the fs runs.
 pub type BtreeNodeList = crate::list!(BtreeNode, list);
 
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct BtreeCacheList {
     pub clean: BtreeNodeList,
@@ -180,7 +179,6 @@ pub struct BtreeCacheList {
 /// runs without it.
 #[placed(FsBtreeCache.shrinkers[], index = idx: u32)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct BtreeCacheShrinker {
     pub(crate) shrink: Shrinker<Self>,
@@ -188,7 +186,6 @@ pub struct BtreeCacheShrinker {
 
 /// bc->lock's: the live lists - unpinned and pinned - the freeable and freed
 /// lists, the counts, and the window of nodes pinned.
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct BtreeCacheLists {
     pub live: [BtreeCacheList; 2],
@@ -254,7 +251,6 @@ impl BtreeCacheLive {
 
 #[placed(FsBtree.cache)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsBtreeCache {
     #[pin]
@@ -337,7 +333,6 @@ pub struct FsBtreeCache {
  * to "no info" and the caller falls back to reading the sibling. Sized at
  * ~capacity/1000/btree_node_size entries, which keeps memory tiny.
  */
-#[repr(C)]
 pub struct BtreeEvictedSize {
     /* a power of 2 of them; none until btree_init_rw() */
     pub entries: SetOnce<Box<[AtomicU64]>>,

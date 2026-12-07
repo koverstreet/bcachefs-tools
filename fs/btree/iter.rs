@@ -238,7 +238,6 @@ nest! {
     /// position, and the key a peek returned - whose header is in the
     /// iterator, k - change only through &mut self, iter.rs's methods; through
     /// &self, only key_cache_path, which an update sets up. Hence its Cell.
-    #[repr(C)]
     #[derive(BitfieldMembers)]
     pub struct BtreeIter<'t> {
         pub(in crate::btree) trans: &'t BtreeTrans<'t>,

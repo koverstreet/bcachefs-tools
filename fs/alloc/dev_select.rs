@@ -42,7 +42,6 @@ use cstruct_macros::MaybeZeroable;
  * than at 0 - which would otherwise win every comparison until catching up
  * to the rest of the hands, starving the other devs in the meantime.
  */
-#[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable)]
 pub struct DevStripeState {
     pub next_alloc: [u64; MEMBERS_MAX as usize],

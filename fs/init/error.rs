@@ -115,7 +115,6 @@ impl ErrorsLocked {
 }
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsErrors {
     /* What the error paths keep: init/error.rs */

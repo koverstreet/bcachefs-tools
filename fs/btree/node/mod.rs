@@ -91,7 +91,6 @@ const _: () = assert!(BtreeNodeFlags::WRITE_TYPE_OFFSET == 0 &&
 
 /* Btree nodes: */
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, MaybeZeroable)]
 pub struct BtreeNrKeys {
     /*
@@ -238,7 +237,6 @@ pub struct NodeContents {
 const _: () = assert!(offset_of!(NodeContents, meta) == 0);
 
 /// A node's contents but its buffer.
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct NodeMeta {
     pub nsets: u8,

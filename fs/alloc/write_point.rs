@@ -60,7 +60,6 @@ impl WritePointIdx {
 }
 
 /* the write point lock's: what a write allocating from it uses */
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct WritePointLocked {
     /* calculated based on how many pointers we're actually going to use: */
@@ -85,7 +84,6 @@ published! {
 }
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 #[init_args(data_type: DataType)]
 pub struct WritePointAlloc {
@@ -100,7 +98,6 @@ pub struct WritePointAlloc {
 }
 
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 #[init_args(data_type: DataType)]
 pub struct WritePoint {
@@ -116,7 +113,6 @@ pub struct WritePoint {
     pub index_updates: MaybeRcuAlloc<RunQueue>,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable)]
 pub struct WritePointSpecifier {
     pub v: usize,

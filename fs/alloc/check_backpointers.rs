@@ -80,7 +80,6 @@ crate::published! {
 /// those with none. The lock serializes setting, growing and freeing; C calls
 /// Rust for all of it.
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct BucketBitmap {
     #[pin]

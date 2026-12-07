@@ -94,7 +94,6 @@ use pin_init::{pin_data, pin_init, stack_pin_init};
 /// alloc/discard.rs.
 #[placed(Fs.discards)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsDiscards {
     #[pin]

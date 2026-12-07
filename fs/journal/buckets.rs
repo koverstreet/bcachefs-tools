@@ -49,7 +49,6 @@ pub enum JournalBucketStage {
 /* Embedded in struct bch_dev */
 #[placed(Dev.journal)]
 #[pin_data]
-#[repr(C)]
 #[derive(MaybeZeroable, Init)]
 pub struct JournalDevice {
     #[pin]

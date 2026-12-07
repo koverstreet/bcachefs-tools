@@ -22,7 +22,6 @@ pub struct KeyIterSet {
     pub end: u16,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct KeyIter {
     pub data: [KeyIterSet; MAX_BSETS as usize],

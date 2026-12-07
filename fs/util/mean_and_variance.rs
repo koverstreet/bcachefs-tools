@@ -42,7 +42,6 @@ use cstruct_macros::MaybeZeroable;
  * that scaled value so existing "stddev" readout labels keep meaning
  * roughly "spread around typical."
  */
-#[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct MeanAndVariance {
