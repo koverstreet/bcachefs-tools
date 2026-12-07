@@ -85,6 +85,25 @@ fn btree_ptr_unreadable<'a>(t: &TransAttempt<'a, '_>, btree: Btree, level: u32, 
     Ok(false)
 }
 
+/// Btree node pointer @k, walked at @level of @btree, as the node has it if
+/// it's cached: the walked one is its parent's copy, which for a node not yet
+/// reachable - always cached - is the split's. Not read in for it: it may have
+/// nothing left to read.
+fn btree_ptr_node_key<'a, 't>(t: &TransAttempt<'a, 't>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>)
+    -> Result<TransBkey<'a, 't, Ptrs>, BchError>
+{
+    let mut node_iter = BtreeNodeIter::new(t, btree, k.k.p, 0, level - 1, BtreeIterFlags::NOFILL);
+    match node_iter.peek(t) {
+        Ok(l) => {
+            let l = l.expect("the node a btree node pointer points to");
+            t.bkey_reassemble_room(l.key().untyped().arm::<Ptrs>().expect("a btree node's key, a pointer"),
+                                   KEY_ROOM)
+        }
+        Err(e) if e.matches(Errcode::no_btree_node_nofill) => t.bkey_reassemble_room(k, KEY_ROOM),
+        Err(e) => Err(e),
+    }
+}
+
 /// @dev's pointers dropped from @k, a key at @level of @btree, and the key
 /// written back. One left with nothing to read is, for a btree node pointer,
 /// the node rewritten from memory if it's cached, or the pointer deleted and
@@ -95,7 +114,11 @@ pub fn bkey_drop_device_and_update(t: &TransAttempt<'_, '_>, btree: Btree, level
     -> Result<(), BchError>
 {
     let fs = t.fs();
-    let mut n = t.bkey_reassemble_room(k, KEY_ROOM)?;
+    let mut n = if k.is::<BtreePtrs>() {
+        btree_ptr_node_key(t, btree, level, k)?
+    } else {
+        t.bkey_reassemble_room(k, KEY_ROOM)?
+    };
     n.drop_device(fs, dev);
     let mut n: TransBkey<'_, '_> = n.into();
 
