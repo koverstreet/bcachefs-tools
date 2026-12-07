@@ -16,7 +16,7 @@ use crate::util::alloc::{flags, kv_layout, AllocError, AllocGfp, AllocTag, Alloc
     IoAligned, KVmalloc, Vmalloc, WithFlags};
 use crate::util::maybe_rcu_alloc::{ByAddr, RcuFreeing};
 use crate::util::mempool::Mempool;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
+use crate::util::vstructs::{cast_plain_slice_mut, unit_bytes, unit_bytes_mut, Align8};
 
 /// The bounce pool's elements, kvmalloc()'d as a bounce buffer is: accounted
 /// and reclaimable.
@@ -31,7 +31,7 @@ pub(super) type BouncePool = Mempool<Bounce<'static>, BounceBufs>;
 
 /// A node's buffer, and a bounce buffer, which trade places: IO is done to
 /// both.
-pub type NodeBuf = IoAligned<[u64]>;
+pub type NodeBuf = IoAligned<[Align8]>;
 
 /// Up to a node's size, to sort a node's keys into: the bounce pool's - which
 /// kvmalloc()s it, or hands out its reserve - so it never fails outside
@@ -58,20 +58,20 @@ impl<'f> Bounce<'f> {
                 "a {bytes} byte bounce buffer, past the {} byte node size", fs.opts.btree_node_size.get());
 
         let _noio = MemallocFlags::noio();
-        let buf = Box::try_zeroed_io_slice_in(bytes / size_of::<u64>(), &fs.btree.bounce_pool, gfp).ok()?;
+        let buf = Box::try_zeroed_io_slice_in(bytes / size_of::<Align8>(), &fs.btree.bounce_pool, gfp).ok()?;
         Some(Self { fs, buf })
     }
 
     pub fn u64s(&mut self) -> &mut [u64] {
-        &mut self.buf.0
+        cast_plain_slice_mut(unit_bytes_mut(&mut self.buf.0)).expect("a bounce buffer, whole u64s")
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        plain_bytes(&self.buf.0)
+        unit_bytes(&self.buf.0)
     }
 
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        plain_bytes_mut(&mut self.buf.0)
+        unit_bytes_mut(&mut self.buf.0)
     }
 
     /// The node's buffer this, and this the node's old one.
@@ -80,7 +80,7 @@ impl<'f> Bounce<'f> {
         assert!(len * size_of::<u64>() == b.buf_bytes(), "swapping a {} byte bounce for a {} byte node buffer",
                 len * size_of::<u64>(), b.buf_bytes());
 
-        let old = core::ptr::slice_from_raw_parts_mut(contents.bufs.data, len) as *mut NodeBuf;
+        let old = core::ptr::slice_from_raw_parts_mut(contents.bufs.data.cast::<Align8>(), len) as *mut NodeBuf;
         let old = NonNull::new(old).expect("a node's buffer");
         // a node's buffer is the size this is, freed as the pool frees it
         let new = unsafe { Box::replace_raw(&mut self.buf, old) };
@@ -208,7 +208,7 @@ impl NodeBufs {
     }
 
     fn data_layout(&self) -> Result<Layout, AllocError> {
-        NodeBuf::layout(self.data_bytes() / size_of::<u64>())
+        NodeBuf::layout(self.data_bytes() / size_of::<Align8>())
     }
 
     fn aux_data_layout(&self) -> Result<Layout, AllocError> {

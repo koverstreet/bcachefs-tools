@@ -63,15 +63,15 @@ use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
 use crate::data::{keylist::key_set_val_u64s, write::WriteFlags};
-use crate::data_structures::dst_room::{DstInit, DstRoom};
+use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom, EntryCursor};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Deleted, Val};
+use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
 use crate::util::alloc::{flags, Box};
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{ArmRef, List, ListEnd, Measure, SelfSized, State, Unsized, Validated, WalkState};
+use crate::util::vstructs::{ArmRef, List, SelfSized, State, Unsized, Validated};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
@@ -754,13 +754,6 @@ impl<'t> TransAttempt<'t> {
         self.trans.kmalloc_grow(layout.size().next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 
-    /// A room of @u64s of this attempt's memory, holding a deleted key.
-    pub fn bkey_alloc(&self, u64s: u32) -> Result<TransBkey<'_, 't>, BchError> {
-        let k = BkeyI::new(POS_MIN, Deleted::default());
-        Ok(TransBkey { cursor: Box::with_capacity_in(k, u64s as usize * size_of::<u64>(), self.allocator())?,
-                       t: PhantomData, v: PhantomData })
-    }
-
     /// A copy of @k - any form of key, of any type - as any key's.
     pub fn bkey_copy(&self, k: impl BkeyV<Holds: ValidatedVal>) -> Result<TransBkey<'_, 't>, BchError> {
         TransBkey::new_in(k.as_sc(), self.allocator())
@@ -809,24 +802,16 @@ impl<'t> TransAttempt<'t> {
         Ok(unsafe { dst.cast::<V>() })
     }
 
-    /// @k as a mutable copy, for an update, with at least @min_bytes: past
-    /// @k's own value, zeroes, which is what those fields read as, and the key
-    /// covers them, so writes there go in with the commit.
-    pub(crate) fn make_mut_noupdate<V: ?Sized + ValidatedVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
-        -> Result<TransBkey<'_, 't, V>, BchError>
-    {
-        let mut dst = self.reassemble_room(k, min_bytes)?;
-        dst.k_mut().u64s = dst.buf_u64s() as u8;
-        Ok(dst)
-    }
-
     /// @k as a mutable copy, not yet an update: of the type @k is read as -
     /// any key's, as it is, or a typed key's, grown to all of its value
-    /// (MutBkey).
+    /// (MutBkey). Past @k's own value, zeroes, which is what those fields read
+    /// as, and the key covers them, so writes there go in with the commit.
     pub fn bkey_make_mut_noupdate<V: MutBkey + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>)
         -> Result<TransBkey<'_, 't, V::Mut>, BchError>
     {
-        let k = self.make_mut_noupdate(k, V::MIN_BYTES)?;
+        let mut k = self.reassemble_room(k, V::MIN_BYTES)?;
+        let room = k.cursor.room().capacity();
+        k.cursor.resize(room)?;
         Ok(unsafe { k.cast() })
     }
 
@@ -1006,30 +991,13 @@ impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
         core::ptr::from_mut(self.cursor.room_mut()).cast()
     }
 
-    /// The entry @init makes put in at byte @at of its key's List @list, the
-    /// key as much longer: Cursor::insert_at()'s.
-    pub fn insert_at<E, End, M>(&mut self, list: impl FnOnce(&mut BkeyI) -> &mut List<E, Validated, End>, at: usize,
-                                m: M, init: impl DstInit<E>) -> Result<(), C::Err>
-    where
-        E: Unsized + ?Sized,
-        Validated: WalkState<E>,
-        End: ListEnd<E>,
-        M: Measure<E> + Clone,
-    {
-        self.cursor.insert_at(list, at, m, init)
-    }
-
-    /// The entry at byte @at of its key's List @list taken out, the key as
-    /// much shorter: Cursor::remove_at()'s.
-    pub fn remove_at<E, End, M>(&mut self, list: impl FnOnce(&mut BkeyI) -> &mut List<E, Validated, End>, at: usize,
-                                m: M)
+    /// Its key's List @list, at its first entry: Cursor::entries()'s.
+    pub fn entries<E, End, M, L>(&mut self, list: L, m: M) -> EntryCursor<'_, C, BkeyI, E, End, M, L>
     where
         E: ?Sized,
-        Validated: WalkState<E>,
-        End: ListEnd<E>,
-        M: Measure<E>,
+        L: Fn(&mut BkeyI) -> &mut List<E, Validated, End>,
     {
-        self.cursor.remove_at(list, at, m)
+        self.cursor.entries(list, m)
     }
 
     pub fn as_ptr(&self) -> *const BkeyI<Val> {
@@ -1148,18 +1116,11 @@ impl<'a, 't> TransBkey<'a, 't, AnyVal, KeyInPlace<'a>> {
     }
 }
 
-impl<'a, 't, V: ?Sized + ValidatedVal, C: KeyCursor> TransBkey<'a, 't, V, C> {
-    /// Any key's, as it's queued: validated, as AsRef<BkeyI> reads it.
-    pub fn into_any(self) -> TransBkey<'a, 't, AnyVal, C> {
-        TransBkey { cursor: self.cursor, t: PhantomData, v: PhantomData }
-    }
-}
-
 /// Its key, and its room: what a trigger may grow it into.
 impl<'a, V: ?Sized + ValidatedVal> From<TransBkey<'a, '_, V, KeyInPlace<'a>>> for UpdateKey<'a> {
     fn from(k: TransBkey<'a, '_, V, KeyInPlace<'a>>) -> Self {
         let buf_u64s = k.buf_u64s();
-        let room = k.into_any().cursor;
+        let room = k.cursor;
         UpdateKey { k: ThinMut::from(&mut **room), buf_u64s }
     }
 }

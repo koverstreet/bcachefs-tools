@@ -3,12 +3,11 @@
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use crate::alloc::accounting::{self, DiskAccountingPos, DiskAccountingType};
-use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::write_buffer::flush::move_keys_from_inc_to_flushing;
 use crate::btree::write_buffer::keys::{wb_key_u64s, KeysLiveMut, WbKeys};
-use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, AccountingKey, Buf,
+use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, AccountingKey, BtreeWriteBufferedKeyInit, Buf,
     FlushingGuard, FsBtreeWriteBuffer, IncGuard, WB_RESIZE_GFP, WbBtree, WbFlushCaller as Caller};
 use crate::data_structures::{enum_array::ArrayEnum, eytzinger::Eytzinger0};
 use crate::debug::trace::events;
@@ -255,8 +254,8 @@ impl<'a> Intake<'a> {
                     prt!(out, "{}", BkeySC::from(k).to_text(fs));
                 });
 
-                let mut new = AccountingKey::default();
-                new.last_mut().set(k.as_sc()).unwrap_or_else(|e| panic!("an accounting key, in its room: {e}"));
+                let new = AccountingKey::init(BtreeWriteBufferedKeyInit { journal_seq: 0, k: BkeySC::from(k) })
+                    .unwrap_or_else(|e| panic!("an accounting key, in an accounting key's room: {e}"));
 
                 b.inc.accounting.push(new)?;
 

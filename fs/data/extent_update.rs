@@ -29,7 +29,7 @@
 
 use crate::alloc::capacity::{DiskReserved, ReservationFlags};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, KeyCursor, ValidatedVal};
+use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, KeyCursor};
 use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::update::extent_whiteout_type;
@@ -429,13 +429,13 @@ impl<'a, 't> TransAttempt<'t> {
     ///
     /// Top up @disk_res according to @opts.check_enospc. Only the last
     /// commit takes @opts.flush if the key is split.
-    pub fn extent_update<V: ?Sized + ValidatedVal>(&self, iter: &mut BtreeIter<'t>,
-                                    k: TransBkey<'a, 't, V>, disk_res: &DiskReserved,
-                                    i_sectors_delta_total: Option<&mut i64>,
-                                    opts: ExtentUpdateOpts<'_, '_>) -> Result<(), BchError>
+    pub fn extent_update(&'a self, iter: &mut BtreeIter<'t>,
+                         k: impl Into<TransBkey<'a, 't>>, disk_res: &DiskReserved,
+                         i_sectors_delta_total: Option<&mut i64>,
+                         opts: ExtentUpdateOpts<'_, '_>) -> Result<(), BchError>
     {
         let ExtentUpdateOpts { new_i_size, check_enospc, change_cookie, mut flush, inode_update } = opts;
-        let mut k = k.into_any();
+        let mut k = k.into();
 
         /*
          * This traverses us the iterator without changing iter->path->pos to

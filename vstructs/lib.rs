@@ -378,17 +378,6 @@ impl IntRepr for bool {
     }
 }
 
-/// A struct ending in a DST of ours, its last field - #[derive(SelfSized)]'s,
-/// which says what it is and where: what a room of one reaches it by,
-/// DstRoomIn::last_mut().
-///
-/// # Safety
-/// Its last field is a Last, at LAST_AT.
-pub unsafe trait LastField: SelfSized {
-    type Last: ?Sized + SelfSized;
-    const LAST_AT: usize;
-}
-
 /// A type whose value says how long it is: so a thin pointer, the value's
 /// address alone, reaches all of one (util/thin.rs's pointer types). A DST
 /// whose head records its length - or a sized type that says so, its length
@@ -456,9 +445,24 @@ pub trait VStruct: SelfSized + DstHead<Head: Plain> {
 /// A count a header's field holds - u64s, nr_devs - as a usize: a plain
 /// integer, or one of C's little-endian ones.
 pub trait Count: Sized {
+    /// The most it can say, as a usize - usize::MAX if it can say more.
+    const MAX: usize;
+
     fn count(&self) -> usize;
     /// @n as this count - None if it doesn't fit.
     fn from_count(n: usize) -> Option<Self>;
+}
+
+/// @max, as a usize: usize::MAX if it's more.
+#[doc(hidden)]
+pub const fn count_max_of(max: u128) -> usize {
+    if max > usize::MAX as u128 { usize::MAX } else { max as usize }
+}
+
+/// The most the count @f takes out can say: Count::MAX, by its type, so a
+/// field of a packed struct needs no reference. @f is never called.
+pub const fn count_max<S, C: Count>(_f: fn(S) -> C) -> usize {
+    C::MAX
 }
 
 /// The size of the field @f takes out - by its type, so a field of a packed
@@ -491,6 +495,7 @@ pub trait ArmOf<U: ?Sized> {
 
 macro_rules! count {
     ($($t:ty),*) => { $(impl Count for $t {
+        const MAX: usize = count_max_of(<$t>::MAX as u128);
         fn count(&self) -> usize { *self as usize }
         fn from_count(n: usize) -> Option<Self> { n.try_into().ok() }
     })* };
@@ -499,12 +504,13 @@ count!(u8, u16, u32, u64);
 
 // zerocopy's, aligned to 1: a packed struct's
 macro_rules! count_zerocopy_le {
-    ($($t:ident),*) => { $(impl Count for zerocopy::byteorder::little_endian::$t {
+    ($($t:ident $p:ty),*) => { $(impl Count for zerocopy::byteorder::little_endian::$t {
+        const MAX: usize = count_max_of(<$p>::MAX as u128);
         fn count(&self) -> usize { self.get() as usize }
         fn from_count(n: usize) -> Option<Self> { Some(Self::new(n.try_into().ok()?)) }
     })* };
 }
-count_zerocopy_le!(U16, U32, U64);
+count_zerocopy_le!(U16 u16, U32 u32, U64 u64);
 
 /// vstruct!(unsized T_head, u64s), for an unsized vstruct - what
 /// #[unsized_vstruct(u64s = ..)] makes: @u64s is its header's count of the
@@ -1381,9 +1387,10 @@ pub trait DstHead {
 /// one, names.
 pub type Head<T> = <T as DstHead>::Head;
 
-/// A SelfSized type whose length is its head's: what a cursor resizing one,
-/// or an entry in it, sets - the one place that does.
-pub trait SetLen: SelfSized + DstHead<Head: Plain> {
+/// How a DST's head says its length: what a collect making one, a cursor
+/// resizing one, or an entry in one sets - the one place that does. A value
+/// whose container says how long it is - a key's, an arm's - says nothing.
+pub trait SetLen: DstHead {
     /// The most its head can say.
     const MAX_BYTES: usize;
 
@@ -1642,6 +1649,13 @@ pub trait Measure<E: ?Sized> {
     }
 }
 
+impl<E: ?Sized, M: Measure<E>> Measure<E> for &M {
+    #[inline(always)]
+    fn len_in(&self, b: &[u8]) -> Result<usize, VStructError> {
+        (**self).len_in(b)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct SelfLen;
 
@@ -1764,20 +1778,15 @@ where
         Entries { rest: self.as_bytes(), at: 0, m, err: None, _entry: PhantomData }
     }
 
-    pub fn iter_mut_by<M: Measure<E>>(&mut self, m: M) -> EntriesMut<'_, E, S, End, M> {
-        EntriesMut { rest: plain_bytes_mut(&mut self.words), at: 0, m, err: None, _entry: PhantomData }
+    /// iter_by(), from byte @at: an entry's start, or the walk reads what
+    /// isn't one as one - its caller's word.
+    pub(crate) fn iter_by_from<M: Measure<E>>(&self, m: M, at: usize) -> Entries<'_, E, S, End, M> {
+        let rest = self.as_bytes().get(at..).unwrap_or_default();
+        Entries { rest, at, m, err: None, _entry: PhantomData }
     }
 
-    /// The entry at byte @at dropped, as @m measures it, those after it moved
-    /// down and zeroes past them: the bytes it took - what holds the List
-    /// shrinks by them. None if no entry starts at @at.
-    pub fn remove_by<M: Measure<E>>(&mut self, m: M, at: usize) -> Option<usize> {
-        let len = self.iter_mut_by(m).with_offsets().find(|&(o, _)| o == at).map(|(_, e)| size_of_val(e))?;
-        let b = plain_bytes_mut(&mut self.words);
-        let end = b.len();
-        b.copy_within(at + len.., at);
-        b[end - len..].fill(0);
-        Some(len)
+    pub fn iter_mut_by<M: Measure<E>>(&mut self, m: M) -> EntriesMut<'_, E, S, End, M> {
+        EntriesMut { rest: plain_bytes_mut(&mut self.words), at: 0, m, err: None, _entry: PhantomData }
     }
 }
 
@@ -1818,8 +1827,7 @@ where
     /// The walk from byte @at: an entry's start, or the walk reads what
     /// isn't one as one - at()'s callers' word.
     fn walk_from(&self, at: usize) -> Entries<'_, E, Validated, End> {
-        let rest = self.as_bytes().get(at..).unwrap_or_default();
-        Entries { rest, at, m: SelfLen, err: None, _entry: PhantomData }
+        self.iter_by_from(SelfLen, at)
     }
 
     /// Its entries from byte @at on - for what keeps where its entries are,
@@ -1908,7 +1916,8 @@ pub struct ListWriter<'a, E: ?Sized> {
 impl<'a, E: ?Sized> ListWriter<'a, E> {
     /// Entries written into @room, from its start: what's in it till then
     /// isn't theirs.
-    pub fn new(room: &'a mut [u64]) -> Self {
+    pub fn new<U: Plain>(room: &'a mut [U]) -> Self {
+        const { assert!(align_of::<U>() >= align_of::<u64>(), "a List written into storage less aligned than its words") };
         ListWriter { rest: plain_bytes_mut(room), written: 0, _entry: PhantomData }
     }
 
@@ -1968,7 +1977,7 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
 /// that says - a deleted key, an empty section. What a room is made holding
 /// by Default and init_storage(). A type whose default head isn't one of it -
 /// a typed key, whose value is longer than none - has none.
-pub trait DstDefault: SelfSized + DstHead<Head: Default + Plain> {}
+pub trait DstDefault: SelfSized + SetLen<Head: Default + Plain> {}
 
 /// The alignment a storage type asks for - a room's, a ListBuf's, a node
 /// buffer's: its unit, as aligned as a List's words, and nothing else. Not
@@ -2082,11 +2091,10 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
 
     /// @u64s past its entries, zeroed, added - for what's put there. Panics if
     /// reserve() didn't make them.
-    fn extend(&mut self, u64s: usize) -> &mut [u64] {
+    fn extend(&mut self, u64s: usize) -> &mut [Align8] {
         let (at, cap) = (self.u64s(), self.capacity());
         self.buf.extend_zeroed(u64s)
-            .unwrap_or_else(|| panic!("a List entry of {u64s} u64s at {at}, past the {cap} reserve() made"));
-        &mut self.words_mut()[at..][..u64s]
+            .unwrap_or_else(|| panic!("a List entry of {u64s} u64s at {at}, past the {cap} reserve() made"))
     }
 
     /// All of @src's entries added after these, in room reserve() made; @src
@@ -2112,7 +2120,7 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
 
     /// @src's first @u64s - whole entries - moved here, after these.
     fn move_u64s(&mut self, src: &mut Self, u64s: usize) {
-        self.extend(u64s).copy_from_slice(&src.words()[..u64s]);
+        self.extend(u64s).copy_from_slice(&src.buf.elems()[..u64s]);
         src.remove_u64s(0, u64s);
     }
 
@@ -2355,6 +2363,12 @@ macro_rules! entries_walk {
         {
             fn offset(&self) -> usize {
                 self.at
+            }
+        }
+
+        impl<'a, E: ?Sized, S: State, End, M> $name<'a, E, S, End, M> {
+            pub fn bytes_left(&self) -> usize {
+                self.rest.len()
             }
         }
 

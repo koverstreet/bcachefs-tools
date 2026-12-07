@@ -8,7 +8,7 @@ use crate::btree::node::{BsetAppender, BsetTree, BsetTreeMut, BtreeNode, LastBse
 use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyType, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
-use crate::util::vstructs::{dst_room::DstRoomIn, plain_bytes, EntryWalk, SelfSized, Unsized, Unvalidated};
+use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn}, plain_bytes, EntryWalk, SelfSized, Unsized, Unvalidated};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -347,11 +347,9 @@ impl<'a> BsetTreeMut<'a> {
         BsetAppender { t: self, end }
     }
 
-    /// The @remove_u64s at offset @at replaced by the key @f makes in a room
-    /// of @u64s, accounted: Vec::splice(). The keys after move, and its length
-    /// is set once.
-    pub fn splice_with(&mut self, at: u16, remove_u64s: u16, u64s: u16,
-                       f: impl FnOnce(&mut DstRoomIn<BkeyP<Unvalidated>, &mut [u64]>)) {
+    /// The @remove_u64s at offset @at made @u64s, the keys after moved and
+    /// its length set: where they are, in its words.
+    fn move_keys(&mut self, at: u16, remove_u64s: u16, u64s: u16) -> usize {
         let t = *self.entry();
         invariant!(t.first_offset() <= at, at + remove_u64s <= t.end_offset);
         let (at, end, remove_u64s, u64s) =
@@ -362,21 +360,27 @@ impl<'a> BsetTreeMut<'a> {
                 "a bset spliced to {} u64s, past its room of {}", end - remove_u64s + u64s, words.len());
         words.copy_within(at + remove_u64s..end, at + u64s);
 
-        if u64s != 0 {
-            let mut room = DstRoomIn::from_storage(&mut words[at..at + u64s]);
-            f(&mut room);
-            assert!(room.u64s() as usize == u64s, "a {} u64 key made in a {u64s} u64 room", room.u64s());
-            self.meta.nr.account_key_add(self.set, ThinRef::from(&*room));
-        }
-
         if u64s != remove_u64s {
             self.set_u64s(t.u64s() + u64s - remove_u64s);
         }
+        at
+    }
+
+    /// The @remove_u64s at offset @at replaced by the key @init makes,
+    /// accounted - Vec::splice(), of one key: the u64s it takes. The keys
+    /// after move, and its length is set once.
+    pub fn splice(&mut self, at: u16, remove_u64s: u16, init: impl DstInit<BkeyP<Unvalidated>>) -> u16 {
+        let u64s = (init.size().expect("a key a bset holds") / size_of::<u64>()) as u16;
+        let at = self.move_keys(at, remove_u64s, u64s);
+        let room = DstRoomIn::new_with(&mut self.bset.elems_mut()[at..][..u64s as usize], init)
+            .expect("a key, in the room made for it");
+        self.meta.nr.account_key_add(self.set, ThinRef::from(&*room));
+        u64s
     }
 
     /// The @u64s at offset @at gone, the keys after moved down: Vec::drain().
     pub fn remove(&mut self, at: u16, u64s: u16) {
-        self.splice_with(at, u64s, 0, |_| {})
+        self.move_keys(at, u64s, 0);
     }
 
     /// Its keys from offset @at on gone.
@@ -386,21 +390,20 @@ impl<'a> BsetTreeMut<'a> {
 }
 
 impl BsetAppender<'_, '_> {
-    /// The key @f makes - given the set's meta, its format - in the bset's
-    /// room past the keys appended so far: appended, and accounted.
-    pub fn push_with(&mut self, f: impl FnOnce(&NodeMeta, &mut DstRoomIn<BkeyP<Unvalidated>, &mut [u64]>)) {
+    /// The key @init makes, in the bset's room past the keys appended so far:
+    /// appended, and accounted - it, where it is.
+    pub fn push(&mut self, init: impl DstInit<BkeyP<Unvalidated>>) -> &mut BkeyP<Unvalidated> {
         let t = &mut *self.t;
         let at = self.end - t.entry().data_offset as usize;
         let words = t.bset.elems_mut();
         assert!(at <= words.len(), "appending at {at} of a bset's room of {} u64s", words.len());
-        let mut room = DstRoomIn::from_storage(&mut words[at..]);
+        let k = DstRoomIn::new_with(&mut words[at..], init)
+            .unwrap_or_else(|e| panic!("{e:?}: a key appended at u64 {at} of a bset"))
+            .into_mut();
 
-        f(t.meta, &mut room);
-
-        let u64s = room.u64s();
-        assert!(u64s != 0 && u64s * size_of::<u64>() <= room.capacity(), "a {u64s} u64 key appended in a {} byte room", room.capacity());
-        t.meta.nr.account_key_add(t.set, ThinRef::from(&*room));
-        self.end += u64s;
+        t.meta.nr.account_key_add(t.set, ThinRef::from(&*k));
+        self.end += k.u64s();
+        k
     }
 }
 

@@ -232,12 +232,13 @@ pub use crate::data_structures::genradix::GenRadix;
 use crate::data_structures::fifo::Fifo;
 
 macro_rules! count_le {
-    ($($t:ident),*) => { $(impl crate::util::vstructs::Count for $t {
+    ($($t:ident $p:ty),*) => { $(impl crate::util::vstructs::Count for $t {
+        const MAX: usize = crate::util::vstructs::count_max_of(<$p>::MAX as u128);
         fn count(&self) -> usize { self.get() as usize }
         fn from_count(n: usize) -> Option<Self> { Some(Self::new(n.try_into().ok()?)) }
     })* };
 }
-count_le!(Le16, Le32, Le64);
+count_le!(Le16 u16, Le32 u32, Le64 u64);
 
 // Opaque to TypeInfo, as bindgen's were: size only.
 macro_rules! typeinfo_opaque {

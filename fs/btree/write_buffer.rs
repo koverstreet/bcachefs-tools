@@ -38,7 +38,7 @@ use crate::data::ptrs::BtreePtrs;
 use crate::data_structures::{dst_room::{Cursor, DstRoomIn}, enum_array::EnumArray};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, Btree, BtreeFlags, DiskBpos};
+use crate::format::{Btree, BtreeFlags, DiskBpos};
 use crate::fs::{Fs, FsFlag as Flag};
 use crate::journal::pins::{JournalPinType::JOURNAL_PIN_TYPE_other, Pin, PinHolder};
 use crate::locking::{ExclusiveGuard, Locked, MemallocFlags, Mutex};
@@ -48,10 +48,10 @@ use crate::util::place::{Contained, FieldPath};
 use crate::util::projections::{Volatile, VolatilePeek};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{cast_plain, plain_bytes, DstDefault, DstHead, Unvalidated};
+use crate::util::vstructs::{cast_plain, plain_bytes, Align8, Unvalidated};
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, new_lock, prt};
-use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, Plain, SelfSized, TypeInfo};
+use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Plain, Publish, SelfSized, TypeInfo};
 use pin_init::pin_data;
 
 /*
@@ -150,27 +150,12 @@ pub struct BtreeWriteBufferedKey {
     pub k: BkeyI,
 }
 
-/// What precedes a buffered key's value: its seq, and its key's header.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Plain)]
-pub struct WbKeyHead {
-    pub journal_seq: u64,
-    pub k: Bkey,
-}
-
-impl DstHead for BtreeWriteBufferedKey {
-    type Head = WbKeyHead;
-}
-
-/// Its default: seq 0, a deleted key.
-impl DstDefault for BtreeWriteBufferedKey {}
-
 const SEQ_U64S: usize = BtreeWriteBufferedKey::K_AT / size_of::<u64>();
 const _: () = assert!(SEQ_U64S == 1);
 
 /* BTREE_WRITE_BUFERED_VAL_U64s_MAX only applies to accounting keys */
 type AccountingKey =
-    DstRoomIn<BtreeWriteBufferedKey, [u64; SEQ_U64S + BKEY_U64S + BTREE_WRITE_BUFERED_VAL_U64s_MAX as usize]>;
+    DstRoomIn<BtreeWriteBufferedKey, [Align8; SEQ_U64S + BKEY_U64S + BTREE_WRITE_BUFERED_VAL_U64s_MAX as usize]>;
 
 #[stable_enum(closed)]
 #[nr]

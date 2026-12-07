@@ -19,9 +19,9 @@
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::alloc::AllocError;
-use crate::{cast_plain_mut, plain_bytes, unit_bytes, unit_bytes_mut, DstDefault, DstHead,
-    EntryWalk, InState, LastField, List, ListEnd, Measure, Plain, SelfSized, SetLen, Unit, Unsized, Validated,
-    WalkState};
+use crate::{cast_plain_mut, plain_bytes, unit_bytes, unit_bytes_mut, DstDefault, Unit,
+    DstHead, EntryWalk, InState, List, ListEnd, Measure, Plain, SelfSized, SetLen, Unsized,
+    Validated};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
 /// A T as long as its room - its metadata the room's - the T itself as long as
@@ -120,16 +120,6 @@ impl<T: ?Sized + DstDefault + Unsized, B: Storage> DstRoomIn<T, B> {
     }
 }
 
-impl<T: ?Sized + LastField, B: Storage> DstRoomIn<T, B> {
-    /// Its T's last field's room: the storage past its sized fields - what
-    /// the last field grows into, growing its T.
-    pub fn last_mut(&mut self) -> DstRoomIn<T::Last, &mut [B::Elem]> {
-        let elem = size_of::<B::Elem>();
-        const { assert!(T::LAST_AT % size_of::<B::Elem>() == 0, "a last field between a room's elements") };
-        DstRoomIn { _t: PhantomData, buf: &mut self.buf.elems_mut()[T::LAST_AT / elem..] }
-    }
-}
-
 impl<'a, T: ?Sized + SelfSized, E: Unit> DstRoomIn<T, &'a mut [E]> {
     /// Its T, for as long as it was lent: the room given up.
     pub fn into_mut(self) -> &'a mut T {
@@ -177,12 +167,12 @@ impl<T: ?Sized + SelfSized + Plain + DstHead<Head: Plain>, B: Storage + Zeroable
     }
 }
 
-impl<T: ?Sized + DstDefault + Unsized, B: Storage + Zeroable> DstRoomIn<T, B> {
-    /// Default's, made in place: for a room too big for the stack.
-    pub fn init_default() -> impl Init<Self> {
-        init!(Self { _t: PhantomData, buf <- init_zeroed() }).chain(|r: &mut Self| {
-            r.set(collect(T::Head::default(), core::iter::empty::<T::Elem>()))
-                .unwrap_or_else(|e| panic!("{e:?}: {}'s default, in its room", core::any::type_name::<T>()));
+impl<T: ?Sized + SelfSized + Unsized, B: Storage + Zeroable> DstRoomIn<T, B> {
+    /// init(), made in place: for a room too big for the stack. Panics if it
+    /// can't hold the T @init makes.
+    pub fn init_in_place(init: impl DstInit<T>) -> impl Init<Self> {
+        init!(Self { _t: PhantomData, buf <- init_zeroed() }).chain(move |r: &mut Self| {
+            write(r, init, 0).unwrap_or_else(|e| panic!("{e:?}: a {}, in its room", core::any::type_name::<T>()));
             Ok(())
         })
     }
@@ -302,34 +292,34 @@ impl<T: ?Sized> DstInit<T> for CopyOf<'_, T> {
 
 /// A T of @head, its tail the A @tail makes - its elements, an iterator of
 /// them; its List, entries_by(); its arm, the arm's constructor: a DST's
-/// constructor.
+/// constructor. Its length is set as T's head says it, NoRoom past what that
+/// can, and it's padded to T's alignment with zeroes.
 pub fn collect<T, A, I>(head: T::Head, tail: I) -> Collect<T, A, I>
 where
-    T: ?Sized + Unsized + DstHead,
+    T: ?Sized + Unsized + SetLen,
     A: ?Sized + Unsized,
     I: DstInit<A>,
 {
     Collect { head, tail, _t: PhantomData }
 }
 
-/// A T as a collect makes it: its head's fields, then its tail - and zeroes
-/// after it to its head's size, if it doesn't reach it.
 pub struct Collect<T: ?Sized + DstHead, A: ?Sized, I> {
     head: T::Head,
     tail: I,
     _t:   PhantomData<fn() -> (*const T, *const A)>,
 }
 
-impl<T: ?Sized + Unsized + DstHead, A: ?Sized + Unsized, I: DstInit<A>> DstInit<T> for Collect<T, A, I> {
+impl<T: ?Sized + Unsized + SetLen, A: ?Sized + Unsized, I: DstInit<A>> DstInit<T> for Collect<T, A, I> {
     #[inline]
     fn size(&self) -> Result<usize, NoRoom> {
-        Ok((T::TAIL + self.tail.size()?).max(T::MIN_BYTES))
+        T::fits((T::TAIL + self.tail.size()?).max(T::MIN_BYTES).next_multiple_of(T::ALIGN))
     }
 
     #[inline]
-    unsafe fn init(self, slot: *mut T) {
+    unsafe fn init(mut self, slot: *mut T) {
+        let size = self.size().expect("a collect's size, as its slot was made");
         let len = self.tail.size().expect("a collect's tail, as its size was");
-        let size = (T::TAIL + len).max(T::MIN_BYTES);
+        T::set_len(&mut self.head, size);
         let b = slot.cast::<u8>();
         unsafe {
             core::ptr::copy_nonoverlapping((&raw const self.head).cast::<u8>(), b, T::TAIL.min(size_of::<T::Head>()));
@@ -439,8 +429,7 @@ impl<T: ?Sized + SelfSized + Unsized> DstRoom<T> {
     /// What's in them is a T only once the caller has written one.
     unsafe fn room_bytes(&mut self, bytes: usize) -> Result<&mut [u8], NoRoom> {
         self.fits(bytes)?;
-        let have = self.capacity();
-        Ok(unsafe { core::slice::from_raw_parts_mut((&raw mut self.0).cast::<u8>(), have) })
+        Ok(unsafe { core::slice::from_raw_parts_mut((&raw mut self.0).cast::<u8>(), bytes) })
     }
 }
 
@@ -494,13 +483,13 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
     /// its error, and the T as it was, past its room or what a T can say.
     fn resize(&mut self, bytes: usize) -> Result<(), Self::Err>
     where
-        T: SetLen,
+        T: SetLen<Head: Plain>,
     {
         T::fits(bytes)?;
         let old = size_of_val::<T>(self.room());
-        let b = unsafe { self.room_bytes(bytes) }?;
-        b[old.min(bytes)..old.max(bytes)].fill(0);
-        T::set_len(cast_plain_mut(&mut b[..size_of::<T::Head>()]).expect("a T's head, at its start"), bytes);
+        let b = unsafe { self.room_bytes(old.max(bytes)) }?;
+        b[old.min(bytes)..].fill(0);
+        T::set_len(cast_plain_mut(b).expect("a T's head, at its start"), bytes);
         Ok(())
     }
 
@@ -512,62 +501,20 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
         write(self, init, old)
     }
 
-    /// The entry at byte @at of its T's List @list taken out, those after it
-    /// moved down, and the T as much shorter: @list is the T's last part, run
-    /// to its end, which is what's given up. Panics if no entry starts at @at.
-    fn remove_at<E, End, M>(&mut self, list: impl FnOnce(&mut T) -> &mut List<E, Validated, End>, at: usize, m: M)
+    /// Its T's List @list, at its first entry - @list the T's last part, run
+    /// to its end: to find an entry in, and edit it there.
+    fn entries<E, End, M, L>(&mut self, list: L, m: M) -> EntryCursor<'_, Self, T, E, End, M, L>
     where
-        T: SetLen,
         E: ?Sized,
-        Validated: WalkState<E>,
-        End: ListEnd<E>,
-        M: Measure<E>,
+        L: Fn(&mut T) -> &mut List<E, Validated, End>,
     {
         let t: &mut T = self.room_mut();
-        let t_end = (&raw const *t).cast::<u8>().wrapping_add(size_of_val(t));
+        let t_len = size_of_val(t);
+        let t_end = (&raw const *t).cast::<u8>().wrapping_add(t_len);
         let l = list(t);
-        assert!(core::ptr::eq(l.as_bytes().as_ptr_range().end, t_end), "an entry removed from a List not at its T's end");
-        let removed = l.remove_by(m, at).unwrap_or_else(|| panic!("no entry at byte {at} of the List to remove"));
-
-        // its List's last @removed bytes, zeroes now, are what the T gives up
-        let bytes = size_of_val::<T>(self.room()) - removed;
-        let b = unsafe { self.room_bytes(bytes) }.expect("a T shrunk, in its room");
-        T::set_len(cast_plain_mut(&mut b[..size_of::<T::Head>()]).expect("a T's head, at its start"), bytes);
-    }
-
-    /// The entry @init makes put in at byte @at of its T's List @list - where
-    /// an entry starts, or the List's end - those after it moved up, and the T
-    /// as much longer: @list is the T's last part, run to its end. Its error,
-    /// and the T as it was, if it can't be that long. Panics if @at is neither.
-    fn insert_at<E, End, M>(&mut self, list: impl FnOnce(&mut T) -> &mut List<E, Validated, End>, at: usize, m: M,
-                            init: impl DstInit<E>) -> Result<(), Self::Err>
-    where
-        T: SetLen,
-        E: Unsized + ?Sized,
-        Validated: WalkState<E>,
-        End: ListEnd<E>,
-        M: Measure<E> + Clone,
-    {
-        let need = init.size()?;
-        let t: &mut T = self.room_mut();
-        let old = size_of_val(t);
-        let t_end = (&raw const *t).cast::<u8>().wrapping_add(old);
-        let l = list(t);
-        assert!(core::ptr::eq(l.as_bytes().as_ptr_range().end, t_end), "an entry inserted in a List not at its T's end");
-        let list_len = l.as_bytes().len();
-        assert!(at == list_len || l.iter_by(m.clone()).with_offsets().any(|(o, _)| o == at),
-                "no entry at byte {at} of a List of {list_len}, to insert at");
-
-        let (at, new) = (old - list_len + at, old + need);
-        if new > T::MAX_BYTES {
-            return Err(NoRoom { need: new, have: T::MAX_BYTES }.into());
-        }
-        let b = unsafe { self.room_bytes(new) }?;
-        b.copy_within(at..old, at + need);
-        unsafe { init.init(E::from_raw_mut(b[at..].as_mut_ptr(), need)) };
-        m.assert_len(&b[at..at + need]);
-        T::set_len(cast_plain_mut(&mut b[..size_of::<T::Head>()]).expect("a T's head, at its start"), new);
-        Ok(())
+        assert!(core::ptr::eq(l.as_bytes().as_ptr_range().end, t_end), "an entry cursor in a List not at its T's end");
+        let start = t_len - l.as_bytes().len();
+        EntryCursor { c: self, list, m, start, at: 0, _t: PhantomData }
     }
 
     /// The same T, in the same room, lent.
@@ -582,11 +529,117 @@ where
     C: ?Sized + Cursor<T>,
 {
     let size = init.size()?;
-    let b = unsafe { c.room_bytes(size) }?;
-    let end = old.max(size).min(b.len());
-    b[size..end].fill(0);
+    let b = unsafe { c.room_bytes(old.max(size)) }?;
+    b[size..].fill(0);
     unsafe { init.init(T::from_raw_mut(b.as_mut_ptr(), size)) };
     Ok(())
+}
+
+/// A cursor's T's List, at one of its entries or its end - found by walking
+/// it, and its room lent, so what it's at is an entry: LinkedList's
+/// CursorMut. Its edits are the T's, the T's length following.
+pub struct EntryCursor<'c, C: ?Sized, T: ?Sized, E: ?Sized, End, M, L> {
+    c:     &'c mut C,
+    list:  L,
+    m:     M,
+    /// The List's offset in the T, and the cursor's in the List: bytes.
+    start: usize,
+    at:    usize,
+    _t:    PhantomData<fn(&mut T) -> (&mut E, End)>,
+}
+
+impl<C, T, E, End, M, L> EntryCursor<'_, C, T, E, End, M, L>
+where
+    C: ?Sized + Cursor<T>,
+    T: ?Sized + SelfSized + Unsized + SetLen<Head: Plain>,
+    E: ?Sized + Unsized,
+    End: ListEnd<E>,
+    M: Measure<E>,
+    L: Fn(&mut T) -> &mut List<E, Validated, End>,
+{
+    /// Moved on to the first entry from where it is that @f says, by its
+    /// offset in the List and itself: false, and at the List's end, if none.
+    pub fn find(&mut self, mut f: impl FnMut(usize, &E) -> bool) -> bool {
+        let mut w = (self.list)(self.c.room_mut()).iter_by_from(&self.m, self.at);
+        let (at, found) = loop {
+            let o = w.offset();
+            match w.next() {
+                Some(e) if f(o, e) => break (o, true),
+                Some(_)            => {}
+                None               => break (o, false),
+            }
+        };
+        self.at = at;
+        found
+    }
+
+    /// Where it's at, in bytes from the List's start.
+    pub fn offset(&self) -> usize {
+        self.at
+    }
+
+    /// The bytes the @n entries from where it's at take, and the List's bytes
+    /// after them. Panics if there aren't @n.
+    fn span(&mut self, n: usize) -> (usize, usize) {
+        let at = self.at;
+        let mut w = (self.list)(self.c.room_mut()).iter_by_from(&self.m, at);
+        let old = (0..n).map(|_| w.next().map_or_else(|| panic!("{n} entries from byte {at}, past its List's end"), size_of_val))
+            .sum();
+        (old, w.bytes_left())
+    }
+
+    /// The @old bytes where it's at, @tail after them, made @new, written by
+    /// @f - those after moved, what the T gives up zeroed, its length set: its
+    /// error, and the T as it was, if it can't be that long.
+    fn rewrite(&mut self, (old, tail): (usize, usize), new: usize, f: impl FnOnce(&M, &mut [u8])) -> Result<(), C::Err> {
+        let at = self.start + self.at;
+        let (t_old, t_new) = (at + old + tail, T::fits(at + new + tail)?);
+        let b = unsafe { self.c.room_bytes(t_new.max(t_old)) }?;
+        b.copy_within(at + old..t_old, at + new);
+        b[t_new..].fill(0);
+        f(&self.m, &mut b[at..at + new]);
+        T::set_len(cast_plain_mut(b).expect("a T's head, at its start"), t_new);
+        Ok(())
+    }
+
+    /// The @n entries from where it's at replaced by the one @init makes -
+    /// Vec::splice()'s, of one entry: it's then at it. Panics if there aren't
+    /// @n.
+    pub fn splice(&mut self, n: usize, init: impl DstInit<E>) -> Result<(), C::Err> {
+        let (span, need) = (self.span(n), init.size()?);
+        self.rewrite(span, need, |m, b| {
+            unsafe { init.init(E::from_raw_mut(b.as_mut_ptr(), need)) };
+            m.assert_len(b);
+        })
+    }
+
+    /// The entry @init makes put in where it's at - Vec::insert()'s: it's
+    /// then at the new one, the one that was there after it.
+    pub fn insert(&mut self, init: impl DstInit<E>) -> Result<(), C::Err> {
+        self.splice(0, init)
+    }
+
+    /// The entry it's at taken out: it's then at the one after. Panics at the
+    /// List's end.
+    pub fn remove_current(&mut self) {
+        let span = self.span(1);
+        self.rewrite(span, 0, |_, _| {}).expect("a T shrunk, in its room");
+    }
+
+    /// The entry it's at made @bytes long - cut, or grown, its new bytes
+    /// zeroes - its own count following. Panics at the List's end.
+    pub fn resize_current(&mut self, bytes: usize) -> Result<(), C::Err>
+    where
+        E: SetLen<Head: Plain>,
+    {
+        let span @ (old, _) = self.span(1);
+        E::fits(bytes)?;
+        self.rewrite(span, bytes, |m, b| {
+            b[old.min(bytes)..].fill(0);
+            E::set_len(cast_plain_mut(b).expect("an entry's head, at its start"), bytes);
+            m.assert_len(b);
+        })
+    }
 }
 
 impl<T: ?Sized + SelfSized + Unsized, B: Storage> Cursor<T> for DstRoomIn<T, B> {

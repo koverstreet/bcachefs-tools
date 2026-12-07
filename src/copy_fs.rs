@@ -36,6 +36,7 @@ use bcachefs_kernel::snapshots::subvolume;
 use bcachefs_kernel::btree::bkey::{spos, BkeyI, BkeyV, BKEY_U64S};
 use bcachefs_kernel::btree::iter::{CommitFlags, UpdateTriggerFlags};
 use bcachefs_kernel::data_structures::dst_room::{Cursor as _, DstRoomIn};
+use bcachefs_kernel::util::vstructs::Align8;
 use bcachefs_kernel::format::Btree;
 use bcachefs_kernel::posix::inode_opts::get_io_opts;
 use bcachefs_kernel::util::rcu::read_lock;
@@ -366,7 +367,7 @@ fn link_data(
         let generation = ca.bucket_gen(b, &read_lock()).expect("a bucket of the device");
         let ptr = ExtentPtr::new().with_offset(physical).with_dev(0).with_generation(generation);
 
-        let mut k = DstRoomIn::<BkeyI, [u64; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
+        let mut k = DstRoomIn::<BkeyI, [Align8; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
         k.set(BkeyI::new(spos(dst.bi_inum, logical + sectors, u32::MAX), Extent::new([(&ptr).into()])))
             .expect("room for an extent of one pointer");
         k.k.size = sectors as u32;

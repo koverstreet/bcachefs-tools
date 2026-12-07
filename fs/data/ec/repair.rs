@@ -18,7 +18,6 @@
 //! hands the new stripe to its task. A round drops the locks to read and
 //! write, and runs attempts of its own.
 
-use crate::data_structures::dst_room::Cursor;
 use crate::fs::{Dev, Fs};
 use crate::alloc::backpointers::{BackpointerPos, Extent};
 use crate::alloc::capacity::DiskReservation;
@@ -362,10 +361,9 @@ fn stripe_repair_narrow<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
 }
 
 /// Our own extent updates change its block counts.
-fn stripe_repair_reload(t: &TransAttempt<'_>, key: &mut BkeyBuf, s: Bpos) -> Result<(), BchError> {
+fn stripe_repair_reload(t: &TransAttempt<'_>, s: Bpos) -> Result<BkeyBuf, BchError> {
     let mut iter = BtreeIter::new(t, Btree::stripes, s, BtreeIterFlags::empty());
-    key.set(iter.peek_slot_typed::<Stripe>(t)?.as_sc()).unwrap_or_else(|e| panic!("a stripe key, in a BkeyBuf: {e}"));
-    Ok(())
+    Ok(BkeyBuf::from_key(iter.peek_slot_typed::<Stripe>(t)?.into()))
 }
 
 /// Rebuild around the blocks that read clean, after taking every other
@@ -387,8 +385,7 @@ fn stripe_repair_unrebuildable<'f>(r: &RepairRound<'_, '_>, h: OpenStripe<'f>, s
         drop_block_extents(trans, s, i as u32)?;
     }
 
-    let mut key = BkeyBuf::new();
-    trans.lockrestart_do(|t| stripe_repair_reload(t, &mut key, s.k.p.into()))?;
+    let key = trans.lockrestart_do(|t| stripe_repair_reload(t, s.k.p.into()))?;
     let s = BkeySC::from(&key).arm::<Stripe>().expect("a stripe, as reloaded");
     let b = StripeBlocks::get(fs, s)?;
 

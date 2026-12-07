@@ -68,11 +68,12 @@
 //! be generous with field sizes in the common part of the key format (64 bit
 //! inode number, 64 bit offset, 96 bit version field, etc.) for negligible cost.
 
+use crate::util::vstructs::Align8;
 use crate::alloc::{disk_groups_format::{TargetEncoded, LABEL_SIZE}, replicas_format::ReplicasEntryV1};
 use crate::data::{compress::CompressionOptValue, extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::init::passes_format::RecoveryPassStables;
 use crate::types::{Le8, Le16, Le32, Le64};
-use crate::util::vstructs::dst_room::{collect, entries_by, Collect, CopyOf, DstInit, DstRoomIn, NoRoom};
+use crate::util::vstructs::dst_room::{collect, entries_by, Collect, CopyOf, DstInit, DstRoomIn};
 use crate::util::vstructs::{cast_plain_mut, from_bytes_mut, plain_bytes_mut, ArmOf, Entries,
                             EntriesMut, Head, List, SelfLen, State, Unsized, Unvalidated, VStructError, Validated};
 use crate::btree::bkey::{AnyKey, BkeySC, ValidatedVal, BKEY_U64S};
@@ -323,7 +324,7 @@ impl<S: State> BkeyP<S> {
 }
 
 #[cstruct_macros::incoherent]
-impl DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]> {
+impl DstRoomIn<BkeyP<Unvalidated>, [Align8; BKEY_U64S]> {
     /// The deleted key in format @f: as long as its key, every field at its
     /// offset - its bits zero - for a packer to fill in.
     pub fn deleted_in(f: &BkeyFormat) -> Self {
@@ -1834,14 +1835,12 @@ jset_entry_keys!(jset_entry_btree_keys, jset_entry_btree_root, jset_entry_overwr
 impl JsetEntry<Validated> {
     /// An entry for @btree_id at @level, its payload the A @arm makes:
     /// jset_entry_init(), filled in.
-    pub fn new<A, I>(btree_id: u8, level: u8, arm: I) -> EntryInit<A, I>
+    pub fn new<A, I>(btree_id: u8, level: u8, arm: I) -> Collect<Self, A, I>
     where
         A: ?Sized + ArmOf<JsetEntry<Validated>, Tag = u8> + Unsized,
         I: DstInit<A>,
     {
-        let u64s = arm.size().map_or(0, |s| s / size_of::<u64>()) as u16;
-        let h = JsetEntryHead { u64s: u64s.into(), btree_id, level, type_: A::TAG, pad: [0; 3], _data: [] };
-        EntryInit(collect(h, arm))
+        collect(JsetEntryHead { btree_id, level, type_: A::TAG, ..Default::default() }, arm)
     }
 
     /// Its keys, if its payload is keys: None for any other entry.
@@ -1854,28 +1853,6 @@ impl JsetEntry<Validated> {
             JsetEntryRef::log_bkey(e)          => e.start.iter(),
             _ => return None,
         })
-    }
-}
-
-/// An A entry as JsetEntry::new() makes it: its header, then its arm.
-pub struct EntryInit<A: ?Sized, I>(Collect<JsetEntry<Validated>, A, I>);
-
-impl<A: ?Sized + Unsized, I: DstInit<A>> DstInit<JsetEntry<Validated>> for EntryInit<A, I> {
-    /// NoRoom past what an entry's u16 of u64s says.
-    #[inline]
-    fn size(&self) -> Result<usize, NoRoom> {
-        let need = self.0.size()?;
-        assert!(need % size_of::<u64>() == 0, "a journal entry of {need} bytes, not whole u64s");
-        let max = size_of::<Head<JsetEntry>>() + usize::from(u16::MAX) * size_of::<u64>();
-        if need > max {
-            return Err(NoRoom { need, have: max });
-        }
-        Ok(need)
-    }
-
-    #[inline]
-    unsafe fn init(self, slot: *mut JsetEntry<Validated>) {
-        unsafe { self.0.init(slot) }
     }
 }
 
@@ -1992,8 +1969,7 @@ pub struct JsetEntryLog {
 impl JsetEntryLog<Validated> {
     /// @msg, zero padded to a u64.
     pub fn new(msg: &[u8]) -> impl DstInit<Self> + '_ {
-        let pad = msg.len().next_multiple_of(size_of::<u64>()) - msg.len();
-        collect::<Self, _, _>(Default::default(), msg.iter().copied().chain(core::iter::repeat_n(0, pad)))
+        collect::<Self, _, _>(Default::default(), msg.iter().copied())
     }
 }
 

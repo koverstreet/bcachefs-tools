@@ -26,6 +26,7 @@
 //! A value is an integer (decimal, 0x hex, or negative), or for an
 //! enum-coded field the codeword's name.
 
+use crate::util::vstructs::Align8;
 use core::fmt;
 use crate::btree::{bkey::{prelude::*, AnyKey, AnyVal, BkeyI, BkeyS, BkeySC},
     iter::{NoRoom, TransBkey}};
@@ -153,7 +154,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, AnyVal, C> {
 
 /// A key to set() fields of: Unvalidated - what's written needn't validate,
 /// and may be meant not to - in room for any key's u64s.
-pub type SetKey = DstRoomIn<AnyKey<Unvalidated>, [u64; u8::MAX as usize]>;
+pub type SetKey = DstRoomIn<AnyKey<Unvalidated>, [Align8; u8::MAX as usize]>;
 
 #[cstruct_macros::incoherent]
 impl SetKey {

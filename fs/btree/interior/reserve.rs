@@ -468,9 +468,8 @@ impl BtreeUpdate {
         let devs_rw = BkeySC::from(&*key).arm::<BtreePtrs>().is_some_and(|k| k.devs_rw(fs));
         if devs_rw && !cache.is_full() {
             // made in place: a key's worth of stack
-            let a = cache.push_init(init!(BtreeAlloc { ob, k <- NodeKey::init_default() }? CapacityError))
+            cache.push_init(init!(BtreeAlloc { ob, k <- NodeKey::init_in_place(&*key) }? CapacityError))
                 .expect("room in the reserve cache, checked under its lock");
-            a.k.set(&*key).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
         } else {
             ob.into_iter().for_each(|i| i.put(fs));
         }

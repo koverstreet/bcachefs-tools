@@ -12,7 +12,6 @@
 //! them back.
 
 use crate::init::passes::{RecoveryPass, RunRecoveryPassFlags};
-use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags};
@@ -367,8 +366,6 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
     -> Result<(BkeyBuf, KBox<StripeBuf>, usize), BchError>
 {
     let ec = pick.ec.expect("reconstructing a read of an extent with no stripe");
-    let mut key = BkeyBuf::new();
-    let mut stale = StripeBlockMask::default();
     let found = {
         let trans = crate::btree_trans!(fs);
         trans.lockrestart_do(|t| {
@@ -383,27 +380,26 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
 
             let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, ec.idx()), BtreeIterFlags::SLOTS);
             let Some(s) = iter.peek_slot(t)?.expect("a slot always has a key").arm::<Stripe>() else {
-                return Ok(Some(false));
+                return Ok(Some(None));
             };
-            key.set(s.as_sc()).unwrap_or_else(|e| panic!("a stripe key, in its room: {e}"));
-            stale = StripeBlockMask::default();
+            let mut stale = StripeBlockMask::default();
             let rcu = read_lock();
             for (i, p) in s.v().block_ptrs().iter().enumerate() {
                 if fs.dev_rcu(p.dev().into(), &rcu).is_some_and(|ca| ca.dev_ptr_stale(p, &rcu)) {
                     stale.set(i, true);
                 }
             }
-            Ok(Some(true))
+            Ok(Some(Some((BkeyBuf::from_key(s.into()), stale))))
         })
     };
-    match found {
-        Ok(Some(true)) => {}
+    let (key, stale) = match found {
+        Ok(Some(Some(found))) => found,
         Ok(None) => return Err(crate::data::read::stale(fs, flags)),
         _ => {
             prt!(msg, "error looking up stripe\n");
             return fs.throw(Errcode::stripe_reconstruct);
         }
-    }
+    };
 
     let s = BkeySC::from(&key).arm::<Stripe>().expect("a stripe, as looked up");
     if !ptr_matches_stripe(s, ec, &pick.ptr) {

@@ -15,7 +15,7 @@ use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
 use crate::util::errno::Errno;
 use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataCsumFlag, InlineDataV2, InlineDataV2Whole};
-use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
+use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2, IndirectInlineDataV2Whole};
 use crate::opts::IoOpts;
 use crate::data::checksum::csum_err_msg;
 use crate::errcode::BchError;
@@ -26,6 +26,7 @@ use crate::util::refcount::TryRefcount;
 use crate::util::vstructs::{InPlace, Unvalidated, Validated};
 use crate::os::workqueue::Queue;
 use crate::util::task::Spawn;
+use crate::types::Le64;
 use crate::util::Printbuf;
 use crate::{message, ratelimit, bkey_fsck_err_on, btree_trans, prt};
 
@@ -84,6 +85,23 @@ impl InlineDataV2 {
     /// An inline_data_v2's value: @data, collected, and @csum, its checksum.
     pub fn new(csum: InlineDataCsum, data: impl DstInit<[u8]>) -> impl DstInit<In<Self, Validated>> {
         collect(InlineDataV2Whole { v: Val { __nothing: [] }, csum, data: [] }, data)
+    }
+}
+
+impl IndirectInlineData {
+    /// An indirect_inline_data's value: no references yet, and @data,
+    /// collected.
+    pub fn new(data: impl DstInit<[u8]>) -> impl DstInit<In<Self, Validated>> {
+        collect(Default::default(), data)
+    }
+}
+
+impl IndirectInlineDataV2 {
+    /// An indirect_inline_data_v2's value: no references yet, @data,
+    /// collected, and @csum, its checksum.
+    pub fn new(csum: InlineDataCsum, data: impl DstInit<[u8]>) -> impl DstInit<In<Self, Validated>> {
+        let head = IndirectInlineDataV2Whole { v: Val { __nothing: [] }, refcount: Le64::new(0), csum, data: [] };
+        collect(head, data)
     }
 }
 

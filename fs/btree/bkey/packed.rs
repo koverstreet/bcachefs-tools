@@ -5,14 +5,15 @@
 
 use core::cmp::Ordering;
 use core::ptr::NonNull;
-use crate::btree::bkey::{AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, In, KeyState};
+use crate::btree::bkey::{AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, BkeyVal, Implies, In, KeyState};
+use crate::data_structures::dst_room::{DstInit, NoRoom};
 use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, get, plain_bytes, plain_bytes_mut, ArmRef,
-    Plain, State, Unvalidated, Validated};
+use crate::util::vstructs::{cast_plain, cast_plain_slice, cast_plain_slice_mut, from_bytes_mut, get, plain_bytes, plain_bytes_mut, ArmRef,
+    Plain, State, Unsized, Unvalidated, Validated};
 
 pub use crate::format::BkeyP;
 
@@ -50,6 +51,12 @@ impl BkeyP<Unvalidated> {
 
     pub fn from_slice_mut(s: &mut [u64]) -> Option<&mut Self> {
         Self::from_bytes_mut(plain_bytes_mut(s)).ok()
+    }
+
+    /// Its u64s, the header's included, to pack fields into: any are an
+    /// Unvalidated key's.
+    pub fn as_mut_slice(&mut self) -> &mut [u64] {
+        cast_plain_slice_mut(self.as_bytes_mut()).expect("a packed key is whole u64s")
     }
 }
 
@@ -192,15 +199,6 @@ impl BkeyP {
         }
     }
 
-    /// The key and the value, into @dst.
-    pub fn unpack_into(&self, b: &NodeMeta, dst: &mut [u64]) {
-        let Ok(k) = self.unpack(b);
-        let val = self.val(&b.format);
-
-        plain_bytes_mut(&mut dst[..BKEY_U64S]).copy_from_slice(plain_bytes(&k));
-        dst[BKEY_U64S..][..val.len()].copy_from_slice(val);
-    }
-
     /// disassemble(), of the key unpacked already: @k.
     pub(crate) fn disassembled<'a>(&'a self, f: &BkeyFormat, k: Bkey,
                                    u: &'a mut Bkey) -> BkeySC<'a> {
@@ -287,3 +285,15 @@ impl<'a> TryFrom<&'a mut BkeyP<Unvalidated>> for &'a mut AnyKey<Unvalidated> {
     }
 }
 
+/// A key, unpacked, is a packed key in the current format: its copy is made
+/// as one.
+impl<V: ?Sized + BkeyVal<State: Implies<Unvalidated>>> DstInit<BkeyP<Unvalidated>> for BkeySC<'_, V> {
+    fn size(&self) -> Result<usize, NoRoom> {
+        DstInit::<AnyKey<Unvalidated>>::size(self)
+    }
+
+    unsafe fn init(self, slot: *mut BkeyP<Unvalidated>) {
+        let size = self.k.bytes();
+        unsafe { DstInit::<AnyKey<Unvalidated>>::init(self, AnyKey::<Unvalidated>::from_raw_mut(slot.cast(), size)) }
+    }
+}

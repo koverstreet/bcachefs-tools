@@ -4,6 +4,7 @@
 //! checksummed and submitted - a preflush first, if its flush goes
 //! separately - and, once written, completed in seq order.
 
+use crate::util::vstructs::Align8;
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
@@ -200,7 +201,7 @@ pub type BufLocked<T> = LockedBy<T, (), JournalLockAt>;
 pub type BufLockGuard<'a> = ExclusiveGuard<'a, Noio<Mutex>>;
 
 /* A journal entry's extent key: a pointer for each device it's written to */
-pub type JsetExtent = DstRoomIn<BkeyI, [u64; BKEY_U64S + REPLICAS_MAX as usize]>;
+pub type JsetExtent = DstRoomIn<BkeyI, [Align8; BKEY_U64S + REPLICAS_MAX as usize]>;
 
 #[cstruct_macros::incoherent]
 impl JsetExtent {

@@ -267,9 +267,7 @@ mod strided {
     fn buf() {
         type E = ReplicasEntryV1<Validated>;
         fn entry(devs: &[u8]) -> impl DstInit<E> + '_ {
-            let mut h = Head::<E>::default();
-            h.nr_devs = devs.len() as u8;
-            collect::<E, _, _>(h, devs.iter().copied())
+            collect::<E, _, _>(Head::<E>::default(), devs.iter().copied())
         }
 
         let mut b = StridedBuf::<E>::with_capacity(3, 5).unwrap();

@@ -18,7 +18,7 @@ use crate::init::error::{fs_inconsistent, id, mustfix_fsck_err, sb_error_count, 
 use crate::init::recovery::btree_lost_data;
 use crate::sb::{errors::SbErrorId, members::DevName};
 use crate::types::Le64;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, cast_plain_slice_mut, from_bytes, Plain,
+use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, Plain,
     ArmRef, Head, Unvalidated, VStructError};
 use crate::util::{DateTime, Printbuf, ToText};
 use crate::{message, prt};
@@ -175,8 +175,7 @@ fn journal_key_compat(ctx: &Ctx<'_>, k: &mut [u8]) {
     if ctx.version < MetadataVersion::CURRENT ||
        ctx.big_endian != cfg!(target_endian = "big") ||
        cfg!(CONFIG_BCACHEFS_DEBUG) {
-        let k = cast_plain_slice_mut(k).and_then(BkeyP::from_slice_mut)
-            .expect("a journal key: whole u64s, its u64s checked");
+        let k = BkeyP::<Unvalidated>::from_bytes_mut(k).expect("a journal key, its u64s checked");
         bkey_compat(Some(ctx.fs), ctx.from.btree, ctx.version, ctx.big_endian,
                     ctx.write(), None, k);
     }

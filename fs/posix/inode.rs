@@ -32,6 +32,7 @@
 
 #![allow(non_camel_case_types)]
 
+use crate::util::vstructs::Align8;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeyS,
     BkeySC, In, POS_MIN, SPOS_MAX, BkeyOps};
@@ -439,8 +440,8 @@ impl InodeV3 {
 }
 
 /// @inode packed, as an inode_v3 key at snapshot 0 - the caller's to set.
-pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [u64; INODE_ROOM_U64S]> {
-    let out = DstRoomIn::<BkeyI, [u64; INODE_ROOM_U64S]>::init(BkeyI::new(pos(0, inode.bi_inum), InodeV3::new(inode)))
+pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [Align8; INODE_ROOM_U64S]> {
+    let out = DstRoomIn::<BkeyI, [Align8; INODE_ROOM_U64S]>::init(BkeyI::new(pos(0, inode.bi_inum), InodeV3::new(inode)))
         .expect("a packed inode, in a room for its every field");
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]

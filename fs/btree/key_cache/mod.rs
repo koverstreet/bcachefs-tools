@@ -19,8 +19,8 @@ use core::hash::{Hash, Hasher};
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
-use crate::data_structures::dst_room::Cursor;
-use crate::btree::bkey::{BkeyI, BkeySC, SPOS_MAX};
+use crate::data_structures::dst_room::{Cursor, DstRoom};
+use crate::btree::bkey::{BkeyI, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::iter::TransAttempt;
 use crate::btree::locking::BtreeBkeyCachedCommon;
 use crate::btree::path::{LockedNode, NodeLock, Paths, Write};
@@ -29,10 +29,10 @@ use crate::btree::FsBtree;
 #[cfg(kernel)]
 use crate::c;
 use crate::util::errno::Errno;
-use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoomIn, enum_array::{ArrayEnum, EnumArray}, enum_set::EnumSet,
+use crate::data_structures::{cuckoo::{Cuckoo, Entry}, enum_array::{ArrayEnum, EnumArray}, enum_set::EnumSet,
                              fast_list::{FastList, Listed}};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bpos, Btree, DiskBpos};
+use crate::format::{Bpos, Btree, Deleted, DiskBpos};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::pins::JournalEntryPin;
 use crate::locking::six::SixLockType::{SIX_LOCK_intent, SIX_LOCK_write};
@@ -403,11 +403,12 @@ impl FsBtreeKeyCache {
 }
 
 /// An entry's key buffer: the commit path reallocates it as its key grows.
-pub(crate) type KeyBuf = DstRoomIn<BkeyI, Box<[u64]>>;
+pub(crate) type KeyBuf = Box<DstRoom<BkeyI>, Global>;
 
-/// A key buffer of @u64s, holding a deleted key.
+/// A key buffer with room for @u64s, holding a deleted key: an entry's, which
+/// a fill puts its key in.
 pub(crate) fn key_buf(u64s: usize) -> Option<KeyBuf> {
-    Box::try_zeroed_slice_in(u64s, Global).ok().map(DstRoomIn::init_storage)
+    Box::with_capacity_in(BkeyI::new(POS_MIN, Deleted::default()), u64s * size_of::<u64>(), Global).ok()
 }
 
 /// What an entry's lock protects: written with it write locked, read with it
@@ -423,7 +424,7 @@ pub struct EntryContents {
 impl EntryContents {
     /// Its key buffer's room, in u64s: 0 for no buffer.
     pub(crate) fn key_room(&self) -> usize {
-        self.k.as_ref().map_or(0, |k| k.elems().len())
+        self.k.as_ref().map_or(0, |k| k.capacity() / size_of::<u64>())
     }
 
     pub(crate) fn key(&self) -> &BkeyI {

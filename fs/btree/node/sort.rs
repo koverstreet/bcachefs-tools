@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 use core::mem::offset_of;
 use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::btree::bkey::{self, BKEY_FORMAT_CURRENT, BKEY_U64S, BkeyP};
+use crate::btree::bkey::{self, BKEY_FORMAT_CURRENT, BkeyP};
 use crate::btree::cache::Bounce;
 use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
@@ -12,7 +12,8 @@ use crate::btree::node::keys::{key_at, keys_in};
 use crate::btree::node::{BsetAppender, BtreeNode, BtreeNrKeys, NodeContents, NodeContentsView, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
-use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, Bpos, KEY_FORMAT_LOCAL_BTREE};
+use crate::data_structures::dst_room::CopyOf;
+use crate::format::{Bkey, BtreeNodeFirstEntry, BtreeNodeEntry, Bpos};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::{copy_u64s_small, mem_alloc_profiling_enabled};
@@ -486,23 +487,20 @@ impl BsetAppender<'_, '_> {
     /// node's format, unpacked if it doesn't pack there - not needing a
     /// whiteout.
     pub(crate) fn repack_key(&mut self, src: &NodeMeta, k: ThinRef<'_, BkeyP>, repack: bool) {
-        self.push_with(|dst, room| {
-            if !repack {
-                copy_key(room.storage_mut(), 0, k, |_| {});
-            } else {
-                let k_f = if k.is_packed() { &src.format } else { &BKEY_FORMAT_CURRENT };
-                if bkey::transform(&dst.format, room.storage_mut(), k_f, k) {
-                    room.set_format(KEY_FORMAT_LOCAL_BTREE as u8);
-                } else {
-                    let room_u64s = room.storage_mut().len();
-                    assert!(room_u64s >= BKEY_U64S + k.val_u64s(&src.format),
-                            "unpacking a {} u64 key into a node with {room_u64s} u64s left", k.u64s());
-                    k.unpack_into(src, room.storage_mut());
+        let k = if !repack {
+            self.push(CopyOf(k.get().as_unvalidated()))
+        } else {
+            let k_f = if k.is_packed() { &src.format } else { &BKEY_FORMAT_CURRENT };
+            match bkey::transform(&self.t.meta.format, k_f, k) {
+                Some(p) => self.push(p),
+                None => {
+                    let mut u = Bkey::new();
+                    let Ok(k) = k.get().disassemble(src, &mut u);
+                    self.push(k)
                 }
             }
-
-            room.set_needs_whiteout(false);
-        })
+        };
+        k.set_needs_whiteout(false);
     }
 }
 

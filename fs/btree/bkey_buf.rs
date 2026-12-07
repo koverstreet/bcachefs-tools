@@ -18,6 +18,7 @@ use crate::btree::bkey::{BkeyI, BkeySC};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::inline_vec::InlineOrBoxed;
 use crate::format::Btree;
+use crate::util::vstructs::Align8;
 
 const ONSTACK_U64S: usize = 12;
 
@@ -25,10 +26,10 @@ const ONSTACK_U64S: usize = 12;
 /// C's kmalloc(2048).
 const HEAP_U64S: usize = 256;
 
-pub type BkeyBuf = DstRoomIn<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>>;
+pub type BkeyBuf = DstRoomIn<BkeyI, InlineOrBoxed<Align8, ONSTACK_U64S, HEAP_U64S>>;
 
 #[cstruct_macros::incoherent]
-impl DstRoomIn<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>> {
+impl DstRoomIn<BkeyI, InlineOrBoxed<Align8, ONSTACK_U64S, HEAP_U64S>> {
     /// Holding a deleted key. Out of line:
     /// it zeroes the whole room, and no hot path makes one.
     #[inline(never)]

@@ -4,6 +4,7 @@
 //! stream from its high word down, each its bits above the format's offset.
 //! A key is taken here as its words, from its header on.
 
+use crate::util::vstructs::Align8;
 use core::cmp::Ordering;
 use crate::btree::bkey::format::{bkey_fields, fls64, u64_bitmask, BKEY_FORMAT_CURRENT, FIELDS,
     NR_FIELDS};
@@ -16,7 +17,8 @@ use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, Bpos,
     KEY_FORMAT_CURRENT, KEY_FORMAT_LOCAL_BTREE, KEY_PACKED_BITS_START};
 use crate::os::kernel::unlikely;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{dst_room::{DstRoomIn, Storage}, plain_bytes, plain_bytes_mut, State, Unvalidated};
+use crate::util::vstructs::{dst_room::{CopyOf, DstInit, DstRoomIn, NoRoom, Storage}, plain_bytes, plain_bytes_mut, State,
+    Unsized, Unvalidated};
 use crate::util::{Printbuf, ToText};
 
 /*
@@ -53,9 +55,9 @@ pub struct PackedPos(DstRoomIn<BkeyP<Unvalidated>, PaddedKeyWords>);
 
 impl PackedPos {
     /// @k, with the word the fast paths read before it.
-    fn from_key(k: DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]>) -> Self {
-        let mut w = PaddedKeyWords([0; 1 + BKEY_U64S]);
-        w.elems_mut().copy_from_slice(k.storage());
+    fn from_key(k: &BkeyP<Unvalidated>) -> Self {
+        let (mut w, k) = (PaddedKeyWords([0; 1 + BKEY_U64S]), k.as_slice());
+        w.elems_mut()[..k.len()].copy_from_slice(k);
         PackedPos(DstRoomIn::from_storage(w))
     }
 
@@ -293,12 +295,12 @@ impl BkeyFormat {
     }
 
     /// Just the key, its u64s its own - not the value: None if it doesn't fit.
-    pub fn pack_key(&self, k: &Bkey) -> Option<DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]>> {
+    pub fn pack_key(&self, k: &Bkey) -> Option<DstRoomIn<BkeyP<Unvalidated>, [Align8; BKEY_U64S]>> {
         ebug_assert!(self.nr_fields as usize == NR_FIELDS);
         ebug_assert!(k.format_bits.format() as u32 == KEY_FORMAT_CURRENT);
 
         let mut packed = DstRoomIn::deleted_in(self);
-        let mut s = PackState::new(self, packed.storage_mut());
+        let mut s = PackState::new(self, packed.as_mut_slice());
 
         macro_rules! pack_fields {
             ($( ($id:ident, $($field:ident).+) ),* $(,)?) => {
@@ -432,7 +434,7 @@ impl BkeyFormat {
 
     /// The deleted key at @v, a position's fields past their offsets: by the
     /// bit-stream state machine.
-    fn pack_pos_key(&self, v: [u64; 3]) -> DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]> {
+    fn pack_pos_key(&self, v: [u64; 3]) -> DstRoomIn<BkeyP<Unvalidated>, [Align8; BKEY_U64S]> {
         /*
          * bch2_bkey_pack_key() will write to all of f->key_u64s, minus the 3
          * byte header, but pack_pos() won't if the len/version fields are big
@@ -440,7 +442,7 @@ impl BkeyFormat {
          */
         let mut k = DstRoomIn::deleted_in(self);
 
-        let mut s = PackState::new(self, k.storage_mut());
+        let mut s = PackState::new(self, k.as_mut_slice());
         for (f, v) in POS_FIELDS.into_iter().zip(v) {
             s.set_inc_field_unchecked(f, v);
         }
@@ -568,10 +570,10 @@ fn packed_to_binary_text(out: &mut Printbuf, f: &BkeyFormat, k: &[u64]) {
  * if k is packed bkey_start_pos(k) will successfully pack
  */
 fn transform_key(out_f: &BkeyFormat, in_f: &BkeyFormat, k: ThinRef<'_, BkeyP<impl State>>)
-    -> Option<DstRoomIn<BkeyP<Unvalidated>, [u64; BKEY_U64S]>>
+    -> Option<DstRoomIn<BkeyP<Unvalidated>, [Align8; BKEY_U64S]>>
 {
     let mut out = DstRoomIn::deleted_in(out_f);
-    let mut out_s = PackState::new(out_f, out.storage_mut());
+    let mut out_s = PackState::new(out_f, out.as_mut_slice());
     let mut in_s = UnpackState::new(in_f, k.as_slice());
 
     if !FIELDS.into_iter().all(|f| out_s.set_inc_field(f, in_s.get_inc_field(f))) {
@@ -588,19 +590,33 @@ fn transform_key(out_f: &BkeyFormat, in_f: &BkeyFormat, k: ThinRef<'_, BkeyP<imp
     Some(out)
 }
 
-/// @k in @out_f, its value too, at the front of @out: false if it doesn't fit.
-pub fn transform(out_f: &BkeyFormat, out: &mut [u64], in_f: &BkeyFormat, k: ThinRef<'_, BkeyP<impl State>>) -> bool {
-    let Some(key) = transform_key(out_f, in_f, k) else {
-        return false;
-    };
+/// @k in @out_f, its value too: None if its key doesn't pack there.
+pub fn transform<'a>(out_f: &BkeyFormat, in_f: &BkeyFormat, k: ThinRef<'a, BkeyP<impl State>>) -> Option<Packed<'a>> {
+    let key = transform_key(out_f, in_f, k)?;
+    Some(Packed { key, val: &k.get().as_slice()[in_f.key_u64s as usize..] })
+}
 
-    let (key, val) = (key.as_slice(), &k.as_slice()[in_f.key_u64s as usize..]);
-    let u64s = key.len() + val.len();
-    assert!(u64s <= out.len(), "repacking a {} u64 key, {u64s} u64s repacked, into {} u64s", k.u64s(), out.len());
-    out[..key.len()].copy_from_slice(key);
-    out[key.len()..u64s].copy_from_slice(val);
-    BkeyP::from_slice_mut(&mut out[..u64s]).expect("a transformed key").set_u64s(u64s);
-    true
+/// A key as a node holds it, packed: its key in the node's format -
+/// pack_key()'s, or transform_key()'s - then its value.
+pub struct Packed<'a> {
+    pub(crate) key: DstRoomIn<BkeyP<Unvalidated>, [Align8; BKEY_U64S]>,
+    pub(crate) val: &'a [u64],
+}
+
+impl DstInit<BkeyP<Unvalidated>> for Packed<'_> {
+    fn size(&self) -> Result<usize, NoRoom> {
+        Ok(self.key.bytes() + size_of_val(self.val))
+    }
+
+    unsafe fn init(self, slot: *mut BkeyP<Unvalidated>) {
+        let (key, size) = (self.key.bytes(), self.key.bytes() + size_of_val(self.val));
+        let p = slot.cast::<u8>();
+        unsafe {
+            CopyOf(&*self.key).init(BkeyP::<Unvalidated>::from_raw_mut(p, key));
+            core::ptr::copy_nonoverlapping(self.val.as_ptr().cast::<u8>(), p.add(key), size_of_val(self.val));
+            (*BkeyP::<Unvalidated>::from_raw_mut(p, size)).set_u64s(size / size_of::<u64>());
+        }
+    }
 }
 
 /*
@@ -857,7 +873,8 @@ impl NodeMeta {
     pub fn pack_pos_or_unpacked(&self, pos: Bpos) -> PackedPos {
         self.pack_pos(pos).unwrap_or_else(|| {
             let u = Bkey { p: pos.into(), ..Bkey::new() };
-            PackedPos::from_key(DstRoomIn::from_storage(bkey_words(&u)))
+            let w = bkey_words(&u);
+            PackedPos::from_key(BkeyP::from_slice(&w).expect("an unpacked key, a packed one in the current format"))
         })
     }
 
@@ -866,10 +883,10 @@ impl NodeMeta {
     #[inline(always)]
     fn pack_pos_fields(&self, v: [u64; 3]) -> PackedPos {
         if unlikely(!self.byte_aligned_fields) {
-            return PackedPos::from_key(self.format.pack_pos_key(v));
+            return PackedPos::from_key(&self.format.pack_pos_key(v));
         }
 
-        let mut k = PackedPos::from_key(DstRoomIn::deleted_in(&self.format));
+        let mut k = PackedPos::from_key(&DstRoomIn::deleted_in(&self.format));
         let (buf, at) = k.buf_mut();
         let (bytes, kb) = (plain_bytes_mut(buf), at as u32 * 8);
         for (f, v) in POS_FIELDS.into_iter().zip(v) {

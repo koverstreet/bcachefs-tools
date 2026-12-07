@@ -477,11 +477,6 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
             }
         }
 
-        unsafe impl #vs::LastField for #name {
-            type Last = #last_ty;
-            const LAST_AT: usize = Self::#at;
-        }
-
         #[doc = #init_doc]
         #vis struct #init_name<I> {
             #(#init_fields,)*
@@ -753,6 +748,39 @@ fn vstruct_len(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStr
     })
 }
 
+/// @name's SetLen, from its attribute's `u64s = PATH[, start = EXPR]`: the
+/// inverse of vstruct_len()'s length - its count set to what's past where it
+/// counts from. None for a `bytes = FIELD` length.
+fn vstruct_set_len(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStream, String> {
+    let vs = vs();
+    let Some(u64s) = &args.u64s else { return Ok(quote!()) };
+    let path: Vec<Ident> = syn::parse::Parser::parse2(Punctuated::<Ident, Token![.]>::parse_separated_nonempty,
+                                                      u64s.clone())
+        .map_err(|_| format!("{name}: u64s = {u64s} - a field, or a field's, FIELD.COUNT"))?
+        .into_iter().collect();
+    let (base, set) = match (&args.start, path.as_slice()) {
+        (Some(start), [_]) => (quote!(((#start) as usize)), quote!(h.set_u64s(u64s))),
+        (None, [_]) => (quote!(::core::mem::size_of::<#head>()), quote!(h.set_u64s(u64s))),
+        (None, [hdr, _]) => (quote!(::core::mem::offset_of!(#head, #hdr)
+                                    + #vs::field_size(|p: #head| p.#hdr) as usize),
+                             quote!(h.#hdr.set_u64s(u64s))),
+        _ => return Err(format!("{name}: u64s = {u64s} - a field, or a field's, FIELD.COUNT")),
+    };
+    Ok(quote! {
+        impl<S: #vs::State> #vs::SetLen for #name<S>
+        where
+            #name<S>: #vs::SelfSized,
+        {
+            const MAX_BYTES: usize = (#base).saturating_add(#vs::count_max(|p: #head| p.#(#path).*).saturating_mul(8));
+
+            fn set_len(h: &mut #head, bytes: usize) {
+                let u64s = (bytes - (#base)) / ::core::mem::size_of::<u64>();
+                #set
+            }
+        }
+    })
+}
+
 /// @name's vstruct!(), from its attribute's `u64s = PATH[, start = EXPR]`: an
 /// unsized type's, with @head, counted by its header. A `bytes = FIELD`
 /// length is vstruct_len()'s alone.
@@ -765,6 +793,7 @@ fn vstruct_of(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStre
         return Err(format!("{name}: bytes = and u64s = - its length is one or the other"));
     }
     let start = args.start.as_ref().map(|s| quote!(, start = #s));
+    let set_len = vstruct_set_len(name, head, args)?;
     let u64s = args.u64s.as_ref().map(|c| quote! {
         #vs::vstruct!(unsized #head, #c #start);
 
@@ -773,6 +802,8 @@ fn vstruct_of(name: &Ident, head: &Ident, args: &FamilyArgs) -> Result<TokenStre
                 Self::as_bytes(self)
             }
         }
+
+        #set_len
     });
     Ok(quote!(#u64s))
 }
@@ -1143,7 +1174,7 @@ pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<To
         let (vs, tail) = (vs(), &shape.tail);
         out.extend(quote! {
             #[cstruct_macros::incoherent]
-            impl<B: #vs::dst_room::Storage<Elem = u64>> #vs::dst_room::DstRoomIn<#name<#vs::Validated>, B> {
+            impl<B: #vs::dst_room::Storage> #vs::dst_room::DstRoomIn<#name<#vs::Validated>, B> {
                 /// The entries @keep says to, in order, moved down, the rest
                 /// dropped: Vec::retain(), its count following - its room's
                 /// zeroes past them.
@@ -1243,6 +1274,21 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
             <#name<S> as #vs::DstHead>::Head: ::pin_init::Zeroable,
             <#name<S> as #vs::FlexArray>::Elem: ::pin_init::Zeroable,
         {}
+    });
+    let msg = format!("{name}: padding past its head, which a length would count as elements");
+    let set_msg = format!("{name}: a length its {count_path} can't say");
+    out.extend(quote! {
+        // its count, of the elements past its head
+        impl<S: #vs::State> #vs::SetLen for #name<S> {
+            const MAX_BYTES: usize = (#tail_at).saturating_add(
+                #vs::count_max(|p: #written| p.#count_path).saturating_mul(::core::mem::size_of::<#elem>()));
+
+            fn set_len(h: &mut #written, bytes: usize) {
+                const { assert!(#tail_at == ::core::mem::size_of::<#written>(), #msg) };
+                h.#count_path = #vs::Count::from_count((bytes - (#tail_at)) / ::core::mem::size_of::<#elem>())
+                    .expect(#set_msg);
+            }
+        }
     });
     let len = quote!((#tail_at) + #vs::Count::count(&{ h.#count_path }) * ::core::mem::size_of::<#elem>());
     out.extend(own_count_family(name, &shape, len)?);
@@ -1444,6 +1490,13 @@ fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)
         // its tail
         impl crate::util::vstructs::SizedArm for #written {
             const WRITABLE: bool = #is_plain;
+        }
+
+        // what holds one - its key, its union - says how long it is
+        impl<S: #vs::InPlace> #vs::SetLen for #name<S> {
+            const MAX_BYTES: usize = usize::MAX;
+
+            fn set_len(_: &mut Self::Head, _: usize) {}
         }
     });
     // X<S>: Whole, the struct, with the value traits it derives that are

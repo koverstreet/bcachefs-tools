@@ -273,7 +273,7 @@ use crate::util::rcu::{self, read_lock, RcuDropWorkMember, RcuHead, RcuWorkHead}
 use crate::util::refcount::{AtomicRef, PercpuRef, TryRefcount, WaitableRef};
 use crate::util::sharing::Unshared;
 use crate::util::time_stats::{TimeStatsArray, TimeStatsQuantiles};
-use crate::util::vstructs::{DstDefault, Validated};
+use crate::util::vstructs::{Align8, DstDefault, Validated};
 use crate::util::{DateTime, Nsecs, Printbuf, ToText};
 use crate::{message, new_lock, prt};
 use cstruct_macros::{stable_enum, Init, MaybeZeroable, Publish, TypeInfo};
@@ -488,7 +488,7 @@ pub struct Dev {
 
 /// What a superblock's read into, and kept in: IO-aligned, as it's read and
 /// written in place.
-pub(crate) type SbStorage = AlignedBox<[u64], IO_ALIGN>;
+pub(crate) type SbStorage = AlignedBox<[Align8], IO_ALIGN>;
 pub(crate) type SbRoom = DstRoomIn<Sb, SbStorage>;
 
 /// Its default: its header's, no sections - what a buffer's made holding,

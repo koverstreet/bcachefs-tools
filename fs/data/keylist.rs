@@ -153,7 +153,8 @@ mod tests {
 
     /// Its first two pointers dropped.
     fn drop_two(k: &mut KeylistKey<'_>) {
-        (0..2).for_each(|_| k.remove_at(entries, 0, EntrySizes::ours()));
+        let mut c = k.entries(entries, EntrySizes::ours());
+        (0..2).for_each(|_| c.remove_current());
     }
 
     #[test]

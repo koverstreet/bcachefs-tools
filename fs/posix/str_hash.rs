@@ -9,7 +9,7 @@ use crate::btree::update::UpdateKey;
 use crate::posix::dirent_format::DirentName;
 use crate::util::thin::ThinMut;
 use crate::btree::iter::{
-    polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
+    polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags,
 };
 use crate::posix::inode_format::InodeFlags;
 use crate::posix::inode::InodeUnpacked;
@@ -637,9 +637,9 @@ impl Repair<'_, '_> {
         let old_name = old_d.name();
         let dir = SubvolInum { subvol: 0, inum: old.k.p.inode };
 
-        // each name's dirent in turn, in one room as long as any key - in a
+        // each name's dirent in turn, in one room grown to the longest - in a
         // casefolded directory each name casefolded into one buffer
-        let mut room = t.bkey_alloc(u8::MAX.into())?;
+        let mut room = TransBkey::new_in(BkeyI::new(old.k.p.into(), Deleted::default()), t.allocator())?;
         let mut cf_buf = match self.hash_info.cf_encoding {
             Some(_) => Some(TransBox::leak(t.alloc_slice::<u8>(dirent::CASEFOLD_MAX)?)),
             None    => None,

@@ -224,26 +224,26 @@ impl BtreeTrans<'_> {
                 key_buf(new_u64s)
             };
             let mut new_k = match first {
-                Some(new_k) => new_k,
+                Some(k) => k,
                 None => {
                     self.unlock_updates_write(paths);
                     self.unlock_from(paths, crate::ret_ip!());
 
-                    let Some(new_k) = key_buf(new_u64s) else {
+                    let Some(k) = key_buf(new_u64s) else {
                         fs.log().err(message!(
                             "error allocating memory for key cache key, btree {btree} u64s {new_u64s}"));
                         return fs.throw(Errcode::ENOMEM_btree_key_cache_insert);
                     };
 
                     self.relock_from(paths).and_then(|()| self.lock_updates_write(t, paths))?;
-                    new_k
+                    k
                 }
             };
 
             let PathsUpdates { paths, updates } = paths.paths_and_updates();
             let mut ck = paths[path].locked_key_cached_mut().expect("a cached update's entry, write locked");
             let old_k = ck.contents().key();
-            new_k.set(old_k.as_sc()).unwrap_or_else(|e| panic!("a cached key, in its entry's buffer: {e}"));
+            new_k.set(old_k.as_sc()).unwrap_or_else(|e| panic!("a key cache key, in the room grown for it: {e}"));
             let (old_v, new_v) = (NonNull::from(&old_k.v).cast(), NonNull::from(&new_k.v).cast());
 
             for i in updates.iter_mut() {

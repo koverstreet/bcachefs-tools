@@ -43,8 +43,8 @@ use crate::data::extent_update::ExtentUpdateOpts;
 use crate::data::extents::{Data, Extents};
 use crate::data::io_misc::fpunch_one;
 use crate::errcode::{Errcode, BchError};
-use crate::data::inline_data::{InlineDataMut, InlineDataRef, InlineVal};
-use crate::data::ptrs::{HasPtrsMut, HasPtrsMutEdit, PtrsMut};
+use crate::data::inline_data::{InlineDataRef, InlineVal};
+use crate::data::ptrs::{EntrySizes, HasPtrsMut, PtrsMut};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::errors::FsckFlags;
@@ -60,8 +60,7 @@ use core::mem::size_of;
 use core::ops::{Index, Range};
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use cstruct_macros::MaybeZeroable;
-use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature,
-    REPLICAS_MAX, Bkey};
+use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature};
 
 /// An indirect extent's value, of any type, in any state: what makes its key
 /// type one of Indirect's - an indirect extent, refcounted, in the reflink
@@ -95,20 +94,6 @@ macro_rules! indirect_vals {
     )* };
 }
 indirect_vals!(ReflinkV, IndirectInlineData, IndirectInlineDataV2);
-
-impl Bkey {
-    /// The type a direct extent of its type is, made indirect: deleted for a
-    /// type that has none, as bkey_type_to_indirect() returns 0.
-    pub fn indirect_type(&self) -> BkeyType {
-
-        match self.key_type() {
-            BkeyType::extent         => BkeyType::reflink_v,
-            BkeyType::inline_data    => BkeyType::indirect_inline_data,
-            BkeyType::inline_data_v2 => BkeyType::indirect_inline_data_v2,
-            _                          => BkeyType::deleted,
-        }
-    }
-}
 
 // ── gc ───────────────────────────────────────────────────────────────────
 
@@ -777,8 +762,7 @@ pub fn make_extent_indirect<'a, 't>(
      * from, so snapshot the inode's options onto the reflink_v now;
      * otherwise reconcile would reconcile it against the filesystem
      * defaults instead. (If the source extent already carries the entry,
-     * or the inode's options match the defaults, this is a no-op.) The
-     * allocation below reserves room for the entry + invalid-device padding.
+     * or the inode's options match the defaults, this is a no-op.)
      */
     let opts = crate::posix::inode_opts::get_io_opts(t, None, BkeySC::from(&orig))?;
 
@@ -794,31 +778,23 @@ pub fn make_extent_indirect<'a, 't>(
         return fs.throw(Errcode::ENOSPC_reflink_idx_max);
     }
 
-    let r_v_buf_u64s = orig.k().u64s as u32 + 2 + REPLICAS_MAX;
-    let mut r_v = t.bkey_alloc(r_v_buf_u64s)?;
+    let src = BkeySC::from(&orig);
+    let at  = reflink_iter.pos();
+    let mut r_v = match InlineDataRef::of(src) {
+        Some(InlineDataRef { csum: Some(&csum), data }) =>
+            TransBkey::new_in(BkeyI::new(at, IndirectInlineDataV2::new(csum, data.iter().copied())), t.allocator())?,
+        Some(d) =>
+            TransBkey::new_in(BkeyI::new(at, IndirectInlineData::new(d.data.iter().copied())), t.allocator())?,
+        None => {
+            let sizes = EntrySizes::of(fs);
+            let ptrs = src.arm::<PtrsMut>().expect("made indirect, a key with pointers or inline data");
+            TransBkey::new_in(BkeyI::new(at, ReflinkV::new_by(sizes, ptrs.list().iter_by(sizes))), t.allocator())?
+        }
+    };
 
     let k = r_v.k_mut();
-    *k = Bkey::new();
-    k.type_    = orig.k().indirect_type().0 as u8;
-    k.p        = reflink_iter.pos().into();
     k.resize(orig.k().size);
     k.bversion = orig.k().bversion;
-    k.set_val_bytes(size_of::<Le64>() + orig.k().val_bytes());
-
-    /* The refcount, zero, then the extent's value */
-    *r_v.as_s().arm::<Indirect>().expect("an indirect extent, as just made").refcount_mut() = Le64::new(0);
-
-    let src = BkeySC::from(&orig);
-    if let Some(d) = InlineDataRef::of(src) {
-        let v = InlineDataMut::of(r_v.as_s()).expect("indirect inline data, as just made");
-        v.data.copy_from_slice(d.data);
-        if let (Some(h), Some(&c)) = (v.csum, d.csum) {
-            *h = c;
-        }
-    } else {
-        let src = src.arm::<PtrsMut>().expect("made indirect, a key with pointers or inline data");
-        r_v.as_s().arm::<PtrsMut>().expect("a reflink_v, as just made").into_list_mut().set(src.list());
-    }
 
     r_v.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_other, 0)?;
 

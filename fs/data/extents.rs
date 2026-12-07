@@ -9,7 +9,7 @@ use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{TransAttempt, TransBkey};
 use crate::data::extents_format::{AnyExtentEntry, BtreePtr, BtreePtrV2, Extent, ExtentPtr, ExtentStripePtr,
     CRC128_SIZE_MAX, CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
-use crate::data::reflink_format::ReflinkP;
+use crate::data::reflink_format::{ReflinkP, ReflinkV};
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
 use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntrySizes, ExtentEntry, ExtentEntryMut,
                         Ptrs};
@@ -356,6 +356,18 @@ impl Extent {
         E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
     {
         collect(Default::default(), entries_by(EntrySizes::ours(), entries.into_iter().map(CopyOf)))
+    }
+}
+
+impl ReflinkV {
+    /// A reflink_v's value: no references yet, and @entries - a filesystem's,
+    /// as long as @sizes says - collected.
+    pub fn new_by<'a, E, M>(sizes: M, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
+    where
+        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+        M: Measure<AnyExtentEntry<Validated>> + 'a,
+    {
+        collect(Default::default(), entries_by(sizes, entries.into_iter().map(CopyOf)))
     }
 }
 

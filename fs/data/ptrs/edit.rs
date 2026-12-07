@@ -20,7 +20,9 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Drop the entry at @at, whatever it is, the entries after it moving
     /// down. Panics if no entry starts at @at.
     pub fn drop_entry(&mut self, fs: &Fs, at: EntryPos) {
-        self.remove_at(key_entries, at.0 * size_of::<u64>(), EntrySizes::of(fs));
+        let mut c = self.entries(key_entries, EntrySizes::of(fs));
+        assert!(c.find(|o, _| o == at.0 * size_of::<u64>()), "no entry at u64 {} of a key's entries, to drop", at.0);
+        c.remove_current();
     }
 
     /// Drop the pointer at @at and what was only its: the stripe_ptr before
@@ -117,14 +119,16 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     pub fn insert_entries(&mut self, fs: &Fs, at: EntryPos, entries: &[&AnyExtentEntry<Validated>])
         -> Result<(), C::Err>
     {
-        let sizes = EntrySizes::of(fs);
-        let mut pos = at.0;
-        for (i, e) in entries.iter().enumerate() {
-            if let Err(err) = self.insert_at(key_entries, pos * size_of::<u64>(), sizes, CopyOf(*e)) {
-                (0..i).for_each(|_| self.drop_entry(fs, at));
+        let end = at == self.entries_end();
+        let mut c = self.entries(key_entries, EntrySizes::of(fs));
+        assert!(c.find(|o, _| o == at.0 * size_of::<u64>()) || end,
+                "no entry at u64 {} of a key's entries, to insert at", at.0);
+        // each put in ahead of the one after it
+        for (i, e) in entries.iter().rev().enumerate() {
+            if let Err(err) = c.insert(CopyOf(*e)) {
+                (0..i).for_each(|_| c.remove_current());
                 return Err(err);
             }
-            pos += e._data.len();
         }
         Ok(())
     }

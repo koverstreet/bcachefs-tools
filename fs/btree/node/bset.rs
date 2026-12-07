@@ -3,7 +3,7 @@
 use core::cmp::Ordering;
 use core::fmt;
 use core::mem::offset_of;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
+use crate::btree::bkey::{BkeyI, BkeyP, BkeySC, BkeyV, Packed, PackedPos};
 use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, AuxTree, BFLOAT_FAILED};
 use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, BtreeNode, BtreeNrKeys, LastBsetMut, NodeContents,
     NodeContentsView, NodeMeta};
@@ -603,18 +603,10 @@ impl LastBsetMut<'_> {
 
         let f = &self.meta.format;
         let (packed, val) = (f.pack_key(&insert.k), insert_p.val(f));
-        let src_key = match &packed {
-            Some(k) => k.as_slice(),
-            None    => &insert_p.as_slice()[..BKEY_U64S],
+        let src_u64s = match packed {
+            Some(key) => self.splice(where_, clobber_u64s, Packed { key, val }),
+            None      => self.splice(where_, clobber_u64s, BkeySC::from(insert)),
         };
-        let src_u64s = (src_key.len() + val.len()) as u16;
-
-        self.splice_with(where_, clobber_u64s, src_u64s, |room| {
-            let w = room.storage_mut();
-            w[..src_key.len()].copy_from_slice(src_key);
-            w[src_key.len()..].copy_from_slice(val);
-            room.set_u64s(src_u64s.into());
-        });
 
         if src_u64s != clobber_u64s {
             self.bset_fix_lookup_table(where_, clobber_u64s, src_u64s);

@@ -199,7 +199,7 @@ use crate::btree::bkey::ValidateFlags;
 use crate::c;
 use crate::data::checksum::{csum_err_msg, csum_vstruct};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
-use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::{collect, CopyOf, Cursor, DstRoomIn}};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
@@ -235,9 +235,9 @@ use crate::util::refcount::{RefGuard, Refcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{EntryWalk, UnvalidatedWalk, WalkState, cast_plain, cast_plain_mut, plain_bytes,
-    plain_bytes_mut, read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
-    VStructError, Validated};
+use crate::util::vstructs::{EntryWalk, UnvalidatedWalk, WalkState, cast_plain, cast_plain_mut, plain_bytes_mut,
+    read_past, unit_bytes, unit_bytes_mut, Align8, ArmOf, ArmRef, Head, InPlace, InState, SelfLen, State, Unsized,
+    Unvalidated, VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
 use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, percpu_field, prt};
 use cstruct_macros::{stable_enum, MaybeZeroable, Publish, TypeInfo};
@@ -950,7 +950,7 @@ impl DiskSb {
     }
 
     fn buffer(&self) -> &[u8] {
-        self.data.as_ref().map_or(&[], |r| plain_bytes(r.elems()))
+        self.data.as_ref().map_or(&[], |r| unit_bytes(r.elems()))
     }
 
     pub fn field<F: SbSection + ?Sized>(&self) -> Option<&F::Arm> {
@@ -1026,7 +1026,7 @@ impl SbIo {
         let size = bytes.max(logical_block_size(bdev) as usize).next_power_of_two();
         let buf = SbStorage::try_new_zeroed_slice_gfp(size / size_of::<u64>(), Flags::empty())
             .map_err(|_| BchError::from(Errcode::ENOMEM_sb_buf_realloc))?;
-        bio_fit(&mut self.bio, plain_bytes(&buf[..]))?;
+        bio_fit(&mut self.bio, unit_bytes(&buf[..]))?;
         Ok(buf)
     }
 }
@@ -1105,11 +1105,11 @@ impl core::ops::DerefMut for SbHandle {
 }
 
 impl SbIo {
-    fn bio(&mut self, opf: u32) -> (&mut BioBox<Bio>, &mut [u8], &BlockDevice) {
+    fn bio(&mut self, opf: u32) -> (&mut BioBox<Bio>, &[u8], &BlockDevice) {
         let bio = self.bio.as_mut().expect("superblock IO without a bio: its device not open");
         bio.reset(opf);
         let bdev = self.s_bdev_file.as_ref().expect("superblock IO with no device open").bdev();
-        (bio, self.buf.buffer_mut(), bdev)
+        (bio, self.buf.buffer(), bdev)
     }
 
     fn read(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BchError> {
@@ -1141,9 +1141,9 @@ impl<S: State> Sb<S> {
 fn read_one_super(io: &mut SbIo, storage: &mut SbStorage, offset: u64,
                   err: &mut Printbuf) -> Result<(), BchError> {
     loop {
-        io.read(offset, plain_bytes_mut(&mut storage[..])).inspect_err(|e| prt!(err, "IO error: {}", -e.raw()))?;
+        io.read(offset, unit_bytes_mut(&mut storage[..])).inspect_err(|e| prt!(err, "IO error: {}", -e.raw()))?;
 
-        let buf = plain_bytes(&storage[..]);
+        let buf = unit_bytes(&storage[..]);
         let h = head_of(buf);
 
         sb_err_on!(err, h.magic.b != BCACHE_MAGIC && h.magic.b != BCHFS_MAGIC, invalid_sb_magic,
@@ -1185,7 +1185,7 @@ fn read_one_super(io: &mut SbIo, storage: &mut SbStorage, offset: u64,
 /// Read through @storage, aligned for IO as one on the stack isn't.
 fn read_layout_sector(io: &mut SbIo, storage: &mut SbStorage,
                       err: &mut Printbuf) -> Result<SbLayout, BchError> {
-    let buf = plain_bytes_mut(&mut storage[..]);
+    let buf = unit_bytes_mut(&mut storage[..]);
     io.read(SbLayout::SECTOR.into(), &mut buf[..size_of::<SbLayout>()])?;
     let layout = read_past::<SbLayout>(buf, 0);
     validate_layout(&layout, err)?;
@@ -1337,7 +1337,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
         match read_one_super(io, &mut storage, Sb::SECTOR.into(), &mut primary_err) {
             Ok(()) => {
                 let primary_seq = io.seq;
-                let layout = head_of(plain_bytes(&storage[..])).layout;
+                let layout = head_of(unit_bytes(&storage[..])).layout;
                 validate_layout(&layout, err)?;
                 let offset = read_backup_supers(io, &mut storage, &layout, true, err)?;
                 (offset, primary_seq < io.seq)
@@ -1352,7 +1352,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
         }
     };
 
-    let h = head_of(plain_bytes(&storage[..]));
+    let h = head_of(unit_bytes(&storage[..]));
     let block_bytes = u32::from(h.block_size.get()) << 9;
     let dev_block = logical_block_size(io.bdev().expect("the device it was read from"));
     if block_bytes < dev_block && opts.direct_io_or_default() {
@@ -1364,7 +1364,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
     }
 
     io.buf.data = Some(DstRoomIn::<Sb<Unvalidated>, _>::from_storage(storage)
-        .validate(|b| validate_bytes(plain_bytes_mut(b), opts, sb_offset, ValidateFlags::empty(), err))?);
+        .validate(|b| validate_bytes(unit_bytes_mut(b), opts, sb_offset, ValidateFlags::empty(), err))?);
 
     if primary_bad && sb.io().mode & c::BLK_OPEN_WRITE != 0 {
         match rewrite_primary_super(&mut sb) {
@@ -1592,6 +1592,7 @@ fn field_bytes(sb: &Sb, ty: SbFieldType) -> usize {
     field_get_id(sb, ty).map_or(0, |f| f.as_bytes().len())
 }
 
+#[cfg(test)]
 fn field_offset<S: SbState>(sb: &Sb<S>, ty: SbFieldType) -> Option<usize> {
     let base = core::ptr::from_ref(sb).cast::<u8>() as usize;
     S::field_by_type(sb, ty).map(|f| f.as_bytes().as_ptr() as usize - base)
@@ -1625,50 +1626,41 @@ impl DiskSb {
         self.data = None;
     }
 
-    fn buffer_mut(&mut self) -> &mut [u8] {
-        self.data.as_mut().map_or(&mut [], |r| plain_bytes_mut(r.elems_mut()))
+    /// Section @ty - or a new one at the end, if there's none - resized in
+    /// place to @u64s, those after it moved: grown, zeroed; 0, deleted. The
+    /// buffer must have room.
+    fn field_resize_in_place(&mut self, ty: SbFieldType, u64s: u32) {
+        const ROOM: &str = "a superblock's section resized, in the room it was grown to";
+        let r = self.data.as_mut().expect("a superblock to resize a section of");
+        let mut c = r.entries(|sb| &mut sb.start, SelfLen);
+        let bytes = u64s as usize * size_of::<u64>();
+
+        match (c.find(|_, f| f.type_.get() == ty.0), u64s) {
+            (false, 0) => {}
+            (false, _) => {
+                let mut head = Head::<AnySbField>::default();
+                head.type_ = Le32::new(ty.0);
+                let zeroes = core::iter::repeat_n(0u64, (bytes - FIELD_HEAD) / size_of::<u64>());
+                c.insert(collect::<AnySbField, _, _>(head, zeroes)).expect(ROOM);
+            }
+            (true, 0) => c.remove_current(),
+            (true, _) => c.resize_current(bytes).expect(ROOM),
+        }
     }
 
-    /// @off None makes a new section at the end; @u64s 0 deletes it. The
-    /// buffer must have room.
-    fn field_resize_at(&mut self, ty: SbFieldType, off: Option<usize>, u64s: u32) -> Option<usize> {
-        let new = u64s as usize * size_of::<u64>();
-        let (sb_u64s, end) = (self.sb().u64s(), self.sb_bytes().len());
-        let buf = self.buffer_mut();
+    /// Section @ty made a copy of @src - where it was, or at the end - or
+    /// deleted, None. The buffer must have room.
+    fn field_copy(&mut self, ty: SbFieldType, src: Option<&AnySbField>) {
+        const ROOM: &str = "a superblock's section copied, in the room it was grown to";
+        let r = self.data.as_mut().expect("a superblock to copy a section into");
+        let mut c = r.entries(|sb| &mut sb.start, SelfLen);
 
-        // a section's u64s count its header
-        let old = off.map_or(0, |off| {
-            cast_plain::<Head<AnySbField>>(&buf[off..]).expect("a section's head").u64s() * size_of::<u64>()
-        });
-        let new_end = end + new - old;
-        assert!(new_end <= buf.len(), "superblock resized past its buffer ({new_end} > {})", buf.len());
-
-        let ret = match off {
-            None if u64s == 0 => None,
-            None => {
-                buf[end..new_end].fill(0);
-                let h = cast_plain_mut::<Head<AnySbField>>(&mut buf[end..]).expect("a section's head");
-                h.set_u64s(u64s as usize);
-                h.type_ = Le32::new(ty.0);
-                Some(end)
-            }
-            Some(off) => {
-                let (src, dst) = (off + old, off + new);
-                buf.copy_within(src..end, if u64s != 0 { dst } else { off });
-                if u64s != 0 {
-                    if dst > src {
-                        buf[src..dst].fill(0);
-                    }
-                    cast_plain_mut::<Head<AnySbField>>(&mut buf[off..]).expect("a section's head")
-                        .set_u64s(u64s as usize);
-                }
-                (u64s != 0).then_some(off)
-            }
-        };
-
-        cast_plain_mut::<Head<Sb>>(buf).expect("a superblock's head")
-            .set_u64s(sb_u64s + new / size_of::<u64>() - old / size_of::<u64>());
-        ret
+        match (c.find(|_, f| f.type_.get() == ty.0), src) {
+            (true, Some(f))  => c.splice(1, CopyOf(f)).expect(ROOM),
+            (false, Some(f)) => c.insert(CopyOf(f)).expect(ROOM),
+            (true, None)     => c.remove_current(),
+            (false, None)    => {}
+        }
     }
 }
 
@@ -1686,7 +1678,7 @@ pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
     }
 
     /// @u64s past its header; made if there's none. None if there's no room.
-    fn field_resize_id(&mut self, ty: SbFieldType, u64s: u32) -> Option<usize> {
+    fn field_resize_id(&mut self, ty: SbFieldType, u64s: u32) -> Option<()> {
         let u64s = (FIELD_HEAD / size_of::<u64>()) as u32 + u64s;
         let d = u64s as isize - (field_bytes(self.sb(), ty) / size_of::<u64>()) as isize;
         let new = (self.sb().u64s() as isize + d) as u32;
@@ -1694,13 +1686,13 @@ pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
         self.sb_realloc(new).ok()?;
         self.grow_with(d)?;
 
-        let at = field_offset(self.sb(), ty);
-        self.field_resize_at(ty, at, u64s)
+        self.field_resize_in_place(ty, u64s);
+        Some(())
     }
 
-    fn field_get_minsize_id(&mut self, ty: SbFieldType, u64s: u32) -> Option<usize> {
+    fn field_get_minsize_id(&mut self, ty: SbFieldType, u64s: u32) -> Option<()> {
         if field_get_id(self.sb(), ty).is_some_and(|f| f.as_bytes().len() >= FIELD_HEAD + u64s as usize * size_of::<u64>()) {
-            return field_offset(self.sb(), ty);
+            return Some(());
         }
         self.field_resize_id(ty, u64s)
     }
@@ -1716,9 +1708,7 @@ pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
     }
 
     fn field_delete(&mut self, ty: SbFieldType) {
-        if let Some(off) = field_offset(self.sb(), ty) {
-            self.field_resize_at(ty, Some(off), 0);
-        }
+        self.field_resize_in_place(ty, 0);
     }
 }
 
@@ -2447,18 +2437,13 @@ fn copy_super<T: SbResize + ?Sized>(dst: &mut T, src: &Sb) -> Result<(), BchErro
             continue;
         }
 
-        let src_f = field_get_id(src, ty).map(|f| f.as_bytes());
-        let u64s = src_f.map_or(0, |f| f.len() / size_of::<u64>());
+        let src_f = field_get_id(src, ty);
+        let u64s = src_f.map_or(0, |f| f.as_bytes().len() / size_of::<u64>());
         let grow = u64s.saturating_sub(field_bytes(dst.sb(), ty) / size_of::<u64>());
         if grow > 0 {
             dst.sb_realloc((dst.sb().u64s() + grow) as u32)?;
         }
-
-        let at = field_offset(dst.sb(), ty);
-        let off = dst.field_resize_at(ty, at, u64s as u32);
-        if let (Some(off), Some(f)) = (off, src_f) {
-            dst.buffer_mut()[off..][..f.len()].copy_from_slice(f);
-        }
+        dst.field_copy(ty, src_f);
     }
     Ok(())
 }
@@ -2500,69 +2485,41 @@ pub const BCHFS_MAGIC: [u8; 16] = [
 ];
 
 #[cfg(feature = "std")]
-pub struct SbBuf<S: State = Validated> {
-    /// In u64s: a superblock's alignment. As long as its count says.
-    buf:    std::vec::Vec<u64>,
-    _state: core::marker::PhantomData<S>,
-}
+pub struct SbBuf<S: State = Validated>(DstRoomIn<Sb<S>, Vec<Align8>>);
 
 #[cfg(feature = "std")]
 impl<S: State> SbBuf<S> {
-    fn copied(b: &[u8]) -> Self {
-        let mut buf = vec![0u64; b.len().div_ceil(size_of::<u64>())];
-        plain_bytes_mut(&mut buf[..])[..b.len()].copy_from_slice(b);
-        SbBuf { buf, _state: core::marker::PhantomData }
+    pub fn sb(&self) -> &Sb<S> {
+        &self.0
     }
 
-    fn raw(&self) -> &[u8] {
-        plain_bytes(&self.buf[..])
-    }
-
-    fn raw_mut(&mut self) -> &mut [u8] {
-        plain_bytes_mut(&mut self.buf[..])
+    pub fn sb_mut(&mut self) -> &mut Sb<S> {
+        &mut self.0
     }
 }
 
 #[cfg(feature = "std")]
 impl SbBuf<Unvalidated> {
     pub fn from_bytes(src: &[u8]) -> Result<Self, VStructError> {
-        let mut sb = Self::copied(src);
-        let len = Sb::<Unvalidated>::from_bytes(sb.raw())?.as_bytes().len();
-        sb.buf.truncate(len.div_ceil(size_of::<u64>()));
-        Ok(sb)
+        let n = src.len().div_ceil(size_of::<Align8>());
+        let mut units = Vec::<Align8>::with_capacity(n).expect("a superblock's copy");
+        unit_bytes_mut(units.extend_zeroed_within_capacity(n).expect("as allocated"))[..src.len()]
+            .copy_from_slice(src);
+        let len = Sb::<Unvalidated>::from_bytes(unit_bytes(&units[..]))?.as_bytes().len();
+        units.truncate(len.div_ceil(size_of::<Align8>()));
+        Ok(SbBuf(DstRoomIn::from_storage(units)))
     }
 
-    pub fn sb(&self) -> &Sb<Unvalidated> {
-        Sb::<Unvalidated>::from_bytes(self.raw()).expect("its count, checked when it was made")
-    }
-
-    pub fn sb_mut(&mut self) -> &mut Sb<Unvalidated> {
-        Sb::<Unvalidated>::from_bytes_mut(self.raw_mut()).expect("its count, checked when it was made")
-    }
-
-    pub fn validate(mut self, opts: &OptsGiven, read_offset: u64, flags: ValidateFlags,
+    pub fn validate(self, opts: &OptsGiven, read_offset: u64, flags: ValidateFlags,
                     out: &mut Printbuf) -> Result<SbBuf<Validated>, BchError> {
-        validate(self.sb_mut(), opts, read_offset, flags, out)?;
-        Ok(SbBuf { buf: self.buf, _state: core::marker::PhantomData })
+        Ok(SbBuf(self.0.validate(|b| validate_bytes(unit_bytes_mut(b), opts, read_offset, flags, out))?))
     }
 }
 
 #[cfg(feature = "std")]
 impl SbBuf<Validated> {
     pub fn from_sb(sb: &Sb) -> Self {
-        Self::copied(sb.as_bytes())
-    }
-
-    pub fn sb(&self) -> &Sb {
-        let sb = Sb::<Unvalidated>::from_bytes(self.raw()).expect("its count, validated");
-        // SAFETY: validate() passed, or it's a copy of one that did
-        unsafe { sb.assume_validated() }
-    }
-
-    pub fn sb_mut(&mut self) -> &mut Sb {
-        let sb = Sb::<Unvalidated>::from_bytes_mut(self.raw_mut()).expect("its count, validated");
-        // SAFETY: as sb()'s
-        unsafe { sb.assume_validated_mut() }
+        SbBuf(DstRoomIn::new_with(Vec::new(), CopyOf(sb)).expect("a superblock's copy"))
     }
 }
 

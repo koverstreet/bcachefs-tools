@@ -207,7 +207,7 @@ pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
         }
         (if k.is::<BtreePtrs>() { D::btree } else { D::user }, nr_required)
     } else {
-        return ReplicasPadded::default();
+        return padded(DataType::free, 0, &[]);
     };
 
     padded(data_type, nr_required, &devs)
@@ -541,7 +541,6 @@ impl ReplicasCpu {
             f.start.rewrite(|w| self.entries().try_for_each(|e| {
                 let mut h = Head::<ReplicasEntryV0>::default();
                 h.data_type.set(e.data_type.get());
-                h.nr_devs = e.devs.len() as u8;
                 w.push(collect(h, e.devs.iter().copied()))
             })).expect(what);
         }

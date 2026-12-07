@@ -14,7 +14,7 @@ use crate::data_structures::dst_room::DstRoomIn;
 use crate::errcode::BchError;
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Btree, Deleted};
 use crate::prt;
-use crate::util::Printbuf;
+use crate::util::{vstructs::Align8, Printbuf};
 
 /// What a key type's trigger is called with. @new is mutable: an atomic
 /// trigger can edit the key going in, in place.
@@ -191,8 +191,8 @@ unsafe fn update_op<'a, 't>(t: &'a TransAttempt<'t>, i: &BtreeInsertEntry, old_k
 }
 
 /// A deletion at @p: an op's new key, where it has none.
-pub(crate) fn deleted_room(p: Bpos) -> DstRoomIn<BkeyI, [u64; BKEY_U64S]> {
-    let mut room = DstRoomIn::<BkeyI, [u64; BKEY_U64S]>::default();
+pub(crate) fn deleted_room(p: Bpos) -> DstRoomIn<BkeyI, [Align8; BKEY_U64S]> {
+    let mut room = DstRoomIn::<BkeyI, [Align8; BKEY_U64S]>::default();
     room.k.p = p.into();
     room
 }

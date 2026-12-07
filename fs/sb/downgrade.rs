@@ -407,7 +407,6 @@ fn downgrade_entries(major: u32, version_incompat: MetadataVersion, have_stripes
         let mut head = Head::<SbFieldDowngradeEntry>::default();
         head.version.set(src.version);
         head.recovery_passes = passes;
-        head.nr_errors = le::U16::new(errors.len() as u16);
         table.push(DowngradeEntry { head, errors })?;
     }
     Ok(table)
