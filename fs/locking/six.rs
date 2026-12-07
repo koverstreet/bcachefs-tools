@@ -1036,48 +1036,6 @@ pub unsafe fn six_unlock_ip(lock: &SixLock, ty: SixLockType, ip: usize) {
 }
 
 /*
- * six_lock_downgrade - convert an intent lock to a read lock
- * @lock:	lock to dowgrade
- *
- * @lock will have read count incremented and intent count decremented
- */
-/// # Safety
-/// @lock is held for intent, by the caller.
-pub unsafe fn six_lock_downgrade(lock: &SixLock) {
-    let intent = unsafe { SixHold::from_raw(Locked::from_c(lock), SixLockType::SIX_LOCK_intent) };
-    intent.downgrade().into_raw();
-}
-
-/*
- * six_lock_tryupgrade - attempt to convert read lock to an intent lock
- * @lock:	lock to upgrade
- *
- * On success, @lock will have intent count incremented and read count
- * decremented
- *
- * Return: true on success, false on failure
- */
-/// # Safety
-/// @lock is held for read, by the caller.
-pub unsafe fn six_lock_tryupgrade(lock: &SixLock) -> bool {
-    let read = unsafe { SixHold::from_raw(Locked::from_c(lock), SixLockType::SIX_LOCK_read) };
-    let (Ok(hold) | Err(hold)) = read.try_upgrade();
-    hold.into_raw() == SixLockType::SIX_LOCK_intent
-}
-
-/*
- * six_trylock_convert - attempt to convert a held lock from one type to another
- * @lock:	lock to upgrade
- * @from:	SIX_LOCK_read or SIX_LOCK_intent
- * @to:		SIX_LOCK_read or SIX_LOCK_intent
- *
- * On success, @lock will have intent count incremented and read count
- * decremented
- *
- * Return: true on success, false on failure
- */
-
-/*
  * six_lock_increment - increase held lock count on a lock that is already held
  * @lock:	lock to increment
  * @type:	SIX_LOCK_read or SIX_LOCK_intent
