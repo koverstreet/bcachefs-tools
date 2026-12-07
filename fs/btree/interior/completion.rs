@@ -181,20 +181,21 @@ fn has_reconcile(fs: &Fs, k: BkeySC<'_>) -> bool {
     }))
 }
 
-/// A new node the commit changes the key of, held for intent through the
-/// commit by its iterator, and its pointer's index in new_nodes.
-type KeyChanged<'t> = ArrayVec<(BtreeNodeIter<'t>, usize), UPDATE_NODES_MAX>;
+/// A new node the commit gives its key, held for intent through the commit by
+/// its iterator - so nothing frees it meanwhile - and its pointer's index in
+/// new_nodes.
+type Held<'t> = ArrayVec<(BtreeNodeIter<'t>, usize), UPDATE_NODES_MAX>;
 
 /*
  * The transactional part of an interior btree node update, where we journal the
  * update we did to the interior node and update alloc info:
  *
- * The new nodes whose keys it changes go in @key_changed, the caller's: returned,
+ * The new nodes it gives their keys go in @held, the caller's: returned,
  * it was in the frame twice over - the Result and what's taken from it - under
  * the commit.
  */
 fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_lock: &mut CommitGuard<'_>,
-                           key_changed: &mut KeyChanged<'t>) -> Result<(), BchError>
+                           held: &mut Held<'t>) -> Result<(), BchError>
 {
     let fs = t.fs();
     let btree = u.btree;
@@ -221,9 +222,6 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
 
     for (idx, i) in u.new_nodes_locked(commit_lock).iter_mut().enumerate() {
         let level = u32::from(i.level);
-        if let Pointee::Node { update_node_key, .. } = &mut i.to {
-            *update_node_key = false;
-        }
         strip_reconcile(fs, TransBkey::from_cursor(i.key.reborrow()));
 
         let mut k = t.bkey_reassemble_room(BkeySC::from(&*i.key),
@@ -241,19 +239,23 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
          * available to meet the desired replication level.
          */
 
-        if has_reconcile(fs, k.as_sc()) {
-            let Pointee::Node { b, update_node_key, .. } = &mut i.to else {
-                panic!("a deleted pointer with reconcile state")
-            };
-            match BtreeNodeIter::at_node(t, b.node(fs)) {
-                Ok(iter) => {
-                    *update_node_key = true;
-                    key_changed.push((iter, idx));
+        let reconcile = has_reconcile(fs, k.as_sc());
+        let root = matches!(i.to, Pointee::Node { root: true, .. });
+        let node = match i.to {
+            Pointee::Node { b, .. } if !root || reconcile => match BtreeNodeIter::at_node(t, b.node(fs)) {
+                Ok(iter) => Some(iter),
+                Err(e) if e == BchError::from(Errcode::btree_node_dying) => {
+                    strip_reconcile(fs, k.reborrow());
+                    None
                 }
-                Err(e) if e == BchError::from(Errcode::btree_node_dying) => strip_reconcile(fs, k.reborrow()),
                 Err(e) => return Err(e),
+            },
+            Pointee::Node { .. } => None,
+            Pointee::Deleted => {
+                assert!(!reconcile, "a deleted pointer with reconcile state");
+                None
             }
-        }
+        };
 
         let deleted = BkeyI::<Deleted>::at(k.k().p);
         let mut op = TriggerOp::new(btree, level + 1, BkeySC::from(deleted.as_ref()), k.reborrow(),
@@ -261,42 +263,37 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, commit_loc
         key_trigger(t, &mut op)?;
         i.key.set_key(k.as_sc());
 
-        let (root, update_node_key) = match i.to {
-            Pointee::Node { root, update_node_key, .. } => (root, update_node_key),
-            Pointee::Deleted                           => (false, false),
-        };
-        if !update_node_key || root {
-            let (ty, level) = if root {
-                (JsetEntryType::btree_root, level)
-            } else {
-                (JsetEntryType::btree_keys, level + 1)
-            };
-            t.journal_entry_add(ty, btree.0 as u8, level as u8, k.as_ref())?;
-        } else {
+        let (ty, at) = if root { (JsetEntryType::btree_root, level) } else { (JsetEntryType::btree_keys, level + 1) };
+        t.journal_entry_add(ty, btree.0 as u8, at as u8, k.as_ref())?;
+
+        // The parent's copy in memory, the split's, given the key - a noop the
+        // commit drops if it's unchanged; journaled above. Not for a merge's
+        // deleted pointer, which the parent has had since the merge, nor a node
+        // another update is freeing, whose pointer is that update's to replace
+        if !root && node.is_some() {
             let mut parent = BtreeNodeIter::new(t, btree, k.k().p, 0, level + 1, BtreeIterFlags::INTENT);
             parent.iter().traverse(t)?;
-            /*
-             * XXX: we shouldn't be logging overwrites here, need a
-             * flag for that
-             */
-            t.update(parent.iter(), k, UpdateTriggerFlags::NORUN)?;
+            t.update(parent.iter(), k, UpdateTriggerFlags::NORUN | UpdateTriggerFlags::NOJOURNAL)?;
+        }
+
+        if let Some(iter) = node {
+            held.push((iter, idx));
         }
     }
 
     Ok(())
 }
 
-/// The keys the commit changed given to their nodes, each write locked through
-/// the path that's held it since: nofail, as nothing after the commit can
-/// restart. Under commit_lock, as btree_node_update_key() changes a new node's
-/// key.
+/// Each held node given the key the commit gave it, write locked through the
+/// path that's held it since: nofail, as nothing after the commit can restart.
+/// Under commit_lock, as btree_node_update_key() changes a new node's key.
 fn new_node_keys_set(t: &TransAttempt<'_, '_>, u: &BtreeUpdate, commit_lock: &mut CommitGuard<'_>,
-                     key_changed: &KeyChanged<'_>) {
+                     held: &Held<'_>) {
     let trans = t.trans();
     let mut paths = trans.paths();
     let new_nodes = u.new_nodes_locked(commit_lock);
 
-    for (iter, i) in key_changed {
+    for (iter, i) in held {
         let (idx, level) = (iter.raw.path, paths[iter.raw.path].level().expect("a new node, its path at it"));
         trans.node_lock_write_nofail(&mut paths, idx, level);
         paths[idx].locked_btree_node_mut(level).expect("a new node, write locked").set_key(&*new_nodes[*i].key);
@@ -420,13 +417,13 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
         let mut commit_lock = fs.btree.interior_updates.commit_lock.lock();
 
         let ret = trans.lockrestart_do(|t| {
-            let mut key_changed = KeyChanged::new();
-            nodes_written_trans(t, u, &mut commit_lock, &mut key_changed)?;
+            let mut held = Held::new();
+            nodes_written_trans(t, u, &mut commit_lock, &mut held)?;
             t.commit_journal(Some(&u.disk_res), CommitJournal { flush: None, pin: Some(&u.journal) }, CommitOpts::new()
                      .watermark(Watermark::interior_updates)
                      .flags(CommitFlags::NO_ENOSPC | CommitFlags::NO_CHECK_RW | CommitFlags::JOURNAL_RECLAIM))?;
             journal_seq = t.journal_res_seq();
-            new_node_keys_set(t, u, &mut commit_lock, &key_changed);
+            new_node_keys_set(t, u, &mut commit_lock, &held);
             Ok(())
         });
         if let Err(e) = ret {

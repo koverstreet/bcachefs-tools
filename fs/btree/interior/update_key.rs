@@ -173,8 +173,9 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(())
     }
 
-    /// A new node's key: not in its parent yet - the update that will make it
-    /// reachable has its key, and commits it.
+    /// A new node's key: the update that will make it reachable has it, and
+    /// gives it to the parent as it commits - the parent's until then is the
+    /// split's, never journaled.
     fn new_node_update_key(&self, iter: &BtreeIter<'a>, node: BtreeNodeRef, mut key: TransBkey<'_, 't>)
         -> Result<(), BchError>
     {

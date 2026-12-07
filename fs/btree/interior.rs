@@ -213,6 +213,13 @@ impl OldNode {
 }
 
 /// A pointer the update's commit journals.
+///
+/// A new node's key has a copy in each of: the node (b->key), @key, its parent
+/// - or, as a root, the btree's root record, which follows the journal. Until
+/// the update completes, @key is the one that's right: btree_node_update_key()
+/// changes it and b->key, and the parent's is the split's, never journaled.
+/// Completion computes reconcile state into @key, and gives it to the parent -
+/// as it journals it - and to b->key.
 struct NewPointer {
     level: u8,
     key:   NodeKey,
@@ -220,12 +227,11 @@ struct NewPointer {
 }
 
 enum Pointee {
-    /// A new node, which the commit makes reachable
+    /// A new node, which the commit makes reachable: as the root, if it was
+    /// when the update made it
     Node {
-        b:               BtreeNodeRef,
-        root:            bool,
-        /* the commit's: whether it changed the key, which the node's then given */
-        update_node_key: bool,
+        b:    BtreeNodeRef,
+        root: bool,
     },
     /// A merge's: the pointer at the key's position, deleted
     Deleted,
@@ -237,9 +243,8 @@ impl NewPointer {
             level: b.c.level.get(),
             key:   node_key(b),
             to:    Pointee::Node {
-                b:               BtreeNodeRef::from(b),
-                root:            fs.btree_id_root(b.c.btree_id.get().into()).is_some_and(|r| ptr::eq(r, b.node())),
-                update_node_key: false,
+                b:    BtreeNodeRef::from(b),
+                root: fs.btree_id_root(b.c.btree_id.get().into()).is_some_and(|r| ptr::eq(r, b.node())),
             },
         }
     }
