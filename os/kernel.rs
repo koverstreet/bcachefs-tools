@@ -194,6 +194,17 @@ impl ThreadId {
         Self(NonZeroUsize::new(super::current_id()).expect("a thread's id is an address"))
     }
 
+    /// As a word, for what keeps one in a word: a waiter in a Done's.
+    pub fn into_raw(self) -> NonZeroUsize {
+        self.0
+    }
+
+    /// # Safety
+    /// @raw is into_raw()'s.
+    pub unsafe fn from_raw(raw: NonZeroUsize) -> Self {
+        Self(raw)
+    }
+
     pub(in crate::os) fn task(self) -> NonNull<c::task_struct> {
         NonNull::with_exposed_provenance(self.0)
     }

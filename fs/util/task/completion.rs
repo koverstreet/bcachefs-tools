@@ -42,8 +42,6 @@ use core::pin::Pin;
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::task::{Context, Poll};
-#[cfg(kernel)]
-use crate::c;
 use crate::util::rcu::{self, RcuMember};
 use crate::util::sleep::{Sleep, SleepEnd};
 use crate::util::task::{current_task, park_on, task_in, Resumable, TaskRef, WaitSync};
@@ -55,15 +53,15 @@ use crate::util::task::{current_task, park_on, task_in, Resumable, TaskRef, Wait
 pub mod waiter {
     use super::{current_task, task_in, Context, TaskRef};
 
-    /// A thread, by its task_struct, with no ref.
+    /// A thread, with no ref.
     #[cfg(kernel)]
     #[derive(Clone, Copy)]
-    pub struct Sync(pub(super) super::NonNull<crate::c::task_struct>);
+    pub struct Sync(pub(super) crate::os::kernel::ThreadId);
 
     #[cfg(kernel)]
     impl Sync {
         pub fn current() -> Self {
-            Sync(super::NonNull::new(crate::os::sched::current()).expect("a blocking wait needs a task"))
+            Sync(crate::os::kernel::ThreadId::current())
         }
     }
 
@@ -127,12 +125,12 @@ impl sealed::Waiter for waiter::Sync {
 
     #[cfg(kernel)]
     fn as_ptr(self) -> NonNull<()> {
-        self.0.cast()
+        NonNull::without_provenance(self.0.into_raw())
     }
 
     #[cfg(kernel)]
     unsafe fn wake(p: NonNull<()>, _done: NonNull<()>) {
-        unsafe { c::wake_up_process(p.as_ptr().cast()) };
+        unsafe { crate::os::kernel::ThreadId::from_raw(p.addr()).wake_up() };
     }
 
     #[cfg(not(kernel))]
