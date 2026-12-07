@@ -252,7 +252,7 @@ pub(crate) struct PathSnapshot(BtreePath);
 
 impl PathSnapshot {
     pub(crate) fn of(path: &BtreePath) -> Self {
-        PathSnapshot(unsafe { ptr::read(path) })
+        PathSnapshot(BtreePath { ..*path })
     }
 
     pub(crate) fn to_text(&self, out: &mut Printbuf, idx: PathIdx) {
