@@ -11,7 +11,7 @@ use core::sync::atomic::{fence, AtomicPtr, AtomicUsize,
 use crate::btree::iter::BtreeTrans;
 use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType};
 use crate::btree::node::BtreeNode;
-use crate::btree::path::{level_into_bits, table_arrays, table_header, BtreePath, Levels, PathNode};
+use crate::btree::path::{level_into_bits, table_arrays, table_header, BtreePath, Levels, NodePtr, PathNode};
 use crate::btree::trans::{foreign_bits, transaction_fn_name, BtreeTransBits};
 use crate::c;
 use crate::data_structures::{bitmap::AtomicBitmap, inline_vec::InlineVec};
@@ -102,14 +102,6 @@ impl Trans {
     }
 }
 
-/// btree_node_locked_type() of a path another thread may be changing.
-///
-/// # Safety
-/// @path is in a path table that stays live: the RCU read lock is held.
-unsafe fn path_locked_type(path: *const BtreePath, level: Level) -> BtreeNodeLockedType {
-    BtreeNodeLockedType::of(unsafe { (&raw const (*path).nodes_locked).read_volatile() }, level)
-}
-
 /// trans_paths_allocated() and trans_paths_nr(), of a path table another
 /// thread may be using: the bitmap, then nr_paths, sit before the paths.
 ///
@@ -119,6 +111,62 @@ unsafe fn paths_allocated<'a>(paths: *mut BtreePath) -> (&'a AtomicBitmap, usize
     let nr = unsafe { (*table_header(paths)).nr_paths };
     let words = table_arrays(paths, nr).0.cast::<AtomicUsize>();
     (AtomicBitmap::from_words(unsafe { core::slice::from_raw_parts(words, bits_to_longs(nr)) }), nr)
+}
+
+/// The node locks a transaction holds, path by path and leaf up: another
+/// thread's path table, read under RCU.
+struct HeldLocks {
+    paths:    *mut BtreePath,
+    path_idx: usize,
+    level:    Option<Level>,
+}
+
+impl HeldLocks {
+    const fn new(paths: *mut BtreePath) -> Self {
+        Self { paths, path_idx: 0, level: Some(Level::LEAF) }
+    }
+}
+
+impl Iterator for HeldLocks {
+    type Item = (NodePtr<BtreeBkeyCachedCommon>, BtreeNodeLockedType);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.paths.is_null() {
+            return None;
+        }
+
+        unsafe {
+            let (allocated, nr_paths) = paths_allocated(self.paths);
+            let mut from = self.path_idx;
+
+            while let Some(path_idx) = allocated.next(from, nr_paths) {
+                from = path_idx + 1;
+
+                let path = self.paths.add(path_idx);
+                let locked = (&raw const (*path).nodes_locked).read_volatile();
+                if locked == 0 {
+                    continue;
+                }
+
+                if path_idx != self.path_idx {
+                    self.path_idx = path_idx;
+                    self.level    = Some(Level::LEAF);
+                }
+
+                while let Some(level) = self.level {
+                    self.level = level.parent();
+
+                    let held = BtreeNodeLockedType::of(locked, level);
+                    if held != BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
+                        let b = (&raw const (*Levels::slot(&raw const (*path).l, level)).b).read_volatile();
+                        return Some((b, held));
+                    }
+                }
+            }
+        }
+
+        None
+    }
 }
 
 fn bkey_cached_common_to_text(out: &mut Printbuf, b: &BtreeBkeyCachedCommon) {
@@ -233,14 +281,12 @@ struct TransWaitingForLock {
     node_want:    *mut BtreeBkeyCachedCommon,
     lock_want:    SixLockType,
 
-    /* for iterating over held locks :*/
-    level:        Option<Level>,
-    path_idx:     usize,
+    held:         HeldLocks,
     waitlist_idx: usize,
     node_have:    *mut BtreeBkeyCachedCommon,
 
     /*
-     * Conflicting waiters we found on the lock at (@path_idx, @level),
+     * Conflicting waiters we found on @node_have,
      * cached at snapshot time so iteration is stable against concurrent
      * wakeup activity. @waitlist_idx is the next entry to descend into.
      */
@@ -253,8 +299,7 @@ impl TransWaitingForLock {
             trans:        null_mut(),
             node_want:    null_mut(),
             lock_want:    SixLockType::SIX_LOCK_read,
-            level:        Some(Level::LEAF),
-            path_idx:     0,
+            held:         HeldLocks::new(null_mut()),
             waitlist_idx: 0,
             node_have:    null_mut(),
             waitlist:     InlineVec::new(),
@@ -328,8 +373,7 @@ impl LockGraph {
         top.trans        = trans.0;
         top.node_want    = trans.locking();
         top.lock_want    = trans.lock_want();
-        top.level        = Some(Level::LEAF);
-        top.path_idx     = 0;
+        top.held         = HeldLocks::new(trans.paths());
         top.waitlist_idx = 0;
         top.node_have    = null_mut();
         top.waitlist.clear();
@@ -506,95 +550,63 @@ impl LockGraph {
     fn scan_held_locks(&mut self, rcu: &ReadGuard, cycle: bool) -> Result<Step, Cycle> {
         let top = self.nr - 1;
 
-        let paths = Trans(self.g[top].trans).paths();
-        if paths.is_null() {
-            return Ok(Step::Up);
-        }
-
-        let (allocated, nr_paths) = unsafe { paths_allocated(paths) };
-        let mut from = self.g[top].path_idx;
-
-        while let Some(path_idx) = allocated.next(from, nr_paths) {
-            from = path_idx + 1;
-
-            let path = unsafe { paths.add(path_idx) };
-            if unsafe { (&raw const (*path).nodes_locked).read_volatile() } == 0 {
-                continue;
-            }
-
-            if path_idx != self.g[top].path_idx {
-                self.g[top].path_idx = path_idx;
-                self.g[top].level    = Some(Level::LEAF);
-            }
-
-            while let Some(level) = self.g[top].level {
-                let lock_held = unsafe { path_locked_type(path, level) };
-
-                if lock_held == BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
-                    self.g[top].level = level.parent();
-                    continue;
-                }
-
-                let b = unsafe { (&raw const (*Levels::slot(&raw const (*path).l, level)).b).read_volatile() };
-                self.g[top].node_have = b.as_ptr();
-                if !b.is_node() {
-                    /*
-                     * If we get here, it means we raced with the
-                     * other thread updating its btree_path
-                     * structures - which means it can't be blocked
-                     * waiting on a lock:
-                     */
-                    if !self.remove_non_waiters(0) {
-                        /*
-                         * If lock_graph_remove_non_waiters()
-                         * didn't do anything, it must be
-                         * because we're being called by debugfs
-                         * checking for lock cycles, which
-                         * invokes us on btree_transactions that
-                         * aren't actually waiting on anything.
-                         * Just bail out:
-                         */
-                        self.nr = 0;
-                    }
-
-                    return Ok(Step::Next);
-                }
-
+        while let Some((b, lock_held)) = self.g[top].held.next() {
+            self.g[top].node_have = b.as_ptr();
+            if !b.is_node() {
                 /*
-                 * Lockless walk of wait_fifo: we're under guard(rcu).
-                 * The fifo is rcu_dereference'd and, on realloc, the old
-                 * buffer is freed via kfree_rcu_mightsleep; trans memory
-                 * is RCU-deferred in bch2_trans_put; and slots only
-                 * transition between NULL and a valid pointer (never torn -
-                 * insert publishes .w via smp_store_release). Per-CPU cache
-                 * reuse inside a grace period can aim us at a reused trans —
-                 * benign, cycles missed this pass are caught next.
-                 *
-                 * Snapshot the conflicting trans pointers into a per-frame
-                 * darray so iteration is stable across concurrent wakeups.
-                 * Heap allocation is GFP_NOWAIT|__GFP_NOWARN (can't sleep
-                 * under rcu+preempt). If growth past the inline buffer
-                 * fails, silently truncating would risk missing a cycle;
-                 * bail out with a dedicated restart type + counter so we
-                 * can tell if this ever actually fires in the wild.
+                 * If we get here, it means we raced with the
+                 * other thread updating its btree_path
+                 * structures - which means it can't be blocked
+                 * waiting on a lock:
                  */
-                let lock = unsafe { (*self.g[top].node_have).lock.six() };
-                let _nowarn = MemallocFlags::nowarn();
-                for (w, want) in lock.waiters(rcu) {
-                    let trans = Trans::of_waiter(w.as_ptr());
-
-                    if trans.0 != self.g[top].trans &&
-                       lock_type_conflicts(lock_held, want) &&
-                       self.g[top].waitlist.push(trans.0).is_err() {
-                        return Err(self.waitlist_alloc_failed(cycle));
-                    }
+                if !self.remove_non_waiters(0) {
+                    /*
+                     * If lock_graph_remove_non_waiters()
+                     * didn't do anything, it must be
+                     * because we're being called by debugfs
+                     * checking for lock cycles, which
+                     * invokes us on btree_transactions that
+                     * aren't actually waiting on anything.
+                     * Just bail out:
+                     */
+                    self.nr = 0;
                 }
 
-                self.g[top].level = level.parent();
+                return Ok(Step::Next);
+            }
 
-                if self.g[top].waitlist_idx < self.g[top].waitlist.len() {
-                    return Ok(Step::Next);
+            /*
+             * Lockless walk of wait_fifo: we're under guard(rcu).
+             * The fifo is rcu_dereference'd and, on realloc, the old
+             * buffer is freed via kfree_rcu_mightsleep; trans memory
+             * is RCU-deferred in bch2_trans_put; and slots only
+             * transition between NULL and a valid pointer (never torn -
+             * insert publishes .w via smp_store_release). Per-CPU cache
+             * reuse inside a grace period can aim us at a reused trans —
+             * benign, cycles missed this pass are caught next.
+             *
+             * Snapshot the conflicting trans pointers into a per-frame
+             * darray so iteration is stable across concurrent wakeups.
+             * Heap allocation is GFP_NOWAIT|__GFP_NOWARN (can't sleep
+             * under rcu+preempt). If growth past the inline buffer
+             * fails, silently truncating would risk missing a cycle;
+             * bail out with a dedicated restart type + counter so we
+             * can tell if this ever actually fires in the wild.
+             */
+            let lock = unsafe { (*self.g[top].node_have).lock.six() };
+            let _nowarn = MemallocFlags::nowarn();
+            for (w, want) in lock.waiters(rcu) {
+                let trans = Trans::of_waiter(w.as_ptr());
+
+                if trans.0 != self.g[top].trans &&
+                   lock_type_conflicts(lock_held, want) &&
+                   self.g[top].waitlist.push(trans.0).is_err() {
+                    return Err(self.waitlist_alloc_failed(cycle));
                 }
+            }
+
+            if self.g[top].waitlist_idx < self.g[top].waitlist.len() {
+                return Ok(Step::Next);
             }
         }
 
