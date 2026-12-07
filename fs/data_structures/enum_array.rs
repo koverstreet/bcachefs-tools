@@ -37,7 +37,7 @@ impl<E: ArrayEnum, T> EnumArray<E, T> {
         Self { v: E::array_from_fn(|i| f(E::ALL[i])) }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (E, &T)> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (E, &T)> {
         E::ALL.iter().copied().zip(self.v.as_ref())
     }
 
@@ -47,6 +47,10 @@ impl<E: ArrayEnum, T> EnumArray<E, T> {
 
     pub fn values(&self) -> core::slice::Iter<'_, T> {
         self.v.as_ref().iter()
+    }
+
+    pub fn values_mut(&mut self) -> core::slice::IterMut<'_, T> {
+        self.v.as_mut().iter_mut()
     }
 
     /// None for a value of an open enum no variant has: one this version

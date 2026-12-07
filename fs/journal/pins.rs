@@ -15,6 +15,7 @@ use core::ffi::c_void;
 use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering::{Relaxed, Release, SeqCst}};
+use crate::data_structures::enum_array::EnumArray;
 use crate::data_structures::sort::insertion_sort;
 use crate::alloc::replicas::SbEntry;
 use crate::data_structures::list::{List, ListLinks};
@@ -210,17 +211,17 @@ impl PinDevs {
 
 #[derive(Zeroable)]
 struct PinLists {
-    unflushed: [PinListHead; JournalPinType::NR as usize],
+    unflushed: EnumArray<JournalPinType, PinListHead>,
     flushed:   PinListHead,
 }
 
 impl PinLists {
     fn all(&self) -> impl Iterator<Item = &PinListHead> {
-        self.unflushed.iter().chain(core::iter::once(&self.flushed))
+        self.unflushed.values().chain(core::iter::once(&self.flushed))
     }
 
     fn all_mut(&mut self) -> impl Iterator<Item = &mut PinListHead> {
-        self.unflushed.iter_mut().chain(core::iter::once(&mut self.flushed))
+        self.unflushed.values_mut().chain(core::iter::once(&mut self.flushed))
     }
 }
 
@@ -710,8 +711,8 @@ impl<'a> PinsRead<'a> {
              * update
              */
             let types = if seq <= seq_to_flush { below | above } else { above };
-            let pin = g.unflushed.iter().enumerate().rev()
-                .filter(|&(i, _)| types & (1 << i) != 0)
+            let pin = g.unflushed.iter().rev()
+                .filter(|&(t, _)| types & (1 << t as u32) != 0)
                 .find_map(|(_, list)| list.first());
 
             if let Some(pin) = pin {
@@ -767,7 +768,7 @@ impl<'a> PinsRead<'a> {
         (self.front()..end).any(|seq| {
             let g = self.slot(seq).lists.lock();
 
-            g.unflushed.iter().enumerate().any(|(i, l)| types & (1 << i) != 0 && !l.is_empty()) ||
+            g.unflushed.iter().any(|(t, l)| types & (1 << t as u32) != 0 && !l.is_empty()) ||
                 g.flushed.iter().any(|p| types & (1 << self.locked(p, &g).pin_type.get() as u32) != 0)
         })
     }
@@ -799,7 +800,7 @@ impl<'a> PinsRead<'a> {
         SbEntry { data_type: DataType::journal, nr_required: Some(1), devs: devs.as_slice() }.to_text(out);
         out.newline();
 
-        for (name, lists) in [("unflushed", &g.unflushed[..]), ("flushed", core::slice::from_ref(&g.flushed))] {
+        for (name, lists) in [("unflushed", g.unflushed.values().as_slice()), ("flushed", core::slice::from_ref(&g.flushed))] {
             prt!(out, "{}:\n", name);
             for pin in lists.iter().flat_map(|l| l.iter()) {
                 prt!(out, "\t{:p} {}\n", pin.as_ptr(), pin.name());

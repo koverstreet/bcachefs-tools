@@ -6,7 +6,7 @@
 use core::sync::atomic::Ordering::{Acquire, Relaxed};
 use crate::alloc::{discard::discard_opt_enabled, foreground::Watermark};
 use crate::btree::cache::BTREE_WRITE_IO_LIMIT;
-use crate::data_structures::{array_vec::ArrayVec, fifo::FifoRead};
+use crate::data_structures::{array_vec::ArrayVec, enum_array::ArrayEnum, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{DataType, REPLICAS_MAX, SbFeature};
@@ -355,7 +355,7 @@ impl Journal {
 
         let nr_devs_want = nr_online.min(fs.journal_replicas() as usize);
 
-        for from in [journal_space_discarded, journal_space_clean_ondisk, journal_space_clean, journal_space_total] {
+        for &from in JournalSpaceFrom::ALL {
             let space = self.space_available_from(g, nr_devs_want, from, self.lock.last_seq.get());
             g.space[from] = space;
         }
