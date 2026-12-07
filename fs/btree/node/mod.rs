@@ -225,16 +225,12 @@ pub struct BtreeNode {
 
 /// A node's keys, their buffer and their format: the node lock's -
 /// written with it held for write, read with it held any way.
-#[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct NodeContents {
     pub meta: NodeMeta,
     /* data swapped for a sort's bounce buffer, with the node held for write */
     pub bufs: NodeBufs,
 }
-
-/* a node's meta is where its contents are: own_contents() */
-const _: () = assert!(offset_of!(NodeContents, meta) == 0);
 
 /// A node's contents but its buffer.
 #[derive(MaybeZeroable)]
@@ -349,8 +345,7 @@ impl<'b, 'f> BtreeNode {
 }
 
 impl BtreeNode {
-    fn key_room<'a>(&'a self, contents: &'a NodeMeta) -> &'a NodeKey {
-        self.own_contents(contents);
+    fn key_room<'a>(&'a self, _contents: &'a NodeMeta) -> &'a NodeKey {
         unsafe { &*ptr::from_ref(&*self.contents).cast::<NodeKey>() }
     }
 

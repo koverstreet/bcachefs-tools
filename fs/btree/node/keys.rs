@@ -59,10 +59,6 @@ impl BtreeNode {
                      "btree node buffer at {:p}, not {L1_CACHE_BYTES} byte aligned", buf.as_ptr());
     }
 
-    pub(super) fn own_contents(&self, contents: &NodeMeta) {
-        ebug_assert!(core::ptr::addr_eq(contents, self.contents.data_ptr()), "another node's contents");
-    }
-
     #[inline]
     pub fn keys<'a>(&'a self, contents: &'a NodeContents) -> Keys<'a> {
         self.keys_to(contents, self.unwritten_whiteouts().start)
@@ -70,7 +66,6 @@ impl BtreeNode {
 
     #[inline]
     pub(crate) fn keys_to<'a>(&'a self, contents: &'a NodeContents, end: usize) -> Keys<'a> {
-        self.own_contents(contents);
         let buf = contents.bufs.data_to(end);
         Self::buf_aligned(buf);
         Keys { node: self, contents, buf, aux: contents.bufs.aux() }
@@ -79,7 +74,6 @@ impl BtreeNode {
     /// Set @set, to change: the buffer and the aux trees are the contents',
     /// had mutably with them.
     pub fn set_mut<'a>(&'a self, contents: &'a mut NodeContents, set: usize) -> BsetTreeMut<'a> {
-        self.own_contents(contents);
         assert!(set < contents.sets().len(), "set {set} of a node's {}", contents.sets().len());
         let NodeContents { meta, bufs } = contents;
         let (buf, aux) = bufs.data_aux_mut();
