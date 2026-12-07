@@ -16,13 +16,14 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::{BsetTreeMut, Keys, LastBsetMut};
 use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::traverse::advance_to_pos;
+use crate::btree::trans::TransWaiter;
 use crate::btree::update::BtreeInsertEntry;
 use crate::data_structures::bitmap::Bitmap;
 use crate::debug::{params::debug_check_iterators, trace::{events, TraceEvent}};
 use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
 use crate::format::{levels, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level, Val};
 use crate::fs::Fs;
-use crate::locking::six::{six_trylock_ip, SixHold, SixLock, SixLockType, SixLockWaiter};
+use crate::locking::six::{six_trylock_ip, SixHold, SixLock, SixLockType};
 use crate::locking::{Alone, Guard, Locked, LockedBy};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::os::kernel::local_clock;
@@ -310,14 +311,15 @@ impl Paths<'_> {
     /// to see - waited for with @wait, the transaction's own read holds on the
     /// node set aside meanwhile. On failure, six's error: the lock's back to
     /// intent, and the caller marks the level so, after the wait.
-    pub(crate) fn lock_write_marked(&self, idx: PathIdx, level: Level, wait: &SixLockWaiter,
+    pub(crate) fn lock_write_marked(&self, idx: PathIdx, level: Level, wait: &TransWaiter<'_>, may_not_fail: bool,
                                     should_sleep_fn: impl FnMut() -> Result<(), BchError>, ip: usize)
         -> Result<(), BchError>
     {
         let (node, intent) = self[idx].hold_marked_write(level);
         let readers = self.trans.node_lock_counts(self, None, NonNull::from(node), level)[SixLockType::SIX_LOCK_read] as i32;
 
-        match unsafe { ManuallyDrop::into_inner(intent).write_waiting_over(readers, wait, should_sleep_fn, ip) } {
+        match unsafe { node.common().lock.write_waiting_over(ManuallyDrop::into_inner(intent), readers, wait,
+                                                             may_not_fail, should_sleep_fn, ip) } {
             Ok(write) => {
                 write.into_raw();
                 Ok(())

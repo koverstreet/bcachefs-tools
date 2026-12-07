@@ -5,6 +5,7 @@
 //! them, and their names.
 
 use core::alloc::Layout;
+use core::convert::Infallible;
 use core::cell::Cell;
 use core::mem::offset_of;
 use core::ops::ControlFlow;
@@ -35,20 +36,21 @@ use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, SetOn
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::types::{bits_to_longs, NeBytes};
-use crate::util::alloc::{charges_itself, Alloc, AllocError, Allocator, Global, Vec};
+use crate::util::alloc::{charges_itself, init_at, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
 use crate::util::ffi::Opaque;
 use crate::util::log::Log;
 use crate::util::mempool::Mempool;
+use crate::util::place::{self, Placed};
 use crate::util::rcu::{self, Srcu};
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::time_stats::{TimeStats, TimeStatsArray};
 use crate::util::vstructs::Validated;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, prt};
-use cstruct_macros::{bitfield, placed, BitfieldMembers, Init, MaybeZeroable, Publish, TypeInfo};
+use cstruct_macros::{bitfield, placed, BitfieldMembers, Fields, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 
 pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 16;
@@ -130,7 +132,7 @@ pub struct BtreeTransBits {
  *    released periodically to avoid stalling reclaim
  */
 #[repr(C)]
-#[derive(MaybeZeroable, BitfieldMembers)]
+#[derive(MaybeZeroable, BitfieldMembers, Fields)]
 pub struct BtreeTrans<'f> {
     pub c: &'f Fs,
 
@@ -177,7 +179,7 @@ pub struct BtreeTrans<'f> {
      * six_check_for_deadlock() to detect that the node identity
      * rotated while we were about to sleep on it. 0 for cached entries.
      */
-    pub locking_wait: SixLockWaiter,
+    pub locking_wait: Placed<SixLockWaiter, crate::at!(BtreeTrans<'f>.locking_wait)>,
 
     /* update path: */
     pub journal_entries: Cell<BtreeTransSubbuf<JsetEntry<Validated>>>,
@@ -222,6 +224,9 @@ pub struct BtreeTrans<'f> {
     pub _sorted: Opaque<[PathIdx; BTREE_ITER_INITIAL as usize + 4]>,
     pub _updates: Opaque<[BtreeInsertEntry; BTREE_ITER_INITIAL as usize]>,
 }
+
+/// A transaction's waiter, placed in it: what waits on a node's lock.
+pub type TransWaiter<'f> = Placed<SixLockWaiter, crate::at!(BtreeTrans<'f>.locking_wait)>;
 
 impl BtreeTrans<'_> {
     pub fn notrace_relock_fail(&self) -> bool {
@@ -579,7 +584,7 @@ impl ListedTrans {
     }
 
     pub fn backtrace_to_text(&self, out: &mut Printbuf) {
-        let task = unsafe { (*self.trans).locking_wait.task.load(Ordering::Relaxed) };
+        let task = unsafe { (&(*self.trans).locking_wait).task.load(Ordering::Relaxed) };
         let _ = prt_task_backtrace(out, task, 0);
     }
 
@@ -664,6 +669,10 @@ fn trans_alloc(c: &Fs) -> NonNull<BtreeTrans<'_>> {
     let p = trans.as_ptr();
     unsafe {
         p.write_bytes(0, 1);
+        // made in place, not by #[derive(Init)]: its At is given here
+        let Ok(()) = init_at(place::at::<BtreeTrans<'_>, { place::name("locking_wait") }, _, Infallible>(
+            |at| Placed::new::<Infallible, Infallible>(at, ::pin_init::zeroed::<SixLockWaiter>())),
+            &raw mut (*p).locking_wait);
         (&raw mut (*p).c).write(c);
         // stopped, as an exited one's is: on the list from here, it's got
         // from walkers only once it's begun
@@ -675,7 +684,7 @@ fn trans_alloc(c: &Fs) -> NonNull<BtreeTrans<'_>> {
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             let pid = sched::current_pid();
 
-            unsafe { (*p).locking_wait.task.store(sched::current(), Ordering::Relaxed) };
+            unsafe { (&(*p).locking_wait).task.store(sched::current(), Ordering::Relaxed) };
 
             for pos in list.iter() {
                 let pos_task = pos.locking_wait.task.load(Ordering::Relaxed);

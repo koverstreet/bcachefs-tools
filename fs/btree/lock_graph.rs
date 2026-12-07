@@ -4,12 +4,11 @@
 //! "Cycle detection" in locking.rs.
 
 use core::ffi::{c_uint, c_void};
-use core::mem::offset_of;
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release, SeqCst}};
 use crate::btree::iter::BtreeTrans;
-use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType};
+use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType, NodeSixLock};
 use crate::btree::node::BtreeNode;
 use crate::btree::path::{level_into_bits, table_arrays, table_header, BtreePath, Levels, PathNode};
 use crate::btree::trans::{foreign_bits, transaction_fn_name};
@@ -27,6 +26,7 @@ use crate::prt;
 use crate::types::bits_to_longs;
 use crate::util::alloc::AllocError;
 use crate::util::backtrace::prt_task_backtrace;
+use crate::util::place::container_of_raw;
 use crate::util::rcu::{self, ReadGuard};
 use crate::util::refcount::RefGuard;
 use crate::util::{Join, Printbuf};
@@ -43,33 +43,37 @@ impl Trans {
         unsafe { (&raw const (*self.0).locking).cast::<*mut BtreeBkeyCachedCommon>().read_volatile() }
     }
 
+    fn wait(self) -> &'static SixLockWaiter {
+        unsafe { &(*self.0).locking_wait }
+    }
+
     /// The lock it's blocked on: null if none.
     fn waiting_on(self) -> *const SixLock {
-        unsafe { (*self.0).locking_wait.lock.load(Relaxed) }
+        self.wait().lock.load(Relaxed)
     }
 
     fn lock_want(self) -> SixLockType {
-        unsafe { (*self.0).locking_wait.lock_want.get() }
+        self.wait().lock_want.get()
     }
 
     fn task(self) -> *mut c::task_struct {
-        unsafe { (*self.0).locking_wait.task.load(Relaxed) }
+        self.wait().task.load(Relaxed)
     }
 
     fn start_time(self) -> u64 {
-        unsafe { (*self.0).locking_wait.trans_start_time.get() }
+        self.wait().trans_start_time.get()
     }
 
     fn may_not_fail(self) -> bool {
-        unsafe { (*self.0).locking_wait.may_not_fail.get() }
+        self.wait().may_not_fail.get()
     }
 
     fn must_abort(self) -> bool {
-        unsafe { (*self.0).locking_wait.must_abort.load(Relaxed) }
+        self.wait().must_abort.load(Relaxed)
     }
 
     fn set_must_abort(self) {
-        unsafe { (*self.0).locking_wait.must_abort.store(true, Relaxed) }
+        self.wait().must_abort.store(true, Relaxed)
     }
 
     fn paths(self) -> *mut BtreePath {
@@ -98,12 +102,6 @@ impl Trans {
     fn restart_foreign_task(self, err: Errcode) -> BchError {
         let ip = Self::restart_foreign_task as *const () as usize;
         self.own().restart_foreign_task(err, ip)
-    }
-
-    /// container_of(@w, struct btree_trans, locking_wait): every waiter on a
-    /// btree node lock is a transaction's.
-    fn of_waiter(w: *mut SixLockWaiter) -> Self {
-        Trans(w.wrapping_byte_sub(offset_of!(BtreeTrans<'_>, locking_wait)).cast())
     }
 }
 
@@ -137,7 +135,7 @@ impl HeldLocks {
 }
 
 impl Iterator for HeldLocks {
-    type Item = Result<(*const SixLock, SixLockType), Raced>;
+    type Item = Result<(*const NodeSixLock, SixLockType), Raced>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.paths.is_null() {
@@ -169,7 +167,7 @@ impl Iterator for HeldLocks {
                     if held != BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
                         let b = (&raw const (*Levels::slot(&raw const (*path).l, level)).b).read_volatile();
                         return Some(match b.get() {
-                            Ok(Some(b)) => Ok((b.as_ref().lock.six(), held.six())),
+                            Ok(Some(b)) => Ok((ptr::from_ref(&b.as_ref().lock), held.six())),
                             _           => Err(Raced),
                         });
                     }
@@ -581,7 +579,8 @@ impl LockGraph {
 
                 return Ok(Step::Next);
             };
-            self.g[top].node_have = lock;
+            let lock = unsafe { &*lock };
+            self.g[top].node_have = lock.six();
 
             /*
              * Lockless walk of wait_fifo: we're under guard(rcu).
@@ -601,10 +600,9 @@ impl LockGraph {
              * bail out with a dedicated restart type + counter so we
              * can tell if this ever actually fires in the wild.
              */
-            let lock = unsafe { &*lock };
             let _nowarn = MemallocFlags::nowarn();
             for w in lock.conflicting_waiters(lock_held, rcu) {
-                let trans = Trans::of_waiter(w.as_ptr());
+                let trans = Trans(unsafe { container_of_raw(w.as_ptr()) }.cast());
 
                 if trans.0 != self.g[top].trans &&
                    self.g[top].waitlist.push(trans.0).is_err() {

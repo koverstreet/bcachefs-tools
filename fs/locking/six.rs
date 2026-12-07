@@ -12,8 +12,8 @@ use crate::c;
 use crate::data_structures::{dst_vec::DstVec, enum_array::EnumArray, inline_vec::InlineVec};
 #[cfg(CONFIG_SMP)]
 use crate::debug::params::six_optimistic_spin_disabled;
-use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawReadLock, RawSixLock,
-    RawSpinLock, Shared, SharedGuard, SixIntent, SixWriteIntent};
+use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawSixLock,
+    RawSpinLock, SharedGuard, SixIntent, SixRead, SixWriteIntent};
 use crate::os::kernel::time_after64;
 use crate::os::lockdep::{debug_check_no_locks_freed, trace_contention_begin, trace_contention_end,
     LockClass};
@@ -21,6 +21,7 @@ use crate::os::percpu::{CpuGuard, PerCpu, SIX_PERCPU_READERS};
 use crate::os::sched;
 use crate::util::alloc::{init_at, AllocError, Flags};
 use crate::util::ffi::c_char;
+use crate::util::place::Placed;
 use crate::util::projections::Volatile;
 use crate::util::rcu::{self, FreeAnytime};
 use crate::util::sleep::{sleep_until, Sleep};
@@ -33,6 +34,14 @@ pub enum SixLockType {
     SIX_LOCK_read,
     SIX_LOCK_intent,
     SIX_LOCK_write,
+}
+
+/// A place six locks live at, and where their waiters do: a wait on a lock
+/// placed here is by a SixLockWaiter placed at WaiterAt, so it's had back from
+/// the lock's wait list as one - at the lifetime of the RCU read lock it's
+/// read under.
+pub trait SixPlace {
+    type WaiterAt<'w>;
 }
 
 /* its own thread's, read by the waker and by other threads' cycle detectors */
@@ -52,6 +61,14 @@ pub struct SixLockWaiter {
     pub must_abort: AtomicBool,
     /* Index in the wait list, set on insert, used for O(1) self-remove. */
     slot_idx: Volatile<u16>,
+}
+
+impl SixLockWaiter {
+    /// Before a wait: whether the cycle detector may abort it, and not told to.
+    fn begin(&self, may_not_fail: bool) {
+        self.may_not_fail.set(may_not_fail);
+        self.must_abort.store(false, Relaxed);
+    }
 }
 
 /* filled under wait_lock, read without it by the cycle detector: @w last */
@@ -379,20 +396,6 @@ impl SixLock {
     fn wait_list_rcu<'a>(&'a self, rcu: &'a rcu::ReadGuard) -> &'a [SixLockWaitSlot] {
         // wait_lock's holder has it by &mut, and readers by read_rcu() alone
         unsafe { WaitList::read_rcu((&raw const (*self.wait_lock.data_ptr()).list).cast(), rcu) }
-    }
-
-    /// Its waiters that want it in a way that conflicts with a hold of @held,
-    /// read without wait_lock: for the cycle detector. A slot's waiter is read
-    /// with acquire, before its start_time - the publish in
-    /// WaitListLocked::insert() is a release.
-    pub fn conflicting_waiters<'a>(&'a self, held: SixLockType, rcu: &'a rcu::ReadGuard)
-        -> impl Iterator<Item = NonNull<SixLockWaiter>> + 'a
-    {
-        self.wait_list_rcu(rcu).iter().filter_map(move |slot| {
-            let w = NonNull::new(slot.w.load(Acquire))?;
-            let want = SixLockType::from_bits((slot.start_time.get() & SIX_LOCK_WANT_MASK as u64) as u32);
-            (held as u32 + want as u32 > 1).then_some(w)
-        })
     }
 }
 
@@ -903,7 +906,7 @@ fn six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait:
  * Return: @should_sleep_fn's error on failure, or ENOMEM if the waitlist couldn't
  * grow.
  */
-pub fn six_lock_ip_waiter<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
+fn six_lock_ip_waiter<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
                           should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize)
     -> Result<(), E>
 {
@@ -942,7 +945,7 @@ pub fn six_lock_ip_waiter<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, 
  * to recheck would be wasted work. The post-WAITING-bit retry inside
  * six_lock_slowpath() still covers the unlock-raced-with-us window.
  */
-pub fn six_lock_contended<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
+fn six_lock_contended<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
                           should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize)
     -> Result<(), E>
 {
@@ -1236,14 +1239,14 @@ impl<G, P> Locked<SixLock, G, P> {
     }
 }
 
-pub type SixReadGuard<'a, G = (), P = ()> = SharedGuard<'a, SixLock, G, P, Shared>;
+pub type SixReadGuard<'a, G = (), P = ()> = SharedGuard<'a, SixLock, G, P, SixRead>;
 pub type SixIntentGuard<'a, G = (), P = ()> = SharedGuard<'a, SixLock, G, P, SixIntent>;
 /// Write, over intent: both the guard's.
 pub type SixWriteGuard<'a, G = (), P = ()> = ExclusiveGuard<'a, SixLock, G, P, SixWriteIntent>;
 
 impl<G: Sync, P> Locked<SixLock, G, P> {
-    /// As @ty, read or intent: write is had over intent,
-    /// SixHold::write_waiting_over().
+    /// As @ty, read or intent: write is had over intent, by the placed lock's
+    /// write_waiting_over().
     pub fn try_lock_as(&self, ty: SixLockType) -> Option<SixHold<'_, G, P>> {
         assert!(ty != SixLockType::SIX_LOCK_write, "a six write lock is taken over intent");
         six_trylock_ip(self.raw(), ty, 0).then(|| unsafe { SixHold::from_raw(self, ty) })
@@ -1254,28 +1257,73 @@ impl<G: Sync, P> Locked<SixLock, G, P> {
         assert!(ty != SixLockType::SIX_LOCK_write, "a six write lock is taken over intent");
         six_relock_ip(self.raw(), ty, seq, 0).then(|| unsafe { SixHold::from_raw(self, ty) })
     }
-
-    /// six_lock_ip_waiter() - six_lock_contended(), for a caller whose trylock
-    /// just failed: @wait on the lock's waitlist while it waits, where other
-    /// threads' cycle detection reads it; @should_sleep_fn's error if it gives
-    /// up.
-    pub fn lock_waiting_as<E: From<AllocError>>(&self, ty: SixLockType, wait: &SixLockWaiter,
-                           should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize,
-                           contended: bool) -> Result<SixHold<'_, G, P>, E> {
-        assert!(ty != SixLockType::SIX_LOCK_write, "a six write lock is taken over intent");
-        six_lock_waiting(self.raw(), ty, wait, should_sleep_fn, ip, contended)?;
-        Ok(unsafe { SixHold::from_raw(self, ty) })
-    }
 }
 
-fn six_lock_waiting<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait: &SixLockWaiter,
-                    should_sleep_fn: impl FnMut() -> Result<(), E>, ip: usize, contended: bool)
-    -> Result<(), E>
-{
-    if contended {
-        six_lock_contended(lock, ty, wait, should_sleep_fn, ip)
-    } else {
-        six_lock_ip_waiter(lock, ty, wait, should_sleep_fn, ip)
+/// A six lock placed in its parent: waited for only through its place, by its
+/// place's waiters.
+impl<G: Sync, P, A: SixPlace> Placed<Locked<SixLock, G, P>, A> {
+    /// six_lock_contended(), for a caller whose trylock just failed: @wait on
+    /// the lock's waitlist while it waits, where other threads' cycle detection
+    /// reads it - never aborted by it if @may_not_fail; @should_sleep_fn's
+    /// error if it gives up.
+    pub fn lock_waiting_as<'w, E: From<AllocError>>(&self, ty: SixLockType, wait: &Placed<SixLockWaiter, A::WaiterAt<'w>>,
+                           may_not_fail: bool, should_sleep_fn: impl FnMut() -> Result<(), E>,
+                           ip: usize) -> Result<SixHold<'_, G, P>, E> {
+        assert!(ty != SixLockType::SIX_LOCK_write, "a six write lock is taken over intent");
+        wait.begin(may_not_fail);
+        six_lock_contended(self.six(), ty, wait, should_sleep_fn, ip)?;
+        Ok(unsafe { SixHold::from_raw(self, ty) })
+    }
+
+    /// Write over @intent, this lock's intent hold, as lock_waiting_as()
+    /// waits, with @readers read holds set aside meanwhile: write waits for
+    /// every reader to go, the intent holder's own too. On failure, intent
+    /// still held.
+    ///
+    /// # Safety
+    /// @readers are read holds the caller has on the lock.
+    pub unsafe fn write_waiting_over<'a, E: From<AllocError>>(&self, intent: SixHold<'a, G, P>, readers: i32,
+                                     wait: &Placed<SixLockWaiter, A::WaiterAt<'_>>, may_not_fail: bool,
+                                     should_sleep_fn: impl FnMut() -> Result<(), E>,
+                                     ip: usize) -> Result<SixHold<'a, G, P>, (SixHold<'a, G, P>, E)> {
+        assert!(intent.ty() == SixLockType::SIX_LOCK_intent, "a six write lock taken over a hold that isn't intent");
+        let locked = intent.lock();
+        assert!(ptr::eq(locked, &**self), "a six write lock taken over another lock's intent");
+        let lock = self.six();
+
+        wait.begin(may_not_fail);
+        if readers != 0 {
+            unsafe { six_lock_readers_add(lock, -readers) };
+        }
+        // our own readers set aside, a trylock may succeed where the caller's failed
+        let ret = if readers == 0 {
+            six_lock_contended(lock, SixLockType::SIX_LOCK_write, wait, should_sleep_fn, ip)
+        } else {
+            six_lock_ip_waiter(lock, SixLockType::SIX_LOCK_write, wait, should_sleep_fn, ip)
+        };
+        if readers != 0 {
+            unsafe { six_lock_readers_add(lock, readers) };
+        }
+
+        if let Err(e) = ret {
+            return Err((intent, e));
+        }
+        intent.into_raw();
+        Ok(unsafe { SixHold::from_raw(locked, SixLockType::SIX_LOCK_write) })
+    }
+
+    /// Its waiters that want it in a way that conflicts with a hold of @held,
+    /// read without wait_lock: for the cycle detector. A slot's waiter is read
+    /// with acquire, before its start_time - the publish in
+    /// WaitListLocked::insert() is a release.
+    pub fn conflicting_waiters<'a>(&'a self, held: SixLockType, rcu: &'a rcu::ReadGuard)
+        -> impl Iterator<Item = NonNull<Placed<SixLockWaiter, A::WaiterAt<'a>>>> + 'a
+    {
+        self.six().wait_list_rcu(rcu).iter().filter_map(move |slot| {
+            let w = NonNull::new(slot.w.load(Acquire))?;
+            let want = SixLockType::from_bits((slot.start_time.get() & SIX_LOCK_WANT_MASK as u64) as u32);
+            (held as u32 + want as u32 > 1).then_some(w.cast())
+        })
     }
 }
 
@@ -1410,68 +1458,15 @@ impl<'a, G: Sync, P> SixHold<'a, G, P> {
         self.into_raw();
         Ok(unsafe { SixHold::from_raw(locked, SixLockType::SIX_LOCK_intent) })
     }
-
-    /// Write over this intent, as lock_waiting_as() waits, with @readers read
-    /// holds set aside meanwhile: write waits for every reader to go, the
-    /// intent holder's own too. On failure, intent still held.
-    ///
-    /// # Safety
-    /// @readers are read holds the caller has on the lock.
-    pub unsafe fn write_waiting_over<E: From<AllocError>>(self, readers: i32, wait: &SixLockWaiter,
-                                     should_sleep_fn: impl FnMut() -> Result<(), E>,
-                                     ip: usize) -> Result<Self, (Self, E)> {
-        assert!(self.ty() == SixLockType::SIX_LOCK_intent, "a six write lock taken over a hold that isn't intent");
-        let locked = self.lock();
-        let lock = locked.raw();
-
-        if readers != 0 {
-            unsafe { six_lock_readers_add(lock, -readers) };
-        }
-        let ret = six_lock_waiting(lock, SixLockType::SIX_LOCK_write, wait, should_sleep_fn, ip, readers == 0);
-        if readers != 0 {
-            unsafe { six_lock_readers_add(lock, readers) };
-        }
-
-        if let Err(e) = ret {
-            return Err((self, e));
-        }
-        self.into_raw();
-        Ok(unsafe { SixHold::from_raw(locked, SixLockType::SIX_LOCK_write) })
-    }
-
-}
-
-impl SixLock {
-    /// six_lock_ip(), without a should_sleep_fn: it can't fail.
-    fn lock_type(&self, ty: SixLockType) {
-        let wait = ::pin_init::zeroed::<SixLockWaiter>();
-        if let Err(AllocError) = six_lock_ip_waiter(self, ty, &wait, || Ok(()), 0) {
-            ebug_assert!(false, "six lock without should_sleep_fn failed: no memory for its waitlist");
-        }
-    }
-}
-
-impl RawReadLock for SixLock {
-    fn lock_read(&self) {
-        self.lock_type(SixLockType::SIX_LOCK_read)
-    }
-
-    unsafe fn unlock_read(&self, _: ()) {
-        unsafe { six_unlock_ip(self, SixLockType::SIX_LOCK_read, 0) }
-    }
 }
 
 impl RawSixLock for SixLock {
-    fn lock_intent(&self) {
-        self.lock_type(SixLockType::SIX_LOCK_intent)
+    unsafe fn unlock_read(&self, _: ()) {
+        unsafe { six_unlock_ip(self, SixLockType::SIX_LOCK_read, 0) }
     }
 
     unsafe fn unlock_intent(&self, _: ()) {
         unsafe { six_unlock_ip(self, SixLockType::SIX_LOCK_intent, 0) }
-    }
-
-    unsafe fn lock_write(&self) {
-        self.lock_type(SixLockType::SIX_LOCK_write)
     }
 
     unsafe fn unlock_write(&self, _: ()) {

@@ -5,7 +5,7 @@
 //! attempt without blocking on it while holding them.
 
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{fence, Ordering::{Acquire, Relaxed}};
+use core::sync::atomic::{fence, Ordering::Acquire};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::key_cache::BkeyCached;
@@ -15,13 +15,14 @@ use crate::btree::path::{btree_path_poison, level_into_bits, BtreePath, NodePtr,
     PathSnapshot, Paths};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::btree::trans::TRANSACTIONS_NR;
+use crate::btree::trans::TransWaiter;
 use crate::util::errno::Errno;
 use crate::debug::{params::debug_check_btree_locking, trace::{events, TraceEvent}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{levels, BTREE_MAX_DEPTH, Bpos, Btree, Level};
 use crate::fs::Fs;
-use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, SixLockCount,
-    SixLockInitFlags, SixLockType, SixLockWaiter};
+use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, SixLockCount, SixPlace,
+    SixLockInitFlags, SixLockType};
 use crate::locking::{memalloc_flags_restore, memalloc_flags_save, AsLocked, Exclusive,
     ExclusiveGuard, Held, Locked, Mutex, PF_MEMALLOC_NOIO, RawTimedLock};
 use crate::os::kernel::{jiffies, likely, local_clock, msecs_to_jiffies, race_fault, time_after, HZ, READ};
@@ -55,6 +56,14 @@ pub struct BtreeBkeyCachedCommon {
     pub btree_id: Volatile<u8>,
     #[init(cached)]
     pub cached: bool,
+}
+
+/// A node's six lock, placed in its common part.
+pub type NodeSixLock = Placed<Locked<SixLock>, crate::at!(BtreeBkeyCachedCommon.lock)>;
+
+/// What waits on a node's lock: a transaction.
+impl SixPlace for crate::at!(BtreeBkeyCachedCommon.lock) {
+    type WaiterAt<'w> = crate::at!(BtreeTrans<'w>.locking_wait);
 }
 
 fn node_lock(flags: SixLockInitFlags, gfp: Flags) -> impl PinInit<Locked<SixLock>> {
@@ -396,13 +405,12 @@ impl BtreeTrans<'_> {
     }
 
     /// @b's lock, by @lock: given the transaction's waiter, which the cycle
-    /// detector reads, and the cycle detector to call.
+    /// detector reads, whether it may abort the wait, and the cycle detector to
+    /// call.
     fn node_lock_nopath<H>(&self, b: &BtreeBkeyCachedCommon, lock_may_not_fail: bool,
-                           lock: impl FnOnce(&SixLockWaiter, &mut dyn FnMut() -> Result<(), BchError>)
+                           lock: impl FnOnce(&TransWaiter<'_>, bool, &mut dyn FnMut() -> Result<(), BchError>)
                                              -> Result<H, BchError>)
                            -> Result<H, BchError> {
-        self.locking_wait.may_not_fail.set(lock_may_not_fail);
-        self.locking_wait.must_abort.store(false, Relaxed);
         self.locking.set(ptr::from_ref(b).cast_mut());
 
         /* trans->locking_hash_val is set by the caller; it must be the
@@ -411,7 +419,7 @@ impl BtreeTrans<'_> {
          * the case where the node was reclaimed AND re-hashed to a new
          * identity. 0 disables the check (lock_root, cached, relock). */
 
-        let ret = lock(&self.locking_wait, &mut || six_check_for_deadlock(self, b)).map_err(|e| {
+        let ret = lock(&self.locking_wait, lock_may_not_fail, &mut || six_check_for_deadlock(self, b)).map_err(|e| {
             assert!(!lock_may_not_fail, "a lock that may not fail failed: {}", e);
             if e == BchError::from(Errno::ENOMEM) {
                 self.restart(Errcode::transaction_restart_lock_waitlist_alloc)
@@ -458,8 +466,8 @@ impl BtreeTrans<'_> {
                                ip: usize) -> Result<SixHold<'b>, BchError> {
         #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
         let contended_start = local_clock();
-        let ret = self.node_lock_nopath(b, false, |wait, should_sleep_fn| {
-            b.lock.lock_waiting_as(ty, wait, should_sleep_fn, ip, true)
+        let ret = self.node_lock_nopath(b, false, |wait, may_not_fail, should_sleep_fn| {
+            b.lock.lock_waiting_as(ty, wait, may_not_fail, should_sleep_fn, ip)
         });
         #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
         if let Some(s) = self.fn_time_stats(&self.fs().btree.trans.lock_wait_times) {
@@ -522,8 +530,8 @@ impl BtreeTrans<'_> {
         let ret = {
             let paths = &*paths;
             let (b, _) = paths[idx].hold_marked_write(level);
-            self.node_lock_nopath(b, lock_may_not_fail, |wait, should_sleep_fn| {
-                paths.lock_write_marked(idx, level, wait, should_sleep_fn, ip)
+            self.node_lock_nopath(b, lock_may_not_fail, |wait, may_not_fail, should_sleep_fn| {
+                paths.lock_write_marked(idx, level, wait, may_not_fail, should_sleep_fn, ip)
             })
         };
 

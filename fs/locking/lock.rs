@@ -71,9 +71,8 @@ pub trait RawNestedLock: RawLock {
     fn lock_nested(&self, subclass: u32) -> Self::GuardState;
 }
 
-/// A lock readers share, whatever else it has - RawRwLock's writer,
-/// RawSixLock's intent and write: lock_read() excludes only what writes,
-/// until unlock_read().
+/// A lock readers share, whatever else it has - RawRwLock's writer:
+/// lock_read() excludes only what writes, until unlock_read().
 pub trait RawReadLock: RawLockBase {
     fn lock_read(&self) -> Self::GuardState;
 
@@ -94,18 +93,16 @@ pub trait RawRwLock: RawLock + RawReadLock {
     fn assert_held_any(&self);
 }
 
-/// A six lock: read; intent, shared with readers but held by one at a time;
-/// and write, which only the intent holder takes, excluding readers. Not a
-/// RawLock: there's no taking it alone but through intent, which is how an
-/// intent holder gets to write without deadlocking against another.
-pub trait RawSixLock: RawReadLock {
-    fn lock_intent(&self) -> Self::GuardState;
+/// A six lock, as its guards release it: read; intent, shared with readers but
+/// held by one at a time; and write, which only the intent holder takes,
+/// excluding readers. Taken only through six's own - tried, or waited for -
+/// so not a RawReadLock or a RawLock.
+pub trait RawSixLock: RawLockBase {
+    /// Held for read, with the state it was taken with.
+    unsafe fn unlock_read(&self, g: Self::GuardState);
 
-    /// Held for intent, as lock_intent() took it, with the state it returned.
+    /// Held for intent, with the state it was taken with.
     unsafe fn unlock_intent(&self, g: Self::GuardState);
-
-    /// By the intent holder.
-    unsafe fn lock_write(&self) -> Self::GuardState;
 
     /// Held for write, by the intent holder, before its unlock_intent().
     unsafe fn unlock_write(&self, g: Self::GuardState);
@@ -294,12 +291,6 @@ impl<R: RawRwLock, G: ?Sized + Sync, P> Locked<R, G, P> {
     }
 }
 
-impl<R: RawSixLock, G: ?Sized + Sync, P> Locked<R, G, P> {
-    pub fn intent(&self) -> SharedGuard<'_, R, G, P, SixIntent> {
-        Held::new(self, self.raw.lock_intent())
-    }
-}
-
 impl<R: RawLockBase, G: ?Sized, P> Drop for Locked<R, G, P> {
     fn drop(&mut self) {
         unsafe { self.raw.destroy() }
@@ -439,6 +430,14 @@ impl<R: RawReadLock> Unlock<R> for Shared {
     }
 }
 
+pub struct SixRead;
+
+impl<R: RawSixLock> Unlock<R> for SixRead {
+    unsafe fn unlock(raw: &R, state: R::GuardState) {
+        unsafe { raw.unlock_read(state) }
+    }
+}
+
 pub struct SixIntent;
 
 impl<R: RawSixLock> Unlock<R> for SixIntent {
@@ -538,15 +537,6 @@ impl<'a, L: AsLocked<R: RawRwLock> + ?Sized, A> Held<'a, L, Shared, A> {
     /// Write, for a guard whose own hold its caller has let go: placed as it is.
     pub(super) fn write_placed(&self) -> Held<'a, L, Exclusive, A> {
         Held::new(self.lock, self.lock.raw().lock())
-    }
-}
-
-impl<L: AsLocked<R: RawSixLock> + ?Sized, A> Held<'_, L, SixIntent, A> {
-    /// Write, with intent held: G exclusively, once readers drain. Borrows
-    /// the guard mutably, so nothing had through it as intent is held across;
-    /// dropped, back to intent alone.
-    pub fn write(&mut self) -> Held<'_, L, SixWrite, A> {
-        Held::new(self.lock, unsafe { self.lock.raw().lock_write() })
     }
 }
 
