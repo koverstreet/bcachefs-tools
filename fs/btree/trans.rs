@@ -879,7 +879,7 @@ impl Drop for TransGuard<'_> {
 
         /*
          * trans->ref protects trans->locking_wait.task, btree_paths array; used
-         * by cycle detector
+         * by the debug dumps, ListedTrans
          */
         t.ref_.stop();
         t.ref_.wait();

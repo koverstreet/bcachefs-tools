@@ -29,7 +29,6 @@ use crate::util::alloc::AllocError;
 use crate::util::backtrace::prt_task_backtrace;
 use crate::util::place::container_of_raw;
 use crate::util::rcu::{self, ReadGuard};
-use crate::util::refcount::RefGuard;
 use crate::util::{Join, Printbuf};
 
 /// A transaction the walk reaches, of whichever thread: it's read as C reads
@@ -76,12 +75,6 @@ impl<'a> Trans<'a> {
     /// For the waiting transaction's own thread: the one the walk starts from.
     fn own(&self) -> &BtreeTrans<'a> {
         unsafe { BtreeTrans::borrow_raw(self.0) }
-    }
-
-    fn wake_up(self) {
-        if let Some(_r) = RefGuard::tryget(unsafe { &(*self.0).ref_ }) {
-            unsafe { c::wake_up_process(self.task()) };
-        }
     }
 }
 
@@ -415,6 +408,20 @@ impl<'a> LockGraph<'a> {
         });
     }
 
+    /// @w's task, woken to check again for a cycle.
+    fn wake(w: &'a TransWaiter<'a>) {
+        /*
+         * No ref on the task: @w was on a wait list in the walk's RCU read
+         * lock, its task in six_lock(), and a task stored since stored itself
+         * - each running inside the read section, and a task is freed a grace
+         * period after it's reaped.
+         */
+        let task = w.task.load(Relaxed);
+        if !task.is_null() {
+            unsafe { c::wake_up_process(task) };
+        }
+    }
+
     fn abort_preference(&self, l: usize, r: usize) -> usize {
         let (lt, rt) = (self.frames[l].w, self.frames[r].w);
 
@@ -464,7 +471,7 @@ impl<'a> LockGraph<'a> {
         }
 
         w.must_abort.store(true, Relaxed);
-        Trans::of(w).wake_up();
+        Self::wake(w);
         self.frames.truncate(abort);
         Ok(())
     }
@@ -477,7 +484,7 @@ impl<'a> LockGraph<'a> {
         if own.may_not_fail.get() {
             /* Other threads will have to rerun the cycle detector: */
             for i in &self.frames[1..] {
-                Trans::of(i.w).wake_up();
+                Self::wake(i.w);
             }
             return Ok(());
         }
