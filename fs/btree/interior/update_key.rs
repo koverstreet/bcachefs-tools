@@ -84,7 +84,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         };
 
         if new_node {
-            return self.new_node_update_key(iter, node, key);
+            return self.new_node_update_key(iter, key);
         }
 
         let pos = key.k().p;
@@ -173,23 +173,20 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(())
     }
 
-    /// A new node's key: the update that will make it reachable has it, and
-    /// gives it to the parent as it commits - the parent's until then is the
-    /// split's, never journaled.
-    fn new_node_update_key(&self, iter: &BtreeIter<'a>, node: BtreeNodeRef, mut key: TransBkey<'_, 't>)
-        -> Result<(), BchError>
-    {
+    /// A new node's key: b->key, which the update that will make it reachable
+    /// gives the parent as it commits, under commit_lock - the parent's until
+    /// then is the split's, never journaled.
+    fn new_node_update_key(&self, iter: &BtreeIter<'a>, mut key: TransBkey<'_, 't>) -> Result<(), BchError> {
         let trans = self.trans();
         let fs = self.fs();
         let mut paths = trans.paths();
         let level = paths[iter.path].level().expect("a node's key update, its path at the node");
 
-        let mut commit_lock = trans.mutex_lock(&mut paths, &fs.btree.interior_updates.commit_lock)?;
+        let _commit_lock = trans.mutex_lock(&mut paths, &fs.btree.interior_updates.commit_lock)?;
 
-        let Some(update) = paths[iter.path].locked_btree_node(level)
-            .expect("a new node, held by its path").will_make_reachable.update() else {
+        if !paths[iter.path].locked_btree_node(level).expect("a new node, held by its path").will_make_reachable() {
             return Err(trans.restart(Errcode::transaction_restart_nested));
-        };
+        }
 
         /*
          * Reconcile state on a new node's key is computed, with
@@ -202,8 +199,6 @@ impl<'a, 't> TransAttempt<'a, 't> {
         strip_reconcile(fs, key.reborrow());
 
         self.node_key_set(&mut paths, iter, level, key.as_sc());
-
-        unsafe { update.as_ref() }.new_node_key_set(&mut commit_lock, node, key.as_sc());
         Ok(())
     }
 

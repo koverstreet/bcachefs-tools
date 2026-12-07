@@ -214,15 +214,12 @@ impl OldNode {
 
 /// A pointer the update's commit journals.
 ///
-/// A new node's key has a copy in each of: the node (b->key), @key, its parent
-/// - or, as a root, the btree's root record, which follows the journal. Until
-/// the update completes, @key is the one that's right: btree_node_update_key()
-/// changes it and b->key, and the parent's is the split's, never journaled.
-/// Completion computes reconcile state into @key, and gives it to the parent -
-/// as it journals it - and to b->key.
+/// A new node's key is b->key - which btree_node_update_key() changes under
+/// commit_lock - until the update completes; the parent's until then is the
+/// split's, never journaled. Completion, under commit_lock, adds reconcile
+/// state to it and gives it to the parent - as it journals it - and to b->key.
 struct NewPointer {
     level: u8,
-    key:   NodeKey,
     to:    Pointee,
 }
 
@@ -233,26 +230,18 @@ enum Pointee {
         b:    BtreeNodeRef,
         root: bool,
     },
-    /// A merge's: the pointer at the key's position, deleted
-    Deleted,
+    /// A merge's: the pointer at @pos, deleted
+    Deleted(Bpos),
 }
 
 impl NewPointer {
     fn node(fs: &Fs, b: LockedNode<'_, BtreeNode>) -> Self {
         NewPointer {
             level: b.c.level.get(),
-            key:   node_key(b),
             to:    Pointee::Node {
                 b:    BtreeNodeRef::from(b),
                 root: fs.btree_id_root(b.c.btree_id.get().into()).is_some_and(|r| ptr::eq(r, b.node())),
             },
-        }
-    }
-
-    fn node_ptr(&self) -> Option<BtreeNodeRef> {
-        match self.to {
-            Pointee::Node { b, .. } => Some(b),
-            Pointee::Deleted        => None,
         }
     }
 }
@@ -371,11 +360,7 @@ pub struct BtreeUpdate {
     journal:      Pin,
     disk_res:     DiskReserved,
     owned:        RefCell<Owned>,
-    /*
-     * The update's alone until done(): btree_node_update_key() reaches it
-     * through a new node, which it can't lock before done() unlocks them.
-     * Then commit_lock's, under which it edits a new node's key here.
-     */
+    /* The update's alone until done(), then its completion's, under commit_lock */
     new_nodes:    LockedBy<NewPointers, (), CommitLockAt>,
 
     /* interior_updates.lock's: None until updated_node() or updated_root() */
@@ -443,15 +428,6 @@ impl BtreeUpdate {
 
     fn new_nodes_locked<'a>(&'a self, commit_lock: &'a mut CommitGuard<'_>) -> &'a mut NewPointers {
         commit_lock.get_mut_of(&self.new_nodes)
-    }
-
-    /// @b's entry in the new nodes, its key made @k: btree_node_update_key()'s,
-    /// on a node the update will make reachable.
-    pub(crate) fn new_node_key_set(&self, commit_lock: &mut CommitGuard<'_>, b: BtreeNodeRef, k: impl BkeyV) {
-        self.new_nodes_locked(commit_lock).iter_mut()
-            .find(|n| n.node_ptr() == Some(b))
-            .expect("a node its update will make reachable, in the update's new nodes")
-            .key.set_key(k);
     }
 
     fn to_text(&self, out: &mut Printbuf, mode: Option<Mode>) {
@@ -848,14 +824,8 @@ impl<'t> InteriorUpdate<'t> {
     /// The pointer at @pos to a node at @level deleted from the parent, and
     /// the deletion journalled with the update.
     pub(crate) fn unlink(&self, pos: Bpos, level: Level) {
-        let delete = BkeyI::<Deleted>::at(pos);
-        let delete = delete.as_ref();
-
-        self.push_parent_key(delete);
-
-        let mut key = NodeKey::default();
-        key.set_key(delete);
-        self.push_new_node(NewPointer { level: level.get(), key, to: Pointee::Deleted });
+        self.push_parent_key(BkeyI::<Deleted>::at(pos).as_ref());
+        self.push_new_node(NewPointer { level: level.get(), to: Pointee::Deleted(pos) });
     }
 
     /// The parent keys that go in @n inserted into it, @path's at its level.
