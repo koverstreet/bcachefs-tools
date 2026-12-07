@@ -15,6 +15,8 @@ use pin_init::Zeroable;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Zeroable, NoUninit)]
 pub struct umode_t(pub u16);
 
+crate::volatile_word!(umode_t);
+
 pub const S_IFMT:   umode_t = umode_t(0o170000);
 pub const S_IFSOCK: umode_t = umode_t(0o140000);
 pub const S_IFLNK:  umode_t = umode_t(0o120000);

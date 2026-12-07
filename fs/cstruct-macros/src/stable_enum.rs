@@ -578,6 +578,7 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     // any kind is its integer, all of it
     out.extend(quote! {
         unsafe impl crate::util::vstructs::NoUninit for #name {}
+        crate::volatile_word!(#name);
     });
 
     out

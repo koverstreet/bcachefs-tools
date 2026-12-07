@@ -181,6 +181,8 @@ pub struct PinDevs {
     _pad: [u8; 7 - REPLICAS_MAX as usize],
 }
 
+crate::volatile_word!(PinDevs);
+
 impl PinDevs {
     /*
      * @d is bounded by metadata_replicas <= REPLICAS_MAX (journal write),

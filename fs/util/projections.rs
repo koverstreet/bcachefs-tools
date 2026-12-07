@@ -65,7 +65,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicU8, O
 use crate::locking::{ExclusiveGuard, RawLock};
 use crate::os::kernel::SetOnce;
 use crate::types::CacheAligned;
-use crate::util::vstructs::{Native, NoUninit, Plain};
+use crate::util::vstructs::{Native, NoUninit, NonZeroWord, Plain};
 use pin_init::Zeroable;
 
 // ── Places ───────────────────────────────────────────────────────────────
@@ -239,7 +239,6 @@ macro_rules! published {
 /// alignment, up to a u64 - and it's Plain, so a torn one, any bytes, is a
 /// value. One with a bool field, 0 or 1 in every value, derives VolatileValue
 /// instead, field by field.
-#[rustc_specialization_trait]
 pub trait TearSafe: Plain {}
 
 /// How a Volatile loads and stores a T: whole, by one atomic of its size - a
@@ -279,16 +278,41 @@ macro_rules! with_atomic {
     };
 }
 
-unsafe impl<T: NoUninit> VolatileValue for T {
-    default unsafe fn load(p: *mut T) -> T {
-        unsafe { with_atomic!(T, p, |a| transmute_copy(&a.load(Relaxed))) }
-    }
-
-    default unsafe fn store(p: *mut T, v: T) {
-        let v = ManuallyDrop::new(v);
-        unsafe { with_atomic!(T, p, |a| a.store(transmute_copy(&*v), Relaxed)) }
-    }
+/// # Safety
+/// As VolatileValue::load()'s.
+#[doc(hidden)]
+pub unsafe fn load_word<T: NoUninit>(p: *mut T) -> T {
+    unsafe { with_atomic!(T, p, |a| transmute_copy(&a.load(Relaxed))) }
 }
+
+/// # Safety
+/// As VolatileValue::store()'s.
+#[doc(hidden)]
+pub unsafe fn store_word<T: NoUninit>(p: *mut T, v: T) {
+    let v = ManuallyDrop::new(v);
+    unsafe { with_atomic!(T, p, |a| a.store(transmute_copy(&*v), Relaxed)) }
+}
+
+/// VolatileValue for a one-word type: loaded and stored whole, by one atomic
+/// of its size - a build error if it's more than a word at its alignment.
+#[macro_export]
+macro_rules! volatile_word {
+    (impl<$($g:ident $(: $b:path)?),*> $t:ty) => {
+        unsafe impl<$($g $(: $b)?),*> $crate::util::projections::VolatileValue for $t {
+            unsafe fn load(p: *mut Self) -> Self {
+                unsafe { $crate::util::projections::load_word(p) }
+            }
+            unsafe fn store(p: *mut Self, v: Self) {
+                unsafe { $crate::util::projections::store_word(p, v) }
+            }
+        }
+    };
+    ($($t:ty),* $(,)?) => { $( $crate::volatile_word!(impl<> $t); )* };
+}
+volatile_word!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, bool);
+volatile_word!(impl<T> *mut T);
+volatile_word!(impl<T> *const T);
+volatile_word!(impl<P: NonZeroWord> Option<P>);
 
 /// A TearSafe T's word: its alignment, up to a u64's - which a T is a whole
 /// number of.
@@ -325,7 +349,7 @@ unsafe fn store_words<W: VolatileValue>(src: *const W, dst: *mut W, n: usize) {
 }
 
 unsafe impl<T: NoUninit + TearSafe> VolatileValue for T {
-    default unsafe fn load(p: *mut T) -> T {
+    unsafe fn load(p: *mut T) -> T {
         let mut v = MaybeUninit::<T>::uninit();
         let (dst, n) = (v.as_mut_ptr(), size_of::<T>() / word::<T>());
         unsafe {
@@ -334,7 +358,7 @@ unsafe impl<T: NoUninit + TearSafe> VolatileValue for T {
         }
     }
 
-    default unsafe fn store(p: *mut T, v: T) {
+    unsafe fn store(p: *mut T, v: T) {
         let v = ManuallyDrop::new(v);
         let (src, n) = (core::ptr::from_ref(&*v), size_of::<T>() / word::<T>());
         unsafe { with_word!(T, |W| store_words::<W>(src.cast(), p.cast(), n)) }
@@ -382,7 +406,7 @@ impl<T: Copy + VolatileValue> Volatile<T> {
     }
 }
 
-impl<T: NoUninit> Volatile<T> {
+impl<T: VolatileValue> Volatile<T> {
     /// What it holds, copied but not owned: it's still the cell's, and drops
     /// with it.
     ///
@@ -393,7 +417,9 @@ impl<T: NoUninit> Volatile<T> {
     pub unsafe fn get_unowned(&self) -> ManuallyDrop<T> {
         ManuallyDrop::new(unsafe { VolatileValue::load(self.0.get()) })
     }
+}
 
+impl<T: NoUninit> Volatile<T> {
     /// @v in, what it held out: one atomic swap, so two writers can't both
     /// take the same value.
     pub fn replace(&self, v: T) -> T {

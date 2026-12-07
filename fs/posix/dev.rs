@@ -15,6 +15,8 @@ use pin_init::Zeroable;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Zeroable, NoUninit)]
 pub struct dev_t(u32);
 
+crate::volatile_word!(dev_t);
+
 const MINORBITS: u32 = 20;
 const MINORMASK: u32 = (1 << MINORBITS) - 1;
 

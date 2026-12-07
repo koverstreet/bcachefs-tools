@@ -125,6 +125,9 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
     let shape = quote!(Bitfield(crate::typeinfo::Endian::#endian));
     let (info, plain) = (typeinfo::info(name, name, shape, &member_info), vstructs::plain(name, &[held]));
     let atomic = args.atomic.then(|| bitfield_atomic::atomic(&item, storage));
+    // held as its integer, of up to a word: loaded and stored whole
+    let word = (bytes.is_some() && !rest.iter().any(|a| key_value(a).is_some_and(|(k, _)| k == "repr")))
+        .then(|| quote!(crate::volatile_word!(#name);));
     // The struct as tokens, not text: an error in a member points at it
     Ok(quote! {
         #out
@@ -135,6 +138,7 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
         #atomic
         // SAFETY: Plain - its integer, any bytes of which are one
         unsafe impl ::pin_init::Zeroable for #name {}
+        #word
     })
 }
 
