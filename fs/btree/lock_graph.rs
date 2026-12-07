@@ -495,13 +495,9 @@ impl<'a> LockGraph<'a> {
     #[cold]
     #[inline(never)]
     fn recursion_limit(&mut self, trans: Trans<'a>, cycle: Option<&mut Printbuf>) -> Result<(), Cycle> {
-        if cycle.is_none() {
-            trans.fs().event_inc_trace(events::trans_restart_would_deadlock_recursion_limit, |out| {
-                write!(out, "{}", trans.fn_name());
-            });
-        }
+        let own = self.frames[0].trans;
 
-        if self.frames[0].trans.may_not_fail() {
+        if own.may_not_fail() {
             /* Other threads will have to rerun the cycle detector: */
             for i in &self.frames[1..] {
                 i.trans.wake_up();
@@ -509,7 +505,15 @@ impl<'a> LockGraph<'a> {
             return Ok(());
         }
 
-        self.break_cycle(cycle, 0)
+        self.frames.clear();
+        if cycle.is_some() {
+            return Ok(());
+        }
+
+        trans.fs().event_inc_trace(events::trans_restart_would_deadlock_recursion_limit, |out| {
+            write!(out, "{}", trans.fn_name());
+        });
+        Err(Cycle::Restart(own.own().restart(Errcode::transaction_restart_deadlock_recursion_limit)))
     }
 
     fn descend(&mut self, trans: Trans<'a>, cycle: Option<&mut Printbuf>) -> Result<(), Cycle> {
