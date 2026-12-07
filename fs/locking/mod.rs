@@ -28,6 +28,7 @@
 pub mod bitlock;
 pub mod bytelock;
 mod compat;
+pub mod cycle;
 mod lock;
 mod lockdep;
 mod noio;

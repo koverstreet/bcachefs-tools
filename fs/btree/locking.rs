@@ -9,7 +9,7 @@ use core::sync::atomic::{fence, Ordering::Acquire};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::key_cache::BkeyCached;
-use crate::btree::lock_graph::six_check_for_deadlock;
+use crate::btree::cycle::six_check_for_deadlock;
 use crate::btree::node::{BtreeNode, BtreeNodeFlags};
 use crate::btree::path::{btree_path_poison, level_into_bits, BtreePath, NodePtr, PathIdx, PathNode,
     PathSnapshot, Paths};

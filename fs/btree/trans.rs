@@ -226,7 +226,8 @@ pub struct BtreeTrans<'f> {
 }
 
 /// A transaction's waiter, placed in it: what waits on a node's lock.
-pub type TransWaiter<'f> = Placed<SixLockWaiter, crate::at!(BtreeTrans<'f>.locking_wait)>;
+pub type TransWaiter<'f> = Placed<SixLockWaiter, TransWaiterAt<'f>>;
+pub type TransWaiterAt<'f> = crate::at!(BtreeTrans<'f>.locking_wait);
 
 impl BtreeTrans<'_> {
     pub fn notrace_relock_fail(&self) -> bool {
@@ -590,13 +591,13 @@ impl ListedTrans {
 
     /// The cycle, if it's in one, written to @out.
     pub fn check_for_deadlock(&self, out: &mut Printbuf) -> bool {
-        crate::btree::lock_graph::check_for_deadlock(self.trans, Some(out)).is_err()
+        crate::btree::cycle::check_for_deadlock(self.trans, Some(out)).is_err()
     }
 }
 
 impl ToText for ListedTrans {
     fn to_text(&self, out: &mut Printbuf) {
-        unsafe { crate::btree::lock_graph::btree_trans_to_text(out, self.trans) }
+        unsafe { crate::btree::cycle::btree_trans_to_text(out, self.trans) }
     }
 }
 
@@ -796,7 +797,7 @@ impl<'f> TransGuard<'f> {
         t.mark_locked(false);
 
         let now = local_clock();
-        t.locking_wait.trans_start_time.set(now);
+        t.locking_wait.start_time.set(now);
         t.last_begin_time.set(now);
 
         t.ref_.restart();
@@ -1202,7 +1203,7 @@ impl BtreeTrans<'_> {
         self.srcu_begin(paths, ret_ip);
 
         if self.restarted().is_none() {
-            self.locking_wait.trans_start_time.set(now);
+            self.locking_wait.start_time.set(now);
         }
         self.last_begin_time.set(now);
 

@@ -38,7 +38,7 @@ pub(crate) fn bcachefs_exit(m: &ModuleExit) {
     crate::debug::debug::debug_module_exit(m);
     #[cfg(kernel)]
     crate::init::chardev::chardev_module_exit(m);
-    crate::btree::lock_graph::graphs_exit();
+    crate::btree::cycle::graphs_exit();
     BCACHEFS_KOBJ.put();
 
     // what's freed a grace period on runs our code, and goes back to our
@@ -85,7 +85,7 @@ crate::init_fn! {
         crate::btree::read::pools_init(m)?;
         crate::btree::write::pools_init(m)?;
         BCACHEFS_KOBJ.kobj().add(fs_kobj(), c"bcachefs")?;
-        crate::btree::lock_graph::graphs_init()?;
+        crate::btree::cycle::graphs_init()?;
         crate::btree::key_cache::btree_key_cache_module_init()?;
         #[cfg(kernel)]
         crate::init::chardev::chardev_module_init(m)?;

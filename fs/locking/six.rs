@@ -44,35 +44,21 @@ pub trait SixPlace {
     type WaiterAt<'w>;
 }
 
-/// A waiter's held locks, read as it changed them: it isn't blocked.
-pub struct Raced;
-
-/// A place six lock waiters live at - a SixPlace's WaiterAt: what a waiter
-/// there holds, for the cycle detector to follow, at the lifetime 'a of the
-/// RCU read lock it's read under.
-pub trait SixWaiterPlace<'a>: Sized {
-    /// Where the locks its waiters hold live.
-    type LockAt: SixPlace + 'a;
-    type Held: Iterator<Item = Result<(&'a Placed<Locked<SixLock>, Self::LockAt>, SixLockType), Raced>>;
-
-    fn held(w: &'a Placed<SixLockWaiter, Self>) -> Self::Held;
-}
-
 /* its own thread's, read by the waker and by other threads' cycle detectors */
 #[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct SixLockWaiter {
-    pub trans_start_time: Volatile<u64>,
+    pub start_time: Volatile<u64>,
     pub task: AtomicPtr<c::task_struct>,
     /* the lock it's waiting on, while it is */
-    pub lock: AtomicPtr<SixLock>,
+    pub(super) lock: AtomicPtr<SixLock>,
     pub lock_want: Volatile<SixLockType>,
     /* never chosen to abort: a cycle of only these is a bug */
-    pub may_not_fail: Volatile<bool>,
+    pub(super) may_not_fail: Volatile<bool>,
     /* the waker's handoff: set, the waiter may return and reuse this */
     lock_acquired: AtomicBool,
     /* set by another thread's cycle detector, to break a cycle */
-    pub must_abort: AtomicBool,
+    pub(super) must_abort: AtomicBool,
     /* Index in the wait list, set on insert, used for O(1) self-remove. */
     slot_idx: Volatile<u16>,
 }
@@ -154,9 +140,9 @@ pub type SixLockCount = EnumArray<SixLockType, u32>;
  * — only the chosen one is touched via @w.
  *
  * Low SIX_LOCK_WANT_BITS bits of @start_time hold lock_want; the remaining
- * high bits hold trans_start_time shifted up. Time comparisons among waiters
- * of the same lock_want are unaffected — the low bits are equal — so callers
- * can compare @start_time directly without masking.
+ * high bits hold the waiter's start_time shifted up. Time comparisons among
+ * waiters of the same lock_want are unaffected — the low bits are equal — so
+ * callers can compare @start_time directly without masking.
  */
 const SIX_LOCK_WANT_BITS: u32 = 2;
 const SIX_LOCK_WANT_MASK: u32 = (1 << SIX_LOCK_WANT_BITS) - 1;
@@ -489,7 +475,7 @@ impl WaitListLocked<'_> {
          * bch2_check_for_deadlock.
          */
         let slot = &list[i];
-        slot.start_time.set((wait.trans_start_time.get() << SIX_LOCK_WANT_BITS) |
+        slot.start_time.set((wait.start_time.get() << SIX_LOCK_WANT_BITS) |
                             (wait.lock_want.get() as u64 & SIX_LOCK_WANT_MASK as u64));
         wait.slot_idx.set(i as u16);
         slot.w.store(ptr::from_ref(wait).cast_mut(), Release);
@@ -914,7 +900,7 @@ fn six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wait:
  * removed from the lock waitlist until the lock has been successfully acquired,
  * or we abort.
  *
- * @wait.trans_start_time orders waiters on the same waitlist (oldest waiter
+ * @wait.start_time orders waiters on the same waitlist (oldest waiter
  * wins), and may be used as a loop cursor for cycle detection.
  *
  * Return: @should_sleep_fn's error on failure, or ENOMEM if the waitlist couldn't
@@ -1330,7 +1316,7 @@ impl<G: Sync, P, A: SixPlace> Placed<Locked<SixLock, G, P>, A> {
     /// read without wait_lock: for the cycle detector. A slot's waiter is read
     /// with acquire, before its start_time - the publish in
     /// WaitListLocked::insert() is a release.
-    pub fn conflicting_waiters<'a>(&'a self, held: SixLockType, rcu: &'a rcu::ReadGuard)
+    pub(super) fn conflicting_waiters<'a>(&'a self, held: SixLockType, rcu: &'a rcu::ReadGuard)
         -> impl Iterator<Item = &'a Placed<SixLockWaiter, A::WaiterAt<'a>>> + 'a
     {
         self.six().wait_list_rcu(rcu).iter().filter_map(move |slot| {
