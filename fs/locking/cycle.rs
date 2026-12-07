@@ -29,7 +29,6 @@ pub trait SixWaiterPlace<'a>: Sized {
     fn held(w: &'a Placed<SixLockWaiter, Self>) -> Self::Held;
 }
 
-/// A waiter placed at W.
 pub(crate) type Waiter<W> = Placed<SixLockWaiter, W>;
 
 impl<'a, W: SixWaiterPlace<'a>> Waiter<W> {
@@ -90,7 +89,6 @@ enum Step {
 enum Stop<'a, W> {
     /// At a cycle: the frames from this one on.
     Cycle(usize),
-    /// At the depth limit, descending into this waiter.
     Limit(&'a Waiter<W>),
 }
 
@@ -181,7 +179,6 @@ where
         false
     }
 
-    /// @w's thread, woken to check again for a cycle.
     fn wake(w: &'a Waiter<W>) {
         /*
          * No ref on the thread: @w was on a wait list in the walk's RCU read

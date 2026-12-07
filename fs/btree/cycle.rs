@@ -213,7 +213,6 @@ impl<'a> SixWaiterPlace<'a> for TransWaiterAt<'a> {
     }
 }
 
-/// The graph of transactions' waiters.
 type TransGraph<'a> = LockGraph<'a, TransWaiterAt<'a>>;
 
 /// The per-CPU graphs: a PerCpu's pointer, allocated at module init.
