@@ -24,11 +24,10 @@ use crate::alloc::check_backpointers::check_bp_exists;
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN};
 use sum_refinements::Form;
 use crate::btree::iter::{peek_parallel, BtreeIter, BtreeIterFlags, BtreeLevels,
-                         CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
+                         CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
 use crate::data::ec::format::Stripe;
-use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data::reconcile::format::ReconcileWorkId;
 use crate::data::reconcile::work::ReconcileScan;
 use crate::sb::members_format::MEMBER_INVALID;
@@ -42,7 +41,6 @@ use crate::data::reconcile::trigger::PerSnapshotIoOpts;
 use crate::posix::inode_opts::get_io_opts;
 use crate::util::{log::LogLevel, Msg, Printbuf};
 use crate::{fsck_err, fsck_err_on, prt, SPOS_MAX};
-use core::mem::size_of;
 use crate::format::{Bpos, Btree, Backpointer, BTREE_MAX_DEPTH, Cookie, Deleted, Set};
 
 const NO_ENOSPC: CommitFlags = CommitFlags::NO_ENOSPC;
@@ -367,18 +365,19 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>
 {
     let fs = t.fs();
     let btree = iter.btree();
-    let room = BKEY_BTREE_PTR_U64s_MAX * size_of::<u64>();
 
     let opts = get_io_opts(t, None, k.into())?;
     update_reconcile_opts(t, None, &opts, iter, level, k.into(),
                           SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_other)?;
 
     let bp_pos = k.reconcile_bp_pos(fs);
-    // @k, with its reconcile_bp entry made @idx, as the pointer to its node
+    // the node's key, with its reconcile_bp entry made @idx
     let set_bp = |idx: u64| -> Result<(), BchError> {
-        let mut n: TransBkey<'_, '_, PtrsMut> = t.bkey_reassemble_room(k, room)?.into();
-        n.set_reconcile_bp(fs, idx).expect("room for a reconcile_bp entry: BKEY_BTREE_PTR_U64s_MAX");
-        t.btree_node_update_key_at_pos(btree, level, n)
+        t.btree_node_edit_key(btree, level, k.k.p, |n| {
+            n.reborrow().arm::<PtrsMut>().expect("a btree node's key, a pointer")
+                .set_reconcile_bp(fs, idx).expect("room for a reconcile_bp entry: BKEY_BTREE_PTR_U64s_MAX");
+            Ok(())
+        }).map(drop)
     };
 
     if fsck_err_on!(t, bp_pos.inode != 0 && bp_pos.offset == 0, btree_ptr_with_no_reconcile_bp,
