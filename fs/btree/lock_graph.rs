@@ -36,7 +36,7 @@ use crate::util::{Join, Printbuf};
 /// it, never through a reference - another thread's is changing under us.
 /// Its memory is RCU-freed (TransGuard's drop), and the walk is in an RCU
 /// read-side section.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct Trans<'a>(*mut BtreeTrans<'a>);
 
 impl<'a> Trans<'a> {
@@ -53,33 +53,12 @@ impl<'a> Trans<'a> {
         unsafe { &(*self.0).locking_wait }
     }
 
-    /// The lock it's blocked on: null if none.
-    fn waiting_on(self) -> *const SixLock {
-        self.wait().lock.load(Relaxed)
-    }
-
     fn lock_want(self) -> SixLockType {
         self.wait().lock_want.get()
     }
 
     fn task(self) -> *mut c::task_struct {
         self.wait().task.load(Relaxed)
-    }
-
-    fn start_time(self) -> u64 {
-        self.wait().trans_start_time.get()
-    }
-
-    fn may_not_fail(self) -> bool {
-        self.wait().may_not_fail.get()
-    }
-
-    fn must_abort(self) -> bool {
-        self.wait().must_abort.load(Relaxed)
-    }
-
-    fn set_must_abort(self) {
-        self.wait().must_abort.store(true, Relaxed)
     }
 
     fn paths(self) -> *mut BtreePath {
@@ -103,11 +82,6 @@ impl<'a> Trans<'a> {
         if let Some(_r) = RefGuard::tryget(unsafe { &(*self.0).ref_ }) {
             unsafe { c::wake_up_process(self.task()) };
         }
-    }
-
-    fn restart_foreign_task(self, err: Errcode) -> BchError {
-        let ip = Self::restart_foreign_task as *const () as usize;
-        self.own().restart_foreign_task(err, ip)
     }
 }
 
@@ -291,12 +265,26 @@ pub(crate) enum Cycle {
     Restart(BchError),
 }
 
+/// What stopped a walk, for check_for_deadlock() to act on, the frames it
+/// stopped with still the graph's.
+enum Deadlock<'a> {
+    /// The walk's own transaction is to restart, to break the cycle in the
+    /// frames.
+    WouldDeadlock,
+    /// The graph's depth limit, descending into this transaction.
+    RecursionLimit(&'a TransWaiter<'a>),
+    /// No memory for a waitlist's snapshot.
+    WaitlistAlloc,
+    /// The cycle in the frames is of transactions none of which may fail.
+    NofailCycle,
+}
+
 /* State used for the cycle detector */
 /*
  * @trans wants to lock @b with type @type
  */
 struct TransWaitingForLock<'a> {
-    trans:        Trans<'a>,
+    w:            &'a TransWaiter<'a>,
     node_want:    *const SixLock,
     held:         HeldLocks<'a>,
     waitlist_idx: usize,
@@ -313,7 +301,7 @@ struct LockGraph<'a> {
      * activity; @waitlist_idx is the next entry to descend into. By depth,
      * not in the frames: kept across walks, so a grown heap buffer is reused.
      */
-    waitlists:     [InlineVec<Trans<'a>, 16>; LOCK_GRAPH_DEPTH],
+    waitlists:     [InlineVec<&'a TransWaiter<'a>, 16>; LOCK_GRAPH_DEPTH],
     printed_chain: bool,
 }
 
@@ -322,6 +310,14 @@ struct LockGraph<'a> {
 enum Step {
     Next,
     Up,
+}
+
+/// Where a walk stopped, short of its end.
+enum Stop<'a> {
+    /// At a cycle: the frames from this one on.
+    Cycle(usize),
+    /// At the depth limit, descending into this transaction.
+    Limit(&'a TransWaiter<'a>),
 }
 
 impl<'a> LockGraph<'a> {
@@ -335,12 +331,12 @@ impl<'a> LockGraph<'a> {
         write!(out, "Found lock cycle ({} entries):\n", self.frames.len());
 
         for (n, i) in self.frames.iter().enumerate() {
-            let task = i.trans.task();
+            let task = i.w.task.load(Relaxed);
             if task.is_null() {
                 continue;
             }
 
-            unsafe { btree_trans_to_text(out, i.trans.0) };
+            unsafe { btree_trans_to_text(out, Trans::of(i.w).0) };
             let _ = prt_task_backtrace(out, task, if n == 0 { 5 } else { 1 });
         }
     }
@@ -354,18 +350,18 @@ impl<'a> LockGraph<'a> {
         self.printed_chain = true;
 
         out.join("<- ", self.frames.iter(), |out, i| {
-            let task = i.trans.task();
+            let task = i.w.task.load(Relaxed);
             write!(out, "{} ", if task.is_null() { 0 } else { unsafe { task_pid(task) } });
         });
         out.newline();
     }
 
-    fn down(&mut self, trans: Trans<'a>) {
+    fn down(&mut self, w: &'a TransWaiter<'a>) {
         let depth = self.frames.len();
         self.frames.push(TransWaitingForLock {
-            trans,
-            node_want:    trans.waiting_on(),
-            held:         SixWaiterPlace::held(trans.wait()),
+            w,
+            node_want:    w.lock.load(Relaxed),
+            held:         SixWaiterPlace::held(w),
             waitlist_idx: 0,
             node_have:    ptr::null(),
         });
@@ -397,7 +393,7 @@ impl<'a> LockGraph<'a> {
      * and let the caller retry.
      */
     fn remove_non_waiters(&mut self, from: usize) -> bool {
-        if self.frames[from].trans.waiting_on() != self.frames[from].node_want {
+        if self.frames[from].w.lock.load(Relaxed).cast_const() != self.frames[from].node_want {
             self.frames.truncate(from);
             return true;
         }
@@ -419,33 +415,20 @@ impl<'a> LockGraph<'a> {
         });
     }
 
-    fn abort_lock(&self, i: usize) -> Result<(), Cycle> {
-        let trans = self.frames[i].trans;
-
-        if i == 0 {
-            self.trace_would_deadlock(trans);
-            Err(Cycle::Restart(trans.restart_foreign_task(Errcode::transaction_restart_would_deadlock)))
-        } else {
-            trans.set_must_abort();
-            trans.wake_up();
-            Ok(())
-        }
-    }
-
     fn abort_preference(&self, l: usize, r: usize) -> usize {
-        let (lt, rt) = (self.frames[l].trans, self.frames[r].trans);
+        let (lt, rt) = (self.frames[l].w, self.frames[r].w);
 
-        if lt.may_not_fail() != rt.may_not_fail() {
-            return if lt.may_not_fail() { r } else { l };
+        if lt.may_not_fail.get() != rt.may_not_fail.get() {
+            return if lt.may_not_fail.get() { r } else { l };
         }
 
-        if time_after64(lt.start_time(), rt.start_time()) { l } else { r }
+        if time_after64(lt.trans_start_time.get(), rt.trans_start_time.get()) { l } else { r }
     }
 
     #[cold]
     #[inline(never)]
     fn break_cycle_fail(&self) -> ! {
-        let trans = self.frames[0].trans;
+        let trans = Trans::of(self.frames[0].w);
         let fs = trans.fs();
         let mut out = Printbuf::new();
 
@@ -454,12 +437,12 @@ impl<'a> LockGraph<'a> {
         write!(out, "cycle of nofail locks\n");
 
         for i in self.frames.iter() {
-            unsafe { btree_trans_to_text(&mut out, i.trans.0) };
+            unsafe { btree_trans_to_text(&mut out, Trans::of(i.w).0) };
 
             write!(out, "backtrace:\n");
             {
                 let out = &mut *out.indent(2);
-                let _ = prt_task_backtrace(out, i.trans.task(), 2);
+                let _ = prt_task_backtrace(out, i.w.task.load(Relaxed), 2);
             }
             out.newline();
         }
@@ -469,82 +452,54 @@ impl<'a> LockGraph<'a> {
     }
 
     #[inline(never)]
-    fn break_cycle(&mut self, cycle: Option<&mut Printbuf>, from: usize) -> Result<(), Cycle> {
-        if self.remove_non_waiters(from) {
-            return Ok(());
-        }
-
-        /* Only checking, for debugfs: */
-        if let Some(out) = cycle {
-            self.print_cycle(out);
-            self.frames.clear();
-            return Err(Cycle::Found);
-        }
-
+    fn break_cycle(&mut self, from: usize) -> Result<(), Deadlock<'a>> {
         let abort = (from..self.frames.len()).reduce(|a, i| self.abort_preference(a, i)).expect("a cycle has frames");
+        let w = self.frames[abort].w;
 
-        if self.frames[abort].trans.may_not_fail() {
-            self.break_cycle_fail();
+        if w.may_not_fail.get() {
+            return Err(Deadlock::NofailCycle);
+        }
+        if abort == 0 {
+            return Err(Deadlock::WouldDeadlock);
         }
 
-        let ret = self.abort_lock(abort);
-        self.frames.truncate(if ret.is_err() { 0 } else { abort });
-        ret
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn recursion_limit(&mut self, trans: Trans<'a>, cycle: Option<&mut Printbuf>) -> Result<(), Cycle> {
-        let own = self.frames[0].trans;
-
-        if own.may_not_fail() {
-            /* Other threads will have to rerun the cycle detector: */
-            for i in &self.frames[1..] {
-                i.trans.wake_up();
-            }
-            return Ok(());
-        }
-
-        self.frames.clear();
-        if cycle.is_some() {
-            return Ok(());
-        }
-
-        trans.fs().event_inc_trace(events::trans_restart_would_deadlock_recursion_limit, |out| {
-            write!(out, "{}", trans.fn_name());
-        });
-        Err(Cycle::Restart(own.own().restart(Errcode::transaction_restart_deadlock_recursion_limit)))
-    }
-
-    fn descend(&mut self, trans: Trans<'a>, cycle: Option<&mut Printbuf>) -> Result<(), Cycle> {
-        if let Some(i) = self.frames.iter().position(|f| f.trans == trans) {
-            return self.break_cycle(cycle, i);
-        }
-
-        if self.frames.len() == LOCK_GRAPH_DEPTH {
-            return self.recursion_limit(trans, cycle);
-        }
-
-        self.down(trans);
+        w.must_abort.store(true, Relaxed);
+        Trans::of(w).wake_up();
+        self.frames.truncate(abort);
         Ok(())
     }
 
     #[cold]
     #[inline(never)]
-    fn waitlist_alloc_failed(&self, cycle: bool) -> Cycle {
-        if cycle {
-            return Cycle::Found;
+    fn recursion_limit(&mut self, w: &'a TransWaiter<'a>) -> Result<(), Deadlock<'a>> {
+        let own = self.frames[0].w;
+
+        if own.may_not_fail.get() {
+            /* Other threads will have to rerun the cycle detector: */
+            for i in &self.frames[1..] {
+                Trans::of(i.w).wake_up();
+            }
+            return Ok(());
         }
 
-        let trans = self.frames[0].trans;
-        trans.fs().event_inc_trace(events::trans_restart_deadlock_waitlist_alloc, |out| {
-            write!(out, "{}", trans.fn_name());
-        });
-
-        Cycle::Restart(trans.own().restart(Errcode::transaction_restart_deadlock_waitlist_alloc))
+        self.frames.clear();
+        Err(Deadlock::RecursionLimit(w))
     }
 
-    fn scan_held_locks(&mut self, rcu: &'a ReadGuard, cycle: bool) -> Result<Step, Cycle> {
+    fn descend(&mut self, w: &'a TransWaiter<'a>) -> Option<Stop<'a>> {
+        if let Some(i) = self.frames.iter().position(|f| ptr::eq(f.w, w)) {
+            return (!self.remove_non_waiters(i)).then_some(Stop::Cycle(i));
+        }
+
+        if self.frames.len() == LOCK_GRAPH_DEPTH {
+            return Some(Stop::Limit(w));
+        }
+
+        self.down(w);
+        None
+    }
+
+    fn scan_held_locks(&mut self, rcu: &'a ReadGuard) -> Result<Step, Deadlock<'a>> {
         let top = self.frames.len() - 1;
 
         while let Some(held) = self.frames[top].held.next() {
@@ -592,11 +547,9 @@ impl<'a> LockGraph<'a> {
              */
             let _nowarn = MemallocFlags::nowarn();
             for w in lock.conflicting_waiters(lock_held, rcu) {
-                let trans = Trans::of(w.as_ptr());
-
-                if trans != self.frames[top].trans &&
-                   self.waitlists[top].push(trans).is_err() {
-                    return Err(self.waitlist_alloc_failed(cycle));
+                if !ptr::eq(w, self.frames[top].w) &&
+                   self.waitlists[top].push(w).is_err() {
+                    return Err(Deadlock::WaitlistAlloc);
                 }
             }
 
@@ -672,8 +625,105 @@ pub(crate) fn graphs_exit() {
     unsafe { free_percpu(graphs.cast()) };
 }
 
+impl<'a> LockGraph<'a> {
+    fn start(&mut self, own: &'a TransWaiter<'a>) -> Result<(), Deadlock<'a>> {
+        if own.must_abort.load(Relaxed) && !own.may_not_fail.get() {
+            return Err(Deadlock::WouldDeadlock);
+        }
+
+        self.down(own);
+        Ok(())
+    }
+
+    /// On from where the walk is to where it stops short: a cycle - its
+    /// waiters still blocked as they were when it went through them - or the
+    /// depth limit; None at its end. The chains it goes up from are written to
+    /// @chain.
+    fn next_stop(&mut self, rcu: &'a ReadGuard, mut chain: Option<&mut Printbuf>)
+        -> Result<Option<Stop<'a>>, Deadlock<'a>>
+    {
+        while !self.frames.is_empty() {
+            let top = self.frames.len() - 1;
+
+            if self.frames[top].waitlist_idx < self.waitlists[top].len() {
+                let next = self.waitlists[top][self.frames[top].waitlist_idx];
+                self.frames[top].waitlist_idx += 1;
+
+                if let Some(stop) = self.descend(next) {
+                    return Ok(Some(stop));
+                }
+                continue;
+            }
+
+            self.frames[top].waitlist_idx = 0;
+            self.waitlists[top].clear();
+
+            if let Step::Up = self.scan_held_locks(rcu)? {
+                if let Some(out) = chain.as_deref_mut() {
+                    self.print_chain(out);
+                }
+                self.frames.pop();
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// From @own, about to sleep on a lock: Ok - a cycle broken by aborting
+    /// another waiter in it is Ok too - or what stopped the walk.
+    fn walk(&mut self, own: &'a TransWaiter<'a>, rcu: &'a ReadGuard) -> Result<(), Deadlock<'a>> {
+        self.start(own)?;
+
+        while let Some(stop) = self.next_stop(rcu, None)? {
+            match stop {
+                Stop::Cycle(from) => self.break_cycle(from)?,
+                Stop::Limit(w)    => self.recursion_limit(w)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// A check, as debugfs's, of a waiter maybe not waiting at all: whether
+    /// it's in a cycle, left in the frames, not broken. The chains it goes
+    /// through are written to @out.
+    fn check(&mut self, own: &'a TransWaiter<'a>, rcu: &'a ReadGuard, out: &mut Printbuf)
+        -> Result<bool, Deadlock<'a>>
+    {
+        self.start(own)?;
+        Ok(matches!(self.next_stop(rcu, Some(out))?, Some(Stop::Cycle(_))))
+    }
+
+    /// The walk's own transaction @own, restarted for @d - or a bug, reported.
+    #[cold]
+    #[inline(never)]
+    fn deadlock(&self, own: Trans<'a>, d: Deadlock<'a>) -> Cycle {
+        let err = match d {
+            Deadlock::WouldDeadlock => {
+                self.trace_would_deadlock(own);
+                Errcode::transaction_restart_would_deadlock
+            }
+            Deadlock::RecursionLimit(w) => {
+                let trans = Trans::of(w);
+                trans.fs().event_inc_trace(events::trans_restart_would_deadlock_recursion_limit, |out| {
+                    write!(out, "{}", trans.fn_name());
+                });
+                Errcode::transaction_restart_deadlock_recursion_limit
+            }
+            Deadlock::WaitlistAlloc => {
+                own.fs().event_inc_trace(events::trans_restart_deadlock_waitlist_alloc, |out| {
+                    write!(out, "{}", own.fn_name());
+                });
+                Errcode::transaction_restart_deadlock_waitlist_alloc
+            }
+            Deadlock::NofailCycle => self.break_cycle_fail(),
+        };
+
+        Cycle::Restart(own.own().restart(err))
+    }
+}
+
 /// With @cycle, a check, as debugfs's: see Cycle.
-pub(crate) fn check_for_deadlock(trans: *mut BtreeTrans<'_>, mut cycle: Option<&mut Printbuf>)
+pub(crate) fn check_for_deadlock(trans: *mut BtreeTrans<'_>, cycle: Option<&mut Printbuf>)
     -> Result<(), Cycle>
 {
     let trans = Trans(trans.cast());
@@ -683,41 +733,17 @@ pub(crate) fn check_for_deadlock(trans: *mut BtreeTrans<'_>, mut cycle: Option<&
     let cpu = CpuGuard::new();
 
     let mut g = LockGraph::lend(&cpu, &rcu);
-
-    if trans.must_abort() && !trans.may_not_fail() {
-        if cycle.is_some() {
-            return Err(Cycle::Found);
-        }
-
-        g.trace_would_deadlock(trans);
-        return Err(Cycle::Restart(trans.own().restart(Errcode::transaction_restart_would_deadlock)));
-    }
-
-    g.down(trans);
-
-    while !g.frames.is_empty() {
-        let top = g.frames.len() - 1;
-
-        if g.frames[top].waitlist_idx < g.waitlists[top].len() {
-            let next = g.waitlists[top][g.frames[top].waitlist_idx];
-            g.frames[top].waitlist_idx += 1;
-
-            g.descend(next, cycle.as_deref_mut())?;
-            continue;
-        }
-
-        g.frames[top].waitlist_idx = 0;
-        g.waitlists[top].clear();
-
-        if let Step::Up = g.scan_held_locks(&rcu, cycle.is_some())? {
-            if let Some(out) = cycle.as_deref_mut() {
-                g.print_chain(out);
+    match cycle {
+        Some(out) => match g.check(trans.wait(), &rcu, out) {
+            Ok(true)  => {
+                g.print_cycle(out);
+                Err(Cycle::Found)
             }
-            g.frames.pop();
-        }
+            Ok(false) => Ok(()),
+            Err(_)    => Err(Cycle::Found),
+        },
+        None      => g.walk(trans.wait(), &rcu).map_err(|d| g.deadlock(trans, d)),
     }
-
-    Ok(())
 }
 
 fn node_reuse_race(trans: &BtreeTrans<'_>, b: &BtreeNode) -> bool {

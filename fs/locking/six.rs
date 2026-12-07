@@ -1331,12 +1331,13 @@ impl<G: Sync, P, A: SixPlace> Placed<Locked<SixLock, G, P>, A> {
     /// with acquire, before its start_time - the publish in
     /// WaitListLocked::insert() is a release.
     pub fn conflicting_waiters<'a>(&'a self, held: SixLockType, rcu: &'a rcu::ReadGuard)
-        -> impl Iterator<Item = NonNull<Placed<SixLockWaiter, A::WaiterAt<'a>>>> + 'a
+        -> impl Iterator<Item = &'a Placed<SixLockWaiter, A::WaiterAt<'a>>> + 'a
     {
         self.six().wait_list_rcu(rcu).iter().filter_map(move |slot| {
             let w = NonNull::new(slot.w.load(Acquire))?;
             let want = SixLockType::from_bits((slot.start_time.get() & SIX_LOCK_WANT_MASK as u64) as u32);
-            (held as u32 + want as u32 > 1).then_some(w.cast())
+            // a waiter at A::WaiterAt, live for the RCU read lock: SixPlace's
+            (held as u32 + want as u32 > 1).then(|| unsafe { w.cast().as_ref() })
         })
     }
 }
