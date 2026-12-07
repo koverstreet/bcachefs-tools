@@ -194,12 +194,7 @@ impl BkeyP {
     /// The key and the value, into @dst.
     pub fn unpack_into(&self, b: &NodeMeta, dst: &mut [u64]) {
         let Ok(k) = self.unpack(b);
-        self.unpacked_into(&b.format, k, dst);
-    }
-
-    /// unpack_into(), of the key unpacked already: @k.
-    pub(crate) fn unpacked_into(&self, f: &BkeyFormat, k: Bkey, dst: &mut [u64]) {
-        let val = self.val(f);
+        let val = self.val(&b.format);
 
         plain_bytes_mut(&mut dst[..BKEY_U64S]).copy_from_slice(plain_bytes(&k));
         dst[BKEY_U64S..][..val.len()].copy_from_slice(val);

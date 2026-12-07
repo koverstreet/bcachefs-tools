@@ -189,14 +189,6 @@ fn set_down_key(dst: &mut NodeKey, k: BkeySC<'_>) {
     down_key_mem_ptr_reload(dst, k);
 }
 
-fn set_down_key_packed(dst: &mut NodeKey, keys: &Keys<'_>, k: u16) {
-    let mut u = Bkey::new();
-    let key = keys.disassemble(k, &mut u);
-
-    keys.key_at(k).unpacked_into(&keys.contents().format, *key.k, dst.elems_mut());
-    down_key_mem_ptr_reload(dst, key);
-}
-
 impl BtreeTrans<'_> {
     #[cold]
     #[inline(never)]
@@ -500,7 +492,7 @@ impl BtreeTrans<'_> {
                 let (b, iter) = paths[idx].locked_level_mut(level)
                     .expect("a path goes down from a locked node");
                 let keys = b.keys(b.contents());
-                iter.peek(&keys).map(|k| set_down_key_packed(&mut down, &keys, k)).is_some()
+                iter.peek(&keys).map(|k| set_down_key(&mut down, keys.disassemble(k, &mut Bkey::new()))).is_some()
             };
             if !found {
                 return Err(self.node_missing_err(paths, idx));
