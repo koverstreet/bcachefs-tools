@@ -34,6 +34,11 @@ pub struct EnumArray<E: ArrayEnum, T> {
 }
 
 impl<E: ArrayEnum, T> EnumArray<E, T> {
+    /// Of @v, in slot order.
+    pub const fn new(v: E::Array<T>) -> Self {
+        Self { v }
+    }
+
     pub fn from_fn(mut f: impl FnMut(E) -> T) -> Self {
         Self { v: E::array_from_fn(|i| f(E::ALL[i])) }
     }
@@ -97,6 +102,12 @@ impl<E: ArrayEnum, T: Clone> Clone for EnumArray<E, T> {
 }
 
 impl<E: ArrayEnum, T: Copy> Copy for EnumArray<E, T> where E::Array<T>: Copy {}
+
+impl<E: ArrayEnum, T: PartialEq> PartialEq for EnumArray<E, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.v.as_ref() == other.v.as_ref()
+    }
+}
 
 // a transparent E::Array<T>, published as it is
 unsafe impl<E: ArrayEnum, T: Publish> Publish for EnumArray<E, T>

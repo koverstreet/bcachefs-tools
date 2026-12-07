@@ -24,7 +24,7 @@ use crate::sb::io::SbFieldOps;
 use crate::{bkey_fsck_err_on, new_lock};
 use cstruct_macros::{stable_enum, MaybeZeroable, TypeInfo};
 use crate::locking::{Locked, SpinLock};
-use crate::data_structures::{enum_array::ArrayEnum, genradix::SharedGenRadix};
+use crate::data_structures::{enum_array::{ArrayEnum, EnumArray}, genradix::SharedGenRadix};
 use core::sync::atomic::AtomicU32;
 use pin_init::{pin_data, pin_init, PinInit};
 #[cfg(CONFIG_BCACHEFS_QUOTA)]
@@ -32,7 +32,7 @@ use crate::format::Btree;
 
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct Qid {
-    pub q: [u32; QuotaType::NR as usize],
+    pub q: EnumArray<QuotaType, u32>,
 }
 
 #[stable_enum(closed)]
@@ -58,7 +58,7 @@ pub struct MemquotaCounter {
 /// One id's in-memory quota - a uid's, a gid's or a project's.
 #[derive(Clone, Copy, Default, PartialEq, ::pin_init::Zeroable)]
 pub struct Memquota {
-    pub c: [MemquotaCounter; QuotaCounter::NR as usize],
+    pub c: EnumArray<QuotaCounter, MemquotaCounter>,
 }
 
 /// A limit from the superblock: written under sb_lock, read without a lock,
@@ -76,7 +76,7 @@ pub struct QuotaLimit {
 /// ei_quota is: a folio's dirtying charges its quota, and mustn't sleep.
 #[pin_data]
 pub struct MemquotaType {
-    pub limits:       [QuotaLimit; QuotaCounter::NR as usize],
+    pub limits:       EnumArray<QuotaCounter, QuotaLimit>,
     #[pin]
     pub(crate) lock:  Locked<SpinLock>,
     pub(crate) table: SharedGenRadix<MemquotaEntry>,
@@ -192,7 +192,7 @@ pub fn set_qtypes(qtypes: u32) -> impl Iterator<Item = QuotaType> {
 
 /// The ids an inode's usage is charged to.
 pub fn qid(u: &InodeUnpacked) -> Qid {
-    Qid { q: [u.bi_uid, u.bi_gid, u.bi_project.saturating_sub(1)] }
+    Qid { q: EnumArray::new([u.bi_uid, u.bi_gid, u.bi_project.saturating_sub(1)]) }
 }
 
 #[cfg(CONFIG_BCACHEFS_QUOTA)]
@@ -617,9 +617,9 @@ mod vfs {
         let mut l = Locked::new(fs, ty);
         let mq = l.get_mut(id);
 
-        for (m, d) in mq.c.iter_mut().zip(dq.c) {
-            m.hardlimit = d.hardlimit.get();
-            m.softlimit = d.softlimit.get();
+        for (t, m) in mq.c.iter_mut() {
+            m.hardlimit = dq.c[t].hardlimit.get();
+            m.softlimit = dq.c[t].softlimit.get();
         }
 
         if let Some(qdq) = qdq {
@@ -641,7 +641,7 @@ mod vfs {
 
         // New limits, which usage may not be over - as the VFS's
         // do_set_dqblk(), without below messages
-        for qc in &mut mq.c {
+        for qc in mq.c.values_mut() {
             let n = qc.v;
             clear_over(qc, n);
         }
