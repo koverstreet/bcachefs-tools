@@ -3,23 +3,23 @@
 //! What of saving a task's stack both ports have alike: each port's
 //! stacktrace.rs brings it in beside its own save_tsk().
 
-use crate::c;
-use crate::os::sched::{self, ThreadRef};
+use crate::os::kernel::ThreadId;
+use crate::os::sched::ThreadRef;
 use crate::util::alloc::{AllocError, Vec};
 
-/// @task's stack, @skipnr frames in - and the frame saving it, for current -
+/// @thread's stack, @skipnr frames in - and the frame saving it, for current -
 /// into @stack, grown till it fits: an error if it can't be, what fit kept.
-pub fn save(stack: &mut Vec<usize>, task: *mut c::task_struct, skipnr: u32) -> Result<(), AllocError> {
+pub fn save(stack: &mut Vec<usize>, thread: ThreadId, skipnr: u32) -> Result<(), AllocError> {
     #[cfg(CONFIG_STACKTRACE)]
     {
         stack.clear();
         stack.reserve(32)?;
 
-        let skipnr = skipnr + (task == sched::current()) as u32;
+        let skipnr = skipnr + (thread == ThreadId::current()) as u32;
         loop {
             let size = stack.capacity();
             stack.clear();
-            let nr = unsafe { super::save_tsk(task, stack.as_mut_ptr(), size, skipnr) };
+            let nr = unsafe { super::save_tsk(thread.task().as_ptr(), stack.as_mut_ptr(), size, skipnr) };
             unsafe { stack.inc_len(nr) };
             if nr < size {
                 return Ok(());
@@ -29,19 +29,19 @@ pub fn save(stack: &mut Vec<usize>, task: *mut c::task_struct, skipnr: u32) -> R
     }
     #[cfg(not(CONFIG_STACKTRACE))]
     {
-        let _ = (stack, task, skipnr);
+        let _ = (stack, thread, skipnr);
         Ok(())
     }
 }
 
 /// @thread's stack.
 pub fn save_thread(stack: &mut Vec<usize>, thread: &ThreadRef) -> Result<(), AllocError> {
-    save(stack, thread.as_ptr(), 0)
+    save(stack, thread.id(), 0)
 }
 
 /// This thread's stack, @skipnr frames in from the caller's: inline, so it's
 /// no frame of its own.
 #[inline(always)]
 pub fn save_current(stack: &mut Vec<usize>, skipnr: u32) -> Result<(), AllocError> {
-    save(stack, sched::current(), skipnr)
+    save(stack, ThreadId::current(), skipnr)
 }

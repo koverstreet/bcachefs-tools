@@ -19,10 +19,12 @@
 //! (util/demangle.rs), in a NORECLAIM scope, the name printed raw if that
 //! fails.
 
+#[cfg(kernel)]
 use crate::c;
 #[cfg(kernel)]
 use crate::os::kernel::KSYM_SYMBOL_LEN;
-use crate::os::{sched::{self, ThreadRef}, stacktrace};
+use crate::os::kernel::ThreadId;
+use crate::os::{sched::ThreadRef, stacktrace};
 use crate::prt;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::demangle::prt_demangled;
@@ -149,13 +151,13 @@ pub fn prt_backtrace(out: &mut Printbuf, stack: &[usize]) {
     }
 }
 
-/// @task's stack, @skipnr frames in, to @out: what fit, if growing to fit
+/// @thread's stack, @skipnr frames in, to @out: what fit, if growing to fit
 /// failed.
-pub fn prt_task_backtrace(out: &mut Printbuf, task: *mut c::task_struct, skipnr: u32) -> Result<(), AllocError> {
-    let skipnr = skipnr + (task == sched::current()) as u32;
+pub fn prt_task_backtrace(out: &mut Printbuf, thread: ThreadId, skipnr: u32) -> Result<(), AllocError> {
+    let skipnr = skipnr + (thread == ThreadId::current()) as u32;
 
     let mut stack = Vec::new();
-    let ret = stacktrace::save(&mut stack, task, skipnr);
+    let ret = stacktrace::save(&mut stack, thread, skipnr);
     prt_backtrace(out, &stack);
     ret
 }
@@ -171,7 +173,7 @@ pub fn prt_thread_backtrace(out: &mut Printbuf, thread: &ThreadRef) -> Result<()
 /// This thread's stack, @skipnr frames in from the caller's, to @out.
 #[inline(always)]
 pub fn prt_current_backtrace(out: &mut Printbuf, skipnr: u32) -> Result<(), AllocError> {
-    prt_task_backtrace(out, sched::current(), skipnr)
+    prt_task_backtrace(out, ThreadId::current(), skipnr)
 }
 
 /// dump_stack(), to stderr.

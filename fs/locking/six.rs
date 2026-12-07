@@ -8,14 +8,13 @@ use core::mem::ManuallyDrop;
 use core::ptr::{self, null_mut, NonNull};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr};
-use crate::c;
 use crate::data_structures::{dst_vec::DstVec, enum_array::EnumArray, inline_vec::InlineVec};
 #[cfg(CONFIG_SMP)]
 use crate::debug::params::six_optimistic_spin_disabled;
 use crate::locking::cycle::SixWaiterPlace;
 use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawSixLock,
     RawSpinLock, SharedGuard, SixIntent, SixRead, SixWriteIntent};
-use crate::os::kernel::time_after64;
+use crate::os::kernel::{time_after64, AtomicThreadId, ThreadId};
 use crate::os::lockdep::{debug_check_no_locks_freed, trace_contention_begin, trace_contention_end,
     LockClass};
 use crate::os::percpu::{CpuGuard, PerCpu, SIX_PERCPU_READERS};
@@ -50,7 +49,7 @@ pub trait SixPlace: Sized {
 #[derive(MaybeZeroable)]
 pub struct SixLockWaiter {
     pub start_time: Volatile<u64>,
-    pub task: AtomicPtr<c::task_struct>,
+    pub thread: AtomicThreadId,
     /* the lock it's waiting on, while it is */
     pub(super) lock: AtomicPtr<SixLock>,
     pub(super) lock_want: Volatile<SixLockType>,
@@ -113,7 +112,7 @@ pub struct SixLock {
     pub readers: PerCpu<u32>,
     pub intent_lock_recurse: Volatile<u32>,
     pub write_lock_recurse: Volatile<u32>,
-    pub owner: AtomicPtr<c::task_struct>,
+    pub owner: AtomicThreadId,
     /* the intent lock's holder's */
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     pub owner_stack: core::cell::UnsafeCell<crate::util::alloc::Vec<usize>>,
@@ -211,16 +210,16 @@ fn six_clear_bitmask(lock: &SixLock, mask: u32) {
 }
 
 #[inline(always)]
-fn six_set_owner(lock: &SixLock, ty: SixLockType, old: u32, owner: *mut c::task_struct) {
+fn six_set_owner(lock: &SixLock, ty: SixLockType, old: u32, owner: ThreadId) {
     if ty != SixLockType::SIX_LOCK_intent {
         return;
     }
 
     if old & SIX_LOCK_HELD_intent == 0 {
-        ebug_assert!(lock.owner.load(Relaxed).is_null());
-        lock.owner.store(owner, Relaxed);
+        ebug_assert!(lock.owner.get().is_none());
+        lock.owner.set(owner);
     } else {
-        ebug_assert!(lock.owner.load(Relaxed) == sched::current());
+        ebug_assert!(lock.owner.is_current());
     }
 }
 
@@ -261,12 +260,12 @@ enum Trylock {
  * wakeup: when a wakeup is required, we return Wakeup(wakeup_type).
  */
 #[inline(always)]
-fn __do_six_trylock(lock: &SixLock, ty: SixLockType, task: *mut c::task_struct, try_: bool) -> Trylock {
+fn __do_six_trylock(lock: &SixLock, ty: SixLockType, task: ThreadId, try_: bool) -> Trylock {
     use SixLockType::*;
     let l = &L[ty];
     let mut old = 0;
 
-    ebug_assert!(ty != SIX_LOCK_write || lock.owner.load(Relaxed) == task);
+    ebug_assert!(ty != SIX_LOCK_write || lock.owner.get() == Some(task));
     ebug_assert!(ty != SIX_LOCK_write ||
                  try_ == (atomic_read(lock) & SIX_LOCK_HELD_write == 0));
 
@@ -484,37 +483,33 @@ impl WaitListLocked<'_> {
         true
     }
 
-    /// The task of the waiter in slot @i.
-    fn task(&self, i: usize) -> *mut c::task_struct {
+    /// The thread of the waiter in slot @i.
+    fn thread(&self, i: usize) -> ThreadId {
         // inserted, so it lives until it's handed the lock or removes itself
-        unsafe { (*self.w.list[i].w.load(Relaxed)).task.load(Relaxed) }
+        unsafe { (*self.w.list[i].w.load(Relaxed)).thread.get() }.expect("a waiter on the list has its thread")
     }
 
     /// Hand the waiter in slot @i the lock: removed, then lock_acquired, after
-    /// which it may return - so its task is had before, and woken after.
+    /// which it may return - so its thread is had before, and woken after.
     fn wake(&mut self, i: usize) {
         let w = self.w.list[i].w.load(Relaxed);
-        let task = self.task(i);
 
         /*
          * Similar to percpu_rwsem_wake_function(), we need to
          * guard against the wakee noticing w->lock_acquired,
          * returning, and then exiting before we do the wakeup:
          */
-        unsafe {
-            c::get_task_struct(task);
-            self.remove(i);
-            /*
-             * Release barrier orders the slot clear before
-             * setting w->lock_acquired; @w is on the stack of the
-             * waiting thread and will be reused after it sees
-             * w->lock_acquired with no other locking: pairs with
-             * smp_load_acquire() in six_lock_slowpath()
-             */
-            (*w).lock_acquired.store(true, Release);
-            c::wake_up_process(task);
-            c::put_task_struct(task);
-        }
+        let thread = unsafe { self.thread(i).get_ref() };
+        self.remove(i);
+        /*
+         * Release barrier orders the slot clear before
+         * setting w->lock_acquired; @w is on the stack of the
+         * waiting thread and will be reused after it sees
+         * w->lock_acquired with no other locking: pairs with
+         * smp_load_acquire() in six_lock_slowpath()
+         */
+        unsafe { (*w).lock_acquired.store(true, Release) };
+        thread.wake_up();
     }
 }
 
@@ -540,7 +535,7 @@ fn __six_lock_wakeup(mut wl: WaitListLocked<'_>, mut lock_type: SixLockType) {
                         continue;
                     }
 
-                    let ret = __do_six_trylock(lock, lock_type, wl.task(i), false);
+                    let ret = __do_six_trylock(lock, lock_type, wl.thread(i), false);
                     if ret != Trylock::Acquired {
                         break 'out ret;
                     }
@@ -568,7 +563,7 @@ fn __six_lock_wakeup(mut wl: WaitListLocked<'_>, mut lock_type: SixLockType) {
                 }
 
                 if let Some((i, _)) = oldest {
-                    let ret = __do_six_trylock(lock, lock_type, wl.task(i), false);
+                    let ret = __do_six_trylock(lock, lock_type, wl.thread(i), false);
                     if ret != Trylock::Acquired {
                         break 'out ret;
                     }
@@ -615,7 +610,7 @@ fn six_lock_wakeup(lock: &SixLock, state: u32, lock_type: SixLockType) {
 
 #[inline(always)]
 fn do_six_trylock(lock: &SixLock, ty: SixLockType, try_: bool) -> bool {
-    let ret = __do_six_trylock(lock, ty, sched::current(), try_);
+    let ret = __do_six_trylock(lock, ty, ThreadId::current(), try_);
 
     if let Trylock::Wakeup(wakeup) = ret {
         let mut g = lock.wait_lock.lock();
@@ -676,8 +671,8 @@ fn six_owner_running(lock: &SixLock) -> bool {
      * that will live-lock because we won't let the owner complete.
      */
     let rcu = rcu::read_lock();
-    match NonNull::new(lock.owner.load(Relaxed)) {
-        Some(owner) => sched::owner_on_cpu(owner, &rcu),
+    match lock.owner.get() {
+        Some(owner) => owner.on_cpu(&rcu),
         None        => !sched::rt_or_dl_task_current(),
     }
 }
@@ -760,7 +755,7 @@ fn __six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wai
     trace_contention_begin(lock, 0);
     lock.dep_map.contended(ip);
 
-    wait.task.store(sched::current(), Relaxed);
+    wait.thread.set_current();
     wait.lock.store(ptr::from_ref(lock).cast_mut(), Relaxed);
     wait.lock_want.set(ty);
     wait.lock_acquired.store(false, Relaxed);
@@ -774,7 +769,7 @@ fn __six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wai
              * with an unlock:
              */
             six_set_bitmask(lock, SIX_LOCK_WAITING_read << ty as u32);
-            match __do_six_trylock(lock, ty, sched::current(), false) {
+            match __do_six_trylock(lock, ty, ThreadId::current(), false) {
                 Trylock::Acquired       => break true,
                 Trylock::Failed         => {}
                 Trylock::Wakeup(wakeup) => __six_lock_wakeup(lock.wait_list(&mut g), wakeup),
@@ -973,7 +968,7 @@ fn do_six_unlock_type(lock: &SixLock, ty: SixLockType) {
     let state;
 
     if ty == SixLockType::SIX_LOCK_intent {
-        lock.owner.store(null_mut(), Relaxed);
+        lock.owner.clear();
     }
 
     if ty == SixLockType::SIX_LOCK_read && lock.readers.allocated() {
@@ -1017,7 +1012,7 @@ pub unsafe fn six_unlock_ip(lock: &SixLock, ty: SixLockType, ip: usize) {
 
     ebug_assert!(!(ty == SIX_LOCK_write && atomic_read(lock) & SIX_LOCK_HELD_intent == 0));
     ebug_assert!(!((ty == SIX_LOCK_write || ty == SIX_LOCK_intent) &&
-                   lock.owner.load(Relaxed) != sched::current()));
+                   !lock.owner.is_current()));
 
     if ty != SIX_LOCK_write {
         lock.dep_map.release(ip);
@@ -1153,7 +1148,7 @@ pub fn six_lock_wakeup_all(lock: &SixLock) {
     let wl = lock.wait_list(&mut g);
     for i in 0..wl.w.list.len() {
         if !wl.w.list[i].w.load(Relaxed).is_null() {
-            unsafe { c::wake_up_process(wl.task(i)) };
+            unsafe { wl.thread(i).wake_up() };
         }
     }
 }
@@ -1455,7 +1450,7 @@ impl<'a, G: Sync, P> SixHold<'a, G, P> {
             lock.readers.get().add(1u32.wrapping_neg());
         }
 
-        six_set_owner(lock, SixLockType::SIX_LOCK_intent, old, sched::current());
+        six_set_owner(lock, SixLockType::SIX_LOCK_intent, old, ThreadId::current());
 
         self.into_raw();
         Ok(unsafe { SixHold::from_raw(locked, SixLockType::SIX_LOCK_intent) })

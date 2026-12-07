@@ -6,7 +6,7 @@
 use std::sync::mpsc;
 use std::thread;
 
-use bcachefs_kernel::os::sched;
+use bcachefs_kernel::os::kernel::ThreadId;
 use bcachefs_kernel::util::backtrace::{prt_current_backtrace, prt_task_backtrace};
 use bcachefs_kernel::util::Printbuf;
 
@@ -19,8 +19,8 @@ fn backtrace_current() {
 }
 
 #[inline(never)]
-fn parked(tx: mpsc::Sender<usize>) {
-    tx.send(sched::current() as usize).unwrap();
+fn parked(tx: mpsc::Sender<ThreadId>) {
+    tx.send(ThreadId::current()).unwrap();
     thread::park();
 }
 
@@ -28,7 +28,7 @@ fn parked(tx: mpsc::Sender<usize>) {
 fn backtrace_other_thread() {
     let (tx, rx) = mpsc::channel();
     let t = thread::spawn(move || parked(tx));
-    let task = rx.recv().unwrap() as *mut _;
+    let task = rx.recv().unwrap();
 
     let mut out = Printbuf::new();
     prt_task_backtrace(&mut out, task, 0).expect("a backtrace");

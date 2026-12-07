@@ -7,12 +7,10 @@
 
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;
-use crate::c;
 use crate::data_structures::{array_vec::ArrayVec, inline_vec::InlineVec};
 use crate::locking::six::{SixLock, SixLockType, SixLockWaiter, SixPlace};
 use crate::locking::{Locked, MemallocFlags};
 use crate::os::kernel::time_after64;
-use crate::os::sched::task_pid;
 use crate::util::place::{self, Placed};
 use crate::util::rcu::ReadGuard;
 use crate::util::Printbuf;
@@ -126,8 +124,7 @@ where
         self.printed_chain = true;
 
         out.join("<- ", self.frames.iter(), |out, i| {
-            let task = i.w.task.load(Relaxed);
-            write!(out, "{} ", if task.is_null() { 0 } else { unsafe { task_pid(task) } });
+            write!(out, "{} ", i.w.thread.get().map_or(0, |t| unsafe { t.pid() }));
         });
         out.newline();
     }
@@ -184,17 +181,16 @@ where
         false
     }
 
-    /// @w's task, woken to check again for a cycle.
+    /// @w's thread, woken to check again for a cycle.
     fn wake(w: &'a Waiter<W>) {
         /*
-         * No ref on the task: @w was on a wait list in the walk's RCU read
-         * lock, its task in six_lock(), and a task stored since stored itself
-         * - each running inside the read section, and a task is freed a grace
-         * period after it's reaped.
+         * No ref on the thread: @w was on a wait list in the walk's RCU read
+         * lock, its thread in six_lock(), and a thread stored since stored
+         * itself - each running inside the read section, and a thread's task is
+         * freed a grace period after it's reaped.
          */
-        let task = w.task.load(Relaxed);
-        if !task.is_null() {
-            unsafe { c::wake_up_process(task) };
+        if let Some(t) = w.thread.get() {
+            unsafe { t.wake_up() };
         }
     }
 

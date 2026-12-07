@@ -583,8 +583,9 @@ impl ListedTrans {
     }
 
     pub fn backtrace_to_text(&self, out: &mut Printbuf) {
-        let task = unsafe { (&(*self.trans).locking_wait).task.load(Ordering::Relaxed) };
-        let _ = prt_task_backtrace(out, task, 0);
+        if let Some(thread) = unsafe { (&(*self.trans).locking_wait).thread.get() } {
+            let _ = prt_task_backtrace(out, thread, 0);
+        }
     }
 
     /// The cycle, if it's in one, written to @out.
@@ -607,8 +608,7 @@ impl Fs {
     /// Whether this thread has a transaction of this filesystem's, locked.
     pub fn current_has_btree_trans(&self) -> bool {
         self.with_trans_list(|list| {
-            list.iter().any(|trans| trans.locking_wait.task.load(Ordering::Relaxed) == sched::current() &&
-                                    foreign_bits(trans).locked())
+            list.iter().any(|trans| trans.locking_wait.thread.is_current() && foreign_bits(trans).locked())
         })
     }
 
@@ -681,21 +681,16 @@ fn trans_alloc(c: &Fs) -> NonNull<BtreeTrans<'_>> {
 
     c.with_trans_list(|list| {
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
-            let pid = sched::current_pid();
-
-            unsafe { (&(*p).locking_wait).task.store(sched::current(), Ordering::Relaxed) };
+            unsafe { (&(*p).locking_wait).thread.set_current() };
 
             for pos in list.iter() {
-                let pos_task = pos.locking_wait.task.load(Ordering::Relaxed);
                 /*
                  * We'd much prefer to be stricter here and completely
                  * disallow multiple btree_trans in the same thread -
                  * but the data move path calls write() when we
                  * already have a btree_trans initialized.
                  */
-                assert!(!(!pos_task.is_null() &&
-                          pid == unsafe { sched::task_pid(pos_task) } &&
-                          foreign_bits(pos).locked()));
+                assert!(!(pos.locking_wait.thread.is_current() && foreign_bits(pos).locked()));
             }
         }
 
@@ -775,7 +770,7 @@ impl<'f> TransGuard<'f> {
         } else {
             -1
         });
-        t.locking_wait.task.store(sched::current(), Ordering::Relaxed);
+        t.locking_wait.thread.set_current();
         t.set_journal_replay_not_finished(
             !c.journal.flags.get(JournalFlag::replay_done) &&
             c.journal_keys_get().map(RefGuard::leak).is_some());
@@ -877,12 +872,12 @@ impl Drop for TransGuard<'_> {
         }
 
         /*
-         * trans->ref protects trans->locking_wait.task, btree_paths array; used
+         * trans->ref protects trans->locking_wait.thread, btree_paths array; used
          * by the debug dumps, ListedTrans
          */
         t.ref_.stop();
         t.ref_.wait();
-        t.locking_wait.task.store(ptr::null_mut(), Ordering::Relaxed);
+        t.locking_wait.thread.clear();
 
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         drop(t.last_restarted_trace.take());

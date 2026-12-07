@@ -42,12 +42,10 @@ fn btree_cache_exit_locked_dump(fs: &Fs, lists: &BtreeCacheGuard<'_>, b: &BtreeN
          lock.intent_lock_recurse.get(),
          lock.write_lock_recurse.get());
 
-    let owner = lock.owner.load(Relaxed);
-    if owner.is_null() {
-        prt!(msg, "Owner: (not recorded)\n");
-    } else {
-        let comm = unsafe { core::ffi::CStr::from_ptr((*owner).comm.as_ptr().cast()) };
-        prt!(msg, "Owner: {}\n", comm.to_str().unwrap_or("?"));
+    let owner = lock.owner.get();
+    match owner {
+        None        => prt!(msg, "Owner: (not recorded)\n"),
+        Some(owner) => prt!(msg, "Owner: {}\n", unsafe { owner.comm() }.to_str().unwrap_or("?")),
     }
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     {
@@ -55,7 +53,7 @@ fn btree_cache_exit_locked_dump(fs: &Fs, lists: &BtreeCacheGuard<'_>, b: &BtreeN
         crate::util::backtrace::prt_backtrace(&mut msg, unsafe { &*lock.owner_stack.get() });
     }
     #[cfg(not(CONFIG_BCACHEFS_DEBUG))]
-    if !owner.is_null() {
+    if let Some(owner) = owner {
         let _ = crate::util::backtrace::prt_task_backtrace(&mut msg, owner, 0);
     }
 }

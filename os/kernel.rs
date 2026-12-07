@@ -5,6 +5,7 @@
 
 use crate::c;
 use core::num::NonZeroUsize;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{cond_resched, random_u64, HZ, PAGE_SIZE};
@@ -192,10 +193,63 @@ impl ThreadId {
     pub fn current() -> Self {
         Self(NonZeroUsize::new(super::current_id()).expect("a thread's id is an address"))
     }
+
+    pub(in crate::os) fn task(self) -> NonNull<c::task_struct> {
+        NonNull::with_exposed_provenance(self.0)
+    }
+
+    /// # Safety
+    /// The thread is live: it's this one, a ref is held on it, or it was read
+    /// under the RCU read lock from where it stored itself.
+    pub unsafe fn pid(self) -> i32 {
+        unsafe { crate::os::sched::task_pid(self.task().as_ptr()) }
+    }
+
+    /// Its name, as the scheduler has it.
+    ///
+    /// # Safety
+    /// As pid()'s, for 'a.
+    pub unsafe fn comm<'a>(self) -> &'a core::ffi::CStr {
+        unsafe { core::ffi::CStr::from_ptr(self.task().as_ref().comm.as_ptr().cast()) }
+    }
+
+    /// # Safety
+    /// As pid()'s.
+    pub unsafe fn wake_up(self) {
+        unsafe { c::wake_up_process(self.task().as_ptr()) };
+    }
+
+    /// A ref on it, live after it exits.
+    ///
+    /// # Safety
+    /// As pid()'s.
+    pub unsafe fn get_ref(self) -> crate::os::sched::ThreadRef {
+        unsafe { c::get_task_struct(self.task().as_ptr()) };
+        crate::os::sched::ThreadRef(self.task())
+    }
+
+    /// Whether it's running on a CPU, for spinning on what it holds: it was
+    /// read under @rcu from where it stored itself.
+    #[cfg(CONFIG_SMP)]
+    pub fn on_cpu(self, rcu: &crate::util::rcu::ReadGuard) -> bool {
+        crate::os::sched::owner_on_cpu(self.task(), rcu)
+    }
 }
 
-/// A thread, or none: whose a thing is - a lock's owner. Only its thread
-/// sets or clears it, so only that thread's is_current() needs to see it.
+impl crate::os::sched::ThreadRef {
+    pub fn id(&self) -> ThreadId {
+        ThreadId(self.0.expose_provenance())
+    }
+
+    pub fn wake_up(&self) {
+        unsafe { c::wake_up_process(self.as_ptr()) };
+    }
+}
+
+/// A thread, or none: whose a thing is - a lock's owner, a waiter's thread.
+/// Set by its thread, or handed to it, so only that thread's is_current()
+/// needs to see it.
+#[derive(cstruct_macros::MaybeZeroable)]
 pub struct AtomicThreadId(AtomicUsize);
 
 impl AtomicThreadId {
@@ -212,7 +266,11 @@ impl AtomicThreadId {
     }
 
     pub fn set_current(&self) {
-        self.0.store(ThreadId::current().0.get(), Ordering::Relaxed)
+        self.set(ThreadId::current())
+    }
+
+    pub fn set(&self, t: ThreadId) {
+        self.0.store(t.0.get(), Ordering::Relaxed)
     }
 
     /// None again, after what this thread did with it: a thread that sees it

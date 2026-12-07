@@ -7,13 +7,12 @@
 use core::ffi::{c_uint, c_void};
 use core::marker::PhantomData;
 use core::ptr::{self, null_mut};
-use core::sync::atomic::{fence, AtomicPtr, Ordering::{Acquire, Relaxed, Release, SeqCst}};
+use core::sync::atomic::{fence, AtomicPtr, Ordering::{Acquire, Release, SeqCst}};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType, NodeLockAt, NodeSixLock};
 use crate::btree::node::BtreeNode;
 use crate::btree::path::{level_into_bits, paths_allocated, BtreePath, Levels, PathNode};
 use crate::btree::trans::{foreign_bits, transaction_fn_name, TransWaiter, TransWaiterAt};
-use crate::c;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{levels, Btree, Level};
@@ -22,7 +21,7 @@ use crate::locking::cycle::{Deadlock, LockGraph, Raced, SixWaiterPlace};
 use crate::locking::MemallocFlags;
 use crate::locking::six::{six_lock_counts, SixLockType};
 use crate::os::percpu::{free_percpu, raw_smp_processor_id, CpuGuard, PerCpu, PerCpuRef};
-use crate::os::sched::{set_current_wake_cpu, task_pid};
+use crate::os::sched::set_current_wake_cpu;
 use crate::prt;
 use crate::util::alloc::AllocError;
 use crate::util::backtrace::prt_task_backtrace;
@@ -45,10 +44,6 @@ impl<'a> Trans<'a> {
 
     fn wait(self) -> &'a TransWaiter<'a> {
         unsafe { &(*self.0).locking_wait }
-    }
-
-    fn task(self) -> *mut c::task_struct {
-        self.wait().task.load(Relaxed)
     }
 
     fn paths(self) -> *mut BtreePath {
@@ -123,8 +118,7 @@ fn bkey_cached_common_to_text(out: &mut Printbuf, b: &BtreeBkeyCachedCommon) {
 
     let pid = {
         let _rcu = rcu::read_lock();
-        let owner = b.lock.six().owner.load(Relaxed);
-        if owner.is_null() { 0 } else { unsafe { task_pid(owner) } }
+        b.lock.six().owner.get().map_or(0, |t| unsafe { t.pid() })
     };
 
     prt!(out, "\t{:p} {} {} l={}:{}", b, if b.cached { 'c' } else { 'b' },
@@ -150,7 +144,7 @@ pub(crate) unsafe fn btree_trans_to_text(out: &mut Printbuf, trans: *mut BtreeTr
 impl Trans<'_> {
     #[cold]
     fn to_text(self, out: &mut Printbuf) {
-        let task = self.task();
+        let thread = self.wait().thread.get();
 
         /* before rcu_read_lock(): */
         out.make_room(4096);
@@ -160,7 +154,7 @@ impl Trans<'_> {
             out.tabstop_push(32);
         }
 
-        prt!(out, "{} {}\n", if task.is_null() { 0 } else { unsafe { task_pid(task) } }, self.fn_name());
+        prt!(out, "{} {}\n", thread.map_or(0, |t| unsafe { t.pid() }), self.fn_name());
 
         if foreign_bits(unsafe { &*self.0 }).journal_replay_not_finished() {
             prt!(out, "has journal_keys ref\n");
@@ -268,13 +262,10 @@ impl<'a> TransGraph<'a> {
         write!(out, "Found lock cycle ({} entries):\n", self.waiters().count());
 
         for (n, w) in self.waiters().enumerate() {
-            let task = w.task.load(Relaxed);
-            if task.is_null() {
-                continue;
-            }
+            let Some(thread) = w.thread.get() else { continue };
 
             Trans::of(w).to_text(out);
-            let _ = prt_task_backtrace(out, task, if n == 0 { 5 } else { 1 });
+            let _ = prt_task_backtrace(out, thread, if n == 0 { 5 } else { 1 });
         }
     }
 
@@ -293,9 +284,9 @@ impl<'a> TransGraph<'a> {
             Trans::of(w).to_text(&mut out);
 
             write!(out, "backtrace:\n");
-            {
+            if let Some(thread) = w.thread.get() {
                 let out = &mut *out.indent(2);
-                let _ = prt_task_backtrace(out, w.task.load(Relaxed), 2);
+                let _ = prt_task_backtrace(out, thread, 2);
             }
             out.newline();
         }
