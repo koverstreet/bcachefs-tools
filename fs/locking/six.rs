@@ -44,6 +44,20 @@ pub trait SixPlace {
     type WaiterAt<'w>;
 }
 
+/// A waiter's held locks, read as it changed them: it isn't blocked.
+pub struct Raced;
+
+/// A place six lock waiters live at - a SixPlace's WaiterAt: what a waiter
+/// there holds, for the cycle detector to follow, at the lifetime 'a of the
+/// RCU read lock it's read under.
+pub trait SixWaiterPlace<'a>: Sized {
+    /// Where the locks its waiters hold live.
+    type LockAt: SixPlace + 'a;
+    type Held: Iterator<Item = Result<(&'a Placed<Locked<SixLock>, Self::LockAt>, SixLockType), Raced>>;
+
+    fn held(w: &'a Placed<SixLockWaiter, Self>) -> Self::Held;
+}
+
 /* its own thread's, read by the waker and by other threads' cycle detectors */
 #[repr(C)]
 #[derive(MaybeZeroable)]

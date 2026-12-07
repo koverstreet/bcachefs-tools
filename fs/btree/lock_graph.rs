@@ -12,14 +12,14 @@ use crate::btree::iter::BtreeTrans;
 use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType, NodeSixLock};
 use crate::btree::node::BtreeNode;
 use crate::btree::path::{level_into_bits, table_arrays, table_header, BtreePath, Levels, PathNode};
-use crate::btree::trans::{foreign_bits, transaction_fn_name};
+use crate::btree::trans::{foreign_bits, transaction_fn_name, TransWaiter};
 use crate::c;
 use crate::data_structures::{array_vec::ArrayVec, bitmap::AtomicBitmap, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{levels, Btree, Level};
 use crate::fs::Fs;
-use crate::locking::{six::{six_lock_counts, SixLock, SixLockType, SixLockWaiter}, MemallocFlags};
+use crate::locking::{six::{six_lock_counts, Raced, SixLock, SixLockType, SixWaiterPlace}, MemallocFlags};
 use crate::os::kernel::time_after64;
 use crate::os::percpu::{free_percpu, raw_smp_processor_id, CpuGuard, PerCpu, PerCpuRef};
 use crate::os::sched::{set_current_wake_cpu, task_pid};
@@ -40,11 +40,16 @@ use crate::util::{Join, Printbuf};
 struct Trans<'a>(*mut BtreeTrans<'a>);
 
 impl<'a> Trans<'a> {
+    /// A waiter's transaction, by its place.
+    fn of(w: *const TransWaiter<'a>) -> Self {
+        Trans(unsafe { container_of_raw(w.cast_mut()) })
+    }
+
     fn locking(self) -> *mut BtreeBkeyCachedCommon {
         unsafe { (&raw const (*self.0).locking).cast::<*mut BtreeBkeyCachedCommon>().read_volatile() }
     }
 
-    fn wait(self) -> &'a SixLockWaiter {
+    fn wait(self) -> &'a TransWaiter<'a> {
         unsafe { &(*self.0).locking_wait }
     }
 
@@ -117,13 +122,9 @@ unsafe fn paths_allocated<'a>(paths: *mut BtreePath) -> (&'a AtomicBitmap, usize
     (AtomicBitmap::from_words(unsafe { core::slice::from_raw_parts(words, bits_to_longs(nr)) }), nr)
 }
 
-/// A level marked locked whose node isn't one: its transaction is changing
-/// its paths, so it isn't blocked.
-struct Raced;
-
 /// The node locks a transaction holds, path by path and leaf up: another
 /// thread's path table, read under RCU.
-struct HeldLocks<'a> {
+pub struct HeldLocks<'a> {
     paths:    *mut BtreePath,
     path_idx: usize,
     level:    Option<Level>,
@@ -133,6 +134,16 @@ struct HeldLocks<'a> {
 impl HeldLocks<'_> {
     const fn new(paths: *mut BtreePath) -> Self {
         Self { paths, path_idx: 0, level: Some(Level::LEAF), _rcu: PhantomData }
+    }
+}
+
+/// A transaction's waiter: what it holds is its paths' locks, on nodes.
+impl<'a> SixWaiterPlace<'a> for crate::at!(BtreeTrans<'a>.locking_wait) {
+    type LockAt = crate::at!(BtreeBkeyCachedCommon.lock);
+    type Held = HeldLocks<'a>;
+
+    fn held(w: &'a TransWaiter<'a>) -> HeldLocks<'a> {
+        HeldLocks::new(Trans::of(w).paths())
     }
 }
 
@@ -354,7 +365,7 @@ impl<'a> LockGraph<'a> {
         self.frames.push(TransWaitingForLock {
             trans,
             node_want:    trans.waiting_on(),
-            held:         HeldLocks::new(trans.paths()),
+            held:         SixWaiterPlace::held(trans.wait()),
             waitlist_idx: 0,
             node_have:    ptr::null(),
         });
@@ -577,7 +588,7 @@ impl<'a> LockGraph<'a> {
              */
             let _nowarn = MemallocFlags::nowarn();
             for w in lock.conflicting_waiters(lock_held, rcu) {
-                let trans = Trans(unsafe { container_of_raw(w.as_ptr()) });
+                let trans = Trans::of(w.as_ptr());
 
                 if trans != self.frames[top].trans &&
                    self.waitlists[top].push(trans).is_err() {
