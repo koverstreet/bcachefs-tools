@@ -1359,40 +1359,39 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
         let nodes = read_nodes(paths, level, srcs);
         (nodes[0].contents().data().min_key, nodes[nodes.len() - 1].contents().data().max_key)
     };
-    let update = InteriorUpdate::start(t, paths, path, level, StartOpts {
+    let opts = StartOpts {
         split:  layouts.len() == 2,
         commit: commit.flags(CommitFlags::NO_ENOSPC),
         range:  Some(range),
         ..Default::default()
-    })?;
-
-    /*
-     * update_start upgraded path's locks to cover parent nodes; re-read
-     * parent and re-verify all srcs still share it. The earlier check in
-     * merge_push_pos() was racy because parents weren't locked.
-     *
-     * On mismatch, identify which side the bad sibling is on by bpos
-     * comparison and poison just that side's cached estimate.
-     */
-    let parent_b = parent(paths, path, level);
-    for s in srcs.iter() {
-        if s.path != path && parent(paths, s.path, level) != parent_b {
-            poison_side(paths, level, path, s.path);
-            return Ok(false);
-        }
-    }
-
-    if let Err(e) = merge_locked(&update, paths, path, level, srcs, &layouts) {
-        for s in srcs.iter().rev() {
-            if paths[s.path].write_locked(level) {
-                trans.node_unlock_write(paths, s.path, level);
+    };
+    InteriorUpdate::run(t, paths, path, level, opts, |update, paths| {
+        /*
+         * update_start upgraded path's locks to cover parent nodes; re-read
+         * parent and re-verify all srcs still share it. The earlier check in
+         * merge_push_pos() was racy because parents weren't locked.
+         *
+         * On mismatch, identify which side the bad sibling is on by bpos
+         * comparison and poison just that side's cached estimate.
+         */
+        let parent_b = parent(paths, path, level);
+        for s in srcs.iter() {
+            if s.path != path && parent(paths, s.path, level) != parent_b {
+                poison_side(paths, level, path, s.path);
+                return Ok(false);
             }
         }
-        return Err(e);
-    }
 
-    update.done(paths);
-    Ok(true)
+        if let Err(e) = merge_locked(update, paths, path, level, srcs, &layouts) {
+            for s in srcs.iter().rev() {
+                if paths[s.path].write_locked(level) {
+                    trans.node_unlock_write(paths, s.path, level);
+                }
+            }
+            return Err(e);
+        }
+        Ok(true)
+    })
 }
 
 fn merge_locked(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
@@ -1502,12 +1501,11 @@ pub(crate) fn split_leaf(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: 
     let trans = t.trans();
     let level = paths[path].level().expect("a leaf split, its path at it");
 
-    let update = InteriorUpdate::start(t, paths, path, level,
-                                       StartOpts { split: true, commit, new_key_u64s, ..Default::default() })?;
-
-    trans.node_lock_write(paths, path, level)?;
-    btree_split(&update, paths, path, level, false)?;
-    update.done(paths);
+    InteriorUpdate::run(t, paths, path, level, StartOpts { split: true, commit, new_key_u64s, ..Default::default() },
+                        |update, paths| {
+        trans.node_lock_write(paths, path, level)?;
+        btree_split(update, paths, path, level, false)
+    })?;
 
     let mut l = level.parent();
     while let Some(level) = l && paths[path].intent_locked(level) {
@@ -1528,38 +1526,37 @@ pub(crate) fn increase_depth(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pa
     }
 
     let level = b.c.level();
-    let update = InteriorUpdate::start(t, paths, path, level,
-                                       StartOpts { split: true, commit, ..Default::default() })?;
+    InteriorUpdate::run(t, paths, path, level, StartOpts { split: true, commit, ..Default::default() },
+                        |update, paths| {
+        trans.node_lock_write(paths, path, level)?;
 
-    trans.node_lock_write(paths, path, level)?;
+        let mut n = update.alloc_root(level.parent().expect("a btree no deeper than BTREE_MAX_DEPTH"));
 
-    let mut n = update.alloc_root(level.parent().expect("a btree no deeper than BTREE_MAX_DEPTH"));
+        update.push_parent_key(paths[path].locked_btree_node(level).expect("the old root, write locked").key());
+        update.insert_parent_keys(paths, path, &mut n)?;
 
-    update.push_parent_key(paths[path].locked_btree_node(level).expect("the old root, write locked").key());
-    update.insert_parent_keys(paths, path, &mut n)?;
+        update.set_root(paths, path, &mut n);
+        let n = update.install_root(paths, path, n);
+        update.replace(paths, level, &[], &[n]);
 
-    update.set_root(paths, path, &mut n);
-    let n = update.install_root(paths, path, n);
-    update.replace(paths, level, &[], &[n]);
+        trans.node_unlock_write(paths, path, level);
 
-    trans.node_unlock_write(paths, path, level);
+        /*
+         * Old root is no longer a root: clearing permanent makes it
+         * eligible for reclaim again. The node stayed hashed and on
+         * bc->list throughout its tenure as root (it was protected by
+         * the flag, not by being off-list), so no list/hash work is
+         * needed here.
+         */
+        {
+            let _noio = MemallocFlags::noio();
+            let _lists = fs.btree.cache.lock.lock();
+            paths[path].locked_btree_node(level).expect("the old root, held by its path").flags.set_permanent(false);
+        }
 
-    /*
-     * Old root is no longer a root: clearing permanent makes it
-     * eligible for reclaim again. The node stayed hashed and on
-     * bc->list throughout its tenure as root (it was protected by
-     * the flag, not by being off-list), so no list/hash work is
-     * needed here.
-     */
-    {
-        let _noio = MemallocFlags::noio();
-        let _lists = fs.btree.cache.lock.lock();
-        paths[path].locked_btree_node(level).expect("the old root, held by its path").flags.set_permanent(false);
-    }
-
-    trans.verify_locks(paths);
-    update.done(paths);
-    Ok(())
+        trans.verify_locks(paths);
+        Ok(())
+    })
 }
 
 /// @node, which @iter's path holds at its level, replaced by a compacted copy -
@@ -1583,35 +1580,35 @@ fn node_rewrite_in<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &m
     let trans = t.trans();
     let fs = trans.fs();
 
-    let update = InteriorUpdate::start(t, paths, iter.path, level, opts)?;
+    let path = iter.path;
+    InteriorUpdate::run(t, paths, path, level, opts, |update, paths| {
+        trans.node_lock_write(paths, path, level)?;
+        let b = paths[path].locked_btree_node(level).expect("a rewrite's node, held by its path");
+        ebug_assert!(ptr::eq(b.node(), node.as_ptr()), "rewriting a node its path doesn't hold");
 
-    trans.node_lock_write(paths, iter.path, level)?;
-    let b = paths[iter.path].locked_btree_node(level).expect("a rewrite's node, held by its path");
-    ebug_assert!(ptr::eq(b.node(), node.as_ptr()), "rewriting a node its path doesn't hold");
+        let mut n = update.alloc_replacement(b);
+        let mut v = n.locked();
+        build_aux_trees(v.node(), v.contents_mut());
 
-    let mut n = update.alloc_replacement(b);
-    let mut v = n.locked();
-    build_aux_trees(v.node(), v.contents_mut());
+        let has_parent = paths[path].locked_btree_node(level.parent()).is_some();
+        if has_parent {
+            update.link(&mut n);
+        } else {
+            update.set_root(paths, path, &mut n);
+        }
 
-    let has_parent = paths[iter.path].locked_btree_node(level.parent()).is_some();
-    if has_parent {
-        update.link(&mut n);
-    } else {
-        update.set_root(paths, iter.path, &mut n);
-    }
+        let n = update.take_path(paths, n);
 
-    let n = update.take_path(paths, n);
+        if has_parent {
+            update.insert_into_parent(paths, path, level)?;
+        }
 
-    if has_parent {
-        update.insert_into_parent(paths, iter.path, level)?;
-    }
+        fs.event_inc_trace(events::btree_node_rewrite, |out| {
+            let b = paths[path].locked_btree_node(level).expect("a rewrite's node, held by its path");
+            crate::prt!(out, "{}", b.pos_to_text(fs))
+        });
 
-    fs.event_inc_trace(events::btree_node_rewrite, |out| {
-        let b = paths[iter.path].locked_btree_node(level).expect("a rewrite's node, held by its path");
-        crate::prt!(out, "{}", b.pos_to_text(fs))
-    });
-
-    update.replace(paths, level, &[iter.path], &[n]);
-    update.done(paths);
-    Ok(())
+        update.replace(paths, level, &[path], &[n]);
+        Ok(())
+    })
 }

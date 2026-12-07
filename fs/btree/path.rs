@@ -29,7 +29,7 @@ use crate::locking::{Alone, Guard, Locked, LockedBy};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::os::kernel::local_clock;
 use crate::prt;
-use crate::types::{bits_to_longs, Lent};
+use crate::types::bits_to_longs;
 use crate::util::alloc::{kfree_rcu_mightsleep, kvzalloc_nofail};
 use crate::util::backtrace::prt_symbol;
 use crate::util::rcu::rcu_assign_pointer;
@@ -269,8 +269,6 @@ pub struct Paths<'t> {
     /// trans->paths, held for the borrow: growing it, the one thing that moves
     /// it, takes the borrow &mut, as does lending it to code that may grow it
     table: *mut [BtreePath],
-    /// false for the borrow C lent an export
-    took:  bool,
 }
 
 impl Paths<'_> {
@@ -287,22 +285,13 @@ impl BtreeTrans<'_> {
             self.paths_borrowed_twice();
         }
         self.set_paths_borrowed(true);
-        Paths { trans: self, table: Paths::table_of(self), took: true }
+        Paths { trans: self, table: Paths::table_of(self) }
     }
 
     #[cold]
     #[inline(never)]
     fn paths_borrowed_twice(&self) -> ! {
         panic!("{}: the path table borrowed twice - the btree code reentered", self.fn_name())
-    }
-}
-
-/// The path table, for a C export: C's to lend for the call, its own caller
-/// holding no reference into it - a Rust caller's borrow, if there is one, idle
-/// across the call into C.
-impl<'t> Lent<'t, BtreeTrans<'_>> for Paths<'t> {
-    unsafe fn lent(trans: &'t BtreeTrans<'_>) -> Self {
-        Paths { trans, table: Paths::table_of(trans), took: false }
     }
 }
 
@@ -334,23 +323,14 @@ impl Paths<'_> {
 }
 
 impl Paths<'_> {
-    /// @f, a call out that may enter the btree code again - C, through an
-    /// export that takes the path table itself, or the btree's public side, as
-    /// a walk's body - with this borrow idle across it.
+    /// @f, a call out that may enter the btree code again - the btree's public
+    /// side, as a walk's body - with this borrow idle across it.
     pub(crate) fn lend<R>(&mut self, f: impl FnOnce() -> R) -> R {
-        /*
-         * One call of @f: with two, LLVM outlines a large @f rather than
-         * inline it twice
-         */
-        if self.took {
-            self.trans.set_paths_borrowed(false);
-        }
+        self.trans.set_paths_borrowed(false);
         let ret = f();
-        if self.took {
-            assert!(!self.trans.paths_borrowed(), "{}: the path table still borrowed after a call into C",
-                    self.trans.fn_name());
-            self.trans.set_paths_borrowed(true);
-        }
+        assert!(!self.trans.paths_borrowed(), "{}: the path table still borrowed after a call out",
+                self.trans.fn_name());
+        self.trans.set_paths_borrowed(true);
         /* @f may have grown it: */
         self.table = Paths::table_of(self.trans);
         ret
@@ -360,9 +340,7 @@ impl Paths<'_> {
 impl Drop for Paths<'_> {
     #[inline]
     fn drop(&mut self) {
-        if self.took {
-            self.trans.set_paths_borrowed(false);
-        }
+        self.trans.set_paths_borrowed(false);
     }
 }
 

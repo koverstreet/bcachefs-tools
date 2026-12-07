@@ -5,7 +5,6 @@
 //! as journal entries: what every journal write, and the clean section,
 //! records of where each btree's root is.
 
-use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize,
@@ -35,7 +34,7 @@ use crate::locking::six::SixLockType::SIX_LOCK_intent;
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Mutex, RwSem,
     SharedGuard};
 use crate::os::{kernel::local_clock, workqueue::{OnQueue, Own, ReffedWork, Workqueue, WqFlags}};
-use crate::types::{Fifo, Le64, Lent};
+use crate::types::{Fifo, Le64};
 use crate::util::alloc::{Box, Vec};
 use crate::util::atomic::try_update;
 use crate::util::backref::BackRef;
@@ -477,7 +476,7 @@ impl WillMakeReachable {
     }
 }
 
-/// What an interior update reserves for, and records: InteriorUpdate::start()'s.
+/// What an interior update reserves for, and records: InteriorUpdate::run()'s.
 #[derive(Default)]
 pub(crate) struct StartOpts {
     /// The node at the first level splits, not just gets rewritten
@@ -571,10 +570,26 @@ impl Drop for NewNode<'_> {
 }
 
 impl<'t> InteriorUpdate<'t> {
+    /// @f, with an update for @path's node at @level: done after, if @f made
+    /// its nodes visible - rolled back if not, or if @f failed.
+    pub(crate) fn run<R>(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+                         opts: StartOpts, f: impl FnOnce(&Self, &mut Paths<'_>) -> Result<R, BchError>)
+        -> Result<R, BchError>
+    {
+        let update = Self::start(t, paths, path, level, opts)?;
+        let ret = f(&update, paths);
+        if ret.is_ok() && update.visible() {
+            update.done(paths);
+        } else {
+            update.rollback(paths);
+        }
+        ret
+    }
+
     /// An update for @path's node at @level, its reserve the worst case: every
     /// level above splitting, up to a new root.
-    pub(crate) fn start(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
-                        opts: StartOpts) -> Result<Self, BchError> {
+    fn start(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+             opts: StartOpts) -> Result<Self, BchError> {
         let ip = crate::ret_ip!();
         let trans = t.trans();
         let fs = trans.fs();
@@ -603,6 +618,7 @@ impl<'t> InteriorUpdate<'t> {
                 crate::ratelimit!(fs.log()).err(crate::message!(
                     "{}: error {}", crate::here_str!(), e));
             }
+            update.rollback(paths);
             return Err(e);
         }
 
@@ -899,34 +915,29 @@ impl<'t> InteriorUpdate<'t> {
         }
     }
 
-    pub(crate) fn done(self, paths: &mut Paths<'_>) {
+    fn done(self, paths: &mut Paths<'_>) {
         assert!(self.visible(), "an interior update done without making its nodes visible");
 
-        let this = ManuallyDrop::new(self);
-        let fs = this.fs();
-        let start_time = this.start_time;
+        let fs = self.fs();
+        let start_time = self.start_time;
 
-        this.put_paths(paths);
-        this.trans().unlock_write(paths);
+        self.put_paths(paths);
+        self.trans().unlock_write(paths);
 
-        drop(this.owned.borrow_mut().gc_lock.take());
-        this.reserve_put();
-        this.pending_put();
+        drop(self.owned.borrow_mut().gc_lock.take());
+        self.reserve_put();
+        self.pending_put();
 
         fs.time(TimeStat::btree_interior_update_foreground).update(start_time);
     }
-}
 
-impl Drop for InteriorUpdate<'_> {
-    fn drop(&mut self) {
-        let owner = self.owner.get_mut().take()
+    fn rollback(self, paths: &mut Paths<'_>) {
+        let owner = self.owner.borrow_mut().take()
             .expect("an interior update rolled back after making its nodes visible");
 
-        // the caller's borrow of the path table may be live, and idle: as C's
-        let mut paths = unsafe { Paths::lent(self.trans()) };
-        self.put_paths(&mut paths);
-        self.trans().unlock_write(&mut paths);
-        update_free(self.t().fs(), owner)
+        self.put_paths(paths);
+        self.trans().unlock_write(paths);
+        update_free(self.t.fs(), owner)
     }
 }
 

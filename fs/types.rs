@@ -107,14 +107,6 @@ pub trait LeValue<I>: Copy {
 
 // ---- Rust's own, that C reads ------------------------------------------------
 
-/// What one borrow lends out of another, @A, for as long as it lives: a
-/// transaction's paths.
-pub trait Lent<'a, A: ?Sized>: Sized {
-    /// # Safety
-    /// Nothing else has what it lends while it lives.
-    unsafe fn lent(from: &'a A) -> Self;
-}
-
 /// A static C reads, defined in Rust: an ops table - vfs_ops!' of P's ops, or
 /// with P (), no one's. Sync for the pointers a C struct holds, which aren't:
 /// C reads it from anywhere, and nothing writes it.
