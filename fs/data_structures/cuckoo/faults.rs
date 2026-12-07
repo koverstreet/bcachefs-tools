@@ -8,10 +8,11 @@
 
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 use core::sync::atomic::AtomicU64;
+use cstruct_macros::MaybeZeroable;
 
 /// What the torture test injects into one table.
 #[cfg(CONFIG_BCACHEFS_TESTS)]
-#[derive(Default)]
+#[derive(Default, MaybeZeroable)]
 pub struct Faults {
     /// Spins inside each move, between its copy, its count and its source's
     /// overwrite, and between an insert's or a drain's marked store and its
@@ -29,7 +30,7 @@ pub struct Faults {
 
 /// How often each rare path ran: that a test reached them.
 #[cfg(CONFIG_BCACHEFS_TESTS)]
-#[derive(Default)]
+#[derive(Default, MaybeZeroable)]
 pub struct Seen {
     /// Items moved along claimed chains, in every table the table has had.
     pub moved:     AtomicU64,
@@ -72,7 +73,7 @@ impl Faults {
 }
 
 #[cfg(not(CONFIG_BCACHEFS_TESTS))]
-#[derive(Default)]
+#[derive(Default, MaybeZeroable)]
 pub struct Faults;
 
 #[cfg(not(CONFIG_BCACHEFS_TESTS))]

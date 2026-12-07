@@ -46,6 +46,7 @@ use crate::util::backref::BackRef;
 use crate::util::rcu::{read_lock, Detach, DetachMember, FreeAnytime, RcuArray, RcuMember,
     ReadGuard};
 use crate::util::siphash::SipHash13Key;
+use cstruct_macros::MaybeZeroable;
 use pin_init::{pin_init_from_closure, PinInit, Zeroable};
 use fixed::Slot;
 use table::{Head, Mirror};
@@ -358,6 +359,7 @@ impl<S: BuildHasher + From<[u64; 2]>> CuckooHasher for S {}
 /// repr(C): what a hit reads, which only a rehash writes - and the faults, in
 /// a test - apart from what writers write on every insert.
 #[repr(C)]
+#[derive(MaybeZeroable)]
 pub struct Cuckoo<I: CuckooItem = u64, S = SipHash13Key, const W: usize = 2, M: Mode = Shared> {
     mirror:  Mirror,
     tables:  RcuArray<Slot<I>, Head>,
@@ -373,10 +375,6 @@ pub struct Cuckoo<I: CuckooItem = u64, S = SipHash13Key, const W: usize = 2, M: 
 
 /// The rehash lock, held.
 type Held<'a> = ExclusiveGuard<'a, ByteLock>;
-
-// SAFETY: atomics, an RcuArray, no bytes, an unlocked ByteLock, Faults'
-// integers and atomics, and PhantomDatas: all valid zeroed
-unsafe impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Zeroable for Cuckoo<I, S, W, M> {}
 
 impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Default for Cuckoo<I, S, W, M> {
     fn default() -> Self {

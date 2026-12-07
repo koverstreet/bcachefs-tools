@@ -31,6 +31,7 @@ use crate::types::Le64;
 use crate::util::projections::{Publish, TearSafe};
 use crate::util::vstructs::Plain;
 use crate::util::{Printbuf, ToText};
+use cstruct_macros::MaybeZeroable;
 use pin_init::Zeroable;
 
 const BITS: usize = usize::BITS as usize;
@@ -319,7 +320,7 @@ impl AtomicBitmap {
 /// A fixed-size AtomicBitmap, of @W words: C's `unsigned long d[W]`, set_bit()
 /// on.
 #[repr(transparent)]
-#[derive(zerocopy_derive::FromBytes)]
+#[derive(zerocopy_derive::FromBytes, MaybeZeroable)]
 pub struct AtomicBitArray<const W: usize>([AtomicUsize; W]);
 
 impl<const W: usize> AtomicBitArray<W> {
@@ -335,9 +336,6 @@ impl<const W: usize> AtomicBitArray<W> {
         }
     }
 }
-
-// SAFETY: atomic integers; all zeroes is empty
-unsafe impl<const W: usize> Zeroable for AtomicBitArray<W> {}
 
 // its writes are atomic, so its writer is itself
 impl<const W: usize> Publish for AtomicBitArray<W> {
@@ -373,9 +371,8 @@ pub trait BitEnum: Copy {
 /// C's flags word - `unsigned long flags`, set_bit() on by an enum's numbers -
 /// as many words as T needs.
 #[repr(transparent)]
+#[derive(MaybeZeroable)]
 pub struct AtomicBitflags<T: BitEnum>(T::Words, core::marker::PhantomData<T>);
-
-unsafe impl<T: BitEnum> Zeroable for AtomicBitflags<T> {}
 
 impl<T: BitEnum> AtomicBitflags<T> {
     /// test_bit()

@@ -186,13 +186,15 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             inits.push(quote!(#name: unsafe { #pins },));
             continue;
         }
-        inits.push(match init {
-            Some(init) => quote!(#name <- #init,),
-            // SAFETY: core's atomics are their integers, and zero is one -
-            // Zeroable, but for the impl the orphan rule doesn't allow us
-            None if crate::zeroable::is_core_atomic(ty) =>
-                quote!(#name: unsafe { ::core::mem::zeroed() },),
-            None => {
+        inits.push(match (init, crate::zeroable::atomics_as_integers(ty)) {
+            (Some(init), _) => quote!(#name <- #init,),
+            // zeroed as it is with its atomics' integers, which is Zeroable:
+            // pin_init has none for an atomic
+            (None, Some(int)) => quote!(#name: {
+                let _ = <#int as ::pin_init::Zeroable>::zeroed;
+                unsafe { ::core::mem::zeroed() }
+            },),
+            (None, None) => {
                 let init = place::field_init(name);
                 quote!(#name <- #init,)
             }

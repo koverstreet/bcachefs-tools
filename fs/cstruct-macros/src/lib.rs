@@ -116,12 +116,19 @@ pub fn derive_options(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 #[proc_macro_derive(MaybeZeroable, attributes(type_name_of))]
 pub fn derive_maybe_zeroable(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input: TokenStream = input.into();
-    if let Ok(item) = syn::parse2::<syn::DeriveInput>(input.clone())
-        && let syn::Data::Enum(e) = &item.data
-    {
-        return expand_syn("#[derive(MaybeZeroable)]", || zeroable::maybe_zeroable_enum(&item, e));
+    if let Ok(item) = syn::parse2::<syn::DeriveInput>(input.clone()) {
+        match &item.data {
+            syn::Data::Enum(e) =>
+                return expand_syn("#[derive(MaybeZeroable)]", || zeroable::maybe_zeroable_enum(&item, e)),
+            syn::Data::Struct(s) =>
+                return zeroable::maybe_zeroable(&item.ident, &item.generics, s.fields.iter().map(|f| &f.ty)).into(),
+            syn::Data::Union(_) => {}
+        }
     }
-    expand("#[derive(MaybeZeroable)]", || Ok(zeroable::maybe_zeroable(&parse_cstruct(&input)?)))
+    expand("#[derive(MaybeZeroable)]", || {
+        let def = parse_cstruct(&input)?;
+        Ok(zeroable::maybe_zeroable(&def.ident, &def.generics, def.fields.iter().map(|f| &f.ty)))
+    })
 }
 
 /// `#[derive(BitfieldMembers)]`: the members of a `#[members]` field - one of

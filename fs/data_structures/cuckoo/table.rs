@@ -94,6 +94,7 @@ use crate::util::rcu::{read_lock, RcuArray, RcuArrayBox, RcuArrayBuf, RcuArrayHe
     RcuArrayWriter, ReadGuard};
 use crate::util::thin::{ThinBox, ThinRef};
 use crate::util::{Printbuf, ToText};
+use cstruct_macros::MaybeZeroable;
 
 const MIN_BITS: u32 = 2;
 
@@ -106,6 +107,7 @@ pub(super) struct Head {
 /// through the link's word.
 type TableBox<I> = RcuArrayBox<Slot<I>, Head>;
 
+#[derive(MaybeZeroable)]
 pub(super) struct Mirror {
     seeds: [AtomicU64; 3],
     bits:  AtomicU32,
