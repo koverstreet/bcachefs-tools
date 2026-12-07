@@ -37,16 +37,36 @@ use crate::util::sleep::Sleep;
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::util::time_stats::{TimeStats, TimeStatsArray, TimeStatsRef};
 use crate::util::{Join, Printbuf};
-use cstruct_macros::{stable_enum, MaybeZeroable};
+use cstruct_macros::{stable_enum, Init, MaybeZeroable};
+use pin_init::{pin_data, PinInit};
 
+/// A btree node's, or a key cache entry's - @cached: its lock, with
+/// @lock_flags - its percpu read counts allocated with @gfp.
+#[pin_data]
 #[repr(C)]
-#[derive(MaybeZeroable)]
+#[derive(MaybeZeroable, Init)]
+#[init_args(cached: bool, lock_flags: SixLockInitFlags, gfp: Flags)]
 pub struct BtreeBkeyCachedCommon {
-    pub lock: Locked<SixLock>,
+    #[pin]
+    #[init(node_lock(lock_flags, gfp))]
+    pub lock: Placed<Locked<SixLock>, crate::at!(BtreeBkeyCachedCommon.lock)>,
     /* set write locked, on a reused node or entry that others may still be reading */
     pub level: Volatile<u8>,
     pub btree_id: Volatile<u8>,
+    #[init(cached)]
     pub cached: bool,
+}
+
+fn node_lock(flags: SixLockInitFlags, gfp: Flags) -> impl PinInit<Locked<SixLock>> {
+    unsafe {
+        ::pin_init::pin_init_from_closure(move |slot: *mut Locked<SixLock>| {
+            slot.write_bytes(0, 1);
+            let lock = slot.cast::<SixLock>();
+            __six_lock_init(lock, c"b->c.lock".as_ptr().cast(), crate::new_lock!(@key), flags, gfp);
+            (*lock).dep_map.set_notrack_class();
+            Ok(())
+        })
+    }
 }
 
 /* DOC_LATEX(btree-locking)
@@ -1337,22 +1357,6 @@ fn srcu_hold_warn_thresh(fs: &Fs) -> usize {
 }
 
 impl BtreeBkeyCachedCommon {
-    /// A btree node's, or a key cache entry's - @cached: its lock initialized,
-    /// with @flags - its percpu read counts allocated with @gfp - and the rest
-    /// zeroed.
-    pub fn init(cached: bool, flags: SixLockInitFlags, gfp: Flags) -> impl ::pin_init::PinInit<Self> {
-        unsafe {
-            ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
-                slot.write_bytes(0, 1);
-                let lock = (&raw mut (*slot).lock).cast::<SixLock>();
-                __six_lock_init(lock.cast(), c"b->c.lock".as_ptr().cast(), crate::new_lock!(@key), flags, gfp);
-                (*lock).dep_map.set_notrack_class();
-                (*slot).cached = cached;
-                Ok(())
-            })
-        }
-    }
-
     // XXX: Volatile<Level>, once Level is NoUninit
     pub fn level(&self) -> Level {
         Level::new(self.level.get()).expect("a node's level")

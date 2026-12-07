@@ -262,7 +262,7 @@ pub(super) struct LockedEntry<'a> {
 
 impl<'a> LockedEntry<'a> {
     fn new(ck: &'a BkeyCached, held: SixHold<'a>) -> Self {
-        assert!(held.ty() == SIX_LOCK_write && ptr::eq(held.lock(), &ck.c.lock),
+        assert!(held.ty() == SIX_LOCK_write && ptr::eq(held.lock(), &*ck.c.lock),
                 "a key cache entry's handle without its write lock");
         LockedEntry { ck: unsafe { LockedNode::new_write(ck) }, held }
     }

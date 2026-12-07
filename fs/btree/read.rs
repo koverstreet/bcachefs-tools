@@ -92,7 +92,7 @@ impl ReadInFlightNode {
     /// before touching its contents, and the cache frees no node with it set,
     /// nor exits with one.
     pub fn new(node: &BtreeNode, held: &SixHold<'_>) -> Self {
-        assert!(held.ty() == SIX_LOCK_write && ptr::eq(held.lock(), &node.c.lock),
+        assert!(held.ty() == SIX_LOCK_write && ptr::eq(held.lock(), &*node.c.lock),
                 "a node's read without its write lock");
         node.flags.set_read_in_flight(true);
         ReadInFlightNode { node: unsafe { BackRef::new(node) } }

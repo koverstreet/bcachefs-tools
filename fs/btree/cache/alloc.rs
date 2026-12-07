@@ -120,7 +120,7 @@ impl OwnedNode<Write> {
     /// @b, an owner's that a path held since, back from it by @held - its
     /// hold, write: in the cache still, if hash() put it there.
     pub(crate) fn from_path(b: &BtreeNode, held: SixHold<'_>) -> Self {
-        assert!(held.ty() == SIX_LOCK_write && ptr::eq(held.lock(), &b.c.lock),
+        assert!(held.ty() == SIX_LOCK_write && ptr::eq(held.lock(), &*b.c.lock),
                 "an owned node without its write lock");
         held.into_raw();
         OwnedNode { b: NonNull::from(b), _mode: PhantomData }
