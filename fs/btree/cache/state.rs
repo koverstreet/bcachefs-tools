@@ -4,7 +4,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{fence, Ordering::SeqCst};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{BkeyI, BkeySC};
-use crate::btree::cache::{btree_ptr_hash_val, cached_node, node_key_hash_val, BtreeCacheGuard,
+use crate::btree::cache::{btree_ptr_hash_val, cached_node, node_hash_val, BtreeCacheGuard,
     BtreeCacheLists, BtreeNodeCacheState as State, BtreeNodeList};
 use crate::btree::node::BtreeNode;
 use crate::data_structures::cuckoo::{Cuckoo, Entry};
@@ -168,7 +168,7 @@ impl Fs {
         if hashed_delta > 0 {
             pinned = node_pinned(lists, b);
 
-            b.set_hash_val(lists, node_key_hash_val(&b.key_peek()));
+            b.set_hash_val(lists, node_hash_val(b));
             ret = match bc.table.insert_new(unsafe { Entry::new(NonNull::from(b)) }) {
                 Ok(Ok(()))  => Ok(()),
                 Ok(Err(_))  => Err(Errcode::EEXIST_btree_node_cache_insert.into()),

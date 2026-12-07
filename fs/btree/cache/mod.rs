@@ -104,14 +104,14 @@ use core::mem::offset_of;
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64};
 use crate::btree::bbpos::Bbpos;
-use crate::btree::bkey::{bkey_val_to_text, val_to_text, BKEY_U64S, BkeyI, BkeySC, BkeyVal};
+use crate::btree::bkey::{bkey_val_to_text, val_to_text, BkeySC, BkeyVal};
 use crate::btree::interior::{BTREE_ROOT_LEVEL_BITS, BtreeRoots, BtreeRootsLive};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::bset::BsetStats;
 use crate::btree::node::{keys::Keys, BtreeNode, BtreeNodeFlags};
 use crate::btree::FsBtree;
 use crate::data::extents_format::BtreePtrV2;
-use crate::data_structures::{dst_room::{DstRoomIn, Storage}, enum_array::EnumArray, fast_list::FastList};
+use crate::data_structures::{enum_array::EnumArray, fast_list::FastList};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BtreeNodeFirstEntry, BkeyType, Btree};
@@ -390,8 +390,8 @@ impl BtreeEvictedSize {
 
 /// A node pointer's identity in the node cache - a v2's seq, a v1's first
 /// pointer - read as C reads it, the bytes as they are: btree_ptr_hash_val().
-/// 0 for a v1 with no pointer - only a fake root's key, a node's own: see
-/// node_key_hash_val().
+/// 0 for a v1 with no pointer - only a fake root's key, whose node's identity
+/// is its btree's: node_hash_val().
 pub fn btree_ptr_hash_val<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> u64 {
     let offset = match k.k.key_type() {
         BkeyType::btree_ptr    => 0,
@@ -402,13 +402,13 @@ pub fn btree_ptr_hash_val<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> u64 {
         .map_or(0, |b| u64::from_ne_bytes(b.try_into().expect("8 bytes")))
 }
 
-/// btree_ptr_hash_val() of a node's own key, which has room past its end: a
-/// v1's first value u64, there or not, as C reads it - a fake root's key has
-/// no value, and its identity is the u64 past it.
-pub fn node_key_hash_val<B: Storage<Elem = u64>>(k: &DstRoomIn<BkeyI, B>) -> u64 {
-    match k.k.key_type() {
-        BkeyType::btree_ptr => k.elems()[BKEY_U64S],
-        _ => btree_ptr_hash_val(BkeySC::from(&**k)),
+/// A node's identity in the node cache: its key's - or for a fake root,
+/// whose key points nowhere, its btree's, past any a real pointer's could be.
+pub fn node_hash_val(b: &BtreeNode) -> u64 {
+    if b.flags.fake() {
+        u64::MAX - u64::from(b.c.btree_id.get())
+    } else {
+        btree_ptr_hash_val(BkeySC::from(&*b.key_peek()))
     }
 }
 

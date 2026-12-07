@@ -5,7 +5,7 @@
 //! to the in-memory roots; and the reserve cache, as text.
 
 use core::ptr;
-use crate::btree::bkey::{BKEY_U64S, BkeyV, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{BkeyV, POS_MIN, SPOS_MAX};
 use crate::btree::interior::{reserve, BtreeAlloc, InteriorUpdate, NewNode};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::sort::build_aux_trees;
@@ -234,7 +234,6 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
         let k = room.init();
         k.k.set_key_type(BkeyType::btree_ptr);
         k.k.p = SPOS_MAX;
-        room.elems_mut()[BKEY_U64S] = u64::MAX - u64::from(btree.0);
     });
 
     let contents = locked.contents_mut();
