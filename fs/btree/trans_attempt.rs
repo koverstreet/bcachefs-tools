@@ -55,7 +55,7 @@ use crate::btree::update::TransCommitFlags;
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
-use crate::data::{extents_format::BKEY_BTREE_PTR_U64s_MAX, keylist::key_set_val_u64s, write::WriteFlags};
+use crate::data::{keylist::key_set_val_u64s, write::WriteFlags};
 use crate::data_structures::dst_room::{DstRoomIn, Cursor};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
@@ -819,34 +819,6 @@ impl<'a, 't> TransAttempt<'a, 't> {
     pub fn btree_increase_depth(&self, iter: &BtreeIter<'a>) -> Result<(), BchError> {
         let trans = self.trans();
         increase_depth(self, &mut trans.paths(), iter.path, CommitOpts::new())
-    }
-
-    /// The pointer at @level of @btree, at @pos, edited by @f - handed a copy
-    /// of it, with room for any pointer - and committed: the node's key
-    /// updated in place.
-    pub fn btree_node_edit_key(&self, btree: Btree, level: u32, pos: Bpos,
-                               f: impl FnOnce(&mut TransBkey<'a, 't>) -> Result<(), BchError>)
-        -> Result<(), BchError>
-    {
-        let mut node_iter = BtreeNodeIter::new(self, btree, pos, 0, level - 1, BtreeIterFlags::empty());
-        let (b, mut n) = {
-            let l = node_iter.peek(self)?.expect("the node a btree node pointer points to");
-            (BtreeNodeRef::from(l.node()),
-             self.bkey_reassemble_room(l.key(), BKEY_BTREE_PTR_U64s_MAX * size_of::<u64>())?.into())
-        };
-        f(&mut n)?;
-        self.btree_node_update_key(node_iter.iter(), b, n, CommitFlags::NO_ENOSPC, false)
-    }
-
-    /// The pointer at @level of @btree, at @key's position, made @key and
-    /// committed, its triggers not run: for a repair or an injection that does
-    /// the accounting itself, or none.
-    pub fn btree_node_update_key_at_pos_raw(&self, btree: Btree, level: u32, key: TransBkey<'a, 't>)
-        -> Result<(), BchError>
-    {
-        let mut node_iter = BtreeNodeIter::new(self, btree, key.k().p, 0, level - 1, BtreeIterFlags::INTENT);
-        let b = node_iter.peek_ref(self)?.expect("the node a btree node pointer points to");
-        self.btree_node_update_key(node_iter.iter(), b, key, CommitFlags::NO_ENOSPC, true)
     }
 
     /// @key put in the node at @level of @btree that its position is in, as
