@@ -238,6 +238,13 @@ pub fn derive_volatile_value(input: proc_macro::TokenStream) -> proc_macro::Toke
     expand("#[derive(VolatileValue)]", || vstructs::derive_volatile_value(input.into()))
 }
 
+/// `#[derive(Publish)]`: locking/publish.rs's Publish, its Peek and
+/// Mut mirrors of the struct - see vstructs.rs.
+#[proc_macro_derive(Publish)]
+pub fn derive_publish(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand("#[derive(Publish)]", || vstructs::derive_publish(input.into()))
+}
+
 /// `#[derive(NonZeroWord)]`: vstructs/lib.rs's NonZeroWord, and pin_init's
 /// ZeroableOption, checked at compile time - see vstructs.rs.
 #[proc_macro_derive(NonZeroWord)]

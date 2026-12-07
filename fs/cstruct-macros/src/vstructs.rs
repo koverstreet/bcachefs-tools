@@ -290,6 +290,53 @@ pub(crate) fn derive_volatile_value(input: TokenStream) -> Result<TokenStream, S
     })
 }
 
+/// #[derive(Publish)], on a #[repr(C)] struct of Publish fields: its
+/// Peek and Mut, NamePeek and NameMut - each field as its type's - laid out
+/// as it is, and checked.
+pub(crate) fn derive_publish(input: TokenStream) -> Result<TokenStream, String> {
+    let item: syn::DeriveInput = syn::parse2(input).map_err(|e| e.to_string())?;
+    let name = &item.ident;
+    if !has_attr(&item, "repr", "C") {
+        return Err(format!("{name}: not #[repr(C)] - its Peek and Mut are laid out as it is only if all three are as written"));
+    }
+    if !item.generics.params.is_empty() {
+        return Err(format!("{name}: generic"));
+    }
+    let syn::Data::Struct(syn::DataStruct { fields: syn::Fields::Named(fields), .. }) = &item.data else {
+        return Err(format!("{name}: not a struct with named fields"));
+    };
+    let p = quote!(crate::locking::Publish);
+    let (vis, peek, mutn) = (&item.vis, format_ident!("{name}Peek"), format_ident!("{name}Mut"));
+    let fvis: Vec<_> = fields.named.iter().map(|f| &f.vis).collect();
+    let fname: Vec<_> = fields.named.iter().map(|f| &f.ident).collect();
+    let fty: Vec<_> = fields.named.iter().map(|f| &f.ty).collect();
+    let views = [(&peek, quote!(Peek), "as anyone reads it without its lock"),
+                 (&mutn, quote!(Mut), "as its lock's holder stores to it")].map(|(v, view, what)| {
+        let doc = format!("{name}, {what}.");
+        quote! {
+            #[doc = #doc]
+            #[repr(C)]
+            #vis struct #v {
+                #(#fvis #fname: <#fty as #p>::#view),*
+            }
+
+            const _: () = {
+                assert!(::core::mem::size_of::<#name>() == ::core::mem::size_of::<#v>() &&
+                        ::core::mem::align_of::<#name>() == ::core::mem::align_of::<#v>());
+                #(assert!(::core::mem::offset_of!(#name, #fname) == ::core::mem::offset_of!(#v, #fname));)*
+            };
+        }
+    });
+    Ok(quote! {
+        #(#views)*
+
+        unsafe impl #p for #name {
+            type Peek = #peek;
+            type Mut = #mutn;
+        }
+    })
+}
+
 /// #[derive(SelfSized)], on a #[repr(C)] struct ending in a SelfSized DST of
 /// ours: as long as that says, its fields before it sized. Its offset is
 /// LAST_AT, the last field's name uppercased: where its sized fields end, in

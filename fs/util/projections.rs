@@ -554,6 +554,16 @@ impl<T> Publish for PublishedOnce<T> {
     type Writer = PublishedOnceWriter<T>;
 }
 
+/// A Volatile, as anyone but its writer has it: read only.
+#[repr(transparent)]
+pub struct VolatilePeek<T>(Volatile<T>);
+
+impl<T: Copy + VolatileValue> VolatilePeek<T> {
+    pub fn get(&self) -> T {
+        self.0.get()
+    }
+}
+
 // ── Views ────────────────────────────────────────────────────────────────
 
 /// ViewMut::set() on a field past the end of a view's bytes: one a shorter,
