@@ -55,11 +55,12 @@ use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::{BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
+use crate::btree::interior::node_key_eq;
 use crate::btree::iter::{BtreeIter, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::util::errno::Errno;
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents::BkeyDurability;
-use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, BtreePtrV2};
+use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileWorkId};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
@@ -479,18 +480,5 @@ pub fn pending_mod(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, level: u32, k
         }
         set_pending(n);
         Ok(())
-    })
-}
-
-/// Whether btree node pointers @l and @r are the same, a btree_ptr_v2's
-/// mem_ptr aside: btree_bkey_and_val_eq().
-fn node_key_eq(l: BkeySC<'_>, r: BkeySC<'_>) -> bool {
-    let (a, b) = (l.k, r.k);
-    let skip = if l.is::<BtreePtrV2>() {
-        core::mem::offset_of!(BtreePtrV2, repr.seq)
-    } else {
-        0
-    };
-    a.u64s == b.u64s && a.key_type() == b.key_type() && a.p == b.p && a.bversion == b.bversion &&
-        a.size == b.size && l.val_bytes().get(skip..) == r.val_bytes().get(skip..)
+    }).map(drop)
 }

@@ -66,6 +66,7 @@ mod root;
 mod split_merge;
 mod update_key;
 pub(crate) use root::root_alloc_fake_trans;
+pub(crate) use update_key::node_key_eq;
 pub use root::{BtreeRoot, BtreeRoots, BtreeRootsGuard, BtreeRootsLive, BtreeRootsLiveMut, BTREE_ROOT_LEVEL_BITS};
 pub use split_merge::BtreeNodeSibling;
 pub(crate) use split_merge::{check_topology, check_topology_msg, foreground_maybe_merge, increase_depth, merge,

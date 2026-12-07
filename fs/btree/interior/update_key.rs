@@ -12,7 +12,8 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::path::{PathIdx, Paths};
 use crate::btree::trigger::{key_trigger, TriggerOp};
-use crate::data::{extents_format::BKEY_BTREE_PTR_U64s_MAX, ptrs::BtreePtrs, reconcile::needs_reconcile::strip_reconcile};
+use crate::data::{extents_format::{BKEY_BTREE_PTR_U64s_MAX, BtreePtrV2}, ptrs::BtreePtrs,
+    reconcile::needs_reconcile::strip_reconcile};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, JsetEntryType, Level};
 use crate::util::vstructs::Validated;
@@ -31,7 +32,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
         let mut iter = BtreeNodeIter::new(self, btree, key.k().p, 0, level - 1, BtreeIterFlags::empty());
         let b = iter.peek_ref(self)?.expect("the node a btree node pointer points to");
-        self.node_update_key(iter.iter(), b, key, CommitFlags::NO_ENOSPC.into(), false)
+        self.node_update_key(iter.iter(), b, key, CommitFlags::NO_ENOSPC.into(), false).map(drop)
     }
 
     /// The pointer at @level of @btree, at @key's position, made @key and
@@ -46,11 +47,13 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// The pointer at @level of @btree, at @pos, edited by @f - handed a copy
-    /// of it, with room for any pointer - and committed: the node's key
-    /// updated in place.
+    /// of the node's key, with room for any pointer - and committed: the node's
+    /// key updated in place. Whether it changed: a node not yet reachable keeps
+    /// no reconcile state - completion computes it - so an edit of only that
+    /// changes nothing.
     pub fn btree_node_edit_key(&self, btree: Btree, level: u32, pos: Bpos,
                                f: impl FnOnce(&mut TransBkey<'a, 't>) -> Result<(), BchError>)
-        -> Result<(), BchError>
+        -> Result<bool, BchError>
     {
         let mut node_iter = BtreeNodeIter::new(self, btree, pos, 0, level - 1, BtreeIterFlags::empty());
         let (b, mut n) = {
@@ -59,7 +62,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
              self.bkey_reassemble_room(l.key(), BKEY_BTREE_PTR_U64s_MAX * size_of::<u64>())?.into())
         };
         f(&mut n)?;
-        self.btree_node_update_key(node_iter.iter(), b, n, CommitFlags::NO_ENOSPC, false)
+        self.node_update_key(node_iter.iter(), b, n, CommitFlags::NO_ENOSPC.into(), false)
     }
 
     /// @node's key made @key - in its parent, or as the root, and in the node:
@@ -72,11 +75,12 @@ impl<'a, 't> TransAttempt<'a, 't> {
         flags:         impl Into<CommitOpts>,
         skip_triggers: bool,
     ) -> Result<(), BchError> {
-        self.node_update_key(iter, node, key.untyped(), flags.into(), skip_triggers)
+        self.node_update_key(iter, node, key.untyped(), flags.into(), skip_triggers).map(drop)
     }
 
+    /// Whether the node's key changed.
     fn node_update_key(&self, iter: &mut BtreeIter<'a>, node: BtreeNodeRef, key: TransBkey<'a, 't>,
-                       flags: CommitOpts, skip_triggers: bool) -> Result<(), BchError> {
+                       flags: CommitOpts, skip_triggers: bool) -> Result<bool, BchError> {
         let trans = self.trans();
         {
             let mut paths = trans.paths();
@@ -96,7 +100,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     fn node_update_key_in(&self, iter: &mut BtreeIter<'a>, node: BtreeNodeRef, mut key: TransBkey<'a, 't>,
-                          flags: CommitOpts, skip_triggers: bool) -> Result<(), BchError> {
+                          flags: CommitOpts, skip_triggers: bool) -> Result<bool, BchError> {
         let trans = self.trans();
         let fs = self.fs();
         let (level, btree, new_node, old) = {
@@ -131,9 +135,12 @@ impl<'a, 't> TransAttempt<'a, 't> {
              * trigger_new never saw:
              */
             strip_reconcile(fs, key.reborrow());
+            if node_key_eq(key.as_sc(), BkeySC::from(&*old)) {
+                return Ok(false);
+            }
 
             self.node_key_set(&mut paths, iter.path, level, key.as_sc());
-            return Ok(());
+            return Ok(true);
         }
 
         let pos = key.k().p;
@@ -191,7 +198,8 @@ impl<'a, 't> TransAttempt<'a, 't> {
         }
 
         // The key as committed: the parent update's triggers edit it - the
-        // reconcile trigger adds its reconcile_bp
+        // reconcile trigger adds its reconcile_bp. None if the parent had it:
+        // the commit dropped the update as a noop
         let res = DiskReservation::new(fs);
         let key = self.commit_then(Some(&res), flags, |paths| {
             let mut k = NodeKey::default();
@@ -200,11 +208,11 @@ impl<'a, 't> TransAttempt<'a, 't> {
                 None => k.set_key(paths.update_keys()
                     .find(|(e, u)| e.bits.btree_id() == btree &&
                                    Some(e.bits.level()) == level.parent() &&
-                                   u.k.p == pos)
-                    .expect("the update of the node's pointer, just committed").1),
+                                   u.k.p == pos)?.1),
             }
-            k
+            Some(k)
         })?;
+        let Some(key) = key else { return Ok(false) };
 
         let mut paths = trans.paths();
         let new_b = paths[iter.path].locked_btree_node(level).expect("a node held across the commit");
@@ -215,11 +223,11 @@ impl<'a, 't> TransAttempt<'a, 't> {
              * and that node was freed:
              */
             assert!(new_b.will_make_reachable(), "a node replaced in its key's commit, by one not yet reachable");
-            return Ok(());
+            return Ok(true);
         }
 
         self.node_key_set(&mut paths, iter.path, level, BkeySC::from(&*key));
-        Ok(())
+        Ok(true)
     }
 
     /// The node @path holds at @level, its own copy of its key made @key,
@@ -231,4 +239,17 @@ impl<'a, 't> TransAttempt<'a, 't> {
         paths[path].locked_btree_node_mut(level).expect("a node write locked for its key").set_key(key);
         trans.node_unlock_write(paths, path, level);
     }
+}
+
+/// Whether btree node pointers @l and @r are the same, a btree_ptr_v2's
+/// mem_ptr aside: btree_bkey_and_val_eq().
+pub(crate) fn node_key_eq(l: BkeySC<'_>, r: BkeySC<'_>) -> bool {
+    let (a, b) = (l.k, r.k);
+    let skip = if l.is::<BtreePtrV2>() {
+        core::mem::offset_of!(BtreePtrV2, repr.seq)
+    } else {
+        0
+    };
+    a.u64s == b.u64s && a.key_type() == b.key_type() && a.p == b.p && a.bversion == b.bversion &&
+        a.size == b.size && l.val_bytes().get(skip..) == r.val_bytes().get(skip..)
 }
