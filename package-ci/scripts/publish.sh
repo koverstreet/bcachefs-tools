@@ -11,6 +11,9 @@
 #
 # Config read from $STATE_DIR/config:
 #   GPG_SIGNING_SUBKEY_FINGERPRINT
+#   GPG_PUBLISHED_KEYS  (the keys users fetch, by fingerprint, space separated;
+#                        defaults to the signing key's - while a new key is
+#                        rolled out, the old and the new)
 #   APTLY_ROOT
 #   PUBLISH_ROOT  (where nginx serves from; defaults to $APTLY_ROOT/public)
 
@@ -29,6 +32,7 @@ source "$STATE_DIR/config"
 : "${GPG_SIGNING_SUBKEY_FINGERPRINT:?not set in config}"
 : "${APTLY_ROOT:?not set in config}"
 : "${PUBLISH_ROOT:=$APTLY_ROOT/public}"
+: "${GPG_PUBLISHED_KEYS:=$GPG_SIGNING_SUBKEY_FINGERPRINT}"
 
 STAGING_ROOT="$APTLY_ROOT/staging"
 SNAPSHOT_DATE="$(date -u +%Y%m%d%H%M%S)"
@@ -164,9 +168,11 @@ for distro in "${!DISTRO_DONE[@]}"; do
     echo "--- $distro: publish ---"
     if aptly publish show "$REPO_SUITE" "$PUBLISH_PREFIX" &>/dev/null; then
         aptly publish switch \
+            -gpg-key="$GPG_SIGNING_SUBKEY_FINGERPRINT" \
             "$REPO_SUITE" "$PUBLISH_PREFIX" "$SNAPSHOT_NAME"
     else
         aptly publish snapshot \
+            -gpg-key="$GPG_SIGNING_SUBKEY_FINGERPRINT" \
             -acquire-by-hash \
             -origin="apt.bcachefs.org" \
             -label="apt.bcachefs.org Packages" \
@@ -183,10 +189,12 @@ done
 echo "--- Syncing staging to live ---"
 rsync -rlpt --delay-updates "$STAGING_ROOT/" "$PUBLISH_ROOT/"
 
-# Export GPG public key so users can fetch it for apt verification
-echo "--- Exporting GPG public key ---"
-gpg --export "$GPG_SIGNING_SUBKEY_FINGERPRINT" > "$PUBLISH_ROOT/apt.bcachefs.org.pgp"
-gpg --armor --export "$GPG_SIGNING_SUBKEY_FINGERPRINT" > "$PUBLISH_ROOT/apt.bcachefs.org.asc"
+# Export the GPG public keys users fetch for apt verification
+echo "--- Exporting GPG public keys ---"
+# shellcheck disable=SC2086 # a list of fingerprints
+gpg --export $GPG_PUBLISHED_KEYS > "$PUBLISH_ROOT/apt.bcachefs.org.pgp"
+# shellcheck disable=SC2086
+gpg --armor --export $GPG_PUBLISHED_KEYS > "$PUBLISH_ROOT/apt.bcachefs.org.asc"
 
 # Generate landing page footer (nginx fancyindex_footer)
 echo "--- Generating landing page ---"
@@ -199,10 +207,10 @@ wget -qO- https://apt.bcachefs.org/apt.bcachefs.org.asc | sudo tee /etc/apt/keyr
 sudo chmod 0644 /etc/apt/keyrings/apt.bcachefs.org.asc
 FOOTER
 
-# Inject the real fingerprint
-cat >> "$PUBLISH_ROOT/.footer/README.html" << EOF
-# Fingerprint: $GPG_SIGNING_SUBKEY_FINGERPRINT
-EOF
+# Inject the real fingerprints
+for fpr in $GPG_PUBLISHED_KEYS; do
+    echo "# Fingerprint: $fpr" >> "$PUBLISH_ROOT/.footer/README.html"
+done
 
 cat >> "$PUBLISH_ROOT/.footer/README.html" << 'FOOTER'
 
