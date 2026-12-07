@@ -309,7 +309,7 @@ use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{Bpos, Btree, MetadataVersion};
 use crate::fs::{Fs, FsFlag};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
-use crate::locking::{ExclusiveGuard, Mutex, Published};
+use crate::locking::{ExclusiveGuard, Mutex};
 use crate::os::kernel::{cold_path, likely, random_u64, random_u64_below, unlikely};
 use crate::posix::namei::inum_to_path;
 use crate::snapshots::format::{Snapshot, SnapshotState, SnapshotTree};
@@ -318,7 +318,7 @@ use crate::snapshots::{check_snapshots, delete, FsSnapshots};
 use crate::types::bits_to_longs;
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::place::Contained;
-use crate::util::rcu::{RcuArray, RcuArrayWriter};
+use crate::util::rcu::RcuArray;
 use crate::util::vstructs::{InPlace, Unvalidated, Validated, Whole};
 use crate::util::{HumanReadable, Printbuf};
 use crate::{bkey_fsck_err_on, fs_inconsistent, message, prt};
@@ -350,7 +350,7 @@ pub enum SnapshotIdState {
 
 /*
  * A table entry: rewritten in place by mark_snapshot() (snapshot.rs) under
- * table_lock while readers read it under RCU alone, so every field is an
+ * the table's lock while readers read it under RCU alone, so every field is an
  * atomic - C still sees plain integers.
  */
 #[repr(C)]
@@ -369,7 +369,7 @@ pub struct SnapshotEntry {
 }
 
 /// c->snapshots.table, published under RCU.
-pub type SnapshotTable = Published<RcuArray<SnapshotEntry>>;
+pub type SnapshotTable = RcuArray<SnapshotEntry>;
 
 // ── The table ────────────────────────────────────────────────────────────
 
@@ -542,27 +542,19 @@ impl SnapshotEntry {
 
 // ── The table's writer ───────────────────────────────────────────────────
 
-/// table_lock, held: the table's write side, and the only way to it.
-pub(crate) struct TableWrite<'a> {
-    table: &'a SnapshotTable,
-    _lock: ExclusiveGuard<'a, Mutex>,
-}
+/// The table's lock, held: its write side, and the only way to it.
+pub(crate) struct TableWrite<'a>(ExclusiveGuard<'a, Mutex, (), SnapshotTable>);
 
 impl TableWrite<'_> {
-    fn writer(&self) -> &RcuArrayWriter<SnapshotEntry> {
-        // SAFETY: we hold table_lock, for as long as we're borrowed
-        unsafe { self.table.writer() }
-    }
-
     /// As it stands: it can't grow while this is borrowed.
-    fn table(&self) -> Table<'_> {
+    fn table(&mut self) -> Table<'_> {
         // SAFETY: we grow only through &mut self
-        Table(unsafe { self.writer().get_locked() })
+        Table(unsafe { self.0.published().get_locked() })
     }
 
     /// Room for @id's entry.
     fn make_room(&mut self, id: u32) -> Result<(), AllocError> {
-        self.writer().grow_to(table_idx(id) + 1)
+        self.0.published().grow_to(table_idx(id) + 1)
     }
 }
 
@@ -610,7 +602,7 @@ fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
         store(a, s.get());
     }
 
-    // Readers read the entry under RCU, without table_lock, so one being
+    // Readers read the entry under RCU, without the table's lock, so one being
     // rewritten here can read as a mix of old and new - and
     // is_ancestor()'s fast path answers from is_ancestor
     // directly: a torn bitmap is a wrong answer, not a slow one.
@@ -790,7 +782,7 @@ impl FsSnapshots {
     }
 
     pub(crate) fn table_write(&self) -> TableWrite<'_> {
-        TableWrite { table: &self.table, _lock: self.table_lock.lock() }
+        TableWrite(self.table.lock())
     }
 
     /// Have the table rebuilt from the btree, after repairs it doesn't track:

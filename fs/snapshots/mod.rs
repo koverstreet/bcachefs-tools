@@ -35,11 +35,10 @@ use pin_init::pin_data;
 #[pin_data]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsSnapshots {
-    pub table: SnapshotTable,
-    /// The table's writers' lock: taken by table_write(), in snapshot.rs.
+    /// Its lock is its writers': taken by table_write(), in snapshot.rs.
     #[pin]
-    #[init(new_lock!(()))]
-    pub(crate) table_lock: Locked<Mutex>,
+    #[init(new_lock!((), ::pin_init::zeroed(), "FsSnapshots::table"))]
+    pub table: Locked<Mutex, (), SnapshotTable>,
     /* a topology repair invalidated descendants' is_ancestor bitmaps: */
     #[init(AtomicBool::new(false))]
     pub(crate) need_table_rebuild: AtomicBool,
