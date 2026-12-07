@@ -57,9 +57,9 @@ use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::replicas::{replicas_acct, SbEntry};
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, In, POS_MIN,
+use crate::btree::bkey::{BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, In, POS_MIN,
     ValidateFlags};
-use crate::data_structures::dst_room::{collect, Cursor, DstInit};
+use crate::data_structures::dst_room::{collect, DstInit};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, LoopFlow, TransAttempt};
 use crate::errcode::BchError;
 use crate::format::{self, Bpos};
@@ -332,7 +332,7 @@ pub(crate) fn mod_normal(t: &TransAttempt<'_>, pos: &DiskAccountingPos, d: &[u64
     let p = pos.to_bpos();
 
     let accounting = &t.trans().accounting;
-    let queued = t.subbuf_find_mut(accounting, |k| {
+    let queued = accounting.find_mut(|k| {
         if k.k.p != p {
             return None;
         }
@@ -347,9 +347,7 @@ pub(crate) fn mod_normal(t: &TransAttempt<'_>, pos: &DiskAccountingPos, d: &[u64
     });
 
     if !queued {
-        t.subbuf_push_key_with(accounting, BKEY_U64S + d.len(), |r| {
-            r.set(BkeyI::new(p, Accounting::new(d))).unwrap_or_else(|e| panic!("{e}, in the room its counters made"))
-        })?;
+        t.subbuf_push(accounting, BkeyI::new(p, Accounting::new(d)))?;
     }
     Ok(())
 }

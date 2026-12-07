@@ -2,6 +2,7 @@
 
 use crate::alloc::accounting_format::DataType;
 use crate::types::Le8;
+use crate::util::vstructs::{DstDefault, State};
 use cstruct_macros::{counted, whole, MaybeZeroable, Plain, TypeInfo};
 
 #[counted(nr_devs)]
@@ -28,6 +29,9 @@ pub struct ReplicasEntryV1 {
     /* No __counted_by in C: bch_replicas_cpu entries are all the size of the biggest entry */
     pub devs: [u8; 0],
 }
+
+/// Its default: of no devices.
+impl<S: State> DstDefault for ReplicasEntryV1<S> {}
 
 #[whole(tail = start: [u64], entries = ReplicasEntryV1, end = data_type)]
 #[repr(C, align(8))]

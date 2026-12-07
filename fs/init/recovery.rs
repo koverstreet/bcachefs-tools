@@ -548,7 +548,7 @@ fn journal_replay_key(t: &TransAttempt<'_>, jk: &JournalKeys, idx: usize) -> Res
     }
 
     if bk.is::<accounting::Accounting>() {
-        return t.subbuf_push_key_with(&t.trans().accounting, bk.k.u64s.into(), |r| r.set(bk.as_sc()).unwrap_or_else(|e| panic!("{e}, in its room")));
+        return t.subbuf_push(&t.trans().accounting, bk.as_sc());
     }
 
     let new = t.bkey_make_mut_noupdate(BkeySC::from(bk))?;

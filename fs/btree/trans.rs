@@ -54,7 +54,8 @@ use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::os::time::{Coarse, Duration, Instant, Local};
 use crate::types::bits_to_longs;
-use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, AllocGfp, Allocator, Box, Global, Vec};
+use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, AllocFor, AllocGfp, Allocator, Box, Global,
+    Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_thread_backtrace};
@@ -218,8 +219,8 @@ pub struct BtreeTrans<'f> {
     pub queued_writes: StartList,
 
     /* update path: */
-    pub journal_entries: Cell<BtreeTransSubbuf<JsetEntry<Validated>>>,
-    pub accounting: Cell<BtreeTransSubbuf<BkeyI>>,
+    pub journal_entries: BtreeTransSubbuf<JsetEntry<Validated>>,
+    pub accounting: BtreeTransSubbuf<BkeyI>,
     pub hooks: Cell<Vec<CommitHook>>,
 
     pub journal_res_seq: Cell<u64>,
@@ -522,8 +523,8 @@ impl<'f> BtreeTrans<'f> {
     /// entries or accounting.
     pub fn has_updates(&self) -> bool {
         self.nr_updates.get() != 0 ||
-            self.journal_entries.get().u64s() != 0 ||
-            self.accounting.get().u64s() != 0
+            !self.journal_entries.is_empty() ||
+            !self.accounting.is_empty()
     }
 
     /// Drop everything queued for the next commit, as every commit and
@@ -535,9 +536,9 @@ impl<'f> BtreeTrans<'f> {
         }
 
         self.nr_updates.set(0);
-        // base too: begin empties the memory under it, and range() is bounded
-        self.journal_entries.set(Default::default());
-        self.accounting.set(Default::default());
+        // before begin empties the memory under them
+        self.journal_entries.clear();
+        self.accounting.clear();
         drop(self.hooks.take());
         self.extra_disk_res.set(0);
         self.extra_disk_res_replicas.set(0);
@@ -1071,6 +1072,23 @@ unsafe impl Alloc for TransAlloc<'_, '_> {
     }
 }
 
+// a free is nothing, and a grow of what isn't its top allocates anew
+unsafe impl AllocFor<TransAlloc<'_, '_>> for TransAlloc<'_, '_> {}
+
+impl TransAlloc<'_, '_> {
+    /// For what the transaction holds of its attempt's memory - its
+    /// sub-buffers: the borrow of it cast away.
+    ///
+    /// XXX: until TransAttempt is reworked, and what an attempt allocates is
+    /// the attempt's.
+    ///
+    /// # Safety
+    /// What it allocates is dropped as the attempt ends: reset_updates().
+    pub(crate) unsafe fn unbound(self) -> TransAlloc<'static, 'static> {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+
 impl TransMem {
     fn fits(&self, bytes: usize) -> bool {
         self.buf.as_ref().map_or(0, |b| b.len()) >= bytes.div_ceil(size_of::<u64>())
@@ -1208,27 +1226,6 @@ impl BtreeTrans<'_> {
         let base = self.mem_base().cast::<u8>().cast_const();
         (base..base.wrapping_add(self.mem_top_bytes())).contains(&p)
     }
-
-    /// Where @p, handed out by this attempt, is: its offset, in u64s.
-    pub(crate) fn mem_offset(&self, p: *const u64) -> usize {
-        (p.addr() - self.mem_base().addr()) / size_of::<u64>()
-    }
-
-    /// @len u64s, from @start, of what the attempt's handed out.
-    #[inline]
-    pub(crate) fn mem_range(&self, start: usize, len: usize) -> NonNull<[u64]> {
-        let top = self.attempt_mem_top.get() as usize;
-        if start + len > top {
-            mem_range_bad(start, len, top);
-        }
-        NonNull::slice_from_raw_parts(NonNull::new(self.mem_base().wrapping_add(start)).unwrap_or(NonNull::dangling()), len)
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn mem_range_bad(start: usize, len: usize, top: usize) -> ! {
-    panic!("transaction memory {start}+{len} past what's handed out, {top}")
 }
 
 #[cold]
@@ -1513,14 +1510,14 @@ impl BtreeTrans<'_> {
             prt!(out, "\n");
         }
 
-        self.journal_entries.get().with(self, |s| {
+        self.journal_entries.with(|s| {
             for e in s.iter() {
                 journal_entry_to_text(&mut out, Some(c), e.as_unvalidated());
                 prt!(out, "\n");
             }
         });
 
-        self.accounting.get().with(self, |s| {
+        self.accounting.with(|s| {
             for k in s.iter() {
                 bkey_val_to_text(&mut out, Some(c), BkeySC::from(k));
                 prt!(out, "\n");

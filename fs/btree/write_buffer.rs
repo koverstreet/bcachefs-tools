@@ -48,7 +48,7 @@ use crate::util::place::{Contained, FieldPath};
 use crate::util::projections::{Volatile, VolatilePeek};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{cast_plain, plain_bytes, DstHead, Unvalidated};
+use crate::util::vstructs::{cast_plain, plain_bytes, DstDefault, DstHead, Unvalidated};
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, new_lock, prt};
 use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, Plain, SelfSized, TypeInfo};
@@ -161,6 +161,9 @@ pub struct WbKeyHead {
 impl DstHead for BtreeWriteBufferedKey {
     type Head = WbKeyHead;
 }
+
+/// Its default: seq 0, a deleted key.
+impl DstDefault for BtreeWriteBufferedKey {}
 
 const SEQ_U64S: usize = BtreeWriteBufferedKey::K_AT / size_of::<u64>();
 const _: () = assert!(SEQ_U64S == 1);

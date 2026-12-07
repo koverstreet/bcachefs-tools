@@ -3,70 +3,39 @@
 //! Keylists: whole keys back to back, added at the top and taken off the
 //! front, the rest moving down.
 //!
-//! Keylist is an InlineVec of u64s: a write op's, in the op until its keys
-//! outgrow it, and an interior update's parent keys, which never do.
+//! Keylist is a ListBuf in an InlineVec: a write op's, in the op until its
+//! keys outgrow it, and an interior update's parent keys, which never do.
 //!
-//! Its words are a List of Validated keys: each built in a room, a DstRoomIn -
-//! at the top, in room reserve() made, by push_with() - which checks what's
-//! appended to it against the room. Its walks are the List's.
+//! Its keys are Validated: each made at the top, in room reserve() made, by
+//! its constructor - push(). Its walks are the List's.
 
-use crate::btree::{bkey::{AnyVal, BkeyI, BkeyV, ValidatedVal, BKEY_U64S},
+use crate::btree::{bkey::{AnyVal, BkeyI, BKEY_U64S},
                    iter::{KeyInPlace, TransBkey}};
-use crate::data_structures::{dst_room::{Cursor, DstRoomIn}, inline_vec::InlineVec};
+use crate::data_structures::{dst_room::Cursor, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
-use crate::util::alloc::AllocError;
-use crate::util::vstructs::{Exact, List, SelfSized, Unsized, Validated};
+use crate::util::alloc::{AllocError, Global};
+use crate::util::vstructs::{Align8, ListBuf, SelfSized, Unsized};
+use core::ops::{Deref, DerefMut};
 
 
-/// Whole keys back to back, the first @N u64s of them inline: each built in
-/// place by push_with(), as a Validated key - so its walk trusts them. 16 by
+/// Whole keys back to back, the first @N u64s of them inline: each made in
+/// place by its constructor, a Validated key - so its walk trusts them. 16 by
 /// default: a typical extent key, and small enough for the stack.
 #[repr(transparent)]
-pub struct Keylist<const N: usize = 16>(List<BkeyI, Validated, Exact, InlineVec<u64, N>>);
+pub struct Keylist<const N: usize = 16>(ListBuf<BkeyI, InlineVec<Align8, N>>);
 
 /// A keylist's key, to edit where it is.
 pub type KeylistKey<'a> = TransBkey<'a, 'a, AnyVal, KeyInPlace<'a>>;
 
 impl<const N: usize> Keylist<N> {
     pub fn new() -> Self {
-        Keylist(List::default())
-    }
-
-    pub fn u64s(&self) -> usize {
-        self.0.as_u64s().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear()
+        Keylist(ListBuf::default())
     }
 
     /// Room for @u64s more: allocated noio, as it's the write path's.
     pub fn reserve(&mut self, u64s: usize) -> Result<(), AllocError> {
         let _noio = MemallocFlags::noio();
-        self.0.reserve(u64s)
-    }
-
-    /// A key built by @f at the top, in @room u64s of what reserve() made,
-    /// added. Panics if the room wasn't reserved.
-    pub fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoomIn<BkeyI, &mut [u64]>) -> R) -> R {
-        self.0.push_with(room, f)
-    }
-
-    /// A copy of @k added, in room reserve() made.
-    pub fn push_key(&mut self, k: impl BkeyV<Holds: ValidatedVal>) {
-        self.push_with(k.k().u64s.into(), |r| r.set(k.as_sc()).unwrap_or_else(|e| panic!("{e}, in room reserve() made")))
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &BkeyI> + '_ {
-        self.0.iter()
-    }
-
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut BkeyI> + '_ {
-        self.0.iter_mut()
+        self.0.reserve(u64s, Global)
     }
 
     pub fn front(&self) -> Option<&BkeyI> {
@@ -107,20 +76,29 @@ impl<const N: usize> Keylist<N> {
         self.drop_front(1);
     }
 
-    /// The first @n keys taken off the front, and the rest moved down.
-    pub fn drop_front(&mut self, n: usize) {
-        self.0.drop_front(n)
-    }
-
     /// Its keys in increasing order - debug builds'.
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     pub fn verify_sorted(&self) {
         let mut keys = self.iter().peekable();
         while let Some(k) = keys.next() {
             if let Some(next) = keys.peek() {
-                assert!(k.k().p < next.k().p, "keylist out of order: {} before {}", k.k(), next.k());
+                assert!(k.k.p < next.k.p, "keylist out of order: {} before {}", k.k, next.k);
             }
         }
+    }
+}
+
+impl<const N: usize> Deref for Keylist<N> {
+    type Target = ListBuf<BkeyI, InlineVec<Align8, N>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<const N: usize> DerefMut for Keylist<N> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
     }
 }
 
@@ -141,7 +119,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::btree::bkey::{pos, BkeyS};
+    use crate::btree::bkey::{pos, BkeyS, BkeyV};
     use crate::data::extents_format::{AnyExtentEntry, Extent, ExtentPtr, InlineData};
     use crate::data::ptrs::{EntrySizes, HasPtrsMutEdit, PtrsMut};
     use crate::util::vstructs::{List, Validated};
@@ -153,10 +131,7 @@ mod tests {
     /// An inline data key at @offset with @val_u64s of value, added to @l.
     fn push(l: &mut Keylist<0>, offset: u64, val_u64s: usize) {
         l.reserve(BKEY_U64S + val_u64s).unwrap();
-        l.push_with(BKEY_U64S + val_u64s, |r| {
-            r.set(BkeyI::new(pos(0, offset), InlineData::new(core::iter::repeat_n(0, val_u64s * size_of::<u64>()))))
-                .unwrap()
-        });
+        l.push(BkeyI::new(pos(0, offset), InlineData::new(core::iter::repeat_n(0, val_u64s * size_of::<u64>()))));
     }
 
     /// An extent at 1 of 3 pointers, then a key at 2 of 2 u64s of value; the
@@ -166,9 +141,7 @@ mod tests {
         let ptrs = [1, 2, 3].map(|dev| ExtentPtr::new().with_dev(dev));
         let mut l = Keylist::<0>::new();
         l.reserve(BKEY_U64S + 3).unwrap();
-        l.push_with(BKEY_U64S + 3, |r| {
-            r.set(BkeyI::new(pos(0, 1), Extent::new(ptrs.each_ref().map(Into::into)))).unwrap()
-        });
+        l.push(BkeyI::new(pos(0, 1), Extent::new(ptrs.each_ref().map(Into::into))));
         push(&mut l, 2, 2);
 
         shrink(&mut l);

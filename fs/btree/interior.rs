@@ -10,7 +10,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, SeqCst}};
 use crate::alloc::{capacity::DiskReserved, disk_groups_format::TargetEncoded, foreground::{OpenBucket, OpenBuckets}};
-use crate::btree::bkey::{BkeyI, BkeyV};
+use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
 use crate::btree::cache::OwnedNode;
 use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitFlags, CommitOpts, TransAttempt};
 use crate::btree::node::{BtreeNode, NodeKey};
@@ -26,10 +26,11 @@ use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::data_structures::list::ListLinks;
 use crate::data_structures::ref_cell::RefCell;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree, Btrees, Deleted, JSET_KEYS_U64s, JsetEntryType, Level,
-    REPLICAS_MAX};
+use crate::format::{jset_entry_btree_root, BTREE_MAX_DEPTH, Bpos, Btree, Btrees, Deleted, JSET_KEYS_U64s, JsetEntry,
+    Level,    REPLICAS_MAX};
 use crate::fs::{Fs, FsFlag, StateLock};
-use crate::journal::{entries::{EntryWriter, NoRoom}, journal::JournalFlag, pins::Pin};
+use crate::journal::{entries::EntryWriter, journal::JournalFlag, pins::Pin};
+use crate::util::vstructs::VStructError;
 use crate::locking::six::SixLockType::SIX_LOCK_intent;
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Mutex, RwSem,
     SharedGuard};
@@ -824,7 +825,7 @@ impl<'t> InteriorUpdate<'t> {
     }
 
     fn push_parent_key(&self, k: &BkeyI) {
-        self.owned.borrow_mut().parent_keys.push_key(k)
+        self.owned.borrow_mut().parent_keys.push(k)
     }
 
     fn push_new_node(&self, p: NewPointer) {
@@ -1026,16 +1027,16 @@ fn roots<'a>(fs: &'a Fs, root_lock: &'a RootsGuard<'_>, skip: Btrees)
 }
 
 fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: Btrees, w: &mut EntryWriter<'_>)
-    -> Result<(), NoRoom>
+    -> Result<(), VStructError>
 {
     for (id, r) in roots(fs, root_lock, skip) {
-        w.push_key(JsetEntryType::btree_root, id as u8, r.level, &*r.key)?;
+        w.push(JsetEntry::new(id as u8, r.level, jset_entry_btree_root::of(BkeySC::from(&*r.key))))?;
     }
     Ok(())
 }
 
 /// Each live btree root as a btree_root journal entry, but those in @skip.
-pub fn btree_roots_to_journal_entries(fs: &Fs, w: &mut EntryWriter<'_>, skip: Btrees) -> Result<(), NoRoom> {
+pub fn btree_roots_to_journal_entries(fs: &Fs, w: &mut EntryWriter<'_>, skip: Btrees) -> Result<(), VStructError> {
     push_roots(fs, &fs.btree.cache.roots.lock(), skip, w)
 }
 

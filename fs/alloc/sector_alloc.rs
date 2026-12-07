@@ -19,8 +19,8 @@
 //! frees one up and tries again.
 //!
 //! The write point's lock is held for the write: a LockedWritePoint, whose
-//! take_ptrs() gives the write its pointers - or unwritten_extent(), for
-//! fallocate and data updates, an extent of space not written yet - and
+//! take_ptrs() gives the write its pointers - or unwritten_ptrs(), for
+//! fallocate and data updates, those of space not written yet - and
 //! whose drop - as alloc_sectors_done() - keeps what's left of the buckets
 //! for the next write.
 
@@ -30,12 +30,12 @@ use crate::alloc::foreground::{AllocRequest, OpenBucketFlag, OpenBuckets};
 use crate::alloc::zones::AppendLimit;
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
-use crate::btree::{bkey::{prelude::*, BkeyI}, iter::TransAttempt};
-use crate::data::{extents_format::{Extent, ExtentPtr}, write::WriteFlags, write_replicas::{Dest, Replica}};
+use crate::btree::iter::TransAttempt;
+use crate::data::{extents_format::ExtentPtr, write::WriteFlags, write_replicas::{Dest, Replica}};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bpos, DataType, BKEY_PTRS_MAX};
+use crate::format::{DataType, BKEY_PTRS_MAX};
 use crate::fs::Fs;
 use crate::init::dev::DevsMask;
 use crate::locking::MemallocFlags;
@@ -413,23 +413,19 @@ impl<'f> LockedWritePoint<'f> {
         }).collect()
     }
 
-    /// Makes in @k an unwritten extent from @pos: up to @sectors, as many as
-    /// are free, its buckets pinned in @ptrs for the index update. Returns
-    /// its size.
-    pub fn unwritten_extent(mut self, k: &mut impl KeyCursor, pos: Bpos, sectors: u32,
-                            ptrs: &mut OpenBuckets) -> u32 {
+    /// An unwritten extent's pointers: up to @sectors, as many as are free,
+    /// their buckets pinned in @obs for the index update - and how many.
+    pub fn unwritten_ptrs(mut self, sectors: u32, obs: &mut OpenBuckets)
+        -> (ArrayVec<ExtentPtr, { BKEY_PTRS_MAX as usize }>, u32)
+    {
         assert!(self.append_limit().is_none(), "an unwritten extent allocated without no_zoned_devs");
 
         let sectors = sectors.min(self.sectors_free());
 
-        self.open_buckets_get(ptrs);
+        self.open_buckets_get(obs);
         let mut ptrs = self.take_ptrs(sectors, false);
         ptrs.iter_mut().for_each(|p| p.set_unwritten(true));
-
-        k.set(BkeyI::new(pos, Extent::new(ptrs.iter().map(Into::into))))
-            .unwrap_or_else(|e| panic!("an unwritten extent past its key's room: {e:?}"));
-        k.room_mut().k.resize(sectors);
-        sectors
+        (ptrs, sectors)
     }
 
     pub fn append_limit(&self) -> Option<AppendLimit> {

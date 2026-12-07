@@ -55,7 +55,7 @@ use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::thin::ThinMut;
 use crate::util::vstructs::{checked, ArmRef,
-    DstHead, InState, Plain, SelfSized, SetLen, State, Unsized, Unvalidated, Validated, Whole};
+    DstDefault, DstHead, InState, Plain, SelfSized, SetLen, State, Unsized, Unvalidated, Validated, Whole};
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 
 /// V, what it holds, is unbounded here: a form holds any value type, as
@@ -111,8 +111,9 @@ impl<V: ?Sized> DstHead for BkeyI<V> {
     type Head = Bkey;
 }
 
-/// The longest a key can be: its u8 of u64s.
-pub const KEY_MAX_BYTES: usize = BKEY_U64s_MAX as usize * size_of::<u64>();
+/// Its default: bkey_init()'s, a deleted key - which is a key of any type,
+/// and of no one type.
+impl<S: State> DstDefault for AnyKey<S> {}
 
 /// Its header's u64s: what a cursor resizing it, or an entry in it, sets.
 impl<V: ?Sized> SetLen for BkeyI<V>

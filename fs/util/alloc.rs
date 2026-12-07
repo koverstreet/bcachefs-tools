@@ -19,7 +19,7 @@ use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom, NoRoom, Storage
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, ByAddr, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
-use crate::util::vstructs::{Plain, SelfSized, Unsized};
+use crate::util::vstructs::{SelfSized, Unit, Unsized};
 use pin_init::{init_from_closure, pin_init_from_closure, Init, PinInit, Zeroable};
 
 // ── Allocators ───────────────────────────────────────────────────────────
@@ -300,6 +300,9 @@ pub unsafe trait AllocFor<A: Alloc>: Alloc {}
 
 // flags don't change whose it is
 unsafe impl<A: AllocGfp> AllocFor<A> for WithFlags<A> {}
+
+// no state
+unsafe impl AllocFor<KVmalloc> for KVmalloc {}
 
 /// A T and the allocator it returns to, in one allocation: so what holds only
 /// a pointer to it - a box, a bio C hands back - frees it to where it came
@@ -718,7 +721,7 @@ impl<T: ?Sized, const ALIGN: usize> Drop for AlignedBox<T, ALIGN> {
     }
 }
 
-impl<E: Plain, const A: usize> Storage for AlignedBox<[E], A> {
+impl<E: Unit, const A: usize> Storage for AlignedBox<[E], A> {
     type Elem = E;
 
     fn elems(&self) -> &[E] {

@@ -28,7 +28,7 @@ use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::disk_groups::Target;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::data::extent_update::ExtentUpdateOpts;
-use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Reservation};
+use crate::data::extents_format::{Extent, Reservation};
 use crate::data::reflink_format::ReflinkP;
 use crate::data::write::WriteFlags;
 use crate::init::dev::DevsList;
@@ -91,7 +91,6 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut B
     let mut sectors_allocated = 0;
 
     let ret = (|| {
-        let mut e = t.bkey_alloc(BKEY_EXTENT_U64s_MAX as u32)?;
         let devs_have = DevsList::default();
         let wp = match unwritten {
             false => None,
@@ -117,7 +116,9 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut B
             r.k_mut().resize(sectors as u32);
             return t.extent_update(iter, r, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc());
         };
-        let got = wp.unwritten_extent(e.cursor_mut(), iter.pos(), sectors as u32, &mut obs);
+        let (ptrs, got) = wp.unwritten_ptrs(sectors as u32, &mut obs);
+        let mut e = TransBkey::new_in(BkeyI::new(iter.pos(), Extent::new(ptrs.iter().map(Into::into))), t.allocator())?;
+        e.k_mut().resize(got);
         sectors_allocated = got.into();
         t.extent_update(iter, e, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc())
     })();

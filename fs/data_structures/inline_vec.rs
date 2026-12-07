@@ -31,12 +31,12 @@ use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_vec::DstVec;
-use crate::data_structures::dst_room::{Storage, VecStorage};
+use crate::data_structures::dst_room::{ReserveIn, Storage, VecStorage};
 use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu;
-use crate::util::vstructs::Plain;
+use crate::util::vstructs::Unit;
 use cstruct_macros::MaybeZeroable;
 use pin_init::Zeroable;
 
@@ -118,6 +118,22 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineBuf<T, N, L, A> {
             unsafe { old.set_len(0) };
         }
     }
+
+    /// Room for @additional more: if there isn't, its elements moved to a
+    /// DstVec at least twice the room, from @alloc - which frees it.
+    fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
+        let want = self.len().checked_add(additional).ok_or(AllocError)?;
+        if want <= self.capacity() {
+            return Ok(());
+        }
+        if want > L::MAX {
+            return Err(AllocError);
+        }
+
+        let cap = want.max(self.capacity().saturating_mul(2)).min(L::MAX);
+        self.move_into(DstVec::with_capacity_in(cap, alloc)?);
+        Ok(())
+    }
 }
 
 // SAFETY: inline, N slots after the tag, the first tag >> 1 initialized;
@@ -167,17 +183,7 @@ unsafe impl<T, const N: usize, L: LenUint, A: Alloc + Copy> Buf for InlineBuf<T,
     /// Room for @additional more: if there isn't, its elements moved to the
     /// heap, at least twice the room: darray_make_room().
     fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-        let want = self.len().checked_add(additional).ok_or(AllocError)?;
-        if want <= self.capacity() {
-            return Ok(());
-        }
-        if want > L::MAX {
-            return Err(AllocError);
-        }
-
-        let cap = want.max(self.capacity().saturating_mul(2)).min(L::MAX);
-        self.move_into(DstVec::with_capacity_in(cap, self.alloc)?);
-        Ok(())
+        self.reserve_in(additional, self.alloc)
     }
 }
 
@@ -260,27 +266,23 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
     }
 }
 
-impl<E: Plain + Copy + Zeroable, const N: usize, L: LenUint> VecStorage for InlineVec<E, N, L> {
-    type Gfp = ();
-
+impl<E: Unit, const N: usize, L: LenUint, A: Alloc + Copy> VecStorage for InlineVec<E, N, L, A> {
     fn capacity(&self) -> usize {
         Vector::capacity(self)
-    }
-
-    fn reserve(&mut self, additional: usize, (): ()) -> Result<(), AllocError> {
-        Vector::reserve(self, additional)
     }
 
     fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
         self.extend_zeroed_within_capacity(n)
     }
 
-    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
-        InlineVec::extend_from_slice(self, s)
-    }
-
     fn truncate(&mut self, len: usize) {
         Vector::truncate(self, len)
+    }
+}
+
+impl<E: Unit, const N: usize, L: LenUint, A: Alloc + Copy> ReserveIn<A> for InlineVec<E, N, L, A> {
+    fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
+        self.0.reserve_in(additional, alloc)
     }
 }
 
@@ -295,7 +297,7 @@ pub enum InlineOrBoxed<E, const N: usize, const B: usize> {
     Boxed(Box<[E]>),
 }
 
-impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> Storage for InlineOrBoxed<E, N, B> {
+impl<E: Unit, const N: usize, const B: usize> Storage for InlineOrBoxed<E, N, B> {
     type Elem = E;
 
     fn elems(&self) -> &[E] {
@@ -324,7 +326,7 @@ impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> Storage for Inl
     }
 }
 
-impl<E: Plain + Copy + Zeroable, const N: usize, const B: usize> InlineOrBoxed<E, N, B> {
+impl<E: Unit, const N: usize, const B: usize> InlineOrBoxed<E, N, B> {
     #[cold]
     #[inline(never)]
     fn grow_slow(&mut self, n: usize) -> &mut [E] {

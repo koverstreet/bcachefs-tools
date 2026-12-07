@@ -25,11 +25,10 @@ use crate::util::errno::Errno;
 use crate::data_structures::dst_room::Cursor;
 use crate::debug::{params::{inject_invalid_keys, journal_seq_verify}, trace::events};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef, Level,
-    JsetEntryType, MetadataVersion};
+use crate::format::{jset_entry_btree_keys, jset_entry_overwrite, jset_entry_write_buffer_keys, Btree, Bversion,
+    JSET_KEYS_U64s, JsetEntry, JsetEntryLog, JsetEntryRef, Level, JsetEntryType, MetadataVersion};
 use crate::fs::FsFlag;
 use crate::init::{error::BkeyValidate, recovery::NotRw};
-use crate::journal::entries::NoRoom;
 use crate::journal::journal::{JournalFlag, JournalResFlags,
     JournalRes};
 use crate::journal::flush_wait::Flush;
@@ -41,7 +40,7 @@ use crate::sb::errors_format::SbErrorId;
 use crate::util::backtrace::{prt_current_backtrace, prt_symbol};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{plain_bytes_mut, unvalidated_mut, Entries, EntryWalk, Validated};
+use crate::util::vstructs::{plain_bytes_mut, unvalidated_mut, Entries, EntryWalk, VStructError, Validated};
 use crate::{fs_fatal_error, fs_inconsistent, message, prt};
 
 const JSET_ENTRY_LOG_U64S: usize = 4;
@@ -101,7 +100,7 @@ fn leaf<'p>(paths: &'p Paths<'_>, i: &BtreeInsertEntry) -> LockedNode<'p, BtreeN
 /// The transaction's journal entries: its own, made by its updates, so trusted.
 fn journal_entries<R>(t: &TransAttempt<'_>,
                       f: impl FnOnce(Entries<'_, JsetEntry<Validated>, Validated>) -> R) -> R {
-    t.trans().journal_entries.get().iter(t, f)
+    t.trans().journal_entries.with(|entries| f(entries.iter()))
 }
 
 /// A btree_keys or write_buffer_keys entry's keys: none of any other's.
@@ -277,8 +276,8 @@ impl BtreeTrans<'_> {
     #[cold]
     #[inline(never)]
     fn accounting_revert(&self, t: &TransAttempt<'_>, mark: &mut MarkRead<'_>, flags: CommitOpts, end: usize) {
-        self.accounting.get().iter(t, |keys| {
-            for (at, k) in keys.with_offsets() {
+        self.accounting.with(|keys| {
+            for (at, k) in keys.iter().with_offsets() {
                 if at >= end {
                     break;
                 }
@@ -465,14 +464,14 @@ impl BtreeTrans<'_> {
     /// The transaction's accounting keys applied to the in-memory counters,
     /// unless replay already did: @Err(at) at the one that failed, the ones
     /// before it applied.
-    fn commit_accounting_apply(&self, t: &TransAttempt<'_>, mark: &mut MarkRead<'_>, flags: CommitOpts)
+    fn commit_accounting_apply(&self, mark: &mut MarkRead<'_>, flags: CommitOpts)
         -> Result<(), (BchError, usize)>
     {
         if flags.flags.contains(CommitFlags::SKIP_ACCOUNTING_APPLY) {
             return Ok(());
         }
 
-        self.accounting.get().iter(t, |keys| keys.with_offsets().try_for_each(|(at, k)| {
+        self.accounting.with(|keys| keys.iter().with_offsets().try_for_each(|(at, k)| {
             let a = k.arm::<Accounting>().expect("an accounting key");
             let usage = mem_add(self.fs(), Delta { p: a.k.p.into(), d: &a.v.d }, false, mark).map_err(|err| (err, at))?;
             self.fs_usage_delta_add(usage);
@@ -497,8 +496,8 @@ impl BtreeTrans<'_> {
             Ok(())
         }))?;
 
-        self.accounting.get().iter(t, |mut keys| {
-            keys.try_for_each(|k| journal_overlay::insert(not_rw, Btree::accounting, 0, k))
+        self.accounting.with(|keys| {
+            keys.iter().try_for_each(|k| journal_overlay::insert(not_rw, Btree::accounting, 0, k))
         })
     }
 
@@ -524,7 +523,7 @@ impl BtreeTrans<'_> {
 
         {
             let mut mark = fs.mark_lock().read();
-            if let Err((err, at)) = self.commit_accounting_apply(t, &mut mark, flags) {
+            if let Err((err, at)) = self.commit_accounting_apply(&mut mark, flags) {
                 self.accounting_revert(t, &mut mark, flags, at);
                 return Err(err);
             }
@@ -650,7 +649,7 @@ impl BtreeTrans<'_> {
      * buffered write, and reissues the identical commit forever.
      */
     fn commit_became_noop(&self, t: &TransAttempt<'_>, dropped_noops: bool) -> bool {
-        if !dropped_noops || self.nr_updates.get() != 0 || self.accounting.get().u64s() != 0 {
+        if !dropped_noops || self.nr_updates.get() != 0 || !self.accounting.is_empty() {
             return false;
         }
 
@@ -675,11 +674,11 @@ impl BtreeTrans<'_> {
         self.fs().journal.res_append_entries(res, |w| {
             if names {
                 invariant!(w.room() >= jset_u64s(JSET_ENTRY_LOG_U64S));
-                let log = plain_bytes_mut(w.add_entry(JsetEntryType::log, 0, 0, JSET_ENTRY_LOG_U64S)?);
+                let mut log = [0u8; JSET_ENTRY_LOG_U64S * size_of::<u64>()];
                 let name = self.fn_name().as_bytes();
-                let (n, pad) = log.split_at_mut(name.len().min(log.len()));
-                n.copy_from_slice(&name[..n.len()]);
-                pad.fill(0);
+                let n = name.len().min(log.len());
+                log[..n].copy_from_slice(&name[..n]);
+                w.push(JsetEntry::new(0, 0, JsetEntryLog::new(&log)))?;
             }
 
             for (i, k) in paths.update_keys() {
@@ -693,25 +692,22 @@ impl BtreeTrans<'_> {
                 if names {
                     let old = i.old();
                     invariant!(w.room() >= jset_u64s(old.k.u64s.into()));
-                    w.push_key(JsetEntryType::overwrite, btree, level, old)?;
+                    w.push(JsetEntry::new(btree, level, jset_entry_overwrite::of(old)))?;
                 }
 
                 invariant!(w.room() >= jset_u64s(k.k.u64s.into()));
-                w.push_key(JsetEntryType::btree_keys, btree, level, k)?;
+                w.push(JsetEntry::new(btree, level, jset_entry_btree_keys::of(BkeySC::from(k))))?;
             }
 
-            self.journal_entries.get().with(self, |e| {
-                let e = e.as_u64s();
-                invariant!(w.room() >= e.len());
-                w.push_entries(e)
+            self.journal_entries.with(|e| {
+                invariant!(w.room() >= e.u64s());
+                w.push_list(e)
             })?;
 
-            self.accounting.get().with(self, |a| -> Result<(), NoRoom> {
-                let a = a.as_u64s();
+            self.accounting.with(|a| -> Result<(), VStructError> {
                 if !a.is_empty() {
-                    invariant!(w.room() >= jset_u64s(a.len()));
-                    w.add_entry(JsetEntryType::write_buffer_keys, Btree::accounting.0 as u8, 0, a.len())?
-                        .copy_from_slice(a);
+                    invariant!(w.room() >= jset_u64s(a.u64s()));
+                    w.push(JsetEntry::new(Btree::accounting.0 as u8, 0, jset_entry_write_buffer_keys::keys(a)))?;
                 }
                 Ok(())
             })
@@ -813,11 +809,11 @@ impl BtreeTrans<'_> {
         {
             let mut mark = fs.mark_lock().read();
 
-            let hooked = self.accounting.get().iter_mut(t, |keys| keys.with_offsets().try_for_each(|(at, k)| {
+            let hooked = self.accounting.try_for_each_mut(|at, k| {
                 let a = k.arm::<Accounting>().expect("an accounting key");
                 accounting_mem::trans_commit_hook(t, &mut mark, res, &mut a.k, &a.v.d, at / size_of::<u64>(), flags)
                     .map_err(|err| (err, at))
-            }));
+            });
             if let Err((err, at)) = hooked {
                 self.accounting_revert(t, &mut mark, flags, at);
                 return Err(err);
@@ -839,10 +835,10 @@ impl BtreeTrans<'_> {
                 validate_context.set_flags(ValidateFlags::write | ValidateFlags::commit);
             }
 
-            self.journal_entries.get().iter_mut(t, |mut entries| entries.try_for_each(|e| {
+            self.journal_entries.try_for_each_mut(|_, e| {
                 journal_entry_validate(fs, plain_bytes_mut(unsafe { unvalidated_mut(e) }), MetadataVersion::CURRENT,
                                        cfg!(target_endian = "big"), validate_context)
-            })).map_err(|err| self.commit_invalid_entry(err))?;
+            }).map_err(|err| self.commit_invalid_entry(err))?;
 
             for i in paths.updates() {
                 validate_context.level = i.level().get();
@@ -916,7 +912,7 @@ impl BtreeTrans<'_> {
          */
         let extra = self.extra_journal_u64s.get();
         if extra != 0 {
-            t.subbuf_reserve(&self.journal_entries, extra as usize)?;
+            t.subbuf_mut(&self.journal_entries, extra as usize, |_| ())?;
         }
 
         self.lock_updates_write(t, paths)?;
@@ -994,7 +990,7 @@ impl BtreeTrans<'_> {
             journal_u64s += jset_u64s(JSET_ENTRY_LOG_U64S);
         }
 
-        let accounting_u64s = self.accounting.get().u64s();
+        let accounting_u64s = self.accounting.u64s();
         if accounting_u64s != 0 {
             journal_u64s += jset_u64s(accounting_u64s);
         }
@@ -1097,7 +1093,7 @@ impl BtreeTrans<'_> {
             }
             self.fs_usage_delta.set(Default::default());
 
-            self.journal_u64s.set((journal_u64s + self.journal_entries.get().u64s() +
+            self.journal_u64s.set((journal_u64s + self.journal_entries.u64s() +
                                    self.extra_journal_u64s.get() as usize) as u32);
 
             let ret = self.do_commit(t, paths, &mut res, disk_res, journal.reborrow(), flags, &mut errored_at);

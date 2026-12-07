@@ -15,7 +15,7 @@ use crate::btree::trigger::{key_trigger, TriggerOp};
 use crate::data::{extents_format::{BKEY_BTREE_PTR_U64s_MAX, BtreePtrV2}, ptrs::BtreePtrs,
     reconcile::needs_reconcile::strip_reconcile};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bpos, Btree, JsetEntryType, Level};
+use crate::format::{jset_entry_btree_root, jset_entry_overwrite, Bpos, Btree, JsetEntry, Level};
 use crate::util::vstructs::Validated;
 
 impl<'a, 't> TransAttempt<'t> {
@@ -188,8 +188,8 @@ impl<'a, 't> TransAttempt<'t> {
                 key_trigger(self, &mut op)?;
             }
 
-            self.journal_entry_add(JsetEntryType::overwrite, btree.0 as u8, level.get() + 1, &*old)?;
-            self.journal_entry_add(JsetEntryType::btree_root, btree.0 as u8, level.get(), key.as_ref())?;
+            self.journal_entry_add(JsetEntry::new(btree.0 as u8, level.get() + 1, jset_entry_overwrite::of(BkeySC::from(&*old))))?;
+            self.journal_entry_add(JsetEntry::new(btree.0 as u8, level.get(), jset_entry_btree_root::of(BkeySC::from(key.as_ref()))))?;
 
             /*
              * propagated back to c->btree.roots[].key by

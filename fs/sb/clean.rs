@@ -16,14 +16,13 @@ use crate::format::{Btree, Btrees, FsUsageType, Jset, JsetEntry, JsetEntryClock,
     JsetEntryType, JsetEntryUsage, MetadataVersion, Sb, SbCompats, SbFeatures, SbFieldClean,
     SbFieldType};
 use crate::fs::{btree_id_is_alloc, Fs, SbLockGuard};
-use crate::journal::entries::{entry_u64s, EntryWriter, NoRoom};
+use crate::journal::entries::{entry_u64s, EntryWriter};
 use crate::journal::sb::journal_pos_from_member_info_set;
 use crate::journal::validate::{journal_entry_to_text, journal_entry_validate};
 use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::{Le32, Le64};
 use crate::util::alloc::{Box, Global};
-use crate::util::vstructs::{cast_plain_slice_mut, plain_bytes_mut, unvalidated_mut, ArmRef, Head, Unvalidated,
-    Validated};
+use crate::util::vstructs::{plain_bytes_mut, unvalidated_mut, ArmRef, Head, Unvalidated, VStructError, Validated};
 use crate::util::{Printbuf, ToText};
 use crate::{fsck_err, message, mustfix_fsck_err_on, prt};
 
@@ -164,16 +163,16 @@ pub(crate) const COMMON_U64S: usize = entry_u64s::<JsetEntryUsage>() + 2 * entry
 
 /// The entries every journal write carries, and the clean section: the key
 /// version, and both io clocks' times.
-pub(crate) fn super_entries_add_common(fs: &Fs, w: &mut EntryWriter<'_>) -> Result<(), NoRoom> {
+pub(crate) fn super_entries_add_common(fs: &Fs, w: &mut EntryWriter<'_>) -> Result<(), VStructError> {
     let mut u = JsetEntryUsage::default();
     u.v = Le64::new(fs.key_version.load(Relaxed) as u64);
-    w.push_entry(FsUsageType::key_version.0 as u8, 0, u)?;
+    w.push(JsetEntry::new(FsUsageType::key_version.0 as u8, 0, u))?;
 
     for (rw, clock) in fs.io_clock.iter().enumerate() {
         let mut e = JsetEntryClock::default();
         e.rw = rw as u8;
         e.time = Le64::new(clock.now.load(Relaxed) as u64);
-        w.push_entry(0, 0, e)?;
+        w.push(JsetEntry::new(0, 0, e))?;
     }
     Ok(())
 }
@@ -210,16 +209,13 @@ pub(crate) fn fs_mark_clean(fs: &Fs, guard: &mut SbLockGuard<'_>) {
     // Trying to catch outstanding bug:
     assert!(f.journal_seq.get() <= i64::MAX as u64, "journal seq {} past S64_MAX", f.journal_seq.get());
 
-    let entries = cast_plain_slice_mut::<u64>(&mut plain_bytes_mut(unsafe { unvalidated_mut(f) })[SECTION_HEAD..])
-        .expect("the clean section, u64s past its header");
-    let mut w = EntryWriter::new(entries);
-    if super_entries_add_common(fs, &mut w).and_then(|()| btree_roots_to_journal_entries(fs, &mut w, Btrees::empty())).is_err() {
+    if f.start.rewrite(|w| super_entries_add_common(fs, w)
+                               .and_then(|()| btree_roots_to_journal_entries(fs, w, Btrees::empty())))
+        .is_err() {
         fs.log().err(message!(
             "error setting filesystem clean: its entries overran entry_u64s_reserved"));
         return;
     }
-    let written = w.len();
-    entries[written..].fill(0);
 
     // this should be in the write path, and we should be validating every
     // superblock section:

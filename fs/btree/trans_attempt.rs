@@ -743,14 +743,14 @@ impl<'t> TransAttempt<'t> {
         TransBox::try_zeroed_slice_in(len, self.allocator()).map_err(|_| self.mem_restart(layout))
     }
 
-    fn allocator(&self) -> TransAlloc<'_, 't> {
+    pub(crate) fn allocator(&self) -> TransAlloc<'_, 't> {
         self.check_live();
         TransAlloc(&self.trans)
     }
 
     /// @layout didn't fit: the transaction restarted, to grow its memory.
     #[inline(never)]
-    fn mem_restart(&self, layout: Layout) -> BchError {
+    pub(crate) fn mem_restart(&self, layout: Layout) -> BchError {
         self.trans.kmalloc_grow(layout.size().next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 

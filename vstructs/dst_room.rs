@@ -19,8 +19,8 @@
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::alloc::AllocError;
-use crate::{cast_plain_mut, plain_bytes, plain_bytes_mut, DstHead,
-    EntryWalk, InState, LastField, List, ListEnd, Measure, Plain, SelfSized, SetLen, Unsized, Validated,
+use crate::{cast_plain_mut, plain_bytes, unit_bytes, unit_bytes_mut, DstDefault, DstHead,
+    EntryWalk, InState, LastField, List, ListEnd, Measure, Plain, SelfSized, SetLen, Unit, Unsized, Validated,
     WalkState};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
@@ -40,7 +40,7 @@ pub struct DstRoomIn<T: ?Sized, B: ?Sized> {
 /// A DstRoomIn's storage: an array of plain elements, its length a type
 /// parameter or a value - or an InlineOrBoxed's, which grows.
 pub trait Storage {
-    type Elem: Plain;
+    type Elem: Unit;
 
     fn elems(&self) -> &[Self::Elem];
     fn elems_mut(&mut self) -> &mut [Self::Elem];
@@ -52,7 +52,7 @@ pub trait Storage {
     }
 }
 
-impl<E: Plain> Storage for [E] {
+impl<E: Unit> Storage for [E] {
     type Elem = E;
 
     fn elems(&self) -> &[E] {
@@ -64,7 +64,7 @@ impl<E: Plain> Storage for [E] {
     }
 }
 
-impl<E: Plain, const N: usize> Storage for [E; N] {
+impl<E: Unit, const N: usize> Storage for [E; N] {
     type Elem = E;
 
     fn elems(&self) -> &[E] {
@@ -74,25 +74,6 @@ impl<E: Plain, const N: usize> Storage for [E; N] {
     fn elems_mut(&mut self) -> &mut [E] {
         self
     }
-}
-
-/// A Storage as long as what's in it, within its capacity: a Vec's, an
-/// InlineVec's - what a List that grows keeps its words in.
-pub trait VecStorage: Storage + Default {
-    /// What its reserve() takes besides the count: a Vec's allocation flags.
-    type Gfp: Copy + Default;
-
-    fn capacity(&self) -> usize;
-
-    fn reserve(&mut self, additional: usize, gfp: Self::Gfp) -> Result<(), AllocError>;
-
-    /// @n more, zeroed, if there's room for them: None, never a reallocation,
-    /// if there isn't.
-    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [Self::Elem]>;
-
-    fn extend_from_slice(&mut self, s: &[Self::Elem]) -> Result<(), AllocError>;
-
-    fn truncate(&mut self, len: usize);
 }
 
 impl<S: ?Sized + Storage> Storage for &mut S {
@@ -111,20 +92,31 @@ impl<S: ?Sized + Storage> Storage for &mut S {
     }
 }
 
-/// @h written at the front of @elems: what a T's head there says it is.
-fn write_head<H: Plain, E: Plain>(elems: &mut [E], h: H) {
-    plain_bytes_mut(elems)[..size_of::<H>()].copy_from_slice(plain_bytes(&h));
+/// A Storage as long as what's in it, within its capacity: a Vec's, an
+/// InlineVec's - what a ListBuf keeps its entries in.
+pub trait VecStorage: Storage {
+    fn capacity(&self) -> usize;
+
+    /// @n more, zeroed, if there's room for them: None, never a reallocation,
+    /// if there isn't.
+    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [Self::Elem]>;
+
+    fn truncate(&mut self, len: usize);
 }
 
-impl<T: ?Sized + SelfSized + DstHead, B: Storage> DstRoomIn<T, B>
-where
-    T::Head: Default + Plain,
-{
-    /// @buf as a room, T's empty value - its head's Default - at its front:
-    /// of storage it owns, or borrows.
-    pub fn init_storage(mut buf: B) -> Self {
-        write_head(buf.elems_mut(), T::Head::default());
-        DstRoomIn { _t: PhantomData, buf }
+/// A VecStorage grown by allocator @B: its own, or one its caller made for
+/// the growth - with flags of its own.
+pub trait ReserveIn<B>: VecStorage {
+    /// Room for @additional more, from @alloc.
+    fn reserve_in(&mut self, additional: usize, alloc: B) -> Result<(), AllocError>;
+}
+
+impl<T: ?Sized + DstDefault + Unsized, B: Storage> DstRoomIn<T, B> {
+    /// @buf as a room, T's default value at its front - its head's Default,
+    /// no tail: of storage it owns, or borrows.
+    pub fn init_storage(buf: B) -> Self {
+        Self::new_with(buf, collect(T::Head::default(), core::iter::empty::<T::Elem>()))
+            .unwrap_or_else(|e| panic!("{e:?}: {}'s default, in its room", core::any::type_name::<T>()))
     }
 }
 
@@ -138,7 +130,7 @@ impl<T: ?Sized + LastField, B: Storage> DstRoomIn<T, B> {
     }
 }
 
-impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoomIn<T, &'a mut [E]> {
+impl<'a, T: ?Sized + SelfSized, E: Unit> DstRoomIn<T, &'a mut [E]> {
     /// Its T, for as long as it was lent: the room given up.
     pub fn into_mut(self) -> &'a mut T {
         let () = Self::ALIGNED;
@@ -164,16 +156,10 @@ impl<T: ?Sized + SelfSized + Unsized, B: Storage> DstRoomIn<T, B> {
     }
 }
 
-/// T's empty value - its head's Default - and the rest room for it to grow
-/// into.
-impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> Default for DstRoomIn<T, B>
-where
-    T::Head: Default + Plain,
-{
+/// T's default value, and the rest room for it to grow into.
+impl<T: ?Sized + DstDefault + Unsized, B: Storage + Zeroable> Default for DstRoomIn<T, B> {
     fn default() -> Self {
-        let mut r: Self = DstRoomIn { _t: PhantomData, buf: zeroed() };
-        r.set_head(T::Head::default());
-        r
+        Self::init_storage(zeroed())
     }
 }
 
@@ -183,22 +169,20 @@ impl<T: ?Sized + SelfSized + Plain + DstHead<Head: Plain>, B: Storage + Zeroable
     /// many as it says.
     pub fn with_head(head: T::Head) -> Self {
         let mut r: Self = DstRoomIn { _t: PhantomData, buf: zeroed() };
-        r.set_head(head);
-        if let Err(e) = T::len_in(plain_bytes(r.buf.elems())) {
+        unit_bytes_mut(r.buf.elems_mut())[..size_of::<T::Head>()].copy_from_slice(plain_bytes(&head));
+        if let Err(e) = T::len_in(unit_bytes(r.buf.elems())) {
             panic!("{e}, in its room");
         }
         r
     }
 }
 
-impl<T: ?Sized + SelfSized + DstHead, B: Storage + Zeroable> DstRoomIn<T, B>
-where
-    T::Head: Default + Plain,
-{
+impl<T: ?Sized + DstDefault + Unsized, B: Storage + Zeroable> DstRoomIn<T, B> {
     /// Default's, made in place: for a room too big for the stack.
     pub fn init_default() -> impl Init<Self> {
         init!(Self { _t: PhantomData, buf <- init_zeroed() }).chain(|r: &mut Self| {
-            r.set_head(T::Head::default());
+            r.set(collect(T::Head::default(), core::iter::empty::<T::Elem>()))
+                .unwrap_or_else(|e| panic!("{e:?}: {}'s default, in its room", core::any::type_name::<T>()));
             Ok(())
         })
     }
@@ -243,30 +227,20 @@ impl<T: ?Sized, B: Storage + ?Sized> DstRoomIn<T, B> {
 impl<T: ?Sized + SelfSized, B: Storage + ?Sized> DstRoomIn<T, B> {
     const ALIGNED: () = assert!(T::ALIGN <= align_of::<B::Elem>(),
                                 "a DstRoomIn's storage, less aligned than what it holds");
-
-    /// @h written at the front of its storage, the T's head: what it says
-    /// the T is.
-    fn set_head(&mut self, h: T::Head)
-    where
-        T: DstHead,
-        T::Head: Plain,
-    {
-        write_head(self.buf.elems_mut(), h);
-    }
 }
 
 impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> DstRoomIn<T, B> {
     /// Its storage, as the room its T is in.
     pub fn room(&self) -> &DstRoom<T> {
         let () = Self::ALIGNED;
-        let b = plain_bytes(self.buf.elems());
+        let b = unit_bytes(self.buf.elems());
         unsafe { &*(T::from_raw(b.as_ptr(), b.len()) as *const DstRoom<T>) }
     }
 
     /// room(), to edit.
     pub fn room_mut(&mut self) -> &mut DstRoom<T> {
         let () = Self::ALIGNED;
-        let b = plain_bytes_mut(self.buf.elems_mut());
+        let b = unit_bytes_mut(self.buf.elems_mut());
         unsafe { DstRoom::from_raw_mut(b.as_mut_ptr(), b.len()) }
     }
 }
@@ -685,13 +659,13 @@ impl<T: ?Sized + SelfSized + Unsized, C: ?Sized + Cursor<T>> Cursor<T> for &mut 
     }
 }
 
-impl<T: ?Sized, E: Plain + Copy, const N: usize> Clone for DstRoomIn<T, [E; N]> {
+impl<T: ?Sized, E: Unit, const N: usize> Clone for DstRoomIn<T, [E; N]> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: ?Sized, E: Plain + Copy, const N: usize> Copy for DstRoomIn<T, [E; N]> {}
+impl<T: ?Sized, E: Unit, const N: usize> Copy for DstRoomIn<T, [E; N]> {}
 
 // #[repr(transparent)] over B: zeroed, it's zeroed storage, which holds a T
 // if zeroes are one

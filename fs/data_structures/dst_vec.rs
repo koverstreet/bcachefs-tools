@@ -58,6 +58,11 @@ impl<T, L: LenUint, A: Alloc + Copy> DstVec<T, L, A> {
         Ok(Vector(ThinBuf { buf: Elems::<T, L>::alloc_in(cap, DstVecHead { len: L::ZERO }, &alloc)?, _t: PhantomData }))
     }
 
+    /// reserve(), the new allocation from @alloc - which frees it.
+    pub fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
+        self.0.reserve_in(additional, alloc)
+    }
+
     /// What one with room for @cap is allocated as, its allocator before it:
     /// a mempool's element, for a pool of them.
     pub fn alloc_size(cap: usize) -> usize {
@@ -119,6 +124,13 @@ unsafe impl<T, L: LenUint, A: Alloc + Copy> Buf for ThinBuf<T, L, A> {
     /// twice the size, from its allocator; what it's grown out of freed as its
     /// elements say.
     fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        self.reserve_in(additional, *ThinBox::allocator(&self.buf))
+    }
+}
+
+impl<T, L: LenUint, A: Alloc + Copy> ThinBuf<T, L, A> {
+    /// reserve(), the new allocation from @alloc - which frees it.
+    fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
         let len = self.len();
         let want = len.checked_add(additional).ok_or(AllocError)?;
         if want <= self.capacity() {
@@ -129,8 +141,7 @@ unsafe impl<T, L: LenUint, A: Alloc + Copy> Buf for ThinBuf<T, L, A> {
         }
 
         let cap = want.max(self.capacity().saturating_mul(2)).min(L::MAX);
-        let a = *ThinBox::allocator(&self.buf);
-        let new = unsafe { Elems::<T, L>::realloc_in(&self.buf, len, cap, DstVecHead { len: L::from_usize(len) }, &a)? };
+        let new = unsafe { Elems::<T, L>::realloc_in(&self.buf, len, cap, DstVecHead { len: L::from_usize(len) }, &alloc)? };
         // by a release: an RCU reader that sees @new sees what was copied
         let word = unsafe { AtomicPtr::from_ptr((&raw mut self.buf).cast::<*mut ()>()) };
         let old = word.swap(ThinBox::into_raw(new).as_ptr(), Release);

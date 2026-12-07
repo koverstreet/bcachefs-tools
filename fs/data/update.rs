@@ -24,7 +24,7 @@ use crate::data_structures::dst_room::Cursor;
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets};
 use crate::alloc::disk_groups_format::TargetEncoded;
-use crate::btree::bkey::{pos, BkeySC, BkeyV};
+use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, TransAttempt, UpdateTriggerFlags};
@@ -34,7 +34,7 @@ use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::iter::CommitOpts;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
-use crate::data::extents_format::ExtentPtr;
+use crate::data::extents_format::{Extent, ExtentPtr};
 use crate::data::write::{WriteKeys, WriteArgs, WriteFlags, WRITE_EXTENT_U64s_MAX};
 use crate::opts::IoOpts;
 use crate::errcode::{Errcode, BchError};
@@ -569,9 +569,8 @@ impl DataUpdate {
             };
             let (mut keys, mut buckets) = (WriteKeys::new(), OpenBuckets::default());
             keys.reserve(WRITE_EXTENT_U64s_MAX)?;
-            let sectors = keys.push_with(WRITE_EXTENT_U64s_MAX, |k| {
-                wp.unwritten_extent(k, pos, (end.offset - pos.offset) as u32, &mut buckets)
-            });
+            let (ptrs, sectors) = wp.unwritten_ptrs((end.offset - pos.offset) as u32, &mut buckets);
+            keys.push_mut(BkeyI::new(pos, Extent::new(ptrs.iter().map(Into::into)))).k.resize(sectors);
             pos.offset += u64::from(sectors);
 
             let r = crate::data::update_index::index_update(trans, op, res, &mut keys, index);

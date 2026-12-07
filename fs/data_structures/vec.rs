@@ -10,10 +10,10 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
-use crate::data_structures::dst_room::VecStorage;
+use crate::data_structures::dst_room::{ReserveIn, VecStorage};
 use crate::data_structures::vector::{Buf, Vector};
-use crate::util::alloc::{stateless, Alloc, AllocError, AllocFor, AllocGfp, AllocTag, Box, Flags, Global};
-use crate::util::vstructs::Plain;
+use crate::util::alloc::{stateless, Alloc, AllocError, AllocFor, AllocTag, Box, Global};
+use crate::util::vstructs::Unit;
 use pin_init::Zeroable;
 
 pub type Vec<T, A = Global, L = usize> = Vector<HeapBuf<T, A, L>>;
@@ -233,27 +233,22 @@ impl<T, A: Alloc, L: LenUint> Vec<T, A, L> {
     }
 }
 
-impl<E: Plain + Copy + Zeroable, A: AllocGfp + Copy, L: LenUint> VecStorage for Vec<E, A, L> {
-    type Gfp = Flags;
-
+impl<E: Unit, A: Alloc, L: LenUint> VecStorage for Vec<E, A, L> {
     fn capacity(&self) -> usize {
         Vector::capacity(self)
-    }
-
-    fn reserve(&mut self, additional: usize, gfp: Flags) -> Result<(), AllocError> {
-        let alloc = self.0.alloc;
-        Vec::reserve_in(self, additional, alloc.with_flags(gfp))
     }
 
     fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
         self.extend_zeroed_within_capacity(n)
     }
 
-    fn extend_from_slice(&mut self, s: &[E]) -> Result<(), AllocError> {
-        Vec::extend_from_slice(self, s)
-    }
-
     fn truncate(&mut self, len: usize) {
         Vector::truncate(self, len)
+    }
+}
+
+impl<E: Unit, A: Alloc, L: LenUint, B: AllocFor<A>> ReserveIn<B> for Vec<E, A, L> {
+    fn reserve_in(&mut self, additional: usize, alloc: B) -> Result<(), AllocError> {
+        Vec::reserve_in(self, additional, alloc)
     }
 }

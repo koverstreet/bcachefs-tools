@@ -24,7 +24,7 @@ use crate::data::write_replicas::{CloneSet, InFlight, IoRefs, Refs, ReplicaErrs}
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, Btrees, DataType, Jset, JsetEntryDatetime, JsetEntryRewindLimit,
+use crate::format::{Btree, Btrees, DataType, Jset, JsetEntry, JsetEntryDatetime, JsetEntryRewindLimit,
     JsetEntryType, MetadataVersion, REPLICAS_MAX};
 use crate::fs::{Dev, Fs};
 use crate::init::dev::{DevFlag, DevsList, DevsMask};
@@ -303,18 +303,13 @@ impl JsetBuf {
         self.bytes_mut().split_at_mut(bytes)
     }
 
-    /// The u64s past its jset: where entries are appended.
-    pub(crate) fn tail_u64s(&mut self) -> &mut [u64] {
+    /// Entries appended to its jset - in the u64s past it - by @f: the u64s
+    /// they took, added to the header.
+    pub(crate) fn append_entries(&mut self, f: impl FnOnce(&mut EntryWriter<'_>)) -> usize {
         let (_, tail) = self.jset_and_tail();
-        cast_plain_slice_mut(tail).expect("a journal buf, u64s past its jset")
-    }
-
-    /// Entries appended to its jset, by @f: the u64s they took, added to the
-    /// header.
-    fn append_entries(&mut self, f: impl FnOnce(&mut EntryWriter<'_>)) -> usize {
-        let mut ew = EntryWriter::new(self.tail_u64s());
+        let mut ew = EntryWriter::new(cast_plain_slice_mut::<u64>(tail).expect("a journal buf, u64s past its jset"));
         f(&mut ew);
-        let u64s = ew.len();
+        let u64s = ew.u64s();
 
         let h = self.head_mut();
         h.set_u64s(h.u64s() + u64s);
@@ -1034,7 +1029,7 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
     } else {
         let mut r = JsetEntryRewindLimit::default();
         r.seq.set(closed.rewind_limit);
-        data.append_entries(|ew| ew.push_entry(0, 0, r).expect("rewind_limit_res's room"));
+        data.append_entries(|ew| ew.push(JsetEntry::new(0, 0, r)).expect("rewind_limit_res's room"));
     }
 
     let mut empty = data.head().seq.get() == data.head().last_seq.get();
@@ -1112,7 +1107,7 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
 
         let mut d = JsetEntryDatetime::default();
         d.seconds.set(UNIX_EPOCH.elapsed().as_secs());
-        ew.push_entry(0, 0, d).expect("super_entries_journal_res's room");
+        ew.push(JsetEntry::new(0, 0, d)).expect("super_entries_journal_res's room");
 
         super_entries_add_common(fs, ew).expect("super_entries_journal_res's room");
     });

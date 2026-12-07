@@ -2,13 +2,12 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use crate::data_structures::dst_room::Cursor;
-use crate::btree::bkey::{BKEY_U64S, BkeyI};
-use crate::btree::write_buffer::{BtreeWriteBufferedKey, SEQ_U64S, WbKeyRef};
+use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC};
+use crate::btree::write_buffer::{BtreeWriteBufferedKey, BtreeWriteBufferedKeyInit, SEQ_U64S, WbKeyRef};
 use crate::format::Bkey;
 use crate::os::kernel::prefetch;
-use crate::util::alloc::{AllocError, Flags, Vec};
-use crate::util::vstructs::{EntryWalk, Exact, List, SelfSized, Validated};
+use crate::util::alloc::{AllocError, AllocGfp, Flags, Global, Vec};
+use crate::util::vstructs::{Align8, EntryWalk, ListBuf, SelfSized};
 use cstruct_macros::Publish;
 
 /// Its size in the write buffer: the key, and its journal seq.
@@ -40,12 +39,12 @@ impl KeysLiveMut {
 /// What changes its length or capacity takes the KeysLive its lock
 /// publishes them in, and sets it.
 #[derive(Default)]
-pub(super) struct WbKeys(List<BtreeWriteBufferedKey, Validated, Exact, Vec<u64>>);
+pub(super) struct WbKeys(ListBuf<BtreeWriteBufferedKey, Vec<Align8>>);
 
 impl WbKeys {
     /// Its length, in u64s.
     pub(super) fn len(&self) -> usize {
-        self.0.as_u64s().len()
+        self.0.u64s()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -70,7 +69,7 @@ impl WbKeys {
     {
         let ret = match new_size <= self.capacity() {
             true  => Ok(()),
-            false => self.0.reserve_gfp(new_size.next_power_of_two() - self.len(), gfp),
+            false => self.0.reserve(new_size.next_power_of_two() - self.len(), Global.with_flags(gfp)),
         };
         self.publish(live);
         ret
@@ -125,16 +124,13 @@ impl WbKeys {
 
     /// @k, from journal entry @seq, in room the caller checked.
     pub(super) fn push(&mut self, live: &KeysLiveMut, seq: u64, k: &BkeyI) {
-        self.0.push_with(wb_key_u64s(&k.k), |r| {
-            r.journal_seq = seq;
-            r.last_mut().set(k).unwrap_or_else(|e| panic!("a write buffer key, in its room: {e}"));
-        });
+        self.0.push(BtreeWriteBufferedKeyInit { journal_seq: seq, k: BkeySC::from(k) });
         self.publish(live);
     }
 
     /// All of @src's keys added, in room the caller checked; @src left empty.
     pub(super) fn append(&mut self, live: &KeysLiveMut, src: &mut WbKeys, src_live: &KeysLiveMut) {
-        self.0.append(&mut src.0).expect("room checked");
+        self.0.append(&mut src.0);
         self.publish(live);
         src.publish(src_live);
     }
@@ -143,7 +139,7 @@ impl WbKeys {
     /// of these: whole keys, from the front.
     pub(super) fn move_from(&mut self, live: &KeysLiveMut, src: &mut WbKeys, src_live: &KeysLiveMut,
                             room: usize) {
-        self.0.move_from(&mut src.0, room).expect("room checked");
+        self.0.move_from(&mut src.0, room);
         self.publish(live);
         src.publish(src_live);
     }

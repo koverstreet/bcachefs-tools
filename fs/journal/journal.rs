@@ -125,14 +125,14 @@ use core::sync::atomic::{fence, AtomicI64, AtomicPtr, AtomicUsize,
     Ordering::{Acquire, Relaxed, SeqCst}};
 use crate::alloc::foreground::Watermark;
 use crate::btree::iter::TransAttempt;
-use crate::data_structures::{enum_array::EnumArray, enum_set::EnumSet, fifo::FifoRead};
+use crate::data_structures::{dst_room::DstInit, enum_array::EnumArray, enum_set::EnumSet, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError, Errcode};
-use crate::format::{DataType, Jset, JsetEntry, JsetEntryType, SbFeature};
+use crate::format::{DataType, Jset, JsetEntry, JsetEntryRewind, SbFeature};
 use crate::fs::{Fs, StateLock};
 use crate::init::recovery::NotRw;
 use crate::journal::buckets::drop_retired;
-use crate::journal::entries::EntryWriter;
+use crate::journal::entries::{pad, EntryWriter};
 use crate::journal::flush_wait::{BufWait, ChainedFlushWait, FlushEntry, FlushWait, JOURNAL_BUF_FLUSH,
     JOURNAL_BUF_FLUSH_NO_WAIT, JOURNAL_BUF_NOFLUSH, JOURNAL_BUF_NOT_IN_FLIGHT, Waiters};
 use crate::journal::pins::{flush_degraded, pin_resize, JournalEntryPin, PinBuf, PinRange, PinsRead};
@@ -158,7 +158,7 @@ use crate::util::refcount::{AtomicRef, TryRefcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, RunqLease, Select, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{plain_bytes, Head};
+use crate::util::vstructs::{Align8, Head, ListBuf, Validated};
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{at, field, new_lock, prt, warn_once};
 use cstruct_macros::{stable_enum, bitfield, placed, Init, Late, MaybeZeroable, Publish};
@@ -402,7 +402,8 @@ pub struct JournalLocked {
      * We may queue up some things to be journalled (log messages) before
      * the journal has actually started - stash them here:
      */
-    pub early_journal_entries: Vec<u64>,
+    #[init(ListBuf::default())]
+    pub early_journal_entries: ListBuf<JsetEntry<Validated>, Vec<Align8>>,
 }
 
 /// Everything a reservation reads, in one cacheline, beside the counter
@@ -1061,7 +1062,7 @@ impl Journal {
                                                            res.u64s.into()) };
         let mut w = EntryWriter::new(buf);
         let ret = f(&mut w);
-        w.pad();
+        pad(&mut w);
 
         res.offset += u32::from(res.u64s);
         res.u64s = 0;
@@ -1387,7 +1388,7 @@ impl Journal {
         let u64s = (i64::from(sectors << 9) / size_of::<u64>() as i64 - self.entry_overhead())
             .clamp(0, i64::from(CurEntry::OFFSET_MAX));
 
-        if u64s <= g.early_journal_entries.len() as i64 {
+        if u64s <= g.early_journal_entries.u64s() as i64 {
             return fs.throw(Errcode::journal_full);
         }
 
@@ -1415,7 +1416,7 @@ impl Journal {
          * reservation: no other is taken till the entry's opened below.
          */
         let early = mem::take(&mut g.early_journal_entries);
-        data.tail_u64s()[..early.len()].copy_from_slice(&early);
+        data.append_entries(|w| w.push_list(&early).expect("the early entries, in an entry with room for them"));
         let data_ptr = data.as_ptr();
 
         /*
@@ -1491,7 +1492,7 @@ impl Journal {
             new.inc();
 
             /* Handle any already added entries */
-            Some(new.with_cur_entry(CurEntry::Open(early.len() as u32)))
+            Some(new.with_cur_entry(CurEntry::Open(early.u64s() as u32)))
         });
 
         self.wake_async_wait();
@@ -2204,34 +2205,29 @@ impl Journal {
         self.__meta()
     }
 
-    /// An entry journalled before the journal runs, into its first entry.
-    pub fn early_entry_add(&self, ty: JsetEntryType, btree_id: u8, level: u8, data: &[u8])
-        -> Result<(), BchError>
-    {
-        let u64s = size_of::<Head<JsetEntry>>() / size_of::<u64>() + data.len().div_ceil(size_of::<u64>());
-        let mut e = Vec::from_elem(0u64, u64s)?;
-        EntryWriter::new(&mut e[..]).push_bytes(ty, btree_id, level, data)
-            .expect("an entry, in room sized for it");
+    /// The entry @e makes, journalled before the journal runs, into its first
+    /// entry.
+    pub fn early_entry_add(&self, e: impl DstInit<JsetEntry<Validated>>) -> Result<(), BchError> {
+        let u64s = e.size().unwrap_or_else(|err| panic!("an early journal entry: {err}")).div_ceil(size_of::<u64>());
 
         /* j->lock is a spinlock: the entries grow into a new buffer, swapped in under it */
         loop {
             let mut g = self.lock.lock();
             let v = &mut g.early_journal_entries;
-            if let Some(dst) = v.extend_zeroed_within_capacity(e.len()) {
-                dst.copy_from_slice(&e);
+            if v.u64s() + u64s <= v.capacity() {
+                v.push(e);
                 return Ok(());
             }
-            let want = (v.len() + e.len()) * 2;
+            let want = (v.u64s() + u64s) * 2;
             drop(g);
 
-            let mut new = Vec::with_capacity(want)?;
+            let mut new = ListBuf::with_storage(Vec::with_capacity(want)?);
 
             let mut g = self.lock.lock();
             let v = &mut g.early_journal_entries;
-            if v.len() + e.len() <= new.capacity() {
-                for s in [&v[..], &e[..]] {
-                    new.extend_zeroed_within_capacity(s.len()).expect("room checked").copy_from_slice(s);
-                }
+            if v.u64s() + u64s <= new.capacity() {
+                new.append(v);
+                new.push(e);
                 let old = mem::replace(v, new);
                 drop(g);
                 drop(old);
@@ -2463,8 +2459,10 @@ impl NotRw<'_> {
         let (from, to) = (rewound.end.saturating_sub(1), rewound.start.saturating_sub(1));
         self.get_mut_of(&fs.journal.rewind_ranges).push(rewound)?;
 
-        fs.journal.early_entry_add(JsetEntryType::rewind, 0, 0,
-                                   plain_bytes(&[from.to_le(), to.to_le()]))
+        let mut r = JsetEntryRewind::default();
+        r.from.set(from);
+        r.to.set(to);
+        fs.journal.early_entry_add(JsetEntry::new(0, 0, r))
     }
 }
 

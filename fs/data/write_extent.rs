@@ -6,7 +6,6 @@
 use crate::alloc::sector_alloc::LockedWritePoint;
 use crate::util::{alloc::flags, volatile::Out};
 use crate::btree::bkey::BkeyI;
-use crate::data_structures::dst_room::Cursor;
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::extents_format::{self, ExtentEntryType};
@@ -43,12 +42,10 @@ fn init_append_extent(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, wp: &mu
     let ptrs = wp.take_ptrs(crc.compressed_size, cached);
     let entries = crc_entry.iter().map(CrcEntry::entry).chain(ptrs.iter().map(Into::into));
 
-    keys.push_with(WRITE_EXTENT_U64s_MAX, |e| {
-        e.set(BkeyI::new(pos, extents_format::Extent::new(entries)))
-            .unwrap_or_else(|err| panic!("an extent past its room: {err}"));
+    keys.push_with(BkeyI::new(pos, extents_format::Extent::new(entries)), |e| {
         e.k.size = crc.live_size;
         e.k.bversion = version;
-    })
+    });
 }
 
 #[derive(Default)]

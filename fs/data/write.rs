@@ -738,7 +738,6 @@
 use crate::alloc::foreground::{AllocRequest, AllocWait, Blocked, OpenBuckets, Watermark};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, BkeyI, BkeySC};
-use crate::data_structures::dst_room::Cursor;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::c;
 use crate::util::errno::Errno;
@@ -759,7 +758,7 @@ use crate::data::ptrs::{EntrySizes, Ptrs, PtrsMut};
 use crate::data::write_extent::{write_extent, Extent};
 use crate::data::write_nocow::nocow_write;
 use crate::data::write_replicas::{Dest, InFlight, Landed, Refs, Replica, ReplicaDone, ReplicaErrs};
-use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::DstInit};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
     BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, CsumType};
@@ -1033,8 +1032,8 @@ impl BatchKeys<'_> {
         self.0.get().reserve(u64s)
     }
 
-    pub(crate) fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoomIn<BkeyI, &mut [u64]>) -> R) -> R {
-        self.0.get().push_with(room, f)
+    pub(crate) fn push_with<R>(&mut self, init: impl DstInit<BkeyI>, f: impl FnOnce(&mut BkeyI) -> R) -> R {
+        f(self.0.get().push_mut(init))
     }
 }
 
@@ -1473,16 +1472,14 @@ fn inline_data_key(st: &mut WriteState<'_>, keys: &mut WriteKeys, data: BioRange
     keys.reserve(room)?;
     st.pos = p;
 
-    keys.push_with(room, |id| {
-        if ty == BkeyType::inline_data_v2 {
-            let csum = InlineDataCsum::new(fs, &op.opts, data, pad);
-            id.set(BkeyI::new(p, InlineDataV2::new(csum, data)))
-        } else {
-            id.set(BkeyI::new(p, InlineData::new(data)))
-        }.expect("reserved");
-        id.k.size = sectors;
-        id.k.bversion = version;
-    });
+    let id = if ty == BkeyType::inline_data_v2 {
+        let csum = InlineDataCsum::new(fs, &op.opts, data, pad);
+        keys.push_mut(BkeyI::new(p, InlineDataV2::new(csum, data)))
+    } else {
+        keys.push_mut(BkeyI::new(p, InlineData::new(data)))
+    };
+    id.k.size = sectors;
+    id.k.bversion = version;
     Ok(())
 }
 
