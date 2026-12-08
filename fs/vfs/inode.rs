@@ -598,8 +598,8 @@ impl<'i> UpdateLock<'i> {
             opt_change = InodeOptChange::new();
 
             let mut iter = BtreeIter::uninit(t.trans());
-            let mut bi = inode::__peek(t, &mut iter, inode.inum(), BtreeIterFlags::INTENT,
-                                       Some(crate::here!()))?;
+            let mut bi = inode::peek_warn(t, &mut iter, inode.inum(), BtreeIterFlags::INTENT,
+                                          Some(crate::here!()))?;
             let old_r = inode::reconcile_opts_get(fs, &bi);
 
             inode.fold_times(&mut bi);

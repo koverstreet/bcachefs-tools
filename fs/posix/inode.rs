@@ -544,7 +544,7 @@ fn peek_snapshot<'a>(
 }
 
 /// As peek_snapshot(), in @inum's subvolume's snapshot.
-pub(crate) fn __peek<'a>(
+pub(crate) fn peek_warn<'a>(
     t:     &TransAttempt<'a, '_>,
     iter:  &mut BtreeIter<'a>,
     inum:  SubvolInum,
@@ -567,7 +567,7 @@ pub fn peek<'a>(
     inum:  SubvolInum,
     flags: BtreeIterFlags,
 ) -> Result<InodeUnpacked, BchError> {
-    __peek(t, iter, inum, flags, None)
+    peek_warn(t, iter, inum, flags, None)
 }
 
 /// peek(), into @out: an inode its caller has room for, as namei's do.
@@ -632,7 +632,7 @@ pub fn find_by_inum_trans(
     warn: &CStr,
 ) -> Result<InodeUnpacked, BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
-    __peek(t, &mut iter, inum, BtreeIterFlags::empty(), Some(warn))
+    peek_warn(t, &mut iter, inum, BtreeIterFlags::empty(), Some(warn))
 }
 
 /// find_by_inum_trans(), logging nothing.
@@ -640,7 +640,7 @@ pub fn find_by_inum_nowarn_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum)
     -> Result<InodeUnpacked, BchError>
 {
     let mut iter = BtreeIter::uninit(t.trans());
-    __peek(t, &mut iter, inum, BtreeIterFlags::empty(), None)
+    peek_warn(t, &mut iter, inum, BtreeIterFlags::empty(), None)
 }
 
 /// The inode @inum, in its own transaction.

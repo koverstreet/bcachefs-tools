@@ -300,8 +300,8 @@ impl InodeInfo {
         let trans = crate::btree_trans!(fs);
         let ret = trans.lockrestart_do(|t| {
             let mut iter = BtreeIter::uninit(t.trans());
-            let mut bi = inode::__peek(t, &mut iter, self.inum(), BtreeIterFlags::INTENT,
-                                       Some(crate::here!()))?;
+            let mut bi = inode::peek_warn(t, &mut iter, self.inum(), BtreeIterFlags::INTENT,
+                                          Some(crate::here!()))?;
 
             self.fold_times(&mut bi);
             self.setattr_copy(idmap, attr, uid, kgid, &mut bi);

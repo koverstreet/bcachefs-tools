@@ -233,8 +233,8 @@ fn truncate_set_isize(t: &TransAttempt<'_, '_>, inum: SubvolInum, new_i_size: u6
     -> Result<(), BchError>
 {
     let mut iter = BtreeIter::uninit(t.trans());
-    let mut inode_u = inode::__peek(t, &mut iter, inum, BtreeIterFlags::INTENT,
-                                    warn.then_some(c"truncate_set_isize"))?;
+    let mut inode_u = inode::peek_warn(t, &mut iter, inum, BtreeIterFlags::INTENT,
+                                       warn.then_some(c"truncate_set_isize"))?;
 
     inode_u.bi_size = new_i_size;
     inode::write(t, &mut iter, &mut inode_u)
@@ -313,8 +313,8 @@ fn adjust_i_size(t: &TransAttempt<'_, '_>, inum: SubvolInum, offset: u64, len: i
     let len    = len << 9;
 
     let mut iter = BtreeIter::uninit(t.trans());
-    let mut inode_u = inode::__peek(t, &mut iter, inum, BtreeIterFlags::INTENT,
-                                    warn.then_some(c"adjust_i_size"))?;
+    let mut inode_u = inode::peek_warn(t, &mut iter, inum, BtreeIterFlags::INTENT,
+                                       warn.then_some(c"adjust_i_size"))?;
 
     if len > 0 {
         if MAX_FILE_SIZE.wrapping_sub(inode_u.bi_size) < len as u64 {
