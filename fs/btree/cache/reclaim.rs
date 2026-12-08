@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use bitflags::bitflags;
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Acquire, Relaxed};
 use crate::btree::cache::{btree_node_pos_to_text, cached_node, BtreeCacheGuard,
     BtreeCacheNotFreedReason as NotFreed, FsBtreeCache, OwnedNode};
 use crate::btree::node::{BtreeNode, BtreeWriteType};
@@ -55,7 +55,7 @@ impl Fs {
     fn reclaim_checks(&self, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode, flags: ReclaimFlags)
         -> Result<(), BchError>
     {
-        let f = b.flags.load(Relaxed);
+        let f = b.flags.load(Acquire);
 
         let reason = if f.permanent() {
             NotFreed::permanent

@@ -6,7 +6,7 @@
 //! made visible, and the node it updated unblocked.
 
 use core::ptr::{self, NonNull};
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BkeyVMut};
 use crate::btree::cache::btree_ptr_hash_val;
 use crate::btree::commit::CommitJournal;
@@ -295,7 +295,7 @@ fn new_node_keys_set(t: &TransAttempt<'_, '_>, held: &Held<'_>) {
 #[inline(never)]
 fn btree_node_seq_matches(b: &BtreeNode, seq: Le64) -> bool {
     /* b->data is not stable while read in flight */
-    if b.flags.read_in_flight(Relaxed) {
+    if b.flags.read_in_flight(Acquire) {
         return false;
     }
 
@@ -429,7 +429,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
             let b = r.node(fs);
 
             b.will_make_reachable.clear(NonNull::from(u));
-            b.flags.set_will_make_reachable(false, Relaxed);
+            b.flags.set_will_make_reachable(false, Release);
             new_nodes.push(r);
         }
         ret

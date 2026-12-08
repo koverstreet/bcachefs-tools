@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Acquire, Relaxed};
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::cache::{btree_id_level_to_text, btree_ptr_hash_val, cached_node, OwnedNode};
@@ -181,7 +181,7 @@ impl BtreeTrans<'_> {
                 }
             };
 
-            if unlikely(b.flags.read_in_flight(Relaxed)) {
+            if unlikely(b.flags.read_in_flight(Acquire)) {
                 let seq = b.c.lock.six().seq.get();
 
                 drop(held);
@@ -283,7 +283,7 @@ impl BtreeTrans<'_> {
             Err(e) => return Err(e),
         };
 
-        let f = b.flags.load(Relaxed);
+        let f = b.flags.load(Acquire);
         if unlikely(b.hash_val() != hash_val ||
                     b.c.level() != level ||
                     race_fault() ||
@@ -334,7 +334,7 @@ impl BtreeTrans<'_> {
 
         let b = loop {
             let b = paths[idx].cached_btree_node(fs, level).expect("an upgraded path holds its level");
-            let f = b.flags.load(Relaxed);
+            let f = b.flags.load(Acquire);
 
             assert!(!f.permanent(), "evicting a btree root");
 

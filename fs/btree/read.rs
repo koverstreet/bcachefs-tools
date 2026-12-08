@@ -32,7 +32,7 @@ use core::mem::offset_of;
 use core::ops::{ControlFlow, Deref, Range};
 use core::pin::Pin;
 use core::ptr;
-use core::sync::atomic::{fence, Ordering::{Relaxed, SeqCst}};
+use core::sync::atomic::{fence, Ordering::{Relaxed, Release, SeqCst}};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_val_to_text, BadU64s, BkeyI, BkeySC, POS_MIN, SPOS_MAX, ValidateFlags};
@@ -130,7 +130,7 @@ impl Deref for ReadInFlightNode {
 impl Drop for ReadInFlightNode {
     fn drop(&mut self) {
         let b = &*self.node;
-        b.flags.set_read_in_flight(false, Relaxed);
+        b.flags.set_read_in_flight(false, Release);
         fence(SeqCst);
         b.flags.wake();
     }
