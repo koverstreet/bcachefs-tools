@@ -130,8 +130,6 @@ pub(crate) unsafe fn btree_trans_to_text(out: &mut Printbuf, trans: *mut BtreeTr
 impl Trans<'_> {
     #[cold]
     fn to_text(self, out: &mut Printbuf) {
-        let thread = self.wait().thread.get();
-
         /* before rcu_read_lock(): */
         out.make_room(4096);
 
@@ -140,15 +138,16 @@ impl Trans<'_> {
             out.tabstop_push(32);
         }
 
-        prt!(out, "{} {}\n", thread.map_or(0, |t| unsafe { t.pid() }), self.fn_name());
+        /* trans->paths is rcu protected vs. freeing, as its thread is */
+        let rcu = rcu::read_lock();
+        let _noreclaim = MemallocFlags::noreclaim();
+
+        let pid = self.wait().thread.get().map_or(0, |t| unsafe { t.pid() });
+        prt!(out, "{} {}\n", pid, self.fn_name());
 
         if foreign_bits(unsafe { &*self.0 }).journal_replay_not_finished() {
             prt!(out, "has journal_keys ref\n");
         }
-
-        /* trans->paths is rcu protected vs. freeing */
-        let rcu = rcu::read_lock();
-        let _noreclaim = MemallocFlags::noreclaim();
 
         let Some(paths) = self.peek_paths(&rcu) else {
             return;
