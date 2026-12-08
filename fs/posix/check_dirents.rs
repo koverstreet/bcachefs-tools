@@ -292,7 +292,8 @@ fn check_dirent_to_subvol<'t>(
         inode::fsck_write(t, &mut subvol_root)?;
     }
 
-    namei::check_dirent_target(t, iter, d, &mut subvol_root, true)
+    namei::check_dirent_target(t, iter, d, &mut subvol_root, true)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -416,13 +417,30 @@ fn check_dirent_to_inode<'t>(
         dirent::fsck_remove(t, k.k.p)?;
     }
 
+    let d_pos = k.k.p;
+    let mut removed = false;
     for i in st.target.inodes_mut() {
         // One repair per snapshot version of the target inode, bounded only
         // by snapshot count. The re-drive converges: get_visible() rereads
         // the versions, and committed repairs no longer fire.
         t.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
         check::own_version(t, &mut i.inode, d_snapshot);
-        namei::check_dirent_target(t, iter, Dirent::new(k).expect("a dirent"), &mut i.inode, true)?;
+        if !namei::check_dirent_target(t, iter, Dirent::new(k).expect("a dirent"), &mut i.inode, true)? {
+            removed = true;
+            break;
+        }
+    }
+
+    // Removed, as one of a directory's two names: nothing to check the other
+    // versions against, and none may go on pointing at it
+    if removed {
+        for i in st.target.inodes_mut().iter_mut()
+            .filter(|i| (i.inode.bi_dir, i.inode.bi_dir_offset) == (d_pos.inode, d_pos.offset)) {
+            check::own_version(t, &mut i.inode, d_snapshot);
+            i.inode.clear_backpointer();
+            inode::fsck_write(t, &mut i.inode)?;
+        }
+        return Ok(true);
     }
 
     for &snapshot in st.target.deletes() {

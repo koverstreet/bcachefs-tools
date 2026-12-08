@@ -928,18 +928,18 @@ fn dirent_is_subvol_root_name(d: Dirent<'_>, target: &InodeUnpacked) -> bool {
 /// @d names @target: check that @target's backpointer is @d, or failing that
 /// another dirent naming it, repairing whichever is wrong - as fsck with
 /// @in_fsck; otherwise, for a directory or subvolume with two names, the
-/// filesystem is inconsistent.
+/// filesystem is inconsistent. Whether @d is still there.
 fn check_dirent_inode_dirent(
     t:       &TransAttempt<'_, '_>,
     d:       Dirent<'_>,
     target:  &mut InodeUnpacked,
     in_fsck: bool,
-) -> Result<(), BchError> {
+) -> Result<bool, BchError> {
     let fs = t.fs();
     let d_pos = d.k().k.p;
 
     if inode_points_to_dirent(target, d) {
-        return Ok(());
+        return Ok(true);
     }
 
     if !target.has_backpointer() {
@@ -954,7 +954,7 @@ fn check_dirent_inode_dirent(
         target.set_flag(InodeFlags::unlinked, false);
         target.bi_dir        = d_pos.inode;
         target.bi_dir_offset = d_pos.offset;
-        return inode::fsck_write(t, target);
+        return inode::fsck_write(t, target).map(|()| true);
     }
 
     // Where check_inodes resolves it: a subvolume root's is in its parent
@@ -975,7 +975,7 @@ fn check_dirent_inode_dirent(
             target.bi_dir_offset = d_pos.offset;
             inode::fsck_write(t, target)?;
         }
-        return Ok(());
+        return Ok(true);
     };
 
     let mut buf = Printbuf::new();
@@ -1023,6 +1023,9 @@ fn check_dirent_inode_dirent(
                          "{} {}:{} with multiple links\n{}",
                          what, target.bi_inum, target.bi_snapshot, buf)? {
                 dirent::fsck_remove(t, remove)?;
+                if remove == d_pos {
+                    return Ok(false);
+                }
 
                 // We just removed the dirent the inode named - point it at
                 // the survivor, or we've left a dangling backpointer.
@@ -1050,7 +1053,7 @@ fn check_dirent_inode_dirent(
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// The slow path of check_dirent_target().
@@ -1060,10 +1063,12 @@ fn __check_dirent_target(
     d:           Dirent<'_>,
     target:      &mut InodeUnpacked,
     in_fsck:     bool,
-) -> Result<(), BchError> {
+) -> Result<bool, BchError> {
     let fs = t.fs();
 
-    check_dirent_inode_dirent(t, d, target, in_fsck)?;
+    if !check_dirent_inode_dirent(t, d, target, in_fsck)? {
+        return Ok(false);
+    }
 
     let d_type = target.d_type();
 
@@ -1086,21 +1091,22 @@ fn __check_dirent_target(
         t.update(dirent_iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Check that @d, a dirent at @iter, and @target, the inode it points at,
 /// agree - the inode's backpointer and the dirent's d_type - repairing
-/// whichever is wrong, as fsck does with @in_fsck.
+/// whichever is wrong, as fsck does with @in_fsck. Whether @d is still there:
+/// fsck may remove it, as one of a directory's two names.
 pub fn check_dirent_target(
     t:       &TransAttempt<'_, '_>,
     iter:    &BtreeIter<'_>,
     d:       Dirent<'_>,
     target:  &mut InodeUnpacked,
     in_fsck: bool,
-) -> Result<(), BchError> {
+) -> Result<bool, BchError> {
     if inode_points_to_dirent(target, d) && d.d_type() == target.d_type() {
-        return Ok(());
+        return Ok(true);
     }
 
     __check_dirent_target(t, iter, d, target, in_fsck)
