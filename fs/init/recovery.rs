@@ -8,11 +8,12 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::accounting;
 use crate::bcachefs_ioctl::ProgressUnit as Units;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BkeySC, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{BkeyI, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::interior::roots_journal_u64s;
-use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitFlags, CommitOpts, TransAttempt,
+use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
     UpdateTriggerFlags, Watermark};
+use crate::btree::trigger::key_delete_trigger;
 use crate::data_structures::indexed::Indexed;
 use crate::btree::journal_overlay::{JournalKey, JournalKeys, journal_keys_put_initial, keys_sort,
     shoot_down_journal_keys};
@@ -184,6 +185,20 @@ pub fn btree_lost_data(fs: &Fs, msg: &mut Printbuf, btree: Btree) -> Result<(), 
         msg.set_suppressed(false);
     }
     ret
+}
+
+/// @k, a btree node pointer at @level that repair dropped outside a
+/// transaction, overwritten: the triggers an interior update runs on a node it
+/// frees - its bucket's sectors and its backpointer go - committed. Not if alloc
+/// info was lost: gc rebuilds it, and the triggers would read it through the
+/// damage.
+pub(crate) fn repair_drop_triggers(trans: &BtreeTrans<'_>, btree: Btree, level: u32, k: &BkeyI)
+    -> Result<(), BchError>
+{
+    if trans.fs().btree_lost_data(Btree::alloc) {
+        return Ok(());
+    }
+    trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| key_delete_trigger(t, btree, level, k))
 }
 
 /// The alloc info dropped, to be rebuilt: the passes that rebuild it required,
@@ -601,6 +616,7 @@ fn journal_replay_early(fs: &Fs, clean: Option<&SbFieldClean<Validated>>)
 
 fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
     let mut buf = Printbuf::new();
+    let mut dropped = Vec::new();
 
     for i in 0..fs.btree_id_nr_alive() {
         let Some((key, level)) = fs.btree.cache.roots.lock().get(i)
@@ -613,7 +629,8 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
         buf.reset();
         prt!(&mut buf, "btree={} level={}", Btree(i), level);
 
-        let fixed = if fs.btree.cache.roots.error(i).is_some() {
+        let invalid = fs.btree.cache.roots.error(i).is_some();
+        let fixed = if invalid {
             mustfix_fsck_err!(fs, btree_root_bkey_invalid, "invalid btree root {}", buf)?
         } else {
             let level = Level::new(level).expect("a root's level, checked by journal_entry_btree_root_validate()");
@@ -626,6 +643,10 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
         };
         if fixed && btree_id_can_reconstruct(i) {
             fs.btree_id_root_set_error(i, None);
+            // an invalid key's pointers aren't to be trusted with triggers
+            if !invalid {
+                dropped.push((Btree(i), level, key))?;
+            }
         }
     }
 
@@ -639,6 +660,14 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
             }
             fs.btree_root_alloc_fake(Btree(i), Level::LEAF);
         }
+    }
+
+    fs.flags.set(Flag::btree_running, true);
+
+    // With the btree running: before, journal keys inserted wait for a sort
+    let trans = btree_trans!(fs);
+    for (btree, level, key) in &dropped {
+        repair_drop_triggers(&trans, *btree, u32::from(*level) + 1, key)?;
     }
     Ok(())
 }
@@ -855,8 +884,6 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
     keys_sort(fs)?;
 
     read_btree_roots(fs)?;
-
-    fs.flags.set(Flag::btree_running, true);
 
     /* some mount options can only be checked after the btree is running */
     opts_hooks_pre_set(fs)?;
