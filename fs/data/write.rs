@@ -1191,7 +1191,8 @@ fn index_keys(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteK
     written.sectors += (sectors_start - keylist_sectors(keys)) as u32;
 
     if let Err(e) = &ret {
-        if !e.matches(Errno::EROFS) {
+        if !e.matches(Errno::EROFS) &&
+           !subvolume::revoked_io(fs, SubvolInum { subvol: op.subvol, inum: op.pos.inode }, e) {
             let insert = keys.front().expect("keys left by an index update's error");
             write_op_error(fs, op, update, insert.k().start_offset(), format_args!("btree update error: {e}"));
         }

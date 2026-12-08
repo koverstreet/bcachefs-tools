@@ -8,11 +8,14 @@
 //! the legacy UNLINKED_OBSOLETE flag; a key with state 0 predates the field,
 //! and the flag is its state.
 //!
-//! unlink() marks a subvolume unlinked and, on commit, queues the delete work,
-//! which waits for the VFS to drop the subvolume's inodes and then calls
-//! set_deleted(). A deleted subvolume is a tombstone, for good, so its ID is
-//! never reused: get() returns ENOENT for it, get_snapshot() doesn't.
-//! One still unlinked at shutdown is deleted by the next mount's
+//! unlink() marks a subvolume unlinked, which revokes it: get_snapshot() and
+//! get_live(), which operations on it go through, return ESTALE from then on.
+//! On commit it queues the delete work, which drops what open files of the
+//! subvolume can reach without the btree - revoke_subvolume_inodes() - and
+//! calls set_deleted(). A deleted subvolume is a tombstone, for good, so its ID
+//! is never reused - what still holds it, a revoked inode or a stale file
+//! handle, finds it deleted: get() returns ENOENT for it, __get_snapshot()
+//! doesn't. One still unlinked at shutdown is deleted by the next mount's
 //! delete_dead_inodes(), through its root inode.
 //!
 //! subvolume_children has a bit at (fs_path_parent, subvolume) for each nested
@@ -47,7 +50,7 @@ use crate::util::place::Contained;
 use crate::util::vstructs::{InPlace, Unvalidated, Validated, Whole};
 use crate::util::Printbuf;
 use crate::{bkey_fsck_err_on, fs_inconsistent, fsck_err, fsck_err_on, fsck_err_report,
-    message, prt};
+    message, prt, ratelimit};
 use cstruct_macros::MaybeZeroable;
 
 #[repr(C)]
@@ -113,29 +116,61 @@ pub fn get(
     Ok(get_key(t, subvol, inconsistent_if_not_found)?.v)
 }
 
-/// Unlike get(), finds a tombstone's snapshot.
-pub(crate) fn __get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<u32, BchError> {
-    let fs = t.fs();
-    let mut iter = BtreeIter::new(t, Btree::subvolumes, pos(0, subvol as u64),
-                                  BtreeIterFlags::CACHED);
-    match iter.peek_slot_typed::<Subvolume>(t) {
-        Ok(k) => Ok(k.v().snapshot()),
-        Err(e) => {
-            if warn && e.matches(Errno::ENOENT) {
-                missing(fs, subvol)?;
-            }
-            Err(e)
-        }
+/// The subvolume whatever its state - a tombstone too; missing reported if
+/// @warn.
+fn get_any(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
+    let ret = t.bkey_get_val::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED);
+    if warn && matches!(&ret, Err(e) if e.matches(Errno::ENOENT)) {
+        missing(t.fs(), subvol)?;
     }
+    ret
+}
+
+/// get(), for an operation on it. One being deleted is revoked from its
+/// unlink's commit: ESTALE_subvolume_revoked. Its key stays locked for the
+/// rest of the attempt, as unlink writes it: what commits in this attempt
+/// commits before the unlink, or doesn't.
+pub fn get_live(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
+    let s = get_any(t, subvol, warn)?;
+    if s.state_decoded() != Some(SubvolumeState::live) {
+        return Err(t.fs().err(Errcode::ESTALE_subvolume_revoked));
+    }
+    Ok(s)
+}
+
+/// get_snapshot(), whatever the subvolume's state: for fsck, and for what has
+/// to see a subvolume being deleted.
+pub(crate) fn __get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<u32, BchError> {
+    Ok(get_any(t, subvol, warn)?.snapshot())
 }
 
 pub fn get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
-    __get_snapshot(t, subvol, true)
+    Ok(get_live(t, subvol, true)?.snapshot())
 }
 
 /// For callers that handle a missing subvolume themselves: not reported.
 pub fn get_snapshot_nowarn(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
-    __get_snapshot(t, subvol, false)
+    Ok(get_live(t, subvol, false)?.snapshot())
+}
+
+/// Whether I/O to @inum failed because its subvolume is revoked - logged once
+/// per file, not per I/O: a loop device or an NFS client can go on retrying.
+pub(crate) fn revoked_io(fs: &Fs, inum: SubvolInum, e: &BchError) -> bool {
+    if !e.matches(Errcode::ESTALE_subvolume_revoked) {
+        return false;
+    }
+
+    #[cfg(kernel)]
+    if fs.vfs.inode_cache.with_cached(inum, |inode| {
+        inode.ei_flags.swap(crate::vfs::inode::InodeInfoFlag::EI_INODE_REVOKED_REPORTED, true)
+    }) == Some(true) {
+        return true;
+    }
+
+    ratelimit!(fs.log()).info(message!(
+        "inode {}:{}: its subvolume is being deleted - its I/O fails with ESTALE",
+        inum.subvol, inum.inum));
+    true
 }
 
 /// Unlinked is the only state in which a subvolume's root may be an unlinked
@@ -756,26 +791,38 @@ pub(crate) fn set_deleted(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), Bch
     trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| __set_deleted(t, subvol))
 }
 
-/// Waits for inodes still in use.
 #[cfg(kernel)]
-fn evict_inodes(fs: &Fs, subvols: &[u32]) {
-    crate::vfs::inode::evict_subvolume_inodes(fs, subvols)
+fn revoke_inodes(fs: &Fs, subvols: &[u32]) {
+    crate::vfs::inode::revoke_subvolume_inodes(fs, subvols)
 }
 
 #[cfg(not(kernel))]
-fn evict_inodes(_fs: &Fs, _subvols: &[u32]) {}
+fn revoke_inodes(_fs: &Fs, _subvols: &[u32]) {}
 
-/// Deletes unlinked subvolumes, once the VFS has let go of their inodes:
-/// unlink() queues it, holding a write ref.
+crate::module_param! {
+    /// Leave unlinked subvolumes unlinked, as a shutdown before the delete
+    /// work gets to them does: for a test of what the next mount does with
+    /// them.
+    pub(crate) static subvol_delete_hold: bool = false;
+    #[cfg(CONFIG_BCACHEFS_DEBUG)]
+    perm = 0o644, desc = "Don't delete unlinked subvolumes";
+}
+
+/// Deletes unlinked subvolumes: unlink() queues it, holding a write ref. They
+/// were revoked when their unlinks committed, so nothing they have open is
+/// waited for.
 pub(crate) fn delete_unlinked(snapshots: &FsSnapshots) {
     let fs = snapshots.container();
+    if subvol_delete_hold.get() {
+        return;
+    }
     loop {
         let subvols = core::mem::replace(&mut *snapshots.unlinked.lock(), Vec::new());
         if subvols.is_empty() {
             break;
         }
 
-        evict_inodes(fs, &subvols);
+        revoke_inodes(fs, &subvols);
 
         let trans = crate::btree_trans!(fs);
         for &id in subvols.iter() {
@@ -798,7 +845,7 @@ pub fn unlink(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
             }
         }
 
-        if !fs.snapshots.wait_for_pagecache_and_delete_work.queue(fs.write_ref_wq()) {
+        if !fs.snapshots.delete_work.queue(fs.write_ref_wq()) {
             return fs.throw(Errcode::erofs_subvol_unlink_work);
         }
         Ok(())

@@ -641,7 +641,7 @@ pub fn inode_get_dirent<'i, 'a>(
     snapshot: &mut u32,
 ) -> Result<BkeySC<'i>, BchError> {
     if inode.bi_parent_subvol != 0 {
-        *snapshot = subvolume::get_snapshot(t, inode.bi_parent_subvol)?;
+        *snapshot = subvolume::__get_snapshot(t, inode.bi_parent_subvol, true)?;
     }
 
     // If we're running after an interrupted snapshot deletion, the dirent
@@ -726,7 +726,7 @@ fn inum_to_path_up(
 
     if snapshot == 0 {
         ret = if subvol != 0 {
-            subvolume::get_snapshot(t, subvol)
+            subvolume::__get_snapshot(t, subvol, true)
         } else {
             first_inode_snapshot(t, inum)
         }.map(|s| snapshot = s);
@@ -1204,7 +1204,7 @@ pub fn check_inode_has_case_insensitive(
 
     while !is_root(&dir) {
         if dir.bi_parent_subvol != 0 {
-            snapshot = subvolume::get_snapshot(t, dir.bi_parent_subvol)?;
+            snapshot = subvolume::__get_snapshot(t, dir.bi_parent_subvol, true)?;
         }
 
         let found = inode::find_by_inum_snapshot(t, dir.bi_dir, snapshot, BtreeIterFlags::empty());

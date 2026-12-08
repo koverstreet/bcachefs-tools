@@ -1447,6 +1447,11 @@ pub fn rm(fs: &Fs, inum: SubvolInum) -> Result<(), BchError> {
     let mut inode = InodeUnpacked::default();
     let mut ret = trans.lockrestart_do(|t| may_delete_deleted_inum(t, inum, &mut inode));
 
+    // Its subvolume is being deleted: the snapshot sweep takes its keys
+    if matches!(&ret, Err(e) if e.matches(Errcode::ESTALE_subvolume_revoked)) {
+        return Ok(());
+    }
+
     if matches!(&ret, Err(e) if !e.matches(Errno::EIO) && !e.matches(Errno::EROFS)) {
         let mut buf = Printbuf::new();
         writeln!(buf, "VFS incorrectly tried to delete inode");

@@ -302,7 +302,9 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys
     };
     // its transaction gone first: the error's message has one of its own
     let end = ret.unwrap_or_else(|e| {
-        write_op_error(fs, op, None, st.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
+        if !subvolume::revoked_io(fs, subvolume::SubvolInum { subvol: op.subvol, inum: op.pos.inode }, &e) {
+            write_op_error(fs, op, None, st.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
+        }
         written.ret = Err(e);
         PassEnd::Last
     });

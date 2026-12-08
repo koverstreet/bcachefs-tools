@@ -180,7 +180,7 @@ impl InodeInfo {
             // past which no restart can be taken
             let mut subvol = Subvolume::default();
             let ret = (|| {
-                subvol = subvolume::get(t, inum.subvol, true)?;
+                subvol = subvolume::get_live(t, inum.subvol, true)?;
                 let mut bi = inode::find_by_inum_snapshot(t, inum.inum, subvol.snapshot.get(),
                                                           BtreeIterFlags::CACHED)?;
                 namei::check_dirent_target(t, iter, d, &mut bi, false)?;
@@ -290,14 +290,18 @@ pub(crate) struct DirOps;
 impl InodeOps for DirOps {
     type Inode = InodeInfo;
 
-    /// Any error is a negative dentry, as C had it.
+    /// Any error is a negative dentry, as C had it - but a subvolume being
+    /// deleted, which is ESTALE.
     fn lookup(dir: &InodeInfo, dentry: Dentry<'_>, _flags: u32) -> *mut c::dentry {
         let fs = dir.fs();
 
         let Ok(hash) = fs.log().err_fn(str_hash::hash_info_init(fs, &dir.inode())) else {
             return dentry.splice_alias(None);
         };
-        let inode = dir.lookup(&hash, dentry.name()).ok();
+        let inode = match dir.lookup(&hash, dentry.name()) {
+            Err(e) if e.matches(Errcode::ESTALE_subvolume_revoked) => return crate::os::ops::err_ptr_of(e),
+            ret => ret.ok(),
+        };
 
         // No negative dentries in a casefolded directory: one for "blAH" would
         // still say it isn't there once "BLAH" is created - until the VFS has a

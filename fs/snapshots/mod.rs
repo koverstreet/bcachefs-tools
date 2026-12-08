@@ -50,7 +50,7 @@ pub struct FsSnapshots {
     #[init(SnapshotDelete::init())]
     pub(crate) delete: SnapshotDelete,
     #[pin]
-    pub(crate) wait_for_pagecache_and_delete_work: ReffedWork<delete_unlinked, crate::field!(super.writes)>,
+    pub(crate) delete_work: ReffedWork<delete_unlinked, crate::field!(super.writes)>,
     /// Subvolumes unlinked and waiting for the delete work: Rust's alone.
     #[pin]
     #[init(new_lock!(Vec::new()))]

@@ -147,6 +147,13 @@ impl InodeCache {
         Ok(inode)
     }
 
+    /// @f of @inum's inode, if it's in - one being freed too: no reference
+    /// taken, and nothing waited for.
+    pub fn with_cached<R>(&self, inum: SubvolInum, f: impl FnOnce(&InodeInfo) -> R) -> Option<R> {
+        let g = read_lock();
+        self.inodes.get_entry(&inum, &g).map(|c| f(&c.0))
+    }
+
     /// @inode out, if it's in - and lookups waiting for it to go woken.
     pub fn remove(&self, inode: &InodeInfo) {
         if !self.inodes.remove_entry(&inode.ei_inum, Cached::of(inode)) {
@@ -241,7 +248,7 @@ pub fn or_descendents_is_open(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<boo
     }
 
     for subvol in fs.vfs.inode_cache.holders(pos.offset)? {
-        let snap = subvolume::get_snapshot(t, subvol)?;
+        let snap = subvolume::__get_snapshot(t, subvol, true)?;
         if snapshot::is_ancestor(t, snap, pos.snapshot) {
             return Ok(true);
         }

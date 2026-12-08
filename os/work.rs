@@ -49,7 +49,7 @@ pub(crate) type Parent<F> = <<F as WorkFunc>::At as Place>::Base;
 /// what: F the function, R the refs, by their paths from the struct it's in -
 ///
 /// ```text
-/// wait_for_pagecache_and_delete_work: ReffedWork<delete_unlinked, field!(super.writes)>,
+/// delete_work: ReffedWork<delete_unlinked, field!(super.writes)>,
 /// ```
 ///
 /// runs delete_unlinked(&FsSnapshots) holding a write ref of their Fs.

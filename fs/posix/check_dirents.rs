@@ -172,7 +172,7 @@ fn check_dirent_parent_subvol<'t>(
     let fs = t.fs();
     let d_snapshot = k.k.p.snapshot;
 
-    let parent_snapshot = subvolume::get_snapshot_nowarn(t, parent).found()?;
+    let parent_snapshot = subvolume::__get_snapshot(t, parent, false).found()?;
 
     // The root subvolume always exists (check_root() recreates it): rewiring
     // around its absence would reparent the root's subvolume dirents onto

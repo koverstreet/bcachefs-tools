@@ -328,7 +328,7 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
                                        UpdateTriggerFlags::empty(),
                                        |s| Ok(s.v_mut().fs_path_parent = BCACHEFS_ROOT_SUBVOL.into()))?;
 
-        dirent_snapshot = subvolume::get_snapshot(t, inode.bi_parent_subvol)?;
+        dirent_snapshot = subvolume::__get_snapshot(t, inode.bi_parent_subvol, true)?;
         write!(name, "subvol-{}", inode.bi_subvol);
     } else {
         write!(name, "{}", inode.bi_inum);

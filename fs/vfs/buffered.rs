@@ -314,7 +314,7 @@ fn read_pagecache(w: &PagecacheRead<'_>, iter: &mut ReadaheadIter) -> Result<(),
         }
     });
 
-    if let Err(e) = ret {
+    if let Err(e) = ret && !crate::snapshots::subvolume::revoked_io(w.fs, inum, &e) {
         let mut m = ratelimit!(w.fs.log()).msg();
         write!(m, "data read error at ");
         inum_offset_err_msg_trans(&trans, &mut m, inum.subvol, pos(inum.inum, iter.pos));

@@ -39,8 +39,6 @@ use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data_structures::{array_vec::ArrayVec, bitmap::AtomicBitflags, fast_list::{Listed, Slot}};
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
-use core::ptr::NonNull;
-use core::sync::atomic::{fence, Ordering::SeqCst};
 
 use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, TransAttempt};
@@ -69,6 +67,7 @@ use pin_init::{pin_data, Zeroable};
 
 use super::new_inode::NewInode;
 use super::super_block::SuperBlock;
+use crate::os::super_block::IsInode;
 use crate::os::vfs_inode::{DioCount, Live, New, VfsInode};
 
 use crate::format::Btree;
@@ -161,6 +160,8 @@ pub enum InodeInfoFlag {
      * close - see DOC(replace-in-place) in vfs/file.rs
      */
     EI_INODE_FLUSH_ON_CLOSE = 2,
+    /* its subvolume's deletion made its I/O fail, and that's been logged */
+    EI_INODE_REVOKED_REPORTED = 3,
 }
 
 /*
@@ -236,7 +237,7 @@ impl InodeInfo {
         if let Some(inode) = t.fs().vfs.inode_cache.find(Some(t), inum)? {
             return Ok(inode);
         }
-        let subvol = subvolume::get(t, inum.subvol, warn.is_some())?;
+        let subvol = subvolume::get_live(t, inum.subvol, warn.is_some())?;
         let bi = inode::find_by_inum_in_snapshot(t, inum, subvol.snapshot.get(), warn)?;
         Self::cache_insert(t, inum, &bi, &subvol)
     }
@@ -283,9 +284,7 @@ impl InodeInfo {
         let v = self.vfs();
         // An unlinked subvolume's root inode reads i_nlink == 0, but its
         // deletion belongs to the subvolume deletion path, not us (see
-        // is_subvolume_root()): this eviction completing is what the
-        // subvolume delete work (SubvolDelete, subvolume.rs) is waiting on to
-        // tombstone the subvolume and hand the keys to the snapshot sweep.
+        // is_subvolume_root()): the snapshot sweep takes its keys.
         let delete = v.nlink() == 0 && !v.is_bad() && !self.ei_inode.get().is_subvolume_root();
 
         // evict() has waited for outstanding writeback, we'll do no more IO
@@ -327,10 +326,6 @@ impl InodeInfo {
         }
 
         self.ei_listed.unlist();
-        // evict_subvolume_inodes() checks the slot once it's on the waitqueue:
-        // the slot is clear before the VFS's wake, after we return, looks for
-        // waiters - with no barrier of its own
-        fence(SeqCst);
     }
 
     pub fn raw(&self) -> *mut InodeInfo {
@@ -460,17 +455,18 @@ impl InodeInfo {
     }
 }
 
-/// Have @subvols' inodes evicted as soon as they're unused, and wait for them
-/// all to be freed.
-pub fn evict_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
-    // Initially, we scan for inodes without I_DONTCACHE, then mark them to be
-    // pruned with d_mark_dontcache().
+/// @subvols are revoked (subvolume::get_snapshot()): drop what their open files
+/// can still reach without the btree - cached pages, and mappings of them -
+/// and have their inodes and dentries evicted once they're unused.
+pub fn revoke_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
+    // Marked with d_mark_dontcache(). One pass does it: no inode is made in a
+    // revoked subvolume.
     //
-    // Once we've had a clean pass where we didn't find any inodes without
-    // I_DONTCACHE, we wait for them to be freed.
+    // The page cache goes under pagecache_block, which waits out the fills in
+    // progress; a fill after reads the btree, and gets ESTALE.
     //
     // The scan tracks position by slot, so we can drop rcu around the dcache
-    // work (held safe by our igrab ref) and resume from the next slot.
+    // work (held safe by our ref) and resume from the next slot.
     let ours = |inode: &InodeInfo| subvols.contains(&(inode.inum().subvol));
 
     let mut pos = 0;
@@ -478,37 +474,18 @@ pub fn evict_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
         let next = {
             let g = read_lock();
             fs.vfs.inodes.items_from(pos, &g).find_map(|(i, inode)| {
-                let v = inode.vfs();
-                (ours(inode) && v.state_once() & c::I_DONTCACHE == 0).then(|| v.igrab()).flatten()
+                ours(inode).then(|| inode.iget(&inode.vfs().i_lock().lock())).flatten()
                     .map(|r| (i, r))
             })
         };
         let Some((i, inode)) = next else { break };
-        inode.mark_dontcache();
-        inode.prune_aliases();
-        pos = i + 1;
-    }
+        let v = inode.vfs();
+        v.mark_dontcache();
+        v.prune_aliases();
 
-    loop {
-        let mut found = false;
-        let mut pos = 0;
-        loop {
-            let next = {
-                let g = read_lock();
-                fs.vfs.inodes.items_from(pos, &g).find(|(_, inode)| ours(inode))
-                    .map(|(i, inode)| (i, NonNull::from(inode.vfs())))
-            };
-            let Some((i, inode)) = next else { break };
-            found = true;
-            VfsInode::wait_new_bit(inode, || {
-                let g = read_lock();
-                fs.vfs.inodes.items_from(i, &g).next().is_some_and(|(j, still)| j == i && NonNull::from(still.vfs()) == inode)
-            }, isize::MAX); // MAX_SCHEDULE_TIMEOUT
-            pos = i + 1;
-        }
-        if !found {
-            break;
-        }
+        let _block = inode.ei_pagecache_lock.lock::<PagecacheBlock>();
+        v.truncate_pagecache(0);
+        pos = i + 1;
     }
 }
 

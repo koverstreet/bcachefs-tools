@@ -2096,7 +2096,7 @@ fn read_walk<'s, 'r: 's>(fs: &'r Fs, orig: &'r Rbio, inum: SubvolInum, flags: F,
     });
 
     if let Err(e) = ret {
-        if !e.matches(err::extent_poisoned) {
+        if !e.matches(err::extent_poisoned) && !crate::snapshots::subvolume::revoked_io(fs, inum, &e) {
             let mut m = ratelimit!(fs.log()).msg();
             read_err_msg(&trans, &mut m, orig, pos(inum.inum, walk.range().pos().bi_sector));
             write!(m, "data read error: {e}");
