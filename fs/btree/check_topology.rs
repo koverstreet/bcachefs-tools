@@ -103,8 +103,7 @@ fn set_node_min(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
     let mut b = paths[idx].locked_btree_node_mut(level).expect("a node to repair, write locked");
     b.contents_mut().data_mut().min_key = new_min;
 
-    let ret = journal_overlay::insert(&mut fs.not_rw(), Btree(b.c.btree_id.get().into()),
-                                      u32::from(level) + 1, &*new);
+    let ret = journal_overlay::insert(&mut fs.not_rw(), b.c.btree(), u32::from(level) + 1, &*new);
     if ret.is_ok() {
         drop_keys_outside_node(b.node(), b.contents_mut());
         b.set_key(&*new);
@@ -118,7 +117,7 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
                 new_max: Bpos) -> Result<(), BchError> {
     let fs = trans.fs();
     let b = paths[idx].locked_btree_node(level).expect("a node to repair, held by its path");
-    let btree = Btree(b.c.btree_id.get().into());
+    let btree = b.c.btree();
 
     if fs.opts.verbose.get() != 0 {
         fs.log().info(message!(

@@ -986,7 +986,7 @@ fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut Ar
         return Ok(());
     }
 
-    let btree = Btree(pivot.c.btree_id.get().into());
+    let btree = pivot.c.btree();
     let parent_b = parent(paths, pivot_path, level);
     let pos = if sib == PREV_SIB { min_key.predecessor() } else { max_key.successor() };
     let path = trans.path_get(paths, btree, pos, u32::from(level) + 1, Some(level),
@@ -1246,7 +1246,7 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
     };
 
     let b = paths[path].locked_btree_node(level).expect("a merge's node, held by its path");
-    let btree = Btree(b.c.btree_id.get().into());
+    let btree = b.c.btree();
     let data = b.contents().data();
 
     if data.min_key == POS_MIN ||

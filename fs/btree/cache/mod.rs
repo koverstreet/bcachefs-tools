@@ -606,7 +606,7 @@ pub fn btree_pos_to_text(out: &mut Printbuf, fs: &Fs, btree: Btree, level: u32, 
 
 pub fn btree_node_pos_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode) {
     let k = b.key_peek();
-    btree_pos_to_text(out, fs, Btree(b.c.btree_id.get().into()), b.c.level.get().into(), BkeySC::from(&*k))
+    btree_pos_to_text(out, fs, b.c.btree(), b.c.level.get().into(), BkeySC::from(&*k))
 }
 
 #[cold]

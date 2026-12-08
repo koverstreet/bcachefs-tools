@@ -433,7 +433,7 @@ impl BtreeTrans<'_> {
         self.fs().event_trace(events::btree_path_lock, |out| {
             prt!(out, "{} ret {}\nbtree {} level {} lock seq {} node {:p}",
                  self.fn_name(), crate::errcode::display_or(ret.as_ref().err().copied(), "(No error)"),
-                 Btree(b.btree_id.get().into()), b.level.get(), b.lock.six().seq.get(), ptr::from_ref(b));
+                 b.btree(), b.level.get(), b.lock.six().seq.get(), ptr::from_ref(b));
         });
         ret
     }
@@ -563,7 +563,7 @@ impl BtreeTrans<'_> {
      */
     pub(crate) fn node_lock_with_path(&self, paths: &mut Paths<'_>, b: &BtreeBkeyCachedCommon, ty: SixLockType,
                                       hash_val: u64) -> Result<PathIdx, BchError> {
-        let path_idx = self.path_get_unlocked_mut(paths, Btree(b.btree_id.get().into()), b.level(), btree_node_pos(b),
+        let path_idx = self.path_get_unlocked_mut(paths, b.btree(), b.level(), btree_node_pos(b),
                                                   b.cached, crate::ret_ip!());
 
         self.locking_hash_val.set(hash_val);
@@ -1367,9 +1367,13 @@ impl BtreeBkeyCachedCommon {
         Level::new(self.level.get()).expect("a node's level")
     }
 
+    pub fn btree(&self) -> Btree {
+        Btree(self.btree_id.get().into())
+    }
+
     /// @pos, in its btree at its level.
     pub fn at(&self, pos: Bpos) -> Blbpos {
-        Blbpos { btree: Btree(self.btree_id.get().into()), level: self.level.get().into(), pos }
+        Blbpos { btree: self.btree(), level: self.level.get().into(), pos }
     }
 }
 

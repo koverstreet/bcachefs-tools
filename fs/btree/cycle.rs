@@ -15,7 +15,7 @@ use crate::btree::path::{level_into_bits, paths_allocated, BtreePath, Levels, Pa
 use crate::btree::trans::{foreign_bits, transaction_fn_name, TransWaiter, TransWaiterAt};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{levels, Btree, Level};
+use crate::format::{levels, Level};
 use crate::fs::Fs;
 use crate::locking::cycle::{Deadlock, LockGraph, Raced, SixWaiterPlace};
 use crate::locking::MemallocFlags;
@@ -121,7 +121,7 @@ fn bkey_cached_common_to_text(out: &mut Printbuf, b: &BtreeBkeyCachedCommon) {
     };
 
     prt!(out, "\t{:p} {} {} l={}:{}", b, if b.cached { 'c' } else { 'b' },
-         Btree(b.btree_id.get().into()), b.level.get(), btree_node_pos(b));
+         b.btree(), b.level.get(), btree_node_pos(b));
     prt!(out, "\t locks {} held by pid {}", Join(":", c.values()), pid);
 }
 

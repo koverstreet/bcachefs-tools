@@ -395,7 +395,7 @@ impl BtreeTrans<'_> {
         {
             let mut msg = msg.indent(2);
             prt!(&mut *msg, "parent:     ");
-            btree_id_level_to_text(&mut msg, Btree(b.c.btree_id.get().into()), b.c.level.get().into());
+            btree_id_level_to_text(&mut msg, b.c.btree(), b.c.level.get().into());
             prt!(&mut *msg, " {} - {}\n", contents.data().min_key, contents.data().max_key);
 
             prt!(&mut *msg, "parent key:  ");

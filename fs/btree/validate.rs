@@ -12,7 +12,7 @@ use crate::data::extents::ReadFlags;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data::ptrs::{BkeyVRead, IoFailures};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyType, Bpos, Bset, Btree, KEY_FORMAT_CURRENT, MetadataVersion};
+use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyType, Bpos, Bset, KEY_FORMAT_CURRENT, MetadataVersion};
 use crate::fs::{Dev, Fs};
 use crate::init::{error::{id, BkeyValidate}, passes::RecoveryPass};
 use crate::sb::{errors::{FsckFlags, SbErrorId}, members_format::MemberErrorType};
@@ -311,7 +311,7 @@ pub fn validate_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents:
                           "incorrect sequence number (wrong btree node)")?;
         }
 
-        btree_err_on!(v, bn.btree_id() != Btree(b.c.btree_id.get().into()),
+        btree_err_on!(v, bn.btree_id() != b.c.btree(),
                       FsckFlags::empty(),
                       ErrAt::bset(&bn.keys),
                       id::btree_node_bad_btree,
@@ -373,7 +373,7 @@ pub fn validate_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents:
 pub(crate) fn validate_from(b: &BtreeNode, flags: ValidateFlags) -> BkeyValidateContext {
     let mut from = BkeyValidateContext {
         level: b.c.level.get(),
-        btree: Btree(b.c.btree_id.get().into()),
+        btree: b.c.btree(),
         ..Default::default()
     };
     from.bits.set_from(BkeyValidateFrom::btree_node);
@@ -425,7 +425,7 @@ fn bkey_compat(v: &NodeValidate<'_>, ks: &BsetKeys<'_>, k: &mut BkeyP<Unvalidate
     if ks.version < MetadataVersion::CURRENT ||
        ks.big_endian != cfg!(target_endian = "big") ||
        cfg!(CONFIG_BCACHEFS_DEBUG) {
-        compat::bkey_compat(Some(v.fs), Btree(v.b.c.btree_id.get().into()), ks.version, ks.big_endian,
+        compat::bkey_compat(Some(v.fs), v.b.c.btree(), ks.version, ks.big_endian,
                             v.writing(), Some(ks.contents), k)
     }
 }

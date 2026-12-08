@@ -245,7 +245,7 @@ impl NodeRead<'_> {
 
     fn report(&self, ret: Result<(), BchError>, err: &Printbuf) {
         let (fs, b) = (self.fs, &*self.node);
-        let btree = Btree(b.c.btree_id.get().into());
+        let btree = b.c.btree();
 
         let mut msg = fs.log().msg();
         prt!(&mut msg, "btree node read error at btree {}\n", b.pos_to_text(fs));
@@ -668,7 +668,7 @@ fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut No
         };
 
         btree_err_on!(v, b.c.level.get() == 0 &&
-                         Btree(b.c.btree_id.get().into()).flags().contains(BtreeFlags::extents) &&
+                         b.c.btree().flags().contains(BtreeFlags::extents) &&
                          !bn.new_extent_overwrite(),
                       FsckFlags::empty(),
                       ErrAt::NODE,
@@ -931,7 +931,7 @@ pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
     let fs = trans.fs();
     /* for a sync read's wait, after the read has the node */
     let b = unsafe { BackRef::new(&*node) };
-    let btree = Btree(b.c.btree_id.get().into());
+    let btree = b.c.btree();
     let key = BkeySC::from(node.key());
 
     fs.event_inc_trace(events::btree_node_read, |out| prt!(out, "{}", b.pos_to_text(fs)));

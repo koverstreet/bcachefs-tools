@@ -9,7 +9,6 @@ use crate::btree::cache::{btree_ptr_hash_val, cached_node, node_hash_val, BtreeC
 use crate::btree::node::BtreeNode;
 use crate::data_structures::cuckoo::{Cuckoo, Entry};
 use crate::errcode::{BchError, Errcode};
-use crate::format::Btree;
 use crate::fs::Fs;
 use crate::locking::{six::{six_lock_counts, six_lock_wakeup_all, SixLockType}, Guard as _};
 use crate::os::kernel::is_vmalloc_addr;
@@ -46,7 +45,7 @@ impl BtreeNode {
 /* Pinning */
 
 fn node_pinned(lists: &BtreeCacheLists, b: &BtreeNode) -> bool {
-    let pos = Bbpos { btree: Btree(b.c.btree_id.get().into()), pos: b.key_peek().k.p };
+    let pos = Bbpos { btree: b.c.btree(), pos: b.key_peek().k.p };
 
     let mask = lists.pinned_nodes_mask[(b.c.level.get() != 0) as usize];
 
@@ -179,7 +178,7 @@ impl Fs {
                 new = State::FREEABLE;
             } else {
                 lists.nr_vmalloc += is_vmalloc_addr(data) as usize;
-                if let Some(nr) = lists.nr_by_btree.get_mut(Btree(b.c.btree_id.get().into())) {
+                if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree()) {
                     *nr += 1;
                 }
             }
@@ -207,7 +206,7 @@ impl Fs {
             fence(SeqCst);
             six_lock_wakeup_all(b.c.lock.six());
 
-            if let Some(nr) = lists.nr_by_btree.get_mut(Btree(b.c.btree_id.get().into())) {
+            if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree()) {
                 *nr -= 1;
             }
             lists.nr_vmalloc -= is_vmalloc_addr(data) as usize;

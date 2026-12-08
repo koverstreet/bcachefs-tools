@@ -106,7 +106,7 @@ pub(crate) fn key_is_shard_boundary(fs: &Fs, btree: Btree, key: Bpos) -> bool {
 impl BtreeNode {
     pub fn shard(&self, contents: &NodeContents, fs: &Fs) -> Option<usize> {
         let bits = fs.opts().shard_inode_numbers_bits.get() as u32;
-        let field = shard_field(Btree(self.c.btree_id.get().into()), self.key(contents).k.p)?;
+        let field = shard_field(self.c.btree(), self.key(contents).k.p)?;
         (bits != 0).then(|| ((field << 1) >> (64 - bits)) as usize)
     }
 
@@ -125,7 +125,7 @@ impl BtreeNode {
         }
 
         let data = contents.data();
-        let p = shard_pivot_below(fs, Btree(self.c.btree_id.get().into()), data.max_key);
+        let p = shard_pivot_below(fs, self.c.btree(), data.max_key);
         if p > data.min_key { p } else { POS_MIN }
     }
 }

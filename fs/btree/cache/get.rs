@@ -37,7 +37,7 @@ fn btree_bad_header(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
     let data = contents.data();
     let mut msg = fs.log().msg();
     prt!(msg, "cached btree node header doesn't match expected (memory corruption?)\nexpected: ");
-    btree_id_level_to_text(&mut msg, Btree(b.c.btree_id.get().into()), b.c.level.get().into());
+    btree_id_level_to_text(&mut msg, b.c.btree(), b.c.level.get().into());
     prt!(msg, "\nptr: ");
     bkey_val_to_text(&mut msg, Some(fs), BkeySC::from(b.key()));
 
@@ -55,7 +55,7 @@ fn btree_check_header(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
     let data = contents.data();
     let k = BkeySC::from(b.key());
 
-    if Btree(b.c.btree_id.get().into()) != data.btree_id() ||
+    if b.c.btree() != data.btree_id() ||
         b.c.level.get() != data.level() ||
         data.max_key != k.k.p ||
         k.arm::<BtreePtrV2>().is_some_and(|p| data.min_key != p.v().min_key) {
@@ -218,7 +218,7 @@ impl BtreeTrans<'_> {
         let locked = LockedNode::of_hold(b, &held);
         prefetch_aux(locked);
 
-        ebug_assert!(Btree(b.c.btree_id.get().into()) == paths[idx].btree_id());
+        ebug_assert!(b.c.btree() == paths[idx].btree_id());
         ebug_assert!(locked.contents().data().level() == level.get());
         btree_check_header(fs, locked);
 
@@ -300,7 +300,7 @@ impl BtreeTrans<'_> {
         let locked = LockedNode::of_hold(b, &held);
         prefetch_aux(locked);
 
-        ebug_assert!(Btree(b.c.btree_id.get().into()) == paths[idx].btree_id());
+        ebug_assert!(b.c.btree() == paths[idx].btree_id());
         ebug_assert!(locked.contents().data().level() == level.get());
         btree_check_header(self.fs(), locked);
 

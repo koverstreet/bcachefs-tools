@@ -112,7 +112,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             assert!(!b.is_fake(), "updating a fake node's key");
             assert!(paths[iter.path].intent_locked(level), "updating the key of a node not intent locked");
 
-            (level, Btree(b.c.btree_id.get().into()), b.will_make_reachable(), b.key_peek())
+            (level, b.c.btree(), b.will_make_reachable(), b.key_peek())
         };
 
         if new_node {

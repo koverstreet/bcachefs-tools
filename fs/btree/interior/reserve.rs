@@ -28,7 +28,7 @@ use crate::data::ptrs::{BkeyVPtrs, BtreePtrs};
 use crate::data::write::WriteFlags;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyFormat, BkeyType, Bpos, Btree, DataType, Level};
+use crate::format::{BkeyFormat, BkeyType, Bpos, DataType, Level};
 use crate::fs::Fs;
 use crate::init::dev::DevsList;
 use crate::os::kernel::WRITE;
@@ -399,8 +399,7 @@ impl<'t> InteriorUpdate<'t> {
     /// @n, given to a path of its own: the update puts the path.
     pub(crate) fn take_path(&self, paths: &mut Paths<'_>, n: NewNode<'_>) -> TakenNode {
         let pos = n.held().key().k().p;
-        let idx = self.trans().path_get_unlocked_mut(paths, Btree(n.c.btree_id.get().into()),
-                                                     n.c.level(), pos, false, crate::ret_ip!());
+        let idx = self.trans().path_get_unlocked_mut(paths, n.c.btree(), n.c.level(), pos, false, crate::ret_ip!());
         self.owned.borrow_mut().paths.push(idx);
         self.take_node(paths, idx, n)
     }

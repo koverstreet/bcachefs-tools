@@ -12,7 +12,7 @@ use crate::btree::path::{KeyVal, LockedNode, NodePtr, PathIdx, Paths, PathsUpdat
 use crate::btree::traverse::level_init_iter;
 use crate::btree::update::BtreeInsertEntry;
 use crate::errcode::Errcode;
-use crate::format::{levels, Btree, Level};
+use crate::format::{levels, Level};
 use crate::locking::six::SixHold;
 use crate::prt;
 use crate::util::Printbuf;
@@ -77,7 +77,7 @@ impl BtreeTrans<'_> {
                                                        updates: &mut [BtreeInsertEntry],
                                                        b: LockedNode<'_, BtreeNode>) {
         let data = b.contents().data();
-        let btree = Btree(b.c.btree_id.get().into());
+        let btree = b.c.btree();
 
         for e in updates.iter_mut() {
             let pos = e.key().k.p;

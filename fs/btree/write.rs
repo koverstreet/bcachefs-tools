@@ -29,7 +29,7 @@ use crate::data::write_replicas::write_replicas;
 use crate::data_structures::list::Walk;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BtreeNodeFirstEntry, Bset, Btree, BtreeNodeEntry, DataType, Level, MetadataVersion};
+use crate::format::{BtreeNodeFirstEntry, Bset, BtreeNodeEntry, DataType, Level, MetadataVersion};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::locking::{six::{six_lock_counts, six_lock_write_held, SixLockType}, MemallocFlags};
@@ -323,7 +323,7 @@ fn seal_bset<H: BsetHolder + ?Sized>(fs: &Fs, n: &mut H, offset: u32) -> Result<
 fn validate_bset_for_write<H: BsetHolder + ?Sized>(fs: &Fs, b: &BtreeNode, contents: &NodeContents, n: &mut H) -> Result<(), BchError> {
     let mut from = BkeyValidateContext {
         level: b.c.level.get() + 1,
-        btree: Btree(b.c.btree_id.get().into()),
+        btree: b.c.btree(),
         ..Default::default()
     };
     from.bits.set_from(BkeyValidateFrom::btree_node);
