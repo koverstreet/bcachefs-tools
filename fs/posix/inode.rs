@@ -524,7 +524,7 @@ fn peek_slot<'t>(t: &TransAttempt<'_, 't>, iter: &mut BtreeIter<'t>)
 /// Peek inode @inum as seen in @snapshot, through @iter: ENOENT_inode if it
 /// isn't there. With @warn - C passes its __func__ - an error is logged,
 /// naming it.
-fn __peek_snapshot<'a>(
+fn peek_snapshot<'a>(
     t:        &TransAttempt<'a, '_>,
     iter:     &mut BtreeIter<'a>,
     inum:     SubvolInum,
@@ -543,7 +543,7 @@ fn __peek_snapshot<'a>(
     }
 }
 
-/// As __peek_snapshot(), in @inum's subvolume's snapshot.
+/// As peek_snapshot(), in @inum's subvolume's snapshot.
 pub(crate) fn __peek<'a>(
     t:     &TransAttempt<'a, '_>,
     iter:  &mut BtreeIter<'a>,
@@ -556,7 +556,7 @@ pub(crate) fn __peek<'a>(
         Some(_) => subvolume::get_snapshot(t, inum.subvol)?,
         None    => subvolume::get_snapshot_nowarn(t, inum.subvol)?,
     };
-    __peek_snapshot(t, iter, inum, snapshot, flags, warn)
+    peek_snapshot(t, iter, inum, snapshot, flags, warn)
 }
 
 /// Peek inode @inum through @iter - for updating it through @iter.
@@ -568,17 +568,6 @@ pub fn peek<'a>(
     flags: BtreeIterFlags,
 ) -> Result<InodeUnpacked, BchError> {
     __peek(t, iter, inum, flags, None)
-}
-
-/// As peek(), as seen in @snapshot, without the warning.
-pub fn peek_snapshot<'a>(
-    t:        &TransAttempt<'a, '_>,
-    iter:     &mut BtreeIter<'a>,
-    inum:     SubvolInum,
-    snapshot: u32,
-    flags:    BtreeIterFlags,
-) -> Result<InodeUnpacked, BchError> {
-    __peek_snapshot(t, iter, inum, snapshot, flags, None)
 }
 
 /// peek(), into @out: an inode its caller has room for, as namei's do.
@@ -595,7 +584,7 @@ pub fn peek_into<'a>(
     Ok(())
 }
 
-/// peek_snapshot(), into @out.
+/// peek_into(), as seen in @snapshot, without the warning.
 pub fn peek_snapshot_into<'a>(
     t:        &TransAttempt<'a, '_>,
     iter:     &mut BtreeIter<'a>,
@@ -604,7 +593,7 @@ pub fn peek_snapshot_into<'a>(
     flags:    BtreeIterFlags,
     out:      &mut InodeUnpacked,
 ) -> Result<(), BchError> {
-    let found = peek_snapshot(t, iter, inum, snapshot, flags);
+    let found = peek_snapshot(t, iter, inum, snapshot, flags, None);
     found.as_ref()?; // not found?, which copies it: rust-lang/rust#42047
     *out = found.unwrap();
     Ok(())
@@ -632,7 +621,7 @@ pub fn find_by_inum_in_snapshot(
     warn:     Option<&CStr>,
 ) -> Result<InodeUnpacked, BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
-    __peek_snapshot(t, &mut iter, inum, snapshot, BtreeIterFlags::empty(), warn)
+    peek_snapshot(t, &mut iter, inum, snapshot, BtreeIterFlags::empty(), warn)
 }
 
 /// The inode @inum, in a transaction. An error is logged, naming @warn - pass
