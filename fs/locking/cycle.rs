@@ -26,7 +26,7 @@ pub trait SixWaiterPlace<'a>: Sized {
     type LockAt: SixPlace + 'a;
     type Held: Iterator<Item = Result<(&'a Placed<Locked<SixLock>, Self::LockAt>, SixLockType), Raced>>;
 
-    fn held(w: &'a Placed<SixLockWaiter, Self>) -> Self::Held;
+    fn held(w: &'a Placed<SixLockWaiter, Self>, rcu: &'a ReadGuard) -> Self::Held;
 }
 
 pub(crate) type Waiter<W> = Placed<SixLockWaiter, W>;
@@ -127,12 +127,12 @@ where
         out.newline();
     }
 
-    fn down(&mut self, w: &'a Waiter<W>) {
+    fn down(&mut self, w: &'a Waiter<W>, rcu: &'a ReadGuard) {
         let depth = self.frames.len();
         self.frames.push(Frame {
             w,
             node_want:    w.lock.load(Relaxed),
-            held:         SixWaiterPlace::held(w),
+            held:         SixWaiterPlace::held(w, rcu),
             waitlist_idx: 0,
             node_have:    ptr::null(),
         });
@@ -236,7 +236,7 @@ where
         Err(Deadlock::RecursionLimit(w))
     }
 
-    fn descend(&mut self, w: &'a Waiter<W>) -> Option<Stop<'a, W>> {
+    fn descend(&mut self, w: &'a Waiter<W>, rcu: &'a ReadGuard) -> Option<Stop<'a, W>> {
         if let Some(i) = self.frames.iter().position(|f| ptr::eq(f.w, w)) {
             return (!self.remove_non_waiters(i)).then_some(Stop::Cycle(i));
         }
@@ -245,7 +245,7 @@ where
             return Some(Stop::Limit(w));
         }
 
-        self.down(w);
+        self.down(w, rcu);
         None
     }
 
@@ -311,12 +311,12 @@ where
         Ok(Step::Up)
     }
 
-    fn start(&mut self, own: &'a Waiter<W>) -> Result<(), Deadlock<'a, W>> {
+    fn start(&mut self, own: &'a Waiter<W>, rcu: &'a ReadGuard) -> Result<(), Deadlock<'a, W>> {
         if own.must_abort.load(Relaxed) && !own.may_not_fail.get() {
             return Err(Deadlock::WouldDeadlock);
         }
 
-        self.down(own);
+        self.down(own, rcu);
         Ok(())
     }
 
@@ -334,7 +334,7 @@ where
                 let next = self.waitlists[top][self.frames[top].waitlist_idx];
                 self.frames[top].waitlist_idx += 1;
 
-                if let Some(stop) = self.descend(next) {
+                if let Some(stop) = self.descend(next, rcu) {
                     return Ok(Some(stop));
                 }
                 continue;
@@ -357,7 +357,7 @@ where
     /// From @own, about to sleep on a lock: Ok - a cycle broken by aborting
     /// another waiter in it is Ok too - or what stopped the walk.
     pub(crate) fn walk(&mut self, own: &'a Waiter<W>, rcu: &'a ReadGuard) -> Result<(), Deadlock<'a, W>> {
-        self.start(own)?;
+        self.start(own, rcu)?;
 
         while let Some(stop) = self.next_stop(rcu, None)? {
             match stop {
@@ -374,7 +374,7 @@ where
     pub(crate) fn check(&mut self, own: &'a Waiter<W>, rcu: &'a ReadGuard, out: &mut Printbuf)
         -> Result<bool, Deadlock<'a, W>>
     {
-        self.start(own)?;
+        self.start(own, rcu)?;
         Ok(matches!(self.next_stop(rcu, Some(out))?, Some(Stop::Cycle(_))))
     }
 }

@@ -5,13 +5,12 @@
 //! detection" in locking.rs.
 
 use core::ffi::{c_uint, c_void};
-use core::marker::PhantomData;
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, Ordering::{Acquire, Release, SeqCst}};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType, NodeLockAt, NodeSixLock};
 use crate::btree::node::BtreeNode;
-use crate::btree::path::{level_into_bits, paths_allocated, BtreePath, Levels, PathNode};
+use crate::btree::path::{level_into_bits, BtreePath, PathNode, PeekPaths};
 use crate::btree::trans::{foreign_bits, transaction_fn_name, TransWaiter, TransWaiterAt};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -45,8 +44,9 @@ impl<'a> Trans<'a> {
         unsafe { &(*self.0).locking_wait }
     }
 
-    fn paths(self) -> *mut BtreePath {
-        unsafe { (*(&raw const (*self.0).paths).cast::<AtomicPtr<BtreePath>>()).load(Acquire) }
+    fn peek_paths(self, rcu: &ReadGuard) -> Option<PeekPaths<'_>> {
+        let paths = unsafe { (*(&raw const (*self.0).paths).cast::<AtomicPtr<BtreePath>>()).load(Acquire) };
+        (!paths.is_null()).then(|| unsafe { PeekPaths::of(paths, rcu) })
     }
 
     fn fn_name(self) -> &'static str {
@@ -57,49 +57,40 @@ impl<'a> Trans<'a> {
 /// The node locks a transaction holds, path by path and leaf up: another
 /// thread's path table, read under RCU.
 pub struct HeldLocks<'a> {
-    paths:    *mut BtreePath,
+    paths:    Option<PeekPaths<'a>>,
     path_idx: usize,
     level:    Option<Level>,
-    _rcu:     PhantomData<&'a ReadGuard>,
 }
 
 impl<'a> Iterator for HeldLocks<'a> {
     type Item = Result<(&'a NodeSixLock, SixLockType), Raced>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.paths.is_null() {
-            return None;
-        }
+        let paths = self.paths?;
+        let mut from = self.path_idx;
 
-        unsafe {
-            let (allocated, nr_paths) = paths_allocated(self.paths);
-            let mut from = self.path_idx;
+        while let Some((path_idx, path)) = paths.next(from) {
+            from = path_idx + 1;
 
-            while let Some(path_idx) = allocated.next(from, nr_paths) {
-                from = path_idx + 1;
+            let locked = path.nodes_locked.get();
+            if locked == 0 {
+                continue;
+            }
 
-                let path = self.paths.add(path_idx);
-                let locked = (&raw const (*path).nodes_locked).read_volatile();
-                if locked == 0 {
-                    continue;
-                }
+            if path_idx != self.path_idx {
+                self.path_idx = path_idx;
+                self.level    = Some(Level::LEAF);
+            }
 
-                if path_idx != self.path_idx {
-                    self.path_idx = path_idx;
-                    self.level    = Some(Level::LEAF);
-                }
+            while let Some(level) = self.level {
+                self.level = level.parent();
 
-                while let Some(level) = self.level {
-                    self.level = level.parent();
-
-                    let held = BtreeNodeLockedType::of(locked, level);
-                    if held != BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
-                        let b = (&raw const (*Levels::slot(&raw const (*path).l, level)).b).read_volatile();
-                        return Some(match b.get() {
-                            Ok(Some(b)) => Ok((&b.as_ref().lock, held.six())),
-                            _           => Err(Raced),
-                        });
-                    }
+                let held = BtreeNodeLockedType::of(locked, level);
+                if held != BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
+                    return Some(match paths.node(&path.l[level]) {
+                        Ok(Some(b)) => Ok((&b.lock, held.six())),
+                        _           => Err(Raced),
+                    });
                 }
             }
         }
@@ -156,34 +147,33 @@ impl Trans<'_> {
         }
 
         /* trans->paths is rcu protected vs. freeing */
-        let _rcu = rcu::read_lock();
+        let rcu = rcu::read_lock();
         let _noreclaim = MemallocFlags::noreclaim();
 
-        let paths = self.paths();
-        if paths.is_null() {
+        let Some(paths) = self.peek_paths(&rcu) else {
             return;
-        }
+        };
 
-        let (allocated, nr) = unsafe { paths_allocated(paths) };
         let mut idx = 1;
-        while let Some(i) = allocated.next(idx, nr) {
+        while let Some((i, path)) = paths.next(idx) {
             idx = i + 1;
 
-            let path = unsafe { ptr::read_volatile(paths.add(i)) };
-            if path.nodes_locked == 0 {
+            let locked = path.nodes_locked.get();
+            if locked == 0 {
                 continue;
             }
 
-            prt!(out, "  path {} {} {} l={}:{}\n", i, if path.cached() { 'c' } else { 'b' },
-                 path.btree_id(), level_into_bits(path.level()), path.pos);
+            let bits = path.bits.get();
+            prt!(out, "  path {} {} {} l={}:{}\n", i, if bits.cached() { 'c' } else { 'b' },
+                 bits.btree_id(), level_into_bits(bits.level()), path.pos.get());
 
             for l in levels() {
-                let lock_type = BtreeNodeLockedType::of(path.nodes_locked, l);
+                let lock_type = BtreeNodeLockedType::of(locked, l);
 
                 if lock_type != BtreeNodeLockedType::BTREE_NODE_UNLOCKED {
-                    if let Ok(Some(b)) = path.l[l].b.get() {
+                    if let Ok(Some(b)) = paths.node(&path.l[l]) {
                         prt!(out, "    {} l={} ", lock_type_char(lock_type.six()), l);
-                        bkey_cached_common_to_text(out, unsafe { b.as_ref() });
+                        bkey_cached_common_to_text(out, b);
                         prt!(out, "\n");
                     }
                 }
@@ -204,8 +194,8 @@ impl<'a> SixWaiterPlace<'a> for TransWaiterAt<'a> {
     type LockAt = NodeLockAt;
     type Held = HeldLocks<'a>;
 
-    fn held(w: &'a TransWaiter<'a>) -> HeldLocks<'a> {
-        HeldLocks { paths: Trans::of(w).paths(), path_idx: 0, level: Some(Level::LEAF), _rcu: PhantomData }
+    fn held(w: &'a TransWaiter<'a>, rcu: &'a ReadGuard) -> HeldLocks<'a> {
+        HeldLocks { paths: Trans::of(w).peek_paths(rcu), path_idx: 0, level: Some(Level::LEAF) }
     }
 }
 

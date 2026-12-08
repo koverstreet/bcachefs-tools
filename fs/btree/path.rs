@@ -25,16 +25,16 @@ use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
 use crate::format::{levels, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level, Val};
 use crate::fs::Fs;
 use crate::locking::six::{six_trylock_ip, SixHold, SixLock, SixLockType};
-use crate::locking::{Alone, Guard, Locked, LockedBy};
+use crate::locking::{Alone, Guard, Locked, LockedBy, Publish};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
 use crate::os::kernel::local_clock;
 use crate::prt;
 use crate::types::bits_to_longs;
 use crate::util::alloc::{kfree_rcu_mightsleep, kvzalloc_nofail};
 use crate::util::backtrace::prt_symbol;
-use crate::util::rcu::rcu_assign_pointer;
+use crate::util::rcu::{rcu_assign_pointer, ReadGuard};
 use crate::util::Printbuf;
-use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable};
+use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, NoUninit, Publish};
 
 /* Number of btree paths we preallocate, usually enough */
 pub const BTREE_ITER_INITIAL: u32 = 64;
@@ -80,9 +80,10 @@ impl KeyVal {
 /// saying why there's no node, or the node - only had by decoding it. An
 /// enum can't be one pointer, as Rust's only pointer niche is NULL.
 #[repr(transparent)]
-#[derive(::pin_init::Zeroable)]
+#[derive(::pin_init::Zeroable, NoUninit)]
 pub struct NodePtr<T>(*mut T);
 copy!([T] NodePtr<T>);
+crate::volatile_word!(impl<T> NodePtr<T>);
 
 impl<T> PartialEq for NodePtr<T> {
     fn eq(&self, other: &Self) -> bool {
@@ -126,14 +127,14 @@ impl<T> NodePtr<T> {
 }
 
 #[repr(C)]
-#[derive(MaybeZeroable)]
+#[derive(MaybeZeroable, Publish)]
 pub struct BtreePathLevel<T: PathNode = BtreeBkeyCachedCommon> {
     /* a cached path's is a struct bkey_cached's */
     pub b: NodePtr<T>,
-    pub iter: KeyIter,
-    pub lock_seq: u32,
+    #[unpublished] pub iter: KeyIter,
+    #[unpublished] pub lock_seq: u32,
     #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
-    pub lock_taken_time: u64,
+    #[unpublished] pub lock_taken_time: u64,
 }
 copy!([T: PathNode] BtreePathLevel<T>);
 
@@ -160,13 +161,13 @@ impl<T> IndexMut<Level> for Levels<T> {
     }
 }
 
-impl<T> Levels<T> {
-    /// The level's, of levels had only by pointer - another thread's path - so
-    /// with no reference made to them.
-    pub fn slot(levels: *const Self, level: Level) -> *const T {
-        levels.cast::<T>().wrapping_add(level.into())
-    }
+// a transparent [T; N], published as it is
+unsafe impl<T: Publish> Publish for Levels<T> {
+    type Peek = Levels<T::Peek>;
+    type Mut = Levels<T::Mut>;
+}
 
+impl<T> Levels<T> {
     pub fn iter(&self) -> core::slice::Iter<'_, T> {
         self.levels.iter()
     }
@@ -226,11 +227,11 @@ pub struct BtreePathBits {
 /// BtreePath<bkey_cached>, or - the default - any path, its levels seen as
 /// their common parts. All are C's struct btree_path.
 #[repr(C)]
-#[derive(MaybeZeroable, BitfieldMembers)]
+#[derive(MaybeZeroable, BitfieldMembers, Publish)]
 pub struct BtreePath<T: PathNode = BtreeBkeyCachedCommon> {
-    pub sorted_idx: PathIdx,
-    pub ref_: u8,
-    pub intent_ref: u8,
+    #[unpublished] pub sorted_idx: PathIdx,
+    #[unpublished] pub ref_: u8,
+    #[unpublished] pub intent_ref: u8,
 
     /* btree_iter_copy starts here: */
     pub pos: Bpos,
@@ -243,7 +244,7 @@ pub struct BtreePath<T: PathNode = BtreeBkeyCachedCommon> {
     /* C's TRACK_PATH_ALLOCATED, which btree/types_inline.h defines from
      * these: rustc sees only the configuration */
     #[cfg(any(CONFIG_BCACHEFS_LOCK_TIME_STATS, CONFIG_BCACHEFS_DEBUG))]
-    pub ip_allocated: usize,
+    #[unpublished] pub ip_allocated: usize,
 }
 
 /// A path as it was, for a trace: a copy that can't be had as a path, so
@@ -503,15 +504,38 @@ pub(crate) fn table_arrays(paths: *mut BtreePath, nr: usize)
     (start.cast(), start.wrapping_add(l.sorted).cast(), start.wrapping_add(l.updates).cast())
 }
 
-/// trans_paths_allocated() and trans_paths_nr(), of a path table another
-/// thread may be using: the bitmap, then nr_paths, sit before the paths.
-///
-/// # Safety
-/// @paths is a path table that stays live for 'a: the RCU read lock is held.
-pub(crate) unsafe fn paths_allocated<'a>(paths: *mut BtreePath) -> (&'a AtomicBitmap, usize) {
-    let nr = unsafe { (*table_header(paths)).nr_paths };
-    let words = table_arrays(paths, nr).0.cast::<AtomicUsize>();
-    (AtomicBitmap::from_words(unsafe { core::slice::from_raw_parts(words, bits_to_longs(nr)) }), nr)
+/// A path table another thread may be using, as it's peeked at: its paths and
+/// their allocated bitmap - which, then nr_paths, sit before them.
+#[derive(Clone, Copy)]
+pub(crate) struct PeekPaths<'a> {
+    allocated: &'a AtomicBitmap,
+    paths:     &'a [BtreePathPeek],
+}
+
+impl<'a> PeekPaths<'a> {
+    /// # Safety
+    /// @paths is a path table, live till a grace period after it's retired.
+    pub(crate) unsafe fn of(paths: *mut BtreePath, _rcu: &'a ReadGuard) -> Self {
+        unsafe {
+            let nr = (*table_header(paths)).nr_paths;
+            let words = table_arrays(paths, nr).0.cast::<AtomicUsize>();
+            Self {
+                allocated: AtomicBitmap::from_words(core::slice::from_raw_parts(words, bits_to_longs(nr))),
+                paths:     core::slice::from_raw_parts(paths.cast::<BtreePathPeek>(), nr),
+            }
+        }
+    }
+
+    /// The first allocated path from @from on, and its index.
+    pub(crate) fn next(self, from: usize) -> Option<(usize, &'a BtreePathPeek)> {
+        self.allocated.next(from, self.paths.len()).map(|i| (i, &self.paths[i]))
+    }
+
+    /// The node at @l, a level of one of these paths: freed only after a
+    /// grace period, as the table is.
+    pub(crate) fn node(self, l: &'a BtreePathLevelPeek) -> Result<Option<&'a BtreeBkeyCachedCommon>, BchError> {
+        l.b.get().get().map(|b| b.map(|b| unsafe { b.as_ref() }))
+    }
 }
 
 impl BtreeTrans<'_> {

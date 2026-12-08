@@ -133,6 +133,9 @@ pub struct Bpos {
     pub snapshot: u32,
 }
 
+// Torn, a mix of two positions: read racily only to be shown
+impl crate::util::projections::TearSafe for Bpos {}
+
 /* Empty placeholder struct, for container_of() */
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain, TypeInfo)]
