@@ -164,19 +164,7 @@ impl<'t> BtreeTrans<'t> {
     {
         let flags = flags.into();
         self.lockrestart_do(|t| {
-            // If @f fails, the commit - which resets the updates whether it
-            // succeeds or fails - never runs. An error that isn't a restart
-            // abandons the attempt: drop what @f queued, as the commit would
-            // have, so the next begin doesn't take them for updates someone
-            // forgot to commit. A restart's are dropped by the restart. As C's
-            // __commit_do().
-            if let Err(e) = f(t) {
-                if !e.is_restart() {
-                    let trans = t.trans();
-                    trans.reset_updates(&mut trans.paths());
-                }
-                return Err(e);
-            }
+            f(t)?;
             t.commit(disk_res, flags)
         })
     }

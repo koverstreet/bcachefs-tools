@@ -195,7 +195,10 @@ impl<'t> BtreeTrans<'t> {
 
             match f(&t) {
                 Err(e) if e.is_restart() => continue,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.attempt_failed(&mut self.paths());
+                    return Err(e);
+                }
                 Ok(v) => {
                     t.verify_not_restarted();
                     return Ok(v);
@@ -217,13 +220,24 @@ impl<'t> BtreeTrans<'t> {
 
             match f(&t, paths) {
                 Err(e) if e.is_restart() => continue,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.attempt_failed(paths);
+                    return Err(e);
+                }
                 Ok(v) => {
                     t.verify_not_restarted();
                     return Ok(v);
                 }
             }
         }
+    }
+
+    /// An attempt that returned an error, not a restart: what it queued was
+    /// never committed, and its caller is told the work didn't happen. Its
+    /// updates go now - the next begin warns of any left, as an attempt that
+    /// succeeded without committing them.
+    fn attempt_failed(&self, paths: &mut Paths<'_>) {
+        self.reset_updates(paths);
     }
 }
 
