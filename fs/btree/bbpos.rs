@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::cmp::Ordering;
 #[cfg(feature = "std")]
 use core::str::FromStr;
 use crate::btree::bkey::{POS_MIN, SPOS_MAX};
@@ -13,7 +12,7 @@ use crate::util::{Printbuf, ToText};
 use cstruct_macros::{MaybeZeroable, Plain};
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, MaybeZeroable, Plain)]
 pub struct Bbpos {
     pub btree: Btree,
     pub pos: Bpos,
@@ -29,27 +28,6 @@ pub struct Blbpos {
     pub btree: Btree,
     pub level: u32,
     pub pos:   Bpos,
-}
-
-impl PartialEq for Bbpos {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for Bbpos {}
-
-impl PartialOrd for Bbpos {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Bbpos {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.btree.0.cmp(&{ other.btree.0 })
-            .then(self.pos.cmp(&other.pos))
-    }
 }
 
 impl Bbpos {
