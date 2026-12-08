@@ -3,7 +3,7 @@
 use core::mem::offset_of;
 use core::ops::Range;
 use core::pin::Pin;
-use core::sync::atomic::{fence, AtomicI64, Ordering::{Relaxed, Release, SeqCst}};
+use core::sync::atomic::{AtomicI64, Ordering::{Relaxed, Release, SeqCst}};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_validate, BkeyS, BkeySC, BkeyValidateContext, BkeyValidateFrom,
     ValidateFlags};
@@ -149,7 +149,6 @@ fn write_done(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
     } else {
         fs.btree.cache.nr_in_flight.fetch_sub(1, Relaxed);
         fs.btree_node_write_done_clean(&b);
-        fence(SeqCst);
         b.flags.wake();
     }
 }
@@ -221,7 +220,6 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
     bc.nr_in_flight_wait.wake();
 
     b.flags.set_write_in_flight_inner(false, Release);
-    fence(SeqCst);
     b.flags.wake();
 
     let failed = errs.failures(fs);
