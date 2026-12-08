@@ -53,10 +53,7 @@ fn runs_validate<S: SbState>(sb: &Sb<S>, mut runs: Vec<Range<u64>>, err: &mut Pr
 impl SbFieldOps for SbFieldJournal<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldJournal<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        let mut runs = Vec::with_capacity(f.buckets.len())?;
-        for b in &f.buckets {
-            runs.push(b.get()..b.get().saturating_add(1))?;
-        }
+        let runs = Vec::try_from_iter(f.buckets.iter().map(|b| b.get()..b.get().saturating_add(1)))?;
         runs_validate(sb, runs, err)
     }
 

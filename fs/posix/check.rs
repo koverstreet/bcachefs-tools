@@ -93,11 +93,7 @@ impl SnapshotsSeen {
 
     /// A copy, to keep the list as it was at this key while the walk goes on.
     pub fn try_clone(&self) -> Result<Self, BchError> {
-        let mut ids = Vec::with_capacity(self.ids.len())?;
-        for &i in self.ids.iter() {
-            ids.push(i)?;
-        }
-        Ok(SnapshotsSeen { pos: self.pos, ids })
+        Ok(SnapshotsSeen { pos: self.pos, ids: Vec::try_from_iter(self.ids.iter().copied())? })
     }
 
     /// For a key a repair created at this position: kept sorted.

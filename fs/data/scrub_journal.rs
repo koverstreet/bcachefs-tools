@@ -245,20 +245,13 @@ fn flush_window(fs: &Fs, jk: &JournalKeys) -> Result<Vec<u64>, BchError> {
     let newest_time = flushes_of().map(|i| i.datetime()).max().unwrap_or(0);
     let max_rewind_secs = u64::from(fs.opts().scrub_journal_max_rewind_secs.get());
 
-    let mut flushes = Vec::new();
-    for i in flushes_of() {
-        /*
-         * Entries with no datetime entry (t == 0) are always included:
-         * we can't tell how old they are, and excluding them would
-         * silently shrink the scrub window.
-         */
-        let t = i.datetime();
-        if t != 0 && newest_time != 0 && t + max_rewind_secs < newest_time {
-            continue;
-        }
-        flushes.push(i.jset().seq.get())?;
-    }
-    Ok(flushes)
+    /*
+     * Entries with no datetime entry (t == 0) are always included:
+     * we can't tell how old they are, and excluding them would
+     * silently shrink the scrub window.
+     */
+    let in_window = |t: u64| t == 0 || newest_time == 0 || t + max_rewind_secs >= newest_time;
+    Ok(Vec::try_from_iter(flushes_of().filter(|i| in_window(i.datetime())).map(|i| i.jset().seq.get()))?)
 }
 
 /// What the journal entries in seq range (@start, @end] point to, read back:

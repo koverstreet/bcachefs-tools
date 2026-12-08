@@ -992,10 +992,7 @@ impl<'a> DevReader<'a> {
 /// merged into its ring.
 fn read_devices(fs: &Fs, read: &ReadLock<'_>, devs: Vec<DevIoRef<DevReadRefKind>>,
                 full_read: bool) -> Result<(), BchError> {
-    let mut found: Vec<Option<Found>> = Vec::with_capacity(devs.len())?;
-    for _ in devs.iter() {
-        found.push(None)?;
-    }
+    let mut found: Vec<Option<Found>> = Vec::try_from_iter(devs.iter().map(|_| None))?;
 
     let ret = par::scope(Backend::Workqueue(Queue::system_dfl()), fs.tasks(), |s| {
         for (io, found) in devs.iter().zip(found.iter_mut()) {

@@ -2258,16 +2258,12 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
     // Note: we do writes to RO devices here, and we might want to change that
     // in the future. For now, we expect to be able to call write_super() when
     // we're not yet RW.
-    let mut cas = Vec::new();
-    for ca in fs.online_members() {
-        if devs.is_some_and(|d| !d.test(ca.dev_idx.into())) {
-            continue;
-        }
-        if cas.push(ca).is_err() {
+    let cas: Vec<_> = Vec::try_from_iter(fs.online_members()
+            .filter(|ca| devs.is_none_or(|d| d.test(ca.dev_idx.into()))))
+        .map_err(|_| {
             fs_fatal_error!(fs, "error allocating online devices");
-            return fs.throw(Errcode::ENOMEM_write_super_devs);
-        }
-    }
+            fs.err(Errcode::ENOMEM_write_super_devs)
+        })?;
 
     write_prepare(fs, sb, &cas)?;
 

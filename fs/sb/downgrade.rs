@@ -356,10 +356,9 @@ fn downgrade_entries(major: u32, version_incompat: MetadataVersion, have_stripes
     for src in DOWNGRADE.iter().filter(|s| s.version.major() == major && s.version >= version_incompat) {
         let stripes = DOWNGRADE_STRIPES.iter().find(|s| have_stripes && s.version == src.version);
         let passes = passes::passes_to_stable(src.passes | stripes.map_or(0, |s| s.passes));
-        let mut errors = Vec::new();
-        for e in src.errors.iter().chain(stripes.into_iter().flat_map(|s| s.errors)) {
-            errors.push(le::U16::new(e.0 as u16))?;
-        }
+        let errors: Vec<_> = Vec::try_from_iter(src.errors.iter()
+            .chain(stripes.into_iter().flat_map(|s| s.errors))
+            .map(|e| le::U16::new(e.0 as u16)))?;
         if passes == 0 && errors.is_empty() {
             continue;
         }

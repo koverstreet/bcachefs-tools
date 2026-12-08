@@ -163,9 +163,7 @@ pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
 
     let mut devs = ArrayVec::<u8, { BKEY_PTRS_MAX as usize }>::new();
     let (data_type, nr_required) = if let Some(s) = k.arm::<Stripe>() {
-        for ptr in s.v().block_ptrs() {
-            devs.push(ptr.dev());
-        }
+        devs.extend(s.v().block_ptrs().iter().map(|p| p.dev()));
         (D::parity, s.v().nr_data() as u8)
     } else if let Some(kp) = k.arm::<Ptrs>() {
         let mut nr_required = 1;

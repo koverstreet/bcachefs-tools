@@ -668,10 +668,9 @@ fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
 /// movers. A device's that can't start is reported, and the rest go on:
 /// do_reconcile_phys().
 fn reconcile_phys(fs: &Fs, phase: &'static Phase) -> Result<(), BchError> {
-    let mut devs = Vec::new();
-    for ca in fs.members().filter(|ca| ca.mi.get().rotational && ca.is_online()) {
-        devs.push(u32::from(ca.dev_idx))?;
-    }
+    let devs: Vec<u32> = Vec::try_from_iter(fs.members()
+        .filter(|ca| ca.mi.get().rotational && ca.is_online())
+        .map(|ca| u32::from(ca.dev_idx)))?;
     let name = fs.name().to_str().unwrap_or("?");
 
     par::scope_freezable(Backend::Kthreads, fs.tasks(), |sc| {

@@ -1244,9 +1244,7 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
     let mut dying = Vec::new();
     dying.push(InteriorDelete::default())?;
     dying.extend_from_slice(&coll.nodes.delete_interior)?;
-    for &id in coll.nodes.delete_leaves.iter() {
-        dying.push(InteriorDelete { id, live_child: 0 })?;
-    }
+    dying.extend(coll.nodes.delete_leaves.iter().map(|&id| InteriorDelete { id, live_child: 0 }))?;
     Eytzinger1::sort_by(&mut dying, |l, r| l.id.cmp(&r.id));
 
     // The walk's btree locks go first: see nodes

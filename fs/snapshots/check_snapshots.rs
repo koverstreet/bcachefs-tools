@@ -1419,12 +1419,8 @@ fn reconstruct_node(t: &TransAttempt<'_, '_>, id: u32, tree: &[u32]) -> Result<(
 fn reconstruct_snapshots(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
 
-    let mut btrees: Vec<Btree> = Vec::new();
-    for &btree in crate::BTREE_IDS_KNOWN {
-        if crate::BTREE_HAS_SNAPSHOTS_MASK & (1 << btree.0) != 0 {
-            btrees.push(btree)?;
-        }
-    }
+    let btrees: Vec<Btree> = Vec::try_from_iter(crate::BTREE_IDS_KNOWN.iter().copied()
+        .filter(|b| crate::BTREE_HAS_SNAPSHOTS_MASK & (1 << b.0) != 0))?;
     let progress = Progress::recovery(fs, c"reconstruct_snapshots", &btrees, &[]);
 
     let mut r = TreeReconstruct {
