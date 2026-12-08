@@ -39,7 +39,7 @@ use crate::util::projections::VolatilePeek;
 use crate::util::{parse_human_u64, HumanReadable, Printbuf};
 use crate::os::sysfs::parse_int;
 use core::ffi::CStr;
-use crate::posix::inode_format::InodeOptId_arms;
+use crate::posix::inode_format::{InodeOptId, InodeOptId_arms};
 use crate::format::{CompressionOpt, CsumOpt, ErrorAction, StrHashOpt, VersionUpgradeOpt,
     WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt, SbFieldExtWhole,
     SbFieldExtFlags0, DegradedAction, ScrubJournalOpt, DataType};
@@ -660,33 +660,31 @@ macro_rules! __bch_inode_opts_0 {
 }
 macro_rules! __bch_inode_opts_1 {
     ([$($acc:tt)*] $(($_name:tt $(, $($__rest:tt)*)?)),* $(,)?) => { ::paste::paste! {
-        const _: () = {
-            #[allow(non_camel_case_types)]
-            enum Bit { $($_name,)* }
+        impl InodeOpts {
+            $(
+                pub fn [<$_name _from_inode>](&self) -> bool {
+                    self.from_inode & (1 << InodeOptId::$_name.0) != 0
+                }
 
-            impl InodeOpts {
-                $(
-                    pub fn [<$_name _from_inode>](&self) -> bool {
-                        crate::types::c_bit(&self.__bch_inode_opts_bits, Bit::$_name as usize)
-                    }
-
-                    pub fn [<set_ $_name _from_inode>](&mut self, v: bool) {
-                        crate::types::set_c_bit(&mut self.__bch_inode_opts_bits, Bit::$_name as usize, v)
-                    }
-                )*
-            }
-        };
+                pub fn [<set_ $_name _from_inode>](&mut self, v: bool) {
+                    let bit = 1 << InodeOptId::$_name.0;
+                    if v { self.from_inode |= bit } else { self.from_inode &= !bit }
+                }
+            )*
+        }
 
         #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
         pub struct InodeOpts {
             $($acc)*
-            pub __bch_inode_opts_bits: [u8; ([$(stringify!($_name)),*].len() * 1).div_ceil(8)],
+            /* by InodeOptId: the options that are the inode's, not the filesystem's */
+            from_inode: u32,
 
             pub change_cookie: u32,
         }
     } };
 }
-InodeOptId_arms!(__bch_inode_opts_0 [pub __bch_inode_opts_align: [u64; 0],]);
+InodeOptId_arms!(__bch_inode_opts_0 []);
+const _: () = assert!(InodeOptId::NR <= u32::BITS);
 
 pub const NR: usize = OptId::NR as usize;
 

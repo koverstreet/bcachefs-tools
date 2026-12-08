@@ -237,27 +237,6 @@ impl Align8U64 {
     pub const fn to_u64(self) -> u64 { self.0 }
 }
 
-/// Bit @i of a run of one-bit C bitfields, an x-macro list's - stored as bytes,
-/// @b, from the run's start. C allocates bitfields from the low bit of each
-/// unit on a little-endian target, from the high bit on a big-endian one; a
-/// unit is stored low byte or high byte first to match, so either way bit i is
-/// in byte i / 8, whatever the unit's size.
-const fn c_bit_mask(i: usize) -> u8 {
-    if cfg!(target_endian = "little") { 1 << (i % 8) } else { 0x80 >> (i % 8) }
-}
-
-pub fn c_bit(b: &[u8], i: usize) -> bool {
-    b[i / 8] & c_bit_mask(i) != 0
-}
-
-pub const fn set_c_bit(b: &mut [u8], i: usize, v: bool) {
-    if v {
-        b[i / 8] |= c_bit_mask(i);
-    } else {
-        b[i / 8] &= !c_bit_mask(i);
-    }
-}
-
 /// BITS_TO_LONGS(): the unsigned longs a bitmap of @nr bits takes, for an
 /// array dimension - C's `unsigned long d[BITS_TO_LONGS(nr)]`.
 pub const fn bits_to_longs(nr: usize) -> usize {
