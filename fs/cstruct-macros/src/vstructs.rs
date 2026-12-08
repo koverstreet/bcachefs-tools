@@ -188,8 +188,18 @@ pub(crate) fn derive_no_uninit(input: TokenStream) -> Result<TokenStream, String
     let syn::Data::Struct(s) = &item.data else {
         return Err(format!("{name}: not a struct - a union's shorter arm, written, leaves bytes uninitialized"));
     };
+    // laid out as its field, with no padding of its own to check: so it can
+    // be generic
+    if has_attr(&item, "repr", "transparent") {
+        let word = transparent_word(&item)?;
+        let (impl_generics, ty_generics, where_clause) = item.generics.split_for_impl();
+        let where_clause = bounded(where_clause, &[word], quote!(crate::util::vstructs::NoUninit));
+        return Ok(quote! {
+            unsafe impl #impl_generics crate::util::vstructs::NoUninit for #name #ty_generics #where_clause {}
+        });
+    }
     if !item.generics.params.is_empty() {
-        return Err(format!("{name}: generic - NoUninit is derived for one concrete type"));
+        return Err(format!("{name}: generic - NoUninit is derived for one concrete type, or a #[repr(transparent)] one"));
     }
     let tys: Vec<&syn::Type> = s.fields.iter().map(|f| &f.ty).collect();
     let padding = no_padding(name, &tys, "NoUninit");
@@ -292,47 +302,61 @@ pub(crate) fn derive_volatile_value(input: TokenStream) -> Result<TokenStream, S
 
 /// #[derive(Publish)], on a #[repr(C)] struct of Publish fields: its
 /// Peek and Mut, NamePeek and NameMut - each field as its type's - laid out
-/// as it is, and checked.
+/// as it is, and checked. An #[unpublished] field is in neither, but an
+/// Unpublished<T> where it is.
 pub(crate) fn derive_publish(input: TokenStream) -> Result<TokenStream, String> {
     let item: syn::DeriveInput = syn::parse2(input).map_err(|e| e.to_string())?;
     let name = &item.ident;
     if !has_attr(&item, "repr", "C") {
         return Err(format!("{name}: not #[repr(C)] - its Peek and Mut are laid out as it is only if all three are as written"));
     }
-    if !item.generics.params.is_empty() {
-        return Err(format!("{name}: generic"));
-    }
     let syn::Data::Struct(syn::DataStruct { fields: syn::Fields::Named(fields), .. }) = &item.data else {
         return Err(format!("{name}: not a struct with named fields"));
     };
     let p = quote!(crate::locking::Publish);
     let (vis, peek, mutn) = (&item.vis, format_ident!("{name}Peek"), format_ident!("{name}Mut"));
+    // a field it's built without is one its mirrors are
+    let fcfg: Vec<Vec<_>> = fields.named.iter()
+        .map(|f| f.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect())
+        .collect();
     let fvis: Vec<_> = fields.named.iter().map(|f| &f.vis).collect();
     let fname: Vec<_> = fields.named.iter().map(|f| &f.ident).collect();
-    let fty: Vec<_> = fields.named.iter().map(|f| &f.ty).collect();
+    let published = |f: &syn::Field| !f.attrs.iter().any(|a| a.path().is_ident("unpublished"));
+    let pty: Vec<_> = fields.named.iter().filter(|f| published(f)).map(|f| &f.ty).collect();
+    let generics = &item.generics;
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let where_clause = bounded(where_clause, &pty, p.clone());
     let views = [(&peek, quote!(Peek), "as anyone reads it without its lock"),
                  (&mutn, quote!(Mut), "as its lock's holder stores to it")].map(|(v, view, what)| {
         let doc = format!("{name}, {what}.");
+        let mty = fields.named.iter().map(|f| {
+            let ty = &f.ty;
+            if published(f) { quote!(<#ty as #p>::#view) } else { quote!(crate::locking::Unpublished<#ty>) }
+        });
         quote! {
             #[doc = #doc]
             #[repr(C)]
-            #vis struct #v {
-                #(#fvis #fname: <#fty as #p>::#view),*
+            #vis struct #v #generics #where_clause {
+                #(#(#fcfg)* #fvis #fname: #mty),*
             }
-
-            const _: () = {
-                assert!(::core::mem::size_of::<#name>() == ::core::mem::size_of::<#v>() &&
-                        ::core::mem::align_of::<#name>() == ::core::mem::align_of::<#v>());
-                #(assert!(::core::mem::offset_of!(#name, #fname) == ::core::mem::offset_of!(#v, #fname));)*
-            };
         }
+    });
+    // a generic one's are laid out as it is by repr(C), each field's by its
+    // type's Publish: there's no one type to check
+    let checked = [&peek, &mutn].into_iter().filter(|_| generics.params.is_empty()).map(|v| quote! {
+        const _: () = {
+            assert!(::core::mem::size_of::<#name>() == ::core::mem::size_of::<#v>() &&
+                    ::core::mem::align_of::<#name>() == ::core::mem::align_of::<#v>());
+            #(#(#fcfg)* assert!(::core::mem::offset_of!(#name, #fname) == ::core::mem::offset_of!(#v, #fname));)*
+        };
     });
     Ok(quote! {
         #(#views)*
+        #(#checked)*
 
-        unsafe impl #p for #name {
-            type Peek = #peek;
-            type Mut = #mutn;
+        unsafe impl #impl_generics #p for #name #ty_generics #where_clause {
+            type Peek = #peek #ty_generics;
+            type Mut = #mutn #ty_generics;
         }
     })
 }

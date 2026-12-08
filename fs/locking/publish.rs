@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicI64, AtomicPtr};
 use crate::types::CacheAligned;
@@ -51,6 +52,11 @@ unsafe impl<T> Publish for AtomicPtr<T> {
     type Peek = Self;
     type Mut = Self;
 }
+
+/// An #[unpublished] field, as both mirrors have it: nothing - its holder's
+/// alone, read and written as itself.
+#[repr(transparent)]
+pub struct Unpublished<T>(UnsafeCell<MaybeUninit<T>>);
 
 /// A @T its lock publishes: anyone reads it as T::Peek, which it derefs to,
 /// and the lock's holder stores to it through T::Mut.

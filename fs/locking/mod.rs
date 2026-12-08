@@ -49,7 +49,7 @@ pub use crate::os::mutex::Mutex;
 pub use lock::{AsLocked, AsLockedBy, Excludes, Exclusive, ExclusiveGuard, Held, Locked, LockedBy, RawLock, RawLockBase, RawNestedLock, RawReadLock, RawRwLock, RawSixLock, RawTimedLock, RawTryLock, RawTryReadLock, Shared, SharedGuard,
               SixIntent, SixRead, SixWrite, SixWriteIntent, Unlock};
 pub use lock::{Alone, Guard, HoldsRef, Mut, Ref};
-pub use publish::{Publish, Published};
+pub use publish::{Publish, Published, Unpublished};
 pub use noio::{Memalloc, MemallocFlags, MutexNoio, Noio, PercpuRwsemNoio};
 pub use noio::{memalloc_flags_restore, memalloc_flags_save, PF_MEMALLOC_NOIO, PF_MEMALLOC_NORECLAIM,
                       PF_MEMALLOC_NOWARN};
