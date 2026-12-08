@@ -34,7 +34,7 @@ use crate::locking::{Locked, MemallocFlags, Mutex};
 use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, SetOnce};
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
-use crate::types::{bits_to_longs, NeBytes};
+use crate::types::bits_to_longs;
 use crate::util::alloc::{charges_itself, init_at, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
@@ -74,7 +74,7 @@ pub struct TransMem {
     pub(crate) used_mempool:           bool,
 }
 
-#[bitfield(u64, repr = NeBytes<6>, from = NeBytes::<6>::from_u64, into = NeBytes::<6>::to_u64)]
+#[bitfield(u64)]
 pub struct BtreeTransBits {
     locked:                         bool,
     migrate_disabled:               bool,

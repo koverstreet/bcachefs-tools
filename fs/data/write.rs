@@ -735,7 +735,6 @@ use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
     BKEY_PTRS_MAX, REPLICAS_MAX, Bkey, CsumType};
 use crate::fs::{Fs, WriteRef};
-use crate::types::NeBytes;
 use crate::locking::MemallocFlags;
 use crate::debug::trace::events;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
@@ -784,7 +783,7 @@ nest! {
                .with_csum_type(fs.data_checksum_type(&opts))
                .with_compression_opt(opts.compression)
                .with_watermark(Watermark::normal as u8))]
-        #>[bitfield(u32, repr = NeBytes<3>, from = NeBytes::<3>::from_u32, into = NeBytes::<3>::to_u32)]
+        #>[bitfield(u32)]
         pub bits: pub struct WriteArgsBits {
             /*
              * What we want the data to be. Seeded from @opts at init
