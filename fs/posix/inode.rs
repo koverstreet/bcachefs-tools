@@ -1263,11 +1263,20 @@ static INODE: Trigger = Trigger(trigger);
 // deletes those on the deleted_inodes list, at recovery. Either way,
 // versions in ancestor snapshots go too, once nothing else sees them.
 
+/// What's done with an inode on the deleted_inodes list.
+enum DeadInode {
+    Keep,
+    Delete,
+    /// It's the root of a subvolume still unlinked: the subvolume's deletion
+    /// didn't finish.
+    DeleteSubvolume(u32),
+}
+
 /// Whether inode @p may be deleted, unpacking it into @inode: an error, as
 /// to why not, if not. As may_delete_deleted_inode().
 ///
 /// From the deleted_inodes sweep - @from_deleted_inodes - a list entry for
-/// an inode that shouldn't be on it is an fsck error, and comes off; false
+/// an inode that shouldn't be on it is an fsck error, and comes off; Keep
 /// then, and for an inode left on a clean filesystem that fsck says to leave.
 /// A has_child_snapshot flag found missing is set: from rm(), that's
 /// committed, and an error.
@@ -1276,10 +1285,10 @@ fn may_delete_deleted_inode(
     p:                   Bpos,
     inode:               &mut InodeUnpacked,
     from_deleted_inodes: bool,
-) -> Result<bool, BchError> {
+) -> Result<DeadInode, BchError> {
 
     let fs = t.fs();
-    let delete = || t.bit_mod_buffered(Btree::deleted_inodes, p, false).map(|_| false);
+    let delete = || t.bit_mod_buffered(Btree::deleted_inodes, p, false).map(|_| DeadInode::Keep);
 
     let mut iter = BtreeIter::new(t, Btree::inodes, p, BtreeIterFlags::CACHED);
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
@@ -1297,16 +1306,19 @@ fn may_delete_deleted_inode(
     *inode = unpack(fs, k);
 
     // Subvolume roots are deleted by the subvolume deletion path, never the
-    // inode reaper (see is_subvolume_root()). A deleted_inodes entry for one
-    // is expected, not damage - the trigger enrolls any inode transitioning
-    // to unlinked - but consuming it here would race the snapshot sweep;
-    // crash recovery for subvolume deletion is check_subvols(), keyed off
-    // SUBVOLUME_STATE_unlinked. Just drop the entry:
+    // inode reaper (see is_subvolume_root()): unlinking a subvolume puts its
+    // root on the list, and the snapshot sweep deleting the root takes it
+    // off. A subvolume still unlinked here was never deleted - the delete
+    // worker's list is in memory - so it's deleted now:
     if inode.is_subvolume_root() {
-        if from_deleted_inodes {
-            return delete();
+        if !from_deleted_inodes {
+            return Err(fs.err(Errcode::inode_is_subvolume_root));
         }
-        return Err(fs.err(Errcode::inode_is_subvolume_root));
+        return Ok(if subvolume::is_unlinked(t, inode.bi_subvol)? {
+            DeadInode::DeleteSubvolume(inode.bi_subvol)
+        } else {
+            DeadInode::Keep
+        });
     }
 
     if inode.is_dir() {
@@ -1362,18 +1374,18 @@ fn may_delete_deleted_inode(
            !fsck_err!(t, deleted_inode_but_clean,
                       "filesystem marked as clean but have deleted inode {}:{}",
                       { p.offset }, { p.snapshot })? {
-            return Ok(false);
+            return Ok(DeadInode::Keep);
         }
 
-        return Ok(true);
+        return Ok(DeadInode::Delete);
     }
 
-    Ok(false)
+    Ok(DeadInode::Keep)
 }
 
 /// may_delete_deleted_inode(), for inode @inum: as may_delete_deleted_inum().
 fn may_delete_deleted_inum(t: &TransAttempt<'_, '_>, inum: SubvolInum,
-                           inode: &mut InodeUnpacked) -> Result<bool, BchError> {
+                           inode: &mut InodeUnpacked) -> Result<DeadInode, BchError> {
     let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
     may_delete_deleted_inode(t, spos(0, inum.inum, snapshot), inode, false)
 }
@@ -1585,22 +1597,31 @@ fn delete_dead_inodes(fs: &Fs) -> Result<(), BchError> {
             let p = k.k.p;
 
             let mut inode = InodeUnpacked::default();
-            let delete = may_delete_deleted_inode(t, p, &mut inode, true)?;
+            let dead = may_delete_deleted_inode(t, p, &mut inode, true)?;
 
             // may_delete_deleted_inode() can have queued updates - an fsck
             // error's log entry - which rm_snapshot()'s begins would drop
             t.commit(None, CommitFlags::NO_ENOSPC)?;
-            Ok(Some((p, delete)))
+            Ok(Some((p, dead)))
         })?;
 
-        let Some((p, delete)) = next else { return Ok(()) };
-        if delete {
-            ratelimit!(fs.log()).verbose(message!(
-                "deleting unlinked inode {}:{}", { p.offset }, { p.snapshot }));
-            match rm_snapshot(&trans, p.offset, p.snapshot) {
-                Err(e) if e.is_restart() => continue,
-                r => r?,
+        let Some((p, dead)) = next else { return Ok(()) };
+        let ret = match dead {
+            DeadInode::Keep => Ok(()),
+            DeadInode::Delete => {
+                ratelimit!(fs.log()).verbose(message!(
+                    "deleting unlinked inode {}:{}", { p.offset }, { p.snapshot }));
+                rm_snapshot(&trans, p.offset, p.snapshot)
             }
+            DeadInode::DeleteSubvolume(subvol) => {
+                ratelimit!(fs.log()).info(message!(
+                    "deleting subvolume {subvol}, unlinked before shutdown"));
+                subvolume::set_deleted(&trans, subvol)
+            }
+        };
+        match ret {
+            Err(e) if e.is_restart() => continue,
+            r => r?,
         }
 
         if !iter.advance() {

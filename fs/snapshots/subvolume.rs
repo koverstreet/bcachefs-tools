@@ -12,7 +12,8 @@
 //! which waits for the VFS to drop the subvolume's inodes and then calls
 //! set_deleted(). A deleted subvolume is a tombstone until snapshot deletion
 //! reaps its snapshot: get() returns ENOENT for it, get_snapshot() doesn't.
-//! check_subvols deletes subvolumes a crash left unlinked.
+//! One still unlinked at shutdown is deleted by the next mount's
+//! delete_dead_inodes(), through its root inode.
 //!
 //! subvolume_children has a bit at (fs_path_parent, subvolume) for each nested
 //! subvolume, maintained by the trigger.
@@ -748,7 +749,7 @@ fn __set_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> 
     node_set_deleted(t, snapid)
 }
 
-fn set_deleted(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError> {
+pub(crate) fn set_deleted(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError> {
     reparent_children(trans, subvol)?;
     trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| __set_deleted(t, subvol))
 }
@@ -801,12 +802,10 @@ pub fn unlink(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
         Ok(())
     })?;
 
-    set_state_trans(t, subvol, SubvolumeState::unlinked)?;
-
-    // There's no unlinked-subvolumes btree, as there is for inodes: if we
-    // crash while it's still open, check_subvols finds and deletes it
-    passes::set_no_ratelimit(t.fs(), RecoveryPass::check_subvols);
-    Ok(())
+    // If we shut down or crash before it's deleted, delete_dead_inodes() finds
+    // it at the next mount: the caller flags its root inode unlinked, which
+    // puts the root on the deleted_inodes list
+    set_state_trans(t, subvol, SubvolumeState::unlinked)
 }
 
 // ── Creating ─────────────────────────────────────────────────────────────
