@@ -236,7 +236,7 @@ pub struct BtreePath<T: PathNode = BtreeBkeyCachedCommon> {
     /* btree_iter_copy starts here: */
     pub pos: Bpos,
 
-    #[members]
+    #[members(published)]
     pub bits: BtreePathBits,
     pub nodes_locked: u8,
 
@@ -591,8 +591,8 @@ impl Paths<'_> {
          */
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             for path in self.iter_mut() {
-                for level in &mut path.l {
-                    level.b = btree_path_poison();
+                for l in levels() {
+                    path.set_node(l, btree_path_poison());
                 }
             }
         }
@@ -748,12 +748,7 @@ impl<'t> Paths<'t> {
 
     fn set_allocated(&mut self, idx: PathIdx, allocated: bool) {
         invariant!((idx as usize) < self.nr());
-        let bitmap = self.arrays_mut().allocated;
-        if allocated {
-            bitmap.set(idx as usize);
-        } else {
-            bitmap.clear(idx as usize);
-        }
+        self.arrays_mut().allocated.assign_published(idx as usize, allocated);
     }
 
     fn sorted_renumber(&mut self, from: usize) {
@@ -900,21 +895,16 @@ impl<'t> Paths<'t> {
 
     fn copy(&mut self, dst: PathIdx, src: PathIdx) {
         let (src, dst) = self.pair(src, dst);
-        dst.pos          = src.pos;
-        dst.bits         = src.bits;
-        dst.nodes_locked = src.nodes_locked;
+        let w = dst.writer_mut();
+        w.pos.set(src.pos);
+        w.bits.set(src.bits);
+        w.nodes_locked.set(src.nodes_locked);
 
         /* do not use memcpy for path->l; we cannot have torn writes to path->l[0].b,
          * and we're guaranteed them since the memcpy starts misaligned */
 
-        for (d, s) in dst.l.iter_mut().zip(&src.l) {
-            unsafe { ptr::write_volatile(&raw mut d.b, s.b) };
-            d.iter     = s.iter;
-            d.lock_seq = s.lock_seq;
-            #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
-            {
-                d.lock_taken_time = s.lock_taken_time;
-            }
+        for l in levels() {
+            dst.copy_level(l, src.l[l]);
         }
 
         for l in levels() {
@@ -970,15 +960,15 @@ impl BtreeTrans<'_> {
                     return;
                 }
 
-                paths[d].bits.set_should_be_locked(true);
+                paths[d].set_should_be_locked(true);
             }
 
             ebug_assert!(!(should_be_locked && self.restarted().is_none() && self.locked() &&
                            !paths[d].locked(paths[d].level())));
 
-            paths[idx].bits.set_should_be_locked(false);
+            paths[idx].set_should_be_locked(false);
             let preserve = paths[d].preserve() | preserve;
-            paths[d].bits.set_preserve(preserve);
+            paths[d].set_preserve(preserve);
         }
 
         self.fs().event_trace(events::btree_path_free, |out| {
@@ -1024,7 +1014,7 @@ impl BtreeTrans<'_> {
         let path = &mut paths[idx];
         path.ref_         = 0;
         path.intent_ref   = 0;
-        path.nodes_locked = 0;
+        path.writer_mut().nodes_locked.set(0);
 
         paths.list_add(pos, idx);
         self.set_paths_sorted(false);
@@ -1056,7 +1046,7 @@ impl BtreeTrans<'_> {
         } else {
             idx
         };
-        paths[idx].bits.set_should_be_locked(false);
+        paths[idx].set_should_be_locked(false);
         idx
     }
 
@@ -1071,7 +1061,7 @@ impl BtreeTrans<'_> {
             self.path_to_text_short(out, paths, new);
         });
 
-        paths[new].bits.set_preserve(false);
+        paths[new].set_preserve(false);
         new
     }
 
@@ -1123,7 +1113,7 @@ impl BtreeTrans<'_> {
 
         if paths[idx].cached() {
             self.node_unlock(paths, idx, Level::LEAF);
-            paths[idx].l[Level::LEAF].b = NodePtr::err(Errcode::no_btree_node_up.into());
+            paths[idx].set_node(Level::LEAF, NodePtr::err(Errcode::no_btree_node_up.into()));
         } else {
             let level = self.path_up_until_good_node(paths, idx, cmp);
 
@@ -1200,15 +1190,14 @@ impl BtreeTrans<'_> {
             paths.get_ll(idx, intent);
 
             let path = &mut paths[idx];
-            path.pos = pos;
-            path.bits.set_btree_id(btree);
-            path.bits.set_cached(cached);
-            path.bits.set_should_be_locked(false);
-            path.bits.set_level(level);
-            path.bits.set_locks_want(locks_want as u8);
-            path.nodes_locked = 0;
-            for l in &mut path.l {
-                l.b = NodePtr::err(Errcode::no_btree_node_init.into());
+            let bits = path.bits.with_btree_id(btree).with_cached(cached).with_should_be_locked(false)
+                .with_level(level).with_locks_want(locks_want as u8);
+            let w = path.writer_mut();
+            w.pos.set(pos);
+            w.bits.set(bits);
+            w.nodes_locked.set(0);
+            for l in levels() {
+                path.set_node(l, NodePtr::err(Errcode::no_btree_node_init.into()));
             }
             #[cfg(any(CONFIG_BCACHEFS_LOCK_TIME_STATS, CONFIG_BCACHEFS_DEBUG))]
             {
@@ -1224,7 +1213,7 @@ impl BtreeTrans<'_> {
         };
 
         if !flags.contains(BtreeIterFlags::NOPRESERVE) {
-            paths[idx].bits.set_preserve(true);
+            paths[idx].set_preserve(true);
         }
 
         /*
@@ -1718,16 +1707,18 @@ pub fn trans_paths_init(trans: &BtreeTrans<'_>) {
      */
     if cfg!(CONFIG_BCACHEFS_DEBUG) {
         for path in paths.iter_mut() {
-            for level in &mut path.l {
-                level.b = NodePtr::null();
+            for l in levels() {
+                path.set_node(l, NodePtr::null());
             }
         }
     }
 
     /* Reserve path 0 for our sentinal value */
     let allocated = paths.arrays_mut().allocated;
-    allocated.zero();
-    allocated.set(0);
+    for w in allocated.words_mut() {
+        w.writer_mut().set(0);
+    }
+    allocated.assign_published(0, true);
 }
 
 pub fn trans_paths_exit(trans: &BtreeTrans<'_>) {
@@ -2066,7 +2057,7 @@ impl<T: PathNode> BtreePath<T> {
         ebug_assert!(!self.locked(level), "a level already locked");
         assert!(core::ptr::eq(hold.lock().six(), node.common().lock.six()), "a level given a hold on another node's lock");
 
-        self.l[level].b = NodePtr::node(NonNull::from(node));
+        self.set_node(level, NodePtr::node(NonNull::from(node)));
         self.l[level].lock_seq = node.common().lock.six().seq.get();
         self.mark_locked_noreset(level, BtreeNodeLockedType::from_six(hold.into_raw()));
     }
@@ -2166,6 +2157,24 @@ impl<T: PathNode> BtreePath<T> {
         b
     }
 
+    /// Stored through its Mut: other threads' cycle checks read it.
+    pub(crate) fn set_node(&mut self, level: Level, b: NodePtr<T>) {
+        self.writer_mut().l[level].b.set(b)
+    }
+
+    /// @from at @level: its node as set_node() stores it.
+    pub(crate) fn copy_level(&mut self, level: Level, from: BtreePathLevel<T>) {
+        self.set_node(level, from.b);
+
+        let l = &mut self.l[level];
+        l.iter     = from.iter;
+        l.lock_seq = from.lock_seq;
+        #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
+        {
+            l.lock_taken_time = from.lock_taken_time;
+        }
+    }
+
     /// Whether nothing's written the level's node since its lock_seq.
     pub(crate) fn lock_seq_matches(&self, level: Level) -> bool {
         self.unlocked_node(level).is_some_and(|b| self.l[level].lock_seq == b.lock().six().seq.get())
@@ -2207,8 +2216,9 @@ impl<T: PathNode> BtreePath<T> {
         /* relying on this to avoid a branch */
         const { assert!(SixLockType::SIX_LOCK_read as i32 == 0 && SixLockType::SIX_LOCK_intent as i32 == 1) };
 
-        self.nodes_locked &= !(3 << (level.get() << 1));
-        self.nodes_locked |= ((ty as i32 + 1) as u8) << (level.get() << 1);
+        let shift = level.get() << 1;
+        let locked = (self.nodes_locked & !(3 << shift)) | (((ty as i32 + 1) as u8) << shift);
+        self.writer_mut().nodes_locked.set(locked);
     }
 
     pub(crate) fn lock_want_six(&self, level: Level) -> SixLockType {

@@ -391,7 +391,7 @@ impl<'t> InteriorUpdate<'t> {
     pub(crate) fn install_root(&self, paths: &mut Paths<'_>, path: PathIdx, n: NewNode<'_>) -> TakenNode {
         let level = n.c.level();
         let locks_want = paths[path].locks_want();
-        paths[path].bits.set_locks_want(locks_want + 1);
+        paths[path].set_locks_want(locks_want + 1);
         assert!(!paths[path].locked(level), "a new root's level already locked");
         self.take_node(paths, path, n)
     }

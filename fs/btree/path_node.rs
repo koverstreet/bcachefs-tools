@@ -153,7 +153,7 @@ impl BtreeTrans<'_> {
         for idx in self.path_idxs() {
             for l in levels() {
                 if paths[idx].l[l].b.is(b.cast()) && !paths[idx].locked(l) {
-                    paths[idx].l[l].b = NodePtr::err(Errcode::no_btree_node_drop.into());
+                    paths[idx].set_node(l, NodePtr::err(Errcode::no_btree_node_drop.into()));
                 }
             }
         }

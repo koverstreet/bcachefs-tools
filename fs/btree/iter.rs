@@ -673,9 +673,9 @@ impl<'t> BtreeIter<'t> {
         }
 
         let path = &mut paths[self.path];
-        path.bits.set_preserve(false);
+        path.set_preserve(false);
         if path.ref_ == 1 {
-            path.bits.set_should_be_locked(false);
+            path.set_should_be_locked(false);
         }
     }
 

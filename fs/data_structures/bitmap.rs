@@ -122,6 +122,14 @@ impl Bitmap {
         self.0[i] &= !m;
     }
 
+    /// __assign_bit(), its word stored whole through its Mut: by the one
+    /// writer of a bitmap others peek at.
+    pub fn assign_published(&mut self, bit: usize, v: bool) {
+        let (i, m) = pos(bit);
+        let w = if v { self.0[i] | m } else { self.0[i] & !m };
+        self.0[i].writer_mut().set(w);
+    }
+
     /// __test_and_set_bit(): whether it was set.
     pub fn test_and_set(&mut self, bit: usize) -> bool {
         let was = self.test(bit);

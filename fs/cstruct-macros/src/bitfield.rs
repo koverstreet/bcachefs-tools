@@ -47,18 +47,21 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
     out.extend(quote!(impl #name { #(#update)* #(#max)* }));
 
     // For a struct holding one in a #[members] field: its getters and
-    // setters for that struct - not pub(self)'s
-    let fns = members.iter().filter(|(.., vis)| outside(vis))
+    // setters for that struct - not pub(self)'s - storing it by @store
+    let fns_storing = |store: TokenStream| members.iter().filter(|(.., vis)| outside(vis))
         .map(|(m, set, set_checked, update, ty, vis)| quote! {
             #vis fn #m(&self) -> #ty { let b = self.$field; b.#m() }
-            #vis fn #set(&mut self, v: #ty) { let mut b = self.$field; b.#set(v); self.$field = b; }
+            #vis fn #set(&mut self, v: #ty) { let mut b = self.$field; b.#set(v); #store; }
             // bitfield_struct's name, which for a type_ is set_type__checked
             #[allow(non_snake_case)]
             #vis fn #set_checked(&mut self, v: #ty) -> Result<(), ()> {
-                let mut b = self.$field; b.#set_checked(v)?; self.$field = b; Ok(())
+                let mut b = self.$field; b.#set_checked(v)?; #store; Ok(())
             }
             #vis fn #update(&mut self, f: impl FnOnce(#ty) -> #ty) { self.#set(f(self.#m())) }
         }).collect::<Vec<_>>();
+    let fns = fns_storing(quote!(self.$field = b));
+    // #[members(published)]: through the struct's Mut, for whoever peeks
+    let published_fns = fns_storing(quote!(crate::locking::Publish::writer_mut(self).$field.set(b)));
     let cell_fns = members.iter().filter(|(.., vis)| outside(vis))
         .map(|(m, set, set_checked, update, ty, vis)| quote! {
             #vis fn #m(&self) -> #ty { self.$field.get().#m() }
@@ -71,6 +74,7 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
         }).collect::<Vec<_>>();
     let fwd = format_ident!("__{name}_forward");
     let fwd_cell = format_ident!("__{name}_forward_cell");
+    let fwd_published = format_ident!("__{name}_forward_published");
     out.extend(quote! {
         #[allow(unused_macros)]
         macro_rules! #fwd {
@@ -84,6 +88,12 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
         }
         #[allow(unused_imports)]
         pub(crate) use #fwd_cell;
+        #[allow(unused_macros)]
+        macro_rules! #fwd_published {
+            ([$($g:tt)*] $s:ty, $field:ident) => { impl $($g)* $s { #(#published_fns)* } };
+        }
+        #[allow(unused_imports)]
+        pub(crate) use #fwd_published;
     });
 
     let (storage, rest) = (&args.storage, &args.rest);
@@ -302,6 +312,7 @@ pub(crate) fn members_forwarder(name: &Ident, f: &cstruct::FieldDef) -> Result<O
     let (bt, suffix) = match (generic_arg(&f.ty, "Cell"), generic_arg(&f.ty, "Volatile")) {
         (Some(t), _)    => (t, "_forward_cell"),
         (None, Some(_)) => return Ok(None),
+        (None, None) if f.published => (&f.ty, "_forward_published"),
         (None, None)    => (&f.ty, "_forward"),
     };
     let syn::Type::Path(syn::TypePath { qself: None, path }) = bt else {

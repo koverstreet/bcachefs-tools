@@ -905,7 +905,7 @@ impl<'t> InteriorUpdate<'t> {
 
             let (_, held) = paths[at.path].take_level(at.level).expect("a new node, held by the path it was given to");
             let node = OwnedNode::from_path(b, held);
-            paths[at.path].l[at.level].b = NodePtr::err(Errcode::no_btree_node_init.into());
+            paths[at.path].set_node(at.level, NodePtr::err(Errcode::no_btree_node_init.into()));
             self.reserve_free(Reserved { node, ob });
         }
 

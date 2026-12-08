@@ -299,7 +299,7 @@ fn flush_sorted_range(
             }
 
             iter.set_pos_in(&mut paths, k.k.k.p);
-            paths[iter.path].bits.set_preserve(false);
+            paths[iter.path].set_preserve(false);
         }
 
         let mut accounting_accumulated = false;

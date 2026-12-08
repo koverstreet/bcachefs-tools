@@ -4,7 +4,7 @@
 //! nodes on the way locked, and back up to where it's still good.
 
 use core::cmp::Ordering;
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::cache::btree_id_level_to_text;
@@ -21,6 +21,7 @@ use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{levels, Bkey, BkeyType, Bpos, Btree, Level};
 use crate::fs::{Fs, FsFlag};
+use crate::locking::Publish;
 use crate::os::kernel::race_fault;
 use crate::prt;
 use crate::util::backtrace::prt_current_backtrace;
@@ -104,7 +105,7 @@ impl BtreeTrans<'_> {
 
         path.l[level].lock_seq = b.c.lock.six().seq.get();
         /* deadlock detector reads unlocked */
-        unsafe { ptr::write_volatile(&raw mut path.l[level].b, NodePtr::node(NonNull::from(&b.c))) };
+        path.set_node(level, NodePtr::node(NonNull::from(&b.c)));
         if unread {
             path.l[level].iter = KeyIter::default();
         } else {
@@ -129,7 +130,7 @@ impl BtreeTrans<'_> {
             }
         };
 
-        path.pos = pos;
+        path.writer_mut().pos.set(pos);
         self.set_paths_sorted(false);
         k
     }
@@ -148,7 +149,7 @@ impl BtreeTrans<'_> {
 
     fn path_set_level_up(&self, paths: &mut Paths<'_>, idx: PathIdx, l: Level) {
         self.node_unlock(paths, idx, l);
-        paths[idx].l[l].b = NodePtr::err(Errcode::no_btree_node_up.into());
+        paths[idx].set_node(l, NodePtr::err(Errcode::no_btree_node_up.into()));
     }
 }
 
@@ -225,7 +226,7 @@ impl BtreeTrans<'_> {
             };
             let b = unsafe { b.as_ref() };
 
-            paths[idx].bits.set_level(Some(level));
+            paths[idx].set_level(Some(level));
 
             if level < depth_want {
                 /*
@@ -235,9 +236,9 @@ impl BtreeTrans<'_> {
                  * that depth
                  */
                 let path = &mut paths[idx];
-                path.bits.set_level(Some(depth_want));
+                path.set_level(Some(depth_want));
                 for l in levels().filter(|&l| l >= depth_want) {
-                    path.l[l].b = NodePtr::null();
+                    path.set_node(l, NodePtr::null());
                 }
                 return Err(Errcode::no_btree_node_shallow.into());
             }
@@ -258,9 +259,9 @@ impl BtreeTrans<'_> {
                     let path = &mut paths[idx];
                     for l in levels() {
                         if l < level {
-                            path.l[l].b = NodePtr::err(Errcode::no_btree_node_lock_root.into());
+                            path.set_node(l, NodePtr::err(Errcode::no_btree_node_lock_root.into()));
                         } else if l > level {
-                            path.l[l].b = NodePtr::null();
+                            path.set_node(l, NodePtr::null());
                         }
                     }
 
@@ -515,7 +516,7 @@ impl BtreeTrans<'_> {
         let path = &mut paths[idx];
         path.put_level(level, &b.c, hold);
         path.lock_taken(level);
-        path.bits.set_level(Some(level));
+        path.set_level(Some(level));
 
         self.verify_path_locks(paths, idx);
         Ok(())
@@ -541,7 +542,7 @@ impl BtreeTrans<'_> {
             self.last_restarted_ip.set(0);
 
             for i in self.path_idxs() {
-                paths[i].bits.set_should_be_locked(false);
+                paths[i].set_should_be_locked(false);
             }
 
             paths.sort();
@@ -734,7 +735,7 @@ impl BtreeTrans<'_> {
         };
 
         let level = self.path_up_until_good_node(paths, idx, Ordering::Equal);
-        paths[idx].bits.set_level(level);
+        paths[idx].set_level(level);
         let max_level = level;
 
         ebug_assert!(paths[idx].node(level).is_null() || paths[idx].locked(level));
@@ -767,8 +768,8 @@ impl BtreeTrans<'_> {
 
                 self.path_unlock(paths, idx);
                 let path = &mut paths[idx];
-                path.bits.set_level(Some(depth_want));
-                path.l[depth_want].b = NodePtr::err(e);
+                path.set_level(Some(depth_want));
+                path.set_node(depth_want, NodePtr::err(e));
                 return Err(e);
             }
         };
@@ -785,7 +786,7 @@ impl BtreeTrans<'_> {
 
                 for j in levels().filter(|&j| j > level && max_level.is_none_or(|m| j < m)) {
                     let l = paths[idx].l[j];
-                    paths[linked].l[j] = l;
+                    paths[linked].copy_level(j, l);
                 }
             }
         }

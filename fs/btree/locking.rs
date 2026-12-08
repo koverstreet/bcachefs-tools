@@ -670,7 +670,7 @@ impl BtreeTrans<'_> {
             let _ = self.restart(e);
         } else if paths[idx].should_be_locked() && self.restarted().is_none() {
             if upgrade {
-                paths[idx].bits.set_locks_want(l.get());
+                paths[idx].set_locks_want(l.get());
             }
             return f;
         }
@@ -688,7 +688,7 @@ impl BtreeTrans<'_> {
             Errcode::no_btree_node_relock
         };
         for level in levels().filter(|&level| level <= l) {
-            paths[idx].l[level].b = NodePtr::err(err.into());
+            paths[idx].set_node(level, NodePtr::err(err.into()));
         }
 
         f
@@ -822,7 +822,7 @@ impl BtreeTrans<'_> {
         ebug_assert!(path.locked(path.level()));
 
         if !path.should_be_locked() {
-            path.bits.set_should_be_locked(true);
+            path.set_should_be_locked(true);
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
             self.fs().event_trace(events::btree_path_should_be_locked, |out| {
                 prt!(out, "{}\n", self.fn_name());
@@ -832,7 +832,7 @@ impl BtreeTrans<'_> {
     }
 
     pub(crate) fn path_upgrade_norestart(&self, paths: &mut Paths<'_>, idx: PathIdx, new_locks_want: usize) -> bool {
-        paths[idx].bits.set_locks_want(new_locks_want as u8);
+        paths[idx].set_locks_want(new_locks_want as u8);
 
         /*
          * If we need it locked, we can't touch it. Otherwise, we can return
@@ -866,7 +866,7 @@ impl BtreeTrans<'_> {
         let old_locks      = path.nodes_locked;
         let old_locks_want = path.locks_want() as usize;
 
-        path.bits.set_locks_want(old_locks_want.max(new_locks_want) as u8);
+        path.set_locks_want(old_locks_want.max(new_locks_want) as u8);
 
         let Err(f) = self.path_get_locks(paths, idx, true, Some(Errcode::transaction_restart_upgrade)) else {
             self.verify_locks(paths);
@@ -901,7 +901,7 @@ impl BtreeTrans<'_> {
                    linked.cached() == cached &&
                    linked.btree_id() == btree &&
                    (linked.locks_want() as usize) < new_locks_want {
-                    linked.bits.set_locks_want(new_locks_want as u8);
+                    linked.set_locks_want(new_locks_want as u8);
                     let _ = self.path_get_locks(paths, i, true, None);
                 }
             }
@@ -954,7 +954,7 @@ impl BtreeTrans<'_> {
         ebug_assert!(path.locks_want() as usize >= new_locks_want,
                             "downgrading to locks_want {new_locks_want}, from {}", path.locks_want());
 
-        path.bits.set_locks_want(new_locks_want as u8);
+        path.set_locks_want(new_locks_want as u8);
 
         while let Some(l) = paths[idx].highest_level_locked() {
             let path = &mut paths[idx];
@@ -1125,7 +1125,7 @@ impl BtreeTrans<'_> {
         for i in self.path_idxs() {
             let path = &mut paths[i];
             if path.cached() && !path.locked(Level::LEAF) {
-                path.l[Level::LEAF].b = NodePtr::err(Errcode::no_btree_node_srcu_reset.into());
+                path.set_node(Level::LEAF, NodePtr::err(Errcode::no_btree_node_srcu_reset.into()));
             }
         }
 

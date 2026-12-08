@@ -3,6 +3,7 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ops::Deref;
+use core::ptr;
 use core::sync::atomic::{AtomicI64, AtomicPtr};
 use crate::types::CacheAligned;
 use crate::util::projections::{VolatilePeek, VolatileValue, VolatileWriter};
@@ -18,6 +19,12 @@ use pin_init::Zeroable;
 pub unsafe trait Publish {
     type Peek;
     type Mut;
+
+    /// Its Mut, from a &mut - as Cell::from_mut(): for a holder that has it
+    /// by &mut, not in a Published.
+    fn writer_mut(&mut self) -> &Self::Mut {
+        unsafe { &*ptr::from_mut(self).cast::<Self::Mut>() }
+    }
 }
 
 unsafe impl<T: VolatileValue> Publish for T {

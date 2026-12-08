@@ -393,9 +393,9 @@ pub fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: 
              * cache would require taking a write lock on the btree
              * node
              */
-            paths[i].bits.set_should_be_locked(false);
+            paths[i].set_should_be_locked(false);
             trans.path_unlock(paths, i);
-            paths[i].l[Level::LEAF].b = NodePtr::err(Errcode::no_btree_node_drop.into());
+            paths[i].set_node(Level::LEAF, NodePtr::err(Errcode::no_btree_node_drop.into()));
         }
     }
 

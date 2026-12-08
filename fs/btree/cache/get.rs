@@ -362,7 +362,7 @@ impl BtreeTrans<'_> {
             let mut lists = fs.btree.cache.lock.lock();
             OwnedNode::take(fs, &mut lists, b, held).free(fs, &mut lists);
         }
-        paths[idx].l[level].b = NodePtr::err(Errcode::no_btree_node_drop.into());
+        paths[idx].set_node(level, NodePtr::err(Errcode::no_btree_node_drop.into()));
         self.node_forget(paths, b);
         Ok(())
     }

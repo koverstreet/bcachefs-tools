@@ -169,7 +169,7 @@ impl BtreeTrans<'_> {
                             flags: BtreeIterFlags) -> Result<bool, BchError>
     {
         if flags.contains(BtreeIterFlags::CACHED_NOFILL) {
-            paths[ck_path].l[Level::LEAF].b = NodePtr::null();
+            paths[ck_path].set_node(Level::LEAF, NodePtr::null());
             return Ok(true);
         }
 
@@ -269,7 +269,7 @@ impl BtreeTrans<'_> {
         match ret {
             Err(e) if !e.matches(Errcode::transaction_restart) => {
                 self.node_unlock(paths, idx, Level::LEAF);
-                paths[idx].l[Level::LEAF].b = NodePtr::err(e);
+                paths[idx].set_node(Level::LEAF, NodePtr::err(e));
             }
             Ok(()) if !flags.contains(BtreeIterFlags::CACHED_NOFILL) => {
                 assert!(paths[idx].locked(Level::LEAF), "a cached path traversed with no lock");
