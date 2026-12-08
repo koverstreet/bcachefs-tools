@@ -7,6 +7,8 @@
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::BkeySC;
+use crate::btree::async_ops::AsyncBtreeOp;
+use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, CommitFlags,
                          TransAttempt};
@@ -21,7 +23,7 @@ use crate::data::extents::{Extents, ReadFlags};
 use crate::data::moving::{key_sectors, MoveStats, Moving, MovingCtxt};
 use crate::data::ptrs::{extents_match, BkeyVPtrs, BtreePtrs, Ptrs};
 use crate::data::update_index::remap_bits;
-use crate::errcode::{BchError, Errcode, Found};
+use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::posix::inode_opts::{get_fs, get_io_opts};
 use crate::debug::trace::events;
@@ -49,10 +51,21 @@ pub struct Repair {
     read_err: Option<BchError>,
 }
 
-/// Queued for do_repairs(): see Repair. What's bad, for the scrub's Gather.
+/// Queued for repair once we're rw: a btree node as an async btree op, an
+/// extent for do_repairs() - see Repair. What's bad, for the scrub's Gather.
 pub fn queue(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, bad_devs: u32, read_err: Option<BchError>) -> Bad {
-    let r = Repair { key: BtreeKeyBuf::new(btree, level, k), bad_devs, read_err };
-    let repair = fs.scrub_journal_repairs.lock().push(r).is_ok();
+    let repair = match k.arm::<BtreePtrV2>() {
+        /*
+         * The read path queues a Rewrite of a node it retried, as it did if
+         * the scrub read the node's keys first: this takes its place
+         */
+        Some(p) => fs.async_btree_op_at(Blbpos { btree, level: level - 1, pos: k.k.p }, p.v().seq.get(),
+                                        AsyncBtreeOp::ScrubRewrite),
+        None => {
+            let r = Repair { key: BtreeKeyBuf::new(btree, level, k), bad_devs, read_err };
+            fs.scrub_journal_repairs.lock().push(r).is_ok()
+        }
+    };
     if !repair {
         fs.log().err(message!(
             "journal scrub: no memory to queue a repair, not repairing:\n{}", k.to_text(fs)));
@@ -449,19 +462,7 @@ enum Outcome {
 
 fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_, '_>, r: &Repair) -> Result<Outcome, BchError> {
     let fs = t.fs();
-    let (btree, level, stashed) = (r.key.btree, r.key.level, r.key.key());
-
-    /*
-     * A btree node with a bad replica: rewrite it from a good one - if the
-     * pointer we found is still the node's. If not, it's been replaced
-     * since, and there's nothing left to repair.
-     */
-    if level != 0 {
-        return Ok(match t.btree_node_rewrite_key(btree, level - 1, stashed, CommitFlags::empty()).found()? {
-            Some(()) => Outcome::Repaired,
-            None     => Outcome::Unchanged,
-        });
-    }
+    let (btree, stashed) = (r.key.btree, r.key.key());
 
     let mut iter = BtreeIter::new(t, btree, stashed.k.start_pos(), BtreeIterFlags::INTENT);
     let k = t.bkey_reassemble(iter.peek_slot(t)?.expect("a slot always has a key"))?;
@@ -535,7 +536,7 @@ pub fn do_repairs(fs: &Fs) {
 
     let Ok(ctxt) = MovingCtxt::new(fs, &stats, WritePointSpecifier::RECONCILE, true, None) else {
         fs.log().err(message!(
-            "journal scrub: no memory for a moving context, not repairing {} extents/btree nodes",
+            "journal scrub: no memory for a moving context, not repairing {} extents",
             repairs.len()));
         return;
     };
@@ -563,6 +564,6 @@ pub fn do_repairs(fs: &Fs) {
     }
 
     fs.log().info(message!(
-        "journal scrub: repairing {repaired} extents/btree nodes from good replicas; \
+        "journal scrub: repairing {repaired} extents from good replicas; \
          {rewound} lost to the rewind, {lost} with no good replica, {failed} failed"));
 }

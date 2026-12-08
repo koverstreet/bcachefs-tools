@@ -11,6 +11,8 @@ use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitOpts
 use crate::btree::node::{BtreeNode, NodeContents};
 use crate::util::errno::Errno;
 use crate::data::write::WriteFlags;
+use crate::debug::trace::events;
+use crate::prt;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Registration};
 use crate::errcode::{BchError, Errcode};
 use crate::format::BTREE_MAX_DEPTH;
@@ -38,8 +40,14 @@ use pin_init::pin_data;
  */
 const ASYNC_BTREE_OPS_MAX: usize = 8192;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/*
+ * Most important first: an op queued for a node that has a less important one
+ * pending takes its place, and pending ops are started in this order.
+ */
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AsyncBtreeOp {
+    /* the journal scrub's repair of a bad replica: counted as the scrub's */
+    ScrubRewrite,
     Rewrite,
     Merge,
     MergeNoRead,
@@ -90,7 +98,7 @@ impl Op {
             return t.fs().throw(Errcode::ENOENT_async_op_node_gone);
         };
 
-        if self.op == AsyncBtreeOp::Rewrite {
+        if matches!(self.op, AsyncBtreeOp::ScrubRewrite | AsyncBtreeOp::Rewrite) {
             t.btree_node_rewrite(iter.iter(), b, 0, CommitOpts::new(), WriteFlags::empty())
         } else {
             let mut paths = t.trans().paths();
@@ -137,7 +145,12 @@ impl AsyncOps {
 
 async fn task(fs: &Fs, a: OpBox) {
     let trans = crate::btree_trans!(fs);
-    if let Err(e) = trans.lockrestart_do(|t| a.run(t)) {
+    let ret = trans.lockrestart_do(|t| a.run(t));
+    if ret.is_ok() && a.op == AsyncBtreeOp::ScrubRewrite {
+        let Blbpos { btree, level, pos } = a.pos;
+        fs.event_inc_trace(events::journal_scrub_repaired, |out| prt!(out, "{btree} level {level} {pos}"));
+    }
+    if let Err(e) = ret {
         if !e.matches(Errno::ENOENT) && !e.matches(Errno::EROFS) &&
            !e.matches(Errcode::no_btree_node_nofill) {
             crate::ratelimit!(fs.log()).err(crate::message!(
@@ -163,29 +176,44 @@ impl Fs {
     }
 
     /// @op on @b, from a workqueue - or once the filesystem goes read-write,
-    /// if it isn't yet. Dropped if it's queued for @b already, or too many
-    /// are.
+    /// if it isn't yet: see async_btree_op_at().
     pub(crate) fn async_btree_op(&self, b: &BtreeNode, contents: &NodeContents, op: AsyncBtreeOp) {
+        self.async_btree_op_at(b.c.at(b.key(contents).k.p), contents.data().keys.seq.get(), op);
+    }
+
+    /// @op on the node at @pos whose seq is @seq. If the node has one queued
+    /// already, @op replaces it if that one's pending and less important, and
+    /// is dropped if not. False if it couldn't be queued.
+    pub(crate) fn async_btree_op_at(&self, pos: Blbpos, seq: u64, op: AsyncBtreeOp) -> bool {
         let r = &self.btree.async_ops;
-        let pos = b.c.at(b.key(contents).k.p);
 
         /*
          * Dedup: the triggers fire repeatedly (e.g. every write buffer key
          * flushed into a node that needs merging) until the op actually runs
          * - only one op per node may be queued.
          */
-        if r.table.len() >= ASYNC_BTREE_OPS_MAX || r.table.contains(&pos) {
-            return;
+        if r.table.contains(&pos) {
+            /* pending takes ops, and changes, only until may_go_rw - as below */
+            if !self.flags.get(Flag::may_go_rw) &&
+               let Some(a) = r.pending.lock().iter_mut().find(|a| a.pos == pos) {
+                let a = a.as_pin_mut().get_mut();
+                a.op = a.op.min(op);
+            }
+            return true;
+        }
+
+        /* a dropped scrub repair isn't re-noticed, as the triggers' ops are */
+        if r.table.len() >= ASYNC_BTREE_OPS_MAX && op != AsyncBtreeOp::ScrubRewrite {
+            return false;
         }
 
         let _noio = MemallocFlags::noio();
-        let seq = contents.data().keys.seq.get();
-        let Ok(mut a) = OpBox::new(::pin_init::init!(Op { pos, op, seq, reg: None }? AllocError)) else { return };
+        let Ok(mut a) = OpBox::new(::pin_init::init!(Op { pos, op, seq, reg: None }? AllocError)) else { return false };
         let reg = {
             let _noreclaim = MemallocFlags::noreclaim();
             unsafe { Registration::register(&r.table, pos, NonNull::from(&a.pos)) }
         };
-        let Ok(reg) = reg else { return };
+        let Ok(reg) = reg else { return false };
         a.as_pin_mut().get_mut().reg = Some(reg);
 
         let mut pending = r.pending.lock();
@@ -194,15 +222,20 @@ impl Fs {
             r.running.fetch_add(1, AcqRel);
             drop(pending);
             self.async_btree_op_start(write, a);
+            true
         } else if !self.flags.get(Flag::may_go_rw) {
             /* run_pending_async_btree_ops() will run it - or, if it can't be held, it's dropped */
-            let _ = pending.push(a);
+            pending.push(a).is_ok()
+        } else {
+            false
         }
     }
 
     /// The ops queued before the filesystem could go read-write, run.
     pub(crate) fn run_pending_async_btree_ops(&self) {
         let r = &self.btree.async_ops;
+        /* the most important last, for pop() */
+        r.pending.lock().sort_unstable_by(|a, b| b.op.cmp(&a.op));
         loop {
             let a = {
                 let mut pending = r.pending.lock();
