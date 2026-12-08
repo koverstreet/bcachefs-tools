@@ -189,13 +189,15 @@ pub fn btree_lost_data(fs: &Fs, msg: &mut Printbuf, btree: Btree) -> Result<(), 
 
 /// @k, a btree node pointer at @level that repair dropped outside a
 /// transaction, overwritten: the triggers an interior update runs on a node it
-/// frees - its bucket's sectors and its backpointer go - committed. Not if alloc
-/// info was lost: gc rebuilds it, and the triggers would read it through the
-/// damage.
+/// frees - its bucket's sectors and its backpointer go - committed. Not if any
+/// alloc info was lost: gc rebuilds it, and the triggers would read it through
+/// the damage - or, the accounting btree lost, take a node off counters that
+/// never had it.
 pub(crate) fn repair_drop_triggers(trans: &BtreeTrans<'_>, btree: Btree, level: u32, k: &BkeyI)
     -> Result<(), BchError>
 {
-    if trans.fs().btree_lost_data(Btree::alloc) {
+    let fs = trans.fs();
+    if (0..fs.btree_id_nr_alive()).any(|b| btree_id_is_alloc(b) && fs.btree_lost_data(Btree(b))) {
         return Ok(());
     }
     trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| key_delete_trigger(t, btree, level, k))
