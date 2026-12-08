@@ -15,9 +15,9 @@
 //!  - A key is overwritten when replay, or a btree update before replay is
 //!    done, has made it obsolete: readers skip it. A run of overwritten keys
 //!    is an overwrite range, [start, end) by index, which every key in the
-//!    run names by its overwritten_range - 0 for none - so a reader skips the
-//!    run in one step. Overwriting a key extends its neighbour's range, joins
-//!    two, or starts one with a neighbour.
+//!    run names in its overwritten word - a key with no range is overwritten
+//!    alone - so a reader skips the run in one step. Overwriting a key extends
+//!    its neighbour's range, joins two, or starts one with a neighbour.
 //!
 //! Who changes what:
 //!  - The keys themselves, and pre_sort, change only where nothing else reads
@@ -26,9 +26,9 @@
 //!    ref's put, which has them alone.
 //!  - Overwriting happens later too, from any thread, under overwrite_lock -
 //!    which journal replay's commits take, in C - while the keys are read
-//!    without it. So a key's overwritten flag and range are words the lock
-//!    publishes, as the ranges are an RcuArray it publishes: a reader loads a
-//!    key's range index, which is stored after the range, then reads the range.
+//!    without it. So a key's overwritten word is the lock's to publish, as the
+//!    ranges are an RcuArray it publishes: a reader loads a key's, which is
+//!    stored after its range, then reads the range.
 //!  - An insert bumps seq, and an iterator that finds it changed searches
 //!    again for where it was - from where it started, or the
 //!    BtreeAndJournalIter's pos if that's later: what's before either it
@@ -117,13 +117,15 @@ nest! {
             __pad:       u7,
         },
         /*
-         * Set, and overwritten_range, under overwrite_lock, while the keys
-         * are read without it: in a byte of their own
+         * 0, or its overwrite range - OVERWRITTEN_ALONE, for none: set under
+         * overwrite_lock, while the keys are read without it
          */
-        pub overwritten: VolatilePublish<u8, OverwriteRanges>,
-        pub overwritten_range: VolatilePublish<u32, OverwriteRanges>,
+        overwritten: VolatilePublish<u32, OverwriteRanges>,
     }
 }
+
+/* range 0 is a sentinel, and the ranges never get to u32::MAX */
+const OVERWRITTEN_ALONE: u32 = u32::MAX;
 
 #[repr(C)]
 #[derive(Default, zerocopy_derive::FromBytes)]
@@ -138,8 +140,8 @@ pub struct OverwriteRanges {
     pub overwrites_nr: usize,
 }
 
-/// The ranges, read without overwrite_lock under RCU: a key's
-/// overwritten_range indexes them.
+/// The ranges, read without overwrite_lock under RCU: a key's overwritten
+/// word indexes them.
 #[repr(C)]
 #[derive(MaybeZeroable, Publish)]
 pub struct OverwriteRangesLive {
@@ -200,19 +202,18 @@ impl JournalKey {
         self.overwritten.get() != 0
     }
 
-    /// Its overwrite range's index, and the range itself published.
-    fn range(&self) -> u32 {
-        self.overwritten_range.get_acquire()
+    /// Its overwrite range's index, if it's in one: the range published with it.
+    fn range(&self) -> Option<u32> {
+        Some(self.overwritten.get_acquire()).filter(|&r| r != 0 && r != OVERWRITTEN_ALONE)
+    }
+
+    /// Overwritten, in range @r - or OVERWRITTEN_ALONE.
+    fn set_overwritten(&self, r: u32, g: &mut OverwriteGuard<'_>) {
+        self.overwritten.set_release(r, g);
     }
 
     fn new(src: KeySrc, id: JournalKeyId, rewind: bool) -> Self {
-        JournalKey {
-            src,
-            id,
-            flags:             JournalKeyFlags::new().with_rewind(rewind),
-            overwritten:       ::pin_init::zeroed(),
-            overwritten_range: ::pin_init::zeroed(),
-        }
+        JournalKey { src, id, flags: JournalKeyFlags::new().with_rewind(rewind), overwritten: ::pin_init::zeroed() }
     }
 
     fn new_allocated(btree: Btree, level: u32, k: KeyBox) -> Self {
@@ -373,12 +374,12 @@ impl JournalKeys {
     fn overwrite(&self, g: &mut OverwriteGuard<'_>, idx: usize) {
         let keys = self.keys();
         let k = &keys[idx];
-        k.overwritten.set(1, g);
+        k.set_overwritten(OVERWRITTEN_ALONE, g);
 
         let prev = idx.checked_sub(1).and_then(|i| keys.get(i)).filter(|k| k.is_overwritten());
         let next = keys.get(idx + 1).filter(|k| k.is_overwritten());
-        let prev_r = prev.map(|k| k.range()).filter(|&r| r != 0);
-        let next_r = next.map(|k| k.range()).filter(|&r| r != 0);
+        let prev_r = prev.and_then(JournalKey::range);
+        let next_r = next.and_then(JournalKey::range);
 
         if prev_r.is_none() && next_r.is_none() {
             if prev.is_none() && next.is_none() {
@@ -398,7 +399,7 @@ impl JournalKeys {
             range.end.store(idx + 1 + next.is_some() as usize, Relaxed);
 
             for k in [Some(k), prev, next].into_iter().flatten() {
-                k.overwritten_range.set_release(r as u32, g);
+                k.set_overwritten(r as u32, g);
             }
             return;
         }
@@ -417,28 +418,28 @@ impl JournalKeys {
         match (prev_range, next_range) {
             (Some((pr, p)), Some((nr, n))) => {
                 p.end.store(n.end.load(Relaxed), Relaxed);
-                k.overwritten_range.set_release(pr, g);
+                k.set_overwritten(pr, g);
 
                 for i in n.start.load(Relaxed)..n.end.load(Relaxed) {
                     let ik = &keys[i];
-                    assert_eq!(ik.range(), nr, "key {i} in overwrite range {nr}");
-                    ik.overwritten_range.set_release(pr, g);
+                    assert_eq!(ik.range(), Some(nr), "key {i} in overwrite range {nr}");
+                    ik.set_overwritten(pr, g);
                 }
             }
             (Some((pr, p)), None) => {
                 p.end.fetch_add(1, Relaxed);
-                k.overwritten_range.set_release(pr, g);
+                k.set_overwritten(pr, g);
                 if let Some(next) = next {
                     p.end.fetch_add(1, Relaxed);
-                    next.overwritten_range.set_release(pr, g);
+                    next.set_overwritten(pr, g);
                 }
             }
             (None, Some((nr, n))) => {
                 n.start.fetch_sub(1, Relaxed);
-                k.overwritten_range.set_release(nr, g);
+                k.set_overwritten(nr, g);
                 if let Some(prev) = prev {
                     n.start.fetch_sub(1, Relaxed);
-                    prev.overwritten_range.set_release(nr, g);
+                    prev.set_overwritten(nr, g);
                 }
             }
             (None, None) => unreachable!(),
@@ -515,8 +516,8 @@ pub(crate) fn peek_max<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, pos: B
 
             if k.is_overwritten() {
                 *idx = match k.range() {
-                    0 => *idx + 1,
-                    r => jk.overwrite_range(r, &rcu).end.load(Relaxed),
+                    None    => *idx + 1,
+                    Some(r) => jk.overwrite_range(r, &rcu).end.load(Relaxed),
                 };
                 continue;
             }
@@ -572,8 +573,7 @@ pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, p
             }
 
             if k.is_overwritten() {
-                let r = k.range();
-                if r != 0 {
+                if let Some(r) = k.range() {
                     *idx = jk.overwrite_range(r, &rcu).start.load(Relaxed);
                 }
                 if *idx == 0 {
@@ -763,8 +763,8 @@ impl JournalIter {
             }
 
             self.idx = match k.range() {
-                0 => self.idx + 1,
-                r => jk.overwrite_range(r, &rcu).end.load(Relaxed),
+                None    => self.idx + 1,
+                Some(r) => jk.overwrite_range(r, &rcu).end.load(Relaxed),
             };
         }
         None
