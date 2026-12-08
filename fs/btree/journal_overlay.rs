@@ -101,17 +101,7 @@ nest! {
     #[derive(BitfieldMembers)]
     #[repr(C)]
     pub struct JournalKey {
-        /* which field is flags.allocated's: src() */
-        #>[repr(C)]
-        src: union JournalKeySrc {
-            #>[repr(C)]
-            #>[derive(Clone, Copy)]
-            journal: pub struct JournalKeyJournalPos {
-                pub journal_seq_offset: u32,
-                pub journal_offset: u32,
-            },
-            allocated_k: ManuallyDrop<KeyBox>,
-        },
+        src: KeySrc,
         #[members]
         #>[derive(MaybeZeroable)]-
         #>[bitfield(u16)]
@@ -123,9 +113,8 @@ nest! {
         #>[derive(MaybeZeroable)]-
         #>[bitfield(u8)]
         flags: pub struct JournalKeyFlags {
-            allocated:   bool,
             rewind:      bool,
-            __pad:       u6,
+            __pad:       u7,
         },
         /*
          * Set, and overwritten_range, under overwrite_lock, while the keys
@@ -216,35 +205,73 @@ impl JournalKey {
         self.overwritten_range.get_acquire()
     }
 
-    fn new(src: JournalKeySrc, id: JournalKeyId, flags: JournalKeyFlags) -> Self {
-        JournalKey { src, id, flags, overwritten: ::pin_init::zeroed(), overwritten_range: ::pin_init::zeroed() }
-    }
-
-    fn new_read(pos: JournalKeyJournalPos, id: JournalKeyId, rewind: bool) -> Self {
-        Self::new(JournalKeySrc { journal: pos }, id, JournalKeyFlags::new().with_rewind(rewind))
+    fn new(src: KeySrc, id: JournalKeyId, rewind: bool) -> Self {
+        JournalKey {
+            src,
+            id,
+            flags:             JournalKeyFlags::new().with_rewind(rewind),
+            overwritten:       ::pin_init::zeroed(),
+            overwritten_range: ::pin_init::zeroed(),
+        }
     }
 
     fn new_allocated(btree: Btree, level: u32, k: KeyBox) -> Self {
-        Self::new(JournalKeySrc { allocated_k: ManuallyDrop::new(k) },
-                  JournalKeyId::new().with_btree_id(btree).with_level(level as u8),
-                  JournalKeyFlags::new().with_allocated(true))
+        Self::new(KeySrc { own: ManuallyDrop::new(k) },
+                  JournalKeyId::new().with_btree_id(btree).with_level(level as u8), false)
     }
 
-    fn src(&self) -> Src<'_> {
-        unsafe {
-            if self.allocated() {
-                Src::Own(&self.src.allocated_k)
-            } else {
-                Src::Journal(self.src.journal)
-            }
-        }
+    /// Whether it's a key inserted since the journal was read.
+    pub(crate) fn allocated(&self) -> bool {
+        self.journal_pos().is_none()
     }
 
     /// Where in the journal it was read from: None for a key inserted since.
     pub(crate) fn journal_pos(&self) -> Option<JournalKeyJournalPos> {
-        match self.src() {
+        match self.src.get() {
             Src::Journal(pos) => Some(pos),
             Src::Own(_)       => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JournalKeyJournalPos {
+    pub journal_seq_offset: u32,
+    pub journal_offset: u32,
+}
+
+/// Where a journal key's key is, in a word: its own box, or - bit 0 set,
+/// which a box's address never has - where in the journal it was read from.
+union KeySrc {
+    word: u64,
+    own:  ManuallyDrop<KeyBox>,
+}
+
+const _: () = assert!(size_of::<KeyBox>() == size_of::<u64>());
+
+impl KeySrc {
+    fn journal(pos: JournalKeyJournalPos) -> Self {
+        assert!(pos.journal_offset < 1 << 31, "a journal key {} u64s into its entry", pos.journal_offset);
+        KeySrc { word: u64::from(pos.journal_seq_offset) << 32 | u64::from(pos.journal_offset) << 1 | 1 }
+    }
+
+    fn get(&self) -> Src<'_> {
+        unsafe {
+            match self.word {
+                w if w & 1 != 0 => Src::Journal(JournalKeyJournalPos {
+                    journal_seq_offset: (w >> 32) as u32,
+                    journal_offset:     w as u32 >> 1,
+                }),
+                _ => Src::Own(&self.own),
+            }
+        }
+    }
+}
+
+impl Drop for KeySrc {
+    fn drop(&mut self) {
+        if let Src::Own(_) = self.get() {
+            unsafe { ManuallyDrop::drop(&mut self.own) }
         }
     }
 }
@@ -256,14 +283,6 @@ enum Src<'a> {
     Journal(JournalKeyJournalPos),
     /// Its own, inserted since
     Own(&'a KeyBox),
-}
-
-impl Drop for JournalKey {
-    fn drop(&mut self) {
-        if self.allocated() {
-            unsafe { ManuallyDrop::drop(&mut self.src.allocated_k) }
-        }
-    }
 }
 
 /// A key a journal key has of its own, inserted since the journal was read.
@@ -291,7 +310,7 @@ impl JournalKeys {
     /// Key @k: its own, or in the journal entry it was read from.
     #[inline]
     pub(crate) fn key<'a>(&'a self, k: &'a JournalKey) -> &'a BkeyI {
-        match k.src() {
+        match k.src.get() {
             Src::Own(k)       => k,
             Src::Journal(pos) => self.entry(pos).key_at(pos.journal_offset),
         }
@@ -452,7 +471,7 @@ impl JournalKeys {
     /// from - had alone, not rw.
     pub(crate) fn key_mut<'a>(&'a self, _not_rw: &'a mut NotRw<'_>, k: &JournalKey) -> &'a mut BkeyI {
         /* the pointer the key's box was made from, for a key to write */
-        let p = match k.src() {
+        let p = match k.src.get() {
             Src::Own(k)       => ThinBox::as_ptr(k),
             Src::Journal(pos) => {
                 let e = self.entry(pos);
@@ -887,7 +906,7 @@ fn sort_cmp(jk: &JournalKeys, l: &JournalKey, r: &JournalKey) -> Ordering {
             return l.allocated().cmp(&r.allocated());
         };
 
-        let o = (lp.journal_seq_offset, lp.journal_offset).cmp(&(rp.journal_seq_offset, rp.journal_offset));
+        let o = lp.cmp(&rp);
         if l.flags.rewind() && r.flags.rewind() { o.reverse() } else { o }
     })
 }
@@ -959,12 +978,12 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
             }
 
             for k in entry_keys {
-                let n = JournalKey::new_read(
-                    JournalKeyJournalPos {
+                let n = JournalKey::new(
+                    KeySrc::journal(JournalKeyJournalPos {
                         journal_seq_offset: (seq - fs.journal_entries_base_seq.get()) as u32,
                         journal_offset: ((k.as_bytes().as_ptr() as usize - i.j.start.as_u64s().as_ptr() as usize)
                                          / size_of::<u64>()) as u32,
-                    },
+                    }),
                     JournalKeyId::new()
                         .with_btree_id(Btree(entry.btree_id.into()))
                         .with_level(entry.level),
