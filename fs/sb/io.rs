@@ -145,7 +145,7 @@ use crate::btree::bkey::ValidateFlags;
 use crate::c;
 use crate::data::checksum::{csum_err_msg, csum_vstruct};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
-use crate::data_structures::{array_vec::ArrayVec, bitmap::LeBitmap, dst_room::DstRoomIn};
+use crate::data_structures::{array_vec::ArrayVec, bitmap::{AtomicBitArray, LeBitmap}, dst_room::DstRoomIn};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
@@ -233,7 +233,7 @@ pub struct SbCpu {
     pub features: SbFeatures,
     pub compat: SbCompats,
     pub recovery_passes_required: u64,
-    pub errors_silent: [usize; bits_to_longs(SbErrorId::NR as usize)],
+    pub errors_silent: AtomicBitArray<{ bits_to_longs(SbErrorId::NR as usize) }>,
     pub btrees_lost_data: u64,
     pub btrees_clean: u64,
 
@@ -1613,10 +1613,8 @@ impl<'a> SbWrite<'a> {
     pub fn set_err_silent(&mut self, err: SbErrorId) -> bool {
         let ext = self.field_mut::<SbFieldExt<Validated>>()
             .expect("an ext section: a mounted filesystem's superblock has one");
-        let (word, bit) = (err.0 as usize / 64, 1u64 << (err.0 % 64));
-        let v = ext.errors_silent[word].get();
-        ext.errors_silent[word].set(v | bit);
-        self.record(v & bit == 0)
+        let was = LeBitmap::from_words_mut(&mut ext.errors_silent).test_and_set(err.0 as usize);
+        self.record(!was)
     }
 
     /// Compat feature @compat set, recorded: whether it wasn't already.
@@ -2752,20 +2750,17 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
             cpu.recovery_passes_required.set(
                 passes_from_stable(e.recovery_passes_required[0].get()));
 
-            // the section's little-endian words as longs: le_bitvector_to_cpu()
-            const _: () = assert!(size_of::<[usize; bits_to_longs(SbErrorId::NR as usize)]>()
-                                  <= size_of::<[Le64; 8]>());
+            const _: () = assert!(SbErrorId::NR as usize <= 8 * 64, "errors_silent is [Le64; 8]");
             let silent = LeBitmap::from_words(&e.errors_silent);
-            let bits = usize::BITS as usize;
-            for (i, w) in cpu.errors_silent.iter().enumerate() {
-                w.set((0..bits).filter(|&b| silent.test(i * bits + b)).fold(0, |w, b| w | 1 << b));
+            for id in 0..SbErrorId::NR as usize {
+                cpu.errors_silent.assign(id, silent.test(id));
             }
 
             cpu.btrees_lost_data.set(e.btrees_lost_data().get());
             // grown since: 0 in an older version's section
             cpu.btrees_clean.set(e.btrees_clean().get());
         }
-        None => cpu.errors_silent.iter().for_each(|w| w.set(0)),
+        None => cpu.errors_silent.store(&Default::default()),
     }
 
     let _ = SbFieldMembersV2::<Validated>::to_cpu(fs, sb);
