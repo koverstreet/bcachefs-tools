@@ -151,7 +151,7 @@ impl Bitmap {
 
     /// The first clear bit from @start, before @end: find_next_zero_bit().
     pub fn next_zero(&self, start: usize, end: usize) -> Option<usize> {
-        (start..end).find(|&bit| !self.test(bit))
+        next_set(start, end, |i| self.0.get(i).map(|w| !w))
     }
 
     fn zip_mut(&mut self, o: &Bitmap, f: impl Fn(usize, usize) -> usize) {

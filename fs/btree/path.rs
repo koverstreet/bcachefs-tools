@@ -965,40 +965,10 @@ impl BtreeTrans<'_> {
     }
 
     fn path_alloc(&self, paths: &mut Paths<'_>, pos: PathIdx) -> PathIdx {
-        /* trans->nr_paths is always a multiple of BITS_PER_LONG, we can improve
-         * over find_first_zero_bit */
-        let words = self.nr_paths.get() as usize / usize::BITS as usize;
-        for w in 0..words {
-            let word = self.paths_allocated().0.words()[w];
-            if !word != 0 {
-                let idx = (w * usize::BITS as usize + (!word).trailing_zeros() as usize) as PathIdx;
-
-                /*
-                 * Do this before marking the new path as allocated, since it won't be
-                 * initialized yet:
-                 */
-                if idx > self.nr_paths_max.get() {
-                    self.update_max_paths(paths);
-                }
-
-                paths.set_allocated(idx, true);
-                self.path_init(paths, pos, idx);
-                return idx;
-            }
-        }
-
-        self.paths_realloc(paths, pos)
-    }
-
-    #[inline(never)]
-    fn paths_realloc(&self, paths: &mut Paths<'_>, pos: PathIdx) -> PathIdx {
-        if self.nr_paths.get() as u32 == BTREE_ITER_MAX {
-            self.path_overflow(paths);
+        let (allocated, nr) = self.paths_allocated();
+        let Some(idx) = allocated.next_zero(0, nr).map(|i| i as PathIdx).or_else(|| self.paths_realloc(paths)) else {
             return 0;
-        }
-
-        let idx = self.nr_paths.get();
-        paths.grow();
+        };
 
         /*
          * Do this before marking the new path as allocated, since it won't be
@@ -1011,6 +981,19 @@ impl BtreeTrans<'_> {
         paths.set_allocated(idx, true);
         self.path_init(paths, pos, idx);
         idx
+    }
+
+    /// The table grown, for its first new path: None at BTREE_ITER_MAX.
+    #[inline(never)]
+    fn paths_realloc(&self, paths: &mut Paths<'_>) -> Option<PathIdx> {
+        if self.nr_paths.get() as u32 == BTREE_ITER_MAX {
+            self.path_overflow(paths);
+            return None;
+        }
+
+        let idx = self.nr_paths.get();
+        paths.grow();
+        Some(idx)
     }
 
     fn path_init(&self, paths: &mut Paths<'_>, pos: PathIdx, idx: PathIdx) {
