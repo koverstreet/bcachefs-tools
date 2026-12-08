@@ -5,7 +5,7 @@
 //! attempt without blocking on it while holding them.
 
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{fence, Ordering::Acquire};
+use core::sync::atomic::{fence, Ordering::{Acquire, Relaxed}};
 use crate::btree::bbpos::{Bbpos, Blbpos};
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::key_cache::BkeyCached;
@@ -1249,7 +1249,7 @@ impl BtreeTrans<'_> {
     pub(crate) fn wait_on_node_flag(&self, paths: &mut Paths<'_>, b: &BtreeNode, flag: fn(&BtreeNodeFlags) -> bool) {
         let clear = |f: BtreeNodeFlags| !flag(&f);
 
-        while !clear(b.flags.load()) {
+        while !clear(b.flags.load(Relaxed)) {
             match self.srcu_wait_budget(paths) {
                 Some(left) => { b.flags.wait_until_timeout(Sleep::UNINTERRUPTIBLE.io(), left, clear); }
                 None       => { let Ok(()) = b.flags.wait_until(Sleep::UNINTERRUPTIBLE.io(), clear); }

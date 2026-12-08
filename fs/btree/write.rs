@@ -220,7 +220,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
     bc.update_throttle();
     bc.nr_in_flight_wait.wake();
 
-    b.flags.set_write_in_flight_inner(false);
+    b.flags.set_write_in_flight_inner(false, Relaxed);
     fence(SeqCst);
     b.flags.wake();
 
@@ -249,7 +249,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
     {
         let ret = trans.lockrestart_do(|t| write_update_key(t, &key, &failed, &b));
         if ret.is_err() {
-            b.flags.set_noevict(true);
+            b.flags.set_noevict(true, Relaxed);
         }
 
         if ret.is_err_and(|e| !e.matches(Errno::EROFS)) || !failed.is_empty() {
@@ -407,13 +407,13 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
 
     /* a pending write: all but the bset accumulating, and no whiteouts */
     let pending = old.prev_write_pending();
-    let sets = usize::from(b.flags.nr_written_bsets())..contents.nsets as usize - usize::from(pending);
+    let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.nsets as usize - usize::from(pending);
     let whiteouts = if pending { 0..0 } else { b.unwritten_whiteouts() };
     let fs_ref = unsafe { BackRef::new(fs) };
     /* the bounce is the task's */
     let w = BsetWrite::build(unsafe { fs_ref.get() }, &claim, contents, sets.clone(), whiteouts);
     /* written - or with nothing to put on disk, all their keys overwritten */
-    b.flags.set_nr_written_bsets(sets.end as u8);
+    b.flags.set_nr_written_bsets(sets.end as u8, Relaxed);
 
     let Some(mut w) = w else {
         write_done(fs, b);
@@ -441,7 +441,7 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
      * break:
      */
     if sealed.is_err() || fs.journal.error().is_err() || fs.opts().nochanges.get() != 0 {
-        b.flags.set_noevict(true);
+        b.flags.set_noevict(true, Relaxed);
         b.written.set(b.written.get() + w.sectors);
         drop(w);
         write_done(fs, b);
@@ -645,17 +645,17 @@ impl BsetWrite {
 }
 
 pub fn post_write_cleanup(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> bool {
-    if !b.flags.just_written() {
+    if !b.flags.just_written(Relaxed) {
         return false;
     }
 
-    b.flags.set_just_written(false);
+    b.flags.set_just_written(false, Relaxed);
 
     /*
      * XXX: decide if we really want to unconditionally sort down to a
      * single bset:
      */
-    let written = b.flags.nr_written_bsets();
+    let written = b.flags.nr_written_bsets(Relaxed);
     let invalidated_iter = if written > 1 {
         btree_node_sort(fs, b.node(), b.contents_mut(), 0, written.into());
         true
@@ -700,7 +700,7 @@ pub(crate) fn node_write_trans(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, id
         let b = paths[idx].locked_btree_node(level).expect("a node to write, held by its path");
         assert!(!six_lock_write_held(b.c.lock.six()), "node_write_trans() of a node held for write: node_write_locked()");
         node_write(fs, b, ty, flags);
-        b.flags.just_written()
+        b.flags.just_written(Relaxed)
     };
 
     /* don't cycle lock unnecessarily: */
@@ -721,7 +721,7 @@ pub(crate) fn node_write_locked(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_, B
                                 ty: BtreeWriteType, flags: BtreeWriteFlags) {
     let fs = trans.fs();
     node_write(fs, b.held(), ty, flags);
-    if b.flags.just_written() {
+    if b.flags.just_written(Relaxed) {
         post_write_cleanup(fs, b);
     }
 }
@@ -740,10 +740,10 @@ pub(in crate::btree) fn init_next(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_,
     ebug_assert!(six_lock_counts(b.c.lock.six())[SixLockType::SIX_LOCK_write] != 0);
     let contents = b.contents();
     assert!(!b.bset_written(1));
-    assert!(!b.flags.just_written());
+    assert!(!b.flags.just_written(Relaxed));
 
     if contents.nsets as u32 == MAX_BSETS &&
-        !b.flags.write_in_flight() &&
+        !b.flags.write_in_flight(Relaxed) &&
         contents.should_compact_all(fs)
     {
         node_write_locked(trans, b, BtreeWriteType::init_next_bset, BtreeWriteFlags::empty());
@@ -813,7 +813,7 @@ impl Fs {
             for i in 0..lists.live.len() {
                 let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[i].dirty) };
                 while let Some((lists, b)) = walk.next() {
-                    b.flags.set_dirty(false);
+                    b.flags.set_dirty(false, Relaxed);
                     let _ = self.btree_node_transition_state_locked(lists, b, b.live_state());
                 }
             }
@@ -841,7 +841,7 @@ impl Fs {
          */
         // off bc->nodes only by node_mem_free(), at the cache's exit
         for (_, b) in unsafe { self.btree.cache.nodes.items_from_unguarded(0) } {
-            if flag(&b.flags.load()) {
+            if flag(&b.flags.load(Relaxed)) {
                 b.wait_on_flag(flag);
                 ret = true;
             }

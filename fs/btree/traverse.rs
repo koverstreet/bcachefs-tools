@@ -5,6 +5,7 @@
 
 use core::cmp::Ordering;
 use core::ptr::NonNull;
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::cache::btree_id_level_to_text;
@@ -99,7 +100,7 @@ impl BtreeTrans<'_> {
     pub(crate) fn path_level_init(&self, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
                                   b: LockedNode<'_, BtreeNode>) {
         let path = &mut paths[idx];
-        let unread = b.flags.read_error();
+        let unread = b.flags.read_error(Relaxed);
         ebug_assert!(!path.cached());
         ebug_assert!(unread || path.pos_in_node(b));
 
@@ -481,7 +482,7 @@ impl BtreeTrans<'_> {
 
         /* an unread node, had under READ_ERRORS, has no keys to go down through */
         if flags.contains(BtreeIterFlags::READ_ERRORS) &&
-           paths[idx].locked_btree_node(level).is_some_and(|b| b.flags.read_error()) {
+           paths[idx].locked_btree_node(level).is_some_and(|b| b.flags.read_error(Relaxed)) {
             return Err(fs.err(Errcode::btree_node_read_err_cached));
         }
 

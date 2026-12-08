@@ -32,7 +32,7 @@ use core::mem::offset_of;
 use core::ops::{ControlFlow, Deref, Range};
 use core::pin::Pin;
 use core::ptr;
-use core::sync::atomic::{fence, Ordering::SeqCst};
+use core::sync::atomic::{fence, Ordering::{Relaxed, SeqCst}};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_val_to_text, BadU64s, BkeyI, BkeySC, POS_MIN, SPOS_MAX, ValidateFlags};
@@ -94,14 +94,14 @@ impl ReadInFlightNode {
     pub fn new(node: &BtreeNode, held: &SixHold<'_>) -> Self {
         assert!(held.ty() == SIX_LOCK_write && ptr::eq(held.lock(), &*node.c.lock),
                 "a node's read without its write lock");
-        node.flags.set_read_in_flight(true);
+        node.flags.set_read_in_flight(true, Relaxed);
         ReadInFlightNode { node: unsafe { BackRef::new(node) } }
     }
 
     /// new(), for a node the caller owns, write locked, and nothing else can
     /// find or free - while @f runs, which its read can't outlive.
     pub(crate) fn with_owned<R>(node: &mut OwnedNode, f: impl FnOnce(&mut Self) -> R) -> R {
-        node.flags.set_read_in_flight(true);
+        node.flags.set_read_in_flight(true, Relaxed);
         f(&mut ReadInFlightNode { node: unsafe { BackRef::new(&**node) } })
     }
 
@@ -130,7 +130,7 @@ impl Deref for ReadInFlightNode {
 impl Drop for ReadInFlightNode {
     fn drop(&mut self) {
         let b = &*self.node;
-        b.flags.set_read_in_flight(false);
+        b.flags.set_read_in_flight(false, Relaxed);
         fence(SeqCst);
         b.flags.wake();
     }
@@ -263,7 +263,7 @@ impl NodeRead<'_> {
              */
             msg.ratelimit(&fs.btree.read_errors_hard);
 
-            b.flags.set_read_error(true);
+            b.flags.set_read_error(true, Relaxed);
             let _ = btree_lost_data(fs, &mut msg, btree);
             note_lost_extents(fs, btree, self.node.key().into());
             prt!(&mut msg, "error {}\n", err);
@@ -283,7 +283,7 @@ impl NodeRead<'_> {
                 prt!(&mut msg, "repair success");
             }
 
-            if (!self.failed.is_empty() || b.flags.need_rewrite()) &&
+            if (!self.failed.is_empty() || b.flags.need_rewrite(Relaxed)) &&
                fs.recovery.runner.current_pass.get() != RecoveryPass::scan_for_btree_nodes {
                 prt!(&mut msg, " (rewriting node)");
                 fs.async_btree_op(b, self.node.contents(), AsyncBtreeOp::Rewrite);
@@ -784,7 +784,7 @@ fn sort_bsets(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, runs: &mut So
     }
 
     contents.nsets = 1;
-    b.flags.set_nr_written_bsets(1);
+    b.flags.set_nr_written_bsets(1, Relaxed);
     b.set_mut(contents, 0).set_bset((offset_of!(Head<BtreeNodeFirstEntry>, keys) / 8) as u16);
 
     let i = &mut contents.data_mut().keys;
@@ -823,8 +823,8 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
 
             let bytes = k.bytes();
             i = i.remove(at, bytes);
-            b.flags.set_need_rewrite(true);
-            b.flags.set_need_rewrite_error(true);
+            b.flags.set_need_rewrite(true, Relaxed);
+            b.flags.set_need_rewrite_error(true, Relaxed);
             v.keys_lost();
             continue;
         }
@@ -889,8 +889,8 @@ fn node_read_done(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resu
     }
 
     if p.written == 0 {
-        b.flags.set_need_rewrite(true);
-        b.flags.set_need_rewrite_ptr_written_zero(true);
+        b.flags.set_need_rewrite(true, Relaxed);
+        b.flags.set_need_rewrite_ptr_written_zero(true, Relaxed);
     }
 
     Ok(())
@@ -947,7 +947,7 @@ pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
             fs.emergency_read_only(&mut msg);
         }
 
-        b.flags.set_read_error(true);
+        b.flags.set_read_error(true, Relaxed);
         drop(node);
         return;
     };
@@ -1011,7 +1011,7 @@ impl Fs {
         trans.unlock();
         node_read(&trans, read, true);
 
-        let ret = if b.flags.read_error() {
+        let ret = if b.flags.read_error(Relaxed) {
             let _ = self.btree_node_transition_state(b, BtreeNodeCacheState::FREEABLE);
             Err(self.err(Errcode::btree_node_read_error))
         } else {

@@ -180,8 +180,8 @@ impl OwnedNode<Write> {
     /// Its buffers freed, and put back FREED - a struct for the next
     /// allocation - its locks released.
     pub(super) fn free(mut self, fs: &Fs, lists: &mut BtreeCacheGuard<'_>) {
-        ebug_assert!(!self.flags.write_in_flight(), "freeing the buffers of a node with a write in flight");
-        self.flags.set_just_written(false);
+        ebug_assert!(!self.flags.write_in_flight(Relaxed), "freeing the buffers of a node with a write in flight");
+        self.flags.set_just_written(false, Relaxed);
         self.locked().contents_mut().bufs.free_accounted();
         let _ = fs.btree_node_transition_state_locked(lists, &self, State::FREED);
         self.unlock();
@@ -218,7 +218,7 @@ impl BtreeTrans<'_> {
                                             ReclaimFlags::ALLOW_DIRTY)
             });
             if let Some((b, held)) = dirty {
-                if b.flags.dirty() {
+                if b.flags.dirty(Relaxed) {
                     node_write(self.fs(), LockedNode::of_hold(b, &held), BtreeWriteType::cache_reclaim,
                                BtreeWriteFlags::empty());
                 }
@@ -304,15 +304,15 @@ impl BtreeTrans<'_> {
             return Err(Errcode::ENOMEM_btree_node_mem_alloc.into());
         };
 
-        assert!(!n.flags.dirty(), "a dirty node allocated");
-        assert!(!n.flags.write_in_flight(), "a node allocated with a write in flight");
+        assert!(!n.flags.dirty(Relaxed), "a dirty node allocated");
+        assert!(!n.flags.write_in_flight(Relaxed), "a node allocated with a write in flight");
 
         /* it may have been a node our paths still have cached: */
         self.node_forget(paths, &*n);
 
         let mut locked = n.locked();
         let b = locked.node();
-        b.flags.store(Default::default());
+        b.flags.store(Default::default(), Relaxed);
         b.written.set(0);
         let contents = locked.contents_mut();
         if let Some(bufs) = new_bufs {

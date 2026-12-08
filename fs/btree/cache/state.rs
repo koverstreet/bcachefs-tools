@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::ptr::NonNull;
-use core::sync::atomic::{fence, Ordering::SeqCst};
+use core::sync::atomic::{fence, Ordering::{Relaxed, SeqCst}};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{BkeyI, BkeySC};
 use crate::btree::cache::{btree_ptr_hash_val, cached_node, node_hash_val, BtreeCacheGuard,
@@ -81,8 +81,8 @@ impl BtreeCacheGuard<'_> {
     /// @b in @to, pinned or not: off the list its state and pinned flag had
     /// it on, onto that one's - the counts with it.
     pub(crate) fn set_node_state(&mut self, b: &BtreeNode, to: State, pinned: bool) {
-        let (from, was_pinned) = (b.cache_state(self), b.flags.pinned());
-        b.flags.set_pinned(pinned);
+        let (from, was_pinned) = (b.cache_state(self), b.flags.pinned(Relaxed));
+        b.flags.set_pinned(pinned, Relaxed);
         b.set_cache_state(self, to);
 
         if let Some(nr) = self.nr(from, was_pinned) {
@@ -125,7 +125,7 @@ impl Fs {
                                                      mut new: State) -> Result<(), BchError> {
         let bc = &self.btree.cache;
         let old = b.cache_state(lists);
-        let mut pinned = b.flags.pinned();
+        let mut pinned = b.flags.pinned(Relaxed);
         let mut ret = Ok(());
         let data = b.data_unlocked();
 
@@ -150,13 +150,13 @@ impl Fs {
          * clear it and carry on: the state bookkeeping below handles the
          * DIRTY exit either way.
          */
-        if crate::warn_once!(!state_hashed(new) && b.flags.dirty(), self,
+        if crate::warn_once!(!state_hashed(new) && b.flags.dirty(Relaxed), self,
                              "dirty node in unhashed state transition") {
             let mut msg = self.log().msg();
             prt!(msg, "dirty node in unhashed state transition {} -> {}\n", old as u32, new as u32);
             prt!(msg, "btree={} level={} cache_state={} flags=0x{:x} hash_val=0x{:x}\n",
-                 b.c.btree_id.get(), b.c.level.get(), old as u32, b.flags.load().into_bits(), b.hash_val());
-            b.flags.set_dirty(false);
+                 b.c.btree_id.get(), b.c.level.get(), old as u32, b.flags.load(Relaxed).into_bits(), b.hash_val());
+            b.flags.set_dirty(false, Relaxed);
         }
 
         if old == new {
@@ -187,7 +187,7 @@ impl Fs {
             assert!(bc.table.remove_entry(&b.hash_val(), NonNull::from(b)),
                     "a hashed node, hash_val 0x{:x}, not in the table", b.hash_val());
             b.set_hash_val(lists, 0);
-            b.flags.set_just_written(false);
+            b.flags.set_just_written(false, Relaxed);
 
             /*
              * The node identity is now gone. Any waiters parked on b->c.lock
@@ -214,11 +214,11 @@ impl Fs {
 
         match new {
             State::FREEABLE => {
-                assert!(!b.flags.permanent(), "a permanent node made freeable");
+                assert!(!b.flags.permanent(Relaxed), "a permanent node made freeable");
                 assert!(!data.is_null(), "a node with no buffer made freeable");
             }
             State::FREED => {
-                assert!(!b.flags.permanent(), "a permanent node freed");
+                assert!(!b.flags.permanent(Relaxed), "a permanent node freed");
                 assert!(data.is_null(), "a node freed with its buffer");
             }
             _ => {}
@@ -242,7 +242,7 @@ impl Fs {
      */
     pub fn btree_node_set_dirty(&self, b: &BtreeNode) {
         let mut lists = self.btree.cache.lock.lock();
-        if b.flags.swap_dirty(true) {
+        if b.flags.swap_dirty(true, SeqCst) {
             return;
         }
         if state_hashed(b.cache_state(&lists)) {

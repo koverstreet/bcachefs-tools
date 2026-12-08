@@ -41,14 +41,14 @@ impl InteriorUpdate<'_> {
      */
     pub(super) fn updated_node(&self, b: LockedNode<'_, BtreeNode>) {
         assert!(self.level_end() >= usize::from(b.c.level.get()), "an interior update's node past its reserve");
-        assert!(b.flags.dirty(), "an interior update's node not dirty");
+        assert!(b.flags.dirty(Relaxed), "an interior update's node not dirty");
         assert!(b.c.level.get() != 0, "an interior update's node a leaf");
 
-        let slot = b.flags.write_idx();
+        let slot = b.flags.write_idx(Relaxed);
         let mut g = self.make_visible(Mode::Node(BtreeNodeRef::from(b), slot));
         self.level_end.store(b.c.level.get(), Relaxed);
 
-        b.flags.set_write_blocked(true);
+        b.flags.set_write_blocked(true, Relaxed);
         unsafe { write_blocked(b.node(), slot, &mut g).push_front(self) };
     }
 
@@ -100,11 +100,11 @@ impl InteriorUpdate<'_> {
         {
             let _g = fs.btree.interior_updates.lock.lock();
             n.will_make_reachable.set(self.raw);
-            n.flags.set_will_make_reachable(true);
+            n.flags.set_will_make_reachable(true, Relaxed);
         }
 
         fs.btree_node_set_dirty(n.node());
-        n.flags.set_need_write(true);
+        n.flags.set_need_write(true, Relaxed);
 
         {
             let owned = &mut *self.owned.borrow_mut();
@@ -123,9 +123,9 @@ impl InteriorUpdate<'_> {
     pub(super) fn will_free_node(&self, b: LockedNode<'_, BtreeNode>) {
         let fs = self.fs();
 
-        b.flags.set_dying(true);
+        b.flags.set_dying(true, Relaxed);
 
-        if b.flags.fake() {
+        if b.flags.fake(Relaxed) {
             return;
         }
 
@@ -150,10 +150,10 @@ impl InteriorUpdate<'_> {
             });
         }
 
-        b.flags.set_dirty(false);
-        b.flags.set_need_write(false);
-        b.flags.set_write_blocked(false);
-        b.flags.set_prev_write_blocked(false);
+        b.flags.set_dirty(false, Relaxed);
+        b.flags.set_need_write(false, Relaxed);
+        b.flags.set_write_blocked(false, Relaxed);
+        b.flags.set_prev_write_blocked(false, Relaxed);
 
         /*
          * Does this node have unwritten data that has a pin on the journal?
@@ -295,7 +295,7 @@ fn new_node_keys_set(t: &TransAttempt<'_, '_>, held: &Held<'_>) {
 #[inline(never)]
 fn btree_node_seq_matches(b: &BtreeNode, seq: Le64) -> bool {
     /* b->data is not stable while read in flight */
-    if b.flags.read_in_flight() {
+    if b.flags.read_in_flight(Relaxed) {
         return false;
     }
 
@@ -429,7 +429,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
             let b = r.node(fs);
 
             b.will_make_reachable.clear(NonNull::from(u));
-            b.flags.set_will_make_reachable(false);
+            b.flags.set_will_make_reachable(false, Relaxed);
             new_nodes.push(r);
         }
         ret
@@ -483,7 +483,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
             let level = b.c.level();
             trans.node_lock_write(paths, idx, level)?;
 
-            let pending = slot != b.flags.write_idx();
+            let pending = slot != b.flags.write_idx(Relaxed);
             let do_pin = {
                 let mut g = fs.btree.interior_updates.lock.lock();
                 let blocked = write_blocked(b, slot, &mut g);
@@ -491,9 +491,9 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
                 unsafe { blocked.remove(u) };
                 if blocked.is_empty() {
                     if pending {
-                        b.flags.set_prev_write_blocked(false);
+                        b.flags.set_prev_write_blocked(false, Relaxed);
                     } else {
-                        b.flags.set_write_blocked(false);
+                        b.flags.set_write_blocked(false, Relaxed);
                     }
                 }
 
@@ -509,8 +509,8 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
 
             if do_pin {
                 assert!(b.c.level.get() != 0, "an interior update's node a leaf");
-                assert!(b.flags.dirty(), "an interior update's node not dirty");
-                assert!(!pending || b.flags.prev_write_pending(), "an interior update blocking a write gone");
+                assert!(b.flags.dirty(Relaxed), "an interior update's node not dirty");
+                assert!(!pending || b.flags.prev_write_pending(Relaxed), "an interior update blocking a write gone");
 
                 if ret.is_ok() {
                     let mut w = paths[idx].locked_btree_node_mut(level).expect("an interior update's node, write locked");
@@ -529,7 +529,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
                      * because recovery won't know to ignore
                      * this write:
                      */
-                    b.flags.set_never_write(true);
+                    b.flags.set_never_write(true, Relaxed);
                 }
             }
 

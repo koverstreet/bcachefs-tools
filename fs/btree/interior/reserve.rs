@@ -6,6 +6,7 @@
 //! it takes from it, set up; and the nodes it frees, freed in memory.
 
 use core::ptr;
+use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::capacity::DiskReserved;
 use crate::alloc::disk_groups::Target;
@@ -59,12 +60,12 @@ fn format_fits(b: LockedNode<'_, BtreeNode>, new_f: &BkeyFormat) -> bool {
 fn node_free(fs: &Fs, b: &BtreeNode) {
     fs.event_inc_trace(events::btree_node_free, |out| prt!(out, "{}", b.pos_to_text(fs)));
 
-    assert!(!b.flags.write_blocked() && !b.flags.prev_write_blocked(), "freeing a write blocked node");
-    assert!(!b.flags.need_write(), "freeing a node that needs writing");
+    assert!(!b.flags.write_blocked(Relaxed) && !b.flags.prev_write_blocked(Relaxed), "freeing a write blocked node");
+    assert!(!b.flags.need_write(Relaxed), "freeing a node that needs writing");
     assert!(!fs.btree_id_root(b.c.btree_id.get().into()).is_some_and(|r| ptr::eq(r, b)), "freeing a root");
 
-    b.flags.set_permanent(false);
-    b.flags.set_noevict(false);
+    b.flags.set_permanent(false, Relaxed);
+    b.flags.set_noevict(false, Relaxed);
 }
 
 /// A new node's range: its key's, and its data's.
@@ -302,7 +303,7 @@ impl<'t> InteriorUpdate<'t> {
 
         let mut locked = node.locked();
         let n = locked.node();
-        n.flags.set_accessed(true);
+        n.flags.set_accessed(true, Relaxed);
 
         let contents = locked.contents_mut();
         n.bset_init_first(contents);
@@ -477,7 +478,7 @@ impl BtreeUpdate {
         }
         drop(cache);
 
-        node.flags.set_need_write(false);
+        node.flags.set_need_write(false, Relaxed);
         node_free(fs, &node);
         node.to_freelist(fs);
     }

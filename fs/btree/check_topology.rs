@@ -8,6 +8,7 @@
 //! Between steps the walk keeps only positions: each step's nodes are had by
 //! node iterators at their keys, so a restart runs the step again.
 
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeyI, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
@@ -147,10 +148,10 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
          * set_node_min() this has to leave the hash table and come back.
          * Roots can't be unhashed while flagged.
          */
-        let permanent = b.flags.load().permanent();
+        let permanent = b.flags.load(Relaxed).permanent();
         if permanent {
             let _lists = bc.lock.lock();
-            b.flags.set_permanent(false);
+            b.flags.set_permanent(false, Relaxed);
         }
 
         /* unhash, rehash */
@@ -165,7 +166,7 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
          */
         if permanent {
             let _lists = bc.lock.lock();
-            b.flags.set_permanent(true);
+            b.flags.set_permanent(true, Relaxed);
         }
     }
 
@@ -352,7 +353,7 @@ fn check_child(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &Bkey
         let paths = t.trans().paths();
         let cur_b = paths[cur.raw.path].locked_btree_node(child_level(level)).expect("a node, peeked");
 
-        if cur_b.flags.read_error() {
+        if cur_b.flags.read_error(Relaxed) {
             return Ok(Some((cur_k, Repair::DropThis)));
         }
 
@@ -655,7 +656,7 @@ fn drop_root(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, k: &BkeyI) ->
     let b = paths[idx].locked_btree_node_mut(level).expect("a root to drop, write locked");
     {
         let _lists = bc.lock.lock();
-        b.flags.set_permanent(false);
+        b.flags.set_permanent(false, Relaxed);
     }
 
     let _ = fs.btree_node_transition_state(b.node(), BtreeNodeCacheState::FREEABLE);

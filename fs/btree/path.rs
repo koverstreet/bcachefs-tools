@@ -7,7 +7,7 @@ use core::marker::PhantomData;
 use core::mem::{offset_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut, Index, IndexMut};
 use core::ptr::{self, NonNull};
-use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, BkeyI, BkeyV};
 use crate::btree::cache::{btree_id_level_to_text, OwnedNode};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeRef, BtreeTrans};
@@ -1601,7 +1601,7 @@ impl BtreeTrans<'_> {
         let b = path.locked_btree_node(level).expect("a relocked level is locked");
 
         /* had under READ_ERRORS: nothing read to check against */
-        if b.flags.read_error() {
+        if b.flags.read_error(Relaxed) {
             if !locked {
                 self.node_unlock(paths, idx, level);
             }

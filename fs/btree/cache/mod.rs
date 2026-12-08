@@ -405,7 +405,7 @@ pub fn btree_ptr_hash_val<V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> u64 {
 /// A node's identity in the node cache: its key's - or for a fake root,
 /// whose key points nowhere, its btree's, past any a real pointer's could be.
 pub fn node_hash_val(b: &BtreeNode) -> u64 {
-    if b.flags.fake() {
+    if b.flags.fake(Relaxed) {
         u64::MAX - u64::from(b.c.btree_id.get())
     } else {
         btree_ptr_hash_val(BkeySC::from(&*b.key_peek()))
@@ -443,7 +443,7 @@ impl BtreeNode {
     /// the node is already in the right state, so callers don't need "do we
     /// need to transition?" conditionals.
     pub fn live_state(&self) -> BtreeNodeCacheState {
-        let f = self.flags.load();
+        let f = self.flags.load(Relaxed);
         if f.dirty() || f.write_in_flight() {
             BtreeNodeCacheState::DIRTY
         } else {

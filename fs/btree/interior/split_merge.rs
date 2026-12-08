@@ -778,7 +778,7 @@ pub(crate) fn insert_node(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, pa
     let compacted = {
         let mut b = paths[path].locked_btree_node_mut(level).expect("an interior update's node, write locked");
 
-        if !b.flags.dirty() {
+        if !b.flags.dirty(Relaxed) {
             fs.btree_node_set_dirty(b.node());
         }
 
@@ -1551,7 +1551,7 @@ pub(crate) fn increase_depth(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pa
         {
             let _noio = MemallocFlags::noio();
             let _lists = fs.btree.cache.lock.lock();
-            paths[path].locked_btree_node(level).expect("the old root, held by its path").flags.set_permanent(false);
+            paths[path].locked_btree_node(level).expect("the old root, held by its path").flags.set_permanent(false, Relaxed);
         }
 
         trans.verify_locks(paths);

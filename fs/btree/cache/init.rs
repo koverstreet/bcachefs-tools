@@ -34,7 +34,7 @@ fn btree_cache_exit_locked_dump(fs: &Fs, lists: &BtreeCacheGuard<'_>, b: &BtreeN
     prt!(msg, "{what} on {} node at cache_exit\n",
          if state == State::FREEABLE { "freeable" } else { "live" });
     prt!(msg, "btree={} level={} cache_state={} flags=0x{:x} hash_val=0x{:x}\n",
-         b.c.btree_id.get(), b.c.level.get(), state as u32, b.flags.load().into_bits(), b.hash_val());
+         b.c.btree_id.get(), b.c.level.get(), state as u32, b.flags.load(Relaxed).into_bits(), b.hash_val());
     prt!(msg, "lock state=0x{:x} read={} intent={} write={} (recurse intent={} write={})\n",
          lock.state.load(Relaxed),
          counts[SIX_LOCK_read],
@@ -76,7 +76,7 @@ impl Fs {
     }
 
     fn btree_cache_exit_drain_node(&self, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode) {
-        assert!(!(b.flags.read_in_flight() || b.flags.write_in_flight()), "IO in flight on a node at cache exit");
+        assert!(!(b.flags.read_in_flight(Relaxed) || b.flags.write_in_flight(Relaxed)), "IO in flight on a node at cache exit");
         let Some(intent) = b.c.lock.try_lock_as(SIX_LOCK_intent) else {
             btree_cache_exit_locked_dump(self, lists, b, "intent held");
             panic!("intent held on a node at cache exit");
@@ -95,9 +95,9 @@ impl Fs {
          * cancel here too. Dirty at exit with a live journal is a bug, but
          * we're freeing everything regardless — warn, don't die.
          */
-        if b.flags.dirty() {
+        if b.flags.dirty(Relaxed) {
             crate::warn_on_once!(self.journal.error().is_ok());
-            b.flags.set_dirty(false);
+            b.flags.set_dirty(false, Relaxed);
         }
 
         OwnedNode::take(self, lists, b, held).free(self, lists);
@@ -134,7 +134,7 @@ impl PlacedDrop for FsBtreeCache {
                         Walk::new(&mut lists, |l| if dirty { &mut l.live[i].dirty } else { &mut l.live[i].clean })
                     };
                     while let Some((lists, b)) = walk.next() {
-                        b.flags.set_permanent(false);
+                        b.flags.set_permanent(false, Relaxed);
                         fs.btree_cache_exit_drain_node(lists, b);
                     }
                 }

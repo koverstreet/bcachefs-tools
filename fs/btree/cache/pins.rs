@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::ops::{ControlFlow, RangeInclusive};
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{POS_MIN, SPOS_MAX};
 use crate::btree::cache::{state::state_hashed, BtreeNodeCacheState, BtreeNodeList};
@@ -115,7 +116,7 @@ impl Fs {
         let mut lists = self.btree.cache.lock.lock();
         let is_root = self.btree_id_root(b.c.btree_id.get().into()).is_some_and(|r| core::ptr::eq(r, b));
 
-        if is_root || b.flags.pinned() {
+        if is_root || b.flags.pinned(Relaxed) {
             return;
         }
         /* pinning picks a live node's list; any other's is its state's alone */
@@ -123,7 +124,7 @@ impl Fs {
         if state_hashed(state) {
             lists.set_node_state(b, state, true);
         } else {
-            b.flags.set_pinned(true);
+            b.flags.set_pinned(true, Relaxed);
         }
     }
 }

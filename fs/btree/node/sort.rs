@@ -3,6 +3,7 @@
 use core::cmp::Ordering;
 use core::mem::offset_of;
 use core::ops::Range;
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{self, BKEY_FORMAT_CURRENT, BKEY_U64S, BkeyP};
 use crate::btree::cache::Bounce;
 use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
@@ -371,7 +372,7 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
     for set in 0..contents.nsets as usize {
         let t = contents.set[set];
         /* the bset behind a pending write stays where that write can end on disk */
-        let behind_pending = b.flags.prev_write_pending() && set + 1 == contents.nsets as usize;
+        let behind_pending = b.flags.prev_write_pending(Relaxed) && set + 1 == contents.nsets as usize;
         let moved = (set != 0 && !b.bset_written(set) && !behind_pending)
             .then(|| (t.data_offset as usize - ENTRY_KEYS, write_block.max(contents.set[set - 1].end_offset as usize)))
             .filter(|(src, dst)| src != dst);
@@ -408,7 +409,7 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
 pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, start_idx: usize, end_idx: usize) {
     let shift = end_idx - start_idx - 1;
     let sorting_entire_node = start_idx == 0 && end_idx == contents.nsets as usize;
-    let written = usize::from(b.flags.nr_written_bsets());
+    let written = usize::from(b.flags.nr_written_bsets(Relaxed));
 
     assert!(end_idx <= written || start_idx >= written,
             "sorting bsets {start_idx}..{end_idx} of a node's {}, {written} of them written: written with unwritten",
@@ -471,7 +472,7 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
     let nsets = contents.nsets as usize;
     contents.nr.bset_u64s[nsets..].fill(0);
     if end_idx <= written {
-        b.flags.set_nr_written_bsets((written - shift) as u8);
+        b.flags.set_nr_written_bsets((written - shift) as u8, Relaxed);
     }
 
     let mut t = b.set_mut(contents, start_idx);
@@ -551,7 +552,7 @@ pub fn btree_sort_into(fs: &Fs, dst: &mut LockedNode<'_, BtreeNode, Write>, src:
 pub fn btree_node_compact(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> bool {
     let (b, contents) = (b.node(), b.contents_mut());
     let nsets = contents.nsets as usize;
-    let unwritten_idx = usize::from(b.flags.nr_written_bsets()).min(nsets);
+    let unwritten_idx = usize::from(b.flags.nr_written_bsets(Relaxed)).min(nsets);
     let mut ret = false;
 
     for (start, end) in [(unwritten_idx, nsets), (0, unwritten_idx)] {

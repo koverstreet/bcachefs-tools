@@ -10,6 +10,7 @@ pub mod sort;
 use core::marker::{PhantomData, PhantomPinned};
 use core::mem::offset_of;
 use core::ops::{ControlFlow, Deref, DerefMut, Range};
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, POS_MIN,
     SPOS_MAX};
 use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCacheLockAt,
@@ -383,12 +384,12 @@ impl BtreeNode {
     }
 
     pub fn is_fake(&self) -> bool {
-        self.flags.fake()
+        self.flags.fake(Relaxed)
     }
 
     /// Not yet reachable: an interior update in flight will make it so.
     pub fn will_make_reachable(&self) -> bool {
-        self.flags.will_make_reachable()
+        self.flags.will_make_reachable(Relaxed)
     }
 
     /// The node's keys, unpacked, in order.
@@ -543,7 +544,7 @@ impl BtreeNode {
     }
 
     pub fn bset_written(&self, set: usize) -> bool {
-        set < self.flags.nr_written_bsets().into()
+        set < self.flags.nr_written_bsets(Relaxed).into()
     }
 
     pub fn last_bset_written(&self, contents: &NodeContents) -> bool {
@@ -552,7 +553,7 @@ impl BtreeNode {
 
     /* Where writing all that's unwritten can end on disk: room past it is room on disk */
     fn unwritten_end(&self, contents: &NodeContents, fs: &Fs) -> usize {
-        let unwritten = usize::from(self.flags.nr_written_bsets())..;
+        let unwritten = usize::from(self.flags.nr_written_bsets(Relaxed))..;
         let u64s = contents.sets()[unwritten].iter().map(BsetTreeEntry::u64s).sum::<usize>();
         let bytes = offset_of!(Head<BtreeNodeEntry>, keys) + size_of::<Head<Bset>>() + u64s * size_of::<u64>();
 
@@ -585,7 +586,7 @@ impl BtreeNode {
     /// Not when a write that needs a new bset can't have one: the node's
     /// rewritten, and nothing more joins the write.
     pub fn insert_fits(&self, contents: &NodeContents, fs: &Fs, u64s: usize) -> bool {
-        !self.flags.need_rewrite() &&
+        !self.flags.need_rewrite(Relaxed) &&
             !(self.new_bset_wanted() && self.want_new_bset(contents, fs).is_none()) &&
             u64s <= self.keys_u64s_remaining(contents)
     }
@@ -621,7 +622,7 @@ impl BtreeNode {
 
     /* The journal's waiting on a blocked write: it goes without what comes next */
     fn new_bset_wanted(&self) -> bool {
-        let f = self.flags.load();
+        let f = self.flags.load(Relaxed);
         f.pin_flushed() && f.write_blocked() && !f.prev_write_pending()
     }
 
@@ -629,7 +630,7 @@ impl BtreeNode {
     /// bsets before it a pending write - which has no whiteouts.
     pub fn want_new_bset(&self, contents: &NodeContents, fs: &Fs) -> Option<(u16, bool)> {
         /* the written bset, the pending one and the one accumulating are MAX_BSETS */
-        if self.flags.prev_write_pending() {
+        if self.flags.prev_write_pending(Relaxed) {
             return None;
         }
 
@@ -651,7 +652,7 @@ impl BtreeNode {
     }
 
     fn write_slot(&self, back: u8) -> usize {
-        usize::from((self.flags.write_idx() + NR_WRITES - back) % NR_WRITES)
+        usize::from((self.flags.write_idx(Relaxed) + NR_WRITES - back) % NR_WRITES)
     }
 
     pub fn current_write(&self) -> &Pin {
@@ -659,7 +660,7 @@ impl BtreeNode {
     }
 
     pub fn in_flight_write(&self) -> &Pin {
-        &self.writes[self.write_slot(1 + u8::from(self.flags.prev_write_pending()))]
+        &self.writes[self.write_slot(1 + u8::from(self.flags.prev_write_pending(Relaxed)))]
     }
 }
 

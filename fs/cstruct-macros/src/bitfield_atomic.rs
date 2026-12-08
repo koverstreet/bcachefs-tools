@@ -12,6 +12,9 @@
 //!
 //! BtreeNodeFlags is the value, as any #[bitfield] is. AtomicBtreeNodeFlags is
 //! the word: an AtomicU32, the value's own integer.
+//!
+//! Every op takes its ordering, as the std atomics' do: none is implied, so a
+//! flag that publishes another field says how at the op that publishes it.
 
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote, ToTokens};
@@ -31,11 +34,11 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
     let atomic = format_ident!("Atomic{name}");
     let word = format_ident!("Atomic{}", storage.to_string().to_uppercase());
     let ordering = quote!(::core::sync::atomic::Ordering);
-    let (relaxed, seqcst) = (quote!(#ordering::Relaxed), quote!(#ordering::SeqCst));
+    let relaxed = quote!(#ordering::Relaxed);
 
     let accessors = members.iter().map(|(m, ty, vis)| {
         let set = format_ident!("set_{m}");
-        let get = quote! { #[inline] #vis fn #m(&self) -> #ty { self.load().#m() } };
+        let get = quote! { #[inline] #vis fn #m(&self, ord: #ordering) -> #ty { self.load(ord).#m() } };
         if ty_name(ty) == "bool" {
             let swap = format_ident!("swap_{m}");
             let offset = format_ident!("{}_OFFSET", m.to_string().to_uppercase());
@@ -43,13 +46,13 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
             quote! {
                 #get
                 #[inline]
-                #vis fn #set(&self, v: bool) {
-                    if v { self.0.fetch_or(#mask, #relaxed); } else { self.0.fetch_and(!#mask, #relaxed); }
+                #vis fn #set(&self, v: bool, ord: #ordering) {
+                    let _ = self.#swap(v, ord);
                 }
                 /// Set to @v, and what it was.
                 #[inline]
-                #vis fn #swap(&self, v: bool) -> bool {
-                    (if v { self.0.fetch_or(#mask, #seqcst) } else { self.0.fetch_and(!#mask, #seqcst) }) & #mask != 0
+                #vis fn #swap(&self, v: bool, ord: #ordering) -> bool {
+                    (if v { self.0.fetch_or(#mask, ord) } else { self.0.fetch_and(!#mask, ord) }) & #mask != 0
                 }
             }
         } else {
@@ -57,8 +60,8 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
             quote! {
                 #get
                 #[inline]
-                #vis fn #set(&self, v: #ty) {
-                    let _ = self.fetch_update(#relaxed, #relaxed, |o| Some(o.#with(v)));
+                #vis fn #set(&self, v: #ty, ord: #ordering) {
+                    let _ = self.fetch_update(ord, #relaxed, |o| Some(o.#with(v)));
                 }
             }
         }
@@ -121,13 +124,13 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
             }
 
             #[inline]
-            #vis fn load(&self) -> #name {
-                #name::from_bits(self.0.load(#relaxed))
+            #vis fn load(&self, ord: #ordering) -> #name {
+                #name::from_bits(self.0.load(ord))
             }
 
             #[inline]
-            #vis fn store(&self, v: #name) {
-                self.0.store(v.into_bits(), #relaxed)
+            #vis fn store(&self, v: #name, ord: #ordering) {
+                self.0.store(v.into_bits(), ord)
             }
 
             #[inline]
@@ -146,7 +149,7 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
 
         impl crate::util::ToText for #atomic {
             fn to_text(&self, out: &mut crate::util::Printbuf) {
-                self.load().to_text(out)
+                self.load(#relaxed).to_text(out)
             }
         }
 

@@ -24,7 +24,7 @@ use crate::types::Le64;
 /// for a deletion of a key a write still has to see deleted.
 fn push_whiteout(b: &mut LockedNode<'_, BtreeNode, Write>, pos: Bpos) {
     assert!(b.keys_u64s_remaining(b.contents()) >= BKEY_U64S, "no room in a node for a whiteout");
-    ebug_assert!(!b.flags.just_written());
+    ebug_assert!(!b.flags.just_written(Relaxed));
 
     let k = b.contents().pack_pos_or_unpacked(pos);
     let k = k.key().get().as_slice();
@@ -96,7 +96,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
         let contents = b.contents();
         let keys = b.keys(contents);
 
-        ebug_assert!(!b.flags.just_written());
+        ebug_assert!(!b.flags.just_written(Relaxed));
         ebug_assert!(!b.last_bset_written(contents));
         ebug_assert!(!(deleting && insert.k.val_u64s() != 0));
         ebug_assert!(insert.k.p >= contents.data().min_key);
@@ -254,7 +254,7 @@ impl BtreeTrans<'_> {
     #[inline(always)]
     fn prep_for_write(&self, b: &mut LockedNode<'_, BtreeNode, Write>) -> bool {
         let fs = self.fs();
-        let mut reinit_iter = unlikely(b.flags.just_written()) && post_write_cleanup(fs, b);
+        let mut reinit_iter = unlikely(b.flags.just_written(Relaxed)) && post_write_cleanup(fs, b);
 
         /*
          * If the last bset has been written, or if it's gotten too big - start
@@ -377,9 +377,9 @@ impl BtreeTrans<'_> {
                 i.journal_seq = Le64::new(journal_seq.max(i.journal_seq.get()));
             }
 
-            b.add_journal_pin(fs, usize::from(b.flags.write_idx()), journal_seq);
+            b.add_journal_pin(fs, usize::from(b.flags.write_idx(Relaxed)), journal_seq);
 
-            if unlikely(!b.flags.dirty()) {
+            if unlikely(!b.flags.dirty(Relaxed)) {
                 fs.btree_node_set_dirty(b.node());
             }
 

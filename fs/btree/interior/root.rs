@@ -5,6 +5,7 @@
 //! to the in-memory roots; and the reserve cache, as text.
 
 use core::ptr;
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BkeyV, POS_MIN, SPOS_MAX};
 use crate::btree::interior::{reserve, BtreeAlloc, InteriorUpdate, NewNode};
 use crate::btree::iter::BtreeTrans;
@@ -130,7 +131,7 @@ fn set_root_inmem(fs: &Fs, b: &BtreeNode) {
      */
     {
         let _g = fs.btree.cache.lock.lock();
-        b.flags.set_permanent(true);
+        b.flags.set_permanent(true, Relaxed);
     }
 
     fs.btree.cache.roots.lock().published().roots_b[usize::from(b.c.btree_id.get())].set(root_pack(b));
@@ -225,8 +226,8 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
     let mut b = b?;
     b.set_id(btree, level);
 
-    b.flags.set_fake(true);
-    b.flags.set_need_rewrite(true);
+    b.flags.set_fake(true, Relaxed);
+    b.flags.set_need_rewrite(true, Relaxed);
 
     let mut locked = b.locked();
     let n = locked.node();

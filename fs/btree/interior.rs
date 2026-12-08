@@ -368,11 +368,11 @@ unsafe impl Sync for BtreeUpdate {}
 
 fn rewrite_reason(b: &BtreeNode) -> BtreeNodeRewriteReason {
     use self::BtreeNodeRewriteReason as r;
-    if b.flags.need_rewrite_ptr_written_zero() {
+    if b.flags.need_rewrite_ptr_written_zero(Relaxed) {
         r::ptr_written_zero
-    } else if b.flags.need_rewrite_error() {
+    } else if b.flags.need_rewrite_error(Relaxed) {
         r::error
-    } else if b.flags.need_rewrite() {
+    } else if b.flags.need_rewrite(Relaxed) {
         r::unknown
     } else {
         r::none
@@ -898,7 +898,7 @@ impl<'t> InteriorUpdate<'t> {
         let taken = core::mem::take(&mut self.owned.borrow_mut().taken);
         for Taken { at, ob } in taken.into_iter().rev() {
             let b = paths[at.path].cached_btree_node(fs, at.level).expect("a new node, held by the path it was given to");
-            if b.flags.will_make_reachable() {
+            if b.flags.will_make_reachable(Relaxed) {
                 assert!(ob.is_empty(), "a written node's open buckets, not the update's");
                 continue;
             }

@@ -471,7 +471,7 @@ impl JournalPublished {
     /* No entry open */
     fn closed() -> Self {
         let p: Self = zeroed();
-        p.hot.reservations.store(JournalResState::new().with_cur_entry(CurEntry::Closed));
+        p.hot.reservations.store(JournalResState::new().with_cur_entry(CurEntry::Closed), Relaxed);
         p
     }
 }
@@ -789,7 +789,7 @@ impl Journal {
     /// j->reservations, as it is now.
     #[inline]
     pub fn reservations(&self) -> JournalResState {
-        self.lock.hot.reservations.load()
+        self.lock.hot.reservations.load(Relaxed)
     }
 
     /// @f of the state swapped in, retried until it sticks: Ok(the state before

@@ -2,6 +2,7 @@
 
 use core::cmp::Ordering;
 use core::ops::RangeInclusive;
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, AnyKeySC, BKEY_U64S, BkeyI, BkeyP, BkeySC,
     BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
@@ -96,8 +97,8 @@ impl NodeValidate<'_> {
      * it's been written back.
      */
     fn degraded(&self) {
-        self.b.flags.set_need_rewrite(true);
-        self.b.flags.set_need_rewrite_error(true);
+        self.b.flags.set_need_rewrite(true, Relaxed);
+        self.b.flags.set_need_rewrite_error(true, Relaxed);
         let _ = self.fs.err(Errcode::fsck_fix);
     }
 
@@ -535,8 +536,8 @@ fn bset_key_drop<'i>(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &'i mut Bse
         }
     }
 
-    b.flags.set_need_rewrite(true);
-    b.flags.set_need_rewrite_error(true);
+    b.flags.set_need_rewrite(true, Relaxed);
+    b.flags.set_need_rewrite_error(true, Relaxed);
     v.keys_lost();
 
     i.remove(at, next_good_key * 8)

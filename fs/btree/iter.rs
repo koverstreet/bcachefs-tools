@@ -146,6 +146,7 @@ pub use super::trans_attempt::*;
 use bitflags::bitflags;
 use core::cell::Cell;
 use core::ptr::{self, NonNull};
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::*;
 use sum_refinements::SumRefinement;
@@ -716,7 +717,7 @@ impl<'t> BtreeIter<'t> {
             Ok(path.node(level).get()?.map(|_| {
                 let n = path.locked_btree_node(level).expect("a node peeked, held by its path");
                 /* unread, had under READ_ERRORS: no data to start from */
-                (n.key().k.p, (!n.flags.read_error()).then(|| n.contents().data().min_key))
+                (n.key().k.p, (!n.flags.read_error(Relaxed)).then(|| n.contents().data().min_key))
             }))
         });
 
@@ -2447,7 +2448,7 @@ impl<'t> BtreeNodeIter<'t> {
         let at = t.trans().paths()[iter.raw.path].l[level].b.as_ptr();
         if !ptr::eq(at.cast_const().cast(), b) {
             /* node has been freed: */
-            assert!(b.flags.dying(), "a node no longer where its key is, and not dying");
+            assert!(b.flags.dying(Relaxed), "a node no longer where its key is, and not dying");
             return Err(t.fs().err(Errcode::btree_node_dying));
         }
 

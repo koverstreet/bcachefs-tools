@@ -205,7 +205,7 @@ impl Journal {
             }
 
             g.last_flush_write = jiffies();
-            self.lock.hot.reservations.set_idx((fs.journal_cur_seq() & u64::from(JOURNAL_STATE_BUF_MASK)) as u32);
+            self.lock.hot.reservations.set_idx((fs.journal_cur_seq() & u64::from(JOURNAL_STATE_BUF_MASK)) as u32, Relaxed);
         }
 
         fs.replicas_gc_reffed()

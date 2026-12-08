@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use bitflags::bitflags;
+use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::cache::{btree_node_pos_to_text, cached_node, BtreeCacheGuard,
     BtreeCacheNotFreedReason as NotFreed, FsBtreeCache, OwnedNode};
 use crate::btree::node::{BtreeNode, BtreeWriteType};
@@ -54,7 +55,7 @@ impl Fs {
     fn reclaim_checks(&self, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode, flags: ReclaimFlags)
         -> Result<(), BchError>
     {
-        let f = b.flags.load();
+        let f = b.flags.load(Relaxed);
 
         let reason = if f.permanent() {
             NotFreed::permanent
@@ -162,14 +163,14 @@ impl Fs {
 
             let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[idx].clean) };
             while let Some((lists, b)) = walk.next() {
-                if b.flags.permanent() {
+                if b.flags.permanent(Relaxed) {
                     continue;
                 }
 
                 touched += 1;
 
-                if b.flags.accessed() {
-                    b.flags.set_accessed(false);
+                if b.flags.accessed(Relaxed) {
+                    b.flags.set_accessed(false, Relaxed);
                     lists.not_freed[NotFreed::access_bit] += 1;
                     touched -= 1;
                 } else if let Ok(held) = self.btree_node_reclaim(lists, b, ReclaimFlags::SHRINKER) {
@@ -225,7 +226,7 @@ impl Fs {
 
                 dirty.rotate();
 
-                let f = b.flags.load();
+                let f = b.flags.load(Relaxed);
                 if f.dirty() && !f.will_make_reachable() && !f.write_blocked() && !f.prev_write_blocked() {
                     if let Some(held) = b.c.lock.try_lock_as(SIX_LOCK_read) {
                         return Some((b, held));
