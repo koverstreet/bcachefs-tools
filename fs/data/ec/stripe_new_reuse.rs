@@ -153,7 +153,10 @@ pub(crate) fn init_new_stripe_from_old(s: &mut Internal, carry: StripeBlockMask,
     let old_stripe = s.reuse.as_ref().expect("a new stripe laid out from an old one it doesn't have").stripe.stripe();
     let new = s.new_stripe.stripe().v();
     let (nr_blocks, nr_data) = (usize::from(new.nr_blocks), new.nr_data());
-    assert_eq!(old_stripe.v().nr_redundant, new.nr_redundant, "a new stripe from an old one of other redundancy");
+    // a reuse keeps the old stripe's redundancy; a repair keeps it, or raises it
+    let (old_r, new_r) = (old_stripe.v().nr_redundant, new.nr_redundant);
+    assert!(new_r == old_r || (repair && new_r > old_r),
+            "a new stripe of redundancy {new_r} from an old one of {old_r}");
     debug_assert!((carry & move_).not_any(), "blocks {:?} both carried and moved", carry & move_);
 
     for b in &mut s.blocks[..nr_blocks] {
