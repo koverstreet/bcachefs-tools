@@ -2,6 +2,7 @@
 
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
+use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::{bkey_val_to_text, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::btree::journal_overlay::peek_max;
@@ -189,7 +190,7 @@ impl BtreeTrans<'_> {
 
             if let Some(jk) = t.journal_keys() {
                 let mut idx = 0;
-                if let Some(j_k) = peek_max(jk, btree, 0, pos, pos, &mut idx) {
+                if let Some(j_k) = peek_max(jk, Blbpos { btree, level: 0, pos }, pos, &mut idx) {
                     k = BkeySC::from(j_k);
                     needs_immediate_flush |= k.k.key_type().is_deleted();
                 }

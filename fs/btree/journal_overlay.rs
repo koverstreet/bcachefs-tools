@@ -41,6 +41,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU64, AtomicUsize};
 use crate::alloc::accounting;
+use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, SPOS_MAX};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
@@ -290,8 +291,8 @@ enum Src<'a> {
 type KeyBox = ThinBox<BkeyI>;
 
 #[inline]
-fn btree_cmp(btree: Btree, level: u32, r: &JournalKey) -> Ordering {
-    u32::from(r.level()).cmp(&level).then(btree.0.cmp(&r.btree_id().0))
+fn btree_cmp(at: &Blbpos, r: &JournalKey) -> Ordering {
+    u32::from(r.level()).cmp(&at.level).then(at.btree.0.cmp(&r.btree_id().0))
 }
 
 impl Fs {
@@ -322,17 +323,25 @@ impl JournalKeys {
         self.key(k).k.p
     }
 
+    /// Where key @k is.
+    pub(crate) fn at(&self, k: &JournalKey) -> Blbpos {
+        Blbpos { btree: k.btree_id(), level: k.level().into(), pos: self.key_pos(k) }
+    }
+
+    /// @at against key @r, in the keys' order: its key read only if its
+    /// btree and level are @at's.
     #[inline]
-    pub(crate) fn key_cmp_pos(&self, btree: Btree, level: u32, pos: Bpos, r: &JournalKey) -> Ordering {
-        btree_cmp(btree, level, r).then_with(|| pos.cmp(&self.key_pos(r)))
+    pub(crate) fn cmp_at(&self, at: &Blbpos, r: &JournalKey) -> Ordering {
+        btree_cmp(at, r).then_with(|| at.pos.cmp(&self.key_pos(r)))
     }
 
     pub(crate) fn key_cmp(&self, l: &JournalKey, r: &JournalKey) -> Ordering {
-        self.key_cmp_pos(l.btree_id(), l.level().into(), self.key_pos(l), r)
+        self.cmp_at(&self.at(l), r)
     }
 
-    pub(crate) fn search(&self, btree: Btree, level: u32, pos: Bpos) -> usize {
-        self.keys().partition_point(|k| self.key_cmp_pos(btree, level, pos, k).is_gt())
+    /// The index of the first key at or after @at.
+    pub(crate) fn search(&self, at: Blbpos) -> usize {
+        self.keys().partition_point(|k| self.cmp_at(&at, k).is_gt())
     }
 
     /// The entries the journal read kept, and their jsets, but those replay
@@ -485,21 +494,20 @@ impl JournalKeys {
 
 // ── Lookups, for the btree iterator ──────────────────────────────────────
 
-/// The first key from @pos to @end, not overwritten: searched for, or from
+/// The first key from @at to @end, not overwritten: searched for, or from
 /// *@idx if it's close, and *@idx left at it for the next.
-pub(crate) fn peek_max<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, pos: Bpos, end: Bpos,
-                           idx: &mut usize) -> Option<&'a BkeyI>
-{
+pub(crate) fn peek_max<'a>(jk: &'a JournalKeys, at: Blbpos, end: Bpos, idx: &mut usize) -> Option<&'a BkeyI> {
     let keys = jk.keys();
+    let end = Blbpos { pos: end, ..at };
     let mut iters = 0;
 
     assert!(*idx <= keys.len(), "journal key {} of {}", *idx, keys.len());
     'search: loop {
         if *idx == 0 {
-            *idx = jk.search(btree, level, pos);
+            *idx = jk.search(at);
         }
 
-        while *idx > 0 && jk.key_cmp_pos(btree, level, end, &keys[*idx - 1]).is_le() {
+        while *idx > 0 && jk.cmp_at(&end, &keys[*idx - 1]).is_le() {
             *idx -= 1;
             iters += 1;
             if iters == 10 {
@@ -510,7 +518,7 @@ pub(crate) fn peek_max<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, pos: B
 
         let rcu = rcu::read_lock();
         while let Some(k) = keys.get(*idx) {
-            if jk.key_cmp_pos(btree, level, end, k).is_lt() {
+            if jk.cmp_at(&end, k).is_lt() {
                 break;
             }
 
@@ -522,7 +530,7 @@ pub(crate) fn peek_max<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, pos: B
                 continue;
             }
 
-            if jk.key_cmp_pos(btree, level, pos, k).is_le() {
+            if jk.cmp_at(&at, k).is_le() {
                 return Some(jk.key(k));
             }
 
@@ -537,10 +545,9 @@ pub(crate) fn peek_max<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, pos: B
     }
 }
 
-pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, pos: Bpos, end: Bpos,
-                                idx: &mut usize) -> Option<&'a BkeyI>
-{
+pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, at: Blbpos, end: Bpos, idx: &mut usize) -> Option<&'a BkeyI> {
     let keys = jk.keys();
+    let end = Blbpos { pos: end, ..at };
     let mut iters = 0;
 
     assert!(*idx <= keys.len(), "journal key {} of {}", *idx, keys.len());
@@ -549,10 +556,10 @@ pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, p
     }
     'search: loop {
         if *idx == 0 {
-            *idx = jk.search(btree, level, pos);
+            *idx = jk.search(at);
         }
 
-        while *idx < keys.len() && jk.key_cmp_pos(btree, level, end, &keys[*idx]).is_ge() {
+        while *idx < keys.len() && jk.cmp_at(&end, &keys[*idx]).is_ge() {
             *idx += 1;
             iters += 1;
             if iters == 10 {
@@ -568,7 +575,7 @@ pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, p
         let rcu = rcu::read_lock();
         loop {
             let k = &keys[*idx];
-            if jk.key_cmp_pos(btree, level, end, k).is_gt() {
+            if jk.cmp_at(&end, k).is_gt() {
                 break;
             }
 
@@ -583,7 +590,7 @@ pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, p
                 continue;
             }
 
-            if jk.key_cmp_pos(btree, level, pos, k).is_ge() {
+            if jk.cmp_at(&at, k).is_ge() {
                 return Some(jk.key(k));
             }
 
@@ -601,30 +608,24 @@ pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, btree: Btree, level: u32, p
     }
 }
 
-pub(crate) fn peek_slot(jk: &JournalKeys, btree: Btree, level: u32, pos: Bpos) -> Option<&BkeyI> {
-    peek_max(jk, btree, level, pos, pos, &mut 0)
+pub(crate) fn peek_slot(jk: &JournalKeys, at: Blbpos) -> Option<&BkeyI> {
+    peek_max(jk, at, at.pos, &mut 0)
 }
 
-/// Whether the journal deletes @pos, before replay's done.
-pub(crate) fn key_deleted_in_journal(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, pos: Bpos) -> bool {
+/// Whether the journal deletes @at, before replay's done.
+pub(crate) fn key_deleted_in_journal(t: &TransAttempt<'_, '_>, at: Blbpos) -> bool {
     let Some(jk) = t.journal_keys() else { return false };
-    let Some(k) = jk.keys().get(jk.search(btree, level, pos)) else { return false };
-    if k.btree_id() != btree || u32::from(k.level()) != level {
-        return false;
-    }
-
-    let k = jk.key(k);
-    k.k.p == pos && k.is::<Deleted>()
+    let Some(k) = jk.keys().get(jk.search(at)) else { return false };
+    jk.at(k) == at && jk.key(k).is::<Deleted>()
 }
 
-/// The key at @pos overwritten, if the journal has one that isn't - or with
+/// The key at @at overwritten, if the journal has one that isn't - or with
 /// @check, whether it has one that is.
-pub(crate) fn check_or_overwrite(jk: &JournalKeys, g: &mut OverwriteGuard<'_>, btree: Btree, level: u32,
-                                 pos: Bpos, check: bool) -> bool {
-    let idx = jk.search(btree, level, pos);
+pub(crate) fn check_or_overwrite(jk: &JournalKeys, g: &mut OverwriteGuard<'_>, at: Blbpos, check: bool) -> bool {
+    let idx = jk.search(at);
 
     let Some(k) = jk.keys().get(idx) else { return false };
-    if k.btree_id() != btree || u32::from(k.level()) != level || jk.key_pos(k) != pos {
+    if jk.at(k) != at {
         return false;
     }
 
@@ -638,10 +639,10 @@ pub(crate) fn check_or_overwrite(jk: &JournalKeys, g: &mut OverwriteGuard<'_>, b
     false
 }
 
-/// The journal's key at @pos overwritten, if it has one that isn't: the btree
+/// The journal's key at @at overwritten, if it has one that isn't: the btree
 /// has its update now, before replay's done.
-pub(crate) fn journal_key_overwrite(jk: &JournalKeys, btree: Btree, level: u32, pos: Bpos) {
-    check_or_overwrite(jk, &mut jk.overwrites.lock(), btree, level, pos, false);
+pub(crate) fn journal_key_overwrite(jk: &JournalKeys, at: Blbpos) {
+    check_or_overwrite(jk, &mut jk.overwrites.lock(), at, false);
 }
 
 // ── Inserts, by recovery before the btree's read-write ───────────────────
@@ -660,11 +661,12 @@ fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, mut k: KeyBox) 
             .map_err(|_| fs.err(Errcode::ENOMEM_journal_key_insert));
     }
 
-    let idx = jk.search(btree, level, k.k.p);
+    let at = Blbpos { btree, level, pos: k.k.p };
+    let idx = jk.search(at);
 
     let keys = not_rw.get_mut_of(&jk.keys);
 
-    if let Some(o) = keys.get_mut(idx).filter(|o| jk.key_cmp_pos(btree, level, k.k.p, o).is_eq()) {
+    if let Some(o) = keys.get_mut(idx).filter(|o| jk.cmp_at(&at, o).is_eq()) {
         let ok = jk.key(o);
         let accounting = k.is::<accounting::Accounting>() && ok.is::<accounting::Accounting>();
 
@@ -701,33 +703,25 @@ pub(crate) fn delete(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, pos: Bpos
 // ── Iterating: a btree node's keys, with the journal's overlaid ──────────
 
 /*
- * A btree and level's journal keys, from @pos: at index @idx, as of the keys'
+ * A btree and level's journal keys, from @at: at index @idx, as of the keys'
  * seq @seq - after an insert, searched for again
  */
 #[derive(Default, Clone, Copy, MaybeZeroable)]
 pub struct JournalIter {
-    pub btree_id: Btree,
-    pub level: u32,
+    pub at:  Blbpos,
     pub idx: usize,
     pub seq: u64,
-    pub pos: Bpos,
 }
 
 impl JournalIter {
-    fn new(jk: &JournalKeys, btree: Btree, level: u32, pos: Bpos) -> Self {
-        Self {
-            btree_id: btree,
-            level,
-            idx: jk.search(btree, level, pos),
-            seq: jk.seq(),
-            pos,
-        }
+    fn new(jk: &JournalKeys, at: Blbpos) -> Self {
+        Self { at, idx: jk.search(at), seq: jk.seq() }
     }
 
     fn verify(&self, jk: &JournalKeys) {
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             if let Some(k) = jk.keys().get(self.idx) {
-                assert!(btree_cmp(self.btree_id, self.level, k).is_le(), "journal iter before its btree");
+                assert!(btree_cmp(&self.at, k).is_le(), "journal iter before its btree");
             }
         }
     }
@@ -744,7 +738,7 @@ impl JournalIter {
     fn peek<'j>(&mut self, jk: &'j JournalKeys, pos: Bpos) -> Option<&'j BkeyI> {
         let seq = jk.seq();
         if self.seq != seq {
-            self.idx = jk.search(self.btree_id, self.level, pos.max(self.pos));
+            self.idx = jk.search(Blbpos { pos: pos.max(self.at.pos), ..self.at });
             self.seq = seq;
         }
         self.verify(jk);
@@ -752,7 +746,7 @@ impl JournalIter {
         let keys = jk.keys();
         let rcu = rcu::read_lock();
         while let Some(k) = keys.get(self.idx) {
-            match btree_cmp(self.btree_id, self.level, k) {
+            match btree_cmp(&self.at, k) {
                 Ordering::Less    => break,
                 Ordering::Greater => panic!("journal iter past its btree"),
                 Ordering::Equal   => {}
@@ -805,7 +799,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
         };
 
         if let Some(jk) = jk {
-            iter.journal = JournalIter::new(jk, Btree(b.c.btree_id.get().into()), b.c.level.get().into(), pos);
+            iter.journal = JournalIter::new(jk, b.c.at(pos));
         }
         iter
     }
@@ -824,7 +818,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
     pub(crate) fn prefetch(&self, paths: &mut Paths<'_>, idx: PathIdx) {
         let fs = self.trans.fs();
         let mut iter = *self;
-        let Some(level) = u8::try_from(iter.journal.level).ok().and_then(Level::new) else { return };
+        let Some(level) = u8::try_from(iter.journal.at.level).ok().and_then(Level::new) else { return };
         let Some(child) = level.child() else { return };
         let nr = if fs.flags.get(FsFlag::started) {
             if level.get() > 1 { 0 } else { 2 }
@@ -839,7 +833,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
             let Some(k) = iter.peek(b) else { break };
 
             tmp.set_key(k);
-            let _ = self.trans.btree_node_prefetch(paths, None, tmp.as_ref(), iter.journal.btree_id, child);
+            let _ = self.trans.btree_node_prefetch(paths, None, tmp.as_ref(), iter.journal.at.btree, child);
         }
     }
 

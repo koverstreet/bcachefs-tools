@@ -146,6 +146,7 @@ pub use super::trans_attempt::*;
 use bitflags::bitflags;
 use core::cell::Cell;
 use core::ptr::{self, NonNull};
+use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::*;
 use sum_refinements::SumRefinement;
 use crate::btree::cache::cached_node;
@@ -841,7 +842,8 @@ impl<'t> BtreeIter<'t> {
         let jk = t.journal_keys()?;
         let level = u32::from(level_into_bits(paths[self.path].level()));
 
-        journal_overlay::peek_max(jk, self.btree(), level, search_pos, end_pos, &mut self.journal_idx)
+        journal_overlay::peek_max(jk, Blbpos { btree: self.btree(), level, pos: search_pos }, end_pos,
+                                  &mut self.journal_idx)
     }
 
     #[inline(never)]
@@ -871,7 +873,8 @@ impl<'t> BtreeIter<'t> {
         let jk = t.journal_keys()?;
         let level = u32::from(level_into_bits(paths[self.path].level()));
 
-        journal_overlay::peek_prev_min(jk, self.btree(), level, search_key, end_pos, &mut self.journal_idx)
+        journal_overlay::peek_prev_min(jk, Blbpos { btree: self.btree(), level, pos: search_key }, end_pos,
+                                       &mut self.journal_idx)
     }
 
     #[inline(never)]

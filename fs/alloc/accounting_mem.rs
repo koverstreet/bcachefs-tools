@@ -7,6 +7,7 @@ use crate::alloc::capacity::MarkLockAt;
 use crate::alloc::replicas::{can_read_with_devs, try_replicas_acct};
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::bcachefs_ioctl::ForceIf;
+use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeyI, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts, LoopFlow,
@@ -436,11 +437,12 @@ fn read_walk(trans: &TransGuard<'_>, journal_keys: &JournalKeys, not_rw: &mut No
 {
     let fs = trans.fs();
     let keys = journal_keys.keys();
-    let cmp = |p: Bpos, j: usize| journal_keys.key_cmp_pos(format::Btree::accounting, 0, p, &keys[j]);
+    let at = |pos| Blbpos { btree: format::Btree::accounting, level: 0, pos };
+    let cmp = |p: Bpos, j: usize| journal_keys.cmp_at(&at(p), &keys[j]);
 
     /* Find the range of accounting keys from the journal: */
-    let mut jk = journal_keys.search(format::Btree::accounting, 0, POS_MIN);
-    let end = journal_keys.search(format::Btree::accounting, 0, SPOS_MAX);
+    let mut jk = journal_keys.search(at(POS_MIN));
+    let end = journal_keys.search(at(SPOS_MAX));
 
     /*
      * Iterate over btree and journal accounting simultaneously:

@@ -7,6 +7,7 @@ use crate::alloc::accounting_mem::{self, mem_add, Delta, MarkRead};
 use crate::alloc::buckets::{DiskReserved, ReservationFlags};
 use crate::alloc::capacity::account_disk_usage_change;
 use crate::alloc::foreground::Watermark;
+use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_validate, BkeyI, BkeySC, BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
 use crate::btree::bkey_buf::copy_key;
@@ -348,15 +349,18 @@ impl BtreeTrans<'_> {
          */
         let overwritten = paths.update_keys()
             .filter(|(_, k)| !k.is::<Accounting>())
-            .any(|(i, k)| journal_overlay::check_or_overwrite(jk, g, i.btree_id(), i.level().into(), k.k.p, check));
+            .any(|(i, k)| {
+                let at = Blbpos { btree: i.btree_id(), level: i.level().into(), pos: k.k.p };
+                journal_overlay::check_or_overwrite(jk, g, at, check)
+            });
         if overwritten {
             return true;
         }
 
         for_each_journal_entry(t, |i| {
             for_each_entry_key(i, |k| {
-                if journal_overlay::check_or_overwrite(jk, g, Btree(i.btree_id.into()), i.level.into(), k.k.p,
-                                                       check) {
+                let at = Blbpos { btree: Btree(i.btree_id.into()), level: i.level.into(), pos: k.k.p };
+                if journal_overlay::check_or_overwrite(jk, g, at, check) {
                     Err(BchError::from(Errcode::transaction_restart_journal_overwrites_changed))
                 } else {
                     Ok(())

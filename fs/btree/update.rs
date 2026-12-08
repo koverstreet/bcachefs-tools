@@ -8,6 +8,7 @@ use core::marker::PhantomData;
 use core::ops::Range;
 use core::ptr::NonNull;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};
+use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::{bkey_eq, bkey_gt, bkey_le, bkey_lt, bkey_maybe_mergable, bkey_merge,
     bkey_val_to_text, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, In, MutBkey, ValidatedVal};
 use sum_refinements::Form;
@@ -1037,7 +1038,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             u.old_btree_u64s = if !old_k.key_type().is_deleted() { old_k.u64s } else { 0 };
 
             if let Some(jk) = self.journal_keys() {
-                if let Some(j_k) = journal_overlay::peek_slot(jk, btree, level.into(), k_p) {
+                if let Some(j_k) = journal_overlay::peek_slot(jk, Blbpos { btree, level: level.into(), pos: k_p }) {
                     u.old_k = j_k.k;
                     u.old_v = (&raw const j_k.v).cast();
                 }

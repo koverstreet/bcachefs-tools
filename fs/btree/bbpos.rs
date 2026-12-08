@@ -10,8 +10,7 @@ use crate::format::{Bpos, Btree};
 use crate::prt;
 use crate::util::projections::TearSafe;
 use crate::util::{Printbuf, ToText};
-use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, Plain};
-use nestify::nest;
+use cstruct_macros::{MaybeZeroable, Plain};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain)]
@@ -24,22 +23,12 @@ pub struct Bbpos {
 // what reads one racily, a walk's progress, shown
 impl TearSafe for Bbpos {}
 
-/*
- * Layout is padding-free (bpos is __packed __aligned(4)), so a Blbpos can be
- * used directly as a memcmp/rhashtable key.
- */
-nest! {
-    #[repr(C)]
-    #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers)]
-    pub struct Blbpos {
-        #[members]
-        #>[bitfield(u16)]
-        pub bits: pub struct BlbposBits {
-            #[bits(16)] pub btree: Btree,
-        },
-        pub level: u16,
-        pub pos: Bpos,
-    }
+/// A position in a btree, at a level: a node's, or a key's at the level.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, MaybeZeroable)]
+pub struct Blbpos {
+    pub btree: Btree,
+    pub level: u32,
+    pub pos:   Bpos,
 }
 
 impl PartialEq for Bbpos {

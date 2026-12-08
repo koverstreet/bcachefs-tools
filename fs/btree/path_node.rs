@@ -91,7 +91,7 @@ impl BtreeTrans<'_> {
             let KeyVal(mut old_v) = paths[e.path].peek_slot(&mut old_k).unwrap_or(KeyVal::HOLE);
 
             if let Some(jk) = t.journal_keys() {
-                if let Some(j_k) = peek_slot(jk, btree, b.c.level.get().into(), pos) {
+                if let Some(j_k) = peek_slot(jk, b.c.at(pos)) {
                     old_k = j_k.k;
                     old_v = (&raw const j_k.v).cast();
                 }

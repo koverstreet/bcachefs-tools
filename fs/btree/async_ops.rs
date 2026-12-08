@@ -5,6 +5,7 @@
 
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering::{AcqRel, Acquire}};
+use crate::btree::bbpos::Blbpos;
 use crate::btree::interior::foreground_maybe_merge;
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitOpts, TransAttempt};
 use crate::btree::node::{BtreeNode, NodeContents};
@@ -12,7 +13,7 @@ use crate::util::errno::Errno;
 use crate::data::write::WriteFlags;
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Registration};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree};
+use crate::format::BTREE_MAX_DEPTH;
 use crate::fs::{Fs, FsFlag as Flag, StateLock, WriteRef};
 use crate::init::passes::RecoveryPass;
 use crate::locking::{Locked, MemallocFlags, Mutex};
@@ -44,14 +45,7 @@ pub enum AsyncBtreeOp {
     MergeNoRead,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NodePos {
-    btree: Btree,
-    level: u32,
-    pos:   Bpos,
-}
-
-type OpTable = Cuckoo<Entry<NodePos>>;
+type OpTable = Cuckoo<Entry<Blbpos>>;
 type OpBox = MaybeRcuAlloc<Op>;
 
 /*
@@ -63,10 +57,10 @@ type OpBox = MaybeRcuAlloc<Op>;
  */
 pub struct Op {
     /* its key in the table, while it's in */
-    pos: NodePos,
+    pos: Blbpos,
     op:  AsyncBtreeOp,
     seq: u64,
-    reg: Option<Registration<NodePos, NodePos>>,
+    reg: Option<Registration<Blbpos, Blbpos>>,
 }
 
 impl Detach for Op {
@@ -81,7 +75,7 @@ impl !NothingToDetach for Op {}
 
 impl Op {
     fn run(&self, t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
-        let NodePos { btree, level, pos } = self.pos;
+        let Blbpos { btree, level, pos } = self.pos;
         /*
          * merge_no_read: only merge if the node is still cached - a very
          * empty node seen at read time isn't worth reading back in for,
@@ -173,7 +167,7 @@ impl Fs {
     /// are.
     pub(crate) fn async_btree_op(&self, b: &BtreeNode, contents: &NodeContents, op: AsyncBtreeOp) {
         let r = &self.btree.async_ops;
-        let pos = NodePos { btree: Btree(b.c.btree_id.get().into()), level: b.c.level.get().into(), pos: b.key(contents).k.p };
+        let pos = b.c.at(b.key(contents).k.p);
 
         /*
          * Dedup: the triggers fire repeatedly (e.g. every write buffer key

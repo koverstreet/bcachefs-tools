@@ -61,7 +61,7 @@ fn insert_fixup_btree_ptr(t: &TransAttempt<'_, '_>, b: &mut LockedNode<'_, Btree
     }
 
     if let Some(jk) = t.journal_keys() {
-        journal_key_overwrite(jk, Btree(b.c.btree_id.get().into()), b.c.level.get().into(), insert.k().p);
+        journal_key_overwrite(jk, b.c.at(insert.k().p));
     }
 
     let from = validate_from(&b, ValidateFlags::commit);
@@ -332,7 +332,7 @@ fn predict_split(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], inserting: Option<
                 let shifted = src.c.level.get() != 0 &&
                     u64s < n1_u64s &&
                     u64s + k.u64s() >= n1_u64s &&
-                    (key_deleted_in_journal(t, Btree(src.c.btree_id.get().into()), src.c.level.get().into(), uk.p) ||
+                    (key_deleted_in_journal(t, src.c.at(uk.p)) ||
                      inserting.is_some_and(|u| u.parent_key_deleted(uk.p)));
                 if shifted {
                     n1_u64s += k.u64s();

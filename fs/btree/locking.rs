@@ -6,7 +6,7 @@
 
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{fence, Ordering::Acquire};
-use crate::btree::bbpos::Bbpos;
+use crate::btree::bbpos::{Bbpos, Blbpos};
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::key_cache::BkeyCached;
 use crate::btree::cycle::six_check_for_deadlock;
@@ -1365,6 +1365,11 @@ impl BtreeBkeyCachedCommon {
     // XXX: Volatile<Level>, once Level is NoUninit
     pub fn level(&self) -> Level {
         Level::new(self.level.get()).expect("a node's level")
+    }
+
+    /// @pos, in its btree at its level.
+    pub fn at(&self, pos: Bpos) -> Blbpos {
+        Blbpos { btree: Btree(self.btree_id.get().into()), level: self.level.get().into(), pos }
     }
 }
 
