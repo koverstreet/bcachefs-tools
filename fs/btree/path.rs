@@ -1306,6 +1306,13 @@ impl BtreePath {
         six_trylock_ip(node.common().lock.six(), SixLockType::SIX_LOCK_write, ip)
     }
 
+    /// try_lock_write()'s mark undone, the write lock not had: held for
+    /// intent, as it was.
+    pub(crate) fn unmark_write(&mut self, level: Level) {
+        assert!(self.write_locked(level), "unmarking a level not marked write");
+        self.mark_locked_noreset(level, BTREE_NODE_INTENT_LOCKED);
+    }
+
     /// The level, held for intent, write locked too if that's had without
     /// waiting: its node's Write view. Marked write locked after - nothing
     /// waits on it, for the cycle detector to see.

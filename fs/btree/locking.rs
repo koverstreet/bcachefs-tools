@@ -533,7 +533,7 @@ impl BtreeTrans<'_> {
         };
 
         if ret.is_err() {
-            paths[idx].mark_locked_noreset(level, BtreeNodeLockedType::BTREE_NODE_INTENT_LOCKED);
+            paths[idx].unmark_write(level);
         }
         ret
     }
