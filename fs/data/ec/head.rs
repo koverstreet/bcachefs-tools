@@ -470,16 +470,18 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, h: &EcStripeHead
     // the buffers are the stripe's as soon as they're made: a retry makes only
     // what's still missing
     t.allocate_dropping_locks_big(|| {
-        let wait = match req.wait {
-            AllocWait::Never => MemWait::Never,
-            AllocWait::Sync(_) | AllocWait::Async(_) => MemWait::Blocked,
-        };
         let seen = Blocked::StripeBuf.events(fs).snapshot();
         let ret = (|| {
             if i.new_buf.is_none() {
-                i.make_bufs(fs, wait)?;
+                // made while stripes in flight are under the limit - see buf.rs
+                let (used, limit) = fs.stripe_buf_mem();
+                if used > limit && !matches!(req.wait, AllocWait::Never) {
+                    return fs.throw(Errcode::stripe_buf_mem_blocked);
+                }
+                i.make_bufs(fs)?;
             }
-            idx.map_or(Ok(()), |idx| i.new_buf.as_mut().expect("a new stripe's buffer").alloc_block(fs, idx, wait))
+            idx.map_or(Ok(()), |idx| i.new_buf.as_mut().expect("a new stripe's buffer")
+                       .alloc_block(fs, idx, MemWait::Building))
         })();
         if let (Err(e), AllocWait::Sync(blocked) | AllocWait::Async(blocked)) = (&ret, &mut req.wait) {
             if e.matches(Errcode::stripe_buf_mem_blocked) {

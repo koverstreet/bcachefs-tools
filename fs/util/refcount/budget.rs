@@ -88,6 +88,11 @@ impl Charge {
         self.bytes -= bytes;
         Charge { budget: self.budget, bytes }
     }
+
+    /// Given back, and charged to @to instead, whatever's charged there.
+    pub fn move_to(&mut self, to: &Budget) {
+        drop(core::mem::replace(self, to.charge(self.bytes)));
+    }
 }
 
 impl Drop for Charge {

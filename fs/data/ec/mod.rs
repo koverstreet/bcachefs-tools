@@ -37,6 +37,10 @@ pub struct FsEc {
     #[pin]
     #[init(Budget::new())]
     pub(crate) stripe_buf_mem: Budget,
+    /// Stripes still being written: not held to the limit - see buf.rs
+    #[pin]
+    #[init(Budget::new())]
+    pub(crate) stripe_buf_building: Budget,
 
     /// See open.rs
     #[pin]

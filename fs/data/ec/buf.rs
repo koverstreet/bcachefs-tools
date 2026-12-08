@@ -16,6 +16,11 @@
 //! to be freed - unless nothing else is charged, or a stripe bigger than the
 //! limit could never be made. A round of IO borrows the buffer until it's
 //! waited on, so dropping one waits for nothing.
+//!
+//! A stripe still being written isn't held to the limit: it's freed only by
+//! the writes that fill it, which a write waiting on the limit would block.
+//! Once it's in flight - finishing on its own - its parity is charged against
+//! the limit, and a new stripe isn't made while that's over it.
 
 use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::util::errno::Errno;
@@ -31,7 +36,7 @@ use crate::util::alloc::{kbox_pin_init, Flags, KBox};
 use crate::os::bio::{io_buf, IoBuf};
 use crate::util::log::LogLevel;
 use crate::util::ratelimit::Ratelimit;
-use crate::util::refcount::Charge;
+use crate::util::refcount::{Budget, Charge};
 use crate::util::sleep::Sleep;
 use crate::util::vstructs::Validated;
 use crate::prt;
@@ -54,6 +59,8 @@ pub(crate) enum MemWait {
     /// stripe_buf_mem_blocked, for the caller to drop its locks,
     /// stripe_buf_mem_wait() and retry
     Blocked,
+    /// A stripe still being written's: charged apart, never waits
+    Building,
 }
 
 impl Fs {
@@ -64,9 +71,10 @@ impl Fs {
     fn stripe_buf_mem_get(&self, bytes: usize, wait: MemWait) -> Result<Charge, BchError> {
         let mem = &self.ec.stripe_buf_mem;
         match wait {
-            MemWait::Never   => Ok(mem.charge(bytes)),
-            MemWait::Blocked => mem.try_charge(bytes, self.stripe_buf_limit())
+            MemWait::Never    => Ok(mem.charge(bytes)),
+            MemWait::Blocked  => mem.try_charge(bytes, self.stripe_buf_limit())
                 .map_or_else(|| self.throw(Errcode::stripe_buf_mem_blocked), Ok),
+            MemWait::Building => Ok(self.ec.stripe_buf_building.charge(bytes)),
         }
     }
 
@@ -84,8 +92,8 @@ impl Fs {
 /// A block's memory, and its charge against the limit: moved, or freed,
 /// together.
 struct Block {
-    buf:     IoBuf,
-    _charge: Charge,
+    buf:    IoBuf,
+    charge: Charge,
 }
 
 pub struct StripeBuf {
@@ -188,7 +196,7 @@ impl StripeBuf {
         let Ok(buf) = io_buf(self.bytes, Flags::empty()) else {
             return fs.throw(Errcode::ENOMEM_stripe_buf);
         };
-        self.data[i] = Some(Block { buf, _charge: charge });
+        self.data[i] = Some(Block { buf, charge });
         Ok(())
     }
 
@@ -200,6 +208,11 @@ impl StripeBuf {
                 "moving block {i} of a stripe buffer of {:#x} to {to_idx} of one of {:#x}", self.blocks(), to.blocks());
 
         to.data[to_idx] = self.data[i].take();
+    }
+
+    /// Its memory charged to @to instead.
+    pub(crate) fn charge_to(&mut self, to: &Budget) {
+        self.data.iter_mut().flatten().for_each(|b| b.charge.move_to(to));
     }
 
     pub(crate) fn free_block(&mut self, i: usize) {

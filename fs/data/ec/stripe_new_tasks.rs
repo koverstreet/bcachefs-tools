@@ -76,6 +76,12 @@ pub(crate) async fn stripe_task(fs: &Fs, s: &StripeNew) {
     carried_fold(s, w);
     s.in_flight.wait(at).await;
 
+    // written, and everything folded into the parity: held to the limit from
+    // here - see buf.rs
+    if let Some(parity) = &mut w.parity {
+        parity.charge_to(&fs.ec.stripe_buf_mem);
+    }
+
     // Not tryget(): going read-only puts full stripes' last buckets after
     // c->writes is drained, and its ec_flush() waits for them
     let _w = fs.writes.tryget_live();
@@ -179,9 +185,8 @@ async fn old_stripe_read(fs: &Fs, old: &StripeKey, buf: &mut StripeBuf, required
     errs.record(buf);
 
     if !blocks_good(old.stripe(), buf, required) {
-        // let in over the limit: rare, and the task mustn't wait on memory
         for i in blocks_in(all & !required) {
-            buf.alloc_block(fs, i, MemWait::Never)?;
+            buf.alloc_block(fs, i, MemWait::Building)?;
         }
         let errs = {
             stack_pin_init!(let done = Gather::new());
@@ -243,7 +248,7 @@ async fn zip_block(fs: &Fs, s: &StripeNew, w: &mut Working, i: usize, at: Resume
     };
 
     // no writer claimed it; the task mustn't wait on memory
-    if let Err(e) = parity.alloc_block(fs, i, MemWait::Never) {
+    if let Err(e) = parity.alloc_block(fs, i, MemWait::Building) {
         s.err.set_first(e);
         return;
     }

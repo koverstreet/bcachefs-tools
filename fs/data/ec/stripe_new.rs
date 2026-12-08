@@ -447,16 +447,17 @@ impl Internal {
     /// made as a writer claims it; and a reused stripe's carried blocks', for
     /// the task to read, unless a repair has read them already. Made once the
     /// stripe's allocated: its shape is final.
-    pub(crate) fn make_bufs(&mut self, fs: &Fs, wait: MemWait) -> Result<(), BchError> {
+    pub(crate) fn make_bufs(&mut self, fs: &Fs) -> Result<(), BchError> {
         let s = self.new_stripe.stripe();
         let sectors = s.v().sectors.get().into();
-        let parity = StripeBuf::new(fs, s, parity_blocks(s), 0, sectors, wait)?;
+        let parity = StripeBuf::new(fs, s, parity_blocks(s), 0, sectors, MemWait::Building)?;
         let new_buf = StripeBuf::new(fs, s, 0, 0, sectors, MemWait::Never)?;
 
         let carried = self.old_blocks();
         if let Some(r) = self.reuse.as_mut().filter(|r| r.buf.is_none()) {
             let old = r.stripe.stripe();
-            r.buf = Some(OldBuf::ToRead(StripeBuf::new(fs, old, carried, 0, old.v().sectors.get().into(), wait)?));
+            r.buf = Some(OldBuf::ToRead(StripeBuf::new(fs, old, carried, 0, old.v().sectors.get().into(),
+                                                       MemWait::Building)?));
         }
         self.new_buf = Some(new_buf);
         self.parity_buf = Some(parity);
@@ -696,6 +697,7 @@ impl Fs {
     pub fn new_stripes_to_text(&self, out: &mut Printbuf) {
         let (in_use, limit) = self.stripe_buf_mem();
         prt!(out, "stripe buf memory: {}/{}\n", HumanReadable(in_use as u64), HumanReadable(limit as u64));
+        prt!(out, "stripes being written: {}\n", HumanReadable(self.ec.stripe_buf_building.used() as u64));
 
         crate::data::ec::head::stripe_heads_to_text(out, self);
 

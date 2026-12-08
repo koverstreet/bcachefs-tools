@@ -633,7 +633,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     // the buffers once the allocation's settled the stripe's shape: it may
     // have shrunk
     let mut i = ns.lock();
-    if let Err(e) = i.buckets_add(fs).and_then(|()| i.make_bufs(fs, MemWait::Never)) {
+    if let Err(e) = i.buckets_add(fs).and_then(|()| i.make_bufs(fs)) {
         drop(i);
         discard_held(fs, b);
         return Err(e);
