@@ -19,6 +19,7 @@
 
 pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPassStable};
 
+use crate::btree::bkey_buf::BkeyBuf;
 use crate::data_structures::{bitmap::LeBitmap, enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Sb, SbFeature, SbFieldExt};
@@ -36,7 +37,7 @@ use crate::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::{self, SubvolInu
 use crate::types::{Le32, Le64};
 use crate::util::place::Contained;
 use crate::util::vstructs::{Head, Unvalidated, Validated};
-use crate::util::{names, DateTime, Nsecs, Printbuf};
+use crate::util::{alloc::Vec, names, DateTime, Nsecs, Printbuf};
 use crate::{here, message, new_lock, prt};
 use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
@@ -133,6 +134,15 @@ pub struct FsRecovery {
     #[pin]
     #[init(new_lock!((), "FsRecovery::run_lock"))]
     pub run_lock: Locked<Mutex>,
+
+    /*
+     * Node keys repair dropped outside a transaction, each with the level it
+     * was at: their overwrite triggers read and update other btrees, so
+     * check_topology runs them once every btree is repaired.
+     */
+    #[pin]
+    #[init(new_lock!(Vec::new()))]
+    pub(crate) dropped: Locked<Mutex, Vec<(Btree, u32, BkeyBuf)>>,
 
     /* the async runner: run_async() */
     #[pin]

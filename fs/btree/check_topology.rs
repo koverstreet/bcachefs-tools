@@ -412,15 +412,18 @@ fn repair_node_end(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &
 }
 
 /// The node at @k, a child of a node at @level, out of the cache and its key
-/// out of its parent, overwritten.
+/// out of its parent - onto recovery's dropped nodes.
 fn drop_node(trans: &BtreeTrans<'_>, btree: Btree, level: Level, k: &BkeyI) -> Result<(), BchError> {
+    let fs = trans.fs();
+
     trans.lockrestart_do(|t| {
         let iter = node_at(t, btree, child_level(level), k, BtreeIterFlags::INTENT | BtreeIterFlags::READ_ERRORS)?;
         t.trans().node_evict(&mut t.trans().paths(), iter.raw.path, child_level(level))
     })?;
 
-    journal_overlay::delete(&mut trans.fs().not_rw(), btree, u32::from(level), k.k.p)?;
-    repair_drop_triggers(trans, btree, u32::from(level), k)
+    journal_overlay::delete(&mut fs.not_rw(), btree, u32::from(level), k.k.p)?;
+    fs.recovery.dropped.lock().push((btree, u32::from(level), BkeyBuf::from_key(k.into())))?;
+    Ok(())
 }
 
 /// Each of @node's children against the one before it, and the last against
@@ -688,14 +691,14 @@ fn check_topology(fs: &Fs) -> Result<(), BchError> {
             trans.lockrestart_do(|t| topology_check_root(t, btree, &mut reconstructed_root))?;
 
             if let Some((level, k)) = unreadable.take() {
-                repair_drop_triggers(&trans, btree, u32::from(level) + 1, &k)?;
+                fs.recovery.dropped.lock().push((btree, u32::from(level) + 1, k))?;
             }
 
             let (level, root_k) = trans.lockrestart_do(|t| check_root_boundaries(t, btree))?;
 
             if repair_topology_recurse(&trans, btree, level, &root_k)? == Repair::DropThis {
                 trans.lockrestart_do(|t| drop_root(t, btree, level, &root_k))?;
-                repair_drop_triggers(&trans, btree, u32::from(level) + 1, &root_k)?;
+                fs.recovery.dropped.lock().push((btree, u32::from(level) + 1, root_k))?;
 
                 if !reconstructed_root {
                     fs.btree_id_root_set_error(i, Some(Errno::EIO.into()));
@@ -708,6 +711,11 @@ fn check_topology(fs: &Fs) -> Result<(), BchError> {
             }
             break;
         }
+    }
+
+    let dropped = core::mem::take(&mut *fs.recovery.dropped.lock());
+    for (btree, level, k) in &dropped {
+        repair_drop_triggers(&trans, *btree, *level, k)?;
     }
 
     /*

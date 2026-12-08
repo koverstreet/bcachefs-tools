@@ -618,7 +618,6 @@ fn journal_replay_early(fs: &Fs, clean: Option<&SbFieldClean<Validated>>)
 
 fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
     let mut buf = Printbuf::new();
-    let mut dropped = Vec::new();
 
     for i in 0..fs.btree_id_nr_alive() {
         let Some((key, level)) = fs.btree.cache.roots.lock().get(i)
@@ -647,7 +646,7 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
             fs.btree_id_root_set_error(i, None);
             // an invalid key's pointers aren't to be trusted with triggers
             if !invalid {
-                dropped.push((Btree(i), level, key))?;
+                fs.recovery.dropped.lock().push((Btree(i), u32::from(level) + 1, key))?;
             }
         }
     }
@@ -662,14 +661,6 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
             }
             fs.btree_root_alloc_fake(Btree(i), Level::LEAF);
         }
-    }
-
-    fs.flags.set(Flag::btree_running, true);
-
-    // With the btree running: before, journal keys inserted wait for a sort
-    let trans = btree_trans!(fs);
-    for (btree, level, key) in &dropped {
-        repair_drop_triggers(&trans, *btree, u32::from(*level) + 1, key)?;
     }
     Ok(())
 }
@@ -886,6 +877,8 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
     keys_sort(fs)?;
 
     read_btree_roots(fs)?;
+
+    fs.flags.set(Flag::btree_running, true);
 
     /* some mount options can only be checked after the btree is running */
     opts_hooks_pre_set(fs)?;
