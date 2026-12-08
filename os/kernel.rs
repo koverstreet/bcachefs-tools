@@ -4,6 +4,7 @@
 //! brings it in beside its own.
 
 use crate::c;
+use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -208,58 +209,59 @@ impl ThreadId {
     pub(in crate::os) fn task(self) -> NonNull<c::task_struct> {
         NonNull::with_exposed_provenance(self.0)
     }
+}
 
+/// A thread live for 'a: this one, one a ref is held on, or one read under
+/// the RCU read lock from where it stored itself - a task is freed a grace
+/// period after it's reaped. Not sent: what keeps it live is here.
+#[derive(Clone, Copy)]
+pub struct LiveThread<'a>(ThreadId, PhantomData<&'a *const ()>);
+
+impl<'a> LiveThread<'a> {
     /// # Safety
-    /// The thread is live: it's this one, a ref is held on it, or it was read
-    /// under the RCU read lock from where it stored itself.
-    pub unsafe fn pid(self) -> i32 {
-        unsafe { crate::os::sched::task_pid(self.task().as_ptr()) }
+    /// @t is live for 'a.
+    pub unsafe fn new(t: ThreadId) -> Self {
+        Self(t, PhantomData)
+    }
+
+    pub fn current() -> Self {
+        Self(ThreadId::current(), PhantomData)
+    }
+
+    pub fn id(self) -> ThreadId {
+        self.0
+    }
+
+    pub fn pid(self) -> i32 {
+        unsafe { crate::os::sched::task_pid(self.0.task().as_ptr()) }
     }
 
     /// Its name, as the scheduler has it.
-    ///
-    /// # Safety
-    /// As pid()'s, for 'a.
-    pub unsafe fn comm<'a>(self) -> &'a core::ffi::CStr {
-        unsafe { core::ffi::CStr::from_ptr(self.task().as_ref().comm.as_ptr().cast()) }
+    pub fn comm(self) -> &'a core::ffi::CStr {
+        unsafe { core::ffi::CStr::from_ptr(self.0.task().as_ref().comm.as_ptr().cast()) }
     }
 
-    /// # Safety
-    /// As pid()'s.
-    pub unsafe fn wake_up(self) {
-        unsafe { c::wake_up_process(self.task().as_ptr()) };
+    pub fn wake_up(self) {
+        unsafe { c::wake_up_process(self.0.task().as_ptr()) };
     }
 
     /// A ref on it, live after it exits.
-    ///
-    /// # Safety
-    /// As pid()'s.
-    pub unsafe fn get_ref(self) -> crate::os::sched::ThreadRef {
-        unsafe { c::get_task_struct(self.task().as_ptr()) };
-        crate::os::sched::ThreadRef(self.task())
-    }
-
-    /// Whether it's running on a CPU, for spinning on what it holds: it was
-    /// read under @rcu from where it stored itself.
-    #[cfg(CONFIG_SMP)]
-    pub fn on_cpu(self, rcu: &crate::util::rcu::ReadGuard) -> bool {
-        crate::os::sched::owner_on_cpu(self.task(), rcu)
+    pub fn get_ref(self) -> crate::os::sched::ThreadRef {
+        unsafe { c::get_task_struct(self.0.task().as_ptr()) };
+        crate::os::sched::ThreadRef(self.0.task())
     }
 }
 
 impl crate::os::sched::ThreadRef {
-    pub fn id(&self) -> ThreadId {
-        ThreadId(self.0.expose_provenance())
-    }
-
-    pub fn wake_up(&self) {
-        unsafe { c::wake_up_process(self.as_ptr()) };
+    pub fn live(&self) -> LiveThread<'_> {
+        LiveThread(ThreadId(self.0.expose_provenance()), PhantomData)
     }
 }
 
 /// A thread, or none: whose a thing is - a lock's owner, a waiter's thread.
 /// Set by its thread, or handed to it, so only that thread's is_current()
-/// needs to see it.
+/// needs to see it; and cleared before that thread exits, so one read under
+/// the RCU read lock is live in it.
 #[derive(cstruct_macros::MaybeZeroable)]
 pub struct AtomicThreadId(AtomicUsize);
 
@@ -270,6 +272,11 @@ impl AtomicThreadId {
 
     pub fn get(&self) -> Option<ThreadId> {
         NonZeroUsize::new(self.0.load(Ordering::Relaxed)).map(ThreadId)
+    }
+
+    /// get(), live while @rcu is held.
+    pub fn get_rcu<'a>(&self, _rcu: &'a crate::util::rcu::ReadGuard) -> Option<LiveThread<'a>> {
+        self.get().map(|t| LiveThread(t, PhantomData))
     }
 
     pub fn is_current(&self) -> bool {

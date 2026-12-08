@@ -31,14 +31,14 @@ use crate::journal::validate::journal_entry_to_text;
 use crate::locking::seqmutex::Seqmutex;
 use crate::locking::six::SixLockWaiter;
 use crate::locking::{Locked, MemallocFlags, Mutex};
-use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, SetOnce};
+use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, LiveThread, SetOnce};
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::types::bits_to_longs;
 use crate::util::alloc::{charges_itself, init_at, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
-use crate::util::backtrace::{prt_symbol, prt_task_backtrace};
+use crate::util::backtrace::{prt_symbol, prt_thread_backtrace};
 use crate::util::ffi::Opaque;
 use crate::util::log::Log;
 use crate::util::mempool::Mempool;
@@ -583,8 +583,9 @@ impl ListedTrans {
     }
 
     pub fn backtrace_to_text(&self, out: &mut Printbuf) {
-        if let Some(thread) = unsafe { (&(*self.trans).locking_wait).thread.get() } {
-            let _ = prt_task_backtrace(out, thread, 0);
+        let thread = unsafe { &(*self.trans).locking_wait }.thread.get_rcu(&rcu::read_lock()).map(LiveThread::get_ref);
+        if let Some(thread) = thread {
+            let _ = prt_thread_backtrace(out, &thread);
         }
     }
 

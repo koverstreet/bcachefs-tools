@@ -130,7 +130,7 @@ impl sealed::Waiter for waiter::Sync {
 
     #[cfg(kernel)]
     unsafe fn wake(p: NonNull<()>, _done: NonNull<()>) {
-        unsafe { crate::os::kernel::ThreadId::from_raw(p.addr()).wake_up() };
+        unsafe { crate::os::kernel::LiveThread::new(crate::os::kernel::ThreadId::from_raw(p.addr())) }.wake_up();
     }
 
     #[cfg(not(kernel))]

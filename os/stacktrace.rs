@@ -3,23 +3,23 @@
 //! What of saving a task's stack both ports have alike: each port's
 //! stacktrace.rs brings it in beside its own save_tsk().
 
-use crate::os::kernel::ThreadId;
+use crate::os::kernel::{LiveThread, ThreadId};
 use crate::os::sched::ThreadRef;
 use crate::util::alloc::{AllocError, Vec};
 
 /// @thread's stack, @skipnr frames in - and the frame saving it, for current -
 /// into @stack, grown till it fits: an error if it can't be, what fit kept.
-pub fn save(stack: &mut Vec<usize>, thread: ThreadId, skipnr: u32) -> Result<(), AllocError> {
+pub fn save(stack: &mut Vec<usize>, thread: LiveThread<'_>, skipnr: u32) -> Result<(), AllocError> {
     #[cfg(CONFIG_STACKTRACE)]
     {
         stack.clear();
         stack.reserve(32)?;
 
-        let skipnr = skipnr + (thread == ThreadId::current()) as u32;
+        let skipnr = skipnr + (thread.id() == ThreadId::current()) as u32;
         loop {
             let size = stack.capacity();
             stack.clear();
-            let nr = unsafe { super::save_tsk(thread.task().as_ptr(), stack.as_mut_ptr(), size, skipnr) };
+            let nr = unsafe { super::save_tsk(thread.id().task().as_ptr(), stack.as_mut_ptr(), size, skipnr) };
             unsafe { stack.inc_len(nr) };
             if nr < size {
                 return Ok(());
@@ -36,12 +36,12 @@ pub fn save(stack: &mut Vec<usize>, thread: ThreadId, skipnr: u32) -> Result<(),
 
 /// @thread's stack.
 pub fn save_thread(stack: &mut Vec<usize>, thread: &ThreadRef) -> Result<(), AllocError> {
-    save(stack, thread.id(), 0)
+    save(stack, thread.live(), 0)
 }
 
 /// This thread's stack, @skipnr frames in from the caller's: inline, so it's
 /// no frame of its own.
 #[inline(always)]
 pub fn save_current(stack: &mut Vec<usize>, skipnr: u32) -> Result<(), AllocError> {
-    save(stack, ThreadId::current(), skipnr)
+    save(stack, LiveThread::current(), skipnr)
 }

@@ -14,7 +14,7 @@ use crate::debug::params::six_optimistic_spin_disabled;
 use crate::locking::cycle::SixWaiterPlace;
 use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawSixLock,
     RawSpinLock, SharedGuard, SixIntent, SixRead, SixWriteIntent};
-use crate::os::kernel::{time_after64, AtomicThreadId, ThreadId};
+use crate::os::kernel::{time_after64, AtomicThreadId, LiveThread, ThreadId};
 use crate::os::lockdep::{debug_check_no_locks_freed, trace_contention_begin, trace_contention_end,
     LockClass};
 use crate::os::percpu::{CpuGuard, PerCpu, SIX_PERCPU_READERS};
@@ -484,9 +484,12 @@ impl WaitListLocked<'_> {
     }
 
     /// The thread of the waiter in slot @i.
-    fn thread(&self, i: usize) -> ThreadId {
-        // inserted, so it lives until it's handed the lock or removes itself
-        unsafe { (*self.w.list[i].w.load(Relaxed)).thread.get() }.expect("a waiter on the list has its thread")
+    fn thread(&self, i: usize) -> LiveThread<'_> {
+        // inserted, so it and its thread live until it's handed the lock or
+        // removes itself - each under the lock this is had by
+        unsafe {
+            LiveThread::new((*self.w.list[i].w.load(Relaxed)).thread.get().expect("a waiter on the list has its thread"))
+        }
     }
 
     /// Hand the waiter in slot @i the lock: removed, then lock_acquired, after
@@ -499,7 +502,7 @@ impl WaitListLocked<'_> {
          * guard against the wakee noticing w->lock_acquired,
          * returning, and then exiting before we do the wakeup:
          */
-        let thread = unsafe { self.thread(i).get_ref() };
+        let thread = self.thread(i).get_ref();
         self.remove(i);
         /*
          * Release barrier orders the slot clear before
@@ -509,7 +512,7 @@ impl WaitListLocked<'_> {
          * smp_load_acquire() in six_lock_slowpath()
          */
         unsafe { (*w).lock_acquired.store(true, Release) };
-        thread.wake_up();
+        thread.live().wake_up();
     }
 }
 
@@ -535,7 +538,7 @@ fn __six_lock_wakeup(mut wl: WaitListLocked<'_>, mut lock_type: SixLockType) {
                         continue;
                     }
 
-                    let ret = __do_six_trylock(lock, lock_type, wl.thread(i), false);
+                    let ret = __do_six_trylock(lock, lock_type, wl.thread(i).id(), false);
                     if ret != Trylock::Acquired {
                         break 'out ret;
                     }
@@ -563,7 +566,7 @@ fn __six_lock_wakeup(mut wl: WaitListLocked<'_>, mut lock_type: SixLockType) {
                 }
 
                 if let Some((i, _)) = oldest {
-                    let ret = __do_six_trylock(lock, lock_type, wl.thread(i), false);
+                    let ret = __do_six_trylock(lock, lock_type, wl.thread(i).id(), false);
                     if ret != Trylock::Acquired {
                         break 'out ret;
                     }
@@ -671,8 +674,8 @@ fn six_owner_running(lock: &SixLock) -> bool {
      * that will live-lock because we won't let the owner complete.
      */
     let rcu = rcu::read_lock();
-    match lock.owner.get() {
-        Some(owner) => owner.on_cpu(&rcu),
+    match lock.owner.get_rcu(&rcu) {
+        Some(owner) => sched::owner_on_cpu(owner),
         None        => !sched::rt_or_dl_task_current(),
     }
 }
@@ -1106,7 +1109,7 @@ pub fn six_lock_wakeup_all(lock: &SixLock) {
     let wl = lock.wait_list(&mut g);
     for i in 0..wl.w.list.len() {
         if !wl.w.list[i].w.load(Relaxed).is_null() {
-            unsafe { wl.thread(i).wake_up() };
+            wl.thread(i).wake_up();
         }
     }
 }

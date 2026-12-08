@@ -103,8 +103,8 @@ fn bkey_cached_common_to_text(out: &mut Printbuf, b: &BtreeBkeyCachedCommon) {
     let c = six_lock_counts(b.lock.six());
 
     let pid = {
-        let _rcu = rcu::read_lock();
-        b.lock.six().owner.get().map_or(0, |t| unsafe { t.pid() })
+        let rcu = rcu::read_lock();
+        b.lock.six().owner.get_rcu(&rcu).map_or(0, |t| t.pid())
     };
 
     prt!(out, "\t{:p} {} {} l={}:{}", b, if b.cached { 'c' } else { 'b' },
@@ -142,7 +142,7 @@ impl Trans<'_> {
         let rcu = rcu::read_lock();
         let _noreclaim = MemallocFlags::noreclaim();
 
-        let pid = self.wait().thread.get().map_or(0, |t| unsafe { t.pid() });
+        let pid = self.wait().thread.get_rcu(&rcu).map_or(0, |t| t.pid());
         prt!(out, "{} {}\n", pid, self.fn_name());
 
         if foreign_bits(unsafe { &*self.0 }).journal_replay_not_finished() {
@@ -241,11 +241,11 @@ impl<'a> TransGraph<'a> {
 
     #[cold]
     #[inline(never)]
-    fn print_cycle(&self, out: &mut Printbuf) {
+    fn print_cycle(&self, out: &mut Printbuf, rcu: &ReadGuard) {
         write!(out, "Found lock cycle ({} entries):\n", self.waiters().count());
 
         for (n, w) in self.waiters().enumerate() {
-            let Some(thread) = w.thread.get() else { continue };
+            let Some(thread) = w.thread.get_rcu(rcu) else { continue };
 
             Trans::of(w).to_text(out);
             let _ = prt_task_backtrace(out, thread, if n == 0 { 5 } else { 1 });
@@ -254,7 +254,7 @@ impl<'a> TransGraph<'a> {
 
     #[cold]
     #[inline(never)]
-    fn break_cycle_fail(&self, fs: &Fs) -> ! {
+    fn break_cycle_fail(&self, fs: &Fs, rcu: &ReadGuard) -> ! {
         let mut out = Printbuf::new();
 
         #[cfg(kernel)]
@@ -265,7 +265,7 @@ impl<'a> TransGraph<'a> {
             Trans::of(w).to_text(&mut out);
 
             write!(out, "backtrace:\n");
-            if let Some(thread) = w.thread.get() {
+            if let Some(thread) = w.thread.get_rcu(rcu) {
                 let out = &mut *out.indent(2);
                 let _ = prt_task_backtrace(out, thread, 2);
             }
@@ -280,13 +280,13 @@ impl<'a> TransGraph<'a> {
     /// Every transaction it reached waits on a lock of @own's filesystem.
     #[cold]
     #[inline(never)]
-    fn deadlock(&self, own: &BtreeTrans<'_>, d: Deadlock<'a, TransWaiterAt<'a>>) -> BchError {
+    fn deadlock(&self, own: &BtreeTrans<'_>, d: Deadlock<'a, TransWaiterAt<'a>>, rcu: &ReadGuard) -> BchError {
         let fs = own.fs();
         let err = match d {
             Deadlock::WouldDeadlock => {
                 fs.event_inc_trace(events::trans_restart_would_deadlock, |out| {
                     write!(out, "{}\n", own.fn_name());
-                    self.print_cycle(out);
+                    self.print_cycle(out, rcu);
                 });
                 Errcode::transaction_restart_would_deadlock
             }
@@ -302,7 +302,7 @@ impl<'a> TransGraph<'a> {
                 });
                 Errcode::transaction_restart_deadlock_waitlist_alloc
             }
-            Deadlock::NofailCycle => self.break_cycle_fail(fs),
+            Deadlock::NofailCycle => self.break_cycle_fail(fs, rcu),
         };
 
         own.restart(err)
@@ -337,7 +337,7 @@ fn check_for_deadlock(trans: &BtreeTrans<'_>) -> Result<(), BchError> {
     let cpu = CpuGuard::new();
 
     let mut g = LockGraph::lend(&cpu, &rcu);
-    g.walk(&trans.locking_wait, &rcu).map_err(|d| g.deadlock(trans, d))
+    g.walk(&trans.locking_wait, &rcu).map_err(|d| g.deadlock(trans, d, &rcu))
 }
 
 /// The cycle @trans is in, if it's in one, written to @out: for debugfs.
@@ -354,7 +354,7 @@ pub(crate) unsafe fn cycle_to_text(out: &mut Printbuf, trans: *mut BtreeTrans<'_
     let mut g = LockGraph::lend(&cpu, &rcu);
     match g.check(trans.wait(), &rcu, out) {
         Ok(true)  => {
-            g.print_cycle(out);
+            g.print_cycle(out, &rcu);
             true
         }
         Ok(false) => false,

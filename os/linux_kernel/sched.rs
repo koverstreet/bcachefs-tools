@@ -4,8 +4,6 @@
 //! the clock, need_resched() and whether a task is on a CPU.
 
 use crate::c;
-#[cfg(CONFIG_SMP)]
-use crate::util::rcu;
 use core::ptr::NonNull;
 
 /// A ref on a thread's task_struct: to look at it - its backtrace - from
@@ -141,12 +139,11 @@ pub fn signal_pending_state(state: u32) -> bool {
     unsafe { c::bch2_signal_pending_state(state) }
 }
 
-/// Whether @task is running on a CPU: @task is any task's, read under RCU,
-/// which a task's freeing waits for.
+/// Whether @thread is running on a CPU.
 #[cfg(CONFIG_SMP)]
 #[inline(always)]
-pub fn owner_on_cpu(task: NonNull<c::task_struct>, _rcu: &rcu::ReadGuard) -> bool {
-    unsafe { c::bch2_owner_on_cpu(task.as_ptr()) }
+pub fn owner_on_cpu(thread: crate::os::kernel::LiveThread<'_>) -> bool {
+    unsafe { c::bch2_owner_on_cpu(thread.id().task().as_ptr()) }
 }
 
 /// Whether this thread is a realtime or deadline task: rt_or_dl_task(current).

@@ -12,9 +12,10 @@ use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::locking::six::six_lock_counts;
 use crate::locking::six::SixLockType::{SIX_LOCK_intent, SIX_LOCK_read, SIX_LOCK_write};
-use crate::os::kernel::cond_resched;
+use crate::os::kernel::{cond_resched, LiveThread};
 use crate::prt;
 use crate::util::place::{Contained, PlacedDrop};
+use crate::util::rcu;
 
 /*
  * Diagnostic for the cache_exit teardown trylocks: if the trylock fails
@@ -42,10 +43,10 @@ fn btree_cache_exit_locked_dump(fs: &Fs, lists: &BtreeCacheGuard<'_>, b: &BtreeN
          lock.intent_lock_recurse.get(),
          lock.write_lock_recurse.get());
 
-    let owner = lock.owner.get();
-    match owner {
+    let owner = lock.owner.get_rcu(&rcu::read_lock()).map(LiveThread::get_ref);
+    match &owner {
         None        => prt!(msg, "Owner: (not recorded)\n"),
-        Some(owner) => prt!(msg, "Owner: {}\n", unsafe { owner.comm() }.to_str().unwrap_or("?")),
+        Some(owner) => prt!(msg, "Owner: {}\n", owner.live().comm().to_str().unwrap_or("?")),
     }
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     {
@@ -53,8 +54,8 @@ fn btree_cache_exit_locked_dump(fs: &Fs, lists: &BtreeCacheGuard<'_>, b: &BtreeN
         crate::util::backtrace::prt_backtrace(&mut msg, unsafe { &*lock.owner_stack.get() });
     }
     #[cfg(not(CONFIG_BCACHEFS_DEBUG))]
-    if let Some(owner) = owner {
-        let _ = crate::util::backtrace::prt_task_backtrace(&mut msg, owner, 0);
+    if let Some(owner) = &owner {
+        let _ = crate::util::backtrace::prt_thread_backtrace(&mut msg, owner);
     }
 }
 

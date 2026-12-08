@@ -115,14 +115,14 @@ where
 
     #[cold]
     #[inline(never)]
-    fn print_chain(&mut self, out: &mut Printbuf) {
+    fn print_chain(&mut self, out: &mut Printbuf, rcu: &ReadGuard) {
         if self.printed_chain || self.frames.len() <= 1 {
             return;
         }
         self.printed_chain = true;
 
         out.join("<- ", self.frames.iter(), |out, i| {
-            write!(out, "{} ", i.w.thread.get().map_or(0, |t| unsafe { t.pid() }));
+            write!(out, "{} ", i.w.thread.get_rcu(rcu).map_or(0, |t| t.pid()));
         });
         out.newline();
     }
@@ -179,15 +179,9 @@ where
         false
     }
 
-    fn wake(w: &'a Waiter<W>) {
-        /*
-         * No ref on the thread: @w was on a wait list in the walk's RCU read
-         * lock, its thread in six_lock(), and a thread stored since stored
-         * itself - each running inside the read section, and a thread's task is
-         * freed a grace period after it's reaped.
-         */
-        if let Some(t) = w.thread.get() {
-            unsafe { t.wake_up() };
+    fn wake(w: &'a Waiter<W>, rcu: &ReadGuard) {
+        if let Some(t) = w.thread.get_rcu(rcu) {
+            t.wake_up();
         }
     }
 
@@ -202,7 +196,7 @@ where
     }
 
     #[inline(never)]
-    fn break_cycle(&mut self, from: usize) -> Result<(), Deadlock<'a, W>> {
+    fn break_cycle(&mut self, from: usize, rcu: &ReadGuard) -> Result<(), Deadlock<'a, W>> {
         let abort = (from..self.frames.len()).reduce(|a, i| self.abort_preference(a, i)).expect("a cycle has frames");
         let w = self.frames[abort].w;
 
@@ -214,20 +208,20 @@ where
         }
 
         w.must_abort.store(true, Relaxed);
-        Self::wake(w);
+        Self::wake(w, rcu);
         self.frames.truncate(abort);
         Ok(())
     }
 
     #[cold]
     #[inline(never)]
-    fn recursion_limit(&mut self, w: &'a Waiter<W>) -> Result<(), Deadlock<'a, W>> {
+    fn recursion_limit(&mut self, w: &'a Waiter<W>, rcu: &ReadGuard) -> Result<(), Deadlock<'a, W>> {
         let own = self.frames[0].w;
 
         if own.may_not_fail.get() {
             /* Other threads will have to rerun the cycle detector: */
             for i in &self.frames[1..] {
-                Self::wake(i.w);
+                Self::wake(i.w, rcu);
             }
             return Ok(());
         }
@@ -345,7 +339,7 @@ where
 
             if let Step::Up = self.scan_held_locks(rcu)? {
                 if let Some(out) = chain.as_deref_mut() {
-                    self.print_chain(out);
+                    self.print_chain(out, rcu);
                 }
                 self.frames.pop();
             }
@@ -361,8 +355,8 @@ where
 
         while let Some(stop) = self.next_stop(rcu, None)? {
             match stop {
-                Stop::Cycle(from) => self.break_cycle(from)?,
-                Stop::Limit(w)    => self.recursion_limit(w)?,
+                Stop::Cycle(from) => self.break_cycle(from, rcu)?,
+                Stop::Limit(w)    => self.recursion_limit(w, rcu)?,
             }
         }
         Ok(())

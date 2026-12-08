@@ -23,7 +23,7 @@
 use crate::c;
 #[cfg(kernel)]
 use crate::os::kernel::KSYM_SYMBOL_LEN;
-use crate::os::kernel::ThreadId;
+use crate::os::kernel::{LiveThread, ThreadId};
 use crate::os::{sched::ThreadRef, stacktrace};
 use crate::prt;
 use crate::util::alloc::{AllocError, Vec};
@@ -153,8 +153,8 @@ pub fn prt_backtrace(out: &mut Printbuf, stack: &[usize]) {
 
 /// @thread's stack, @skipnr frames in, to @out: what fit, if growing to fit
 /// failed.
-pub fn prt_task_backtrace(out: &mut Printbuf, thread: ThreadId, skipnr: u32) -> Result<(), AllocError> {
-    let skipnr = skipnr + (thread == ThreadId::current()) as u32;
+pub fn prt_task_backtrace(out: &mut Printbuf, thread: LiveThread<'_>, skipnr: u32) -> Result<(), AllocError> {
+    let skipnr = skipnr + (thread.id() == ThreadId::current()) as u32;
 
     let mut stack = Vec::new();
     let ret = stacktrace::save(&mut stack, thread, skipnr);
@@ -173,7 +173,7 @@ pub fn prt_thread_backtrace(out: &mut Printbuf, thread: &ThreadRef) -> Result<()
 /// This thread's stack, @skipnr frames in from the caller's, to @out.
 #[inline(always)]
 pub fn prt_current_backtrace(out: &mut Printbuf, skipnr: u32) -> Result<(), AllocError> {
-    prt_task_backtrace(out, ThreadId::current(), skipnr)
+    prt_task_backtrace(out, LiveThread::current(), skipnr)
 }
 
 /// dump_stack(), to stderr.
