@@ -14,6 +14,7 @@
 
 use core::ops::Index;
 use core::ptr;
+use crate::data_structures::indexed::Indexed;
 use crate::util::alloc::{AllocError, Vec};
 use pin_init::Zeroable;
 
@@ -43,21 +44,8 @@ impl<T> GapBuffer<T> {
         if idx >= self.gap { idx + self.free() } else { idx }
     }
 
-    pub fn len(&self) -> usize {
-        self.nr
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.nr == 0
-    }
-
-    pub fn get(&self, idx: usize) -> Option<&T> {
-        // SAFETY: an element's position
-        (idx < self.nr).then(|| unsafe { &*self.data.add(self.idx_to_pos(idx)) })
-    }
-
     pub fn get_mut(&mut self, idx: usize) -> Option<&mut T> {
-        // SAFETY: as get()'s
+        // SAFETY: an element's position
         (idx < self.nr).then(|| unsafe { &mut *self.data.add(self.idx_to_pos(idx)) })
     }
 
@@ -179,7 +167,15 @@ impl<T> Index<usize> for GapBuffer<T> {
     type Output = T;
 
     fn index(&self, idx: usize) -> &T {
-        self.get(idx).unwrap_or_else(|| panic!("index {idx} of {}", self.nr))
+        assert!(idx < self.nr, "index {idx} of {}", self.nr);
+        // SAFETY: an element's position
+        unsafe { &*self.data.add(self.idx_to_pos(idx)) }
+    }
+}
+
+impl<T> Indexed for GapBuffer<T> {
+    fn len(&self) -> usize {
+        self.nr
     }
 }
 

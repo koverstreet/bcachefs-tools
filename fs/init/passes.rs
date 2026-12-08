@@ -19,7 +19,7 @@
 
 pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPassStable};
 
-use crate::data_structures::{bitmap::LeBitmap, enum_array::{ArrayEnum, EnumArray}};
+use crate::data_structures::{bitmap::LeBitmap, enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Sb, SbFeature, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};

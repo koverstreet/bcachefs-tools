@@ -47,7 +47,7 @@ use crate::data::ptrs::{HasPtrsMut, HasPtrsMutEdit, PtrsMut};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::errors::FsckFlags;
-use crate::data_structures::genradix::SharedGenRadix;
+use crate::data_structures::{genradix::SharedGenRadix, indexed::Indexed};
 use crate::types::{Le32, Le64};
 use crate::os::kernel::{fatal_signal_pending, unlikely};
 use crate::util::refcount::TryRefcount;
@@ -56,7 +56,7 @@ use crate::util::Printbuf;
 use crate::{message, bkey_fsck_err_on, fsck_err_flags, fsck_err_on, inode_fsck_err, prt};
 use crate::posix::inode;
 use core::mem::size_of;
-use core::ops::Range;
+use core::ops::{Index, Range};
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use cstruct_macros::MaybeZeroable;
 use crate::format::{Btree, BkeyType, MetadataVersion, SbFeature,
@@ -112,9 +112,9 @@ impl Bkey {
 // ── gc ───────────────────────────────────────────────────────────────────
 
 /// An indirect extent, as gc counts the reflink_p references to it. Relaxed
-/// throughout: offset and size are published with the table, as its nr() is.
+/// throughout: offset and size are published with the table, as its len() is.
 #[derive(MaybeZeroable)]
-struct GcEntry {
+pub struct GcEntry {
     offset:   AtomicU64,
     size:     AtomicU32,
     refcount: AtomicI32,
@@ -170,8 +170,20 @@ impl ReflinkGc {
     pub(crate) fn new() -> Self {
         ReflinkGc { table: SharedGenRadix::new(), nr: AtomicUsize::new(0) }
     }
+}
 
-    fn nr(&self) -> usize {
+impl Index<usize> for ReflinkGc {
+    type Output = GcEntry;
+
+    // Not checked against len(): gc_reflink_done() zeroes it under readers,
+    // and an entry below what it was is still there
+    fn index(&self, i: usize) -> &GcEntry {
+        self.table.get(i).expect("a gc table entry below its number")
+    }
+}
+
+impl Indexed for ReflinkGc {
+    fn len(&self) -> usize {
         // Relaxed: set before gc.pos passes reflink, whose seqcount publishes it; read
         // after gc_reflink_done() zeroes it, it's 0, and nothing is counted
         self.nr.load(Relaxed)
@@ -193,8 +205,7 @@ fn gc_segment(
     let add = if flags.contains(UpdateTriggerFlags::OVERWRITE) { -1 } else { 1 };
     let mut next_idx = p.refd().end;
 
-    if r_idx < gc.nr() {
-        let r = gc.table.get(r_idx).expect("a gc table entry below its number");
+    if let Some(r) = gc.get(r_idx) {
         let offset = r.offset.load(Relaxed);
         next_idx = next_idx.min(offset - r.size.load(Relaxed) as u64);
 
@@ -229,15 +240,7 @@ fn gc_idx(
     let mut idx = refs.start;
 
     /* the first entry ending past @idx */
-    let (mut l, mut r) = (0, gc.nr());
-    while l < r {
-        let m = l + (r - l) / 2;
-        if gc.table.get(m).expect("a gc table entry below its number").offset.load(Relaxed) <= idx {
-            l = m + 1;
-        } else {
-            r = m;
-        }
-    }
+    let mut l = gc.partition_point(|r| r.offset.load(Relaxed) <= idx);
 
     while idx < refs.end {
         gc_segment(t, p, &mut idx, flags, l, check_repair)?;
@@ -312,10 +315,10 @@ pub(crate) fn gc_reflink_add(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
     }
 
     let gc = &fs.reflink_gc;
-    let mut nr = gc.nr();
+    let mut nr = gc.len();
     let offset = k.k.p.offset;
 
-    if let Some(last) = nr.checked_sub(1).and_then(|i| gc.table.get(i)) {
+    if let Some(last) = nr.checked_sub(1).and_then(|i| gc.get(i)) {
         let last = last.offset.load(Relaxed);
         if last == offset {
             nr -= 1;

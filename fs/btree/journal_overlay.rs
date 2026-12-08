@@ -48,7 +48,7 @@ use crate::btree::iter::{polonius_key, BtreeTrans, TransAttempt};
 use crate::btree::node::{iter::KeyIter, BtreeNode};
 use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::data::extents_format::BtreePtrV2;
-use crate::data_structures::gap_buffer::GapBuffer;
+use crate::data_structures::{gap_buffer::GapBuffer, indexed::Indexed};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef, Level};
 use crate::fs::{btree_id_is_alloc, Fs, FsFlag};
@@ -299,21 +299,7 @@ impl JournalKeys {
     }
 
     pub(crate) fn search(&self, btree: Btree, level: u32, pos: Bpos) -> usize {
-        let keys = self.keys();
-        let (mut l, mut r) = (0, keys.len());
-
-        while l < r {
-            let m = l + (r - l) / 2;
-            if self.key_cmp_pos(btree, level, pos, &keys[m]).is_gt() {
-                l = m + 1;
-            } else {
-                r = m;
-            }
-        }
-
-        assert!(l == keys.len() || self.key_cmp_pos(btree, level, pos, &keys[l]).is_le());
-        assert!(l == 0 || self.key_cmp_pos(btree, level, pos, &keys[l - 1]).is_gt());
-        l
+        self.keys().partition_point(|k| self.key_cmp_pos(btree, level, pos, k).is_gt())
     }
 
     /// The entries the journal read kept, and their jsets, but those replay

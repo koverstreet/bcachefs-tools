@@ -13,7 +13,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts, Loo
     TransAttempt};
 use crate::btree::journal_overlay::JournalKeys;
 use crate::btree::trans::TransGuard;
-use crate::data_structures::eytzinger::Eytzinger0;
+use crate::data_structures::{eytzinger::Eytzinger0, indexed::Indexed};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{self, Bkey, Bpos, Bversion, DataType, DegradedAction, MetadataVersion};

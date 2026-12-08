@@ -13,6 +13,7 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::interior::roots_journal_u64s;
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitFlags, CommitOpts, TransAttempt,
     UpdateTriggerFlags, Watermark};
+use crate::data_structures::indexed::Indexed;
 use crate::btree::journal_overlay::{JournalKey, JournalKeys, journal_keys_put_initial, keys_sort,
     shoot_down_journal_keys};
 use crate::data::scrub_journal;
