@@ -351,7 +351,7 @@ pub enum SnapshotIdState {
 /*
  * A table entry: rewritten in place by mark_snapshot() (snapshot.rs) under
  * the table's lock while readers read it under RCU alone, so every field is an
- * atomic - C still sees plain integers.
+ * atomic.
  */
 #[repr(C)]
 #[derive(MaybeZeroable, zerocopy_derive::FromBytes)]

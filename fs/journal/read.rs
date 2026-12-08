@@ -159,7 +159,7 @@ pub fn replay_devs(fs: &Fs, i: &JournalReplay) -> DevsList {
 /// kvmalloc()'d, its jset in it: C's journal_replay *, null for an empty slot.
 pub type Replay = ThinBox<JournalReplay>;
 
-/// By seq, from journal_entries_base_seq - the fs's, not ours: C reads it too.
+/// By seq, from journal_entries_base_seq - the fs's, not ours.
 #[repr(transparent)]
 #[derive(Zeroable)]
 pub struct JournalEntries(GenRadix<Option<Replay>>);

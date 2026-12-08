@@ -123,8 +123,7 @@ crate::genradix_entry!(GcEntry);
 
 /*
  * gc's table of indirect extents: gc counts every reflink_p's references into
- * it, and at its end checks the reflink btree's refcounts against it. Rust's
- * alone, as SharedGenRadix<GcEntry> - C reaches it through the functions below.
+ * it, and at its end checks the reflink btree's refcounts against it.
  *
  * Who uses it when - gc's phase, c->gc.pos, is what orders them:
  *

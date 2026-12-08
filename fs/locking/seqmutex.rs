@@ -2,8 +2,7 @@
 
 //! A seqmutex: a mutex, and a count of the times it's been taken - so a
 //! holder can drop it and take it back only if no one else took it
-//! meanwhile, relock(). C's struct, with C's API in seqmutex.h. C reads the
-//! count plainly, outside the lock; Rust, as an atomic.
+//! meanwhile, relock(). The count is read outside the lock, as an atomic.
 
 use core::convert::Infallible;
 use core::ffi::CStr;
@@ -16,7 +15,7 @@ use cstruct_macros::MaybeZeroable;
 #[derive(MaybeZeroable)]
 pub struct Seqmutex {
     pub lock: Mutex,
-    /* C writes it under the mutex */
+    /* written under the mutex */
     pub seq:  AtomicU32,
 }
 

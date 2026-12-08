@@ -135,6 +135,3 @@ impl RawTimedLock for ByteLock {
         (self.try_take() || self.take_contended_until(jiffies().wrapping_add(timeout))).then_some(())
     }
 }
-
-// ── C's, while C takes them ──────────────────────────────────────────────
-

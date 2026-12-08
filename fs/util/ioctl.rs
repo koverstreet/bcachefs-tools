@@ -18,8 +18,6 @@
 //! powerpc from 6.4, where it arrived, through 7.2 - its uapi bindings
 //! included asm-generic/ioctl.h ahead of the arch's, until cdfcaa36ac93.
 //!
-//! The generated header asserts that C's _IO*() make the same numbers.
-//!
 //! The handlers' side, in-kernel: os/linux_kernel/ioctl.rs.
 
 #![allow(non_snake_case)]
