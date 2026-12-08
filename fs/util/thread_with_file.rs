@@ -35,7 +35,7 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use core::time::Duration;
 use crate::c;
-use crate::data_structures::fifo::FifoRead;
+use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
@@ -43,7 +43,6 @@ use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTabl
 use crate::os::kernel::{current_comm, HZ};
 use crate::os::kthread::Daemon;
 use crate::os::sched::may_sleep;
-use crate::types::Fifo;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
 use crate::util::errno::Errno;
 use crate::util::ffi::{c_long, c_ulong};

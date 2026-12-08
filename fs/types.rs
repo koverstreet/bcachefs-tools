@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! The types the format and the structs C once shared are built from: C's
-//! little-endian integers, the container C laid out (Fifo), and
-//! what C reads that Rust defines - CStatic, an ops table.
+//! little-endian integers, and what C reads that Rust defines - CStatic, an
+//! ops table.
 
 // ---- C's little-endian integers -------------------------------------------
 
@@ -134,6 +134,7 @@ impl<T, P> core::ops::Deref for CStatic<T, P> {
 }
 
 pub use crate::data_structures::genradix::GenRadix;
+use crate::data_structures::fifo::Fifo;
 
 macro_rules! count_le {
     ($($t:ident),*) => { $(impl crate::util::vstructs::Count for $t {
@@ -158,19 +159,6 @@ macro_rules! typeinfo_opaque {
 }
 typeinfo_opaque!(GenRadix<T>, T: crate::data_structures::genradix::Entry);
 typeinfo_opaque!(Fifo<T, I>, T, I: crate::data_structures::fifo::FifoIdx);
-
-/// FIFO(T), FIFO_U16_IDX(T)... - data_structures/fifo.h: __FIFO(T, I). Its methods are
-/// data_structures/fifo.rs's.
-pub struct Fifo<T, I: crate::data_structures::fifo::FifoIdx = usize> {
-    pub front: I,
-    pub back:  I,
-    pub size:  I,
-    pub mask:  I,
-    pub data:  *mut T,
-}
-
-// SAFETY: zeroed is empty, nothing allocated - as before init_fifo()
-unsafe impl<T, I: crate::data_structures::fifo::FifoIdx + ::pin_init::Zeroable> ::pin_init::Zeroable for Fifo<T, I> {}
 
 /// XXX migration only: rip this out once the types are Rust's alone. It's
 /// here so the converted types keep the C layout exactly, where a run of C

@@ -5,9 +5,8 @@
 //! their reads were issued. A turn passes when it's dropped: an error path's,
 //! before it was served, passes out of turn, and is skipped when it comes.
 
-use crate::data_structures::fifo::FifoRead;
+use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::locking::{Locked, Mutex};
-use crate::types::Fifo;
 use crate::util::alloc::AllocError;
 use crate::util::futex::EventCount;
 use crate::util::task::Resume;

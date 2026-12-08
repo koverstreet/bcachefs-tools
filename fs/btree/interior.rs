@@ -22,7 +22,7 @@ use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data::keylist::Keylist;
 use crate::data::write::WriteFlags;
 use crate::data_structures::array_vec::ArrayVec;
-use crate::data_structures::fifo::FifoRead;
+use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::data_structures::list::ListLinks;
 use crate::data_structures::ref_cell::RefCell;
 use crate::errcode::{BchError, Errcode};
@@ -34,7 +34,7 @@ use crate::locking::six::SixLockType::SIX_LOCK_intent;
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Mutex, RwSem,
     SharedGuard};
 use crate::os::{kernel::local_clock, workqueue::{OnQueue, Own, ReffedWork, Workqueue, WqFlags}};
-use crate::types::{Fifo, Le64};
+use crate::types::Le64;
 use crate::util::alloc::{Box, Vec};
 use crate::util::atomic::try_update;
 use crate::util::backref::BackRef;

@@ -5,27 +5,19 @@
 //! So an index names its entry for as long as it's in the fifo, whatever's
 //! pushed and popped around it - the journal's are its sequence numbers.
 //!
-//! The struct is data_structures/fifo.h's, Fifo<T, I> in types.rs: C's macros and
-//! these methods work on the same one, until the journal's C is gone and
-//! fifo.h with it. size is C's limit on how many entries it holds; here it's
-//! always the whole buffer, mask + 1 - as C's journal fifos have it too - and
-//! goes with fifo.h.
-//!
 //! Growing keeps every index where it is: the buffer's a power of two, and
 //! the old one is copied into each old-sized stretch of the new one, so i &
 //! mask lands on i's entry under the new mask too, whatever bits it gained.
 //!
-//! An empty Fifo has no buffer, as C's before init_fifo(); one C has freed
-//! has none again (free_fifo() NULLs it), so dropping it frees nothing.
+//! An empty Fifo has no buffer until it's reserve()d.
 
 use core::mem::{needs_drop, MaybeUninit};
 use core::ptr::NonNull;
-use crate::types::Fifo;
 use crate::util::alloc::{flags, kvfree_sized, kvrealloc, AllocError, Flags};
 use num_traits::{AsPrimitive, ConstZero, One, PrimInt, Unsigned, WrappingAdd, WrappingSub};
 
 pub trait FifoIdx: PrimInt + Unsigned + ConstZero + WrappingAdd + WrappingSub + AsPrimitive<usize> {
-    /// Truncated to the type's width, as C's index arithmetic is.
+    /// Truncated to the type's width: indices wrap.
     fn from_usize(n: usize) -> Self;
 }
 
@@ -102,6 +94,16 @@ pub unsafe trait FifoRead {
     }
 }
 
+pub struct Fifo<T, I: FifoIdx = usize> {
+    front: I,
+    back:  I,
+    mask:  I,
+    data:  *mut T,
+}
+
+// SAFETY: zeroed is empty, nothing allocated
+unsafe impl<T, I: FifoIdx + pin_init::Zeroable> pin_init::Zeroable for Fifo<T, I> {}
+
 // SAFETY: it owns its entries, as a Vec does
 unsafe impl<T: Send, I: FifoIdx + Send> Send for Fifo<T, I> {}
 unsafe impl<T: Sync, I: FifoIdx + Sync> Sync for Fifo<T, I> {}
@@ -114,8 +116,7 @@ impl<T, I: FifoIdx> Default for Fifo<T, I> {
 
 impl<T, I: FifoIdx> Fifo<T, I> {
     pub const fn new() -> Self {
-        Fifo { front: I::ZERO, back: I::ZERO, size: I::ZERO, mask: I::ZERO,
-               data: core::ptr::null_mut() }
+        Fifo { front: I::ZERO, back: I::ZERO, mask: I::ZERO, data: core::ptr::null_mut() }
     }
 
     fn add(i: I, n: usize) -> I {
@@ -266,7 +267,8 @@ impl<T, I: FifoIdx> Fifo<T, I> {
 
         let old = self.buf_len();
         let new = want.checked_next_power_of_two().ok_or(AllocError)?;
-        // size, the largest index field, holds the whole buffer
+        // The index type holds the whole buffer's count: at 1 << its width,
+        // a full fifo's back - front would wrap to empty
         let size: I = num_traits::cast(new).ok_or(AllocError)?;
 
         let p = kvrealloc::<[T]>(self.data.cast(), old * size_of::<T>(), new * size_of::<T>(), gfp)?
@@ -280,7 +282,6 @@ impl<T, I: FifoIdx> Fifo<T, I> {
 
         self.data = p;
         self.mask = size - I::one();
-        self.size = size;
         Ok(())
     }
 }
@@ -299,7 +300,7 @@ unsafe impl<T, I: FifoIdx> FifoRead for Fifo<T, I> {
     }
 
     fn capacity(&self) -> usize {
-        self.size.as_()
+        self.buf_len()
     }
 
     fn slot(&self, i: I) -> *const T {
@@ -374,7 +375,7 @@ impl<T, I: FifoIdx> Drop for Fifo<T, I> {
     fn drop(&mut self) {
         let Some(data) = NonNull::new(self.data) else { return };
         self.advance_front(self.len());
-        // SAFETY: reserve()'s - or init_fifo()'s, kvmalloc() too - and no one's
+        // SAFETY: reserve()'s, and no one's
         unsafe { kvfree_sized(data.cast(), self.buf_len() * size_of::<T>()) };
     }
 }
