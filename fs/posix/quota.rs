@@ -252,6 +252,7 @@ mod vfs {
     use crate::os::kernel::ktime_get_real_seconds;
     use crate::os::quota::{Kqid as _, QuotactlOps, QuotactlVTable};
     use crate::types::CStatic;
+    use crate::data_structures::array_vec::ArrayVec;
     use crate::{message, fs_inconsistent};
     use crate::posix::inode;
     use crate::snapshots::snapshot;
@@ -344,20 +345,16 @@ mod vfs {
     /// i_sectors_acct_put()'s.
     pub struct QuotaWarnings<'f> {
         fs: &'f Fs,
-        nr: usize,
-        m:  [(QuotaType, u32, u32); QTYP_NR * QuotaCounter::NR as usize * 2],
+        m:  ArrayVec<(QuotaType, u32, u32), { QTYP_NR * QuotaCounter::NR as usize * 2 }>,
     }
 
     impl<'f> QuotaWarnings<'f> {
         pub fn new(fs: &'f Fs) -> Self {
-            QuotaWarnings { fs, nr: 0, m: Default::default() }
+            QuotaWarnings { fs, m: ArrayVec::new() }
         }
 
         fn prepare(&mut self, qtype: QuotaType, id: usize, counter: QuotaCounter, msg: QuotaMsg) {
-            assert!(self.nr < self.m.len());
-
-            self.m[self.nr] = (qtype, id as u32, msg.nl(counter));
-            self.nr += 1;
+            self.m.push((qtype, id as u32, msg.nl(counter)));
         }
 
         /// Once, until usage goes back below the limit.
@@ -374,12 +371,12 @@ mod vfs {
 
     impl Drop for QuotaWarnings<'_> {
         fn drop(&mut self) {
-            if self.nr == 0 {
+            if self.m.is_empty() {
                 return;
             }
             // Charged only through the VFS:
             let sb = self.fs.vfs_super().expect("quota warnings, but not mounted");
-            for &(qtype, id, msg) in &self.m[..self.nr] {
+            for &(qtype, id, msg) in &self.m {
                 c::kqid::new(qtype.0 as c::quota_type, id).send_warning(sb.dev(), msg as c_char);
             }
         }
