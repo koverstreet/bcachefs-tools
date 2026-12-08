@@ -70,7 +70,7 @@ fn find_oldest_inode_needs_reattach(
         };
 
         let parent = inode::unpack(fs, k);
-        if !inode_should_reattach(&parent) {
+        if !inode_should_reattach(&parent, false) {
             return Ok(ControlFlow::Break(()));
         }
 
@@ -244,7 +244,7 @@ fn check_unreachable_inode(
         seen.is_subvol_root = u.bi_subvol != 0;
     }
 
-    if !inode_should_reattach(&u) {
+    if !inode_should_reattach(&u, seen.is_subvol_root) {
         return Ok(());
     }
 
