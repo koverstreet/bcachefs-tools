@@ -8,7 +8,6 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::btree::journal_overlay::peek_max;
 use crate::btree::key_cache::{key_buf, LockedEntry, BKEY_CACHED_ACCESSED, BKEY_CACHED_IMMEDIATE_FLUSH,
     BkeyCached, BkeyCachedKey};
-use crate::btree::locking::BtreeNodeLockedType::BTREE_NODE_UNLOCKED;
 use crate::btree::path::{NodePtr, PathIdx, Paths};
 use crate::btree::trans::BtreeTrans;
 use crate::util::errno::Errno;
@@ -33,7 +32,6 @@ impl BtreeTrans<'_> {
                           ck: &mut LockedEntry<'_>, key_u64s: usize) -> Result<(), BchError>
     {
         let fs = self.fs();
-        paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
 
         let new_k = match t.allocate_dropping_locks_in(paths, || {
             key_buf(key_u64s).ok_or(BchError::from(Errcode::ENOMEM_btree_key_cache_fill))
@@ -115,7 +113,6 @@ impl BtreeTrans<'_> {
 
         ck.ck.node().listed.unlist();
         bc.bkey_cached_free(self, ck);
-        paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
 
         ret
     }
@@ -137,7 +134,6 @@ impl BtreeTrans<'_> {
             self.key_cache_key_grow(t, paths, ck_path, ck, key_u64s)?;
         }
 
-        paths[ck_path].mark_locked_noreset(Level::LEAF, BTREE_NODE_UNLOCKED);
         t.allocate_dropping_locks_in(paths, || bc.bkey_cached_keys_add(ck))?;
         t.allocate_dropping_locks_in(paths, || {
             bc.table.make_room().map_err(|_| BchError::from(Errcode::ENOMEM_btree_key_cache_insert))
@@ -168,6 +164,9 @@ impl BtreeTrans<'_> {
     fn btree_key_cache_fill(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, ck_path: PathIdx,
                             flags: BtreeIterFlags) -> Result<bool, BchError>
     {
+        /* traverse unlocked it, or ended in a restart: the new entry's hold is ck's till it's set */
+        ebug_assert!(!paths[ck_path].locked(Level::LEAF));
+
         if flags.contains(BtreeIterFlags::CACHED_NOFILL) {
             paths[ck_path].set_node(Level::LEAF, NodePtr::null());
             return Ok(true);
