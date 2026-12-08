@@ -148,13 +148,14 @@ fn check_subdir_dirents_count(t: &TransAttempt<'_, '_>, w: &mut InodeWalker) -> 
 // ---------------------------------------------------------------------------
 // DT_SUBVOL dirents
 
-/// A subvolume whose snapshot is @snapshot or a descendant of it.
+/// A live subvolume whose snapshot is @snapshot or a descendant of it.
 fn find_snapshot_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Option<u32>, BchError> {
     let mut iter = BtreeIter::new(t, Btree::subvolumes, POS_MIN, BtreeIterFlags::empty());
 
     iter.for_each_norestart(t, |_, k| Ok(
         match k.arm::<Subvolume>().map(|k| k.v()) {
-            Some(s) if snapshot::is_ancestor(t, s.snapshot.get(), snapshot) =>
+            Some(s) if s.state_decoded() == Some(SubvolumeState::live) &&
+                       snapshot::is_ancestor(t, s.snapshot.get(), snapshot) =>
                 ControlFlow::Break(Some(k.k.p.offset as u32)),
             _ => ControlFlow::Continue(()),
         }))

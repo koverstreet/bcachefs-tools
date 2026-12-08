@@ -10,8 +10,8 @@
 //!
 //! unlink() marks a subvolume unlinked and, on commit, queues the delete work,
 //! which waits for the VFS to drop the subvolume's inodes and then calls
-//! set_deleted(). A deleted subvolume is a tombstone until snapshot deletion
-//! reaps its snapshot: get() returns ENOENT for it, get_snapshot() doesn't.
+//! set_deleted(). A deleted subvolume is a tombstone, for good, so its ID is
+//! never reused: get() returns ENOENT for it, get_snapshot() doesn't.
 //! One still unlinked at shutdown is deleted by the next mount's
 //! delete_dead_inodes(), through its root inode.
 //!
@@ -423,7 +423,7 @@ fn check_subvol<'a, 't>(
         }
     }
 
-    // A tombstone only waits for its snapshot to be reaped; none of the checks
+    // A tombstone's snapshot is deleted or on its way; none of the checks
     // below apply, and its root inode may already be gone.
     if s.v().state_decoded() == Some(SubvolumeState::deleted) {
         return Ok(());
@@ -688,8 +688,10 @@ fn reparent(
     let Some(k) = k.arm::<Subvolume>() else { return Ok(()) };
     let s = k.v();
 
-    // A key without creation_parent predates the field: nobody's child
-    if !has_field!(k, creation_parent) || s.creation_parent().get() != old {
+    // A key without creation_parent predates the field: nobody's child. A
+    // tombstone's is never read again.
+    if !has_field!(k, creation_parent) || s.creation_parent().get() != old ||
+       s.state_decoded() == Some(SubvolumeState::deleted) {
         return Ok(());
     }
 

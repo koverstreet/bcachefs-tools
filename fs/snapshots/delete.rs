@@ -494,10 +494,9 @@ fn node_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
 
     let s = get_node(t, id)?;
 
-    if s.v().subvol() != 0 {
-        t.delete(Btree::subvolumes, pos(0, s.v().subvol() as u64),
-                 UpdateTriggerFlags::empty())?;
-    }
+    // A leaf's subvolume is a tombstone, and stays one: its ID is never
+    // reused, so what still names it - an open file, a file handle - finds it
+    // deleted, never a new subvolume in its place
 
     let parent_id = s.v().parent();
     let child_id  = s.v().children()[0];
