@@ -2,9 +2,10 @@
 
 use core::mem::offset_of;
 use core::ops::Range;
+use core::ptr::NonNull;
 use crate::data_structures::sort::heapsort_by;
 use crate::alloc::accounting_format::DataTypes;
-use crate::btree::{bkey::ValidateFlags, journal_overlay::{JournalPtr, JournalReplay}};
+use crate::btree::{bkey::{BkeyI, ValidateFlags}, journal_overlay::{JournalPtr, JournalReplay}};
 use crate::c;
 use crate::data::checksum::{csum_vstruct, NONCE_JOURNAL};
 use crate::errcode::{BchError, Errcode};
@@ -24,7 +25,7 @@ use crate::sb::{members::{sb_member, DevIoRef, DevReadRefKind}, members_format::
 use crate::types::{GenRadix, Le32};
 use crate::util::alloc::{kvzalloc, AllocError, Flags, Vec};
 use crate::util::par::{self, Backend};
-use crate::util::thin::ThinBox;
+use crate::util::thin::{ThinBox, ThinRef};
 use crate::util::vstructs::{cast_plain, cast_plain_mut, UnvalidatedWalk, Head, SelfSized, Unvalidated};
 use crate::util::{DateTime, Printbuf, ToText};
 use crate::{field, fs_fatal_error, fsck_err, fsck_err_on, message, new_lock, prt,
@@ -106,6 +107,13 @@ impl JournalReplay {
 
     pub(crate) fn jset_unvalidated(&self) -> &Jset<Unvalidated> {
         &self.j
+    }
+
+    /// The key @offset u64s into its jset's entries: where a journal key read
+    /// from it is.
+    pub(crate) fn key_at(&self, offset: u32) -> &BkeyI {
+        let k = &self.j.start.as_u64s()[offset as usize..];
+        unsafe { ThinRef::<BkeyI>::from_raw(NonNull::from(k).cast()) }.get()
     }
 
     /// Its jset's datetime entry's, in seconds: 0 if it has none.

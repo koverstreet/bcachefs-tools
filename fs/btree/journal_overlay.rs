@@ -53,7 +53,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef, Level};
 use crate::fs::{btree_id_is_alloc, Fs, FsFlag};
 use crate::init::recovery::NotRw;
-use crate::journal::{journal::JournalRewindRange, read::JournalEntries};
+use crate::journal::{journal::JournalRewindRange, read::{JournalEntries, Replay}};
 use crate::locking::{ExclusiveGuard, Guard as _, Locked, LockedBy, Mut, Mutex, Ref};
 use crate::os::kernel::{cond_resched, sort_nonatomic};
 use crate::util::alloc::{Box, Global, Vec};
@@ -62,8 +62,8 @@ use crate::util::place::Placed;
 use crate::util::projections::VolatilePublish;
 use crate::util::rcu::{self, RcuArray, ReadGuard};
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
-use crate::util::thin::{ThinBox, ThinMut, ThinRef};
-use crate::util::vstructs::{Head, Unvalidated};
+use crate::util::thin::{ThinBox, ThinMut};
+use crate::util::vstructs::Unvalidated;
 use crate::{field, message, new_lock, prt};
 use cstruct_macros::{bitfield, BitfieldMembers, Init, MaybeZeroable, Publish, SelfSized};
 use nestify::nest;
@@ -101,15 +101,16 @@ nest! {
     #[derive(BitfieldMembers)]
     #[repr(C)]
     pub struct JournalKey {
+        /* which field is flags.allocated's: src() */
         #>[repr(C)]
-        pub src: pub union JournalKeySrc {
+        src: union JournalKeySrc {
             #>[repr(C)]
             #>[derive(Clone, Copy)]
-            pub journal: pub struct JournalKeyJournalPos {
+            journal: pub struct JournalKeyJournalPos {
                 pub journal_seq_offset: u32,
                 pub journal_offset: u32,
             },
-            pub allocated_k: ManuallyDrop<KeyBox>,
+            allocated_k: ManuallyDrop<KeyBox>,
         },
         #[members]
         #>[derive(MaybeZeroable)]-
@@ -121,7 +122,7 @@ nest! {
         #[members]
         #>[derive(MaybeZeroable)]-
         #>[bitfield(u8)]
-        pub flags: pub struct JournalKeyFlags {
+        flags: pub struct JournalKeyFlags {
             allocated:   bool,
             rewind:      bool,
             __pad:       u6,
@@ -219,22 +220,42 @@ impl JournalKey {
         JournalKey { src, id, flags, overwritten: ::pin_init::zeroed(), overwritten_range: ::pin_init::zeroed() }
     }
 
+    fn new_read(pos: JournalKeyJournalPos, id: JournalKeyId, rewind: bool) -> Self {
+        Self::new(JournalKeySrc { journal: pos }, id, JournalKeyFlags::new().with_rewind(rewind))
+    }
+
     fn new_allocated(btree: Btree, level: u32, k: KeyBox) -> Self {
         Self::new(JournalKeySrc { allocated_k: ManuallyDrop::new(k) },
                   JournalKeyId::new().with_btree_id(btree).with_level(level as u8),
                   JournalKeyFlags::new().with_allocated(true))
     }
 
-    /// Where in the journal it was read from: None for a key inserted since.
-    pub(crate) fn journal_pos(&self) -> Option<JournalKeyJournalPos> {
-        (!self.allocated()).then(|| unsafe { self.src.journal })
+    fn src(&self) -> Src<'_> {
+        unsafe {
+            if self.allocated() {
+                Src::Own(&self.src.allocated_k)
+            } else {
+                Src::Journal(self.src.journal)
+            }
+        }
     }
 
-    /// Its own key, to edit: a key inserted since the journal was read.
-    fn own_key_mut(&mut self) -> &mut BkeyI {
-        assert!(self.allocated(), "a journal key's own key, of one read from the journal");
-        unsafe { &mut self.src.allocated_k }
+    /// Where in the journal it was read from: None for a key inserted since.
+    pub(crate) fn journal_pos(&self) -> Option<JournalKeyJournalPos> {
+        match self.src() {
+            Src::Journal(pos) => Some(pos),
+            Src::Own(_)       => None,
+        }
     }
+}
+
+/// Where a journal key's key is.
+#[derive(Clone, Copy)]
+enum Src<'a> {
+    /// In the journal entry it was read from
+    Journal(JournalKeyJournalPos),
+    /// Its own, inserted since
+    Own(&'a KeyBox),
 }
 
 impl Drop for JournalKey {
@@ -262,26 +283,18 @@ impl Fs {
 }
 
 impl JournalKeys {
-    /// Key @k: its own, or in the journal entry it was read from.
-    #[inline]
-    fn key_k(&self, k: &JournalKey) -> NonNull<()> {
-        // SAFETY: a key read from the journal is in an entry that lives as
-        // long as the keys, at its offset
-        unsafe {
-            if k.allocated() {
-                return ThinBox::as_ptr(&k.src.allocated_k);
-            }
-            let pos = k.src.journal;
-            let i = self.entries().at_offset(pos.journal_seq_offset).expect("a journal key's entry");
-            let at = JournalReplay::J_AT + size_of::<Head<Jset>>()
-                + pos.journal_offset as usize * size_of::<u64>();
-            ThinBox::as_ptr(i).byte_add(at)
-        }
+    /// The entry a key at @pos was read from: it lives as long as the keys.
+    fn entry(&self, pos: JournalKeyJournalPos) -> &Replay {
+        self.entries().at_offset(pos.journal_seq_offset).expect("a journal key's entry")
     }
 
+    /// Key @k: its own, or in the journal entry it was read from.
     #[inline]
     pub(crate) fn key<'a>(&'a self, k: &'a JournalKey) -> &'a BkeyI {
-        unsafe { ThinRef::<BkeyI>::from_raw(self.key_k(k)) }.get()
+        match k.src() {
+            Src::Own(k)       => k,
+            Src::Journal(pos) => self.entry(pos).key_at(pos.journal_offset),
+        }
     }
 
     #[inline]
@@ -438,7 +451,15 @@ impl JournalKeys {
     /// Key @k, to edit in place: its own, or in the journal entry it was read
     /// from - had alone, not rw.
     pub(crate) fn key_mut<'a>(&'a self, _not_rw: &'a mut NotRw<'_>, k: &JournalKey) -> &'a mut BkeyI {
-        unsafe { ThinMut::<BkeyI>::from_raw(self.key_k(k)) }.into_mut()
+        /* the pointer the key's box was made from, for a key to write */
+        let p = match k.src() {
+            Src::Own(k)       => ThinBox::as_ptr(k),
+            Src::Journal(pos) => {
+                let e = self.entry(pos);
+                ThinBox::as_ptr(e).with_addr(NonNull::from(e.key_at(pos.journal_offset)).addr())
+            }
+        };
+        unsafe { ThinMut::<BkeyI>::from_raw(p) }.into_mut()
     }
 }
 
@@ -610,30 +631,29 @@ pub(crate) fn journal_key_overwrite(jk: &JournalKeys, btree: Btree, level: u32, 
 /// to it, for accounting - or before it. Taking @k: the keys' from here on -
 /// on error too. Before the btree runs, into pre_sort, which sorting merges
 /// in.
-fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, k: KeyBox) -> Result<(), BchError> {
+fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, mut k: KeyBox) -> Result<(), BchError> {
     let fs = not_rw.fs;
     let jk = fs.journal_keys_get().expect("journal keys inserted after recovery was done with them");
     let jk = jk.value();
-    let mut n = JournalKey::new_allocated(btree, level, k);
 
     if !fs.flags.get(FsFlag::btree_running) {
-        return not_rw.get_mut_of(&jk.pre_sort).push(n)
+        return not_rw.get_mut_of(&jk.pre_sort).push(JournalKey::new_allocated(btree, level, k))
             .map_err(|_| fs.err(Errcode::ENOMEM_journal_key_insert));
     }
 
-    let idx = jk.search(btree, level, jk.key_pos(&n));
+    let idx = jk.search(btree, level, k.k.p);
 
     let keys = not_rw.get_mut_of(&jk.keys);
 
-    if let Some(o) = keys.get_mut(idx).filter(|o| jk.key_cmp(&n, o).is_eq()) {
+    if let Some(o) = keys.get_mut(idx).filter(|o| jk.key_cmp_pos(btree, level, k.k.p, o).is_eq()) {
         let ok = jk.key(o);
-        let accounting = jk.key(&n).is::<accounting::Accounting>() && ok.is::<accounting::Accounting>();
+        let accounting = k.is::<accounting::Accounting>() && ok.is::<accounting::Accounting>();
 
         if !(accounting && !o.allocated()) {
             if accounting {
-                accounting::accumulate(n.own_key_mut(), BkeySC::from(ok));
+                accounting::accumulate(&mut k, BkeySC::from(ok));
             }
-            *o = n;
+            *o = JournalKey::new_allocated(btree, level, k);
             return Ok(());
         }
     }
@@ -644,7 +664,7 @@ fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, k: KeyBox) -> R
             keys.capacity().max(8) * 2));
         return fs.throw(Errcode::ENOMEM_journal_key_insert);
     }
-    keys.insert(idx, n);
+    keys.insert(idx, JournalKey::new_allocated(btree, level, k));
     jk.seq.fetch_add(1, Relaxed);
     Ok(())
 }
@@ -863,11 +883,10 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
 /// inserted.
 fn sort_cmp(jk: &JournalKeys, l: &JournalKey, r: &JournalKey) -> Ordering {
     jk.key_cmp(l, r).then_with(|| {
-        if l.allocated() || r.allocated() {
+        let (Some(lp), Some(rp)) = (l.journal_pos(), r.journal_pos()) else {
             return l.allocated().cmp(&r.allocated());
-        }
+        };
 
-        let (lp, rp) = unsafe { (l.src.journal, r.src.journal) };
         let o = (lp.journal_seq_offset, lp.journal_offset).cmp(&(rp.journal_seq_offset, rp.journal_offset));
         if l.flags.rewind() && r.flags.rewind() { o.reverse() } else { o }
     })
@@ -940,16 +959,16 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
             }
 
             for k in entry_keys {
-                let n = JournalKey::new(
-                    JournalKeySrc { journal: JournalKeyJournalPos {
+                let n = JournalKey::new_read(
+                    JournalKeyJournalPos {
                         journal_seq_offset: (seq - fs.journal_entries_base_seq.get()) as u32,
                         journal_offset: ((k.as_bytes().as_ptr() as usize - i.j.start.as_u64s().as_ptr() as usize)
                                          / size_of::<u64>()) as u32,
-                    } },
+                    },
                     JournalKeyId::new()
                         .with_btree_id(Btree(entry.btree_id.into()))
                         .with_level(entry.level),
-                    JournalKeyFlags::new().with_rewind(rewind));
+                    rewind);
 
                 if keys.reserve().is_err() {
                     sort_dedup(jk, keys);
