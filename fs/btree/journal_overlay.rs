@@ -376,6 +376,22 @@ impl JournalKeys {
         &self.overwrites.ranges.read(rcu)[r as usize]
     }
 
+    /// The index after overwritten key @k, at @idx, and the rest of its run.
+    fn past_run(&self, k: &JournalKey, idx: usize, rcu: &ReadGuard) -> usize {
+        match k.range() {
+            None    => idx + 1,
+            Some(r) => self.overwrite_range(r, rcu).end.load(Relaxed),
+        }
+    }
+
+    /// The first index of overwritten key @k's run: @idx, if it's alone.
+    fn run_start(&self, k: &JournalKey, idx: usize, rcu: &ReadGuard) -> usize {
+        match k.range() {
+            None    => idx,
+            Some(r) => self.overwrite_range(r, rcu).start.load(Relaxed),
+        }
+    }
+
     /// Key @idx overwritten: and in a neighbour's range, joining the two if
     /// both have one, or a new range with the neighbours that are overwritten.
     /// Without a new range if there's no memory for one - readers step over
@@ -523,10 +539,7 @@ pub(crate) fn peek_max<'a>(jk: &'a JournalKeys, at: Blbpos, end: Bpos, idx: &mut
             }
 
             if k.is_overwritten() {
-                *idx = match k.range() {
-                    None    => *idx + 1,
-                    Some(r) => jk.overwrite_range(r, &rcu).end.load(Relaxed),
-                };
+                *idx = jk.past_run(k, *idx, &rcu);
                 continue;
             }
 
@@ -580,9 +593,7 @@ pub(crate) fn peek_prev_min<'a>(jk: &'a JournalKeys, at: Blbpos, end: Bpos, idx:
             }
 
             if k.is_overwritten() {
-                if let Some(r) = k.range() {
-                    *idx = jk.overwrite_range(r, &rcu).start.load(Relaxed);
-                }
+                *idx = jk.run_start(k, *idx, &rcu);
                 if *idx == 0 {
                     break;
                 }
@@ -756,10 +767,7 @@ impl JournalIter {
                 return Some(jk.key(k));
             }
 
-            self.idx = match k.range() {
-                None    => self.idx + 1,
-                Some(r) => jk.overwrite_range(r, &rcu).end.load(Relaxed),
-            };
+            self.idx = jk.past_run(k, self.idx, &rcu);
         }
         None
     }
