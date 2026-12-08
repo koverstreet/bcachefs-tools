@@ -450,6 +450,23 @@ impl<B: Buf<Error = AllocError>> Vector<B> {
         Ok(())
     }
 
+    /// @iter's elements, added - Extend's, if it can allocate. An error keeps
+    /// those added before it.
+    pub fn extend(&mut self, iter: impl IntoIterator<Item = B::Elem>) -> Result<(), AllocError> {
+        let mut iter = iter.into_iter();
+        self.reserve(iter.size_hint().0)?;
+        iter.try_for_each(|e| self.push(e))
+    }
+
+    /// A vector of @iter's elements: FromIterator's, if it can allocate.
+    pub fn try_from_iter(iter: impl IntoIterator<Item = B::Elem>) -> Result<Self, AllocError>
+        where B: Default
+    {
+        let mut v = Self::default();
+        v.extend(iter)?;
+        Ok(v)
+    }
+
     /// @element put at @index, those after it moved up: std's, if it can
     /// allocate.
     pub fn insert(&mut self, index: usize, element: B::Elem) -> Result<(), AllocError> {
