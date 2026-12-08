@@ -957,10 +957,11 @@ fn check_dirent_inode_dirent(
         return inode::fsck_write(t, target);
     }
 
-    let mut bp_iter = BtreeIter::new(t, Btree::dirents,
-                                     spos(target.bi_dir, target.bi_dir_offset, target.bi_snapshot),
-                                     BtreeIterFlags::empty());
-    let bp = bp_iter.peek_slot_typed::<dirent_format::Dirent>(t).found()?;
+    // Where check_inodes resolves it: a subvolume root's is in its parent
+    // subvolume, another snapshot tree
+    let mut bp_iter = BtreeIter::uninit(t.trans());
+    let mut bp_snapshot = target.bi_snapshot;
+    let bp = inode_get_dirent(t, &mut bp_iter, target, &mut bp_snapshot).found()?;
 
     let Some(bp) = bp else {
         if fsck_err!(t, inode_wrong_backpointer,
@@ -1007,7 +1008,7 @@ fn check_dirent_inode_dirent(
 
         if target.bi_subvol != 0 &&
            dirent_is_subvol_root_name(d, target) &&
-           !dirent_is_subvol_root_name(Dirent::new(bp.into()).expect("a dirent"), target) {
+           !dirent_is_subvol_root_name(Dirent::new(bp).expect("a dirent"), target) {
             remove              = bp.k.p;
             repoint_backpointer = true;
 
