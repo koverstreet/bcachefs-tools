@@ -262,8 +262,7 @@ pub(crate) fn dev_wait_amount(ca: &Dev, mark: &impl MarkHeld) -> (i64, bool) {
      * free-to-be: a full device whose data is mostly leaving doesn't need
      * copygc, it needs reconcile to run.
      */
-    let leaving = accounting::read_locked(fs, mark, accounting::DevLeaving { dev: ca.dev_idx.into() }).sectors;
-    let leaving = (leaving as i64).max(0);
+    let leaving = accounting::read_locked(fs, mark, accounting::DevLeaving { dev: ca.dev_idx.into() }).sectors.0.max(0);
 
     let bucket_size = u64::from(ca.mi.get().bucket_size);
     let free = usage.buckets[DataType::free]

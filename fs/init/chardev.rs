@@ -215,7 +215,7 @@ fn fs_usage(fs: &Fs, user: UserArg<IoctlFsUsage>) -> Result<(), BchError> {
         ..Default::default()
     };
     for (i, r) in arg.persistent_reserved.iter_mut().enumerate() {
-        *r = accounting::read(fs, accounting::PersistentReserved { nr_replicas: i as u8 }).sectors;
+        *r = accounting::read(fs, accounting::PersistentReserved { nr_replicas: i as u8 }).sectors.0 as u64;
     }
     Ok(user.write(&arg)?)
 }

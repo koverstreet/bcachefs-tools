@@ -395,7 +395,7 @@ pub fn counters(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) ->
             crate::alloc::accounting::acct_counters!(#counters { #attr });
             impl crate::alloc::accounting::KeyType for #name {
                 type Delta = #counters<i64>;
-                type Read  = #counters<u64>;
+                type Read  = #counters<::core::num::Wrapping<i64>>;
             }
         })
     })

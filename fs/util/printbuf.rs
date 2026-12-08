@@ -1,5 +1,6 @@
 use core::ffi::CStr;
 use core::fmt::{self, Write as _};
+use core::num::Wrapping;
 use core::ops::{Deref, DerefMut};
 use crate::data_structures::{array_vec::ArrayVec, dst_array::DstArray};
 use crate::os::blkdev::BlockDevice;
@@ -792,6 +793,12 @@ impl ToText for HumanReadable<i64> {
     }
 }
 
+impl ToText for HumanReadable<Wrapping<i64>> {
+    fn to_text(&self, out: &mut Printbuf) {
+        HumanReadable(self.0.0).to_text(out)
+    }
+}
+
 /// UTC, as the kernel's %ptT prints it: 2026-11-03T22:41:07. Ours, not
 /// %ptT or ctime_r(), so the kernel and the tools print the same thing.
 impl ToText for DateTime {
@@ -897,6 +904,7 @@ crate::display_via_to_text!(Bytes);
 crate::display_via_to_text!(Sectors);
 crate::display_via_to_text!(HumanReadable<u64>);
 crate::display_via_to_text!(HumanReadable<i64>);
+crate::display_via_to_text!(HumanReadable<Wrapping<i64>>);
 crate::display_via_to_text!(DateTime);
 crate::display_via_to_text!(Nsecs);
 

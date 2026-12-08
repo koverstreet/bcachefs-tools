@@ -17,6 +17,7 @@
 //! them, allocated zeroed; a C local is `= {}`.
 
 use core::ffi::CStr;
+use core::num::Wrapping;
 use crate::alloc::accounting;
 use crate::bcachefs_ioctl::ProgressUnit;
 use crate::btree::{bbpos::Bbpos, iter::{BtreeIter, BtreeNodeRef, TransAttempt}};
@@ -153,9 +154,9 @@ fn btree_mask(ids: &[Btree]) -> u64 {
 fn total_nodes(fs: &Fs, leaf_mask: u64, inner_mask: u64) -> u64 {
     // This is only an estimation: nodes can have different replica counts
     let expected_node_disk_sectors =
-        fs.opts().metadata_replicas.get() as u64 * (fs.opts().btree_node_size.get() as u64 >> 9);
+        Wrapping(fs.opts().metadata_replicas.get() as i64 * (fs.opts().btree_node_size.get() as i64 >> 9));
 
-    let mut total = 0u64;
+    let mut total = Wrapping(0);
     // The masks have a bit for each of the first 64 btrees
     for i in 0..fs.btree_id_nr_alive().min(64) {
         let bit = 1u64 << i;
@@ -176,13 +177,13 @@ fn total_nodes(fs: &Fs, leaf_mask: u64, inner_mask: u64) -> u64 {
 
         // We check for zeros to degrade gracefully when run with
         // un-upgraded accounting info (missing some counters).
-        total += if v.nodes != 0 {
-            v.nodes.wrapping_sub(v.interior)
+        total += if v.nodes != Wrapping(0) {
+            v.nodes - v.interior
         } else {
             v.sectors / expected_node_disk_sectors
         };
     }
-    total
+    total.0.max(0) as u64
 }
 
 impl Default for ProgressIndicator {

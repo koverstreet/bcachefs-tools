@@ -52,6 +52,7 @@
 //! outside it, with its own lock.
 
 use core::fmt;
+use core::num::Wrapping;
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::data_structures::sort::insertion_sort;
 use crate::alloc::capacity::DiskReservation;
@@ -343,7 +344,7 @@ impl fmt::Display for NodesData<'_> {
         let d = self.nodes;
         let ids = d.delete_leaves.iter().copied().chain(d.delete_interior.iter().map(|i| i.id));
         let (keys, sectors) = ids.map(|id| self.fs.snapshots.accounting(id))
-            .fold((0, 0), |(k, s), a| (k + a.keys(), s + a.sectors()));
+            .fold((Wrapping(0), Wrapping(0)), |(k, s), a| (k + a.keys(), s + a.sectors()));
 
         write!(f, "deleting {} leaf and {} interior snapshot nodes: {keys} keys, {sectors} sectors",
                d.delete_leaves.len(), d.delete_interior.len())

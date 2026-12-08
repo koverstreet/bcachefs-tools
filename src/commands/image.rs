@@ -6,6 +6,7 @@
 use bcachefs_kernel::fs::Dev;
 use bcachefs_kernel::sb::members_format::Member;
 use std::ffi::CString;
+use std::num::Wrapping;
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 
@@ -248,9 +249,9 @@ fn print_image_usage(fs: &Fs, keep_alloc: bool, nbuckets: u64) {
 
             let v = accounting::read(fs, accounting::Btree { id: i });
 
-            if v.sectors != 0 {
+            if v.sectors != Wrapping(0) {
                 write!(indented, "{}", Btree::from_raw(i).expect("invalid btree id"));
-                prt_sectors(&mut indented, v.sectors);
+                prt_sectors(&mut indented, v.sectors.0 as u64);
             }
         }
     }
@@ -273,7 +274,7 @@ fn print_image_usage(fs: &Fs, keep_alloc: bool, nbuckets: u64) {
     for t in (1..CompressionType::NR).map(CompressionType) {
         let v = accounting::read(fs, accounting::Compression { type_: t.into() });
 
-        if v.nr_extents == 0 {
+        if v.nr_extents == Wrapping(0) {
             continue;
         }
 
@@ -291,7 +292,7 @@ fn print_image_usage(fs: &Fs, keep_alloc: bool, nbuckets: u64) {
         }
 
         write!(&mut buf, "{}", HumanReadable(v.uncompressed << 9));
-        if let Some(pct) = (v.compressed * 100).checked_div(v.uncompressed) {
+        if let Some(pct) = (v.compressed * Wrapping(100)).0.checked_div(v.uncompressed.0) {
             write!(&mut buf, "\r{pct}%\r\n");
         } else {
             write!(&mut buf, "\r\n");

@@ -543,7 +543,7 @@ fn compression_stats_to_text(c: &Fs, out: &mut Printbuf) {
         prt!(out, "{}\t{}\r{}\r{}\r\n", t,
              HumanReadable(v.compressed << 9),
              HumanReadable(v.uncompressed << 9),
-             HumanReadable((v.uncompressed << 9).checked_div(v.nr_extents).unwrap_or(0)));
+             HumanReadable((v.uncompressed << 9).0.checked_div(v.nr_extents.0).unwrap_or(0)));
     }
 }
 

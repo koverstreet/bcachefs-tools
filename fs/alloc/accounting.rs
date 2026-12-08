@@ -52,6 +52,7 @@ pub use crate::alloc::accounting_format::*;
 pub use crate::format::CompressionType;
 pub use crate::data::reconcile::format::ReconcileType;
 
+use core::num::Wrapping;
 use core::ops::Range;
 use crate::data_structures::sort::insertion_sort;
 use crate::alloc::accounting_mem::{self, mem_read, mem_read_locked, usage_of, Delta, MarkHeld};
@@ -158,7 +159,9 @@ pub type Counters = [u64; MAX_COUNTERS];
 
 pub trait KeyType: ArmOf<DiskAccountingPosStorage, Tag = u8> + Copy {
     type Delta: CounterSet<i64>;
-    type Read:  CounterSet<u64>;
+    /// Sums of deltas: negative where an underflow left them, which
+    /// accounting_read reports and check_allocations repairs
+    type Read:  CounterSet<Wrapping<i64>>;
 }
 
 pub trait CounterSet<T>: Copy {
@@ -374,11 +377,11 @@ pub fn add<A: KeyType>(t: &TransAttempt<'_, '_>, arm: A, d: A::Delta, gc: bool) 
 }
 
 pub fn read<A: KeyType>(fs: &Fs, arm: A) -> A::Read {
-    A::Read::from_slice(&mem_read(fs, &DiskAccountingPos::from_arm(arm)))
+    read_locked(fs, &fs.mark_lock().read(), arm)
 }
 
 pub(crate) fn read_locked<A: KeyType>(fs: &Fs, mark: &impl MarkHeld, arm: A) -> A::Read {
-    A::Read::from_slice(&mem_read_locked(fs, mark, &DiskAccountingPos::from_arm(arm)))
+    A::Read::from_slice(&mem_read_locked(fs, mark, &DiskAccountingPos::from_arm(arm)).map(|v| Wrapping(v as i64)))
 }
 
 pub fn add_at(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &[i64], gc: bool)
@@ -407,7 +410,7 @@ pub fn snapshot_btrees(fs: &Fs, id: u32)
 }
 
 pub fn nr_inodes(fs: &Fs) -> u64 {
-    read(fs, NrInodes {}).nr
+    read(fs, NrInodes {}).nr.0.max(0) as u64
 }
 
 pub fn is_zero(k: BkeySC<'_>) -> bool {
@@ -464,14 +467,14 @@ pub fn dev_usage_init(ca: &Dev, gc: bool) -> Result<(), BchError> {
          * delta-add (cur stays zero).
          */
         let arm = DevDataType { dev: ca.dev_idx, data_type: DataType::free.into() };
-        let cur = if gc { DevDataTypeCounters::default() } else { read(fs, arm) };
+        let cur = if gc { Default::default() } else { read(fs, arm) };
         let mi = ca.mi.get();
-        let nbuckets = mi.nbuckets.wrapping_sub(mi.first_bucket.into());
+        let nbuckets = Wrapping(mi.nbuckets.wrapping_sub(mi.first_bucket.into()) as i64);
 
         add(t, arm, DevDataTypeCounters {
-            buckets:    nbuckets.wrapping_sub(cur.buckets) as i64,
-            sectors:    cur.sectors.wrapping_neg() as i64,
-            fragmented: cur.fragmented.wrapping_neg() as i64,
+            buckets:    (nbuckets - cur.buckets).0,
+            sectors:    (-cur.sectors).0,
+            fragmented: (-cur.fragmented).0,
         }, gc)?;
         if !gc {
             t.commit(None, CommitFlags::empty())?;

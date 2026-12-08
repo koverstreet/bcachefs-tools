@@ -294,6 +294,7 @@
  */
 
 use core::fmt;
+use core::num::Wrapping;
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::data_structures::sort::insertion_sort;
@@ -846,7 +847,7 @@ struct BtreeAccounting {
 
 impl BtreeAccounting {
     fn is_empty(&self) -> bool {
-        self.v.keys == 0 && self.v.sectors == 0
+        self.v.keys == Wrapping(0) && self.v.sectors == Wrapping(0)
     }
 }
 
@@ -855,8 +856,8 @@ impl BtreeAccounting {
 pub struct SnapshotAccounting([BtreeAccounting; NR_SNAPSHOT_BTREES]);
 
 impl SnapshotAccounting {
-    pub fn keys(&self) -> u64    { self.0.iter().map(|b| b.v.keys).sum() }
-    pub fn sectors(&self) -> u64 { self.0.iter().map(|b| b.v.sectors).sum() }
+    pub fn keys(&self) -> Wrapping<i64>    { self.0.iter().map(|b| b.v.keys).sum() }
+    pub fn sectors(&self) -> Wrapping<i64> { self.0.iter().map(|b| b.v.sectors).sum() }
 
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(BtreeAccounting::is_empty)
