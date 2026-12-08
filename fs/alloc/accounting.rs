@@ -400,8 +400,10 @@ pub fn mod_dev_cached_sectors(t: &TransAttempt<'_, '_>, dev: u32, sectors: i64, 
 
 /// Snapshot @id's counters - keys, key bytes, sectors - in each snapshotted
 /// btree. In memory, so current without a write buffer flush.
-pub fn snapshot_btrees(fs: &Fs, id: u32) -> impl Iterator<Item = SnapshotCounters> + '_ {
-    crate::btrees_in(crate::BTREE_HAS_SNAPSHOTS_MASK).map(move |btree| read(fs, Snapshot { id, btree: btree.0 }))
+pub fn snapshot_btrees(fs: &Fs, id: u32)
+    -> impl Iterator<Item = (format::Btree, <Snapshot as KeyType>::Read)> + '_
+{
+    crate::btrees_in(crate::BTREE_HAS_SNAPSHOTS_MASK).map(move |btree| (btree, read(fs, Snapshot { id, btree: btree.0 })))
 }
 
 pub fn nr_inodes(fs: &Fs) -> u64 {

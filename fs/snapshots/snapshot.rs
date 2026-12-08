@@ -297,7 +297,7 @@ use core::fmt;
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::data_structures::sort::insertion_sort;
-use crate::alloc::accounting;
+use crate::alloc::accounting::{self, KeyType, SnapshotCounters};
 use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, BkeyI, BkeyOps, BkeySC,
     BkeyVal, BkeyValidateFrom, BkeyWhole, POS_MAX, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -826,18 +826,12 @@ impl FsSnapshots {
         let trust_keys = fs.version_upgrade_complete() >=
             MetadataVersion::per_dev_fragmentation_lru;
 
-        let mut btrees = crate::btrees_in(crate::BTREE_HAS_SNAPSHOTS_MASK);
+        let mut btrees = accounting::snapshot_btrees(fs, id);
         SnapshotAccounting(core::array::from_fn(|_| {
-            let btree = btrees.next().expect("NR_SNAPSHOT_BTREES is the mask's popcount");
+            let (btree, v) = btrees.next().expect("NR_SNAPSHOT_BTREES is the mask's popcount");
+            let v = if trust_keys { v } else { SnapshotCounters { sectors: v.sectors, ..Default::default() } };
 
-            let v = accounting::read(fs, accounting::Snapshot { id, btree: btree.0 });
-
-            BtreeAccounting {
-                btree,
-                keys:      if trust_keys { v.keys } else { 0 },
-                key_bytes: if trust_keys { v.key_bytes } else { 0 },
-                sectors:   v.sectors,
-            }
+            BtreeAccounting { btree, v }
         }))
     }
 }
@@ -846,15 +840,13 @@ const NR_SNAPSHOT_BTREES: usize = crate::BTREE_HAS_SNAPSHOTS_MASK.count_ones() a
 
 #[derive(Clone, Copy)]
 struct BtreeAccounting {
-    btree:     Btree,
-    keys:      u64,
-    key_bytes: u64,
-    sectors:   u64,
+    btree: Btree,
+    v:     <accounting::Snapshot as KeyType>::Read,
 }
 
 impl BtreeAccounting {
     fn is_empty(&self) -> bool {
-        self.keys == 0 && self.sectors == 0
+        self.v.keys == 0 && self.v.sectors == 0
     }
 }
 
@@ -863,8 +855,8 @@ impl BtreeAccounting {
 pub struct SnapshotAccounting([BtreeAccounting; NR_SNAPSHOT_BTREES]);
 
 impl SnapshotAccounting {
-    pub fn keys(&self) -> u64    { self.0.iter().map(|b| b.keys).sum() }
-    pub fn sectors(&self) -> u64 { self.0.iter().map(|b| b.sectors).sum() }
+    pub fn keys(&self) -> u64    { self.0.iter().map(|b| b.v.keys).sum() }
+    pub fn sectors(&self) -> u64 { self.0.iter().map(|b| b.v.sectors).sum() }
 
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(BtreeAccounting::is_empty)
@@ -879,7 +871,7 @@ impl SnapshotAccounting {
 impl fmt::Display for SnapshotAccounting {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for b in self.0.iter().filter(|b| !b.is_empty()) {
-            write!(f, "\n  {}: {} keys ({} bytes), {} sectors", b.btree, b.keys, b.key_bytes, b.sectors)?;
+            write!(f, "\n  {}: {} keys ({} bytes), {} sectors", b.btree, b.v.keys, b.v.key_bytes, b.v.sectors)?;
         }
         Ok(())
     }

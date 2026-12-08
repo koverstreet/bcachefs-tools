@@ -563,7 +563,7 @@ fn can_take_child(t: &TransAttempt<'_, '_>, id: u32) -> Result<bool, BchError> {
 /// btree. Keys as well as sectors: a snapshot of only dirents or xattrs has no
 /// sectors.
 fn has_accounting(fs: &Fs, id: u32) -> bool {
-    accounting::snapshot_btrees(fs, id).any(|v| v != Default::default())
+    accounting::snapshot_btrees(fs, id).any(|(_, v)| v != Default::default())
 }
 
 /// Commit an edge repair, have the table rebuilt, and restart: decisions
