@@ -42,7 +42,7 @@ use crate::sb::errors_format::SbErrorId;
 use crate::util::backtrace::{prt_current_backtrace, prt_symbol};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{plain_bytes_mut, unvalidated_mut, EntryWalk, Validated};
+use crate::util::vstructs::{plain_bytes_mut, unvalidated_mut, Entries, EntryWalk, Validated};
 use crate::{fs_fatal_error, fs_inconsistent, message, prt};
 
 const JSET_ENTRY_LOG_U64S: usize = 4;
@@ -107,24 +107,19 @@ fn leaf<'p>(paths: &'p Paths<'_>, i: &BtreeInsertEntry) -> LockedNode<'p, BtreeN
     paths[i.path].locked_btree_node(i.level()).expect("an update's path has its node locked")
 }
 
-/// The transaction's journal entries are its own, made by its updates: trusted,
-/// as C trusts them.
-fn for_each_journal_entry(t: &TransAttempt<'_, '_>,
-                          f: impl FnMut(&JsetEntry<Validated>) -> Result<(), BchError>)
-    -> Result<(), BchError>
-{
-    t.trans().journal_entries.get().iter(t, |mut entries| entries.try_for_each(f))
+/// The transaction's journal entries: its own, made by its updates, so trusted.
+fn journal_entries<R>(t: &TransAttempt<'_, '_>,
+                      f: impl FnOnce(Entries<'_, JsetEntry<Validated>, Validated>) -> R) -> R {
+    t.trans().journal_entries.get().iter(t, f)
 }
 
 /// A btree_keys or write_buffer_keys entry's keys: none of any other's.
-fn for_each_entry_key(e: &JsetEntry<Validated>,
-                      f: impl FnMut(&BkeyI) -> Result<(), BchError>) -> Result<(), BchError> {
-    let mut keys = match e.typed() {
-        Ok(JsetEntryRef::btree_keys(k))        => k.start.iter(),
-        Ok(JsetEntryRef::write_buffer_keys(k)) => k.start.iter(),
-        _ => return Ok(()),
-    };
-    keys.try_for_each(f)
+fn entry_keys<'e>(e: &'e JsetEntry<Validated>) -> impl Iterator<Item = &'e BkeyI> {
+    match e.typed() {
+        Ok(JsetEntryRef::btree_keys(k))        => Some(k.start.iter()),
+        Ok(JsetEntryRef::write_buffer_keys(k)) => Some(k.start.iter()),
+        _ => None,
+    }.into_iter().flatten()
 }
 
 impl BtreeTrans<'_> {
@@ -357,16 +352,10 @@ impl BtreeTrans<'_> {
             return true;
         }
 
-        for_each_journal_entry(t, |i| {
-            for_each_entry_key(i, |k| {
-                let at = Blbpos { btree: Btree(i.btree_id.into()), level: i.level.into(), pos: k.k.p };
-                if journal_overlay::check_or_overwrite(jk, g, at, check) {
-                    Err(BchError::from(Errcode::transaction_restart_journal_overwrites_changed))
-                } else {
-                    Ok(())
-                }
-            })
-        }).is_err()
+        journal_entries(t, |mut entries| entries.any(|i| entry_keys(i).any(|k| {
+            let at = Blbpos { btree: Btree(i.btree_id.into()), level: i.level.into(), pos: k.k.p };
+            journal_overlay::check_or_overwrite(jk, g, at, check)
+        })))
     }
 
     #[cold]
@@ -506,15 +495,15 @@ impl BtreeTrans<'_> {
             journal_overlay::insert(not_rw, i.btree_id(), i.level().into(), k)?;
         }
 
-        for_each_journal_entry(t, |i| {
+        journal_entries(t, |mut entries| entries.try_for_each(|i| -> Result<(), BchError> {
             let btree = Btree(i.btree_id.into());
-            for_each_entry_key(i, |k| journal_overlay::insert(not_rw, btree, i.level.into(), k))?;
+            entry_keys(i).try_for_each(|k| journal_overlay::insert(not_rw, btree, i.level.into(), k))?;
 
             if i.type_() == JsetEntryType::btree_root {
                 fs.journal_entry_to_btree_root(i);
             }
             Ok(())
-        })?;
+        }))?;
 
         self.accounting.get().iter(t, |mut keys| {
             keys.try_for_each(|k| journal_overlay::insert(not_rw, Btree::accounting, 0, k))
@@ -674,21 +663,14 @@ impl BtreeTrans<'_> {
             return false;
         }
 
-        for_each_journal_entry(t, |i| {
-            if JsetEntryType(i.type_.into()) != JsetEntryType::write_buffer_keys {
-                return Err(BchError::from(Errno::EINVAL));
-            }
-
-            /*
-             * fsck repairs accounting directly, not as a consequence of
-             * another key changing: not derived, and not ours to drop.
-             */
-            for_each_entry_key(i, |k| if k.is::<Accounting>() {
-                Err(BchError::from(Errno::EINVAL))
-            } else {
-                Ok(())
-            })
-        }).is_ok()
+        /*
+         * fsck repairs accounting directly, not as a consequence of
+         * another key changing: not derived, and not ours to drop.
+         */
+        journal_entries(t, |mut entries| entries.all(|i| {
+            JsetEntryType(i.type_.into()) == JsetEntryType::write_buffer_keys &&
+                !entry_keys(i).any(|k| k.is::<Accounting>())
+        }))
     }
 
     #[inline]
