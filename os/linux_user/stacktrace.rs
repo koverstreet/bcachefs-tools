@@ -49,6 +49,10 @@ fn unwind(store: *mut c_ulong, size: usize, skipnr: u32, own: usize) -> usize {
 
     unsafe {
         backtrace::trace_unsynchronized(|frame| {
+            // the end of the stack: no frame, nothing called from
+            if frame.ip().is_null() {
+                return false;
+            }
             if !found {
                 found = frame.symbol_address().addr() == own;
             } else if skip != 0 {
