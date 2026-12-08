@@ -49,10 +49,6 @@ impl<'a> Trans<'a> {
         unsafe { (*(&raw const (*self.0).paths).cast::<AtomicPtr<BtreePath>>()).load(Acquire) }
     }
 
-    fn fs(self) -> &'a Fs {
-        unsafe { (*self.0).c }
-    }
-
     fn fn_name(self) -> &'static str {
         transaction_fn_name(unsafe { (*self.0).fn_idx.get() })
     }
@@ -269,9 +265,7 @@ impl<'a> TransGraph<'a> {
 
     #[cold]
     #[inline(never)]
-    fn break_cycle_fail(&self) -> ! {
-        let trans = Trans::of(self.waiters().next().expect("a cycle has frames"));
-        let fs = trans.fs();
+    fn break_cycle_fail(&self, fs: &Fs) -> ! {
         let mut out = Printbuf::new();
 
         #[cfg(kernel)]
@@ -294,31 +288,32 @@ impl<'a> TransGraph<'a> {
     }
 
     /// The walk's own transaction @own, restarted for @d - or a bug, reported.
+    /// Every transaction it reached waits on a lock of @own's filesystem.
     #[cold]
     #[inline(never)]
     fn deadlock(&self, own: &BtreeTrans<'_>, d: Deadlock<'a, TransWaiterAt<'a>>) -> BchError {
+        let fs = own.fs();
         let err = match d {
             Deadlock::WouldDeadlock => {
-                own.fs().event_inc_trace(events::trans_restart_would_deadlock, |out| {
+                fs.event_inc_trace(events::trans_restart_would_deadlock, |out| {
                     write!(out, "{}\n", own.fn_name());
                     self.print_cycle(out);
                 });
                 Errcode::transaction_restart_would_deadlock
             }
             Deadlock::RecursionLimit(w) => {
-                let trans = Trans::of(w);
-                trans.fs().event_inc_trace(events::trans_restart_would_deadlock_recursion_limit, |out| {
-                    write!(out, "{}", trans.fn_name());
+                fs.event_inc_trace(events::trans_restart_would_deadlock_recursion_limit, |out| {
+                    write!(out, "{}", Trans::of(w).fn_name());
                 });
                 Errcode::transaction_restart_deadlock_recursion_limit
             }
             Deadlock::WaitlistAlloc => {
-                own.fs().event_inc_trace(events::trans_restart_deadlock_waitlist_alloc, |out| {
+                fs.event_inc_trace(events::trans_restart_deadlock_waitlist_alloc, |out| {
                     write!(out, "{}", own.fn_name());
                 });
                 Errcode::transaction_restart_deadlock_waitlist_alloc
             }
-            Deadlock::NofailCycle => self.break_cycle_fail(),
+            Deadlock::NofailCycle => self.break_cycle_fail(fs),
         };
 
         own.restart(err)
