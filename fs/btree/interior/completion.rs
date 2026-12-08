@@ -17,7 +17,7 @@ use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlag
     TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
 use crate::btree::node::{BtreeNode, BtreeNodeFlags, BtreeWriteType, NR_WRITES};
 use crate::btree::path::{LockedNode, Paths};
-use crate::btree::trigger::{deleted_room, key_trigger, TriggerOp};
+use crate::btree::trigger::{key_delete_trigger, key_trigger, TriggerOp};
 use crate::btree::write::{node_write_if_need, node_write_locked, BtreeWriteFlags};
 use crate::data::extents_format::{BKEY_BTREE_PTR_U64s_MAX, BtreePtrV2};
 use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, Ptrs};
@@ -207,11 +207,7 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, held: &mut
 
     for i in u.owned.borrow().old_nodes.iter() {
         let level = u32::from(i.level) + 1;
-        let old = BkeySC::from(&*i.key);
-        let mut deleted = deleted_room(old.k.p);
-        let mut op = TriggerOp::new(btree, level, old, TransBkey::from_cursor(deleted.reborrow()),
-                                    UpdateTriggerFlags::OVERWRITE | UpdateTriggerFlags::TRANSACTIONAL);
-        key_trigger(t, &mut op)?;
+        key_delete_trigger(t, btree, level, &i.key)?;
 
         t.journal_entry_add(JsetEntryType::overwrite, btree.0 as u8, level as u8, &*i.key)?;
     }

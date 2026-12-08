@@ -179,6 +179,16 @@ pub(crate) fn deleted_room(p: Bpos) -> DstRoomIn<BkeyI, [u64; BKEY_U64S]> {
     room
 }
 
+/// @k's transactional triggers for its deletion, at @level in @btree.
+pub(crate) fn key_delete_trigger(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: &BkeyI)
+    -> Result<(), BchError>
+{
+    let mut deleted = deleted_room(k.k.p);
+    let mut op = TriggerOp::new(btree, level, BkeySC::from(k), TransBkey::from_cursor(deleted.reborrow()),
+                                UpdateTriggerFlags::OVERWRITE | UpdateTriggerFlags::TRANSACTIONAL);
+    key_trigger(t, &mut op)
+}
+
 /// run_one_mem_trigger(): @i's triggers in the atomic phase, or gc's, with
 /// @flags - its snapshot's count of keys first, from its old key to its new,
 /// then its key type's trigger, once, with both keys, where the old and new
