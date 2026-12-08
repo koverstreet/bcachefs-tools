@@ -385,7 +385,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     let replay_flags = CommitFlags::JOURNAL_REPLAY | CommitFlags::NO_ENOSPC | CommitFlags::NO_SKIP_NOOPS |
                        CommitFlags::SKIP_ACCOUNTING_APPLY;
 
-    assert_eq!(keys.gap, keys.len());
+    assert!(keys.is_contiguous(), "journal replay: the {} journal keys not sorted into one run", keys.len());
 
     if !keys.is_empty() {
         fs.journal_log_msg(message!("Starting journal replay ({} keys in entries {}-{})",

@@ -3,8 +3,7 @@
 //! A gap buffer: an array whose free space is at @gap rather than its end, so
 //! an insert near the last one moves only what's between the two - sorted
 //! inserts, as recovery makes into the journal keys, are O(n) in all, not
-//! O(n) each. Laid out as btree/journal_overlay.rs's journal_keys has it, a
-//! darray's nr, size and data, then gap.
+//! O(n) each.
 //!
 //! An element's index is its place in the sequence, 0..len(); where it's
 //! stored is the index, or past the gap the index plus the gap's size. It
@@ -18,16 +17,23 @@ use core::ptr;
 use crate::util::alloc::{AllocError, Vec};
 use pin_init::Zeroable;
 
-#[repr(C)]
 pub struct GapBuffer<T> {
-    pub nr:           usize,
-    pub size:         usize,
-    pub data:         *mut T,
-    pub preallocated: [T; 0],
-    pub gap:          usize,
+    nr:   usize,
+    size: usize,
+    data: *mut T,
+    gap:  usize,
 }
 
 impl<T> GapBuffer<T> {
+    pub fn capacity(&self) -> usize {
+        self.size
+    }
+
+    /// The gap at the end: the elements in one stretch.
+    pub fn is_contiguous(&self) -> bool {
+        self.gap == self.nr
+    }
+
     fn free(&self) -> usize {
         invariant!(self.nr <= self.size);
         self.size - self.nr

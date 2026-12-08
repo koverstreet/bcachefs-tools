@@ -655,7 +655,7 @@ fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, k: KeyBox) -> R
     if keys.reserve().is_err() {
         fs.log().err(message!(
             "journal_overlay::insert_take: error allocating new key array (size {})",
-            keys.size.max(8) * 2));
+            keys.capacity().max(8) * 2));
         return fs.throw(Errcode::ENOMEM_journal_key_insert);
     }
     keys.insert(idx, n);
@@ -969,10 +969,10 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
                     sort_dedup(jk, keys);
                     nr_extra_sorts += 1;
 
-                    if keys.len() * 8 > keys.size * 7 {
+                    if keys.len() * 8 > keys.capacity() * 7 {
                         fs.log().err(message!(
                             "Too many journal keys for slowpath; have {} compacted, buf size {}, \
-                             processed {nr_read} keys at seq {seq}", keys.len(), keys.size));
+                             processed {nr_read} keys at seq {seq}", keys.len(), keys.capacity()));
                         return fs.throw(Errcode::ENOMEM_journal_keys_sort);
                     }
                 }
