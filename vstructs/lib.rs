@@ -829,6 +829,9 @@ macro_rules! vstruct_family {
         const _: () = {
             assert_plain::<$elem>();
             assert!($tail_at <= size_of::<$head>());
+            // the tail is laid out at TAIL rounded up to its elements'
+            // alignment: from_raw()'s length is right only if that's TAIL
+            assert!($tail_at % align_of::<$elem>() == 0, "a vstruct's tail not aligned for its elements");
         };
 
         // as a tagged union's arm: all the bytes its storage says are its
