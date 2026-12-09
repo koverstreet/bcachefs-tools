@@ -11,7 +11,7 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
-use crate::util::vstructs::{cast_plain, dst_room::DstRoomIn, plain_bytes, EntryWalk, Head, Unsized};
+use crate::util::vstructs::{cast_plain, dst_room::DstRoomIn, plain_bytes, EntryWalk, Head, SelfSized, Unsized};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -96,11 +96,7 @@ impl BtreeNode {
 #[inline(always)]
 pub(super) fn key_at(buf: &[u64], offset: impl Into<usize>) -> ThinRef<'_, BkeyP> {
     let at = offset.into();
-    invariant!(at < buf.len());
-
-    // XXX: key positions - an offset is a key's because what changes a bset
-    // fixes up every offset into it
-    let k = unsafe { ThinRef::<BkeyP>::from_raw(NonNull::from(&buf[at]).cast()) };
+    let k = buf_at::<BkeyP>(buf, at);
     invariant!(k.u64s() != 0, k.u64s() <= buf.len() - at);
     k
 }
@@ -108,14 +104,28 @@ pub(super) fn key_at(buf: &[u64], offset: impl Into<usize>) -> ThinRef<'_, BkeyP
 /// key_at(), mutably.
 #[inline(always)]
 fn key_at_mut(buf: &mut [u64], offset: impl Into<usize>) -> ThinMut<'_, BkeyP> {
-    let at = offset.into();
-    invariant!(at < buf.len());
-
-    let len = buf.len();
-    // XXX: key positions, as key_at()'s
-    let k = unsafe { ThinMut::<BkeyP>::from_raw(NonNull::from(&mut buf[at]).cast()) };
+    let (at, len) = (offset.into(), buf.len());
+    let k = buf_at_mut::<BkeyP>(buf, at);
     invariant!(k.u64s() != 0, k.u64s() <= len - at);
     k
+}
+
+/// What's at @at in @buf, a node's buffer: a key, a bset, the node's first
+/// entry. Offsets into it are trusted - what changes a node fixes up every
+/// offset into it.
+#[inline(always)]
+pub(super) fn buf_at<T: ?Sized + SelfSized>(buf: &[u64], at: usize) -> ThinRef<'_, T> {
+    invariant!(at < buf.len());
+    // XXX: node buffer positions
+    unsafe { ThinRef::from_raw(NonNull::from(buf).cast::<u64>().add(at).cast()) }
+}
+
+/// buf_at(), mutably.
+#[inline(always)]
+pub(super) fn buf_at_mut<T: ?Sized + SelfSized>(buf: &mut [u64], at: usize) -> ThinMut<'_, T> {
+    invariant!(at < buf.len());
+    // XXX: node buffer positions, as buf_at()'s
+    unsafe { ThinMut::from_raw(NonNull::from(buf).cast::<u64>().add(at).cast()) }
 }
 
 /// The u64s of the key at @at in @buf: key_at()'s.
@@ -130,8 +140,7 @@ fn key_u64s_at(buf: &[u64], at: usize) -> usize {
 pub(super) fn bset_at(buf: &[u64], offset: u16) -> ThinRef<'_, Bset> {
     let at = offset as usize;
     assert!(at < buf.len(), "no bset at offset {at} of a node's {} u64s of keys", buf.len());
-    // XXX: bset positions, as key_at()'s
-    let i = unsafe { ThinRef::<Bset>::from_raw(NonNull::from(&buf[at]).cast()) };
+    let i = buf_at::<Bset>(buf, at);
     assert!(size_of_val::<Bset>(&i) <= size_of_val(&buf[at..]), "a bset at offset {at} past its node's buffer");
     i
 }
