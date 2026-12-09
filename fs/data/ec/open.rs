@@ -97,4 +97,5 @@ impl StripeClaim {
 
 fn stripe_close(fs: &Fs, idx: u64) {
     assert!(fs.ec.stripes_open.remove(&idx).is_some(), "stripe {idx} open, but not in the open stripes");
+    fs.ec.new_stripes_changed.wake();
 }

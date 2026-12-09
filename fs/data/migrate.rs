@@ -30,8 +30,8 @@
 //! if it can't be. By the backpointer scan, which meets them, and after
 //! dev_data_drop(), by the device's buckets' bucket_to_stripe entries -
 //! dev_remove_stripes(). An open stripe is skipped: the stripe being made or
-//! repaired is rewritten without the device, so the scan goes again until
-//! it's met none.
+//! repaired is rewritten without the device, so the scan goes again, once
+//! it's closed, until it's met none.
 
 use crate::fs::{Dev, Fs};
 use crate::alloc::accounting;
@@ -143,15 +143,15 @@ impl DevDrop<'_> {
 
     /// Stripe @k, at @iter, intent locked, without its blocks on the device -
     /// their pointers to MEMBER_INVALID - and marked for reconcile to
-    /// rebuild them. Not if it's open, which @had_open says: the stripe being
+    /// rebuild them. Not if it's open, which @open says: the stripe being
     /// made, or repaired, is rewritten without the device anyway, and the
-    /// scan goes again until it's empty.
+    /// scan goes again once it's closed, until it's empty.
     ///
     /// If more of its blocks are gone than it can rebuild from, their
     /// extents are recorded lost first, in transactions of their own -
     /// @recorded, the stripe last recorded, so the restart that follows
     /// doesn't record it again.
-    fn stripe<'a>(&mut self, t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, had_open: &mut bool,
+    fn stripe<'a>(&mut self, t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, open: &mut Option<u64>,
                   recorded: &mut u64) -> Result<(), BchError> {
         let fs = t.fs();
         let Some(old) = k.arm::<Stripe>() else { return Ok(()) };
@@ -162,7 +162,7 @@ impl DevDrop<'_> {
         // and load the key we're replacing before we commit. If our commit
         // drops its locks, see OpenStripe::tryget_existing().
         if fs.stripe_is_open(idx) {
-            *had_open = true;
+            *open = Some(idx);
             return Ok(());
         }
 
@@ -301,7 +301,7 @@ impl DevDrop<'_> {
     }
 
     fn bp(&mut self, t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>, mut last_flushed: WbFlush<'_>,
-          had_open_stripe: &mut bool, recorded_stripe: &mut u64) -> Result<(), BchError>
+          open_stripe: &mut Option<u64>, recorded_stripe: &mut u64) -> Result<(), BchError>
     {
         let fs = t.fs();
         let mut iter = BtreeIter::uninit(t.trans());
@@ -320,7 +320,7 @@ impl DevDrop<'_> {
             };
             self.btree_node(t, &mut iter, b)
         } else if k.is::<Stripe>() {
-            self.stripe(t, iter, k.into(), had_open_stripe, recorded_stripe)
+            self.stripe(t, iter, k.into(), open_stripe, recorded_stripe)
         } else {
             self.usrdata_key(t, iter, k)
         }
@@ -360,7 +360,7 @@ pub(crate) fn dev_data_drop_by_backpointers(fs: &Fs, ca: &Dev, mut d: DevDrop<'_
     let mut recorded_stripe = 0;
 
     loop {
-        let mut had_open_stripe = false;
+        let mut open_stripe = None;
 
         // The flushes wait on other threads' updates, which may need our locks
         trans.unlock();
@@ -372,7 +372,7 @@ pub(crate) fn dev_data_drop_by_backpointers(fs: &Fs, ca: &Dev, mut d: DevDrop<'_
                 // What maybe_flush() rate limits its flushes against
                 last_flushed.inc();
                 let res = DiskReservation::new(fs);
-                d.bp(t, bp, last_flushed, &mut had_open_stripe, &mut recorded_stripe)?;
+                d.bp(t, bp, last_flushed, &mut open_stripe, &mut recorded_stripe)?;
                 t.commit(Some(&res), CommitFlags::NO_ENOSPC)
             })?;
 
@@ -393,9 +393,10 @@ pub(crate) fn dev_data_drop_by_backpointers(fs: &Fs, ca: &Dev, mut d: DevDrop<'_
             }
         }
 
-        if had_open_stripe {
+        if let Some(idx) = open_stripe {
             trans.unlock();
             fs.ec_flush_outstanding();
+            fs.stripe_wait_closed(idx);
         }
     }
 }
@@ -413,7 +414,7 @@ pub(crate) fn dev_remove_stripes(fs: &Fs, mut d: DevDrop<'_>) -> Result<(), BchE
     let mut recorded = 0;
 
     for _ in 0..MAX_ITER {
-        let mut had_open = false;
+        let mut open = None;
 
         BtreeIter::new(&trans, Btree::bucket_to_stripe, start, BtreeIterFlags::INTENT)
             .for_each_max_commit(&trans, end, BtreeIterFlags::empty(), None, CommitFlags::empty(), |t, _, r| {
@@ -422,15 +423,14 @@ pub(crate) fn dev_remove_stripes(fs: &Fs, mut d: DevDrop<'_>) -> Result<(), BchE
                 // longer points to the device, success.
                 let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, r.k.p.offset), BtreeIterFlags::INTENT);
                 let (iter, k) = iter.peek_slot_shared(t)?;
-                d.stripe(t, iter, k, &mut had_open, &mut recorded)
+                d.stripe(t, iter, k, &mut open, &mut recorded)
             })?;
 
-        if !had_open {
-            return Ok(());
-        }
+        let Some(idx) = open else { return Ok(()) };
 
         trans.unlock();
         fs.ec_flush_outstanding();
+        fs.stripe_wait_closed(idx);
     }
 
     prt!(d.err, "dev_remove_stripes(): stripes still open after {MAX_ITER} iterations\n");

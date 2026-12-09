@@ -61,7 +61,8 @@ pub struct FsEc {
     #[pin]
     #[init(new_lock!(NewStripes::new()))]
     pub(crate) new_stripes: Locked<Mutex, NewStripes>,
-    /// Woken as a stripe goes in flight, and as one's freed: for the flushes
+    /// Woken as a stripe goes in flight, as one's freed, and as an open one's
+    /// closed: for the flushes
     pub(crate) new_stripes_changed: EventCount,
     pub stripe_new_seq: AtomicI64,
 

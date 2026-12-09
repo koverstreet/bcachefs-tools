@@ -628,6 +628,12 @@ impl Fs {
             seq != 0 && seq <= wait_seq
         }))
     }
+
+    /// Until stripe @idx isn't open: its holder - what's making or repairing
+    /// it - is done with it.
+    pub fn stripe_wait_closed(&self, idx: u64) {
+        self.new_stripes_wait(|_| !self.stripe_is_open(idx))
+    }
 }
 
 /// The flushes woken: one waiting for new_stripes to empty waits on held room
