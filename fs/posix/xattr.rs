@@ -337,20 +337,6 @@ pub fn set_trans(
     }
 }
 
-/// set_trans(), for a TransAttempt user: tools copying files in.
-#[allow(clippy::too_many_arguments)]
-pub fn set(
-    t:     &TransAttempt<'_, '_>,
-    inum:  SubvolInum,
-    inode: &mut InodeUnpacked,
-    name:  &OsStr,
-    val:   &[u8],
-    ty:    XattrType,
-    flags: i32,
-) -> Result<(), BchError> {
-    set_trans(t, inum, inode, name, Some(val), ty, flags)
-}
-
 #[cfg(kernel)]
 pub use vfs::*;
 
@@ -361,10 +347,6 @@ mod vfs {
     use super::*;
     use crate::posix::inode_format::InodeFlags;
     use crate::posix::inode_format::InodeOptId;
-
-    fn xattr(k: BkeySC<'_>) -> &Xattr<Validated> {
-        k.arm::<Xattr>().expect("an xattr").v()
-    }
 
     use crate::format::MetadataVersion;
     use crate::format::BkeyType;
@@ -437,10 +419,10 @@ mod vfs {
         let ret = subvolume::for_each_in_subvolume_max_in_trans(
             &trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
             BtreeIterFlags::empty(), |_, _, k| {
-                if !k.is::<Xattr>() {
+                let Some(k) = k.arm::<Xattr>() else {
                     return Ok(());
-                }
-                let x = xattr(k);
+                };
+                let x = k.v();
                 match dentry.xattr_list_prefix(x.ty()) {
                     Some(prefix) => buf.emit(prefix.to_bytes(), x.name()),
                     None         => Ok(()),

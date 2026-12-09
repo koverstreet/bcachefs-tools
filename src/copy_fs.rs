@@ -333,12 +333,12 @@ fn copy_xattrs(
             None,
             CommitFlags::empty(),
             |t| {
-                xattr::set(
+                xattr::set_trans(
                     t,
                     subvol_inum(dst.bi_inum),
                     dst,
                     OsStr::from_bytes(stripped),
-                    value,
+                    Some(value),
                     xattr_type,
                     0,
                 )
