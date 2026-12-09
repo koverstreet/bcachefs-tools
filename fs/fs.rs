@@ -298,7 +298,7 @@ pub struct Fs {
     #[init(crate::new_lock!(Default::default(), ::pin_init::zeroed(), "Fs::sb"))]
     pub sb: Placed<MutexNoio<FsSb, SbCpu>, crate::at!(Fs.sb)>,
     pub incompat_versions_requested: crate::data_structures::bitmap::AtomicBitArray<{
-        bits_to_longs(MetadataVersion::CURRENT.minor() as usize) }>,
+        bits_to_longs(MetadataVersion::CURRENT.minor() as usize + 1) }>,
     #[init(SetOnce::new())]
     pub cf_encoding: SetOnce<UnicodeMap>,
 
