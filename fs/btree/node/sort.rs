@@ -382,9 +382,8 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
         let compact = should_compact_bset(b, contents, set, ret, mode);
 
         if let Some((src, dst)) = moved {
-            let mut s = b.set_mut(contents, set);
-            s.buf.copy_within(src..src + ENTRY_U64S + t.u64s(), dst);
-            s.set_bset((dst + ENTRY_KEYS) as u16);
+            contents.bufs.data_mut().copy_within(src..src + ENTRY_U64S + t.u64s(), dst);
+            contents.set_bset(set, (dst + ENTRY_KEYS) as u16);
         }
 
         if !compact {
