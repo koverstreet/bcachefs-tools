@@ -22,6 +22,7 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::Keys;
 use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
+use crate::btree::write::BsetWrite;
 use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
 use crate::data_structures::{dst_room::DstRoomIn, fast_list::{Listed, Slot}, list::ListLinks};
 use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups};
@@ -198,6 +199,10 @@ pub struct BtreeNode {
      * written - each write's, by its slot of writes[]:
      */
     pub(crate) write_blocked: LockedBy<[WriteBlocked; NR_WRITES as usize], (), UpdatesLockAt>,
+
+    /* the pending write, built when it was made */
+    #[init(LockedBy::new(None, ()))]
+    pub(crate) pending_write: LockedBy<Option<BsetWrite>, (), UpdatesLockAt>,
 
     /*
      * Also for asynchronous splits/interior node updates:
@@ -554,7 +559,8 @@ impl BtreeNode {
     /* Where writing all that's unwritten can end on disk: room past it is room on disk */
     fn unwritten_end(&self, contents: &NodeContents, fs: &Fs) -> usize {
         let unwritten = usize::from(self.flags.nr_written_bsets(Relaxed))..;
-        let u64s = contents.sets()[unwritten].iter().map(BsetTreeEntry::u64s).sum::<usize>();
+        let u64s = contents.sets()[unwritten].iter().map(BsetTreeEntry::u64s).sum::<usize>() +
+            usize::from(self.whiteout_u64s.get());
         let bytes = offset_of!(Head<BtreeNodeEntry>, keys) + size_of::<Head<Bset>>() + u64s * size_of::<u64>();
 
         self.written_end() + bytes.next_multiple_of(fs.block_bytes() as usize) / size_of::<u64>()
@@ -627,7 +633,7 @@ impl BtreeNode {
     }
 
     /// Where a new bset would start, if one's wanted, and whether it makes the
-    /// bsets before it a pending write - which has no whiteouts.
+    /// bsets before it, and the whiteouts, a pending write.
     pub fn want_new_bset(&self, contents: &NodeContents, fs: &Fs) -> Option<(u16, bool)> {
         /* the written bset, the pending one and the one accumulating are MAX_BSETS */
         if self.flags.prev_write_pending(Relaxed) {
@@ -643,7 +649,7 @@ impl BtreeNode {
         let want = if self.last_bset_written(contents) {
             self.written.get() as u32 + fs.block_sectors() <= fs.btree_sectors()
         } else if pending {
-            self.whiteout_u64s.get() == 0 && self.u64s_remaining(bne + keys) > 0
+            self.u64s_remaining(bne + keys) > 0
         } else {
             t.u64s() * size_of::<u64>() > WRITE_SET_BUFFER &&
                 self.u64s_remaining(bne + keys) > (WRITE_SET_BUFFER / size_of::<u64>()) as isize

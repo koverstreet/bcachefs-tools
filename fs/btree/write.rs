@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::mem::offset_of;
-use core::ops::Range;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicI64, Ordering::{Relaxed, Release, SeqCst}};
 use crate::btree::bkey::prelude::*;
@@ -362,7 +361,8 @@ pub(crate) fn node_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, mut ty: BtreeWri
 }
 
 /// What a write start_next_write() claimed has of its node, beyond the
-/// caller's lock: submit_write()'s, whose callers made the claim.
+/// caller's lock: submit_write()'s, whose callers made the claim - or
+/// seal_pending_write()'s, under the write lock.
 struct WriteClaim<'b>(&'b BtreeNode);
 
 impl WriteClaim<'_> {
@@ -397,22 +397,17 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
     assert!(contents.data().magic.get() == fs.bset_magic());
     assert!(contents.data().format == contents.format);
 
-    let mut claim = WriteClaim(&b);
-    if let Some(mut sorted) = sort_whiteouts(fs, &claim.keys(contents)) {
-        let w = claim.unwritten_whiteouts(contents);
-        w.copy_from_slice(&sorted.u64s()[..w.len()]);
-    }
-
-    /* a pending write: all but the bset accumulating, and no whiteouts */
-    let pending = old.prev_write_pending();
-    let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.nsets as usize - usize::from(pending);
-    let whiteouts = if pending { 0..0 } else { b.unwritten_whiteouts() };
     let fs_ref = unsafe { BackRef::new(fs) };
     /* the bounce is the task's */
-    let w = BsetWrite::build(unsafe { fs_ref.get() }, &claim, contents, sets.clone(), whiteouts,
-                             |fs, bytes| Some(Bounce::new(fs, bytes)));
-    /* written - or with nothing to put on disk, all their keys overwritten */
-    b.flags.set_nr_written_bsets(sets.end as u8, Relaxed);
+    let w = if old.prev_write_pending() {
+        Some(fs.btree.interior_updates.take_pending_write(&b).expect("a pending write, built when it was made"))
+    } else {
+        let w = BsetWrite::build(unsafe { fs_ref.get() }, &mut WriteClaim(&b), contents,
+                                 |fs, bytes| Some(Bounce::new(fs, bytes)));
+        /* written - or with nothing to put on disk, all their keys overwritten */
+        b.flags.set_nr_written_bsets(contents.nsets, Relaxed);
+        w
+    };
 
     let Some(mut w) = w else {
         write_done(fs, b);
@@ -503,7 +498,7 @@ fn lifecycle_violated(fs: &Fs, b: &BtreeNode, ty: BtreeWriteType, old: BtreeNode
 /// A node's unwritten bsets and whiteouts, sorted into one bset in a bounce
 /// buffer: in a BtreeNodeFirstEntry if it's the node's first, else a
 /// BtreeNodeEntry.
-struct BsetWrite {
+pub struct BsetWrite {
     bounce:  Bounce<'static>,
     first:   bool,
     keys_at: usize,
@@ -512,12 +507,18 @@ struct BsetWrite {
 }
 
 impl BsetWrite {
-    /// Bsets @sets and whiteouts @whiteouts, in @bounce's buffer: None if
-    /// there's nothing to write, or no buffer.
-    fn build(fs: &'static Fs, claim: &WriteClaim<'_>, contents: &NodeContents, sets: Range<usize>,
-             whiteouts: Range<usize>, bounce: fn(&'static Fs, usize) -> Option<Bounce<'static>>) -> Option<Self> {
+    /// In @bounce's buffer: None if there's nothing to write, or no buffer.
+    fn build(fs: &'static Fs, claim: &mut WriteClaim<'_>, contents: &NodeContents,
+             bounce: fn(&'static Fs, usize) -> Option<Bounce<'static>>) -> Option<Self> {
+        if let Some(mut sorted) = sort_whiteouts(fs, &claim.keys(contents)) {
+            let w = claim.unwritten_whiteouts(contents);
+            w.copy_from_slice(&sorted.u64s()[..w.len()]);
+        }
+
         let b = claim.0;
         let keys = claim.keys(contents);
+        let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.nsets.into();
+        let whiteouts = b.unwritten_whiteouts();
         let mut runs = WriteSortRuns::default();
 
         let first = b.written.get() == 0;
@@ -599,6 +600,15 @@ impl BsetWrite {
 
     fn bset(&mut self) -> &mut Head<Bset> {
         bset_at(&mut self.bounce, self.keys_at)
+    }
+
+    /// Its keys include ones journalled at @seq.
+    pub(crate) fn add_journal_seq(&mut self, seq: u64) {
+        if self.first {
+            BtreeNodeFirstEntry::<Unvalidated>::of_mut(&mut self.bounce).bset_mut().add_journal_seq(seq)
+        } else {
+            BtreeNodeEntry::<Unvalidated>::of_mut(&mut self.bounce).bset_mut().add_journal_seq(seq)
+        }
     }
 
     fn validate(&mut self, fs: &Fs, b: &BtreeNode, contents: &NodeContents) -> Result<(), BchError> {
@@ -768,6 +778,10 @@ pub(in crate::btree) fn init_next(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_,
 fn maybe_new_bset(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents) {
     let Some((bne, pending)) = b.want_new_bset(contents, fs) else { return };
 
+    if pending && !seal_pending_write(fs, b, contents) {
+        return;
+    }
+
     b.bset_init_next(contents, bne);
 
     if pending {
@@ -779,6 +793,25 @@ fn maybe_new_bset(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents) {
             .with_pin_flushed(false)
             .with_write_idx((f.write_idx() + 1) % NR_WRITES)));
     }
+}
+
+/*
+ * The bsets before the new one and the whiteouts, a write of their own, built
+ * now: their keys are written keys from here, as the whiteout optimizations
+ * assume all that's unwritten goes out in one write. Without a bounce, no
+ * pending write.
+ */
+fn seal_pending_write(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents) -> bool {
+    let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.nsets.into();
+    let fs_ref = unsafe { BackRef::new(fs) };
+    let Some(w) = BsetWrite::build(unsafe { fs_ref.get() }, &mut WriteClaim(b), contents, Bounce::try_new) else {
+        return false;
+    };
+    fs.btree.interior_updates.set_pending_write(b, w);
+
+    b.flags.set_nr_written_bsets(sets.end as u8, Relaxed);
+    btree_node_set_needs_whiteout(b, contents, sets);
+    true
 }
 
 impl Fs {

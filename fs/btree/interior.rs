@@ -14,6 +14,7 @@ use crate::btree::bkey::{BkeyI, BkeyV};
 use crate::btree::cache::OwnedNode;
 use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitOpts, TransAttempt, Watermark};
 use crate::btree::node::{BtreeNode, NodeKey};
+use crate::btree::write::BsetWrite;
 use crate::btree::path::{level_into_bits, LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::update::TransCommitFlags;
 use crate::btree::FsBtree;
@@ -151,6 +152,28 @@ pub(crate) type CommitLockAt = crate::at!(FsBtreeInteriorUpdates.commit_lock);
 /// @b's updates blocking the write in writes[@slot].
 fn write_blocked<'a>(b: &'a BtreeNode, slot: u8, updates: &'a mut UpdatesGuard<'_>) -> &'a mut WriteBlocked {
     &mut updates.get_mut_of(&b.write_blocked)[usize::from(slot)]
+}
+
+fn pending_write<'a>(b: &'a BtreeNode, updates: &'a mut UpdatesGuard<'_>) -> &'a mut Option<BsetWrite> {
+    updates.get_mut_of(&b.pending_write)
+}
+
+/// A node's pending write is the updates lock's, as the updates blocking it are.
+impl FsBtreeInteriorUpdates {
+    pub(crate) fn set_pending_write(&self, b: &BtreeNode, w: BsetWrite) {
+        let old = pending_write(b, &mut self.lock.lock()).replace(w);
+        assert!(old.is_none(), "a node's second pending write");
+    }
+
+    pub(crate) fn take_pending_write(&self, b: &BtreeNode) -> Option<BsetWrite> {
+        pending_write(b, &mut self.lock.lock()).take()
+    }
+
+    pub(crate) fn pending_write_add_journal_seq(&self, b: &BtreeNode, seq: u64) {
+        pending_write(b, &mut self.lock.lock()).as_mut()
+            .expect("a pending write, built when it was made")
+            .add_journal_seq(seq);
+    }
 }
 
 #[placed(FsBtree.interior_updates)]

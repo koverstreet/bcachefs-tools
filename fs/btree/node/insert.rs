@@ -177,12 +177,15 @@ fn bset_insert(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter, in
 
 impl LockedNode<'_, BtreeNode, Write> {
     /// Keys journalled at @seq, in the write in writes[@slot]: the last of its
-    /// bsets stamped with @seq, and its pin taking it.
+    /// bsets stamped with @seq - the pending write's, built already - and its
+    /// pin taking it.
     #[inline]
     pub fn add_journal_seq(&mut self, fs: &Fs, slot: usize, seq: u64) {
-        let pending = slot != usize::from(self.flags.write_idx(Relaxed));
-        let set = usize::from(self.contents().nsets) - 1 - usize::from(pending);
-        self.set_mut(set).bset_mut().add_journal_seq(seq);
+        if slot == usize::from(self.flags.write_idx(Relaxed)) {
+            self.last_set_mut().bset_mut().add_journal_seq(seq);
+        } else {
+            fs.btree.interior_updates.pending_write_add_journal_seq(self, seq);
+        }
 
         fs.journal.pin_add(seq, &self.writes[slot], journal_pin_type_btree(self.c.level.get()));
     }

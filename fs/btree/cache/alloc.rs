@@ -113,6 +113,10 @@ impl OwnedNode<Write> {
     /// @b, write locked by @held, taken out of the cache: unhashed, off its
     /// list.
     pub(super) fn take(fs: &Fs, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode, held: SixHold<'_>) -> Self {
+        /* a pending write never submitted - its journal dead */
+        if b.flags.prev_write_pending(Relaxed) {
+            drop(fs.btree.interior_updates.take_pending_write(b));
+        }
         let _ = fs.btree_node_transition_state_locked(lists, b, State::NONE);
         Self::new(b, held)
     }
