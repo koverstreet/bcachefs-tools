@@ -158,16 +158,20 @@ fn rw_aux_tree_entry(contents: &NodeMeta, buf: &[u64], end_offset: u16, k: u16) 
     }
 }
 
-impl<'a> Keys<'a> {
+impl NodeMeta {
     fn aux_tree_buf_start(&self, set: usize) -> usize {
         if set == 0 {
-            (self.contents().unpack_fn_len as usize).div_ceil(8)
+            (self.unpack_fn_len as usize).div_ceil(8)
         } else {
-            self.contents().sets()[set - 1].aux_tree_buf_end()
+            self.sets()[set - 1].aux_tree_buf_end()
         }
     }
+}
 
-    fn __bset_aux_tree_verify(&self) {
+impl Keys<'_> {
+    #[cold]
+    #[inline(never)]
+    pub(super) fn __bset_aux_tree_verify(&self) {
         let aux_u64s = self.aux.len();
 
         for (i, t) in self.contents().sets().iter().enumerate() {
@@ -178,7 +182,7 @@ impl<'a> Keys<'a> {
             assert!(i == 0 || self.contents().sets()[i - 1].aux_data_offset != u16::MAX,
                     "set {i} has an aux tree, set {} doesn't", i - 1);
 
-            let (offset, start, end) = (t.aux_data_offset as usize, self.aux_tree_buf_start(i), t.aux_tree_buf_end());
+            let (offset, start, end) = (t.aux_data_offset as usize, self.contents().aux_tree_buf_start(i), t.aux_tree_buf_end());
             assert!(offset >= start, "set {i}'s aux tree at {offset}, before the end of the last at {start}");
             assert!(offset <= aux_u64s, "set {i}'s aux tree at {offset}, past the aux data's {aux_u64s} u64s");
             assert!(end <= aux_u64s, "set {i}'s aux tree ends at {end}, past the aux data's {aux_u64s} u64s");
@@ -189,12 +193,6 @@ impl<'a> Keys<'a> {
                 AuxTree::Rw(_)  => t.__bset_verify_rw_aux_tree(),
                 AuxTree::None   => {}
             }
-        }
-    }
-
-    pub(super) fn bset_aux_tree_verify(&self) {
-        if check_lookups() {
-            self.__bset_aux_tree_verify();
         }
     }
 }
@@ -383,8 +381,6 @@ impl BsetTreeMut<'_> {
 
     /* bytes remaining - only valid for last bset: */
     fn __bset_tree_capacity(&self) -> usize {
-        self.as_keys().bset_aux_tree_verify();
-
         (self.aux.len() - self.entry().aux_data_offset as usize) * size_of::<u64>()
     }
 
@@ -475,10 +471,8 @@ impl BsetTreeMut<'_> {
         self.contents.set_no_aux_tree(set);
 
         /* round up to next cacheline: */
-        let start = self.as_keys().aux_tree_buf_start(set);
+        let start = self.contents.aux_tree_buf_start(set);
         self.contents.sets_mut()[set].aux_data_offset = start.next_multiple_of(SMP_CACHE_BYTES / size_of::<u64>()) as u16;
-
-        self.as_keys().bset_aux_tree_verify();
     }
 
     pub fn bset_build_aux_tree(&mut self, writeable: bool) {
@@ -499,8 +493,6 @@ impl BsetTreeMut<'_> {
         } else {
             self.__build_ro_aux_tree();
         }
-
-        self.as_keys().bset_aux_tree_verify();
     }
 }
 
@@ -584,8 +576,6 @@ impl LastBsetMut<'_> {
     pub(super) fn bset_fix_lookup_table(&mut self, where_: u16, clobber_u64s: u16, new_u64s: u16) {
         if self.entry().has_rw_aux_tree() {
             self.__bset_fix_lookup_table(where_, clobber_u64s, new_u64s);
-            self.as_ref().bset_verify_rw_aux_tree();
-            self.as_keys().bset_aux_tree_verify();
         }
     }
 }

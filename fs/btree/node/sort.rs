@@ -398,7 +398,7 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
         ret = true;
     }
 
-    b.keys(contents).verify_btree_nr_keys();
+    b.verify_btree_nr_keys(contents);
 
     build_aux_trees(b, contents);
 
@@ -480,7 +480,7 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
 
     drop(out);
 
-    t.as_keys().verify_btree_nr_keys();
+    b.verify_btree_nr_keys(contents);
 }
 
 impl BsetTreeMut<'_> {
@@ -513,13 +513,13 @@ impl BsetTreeMut<'_> {
     }
 }
 
-pub fn btree_sort_into(fs: &Fs, dst: &mut LockedNode<'_, BtreeNode, Write>, src: LockedNode<'_, BtreeNode>) {
+pub fn btree_sort_into(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>, src: LockedNode<'_, BtreeNode>) {
     let start_time = local_clock();
 
-    let nsets = dst.contents().nsets;
+    let nsets = b.contents().nsets;
     assert!(nsets == 1, "sorting into a node with {nsets} bsets");
 
-    let mut dst = dst.set_mut(0);
+    let mut dst = b.set_mut(0);
     dst.contents.set_no_aux_tree(0);
 
     let src_contents = src.contents();
@@ -541,7 +541,7 @@ pub fn btree_sort_into(fs: &Fs, dst: &mut LockedNode<'_, BtreeNode, Write>, src:
 
     fs.time(TimeStat::btree_node_sort).update(start_time);
 
-    dst.as_keys().verify_btree_nr_keys();
+    b.verify_btree_nr_keys(b.contents());
 }
 
 /*
@@ -568,6 +568,7 @@ pub fn build_aux_trees(b: &BtreeNode, contents: &mut NodeContents) {
 
     for set in 0..nsets {
         b.set_mut(contents, set).bset_build_aux_tree(!b.bset_written(set) && set + 1 == nsets);
+        b.bset_aux_tree_verify(contents);
     }
 }
 

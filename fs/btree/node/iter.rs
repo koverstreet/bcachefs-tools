@@ -220,7 +220,9 @@ impl KeyIter {
 
         ebug_assert!(*search >= keys.min_key());
         ebug_assert!(*search <= keys.max_key());
-        keys.bset_aux_tree_verify();
+        if check_lookups() {
+            keys.__bset_aux_tree_verify();
+        }
 
         *self = Self::default();
 
