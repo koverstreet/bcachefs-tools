@@ -89,11 +89,11 @@ impl Fs {
         // alike, as the allocator allocates it: durability=0 devices are only
         // in rw_devs[cached]
         if cached {
-            devs.or(&self.target_rw_devs(DataType::cached, Target::decode(target)));
+            devs |= self.target_rw_devs(DataType::cached, Target::decode(target));
         }
         let mut ret = Available::default();
 
-        for i in devs.iter() {
+        for i in devs.iter_ones() {
             if devs_have.contains(&(i as u8)) {
                 continue;
             }

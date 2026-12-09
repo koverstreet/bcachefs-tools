@@ -167,6 +167,11 @@ unsafe impl<T: ?Sized> Plain for PhantomData<T> {}
 unsafe impl<T: Plain, const N: usize> Plain for [T; N] {}
 unsafe impl<T: Plain> Plain for [T] {}
 
+// A bitmap of words: unpadded, and any bits are a set. usize isn't Plain - a
+// width that differs by machine is no format - but a bitmap of them is only
+// in memory.
+unsafe impl<O: bitvec::order::BitOrder, const N: usize> Plain for bitvec::array::BitArray<[usize; N], O> {}
+
 // zerocopy's byte order integers: an integer's bytes, any of which are one
 macro_rules! plain_byteorder {
     ($($t:ident),*) => { $(unsafe impl<O: zerocopy::byteorder::ByteOrder> Plain for zerocopy::byteorder::$t<O> {})* };

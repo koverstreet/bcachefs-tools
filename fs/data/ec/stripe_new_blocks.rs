@@ -62,7 +62,7 @@ fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripe: &mut D
         let ret = t.bucket_alloc_set(req, stripe);
         for ob in req.ptrs.drain(..).map(|i| i.into_ob(fs)) {
             let j = slots.clone().find(|&j| !blocks[j].gotten()).expect("a block left to fill");
-            req.devs_may_alloc.clear(ob.id().dev().into());
+            req.devs_may_alloc.set(ob.id().dev().into(), false);
             v.block_ptrs_mut()[j] = ob.ptr();
             block_devs.add(ob.id().dev().into());
             blocks[j].fill(StripeBlock::Pinned(ob));
@@ -87,7 +87,7 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripes: &mut
     // first's released buckets would exclude their domains
     req.devs_chosen = DevsMask::default();
     // as the sector allocator, which we bypass, would
-    req.devs_may_alloc.and(&fs.allocator.rw_devs[DataType::user].load());
+    req.devs_may_alloc &= fs.allocator.rw_devs[DataType::user].load();
 
     let (mut have_data, mut have_parity) = (0, 0);
     for i in (0..nr_blocks).filter(|&i| s.blocks[i].gotten()) {
@@ -95,8 +95,8 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripes: &mut
         // a block on a removed device isn't repaired here: that needs its
         // extents updated
         if u32::from(dev) != MEMBER_INVALID {
-            req.devs_may_alloc.clear(dev.into());
-            req.devs_chosen.set(dev.into());
+            req.devs_may_alloc.set(dev.into(), false);
+            req.devs_chosen.set(dev.into(), true);
         }
         if i < nr_data { have_data += 1 } else { have_parity += 1 }
     }

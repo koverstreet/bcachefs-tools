@@ -63,7 +63,7 @@ impl InodeInfo {
         self.ei_devs_need_flush.take(&mut devs);
 
         stack_pin_init!(let g = Gather::<(), waiter::Sync>::new());
-        for dev in devs.iter() {
+        for dev in devs.iter_ones() {
             let ca = fs.dev_rcu(dev as u32, &read_lock()).and_then(|ca| fs.io_ref_tryget::<DevWriteRefKind>(ca));
             let Some(ca) = ca else { continue };
 

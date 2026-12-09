@@ -17,20 +17,20 @@
 //! parameter needs generic_const_exprs, which is unstable - so a field says
 //! its size where it's declared, BitArray<{ bits_to_longs(N) }>.
 //!
-//! Nothing here sets a bit past the ones a bitmap is for, so weight() and
-//! iter() needn't know where those end; the one thing that looks for a clear
+//! Nothing here sets a bit past the ones a bitmap is for, so count_ones() and
+//! iter_ones() needn't know where those end; the one thing that looks for a clear
 //! bit, next_zero(), is told.
 //!
 //! Orderings follow C's bitops: set, clear and test are relaxed, and those
 //! that return the old value - test_and_set_bit() - are fully ordered.
 
-use core::ops::{Deref, DerefMut};
+use core::ops::Deref;
+use bitvec::{array::BitArray, slice::BitSlice};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::prt;
 use crate::types::Le64;
 use crate::locking::Publish;
 use crate::util::projections::TearSafe;
-use crate::util::vstructs::Plain;
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 use pin_init::Zeroable;
@@ -138,17 +138,17 @@ impl Bitmap {
     }
 
     /// bitmap_weight().
-    pub fn weight(&self) -> u32 {
-        self.0.iter().map(|w| w.count_ones()).sum()
+    pub fn count_ones(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
     }
 
     /// bitmap_empty().
-    pub fn is_empty(&self) -> bool {
+    pub fn not_any(&self) -> bool {
         self.0.iter().all(|&w| w == 0)
     }
 
     /// The set bits, in order: for_each_set_bit().
-    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+    pub fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.iter().enumerate().flat_map(|(i, &w)| word_bits(i, w))
     }
 
@@ -205,41 +205,6 @@ impl PartialEq for Bitmap {
 
 impl Eq for Bitmap {}
 
-/// A fixed-size Bitmap, of @W words: C's `unsigned long d[W]`.
-// Written under a lock and read without it - a preference, the allocator's
-// placement - it can be read mid-write, each word as before or after
-#[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, zerocopy_derive::FromZeros)]
-pub struct BitArray<const W: usize>([usize; W]);
-
-impl<const W: usize> TearSafe for BitArray<W> {}
-
-// SAFETY: integers; all zeroes is empty
-unsafe impl<const W: usize> Zeroable for BitArray<W> {}
-
-// SAFETY: words, unpadded; any bits are a set
-unsafe impl<const W: usize> Plain for BitArray<W> {}
-
-impl<const W: usize> Default for BitArray<W> {
-    fn default() -> Self {
-        Self([0; W])
-    }
-}
-
-impl<const W: usize> Deref for BitArray<W> {
-    type Target = Bitmap;
-
-    fn deref(&self) -> &Bitmap {
-        Bitmap::from_words(&self.0)
-    }
-}
-
-impl<const W: usize> DerefMut for BitArray<W> {
-    fn deref_mut(&mut self) -> &mut Bitmap {
-        Bitmap::from_words_mut(&mut self.0)
-    }
-}
-
 // ── Atomic ───────────────────────────────────────────────────────────────
 
 /// A bitmap that's set and cleared under readers: set_bit(), clear_bit().
@@ -291,8 +256,8 @@ impl AtomicBitmap {
 
     /// Its bits moved to @out, a word at a time: a bit set after its word's
     /// taken stays, for the next take. A word read clear isn't written.
-    pub fn take(&self, out: &mut Bitmap) {
-        for (w, o) in self.0.iter().zip(out.words_mut()) {
+    pub fn take<const W: usize>(&self, out: &mut BitArray<[usize; W]>) {
+        for (w, o) in self.0.iter().zip(out.as_raw_mut_slice()) {
             if w.load(Ordering::Relaxed) != 0 {
                 *o |= w.swap(0, Ordering::SeqCst);
             }
@@ -300,13 +265,13 @@ impl AtomicBitmap {
     }
 
     /// bitmap_weight().
-    pub fn weight(&self) -> u32 {
-        self.0.iter().map(|w| w.load(Ordering::Relaxed).count_ones()).sum()
+    pub fn count_ones(&self) -> usize {
+        self.0.iter().map(|w| w.load(Ordering::Relaxed).count_ones() as usize).sum()
     }
 
     /// The set bits, in order, each word read as it's reached:
     /// for_each_set_bit().
-    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+    pub fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.iter().enumerate().flat_map(|(i, w)| word_bits(i, w.load(Ordering::Relaxed)))
     }
 
@@ -334,13 +299,13 @@ pub struct AtomicBitArray<const W: usize>([AtomicUsize; W]);
 
 impl<const W: usize> AtomicBitArray<W> {
     /// A copy to work on - C's struct copy of a shared mask.
-    pub fn load(&self) -> BitArray<W> {
-        BitArray(core::array::from_fn(|i| self.0[i].load(Ordering::Relaxed)))
+    pub fn load(&self) -> BitArray<[usize; W]> {
+        BitArray::new(core::array::from_fn(|i| self.0[i].load(Ordering::Relaxed)))
     }
 
     /// Replace it with @b, a word at a time - readers can see a mix.
-    pub fn store(&self, b: &BitArray<W>) {
-        for (a, &b) in self.0.iter().zip(&b.0) {
+    pub fn store(&self, b: &BitArray<[usize; W]>) {
+        for (a, &b) in self.0.iter().zip(&b.data) {
             a.store(b, Ordering::Relaxed);
         }
     }
@@ -403,7 +368,7 @@ impl<T: BitEnum> AtomicBitflags<T> {
 impl<T: BitEnum + ToText> ToText for AtomicBitflags<T> {
     /// The flags set, by name - by number, a bit the enum has no name for.
     fn to_text(&self, out: &mut Printbuf) {
-        out.join(",", self.0.iter(), |out, bit| match T::from_bit(bit) {
+        out.join(",", self.0.iter_ones(), |out, bit| match T::from_bit(bit) {
             Some(f) => f.to_text(out),
             None    => prt!(out, "{bit}"),
         });
@@ -412,7 +377,11 @@ impl<T: BitEnum + ToText> ToText for AtomicBitflags<T> {
 
 // ── bitvec's ─────────────────────────────────────────────────────────────
 
-impl<T: bitvec::store::BitStore, O: bitvec::order::BitOrder> ToText for bitvec::slice::BitSlice<T, O> {
+// Written under a lock and read without it - a preference, the allocator's
+// placement - it can be read mid-write, each word as before or after
+impl<O: bitvec::order::BitOrder, const N: usize> TearSafe for BitArray<[usize; N], O> {}
+
+impl<T: bitvec::store::BitStore, O: bitvec::order::BitOrder> ToText for BitSlice<T, O> {
     /// The set bits' numbers.
     fn to_text(&self, out: &mut Printbuf) {
         out.join(",", self.iter_ones(), |out, bit| prt!(out, "{bit}"));

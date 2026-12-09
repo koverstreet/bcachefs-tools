@@ -242,6 +242,7 @@ dependencies = [
 name = "bcachefs-vstructs"
 version = "0.1.0"
 dependencies = [
+ "bitvec",
  "pin-init",
  "zerocopy",
 ]

@@ -139,13 +139,13 @@ fn stripe_devs_durability(devs: &mut [StripeDev], nr_blocks: u8, nr_redundant: u
 
     insertion_sort_by_key(devs, |d| d.durability);
     for (i, d) in devs.iter().enumerate() {
-        if (i as u32) < total_keep && !seen.total.test_and_set(d.dev.into()) {
+        if (i as u32) < total_keep && !seen.total.replace(d.dev.into(), true) {
             ret.total = ret.total.wrapping_add(d.durability);
         }
 
         if online_keep > 0 && d.online && online_taken < online_keep as u32 {
             online_taken += 1;
-            if !seen.online.test_and_set(d.dev.into()) {
+            if !seen.online.replace(d.dev.into(), true) {
                 ret.online = ret.online.wrapping_add(d.durability);
             }
         }
@@ -156,7 +156,7 @@ fn stripe_devs_durability(devs: &mut [StripeDev], nr_blocks: u8, nr_redundant: u
 
         let mut desired_seen = DevsMask::default();
         for d in devs.iter().take(total_keep as usize) {
-            if !desired_seen.test_and_set(d.dev.into()) {
+            if !desired_seen.replace(d.dev.into(), true) {
                 *desired_total += u32::from(d.durability_desired);
             }
         }
@@ -251,10 +251,10 @@ pub trait BkeyVDurability: BkeyV {
                 let cur = fs.dev_durability(dev, &rcu) as u8;
                 desired = fs.dev_durability_desired(dev, &rcu);
 
-                if !seen.total.test_and_set(dev as usize) {
+                if !seen.total.replace(dev as usize, true) {
                     ret.total = ret.total.wrapping_add(cur);
                 }
-                if fs.dev_online(dev) && !seen.online.test_and_set(dev as usize) {
+                if fs.dev_online(dev) && !seen.online.replace(dev as usize, true) {
                     ret.online = ret.online.wrapping_add(cur);
                 }
             }
@@ -462,8 +462,8 @@ mod tests {
         // dev 1 counted already, by another of the key's pointers: it still
         // takes its place among the least durable, and isn't summed again
         let mut seen = Seen::default();
-        seen.total.set(1);
-        seen.online.set(1);
+        seen.total.set(1, true);
+        seen.online.set(1, true);
         let devs = (0..4).map(|i| dev(i, 1, 1, true)).collect();
         let (total, online, desired) = sums(devs, 1, &mut seen);
         assert_eq!((total, online), (1, 1));
@@ -475,7 +475,7 @@ mod tests {
         // A and C online, B not; nr_data 2, so one online place: A's, the
         // first in block order - and with A counted already, none summed
         let mut seen = Seen::default();
-        seen.online.set(0);
+        seen.online.set(0, true);
         let devs = vec![dev(0, 1, 1, true), dev(1, 1, 1, false), dev(2, 1, 1, true)];
         let (total, online, _) = sums(devs, 1, &mut seen);
         assert_eq!(online, 0, "the online place is A's, not C's");

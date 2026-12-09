@@ -155,7 +155,7 @@ pub(crate) struct BlockDevs {
 impl BlockDevsMut {
     pub(crate) fn add(&self, dev: u32) {
         let mut devs = self.block_devs.get();
-        devs.set(dev as usize);
+        devs.set(dev as usize, true);
         self.block_devs.set(devs);
     }
 }

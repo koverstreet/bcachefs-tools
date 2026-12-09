@@ -104,7 +104,7 @@ fn can_use_btree_node(fs: &Fs, res: &DiskReserved, target: u32, k: BkeySC<'_>) -
 
     let devs = fs.target_rw_devs(DataType::btree, Target::decode(target));
     let rcu = read_lock();
-    let available: u32 = devs.iter()
+    let available: u32 = devs.iter_ones()
         .filter_map(|i| fs.dev_rcu(i as u32, &rcu))
         .map(|ca| ca.rw_durability())
         .sum();

@@ -79,7 +79,7 @@ pub fn queue(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, bad_devs: PtrBits
 fn mask_devs(fs: &Fs, k: BkeySC<'_>, mask: PtrBits) -> DevsMask {
     let mut devs = DevsMask::default();
     let k = k.arm::<Ptrs>().expect("a key with pointers");
-    brand(k, |k| k.ptrs_in(fs, k.assume(fs, mask)).for_each(|p| devs.set(p.dev().into())));
+    brand(k, |k| k.ptrs_in(fs, k.assume(fs, mask)).for_each(|p| devs.set(p.dev().into(), true)));
     devs
 }
 
@@ -108,7 +108,7 @@ impl Bad {
         self.repair |= o.repair;
         self.nodes += o.nodes;
         self.btrees |= o.btrees;
-        self.devs.or(&o.devs);
+        self.devs |= o.devs;
         self.err = self.err.or(o.err);
     }
 }
@@ -359,7 +359,7 @@ fn report_range(fs: &Fs, start: u64, end: u64, bad: &Bad) {
     let mut msg = fs.log().msg();
     prt!(&mut msg, "journal scrub: {what}{nodes} in flush range seq {}-{end}, \
                     device(s) not honoring flush/FUA:", start + 1);
-    for i in bad.devs.iter() {
+    for i in bad.devs.iter_ones() {
         match fs.dev_get(i as u32) {
             Some(ca) => prt!(&mut msg, " {}", &*ca),
             None     => prt!(&mut msg, " dev{i}"),
@@ -367,7 +367,7 @@ fn report_range(fs: &Fs, start: u64, end: u64, bad: &Bad) {
     }
 
     let mut w = fs.sb_write();
-    for i in bad.devs.iter() {
+    for i in bad.devs.iter_ones() {
         if let Some(m) = w.member_mut(i as u32) {
             m.flush_errors.set(m.flush_errors.get() + 1);
         }

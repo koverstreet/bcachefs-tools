@@ -228,7 +228,7 @@ fn dev_scan_cookie_set(t: &TransAttempt<'_, '_>, k: &impl BkeyVPtrs, cache: Opti
     for dev in devs() {
         if scan_cookie_set(t, ReconcileScan::Device(dev), None)? {
             if let Some(m) = cache {
-                m.set(dev as usize);
+                m.set(dev as usize, true);
             }
             return Ok(true);
         }

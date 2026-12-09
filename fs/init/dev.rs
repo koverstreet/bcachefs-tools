@@ -229,7 +229,7 @@ use crate::data::migrate::{dev_data_drop, dev_data_drop_by_backpointers, dev_rem
     DevDrop};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray};
-use crate::data_structures::bitmap::{AtomicBitArray, AtomicBitflags, AtomicULong, BitArray};
+use crate::data_structures::bitmap::{AtomicBitArray, AtomicBitflags, AtomicULong};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::genradix::SharedGenRadix;
 use crate::debug::sysfs::{DEV_GROUPS, DevDir};
@@ -596,7 +596,7 @@ impl SbHandle {
 }
 
 /// A set of devices, by index.
-pub type DevsMask = BitArray<{ bits_to_longs(MEMBERS_MAX as usize) }>;
+pub type DevsMask = bitvec::BitArr!(for MEMBERS_MAX as usize);
 
 /// One changed under readers - c->devs_online, the allocator's rw_devs[] -
 /// declared as such where it's a field.
@@ -842,7 +842,7 @@ impl NewDev {
             let this = self.as_pin_mut().project();
 
             *this.dev_idx = dev_idx as u8;
-            this.self_mask.set(dev_idx as usize);
+            this.self_mask.set(dev_idx as usize, true);
 
             if this.name.get_mut().is_empty() {
                 let mut name = Printbuf::new();
@@ -1126,7 +1126,7 @@ impl StateLockWrite<'_> {
 
         if ca.mi.get().state == rw && new_state != rw {
             let mut new_rw_devs = fs.allocator.rw_devs[DataType::free].load();
-            new_rw_devs.clear(ca.dev_idx.into());
+            new_rw_devs.set(ca.dev_idx.into(), false);
 
             return can_write_with_devs(fs, &new_rw_devs, WriteCheck::BCH_WRITE_CHECK_dev_leaving_rw,
                                        flags, err);
@@ -1212,10 +1212,10 @@ impl StateLockWrite<'_> {
         let fs = self.fs();
 
         let mut new_devs = fs.devs_online.load();
-        new_devs.clear(ca.dev_idx.into());
+        new_devs.set(ca.dev_idx.into(), false);
 
         let mut new_rw_devs = fs.allocator.rw_devs[DataType::free].load();
-        new_rw_devs.clear(ca.dev_idx.into());
+        new_rw_devs.set(ca.dev_idx.into(), false);
 
         if !fs.can_read_fs_with_devs(&new_devs, flags, Some(err)) ||
            (fs.opts().read_only.get() == 0 &&

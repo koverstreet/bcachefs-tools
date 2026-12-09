@@ -445,13 +445,13 @@ $(obj)/bcachefs_futex.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no
 $(obj)/bcachefs_futex.o: $(src)/../futex/lib.rs $(obj)/bcachefs_errno.o FORCE
 	$(call if_changed_dep,bch_rlib)
 
-# vstructs/ too: against the kernel's pin_init and zerocopy, with the features
-# it uses.
-bch-vstructs-externs := --extern pin_init --extern zerocopy
+# vstructs/ too: against the kernel's pin_init and zerocopy, and bitvec, with the
+# features it uses.
+bch-vstructs-externs := --extern pin_init --extern zerocopy --extern bitvec=$(obj)/libbitvec.rmeta
 $(obj)/bcachefs_vstructs.o: private rs-edition := 2024
 $(obj)/bcachefs_vstructs.o: private rs-flags = $(modkern_rustflags) -Zcrate-attr=no_std --cfg kernel \
-	$(bch-vstructs-externs) -Zallow-features=$(rust_allowed_features),allocator_api,marker_trait_attr,negative_impls,rustc_attrs,with_negative_coherence
-$(obj)/bcachefs_vstructs.o: $(src)/../vstructs/lib.rs FORCE
+	$(bch-vstructs-externs) -Ldependency=$(obj) -Zallow-features=$(rust_allowed_features),allocator_api,marker_trait_attr,negative_impls,rustc_attrs,with_negative_coherence
+$(obj)/bcachefs_vstructs.o: $(src)/../vstructs/lib.rs $(obj)/bitvec.o FORCE
 	$(call if_changed_dep,bch_rlib)
 
 # sum_refinements/: the key families' library, no_std, and its proc-macros.

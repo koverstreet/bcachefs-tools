@@ -2259,7 +2259,7 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
     // in the future. For now, we expect to be able to call write_super() when
     // we're not yet RW.
     let cas: Vec<_> = Vec::try_from_iter(fs.online_members()
-            .filter(|ca| devs.is_none_or(|d| d.test(ca.dev_idx.into()))))
+            .filter(|ca| devs.is_none_or(|d| d[usize::from(ca.dev_idx)])))
         .map_err(|_| {
             fs_fatal_error!(fs, "error allocating online devices");
             fs.err(Errcode::ENOMEM_write_super_devs)
@@ -2430,7 +2430,7 @@ fn write_copies(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<Co
             let ca = dev_sb.ca;
             match sb_io_result(fs, ca, MemberErrorType::write, dev_sb.io_result()) {
                 Ok(()) => {
-                    copies.written.set(ca.dev_idx.into());
+                    copies.written.set(ca.dev_idx.into(), true);
                     dev_sb.io.seq = dev_sb.io.buf.sb().seq.get();
                 }
                 Err(err) => {
@@ -2460,7 +2460,7 @@ fn write_report(fs: &Fs, sb: &SbLockGuard<'_>, devs: Option<&DevsMask>, cas: &Wr
         degraded_flags |= ForceIf::LOST;
     }
 
-    let nr_wrote = copies.written.iter().count();
+    let nr_wrote = copies.written.iter_ones().count();
     let nr_members = match devs {
         Some(_) => cas.len(),
         None    => sb.sb().number_of_devices() as usize,
@@ -2494,12 +2494,12 @@ fn write_report(fs: &Fs, sb: &SbLockGuard<'_>, devs: Option<&DevsMask>, cas: &Wr
 
     let mut sb_unwritten = DevsMask::default();
     for dev in 0..MEMBERS_MAX as usize {
-        sb_unwritten.set(dev);
+        sb_unwritten.set(dev, true);
     }
 
     for ca in cas.iter() {
         let dev = u32::from(ca.dev_idx);
-        sb_unwritten.clear(dev as usize);
+        sb_unwritten.set(dev as usize, false);
         members::dev_to_text_short(&mut msg, sb.sb(), dev);
 
         let mut failed = copies.failed.iter().filter(|f| f.dev == dev).peekable();
@@ -2639,7 +2639,7 @@ impl Fs {
             if m.push((ca.dev_idx, sectors)).is_err() {
                 return self.write_super_flags(sb, SbWriteFlags::empty());
             }
-            devs.set(ca.dev_idx.into());
+            devs.set(ca.dev_idx.into(), true);
             total += sectors;
         }
 
@@ -2659,7 +2659,7 @@ impl Fs {
                 break;
             }
             skipped += sectors;
-            devs.clear(dev.into());
+            devs.set(dev.into(), false);
             nr_skipped += 1;
         }
 

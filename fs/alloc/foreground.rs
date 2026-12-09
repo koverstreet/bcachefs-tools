@@ -1202,7 +1202,7 @@ impl Fs {
         }
 
         write!(out, "devs_may_alloc:\t");
-        for i in req.devs_may_alloc.iter() {
+        for i in req.devs_may_alloc.iter_ones() {
             write!(out, "{i} ");
         }
         write!(out, "\ndevs_sorted:\t");

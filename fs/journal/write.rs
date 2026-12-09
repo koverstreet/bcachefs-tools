@@ -378,7 +378,7 @@ fn advance_devs_to_next_bucket(j: &Journal, devs: &DevsMask, sectors: u32, seq: 
     let rcu = read_lock();
     let mut g = j.lock.lock();
 
-    for i in devs.iter() {
+    for i in devs.iter_ones() {
         let Some(ca) = fs.dev_rcu(i as u32, &rcu) else { continue };
         let ja = &ca.journal;
         let bucket_size: u32 = ca.mi.get().bucket_size.into();
@@ -402,7 +402,7 @@ const JOURNAL_DEV_STICKINESS: u64 = 8;
 fn dev_score(a: &WriteAlloc, ca: &Dev) -> u64 {
     let latency = ca.cur_latency[WRITE].load(Relaxed) as u64 + 1;
 
-    if a.wp_prev_devs.test(ca.dev_idx.into()) {
+    if a.wp_prev_devs[usize::from(ca.dev_idx)] {
         latency
     } else {
         latency * JOURNAL_DEV_STICKINESS
@@ -417,7 +417,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
     let mut chosen = DevsMask::default();
     if let Some(k) = BkeySC::from(&**key).arm::<Ptrs>() {
         for ptr in k.ptrs(fs) {
-            chosen.set(ptr.dev().into());
+            chosen.set(ptr.dev().into(), true);
         }
     }
 
@@ -447,7 +447,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
              * already using it:
              */
             if ja.nr() == 0 ||
-                chosen.test(cand.dev_idx.into()) ||
+                chosen[usize::from(cand.dev_idx)] ||
                 sectors > ja.sectors_free.get() ||
                 ca.as_ref().is_some_and(|ca| dev_score(a, &cand) >= dev_score(a, ca)) {
                 continue;
@@ -482,7 +482,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
 
         bkey_append_ptr(&mut key.reborrow(), ExtentPtr::new().with_offset(offset).with_dev(ca.dev_idx))
             .expect("a journal key's pointers fit in key_pad");
-        chosen.set(ca.dev_idx.into());
+        chosen.set(ca.dev_idx.into(), true);
 
         ja.sectors_free.set(ja.sectors_free.get() - sectors);
         *replicas += u32::from(ca.mi.get().durability);
@@ -510,7 +510,7 @@ fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, data: &Jse
 
         /* The last write's devices, if out of room, move to their next bucket: */
         let mut prev = devs;
-        prev.and(&a.wp_prev_devs);
+        prev &= a.wp_prev_devs;
         advance_devs_to_next_bucket(j, &prev, sectors, seq, last_seq);
 
         __write_alloc(j, a, key, seq, cas, &devs, sectors, replicas, replicas_want);
@@ -540,7 +540,7 @@ fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, data: &Jse
         a.wp_prev_devs = DevsMask::default();
         if let Some(k) = BkeySC::from(&**key).arm::<Ptrs>() {
             for ptr in k.ptrs(fs) {
-                a.wp_prev_devs.set(ptr.dev().into());
+                a.wp_prev_devs.set(ptr.dev().into(), true);
             }
         }
     }
@@ -1197,7 +1197,7 @@ fn write_start(w: &JournalBuf, seq: u64, b: BufLockGuard<'_>, closed: &Closed, w
 {
     let j = w.journal();
     let fs = j.fs();
-    let nr_rw_members = fs.allocator.rw_devs[DataType::free].weight();
+    let nr_rw_members = fs.allocator.rw_devs[DataType::free].count_ones();
 
     let _noio = MemallocFlags::noio();
 

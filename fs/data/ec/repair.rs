@@ -227,20 +227,20 @@ fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Strip
                              devs: &mut DevsMask) {
     let mut carried = DevsMask::default();
     for i in (b.live & !b.bad).iter_ones() {
-        carried.set(s.v().block_ptrs()[i].dev().into());
+        carried.set(s.v().block_ptrs()[i].dev().into(), true);
     }
 
     let mark = fs.mark_lock().read();
     let rcu = read_lock();
 
     let all = *devs;
-    for i in all.iter().filter(|&i| !carried.test(i)) {
+    for i in all.iter_ones().filter(|&i| !carried[i]) {
         let usable = fs.dev_rcu(i as u32, &rcu).is_some_and(|ca| {
             let usage = ca.usage_read_fast();
             ca.free_buckets_at(&usage, Watermark::normal) != 0 || ca.space_coming(&usage, &mark)
         });
         if !usable {
-            devs.clear(i);
+            devs.set(i, false);
         }
     }
 }
@@ -255,7 +255,7 @@ fn stripe_repair_need_evacuate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Str
     stripe_repair_usable_devs(fs, s, b, &mut devs);
 
     // at most one block of a stripe per failure domain
-    let nr_usable = devs.weight().min(fs.target_nr_domains(&devs));
+    let nr_usable = (devs.count_ones() as u32).min(fs.target_nr_domains(&devs));
 
     ((b.live.count_ones() as u32 + u32::from(v.nr_redundant)).saturating_sub(nr_usable), devs)
 }

@@ -305,7 +305,8 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, Upd
 use crate::btree::trans::TransGuard;
 use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::util::errno::Errno;
-use crate::data_structures::bitmap::{AtomicBitArray, BitArray};
+use crate::data_structures::bitmap::AtomicBitArray;
+use bitvec::array::BitArray;
 use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{Bpos, Btree, MetadataVersion};
 use crate::fs::{Fs, FsFlag};
@@ -628,7 +629,7 @@ fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
         if parent == 0 || bit >= IS_ANCESTOR_BITMAP as usize {
             break;
         }
-        is_ancestor.set(bit);
+        is_ancestor.set(bit, true);
     }
     e.is_ancestor.store(&is_ancestor);
 

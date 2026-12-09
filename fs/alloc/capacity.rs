@@ -528,7 +528,7 @@ impl DevFreeDist {
             let release = smaller - (smaller >> PLACEMENT_RELEASE_SHIFT);
 
             if have > if was.test(l.dev as usize) { release } else { engage } {
-                required.set(l.dev as usize);
+                required.set(l.dev as usize, true);
                 held += dur;
                 continue;
             }
@@ -761,7 +761,7 @@ impl Fs {
             let (required, a) = eventual.required(n, &cur.get());
 
             let bit = 1 << (n - 1);
-            constrained = if required.is_empty() { constrained & !bit } else { constrained | bit };
+            constrained = if required.not_any() { constrained & !bit } else { constrained | bit };
             cur.set(required);
             allowance = allowance.min(a);
         }

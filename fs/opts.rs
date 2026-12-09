@@ -962,8 +962,7 @@ impl OptsMask {
 
     /// A copy of @mask, a word at a time.
     pub fn load(mask: &AtomicOptsMask) -> Self {
-        let words = mask.load();
-        Self { d: core::array::from_fn(|i| words.words()[i] as _) }
+        Self { d: mask.load().into_inner() }
     }
 }
 

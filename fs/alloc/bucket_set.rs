@@ -48,8 +48,8 @@ impl AllocRequest<'_, '_> {
 
         let dev = usize::from(ob.id().dev());
         let ec = !ob.ec.load(Relaxed).is_null();
-        self.devs_may_alloc.clear(dev);
-        self.devs_chosen.set(dev);
+        self.devs_may_alloc.set(dev, false);
+        self.devs_chosen.set(dev, true);
         self.nr_effective += durability;
         self.ptrs.push(ob.into_idx());
 
@@ -61,7 +61,7 @@ impl AllocRequest<'_, '_> {
     /// - will do for it: on a device it may use, of its data type, erasure
     /// coded as it is.
     fn want_bucket(&self, ob: &OpenBucketRef) -> bool {
-        self.devs_may_alloc.test(ob.id().dev().into()) &&
+        self.devs_may_alloc[usize::from(ob.id().dev())] &&
             ob.data_type.get() == self.data_type.0 as u8 &&
             self.bits.ec() == !ob.ec.load(Relaxed).is_null()
     }
@@ -248,7 +248,7 @@ impl TransAttempt<'_, '_> {
     {
         let fs = self.fs();
 
-        let mine = wp.ptrs.iter().map(|i| i.get(fs)).position(|ob| req.devs_may_alloc.test(ob.id().dev().into()));
+        let mine = wp.ptrs.iter().map(|i| i.get(fs)).position(|ob| req.devs_may_alloc[usize::from(ob.id().dev())]);
         if let Some(i) = mine {
             req.add_new_bucket(wp.ptrs.remove(i).into_ob(fs));
             return Ok(());
@@ -260,7 +260,7 @@ impl TransAttempt<'_, '_> {
             let found = {
                 let mut g = a.freelist_lock.lock();
                 let i = a.partial(&g).position(|ob| ob.data_type.get() == req.data_type.0 as u8 &&
-                                                    req.devs_may_alloc.test(ob.id().dev().into()));
+                                                    req.devs_may_alloc[usize::from(ob.id().dev())]);
                 if let Some(i) = i {
                     fs.partial_bucket_alloc(&mut g, req, i, &mut restricted);
                 }

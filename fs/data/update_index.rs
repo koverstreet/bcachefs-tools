@@ -532,7 +532,7 @@ pub(crate) fn ec_alloc_failed(u: &DataUpdate, err: BchError) -> BchError {
 pub(crate) fn no_device_to_read_from(u: &DataUpdate) {
     let fs = u.fs();
     let devs = offline_devs(fs, BkeySC::from(u.index.k.as_ref()));
-    if !devs.is_empty() {
+    if !devs.not_any() {
         let _ = fs.park_for_devs(&devs, || park_update(u, ParkReason::DevsOffline(devs)));
     }
 }

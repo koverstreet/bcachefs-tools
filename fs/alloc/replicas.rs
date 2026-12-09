@@ -319,7 +319,7 @@ pub(crate) fn can_read_with_devs(e: &Entry, devs: &DevsMask, flags: ForceIf, err
 
     let invalid = e.devs.iter().filter(|&&d| u32::from(d) == MEMBER_INVALID).count();
     let online = e.devs.iter()
-        .filter(|&&d| u32::from(d) != MEMBER_INVALID && devs.test(d.into()))
+        .filter(|&&d| u32::from(d) != MEMBER_INVALID && devs[usize::from(d)])
         .count();
 
     if invalid == e.devs.len() {
@@ -360,13 +360,13 @@ pub(crate) fn can_write_with_devs(fs: &Fs, devs: &DevsMask, check: WriteCheck,
     let mut online = have;
 
     let rcu = read_lock();
-    for ca in fs.devs_rcu_in(fs.allocator.rw_devs[D::free].iter(), &rcu) {
+    for ca in fs.devs_rcu_in(fs.allocator.rw_devs[D::free].iter_ones(), &rcu) {
         let durability = u32::from(ca.mi.get().durability);
         if durability == 0 {
             continue;
         }
 
-        let is_online = devs.test(ca.dev_idx.into());
+        let is_online = devs[usize::from(ca.dev_idx)];
         for (t, h) in have.iter_mut() {
             if ca.mi.get().data_allowed.contains(t.into()) {
                 *h += durability;

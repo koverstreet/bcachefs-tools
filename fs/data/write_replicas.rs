@@ -202,7 +202,7 @@ impl<'a> InFlight<'a> {
             if let Some((bucket, unflushed)) = r.nocow {
                 fs.nocow_locks.unlock_bucket(pos(r.dev.into(), bucket), NocowKind::Update);
                 if unflushed {
-                    errs.unflushed.set(r.dev.into());
+                    errs.unflushed.set(r.dev.into(), true);
                 }
             }
         }

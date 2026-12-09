@@ -610,7 +610,7 @@ pub(crate) fn dev_to_text_short(out: &mut Printbuf, sb: &Sb, dev: u32) {
 
 /// Each of @devs that's a device of @fs's, short.
 pub(crate) fn devs_mask_to_text(out: &mut Printbuf, fs: &Fs, sb: &Sb, devs: &DevsMask) {
-    for dev in devs.iter() {
+    for dev in devs.iter_ones() {
         if fs.dev_rcu(dev as u32, &read_lock()).is_some() {
             dev_to_text_short(out, sb, dev as u32);
         }
@@ -668,7 +668,7 @@ impl Fs {
     /// doesn't trip them.
     pub fn dev_latency_max(&self, devs: &DevsMask, rw: i32) -> usize {
         let rcu = read_lock();
-        let ns = self.devs_rcu_in(devs.iter(), &rcu)
+        let ns = self.devs_rcu_in(devs.iter_ones(), &rcu)
             .map(|ca| ca.io_latency.get(rw as usize).stats().stats.lock.lock().max_duration)
             .max()
             .unwrap_or(0);
@@ -993,7 +993,7 @@ impl Fs {
 
     /// The online devices: for_each_online_member_rcu().
     pub fn online_devs_rcu<'g>(&'g self, rcu: &'g ReadGuard) -> impl Iterator<Item = &'g Dev> {
-        self.devs_rcu_in(self.devs_online.iter(), rcu)
+        self.devs_rcu_in(self.devs_online.iter_ones(), rcu)
     }
 
     /// The devices the allocator writes to: for_each_rw_member_rcu().
@@ -1003,7 +1003,7 @@ impl Fs {
 
     /// The devices the allocator writes @data_type to.
     pub fn rw_devs_for_rcu<'g>(&'g self, data_type: DataType, rcu: &'g ReadGuard) -> impl Iterator<Item = &'g Dev> {
-        self.devs_rcu_in(self.allocator.rw_devs[data_type].iter(), rcu)
+        self.devs_rcu_in(self.allocator.rw_devs[data_type].iter_ones(), rcu)
     }
 
     /// dev_missing_atomic(), and the error for it.
@@ -1296,13 +1296,13 @@ where
 
     fn check(&self, ca: &Dev) {
         assert!(core::ptr::eq(ca.fs(), self.fs), "a split of another filesystem's device {}", ca.dev_idx);
-        assert!(!self.taken.test(ca.dev_idx.into()), "device {} taken from a split twice", ca.dev_idx);
+        assert!(!self.taken[usize::from(ca.dev_idx)], "device {} taken from a split twice", ca.dev_idx);
     }
 
     /// @ca's, for as long as the split lives.
     pub(crate) fn take(&mut self, ca: &'g Dev) -> &'g mut <F::To as AsLockedBy>::G {
         self.check(ca);
-        self.taken.set(ca.dev_idx.into());
+        self.taken.set(ca.dev_idx.into(), true);
         unsafe { AsLockedBy::locked_by(F::get(ca)).protected_mut() }
     }
 

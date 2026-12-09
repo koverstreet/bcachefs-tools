@@ -368,10 +368,10 @@ impl<'f, 'w> Copygc<'f, 'w> {
 
                 /* Over allowance, whether or not we have room to queue it: */
                 if v <= 0 {
-                    wants_space.set(dev);
+                    wants_space.set(dev, true);
                 }
                 if dev_low_on_space {
-                    low_on_space.set(dev);
+                    low_on_space.set(dev, true);
                 }
 
                 /* No allocating under rcu - skip if a device raced in: */

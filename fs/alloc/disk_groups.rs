@@ -271,7 +271,7 @@ impl Fs {
         let mut devs = self.allocator.rw_devs[data_type].load();
         let rcu = read_lock();
         if let Some(t) = self.target_to_mask(target, &rcu) {
-            devs.and(&t);
+            devs &= t;
         }
         devs
     }
@@ -285,10 +285,10 @@ impl Fs {
         let rcu = read_lock();
         let domain = |dev| self.dev_failure_domain(dev, &rcu);
 
-        devs.iter()
+        devs.iter_ones()
             .filter(|&i| match domain(i) {
                 0 => true,
-                d => !devs.iter().take_while(|&j| j < i).any(|j| domain(j) == d),
+                d => !devs.iter_ones().take_while(|&j| j < i).any(|j| domain(j) == d),
             })
             .count() as u32
     }
@@ -304,7 +304,7 @@ impl Fs {
             let rw = self.allocator.rw_devs[DataType::user].load();
             let devs = self.target_to_mask(Target::decode(target.into()), &rcu).unwrap_or(&rw);
 
-            let (nr, total) = self.devs_rcu_in(devs.iter(), &rcu)
+            let (nr, total) = self.devs_rcu_in(devs.iter_ones(), &rcu)
                 .fold((0u64, 0u64), |(nr, total), ca| (nr + 1, total + u64::from(ca.congested_read(now))));
             // no devices: not congested
             nr != 0 && crate::os::kernel::random_u64_below(nr * u64::from(CONGESTED_MAX)) < total
@@ -366,7 +366,7 @@ pub(crate) struct ChosenDomains(ArrayVec<u16, { 2 * BKEY_PTRS_MAX as usize }>);
 impl ChosenDomains {
     /// Those of the devices @chosen has.
     pub(crate) fn new(fs: &Fs, chosen: &DevsMask, rcu: &ReadGuard) -> Self {
-        ChosenDomains(chosen.iter().map(|i| fs.dev_failure_domain(i, rcu)).filter(|&d| d != 0).collect())
+        ChosenDomains(chosen.iter_ones().map(|i| fs.dev_failure_domain(i, rcu)).filter(|&d| d != 0).collect())
     }
 
     /// Spreading key for candidate device @dev: the number of copies already
@@ -450,7 +450,7 @@ fn groups_to_cpu(dst: &mut [DiskGroup], src: &[DiskGroupEntry], sb: &Sb) {
         let mut g = m.group() as usize;
         for _ in 0..dst.len() {
             let Some(d) = g.checked_sub(1).and_then(|g| dst.get_mut(g)) else { break };
-            d.devs.set(i as usize);
+            d.devs.set(i as usize, true);
             g = d.parent as usize;
         }
     }
@@ -491,7 +491,7 @@ impl Fs {
                 disk_path_to_text_in(out, groups, i as u32);
 
                 write!(out, " devs");
-                for ca in self.devs_rcu_in(e.devs.iter(), &rcu) {
+                for ca in self.devs_rcu_in(e.devs.iter_ones(), &rcu) {
                     write!(out, " {ca}");
                 }
             } else {
@@ -805,7 +805,7 @@ mod tests {
         add_members(&mut sb, &[(true, 1)]);
         let mut dst = [DiskGroup::default(); 2];
         groups_to_cpu(&mut dst, &groups, sb.sb());
-        assert!(dst.iter().all(|d| d.devs.test(0)));
+        assert!(dst.iter().all(|d| d.devs[0]));
     }
 
     #[test]
@@ -817,7 +817,7 @@ mod tests {
         let mut dst = [DiskGroup::default(); 3];
         groups_to_cpu(&mut dst, &groups, sb.sb());
 
-        let devs = |g: usize| dst[g].devs.iter().collect::<Vec<_>>();
+        let devs = |g: usize| dst[g].devs.iter_ones().collect::<Vec<_>>();
         assert_eq!((devs(0), devs(1), devs(2)), (vec![0], vec![0], vec![1]));
         assert_eq!((dst[1].parent, dst[1].label), (1, label("fast")));
     }

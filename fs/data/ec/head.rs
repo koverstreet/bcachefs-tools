@@ -121,7 +121,7 @@ fn disk_label_target(disk_label: u32) -> Target {
 impl Fs {
     /// The most common bucket size among @devs; on a tie, the smaller.
     fn ec_pick_blocksize(&self, devs: &DevsMask, rcu: &ReadGuard) -> u32 {
-        let sizes = || self.devs_rcu_in(devs.iter(), rcu).map(|ca| u32::from(ca.mi.get().bucket_size));
+        let sizes = || self.devs_rcu_in(devs.iter_ones(), rcu).map(|ca| u32::from(ca.mi.get().bucket_size));
 
         sizes()
             .map(|size| (sizes().filter(|&s| s == size).count(), size))
@@ -137,15 +137,15 @@ impl Fs {
         let rcu = read_lock();
 
         let all = devs;
-        for ca in self.devs_rcu_in(all.iter(), &rcu).filter(|ca| ca.mi.get().durability == 0) {
-            devs.clear(ca.dev_idx.into());
+        for ca in self.devs_rcu_in(all.iter_ones(), &rcu).filter(|ca| ca.mi.get().durability == 0) {
+            devs.set(ca.dev_idx.into(), false);
         }
 
         let blocksize = if blocksize != 0 { blocksize } else { self.ec_pick_blocksize(&devs, &rcu) };
 
         let all = devs;
-        for ca in self.devs_rcu_in(all.iter(), &rcu).filter(|ca| u32::from(ca.mi.get().bucket_size) != blocksize) {
-            devs.clear(ca.dev_idx.into());
+        for ca in self.devs_rcu_in(all.iter_ones(), &rcu).filter(|ca| u32::from(ca.mi.get().bucket_size) != blocksize) {
+            devs.set(ca.dev_idx.into(), false);
         }
         (devs, blocksize)
     }
@@ -155,7 +155,7 @@ impl Fs {
     /// two blocks in one.
     pub fn ec_devs_sufficient(&self, devs: &DevsMask, disk_label: u32, redundancy: u32,
                               out: Option<&mut Printbuf>) -> bool {
-        let nr_devs = devs.weight();
+        let nr_devs = devs.count_ones() as u32;
         let nr_domains = self.target_nr_domains(devs);
         let need = redundancy + 2;
 
@@ -207,7 +207,7 @@ impl Fs {
             0 => None,
             l => self.target_to_mask(disk_label_target(l), &rcu),
         };
-        let in_label = |ca: &&Dev| label.is_none_or(|t| t.test(ca.dev_idx.into()));
+        let in_label = |ca: &&Dev| label.is_none_or(|t| t[usize::from(ca.dev_idx)]);
 
         for ca in self.devs_rcu_in(0..self.nr_devices() as usize, &rcu).filter(in_label) {
             let mi = ca.mi.get();
@@ -217,14 +217,14 @@ impl Fs {
                mi.data_allowed.contains(DataType::user.into()) &&
                u32::from(mi.bucket_size) == blocksize
             {
-                devs.set(ca.dev_idx.into());
+                devs.set(ca.dev_idx.into(), true);
             }
         }
         devs
     }
 
     pub fn ec_rw_member_devs_nr(&self, disk_label: u8, sectors: u16) -> u32 {
-        self.disk_label_ec_rw_member_devs(disk_label.into(), sectors.into()).weight()
+        self.disk_label_ec_rw_member_devs(disk_label.into(), sectors.into()).count_ones() as u32
     }
 }
 
@@ -251,16 +251,15 @@ fn stripe_head_detach(fs: &Fs, g: &mut HeadGuard<'_>, err: Option<BchError>) {
 /// A stripe not yet allocated that devices have left is cancelled.
 fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, change_count: usize) {
     let (mask, blocksize) = fs.disk_label_ec_devs(h.key.disk_label, 0);
-    let mut leaving = mask;
-    leaving.not_and(&g.devs.mask);
+    let leaving = g.devs.mask & !mask;
 
     g.devs.change_count = change_count;
-    g.devs.nr_active    = mask.weight();
+    g.devs.nr_active    = mask.count_ones() as u32;
     g.devs.insufficient = !fs.ec_devs_sufficient(&mask, h.key.disk_label, h.key.redundancy, None);
     g.devs.blocksize    = blocksize;
     g.devs.mask         = mask;
 
-    if head_stripe(g).is_some_and(|s| !s.lock().allocated) && !leaving.is_empty() {
+    if head_stripe(g).is_some_and(|s| !s.lock().allocated) && !leaving.not_any() {
         stripe_head_detach(fs, g, Some(fs.err(Errcode::EINTR_stripe_head_devs_changed)));
     }
 }

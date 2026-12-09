@@ -15,3 +15,5 @@ unexpected_cfgs = "deny"
 [dependencies]
 pin-init = { workspace = true }
 zerocopy = "0.8"
+# A bit-array of words is Plain, as our bitmaps are bitvec's.
+bitvec = { workspace = true }

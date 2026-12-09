@@ -74,9 +74,9 @@ impl DevStripeState {
         }
 
         let mut added = *devs;
-        added.andnot(&self.cached_devs);
-        if let Some(min) = devs.iter().filter(|&i| !added.test(i)).map(|i| self.next_alloc[i]).min() {
-            for i in added.iter() {
+        added &= !self.cached_devs;
+        if let Some(min) = devs.iter_ones().filter(|&i| !added[i]).map(|i| self.next_alloc[i]).min() {
+            for i in added.iter_ones() {
                 self.next_alloc[i] = self.next_alloc[i].max(min);
             }
         }
@@ -117,10 +117,10 @@ impl DevStripeState {
         self.sync(devs);
 
         ret.clear();
-        ret.extend(devs.iter().map(|i| i as u8));
+        ret.extend(devs.iter_ones().map(|i| i as u8));
         insertion_sort_by_key(ret, |&d| {
             let d = usize::from(d);
-            (domain_key(d), required.is_some_and(|r| !r.test(d)), self.next_alloc[d], d)
+            (domain_key(d), required.is_some_and(|r| !r[d]), self.next_alloc[d], d)
         });
     }
 }
@@ -140,7 +140,7 @@ impl AllocRequest<'_, '_> {
         if required.test(dev as usize) {
             return true;
         }
-        let nr_required = required.iter().filter(|&i| self.devs_may_alloc.test(i)).count() as u32;
+        let nr_required = required.iter_ones().filter(|&i| self.devs_may_alloc[i]).count() as u32;
         u32::from(self.nr_replicas).wrapping_sub(self.nr_effective) > nr_required
     }
 }
@@ -154,8 +154,8 @@ impl Fs {
         let chosen = ChosenDomains::new(self, &req.devs_chosen, rcu);
         if req.bits.failure_domains_required() {
             let may = req.devs_may_alloc;
-            for i in may.iter().filter(|&i| chosen.key(self, i, rcu) != 0) {
-                req.devs_may_alloc.clear(i);
+            for i in may.iter_ones().filter(|&i| chosen.key(self, i, rcu) != 0) {
+                req.devs_may_alloc.set(i, false);
             }
         }
         chosen
@@ -190,7 +190,7 @@ impl Fs {
 
         let required = &p.placement_required[n as usize - 1];
         let may = &req.devs_may_alloc;
-        (required.get().intersects(may) && may.weight() > n.wrapping_sub(req.nr_effective)).then_some(required)
+        ((required.get() & *may).any() && may.count_ones() as u32 > n.wrapping_sub(req.nr_effective)).then_some(required)
     }
 
     /// An allocation of @req's made on @dev while placement was restricted,
@@ -204,7 +204,7 @@ impl Fs {
                    if required.test(dev as usize) { "required" } else { "not required" });
 
             let rcu = read_lock();
-            for i in required.iter() {
+            for i in required.iter_ones() {
                 match self.dev_rcu(i as u32, &rcu) {
                     Some(ca) => write!(out, " {i} ({})", ca.name()),
                     None     => write!(out, " {i} ((missing))"),

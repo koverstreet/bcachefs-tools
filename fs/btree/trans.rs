@@ -522,7 +522,7 @@ impl<'f> BtreeTrans<'f> {
 
     /// How many paths are allocated - path 0, the sentinel, with them.
     pub(crate) fn nr_paths_allocated(&self) -> usize {
-        self.paths_allocated().0.weight() as usize
+        self.paths_allocated().0.count_ones()
     }
 
     /// TransAttempt::restart(), for what C calls in the middle of an attempt
@@ -1118,7 +1118,7 @@ impl BtreeTrans<'_> {
 
         c.event_inc_trace(events::transaction_begin, |out| {
             let (allocated, nr) = self.paths_allocated();
-            prt!(out, "{}\nnr_paths {}/{}\n", self.fn_name(), allocated.weight(), nr);
+            prt!(out, "{}\nnr_paths {}/{}\n", self.fn_name(), allocated.count_ones(), nr);
         });
 
         /*

@@ -1016,7 +1016,7 @@ impl ReplicaErrs {
     /// marked on @of's inode, for its fsync.
     pub(crate) fn mark_unflushed(&self, of: WriteFor<'_>) {
         if let WriteFor::Inode(devs_need_flush) = of {
-            for dev in self.unflushed.iter() {
+            for dev in self.unflushed.iter_ones() {
                 devs_need_flush.set(dev);
             }
         }

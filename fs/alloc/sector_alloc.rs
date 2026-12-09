@@ -46,10 +46,10 @@ impl AllocRequest<'_, '_> {
     fn devs_used(&self, fs: &Fs) -> DevsMask {
         let mut used = DevsMask::default();
         for &dev in self.devs_have.into_iter().flatten() {
-            used.set(dev.into());
+            used.set(dev.into(), true);
         }
         for ob in self.ptrs.iter().map(|i| i.get(fs)) {
-            used.set(ob.id().dev().into());
+            used.set(ob.id().dev().into(), true);
         }
         used
     }
@@ -96,13 +96,13 @@ impl<'f> TransAttempt<'_, 'f> {
             // durable ones alike
             if req.flags.contains(WriteFlags::cached) {
                 let cached = fs.target_rw_devs(DataType::cached, Target::decode(req.target));
-                req.devs_may_alloc.or(&cached);
+                req.devs_may_alloc |= cached;
             }
 
             // not the devices it has copies on, and away from their failure
             // domains
             let used = req.devs_used(fs);
-            req.devs_may_alloc.andnot(&used);
+            req.devs_may_alloc &= !used;
             req.devs_chosen = used;
             req.devs_required = fs.dev_alloc_required(req);
 
@@ -198,9 +198,9 @@ impl<'f> TransAttempt<'_, 'f> {
             // each copy, and may have been widened
             req.devs_may_alloc = fs.target_rw_devs(DataType::cached, Target::decode(orig_target));
             let used = req.devs_used(fs);
-            req.devs_may_alloc.andnot(&used);
+            req.devs_may_alloc &= !used;
 
-            if req.devs_may_alloc.weight() != 0 {
+            if req.devs_may_alloc.count_ones() != 0 {
                 self.bucket_alloc_cached(req, wp)?;
             }
         }

@@ -344,7 +344,7 @@ pub fn park(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, level: u32, k: BkeyS
         }
         ParkReason::DevsOffline(devs) => {
             write!(out, "no device to read from, till one of");
-            for d in devs.iter() {
+            for d in devs.iter_ones() {
                 write!(out, " {d}");
             }
             write!(out, " is online\n{}", k.to_text(fs));
@@ -362,7 +362,7 @@ pub fn offline_devs(fs: &Fs, k: BkeySC<'_>) -> DevsMask {
     if let Some(kp) = k.arm::<Ptrs>() {
         for d in kp.ptrs(fs).map(|p| u32::from(p.dev())) {
             if d != MEMBER_INVALID && !fs.devs_online.test(d as usize) {
-                devs.set(d as usize);
+                devs.set(d as usize, true);
             }
         }
     }
@@ -381,7 +381,7 @@ impl Fs {
         -> Result<(), BchError>
     {
         self.unpark_mark(devs);
-        if park()? && devs.iter().any(|d| self.devs_online.test(d)) {
+        if park()? && devs.iter_ones().any(|d| self.devs_online.test(d)) {
             self.request_scan(ReconcileScan::Pending, true)?;
         }
         Ok(())
@@ -390,7 +390,7 @@ impl Fs {
     fn unpark_mark(&self, devs: &DevsMask) {
         let mut sb = self.sb_lock();
         let mut marked = false;
-        for d in devs.iter() {
+        for d in devs.iter_ones() {
             if let Some(m) = sb.member_mut(d as u32).filter(|m| !m.unpark_on_online()) {
                 m.set_unpark_on_online(true);
                 marked = true;

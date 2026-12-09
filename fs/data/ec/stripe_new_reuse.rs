@@ -99,10 +99,10 @@ fn may_reuse_stripe(s: &Internal, old: &Stripe<Validated>, b: StripeBlocks) -> b
 
     let mut devs = s.devs;
     for i in (b.live & !b.bad).iter_ones() {
-        devs.clear(old.block_ptrs()[i].dev().into());
+        devs.set(old.block_ptrs()[i].dev().into(), false);
     }
 
-    (b.live.count_ones() as u32) < new.nr_data() && devs.weight() > new.nr_redundant.into()
+    (b.live.count_ones() as u32) < new.nr_data() && devs.count_ones() > new.nr_redundant.into()
 }
 
 /// Stripe @idx opened as @s's Reuse, if @s may be packed into it. None if it's
@@ -207,6 +207,6 @@ pub(crate) fn try_stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Re
 /// gating on it would start packing only once copygc already has work.
 pub(crate) fn should_reuse_stripe(fs: &Fs, s: &Internal) -> bool {
     let mut avail = s.devs;
-    avail.andnot(&fs.copygc.low_on_space.load());
-    avail.weight() < s.new_stripe.stripe().v().nr_blocks.into()
+    avail &= !fs.copygc.low_on_space.load();
+    avail.count_ones() < s.new_stripe.stripe().v().nr_blocks.into()
 }

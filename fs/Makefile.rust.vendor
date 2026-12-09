@@ -276,7 +276,7 @@ bch-futex-externs := --extern core=$(VRD)/libcore.rmeta --extern kernel=$(VRD)/l
 $(obj)/bcachefs_futex.o: private rs-flags += -Awarnings
 $(obj)/bcachefs_futex.o: $(VRD)/kernel.o
 bch-vstructs-externs := --extern core=$(VRD)/libcore.rmeta --extern pin_init=$(VRD)/libpin_init.rmeta \
-	--extern zerocopy=$(VRD)/libzerocopy.rmeta
+	--extern zerocopy=$(VRD)/libzerocopy.rmeta --extern bitvec=$(obj)/libbitvec.rmeta
 $(obj)/bcachefs_vstructs.o: private rs-flags += -Awarnings
 $(obj)/bcachefs_vstructs.o: $(VRD)/kernel.o $(VRD)/zerocopy.o
 bch-bitvec-externs := --extern pin_init=$(VRD)/libpin_init.rmeta --extern zerocopy=$(VRD)/libzerocopy.rmeta \
