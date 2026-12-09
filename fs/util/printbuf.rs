@@ -1029,6 +1029,13 @@ impl<T: ToText + ?Sized> ToText for &mut T {
     }
 }
 
+impl<T: bitvec::store::BitStore, O: bitvec::order::BitOrder> ToText for bitvec::slice::BitSlice<T, O> {
+    /// The set bits' numbers.
+    fn to_text(&self, out: &mut Printbuf) {
+        out.join(",", self.iter_ones(), |out, bit| crate::prt!(out, "{bit}"));
+    }
+}
+
 /// What's been written, as a message - C's, formatted before Rust gets it -
 /// indented as @out is, as if formatted there.
 impl ToText for Printbuf {

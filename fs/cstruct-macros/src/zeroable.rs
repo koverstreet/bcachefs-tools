@@ -90,8 +90,7 @@ pub(crate) fn atomics_as_integers(ty: &syn::Type) -> Option<syn::Type> {
     r.0.then_some(ty)
 }
 
-/// @ty's integer, if it's one of core's atomics, by any path - or
-/// data_structures/bitmap.rs's AtomicULong, an AtomicUsize.
+/// @ty's integer, if it's one of core's atomics, by any path.
 fn atomic_integer(ty: &syn::Type) -> Option<syn::Type> {
     let syn::Type::Path(p) = ty else { return None };
     match p.path.segments.last()?.ident.to_string().as_str() {
@@ -99,7 +98,6 @@ fn atomic_integer(ty: &syn::Type) -> Option<syn::Type> {
             Some([syn::GenericArgument::Type(t)]) => Some(syn::parse_quote!(*mut #t)),
             _ => None,
         },
-        "AtomicULong" => Some(syn::parse_quote!(usize)),
         a => {
             let int = a.strip_prefix("Atomic")?.to_lowercase();
             matches!(int.as_str(), "bool" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" |

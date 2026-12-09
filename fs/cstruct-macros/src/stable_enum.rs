@@ -491,8 +491,8 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
                     }
                     pub const fn into_bits(self) -> #repr { self as #repr }
                 }
-                impl crate::data_structures::bitmap::BitEnum for #name {
-                    type Words = crate::data_structures::bitmap::AtomicBitArray<{ crate::types::bits_to_longs(#nr as usize) }>;
+                impl crate::data_structures::enum_set::BitEnum for #name {
+                    type Words = ::bitvec::array::BitArray<[::core::sync::atomic::AtomicUsize; crate::types::bits_to_longs(#nr as usize)]>;
                     fn bit(self) -> usize { self as usize }
                     fn from_bit(bit: usize) -> Option<Self> {
                         #repr::try_from(bit).ok().and_then(Self::try_from_bits)

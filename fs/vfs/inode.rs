@@ -36,7 +36,7 @@
 #![allow(non_camel_case_types)]
 
 use crate::data_structures::sort::insertion_sort_by_key;
-use crate::data_structures::{array_vec::ArrayVec, bitmap::AtomicBitflags, fast_list::{Listed, Slot}};
+use crate::data_structures::{array_vec::ArrayVec, enum_set::AtomicBitflags, fast_list::{Listed, Slot}};
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
 

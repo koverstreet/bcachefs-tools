@@ -8,7 +8,6 @@
 //! mounts a newer filesystem.
 
 use crate::btree::bkey::ValidateFlags;
-use crate::data_structures::bitmap::LeBitmap;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, MetadataVersion, Sb, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
@@ -16,7 +15,7 @@ use crate::init::{dev::DiskSb, passes::{self, RecoveryPass}};
 use crate::sb::downgrade_format::{SbFieldDowngrade, SbFieldDowngradeEntry};
 use crate::sb::errors::{prt_error_ids, SbErrorId};
 use crate::sb::io::{SbFieldOps, SbResize};
-use crate::types::Le64;
+use crate::types::{le64_bits_mut, Le64};
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::vstructs::{ArmRef, Head, Unsized, Unvalidated, Validated};
 use crate::util::Printbuf;
@@ -248,7 +247,7 @@ fn set_upgrade(sb: &mut DiskSb, table: &[UpDown], old: MetadataVersion, new: Met
         let passes = passes::passes_to_stable(i.passes | fsck);
         ext.recovery_passes_required[0] |= passes;
         for e in i.errors {
-            LeBitmap::from_words_mut(&mut ext.errors_silent).set(e.0 as usize);
+            le64_bits_mut(&mut ext.errors_silent).set(e.0 as usize, true);
         }
     }
 }
@@ -306,7 +305,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
                 cpu.errors_silent.place().set(id, true);
             }
             if id < silent.len() * 64 {
-                LeBitmap::from_words_mut(&mut silent).set(id);
+                le64_bits_mut(&mut silent).set(id, true);
             }
         }
     }

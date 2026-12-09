@@ -57,7 +57,7 @@
 use core::convert::Infallible;
 use core::ops::Deref;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicUsize};
 use crate::alloc::buckets::DevUsage;
 use crate::alloc::discard::fast_discard_bucket_add;
 use crate::alloc::disk_groups::Target;
@@ -68,7 +68,6 @@ use crate::data::ec::stripe_new::{IoRef, StripeNew};
 use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::IoFailures;
 use crate::data::write::WriteFlags;
-use crate::data_structures::bitmap::AtomicULong;
 use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -292,7 +291,7 @@ pub struct FsAllocator {
     pub freelist_lock: Locked<SpinLockIrq, OpenBucketsFree, OpenBucketsFreeNr>,
     pub freelist_events: EventCount,
     /* jiffies at the last allocator stuck dump; claimed by cmpxchg */
-    pub last_stuck: AtomicULong,
+    pub last_stuck: AtomicUsize,
 
     pub open_buckets_events: EventCount,
     #[pin]

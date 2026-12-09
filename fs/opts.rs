@@ -103,7 +103,7 @@ pub const OPTS_MAX: u32 = 128;
 pub type OptsMask = bitvec::array::BitArray<[usize; bits_to_longs(OPTS_MAX as usize)]>;
 
 /// A OptsMask that changes while it's read: c->mount_opts.
-pub type AtomicOptsMask = crate::data_structures::bitmap::AtomicBitArray<{ bits_to_longs(OPTS_MAX as usize) }>;
+pub type AtomicOptsMask = bitvec::array::BitArray<[core::sync::atomic::AtomicUsize; bits_to_longs(OPTS_MAX as usize)]>;
 
 /*
  * The options, a field each: its #[opt] - its type, when it may be set, its

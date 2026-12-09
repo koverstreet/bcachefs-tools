@@ -4,6 +4,9 @@
 //! little-endian integers, and what C reads that Rust defines - CStatic, an
 //! ops table.
 
+use bitvec::{order::Lsb0, slice::BitSlice};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
+
 // ---- C's little-endian integers -------------------------------------------
 
 /// __le16, __le32, __le64 as C has them: little-endian, and aligned as the
@@ -97,6 +100,17 @@ macro_rules! le_int {
     )* };
 }
 le_int!(Le8: u8, Le16: u16, Le32: u32, Le64: u64);
+
+/// A bitmap on disk - a superblock section's - in little-endian u64 words:
+/// bit i is word i / 64's bit i % 64, which is byte i / 8's bit i % 8 on
+/// every machine, so it's Lsb0 over the words' bytes. C's *_bit_le64().
+pub fn le64_bits(w: &[Le64]) -> &BitSlice<u8, Lsb0> {
+    BitSlice::from_slice(plain_bytes(w))
+}
+
+pub fn le64_bits_mut(w: &mut [Le64]) -> &mut BitSlice<u8, Lsb0> {
+    BitSlice::from_slice_mut(plain_bytes_mut(w))
+}
 
 /// What an LeN field holds, stored as @I: its integer, or a type made from
 /// one.

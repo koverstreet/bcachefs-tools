@@ -4,7 +4,6 @@
 //! recovery passes it asks for, and the version upgrade or downgrade the
 //! options and the version say - with the passes each needs run.
 
-use crate::data_structures::bitmap::LeBitmap;
 use crate::format::{Btree, ErrorAction, MetadataVersion, VersionUpgradeOpt as Upgrade};
 use crate::fs::{Fs, FsFlag as Flag, SbLockGuard};
 use crate::init::passes::{passes_from_stable, passes_to_stable, prt_stable, RecoveryPass};
@@ -13,7 +12,7 @@ use crate::prt;
 use crate::sb::downgrade::{ext, sb_set_downgrade, sb_set_upgrade};
 use crate::sb::errors::SbErrorId;
 use crate::sb::io::{check_version_downgrade, sb_upgrade};
-use crate::types::Le64;
+use crate::types::{le64_bits_mut, Le64};
 use crate::util::{names, rcu::read_lock, Printbuf};
 
 /// Older than this, an upgrade isn't optional
@@ -152,9 +151,9 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
         let ext = ext(&mut sb);
         ext.recovery_passes_required[0] |= pass(RecoveryPass::check_extents_to_backpointers);
         ext.recovery_passes_required[0] |= pass(RecoveryPass::check_backpointers_to_extents);
-        let silent = LeBitmap::from_words_mut(&mut ext.errors_silent);
-        silent.set(SbErrorId::backpointer_to_missing_ptr.0 as usize);
-        silent.set(SbErrorId::ptr_to_missing_backpointer.0 as usize);
+        let silent = le64_bits_mut(&mut ext.errors_silent);
+        silent.set(SbErrorId::backpointer_to_missing_ptr.0 as usize, true);
+        silent.set(SbErrorId::ptr_to_missing_backpointer.0 as usize, true);
     }
 
     fs.flags.set(Flag::sb_dirty, true);

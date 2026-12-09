@@ -5,12 +5,11 @@
 //! it grew, what's been learned of the btrees over the filesystem's life.
 
 use core::mem::offset_of;
-use crate::data_structures::bitmap::LeBitmap;
 use crate::format::{Btree, Sb, SbFieldExt, SbFieldExtWhole};
 use crate::fs::Fs;
 use crate::init::passes;
 use crate::sb::{errors::{prt_error_ids, SbErrorId}, io::SbFieldOps};
-use crate::types::Le64;
+use crate::types::{le64_bits, Le64};
 use crate::util::{names::prt_set, vstructs::{InPlace, Unvalidated, Validated}, Printbuf};
 
 type Section = SbFieldExt<Validated>;
@@ -37,7 +36,7 @@ impl SbFieldOps for Section {
         out.newline();
 
         write!(out, "Errors to silently fix:\t");
-        let silent = LeBitmap::from_words(&e.errors_silent).iter();
+        let silent = le64_bits(&e.errors_silent).iter_ones();
         prt_error_ids(out, silent.take_while(|&id| id < SbErrorId::NR as usize)
                                  .map(|id| SbErrorId(id as u32)));
         out.newline();

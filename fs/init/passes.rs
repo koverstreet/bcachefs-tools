@@ -20,7 +20,7 @@
 pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPassStable};
 
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::data_structures::{bitmap::LeBitmap, enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
+use crate::data_structures::{enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Sb, SbFeature, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
@@ -34,7 +34,7 @@ use crate::os::workqueue::{Queue, ReffedWork};
 use crate::posix::{inode, inode_format::BCACHEFS_ROOT_INO};
 use crate::sb::io::{SbFieldOps, SbResize, SbWrite};
 use crate::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::{self, SubvolInum}};
-use crate::types::{Le32, Le64};
+use crate::types::{le64_bits_mut, Le32, Le64};
 use crate::util::place::Contained;
 use crate::util::vstructs::{Head, Unvalidated, Validated};
 use crate::util::{alloc::Vec, names, DateTime, Nsecs, Printbuf};
@@ -397,7 +397,7 @@ pub fn set_no_ratelimit(fs: &Fs, pass: Pass) {
 fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
     let mut sb = fs.sb_lock();
     let ext = sb.field_mut::<SbFieldExt<Validated>>().expect("an ext section");
-    LeBitmap::from_words_mut(&mut ext.recovery_passes_required).clear(pass.stable().0 as usize);
+    le64_bits_mut(&mut ext.recovery_passes_required).set(pass.stable().0 as usize, false);
     // the runner takes each pass off current_passes before running it: none
     // left, this was the last
     if fs.recovery.runner.current_passes.get() == 0 {
@@ -625,8 +625,8 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
     } else {
         let w = w.expect("not ephemeral: an sb_write");
         let ext = w.field_mut::<SbFieldExt<Validated>>().expect("an ext section");
-        let required = LeBitmap::from_words_mut(&mut ext.recovery_passes_required);
-        let new = !required.test_and_set(pass.stable().0 as usize);
+        let required = le64_bits_mut(&mut ext.recovery_passes_required);
+        let new = !required.replace(pass.stable().0 as usize, true);
         w.record(new);
     }
 

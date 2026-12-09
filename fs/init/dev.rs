@@ -210,7 +210,7 @@
 use core::ffi::CStr;
 use core::pin::Pin;
 use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize};
 use crate::alloc::accounting::{self, dev_usage_init};
 use crate::alloc::background::dev_remove_alloc;
 use crate::alloc::buckets::{Bucket, BucketGensArray, DevUsageFull};
@@ -229,7 +229,8 @@ use crate::data::migrate::{dev_data_drop, dev_data_drop_by_backpointers, dev_rem
     DevDrop};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray};
-use crate::data_structures::bitmap::{AtomicBitArray, AtomicBitflags, AtomicULong};
+use crate::data_structures::enum_set::AtomicBitflags;
+use bitvec::array::BitArray;
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::genradix::SharedGenRadix;
 use crate::debug::sysfs::{DEV_GROUPS, DevDir};
@@ -349,7 +350,7 @@ pub struct Dev {
     pub errors: EnumArray<MemberErrorType, AtomicI64>,
     /// Written racing C's plain reads and stores, as C's are: atomic here,
     /// so Rust's are through a shared bch_dev.
-    pub write_errors_start: AtomicULong,
+    pub write_errors_start: AtomicUsize,
     pub flags: AtomicBitflags<DevFlag>,
 
     pub uuid: __uuid_t,
@@ -600,7 +601,7 @@ pub type DevsMask = bitvec::BitArr!(for MEMBERS_MAX as usize);
 
 /// One changed under readers - c->devs_online, the allocator's rw_devs[] -
 /// declared as such where it's a field.
-pub type AtomicDevsMask = AtomicBitArray<{ bits_to_longs(MEMBERS_MAX as usize) }>;
+pub type AtomicDevsMask = BitArray<[AtomicUsize; bits_to_longs(MEMBERS_MAX as usize)]>;
 
 /// Devices, by index: a key's, a journal entry's.
 pub type DevsList = ArrayVec<u8, { BKEY_PTRS_MAX as usize }, u8>;

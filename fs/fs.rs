@@ -63,10 +63,11 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 pub use crate::sb::members::DevRef;
-use core::sync::atomic::{AtomicI64, AtomicU16, AtomicU32};
+use core::sync::atomic::{AtomicI64, AtomicU16, AtomicU32, AtomicUsize};
+use bitvec::array::BitArray;
 use cstruct_macros::{stable_enum, Init, Late, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
-use crate::data_structures::bitmap::AtomicBitflags;
+use crate::data_structures::enum_set::AtomicBitflags;
 use crate::init::rw::read_only_work;
 use crate::new_lock;
 use crate::os::bio::BioSet;
@@ -297,8 +298,8 @@ pub struct Fs {
     #[pin]
     #[init(crate::new_lock!(Default::default(), ::pin_init::zeroed(), "Fs::sb"))]
     pub sb: Placed<MutexNoio<FsSb, SbCpu>, crate::at!(Fs.sb)>,
-    pub incompat_versions_requested: crate::data_structures::bitmap::AtomicBitArray<{
-        bits_to_longs(MetadataVersion::CURRENT.minor() as usize + 1) }>,
+    pub incompat_versions_requested: BitArray<[AtomicUsize;
+        bits_to_longs(MetadataVersion::CURRENT.minor() as usize + 1)]>,
     #[init(SetOnce::new())]
     pub cf_encoding: SetOnce<UnicodeMap>,
 

@@ -394,7 +394,7 @@ fn int_type(ty: &syn::Type) -> Option<IntType> {
         [.., "AtomicU16"]                       => int(Some(2), "Native", false),
         [.., "AtomicU32"]                       => int(Some(4), "Native", false),
         [.., "AtomicU64"]                       => int(Some(8), "Native", false),
-        [.., "AtomicUsize" | "AtomicULong"]     => int(None,    "Native", false),
+        [.., "AtomicUsize"]                     => int(None,    "Native", false),
         [.., "Le8"]                             => int(Some(1), "Little", false),
         [.., "Le16"] | ["le", "U16"]            => int(Some(2), "Little", false),
         [.., "Le32"] | ["le", "U32"]            => int(Some(4), "Little", false),

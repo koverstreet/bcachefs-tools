@@ -21,8 +21,8 @@ use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
 use bcachefs_kernel::opts::{Opts, OptFlags, OptId};
 use bcachefs_kernel::fs::Fs;
-use bcachefs_kernel::data_structures::bitmap::AtomicULong;
 use bitvec::slice::BitSlice;
+use std::sync::atomic::AtomicUsize;
 use bcachefs_kernel::util::vstructs::Head;
 use bcachefs_kernel::util::ioctl::{_IOW, Ioctl, dir};
 use clap::Parser;
@@ -150,7 +150,7 @@ fn bucket_to_sector(bucket_size: u32, bucket: u64) -> u64 {
 fn mark_nouse_range(ca: &Dev, sector_from: u64, sector_to: u64) {
     let bucket_size = ca.mi.get().bucket_size as u32;
     ca.buckets_nouse.with(|w| {
-        let nouse = BitSlice::<AtomicULong>::from_slice(w);
+        let nouse = BitSlice::<AtomicUsize>::from_slice(w);
         let mut b = sector_to_bucket(bucket_size, sector_from);
         loop {
             nouse.set_aliased(b as usize, true);

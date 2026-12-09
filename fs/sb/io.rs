@@ -145,7 +145,7 @@ use crate::btree::bkey::ValidateFlags;
 use crate::c;
 use crate::data::checksum::{csum_err_msg, csum_vstruct};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
-use crate::data_structures::{array_vec::ArrayVec, bitmap::LeBitmap, dst_room::DstRoomIn};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
 use bitvec::array::BitArray;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -169,7 +169,7 @@ use crate::sb::errors::SbErrorId;
 use crate::sb::errors_format::SbFieldErrorsV2;
 use crate::sb::members::{self, DevReadRefKind, SbMembersMut};
 use crate::sb::members_format::{MEMBERS_MAX, MemberErrorType, SbFieldMembersV2};
-use crate::types::{bits_to_longs, Le32, Le64};
+use crate::types::{bits_to_longs, le64_bits, le64_bits_mut, Le32, Le64};
 use crate::util::alloc::{arc_new, AllocError, Arc, Flags, Vec};
 use crate::util::errno::Errno;
 use crate::util::gather::{Gather, Scope};
@@ -1614,7 +1614,7 @@ impl<'a> SbWrite<'a> {
     pub fn set_err_silent(&mut self, err: SbErrorId) -> bool {
         let ext = self.field_mut::<SbFieldExt<Validated>>()
             .expect("an ext section: a mounted filesystem's superblock has one");
-        let was = LeBitmap::from_words_mut(&mut ext.errors_silent).test_and_set(err.0 as usize);
+        let was = le64_bits_mut(&mut ext.errors_silent).replace(err.0 as usize, true);
         self.record(!was)
     }
 
@@ -2748,7 +2748,7 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
                 passes_from_stable(e.recovery_passes_required[0].get()));
 
             const _: () = assert!(SbErrorId::NR as usize <= 8 * 64, "errors_silent is [Le64; 8]");
-            let silent = LeBitmap::from_words(&e.errors_silent);
+            let silent = le64_bits(&e.errors_silent);
             cpu.errors_silent.set((0..SbErrorId::NR as usize).filter(|&id| silent.test(id)).collect());
 
             cpu.btrees_lost_data.set(e.btrees_lost_data().get());

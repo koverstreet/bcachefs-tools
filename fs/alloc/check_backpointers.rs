@@ -22,7 +22,7 @@
 //! again - see backpointers.rs.
 
 use core::ops::{ControlFlow, RangeInclusive};
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_del, backpointers_match, backpointers_maybe_flush,
     bucket_backpointer_mod, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter};
@@ -43,7 +43,6 @@ use crate::data::extents_format::{BtreePtrV2, Extent};
 use crate::data::ptrs::{crc_is_compressed, extents_match, BkeyVPtrs, Ptrs};
 use crate::data::reflink::make_extent_indirect;
 use crate::data::reflink_format::ReflinkP;
-use crate::data_structures::bitmap::AtomicULong;
 use bitvec::slice::BitSlice;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Backpointer, BkeyType, Bpos, Btree, DataType, ErrorKeyReason, MetadataVersion};
@@ -62,7 +61,7 @@ use cstruct_macros::{Init, MaybeZeroable, Publish};
 use pin_init::pin_data;
 
 /// A BucketBitmap's words: replaced by a copy when the device grows.
-pub type BucketBitmapWords = RcuArray<AtomicULong>;
+pub type BucketBitmapWords = RcuArray<AtomicUsize>;
 
 /// A BucketBitmap's bits: read without its lock - by copygc, while a
 /// check sets and frees them - so they're atomic words under RCU.
@@ -1017,12 +1016,12 @@ impl BucketBitmap {
     }
 
     /// Empty if it isn't allocated.
-    pub fn bits<'a>(&'a self, rcu: &'a ReadGuard) -> &'a BitSlice<AtomicULong> {
+    pub fn bits<'a>(&'a self, rcu: &'a ReadGuard) -> &'a BitSlice<AtomicUsize> {
         BitSlice::from_slice(self.bits.buckets.read(rcu))
     }
 
     pub fn test(&self, b: u64) -> bool {
-        self.bits.buckets.with(|w| BitSlice::<AtomicULong>::from_slice(w).test(b as usize))
+        self.bits.buckets.with(|w| BitSlice::<AtomicUsize>::from_slice(w).test(b as usize))
     }
 
     /// The first allocates the bitmap.
@@ -1035,7 +1034,7 @@ impl BucketBitmap {
                 .or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
         }
 
-        if !w.buckets.with(|words| BitSlice::<AtomicULong>::from_slice(words)
+        if !w.buckets.with(|words| BitSlice::<AtomicUsize>::from_slice(words)
                                        .replace_aliased(b as usize, true, Ordering::SeqCst)) {
             *w.nr.place() += 1;
         }

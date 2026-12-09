@@ -124,7 +124,7 @@ use core::sync::atomic::{fence, AtomicI64, AtomicPtr,
     Ordering::{Acquire, Relaxed, SeqCst}};
 use crate::alloc::foreground::Watermark;
 use crate::btree::iter::TransAttempt;
-use crate::data_structures::{bitmap::AtomicBitflags, enum_array::EnumArray, fifo::FifoRead};
+use crate::data_structures::{enum_array::EnumArray, enum_set::AtomicBitflags, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError, Errcode};
 use crate::format::{DataType, Jset, JsetEntry, JsetEntryType, SbFeature};

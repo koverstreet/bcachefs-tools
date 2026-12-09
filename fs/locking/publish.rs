@@ -55,6 +55,17 @@ macro_rules! publish_itself {
 }
 publish_itself!(AtomicI64, CacheAligned);
 
+/// A bitmap set and cleared under readers: C's `unsigned long d[W]`,
+/// set_bit() on. bitvec's operations on it are C's bitops, ordered as theirs:
+/// [i] is test_bit(), a relaxed load; set_aliased() is set_bit() and
+/// clear_bit(), relaxed; replace_aliased(.., SeqCst) is test_and_set_bit() and
+/// test_and_clear_bit(). A reader walking it sees each word as it was when it
+/// got there, not the whole as of one moment.
+unsafe impl<const W: usize> Publish for bitvec::array::BitArray<[core::sync::atomic::AtomicUsize; W]> {
+    type Peek = Self;
+    type Mut = Self;
+}
+
 unsafe impl<T> Publish for AtomicPtr<T> {
     type Peek = Self;
     type Mut = Self;
