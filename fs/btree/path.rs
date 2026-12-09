@@ -19,7 +19,6 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::traverse::advance_to_pos;
 use crate::btree::trans::TransWaiter;
 use crate::btree::update::BtreeInsertEntry;
-use crate::data_structures::bitmap::Bitmap;
 use bitvec::slice::BitSlice;
 use crate::debug::{params::debug_check_iterators, trace::{events, TraceEvent}};
 use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
@@ -640,7 +639,7 @@ struct Arrays<'a> {
 
 struct ArraysMut<'a> {
     paths:     &'a mut [BtreePath],
-    allocated: &'a mut Bitmap,
+    allocated: &'a mut BitSlice,
     sorted:    &'a mut [PathIdx],
     updates:   &'a mut [BtreeInsertEntry],
 }
@@ -676,7 +675,7 @@ impl<'t> Paths<'t> {
         unsafe {
             ArraysMut {
                 paths:     &mut *self.table,
-                allocated: Bitmap::from_words_mut(core::slice::from_raw_parts_mut(allocated, bits_to_longs(nr))),
+                allocated: BitSlice::from_slice_mut(core::slice::from_raw_parts_mut(allocated, bits_to_longs(nr))),
                 sorted:    core::slice::from_raw_parts_mut(sorted, nr + 4),
                 updates:   core::slice::from_raw_parts_mut(updates, nr),
             }
@@ -750,7 +749,7 @@ impl<'t> Paths<'t> {
 
     fn set_allocated(&mut self, idx: PathIdx, allocated: bool) {
         invariant!((idx as usize) < self.nr());
-        self.arrays_mut().allocated.assign_published(idx as usize, allocated);
+        self.arrays_mut().allocated.set(idx as usize, allocated);
     }
 
     fn sorted_renumber(&mut self, from: usize) {
@@ -982,7 +981,7 @@ impl BtreeTrans<'_> {
 
     fn path_alloc(&self, paths: &mut Paths<'_>, pos: PathIdx) -> PathIdx {
         let (allocated, nr) = self.paths_allocated();
-        let Some(idx) = allocated.next_zero(0, nr).map(|i| i as PathIdx).or_else(|| self.paths_realloc(paths)) else {
+        let Some(idx) = allocated[..nr].first_zero().map(|i| i as PathIdx).or_else(|| self.paths_realloc(paths)) else {
             return 0;
         };
 
@@ -1724,10 +1723,8 @@ pub fn trans_paths_init(trans: &BtreeTrans<'_>) {
 
     /* Reserve path 0 for our sentinal value */
     let allocated = paths.arrays_mut().allocated;
-    for w in allocated.words_mut() {
-        w.writer_mut().set(0);
-    }
-    allocated.assign_published(0, true);
+    allocated.fill(false);
+    allocated.set(0, true);
 }
 
 pub fn trans_paths_exit(trans: &BtreeTrans<'_>) {

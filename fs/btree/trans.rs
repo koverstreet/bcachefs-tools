@@ -21,7 +21,8 @@ use crate::btree::update::{BtreeInsertEntry, BtreeTransSubbuf, CommitHook};
 use crate::btree::FsBtree;
 use crate::c::{self, rcu_head};
 use crate::os::kernel::NSEC_PER_MSEC;
-use crate::data_structures::{bitmap::Bitmap, ref_cell::RefCell};
+use crate::data_structures::ref_cell::RefCell;
+use bitvec::slice::BitSlice;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, JsetEntry};
@@ -504,16 +505,17 @@ impl<'f> BtreeTrans<'f> {
         })
     }
 
-    pub(crate) fn paths_allocated(&self) -> (&Bitmap, usize) {
+    pub(crate) fn paths_allocated(&self) -> (&BitSlice, usize) {
         let nr = self.nr_paths.get() as usize;
         let (allocated, _, _) = table_arrays(self.paths.get(), nr);
         let words = unsafe { core::slice::from_raw_parts(allocated.cast::<usize>(), bits_to_longs(nr)) };
-        (Bitmap::from_words(words), nr)
+        (BitSlice::from_slice(words), nr)
     }
 
     fn next_path_idx(&self, idx: PathIdx) -> Option<PathIdx> {
         let (allocated, nr) = self.paths_allocated();
-        allocated.next(idx as usize, nr).map(|i| i as PathIdx)
+        let from = idx as usize;
+        allocated.get(from..nr)?.first_one().map(|i| (from + i) as PathIdx)
     }
 
     pub(crate) fn path_allocated(&self, idx: PathIdx) -> bool {
