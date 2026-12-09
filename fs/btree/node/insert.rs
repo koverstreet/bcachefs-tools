@@ -169,9 +169,7 @@ fn bset_insert(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter, in
         let insert_p: &BkeyP = (&*insert).into();
         b.verify_insert_pos(b.contents(), where_, insert_p.into(), clobber_u64s);
 
-        let mut t = b.last_set_mut();
-        t.bset_insert(where_, insert, clobber_u64s);
-        let new_u64s = key_at(t.buf, where_).u64s() as u16;
+        let new_u64s = b.last_set_mut().bset_insert(where_, insert, clobber_u64s);
 
         b.verify_btree_nr_keys(b.contents());
         (where_, new_u64s)
