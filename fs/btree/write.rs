@@ -550,9 +550,9 @@ impl BsetWrite {
         let buf = bounce.as_bytes_mut();
 
         if first {
-            *cast_plain_mut::<Head<BtreeNodeFirstEntry>>(buf).expect(HEADER) = *contents.data();
+            *cast_plain_mut::<Head<BtreeNodeFirstEntry>>(buf).expect(HEADER) = **contents.data();
         } else {
-            cast_plain_mut::<Head<BtreeNodeEntry>>(buf).expect(HEADER).keys = contents.data().keys;
+            cast_plain_mut::<Head<BtreeNodeEntry>>(buf).expect(HEADER).keys = *contents.data().keys;
         }
         let i = bset_at(buf, keys_at);
 

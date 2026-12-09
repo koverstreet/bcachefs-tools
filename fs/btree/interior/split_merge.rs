@@ -486,7 +486,7 @@ fn alloc_dst<'u>(update: &'u InteriorUpdate<'_>, srcs: &[Node<'_>],
 
     reserve::set_range(node, contents, min_key, max_key);
 
-    let data = contents.data_mut();
+    let mut data = contents.data_mut();
     data.set_seq(seq);
     data.format = format;
     contents.set_format(format);

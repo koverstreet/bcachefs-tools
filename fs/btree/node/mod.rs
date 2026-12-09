@@ -10,6 +10,7 @@ pub mod sort;
 use core::marker::{PhantomData, PhantomPinned};
 use core::mem::offset_of;
 use core::ops::{ControlFlow, Deref, DerefMut, Range};
+use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, POS_MIN,
     SPOS_MAX};
@@ -31,8 +32,8 @@ use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy, Publish};
 use crate::util::{alloc::Flags, place::Placed, projections::Volatile, Printbuf, ToText};
-use crate::util::thin::ThinRef;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut, Head, State, Unsized};
+use crate::util::thin::{ThinMut, ThinRef};
+use crate::util::vstructs::{Head, State, Unsized};
 use cstruct_macros::{stable_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
 
@@ -444,12 +445,24 @@ impl NodeContents {
         ::pin_init::zeroed()
     }
 
-    pub fn data(&self) -> &Head<BtreeNodeFirstEntry> {
-        cast_plain(plain_bytes(self.bufs.data_to(sort::NODE_U64S))).expect("a node's header, in its buffer")
+    /// The node's first entry - its header and first bset - at its buffer's
+    /// start: the entries after it are its other bsets, at their offsets.
+    pub fn data(&self) -> ThinRef<'_, BtreeNodeFirstEntry> {
+        /*
+         * Not node_at() of the buffer: a node write may be writing the
+         * unwritten whiteouts at its end. Nor bounded by the set table: a
+         * read's sort reads the header before there is one.
+         */
+        let buf = self.bufs.data_raw();
+        // XXX: the node's position, as keys::buf_at()'s
+        let n = unsafe { ThinRef::<BtreeNodeFirstEntry>::from_raw(NonNull::new(buf.cast()).expect("a node's buffer")) };
+        ebug_assert!(size_of_val::<BtreeNodeFirstEntry>(&n) <= buf.len() * size_of::<u64>(),
+                     "a node's first entry past its buffer");
+        n
     }
 
-    pub fn data_mut(&mut self) -> &mut Head<BtreeNodeFirstEntry> {
-        cast_plain_mut(plain_bytes_mut(self.bufs.data_mut())).expect("a node's buffer, past its header")
+    pub fn data_mut(&mut self) -> ThinMut<'_, BtreeNodeFirstEntry> {
+        keys::node_at_mut(self.bufs.data_mut())
     }
 }
 

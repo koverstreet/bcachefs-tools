@@ -11,7 +11,7 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
-use crate::util::vstructs::{cast_plain, dst_room::DstRoomIn, plain_bytes, EntryWalk, Head, SelfSized, Unsized};
+use crate::util::vstructs::{dst_room::DstRoomIn, plain_bytes, EntryWalk, SelfSized, Unsized};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -143,6 +143,23 @@ pub(super) fn bset_at(buf: &[u64], offset: u16) -> ThinRef<'_, Bset> {
     let i = buf_at::<Bset>(buf, at);
     assert!(size_of_val::<Bset>(&i) <= size_of_val(&buf[at..]), "a bset at offset {at} past its node's buffer");
     i
+}
+
+/// The node at the start of @buf: its first entry, its header and first bset.
+#[inline(always)]
+fn node_at(buf: &[u64]) -> ThinRef<'_, BtreeNodeFirstEntry> {
+    let n = buf_at::<BtreeNodeFirstEntry>(buf, 0);
+    ebug_assert!(size_of_val::<BtreeNodeFirstEntry>(&n) <= size_of_val(buf), "a node's first entry past its buffer");
+    n
+}
+
+/// node_at(), mutably.
+#[inline(always)]
+pub(super) fn node_at_mut(buf: &mut [u64]) -> ThinMut<'_, BtreeNodeFirstEntry> {
+    let bytes = size_of_val(buf);
+    let n = buf_at_mut::<BtreeNodeFirstEntry>(buf, 0);
+    ebug_assert!(size_of_val::<BtreeNodeFirstEntry>(&n) <= bytes, "a node's first entry past its buffer");
+    n
 }
 
 /// The key after the one at @k in @buf: its end is an offset, a u16, as node
@@ -278,8 +295,8 @@ impl<'a> Keys<'a> {
         keys_in(self.buf, r.start, r.end)
     }
 
-    pub fn header(&self) -> &'a Head<BtreeNodeFirstEntry> {
-        cast_plain(plain_bytes(self.buf)).expect("a btree node's buffer holds its header")
+    pub fn header(&self) -> ThinRef<'a, BtreeNodeFirstEntry> {
+        node_at(self.buf)
     }
 
     pub fn min_key(&self) -> Bpos {

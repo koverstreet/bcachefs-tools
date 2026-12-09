@@ -77,7 +77,7 @@ pub(super) fn set_range(b: &BtreeNode, contents: &mut NodeContents, min: Bpos, m
         k.k.p = max;
     });
 
-    let data = contents.data_mut();
+    let mut data = contents.data_mut();
     data.min_key = min;
     data.max_key = max;
 }
@@ -309,7 +309,7 @@ impl<'t> InteriorUpdate<'t> {
         n.bset_init_first(contents);
 
         contents.nr = Default::default();
-        let data = contents.data_mut();
+        let mut data = contents.data_mut();
         data.magic = Le64::new(fs.bset_magic());
         data._ptr = Default::default();
         data.flags = Default::default();

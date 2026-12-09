@@ -467,7 +467,7 @@ impl BsetHolder for BtreeNodeEntry<Unvalidated> {
     }
 }
 
-fn node_header(buf: &[u8]) -> Head<BtreeNodeFirstEntry> {
+pub(crate) fn node_header(buf: &[u8]) -> Head<BtreeNodeFirstEntry> {
     *cast_plain(buf).expect(FITS)
 }
 
@@ -773,7 +773,7 @@ fn sort_bsets(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, runs: &mut So
     sorted.u64s()[NODE_BYTES / 8 + nr.live_u64s as usize..].fill(0);
 
     contents.data_mut().keys.set_u64s(u64s);
-    *cast_plain_mut::<Head<BtreeNodeFirstEntry>>(sorted.as_bytes_mut()).expect(FITS) = *contents.data();
+    *cast_plain_mut::<Head<BtreeNodeFirstEntry>>(sorted.as_bytes_mut()).expect(FITS) = **contents.data();
 
     if !mem_alloc_profiling_enabled() {
         sorted.swap(b, contents);

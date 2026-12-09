@@ -8,7 +8,7 @@ use crate::btree::cache::{node_mem_alloc, OwnedNode};
 use crate::btree::journal_overlay;
 use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::LockedNode;
-use crate::btree::read::{read_done, ReadInFlightNode};
+use crate::btree::read::{node_header, read_done, ReadInFlightNode};
 use crate::c;
 use crate::data::{extents_format::{BtreePtrV2, ExtentPtr}, ptrs::extent_ptr_to_text};
 use crate::data_structures::array_vec::ArrayVec;
@@ -149,6 +149,11 @@ impl<'f> NodeBuf<'f> {
     fn with_bytes<R>(&mut self, bytes: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
         f(&mut plain_bytes_mut(self.node().locked().contents_mut().bufs.data_mut())[..bytes])
     }
+
+    /// What was read's header, not validated: a node's, if its magic says so.
+    fn header(&mut self) -> Head<BtreeNodeFirstEntry> {
+        self.with_bytes(size_of::<Head<BtreeNodeFirstEntry>>(), |b| node_header(b))
+    }
 }
 
 impl Drop for NodeBuf<'_> {
@@ -207,7 +212,7 @@ impl<'f> DevScan<'f> {
             return Ok(());
         }
 
-        let bn = self.buf.node().held().contents().data();
+        let bn = self.buf.header();
         if bn.magic.get() != fs.bset_magic() {
             return Ok(());
         }
@@ -224,7 +229,7 @@ impl<'f> DevScan<'f> {
             let _ = self.buf.with_bytes(keys, |b| fs.encrypt(csum_type, nonce, &mut b[flags..]));
         }
 
-        let bn = self.buf.node().held().contents().data();
+        let bn = self.buf.header();
         let id = bn.btree_id();
         if btree_id_can_reconstruct(id.0) ||
            u32::from(bn.level()) >= BTREE_MAX_DEPTH ||
