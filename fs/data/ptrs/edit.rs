@@ -130,9 +130,6 @@ impl TransBkey<'_, '_, PtrsMut> {
     /// one inserted first - NoRoom if the buffer can't hold it. The caller
     /// requests the extent_flags incompat feature.
     pub fn extent_flags_set(&mut self, fs: &Fs, flags: ExtentFlags) -> Result<(), NoRoom> {
-        // the field's 57 bits, as C's bitfield assignment truncates to
-        let flags = ExtentFlags::from_bits_retain(flags.bits() & ((1 << 57) - 1));
-
         if let Some(ExtentEntryMut::flags(f)) = self.extent_entries_mut(fs).next() {
             f.set_flags(flags);
             return Ok(());
