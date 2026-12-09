@@ -140,7 +140,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
     if let Some(s) = k.arm::<Stripe>() {
         // both ways: a device that stops evacuating leaves the bit set on
         // stripes that no longer need anything (#929)
-        let needs = r.need_rb() & rb_bit(o::data_replicas) != 0;
+        let needs = s.v().should_need_reconcile(r.need_rb() & rb_bit(o::data_replicas) != 0);
         return Ok((needs != (s.v().needs_reconcile() != 0)).then_some(NeedsReconcile { r, invalid_devs: 0 }));
     }
 
@@ -381,15 +381,16 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
     }
 }
 
-/// A stripe's needs_reconcile bit made @needs - set where the stripe's
-/// devices have no scan pending to explain it, an fsck error:
-/// set_needs_reconcile_stripe().
+/// A stripe's needs_reconcile bit made what it should be, @devs_need being
+/// what its devices need. Its devices needing it with no device scan pending
+/// to explain the bit unset is an fsck error: set_needs_reconcile_stripe().
 fn set_needs_reconcile_stripe(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
-                              mut k: TransBkey<'_, '_, Stripe<Validated>>, needs: bool) -> Result<(), BchError> {
-    if needs && k.v().needs_reconcile() == 0 && !dev_scan_cookie_set(t, &k, s.map(|s| &mut s.dev_cookie))? {
+                              mut k: TransBkey<'_, '_, Stripe<Validated>>, devs_need: bool) -> Result<(), BchError> {
+    if devs_need && k.v().needs_reconcile() == 0 && !dev_scan_cookie_set(t, &k, s.map(|s| &mut s.dev_cookie))? {
         fsck_err!(t, stripe_needs_reconcile_not_set, "stripe with needs_reconcile incorrectly unset\n{}",
                   k.to_text(t.fs()))?;
     }
+    let needs = k.v().should_need_reconcile(devs_need);
     k.v_mut().bits.set_needs_reconcile(needs.into());
     Ok(())
 }

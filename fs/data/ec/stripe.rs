@@ -58,6 +58,12 @@ impl StripeWhole {
         Ok(())
     }
 
+    /// What its needs_reconcile should be, @devs_need if a block's device is
+    /// going: that, or needs_raise.
+    pub fn should_need_reconcile(&self, devs_need: bool) -> bool {
+        devs_need || self.needs_raise() != 0
+    }
+
     /// How many more data blocks @nr_devs RW members would let it have.
     pub fn want_can_widen(&self, nr_devs: u32, max_data_blocks: u32) -> u8 {
         stripe_widen_value(stripe_widen_target_nr_data(nr_devs, self.nr_redundant.into(), max_data_blocks),
@@ -348,6 +354,9 @@ impl BkeyOps for Stripe {
 
         if s.needs_reconcile() != 0 {
             write!(out, " needs_reconcile");
+        }
+        if s.needs_raise() != 0 {
+            write!(out, " needs_raise");
         }
         if s.can_widen() != 0 {
             write!(out, " can_widen={}", s.can_widen());

@@ -17,7 +17,14 @@ nest! {
         #[members]
         #>[bitfield(u8)]
         pub bits: pub struct StripeBits {
-            algorithm:       u4,
+            algorithm:       u3,
+            /*
+             * needs_raise: every extent in it wants more redundancy than it
+             * has - data_replicas was raised - so reconcile rebuilds it with
+             * more parity, to the least any of them wants then. Set by an
+             * option change scan, from inline_data_csum (1.40).
+             */
+            needs_raise:     u1,
             needs_reconcile: u1,
             /*
              * can_widen: how many additional data blocks this stripe could grow

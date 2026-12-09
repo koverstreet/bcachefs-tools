@@ -78,6 +78,13 @@ pub struct BkeyDurability {
      * sharing the stripe. Space and replication are different questions.
      */
     pub replicas: u8,
+
+    /*
+     * Erasure coded, and every stripe it's in to be raised - Stripe's
+     * needs_raise: the redundancy it's short is the stripes' to make up.
+     * durability() only: durability_safe() doesn't look stripes up.
+     */
+    pub stripes_raising: bool,
 }
 
 #[repr(C)]
