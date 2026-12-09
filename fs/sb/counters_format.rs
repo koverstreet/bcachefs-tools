@@ -5,11 +5,12 @@
 use crate::types::Le64;
 use cstruct_macros::{stable_enum, whole, MaybeZeroable, Plain, TypeInfo};
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(CounterFlags: u32)]
 #[repr(u32)]
-pub enum CounterFlags {
-    counter = 1 << 0,  /* event counters */
-    sectors = 1 << 1,  /* amount counters, the unit is sectors */
+pub enum CounterFlag {
+    counter = 0, /* event counters */
+    sectors = 1, /* amount counters, the unit is sectors */
 }
 
 #[stable_enum(closed)]

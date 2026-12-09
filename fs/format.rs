@@ -587,16 +587,17 @@ pub struct AnySbField {
     pub type_: Le32,
 }
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(BtreeFlags: u32)]
 #[repr(u32)]
-pub enum BtreeFlags {
-    extents = 1 << 0,
-    snapshots = 1 << 1,
-    snapshot_field = 1 << 2,
-    data = 1 << 3,
-    write_buffer = 1 << 4,
-    trans_triggers = 1 << 5,
-    atomic_triggers = 1 << 6,
+pub enum BtreeFlag {
+    extents = 0,
+    snapshots = 1,
+    snapshot_field = 2,
+    data = 3,
+    write_buffer = 4,
+    trans_triggers = 5,
+    atomic_triggers = 6,
 }
 
 #[stable_enum(open)]

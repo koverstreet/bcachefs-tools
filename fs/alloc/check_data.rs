@@ -22,7 +22,7 @@
 //! the write it decides on there's the fsck question, so the two are atomic
 //! only because gc's walk is single threaded today.
 
-use bitflags::bitflags;
+use cstruct_macros::stable_enum;
 use crate::alloc::{background::BUCKET_GC_GEN_MAX, buckets::gen_cmp};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::prelude::*;
@@ -212,14 +212,14 @@ pub fn kill_replica_if_checksum_bad(t: &TransAttempt<'_, '_>, btree: Btree, leve
 
 // ── gc's check of a key's pointers ───────────────────────────────────────
 
-bitflags! {
-    /// What check_fix_ptr() found a pointer needs.
-    #[derive(Clone, Copy)]
-    struct PtrFix: u8 {
-        const DROP        = 1 << 0;
-        const DROP_STRIPE = 1 << 1;
-        const RESET_GEN   = 1 << 2;
-    }
+/// What check_fix_ptr() found a pointer needs.
+#[stable_enum(closed)]
+#[mask(PtrFix: u8)]
+#[repr(u8)]
+pub enum PtrFixFlag {
+    DROP = 0,
+    DROP_STRIPE = 1,
+    RESET_GEN = 2,
 }
 
 /// Pointer @d of @k checked against the bucket it points into, and what it

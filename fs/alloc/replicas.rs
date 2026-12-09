@@ -300,7 +300,7 @@ impl<S: SbState> Sb<S> {
     pub fn dev_has_data(&self, dev: u32) -> DataTypes {
         S::sb_entries(self)
             .filter(|e| e.data_type.0 < 32 && e.devs.iter().any(|&d| u32::from(d) == dev))
-            .fold(DataTypes::empty(), |m, e| m | e.data_type.into())
+            .fold(DataTypes::empty(), |m, e| m | e.data_type)
     }
 }
 

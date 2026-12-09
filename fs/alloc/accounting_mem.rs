@@ -817,7 +817,7 @@ pub(crate) fn bversion_journal_seq(v: Bversion) -> u64 {
 }
 
 fn applies(flags: CommitOpts) -> bool {
-    flags.to_c().bits() & CommitFlags::SKIP_ACCOUNTING_APPLY.bits() == 0
+    flags.to_c().into_bits() & CommitFlags::SKIP_ACCOUNTING_APPLY.into_bits() == 0
 }
 
 /// A committing transaction's accounting key - @k and its counters @d, @offset

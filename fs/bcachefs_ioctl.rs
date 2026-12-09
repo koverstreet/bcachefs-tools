@@ -3,61 +3,67 @@
 use crate::sb::errors_format::SbFieldErrorEntryV2;
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::util::{ffi::c_char, vstructs::{plain_bytes, read_plain, Head}};
-use bitflags::bitflags;
 use cstruct_macros::{stable_enum, ioctl, counted, unsized_vstruct, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
 use crate::format::{Bpos, __uuid_t, REPLICAS_MAX};
 
-bitflags! {
-    /// What an operation on a device may leave degraded, or lose.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct ForceIf: u32 {
-        const DATA_LOST         = 1 << 0;
-        const METADATA_LOST     = 1 << 1;
-        const DATA_DEGRADED     = 1 << 2;
-        const METADATA_DEGRADED = 1 << 3;
-
-        const LOST     = Self::DATA_LOST.bits() | Self::METADATA_LOST.bits();
-        const DEGRADED = Self::DATA_DEGRADED.bits() | Self::METADATA_DEGRADED.bits();
-    }
+/// What an operation on a device may leave degraded, or lose.
+#[stable_enum(closed)]
+#[mask(ForceIf: u32)]
+#[repr(u32)]
+pub enum ForceIfFlag {
+    DATA_LOST = 0,
+    METADATA_LOST = 1,
+    DATA_DEGRADED = 2,
+    METADATA_DEGRADED = 3,
 }
 
-bitflags! {
-    /// Flags common to multiple ioctls: ForceIf's, and how the device is named.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct IoctlFlags: u32 {
-        const FORCE = ForceIf::all().bits();
+impl ForceIf {
+    pub const LOST: Self = Self::DATA_LOST.union(Self::METADATA_LOST);
+    pub const DEGRADED: Self = Self::DATA_DEGRADED.union(Self::METADATA_DEGRADED);
+}
 
-        /*
-         * If cleared, ioctl that refer to a device pass it as a pointer to a pathname
-         * (e.g. /dev/sda1); if set, the dev field is the device's index within the
-         * filesystem:
-         */
-        const BY_INDEX = 1 << 4;
+/// Flags common to multiple ioctls: ForceIf's, and how the device is named.
+#[stable_enum(closed)]
+#[mask(IoctlFlags: u32)]
+#[repr(u32)]
+pub enum IoctlFlag {
+    FORCE_IF_DATA_LOST = ForceIfFlag::DATA_LOST as u32,
+    FORCE_IF_METADATA_LOST = ForceIfFlag::METADATA_LOST as u32,
+    FORCE_IF_DATA_DEGRADED = ForceIfFlag::DATA_DEGRADED as u32,
+    FORCE_IF_METADATA_DEGRADED = ForceIfFlag::METADATA_DEGRADED as u32,
 
-        /*
-         * For BCH_IOCTL_READ_SUPER: get superblock of a specific device, not filesystem
-         * wide superblock:
-         */
-        const READ_DEV = 1 << 5;
-    }
+    /*
+     * If cleared, ioctl that refer to a device pass it as a pointer to a pathname
+     * (e.g. /dev/sda1); if set, the dev field is the device's index within the
+     * filesystem:
+     */
+    BY_INDEX = 4,
+
+    /*
+     * For BCH_IOCTL_READ_SUPER: get superblock of a specific device, not filesystem
+     * wide superblock:
+     */
+    READ_DEV = 5,
 }
 
 impl IoctlFlags {
+    pub const FORCE: Self = Self::from_bits(ForceIf::all().into_bits());
+
     /// @raw, if it sets no flag but @allowed's: the check every ioctl's flags
     /// get.
     pub fn within(raw: u32, allowed: IoctlFlags) -> Option<IoctlFlags> {
-        IoctlFlags::from_bits(raw).filter(|f| allowed.contains(*f))
+        IoctlFlags::from_bits(raw).known().filter(|f| allowed.contains(*f))
     }
 
     pub fn force(self) -> ForceIf {
-        ForceIf::from_bits_truncate(self.bits())
+        ForceIf::from_bits(self.into_bits()) & ForceIf::all()
     }
 }
 
 impl From<ForceIf> for IoctlFlags {
     fn from(f: ForceIf) -> IoctlFlags {
-        IoctlFlags::from_bits_retain(f.bits())
+        IoctlFlags::from_bits(f.into_bits())
     }
 }
 
@@ -163,14 +169,14 @@ pub struct IoctlGetDamage {
     pub entries: [SbFieldErrorEntryV2; 0],
 }
 
-bitflags! {
-    /// BCHFS_IOC_READDIR_FLAGS's @flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct ReaddirFlags: u32 {
-        const RECURSIVE       = 1 << 0;
-        const SUBVOLUMES_ONLY = 1 << 1;
-        const DAMAGED         = 1 << 2;
-    }
+/// BCHFS_IOC_READDIR_FLAGS's @flags.
+#[stable_enum(closed)]
+#[mask(ReaddirFlags: u32)]
+#[repr(u32)]
+pub enum ReaddirFlag {
+    RECURSIVE = 0,
+    SUBVOLUMES_ONLY = 1,
+    DAMAGED = 2,
 }
 
 /*
@@ -652,13 +658,13 @@ pub struct IoctlSubvolumeV2 {
     pub err: IoctlErrMsg,
 }
 
-bitflags! {
-    /// BCH_IOCTL_SUBVOLUME_CREATE's @flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct SubvolFlags: u32 {
-        const SNAPSHOT_CREATE = 1 << 0;
-        const SNAPSHOT_RO     = 1 << 1;
-    }
+/// BCH_IOCTL_SUBVOLUME_CREATE's @flags.
+#[stable_enum(closed)]
+#[mask(SubvolFlags: u32)]
+#[repr(u32)]
+pub enum SubvolFlag {
+    SNAPSHOT_CREATE = 0,
+    SNAPSHOT_RO = 1,
 }
 
 /*
@@ -758,12 +764,12 @@ pub struct IoctlQueryAccountingV2 {
     pub accounting: [u64; 0],
 }
 
-bitflags! {
-    /// BCH_IOCTL_QUERY_COUNTERS's @flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct QueryCountersFlags: u16 {
-        const MOUNT = 1 << 0;
-    }
+/// BCH_IOCTL_QUERY_COUNTERS's @flags.
+#[stable_enum(closed)]
+#[mask(QueryCountersFlags: u16)]
+#[repr(u16)]
+pub enum QueryCountersFlag {
+    MOUNT = 0,
 }
 
 #[counted(nr)]
@@ -985,24 +991,24 @@ pub struct IoctlRecoveryStatus {
     pub total: u64,
 }
 
-bitflags! {
-    /// BCHFS_IOC_PREAD_RAW's @flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct PreadRawFlags: u32 {
-        const NO_POISON_CHECK = 1 << 0;
-    }
+/// BCHFS_IOC_PREAD_RAW's @flags.
+#[stable_enum(closed)]
+#[mask(PreadRawFlags: u32)]
+#[repr(u32)]
+pub enum PreadRawFlag {
+    NO_POISON_CHECK = 0,
 }
 
-bitflags! {
-    /// The kinds of error a read had: BCHFS_IOC_PREAD_RAW's @errors, and what a
-    /// read's error report says.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct ReadErr: u32 {
-        const CHECKSUM       = 1 << 0;
-        const IO             = 1 << 1;
-        const DECOMPRESSION  = 1 << 2;
-        const EC_RECONSTRUCT = 1 << 3;
-    }
+/// The kinds of error a read had: BCHFS_IOC_PREAD_RAW's @errors, and what a
+/// read's error report says.
+#[stable_enum(closed)]
+#[mask(ReadErr: u32)]
+#[repr(u32)]
+pub enum ReadErrFlag {
+    CHECKSUM = 0,
+    IO = 1,
+    DECOMPRESSION = 2,
+    EC_RECONSTRUCT = 3,
 }
 
 /*
@@ -1042,15 +1048,15 @@ pub struct IoctlUnpoison {
     pub pad: u32,
 }
 
-bitflags! {
-    /// BCH_IOCTL_QUERY_BTREE_KEYS's @flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct QueryBtreeKeysFlags: u32 {
-        const SLOTS              = 1 << 0;
-        const PREV               = 1 << 1;
-        const ALL_SNAPSHOTS      = 1 << 2;
-        const NOFILTER_WHITEOUTS = 1 << 3;
-    }
+/// BCH_IOCTL_QUERY_BTREE_KEYS's @flags.
+#[stable_enum(closed)]
+#[mask(QueryBtreeKeysFlags: u32)]
+#[repr(u32)]
+pub enum QueryBtreeKeysFlag {
+    SLOTS = 0,
+    PREV = 1,
+    ALL_SNAPSHOTS = 2,
+    NOFILTER_WHITEOUTS = 3,
 }
 
 /*

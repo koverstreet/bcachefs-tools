@@ -143,7 +143,6 @@ pub use super::trans::BtreeTrans;
 pub use super::for_each::*;
 pub use super::trans_attempt::*;
 
-use bitflags::bitflags;
 use core::cell::Cell;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::Relaxed;
@@ -154,7 +153,7 @@ use crate::btree::cache::cached_node;
 use crate::btree::journal_overlay;
 use crate::btree::node::BtreeNode;
 use crate::btree::path::{level_into_bits, KeyVal, LockedNode, PathIdx, Paths};
-use crate::btree::update::TransCommitFlags;
+use crate::btree::update::TransCommitFlagBit;
 use crate::data::{extents::{cut_back_s, cut_front_s}, ptrs::BtreePtrs};
 use crate::debug::{params::debug_check_iterators, trace::events};
 use crate::errcode::{BchError, Errcode};
@@ -286,72 +285,72 @@ impl BtreeIter<'_> {
     }
 }
 
-bitflags! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct BtreeIterFlags: u32 {
-        const SLOTS = BtreeIterUpdateTriggerFlags::slots.bits();
-        const PREV = BtreeIterUpdateTriggerFlags::prev.bits();
-        const INTENT = BtreeIterUpdateTriggerFlags::intent.bits();
-        const PREFETCH = BtreeIterUpdateTriggerFlags::prefetch.bits();
-        const IS_EXTENTS = BtreeIterUpdateTriggerFlags::is_extents.bits();
-        const NOT_EXTENTS = BtreeIterUpdateTriggerFlags::not_extents.bits();
-        const CACHED = BtreeIterUpdateTriggerFlags::cached.bits();
-        const KEY_CACHED = BtreeIterUpdateTriggerFlags::with_key_cache.bits();
-        const WITH_JOURNAL = BtreeIterUpdateTriggerFlags::with_journal.bits();
-        const SNAPSHOT_FIELD = BtreeIterUpdateTriggerFlags::snapshot_field.bits();
-        const ALL_SNAPSHOTS = BtreeIterUpdateTriggerFlags::all_snapshots.bits();
-        const FILTER_SNAPSHOTS = BtreeIterUpdateTriggerFlags::filter_snapshots.bits();
-        const NOFILTER_WHITEOUTS = BtreeIterUpdateTriggerFlags::nofilter_whiteouts.bits();
-        const NOPRESERVE = BtreeIterUpdateTriggerFlags::nopreserve.bits();
-        const NOFILL = BtreeIterUpdateTriggerFlags::nofill.bits();
-        const CACHED_NOFILL = BtreeIterUpdateTriggerFlags::cached_nofill.bits();
-        const KEY_CACHE_FILL = BtreeIterUpdateTriggerFlags::key_cache_fill.bits();
-        const COMMITTED = BtreeIterUpdateTriggerFlags::committed.bits();
-        /// Extents: a peek returns its key cut to the window - [position, end),
-        /// or backwards [min, position) - the iterator's key with it, so a walk
-        /// steps to the window's edge at most, where it ends. An update of
-        /// what's returned replaces only the window.
-        const TRIM = BtreeIterUpdateTriggerFlags::trim.bits();
-        /// A node that failed to read is had, held, as any other - its
-        /// level's iterator empty, its keys never looked at: for topology
-        /// repair, to evict it through the path that holds it.
-        const READ_ERRORS = BtreeIterUpdateTriggerFlags::read_errors.bits();
-    }
+#[stable_enum(closed)]
+#[mask(BtreeIterFlags: u32)]
+#[repr(u32)]
+pub enum BtreeIterFlag {
+    SLOTS = BtreeIterFlagBit::slots as u32,
+    PREV = BtreeIterFlagBit::prev as u32,
+    INTENT = BtreeIterFlagBit::intent as u32,
+    PREFETCH = BtreeIterFlagBit::prefetch as u32,
+    IS_EXTENTS = BtreeIterFlagBit::is_extents as u32,
+    NOT_EXTENTS = BtreeIterFlagBit::not_extents as u32,
+    CACHED = BtreeIterFlagBit::cached as u32,
+    KEY_CACHED = BtreeIterFlagBit::with_key_cache as u32,
+    WITH_JOURNAL = BtreeIterFlagBit::with_journal as u32,
+    SNAPSHOT_FIELD = BtreeIterFlagBit::snapshot_field as u32,
+    ALL_SNAPSHOTS = BtreeIterFlagBit::all_snapshots as u32,
+    FILTER_SNAPSHOTS = BtreeIterFlagBit::filter_snapshots as u32,
+    NOFILTER_WHITEOUTS = BtreeIterFlagBit::nofilter_whiteouts as u32,
+    NOPRESERVE = BtreeIterFlagBit::nopreserve as u32,
+    NOFILL = BtreeIterFlagBit::nofill as u32,
+    CACHED_NOFILL = BtreeIterFlagBit::cached_nofill as u32,
+    KEY_CACHE_FILL = BtreeIterFlagBit::key_cache_fill as u32,
+    COMMITTED = BtreeIterFlagBit::committed as u32,
+    /// Extents: a peek returns its key cut to the window - [position, end),
+    /// or backwards [min, position) - the iterator's key with it, so a walk
+    /// steps to the window's edge at most, where it ends. An update of
+    /// what's returned replaces only the window.
+    TRIM = BtreeIterFlagBit::trim as u32,
+    /// A node that failed to read is had, held, as any other - its
+    /// level's iterator empty, its keys never looked at: for topology
+    /// repair, to evict it through the path that holds it.
+    READ_ERRORS = BtreeIterFlagBit::read_errors as u32,
 }
 
-bitflags! {
-    /// The BTREE_UPDATE_* and BTREE_TRIGGER_* half of C's
-    /// BtreeIterUpdateTriggerFlags: how an update commits, and which
-    /// triggers it runs.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct UpdateTriggerFlags: u32 {
-        const INTERNAL_SNAPSHOT_NODE   = BtreeIterUpdateTriggerFlags::internal_snapshot_node.bits();
-        const NOJOURNAL                = BtreeIterUpdateTriggerFlags::nojournal.bits();
-        const KEY_CACHE_RECLAIM        = BtreeIterUpdateTriggerFlags::key_cache_reclaim.bits();
-        const OVERWRITE_TRIGGERED      = BtreeIterUpdateTriggerFlags::overwrite_triggered.bits();
-        const NORUN                   = BtreeIterUpdateTriggerFlags::norun.bits();
-        const TRANSACTIONAL            = BtreeIterUpdateTriggerFlags::transactional.bits();
-        const ATOMIC                   = BtreeIterUpdateTriggerFlags::atomic.bits();
-        const GC                       = BtreeIterUpdateTriggerFlags::gc.bits();
-        const INSERT                   = BtreeIterUpdateTriggerFlags::inserting.bits();
-        const OVERWRITE                = BtreeIterUpdateTriggerFlags::overwriting.bits();
-        const IS_DISCARD               = BtreeIterUpdateTriggerFlags::is_discard.bits();
-        const SET_NEEDS_RECONCILE_DONE = BtreeIterUpdateTriggerFlags::set_needs_reconcile_done.bits();
-    }
+/// The BTREE_UPDATE_* and BTREE_TRIGGER_* half of C's
+/// BtreeIterUpdateTriggerFlags: how an update commits, and which
+/// triggers it runs.
+#[stable_enum(closed)]
+#[mask(UpdateTriggerFlags: u32)]
+#[repr(u32)]
+pub enum UpdateTriggerFlag {
+    INTERNAL_SNAPSHOT_NODE = BtreeIterFlagBit::internal_snapshot_node as u32,
+    NOJOURNAL = BtreeIterFlagBit::nojournal as u32,
+    KEY_CACHE_RECLAIM = BtreeIterFlagBit::key_cache_reclaim as u32,
+    OVERWRITE_TRIGGERED = BtreeIterFlagBit::overwrite_triggered as u32,
+    NORUN = BtreeIterFlagBit::norun as u32,
+    TRANSACTIONAL = BtreeIterFlagBit::transactional as u32,
+    ATOMIC = BtreeIterFlagBit::atomic as u32,
+    GC = BtreeIterFlagBit::gc as u32,
+    INSERT = BtreeIterFlagBit::inserting as u32,
+    OVERWRITE = BtreeIterFlagBit::overwriting as u32,
+    IS_DISCARD = BtreeIterFlagBit::is_discard as u32,
+    SET_NEEDS_RECONCILE_DONE = BtreeIterFlagBit::set_needs_reconcile_done as u32,
 }
 
-bitflags! {
-    /// The bits of TransCommitFlags above the watermark.
-    #[derive(Clone, Copy)]
-    pub struct CommitFlags: u32 {
-        const NO_ENOSPC             = TransCommitFlags::no_enospc.bits();
-        const NO_CHECK_RW           = TransCommitFlags::no_check_rw.bits();
-        const NO_JOURNAL_RES        = TransCommitFlags::no_journal_res.bits();
-        const NO_SKIP_NOOPS         = TransCommitFlags::no_skip_noops.bits();
-        const JOURNAL_RECLAIM       = TransCommitFlags::journal_reclaim.bits();
-        const JOURNAL_REPLAY        = TransCommitFlags::journal_replay.bits();
-        const SKIP_ACCOUNTING_APPLY = TransCommitFlags::skip_accounting_apply.bits();
-    }
+/// The bits of TransCommitFlags above the watermark.
+#[stable_enum(closed)]
+#[mask(CommitFlags: u32)]
+#[repr(u32)]
+pub enum CommitFlag {
+    NO_ENOSPC = TransCommitFlagBit::no_enospc as u32,
+    NO_CHECK_RW = TransCommitFlagBit::no_check_rw as u32,
+    NO_JOURNAL_RES = TransCommitFlagBit::no_journal_res as u32,
+    NO_SKIP_NOOPS = TransCommitFlagBit::no_skip_noops as u32,
+    JOURNAL_RECLAIM = TransCommitFlagBit::journal_reclaim as u32,
+    JOURNAL_REPLAY = TransCommitFlagBit::journal_replay as u32,
+    SKIP_ACCOUNTING_APPLY = TransCommitFlagBit::skip_accounting_apply as u32,
 }
 
 /// @k as a @K, its value in place, if it's one: ENOENT_bkey_type_mismatch if
@@ -366,7 +365,7 @@ fn bkey_arm<'k, K: ?Sized + SumRefinement<AnyVal>>(fs: &Fs, k: BkeySC<'k>) -> Re
  */
 impl BtreeIter<'_> {
     pub(crate) fn iter_flags(&self) -> BtreeIterFlags {
-        BtreeIterFlags::from_bits_retain(self.flags)
+        BtreeIterFlags::from_bits(self.flags)
     }
 
     /// Its path isn't wanted after this: not preserved, and - if only this
@@ -486,7 +485,7 @@ fn alive_btree(trans: &BtreeTrans<'_>, id: u32) -> Btree {
 
 fn btree_iter_flags(trans: &BtreeTrans<'_>, btree: Btree, level: u32, mut flags: BtreeIterFlags) -> BtreeIterFlags {
     if level != 0 || !btree_id_cached(btree) {
-        flags.remove(BtreeIterFlags::CACHED | BtreeIterFlags::KEY_CACHED);
+        flags -= BtreeIterFlags::CACHED | BtreeIterFlags::KEY_CACHED;
     } else if !flags.contains(BtreeIterFlags::CACHED) {
         flags |= BtreeIterFlags::KEY_CACHED;
     }
@@ -496,7 +495,7 @@ fn btree_iter_flags(trans: &BtreeTrans<'_>, btree: Btree, level: u32, mut flags:
     }
 
     if !flags.contains(BtreeIterFlags::SNAPSHOT_FIELD) && !btree.has_snapshot_field() {
-        flags.remove(BtreeIterFlags::ALL_SNAPSHOTS);
+        flags -= BtreeIterFlags::ALL_SNAPSHOTS;
     }
 
     /*
@@ -1825,7 +1824,7 @@ impl<'t> BtreeIter<'t> {
         let mut iter = BtreeIter::uninit(trans);
 
         iter.set_btree(btree);
-        iter.flags = flags.bits();
+        iter.flags = flags.into_bits();
         iter.snapshot = pos.snapshot;
         iter.pos = pos;
         iter.k = Bkey { p: pos, ..Bkey::new() };
@@ -2175,13 +2174,13 @@ impl<'t> BtreeIter<'t> {
     /// with - the loops peek with the iterator's own - as C's _continue
     /// loops pass theirs.
     pub fn set_flags(&mut self, flags: BtreeIterFlags) {
-        self.flags |= flags.bits();
+        self.flags |= flags.into_bits();
     }
 
     /// Turn off @flags: for an iterator going on with flags it was made
     /// without.
     pub fn clear_flags(&mut self, flags: BtreeIterFlags) {
-        self.flags &= !flags.bits();
+        self.flags &= !flags.into_bits();
     }
 
     /// A second iterator at the same position, sharing this one's paths.

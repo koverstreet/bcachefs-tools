@@ -42,17 +42,18 @@ use crate::{here, message, new_lock, prt};
 use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(RunRecoveryPassFlags: u32)]
 #[repr(u32)]
-pub enum RunRecoveryPassFlags {
-    ratelimit = 1 << 0,
+pub enum RunRecoveryPassFlag {
+    ratelimit = 0,
     /*
      * Schedule in memory only, without taking sb_lock, so it's safe from
      * contexts that hold btree locks (e.g. triggers): the schedule touches
      * only in-memory recovery state and never writes the superblock. The
      * need is re-derivable, so persistence isn't required.
      */
-    ephemeral = 1 << 1,
+    ephemeral = 1,
     /*
      * Don't schedule if the pass already completed successfully this
      * instance: for callers that schedule cleanup passes on encountering
@@ -60,7 +61,7 @@ pub enum RunRecoveryPassFlags {
      * still here, rescheduling can't help - it just re-arms the pass in the
      * superblock on every encounter, forcing fsck on every subsequent mount.
      */
-    skip_if_complete = 1 << 2,
+    skip_if_complete = 2,
 }
 
 /// What the runner keeps under its lock - taken with interrupts off, as
@@ -555,7 +556,7 @@ fn needs_set(fs: &Fs, r: &Recovery<'_>, pass: Pass, flags: &mut Flags, sb: Optio
 
     if flags.contains(Flags::ratelimit) &&
        !want_ratelimit_locked(sb.expect("sb_lock, to ratelimit"), pass, SELF_HEAL_RATELIMIT) {
-        flags.remove(Flags::ratelimit);
+        *flags -= Flags::ratelimit;
     }
 
     /*

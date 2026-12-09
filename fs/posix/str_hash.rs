@@ -23,7 +23,7 @@ use crate::util::os_str::OsStrExt;
 use crate::util::siphash::{SipHash24, SIPHASH_KEY};
 use crate::util::Printbuf;
 use crate::{fsck_err, fsck_err_on, inode_fsck_err, prt};
-use bitflags::bitflags;
+use cstruct_macros::stable_enum;
 use cstruct_macros::MaybeZeroable;
 use crate::format::{Bpos, Btree, SbFeature, Deleted, HashWhiteout, StrHashKind,
     StrHashOpt};
@@ -222,16 +222,16 @@ pub fn needs_whiteout<'t, T: HashTable>(
     Ok(found.is_some_and(|k| k.is::<T::Val>()))
 }
 
-bitflags! {
-    /// What a set does about a key of the same name. Both, as xattrs'
-    /// XATTR_CREATE | XATTR_REPLACE may be: an error either way.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct SetFlags: u8 {
-        /// There mustn't be one: it's returned, and nothing inserted.
-        const MUST_CREATE  = 1 << 0;
-        /// There must be one, to replace.
-        const MUST_REPLACE = 1 << 1;
-    }
+/// What a set does about a key of the same name. Both, as xattrs'
+/// XATTR_CREATE | XATTR_REPLACE may be: an error either way.
+#[stable_enum(closed)]
+#[mask(SetFlags: u8)]
+#[repr(u8)]
+pub enum SetFlag {
+    /// There mustn't be one: it's returned, and nothing inserted.
+    MUST_CREATE = 0,
+    /// There must be one, to replace.
+    MUST_REPLACE = 1,
 }
 
 /// Where @insert goes, in inode @inum as seen in @snapshot: None, with @iter
@@ -251,7 +251,7 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
     update_flags: UpdateTriggerFlags,
 ) -> Result<Option<TableKey<'i, T>>, BchError> {
     let fs = t.fs();
-    let peek_flags = BtreeIterFlags::from_bits_retain(update_flags.bits()) |
+    let peek_flags = BtreeIterFlags::from_bits(update_flags.into_bits()) |
         BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT;
     let must_create  = set_flags.contains(SetFlags::MUST_CREATE);
     let must_replace = set_flags.contains(SetFlags::MUST_REPLACE);

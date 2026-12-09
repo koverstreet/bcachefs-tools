@@ -17,12 +17,13 @@ use sum_refinements::{sum_refinement, SumRefinement};
 use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(ValidateFlags: u32)]
 #[repr(u32)]
-pub enum ValidateFlags {
-    write = 1 << 0,
-    commit = 1 << 1,
-    silent = 1 << 2,
+pub enum ValidateFlag {
+    write = 0,
+    commit = 1,
+    silent = 2,
 }
 
 #[stable_enum(closed)]
@@ -43,7 +44,7 @@ nest! {
         #>[bitfield(u16)]
         pub bits: pub struct BkeyValidateContextBits {
             #[bits(8)] pub from: BkeyValidateFrom,
-            #[bits(8, from = ValidateFlags::from_bits_retain)] pub flags: ValidateFlags,
+            #[bits(8)] pub flags: ValidateFlags,
         },
         pub level: u8,
         pub btree: Btree,

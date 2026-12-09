@@ -430,8 +430,7 @@ fn btree_uses_snapshots(btree: Btree) -> bool {
 /// shadowing, not silently hide the deletion.
 fn iter_flags(base: BtreeIterFlags, filtered: bool) -> BtreeIterFlags {
     if filtered {
-        base.difference(BtreeIterFlags::ALL_SNAPSHOTS)
-            .union(BtreeIterFlags::NOFILTER_WHITEOUTS)
+        (base - BtreeIterFlags::ALL_SNAPSHOTS) | BtreeIterFlags::NOFILTER_WHITEOUTS
     } else {
         base
     }

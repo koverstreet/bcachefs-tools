@@ -34,27 +34,27 @@ pub type workqueue_struct = queues::Workqueue;
 
 use crate::util::alloc::AllocError;
 use crate::util::ffi::Opaque;
-use bitflags::bitflags;
+use cstruct_macros::stable_enum;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use crate::util::ffi::c_ulong;
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
 
-bitflags! {
-    /// alloc_workqueue()'s WQ_* flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct WqFlags: u32 {
-        /// Not bound to a CPU.
-        const UNBOUND       = 1 << 1;
-        /// Frozen during suspend.
-        const FREEZABLE     = 1 << 2;
-        /// Has a rescuer, for work memory reclaim waits on.
-        const MEM_RECLAIM   = 1 << 3;
-        const HIGHPRI       = 1 << 4;
-        const CPU_INTENSIVE = 1 << 5;
-        const PERCPU        = 1 << 8;
-    }
+/// alloc_workqueue()'s WQ_* flags.
+#[stable_enum(closed)]
+#[mask(WqFlags: u32)]
+#[repr(u32)]
+pub enum WqFlag {
+    /// Not bound to a CPU.
+    UNBOUND       = 1,
+    /// Frozen during suspend.
+    FREEZABLE     = 2,
+    /// Has a rescuer, for work memory reclaim waits on.
+    MEM_RECLAIM   = 3,
+    HIGHPRI       = 4,
+    CPU_INTENSIVE = 5,
+    PERCPU        = 8,
 }
 
 /// A workqueue Rust owns, destroyed on drop - none until it's made, as a
@@ -88,7 +88,7 @@ impl Workqueue {
     /// C's are.
     pub fn new(name: &CStr, flags: WqFlags, max_active: i32) -> Result<Self, AllocError> {
         // SAFETY: plain; the name is copied
-        let wq = unsafe { queues::alloc_workqueue_name(name.as_ptr(), flags.bits(), max_active) };
+        let wq = unsafe { queues::alloc_workqueue_name(name.as_ptr(), flags.into_bits(), max_active) };
         NonNull::new(wq).map(|wq| Workqueue(Some(wq))).ok_or(AllocError)
     }
 

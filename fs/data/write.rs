@@ -871,19 +871,19 @@ pub(crate) type DevWriteRef = DevIoRef<DevWriteRefKind>;
 
 impl WriteArgs {
     pub(crate) fn flags(&self) -> w {
-        w::from_bits_retain(self.flags.into())
+        w::from_bits(self.flags.into())
     }
 
     pub(crate) fn has(&self, f: w) -> bool {
-        u32::from(self.flags) & f.bits() != 0
+        u32::from(self.flags) & f.into_bits() != 0
     }
 
     pub fn set(&mut self, f: w) {
-        self.flags |= f.bits() as u16;
+        self.flags |= f.into_bits() as u16;
     }
 
     pub(crate) fn clear(&mut self, f: w) {
-        self.flags &= !(f.bits() as u16);
+        self.flags &= !(f.into_bits() as u16);
     }
 
     /// The compression to use: none if the data is incompressible.

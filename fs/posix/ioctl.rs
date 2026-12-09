@@ -160,7 +160,7 @@ pub fn get_damage(fs: &Fs, inum: SubvolInum, user: UserVstruct<IoctlGetDamage>)
 /// - pointing at @target.
 fn readdir_filter(t: &TransAttempt<'_, '_>, flags: ReaddirFlags, dir: SubvolInum, view: u32,
                   d: Dirent<'_>, target: SubvolInum) -> Result<bool, BchError> {
-    let filter = flags.difference(ReaddirFlags::RECURSIVE);
+    let filter = flags - ReaddirFlags::RECURSIVE;
     if filter.is_empty() {
         Ok(true)
     } else if filter == ReaddirFlags::DAMAGED {
@@ -357,7 +357,7 @@ where
     }
 
     let mut r = Recursive { dir, dir_path: Printbuf::new(), path: Printbuf::new(), accessible, out };
-    let filter = flags.difference(ReaddirFlags::RECURSIVE);
+    let filter = flags - ReaddirFlags::RECURSIVE;
     let pos = if filter == ReaddirFlags::DAMAGED {
         r.damaged(fs, arg.pos)?
     } else if filter == ReaddirFlags::SUBVOLUMES_ONLY {

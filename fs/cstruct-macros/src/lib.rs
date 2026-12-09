@@ -452,21 +452,20 @@ pub fn xmacro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand("xmacro!", || xmacro::xmacro_expand(input.into()))
 }
 
-/// `#[stable_enum(closed|open|flags)]` on `#[repr(uN)] pub enum NAME { .. }`:
+/// `#[stable_enum(closed|open)]` on `#[repr(uN)] pub enum NAME { .. }`:
 /// what its values can be, and the type that is.
 ///
 ///   closed  a Rust enum
 ///   open    a newtype over the integer, the values its constants: a value
 ///           from outside can be anything, so it's Plain, and a word a
 ///           Volatile can hold
-///   flags   a bitflags type
 ///
-/// Any of them can be a #[bitfield]'s member, `#[bits(8)] btree_id: Btree`:
-/// it has the const into_bits() bitfield-struct converts with, and
-/// from_bits() - for flags, bitflags' from_bits() is the checked one, so a
-/// member names `from = T::from_bits_retain`. A closed enum's member only
-/// ever holds one of its values, as its type says; from_bits() of anything
-/// else is memory corruption, and panics.
+/// Either can be a #[bitfield]'s member, `#[bits(8)] btree_id: Btree`, as
+/// can its #[mask] set: each has the const into_bits() and from_bits()
+/// bitfield-struct converts with. A set's from_bits() keeps every bit, as
+/// an open enum's does any value. A closed enum's member only ever holds
+/// one of its values, as its type says; from_bits() of anything else is
+/// memory corruption, and panics.
 ///
 /// A variant prints and parses as its name, or its #[label("..")].
 /// `#[nr]`: Self::NR, past the
@@ -493,8 +492,7 @@ pub fn stable_enum(attr: proc_macro::TokenStream, item: proc_macro::TokenStream)
         let kind = match syn::parse::<Ident>(attr).map(|k| k.to_string()).as_deref() {
             Ok("closed") => EnumKind::Closed,
             Ok("open")   => EnumKind::Open,
-            Ok("flags")  => EnumKind::Flags,
-            _ => return Err("takes closed, open or flags".into()),
+            _ => return Err("takes closed or open - a flags type is a closed enum's #[mask]".into()),
         };
         stable_enum::declaration(kind, syn::parse(item).map_err(|e| e.to_string())?)
     })

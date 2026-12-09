@@ -298,7 +298,7 @@ const OPT_MODES: [u16; opts::NR] = {
     let mut modes = [0o444; opts::NR];
     let mut i = 0;
     while i < opts::NR {
-        if Opts::TABLE[i].flags.bits() & OptFlags::runtime.bits() != 0 {
+        if Opts::TABLE[i].flags.into_bits() & OptFlags::runtime.into_bits() != 0 {
             modes[i] = 0o644;
         }
         i += 1;
@@ -373,11 +373,11 @@ fn opt_store(c: &Fs, ca: Option<&Dev>, id: OptId, s: &str) -> Result<(), BchErro
 /// - but none that's hidden.
 const fn opts_with_files(fs: bool) -> [bool; opts::NR] {
     let (hidden, fs_opt, dev_opt) =
-        (OptFlags::hidden.bits(), OptFlags::fs.bits(), OptFlags::device.bits());
+        (OptFlags::hidden.into_bits(), OptFlags::fs.into_bits(), OptFlags::device.into_bits());
     let mut which = [false; opts::NR];
     let mut i = 0;
     while i < opts::NR {
-        let flags = Opts::TABLE[i].flags.bits();
+        let flags = Opts::TABLE[i].flags.into_bits();
         /*
          * For options that are both fs and device (currently only
          * @discard), expose only the per-device sysfs entry: the FS-level

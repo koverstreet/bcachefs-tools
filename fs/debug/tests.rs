@@ -492,7 +492,7 @@ fn test_extent_create_dup(fs: &Fs, inum: u64) -> TestRet {
 
         if size as u64 > res.sectors() {
             // durability 1: single_device.ktest formats one device
-            res.add(size as u64 - res.sectors(), 1, ReservationFlags::from_bits_retain(0))?;
+            res.add(size as u64 - res.sectors(), 1, ReservationFlags::empty())?;
         }
 
         t.insert_nonextent(Btree::extents, dup, INTERNAL_SNAPSHOT_NODE)

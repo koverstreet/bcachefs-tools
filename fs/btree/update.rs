@@ -272,7 +272,7 @@ impl Fs {
         update_flags: UpdateTriggerFlags,
     ) -> Result<(), BchError> {
         let trans = crate::btree_trans!(self);
-        match trans.delete_range_flags(btree_id, start, end, iter_flags.bits() | update_flags.bits()) {
+        match trans.delete_range_flags(btree_id, start, end, iter_flags.into_bits() | update_flags.into_bits()) {
             Err(e) if e.matches(Errcode::transaction_restart_nested) => Ok(()),
             r => r,
         }
@@ -298,7 +298,7 @@ impl Fs {
         commit_flags: impl Into<CommitOpts>,
         iter_flags:   BtreeIterFlags,
     ) -> Result<(), BchError> {
-        self.btree_insert_k_i(btree_id, key.as_ref(), disk_res, commit_flags.into(), iter_flags.bits())
+        self.btree_insert_k_i(btree_id, key.as_ref(), disk_res, commit_flags.into(), iter_flags.into_bits())
     }
 
     /// Not monomorphized per key type
@@ -920,7 +920,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     {
         if key.k().key_type().is_deleted() &&
             !flags.contains(UpdateTriggerFlags::KEY_CACHE_RECLAIM) &&
-            iter.flags & BtreeIterFlags::FILTER_SNAPSHOTS.bits() != 0 &&
+            iter.flags & BtreeIterFlags::FILTER_SNAPSHOTS.into_bits() != 0 &&
             self.need_whiteout_for_snapshot(iter.btree(), key.k().p)? {
             key.k_mut().set_key_type(BkeyType::whiteout);
         }
@@ -933,7 +933,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             assert!(p == iter.pos(), "update at {}, iterator at {}", p, iter.pos());
             let path_pos = t.paths()[path_idx].pos;
             if p != path_pos {
-                assert!(iter.flags & BtreeIterFlags::FILTER_SNAPSHOTS.bits() != 0,
+                assert!(iter.flags & BtreeIterFlags::FILTER_SNAPSHOTS.into_bits() != 0,
                         "update at {}, path at {}, not filtering snapshots", p, path_pos);
                 assert!(bkey_eq(p, path_pos), "update at {}, path at {}", p, path_pos);
                 assert!(is_ancestor(self, p.snapshot, path_pos.snapshot),
@@ -983,7 +983,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
         let path = &paths[path_idx];
         let (btree, level) = (path.btree_id(), path.level().expect("an update's path, at a node"));
-        let n = BtreeInsertEntry::new(key, path_idx, btree, level, path.cached(), flags.bits(), ip);
+        let n = BtreeInsertEntry::new(key, path_idx, btree, level, path.cached(), flags.into_bits(), ip);
         let k_p = n.key().k.p;
 
         ebug_assert!(path.should_be_locked(), "update by path {path_idx}, which isn't locked");
@@ -1079,7 +1079,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
         let u = paths.update_mut(i);
         u.bits.set_key_cache_already_flushed(true);
-        u.flags |= UpdateTriggerFlags::NORUN.bits();
+        u.flags |= UpdateTriggerFlags::NORUN.into_bits();
         let (key, old_k, old_v) = (u.queued_key(), u.old_k, u.old_v);
 
         let i = self.update_by_path(&mut paths, iter.path, key, flags, ip);
@@ -1101,7 +1101,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
              * key_cache_path every time iter->key_cache_path is set: the
              * index survives, the pointer doesn't.
              */
-            let intent = iter.flags & BtreeIterFlags::INTENT.bits() != 0;
+            let intent = iter.flags & BtreeIterFlags::INTENT.into_bits() != 0;
             if iter.key_cache_path.get() == 0 {
                 let flags = if intent { BtreeIterFlags::INTENT } else { BtreeIterFlags::empty() } | BtreeIterFlags::CACHED;
                 iter.key_cache_path.set(t.path_get(paths, iter.btree(), iter.pos(), 1, Some(Level::LEAF), flags,
@@ -1347,15 +1347,15 @@ impl<'a, 't> TransAttempt<'a, 't> {
         iter_flags: BtreeIterFlags,
         flags:      UpdateTriggerFlags,
     ) -> Result<(), BchError> {
-        self.insert_raw(Btree(btree.into()), key.into_any(), iter_flags.bits() | flags.bits())
+        self.insert_raw(Btree(btree.into()), key.into_any(), iter_flags.into_bits() | flags.into_bits())
     }
 
     /// @flags are the iterator's and the update's, one enum, as C has them.
     fn insert_raw(&self, btree: Btree, k: TransBkey<'a, 't>, flags: u32) -> Result<(), BchError> {
         let mut iter = BtreeIter::new(self, btree, k.k().p,
-                                      BtreeIterFlags::INTENT | BtreeIterFlags::from_bits_retain(flags));
+                                      BtreeIterFlags::INTENT | BtreeIterFlags::from_bits(flags));
         iter.traverse(self)?;
-        self.update_ip(&iter, k, UpdateTriggerFlags::from_bits_retain(flags), crate::ret_ip!())
+        self.update_ip(&iter, k, UpdateTriggerFlags::from_bits(flags), crate::ret_ip!())
     }
 
     pub fn insert_nonextent<V: ?Sized + ValidatedVal>(
@@ -1411,7 +1411,7 @@ impl BtreeTrans<'_> {
         end:   Bpos,
         flags: UpdateTriggerFlags,
     ) -> Result<(), BchError> {
-        self.delete_range_flags(btree, start, end, flags.bits())
+        self.delete_range_flags(btree, start, end, flags.into_bits())
     }
 
     /// delete_range(), @flags the iterator's and the update's, one enum, as C
@@ -1419,11 +1419,11 @@ impl BtreeTrans<'_> {
     fn delete_range_flags(&self, btree: Btree, start: Bpos, end: Bpos, flags: u32) -> Result<(), BchError> {
         let restart_count = self.restart_count();
 
-        let mut iter = BtreeIter::new(self, btree, start, BtreeIterFlags::INTENT | BtreeIterFlags::from_bits_retain(flags));
+        let mut iter = BtreeIter::new(self, btree, start, BtreeIterFlags::INTENT | BtreeIterFlags::from_bits(flags));
 
         let ret = loop {
             if let Err(e) = self.lockrestart_do(|t| {
-                delete_range_one(t, &mut iter, end, UpdateTriggerFlags::from_bits_retain(flags))
+                delete_range_one(t, &mut iter, end, UpdateTriggerFlags::from_bits(flags))
             }) {
                 break e;
             }

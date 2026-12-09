@@ -264,7 +264,7 @@ pub enum ExtentFlag {
 pub struct ExtentFlagsEntry {
     #[bits(default = 1 << ExtentEntryType::flags.0)]
     pub(self) type_: u7,
-    #[bits(57, from = ExtentFlags::from_bits_retain)] flags: ExtentFlags,
+    #[bits(57)] flags: ExtentFlags,
 }
 
 /// An extent entry: as long as the arm its type selects, not the union - or,

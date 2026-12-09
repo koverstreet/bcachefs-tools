@@ -120,11 +120,11 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::mem;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{fence, AtomicI64, AtomicPtr,
+use core::sync::atomic::{fence, AtomicI64, AtomicPtr, AtomicUsize,
     Ordering::{Acquire, Relaxed, SeqCst}};
 use crate::alloc::foreground::Watermark;
 use crate::btree::iter::TransAttempt;
-use crate::data_structures::{enum_array::EnumArray, enum_set::AtomicBitflags, fifo::FifoRead};
+use crate::data_structures::{enum_array::EnumArray, enum_set::EnumSet, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError, Errcode};
 use crate::format::{DataType, Jset, JsetEntry, JsetEntryType, SbFeature};
@@ -511,7 +511,7 @@ nest! {
         #[pin]
         pub in_flight: InFlight,
 
-        pub flags: AtomicBitflags<JournalFlag>,
+        pub flags: EnumSet<JournalFlag, AtomicUsize>,
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         #[init(crate::os::kernel::AtomicThreadId::none())]
         pub stop_thread: crate::os::kernel::AtomicThreadId,
@@ -648,12 +648,13 @@ pub struct JournalEntryRes {
     pub u64s: Volatile<u32>,
 }
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(JournalCycleFlags: u32)]
 #[repr(u32)]
-pub enum JournalCycleFlags {
-    must_close = 1 << 0,
-    must_open = 1 << 1,
-    force_close = 1 << 2,
+pub enum JournalCycleFlag {
+    must_close = 0,
+    must_open = 1,
+    force_close = 2,
 }
 
 /* First bits for BCH_WATERMARK: */
@@ -1567,7 +1568,7 @@ impl Journal {
                 self.entry_close(g, Close::Closed(pins));
             }
 
-            flags.remove(Cycle::must_close | Cycle::force_close);
+            flags -= Cycle::must_close | Cycle::force_close;
 
             if !self.should_open(flags) {
                 return Ok(());
@@ -1575,7 +1576,7 @@ impl Journal {
 
             self.entry_open(pins, g)?;
 
-            flags.remove(Cycle::must_open);
+            flags -= Cycle::must_open;
         }
     }
 

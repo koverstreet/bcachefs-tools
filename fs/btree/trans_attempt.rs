@@ -1180,14 +1180,14 @@ pub struct CommitOpts(u32);
 
 impl CommitOpts {
     /// Mask of the watermark bits: everything below the lowest flag bit.
-    const WATERMARK_MASK: u32 = CommitFlags::NO_ENOSPC.bits() - 1;
+    const WATERMARK_MASK: u32 = CommitFlags::NO_ENOSPC.into_bits() - 1;
 
     pub const fn new() -> Self {
         CommitOpts(0)
     }
 
     pub const fn flags(self, flags: CommitFlags) -> Self {
-        CommitOpts(self.0 | flags.bits())
+        CommitOpts(self.0 | flags.into_bits())
     }
 
     pub const fn watermark(self, w: Watermark) -> Self {
@@ -1199,7 +1199,7 @@ impl CommitOpts {
     }
 
     pub(crate) const fn to_c(self) -> TransCommitFlags {
-        TransCommitFlags::from_bits_retain(self.0)
+        TransCommitFlags::from_bits(self.0)
     }
 
     /// A btree update's watermark: copygc's becomes btree_copygc, and below
@@ -1223,7 +1223,7 @@ impl From<CommitFlags> for CommitOpts {
 impl ToText for CommitOpts {
     fn to_text(&self, out: &mut Printbuf) {
         let watermark = self.get_watermark();
-        let flags = TransCommitFlags::from_bits_retain(self.0 & !Self::WATERMARK_MASK);
+        let flags = TransCommitFlags::from_bits(self.0 & !Self::WATERMARK_MASK);
 
         crate::prt!(out, "watermark={watermark}");
         if !flags.is_empty() {
@@ -1234,7 +1234,7 @@ impl ToText for CommitOpts {
 
 impl From<TransCommitFlags> for CommitOpts {
     fn from(flags: TransCommitFlags) -> Self {
-        CommitOpts(flags.bits())
+        CommitOpts(flags.into_bits())
     }
 }
 

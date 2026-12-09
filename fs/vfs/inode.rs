@@ -36,9 +36,10 @@
 #![allow(non_camel_case_types)]
 
 use crate::data_structures::sort::insertion_sort_by_key;
-use crate::data_structures::{array_vec::ArrayVec, enum_set::AtomicBitflags, fast_list::{Listed, Slot}};
+use crate::data_structures::{array_vec::ArrayVec, enum_set::EnumSet, fast_list::{Listed, Slot}};
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
+use core::sync::atomic::AtomicUsize;
 
 use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, TransAttempt};
@@ -102,7 +103,7 @@ pub struct InodeInfo<St = Live> {
     #[pin]
     #[init(unsafe { Listed::reserved(slot) })]
     pub ei_listed: Placed<Listed<InodeInfo>, crate::at!(InodeInfo<St>.ei_listed)>,
-    pub ei_flags: AtomicBitflags<InodeInfoFlag>,
+    pub ei_flags: EnumSet<InodeInfoFlag, AtomicUsize>,
 
     #[pin]
     #[init(new_lock!((), "InodeInfo::ei_update_lock"))]

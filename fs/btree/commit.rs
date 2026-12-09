@@ -52,11 +52,11 @@ fn jset_u64s(u64s: usize) -> usize {
 }
 
 fn watermark(flags: CommitOpts) -> u32 {
-    flags.to_c().bits() & Watermark::MASK
+    flags.to_c().into_bits() & Watermark::MASK
 }
 
 fn has(flags: CommitOpts, f: CommitFlags) -> bool {
-    flags.to_c().bits() & f.bits() != 0
+    flags.to_c().into_bits() & f.into_bits() != 0
 }
 
 /// What a commit hands its journal reservation's seq to: a flush, taken and
@@ -186,7 +186,7 @@ impl BtreeTrans<'_> {
         assert!(u32::from(i.bkey_type) == BtreeNodeType::of(i.level().into(), path.btree_id()).0);
         ebug_assert!(!(i.level() == Level::LEAF &&
                        i.btree_id().has_snapshots() &&
-                       i.flags & BtreeIterUpdateTriggerFlags::internal_snapshot_node.bits() == 0 &&
+                       i.flags & BtreeIterUpdateTriggerFlags::internal_snapshot_node.into_bits() == 0 &&
                        fs.journal.flags.get(JournalFlag::replay_done) &&
                        k.k.p.snapshot != 0 &&
                        fs.snapshots.is_leaf(k.k.p.snapshot) == Ok(false)));
@@ -587,7 +587,7 @@ impl BtreeTrans<'_> {
 
         for i in paths.updates() {
             crate::warn_once!(i.level() == Level::LEAF &&
-                              i.flags & BtreeIterUpdateTriggerFlags::norun.bits() == 0 &&
+                              i.flags & BtreeIterUpdateTriggerFlags::norun.into_bits() == 0 &&
                               matches!(i.btree_id(), Btree::extents | Btree::reflink),
                               self.fs(), "{}(): update to {} without a disk reservation",
                               self.fn_name(), i.btree_id());
@@ -692,7 +692,7 @@ impl BtreeTrans<'_> {
             }
 
             for (i, k) in paths.update_keys() {
-                if i.key_cache_already_flushed() || i.flags & BtreeIterUpdateTriggerFlags::nojournal.bits() != 0 {
+                if i.key_cache_already_flushed() || i.flags & BtreeIterUpdateTriggerFlags::nojournal.into_bits() != 0 {
                     continue;
                 }
 
@@ -1038,7 +1038,7 @@ impl BtreeTrans<'_> {
 
             ebug_assert!(pu.paths[i.path].intent_locked(i.level()));
 
-            if i.key_cache_already_flushed() || i.flags & BtreeIterUpdateTriggerFlags::nojournal.bits() != 0 {
+            if i.key_cache_already_flushed() || i.flags & BtreeIterUpdateTriggerFlags::nojournal.into_bits() != 0 {
                 idx += 1;
                 continue;
             }

@@ -10,7 +10,7 @@ use crate::device_scan::OpenedFs;
 use crate::wrappers::{handle::BcachefsHandle, sysfs};
 
 fn opt_flags() -> u32 {
-    OptFlags::fs.bits() | OptFlags::device.bits()
+    OptFlags::fs.into_bits() | OptFlags::device.into_bits()
 }
 
 fn set_option_cmd() -> Command {
@@ -81,7 +81,7 @@ fn set_option_online(
             failed.insert(name.as_str());
             continue;
         };
-        let flags = opt.flags.bits();
+        let flags = opt.flags.into_bits();
 
         if flags & opt_flags() == 0 {
             eprintln!("Can't set option {name}");
@@ -96,15 +96,15 @@ fn set_option_online(
         // and testing fs|device above lets it through to fail.
         // Many such options *can* be set with the filesystem unmounted, so
         // say that rather than just refusing.
-        if flags & OptFlags::runtime.bits() == 0 {
+        if flags & OptFlags::runtime.into_bits() == 0 {
             eprintln!("{name} cannot be set while the filesystem is mounted \
                        (unmount and set it offline)");
             failed.insert(name.as_str());
             continue;
         }
 
-        let is_fs_opt = flags & OptFlags::fs.bits() != 0;
-        let is_device_opt = flags & OptFlags::device.bits() != 0;
+        let is_fs_opt = flags & OptFlags::fs.into_bits() != 0;
+        let is_device_opt = flags & OptFlags::device.into_bits() != 0;
 
         if is_fs_opt && !is_device_opt {
             if let Err(e) = sysfs::sysfs_write_str(fs.sysfs_fd(), &format!("options/{name}"), value) {
@@ -168,7 +168,7 @@ fn set_option_offline(
             failed.insert(name.as_str());
             continue;
         };
-        let flags = opt.flags.bits();
+        let flags = opt.flags.into_bits();
 
         if flags & opt_flags() == 0 {
             eprintln!("Can't set option {name}");
@@ -186,7 +186,7 @@ fn set_option_offline(
             continue;
         };
 
-        if flags & OptFlags::fs.bits() != 0 {
+        if flags & OptFlags::fs.into_bits() != 0 {
             if let Err(e) = fs.opt_hook_pre_set(None, opt_id, val) {
                 eprintln!("Error setting {name}: {e}");
                 failed.insert(name.as_str());
@@ -200,7 +200,7 @@ fn set_option_offline(
             modified = true;
         }
 
-        if flags & OptFlags::device.bits() != 0 {
+        if flags & OptFlags::device.into_bits() != 0 {
             let indices: Vec<u32> = if !dev_idxs.is_empty() {
                 dev_idxs.to_vec()
             } else {

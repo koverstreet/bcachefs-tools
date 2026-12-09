@@ -26,7 +26,7 @@
 
 use crate::fs::{Dev, Fs};
 use crate::util::errno::Errno;
-use crate::alloc::accounting_format::DataTypes_bits;
+use crate::alloc::accounting_format::DataTypes;
 use crate::init::{dev::DiskSb, passes_format::RecoveryPass};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
@@ -58,23 +58,24 @@ use cstruct_macros::{MaybeZeroable, stable_enum, Options, Publish, TypeInfo};
  */
 
 /* When can be set: */
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(OptFlags: u32)]
 #[repr(u32)]
-pub enum OptFlags {
-    fs = 1 << 0,                /* Filesystem option */
-    device = 1 << 1,            /* Device option */
-    inode = 1 << 2,             /* Inode option */
-    format = 1 << 3,            /* May be specified at format time */
-    mount = 1 << 4,             /* May be specified at mount time */
-    runtime = 1 << 5,           /* May be specified at runtime */
-    human_readable = 1 << 6,
-    must_be_pow_2 = 1 << 7,     /* Must be power of 2 */
-    sb_field_sectors = 1 << 8,  /* Superblock field is >> 9 of actual value */
-    sb_field_ilog2 = 1 << 9,    /* Superblock field is ilog2 of actual value */
-    sb_field_one_bias = 1 << 10, /* 0 means default value */
-    hidden = 1 << 11,
-    mount_old = 1 << 12,        /* May not be specified at mount time, but don't fail the mount */
-    nodoc = 1 << 13,            /* Omit from generated documentation */
+pub enum OptFlag {
+    fs = 0,                 /* Filesystem option */
+    device = 1,             /* Device option */
+    inode = 2,              /* Inode option */
+    format = 3,             /* May be specified at format time */
+    mount = 4,              /* May be specified at mount time */
+    runtime = 5,            /* May be specified at runtime */
+    human_readable = 6,
+    must_be_pow_2 = 7,      /* Must be power of 2 */
+    sb_field_sectors = 8,   /* Superblock field is >> 9 of actual value */
+    sb_field_ilog2 = 9,     /* Superblock field is ilog2 of actual value */
+    sb_field_one_bias = 10, /* 0 means default value */
+    hidden = 11,
+    mount_old = 12,         /* May not be specified at mount time, but don't fail the mount */
+    nodoc = 13,             /* Omit from generated documentation */
 }
 
 /* the ratelimit_errors option's default: on in the kernel */
@@ -592,10 +593,10 @@ pub struct Opts {
     pub durability: u8,
 
     /// Allowed data types for this device: journal, btree, and/or user
-    #[opt(bitfield(DataType, DataTypes_bits::journal | DataTypes_bits::btree | DataTypes_bits::user),
+    #[opt(bitfield(DataType, DataTypes::journal.union(DataTypes::btree).union(DataTypes::user).into_bits()),
           flags = device | format,
           sb = Member::data_allowed,
-          default = DataTypes_bits::journal | DataTypes_bits::btree | DataTypes_bits::user,
+          default = DataTypes::journal.union(DataTypes::btree).union(DataTypes::user).into_bits(),
           hint = "types")]
     pub data_allowed: u8,
 
@@ -1267,7 +1268,7 @@ pub fn opts_to_text(out: &mut Printbuf, opts: &Opts, fs: Option<&Fs>, sb: Option
                     mask: Option<&OptsMask>, show_mask: u32, hide_mask: u32, flags: u32) {
     let shown = OPTS.iter()
         .filter(|opt| {
-            let f = opt.flags.bits();
+            let f = opt.flags.into_bits();
             f & hide_mask == 0 && f & show_mask != 0 && mask.is_none_or(|m| m[opt.id.0 as usize])
         })
         .map(|opt| (opt, opts.get(opt.id)))

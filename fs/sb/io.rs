@@ -193,10 +193,11 @@ use pin_init::{init, stack_pin_init, zeroed, Init, Zeroable};
  * bringup: this write is part of bringing the filesystem up - allowed before
  * a start has begun, see __bch2_write_super()
  */
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(SbWriteFlags: u32)]
 #[repr(u32)]
-pub enum SbWriteFlags {
-    bringup = 1 << 0,
+pub enum SbWriteFlag {
+    bringup = 0,
 }
 
 /*
@@ -566,9 +567,9 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &Opts, read_offset: u64,
     sb_compatible(sb, out)?;
 
     if opts.no_version_check == 0 {
-        let incompat = sb.features.get().difference(SbFeatures::all());
+        let incompat = sb.features.get() - SbFeatures::all();
         let incompat_bit = if !incompat.is_empty() {
-            incompat.bits().trailing_zeros()
+            incompat.into_bits().trailing_zeros()
         } else if sb.features_hi.get() != 0 {
             64 + sb.features_hi.get().trailing_zeros()
         } else {
@@ -751,7 +752,7 @@ impl Fs {
     pub(crate) fn set_feature(&self, feature: SbFeature) {
         let mut sb = self.sb_lock();
         if !self.feature(feature) {
-            sb.sb_mut().features.update(|f| f | feature.into());
+            sb.sb_mut().features.update(|f| f | feature);
             self.write_super(&mut sb);
         }
     }
@@ -893,7 +894,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
             let v = opt_from_sb(sb, opt.id, None);
             write!(out, "{}:\t", opt.name);
             opt_to_text(&mut out, None, Some(sb), opt, v,
-                        OptFlags::human_readable.bits() | OPT_SHOW_FULL_LIST);
+                        OptFlags::human_readable.into_bits() | OPT_SHOW_FULL_LIST);
             out.newline();
         }
     }

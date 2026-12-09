@@ -23,7 +23,7 @@ use crate::util::{fmt_bytes_human, fmt_duration_human, fmt_sectors_human, parse_
 use crate::wrappers::{handle::BcachefsHandle, sysfs::{self, bcachefs_kernel_version}};
 
 fn device_add_opt_flags() -> u32 {
-    OptFlags::format.bits() | OptFlags::device.bits()
+    OptFlags::format.into_bits() | OptFlags::device.into_bits()
 }
 
 fn device_add_cmd() -> Command {

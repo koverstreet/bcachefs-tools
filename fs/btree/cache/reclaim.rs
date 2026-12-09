@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use bitflags::bitflags;
+use cstruct_macros::stable_enum;
 use core::sync::atomic::Ordering::{Acquire, Relaxed};
 use crate::btree::cache::{btree_node_pos_to_text, cached_node, BtreeCacheGuard,
     BtreeCacheNotFreedReason as NotFreed, FsBtreeCache, OwnedNode};
@@ -38,12 +38,12 @@ impl FsBtreeCache {
     }
 }
 
-bitflags! {
-    #[derive(Clone, Copy)]
-    pub(super) struct ReclaimFlags: u32 {
-        const SHRINKER    = 1 << 0;
-        const ALLOW_DIRTY = 1 << 1;
-    }
+#[stable_enum(closed)]
+#[mask(ReclaimFlags: u32)]
+#[repr(u32)]
+pub enum ReclaimFlag {
+    SHRINKER = 0,
+    ALLOW_DIRTY = 1,
 }
 
 impl Fs {

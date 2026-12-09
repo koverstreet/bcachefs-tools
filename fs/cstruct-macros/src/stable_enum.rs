@@ -177,7 +177,7 @@ pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenSt
             Some("own_to_text") => own_to_text = true,
             Some("nr")          => nr = true,
             Some("arm_columns") => columns = self::columns(args()?).map_err(err)?,
-            Some("mask")        => mask = Some(EnumDef { kind: EnumKind::Flags, ..tag_enum(args()?).map_err(err)? }),
+            Some("mask")        => mask = Some(tag_enum(args()?).map_err(err)?),
             Some("doc")         => docs.extend(doc_of(a)),
             _ => {
                 let path = a.path();
@@ -188,12 +188,6 @@ pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenSt
     let repr = repr.filter(|r| int_bits(&r.to_string()).is_some())
         .ok_or_else(|| err("#[repr(uN)]: its integer type".into()))?;
     let e = EnumDef { kind, name: name.clone(), docs, repr, variants: Vec::new(), own_to_text, nr };
-    if e.kind == EnumKind::Flags && !columns.is_empty() {
-        return Err(err("#[arm_columns] are an enum's, not flags' - bits".into()));
-    }
-    if e.kind == EnumKind::Flags && mask.is_some() {
-        return Err(err("#[mask] is of bit numbers, not flags".into()));
-    }
     let arms = arms(item.variants.to_token_stream(), &columns, false).map_err(err)?;
 
     let mut out = generate(&e, &arms, &columns);
@@ -203,8 +197,10 @@ pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenSt
             out.extend(enum_of(k, arms.iter().map(|a| (a, a.cols[i].value()))));
         }
     }
-    if let Some(m) = &mask {
-        out.extend(mask_of(m, &e, &arms));
+    match &mask {
+        Some(m) => out.extend(set_of(&e, &arms, &m.name, &m.repr).map_err(err)?),
+        None if e.kind == EnumKind::Closed => out.extend(bit_enum(&e, &arms)),
+        None => {}
     }
     Ok(out)
 }
@@ -249,36 +245,141 @@ fn enum_of<'a>(e: &EnumDef, arms: impl Iterator<Item = (&'a Arm, &'a syn::Expr)>
     enum_gen(&def)
 }
 
-/// #[mask(NAME: REPR)]: flags @m of bit numbers @bits, a flag per arm, 1 <<
-/// its value, named and printed as the arm.
-fn mask_of(m: &EnumDef, bits: &EnumDef, arms: &[Arm]) -> TokenStream {
-    let (repr, bits_ty) = (&m.repr, &bits.name);
-    let def = EnumDef {
-        variants: arms.iter().map(|a| {
-            let arm = &a.name;
-            let bit = match bits.kind {
-                EnumKind::Closed => quote!((#bits_ty::#arm as u32)),
-                _ => quote!(#bits_ty::#arm.0),
-            };
-            EnumVariant {
-                name:   arm.clone(),
-                value:  Some(syn::parse_quote!((1 as #repr) << #bit)),
-                label:  Some(a.label.clone().unwrap_or_else(|| arm.to_string())),
-                docs:   a.docs.clone(),
-            }
-        }).collect(),
-        ..m.clone()
+/// A closed enum without a #[mask]: its sets are C's flags words, of usize,
+/// a bit past its largest value.
+fn bit_enum(e: &EnumDef, arms: &[Arm]) -> TokenStream {
+    let name = &e.name;
+    // a negative value, unlocked's -1, isn't a bit
+    let nr = past_largest(arms.iter().map(|a| { let n = &a.name; quote!(#name::#n as i64) }), quote!(i64));
+    bit_enum_impl(e, quote!(usize), quote!(crate::types::bits_to_longs(#nr as usize)))
+}
+
+/// Enum @e's BitEnum: its sets in @word words, @words of them.
+fn bit_enum_impl(e: &EnumDef, word: TokenStream, words: TokenStream) -> TokenStream {
+    let (name, repr) = (&e.name, &e.repr);
+    let (bit, from_bit) = match e.kind {
+        EnumKind::Closed => (quote!(self as usize), quote!(#repr::try_from(bit).ok().and_then(Self::try_from_bits))),
+        _                => (quote!(self.0 as usize), quote!(#repr::try_from(bit).ok().map(Self))),
     };
-    let mut out = enum_gen(&def);
-    let (name, past) = (&m.name, format!("{bits_ty}: a value past {}'s bits", m.name));
-    out.extend(quote! {
-        impl From<#bits_ty> for #name {
-            fn from(v: #bits_ty) -> Self {
-                Self::from_bits_retain((1 as #repr).checked_shl(v.into_bits() as u32).expect(#past))
+    quote! {
+        impl crate::data_structures::enum_set::BitEnum for #name {
+            type Word = #word;
+            type Bits<S: ::bitvec::store::BitStore<Mem = #word>> = ::bitvec::array::BitArray<[S; #words]>;
+            fn bit(self) -> usize { #bit }
+            fn from_bit(bit: usize) -> Option<Self> { #from_bit }
+        }
+    }
+}
+
+/// #[mask(@set: @set_repr)] on enum @e, of @arms: its set, EnumSet<@e>, as
+/// many bits as @set_repr - a flag per arm, `SET::arm` - and the const fns a
+/// set takes in a const, over the bit-array's: bitvec's, on its words.
+fn set_of(e: &EnumDef, arms: &[Arm], set: &Ident, set_repr: &Ident) -> Result<TokenStream, String> {
+    let name = &e.name;
+    let bits = int_bits(&set_repr.to_string()).ok_or("#[mask(SET: REPR)]: REPR is u8 to u64")?;
+    let word_bits = bits.min(32);
+    let (word, words) = (format_ident!("u{word_bits}"), (bits / word_bits) as usize);
+    let bit_enum = bit_enum_impl(e, quote!(#word), quote!(#words));
+    let (bit, past) = match e.kind {
+        EnumKind::Closed => (quote!(v as usize),
+                             past_largest(arms.iter().map(|a| { let n = &a.name; quote!(#name::#n as i64) }), quote!(i64))),
+        _ => (quote!(v.0 as usize), quote!(0)),
+    };
+    let too_many = format!("{name}: more values than #[mask({set}: {set_repr})] has bits");
+    let names: Vec<&Ident> = arms.iter().map(|a| &a.name).collect();
+    let docs = arms.iter().map(|a| { let d = &a.docs; quote!(#(#[doc = #d])*) });
+    let shifts: Vec<Literal> = (0..words).map(|i| Literal::u32_unsuffixed(i as u32 * word_bits)).collect();
+    let idx: Vec<Literal> = (0..words).map(Literal::usize_unsuffixed).collect();
+    let doc = format!("A set of {name}s: its flags, a bit each - {bits} of them.");
+
+    Ok(quote! {
+        const _: () = assert!(#past <= #bits as i64, #too_many);
+
+        #bit_enum
+
+        #[doc = #doc]
+        pub type #set = crate::data_structures::enum_set::EnumSet<#name>;
+
+        #[allow(non_upper_case_globals)]
+        impl crate::data_structures::enum_set::EnumSet<#name> {
+            #(#docs pub const #names: Self = Self::of(#name::#names);)*
+
+            pub const fn empty() -> Self {
+                Self(::bitvec::array::BitArray::ZERO, ::core::marker::PhantomData)
+            }
+
+            pub const fn all() -> Self {
+                Self::from_bits(0 #(| (1 as #set_repr) << { let v = #name::#names; #bit })*)
+            }
+
+            /// @v, a set of one.
+            pub const fn of(v: #name) -> Self {
+                Self(Self::empty().0.with(#bit), ::core::marker::PhantomData)
+            }
+
+            /// False for a value past its bits.
+            pub const fn has(&self, v: #name) -> bool {
+                self.0.test(#bit)
+            }
+
+            pub const fn into_bits(self) -> #set_repr {
+                let d = &self.0.data;
+                0 #(| (d[#idx] as #set_repr) << #shifts)*
+            }
+
+            pub const fn from_bits(b: #set_repr) -> Self {
+                Self(::bitvec::array::BitArray::new([#((b >> #shifts) as #word),*]), ::core::marker::PhantomData)
+            }
+
+            /// None if it has a bit no variant's: a set from outside.
+            pub const fn known(self) -> Option<Self> {
+                if Self::all().contains(self) { Some(self) } else { None }
+            }
+
+            pub const fn contains(&self, o: Self) -> bool {
+                o.0.difference(self.0).count_ones() == 0
+            }
+
+            pub const fn intersects(&self, o: Self) -> bool {
+                self.0.intersection(o.0).count_ones() != 0
+            }
+
+            pub const fn union(self, o: Self) -> Self {
+                Self(self.0.union(o.0), ::core::marker::PhantomData)
+            }
+
+            pub const fn is_empty(&self) -> bool {
+                self.len() == 0
+            }
+
+            pub const fn len(&self) -> usize {
+                self.0.count_ones()
+            }
+
+            pub fn set(&mut self, v: impl Into<Self>, on: bool) {
+                if on { *self |= v.into() } else { *self -= v.into() }
             }
         }
-    });
-    out
+
+        impl<R: Into<#set>> ::core::ops::BitOr<R> for #name {
+            type Output = #set;
+            fn bitor(self, r: R) -> #set { #set::of(self) | r }
+        }
+
+        impl crate::types::LeValue<#set_repr> for #set {
+            fn from_int(v: #set_repr) -> Self { Self::from_bits(v) }
+            fn into_int(self) -> #set_repr { self.into_bits() }
+        }
+
+        impl From<#set> for u64 {
+            fn from(s: #set) -> u64 { s.into_bits().into() }
+        }
+
+        impl TryFrom<u64> for #set {
+            type Error = <#set_repr as TryFrom<u64>>::Error;
+            fn try_from(v: u64) -> Result<Self, Self::Error> { #set_repr::try_from(v).map(Self::from_bits) }
+        }
+    })
 }
 
 /// Enum @e of @arms, and a const fn of it per column.
@@ -393,24 +494,16 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     // A variant with no value counts from the last that has one - not from
     // the one before it, which would make a const chain as long as the enum:
     // too deep for rustc, at PersistentCounter's hundreds. A closed
-    // enum's is Rust's own, the one before it plus one; flags' are their
-    // bits module's.
+    // enum's is Rust's own, the one before it plus one.
     let mut out = TokenStream::new();
     let mut values = Vec::new();
-    // as plain integers, each by its name: the flags' bits module
-    let mut raw_values = Vec::new();
     let mut base = None;
     let mut n = 0;
     for (v, EnumVariant { value, .. }) in names.iter().zip(&e.variants) {
         let k = Literal::usize_unsuffixed(n);
-        raw_values.push(match (value, base) {
-            (Some(x), _) => quote!(#x),
-            (None, Some(b)) => quote!(#b + #k),
-            (None, None) => quote!(#k),
-        });
         values.push(match (value, base, e.kind) {
             (Some(x), ..) => Some(quote!(#x)),
-            (None, _, EnumKind::Closed | EnumKind::Flags) => None,
+            (None, _, EnumKind::Closed) => None,
             (None, Some(b), EnumKind::Open) => Some(quote!(Self::#b.0 + #k)),
             (None, None, EnumKind::Open) => Some(quote!(#k)),
         });
@@ -425,40 +518,34 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     let name = &e.name;
     let attrs = e.docs.iter().map(|d| quote!(#[doc = #d]));
     let attrs = quote!(#(#attrs)*);
-    let bits_mod = format_ident!("{name}_bits");
     let docs: Vec<_> = e.variants.iter().map(|v| { let d = &v.docs; quote!(#(#[doc = #d])*) }).collect();
     let discs = values.iter().map(|v| v.as_ref().map(|x| quote!(= #x)));
     let values = values.iter().map(|v| v.as_ref().expect("an open enum's values are all made"));
-    // An open enum's or flags' integer, in and out
-    let (from_int, to_int) = match e.kind {
-        EnumKind::Flags => (quote!(Self::from_bits_retain), quote!(bits())),
-        _ => (quote!(Self), quote!(0)),
-    };
     // An LeN field of an open enum is stored as its integer or a narrower
-    // one - a byte of a u32 enum - and one of flags as theirs
+    // one - a byte of a u32 enum
     let uints = ["u8", "u16", "u32", "u64"];
     let n = uints.iter().position(|u| repr == u).map_or(0, |i| i + 1);
-    let widths = if e.kind == EnumKind::Flags { &uints[n.saturating_sub(1)..n] } else { &uints[..n] };
+    let widths = &uints[..n];
     let too_wide = format!("{name}: a value too wide for its field");
     let le_values = widths.iter().map(|w| {
         let w = format_ident!("{w}");
         quote! {
             impl crate::types::LeValue<#w> for #name {
-                fn from_int(v: #w) -> Self { #from_int(v.into()) }
-                fn into_int(self) -> #w { #w::try_from(self.#to_int).expect(#too_wide) }
+                fn from_int(v: #w) -> Self { Self(v.into()) }
+                fn into_int(self) -> #w { #w::try_from(self.0).expect(#too_wide) }
             }
         }
     });
     let int_impls = (e.kind != EnumKind::Closed).then(|| quote! {
         impl #name {
-            pub const fn into_bits(self) -> #repr { self.#to_int }
+            pub const fn into_bits(self) -> #repr { self.0 }
         }
         impl From<#name> for u64 {
-            fn from(v: #name) -> u64 { v.#to_int.into() }
+            fn from(v: #name) -> u64 { v.0.into() }
         }
         impl TryFrom<u64> for #name {
             type Error = <#repr as TryFrom<u64>>::Error;
-            fn try_from(v: u64) -> Result<Self, Self::Error> { #repr::try_from(v).map(#from_int) }
+            fn try_from(v: u64) -> Result<Self, Self::Error> { #repr::try_from(v).map(Self) }
         }
         // SAFETY: its integer, every value of which is one
         unsafe impl crate::util::vstructs::Plain for #name {}
@@ -467,11 +554,8 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     out.extend(match e.kind {
         EnumKind::Closed => {
             // what it prints as: its label
-            let labels = e.variants.iter().map(|v| e.label(v).map(|l| quote!(#[label(#l)])));
+            let labels = e.variants.iter().map(|v| { let l = e.label(v); quote!(#[label(#l)]) });
             let msg = format!("{name}::from_bits(): not a {name}");
-            // as bit numbers: a set of them takes a bit past the largest -
-            // a negative value, unlocked's -1, isn't one
-            let nr = past_largest(names.iter().map(|v| { let i = variant_int(e, v); quote!(#i as i64) }), quote!(i64));
             quote! {
                 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, crate::util::ToText)]
                 #[repr(#repr)]
@@ -491,13 +575,6 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
                     }
                     pub const fn into_bits(self) -> #repr { self as #repr }
                 }
-                impl crate::data_structures::enum_set::BitEnum for #name {
-                    type Words = ::bitvec::array::BitArray<[::core::sync::atomic::AtomicUsize; crate::types::bits_to_longs(#nr as usize)]>;
-                    fn bit(self) -> usize { self as usize }
-                    fn from_bit(bit: usize) -> Option<Self> {
-                        #repr::try_from(bit).ok().and_then(Self::try_from_bits)
-                    }
-                }
             }
         }
         EnumKind::Open => quote! {
@@ -512,27 +589,6 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
             }
             #int_impls
         },
-        EnumKind::Flags => quote! {
-            ::bitflags::bitflags! {
-                #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-                #[repr(transparent)]
-                #attrs
-                pub struct #name: #repr {
-                    #(#docs #[allow(non_upper_case_globals)] const #names = #bits_mod::#names;)*
-                }
-            }
-            #int_impls
-
-            // The flags as plain integers, for a type-level constant: one
-            // that calls bitflags' const fns can cycle in rustc's
-            // coherence checking (Debian's 1.97.1)
-            #[allow(non_snake_case, non_upper_case_globals)]
-            pub mod #bits_mod {
-                #[allow(unused_imports)]
-                use super::*;
-                #(pub const #names: #repr = #raw_values;)*
-            }
-        },
     });
     if let Some(nr) = &nr {
         out.extend(quote!(impl #name { pub const NR: #repr = #nr; }));
@@ -541,7 +597,6 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     let idx = match e.kind {
         EnumKind::Open   => Some(quote!(i.0 as usize)),
         EnumKind::Closed => Some(quote!(i as usize)),
-        EnumKind::Flags  => None,
     };
     if let (Some(idx), Some(_)) = (idx, &nr) {
         out.extend(quote! {
@@ -591,7 +646,6 @@ fn variant_int(e: &EnumDef, v: &Ident) -> TokenStream {
     match e.kind {
         EnumKind::Closed => quote!((#name::#v as #repr)),
         EnumKind::Open   => quote!(#name::#v.0),
-        EnumKind::Flags  => quote!(#name::#v.bits()),
     }
 }
 
@@ -610,7 +664,7 @@ fn past_largest(ints: impl Iterator<Item = TokenStream>, ty: TokenStream) -> Tok
 /// ToText.
 fn names_gen(e: &EnumDef, name: &Ident) -> TokenStream {
     let labelled: Vec<(String, &Ident)> = e.variants.iter()
-        .filter_map(|v| e.label(v).map(|l| (l, &v.name)))
+        .map(|v| (e.label(v), &v.name))
         .collect();
     if labelled.is_empty() {
         return TokenStream::new();
@@ -619,10 +673,7 @@ fn names_gen(e: &EnumDef, name: &Ident) -> TokenStream {
     let n = quote!(crate::util::names);
     let entries = labelled.iter().map(|(l, v)| {
         let i = variant_int(e, v);
-        match e.kind {
-            EnumKind::Flags => quote!((#l, #n::bit(#i as u64))),
-            _ => quote!((#l, #i as u64)),
-        }
+        quote!((#l, #i as u64))
     });
     let mut out = quote! {
         impl #n::Names for #name {
@@ -634,7 +685,6 @@ fn names_gen(e: &EnumDef, name: &Ident) -> TokenStream {
         _ if e.own_to_text => None,
         EnumKind::Closed  => None,
         EnumKind::Open    => Some(quote!(#n::prt_name(out, <Self as #n::Names>::ENTRIES, self.0 as u64))),
-        EnumKind::Flags   => Some(quote!(#n::prt_flags(out, <Self as #n::Names>::ENTRIES, self.bits() as u64))),
     };
     // A closed enum's derive gives it name(); an open one's is here
     if e.kind == EnumKind::Open && !e.own_to_text {

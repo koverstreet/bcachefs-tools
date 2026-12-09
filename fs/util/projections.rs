@@ -143,7 +143,12 @@ pub trait TearSafe: Plain {}
 
 // Written under a lock and read without it - a preference, the allocator's
 // placement - it can be read mid-write, each word as before or after
-impl<O: bitvec::order::BitOrder, const N: usize> TearSafe for bitvec::array::BitArray<[usize; N], O> {}
+macro_rules! tear_safe_bits {
+    ($($t:ty),*) => { $(
+        impl<O: bitvec::order::BitOrder, const N: usize> TearSafe for bitvec::array::BitArray<[$t; N], O> {}
+    )* };
+}
+tear_safe_bits!(u8, u16, u32, u64, usize);
 
 /// How a Volatile loads and stores a T: whole, by one atomic of its size - a
 /// build error if it's more than a word at its alignment - or, if it's

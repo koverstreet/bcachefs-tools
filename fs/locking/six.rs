@@ -125,10 +125,11 @@ pub struct SixLock {
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 unsafe impl Sync for SixLock {}
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(SixLockInitFlags: u32)]
 #[repr(u32)]
-pub enum SixLockInitFlags {
-    pcpu = 1 << 0,
+pub enum SixLockInitFlag {
+    pcpu = 0,
 }
 
 pub type SixLockCount = EnumArray<SixLockType, u32>;

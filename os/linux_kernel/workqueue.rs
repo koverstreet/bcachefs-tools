@@ -29,26 +29,41 @@
 use crate::c;
 use crate::util::alloc::AllocError;
 use crate::util::ffi::Opaque;
-use bitflags::bitflags;
+use cstruct_macros::stable_enum;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use crate::util::ffi::c_ulong;
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
 
-bitflags! {
-    /// alloc_workqueue()'s WQ_* flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct WqFlags: u32 {
-        /// Not bound to a CPU.
-        const UNBOUND       = c::wq_flags_WQ_UNBOUND as u32;
-        /// Frozen during suspend.
-        const FREEZABLE     = c::wq_flags_WQ_FREEZABLE as u32;
-        /// Has a rescuer, for work memory reclaim waits on.
-        const MEM_RECLAIM   = c::wq_flags_WQ_MEM_RECLAIM as u32;
-        const HIGHPRI       = c::wq_flags_WQ_HIGHPRI as u32;
-        const CPU_INTENSIVE = c::wq_flags_WQ_CPU_INTENSIVE as u32;
-        const PERCPU        = WQ_PERCPU;
+/// alloc_workqueue()'s WQ_* flags: ours, each mapped to the kernel's by
+/// c_flag().
+#[stable_enum(closed)]
+#[mask(WqFlags: u32)]
+#[repr(u32)]
+pub enum WqFlag {
+    /// Not bound to a CPU.
+    UNBOUND       = 1,
+    /// Frozen during suspend.
+    FREEZABLE     = 2,
+    /// Has a rescuer, for work memory reclaim waits on.
+    MEM_RECLAIM   = 3,
+    HIGHPRI       = 4,
+    CPU_INTENSIVE = 5,
+    PERCPU        = 8,
+}
+
+impl WqFlag {
+    /// The kernel's WQ_* for it.
+    fn c_flag(self) -> u32 {
+        match self {
+            WqFlag::UNBOUND       => c::wq_flags_WQ_UNBOUND as u32,
+            WqFlag::FREEZABLE     => c::wq_flags_WQ_FREEZABLE as u32,
+            WqFlag::MEM_RECLAIM   => c::wq_flags_WQ_MEM_RECLAIM as u32,
+            WqFlag::HIGHPRI       => c::wq_flags_WQ_HIGHPRI as u32,
+            WqFlag::CPU_INTENSIVE => c::wq_flags_WQ_CPU_INTENSIVE as u32,
+            WqFlag::PERCPU        => WQ_PERCPU,
+        }
     }
 }
 
@@ -89,8 +104,9 @@ impl Workqueue {
     /// default): alloc_workqueue(). Its failure is the caller's to name, as
     /// C's are.
     pub fn new(name: &CStr, flags: WqFlags, max_active: i32) -> Result<Self, AllocError> {
+        let flags = flags.into_iter().fold(0, |m, f| m | f.c_flag());
         // SAFETY: plain; the name is copied
-        let wq = unsafe { c::bch2_alloc_workqueue(name.as_ptr().cast(), flags.bits(), max_active) };
+        let wq = unsafe { c::bch2_alloc_workqueue(name.as_ptr().cast(), flags, max_active) };
         NonNull::new(wq).map(|wq| Workqueue(Some(wq))).ok_or(AllocError)
     }
 

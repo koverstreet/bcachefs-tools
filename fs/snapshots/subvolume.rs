@@ -84,7 +84,7 @@ fn missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {
     msg.set_suppressed(!log);
 
     passes::run_explicit(fs, &mut msg, RecoveryPass::check_inodes,
-                         RunRecoveryPassFlags::from_bits_retain(0))
+                         RunRecoveryPassFlags::empty())
 }
 
 /// A tombstone is ENOENT_subvolume_deleted.
@@ -490,7 +490,7 @@ fn check_subvol<'a, 't>(
             let mut msg = fs.log().msg().notice();
             prt!(&mut msg, "subvolume points to missing snapshot\n{}\n", s.to_text(fs));
             passes::run_explicit(fs, &mut msg, RecoveryPass::reconstruct_snapshots,
-                                 RunRecoveryPassFlags::from_bits_retain(0))?;
+                                 RunRecoveryPassFlags::empty())?;
             return Err(e);
         }
         Err(e) => return Err(e),

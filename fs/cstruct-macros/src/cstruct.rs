@@ -111,8 +111,6 @@ pub(crate) enum EnumKind {
     Closed,
     /// Anything, from outside: a newtype with the values as constants.
     Open,
-    /// Masks, or'd: a bitflags type.
-    Flags,
 }
 
 /// An enum, and what its values can be.
@@ -125,18 +123,17 @@ pub(crate) struct EnumDef {
     /// The integer type: u32, i32, u64.
     pub(crate) repr:     syn::Ident,
     pub(crate) variants: Vec<EnumVariant>,
-    /// #[own_to_text]: it prints as more than its name - an open or flags
-    /// enum #[stable_enum] otherwise gives ToText.
+    /// #[own_to_text]: it prints as more than its name - an open enum
+    /// #[stable_enum] otherwise gives ToText.
     pub(crate) own_to_text: bool,
     /// #[nr]: NR, past the largest value - a number, not one of its values.
     pub(crate) nr:       bool,
 }
 
 impl EnumDef {
-    /// What @v prints as: its #[label], or its name. Not a flag's, whose
-    /// names would be its bits'.
-    pub(crate) fn label(&self, v: &EnumVariant) -> Option<String> {
-        v.label.clone().or_else(|| (self.kind != EnumKind::Flags).then(|| v.name.to_string()))
+    /// What @v prints as: its #[label], or its name.
+    pub(crate) fn label(&self, v: &EnumVariant) -> String {
+        v.label.clone().unwrap_or_else(|| v.name.to_string())
     }
 }
 

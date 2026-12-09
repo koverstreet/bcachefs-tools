@@ -150,7 +150,7 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
     };
 
     let flags = &a.flags;
-    let flags = quote!(0 #(| #o::OptFlags::#flags.bits())*);
+    let flags = quote!(0 #(| #o::OptFlags::#flags.into_bits())*);
     // the head: what either state of a superblock has its fields on
     let head = |host: &Ident| match host == "Sb" {
         true => crate::tokens::derived(host, "head"),
@@ -198,7 +198,7 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
         #o::Opt {
             id:    OptId::#name,
             name:  #label,
-            flags: #o::OptFlags::from_bits_retain(#flags),
+            flags: #o::OptFlags::from_bits(#flags),
             ty:    #ty,
             min:   #min,
             max:   #max,

@@ -282,7 +282,7 @@ fn backpointer_mod_err(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>, new_bp: &Bk
         prt!(&mut out, "for {}", orig_k.to_text(fs));
     }
 
-    passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::from_bits_retain(0))
+    passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::empty())
 }
 
 fn bucket_backpointer_mod_nowritebuffer(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>,

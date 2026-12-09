@@ -947,7 +947,7 @@ impl Fs {
             self.inconsistent_error(out);
         } else if let Err(e) = passes::run_explicit(self, out,
                 RecoveryPass::check_topology,
-                RunRecoveryPassFlags::from_bits_retain(0)) {
+                RunRecoveryPassFlags::empty()) {
             return e;
         }
         self.err(Errcode::btree_need_topology_repair)

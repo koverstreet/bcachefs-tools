@@ -100,7 +100,7 @@ pub struct MemberFlags {
     /* 4-14 unused, was TIER, HAS_(META)DATA, REPLACEMENT */
     __:                             u10,
     discard:                        bool,
-    #[bits(5, from = DataTypes::from_bits_retain)]
+    #[bits(5)]
     data_allowed:                   DataTypes,
     group:                          u8,
     durability:                     u2,

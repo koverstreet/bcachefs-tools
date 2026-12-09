@@ -93,7 +93,7 @@ impl FileattrSet {
             InodeOpt::of(InodeOptId::project).set_own(bi, true);
         }
 
-        bi.set_flags(bi.flags().difference(self.mask).union(self.flags));
+        bi.set_flags((bi.flags() - self.mask) | self.flags);
         bi.bi_ctime = fs.timespec_to_time(inode.vfs().current_time()) as u64;
         Ok(())
     }

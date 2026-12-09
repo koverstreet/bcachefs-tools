@@ -137,7 +137,7 @@ BCH_INODE_FIELDS_v3!(__bch_inode_unpacked_0 [
 
 #[bitfield(u32)]
 pub struct InodeUnpackedBiFlags {
-    #[bits(20, from = InodeFlags::from_bits_retain)]
+    #[bits(20)]
     flags:    InodeFlags,
     #[bits(4)]
     str_hash: StrHashKind,
@@ -347,7 +347,7 @@ fn unpack_error(fs: &Fs, k: BkeySC<'_, Inodes<Unvalidated>>, u: &InodeUnpacked,
     for (field, pass) in passes {
         if names.iter().position(|n| *n == field).is_some_and(|i| fieldnr <= i) {
             // As C: unpack has no error to return.
-            let _ = passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::from_bits_retain(0));
+            let _ = passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::empty());
         }
     }
 }
@@ -1950,7 +1950,7 @@ fn nlink_out_of_range(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked, delta
     let log = crate::init::error::count_fsck_err(fs, err, &mut msg);
     msg.set_suppressed(!log);
 
-    passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::from_bits_retain(0))
+    passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::empty())
 }
 
 /// One link fewer to @inode - unlinked, when it had none left. An unlinked

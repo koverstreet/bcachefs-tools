@@ -538,7 +538,7 @@ pub fn rotational_changed(fs: &Fs, ca: &Dev) {
     }
 
     if let Err(e) = crate::init::passes::run_explicit(fs, &mut msg, RecoveryPass::check_reconcile_work,
-                                                      RunRecoveryPassFlags::from_bits_retain(0)) {
+                                                      RunRecoveryPassFlags::empty()) {
         write!(msg, "error scheduling check_reconcile_work: {e}\n");
         msg.set_level(LogLevel::ERR);
     }

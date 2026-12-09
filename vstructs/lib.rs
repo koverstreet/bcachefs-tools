@@ -171,6 +171,8 @@ unsafe impl<T: Plain> Plain for [T] {}
 // width that differs by machine is no format - but a bitmap of them is only
 // in memory.
 unsafe impl<O: bitvec::order::BitOrder, const N: usize> Plain for bitvec::array::BitArray<[usize; N], O> {}
+unsafe impl<T: Plain + bitvec::store::BitStore, O: bitvec::order::BitOrder, const N: usize> Plain
+    for bitvec::array::BitArray<[T; N], O> {}
 
 // zerocopy's byte order integers: an integer's bytes, any of which are one
 macro_rules! plain_byteorder {

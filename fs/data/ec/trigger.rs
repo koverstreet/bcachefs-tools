@@ -198,7 +198,7 @@ fn stripe_refcount_saturated(fs: &Fs, bucket: Bpos, stripe: u64, overflow: bool)
          if overflow { "adding ref to" } else { "dropping ref to" });
 
     let _ = passes::run_explicit(fs, &mut msg, RecoveryPass::check_alloc_info,
-                                 RunRecoveryPassFlags::from_bits_retain(0));
+                                 RunRecoveryPassFlags::empty());
 }
 
 /// A parity block's sectors are the stripe's; a data block's are its
@@ -257,7 +257,7 @@ fn mark_stripe_bucket_alloc(t: &TransAttempt<'_, '_>, ca: &Dev, s: StripeK<'_>, 
                  { bucket.inode }, { bucket.offset });
             prt!(&mut msg, "stripe_refcount {} but dirty_sectors {}\n", a.stripe_refcount, a.dirty_sectors);
 
-            let flags = RunRecoveryPassFlags::from_bits_retain(0);
+            let flags = RunRecoveryPassFlags::empty();
             let _ = passes::run_explicit(fs, &mut msg, RecoveryPass::check_allocations, flags);
             let _ = passes::run_explicit(fs, &mut msg, RecoveryPass::check_alloc_info, flags);
 

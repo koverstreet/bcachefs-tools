@@ -217,7 +217,7 @@ pub enum InodeFlagBit {
 
 #[bitfield(Le32)]
 pub struct InodeBiFlags {
-    #[bits(20, from = InodeFlags::from_bits_retain)]
+    #[bits(20)]
     flags:      InodeFlags,
     #[bits(4)]
     str_hash:   StrHashKind,
@@ -227,7 +227,7 @@ pub struct InodeBiFlags {
 
 #[bitfield(Le64)]
 pub struct InodeV2BiFlags {
-    #[bits(20, from = InodeFlags::from_bits_retain)]
+    #[bits(20)]
     flags:      InodeFlags,
     #[bits(4)]
     str_hash:   StrHashKind,
@@ -237,7 +237,7 @@ pub struct InodeV2BiFlags {
 
 #[bitfield(Le64)]
 pub struct InodeV3BiFlags {
-    #[bits(20, from = InodeFlags::from_bits_retain)]
+    #[bits(20)]
     flags:        InodeFlags,
     #[bits(4)]
     str_hash:     StrHashKind,

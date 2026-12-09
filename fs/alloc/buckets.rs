@@ -40,11 +40,12 @@ use crate::{btree_trans, fsck_err_on, message, percpu_field, prt, ratelimit};
 use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(ReservationFlags: u32)]
 #[repr(u32)]
-pub enum ReservationFlags {
-    nofail = 1 << 0,
-    partial = 1 << 1,
+pub enum ReservationFlag {
+    nofail = 0,
+    partial = 1,
 }
 
 pub const RESERVE_FACTOR: u32 = 6;
@@ -430,7 +431,7 @@ impl TransAttempt<'_, '_> {
 
         let print = count_fsck_err(fs, err, &mut buf);
         let ret = passes::run_explicit(fs, &mut buf, RecoveryPass::check_allocations,
-                                       RunRecoveryPassFlags::from_bits_retain(0));
+                                       RunRecoveryPassFlags::empty());
 
         let ret = if fatal {
             self.updates_to_text(&mut buf);
@@ -553,7 +554,7 @@ fn mark_stripe_ptr_no_match(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, idx: u64) -
          k.to_text(fs));
     count_fsck_err(fs, id::stripe_update_stale_stripe_ptr, &mut msg);
     passes::run_explicit(fs, &mut msg, RecoveryPass::check_allocations,
-                         RunRecoveryPassFlags::from_bits_retain(0))
+                         RunRecoveryPassFlags::empty())
 }
 
 /// An erasure coded pointer's sectors, in its block of the stripe - the key
@@ -821,7 +822,7 @@ fn trans_mark_metadata_bucket_key(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64,
              data_type_str(data_type), data_type_str(data_type));
         count_fsck_err(fs, id::bucket_metadata_type_mismatch, &mut msg);
         passes::run_explicit(fs, &mut msg, RecoveryPass::check_allocations,
-                             RunRecoveryPassFlags::from_bits_retain(0))?;
+                             RunRecoveryPassFlags::empty())?;
         return fs.throw(Errcode::metadata_bucket_inconsistency);
     }
 

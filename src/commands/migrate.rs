@@ -629,7 +629,7 @@ fn migrate_superblock(dev_path: &str, sb_offset: u64) -> Result<()> {
 // ---- Public command entry points ----
 
 fn cmd_migrate(argv: Vec<String>) -> Result<()> {
-    let opt_flags = OptFlags::format.bits();
+    let opt_flags = OptFlags::format.into_bits();
 
     let mut fs_path: Option<String> = None;
     let mut encrypted = false;
@@ -652,7 +652,7 @@ fn cmd_migrate(argv: Vec<String>) -> Result<()> {
             let name = raw_name.replace('-', "_");
 
             if let Some((opt_id, opt, negated)) = find_opt_negated(&name) {
-                if opt.flags.bits() & opt_flags != 0 {
+                if opt.flags.into_bits() & opt_flags != 0 {
                     let val_str = if negated {
                         "0".to_string()
                     } else if let Some(v) = inline_val {

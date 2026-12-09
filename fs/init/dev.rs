@@ -229,7 +229,7 @@ use crate::data::migrate::{dev_data_drop, dev_data_drop_by_backpointers, dev_rem
     DevDrop};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray};
-use crate::data_structures::enum_set::AtomicBitflags;
+use crate::data_structures::enum_set::EnumSet;
 use bitvec::array::BitArray;
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::genradix::SharedGenRadix;
@@ -350,7 +350,7 @@ pub struct Dev {
     /// Written racing C's plain reads and stores, as C's are: atomic here,
     /// so Rust's are through a shared bch_dev.
     pub write_errors_start: AtomicUsize,
-    pub flags: AtomicBitflags<DevFlag>,
+    pub flags: EnumSet<DevFlag, AtomicUsize>,
 
     pub uuid: __uuid_t,
     pub name: Volatile<DevName>,

@@ -67,7 +67,7 @@ use core::sync::atomic::{AtomicI64, AtomicU16, AtomicU32, AtomicUsize};
 use bitvec::array::BitArray;
 use cstruct_macros::{stable_enum, Init, Late, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
-use crate::data_structures::enum_set::AtomicBitflags;
+use crate::data_structures::enum_set::EnumSet;
 use crate::init::rw::read_only_work;
 use crate::new_lock;
 use crate::os::bio::BioSet;
@@ -210,7 +210,7 @@ pub struct Fs {
     #[cfg(CONFIG_DEBUG_FS)]
     #[pin]
     pub fs_debug_dir: crate::debug::debug::FsDebugDir,
-    pub flags: AtomicBitflags<FsFlag>,
+    pub flags: EnumSet<FsFlag, AtomicUsize>,
 
     /// Its control device, from online() to stop()
     #[cfg(kernel)]
@@ -946,7 +946,7 @@ impl Fs {
 
         let mut mount_opts = Printbuf::new();
         crate::opts::opts_to_text(&mut mount_opts, &opts.load(), Some(self), Some(self.sb_lock().sb().as_unvalidated()),
-                                  None, OptFlags::mount.bits(), 0, OPT_SHOW_MOUNT_STYLE);
+                                  None, OptFlags::mount.into_bits(), 0, OPT_SHOW_MOUNT_STYLE);
         if !mount_opts.as_bytes().is_empty() {
             prt!(out, "with options: ");
             out.write_bytes(mount_opts.as_bytes());

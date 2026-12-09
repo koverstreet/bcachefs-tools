@@ -5,14 +5,15 @@ use cstruct_macros::{stable_enum, bitfield, whole, MaybeZeroable, Plain, TypeInf
 use nestify::nest;
 use zerocopy::byteorder::little_endian as le;
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(FsckFlags: u32)]
 #[repr(u32)]
-pub enum FsckFlags {
-    CAN_FIX = 1 << 0,
-    CAN_IGNORE = 1 << 1,
-    AUTOFIX = 1 << 2,
-    ERR_NO_LOG = 1 << 3,
-    ERR_SILENT = 1 << 4,
+pub enum FsckFlag {
+    CAN_FIX = 0,
+    CAN_IGNORE = 1,
+    AUTOFIX = 2,
+    ERR_NO_LOG = 3,
+    ERR_SILENT = 4,
 }
 
 #[stable_enum(open)]

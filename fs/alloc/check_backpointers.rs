@@ -603,7 +603,7 @@ pub(crate) fn check_one_bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: 
     let flags = if nr < allowed {
         RunRecoveryPassFlags::ratelimit
     } else {
-        RunRecoveryPassFlags::from_bits_retain(0)
+        RunRecoveryPassFlags::empty()
     };
     // as C's: the message says whether it's scheduled
     let _ = passes::run_explicit(fs, &mut buf,

@@ -386,7 +386,7 @@ fn pread_raw(file: &File<InodeFile>, inode: &InodeInfo, user: UserArg<IoctlPread
     });
 
     let mut errs = report.errs.lock();
-    if user.write_at(offset_of!(IoctlPreadRaw, errors), &errs.errors.bits()).is_err() {
+    if user.write_at(offset_of!(IoctlPreadRaw, errors), &errs.errors.into_bits()).is_err() {
         ret = Err(Errcode::EFAULT_pread_raw_errors.into());
     }
     let msg = &mut errs.msg;

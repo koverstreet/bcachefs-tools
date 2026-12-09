@@ -5,16 +5,17 @@
 use crate::types::{Le32, Le64};
 use cstruct_macros::{stable_enum, bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
 
-#[stable_enum(flags)]
+#[stable_enum(closed)]
+#[mask(PassFlags: u32)]
 #[repr(u32)]
-pub enum PassFlags {
-    SILENT = 1 << 0,
-    FSCK = 1 << 1,
-    UNCLEAN = 1 << 2,
-    ALWAYS = 1 << 3,
-    ONLINE = 1 << 4,
-    ALLOC = 1 << 5,
-    NODEFER = 1 << 6,
+pub enum PassFlag {
+    SILENT = 0,
+    FSCK = 1,
+    UNCLEAN = 2,
+    ALWAYS = 3,
+    ONLINE = 4,
+    ALLOC = 5,
+    NODEFER = 6,
 }
 
 /*

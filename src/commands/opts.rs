@@ -15,8 +15,8 @@ fn leak(s: String) -> &'static str {
 /// Iterate the options matching flag_filter, calling f for each.
 fn for_each_opt(flag_filter: u32, mut f: impl FnMut(&'static str, &'static Opt)) {
     for opt in &bcachefs_kernel::opts::OPTS {
-        if opt.flags.bits() & flag_filter == 0 { continue }
-        if opt.flags.bits() & OptFlags::hidden.bits() != 0 { continue }
+        if opt.flags.into_bits() & flag_filter == 0 { continue }
+        if opt.flags.into_bits() & OptFlags::hidden.into_bits() != 0 { continue }
         f(opt.name, opt);
     }
 }
@@ -30,8 +30,8 @@ pub fn opts_usage_str(flags_all: u32, flags_none: u32) -> String {
     let mut out = String::new();
 
     for opt in &bcachefs_kernel::opts::OPTS {
-        if opt.flags.bits() & flags_all != flags_all { continue }
-        if opt.flags.bits() & flags_none != 0 { continue }
+        if opt.flags.into_bits() & flags_all != flags_all { continue }
+        if opt.flags.into_bits() & flags_none != 0 { continue }
         let name = opt.name;
 
         let mut col = 0;

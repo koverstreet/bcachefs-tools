@@ -61,7 +61,7 @@ impl DataUpdateOpts {
     /// What its write allocates at, and so what it's checked feasible at:
     /// its watermark, normal at least.
     pub fn write_watermark(&self) -> Watermark {
-        Watermark::from_bits((self.commit_flags.bits() & Watermark::MASK).max(Watermark::normal as u32))
+        Watermark::from_bits((self.commit_flags.into_bits() & Watermark::MASK).max(Watermark::normal as u32))
     }
 }
 

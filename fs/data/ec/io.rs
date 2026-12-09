@@ -417,7 +417,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
         prt!(&mut m, "Stripe with stale pointer(s):\n{}", s.to_text(fs));
         count_fsck_err(fs, id::stale_dirty_ptr, &mut m);
         let _ = passes::run_explicit(fs, &mut m, RecoveryPass::check_allocations,
-                                     RunRecoveryPassFlags::from_bits_retain(0));
+                                     RunRecoveryPassFlags::empty());
     }
 
     let Ok(mut buf) = StripeBuf::new(fs, s, shape(s).blocks(), offset, sectors, MemWait::Never) else {

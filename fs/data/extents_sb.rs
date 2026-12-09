@@ -136,7 +136,7 @@ mod tests {
         let sb_bytes = plain_bytes_mut(&mut sb[..]);
         cast_plain_mut::<Head<Sb>>(sb_bytes).unwrap().set_u64s(0);
         let sb = Sb::<Unvalidated>::from_bytes(sb_bytes).unwrap();
-        let flags = ValidateFlags::from_bits_retain(0);
+        let flags = ValidateFlags::empty();
         let validate = |sizes: &[u8]| {
             let mut buf = [0u64; 4];
             let mut err = Printbuf::new();

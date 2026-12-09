@@ -656,7 +656,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
     {
         let data_opts = DataUpdateOpts {
             type_:        DataUpdateType::copygc,
-            commit_flags: TransCommitFlags::from_bits_retain(Watermark::copygc as u32),
+            commit_flags: TransCommitFlags::from_bits(Watermark::copygc as u32),
             ..::pin_init::zeroed()
         };
 

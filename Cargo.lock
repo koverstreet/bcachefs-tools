@@ -169,7 +169,6 @@ dependencies = [
  "bcachefs-shim",
  "bcachefs-vstructs",
  "bitfield-struct",
- "bitflags",
  "bitvec",
  "chacha20",
  "crc32c",
@@ -315,7 +314,7 @@ checksum = "b4388bee8683e3d04af747c73422af53102d2bd24d9eadb6cbc100baef4b43f8"
 [[package]]
 name = "bitvec"
 version = "2.0.0-rc1"
-source = "git+https://github.com/koverstreet/ferrilab.git?branch=bcachefs#2c9806d27899f89c19e40b44a50599a7b0cef3f3"
+source = "git+https://github.com/koverstreet/ferrilab.git?branch=bcachefs#dbca577773b45a688cd1abaacab34cf6a0c6c2b8"
 dependencies = [
  "funty",
  "pin-init",

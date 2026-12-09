@@ -26,7 +26,7 @@
 //! (inode::nlink_add()), depths wrap, as C's did.
 
 use crate::os::{posix_acl::PosixAcl, kernel::{capable, Capability}};
-use bitflags::bitflags;
+use cstruct_macros::stable_enum;
 use crate::btree::bkey::{pos, spos, BkeySC};
 use crate::btree::bkey::prelude::*;
 use crate::btree::iter::{
@@ -54,15 +54,15 @@ use crate::{fs_inconsistent, fsck_err, fsck_err_on, prt};
 use core::ops::ControlFlow;
 use crate::format::{Btree, MetadataVersion};
 
-bitflags! {
-    /// create_trans()'s flags.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct CreateFlags: u32 {
-        const TMPFILE     = 1 << 0;
-        const SUBVOL      = 1 << 1;
-        const SNAPSHOT    = 1 << 2;
-        const SNAPSHOT_RO = 1 << 3;
-    }
+/// create_trans()'s flags.
+#[stable_enum(closed)]
+#[mask(CreateFlags: u32)]
+#[repr(u32)]
+pub enum CreateFlag {
+    TMPFILE = 0,
+    SUBVOL = 1,
+    SNAPSHOT = 2,
+    SNAPSHOT_RO = 3,
 }
 
 pub(crate) fn subvol_inum_eq(l: SubvolInum, r: SubvolInum) -> bool {
