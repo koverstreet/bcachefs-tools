@@ -332,18 +332,6 @@ impl Keys<'_> {
         nr
     }
 
-    fn __verify_btree_nr_keys(&self, nr: &BtreeNrKeys) {
-        let counted = self.btree_node_count_keys();
-
-        assert!(counted == *nr, "btree node's key counts {nr:?}, its keys' {counted:?}");
-    }
-
-    pub(crate) fn verify_btree_nr_keys(&self) {
-        if cfg!(CONFIG_BCACHEFS_DEBUG) && debug_check_btree_accounting() {
-            self.__verify_btree_nr_keys(&self.contents().nr);
-        }
-    }
-
     #[cold]
     #[inline(never)]
     fn insert_pos_bad(&self, msg: &str, l_name: &str, l: ThinRef<'_, BkeyP>, r_name: &str, r: ThinRef<'_, BkeyP>) -> ! {
@@ -358,33 +346,7 @@ impl Keys<'_> {
         prt!(&mut buf, "{r_name} key {ru}\n");
 
         Log::NO_FS.err(&buf);
-        panic!("__verify_insert_pos");
-    }
-
-    fn __verify_insert_pos(&self, where_: u16, insert: ThinRef<'_, BkeyP>, clobber_u64s: u16) {
-        let b = self.contents();
-        let t = self.set(self.bkey_to_bset(where_));
-        let next = where_ + clobber_u64s;
-
-        if let Some(prev) = t.bkey_prev_all(where_) {
-            let prev = self.key_at(prev);
-            if b.bkey_iter_cmp(prev, insert).is_gt() {
-                self.insert_pos_bad("prev > insert", "prev   ", prev, "insert ", insert);
-            }
-        }
-
-        if next != t.end_offset {
-            let next = self.key_at(next);
-            if b.bkey_iter_cmp(insert, next).is_gt() {
-                self.insert_pos_bad("insert > next", "insert ", insert, "next   ", next);
-            }
-        }
-    }
-
-    fn verify_insert_pos(&self, where_: u16, insert: ThinRef<'_, BkeyP>, clobber_u64s: u16) {
-        if check_lookups() {
-            self.__verify_insert_pos(where_, insert, clobber_u64s);
-        }
+        panic!("verify_insert_pos: {msg}");
     }
 }
 
@@ -405,8 +367,57 @@ impl Keys<'_> {
 }
 
 impl BtreeNode {
-    pub fn __verify_btree_nr_keys(&self, contents: &NodeContents) {
-        self.keys(contents).__verify_btree_nr_keys(&contents.nr);
+    /*
+     * A check is its gate, inline, and its body, out of line; the node's Keys
+     * are made behind the gate: making them isn't compiled out with a check that is.
+     */
+    pub(crate) fn verify_btree_nr_keys(&self, contents: &NodeContents) {
+        if cfg!(CONFIG_BCACHEFS_DEBUG) && debug_check_btree_accounting() {
+            self.__verify_btree_nr_keys(contents);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn __verify_btree_nr_keys(&self, contents: &NodeContents) {
+        let (nr, counted) = (contents.nr, self.keys(contents).btree_node_count_keys());
+        assert!(counted == nr, "btree node's key counts {nr:?}, its keys' {counted:?}");
+    }
+
+    pub(super) fn verify_insert_pos(&self, contents: &NodeContents, where_: u16, insert: ThinRef<'_, BkeyP>,
+                                    clobber_u64s: u16) {
+        if check_lookups() {
+            self.__verify_insert_pos(contents, where_, insert, clobber_u64s);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn __verify_insert_pos(&self, contents: &NodeContents, where_: u16, insert: ThinRef<'_, BkeyP>,
+                           clobber_u64s: u16) {
+        let keys = self.keys(contents);
+        let t = keys.set(keys.bkey_to_bset(where_));
+        let next = where_ + clobber_u64s;
+
+        if let Some(prev) = t.bkey_prev_all(where_) {
+            let prev = keys.key_at(prev);
+            if contents.bkey_iter_cmp(prev, insert).is_gt() {
+                keys.insert_pos_bad("prev > insert", "prev   ", prev, "insert ", insert);
+            }
+        }
+
+        if next != t.end_offset {
+            let next = keys.key_at(next);
+            if contents.bkey_iter_cmp(insert, next).is_gt() {
+                keys.insert_pos_bad("insert > next", "insert ", insert, "next   ", next);
+            }
+        }
+    }
+
+    pub(crate) fn bset_aux_tree_verify(&self, contents: &NodeContents) {
+        if check_lookups() {
+            self.keys(contents).__bset_aux_tree_verify();
+        }
     }
 
     #[cold]
@@ -568,8 +579,8 @@ impl BsetTreeMut<'_> {
     /// Its keys before @min and after @max gone.
     pub fn drop_keys_outside(&mut self, min: Bpos, max: Bpos) {
         let t = *self.entry();
-        let keys = self.as_keys();
-        let k = keys.keys_between(t.first_offset(), t.end_offset)
+        let keys = self.as_ref();
+        let k = keys.keys()
             .find(|&(at, _)| keys.unpack_pos(at) >= min)
             .map_or(t.end_offset, |(at, _)| at);
 
@@ -581,8 +592,8 @@ impl BsetTreeMut<'_> {
         }
 
         let t = *self.entry();
-        let keys = self.as_keys();
-        let past = keys.keys_between(t.first_offset(), t.end_offset)
+        let keys = self.as_ref();
+        let past = keys.keys()
             .find(|&(at, _)| keys.unpack_pos(at) > max)
             .map(|(at, _)| at);
 
@@ -597,7 +608,6 @@ impl LastBsetMut<'_> {
         let insert_p: &BkeyP = insert.into();
 
         self.as_ref().bset_verify_rw_aux_tree();
-        self.as_keys().verify_insert_pos(where_, insert_p.into(), clobber_u64s);
 
         let s = &mut **self;
         let f = &s.contents.format;
@@ -630,8 +640,6 @@ impl LastBsetMut<'_> {
         if src_u64s != clobber_u64s {
             self.bset_fix_lookup_table(where_, clobber_u64s, src_u64s);
         }
-
-        self.as_keys().verify_btree_nr_keys();
     }
 
     pub fn bset_delete(&mut self, where_: u16, clobber_u64s: u16) {

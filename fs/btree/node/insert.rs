@@ -154,23 +154,30 @@ fn bset_insert(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter, in
                ow: Overwrite) -> KeyInsert {
     let modified = ow.modified();
     let Overwrite { deleting, k, k_writeable, clobber_u64s } = ow;
-    let mut t = b.last_set_mut();
 
     let (where_, new_u64s) = if deleting {
         let k = k.expect("a deletion with no key to delete returned above");
         if k_writeable {
-            t.bset_delete(k, clobber_u64s);
+            b.last_set_mut().bset_delete(k, clobber_u64s);
         }
         (k, 0)
     } else {
         let where_ = match k {
             Some(k) if k_writeable => k,
-            _ => node_iter.bset_pos(t.entry()),
+            _ => node_iter.bset_pos(b.contents().last_set()),
         };
+        let insert_p: &BkeyP = (&*insert).into();
+        b.verify_insert_pos(b.contents(), where_, insert_p.into(), clobber_u64s);
 
+        let mut t = b.last_set_mut();
         t.bset_insert(where_, insert, clobber_u64s);
-        (where_, key_at(t.buf, where_).u64s() as u16)
+        let new_u64s = key_at(t.buf, where_).u64s() as u16;
+
+        b.verify_btree_nr_keys(b.contents());
+        (where_, new_u64s)
     };
+
+    b.bset_aux_tree_verify(b.contents());
 
     KeyInsert { where_, clobber_u64s, new_u64s, modified }
 }

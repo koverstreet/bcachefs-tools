@@ -880,6 +880,7 @@ fn node_read_done(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resu
     validate_vals(v, contents)?;
 
     b.set_mut(contents, 0).bset_build_aux_tree(false);
+    b.bset_aux_tree_verify(contents);
 
     b.reset_sib_u64s(contents);
 

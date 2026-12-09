@@ -530,7 +530,7 @@ fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNo
 
     for n in dsts.iter_mut() {
         n.reset_sib_u64s(n.contents());
-        n.keys(n.contents()).verify_btree_nr_keys();
+        n.verify_btree_nr_keys(n.contents());
 
         assert!(check_topology(t, n.held()).is_ok(), "a packed node's topology bad:\n{}", n.held().to_text(t.fs()));
     }
@@ -641,7 +641,7 @@ fn btree_split_in(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: Path
 
     let b = paths[path].locked_btree_node(level).expect("a node to split, held by its path");
 
-    b.keys(b.contents()).verify_btree_nr_keys();
+    b.verify_btree_nr_keys(b.contents());
     assert!(has_parent || fs.btree_id_root(b.c.btree_id.get().into()).is_some_and(|r| ptr::eq(r, b.node())),
             "splitting a node with no parent that isn't the root:\n{}", b.to_text(fs));
     assert!(!has_parent || parent.is_some_and(|p| paths[path].intent_locked(p)),
