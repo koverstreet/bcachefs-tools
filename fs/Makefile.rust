@@ -305,7 +305,7 @@ bch-pmac-deps := $(bch-host)/libsyn.rmeta FORCE
 # dependencies) - and a rustc bump would otherwise break the build (#830).
 # cstruct-macros is ours, and gets the lints.
 $(obj)/libpaste.so $(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o \
-	$(obj)/uuid.o: private rs-flags := --cap-lints=allow
+	$(obj)/uuid.o $(obj)/cfg_if.o $(obj)/funty.o $(obj)/tap.o: private rs-flags := --cap-lints=allow
 $(obj)/libbitfield_struct.so $(obj)/libnestify.so: private rs-flags := $(bch-pmac)
 
 $(obj)/libpaste.so: $(src)/vendor/paste/src/lib.rs FORCE
@@ -333,6 +333,36 @@ $(obj)/num_traits.o: private rs-flags += --cfg has_total_cmp --cfg has_num_satur
 $(obj)/num_traits.o: $(src)/vendor/num-traits/src/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
 $(obj)/uuid.o: $(src)/vendor/uuid/src/lib.rs FORCE
+	$(call if_changed_dep,bch_rlib)
+
+# bitvec: bitmaps - our fork, with the zerocopy and pin-init impls our structs
+# need, against the kernel's zerocopy and pin_init - and the crates it's built
+# on: radium (plain or atomic storage, one interface), funty (generic
+# integers), wyz (mutability as a type parameter) and tap; cfg-if, radium's.
+$(obj)/cfg_if.o: private rs-edition := 2018
+$(obj)/cfg_if.o: $(src)/vendor/cfg-if/src/lib.rs FORCE
+	$(call if_changed_dep,bch_rlib)
+$(obj)/funty.o: private rs-edition := 2018
+# the kernel's core is built without float formatting and parsing
+$(obj)/funty.o: private rs-flags += --cfg no_fp_fmt_parse
+$(obj)/funty.o: $(src)/vendor/funty/src/lib.rs FORCE
+	$(call if_changed_dep,bch_rlib)
+$(obj)/tap.o: private rs-edition := 2015
+$(obj)/tap.o: $(src)/vendor/tap/src/lib.rs FORCE
+	$(call if_changed_dep,bch_rlib)
+$(obj)/radium.o: private rs-flags := --cap-lints=allow --extern cfg_if=$(obj)/libcfg_if.rmeta
+$(obj)/radium.o: $(src)/vendor/radium/src/lib.rs $(obj)/cfg_if.o FORCE
+	$(call if_changed_dep,bch_rlib)
+$(obj)/wyz.o: private rs-edition := 2018
+$(obj)/wyz.o: private rs-flags := --cap-lints=allow --extern tap=$(obj)/libtap.rmeta
+$(obj)/wyz.o: $(src)/vendor/wyz/src/lib.rs $(obj)/tap.o FORCE
+	$(call if_changed_dep,bch_rlib)
+bch-bitvec-externs := --extern pin_init --extern zerocopy --extern zerocopy_derive
+$(obj)/bitvec.o: private rs-flags = --cap-lints=allow --cfg 'feature="zerocopy"' --cfg 'feature="pin-init"' \
+	$(bch-bitvec-externs) --extern funty=$(obj)/libfunty.rmeta --extern radium=$(obj)/libradium.rmeta \
+	--extern tap=$(obj)/libtap.rmeta --extern wyz=$(obj)/libwyz.rmeta
+$(obj)/bitvec.o: $(src)/vendor/bitvec/src/lib.rs $(obj)/funty.o $(obj)/radium.o $(obj)/tap.o \
+	$(obj)/wyz.o FORCE
 	$(call if_changed_dep,bch_rlib)
 
 # g2p: GF(2^8), and buffers multiplied by matrices of it - a stripe's parity.
@@ -449,7 +479,8 @@ bch-externs := paste:libpaste.so \
 	bitflags:libbitflags.rmeta deranged:libderanged.rmeta \
 	num_traits:libnum_traits.rmeta uuid:libuuid.rmeta \
 	g2p:libg2p.rmeta bcachefs_errno:libbcachefs_errno.rmeta bcachefs_futex:libbcachefs_futex.rmeta \
-	bcachefs_vstructs:libbcachefs_vstructs.rmeta sum_refinements:libsum_refinements.rmeta
+	bcachefs_vstructs:libbcachefs_vstructs.rmeta sum_refinements:libsum_refinements.rmeta \
+	bitvec:libbitvec.rmeta
 RUSTFLAGS_mod.o += $(foreach e,$(bch-externs),--extern $(subst :,=$(obj)/,$(e)))
 # and where what they depend on is: g2p's crates
 RUSTFLAGS_mod.o += -Ldependency=$(obj)
@@ -457,7 +488,8 @@ $(obj)/mod.o: export OUT_DIR := $(abspath $(obj)/rust)
 $(obj)/mod.o: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) $(obj)/libpaste.so \
 	$(obj)/libcstruct_macros.so $(obj)/libbitfield_struct.so $(obj)/libnestify.so \
 	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o \
-	$(obj)/bcachefs_errno.o $(obj)/bcachefs_futex.o $(obj)/bcachefs_vstructs.o $(obj)/sum_refinements.o
+	$(obj)/bcachefs_errno.o $(obj)/bcachefs_futex.o $(obj)/bcachefs_vstructs.o $(obj)/sum_refinements.o \
+	$(obj)/bitvec.o
 
 targets += codegen rust/bindings.rs libpaste.so \
 	libcstruct_macros.so libbitfield_struct.so libnestify.so libg2gen.so libsum_refinements_macros.so \
@@ -465,7 +497,8 @@ targets += codegen rust/bindings.rs libpaste.so \
 
 # The Rust objects, linked into the module as one: rust.o, below.
 bch-rust-gc-in := mod.o bcachefs_errno.o bcachefs_futex.o bcachefs_vstructs.o sum_refinements.o bitflags.o \
-	deranged.o num_traits.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o
+	deranged.o num_traits.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o \
+	cfg_if.o funty.o tap.o radium.o wyz.o bitvec.o
 bcachefs-y += rust.o rust/extern.o
 
 # And what those rules write besides their targets: the rest of the codegen's

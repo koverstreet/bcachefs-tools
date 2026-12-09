@@ -12,6 +12,12 @@ default-members = [".", "errno", "fs", "futex", "vstructs"]
 # vendored stack's copy, vendored with the kernel's other crates - as zerocopy
 # is, upstream's in userspace and the kernel's in the module.
 pin-init = { git = "https://github.com/Rust-for-Linux/pin-init", branch = "main", default-features = false }
+# Bitmaps: our fork, koverstreet/ferrilab's bcachefs branch - ordered atomic
+# writes, a bit that reads clear past the end, and the zerocopy and pin-init
+# impls our structs need. Without "atomic", a split bit-slice's aliased halves
+# are Cells, not atomics: a bitmap shared between threads is one of atomic
+# words, which doesn't need it.
+bitvec = { git = "https://github.com/koverstreet/ferrilab.git", branch = "bcachefs", default-features = false }
 
 [package]
 name = "bcachefs-tools"
@@ -64,10 +70,14 @@ panic = "abort"
 [package.metadata.vendor-filter]
 platforms = ["*-linux-*"]
 
+[patch.crates-io]
+# funty 2.0, bitvec's, with its floats behind cfg(not(no_fp_fmt_parse)): the
+# kernel's core has no float formatting or parsing, which funty's float impls
+# need, and the module build sets it.
+funty = { git = "https://github.com/koverstreet/ferrilab.git", branch = "funty-2" }
 # fuser replies to FUSE_DESTROY before calling destroy(), so a fuseblk
 # unmount returns while the filesystem is still shutting down. Fixed on this
 # branch (from v0.17.0); sent upstream - drop this once a release has it.
-[patch.crates-io]
 fuser = { git = "https://github.com/koverstreet/fuser", branch = "destroy-before-reply" }
 # fs/'s fork: one copy, chrono's too.
 num-traits = { git = "https://github.com/koverstreet/num-traits.git", rev = "34eeca40d5e25d564244cb43c0d32753422d3520" }

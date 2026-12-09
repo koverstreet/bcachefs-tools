@@ -167,6 +167,7 @@ vr-base := $(vr-core) --extern compiler_builtins=$(VRD)/libcompiler_builtins.rme
 vr-base-deps := $(VRD)/compiler_builtins.o FORCE
 $(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o \
 	$(obj)/g2poly.o $(obj)/g2p_kernels.o $(obj)/g2p.o \
+	$(obj)/cfg_if.o $(obj)/funty.o $(obj)/tap.o $(obj)/radium.o $(obj)/wyz.o $(obj)/bitvec.o \
 	$(obj)/bch_builtins.o: $(VRD)/compiler_builtins.o
 
 $(VRD)/ffi.o $(VRD)/build_error.o: private rs-flags := $(vr-base)
@@ -278,6 +279,9 @@ bch-vstructs-externs := --extern core=$(VRD)/libcore.rmeta --extern pin_init=$(V
 	--extern zerocopy=$(VRD)/libzerocopy.rmeta
 $(obj)/bcachefs_vstructs.o: private rs-flags += -Awarnings
 $(obj)/bcachefs_vstructs.o: $(VRD)/kernel.o $(VRD)/zerocopy.o
+bch-bitvec-externs := --extern pin_init=$(VRD)/libpin_init.rmeta --extern zerocopy=$(VRD)/libzerocopy.rmeta \
+	--extern zerocopy_derive=$(VRD)/libzerocopy_derive.so
+$(obj)/bitvec.o: $(VRD)/pin_init.o $(VRD)/zerocopy.o $(VRD)/libzerocopy_derive.so
 bch-sum-refinements-externs := --extern core=$(VRD)/libcore.rmeta \
 	--extern sum_refinements_macros=$(obj)/libsum_refinements_macros.so
 $(obj)/sum_refinements.o: private rs-flags += -Awarnings
