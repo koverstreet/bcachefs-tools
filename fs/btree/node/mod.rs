@@ -655,10 +655,6 @@ impl BtreeNode {
         usize::from((self.flags.write_idx(Relaxed) + NR_WRITES - back) % NR_WRITES)
     }
 
-    pub fn current_write(&self) -> &Pin {
-        &self.writes[self.write_slot(0)]
-    }
-
     pub fn in_flight_write(&self) -> &Pin {
         &self.writes[self.write_slot(1 + u8::from(self.flags.prev_write_pending(Relaxed)))]
     }
