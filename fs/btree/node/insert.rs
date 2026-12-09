@@ -18,7 +18,6 @@ use crate::fs::Fs;
 use crate::journal::pins::{JournalPinType, PinHolder};
 use crate::locking::six::SixLockType;
 use crate::os::kernel::unlikely;
-use crate::types::Le64;
 
 /// A whiteout for @pos - packed, if it packs - in @b's unwritten whiteouts:
 /// for a deletion of a key a write still has to see deleted.
@@ -176,10 +175,15 @@ fn bset_insert(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter, in
     KeyInsert { where_, clobber_u64s, new_u64s, modified }
 }
 
-impl BtreeNode {
-    /// @seq, pinned by the write in writes[@slot].
+impl LockedNode<'_, BtreeNode, Write> {
+    /// Keys journalled at @seq, in the write in writes[@slot]: the last of its
+    /// bsets stamped with @seq, and its pin taking it.
     #[inline]
-    pub fn add_journal_pin(&self, fs: &Fs, slot: usize, seq: u64) {
+    pub fn add_journal_seq(&mut self, fs: &Fs, slot: usize, seq: u64) {
+        let pending = slot != usize::from(self.flags.write_idx(Relaxed));
+        let set = usize::from(self.contents().nsets) - 1 - usize::from(pending);
+        self.set_mut(set).bset_mut().add_journal_seq(seq);
+
         fs.journal.pin_add(seq, &self.writes[slot], journal_pin_type_btree(self.c.level.get()));
     }
 }
@@ -371,13 +375,7 @@ impl BtreeTrans<'_> {
         let compacted = if unlikely(level != 0 && self.insert_topology_check(t, b.held())) {
             false
         } else {
-            {
-                let mut t = b.last_set_mut();
-                let i = t.bset_mut();
-                i.journal_seq = Le64::new(journal_seq.max(i.journal_seq.get()));
-            }
-
-            b.add_journal_pin(fs, usize::from(b.flags.write_idx(Relaxed)), journal_seq);
+            b.add_journal_seq(fs, usize::from(b.flags.write_idx(Relaxed)), journal_seq);
 
             if unlikely(!b.flags.dirty(Relaxed)) {
                 fs.btree_node_set_dirty(b.node());

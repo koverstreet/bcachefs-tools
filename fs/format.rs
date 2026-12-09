@@ -2009,6 +2009,13 @@ pub struct Bset {
     u64s: Le16, /* count of d[] in u64s */
 }
 
+impl<S: State> Bset<S> {
+    /// Its keys include ones journalled at @seq.
+    pub fn add_journal_seq(&mut self, seq: u64) {
+        self.journal_seq = Le64::new(seq.max(self.journal_seq.get()));
+    }
+}
+
 /// Validated in place: its keys walked by offset - start.at() - and it
 /// shortened - its count, and the reference made over, so it still reaches
 /// all of it and nothing past. The bytes past stay what holds it's.

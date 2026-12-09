@@ -513,15 +513,8 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
                 assert!(!pending || b.flags.prev_write_pending(Relaxed), "an interior update blocking a write gone");
 
                 if ret.is_ok() {
-                    let mut w = paths[idx].locked_btree_node_mut(level).expect("an interior update's node, write locked");
-                    /* the last of its write's bsets */
-                    let set = usize::from(w.contents().nsets) - 1 - usize::from(pending);
-                    let mut t = w.set_mut(set);
-                    let last = t.bset_mut();
-
-                    last.journal_seq = Le64::new(journal_seq.max(last.journal_seq.get()));
-
-                    b.add_journal_pin(fs, usize::from(slot), journal_seq);
+                    paths[idx].locked_btree_node_mut(level).expect("an interior update's node, write locked")
+                        .add_journal_seq(fs, usize::from(slot), journal_seq);
                 } else {
                     /*
                      * If we didn't get a journal sequence

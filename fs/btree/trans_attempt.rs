@@ -62,7 +62,6 @@ use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
-use crate::types::Le64;
 use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
 use crate::util::vstructs::{plain_bytes_mut, ArmRef, State, Unvalidated, Validated};
@@ -877,9 +876,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
                 let ins = trans.bset_insert_key(&mut b, &mut node_iter, &pos, key.as_mut());
 
-                let mut t = b.last_set_mut();
-                let i = t.bset_mut();
-                i.journal_seq = Le64::new(fs.journal.lock.seq_ondisk.get().max(i.journal_seq.get()));
+                b.last_set_mut().bset_mut().add_journal_seq(fs.journal.lock.seq_ondisk.get());
 
                 fs.btree_node_set_dirty(b.node());
                 Some(ins)
