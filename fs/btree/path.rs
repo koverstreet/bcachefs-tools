@@ -1734,10 +1734,6 @@ pub fn trans_paths_exit(trans: &BtreeTrans<'_>) {
     trans.table_retire(allocated, nr);
 }
 
-pub fn btree_path_to_text(out: &mut Printbuf, _trans: &BtreeTrans<'_>, path_idx: PathIdx, path: &BtreePath) {
-    path.to_text(out, path_idx)
-}
-
 /// What a path's levels point at: a btree node, or - a cached path's - a key
 /// cache entry, each starting with a BtreeBkeyCachedCommon. The common part
 /// is one too, for code over any path: relocking, the cycle detector.

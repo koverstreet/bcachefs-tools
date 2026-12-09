@@ -7,7 +7,7 @@ use crate::btree::cache::{btree_id_level_to_text, btree_ptr_hash_val, cached_nod
 use crate::btree::iter::{BtreeIterFlags, BtreeTrans};
 use crate::btree::locking::BtreeNodeLockedType;
 use crate::btree::node::{BtreeNode, BtreeWriteType};
-use crate::btree::path::{btree_path_to_text, LockedNode, NodePtr, PathIdx, Paths};
+use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::read::{btree_node_wait_on_read, btree_node_wait_on_write};
 use crate::btree::write::{node_write, BtreeWriteFlags};
 use crate::data::extents_format::BtreePtrV2;
@@ -85,7 +85,7 @@ impl BtreeTrans<'_> {
     fn btree_node_reused(&self, paths: &Paths<'_>, idx: PathIdx) -> BchError {
         self.fs().event_inc_trace(events::trans_restart_btree_node_reused, |out| {
             prt!(out, "{}\n", self.fn_name());
-            btree_path_to_text(out, self, idx, &paths[idx]);
+            paths[idx].to_text(out, idx);
         });
         self.restart(Errcode::transaction_restart_lock_node_reused)
     }

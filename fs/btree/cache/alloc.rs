@@ -13,7 +13,7 @@ use crate::btree::cache::{cached_node, BtreeCacheGuard, BtreeNodeCacheState as S
     NodeBufs};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::{BtreeNode, BtreeWriteType};
-use crate::btree::path::{btree_path_to_text, LockedNode, PathIdx, Paths, Write};
+use crate::btree::path::{LockedNode, PathIdx, Paths, Write};
 use crate::btree::read::{btree_node_wait_on_read, btree_node_wait_on_write, node_read,
     ReadInFlightNode};
 use crate::btree::write::{node_write, BtreeWriteFlags};
@@ -381,7 +381,7 @@ impl BtreeTrans<'_> {
 
                 fs.event_inc_trace(events::trans_restart_memory_allocation_failure, |out| {
                     prt!(out, "{}\n", self.fn_name());
-                    btree_path_to_text(out, self, p, &paths[p]);
+                    paths[p].to_text(out, p);
                 });
                 return Err(self.restart(Errcode::transaction_restart_fill_mem_alloc_fail));
             }
