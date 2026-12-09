@@ -181,13 +181,13 @@ fn drop_block_extents(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, 
 }
 
 #[must_use]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StripeRepair {
+pub enum StripeRepair<'f> {
     /// Repaired, or nothing to repair, or someone else has it open
     Done,
-    /// Repair it again once the IO issued so far is done: narrowing's
-    /// evacuations, or extents still in the blocks being dropped
-    Retry,
+    /// Repair it again once the IO issued so far is done - narrowing's
+    /// evacuations, or extents still in the blocks being dropped - held open
+    /// meanwhile, so no one else starts the same narrowing
+    Retry(OpenStripe<'f>),
 }
 
 /// Masks by block: data blocks holding live data, and blocks on a device
@@ -277,8 +277,8 @@ fn stripe_repair_nothing_to_do(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, s
 /// Too few devices to rebuild @s at its width: evacuate @need_evacuate of its
 /// live data blocks so it narrows to what's left, and repair it again once the
 /// moves are done.
-fn stripe_repair_narrow(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks,
-                        need_evacuate: u32) -> Result<StripeRepair, BchError> {
+fn stripe_repair_narrow<'f>(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks,
+                            h: OpenStripe<'f>, need_evacuate: u32) -> Result<StripeRepair<'f>, BchError> {
     let fs = ctxt.trans().fs();
     let sectors = u64::from(s.v().sectors.get());
 
@@ -301,7 +301,7 @@ fn stripe_repair_narrow(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: 
         }
     }
 
-    Ok(StripeRepair::Retry)
+    Ok(StripeRepair::Retry(h))
 }
 
 /// Our own extent updates change its block counts.
@@ -315,8 +315,8 @@ fn stripe_repair_reload(t: &TransAttempt<'_, '_>, key: &mut BkeyBuf, s: Bpos) ->
 /// block's extents out of the stripe. Not inlined: rare, and
 /// stripe_repair_opened()'s frame is under every move of a repair.
 #[inline(never)]
-fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'_, Stripe<Validated>>,
-                               buf: KBox<StripeBuf>, b: StripeBlocks) -> Result<StripeRepair, BchError>
+fn stripe_repair_unrebuildable<'f>(ctxt: &Moving<'_>, h: OpenStripe<'f>, s: BkeySC<'_, Stripe<Validated>>,
+                                   buf: KBox<StripeBuf>, b: StripeBlocks) -> Result<StripeRepair<'f>, BchError>
 {
     let trans = ctxt.trans();
     let fs = trans.fs();
@@ -338,7 +338,7 @@ fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'
         let mut msg = ratelimit!(fs.log()).msg();
         write!(msg, "stripe repair: extents left in blocks being dropped from an unreconstructable stripe:\n{}",
                s.to_text(fs));
-        return Ok(StripeRepair::Retry);
+        return Ok(StripeRepair::Retry(h));
     }
 
     if b.live.not_any() {
@@ -349,16 +349,16 @@ fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'
 
     let (need_evacuate, devs) = stripe_repair_need_evacuate(fs, s, b);
     if need_evacuate != 0 {
-        drop(h);
-        return stripe_repair_narrow(ctxt, s, b, need_evacuate);
+        return stripe_repair_narrow(ctxt, s, b, h, need_evacuate);
     }
 
     // clean blocks on devices that have lost their durability still move
-    repair_rebuild(ctxt, s, h, buf, devs, b.live & !b.bad, b.live & b.bad)
+    repair_rebuild(ctxt, s, h, buf, devs, b.live & !b.bad, b.live & b.bad)?;
+    Ok(StripeRepair::Done)
 }
 
-fn stripe_repair_opened(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, mut b: StripeBlocks,
-                        h: OpenStripe<'_>) -> Result<StripeRepair, BchError> {
+fn stripe_repair_opened<'f>(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, mut b: StripeBlocks,
+                            h: OpenStripe<'f>) -> Result<StripeRepair<'f>, BchError> {
     let trans = ctxt.trans();
     let fs = trans.fs();
 
@@ -375,12 +375,11 @@ fn stripe_repair_opened(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, mut
 
     let (need_evacuate, devs) = stripe_repair_need_evacuate(fs, s, b);
     if need_evacuate != 0 {
-        // narrowing evacuates: the stripe emptying must be able to delete it
-        drop(h);
-        return stripe_repair_narrow(ctxt, s, b, need_evacuate);
+        return stripe_repair_narrow(ctxt, s, b, h, need_evacuate);
     }
 
-    repair_rebuild(ctxt, s, h, buf, devs, b.live & !b.bad, b.live & b.bad)
+    repair_rebuild(ctxt, s, h, buf, devs, b.live & !b.bad, b.live & b.bad)?;
+    Ok(StripeRepair::Done)
 }
 
 /// None if there's nothing to repair, or someone else has it open. Not
@@ -417,7 +416,7 @@ fn stripe_open_for_repair<'f>(
 }
 
 /// In attempts of its own: from inside one, through ignore_restarts().
-pub fn stripe_repair(ctxt: &Moving<'_>, trans: &TransGuard<'_>, idx: u64) -> Result<StripeRepair, BchError> {
+pub fn stripe_repair<'f>(ctxt: &Moving<'_>, trans: &TransGuard<'f>, idx: u64) -> Result<StripeRepair<'f>, BchError> {
     let fs = trans.fs();
     let Some((h, copy, b)) = stripe_open_for_repair(trans, idx, |s| StripeBlocks::get(fs, s).map(Some))? else {
         return Ok(StripeRepair::Done);
@@ -545,7 +544,7 @@ pub(crate) fn repair_read(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated
 /// does the writes.
 fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenStripe<'_>,
                   read: KBox<StripeBuf>, devs: DevsMask, carry: StripeBlockMask, move_: StripeBlockMask)
-    -> Result<StripeRepair, BchError>
+    -> Result<(), BchError>
 {
     let trans = ctxt.trans();
     let fs = trans.fs();
@@ -650,5 +649,5 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
     drop(i);
 
     set_pending(fs, b);
-    Ok(StripeRepair::Done)
+    Ok(())
 }

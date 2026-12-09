@@ -36,6 +36,10 @@ pub struct OpenStripe<'f> {
 }
 
 impl<'f> OpenStripe<'f> {
+    pub fn idx(&self) -> u64 {
+        self.idx
+    }
+
     /// @iter must be intent locked: an existing stripe is only opened under
     /// that lock. None if it's open already.
     pub fn tryget_existing(t: &TransAttempt<'_, 'f>, iter: &BtreeIter<'_>) -> Result<Option<Self>, BchError> {
