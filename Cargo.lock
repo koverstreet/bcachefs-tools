@@ -1133,17 +1133,21 @@ checksum = "19b17cddbe7ec3f8bc800887bab5e717348c95ea2ca0b1bf0837fb964dc67099"
 
 [[package]]
 name = "pin-init"
-version = "0.0.0"
+version = "0.3.0"
+source = "git+https://github.com/Rust-for-Linux/pin-init?branch=main#1293076ad341d75a7d0a1e9551845f389cca447c"
 dependencies = [
  "pin-init-internal",
+ "rustc_version",
 ]
 
 [[package]]
 name = "pin-init-internal"
-version = "0.0.0"
+version = "0.3.0"
+source = "git+https://github.com/Rust-for-Linux/pin-init?branch=main#1293076ad341d75a7d0a1e9551845f389cca447c"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rustc_version",
  "syn 2.0.118",
 ]
 

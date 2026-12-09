@@ -25,7 +25,7 @@ std = ["bcachefs-errno/std", "dep:zeroize", "dep:linux-keyutils"]
 # The dependencies the module builds too (Makefile.rust), from the sources
 # cargo has: install_dkms copies them (dkms/install.rs).
 [package.metadata.dkms]
-crates = ["bitfield-struct", "bitflags", "deranged", "g2gen", "g2p", "g2p-kernels", "g2poly", "nestify", "num-traits", "paste", "uuid"]
+crates = ["bitfield-struct", "bitflags", "deranged", "g2gen", "g2p", "g2p-kernels", "g2poly", "nestify", "num-traits", "paste", "pin-init", "pin-init-internal", "uuid"]
 
 [dependencies]
 bcachefs-errno = { path = "../errno", default-features = false }
@@ -35,7 +35,7 @@ bcachefs-shim = { path = "../os/linux_user/shim" }
 # The kernel build has pin_init as a crate too - --extern pin_init, the
 # kernel's or the vendored stack's: #[pin_data] and pin_init!() expand to
 # ::pin_init paths.
-pin-init = { path = "../os/linux_user/shim/pin-init" }
+pin-init = { workspace = true }
 bcachefs-cstruct-macros = { path = "cstruct-macros" }
 sum-refinements = { path = "../sum_refinements" }
 bitfield-struct = "0.13"

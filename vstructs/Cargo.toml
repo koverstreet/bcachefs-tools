@@ -13,5 +13,5 @@ unexpected_cfgs = "deny"
 
 # Both the kernel's own in the kernel build, by --extern.
 [dependencies]
-pin-init = { path = "../os/linux_user/shim/pin-init" }
+pin-init = { workspace = true }
 zerocopy = "0.8"

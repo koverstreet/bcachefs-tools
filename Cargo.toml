@@ -1,7 +1,17 @@
 [workspace]
 resolver = "2"
-members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "futex", "sum_refinements", "sum_refinements/macros", "vstructs", "os/linux_user/shim", "os/linux_user/shim/pin-init", "os/linux_user/shim/pin-init/internal", "doc/docgen"]
+members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "futex", "sum_refinements", "sum_refinements/macros", "vstructs", "os/linux_user/shim", "doc/docgen"]
 default-members = [".", "errno", "fs", "futex", "vstructs"]
+
+[workspace.dependencies]
+# The kernel's pin-init, upstream: unreleased - crates.io has the legacy
+# pinned-init - so its main branch, which Cargo.lock pins. One source for
+# every crate here and for bitvec's pin-init feature, which names the same
+# one: a git dependency on another branch or rev would be a second pin-init.
+# The module build has the kernel's own: in-kernel by --extern, and the
+# vendored stack's copy, vendored with the kernel's other crates - as zerocopy
+# is, upstream's in userspace and the kernel's in the module.
+pin-init = { git = "https://github.com/Rust-for-Linux/pin-init", branch = "main", default-features = false }
 
 [package]
 name = "bcachefs-tools"
@@ -28,7 +38,7 @@ rsblkid = "0.4.1"
 uuid = { version = "1.2.2", features = ["v4"] }
 bcachefs-kernel = { path = "fs" }
 linux-keyutils = { version = "0.2", features = ["std"] }
-pin-init = { path = "os/linux_user/shim/pin-init" }
+pin-init = { workspace = true }
 zeroize = { version = "1", features = ["std", "zeroize_derive"] }
 rustix = { version = "1.1.4", features = ["event", "fs", "mount", "net", "param", "pipe", "process", "stdio", "system", "termios", "try_close"] }
 owo-colors = "4"

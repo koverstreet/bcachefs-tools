@@ -11,7 +11,7 @@ crate-type = ["lib"]
 doctest = false
 
 [dependencies]
-pin-init = { path = "pin-init" }
+pin-init = { workspace = true }
 
 [build-dependencies]
 pkg-config = "0.3"
