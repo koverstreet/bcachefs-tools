@@ -315,6 +315,11 @@ pub struct RcuPtr<P: Deref + NonZeroWord>(Volatile<Option<P>>);
 unsafe impl<P: Deref + NonZeroWord> Zeroable for RcuPtr<P> {}
 
 impl<P: Deref + NonZeroWord> RcuPtr<P> {
+    /// None published: for a static.
+    pub const fn new() -> Self {
+        RcuPtr(Volatile::new(None))
+    }
+
     /// Loaded relaxed, as rcu_dereference() is: its target is ordered after
     /// by the address dependency.
     pub fn read<'a>(&'a self, _g: &'a ReadGuard) -> Option<&'a P::Target> {
@@ -442,6 +447,11 @@ pub struct RcuArray<T: Sync, H: Sync = ()>(Published<RcuPtr<RcuArrayBox<T, H>>>)
 unsafe impl<T: Sync, H: Sync> Zeroable for RcuArray<T, H> {}
 
 impl<T: Sync, H: Sync> RcuArray<T, H> {
+    /// None published: for a static.
+    pub const fn new() -> Self {
+        RcuArray(Published::new(RcuPtr::new()))
+    }
+
     /// None published reads as none.
     pub fn read<'a>(&'a self, g: &'a ReadGuard) -> &'a [T] {
         self.0.read(g).map_or(&[], |b| &b.elems)

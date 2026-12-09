@@ -1,19 +1,18 @@
 //! The userspace percpu's slot lifetime (os/linux_user/percpu.rs):
 //!
-//! - Churn: four times as many short-lived threads as there are slots, one
-//!   after another. Each must get a slot - exited threads give theirs back, or
-//!   thread MAX_CPUS aborts the process - and what each added to a percpu
-//!   counter must still be counted after it has gone, as a CPU's counters
-//!   outlive the tasks that ran on it.
+//! - Churn: many short-lived threads, one after another. Each takes the slot
+//!   the last gave back - they don't use a copy each - and what each added to
+//!   a percpu counter must still be counted after it has gone, as a CPU's
+//!   counters outlive the tasks that ran on it.
 //! - Live threads never share a slot: concurrently live threads each have a
 //!   distinct copy, and a percpu counter they all hammer sums exactly.
 
 use std::sync::Barrier;
 use std::thread;
 
-use bcachefs_kernel::os::percpu::{CpuGuard, PerCpu, MAX_CPUS};
+use bcachefs_kernel::os::percpu::{CpuGuard, PerCpu};
 
-const CHURN_THREADS: usize = 4 * MAX_CPUS;
+const CHURN_THREADS: usize = 1024;
 const LIVE_THREADS:  usize = 16;
 const LIVE_ADDS:     usize = 10000;
 
@@ -35,18 +34,25 @@ fn percpu_slot_churn() {
     let ctr = Counter(PerCpu::alloc().expect("alloc_percpu"));
 
     /*
-     * Without slots coming back, thread number MAX_CPUS aborts the process.
-     * Counting slots used instead wouldn't work: cargo runs other tests'
-     * threads alongside this. Joined explicitly: a scope's implicit join
-     * doesn't wait for the thread's exit, where its slot comes back.
+     * Cargo runs other tests' threads alongside this, which take slots too:
+     * so not one copy, but far fewer than one each. Joined explicitly: a
+     * scope's implicit join doesn't wait for the thread's exit, where its
+     * slot comes back.
      */
-    thread::scope(|s| {
-        for _ in 0..CHURN_THREADS {
-            s.spawn(|| ctr.get().add(1)).join().unwrap();
-        }
+    let mut copies: Vec<usize> = thread::scope(|s| {
+        (0..CHURN_THREADS).map(|_| s.spawn(|| {
+            ctr.get().add(1);
+            let g = CpuGuard::new();
+            (unsafe { ctr.this_cpu(&g).as_mut() } as *mut u64 as usize)
+        }).join().unwrap()).collect()
     });
 
     assert_eq!(ctr.sum(), CHURN_THREADS as u64);
+
+    copies.sort();
+    copies.dedup();
+    assert!(copies.len() < CHURN_THREADS / 4, "{} copies for {CHURN_THREADS} threads one after another",
+            copies.len());
 }
 
 #[test]

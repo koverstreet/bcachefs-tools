@@ -70,11 +70,11 @@ use core::ffi::{c_uint, c_void};
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::c;
-use crate::locking::MemallocFlags;
+use crate::locking::{ByteLock, Locked, MemallocFlags};
+use crate::util::rcu::{read_lock, RcuArray};
 use crate::util::alloc::AllocError;
 use crate::util::ffi::Opaque;
 use crate::util::vstructs::Plain;
@@ -107,12 +107,14 @@ pub fn raw_smp_processor_id() -> u32 {
  *
  * A slot is a CPU: a thread holds one while it lives and returns it when it
  * exits, and the next new thread takes it over, chunk contents and all. So
- * MAX_CPUS bounds live threads, not threads ever created - which matters for
- * kernel code that starts a short-lived kthread per operation (reconcile's
- * per-device passes), each of which used to take a slot for good.
+ * there are as many slots as there have been live threads at once, not
+ * threads ever created - which matters for kernel code that starts a
+ * short-lived kthread per operation (reconcile's per-device passes), each of
+ * which would otherwise take a slot for good.
  *
  * Chunks are never unmapped, and a published slot never changes: readers
- * walk [0, bch_percpu_nr_cpus) unlocked, as the kernel walks its possible CPUs.
+ * walk the slots unlocked, as the kernel walks its possible CPUs - an RCU
+ * array, copied to add one.
  * Nothing is torn down at exit either - exit() runs destructors while other
  * threads (workqueue workers, the shrinker thread, liburcu's call_rcu thread)
  * are still running and may still touch percpu memory, and the process's
@@ -122,8 +124,6 @@ pub fn raw_smp_processor_id() -> u32 {
  * all live chunks; new threads get zeroed chunks via anonymous mmap, which
  * preserves the contract on subsequent allocations.
  */
-
-pub const MAX_CPUS: usize = 256;
 
 const GRAIN: usize = 8;
 
@@ -140,13 +140,6 @@ const GRAIN: usize = 8;
  */
 const CHUNK_SIZE: usize = if size_of::<usize>() > 4 { 256 << 20 } else { 8 << 20 };
 
-static CHUNKS: [AtomicPtr<u8>; MAX_CPUS] = [const { AtomicPtr::new(ptr::null_mut()) }; MAX_CPUS];
-
-/* include/linux/cpumask.h's possible CPUs */
-#[unsafe(no_mangle)]
-#[allow(non_upper_case_globals)]
-pub static bch_percpu_nr_cpus: AtomicI32 = AtomicI32::new(0);
-
 /*
  * The thread's slot, given back when the thread exits: Rust runs its
  * destructor then, for every thread, however it was made. Only thread_init()
@@ -157,7 +150,7 @@ struct Slot(Cell<Option<usize>>);
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(id) = self.0.take() {
-            lock().free_slots.push(id);
+            STATE.lock().free_slots.push(id);
             MY_CHUNK.set(ptr::null_mut());
         }
     }
@@ -205,24 +198,24 @@ struct State {
 // A DynamicInit's ctx is for its init, on whichever thread runs it
 unsafe impl Send for State {}
 
-static STATE: Mutex<State> = Mutex::new(State {
+/* Published: each slot's chunk, by slot */
+static STATE: Locked<ByteLock, State, RcuArray<AtomicPtr<u8>>> = Locked::new_const(State {
     free_slots:    Vec::new(),
     free_runs:     Vec::new(),
     dynamic_inits: Vec::new(),
     dynamic_used:  GRAIN,
     size_at_grain: Vec::new(),
-});
+}, RcuArray::new());
 
-fn lock() -> MutexGuard<'static, State> {
-    STATE.lock().expect("percpu lock poisoned")
+/* Each possible CPU's chunk - in a read-side section, which keeps the slots */
+fn possible_cpus() -> impl Iterator<Item = *mut u8> {
+    let rcu = read_lock();
+    (0..).map_while(move |cpu| STATE.read(&rcu).get(cpu).map(|chunk| chunk.load(Ordering::Relaxed)))
 }
 
-fn possible_cpus() -> impl Iterator<Item = u32> {
-    0..bch_percpu_nr_cpus.load(Ordering::Acquire) as u32
-}
-
-fn per_cpu_ptr<T>(pcp: *const T, cpu: u32) -> *mut T {
-    CHUNKS[cpu as usize].load(Ordering::Relaxed).wrapping_add(pcp.addr()).cast()
+#[inline(always)]
+fn per_cpu_ptr<T>(pcp: *const T, chunk: *mut u8) -> *mut T {
+    chunk.wrapping_add(pcp.addr()).cast()
 }
 
 /*
@@ -244,7 +237,7 @@ fn my_chunk() -> *mut u8 {
 
 #[inline(always)]
 fn this_cpu<T>(pcp: *const T) -> *mut T {
-    my_chunk().wrapping_add(pcp.addr()).cast()
+    per_cpu_ptr(pcp, my_chunk())
 }
 
 unsafe fn this_cpu_ptr<T>(pcp: *mut T, _g: &impl Pinned) -> *mut T {
@@ -263,9 +256,9 @@ fn claim_slot(id: usize, chunk: *mut u8) {
 }
 
 /*
- * Running out of slots means something made more threads than expected; say
- * which. Workqueue workers are named "<queue>/<n>", so they're grouped by
- * queue.
+ * Running out of address space for chunks means something made more threads
+ * than expected; say which. Workqueue workers are named "<queue>/<n>", so
+ * they're grouped by queue.
  */
 fn print_threads() {
     let Ok(dir) = std::fs::read_dir("/proc/self/task") else { return };
@@ -289,19 +282,12 @@ pub(crate) fn thread_init() {
         return;
     }
 
-    let mut s = lock();
+    let mut s = STATE.lock();
 
     if let Some(id) = s.free_slots.pop() {
         /* Already published and initialized - it carries on as it was: */
-        claim_slot(id, CHUNKS[id].load(Ordering::Relaxed));
+        claim_slot(id, STATE.with(|chunks| chunks[id].load(Ordering::Relaxed)));
         return;
-    }
-
-    let id = bch_percpu_nr_cpus.load(Ordering::Relaxed) as usize;
-    if id >= MAX_CPUS {
-        eprintln!("bch_percpu_thread_init: too many live threads (max {MAX_CPUS})");
-        print_threads();
-        std::process::abort();
     }
 
     /* Address space, not memory - pages fault in as they're touched: */
@@ -313,11 +299,12 @@ pub(crate) fn thread_init() {
         Ok(p) => p.cast::<u8>(),
         Err(e) => {
             eprintln!("bch_percpu_thread_init: chunk mmap failed: {}", std::io::Error::from(e));
+            print_threads();
             std::process::abort();
         }
     };
 
-    CHUNKS[id].store(chunk, Ordering::Relaxed);
+    let id = STATE.with(|chunks| chunks.len());
     claim_slot(id, chunk);
 
     for di in &s.dynamic_inits {
@@ -325,13 +312,19 @@ pub(crate) fn thread_init() {
     }
 
     /*
-     * Publish the slot last. Readers don't take the lock: they walk
-     * [0, bch_percpu_nr_cpus) and per_cpu_ptr() dereferences the chunk
-     * without a NULL check, so bumping the count before the chunk is
-     * installed and initialized hands them a NULL - or a chunk whose
-     * counters haven't been zeroed yet.
+     * Published last, initialized: readers walk the slots unlocked, and
+     * mustn't see a chunk whose counters haven't been zeroed yet.
      */
-    bch_percpu_nr_cpus.store(id as i32 + 1, Ordering::Release);
+    let chunks = s.published();
+    if chunks.rebuild(id + 1, |new| {
+        chunks.with(|old| for (n, o) in new.iter_mut().zip(old) {
+            *n.get_mut() = o.load(Ordering::Relaxed);
+        });
+        *new[id].get_mut() = chunk;
+    }).is_err() {
+        eprintln!("bch_percpu_thread_init: error allocating slot {id}");
+        std::process::abort();
+    }
 }
 
 impl State {
@@ -373,7 +366,7 @@ fn alloc_percpu(size: usize, align: usize) -> *mut c_void {
     /* A PerCpu always has a CPU, for sum() to start from: its allocator's */
     thread_init();
 
-    let mut s = lock();
+    let mut s = STATE.lock();
 
     let Some(off) = s.dynamic_alloc(size) else {
         eprintln!("alloc_percpu: dynamic arena exhausted (used {}, requested {size}, max {CHUNK_SIZE})",
@@ -389,8 +382,8 @@ fn alloc_percpu(size: usize, align: usize) -> *mut c_void {
      * created later).
      */
     let p = ptr::without_provenance_mut::<u8>(off);
-    for cpu in possible_cpus() {
-        unsafe { per_cpu_ptr(p, cpu).write_bytes(0, size) };
+    for chunk in possible_cpus() {
+        unsafe { per_cpu_ptr(p, chunk).write_bytes(0, size) };
     }
     p.cast()
 }
@@ -405,7 +398,7 @@ pub unsafe fn free_percpu(p: *mut c_void) {
     }
 
     let off = p.addr();
-    let mut s = lock();
+    let mut s = STATE.lock();
 
     /*
      * Everything else is a caller bug: a pointer from somewhere other than
@@ -589,9 +582,9 @@ impl<T> PerCpu<T> {
         let init = unsafe { core::mem::transmute::<InitCopy<T, C>, InitCopy<c_void, c_void>>(init) };
         let ctx = ctx.cast();
 
-        let mut s = lock();
-        for cpu in possible_cpus() {
-            unsafe { init(per_cpu_ptr(p, cpu).cast(), ctx, cpu) };
+        let mut s = STATE.lock();
+        for (cpu, chunk) in possible_cpus().enumerate() {
+            unsafe { init(per_cpu_ptr(p, chunk).cast(), ctx, cpu as u32) };
         }
         s.dynamic_inits.push(DynamicInit { pcv: p.addr(), init, ctx });
         Ok(PerCpu(p))
@@ -707,7 +700,7 @@ impl<'a, T> PerCpuRef<'a, T> {
     /// Each possible CPU's copy.
     #[inline]
     pub fn cpus(self) -> impl Iterator<Item = CpuCopy<'a, T>> {
-        possible_cpus().map(move |cpu| CpuCopy(per_cpu_ptr(self.0, cpu), PhantomData))
+        possible_cpus().map(move |chunk| CpuCopy(per_cpu_ptr(self.0, chunk), PhantomData))
     }
 
     pub fn this_cpu<'g>(self, g: &'g impl Pinned) -> ThisCpu<'g, T>
@@ -789,9 +782,9 @@ impl<T: PerCpuWord + From<u8>> PerCpuRef<'_, T> {
     /// count: whether that matters is up to what the variable is for - or
     /// there are no adders yet.
     pub fn set(&self, v: T) {
-        for cpu in possible_cpus() {
+        for chunk in possible_cpus() {
             // SAFETY: a live CPU's copy; another CPU's, written as read
-            unsafe { core::ptr::write_volatile(per_cpu_ptr(self.0, cpu), T::from(0)) };
+            unsafe { core::ptr::write_volatile(per_cpu_ptr(self.0, chunk), T::from(0)) };
         }
         self.xchg(v);
     }
@@ -836,7 +829,7 @@ impl<'a, T: CpuShared> PerCpuRef<'a, T> {
     pub fn each_cpu(self) -> impl Iterator<Item = &'a T> {
         // SAFETY: a live CPU's copy, for 'a; CpuShared, so a shared
         // reference races nothing
-        possible_cpus().map(move |cpu| unsafe { &*per_cpu_ptr(self.0, cpu) })
+        possible_cpus().map(move |chunk| unsafe { &*per_cpu_ptr(self.0, chunk) })
     }
 
     /// This CPU's copy - or by the time it's used, the one this was on:
