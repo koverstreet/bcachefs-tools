@@ -207,6 +207,6 @@ pub(crate) fn try_stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Re
 /// gating on it would start packing only once copygc already has work.
 pub(crate) fn should_reuse_stripe(fs: &Fs, s: &Internal) -> bool {
     let mut avail = s.devs;
-    avail &= !fs.copygc.low_on_space.load();
+    avail &= !fs.copygc.low_on_space.get();
     avail.count_ones() < s.new_stripe.stripe().v().nr_blocks.into()
 }

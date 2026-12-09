@@ -302,13 +302,6 @@ impl<const W: usize> AtomicBitArray<W> {
     pub fn load(&self) -> BitArray<[usize; W]> {
         BitArray::new(core::array::from_fn(|i| self.0[i].load(Ordering::Relaxed)))
     }
-
-    /// Replace it with @b, a word at a time - readers can see a mix.
-    pub fn store(&self, b: &BitArray<[usize; W]>) {
-        for (a, &b) in self.0.iter().zip(&b.data) {
-            a.store(b, Ordering::Relaxed);
-        }
-    }
 }
 
 unsafe impl<const W: usize> Publish for AtomicBitArray<W> {

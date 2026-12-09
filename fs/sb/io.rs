@@ -145,7 +145,8 @@ use crate::btree::bkey::ValidateFlags;
 use crate::c;
 use crate::data::checksum::{csum_err_msg, csum_vstruct};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
-use crate::data_structures::{array_vec::ArrayVec, bitmap::{AtomicBitArray, LeBitmap}, dst_room::DstRoomIn};
+use crate::data_structures::{array_vec::ArrayVec, bitmap::LeBitmap, dst_room::DstRoomIn};
+use bitvec::array::BitArray;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
@@ -233,7 +234,7 @@ pub struct SbCpu {
     pub features: SbFeatures,
     pub compat: SbCompats,
     pub recovery_passes_required: u64,
-    pub errors_silent: AtomicBitArray<{ bits_to_longs(SbErrorId::NR as usize) }>,
+    pub errors_silent: BitArray<[usize; bits_to_longs(SbErrorId::NR as usize)]>,
     pub btrees_lost_data: u64,
     pub btrees_clean: u64,
 
@@ -2748,15 +2749,13 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
 
             const _: () = assert!(SbErrorId::NR as usize <= 8 * 64, "errors_silent is [Le64; 8]");
             let silent = LeBitmap::from_words(&e.errors_silent);
-            for id in 0..SbErrorId::NR as usize {
-                cpu.errors_silent.assign(id, silent.test(id));
-            }
+            cpu.errors_silent.set((0..SbErrorId::NR as usize).filter(|&id| silent.test(id)).collect());
 
             cpu.btrees_lost_data.set(e.btrees_lost_data().get());
             // grown since: 0 in an older version's section
             cpu.btrees_clean.set(e.btrees_clean().get());
         }
-        None => cpu.errors_silent.store(&Default::default()),
+        None => cpu.errors_silent.set(BitArray::ZERO),
     }
 
     let _ = SbFieldMembersV2::<Validated>::to_cpu(fs, sb);

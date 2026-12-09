@@ -279,7 +279,7 @@ unsafe impl<T: NoUninit + TearSafe> VolatileValue for T {
 /// atomic, written with its fetch_add()s, and never a FakePlaceWrite: a
 /// place's load and store would lose another writer's update between them.
 #[repr(transparent)]
-#[derive(Zeroable)]
+#[derive(Zeroable, zerocopy_derive::FromBytes)]
 pub struct Volatile<T>(UnsafeCell<T>);
 
 unsafe impl<T: Send> Sync for Volatile<T> {}

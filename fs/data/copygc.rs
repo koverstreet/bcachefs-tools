@@ -67,7 +67,7 @@ use crate::alloc::foreground::Watermark;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::btree::update::TransCommitFlags;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
-use crate::init::dev::{AtomicDevsMask, DevsMask};
+use crate::init::dev::DevsMask;
 use crate::errcode::{Errcode, BchError};
 use crate::data::ec::stripe::STRIPE_LRU_POS_EMPTY;
 use crate::data::moving::{BucketMoves, MoveStats, MovingCtxt, MoveBucketKey};
@@ -123,14 +123,14 @@ pub struct FsCopygc {
      *
      * Not cleared when copygc is disabled: the devices are still full.
      */
-    pub wants_space: AtomicDevsMask,
+    pub wants_space: Volatile<DevsMask>,
 
     /*
      * Devices getting full, on a looser threshold than wants_space above -
      * a superset of it, same lifetime and locking. Read by EC stripe reuse;
      * see EC_REUSE_FREE_THRESHOLD_PCT.
      */
-    pub low_on_space: AtomicDevsMask,
+    pub low_on_space: Volatile<DevsMask>,
 
     /* Dedicated workqueue for btree updates: */
     #[late(Workqueue::new(c"bcachefs_copygc",
@@ -384,8 +384,8 @@ impl<'f, 'w> Copygc<'f, 'w> {
             }
         }
 
-        fs.copygc.wants_space.store(&wants_space);
-        fs.copygc.low_on_space.store(&low_on_space);
+        fs.copygc.wants_space.set(wants_space);
+        fs.copygc.low_on_space.set(low_on_space);
 
         heapsort_by(&mut devs[..], |l, r| l.wait.cmp(&r.wait));
 

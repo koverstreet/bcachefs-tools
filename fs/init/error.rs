@@ -334,7 +334,7 @@ fn flags_extra(err: SbErrorId) -> FsckFlags {
 /// Whether the superblock says to keep quiet about @err.
 fn error_silent(fs: &Fs, err: SbErrorId) -> bool {
     let id = err.0 as usize;
-    id < SbErrorId::NR as usize && fs.sb.errors_silent.test(id)
+    id < SbErrorId::NR as usize && fs.sb.errors_silent.get()[id]
 }
 
 #[derive(Default)]

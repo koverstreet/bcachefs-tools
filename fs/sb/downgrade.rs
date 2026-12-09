@@ -303,7 +303,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
         passes[1] |= e.recovery_passes[1].get();
         for id in e.errors.iter().map(|id| usize::from(id.get())) {
             if id < SbErrorId::NR as usize {
-                cpu.errors_silent.set(id);
+                cpu.errors_silent.place().set(id, true);
             }
             if id < silent.len() * 64 {
                 LeBitmap::from_words_mut(&mut silent).set(id);

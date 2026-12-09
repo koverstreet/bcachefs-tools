@@ -305,7 +305,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, Upd
 use crate::btree::trans::TransGuard;
 use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::util::errno::Errno;
-use crate::data_structures::bitmap::AtomicBitArray;
+use crate::util::projections::Volatile;
 use bitvec::array::BitArray;
 use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{Bpos, Btree, MetadataVersion};
@@ -353,7 +353,7 @@ pub enum SnapshotIdState {
 /*
  * A table entry: rewritten in place by mark_snapshot() (snapshot.rs) under
  * the table's lock while readers read it under RCU alone, so every field is an
- * atomic.
+ * atomic, or Volatile.
  */
 #[repr(C)]
 #[derive(MaybeZeroable, zerocopy_derive::FromBytes)]
@@ -367,7 +367,7 @@ pub struct SnapshotEntry {
     pub subvol: AtomicU32, /* Nonzero only if a subvolume points to this node: */
     pub tree: AtomicU32,
     /* bit (ancestor - id - 1) set for ancestors within 128 IDs */
-    pub is_ancestor: AtomicBitArray<{ bits_to_longs(IS_ANCESTOR_BITMAP as usize) }>,
+    pub is_ancestor: Volatile<BitArray<[usize; bits_to_longs(IS_ANCESTOR_BITMAP as usize)]>>,
 }
 
 /// c->snapshots.table, published under RCU.
@@ -466,7 +466,7 @@ impl<'g> Table<'g> {
     /// @ancestor's bit in @id's is_ancestor[]: @ancestor is above @id, by
     /// fewer than IS_ANCESTOR_BITMAP.
     fn ancestor_bit(&self, id: u32, ancestor: u32) -> bool {
-        self.entry(id).is_some_and(|s| s.is_ancestor.test((ancestor - id - 1) as usize))
+        self.entry(id).is_some_and(|s| s.is_ancestor.get()[(ancestor - id - 1) as usize])
     }
 
     /// The next node of a preorder walk: left child first, then up to the
@@ -580,7 +580,7 @@ fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
             .chain(&e.skip).chain(&e.children) {
             store(a, 0);
         }
-        e.is_ancestor.store(&BitArray::default());
+        e.is_ancestor.set(BitArray::ZERO);
         return Ok(());
     };
 
@@ -631,7 +631,7 @@ fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
         }
         is_ancestor.set(bit, true);
     }
-    e.is_ancestor.store(&is_ancestor);
+    e.is_ancestor.set(is_ancestor);
 
     if state == SnapshotState::will_delete {
         // Schedule the deleter. This may run as a BTREE_TRIGGER_atomic
