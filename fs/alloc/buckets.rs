@@ -498,7 +498,7 @@ fn trigger_pointer(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC
     let insert = !flags.contains(UpdateTriggerFlags::OVERWRITE);
 
     let mut bp = extent_ptr_to_bp(fs, btree, level, k, d);
-    let bp_data_type = DataType(bp.v.data_type.into());
+    let bp_data_type = bp.v.data_type.get();
     let sectors = if insert { i64::from(bp.v.bucket_len) } else { -i64::from(bp.v.bucket_len) };
 
     let dev = u32::from(p.ptr.dev());
@@ -681,7 +681,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
     // an extent counts its own key here, not by trigger_snapshot_nr_keys(),
     // as part of the sectors it adds anyway
     if level == 0 && k.k.p.snapshot != 0 {
-        accounting::add(t, accounting::Snapshot { id: k.k.p.snapshot, btree: btree.0 }, accounting::SnapshotCounters {
+        accounting::add(t, accounting::Snapshot { id: k.k.p.snapshot, btree }, accounting::SnapshotCounters {
             keys: nr, key_bytes: nr * k.k.bytes() as i64, sectors: replicas_sectors,
         }, gc)?;
     }
@@ -691,7 +691,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
     }
 
     if level != 0 {
-        accounting::add(t, accounting::Btree { id: btree.0 }, accounting::BtreeCounters {
+        accounting::add(t, accounting::Btree { id: btree }, accounting::BtreeCounters {
             sectors: replicas_sectors, nodes: nr, interior: if level > 1 { nr } else { 0 },
         }, gc)
     } else {
@@ -757,7 +757,7 @@ fn trigger_reservation(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Resu
                         accounting::PersistentReservedCounters { sectors }, gc)?;
 
         if op.level == 0 && k.k.p.snapshot != 0 {
-            accounting::add(t, accounting::Snapshot { id: k.k.p.snapshot, btree: op.btree.0 }, accounting::SnapshotCounters {
+            accounting::add(t, accounting::Snapshot { id: k.k.p.snapshot, btree: op.btree }, accounting::SnapshotCounters {
                 keys: nr, key_bytes: nr * k.k.bytes() as i64, sectors: sectors * i64::from(nr_replicas),
             }, gc)?;
         }
@@ -797,7 +797,7 @@ pub(crate) fn trigger_snapshot_nr_keys(t: &TransAttempt<'_, '_>, op: &TriggerOp<
     }
 
     // extents and reservations count sectors
-    accounting::add(t, accounting::Snapshot { id: op.new.k().p.snapshot, btree: op.btree.0 },
+    accounting::add(t, accounting::Snapshot { id: op.new.k().p.snapshot, btree: op.btree },
                     accounting::SnapshotCounters { keys: nr, key_bytes: bytes, sectors: 0 },
                     op.flags.contains(UpdateTriggerFlags::GC))
 }

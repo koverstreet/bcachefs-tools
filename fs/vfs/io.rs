@@ -237,8 +237,8 @@ impl InodeInfo {
         for s in folio.lock_state().sectors().get_mut(blocks).into_iter().flatten() {
             s.bits.set_nr_replicas(0);
 
-            i_sectors_delta -= i64::from(s.state() == SectorState::dirty);
-            s.set_state(SectorState::unallocated);
+            i_sectors_delta -= i64::from(s.state == SectorState::dirty);
+            s.state = SectorState::unallocated;
         }
 
         self.i_sectors_acct(None, i_sectors_delta);

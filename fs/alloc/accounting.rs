@@ -238,14 +238,14 @@ pub fn key_to_text(out: &mut Printbuf, fs: Option<&Fs>, pos: &DiskAccountingPos<
         Ok(A::dev_data_type(a)) => write!(out, "dev={} data_type={}", a.dev, a.data_type.get()),
         Ok(A::compression(a)) => write!(out, "{}", a.type_.get()),
         Ok(A::snapshot(a)) => {
-            let (id, btree) = (a.id, format::Btree(a.btree));
+            let (id, btree) = (a.id, a.btree);
             write!(out, "id={id} btree={btree}");
         }
         Ok(A::btree(a)) => {
-            let btree = format::Btree(a.id);
+            let btree = a.id;
             write!(out, "btree={btree}");
         }
-        Ok(A::reconcile_work(a)) => write!(out, "{}", ReconcileType(a.type_.into())),
+        Ok(A::reconcile_work(a)) => write!(out, "{}", a.type_.get()),
         Ok(A::stripe_frag(a)) => write!(out, "nr_empty={}", a.nr_empty),
         Ok(A::dev_stripe_frag(a)) => write!(out, "dev={}", a.dev),
         Ok(A::dev_leaving(a)) => {
@@ -406,7 +406,7 @@ pub fn mod_dev_cached_sectors(t: &TransAttempt<'_, '_>, dev: u32, sectors: i64, 
 pub fn snapshot_btrees(fs: &Fs, id: u32)
     -> impl Iterator<Item = (format::Btree, <Snapshot as KeyType>::Read)> + '_
 {
-    crate::BTREE_HAS_SNAPSHOTS_MASK.into_iter().map(move |btree| (btree, read(fs, Snapshot { id, btree: btree.0 })))
+    crate::BTREE_HAS_SNAPSHOTS_MASK.into_iter().map(move |btree| (btree, read(fs, Snapshot { id, btree })))
 }
 
 pub fn nr_inodes(fs: &Fs) -> u64 {

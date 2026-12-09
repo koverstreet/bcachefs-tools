@@ -149,26 +149,34 @@ tagged_union! {
     }
 }
 
-/// An entry's type, the lowest set bit of its first word: u32::MAX if it has
-/// none.
+impl ExtentEntryType {
+    pub const fn one_hot(self) -> u64 {
+        1 << self.0
+    }
+
+    /// The type a first word's lowest set bit says: 64, a type no entry has,
+    /// for a word with none.
+    pub const fn from_one_hot(w: u64) -> Self {
+        Self(w.trailing_zeros())
+    }
+}
+
+/// An entry's type, from its first word: u32::MAX if it has none.
 pub(crate) fn extent_entry_type<S: InPlace>(e: &AnyExtentEntry<S>) -> u32 {
-    e._data.first().map_or(u32::MAX, |&w| word_type(w))
+    e._data.first().map_or(u32::MAX, |&w| ExtentEntryType::from_one_hot(w).0)
 }
 
 /// extent_entry_type() of bytes not yet an entry: a walk's measure's.
 pub(crate) fn extent_entry_type_at(b: &[u8]) -> u32 {
-    b.first_chunk::<8>().map_or(u32::MAX, |w| word_type(u64::from_ne_bytes(*w)))
-}
-
-fn word_type(w: u64) -> u32 {
-    if w != 0 { w.trailing_zeros() } else { u32::MAX }
+    b.first_chunk::<8>().map_or(u32::MAX, |w| ExtentEntryType::from_one_hot(u64::from_ne_bytes(*w)).0)
 }
 
 /* Compressed/uncompressed size are stored biased by 1: */
 #[bitfield(u64, align = 8)]
 pub struct ExtentCrc32 {
-    #[bits(default = 1 << ExtentEntryType::crc32.0)]
-    pub(self) type_:       u2,
+    #[bits(2, default = ExtentEntryType::crc32,
+           from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+    pub(self) type_:       ExtentEntryType,
     compressed_size_raw:   u7,
     uncompressed_size_raw: u7,
     offset:                u7,
@@ -188,8 +196,9 @@ nest! {
         #[members]
         #>[bitfield(u64)]
         pub bits: pub struct ExtentCrc64Bits {
-            #[bits(default = 1 << ExtentEntryType::crc64.0)]
-            pub(self) type_:       u3,
+            #[bits(3, default = ExtentEntryType::crc64,
+                   from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+            pub(self) type_:       ExtentEntryType,
             compressed_size_raw:   u9,
             uncompressed_size_raw: u9,
             offset:                u9,
@@ -212,8 +221,9 @@ nest! {
         #[members]
         #>[bitfield(u64)]
         pub bits: pub struct ExtentCrc128Bits {
-            #[bits(default = 1 << ExtentEntryType::crc128.0)]
-            pub(self) type_:       u4,
+            #[bits(4, default = ExtentEntryType::crc128,
+                   from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+            pub(self) type_:       ExtentEntryType,
             compressed_size_raw:   u13,
             uncompressed_size_raw: u13,
             offset:                u13,
@@ -234,8 +244,9 @@ pub const CRC128_NONCE_MAX: u32 = (1 << 13) - 1;
 #[bitfield(u64, align = 8)]
 #[derive(PartialEq, Eq)]
 pub struct ExtentPtr {
-    #[bits(default = 1 << ExtentEntryType::ptr.0)]
-    pub(self) type_:      u1,
+    #[bits(1, default = ExtentEntryType::ptr,
+           from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+    pub(self) type_:      ExtentEntryType,
     cached:     u1,
     unused:     u1,
     unwritten:  u1,
@@ -246,8 +257,9 @@ pub struct ExtentPtr {
 
 #[bitfield(u64)]
 pub struct ExtentStripePtr {
-    #[bits(default = 1 << ExtentEntryType::stripe_ptr.0)]
-    pub(self) type_:      u5,
+    #[bits(5, default = ExtentEntryType::stripe_ptr,
+           from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+    pub(self) type_:      ExtentEntryType,
     block:      u8,
     redundancy: u4,
     idx:        u47,
@@ -262,8 +274,9 @@ pub enum ExtentFlag {
 
 #[bitfield(u64)]
 pub struct ExtentFlagsEntry {
-    #[bits(default = 1 << ExtentEntryType::flags.0)]
-    pub(self) type_: u7,
+    #[bits(7, default = ExtentEntryType::flags,
+           from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+    pub(self) type_: ExtentEntryType,
     #[bits(57)] flags: ExtentFlags,
 }
 
@@ -386,21 +399,24 @@ pub struct InlineData {
  * bad one is rewritten, so this is what can still say which key's data went bad.
  * Never an encryption type: an encrypted fs encrypts the node.
  *
- * POISONED in @flags: it failed its checksum, and its damage was
+ * poisoned in @flags: it failed its checksum, and its damage was
  * recorded - reads of it fail without checking it again.
  */
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct InlineDataCsum {
     pub csum_type: Le8<CsumType>,
-    pub flags: u8,
+    pub flags: InlineDataCsumFlags,
     pub pad: [u8; 2],
     pub offset: Le32,
     pub csum: Csum,
 }
 
-impl InlineDataCsum {
-    pub const POISONED: u8 = 1 << 0;
+#[stable_enum(open)]
+#[mask(InlineDataCsumFlags: u8, le)]
+#[repr(u32)]
+pub enum InlineDataCsumFlag {
+    poisoned = 0,
 }
 
 #[sum_refinements::summand(InlineVal, InlineValMut, ExtentVal, AllocationVal, DataVal, UserDataVal)]

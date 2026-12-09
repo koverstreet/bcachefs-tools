@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::format::Val;
-use crate::types::{Le32, Le64};
+use crate::types::{Le8, Le32, Le64};
 use cstruct_macros::{stable_enum, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 #[stable_enum(open)]
@@ -37,7 +37,7 @@ pub enum LoggedOpFinsertState {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct LoggedOpFinsert {
     pub v: Val,
-    pub state: u8,
+    pub state: Le8<LoggedOpFinsertState>,
     pub pad: [u8; 3],
     pub subvol: Le32,
     pub inum: Le64,

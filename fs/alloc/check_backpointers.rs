@@ -244,9 +244,9 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
                 other_bp: BkeySC<'_, Backpointer>) -> Result<(), BchError> {
     let fs = t.fs();
     let dev = bp.k.p.inode as u32;
-    let btree = Btree(bp.v.btree_id.into());
+    let btree = bp.v.btree_id.get();
     let ov = *other_bp.v();
-    let other_btree = Btree(ov.btree_id.into());
+    let other_btree = ov.btree_id.get();
 
     let mut other_extent_iter = BtreeIter::uninit(t.trans());
     let other_extent = match get_key(t, other_bp, &mut other_extent_iter, BtreeIterFlags::empty(), None, false) {
@@ -404,7 +404,7 @@ impl BucketSectors {
     }
 
     fn add(&mut self, bp: &Backpointer) {
-        let counter = match DataType(bp.data_type.into()) {
+        let counter = match bp.data_type.get() {
             DataType::btree | DataType::user    => &mut self.dirty,
             DataType::cached                       => &mut self.cached,
             DataType::stripe | DataType::parity => &mut self.stripe,
@@ -478,7 +478,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
 
         if v.bucket_gen == a.generation {
             // a stripe key's; level > 0 is a stripes btree node's
-            if count_stripes && v.level == 0 && Btree(v.btree_id.into()) == Btree::stripes {
+            if count_stripes && v.level == 0 && v.btree_id.get() == Btree::stripes {
                 nr_stripe_bps += 1;
             }
             sectors.add(&v);
@@ -739,7 +739,7 @@ fn bucket_multiple_resolved(t: &TransAttempt<'_, '_>, ca: &Dev, bucket: u64) -> 
             return Ok(ControlFlow::Continue(()));
         }
 
-        let bp_type = DataType(bp.v().data_type.into());
+        let bp_type = bp.v().data_type.get();
         mixed = data_type.is_some_and(|d| d.bucket_type() != bp_type.bucket_type());
         data_type.get_or_insert(bp_type);
         Ok(if mixed { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })

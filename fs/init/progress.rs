@@ -154,7 +154,7 @@ fn total_nodes(fs: &Fs, leaf_mask: Btrees, inner_mask: Btrees) -> u64 {
 
     let mut total = Wrapping(0);
     for b in (leaf_mask | inner_mask).into_iter().filter(|b| b.0 < fs.btree_id_nr_alive()) {
-        let v = accounting::read(fs, accounting::Btree { id: b.0 });
+        let v = accounting::read(fs, accounting::Btree { id: b });
 
         // Better to estimate as 0 than the total node count
         if inner_mask.has(b) {

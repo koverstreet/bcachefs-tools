@@ -412,7 +412,7 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
     if needs_reconcile_delta != 0 {
         let s = old.map(|s| s.v()).or(new.map(|s| s.v())).expect("a stripe, if needs_reconcile changed");
         let acct = accounting::ReconcileWork {
-            type_: ReconcileType::stripes.0 as u8,
+            type_: ReconcileType::stripes.into(),
         };
         let data = i64::from(s.nr_blocks) * i64::from(s.sectors.get()) * needs_reconcile_delta;
         accounting::add(t, acct, accounting::ReconcileWorkCounters { data, metadata: 0 }, gc)?;

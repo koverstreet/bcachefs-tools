@@ -1607,7 +1607,7 @@ fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result
 
             // only the extents btree (btree 0, the default here) carries
             // sectors - so this one read is the snapshot's total on-disk usage.
-            let v = accounting::read(t.fs(), accounting::Snapshot { id, btree: 0 });
+            let v = accounting::read(t.fs(), accounting::Snapshot { id, btree: Btree::extents });
             prt!(out, "{}\r", HumanReadable(v.sectors << 9));
         }
     }

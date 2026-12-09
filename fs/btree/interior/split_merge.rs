@@ -37,8 +37,10 @@ use crate::util::vstructs::Head;
 use crate::util::Printbuf;
 use crate::{btree_trans, message, prt};
 use cstruct_macros::stable_enum;
+use self::BtreeNodeSibling::{btree_next_sib, btree_prev_sib};
 
 #[stable_enum(closed)]
+#[nr]
 #[repr(u32)]
 pub enum BtreeNodeSibling {
     btree_prev_sib,
@@ -873,9 +875,6 @@ fn merge_btree_nodes(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(merge_btree_nodes => merge_btree_nodes);
 
-const PREV_SIB: usize = BtreeNodeSibling::btree_prev_sib as usize;
-const NEXT_SIB: usize = BtreeNodeSibling::btree_next_sib as usize;
-
 fn merge_threshold(fs: &Fs) -> usize {
     fs.btree_max_u64s() / 3
 }
@@ -888,7 +887,7 @@ fn merge_hysteresis(fs: &Fs) -> usize {
     merge_threshold(fs) + (merge_threshold(fs) >> 2)
 }
 
-fn set_sib_u64s(b: Node<'_>, sib: usize, u64s: u16) {
+fn set_sib_u64s(b: Node<'_>, sib: BtreeNodeSibling, u64s: u16) {
     b.contents().sib_u64s[sib].set(u64s);
 }
 
@@ -921,7 +920,11 @@ fn read_nodes<'p>(paths: &'p Paths<'_>, level: Level, srcs: &[Src]) -> ArrayVec<
 fn poison_side(paths: &Paths<'_>, level: Level, pivot: PathIdx, sib: PathIdx) {
     let b = paths[pivot].locked_btree_node(level).expect("a merge's pivot, held by its path");
     let sib = paths[sib].locked_btree_node(level).expect("a merge src, read");
-    let side = if sib.contents().data().max_key < b.contents().data().min_key { PREV_SIB } else { NEXT_SIB };
+    let side = if sib.contents().data().max_key < b.contents().data().min_key {
+        btree_prev_sib
+    } else {
+        btree_next_sib
+    };
     set_sib_u64s(b, side, u16::MAX);
 }
 
@@ -970,15 +973,15 @@ fn merge_topology_check(fs: &Fs, srcs: &[Node<'_>]) -> Result<(), BchError> {
  * traverse), the path put before returning.
  */
 fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut ArrayVec<Src, 3>,
-                  level: Level, pivot_path: PathIdx, sib: usize) -> Result<(), BchError> {
+                  level: Level, pivot_path: PathIdx, sib: BtreeNodeSibling) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
     let pivot = paths[pivot_path].locked_btree_node(level).expect("a merge's pivot, held by its path");
     let data = pivot.contents().data();
     let (min_key, max_key) = (data.min_key, data.max_key);
 
-    if (sib == PREV_SIB && min_key == POS_MIN) ||
-       (sib == NEXT_SIB && max_key == SPOS_MAX) {
+    if (sib == btree_prev_sib && min_key == POS_MIN) ||
+       (sib == btree_next_sib && max_key == SPOS_MAX) {
         set_sib_u64s(pivot, sib, u16::MAX);
         return Ok(());
     }
@@ -989,7 +992,7 @@ fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut Ar
 
     let btree = pivot.c.btree();
     let parent_b = parent(paths, pivot_path, level);
-    let pos = if sib == PREV_SIB { min_key.predecessor() } else { max_key.successor() };
+    let pos = if sib == btree_prev_sib { min_key.predecessor() } else { max_key.successor() };
     let path = trans.path_get(paths, btree, pos, u32::from(level) + 1, Some(level),
                               BtreeIterFlags::INTENT, crate::ret_ip!());
 
@@ -1106,7 +1109,8 @@ fn merge_fail_reset_sib_u64s(fs: &Fs, paths: &Paths<'_>, level: Level, pivot: Pa
         if sib_u64s > hysteresis {
             sib_u64s -= (sib_u64s - hysteresis) / 2;
         }
-        set_sib_u64s(b, if before { PREV_SIB } else { NEXT_SIB }, sib_u64s.min(usize::from(u16::MAX) - 1) as u16);
+        set_sib_u64s(b, if before { btree_prev_sib } else { btree_next_sib },
+                     sib_u64s.min(usize::from(u16::MAX) - 1) as u16);
     }
 }
 
@@ -1252,11 +1256,11 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
 
     if data.min_key == POS_MIN ||
        (level == Level::LEAF && key_is_shard_boundary(fs, btree, data.min_key)) {
-        set_sib_u64s(b, PREV_SIB, u16::MAX);
+        set_sib_u64s(b, btree_prev_sib, u16::MAX);
     }
     if data.max_key == SPOS_MAX ||
        (level == Level::LEAF && key_is_shard_boundary(fs, btree, data.max_key.successor())) {
-        set_sib_u64s(b, NEXT_SIB, u16::MAX);
+        set_sib_u64s(b, btree_next_sib, u16::MAX);
     }
     let live_u64s = b.contents().nr.live_u64s;
 
@@ -1266,12 +1270,12 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
      * sibling (if merging right). The caller's path takes an extra ref so
      * the cleanup can put it uniformly with helper-acquired paths.
      */
-    merge_push_pos(t, paths, srcs, level, path, PREV_SIB)?;
+    merge_push_pos(t, paths, srcs, level, path, btree_prev_sib)?;
 
     paths.get_ll(path, true);
     srcs.push(Src { path, live_u64s });
 
-    merge_push_pos(t, paths, srcs, level, path, NEXT_SIB)?;
+    merge_push_pos(t, paths, srcs, level, path, btree_next_sib)?;
 
     if srcs.len() == 1 {
         return Ok(false);
@@ -1292,7 +1296,8 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
         let b = paths[path].locked_btree_node(level).expect("a merge's node, held by its path");
         let contents = b.contents();
         prt!(out, "Pivot sib_u64s {} {} threshold {}\n",
-             contents.sib_u64s[PREV_SIB].get(), contents.sib_u64s[NEXT_SIB].get(), fs.btree.foreground_merge_threshold);
+             contents.sib_u64s[btree_prev_sib].get(), contents.sib_u64s[btree_next_sib].get(),
+             fs.btree.foreground_merge_threshold);
         prt!(out, "{}", b.pos_to_text(fs));
 
         let per_node = merge_higher_threshold(fs);

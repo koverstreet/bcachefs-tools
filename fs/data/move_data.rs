@@ -323,7 +323,7 @@ impl PhysWalker<'_, '_, '_> {
         let fs = t.fs();
         let moving = self.mover.moving;
         let v = &bp.v;
-        let moved = self.w.data_types.has(DataType(v.data_type.into()));
+        let moved = self.w.data_types.has(v.data_type.get());
 
         moving.stats().at.offset.set(bp.k.p.offset >> fs.sb.extent_bp_shift.get());
 
@@ -331,7 +331,7 @@ impl PhysWalker<'_, '_, '_> {
         let Some((iter, k)) = backpointer_get_key(t, BkeySC::from(bp), &mut iter, BtreeIterFlags::empty(),
                                                   self.last_flushed.borrow())? else { return Ok(()) };
 
-        if v.level == 0 && Btree(v.btree_id.into()) == Btree::stripes {
+        if v.level == 0 && v.btree_id.get() == Btree::stripes {
             let Some(ca) = self.ca.filter(|_| self.w.verify_stripes && moved) else { return Ok(()) };
             if self.stripe_scrubbed == Some(bp.k.p) {
                 return Ok(());

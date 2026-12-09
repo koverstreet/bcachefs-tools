@@ -49,7 +49,7 @@ use crate::data::reconcile::trigger::BkeyVReconcile;
 use crate::data_structures::sort::heapsort_by;
 use crate::debug::params as debug_params;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Backpointer, BackpointerFlags, BkeyType, Bpos, Btree, DataType,
+use crate::format::{BTREE_MAX_DEPTH, Backpointer, BackpointerFlags, BkeyType, Bpos, Btree,
     Deleted, MetadataVersion};
 use crate::fs::{Dev, Fs};
 use crate::init::error::BkeyValidate;
@@ -141,9 +141,9 @@ impl BkeyOps for Backpointer {
             (None, _)              => prt!(out, "pos={}:{} ", { p.inode }, { p.offset }),
         }
 
-        prt!(out, "btree={} level={}", Btree(v.btree_id.into()), v.level);
+        prt!(out, "btree={} level={}", v.btree_id.get(), v.level);
         prt!(out, " data_type=");
-        DataType(v.data_type.into()).to_text(out);
+        v.data_type.get().to_text(out);
         match fs {
             Some(fs) => prt!(out, " suboffset={} len={} gen={} pos=",
                              BackpointerPos::from_bpos(fs, p).suboffset, { v.bucket_len }, v.bucket_gen),
@@ -184,7 +184,7 @@ impl Backpointer {
 
     /// What it points to.
     pub fn target(&self) -> Bbpos {
-        Bbpos { btree: Btree(self.btree_id.into()), pos: self.pos }
+        Bbpos { btree: self.btree_id.get(), pos: self.pos }
     }
 }
 
@@ -240,9 +240,9 @@ pub fn extent_ptr_to_bp(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, d: &De
 
     let mut bp = BkeyI::<Backpointer>::at(extent_ptr_to_bp_pos(fs, k, &d.p));
     bp.v = Backpointer {
-        btree_id:   btree.0 as u8,
+        btree_id:   btree.into(),
         level:      level as u8,
-        data_type:  ptr_data_type(fs, k, d).0 as u8,
+        data_type:  ptr_data_type(fs, k, d).into(),
         bucket_gen: d.p.ptr.generation(),
         bucket_len: ptr_disk_sectors(sectors, &d.p) as u32,
         pos:        k.k.p,
@@ -385,7 +385,7 @@ fn backpointer_target_not_found(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpoi
 
     if let Some(kp) = target.arm::<Ptrs>() {
         for d in kp.ptrs_decoded(fs).filter(|d| u64::from(d.p.ptr.dev()) == bp.k.p.inode) {
-            let bp2 = extent_ptr_to_bp(fs, Btree(v.btree_id.into()), v.level.into(), target, &d);
+            let bp2 = extent_ptr_to_bp(fs, v.btree_id.get(), v.level.into(), target, &d);
             prt!(&mut buf, "\nwant:  {}", BkeySC::<Backpointer>::from(&bp2).to_text(fs));
         }
     }
@@ -418,7 +418,7 @@ fn get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>, iter: &mu
 {
     let fs = t.fs();
     let v = *bp.v();
-    let btree = Btree(v.btree_id.into());
+    let btree = v.btree_id.get();
 
     assert!(v.level != 0, "a btree node's backpointer at level 0");
 
@@ -458,9 +458,9 @@ pub(super) fn get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, Backpo
 {
     let fs = t.fs();
     let v = *bp.v();
-    let btree = Btree(v.btree_id.into());
+    let btree = v.btree_id.get();
 
-    if unlikely(u32::from(v.btree_id) >= fs.btree_id_nr_alive()) {
+    if unlikely(v.btree_id.get().0 >= fs.btree_id_nr_alive()) {
         return Ok(None);
     }
 

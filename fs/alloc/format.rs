@@ -39,7 +39,7 @@ pub struct AllocV2 {
     pub nr_fields: u8,
     pub generation: u8,
     pub oldest_gen: u8,
-    pub data_type: u8,
+    pub data_type: Le8<DataType>,
     pub data: [u8; 0],
 }
 
@@ -66,7 +66,7 @@ pub struct AllocV3 {
     pub nr_fields: u8,
     pub generation: u8,
     pub oldest_gen: u8,
-    pub data_type: u8,
+    pub data_type: Le8<DataType>,
     pub data: [u8; 0],
 }
 

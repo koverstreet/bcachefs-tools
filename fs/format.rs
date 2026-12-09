@@ -71,7 +71,7 @@
 use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::init::passes_format::RecoveryPassStables;
-use crate::types::{Le16, Le32, Le64};
+use crate::types::{Le8, Le16, Le32, Le64};
 use crate::util::vstructs::{cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, plain_bytes_mut, Entries,
                             EntriesMut, Head, State, Unsized, Unvalidated, VStructError, Validated};
 use crate::btree::bkey::{AnyKey, BKEY_U64S};
@@ -462,7 +462,7 @@ pub struct ExtentWhiteout {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Error {
     pub v: Val,
-    pub err: u8,
+    pub err: Le8<ErrorKeyReason>,
     pub pad: [u8; 7],
 }
 
@@ -541,9 +541,9 @@ pub struct Csum {
 #[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct Backpointer {
     pub v: Val,
-    pub btree_id: u8,
+    pub btree_id: Le8<Btree>,
     pub level: u8,
-    pub data_type: u8,
+    pub data_type: Le8<DataType>,
     pub bucket_gen: u8,
     #[members]
     pub flags: BackpointerFlags,

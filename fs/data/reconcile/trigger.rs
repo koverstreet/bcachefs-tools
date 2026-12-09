@@ -213,7 +213,7 @@ impl TransBkey<'_, '_, PtrsMut> {
 /// The reconcile backpointer btree node pointer @k, in @btree at @level, has:
 /// rb_bp().
 pub(crate) fn rb_bp(btree: Btree, level: u32, k: BkeySC<'_>) -> Backpointer {
-    Backpointer { btree_id: btree.0 as u8, level: level as u8, pos: k.k.p, ..Default::default() }
+    Backpointer { btree_id: btree.into(), level: level as u8, pos: k.k.p, ..Default::default() }
 }
 
 /// Delete btree node pointer @k's reconcile backpointer at @bp_pos - if it is
@@ -362,7 +362,7 @@ pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut Trigge
             if new_a.has(ty) {
                 *s += new_size;
             }
-            accounting::add(t, accounting::ReconcileWork { type_: ty.0 as u8 }, v,
+            accounting::add(t, accounting::ReconcileWork { type_: ty.into() }, v,
                             flags.contains(UpdateTriggerFlags::GC))?;
         }
 
@@ -454,7 +454,7 @@ pub(crate) fn reconcile_bp_get_key<'t>(t: &TransAttempt<'t, '_>, iter: &mut Btre
                                        bp: BkeySC<'_, Backpointer>) -> Result<Option<BkeyBuf>, BchError> {
     let fs = t.fs();
     let v = *bp.v();
-    let btree = Btree(v.btree_id.into());
+    let btree = v.btree_id.get();
 
     if v.level == 0 {
         if fsck_err!(t, reconcile_bp_to_leaf_node_key, "reconcile bp to leaf node key\n{}",

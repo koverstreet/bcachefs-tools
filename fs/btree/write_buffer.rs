@@ -201,7 +201,7 @@ pub struct FsBtreeWriteBuffer {
      * dispatchers — accepted; this only feeds the diagnostic
      * nr_flushes_caller[] histogram.
      */
-    pub flush_work_caller: Volatile<u32>,
+    pub flush_work_caller: Volatile<WbFlushCaller>,
 }
 
 /*
@@ -258,7 +258,7 @@ impl FsBtreeWriteBuffer {
     }
 
     fn queue_flush(&self, caller: WbFlushCaller) {
-        self.flush_work_caller.set(caller as u32);
+        self.flush_work_caller.set(caller);
         self.flush_work.queue(Own);
     }
 
@@ -493,7 +493,7 @@ impl Fs {
  */
 fn flush_work_fn(wb: &FsBtreeWriteBuffer) {
     let fs = wb.fs();
-    let caller = WbFlushCaller::from_bits(wb.flush_work_caller.get());
+    let caller = wb.flush_work_caller.get();
 
     {
         let _noio = MemallocFlags::noio();

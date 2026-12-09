@@ -67,6 +67,7 @@ use kernel::sync::aref::ARef;
 use pin_init::{pin_data, Zeroable};
 
 use super::new_inode::NewInode;
+use super::pagecache::FolioSectorState;
 use super::super_block::SuperBlock;
 use crate::os::super_block::IsInode;
 use crate::os::vfs_inode::{DioCount, Live, New, VfsInode};
@@ -93,7 +94,8 @@ pub struct InodeInfo<St = Live> {
     pub ei_inum: SubvolInum,
 
     #[pin]
-    #[init(new_lock!(InodeReserved { ei_reserved_replicas: 0, ei_reserved_state: 0 },
+    #[init(new_lock!(InodeReserved { ei_reserved_replicas: 0,
+                                     ei_reserved_state: FolioSectorState::unallocated },
                      InodeReservedRange { ei_reserved_start: Zeroable::zeroed(),
                                           ei_reserved_end: Zeroable::zeroed() },
                      "InodeInfo::ei_reserved"))]
@@ -183,7 +185,7 @@ pub enum InodeInfoFlag {
 #[derive(MaybeZeroable, TypeInfo)]
 pub struct InodeReserved {
     pub ei_reserved_replicas: u8,
-    pub ei_reserved_state: u8,
+    pub ei_reserved_state: FolioSectorState,
 }
 
 /// InodeReserved's range: written under ei_reserved_lock, and read without

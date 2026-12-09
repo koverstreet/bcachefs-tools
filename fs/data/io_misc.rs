@@ -416,13 +416,13 @@ fn __resume_finsert(
 
     let ret = (|| {
         let mut iter = BtreeIter::new(trans, Btree::extents, pos(inum.inum, 0), BtreeIterFlags::INTENT);
-        let state = S(op.v.state as u32);
+        let state = op.v.state.get();
         if !matches!(state, S::LOGGED_OP_FINSERT_start | S::LOGGED_OP_FINSERT_shift_extents) {
             return Ok(());
         }
 
         if state == S::LOGGED_OP_FINSERT_start {
-            op.v.state = S::LOGGED_OP_FINSERT_shift_extents.0 as u8;
+            op.v.state = S::LOGGED_OP_FINSERT_shift_extents.into();
 
             if insert {
                 trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {
@@ -516,7 +516,7 @@ fn __resume_finsert(
             shift_pos = op.v.pos.get();
         }
 
-        op.v.state = S::LOGGED_OP_FINSERT_finish.0 as u8;
+        op.v.state = S::LOGGED_OP_FINSERT_finish.into();
 
         /*
          * A collapse's i_size comes down last; an insert's went up first, but

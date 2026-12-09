@@ -8,7 +8,7 @@ use crate::btree::trigger::Trigger;
 use crate::debug::params::key_merging_disabled;
 use crate::errcode::BchError;
 use crate::format::{Bkey, BkeyType, Bpos, Btree, Cookie, Deleted, Error,
-    ErrorKeyReason, ExtentWhiteout, HashWhiteout, MetadataVersion, Set, Whiteout};
+    ExtentWhiteout, HashWhiteout, MetadataVersion, Set, Whiteout};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::BkeyValidate;
 use crate::prt;
@@ -118,7 +118,7 @@ impl BkeyOps for Error {
     /// Why it's an error: none in a value from before there was a reason.
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Error<Unvalidated>>) {
-        ToText::to_text(&ErrorKeyReason(k.v().err().into()), out)
+        k.v().err().get().to_text(out)
     }
 }
 

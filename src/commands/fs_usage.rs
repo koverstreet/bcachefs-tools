@@ -4,7 +4,7 @@ use bcachefs_kernel::sb::members_format::MEMBER_INVALID;
 use clap::Parser;
 
 use crate::commands::DeviceNameArgs;
-use crate::wrappers::accounting::{AccountingEntry, DiskAccountingType, ReconcileType};
+use crate::wrappers::accounting::{AccountingEntry, DiskAccountingType};
 use bcachefs_kernel::alloc::accounting_format::DiskAccountingPosRef as Acct;
 use bcachefs_kernel::format::{DataType, MemberState, MetadataVersion};
 use bcachefs_kernel::util::{vstructs::ArmError, Bytes, Printbuf, Sectors, ToText};
@@ -246,7 +246,7 @@ fn fs_usage_v1_to_text(
                 write!(sub, "\nBtree usage:\n");
                 for entry in &btrees {
                     if let Ok(Acct::btree(r)) = entry.pos.get() {
-                        write!(sub, "{}:\t{}\r\n", btree::btree_id_str(r.id), Sectors(entry.counter(0)));
+                        write!(sub, "{}:\t{}\r\n", btree::btree_id_str(r.id.0), Sectors(entry.counter(0)));
                     }
                 }
             });
@@ -273,7 +273,7 @@ fn fs_usage_v1_to_text(
                 write!(sub, "\nPending reconcile:\tdata\rmetadata\r\n");
                 for entry in &reconcile {
                     if let Ok(Acct::reconcile_work(r)) = entry.pos.get() {
-                        ReconcileType(r.type_.into()).to_text(sub);
+                        r.type_.get().to_text(sub);
                         write!(sub, ":\t{}\r{}\r\n", Sectors(entry.counter(0)), Sectors(entry.counter(1)));
                     }
                 }

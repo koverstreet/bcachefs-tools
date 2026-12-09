@@ -596,7 +596,7 @@ impl AllocUnpacked {
         Self {
             generation: v.generation,
             oldest_gen: v.oldest_gen,
-            data_type:  v.data_type,
+            data_type:  v.data_type.to_int(),
             ..Default::default()
         }.varint_fields(&v.data, v.nr_fields)
     }
@@ -607,7 +607,7 @@ impl AllocUnpacked {
             journal_seq:  v.journal_seq.get(),
             generation:   v.generation,
             oldest_gen:   v.oldest_gen,
-            data_type:    v.data_type,
+            data_type:    v.data_type.to_int(),
             need_discard: v.need_discard(),
             ..Default::default()
         }.varint_fields(&v.data, v.nr_fields)

@@ -76,7 +76,7 @@
 //! going read-only waits for new_stripes to empty and for the task's write
 //! ref, and destroying the workqueue drains the task.
 //!
-//! Locking: the atomics (io refs, seq, state, err, idx) are anyone's; Internal
+//! Locking: the atomics (io refs, seq, err, idx) and state are anyone's; Internal
 //! is under the stripe's lock. The head stages it and claims blocks under its
 //! own lock and the stripe's; writers take it briefly for their buffer; the
 //! task never holds it across an await, so it works on what it takes out into
@@ -106,6 +106,7 @@ use crate::util::alloc::{AllocError, KBox, Vec};
 use crate::util::backref::BackRef;
 use crate::util::futex::EventCount;
 use crate::util::gather::{Gather, GatherRef};
+use crate::util::projections::Volatile;
 use crate::util::refcount::{RefGuard, RefSlot, Refcount};
 use crate::os::kernel::local_clock;
 use crate::util::sleep::Sleep;
@@ -115,7 +116,7 @@ use crate::{new_lock, prt};
 use crate::data_structures::array_vec::ArrayVec;
 use core::pin::Pin;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 use cstruct_macros::Publish;
 
@@ -135,8 +136,7 @@ pub struct StripeNew {
     seq:                  AtomicU64,
     /// Why it's cancelled: the first error
     pub(crate) err:       AtomicError,
-    /// An EcStripeNewState
-    state:                AtomicU32,
+    state:                Volatile<State>,
     /// Woken by each io ref put, and by the old stripe's subtask when it's done
     pub(crate) progress:             EventCount,
 
@@ -329,7 +329,7 @@ impl StripeNew {
             in_flight   <- Gather::new(),
             seq:        AtomicU64::new(0),
             err:        AtomicError::new(),
-            state:      AtomicU32::new(State::open as u32),
+            state:      Volatile::new(State::open),
             progress:   EventCount::new(),
             internal    <- new_lock!(<- Internal::new(devs, watermark), ::pin_init::zeroed(), "stripe_new.internal"),
         }? BchError);
@@ -359,7 +359,7 @@ impl StripeNew {
     }
 
     fn state(&self) -> State {
-        State::from_bits(self.state.load(Ordering::Relaxed))
+        self.state.get()
     }
 
     pub(crate) fn in_flight(&self) -> bool {
@@ -377,7 +377,7 @@ impl StripeNew {
     /// The maker's last touch of it. @_v: new_stripes locked, so its task -
     /// which takes it out of them to free it - can't before we're done.
     pub(crate) fn fill(&self, _v: &NewStripes) {
-        self.state.store(State::filling as u32, Ordering::Relaxed);
+        self.state.set(State::filling);
         let maker = {
             let mut i = self.lock();
             self.launch(&mut i);
@@ -414,7 +414,7 @@ unsafe impl Refcount for StripeNew {
         }
 
         // seq is what ec_flush_outstanding() waits on
-        self.state.store(State::in_flight as u32, Ordering::Relaxed);
+        self.state.set(State::in_flight);
         self.seq.store(fs.ec.stripe_new_seq.fetch_add(1, Ordering::Relaxed) as u64 + 1, Ordering::Release);
         fs.ec.new_stripes_changed.wake();
         self.progress.wake();

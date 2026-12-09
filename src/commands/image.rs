@@ -248,7 +248,7 @@ fn print_image_usage(fs: &Fs, keep_alloc: bool, nbuckets: u64) {
                 continue;
             }
 
-            let v = accounting::read(fs, accounting::Btree { id: i });
+            let v = accounting::read(fs, accounting::Btree { id: Btree(i) });
 
             if v.sectors != Wrapping(0) {
                 write!(indented, "{}", Btree::from_raw(i).expect("invalid btree id"));

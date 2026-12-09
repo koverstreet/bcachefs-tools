@@ -888,7 +888,7 @@ fn invalidate_one_bp(t: &TransAttempt<'_, '_>, ca: &Dev, bp: BkeySC<'_, Backpoin
 
     if !n.as_sc().can_read(fs) {
         n.set_error(fs, ErrorKeyReason::device_removed);
-        damage::record_data_loss(t, Btree(bp.v().btree_id.into()), n.k().p, id::data_lost_device_removed)?;
+        damage::record_data_loss(t, bp.v().btree_id.get(), n.k().p, id::data_lost_device_removed)?;
     }
     t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }

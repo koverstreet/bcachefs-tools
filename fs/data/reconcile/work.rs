@@ -972,7 +972,7 @@ impl<'f> Reconciler<'f, '_> {
 /// doesn't wait.
 fn hipri_work_pending(fs: &Fs) -> bool {
     accounting::read(fs, accounting::ReconcileWork {
-        type_: ReconcileType::high_priority.0 as u8,
+        type_: ReconcileType::high_priority.into(),
     }) != Default::default()
 }
 

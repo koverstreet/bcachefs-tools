@@ -313,7 +313,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
         for x in st.sectors().iter_mut().filter(|x| x.has_data()) {
             x.bits.set_nr_replicas(if w.opts.compression != 0 { 0 } else { nr_replicas_this_write as u8 });
             x.bits.set_replicas_reserved(0);
-            x.set_state(SectorState::allocated);
+            x.state = SectorState::allocated;
         }
 
         st.reserved_degraded = false;
@@ -357,7 +357,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
 
         io.res.sectors.set(io.res.sectors.get() +
                            run.iter().map(|x| u64::from(x.bits.replicas_reserved())).sum::<u64>());
-        io.i_sectors_delta -= run.iter().filter(|x| x.state() == SectorState::dirty).count() as i64;
+        io.i_sectors_delta -= run.iter().filter(|x| x.state == SectorState::dirty).count() as i64;
         io.new_i_size = i_size;
     }
 

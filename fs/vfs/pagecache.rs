@@ -46,13 +46,19 @@ use super::inode::InodeInfo;
 use sum_refinements::Form;
 
 #[stable_enum(closed)]
-#[repr(u32)]
+#[repr(u8)]
 pub enum FolioSectorState {
     unallocated,
     reserved,
     dirty,
     dirty_reserved,
     allocated,
+}
+
+impl Default for FolioSectorState {
+    fn default() -> Self {
+        Self::unallocated
+    }
 }
 
 impl FolioSectorState {
@@ -93,12 +99,7 @@ nest! {
             /* Owns PAGE_SECTORS * replicas_reserved sized in memory reservation: */
             replicas_reserved: u4,
         },
-        /*
-         * FIXME: a FolioSectorState, once buffered.c is Rust: C can't
-         * have it as one - an enum bitfield takes the enum's alignment, and
-         * would make this 4 bytes, not 2.
-         */
-        pub state: u8,
+        pub state: SectorState,
     }
 }
 
@@ -248,17 +249,9 @@ impl ContigFolios {
 }
 
 impl FolioSector {
-    pub(crate) fn state(&self) -> SectorState {
-        SectorState::from_bits(self.state.into())
-    }
-
-    pub(crate) fn set_state(&mut self, state: SectorState) {
-        self.state = state as u8;
-    }
-
     /// Whether it has data: dirty, or written.
     pub(crate) fn has_data(&self) -> bool {
-        self.state >= SectorState::dirty as u8
+        self.state >= SectorState::dirty
     }
 
     pub(super) fn replicas(&self) -> u32 {
@@ -380,7 +373,7 @@ impl InodeInfo {
                 if f.pos()     >= range.ei_reserved_start.get() &&
                    f.end_pos() <= range.ei_reserved_end.get() {
                     f.lock_state().set_sectors(0..f.nr_sectors(), reserved.ei_reserved_replicas.into(),
-                                          SectorState::from_bits(reserved.ei_reserved_state.into()));
+                                          reserved.ei_reserved_state);
                     range.ei_reserved_start.set(f.end_pos());
                 }
             }
@@ -445,7 +438,7 @@ impl InodeInfo {
             range.ei_reserved_start.set(folio(folios.last().expect("folios to set")).end_pos());
             range.ei_reserved_end.set(run.end);
             reserved.ei_reserved_replicas = run.replicas as u8;
-            reserved.ei_reserved_state = run.state as u8;
+            reserved.ei_reserved_state = run.state;
         }
 
         Ok(())
@@ -513,8 +506,8 @@ impl Mapping {
 
             if let Some(mut s) = folio.lock_state_if_any() {
                 for x in &mut s.sectors()[folio.sector_range(*start, end)] {
-                    i_sectors_delta -= i64::from(x.state() == SectorState::dirty);
-                    x.set_state(x.state().reserve());
+                    i_sectors_delta -= i64::from(x.state == SectorState::dirty);
+                    x.state = x.state.reserve();
                 }
             }
 
@@ -534,7 +527,7 @@ impl FolioStateGuard<'_> {
 
         for x in &mut self.sectors()[sectors] {
             x.bits.set_nr_replicas(nr_ptrs as u8);
-            x.set_state(state);
+            x.state = state;
         }
 
         if uptodate {

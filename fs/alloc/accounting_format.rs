@@ -181,7 +181,7 @@ tagged_union! {
             #[counters(keys, key_bytes, sectors)]
             pub struct Snapshot {
                 pub id: u32,
-                pub btree: u32,
+                pub btree: crate::format::Btree,
             }
         ) = 5,
 
@@ -197,7 +197,7 @@ tagged_union! {
             #[repr(C, packed)]
             #[counters(sectors, nodes, interior)]
             pub struct Btree {
-                pub id: u32,
+                pub id: crate::format::Btree,
             }
         ) = 6,
 
@@ -236,7 +236,7 @@ tagged_union! {
             #[repr(C)]
             #[counters(data, metadata)]
             pub struct ReconcileWork {
-                pub type_: u8,
+                pub type_: crate::types::Le8<crate::data::reconcile::format::ReconcileType>,
             }
         ) = 9,
 

@@ -12,7 +12,7 @@ use sum_refinements::sum_refinement;
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
 use crate::util::errno::Errno;
-use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataV2};
+use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataCsumFlag, InlineDataV2};
 use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
 use crate::opts::InodeOpts;
 use crate::data::checksum::csum_err_msg;
@@ -166,7 +166,7 @@ impl InlineDataCsum {
     }
 
     pub fn poisoned(&self) -> bool {
-        self.flags & InlineDataCsum::POISONED != 0
+        self.flags.has(InlineDataCsumFlag::poisoned)
     }
 }
 
@@ -230,7 +230,7 @@ async fn poison_task(fs: &Fs, key: BtreeKeyBuf, read_pos: Bpos, record: bool) {
         if h.poisoned() {
             return Ok(());
         }
-        h.flags |= InlineDataCsum::POISONED;
+        h.flags |= InlineDataCsumFlag::poisoned;
         t.update(&iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 
         if record {

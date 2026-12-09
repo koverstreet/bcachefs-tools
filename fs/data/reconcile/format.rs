@@ -53,8 +53,9 @@ use cstruct_macros::{bitfield, stable_enum};
 
 #[bitfield(u64)]
 pub struct ExtentRebalanceV1 {
-    #[bits(default = 1 << ExtentEntryType::rebalance_v1.0)]
-    pub(self) type_:                   u6,
+    #[bits(6, default = ExtentEntryType::rebalance_v1,
+           from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+    pub(self) type_:                   ExtentEntryType,
     unused:                            u3,
 
     promote_target_from_inode:         u1,
@@ -74,8 +75,9 @@ pub struct ExtentRebalanceV1 {
 
 #[bitfield(u64)]
 pub struct ExtentReconcile {
-    #[bits(default = 1 << ExtentEntryType::reconcile.0)]
-    pub(self) type_:                   u8,
+    #[bits(8, default = ExtentEntryType::reconcile,
+           from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+    pub(self) type_:                   ExtentEntryType,
     unused:                            u2,
     ptrs_moving:                       u5,
     hipri:                             u1,
@@ -100,8 +102,9 @@ pub struct ExtentReconcile {
 
 #[bitfield(u64)]
 pub struct ExtentReconcileBp {
-    #[bits(default = 1 << ExtentEntryType::reconcile_bp.0)]
-    pub(self) type_: u9,
+    #[bits(9, default = ExtentEntryType::reconcile_bp,
+           from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
+    pub(self) type_: ExtentEntryType,
     idx:   u55,
 }
 

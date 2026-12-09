@@ -91,7 +91,7 @@ fn reconcile_status_to_text(
 
     for entry in &result.entries {
         if let Ok(Acct::reconcile_work(r)) = entry.pos.get() {
-            let idx = r.type_ as usize;
+            let idx = r.type_.get().0 as usize;
             if idx < nr {
                 v[idx][0] = entry.counter(0);
                 v[idx][1] = entry.counter(1);
