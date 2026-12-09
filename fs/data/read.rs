@@ -84,7 +84,7 @@ use crate::{message, btree_trans, c, fs_inconsistent, ratelimit, prt};
 use crate::data::{compress::{bio_uncompress, decompress_err}, ec,
                   inline_data::{self, CsumMismatch, Inline, InlineDataRef},
                   promote::{promote_alloc, Promoted, PromoteTask}, update::read_err_benign};
-use crate::data::ptrs::{brand, crc_is_compressed, extent_nonce, BkeyVPtrs, BkeyVRead, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, crc_is_compressed, extent_nonce, BkeyVPtrs, BkeyVRead, PtrBits, Ptrs, PtrsMut};
 use crate::data::reflink::{lookup_indirect_extent, Indirect};
 use crate::errcode::{Errcode as err, AtomicError, BchError};
 use crate::fs::{Dev, Fs, FsFlag};
@@ -388,7 +388,7 @@ unsafe impl AsyncObj for Rbio {
 pub struct ReadDone {
     pub ret:           Result<(), BchError>,
     pub pick:          Option<ExtentPtrDecoded>,
-    pub ptrs_io_error: u16,
+    pub ptrs_io_error: PtrBits,
     pub poisoned:      Option<Poisoned>,
 }
 
@@ -398,7 +398,7 @@ pub type Poisoned = Box<BkeyBuf>;
 
 impl ReadDone {
     pub(crate) fn unretried(ret: Result<(), BchError>, pick: Option<ExtentPtrDecoded>) -> Self {
-        ReadDone { ret, pick, ptrs_io_error: 0, poisoned: None }
+        ReadDone { ret, pick, ptrs_io_error: PtrBits::default(), poisoned: None }
     }
 }
 
@@ -1125,9 +1125,9 @@ fn mark_failure(pick: &ExtentPtrDecoded, failed: &mut IoFailures, e: BchError) -
     e
 }
 
-fn ptrs_io_error(fs: &Fs, k: BkeySC<'_>, failed: &IoFailures) -> u16 {
+fn ptrs_io_error(fs: &Fs, k: BkeySC<'_>, failed: &IoFailures) -> PtrBits {
     let failed_dev = |dev: u32| failed.dev(dev).is_some_and(|f| f.err.is_some() || f.csum_nr != 0);
-    k.arm::<Ptrs>().map_or(0, |kp| brand(kp, |kp| kp.where_(fs, |d| failed_dev(d.ptr.dev().into())).bits()))
+    k.arm::<Ptrs>().map(|kp| brand(kp, |kp| kp.where_(fs, |d| failed_dev(d.ptr.dev().into())).bits())).unwrap_or_default()
 }
 
 fn failed_bio_to_text(msg: &mut Printbuf, bio: &Bio, e: BchError) {
@@ -1601,7 +1601,7 @@ async fn retry_owned<'a>(fs: &'a Fs, read: &'a Rbio, mut s: RetryState<'a>, at: 
     let ret = retry(fs, read, &s, &mut f, at).await;
     let ptrs_io_error = match at {
         Locate::Key(k, _) => ptrs_io_error(fs, BkeySC::from(k), &f.io),
-        Locate::Inode(_)  => 0,
+        Locate::Inode(_)  => PtrBits::default(),
     };
     ReadDone { ret, pick: f.read, ptrs_io_error, poisoned: f.poisoned }
 }

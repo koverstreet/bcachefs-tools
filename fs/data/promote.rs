@@ -166,13 +166,13 @@ fn promote_new<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, btree: Btree, k: BkeySC
             if let Some(kp) = k.arm::<Ptrs>() {
                 for (i, p) in kp.ptrs(fs).enumerate() {
                     if f.dev(p.dev().into()).is_some() {
-                        update_opts.ptrs_io_error |= 1 << i;
-                        update_opts.ptrs_kill |= 1 << i;
+                        update_opts.ptrs_io_error.set(i, true);
+                        update_opts.ptrs_kill.set(i, true);
                     }
                 }
             }
 
-            if update_opts.ptrs_kill == 0 {
+            if update_opts.ptrs_kill.not_any() {
                 return fs.throw(Errcode::nopromote_no_rewrites);
             }
         }

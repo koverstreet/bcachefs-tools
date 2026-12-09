@@ -224,9 +224,9 @@ impl TransAttempt<'_, '_> {
             for (i, d) in k.ptrs_decoded(fs).enumerate() {
                 let p = &d.p;
                 let dev = u32::from(p.ptr.dev());
-                if dev != MEMBER_INVALID && data_opts.ptrs_kill & 1 << i == 0 {
+                if dev != MEMBER_INVALID && !data_opts.ptrs_kill[i] {
                     // a pointer only losing its stripe keeps its device's durability
-                    keeping += if data_opts.ptrs_kill_ec & 1 << i != 0 {
+                    keeping += if data_opts.ptrs_kill_ec[i] {
                         fs.dev_durability(dev, &read_lock())
                     } else {
                         extent_ptr_durability(self, p)?

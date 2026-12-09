@@ -199,7 +199,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
 
     d.ptrs_kill    = kill;
     d.ptrs_kill_ec = kill_ec;
-    if d.ptrs_kill != 0 || d.ptrs_kill_ec != 0 || d.extra_replicas != 0 {
+    if !d.ptrs_kill.not_any() || !d.ptrs_kill_ec.not_any() || d.extra_replicas != 0 {
         return Ok(Plan::Move(d));
     }
     // XXX: we'll need ratelimiting

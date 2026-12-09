@@ -45,7 +45,7 @@ use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, e
 use crate::data::moving::{MoveStats, Moving};
 use crate::data::scrub_journal::{self, Bad, BadRef};
 use crate::data::nocow_locking::{self, NocowKind};
-use crate::data::ptrs::{brand, BkeyVPtrs, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, BkeyVPtrs, PtrBits, Ptrs, PtrsMut};
 use crate::fs::{Fs, RoRef, WriteRef};
 use crate::util::alloc::{init_with, Flags};
 use crate::os::{bio::{pages, Bio, BioRange, BioVecs, Cloned, Pages}, kernel::unlikely};
@@ -94,9 +94,9 @@ nest! {
     #[derive(Clone, Copy, MaybeZeroable, BitfieldMembers)]
     pub struct DataUpdateOpts {
         pub type_: DataUpdateType,
-        pub ptrs_io_error: u16,
-        pub ptrs_kill: u16,
-        pub ptrs_kill_ec: u16,
+        pub ptrs_io_error: PtrBits,
+        pub ptrs_kill: PtrBits,
+        pub ptrs_kill_ec: PtrBits,
         pub extra_replicas: u8,
         pub target: u16,
         #[members]
@@ -301,9 +301,10 @@ pub(crate) struct Held {
 
 // ── To text ──────────────────────────────────────────────────────────────
 
-pub(crate) fn ptr_bits_to_text(out: &mut Printbuf, bits: u16, name: &str) {
-    if bits != 0 {
-        prt!(out, "{name} ptrs:\t{bits:b}");
+pub(crate) fn ptr_bits_to_text(out: &mut Printbuf, bits: PtrBits, name: &str) {
+    if bits.any() {
+        prt!(out, "{name} ptrs:\t");
+        bits.to_text(out);
         out.newline();
     }
 }
@@ -427,19 +428,18 @@ impl DataUpdateOpts {
 
         let kill = self.ptrs_kill;
         let mut rewrites = kp.ptrs(fs).enumerate()
-            .filter(|(i, ptr)| kill & (1u16 << i) != 0 && ptr.cached() == 0)
-            .map(|(i, ptr)| (1u16 << i, ptr.dev()));
-        if let Some((_, dev)) = rewrites.next() {
-            self.read_dev = dev.into();
+            .filter(|(i, ptr)| kill[*i] && ptr.cached() == 0);
+        if let Some((_, ptr)) = rewrites.next() {
+            self.read_dev = ptr.dev().into();
         }
-        for (bit, _) in rewrites {
-            self.ptrs_kill &= !bit;
+        for (i, _) in rewrites {
+            self.ptrs_kill.set(i, false);
         }
     }
 }
 
-pub(crate) fn dev_ptr_bit(fs: &Fs, k: BkeySC<'_>, dev: u32) -> u32 {
-    k.arm::<Ptrs>().map_or(0, |k| brand(k, |k| k.of_dev(fs, dev).bits().into()))
+pub(crate) fn dev_ptr_bit(fs: &Fs, k: BkeySC<'_>, dev: u32) -> PtrBits {
+    k.arm::<Ptrs>().map(|k| brand(k, |k| k.of_dev(fs, dev).bits())).unwrap_or_default()
 }
 
 fn put_found(found: Option<&BadRef>, bad: Bad) {
@@ -459,12 +459,12 @@ fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_
 
     if let Some(kp) = n.reborrow().arm::<PtrsMut>() {
         brand(kp, |mut kp| -> Result<(), BchError> {
-            if data_opts.ptrs_kill_ec != 0 {
-                let m = kp.assume(fs, data_opts.ptrs_kill_ec.into());
+            if !data_opts.ptrs_kill_ec.not_any() {
+                let m = kp.assume(fs, data_opts.ptrs_kill_ec);
                 drop_extra_ec_durability(t, io_opts, &mut kp, m)?;
             }
-            if data_opts.ptrs_kill != 0 {
-                let m = kp.assume(fs, data_opts.ptrs_kill.into());
+            if !data_opts.ptrs_kill.not_any() {
+                let m = kp.assume(fs, data_opts.ptrs_kill);
                 drop_extra_durability(t, io_opts, kp, m, false)?;
             }
             Ok(())
@@ -654,7 +654,7 @@ impl DataUpdate {
             })?;
         }
 
-        if index.opts.ptrs_kill != 0 && op.opts.data_checksum != 0 {
+        if !index.opts.ptrs_kill.not_any() && op.opts.data_checksum != 0 {
             index.opts.checksummed_and_non_checksummed_handling(fs, k);
         }
 
@@ -667,11 +667,11 @@ impl DataUpdate {
             let mut ptrs = kp.ptrs_decoded(fs).enumerate();
             while let Some((i, d)) = ptrs.next() {
                 let p = &d.p;
-                if index.opts.ptrs_kill & 1 << i != 0 {
+                if index.opts.ptrs_kill[i] {
                     unfreed += u32::from(p.ptr.cached() == 0 &&
                         (index.opts.bits.reserve_killed() || !fs.dev_in_capacity(p.ptr.dev().into(), &read_lock())));
                 } else {
-                    keeping += if index.opts.ptrs_kill_ec & 1 << i != 0 {
+                    keeping += if index.opts.ptrs_kill_ec[i] {
                         fs.dev_durability(p.ptr.dev().into(), &read_lock())
                     } else {
                         extent_ptr_durability(t, p)?
@@ -845,7 +845,7 @@ impl DataUpdate {
         }
         let fs = self.fs();
         if self.index.opts.type_ == Type::scrub_no_repair {
-            let bit = pick.map_or(0, |p| dev_ptr_bit(fs, self.key(), p.ptr.dev().into()));
+            let bit = pick.map(|p| dev_ptr_bit(fs, self.key(), p.ptr.dev().into())).unwrap_or_default();
             put_found(found, scrub_journal::queue(fs, self.index.btree_id, 0, self.key(), bit, Some(e)));
         } else {
             let err = crate::data::read::data_read_sb_err(e);
@@ -875,12 +875,11 @@ impl DataUpdate {
         if let Some(kp) = k.arm::<Ptrs>() {
             let mut nr = u32::from(self.op.bits.nr_replicas());
             for (i, d) in kp.ptrs_decoded(fs).enumerate() {
-                let bit = 1 << i;
-                if self.index.opts.ptrs_io_error & bit != 0 && self.index.opts.ptrs_kill & bit == 0 {
+                if self.index.opts.ptrs_io_error[i] && !self.index.opts.ptrs_kill[i] {
                     if let Ok(dur) = trans.lockrestart_do(|t| extent_ptr_durability(t, &d.p)) {
                         nr += dur;
                     }
-                    self.index.opts.ptrs_kill |= bit;
+                    self.index.opts.ptrs_kill.set(i, true);
                     self.op.devs_have.retain(|x| *x != d.p.ptr.dev());
                 }
             }
@@ -935,18 +934,18 @@ impl DataUpdate {
         let crc = crc.expect("a data update's read that succeeded, of no replica");
 
         if type_ == Type::scrub_no_repair {
-            if self.index.opts.ptrs_io_error != 0 {
+            if !self.index.opts.ptrs_io_error.not_any() {
                 put_found(found, scrub_journal::queue(fs, self.index.btree_id, 0, self.key(),
-                                                      self.index.opts.ptrs_io_error.into(), None));
+                                                      self.index.opts.ptrs_io_error, None));
             }
             return Ok(false);
         }
 
-        if type_ == Type::scrub && self.index.opts.ptrs_io_error == 0 {
+        if type_ == Type::scrub && self.index.opts.ptrs_io_error.not_any() {
             return Ok(false);
         }
 
-        if unlikely(self.index.opts.ptrs_io_error != 0) && !self.ptrs_io_error_kill()? {
+        if unlikely(!self.index.opts.ptrs_io_error.not_any()) && !self.ptrs_io_error_kill()? {
             return Ok(false);
         }
 

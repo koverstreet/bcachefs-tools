@@ -400,11 +400,11 @@ fn evacuate_ptrs(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, io_opts: &InodeOpts,
     if let Some(k) = k.arm::<Ptrs>() {
         for (i, d) in k.ptrs_decoded(t.fs()).enumerate() {
             if kill(&d.p) {
-                data_opts.ptrs_kill |= 1 << i;
+                data_opts.ptrs_kill.set(i, true);
             }
         }
     }
-    Ok(data_opts.ptrs_kill != 0)
+    Ok(!data_opts.ptrs_kill.not_any())
 }
 
 impl Moving<'_> {

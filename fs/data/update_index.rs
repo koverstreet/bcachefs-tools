@@ -41,14 +41,14 @@ use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, BkeyVDurability};
 use crate::data::{extents::Extents, extents_format::Extent};
 use crate::data::update::{ptr_bits_to_text, DataUpdate, DataUpdateIndex};
-use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BkeyVPtrsEdit, Branded, PtrMask, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BkeyVPtrsEdit, Branded, PtrBits, PtrMask, Ptrs, PtrsMut};
 use crate::data::reconcile::plan::{offline_devs, park, ParkReason};
 use crate::fs::{Fs, WriteRef};
 use crate::init::error::{count_fsck_err, id};
 use crate::posix::inode_opts::get_io_opts;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::debug::trace::{events, TraceEvent};
-use crate::util::Printbuf;
+use crate::util::{Printbuf, ToText};
 use core::mem::size_of;
 use core::ops::ControlFlow;
 use core::sync::atomic::{fence, Ordering};
@@ -84,18 +84,18 @@ fn ptrs_mut<'b, 't>(fs: &Fs, k: &'b mut TransBkey<'_, 't>) -> TransBkey<'b, 't, 
 
 /// @f with @insert under a fresh brand, and @bits - a mask of @old's - remapped
 /// onto it.
-fn with_remapped<'b, 't, R>(fs: &Fs, old: BkeySC<'_, Ptrs>, insert: &'b mut TransBkey<'_, 't>, bits: u16,
+fn with_remapped<'b, 't, R>(fs: &Fs, old: BkeySC<'_, Ptrs>, insert: &'b mut TransBkey<'_, 't>, bits: PtrBits,
                             f: impl for<'i> FnOnce(Branded<'i, TransBkey<'b, 't, PtrsMut>>, PtrMask<'i>) -> R) -> R
 {
     brand(old, |o| brand(ptrs_mut(fs, insert), |i| {
-        let m = o.remap(fs, o.assume(fs, bits.into()), &i);
+        let m = o.remap(fs, o.assume(fs, bits), &i);
         f(i, m)
     }))
 }
 
 /// @bits, a mask of @old's pointers, as @new's - none, of a key without them.
-pub(crate) fn remap_bits(fs: &Fs, old: BkeySC<'_>, bits: u32, new: BkeySC<'_>) -> u16 {
-    let (Some(old), Some(new)) = (old.arm::<Ptrs>(), new.arm::<Ptrs>()) else { return 0 };
+pub(crate) fn remap_bits(fs: &Fs, old: BkeySC<'_>, bits: PtrBits, new: BkeySC<'_>) -> PtrBits {
+    let (Some(old), Some(new)) = (old.arm::<Ptrs>(), new.arm::<Ptrs>()) else { return PtrBits::default() };
     brand(old, |o| brand(new, |n| o.remap(fs, o.assume(fs, bits), &n).bits()))
 }
 
@@ -107,7 +107,8 @@ fn key_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, u: &DataUpdateIndex,
                wrote: BkeySC<'_>, insert: BkeySC<'_>) {
     let old = BkeySC::from(u.k.as_ref());
 
-    write!(out, "rewrites found:\t{:b}", remap_bits(fs, old, u.opts.ptrs_kill.into(), insert));
+    write!(out, "rewrites found:\t");
+    remap_bits(fs, old, u.opts.ptrs_kill, insert).to_text(out);
     out.newline();
 
     fs.data_update_opts_to_text(out, &op.opts, &u.opts);
@@ -179,7 +180,7 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, u: &DataUpdateIndex,
             let conflicts = n.on_devs_of(fs, &insert_p, |p| p.cached() == 0);
             if !conflicts.is_empty() {
                 fs.event_add_trace(events::data_update_useless_write_fail,
-                                   u64::from(k.k.size) * u64::from(conflicts.bits().count_ones()), |out| {
+                                   u64::from(k.k.size) * conflicts.bits().count_ones() as u64, |out| {
                     ptr_bits_to_text(out, conflicts.bits(), "conflicted");
                     write!(out, "wrote: {}", n.key().to_text(fs));
                     out.newline();
@@ -455,8 +456,8 @@ pub(crate) fn index_update_nowrite(trans: &TransGuard<'_>, u: &DataUpdate) -> Re
 
     let res = DiskReservation::new(fs);
 
-    assert_eq!(u.index.opts.ptrs_kill_ec, 0, "a nowrite data update dropping stripe pointers");
-    assert_ne!(u.index.opts.ptrs_kill, 0, "a nowrite data update with nothing to drop");
+    assert!(u.index.opts.ptrs_kill_ec.not_any(), "a nowrite data update dropping stripe pointers");
+    assert!(!u.index.opts.ptrs_kill.not_any(), "a nowrite data update with nothing to drop");
 
     for_each_old_slot(trans, &u.index, Some(&res), |t, iter, k| {
         write!(msg, "k: {}", k.to_text(fs));
@@ -464,7 +465,7 @@ pub(crate) fn index_update_nowrite(trans: &TransGuard<'_>, u: &DataUpdate) -> Re
 
         let Some(kp) = k.arm::<Ptrs>().filter(|_| extents_match(fs, k, old)) else { return Ok(()) };
         let Some(new) = brand(old_p, |o| brand(kp, |kb| -> Result<_, BchError> {
-            let kill = o.remap(fs, o.assume(fs, u.index.opts.ptrs_kill.into()), &kb);
+            let kill = o.remap(fs, o.assume(fs, u.index.opts.ptrs_kill), &kb);
             if kill.is_empty() {
                 return Ok(None);
             }

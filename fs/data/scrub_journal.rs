@@ -21,7 +21,7 @@ use crate::init::{dev::DevsMask, damage, error::id, recovery::btree_lost_data};
 use crate::opts::InodeOpts;
 use crate::data::extents::{Extents, ReadFlags};
 use crate::data::moving::{key_sectors, MoveStats, Moving, MovingCtxt};
-use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BtreePtrs, Ptrs};
+use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BtreePtrs, PtrBits, Ptrs};
 use crate::data::update_index::remap_bits;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
@@ -47,13 +47,13 @@ use crate::format::Btree;
 /// succeeded.
 pub struct Repair {
     key:      BtreeKeyBuf,
-    bad_devs: u32,
+    bad_devs: PtrBits,
     read_err: Option<BchError>,
 }
 
 /// Queued for repair once we're rw: a btree node as an async btree op, an
 /// extent for do_repairs() - see Repair. What's bad, for the scrub's Gather.
-pub fn queue(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, bad_devs: u32, read_err: Option<BchError>) -> Bad {
+pub fn queue(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, bad_devs: PtrBits, read_err: Option<BchError>) -> Bad {
     let repair = match k.arm::<BtreePtrV2>() {
         /*
          * The read path queues a Rewrite of a node it retried, as it did if
@@ -76,7 +76,7 @@ pub fn queue(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, bad_devs: u32, re
 }
 
 /// The devices of @k's pointers in @mask, a mask of them by position.
-fn mask_devs(fs: &Fs, k: BkeySC<'_>, mask: u32) -> DevsMask {
+fn mask_devs(fs: &Fs, k: BkeySC<'_>, mask: PtrBits) -> DevsMask {
     let mut devs = DevsMask::default();
     let k = k.arm::<Ptrs>().expect("a key with pointers");
     brand(k, |k| k.ptrs_in(fs, k.assume(fs, mask)).for_each(|p| devs.set(p.dev().into())));
@@ -176,7 +176,7 @@ async fn node_verdict<'f>(fs: &'f Fs, key: BtreeKeyBuf) -> Bad {
 
     let read = read_replicas(&mut reads, &fs.btree.read_complete_wq).await;
 
-    let (mut checked, mut bad) = (0, 0);
+    let (mut checked, mut bad) = (PtrBits::default(), PtrBits::default());
     for (r, read) in reads.iter().zip(read) {
         checked |= r.ptr_bit;
         if !r.good(read, &key, "") {
@@ -184,10 +184,10 @@ async fn node_verdict<'f>(fs: &'f Fs, key: BtreeKeyBuf) -> Bad {
         }
     }
 
-    let verdict = if bad != 0 && bad == checked {
+    let verdict = if !bad.not_any() && bad == checked {
         /* just the devices, for reporting: uncorrected sectors mean a rewind */
         Bad { nodes: 1, btrees: 1 << key.btree.0, devs: mask_devs(fs, key.key(), bad), ..Default::default() }
-    } else if bad != 0 {
+    } else if !bad.not_any() {
         queue(fs, key.btree, key.level, key.key(), bad, None)
     } else {
         Bad::default()
@@ -489,14 +489,14 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_, '_>, r: &Repair) -> Result<Ou
         e.cut_back_in_place(stashed.k.p);
     }
 
-    let bad_devs = u32::from(remap_bits(fs, stashed, r.bad_devs, trimmed.as_sc()));
-    if bad_devs == 0 {
+    let bad_devs = remap_bits(fs, stashed, r.bad_devs, trimmed.as_sc());
+    if bad_devs.not_any() {
         return Ok(Outcome::Unchanged);
     }
 
     /* No good replica, and no rewind took it: that's plain data loss */
     let nr_ptrs = trimmed.as_sc().arm::<Ptrs>().map_or(0, |k| k.ptrs(fs).count());
-    let all_ptrs = (1u32 << nr_ptrs) - 1;
+    let all_ptrs: PtrBits = (0..nr_ptrs).collect();
 
     if let Some(e) = r.read_err.filter(|_| bad_devs == all_ptrs) {
         let err = crate::data::read::data_read_sb_err(e);
@@ -510,8 +510,8 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_, '_>, r: &Repair) -> Result<Ou
     let data_opts = DataUpdateOpts {
         type_:         DataUpdateType::self_heal,
         target:        io_opts.background_target.into(),
-        ptrs_io_error: bad_devs as u16,
-        ptrs_kill:     bad_devs as u16,
+        ptrs_io_error: bad_devs,
+        ptrs_kill:     bad_devs,
         ..::pin_init::zeroed()
     };
 

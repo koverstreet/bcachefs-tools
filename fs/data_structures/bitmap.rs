@@ -410,6 +410,15 @@ impl<T: BitEnum + ToText> ToText for AtomicBitflags<T> {
     }
 }
 
+// ── bitvec's ─────────────────────────────────────────────────────────────
+
+impl<T: bitvec::store::BitStore, O: bitvec::order::BitOrder> ToText for bitvec::slice::BitSlice<T, O> {
+    /// The set bits' numbers.
+    fn to_text(&self, out: &mut Printbuf) {
+        out.join(",", self.iter_ones(), |out, bit| prt!(out, "{bit}"));
+    }
+}
+
 // ── On disk ──────────────────────────────────────────────────────────────
 
 /// A bitmap on disk - a superblock section's: little-endian u64 words, so

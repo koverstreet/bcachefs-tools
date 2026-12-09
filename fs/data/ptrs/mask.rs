@@ -19,7 +19,7 @@
 //! it would renumber under the other.
 //!
 //! Masks stay within their key's pointers - assume() clips - so C's ~m is
-//! except(m). At rest, in DataUpdateOpts, a mask is raw bits relative to a
+//! except(m). At rest, in DataUpdateOpts, a mask is a PtrBits relative to a
 //! key nobody edits: bits() erases one, and assume() brands bits with their
 //! key. Those two are where correctness is the caller's.
 
@@ -27,10 +27,15 @@ use super::*;
 use core::marker::PhantomData;
 use core::ops::{BitAnd, BitOr, BitOrAssign};
 use crate::data::extents_format::ExtentPtr;
+use bitvec::BitArr;
 use crate::format::BKEY_PTRS_MAX;
 use crate::opts::InodeOpts;
 
-const _: () = assert!(BKEY_PTRS_MAX <= u16::BITS);
+/// A set of a key's pointers, by their index among them, at rest: of a key
+/// whoever reads it has to know.
+pub type PtrBits = BitArr!(for PTRS, in u16);
+
+const PTRS: usize = BKEY_PTRS_MAX as usize;
 
 /// An invariant lifetime, standing for one key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,32 +44,33 @@ struct Brand<'id>(PhantomData<fn(&'id ()) -> &'id ()>);
 /// A set of the pointers of the key branded 'id.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PtrMask<'id> {
-    bits:  u16,
+    bits:  PtrBits,
     brand: Brand<'id>,
 }
 
 impl<'id> PtrMask<'id> {
-    fn of_bits(bits: u16) -> Self {
+    fn of_bits(bits: PtrBits) -> Self {
         PtrMask { bits, brand: Brand(PhantomData) }
     }
 
-    /// Its raw bits, for a mask at rest: relative to this key, which whoever
+    /// Its bits, for a mask at rest: relative to this key, which whoever
     /// takes them back with assume() has to know.
-    pub fn bits(self) -> u16 {
+    pub fn bits(self) -> PtrBits {
         self.bits
     }
 
     pub fn is_empty(self) -> bool {
-        self.bits == 0
+        self.bits.not_any()
     }
 
     pub fn contains(self, i: usize) -> bool {
-        i < 16 && self.bits & (1 << i) != 0
+        self.bits.test(i)
     }
 
     /// Its pointers' indices, each with its own one-pointer mask, lowest first.
     pub fn iter(self) -> impl DoubleEndedIterator<Item = (usize, PtrMask<'id>)> {
-        (0..16).filter(move |&i| self.contains(i)).map(|i| (i, PtrMask::of_bits(1 << i)))
+        self.bits.into_iter().enumerate().filter(|&(_, b)| b)
+            .map(|(i, _)| (i, PtrMask::of_bits([i].into_iter().collect())))
     }
 }
 
@@ -105,20 +111,19 @@ impl<'id, K: BkeyV<Holds: PtrsBkey>> Branded<'id, K> {
     }
 
     pub fn none(&self) -> PtrMask<'id> {
-        PtrMask::of_bits(0)
+        PtrMask::of_bits(PtrBits::default())
     }
 
     pub fn all(&self, fs: &Fs) -> PtrMask<'id> {
-        let n = self.k.ptrs(fs).count();
-        PtrMask::of_bits(if n >= 16 { u16::MAX } else { (1 << n) - 1 })
+        PtrMask::of_bits((0..self.k.ptrs(fs).take(PTRS).count()).collect())
     }
 
     /// Its pointers @pred says, called on each in order, once.
     pub fn where_(&self, fs: &Fs, mut pred: impl FnMut(&DecodedPtr<'_>) -> bool) -> PtrMask<'id> {
-        let bits = self.k.ptrs_decoded(fs).take(16).enumerate()
+        PtrMask::of_bits(self.k.ptrs_decoded(fs).take(PTRS).enumerate()
             .filter(|(_, p)| pred(p))
-            .fold(0, |m, (i, _)| m | 1 << i);
-        PtrMask::of_bits(bits)
+            .map(|(i, _)| i)
+            .collect())
     }
 
     /// Its pointers not in @m.
@@ -128,8 +133,8 @@ impl<'id, K: BkeyV<Holds: PtrsBkey>> Branded<'id, K> {
 
     /// @bits, taken against this key - the key at rest they're relative to -
     /// clipped to its pointers: past the last, a bit names none.
-    pub fn assume(&self, fs: &Fs, bits: u32) -> PtrMask<'id> {
-        PtrMask::of_bits(self.all(fs).bits & bits as u16)
+    pub fn assume(&self, fs: &Fs, bits: PtrBits) -> PtrMask<'id> {
+        PtrMask::of_bits(self.all(fs).bits & bits)
     }
 
     /// @m, of this key's pointers, as @new's: for each, the first of @new's
@@ -137,17 +142,15 @@ impl<'id, K: BkeyV<Holds: PtrsBkey>> Branded<'id, K> {
     /// - and none if @new hasn't kept it.
     pub fn remap<'n, N: BkeyV<Holds: PtrsBkey>>(&self, fs: &Fs, m: PtrMask<'id>, new: &Branded<'n, N>) -> PtrMask<'n> {
         let (ok, nk) = (self.k.k(), new.k.k());
-        let bits = self.k.ptrs_decoded(fs).take(16).enumerate()
+        PtrMask::of_bits(self.k.ptrs_decoded(fs).take(PTRS).enumerate()
             .filter(|(i, _)| m.contains(*i))
-            .filter_map(|(_, op)| new.k.ptrs_decoded(fs).take(16).position(|np| ptrs_match(ok, &op.p, nk, &np.p)))
-            .fold(0, |bits, j| bits | 1 << j);
-        PtrMask::of_bits(bits)
+            .filter_map(|(_, op)| new.k.ptrs_decoded(fs).take(PTRS).position(|np| ptrs_match(ok, &op.p, nk, &np.p)))
+            .collect())
     }
 
     /// Its first pointer to @dev, if it has one there.
     pub fn of_dev(&self, fs: &Fs, dev: u32) -> PtrMask<'id> {
-        let bits = self.k.ptrs(fs).take(16).position(|p| u32::from(p.dev()) == dev).map_or(0, |i| 1 << i);
-        PtrMask::of_bits(bits)
+        PtrMask::of_bits(self.k.ptrs(fs).take(PTRS).position(|p| u32::from(p.dev()) == dev).into_iter().collect())
     }
 
     /// Its pointers on the devices of @other's pointers that @which takes:
@@ -161,8 +164,7 @@ impl<'id, K: BkeyV<Holds: PtrsBkey>> Branded<'id, K> {
 
     /// The pointers of @m.
     pub fn ptrs_in<'a>(&'a self, fs: &'a Fs, m: PtrMask<'id>) -> impl Iterator<Item = &'a ExtentPtr> + 'a {
-        let bits = m.bits;
-        self.k.ptrs(fs).take(16).enumerate().filter(move |(i, _)| bits & (1 << i) != 0).map(|(_, p)| p)
+        self.k.ptrs(fs).take(PTRS).enumerate().filter(move |(i, _)| m.contains(*i)).map(|(_, p)| p)
     }
 
     /// @copy, a copy of this key, branded as it is: its pointers are the

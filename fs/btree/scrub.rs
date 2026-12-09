@@ -19,7 +19,7 @@ use crate::data::extents::ReadFlags;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data::inline_data::{Inline, InlineDataRef};
 use crate::data::moving::{Moving, MovingIo};
-use crate::data::ptrs::BkeyVRead;
+use crate::data::ptrs::{BkeyVRead, PtrBits};
 use crate::data::update::dev_ptr_bit;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::errcode::{BchError, Errcode};
@@ -101,7 +101,7 @@ pub struct ReplicaRead<'f> {
     pub(super) ca:     DevIoRef<DevReadRefKind>,
     pub(super) sector: u64,
     pub(super) bio:    BioBox<Bio<Buffer<Bounce<'f>>>>,
-    pub ptr_bit:       u32,
+    pub ptr_bit:       PtrBits,
 }
 
 impl<'f> ReplicaRead<'f> {
