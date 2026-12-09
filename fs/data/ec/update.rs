@@ -18,7 +18,7 @@ use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
                          UpdateTriggerFlags, Watermark};
-use crate::btree::write_buffer::WbMaybeFlush;
+use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::data::ec::format::Stripe;
 use crate::data::extents_format::{ExtentStripePtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
@@ -51,6 +51,28 @@ fn block_bps(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> (Btree, R
     }
 }
 
+/// @f on backpointer @bp_k, one of a block's, and the extent it points to,
+/// looked up with @flags; None for the stripe's own.
+fn block_bp<'k, 't, R>(t: &'k TransAttempt<'_, 't>, bp_k: BkeySC<'k>, flags: BtreeIterFlags,
+                       mut last_flushed: WbFlush<'_>,
+                       f: impl for<'a, 'j, 'e> FnOnce(&'j TransAttempt<'a, 't>, BkeySC<'j, Backpointer>, Extent<'e, 'a>)
+                              -> Result<R, BchError>)
+    -> Result<Option<R>, BchError>
+{
+    let Some(bp) = bp_k.arm::<Backpointer>().filter(|bp| bp.v().target().btree != Btree::stripes) else {
+        return Ok(None);
+    };
+    // a btree node: not erasure coded, so the caller decides how bad
+    if bp.v().level != 0 {
+        return f(t, bp, None).map(Some);
+    }
+
+    last_flushed.inc();
+    let mut iter = BtreeIter::uninit(t.trans());
+    let k = backpointer_get_key(t, bp, &mut iter, flags, last_flushed)?;
+    f(t, bp, k).map(Some)
+}
+
 /// A commit after each, and @res put before each.
 pub(crate) fn block_for_each_extent<'t, F>(trans: &'t BtreeTrans<'t>, s: BkeySC<'_, Stripe<Validated>>, block: u32,
                                 res: Option<&DiskReserved>, flags: CommitOpts, mut f: F)
@@ -67,20 +89,7 @@ where
             if let Some(res) = res {
                 res.put(fs);
             }
-            let Some(bp) = bp_k.arm::<Backpointer>() else { return Ok(()) };
-
-            if bp.v().target().btree == Btree::stripes {
-                return Ok(());
-            }
-            // a btree node: not erasure coded, so the caller decides how bad
-            if bp.v().level != 0 {
-                return f(t, bp, None);
-            }
-
-            last_flushed.inc();
-            let mut iter = BtreeIter::uninit(t.trans());
-            let k = backpointer_get_key(t, bp, &mut iter, BtreeIterFlags::INTENT, last_flushed.borrow())?;
-            f(t, bp, k)
+            block_bp(t, bp_k, BtreeIterFlags::INTENT, last_flushed.borrow(), &mut f).map(|_| ())
         })
 }
 
