@@ -43,7 +43,8 @@
 //! A stripe needing repair - a block on a device that's going, or lost its
 //! durability - is a work entry too. Repair can need a block evacuated
 //! first: the stripe's retried once the IO issued before it's done
-//! (StripeRetry). A stripe that can't be repaired until something changes
+//! (StripeRetry) - by the walk that queued it, between its steps and before
+//! it waits or ends. A stripe that can't be repaired until something changes
 //! is parked: kept in memory, in stripes_pending, and skipped - so reconcile
 //! goes idle instead of retrying it back to back - until data moves, copygc
 //! frees space, or devices change.
@@ -474,6 +475,16 @@ impl<'a, 'f> Walker<'a, 'f> {
         Ok(())
     }
 
+    /// Its retries, all of them - their IO waited for: a walk that's done
+    /// with its work doesn't leave them to the next pass.
+    fn retry_stripes_all(&mut self) -> Result<(), BchError> {
+        if self.retry.is_empty() {
+            return Ok(());
+        }
+        self.ctxt.flush_all();
+        self.retry_stripes()
+    }
+
     /// Reconcile @k, a copy of the key at @iter, @level - from work entry
     /// @work, read from @read_dev if it's a phys phase's: its reconcile
     /// options brought up to date and committed, then its plan carried out.
@@ -644,8 +655,9 @@ fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
     let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::RECONCILE, true, Some(&fs.reconcile.thread))?;
     let mut walker = Walker::new(&ctxt)?;
     let mut work_pos = Bbpos { btree: phase.btree, pos: pos(dev.into(), 0) };
+    let running = || ctxt.ratelimit().is_ok() && fs.reconcile_enabled() && !fs.flags.get(FsFlag::going_ro);
 
-    while ctxt.ratelimit().is_ok() && fs.reconcile_enabled() && !fs.flags.get(FsFlag::going_ro) {
+    while running() {
         let trans = ctxt.trans();
 
         let Ok(Some(p)) = walker.work.next(trans, &mut work_pos, pos(dev.into(), u64::MAX)) else { break };
@@ -657,6 +669,11 @@ fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
         if trans.lockrestart_do(|t| walker.extent_phys(t, work)).is_err() {
             break;
         }
+        let _ = walker.retry_stripes();
+    }
+    // not if it's stopping: a retry repairs
+    if running() {
+        let _ = walker.retry_stripes_all();
     }
     Ok(())
 }
@@ -869,6 +886,10 @@ impl<'f> Reconciler<'f, '_> {
         set_status(fs, Status::Running { phase: None, pos: POS_MIN });
 
         let ret = self.phases(&mut p);
+        // not if it's stopping: a retry repairs
+        if ret.is_ok() && !self.me.should_stop() {
+            let _ = p.w.retry_stripes_all();
+        }
 
         // Data that moved this pass - converted to EC, say - may have freed
         // the space a parked stripe needs. Parked stripes were skipped, so
