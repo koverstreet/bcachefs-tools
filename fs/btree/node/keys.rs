@@ -11,7 +11,7 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
 use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
-use crate::util::vstructs::{cast_plain, cast_plain_mut, dst_room::DstRoomIn, plain_bytes, plain_bytes_mut, EntryWalk, Head};
+use crate::util::vstructs::{cast_plain, dst_room::DstRoomIn, plain_bytes, EntryWalk, Head, Unsized};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -385,10 +385,13 @@ impl BsetTreeMut<'_> {
         key_at_mut(self.buf, offset)
     }
 
-    pub fn bset_mut(&mut self) -> &mut Head<Bset> {
-        let (offset, len) = (self.entry().data_offset, self.buf.len());
-        cast_plain_mut(plain_bytes_mut(&mut self.buf[offset as usize..]))
-            .unwrap_or_else(|| panic!("no room for a bset at offset {offset} of a {len} u64 node"))
+    pub fn bset_mut(&mut self) -> &mut Bset {
+        let t = *self.entry();
+        let extent = &mut self.buf[t.data_offset as usize..t.end_offset as usize];
+        // XXX: bset positions, as key_at()'s
+        let i = unsafe { &mut *Bset::from_raw_mut(extent.as_mut_ptr().cast(), size_of_val(extent)) };
+        ebug_assert!(i.u64s() == t.u64s(), "set {}'s bset has {} u64s, its set table entry {}", self.set, i.u64s(), t.u64s());
+        i
     }
 
     /// Its bset is at @data_offset.

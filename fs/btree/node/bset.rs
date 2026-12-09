@@ -15,7 +15,7 @@ use crate::prt;
 use crate::types::Le64;
 use crate::util::log::Log;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{plain_bytes_mut, Head, Unsized};
+use crate::util::vstructs::{cast_plain_mut, plain_bytes_mut, Head, Unsized};
 use crate::util::{Msg, Printbuf};
 use cstruct_macros::{stable_enum, MaybeZeroable};
 /*
@@ -576,7 +576,9 @@ impl BsetTreeMut<'_> {
     fn bset_init(&mut self, offset: u16, seq: Le64) {
         self.contents.sets_mut()[self.set].data_offset = offset;
 
-        let i = self.bset_mut();
+        let len = self.buf.len();
+        let i: &mut Head<Bset> = cast_plain_mut(plain_bytes_mut(&mut self.buf[offset as usize..]))
+            .unwrap_or_else(|| panic!("no room for a bset at offset {offset} of a {len} u64 node"));
         plain_bytes_mut(i).fill(0);
         i.seq = seq;
         i.set_big_endian(cfg!(target_endian = "big") as _);
