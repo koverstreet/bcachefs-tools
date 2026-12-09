@@ -409,7 +409,8 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
     let whiteouts = if pending { 0..0 } else { b.unwritten_whiteouts() };
     let fs_ref = unsafe { BackRef::new(fs) };
     /* the bounce is the task's */
-    let w = BsetWrite::build(unsafe { fs_ref.get() }, &claim, contents, sets.clone(), whiteouts);
+    let w = BsetWrite::build(unsafe { fs_ref.get() }, &claim, contents, sets.clone(), whiteouts,
+                             |fs, bytes| Some(Bounce::new(fs, bytes)));
     /* written - or with nothing to put on disk, all their keys overwritten */
     b.flags.set_nr_written_bsets(sets.end as u8, Relaxed);
 
@@ -511,9 +512,10 @@ struct BsetWrite {
 }
 
 impl BsetWrite {
-    /// Bsets @sets and whiteouts @whiteouts: None if there's nothing to write.
+    /// Bsets @sets and whiteouts @whiteouts, in @bounce's buffer: None if
+    /// there's nothing to write, or no buffer.
     fn build(fs: &'static Fs, claim: &WriteClaim<'_>, contents: &NodeContents, sets: Range<usize>,
-             whiteouts: Range<usize>) -> Option<Self> {
+             whiteouts: Range<usize>, bounce: fn(&'static Fs, usize) -> Option<Bounce<'static>>) -> Option<Self> {
         let b = claim.0;
         let keys = claim.keys(contents);
         let mut runs = WriteSortRuns::default();
@@ -543,7 +545,7 @@ impl BsetWrite {
         /* buffer must be a multiple of the block size */
         bytes = bytes.next_multiple_of(fs.block_bytes() as usize);
 
-        let mut bounce = Bounce::new(fs, bytes);
+        let mut bounce = bounce(fs, bytes)?;
         let buf = bounce.as_bytes_mut();
 
         if first {
