@@ -310,7 +310,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             let n = f.name;
             let (s, d) = ((p.store)(n, quote!(src.#n)), (p.define)(quote!(OptId::#n)));
             quote! {
-                if src.defined.test(OptId::#n) {
+                if src.defined[OptId::#n.0 as usize] {
                     #s;
                     #d;
                 }
@@ -351,15 +351,15 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let plain = Place {
         load:    &|n| quote!(self.#n),
         store:   &|n, v| quote!(self.#n = #v),
-        defined: &|id| quote!(self.defined.test(#id)),
-        define:  &|id| quote!(self.defined.set(#id)),
+        defined: &|id| quote!(self.defined[#id.0 as usize]),
+        define:  &|id| quote!(self.defined.set(#id.0 as usize, true)),
         recv:    quote!(&mut self),
     };
     let published = Place {
         load:    &|n| quote!(self.#n.get()),
         store:   &|n, v| quote!(self.#n.set(#v)),
-        defined: &|id| quote!(self.defined.test(#id)),
-        define:  &|id| quote!(self.defined.set(#id)),
+        defined: &|id| quote!(self.defined.get()[#id.0 as usize]),
+        define:  &|id| quote!(self.defined.place().set(#id.0 as usize, true)),
         recv:    quote!(&self),
     };
     let (plain_readers, plain_writers) = (readers(&plain), writers(&plain));
@@ -387,9 +387,10 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             pub const DEFAULTS: Self = {
                 let mut opts: Self = ::pin_init::zeroed();
                 #(#defaults)*
+                // bitvec's set() isn't const
                 let mut i = 0;
                 while i < #nr {
-                    opts.defined.set(OptId(i as u32));
+                    opts.defined.data[i / usize::BITS as usize] |= 1 << (i % usize::BITS as usize);
                     i += 1;
                 }
                 opts
@@ -405,7 +406,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             pub fn load(&self) -> #name {
                 #name {
                     #(#names: self.#names.get(),)*
-                    defined: self.defined.load(),
+                    defined: self.defined.get(),
                 }
             }
 

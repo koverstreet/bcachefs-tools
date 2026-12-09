@@ -35,7 +35,6 @@ use crate::prt;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
 use crate::util::log::Log;
 use crate::util::names::{self, Names};
-use crate::util::projections::VolatilePeek;
 use crate::util::{parse_human_u64, HumanReadable, Printbuf};
 use crate::os::sysfs::parse_int;
 use core::ffi::CStr;
@@ -101,11 +100,7 @@ pub enum FsckErrOpt {
 pub const OPTS_MAX: u32 = 128;
 
 /* options, by OptId: which are set */
-#[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Publish, TypeInfo)]
-pub struct OptsMask {
-    pub d: [usize; bits_to_longs(OPTS_MAX as usize)],
-}
+pub type OptsMask = bitvec::array::BitArray<[usize; bits_to_longs(OPTS_MAX as usize)]>;
 
 /// A OptsMask that changes while it's read: c->mount_opts.
 pub type AtomicOptsMask = crate::data_structures::bitmap::AtomicBitArray<{ bits_to_longs(OPTS_MAX as usize) }>;
@@ -949,42 +944,6 @@ impl Opt {
 
 // ── bch_opts ─────────────────────────────────────────────────────────────
 
-impl OptsMask {
-    pub const fn test(&self, id: OptId) -> bool {
-        let (i, bits) = (id.0 as usize, usize::BITS as usize);
-        self.d[i / bits] >> (i % bits) & 1 != 0
-    }
-
-    pub const fn set(&mut self, id: OptId) {
-        let (i, bits) = (id.0 as usize, usize::BITS as usize);
-        self.d[i / bits] |= 1 << (i % bits);
-    }
-
-    /// A copy of @mask, a word at a time.
-    pub fn load(mask: &AtomicOptsMask) -> Self {
-        let bits: bitvec::array::BitArray<[usize; bits_to_longs(OPTS_MAX as usize)]> = mask.iter_ones().collect();
-        Self { d: bits.into_inner() }
-    }
-}
-
-impl OptsMaskPeek {
-    /// A copy, a word at a time.
-    pub fn load(&self) -> OptsMask {
-        OptsMask { d: self.d.each_ref().map(VolatilePeek::get) }
-    }
-
-    pub fn test(&self, id: OptId) -> bool {
-        self.load().test(id)
-    }
-}
-
-impl OptsMaskMut {
-    pub fn set(&self, id: OptId) {
-        let (i, bits) = (id.0 as usize, usize::BITS as usize);
-        *self.d[i / bits].place() |= 1 << (i % bits);
-    }
-}
-
 // ── Parsing ──────────────────────────────────────────────────────────────
 
 pub fn opt_lookup(name: &str) -> Option<&'static Opt> {
@@ -1309,7 +1268,7 @@ pub fn opts_to_text(out: &mut Printbuf, opts: &Opts, fs: Option<&Fs>, sb: Option
     let shown = OPTS.iter()
         .filter(|opt| {
             let f = opt.flags.bits();
-            f & hide_mask == 0 && f & show_mask != 0 && mask.is_none_or(|m| m.test(opt.id))
+            f & hide_mask == 0 && f & show_mask != 0 && mask.is_none_or(|m| m[opt.id.0 as usize])
         })
         .map(|opt| (opt, opts.get(opt.id)))
         .filter(|&(opt, v)| v != DEFAULTS.get(opt.id));

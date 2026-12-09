@@ -12,7 +12,7 @@
 use crate::alloc::{accounting, capacity::avail_factor};
 use crate::c;
 use crate::format::{BCACHEFS_STATFS_MAGIC, REPLICAS_MAX};
-use crate::opts::{OptsMask, OPT_SHOW_MOUNT_STYLE, OptFlags};
+use crate::opts::{OPT_SHOW_MOUNT_STYLE, OptFlags};
 use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, FsFlag};
@@ -126,7 +126,7 @@ impl SuperOps for Fs {
     fn show_options(&self, m: &SeqFile, _root: Dentry<'_>) -> Result<(), BchError> {
         let mut out = Printbuf::new();
         // No superblock: with the filesystem, every option's to_text reads it
-        crate::opts::opts_to_text(&mut out, &self.opts().load(), Some(self), None, Some(&OptsMask::load(&self.mount_opts)),
+        crate::opts::opts_to_text(&mut out, &self.opts().load(), Some(self), None, Some(&self.mount_opts.iter_ones().collect()),
                                   OptFlags::mount.bits(), OptFlags::hidden.bits(),
                                   OPT_SHOW_MOUNT_STYLE);
         if out.allocation_failure() {
