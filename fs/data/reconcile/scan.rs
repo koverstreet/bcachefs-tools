@@ -30,10 +30,12 @@ use crate::data::reconcile::format::{RECONCILE_SCAN_COOKIE_device, RECONCILE_SCA
 use crate::data::reconcile::trigger::{PerSnapshotIoOpts, SetNeedsReconcileCtx};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data::reflink_format::ReflinkP;
-use crate::data_structures::array_vec::ArrayVec;
+use crate::data_structures::{array_vec::ArrayVec, cuckoo::{Cuckoo, Private}};
 use crate::opts::InodeOpts;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::data::ec::stripe::WidenCache;
+use crate::data::ec::repair::stripe_raise_to;
+use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data::moving::{key_sectors, MovingCtxt};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::errcode::{BchError, Errcode};
@@ -41,10 +43,10 @@ use crate::posix::namei::inum_snapshot_to_path;
 use crate::fs::Fs;
 use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
-use crate::util::Printbuf;
+use crate::util::{siphash::SipHash13Key, Printbuf};
 use crate::{message, SPOS_MAX};
 use core::ops::Range;
-use crate::format::{Bpos, Btree, Backpointer, BTREE_MAX_DEPTH, Cookie};
+use crate::format::{Bpos, Btree, Backpointer, BTREE_MAX_DEPTH, Cookie, MetadataVersion};
 
 impl ReconcileScan {
     /// Its cookie's offset in its position: the encoding.
@@ -294,12 +296,13 @@ impl ScanCookie {
         ctxt.set_stats(stats);
 
         let scan = &self.scan;
+        let raise = &mut StripesRaise::new(last_flushed);
         match *scan {
-            S::Fs        => scan_fs(ctxt, scan, s, false)?,
-            S::Metadata  => scan_fs(ctxt, scan, s, true)?,
-            S::Device(d) => scan_device(ctxt, scan, d, last_flushed)?,
+            S::Fs        => scan_fs(ctxt, scan, s, raise, false)?,
+            S::Metadata  => scan_fs(ctxt, scan, s, raise, true)?,
+            S::Device(d) => scan_device(ctxt, scan, d, raise.last_flushed)?,
             S::Stripes   => scan_stripes(ctxt)?,
-            S::Inum(i)   => scan_btree(ctxt, scan, s, Btree::extents, 0..1, pos(i, 0), pos(i, u64::MAX))?,
+            S::Inum(i)   => scan_btree(ctxt, scan, s, raise, Btree::extents, 0..1, pos(i, 0), pos(i, u64::MAX))?,
             S::Pending   => {}
         }
 
@@ -312,8 +315,8 @@ impl ScanCookie {
 
 /// Every btree's node pointers, and with @metadata unset the extents' and
 /// reflink btrees' leaves.
-fn scan_fs(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIoOpts, metadata: bool)
-    -> Result<(), BchError>
+fn scan_fs(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIoOpts,
+           raise: &mut StripesRaise<'_>, metadata: bool) -> Result<(), BchError>
 {
     let fs = ctxt.trans().fs();
     fs.reconcile.progress.init_masks(fs, None, if metadata { 0 } else { !0 }, !0);
@@ -324,7 +327,7 @@ fn scan_fs(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIoOpt
         }
         let btree = Btree(btree);
         let leaves = !metadata && (btree == Btree::extents || btree == Btree::reflink);
-        scan_btree(ctxt, scan, s, btree, u32::from(!leaves)..BTREE_MAX_DEPTH, POS_MIN, SPOS_MAX)?;
+        scan_btree(ctxt, scan, s, raise, btree, u32::from(!leaves)..BTREE_MAX_DEPTH, POS_MIN, SPOS_MAX)?;
     }
     Ok(())
 }
@@ -332,8 +335,9 @@ fn scan_fs(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIoOpt
 /// @btree's keys at @levels, from @start to @end. An inode's - a scan of the
 /// extents from a nonzero inode - follows its reflink pointers that may
 /// update options, to the indirect extents they share.
-fn scan_btree(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIoOpts, btree: Btree,
-              levels: Range<u32>, start: Bpos, end: Bpos) -> Result<(), BchError>
+fn scan_btree(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIoOpts,
+              raise: &mut StripesRaise<'_>, btree: Btree, levels: Range<u32>, start: Bpos, end: Bpos)
+    -> Result<(), BchError>
 {
     let trans = ctxt.trans();
     let fs = trans.fs();
@@ -346,12 +350,15 @@ fn scan_btree(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIo
         stop(fs)?;
 
         let opts = get_io_opts(t, Some(&mut *s), k)?;
+        if level == 0 {
+            raise.mark(t, &opts, k)?;
+        }
         update_opts(t, Some(&mut *s), &opts, iter, level, k, scan)?;
 
         if let Some(refs) = k.arm::<ReflinkP>()
             .filter(|p| start.inode != 0 && p.v().may_update_options())
             .map(|p| p.refd()) {
-            t.ignore_restarts(|trans| scan_indirect(trans, scan, &res, refs, s, &opts))?;
+            t.ignore_restarts(|trans| scan_indirect(trans, scan, &res, refs, s, raise, &opts))?;
         }
         Ok(())
     })
@@ -360,7 +367,8 @@ fn scan_btree(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIo
 /// The indirect extents a reflink pointer holds references on, @refs, given
 /// @opts - its inode's: do_reconcile_scan_indirect().
 fn scan_indirect(trans: &TransGuard<'_>, scan: &ReconcileScan, res: &DiskReservation<&Fs>, refs: Range<u64>,
-                 s: &mut PerSnapshotIoOpts, opts: &InodeOpts) -> Result<(), BchError>
+                 s: &mut PerSnapshotIoOpts, raise: &mut StripesRaise<'_>, opts: &InodeOpts)
+    -> Result<(), BchError>
 {
     let mut iter = BtreeIter::new(trans, Btree::reflink, pos(0, refs.start),
                                   BtreeIterFlags::INTENT | BtreeIterFlags::NOT_EXTENTS);
@@ -369,6 +377,7 @@ fn scan_indirect(trans: &TransGuard<'_>, scan: &ReconcileScan, res: &DiskReserva
             return Err(Errcode::fc_break.into());
         }
         res.put();
+        raise.mark(t, opts, k)?;
         update_opts(t, Some(&mut *s), opts, iter, 0, k, scan)
     })
 }
@@ -433,6 +442,50 @@ fn scan_stripes(ctxt: &MovingCtxt<'_>) -> Result<(), BchError> {
         }
         Ok(())
     })
+}
+
+/// A scan's marking of stripes to raise: the stripes it found mixed - not all
+/// their extents wanting more - so each is walked once a scan, and the
+/// reconcile thread's write buffer flushes.
+struct StripesRaise<'a> {
+    mixed:        Cuckoo<u64, SipHash13Key, 2, Private>,
+    last_flushed: &'a mut WbMaybeFlush,
+}
+
+impl<'a> StripesRaise<'a> {
+    fn new(last_flushed: &'a mut WbMaybeFlush) -> Self {
+        StripesRaise { mixed: Default::default(), last_flushed }
+    }
+
+    /// @k's stripes with less redundancy than @opts want: one whose extents
+    /// all want more is marked to be raised - Stripe's needs_raise - which
+    /// makes up the extents' shortfall. In @k's attempt, as a spent one would
+    /// skip @k's own update.
+    fn mark(&mut self, t: &TransAttempt<'_, '_>, opts: &InodeOpts, k: BkeySC<'_>) -> Result<(), BchError> {
+        let fs = t.fs();
+        let Some(kp) = k.arm::<Ptrs>().filter(|_| opts.erasure_code != 0) else { return Ok(()) };
+        let want = u32::from(opts.data_replicas).saturating_sub(1);
+
+        for d in kp.ptrs_decoded(fs).filter(|d| d.p.has_ec && u32::from(d.p.ec.redundancy()) < want) {
+            let idx = d.p.ec.idx();
+            if self.mixed.contains(&idx) {
+                continue;
+            }
+            let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx), BtreeIterFlags::INTENT);
+            let (iter, st) = iter.peek_slot_shared(t)?;
+            let Some(st) = st.arm::<Stripe>().filter(|st| st.v().needs_raise() == 0) else { continue };
+
+            // needs_raise is 1.40's
+            if stripe_raise_to(t, st, self.last_flushed.borrow())?.is_some() &&
+               fs.request_incompat_feature(MetadataVersion::inline_data_csum).is_ok() {
+                t.bkey_make_mut(iter, st, UpdateTriggerFlags::empty(), |n| n.set_needs_raise(t, true))?;
+            } else {
+                // not remembered, for no memory: walked again
+                let _ = self.mixed.insert(idx);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// update_reconcile_opts(), for a scan: traced as the scan's.
