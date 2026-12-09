@@ -33,7 +33,7 @@ pub struct Keys<'a> {
 pub struct BsetTree<'a> {
     pub(super) meta: &'a NodeMeta,
     pub(super) set:  usize,
-    bset:            ThinRef<'a, Bset>,
+    bset:            &'a Bset,
     pub(super) aux:  AuxTree<'a>,
 }
 
@@ -124,8 +124,8 @@ fn key_u64s_at(buf: &[u64], at: usize) -> usize {
     key_at(buf, at).u64s()
 }
 
-/// The bset at @offset in @buf: a position, as key_at()'s - the node's set
-/// table's, each a bset node read validated.
+/// The bset at @offset in @buf, by its own u64s: what a set table entry's end
+/// is made from.
 #[inline(always)]
 pub(super) fn bset_at(buf: &[u64], offset: u16) -> ThinRef<'_, Bset> {
     let at = offset as usize;
@@ -242,7 +242,12 @@ impl<'a> Keys<'a> {
             AuxTreeType::BSET_RO_AUX_TREE => AuxTree::Ro(aux_slice(self.aux, t)),
             AuxTreeType::BSET_RW_AUX_TREE => AuxTree::Rw(aux_slice(self.aux, t)),
         };
-        BsetTree { meta: self.contents, set, bset: bset_at(self.buf, t.data_offset), aux }
+        /* its extent the set table's, as C's bset_tree's: its end isn't a load of its u64s */
+        let extent = &self.buf[t.data_offset as usize..t.end_offset as usize];
+        // XXX: bset positions, as key_at()'s
+        let bset = unsafe { &*Bset::from_raw(extent.as_ptr().cast(), size_of_val(extent)) };
+        ebug_assert!(bset.u64s() == t.u64s(), "set {set}'s bset has {} u64s, its set table entry {}", bset.u64s(), t.u64s());
+        BsetTree { meta: self.contents, set, bset, aux }
     }
 
     pub fn sets(&self) -> impl Iterator<Item = BsetTree<'a>> + use<'a> {
@@ -286,7 +291,7 @@ impl Deref for BsetTree<'_> {
 }
 
 impl<'a> BsetTree<'a> {
-    pub fn bset(&self) -> ThinRef<'a, Bset> {
+    pub fn bset(&self) -> &'a Bset {
         self.bset
     }
 
@@ -297,7 +302,7 @@ impl<'a> BsetTree<'a> {
         let at = (k - first) as usize * size_of::<u64>();
         // XXX: key positions, as key_at()'s
         // a walk's offsets are from its list's start, not from @at
-        unsafe { self.bset.get().start.iter_from(at) }.with_offsets()
+        unsafe { self.bset.start.iter_from(at) }.with_offsets()
             .map(move |(o, key)| (first + (o / size_of::<u64>()) as u16, ThinRef::from(key)))
     }
 
@@ -313,7 +318,7 @@ impl<'a> BsetTree<'a> {
     }
 
     pub fn unpack_pos(&self, k: u16) -> Bpos {
-        self.meta.unpack_pos_at(self.bset.get().as_bytes(), (k - self.data_offset) as usize * size_of::<u64>())
+        self.meta.unpack_pos_at(self.bset.as_bytes(), (k - self.data_offset) as usize * size_of::<u64>())
     }
 
     #[inline(always)]
