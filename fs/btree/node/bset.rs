@@ -234,6 +234,14 @@ impl BsetTreeEntry {
     pub fn u64s(&self) -> usize {
         (self.end_offset - self.first_offset()) as usize
     }
+
+    /// Its end, @u64s past its first key.
+    pub fn set_u64s(&mut self, u64s: usize) {
+        let end = self.first_offset() as usize + u64s;
+
+        invariant!(end <= u16::MAX as usize);
+        self.end_offset = u16::try_from(end).unwrap_or_else(|_| crate::invariant_failed("a bset past the last offset"));
+    }
 }
 
 #[stable_enum(closed)]
@@ -515,19 +523,30 @@ impl NodeMeta {
     }
 }
 
-impl BtreeNode {
+impl NodeContents {
     /// The bset at @offset, with its first set's seq, as a new set.
-    fn bset_init(&self, contents: &mut NodeContents, offset: u16, seq: Le64) {
-        let set = contents.push_set();
-        self.set_mut(contents, set).bset_init(offset, seq);
-    }
+    fn bset_init(&mut self, offset: u16, seq: Le64) {
+        let set = self.push_set();
 
+        let buf = self.bufs.data_mut();
+        let len = buf.len();
+        let i: &mut Head<Bset> = cast_plain_mut(plain_bytes_mut(&mut buf[offset as usize..]))
+            .unwrap_or_else(|| panic!("no room for a bset at offset {offset} of a {len} u64 node"));
+        plain_bytes_mut(i).fill(0);
+        i.seq = seq;
+        i.set_big_endian(cfg!(target_endian = "big") as _);
+
+        self.set_bset(set, offset);
+    }
+}
+
+impl BtreeNode {
     /// The node's first bset, in its header.
     pub fn bset_init_first(&self, contents: &mut NodeContents) {
         assert!(contents.sets().is_empty(), "first bset of a node with {} already", contents.sets().len());
 
         let offset = offset_of!(Head<BtreeNodeFirstEntry>, keys) / size_of::<u64>();
-        self.bset_init(contents, offset as u16, Le64::new(random_u64()));
+        contents.bset_init(offset as u16, Le64::new(random_u64()));
     }
 
     /// @bne the offset of a BtreeNodeEntry, its bset after its csum.
@@ -541,7 +560,7 @@ impl BtreeNode {
 
         let seq = self.keys(contents).set(0).bset().seq;
         let keys = offset_of!(Head<BtreeNodeEntry>, keys) / size_of::<u64>();
-        self.bset_init(contents, bne + keys as u16, seq);
+        contents.bset_init(bne + keys as u16, seq);
     }
 }
 
@@ -570,20 +589,6 @@ impl BsetTreeMut<'_> {
         if let Some(k) = past {
             self.set_u64s((k - t.first_offset()) as usize);
         }
-    }
-
-    /// Its bset, new and empty, at @offset with seq @seq.
-    fn bset_init(&mut self, offset: u16, seq: Le64) {
-        self.contents.sets_mut()[self.set].data_offset = offset;
-
-        let len = self.buf.len();
-        let i: &mut Head<Bset> = cast_plain_mut(plain_bytes_mut(&mut self.buf[offset as usize..]))
-            .unwrap_or_else(|| panic!("no room for a bset at offset {offset} of a {len} u64 node"));
-        plain_bytes_mut(i).fill(0);
-        i.seq = seq;
-        i.set_big_endian(cfg!(target_endian = "big") as _);
-
-        self.set_bset_end();
     }
 }
 

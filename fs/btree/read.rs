@@ -784,7 +784,7 @@ fn sort_bsets(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, runs: &mut So
 
     contents.nsets = 1;
     b.flags.set_nr_written_bsets(1, Relaxed);
-    b.set_mut(contents, 0).set_bset((offset_of!(Head<BtreeNodeFirstEntry>, keys) / 8) as u16);
+    contents.set_bset(0, (offset_of!(Head<BtreeNodeFirstEntry>, keys) / 8) as u16);
 
     let i = &mut contents.data_mut().keys;
     i.journal_seq = Le64::new(journal_seq);
@@ -835,7 +835,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
         at += k.bytes();
     }
 
-    b.set_mut(contents, 0).set_bset_end();
+    contents.set_bset_end(0);
     Ok(())
 }
 

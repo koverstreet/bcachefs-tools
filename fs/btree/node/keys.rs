@@ -397,13 +397,11 @@ impl BsetTreeMut<'_> {
     /// Its keys @keep says to, in order, moved down: Vec::retain(), its end
     /// following, its lookup table to be built again.
     pub fn retain(&mut self, mut keep: impl FnMut(ThinRef<'_, BkeyP>) -> bool) {
-        let first = self.entry().first_offset() as usize;
         let mut i = self.bset_room();
         i.retain(|k| keep(k.into()));
-        let end = first + i.u64s();
+        let u64s = i.u64s();
 
-        invariant!(end <= u16::MAX as usize);
-        self.contents.sets_mut()[self.set].end_offset = end as u16;
+        self.contents.sets_mut()[self.set].set_u64s(u64s);
         self.contents.set_no_aux_tree(self.set);
     }
 
@@ -425,25 +423,24 @@ impl BsetTreeMut<'_> {
         i
     }
 
-    /// Its bset is at @data_offset.
-    pub fn set_bset(&mut self, data_offset: u16) {
-        self.contents.sets_mut()[self.set].data_offset = data_offset;
-        self.set_bset_end();
-    }
-
-    /// Its end, from its bset's u64s.
-    pub fn set_bset_end(&mut self) {
-        let t = &self.contents.sets()[self.set];
-        let end = t.first_offset() as usize + bset_at(self.buf, t.data_offset).u64s();
-
-        invariant!(end <= u16::MAX as usize);
-        self.contents.sets_mut()[self.set].end_offset = u16::try_from(end)
-            .unwrap_or_else(|_| crate::invariant_failed("a bset past the last offset"));
-    }
-
     /// Its bset @u64s long, and its end with it.
     pub fn set_u64s(&mut self, u64s: usize) {
         self.bset_mut().set_u64s(u64s);
-        self.set_bset_end();
+        self.contents.sets_mut()[self.set].set_u64s(u64s);
+    }
+}
+
+impl NodeContents {
+    /// The bset of set @set is at @data_offset.
+    pub fn set_bset(&mut self, set: usize, data_offset: u16) {
+        self.sets_mut()[set].data_offset = data_offset;
+        self.set_bset_end(set);
+    }
+
+    /// The end of set @set, from its bset's u64s.
+    pub fn set_bset_end(&mut self, set: usize) {
+        let data_offset = self.sets()[set].data_offset;
+        let u64s = bset_at(self.bufs.data_mut(), data_offset).u64s();
+        self.sets_mut()[set].set_u64s(u64s);
     }
 }
