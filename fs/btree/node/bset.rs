@@ -604,7 +604,8 @@ impl BsetTreeMut<'_> {
 }
 
 impl LastBsetMut<'_> {
-    pub fn bset_insert(&mut self, where_: u16, insert: &BkeyI, clobber_u64s: u16) {
+    /// @insert at @where_, over @clobber_u64s: the u64s it takes packed.
+    pub fn bset_insert(&mut self, where_: u16, insert: &BkeyI, clobber_u64s: u16) -> u16 {
         let insert_p: &BkeyP = insert.into();
 
         self.as_ref().bset_verify_rw_aux_tree();
@@ -640,6 +641,7 @@ impl LastBsetMut<'_> {
         if src_u64s != clobber_u64s {
             self.bset_fix_lookup_table(where_, clobber_u64s, src_u64s);
         }
+        src_u64s
     }
 
     pub fn bset_delete(&mut self, where_: u16, clobber_u64s: u16) {
