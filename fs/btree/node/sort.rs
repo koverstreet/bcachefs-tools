@@ -591,9 +591,9 @@ impl WriteSortRuns {
     }
 }
 
-pub fn btree_node_set_needs_whiteout(b: &mut LockedNode<'_, BtreeNode, Write>) {
-    for set in 0..b.contents().sets().len() {
-        b.set_mut(set).keys_mut().for_each(|mut k| k.set_needs_whiteout(true));
+pub fn btree_node_set_needs_whiteout(b: &BtreeNode, contents: &mut NodeContents, sets: Range<usize>) {
+    for set in sets {
+        b.set_mut(contents, set).keys_mut().for_each(|mut k| k.set_needs_whiteout(true));
     }
 }
 

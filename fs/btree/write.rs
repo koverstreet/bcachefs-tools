@@ -663,13 +663,13 @@ pub fn post_write_cleanup(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> 
         drop_whiteouts(b.node(), b.contents_mut(), CompactMode::COMPACT_ALL)
     };
 
-    btree_node_set_needs_whiteout(b);
+    let (b, contents) = (b.node(), b.contents_mut());
+    btree_node_set_needs_whiteout(b, contents, 0..contents.nsets.into());
 
     /*
      * If later we don't unconditionally sort down to a single bset, we have
      * to ensure this is still true:
      */
-    let (b, contents) = (b.node(), b.contents_mut());
     assert!(contents.set[0].end_offset as usize <= b.written_end());
 
     maybe_new_bset(fs, b, contents);
