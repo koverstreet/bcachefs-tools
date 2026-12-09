@@ -564,10 +564,10 @@ impl<U> IoAligned<[U]> {
     }
 }
 
-impl<U: Zeroable, A: Alloc> Box<IoAligned<[U]>, A> {
-    /// @len Us, zeroed - each a valid U.
-    pub fn try_zeroed_io_slice_in(len: usize, alloc: A) -> Result<Self, AllocError> {
-        let mem = alloc.allocate_zeroed_tagged(IoAligned::<[U]>::layout(len)?, AllocTag::of::<[U]>())?;
+impl<U: Zeroable, A: AllocGfp> Box<IoAligned<[U]>, A> {
+    /// @len Us, zeroed - each a valid U - allocated with @gfp.
+    pub fn try_zeroed_io_slice_in(len: usize, alloc: A, gfp: Flags) -> Result<Self, AllocError> {
+        let mem = alloc.allocate_gfp_tagged(IoAligned::<[U]>::layout(len)?, gfp | flags::ZERO, AllocTag::of::<[U]>())?;
         let ptr = core::ptr::slice_from_raw_parts_mut(mem.cast::<U>().as_ptr(), len) as *mut IoAligned<[U]>;
         Ok(Box { ptr: NonNull::new(ptr).expect("an allocation, not null"), given: mem.len(), alloc })
     }

@@ -45,13 +45,22 @@ pub struct Bounce<'f> {
 
 impl<'f> Bounce<'f> {
     pub fn new(fs: &'f Fs, bytes: usize) -> Self {
+        Self::alloc(fs, bytes, Flags::empty()).expect("a bounce buffer outside NORECLAIM")
+    }
+
+    /// new(), but never the pool's reserve, and no waiting: for a bounce held
+    /// past what the reserve's there to guarantee - None if there's none.
+    pub fn try_new(fs: &'f Fs, bytes: usize) -> Option<Self> {
+        Self::alloc(fs, bytes, flags::NOWAIT | flags::NO_RESERVES)
+    }
+
+    fn alloc(fs: &'f Fs, bytes: usize, gfp: Flags) -> Option<Self> {
         assert!(bytes <= fs.opts.btree_node_size.get() as usize,
                 "a {bytes} byte bounce buffer, past the {} byte node size", fs.opts.btree_node_size.get());
 
         let _noio = MemallocFlags::noio();
-        let buf = Box::try_zeroed_io_slice_in(bytes / size_of::<u64>(), &fs.btree.bounce_pool)
-            .expect("a bounce buffer outside NORECLAIM");
-        Self { fs, buf }
+        let buf = Box::try_zeroed_io_slice_in(bytes / size_of::<u64>(), &fs.btree.bounce_pool, gfp).ok()?;
+        Some(Self { fs, buf })
     }
 
     pub fn u64s(&mut self) -> &mut [u64] {

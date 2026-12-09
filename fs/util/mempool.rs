@@ -22,8 +22,8 @@ use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::os::kernel::HZ;
-use crate::util::alloc::{charges_itself, current_gfp_context, flags, kv_layout, Alloc, AllocError, AllocGfp,
-    AllocTag, Allocator, Flags, Global, Vec};
+use crate::util::alloc::{charges_itself, charges_itself_gfp, current_gfp_context, flags, kv_layout, Alloc,
+    AllocError, AllocGfp, AllocTag, Allocator, Flags, Global, Vec};
 use crate::util::futex::EventCount;
 use crate::util::late::{LateInit, LateStop};
 use crate::util::sleep::Sleep;
@@ -162,8 +162,10 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
     }
 
     /// alloc_raw(), allocating with @gfp - as the task's memalloc scope
-    /// says.
+    /// says. With flags::NO_RESERVES, not the pool's either: the allocator's
+    /// or nothing.
     pub fn alloc_raw_gfp(&self, gfp: Flags) -> Result<NonNull<u8>, AllocError> {
+        let use_reserve = !gfp.contains(flags::NO_RESERVES);
         let gfp = element_gfp(gfp);
         let layout = self.layout();
         let mut gfp_temp = first_try(gfp);
@@ -174,7 +176,7 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
             }
 
             let seen = self.freed.snapshot();
-            {
+            if use_reserve {
                 let mut reserve = self.reserve.lock();
                 if let Some(e) = reserve.pop() {
                     let nr = reserve.len();
@@ -196,7 +198,7 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
                 continue;
             }
 
-            if gfp.intersects(flags::NOWAIT | flags::ATOMIC) {
+            if !use_reserve || gfp.intersects(flags::NOWAIT | flags::ATOMIC) {
                 return Err(AllocError);
             }
 
@@ -306,6 +308,20 @@ unsafe impl<T: ?Sized, A: AllocGfp> Allocator for Mempool<T, A> {
             unsafe { self.backing().deallocate(p, layout) }
         }
     }
+}
+
+/// With @gfp - flags::NO_RESERVES for the allocator's memory or nothing.
+unsafe impl<T: ?Sized, A: AllocGfp> AllocGfp for Mempool<T, A> {
+    fn allocate_gfp(&self, layout: Layout, gfp: Flags) -> Result<NonNull<[u8]>, AllocError> {
+        self.alloc_or_element(layout, gfp.contains(flags::ZERO), gfp)
+    }
+
+    /* a pool hands out elements, it doesn't grow them */
+    unsafe fn grow_gfp(&self, _: NonNull<u8>, _: Layout, _: Layout, _: Flags) -> Result<NonNull<[u8]>, AllocError> {
+        Err(AllocError)
+    }
+
+    charges_itself_gfp!();
 }
 
 /// Charging its elements' tag, whatever it's asked to charge: what it gives
