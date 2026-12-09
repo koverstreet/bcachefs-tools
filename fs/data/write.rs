@@ -912,10 +912,6 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
                        mut flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
     let fs: &Fs = &res.c;
     let subvol = op.subvol;
-    let inum = SubvolInum {
-        subvol: subvol.into(),
-        inum:   keys.front().expect("an index update with no keys").k().p.inode,
-    };
 
     assert!(subvol != 0, "a write with no subvolume");
 
@@ -942,7 +938,7 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
             let mut iter = BtreeIter::new(t, crate::format::Btree::extents, sk.k().start_pos(),
                                           BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
 
-            t.extent_update(inum, &mut iter, &mut sk, res, op.new_i_size, Some(&mut *i_sectors_delta),
+            t.extent_update(&mut iter, &mut sk, res, op.new_i_size, Some(&mut *i_sectors_delta),
                             check_enospc, op.opts.change_cookie, flush)?;
             Ok(iter.pos())
         })?;

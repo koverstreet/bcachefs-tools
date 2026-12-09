@@ -938,7 +938,7 @@ pub fn remap_range(
                                  .min(dst_end.offset - dst_iter.pos().offset) as u32);
 
             let res = DiskReservation::new(fs);
-            t.extent_update(dst_inum, &mut dst_iter, &mut dst_p, &res, new_i_size,
+            t.extent_update(&mut dst_iter, &mut dst_p, &res, new_i_size,
                             Some(&mut *i_sectors_delta), true, 0, None)
         });
     }

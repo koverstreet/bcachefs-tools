@@ -90,7 +90,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
             let mut r = t.bkey_alloc_init::<Reservation>(1, iter.pos())?;
             r.k_mut().resize(sectors as u32);
             r.v_mut().nr_replicas = nr_replicas as u8;
-            return t.extent_update(inum, iter, &mut r, &res, 0, Some(&mut *i_sectors_delta), true, 0, None);
+            return t.extent_update(iter, &mut r, &res, 0, Some(&mut *i_sectors_delta), true, 0, None);
         }
 
         let mut e = t.bkey_alloc(BKEY_EXTENT_U64s_MAX as u32)?;
@@ -108,7 +108,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
         };
         let got = wp.unwritten_extent(&mut DstRoomIn::<BkeyI, _>::init_storage(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
         sectors_allocated = got.into();
-        t.extent_update(inum, iter, &mut e, &res, 0, Some(&mut *i_sectors_delta), true, 0, None)
+        t.extent_update(iter, &mut e, &res, 0, Some(&mut *i_sectors_delta), true, 0, None)
     })();
 
     match &ret {
@@ -190,7 +190,7 @@ pub fn fpunch_one<'t>(
     let mut delete = t.bkey_alloc_init::<Deleted>(0, start)?;
     delete.k_mut().resize(sectors);
 
-    t.extent_update(inum, iter, &mut delete, &res, 0, i_sectors_delta, false, 0, None)?;
+    t.extent_update(iter, &mut delete, &res, 0, i_sectors_delta, false, 0, None)?;
     Ok(false)
 }
 

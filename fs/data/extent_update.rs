@@ -28,7 +28,6 @@ use crate::posix::{inode_format::{InodeFlags, InodeV3}, inode, inode_opts};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::ReflinkP;
 use crate::opts::InodeOpts;
-use crate::snapshots::subvolume::SubvolInum;
 use crate::journal::flush_wait::Flush;
 use crate::data::extents::{Allocation, Extents};
 use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, Ptrs};
@@ -370,7 +369,7 @@ impl<'t> TransAttempt<'_, 't> {
     /// what it overwrites doesn't give back. @flush, if given, waits on the
     /// commit's journal flush - unless @k was cut, the commit not the last.
     #[allow(clippy::too_many_arguments)]
-    pub fn extent_update<V: ?Sized + ValidatedVal>(&self, _inum: SubvolInum, iter: &mut BtreeIter<'t>,
+    pub fn extent_update<V: ?Sized + ValidatedVal>(&self, iter: &mut BtreeIter<'t>,
                                     k: &mut TransBkey<'_, 't, V>, disk_res: &DiskReserved,
                                     new_i_size: u64, i_sectors_delta_total: Option<&mut i64>,
                                     check_enospc: bool, change_cookie: u32,
