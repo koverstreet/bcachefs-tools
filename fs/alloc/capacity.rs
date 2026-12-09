@@ -220,7 +220,7 @@ fn dev_allocator_set_rw(fs: &Fs, ca: &Dev, rw: bool) {
             DataType::cached => allowed(DataType::user) && ca.mi.get().durability == 0,
             _                                 => allowed(t) && ca.mi.get().durability != 0,
         };
-        devs.assign(ca.dev_idx.into(), data_type_rw);
+        devs.set_aliased(ca.dev_idx.into(), data_type_rw);
     }
 
     let n = fs.allocator.rw_devs_change_count.get();

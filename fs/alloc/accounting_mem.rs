@@ -336,7 +336,7 @@ fn read_key(fs: &Fs, entries: &mut Vec<Entry>, k: BkeySC<'_>) -> Result<(), BchE
         };
 
         let mut buf = Printbuf::new();
-        if !can_read_with_devs(r, &fs.devs_online.load(), flags, Some(&mut buf)) {
+        if !can_read_with_devs(r, &fs.devs_online.iter_ones().collect(), flags, Some(&mut buf)) {
             fs.missing_devs_to_text(&mut buf);
             fs.log().err(&buf);
             return Err(fs.err(Errcode::insufficient_devices_to_start));

@@ -33,7 +33,7 @@ use crate::data::compress::compress_init;
 use crate::data::ec::head::ec_exit;
 use crate::data::reconcile::work::reconcile_exit;
 use crate::debug::{sysfs::{FsDir, FS_GROUPS}, trace::events};
-use crate::init::dev::{dev_exit, dev_in_fs, AtomicDevsMask, FsSb, SbHandle};
+use crate::init::dev::{dev_exit, dev_in_fs, AtomicDevsMask, DevsMask, FsSb, SbHandle};
 use crate::init::error::{free_fsck_errs, FsErrors};
 use crate::init::registry::register;
 use crate::posix::inode::shard_cpu_init;
@@ -1442,7 +1442,7 @@ impl Fs {
             // mount.bcachefs asks whoever is at the machine - so it's the
             // error code, not prose. degraded=yes starts while every replica
             // set has a readable copy; past that, only degraded=very.
-            let online = self.devs_online.load();
+            let online: DevsMask = self.devs_online.iter_ones().collect();
             return self.throw(if self.can_read_fs_with_devs(&online, ForceIf::DEGRADED, Some(err)) {
                 Errcode::insufficient_devices_data_intact
             } else {
@@ -1450,8 +1450,8 @@ impl Fs {
             });
         };
 
-        let online = self.devs_online.load();
-        let rw = self.allocator.rw_devs[DataType::free].load();
+        let online: DevsMask = self.devs_online.iter_ones().collect();
+        let rw: DevsMask = self.allocator.rw_devs[DataType::free].iter_ones().collect();
         if !self.can_read_fs_with_devs(&online, flags, Some(&mut *err)) ||
            (self.opts().read_only.get() == 0 &&
             !can_write_with_devs(self, &rw, WriteCheck::BCH_WRITE_CHECK_start, flags, err)) {

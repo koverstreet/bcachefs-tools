@@ -381,7 +381,7 @@ impl Fs {
         -> Result<(), BchError>
     {
         self.unpark_mark(devs);
-        if park()? && devs.iter_ones().any(|d| self.devs_online.test(d)) {
+        if park()? && devs.iter_ones().any(|d| self.devs_online[d]) {
             self.request_scan(ReconcileScan::Pending, true)?;
         }
         Ok(())

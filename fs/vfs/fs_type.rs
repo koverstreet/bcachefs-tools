@@ -101,7 +101,7 @@ impl DevPath {
 /// @opts' defined options, as the mount's.
 fn set_mount_opts(fs: &Fs, opts: &Opts) {
     for id in (0..crate::opts::NR).filter(|&id| opts.defined(OptId(id as u32))) {
-        fs.mount_opts.set(id);
+        fs.mount_opts.set_aliased(id, true);
     }
 }
 

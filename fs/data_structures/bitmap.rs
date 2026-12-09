@@ -2,20 +2,15 @@
 
 //! Bitmaps: C's `unsigned long d[BITS_TO_LONGS(n)]`, and the bitops on it.
 //!
-//! C uses one array two ways, so here it's two types. Bitmap is the plain
-//! kind - __set_bit() and friends, on a mask nothing else can see: one on the
-//! stack, an allocation request's. AtomicBitmap is the shared kind - set_bit()
+//! They're bitvec's. C uses one array two ways: plain - __set_bit() and
+//! friends, on a mask nothing else can see, a BitArray - and shared - set_bit()
 //! and friends, with readers going at it meanwhile: c->devs_online, the
-//! allocator's rw_devs[], write completions marking devs_need_flush. Between
-//! them is the snapshot C takes by copying the struct - `new_rw_devs =
-//! c->allocator.rw_devs[0]`, then __clear_bit() on the copy - which here is
-//! AtomicBitArray::load(), into a BitArray to change.
+//! allocator's rw_devs[], write completions marking devs_need_flush; an
+//! AtomicBitArray. Between them is the snapshot C takes by copying the struct -
+//! `new_rw_devs = c->allocator.rw_devs[0]`, then __clear_bit() on the copy -
+//! which here is its iter_ones() collected into a BitArray to change.
 //!
-//! Both are unsized, over their words, as the kernel's Rust bitmap is; a
-//! fixed-size one is a BitArray or AtomicBitArray, which derefs to it. Sized
-//! in words, not bits: a [usize; bits_to_longs(BITS)] with BITS a generic
-//! parameter needs generic_const_exprs, which is unstable - so a field says
-//! its size where it's declared, BitArray<{ bits_to_longs(N) }>.
+//! Bitmap is the plain kind unsized, over a path table's words.
 //!
 //! Nothing here sets a bit past the ones a bitmap is for, so count_ones() and
 //! iter_ones() needn't know where those end; the one thing that looks for a clear
@@ -37,7 +32,7 @@ use pin_init::Zeroable;
 
 const BITS: usize = usize::BITS as usize;
 
-/// An AtomicBitmap's word, named as C sees it - unsigned long - for a struct
+/// An atomic bitmap's word, named as C sees it - unsigned long - for a struct
 /// C shares to declare its words with.
 pub type AtomicULong = AtomicUsize;
 
@@ -207,120 +202,17 @@ impl Eq for Bitmap {}
 
 // ── Atomic ───────────────────────────────────────────────────────────────
 
-/// A bitmap that's set and cleared under readers: set_bit(), clear_bit().
-/// Each bit is atomic - a reader walking it sees each word as it was when
-/// it got there, not the whole as of one moment.
-#[repr(transparent)]
-pub struct AtomicBitmap([AtomicUsize]);
-
-impl AtomicBitmap {
-    pub fn from_words(w: &[AtomicUsize]) -> &AtomicBitmap {
-        // SAFETY: repr(transparent) over [AtomicUsize]
-        unsafe { &*(w as *const [AtomicUsize] as *const AtomicBitmap) }
-    }
-
-    /// test_bit(): false past the end.
-    pub fn test(&self, bit: usize) -> bool {
-        let (i, m) = pos(bit);
-        self.0.get(i).is_some_and(|w| w.load(Ordering::Relaxed) & m != 0)
-    }
-
-    /// set_bit().
-    pub fn set(&self, bit: usize) {
-        let (i, m) = pos(bit);
-        self.0[i].fetch_or(m, Ordering::Relaxed);
-    }
-
-    /// clear_bit().
-    pub fn clear(&self, bit: usize) {
-        let (i, m) = pos(bit);
-        self.0[i].fetch_and(!m, Ordering::Relaxed);
-    }
-
-    /// Set if @v, else clear: mod_bit().
-    pub fn assign(&self, bit: usize, v: bool) {
-        if v { self.set(bit) } else { self.clear(bit) }
-    }
-
-    /// test_and_set_bit(): whether it was set.
-    pub fn test_and_set(&self, bit: usize) -> bool {
-        let (i, m) = pos(bit);
-        self.0[i].fetch_or(m, Ordering::SeqCst) & m != 0
-    }
-
-    /// test_and_clear_bit(): whether it was set.
-    pub fn test_and_clear(&self, bit: usize) -> bool {
-        let (i, m) = pos(bit);
-        self.0[i].fetch_and(!m, Ordering::SeqCst) & m != 0
-    }
-
-    /// Its bits moved to @out, a word at a time: a bit set after its word's
-    /// taken stays, for the next take. A word read clear isn't written.
-    pub fn take<const W: usize>(&self, out: &mut BitArray<[usize; W]>) {
-        for (w, o) in self.0.iter().zip(out.as_raw_mut_slice()) {
-            if w.load(Ordering::Relaxed) != 0 {
-                *o |= w.swap(0, Ordering::SeqCst);
-            }
-        }
-    }
-
-    /// bitmap_weight().
-    pub fn count_ones(&self) -> usize {
-        self.0.iter().map(|w| w.load(Ordering::Relaxed).count_ones() as usize).sum()
-    }
-
-    /// The set bits, in order, each word read as it's reached:
-    /// for_each_set_bit().
-    pub fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().enumerate().flat_map(|(i, w)| word_bits(i, w.load(Ordering::Relaxed)))
-    }
-
-    /// The first set bit from @start, below @end, each word read as it's
-    /// reached: find_next_bit().
-    pub fn next(&self, start: usize, end: usize) -> Option<usize> {
-        next_set(start, end, |i| self.0.get(i).map(|w| w.load(Ordering::Relaxed)))
-    }
-
-    /// The first bit from @start, below @end, set here and clear in @not; @not's
-    /// bits past its words count as clear.
-    pub fn next_andnot(&self, not: &AtomicBitmap, start: usize, end: usize) -> Option<usize> {
-        next_set(start, end, |i| {
-            let not_w = not.0.get(i).map_or(0, |w| w.load(Ordering::Relaxed));
-            Some(self.0.get(i)?.load(Ordering::Relaxed) & !not_w)
-        })
-    }
-}
-
-/// A fixed-size AtomicBitmap, of @W words: C's `unsigned long d[W]`, set_bit()
-/// on.
-#[repr(transparent)]
-#[derive(zerocopy_derive::FromBytes, MaybeZeroable)]
-pub struct AtomicBitArray<const W: usize>([AtomicUsize; W]);
-
-impl<const W: usize> AtomicBitArray<W> {
-    /// A copy to work on - C's struct copy of a shared mask.
-    pub fn load(&self) -> BitArray<[usize; W]> {
-        BitArray::new(core::array::from_fn(|i| self.0[i].load(Ordering::Relaxed)))
-    }
-}
+/// A fixed-size bitmap set and cleared under readers, of @W words: C's
+/// `unsigned long d[W]`, set_bit() on. Its operations are C's bitops,
+/// ordered as theirs: [i] is test_bit(), a relaxed load; set_aliased() is
+/// set_bit() and clear_bit(), relaxed; replace_aliased(.., SeqCst) is
+/// test_and_set_bit() and test_and_clear_bit(). A reader walking it sees each
+/// word as it was when it got there, not the whole as of one moment.
+pub type AtomicBitArray<const W: usize> = BitArray<[AtomicUsize; W]>;
 
 unsafe impl<const W: usize> Publish for AtomicBitArray<W> {
     type Peek = Self;
     type Mut = Self;
-}
-
-impl<const W: usize> Default for AtomicBitArray<W> {
-    fn default() -> Self {
-        Self([const { AtomicUsize::new(0) }; W])
-    }
-}
-
-impl<const W: usize> Deref for AtomicBitArray<W> {
-    type Target = AtomicBitmap;
-
-    fn deref(&self) -> &AtomicBitmap {
-        AtomicBitmap::from_words(&self.0)
-    }
 }
 
 // ── Flags ────────────────────────────────────────────────────────────────
@@ -328,7 +220,7 @@ impl<const W: usize> Deref for AtomicBitArray<W> {
 /// A #[closed] enum as bit numbers - set_bit()'s, as BCH_FS_FLAGS are - and
 /// the words a set of it takes: #[stable_enum]'s, from the enum's values.
 pub trait BitEnum: Copy {
-    type Words: Deref<Target = AtomicBitmap> + Zeroable;
+    type Words: Deref<Target = BitSlice<AtomicUsize>> + Zeroable;
 
     fn bit(self) -> usize;
     /// None for a bit that's no variant's
@@ -344,17 +236,17 @@ pub struct AtomicBitflags<T: BitEnum>(T::Words, core::marker::PhantomData<T>);
 impl<T: BitEnum> AtomicBitflags<T> {
     /// test_bit()
     pub fn get(&self, f: T) -> bool {
-        self.0.test(f.bit())
+        self.0[f.bit()]
     }
 
     /// set_bit(), clear_bit()
     pub fn set(&self, f: T, v: bool) {
-        self.0.assign(f.bit(), v)
+        self.0.set_aliased(f.bit(), v)
     }
 
     /// Set to @v, and what it was: test_and_set_bit(), test_and_clear_bit().
     pub fn swap(&self, f: T, v: bool) -> bool {
-        if v { self.0.test_and_set(f.bit()) } else { self.0.test_and_clear(f.bit()) }
+        self.0.replace_aliased(f.bit(), v, Ordering::SeqCst)
     }
 }
 
@@ -435,33 +327,5 @@ impl LeBitmap {
                 })
             })
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bitmap(words: &[usize]) -> std::vec::Vec<AtomicUsize> {
-        words.iter().map(|&w| AtomicUsize::new(w)).collect()
-    }
-
-    #[test]
-    fn next_andnot_is_find_next_andnot_bit() {
-        let set = bitmap(&[1 << 3 | 1 << 63, 1 << 0 | 1 << 5]);
-        let not = bitmap(&[1 << 63]);
-        let (set, not) = (AtomicBitmap::from_words(&set), AtomicBitmap::from_words(&not));
-        let none = AtomicBitmap::from_words(&[]);
-
-        assert_eq!(set.next_andnot(none, 0, 128), Some(3));
-        assert_eq!(set.next_andnot(none, 4, 128), Some(63));
-        // masked out, and past the end of @not's words: clear there
-        assert_eq!(set.next_andnot(not, 4, 128), Some(64));
-        assert_eq!(set.next_andnot(not, 65, 128), Some(69));
-        // @end bounds it, mid-word too
-        assert_eq!(set.next_andnot(not, 65, 69), None);
-        assert_eq!(set.next_andnot(none, 70, 128), None);
-        // past the bitmap's words
-        assert_eq!(set.next_andnot(none, 70, 1000), None);
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::ops::ControlFlow;
+use core::sync::atomic::Ordering;
 use kernel::page::PAGE_SHIFT;
 
 use pin_init::stack_pin_init;
@@ -59,8 +60,10 @@ impl InodeInfo {
          * that shows up after the exchange, and is picked up by the next flush
          * either way.
          */
-        let mut devs = DevsMask::default();
-        self.ei_devs_need_flush.take(&mut devs);
+        let need = &self.ei_devs_need_flush;
+        let devs: DevsMask = need.iter_ones()
+            .filter(|&i| need.replace_aliased(i, false, Ordering::SeqCst))
+            .collect();
 
         stack_pin_init!(let g = Gather::<(), waiter::Sync>::new());
         for dev in devs.iter_ones() {

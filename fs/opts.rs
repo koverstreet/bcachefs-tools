@@ -962,7 +962,8 @@ impl OptsMask {
 
     /// A copy of @mask, a word at a time.
     pub fn load(mask: &AtomicOptsMask) -> Self {
-        Self { d: mask.load().into_inner() }
+        let bits: bitvec::array::BitArray<[usize; bits_to_longs(OPTS_MAX as usize)]> = mask.iter_ones().collect();
+        Self { d: bits.into_inner() }
     }
 }
 

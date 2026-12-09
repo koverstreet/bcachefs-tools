@@ -148,7 +148,7 @@ impl Fs {
         let have_replicas = req.nr_effective != 0 || req.devs_have.is_some_and(|d| !d.is_empty());
 
         have_replicas &&
-            (!self.allocator.rw_devs[req.data_type].test(ca.dev_idx.into()) ||
+            (!self.allocator.rw_devs[req.data_type][usize::from(ca.dev_idx)] ||
              !req.bits.space_coming() ||
              (req.watermark == Watermark::copygc && req.data_type != DataType::btree) ||
              self.dev_sizes_mismatched(req))

@@ -40,6 +40,7 @@ use crate::util::time_stats::{TimeStats, TimeStatsArray, TimeStatsRef};
 use crate::util::{Join, Printbuf};
 use cstruct_macros::{stable_enum, Init, MaybeZeroable};
 use pin_init::{pin_data, PinInit};
+use crate::init::dev::DevsMask;
 
 /// A btree node's, or a key cache entry's - @cached: its lock, with
 /// @lock_flags - its percpu read counts allocated with @gfp.
@@ -1357,7 +1358,7 @@ impl BtreeTrans<'_> {
  * so that's the latency we key off.
  */
 fn srcu_hold_warn_thresh(fs: &Fs) -> usize {
-    let online = fs.devs_online.load();
+    let online: DevsMask = fs.devs_online.iter_ones().collect();
     (fs.dev_latency_max(&online, READ as i32) * 2).max(HZ * 10)
 }
 

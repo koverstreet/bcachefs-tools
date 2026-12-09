@@ -216,6 +216,7 @@ version = "1.39.7"
 dependencies = [
  "anyhow",
  "bcachefs-kernel",
+ "bitvec",
  "chrono",
  "clap",
  "clap_complete",

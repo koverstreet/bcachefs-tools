@@ -23,7 +23,8 @@ use crate::data::extents_format::{Extent, ExtentPtr, Reservation};
 use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, DecodedPtr, Ptrs};
 use crate::data::reconcile::needs_reconcile::extent_trigger_set_needs_reconcile;
 use crate::data::reconcile::trigger::trigger_extent_reconcile;
-use crate::data_structures::bitmap::AtomicBitmap;
+use crate::data_structures::bitmap::AtomicULong;
+use bitvec::slice::BitSlice;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, BkeyType, Bpos, Btree, CompressionType, DataType,
     REPLICAS_MAX, Sb, SbCompat, SbCompats};
@@ -220,7 +221,7 @@ impl Dev {
     /// Whether the allocator mustn't use bucket @b - migrate marks the space
     /// it can't.
     pub fn bucket_nouse(&self, b: u64) -> bool {
-        self.buckets_nouse.with(|w| AtomicBitmap::from_words(w).test(b as usize))
+        self.buckets_nouse.with(|w| BitSlice::<AtomicULong>::from_slice(w).test(b as usize))
     }
 
     /// Whether bucket @b holds a superblock - bucket 0 does, from sector 0 to

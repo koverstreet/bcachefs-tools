@@ -268,7 +268,7 @@ impl Fs {
     /// The devices that take @data_type writes now, in @target - all of them
     /// if @target names no devices.
     pub fn target_rw_devs(&self, data_type: DataType, target: Target) -> DevsMask {
-        let mut devs = self.allocator.rw_devs[data_type].load();
+        let mut devs: DevsMask = self.allocator.rw_devs[data_type].iter_ones().collect();
         let rcu = read_lock();
         if let Some(t) = self.target_to_mask(target, &rcu) {
             devs &= t;
@@ -301,7 +301,7 @@ impl Fs {
         {
             let now = crate::os::kernel::local_clock();
             let rcu = read_lock();
-            let rw = self.allocator.rw_devs[DataType::user].load();
+            let rw: DevsMask = self.allocator.rw_devs[DataType::user].iter_ones().collect();
             let devs = self.target_to_mask(Target::decode(target.into()), &rcu).unwrap_or(&rw);
 
             let (nr, total) = self.devs_rcu_in(devs.iter_ones(), &rcu)

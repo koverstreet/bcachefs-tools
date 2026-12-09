@@ -43,7 +43,8 @@ use crate::data::extents_format::{BtreePtrV2, Extent};
 use crate::data::ptrs::{crc_is_compressed, extents_match, BkeyVPtrs, Ptrs};
 use crate::data::reflink::make_extent_indirect;
 use crate::data::reflink_format::ReflinkP;
-use crate::data_structures::bitmap::{AtomicBitmap, AtomicULong};
+use crate::data_structures::bitmap::AtomicULong;
+use bitvec::slice::BitSlice;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Backpointer, BkeyType, Bpos, Btree, DataType, ErrorKeyReason, MetadataVersion};
 use crate::fs::{Dev, Fs};
@@ -773,12 +774,14 @@ fn backpointer_node_has_missing(fs: &Fs, k: BkeySC<'_>) -> bool {
                 if let Some(ca) = fs.dev_rcu(p.inode as u32, &rcu) {
                     let bucket = BackpointerPos::from_bpos(fs, p).bucket(ca);
                     let nbuckets = ca.mi.get().nbuckets;
-                    let mismatch = ca.bucket_backpointer_mismatch.words(&rcu);
-                    let empty = ca.bucket_backpointer_empty.words(&rcu);
+                    let mismatch = ca.bucket_backpointer_mismatch.bits(&rcu);
+                    let empty = ca.bucket_backpointer_empty.bits(&rcu);
 
-                    let next = AtomicBitmap::from_words(mismatch)
-                        .next_andnot(AtomicBitmap::from_words(empty),
-                                     bucket.offset.min(nbuckets) as usize, nbuckets as usize);
+                    // either is empty if it isn't allocated
+                    let end = (nbuckets as usize).min(mismatch.len());
+                    let start = (bucket.offset.min(nbuckets) as usize).min(end);
+                    let next = mismatch[start..end].iter_ones().map(|i| start + i)
+                        .find(|&i| !empty.test(i));
 
                     if let Some(next) = next {
                         let next = pos(bucket.inode, next as u64);
@@ -1014,12 +1017,12 @@ impl BucketBitmap {
     }
 
     /// Empty if it isn't allocated.
-    pub fn words<'a>(&'a self, rcu: &'a ReadGuard) -> &'a [AtomicULong] {
-        self.bits.buckets.read(rcu)
+    pub fn bits<'a>(&'a self, rcu: &'a ReadGuard) -> &'a BitSlice<AtomicULong> {
+        BitSlice::from_slice(self.bits.buckets.read(rcu))
     }
 
     pub fn test(&self, b: u64) -> bool {
-        self.bits.buckets.with(|w| AtomicBitmap::from_words(w).test(b as usize))
+        self.bits.buckets.with(|w| BitSlice::<AtomicULong>::from_slice(w).test(b as usize))
     }
 
     /// The first allocates the bitmap.
@@ -1032,7 +1035,8 @@ impl BucketBitmap {
                 .or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
         }
 
-        if !w.buckets.with(|words| AtomicBitmap::from_words(words).test_and_set(b as usize)) {
+        if !w.buckets.with(|words| BitSlice::<AtomicULong>::from_slice(words)
+                                       .replace_aliased(b as usize, true, Ordering::SeqCst)) {
             *w.nr.place() += 1;
         }
         Ok(())

@@ -640,7 +640,7 @@ impl Dev {
 
     pub fn io_ref_stop(&self, rw: usize) {
         if rw == READ {
-            self.fs().devs_online.clear(self.dev_idx.into());
+            self.fs().devs_online.set_aliased(self.dev_idx.into(), false);
         }
         self.io_ref_drain(rw);
     }
@@ -1032,7 +1032,7 @@ impl StateLockWrite<'_> {
 
         attach_bdev(self, ca, sb, err)?;
 
-        fs.devs_online.set(ca.dev_idx.into());
+        fs.devs_online.set_aliased(ca.dev_idx.into(), true);
 
         let _ = ca.sysfs_online();
 
@@ -1125,7 +1125,7 @@ impl StateLockWrite<'_> {
         let rw = MemberState::rw;
 
         if ca.mi.get().state == rw && new_state != rw {
-            let mut new_rw_devs = fs.allocator.rw_devs[DataType::free].load();
+            let mut new_rw_devs: DevsMask = fs.allocator.rw_devs[DataType::free].iter_ones().collect();
             new_rw_devs.set(ca.dev_idx.into(), false);
 
             return can_write_with_devs(fs, &new_rw_devs, WriteCheck::BCH_WRITE_CHECK_dev_leaving_rw,
@@ -1211,10 +1211,10 @@ impl StateLockWrite<'_> {
     pub fn dev_may_offline(&self, ca: &Dev, flags: ForceIf, err: &mut Printbuf) -> Result<(), BchError> {
         let fs = self.fs();
 
-        let mut new_devs = fs.devs_online.load();
+        let mut new_devs: DevsMask = fs.devs_online.iter_ones().collect();
         new_devs.set(ca.dev_idx.into(), false);
 
-        let mut new_rw_devs = fs.allocator.rw_devs[DataType::free].load();
+        let mut new_rw_devs: DevsMask = fs.allocator.rw_devs[DataType::free].iter_ones().collect();
         new_rw_devs.set(ca.dev_idx.into(), false);
 
         if !fs.can_read_fs_with_devs(&new_devs, flags, Some(err)) ||
@@ -1516,7 +1516,7 @@ impl Fs {
                     .set_dev_idx(dev_idx as u8);
                 let ca = ca.attach(&state, dev_idx);
 
-                self.devs_online.set(dev_idx as usize);
+                self.devs_online.set_aliased(dev_idx as usize, true);
 
                 if dev_mi.group() != 0 {
                     dev_group_set(self, &mut w, dev_idx, label.as_bytes())

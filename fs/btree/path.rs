@@ -19,7 +19,8 @@ use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::traverse::advance_to_pos;
 use crate::btree::trans::TransWaiter;
 use crate::btree::update::BtreeInsertEntry;
-use crate::data_structures::bitmap::{AtomicBitmap, Bitmap};
+use crate::data_structures::bitmap::Bitmap;
+use bitvec::slice::BitSlice;
 use crate::debug::{params::debug_check_iterators, trace::{events, TraceEvent}};
 use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
 use crate::format::{levels, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level, Val};
@@ -508,7 +509,7 @@ pub(crate) fn table_arrays(paths: *mut BtreePath, nr: usize)
 /// their allocated bitmap - which, then nr_paths, sit before them.
 #[derive(Clone, Copy)]
 pub(crate) struct PeekPaths<'a> {
-    allocated: &'a AtomicBitmap,
+    allocated: &'a BitSlice<AtomicUsize>,
     paths:     &'a [BtreePathPeek],
 }
 
@@ -520,7 +521,7 @@ impl<'a> PeekPaths<'a> {
             let nr = (*table_header(paths)).nr_paths;
             let words = table_arrays(paths, nr).0.cast::<AtomicUsize>();
             Self {
-                allocated: AtomicBitmap::from_words(core::slice::from_raw_parts(words, bits_to_longs(nr))),
+                allocated: BitSlice::from_slice(core::slice::from_raw_parts(words, bits_to_longs(nr))),
                 paths:     core::slice::from_raw_parts(paths.cast::<BtreePathPeek>(), nr),
             }
         }
@@ -528,7 +529,8 @@ impl<'a> PeekPaths<'a> {
 
     /// The first allocated path from @from on, and its index.
     pub(crate) fn next(self, from: usize) -> Option<(usize, &'a BtreePathPeek)> {
-        self.allocated.next(from, self.paths.len()).map(|i| (i, &self.paths[i]))
+        let i = from + self.allocated.get(from..self.paths.len())?.first_one()?;
+        Some((i, &self.paths[i]))
     }
 
     /// The node at @l, a level of one of these paths: freed only after a

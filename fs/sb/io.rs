@@ -135,7 +135,7 @@
  */
 
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use core::sync::atomic::{AtomicPtr, Ordering, Ordering::Relaxed};
 use crate::data_structures::sort::insertion_sort_by_key;
 use crate::alloc::disk_groups_format::SbFieldDiskGroups;
 use crate::alloc::replicas::SbReplicas;
@@ -737,7 +737,7 @@ impl Fs {
         const _: () = assert!(MetadataVersion::CURRENT.major() == 1);
         let minor = version.minor() as usize;
         let requested = &self.incompat_versions_requested;
-        if !requested.test(minor) && !requested.test_and_set(minor) {
+        if !requested[minor] && !requested.replace_aliased(minor, true, Ordering::SeqCst) {
             self.log().notice(message!(
                 "requested incompat feature {} currently not enabled, allowed up to {}\n  set version_upgrade=incompatible to enable",
                 version, self.sb.version_incompat_allowed.get()));

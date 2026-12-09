@@ -836,7 +836,7 @@ impl Journal {
                  * set - out of it now, before an entry opens counting it:
                  */
                 if nr_with_space >= want.min(nr_devs) {
-                    fs.allocator.rw_devs[DataType::journal].assign(dev_idx as usize, false);
+                    fs.allocator.rw_devs[DataType::journal].set_aliased(dev_idx as usize, false);
                     self.space_available(&mut g);
                     return;
                 }

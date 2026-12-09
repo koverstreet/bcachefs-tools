@@ -465,12 +465,12 @@ impl SbFieldOps for SbFieldMembersV2<Validated> {
             mi.failure_domain = failure_domain_id(sb.sb(), dev, &m);
 
             ca.set_mi(sb, mi);
-            fs.devs_rotational.assign(dev as usize, mi.rotational);
+            fs.devs_rotational.set_aliased(dev as usize, mi.rotational);
         }
 
         if let Some(mi2) = members_v2(sb.sb()) {
             for i in 0..fs.nr_devices() {
-                fs.devs_removed.assign(i as usize, mi2.get(i).unwrap_or_else(zeroed).deleted());
+                fs.devs_removed.set_aliased(i as usize, mi2.get(i).unwrap_or_else(zeroed).deleted());
             }
         }
         Ok(())
@@ -1562,7 +1562,7 @@ impl Dev {
 
     /// Whether the allocator writes to it.
     pub fn is_rw(&self) -> bool {
-        self.fs.allocator.rw_devs[DataType::free].test(self.dev_idx.into())
+        self.fs.allocator.rw_devs[DataType::free][usize::from(self.dev_idx)]
     }
 
     /// What a new copy written to it would be worth - nothing unless it's rw:

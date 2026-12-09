@@ -87,7 +87,7 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripes: &mut
     // first's released buckets would exclude their domains
     req.devs_chosen = DevsMask::default();
     // as the sector allocator, which we bypass, would
-    req.devs_may_alloc &= fs.allocator.rw_devs[DataType::user].load();
+    req.devs_may_alloc &= fs.allocator.rw_devs[DataType::user].as_bitslice();
 
     let (mut have_data, mut have_parity) = (0, 0);
     for i in (0..nr_blocks).filter(|&i| s.blocks[i].gotten()) {
