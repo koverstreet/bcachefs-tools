@@ -2,6 +2,7 @@
 
 /* Auxiliary search trees */
 
+use core::ops::RangeInclusive;
 use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
     BSET_RW_AUX_TREE_VAL, BsetTreeEntry};
@@ -408,7 +409,7 @@ impl BsetTreeMut<'_> {
     }
 
     #[inline(never)]
-    fn __build_ro_aux_tree(&mut self) {
+    fn __build_ro_aux_tree(&mut self, bounds: RangeInclusive<Bpos>) {
         let (set, capacity) = (self.set, self.__bset_tree_capacity() / size_of::<BkeyFloat>());
         let mut t = *self.entry();
         let f: &mut [BkeyFloat] = aux_slice_mut(self.aux, &t);
@@ -449,9 +450,8 @@ impl BsetTreeMut<'_> {
         self.contents.sets_mut()[set] = t;
 
         let eytz = t.eytzinger();
-        let header = self.as_keys().header();
-        let (min_pos, max_pos) = (self.contents.pack_pos_or_unpacked(header.min_key),
-                                  self.contents.pack_pos_or_unpacked(header.max_key));
+        let (min_pos, max_pos) = (self.contents.pack_pos_or_unpacked(*bounds.start()),
+                                  self.contents.pack_pos_or_unpacked(*bounds.end()));
         let (min_key, max_key) = (min_pos.key(), max_pos.key());
 
         /* Then we build the tree */
@@ -475,7 +475,9 @@ impl BsetTreeMut<'_> {
         self.contents.sets_mut()[set].aux_data_offset = start.next_multiple_of(SMP_CACHE_BYTES / size_of::<u64>()) as u16;
     }
 
-    pub fn bset_build_aux_tree(&mut self, writeable: bool) {
+    /// Its lookup table, rw if @writeable; a ro table's first and last nodes
+    /// are against the node's @bounds.
+    pub fn bset_build_aux_tree(&mut self, writeable: bool, bounds: RangeInclusive<Bpos>) {
         let t = self.entry();
         let has = if writeable { t.has_rw_aux_tree() } else { t.has_ro_aux_tree() };
         if has {
@@ -491,7 +493,7 @@ impl BsetTreeMut<'_> {
         if writeable {
             self.__build_rw_aux_tree();
         } else {
-            self.__build_ro_aux_tree();
+            self.__build_ro_aux_tree(bounds);
         }
     }
 }
