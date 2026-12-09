@@ -32,7 +32,7 @@ use crate::debug::trace::{events, TraceEvent};
 use crate::sb::errors::FsckFlags;
 use crate::{message, fs_inconsistent, fsck_err_flags, prt};
 use core::mem::size_of;
-use core::ops::RangeInclusive;
+use core::ops::{ControlFlow, RangeInclusive};
 use crate::format::{Bpos, Btree, BkeyType, Backpointer};
 
 /// None for a backpointer that resolves to none, gone or a btree node.
@@ -91,6 +91,24 @@ where
             }
             block_bp(t, bp_k, BtreeIterFlags::INTENT, last_flushed.borrow(), &mut f).map(|_| ())
         })
+}
+
+/// block_for_each_extent(), read only, in attempt @t: until @f breaks.
+pub(crate) fn block_for_each_extent_norestart<'t, F>(t: &TransAttempt<'_, 't>, s: BkeySC<'_, Stripe<Validated>>,
+                                                     block: u32, mut last_flushed: WbFlush<'_>, mut f: F)
+    -> Result<(), BchError>
+where
+    F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
+           -> Result<ControlFlow<()>, BchError>,
+{
+    let (btree, range) = block_bps(t.fs(), s, block);
+
+    BtreeIter::new(t, btree, *range.start(), BtreeIterFlags::empty())
+        .for_each_max_norestart(t, *range.end(), |_, bp_k| {
+            Ok(block_bp(t, bp_k, BtreeIterFlags::empty(), last_flushed.reborrow(), &mut f)?
+                .unwrap_or(ControlFlow::Continue(())))
+        })?;
+    Ok(())
 }
 
 /// What became of a backpointer to the old block.

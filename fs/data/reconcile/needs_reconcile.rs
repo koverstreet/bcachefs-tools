@@ -381,6 +381,16 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
     }
 }
 
+impl TransBkey<'_, '_, Stripe<Validated>> {
+    /// needs_raise made @raise - and needs_reconcile with it, which is what
+    /// puts the stripe in reconcile's index.
+    pub(crate) fn set_needs_raise(&mut self, t: &TransAttempt<'_, '_>, raise: bool) -> Result<(), BchError> {
+        self.v_mut().bits.set_needs_raise(raise.into());
+        let opts = get_io_opts(t, None, self.as_sc().into())?;
+        self.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change, 0)
+    }
+}
+
 /// A stripe's needs_reconcile bit made what it should be, @devs_need being
 /// what its devices need. Its devices needing it with no device scan pending
 /// to explain the bit unset is an fsck error: set_needs_reconcile_stripe().
