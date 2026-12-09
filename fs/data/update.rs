@@ -662,17 +662,16 @@ impl DataUpdate {
         let mut keeping = 0u32;
         let mut unfreed = 0u32;
         if let Some(kp) = k.arm::<Ptrs>() {
-            let mut bit = 1u32;
             // not a for: into_iter() would move the iterator, 160 bytes, to a
             // second slot of the frame its durability is looked up under
-            let mut ptrs = kp.ptrs_decoded(fs);
-            while let Some(d) = ptrs.next() {
+            let mut ptrs = kp.ptrs_decoded(fs).enumerate();
+            while let Some((i, d)) = ptrs.next() {
                 let p = &d.p;
-                if bit & u32::from(index.opts.ptrs_kill) != 0 {
+                if index.opts.ptrs_kill & 1 << i != 0 {
                     unfreed += u32::from(p.ptr.cached() == 0 &&
                         (index.opts.bits.reserve_killed() || !fs.dev_in_capacity(p.ptr.dev().into(), &read_lock())));
                 } else {
-                    keeping += if bit & u32::from(index.opts.ptrs_kill_ec) != 0 {
+                    keeping += if index.opts.ptrs_kill_ec & 1 << i != 0 {
                         fs.dev_durability(p.ptr.dev().into(), &read_lock())
                     } else {
                         extent_ptr_durability(t, p)?
@@ -698,7 +697,6 @@ impl DataUpdate {
                 }
 
                 unwritten |= p.ptr.unwritten() != 0;
-                bit <<= 1;
             }
         }
 
@@ -876,16 +874,15 @@ impl DataUpdate {
         let k = BkeySC::from(self.index.k.as_ref());
         if let Some(kp) = k.arm::<Ptrs>() {
             let mut nr = u32::from(self.op.bits.nr_replicas());
-            let mut bit = 1u32;
-            for d in kp.ptrs_decoded(fs) {
-                if bit & u32::from(self.index.opts.ptrs_io_error) != 0 && bit & u32::from(self.index.opts.ptrs_kill) == 0 {
+            for (i, d) in kp.ptrs_decoded(fs).enumerate() {
+                let bit = 1 << i;
+                if self.index.opts.ptrs_io_error & bit != 0 && self.index.opts.ptrs_kill & bit == 0 {
                     if let Ok(dur) = trans.lockrestart_do(|t| extent_ptr_durability(t, &d.p)) {
                         nr += dur;
                     }
-                    self.index.opts.ptrs_kill |= bit as u16;
+                    self.index.opts.ptrs_kill |= bit;
                     self.op.devs_have.retain(|x| *x != d.p.ptr.dev());
                 }
-                bit <<= 1;
             }
             self.op.bits.set_nr_replicas(nr as u8);
         }
