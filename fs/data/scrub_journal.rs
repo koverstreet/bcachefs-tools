@@ -95,7 +95,7 @@ pub struct Bad {
     repair: bool,
     /// Btree nodes with no good replica: no rewind fixes those - see Node
     nodes:  u32,
-    btrees: u64,
+    btrees: crate::Btrees,
     devs:   DevsMask,
     /// A node's task's error, setting up its replicas' reads: the range's, as
     /// an extent's move's is
@@ -186,7 +186,7 @@ async fn node_verdict<'f>(fs: &'f Fs, key: BtreeKeyBuf) -> Bad {
 
     let verdict = if !bad.not_any() && bad == checked {
         /* just the devices, for reporting: uncorrected sectors mean a rewind */
-        Bad { nodes: 1, btrees: 1 << key.btree.0, devs: mask_devs(fs, key.key(), bad), ..Default::default() }
+        Bad { nodes: 1, btrees: key.btree.into(), devs: mask_devs(fs, key.key(), bad), ..Default::default() }
     } else if !bad.not_any() {
         queue(fs, key.btree, key.level, key.key(), bad, None)
     } else {
@@ -433,7 +433,7 @@ pub fn scrub(fs: &Fs) -> Result<u64, BchError> {
         }
     }
 
-    if found.btrees != 0 {
+    if !found.btrees.is_empty() {
         let nr = found.nodes;
         fs.event_inc_trace(events::journal_scrub_lost_btree_nodes, |out| prt!(out, "{nr} btree nodes"));
 
@@ -441,8 +441,8 @@ pub fn scrub(fs: &Fs) -> Result<u64, BchError> {
         prt!(&mut msg, "journal scrub: {nr} btree nodes with no good replica, \
                         repairing topology before journal replay\n");
 
-        for btree in (0..64).filter(|b| found.btrees & (1 << b) != 0) {
-            btree_lost_data(fs, &mut msg, Btree(btree))?;
+        for btree in found.btrees {
+            btree_lost_data(fs, &mut msg, btree)?;
         }
     }
 

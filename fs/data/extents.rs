@@ -144,7 +144,7 @@ pub trait ExtentVal {}
 const _: () = {
     let (mut extents_btrees_key_types, mut id) = (BkeyTypes::empty(), 0);
     while id < Btree::NR {
-        if crate::BTREE_IS_EXTENTS_MASK & (1 << id) != 0 {
+        if crate::BTREE_IS_EXTENTS_MASK.has(Btree(id)) {
             extents_btrees_key_types = extents_btrees_key_types.union(Btree(id).key_types());
         }
         id += 1;

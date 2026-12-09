@@ -186,6 +186,7 @@ fn fill_iter_pool(opts: &Opts) -> impl PinInit<Mempool<[SortRun]>, Errno> {
 
 /* Btree ID properties: */
 #[stable_enum(open)]
+#[mask(BtreeNodeTypes: u64)]
 #[repr(u32)]
 pub enum BtreeNodeType {
     btree,

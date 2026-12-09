@@ -272,6 +272,7 @@ pub mod format;
 pub mod opts;
 
 pub use paste::paste;
+pub use crate::format::Btrees;
 use crate::format::{Btree, BtreeFlags, CompressionType, DataType, BkeyType, MetadataVersion,
     Btree_arms};
 
@@ -356,26 +357,26 @@ macro_rules! btree_ids_known {
 }
 Btree_arms!(btree_ids_known);
 
-/// The btrees with any of @flags, a bit each, by id.
-pub const fn btrees_with(flags: BtreeFlags) -> u64 {
-    let (mut mask, mut i) = (0, 0);
+/// The btrees with any of @flags.
+pub const fn btrees_with(flags: BtreeFlags) -> Btrees {
+    let (mut s, mut i) = (Btrees::empty(), 0);
     while i < Btree::NR {
         if Btree(i).flags().intersects(flags) {
-            mask |= 1 << i;
+            s = s.union(Btrees::of(Btree(i)));
         }
         i += 1;
     }
-    mask
+    s
 }
 
 /// Btrees whose keys are snapshotted; C's btree_has_snapshots_mask.
-pub const BTREE_HAS_SNAPSHOTS_MASK: u64 = btrees_with(BtreeFlags::snapshots);
+pub const BTREE_HAS_SNAPSHOTS_MASK: Btrees = btrees_with(BtreeFlags::snapshots);
 
 /// Btrees of extents; C's btree_is_extents_mask.
-pub const BTREE_IS_EXTENTS_MASK: u64 = btrees_with(BtreeFlags::extents);
+pub const BTREE_IS_EXTENTS_MASK: Btrees = btrees_with(BtreeFlags::extents);
 
 /// Btrees whose keys point to data; C's btree_has_data_ptrs_mask.
-pub const BTREE_HAS_DATA_PTRS_MASK: u64 = btrees_with(BtreeFlags::data);
+pub const BTREE_HAS_DATA_PTRS_MASK: Btrees = btrees_with(BtreeFlags::data);
 
 impl Btree {
     /// Whether its keys are extents, covering ranges: btree_id_is_extents().
@@ -398,11 +399,6 @@ impl Btree {
     pub const fn has_data_ptrs(self) -> bool {
         self.flags().contains(BtreeFlags::data)
     }
-}
-
-/// The btrees in @mask, a bit per btree id.
-pub fn btrees_in(mask: u64) -> impl Iterator<Item = Btree> {
-    BTREE_IDS_KNOWN.iter().copied().filter(move |b| mask & (1u64 << b.0) != 0)
 }
 
 // Position constructors/sentinels live with bkey; re-exported here for the

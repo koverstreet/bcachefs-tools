@@ -22,7 +22,7 @@ pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPassStable
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::data_structures::{enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, Sb, SbFeature, SbFieldExt};
+use crate::format::{Btree, Btrees, Sb, SbFeature, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
 use crate::init::passes::pass::RUN;
 use crate::init::passes::RecoveryRunner as Runner;
@@ -418,7 +418,7 @@ fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
 
 /// Whether btree @btree has been checked consistent and not changed since.
 pub fn btree_is_clean(fs: &Fs, btree: Btree) -> bool {
-    fs.sb.btrees_clean.get() & (1u64 << btree.0) != 0
+    fs.sb.btrees_clean.get().has(btree)
 }
 
 /// Record btree @btree as checked consistent.
@@ -444,10 +444,9 @@ fn set_btree_clean_to(fs: &Fs, btree: Btree, clean: bool) {
         return;
     }
 
-    let bit = 1u64 << btree.0;
-    let to = |v: u64| if clean { v | bit } else { v & !bit };
+    let to = |s: Btrees| if clean { s | btree } else { s - btree };
     let ext = &mut w.ext_mut().btrees_clean;
-    ext.set(to(ext.get()));
+    *ext = to(*ext);
     let cpu = &w.published().btrees_clean;
     cpu.set(to(cpu.get()));
     w.dirty();

@@ -838,7 +838,7 @@ impl FsSnapshots {
     }
 }
 
-const NR_SNAPSHOT_BTREES: usize = crate::BTREE_HAS_SNAPSHOTS_MASK.count_ones() as usize;
+const NR_SNAPSHOT_BTREES: usize = crate::BTREE_HAS_SNAPSHOTS_MASK.len();
 
 #[derive(Clone, Copy)]
 struct BtreeAccounting {
@@ -864,9 +864,9 @@ impl SnapshotAccounting {
         self.0.iter().all(BtreeAccounting::is_empty)
     }
 
-    /// A bit per btree with anything accounted.
-    pub fn btrees(&self) -> u64 {
-        self.0.iter().filter(|b| !b.is_empty()).fold(0, |m, b| m | 1u64 << b.btree.0)
+    /// The btrees with anything accounted.
+    pub fn btrees(&self) -> crate::Btrees {
+        self.0.iter().filter(|b| !b.is_empty()).map(|b| b.btree).collect()
     }
 }
 

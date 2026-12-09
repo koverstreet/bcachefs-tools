@@ -49,7 +49,7 @@ fn node_pinned(lists: &BtreeCacheLists, b: &BtreeNode) -> bool {
 
     let mask = lists.pinned_nodes_mask[(b.c.level.get() != 0) as usize];
 
-    mask & (1 << b.c.btree_id.get()) != 0 &&
+    mask.has(b.c.btree()) &&
         lists.pinned_nodes_start < pos &&
         lists.pinned_nodes_end >= pos
 }

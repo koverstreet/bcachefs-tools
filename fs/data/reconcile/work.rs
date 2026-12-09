@@ -850,7 +850,7 @@ impl<'f> Reconciler<'f, '_> {
         set_status(fs, Status::Running { phase: Some(phase), pos: phase.start });
 
         if matches!(phase.kind, PhaseKind::Normal | PhaseKind::Phys) {
-            fs.reconcile.progress.init_masks(fs, None, 1 << phase.btree.0, 0);
+            fs.reconcile.progress.init_masks(fs, None, phase.btree.into(), crate::Btrees::empty());
         }
 
         let _ = self.ctxt.trans().write_buffer_flush_sync();

@@ -542,7 +542,7 @@ impl Fs {
 
     /// Topology repair dropped nodes from btree @id
     pub fn btree_lost_data(&self, id: Btree) -> bool {
-        self.sb.btrees_lost_data.get() & (1u64 << id.0) != 0
+        self.sb.btrees_lost_data.get().has(id)
     }
 
     /// An image from `bcachefs dump --sanitize`, which scrubs dirent names

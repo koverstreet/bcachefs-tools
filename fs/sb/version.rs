@@ -4,7 +4,7 @@
 //! recovery passes it asks for, and the version upgrade or downgrade the
 //! options and the version say - with the passes each needs run.
 
-use crate::format::{Btree, ErrorAction, MetadataVersion, VersionUpgradeOpt as Upgrade};
+use crate::format::{ErrorAction, MetadataVersion, VersionUpgradeOpt as Upgrade};
 use crate::fs::{Fs, FsFlag as Flag, SbLockGuard};
 use crate::init::passes::{passes_from_stable, passes_to_stable, prt_stable, RecoveryPass};
 use crate::os::kernel::ktime_get_real_seconds;
@@ -13,7 +13,7 @@ use crate::sb::downgrade::{ext, sb_set_downgrade, sb_set_upgrade};
 use crate::sb::errors::SbErrorId;
 use crate::sb::io::{check_version_downgrade, sb_upgrade};
 use crate::types::{le64_bits_mut, Le64};
-use crate::util::{names, rcu::read_lock, Printbuf};
+use crate::util::{names, rcu::read_lock, Printbuf, ToText};
 
 /// Older than this, an upgrade isn't optional
 const REQUIRED_UPGRADE_BELOW: MetadataVersion = MetadataVersion::btree_node_accounting;
@@ -111,10 +111,10 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
         out.newline();
     }
 
-    let btrees_lost_data = ext(&mut sb).btrees_lost_data().get();
-    if btrees_lost_data != 0 {
+    let btrees_lost_data = ext(&mut sb).btrees_lost_data();
+    if !btrees_lost_data.is_empty() {
         prt!(out, "superblock indicates damage to following btrees:  ");
-        names::prt_set::<Btree>(out, btrees_lost_data);
+        btrees_lost_data.to_text(out);
         out.newline();
     }
 

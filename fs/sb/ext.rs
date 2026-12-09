@@ -5,18 +5,18 @@
 //! it grew, what's been learned of the btrees over the filesystem's life.
 
 use core::mem::offset_of;
-use crate::format::{Btree, Sb, SbFieldExt, SbFieldExtWhole};
+use crate::format::{Sb, SbFieldExt, SbFieldExtWhole};
 use crate::fs::Fs;
 use crate::init::passes;
 use crate::sb::{errors::{prt_error_ids, SbErrorId}, io::SbFieldOps};
 use crate::types::{le64_bits, Le64};
-use crate::util::{names::prt_set, vstructs::{InPlace, Unvalidated, Validated}, Printbuf};
+use crate::util::{vstructs::{InPlace, Unvalidated, Validated}, Printbuf, ToText};
 
 type Section = SbFieldExt<Validated>;
 
-fn prt_btrees(out: &mut Printbuf, what: &str, btrees: Le64) {
+fn prt_btrees(out: &mut Printbuf, what: &str, btrees: crate::Btrees) {
     write!(out, "{what}:\t");
-    prt_set::<Btree>(out, btrees.get());
+    btrees.to_text(out);
     out.newline();
 }
 

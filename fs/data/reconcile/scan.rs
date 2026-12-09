@@ -319,7 +319,7 @@ fn scan_fs(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIoOpt
            raise: &mut StripesRaise<'_>, metadata: bool) -> Result<(), BchError>
 {
     let fs = ctxt.trans().fs();
-    fs.reconcile.progress.init_masks(fs, None, if metadata { 0 } else { !0 }, !0);
+    fs.reconcile.progress.init_masks(fs, None, if metadata { crate::Btrees::empty() } else { crate::Btrees::FULL }, crate::Btrees::FULL);
 
     for btree in 0..fs.btree_id_nr_alive() {
         if fs.btree_id_root(btree).is_none() {
@@ -426,7 +426,7 @@ fn scan_stripes(ctxt: &MovingCtxt<'_>) -> Result<(), BchError> {
     let trans = ctxt.trans();
     let fs = trans.fs();
     let mut cache = WidenCache::new();
-    fs.reconcile.progress.init_masks(fs, None, 1 << Btree::stripes.0, 0);
+    fs.reconcile.progress.init_masks(fs, None, Btree::stripes.into(), crate::Btrees::empty());
 
     let mut iter = BtreeIter::new(trans, Btree::stripes, POS_MIN, BtreeIterFlags::PREFETCH);
     iter.for_each_commit(trans, None, NO_ENOSPC, |t, iter, k| {

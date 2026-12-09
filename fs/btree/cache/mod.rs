@@ -197,8 +197,8 @@ pub struct BtreeCacheLists {
 
     pub pinned_nodes_start: Bbpos,
     pub pinned_nodes_end: Bbpos,
-    /* btree id mask: 0 for leaves, 1 for interior */
-    pub pinned_nodes_mask: [u64; 2],
+    /* the btrees pinned: [0] to their leaves, [1] to their interior nodes */
+    pub pinned_nodes_mask: [crate::Btrees; 2],
 
     /* shrinker stats */
     pub nr_freed: usize,

@@ -64,7 +64,7 @@ use crate::btree::trans::TransGuard;
 use crate::util::errno::Errno;
 use crate::data_structures::eytzinger::Eytzinger1;
 use crate::errcode::{BchError, Errcode, Found};
-use crate::format::{BkeyType, Bpos, Btree, MetadataVersion};
+use crate::format::{BkeyType, Bpos, Btree, Btrees, MetadataVersion};
 use crate::fs::Fs;
 use crate::init::damage;
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
@@ -140,8 +140,8 @@ impl SnapshotDelete {
         })
     }
 
-    fn start_sweep(&self, fs: &Fs, msg: &'static core::ffi::CStr, mask: u64, version: u32) {
-        self.progress.init_mask(fs, msg, mask, 0);
+    fn start_sweep(&self, fs: &Fs, msg: &'static core::ffi::CStr, btrees: Btrees, version: u32) {
+        self.progress.init_mask(fs, msg, btrees, Btrees::empty());
         self.progress.set_silent();
         self.version.store(version, Ordering::Relaxed);
     }
@@ -232,14 +232,14 @@ pub fn node_set_deleted(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchErro
 /// Keys stranded in @btrees: schedule the content pass for each, which is what
 /// repairs the cause (a key with no inode at its own snapshot) and so lets
 /// the next deletion find them.
-fn schedule_content_passes(fs: &Fs, msg: &mut Printbuf, btrees: u64) -> Result<(), BchError> {
+fn schedule_content_passes(fs: &Fs, msg: &mut Printbuf, btrees: Btrees) -> Result<(), BchError> {
     let mut ret = Ok(());
 
     for (btree, pass) in [(Btree::extents, RecoveryPass::check_extents),
                           (Btree::inodes,  RecoveryPass::check_inodes),
                           (Btree::dirents, RecoveryPass::check_dirents),
                           (Btree::xattrs,  RecoveryPass::check_xattrs)] {
-        if btrees & (1u64 << btree.0) != 0 {
+        if btrees.has(btree) {
             let r = passes::run_explicit(fs, msg, pass, RunRecoveryPassFlags::empty());
             if r.is_err() {
                 ret = r;
@@ -357,15 +357,15 @@ impl fmt::Display for NodesData<'_> {
 /// Pre-per_dev_fragmentation_lru the key counters aren't populated yet, so
 /// this sees sectors only - a dirents- or xattrs-only stranding is invisible
 /// there.
-fn snapshot_content_empty(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut u64) {
+fn snapshot_content_empty(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut Btrees) {
     let acct = fs.snapshots.accounting(id);
 
-    let btrees = acct.btrees() & !(1u64 << Btree::inodes.0);
-    if btrees == 0 {
+    let btrees = acct.btrees() - Btree::inodes;
+    if btrees.is_empty() {
         return;
     }
 
-    if *bad_btrees == 0 {
+    if bad_btrees.is_empty() {
         let _ = write!(msg, "content still accounted to dying snapshots - refusing to \
                              delete their inode keys, which is how the deletion scan finds \
                              these keys at all:");
@@ -375,11 +375,11 @@ fn snapshot_content_empty(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut
     let _ = write!(msg, "\n  snapshot {id}:{acct}");
 }
 
-/// Which content btrees still have keys accounted to a dying snapshot, as a
-/// mask. Nothing may remain in them by the time we delete the inode keys -
+/// Which content btrees still have keys accounted to a dying snapshot.
+/// Nothing may remain in them by the time we delete the inode keys -
 /// see the caller.
-fn dying_snapshots_content_btrees(fs: &Fs, nodes: &DeleteNodes, msg: &mut Printbuf) -> u64 {
-    let mut bad_btrees = 0;
+fn dying_snapshots_content_btrees(fs: &Fs, nodes: &DeleteNodes, msg: &mut Printbuf) -> Btrees {
+    let mut bad_btrees = Btrees::empty();
 
     for &i in nodes.delete_leaves.iter() {
         snapshot_content_empty(fs, i, msg, &mut bad_btrees);
@@ -854,7 +854,7 @@ fn delete_dead_snapshot_keys_v1(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
                                     crate::BTREE_HAS_SNAPSHOTS_MASK, 1);
 
     let inodes = Btree::inodes;
-    for btree in crate::btrees_in(crate::BTREE_HAS_SNAPSHOTS_MASK & !(1u64 << inodes.0)) {
+    for btree in crate::BTREE_HAS_SNAPSHOTS_MASK - inodes {
         delete_dead_snapshot_keys_v1_btree(trans, btree, run)?;
     }
 
@@ -883,7 +883,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
     let d = &fs.snapshots.delete;
     let res = DiskReservation::new(fs);
 
-    d.start_sweep(fs, c"delete_dead_snapshot_keys_v2", 1u64 << Btree::inodes.0, 2);
+    d.start_sweep(fs, c"delete_dead_snapshot_keys_v2", Btrees::inodes, 2);
 
     let mut iter = BtreeIter::new(trans, Btree::inodes, POS_MIN,
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
@@ -929,7 +929,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
     let mut msg = Printbuf::new();
     let mut bad_btrees = dying_snapshots_content_btrees(fs, run.nodes, &mut msg);
 
-    if bad_btrees != 0 {
+    if !bad_btrees.is_empty() {
         // Accounting is derived from the keys themselves, so it doesn't go
         // through the index above and can see what that scan missed. The v1
         // scan doesn't use the index either - rescan with it, on the btrees
@@ -943,7 +943,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         // the run degraded.
         d.start_sweep(fs, c"delete_dead_snapshot_keys_v2", bad_btrees, 1);
 
-        for btree in crate::btrees_in(bad_btrees) {
+        for btree in bad_btrees {
             delete_dead_snapshot_keys_v1_btree(trans, btree, run)?;
         }
 
@@ -951,7 +951,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         bad_btrees = dying_snapshots_content_btrees(fs, run.nodes, &mut msg);
     }
 
-    if bad_btrees != 0 {
+    if !bad_btrees.is_empty() {
         // v1 found nothing and the keys are still accounted, so nothing is
         // hiding behind a missing inode - the count is what's wrong. No
         // content passes: their key_has_snapshot repairs exist to uphold the

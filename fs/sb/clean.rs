@@ -12,7 +12,7 @@ use crate::btree::bkey::{AnyKey, BkeyV, BkeyValidateContext, BkeyValidateFrom,
     ValidateFlags};
 use crate::btree::interior::btree_roots_to_journal_entries;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, FsUsageType, Jset, JsetEntry, JsetEntryClock, JsetEntryRef,
+use crate::format::{Btree, Btrees, FsUsageType, Jset, JsetEntry, JsetEntryClock, JsetEntryRef,
     JsetEntryType, JsetEntryUsage, MetadataVersion, Sb, SbCompats, SbFeatures, SbFieldClean,
     SbFieldType};
 use crate::fs::{btree_id_is_alloc, Fs, SbLockGuard};
@@ -213,7 +213,7 @@ pub(crate) fn fs_mark_clean(fs: &Fs, guard: &mut SbLockGuard<'_>) {
     let entries = cast_plain_slice_mut::<u64>(&mut plain_bytes_mut(unsafe { unvalidated_mut(f) })[SECTION_HEAD..])
         .expect("the clean section, u64s past its header");
     let mut w = EntryWriter::new(entries);
-    if super_entries_add_common(fs, &mut w).and_then(|()| btree_roots_to_journal_entries(fs, &mut w, 0)).is_err() {
+    if super_entries_add_common(fs, &mut w).and_then(|()| btree_roots_to_journal_entries(fs, &mut w, Btrees::empty())).is_err() {
         fs.log().err(message!(
             "error setting filesystem clean: its entries overran entry_u64s_reserved"));
         return;

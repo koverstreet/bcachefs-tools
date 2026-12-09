@@ -258,7 +258,7 @@ fn gc_btree(trans: &BtreeTrans<'_>, progress: &Progress<'_>, btree: Btree, targe
 
 fn gc_btrees(fs: &Fs) -> Result<(), BchError> {
     let trans = btree_trans!(fs);
-    let progress = Progress::recovery_masks(fs, c"check_allocations", !0, !0);
+    let progress = Progress::recovery_masks(fs, c"check_allocations", crate::Btrees::FULL, crate::Btrees::FULL);
 
     let mut ids: [Btree; Btree::NR as usize] = core::array::from_fn(|i| Btree(i as u32));
     insertion_sort_by_key(&mut ids, |&b| gc_btree_order(b));

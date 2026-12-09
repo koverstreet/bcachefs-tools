@@ -1420,7 +1420,7 @@ fn reconstruct_snapshots(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
 
     let btrees: Vec<Btree> = Vec::try_from_iter(crate::BTREE_IDS_KNOWN.iter().copied()
-        .filter(|b| crate::BTREE_HAS_SNAPSHOTS_MASK & (1 << b.0) != 0))?;
+        .filter(|&b| crate::BTREE_HAS_SNAPSHOTS_MASK.has(b)))?;
     let progress = Progress::recovery(fs, c"reconstruct_snapshots", &btrees, &[]);
 
     let mut r = TreeReconstruct {

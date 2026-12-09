@@ -330,9 +330,9 @@ impl DevDrop<'_> {
 pub(crate) fn dev_data_drop(fs: &Fs, mut d: DevDrop<'_>) -> Result<(), BchError> {
     let p = ProgressIndicator::default();
 
-    let user = crate::BTREE_HAS_DATA_PTRS_MASK & !(1 << Btree::stripes.0);
-    d.usrdata(fs, &Progress::new(&p, fs, c"dropping user data", user, 0))?;
-    d.metadata(fs, &Progress::new(&p, fs, c"dropping metadata", !0, !0))
+    let user = crate::BTREE_HAS_DATA_PTRS_MASK - Btree::stripes;
+    d.usrdata(fs, &Progress::new(&p, fs, c"dropping user data", user, crate::Btrees::empty()))?;
+    d.metadata(fs, &Progress::new(&p, fs, c"dropping metadata", crate::Btrees::FULL, crate::Btrees::FULL))
 }
 
 /// Not its journal's or superblock's: removal deals with the journal after,
@@ -353,7 +353,7 @@ pub(crate) fn dev_data_drop_by_backpointers(fs: &Fs, ca: &Dev, mut d: DevDrop<'_
     let trans = crate::btree_trans!(fs);
     let mut last_flushed = WbMaybeFlush::new();
     let p = ProgressIndicator::default();
-    let progress = Progress::new(&p, fs, c"dropping device data", 1 << Btree::backpointers.0, 0);
+    let progress = Progress::new(&p, fs, c"dropping device data", Btree::backpointers.into(), crate::Btrees::empty());
 
     let mut min_data_buckets = u64::MAX;
     let mut nr_stalled = 0;

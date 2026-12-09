@@ -854,7 +854,7 @@ impl Fs {
     /// node's key, and each root's.
     fn btree_bitmap_gc(&self) -> Result<(), BchError> {
         let progress = &self.recovery.progress;
-        progress.init_mask(self, c"btree_bitmap_gc", 0, !0);
+        progress.init_mask(self, c"btree_bitmap_gc", crate::Btrees::empty(), crate::Btrees::FULL);
 
         {
             let sb = self.sb_lock();

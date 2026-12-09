@@ -689,7 +689,7 @@ fn check_btree_root_to_backpointers(t: &TransAttempt<'_, '_>, s: &mut ExtentsToB
 fn check_extents_to_backpointers_pass(fs: &Fs, trans: &TransGuard<'_>, s: &mut ExtentsToBpState)
     -> Result<(), BchError>
 {
-    let progress = Progress::recovery_masks(fs, c"extents_to_backpointers", crate::BTREE_HAS_DATA_PTRS_MASK, !0);
+    let progress = Progress::recovery_masks(fs, c"extents_to_backpointers", crate::BTREE_HAS_DATA_PTRS_MASK, crate::Btrees::FULL);
     // extents btree updates always require a disk res passed in
     let res = DiskReservation::new(fs);
 
@@ -980,11 +980,11 @@ fn check_backpointers_to_extents_pass(fs: &Fs, trans: &TransGuard<'_>, range: Ra
 fn check_backpointers_to_extents(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
     let pins = fs.btree_cache_pins();
-    let leaves = 1 << Btree::extents.0 | 1 << Btree::reflink.0;
+    let leaves = Btree::extents | Btree::reflink;
     let mut start = Bbpos::MIN;
 
     loop {
-        let end = pins.pin(&trans, leaves, !0, start..=Bbpos::MAX)?;
+        let end = pins.pin(&trans, leaves, crate::Btrees::FULL, start..=Bbpos::MAX)?;
 
         if start == Bbpos::MIN && end != Bbpos::MAX {
             fs.log().verbose(crate::message!(

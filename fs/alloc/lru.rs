@@ -355,7 +355,7 @@ fn pin_backing(trans: &TransGuard<'_>, pins: &BtreeCachePins<'_>, lru: LruId) ->
             return Ok(());
         }
     };
-    let mask = 1 << btree.0;
+    let mask = crate::Btrees::of(btree);
     let end = Bbpos { btree, pos: end };
     let pinned_end = pins.pin(trans, mask, mask, Bbpos { btree, pos: start }..=end)?;
 

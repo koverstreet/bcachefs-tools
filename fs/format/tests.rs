@@ -459,6 +459,21 @@ mod typeinfo {
         assert_eq!(&buf[word.offset..word.offset + 8], &(1u64 << 1 | 2 << 2).to_le_bytes());
     }
 
+    /// A set stored on disk is a field kvdb reads: its word, and its members
+    /// by name.
+    #[test]
+    fn set_field() {
+        use crate::format::{SbFieldExt, SbFieldExtWhole};
+        use crate::util::vstructs::plain_bytes;
+
+        let mut e = SbFieldExtWhole::default();
+        e.btrees_clean = crate::Btrees::of(crate::format::Btree::extents) | crate::format::Btree::inodes;
+
+        let mut s = String::new();
+        struct_to_text(&mut s, <SbFieldExt as TypeInfo>::INFO, plain_bytes(&e)).unwrap();
+        assert!(s.contains("btrees_clean: 3 (extents|inodes)"), "{s}");
+    }
+
     #[test]
     fn typed_accessors() {
         let mut s: Snapshot = Default::default();

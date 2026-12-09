@@ -236,8 +236,8 @@ pub struct SbCpu {
     pub compat: SbCompats,
     pub recovery_passes_required: u64,
     pub errors_silent: BitArray<[usize; bits_to_longs(SbErrorId::NR as usize)]>,
-    pub btrees_lost_data: u64,
-    pub btrees_clean: u64,
+    pub btrees_lost_data: crate::Btrees,
+    pub btrees_clean: crate::Btrees,
 
     /*
      * The filesystem's key: the superblock's, decrypted at mount - or made
@@ -1635,12 +1635,12 @@ impl<'a> SbWrite<'a> {
 
     /// Btree @btree flagged in an ext section bitmap, recorded: whether it
     /// wasn't already.
-    fn set_ext_btree(&mut self, bitmap: impl FnOnce(&mut SbFieldExtWhole) -> &mut Le64,
+    fn set_ext_btree(&mut self, bitmap: impl FnOnce(&mut SbFieldExtWhole) -> &mut crate::Btrees,
                      btree: Btree) -> bool {
         let bitmap = bitmap(self.ext_mut());
-        let (v, bit) = (bitmap.get(), 1u64 << btree.0);
-        bitmap.set(v | bit);
-        self.record(v & bit == 0)
+        let was = bitmap.has(btree);
+        *bitmap |= btree;
+        self.record(!was)
     }
 
     /// sb_set_btrees_lost_data()
@@ -2752,9 +2752,9 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
             let silent = le64_bits(&e.errors_silent);
             cpu.errors_silent.set((0..SbErrorId::NR as usize).filter(|&id| silent.test(id)).collect());
 
-            cpu.btrees_lost_data.set(e.btrees_lost_data().get());
+            cpu.btrees_lost_data.set(e.btrees_lost_data());
             // grown since: 0 in an older version's section
-            cpu.btrees_clean.set(e.btrees_clean().get());
+            cpu.btrees_clean.set(e.btrees_clean());
         }
         None => cpu.errors_silent.set(BitArray::ZERO),
     }
@@ -3049,14 +3049,14 @@ mod tests {
 
         let Ok(AnySbFieldRef::ext(e)) = f.typed() else { panic!("an ext section") };
         assert_eq!(e.errors_silent[0].get(), 0x5a);
-        assert_eq!(e.btrees_lost_data().get(), 0);
-        assert_eq!(e.btrees_clean().get(), 0);
+        assert!(e.btrees_lost_data().is_empty());
+        assert!(e.btrees_clean().is_empty());
         assert!(e.whole().is_none());
         assert_eq!((e.as_bytes().len(), size_of_val(e)), (80, 80));
 
         // and as the one arm field() asks for
         let e = f.arm::<SbFieldExt<Validated>>().expect("an ext section");
-        assert_eq!((e.errors_silent[0].get(), e.btrees_lost_data().get()), (0x5a, 0));
+        assert!(e.errors_silent[0].get() == 0x5a && e.btrees_lost_data().is_empty());
         assert!(f.arm::<SbFieldCrypt<Validated>>().is_none());
     }
 

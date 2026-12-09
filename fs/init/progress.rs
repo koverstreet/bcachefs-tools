@@ -22,7 +22,7 @@ use crate::alloc::accounting;
 use crate::bcachefs_ioctl::ProgressUnit;
 use crate::btree::{bbpos::Bbpos, iter::{BtreeIter, BtreeNodeRef, TransAttempt}};
 use crate::errcode::BchError;
-use crate::format::Btree;
+use crate::format::{Btree, Btrees};
 use crate::fs::Fs;
 use crate::init::passes;
 use crate::locking::SeqLock;
@@ -145,33 +145,23 @@ fn strip_bch2(msg: &'static CStr) -> &'static CStr {
         .unwrap_or(msg)
 }
 
-fn btree_mask(ids: &[Btree]) -> u64 {
-    ids.iter().fold(0u64, |m, &id| m | 1 << id.0 as u64)
-}
-
 /// A walk's total, in nodes - @leaf_mask's btrees' leaves and @inner_mask's
 /// interior nodes - estimated from accounting.
-fn total_nodes(fs: &Fs, leaf_mask: u64, inner_mask: u64) -> u64 {
+fn total_nodes(fs: &Fs, leaf_mask: Btrees, inner_mask: Btrees) -> u64 {
     // This is only an estimation: nodes can have different replica counts
     let expected_node_disk_sectors =
         Wrapping(fs.opts().metadata_replicas.get() as i64 * (fs.opts().btree_node_size.get() as i64 >> 9));
 
     let mut total = Wrapping(0);
-    // The masks have a bit for each of the first 64 btrees
-    for i in 0..fs.btree_id_nr_alive().min(64) {
-        let bit = 1u64 << i;
-        if (leaf_mask | inner_mask) & bit == 0 {
-            continue;
-        }
-
-        let v = accounting::read(fs, accounting::Btree { id: i });
+    for b in (leaf_mask | inner_mask).into_iter().filter(|b| b.0 < fs.btree_id_nr_alive()) {
+        let v = accounting::read(fs, accounting::Btree { id: b.0 });
 
         // Better to estimate as 0 than the total node count
-        if inner_mask & bit != 0 {
+        if inner_mask.has(b) {
             total += v.interior;
         }
 
-        if leaf_mask & bit == 0 {
+        if !leaf_mask.has(b) {
             continue;
         }
 
@@ -209,16 +199,16 @@ impl ProgressIndicator {
         leaf_btrees:  &[Btree],
         inner_btrees: &[Btree],
     ) {
-        self.init_masks(fs, Some(msg), btree_mask(leaf_btrees), btree_mask(inner_btrees))
+        self.init_masks(fs, Some(msg), leaf_btrees.iter().copied().collect(), inner_btrees.iter().copied().collect())
     }
 
-    /// init(), the btrees as masks - a bit per btree id.
-    pub(crate) fn init_mask(&self, fs: &Fs, msg: &'static CStr, leaf_mask: u64, inner_mask: u64) {
+    /// init(), the btrees as sets.
+    pub(crate) fn init_mask(&self, fs: &Fs, msg: &'static CStr, leaf_mask: Btrees, inner_mask: Btrees) {
         self.init_masks(fs, Some(msg), leaf_mask, inner_mask)
     }
 
     /// init_mask(), quietly with no @msg.
-    pub(crate) fn init_masks(&self, fs: &Fs, msg: Option<&'static CStr>, leaf_mask: u64, inner_mask: u64) {
+    pub(crate) fn init_masks(&self, fs: &Fs, msg: Option<&'static CStr>, leaf_mask: Btrees, inner_mask: Btrees) {
         let total = total_nodes(fs, leaf_mask, inner_mask);
         let new = ProgressState::new(msg, ProgressUnit::nodes, total);
         self.state.write(|s| *s = new);
@@ -308,8 +298,8 @@ pub struct Progress<'f> {
 }
 
 impl<'f> Progress<'f> {
-    /// @p, init()ed: its btrees as masks, a bit per btree id.
-    pub fn new(p: &'f ProgressIndicator, fs: &Fs, msg: &'static CStr, leaf_mask: u64, inner_mask: u64)
+    /// @p, init()ed: its btrees as sets.
+    pub fn new(p: &'f ProgressIndicator, fs: &Fs, msg: &'static CStr, leaf_mask: Btrees, inner_mask: Btrees)
         -> Self
     {
         p.init_masks(fs, Some(msg), leaf_mask, inner_mask);
@@ -329,7 +319,7 @@ impl<'f> Progress<'f> {
         Progress { p }
     }
 
-    pub fn recovery_masks(fs: &'f Fs, msg: &'static CStr, leaf_mask: u64, inner_mask: u64) -> Self {
+    pub fn recovery_masks(fs: &'f Fs, msg: &'static CStr, leaf_mask: Btrees, inner_mask: Btrees) -> Self {
         Self::new(&fs.recovery.progress, fs, msg, leaf_mask, inner_mask)
     }
 

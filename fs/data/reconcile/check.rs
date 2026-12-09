@@ -39,7 +39,7 @@ use crate::data::reconcile::trigger::{add_reconcile_bp, data_to_rb_work_pos, rb_
 use crate::errcode::BchError;
 use crate::data::reconcile::trigger::PerSnapshotIoOpts;
 use crate::posix::inode_opts::get_io_opts;
-use crate::util::{log::LogLevel, Msg, Printbuf};
+use crate::util::{log::LogLevel, Msg, Printbuf, ToText};
 use crate::{fsck_err, fsck_err_on, prt, SPOS_MAX};
 use crate::format::{Bpos, Btree, Backpointer, BTREE_MAX_DEPTH, Cookie, Deleted, Set};
 
@@ -49,18 +49,18 @@ const NO_ENOSPC: CommitFlags = CommitFlags::NO_ENOSPC;
 type WorkKey<'k, 't> = (&'k BtreeIter<'t>, Option<BkeySC<'k>>);
 
 /// Which of @keys' btrees have a key at the walk's position, a bit per btree.
-fn btrees_set(keys: &[WorkKey<'_, '_>]) -> u64 {
-    keys.iter().filter(|(_, k)| k.is_some()).fold(0, |m, (iter, _)| m | 1 << iter.btree().0)
+fn btrees_set(keys: &[WorkKey<'_, '_>]) -> crate::Btrees {
+    keys.iter().filter(|(_, k)| k.is_some()).map(|(iter, _)| iter.btree()).collect()
 }
 
-/// What btree @want and set mask @set say, for a mismatch's message.
-fn btrees_to_text(out: &mut Printbuf, want: Option<Btree>, set: u64) {
+/// What btree @want and the btrees @set say, for a mismatch's message.
+fn btrees_to_text(out: &mut Printbuf, want: Option<Btree>, set: crate::Btrees) {
     match want {
         Some(b) => write!(out, "{b}"),
         None    => write!(out, "(none)"),
     }
     write!(out, "\nbut set in: ");
-    crate::util::names::prt_set::<Btree>(out, set);
+    set.to_text(out);
 }
 
 /// The bit at @pos in work btree @iter's made whether it's @want's:
@@ -192,7 +192,7 @@ fn check_reconcile_work_one<'t>(t: &TransAttempt<'_, 't>, data_iter: &mut BtreeI
     let want = work_id.btree();
     let set = btrees_set(&work);
 
-    if set != want.map_or(0, |b| 1 << b.0) {
+    if set != want.into_iter().collect() {
         let shown = match data_k { Some(k) => k, None => BkeySC::<Deleted>::from(&deleted).into() };
         last_flushed.maybe_flush(t, shown)?;
 
@@ -225,7 +225,7 @@ fn check_reconcile_work_data_btree<'t>(trans: &'t TransGuard<'t>, btree: Btree, 
     let mut data_iter = BtreeIter::new(trans, btree, POS_MIN, BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
     let mut cur_pos = data_to_rb_work_pos(btree, POS_MIN);
     let end = data_to_rb_work_pos(btree, SPOS_MAX);
-    let snapshots = crate::BTREE_HAS_SNAPSHOTS_MASK & 1 << btree.0 != 0;
+    let snapshots = crate::BTREE_HAS_SNAPSHOTS_MASK.has(btree);
 
     loop {
         res.put();
@@ -317,7 +317,7 @@ fn check_reconcile_work_phys_one<'t>(t: &TransAttempt<'_, 't>, bp_iter: &mut Btr
     let want = w.phys_btree();
     let set = btrees_set(&work);
 
-    if set != want.map_or(0, |b| 1 << b.0) {
+    if set != want.into_iter().collect() {
         let shown: BkeySC<'_> = match bp { Some(bp) => bp.into(), None => BkeySC::<Deleted>::from(&deleted).into() };
         last_flushed.maybe_flush(t, shown)?;
 
@@ -430,7 +430,7 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>
 fn check_reconcile_work_btrees(trans: &TransGuard<'_>) -> Result<(), BchError> {
     let fs = trans.fs();
     let res = DiskReservation::new(fs);
-    fs.recovery.progress.init_mask(fs, c"check_reconcile_work_btrees", 0, !0);
+    fs.recovery.progress.init_mask(fs, c"check_reconcile_work_btrees", crate::Btrees::empty(), crate::Btrees::FULL);
 
     for btree in 0..fs.btree_id_nr_alive() {
         if fs.btree_id_root(btree).is_none() {

@@ -27,7 +27,7 @@ use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::data_structures::list::ListLinks;
 use crate::data_structures::ref_cell::RefCell;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree, Deleted, JSET_KEYS_U64s, JsetEntryType, Level,
+use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree, Btrees, Deleted, JSET_KEYS_U64s, JsetEntryType, Level,
     REPLICAS_MAX};
 use crate::fs::{Fs, FsFlag, StateLock};
 use crate::journal::{entries::{EntryWriter, NoRoom}, journal::JournalFlag, pins::Pin};
@@ -1026,18 +1026,17 @@ impl Fs {
 
 type RootsGuard<'a> = ExclusiveGuard<'a, Mutex, BtreeRoots, BtreeRootsLive>;
 
-/// The live roots, but those whose bit is set in @skip - a btree past bit 63
-/// can't be. Under root_lock, which owns their on-disk fields: key, level,
-/// alive.
-fn roots<'a>(fs: &'a Fs, root_lock: &'a RootsGuard<'_>, skip: u64)
+/// The live roots, but those in @skip - a btree past its bits can't be.
+/// Under root_lock, which owns their on-disk fields: key, level, alive.
+fn roots<'a>(fs: &'a Fs, root_lock: &'a RootsGuard<'_>, skip: Btrees)
     -> impl Iterator<Item = (u32, &'a BtreeRoot)>
 {
     (0..fs.btree_id_nr_alive())
-        .filter(move |&id| id >= u64::BITS || skip & (1 << id) == 0)
+        .filter(move |&id| !skip.has(Btree(id)))
         .filter_map(move |id| root_lock.get(id).filter(|r| r.alive != 0).map(|r| (id, r)))
 }
 
-fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: u64, w: &mut EntryWriter<'_>)
+fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: Btrees, w: &mut EntryWriter<'_>)
     -> Result<(), NoRoom>
 {
     for (id, r) in roots(fs, root_lock, skip) {
@@ -1049,7 +1048,7 @@ fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: u64, w: &mut EntryWrite
 }
 
 /// Each live btree root as a btree_root journal entry, but those in @skip.
-pub fn btree_roots_to_journal_entries(fs: &Fs, w: &mut EntryWriter<'_>, skip: u64) -> Result<(), NoRoom> {
+pub fn btree_roots_to_journal_entries(fs: &Fs, w: &mut EntryWriter<'_>, skip: Btrees) -> Result<(), NoRoom> {
     push_roots(fs, &fs.btree.cache.roots.lock(), skip, w)
 }
 

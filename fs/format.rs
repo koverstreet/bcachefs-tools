@@ -604,6 +604,7 @@ pub enum BtreeFlag {
 #[stable_enum(open)]
 #[own_to_text]
 #[nr]
+#[mask(Btrees: u64, le)]
 #[arm_columns(flags: BtreeFlags, holds: set(BkeyType))]
 #[repr(u32)]
 pub enum Btree {
@@ -999,7 +1000,7 @@ pub struct SbFieldClean {
 pub struct SbFieldExt {
     pub recovery_passes_required: [Le64; 2],
     pub errors_silent: [Le64; 8],
-    pub btrees_lost_data: Le64,
+    pub btrees_lost_data: Btrees,
     #[members]
     pub flags0: SbFieldExtFlags0,
     /*
@@ -1007,7 +1008,7 @@ pub struct SbFieldExt {
      * reconstruction and is cleared when repair completes; this is the
      * forensic record of every btree that has ever lost data:
      */
-    pub btrees_lost_data_ever: Le64,
+    pub btrees_lost_data_ever: Btrees,
     /*
      * Btrees validated consistent by their check pass and not mutated
      * since. Written synchronously on every change (set on clean pass
@@ -1017,7 +1018,7 @@ pub struct SbFieldExt {
      * they can't fully trust (check_key_has_snapshot) instead reschedule
      * the check pass. Runtime copy: Sb.btrees_clean.
      */
-    pub btrees_clean: Le64,
+    pub btrees_clean: Btrees,
 }
 
 #[bitfield(Le64)]

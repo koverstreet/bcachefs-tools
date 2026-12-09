@@ -19,7 +19,8 @@ use crate::btree::path::{BtreePath, KeyVal, PathIdx, Paths};
 use crate::btree::trans::TransBox;
 use crate::util::alloc::{Box, Global};
 use crate::btree::write_buffer::insert_checks;
-use crate::btree::BtreeNodeType;
+use crate::btree::{BtreeNodeType, BtreeNodeTypes};
+use crate::Btrees;
 use crate::data::{durability::BkeyVDurability, extents::{cut_back_s, cut_front_s}};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::debug::trace::events;
@@ -78,14 +79,22 @@ nest! {
  * so that bch2_trigger_snapshot_nr_keys() runs for its keys; and interior
  * nodes do, for their pointers.
  */
-const TRANS_TRIGGERS: u64 = 1 << BtreeNodeType::btree.0 |
-    crate::btrees_with(BtreeFlags::trans_triggers.union(BtreeFlags::snapshots)) << 1;
-const ATOMIC_TRIGGERS: u64 = crate::btrees_with(BtreeFlags::atomic_triggers) << 1;
+const TRANS_TRIGGERS: BtreeNodeTypes =
+    leaves_of(crate::btrees_with(BtreeFlags::trans_triggers.union(BtreeFlags::snapshots)))
+    .union(BtreeNodeTypes::btree);
+const ATOMIC_TRIGGERS: BtreeNodeTypes = leaves_of(crate::btrees_with(BtreeFlags::atomic_triggers));
 
-/// An update's node type - which may be a btree's this code doesn't know - in
-/// @mask.
-const fn node_type_in(bkey_type: u8, mask: u64) -> bool {
-    bkey_type < 64 && mask & (1 << bkey_type) != 0
+/// The node types of @btrees' leaves - those it holds that the set has.
+const fn leaves_of(btrees: Btrees) -> BtreeNodeTypes {
+    let (mut s, mut i) = (BtreeNodeTypes::empty(), 0);
+    while i < 64 {
+        let leaf = BtreeNodeType::of(0, Btree(i));
+        if btrees.has(Btree(i)) && leaf.0 < 64 {
+            s = s.union(BtreeNodeTypes::of(leaf));
+        }
+        i += 1;
+    }
+    s
 }
 
 /// Where an update's key is, and its room: a TransBkey's - so the key is as
@@ -166,15 +175,20 @@ impl BtreeInsertEntry {
     }
 
     pub const fn has_trans_triggers(&self) -> bool {
-        node_type_in(self.bkey_type, TRANS_TRIGGERS)
+        TRANS_TRIGGERS.has(self.node_type())
     }
 
     pub const fn has_atomic_triggers(&self) -> bool {
-        node_type_in(self.bkey_type, ATOMIC_TRIGGERS)
+        ATOMIC_TRIGGERS.has(self.node_type())
     }
 
     pub const fn has_triggers(&self) -> bool {
-        node_type_in(self.bkey_type, TRANS_TRIGGERS | ATOMIC_TRIGGERS)
+        TRANS_TRIGGERS.union(ATOMIC_TRIGGERS).has(self.node_type())
+    }
+
+    /// Its node type - which may be a btree's this code doesn't know.
+    const fn node_type(&self) -> BtreeNodeType {
+        BtreeNodeType(self.bkey_type as u32)
     }
 }
 

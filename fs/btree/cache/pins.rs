@@ -46,7 +46,7 @@ impl BtreeCachePins<'_> {
      * return is where - @end if it all fit. Lookups beyond it still work,
      * they're just slow paths.
      */
-    pub fn pin(&self, trans: &BtreeTrans<'_>, leaf_mask: u64, interior_mask: u64,
+    pub fn pin(&self, trans: &BtreeTrans<'_>, leaf_mask: crate::Btrees, interior_mask: crate::Btrees,
                range: RangeInclusive<Bbpos>) -> Result<Bbpos, BchError> {
         let fs = self.0;
         let (start, end) = range.into_inner();
@@ -64,11 +64,11 @@ impl BtreeCachePins<'_> {
         }
 
         for btree in start.btree.0..=end.btree.0 {
-            if interior_mask & (1 << btree) == 0 {
+            if !interior_mask.has(Btree(btree)) {
                 continue;
             }
 
-            let depth = if leaf_mask & (1 << btree) != 0 { 0 } else { 1 };
+            let depth = if leaf_mask.has(Btree(btree)) { 0 } else { 1 };
             let btree_start = if btree == start.btree.0 { start.pos } else { POS_MIN };
             let btree_end   = if btree == end.btree.0 { end.pos } else { SPOS_MAX };
 
@@ -102,7 +102,7 @@ impl BtreeCachePins<'_> {
 
     pub fn unpin(&self) {
         let mut lists = self.0.btree.cache.lock.lock();
-        lists.pinned_nodes_mask = [0; 2];
+        lists.pinned_nodes_mask = [crate::Btrees::empty(); 2];
 
         for state in [BtreeNodeCacheState::CLEAN, BtreeNodeCacheState::DIRTY] {
             BtreeNodeList::drain(&mut lists, |l| l.live_list(state == BtreeNodeCacheState::DIRTY, true),

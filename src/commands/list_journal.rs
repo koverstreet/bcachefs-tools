@@ -14,7 +14,7 @@ use clap::Parser;
 
 use crate::util::read_flag_list;
 use crate::wrappers::journal::JournalReplays;
-use bcachefs_kernel::format::{Btree, DegradedAction, ErrorAction, Jset, JsetEntry};
+use bcachefs_kernel::format::{Btree, Btrees, DegradedAction, ErrorAction, Jset, JsetEntry};
 
 // ---- entry classification ----
 
@@ -87,7 +87,7 @@ pub(crate) struct JournalFilter {
     /// (kvdb's list_journal, on a damaged filesystem, disables this).
     pub(crate) print_missing: bool,
     pub(crate) filtering: bool,
-    pub(crate) btree_filter: u64,
+    pub(crate) btree_filter: Btrees,
     pub(crate) transaction: TransactionMsgFilter,
     pub(crate) key: TransactionKeyFilter,
     pub(crate) bkey_val: bool,
@@ -106,7 +106,7 @@ impl Default for JournalFilter {
             print_offset: false,
             print_missing: true,
             filtering: false,
-            btree_filter: !0u64,
+            btree_filter: Btrees::FULL,
             transaction: TransactionMsgFilter { sign: 0, patterns: Vec::new() },
             key: TransactionKeyFilter { ranges: Vec::new() },
             bkey_val: true,
@@ -117,10 +117,10 @@ impl Default for JournalFilter {
 // ---- filter logic ----
 
 fn entry_matches_btree_filter(f: &JournalFilter, entry: &JsetEntry) -> bool {
-    f.btree_filter == !0u64
+    f.btree_filter == Btrees::FULL
         || (entry.level == 0
             && entry_type(entry) != JsetEntryType::btree_root
-            && (1u64 << entry.btree_id) & f.btree_filter != 0)
+            && f.btree_filter.has(Btree(entry.btree_id.into())))
 }
 
 /// Check if any entry in the transaction (from start+1 to end) matches btree filter.
@@ -233,7 +233,7 @@ fn should_print_transaction(
         return false;
     }
 
-    if f.btree_filter != !0u64 && !transaction_matches_btree_filter(f, entries) {
+    if f.btree_filter != Btrees::FULL && !transaction_matches_btree_filter(f, entries) {
         return false;
     }
 
@@ -668,7 +668,7 @@ fn cmd_list_journal(cli: Cli) -> Result<()> {
         print_offset: cli.offset,
         print_missing: true,
         filtering: false,
-        btree_filter: !0u64,
+        btree_filter: Btrees::FULL,
         transaction: TransactionMsgFilter {
             sign: 0,
             patterns: Vec::new(),
@@ -685,9 +685,9 @@ fn cmd_list_journal(cli: Cli) -> Result<()> {
 
     if let Some(ref btree_arg) = cli.btree {
         let (sign, rest) = parse_sign(btree_arg);
-        f.btree_filter = read_flag_list(rest, bcachefs_kernel::names_by_value!(Btree), "btree id")?;
+        f.btree_filter = Btrees::from_bits(read_flag_list(rest, bcachefs_kernel::names_by_value!(Btree), "btree id")?);
         if sign < 0 {
-            f.btree_filter = !f.btree_filter;
+            f.btree_filter = Btrees::FULL - f.btree_filter;
         }
         f.filtering = true;
     }

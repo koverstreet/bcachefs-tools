@@ -420,7 +420,7 @@ const RAW_EXACT: BtreeIterFlags = BtreeIterFlags::SLOTS.union(BtreeIterFlags::AL
 /// snapshotted - on anything else it would corrupt positions (snapshots
 /// btree keys live at snapshot 0) and filtering is meaningless.
 fn btree_uses_snapshots(btree: Btree) -> bool {
-    bcachefs_kernel::BTREE_HAS_SNAPSHOTS_MASK & (1u64 << btree.0 as u64) != 0
+    bcachefs_kernel::BTREE_HAS_SNAPSHOTS_MASK.has(btree)
 }
 
 /// With a snapshot context active, reads drop ALL_SNAPSHOTS - the iterator

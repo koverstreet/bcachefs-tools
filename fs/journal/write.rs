@@ -24,7 +24,7 @@ use crate::data::write_replicas::{InFlight, IoRefs, Refs};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, DataType, Jset, JsetEntryDatetime, JsetEntryRewindLimit,
+use crate::format::{Bkey, BkeyType, Btree, Btrees, DataType, Jset, JsetEntryDatetime, JsetEntryRewindLimit,
     JsetEntryType, MetadataVersion, REPLICAS_MAX};
 use crate::fs::{Dev, Fs};
 use crate::init::dev::{DevFlag, DevsList, DevsMask};
@@ -1015,7 +1015,7 @@ pub(crate) const PREP_ENTRIES_U64S: usize =
 fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) -> Result<bool, BchError> {
     let fs = j.fs();
     let mut wb = None;
-    let mut btree_roots_have = 0u64;
+    let mut btree_roots_have = Btrees::empty();
     let seq = data.seq();
 
     /*
@@ -1083,7 +1083,9 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
          */
         if ty == JsetEntryType::btree_root {
             fs.journal_entry_to_btree_root(i);
-            btree_roots_have |= 1 << i.btree_id;
+            if let Some(b) = Btrees::try_of(Btree(i.btree_id.into())) {
+                btree_roots_have |= b;
+            }
         } else if ty == JsetEntryType::write_buffer_keys {
             let intake = wb.as_mut().expect("write buffer keys in a journal entry not flushing to the write buffer");
             if let Err(e) = intake.entry(i) {

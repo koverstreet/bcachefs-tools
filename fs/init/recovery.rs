@@ -19,7 +19,7 @@ use crate::btree::journal_overlay::{JournalKey, JournalKeys, journal_keys_put_in
     shoot_down_journal_keys};
 use crate::data::scrub_journal;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, Btree, ErrorAction, Level,
+use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, Btree, Btrees, ErrorAction, Level,
     FsUsageType, JsetEntry, JsetEntryRef, MemberInitialized, MetadataVersion, SbCompat, SbCompats,
     SbFeature, SbFeatures, SbFieldClean, ScrubJournalOpt, VersionUpgradeOpt};
 use crate::fs::{btree_id_can_reconstruct, btree_id_is_alloc, Fs, FsFlag as Flag};
@@ -1026,8 +1026,8 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
         if fs.opts.fsck.get() != 0 &&
            !error &&
            fs.recovery.runner.pass_done.get() == passes::LAST &&
-           w.ext_mut().btrees_lost_data.get() != 0 {
-            w.ext_mut().btrees_lost_data.set(0);
+           !w.ext_mut().btrees_lost_data.is_empty() {
+            w.ext_mut().btrees_lost_data = Btrees::empty();
             w.dirty();
         }
 
