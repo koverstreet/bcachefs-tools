@@ -84,7 +84,7 @@ use crate::{message, btree_trans, c, fs_inconsistent, ratelimit, prt};
 use crate::data::{compress::{bio_uncompress, decompress_err}, ec,
                   inline_data::{self, CsumMismatch, Inline, InlineDataRef},
                   promote::{promote_alloc, Promoted, PromoteTask}, update::read_err_benign};
-use crate::data::ptrs::{crc_is_compressed, extent_nonce, BkeyVPtrs, BkeyVRead, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, crc_is_compressed, extent_nonce, BkeyVPtrs, BkeyVRead, Ptrs, PtrsMut};
 use crate::data::reflink::{lookup_indirect_extent, Indirect};
 use crate::errcode::{Errcode as err, AtomicError, BchError};
 use crate::fs::{Dev, Fs, FsFlag};
@@ -1127,9 +1127,7 @@ fn mark_failure(pick: &ExtentPtrDecoded, failed: &mut IoFailures, e: BchError) -
 
 fn ptrs_io_error(fs: &Fs, k: BkeySC<'_>, failed: &IoFailures) -> u16 {
     let failed_dev = |dev: u32| failed.dev(dev).is_some_and(|f| f.err.is_some() || f.csum_nr != 0);
-    k.arm::<Ptrs>().map_or(0, |kp| {
-        kp.ptrs(fs).enumerate().filter(|(_, p)| failed_dev(p.dev().into())).fold(0, |m, (i, _)| m | 1 << i)
-    })
+    k.arm::<Ptrs>().map_or(0, |kp| brand(kp, |kp| kp.where_(fs, |d| failed_dev(d.ptr.dev().into())).bits()))
 }
 
 fn failed_bio_to_text(msg: &mut Printbuf, bio: &Bio, e: BchError) {

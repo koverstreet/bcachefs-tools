@@ -439,9 +439,7 @@ impl DataUpdateOpts {
 }
 
 pub(crate) fn dev_ptr_bit(fs: &Fs, k: BkeySC<'_>, dev: u32) -> u32 {
-    k.arm::<Ptrs>()
-        .and_then(|k| k.ptrs(fs).position(|ptr| u32::from(ptr.dev()) == dev))
-        .map_or(0, |i| 1 << i)
+    k.arm::<Ptrs>().map_or(0, |k| brand(k, |k| k.of_dev(fs, dev).bits().into()))
 }
 
 fn put_found(found: Option<&BadRef>, bad: Bad) {

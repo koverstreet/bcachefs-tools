@@ -21,7 +21,7 @@ use crate::init::{dev::DevsMask, damage, error::id, recovery::btree_lost_data};
 use crate::opts::InodeOpts;
 use crate::data::extents::{Extents, ReadFlags};
 use crate::data::moving::{key_sectors, MoveStats, Moving, MovingCtxt};
-use crate::data::ptrs::{extents_match, BkeyVPtrs, BtreePtrs, Ptrs};
+use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BtreePtrs, Ptrs};
 use crate::data::update_index::remap_bits;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
@@ -79,9 +79,7 @@ pub fn queue(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, bad_devs: u32, re
 fn mask_devs(fs: &Fs, k: BkeySC<'_>, mask: u32) -> DevsMask {
     let mut devs = DevsMask::default();
     let k = k.arm::<Ptrs>().expect("a key with pointers");
-    for (_, p) in k.ptrs(fs).enumerate().filter(|(i, _)| mask & (1 << i) != 0) {
-        devs.set(p.dev().into());
-    }
+    brand(k, |k| k.ptrs_in(fs, k.assume(fs, mask)).for_each(|p| devs.set(p.dev().into())));
     devs
 }
 
