@@ -7,7 +7,6 @@
 use core::mem::offset_of;
 use crate::format::{Sb, SbFieldExt, SbFieldExtWhole};
 use crate::fs::Fs;
-use crate::init::passes;
 use crate::sb::{errors::{prt_error_ids, SbErrorId}, io::SbFieldOps};
 use crate::types::{le64_bits, Le64};
 use crate::util::{vstructs::{InPlace, Unvalidated, Validated}, Printbuf, ToText};
@@ -32,7 +31,7 @@ impl SbFieldOps for Section {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 e: &SbFieldExt<Unvalidated>) {
         write!(out, "Recovery passes required:\t");
-        passes::prt_stable(out, e.recovery_passes_required[0].get());
+        e.recovery_passes_required.to_text(out);
         out.newline();
 
         write!(out, "Errors to silently fix:\t");

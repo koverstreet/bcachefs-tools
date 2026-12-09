@@ -65,13 +65,13 @@ impl StdioFile for StatusFd {
             let r = &fs.recovery;
             {
                 let _runner = r.runner.lock();
-                status.passes_scheduled_ephemeral.v[0] = r.runner.scheduled_passes_ephemeral.get();
-                status.passes_complete.v[0]            = r.runner.passes_complete.get();
-                status.passes_remaining.v[0]           = r.runner.current_passes.get();
+                status.passes_scheduled_ephemeral.v[0] = r.runner.scheduled_passes_ephemeral.get().into_bits();
+                status.passes_complete.v[0]            = r.runner.passes_complete.get().into_bits();
+                status.passes_remaining.v[0]           = r.runner.current_passes.get().into_bits();
                 status.pass                            = r.runner.current_pass.get() as u32;
             }
 
-            status.passes_scheduled_sb.v[0] = fs.sb.recovery_passes_required.get();
+            status.passes_scheduled_sb.v[0] = fs.sb.recovery_passes_required.get().into_bits();
             let (units, seen, total) = r.progress.status();
             (status.units, status.seen, status.total) = (units.0, seen, total);
             ControlFlow::Continue(status)

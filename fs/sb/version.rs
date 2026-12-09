@@ -6,14 +6,14 @@
 
 use crate::format::{ErrorAction, MetadataVersion, VersionUpgradeOpt as Upgrade};
 use crate::fs::{Fs, FsFlag as Flag, SbLockGuard};
-use crate::init::passes::{passes_from_stable, passes_to_stable, prt_stable, RecoveryPass};
+use crate::init::passes::RecoveryPass;
 use crate::os::kernel::ktime_get_real_seconds;
 use crate::prt;
 use crate::sb::downgrade::{ext, sb_set_downgrade, sb_set_upgrade};
 use crate::sb::errors::SbErrorId;
 use crate::sb::io::{check_version_downgrade, sb_upgrade};
 use crate::types::{le64_bits_mut, Le64};
-use crate::util::{names, rcu::read_lock, Printbuf, ToText};
+use crate::util::{rcu::read_lock, Printbuf, ToText};
 
 /// Older than this, an upgrade isn't optional
 const REQUIRED_UPGRADE_BELOW: MetadataVersion = MetadataVersion::btree_node_accounting;
@@ -54,14 +54,12 @@ fn check_version_upgrade(fs: &Fs, sb: &mut SbLockGuard<'_>, out: &mut Printbuf) 
         prt!(out, "Doing {} version upgrade from {old_version} to {new_version}\n",
              if old_version.major() != new_version.major() { "incompatible" } else { "compatible" });
 
-        let passes = ext(sb).recovery_passes_required[0].get();
+        let before = ext(sb).recovery_passes_required;
         sb_set_upgrade(sb, old_version, new_version);
-        let passes = ext(sb).recovery_passes_required[0].get() & !passes;
+        let passes = ext(sb).recovery_passes_required - before;
 
-        if passes != 0 {
-            prt!(out, "Upgrade requires recovery passes: ");
-            prt_stable(out, passes);
-            out.newline();
+        if !passes.is_empty() {
+            prt!(out, "Upgrade requires recovery passes: {}\n", passes);
         }
 
         ret = true;
@@ -89,7 +87,6 @@ fn check_version_upgrade(fs: &Fs, sb: &mut SbLockGuard<'_>, out: &mut Printbuf) 
  * that. See __bch2_write_super().
  */
 pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
-    let pass = |p: RecoveryPass| passes_to_stable(1 << p as u32);
     let mut sb = fs.sb_lock();
 
     let now = Le64::new(ktime_get_real_seconds() as u64);
@@ -101,14 +98,12 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
     }
 
     if sb.sb().has_topology_errors() {
-        ext(&mut sb).recovery_passes_required[0] |= pass(RecoveryPass::check_topology);
+        ext(&mut sb).recovery_passes_required |= RecoveryPass::check_topology.stable();
     }
 
-    let sb_passes = passes_from_stable(ext(&mut sb).recovery_passes_required[0].get());
-    if sb_passes != 0 {
-        prt!(out, "superblock requires following recovery passes to be run: ");
-        names::prt_set::<RecoveryPass>(out, sb_passes);
-        out.newline();
+    let sb_passes = ext(&mut sb).recovery_passes_required;
+    if !sb_passes.is_empty() {
+        prt!(out, "superblock requires following recovery passes to be run: {}\n", sb_passes);
     }
 
     let btrees_lost_data = ext(&mut sb).btrees_lost_data();
@@ -122,12 +117,11 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
         if check_version_downgrade(fs, &mut sb) {
             prt!(out, "Version downgrade required");
 
-            let passes = ext(&mut sb).recovery_passes_required[0].get();
+            let before = ext(&mut sb).recovery_passes_required;
             sb_set_downgrade(&mut sb, MetadataVersion::CURRENT.minor(), fs.sb.version.get().minor());
-            let passes = ext(&mut sb).recovery_passes_required[0].get() & !passes;
-            if passes != 0 {
-                prt!(out, ", running recovery passes: ");
-                prt_stable(out, passes);
+            let passes = ext(&mut sb).recovery_passes_required - before;
+            if !passes.is_empty() {
+                prt!(out, ", running recovery passes: {}", passes);
             }
             out.newline();
         }
@@ -135,8 +129,7 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
         check_version_upgrade(fs, &mut sb, out);
     }
 
-    let required = passes_from_stable(ext(&mut sb).recovery_passes_required[0].get());
-    let recovery_passes = fs.opts().recovery_passes.get() | required;
+    let recovery_passes = fs.opts().recovery_passes.get() | ext(&mut sb).recovery_passes_required.passes().into_bits();
     fs.opts_writer(&mut sb).recovery_passes.set(recovery_passes);
 
     if fs.sb.version_upgrade_complete.get() < MetadataVersion::autofix_errors {
@@ -149,8 +142,8 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
         sb.sb_mut().set_extent_bp_shift(extent_bp_shift_needed as u8);
 
         let ext = ext(&mut sb);
-        ext.recovery_passes_required[0] |= pass(RecoveryPass::check_extents_to_backpointers);
-        ext.recovery_passes_required[0] |= pass(RecoveryPass::check_backpointers_to_extents);
+        ext.recovery_passes_required |=
+            (RecoveryPass::check_extents_to_backpointers | RecoveryPass::check_backpointers_to_extents).stable();
         let silent = le64_bits_mut(&mut ext.errors_silent);
         silent.set(SbErrorId::backpointer_to_missing_ptr.0 as usize, true);
         silent.set(SbErrorId::ptr_to_missing_backpointer.0 as usize, true);

@@ -942,7 +942,7 @@ pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
         let _ = btree_lost_data(fs, &mut msg, btree);
         note_lost_extents(fs, btree, key);
 
-        if fs.recovery.runner.passes_complete.get() & (1 << RecoveryPass::check_topology as u32) != 0 {
+        if fs.recovery.runner.passes_complete.get().has(RecoveryPass::check_topology) {
             fs.emergency_read_only(&mut msg);
         }
 

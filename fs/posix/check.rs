@@ -940,14 +940,14 @@ pub mod ioctl {
     use crate::opts::{Opts, FsckErrOpt, OptId};
     use crate::fs::{OpenFs, RoRef};
     use crate::init::registry::{self, Claim, FsHandle, Opener};
-    use crate::init::passes::{passes_match, run_passes, PassFlags, RecoveryPass};
+    use crate::init::passes::{passes_match, run_passes, PassFlags, RecoveryPasses};
     use crate::opts::parse_mount_opts_cstr;
     use crate::os::kernel::{capable, Capability};
     use crate::util::refcount::TryRefcount;
     use crate::os::kobject::Kobject;
     use crate::util::place::Placed;
     use crate::util::refcount::RefGuard;
-    use crate::util::{alloc::Arc, log::{Log, LogLevel, Only}, names::set,
+    use crate::util::{alloc::Arc, log::{Log, LogLevel, Only},
                       thread_with_file::{Reader, StdioFile, StdioRedirect, ThreadWithFile}};
     use crate::os::ioctl::{UserStr, UserVstruct};
 
@@ -1096,10 +1096,10 @@ pub mod ioctl {
         let mut passes = passes_match(PassFlags::FSCK) & online;
 
         if opts.defined(OptId::recovery_passes) {
-            passes = opts.recovery_passes;
+            passes = RecoveryPasses::from_bits(opts.recovery_passes);
 
-            if passes & online != passes {
-                fs.log().err(message!("Cannot run passes {} online", set::<RecoveryPass>(passes & !online)));
+            if !online.contains(passes) {
+                fs.log().err(message!("Cannot run passes {} online", passes - online));
                 return -fs.err(Errcode::EINVAL_fsck_online_bad_passes).raw();
             }
         }

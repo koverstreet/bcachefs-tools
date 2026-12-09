@@ -186,8 +186,7 @@ pub fn ioctl_ret(ret: Result<isize, BchError>) -> isize {
 
 fn accounting_read_done(fs: &Fs) -> bool {
     fs.flags.get(FsFlag::new_fs) ||
-        fs.recovery.runner.passes_complete.get() &
-            (1 << RecoveryPass::accounting_read as u32) != 0
+        fs.recovery.runner.passes_complete.get().has(RecoveryPass::accounting_read)
 }
 
 fn query_uuid(fs: &Fs) -> Result<IoctlQueryUuid, BchError> {

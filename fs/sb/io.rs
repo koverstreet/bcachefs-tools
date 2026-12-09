@@ -155,7 +155,7 @@ use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, B
     SbFieldExt, SbFieldExtWhole, SbFieldType, SbHead, SbLayout};
 use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
 use crate::init::dev::{DiskSb, DevsMask, FsSb, SbBio, SbHandle, SbIo, SbRoom, SbStorage};
-use crate::init::passes::{self, passes_from_stable};
+use crate::init::passes::{self, RecoveryPasses};
 use crate::locking::Guard as _;
 use crate::opts::{opt_from_sb, opt_to_text, OPTS, OPT_SHOW_FULL_LIST, OptFlags, OptId, Opts};
 use crate::os::bio::{buf_nr_bvecs, Bio, BioBox, BioOwner, BioSubmit};
@@ -234,7 +234,7 @@ pub struct SbCpu {
     pub nsec_per_time_unit: u32,
     pub features: SbFeatures,
     pub compat: SbCompats,
-    pub recovery_passes_required: u64,
+    pub recovery_passes_required: RecoveryPasses,
     pub errors_silent: BitArray<[usize; bits_to_longs(SbErrorId::NR as usize)]>,
     pub btrees_lost_data: crate::Btrees,
     pub btrees_clean: crate::Btrees,
@@ -2745,8 +2745,7 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
 
     match handle.field::<SbFieldExt<Validated>>() {
         Some(e) => {
-            cpu.recovery_passes_required.set(
-                passes_from_stable(e.recovery_passes_required[0].get()));
+            cpu.recovery_passes_required.set(e.recovery_passes_required.passes());
 
             const _: () = assert!(SbErrorId::NR as usize <= 8 * 64, "errors_silent is [Le64; 8]");
             let silent = le64_bits(&e.errors_silent);

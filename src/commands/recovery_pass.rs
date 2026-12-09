@@ -2,12 +2,12 @@
 use anyhow::Result;
 use bcachefs_kernel::format::SbFieldExt;
 use bcachefs_kernel::opts::Opts;
-use bcachefs_kernel::init::passes;
+use bcachefs_kernel::init::passes::{RecoveryPass, RecoveryPasses};
 use clap::Parser;
 
 use crate::util::read_flag_list;
 
-use bcachefs_kernel::util::Printbuf;
+use bcachefs_kernel::util::{Printbuf, ToText};
 use bcachefs_kernel::sb::io::SbResize;
 
 /// List and manage scheduled recovery passes
@@ -29,19 +29,13 @@ pub struct RecoveryPassCli {
 
 fn cmd_recovery_pass(cli: RecoveryPassCli) -> Result<()> {
 
-    let mut passes_to_set: u64 = 0;
-    let mut passes_to_unset: u64 = 0;
+    let parse = |strs: &[String]| strs.iter().try_fold(RecoveryPasses::empty(), |passes, s| {
+        read_flag_list(s, bcachefs_kernel::names_by_value!(RecoveryPass), "recovery pass")
+            .map(|p| passes | RecoveryPasses::from_bits(p))
+    }).map(RecoveryPasses::stable);
 
-    for s in &cli.set {
-        passes_to_set |= read_flag_list(s, bcachefs_kernel::names_by_value!(bcachefs_kernel::init::passes::RecoveryPass), "recovery pass")?;
-    }
-
-    for s in &cli.unset {
-        passes_to_unset |= read_flag_list(s, bcachefs_kernel::names_by_value!(bcachefs_kernel::init::passes::RecoveryPass), "recovery pass")?;
-    }
-
-    passes_to_set = passes::passes_to_stable(passes_to_set);
-    passes_to_unset = passes::passes_to_stable(passes_to_unset);
+    let passes_to_set = parse(&cli.set)?;
+    let passes_to_unset = parse(&cli.unset)?;
 
     let devs: Vec<std::path::PathBuf> = cli.devices.iter().map(|d| d.as_str().into()).collect();
 
@@ -59,11 +53,11 @@ fn cmd_recovery_pass(cli: RecoveryPassCli) -> Result<()> {
         let ext = disk_sb.field_get_minsize::<SbFieldExt>(ext_u64s)
             .ok_or_else(|| anyhow::anyhow!("Error getting sb_field_ext"))?;
 
-        let r = &mut ext.recovery_passes_required[0];
-        r.set((r.get() & !passes_to_unset) | passes_to_set);
-        let scheduled = r.get();
+        let r = &mut ext.recovery_passes_required;
+        *r = (*r - passes_to_unset) | passes_to_set;
+        let scheduled = *r;
 
-        if passes_to_set != 0 || passes_to_unset != 0 {
+        if !passes_to_set.is_empty() || !passes_to_unset.is_empty() {
             fs.write_super_ret(&mut sb)
                 .map_err(|e| anyhow::anyhow!("error writing superblock: {e}"))?;
         }
@@ -72,8 +66,8 @@ fn cmd_recovery_pass(cli: RecoveryPassCli) -> Result<()> {
 
     let mut buf = Printbuf::new();
     write!(buf, "Scheduled recovery passes: ");
-    if scheduled != 0 {
-        passes::prt_stable(&mut buf, scheduled);
+    if !scheduled.is_empty() {
+        scheduled.to_text(&mut buf);
     } else {
         write!(buf, "(none)");
     }

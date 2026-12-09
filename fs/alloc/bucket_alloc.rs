@@ -71,8 +71,7 @@ impl Fs {
     /// a device without freespace initialized - which a resize has while it
     /// marks those the new range brings in.
     fn superblock_bucket_unmarked(&self, ca: &Dev, b: u64) -> bool {
-        let marked = self.recovery.runner.passes_complete.get() &
-            1 << RecoveryPass::trans_mark_dev_sbs as u32 != 0;
+        let marked = self.recovery.runner.passes_complete.get().has(RecoveryPass::trans_mark_dev_sbs);
         !(marked && ca.mi.get().freespace_initialized) && ca.is_superblock_bucket(b)
     }
 

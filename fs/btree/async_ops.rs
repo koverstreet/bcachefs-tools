@@ -217,7 +217,7 @@ impl Fs {
         a.as_pin_mut().get_mut().reg = Some(reg);
 
         let mut pending = r.pending.lock();
-        let replay_done = self.recovery.runner.passes_complete.get() & 1 << RecoveryPass::journal_replay as u32 != 0;
+        let replay_done = self.recovery.runner.passes_complete.get().has(RecoveryPass::journal_replay);
         if let Some(write) = replay_done.then(|| self.writes.tryget()).flatten() {
             r.running.fetch_add(1, AcqRel);
             drop(pending);

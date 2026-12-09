@@ -11,7 +11,7 @@ use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, MetadataVersion, Sb, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
-use crate::init::{dev::DiskSb, passes::{self, RecoveryPass}};
+use crate::init::{dev::DiskSb, passes::{self, RecoveryPasses, RecoveryPassStables}};
 use crate::sb::downgrade_format::{SbFieldDowngrade, SbFieldDowngradeEntry};
 use crate::sb::errors::{prt_error_ids, SbErrorId};
 use crate::sb::io::{SbFieldOps, SbResize};
@@ -47,9 +47,7 @@ impl SbFieldOps for Section {
         for e in f.start.iter() {
             prt!(out, "version:\t{}\n", e.version.get());
 
-            write!(out, "recovery passes:\t");
-            passes::prt_stable(out, e.recovery_passes[0].get());
-            out.newline();
+            prt!(out, "recovery passes:\t{}\n", e.recovery_passes);
 
             write!(out, "errors:\t");
             prt_error_ids(out, e.errors.iter().map(|id| SbErrorId(id.get().into())));
@@ -105,8 +103,7 @@ struct UpDown {
     version:  MetadataVersion,
     /// Every fsck pass, as well as @passes.
     all_fsck: bool,
-    /// BCH_RECOVERY_PASS_* bits.
-    passes:   u64,
+    passes:   RecoveryPasses,
     errors:   &'static [SbErrorId],
 }
 
@@ -116,7 +113,7 @@ macro_rules! table {
         &[$(UpDown {
             version:  MetadataVersion::$ver,
             all_fsck: false $(|| table!(@$all))?,
-            passes:   0 $(| 1 << RecoveryPass::$pass as u64)*,
+            passes:   RecoveryPasses::empty()$(.union(RecoveryPasses::$pass))*,
             errors:   &[$(SbErrorId::$err),*],
         }),*]
     };
@@ -243,9 +240,8 @@ pub(crate) fn ext(sb: &mut DiskSb) -> &mut SbFieldExt<Validated> {
 fn set_upgrade(sb: &mut DiskSb, table: &[UpDown], old: MetadataVersion, new: MetadataVersion) {
     let ext = ext(sb);
     for i in table.iter().filter(|i| old < i.version && i.version <= new) {
-        let fsck = if i.all_fsck { passes::fsck_passes() } else { 0 };
-        let passes = passes::passes_to_stable(i.passes | fsck);
-        ext.recovery_passes_required[0] |= passes;
+        let fsck = if i.all_fsck { passes::fsck_passes() } else { RecoveryPasses::empty() };
+        ext.recovery_passes_required |= (i.passes | fsck).stable();
         for e in i.errors {
             le64_bits_mut(&mut ext.errors_silent).set(e.0 as usize, true);
         }
@@ -290,7 +286,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
     let (handle, cpu) = sb.parts();
     let Some(d) = handle.field::<Section>() else { return };
 
-    let mut passes = [0; 2];
+    let mut passes = RecoveryPassStables::empty();
     let mut silent = [Le64::new(0); 8];
     for e in d.start.iter() {
         let minor = e.version.get().minor();
@@ -298,8 +294,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
             continue;
         }
 
-        passes[0] |= e.recovery_passes[0].get();
-        passes[1] |= e.recovery_passes[1].get();
+        passes |= e.recovery_passes;
         for id in e.errors.iter().map(|id| usize::from(id.get())) {
             if id < SbErrorId::NR as usize {
                 cpu.errors_silent.place().set(id, true);
@@ -311,9 +306,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
     }
 
     let ext = ext(sb);
-    for (w, p) in ext.recovery_passes_required.iter_mut().zip(passes) {
-        *w |= p;
-    }
+    ext.recovery_passes_required |= passes;
     for (w, s) in ext.errors_silent.iter_mut().zip(silent) {
         *w |= s.get();
     }
@@ -354,17 +347,17 @@ fn downgrade_entries(major: u32, version_incompat: MetadataVersion, have_stripes
     let mut table = Vec::new();
     for src in DOWNGRADE.iter().filter(|s| s.version.major() == major && s.version >= version_incompat) {
         let stripes = DOWNGRADE_STRIPES.iter().find(|s| have_stripes && s.version == src.version);
-        let passes = passes::passes_to_stable(src.passes | stripes.map_or(0, |s| s.passes));
+        let passes = (src.passes | stripes.map_or(RecoveryPasses::empty(), |s| s.passes)).stable();
         let errors: Vec<_> = Vec::try_from_iter(src.errors.iter()
             .chain(stripes.into_iter().flat_map(|s| s.errors))
             .map(|e| le::U16::new(e.0 as u16)))?;
-        if passes == 0 && errors.is_empty() {
+        if passes.is_empty() && errors.is_empty() {
             continue;
         }
 
         let mut head = Head::<SbFieldDowngradeEntry>::default();
         head.version.set(src.version);
-        head.recovery_passes = [le::U64::new(passes), le::U64::new(0)];
+        head.recovery_passes = passes;
         head.nr_errors = le::U16::new(errors.len() as u16);
         table.push(DowngradeEntry { head, errors })?;
     }

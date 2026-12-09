@@ -206,7 +206,7 @@ pub(crate) fn extent_ptr_to_text(out: &mut Printbuf, fs: Option<&Fs>, ptr: &Exte
             }
 
             let gens_valid = fs.flags.get(FsFlag::new_fs) ||
-                fs.recovery.runner.passes_complete.get() & (1 << RecoveryPass::alloc_read as u32) != 0;
+                fs.recovery.runner.passes_complete.get().has(RecoveryPass::alloc_read);
             // dev_ptr_stale_rcu()'s -1 for a bucket the device doesn't have
             let stale = if gens_valid { ca.ptr_stale(ptr, rcu).map_or(-1, i32::from) } else { 0 };
             if stale != 0 {

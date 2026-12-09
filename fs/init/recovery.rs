@@ -24,7 +24,7 @@ use crate::format::{BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bkey, Btree, Btrees, Error
     SbFeature, SbFeatures, SbFieldClean, ScrubJournalOpt, VersionUpgradeOpt};
 use crate::fs::{btree_id_can_reconstruct, btree_id_is_alloc, Fs, FsFlag as Flag};
 use crate::init::error::{self, id};
-use crate::init::passes::{self, run_explicit_sb, RecoveryPass, RunRecoveryPassFlags};
+use crate::init::passes::{self, run_explicit_sb, RecoveryPass, RecoveryPassStables, RunRecoveryPassFlags};
 use crate::journal::init::JournalStartInfo;
 use crate::journal::read::{journal_pos_from_member_info_resume, journal_read,
     journal_reread_for_rewind};
@@ -210,13 +210,11 @@ fn reconstruct_alloc(fs: &Fs) {
     {
         let mut w = fs.sb_write();
 
-        let required = &mut w.ext_mut().recovery_passes_required[0];
-        let mut v = required.get();
-        for &pass in passes![check_allocations, check_alloc_info, check_lrus, check_extents_to_backpointers,
-                            check_alloc_to_lru_refs] {
-            v |= 1 << pass.stable().0;
-        }
-        required.set(v);
+        let rebuild = Pass::check_allocations | Pass::check_alloc_info | Pass::check_lrus |
+            Pass::check_extents_to_backpointers | Pass::check_alloc_to_lru_refs;
+        let required = &mut w.ext_mut().recovery_passes_required;
+        *required |= rebuild.stable();
+        let required = *required;
 
         for e in [id::ptr_to_missing_alloc_key, id::ptr_gen_newer_than_bucket_gen, id::stale_dirty_ptr,
                   id::dev_usage_buckets_wrong, id::dev_usage_sectors_wrong, id::dev_usage_fragmented_wrong,
@@ -234,7 +232,7 @@ fn reconstruct_alloc(fs: &Fs) {
         compat.set(compat.get() - SbCompats::alloc_info);
 
         let opts = fs.opts_writer(&mut w);
-        opts.recovery_passes.set(opts.recovery_passes.get() | passes::passes_from_stable(v));
+        opts.recovery_passes.set(opts.recovery_passes.get() | required.passes().into_bits());
 
         w.sb_mut().features -= SbFeatures::no_alloc_info;
         w.dirty();
@@ -363,9 +361,7 @@ fn journal_replay_key_no_node(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: u
     let mut buf = Printbuf::new();
     prt!(&mut buf, "btree={} level={} {}", k.btree_id(), k.level(), BkeySC::from(bk).to_text(fs));
 
-    let scanned = passes::bit(Pass::scan_for_btree_nodes) |
-                  passes::bit(Pass::check_topology);
-    if fs.recovery.runner.passes_complete.get() & scanned == 0 {
+    if !fs.recovery.runner.passes_complete.get().intersects(Pass::scan_for_btree_nodes | Pass::check_topology) {
         fs.log().err(message!(
             "have key in journal replay for btree depth that does not exist, confused\n{}", buf));
         return fs.throw(Errcode::EINVAL_journal_replay_key_bad_btree_depth);
@@ -1010,8 +1006,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
     {
         let mut w = fs.sb_write();
         let error = fs.flags.get(Flag::error);
-        let passes_complete = fs.recovery.runner.passes_complete.get();
-        let complete = |p: Pass| passes_complete & passes::bit(p) != 0;
+        let complete = fs.recovery.runner.passes_complete.get();
 
         let version = w.sb().version.get();
         if w.sb().version_upgrade_complete() != version {
@@ -1046,7 +1041,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
          * the full (potentially very slow) pass every time and never clears
          * the flag.
          */
-        if complete(Pass::check_topology) &&
+        if complete.has(Pass::check_topology) &&
            !error &&
            !fs.flags.get(Flag::errors_not_fixed) {
             w.sb_mut().set_has_topology_errors(false);
@@ -1057,8 +1052,8 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             w.dirty();
         }
 
-        if complete(Pass::check_extents) &&
-           complete(Pass::check_indirect_extents) {
+        if complete.has(Pass::check_extents) &&
+           complete.has(Pass::check_indirect_extents) {
             w.set_compat(SbCompat::no_stale_ptrs);
         }
 
@@ -1066,7 +1061,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
          * check_allocations recomputes accounting, so it is what makes
          * the stripe fragmentation counters true.
          */
-        if complete(Pass::check_allocations) {
+        if complete.has(Pass::check_allocations) {
             w.set_compat(SbCompat::stripe_frag_accounting);
         }
 
@@ -1075,7 +1070,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
          * after it every inode's options have reached its ancestor
          * snapshots - and a later violation is a bug, not legacy state.
          */
-        if complete(Pass::check_inodes) {
+        if complete.has(Pass::check_inodes) {
             w.set_compat(SbCompat::inode_opts_propagated);
         }
     }
@@ -1182,7 +1177,7 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
 
         let ext = w.ext_mut();
         ext.errors_silent.fill(Le64::new(0));
-        ext.recovery_passes_required.fill(Le64::new(0));
+        ext.recovery_passes_required = RecoveryPassStables::empty();
         w.dirty();
     }
 

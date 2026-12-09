@@ -70,6 +70,7 @@
 
 use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
+use crate::init::passes_format::RecoveryPassStables;
 use crate::types::{Le16, Le32, Le64};
 use crate::util::vstructs::{cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, plain_bytes_mut, Entries,
                             EntriesMut, Head, State, Unsized, Unvalidated, VStructError, Validated};
@@ -998,7 +999,7 @@ pub struct SbFieldClean {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct SbFieldExt {
-    pub recovery_passes_required: [Le64; 2],
+    pub recovery_passes_required: RecoveryPassStables,
     pub errors_silent: [Le64; 8],
     pub btrees_lost_data: Btrees,
     #[members]

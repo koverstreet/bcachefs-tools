@@ -17,7 +17,7 @@
 //! come from where they are - over what only the runner reads, publishing
 //! what others read unlocked, a word at a time.
 
-pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPassStable};
+pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPasses, RecoveryPassStable, RecoveryPassStables};
 
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::data_structures::{enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
@@ -34,7 +34,7 @@ use crate::os::workqueue::{Queue, ReffedWork};
 use crate::posix::{inode, inode_format::BCACHEFS_ROOT_INO};
 use crate::sb::io::{SbFieldOps, SbResize, SbWrite};
 use crate::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::{self, SubvolInum}};
-use crate::types::{le64_bits_mut, Le32, Le64};
+use crate::types::{Le32, Le64};
 use crate::util::place::Contained;
 use crate::util::vstructs::{Head, Unvalidated, Validated};
 use crate::util::{alloc::Vec, names, DateTime, Nsecs, Printbuf};
@@ -85,9 +85,9 @@ pub struct RecoveryRunner {
      * (delete_dead_snapshots <-> check_subvols on an unrepairable
      * snapshot/subvol edge).
      */
-    pub passes_attempted: u64,
-    pub passes_failing: u64,
-    pub passes_ratelimiting: u64,
+    pub passes_attempted: RecoveryPasses,
+    pub passes_failing: RecoveryPasses,
+    pub passes_ratelimiting: RecoveryPasses,
     /*
      * Cost-model retry ratelimit for the passes in passes_failing, kept in
      * memory only: a failing pass must not write the sb RecoveryPassEntry,
@@ -106,13 +106,13 @@ pub struct RecoveryRunner {
 #[derive(MaybeZeroable, Publish)]
 pub struct RecoveryWords {
     /* counterpart to c->sb.recovery_passes_required */
-    pub scheduled_passes_ephemeral: u64,
-    pub current_passes: u64,
+    pub scheduled_passes_ephemeral: RecoveryPasses,
+    pub current_passes: RecoveryPasses,
     pub current_pass: RecoveryPass,
     /* never rewinds version of curr_pass */
     pub pass_done: RecoveryPass,
     /* bitmask of recovery passes that we actually ran */
-    pub passes_complete: u64,
+    pub passes_complete: RecoveryPasses,
 }
 
 #[placed(Fs.recovery)]
@@ -200,26 +200,9 @@ pub mod pass {
     RecoveryPass_arms!(pass_types);
 }
 
-/// Each pass's stable id, by pass.
-const TO_STABLE: [u8; NR] = {
-    let (mut t, mut i) = ([0; NR], 0);
-    while i < NR {
-        t[i] = Pass::from_bits(i as u32).stable().0 as u8;
-        i += 1;
-    }
-    t
-};
-
-// a mask of passes is a u64
-const _: () = assert!(NR <= 64);
-
 /// Pass 0, recovery_pass_empty: what current_pass, rewound_to and
 /// rewound_from hold for none.
 const NONE: Pass = Pass::recovery_pass_empty;
-
-pub(crate) fn bit(pass: Pass) -> u64 {
-    1 << pass as u32
-}
 
 /// Pass number @pass's name, if it's one this version has.
 pub fn name(pass: u32) -> Option<&'static str> {
@@ -227,13 +210,18 @@ pub fn name(pass: u32) -> Option<&'static str> {
 }
 
 /// The passes that run at any of @flags.
-pub fn passes_match(flags: PassFlags) -> u64 {
-    (0..NR).filter(|&p| Pass::from_bits(p as u32).when().intersects(flags)).fold(0, |m, p| m | 1 << p)
+pub fn passes_match(flags: PassFlags) -> RecoveryPasses {
+    Pass::ALL.iter().copied().filter(|p| p.when().intersects(flags)).collect()
 }
 
 /// The passes an fsck runs.
-pub fn fsck_passes() -> u64 {
+pub fn fsck_passes() -> RecoveryPasses {
     passes_match(PassFlags::FSCK)
+}
+
+/// Every pass from @pass on.
+fn passes_from(pass: Pass) -> RecoveryPasses {
+    Pass::ALL.iter().copied().filter(|&p| p >= pass).collect()
 }
 
 /// A placeholder, so scan_for_btree_nodes isn't pass 0.
@@ -258,59 +246,58 @@ crate::recovery_pass!(lookup_root_inode => lookup_root_inode);
 //
 // What the superblock records passes by: a pass's number changes as passes
 // are added and reordered, its stable id never does. An id no pass has now -
-// a pass since removed - is pass 0, recovery_pass_empty, as in C.
+// a pass since removed, or one a newer version added - is no pass, and is
+// printed by number.
 
 const STABLE_NR: usize = {
-    let (mut max, mut i) = (0, 0);
+    let (mut nr, mut i) = (0, 0);
     while i < NR {
-        if TO_STABLE[i] > max {
-            max = TO_STABLE[i];
+        let id = Pass::from_bits(i as u32).stable().0 as usize;
+        if id >= nr {
+            nr = id + 1;
         }
         i += 1;
     }
-    max as usize + 1
+    nr
 };
+
+// a set of stable ids is a u128's bits
+const _: () = assert!(STABLE_NR <= 128);
 
 /// Each stable id's pass, by id. Evaluated at build time, so an id two passes
 /// have fails the build.
-const FROM_STABLE: [u8; STABLE_NR] = {
-    let (mut map, mut seen, mut i) = ([0; STABLE_NR], [false; STABLE_NR], 0);
+const FROM_STABLE: [Option<Pass>; STABLE_NR] = {
+    let (mut map, mut i) = ([None; STABLE_NR], 0);
     while i < NR {
-        let id = TO_STABLE[i] as usize;
-        assert!(!seen[id], "recovery pass stable id reused");
-        (map[id], seen[id]) = (i as u8, true);
+        let pass = Pass::from_bits(i as u32);
+        let id = pass.stable().0 as usize;
+        assert!(map[id].is_none(), "recovery pass stable id reused");
+        map[id] = Some(pass);
         i += 1;
     }
     map
 };
 
-// a mask of stable ids is a u64
-const _: () = assert!(STABLE_NR <= 64);
-
-/// Stable id @stable's pass, as an index.
-fn from_stable(stable: usize) -> usize {
-    FROM_STABLE.get(stable).map_or(0, |&p| p.into())
+impl RecoveryPassStable {
+    /// The pass with this id, if this version has one.
+    pub const fn pass(self) -> Option<Pass> {
+        let id = self.0 as usize;
+        if id < STABLE_NR { FROM_STABLE[id] } else { None }
+    }
 }
 
-/// Mask @v, each bit @i moved to @map[i].
-fn map_bits(v: u64, map: &[u8]) -> u64 {
-    map.iter().enumerate().filter(|&(i, _)| v & 1 << i != 0).fold(0, |r, (_, &to)| r | 1 << to)
+impl RecoveryPasses {
+    /// Their stable ids: what the superblock records them as.
+    pub fn stable(self) -> RecoveryPassStables {
+        self.into_iter().map(Pass::stable).collect()
+    }
 }
 
-/// A mask of passes as their stable ids.
-pub fn passes_to_stable(v: u64) -> u64 {
-    map_bits(v, &TO_STABLE)
-}
-
-/// A mask of stable ids as the passes they are.
-pub fn passes_from_stable(v: u64) -> u64 {
-    map_bits(v, &FROM_STABLE)
-}
-
-/// The recovery passes in @stable - bits of their stable index, as the
-/// superblock stores them - by name.
-pub fn prt_stable(out: &mut Printbuf, stable: u64) {
-    names::prt_set::<Pass>(out, passes_from_stable(stable))
+impl RecoveryPassStables {
+    /// The passes they are, those this version has.
+    pub fn passes(self) -> RecoveryPasses {
+        self.into_iter().filter_map(RecoveryPassStable::pass).collect()
+    }
 }
 
 // ── The superblock section ───────────────────────────────────────────────────
@@ -326,8 +313,7 @@ impl SbFieldOps for SbFieldRecoveryPasses<Validated> {
 
         write!(out, "Pass\tLast run\tLast runtime\n");
         for (stable, e) in r.start.iter().enumerate().filter(|(_, e)| e.last_run.get() != 0) {
-            names::prt_name(out, <Pass as names::Names>::ENTRIES, from_stable(stable) as u64);
-            prt!(out, "\t{}\t{}{}\n", DateTime(e.last_run.get() as i64),
+            prt!(out, "{}\t{}\t{}{}\n", RecoveryPassStable(stable as u32), DateTime(e.last_run.get() as i64),
                  Nsecs(u64::from(e.last_runtime.get()) * NSEC_PER_SEC),
                  if e.no_ratelimit() { " (no ratelimit)" } else { "" });
         }
@@ -398,10 +384,10 @@ pub fn set_no_ratelimit(fs: &Fs, pass: Pass) {
 fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
     let mut sb = fs.sb_lock();
     let ext = sb.field_mut::<SbFieldExt<Validated>>().expect("an ext section");
-    le64_bits_mut(&mut ext.recovery_passes_required).set(pass.stable().0 as usize, false);
+    ext.recovery_passes_required -= pass.stable();
     // the runner takes each pass off current_passes before running it: none
     // left, this was the last
-    if fs.recovery.runner.current_passes.get() == 0 {
+    if fs.recovery.runner.current_passes.get().is_empty() {
         ext.errors_silent.fill(Le64::new(0));
     }
 
@@ -465,7 +451,7 @@ fn lock(fs: &Fs) -> Recovery<'_> {
 /// Whether recovery has @pass still to run, or running: as
 /// recovery_pass_will_run(). Never true outside recovery.
 pub fn will_run(fs: &Fs, pass: Pass) -> bool {
-    fs.flags.get(FsFlag::in_recovery) && fs.recovery.runner.current_passes.get() & bit(pass) != 0
+    fs.flags.get(FsFlag::in_recovery) && fs.recovery.runner.current_passes.get().has(pass)
 }
 
 /// Whether recovery work should stop - the filesystem going read-only, or
@@ -501,12 +487,13 @@ pub(crate) fn set_pass_done(fs: &Fs, pass: Pass) {
 // ── Scheduling ───────────────────────────────────────────────────────────────
 
 /// Every pass that depends on @pass, transitively, and @pass.
-fn pass_dependents(pass: usize) -> u64 {
-    let mut passes = 1u64 << pass;
+fn pass_dependents(pass: Pass) -> RecoveryPasses {
+    let mut passes = RecoveryPasses::of(pass);
     loop {
-        let more = (0..NR).filter(|&i| passes & 1 << i == 0 && passes & Pass::from_bits(i as u32).depends().into_bits() != 0)
-                          .fold(0, |m, i| m | 1 << i);
-        if more == 0 {
+        let more: RecoveryPasses = Pass::ALL.iter().copied()
+            .filter(|&p| !passes.has(p) && p.depends().intersects(passes))
+            .collect();
+        if more.is_empty() {
             return passes;
         }
         passes |= more;
@@ -515,9 +502,8 @@ fn pass_dependents(pass: usize) -> u64 {
 
 /// Whether @pass, and those of @passes that depend on it, can all run online -
 /// in the background, after mount.
-fn should_defer(pass: usize, passes: u64) -> bool {
-    let passes = (passes & pass_dependents(pass)) | 1 << pass;
-    passes == passes & passes_match(PassFlags::ONLINE)
+fn should_defer(pass: Pass, passes: RecoveryPasses) -> bool {
+    passes_match(PassFlags::ONLINE).contains((passes & pass_dependents(pass)) | pass)
 }
 
 /// Whether this run may execute @pass, as opposed to only scheduling it: the
@@ -535,7 +521,7 @@ fn may_run_now(fs: &Fs, pass: Pass) -> bool {
 fn needs_rewind(fs: &Fs, r: &Recovery<'_>, pass: Pass) -> bool {
     fs.flags.get(FsFlag::running_recovery_passes) &&
         fs.recovery.runner.current_pass.get() > pass &&
-        r.passes_attempted & bit(pass) == 0
+        !r.passes_attempted.has(pass)
 }
 
 /// Never record scan_for_btree_nodes in the superblock: check_topology runs it
@@ -549,7 +535,7 @@ fn is_persistent(pass: Pass) -> bool {
 /// ratelimited, and if not it's taken out of @flags.
 fn needs_set(fs: &Fs, r: &Recovery<'_>, pass: Pass, flags: &mut Flags, sb: Option<&Sb>) -> bool {
     if flags.contains(Flags::skip_if_complete) &&
-       fs.recovery.runner.passes_complete.get() & bit(pass) != 0 {
+       fs.recovery.runner.passes_complete.get().has(pass) {
         return false;
     }
 
@@ -581,11 +567,11 @@ fn needs_set(fs: &Fs, r: &Recovery<'_>, pass: Pass, flags: &mut Flags, sb: Optio
         fs.recovery.runner.current_passes.get()
     };
 
-    if already_running & bit(pass) == 0 {
+    if !already_running.has(pass) {
         return true;
     }
 
-    if !flags.contains(Flags::ratelimit) && r.passes_ratelimiting & bit(pass) != 0 {
+    if !flags.contains(Flags::ratelimit) && r.passes_ratelimiting.has(pass) {
         return true;
     }
 
@@ -603,7 +589,8 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
     debug_assert_eq!(w.is_none(), flags.contains(Flags::ephemeral));
 
     let opts = fs.opts();
-    if opts.norecovery.get() != 0 || opts.recovery_passes_exclude.get() & bit(pass) != 0 {
+    if opts.norecovery.get() != 0 ||
+       RecoveryPasses::from_bits(opts.recovery_passes_exclude.get()).has(pass) {
         return Ok(());
     }
 
@@ -621,12 +608,12 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
     let ratelimit = flags.contains(Flags::ratelimit);
 
     if flags.contains(Flags::ephemeral) || !is_persistent(pass) {
-        *r.published().scheduled_passes_ephemeral.place() |= bit(pass);
+        *r.published().scheduled_passes_ephemeral.place() |= pass;
     } else {
         let w = w.expect("not ephemeral: an sb_write");
         let ext = w.field_mut::<SbFieldExt<Validated>>().expect("an ext section");
-        let required = le64_bits_mut(&mut ext.recovery_passes_required);
-        let new = !required.replace(pass.stable().0 as usize, true);
+        let new = !ext.recovery_passes_required.has(pass.stable());
+        ext.recovery_passes_required |= pass.stable();
         w.record(new);
     }
 
@@ -647,11 +634,7 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
         return fs.throw(Errcode::cannot_rewind_recovery);
     }
 
-    if ratelimit {
-        r.passes_ratelimiting |= bit(pass);
-    } else {
-        r.passes_ratelimiting &= !bit(pass);
-    }
+    r.passes_ratelimiting.set(pass, ratelimit);
 
     let rewind = needs_rewind(fs, &r, pass);
 
@@ -676,7 +659,7 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
      */
     let run_now = may_run_now(fs, pass) &&
         (rewind ||
-         (!should_defer(pass as usize, rec.current_passes.get()) && r.passes_attempted & bit(pass) == 0));
+         (!should_defer(pass, rec.current_passes.get()) && !r.passes_attempted.has(pass)));
 
     /*
      * Ephemeral scheduling is best-effort and must never rewind: the caller
@@ -690,7 +673,7 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
                pass.name(), pass as u32, rec.current_pass.get().name(), rec.current_pass.get() as u32,
                if rewind { " - rewinding" } else { "" });
 
-        *r.published().current_passes.place() |= bit(pass);
+        *r.published().current_passes.place() |= pass;
 
         if rewind {
             let rewound_to = if r.rewound_to != NONE { r.rewound_to.min(pass) } else { pass };
@@ -749,7 +732,7 @@ pub fn run_explicit(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags: Flags) -
 /// it; else recovery_pass_will_run - it's scheduled, and runs later.
 pub fn require(fs: &Fs, out: &mut Printbuf, pass: Pass) -> Result<(), BchError> {
     if fs.flags.get(FsFlag::running_recovery_passes) &&
-       fs.recovery.runner.passes_complete.get() & bit(pass) != 0 {
+       fs.recovery.runner.passes_complete.get().has(pass) {
         return Ok(());
     }
 
@@ -802,7 +785,7 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
             let runtime = (end_time - start_time).max(0);
 
             let mut r = lock(fs);
-            r.passes_failing |= bit(pass);
+            r.passes_failing |= pass;
             r.passes_failing_nr[pass] = r.passes_failing_nr[pass].saturating_add(1);
             let (nr, backoff) = (r.passes_failing_nr[pass], failing_pass_backoff(&r, pass));
             /*
@@ -830,7 +813,7 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
     }
 
     let mut r = lock(fs);
-    r.passes_failing = 0;
+    r.passes_failing = RecoveryPasses::empty();
     r.passes_failing_nr[pass] = 0;
     drop(r);
 
@@ -844,7 +827,7 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
 /// back for one in their past if a pass requires it. With @failfast, stop at
 /// the first that fails; else the last error is returned, after running the
 /// rest.
-pub fn run_passes(fs: &Fs, mut passes: u64, failfast: bool) -> Result<(), BchError> {
+pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result<(), BchError> {
     /*
      * The rewind machinery (needs_rewind(), require(), run_explicit_sb())
      * keys on this, not BCH_FS_in_recovery: we can rewind whenever the pass
@@ -857,7 +840,7 @@ pub fn run_passes(fs: &Fs, mut passes: u64, failfast: bool) -> Result<(), BchErr
     let mut r = lock(fs);
 
     if fs.feature(SbFeature::no_alloc_info) {
-        passes &= !passes_match(PassFlags::ALLOC);
+        passes -= passes_match(PassFlags::ALLOC);
     }
 
     /*
@@ -873,9 +856,9 @@ pub fn run_passes(fs: &Fs, mut passes: u64, failfast: bool) -> Result<(), BchErr
      * rather than silently returning success having done nothing.
      */
     if !fs.flags.get(FsFlag::in_fsck) {
-        for &p in Pass::ALL.iter().filter(|&&p| r.passes_failing & bit(p) != 0) {
+        for p in r.passes_failing {
             if entry_ratelimited(&r.passes_failing_ratelimit[p], failing_pass_backoff(&r, p)) {
-                passes &= !bit(p);
+                passes -= p;
             }
         }
     }
@@ -886,7 +869,7 @@ pub fn run_passes(fs: &Fs, mut passes: u64, failfast: bool) -> Result<(), BchErr
      * run is fair game again; within one run, attempted passes are never
      * rewound to or re-queued behind current_pass.
      */
-    r.passes_attempted = 0;
+    r.passes_attempted = RecoveryPasses::empty();
 
     /*
      * Passes scheduled ephemerally mid-run (e.g. delete_dead_snapshots via a
@@ -899,17 +882,15 @@ pub fn run_passes(fs: &Fs, mut passes: u64, failfast: bool) -> Result<(), BchErr
     let mut ret = Ok(());
     let mut prev = NONE;
 
-    while rec.current_passes.get() != 0 {
+    while let Some(pass) = rec.current_passes.get().into_iter().next() {
         scheduled |= rec.current_passes.get();
-
-        let pass = Pass::from_bits(rec.current_passes.get().trailing_zeros());
 
         let (runner, w) = r.parts();
         w.current_pass.set(pass);
         runner.pass_start_time = ktime_get_ns();
-        *w.current_passes.place() &= !bit(pass);
-        *w.scheduled_passes_ephemeral.place() &= !bit(pass);
-        runner.passes_attempted |= bit(pass);
+        *w.current_passes.place() -= pass;
+        *w.scheduled_passes_ephemeral.place() -= pass;
+        runner.passes_attempted |= pass;
 
         drop(r);
         let ret2 = run_pass(fs, pass).and_then(|()| fs.journal_flush());
@@ -919,12 +900,12 @@ pub fn run_passes(fs: &Fs, mut passes: u64, failfast: bool) -> Result<(), BchErr
             r.rewound_from = r.rewound_from.max(pass);
             // Restore current_passes up to and including rewound_to
             let (runner, w) = r.parts();
-            *w.current_passes.place() |= scheduled & (!0u64 << runner.rewound_to as u32);
+            *w.current_passes.place() |= scheduled & passes_from(runner.rewound_to);
             runner.rewound_to = NONE;
         } else if ret2.is_ok() {
             let w = r.published();
             w.pass_done.set(w.pass_done.get().max(pass));
-            *w.passes_complete.place() |= bit(pass);
+            *w.passes_complete.place() |= pass;
         } else {
             ret = ret2;
         }
@@ -967,7 +948,7 @@ pub(crate) fn async_runner(recovery: &FsRecovery) {
     };
 
     let ratelimiting = lock(fs).passes_ratelimiting;
-    let passes = (required | recovery.runner.scheduled_passes_ephemeral.get()) & !ratelimiting & passes_match(PassFlags::ONLINE);
+    let passes = ((required | recovery.runner.scheduled_passes_ephemeral.get()) - ratelimiting) & passes_match(PassFlags::ONLINE);
     // an online fsck's, closed as it finished: not this run's to stop
     fs.flags.set(FsFlag::recovery_cancelled, false);
     let _ = run_passes(fs, passes, false);
@@ -996,10 +977,12 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
      * We can't allow set_may_go_rw to be excluded; that would cause us to
      * use the journal replay keys for updates where it's not expected.
      */
-    *fs.opts_writer(&mut fs.sb_lock()).recovery_passes_exclude.place() &= !bit(Pass::set_may_go_rw);
+    *fs.opts_writer(&mut fs.sb_lock()).recovery_passes_exclude.place() &= !RecoveryPasses::set_may_go_rw.into_bits();
     let opts = fs.opts();
+    let (explicit, excluded) = (RecoveryPasses::from_bits(opts.recovery_passes.get()) & RecoveryPasses::all(),
+                                RecoveryPasses::from_bits(opts.recovery_passes_exclude.get()) & RecoveryPasses::all());
 
-    lock(fs).published().scheduled_passes_ephemeral.set(opts.recovery_passes.get());
+    lock(fs).published().scheduled_passes_ephemeral.set(explicit);
 
     /*
      * Scheduled passes are repair the superblock is asking for - an upgrade
@@ -1009,19 +992,22 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
      * at it rather than fix it, where check_allocations rebuilding the world
      * before the first command is the opposite of what was asked for.
      */
+    let none = RecoveryPasses::empty();
     let mut passes = passes_match(PassFlags::ALWAYS)
-        | if fs.sb.clean.get() == 0 { passes_match(PassFlags::UNCLEAN) } else { 0 }
-        | if opts.fsck.get() != 0 { fsck_passes() } else { 0 }
-        | opts.recovery_passes.get()
-        | if opts.recovery_passes_skip_scheduled.get() == 0 { fs.sb.recovery_passes_required.get() } else { 0 };
+        | if fs.sb.clean.get() == 0 { passes_match(PassFlags::UNCLEAN) } else { none }
+        | if opts.fsck.get() != 0 { fsck_passes() } else { none }
+        | explicit
+        | if opts.recovery_passes_skip_scheduled.get() == 0 { fs.sb.recovery_passes_required.get() } else { none };
 
     if opts.recovery_pass_last.get() != 0 {
-        passes &= 1u64.checked_shl(u32::from(opts.recovery_pass_last.get()) + 1).map_or(!0, |b| b - 1);
+        if let Some(after) = Pass::try_from_bits(u32::from(opts.recovery_pass_last.get()) + 1) {
+            passes -= passes_from(after);
+        }
     }
 
-    passes &= !opts.recovery_passes_exclude.get();
+    passes -= excluded;
 
-    passes &= !(bit(from) - 1);
+    passes &= passes_from(from);
 
     /*
      * Defer passes that can be run online, and don't have dependents that
@@ -1030,15 +1016,12 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
      * clean (bch2_fs_recovery()): that check needs the run it's checking
      * finished, and its own run finished before it judges it.
      */
-    let mut defer = 0;
+    let mut defer = RecoveryPasses::empty();
     if opts.fsck.get() == 0 && !cfg!(CONFIG_BCACHEFS_DEBUG) {
-        for i in 0..NR {
-            if passes & 1 << i != 0 &&
-               opts.recovery_passes.get() & 1 << i == 0 &&
-               !Pass::from_bits(i as u32).when().intersects(PassFlags::NODEFER) &&
-               should_defer(i, passes) {
-                defer |= 1 << i;
-                passes &= !(1 << i);
+        for p in passes - explicit {
+            if !p.when().intersects(PassFlags::NODEFER) && should_defer(p, passes) {
+                defer |= p;
+                passes -= p;
             }
         }
     }
@@ -1050,10 +1033,9 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
 
     fs.flags.set(FsFlag::in_recovery, false);
 
-    if defer != 0 {
+    if !defer.is_empty() {
         let mut msg = fs.log().msg().notice();
-        write!(msg, "Running the following recovery passes in the background:\n");
-        names::prt_set::<Pass>(&mut msg, defer);
+        prt!(msg, "Running the following recovery passes in the background:\n{}", defer);
 
         *lock(fs).published().scheduled_passes_ephemeral.place() |= defer;
     }
@@ -1066,7 +1048,7 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
      * we went rw, so their own kick was a no-op. (Itself a no-op in
      * nochanges - see run_async().)
      */
-    if fs.recovery.runner.scheduled_passes_ephemeral.get() != 0 {
+    if !fs.recovery.runner.scheduled_passes_ephemeral.get().is_empty() {
         run_async(fs);
     }
 
@@ -1085,11 +1067,7 @@ pub fn status_to_text(fs: &Fs, out: &mut Printbuf) {
         let runner = lock(fs);
         (runner.passes_failing, runner.pass_start_time, runner.rewound_from)
     };
-    let line = |out: &mut Printbuf, what: &str, passes: u64| {
-        write!(out, "{what}:\t");
-        names::prt_set::<Pass>(out, passes);
-        out.newline();
-    };
+    let line = |out: &mut Printbuf, what: &str, passes: RecoveryPasses| prt!(out, "{what}:\t{}\n", passes);
 
     out.tabstop_push(32);
     line(out, "Scheduled (superblock)", fs.sb.recovery_passes_required.get());
@@ -1128,8 +1106,8 @@ pub fn go_rw_in_recovery(fs: &Fs) -> bool {
          fs.opts().read_only.get() == 0 ||
          fs.sb.clean.get() == 0 ||
          fs.opts().recovery_passes.get() != 0 ||
-         fs.sb.recovery_passes_required.get() != 0 ||
-         fs.recovery.runner.scheduled_passes_ephemeral.get() != 0 ||
+         !fs.sb.recovery_passes_required.get().is_empty() ||
+         !fs.recovery.runner.scheduled_passes_ephemeral.get().is_empty() ||
          (fs.opts().fsck.get() != 0 && !fs.feature(SbFeature::no_alloc_info)))
 }
 
@@ -1137,21 +1115,16 @@ pub fn go_rw_in_recovery(fs: &Fs) -> bool {
 mod tests {
     use super::*;
 
-    /// Every pass is its stable id's; an id no pass has is pass 0; and a mask
+    /// Every pass is its stable id's; an id no pass has is none; and a set
     /// goes there and back.
     #[test]
     fn stable_ids() {
-        for p in 0..NR {
-            assert_eq!(from_stable(TO_STABLE[p].into()), p);
+        for &p in Pass::ALL {
+            assert_eq!(p.stable().pass(), Some(p));
         }
-        let unused = (0..STABLE_NR).find(|&id| !TO_STABLE.contains(&(id as u8)));
-        if let Some(id) = unused {
-            assert_eq!(from_stable(id), 0);
-        }
-        assert_eq!(from_stable(STABLE_NR), 0);
+        assert_eq!(RecoveryPassStable(STABLE_NR as u32).pass(), None);
 
-        let all = u64::MAX >> (64 - NR);
-        assert_eq!(passes_from_stable(passes_to_stable(all)), all);
+        assert_eq!(RecoveryPasses::all().stable().passes(), RecoveryPasses::all());
 
         let pass = Pass::check_topology;
         assert_eq!((pass.stable().0, pass.name()), (4, "check_topology"));

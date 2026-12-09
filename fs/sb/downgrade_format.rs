@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::format::MetadataVersion;
+use crate::init::passes_format::RecoveryPassStables;
 use crate::types::Le16;
 use cstruct_macros::{counted, whole, MaybeZeroable, Plain, TypeInfo};
 use zerocopy::byteorder::little_endian as le;
 
 /*
- * Packed, recovery_passes at offset 2: zerocopy's le::U64, aligned to 1,
- * not Le64, which Rust would pad for.
+ * Packed, recovery_passes at offset 2: a set of bytes, aligned to 1, not
+ * Le64s, which Rust would pad for.
  */
 #[counted(nr_errors)]
 #[repr(C, align(2))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldDowngradeEntry {
     pub version: Le16<MetadataVersion>,
-    pub recovery_passes: [le::U64; 2],
+    pub recovery_passes: RecoveryPassStables,
     pub nr_errors: le::U16,
     pub errors: [le::U16; 0],
 }
