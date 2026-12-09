@@ -17,15 +17,14 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags};
 use crate::c;
 use crate::data::ec::format::Stripe;
-use crate::data::ec::head::StripeBlockMask;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 use crate::data::extents_format::ExtentPtr;
 use crate::sb::members_format::MemberErrorType;
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::util::alloc::KBox;
-use crate::data::ec::buf::{block_checksum, blocks_in, errs_only_dev_offline, errs_to_text, validate, Blocks, MemWait,
-                           StripeBuf, EC_BLOCKS_ALL, POST, PRE};
-use crate::data::ec::stripe::{ptr_matches_stripe, shape, MAX_BLOCKS};
+use crate::data::ec::buf::{block_checksum, errs_only_dev_offline, errs_to_text, validate, Blocks, MemWait,
+                           StripeBuf, POST, PRE};
+use crate::data::ec::stripe::{ptr_matches_stripe, shape, StripeBlockMask, MAX_BLOCKS};
 use crate::errcode::{AtomicError, Errcode, BchError};
 use crate::fs::Fs;
 use crate::init::error::{count_fsck_err, id};
@@ -266,11 +265,11 @@ impl<M: RoundBuf> BlockIo<'_, M, waiter::Async> {
     }
 }
 
-pub(crate) fn read_sync(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, blocks: u32) {
+pub(crate) fn read_sync(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, blocks: StripeBlockMask) {
     let errs = {
         stack_pin_init!(let done = Gather::new());
         let mut io = BlockIo::<_, waiter::Sync>::read(fs, buf, &done);
-        for i in blocks_in(blocks & ((1u64 << s.v().nr_blocks) - 1) as u32) {
+        for i in (blocks & shape(s).blocks()).iter_ones() {
             io.submit(s, i);
         }
         io.wait_sync(Sleep::IDLE)
@@ -297,10 +296,11 @@ pub fn scrub_block(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: usize) -> R
     }
     let granularity = 1u32 << sh.csum_granularity_bits;
 
-    let mut buf = StripeBuf::new(fs, s, 1 << block, 0, granularity.min(sh.sectors), MemWait::Never)?;
+    let one: StripeBlockMask = [block].into_iter().collect();
+    let mut buf = StripeBuf::new(fs, s, one, 0, granularity.min(sh.sectors), MemWait::Never)?;
     for offset in (0..sh.sectors).step_by(granularity as usize) {
         buf.slide(s, offset);
-        read_sync(fs, s, &mut buf, 1 << block);
+        read_sync(fs, s, &mut buf, one);
 
         if let Some(e) = buf.err[PRE][block] {
             return Err(e);
@@ -345,7 +345,7 @@ pub(crate) async fn read_extent(fs: &Fs, btree: Btree, data_pos: Bpos, bio: &mut
         let mut io = BlockIo::<_, waiter::Async>::read(fs, &mut buf, &done);
         {
             let s = BkeySC::from(&key).arm::<Stripe>().expect("a stripe, as looked up");
-            for i in blocks_in(EC_BLOCKS_ALL & ((1u64 << s.v().nr_blocks) - 1) as u32) {
+            for i in shape(s).blocks().iter_ones() {
                 io.submit(s, i);
             }
         }
@@ -383,7 +383,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
             let rcu = read_lock();
             for (i, p) in s.v().block_ptrs().iter().enumerate() {
                 if fs.dev_rcu(p.dev().into(), &rcu).is_some_and(|ca| ca.dev_ptr_stale(p, &rcu)) {
-                    stale.set(i);
+                    stale.set(i, true);
                 }
             }
             Ok(Some(true))
@@ -412,7 +412,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
         return fs.throw(Errcode::stripe_reconstruct);
     }
 
-    if stale != StripeBlockMask::default() {
+    if stale.any() {
         let mut m = ratelimit!(fs.log()).msg();
         prt!(&mut m, "Stripe with stale pointer(s):\n{}", s.to_text(fs));
         count_fsck_err(fs, id::stale_dirty_ptr, &mut m);
@@ -420,7 +420,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
                                      RunRecoveryPassFlags::from_bits_retain(0));
     }
 
-    let Ok(mut buf) = StripeBuf::new(fs, s, EC_BLOCKS_ALL, offset, sectors, MemWait::Never) else {
+    let Ok(mut buf) = StripeBuf::new(fs, s, shape(s).blocks(), offset, sectors, MemWait::Never) else {
         prt!(msg, "error allocating stripe data buffers\n{}\n", s.to_text(fs));
         return fs.throw(Errcode::stripe_reconstruct_enomem);
     };
@@ -435,7 +435,7 @@ fn reconstruct_finish(fs: &Fs, key: &BkeyBuf, buf: &mut StripeBuf, block: usize,
 
     // stale: the stripe was deleted or replaced and the extent has changed -
     // retried, as a direct read of a stale pointer is
-    let ret = validate(fs, s, buf, false, EC_BLOCKS_ALL);
+    let ret = validate(fs, s, buf, false, shape(s).blocks());
     if ret.is_err_and(|e| e == BchError::from(Errcode::stripe_reconstruct_stale_race)) {
         return Err(crate::data::read::stale(fs, flags));
     }
@@ -450,7 +450,7 @@ fn reconstruct_finish(fs: &Fs, key: &BkeyBuf, buf: &mut StripeBuf, block: usize,
         return Ok(());
     }
 
-    errs_to_text(msg, fs, s, buf, false, EC_BLOCKS_ALL);
+    errs_to_text(msg, fs, s, buf, false, shape(s).blocks());
 
     if buf.nr_failed(PRE) != 0 || buf.nr_failed(POST) != 0 {
         match ret {

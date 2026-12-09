@@ -22,8 +22,6 @@ use crate::data::ec::stripe_new_blocks::stripe_alloc_or_reuse;
 use crate::errcode::{Errcode, BchError};
 use crate::format::{DataType, MemberState, MetadataVersion, BKEY_PTRS_MAX};
 use crate::locking::{ByteLock, ExclusiveGuard, Locked, Lockdep};
-use crate::types::bits_to_longs;
-use crate::data_structures::bitmap::BitArray;
 use crate::debug::trace::events;
 use crate::util::{rcu::{read_lock, ReadGuard}, Printbuf};
 use crate::{keyed_by, message, new_lock, prt};
@@ -74,8 +72,6 @@ pub enum EcStripeNewState {
     filling,
     in_flight,
 }
-
-pub type StripeBlockMask = BitArray<{ bits_to_longs(BKEY_PTRS_MAX as usize) }>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HeadKey {

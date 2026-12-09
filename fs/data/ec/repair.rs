@@ -35,7 +35,8 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
 use crate::init::{dev::DevsMask, damage};
 use crate::sb::{members_format::MEMBER_INVALID, errors::SbErrorId};
-use crate::data::ec::buf::{blocks_good, blocks_in, validate_msg, MemWait, StripeBuf, PRE};
+use crate::data::ec::buf::{blocks_good, validate_msg, MemWait, StripeBuf, PRE};
+use crate::data::ec::stripe::StripeBlockMask;
 use crate::data::ec::delete::stripe_delete;
 use crate::data::ec::head::{dev_stripe_state_get, set_pending};
 use crate::data::ec::io::{read_sync, scrub_block};
@@ -93,11 +94,11 @@ fn extent_good_in_buf(fs: &Fs, k: BkeySC<'_>, s: BkeySC<'_, Stripe<Validated>>, 
 /// @count: count the sb error as well as recording it - not when the read
 /// already counted the failure. @buf: the stripe as read, if it was; an extent
 /// that checks out against it isn't lost.
-pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated>>, blocks: u32,
+pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated>>, blocks: StripeBlockMask,
                           err: SbErrorId, count: bool, buf: Option<&StripeBuf>) {
     let fs = trans.fs();
 
-    for block in (0..32).filter(|i| blocks & 1 << i != 0) {
+    for block in blocks.iter_ones().map(|i| i as u32) {
         let ret = block_for_each_extent(trans, s, block, None, CommitFlags::NO_ENOSPC.into(), |t, bp, ext| {
             // reflink extents name no inode to record against
             let Some((_, k)) = ext else { return Ok(()) };
@@ -193,8 +194,8 @@ pub enum StripeRepair {
 /// that's lost its durability.
 #[derive(Clone, Copy)]
 pub(crate) struct StripeBlocks {
-    pub(crate) live: u32,
-    pub(crate) bad:  u32,
+    pub(crate) live: StripeBlockMask,
+    pub(crate) bad:  StripeBlockMask,
 }
 
 impl StripeBlocks {
@@ -204,14 +205,14 @@ impl StripeBlocks {
             return fs.throw(Errcode::stripe_unknown_csum_type);
         };
         let rcu = read_lock();
-        let mut b = StripeBlocks { live: 0, bad: 0 };
+        let mut b = StripeBlocks { live: StripeBlockMask::ZERO, bad: StripeBlockMask::ZERO };
 
         for ((i, ptr), n) in (0..).zip(v.block_ptrs()).zip(counts) {
             if i < v.nr_data() && n.get() != 0 {
-                b.live |= 1 << i;
+                b.live.set(i as usize, true);
             }
             if fs.dev_durability(ptr.dev().into(), &rcu) == 0 {
-                b.bad |= 1 << i;
+                b.bad.set(i as usize, true);
             }
         }
         Ok(b)
@@ -225,7 +226,7 @@ impl StripeBlocks {
 fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks,
                              devs: &mut DevsMask) {
     let mut carried = DevsMask::default();
-    for i in blocks_in(b.live & !b.bad) {
+    for i in (b.live & !b.bad).iter_ones() {
         carried.set(s.v().block_ptrs()[i].dev().into());
     }
 
@@ -256,7 +257,7 @@ fn stripe_repair_need_evacuate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Str
     // at most one block of a stripe per failure domain
     let nr_usable = devs.weight().min(fs.target_nr_domains(&devs));
 
-    ((b.live.count_ones() + u32::from(v.nr_redundant)).saturating_sub(nr_usable), devs)
+    ((b.live.count_ones() as u32 + u32::from(v.nr_redundant)).saturating_sub(nr_usable), devs)
 }
 
 /// Clear needs_reconcile, or the stripe stays on the hipri queue and reconcile
@@ -282,11 +283,12 @@ fn stripe_repair_narrow(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, b: 
     let sectors = u64::from(s.v().sectors.get());
 
     fs.event_inc_trace(events::stripe_repair_narrow, |out| {
-        prt!(out, "evacuating {} blocks\n{}", need_evacuate.min(b.live.count_ones()), s.to_text(fs));
+        prt!(out, "evacuating {} blocks\n{}", need_evacuate.min(b.live.count_ones() as u32), s.to_text(fs));
     });
 
     // bad devices' blocks first: that data has to move anyway
-    let blocks = blocks_in(b.live & b.bad).chain(blocks_in(b.live & !b.bad));
+    let (bad, good) = (b.live & b.bad, b.live & !b.bad);
+    let blocks = bad.iter_ones().chain(good.iter_ones());
 
     for i in blocks.take(need_evacuate as usize) {
         let ptr = &s.v().block_ptrs()[i];
@@ -323,7 +325,7 @@ fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'
     // found by backpointer
     trans.write_buffer_flush_sync()?;
 
-    for i in blocks_in(b.live & !clean) {
+    for i in (b.live & !clean).iter_ones() {
         drop_block_extents(trans, s, i as u32)?;
     }
 
@@ -332,14 +334,14 @@ fn stripe_repair_unrebuildable(ctxt: &Moving<'_>, h: OpenStripe<'_>, s: BkeySC<'
     let s = BkeySC::from(&key).arm::<Stripe>().expect("a stripe, as reloaded");
     let b = StripeBlocks::get(fs, s)?;
 
-    if b.live & !clean != 0 {
+    if (b.live & !clean).any() {
         let mut msg = ratelimit!(fs.log()).msg();
         write!(msg, "stripe repair: extents left in blocks being dropped from an unreconstructable stripe:\n{}",
                s.to_text(fs));
         return Ok(StripeRepair::Retry);
     }
 
-    if b.live == 0 {
+    if b.live.not_any() {
         let idx = s.k.p.offset;
         trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| stripe_delete(t, idx, true))?;
         return Ok(StripeRepair::Done);
@@ -400,11 +402,11 @@ fn stripe_open_for_repair<'f>(
         let s = BkeySC::from(&copy).arm::<Stripe>().expect("a stripe");
         let Some(b) = blocks(s)? else { return Ok(None) };
 
-        if b.bad == 0 {
+        if b.bad.not_any() {
             stripe_repair_nothing_to_do(t, &iter, s)?;
             return Ok(None);
         }
-        if b.live == 0 {
+        if b.live.not_any() {
             return Ok(None);
         }
 
@@ -447,7 +449,7 @@ fn repair_bad_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, read: BkeySC<'_, 
             return Ok(None);
         }
         let mut b = StripeBlocks::get(fs, s)?;
-        b.bad |= 1 << block;
+        b.bad.set(block, true);
         Ok(Some(b))
     })?;
 
@@ -512,7 +514,7 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
 }
 
 /// The blocks in @required, then the rest if one of those is bad (the bool).
-pub(crate) fn repair_read(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, required: u32)
+pub(crate) fn repair_read(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, required: StripeBlockMask)
     -> Result<(KBox<StripeBuf>, bool), BchError>
 {
     let fs = trans.fs();
@@ -542,13 +544,13 @@ pub(crate) fn repair_read(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated
 /// Takes over the caller's claim @h and its read @read; the new stripe's task
 /// does the writes.
 fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenStripe<'_>,
-                  read: KBox<StripeBuf>, devs: DevsMask, carry: u32, move_: u32)
+                  read: KBox<StripeBuf>, devs: DevsMask, carry: StripeBlockMask, move_: StripeBlockMask)
     -> Result<StripeRepair, BchError>
 {
     let trans = ctxt.trans();
     let fs = trans.fs();
     let v = s.v();
-    let (nr_data, nr_new_data) = (v.nr_data(), (carry | move_).count_ones());
+    let (nr_data, nr_new_data) = (v.nr_data(), (carry | move_).count_ones() as u32);
 
     fs.ec.new_stripes.lock().reserve()
         .map_err(|_| fs.err(Errcode::ENOMEM_ec_new_stripe_alloc))?;
@@ -589,7 +591,7 @@ fn repair_rebuild(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>, h: OpenSt
         let rcu = read_lock();
         let leaving = |p: &ExtentPtr| !fs.dev_in_capacity(p.dev().into(), &rcu);
         let (data, parity) = v.block_ptrs().split_at(nr_data as usize);
-        (data.iter().enumerate().filter(|&(i, p)| move_ & 1 << i != 0 && leaving(p)).count() as u32,
+        (data.iter().enumerate().filter(|&(i, p)| move_[i] && leaving(p)).count() as u32,
          parity.iter().filter(|p| leaving(p)).count() as u32)
     };
     let new_parity = if narrowing { v.nr_redundant.into() } else { leaving_parity };

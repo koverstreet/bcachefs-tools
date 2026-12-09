@@ -22,7 +22,7 @@ use crate::data::write::WriteFlags;
 use crate::init::dev::{DevsList, DevsMask};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ec::open::OpenStripe;
-use crate::data::ec::stripe::StripeKey;
+use crate::data::ec::stripe::{StripeBlockMask, StripeKey};
 use crate::data::ec::stripe_new::{BlockDevsMut, Internal, InternalGuard, Slot, StripeBlock};
 use crate::data::ec::stripe_new_reuse::{should_reuse_stripe, try_stripe_reuse};
 use crate::data::ec::trigger::ec_stripe_mem_alloc;
@@ -30,7 +30,6 @@ use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::types::Align8U64;
 use crate::util::{rcu::read_lock, vstructs::Validated};
-use crate::data_structures::bitmap::Bitmap;
 use core::sync::atomic::Ordering;
 use crate::format::{Btree, DataType, BKEY_PTRS_MAX, BKEY_VAL_U64s_MAX, CsumType};
 
@@ -119,7 +118,7 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripes: &mut
 /// allocation.
 #[inline(never)]
 fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, s: &mut InternalGuard<'_>,
-                       had: &Bitmap) -> Result<(), BchError> {
+                       had: &StripeBlockMask) -> Result<(), BchError> {
     const MAX: usize = BKEY_PTRS_MAX as usize;
     let fs = t.fs();
     let (s, block_devs) = s.parts();
@@ -151,7 +150,7 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, s: &mut
 
     for i in 0..MAX {
         let Some(fi) = frac[i].map(u64::from) else { continue };
-        if had.test(i) || s.blocks[i].allocated() {
+        if had[i] || s.blocks[i].allocated() {
             continue;
         }
 

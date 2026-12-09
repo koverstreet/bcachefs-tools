@@ -25,10 +25,9 @@
 use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
-use crate::data::ec::head::StripeBlockMask;
 use crate::format::{Csum, CsumType};
 use crate::sb::{members_format::MemberErrorType, errors::SbErrorId};
-use crate::data::ec::stripe::{shape, Shape, StripeKey, MAX_BLOCKS};
+use crate::data::ec::stripe::{shape, Shape, StripeBlockMask, StripeKey, MAX_BLOCKS};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::util::{raid, Printbuf};
@@ -48,8 +47,6 @@ use pin_init::{init, Init};
 /// err[] indices: as read, and after reconstruction
 pub(crate) const PRE: usize = 0;
 pub(crate) const POST: usize = 1;
-
-pub(crate) const EC_BLOCKS_ALL: u32 = !0;
 
 /// How a stripe buffer over the limit waits.
 #[derive(Clone, Copy)]
@@ -114,14 +111,14 @@ pub struct StripeBuf {
 impl StripeBuf {
     /// Boxed, because a buffer is a kilobyte and pin-init can't initialize an
     /// Option in place: drop the box when it can.
-    pub(crate) fn new(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, blocks: u32, offset: u32, size: u32,
+    pub(crate) fn new(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, blocks: StripeBlockMask, offset: u32, size: u32,
                       wait: MemWait) -> Result<KBox<Self>, BchError> {
         let sh = shape(s);
         let granularity = 1u32 << sh.csum_granularity_bits;
         let end = offset + size;
         assert!(end <= sh.sectors, "a stripe buffer of {offset}+{size} sectors, of a stripe of {}", sh.sectors);
 
-        let blocks = blocks & ((1u64 << sh.nr_blocks) - 1) as u32;
+        let blocks = blocks & sh.blocks();
         let offset = offset & !(granularity - 1);
         let end = sh.sectors.min(end.next_multiple_of(granularity));
         let (size, bytes) = (end - offset, ((end - offset) as usize) << 9);
@@ -137,8 +134,8 @@ impl StripeBuf {
             csum_good: [Csum::default(); MAX_BLOCKS],
             csum_bad:  [Csum::default(); MAX_BLOCKS],
         }? BchError).chain(|buf| {
-            let mut charge = fs.stripe_buf_mem_get(bytes * blocks.count_ones() as usize, wait)?;
-            for i in blocks_in(blocks) {
+            let mut charge = fs.stripe_buf_mem_get(bytes * blocks.count_ones(), wait)?;
+            for i in blocks.iter_ones() {
                 buf.add_block(fs, i, charge.split_off(bytes))?;
             }
             Ok(())
@@ -155,7 +152,7 @@ impl StripeBuf {
         -> Result<KBox<Self>, BchError>
     {
         let sectors = s.v().sectors.get().into();
-        Self::new(fs, s, EC_BLOCKS_ALL, 0, sectors, wait)
+        Self::new(fs, s, shape(s).blocks(), 0, sectors, wait)
     }
 
     /// For scrub's walk along a block. Clears errors.
@@ -180,8 +177,8 @@ impl StripeBuf {
         self.data[i].is_some()
     }
 
-    fn blocks(&self) -> u32 {
-        (0..MAX_BLOCKS).filter(|&i| self.has(i)).fold(0, |m, i| m | 1 << i)
+    fn blocks(&self) -> StripeBlockMask {
+        (0..MAX_BLOCKS).filter(|&i| self.has(i)).collect()
     }
 
     pub(crate) fn alloc_block(&mut self, fs: &Fs, i: usize, wait: MemWait) -> Result<(), BchError> {
@@ -205,7 +202,7 @@ impl StripeBuf {
         assert!((to.offset, to.size) == (self.offset, self.size),
                 "moving blocks between stripe buffers of other windows");
         assert!(self.has(i) && !to.has(to_idx),
-                "moving block {i} of a stripe buffer of {:#x} to {to_idx} of one of {:#x}", self.blocks(), to.blocks());
+                "moving block {i} of a stripe buffer of {:?} to {to_idx} of one of {:?}", self.blocks(), to.blocks());
 
         to.data[to_idx] = self.data[i].take();
     }
@@ -223,28 +220,29 @@ impl StripeBuf {
 
     /// Data block @i folded into the parity it has, whole.
     pub(crate) fn fold_block(&mut self, s: BkeySC<'_, Stripe<Validated>>, i: usize) {
-        let (sh, parity, blocks) = (self.shape(s), parity_blocks(s), self.blocks());
-        assert!(blocks & parity == parity && self.has(i) && i < sh.nr_data as usize &&
+        let (sh, blocks) = (self.shape(s), self.blocks());
+        let parity = sh.parity();
+        assert!((blocks & parity) == parity && self.has(i) && i < sh.nr_data as usize &&
                 self.offset == 0 && self.size == sh.sectors,
-                "folding block {i} into a stripe buffer of {blocks:#x}");
+                "folding block {i} into a stripe buffer of {blocks:?}");
 
         // in order: the data blocks it has, then the parity
-        let k = (blocks & ((1 << i) - 1)).count_ones() as usize;
-        let nr = (blocks & !parity).count_ones() as usize;
+        let k = blocks[..i].count_ones();
+        let nr = (blocks & !parity).count_ones();
         let mut b = self.blocks_mut();
         let (data, parity) = b.split_at_mut(nr);
         raid::fold(parity, data[k], i);
     }
 
     /// @e: PRE or POST
-    pub(crate) fn failed_mask(&self, e: usize) -> u32 {
+    pub(crate) fn failed_mask(&self, e: usize) -> StripeBlockMask {
         (0..self.nr_blocks as usize)
             .filter(|&i| self.err[e][i].is_some())
-            .fold(0, |m, i| m | 1 << i)
+            .collect()
     }
 
     pub(crate) fn nr_failed(&self, e: usize) -> u32 {
-        self.failed_mask(e).count_ones()
+        self.failed_mask(e).count_ones() as u32
     }
 
     /// Zeroes where nothing's been read or written: a block whose read failed.
@@ -285,15 +283,6 @@ pub(crate) struct Blocks<M> {
     pub(crate) blocks:    [Option<M>; MAX_BLOCKS],
 }
 
-pub(crate) fn parity_blocks(s: BkeySC<'_, Stripe<Validated>>) -> u32 {
-    let sh = shape(s);
-    ((1u64 << sh.nr_blocks) - (1u64 << sh.nr_data)) as u32
-}
-
-pub(crate) fn blocks_in(mask: u32) -> impl Iterator<Item = usize> {
-    (0..MAX_BLOCKS).filter(move |i| mask & 1 << i != 0)
-}
-
 /// The granule at @offset, as far as the buffer or the stripe goes.
 pub(crate) fn block_checksum(s: BkeySC<'_, Stripe<Validated>>, b: &StripeBuf, block: u32, offset: u32) -> Csum {
     let sh = b.shape(s);
@@ -312,7 +301,7 @@ pub(crate) fn block_checksum(s: BkeySC<'_, Stripe<Validated>>, b: &StripeBuf, bl
 }
 
 pub fn generate_checksums(key: &mut StripeKey, buf: &StripeBuf) {
-    blocks_in(buf.blocks()).for_each(|i| generate_block_checksums(key, buf, i));
+    buf.blocks().iter_ones().for_each(|i| generate_block_checksums(key, buf, i));
 }
 
 pub(crate) fn generate_block_checksums(key: &mut StripeKey, buf: &StripeBuf, i: usize) {
@@ -370,13 +359,13 @@ fn validate_checksums(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut Strip
 
 /// Records nothing: a failure here is followed by a full read and
 /// validate_msg(), which does.
-pub fn blocks_good(s: BkeySC<'_, Stripe<Validated>>, buf: &StripeBuf, mask: u32) -> bool {
+pub fn blocks_good(s: BkeySC<'_, Stripe<Validated>>, buf: &StripeBuf, mask: StripeBlockMask) -> bool {
     let v = s.v();
     let Some(csums) = v.csums() else { return false };
     let granularity = 1u32 << v.csum_granularity_bits;
     let (start, end) = (buf.offset, buf.offset + buf.size);
 
-    (0..u32::from(v.nr_blocks)).filter(|i| mask & 1 << i != 0).all(|i| {
+    (mask & shape(s).blocks()).iter_ones().map(|i| i as u32).all(|i| {
         buf.err[PRE][i as usize].is_none() &&
             (v.csum_type == CsumType::none ||
              (start..end).step_by(granularity as usize).all(|offset| {
@@ -386,16 +375,16 @@ pub fn blocks_good(s: BkeySC<'_, Stripe<Validated>>, buf: &StripeBuf, mask: u32)
 }
 
 fn has_all(buf: &StripeBuf) -> bool {
-    buf.blocks().count_ones() == buf.nr_blocks
+    buf.blocks().count_ones() == buf.nr_blocks as usize
 }
 
 /// Only if a block of @required - those the caller will use - is bad.
-fn do_recov(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, required: u32)
+fn do_recov(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, required: StripeBlockMask)
     -> Result<(), BchError>
 {
     // Damage to blocks the caller won't use isn't an error: a reuse carries
     // only live blocks, and a dead block mustn't stop the rewrite that drops it
-    if buf.failed_mask(PRE) & required == 0 {
+    if (buf.failed_mask(PRE) & required).not_any() {
         return Ok(());
     }
 
@@ -414,7 +403,7 @@ fn do_recov(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, requ
 
     validate_checksums(fs, s, buf, true, POST);
 
-    if buf.failed_mask(POST) & required != 0 {
+    if (buf.failed_mask(POST) & required).any() {
         return fs.throw(Errcode::stripe_read_csum_err);
     }
     Ok(())
@@ -422,7 +411,7 @@ fn do_recov(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, requ
 
 /// A stale read of a stripe that isn't open is an expected race.
 fn read_maybe_spurious(buf: &StripeBuf, i: usize, e: Option<BchError>, is_open: bool) -> bool {
-    e == Some(Errcode::stripe_read_ptr_stale.into()) && !buf.stale.test(i) && !is_open
+    e == Some(Errcode::stripe_read_ptr_stale.into()) && !buf.stale[i] && !is_open
 }
 
 /// A device going offline is reported once, by the device: every stripe
@@ -434,7 +423,7 @@ pub fn errs_only_dev_offline(buf: &StripeBuf) -> bool {
 }
 
 fn errs_to_text_one(out: &mut Printbuf, fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &StripeBuf, e: usize,
-                    is_open: bool, required: u32) {
+                    is_open: bool, required: StripeBlockMask) {
     let v = s.v();
 
     for i in 0..usize::from(v.nr_blocks) {
@@ -454,7 +443,7 @@ fn errs_to_text_one(out: &mut Printbuf, fs: &Fs, s: BkeySC<'_, Stripe<Validated>
             buf.csum_bad[i].to_text(out, ty);
         }
 
-        if required & 1 << i == 0 {
+        if !required[i] {
             write!(out, " (block not in use)");
         }
         if e == PRE && read_maybe_spurious(buf, i, Some(error), is_open) {
@@ -466,7 +455,7 @@ fn errs_to_text_one(out: &mut Printbuf, fs: &Fs, s: BkeySC<'_, Stripe<Validated>
 
 #[cold]
 pub fn errs_to_text(out: &mut Printbuf, fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &StripeBuf,
-                    is_open: bool, required: u32) {
+                    is_open: bool, required: StripeBlockMask) {
     for (e, what) in [(PRE, "pre"), (POST, "post")] {
         if buf.nr_failed(e) != 0 {
             write!(out, "Errors {what} recovery\n");
@@ -478,7 +467,7 @@ pub fn errs_to_text(out: &mut Printbuf, fs: &Fs, s: BkeySC<'_, Stripe<Validated>
 
 /// What's bad of @required reconstructed. A stripe that isn't open going stale
 /// under the read is stripe_reconstruct_stale_race, for the caller to retry.
-pub fn validate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, is_open: bool, required: u32)
+pub fn validate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, is_open: bool, required: StripeBlockMask)
     -> Result<(), BchError>
 {
     s.v().csum_type_check(fs)?;
@@ -507,7 +496,7 @@ pub fn validate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, 
 }
 
 /// Logged and counted, unless it was nothing or only devices offline.
-pub fn validate_msg(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, is_open: bool, required: u32,
+pub fn validate_msg(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, is_open: bool, required: StripeBlockMask,
                     caller: &CStr) -> Result<(), BchError> {
     let ret = validate(fs, s, buf, is_open, required);
 
@@ -540,7 +529,7 @@ pub fn validate_msg(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeB
     static RATELIMIT_RECONSTRUCTED: Ratelimit = Ratelimit::new();
     static RATELIMIT_NOTICE: Ratelimit = Ratelimit::new();
 
-    let damage_matters = buf.failed_mask(PRE) & required != 0;
+    let damage_matters = (buf.failed_mask(PRE) & required).any();
     let (level, ratelimit) = match (&ret, damage_matters) {
         (Err(_), _)   => (LogLevel::ERR, &RATELIMIT_ERR),
         (Ok(()), true)  => (LogLevel::ERR, &RATELIMIT_RECONSTRUCTED),

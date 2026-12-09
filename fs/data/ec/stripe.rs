@@ -37,6 +37,9 @@ use core::ops::{Range, RangeInclusive};
 
 pub(crate) const MAX_BLOCKS: usize = BKEY_PTRS_MAX as usize;
 
+/// A set of a stripe's blocks, by index.
+pub type StripeBlockMask = bitvec::BitArr!(for MAX_BLOCKS, in u16);
+
 const STRIPE_PTRS: usize = offset_of!(Stripe, repr.ptrs);
 
 /// The header alone, so any stripe's, in any state. Unsigned arithmetic, as
@@ -487,6 +490,18 @@ pub(crate) struct Shape {
     pub(crate) csum_type:             CsumType,
     pub(crate) csum_granularity_bits: u8,
     pub(crate) csums_per_device:      u32,
+}
+
+impl Shape {
+    pub(crate) fn blocks(&self) -> StripeBlockMask {
+        (0..self.nr_blocks as usize).collect()
+    }
+
+    /// Its parity blocks: those after its data blocks - none, of a stripe
+    /// whose nr_data wrapped.
+    pub(crate) fn parity(&self) -> StripeBlockMask {
+        (self.nr_data as usize..self.nr_blocks as usize).collect()
+    }
 }
 
 pub(crate) fn shape(s: BkeySC<'_, Stripe<Validated>>) -> Shape {

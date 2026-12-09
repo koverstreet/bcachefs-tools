@@ -21,10 +21,10 @@ use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
-use crate::data::ec::buf::{blocks_in, StripeBuf};
+use crate::data::ec::buf::StripeBuf;
 use crate::data::ec::open::{OpenStripe, StripeClaim};
 use crate::data::ec::repair::StripeBlocks;
-use crate::data::ec::stripe::{stripe_reuse_lru, StripeKey, STRIPE_LRU_POS_EMPTY};
+use crate::data::ec::stripe::{stripe_reuse_lru, StripeBlockMask, StripeKey, STRIPE_LRU_POS_EMPTY};
 use crate::data::ec::stripe_new::{Internal, Slot};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
@@ -98,11 +98,11 @@ fn may_reuse_stripe(s: &Internal, old: &Stripe<Validated>, b: StripeBlocks) -> b
     }
 
     let mut devs = s.devs;
-    for i in blocks_in(b.live & !b.bad) {
+    for i in (b.live & !b.bad).iter_ones() {
         devs.clear(old.block_ptrs()[i].dev().into());
     }
 
-    b.live.count_ones() < new.nr_data() && devs.weight() > new.nr_redundant.into()
+    (b.live.count_ones() as u32) < new.nr_data() && devs.weight() > new.nr_redundant.into()
 }
 
 /// Stripe @idx opened as @s's Reuse, if @s may be packed into it. None if it's
@@ -149,19 +149,19 @@ fn get_old_stripe(t: &TransAttempt<'_, '_>, s: &mut Internal, idx: u64)
 
 /// The buckets @s had are put: they may clash with the old stripe's. A repair
 /// may carry every data block; reuse leaves room for a new one.
-pub(crate) fn init_new_stripe_from_old(s: &mut Internal, carry: u32, move_: u32, repair: bool) {
+pub(crate) fn init_new_stripe_from_old(s: &mut Internal, carry: StripeBlockMask, move_: StripeBlockMask, repair: bool) {
     let old_stripe = s.reuse.as_ref().expect("a new stripe laid out from an old one it doesn't have").stripe.stripe();
     let new = s.new_stripe.stripe().v();
     let (nr_blocks, nr_data) = (usize::from(new.nr_blocks), new.nr_data());
     assert_eq!(old_stripe.v().nr_redundant, new.nr_redundant, "a new stripe from an old one of other redundancy");
-    debug_assert!(carry & move_ == 0, "blocks {:#x} both carried and moved", carry & move_);
+    debug_assert!((carry & move_).not_any(), "blocks {:?} both carried and moved", carry & move_);
 
     for b in &mut s.blocks[..nr_blocks] {
         assert!(matches!(b, Slot::Empty | Slot::Bucket(_)), "a new stripe laid out from an old one twice");
         *b = Slot::Empty;
     }
 
-    for (j, i) in blocks_in(carry | move_).enumerate() {
+    for (j, i) in (carry | move_).iter_ones().enumerate() {
         let b = old_stripe.data_block(i).unwrap_or_else(|| {
             let idx = old_stripe.k.p.offset;
             panic!("a new stripe laid out from block {i} of stripe {idx}, not one of its data blocks")
@@ -170,7 +170,7 @@ pub(crate) fn init_new_stripe_from_old(s: &mut Internal, carry: u32, move_: u32,
                 "a new stripe of {nr_data} data blocks, from {} of an old one", j + 1);
 
         let old = b.idx();
-        s.blocks[j] = if carry & 1 << i != 0 { Slot::Carried { old } } else { Slot::Moving { old, bucket: None } };
+        s.blocks[j] = if carry[i] { Slot::Carried { old } } else { Slot::Moving { old, bucket: None } };
         s.new_stripe.stripe_mut().block_ptrs_mut()[j] = b.ptr();
     }
 }

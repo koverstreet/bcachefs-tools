@@ -52,6 +52,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::errcode::{Errcode, BchError};
 use crate::data::ec::repair::record_lost_blocks;
+use crate::data::ec::stripe::StripeBlockMask;
 use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, Ptrs};
 use crate::init::{damage, error::id, progress::{Progress, ProgressIndicator}};
 use crate::posix::inode_opts::{self, get_io_opts};
@@ -170,21 +171,21 @@ impl DevDrop<'_> {
         // doesn't add to - the policy checks below; @lost is what's
         // unreadable now, and an evacuating device still has its data.
         let v = old.v();
-        let (mut nr_good, mut lost, mut newly_lost) = (0u32, 0u32, 0u32);
+        let (mut nr_good, mut lost, mut newly_lost) = (0u32, StripeBlockMask::ZERO, StripeBlockMask::ZERO);
         {
             let rcu = read_lock();
             for (i, p) in v.block_ptrs().iter().enumerate() {
                 let mut dev = u32::from(p.dev());
                 if dev == self.dev {
                     dev = MEMBER_INVALID;
-                    newly_lost |= 1 << i;
+                    newly_lost.set(i, true);
                 }
                 let ca = fs.dev_rcu(dev, &rcu);
                 nr_good += u32::from(ca.is_some_and(|ca| {
                     ca.mi.get().state != MemberState::evacuating
                 }));
                 if ca.is_none() {
-                    lost |= 1 << i;
+                    lost.set(i, true);
                 }
             }
         }
@@ -208,11 +209,11 @@ impl DevDrop<'_> {
         // backpointer sits at the end of its block's range, so the scan
         // reaches the extents first.
         let nr_redundant = u32::from(v.nr_redundant);
-        if lost.count_ones() > nr_redundant && *recorded != idx {
+        if lost.count_ones() as u32 > nr_redundant && *recorded != idx {
             // all of them, if this removal is what killed it - every block
             // invalidated before stops being reconstructible here; if it was
             // dead already, those were recorded when it died
-            let record = if (lost & !newly_lost).count_ones() > nr_redundant { newly_lost } else { lost };
+            let record = if (lost & !newly_lost).count_ones() as u32 > nr_redundant { newly_lost } else { lost };
 
             // the stripe as it'll be, so our blocks' extents are found
             // re-keyed

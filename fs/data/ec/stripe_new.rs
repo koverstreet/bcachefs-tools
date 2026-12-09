@@ -90,11 +90,11 @@ use crate::alloc::capacity::DiskReserved;
 use crate::alloc::foreground::{EcOpenBucket, OpenBucket, OpenBucketRef, Watermark};
 use crate::btree::bkey::{pos, BkeyV};
 use crate::alloc::write_point::WritePointLocked;
-use crate::data::ec::head::{StripeBlockMask, EcStripeNewState as State};
+use crate::data::ec::head::EcStripeNewState as State;
 use crate::init::dev::DevsMask;
-use crate::data::ec::buf::{blocks_in, parity_blocks, MemWait, StripeBuf};
+use crate::data::ec::buf::{MemWait, StripeBuf};
 use crate::data::ec::open::StripeClaim;
-use crate::data::ec::stripe::{StripeKey, MAX_BLOCKS};
+use crate::data::ec::stripe::{shape, StripeBlockMask, StripeKey, MAX_BLOCKS};
 use crate::data::ec::stripe_new_blocks::new_stripe_key;
 use crate::data::ec::stripe_new_reuse::{OldBuf, Reuse};
 use crate::data::ec::stripe_new_tasks::{stripe_done, stripe_task};
@@ -450,8 +450,8 @@ impl Internal {
     pub(crate) fn make_bufs(&mut self, fs: &Fs) -> Result<(), BchError> {
         let s = self.new_stripe.stripe();
         let sectors = s.v().sectors.get().into();
-        let parity = StripeBuf::new(fs, s, parity_blocks(s), 0, sectors, MemWait::Building)?;
-        let new_buf = StripeBuf::new(fs, s, 0, 0, sectors, MemWait::Never)?;
+        let parity = StripeBuf::new(fs, s, shape(s).parity(), 0, sectors, MemWait::Building)?;
+        let new_buf = StripeBuf::new(fs, s, StripeBlockMask::ZERO, 0, sectors, MemWait::Never)?;
 
         let carried = self.old_blocks();
         if let Some(r) = self.reuse.as_mut().filter(|r| r.buf.is_none()) {
@@ -473,13 +473,7 @@ impl Internal {
     }
 
     pub(crate) fn gotten(&self) -> StripeBlockMask {
-        let mut m = StripeBlockMask::default();
-        for (i, b) in self.blocks.iter().enumerate() {
-            if b.gotten() {
-                m.set(i);
-            }
-        }
-        m
+        self.blocks.iter().enumerate().filter(|(_, b)| b.gotten()).map(|(i, _)| i).collect()
     }
 
     /// Block i is the old stripe's old_block_map()[i].
@@ -488,8 +482,8 @@ impl Internal {
     }
 
     /// The old stripe's blocks it carries, as a mask of the old stripe's.
-    pub(crate) fn old_blocks(&self) -> u32 {
-        self.old_block_map().iter().fold(0, |m, &b| m | 1 << b)
+    pub(crate) fn old_blocks(&self) -> StripeBlockMask {
+        self.old_block_map().iter().map(|&b| usize::from(b)).collect()
     }
 
     /// @nr of its blocks' sectors.
@@ -680,7 +674,7 @@ pub(crate) fn new_stripe_to_text(out: &mut Printbuf, fs: &Fs, s: &StripeNew) {
     // launched, its task has the parity
     if i.parity_buf.is_none() && i.task.is_none() && s.err.load().is_none() {
         prt!(out, " parity (task's):");
-        for b in blocks_in(parity_blocks(i.new_stripe.stripe())) {
+        for b in shape(i.new_stripe.stripe()).parity().iter_ones() {
             prt!(out, " {b}");
         }
     }
