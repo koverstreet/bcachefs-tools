@@ -565,9 +565,11 @@ pub fn btree_node_compact(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> 
 
 pub fn build_aux_trees(b: &BtreeNode, contents: &mut NodeContents) {
     let nsets = contents.nsets as usize;
+    let data = contents.data();
+    let bounds = data.min_key..=data.max_key;
 
     for set in 0..nsets {
-        b.set_mut(contents, set).bset_build_aux_tree(!b.bset_written(set) && set + 1 == nsets);
+        b.set_mut(contents, set).bset_build_aux_tree(!b.bset_written(set) && set + 1 == nsets, bounds.clone());
         b.bset_aux_tree_verify(contents);
     }
 }

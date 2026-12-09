@@ -377,13 +377,8 @@ impl BsetTreeMut<'_> {
         &self.contents.sets()[self.set]
     }
 
-    /// The node's keys, all of its buffer.
-    pub fn as_keys(&self) -> Keys<'_> {
-        Keys { node: self.node, contents: self.contents, buf: self.buf, aux: self.aux }
-    }
-
     pub fn as_ref(&self) -> BsetTree<'_> {
-        self.as_keys().set(self.set)
+        Keys { node: self.node, contents: self.contents, buf: self.buf, aux: self.aux }.set(self.set)
     }
 
     /// Its bset, validated, where the node's set table says - in its room, its

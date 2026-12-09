@@ -879,8 +879,7 @@ fn node_read_done(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resu
     sort_bsets(fs, b, contents, &mut runs, max_journal_seq);
     validate_vals(v, contents)?;
 
-    b.set_mut(contents, 0).bset_build_aux_tree(false);
-    b.bset_aux_tree_verify(contents);
+    build_aux_trees(b, contents);
 
     b.reset_sib_u64s(contents);
 
