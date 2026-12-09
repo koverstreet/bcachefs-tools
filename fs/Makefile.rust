@@ -304,7 +304,7 @@ bch-pmac-deps := $(bch-host)/libsyn.rmeta FORCE
 # own code is written, not whether someone else's is correct (as cargo does for
 # dependencies) - and a rustc bump would otherwise break the build (#830).
 # cstruct-macros is ours, and gets the lints.
-$(obj)/libpaste.so $(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o \
+$(obj)/libpaste.so $(obj)/bitflags.o $(obj)/deranged.o \
 	$(obj)/uuid.o $(obj)/cfg_if.o $(obj)/funty.o $(obj)/tap.o: private rs-flags := --cap-lints=allow
 $(obj)/libbitfield_struct.so $(obj)/libnestify.so: private rs-flags := $(bch-pmac)
 
@@ -325,12 +325,6 @@ $(obj)/bitflags.o: $(src)/vendor/bitflags/src/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
 $(obj)/deranged.o: private rs-edition := 2024
 $(obj)/deranged.o: $(src)/vendor/deranged/src/lib.rs FORCE
-	$(call if_changed_dep,bch_rlib)
-# num-traits' build.rs only probes for f64::total_cmp() (rustc 1.62) and
-# core::num::Saturating (1.74): ours has both. no_fp_fmt_parse is the kernel's
-# core's: no float parsing.
-$(obj)/num_traits.o: private rs-flags += --cfg has_total_cmp --cfg has_num_saturating --cfg no_fp_fmt_parse
-$(obj)/num_traits.o: $(src)/vendor/num-traits/src/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
 $(obj)/uuid.o: $(src)/vendor/uuid/src/lib.rs FORCE
 	$(call if_changed_dep,bch_rlib)
@@ -477,7 +471,7 @@ bch-externs := paste:libpaste.so \
 	cstruct_macros:libcstruct_macros.so bitfield_struct:libbitfield_struct.so \
 	nestify:libnestify.so \
 	bitflags:libbitflags.rmeta deranged:libderanged.rmeta \
-	num_traits:libnum_traits.rmeta uuid:libuuid.rmeta \
+	funty:libfunty.rmeta uuid:libuuid.rmeta \
 	g2p:libg2p.rmeta bcachefs_errno:libbcachefs_errno.rmeta bcachefs_futex:libbcachefs_futex.rmeta \
 	bcachefs_vstructs:libbcachefs_vstructs.rmeta sum_refinements:libsum_refinements.rmeta \
 	bitvec:libbitvec.rmeta
@@ -487,7 +481,7 @@ RUSTFLAGS_mod.o += -Ldependency=$(obj)
 $(obj)/mod.o: export OUT_DIR := $(abspath $(obj)/rust)
 $(obj)/mod.o: $(obj)/rust/bindings.rs $(addprefix $(obj)/,$(bch-arch-asm-rs)) $(obj)/libpaste.so \
 	$(obj)/libcstruct_macros.so $(obj)/libbitfield_struct.so $(obj)/libnestify.so \
-	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/num_traits.o $(obj)/uuid.o $(obj)/g2p.o \
+	$(obj)/bitflags.o $(obj)/deranged.o $(obj)/funty.o $(obj)/uuid.o $(obj)/g2p.o \
 	$(obj)/bcachefs_errno.o $(obj)/bcachefs_futex.o $(obj)/bcachefs_vstructs.o $(obj)/sum_refinements.o \
 	$(obj)/bitvec.o
 
@@ -497,7 +491,7 @@ targets += codegen rust/bindings.rs libpaste.so \
 
 # The Rust objects, linked into the module as one: rust.o, below.
 bch-rust-gc-in := mod.o bcachefs_errno.o bcachefs_futex.o bcachefs_vstructs.o sum_refinements.o bitflags.o \
-	deranged.o num_traits.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o \
+	deranged.o uuid.o g2poly.o g2p_kernels.o g2p.o bch_builtins.o \
 	cfg_if.o funty.o tap.o radium.o wyz.o bitvec.o
 bcachefs-y += rust.o rust/extern.o
 

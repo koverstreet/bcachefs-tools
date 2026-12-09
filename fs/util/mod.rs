@@ -50,8 +50,8 @@ pub use printbuf::{parse_human_u64, prt_arg, text_fmt, Bytes, DateTime, HumanRea
 
 /// The largest value @_x's type holds: a field's, without naming its type -
 /// `max_of(&k.size)`, C's KEY_SIZE_MAX.
-pub fn max_of<T: num_traits::Bounded>(_x: &T) -> T {
-    T::max_value()
+pub fn max_of<T: funty::Integral>(_x: &T) -> T {
+    T::MAX
 }
 
 // memzero_explicit(): volatile writes + a compiler fence, so the store

@@ -108,6 +108,7 @@ use core::convert::Infallible;
 use core::marker::{PhantomData, PhantomPinned};
 use core::pin::Pin;
 use core::sync::atomic::AtomicU8;
+use funty::Unsigned;
 use crate::util::alloc::{kbox_pin_init, AllocError, KBox, Vec};
 use crate::util::rcu::FreeAnytime;
 use pin_init::{init_from_closure, init_zeroed, pin_data, pin_init, pin_init_array_from_fn, Init,
@@ -177,26 +178,6 @@ impl<B: Field<N>, const N: u64> Place for At<B, N> {
     }
 }
 
-/// An index, as an array's element holds its own: C's integer for it.
-pub trait Index: Copy {
-    fn from_usize(i: usize) -> Self;
-    fn to_usize(self) -> usize;
-}
-
-macro_rules! index {
-    ($($t:ty),*) => {$(
-        impl Index for $t {
-            fn from_usize(i: usize) -> Self {
-                Self::try_from(i).expect("an array index past its integer")
-            }
-            fn to_usize(self) -> usize {
-                self as usize
-            }
-        }
-    )*};
-}
-index!(u8, u16, u32, u64, usize);
-
 /// An array: what an element placed at a field is an element of - each made
 /// in place by init_each(), element i with what @make gives it for i, and
 /// staying where it's made, never moved out or remade, until Self drops.
@@ -228,7 +209,7 @@ pub struct AtIndex<B, const N: u64, I> {
     _pin:  PhantomData<PhantomPinned>,
 }
 
-impl<B, const N: u64, I: Index> AtIndex<B, N, I> {
+impl<B, const N: u64, I: Unsigned> AtIndex<B, N, I> {
     /// Which element it is, as C's integer for it.
     pub fn get(&self) -> I {
         self.index
@@ -237,14 +218,14 @@ impl<B, const N: u64, I: Index> AtIndex<B, N, I> {
 
 impl<B, const N: u64, I> sealed::Sealed for AtIndex<B, N, I> {}
 
-impl<B: Field<N>, const N: u64, I: Index> Place for AtIndex<B, N, I>
+impl<B: Field<N>, const N: u64, I: Unsigned> Place for AtIndex<B, N, I>
 where
     B::Type: Array,
 {
     type Base = B;
     type Type = <B::Type as Array>::Elem;
     fn offset(&self) -> usize {
-        B::OFFSET + self.index.to_usize() * size_of::<Self::Type>()
+        B::OFFSET + self.index.as_usize() * size_of::<Self::Type>()
     }
 }
 
@@ -325,7 +306,7 @@ where
 /// What it returns is run into element @i of B's field N, of a B being
 /// initialized.
 #[doc(hidden)]
-pub unsafe fn at_index<B: Field<N>, const N: u64, X: Index, I, E>(
+pub unsafe fn at_index<B: Field<N>, const N: u64, X: Unsigned, I, E>(
     i:    usize,
     init: impl FnOnce(AtIndex<B, N, X>) -> I,
 ) -> I
@@ -333,7 +314,7 @@ where
     B::Type: Array,
     I: PinInit<<B::Type as Array>::Elem, E>,
 {
-    init(AtIndex { index: X::from_usize(i), _c: [], _b: PhantomData, _pin: PhantomData })
+    init(AtIndex { index: X::try_from(i).ok().expect("an array index past its integer"), _c: [], _b: PhantomData, _pin: PhantomData })
 }
 
 /// The AtInner for the Inner of B's field N, given to @init - the field's

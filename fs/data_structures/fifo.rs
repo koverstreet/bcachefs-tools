@@ -14,22 +14,7 @@
 use core::mem::{needs_drop, MaybeUninit};
 use core::ptr::NonNull;
 use crate::util::alloc::{flags, kvfree_sized, kvrealloc, AllocError, Flags};
-use num_traits::{AsPrimitive, ConstZero, One, PrimInt, Unsigned, WrappingAdd, WrappingSub};
-
-pub trait FifoIdx: PrimInt + Unsigned + ConstZero + WrappingAdd + WrappingSub + AsPrimitive<usize> {
-    /// Truncated to the type's width: indices wrap.
-    fn from_usize(n: usize) -> Self;
-}
-
-impl<I> FifoIdx for I
-where
-    I: PrimInt + Unsigned + ConstZero + WrappingAdd + WrappingSub + AsPrimitive<usize>,
-    usize: AsPrimitive<I>,
-{
-    fn from_usize(n: usize) -> I {
-        n.as_()
-    }
-}
+use funty::{Fundamental, Integral, Unsigned};
 
 /// A fifo, read: its entries the slots from front to back, by absolute index.
 /// The indices are the implementor's - its own, or counters something else
@@ -40,7 +25,7 @@ where
 /// [front_idx(), back_idx()).
 pub unsafe trait FifoRead {
     type Elem;
-    type Idx: FifoIdx;
+    type Idx: Unsigned;
 
     fn front_idx(&self) -> Self::Idx;
 
@@ -53,7 +38,7 @@ pub unsafe trait FifoRead {
     fn slot(&self, i: Self::Idx) -> *const Self::Elem;
 
     fn len(&self) -> usize {
-        self.back_idx().wrapping_sub(&self.front_idx()).as_()
+        self.back_idx().wrapping_sub(self.front_idx()).as_usize()
     }
 
     fn is_empty(&self) -> bool {
@@ -69,7 +54,7 @@ pub unsafe trait FifoRead {
     }
 
     fn get(&self, i: Self::Idx) -> Option<&Self::Elem> {
-        (i.wrapping_sub(&self.front_idx()).as_() < self.len()).then(|| unsafe { &*self.slot(i) })
+        (i.wrapping_sub(self.front_idx()).as_usize() < self.len()).then(|| unsafe { &*self.slot(i) })
     }
 
     fn peek_front(&self) -> Option<&Self::Elem> {
@@ -77,16 +62,14 @@ pub unsafe trait FifoRead {
     }
 
     fn peek_back(&self) -> Option<&Self::Elem> {
-        self.get(self.back_idx().wrapping_sub(&One::one()))
+        self.get(self.back_idx().wrapping_sub(Self::Idx::ONE))
     }
 
     /// The entries, front to back, with their indices.
     fn iter_indexed(&self) -> impl Iterator<Item = (Self::Idx, &Self::Elem)> {
-        let front = self.front_idx();
-        (0..self.len()).map(move |k| {
-            let i = front.wrapping_add(&Self::Idx::from_usize(k));
-            (i, unsafe { &*self.slot(i) })
-        })
+        core::iter::successors(Some(self.front_idx()), |i| Some(i.wrapping_add(Self::Idx::ONE)))
+            .take(self.len())
+            .map(|i| (i, unsafe { &*self.slot(i) }))
     }
 
     fn iter(&self) -> impl Iterator<Item = &Self::Elem> {
@@ -94,7 +77,7 @@ pub unsafe trait FifoRead {
     }
 }
 
-pub struct Fifo<T, I: FifoIdx = usize> {
+pub struct Fifo<T, I: Unsigned = usize> {
     front: I,
     back:  I,
     mask:  I,
@@ -102,43 +85,45 @@ pub struct Fifo<T, I: FifoIdx = usize> {
 }
 
 // SAFETY: zeroed is empty, nothing allocated
-unsafe impl<T, I: FifoIdx + pin_init::Zeroable> pin_init::Zeroable for Fifo<T, I> {}
+unsafe impl<T, I: Unsigned + pin_init::Zeroable> pin_init::Zeroable for Fifo<T, I> {}
 
 // SAFETY: it owns its entries, as a Vec does
-unsafe impl<T: Send, I: FifoIdx + Send> Send for Fifo<T, I> {}
-unsafe impl<T: Sync, I: FifoIdx + Sync> Sync for Fifo<T, I> {}
+unsafe impl<T: Send, I: Unsigned + Send> Send for Fifo<T, I> {}
+unsafe impl<T: Sync, I: Unsigned + Sync> Sync for Fifo<T, I> {}
 
-impl<T, I: FifoIdx> Default for Fifo<T, I> {
+impl<T, I: Unsigned> Default for Fifo<T, I> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T, I: FifoIdx> Fifo<T, I> {
+impl<T, I: Unsigned> Fifo<T, I> {
     pub const fn new() -> Self {
         Fifo { front: I::ZERO, back: I::ZERO, mask: I::ZERO, data: core::ptr::null_mut() }
     }
 
+    /// @n entries past @i: a count of entries, which reserve() made sure the
+    /// index type holds.
     fn add(i: I, n: usize) -> I {
-        i.wrapping_add(&I::from_usize(n))
+        i.wrapping_add(I::try_from(n).ok().expect("a count of a fifo's entries past its index type"))
     }
 
     fn prev(i: I) -> I {
-        i.wrapping_sub(&I::one())
+        i.wrapping_sub(I::ONE)
     }
 
     /// How far @i is past front, in the index type's width.
     fn offset(&self, i: I) -> usize {
-        i.wrapping_sub(&self.front).as_()
+        i.wrapping_sub(self.front).as_usize()
     }
 
     fn slot_mut(&self, i: I) -> *mut T {
-        self.data.wrapping_add((i & self.mask).as_())
+        self.data.wrapping_add((i & self.mask).as_usize())
     }
 
     /// The buffer's entries, mask + 1, or none.
     fn buf_len(&self) -> usize {
-        if self.data.is_null() { 0 } else { self.mask.as_() + 1 }
+        if self.data.is_null() { 0 } else { self.mask.as_usize() + 1 }
     }
 
     pub fn get_mut(&mut self, i: I) -> Option<&mut T> {
@@ -241,7 +226,7 @@ impl<T, I: FifoIdx> Fifo<T, I> {
     /// @n slots from index @i: where the first stretch starts, its length,
     /// and the length of the second, from the buffer's start.
     fn stretches(&self, i: I, n: usize) -> (usize, usize, usize) {
-        let start = (i & self.mask).as_();
+        let start = (i & self.mask).as_usize();
         let first = n.min(self.buf_len() - start);
         (start, first, n - first)
     }
@@ -269,7 +254,7 @@ impl<T, I: FifoIdx> Fifo<T, I> {
         let new = want.checked_next_power_of_two().ok_or(AllocError)?;
         // The index type holds the whole buffer's count: at 1 << its width,
         // a full fifo's back - front would wrap to empty
-        let size: I = num_traits::cast(new).ok_or(AllocError)?;
+        let size = I::try_from(new).map_err(|_| AllocError)?;
 
         let p = kvrealloc::<[T]>(self.data.cast(), old * size_of::<T>(), new * size_of::<T>(), gfp)?
             .cast::<T>().as_ptr();
@@ -281,13 +266,13 @@ impl<T, I: FifoIdx> Fifo<T, I> {
         }
 
         self.data = p;
-        self.mask = size - I::one();
+        self.mask = size - I::ONE;
         Ok(())
     }
 }
 
 // [front, back) are entries: written by push, read out by pop
-unsafe impl<T, I: FifoIdx> FifoRead for Fifo<T, I> {
+unsafe impl<T, I: Unsigned> FifoRead for Fifo<T, I> {
     type Elem = T;
     type Idx = I;
 
@@ -313,7 +298,7 @@ unsafe impl<T, I: FifoIdx> FifoRead for Fifo<T, I> {
     }
 }
 
-impl<T: Copy, I: FifoIdx> Fifo<T, I> {
+impl<T: Copy, I: Unsigned> Fifo<T, I> {
     /// Up to @n entries off the front, a stretch at a time: @f takes each
     /// stretch it's given, or refuses it and the rest. How many it took.
     pub fn drain_with(&mut self, n: usize, mut f: impl FnMut(&[T]) -> bool) -> usize {
@@ -371,7 +356,7 @@ impl<T: Copy, I: FifoIdx> Fifo<T, I> {
     }
 }
 
-impl<T, I: FifoIdx> Drop for Fifo<T, I> {
+impl<T, I: Unsigned> Drop for Fifo<T, I> {
     fn drop(&mut self) {
         let Some(data) = NonNull::new(self.data) else { return };
         self.advance_front(self.len());

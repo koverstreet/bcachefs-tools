@@ -79,5 +79,3 @@ funty = { git = "https://github.com/koverstreet/ferrilab.git", branch = "funty-2
 # unmount returns while the filesystem is still shutting down. Fixed on this
 # branch (from v0.17.0); sent upstream - drop this once a release has it.
 fuser = { git = "https://github.com/koverstreet/fuser", branch = "destroy-before-reply" }
-# fs/'s fork: one copy, chrono's too.
-num-traits = { git = "https://github.com/koverstreet/num-traits.git", rev = "34eeca40d5e25d564244cb43c0d32753422d3520" }

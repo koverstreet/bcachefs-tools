@@ -158,7 +158,7 @@ macro_rules! typeinfo_opaque {
     };
 }
 typeinfo_opaque!(GenRadix<T>, T: crate::data_structures::genradix::Entry);
-typeinfo_opaque!(Fifo<T, I>, T, I: crate::data_structures::fifo::FifoIdx);
+typeinfo_opaque!(Fifo<T, I>, T, I: funty::Unsigned);
 
 /// The storage of u64 bitfields C aligns to 8 - __aligned(8), which i386
 /// needs said: its u64 is 4-aligned. #[bitfield(u64, align = 8)] uses it.
