@@ -702,7 +702,7 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     }
 
     out.extend(names_gen(e, name));
-    out.extend(typeinfo::info(name, name, quote!(Enum), &[]));
+    out.extend(typeinfo::info(name, &Default::default(), name, quote!(Enum), &[]));
 
     // Zeroed is a value of it - so a struct holding one can be Zeroable:
     // any integer is an open enum's or flags', a closed enum's only if a

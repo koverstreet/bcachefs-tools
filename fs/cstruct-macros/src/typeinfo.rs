@@ -48,26 +48,29 @@ pub(crate) fn derive(input: TokenStream) -> Result<TokenStream, String> {
             fields.push(quote! {
                 crate::typeinfo::FieldInfo {
                     name: #name,
-                    offset: ::core::mem::offset_of!(#inst, #field),
+                    offset: ::core::mem::offset_of!(Self, #field),
                     kind: #kind,
                 }
             });
         }
     }
 
-    Ok(info(inst, def.name(), shape, &fields))
+    Ok(info(inst, &def.generics, def.name(), shape, &fields))
 }
 
-/// The TypeInfo impl for @ty, named @name, its Shape @shape: @fields its
-/// FieldInfo entries - none for a type described by its size alone.
-pub(crate) fn info(ty: &Ident, name: &Ident, shape: TokenStream, fields: &[TokenStream]) -> TokenStream {
+/// The TypeInfo impl for @ty, with @generics, named @name, its Shape @shape:
+/// @fields its FieldInfo entries - none for a type described by its size
+/// alone.
+pub(crate) fn info(ty: &Ident, generics: &syn::Generics, name: &Ident, shape: TokenStream,
+                   fields: &[TokenStream]) -> TokenStream {
     let name = name.to_string();
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     quote! {
         #[automatically_derived]
-        impl crate::typeinfo::TypeInfo for #ty {
+        impl #impl_generics crate::typeinfo::TypeInfo for #ty #ty_generics #where_clause {
             const INFO: &'static crate::typeinfo::StructInfo = &crate::typeinfo::StructInfo {
                 name: #name,
-                size: ::core::mem::size_of::<#ty>(),
+                size: ::core::mem::size_of::<Self>(),
                 shape: crate::typeinfo::Shape::#shape,
                 fields: &[#(#fields),*],
             };

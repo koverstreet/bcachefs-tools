@@ -342,8 +342,10 @@ pub(crate) fn derive_publish(input: TokenStream) -> Result<TokenStream, String> 
         }
     });
     // a generic one's are laid out as it is by repr(C), each field's by its
-    // type's Publish: there's no one type to check
-    let checked = [&peek, &mutn].into_iter().filter(|_| generics.params.is_empty()).map(|v| quote! {
+    // type's Publish: there's no one type to check, but its default if every
+    // parameter has one
+    let defaulted = generics.params.iter().all(|p| matches!(p, syn::GenericParam::Type(t) if t.default.is_some()));
+    let checked = [&peek, &mutn].into_iter().filter(|_| defaulted).map(|v| quote! {
         const _: () = {
             assert!(::core::mem::size_of::<#name>() == ::core::mem::size_of::<#v>() &&
                     ::core::mem::align_of::<#name>() == ::core::mem::align_of::<#v>());
