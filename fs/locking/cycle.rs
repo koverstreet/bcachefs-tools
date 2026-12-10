@@ -256,15 +256,18 @@ where
                  */
                 if !self.remove_non_waiters(0) {
                     /*
-                     * If lock_graph_remove_non_waiters()
-                     * didn't do anything, it must be
-                     * because we're being called by debugfs
-                     * checking for lock cycles, which
-                     * invokes us on btree_transactions that
-                     * aren't actually waiting on anything.
-                     * Just bail out:
+                     * Nothing stale found: debugfs checking a transaction
+                     * that isn't waiting on anything, at frame 0 - bail
+                     * out. Deeper, it's this frame's thread we raced with:
+                     * only it goes. Clearing the rest would drop the branch
+                     * that closes a cycle, and every waiter in it would sleep
+                     * on with no walk left to run.
                      */
-                    self.frames.clear();
+                    if top == 0 {
+                        self.frames.clear();
+                    } else {
+                        self.frames.truncate(top);
+                    }
                 }
 
                 return Ok(Step::Next);
