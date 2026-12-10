@@ -416,9 +416,9 @@ pub struct Fs {
     #[pin]
     #[init(crate::data::nocow_locking::NocowLocks::new())]
     pub(crate) nocow_locks: crate::data::nocow_locking::NocowLocks,
-    /// The data updates in flight, by DataUpdateKey.
+    /// The data updates in flight, by their pointers' buckets.
     #[pin]
-    #[init(::pin_init::zeroed::<crate::data::update::InFlightTable>())]
+    #[init(crate::data::update::InFlightTable::default())]
     pub(crate) update_table: crate::data::update::InFlightTable,
 
     pub key_version: AtomicI64,

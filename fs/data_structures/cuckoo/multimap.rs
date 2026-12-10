@@ -64,13 +64,20 @@ where K: Hash + Eq + Copy + Send + Sync, V: Copy + Eq + Send + Sync
     /// allocate: a group grows under its lock without reclaim, and if it
     /// can't, into room made outside it.
     pub fn add(&self, key: K, v: V) -> Result<(), AllocError> {
-        self.add_mode(key, v, false)
+        self.add_mode(key, v, |_| false, false).map(|_| ())
     }
 
     /// add(), for what mustn't fail to allocate: __GFP_NOFAIL, outside a
     /// group's lock, where room's made when there's none under it.
     pub fn add_nofail(&self, key: K, v: V) {
-        self.add_mode(key, v, true).expect("a nofail add failed to allocate")
+        self.add_mode(key, v, |_| false, true).expect("a nofail add failed to allocate");
+    }
+
+    /// add(), unless @conflicts is true of a value already under @key:
+    /// checked under the group's lock, so two conflicting adds can't both
+    /// succeed.
+    pub fn add_unless(&self, key: K, v: V, conflicts: impl Fn(&V) -> bool) -> Result<bool, AllocError> {
+        self.add_mode(key, v, conflicts, false)
     }
 
     /// The table's room made ahead: Cuckoo::make_room().
@@ -78,7 +85,7 @@ where K: Hash + Eq + Copy + Send + Sync, V: Copy + Eq + Send + Sync
         self.table.make_room()
     }
 
-    fn add_mode(&self, key: K, v: V, nofail: bool) -> Result<(), AllocError> {
+    fn add_mode(&self, key: K, v: V, conflicts: impl Fn(&V) -> bool, nofail: bool) -> Result<bool, AllocError> {
         let mut room = None;
         'add: loop {
             let want = 'group: {
@@ -88,12 +95,15 @@ where K: Hash + Eq + Copy + Send + Sync, V: Copy + Eq + Send + Sync
                 if vals.is_empty() {
                     continue 'add;
                 }
+                if vals.iter().any(&conflicts) {
+                    return Ok(false);
+                }
                 if let Some(r) = room.take() {
                     room = vals.grow_into(r).err();
                 }
                 let _noreclaim = MemallocFlags::noreclaim();
                 match vals.push(v) {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(true),
                     Err(_) => Some(vals.capacity() * 2),
                 }
             };
@@ -117,7 +127,7 @@ where K: Hash + Eq + Copy + Send + Sync, V: Copy + Eq + Send + Sync
             let e = unsafe { Entry::new(p) };
             let inserted = if nofail { Ok(self.table.insert_new_nofail(e)) } else { self.table.insert_new(e) };
             match inserted {
-                Ok(Ok(())) => return Ok(()),
+                Ok(Ok(())) => return Ok(true),
                 // another add's in first; ours may have been read, by writers
                 // that met it, and is freed after them
                 Ok(Err(_)) => drop(unsafe { GroupBox::from_raw(p) }),

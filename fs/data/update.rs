@@ -12,20 +12,18 @@
 //!
 //! The buffer is pages and their bvecs, no bio's: the read's bio and the
 //! write's are clones of it, borrowing it - or, a promote's read, a bounce
-//! lent its pages - and the write frees it, before the index update. The
-//! update's freed an RCU grace period after exit(), as in-flight table
-//! lookups may still be reading its key.
+//! lent its pages - and the write frees it, before the index update.
 //!
-//! The in-flight table allows one update per position, except that copygc
-//! conflicts only with copygc: promotes and reconcile mustn't hold up bucket
-//! evacuation. Inserting fails if the key is already there, so two updates
-//! can't both pass the check.
+//! The in-flight table allows one update per pointer, by its bucket and
+//! sector, except that copygc conflicts only with copygc: promotes and
+//! reconcile mustn't hold up bucket evacuation. A pointer's checked and added
+//! under its bucket's lock, so two updates can't both pass the check.
 
 
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
 use crate::alloc::disk_groups::Target;
-use crate::btree::bkey::{BkeySC, BkeyV};
+use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, TransAttempt, UpdateTriggerFlags};
@@ -33,10 +31,9 @@ use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::write_point::WritePointSpecifier;
-use crate::btree::bbpos::Bbpos;
 use crate::btree::update::TransCommitFlags;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
-use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
+use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::write::{WriteKeys, WriteArgs, WriteFlags};
 use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
@@ -46,18 +43,18 @@ use crate::data::moving::{MoveStats, Moving};
 use crate::data::scrub_journal::{self, Bad, BadRef};
 use crate::data::nocow_locking::{self, NocowKind};
 use crate::data::ptrs::{brand, BkeyVPtrs, PtrBits, Ptrs, PtrsMut};
-use crate::fs::{Fs, RoRef, WriteRef};
+use crate::fs::{Dev, Fs, RoRef, WriteRef};
 use crate::util::alloc::{init_with, Flags};
 use crate::os::{bio::{pages, Bio, BioRange, BioVecs, Cloned, Pages}, kernel::unlikely};
-use crate::sb::members::DevRef;
-use crate::data_structures::cuckoo::{Cuckoo, Entry, RegisterError, Registration};
+use crate::sb::{members::DevRef, members_format::MEMBER_INVALID};
+use crate::alloc::backpointers::BackpointerPos;
+use crate::data_structures::{array_vec::ArrayVec, cuckoo::CuckooMultimap};
 use crate::locking::MemallocFlags;
 use crate::util::rcu::read_lock;
 use crate::util::{Printbuf, ToText};
 use crate::{message, ratelimit, here_str, prt};
 use crate::debug::trace::events;
 use core::ops::Deref;
-use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{MaybeZeroable, bitfield, stable_enum, BitfieldMembers};
 use self::DataUpdateType as Type;
@@ -116,13 +113,16 @@ nest! {
     }
 }
 
-/// An update's key in the in-flight table: where it is, and whether it's
-/// copygc's - so one of each can be in flight at a position.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, MaybeZeroable)]
-pub struct DataUpdateKey {
-    pub btree: Btree,
-    pub pos: Bpos,
-    pub copygc: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InFlightPtr {
+    sector: u64,
+    copygc: bool,
+}
+
+impl InFlightPtr {
+    fn conflicts(self, in_flight: &InFlightPtr) -> bool {
+        in_flight.sector == self.sector && (in_flight.copygc || !self.copygc)
+    }
 }
 
 /// What a data update's write reads of it, for its index update: the extent
@@ -143,8 +143,6 @@ pub struct DataUpdate {
 
     /* read by the in-flight listing, racily */
     pub read_done: AtomicBool,
-    /* its key in c->update_table, while it's in: Held's in_flight */
-    pub in_flight_key: DataUpdateKey,
 
     pub op: WriteArgs,
     pub side: UpdateSide,
@@ -243,58 +241,76 @@ pub fn fail_should_trace(type_: Type, e: BchError) -> bool {
 
 // ── In flight ────────────────────────────────────────────────────────────
 
-pub(crate) type InFlightTable = Cuckoo<Entry<DataUpdateKey>>;
+/// Keyed by where the data is, not the key, so updates of snapshots sharing
+/// an extent conflict too.
+pub(crate) type InFlightTable = CuckooMultimap<Bpos, InFlightPtr, 2>;
 
-/// An update's place in the in-flight table, at its in_flight_key.
-pub(crate) type InFlightReg = Registration<DataUpdateKey, DataUpdateKey>;
+impl Fs {
+    pub fn data_update_in_flight(&self, ca: &Dev, sector: u64, type_: Type) -> bool {
+        let new = InFlightPtr { sector, copygc: type_ == Type::copygc };
+        self.update_table.with(&pos(ca.dev_idx.into(), ca.sector_to_bucket(sector)),
+                               |in_flight| in_flight.iter().any(|p| new.conflicts(p)))
+    }
 
-impl DataUpdateKey {
-    fn new(pos: Bbpos, type_: Type) -> Self {
-        DataUpdateKey { btree: pos.btree, pos: pos.pos, copygc: type_ == Type::copygc }
+    /// @bucket: an in_flight_bucket().
+    pub fn bucket_updates_in_flight(&self, bucket: Bpos) -> bool {
+        self.update_table.with(&bucket, |in_flight| !in_flight.is_empty())
+    }
+
+    /// A removed device has no buckets: a stripe block on one is keyed as
+    /// stripe_backpointers key it.
+    pub fn in_flight_bucket(&self, ptr: &ExtentPtr, stripe: Option<(u64, u32)>) -> Option<Bpos> {
+        if u32::from(ptr.dev()) == MEMBER_INVALID {
+            return stripe.map(|(idx, block)| pos(BackpointerPos::ec_removed_dev(idx, block), 0));
+        }
+        self.dev_rcu(ptr.dev().into(), &read_lock()).map(|ca| ca.ptr_bucket_pos(ptr))
     }
 }
 
-impl Fs {
-    /// Whether an update in flight at @pos conflicts with a new one of @type_:
-    /// a new copygc update conflicts only with copygc, anything else with any.
-    pub fn data_update_in_flight(&self, pos: Bbpos, type_: Type) -> bool {
-        let key = DataUpdateKey::new(pos, type_);
-        self.update_table.contains(&key) ||
-            (!key.copygc && self.update_table.contains(&DataUpdateKey { copygc: true, ..key }))
-    }
+pub(crate) struct InFlight {
+    fs:   UpdateRef,
+    ptrs: ArrayVec<(Bpos, InFlightPtr), { BKEY_PTRS_MAX as usize }>,
+}
 
-    /// Adds an update of @type_ at @pos to the in-flight table, at @key - its
-    /// in_flight_key - or fails with data_update_fail_in_flight. If the table
-    /// can't grow, it goes ahead untracked rather than failing.
-    pub fn data_update_in_flight_add(&self, type_: Type, key: &mut DataUpdateKey, pos: Bbpos)
-        -> Result<Option<InFlightReg>, BchError>
-    {
-        if !self.data_update_in_flight(pos, type_) {
-            *key = DataUpdateKey::new(pos, type_);
-            // SAFETY: an update is freed a grace period after it's done, and
-            // in_flight_key is written only here, before it's inserted; the
-            // table is the filesystem's, which outlives its updates
-            let reg = {
-                let _noreclaim = MemallocFlags::noreclaim();
-                unsafe { Registration::register(&self.update_table, *key, NonNull::from(&*key)) }
-            };
-            match reg {
-                Ok(r) => return Ok(Some(r)),
-                Err(RegisterError::Exists) => {} // raced: another of its kind just went in
-                Err(RegisterError::Alloc) => return Ok(None),
+impl InFlight {
+    /// A pointer the table has no room for goes untracked.
+    fn add(fs: UpdateRef, k: BkeySC<'_, Ptrs>, type_: Type) -> Result<Self, BchError> {
+        let copygc = type_ == Type::copygc;
+        let mut in_flight = InFlight { fs, ptrs: ArrayVec::new() };
+        let fs = &*in_flight.fs;
+        let _noreclaim = MemallocFlags::noreclaim();
+
+        for d in k.ptrs_decoded(fs) {
+            let stripe = d.p.has_ec.then(|| (d.p.ec.idx(), d.p.ec.block().into()));
+            let Some(bucket) = fs.in_flight_bucket(&d.p.ptr, stripe) else { continue };
+            let new = InFlightPtr { sector: d.p.ptr.offset(), copygc };
+            match fs.update_table.add_unless(bucket, new, |p| new.conflicts(p)) {
+                Ok(true)  => in_flight.ptrs.push((bucket, new)),
+                Ok(false) => {
+                    fs.event_inc(events::data_update_in_flight);
+                    return fs.throw(Errcode::data_update_fail_in_flight);
+                }
+                Err(_) => {}
             }
         }
-        self.event_inc(events::data_update_in_flight);
-        self.throw(Errcode::data_update_fail_in_flight)
+        Ok(in_flight)
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        for (bucket, p) in &self.ptrs {
+            self.fs.update_table.remove(bucket, p);
+        }
     }
 }
 
 /// What an update holds from setup() to exit(), released as it's dropped, in
-/// no order that matters: its in-flight entry, its nocow locks, a ref on each
-/// pointer's device - what the nocow locks were worked out from, not
+/// no order that matters: its in-flight entries, its nocow locks, a ref on
+/// each pointer's device - what the nocow locks were worked out from, not
 /// c->devs[], which a device removal may clear while the ref pins the device.
 pub(crate) struct Held {
-    in_flight: Option<InFlightReg>,
+    in_flight: Option<InFlight>,
     nocow:     Option<nocow_locking::Locked<UpdateRef>>,
     devs:      [Option<DevRef>; BKEY_PTRS_MAX as usize],
 }
@@ -574,7 +590,6 @@ impl DataUpdate {
                 stats: MoveStats::default(),
             },
             read_done:     AtomicBool::new(false),
-            in_flight_key: DataUpdateKey::default(),
             op <- WriteArgs::init(&fs, *io_opts),
             _: {
                 op.pos = index.k.as_ref().k().start_pos();
@@ -599,7 +614,7 @@ impl DataUpdate {
     /// read.
     pub(crate) fn setup(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>,
                         moving: Option<&Moving<'_>>, io_opts: &InodeOpts) -> Result<(), BchError> {
-        let r = self.check(t, iter, io_opts).and_then(|unwritten| self.hold(t, iter, moving, unwritten));
+        let r = self.check(t, iter, io_opts).and_then(|unwritten| self.hold(t, moving, unwritten));
         if let Err(e) = r {
             self.held = None;
             if !e.is_restart() {
@@ -762,24 +777,23 @@ impl DataUpdate {
     /// buffer made.
     // not inlined: its frame would be check()'s, under its durability lookups
     #[inline(never)]
-    fn hold(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
+    fn hold(&mut self, t: &TransAttempt<'_, '_>, moving: Option<&Moving<'_>>,
             unwritten: bool) -> Result<(), BchError>
     {
         let fs = t.fs();
-        let DataUpdate { index, op, side, in_flight_key, buf, held, .. } = self;
+        let DataUpdate { index, op, side, buf, held, .. } = self;
         let held = held.insert(Held { in_flight: None, nocow: None, devs: Default::default() });
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
 
-        if !is_scrub(type_) {
+        if !is_scrub(type_) && let Some(kp) = k.arm::<Ptrs>() {
             match t.allocate_dropping_locks(|| {
                 Ok(fs.update_table.make_room()?)
             }) {
                 Err(e) if !e.matches(Errno::ENOMEM) => return Err(e),
                 _ => {}
             }
-            let pos = Bbpos { btree: iter.map_or(Btree::extents, |i| i.btree()), pos: k.k.p };
-            held.in_flight = fs.data_update_in_flight_add(type_, in_flight_key, pos)?;
+            held.in_flight = Some(InFlight::add(side.fs_ref(), kp, type_)?);
         }
 
         if let Some(kp) = k.arm::<Ptrs>() {

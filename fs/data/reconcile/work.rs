@@ -55,7 +55,7 @@ use crate::init::passes::RecoveryPass;
 use crate::alloc::accounting::ReconcileType;
 use crate::alloc::accounting;
 use crate::alloc::capacity::DiskReservation;
-use crate::alloc::backpointers::backpointer_get_key;
+use crate::alloc::backpointers::{backpointer_get_key, BackpointerPos};
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
@@ -87,6 +87,7 @@ use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
 use crate::{prt, message, ratelimit, warn_once, SPOS_MAX};
 use crate::util::alloc::Vec;
+use crate::util::rcu::read_lock;
 use crate::util::backtrace::prt_thread_backtrace;
 use crate::data_structures::cuckoo::Cuckoo;
 use crate::os::kernel::{cond_resched, ktime_get_ns, WRITE};
@@ -603,7 +604,9 @@ impl<'a, 'f> Walker<'a, 'f> {
         // none: a write buffer race
         let Some(bp) = bp_iter.peek_slot(t)?.and_then(BkeyI::<Backpointer>::from_key) else { return Ok(()) };
 
-        if fs.data_update_in_flight(bp.v.target(), DataUpdateType::reconcile) {
+        let at = BackpointerPos::from_bpos(fs, work.pos);
+        if fs.dev_rcu(at.dev as u32, &read_lock())
+            .is_some_and(|ca| fs.data_update_in_flight(ca, at.sector, DataUpdateType::reconcile)) {
             return Ok(());
         }
 
