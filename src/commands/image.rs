@@ -36,7 +36,7 @@ use crate::commands::format::{
     take_opt_value, take_short_value, version_parse,
 };
 use crate::commands::format_util::{kernel_format_version, DevOpts, FormatOpts};
-use crate::commands::opts::{find_opt_negated, opts_usage_str, parse_opt_val};
+use crate::commands::opts::{find_opt_negated, opts_usage_str, set_opt_val};
 use crate::key::Passphrase;
 use crate::util::parse_human_size;
 use crate::commands::format_util::SUPERBLOCK_SIZE_DEFAULT;
@@ -738,15 +738,9 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
                         "1".to_string()
                     };
 
-                    match parse_opt_val(opt, &val_str)? {
-                        None => deferred_opts.push((opt_id, val_str)),
-                        Some(v) => {
-                            if opt.flags.intersects(OptFlags::device) {
-                                dev_opts.set(opt_id, v)?;
-                            } else if opt.flags.intersects(OptFlags::fs) {
-                                fs_opts.set(opt_id, v)?;
-                            }
-                        }
+                    let opts = if opt.flags.intersects(OptFlags::device) { &mut dev_opts } else { &mut fs_opts };
+                    if !set_opt_val(opts, opt_id, opt, &val_str)? {
+                        deferred_opts.push((opt_id, val_str));
                     }
 
                     i += 1;

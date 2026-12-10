@@ -30,7 +30,7 @@ use crate::alloc::{accounting_format::DataTypes, disk_groups_format::{DiskLabel,
 use crate::init::{dev::DiskSb, passes_format::{RecoveryPass, RecoveryPasses}};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
-use crate::sb::{io::SbState, members, members_format::{MemberState, Member, MemberFlags}};
+use crate::sb::{io::SbState, members, members_format::{FailureDomain, MemberState, Member, MemberFlags}};
 use crate::prt;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
 use crate::util::log::Log;
@@ -589,7 +589,7 @@ pub struct Opts {
     /// across domains (a hard requirement for erasure
     /// coded stripe blocks)
     #[opt(str_member(failure_domain), flags = device | format | runtime, hint = "(domain)")]
-    pub failure_domain: u8,
+    pub failure_domain: FailureDomain,
 
     /// Specifies the bucket size; must be greater than the btree node size
     #[opt(uint(0, i64::MAX),
@@ -732,17 +732,12 @@ pub enum OptType {
     /// A bit per choice, of those @allowed.
     Bitfield { choices: &'static [&'static str], allowed: u64 },
     Fn(&'static OptFn),
-    /// A string in a member's char[] field, which it's set and shown through:
-    /// not a value.
+    /// A member's failure domain, a name: no u64 form, so set and shown as
+    /// the member's field - the option's as its typed accessors.
     StrMember {
-        get:     fn(&Member) -> &[u8],
-        get_mut: fn(&mut Member) -> &mut [u8],
-        size:    usize,
+        get:     fn(&Member) -> &FailureDomain,
+        get_mut: fn(&mut Member) -> &mut FailureDomain,
     },
-}
-
-pub(crate) const fn size_of_field<T, F>(_: fn(&T) -> &F) -> usize {
-    size_of::<F>()
 }
 
 pub struct Opt {
@@ -946,13 +941,12 @@ impl Opt {
         v
     }
 
-    /// A BCH_OPT_STR_MEMBER option's value: the string in member @m's field,
-    /// up to a NUL.
+    /// A StrMember option's value: member @m's name.
     pub fn member_str<'a>(&self, m: &'a Member) -> &'a [u8] {
         let OptType::StrMember { get, .. } = self.ty else {
             panic!("{}: not a member string option", self.name);
         };
-        get(m).split(|&b| b == 0).next().unwrap_or_default()
+        get(m).as_bytes()
     }
 }
 
@@ -1099,14 +1093,14 @@ pub fn opt_parse(fs: Option<&Fs>, opt: &Opt, val: Option<&[u8]>, mut err: Option
                                   core::str::from_utf8(bad).unwrap_or("(not UTF-8)")),
             }
         }
-        OptType::StrMember { size, .. } => {
+        OptType::StrMember { .. } => {
             let Some(val) = val else {
                 fail!(Errcode::EINVAL_opt_parse_str_required, "required value");
             };
-            if val.len() > size {
-                fail!(Errno::ENAMETOOLONG, "too long (max {size} bytes)");
+            if FailureDomain::try_from(val).is_err() {
+                fail!(Errno::ENAMETOOLONG, "too long (max {} bytes)", FailureDomain::SIZE);
             }
-            // Set in the member directly, by opt_set_sb()
+            // no u64 form: set in the member, from the string, by opt_set_sb()
             0
         }
         OptType::Fn(f) => match (f.parse)(fs, val, err.as_deref_mut()) {
@@ -1348,8 +1342,9 @@ pub fn fs_opts(sb: &Sb<Unvalidated>, opts: &Opts, out: &mut Printbuf) -> Result<
 }
 
 /// Set @opt in @sb, to @v - for a device option in member @dev's - @val its
-/// string for a member string option: whether it changed. Err if @v doesn't
-/// fit in its field: options with no max have only the field's.
+/// string for a member string option, which is left as it is without one:
+/// whether it changed. Err if @v doesn't fit in its field: options with no
+/// max have only the field's.
 pub fn opt_set_sb(sb: &mut DiskSb, dev: Option<u32>, opt: &Opt, v: u64, val: Option<&[u8]>)
     -> Result<bool, BchError>
 {
@@ -1374,19 +1369,16 @@ pub fn opt_set_sb(sb: &mut DiskSb, dev: Option<u32>, opt: &Opt, v: u64, val: Opt
         }
     }
 
-    if let (OptType::StrMember { get_mut, .. }, true, Some(dev)) = (&opt.ty, opt.has(OptFlags::device), dev) {
+    if let (OptType::StrMember { get_mut, .. }, true, Some(dev), Some(val)) =
+        (&opt.ty, opt.has(OptFlags::device), dev, val) {
+        let name = FailureDomain::try_from(val).map_err(|()| BchError::from(Errno::ENAMETOOLONG))?;
         let m = members::sb_member(sb.sb(), dev).filter(|m| m.alive()).and_then(|_| sb.member_mut(dev));
         let Some(m) = m else {
             warn_no_member(opt, dev);
             return Ok(false);
         };
-        let val = val.unwrap_or_default();
-        // zero padded, so equal strings compare equal in the interning
-        for (i, b) in get_mut(m).iter_mut().enumerate() {
-            let want = val.get(i).copied().unwrap_or(0);
-            changed |= *b != want;
-            *b = want;
-        }
+        changed |= *get_mut(m) != name;
+        *get_mut(m) = name;
     }
 
     Ok(changed)

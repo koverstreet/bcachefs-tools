@@ -15,7 +15,7 @@ use bcachefs_kernel::sb::members_format;
 use bcachefs_kernel::path_to_cstr;
 use clap::{Arg, ArgAction, Command, Parser, ValueEnum};
 
-use crate::commands::opts::{find_opt, option_args, options_from_matches, parse_opt_val};
+use crate::commands::opts::{find_opt, option_args, options_from_matches, set_opt_val};
 use crate::device_multipath::{find_multipath_holder, warn_multipath_component};
 use crate::device_scan::OpenedFs;
 use crate::util::{fmt_bytes_human, fmt_duration_human, fmt_sectors_human, parse_human_size};
@@ -127,11 +127,10 @@ fn device_add_format(
     let bch_opts = options_from_matches(matches, device_add_opt_flags());
     for (name, value) in &bch_opts {
         let Some((opt_id, opt)) = find_opt(name) else { continue };
-        match parse_opt_val(opt, value)? {
-            Some(val) => dev_opts.opts.set(opt_id, val)?,
-            // Values that resolve against a superblock (labels) - the
-            // new device's sb, once format_for_device_add builds it:
-            None => dev_opts.opt_strs.push((opt_id, CString::new(value.as_str())?)),
+        // Values that resolve against a superblock (labels) - the new
+        // device's sb, once format_for_device_add builds it:
+        if !set_opt_val(&mut dev_opts.opts, opt_id, opt, value)? {
+            dev_opts.opt_strs.push((opt_id, CString::new(value.as_str())?));
         }
     }
 

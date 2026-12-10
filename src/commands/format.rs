@@ -30,7 +30,7 @@ use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::sb::SbFieldType;
 
 use crate::commands::format_util::{kernel_format_version, DevOpts, FormatOpts};
-use crate::commands::opts::{find_opt_negated, opts_usage_str, parse_opt_val};
+use crate::commands::opts::{find_opt_negated, opts_usage_str, set_opt_val};
 use crate::device_multipath::{find_multipath_holder, warn_multipath_component};
 use crate::key::Passphrase;
 use crate::util::parse_human_size;
@@ -305,34 +305,19 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
                         "1".to_string()
                     };
 
-                    match parse_opt_val(opt, &val_str)? {
-                        None => {
-                            // Value needs a superblock to resolve against
-                            // (labels, targets); device option values are
-                            // per device, fs option values resolve once:
-                            if opt.flags.intersects(OptFlags::device) {
-                                push_dev_opt_str!(opt_id, val_str);
-                            } else {
-                                deferred_opts.push((opt_id, val_str));
-                            }
+                    let device = opt.flags.intersects(OptFlags::device);
+                    let opts = if device { &mut cur_dev_opts } else { &mut fs_opts };
+                    if !set_opt_val(opts, opt_id, opt, &val_str)? {
+                        // Value needs a superblock to resolve against
+                        // (labels, targets); device option values are
+                        // per device, fs option values resolve once:
+                        if device {
+                            push_dev_opt_str!(opt_id, val_str);
+                        } else {
+                            deferred_opts.push((opt_id, val_str));
                         }
-                        Some(v) => {
-                            // String-member options (failure_domain) parse to a
-                            // placeholder 0 - the parse is validation only, the
-                            // value is the string itself, applied to the
-                            // Member at superblock write time (the
-                            // OptId::failure_domain arm in format_util.rs).
-                            // Routing the placeholder into bch_opts would drop
-                            // the string silently:
-                            if matches!(opt.ty, bcachefs_kernel::opts::OptType::StrMember { .. }) {
-                                push_dev_opt_str!(opt_id, val_str);
-                            } else if opt.flags.intersects(OptFlags::device) {
-                                cur_dev_opts.set(opt_id, v)?;
-                                unconsumed_dev_option = true;
-                            } else if opt.flags.intersects(OptFlags::fs) {
-                                fs_opts.set(opt_id, v)?;
-                            }
-                        }
+                    } else if device {
+                        unconsumed_dev_option = true;
                     }
 
                     i += 1;

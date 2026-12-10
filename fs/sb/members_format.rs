@@ -73,7 +73,38 @@ pub struct Member {
      * Interned to a small id in memory (MemberCpu.failure_domain) for
      * the allocation path.
      */
-    pub failure_domain: [u8; 32],
+    pub failure_domain: FailureDomain,
+}
+
+/// A failure domain's name: NUL padded, so equal names compare equal - and
+/// not terminated if it fills the field. All zeroes is none.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain, TypeInfo)]
+pub struct FailureDomain {
+    name: [u8; FailureDomain::SIZE],
+}
+
+impl crate::util::projections::TearSafe for FailureDomain {}
+
+impl FailureDomain {
+    pub const SIZE: usize = 32;
+    pub const NONE: Self = Self { name: [0; Self::SIZE] };
+
+    /// The name, up to its NUL: empty for none.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.name[..self.name.iter().position(|&c| c == 0).unwrap_or(Self::SIZE)]
+    }
+}
+
+/// Err for a name longer than the field.
+impl TryFrom<&[u8]> for FailureDomain {
+    type Error = ();
+
+    fn try_from(name: &[u8]) -> Result<Self, ()> {
+        let mut d = Self::NONE;
+        d.name.get_mut(..name.len()).ok_or(())?.copy_from_slice(name);
+        Ok(d)
+    }
 }
 
 /*

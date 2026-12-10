@@ -21,7 +21,7 @@ use crate::os::blkdev::{self, BlockDevice};
 use crate::os::kernel::{ktime_get_real_seconds, nsecs_to_jiffies, NSEC_PER_SEC, READ, WRITE};
 use crate::os::{kobject::Kobject, workqueue::Queue};
 use crate::sb::io::{SbFieldOps, SbResize, SbState};
-use crate::sb::members_format::{IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
+use crate::sb::members_format::{FailureDomain, IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
     MemberErrorType, SbFieldMembersV1, SbFieldMembersV2};
 use crate::util::backtrace::prt_current_backtrace;
 use crate::util::ffi::{c_char, cstr_in, strscpy};
@@ -506,9 +506,9 @@ fn label_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>) {
 }
 
 fn failure_domain_to_text(out: &mut Printbuf, m: &Member) {
-    if m.failure_domain[0] != 0 {
+    if m.failure_domain != FailureDomain::NONE {
         write!(out, "Failure domain:\t");
-        out.write_bytes(nonstring(&m.failure_domain));
+        out.write_bytes(m.failure_domain.as_bytes());
         out.newline();
     }
 }
@@ -655,7 +655,7 @@ impl Member {
 /// with the same string, 0 for none. Only compared for equality, so it
 /// needn't be dense.
 fn failure_domain_id(sb: &Sb, dev: u32, m: &Member) -> u16 {
-    if m.failure_domain[0] == 0 {
+    if m.failure_domain == FailureDomain::NONE {
         return 0;
     }
     (0..=dev).find(|&i| sb_member(sb, i).unwrap_or_else(zeroed).failure_domain == m.failure_domain)

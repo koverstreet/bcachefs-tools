@@ -142,7 +142,6 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
         ("str_member", [m]) => (quote!(#o::OptType::StrMember {
             get: |m| &m.#m,
             get_mut: |m| &mut m.#m,
-            size: #o::size_of_field::<crate::sb::members_format::Member, _>(|m| &m.#m),
         }), quote!(0), quote!(0)),
         (kind, _) => return Err(Error::new_spanned(&a.kind, format!("{name}: #[opt]: {kind}: not an option type"))),
     };
@@ -257,7 +256,11 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let readers = |p: &Place<'_>| -> TokenStream {
         let get = opts.iter().map(|f| {
             let (n, v) = (f.name, (p.load)(f.name));
-            quote!(OptId::#n => u64::from(crate::types::IntRepr::into_bits(#v)),)
+            // a member's name has no u64 form: its accessors have it
+            match f.attr.kind == "str_member" {
+                true  => quote!(OptId::#n => 0,),
+                false => quote!(OptId::#n => u64::from(crate::types::IntRepr::into_bits(#v)),),
+            }
         });
         let accessors = opts.iter().map(|f| {
             let (n, ty) = (f.name, f.ty);
@@ -293,10 +296,12 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         let set = opts.iter().map(|f| {
             let (n, ty) = (f.name, f.ty);
             let s = (p.store)(n, quote!(v));
-            // core has no TryFrom<u64> for bool
-            let v = match f.attr.kind == "bool" {
-                true  => quote!(match v { 0 => Ok(false), 1 => Ok(true), _ => Err(()) }),
-                false => quote!(<#ty as crate::types::IntRepr>::Bits::try_from(v).ok().and_then(crate::types::IntRepr::try_from_bits).ok_or(())),
+            // core has no TryFrom<u64> for bool; a member's name has no u64
+            // form, and is set by its setter
+            let v = match f.attr.kind.to_string().as_str() {
+                "bool"       => quote!(match v { 0 => Ok(false), 1 => Ok(true), _ => Err(()) }),
+                "str_member" => quote!(Err::<#ty, ()>(())),
+                _            => quote!(<#ty as crate::types::IntRepr>::Bits::try_from(v).ok().and_then(crate::types::IntRepr::try_from_bits).ok_or(())),
             };
             quote!(OptId::#n => {
                 let v = #v

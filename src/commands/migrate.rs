@@ -28,7 +28,7 @@ use bcachefs_kernel::util::ioctl::{_IOW, Ioctl, dir};
 use clap::Parser;
 
 use crate::commands::format::take_opt_value;
-use crate::commands::opts::{find_opt_negated, parse_opt_val};
+use crate::commands::opts::{find_opt_negated, set_opt_val};
 use crate::key::{KeyHandle, Keyring, Passphrase};
 use crate::commands::format_util::{format_opts_default, DevOpts, FormatOpts};
 use crate::util::fmt_bytes_human;
@@ -663,9 +663,8 @@ fn cmd_migrate(argv: Vec<String>) -> Result<()> {
                         "1".to_string()
                     };
 
-                    match parse_opt_val(opt, &val_str)? {
-                        None => deferred_opts.push((opt_id, val_str)),
-                        Some(v) => fs_opts.set(opt_id, v)?,
+                    if !set_opt_val(&mut fs_opts, opt_id, opt, &val_str)? {
+                        deferred_opts.push((opt_id, val_str));
                     }
                     i += 1;
                     continue;

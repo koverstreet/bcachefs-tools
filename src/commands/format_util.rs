@@ -276,11 +276,14 @@ pub fn format(
         }
 
         opt_set_sb_all(&mut sb, Some(idx as u32), &mut dev.opts);
-        sb.member_mut(idx as u32).unwrap().set_rotational_set(true);
+        let m = sb.member_mut(idx as u32).unwrap();
+        m.set_rotational_set(true);
+        // no u64 form, so not opt_set_sb_all()'s
+        m.failure_domain = dev.opts.failure_domain();
     }
 
     // Deferred device options: labels resolve to a disk path against the sb we
-    // just built; the failure domain is a plain string stored in the member.
+    // just built.
     for (idx, dev) in dev_slice.iter().enumerate() {
         for (opt_id, val) in &dev.opt_strs {
             match *opt_id {
@@ -291,16 +294,6 @@ pub fn format(
                     let label = DiskLabel::new(Some(path_idx)).unwrap_or_else(|()|
                         die(&format!("{}: more disk groups than a device's label can name", val.to_string_lossy())));
                     sb.member_mut(idx as u32).unwrap().set_group(label);
-                }
-                OptId::failure_domain => {
-                    let bytes = val.to_bytes();
-                    let m = sb.member_mut(idx as u32).unwrap();
-                    if bytes.len() > m.failure_domain.len() {
-                        die(&format!("failure domain name too long (max {} bytes)",
-                                     m.failure_domain.len()));
-                    }
-                    m.failure_domain.fill(0);
-                    m.failure_domain[..bytes.len()].copy_from_slice(bytes);
                 }
                 _ => die(&format!("can't resolve option {:?} at format time", opt_id)),
             }

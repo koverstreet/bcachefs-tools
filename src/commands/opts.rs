@@ -1,8 +1,9 @@
 use std::fmt::Write;
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use bcachefs_kernel::errcode::Errcode;
-use bcachefs_kernel::opts::{Opt, OptType, OptFlags, OptId};
+use bcachefs_kernel::opts::{Opt, OptType, OptFlags, OptId, Opts};
+use bcachefs_kernel::sb::members_format::FailureDomain;
 use bcachefs_kernel::util::Printbuf;
 use clap::{Arg, ArgAction, ArgMatches};
 
@@ -197,6 +198,25 @@ pub fn options_from_matches(matches: &ArgMatches, flag_filter: OptFlags) -> Vec<
         }
     });
     opts
+}
+
+/// @val_str, parsed, as option @opt_id in @opts: Ok(false) if it needs a
+/// superblock to resolve against - a label, a target - for the caller to keep
+/// as a string. A failure domain is a name, with no u64 form: set as one.
+pub(crate) fn set_opt_val(opts: &mut Opts, opt_id: OptId, opt: &Opt, val_str: &str) -> Result<bool> {
+    if opt_id == OptId::failure_domain {
+        let name = FailureDomain::try_from(val_str.as_bytes())
+            .map_err(|()| anyhow!("failure domain {val_str}: longer than {} bytes", FailureDomain::SIZE))?;
+        opts.set_failure_domain(name);
+        return Ok(true);
+    }
+    match parse_opt_val(opt, val_str)? {
+        Some(v) => {
+            opts.set(opt_id, v)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 /// Parse a bcachefs option value string using the C option table.
