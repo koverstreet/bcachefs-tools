@@ -38,7 +38,7 @@ use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFDIR};
 use crate::posix::namei::CreateFlags;
-use crate::snapshots::subvolume::SubvolInum;
+use crate::snapshots::subvolume::{self, SubvolInum};
 use crate::posix::{dirent, str_hash, namei};
 use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
@@ -58,6 +58,7 @@ use crate::os::iov_iter::IovIter;
 use crate::vfs::{direct::direct_io_read, inode::{InodeInfo, InodeRef}};
 use crate::os::kiocb::{Kiocb, Taken};
 use crate::os::caller::Caller;
+use crate::util::errno::Errno;
 use crate::os::mount::WriteAccess;
 use crate::os::path::{Creating, Removing, UserPath};
 use crate::os::super_block::IsInode;
@@ -284,21 +285,21 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
         prt!(err, "dst_path not on dst filesystem");
         return fs.throw(Errcode::EXDEV_create_subvol_dst);
     };
-    if dentry.inode_opt().is_some() {
-        return fs.throw(E::EEXIST_subvolume_create);
-    }
-    if dir.vfs().flag(c::S_DEAD) {
-        return fs.throw(E::ENOENT_directory_dead);
-    }
+    let caller = file.caller();
+    caller.may_create(dir.vfs(), dentry).map_err(|e| {
+        if e == Errno::EEXIST {
+            fs.err(E::EEXIST_subvolume_create)
+        } else if e == Errno::ENOENT {
+            fs.err(E::ENOENT_directory_dead)
+        } else if e == Errno::EOVERFLOW {
+            prt!(err, "current uid/gid not mapped into fs namespace");
+            fs.err(E::EOVERFLOW_create_subvol_ids)
+        } else {
+            e.into()
+        }
+    })?;
 
     let sb = dir.sb();
-    let caller = file.caller();
-    if !caller.maps_into(dir.vfs()) {
-        prt!(err, "current uid/gid not mapped into fs namespace");
-        return fs.throw(Errcode::EOVERFLOW_create_subvol_ids);
-    }
-
-    caller.may(dir.vfs(), c::MAY_WRITE | c::MAY_EXEC)?;
 
     let mut mode = umode_t(a.mode);
     if sb.flags() & c::SB_POSIXACL == 0 {
@@ -308,6 +309,12 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
 
     if flags.contains(F::SNAPSHOT_CREATE) && a.src_ptr == 0 {
         snapshot_src.subvol = dir.inum().subvol;
+    }
+
+    // As btrfs: anyone may make a subvolume, but only snapshot one they own
+    if flags.contains(F::SNAPSHOT_CREATE) &&
+       !caller.owns(InodeInfo::get(fs, subvol_root(fs, snapshot_src.subvol)?)?.vfs()) {
+        return fs.throw(E::EPERM_non_admin_or_owner);
     }
 
     let inode = {
@@ -323,6 +330,12 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
     dentry.instantiate(inode);
     dst.notify_mkdir();
     Ok(())
+}
+
+fn subvol_root(fs: &Fs, subvol: u32) -> Result<SubvolInum, BchError> {
+    let trans = btree_trans!(fs);
+    let inum = trans.lockrestart_do(|t| Ok(subvolume::get(t, subvol, true)?.inode.get()))?;
+    Ok(SubvolInum { subvol, inum })
 }
 
 /// BCH_IOCTL_SUBVOLUME_DESTROY: the subvolume whose root is @a.dst_ptr,

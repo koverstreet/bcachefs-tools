@@ -1685,10 +1685,6 @@ impl Owner {
     pub const fn stored(uid: c::uid_t, gid: c::gid_t) -> Self {
         Owner { uid, gid }
     }
-
-    pub(super) fn uid(self) -> c::uid_t {
-        self.uid
-    }
 }
 
 /// Start a new inode: zeroed, but for its hash type - per the str_hash

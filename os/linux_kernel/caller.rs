@@ -21,6 +21,8 @@ use crate::os::iattr::{Chown, Iattr};
 use crate::os::kernel::{current_fsgid, current_fsuid};
 use crate::os::ops::from_raw;
 use crate::os::posix_acl::PosixAcl;
+use crate::os::super_block::IsInode;
+#[cfg(not(linux_ge = "7.0"))]
 use crate::os::super_block::SuperOps;
 use crate::os::vfs_inode::VfsInode;
 use crate::posix::inode::Owner;
@@ -83,10 +85,29 @@ impl<'f> Caller<'f> {
         Owner::stored(dir.uid_of(uid), dir.gid_of(gid))
     }
 
-    /// fsuidgid_has_mapping()
-    pub fn maps_into<S: SuperOps>(self, dir: &VfsInode<S>) -> bool {
+    /// may_create_dentry(), mkdir(2)'s checks: EEXIST, ENOENT for a dead
+    /// @dir, EOVERFLOW for unmapped ids, then MAY_WRITE and MAY_EXEC.
+    #[cfg(linux_ge = "7.0")]
+    pub fn may_create<S, I: IsInode>(self, dir: &VfsInode<S>, child: Dentry<'_, I>) -> Result<(), Errno> {
+        ret_to_result(unsafe { c::may_create_dentry(self.0, dir.as_ptr(), child.as_ptr()) })
+    }
+
+    /// may_create_dentry(), which kernels before 7.0 don't export.
+    #[cfg(not(linux_ge = "7.0"))]
+    pub fn may_create<S: SuperOps, I: IsInode>(self, dir: &VfsInode<S>, child: Dentry<'_, I>)
+        -> Result<(), Errno>
+    {
+        if child.inode_opt().is_some() {
+            return Err(Errno::EEXIST);
+        }
+        if dir.flag(c::S_DEAD) {
+            return Err(Errno::ENOENT);
+        }
         let (uid, gid) = self.mapped_fs_ids(dir);
-        dir.sb().maps_ids(uid, gid)
+        if !dir.sb().maps_ids(uid, gid) {
+            return Err(Errno::EOVERFLOW);
+        }
+        self.may(dir, c::MAY_WRITE | c::MAY_EXEC)
     }
 
     /// Whether the caller may make @attr's changes to @dentry's inode -

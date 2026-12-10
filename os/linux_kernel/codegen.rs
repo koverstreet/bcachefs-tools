@@ -199,7 +199,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "start_creating_user_path", "end_creating_path", "start_removing_user_path_at",
     "end_removing_path", "start_removing_dentry",
     "fsnotify_mkdir", "fsnotify_rmdir", "security_path_mkdir", "current_umask",
-    "kuid_has_mapping", "kgid_has_mapping", "init_sync_kiocb", "inode_lock", "inode_unlock",
+    "kuid_has_mapping", "kgid_has_mapping", "may_create_dentry", "init_sync_kiocb", "inode_lock", "inode_unlock",
     "rust_compat_ptr", "fiemap_prep", "fiemap_fill_next_extent",
     "power_supply_reg_notifier", "power_supply_unreg_notifier", "power_supply_is_system_supplied",
     "LZ4_decompress_safe_partial", "LZ4_compress_destSize", "LZ4_compress_HC",

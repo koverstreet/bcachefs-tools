@@ -25,7 +25,7 @@
 //! panic here: link counts saturate and schedule the repair
 //! (inode::nlink_add()), depths wrap, as C's did.
 
-use crate::os::{posix_acl::PosixAcl, kernel::{capable, Capability}};
+use crate::os::posix_acl::PosixAcl;
 use cstruct_macros::stable_enum;
 use crate::btree::bkey::{pos, spos, BkeySC};
 use crate::btree::bkey::prelude::*;
@@ -164,12 +164,6 @@ pub fn create_trans(
         // Not a subvolume root?
         if new_inode.bi_subvol != snapshot_src.subvol {
             return Err(fs.err(Errcode::EINVAL_snapshot_not_subvol_root));
-        }
-
-        // If we're not root, we have to own the subvolume being snapshotted
-        // - in that order: capable() records using the capability.
-        if owner.uid() != 0 && !capable(Capability::Fowner) && new_inode.bi_uid != owner.uid() {
-            return Err(fs.err(Errcode::EPERM_non_admin_or_owner));
         }
 
         flags |= CreateFlags::SUBVOL;
