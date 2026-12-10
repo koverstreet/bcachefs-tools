@@ -130,18 +130,23 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
         <BCH_IOCTL_SNAPSHOT_TREE_v2 as Ioctl>::OPCODE =>
             BCH_IOCTL_SNAPSHOT_TREE_v2::arg(user, |a| snapshot_tree_v2(fs, subvol, a)),
         <BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS as Ioctl>::OPCODE =>
-            BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS::no_arg(||
-                reflink_p_set_may_update_opts(fs, inode.inum())),
+            BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS::no_arg(|| {
+                let _write = WriteAccess::get(file)?;
+                reflink_p_set_may_update_opts(fs, inode.inum())
+            }),
         <BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS as Ioctl>::OPCODE =>
             BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS::no_arg(|| {
                 if !file.caller().owns(inode.vfs()) && !capable(Capability::SysAdmin) {
                     return fs.throw(Errcode::EPERM_non_admin_or_owner);
                 }
+                let _write = WriteAccess::get(file)?;
                 reflink_p_propagate_opts(fs, inode.inum())
             }),
         <BCHFS_IOC_UNPOISON as Ioctl>::OPCODE =>
-            BCHFS_IOC_UNPOISON::input(user, |a| unpoison(fs, inode.inum(),
-                || file.caller().owns(inode.vfs()), a)),
+            BCHFS_IOC_UNPOISON::input(user, |a| {
+                let _write = WriteAccess::get(file)?;
+                unpoison(fs, inode.inum(), || file.caller().owns(inode.vfs()), a)
+            }),
         // The argument is the name's address
         <BCHFS_IOC_REINHERIT_ATTRS as Ioctl>::OPCODE => {
             let name = UserStr::read(user.as_mut_ptr() as u64, DIRENT_NAME_MAX as usize + 1)?;
