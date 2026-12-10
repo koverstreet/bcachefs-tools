@@ -813,7 +813,8 @@ impl DataUpdate {
                 Some(l) => l,
                 None => {
                     let Some(moving) = moving else {
-                        // a promote mustn't block, or they'd pile up
+                        // a promote mustn't block, or they'd pile up; a task
+                        // on a moving context's run queue can't
                         return fs.throw(Errcode::nocow_lock_blocked);
                     };
                     // @t's transaction is the mover's own here. Wait for the
@@ -821,7 +822,7 @@ impl DataUpdate {
                     // them - then block for them with the transaction unlocked
                     let locked = moving.wait_until(|| nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy, fs_ref)
                         .map(Some)
-                        .or_else(|| moving.updates_idle().then_some(None)));
+                        .or_else(|| moving.shared().updates_idle().then_some(None)));
                     locked.unwrap_or_else(|| {
                         t.unlock();
                         nocow_locking::bkey_lock(fs, Some(t), k, devs, NocowKind::Copy, fs_ref)

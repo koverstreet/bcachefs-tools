@@ -32,7 +32,7 @@ use crate::btree::{bkey::BkeySC, iter::{BtreeIter, TransAttempt}};
 use crate::util::errno::Errno;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::opts::InodeOpts;
-use crate::data::moving::{Moving, MovingRef};
+use crate::data::moving::{Moving, MovingRef, MovingShared};
 use crate::data::read::ReadDone;
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{DataUpdate, DataUpdateOpts, DataUpdateType, UpdateRef, UpdateSide};
@@ -98,7 +98,7 @@ fn alloc<F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
 /// ref on it that its drop waits out. Also takes the update's ref on the
 /// filesystem, as its @type_ needs: see UpdateRef. Out of memory is reported
 /// as @enomem.
-pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &Moving<'_>, type_: DataUpdateType,
+pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &MovingShared, type_: DataUpdateType,
                                       enomem: Errcode) -> Result<Spawned<F, MovingRef>, BchError>
 {
     let fs = t.fs();

@@ -22,7 +22,7 @@ use crate::util::errno::Errno;
 use crate::opts::InodeOpts;
 use crate::os::kernel::{READ, WRITE};
 use crate::errcode::{Errcode, BchError};
-use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo, MovingRef};
+use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo, MovingRef, MovingShared};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
 use crate::data::scrub_journal::BadRef;
 use crate::data::update::{read_err_benign, DataUpdate, DataUpdateOpts,
@@ -143,11 +143,16 @@ impl UpdateBody<MovingRef> for Move {
     }
 }
 
-/// Starts moving extent @k: its task, which issues the read - or nothing, if
-/// there's nothing to read.
-pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket: Option<&BucketMoves>,
-                          iter: &BtreeIter<'_>, k: BkeySC<'_>, io_opts: &InodeOpts,
-                          data_opts: &DataUpdateOpts, found: Option<BadRef>) -> Result<(), BchError> {
+/// Starts moving extent @k, in @moving: its task, which issues the read - or
+/// nothing, if there's nothing to read. @mover, if it's issued from the
+/// context's own thread, which can wait on what's in flight; a task on its run
+/// queue can't.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn move_extent(moving: &MovingShared, mover: Option<&Moving<'_>>, t: &TransAttempt<'_, '_>,
+                          bucket: Option<&BucketMoves>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
+                          io_opts: &InodeOpts, data_opts: &DataUpdateOpts, found: Option<BadRef>)
+    -> Result<(), BchError>
+{
     let btree = iter.btree();
 
     t.allocate_dropping_locks(|| moving.updates_reserve().map_err(|_| t.fs().err(Errcode::ENOMEM_move_updates_reserve)))
@@ -155,7 +160,7 @@ pub(crate) fn move_extent(moving: &Moving<'_>, t: &TransAttempt<'_, '_>, bucket:
 
     let task = update_task::spawn(t, moving, data_opts.type_, Errcode::ENOMEM_move_extent)?;
     // On error init() has cleaned up, and the task is dropped unstarted
-    let u = match task.init(t, Some(iter), Some(moving), moving.write_point(), io_opts, *data_opts, btree, k) {
+    let u = match task.init(t, Some(iter), mover, moving.write_point(), io_opts, *data_opts, btree, k) {
         Ok(u) => u,
         Err(e) if e.matches(Errcode::data_update_done) => return Ok(()),
         Err(e) => return Err(e),

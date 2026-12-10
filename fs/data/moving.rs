@@ -166,7 +166,6 @@ pub struct IoMark(u64);
 #[pin_data]
 pub struct Moving<'a> {
     trans:          TransGuard<'a>,
-    wp:             WritePointSpecifier,
     wait_on_copygc: bool,
     /* What it runs out of, whose stop its ratelimit() sees */
     daemon:         Option<&'a Daemon>,
@@ -178,8 +177,11 @@ pub struct Moving<'a> {
 
 #[pin_data]
 #[derive(Init)]
-#[init_args(runq: MaybeRcuAlloc<RunQueue>)]
+#[init_args(runq: MaybeRcuAlloc<RunQueue>, wp: WritePointSpecifier)]
 pub(crate) struct MovingShared {
+    #[init(wp)]
+    wp:             WritePointSpecifier,
+
     /* A MovingRef each for what's in flight, which drop waits out */
     #[pin]
     #[init(AtomicRef::new(()))]
@@ -292,6 +294,39 @@ impl MovingShared {
         self.runq.as_pin()
     }
 
+    pub(crate) fn write_point(&self) -> WritePointSpecifier {
+        self.wp
+    }
+
+    /// A ref on it, for what's in flight in it.
+    pub(crate) fn get(&self) -> MovingRef {
+        self.in_flight.tryget().expect("a moving context's in_flight, stopped only by its drop")
+    }
+
+    /// A READ or WRITE, @rw, of @sectors, in flight in this context until the
+    /// MovingIo's dropped.
+    pub fn io_start(&self, rw: usize, sectors: u32) -> MovingIo {
+        let mut io = MovingIo { ctxt: self.get(), counted: None };
+        io.start(rw, sectors);
+        io
+    }
+
+    /// Room for one more update, for update_issue().
+    pub(crate) fn updates_reserve(&self) -> Result<(), AllocError> {
+        self.turns.reserve()?;
+        self.done.reserve()
+    }
+
+    /// No update in flight.
+    pub(crate) fn updates_idle(&self) -> bool {
+        self.done.idle()
+    }
+
+    /// What its tasks count into, which its mover reaps.
+    pub(crate) fn stats(&self) -> &MoveStats {
+        &self.stats
+    }
+
     fn wake(&self) {
         self.runq.as_pin().events().wake()
     }
@@ -308,11 +343,10 @@ impl<'a> MovingCtxt<'a> {
         let runq = MaybeRcuAlloc::new(RunQueue::init())?;
         let init = pin_init!(Moving {
             trans:          crate::btree_trans!(fs),
-            wp,
             wait_on_copygc,
             daemon,
             stats:          Cell::new(stats),
-            shared <- MovingShared::init(runq),
+            shared <- MovingShared::init(runq, wp),
         }? BchError);
         Ok(MovingCtxt(MaybeRcuAlloc::new(init)?))
     }
@@ -327,17 +361,12 @@ impl<'a> core::ops::Deref for MovingCtxt<'a> {
 }
 
 impl<'a> Moving<'a> {
-    /// A READ or WRITE, @rw, of @sectors, in flight in this context until the
-    /// MovingIo's dropped.
     pub fn io_start(&self, rw: usize, sectors: u32) -> MovingIo {
-        let mut io = MovingIo { ctxt: self.get(), counted: None };
-        io.start(rw, sectors);
-        io
+        self.shared.io_start(rw, sectors)
     }
 
-    /// A ref on it, for what's in flight in it.
-    pub(crate) fn get(&self) -> MovingRef {
-        self.shared.in_flight.tryget().expect("a moving context's in_flight, stopped only by its drop")
+    pub(crate) fn shared(&self) -> &MovingShared {
+        &self.shared
     }
 
     pub fn trans(&self) -> &TransGuard<'a> {
@@ -372,21 +401,6 @@ impl<'a> Moving<'a> {
 
     fn io(&self) -> &[InFlight; 2] {
         &self.shared.io
-    }
-
-    pub(crate) fn write_point(&self) -> WritePointSpecifier {
-        self.wp
-    }
-
-    /// Room for one more update, for update_issue().
-    pub(crate) fn updates_reserve(&self) -> Result<(), AllocError> {
-        self.shared.turns.reserve()?;
-        self.shared.done.reserve()
-    }
-
-    /// No update in flight.
-    pub(crate) fn updates_idle(&self) -> bool {
-        self.shared.done.idle()
     }
 
     /// Wait until fewer than the filesystem's limits are in flight - and, if
@@ -430,7 +444,7 @@ impl<'a> Moving<'a> {
     pub fn flush_all(&self) {
         let io = self.io();
         self.wait_until(|| {
-            (io.iter().all(|n| n.ios() == 0) && self.updates_idle()).then_some(())
+            (io.iter().all(|n| n.ios() == 0) && self.shared.updates_idle()).then_some(())
         });
         self.trans().unlock_long();
     }

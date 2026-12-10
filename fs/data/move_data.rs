@@ -127,7 +127,7 @@ impl<'a> Moving<'a> {
         }
 
         let ret = if !k.is::<BtreePtrs>() {
-            moving_update::move_extent(self, t, bucket, iter, k, opts, data_opts, found)
+            moving_update::move_extent(self.shared(), Some(self), t, bucket, iter, k, opts, data_opts, found)
         } else if !is_scrub(data_opts.type_) {
             self.move_btree_node(t, opts, data_opts, iter, level, k)
         } else if data_opts.type_ == DataUpdateType::scrub {
