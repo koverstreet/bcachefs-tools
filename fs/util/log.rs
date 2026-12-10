@@ -106,7 +106,7 @@ impl<'a> Log<'a> {
     /// Whether @rs, over its limit, drops a message from @at: with the
     /// ratelimit_errors option, where there are options.
     fn over(&self, rs: &Ratelimit, at: &dyn core::fmt::Display) -> bool {
-        self.fs().is_none_or(|fs| fs.opts.ratelimit_errors.get() != 0) && !rs.allow(at)
+        self.fs().is_none_or(|fs| fs.opts.ratelimit_errors.get()) && !rs.allow(at)
     }
 
     /// A message at err, built up and printed when dropped - suppressed now,

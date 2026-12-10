@@ -327,10 +327,10 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
                             if matches!(opt.ty, bcachefs_kernel::opts::OptType::StrMember { .. }) {
                                 push_dev_opt_str!(opt_id, val_str);
                             } else if opt.flags.into_bits() & OptFlags::device.into_bits() != 0 {
-                                cur_dev_opts.set(opt_id, v);
+                                cur_dev_opts.set(opt_id, v)?;
                                 unconsumed_dev_option = true;
                             } else if opt.flags.into_bits() & OptFlags::fs.into_bits() != 0 {
-                                fs_opts.set(opt_id, v);
+                                fs_opts.set(opt_id, v)?;
                             }
                         }
                     }

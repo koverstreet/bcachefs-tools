@@ -620,7 +620,7 @@ fn cmd_list_journal(cli: Cli) -> Result<()> {
     opts.set_read_only(true);
     opts.set_degraded(DegradedAction::very);
     opts.set_errors(ErrorAction::continue_);
-    opts.set_fix_errors(FsckErrOpt::yes as u8);
+    opts.set_fix_errors(FsckErrOpt::yes);
     opts.set_retain_recovery_info(true);
     opts.set_read_journal_only(true);
     opts.set_read_entire_journal(true);

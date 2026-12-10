@@ -177,7 +177,7 @@ fn write_op_decode(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioR
     let decoded = match ret {
         Ok(data) => Some(data),
         // nothing was read: there's nothing to copy
-        Err(_) if fs.opts().no_data_io.get() != 0 => None,
+        Err(_) if fs.opts().no_data_io.get() => None,
         Err(e) => {
             write_op_error(fs, op, update, st.pos.offset, format_args!("{e}"));
             return decompress_err(fs, Err(e));
@@ -259,7 +259,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
                 let new_csum = fs.checksum_range(op.bits.csum_type(), nonce, *data);
 
                 let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
-                if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
+                if csum_differs(st.crc.csum, csum) && !fs.opts().no_data_io.get() {
                     return Err(csum_err(fs, op, st, update, csum));
                 }
 
@@ -279,7 +279,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
         /* Last point we can still verify checksum: */
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
-        if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
+        if csum_differs(st.crc.csum, csum) && !fs.opts().no_data_io.get() {
             return Err(csum_err(fs, op, st, update, csum));
         }
 
@@ -336,7 +336,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
        (op.compression().compresses() || st.crc.csum_type != op.bits.csum_type()) {
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
-        if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
+        if csum_differs(st.crc.csum, csum) && !fs.opts().no_data_io.get() {
             return Err(csum_err(fs, op, st, update, csum));
         }
 

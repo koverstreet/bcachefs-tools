@@ -770,9 +770,9 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
         cg.trans().unlock_long();
         cond_resched();
 
-        if fs.opts().copygc_enabled.get() == 0 {
+        if !fs.opts().copygc_enabled.get() {
             cg.wait_done(true);
-            me.sleep_until(|| fs.opts().copygc_enabled.get() != 0);
+            me.sleep_until(|| fs.opts().copygc_enabled.get());
         }
 
         /* Moves in flight stay tracked in @cg across the freeze */
@@ -838,7 +838,7 @@ impl Fs {
 
     /// And its workqueue, for the btree updates of its moves.
     pub fn copygc_start(&self) -> Result<(), BchError> {
-        if self.opts().nochanges.get() != 0 {
+        if self.opts().nochanges.get() {
             return Ok(());
         }
 

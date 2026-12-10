@@ -62,7 +62,7 @@ impl SuperOps for Fs {
 
     fn sync_fs(&self, _sb: &SuperBlock, wait: i32) -> Result<(), BchError> {
         let start = ktime_get_ns();
-        let disabled = self.opts().journal_flush_disabled.get() != 0;
+        let disabled = self.opts().journal_flush_disabled.get();
 
         let ret = if disabled {
             Ok(())

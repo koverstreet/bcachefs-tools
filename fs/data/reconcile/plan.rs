@@ -71,7 +71,6 @@ use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, Branded, BtreePtrs, Ext
     PtrsMut};
 use crate::data::reconcile::trigger::{rb_work_id, BkeyVReconcile};
 use crate::errcode::BchError;
-use crate::format::CsumOpt;
 use crate::fs::Fs;
 use crate::{ratelimit, warn_on_once};
 use crate::debug::trace::events;
@@ -141,7 +140,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
     // versioning was wrong - and getting it wrong would otherwise panic
     // converting it. The io options have had the same fallback: safe to take.
     let mut rb = r;
-    if CsumOpt(rb.data_checksum().into()).known().is_none() {
+    if rb.data_checksum().known().is_none() {
         rb.set_data_checksum(opts.data_checksum);
     }
     if !rb.background_compression().valid() {

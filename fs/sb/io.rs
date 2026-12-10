@@ -565,7 +565,7 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &Opts, read_offset: u64,
 
     sb_compatible(sb, out)?;
 
-    if opts.no_version_check == 0 {
+    if !opts.no_version_check {
         let incompat = sb.features - SbFeatures::all();
         let incompat_bit = if !incompat.is_empty() {
             incompat.into_bits().trailing_zeros()
@@ -2256,7 +2256,7 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
     // are), or from an open that said it will never start, which skips
     // those decisions:
     if !fs.flags.get(FsFlag::start_begun) &&
-       fs.opts().will_not_start.get() == 0 &&
+       !fs.opts().will_not_start.get() &&
        !flags.contains(SbWriteFlags::bringup) {
         return fs.throw(Errcode::erofs_sb_write_before_start);
     }
@@ -2283,7 +2283,7 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
         }
     }
 
-    if fs.opts().nochanges.get() != 0 {
+    if fs.opts().nochanges.get() {
         return Ok(());
     }
 
@@ -2294,7 +2294,7 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
     // started has nothing to defer to: say so, rather than let it report
     // success having written nothing.
     if !sb.sb().initialized() {
-        if fs.opts().will_not_start.get() == 0 {
+        if !fs.opts().will_not_start.get() {
             return Ok(());
         }
         fs.log().err(message!(

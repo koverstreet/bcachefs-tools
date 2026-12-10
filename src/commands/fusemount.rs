@@ -537,7 +537,7 @@ fn fuse_truncate(fs: &Fs, inum: SubvolInum, new_size: u64) -> Result<(), BchErro
 /// flushes the journal only as far as the inode's last update; we don't track
 /// that, so we flush all of it: more than the minimum, never less.
 fn fuse_fsync(fs: &Fs) -> Result<(), BchError> {
-    if fs.opts().journal_flush_disabled.get() != 0 {
+    if fs.opts().journal_flush_disabled.get() {
         return Ok(());
     }
     fs.journal_flush()

@@ -376,7 +376,7 @@ fn count_locked<'a>(fs: &Fs, st: &'a mut ErrorsLocked, id: SbErrorId, msg: &[u8]
     let mut last = Vec::new();
     s.last_msg = last.extend_from_slice(msg).is_ok().then_some(last);
 
-    if fs.opts.ratelimit_errors.get() != 0 && s.nr >= FSCK_ERR_RATELIMIT_NR {
+    if fs.opts.ratelimit_errors.get() && s.nr >= FSCK_ERR_RATELIMIT_NR {
         if s.nr == FSCK_ERR_RATELIMIT_NR {
             c.suppress = true;
             s.ratelimited = true;
@@ -526,7 +526,7 @@ pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, pos: Bpos
     }
     out.write_bytes_indented(text);
 
-    let fix_errors = FsckErrOpt::from_bits(fs.opts.fix_errors.get().into());
+    let fix_errors = fs.opts.fix_errors.get();
     let errors = fs.opts.errors();
     let (mut inconsistent, mut exiting) = (false, false);
 
@@ -608,7 +608,7 @@ pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, pos: Bpos
                         Errcode::fsck_ignore
                     })
                 } else if fix == FsckErrOpt::yes ||
-                          (fs.opts.nochanges.get() != 0 && !flags.contains(FsckFlags::CAN_IGNORE)) {
+                          (fs.opts.nochanges.get() && !flags.contains(FsckFlags::CAN_IGNORE)) {
                     write!(out, ", ");
                     prt_actioning(&mut out, action);
                     fs.err(Errcode::fsck_fix)

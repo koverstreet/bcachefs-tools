@@ -27,7 +27,7 @@
 use crate::fs::{Dev, Fs};
 use crate::util::errno::Errno;
 use crate::alloc::accounting_format::DataTypes;
-use crate::init::{dev::DiskSb, passes_format::RecoveryPass};
+use crate::init::{dev::DiskSb, passes_format::{RecoveryPass, RecoveryPasses}};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
 use crate::sb::{io::SbState, members, members_format::{MemberState, Member, MemberFlags}};
@@ -39,7 +39,8 @@ use crate::util::{parse_human_u64, HumanReadable, Printbuf};
 use crate::os::sysfs::parse_int;
 use core::ffi::CStr;
 use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms};
-use crate::format::{CompressionOpt, CsumOpt, ErrorAction, StrHashOpt, VersionUpgradeOpt,
+use crate::data::compress::CompressionOptValue;
+use crate::format::{CsumOpt, ErrorAction, StrHashOpt, VersionUpgradeOpt,
     WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt, SbFieldExtWhole,
     SbFieldExtFlags0, DegradedAction, ScrubJournalOpt, DataType};
 use crate::types::bits_to_longs;
@@ -97,6 +98,12 @@ pub enum FsckErrOpt {
     ask = 3,
 }
 
+impl Default for FsckErrOpt {
+    fn default() -> Self {
+        Self::exit
+    }
+}
+
 /* how many options a OptsMask has room for */
 pub const OPTS_MAX: u32 = 128;
 
@@ -136,8 +143,8 @@ pub struct Opts {
     #[opt(str(ErrorAction),
           flags = fs | format | mount | runtime,
           sb = Sb::error_action,
-          default = ErrorAction::fix_safe.0)]
-    pub errors: u8,
+          default = ErrorAction::fix_safe)]
+    pub errors: ErrorAction,
 
     /// Number of consecutive write errors allowed before kicking out a device
     #[opt(uint(1, 300),
@@ -181,15 +188,15 @@ pub struct Opts {
     #[opt(str(CsumOpt),
           flags = fs | format | mount_old | runtime,
           sb = Sb::meta_csum_type,
-          default = CsumOpt::crc32c.0)]
-    pub metadata_checksum: u8,
+          default = CsumOpt::crc32c)]
+    pub metadata_checksum: CsumOpt,
 
     /// Checksum type for data writes
     #[opt(str(CsumOpt),
           flags = fs | inode | format | mount_old | runtime,
           sb = Sb::data_csum_type,
-          default = CsumOpt::crc32c.0)]
-    pub data_checksum: u8,
+          default = CsumOpt::crc32c)]
+    pub data_checksum: CsumOpt,
 
     /// Number of read retries on checksum error
     #[opt(uint(0, 32), flags = fs | format | mount | runtime, sb = Sb::csum_err_retry_nr, default = 3)]
@@ -199,22 +206,22 @@ pub struct Opts {
     #[opt(with(crate::data::compress::OPT),
           flags = fs | inode | format | mount_old | runtime,
           sb = Sb::compression_type,
-          default = CompressionOpt::none.0)]
-    pub compression: u8,
+          default = CompressionOptValue::NONE)]
+    pub compression: CompressionOptValue,
 
     /// Compression type for background moves
     #[opt(with(crate::data::compress::OPT),
           flags = fs | inode | format | mount_old | runtime,
           sb = Sb::background_compression_type,
-          default = CompressionOpt::none.0)]
-    pub background_compression: u8,
+          default = CompressionOptValue::NONE)]
+    pub background_compression: CompressionOptValue,
 
     /// Hash function for directory entries and xattrs
     #[opt(str(StrHashOpt),
           flags = fs | format | mount | runtime,
           sb = Sb::str_hash_type,
-          default = StrHashOpt::siphash.0)]
-    pub str_hash: u8,
+          default = StrHashOpt::siphash)]
+    pub str_hash: StrHashOpt,
 
     /// Device or label for metadata writes
     #[opt(with(crate::alloc::disk_groups::TARGET_OPT),
@@ -246,7 +253,7 @@ pub struct Opts {
 
     /// Enable erasure coding (RAID5/6; data replicas are capped at 3)
     #[opt(bool, flags = fs | inode | format | mount_old | runtime, sb = Sb::erasure_code)]
-    pub erasure_code: u16,
+    pub erasure_code: bool,
 
     /// Cap data blocks per EC stripe (0 = use all active devs)
     #[opt(uint(0, 15), flags = fs | format | mount | runtime, sb = Sb::ec_max_data_blocks)]
@@ -254,15 +261,15 @@ pub struct Opts {
 
     /// Dirent lookups are casefolded
     #[opt(bool, flags = fs | inode | format, sb = Sb::casefold)]
-    pub casefold: u8,
+    pub casefold: bool,
 
     /// Disable casefolding filesystem wide
     #[opt(bool, flags = fs | mount)]
-    pub casefold_disabled: u8,
+    pub casefold_disabled: bool,
 
     /// Constrain inode numbers to 32 bits
     #[opt(bool, flags = fs | inode | format | mount | runtime, sb = Sb::inode_32bit)]
-    pub inodes_32bit: u8,
+    pub inodes_32bit: bool,
 
     /// Shard new inode numbers by CPU id
     #[opt(uint(0, 8), flags = fs | format, sb = Sb::shard_inums_nbits)]
@@ -290,45 +297,45 @@ pub struct Opts {
 
     /// Store full 128 bits of cryptographic MACs, instead of 80
     #[opt(bool, flags = fs | format | mount | runtime, sb = Sb::macs_128_bit)]
-    pub wide_macs: u8,
+    pub wide_macs: bool,
 
     /// Enable inline data extents
     #[opt(bool, flags = fs | mount | runtime, default = true)]
-    pub inline_data: u8,
+    pub inline_data: bool,
 
     /// Promote whole extents, instead of just part being read
     #[opt(bool, flags = fs | mount | runtime, sb = Sb::promote_whole_extents, default = true)]
-    pub promote_whole_extents: u8,
+    pub promote_whole_extents: bool,
 
     /// Enable POSIX acls
     #[opt(bool, flags = fs | format | mount, sb = Sb::posix_acl, default = true)]
-    pub acl: u8,
+    pub acl: bool,
 
     /// Enable user quotas
     #[opt(bool, flags = fs | format | mount, sb = Sb::usrquota)]
-    pub usrquota: u8,
+    pub usrquota: bool,
 
     /// Enable group quotas
     #[opt(bool, flags = fs | format | mount, sb = Sb::grpquota)]
-    pub grpquota: u8,
+    pub grpquota: bool,
 
     /// Enable project quotas
     #[opt(bool, flags = fs | format | mount, sb = Sb::prjquota)]
-    pub prjquota: u8,
+    pub prjquota: bool,
 
     /// Allow mounting in degraded mode
     #[opt(str(DegradedAction),
           flags = fs | mount,
           sb = Sb::degraded_action,
-          default = DegradedAction::ask.0)]
-    pub degraded: u8,
+          default = DegradedAction::ask)]
+    pub degraded: DegradedAction,
 
     /// Write fewer copies than asked for rather than returning ENOSPC; the default does so only while a device is missing or not read-write
     #[opt(str(WriteDegradedAction),
           flags = fs | mount | format | runtime,
           sb = Sb::write_degraded_action,
-          default = WriteDegradedAction::degraded.0)]
-    pub write_degraded: u8,
+          default = WriteDegradedAction::degraded)]
+    pub write_degraded: WriteDegradedAction,
 
     /// Seconds to wait at mount for member devices that haven't appeared yet, before applying the degraded action; 0 means use the built-in default
     #[opt(uint(0, 3600), flags = fs | mount | format | runtime, sb = SbFieldExt::missing_dev_timeout)]
@@ -336,19 +343,19 @@ pub struct Opts {
 
     /// Trust udev when scanning for member devices
     #[opt(bool, flags = mount, default = true)]
-    pub mount_trusts_udev: u8,
+    pub mount_trusts_udev: bool,
 
     /// Don't kick drives out when splitbrain detected
     #[opt(bool, flags = fs | mount)]
-    pub no_splitbrain_check: u8,
+    pub no_splitbrain_check: bool,
 
     /// Don't fail reading the superblock due to incompatible version
     #[opt(bool, flags = hidden)]
-    pub no_version_check: u8,
+    pub no_version_check: bool,
 
     /// Extra debugging information during mount/recovery
     #[opt(bool, flags = fs | mount | runtime, default = BCACHEFS_VERBOSE_DEFAULT)]
-    pub verbose: u8,
+    pub verbose: bool,
 
     /// Delay in milliseconds before automatic journal commits
     #[opt(uint(1, u32::MAX), flags = fs | mount | runtime, sb = Sb::journal_flush_delay, default = 1000)]
@@ -358,14 +365,14 @@ pub struct Opts {
     /// If enabled, writes can be lost, but only since the
     /// last journal write (default 1 second)
     #[opt(bool, flags = fs | mount | runtime, sb = Sb::journal_flush_disabled)]
-    pub journal_flush_disabled: u8,
+    pub journal_flush_disabled: bool,
 
     /// Issue writes from background data moves (copygc,
     /// rebalance) with FUA, making them durable on
     /// completion rather than relying on the journal's
     /// periodic cache flush
     #[opt(bool, flags = fs | mount | runtime, sb = Sb::move_writes_fua)]
-    pub move_writes_fua: u8,
+    pub move_writes_fua: bool,
 
     /// Delay in milliseconds before automatic journal reclaim
     #[opt(uint(0, u32::MAX), flags = fs | mount | runtime, sb = Sb::journal_reclaim_delay, default = 100)]
@@ -393,34 +400,34 @@ pub struct Opts {
 
     /// Run fsck on mount
     #[opt(bool, flags = fs | mount)]
-    pub fsck: u8,
+    pub fsck: bool,
 
     /// Maximum percentage of system ram fsck is allowed to pin
     #[opt(uint(20, 70), flags = fs | mount, default = 50)]
     pub fsck_memory_usage_percent: u8,
 
     /// Fix errors during fsck without asking
-    #[opt(with(crate::opts::FIX_ERRORS), flags = fs | mount, default = (FsckErrOpt::exit as u32))]
-    pub fix_errors: u8,
+    #[opt(with(crate::opts::FIX_ERRORS), flags = fs | mount, default = FsckErrOpt::exit)]
+    pub fix_errors: FsckErrOpt,
 
     /// Ratelimit error messages during fsck
     #[opt(bool, flags = fs | mount | runtime, default = RATELIMIT_ERRORS_DEFAULT)]
-    pub ratelimit_errors: u8,
+    pub ratelimit_errors: bool,
 
     /// Disable commit-time-only bkey validation;
     /// for error injection tools, which must be able
     /// to write the states fsck is tested against
     #[opt(bool, flags = fs | mount)]
-    pub no_commit_validate: u8,
+    pub no_commit_validate: bool,
 
     /// Super read only mode - no writes at all will be issued,
     /// even if we have to replay the journal
     #[opt(bool, flags = fs | mount)]
-    pub nochanges: u8,
+    pub nochanges: bool,
 
     /// Exit recovery immediately prior to journal replay
     #[opt(bool, flags = fs | mount)]
-    pub norecovery: u8,
+    pub norecovery: bool,
 
     /// Rewind journal
     #[opt(uint(0, u64::MAX), flags = fs | mount)]
@@ -432,8 +439,8 @@ pub struct Opts {
 
     /// Scrub data written in the last few journal entries during recovery
     #[opt(str(ScrubJournalOpt), flags = fs | mount, sb = Sb::scrub_journal,
-          default = ScrubJournalOpt::unclean.0)]
-    pub scrub_recent_journal_entries: u8,
+          default = ScrubJournalOpt::unclean)]
+    pub scrub_recent_journal_entries: ScrubJournalOpt,
 
     /// Maximum time in seconds the journal scrub will rewind (default 10)
     #[opt(uint(0, 3600),
@@ -444,38 +451,38 @@ pub struct Opts {
 
     /// Recovery passes to run explicitly
     #[opt(bitfield(RecoveryPass), flags = fs | mount)]
-    pub recovery_passes: u64,
+    pub recovery_passes: RecoveryPasses,
 
     /// Recovery passes to exclude
     #[opt(bitfield(RecoveryPass), flags = fs | mount)]
-    pub recovery_passes_exclude: u64,
+    pub recovery_passes_exclude: RecoveryPasses,
 
     /// Exit recovery after specified pass
     #[opt(str_nolimit(RecoveryPass), flags = fs | mount)]
-    pub recovery_pass_last: u8,
+    pub recovery_pass_last: RecoveryPass,
 
     /// Don't run repair passes, whether the superblock had them scheduled or something schedules them mid-mount; they stay scheduled for the next mount
     #[opt(bool, flags = fs | mount)]
-    pub recovery_passes_skip_scheduled: u8,
+    pub recovery_passes_skip_scheduled: bool,
 
     /// Don't free journal entries/keys, scanned btree nodes after startup
     #[opt(bool)]
-    pub retain_recovery_info: u8,
+    pub retain_recovery_info: bool,
 
     /// Read all journal entries, not just dirty ones
     #[opt(bool)]
-    pub read_entire_journal: u8,
+    pub read_entire_journal: bool,
 
     /// Only read the journal, skip the rest of recovery
     #[opt(bool)]
-    pub read_journal_only: u8,
+    pub read_journal_only: bool,
 
     /// Log transaction function names in journal
     #[opt(bool,
           flags = fs | format | mount | runtime | nodoc,
           sb = Sb::journal_transaction_names,
           default = true)]
-    pub journal_transaction_names: u8,
+    pub journal_transaction_names: bool,
 
     /// Default timeout in seconds for stuck allocator messages
     #[opt(uint(0, u16::MAX),
@@ -486,81 +493,82 @@ pub struct Opts {
 
     /// Don't open device in exclusive mode
     #[opt(bool, flags = fs | mount)]
-    pub noexcl: u8,
+    pub noexcl: bool,
 
     /// Use O_DIRECT (userspace only)
     #[opt(bool, flags = fs | mount | nodoc, default = true)]
-    pub direct_io: u8,
+    pub direct_io: bool,
 
     /// Sector offset of superblock
     #[opt(uint(0, i64::MAX), flags = mount, default = Sb::SECTOR, hint = "offset")]
     pub sb: u64,
 
     #[opt(bool, flags = fs | mount | hidden)]
-    pub read_only: u8,
+    pub read_only: bool,
 
     /// Don't start filesystem, only open devices
     #[opt(bool)]
-    pub nostart: u8,
+    pub nostart: bool,
 
     #[opt(bool, flags = hidden)]
-    pub will_not_start: u8,
+    pub will_not_start: bool,
 
     /// Reconstruct alloc btree
     #[opt(bool, flags = fs | mount)]
-    pub dangerously_reconstruct_alloc: u8,
+    pub dangerously_reconstruct_alloc: bool,
 
     /// Set superblock to latest version,
     /// allowing any new features to be used
     #[opt(str(VersionUpgradeOpt),
           flags = fs | mount | runtime,
           sb = Sb::version_upgrade,
-          default = VersionUpgradeOpt::compatible.0)]
-    pub version_upgrade: u8,
+          default = VersionUpgradeOpt::compatible)]
+    pub version_upgrade: VersionUpgradeOpt,
 
-    #[opt(bool, flags = inode | nodoc)]
-    pub project: u8,
+    /* the inode stores it plus one: u32::MAX isn't one */
+    #[opt(uint(0, u32::MAX - 1), flags = inode | nodoc)]
+    pub project: u32,
 
     /// Nocow mode: Writes will be done in place when possible.
     /// Snapshots and reflink will still cause writes to be COW
     /// Implicitly disables data checksumming, compression and encryption
     #[opt(bool, flags = fs | format | mount | runtime | inode, sb = Sb::nocow)]
-    pub nocow: u8,
+    pub nocow: bool,
 
     /// Enable nocow mode: enables runtime locking in
     /// data move path needed if nocow will ever be in use
     #[opt(bool, flags = fs | mount | nodoc, default = true)]
-    pub nocow_enabled: u8,
+    pub nocow_enabled: bool,
 
     /// Enable copygc: disable for debugging, or to
     /// quiet the system when doing performance testing
     #[opt(bool, flags = fs | mount | runtime, default = true)]
-    pub copygc_enabled: u8,
+    pub copygc_enabled: bool,
 
     /// Enable reconcile: disable for debugging, or to
     /// quiet the system when doing performance testing
     #[opt(bool, flags = fs | mount | runtime, default = true)]
-    pub reconcile_enabled: u8,
+    pub reconcile_enabled: bool,
 
     /// Enable reconcile while on mains power only
     #[opt(bool, flags = fs | mount | runtime, sb = Sb::rebalance_ac_only)]
-    pub reconcile_on_ac_only: u8,
+    pub reconcile_on_ac_only: bool,
 
     /// Enable automatic snapshot deletion: disable for debugging, or to
     /// quiet the system when doing performance testing
     #[opt(bool, flags = fs | mount | runtime, default = true)]
-    pub auto_snapshot_deletion: u8,
+    pub auto_snapshot_deletion: bool,
 
     /// Skip submit_bio() for data reads and writes, for performance testing purposes
     #[opt(bool, flags = mount | nodoc)]
-    pub no_data_io: u8,
+    pub no_data_io: bool,
 
     /// Device state
     #[opt(str(MemberState),
           flags = device | runtime,
           sb = Member::state,
-          default = MemberState::rw.0)]
-    pub state: u64,
+          default = MemberState::rw)]
+    pub state: MemberState,
 
     /// Device label: position in the label tree
     #[opt(with(crate::alloc::disk_groups::LABEL_OPT),
@@ -596,22 +604,22 @@ pub struct Opts {
     #[opt(bitfield(DataType, DataTypes::journal.union(DataTypes::btree).union(DataTypes::user).into_bits()),
           flags = device | format,
           sb = Member::data_allowed,
-          default = DataTypes::journal.union(DataTypes::btree).union(DataTypes::user).into_bits(),
+          default = DataTypes::journal.union(DataTypes::btree).union(DataTypes::user),
           hint = "types")]
-    pub data_allowed: u8,
+    pub data_allowed: DataTypes,
 
     /// Enable discard/TRIM support
     #[opt(bool, flags = mount | fs | device | runtime, sb = Member::discard, default = true)]
-    pub discard: u8,
+    pub discard: bool,
 
     /// Disk is rotational; different behaviour for reconcile
     #[opt(bool, flags = device | runtime, sb = Member::rotational)]
-    pub rotational: u8,
+    pub rotational: bool,
 
     /// BTREE_ITER_prefetch causes btree nodes to be
     ///  prefetched sequentially
     #[opt(bool, flags = fs | mount | runtime | nodoc, default = true)]
-    pub btree_node_prefetch: u8,
+    pub btree_node_prefetch: bool,
 
     /// Shrinker cost of re-reading a btree node;
     ///  higher means the btree cache is evicted less
@@ -1164,7 +1172,7 @@ pub fn parse_one_mount_opt(fs: Option<&Fs>, opts: Option<&mut Opts>,
     }
 
     if let Some(opts) = opts {
-        opts.set(opt.id, v);
+        opts.set(opt.id, v)?;
     }
     Ok(())
 }
@@ -1301,11 +1309,12 @@ pub fn opt_from_sb(sb: &Sb<Unvalidated>, id: OptId, dev: Option<u32>) -> u64 {
 }
 
 /// The filesystem defaults @sb has, into @opts - every one it has,
-/// defined.
-pub fn opts_from_sb(opts: &mut Opts, sb: &Sb<Unvalidated>) {
+/// defined: Err for one its option's type can't hold.
+pub fn opts_from_sb(opts: &mut Opts, sb: &Sb<Unvalidated>) -> Result<(), BchError> {
     for opt in OPTS.iter().filter(|o| o.fs_field().is_some()) {
-        opts.set(opt.id, opt_from_sb(sb, opt.id, None));
+        opts.set(opt.id, opt_from_sb(sb, opt.id, None))?;
     }
+    Ok(())
 }
 
 /// Whether the filesystem defaults @sb has are valid, as options: an
@@ -1326,7 +1335,7 @@ pub fn fs_opts(sb: &Sb<Unvalidated>, opts: &Opts, out: &mut Printbuf) -> Result<
     opts_validate_sb(sb, out)?;
 
     let mut fs_opts = DEFAULTS;
-    opts_from_sb(&mut fs_opts, sb);
+    opts_from_sb(&mut fs_opts, sb)?;
     fs_opts.apply(opts);
     Ok(fs_opts)
 }

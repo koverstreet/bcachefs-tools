@@ -305,7 +305,7 @@ fn dev_bucket_nouse(fs: &Fs, bucket: Bpos) -> bool {
 /// own.
 pub(crate) fn discard_opt_enabled(fs: &Fs, ca: &Dev) -> bool {
     if fs.flags.get(FsFlag::discard_mount_opt_set) {
-        fs.opts.discard.get() != 0
+        fs.opts.discard.get()
     } else {
         ca.mi.get().discard
     }
@@ -498,7 +498,7 @@ impl<'a> Worker<'a> {
 
         if !discard_opt_enabled(fs, &ca) ||
            blkdev::max_discard_sectors(ca.bdev()) == 0 ||
-           fs.opts.nochanges.get() != 0 {
+           fs.opts.nochanges.get() {
             return self.mark_free_key(t, &iter, a);
         }
 

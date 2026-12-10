@@ -1096,7 +1096,7 @@ pub mod ioctl {
         let mut passes = passes_match(PassFlags::FSCK) & online;
 
         if opts.defined(OptId::recovery_passes) {
-            passes = RecoveryPasses::from_bits(opts.recovery_passes);
+            passes = opts.recovery_passes;
 
             if !online.contains(passes) {
                 fs.log().err(message!("Cannot run passes {} online", passes - online));
@@ -1112,9 +1112,9 @@ pub mod ioctl {
             w.fix_errors.set(if opts.defined(OptId::fix_errors) {
                 opts.fix_errors
             } else {
-                FsckErrOpt::ask as u8
+                FsckErrOpt::ask
             });
-            w.fsck.set(1);
+            w.fsck.set(true);
         }
         fs.flags.set(FsFlag::in_fsck, true);
 

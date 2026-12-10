@@ -115,7 +115,7 @@ impl FoundBtreeNode {
 
 #[cold]
 fn dump_nodes(fs: &Fs, what: &str, nodes: &[FoundBtreeNode]) -> bool {
-    if !(false && fs.opts.verbose.get() != 0) {
+    if !(false && fs.opts.verbose.get()) {
         return false;
     }
 
@@ -483,7 +483,7 @@ pub(crate) fn get_scanned_nodes(fs: &Fs, btree: Btree, level: u32, node_min: Bpo
 
     run_scan(fs, out)?;
 
-    if fs.opts.verbose.get() != 0 {
+    if fs.opts.verbose.get() {
         fs.log().info(message!(
             "get_scanned_nodes(): recovery btree={btree} level={level} {node_min} - {node_max}"));
     }

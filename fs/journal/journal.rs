@@ -1396,7 +1396,7 @@ impl Journal {
         self.lock.hot.res_seq.store(seq as i64, Relaxed);
         pins.push(seq);
 
-        let has_overwrites = fs.opts().journal_transaction_names.get() != 0;
+        let has_overwrites = fs.opts().journal_transaction_names.get();
 
         /* Claim the pre-allocated data buffer */
         let mut data = g.free_buf.take().expect("j->free_buf, checked above");

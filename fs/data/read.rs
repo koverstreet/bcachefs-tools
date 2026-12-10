@@ -1635,7 +1635,7 @@ async fn fragment_io(f: &mut Fragment<'_, '_>, target: Resume<'_>, ec_msg: Optio
         Box::into_pin(ec).outlined().await
     } else {
         let submit_time = device_read_start(f)?;
-        let status = if fs.opts().no_data_io.get() != 0 {
+        let status = if fs.opts().no_data_io.get() {
             Ok(())
         } else {
             f.submit_read(waiter::Async::current().await).resume_on(Resume::INLINE).await
@@ -1651,7 +1651,7 @@ async fn fragment_io(f: &mut Fragment<'_, '_>, target: Resume<'_>, ec_msg: Optio
 
 fn fragment_read_done(f: &mut Fragment<'_, '_>) -> Result<(), BchError> {
     let fs = f.fs;
-    let no_data_io = fs.opts().no_data_io.get() != 0;
+    let no_data_io = fs.opts().no_data_io.get();
     let (bounced, split, promote) = (f.bounced(), f.split(), matches!(f.kind, Kind::Promote(..)));
     f.reset_iter();
 
@@ -1903,7 +1903,7 @@ async fn fragment_read<'r: 'h, 'h>(mut f: Fragment<'r, 'h>) -> Result<(), BchErr
         let ret = match device_read_start(&mut f) {
             Err(e) => Err(e),
             Ok(submit_time) => {
-                let status = if f.fs.opts().no_data_io.get() != 0 {
+                let status = if f.fs.opts().no_data_io.get() {
                     Ok(())
                 } else {
                     f.submit_read(waiter::Async::current().await).resume_on(Resume::INLINE).await

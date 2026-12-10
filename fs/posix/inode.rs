@@ -1808,7 +1808,7 @@ impl InodeUnpacked {
     /// Options are stored +1, 0 for unset.
     pub fn casefold(&self, fs: &Fs) -> bool {
         match self.bi_casefold {
-            0 => fs.opts().casefold.get() != 0,
+            0 => fs.opts().casefold.get(),
             v => v - 1 != 0,
         }
     }

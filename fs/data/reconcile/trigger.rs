@@ -398,7 +398,7 @@ macro_rules! reconcile_opts_to_text {
         from_inode(out, r.data_replicas_from_inode());
 
         write!(out, " checksum=");
-        crate::format::CsumOpt(r.data_checksum().into()).to_text(out);
+        r.data_checksum().to_text(out);
         from_inode(out, r.data_checksum_from_inode());
 
         if r.background_compression() != CompressionOptValue::NONE || r.background_compression_from_inode() != 0 {

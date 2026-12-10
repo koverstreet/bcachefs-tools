@@ -387,7 +387,7 @@ pub(crate) fn buf_uncompress<'a>(fs: &Fs, dst: Out<'a>, src: VolatileSlice<'_>, 
  */
 pub(crate) fn decompress_err(fs: &Fs, ret: Result<(), BchError>) -> Result<(), BchError> {
     if let Err(err) = ret {
-        if fs.opts().no_data_io.get() == 0 {
+        if !fs.opts().no_data_io.get() {
             fs.sb_error_count(decompress_sb_err(err.raw()));
         }
     }
@@ -703,7 +703,7 @@ fn init_features(fs: &Fs, sb: &SbLockGuard<'_>, features: SbFeatures) -> Result<
 }
 
 pub fn compress_init(fs: &Fs) -> Result<(), BchError> {
-    let opt = |v: u8| opt_feature(CompressionOptValue::from_bits(v).type_());
+    let opt = |v: CompressionOptValue| opt_feature(v.type_());
     let f = fs.sb.features.get() | opt(fs.opts().compression.get()) | opt(fs.opts().background_compression.get());
     init_features(fs, &fs.sb_lock(), f)
 }

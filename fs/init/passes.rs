@@ -589,8 +589,8 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
     debug_assert_eq!(w.is_none(), flags.contains(Flags::ephemeral));
 
     let opts = fs.opts();
-    if opts.norecovery.get() != 0 ||
-       RecoveryPasses::from_bits(opts.recovery_passes_exclude.get()).has(pass) {
+    if opts.norecovery.get() ||
+       opts.recovery_passes_exclude.get().has(pass) {
         return Ok(());
     }
 
@@ -624,7 +624,7 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
      * check_allocations is the one that bites. The requirement stays in the
      * superblock, so the next mount that isn't skipping does the work.
      */
-    if opts.recovery_passes_skip_scheduled.get() != 0 {
+    if opts.recovery_passes_skip_scheduled.get() {
         return Ok(());
     }
 
@@ -963,7 +963,7 @@ pub fn run_async(fs: &Fs) {
      * so a background pass would fire when we're no longer rw. Don't schedule
      * them at all.
      */
-    if fs.opts().nochanges.get() != 0 {
+    if fs.opts().nochanges.get() {
         return;
     }
 
@@ -977,10 +977,10 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
      * We can't allow set_may_go_rw to be excluded; that would cause us to
      * use the journal replay keys for updates where it's not expected.
      */
-    *fs.opts_writer(&mut fs.sb_lock()).recovery_passes_exclude.place() &= !RecoveryPasses::set_may_go_rw.into_bits();
+    *fs.opts_writer(&mut fs.sb_lock()).recovery_passes_exclude.place() -= RecoveryPasses::set_may_go_rw;
     let opts = fs.opts();
-    let (explicit, excluded) = (RecoveryPasses::from_bits(opts.recovery_passes.get()) & RecoveryPasses::all(),
-                                RecoveryPasses::from_bits(opts.recovery_passes_exclude.get()) & RecoveryPasses::all());
+    let (explicit, excluded) = (opts.recovery_passes.get(),
+                                opts.recovery_passes_exclude.get());
 
     lock(fs).published().scheduled_passes_ephemeral.set(explicit);
 
@@ -995,12 +995,13 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
     let none = RecoveryPasses::empty();
     let mut passes = passes_match(PassFlags::ALWAYS)
         | if fs.sb.clean.get() == 0 { passes_match(PassFlags::UNCLEAN) } else { none }
-        | if opts.fsck.get() != 0 { fsck_passes() } else { none }
+        | if opts.fsck.get() { fsck_passes() } else { none }
         | explicit
-        | if opts.recovery_passes_skip_scheduled.get() == 0 { fs.sb.recovery_passes_required.get() } else { none };
+        | if !opts.recovery_passes_skip_scheduled.get() { fs.sb.recovery_passes_required.get() } else { none };
 
-    if opts.recovery_pass_last.get() != 0 {
-        if let Some(after) = Pass::try_from_bits(u32::from(opts.recovery_pass_last.get()) + 1) {
+    let last = opts.recovery_pass_last.get();
+    if last != Pass::recovery_pass_empty {
+        if let Some(after) = Pass::try_from_bits(last.into_bits() + 1) {
             passes -= passes_from(after);
         }
     }
@@ -1017,7 +1018,7 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
      * finished, and its own run finished before it judges it.
      */
     let mut defer = RecoveryPasses::empty();
-    if opts.fsck.get() == 0 && !cfg!(CONFIG_BCACHEFS_DEBUG) {
+    if !opts.fsck.get() && !cfg!(CONFIG_BCACHEFS_DEBUG) {
         for p in passes - explicit {
             if !p.when().intersects(PassFlags::NODEFER) && should_defer(p, passes) {
                 defer |= p;
@@ -1103,12 +1104,12 @@ pub fn status_to_text(fs: &Fs, out: &mut Printbuf) {
 pub fn go_rw_in_recovery(fs: &Fs) -> bool {
     fs.flags.get(FsFlag::may_upgrade_downgrade) &&
         (fs.journal_keys_get().is_some_and(|jk| !jk.value().keys().is_empty()) ||
-         fs.opts().read_only.get() == 0 ||
+         !fs.opts().read_only.get() ||
          fs.sb.clean.get() == 0 ||
-         fs.opts().recovery_passes.get() != 0 ||
+         !fs.opts().recovery_passes.get().is_empty() ||
          !fs.sb.recovery_passes_required.get().is_empty() ||
          !fs.recovery.runner.scheduled_passes_ephemeral.get().is_empty() ||
-         (fs.opts().fsck.get() != 0 && !fs.feature(SbFeature::no_alloc_info)))
+         (fs.opts().fsck.get() && !fs.feature(SbFeature::no_alloc_info)))
 }
 
 #[cfg(test)]

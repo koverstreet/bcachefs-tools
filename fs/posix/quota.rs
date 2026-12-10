@@ -189,9 +189,9 @@ impl crate::btree::bkey::BkeyOps for Quota {
 /// The quota types the mount options turn on.
 pub fn enabled_qtypes(fs: &Fs) -> QuotaTypes {
     let mut s = QuotaTypes::empty();
-    s.set(QuotaType::QTYP_USR, fs.opts.usrquota.get() != 0);
-    s.set(QuotaType::QTYP_GRP, fs.opts.grpquota.get() != 0);
-    s.set(QuotaType::QTYP_PRJ, fs.opts.prjquota.get() != 0);
+    s.set(QuotaType::QTYP_USR, fs.opts.usrquota.get());
+    s.set(QuotaType::QTYP_GRP, fs.opts.grpquota.get());
+    s.set(QuotaType::QTYP_PRJ, fs.opts.prjquota.get());
     s
 }
 
@@ -768,13 +768,13 @@ mod vfs {
         }
 
         /* Can't enable enforcement without accounting: */
-        if uflags & c::FS_QUOTA_UDQ_ENFD != 0 && fs.opts.usrquota.get() == 0 {
+        if uflags & c::FS_QUOTA_UDQ_ENFD != 0 && !fs.opts.usrquota.get() {
             return fs.throw(Errcode::EINVAL_quota_enable_usrquota);
         }
-        if uflags & c::FS_QUOTA_GDQ_ENFD != 0 && fs.opts.grpquota.get() == 0 {
+        if uflags & c::FS_QUOTA_GDQ_ENFD != 0 && !fs.opts.grpquota.get() {
             return fs.throw(Errcode::EINVAL_quota_enable_grpquota);
         }
-        if uflags & c::FS_QUOTA_PDQ_ENFD != 0 && fs.opts.prjquota.get() == 0 {
+        if uflags & c::FS_QUOTA_PDQ_ENFD != 0 && !fs.opts.prjquota.get() {
             return fs.throw(Errcode::EINVAL_quota_enable_prjquota);
         }
 
@@ -817,7 +817,7 @@ mod vfs {
             if uflags & flag == 0 {
                 continue;
             }
-            if enabled != 0 {
+            if enabled {
                 return fs.throw(err);
             }
 

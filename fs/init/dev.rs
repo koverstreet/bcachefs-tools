@@ -1218,7 +1218,7 @@ impl StateLockWrite<'_> {
         new_rw_devs.set(ca.dev_idx.into(), false);
 
         if !fs.can_read_fs_with_devs(&new_devs, flags, Some(err)) ||
-           (fs.opts().read_only.get() == 0 &&
+           (!fs.opts().read_only.get() &&
             !can_write_with_devs(fs, &new_rw_devs, WriteCheck::BCH_WRITE_CHECK_dev_leaving_rw,
                                  flags, err)) {
             prt!(err, "Cannot offline required disk\n");

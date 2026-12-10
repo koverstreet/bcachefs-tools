@@ -232,7 +232,7 @@ fn reconstruct_alloc(fs: &Fs) {
         compat.set(compat.get() - SbCompats::alloc_info);
 
         let opts = fs.opts_writer(&mut w);
-        opts.recovery_passes.set(opts.recovery_passes.get() | required.passes().into_bits());
+        opts.recovery_passes.set(opts.recovery_passes.get().union(required.passes()));
 
         w.sb_mut().features -= SbFeatures::no_alloc_info;
         w.dirty();
@@ -517,7 +517,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
 
     trans.unlock_long();
 
-    if fs.opts.retain_recovery_info.get() == 0 &&
+    if !fs.opts.retain_recovery_info.get() &&
        fs.recovery.runner.pass_done.get() >= Pass::journal_replay {
         journal_keys_put_initial(fs);
     }
@@ -709,9 +709,9 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
     journal_pos_from_member_info_resume(fs);
 
     let read_journal = fs.sb.clean.get() == 0 ||
-        fs.opts.retain_recovery_info.get() != 0 ||
+        fs.opts.retain_recovery_info.get() ||
         fs.opts.journal_rewind.get() != 0 ||
-        u32::from(fs.opts.scrub_recent_journal_entries.get()) == ScrubJournalOpt::always.0;
+        fs.opts.scrub_recent_journal_entries.get() == ScrubJournalOpt::always;
     let mut use_clean = !read_journal;
 
     if read_journal {
@@ -729,7 +729,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
          * note: cmd_list_journal needs the blacklist table fully up to date so
          * it can asterisk ignored journal entries:
          */
-        if fs.opts.read_journal_only.get() != 0 {
+        if fs.opts.read_journal_only.get() {
             return Ok(());
         }
 
@@ -801,20 +801,20 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
 
     if fs.feature(SbFeature::small_image) {
         fs.log().info(message!("filesystem is an unresized image file, mounting ro"));
-        fs.opts_writer(&mut fs.sb_lock()).read_only.set(1);
+        fs.opts_writer(&mut fs.sb_lock()).read_only.set(true);
     }
 
     if fs.feature(SbFeature::no_default_sb) {
         fs.log().info(message!("filesystem does not have default superblock layout, mounting ro"));
-        fs.opts_writer(&mut fs.sb_lock()).read_only.set(1);
+        fs.opts_writer(&mut fs.sb_lock()).read_only.set(true);
     }
 
-    if fs.opts.read_only.get() == 0 && fs.feature(SbFeature::no_alloc_info) {
+    if !fs.opts.read_only.get() && fs.feature(SbFeature::no_alloc_info) {
         fs.log().info(message!(
             "mounting a filesystem with no alloc info read-write; will recreate"));
 
         reconstruct_alloc(fs);
-    } else if fs.opts.dangerously_reconstruct_alloc.get() != 0 {
+    } else if fs.opts.dangerously_reconstruct_alloc.get() {
         let _ = fs.journal_log_msg(message!("dropping alloc info"));
         fs.log().info(message!("dropping and reconstructing all alloc info"));
 
@@ -832,11 +832,11 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
         let mut sb = fs.sb_lock();
         let w = fs.opts_writer(&mut sb);
         let fix = w.fix_errors.get();
-        if fix == FsckErrOpt::yes as u8 || fix == FsckErrOpt::ask as u8 {
-            w.fix_errors.set(FsckErrOpt::no as u8);
+        if fix == FsckErrOpt::yes || fix == FsckErrOpt::ask {
+            w.fix_errors.set(FsckErrOpt::no);
         }
-        if u32::from(w.errors.get()) == ErrorAction::fix_safe.0 {
-            w.errors.set(ErrorAction::continue_.0 as u8);
+        if w.errors.get() == ErrorAction::fix_safe {
+            w.errors.set(ErrorAction::continue_);
         }
     }
 
@@ -910,7 +910,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
                 let mut sb = fs.sb_lock();
                 let w = fs.opts_writer(&mut sb);
                 w.journal_rewind.set(rewind_seq);
-                w.fsck.set(1);
+                w.fsck.set(true);
             }
 
             fs.not_rw().journal_add_rewind_range(journal_start.replay_end, rewind_seq)?;
@@ -1018,7 +1018,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             w.set_compat(SbCompat::alloc_info);
         }
 
-        if fs.opts.fsck.get() != 0 &&
+        if fs.opts.fsck.get() &&
            !error &&
            fs.recovery.runner.pass_done.get() == passes::LAST &&
            !w.ext_mut().btrees_lost_data.is_empty() {
@@ -1026,7 +1026,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             w.dirty();
         }
 
-        if fs.opts.fsck.get() != 0 &&
+        if fs.opts.fsck.get() &&
            !error &&
            !fs.flags.get(Flag::errors_not_fixed) {
             w.sb_mut().set_has_errors(false);
@@ -1111,7 +1111,7 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
 
         check_version_downgrade(fs, &mut sb);
 
-        if u32::from(fs.opts.version_upgrade.get()) != VersionUpgradeOpt::none.0 {
+        if fs.opts.version_upgrade.get() != VersionUpgradeOpt::none {
             let current = MetadataVersion::CURRENT;
             sb_upgrade(fs, &mut sb, current, false);
             sb.sb_mut().set_version_upgrade_complete(current);

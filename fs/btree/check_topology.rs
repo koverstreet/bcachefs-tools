@@ -90,7 +90,7 @@ fn set_node_min(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
     let fs = trans.fs();
     let b = paths[idx].locked_btree_node(level).expect("a node to repair, held by its path");
 
-    if fs.opts.verbose.get() != 0 {
+    if fs.opts.verbose.get() {
         fs.log().info(message!(
             "set_node_min(): {} -> {new_min}", BkeySC::from(b.key()).to_text(fs)));
     }
@@ -120,7 +120,7 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
     let b = paths[idx].locked_btree_node(level).expect("a node to repair, held by its path");
     let btree = b.c.btree();
 
-    if fs.opts.verbose.get() != 0 {
+    if fs.opts.verbose.get() {
         fs.log().info(message!(
             "set_node_max(): {} -> {new_max}", BkeySC::from(b.key()).to_text(fs)));
     }

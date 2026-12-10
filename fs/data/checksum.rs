@@ -301,33 +301,33 @@ impl Fs {
             return CsumType::none;
         }
         if self.sb.encryption_type.get() != 0 {
-            return if self.opts().wide_macs.get() != 0 {
+            return if self.opts().wide_macs.get() {
                 CsumType::chacha20_poly1305_128
             } else {
                 CsumType::chacha20_poly1305_80
             };
         }
-        CsumOpt(opts.data_checksum.into()).to_type(self, true)
+        opts.data_checksum.to_type(self, true)
     }
 
     pub fn meta_checksum_type(&self) -> CsumType {
         if self.sb.encryption_type.get() != 0 {
             return CsumType::chacha20_poly1305_128;
         }
-        CsumOpt(self.opts().metadata_checksum.get().into()).to_type(self, false)
+        self.opts().metadata_checksum.get().to_type(self, false)
     }
 
     /// The checksum type data reconciled to @r is written with - encrypted,
     /// whatever @r says, on an encrypted filesystem.
     pub fn data_checksum_type_rb(&self, r: &ExtentReconcile) -> CsumType {
         if self.sb.encryption_type.get() != 0 {
-            return if self.opts().wide_macs.get() != 0 {
+            return if self.opts().wide_macs.get() {
                 CsumType::chacha20_poly1305_128
             } else {
                 CsumType::chacha20_poly1305_80
             };
         }
-        CsumOpt(r.data_checksum().into()).to_type(self, true)
+        r.data_checksum().to_type(self, true)
     }
 
     /// @data's checksum of type @ty, with @nonce - an encryption type's under
@@ -455,7 +455,7 @@ impl Fs {
 
         // in constant time, as C's crc compare meant to be
         let differ = ((merged.lo.get() ^ crc_old.csum.lo.get()) | (merged.hi.get() ^ crc_old.csum.hi.get())) != 0;
-        if differ && fs.opts().no_data_io.get() == 0 {
+        if differ && !fs.opts().no_data_io.get() {
             let mut msg = crate::ratelimit!(fs.log()).msg().warn();
             write!(msg, "checksum error in rechecksum_bio() (memory corruption or bug?)\n  \
                          expected {:x}:{:x} got {:x}:{:x} (old type {old_ty} new type {new_ty})",

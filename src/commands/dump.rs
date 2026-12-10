@@ -657,7 +657,7 @@ fn cmd_dump(cli: DumpCli) -> Result<()> {
     opts.set_norecovery(true);
     opts.set_degraded(DegradedAction::very);
     opts.set_errors(ErrorAction::continue_);
-    opts.set_fix_errors(FsckErrOpt::no as u8);
+    opts.set_fix_errors(FsckErrOpt::no);
 
     if cli.noexcl {
         opts.set_noexcl(true);

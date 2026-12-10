@@ -17,7 +17,7 @@ use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
 use crate::opts::InodeOpts;
 use crate::data::checksum::csum_err_msg;
 use crate::errcode::BchError;
-use crate::format::{Bpos, Btree, Csum, CsumOpt, CsumType};
+use crate::format::{Bpos, Btree, Csum, CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::init::{damage, error::{id, BkeyValidate}};
 use crate::util::refcount::TryRefcount;
@@ -160,7 +160,7 @@ impl InlineDataCsum {
         let ty = if opts.nocow != 0 {
             CsumType::none
         } else {
-            CsumOpt(opts.data_checksum.into()).to_type(fs, true)
+            opts.data_checksum.to_type(fs, true)
         };
         Self { csum_type: ty.into(), csum: ty.checksum_unkeyed(data), ..Default::default() }
     }

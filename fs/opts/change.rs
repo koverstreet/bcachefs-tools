@@ -265,7 +265,7 @@ impl<'f> OptChange<'f> {
         };
 
         if changed && ca.is_none() {
-            fs.opts_writer(&mut sb).set(opt.id, v);
+            fs.opts_writer(&mut sb).set(opt.id, v)?;
             fs.mount_opts.set_aliased(opt.id.0 as usize, false);
         }
         Ok(changed)

@@ -363,7 +363,7 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
         }
 
         let mut sync = k.is_sync() || extending;
-        let flush = k.is_dsync() && fs.opts().journal_flush_disabled.get() == 0;
+        let flush = k.is_dsync() && !fs.opts().journal_flush_disabled.get();
         let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
 

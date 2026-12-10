@@ -86,7 +86,7 @@ impl InodeInfo {
         let fs = self.fs();
         *flushed_seq = 0;
 
-        if fs.opts.journal_flush_disabled.get() != 0 {
+        if fs.opts.journal_flush_disabled.get() {
             return Ok(());
         }
 

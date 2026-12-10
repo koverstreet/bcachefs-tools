@@ -62,7 +62,7 @@ use crate::data::read::{ReadFor, ReadDone, Rbio};
 use core::sync::atomic::AtomicBool;
 use nestify::nest;
 use pin_init::{pin_data, pin_init, PinInit};
-use crate::format::{Bpos, Btree, CompressionType, BKEY_PTRS_MAX, CsumType};
+use crate::format::{Bpos, Btree, CompressionType, BKEY_PTRS_MAX, CsumOpt, CsumType};
 
 #[stable_enum(closed)]
 #[repr(u32)]
@@ -675,7 +675,7 @@ impl DataUpdate {
             })?;
         }
 
-        if !index.opts.ptrs_kill.not_any() && op.opts.data_checksum != 0 {
+        if !index.opts.ptrs_kill.not_any() && op.opts.data_checksum != CsumOpt::none {
             index.opts.checksummed_and_non_checksummed_handling(fs, k);
         }
 
@@ -809,7 +809,7 @@ impl DataUpdate {
             }
         }
 
-        if fs.opts().nocow_enabled.get() != 0 {
+        if fs.opts().nocow_enabled.get() {
             let devs = &held.devs;
             let side = &*side;
             let fs_ref = || side.fs_ref();

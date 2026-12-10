@@ -25,9 +25,7 @@
 //! bch_opts::DEFAULTS       each one's default, all defined
 //! get(), set(), defined(), apply()   by id; set() sets it defined, in the
 //!                          field `defined`, an OptsMask
-//! name(), set_name()       each option's value - a bool option's as bool, a
-//!                          string option's as its enum - and setting it,
-//!                          defined
+//! name(), set_name()       each option's value, and setting it, defined
 //! name_or_default()        its value, or its default if it isn't defined
 //! OptsPeek                 the struct as published, #[derive(Publish)]'s:
 //!                          the filesystem's, c->opts, which anyone reads an
@@ -209,25 +207,10 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
     })
 }
 
-type Conv = Box<dyn Fn(TokenStream) -> TokenStream>;
-
-/// What option @f's accessors take and give - a bool option's a bool, a
-/// string option's its enum, the rest the field's own type; that from the
-/// field's value, an expression; and the field's value from one of it, `v`.
-fn accessor(f: &Opt<'_>) -> (TokenStream, Conv, TokenStream) {
-    let ty = f.ty;
-    match (f.attr.kind.to_string().as_str(), f.attr.args.as_slice()) {
-        ("bool", []) => (quote!(bool), Box::new(|x| quote!(#x != 0)), quote!(v as #ty)),
-        // through #[stable_enum]'s from_bits() and into_bits(): a closed enum's
-        // from_bits() panics on a value that isn't one, and a string option's
-        // value is an index into its choices - so one, unless something set
-        // it around the parser
-        ("str" | "str_nolimit", [e]) => {
-            let e = e.clone();
-            (quote!(#e), Box::new(move |x| quote!(#e::from_bits(#x as _))), quote!(v.into_bits() as #ty))
-        }
-        _ => (quote!(#ty), Box::new(|x| x), quote!(v)),
-    }
+/// Whether field type @ty is an integer, rather than its value's own type.
+fn is_int(ty: &Type) -> bool {
+    matches!(ty, Type::Path(p) if p.path.get_ident()
+        .is_some_and(|i| ["u8", "u16", "u32", "u64"].contains(&i.to_string().as_str())))
 }
 
 pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -239,7 +222,11 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     for f in &fields.named {
         let Some(a) = f.attrs.iter().rev().find(|a| a.path().is_ident("opt")) else { continue };
         let ident = f.ident.as_ref().expect("named fields");
-        let attr = a.parse_args().map_err(|e| Error::new(e.span(), format!("{ident}: #[opt]: {e}")))?;
+        let attr: OptAttr = a.parse_args().map_err(|e| Error::new(e.span(), format!("{ident}: #[opt]: {e}")))?;
+        let kind = attr.kind.to_string();
+        if matches!(kind.as_str(), "str" | "str_nolimit" | "bitfield") && is_int(&f.ty) {
+            return Err(Error::new_spanned(&f.ty, format!("{ident}: a {kind} option's field is its enum or set")));
+        }
         opts.push(Opt { name: ident, ty: &f.ty, attr, doc: f.attrs.iter().filter_map(doc_of).collect() });
     }
 
@@ -248,7 +235,10 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     // DEFAULTS starts zeroed: an option without a default is 0
     let defaults = opts.iter().filter_map(|f| {
         let (n, ty, d) = (f.name, f.ty, f.attr.default.as_ref()?);
-        Some(quote!(opts.#n = (#d) as #ty;))
+        Some(match is_int(ty) {
+            true  => quote!(opts.#n = (#d) as #ty;),
+            false => quote!(opts.#n = #d;),
+        })
     });
 
     // What reads and writes a value of each option, generic over how a
@@ -267,13 +257,12 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let readers = |p: &Place<'_>| -> TokenStream {
         let get = opts.iter().map(|f| {
             let (n, v) = (f.name, (p.load)(f.name));
-            quote!(OptId::#n => #v as u64,)
+            quote!(OptId::#n => u64::from(crate::types::IntRepr::into_bits(#v)),)
         });
         let accessors = opts.iter().map(|f| {
-            let (ty, conv, _) = accessor(f);
-            let n = f.name;
+            let (n, ty) = (f.name, f.ty);
             let or_default = format_ident!("{n}_or_default");
-            let (value, dflt) = (conv((p.load)(n)), conv(quote!(#name::DEFAULTS.#n)));
+            let (value, dflt) = ((p.load)(n), quote!(#name::DEFAULTS.#n));
             quote! {
                 pub fn #n(&self) -> #ty { #value }
                 pub fn #or_default(&self) -> #ty {
@@ -303,8 +292,17 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         let recv = &p.recv;
         let set = opts.iter().map(|f| {
             let (n, ty) = (f.name, f.ty);
-            let s = (p.store)(n, quote!(v as #ty));
-            quote!(OptId::#n => #s,)
+            let s = (p.store)(n, quote!(v));
+            // core has no TryFrom<u64> for bool
+            let v = match f.attr.kind == "bool" {
+                true  => quote!(match v { 0 => Ok(false), 1 => Ok(true), _ => Err(()) }),
+                false => quote!(<#ty as crate::types::IntRepr>::Bits::try_from(v).ok().and_then(crate::types::IntRepr::try_from_bits).ok_or(())),
+            };
+            quote!(OptId::#n => {
+                let v = #v
+                    .map_err(|_| crate::errcode::BchError::from(crate::errcode::Errcode::EINVAL_opt_value_invalid))?;
+                #s;
+            })
         });
         let apply = opts.iter().map(|f| {
             let n = f.name;
@@ -317,10 +315,9 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         });
         let setters = opts.iter().map(|f| {
-            let (ty, _, back) = accessor(f);
-            let n = f.name;
+            let (n, ty) = (f.name, f.ty);
             let set_n = format_ident!("set_{n}");
-            let (s, d) = ((p.store)(n, back), (p.define)(quote!(OptId::#n)));
+            let (s, d) = ((p.store)(n, quote!(v)), (p.define)(quote!(OptId::#n)));
             quote! {
                 pub fn #set_n(#recv, v: #ty) {
                     #s;
@@ -330,13 +327,14 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         });
         let define = (p.define)(quote!(id));
         quote! {
-            /// Set, and defined.
-            pub fn set(#recv, id: OptId, v: u64) {
+            /// Set, and defined: Err if @v isn't a value of its field's type.
+            pub fn set(#recv, id: OptId, v: u64) -> Result<(), crate::errcode::BchError> {
                 match id {
                     #(#set)*
                     _ => panic!("not an option: {}", id.0),
                 }
                 #define;
+                Ok(())
             }
 
             /// Those @src defines, set.

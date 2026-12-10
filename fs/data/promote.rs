@@ -226,7 +226,7 @@ pub(crate) fn promote_alloc<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, k: BkeySC<
             if self_healing {
                 orig.self_healing.store(true, Relaxed);
             }
-            Ok(Some(Promoted { task, whole: self_healing || fs.opts().promote_whole_extents.get() != 0 }))
+            Ok(Some(Promoted { task, whole: self_healing || fs.opts().promote_whole_extents.get() }))
         }
         // not swallowed: it'd leave the transaction poisoned, for a panic at
         // the transaction's drop

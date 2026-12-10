@@ -127,8 +127,8 @@ impl Fs {
     /// run on AC, not on battery.
     pub fn reconcile_enabled(&self) -> bool {
         let o = self.opts();
-        o.read_only.get() == 0 && o.reconcile_enabled.get() != 0 &&
-            !(o.reconcile_on_ac_only.get() != 0 && self.reconcile.on_battery.load(Relaxed))
+        !o.read_only.get() && o.reconcile_enabled.get() &&
+            !(o.reconcile_on_ac_only.get() && self.reconcile.on_battery.load(Relaxed))
     }
 }
 
@@ -1053,7 +1053,7 @@ impl Fs {
         if r.thread_exit_ret.load().is_some() {
             self.reconcile_stop();
         }
-        if r.thread.started() || self.opts().nochanges.get() != 0 {
+        if r.thread.started() || self.opts().nochanges.get() {
             return Ok(());
         }
 

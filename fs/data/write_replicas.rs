@@ -130,7 +130,7 @@ impl<'a> InFlight<'a> {
     {
         let fs = self.fs;
         let devs = key_devs(fs, k);
-        assert!(fs.opts().nochanges.get() == 0, "writing with nochanges");
+        assert!(!fs.opts().nochanges.get(), "writing with nochanges");
         assert!(!matches!(at.get(), ResumeAt::Inline), "a write's replicas submitted to resume inline, in an endio");
         assert!(!devs.is_empty(), "writing with no devices");
 
@@ -153,7 +153,7 @@ impl<'a> InFlight<'a> {
             };
             ca.io_done_add(WRITE, ty, (range.len() >> 9).into());
             let nocow = nocow.then(|| (ca.ptr_bucket(ptr), !fua));
-            if !matches!(ty, DataType::btree | DataType::journal) && fs.opts().no_data_io.get() != 0 {
+            if !matches!(ty, DataType::btree | DataType::journal) && fs.opts().no_data_io.get() {
                 if let Some((bucket, _)) = nocow {
                     fs.nocow_locks.unlock_bucket(pos(ptr.dev().into(), bucket), NocowKind::Update);
                 }

@@ -332,7 +332,7 @@ impl StateLockWrite<'_> {
         let ret = (|| {
             fs.journal.reclaim_start()?;
             fs.copygc_start()?;
-            if fs.opts().read_only.get() == 0 {
+            if !fs.opts().read_only.get() {
                 fs.reconcile_start()?;
             }
             Ok(())
@@ -356,13 +356,13 @@ impl StateLockWrite<'_> {
     pub fn read_write(&self) -> Result<(), BchError> {
         let fs = self.fs();
         let opts = fs.opts();
-        let pass_last = u32::from(opts.recovery_pass_last.get());
+        let pass_last = opts.recovery_pass_last.get();
 
-        if pass_last != 0 && pass_last < RecoveryPass::journal_replay as u32 {
+        if pass_last != RecoveryPass::recovery_pass_empty && pass_last < RecoveryPass::journal_replay {
             return fs.throw(Errcode::erofs_norecovery);
         }
 
-        if opts.nochanges.get() != 0 {
+        if opts.nochanges.get() {
             return fs.throw(Errcode::erofs_nochanges);
         }
 

@@ -240,7 +240,7 @@ fn cmd_list_inner(opt: &Cli) -> anyhow::Result<()> {
     fs_opts.set_errors(ErrorAction::continue_);
 
     if opt.fsck {
-        fs_opts.set_fix_errors(FsckErrOpt::yes as u8);
+        fs_opts.set_fix_errors(FsckErrOpt::yes);
         fs_opts.set_norecovery(false);
     }
 

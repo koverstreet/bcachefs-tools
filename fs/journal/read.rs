@@ -317,14 +317,14 @@ fn journal_replay_free(fs: &Fs, slot: &mut Option<Replay>, blacklisted: bool) {
         i.ignore_not_dirty = true;
     }
 
-    if fs.opts.read_entire_journal.get() == 0 {
+    if !fs.opts.read_entire_journal.get() {
         *slot = None;
     }
 }
 
 fn journal_replay_maybe_drop_overwrites<'j>(fs: &Fs, j: &'j mut Jset<Unvalidated>) -> &'j Jset<Unvalidated> {
     /* Drop overwrites, log entries if we don't need them: */
-    let drop = fs.opts.retain_recovery_info.get() == 0 &&
+    let drop = !fs.opts.retain_recovery_info.get() &&
         fs.opts.journal_rewind.get() == 0 &&
         !fs.journal_scrub_will_run() &&
         j.start.iter().checked().all(|e| e.is_ok());
@@ -376,7 +376,7 @@ impl ReadState<'_> {
     {
         let mut last_seq = if !j.no_flush() { j.last_seq.get() } else { 0 };
         let seq = j.seq.get();
-        let read_entire_journal = fs.opts.read_entire_journal.get() != 0;
+        let read_entire_journal = fs.opts.read_entire_journal.get();
 
         if last_seq != 0 && fs.opts.journal_rewind.get() != 0 {
             last_seq = last_seq.min(fs.opts.journal_rewind.get());
@@ -947,7 +947,7 @@ impl<'a> DevReader<'a> {
             sb_error_count(self.fs, id::journal_bucket_seq_not_monotonic);
         }
 
-        if self.fs.opts.verbose.get() != 0 {
+        if self.fs.opts.verbose.get() {
             self.ca.log().info(message!("journal read: {}/{} buckets read", nr_read, nr));
         }
         Ok(())
@@ -963,7 +963,7 @@ impl<'a> DevReader<'a> {
          *
          * Skip when reading the entire journal is requested (fsck, debugging).
          */
-        let order = if self.fs.opts.read_entire_journal.get() == 0 && nr > 32 && !full_read {
+        let order = if !self.fs.opts.read_entire_journal.get() && nr > 32 && !full_read {
             /*
              * Fast path: O(log nr + dirty_size) peeks via binary search +
              * monotonic backwards walk. bsearch_collect handles its own
@@ -1008,7 +1008,7 @@ fn read_devices(fs: &Fs, read: &ReadLock<'_>, devs: Vec<DevIoRef<DevReadRefKind>
                 };
 
                 match &ret {
-                    Ok(())  => if fs.opts.verbose.get() != 0 { ca.log().info(message!("journal read done")) },
+                    Ok(())  => if fs.opts.verbose.get() { ca.log().info(message!("journal read done")) },
                     Err(e)  => ca.log().err(message!("journal read error {}", e)),
                 }
                 ret
@@ -1295,7 +1295,7 @@ fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchErro
 }
 
 pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
-    let bsearch_used = fs.opts.read_entire_journal.get() == 0;
+    let bsearch_used = !fs.opts.read_entire_journal.get();
 
     let mut not_rw = fs.not_rw();
     let (entries, rewind_ranges) = not_rw.split::<(Mut<field!(journal_keys.*.entries)>,
@@ -1308,8 +1308,8 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
     }));
 
     let devs = journal_devs(fs, |ca| {
-        fs.opts.read_entire_journal.get() != 0 ||
-            fs.opts.fsck.get() != 0 ||
+        fs.opts.read_entire_journal.get() ||
+            fs.opts.fsck.get() ||
             ca.has_data().contains(DataTypes::journal)
     }, true)?;
     read_devices(fs, &read, devs, false)?;
@@ -1467,7 +1467,7 @@ impl Fs {
      * time in CI.
      */
     pub fn journal_scrub_will_run(&self) -> bool {
-        u32::from(self.opts.scrub_recent_journal_entries.get()) == ScrubJournalOpt::always.0
+        self.opts.scrub_recent_journal_entries.get() == ScrubJournalOpt::always
     }
 }
 

@@ -693,7 +693,7 @@ impl Fs {
         if !cfg!(CONFIG_UNICODE) {
             return self.throw(Errcode::no_casefolding_without_utf8);
         }
-        if self.opts().casefold_disabled.get() != 0 {
+        if self.opts().casefold_disabled.get() {
             return self.throw(Errcode::casefolding_disabled);
         }
         Ok(())
@@ -891,7 +891,7 @@ impl Fs {
             }
         }
 
-        if self.opts().no_version_check.get() == 0 {
+        if !self.opts().no_version_check.get() {
             /*
              * Do this early, so that we never expose a filesystem object that
              * hasn't been version downgraded
@@ -915,25 +915,24 @@ impl Fs {
             let mut sb = self.sb_lock();
             let w = self.opts_writer(&mut sb);
 
-            if opts.norecovery.get() != 0 {
-                let snapshots_read = RecoveryPass::snapshots_read as _;
+            if opts.norecovery.get() {
                 w.recovery_pass_last.set(match opts.recovery_pass_last.get() {
-                    0    => snapshots_read,
-                    last => last.min(snapshots_read),
+                    RecoveryPass::recovery_pass_empty => RecoveryPass::snapshots_read,
+                    last => last.min(RecoveryPass::snapshots_read),
                 });
-                w.nochanges.set(1);
+                w.nochanges.set(true);
             }
 
-            if opts.nochanges.get() != 0 {
-                w.read_only.set(1);
+            if opts.nochanges.get() {
+                w.read_only.set(true);
             }
 
-            if opts.will_not_start.get() != 0 {
-                w.nostart.set(1);
+            if opts.will_not_start.get() {
+                w.nostart.set(true);
             }
 
             if opts.journal_rewind.get() != 0 {
-                w.fsck.set(1);
+                w.fsck.set(true);
             }
         }
 
@@ -957,7 +956,7 @@ impl Fs {
             prt!(out, "allowing incompatible features up to {}\n", self.sb.version_incompat_allowed.get());
         }
 
-        if opts.verbose.get() != 0 {
+        if opts.verbose.get() {
             prt!(out, "features: {}\n", self.sb.features.get());
         }
 
@@ -973,14 +972,14 @@ impl Fs {
             prt!(out, "rewinding journal, fsck required\n");
         }
 
-        if opts.will_not_start.get() == 0 {
+        if !opts.will_not_start.get() {
             prep_for_start(self, out);
         }
 
         if self.sb.clean.get() != 0 {
             self.flags.set(Flag::clean_recovery, true);
         }
-        if opts.fsck.get() != 0 {
+        if opts.fsck.get() {
             self.flags.set(Flag::in_fsck, true);
         }
         self.flags.set(Flag::in_recovery, true);
@@ -1143,7 +1142,7 @@ impl Claimed {
         let fs = alloc(sbs, &fs_opts, self.holder.clone(), key, out)?;
         self.holder.fs.store(fs.as_ptr(), core::sync::atomic::Ordering::Release);
 
-        if fs.opts().nostart.get() == 0 {
+        if !fs.opts().nostart.get() {
             // opt_version_init()'s messages, before startup's
             fs.log().print(LogLevel::INFO, out.as_bytes());
             out.reset();
@@ -1355,7 +1354,7 @@ impl Fs {
         assert!(!self.flags.get(Flag::started));
 
         // the open skipped what a start needs: opt_version_init()
-        if self.opts().will_not_start.get() != 0 {
+        if self.opts().will_not_start.get() {
             return self.throw(Errcode::EINVAL_will_not_start);
         }
         // superblock writes from here on are part of bringing it up
@@ -1401,7 +1400,7 @@ impl Fs {
         self.ro_ref_events.wake();
 
         let state = self.state_lock_write();
-        if self.opts().read_only.get() != 0 {
+        if self.opts().read_only.get() {
             state.read_only();
         } else if !self.flags.get(Flag::rw) {
             state.read_write()?;
@@ -1412,7 +1411,7 @@ impl Fs {
     fn may_start(&self, err: &mut Printbuf) -> Result<(), BchError> {
         use crate::format::DegradedAction as Degraded;
 
-        if self.opts().no_version_check.get() != 0 {
+        if self.opts().no_version_check.get() {
             prt!(err, "Cannot start with opts.no_version_check\n");
             return self.throw(Errcode::EINVAL_no_version_check_start);
         }
@@ -1454,7 +1453,7 @@ impl Fs {
         let online: DevsMask = self.devs_online.iter_ones().collect();
         let rw: DevsMask = self.allocator.rw_devs[DataType::free].iter_ones().collect();
         if !self.can_read_fs_with_devs(&online, flags, Some(&mut *err)) ||
-           (self.opts().read_only.get() == 0 &&
+           (!self.opts().read_only.get() &&
             !can_write_with_devs(self, &rw, WriteCheck::BCH_WRITE_CHECK_start, flags, err)) {
             self.missing_devs_to_text(err);
             return self.throw(Errcode::insufficient_devices_to_start);

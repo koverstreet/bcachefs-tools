@@ -2,6 +2,7 @@
 
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents_format::ExtentEntryType;
+use crate::format::CsumOpt;
 use crate::opts::InodeOpts;
 use crate::types::IntRepr;
 use cstruct_macros::{bitfield, stable_enum};
@@ -69,7 +70,7 @@ pub struct ExtentRebalanceV1 {
 
     promote_target:                    u16,
     erasure_code:                      u1,
-    data_checksum:                     u4,
+    #[bits(4)] data_checksum:          CsumOpt,
     data_replicas:                     u4,
     #[bits(8)] background_compression: CompressionOptValue,
     background_target:                 u16,
@@ -94,8 +95,8 @@ pub struct ExtentReconcile {
     background_target_from_inode:      u1,
     promote_target_from_inode:         u1,
 
-    data_replicas:                     u3,
-    data_checksum:                     u4,
+    #[bits(3)] data_replicas:          u8,
+    #[bits(4)] data_checksum:          CsumOpt,
     erasure_code:                      u1,
     #[bits(8)] background_compression: CompressionOptValue,
     background_target:                 u10,

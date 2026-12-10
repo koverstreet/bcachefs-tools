@@ -469,7 +469,7 @@ mod vfs {
     {
         let fs = v.fs();
         let inode = &v.inode();
-        let inode_opts = inode_opts::inode_opts_to_opts(inode);
+        let inode_opts = inode_opts::inode_opts_to_opts(inode)?;
 
         let Some(opt) = name.to_str().ok().and_then(opts::opt_lookup)
             .filter(|opt| opt.id.inode_opt().is_some()) else {

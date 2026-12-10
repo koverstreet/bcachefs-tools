@@ -665,7 +665,7 @@ fn cmd_migrate(argv: Vec<String>) -> Result<()> {
 
                     match parse_opt_val(opt, &val_str)? {
                         None => deferred_opts.push((opt_id, val_str)),
-                        Some(v) => fs_opts.set(opt_id, v),
+                        Some(v) => fs_opts.set(opt_id, v)?,
                     }
                     i += 1;
                     continue;

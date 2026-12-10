@@ -1333,7 +1333,7 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
                 break 'io;
             }
         };
-        if fs.opts().nochanges.get() != 0 {
+        if fs.opts().nochanges.get() {
             break 'io;
         }
 

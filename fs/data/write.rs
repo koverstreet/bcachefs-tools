@@ -1370,7 +1370,7 @@ fn write_opf(fs: &Fs, op: &WriteArgs) -> u32 {
      * regresses background-move throughput, and the journal flushes
      * every device on commit regardless, so durability is unchanged.
      */
-    if op.has(w::update) && fs.opts().move_writes_fua.get() != 0 {
+    if op.has(w::update) && fs.opts().move_writes_fua.get() {
         opf |= c::REQ_FUA;
     }
     opf
@@ -1588,7 +1588,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
         return fail(res, Errcode::data_write_misaligned);
     }
 
-    if fs.opts().nochanges.get() != 0 {
+    if fs.opts().nochanges.get() {
         return fail(res, Errcode::erofs_no_writes_data_write_nochanges);
     }
 
@@ -1601,7 +1601,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
     };
 
     let data_len = u64::from(len).min(op.new_i_size.wrapping_sub(op.pos.offset << 9));
-    let inline = fs.opts().inline_data.get() != 0 && data_len <= u64::from((fs.block_bytes() / 2).min(1024));
+    let inline = fs.opts().inline_data.get() && data_len <= u64::from((fs.block_bytes() / 2).min(1024));
 
     let mut st = WriteState {
         pos: op.pos, crc: op.crc, nonce: op.nonce,
@@ -1610,7 +1610,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
     let mut written = Written { ret: Ok(()), sectors: 0, i_sectors_delta: 0, inline };
 
     'write: {
-        if !inline && unlikely(op.opts.nocow != 0 && fs.opts().nocow_enabled.get() != 0) &&
+        if !inline && unlikely(op.opts.nocow != 0 && fs.opts().nocow_enabled.get()) &&
            nocow_write(op, res, &mut st, &mut written, bio, of, Some(&mut flush)).await {
             break 'write;
         }

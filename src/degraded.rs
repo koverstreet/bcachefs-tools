@@ -35,10 +35,11 @@ use uuid::Uuid;
 
 use crate::device_scan;
 
-fn sb_opts(sb: &SbHandle) -> Opts {
+/// None if an option's value isn't one: the mount says which.
+fn sb_opts(sb: &SbHandle) -> Option<Opts> {
     let mut opts: Opts = Default::default();
-    bcachefs_kernel::opts::opts_from_sb(&mut opts, sb.sb().as_unvalidated());
-    opts
+    bcachefs_kernel::opts::opts_from_sb(&mut opts, sb.sb().as_unvalidated()).ok()?;
+    Some(opts)
 }
 
 /// What the filesystem says to do about a missing device, unless the caller
@@ -49,7 +50,7 @@ fn degraded_action(sbs: &[(PathBuf, SbHandle)], cli_opts: &Opts) -> DegradedActi
     }
 
     sbs.first()
-        .map(|(_, sb)| sb_opts(sb))
+        .and_then(|(_, sb)| sb_opts(sb))
         .map(|o| o.degraded_or_default())
         .unwrap_or(DegradedAction::ask)
 }

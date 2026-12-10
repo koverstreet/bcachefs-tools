@@ -22,7 +22,7 @@ fn check_version_upgrade(fs: &Fs, sb: &mut SbLockGuard<'_>, out: &mut Printbuf) 
     let latest_version = MetadataVersion::CURRENT;
     let latest_compatible = latest_version.min(fs.sb.version.get().latest_compatible());
     let old_version = fs.sb.version_upgrade_complete.get();
-    let upgrade = Upgrade(fs.opts().version_upgrade.get().into());
+    let upgrade = fs.opts().version_upgrade.get();
     let incompat = upgrade == Upgrade::incompatible;
     let mut ret = false;
 
@@ -129,7 +129,7 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
         check_version_upgrade(fs, &mut sb, out);
     }
 
-    let recovery_passes = fs.opts().recovery_passes.get() | ext(&mut sb).recovery_passes_required.passes().into_bits();
+    let recovery_passes = fs.opts().recovery_passes.get().union(ext(&mut sb).recovery_passes_required.passes());
     fs.opts_writer(&mut sb).recovery_passes.set(recovery_passes);
 
     if fs.sb.version_upgrade_complete.get() < MetadataVersion::autofix_errors {

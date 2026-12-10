@@ -159,17 +159,17 @@ pub fn reinherit_attrs(dst: &mut InodeUnpacked, src: &InodeUnpacked) -> bool {
 }
 
 /// Those @inode sets, with the +1 bias removed.
-pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> Opts {
+pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> Result<Opts, BchError> {
     let mut ret = Opts::default();
 
     for opt in InodeOpt::all() {
         let v = opt.get(inode);
         if v != 0 {
-            ret.set(opt.opt_id(), v - 1);
+            ret.set(opt.opt_id(), v - 1)?;
         }
     }
 
-    ret
+    Ok(ret)
 }
 
 impl InodeOpts {
@@ -194,7 +194,7 @@ impl InodeOpts {
             let from_inode = self.nocow_from_inode();
             self.compression = CompressionOptValue::NONE;
             self.background_compression = CompressionOptValue::NONE;
-            self.data_checksum = 0;
+            self.data_checksum = CsumOpt::none;
             self.erasure_code = 0;
             self.set_compression_from_inode(from_inode);
             self.set_background_compression_from_inode(from_inode);
@@ -255,8 +255,8 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
 
     macro_rules! get {
         ($(($name:tt $(, $($rest:tt)*)?)),* $(,)?) => { crate::paste! { $(
-            if inode.[<bi_ $name>] != 0 {
-                ret.$name = (inode.[<bi_ $name>] - 1).into();
+            if let Some(v) = inode.[<bi_ $name>].checked_sub(1).and_then(|v| v.try_into().ok()).and_then(IntRepr::try_from_bits) {
+                ret.$name = v;
                 ret.[<set_ $name _from_inode>](true);
             } else {
                 ret.$name = fs.opts.$name.get().into();
@@ -274,16 +274,16 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
      * btree read time: that would reject valid inodes from newer
      * versions.)
      */
-    if unlikely(CsumOpt(ret.data_checksum.into()).known().is_none()) {
-        ret.data_checksum = fs.opts.data_checksum.get() as _;
+    if unlikely(ret.data_checksum.known().is_none()) {
+        ret.data_checksum = fs.opts.data_checksum.get();
         ret.set_data_checksum_from_inode(false);
     }
     if unlikely(!ret.compression.valid()) {
-        ret.compression = fs.opts.compression.get().into();
+        ret.compression = fs.opts.compression.get();
         ret.set_compression_from_inode(false);
     }
     if unlikely(!ret.background_compression.valid()) {
-        ret.background_compression = fs.opts.background_compression.get().into();
+        ret.background_compression = fs.opts.background_compression.get();
         ret.set_background_compression_from_inode(false);
     }
 
@@ -402,12 +402,12 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
         // A checksum or compression type we don't know is an incompat
         // feature, so shouldn't have mounted - this is for a versioning
         // mistake: the filesystem's options, as get_inode() falls back to.
-        if unlikely(opts.data_checksum as u32 >= CsumOpt::NR) {
-            opts.data_checksum = fs.opts.data_checksum.get() as _;
+        if unlikely(opts.data_checksum.known().is_none()) {
+            opts.data_checksum = fs.opts.data_checksum.get();
             opts.set_data_checksum_from_inode(false);
         }
         if unlikely(!opts.background_compression.valid()) {
-            opts.background_compression = fs.opts.background_compression.get().into();
+            opts.background_compression = fs.opts.background_compression.get();
             opts.set_background_compression_from_inode(false);
         }
     }

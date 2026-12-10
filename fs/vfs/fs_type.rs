@@ -195,7 +195,7 @@ impl Bcachefs {
         // We might be doing a RO mount because other options required it, or
         // we have no alloc info and it's a small image with no room to
         // regenerate it
-        if fs.opts().read_only.get() != 0 {
+        if fs.opts().read_only.get() {
             fc.set_sb_flags(c::SB_RDONLY as u32);
         }
 
@@ -228,7 +228,7 @@ impl Bcachefs {
 
             sb.setup_bdi(crate::alloc::capacity::fs_ra_pages(fs) as _)?;
 
-            if fs.opts().acl.get() != 0 {
+            if fs.opts().acl.get() {
                 sb.set_flags(c::SB_POSIXACL as _);
             }
 
@@ -442,18 +442,18 @@ impl FsType for Bcachefs {
             let state = fs.state_lock_write();
             // Stored as C did, not set as an option; sb_lock for the store
             // alone - going read-write writes the superblock
-            let set_ro = |v: u8| fs.opts_writer(&mut fs.sb_lock()).read_only.set(v);
+            let set_ro = |v: bool| fs.opts_writer(&mut fs.sb_lock()).read_only.set(v);
 
-            if want_ro != 0 {
+            if want_ro {
                 sb.sync()?;
                 state.read_only();
                 sb.set_rdonly(true);
             } else {
                 // read_write() gates reconcile on this:
-                set_ro(0);
+                set_ro(false);
 
                 if let Err(e) = state.read_write() {
-                    set_ro(1);
+                    set_ro(true);
                     // bch_err() says which filesystem, errorfc() reaches the
                     // caller; the throw discards the errcode
                     fs.log().err(crate::message!("error going read-write: {}", e));

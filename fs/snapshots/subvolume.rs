@@ -323,7 +323,7 @@ impl BkeyOps for Subvolume {
         // errors for ids not in the table yet, and create() commits the subvolume
         // with its new snapshot nodes, before their trigger adds them.
         if v.from.from() == BkeyValidateFrom::commit &&
-           v.fs.opts().no_commit_validate.get() == 0 {
+           !v.fs.opts().no_commit_validate.get() {
             if has_field!(k, state) {
                 bkey_fsck_err_on!(v, s.state() != 0 && s.state_field().is_none(), subvol_state_bad,
                                   "invalid state {:#x}", s.state().get())?;

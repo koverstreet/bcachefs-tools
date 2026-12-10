@@ -1189,7 +1189,7 @@ impl BkeyOps for Snapshot {
         // to handle, gently). Zero state is legal - pre-upgrade keys are
         // rewritten with only their other fields touched:
         if v.from.from() == BkeyValidateFrom::commit &&
-           v.fs.opts().no_commit_validate.get() == 0 {
+           !v.fs.opts().no_commit_validate.get() {
             let state = if has_field!(k, state) { s.state().get() } else { 0 };
 
             bkey_fsck_err_on!(v, state != 0 && SnapshotState::decode(state).is_none(),

@@ -142,7 +142,7 @@ xmacro! {
 #[repr(u32)]
 #[mask(InodeOptIds: u16)]
 pub enum InodeOptId {
-    data_checksum(u8),
+    data_checksum(crate::format::CsumOpt),
     compression(crate::data::compress::CompressionOptValue),
     project(u32),
     background_compression(crate::data::compress::CompressionOptValue),

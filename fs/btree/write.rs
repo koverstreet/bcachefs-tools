@@ -434,7 +434,7 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
      * Make sure to update b.written so init_next() doesn't
      * break:
      */
-    if sealed.is_err() || fs.journal.error().is_err() || fs.opts().nochanges.get() != 0 {
+    if sealed.is_err() || fs.journal.error().is_err() || fs.opts().nochanges.get() {
         b.flags.set_noevict(true, Relaxed);
         b.written.set(b.written.get() + w.sectors);
         drop(w);

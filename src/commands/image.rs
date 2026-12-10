@@ -421,11 +421,11 @@ fn image_create_inner(
 
     {
         let dev0_opts = &mut devs[0].opts;
-        dev0_opts.set_data_allowed(DataTypes::user.into_bits() as u8);
+        dev0_opts.set_data_allowed(DataTypes::user);
     }
     {
         let meta_opts = &mut meta_dev.opts;
-        meta_opts.set_data_allowed((DataType::journal | DataType::btree).into_bits() as u8);
+        meta_opts.set_data_allowed(DataType::journal | DataType::btree);
     }
     devs.push(meta_dev);
 
@@ -741,9 +741,9 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
                         None => deferred_opts.push((opt_id, val_str)),
                         Some(v) => {
                             if opt.flags.into_bits() & OptFlags::device.into_bits() != 0 {
-                                dev_opts.set(opt_id, v);
+                                dev_opts.set(opt_id, v)?;
                             } else if opt.flags.into_bits() & OptFlags::fs.into_bits() != 0 {
-                                fs_opts.set(opt_id, v);
+                                fs_opts.set(opt_id, v)?;
                             }
                         }
                     }

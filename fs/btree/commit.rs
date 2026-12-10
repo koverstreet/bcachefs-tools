@@ -993,7 +993,7 @@ impl BtreeTrans<'_> {
 
         let mut journal_u64s = 0;
 
-        let names = fs.opts().journal_transaction_names.get() != 0;
+        let names = fs.opts().journal_transaction_names.get();
         self.set_journal_transaction_names(names);
         if names {
             journal_u64s += jset_u64s(JSET_ENTRY_LOG_U64S);

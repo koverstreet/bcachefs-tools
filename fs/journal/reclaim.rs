@@ -404,7 +404,7 @@ impl Journal {
 
         while let Some(bucket) = self.bucket_to_discard(&ca) {
             let bdev = ca.bdev();
-            if fs.opts().nochanges.get() == 0 &&
+            if !fs.opts().nochanges.get() &&
                 discard_opt_enabled(fs, &ca) &&
                 blkdev::max_discard_sectors(bdev) != 0 {
                 let _ = blkdev::issue_discard(bdev, ca.bucket_to_sector(bucket),

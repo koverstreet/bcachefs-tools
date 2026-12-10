@@ -464,7 +464,7 @@ impl BtreeTrans<'_> {
             return Err(self.node_missing_err(paths, idx));
         }
 
-        if flags.contains(BtreeIterFlags::PREFETCH) && fs.opts.btree_node_prefetch.get() != 0 {
+        if flags.contains(BtreeIterFlags::PREFETCH) && fs.opts.btree_node_prefetch.get() {
             return self.path_prefetch_j(paths, idx, level, &mut jiter);
         }
 
@@ -499,7 +499,7 @@ impl BtreeTrans<'_> {
                 return Err(self.node_missing_err(paths, idx));
             }
 
-            if flags.contains(BtreeIterFlags::PREFETCH) && fs.opts.btree_node_prefetch.get() != 0 {
+            if flags.contains(BtreeIterFlags::PREFETCH) && fs.opts.btree_node_prefetch.get() {
                 self.path_prefetch(paths, idx, level)?;
             }
         }

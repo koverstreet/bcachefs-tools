@@ -86,7 +86,7 @@ pub(crate) fn parent_inum(inum: SubvolInum, inode: &InodeUnpacked) -> SubvolInum
 /// filesystem's. Inode options are stored +1, 0 for unset.
 fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
     match dir.bi_inodes_32bit {
-        0 => fs.opts().inodes_32bit.get() != 0,
+        0 => fs.opts().inodes_32bit.get(),
         v => v - 1 != 0,
     }
 }
