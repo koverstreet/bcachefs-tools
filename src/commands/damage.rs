@@ -165,7 +165,8 @@ fn readdir_flags(fd: &OwnedFd, flags: ReaddirFlags, pos: &mut [u64; 2]) -> Resul
 
 /// The damage details for a listed entry, best effort: only inode types
 /// we can open and ioctl (a device node's fd would take the ioctl to
-/// the device driver). Recursive mode reports DT_UNKNOWN, so stat then.
+/// the device driver). An older module's recursive mode reports DT_UNKNOWN,
+/// so stat then.
 fn entry_errors(dir: &OwnedFd, e: &Entry) -> Option<Vec<DamageEntry>> {
     let mut d_type = DType(e.d_type);
     if d_type == DType::unknown {

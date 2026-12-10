@@ -649,30 +649,37 @@ pub fn inode_get_dirent<'i, 'a>(
 /// A path, as inum_to_path walks it: up from the inode, a name per step;
 /// printed from the root down. @note is why the walk stopped short of the
 /// root, if it did.
-struct PathUp {
+pub(crate) struct PathUp {
     names: Vec<u8>,
     ends:  Vec<usize>,
     note:  Printbuf,
 }
 
 impl PathUp {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         PathUp { names: Vec::new(), ends: Vec::new(), note: Printbuf::new() }
     }
 
-    fn push(&mut self, name: &OsStr) -> Result<(), BchError> {
+    pub(crate) fn push(&mut self, name: &OsStr) -> Result<(), BchError> {
         self.names.extend_from_slice(name.as_bytes())?;
         self.ends.push(self.names.len())?;
         Ok(())
     }
 
+    /// The names from the top down.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.ends.len()).rev().map(|i| {
+            let start = if i > 0 { self.ends[i - 1] } else { 0 };
+            &self.names[start..self.ends[i]]
+        })
+    }
+
     fn print(&self, out: &mut Printbuf) {
         write!(out, "{}", self.note);
 
-        for i in (0..self.ends.len()).rev() {
-            let start = if i > 0 { self.ends[i - 1] } else { 0 };
+        for name in self.names() {
             write!(out, "/");
-            out.write_bytes(&self.names[start..self.ends[i]]);
+            out.write_bytes(name);
         }
     }
 
@@ -696,18 +703,15 @@ fn first_inode_snapshot(t: &TransAttempt<'_, '_>, inum: u64) -> Result<u32, BchE
 }
 
 /// Walk up from inode @inum - in subvolume @subvol, or in @snapshot -
-/// through the dirents naming each inode, to the root, or to subvolume
-/// @stop_subvol's root, collecting the names into @path. A loop, or a walk
-/// that can't go on, ends it with a note in @path - an error, with
-/// @fail_on_err. Allocation failure is an error either way.
+/// through the dirents naming each inode, to the root, collecting the names
+/// into @path. A loop, or a walk that can't go on, ends it with a note in
+/// @path. Allocation failure is an error.
 fn inum_to_path_up(
-    t:           &TransAttempt<'_, '_>,
-    mut subvol:  u32,
-    mut inum:    u64,
+    t:            &TransAttempt<'_, '_>,
+    mut subvol:   u32,
+    mut inum:     u64,
     mut snapshot: u32,
-    stop_subvol: u32,
-    fail_on_err: bool,
-    path:        &mut PathUp,
+    path:         &mut PathUp,
 ) -> Result<(), BchError> {
     let fs = t.fs();
     let mut seen: Vec<(u32, u64)> = Vec::new();
@@ -737,7 +741,7 @@ fn inum_to_path_up(
             Err(e)    => { ret = Err(e); break; }
         };
 
-        if if stop_subvol != 0 { inode.bi_subvol == stop_subvol } else { is_root(&inode) } {
+        if is_root(&inode) {
             break;
         }
 
@@ -764,7 +768,7 @@ fn inum_to_path_up(
     }
 
     match ret {
-        Err(e) if !e.is_restart() && !fail_on_err => {
+        Err(e) if !e.is_restart() => {
             write!(path.note, "({}: disconnected at {}.{})", e, inum, snapshot);
             Ok(())
         }
@@ -774,18 +778,15 @@ fn inum_to_path_up(
 
 /// Print @inum's path, as inum_to_path_up() finds it, to @out - nothing on a
 /// restart, which is retried, but what was found on any other error.
-#[allow(clippy::too_many_arguments)]
 fn __inum_to_path(
-    t:           &TransAttempt<'_, '_>,
-    subvol:      u32,
-    inum:        u64,
-    snapshot:    u32,
-    stop_subvol: u32,
-    fail_on_err: bool,
-    out:         &mut Printbuf,
+    t:        &TransAttempt<'_, '_>,
+    subvol:   u32,
+    inum:     u64,
+    snapshot: u32,
+    out:      &mut Printbuf,
 ) -> Result<(), BchError> {
     let mut path = PathUp::new();
-    let ret = inum_to_path_up(t, subvol, inum, snapshot, stop_subvol, fail_on_err, &mut path);
+    let ret = inum_to_path_up(t, subvol, inum, snapshot, &mut path);
 
     match &ret {
         Err(e) if e.is_restart() => {}
@@ -800,14 +801,7 @@ fn __inum_to_path(
 pub fn inum_to_path(t: &TransAttempt<'_, '_>, inum: SubvolInum, out: &mut Printbuf)
     -> Result<(), BchError>
 {
-    __inum_to_path(t, inum.subvol, inum.inum, 0, 0, false, out)
-}
-
-/// @inum's path from subvolume @stop_subvol's root: an error if the walk
-/// can't get there.
-pub fn inum_to_path_in_subvol(t: &TransAttempt<'_, '_>, inum: SubvolInum, stop_subvol: u32,
-                              out: &mut Printbuf) -> Result<(), BchError> {
-    __inum_to_path(t, inum.subvol, inum.inum, 0, stop_subvol, true, out)
+    __inum_to_path(t, inum.subvol, inum.inum, 0, out)
 }
 
 /// Print the path of inode @inum as seen in @snapshot. In the caller's
@@ -818,50 +812,7 @@ pub fn inum_snapshot_to_path(
     snapshot: u32,
     out:      &mut Printbuf,
 ) -> Result<(), BchError> {
-    __inum_to_path(t, 0, inum, snapshot, 0, false, out)
-}
-
-/// Whether @inum is @ancestor or below it: the walk from inum_to_path(),
-/// without the names - up through each inode's directory, crossing into
-/// parent subvolumes - until @ancestor or the root. A walk that's
-/// disconnected or loops isn't below anything.
-pub fn inum_is_descendant(
-    t:        &TransAttempt<'_, '_>,
-    inum:     SubvolInum,
-    ancestor: SubvolInum,
-) -> Result<bool, BchError> {
-    let mut subvol = inum.subvol;
-    let mut cur = inum.inum;
-    let mut seen: Vec<(u32, u64)> = Vec::new();
-
-    let mut snapshot = subvolume::get_snapshot(t, subvol)?;
-
-    loop {
-        if subvol == ancestor.subvol && cur == ancestor.inum {
-            return Ok(true);
-        }
-
-        let n = (subvol, cur);
-        if seen.contains(&n) {
-            return Ok(false);
-        }
-        seen.push(n)?;
-
-        let Some(inode) = inode::find_by_inum_snapshot(t, cur, snapshot,
-                                                       BtreeIterFlags::empty()).found()? else {
-            return Ok(false);
-        };
-
-        if is_root(&inode) || (inode.bi_dir == 0 && inode.bi_dir_offset == 0) {
-            return Ok(false);
-        }
-
-        if inode.bi_parent_subvol != 0 {
-            subvol = inode.bi_parent_subvol;
-            snapshot = subvolume::get_snapshot(t, subvol)?;
-        }
-        cur = inode.bi_dir;
-    }
+    __inum_to_path(t, 0, inum, snapshot, out)
 }
 
 // ── A dirent and the inode it names ──────────────────────────────────────

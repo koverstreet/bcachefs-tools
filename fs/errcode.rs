@@ -776,7 +776,6 @@ xmacro! {
         (EINVAL, EINVAL_pread_raw_not_direct, 748),
         (EFAULT, EFAULT_pread_raw_errors, 749),
         (EPERM, EPERM_clear_damage, 750),
-        (EIO, EIO_subvol_accessible_no_parent, 751),
         (ENOMEM, ENOMEM_new_inode, 752),
         (ENOMEM, ENOMEM_read_folio_state_private, 753),
         (ENOMEM, ENOMEM_show_options, 754),
@@ -848,6 +847,7 @@ xmacro! {
         (ESTALE, ESTALE_subvolume_revoked, 853),
         (ENOMEM, ENOMEM_stripe_repair_task, 854),
         (EINVAL, EINVAL_opt_value_invalid, 855),
+        (EACCES, EACCES_subvol_to_path, 856),
     }
 }
 

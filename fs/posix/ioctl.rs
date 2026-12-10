@@ -205,14 +205,11 @@ fn readdir_plain(fs: &Fs, dir: SubvolInum, flags: ReaddirFlags, out: &mut Entrie
     Ok(cursor)
 }
 
-/// A recursive listing: the directory, its path, and what qualifies a
-/// candidate.
-struct Recursive<A> {
-    dir:        SubvolInum,
-    dir_path:   Printbuf,
-    path:       Printbuf,
-    accessible: A,
-    out:        Entries,
+struct Recursive<V> {
+    dir:     SubvolInum,
+    path:    Printbuf,
+    visible: V,
+    out:     Entries,
 }
 
 enum Emitted {
@@ -221,37 +218,18 @@ enum Emitted {
     Full,
 }
 
-impl<A> Recursive<A>
+impl<V> Recursive<V>
 where
-    A: FnMut(&TransAttempt<'_, '_>, SubvolInum) -> Result<bool, BchError>,
+    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<Option<DType>, BchError>,
 {
-    /// Qualify @n and emit it, named by its path from the directory: not the
-    /// directory itself, whose path from itself is empty.
-    fn emit(&mut self, t: &TransAttempt<'_, '_>, n: SubvolInum, d_type: DType)
-        -> Result<Emitted, BchError>
-    {
-        if !namei::inum_is_descendant(t, n, self.dir)? {
-            return Ok(Emitted::Skipped);
-        }
-
+    fn emit(&mut self, t: &TransAttempt<'_, '_>, n: SubvolInum) -> Result<Emitted, BchError> {
         self.path.reset();
-        namei::inum_to_path(t, n, &mut self.path)?;
-
-        // the root's path is "/", and any other's a prefix of its children's
-        // up to a '/'
-        let (dir, path) = (self.dir_path.as_bytes(), self.path.as_bytes());
-        let plen = dir.len();
-        if !(path.len() > plen && path.starts_with(dir) && (plen == 1 || path[plen] == b'/')) {
+        let Some(d_type) = (self.visible)(t, n, &mut self.path)? else {
             return Ok(Emitted::Skipped);
-        }
-        let name = &path[if plen == 1 { 1 } else { plen + 1 }..];
-
-        if !(self.accessible)(t, n)? {
-            return Ok(Emitted::Skipped);
-        }
+        };
 
         let hdr = |reclen| IoctlReaddirEntryHead { reclen, d_type: d_type.0, inum: n.inum, ..Default::default() };
-        Ok(if self.out.emit(t, name, hdr)? { Emitted::Yes } else { Emitted::Full })
+        Ok(if self.out.emit(t, self.path.as_bytes(), hdr)? { Emitted::Yes } else { Emitted::Full })
     }
 
     /// Damaged: the damage btree's keys, one per snapshot version of an
@@ -262,12 +240,7 @@ where
     /// twice.
     fn damaged(&mut self, fs: &Fs, pos: [u64; 2]) -> Result<[u64; 2], BchError> {
         let trans = btree_trans!(fs);
-        let view = trans.lockrestart_do(|t| {
-            self.dir_path.reset();
-            let view = subvolume::get_snapshot(t, self.dir.subvol)?;
-            namei::inum_to_path(t, self.dir, &mut self.dir_path)?;
-            Ok(view)
-        })?;
+        let view = trans.lockrestart_do(|t| subvolume::get_snapshot(t, self.dir.subvol))?;
 
         let mut cursor = bkey::spos(0, pos[0], pos[1] as u32);
         let mut last_handled = 0;
@@ -281,7 +254,7 @@ where
                     last_handled = inum;
                 } else {
                     let n = SubvolInum { subvol: self.dir.subvol, inum };
-                    match self.emit(t, n, DType::unknown)? {
+                    match self.emit(t, n)? {
                         Emitted::Full    => return Ok(ControlFlow::Break(())),
                         Emitted::Yes     => last_handled = inum,
                         Emitted::Skipped => {}
@@ -303,11 +276,6 @@ where
     /// dirent, so no path - by their roots.
     fn subvols(&mut self, fs: &Fs, pos: u64) -> Result<u64, BchError> {
         let trans = btree_trans!(fs);
-        trans.lockrestart_do(|t| {
-            self.dir_path.reset();
-            namei::inum_to_path(t, self.dir, &mut self.dir_path)
-        })?;
-
         let mut cursor = pos;
         let mut iter = BtreeIter::new(&trans, Btree::subvolumes, bkey::pos(0, pos),
                                       BtreeIterFlags::PREFETCH);
@@ -317,7 +285,7 @@ where
             if let Some(s) = subvolume::val(k) {
                 if s.state_decoded() == Some(SubvolumeState::live) {
                     let n = SubvolInum { subvol: subvol as u32, inum: s.inode.get() };
-                    if let Emitted::Full = self.emit(t, n, DType::subvol)? {
+                    if let Emitted::Full = self.emit(t, n)? {
                         return Ok(ControlFlow::Break(()));
                     }
                 }
@@ -329,13 +297,12 @@ where
     }
 }
 
-/// BCHFS_IOC_READDIR_FLAGS's: see above. @dir is the directory - ENOTDIR if
-/// @is_dir says it isn't one - and @accessible whether the caller may see
-/// what a recursive listing found.
-pub fn readdir_flags<A>(fs: &Fs, dir: SubvolInum, is_dir: bool, accessible: A,
+/// BCHFS_IOC_READDIR_FLAGS's: see above. @visible gives an entry a recursive
+/// listing found its path from @dir and its d_type, if the caller may see it.
+pub fn readdir_flags<V>(fs: &Fs, dir: SubvolInum, is_dir: bool, visible: V,
                         user: UserArg<IoctlReaddirFlags>) -> Result<(), BchError>
 where
-    A: FnMut(&TransAttempt<'_, '_>, SubvolInum) -> Result<bool, BchError>,
+    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<Option<DType>, BchError>,
 {
     let arg = user.read()?;
     let Some(flags) = arg.flags.known().filter(|_| arg.pad == 0 && arg.used == 0) else {
@@ -356,7 +323,7 @@ where
         return Ok(user.write_at(offset_of!(Q, used), &out.used)?);
     }
 
-    let mut r = Recursive { dir, dir_path: Printbuf::new(), path: Printbuf::new(), accessible, out };
+    let mut r = Recursive { dir, path: Printbuf::new(), visible, out };
     let filter = flags - ReaddirFlags::RECURSIVE;
     let pos = if filter == ReaddirFlags::DAMAGED {
         r.damaged(fs, arg.pos)?
@@ -374,22 +341,17 @@ where
 /*
  * A file's subvolumes and snapshots: the subvolumes under the file's, a
  * subvolume's path, and the file's snapshot tree - or any, for an admin.
- * Paths come back relative: without inum_to_path()'s leading '/'.
+ * Paths come back relative, with no leading '/'.
  */
-
-fn relative(path: &[u8]) -> &[u8] {
-    &path[path.iter().take_while(|&&b| b == b'/').count()..]
-}
 
 /// BCH_IOCTL_SUBVOLUME_LIST's: the subvolumes whose parent is @parent, the
 /// file's, by their paths from its root, as IoctlSubvolDirent entries -
-/// those @accessible says the caller may reach. The cursor is a subvolume
-/// id; a subvolume whose path can't be found is skipped. ERANGE if the next
-/// entry wouldn't fit even an empty buffer: a path's length has no limit.
-pub fn subvolume_list<A>(fs: &Fs, parent: u32, mut accessible: A,
+/// those @visible says the caller may reach. The cursor is a subvolume id. ERANGE if the next entry wouldn't fit even an
+/// empty buffer: a path's length has no limit.
+pub fn subvolume_list<V>(fs: &Fs, parent: u32, mut visible: V,
                          user: UserArg<IoctlSubvolReaddir>) -> Result<(), BchError>
 where
-    A: FnMut(&TransAttempt<'_, '_>, SubvolInum, u32) -> Result<bool, BchError>,
+    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<bool, BchError>,
 {
     type Q = IoctlSubvolReaddir;
     let arg = user.read()?;
@@ -412,15 +374,8 @@ where
             let s = subvolume::get(t, child, true)?;
             let root = SubvolInum { subvol: child.into(), inum: s.inode.get() };
 
-            let found = accessible(t, root, parent)? && {
-                path.reset();
-                match namei::inum_to_path_in_subvol(t, root, parent, &mut path) {
-                    Err(e) if !e.is_restart() => false,
-                    r => { r?; true }
-                }
-            };
-
-            if found {
+            path.reset();
+            if visible(t, root, &mut path)? {
                 let otime = fs.time_to_timespec(s.otime.lo.get() as i64);
                 let hdr = |reclen| IoctlSubvolDirentHead {
                     reclen,
@@ -431,7 +386,7 @@ where
                     otime_nsec:      otime.tv_nsec as u32,
                     ..Default::default()
                 };
-                if !out.emit(t, relative(path.as_bytes()), hdr)? {
+                if !out.emit(t, path.as_bytes(), hdr)? {
                     return Ok(ControlFlow::Break(()));
                 }
             }
@@ -447,7 +402,13 @@ where
 
 /// BCH_IOCTL_SUBVOLUME_TO_PATH's: subvolume @subvolid's path from the
 /// filesystem's root, with its NUL; ERANGE if the buffer won't hold it.
-pub fn subvolume_to_path(fs: &Fs, user: UserArg<IoctlSubvolToPath>) -> Result<(), BchError> {
+/// EACCES unless @visible says the caller could walk to the subvolume's root,
+/// and so learn its path that way.
+pub fn subvolume_to_path<V>(fs: &Fs, mut visible: V, user: UserArg<IoctlSubvolToPath>)
+    -> Result<(), BchError>
+where
+    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<bool, BchError>,
+{
     let arg = user.read()?;
     if arg.buf_size == 0 {
         return fs.throw(Errcode::EINVAL_subvol_to_path_no_buf);
@@ -460,11 +421,14 @@ pub fn subvolume_to_path(fs: &Fs, user: UserArg<IoctlSubvolToPath>) -> Result<()
             path.reset();
             let s = subvolume::get(t, arg.subvolid, false)?;
             let root = SubvolInum { subvol: arg.subvolid.into(), inum: s.inode.get() };
-            namei::inum_to_path(t, root, &mut path)
+            if !visible(t, root, &mut path)? {
+                return fs.throw(Errcode::EACCES_subvol_to_path);
+            }
+            Ok(())
         })?;
     }
 
-    let p = relative(path.as_bytes());
+    let p = path.as_bytes();
     if p.len() + 1 > arg.buf_size as usize {
         return fs.throw(Errcode::ERANGE_subvol_to_path_buf);
     }

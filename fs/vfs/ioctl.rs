@@ -21,7 +21,7 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::btree::iter::{CommitFlags, TransAttempt};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
 use crate::os::kernel::FSLABEL_MAX;
 use crate::alloc::disk_groups_format;
@@ -34,10 +34,12 @@ use crate::bcachefs_ioctl::{IoctlPreadRaw, IoctlSubvolume, IoctlSubvolumeV2,
     BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS, BCHFS_IOC_READDIR_FLAGS, BCHFS_IOC_REINHERIT_ATTRS,
     BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS, BCHFS_IOC_UNPOISON, FS_IOC_GOINGDOWN};
 use crate::data::{extents::ReadFlags, read::ReadErrReport};
-use crate::posix::dirent_format::DIRENT_NAME_MAX;
+use crate::posix::dirent_format::{DType, DIRENT_NAME_MAX};
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFDIR};
-use crate::posix::namei::CreateFlags;
+use crate::posix::dirent::Dirent;
+use crate::posix::inode::find_by_inum_snapshot;
+use crate::posix::namei::{CreateFlags, PathUp};
 use crate::snapshots::subvolume::{self, SubvolInum};
 use crate::posix::{dirent, str_hash, namei};
 use crate::errcode::{Errcode, BchError, Found};
@@ -117,15 +119,18 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
             let (dir, caller) = (inode.inum(), file.caller());
             let is_dir = inode.vfs().is_dir();
             BCHFS_IOC_READDIR_FLAGS::arg(user, |a| readdir_flags(fs, dir, is_dir,
-                |t, n| path_accessible(t, caller, n, dir), a))
+                |t, n, out| readdir_visible(t, caller, n, dir, out), a))
         }
         <BCH_IOCTL_SUBVOLUME_LIST as Ioctl>::OPCODE => {
-            let caller = file.caller();
+            let (start, caller) = (subvol_root(fs, subvol)?, file.caller());
             BCH_IOCTL_SUBVOLUME_LIST::arg(user, |a| subvolume_list(fs, subvol,
-                |t, root, parent| subvol_accessible(t, caller, root, parent), a))
+                |t, root, out| subvol_visible(t, caller, root, start, out), a))
         }
-        <BCH_IOCTL_SUBVOLUME_TO_PATH as Ioctl>::OPCODE =>
-            BCH_IOCTL_SUBVOLUME_TO_PATH::arg(user, |a| subvolume_to_path(fs, a)),
+        <BCH_IOCTL_SUBVOLUME_TO_PATH as Ioctl>::OPCODE => {
+            let caller = file.caller();
+            BCH_IOCTL_SUBVOLUME_TO_PATH::arg(user, |a| subvolume_to_path(fs,
+                |t, root, out| to_path_visible(t, caller, root, out), a))
+        }
         <BCH_IOCTL_SNAPSHOT_TREE as Ioctl>::OPCODE =>
             BCH_IOCTL_SNAPSHOT_TREE::arg(user, |a| snapshot_tree_v1(fs, subvol, a)),
         <BCH_IOCTL_SNAPSHOT_TREE_v2 as Ioctl>::OPCODE =>
@@ -486,81 +491,101 @@ fn clear_damage(file: &File, inode: &InodeInfo) -> Result<(), BchError> {
     trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| damage::clear(t, inode.inum()))
 }
 
-/// Whether the caller may see @n, which a recursive READDIR_FLAGS found under
-/// directory @dir without walking down to it: by the permissions that walk
-/// would have checked - MAY_READ on @n's parent, which lists it, and MAY_EXEC
-/// on each directory above that, up to @dir, which open() checked - the
-/// whole VFS stack. Not if the walk up doesn't get to @dir: a rename raced
-/// it, or an inode's gone.
-fn path_accessible(t: &TransAttempt<'_, '_>, caller: Caller<'_>,
-                   n: SubvolInum, dir: SubvolInum) -> Result<bool, BchError> {
-    let get = |inum| InodeInfo::get_trans(t, inum).found();
-    let parent = |i: &InodeRef, inum| namei::parent_inum(inum, &i.inode());
-
-    let Some(inode) = get(n)? else { return Ok(false) };
-    let mut p = parent(&inode, n);
-    drop(inode);
-
-    let mut dirs: Vec<InodeRef> = Vec::new();
-    while !namei::subvol_inum_eq(p, dir) {
-        // inum_is_descendant() found no loop: the cap is for a rename since
-        if p.inum == 0 || dirs.len() >= 4096 {
-            return Ok(false);
-        }
-        let Some(i) = get(p)? else { return Ok(false) };
-        p = parent(&i, p);
-        dirs.push(i)?;
-    }
-
-    permitted(t, caller, &dirs, c::MAY_READ)
+/// The directories from @n's parent up to @start, and @n's path from @start,
+/// from one walk: the path given is the one whose permissions were checked.
+/// @d_type is None if @n is @start.
+struct WalkDown {
+    dirs:   Vec<InodeRef>,
+    path:   PathUp,
+    d_type: Option<DType>,
 }
 
-/// Whether the caller may reach subvolume root @root from the root of its
-/// parent, @parent: MAY_EXEC on each directory of @parent's on the way. Not
-/// if the walk up from @root doesn't get there.
-fn subvol_accessible(t: &TransAttempt<'_, '_>, caller: Caller<'_>,
-                     root: SubvolInum, parent: u32) -> Result<bool, BchError> {
-    let up = |i: &InodeRef| {
-        let bi = i.inode();
-        (bi.bi_subvol, bi.bi_parent_subvol, bi.bi_dir)
-    };
+impl WalkDown {
+    /// None if the walk doesn't reach @start: @n isn't under it, a rename
+    /// raced it, or an inode's gone.
+    fn find(t: &TransAttempt<'_, '_>, n: SubvolInum, start: SubvolInum) -> Result<Option<Self>, BchError> {
+        let mut path = PathUp::new();
+        let mut d_type = None;
+        let mut chain: Vec<SubvolInum> = Vec::new();
+        let mut snapshot = subvolume::get_snapshot(t, n.subvol)?;
+        let mut cur = n;
 
-    let (_, parent_sv, mut dir) = up(&InodeInfo::get_trans(t, root)?);
-    if parent_sv == 0 {
-        return t.fs().throw(Errcode::EIO_subvol_accessible_no_parent);
-    }
+        while !namei::subvol_inum_eq(cur, start) {
+            // the cap ends a loop: corruption, or a racing rename
+            if chain.len() >= 4096 {
+                return Ok(None);
+            }
+            let Some(bi) = find_by_inum_snapshot(t, cur.inum, snapshot, BtreeIterFlags::empty()).found()? else {
+                return Ok(None);
+            };
+            if bi.bi_dir == 0 {
+                return Ok(None);
+            }
 
-    /*
-     * No loop detection yet: a bi_dir loop, from corruption, walks until
-     * memory runs out. bi_depth will make it cheap at runtime - every
-     * directory is deeper than its parent, so a step up that isn't
-     * shallower is the loop - but nothing checks it here yet.
-     */
-    let mut dirs: Vec<InodeRef> = Vec::new();
-    while dir != 0 {
-        let i = InodeInfo::get_trans(t, SubvolInum { subvol: parent_sv, inum: dir })?;
-        let (subvol, _, next) = up(&i);
-        dirs.push(i)?;
-        if subvol == parent {
-            return permitted(t, caller, &dirs, c::MAY_EXEC);
+            let mut iter = BtreeIter::uninit(t.trans());
+            let Some(d) = namei::inode_get_dirent(t, &mut iter, &bi, &mut snapshot).found()? else {
+                return Ok(None);
+            };
+            let d = Dirent::new(d).expect("a dirent");
+            d_type.get_or_insert(d.d_type());
+            path.push(d.name())?;
+
+            cur = namei::parent_inum(cur, &bi);
+            chain.push(cur)?;
         }
-        dir = next;
+
+        // Only for a walk that got there: a candidate outside the listing
+        // doesn't fill the inode cache
+        let mut dirs = Vec::new();
+        for inum in chain {
+            let Some(dir) = InodeInfo::get_trans(t, inum).found()? else { return Ok(None) };
+            dirs.push(dir)?;
+        }
+        Ok(Some(WalkDown { dirs, path, d_type }))
     }
-    Ok(false)
+
+    /// The permissions a walk down would check: @listing on @n's parent,
+    /// MAY_EXEC on the directories above, less @opened, what open() checked
+    /// on the start. If they pass, @n's path goes to @out. Unlocked: reading
+    /// an ACL takes its own transaction.
+    fn visible(&self, t: &TransAttempt<'_, '_>, caller: Caller<'_>, listing: u32, opened: u32,
+               out: &mut Printbuf) -> Result<bool, BchError> {
+        t.unlock();
+        for (k, i) in self.dirs.iter().enumerate() {
+            let mut mask = if k == 0 { listing } else { c::MAY_EXEC };
+            if k + 1 == self.dirs.len() {
+                mask &= !opened;
+            }
+            if mask != 0 && caller.may(i.vfs(), mask).is_err() {
+                return Ok(false);
+            }
+        }
+        t.relock()?;
+
+        out.join("/", self.path.names(), |out, name| out.write_bytes(name));
+        Ok(true)
+    }
 }
 
-/// Whether the caller has @first on dirs[0] and MAY_EXEC on the rest, checked
-/// with the transaction unlocked: an ACL is read in a transaction of its own.
-fn permitted(t: &TransAttempt<'_, '_>, caller: Caller<'_>, dirs: &[InodeRef], first: u32)
-    -> Result<bool, BchError>
-{
-    t.unlock();
-    for (k, i) in dirs.iter().enumerate() {
-        let mask = if k == 0 { first } else { c::MAY_EXEC };
-        if caller.may(i.vfs(), mask).is_err() {
-            return Ok(false);
-        }
-    }
-    t.relock()?;
-    Ok(true)
+/// A recursive READDIR_FLAGS entry's d_type, if the caller may see it. open()
+/// checked MAY_READ on @dir.
+fn readdir_visible(t: &TransAttempt<'_, '_>, caller: Caller<'_>, n: SubvolInum, dir: SubvolInum,
+                   out: &mut Printbuf) -> Result<Option<DType>, BchError> {
+    let Some(w) = WalkDown::find(t, n, dir)? else { return Ok(None) };
+    let Some(d_type) = w.d_type else { return Ok(None) };
+    Ok(w.visible(t, caller, c::MAY_READ, c::MAY_READ, out)?.then_some(d_type))
+}
+
+/// No open checked the root.
+fn to_path_visible(t: &TransAttempt<'_, '_>, caller: Caller<'_>, n: SubvolInum,
+                   out: &mut Printbuf) -> Result<bool, BchError> {
+    let Some(w) = WalkDown::find(t, n, SubvolInum::ROOT)? else { return Ok(false) };
+    w.visible(t, caller, c::MAY_READ, 0, out)
+}
+
+/// @start is the root of @root's parent subvolume.
+fn subvol_visible(t: &TransAttempt<'_, '_>, caller: Caller<'_>, root: SubvolInum, start: SubvolInum,
+                  out: &mut Printbuf) -> Result<bool, BchError> {
+    let Some(w) = WalkDown::find(t, root, start)? else { return Ok(false) };
+    w.visible(t, caller, c::MAY_EXEC, 0, out)
 }
