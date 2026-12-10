@@ -64,8 +64,8 @@
  * what a future rewrite pass would need to move.
  */
 
-use crate::alloc::disk_groups_format::{DiskGroupEntry, DiskGroupFlags, LABEL_SIZE,
-    SbFieldDiskGroups};
+use crate::alloc::disk_groups_format::{DiskGroupEntry, DiskGroupFlags, DiskLabel, LABEL_SIZE,
+    SbFieldDiskGroups, TargetEncoded};
 use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::data_structures::array_vec::ArrayVec;
@@ -78,7 +78,8 @@ use crate::locking::Guard as _;
 use crate::opts::OptFn;
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members;
-use crate::sb::members_format::MEMBER_INVALID;
+use crate::sb::members_format::{self, MEMBER_INVALID};
+use crate::types::IntRepr;
 use crate::util::rcu::{read_lock, RcuArray, ReadGuard};
 use crate::util::vstructs::{Unvalidated, Validated};
 use crate::util::Printbuf;
@@ -121,13 +122,27 @@ impl Target {
             Target::Null
         }
     }
+}
 
-    pub fn encode(self) -> u16 {
-        (match self {
+impl From<TargetEncoded> for Target {
+    fn from(t: TargetEncoded) -> Self {
+        Target::decode(t.into_bits().into())
+    }
+}
+
+/// Err for one ten bits don't hold: a device past the members there can be,
+/// a group past 766.
+impl TryFrom<Target> for TargetEncoded {
+    type Error = ();
+
+    fn try_from(t: Target) -> Result<Self, ()> {
+        let v = match t {
             Target::Null     => 0,
-            Target::Dev(d)   => TARGET_DEV_START + d,
-            Target::Group(g) => TARGET_GROUP_START + g,
-        }) as u16
+            Target::Dev(d) if d < members_format::MEMBERS_MAX => TARGET_DEV_START + d,
+            Target::Dev(_)   => return Err(()),
+            Target::Group(g) => g.checked_add(TARGET_GROUP_START).ok_or(())?,
+        };
+        u16::try_from(v).ok().and_then(TargetEncoded::try_from_bits).ok_or(())
     }
 }
 
@@ -296,13 +311,13 @@ impl Fs {
     /// Whether to skip a promote to @target: randomly, in proportion to its
     /// devices' congestion. Never without latency accounting.
     #[allow(unused_variables)]
-    pub fn target_congested(&self, target: u16) -> bool {
+    pub fn target_congested(&self, target: Target) -> bool {
         #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
         {
             let now = crate::os::kernel::local_clock();
             let rcu = read_lock();
             let rw: DevsMask = self.allocator.rw_devs[DataType::user].iter_ones().collect();
-            let devs = self.target_to_mask(Target::decode(target.into()), &rcu).unwrap_or(&rw);
+            let devs = self.target_to_mask(target, &rcu).unwrap_or(&rw);
 
             let (nr, total) = self.devs_rcu_in(devs.iter_ones(), &rcu)
                 .fold((0u64, 0u64), |(nr, total), ca| (nr + 1, total + u64::from(ca.congested_read(now))));
@@ -447,28 +462,28 @@ fn groups_to_cpu(dst: &mut [DiskGroup], src: &[DiskGroupEntry], sb: &Sb) {
         let Some(m) = m.filter(|m| m.alive()) else { continue };
 
         // validate allows parent cycles: bound the walk up
-        let mut g = m.group() as usize;
+        let mut g = m.group().get();
         for _ in 0..dst.len() {
-            let Some(d) = g.checked_sub(1).and_then(|g| dst.get_mut(g)) else { break };
+            let Some(d) = g.and_then(|g| dst.get_mut(g as usize)) else { break };
             d.devs.set(i as usize, true);
-            g = d.parent as usize;
+            g = u32::from(d.parent).checked_sub(1);
         }
     }
 }
 
 pub(crate) fn dev_group_set(fs: &Fs, sb: &mut SbLockGuard<'_>, dev: u32, name: &[u8]) -> Result<(), BchError> {
-    let v = dev_label_resolve(&mut fs.sb_resize(sb), name)?;
-    // more groups than a member's 8 bit group field can name
-    sb.fs_member_mut(dev).set_group(v.try_into().map_err(|_| BchError::from(Errcode::ENOSPC_disk_label_add))?);
+    let label = dev_label_resolve(&mut fs.sb_resize(sb), name)?;
+    sb.fs_member_mut(dev).set_group(label);
     SbFieldDiskGroups::<Validated>::to_cpu(fs, sb)
 }
 
-/// As a member's group field: index + 1, 0 for none.
-fn dev_label_resolve(sb: &mut (impl SbResize + ?Sized), name: &[u8]) -> Result<u32, BchError> {
+/// @name's label: none for "" or "none", else its disk group, created if it's
+/// new - ENOSPC for more groups than a member's label can name.
+fn dev_label_resolve(sb: &mut (impl SbResize + ?Sized), name: &[u8]) -> Result<DiskLabel, BchError> {
     if name.is_empty() || name == b"none" {
-        return Ok(0);
+        return Ok(DiskLabel::NONE);
     }
-    Ok(sb.disk_path_find_or_create(name)? + 1)
+    DiskLabel::new(Some(sb.disk_path_find_or_create(name)?)).map_err(|()| Errcode::ENOSPC_disk_label_add.into())
 }
 
 pub fn disk_path_to_text_sb<S: SbState>(out: &mut Printbuf, sb: &Sb<S>, v: u32) {
@@ -544,9 +559,15 @@ fn opt_parse_args<'a>(fs: Option<&'a Fs>, val: Option<&'a [u8]>) -> Result<(&'a 
 
 /// metadata_target= and the rest: a device, a disk label, or none.
 pub const TARGET_OPT: OptFn = OptFn {
-    parse: |fs, val, err| {
+    parse: |fs, val, mut err| {
         let (fs, val) = opt_parse_args(fs, val)?;
-        Ok(opt_target_parse(fs, val, err)?.encode().into())
+        let t = opt_target_parse(fs, val, err.as_deref_mut())?;
+        TargetEncoded::try_from(t).map(|t| t.into_bits().into()).map_err(|()| {
+            if let Some(err) = err {
+                write!(err, "{t:?}: past what a target holds ({} bits)", TargetEncoded::BITS);
+            }
+            Errcode::ERANGE_option_too_big.into()
+        })
     },
     to_text: |out, fs, sb, v| {
         let t = Target::decode(v as u32);
@@ -563,10 +584,10 @@ pub const TARGET_OPT: OptFn = OptFn {
 pub const LABEL_OPT: OptFn = OptFn {
     parse: |fs, val, _| {
         let (fs, val) = opt_parse_args(fs, val)?;
-        Ok(dev_label_resolve(&mut fs.sb_resize(&mut fs.sb_lock()), val)?.into())
+        Ok(dev_label_resolve(&mut fs.sb_resize(&mut fs.sb_lock()), val)?.into_bits().into())
     },
     to_text: |out, fs, sb, v| {
-        let Some(v) = (v as u32).checked_sub(1) else {
+        let Some(v) = u8::try_from(v).ok().and_then(DiskLabel::try_from_bits).and_then(DiskLabel::get) else {
             write!(out, "none");
             return;
         };
@@ -593,7 +614,7 @@ fn disk_groups_validate<S: SbState>(sb: &Sb<S>, groups: &[DiskGroupEntry], err: 
 
     for i in 0..u32::from(sb.nr_devices) {
         let Some(m) = members::sb_member(sb, i) else { continue };
-        let Some(g) = (m.group() as usize).checked_sub(1) else { continue };
+        let Some(g) = m.group().get().map(|g| g as usize) else { continue };
 
         match groups.get(g) {
             None => {
@@ -686,7 +707,7 @@ mod tests {
         for (i, &(alive, group)) in members.iter().enumerate() {
             let m = sb.member_mut(i as u32).unwrap();
             m.uuid.b = [alive as u8; 16];
-            m.set_group(group);
+            m.set_group(DiskLabel::from_bits(group));
         }
     }
 

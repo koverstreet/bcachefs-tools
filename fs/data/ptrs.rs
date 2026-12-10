@@ -623,11 +623,14 @@ fn cached_ptr_drop_reason(fs: &Fs, opts: &InodeOpts, d: &DecodedPtr<'_>, have_ca
 
     // cached copies are kept only on the devices set aside for them,
     // promote_target or foreground_target: with neither set, there are none
-    let target = if opts.promote_target != 0 { opts.promote_target } else { opts.foreground_target };
-    if target == 0 {
+    let target = match Target::from(opts.promote_target) {
+        Target::Null => Target::from(opts.foreground_target),
+        t => t,
+    };
+    if target == Target::Null {
         return Some("no cache target");
     }
-    if !fs.dev_in_target(dev, Target::decode(target.into()), rcu) {
+    if !fs.dev_in_target(dev, target, rcu) {
         return Some("incorrect target");
     }
     None

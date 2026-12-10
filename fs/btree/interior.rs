@@ -9,7 +9,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, SeqCst}};
-use crate::alloc::{capacity::DiskReserved, foreground::{OpenBucket, OpenBuckets}};
+use crate::alloc::{capacity::DiskReserved, disk_groups_format::TargetEncoded, foreground::{OpenBucket, OpenBuckets}};
 use crate::btree::bkey::{BkeyI, BkeyV};
 use crate::btree::cache::OwnedNode;
 use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitFlags, CommitOpts, TransAttempt};
@@ -504,7 +504,7 @@ impl WillMakeReachable {
 pub(crate) struct StartOpts {
     /// The node at the first level splits, not just gets rewritten
     pub split:        bool,
-    pub target:       u32,
+    pub target:       TargetEncoded,
     pub commit:       CommitOpts,
     pub write:        WriteFlags,
     /// split_leaf()'s: the key that didn't fit, so btree_split() doesn't

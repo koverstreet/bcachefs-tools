@@ -66,14 +66,14 @@ impl DataUpdateOpts {
 }
 
 impl Fs {
-    /// Durability available to a write to @target, 0 meaning every device. A
-    /// cached write counts 1 per device.
+    /// Durability available to a write to @target, Null meaning every device.
+    /// A cached write counts 1 per device.
     fn durability_available(&self, data_opts: &DataUpdateOpts, data_type: DataType,
-                            target: u32, devs_have: &DevsList,
+                            target: Target, devs_have: &DevsList,
                             mut trace: Option<&mut Printbuf>) -> Available {
         if let Some(out) = trace.as_deref_mut() {
             write!(out, "available to write on target=");
-            self.target_to_text(out, Target::decode(target));
+            self.target_to_text(out, target);
             out.newline();
         }
         let mut trace = trace.map(|out| out.indent(2));
@@ -84,12 +84,12 @@ impl Fs {
         // Dev::space_coming() reads accounting for dev_leaving
         let mark = self.mark_lock().read();
         let rcu = read_lock();
-        let mut devs = self.target_rw_devs(data_type, Target::decode(target));
+        let mut devs = self.target_rw_devs(data_type, target);
         // a cached write - a promote's - goes on cache devices and durable ones
         // alike, as the allocator allocates it: durability=0 devices are only
         // in rw_devs[cached]
         if cached {
-            devs |= self.target_rw_devs(DataType::cached, Target::decode(target));
+            devs |= self.target_rw_devs(DataType::cached, target);
         }
         let mut ret = Available::default();
 
@@ -117,8 +117,8 @@ impl Fs {
     }
 
     /// Ignores stripe pointers: btree pointers have none.
-    fn btree_ptr_durability_on_target(&self, k: BkeySC<'_, BtreePtrs>, target: u32) -> u32 {
-        let devs = self.target_rw_devs(DataType::btree, Target::decode(target));
+    fn btree_ptr_durability_on_target(&self, k: BkeySC<'_, BtreePtrs>, target: Target) -> u32 {
+        let devs = self.target_rw_devs(DataType::btree, target);
         let rcu = read_lock();
 
         k.ptrs(self)
@@ -156,13 +156,13 @@ impl Fs {
 
         let none = DevsList::default();
         let btree = DataType::btree;
-        let target = data_opts.target.into();
+        let target = Target::from(data_opts.target);
 
         let durability        = u32::from(k.btree_ptr_durability(self).total);
         let target_durability = self.btree_ptr_durability_on_target(k, target);
         let on_target         = self.durability_available(data_opts, btree, target, &none, trace.as_deref_mut());
-        let on_fs             = if target != 0 {
-            self.durability_available(data_opts, btree, 0, &none, trace.as_deref_mut())
+        let on_fs             = if target != Target::Null {
+            self.durability_available(data_opts, btree, Target::Null, &none, trace.as_deref_mut())
         } else {
             on_target
         };
@@ -192,7 +192,7 @@ impl Fs {
         let target = if data_opts.write_flags.contains(w::only_specified_devs) {
             data_opts.target.into()
         } else {
-            0
+            Target::Null
         };
 
         if let Some(out) = trace.as_deref_mut() {
@@ -255,7 +255,7 @@ impl TransAttempt<'_, '_> {
         if data_opts.write_flags.contains(w::must_ec) {
             // The ec_alloc_failed subtypes park the extent; a restart must
             // stay one, or an extent that only needed a retry is parked
-            let mut req = self.alloc_request(data_opts.target.into(), false, None, 0, replicas,
+            let mut req = self.alloc_request(data_opts.target, false, None, 0, replicas,
                                              Watermark::normal, w::empty(), AllocWait::Never)?;
             // alloc_request() leaves it to the caller. The write path caps it
             // from the options; this probe runs uncapped

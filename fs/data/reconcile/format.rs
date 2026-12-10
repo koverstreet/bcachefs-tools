@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents_format::ExtentEntryType;
 use crate::format::CsumOpt;
@@ -68,12 +69,12 @@ pub struct ExtentRebalanceV1 {
     data_replicas_from_inode:          u1,
     background_target_from_inode:      u1,
 
-    promote_target:                    u16,
+    #[bits(16)] promote_target:        TargetEncoded,
     erasure_code:                      u1,
     #[bits(4)] data_checksum:          CsumOpt,
     data_replicas:                     u4,
     #[bits(8)] background_compression: CompressionOptValue,
-    background_target:                 u16,
+    #[bits(16)] background_target:     TargetEncoded,
 }
 
 #[bitfield(u64)]
@@ -99,8 +100,8 @@ pub struct ExtentReconcile {
     #[bits(4)] data_checksum:          CsumOpt,
     erasure_code:                      u1,
     #[bits(8)] background_compression: CompressionOptValue,
-    background_target:                 u10,
-    promote_target:                    u10,
+    #[bits(10)] background_target:     TargetEncoded,
+    #[bits(10)] promote_target:        TargetEncoded,
 }
 
 #[bitfield(u64)]

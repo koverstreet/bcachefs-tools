@@ -2,7 +2,7 @@
 use core::ffi::CStr;
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::alloc::disk_groups;
+use crate::alloc::{disk_groups, disk_groups_format::DiskLabel};
 use crate::btree::bkey::{BkeySC, BkeyV, POS_MIN, ValidateFlags};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter};
 use crate::os::kernel::BDEVNAME_SIZE;
@@ -498,9 +498,9 @@ pub(crate) fn data_types_to_text(out: &mut Printbuf, types: DataTypes) {
 
 fn label_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>) {
     write!(out, "Label:\t");
-    match m.group() {
-        0 => write!(out, "(none)"),
-        g => disk_groups::disk_path_to_text_sb(out, sb, g as u32 - 1),
+    match m.group().get() {
+        None    => write!(out, "(none)"),
+        Some(g) => disk_groups::disk_path_to_text_sb(out, sb, g),
     }
     out.newline();
 }
@@ -585,7 +585,7 @@ fn member_to_text_short<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, 
         out.tabstop_push(16 + out.indent_level());
     }
 
-    if m.group() != 0 {
+    if m.group() != DiskLabel::NONE {
         label_to_text(out, m, sb);
     }
     failure_domain_to_text(out, m);

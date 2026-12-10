@@ -37,7 +37,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
-use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved};
+use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved, disk_groups_format::TargetEncoded};
 use crate::btree::bkey::*;
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 use crate::btree::bkey_buf::copy_key;
@@ -917,7 +917,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         &self,
         iter:        &mut BtreeIter<'a>,
         node:        BtreeNodeRef,
-        target:      u32,
+        target:      TargetEncoded,
         flags:       impl Into<CommitOpts>,
         write_flags: WriteFlags,
     ) -> Result<(), BchError> {
@@ -931,7 +931,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         btree:       Btree,
         level:       u32,
         pos:         Bpos,
-        target:      u32,
+        target:      TargetEncoded,
         flags:       impl Into<CommitOpts>,
         write_flags: WriteFlags,
     ) -> Result<(), BchError> {
@@ -950,7 +950,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             .filter(|l| btree_ptr_hash_val(l.key()) == btree_ptr_hash_val(k))
             .map(|l| BtreeNodeRef::from(l.node()));
         match b {
-            Some(b) => self.btree_node_rewrite(node_iter.iter(), b, 0, flags, WriteFlags::empty()),
+            Some(b) => self.btree_node_rewrite(node_iter.iter(), b, TargetEncoded::NONE, flags, WriteFlags::empty()),
             None    => self.fs().throw(Errcode::ENOENT_btree_node_rewrite_key),
         }
     }

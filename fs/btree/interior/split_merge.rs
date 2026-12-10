@@ -21,6 +21,7 @@ use crate::btree::node::{BtreeNode, BtreeWriteType, NodeContents};
 use crate::btree::path::{LockedNode, PathIdx, Paths, Write};
 use crate::btree::shard::key_is_shard_boundary;
 use crate::btree::validate::{bkey_in_btree_node, validate_from};
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::{extents_format::BtreePtrV2, write::WriteFlags};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
@@ -1566,9 +1567,9 @@ pub(crate) fn increase_depth(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pa
 }
 
 /// @node, which @iter's path holds at its level, replaced by a compacted copy -
-/// written to @target, if not 0.
+/// written to @target, if it's one.
 pub(crate) fn node_rewrite<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>,
-                               node: BtreeNodeRef, target: u32, commit: CommitOpts,
+                               node: BtreeNodeRef, target: TargetEncoded, commit: CommitOpts,
                                write: WriteFlags) -> Result<(), BchError> {
     let level = paths[iter.path].level().expect("a rewrite, its path at the node");
     assert!(!paths[iter.path].locked_btree_node(level).expect("a rewrite's node, held by its path").is_fake(),

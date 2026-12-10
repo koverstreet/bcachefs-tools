@@ -219,6 +219,7 @@ use crate::alloc::check::{dev_freespace_init, fs_freespace_init};
 use crate::alloc::check_backpointers::{BucketBitmap, BucketBitmapWords};
 use crate::alloc::discard::{do_discards_fast, do_invalidates_work};
 use crate::alloc::disk_groups::{dev_group_set, disk_path_to_text_sb};
+use crate::alloc::disk_groups_format::DiskLabel;
 use crate::alloc::replicas::{can_write_with_devs, WriteCheck};
 use crate::bcachefs_ioctl::ForceIf;
 use crate::btree::interior::BTREE_NODE_RESERVE;
@@ -1463,8 +1464,8 @@ impl Fs {
         let mut dev_mi = sb_member(sb.sb(), sb.sb().dev_idx.into()).unwrap_or_else(::pin_init::zeroed);
 
         let mut label = Printbuf::new();
-        if dev_mi.group() != 0 {
-            disk_path_to_text_sb(&mut label, sb.sb(), dev_mi.group() as u32 - 1);
+        if let Some(g) = dev_mi.group().get() {
+            disk_path_to_text_sb(&mut label, sb.sb(), g);
             if label.allocation_failure() {
                 return self.throw(Errcode::ENOMEM_dev_add_label);
             }
@@ -1517,7 +1518,7 @@ impl Fs {
 
                 self.devs_online.set_aliased(dev_idx as usize, true);
 
-                if dev_mi.group() != 0 {
+                if dev_mi.group() != DiskLabel::NONE {
                     dev_group_set(self, &mut w, dev_idx, label.as_bytes())
                         .inspect_err(|e| prt!(err, "error creating new label: {}\n", e))?;
                 }

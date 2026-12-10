@@ -99,7 +99,8 @@ impl Op {
         };
 
         if matches!(self.op, AsyncBtreeOp::ScrubRewrite | AsyncBtreeOp::Rewrite) {
-            t.btree_node_rewrite(iter.iter(), b, 0, CommitOpts::new(), WriteFlags::empty())
+            t.btree_node_rewrite(iter.iter(), b, crate::alloc::disk_groups_format::TargetEncoded::NONE,
+                                 CommitOpts::new(), WriteFlags::empty())
         } else {
             let mut paths = t.trans().paths();
             let path = iter.iter().path;

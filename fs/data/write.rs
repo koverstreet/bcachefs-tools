@@ -813,7 +813,7 @@ nest! {
         },
 
         pub devs_have: DevsList,
-        pub target: u16,
+        pub target: crate::alloc::disk_groups_format::TargetEncoded,
         pub nonce: u16,
 
         /*
@@ -1285,7 +1285,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
             (false, true)  => AllocWait::Sync(None),
             (false, false) => AllocWait::Async(None),
         };
-        let mut req = t.alloc_request(op.target.into(),
+        let mut req = t.alloc_request(op.target,
                                       op.opts.erasure_code != 0 && !op.has(w::cached),
                                       Some(&op.devs_have),
                                       op.bits.nr_replicas().into(),

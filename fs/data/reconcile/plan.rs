@@ -51,7 +51,7 @@
 //! combined under its brand, the drop simulation's copies adopted as it
 //! (ptrs/mask.rs), and erased into DataUpdateOpts.
 
-use crate::alloc::capacity::DiskReservation;
+use crate::alloc::{capacity::DiskReservation, disk_groups_format::TargetEncoded};
 use crate::btree::bkey::{BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
@@ -81,7 +81,7 @@ use core::mem::size_of;
 #[derive(Clone, Copy)]
 pub enum ParkReason<'a> {
     /// No stripe of @redundancy can form in @target now.
-    NoStripe { target: u32, redundancy: u32 },
+    NoStripe { target: TargetEncoded, redundancy: u32 },
     /// data_replicas can't be matched: the devices' durabilities don't sum
     /// to it, or a drop would cost online durability.
     Replicas(u32),
@@ -162,7 +162,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
         }
 
         let rcu = read_lock();
-        let target = crate::alloc::disk_groups::Target::decode(r.background_target().into());
+        let target = crate::alloc::disk_groups::Target::from(r.background_target());
         kill |= kb.where_(fs, |p| {
             (need(o::data_checksum) && p.p.crc.csum_type != csum_type) ||
             (need(o::background_compression) && p.p.crc.compression_type != compression_type) ||
@@ -174,7 +174,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
 
     let mut ec_stripe_coming = false;
     if need(o::erasure_code) && r.erasure_code() != 0 {
-        let target = r.background_target().into();
+        let target = r.background_target();
         let redundancy = u32::from(r.data_replicas()).wrapping_sub(1);
 
         // If no stripe can form - too few RW devices in the target with

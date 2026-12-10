@@ -799,7 +799,8 @@ fn cmd_copy(fs: &Fs, btree: Btree, pos: Bpos, new_pos: Bpos, level: u32, assigns
 fn cmd_rewrite(fs: &Fs, btree: Btree, pos: Bpos, level: u32) -> Result<String> {
     let trans = bcachefs_kernel::btree_trans!(fs);
     trans.lockrestart_do(|t| {
-        t.btree_node_rewrite_pos(btree, level, pos, 0, CommitFlags::NO_ENOSPC, WriteFlags::empty())
+        t.btree_node_rewrite_pos(btree, level, pos, bcachefs_kernel::alloc::disk_groups_format::TargetEncoded::NONE,
+                                 CommitFlags::NO_ENOSPC, WriteFlags::empty())
     })
     .map_err(|e| anyhow!("rewriting the node the level {level} pointer of {btree} at {pos} points to: {e}"))?;
     Ok(String::new())

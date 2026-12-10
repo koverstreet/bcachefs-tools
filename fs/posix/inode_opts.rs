@@ -19,6 +19,7 @@ use crate::util::{vstructs::Unvalidated, ffi::c_str, Printbuf, ToText};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
                          TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
@@ -179,7 +180,7 @@ impl InodeOpts {
          * A derived value comes from wherever its source did: shared data's
          * options keep only what's marked as the inode's, and would lose it.
          */
-        if self.background_target == 0 {
+        if self.background_target == TargetEncoded::NONE {
             self.background_target = self.foreground_target;
             self.set_background_target_from_inode(self.foreground_target_from_inode());
         }
@@ -215,7 +216,10 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
     ret.change_cookie = fs.opt_change_cookie.get();
 
     if metadata {
-        ret.background_target = if o.metadata_target.get() != 0 { o.metadata_target.get() } else { o.foreground_target.get() };
+        ret.background_target = match o.metadata_target.get() {
+            TargetEncoded::NONE => o.foreground_target.get(),
+            t => t,
+        };
         ret.data_replicas = o.metadata_replicas.get();
         ret.data_checksum = o.metadata_checksum.get();
         ret.compression = CompressionOptValue::NONE;
@@ -255,6 +259,8 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
 
     macro_rules! get {
         ($(($name:tt $(, $($rest:tt)*)?)),* $(,)?) => { crate::paste! { $(
+            // biased, 0 for unset; one its type doesn't hold - a target past
+            // ten bits - is the filesystem's, as below
             if let Some(v) = inode.[<bi_ $name>].checked_sub(1).and_then(|v| v.try_into().ok()).and_then(IntRepr::try_from_bits) {
                 ret.$name = v;
                 ret.[<set_ $name _from_inode>](true);

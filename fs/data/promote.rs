@@ -15,7 +15,7 @@
 //! The in-flight limit is one count for the filesystem, PROMOTES_PER_CPU per
 //! online CPU.
 
-use crate::alloc::{disk_groups::Target, write_point::WritePointSpecifier};
+use crate::alloc::{disk_groups_format::TargetEncoded, write_point::WritePointSpecifier};
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
 use sum_refinements::Form;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
@@ -111,9 +111,9 @@ pub(crate) async fn run<'h>(mut u: Body<'h>, read: ReadDone, start_time: u64) {
 // ── Making one ───────────────────────────────────────────────────────────
 
 fn should_promote(fs: &Fs, k: BkeySC<'_>, opts: &InodeOpts) -> Result<(), BchError> {
-    assert!(opts.promote_target != 0, "should_promote() with no promote target");
+    assert!(opts.promote_target != TargetEncoded::NONE, "should_promote() with no promote target");
 
-    if k.arm::<Ptrs>().is_some_and(|k| k.has_target(fs, Target::decode(opts.promote_target.into()))) {
+    if k.arm::<Ptrs>().is_some_and(|k| k.has_target(fs, opts.promote_target.into())) {
         fs.event_inc(events::data_read_nopromote_already_promoted);
         return fs.throw(Errcode::nopromote_already_promoted);
     }
@@ -123,7 +123,7 @@ fn should_promote(fs: &Fs, k: BkeySC<'_>, opts: &InodeOpts) -> Result<(), BchErr
         return fs.throw(Errcode::nopromote_unwritten);
     }
 
-    if fs.target_congested(opts.promote_target) {
+    if fs.target_congested(opts.promote_target.into()) {
         fs.event_inc(events::data_read_nopromote_congested);
         return fs.throw(Errcode::nopromote_congested);
     }

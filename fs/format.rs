@@ -68,7 +68,7 @@
 //! be generous with field sizes in the common part of the key format (64 bit
 //! inode number, 64 bit offset, 96 bit version field, etc.) for negligible cost.
 
-use crate::alloc::{disk_groups_format::LABEL_SIZE, replicas_format::ReplicasEntryV1};
+use crate::alloc::{disk_groups_format::{TargetEncoded, LABEL_SIZE}, replicas_format::ReplicasEntryV1};
 use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::init::passes_format::RecoveryPassStables;
 use crate::types::{Le8, Le16, Le32, Le64};
@@ -1343,9 +1343,16 @@ pub struct SbFlags1 {
     meta_replicas_req:                  u4,
     data_replicas_req:                  u4,
 
-    promote_target:                     u12,
-    foreground_target:                  u12,
-    background_target:                  u12,
+    /*
+     * a target is ten bits - all reconcile has ever stored of one; the two
+     * above each were a target's, and old superblocks may have them set
+     */
+    #[bits(10)] promote_target:         TargetEncoded,
+    __promote_target_hi_never_reuse:    u2,
+    #[bits(10)] foreground_target:      TargetEncoded,
+    __foreground_target_hi_never_reuse: u2,
+    #[bits(10)] background_target:      TargetEncoded,
+    __background_target_hi_never_reuse: u2,
 }
 
 #[bitfield(Le64)]
@@ -1357,7 +1364,8 @@ pub struct SbFlags2 {
 #[bitfield(Le64)]
 pub struct SbFlags3 {
     erasure_code:                       u16,
-    metadata_target:                    u12,
+    #[bits(10)] metadata_target:        TargetEncoded,
+    __metadata_target_hi_never_reuse:   u2,     /* as SbFlags1's */
     shard_inums:                        bool,
     __:                                 u1,
     journal_flush_delay:                u32,

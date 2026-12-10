@@ -11,7 +11,7 @@
 //! device going offline and back doesn't have reconcile rewrite every stripe.
 
 use crate::fs::{Dev, FsFlag, Fs};
-use crate::alloc::disk_groups::Target;
+use crate::alloc::{disk_groups::Target, disk_groups_format::TargetEncoded};
 use crate::alloc::foreground::{AllocWait, Blocked, OpenBucket, AllocRequest, Watermark};
 use crate::btree::{bkey::BkeyV, iter::TransAttempt};
 use crate::alloc::dev_select::DevStripeState;
@@ -172,7 +172,7 @@ impl Fs {
     }
 
     /// For reconcile, so it doesn't queue EC work that can't progress.
-    pub fn can_form_ec_stripe(&self, target: u32, redundancy: u32, mut trace: Option<&mut Printbuf>) -> bool {
+    pub fn can_form_ec_stripe(&self, target: TargetEncoded, redundancy: u32, mut trace: Option<&mut Printbuf>) -> bool {
         if redundancy == 0 {
             if let Some(t) = trace.as_deref_mut() {
                 write!(t, "redundancy 0");
@@ -180,7 +180,7 @@ impl Fs {
             return false;
         }
 
-        let disk_label = match Target::decode(target) {
+        let disk_label = match Target::from(target) {
             // not folded to label 0, which would say yes to a target the
             // allocator won't serve
             Target::Group(g) if g > u8::MAX.into() => {
@@ -505,7 +505,7 @@ pub(crate) fn head_get<'f>(t: &TransAttempt<'_, 'f>, req: &mut AllocRequest, alg
     if redundancy > 2 && fs.request_incompat_feature(MetadataVersion::inline_data_csum).is_err() {
         return fs.throw(Errcode::ec_alloc_failed_redundancy_incompat);
     }
-    let disk_label = match Target::decode(req.target) {
+    let disk_label = match Target::from(req.target) {
         Target::Group(g) if g > u8::MAX.into() => return fs.throw(Errcode::ec_alloc_failed_disk_label_too_big),
         Target::Group(g) => g + 1, /* 0 == no label */
         _ => 0,

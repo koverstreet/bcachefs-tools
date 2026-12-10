@@ -5,7 +5,7 @@
 //! btree node pointer's reconcile_bp entry, its backpointer's position in the
 //! reconcile_scan btree.
 
-use crate::alloc::{accounting::ReconcileType, accounting, disk_groups::Target};
+use crate::alloc::{accounting::ReconcileType, accounting, disk_groups_format::TargetEncoded};
 use crate::{bkey_fsck_err_on, fsck_err, prt};
 use crate::btree::bkey::{pos, BkeySC, BkeyV, BkeyVal};
 use crate::btree::trigger::TriggerOp;
@@ -389,8 +389,8 @@ macro_rules! reconcile_opts_to_text {
     ($out:expr, $fs:expr, $r:expr) => {{
         let (out, fs, r): (&mut Printbuf, Option<&Fs>, _) = ($out, $fs, $r);
         let from_inode = |out: &mut Printbuf, v: u8| if v != 0 { write!(out, " (inode)") };
-        let target = |out: &mut Printbuf, t: u16| match fs {
-            Some(fs) => fs.target_to_text(out, Target::decode(t.into())),
+        let target = |out: &mut Printbuf, t: TargetEncoded| match fs {
+            Some(fs) => fs.target_to_text(out, t.into()),
             None => write!(out, "{t}"),
         };
 
@@ -406,12 +406,12 @@ macro_rules! reconcile_opts_to_text {
             r.background_compression().to_text(out);
             from_inode(out, r.background_compression_from_inode());
         }
-        if r.background_target() != 0 || r.background_target_from_inode() != 0 {
+        if r.background_target() != TargetEncoded::NONE || r.background_target_from_inode() != 0 {
             write!(out, " background_target=");
             target(out, r.background_target());
             from_inode(out, r.background_target_from_inode());
         }
-        if r.promote_target() != 0 || r.promote_target_from_inode() != 0 {
+        if r.promote_target() != TargetEncoded::NONE || r.promote_target_from_inode() != 0 {
             write!(out, " promote_target=");
             target(out, r.promote_target());
             from_inode(out, r.promote_target_from_inode());

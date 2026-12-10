@@ -509,7 +509,7 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_, '_>, r: &Repair) -> Result<Ou
 
     let data_opts = DataUpdateOpts {
         type_:         DataUpdateType::self_heal,
-        target:        io_opts.background_target.into(),
+        target:        io_opts.background_target,
         ptrs_io_error: bad_devs,
         ptrs_kill:     bad_devs,
         ..::pin_init::zeroed()

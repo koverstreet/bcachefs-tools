@@ -61,7 +61,7 @@ use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicUsize};
 use crate::alloc::buckets::{DevUsage, DevUsageFull};
 use crate::alloc::dev_select::RequiredDevs;
 use crate::alloc::discard::fast_discard_bucket_add;
-use crate::alloc::disk_groups::Target;
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::alloc::write_point::{WRITE_POINT_MAX, WritePoint, WritePointsHash};
 use crate::btree::iter::TransAttempt;
 use crate::btree::trans::TransBox;
@@ -428,7 +428,7 @@ nest! {
         pub nr_replicas: u8,
         pub ec_replicas: u8,
         pub ec_max_data_blocks: u8, /* 0 = no cap */
-        pub target: u32,
+        pub target: TargetEncoded,
         #>[bitfield(u8)]
         pub bits: pub struct AllocRequestBits {
             ec:                        bool,
@@ -990,7 +990,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// @erasure_code and @ec_replicas is 2 or more - in the attempt's memory,
     /// its trace emptied when it's dropped.
     #[allow(clippy::too_many_arguments)]
-    pub fn alloc_request(&self, target: u32, erasure_code: bool, devs_have: Option<&'a DevsList>,
+    pub fn alloc_request(&self, target: TargetEncoded, erasure_code: bool, devs_have: Option<&'a DevsList>,
                          nr_replicas: u32, ec_replicas: u32, watermark: Watermark,
                          flags: WriteFlags, wait: AllocWait)
         -> Result<TransBox<'a, 't, AllocRequest<'a, 't>>, BchError>
@@ -1018,7 +1018,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 impl<'r, 'f> AllocRequest<'r, 'f> {
     /// alloc_request_get()'s: zeroed, but for what it's given.
     #[allow(clippy::too_many_arguments)]
-    fn new(fs: &Fs, target: u32, erasure_code: bool, devs_have: Option<&'r DevsList>, nr_replicas: u32,
+    fn new(fs: &Fs, target: TargetEncoded, erasure_code: bool, devs_have: Option<&'r DevsList>, nr_replicas: u32,
            ec_replicas: u32, watermark: Watermark, flags: WriteFlags,
            wait: AllocWait)
         -> impl ::pin_init::Init<Self, Infallible>
@@ -1161,8 +1161,8 @@ impl Fs {
     /// Whether @req could allocate from @ca: a device in its target, if it may
     /// only use those, read-write, online, and taking its data type.
     fn dev_may_alloc(&self, ca: &Dev, req: &AllocRequest) -> bool {
-        if req.flags.contains(WriteFlags::only_specified_devs) && req.target != 0 &&
-           !self.dev_in_target(ca.dev_idx.into(), Target::decode(req.target), &read_lock()) {
+        if req.flags.contains(WriteFlags::only_specified_devs) && req.target != TargetEncoded::NONE &&
+           !self.dev_in_target(ca.dev_idx.into(), req.target.into(), &read_lock()) {
             return false;
         }
         ca.is_rw() && ca.is_online() && ca.mi.get().data_allowed.contains(req.data_type.into())
@@ -1173,7 +1173,7 @@ impl Fs {
         let b = req.bits;
         write!(out, "nr_replicas:\t{}\n", req.nr_replicas);
         write!(out, "target:\t");
-        self.target_to_text(out, Target::decode(req.target));
+        self.target_to_text(out, req.target.into());
         write!(out, "\nwatermark:\t{}\n", req.watermark.name());
         write!(out, "data_type:\t{}\n", data_type_str(req.data_type));
         write!(out, "flags:\t");

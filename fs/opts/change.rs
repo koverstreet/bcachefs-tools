@@ -7,7 +7,7 @@
 //! starts. The pre-set hooks run at mount too, for every option, with no
 //! change to register: opts_hooks_pre_set().
 
-use crate::alloc::disk_groups_format::SbFieldDiskGroups;
+use crate::alloc::disk_groups_format::{SbFieldDiskGroups, TargetEncoded};
 use crate::bcachefs_ioctl::ForceIf;
 use crate::data::{compress, reconcile::check::rotational_changed};
 use crate::errcode::{BchError, Errcode};
@@ -47,8 +47,8 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
         // metadata's, without a metadata_target (get_fs()). With a filesystem
         // wide background_target, no extent's reconcile state depends on it,
         // and a filesystem scan would walk every extent for nothing
-        OptId::foreground_target if inum == 0 && fs.opts.background_target.get() != 0 => {
-            if fs.opts.metadata_target.get() == 0 {
+        OptId::foreground_target if inum == 0 && fs.opts.background_target.get() != TargetEncoded::NONE => {
+            if fs.opts.metadata_target.get() == TargetEncoded::NONE {
                 bracket(S::Metadata)?;
             }
         }

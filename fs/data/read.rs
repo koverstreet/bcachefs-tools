@@ -74,7 +74,7 @@
 //! Option its caller holds: one returned, or moved through the poll, is a
 //! copy of it in the frame.
 
-use crate::alloc::{background::bucket_read_time_reset, capacity::DiskReservation};
+use crate::alloc::{background::bucket_read_time_reset, capacity::DiskReservation, disk_groups_format::TargetEncoded};
 use crate::bcachefs_ioctl::ReadErr;
 use crate::btree::bkey::{pos, prelude::*, BkeyI, BkeySC};
 use crate::btree::bkey_buf::BkeyBuf;
@@ -1333,7 +1333,7 @@ fn fragment_of<'r, 'k>(t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, mut
     // bounce buffer. An error is a transaction restart, from promote setup;
     // propagated before we unlock, so the read retries.
     let promote = if !orig.is_update() &&
-                     ((opts.promote_target != 0 && flags.contains(F::may_promote) && !pick.do_ec_reconstruct) ||
+                     ((opts.promote_target != TargetEncoded::NONE && flags.contains(F::may_promote) && !pick.do_ec_reconstruct) ||
                       have_io_error) {
         promote_alloc(t, fs, k, orig, opts, failed.map(|f| &mut f.io))?
     } else {

@@ -95,7 +95,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
 
         let mut e = t.bkey_alloc(BKEY_EXTENT_U64s_MAX as u32)?;
         let devs_have = DevsList::default();
-        let mut req = t.alloc_request(opts.foreground_target.into(), false, Some(&devs_have),
+        let mut req = t.alloc_request(opts.foreground_target, false, Some(&devs_have),
                                       nr_replicas, nr_replicas, Watermark::normal,
                                       WriteFlags::empty(), AllocWait::Sync(None))?;
         let wp = match t.alloc_sectors(&mut req, write_point) {

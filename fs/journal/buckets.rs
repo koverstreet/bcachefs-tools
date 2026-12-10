@@ -15,6 +15,7 @@
 
 use crate::data_structures::sort::heapsort_by;
 use crate::alloc::buckets::{trans_mark_metadata_bucket, DiskReservation, ReservationFlags};
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::alloc::foreground::{AllocWait, Watermark};
 use crate::btree::iter::UpdateTriggerFlags;
 use crate::data::dev_bio::DevBio;
@@ -510,7 +511,7 @@ fn set_nr_iter(fs: &Fs, ca: &Dev, nr: u32, watermark: Watermark)
             let trans = btree_trans!(fs);
             let first = bu.is_empty();
             let ob = trans.lockrestart_do(|t| {
-                let mut req = t.alloc_request(0, false, None, 1, 0, watermark, WriteFlags::empty(),
+                let mut req = t.alloc_request(TargetEncoded::NONE, false, None, 1, 0, watermark, WriteFlags::empty(),
                                               if first { AllocWait::Sync(None) } else { AllocWait::Never })?;
                 req.data_type = DataType::journal;
                 match t.bucket_alloc(&mut req, ca) {

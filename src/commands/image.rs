@@ -26,7 +26,7 @@ use bcachefs_kernel::opts::{Opts, OptFlags, OptId};
 use bcachefs_kernel::sb::members::DevReadRefKind;
 use bcachefs_kernel::sb::members_format::SbFieldMembersV2;
 use crate::copy_fs::{CopyFsState, copy_fs};
-use bcachefs_kernel::alloc::disk_groups::Target;
+use bcachefs_kernel::alloc::{disk_groups::Target, disk_groups_format::TargetEncoded};
 use bcachefs_kernel::fs::{Fs, btree_id_is_alloc};
 use bcachefs_kernel::sb::SbFieldType;
 use bcachefs_kernel::{POS_MIN, SPOS_MAX, pos};
@@ -143,7 +143,8 @@ fn set_data_allowed_for_image_update(fs: &Fs) {
 fn move_btree(fs: &Fs, move_alloc: bool, target_dev: u32) -> Result<(), anyhow::Error> {
     fs.journal_flush_all_pins();
 
-    let target = Target::Dev(target_dev).encode();
+    let target = TargetEncoded::try_from(Target::Dev(target_dev))
+        .map_err(|()| anyhow!("device {target_dev}: not a device a target can name"))?;
     let stats = MoveStats::default();
     let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::hashed(1), false, None)
         .map_err(|_| anyhow!("allocating a moving context"))?;

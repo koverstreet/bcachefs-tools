@@ -7,7 +7,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::io::RawFd;
 
 use bcachefs_kernel::c;
-use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target};
+use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target, disk_groups_format::{DiskLabel, TargetEncoded}};
 use bcachefs_kernel::init::dev::{DiskSb, SbHandle};
 use bcachefs_kernel::opts::{Opts, OptId};
 use bcachefs_kernel::sb::members_format::{Member, SbFieldMembersV2};
@@ -97,28 +97,26 @@ impl DevOpts {
     }
 }
 
-/// Resolve a target string (device path or disk group name) to a target id.
+/// Resolve a target string (device path or disk group name) to a target.
 fn parse_target(
     sb: &SbHandle,
     devs: &[DevOpts],
     s: Option<&str>,
-) -> u16 {
+) -> TargetEncoded {
     let Some(target_str) = s else {
-        return 0;
+        return TargetEncoded::NONE;
     };
     let target_str_slice = target_str.as_bytes();
 
-    for (idx, dev) in devs.iter().enumerate() {
-        if target_str_slice == dev.path.as_bytes() {
-            return Target::Dev(idx as u32).encode();
-        }
-    }
-
-    if let Some(idx) = sb.disk_path_find(target_str_slice) {
-        return Target::Group(idx).encode();
-    }
-
-    die(&format!("Invalid target {target_str}"));
+    let target = match devs.iter().position(|dev| target_str_slice == dev.path.as_bytes()) {
+        Some(idx) => Target::Dev(idx as u32),
+        None => match sb.disk_path_find(target_str_slice) {
+            Some(idx) => Target::Group(idx),
+            None      => die(&format!("Invalid target {target_str}")),
+        },
+    };
+    TargetEncoded::try_from(target)
+        .unwrap_or_else(|()| die(&format!("target {target_str}: {target:?} is past what a target holds")))
 }
 
 /// Set all sb options from a bch_opts struct.
@@ -290,7 +288,9 @@ pub fn format(
                     let path_idx = sb.disk_path_find_or_create(val.to_bytes()).unwrap_or_else(|e|
                         die(&format!("error creating disk path {}: {e}", val.to_string_lossy())));
                     // Recompute m after sb modification (may have been reallocated)
-                    sb.member_mut(idx as u32).unwrap().set_group((path_idx + 1).try_into().expect("a disk group a member can name"));
+                    let label = DiskLabel::new(Some(path_idx)).unwrap_or_else(|()|
+                        die(&format!("{}: more disk groups than a device's label can name", val.to_string_lossy())));
+                    sb.member_mut(idx as u32).unwrap().set_group(label);
                 }
                 OptId::failure_domain => {
                     let bytes = val.to_bytes();

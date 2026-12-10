@@ -9,7 +9,7 @@ use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::capacity::DiskReserved;
-use crate::alloc::disk_groups::Target;
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::alloc::foreground::{AllocRequest, AllocWait, OpenBuckets};
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
@@ -84,14 +84,14 @@ pub(super) fn set_range(b: &BtreeNode, contents: &mut NodeContents, min: Bpos, m
 /// Not inlined: its device iterators aren't needed in the frame a node's
 /// allocation runs under.
 #[inline(never)]
-fn can_use_btree_node(fs: &Fs, res: &DiskReserved, target: u32, k: BkeySC<'_>) -> bool {
+fn can_use_btree_node(fs: &Fs, res: &DiskReserved, target: TargetEncoded, k: BkeySC<'_>) -> bool {
     let k = k.arm::<BtreePtrs>().expect("a btree node pointer");
 
     if !k.devs_rw(fs) {
         return false;
     }
 
-    if target != 0 && !k.in_target(fs, Target::decode(target)) {
+    if target != TargetEncoded::NONE && !k.in_target(fs, target.into()) {
         return false;
     }
 
@@ -101,7 +101,7 @@ fn can_use_btree_node(fs: &Fs, res: &DiskReserved, target: u32, k: BkeySC<'_>) -
         return true;
     }
 
-    let devs = fs.target_rw_devs(DataType::btree, Target::decode(target));
+    let devs = fs.target_rw_devs(DataType::btree, target.into());
     let rcu = read_lock();
     let available: u32 = devs.iter_ones()
         .filter_map(|i| fs.dev_rcu(i as u32, &rcu))
@@ -114,7 +114,7 @@ fn can_use_btree_node(fs: &Fs, res: &DiskReserved, target: u32, k: BkeySC<'_>) -
 impl<'t> InteriorUpdate<'t> {
     /// The disk space, and the nodes, leaf and interior, that @nr_nodes says
     /// the update might need, reserved.
-    pub(super) fn reserve(&self, paths: &mut Paths<'_>, nr_nodes: [usize; 2], target: u32, commit: CommitOpts,
+    pub(super) fn reserve(&self, paths: &mut Paths<'_>, nr_nodes: [usize; 2], target: TargetEncoded, commit: CommitOpts,
                           write: WriteFlags) -> Result<(), BchError> {
         use crate::alloc::foreground::Watermark as wm;
 
@@ -131,8 +131,8 @@ impl<'t> InteriorUpdate<'t> {
         self.disk_res.add(fs, (nr_nodes[0] + nr_nodes[1]) as u64 * u64::from(fs.btree_sectors()),
                           u32::from(fs.opts.metadata_replicas.get()), disk_res_flags)?;
 
-        let target = [target, fs.opts.metadata_target.get().into(), fs.opts.foreground_target.get().into()]
-            .into_iter().find(|&t| t != 0).unwrap_or(0);
+        let target = [target, fs.opts.metadata_target.get(), fs.opts.foreground_target.get()]
+            .into_iter().find(|&t| t != TargetEncoded::NONE).unwrap_or(TargetEncoded::NONE);
         let devs_have = DevsList::default();
         let nr_replicas = self.disk_res.nr_replicas.get();
         let mut req = paths.lend(|| t.alloc_request(target, false, Some(&devs_have), nr_replicas, nr_replicas,
@@ -237,7 +237,7 @@ impl<'t> InteriorUpdate<'t> {
             let target = if req.flags.contains(WriteFlags::only_specified_devs) {
                 req.target
             } else {
-                0
+                TargetEncoded::NONE
             };
 
             let mut cache = fs.btree.reserve_cache.lock.lock();

@@ -22,7 +22,7 @@
 
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets};
-use crate::alloc::disk_groups::Target;
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
@@ -95,7 +95,7 @@ nest! {
         pub ptrs_kill: PtrBits,
         pub ptrs_kill_ec: PtrBits,
         pub extra_replicas: u8,
-        pub target: u16,
+        pub target: TargetEncoded,
         #[members]
         #>[bitfield(u8)]
         pub bits: pub struct DataUpdateOptsBits {
@@ -344,7 +344,7 @@ impl Fs {
         ptr_bits_to_text(out, data_opts.ptrs_kill_ec, "kill ec");
 
         prt!(out, "target:\t");
-        self.target_to_text(out, Target::decode(data_opts.target.into()));
+        self.target_to_text(out, data_opts.target.into());
         out.newline();
 
         prt!(out, "extra replicas:\t{}", data_opts.extra_replicas);
@@ -543,7 +543,7 @@ impl DataUpdate {
 
             let r = trans.lockrestart_do(|t| {
                 let nr = op.bits.nr_replicas().into();
-                let mut req = t.alloc_request(op.target.into(), false, Some(&op.devs_have), nr, nr,
+                let mut req = t.alloc_request(op.target, false, Some(&op.devs_have), nr, nr,
                                               op.bits.watermark(),
                                               op.flags, AllocWait::Sync(None))?;
                 match t.alloc_sectors(&mut req, op.write_point) {

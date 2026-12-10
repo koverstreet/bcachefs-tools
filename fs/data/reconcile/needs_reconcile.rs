@@ -6,7 +6,7 @@
 //! needs_reconcile bit; and whether new work is allowed, or an fsck error.
 
 use crate::fsck_err;
-use crate::alloc::disk_groups::Target;
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, BkeyVal};
 use sum_refinements::Form;
 use crate::btree::trigger::TriggerOp;
@@ -107,8 +107,8 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
             }
 
             if !poisoned && !evacuating && p.ptr.cached() == 0 &&
-                r.background_target() != 0 &&
-                !fs.dev_in_target(dev, Target::decode(r.background_target().into()), &rcu) {
+                r.background_target() != TargetEncoded::NONE &&
+                !fs.dev_in_target(dev, r.background_target().into(), &rcu) {
                 need(&mut r, o::background_target);
                 if dev != MEMBER_INVALID {
                     r.set_ptr_moving(i);

@@ -8,7 +8,7 @@ use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use crate::alloc::dev_select::DevStripeState;
-use crate::alloc::disk_groups::{ChosenDomains, Target};
+use crate::alloc::{disk_groups::{ChosenDomains, Target}, disk_groups_format::TargetEncoded};
 use crate::alloc::foreground::{DevAllocList, Watermark};
 use crate::alloc::replicas::DevlistEntry;
 use crate::btree::bkey::prelude::*;
@@ -496,17 +496,17 @@ fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, data: &Jse
 {
     let fs = j.fs();
     let sectors = data.jset().sectors(fs.block_bits()) as u32;
-    let mut target = match fs.opts().metadata_target.get() {
-        0 => fs.opts().foreground_target.get(),
+    let mut target = Target::from(match fs.opts().metadata_target.get() {
+        TargetEncoded::NONE => fs.opts().foreground_target.get(),
         t => t,
-    };
+    });
     let replicas_want = fs.journal_replicas();
     let seq = data.seq();
     /* what this write frees: none, if it's noflush (write_prep()) */
     let last_seq = data.head().last_seq.get();
 
     'target: loop {
-        let devs = fs.target_rw_devs(DataType::journal, Target::decode(target.into()));
+        let devs = fs.target_rw_devs(DataType::journal, target);
 
         /* The last write's devices, if out of room, move to their next bucket: */
         let mut prev = devs;
@@ -524,9 +524,9 @@ fn write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, data: &Jse
             break;
         }
 
-        if target != 0 {
+        if target != Target::Null {
             /* Retry from all devices: */
-            target = 0;
+            target = Target::Null;
             continue 'target;
         }
         break;

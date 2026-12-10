@@ -25,7 +25,7 @@
 //! for the next write.
 
 use core::sync::atomic::Ordering::Relaxed;
-use crate::alloc::disk_groups::Target;
+use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::alloc::foreground::{AllocRequest, OpenBuckets};
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
@@ -57,7 +57,7 @@ impl AllocRequest<'_, '_> {
     /// Whether, with no target, it could go anywhere: unless it's to stay on
     /// its target's devices.
     fn may_widen(&self) -> bool {
-        self.target != 0 && !self.flags.contains(WriteFlags::only_specified_devs)
+        self.target != TargetEncoded::NONE && !self.flags.contains(WriteFlags::only_specified_devs)
     }
 }
 
@@ -82,7 +82,7 @@ impl<'f> TransAttempt<'_, 'f> {
     /// @req's buckets, its write point @wp locked: Ok(false) if alignment
     /// left it no space, and it's to be retried. @orig_target is the target
     /// its caller asked for, which a widened attempt clears from @req.
-    fn alloc_sectors_wp(&self, req: &mut AllocRequest<'_, 'f>, wp: &mut WritePointGuard<'_>, orig_target: u32)
+    fn alloc_sectors_wp(&self, req: &mut AllocRequest<'_, 'f>, wp: &mut WritePointGuard<'_>, orig_target: TargetEncoded)
         -> Result<bool, BchError>
     {
         let fs = self.fs();
@@ -91,11 +91,11 @@ impl<'f> TransAttempt<'_, 'f> {
         self.relock()?;
 
         loop {
-            req.devs_may_alloc = fs.target_rw_devs(req.data_type, Target::decode(req.target));
+            req.devs_may_alloc = fs.target_rw_devs(req.data_type, req.target.into());
             // writes of cached data put their one copy on cache devices and
             // durable ones alike
             if req.flags.contains(WriteFlags::cached) {
-                let cached = fs.target_rw_devs(DataType::cached, Target::decode(req.target));
+                let cached = fs.target_rw_devs(DataType::cached, req.target.into());
                 req.devs_may_alloc |= cached;
             }
 
@@ -129,7 +129,7 @@ impl<'f> TransAttempt<'_, 'f> {
             if err.is_some() && req.bits.will_retry_all_devices() {
                 // stripes only on the target asked for
                 req.bits.set_ec(false);
-                req.target = 0;
+                req.target = TargetEncoded::NONE;
                 req.bits.set_will_retry_all_devices(false);
                 continue;
             }
@@ -196,7 +196,7 @@ impl<'f> TransAttempt<'_, 'f> {
            req.data_type == DataType::user {
             // from the target asked for: devs_may_alloc's been narrowed by
             // each copy, and may have been widened
-            req.devs_may_alloc = fs.target_rw_devs(DataType::cached, Target::decode(orig_target));
+            req.devs_may_alloc = fs.target_rw_devs(DataType::cached, orig_target.into());
             let used = req.devs_used(fs);
             req.devs_may_alloc &= !used;
 

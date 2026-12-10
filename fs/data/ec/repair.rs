@@ -21,7 +21,7 @@ use crate::alloc::backpointers::BackpointerPos;
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, Watermark};
 use crate::os::kernel::WRITE;
-use crate::alloc::disk_groups::Target;
+use crate::alloc::{disk_groups::Target, disk_groups_format::TargetEncoded};
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey_buf::BkeyBuf;
@@ -724,7 +724,11 @@ fn repair_rebuild(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Validated>>, h: 
         return Err(e);
     }
 
-    let target = if v.disk_label != 0 { Target::Group(u32::from(v.disk_label) - 1).encode().into() } else { 0 };
+    let target = match v.disk_label {
+        0 => TargetEncoded::NONE,
+        l => TargetEncoded::try_from(Target::Group(u32::from(l) - 1))
+            .expect("a stripe's disk label, a u8, is a group a target holds"),
+    };
 
     let ret = trans.lockrestart_do(|t| {
         let dev_stripe = dev_stripe_state_get(t.fs(), v.disk_label.into())?;

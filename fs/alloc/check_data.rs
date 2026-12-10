@@ -23,7 +23,7 @@
 //! only because gc's walk is single threaded today.
 
 use cstruct_macros::stable_enum;
-use crate::alloc::{background::BUCKET_GC_GEN_MAX, buckets::gen_cmp};
+use crate::alloc::{background::BUCKET_GC_GEN_MAX, buckets::gen_cmp, disk_groups_format::TargetEncoded};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeySC, POS_MIN};
@@ -131,7 +131,7 @@ pub fn bkey_drop_device_and_update(t: &TransAttempt<'_, '_>, btree: Btree, level
         }
         // rw, so a cached node is written out now
         return btree_ptr_unreadable(t, btree, level, n.as_sc(), |iter, b| {
-            t.btree_node_rewrite(iter, b, 0, CommitOpts::new(), WriteFlags::empty())
+            t.btree_node_rewrite(iter, b, TargetEncoded::NONE, CommitOpts::new(), WriteFlags::empty())
         }).map(|_| ());
     }
 

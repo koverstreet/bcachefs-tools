@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use crate::alloc::accounting_format::DataTypes;
+use crate::alloc::{accounting_format::DataTypes, disk_groups_format::DiskLabel};
 use crate::format::__uuid_t;
 use crate::types::{Le16, Le32, Le64};
 use cstruct_macros::{stable_enum, bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
@@ -102,7 +102,7 @@ pub struct MemberFlags {
     discard:                        bool,
     #[bits(5)]
     data_allowed:                   DataTypes,
-    group:                          u8,
+    #[bits(8)]  group:              DiskLabel,
     durability:                     u2,
     freespace_initialized:          bool,
     resize_on_mount:                bool,

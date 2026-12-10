@@ -26,7 +26,7 @@
 
 use crate::fs::{Dev, Fs};
 use crate::util::errno::Errno;
-use crate::alloc::accounting_format::DataTypes;
+use crate::alloc::{accounting_format::DataTypes, disk_groups_format::{DiskLabel, TargetEncoded}};
 use crate::init::{dev::DiskSb, passes_format::{RecoveryPass, RecoveryPasses}};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
@@ -235,28 +235,28 @@ pub struct Opts {
           flags = fs | format | mount_old | runtime,
           sb = Sb::metadata_target,
           hint = "(target)")]
-    pub metadata_target: u16,
+    pub metadata_target: TargetEncoded,
 
     /// Device or label for foreground writes
     #[opt(with(crate::alloc::disk_groups::TARGET_OPT),
           flags = fs | inode | format | mount_old | runtime,
           sb = Sb::foreground_target,
           hint = "(target)")]
-    pub foreground_target: u16,
+    pub foreground_target: TargetEncoded,
 
     /// Device or label to move data to in the background
     #[opt(with(crate::alloc::disk_groups::TARGET_OPT),
           flags = fs | inode | format | mount_old | runtime,
           sb = Sb::background_target,
           hint = "(target)")]
-    pub background_target: u16,
+    pub background_target: TargetEncoded,
 
     /// Device or label to promote data to on read
     #[opt(with(crate::alloc::disk_groups::TARGET_OPT),
           flags = fs | inode | format | mount_old | runtime,
           sb = Sb::promote_target,
           hint = "(target)")]
-    pub promote_target: u16,
+    pub promote_target: TargetEncoded,
 
     /// Enable erasure coding (RAID5/6; data replicas are capped at 3)
     #[opt(bool, flags = fs | inode | format | mount_old | runtime, sb = Sb::erasure_code)]
@@ -582,7 +582,7 @@ pub struct Opts {
           flags = device | format | runtime,
           sb = Member::group,
           hint = "(label)")]
-    pub label: u16,
+    pub label: DiskLabel,
 
     /// Failure domain: devices sharing a name are in the
     /// same failure domain; allocation spreads replicas
