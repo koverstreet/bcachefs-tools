@@ -53,6 +53,16 @@ pub fn open_dir(path: &Path) -> Result<OwnedFd> {
     Ok(f.into())
 }
 
+/// A walkdir error as "path: error", its path under @root: a walk from
+/// build_from() has paths starting "./".
+pub fn walk_error(root: &Path, e: &walkdir::Error) -> String {
+    let path = e.path().map(|p| root.join(p.strip_prefix(".").unwrap_or(p)));
+    match (path, e.io_error()) {
+        (Some(path), Some(err)) => format!("{}: {err}", path.display()),
+        _ => e.to_string(),
+    }
+}
+
 /* Not in the libc crate yet; from linux/stat.h */
 const STATX_SUBVOL: u32 = 0x8000;
 

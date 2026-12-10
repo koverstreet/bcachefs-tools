@@ -1,4 +1,4 @@
-use std::ffi::{CStr, OsStr};
+use std::ffi::CString;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -6,10 +6,12 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use bcachefs_kernel::opts::OptFlags;
 use clap::{Arg, ArgAction, Command};
-use rustix::fs::{openat, removexattr, setxattr, statx, AtFlags, Dir, FileType, Mode, OFlags, StatxFlags,
-                 XattrFlags};
+use rustix::fs::{removexattr, setxattr, statx, AtFlags, StatxFlags, XattrFlags};
+use walkdir::cursor::Cursor;
 
 use super::opts;
+
+use crate::util::{open_dir, walk_error};
 
 use crate::wrappers::ioctl::{ioctl_none, Ioctl,
     BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS, BCHFS_IOC_REINHERIT_ATTRS,
@@ -19,62 +21,44 @@ use crate::wrappers::ioctl::{ioctl_none, Ioctl,
 type ReinheritAttrs =
     rustix::ioctl::IntegerSetter<{ BCHFS_IOC_REINHERIT_ATTRS::OPCODE as rustix::ioctl::Opcode }>;
 
-/// Each child of @dir, at @path, takes on again what it inherits from @dir,
-/// and each subdirectory's children from it, down the tree: how many failed,
-/// each reported. Walked by fd - children named relative to their parent - so
-/// the directory reinherited is the one descended into. Not into a mount
-/// below: BCHFS_IOC_REINHERIT_ATTRS resolves a name in the dirent btree, so
-/// it saw the directory the mount covers.
-fn propagate_recurse(dir: &OwnedFd, path: &Path) -> usize {
-    let walk = || -> rustix::io::Result<usize> {
-        let mnt_id = statx(dir, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?.stx_mnt_id;
-        let mut failed = 0;
-        let report = |name: &CStr, e: &dyn std::fmt::Display| {
-            eprintln!("{}: {e}", path.join(OsStr::from_bytes(name.to_bytes())).display());
-            1
+/// Everything below @dir, at @path, takes on again what it inherits from its
+/// parent, parents first: how many failed, each reported. Walked by fd - children
+/// named relative to their parent - so the directory reinherited is the one
+/// descended into. Not into a mount below: BCHFS_IOC_REINHERIT_ATTRS resolves
+/// a name in the dirent btree, so it saw the directory the mount covers.
+fn propagate_recurse(dir: OwnedFd, path: &Path) -> usize {
+    let mnt_id = |dir: &walkdir::cursor::Dir| Ok(statx(dir, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?.stx_mnt_id);
+    let mut walk = Cursor::builder().min_depth(1).same_file_system_by(mnt_id).build_from(dir.into());
+    let mut failed = 0;
+
+    while let Some(entry) = walk.next() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                eprintln!("{}", walk_error(path, &e));
+                failed += 1;
+                continue;
+            }
         };
+        let dent = entry.dir_entry();
+        if dent.file_type().is_symlink() {
+            continue;
+        }
 
-        let mut entries = Dir::read_from(dir)?;
-        while let Some(entry) = entries.read() {
-            let entry = entry?;
-            let (name, ty) = (entry.file_name(), entry.file_type());
-            if matches!(name.to_bytes(), b"." | b"..") || ty == FileType::Symlink {
-                continue;
-            }
-
-            // The argument is the name's address itself, not a pointer to it
-            let ret = unsafe { rustix::ioctl::ioctl(dir, ReinheritAttrs::new_pointer(name.as_ptr().cast_mut().cast())) };
-            if let Err(e) = ret {
-                failed += report(name, &e);
-                continue;
-            }
-            if ty != FileType::Directory {
-                continue;
-            }
-
-            match statx(dir, name, AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT, StatxFlags::MNT_ID) {
-                Ok(stx) if stx.stx_mnt_id != mnt_id => continue,
-                Ok(_) => {}
-                Err(e) => {
-                    failed += report(name, &e);
-                    continue;
-                }
-            }
-            match openat(dir, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                         Mode::empty()) {
-                Ok(child) => {
-                    let child_path = path.join(OsStr::from_bytes(name.to_bytes()));
-                    failed += propagate_recurse(&child, &child_path);
-                }
-                Err(e) => failed += report(name, &e),
+        let name = CString::new(dent.file_name().as_bytes()).expect("a dirent's name has no NUL");
+        let dir = entry.parent().expect("a parent: no max_open, so every directory stays open");
+        // The argument is the name's address itself, not a pointer to it
+        let ret = unsafe { rustix::ioctl::ioctl(dir, ReinheritAttrs::new_pointer(name.as_ptr().cast_mut().cast())) };
+        if let Err(e) = ret {
+            eprintln!("{}: {e}", path.join(dent.relative_path()).display());
+            failed += 1;
+            // Its children would inherit what it failed to
+            if dent.file_type().is_dir() {
+                walk.skip_current_dir();
             }
         }
-        Ok(failed)
-    };
-    walk().unwrap_or_else(|e| {
-        eprintln!("{}: {e}", path.display());
-        1
-    })
+    }
+    failed
 }
 
 fn remove_bcachefs_attr(path: &Path, attr_name: &str) {
@@ -123,8 +107,7 @@ fn do_setattr(path: &Path, opts: &[(String, String)], remove_all: bool) -> Resul
     if !is_dir {
         return Ok(0);
     }
-    let dir = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    Ok(propagate_recurse(&dir.into(), path))
+    Ok(propagate_recurse(open_dir(path)?, path))
 }
 
 fn read_bcachefs_attr(path: &Path, attr: &str) -> Result<Option<String>> {

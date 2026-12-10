@@ -16,6 +16,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use walkdir::cursor::Cursor;
 
 // ---------------------------------------------------------------------------
 // Enum declarations: a #[stable_enum] or tagged_union! in the Rust source
@@ -219,15 +220,14 @@ fn extract_doc_blocks(dir: &Path) -> Vec<DocBlock> {
 }
 
 fn walk_c_files(dir: &Path, f: &mut dyn FnMut(&Path)) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            walk_c_files(&path, f);
-        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("h" | "c" | "rs")) {
-            f(&path);
+    let mut walk = Cursor::new(dir);
+    while let Some(entry) = walk.next() {
+        let Ok(entry) = entry else { continue };
+        let path = entry.dir_entry().path();
+        if entry.dir_entry().file_type().is_file()
+            && matches!(path.extension().and_then(|e| e.to_str()), Some("h" | "c" | "rs"))
+        {
+            f(path);
         }
     }
 }

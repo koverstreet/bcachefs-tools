@@ -7,8 +7,9 @@ use bcachefs_kernel::fs::Dev;
 use bcachefs_kernel::sb::members_format::Member;
 use std::ffi::CString;
 use std::num::Wrapping;
-use std::os::unix::io::AsRawFd;
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use walkdir::cursor::Cursor;
 
 use anyhow::{anyhow, bail, Result};
 use crate::wrappers::fs::FsExt;
@@ -50,13 +51,9 @@ const BTREE_MAX_DEPTH: u32 = 4;
 
 /// Count logical data (non-hole) bytes in a single file - all @size of it if
 /// the holes can't be found.
-fn file_data_bytes(path: &std::path::Path, size: u64) -> u64 {
+fn file_data_bytes(file: &OwnedFd, size: u64) -> u64 {
     use rustix::fs::{seek, SeekFrom};
     use rustix::io::Errno;
-
-    let Ok(file) = std::fs::File::open(path) else {
-        return size;
-    };
 
     let mut bytes = 0;
     let mut pos = 0;
@@ -78,27 +75,25 @@ fn file_data_bytes(path: &std::path::Path, size: u64) -> u64 {
     bytes
 }
 
-/// Recursively count data bytes in a directory tree.
-fn count_input_size(dir: &std::fs::File) -> u64 {
-    use std::os::unix::fs::MetadataExt;
+/// The data bytes in the tree under @src, as copy_fs copies it.
+fn count_input_size(src: &Path) -> u64 {
+    use rustix::fs::{openat, statat, AtFlags, FileType, Mode, OFlags};
 
     let mut bytes = 0u64;
-    let path = format!("/proc/self/fd/{}", dir.as_raw_fd());
-    let entries = match std::fs::read_dir(&path) {
-        Ok(e) => e,
-        Err(_) => return 0,
-    };
+    let mut walk = Cursor::builder().min_depth(1).build(src);
 
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str == "." || name_str == ".." || name_str == "lost+found" {
+    while let Some(entry) = walk.next() {
+        let Ok(entry) = entry else { continue };
+        let dent = entry.dir_entry();
+        let parent = entry.parent().expect("a parent: no max_open, so every directory stays open");
+
+        let skip = dent.file_name() == "lost+found";
+        let stat = if skip { None } else { statat(parent, dent.file_name(), AtFlags::SYMLINK_NOFOLLOW).ok() };
+        let Some(stat) = stat else {
+            if dent.file_type().is_dir() {
+                walk.skip_current_dir();
+            }
             continue;
-        }
-
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
         };
 
         // What the file will take in the image: its allocated size here -
@@ -106,18 +101,14 @@ fn count_input_size(dir: &std::fs::File) -> u64 {
         // image - unless that's less than its logical size: compressed here,
         // which the image may not be, or sparse. Then the bytes outside holes,
         // not st_size, which counts the holes too.
-        let allocated = meta.blocks() * 512;
-        bytes += if meta.is_file() && allocated < meta.size() {
-            file_data_bytes(&entry.path(), meta.size()).max(allocated)
+        let (allocated, size) = (stat.st_blocks as u64 * 512, stat.st_size as u64);
+        bytes += if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && allocated < size {
+            openat(parent, dent.file_name(), OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+                .map_or(size, |file| file_data_bytes(&file, size))
+                .max(allocated)
         } else {
             allocated
         };
-
-        if meta.is_dir() {
-            if let Ok(subdir) = std::fs::File::open(entry.path()) {
-                bytes += count_input_size(&subdir);
-            }
-        }
     }
 
     bytes
@@ -406,7 +397,7 @@ fn image_create_inner(
         bail!("{} is not a directory", src_path);
     }
 
-    let input_bytes = count_input_size(&src_dir);
+    let input_bytes = count_input_size(Path::new(src_path));
 
     // Set up two devices: primary for data, temp for metadata
     let primary_path = dev_opts.path.to_string_lossy().into_owned();
@@ -524,7 +515,7 @@ fn image_update_inner(
         bail!("{} is not a directory", src_path);
     }
 
-    let input_bytes = count_input_size(&src_dir);
+    let input_bytes = count_input_size(Path::new(src_path));
     drop(src_dir);
 
     // Grow existing image to make room

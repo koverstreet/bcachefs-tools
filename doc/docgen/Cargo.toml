@@ -7,3 +7,6 @@ rust-version = "1.89.0"
 [[bin]]
 name = "bch-docgen"
 path = "src/main.rs"
+
+[dependencies]
+walkdir = "3.1"

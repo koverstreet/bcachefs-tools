@@ -28,6 +28,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
+use walkdir::cursor::Cursor;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -121,20 +122,21 @@ fn files(top: &Path, dir: &str) -> Result<Vec<PathBuf>> {
 
 /// The files under @top's @dir, relative to @top, but dotfiles and objects.
 fn walk(top: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-    let what = || format!("reading {}", top.join(dir).display());
-    let entries = ctx(fs::read_dir(top.join(dir)), what)?;
-    for e in entries {
-        let e = ctx(e, what)?;
-        let name = e.file_name();
-        let path = dir.join(&name);
-        let ty = ctx(e.file_type(), what)?;
+    let mut walk = Cursor::builder().min_depth(1).build(top.join(dir));
+    while let Some(e) = walk.next() {
+        let e = e.map_err(|e| match (e.path(), e.io_error()) {
+            (Some(path), Some(err)) => format!("reading {}: {err}", path.display()),
+            _ => e.to_string(),
+        })?;
+        let e = e.dir_entry();
+        let is_dir = e.file_type().is_dir();
+        let path = dir.join(e.relative_path());
 
-        if name.as_bytes().starts_with(b".") {
-            continue;
-        }
-        if ty.is_dir() {
-            walk(top, &path, files)?;
-        } else if !matches!(path.extension().and_then(OsStr::to_str), Some("o" | "d")) {
+        if e.file_name().as_bytes().starts_with(b".") {
+            if is_dir {
+                walk.skip_current_dir();
+            }
+        } else if !is_dir && !matches!(path.extension().and_then(OsStr::to_str), Some("o" | "d")) {
             files.push(path);
         }
     }

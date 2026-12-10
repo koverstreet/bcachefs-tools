@@ -6,12 +6,16 @@
 //   - Copy (format --source): data is written to the new filesystem
 //   - Migrate (bcachefs migrate): data extents point at existing on-disk locations
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, OsStr};
-use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use rustix::fs::FileType;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use walkdir::cursor::Cursor;
+use walkdir::os::unix::OpenOptionsExt;
 
+use crate::util::walk_error;
 use crate::wrappers::{fs::FsExt, io::MAX_IO_SIZE};
 use bcachefs_kernel::c;
 use bcachefs_kernel::posix::acl_format::AclEntry;
@@ -48,16 +52,6 @@ const DT_LNK: u8  = 10;
 
 fn mode_to_type(mode: u32) -> u8 {
     ((mode >> 12) & 15) as u8
-}
-
-/// Convert a rustix FileType to a DT_* constant.
-fn file_type_to_dtype(ft: FileType) -> u8 {
-    match ft {
-        FileType::RegularFile     => DT_REG,
-        FileType::Directory       => DT_DIR,
-        FileType::Symlink         => DT_LNK,
-        _                         => 0, // DT_UNKNOWN
-    }
 }
 
 /// Migrate type matching enum bch_migrate_type in posix_to_bcachefs.h.
@@ -216,7 +210,7 @@ fn create_or_update_file(
     // Of another type, it's replaced: updating it in place would give its
     // inode the new type, with the old one's contents
     if let Some(old) = existing.take_if(|old| old.bi_mode.d_type() != mode.d_type()) {
-        let d = DirEntry { inum: old.bi_inum, dtype: old.bi_mode.d_type().0, name: name.to_owned() };
+        let d = DirEntry { inum: old.bi_inum, name: name.to_owned() };
         recursive_remove(fs, dir_inum, dir, &d)?;
     }
 
@@ -761,7 +755,6 @@ fn copy_sync_file_data(
 /// Directory entry from bcachefs readdir.
 struct DirEntry {
     inum:   u64,
-    dtype:  u8,
     name:   CString,
 }
 
@@ -780,9 +773,9 @@ impl dirent::DirEmit for DirEntries<'_> {
         self.pos = pos;
     }
 
-    fn emit(&mut self, name: &[u8], _pos: u64, inum: u64, d_type: DType) -> bool {
+    fn emit(&mut self, name: &[u8], _pos: u64, inum: u64, _d_type: DType) -> bool {
         let cname = CString::new(name).unwrap_or_else(|_| CString::new("?").unwrap());
-        self.entries.push(DirEntry { inum, dtype: d_type.0, name: cname });
+        self.entries.push(DirEntry { inum, name: cname });
         true
     }
 }
@@ -796,12 +789,6 @@ fn simple_readdir(
 
     let mut entries = Vec::new();
     dirent::readdir(fs, dir_inum, &mut hash_info, &mut DirEntries { pos: 0, entries: &mut entries })?;
-
-    // Sort by (type, name) like the C code
-    entries.sort_by(|a, b| {
-        a.dtype.cmp(&b.dtype).then_with(|| a.name.cmp(&b.name))
-    });
-
     Ok(entries)
 }
 
@@ -825,194 +812,202 @@ fn recursive_remove(
     unlink_and_rm(fs, dir_inum, dir, &d.name)
 }
 
-fn delete_non_matching_dirents(
-    fs: &Fs,
-    s: &CopyFsState,
-    dst_dir_inum: subvolume::SubvolInum,
-    dst_dir: &mut InodeUnpacked,
-    src_dirents: &[DirEntryInfo],
-) -> Result<(), BchError> {
-    let dst_dirents = simple_readdir(fs, dst_dir_inum, dst_dir)?;
+/// A directory being copied into, while the walk is in it: @stale is what
+/// it held, less what the source has had so far.
+struct DstDir {
+    inode:  InodeUnpacked,
+    /// The source's, for its times; none for the root, whose times copy_fs()
+    /// sets when it's done with it
+    stat:   Option<rustix::fs::Stat>,
+    stale:  BTreeMap<CString, DirEntry>,
+}
 
-    let mut src_idx = 0;
-    for dst_d in &dst_dirents {
-        while src_idx < src_dirents.len() && dirent_cmp_key(&src_dirents[src_idx]) < dirent_cmp_key_de(dst_d) {
-            src_idx += 1;
-        }
-
-        let matches = src_idx < src_dirents.len()
-            && dirent_cmp_key(&src_dirents[src_idx]) == dirent_cmp_key_de(dst_d);
-
-        if !matches {
-            if dst_dir_inum == subvolume::SubvolInum::ROOT
-                && dst_d.name.to_bytes() == b"lost+found"
-            {
-                continue;
-            }
-
-            if s.verbosity > 1 {
-                println!("deleting {}", dst_d.name.to_string_lossy());
-            }
-
-            recursive_remove(fs, dst_dir_inum, dst_dir, dst_d)?;
-        }
+impl DstDir {
+    fn new(fs: &Fs, mut inode: InodeUnpacked, stat: Option<rustix::fs::Stat>) -> Result<Self, BchError> {
+        let stale = simple_readdir(fs, subvol_inum(inode.bi_inum), &mut inode)?
+            .into_iter()
+            .map(|d| (d.name.clone(), d))
+            .collect();
+        Ok(DstDir { inode, stat, stale })
     }
 
-    Ok(())
+    /// The walk has left it: what the source doesn't have goes, and then it
+    /// takes the source's times, which creating its children changed.
+    fn finish(mut self, fs: &Fs, s: &CopyFsState) -> Result<InodeUnpacked, BchError> {
+        let dir_inum = subvol_inum(self.inode.bi_inum);
+
+        for d in self.stale.values() {
+            if dir_inum == subvolume::SubvolInum::ROOT && d.name.to_bytes() == b"lost+found" {
+                continue;
+            }
+            if s.verbosity > 1 {
+                println!("deleting {}", d.name.to_string_lossy());
+            }
+            recursive_remove(fs, dir_inum, &mut self.inode, d)?;
+        }
+
+        if let Some(stat) = self.stat {
+            copy_times(fs, &mut self.inode, &stat);
+            update_inode(fs, &self.inode)?;
+        }
+        Ok(self.inode)
+    }
 }
 
-/// Comparison key for sorting: (dtype, name)
-fn dirent_cmp_key(d: &DirEntryInfo) -> (u8, &[u8]) {
-    (d.dtype, d.name.to_bytes())
+/// The order a directory's entries are copied in: by type, then name.
+fn copy_order<'a>(e: &'a walkdir::cursor::CursorEntry<'_>) -> (u8, &'a [u8]) {
+    let ty = e.dir_entry().file_type();
+    let dtype = if ty.is_file() {
+        DT_REG
+    } else if ty.is_dir() {
+        DT_DIR
+    } else if ty.is_symlink() {
+        DT_LNK
+    } else {
+        0
+    };
+    (dtype, e.dir_entry().file_name().as_bytes())
 }
 
-fn dirent_cmp_key_de(d: &DirEntry) -> (u8, &[u8]) {
-    (d.dtype, d.name.to_bytes())
-}
-
-/// Source directory entry info from host filesystem.
-struct DirEntryInfo {
-    _inum:  u64,
-    dtype:  u8,
-    name:   CString,
-    stat:   rustix::fs::Stat,
-}
-
+/// The tree under @src copied into @root, whose directory entries the source
+/// doesn't have are deleted.
 fn copy_dir(
     fs: &Fs,
     s: &mut CopyFsState,
-    dst: &mut InodeUnpacked,
-    src_fd: OwnedFd,
+    root: &mut InodeUnpacked,
+    src: OwnedFd,
     src_path: &CStr,
 ) -> Result<(), BchError> {
-    // Dir::read_from borrows the fd (creating an internal dup for iteration),
-    // so src_fd remains available for fstatat/openat/fchdir below.
-    let mut dir = rustix::fs::Dir::read_from(&src_fd)?;
+    let mut noatime = walkdir::OpenOptions::new();
+    noatime.custom_flags(libc::O_NOATIME);
 
-    let mut dirents = Vec::new();
+    let mut walk = Cursor::builder()
+        .min_depth(1)
+        .sort_by(|a, b| copy_order(a).cmp(&copy_order(b)))
+        .open_options(noatime)
+        .build_from(src.into());
+    let src_path = Path::new(OsStr::from_bytes(src_path.to_bytes()));
+    let mut dirs = vec![DstDir::new(fs, std::mem::take(root), None)?];
 
-    while let Some(entry) = dir.read() {
-        let entry = entry?;
+    while let Some(entry) = walk.next() {
+        let entry = entry.map_err(|e| {
+            eprintln!("{}", walk_error(src_path, &e));
+            std::io::Error::from(e)
+        })?;
 
-        let name = entry.file_name();
+        while dirs.len() > entry.dir_entry().depth() {
+            dirs.pop().unwrap().finish(fs, s)?;
+        }
 
-        let stat = match rustix::fs::statat(
-            &src_fd,
-            name,
-            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-        ) {
-            Ok(stat) => stat,
-            Err(_) => continue,
-        };
+        let dent = entry.dir_entry();
+        let is_dir = dent.file_type().is_dir();
+        let name = CString::new(dent.file_name().as_bytes()).expect("a dirent's name has no NUL");
+        let path = CString::new(src_path.join(dent.relative_path()).into_os_string().into_vec())
+            .expect("a path of names with no NUL");
+        let parent = entry.parent().expect("a parent: no max_open, so every directory stays open");
 
-        dirents.push(DirEntryInfo {
-            _inum: entry.ino(),
-            dtype: file_type_to_dtype(entry.file_type()),
-            name: name.to_owned(),
-            stat,
-        });
+        match copy_entry(fs, s, dirs.last_mut().unwrap(), parent, &name, &path)? {
+            Some(dir) => dirs.push(dir),
+            None if is_dir => walk.skip_current_dir(),
+            None => {}
+        }
     }
 
-    drop(dir);
-
-    // Sort by (type, name)
-    dirents.sort_by(|a, b| {
-        a.dtype.cmp(&b.dtype).then_with(|| a.name.cmp(&b.name))
-    });
-
-    let dir_inum = subvol_inum(dst.bi_inum);
-
-    delete_non_matching_dirents(fs, s, dir_inum, dst, &dirents)?;
-
-    let oflags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOATIME;
-
-    for d in &dirents {
-        rustix::process::fchdir(&src_fd)?;
-
-        let name_str = d.name.to_str().unwrap_or("?");
-        if name_str == "." || name_str == ".." || name_str == "lost+found" {
-            continue;
-        }
-
-        // an ino_t: 32 bits on some targets
-        #[allow(clippy::unnecessary_cast)]
-        let src_ino = d.stat.st_ino as u64;
-
-        if s.migrate_type == MigrateType::Migrate && src_ino == s.bcachefs_inum {
-            continue;
-        }
-
-        s.total_files += 1;
-
-        let child_path = CString::new(format!(
-            "{}/{}",
-            src_path.to_string_lossy(),
-            name_str
-        )).unwrap();
-
-        if s.migrate_type == MigrateType::Migrate && d.stat.st_dev != s.dev {
-            eprintln!("{} does not have correct st_dev!", child_path.to_string_lossy());
-            return Err(BchError::from(Errcode::EINVAL_migrate_st_dev));
-        }
-
-        // Hardlink handling
-        if FileType::from_raw_mode(d.stat.st_mode) == FileType::RegularFile && d.stat.st_nlink > 1 {
-            if let Some(&dst_ino) = s.hardlinks.get(&src_ino) {
-                create_or_update_link(
-                    fs, dir_inum, dst, &d.name,
-                    subvol_inum(dst_ino),
-                )?;
-                continue;
-            }
-        }
-
-        let mut inode = create_or_update_file(
-            fs, dir_inum, dst, &d.name,
-            d.stat.st_uid, d.stat.st_gid,
-            umode_t(d.stat.st_mode as u16), dev_t::from_user(d.stat.st_rdev),
-        )?;
-
-        let dst_child_inum = subvol_inum(inode.bi_inum);
-
-        // Record hardlink destination
-        if FileType::from_raw_mode(d.stat.st_mode) == FileType::RegularFile && d.stat.st_nlink > 1 {
-            s.hardlinks.insert(src_ino, inode.bi_inum);
-        }
-
-        let name_cstr = &d.name;
-        copy_xattrs(fs, &mut inode, name_cstr)?;
-
-        match mode_to_type(d.stat.st_mode) {
-            DT_DIR => {
-                let fd = rustix::fs::openat(&src_fd, &d.name, oflags, rustix::fs::Mode::empty())?;
-                copy_dir(fs, s, &mut inode, fd, &child_path)?;
-            }
-            DT_REG => {
-                inode.bi_size = d.stat.st_size as u64;
-
-                let fd = rustix::fs::openat(&src_fd, &d.name, oflags, rustix::fs::Mode::empty())?;
-
-                if s.migrate_type == MigrateType::Migrate {
-                    link_file_data(fs, s, &mut inode, fd.as_fd(), &child_path, d.stat.st_size as u64)?;
-                } else {
-                    copy_sync_file_data(fs, s, dst_child_inum, &mut inode, fd.as_fd(), d.stat.st_size as u64)?;
-                }
-                // fd dropped here — close is automatic
-            }
-            DT_LNK => {
-                inode.bi_size = d.stat.st_size as u64;
-                copy_link(fs, dst_child_inum, &mut inode, name_cstr)?;
-            }
-            _ => {
-                // DT_FIFO, DT_CHR, DT_BLK, DT_SOCK, DT_WHT — nothing else to copy
-            }
-        }
-
-        copy_times(fs, &mut inode, &d.stat);
-        update_inode(fs, &inode)?;
+    while dirs.len() > 1 {
+        dirs.pop().unwrap().finish(fs, s)?;
     }
-
+    *root = dirs.pop().unwrap().finish(fs, s)?;
     Ok(())
+}
+
+/// @name in @parent, at @path, copied into @dir: if it's a directory to copy
+/// the contents of, the one it was copied to.
+fn copy_entry(
+    fs: &Fs,
+    s: &mut CopyFsState,
+    dir: &mut DstDir,
+    parent: &walkdir::cursor::Dir,
+    name: &CStr,
+    path: &CStr,
+) -> Result<Option<DstDir>, BchError> {
+    let Ok(stat) = rustix::fs::statat(parent, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) else {
+        return Ok(None);
+    };
+    dir.stale.remove(name);
+
+    if name.to_bytes() == b"lost+found" {
+        return Ok(None);
+    }
+
+    // an ino_t: 32 bits on some targets
+    #[allow(clippy::unnecessary_cast)]
+    let src_ino = stat.st_ino as u64;
+
+    if s.migrate_type == MigrateType::Migrate && src_ino == s.bcachefs_inum {
+        return Ok(None);
+    }
+
+    s.total_files += 1;
+
+    if s.migrate_type == MigrateType::Migrate && stat.st_dev != s.dev {
+        eprintln!("{} does not have correct st_dev!", path.to_string_lossy());
+        return Err(BchError::from(Errcode::EINVAL_migrate_st_dev));
+    }
+
+    let dir_inum = subvol_inum(dir.inode.bi_inum);
+    let hardlinked = FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_nlink > 1;
+
+    if hardlinked {
+        if let Some(&dst_ino) = s.hardlinks.get(&src_ino) {
+            create_or_update_link(fs, dir_inum, &mut dir.inode, name, subvol_inum(dst_ino))?;
+            return Ok(None);
+        }
+    }
+
+    let mut inode = create_or_update_file(
+        fs, dir_inum, &mut dir.inode, name,
+        stat.st_uid, stat.st_gid,
+        umode_t(stat.st_mode as u16), dev_t::from_user(stat.st_rdev),
+    )?;
+
+    let dst_child_inum = subvol_inum(inode.bi_inum);
+
+    if hardlinked {
+        s.hardlinks.insert(src_ino, inode.bi_inum);
+    }
+
+    // copy_xattrs() and copy_link() go by name
+    rustix::process::fchdir(parent)?;
+    copy_xattrs(fs, &mut inode, name)?;
+
+    match mode_to_type(stat.st_mode) {
+        DT_DIR => return Ok(Some(DstDir::new(fs, inode, Some(stat))?)),
+        DT_REG => {
+            inode.bi_size = stat.st_size as u64;
+
+            let fd = rustix::fs::openat(parent, name,
+                rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOATIME |
+                rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty())?;
+
+            if s.migrate_type == MigrateType::Migrate {
+                link_file_data(fs, s, &mut inode, fd.as_fd(), path, stat.st_size as u64)?;
+            } else {
+                copy_sync_file_data(fs, s, dst_child_inum, &mut inode, fd.as_fd(), stat.st_size as u64)?;
+            }
+        }
+        DT_LNK => {
+            inode.bi_size = stat.st_size as u64;
+            copy_link(fs, dst_child_inum, &mut inode, name)?;
+        }
+        _ => {
+            // DT_FIFO, DT_CHR, DT_BLK, DT_SOCK, DT_WHT — nothing else to copy
+        }
+    }
+
+    copy_times(fs, &mut inode, &stat);
+    update_inode(fs, &inode)?;
+    Ok(None)
 }
 
 fn first_device_total_sectors(fs: &Fs) -> u64 {
@@ -1075,8 +1070,7 @@ pub fn copy_fs(
     let dot = CString::new(".").unwrap();
     copy_xattrs(fs, &mut root_inode, &dot)?;
 
-    let dup_fd = rustix::io::dup(src_fd)?;
-    copy_dir(fs, s, &mut root_inode, dup_fd, src_path)?;
+    copy_dir(fs, s, &mut root_inode, rustix::io::dup(src_fd)?, src_path)?;
 
     if s.migrate_type == MigrateType::Migrate {
         reserve_old_fs_space(fs, &mut root_inode, &mut s.extents, s.reserve_start)?;
