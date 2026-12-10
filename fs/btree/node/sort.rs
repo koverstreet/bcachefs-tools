@@ -8,8 +8,8 @@ use crate::btree::bkey::{self, BKEY_FORMAT_CURRENT, BKEY_U64S, BkeyP};
 use crate::btree::cache::Bounce;
 use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::{key_at, keys_in, BsetTreeMut, Keys};
-use crate::btree::node::{BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
+use crate::btree::node::keys::{key_at, keys_in};
+use crate::btree::node::{BsetTreeMut, BtreeNode, BtreeNrKeys, NodeContents, NodeContentsView, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
@@ -87,7 +87,7 @@ impl<'p> SortRuns<'p> {
     /// Its runs of @keys merged into @dst, overlapping keys fixed: the u64s
     /// written, and the keys' accounting. Sets each key's needs_whiteout:
     /// they're all on disk.
-    pub fn key_sort_fix_overlapping(&mut self, keys: &Keys<'_>, dst: &mut [u64]) -> (usize, BtreeNrKeys) {
+    pub fn key_sort_fix_overlapping(&mut self, keys: &NodeContentsView<'_>, dst: &mut [u64]) -> (usize, BtreeNrKeys) {
         let used = self.used;
         let mut nr = BtreeNrKeys::default();
 
@@ -119,7 +119,7 @@ const ENTRY_KEYS: usize = offset_of!(Head<BtreeNodeEntry>, keys) / size_of::<u64
 /// Runs of keys, merged: by position, then by @tie_break - of each key's
 /// offset and key.
 struct Merge<'a, T> {
-    keys:      &'a Keys<'a>,
+    keys:      &'a NodeContentsView<'a>,
     /// The runs not yet at their ends.
     sets:      &'a mut [SortRun],
     tie_break: T,
@@ -127,7 +127,7 @@ struct Merge<'a, T> {
 
 impl<'a, T: Fn(usize, ThinRef<'_, BkeyP>, usize, ThinRef<'_, BkeyP>) -> Ordering> Merge<'a, T> {
     #[inline]
-    fn new(keys: &'a Keys<'a>, sets: &'a mut [SortRun], tie_break: T) -> Self {
+    fn new(keys: &'a NodeContentsView<'a>, sets: &'a mut [SortRun], tie_break: T) -> Self {
         assert!(sets.iter().all(|s| s.end as usize <= keys.buf.len()), "a sort's run past the keys it has");
         let mut iter = Merge { keys, sets, tie_break };
 
@@ -260,7 +260,7 @@ fn verify_no_dups(b: &NodeMeta, buf: &[u64], start: usize, end: usize) {
     });
 }
 
-fn sort_bkey_ptrs(keys: &Keys<'_>, ptrs: &mut [u64]) {
+fn sort_bkey_ptrs(keys: &NodeContentsView<'_>, ptrs: &mut [u64]) {
     let cmp = |l: u64, r: u64| keys.contents().cmp_packed(key_at(keys.buf, l as usize), key_at(keys.buf, r as usize));
     let (mut n, mut a) = (ptrs.len(), ptrs.len() / 2);
 
@@ -306,7 +306,7 @@ fn sort_bkey_ptrs(keys: &Keys<'_>, ptrs: &mut [u64]) {
 }
 
 /// @keys' unwritten whiteouts sorted, in a bounce: None if there are none.
-pub fn sort_whiteouts<'f>(fs: &'f Fs, keys: &Keys<'_>) -> Option<Bounce<'f>> {
+pub fn sort_whiteouts<'f>(fs: &'f Fs, keys: &NodeContentsView<'_>) -> Option<Bounce<'f>> {
     let u64s = keys.node().whiteout_u64s.get() as usize;
 
     if u64s == 0 {
@@ -577,7 +577,7 @@ pub fn build_aux_trees(b: &BtreeNode, contents: &mut NodeContents) {
 impl WriteSortRuns {
     /// Its runs of @keys merged into @dst, for the node write: the u64s
     /// written. Clears each key's needs_whiteout: it isn't written.
-    pub fn sort_keys_keep_unwritten_whiteouts(&mut self, keys: &Keys<'_>, dst: &mut [u64]) -> usize {
+    pub fn sort_keys_keep_unwritten_whiteouts(&mut self, keys: &NodeContentsView<'_>, dst: &mut [u64]) -> usize {
         let runs = &mut self.0;
         let unwritten_whiteouts = keys.node().unwritten_whiteouts().start;
 

@@ -94,7 +94,6 @@ mod state;
 pub(crate) use bufs::node_mem_alloc;
 pub(crate) use bufs::cached_node;
 pub(crate) use alloc::OwnedNode;
-pub use bufs::NodeBufs;
 pub use bufs::{bounce_bufs, node_mem_free, Bounce, BounceBufs, NodeBuf};
 pub use pins::BtreeCachePins;
 pub(crate) use state::NodeTable;
@@ -108,7 +107,7 @@ use crate::btree::bkey::{bkey_val_to_text, val_to_text, BkeySC, BkeyVal};
 use crate::btree::interior::{BTREE_ROOT_LEVEL_BITS, BtreeRoots, BtreeRootsLive};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::bset::BsetStats;
-use crate::btree::node::{keys::Keys, BtreeNode, BtreeNodeFlags};
+use crate::btree::node::{BtreeNode, BtreeNodeFlags, NodeContentsView};
 use crate::btree::FsBtree;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data_structures::{enum_array::EnumArray, fast_list::FastList};
@@ -610,7 +609,7 @@ pub fn btree_node_pos_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode) {
 }
 
 #[cold]
-pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, keys: &Keys<'_>) {
+pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, keys: &NodeContentsView<'_>) {
     let (b, contents) = (keys.node(), keys.contents());
     let mut stats = BsetStats::default();
     keys.btree_keys_stats(&mut stats);

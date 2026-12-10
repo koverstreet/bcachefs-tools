@@ -13,8 +13,8 @@ use crate::btree::locking::BtreeNodeLockedType::BTREE_NODE_READ_LOCKED;
 use crate::btree::node::bset::MAX_BSETS;
 use crate::btree::node::sort::{btree_node_compact, btree_node_set_needs_whiteout, btree_node_sort,
     build_aux_trees, drop_whiteouts, sort_whiteouts, CompactMode, WriteSortRuns};
-use crate::btree::node::{keys::Keys, BtreeNode, BtreeNodeFlags, BtreeWriteType, NR_WRITES,
-    NodeContents, NodeKey};
+use crate::btree::node::{BtreeNode, BtreeNodeFlags, BtreeWriteType, NR_WRITES, NodeContents, NodeContentsView,
+    NodeKey};
 use crate::btree::path::{LockedNode, PathIdx, Paths, Write};
 use crate::btree::read::BsetHolder;
 use crate::btree::trans::BtreeTrans;
@@ -367,7 +367,7 @@ struct WriteClaim<'b>(&'b BtreeNode);
 
 impl WriteClaim<'_> {
     /// The node's keys, and the unwritten whiteouts readers' keys end before.
-    fn keys<'a>(&'a self, contents: &'a NodeContents) -> Keys<'a> {
+    fn keys<'a>(&'a self, contents: &'a NodeContents) -> NodeContentsView<'a> {
         self.0.keys_to(contents, self.0.buf_bytes() / size_of::<u64>())
     }
 

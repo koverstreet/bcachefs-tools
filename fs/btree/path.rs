@@ -14,8 +14,7 @@ use crate::btree::iter::{BtreeIterFlags, BtreeNodeRef, BtreeTrans};
 use crate::btree::key_cache::{BkeyCached, EntryContents};
 use crate::btree::locking::{BtreeBkeyCachedCommon, BtreeNodeLockedType::{self, *}};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::{BsetTreeMut, Keys, LastBsetMut};
-use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
+use crate::btree::node::{BsetTreeMut, BtreeNode, LastBsetMut, NodeContents, NodeContentsView, NodeKey};
 use crate::btree::traverse::advance_to_pos;
 use crate::btree::trans::TransWaiter;
 use crate::btree::update::BtreeInsertEntry;
@@ -1676,7 +1675,7 @@ impl BtreeTrans<'_> {
 }
 
 #[cold]
-fn path_verify_level_err(path: &BtreePath, level: Level, keys: &Keys<'_>, p: Option<u16>, k: Option<u16>,
+fn path_verify_level_err(path: &BtreePath, level: Level, keys: &NodeContentsView<'_>, p: Option<u16>, k: Option<u16>,
                          msg: &str) -> ! {
     let mut buf = Printbuf::new();
     prt!(&mut buf, "path should be {} key at level {}", msg, level);

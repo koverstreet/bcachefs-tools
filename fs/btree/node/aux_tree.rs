@@ -6,8 +6,8 @@ use core::ops::RangeInclusive;
 use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
     BSET_RW_AUX_TREE_VAL, BsetTreeEntry};
-use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys, BsetTree, BsetTreeMut, Keys, LastBsetMut};
-use crate::btree::node::{check_lookups, NodeMeta};
+use crate::btree::node::keys::{bkey_p_next, key_at, keys_between, set_keys};
+use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, LastBsetMut, NodeContentsView, NodeMeta};
 use crate::data_structures::eytzinger::Eytzinger1;
 use crate::format::{Bkey, Bpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
@@ -169,7 +169,7 @@ impl NodeMeta {
     }
 }
 
-impl Keys<'_> {
+impl NodeContentsView<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn __bset_aux_tree_verify(&self) {
