@@ -504,6 +504,9 @@ impl<'a, 'f> Walker<'a, 'f> {
            k: BkeySC<'_>, read_dev: Option<u32>) -> Result<Moved, BchError>
     {
         let ctxt = self.ctxt;
+        // a scan may have left it counting into scan_stats
+        ctxt.set_stats(&ctxt.trans().fs().reconcile.work_stats);
+
         if k.is::<Stripe>() {
             return reconcile_stripe(ctxt, t, k, &mut self.retry, None).map(|()| None);
         }
@@ -512,7 +515,6 @@ impl<'a, 'f> Walker<'a, 'f> {
         }
 
         let fs = t.fs();
-        ctxt.set_stats(&ctxt.trans().fs().reconcile.work_stats);
 
         let opts = get_io_opts(t, Some(&mut self.s), k)?;
         update_reconcile_opts(t, Some(&mut self.s), &opts, iter, level, k,
