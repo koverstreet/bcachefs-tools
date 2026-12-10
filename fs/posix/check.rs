@@ -626,7 +626,7 @@ pub fn reconstruct_inode(
         _ => unreachable!("reconstruct_inode() for btree {}", { btree.0 }),
     };
 
-    let mut new = inode::init(fs, 0, 0, mode | umode_t(0o600), dev_t::NONE, None);
+    let mut new = inode::init(fs, inode::Owner::ROOT, mode | umode_t(0o600), dev_t::NONE, None);
     new.bi_size     = size;
     new.bi_inum     = inum;
     new.bi_snapshot = snapshot;
@@ -682,7 +682,7 @@ pub fn reconstruct_subvol_root(
 pub fn subvol_root_create(t: &TransAttempt<'_, '_>, snapshot: u32, subvol: u32) -> Result<u64, BchError> {
     let fs = t.fs();
 
-    let mut root = inode::init(fs, 0, 0, S_IFDIR | umode_t(0o700), dev_t::NONE, None);
+    let mut root = inode::init(fs, inode::Owner::ROOT, S_IFDIR | umode_t(0o700), dev_t::NONE, None);
     root.bi_subvol = subvol;
 
     inode::create(t, &mut BtreeIter::uninit(t.trans()), &mut root, snapshot, fs.opts().inodes_32bit.get())?;

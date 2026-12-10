@@ -61,8 +61,7 @@ impl InodeInfo {
         let dir = self.vfs();
         let tmpfile = flags.contains(CreateFlags::TMPFILE);
         let name = (!tmpfile).then_some(dentry);
-        let uid = dir.uid_of(idmap.fsuid(dir));
-        let gid = dir.gid_of(idmap.fsgid(dir));
+        let owner = inode::Owner::stored(dir.uid_of(idmap.fsuid(dir)), dir.gid_of(idmap.fsgid(dir)));
         let is_posixacl = self.sb().flags() & c::SB_POSIXACL != 0;
 
         // preallocate acls + vfs inode before btree transaction, so that
@@ -98,7 +97,7 @@ impl InodeInfo {
 
         let inum = trans.lockrestart_do(|t| {
             namei::create_trans(t, self.inum(), &mut dir_u, &mut inode_u, &mut subvol,
-                                name.map(|d| d.name()), uid, gid, mode, rdev,
+                                name.map(|d| d.name()), owner, mode, rdev,
                                 default_acl.as_ref(), acl.as_ref(), snapshot_src, flags)?;
             let qid = quota::qid(&inode_u);
             if quota {
@@ -437,10 +436,10 @@ impl InodeOps for DirOps {
                     inode::init_early(fs, &mut w);
 
                     let mut new_subvol = Subvolume::default();
-                    let uid = src_dir.vfs().uid_of(current_fsuid());
-                    let gid = src_dir.vfs().gid_of(current_fsgid());
+                    let owner = inode::Owner::stored(src_dir.vfs().uid_of(current_fsuid()),
+                                                     src_dir.vfs().gid_of(current_fsgid()));
                     namei::create_trans(t, src_dir.inum(), &mut src_dir_u, &mut w, &mut new_subvol,
-                                        Some(src_dentry.name()), uid, gid,
+                                        Some(src_dentry.name()), owner,
                                         S_IFCHR | WHITEOUT_MODE, dev_t::NONE,
                                         None, None, SubvolInum::default(), CreateFlags::empty())?;
                     if !src_dir.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {

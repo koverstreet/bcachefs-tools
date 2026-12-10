@@ -1667,6 +1667,26 @@ crate::recovery_pass!(kill_i_generation_keys => kill_i_generation_keys);
 // the VFS's create does it before its transaction - then init_late(), what
 // does, once the transaction has read the parent (namei::create_trans()).
 
+/// A new inode's uid and gid as stored: already mapped through any idmap.
+#[derive(Clone, Copy)]
+pub struct Owner {
+    uid: c::uid_t,
+    gid: c::gid_t,
+}
+
+impl Owner {
+    /// For what the filesystem makes itself: the root directory, lost+found.
+    pub const ROOT: Owner = Owner { uid: 0, gid: 0 };
+
+    pub const fn stored(uid: c::uid_t, gid: c::gid_t) -> Self {
+        Owner { uid, gid }
+    }
+
+    pub(super) fn uid(self) -> c::uid_t {
+        self.uid
+    }
+}
+
 /// Start a new inode: zeroed, but for its hash type - per the str_hash
 /// option - and a random hash seed.
 pub fn init_early(fs: &Fs, inode: &mut InodeUnpacked) {
@@ -1679,20 +1699,18 @@ pub fn init_early(fs: &Fs, inode: &mut InodeUnpacked) {
 /// @parent's inode options, and from a setgid @parent its group - and setgid
 /// itself, for a directory. Only a directory is casefolded; if it is, it has
 /// a case insensitive directory below it - itself.
-#[allow(clippy::too_many_arguments)]
 pub fn init_late(
     fs:     &Fs,
     inode:  &mut InodeUnpacked,
     now:    u64,
-    uid:    c::uid_t,
-    gid:    c::gid_t,
+    owner:  Owner,
     mode:   umode_t,
     rdev:   dev_t,
     parent: Option<&InodeUnpacked>,
 ) {
     inode.bi_mode  = mode;
-    inode.bi_uid   = uid;
-    inode.bi_gid   = gid;
+    inode.bi_uid   = owner.uid;
+    inode.bi_gid   = owner.gid;
     inode.bi_dev   = rdev.to_disk();
     inode.bi_atime = now;
     inode.bi_mtime = now;
@@ -1722,15 +1740,14 @@ pub fn init_late(
 /// A new inode, made now: init_early(), then init_late().
 pub fn init(
     fs:     &Fs,
-    uid:    c::uid_t,
-    gid:    c::gid_t,
+    owner:  Owner,
     mode:   umode_t,
     rdev:   dev_t,
     parent: Option<&InodeUnpacked>,
 ) -> InodeUnpacked {
     let mut inode = InodeUnpacked::default();
     init_early(fs, &mut inode);
-    init_late(fs, &mut inode, fs.current_time(), uid, gid, mode, rdev, parent);
+    init_late(fs, &mut inode, fs.current_time(), owner, mode, rdev, parent);
     inode
 }
 

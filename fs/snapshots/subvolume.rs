@@ -592,7 +592,7 @@ fn check_subvol<'a, 't>(
                 // contents under lost+found
                 let mut inode = InodeUnpacked::default();
                 inode::init_early(fs, &mut inode);
-                inode::init_late(fs, &mut inode, fs.current_time(), 0, 0,
+                inode::init_late(fs, &mut inode, fs.current_time(), inode::Owner::ROOT,
                                  S_IFDIR | umode_t(0o700), dev_t::NONE, None);
                 inode.bi_inum          = root.inum;
                 inode.bi_snapshot      = s.v().snapshot();

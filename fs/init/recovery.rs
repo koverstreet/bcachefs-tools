@@ -1189,7 +1189,7 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
 // journal_replay() - the deepest of a new filesystem's stacks
 #[inline(never)]
 fn create_root(fs: &Fs) -> Result<(), BchError> {
-    let mut root_inode = inode::init(fs, 0, 0, S_IFDIR | umode_t(0o755), dev_t::NONE, None);
+    let mut root_inode = inode::init(fs, inode::Owner::ROOT, S_IFDIR | umode_t(0o755), dev_t::NONE, None);
     root_inode.bi_inum = BCACHEFS_ROOT_INO.into();
     root_inode.bi_subvol = BCACHEFS_ROOT_SUBVOL;
     let mut packed_inode = inode::pack(&root_inode);
@@ -1205,7 +1205,7 @@ fn create_root(fs: &Fs) -> Result<(), BchError> {
     let mut new_subvol = Subvolume::default();
     fs.log().err_msg(fs.trans_commit_do(None, CommitFlags::empty(), |t| {
         namei::create_trans(t, SubvolInum::ROOT, &mut root_inode, &mut lostfound_inode, &mut new_subvol,
-                            Some(OsStr::from_bytes(b"lost+found")), 0, 0, S_IFDIR | umode_t(0o700), dev_t::NONE,
+                            Some(OsStr::from_bytes(b"lost+found")), inode::Owner::ROOT, S_IFDIR | umode_t(0o700), dev_t::NONE,
                             None, None, SubvolInum::default(), CreateFlags::empty())
     }), message!("creating lost+found"))?;
     Ok(())

@@ -76,7 +76,7 @@ fn check_root_trans(t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
                                        BtreeIterFlags::empty()).found()? {
         None => {
             if mustfix_fsck_err!(t, root_dir_missing, "root directory missing")? {
-                let mut root_inode = inode::init(fs, 0, 0, root_dir_mode, dev_t::NONE, None);
+                let mut root_inode = inode::init(fs, inode::Owner::ROOT, root_dir_mode, dev_t::NONE, None);
                 root_inode.bi_inum     = inum;
                 root_inode.bi_snapshot = snapshot;
 

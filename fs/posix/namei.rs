@@ -33,11 +33,10 @@ use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt,
     UpdateTriggerFlags,
 };
-use crate::c;
 use crate::data::reconcile::format::ExtentReconcile;
 use crate::posix::{dirent_format, inode, str_hash};
 use crate::posix::dirent_format::DType;
-use crate::posix::inode::InodeUnpacked;
+use crate::posix::inode::{InodeUnpacked, Owner};
 use crate::posix::dev::dev_t;
 use crate::posix::mode::umode_t;
 use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags};
@@ -91,8 +90,8 @@ pub(crate) fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
 
 // ── Create, link, unlink, rename ─────────────────────────────────────────
 
-/// Create @name in directory @dir, an inode of @mode - filled in from @uid,
-/// @gid, @rdev, and its parent - or, with SNAPSHOT, a snapshot of subvolume
+/// Create @name in directory @dir, an inode of @mode - filled in from @owner,
+/// @rdev, and its parent - or, with SNAPSHOT, a snapshot of subvolume
 /// @snapshot_src, its root found if @snapshot_src.inum is 0. SUBVOL makes the
 /// new directory a subvolume's root, SNAPSHOT_RO the snapshot read-only, and
 /// TMPFILE gives the inode no name - @name is None then, and only then.
@@ -108,8 +107,7 @@ pub fn create_trans(
     new_inode:        &mut InodeUnpacked,
     new_subvol:       &mut Subvolume,
     name:             Option<&OsStr>,
-    uid:              c::uid_t,
-    gid:              c::gid_t,
+    owner:            Owner,
     mode:             umode_t,
     rdev:             dev_t,
     default_acl:      Option<&PosixAcl>,
@@ -135,7 +133,7 @@ pub fn create_trans(
 
     if !flags.contains(CreateFlags::SNAPSHOT) {
         // Normal create path - allocate a new inode:
-        inode::init_late(fs, new_inode, now, uid, gid, mode, rdev, Some(dir_u));
+        inode::init_late(fs, new_inode, now, owner, mode, rdev, Some(dir_u));
 
         if flags.contains(CreateFlags::TMPFILE) {
             new_inode.set_flag(InodeFlags::unlinked, true);
@@ -170,7 +168,7 @@ pub fn create_trans(
 
         // If we're not root, we have to own the subvolume being snapshotted
         // - in that order: capable() records using the capability.
-        if uid != 0 && !capable(Capability::Fowner) && new_inode.bi_uid != uid {
+        if owner.uid() != 0 && !capable(Capability::Fowner) && new_inode.bi_uid != owner.uid() {
             return Err(fs.err(Errcode::EPERM_non_admin_or_owner));
         }
 
