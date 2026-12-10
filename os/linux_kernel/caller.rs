@@ -52,18 +52,9 @@ impl<'f> Caller<'f> {
     }
 
     pub(in crate::os) fn of(file: &'f File) -> Self {
-        let file = file.as_ptr();
         // SAFETY: an open file's mount. READ_ONCE(), as mnt_idmap(): the
         // idmap is published by do_idmap_mount()'s smp_store_release()
-        let idmap = unsafe {
-            // 6.18 made f_path a const union member, __f_path its writable alias
-            #[cfg(linux_ge = "6.18")]
-            let mnt = (*file).__bindgen_anon_1.f_path.mnt;
-            #[cfg(not(linux_ge = "6.18"))]
-            let mnt = (*file).f_path.mnt;
-            read_volatile(&raw const (*mnt).mnt_idmap)
-        };
-        Caller(idmap, PhantomData)
+        Caller(unsafe { read_volatile(&raw const (*file.mnt()).mnt_idmap) }, PhantomData)
     }
 
     pub(in crate::os) fn as_ptr(self) -> RawIdmap {

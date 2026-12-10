@@ -5,6 +5,12 @@
 //! Removing, a path's last component to create or remove, with its parent
 //! locked and its mount's write access held.
 //!
+//! Each ends on the mount of the ioctl's file, or is EXDEV: the ioctl's
+//! permission checks and new owners go through that mount. LOOKUP_NO_XDEV
+//! also keeps the walk on one mount where the VFS takes it: UserPath's, and
+//! a removal's from 7.2. The create helpers pass their parent walk only
+//! LOOKUP_REVAL, and the removal ones before 7.2 take no flags.
+//!
 //! The VFS's helpers for the last two changed twice. Before 6.18 they're
 //! user_path_create() and done_path_create(), and the removal lookup,
 //! user_path_locked_at(), takes the parent's lock without the write access -
@@ -23,13 +29,21 @@ use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::util::ffi::c_char;
 
 use crate::os::dentry::Dentry;
-use crate::os::file::Any;
+use crate::os::file::{Any, File};
 use crate::os::ops::from_raw;
-use crate::os::super_block::IsInode;
+use crate::os::super_block::{IsInode, SuperBlock, SuperOps};
 use crate::posix::mode::umode_t;
 
 fn user_ptr(addr: u64) -> *const c_char {
     addr as usize as *const c_char
+}
+
+/// EXDEV unless @path is on @file's mount, and of @sb, whose inodes it then
+/// has.
+fn on_mount<T: SuperOps>(path: &c::path, file: &File, sb: &SuperBlock<T>) -> Result<(), Errno> {
+    // SAFETY: held by @path
+    let dentry = unsafe { Dentry::<Any>::borrow_raw(path.dentry) };
+    if path.mnt == file.mnt() && dentry.on(sb).is_some() { Ok(()) } else { Err(Errno::EXDEV) }
 }
 
 /// A path the VFS passes an op - getattr's - held for the call: of the
@@ -48,39 +62,47 @@ impl<I> Path<I> {
     }
 }
 
-/// A path looked up, from directory fd @dirfd: path_put() when it drops.
-#[rustc_has_incoherent_inherent_impls]
-pub struct UserPath(c::path);
+/// A path looked up, from directory fd @dirfd, on @file's mount: path_put()
+/// when it drops.
+pub struct UserPath<I = Any>(c::path, PhantomData<I>);
 
 impl UserPath {
-    pub fn at(dirfd: i32, name: u64, flags: u32) -> Result<Self, Errno> {
+    pub fn at<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64, flags: u32)
+        -> Result<UserPath<T::Inode>, Errno>
+    {
         let mut p = MaybeUninit::uninit();
-        ret_to_result_void(unsafe { c::user_path_at(dirfd, user_ptr(name), flags, p.as_mut_ptr()) })?;
+        ret_to_result_void(unsafe { c::user_path_at(dirfd, user_ptr(name), flags | c::LOOKUP_NO_XDEV, p.as_mut_ptr()) })?;
         // SAFETY: user_path_at() filled it in
-        Ok(UserPath(unsafe { p.assume_init() }))
+        let p = UserPath(unsafe { p.assume_init() }, PhantomData);
+        on_mount(&p.0, file, sb)?;
+        Ok(p)
     }
+}
 
-    pub fn dentry(&self) -> Dentry<'_> {
+impl<I> UserPath<I> {
+    pub fn dentry(&self) -> Dentry<'_, I> {
         unsafe { Dentry::borrow_raw(self.0.dentry) }
     }
 }
 
-impl Drop for UserPath {
+impl<I> Drop for UserPath<I> {
     fn drop(&mut self) {
         unsafe { c::path_put(&self.0) }
     }
 }
 
 /// A last component to create - @dentry, negative unless it exists - in
-/// @path, the parent, locked, its mount writable.
-#[rustc_has_incoherent_inherent_impls]
-pub struct Creating {
-    pub path:   c::path,
-    pub dentry: *mut c::dentry,
+/// @path, the parent, locked, its mount writable and @file's.
+pub struct Creating<I = Any> {
+    path:   c::path,
+    dentry: *mut c::dentry,
+    _inode: PhantomData<I>,
 }
 
 impl Creating {
-    pub fn start(dirfd: i32, name: u64) -> Result<Self, Errno> {
+    pub fn start<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64)
+        -> Result<Creating<T::Inode>, Errno>
+    {
         let mut path = MaybeUninit::uninit();
         // SAFETY: the VFS's, filling in @path if it succeeds
         let dentry = unsafe {
@@ -91,16 +113,20 @@ impl Creating {
             d
         };
         let dentry = errptr_to_result(NonNull::new(dentry).expect("a dentry, or an error"))?.as_ptr();
-        Ok(Creating { path: unsafe { path.assume_init() }, dentry })
+        let c = Creating { path: unsafe { path.assume_init() }, dentry, _inode: PhantomData };
+        on_mount(&c.path, file, sb)?;
+        Ok(c)
     }
+}
 
+impl<I> Creating<I> {
     /// The dentry to create: negative.
-    pub fn dentry(&self) -> Dentry<'_> {
+    pub fn dentry(&self) -> Dentry<'_, I> {
         unsafe { Dentry::borrow_raw(self.dentry) }
     }
 
     /// The directory it's in, held and locked.
-    pub fn dir(&self) -> Dentry<'_> {
+    pub fn dir(&self) -> Dentry<'_, I> {
         unsafe { Dentry::borrow_raw(self.path.dentry) }
     }
 
@@ -115,7 +141,7 @@ impl Creating {
     }
 }
 
-impl Drop for Creating {
+impl<I> Drop for Creating<I> {
     fn drop(&mut self) {
         #[cfg(linux_ge = "6.18")]
         unsafe { c::end_creating_path(&self.path, self.dentry) }
@@ -125,28 +151,34 @@ impl Drop for Creating {
 }
 
 /// A last component to remove, @victim, in @path, the parent, locked, its
-/// mount writable.
-#[rustc_has_incoherent_inherent_impls]
-pub struct Removing {
-    pub path:   c::path,
-    pub victim: *mut c::dentry,
+/// mount writable and @file's.
+pub struct Removing<I = Any> {
+    path:   c::path,
+    victim: *mut c::dentry,
+    _inode: PhantomData<I>,
 }
 
 impl Removing {
-    pub fn start(dirfd: i32, name: u64) -> Result<Self, Errno> {
+    pub fn start<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64)
+        -> Result<Removing<T::Inode>, Errno>
+    {
         let mut path = MaybeUninit::<c::path>::uninit();
         let victim = unsafe { start_removing(dirfd, user_ptr(name), path.as_mut_ptr()) };
         let victim = errptr_to_result(NonNull::new(victim).expect("a dentry, or an error"))?.as_ptr();
-        Ok(Removing { path: unsafe { path.assume_init() }, victim })
+        let r = Removing { path: unsafe { path.assume_init() }, victim, _inode: PhantomData };
+        on_mount(&r.path, file, sb)?;
+        Ok(r)
     }
+}
 
+impl<I> Removing<I> {
     /// The dentry to remove.
-    pub fn victim(&self) -> Dentry<'_> {
+    pub fn victim(&self) -> Dentry<'_, I> {
         unsafe { Dentry::borrow_raw(self.victim) }
     }
 
     /// The directory it's in, held and locked.
-    pub fn dir(&self) -> Dentry<'_> {
+    pub fn dir(&self) -> Dentry<'_, I> {
         unsafe { Dentry::borrow_raw(self.path.dentry) }
     }
 
@@ -156,7 +188,7 @@ impl Removing {
     }
 }
 
-impl Drop for Removing {
+impl<I> Drop for Removing<I> {
     fn drop(&mut self) {
         #[cfg(linux_ge = "6.18")]
         unsafe { c::end_removing_path(&self.path, self.victim) }
@@ -176,7 +208,7 @@ unsafe fn start_removing(dirfd: i32, name: *const c_char, path: *mut c::path) ->
 unsafe fn start_removing(dirfd: i32, name: *const c_char, path: *mut c::path) -> *mut c::dentry {
     unsafe {
         let mut victim = MaybeUninit::<c::path>::uninit();
-        let ret = c::user_path_at(dirfd, name, 0, victim.as_mut_ptr());
+        let ret = c::user_path_at(dirfd, name, c::LOOKUP_NO_XDEV, victim.as_mut_ptr());
         if let Some(e) = Errno::new(ret) {
             return e.err_ptr();
         }

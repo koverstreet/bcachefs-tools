@@ -23,7 +23,6 @@ pub mod io;
 pub mod namei;
 pub mod new_inode;
 pub mod pagecache;
-pub mod path;
 pub mod status_fd;
 pub mod super_block;
 pub mod ioctl;

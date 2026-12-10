@@ -155,18 +155,18 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
         }
         c::FS_IOC_SETVERSION => Err(Errcode::ENOTTY_setversion.into()),
         <BCH_IOCTL_SUBVOLUME_CREATE as Ioctl>::OPCODE =>
-            BCH_IOCTL_SUBVOLUME_CREATE::input(user, |a| subvolume_create(fs, file, a, ErrMsg::Log)),
+            BCH_IOCTL_SUBVOLUME_CREATE::input(user, |a| subvolume_create(inode.sb(), file, a, ErrMsg::Log)),
         <BCH_IOCTL_SUBVOLUME_CREATE_v2 as Ioctl>::OPCODE =>
             BCH_IOCTL_SUBVOLUME_CREATE_v2::input(user, |a| {
                 let (a, err) = a.split();
-                subvolume_create(fs, file, a, err)
+                subvolume_create(inode.sb(), file, a, err)
             }),
         <BCH_IOCTL_SUBVOLUME_DESTROY as Ioctl>::OPCODE =>
-            BCH_IOCTL_SUBVOLUME_DESTROY::input(user, |a| subvolume_destroy(fs, file, a, ErrMsg::Log)),
+            BCH_IOCTL_SUBVOLUME_DESTROY::input(user, |a| subvolume_destroy(inode.sb(), file, a, ErrMsg::Log)),
         <BCH_IOCTL_SUBVOLUME_DESTROY_v2 as Ioctl>::OPCODE =>
             BCH_IOCTL_SUBVOLUME_DESTROY_v2::input(user, |a| {
                 let (a, err) = a.split();
-                subvolume_destroy(fs, file, a, err)
+                subvolume_destroy(inode.sb(), file, a, err)
             }),
         <BCHFS_IOC_PREAD_RAW as Ioctl>::OPCODE =>
             BCHFS_IOC_PREAD_RAW::arg(user, |a| match regular {
@@ -234,22 +234,23 @@ impl V2 for IoctlSubvolumeV2 {
     }
 }
 
-fn subvolume_create(fs: &Fs, file: &File, a: IoctlSubvolume, err: ErrMsg)
+fn subvolume_create(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: ErrMsg)
     -> Result<(), BchError>
 {
     let mut msg = Printbuf::new();
-    let ret = create_subvolume(fs, file, a, &mut msg);
-    err.report(&mut msg, ret, |ret, msg| fs.log().err_msg(ret, crate::message!("{}", msg)))
+    let ret = create_subvolume(sb, file, a, &mut msg);
+    err.report(&mut msg, ret, |ret, msg| sb.fs().log().err_msg(ret, crate::message!("{}", msg)))
 }
 
 /// BCH_IOCTL_SUBVOLUME_CREATE: a subvolume at @a.dst_ptr - with
 /// SubvolFlags::SNAPSHOT_CREATE a snapshot, of the subvolume @a.src_ptr is in,
 /// or else the one the new directory's in.
-fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
+fn create_subvolume(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
     -> Result<(), BchError>
 {
     use Errcode as E;
     use crate::bcachefs_ioctl::SubvolFlags as F;
+    let fs = sb.fs();
 
     let Some(flags) = a.flags.known() else {
         prt!(err, "invalid flags");
@@ -269,22 +270,24 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
     }
 
     // Held until the snapshot's made, as C held it
-    let src = (a.src_ptr != 0).then(|| UserPath::at(a.dirfd as i32, a.src_ptr, c::LOOKUP_FOLLOW))
-        .transpose()?;
-    let mut snapshot_src = SubvolInum::default();
-    if let Some(src) = &src {
-        let Some(inode) = src.on(fs) else {
-            prt!(err, "src_path not on dst filesystem");
-            return fs.throw(Errcode::EXDEV_create_subvol_src);
-        };
-        snapshot_src = inode.inum();
-    }
+    let src = (a.src_ptr != 0).then(|| UserPath::at(file, sb, a.dirfd as i32, a.src_ptr, c::LOOKUP_FOLLOW))
+        .transpose()
+        .map_err(|e| if e == Errno::EXDEV {
+            prt!(err, "src_path not on the mount the ioctl was called on");
+            fs.err(Errcode::EXDEV_create_subvol_src)
+        } else {
+            e.into()
+        })?;
+    let mut snapshot_src = src.as_ref().map_or_else(SubvolInum::default, |src| src.dentry().inode().inum());
 
-    let dst = Creating::start(a.dirfd as i32, a.dst_ptr)?;
-    let Some((dentry, dir)) = dst.on(fs) else {
-        prt!(err, "dst_path not on dst filesystem");
-        return fs.throw(Errcode::EXDEV_create_subvol_dst);
-    };
+    let dst = Creating::start(file, sb, a.dirfd as i32, a.dst_ptr)
+        .map_err(|e| if e == Errno::EXDEV {
+            prt!(err, "dst_path not on the mount the ioctl was called on");
+            fs.err(Errcode::EXDEV_create_subvol_dst)
+        } else {
+            e.into()
+        })?;
+    let (dentry, dir) = (dst.dentry(), dst.dir().inode());
     let caller = file.caller();
     caller.may_create(dir.vfs(), dentry).map_err(|e| {
         if e == Errno::EEXIST {
@@ -298,8 +301,6 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
             e.into()
         }
     })?;
-
-    let sb = dir.sb();
 
     let mut mode = umode_t(a.mode);
     if sb.flags() & c::SB_POSIXACL == 0 {
@@ -340,18 +341,18 @@ fn subvol_root(fs: &Fs, subvol: u32) -> Result<SubvolInum, BchError> {
 
 /// BCH_IOCTL_SUBVOLUME_DESTROY: the subvolume whose root is @a.dst_ptr,
 /// unlinked, and deleted.
-fn subvolume_destroy(fs: &Fs, file: &File, a: IoctlSubvolume, err: ErrMsg)
+fn subvolume_destroy(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: ErrMsg)
     -> Result<(), BchError>
 {
+    let fs = sb.fs();
     let ret = (|| {
         if !a.flags.is_empty() {
             return fs.throw(Errcode::EINVAL_subvol_destroy_bad_flags);
         }
 
-        let r = Removing::start(a.dirfd as i32, a.dst_ptr)?;
-        let Some((victim, dir)) = r.on(fs) else {
-            return fs.throw(Errcode::EXDEV_destroy_subvol);
-        };
+        let r = Removing::start(file, sb, a.dirfd as i32, a.dst_ptr)
+            .map_err(|e| if e == Errno::EXDEV { fs.err(Errcode::EXDEV_destroy_subvol) } else { e.into() })?;
+        let (victim, dir) = (r.victim(), r.dir().inode());
 
         file.caller().may(victim.inode().vfs(), c::MAY_WRITE)?;
         dir.unlink(victim, true)?;

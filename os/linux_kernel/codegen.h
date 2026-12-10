@@ -180,8 +180,9 @@ const unsigned int RUST_CONST_HELPER_FS_IOC32_GETVERSION	= FS_IOC32_GETVERSION;
 const unsigned int RUST_CONST_HELPER_DCACHE_OP_HASH	= DCACHE_OP_HASH;
 const unsigned int RUST_CONST_HELPER_DCACHE_OP_COMPARE	= DCACHE_OP_COMPARE;
 
-/* a path lookup's flag, and a superblock's: vfs/ioctl.rs's subvolume create */
+/* path lookups' flags, and a superblock's: vfs/ioctl.rs's subvolume create */
 const unsigned int RUST_CONST_HELPER_LOOKUP_FOLLOW	= LOOKUP_FOLLOW;
+const unsigned int RUST_CONST_HELPER_LOOKUP_NO_XDEV	= LOOKUP_NO_XDEV;
 const unsigned long RUST_CONST_HELPER_SB_POSIXACL	= SB_POSIXACL;
 const unsigned int RUST_CONST_HELPER__IOC_NONE		= _IOC_NONE;
 const unsigned int RUST_CONST_HELPER__IOC_READ		= _IOC_READ;

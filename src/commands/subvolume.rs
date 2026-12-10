@@ -1,5 +1,5 @@
-use std::{collections::{HashMap, HashSet}, ffi::CStr, mem, os::fd::OwnedFd,
-    path::{Path, PathBuf}, process::ExitCode};
+use std::{collections::{HashMap, HashSet}, ffi::CStr, iter, mem, os::fd::OwnedFd,
+    path::{Component, Path, PathBuf}, process::ExitCode};
 use chrono::{Local, TimeZone};
 
 use anyhow::{anyhow, ensure, Context, Result};
@@ -835,31 +835,46 @@ fn subvolume(cli: Cli) -> Result<ExitCode> {
     Ok(if skipped.any() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
-/// Open a handle on the filesystem @path is in, or will be in.
-///
-/// The handle only selects which filesystem to send the ioctl to: the
-/// subvolume ioctls carry their own dirfd and path and resolve it themselves.
-/// So any file in the right filesystem will do - and for a path that doesn't
-/// exist yet, that's the nearest ancestor that does. Walking too far - past a
-/// mountpoint, onto a different bcachefs - is caught by the kernel, which
-/// checks the resolved path against the filesystem the ioctl came in on and
-/// returns EXDEV.
-///
-/// A relative path's last ancestor is "", which never exists: that's the cwd.
-fn fs_for_path(path: &Path) -> Result<BcachefsHandle> {
-    let dir = path
-        .ancestors()
-        .find(|p| p.exists())
-        .unwrap_or(Path::new("."));
+/// A subvolume path as its directory, opened, and its name there: the ioctl
+/// goes to that directory and looks the name up from it, so the lookup stays
+/// on that mount.
+struct SubvolPath {
+    fs:   BcachefsHandle,
+    dir:  PathBuf,
+    name: PathBuf,
+}
 
-    BcachefsHandle::open(dir)
-        .with_context(|| format!("Failed to open the filesystem at {}", dir.display()))
+impl SubvolPath {
+    fn new(path: &Path) -> Result<Self> {
+        let name = path.file_name()
+            .with_context(|| format!("{}: not a path to a subvolume", path.display()))?;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let dir = parent.canonicalize()
+            .with_context(|| format!("{} does not exist", parent.display()))?;
+        let fs = BcachefsHandle::open(&dir)
+            .with_context(|| format!("Failed to open the filesystem at {}", dir.display()))?;
+        Ok(SubvolPath { fs, dir, name: name.into() })
+    }
+
+    fn relative(&self, path: &Path) -> Result<PathBuf> {
+        let path = path.canonicalize()
+            .with_context(|| format!("{} does not exist", path.display()))?;
+        let (from, to): (Vec<_>, Vec<_>) = (self.dir.components().collect(), path.components().collect());
+        let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+
+        let mut rel: PathBuf = iter::repeat_n(Component::ParentDir, from.len() - common).collect();
+        rel.extend(&to[common..]);
+        if rel.as_os_str().is_empty() {
+            rel.push(".");
+        }
+        Ok(rel)
+    }
 }
 
 fn cmd_create(targets: Vec<PathBuf>) -> Result<()> {
     for target in targets {
-        fs_for_path(&target)?
-            .create_subvolume(target)
+        let p = SubvolPath::new(&target)?;
+        p.fs.create_subvolume(&p.name)
             .context("Failed to create the subvolume")?;
     }
     Ok(())
@@ -871,19 +886,20 @@ fn cmd_delete(targets: Vec<PathBuf>) -> Result<()> {
             .canonicalize()
             .context("subvolume path does not exist or can not be canonicalized")?;
 
-        fs_for_path(&target)?
-            .delete_subvolume(target)
+        let p = SubvolPath::new(&target)?;
+        p.fs.delete_subvolume(&p.name)
             .context("Failed to delete the subvolume")?;
     }
     Ok(())
 }
 
 fn cmd_snapshot(read_only: bool, source: Option<PathBuf>, dest: PathBuf) -> Result<()> {
-    fs_for_path(&dest)?
-        .snapshot_subvolume(
+    let p = SubvolPath::new(&dest)?;
+    let source = source.map(|s| p.relative(&s)).transpose()?;
+    p.fs.snapshot_subvolume(
             if read_only { SubvolFlags::SNAPSHOT_RO } else { SubvolFlags::empty() },
-            source,
-            dest,
+            source.as_deref(),
+            &p.name,
         )
         .context("Failed to snapshot the subvolume")?;
     Ok(())

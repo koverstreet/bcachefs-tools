@@ -218,6 +218,15 @@ impl File {
         crate::os::caller::Caller::of(self)
     }
 
+    #[cfg(kernel)]
+    pub(in crate::os) fn mnt(&self) -> *mut kernel::bindings::vfsmount {
+        // 6.18 made f_path a const union member, __f_path its writable alias
+        #[cfg(linux_ge = "6.18")]
+        unsafe { (*self.as_ptr()).__bindgen_anon_1.f_path.mnt }
+        #[cfg(not(linux_ge = "6.18"))]
+        unsafe { (*self.as_ptr()).f_path.mnt }
+    }
+
     /// Its inode's device number: a device node's.
     #[cfg(kernel)]
     pub fn rdev(&self) -> c::dev_t {

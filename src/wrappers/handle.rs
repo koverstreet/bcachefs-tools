@@ -295,10 +295,11 @@ impl BcachefsHandle {
         self.ioctl_fd.as_fd()
     }
 
+    /// Paths are looked up from the handle's own file, so they stay on its
+    /// mount.
     fn subvol_ioctl<V2, V1>(
         &self,
         flags: SubvolFlags,
-        dirfd: u32,
         mode: u16,
         dst_ptr: u64,
         src_ptr: u64,
@@ -307,6 +308,7 @@ impl BcachefsHandle {
         V2: Ioctl<Arg = IoctlSubvolumeV2>,
         V1: Ioctl<Arg = IoctlSubvolume>,
     {
+        let dirfd = self.ioctl_fd().as_raw_fd() as u32;
         v2_v1_ioctl!(
             self.ioctl_fd(), V2, V1,
             IoctlSubvolumeV2 { flags, dirfd, mode, dst_ptr, src_ptr, ..Default::default() },
@@ -314,45 +316,40 @@ impl BcachefsHandle {
         )
     }
 
-    /// Create a subvolume for this bcachefs filesystem
-    /// at the given path
+    /// @dst is relative to the handle's directory.
     pub fn create_subvolume<P: AsRef<Path>>(&self, dst: P) -> Result<(), Errno> {
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_CREATE_v2, BCH_IOCTL_SUBVOLUME_CREATE>(
             SubvolFlags::empty(),
-            rustix::fs::CWD.as_raw_fd() as u32,
             0o777,
             dst.as_ptr() as u64,
             0,
         )
     }
 
-    /// Delete the subvolume at the given path
-    /// for this bcachefs filesystem
+    /// @dst is relative to the handle's directory.
     pub fn delete_subvolume<P: AsRef<Path>>(&self, dst: P) -> Result<(), Errno> {
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_DESTROY_v2, BCH_IOCTL_SUBVOLUME_DESTROY>(
             SubvolFlags::empty(),
-            rustix::fs::CWD.as_raw_fd() as u32,
             0o777,
             dst.as_ptr() as u64,
             0,
         )
     }
 
-    /// Snapshot a subvolume for this bcachefs filesystem
-    /// at the given path
-    pub fn snapshot_subvolume<P: AsRef<Path>>(
+    /// Snapshot @src, or the subvolume @dst's directory is in. Both paths are
+    /// relative to the handle's directory.
+    pub fn snapshot_subvolume(
         &self,
         extra_flags: SubvolFlags,
-        src: Option<P>,
-        dst: P,
+        src: Option<&Path>,
+        dst: &Path,
     ) -> Result<(), Errno> {
         let src = src.map(|src| path_to_cstr(src));
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_CREATE_v2, BCH_IOCTL_SUBVOLUME_CREATE>(
             SubvolFlags::SNAPSHOT_CREATE | extra_flags,
-            rustix::fs::CWD.as_raw_fd() as u32,
             0o777,
             dst.as_ptr() as u64,
             src.as_ref().map_or(0, |x| x.as_ptr() as u64),
