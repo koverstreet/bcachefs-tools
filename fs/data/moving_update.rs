@@ -95,7 +95,7 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     let unreadable = u.index.opts.type_ == DataUpdateType::reconcile &&
         read.ret.is_err_and(|e| e.matches(Errcode::no_device_to_read_from));
     let ret = u.write(read, found.as_ref(), runq).await;
-    io.take_stats(&u.index.stats);
+    io.stats().take_from(&u.index.stats);
     io.end();
 
     if unreadable {
@@ -119,8 +119,9 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     // for the context's updates to be done
     u.exit(ret);
     drop(done);
-    drop(io);
+    // before the IO's drop wakes the context's waits, which poll the moves
     drop(bucket);
+    drop(io);
 }
 
 /// A move's update's body, but for what it borrows from its moving context:

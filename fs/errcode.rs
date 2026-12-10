@@ -846,6 +846,7 @@ xmacro! {
         (EINVAL, EINVAL_journal_rewind_not_flush, 851),
         (EROFS, erofs_data_update_no_ro_ref, 852),
         (ESTALE, ESTALE_subvolume_revoked, 853),
+        (ENOMEM, ENOMEM_stripe_repair_task, 854),
     }
 }
 

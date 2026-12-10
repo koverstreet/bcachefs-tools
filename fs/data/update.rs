@@ -254,11 +254,6 @@ impl Fs {
                                |in_flight| in_flight.iter().any(|p| new.conflicts(p)))
     }
 
-    /// @bucket: an in_flight_bucket().
-    pub fn bucket_updates_in_flight(&self, bucket: Bpos) -> bool {
-        self.update_table.with(&bucket, |in_flight| !in_flight.is_empty())
-    }
-
     /// A removed device has no buckets: a stripe block on one is keyed as
     /// stripe_backpointers key it.
     pub fn in_flight_bucket(&self, ptr: &ExtentPtr, stripe: Option<(u64, u32)>) -> Option<Bpos> {

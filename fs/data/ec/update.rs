@@ -93,6 +93,22 @@ where
         })
 }
 
+/// block_for_each_extent(), an attempt each and no commit: for @f's that
+/// unlock, as a move does to issue its read.
+pub(crate) fn block_for_each_extent_nocommit<'t, F>(trans: &'t BtreeTrans<'t>, s: BkeySC<'_, Stripe<Validated>>,
+                                                    block: u32, mut f: F) -> Result<(), BchError>
+where
+    F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>) -> Result<(), BchError>,
+{
+    let (btree, range) = block_bps(trans.fs(), s, block);
+    let mut last_flushed = WbMaybeFlush::new();
+
+    BtreeIter::new(trans, btree, *range.start(), BtreeIterFlags::empty())
+        .for_each_max(trans, *range.end(), |t, _, bp_k| {
+            block_bp(t, bp_k, BtreeIterFlags::INTENT, last_flushed.borrow(), &mut f).map(|_| ())
+        })
+}
+
 /// block_for_each_extent(), read only, in attempt @t: until @f breaks.
 pub(crate) fn block_for_each_extent_norestart<'t, F>(t: &TransAttempt<'_, 't>, s: BkeySC<'_, Stripe<Validated>>,
                                                      block: u32, mut last_flushed: WbFlush<'_>, mut f: F)

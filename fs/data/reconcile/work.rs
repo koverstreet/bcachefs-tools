@@ -41,11 +41,11 @@
 //! # Stripes
 //!
 //! A stripe needing repair - a block on a device that's going, or lost its
-//! durability - is a work entry too. Repair can need blocks evacuated first;
-//! the stripe is held open meanwhile, so the other walks that reach it -
-//! through each of its devices' phys work - leave it alone, and the walk
-//! that started the evacuation retries it once nothing is moving data out of
-//! those blocks (StripeRetry).
+//! durability - is a work entry too. Its repair is a task on the walk's
+//! moving context's run queue, holding the stripe open, so the other walks
+//! that reach it - through each of its devices' phys work - leave it alone.
+//! Repair can need blocks evacuated first: the task issues the moves, waits
+//! them out and repairs it again, until it's done or the moves moved nothing.
 //!
 //! A stripe that can't be repaired until something changes is parked: kept
 //! in stripes_pending and skipped, so reconcile goes idle instead of retrying
@@ -72,16 +72,16 @@ use crate::data::reconcile::FsReconcile;
 use crate::data::reconcile::format::{ReconcileWorkId, ReconcileWorkId as w};
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::opts::InodeOpts;
-use crate::data::ec::{delete::stripe_delete, open::OpenStripe, repair::{stripe_repair, Emptying, StripeRepair}};
-use crate::data::moving::{key_sectors, MovingCtxt};
+use crate::data::ec::repair::{stripe_open, stripe_repair, RepairRound, StripeRepair};
+use crate::data::moving::{key_sectors, BucketMoves, Moving, MovingCtxt, MovingRef, MovingShared};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::data::reconcile::plan::{move_err_parks, park, pending_mod, plan, ParkReason, Plan};
 use crate::data::reconcile::scan::ScanCookie;
 use crate::data::reconcile::trigger::{rb_work_to_data_pos, reconcile_bp_get_key,
     SetNeedsReconcileCtx};
-use crate::errcode::{BchError, Errcode as err};
-use crate::fs::{Fs, FsFlag};
+use crate::errcode::{BchError, Errcode, Errcode as err};
+use crate::fs::{Fs, FsFlag, WriteRef};
 use crate::data::reconcile::trigger::PerSnapshotIoOpts;
 use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
@@ -97,7 +97,13 @@ use crate::util::backref::BackRef;
 use crate::util::par::{self, Backend};
 use crate::util::place::{Contained, PlacedDrop};
 use crate::util::{HumanReadable, Nsecs, ToText, Printbuf};
-use crate::util::vstructs::Validated;
+use crate::util::task::{MakeTask, Resume, Spawn, UninitSlot};
+use crate::util::alloc::Global;
+use crate::util::refcount::TryRefcount;
+use crate::util::turns::Turn;
+use core::pin::Pin;
+use cstruct_macros::in_place;
+use pin_init::{pin_data, pin_init};
 use core::cell::Cell;
 use core::ops::ControlFlow;
 use core::sync::atomic::Ordering::Relaxed;
@@ -296,31 +302,10 @@ fn next_key_in<T>(t: &TransAttempt<'_, '_>, btree: Btree, start: Bpos, end: Bpos
 
 // ── Stripes ──────────────────────────────────────────────────────────────
 
-struct StripeRetry<'f> {
-    h:        OpenStripe<'f>,
-    emptying: Emptying,
-    /* Moving::keys_raced() when queued */
-    raced:    u64,
-}
-
-impl StripeRetry<'_> {
-    fn ready(&self, fs: &Fs) -> bool {
-        !self.emptying.iter().any(|&bucket| fs.bucket_updates_in_flight(bucket))
-    }
-}
-
-type StripeRetries<'f> = Vec<StripeRetry<'f>>;
-
 /// The parked stripes, by index: FsReconcile.stripes_pending.
 pub type StripesPending = Cuckoo;
 
 impl Fs {
-    /// Park stripe @idx: see the top of the file. If it can't be - no memory
-    /// - it's tried again next pass, as it would have been.
-    fn stripe_park(&self, idx: u64) {
-        let _ = self.reconcile.stripes_pending.insert(idx);
-    }
-
     fn stripe_parked(&self, idx: u64) -> bool {
         self.reconcile.stripes_pending.contains(&idx)
     }
@@ -334,88 +319,115 @@ impl Fs {
     }
 }
 
-/// Repair stripe @k, queueing it on @retry if the repair has to wait on moves.
-/// @queued: if this is a retry, the StripeRetry's raced. The repair ends @t:
-/// it runs attempts of its own, handed the owner.
-/// A stripe that can't be repaired is parked: one stripe must not end the
-/// thread, and with it all background data movement until the next start.
-fn reconcile_stripe<'f>(ctxt: &MovingCtxt<'f>, t: &TransAttempt<'_, 'f>, k: BkeySC<'_>,
-                        retry: &mut StripeRetries<'f>, queued: Option<u64>) -> Result<(), BchError>
-{
+/// Repair stripe @k, at @t: a task on @ctxt's run queue, unless it's parked or
+/// being repaired already - or the filesystem's going read-only.
+fn reconcile_stripe(ctxt: &Moving<'_>, t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     // a write buffer race
     let Some(s) = k.arm::<Stripe>().filter(|s| s.v().needs_reconcile() != 0) else { return Ok(()) };
-    if fs.stripe_parked(k.k.p.offset) {
+    let idx = s.k.p.offset;
+    if fs.stripe_parked(idx) || fs.stripe_is_open(idx) {
         return Ok(());
     }
+    let Some(write) = fs.writes.tryget() else { return Ok(()) };
 
-    // Repair drops our locks to do IO: @k points into the btree - into the
-    // key cache, for a retry - and may be freed or reused by the time it
-    // returns. A copy, then:
-    let copy = BkeyBuf::from_key(s.into());
-    let s = BkeySC::from(&copy).arm::<Stripe>().expect("a copy of a stripe");
-    let idx = s.k.p.offset;
-
-    let ret = t.ignore_restarts(|trans| stripe_repair(ctxt, trans, idx));
     let sectors = u64::from(s.v().sectors.get()) * u64::from(s.v().nr_blocks);
+    fs.event_add_trace(events::reconcile_stripe, sectors, |out| write!(out, "{}", s.to_text(fs)));
 
-    fs.event_add_trace(events::reconcile_stripe, sectors, |out| {
-        write!(out, "{}\nret ", s.to_text(fs));
-        match &ret {
-            Ok(StripeRepair::Done)      => write!(out, "success"),
-            Ok(StripeRepair::Retry(..)) => write!(out, "retry"),
-            Err(e)                      => write!(out, "{e}"),
-        }
-    });
+    let moving = ctxt.shared();
+    let slot = t.allocate_dropping_locks(|| {
+        moving.updates_reserve()?;
+        Ok(UninitSlot::new(Global)?)
+    }).map_err(|e| if e.matches(Errno::ENOMEM) { fs.err(Errcode::ENOMEM_stripe_repair_task) } else { e })?;
 
-    // A retry or an error ends the stripe's step, and parking allocates, so
-    // not with our locks held
-    match ret {
-        Ok(StripeRepair::Done) => Ok(()),
-        Ok(StripeRepair::Retry(h, emptying)) => {
-            let r = StripeRetry { h, emptying, raced: ctxt.keys_raced() };
-            // A retry that still isn't done: moves that lost key races go
-            // again, moves that failed don't
-            if queued.is_some_and(|raced| r.raced == raced) {
-                stripe_park(t, s, None);
-            } else {
-                // so the pass doesn't go idle while it waits
-                ctxt.stats().add_sectors_seen(sectors);
-                let _ = retry.push(r);
-            }
-            Ok(())
-        }
-        Err(e) if !e.is_restart() => {
-            // out of space, say: left for a later pass, once something's changed
-            stripe_park(t, s, Some(e));
-            Ok(())
-        }
-        Err(e) => Err(e),
+    let Ok(slot) = slot.init(pin_init!(StripeRepairTask { fs: write, idx, moves <- BucketMoves::new() }));
+    slot.start_held(moving.get(), |m| Spawn::Run(m.runq()), fs.tasks(), MakeStripeRepair);
+    Ok(())
+}
+
+/// A stripe repair's task's home: the write ref its moves and rebuild need,
+/// and the moves it's issued, each holding a ref till its update's done.
+#[pin_data]
+struct StripeRepairTask {
+    fs:    WriteRef,
+    idx:   u64,
+    #[pin]
+    moves: BucketMoves,
+}
+
+struct MakeStripeRepair;
+
+impl MakeTask<StripeRepairTask, MovingRef> for MakeStripeRepair {
+    type Fut<'h> = StripeRepairFut<'h>;
+
+    fn make<'h>(self, m: &'h MovingRef, r: Pin<&'h mut StripeRepairTask>) -> StripeRepairFut<'h>
+        where StripeRepairTask: 'h, MovingRef: 'h, Self: 'h
+    {
+        stripe_repair_task(m, r.into_ref().get_ref(), m.task_issue())
     }
 }
 
-/// Stripe @s parked, with why: a retry that didn't finish it, or @e. Not
-/// inlined: reconcile_stripe()'s frame is under the whole repair, and its
-/// messages needn't be.
+/// Stripe @r.idx repaired - held open throughout, round after round, each
+/// waiting out its moves - until it's done, or a round's moves moved nothing.
+/// Then if one failed for want of space or devices it's parked; if not it's
+/// left for a later pass. Passing @_done lets a flush of the context go on.
+#[in_place(StripeRepairFut)]
+async fn stripe_repair_task<'h>(m: &'h MovingRef, r: &'h StripeRepairTask, _done: Turn<'h>) {
+    let (fs, idx): (&Fs, u64) = (&r.fs, r.idx);
+
+    let Ok(Some(mut h)) = stripe_open(&crate::btree_trans!(fs), idx) else { return };
+    let (mut last_live, mut last_parks) = (None, None);
+
+    loop {
+        // a transaction held across the wait would make the task's future !Send
+        let ret = {
+            let trans = crate::btree_trans!(fs);
+            stripe_repair(&RepairRound { trans: &trans, moving: m, moves: &r.moves }, h, last_live)
+        };
+        // whatever came of the round, the moves it issued: the home's drop
+        // asserts none are out
+        moves_done(m, &r.moves).await;
+
+        match ret {
+            Ok(StripeRepair::Narrowing { h: held, live, parks }) => {
+                (h, last_live, last_parks) = (held, Some(live), parks);
+            }
+            Ok(StripeRepair::Done) => return,
+            Ok(StripeRepair::NoProgress) => {
+                if let Some(e) = last_parks {
+                    stripe_park(fs, idx, e);
+                }
+                return;
+            }
+            Err(e) if e.matches(Errno::EROFS) => return,
+            Err(e) => return stripe_park(fs, idx, e),
+        }
+    }
+}
+
+/// Until every move issued into @moves is done: polled on the run queue's
+/// events, which each completion wakes.
+async fn moves_done(m: &MovingShared, moves: &BucketMoves) {
+    let runq = m.runq();
+    let events = runq.events();
+    loop {
+        let seen = events.snapshot();
+        if moves.drained() {
+            return;
+        }
+        events.wait_async(seen, Resume::run_queue(runq)).await;
+    }
+}
+
+/// Park stripe @idx, for @e: see the top of the file. If it can't be - no
+/// memory - it's tried again next pass, as it would have been. Not inlined:
+/// the repair task's rare path.
 #[cold]
 #[inline(never)]
-fn stripe_park(t: &TransAttempt<'_, '_>, s: BkeySC<'_, Stripe<Validated>>, e: Option<BchError>) {
-    let fs = t.fs();
-    // out once the stripe's parked
-    let _msg = match e {
-        None => {
-            let mut msg = ratelimit!(fs.log()).msg();
-            write!(msg, "error retrying stripe: repair still not finished\n{}", s.to_text(fs));
-            msg
-        }
-        Some(e) => {
-            let mut msg = ratelimit!(fs.log()).msg();
-            write!(msg, "error repairing stripe, leaving it for a later pass: {e}\n{}", s.to_text(fs));
-            msg
-        }
-    };
-    t.unlock();
-    fs.stripe_park(s.k.p.offset);
+fn stripe_park(fs: &Fs, idx: u64, e: BchError) {
+    let mut msg = ratelimit!(fs.log()).msg();
+    write!(msg, "error repairing stripe {idx}, leaving it till something changes: {e}");
+    let _ = fs.reconcile.stripes_pending.insert(idx);
 }
 
 // ── Walking work entries ─────────────────────────────────────────────────
@@ -428,7 +440,6 @@ struct Walker<'a, 'f> {
     work:         WorkBuf,
     s:            PerSnapshotIoOpts,
     last_flushed: WbMaybeFlush,
-    retry:        StripeRetries<'f>,
 }
 
 /// What do_reconcile() traces for a key: the move it started, if it did.
@@ -458,42 +469,7 @@ impl<'a, 'f> Walker<'a, 'f> {
             work:         WorkBuf::new()?,
             s:            PerSnapshotIoOpts::new(ctxt.trans().fs()),
             last_flushed: WbMaybeFlush::new(),
-            retry:        StripeRetries::new(),
         })
-    }
-
-    /// do_retry_stripes().
-    fn retry_stripes(&mut self) -> Result<(), BchError> {
-        let ctxt = self.ctxt;
-        let trans = ctxt.trans();
-
-        while let Some(i) = self.retry.iter().position(|r| r.ready(trans.fs())) {
-            let r = self.retry.remove(i);
-            let (idx, queued) = (r.h.idx(), r.raced);
-            // the trigger and the delete worker skip open stripes, so we
-            // delete it if the narrowing emptied it
-            trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| stripe_delete(t, idx, true))?;
-            drop(r);
-
-            let retry = &mut self.retry;
-            trans.lockrestart_do(|t| {
-                let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx),
-                                              BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
-                let k = iter.peek_slot(t)?.expect("a slot");
-                reconcile_stripe(ctxt, t, k, retry, Some(queued))
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Before a walk waits or ends, so it doesn't hold stripes open into the
-    /// next pass.
-    fn retry_stripes_all(&mut self) -> Result<(), BchError> {
-        if self.retry.is_empty() {
-            return Ok(());
-        }
-        self.ctxt.flush_all();
-        self.retry_stripes()
     }
 
     /// Reconcile @k, a copy of the key at @iter, @level - from work entry
@@ -508,7 +484,7 @@ impl<'a, 'f> Walker<'a, 'f> {
         ctxt.set_stats(&ctxt.trans().fs().reconcile.work_stats);
 
         if k.is::<Stripe>() {
-            return reconcile_stripe(ctxt, t, k, &mut self.retry, None).map(|()| None);
+            return reconcile_stripe(ctxt, t, k).map(|()| None);
         }
         if !k.is::<PtrsMut>() {
             return Ok(None);
@@ -689,11 +665,6 @@ fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
         if trans.lockrestart_do(|t| walker.extent_phys(t, work)).is_err() {
             break;
         }
-        let _ = walker.retry_stripes();
-    }
-    // not if it's stopping: a retry repairs
-    if running() {
-        let _ = walker.retry_stripes_all();
     }
     Ok(())
 }
@@ -859,8 +830,6 @@ impl<'f> Reconciler<'f, '_> {
                 Ok(()) => {}
             }
 
-            let _ = p.w.retry_stripes();
-
             work_pos.pos = if work_pos.btree.has_snapshot_field() {
                 work_pos.pos.successor()
             } else {
@@ -906,10 +875,6 @@ impl<'f> Reconciler<'f, '_> {
         set_status(fs, Status::Running { phase: None, pos: POS_MIN });
 
         let ret = self.phases(&mut p);
-        // not if it's stopping: a retry repairs
-        if ret.is_ok() && !self.me.should_stop() {
-            let _ = p.w.retry_stripes_all();
-        }
 
         // Data that moved this pass - converted to EC, say - may have freed
         // the space a parked stripe needs. Parked stripes were skipped, so

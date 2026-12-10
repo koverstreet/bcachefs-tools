@@ -52,7 +52,6 @@ use crate::btree::bbpos::Bbpos;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 use crate::data::reconcile::trigger::{PerSnapshotIoOpts, SetNeedsReconcileCtx};
 use crate::opts::InodeOpts;
-use crate::sb::members_format::MEMBER_INVALID;
 use crate::errcode::{Errcode as err, BchError};
 use crate::data::ec::repair::{scrub_stripe_block, stripe_block_to_scrub};
 use crate::data::moving::{key_sectors, BucketMoves, MoveStats, Moving, MovingCtxt, MoveBucketKey};
@@ -267,19 +266,8 @@ impl Moving<'_> {
 
 // ── A device's backpointers ──────────────────────────────────────────────
 
-/// The backpointers a phys walk walks.
-#[derive(Clone, Copy)]
-enum BpWalk {
-    /// A device's, in BTREE_ID_backpointers
-    Dev(u32),
-    /// Of block @block of stripe @idx, whose device was removed, in
-    /// BTREE_ID_stripe_backpointers: their extents' pointers are
-    /// MEMBER_INVALID, still holding the stripe
-    EcOrphan { idx: u64, block: u32 },
-}
-
 struct PhysWalk {
-    bps:            BpWalk,
+    dev:            u32,
     /// Sectors @start..@end
     start:          u64,
     end:            u64,
@@ -293,8 +281,8 @@ struct PhysWalk {
 
 impl PhysWalk {
     /// Every data type, no stripe scrub, no copygc.
-    fn new(bps: BpWalk, start: u64, end: u64) -> Self {
-        PhysWalk { bps, start, end, data_types: !0, verify_stripes: false, copygc: false }
+    fn new(dev: u32, start: u64, end: u64) -> Self {
+        PhysWalk { dev, start, end, data_types: !0, verify_stripes: false, copygc: false }
     }
 }
 
@@ -302,7 +290,8 @@ impl PhysWalk {
 struct PhysWalker<'a, 'm, 'p> {
     mover:        Mover<'a, 'm, 'p>,
     w:            &'a PhysWalk,
-    /// The device, for a walk of a device's backpointers: it's audited
+    /// The device, audited as the walk passes its buckets: none if @dev isn't
+    /// a member
     ca:           Option<&'a Dev>,
     last_flushed: WbMaybeFlush,
     /// Buckets below it audited
@@ -392,8 +381,8 @@ impl PhysWalker<'_, '_, '_> {
 
 /// The evacuates' predicate: the pointers @kill picks moved, to the
 /// background target.
-fn evacuate_ptrs(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, io_opts: &InodeOpts,
-                 data_opts: &mut DataUpdateOpts, mut kill: impl FnMut(&ExtentPtrDecoded) -> bool)
+pub(crate) fn evacuate_ptrs(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, io_opts: &InodeOpts,
+                            data_opts: &mut DataUpdateOpts, mut kill: impl FnMut(&ExtentPtrDecoded) -> bool)
     -> Result<bool, BchError>
 {
     data_opts.target = io_opts.background_target;
@@ -414,12 +403,9 @@ impl Moving<'_> {
         let trans = self.trans();
         let fs = trans.fs();
 
-        let (bp_btree, bp_dev, ca) = match w.bps {
-            // userspace might have supplied @dev
-            BpWalk::Dev(dev) => (Btree::backpointers, dev.into(), fs.dev_get(dev)),
-            BpWalk::EcOrphan { idx, block } =>
-                (Btree::stripe_backpointers, BackpointerPos::ec_removed_dev(idx, block), None),
-        };
+        let bp_dev = u64::from(w.dev);
+        // userspace might have supplied @dev
+        let ca = fs.dev_get(w.dev);
 
         let end = ca.as_ref().map_or(w.end, |ca| w.end.min(ca.bucket_to_sector(ca.mi.get().nbuckets)));
         let shift = fs.sb.extent_bp_shift.get();
@@ -434,7 +420,8 @@ impl Moving<'_> {
             stripe_scrubbed: None,
         };
 
-        let mut bp_iter = BtreeIter::new(trans, bp_btree, pos(bp_dev, w.start << shift), BtreeIterFlags::empty());
+        let mut bp_iter = BtreeIter::new(trans, Btree::backpointers, pos(bp_dev, w.start << shift),
+                                         BtreeIterFlags::empty());
 
         match trans.write_buffer_tryflush() {
             Err(e) if e.matches(Errno::EROFS) => return Err(e),
@@ -463,33 +450,6 @@ impl Moving<'_> {
         Ok(())
     }
 
-    /// Start moving the data in sectors @start..@end of device @dev off it,
-    /// found by backpointer - to the extents' background target - returning
-    /// once the moves are issued. A stripe's block, to narrow it: the copies
-    /// killed free nothing till it's rebuilt, so the moves reserve them.
-    pub fn evacuate_data(&self, dev: u32, start: u64, end: u64) -> Result<(), BchError> {
-        self.move_data_phys(None, &PhysWalk::new(BpWalk::Dev(dev), start, end), "evacuate_pred",
-                            &mut |t, _, k, io_opts, d| {
-            d.bits.set_reserve_killed(true);
-            evacuate_ptrs(t, k, io_opts, d, |p| u32::from(p.ptr.dev()) == dev)
-        })
-    }
-
-    /// evacuate_data(), for block @block of stripe @idx, on a device that's
-    /// been removed: its extents found by their stripe_backpointers, the
-    /// pointers moved those that point to the block.
-    pub fn evacuate_ec_orphan(&self, idx: u64, block: u32, start: u64, end: u64) -> Result<(), BchError> {
-        let w = PhysWalk::new(BpWalk::EcOrphan { idx, block }, start, end);
-        // Every removed device's pointers are MEMBER_INVALID: the
-        // block's are the ones whose stripe pointer is to it
-        self.move_data_phys(None, &w, "evacuate_ec_orphan_pred", &mut |t, _, k, io_opts, d| {
-            evacuate_ptrs(t, k, io_opts, d, |p| {
-                u32::from(p.ptr.dev()) == MEMBER_INVALID && p.has_ec &&
-                    p.ec.idx() == idx && u32::from(p.ec.block()) == block
-            })
-        })
-    }
-
     /// Start moving everything off @key's bucket, while it's that
     /// generation, as @data_opts say: its backpointers walked, each extent's
     /// move issued - returning once the reads are. Each move holds a ref on
@@ -506,7 +466,7 @@ impl Moving<'_> {
 
         let w = PhysWalk {
             copygc: true,
-            ..PhysWalk::new(BpWalk::Dev(bucket.inode as u32), ca.bucket_to_sector(bucket.offset),
+            ..PhysWalk::new(bucket.inode as u32, ca.bucket_to_sector(bucket.offset),
                             ca.bucket_to_sector(bucket.offset + 1))
         };
         let mut name = Printbuf::new();
@@ -549,7 +509,7 @@ fn scrub(fs: &Fs, me: &Daemon, stats: &MoveStats, arg: IoctlDataScrub) -> Result
     let w = PhysWalk {
         data_types:     arg.data_types,
         verify_stripes: true,
-        ..PhysWalk::new(BpWalk::Dev(dev), 0, u64::MAX)
+        ..PhysWalk::new(dev, 0, u64::MAX)
     };
     ctxt.move_data_phys(None, &w, "scrub_pred", &mut |t, _, k, _, data_opts| {
         if !k.is::<BtreePtrV2>() {

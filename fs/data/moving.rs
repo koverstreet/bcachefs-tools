@@ -44,7 +44,7 @@ use crate::util::place::Placed;
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::turns::{Turn, Turns};
 use core::cell::Cell;
-use core::sync::atomic::{AtomicI64, AtomicU64};
+use core::sync::atomic::AtomicI64;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{Init, MaybeZeroable, TypeInfo};
 use nestify::nest;
@@ -192,22 +192,20 @@ pub(crate) struct MovingShared {
     io:             [InFlight; 2],
 
     /*
-     * Its updates' tasks, run in its waits - data/moving_update.rs - whose
-     * EventCount every completion wakes: a MovingIo's end() and drop
+     * Its tasks - updates' (data/moving_update.rs), stripe repairs' - run in
+     * its waits, whose EventCount every completion wakes: a MovingIo's end()
+     * and drop
      */
     #[init(runq)]
     runq:           MaybeRcuAlloc<RunQueue>,
     /* What its tasks count, taken into its stats in its waits */
     #[init(MoveStats::default())]
     stats:          MoveStats,
-    /* never reset or reaped, unlike stats */
-    #[init(AtomicU64::new(0))]
-    keys_raced:     AtomicU64,
     /* Its updates' turns to write: in the order their reads were issued */
     #[pin]
     #[init(Turns::new())]
     turns:          Turns,
-    /* Its updates in flight, passed as each completes */
+    /* Its updates and other tasks in flight, passed as each completes */
     #[pin]
     #[init(Turns::new())]
     done:           Turns,
@@ -264,11 +262,6 @@ impl MovingIo {
     pub fn stats(&self) -> &MoveStats {
         &self.ctxt.stats
     }
-
-    pub fn take_stats(&self, s: &MoveStats) {
-        self.ctxt.keys_raced.fetch_add(s.keys_raced.load(Relaxed) as u64, Relaxed);
-        self.ctxt.stats.take_from(s);
-    }
 }
 
 impl Drop for MovingIo {
@@ -288,6 +281,13 @@ impl MovingShared {
     /// An update issued: its turn to write, and its turn to pass when it's done.
     pub(crate) fn update_issue(&self) -> (Turn<'_>, Turn<'_>) {
         (self.turns.take(), self.done.take())
+    }
+
+    /// Another task on its run queue - a stripe repair: its turn to pass when
+    /// it's done, which flush_all() waits for, as for an update's. In room
+    /// updates_reserve() made.
+    pub(crate) fn task_issue(&self) -> Turn<'_> {
+        self.done.take()
     }
 
     pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
@@ -386,12 +386,6 @@ impl<'a> Moving<'a> {
     /// What its tasks have counted, taken into its stats.
     fn reap(&self) {
         self.stats().take_from(&self.shared.stats)
-    }
-
-    /// Updates that found their extent changed - overwritten or split - when
-    /// they went to update it.
-    pub fn keys_raced(&self) -> u64 {
-        self.shared.keys_raced.load(Relaxed)
     }
 
     /// The daemon it runs out of, if it does.
