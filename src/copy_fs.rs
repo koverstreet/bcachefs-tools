@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, OsStr};
+use std::ops::Range;
 use std::path::Path;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use rustix::fs::FileType;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use walkdir::cursor::Cursor;
 use walkdir::os::unix::OpenOptionsExt;
@@ -36,6 +36,7 @@ use bcachefs_kernel::data_structures::dst_room::DstRoomIn;
 use bcachefs_kernel::format::{BkeyType, Btree, Bkey};
 use bcachefs_kernel::posix::inode_opts::get_io_opts;
 use bcachefs_kernel::util::rcu::read_lock;
+use bcachefs_kernel::util::HumanReadable;
 use bcachefs_kernel::data::io_misc;
 use bcachefs_kernel::posix::xattr::XattrType;
 use bcachefs_kernel::posix::{acl, dirent, inode, namei, str_hash, xattr};
@@ -45,29 +46,22 @@ use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::os::{kernel::PAGE_SIZE, bio::io_buf};
 use bcachefs_kernel::util::alloc::{AlignedBox, Flags};
 
-/// DT_* constants (from dirent.h)
-const DT_DIR: u8  = 4;
-const DT_REG: u8  = 8;
-const DT_LNK: u8  = 10;
-
-fn mode_to_type(mode: u32) -> u8 {
-    ((mode >> 12) & 15) as u8
-}
-
 /// Migrate type matching enum bch_migrate_type in posix_to_bcachefs.h.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum MigrateType {
+    #[default]
     Copy,
     Migrate,
 }
 
 /// State for a copy_fs operation.
+#[derive(Default)]
 pub struct CopyFsState {
     pub migrate_type:   MigrateType,
     pub bcachefs_inum:  u64,
     pub dev:            u64,
     pub reserve_start:  u64,
-    pub extents:        Vec<std::ops::Range<u64>>,
+    pub extents:        Vec<Range<u64>>,
     pub verbosity:      u32,
 
     pub total_files:    u64,
@@ -80,36 +74,8 @@ pub struct CopyFsState {
 }
 
 impl CopyFsState {
-    pub fn new_copy() -> Self {
-        Self {
-            migrate_type:   MigrateType::Copy,
-            bcachefs_inum:  0,
-            dev:            0,
-            reserve_start:  0,
-            extents:        Vec::new(),
-            verbosity:      0,
-            total_files:    0,
-            total_input:    0,
-            total_wrote:    0,
-            total_linked:   0,
-            hardlinks:      HashMap::new(),
-        }
-    }
-
     pub fn new_migrate(bcachefs_inum: u64, dev: u64, reserve_start: u64) -> Self {
-        Self {
-            migrate_type:   MigrateType::Migrate,
-            bcachefs_inum,
-            dev,
-            reserve_start,
-            extents:        Vec::new(),
-            verbosity:      0,
-            total_files:    0,
-            total_input:    0,
-            total_wrote:    0,
-            total_linked:   0,
-            hardlinks:      HashMap::new(),
-        }
+        Self { migrate_type: MigrateType::Migrate, bcachefs_inum, dev, reserve_start, ..Default::default() }
     }
 }
 
@@ -148,10 +114,6 @@ fn unlink_and_rm(
 
     let child_inum = subvolume::SubvolInum { subvol: dir_inum.subvol, inum: child.bi_inum };
     inode::rm(fs, child_inum)
-}
-
-fn update_inode(fs: &Fs, inode: &InodeUnpacked) -> Result<(), BchError> {
-    inode::write_cached(fs, inode)
 }
 
 fn create_or_update_link(
@@ -278,37 +240,18 @@ fn copy_xattrs(
     dst: &mut InodeUnpacked,
     src: &CStr,
 ) -> Result<(), BchError> {
-    let mut attrs_buf = vec![0u8; 65536]; // XATTR_LIST_MAX
-    let attrs_size = match rustix::fs::llistxattr(src, &mut attrs_buf) {
-        Ok(n) => n,
-        Err(_) => {
-            return Ok(()); // silently skip if xattrs not supported
-        }
-    };
+    let mut names = vec![0u8; 65536]; // XATTR_LIST_MAX
+    // silently skip if xattrs not supported
+    let Ok(names_len) = rustix::fs::llistxattr(src, &mut names) else { return Ok(()) };
 
-    if attrs_size == 0 {
-        return Ok(()); // silently skip if xattrs not supported
-    }
-
+    let mut val_buf = vec![0u8; 65536]; // XATTR_SIZE_MAX
     let mut acl_flags = Vec::new();
 
-    let mut pos = 0usize;
-    while pos < attrs_size {
-        let end = attrs_buf[pos..attrs_size].iter().position(|&b| b == 0).unwrap() + pos;
-        let attr_name = &attrs_buf[pos..end];
-        pos = end + 1;
+    for attr_name in names[..names_len].split(|&b| b == 0).filter(|n| !n.is_empty()) {
+        let Some((xattr_type, stripped)) = XattrType::from_name(attr_name) else { continue };
 
-        let (xattr_type, stripped) = match XattrType::from_name(attr_name) {
-            Some(v) => v,
-            None => continue,
-        };
-
-        let mut val_buf = vec![0u8; 65536]; // XATTR_SIZE_MAX
         let attr_cstr = CString::new(attr_name).unwrap();
-        let val_size = match rustix::fs::lgetxattr(src, &attr_cstr, &mut val_buf) {
-            Ok(n) => n,
-            Err(_) => continue,
-        };
+        let Ok(val_size) = rustix::fs::lgetxattr(src, &attr_cstr, &mut val_buf) else { continue };
 
         // POSIX ACLs come in the xattr API's format; bcachefs stores its
         // own. get_acl() goes by the inode's flags, not the xattrs:
@@ -366,7 +309,7 @@ fn copy_xattrs(
     for flag in acl_flags {
         dst.set_flag(flag, true);
     }
-    update_inode(fs, dst)
+    inode::write_cached(fs, dst)
 }
 
 /// A POSIX ACL as the xattr API gives it - <linux/posix_acl_xattr.h>: a
@@ -535,36 +478,28 @@ fn link_file_data(
         let length = std::cmp::min(extent.fe_length, src_max - extent.fe_logical);
         let visible_len = std::cmp::min(src_size - extent.fe_logical, length);
 
-        let needs_copy = s.migrate_type == MigrateType::Copy
+        // Copied, not linked: all of it unless migrating, extents fiemap
+        // can't place, and data in bcachefs's superblock region
+        if s.migrate_type == MigrateType::Copy
             || extent.fe_flags.intersects(
                 fiemap::FiemapExtentFlags::UNKNOWN
                     | fiemap::FiemapExtentFlags::ENCODED
                     | fiemap::FiemapExtentFlags::NOT_ALIGNED
-                    | fiemap::FiemapExtentFlags::DATA_INLINE,
-            );
-
-        if needs_copy {
-            copy_data(fs, dst, src_fd, extent.fe_logical, extent.fe_logical + visible_len)?;
-            s.total_wrote += visible_len;
-            continue;
-        }
-
-        // If the data is in bcachefs's superblock region, copy it
-        if extent.fe_physical < s.reserve_start {
+                    | fiemap::FiemapExtentFlags::DATA_INLINE)
+            || extent.fe_physical < s.reserve_start
+        {
             copy_data(fs, dst, src_fd, extent.fe_logical, extent.fe_logical + visible_len)?;
             s.total_wrote += visible_len;
             continue;
         }
 
         if (extent.fe_logical & (block_size - 1)) != 0 || (length & (block_size - 1)) != 0 {
-            let msg = format!("Unaligned extent in {} - can't handle", src_path.to_string_lossy());
-            eprintln!("{}", msg);
+            eprintln!("Unaligned extent in {} - can't handle", src_path.to_string_lossy());
             return Err(BchError::from(Errcode::EINVAL_copy_fs_unaligned_logical));
         }
 
         if (extent.fe_physical & (block_size - 1)) != 0 {
-            let msg = format!("Unaligned extent in {} - can't handle", src_path.to_string_lossy());
-            eprintln!("{}", msg);
+            eprintln!("Unaligned extent in {} - can't handle", src_path.to_string_lossy());
             return Err(BchError::from(Errcode::EINVAL_copy_fs_unaligned_physical));
         }
 
@@ -576,70 +511,30 @@ fn link_file_data(
     Ok(())
 }
 
-/// Range of bytes [start, end).
-struct Range {
-    start: u64,
-    end: u64,
-}
-
-fn align_range(r: Range, bs: u64) -> Range {
-    Range {
-        start: r.start / bs * bs,
-        end: r.end.next_multiple_of(bs),
-    }
-}
-
-fn seek_data(fd: BorrowedFd<'_>, i_size: u64, offset: u64) -> Range {
+/// The data at or after @offset: SEEK_DATA, then SEEK_HOLE.
+fn seek_data(fd: BorrowedFd<'_>, i_size: u64, offset: u64) -> Option<Range<u64>> {
     use rustix::fs::{seek, SeekFrom};
-    let s = match seek(fd, SeekFrom::Data(offset)) {
-        Ok(s) => s,
-        Err(_) => return Range { start: 0, end: 0 },
-    };
-    let e = seek(fd, SeekFrom::Hole(s)).unwrap_or(i_size);
-    Range { start: s, end: e }
+    let start = seek(fd, SeekFrom::Data(offset)).ok()?;
+    Some(start..seek(fd, SeekFrom::Hole(start)).unwrap_or(i_size))
 }
 
-fn seek_data_aligned(fd: BorrowedFd<'_>, i_size: u64, offset: u64, bs: u64) -> Range {
-    let mut r = align_range(seek_data(fd, i_size, offset), bs);
-    if r.end == 0 {
-        return r;
-    }
-    loop {
-        let n = align_range(seek_data(fd, i_size, r.end), bs);
-        if n.end == 0 || r.end < n.start {
-            break;
-        }
+/// The bytes at or after @offset, below @len, where @buf1 and @buf2 differ.
+fn seek_mismatch(buf1: &[u8], buf2: &[u8], offset: usize, len: usize) -> Option<Range<u64>> {
+    let differ = |i: &usize| buf1[*i] != buf2[*i];
+    let start = (offset..len).find(differ)?;
+    let end = (start..len).find(|i| !differ(i)).unwrap_or(len);
+    Some(start as u64..end as u64)
+}
+
+/// @seek's range from @offset, widened to @bs blocks, and joined with those
+/// after it while they touch.
+fn seek_aligned(bs: u64, offset: u64, seek: impl Fn(u64) -> Option<Range<u64>>) -> Option<Range<u64>> {
+    let align = |r: Range<u64>| r.start / bs * bs..r.end.next_multiple_of(bs);
+    let mut r = align(seek(offset)?);
+    while let Some(n) = seek(r.end).map(align).filter(|n| n.start <= r.end) {
         r.end = n.end;
     }
-    r
-}
-
-fn seek_mismatch(buf1: &[u8], buf2: &[u8], mut offset: usize, len: usize) -> Range {
-    while offset < len && buf1[offset] == buf2[offset] {
-        offset += 1;
-    }
-    if offset == len {
-        return Range { start: 0, end: 0 };
-    }
-    let start = offset;
-    while offset < len && buf1[offset] != buf2[offset] {
-        offset += 1;
-    }
-    Range { start: start as u64, end: offset as u64 }
-}
-
-fn seek_mismatch_aligned(buf1: &[u8], buf2: &[u8], offset: usize, len: usize, bs: u64) -> Range {
-    let mut r = align_range(seek_mismatch(buf1, buf2, offset, len), bs);
-    if r.end != 0 {
-        loop {
-            let n = align_range(seek_mismatch(buf1, buf2, r.end as usize, len), bs);
-            if n.end == 0 || r.end < n.start {
-                break;
-            }
-            r.end = n.end;
-        }
-    }
-    r
+    Some(r)
 }
 
 fn copy_sync_file_range(
@@ -649,7 +544,7 @@ fn copy_sync_file_range(
     dst: &mut InodeUnpacked,
     src_fd: BorrowedFd<'_>,
     src_size: u64,
-    range: &Range,
+    range: Range<u64>,
 ) -> Result<(), BchError> {
     let block_size = fs.block_bytes();
     let mut start = range.start;
@@ -664,14 +559,11 @@ fn copy_sync_file_range(
         let mut dst_buf = io_buf(b, Flags::empty())?;
         fs.read(dst_inum, start, dst, &mut dst_buf)?;
 
-        let mut m = Range { start: 0, end: 0 };
-        loop {
-            m = seek_mismatch_aligned(&src_buf, &dst_buf, m.end as usize, b, block_size);
-            if m.end == 0 {
-                break;
-            }
+        let mut offset = 0;
+        while let Some(m) = seek_aligned(block_size, offset, |o| seek_mismatch(&src_buf, &dst_buf, o as usize, b)) {
             write_data(fs, dst, start + m.start, &src_buf[m.start as usize..m.end as usize])?;
             s.total_wrote += m.end - m.start;
+            offset = m.end;
         }
 
         start += b as u64;
@@ -690,26 +582,20 @@ fn copy_sync_file_data(
 ) -> Result<(), BchError> {
     let block_size = fs.block_bytes();
     let mut i_sectors_delta: i64 = 0;
+    let mut end = 0;
 
-    let mut prev = Range { start: 0, end: 0 };
-
-    loop {
-        let next = seek_data_aligned(src_fd, src_size, prev.end, block_size);
-        if next.end == 0 {
-            break;
-        }
-
+    while let Some(next) = seek_aligned(block_size, end, |o| seek_data(src_fd, src_size, o)) {
         if next.start != 0 {
-            io_misc::fpunch(fs, dst_inum, prev.end >> 9, next.start >> 9, &mut i_sectors_delta)?;
+            io_misc::fpunch(fs, dst_inum, end >> 9, next.start >> 9, &mut i_sectors_delta)?;
         }
 
-        copy_sync_file_range(fs, s, dst_inum, dst, src_fd, src_size, &next)?;
         s.total_input += next.end - next.start;
-        prev = next;
+        end = next.end;
+        copy_sync_file_range(fs, s, dst_inum, dst, src_fd, src_size, next)?;
     }
 
     // End of file — truncate remaining
-    io_misc::fpunch(fs, dst_inum, prev.end >> 9, u64::MAX, &mut i_sectors_delta)?;
+    io_misc::fpunch(fs, dst_inum, end >> 9, u64::MAX, &mut i_sectors_delta)?;
 
     Ok(())
 }
@@ -810,7 +696,7 @@ impl DstDir {
 
         if let Some(stat) = self.stat {
             copy_times(fs, &mut self.inode, &stat);
-            update_inode(fs, &self.inode)?;
+            inode::write_cached(fs, &self.inode)?;
         }
         Ok(self.inode)
     }
@@ -820,15 +706,15 @@ impl DstDir {
 fn copy_order<'a>(e: &'a walkdir::cursor::CursorEntry<'_>) -> (u8, &'a [u8]) {
     let ty = e.dir_entry().file_type();
     let dtype = if ty.is_file() {
-        DT_REG
+        DType::reg
     } else if ty.is_dir() {
-        DT_DIR
+        DType::dir
     } else if ty.is_symlink() {
-        DT_LNK
+        DType::lnk
     } else {
-        0
+        DType::unknown
     };
-    (dtype, e.dir_entry().file_name().as_bytes())
+    (dtype.0, e.dir_entry().file_name().as_bytes())
 }
 
 /// The tree under @src copied into @root, whose directory entries the source
@@ -917,7 +803,8 @@ fn copy_entry(
     }
 
     let dir_inum = subvol_inum(dir.inode.bi_inum);
-    let hardlinked = FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_nlink > 1;
+    let mode = umode_t(stat.st_mode as u16);
+    let hardlinked = mode.is_reg() && stat.st_nlink > 1;
 
     if hardlinked {
         if let Some(&dst_ino) = s.hardlinks.get(&src_ino) {
@@ -929,7 +816,7 @@ fn copy_entry(
     let mut inode = create_or_update_file(
         fs, dir_inum, &mut dir.inode, name,
         stat.st_uid, stat.st_gid,
-        umode_t(stat.st_mode as u16), dev_t::from_user(stat.st_rdev),
+        mode, dev_t::from_user(stat.st_rdev),
     )?;
 
     let dst_child_inum = subvol_inum(inode.bi_inum);
@@ -942,9 +829,9 @@ fn copy_entry(
     rustix::process::fchdir(parent)?;
     copy_xattrs(fs, &mut inode, name)?;
 
-    match mode_to_type(stat.st_mode) {
-        DT_DIR => return Ok(Some(DstDir::new(fs, inode, Some(stat))?)),
-        DT_REG => {
+    match mode.d_type() {
+        DType::dir => return Ok(Some(DstDir::new(fs, inode, Some(stat))?)),
+        DType::reg => {
             inode.bi_size = stat.st_size as u64;
 
             let fd = rustix::fs::openat(parent, name,
@@ -958,24 +845,24 @@ fn copy_entry(
                 copy_sync_file_data(fs, s, dst_child_inum, &mut inode, fd.as_fd(), stat.st_size as u64)?;
             }
         }
-        DT_LNK => {
+        DType::lnk => {
             inode.bi_size = stat.st_size as u64;
             copy_link(fs, dst_child_inum, &mut inode, name)?;
         }
         _ => {
-            // DT_FIFO, DT_CHR, DT_BLK, DT_SOCK, DT_WHT — nothing else to copy
+            // fifos, devices, sockets: nothing else to copy
         }
     }
 
     copy_times(fs, &mut inode, &stat);
-    update_inode(fs, &inode)?;
+    inode::write_cached(fs, &inode)?;
     Ok(None)
 }
 
 fn reserve_old_fs_space(
     fs: &Fs,
     root_inode: &mut InodeUnpacked,
-    extents: &mut Vec<std::ops::Range<u64>>,
+    extents: &mut Vec<Range<u64>>,
     reserve_start: u64,
 ) -> Result<(), BchError> {
     let ca = fs.dev_get(0).expect("device 0 should exist");
@@ -999,7 +886,7 @@ fn reserve_old_fs_space(
         link_data(fs, &mut dst, start, start, hole.end - start)?;
     }
 
-    update_inode(fs, &dst)
+    inode::write_cached(fs, &dst)
 }
 
 /// Copy a POSIX directory tree into a bcachefs filesystem.
@@ -1012,7 +899,7 @@ pub fn copy_fs(
     src_path: &CStr,
 ) -> Result<(), BchError> {
     let stat = rustix::fs::fstat(src_fd)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+    if !umode_t(stat.st_mode as u16).is_dir() {
         eprintln!("{} is not a directory", src_path.to_string_lossy());
         return Err(BchError::from(Errcode::ENOTDIR_copy_fs_src));
     }
@@ -1035,37 +922,17 @@ pub fn copy_fs(
     }
 
     copy_times(fs, &mut root_inode, &stat);
-    update_inode(fs, &root_inode)?;
+    inode::write_cached(fs, &root_inode)?;
 
     // Print summary
     println!("Total files:\t{}", s.total_files);
-    print!("Total input:\t");
-    print_human_readable(s.total_input);
-    println!();
-
+    println!("Total input:\t{}", HumanReadable(s.total_input));
     if s.total_wrote > 0 {
-        print!("Wrote:\t");
-        print_human_readable(s.total_wrote);
-        println!();
+        println!("Wrote:\t{}", HumanReadable(s.total_wrote));
     }
-
     if s.total_linked > 0 {
-        print!("Linked:\t");
-        print_human_readable(s.total_linked);
-        println!();
+        println!("Linked:\t{}", HumanReadable(s.total_linked));
     }
 
     Ok(())
-}
-
-fn print_human_readable(bytes: u64) {
-    if bytes >= 1 << 30 {
-        print!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64);
-    } else if bytes >= 1 << 20 {
-        print!("{:.1} MiB", bytes as f64 / (1u64 << 20) as f64);
-    } else if bytes >= 1 << 10 {
-        print!("{:.1} KiB", bytes as f64 / (1u64 << 10) as f64);
-    } else {
-        print!("{} B", bytes);
-    }
 }

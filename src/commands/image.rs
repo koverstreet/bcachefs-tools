@@ -381,6 +381,19 @@ fn finish_image(fs: &Fs, keep_alloc: bool, verbosity: u32) -> Result<(), anyhow:
     Ok(())
 }
 
+/// The tree at @src_path copied into @fs, which is then made the image.
+fn copy_into_image(fs: &Fs, src_path: &str, keep_alloc: bool, verbosity: u32) -> Result<()> {
+    use std::os::fd::AsFd;
+
+    let src = std::fs::File::open(src_path)
+        .map_err(|e| anyhow!("error opening {}: {}", src_path, e))?;
+    let mut state = CopyFsState::default();
+    state.verbosity = verbosity;
+    copy_fs(fs, &mut state, src.as_fd(), &CString::new(src_path)?)
+        .map_err(|e| anyhow!("syncing data: {}", e))?;
+    finish_image(fs, keep_alloc, verbosity)
+}
+
 /// Create a new filesystem image from a directory.
 fn image_create_inner(
     fs_opt_strs: &[(&'static dyn Opt, String)],
@@ -391,9 +404,7 @@ fn image_create_inner(
     keep_alloc: bool,
     verbosity: u32,
 ) -> Result<()> {
-    let src_dir = std::fs::File::open(src_path)?;
-    let meta = src_dir.metadata()?;
-    if !meta.is_dir() {
+    if !std::fs::metadata(src_path)?.is_dir() {
         bail!("{} is not a directory", src_path);
     }
 
@@ -471,24 +482,7 @@ fn image_create_inner(
 
     fs.start().map_err(|e| anyhow!("starting fs: {}", e))?;
 
-    let src_cstr = CString::new(src_path)?;
-    let mut state = CopyFsState::new_copy();
-    state.verbosity = verbosity;
-
-    let src_file = std::fs::File::open(src_path)
-        .map_err(|e| anyhow!("error opening {}: {}", src_path, e))?;
-
-    let result = (|| -> Result<()> {
-        use std::os::fd::AsFd;
-        copy_fs(&fs, &mut state, src_file.as_fd(), &src_cstr)
-            .map_err(|e| anyhow!("syncing data: {}", e))?;
-        finish_image(&fs, keep_alloc, verbosity)?;
-        Ok(())
-    })();
-
-    drop(src_file);
-
-    if let Err(e) = result {
+    if let Err(e) = copy_into_image(&fs, src_path, keep_alloc, verbosity) {
         for p in &device_paths {
             let _ = std::fs::remove_file(p);
         }
@@ -509,14 +503,11 @@ fn image_update_inner(
 ) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
-    let src_dir = std::fs::File::open(src_path)?;
-    let meta = src_dir.metadata()?;
-    if !meta.is_dir() {
+    if !std::fs::metadata(src_path)?.is_dir() {
         bail!("{} is not a directory", src_path);
     }
 
     let input_bytes = count_input_size(Path::new(src_path));
-    drop(src_dir);
 
     // Grow existing image to make room
     let dst_meta = std::fs::metadata(dst_image)?;
@@ -554,13 +545,9 @@ fn image_update_inner(
     // for the btree migration workload. With small bucket sizes, the
     // journal gets 1/128th of the device (min 8 buckets), which can be
     // far too little. 64MB floor ensures reasonable journal capacity.
-    let metadata_dev_size = std::cmp::max(
-        input_bytes,
-        std::cmp::max(
-            fs.opts().btree_node_size.get() as u64 * Member::MIN_NBUCKETS as u64,
-            64 << 20,
-        ),
-    );
+    let metadata_dev_size = input_bytes
+        .max(fs.opts().btree_node_size.get() as u64 * Member::MIN_NBUCKETS as u64)
+        .max(64 << 20);
 
     if rustix::fs::ftruncate(dev_opts.as_fd(), metadata_dev_size).is_err() {
         bail!("ftruncate error: {}", std::io::Error::last_os_error());
@@ -601,22 +588,7 @@ fn image_update_inner(
         println!("Syncing data");
     }
 
-    let src_cstr = CString::new(src_path)?;
-    let mut state = CopyFsState::new_copy();
-    state.verbosity = verbosity;
-
-    let src_file = std::fs::File::open(src_path)
-        .map_err(|e| anyhow!("error opening {}: {}", src_path, e))?;
-
-    let result = (|| -> Result<()> {
-        use std::os::fd::AsFd;
-        copy_fs(&fs, &mut state, src_file.as_fd(), &src_cstr)
-            .map_err(|e| anyhow!("syncing data: {}", e))?;
-        finish_image(&fs, keep_alloc, verbosity)?;
-        Ok(())
-    })();
-
-    drop(src_file);
+    let result = copy_into_image(&fs, src_path, keep_alloc, verbosity);
 
     let exit_ret = fs.exit();
     let _ = std::fs::remove_file(&metadata_path);
@@ -627,7 +599,7 @@ fn image_update_inner(
     Ok(())
 }
 
-// --- Argument parsing (unchanged) ---
+// --- Argument parsing ---
 
 fn image_create_usage() {
     let fs_opts = opts_usage_str(

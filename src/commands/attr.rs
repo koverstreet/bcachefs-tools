@@ -208,24 +208,15 @@ fn cmd_getattr(argv: Vec<String>) -> Result<()> {
     for file in files {
         let path = Path::new(file);
         for name in &names {
-            let attr = format!("{prefix}.{name}");
-            match read_bcachefs_attr(path, &attr)? {
-                Some(value) => {
-                    if multi_file {
-                        println!("{file}\t{name}\t{value}");
-                    } else {
-                        println!("{name}\t{value}");
-                    }
-                }
-                None if all => {
-                    if multi_file {
-                        println!("{file}\t{name}\t-");
-                    } else {
-                        println!("{name}\t-");
-                    }
-                }
-                None => {}
+            let value = match read_bcachefs_attr(path, &format!("{prefix}.{name}"))? {
+                Some(value) => value,
+                None if all => "-".into(),
+                None => continue,
+            };
+            if multi_file {
+                print!("{file}\t");
             }
+            println!("{name}\t{value}");
         }
     }
 

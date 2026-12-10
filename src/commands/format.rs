@@ -589,7 +589,7 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
             let file = std::fs::File::open(src)
                 .map_err(|e| anyhow!("error opening {}: {}", src, e))?;
             let src_c = CString::new(src.as_str())?;
-            let mut s = crate::copy_fs::CopyFsState::new_copy();
+            let mut s = crate::copy_fs::CopyFsState::default();
             crate::copy_fs::copy_fs(&fs, &mut s, file.as_fd(), &src_c)
                 .map_err(|e| anyhow!("error copying from {}: {}", src, e))?;
         }
