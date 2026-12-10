@@ -156,7 +156,9 @@ if need_cache_build; then
     fi
 
     # Replace Ubuntu's /usr/share/cargo/bin/cargo wrapper with a shim that
-    # delegates to rustup cargo and handles prepare-debian as a no-op.
+    # delegates to rustup cargo. prepare-debian is a no-op: older releases'
+    # debian/rules call it, for a vendor/ the source package never had, and
+    # their tags are still built.
     # Written via podman cp to avoid shell escaping issues.
     SHIM=$(mktemp)
     cat > "$SHIM" <<'EOF'
@@ -232,8 +234,7 @@ run "
 # — including -C linker=<cross-compiler> — get silently discarded.
 #
 # .cargo/config.toml target-specific settings are not affected by the
-# wrapper, so we append the cross-linker config to the vendored
-# config.toml that cargo prepare-debian generates.
+# wrapper, so we append the cross-linker config to the source's.
 if [ "$ARCH" = "ppc64el" ]; then
     run 'mkdir -p /build/src/.cargo && printf "\n[target.powerpc64le-unknown-linux-gnu]\nlinker = \"powerpc64le-linux-gnu-gcc\"\n" >> /build/src/.cargo/config.toml'
 fi

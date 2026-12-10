@@ -108,14 +108,6 @@ run "
     fi
 "
 
-# Install cargo-vendor-filterer (cached via cargo)
-run '
-    export PATH=/root/.cargo/bin:$PATH
-    if ! command -v cargo-vendor-filterer &>/dev/null; then
-        cargo install --locked cargo-vendor-filterer
-    fi
-'
-
 # Build source package (dpkg-buildpackage, not sbuild — no chroot needed for source)
 run "
     export PATH=/root/.cargo/bin:\$PATH
