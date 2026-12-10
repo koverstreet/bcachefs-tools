@@ -744,8 +744,6 @@ impl NodeMeta {
         /* the compiled unpack is off: bkey.h's HAVE_BCACHEFS_COMPILED_UNPACK */
         self.unpack_fn_len = 0;
 
-        for t in &mut self.set {
-            t.set_no_aux_tree();
-        }
+        self.set_no_aux_tree(0);
     }
 }
