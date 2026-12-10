@@ -211,7 +211,7 @@ pub fn bp_reconcile_phys(fs: &Fs, level: u32, dev: u32, k: BkeySC<'_>) -> Reconc
 /// old stripe's block both reference it, and without the index, deleting the
 /// old stripe deletes the new one's backpointer. Stripe indices are below
 /// U32_MAX, so they fit.
-fn extent_ptr_to_bp_pos(fs: &Fs, k: BkeySC<'_>, p: &ExtentPtrDecoded) -> Bpos {
+pub(crate) fn extent_ptr_to_bp_pos(fs: &Fs, k: BkeySC<'_>, p: &ExtentPtrDecoded) -> Bpos {
     let shift = fs.sb.extent_bp_shift.get();
     let dev = u64::from(p.ptr.dev());
 

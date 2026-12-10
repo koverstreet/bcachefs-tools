@@ -15,7 +15,7 @@
 //! lent its pages - and the write frees it, before the index update.
 //!
 //! The in-flight table allows one update per pointer, by its bucket and
-//! sector, except that copygc conflicts only with copygc: promotes and
+//! backpointer, except that copygc conflicts only with copygc: promotes and
 //! reconcile mustn't hold up bucket evacuation. A pointer's checked and added
 //! under its bucket's lock, so two updates can't both pass the check.
 
@@ -47,7 +47,7 @@ use crate::fs::{Dev, Fs, RoRef, WriteRef};
 use crate::util::alloc::{init_with, Flags};
 use crate::os::{bio::{pages, Bio, BioRange, BioVecs, Cloned, Pages}, kernel::unlikely};
 use crate::sb::{members::DevRef, members_format::MEMBER_INVALID};
-use crate::alloc::backpointers::BackpointerPos;
+use crate::alloc::backpointers::{extent_ptr_to_bp_pos, BackpointerPos};
 use crate::data_structures::{array_vec::ArrayVec, cuckoo::CuckooMultimap};
 use crate::locking::MemallocFlags;
 use crate::util::rcu::read_lock;
@@ -115,13 +115,14 @@ nest! {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InFlightPtr {
-    sector: u64,
+    /* its backpointer: the pieces of a split extent share a sector, not this */
+    bp:     Bpos,
     copygc: bool,
 }
 
 impl InFlightPtr {
     fn conflicts(self, in_flight: &InFlightPtr) -> bool {
-        in_flight.sector == self.sector && (in_flight.copygc || !self.copygc)
+        in_flight.bp == self.bp && (in_flight.copygc || !self.copygc)
     }
 }
 
@@ -246,9 +247,10 @@ pub fn fail_should_trace(type_: Type, e: BchError) -> bool {
 pub(crate) type InFlightTable = CuckooMultimap<Bpos, InFlightPtr, 2>;
 
 impl Fs {
-    pub fn data_update_in_flight(&self, ca: &Dev, sector: u64, type_: Type) -> bool {
-        let new = InFlightPtr { sector, copygc: type_ == Type::copygc };
-        self.update_table.with(&pos(ca.dev_idx.into(), ca.sector_to_bucket(sector)),
+    /// @bp: the data's backpointer, on @ca.
+    pub fn data_update_in_flight(&self, ca: &Dev, bp: Bpos, type_: Type) -> bool {
+        let new = InFlightPtr { bp, copygc: type_ == Type::copygc };
+        self.update_table.with(&BackpointerPos::from_bpos(self, bp).bucket(ca),
                                |in_flight| in_flight.iter().any(|p| new.conflicts(p)))
     }
 
@@ -283,7 +285,7 @@ impl InFlight {
         for d in k.ptrs_decoded(fs) {
             let stripe = d.p.has_ec.then(|| (d.p.ec.idx(), d.p.ec.block().into()));
             let Some(bucket) = fs.in_flight_bucket(&d.p.ptr, stripe) else { continue };
-            let new = InFlightPtr { sector: d.p.ptr.offset(), copygc };
+            let new = InFlightPtr { bp: extent_ptr_to_bp_pos(fs, k.into(), &d.p), copygc };
             match fs.update_table.add_unless(bucket, new, |p| new.conflicts(p)) {
                 Ok(true)  => in_flight.ptrs.push((bucket, new)),
                 Ok(false) => {
