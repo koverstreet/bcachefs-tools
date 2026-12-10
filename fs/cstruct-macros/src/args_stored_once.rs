@@ -9,6 +9,10 @@
 //! async fn would have - at completion, after its locals - so for a plain
 //! identifier parameter the rewrite changes only the layout.
 //!
+//! But a block captures only what it mentions, and an async fn keeps every
+//! argument: one the body never names - held for its drop, as a Turn is -
+//! would be dropped when the future's made. So the block names each.
+//!
 //! The `impl Future` is edition 2024's, as a macro's tokens are its crate's
 //! edition: it captures every lifetime in scope, elided ones included, as
 //! the async fn's future does. Patterns and `_` are refused: there the
@@ -33,20 +37,20 @@ pub(crate) fn store_args_once(f: &mut ItemFn) -> syn::Result<TokenStream> {
     if f.sig.asyncness.take().is_none() {
         return Err(Error::new_spanned(&f.sig, "expected an async fn"));
     }
-    for p in &f.sig.inputs {
-        match p {
-            FnArg::Typed(t) if !matches!(&*t.pat, Pat::Ident(i) if i.by_ref.is_none() && i.subpat.is_none()) =>
-                return Err(Error::new_spanned(&t.pat,
-                    "a pattern or `_` parameter: the lowering's move is how those bind and drop - name it")),
-            _ => {}
-        }
-    }
+    let args = f.sig.inputs.iter().map(|p| match p {
+        FnArg::Receiver(_) => Ok(quote!(self)),
+        FnArg::Typed(t) => match &*t.pat {
+            Pat::Ident(i) if i.by_ref.is_none() && i.subpat.is_none() => { let ident = &i.ident; Ok(quote!(#ident)) }
+            pat => Err(Error::new_spanned(pat,
+                "a pattern or `_` parameter: the lowering's move is how those bind and drop - name it")),
+        },
+    }).collect::<syn::Result<Vec<_>>>()?;
 
     let ret = match &f.sig.output {
         ReturnType::Default => quote!(()),
         ReturnType::Type(_, t) => quote!(#t),
     };
     let block = &f.block;
-    f.block = parse_quote!({ async move #block });
+    f.block = parse_quote!({ async move { #(let _ = &#args;)* #block } });
     Ok(ret)
 }
