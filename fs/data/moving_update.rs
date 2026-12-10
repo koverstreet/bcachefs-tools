@@ -95,7 +95,7 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     let unreadable = u.index.opts.type_ == DataUpdateType::reconcile &&
         read.ret.is_err_and(|e| e.matches(Errcode::no_device_to_read_from));
     let ret = u.write(read, found.as_ref(), runq).await;
-    io.stats().take_from(&u.index.stats);
+    io.take_stats(&u.index.stats);
     io.end();
 
     if unreadable {

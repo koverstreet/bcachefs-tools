@@ -41,15 +41,15 @@
 //! # Stripes
 //!
 //! A stripe needing repair - a block on a device that's going, or lost its
-//! durability - is a work entry too. Repair can need a block evacuated
-//! first: the stripe's retried once the IO issued before it's done
-//! (StripeRetry) - by the walk that queued it, between its steps and before
-//! it waits or ends - held open till then: a stripe is reached through each
-//! of its devices' phys work, and the others leave an open one be. A stripe
-//! that can't be repaired until something changes is parked: kept in memory,
-//! in stripes_pending, and skipped - so reconcile goes idle instead of
-//! retrying it back to back - until data moves, copygc frees space, or
-//! devices change.
+//! durability - is a work entry too. Repair can need blocks evacuated first;
+//! the stripe is held open meanwhile, so the other walks that reach it -
+//! through each of its devices' phys work - leave it alone, and the walk
+//! that started the evacuation retries it once nothing is moving data out of
+//! those blocks (StripeRetry).
+//!
+//! A stripe that can't be repaired until something changes is parked: kept
+//! in stripes_pending and skipped, so reconcile goes idle instead of retrying
+//! it back to back, until data moves, copygc frees space, or devices change.
 
 use crate::init::passes::RecoveryPass;
 use crate::alloc::accounting::ReconcileType;
@@ -72,8 +72,8 @@ use crate::data::reconcile::FsReconcile;
 use crate::data::reconcile::format::{ReconcileWorkId, ReconcileWorkId as w};
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::opts::InodeOpts;
-use crate::data::ec::{open::OpenStripe, repair::{stripe_repair, StripeRepair}};
-use crate::data::moving::{key_sectors, IoMark, MovingCtxt};
+use crate::data::ec::{delete::stripe_delete, open::OpenStripe, repair::{stripe_repair, Emptying, StripeRepair}};
+use crate::data::moving::{key_sectors, MovingCtxt};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::data::reconcile::plan::{move_err_parks, park, pending_mod, plan, ParkReason, Plan};
@@ -296,11 +296,17 @@ fn next_key_in<T>(t: &TransAttempt<'_, '_>, btree: Btree, start: Bpos, end: Bpos
 
 // ── Stripes ──────────────────────────────────────────────────────────────
 
-/// A stripe whose repair said StripeRepair::Retry: retried once the IO issued
-/// before it - narrowing's evacuation - is done, held open till then.
 struct StripeRetry<'f> {
-    h:    OpenStripe<'f>,
-    mark: IoMark,
+    h:        OpenStripe<'f>,
+    emptying: Emptying,
+    /* Moving::keys_raced() when queued */
+    raced:    u64,
+}
+
+impl StripeRetry<'_> {
+    fn ready(&self, fs: &Fs) -> bool {
+        !self.emptying.iter().any(|&bucket| fs.bucket_updates_in_flight(bucket))
+    }
 }
 
 type StripeRetries<'f> = Vec<StripeRetry<'f>>;
@@ -328,13 +334,13 @@ impl Fs {
     }
 }
 
-/// Repair stripe @k - or, for a repair to retry once its IO is done, queue it
-/// on @retry, if this isn't the retry. The repair ends @t: it runs attempts of
-/// its own, handed the owner.
+/// Repair stripe @k, queueing it on @retry if the repair has to wait on moves.
+/// @queued: if this is a retry, the StripeRetry's raced. The repair ends @t:
+/// it runs attempts of its own, handed the owner.
 /// A stripe that can't be repaired is parked: one stripe must not end the
 /// thread, and with it all background data movement until the next start.
 fn reconcile_stripe<'f>(ctxt: &MovingCtxt<'f>, t: &TransAttempt<'_, 'f>, k: BkeySC<'_>,
-                        retry: Option<&mut StripeRetries<'f>>) -> Result<(), BchError>
+                        retry: &mut StripeRetries<'f>, queued: Option<u64>) -> Result<(), BchError>
 {
     let fs = t.fs();
     // a write buffer race
@@ -351,13 +357,14 @@ fn reconcile_stripe<'f>(ctxt: &MovingCtxt<'f>, t: &TransAttempt<'_, 'f>, k: Bkey
     let idx = s.k.p.offset;
 
     let ret = t.ignore_restarts(|trans| stripe_repair(ctxt, trans, idx));
+    let sectors = u64::from(s.v().sectors.get()) * u64::from(s.v().nr_blocks);
 
-    fs.event_add_trace(events::reconcile_stripe, u64::from(s.v().sectors.get()) * u64::from(s.v().nr_blocks), |out| {
+    fs.event_add_trace(events::reconcile_stripe, sectors, |out| {
         write!(out, "{}\nret ", s.to_text(fs));
         match &ret {
-            Ok(StripeRepair::Done)     => write!(out, "success"),
-            Ok(StripeRepair::Retry(_)) => write!(out, "retry"),
-            Err(e)                     => write!(out, "{e}"),
+            Ok(StripeRepair::Done)      => write!(out, "success"),
+            Ok(StripeRepair::Retry(..)) => write!(out, "retry"),
+            Err(e)                      => write!(out, "{e}"),
         }
     });
 
@@ -365,14 +372,16 @@ fn reconcile_stripe<'f>(ctxt: &MovingCtxt<'f>, t: &TransAttempt<'_, 'f>, k: Bkey
     // not with our locks held
     match ret {
         Ok(StripeRepair::Done) => Ok(()),
-        Ok(StripeRepair::Retry(h)) => {
-            if let Some(retry) = retry {
-                // not queued, for no memory: closed, and the next pass finds
-                // it again
-                let _ = retry.push(StripeRetry { h, mark: ctxt.io_mark() });
-            } else {
-                // what the retry waited for - an evacuation - didn't finish it
+        Ok(StripeRepair::Retry(h, emptying)) => {
+            let r = StripeRetry { h, emptying, raced: ctxt.keys_raced() };
+            // A retry that still isn't done: moves that lost key races go
+            // again, moves that failed don't
+            if queued.is_some_and(|raced| r.raced == raced) {
                 stripe_park(t, s, None);
+            } else {
+                // so the pass doesn't go idle while it waits
+                ctxt.stats().add_sectors_seen(sectors);
+                let _ = retry.push(r);
             }
             Ok(())
         }
@@ -453,30 +462,32 @@ impl<'a, 'f> Walker<'a, 'f> {
         })
     }
 
-    /// The stripes waiting on a retry whose evacuations are done, retried -
-    /// in order, up to one that isn't: do_retry_stripes().
+    /// do_retry_stripes().
     fn retry_stripes(&mut self) -> Result<(), BchError> {
         let ctxt = self.ctxt;
+        let trans = ctxt.trans();
 
-        while self.retry.first().is_some_and(|r| ctxt.io_done(r.mark)) {
-            let idx = self.retry.remove(0).h.idx();
-            // closed: its narrowing is done, and may have emptied it - the
-            // trigger doesn't delete an open stripe
-            ctxt.trans().fs().do_stripe_deletes();
+        while let Some(i) = self.retry.iter().position(|r| r.ready(trans.fs())) {
+            let r = self.retry.remove(i);
+            let (idx, queued) = (r.h.idx(), r.raced);
+            // the trigger and the delete worker skip open stripes, so we
+            // delete it if the narrowing emptied it
+            trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| stripe_delete(t, idx, true))?;
+            drop(r);
 
-            ctxt.trans().lockrestart_do(|t| {
+            let retry = &mut self.retry;
+            trans.lockrestart_do(|t| {
                 let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx),
                                               BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
                 let k = iter.peek_slot(t)?.expect("a slot");
-                reconcile_stripe(ctxt, t, k, None)
+                reconcile_stripe(ctxt, t, k, retry, Some(queued))
             })?;
         }
         Ok(())
     }
 
-    /// Its retries, all of them - their IO waited for: a walk that's done
-    /// with its work doesn't leave them to the next pass, holding their
-    /// stripes open meanwhile.
+    /// Before a walk waits or ends, so it doesn't hold stripes open into the
+    /// next pass.
     fn retry_stripes_all(&mut self) -> Result<(), BchError> {
         if self.retry.is_empty() {
             return Ok(());
@@ -494,7 +505,7 @@ impl<'a, 'f> Walker<'a, 'f> {
     {
         let ctxt = self.ctxt;
         if k.is::<Stripe>() {
-            return reconcile_stripe(ctxt, t, k, Some(&mut self.retry)).map(|()| None);
+            return reconcile_stripe(ctxt, t, k, &mut self.retry, None).map(|()| None);
         }
         if !k.is::<PtrsMut>() {
             return Ok(None);

@@ -37,7 +37,8 @@ use crate::data::write::WriteFlags;
 use crate::init::{dev::DevsMask, damage};
 use crate::sb::{members_format::MEMBER_INVALID, errors::SbErrorId};
 use crate::data::ec::buf::{blocks_good, validate_msg, MemWait, StripeBuf, PRE};
-use crate::data::ec::stripe::StripeBlockMask;
+use crate::data::ec::stripe::{StripeBlockMask, MAX_BLOCKS};
+use crate::data_structures::array_vec::ArrayVec;
 use crate::data::ec::delete::stripe_delete;
 use crate::data::ec::head::{dev_stripe_state_get, set_pending};
 use crate::data::ec::io::{read_sync, scrub_block};
@@ -186,10 +187,18 @@ fn drop_block_extents(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, 
 pub enum StripeRepair<'f> {
     /// Repaired, or nothing to repair, or someone else has it open
     Done,
-    /// Repair it again once the IO issued so far is done - narrowing's
-    /// evacuations, or extents still in the blocks being dropped - held open
-    /// meanwhile, so no one else starts the same narrowing
-    Retry(OpenStripe<'f>),
+    /// Repair it again once nothing's moving data out of these buckets - ours
+    /// or anyone's. Held open meanwhile, so no one else starts the same
+    /// narrowing
+    Retry(OpenStripe<'f>, Emptying),
+}
+
+pub type Emptying = ArrayVec<Bpos, MAX_BLOCKS>;
+
+fn emptying(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, blocks: StripeBlockMask) -> Emptying {
+    blocks.iter_ones()
+        .filter_map(|i| fs.in_flight_bucket(&s.v().block_ptrs()[i], Some((s.k.p.offset, i as u32))))
+        .collect()
 }
 
 /// Masks by block: data blocks holding live data, and blocks on a device
@@ -290,9 +299,9 @@ fn stripe_repair_narrow<'f>(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>,
 
     // bad devices' blocks first: that data has to move anyway
     let (bad, good) = (b.live & b.bad, b.live & !b.bad);
-    let blocks = bad.iter_ones().chain(good.iter_ones());
+    let blocks: StripeBlockMask = bad.iter_ones().chain(good.iter_ones()).take(need_evacuate as usize).collect();
 
-    for i in blocks.take(need_evacuate as usize) {
+    for i in blocks.iter_ones() {
         let ptr = &s.v().block_ptrs()[i];
         let (start, end) = (ptr.offset(), ptr.offset() + sectors);
 
@@ -303,7 +312,7 @@ fn stripe_repair_narrow<'f>(ctxt: &Moving<'_>, s: BkeySC<'_, Stripe<Validated>>,
         }
     }
 
-    Ok(StripeRepair::Retry(h))
+    Ok(StripeRepair::Retry(h, emptying(fs, s, blocks)))
 }
 
 /// Our own extent updates change its block counts.
@@ -341,7 +350,7 @@ fn stripe_repair_unrebuildable<'f>(ctxt: &Moving<'_>, h: OpenStripe<'f>, s: Bkey
         let mut msg = ratelimit!(fs.log()).msg();
         write!(msg, "stripe repair: extents left in blocks being dropped from an unreconstructable stripe:\n{}",
                s.to_text(fs));
-        return Ok(StripeRepair::Retry(h));
+        return Ok(StripeRepair::Retry(h, emptying(fs, s, b.live & !clean)));
     }
 
     if b.live.not_any() {

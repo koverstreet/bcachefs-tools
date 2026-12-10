@@ -44,7 +44,7 @@ use crate::util::place::Placed;
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::turns::{Turn, Turns};
 use core::cell::Cell;
-use core::sync::atomic::AtomicI64;
+use core::sync::atomic::{AtomicI64, AtomicU64};
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{Init, MaybeZeroable, TypeInfo};
 use nestify::nest;
@@ -198,6 +198,9 @@ pub(crate) struct MovingShared {
     /* What its tasks count, taken into its stats in its waits */
     #[init(MoveStats::default())]
     stats:          MoveStats,
+    /* never reset or reaped, unlike stats */
+    #[init(AtomicU64::new(0))]
+    keys_raced:     AtomicU64,
     /* Its updates' turns to write: in the order their reads were issued */
     #[pin]
     #[init(Turns::new())]
@@ -258,6 +261,11 @@ impl MovingIo {
     /// What the context it's in flight in counts into.
     pub fn stats(&self) -> &MoveStats {
         &self.ctxt.stats
+    }
+
+    pub fn take_stats(&self, s: &MoveStats) {
+        self.ctxt.keys_raced.fetch_add(s.keys_raced.load(Relaxed) as u64, Relaxed);
+        self.ctxt.stats.take_from(s);
     }
 }
 
@@ -349,6 +357,12 @@ impl<'a> Moving<'a> {
     /// What its tasks have counted, taken into its stats.
     fn reap(&self) {
         self.stats().take_from(&self.shared.stats)
+    }
+
+    /// Updates that found their extent changed - overwritten or split - when
+    /// they went to update it.
+    pub fn keys_raced(&self) -> u64 {
+        self.shared.keys_raced.load(Relaxed)
     }
 
     /// The daemon it runs out of, if it does.
