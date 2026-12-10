@@ -5,6 +5,7 @@ pub mod alloc_tag;
 #[path = "../bio/mod.rs"]
 pub mod bio;
 pub mod blkdev;
+pub mod caller;
 pub mod checksum;
 pub mod chrdev;
 pub mod compress;
@@ -21,7 +22,6 @@ pub mod folio;
 pub mod fs_context;
 pub mod fs_type;
 pub mod iattr;
-pub mod idmap;
 pub mod inode_ops;
 pub mod ioctl;
 pub mod iov_iter;

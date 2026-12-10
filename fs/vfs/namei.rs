@@ -18,7 +18,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts,
                          TransAttempt};
 use crate::c;
 use crate::util::errno::Errno;
-use crate::posix::inode::InodeUnpacked;
+use crate::posix::inode::{InodeUnpacked, Owner};
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO, WHITEOUT_MODE};
 use crate::posix::inode_opts::InodeOptChange;
@@ -31,7 +31,6 @@ use crate::posix::dirent::{self, Dirent};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::{inode, namei, quota, str_hash};
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings};
-use crate::os::kernel::{current_fsgid, current_fsuid};
 use crate::util::os_str::OsStr;
 use crate::os::file::OpeningTmpfile;
 use crate::os::security;
@@ -40,7 +39,6 @@ use cstruct_macros::vtable;
 use kernel::sync::aref::ARef;
 
 use super::dentry::Dentry;
-use crate::os::idmap::MntIdmap;
 use super::inode::{InodeInfo, InodeRef};
 use crate::os::iattr::{ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::super_block::IsInode;
@@ -53,7 +51,7 @@ impl InodeInfo {
     /// A new inode in this directory for @dentry, in the btree and the inode
     /// cache - linked, unless @flags has TMPFILE; a subvolume's root, a
     /// snapshot of @snapshot_src's subvolume, with SUBVOL and SNAPSHOT. The reference is ours, not yet the dentry's.
-    pub(crate) fn create(&self, idmap: MntIdmap<'_>, dentry: Dentry<'_>, mut mode: umode_t,
+    pub(crate) fn create(&self, owner: Owner, dentry: Dentry<'_>, mut mode: umode_t,
                          rdev: dev_t, snapshot_src: SubvolInum, flags: CreateFlags)
         -> Result<InodeRef, BchError>
     {
@@ -61,7 +59,6 @@ impl InodeInfo {
         let dir = self.vfs();
         let tmpfile = flags.contains(CreateFlags::TMPFILE);
         let name = (!tmpfile).then_some(dentry);
-        let owner = inode::Owner::stored(dir.uid_of(idmap.fsuid(dir)), dir.gid_of(idmap.fsgid(dir)));
         let is_posixacl = self.sb().flags() & c::SB_POSIXACL != 0;
 
         // preallocate acls + vfs inode before btree transaction, so that
@@ -314,10 +311,10 @@ impl InodeOps for DirOps {
         dentry.splice_alias(inode)
     }
 
-    fn create(idmap: MntIdmap<'_>, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t,
+    fn create(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t,
               #[cfg(not(linux_ge = "7.3"))] _excl: bool) -> Result<(), BchError>
     {
-        Self::mknod(idmap, dir, dentry, mode | S_IFREG, dev_t::NONE)
+        Self::mknod(owner, dir, dentry, mode | S_IFREG, dev_t::NONE)
     }
 
     fn link(old: Dentry<'_>, dir: &InodeInfo, dentry: Dentry<'_>) -> Result<(), BchError> {
@@ -338,10 +335,10 @@ impl InodeOps for DirOps {
 
     /// The inode made unlinked, its @target written and flushed, then linked
     /// - never a symlink with no target.
-    fn symlink(idmap: MntIdmap<'_>, dir: &InodeInfo, dentry: Dentry<'_>, target: &CStr)
+    fn symlink(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, target: &CStr)
         -> Result<(), BchError>
     {
-        let inode = dir.create(idmap, dentry, S_IFLNK | S_IRWXUGO, dev_t::NONE,
+        let inode = dir.create(owner, dentry, S_IFLNK | S_IRWXUGO, dev_t::NONE,
                                Default::default(), CreateFlags::TMPFILE)?;
         inode.vfs().page_symlink(target)?;
         inode.vfs().write_and_wait()?;
@@ -350,27 +347,27 @@ impl InodeOps for DirOps {
         Ok(())
     }
 
-    fn mkdir(idmap: MntIdmap<'_>, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t)
+    fn mkdir(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t)
         -> Result<(), BchError>
     {
-        Self::mknod(idmap, dir, dentry, mode | S_IFDIR, dev_t::NONE)
+        Self::mknod(owner, dir, dentry, mode | S_IFDIR, dev_t::NONE)
     }
 
     fn rmdir(dir: &InodeInfo, dentry: Dentry<'_>) -> Result<(), BchError> {
         dir.unlink(dentry, false)
     }
 
-    fn mknod(idmap: MntIdmap<'_>, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t,
+    fn mknod(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t,
              rdev: dev_t) -> Result<(), BchError>
     {
-        let inode = dir.create(idmap, dentry, mode, rdev, Default::default(), CreateFlags::empty())?;
+        let inode = dir.create(owner, dentry, mode, rdev, Default::default(), CreateFlags::empty())?;
         dentry.set_casefold_ops(inode.vfs());
         dentry.instantiate(inode);
         Ok(())
     }
 
-    fn rename(_idmap: MntIdmap<'_>, src_dir: &InodeInfo, src_dentry: Dentry<'_>,
-              dst_dir: &InodeInfo, dst_dentry: Dentry<'_>, flags: u32) -> Result<(), BchError>
+    fn rename(src_dir: &InodeInfo, src_dentry: Dentry<'_>, dst_dir: &InodeInfo, dst_dentry: Dentry<'_>,
+              flags: u32, whiteout: Option<Owner>) -> Result<(), BchError>
     {
         use crate::posix::dirent::RenameMode::*;
 
@@ -385,7 +382,7 @@ impl InodeOps for DirOps {
             BCH_RENAME
         };
 
-        if flags & !(c::RENAME_NOREPLACE | c::RENAME_EXCHANGE | c::RENAME_WHITEOUT) != 0 {
+        if flags & !(c::RENAME_NOREPLACE | c::RENAME_EXCHANGE) != 0 {
             return fs.throw(Errcode::EINVAL_rename_bad_flags);
         }
 
@@ -430,14 +427,12 @@ impl InodeOps for DirOps {
                                     src_dentry.name(), dst_dentry.name(), mode,
                                     &mut src_opt_change, &mut dst_opt_change)?;
 
-                if flags & c::RENAME_WHITEOUT != 0 {
+                if let Some(owner) = whiteout {
                     // In the transaction's memory, as C had it: off the stack
                     let mut w = t.alloc(::pin_init::init_zeroed::<InodeUnpacked>())?;
                     inode::init_early(fs, &mut w);
 
                     let mut new_subvol = Subvolume::default();
-                    let owner = inode::Owner::stored(src_dir.vfs().uid_of(current_fsuid()),
-                                                     src_dir.vfs().gid_of(current_fsgid()));
                     namei::create_trans(t, src_dir.inum(), &mut src_dir_u, &mut w, &mut new_subvol,
                                         Some(src_dentry.name()), owner,
                                         S_IFCHR | WHITEOUT_MODE, dev_t::NONE,
@@ -479,10 +474,10 @@ impl InodeOps for DirOps {
         ret
     }
 
-    fn tmpfile(idmap: MntIdmap<'_>, dir: &InodeInfo, file: OpeningTmpfile<'_, InodeInfo>, mode: umode_t)
+    fn tmpfile(owner: Owner, dir: &InodeInfo, file: OpeningTmpfile<'_, InodeInfo>, mode: umode_t)
         -> Result<(), BchError>
     {
-        let inode = dir.create(idmap, file.dentry(), mode, dev_t::NONE, Default::default(), CreateFlags::TMPFILE)?;
+        let inode = dir.create(owner, file.dentry(), mode, dev_t::NONE, Default::default(), CreateFlags::TMPFILE)?;
         Ok(file.finish(inode)?)
     }
 }

@@ -38,8 +38,7 @@ use crate::util::task::{waiter, WaitSync};
 use crate::util::Nsecs;
 use crate::{fsck_err_on, prt};
 
-use crate::os::iattr::{Iattr, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
-use crate::os::idmap::MntIdmap;
+use crate::os::iattr::{Chown, Iattr, ATTR_CTIME, ATTR_MTIME};
 use super::inode::{InodeInfo, QuotaReservation};
 use crate::os::vfs_inode::VfsInode;
 use sum_refinements::Form;
@@ -299,7 +298,7 @@ impl InodeInfo {
         Ok(ret)
     }
 
-    fn extend(&self, idmap: MntIdmap<'_>, inode_u: &InodeUnpacked, attr: &c::iattr)
+    fn extend(&self, inode_u: &InodeUnpacked, new_size: u64, attr: &Iattr, chown: Chown)
         -> Result<(), BchError>
     {
         self.zero_pagecache_posteof();
@@ -311,18 +310,17 @@ impl InodeInfo {
          */
         self.mapping().write_and_wait_range(inode_u.bi_size, u64::MAX)?;
 
-        self.vfs().truncate_setsize(attr.ia_size as u64);
+        self.vfs().truncate_setsize(new_size);
 
-        self.setattr_nonsize(idmap, Iattr::of(attr))
+        self.setattr_nonsize(attr, chown)
     }
 
-    pub(crate) fn truncate(&self, idmap: MntIdmap<'_>, attr: &mut c::iattr) -> Result<(), BchError> {
+    pub(crate) fn truncate(&self, new_size: u64, attr: &mut Iattr, chown: Chown) -> Result<(), BchError> {
         use crate::vfs::inode::InodeInfoFlag::{EI_INODE_ERROR, EI_INODE_FLUSH_ON_CLOSE};
 
         let fs = self.fs();
         let v = self.vfs();
         let mapping = self.mapping();
-        let new_size = attr.ia_size as u64;
         let mut i_sectors_delta = 0;
 
         /*
@@ -331,13 +329,7 @@ impl InodeInfo {
          * do not need to update the cmtimes.
          */
         if new_size != v.size() {
-            if attr.ia_valid & ATTR_MTIME == 0 {
-                attr.ia_mtime = ktime_get_coarse_real_ts64();
-            }
-            if attr.ia_valid & ATTR_CTIME == 0 {
-                attr.ia_ctime = ktime_get_coarse_real_ts64();
-            }
-            attr.ia_valid |= ATTR_MTIME | ATTR_CTIME;
+            attr.default_mtime_ctime(ktime_get_coarse_real_ts64());
         }
 
         v.dio_wait();
@@ -357,10 +349,10 @@ impl InodeInfo {
                           v.size(), inode_u.bi_size);
 
         if new_size > v.size() {
-            return self.extend(idmap, &inode_u, attr);
+            return self.extend(&inode_u, new_size, attr, chown);
         }
 
-        attr.ia_valid &= !ATTR_SIZE;
+        attr.clear_size();
 
         self.truncate_folio_at(new_size)?;
 
@@ -400,7 +392,7 @@ impl InodeInfo {
             self.i_blocks_not_zero_at_truncate();
         }
 
-        self.setattr_nonsize(idmap, Iattr::of(attr))
+        self.setattr_nonsize(attr, chown)
     }
 
     #[cold]
@@ -836,7 +828,7 @@ pub(super) fn remap_file_range(src: &InodeInfo, file_src: &File, pos_src: i64, f
                                         src.inum(), pos_src >> 9,
                                         aligned_len >> 9,
                                         pos_dst + len, &mut i_sectors_delta,
-                                        MntIdmap::of(file_src).owner_or_capable(src.vfs()))?;
+                                        file_src.caller().owns(src.vfs()))?;
 
     /*
      * due to alignment, we might have remapped slightly more than requsted

@@ -213,6 +213,11 @@ impl File {
         unsafe { (*self.as_ptr()).f_path.dentry }
     }
 
+    #[cfg(kernel)]
+    pub fn caller(&self) -> crate::os::caller::Caller<'_> {
+        crate::os::caller::Caller::of(self)
+    }
+
     /// Its inode's device number: a device node's.
     #[cfg(kernel)]
     pub fn rdev(&self) -> c::dev_t {

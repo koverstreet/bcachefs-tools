@@ -268,7 +268,7 @@ crate::module_info!("alias" = "fs-bcachefs");
 
 impl FsType for Bcachefs {
     const NAME: &'static CStr = c"bcachefs";
-    const FLAGS: i32 = (c::FS_REQUIRES_DEV | c::FS_ALLOW_IDMAP | c::FS_LBS) as i32;
+    const FLAGS: i32 = (c::FS_REQUIRES_DEV | c::FS_LBS) as i32;
 
     type Data = OpenFs;
     type Context = MountParams;

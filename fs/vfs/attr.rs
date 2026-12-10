@@ -7,10 +7,8 @@
 //! btree's under lazytime - and of ei_inode only what the VFS inode doesn't
 //! have: the creation time and the flags stat(2) reports.
 //!
-//! The iattr has uids and gids as the mount's users see them (vfsuid_t,
-//! vfsgid_t); the inode keeps them in its filesystem's user namespace. So a
-//! new one goes through the mount's idmap to a kuid, then to the number stored
-//! - from_vfsuid(), from_kuid() - as the VFS's own setattr_copy() does.
+//! The inode_operations adapters resolve a new owner and mode before setattr
+//! is called: they come as stored.
 //!
 //! The quota follows the owner: a chown is a quota transfer, made before the
 //! transaction - it can fail, and then nothing changes - and undone if the
@@ -27,7 +25,7 @@ use crate::os::{inode_ops::InodeAttrs, kernel::dev_to_kernel, posix_acl::{AclTyp
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
 use crate::posix::inode::InodeUnpacked;
-use crate::posix::mode::{S_IFDIR, S_IFREG, S_ISGID};
+use crate::posix::mode::{umode_t, S_IFDIR, S_IFREG};
 use crate::posix::inode_format::InodeOptId;
 use crate::posix::quota_format::{QuotaType, QuotaTypes};
 use crate::errcode::{Errcode, BchError};
@@ -37,7 +35,7 @@ use crate::snapshots::subvolume;
 use crate::types::Biased;
 
 use super::dentry::Dentry;
-use crate::os::{iattr::{Iattr, ATTR_CTIME, ATTR_SIZE}, idmap::MntIdmap, super_block::IsInode};
+use crate::os::{iattr::{Chown, Iattr, ATTR_CTIME}, super_block::IsInode};
 use super::inode::InodeInfo;
 
 use crate::posix::inode_format::InodeFlags as F;
@@ -103,7 +101,7 @@ impl FileattrSet {
 impl InodeAttrs for InodeInfo {
     type Error = BchError;
 
-    fn getattr(&self, idmap: MntIdmap<'_>, stat: &mut c::kstat, request_mask: u32) {
+    fn getattr(&self, stat: &mut c::kstat, request_mask: u32) {
         let fs = self.fs();
         let v = self.vfs();
         let block_bytes = fs.block_bytes() as u32;
@@ -112,7 +110,6 @@ impl InodeAttrs for InodeInfo {
         stat.ino     = self.inum().inum;
         stat.mode    = v.mode().0;
         stat.nlink   = v.nlink();
-        (stat.uid, stat.gid) = idmap.owner(v);
         stat.rdev    = dev_to_kernel(v.rdev());
         stat.size    = v.size() as i64;
         if stat.size == 0 && v.is_dir() {
@@ -215,17 +212,14 @@ impl InodeAttrs for InodeInfo {
         Ok(())
     }
 
-    fn setattr(&self, idmap: MntIdmap<'_>, dentry: Dentry<'_>, attr: &mut c::iattr)
-        -> Result<(), BchError>
-    {
+    fn setattr(&self, attr: &mut Iattr, chown: Chown) -> Result<(), BchError> {
         self.vfs().assert_locked();
         subvolume::is_ro(self.fs(), self.inum().subvol)?;
-        idmap.setattr_prepare(dentry, attr)?;
 
-        if attr.ia_valid & ATTR_SIZE != 0 {
-            self.truncate(idmap, attr)
+        if let Some(size) = attr.size() {
+            self.truncate(size, attr, chown)
         } else {
-            self.setattr_nonsize(idmap, Iattr::of(attr))
+            self.setattr_nonsize(attr, chown)
         }
     }
 
@@ -233,8 +227,8 @@ impl InodeAttrs for InodeInfo {
         acl::get_acl(self, ty)
     }
 
-    fn set_acl(&self, idmap: MntIdmap<'_>, acl: Option<&PosixAcl>, ty: AclType) -> Result<(), BchError> {
-        acl::set_acl(idmap, self, acl, ty)
+    fn set_acl(&self, acl: Option<&PosixAcl>, ty: AclType, mode: Option<umode_t>) -> Result<(), BchError> {
+        acl::set_acl(self, acl, ty, mode)
     }
 
     fn listxattr(dentry: Dentry<'_>, buf: Option<&mut [u8]>) -> Result<usize, BchError> {
@@ -243,18 +237,14 @@ impl InodeAttrs for InodeInfo {
 }
 
 impl InodeInfo {
-    /// What @attr changes, into @bi: @uid as stored, @kgid as the
-    /// filesystem has it.
-    fn setattr_copy(&self, idmap: MntIdmap<'_>, attr: &Iattr, uid: Option<u32>,
-                    kgid: Option<c::kgid_t>, bi: &mut InodeUnpacked) {
+    fn setattr_copy(&self, attr: &Iattr, chown: Chown, bi: &mut InodeUnpacked) {
         let fs = self.fs();
-        let v = self.vfs();
 
-        if let Some(uid) = uid {
+        if let Some(uid) = chown.uid {
             bi.bi_uid = uid;
         }
-        if let Some(gid) = kgid {
-            bi.bi_gid = v.gid_of(gid);
+        if let Some(gid) = chown.gid {
+            bi.bi_gid = gid;
         }
 
         if let Some(size) = attr.size() {
@@ -268,32 +258,23 @@ impl InodeInfo {
             }
         }
 
-        if let Some(mut mode) = attr.mode() {
-            // setgid stays only if the caller is in the group the file will
-            // have, or may act as if it were
-            let gid = kgid.unwrap_or_else(|| v.kgid());
-            if !idmap.in_group_or_capable(v, gid) {
-                mode &= !S_ISGID;
-            }
+        if let Some(mode) = attr.mode() {
             bi.bi_mode = mode;
         }
     }
 
     /// The caller has checked it may: setattr_prepare().
-    pub(crate) fn setattr_nonsize(&self, idmap: MntIdmap<'_>, attr: &Iattr) -> Result<(), BchError> {
+    pub(crate) fn setattr_nonsize(&self, attr: &Iattr, chown: Chown) -> Result<(), BchError> {
         let lock = self.update_lock();
         let fs = self.fs();
-        let v = self.vfs();
-        let uid = attr.vfsuid().map(|uid| v.uid_of(idmap.kuid(v, uid)));
-        let kgid = attr.vfsgid().map(|gid| idmap.kgid(v, gid));
 
         let old_qid = self.ei_quota.lock().ei_qid;
         let mut qid = old_qid;
-        if let Some(uid) = uid {
+        if let Some(uid) = chown.uid {
             qid.q[QuotaType::QTYP_USR] = uid;
         }
-        if let Some(gid) = kgid {
-            qid.q[QuotaType::QTYP_GRP] = v.gid_of(gid);
+        if let Some(gid) = chown.gid {
+            qid.q[QuotaType::QTYP_GRP] = gid;
         }
 
         lock.quota_transfer(qid, QuotaTypes::all(), QuotaAcctMode::PREALLOC)?;
@@ -305,7 +286,7 @@ impl InodeInfo {
                                           Some(crate::here!()))?;
 
             self.fold_times(&mut bi);
-            self.setattr_copy(idmap, attr, uid, kgid, &mut bi);
+            self.setattr_copy(attr, chown, &mut bi);
 
             let acl = if attr.mode().is_some() {
                 acl::acl_chmod(t, self.inum(), &bi, bi.bi_mode)?

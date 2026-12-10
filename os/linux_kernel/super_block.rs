@@ -148,7 +148,7 @@ impl<T> SuperBlock<T> {
 
     /// Whether @uid and @gid are ids in its user namespace:
     /// kuid_has_mapping(), kgid_has_mapping().
-    pub fn maps_ids(&self, uid: c::kuid_t, gid: c::kgid_t) -> bool {
+    pub(in crate::os) fn maps_ids(&self, uid: c::kuid_t, gid: c::kgid_t) -> bool {
         let ns = unsafe { (*self.as_ptr()).s_user_ns };
         unsafe { c::kuid_has_mapping(ns, uid) && c::kgid_has_mapping(ns, gid) }
     }

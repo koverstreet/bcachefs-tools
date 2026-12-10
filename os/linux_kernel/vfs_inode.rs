@@ -118,11 +118,11 @@ impl<S, St> VfsInode<S, St> {
     // ── Ownership ────────────────────────────────────────────────────────
 
     /// @kuid as the inode stores it, a number in its user namespace.
-    pub fn uid_of(&self, kuid: c::kuid_t) -> u32 {
+    pub(in crate::os) fn uid_of(&self, kuid: c::kuid_t) -> u32 {
         unsafe { c::from_kuid(self.user_ns(), kuid) }
     }
 
-    pub fn gid_of(&self, kgid: c::kgid_t) -> u32 {
+    pub(in crate::os) fn gid_of(&self, kgid: c::kgid_t) -> u32 {
         unsafe { c::from_kgid(self.user_ns(), kgid) }
     }
 

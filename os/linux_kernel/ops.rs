@@ -22,7 +22,10 @@
 //! through IntoRaw to whatever the table's field has, as Result<(), E> is
 //! an int to one op and an ERR_PTR to another. Where the raw
 //! arguments don't map one to one, the adapter is written out, after `=>
-//! extern`.
+//! extern`. `=> from (args) { }` builds the trait's arguments, as a tuple,
+//! from the kernel's: a new inode's owner from the idmap and the directory.
+//! `=> try_from` may fail instead, with the VFS's own error -
+//! setattr_prepare()'s - which the adapter returns without calling the op.
 //!
 //! `&self = arg` makes an op a method, &self had from arg by SelfOf. Ops that
 //! dereference raw pointers go in `unsafe { }`, their contract the kernel's.
@@ -121,7 +124,7 @@ use {core::ffi::CStr, crate::c, crate::util::ffi::c_char};
 from_raw! {
     &'a CStr              = *const c_char       => |r| CStr::from_ptr(r.cast());
     &'a mut c::kstat      = *mut c::kstat       => |r| &mut *r;
-    &'a mut c::iattr      = *mut c::iattr       => |r| &mut *r;
+    &'a mut crate::os::iattr::Iattr = *mut c::iattr => |r| &mut *r.cast();
     &'a mut c::file_kattr = *mut c::file_kattr  => |r| &mut *r;
     &'a mut c::delayed_call = *mut c::delayed_call => |r| &mut *r;
     crate::posix::mode::umode_t = c::umode_t    => |r| crate::posix::mode::umode_t(r);
@@ -174,7 +177,9 @@ macro_rules! vfs_ops {
         $( $(#[doc = $doc:expr])* $(#[cfg($cfg:meta)])*
            fn $name:ident $(<$($lt:lifetime),+>)? ( $(&self = $sa:ident ,)? $($arg:ident : $ty:ty),* $(,)? )
               $(-> $ret:ty)? $({ $($body:tt)* })?
-              $(=> extern ( $($xarg:ident : $xty:ty),* ) $(-> $xret:ty)? { $($xbody:tt)* })? ; )*
+              $(=> extern ( $($xarg:ident : $xty:ty),* ) $(-> $xret:ty)? { $($xbody:tt)* })?
+              $(=> from ( $($farg:ident : $fty:ty),* ) { $($fbody:tt)* })?
+              $(=> try_from ( $($targ:ident : $tty:ty),* ) { $($tbody:tt)* })? ; )*
         $( unsafe {
             $( $(#[doc = $udoc:expr])* $(#[cfg($ucfg:meta)])*
                fn $uname:ident ( $(&self = $usa:ident ,)? $($uarg:ident : $uty:ty),* $(,)? )
@@ -206,7 +211,9 @@ macro_rules! vfs_ops {
             $(
                 $crate::vfs_ops!(@adapter_fn decl [$(#[cfg($cfg)])*] [$Trait $P $Impl] [$($sa)?]
                                  $name [<raw_ $name>] [$($arg: $ty),*] [$($ret)?]
-                                 [$( ($($xarg: $xty),*) [$($xret)?] { $($xbody)* } )?]);
+                                 [$( ($($xarg: $xty),*) [$($xret)?] { $($xbody)* } )?
+                                  $( from ($($farg: $fty),*) { $($fbody)* } )?
+                                  $( try_from ($($targ: $tty),*) { $($tbody)* } )?]);
             )*
             $($(
                 $crate::vfs_ops!(@adapter_fn decl [$(#[cfg($ucfg)])*] [$Trait $P $Impl] [$($usa)?]
@@ -218,7 +225,9 @@ macro_rules! vfs_ops {
             $(
                 $crate::vfs_ops!(@adapter_fn def [$(#[cfg($cfg)])*] [$Trait $P $Impl] [$($sa)?]
                                  $name [<raw_ $name>] [$($arg: $ty),*] [$($ret)?]
-                                 [$( ($($xarg: $xty),*) [$($xret)?] { $($xbody)* } )?]);
+                                 [$( ($($xarg: $xty),*) [$($xret)?] { $($xbody)* } )?
+                                  $( from ($($farg: $fty),*) { $($fbody)* } )?
+                                  $( try_from ($($targ: $tty),*) { $($tbody)* } )?]);
             )*
             $($(
                 $crate::vfs_ops!(@adapter_fn def [$(#[cfg($ucfg)])*] [$Trait $P $Impl] [$($usa)?]
@@ -284,6 +293,34 @@ macro_rules! vfs_ops {
                  [($($xarg:ident: $xty:ty),*) [$($xret:ty)?] { $($xbody:tt)* }]) => {
         $($cfg)*
         unsafe extern "C" fn $raw($($xarg: $xty),*) $(-> $xret)? { $($xbody)* }
+    };
+    (@adapter_fn $mode:ident $cfg:tt $tpi:tt $sa:tt $name:ident $raw:ident $args:tt $ret:tt
+                 [from ($($farg:ident: $fty:ty),*) { $($fbody:tt)* }]) => {
+        $crate::vfs_ops!(@adapter_fn $mode $cfg $tpi $sa $name $raw $args $ret
+                         [try_from ($($farg: $fty),*) { Ok({ $($fbody)* }) }]);
+    };
+    (@adapter_fn decl [$($cfg:tt)*] $tpi:tt [] $name:ident $raw:ident $args:tt [$ret:ty]
+                 [try_from ($($farg:ident: $fty:ty),*) { $($fbody:tt)* }]) => {
+        $($cfg)*
+        unsafe extern "C" fn $raw<RawRet>($($farg: <$fty as $crate::os::ops::FromRaw>::Raw),*) -> RawRet
+        where $ret: $crate::os::ops::IntoRaw<RawRet>,
+              Result<(), $crate::util::errno::Errno>: $crate::os::ops::IntoRaw<RawRet>;
+    };
+    (@adapter_fn def [$($cfg:tt)*] [$Trait:ident $P:ident $Impl:ty] [] $name:ident $raw:ident
+                 [$($arg:ident: $ty:ty),*] [$ret:ty] [try_from ($($farg:ident: $fty:ty),*) { $($fbody:tt)* }]) => {
+        $($cfg)*
+        unsafe extern "C" fn $raw<RawRet>($($farg: <$fty as $crate::os::ops::FromRaw>::Raw),*) -> RawRet
+        where $ret: $crate::os::ops::IntoRaw<RawRet>,
+              Result<(), $crate::util::errno::Errno>: $crate::os::ops::IntoRaw<RawRet>
+        {
+            $(let $farg: $fty = unsafe { $crate::os::ops::FromRaw::from_raw($farg) };)*
+            let args: Result<($($ty,)*), $crate::util::errno::Errno> = (move || { $($fbody)* })();
+            let ($($arg,)*) = match args {
+                Ok(args) => args,
+                Err(e)   => return $crate::os::ops::IntoRaw::into_raw(Err::<(), _>(e)),
+            };
+            $crate::os::ops::IntoRaw::into_raw(<$Impl as $Trait>::$name($($arg),*))
+        }
     };
     (@adapter_fn $mode:ident $cfg:tt $tpi:tt $sa:tt $name:ident $raw:ident $args:tt [] []) => {
         $crate::vfs_ops!(@adapter_fn $mode $cfg $tpi $sa $name $raw $args [()] []);

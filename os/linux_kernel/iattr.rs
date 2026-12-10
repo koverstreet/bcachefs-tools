@@ -19,19 +19,16 @@ pub const ATTR_CTIME: u32 = 1 << 6;
 #[repr(transparent)]
 pub struct Iattr(c::iattr);
 
-/// The fields that are plain values: name, type = its ATTR_*, the field.
-macro_rules! fields {
-    ($($name:ident: $t:ty = $attr:ident, $field:ident;)*) => {$(
-        pub fn $name(&self) -> Option<$t> {
-            self.has($attr).then_some(self.0.$field)
-        }
-    )*};
+/// A setattr's new owner, as stored: already mapped.
+#[derive(Clone, Copy)]
+pub struct Chown {
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
 }
 
 impl Iattr {
-    pub fn of(attr: &c::iattr) -> &Self {
-        // SAFETY: repr(transparent)
-        unsafe { &*core::ptr::from_ref(attr).cast() }
+    pub(in crate::os) fn raw_mut(&mut self) -> &mut c::iattr {
+        &mut self.0
     }
 
     /// ia_valid: the ATTR_* to change.
@@ -47,12 +44,12 @@ impl Iattr {
         self.has(ATTR_SIZE).then_some(self.0.ia_size as u64)
     }
 
-    pub fn vfsuid(&self) -> Option<c::vfsuid_t> {
+    pub(in crate::os) fn vfsuid(&self) -> Option<c::vfsuid_t> {
         // SAFETY: either arm of the union is an id, any value of which is one
         self.has(ATTR_UID).then(|| unsafe { *self.0.__bindgen_anon_1.ia_vfsuid.as_ref() })
     }
 
-    pub fn vfsgid(&self) -> Option<c::vfsgid_t> {
+    pub(in crate::os) fn vfsgid(&self) -> Option<c::vfsgid_t> {
         // SAFETY: as vfsuid()
         self.has(ATTR_GID).then(|| unsafe { *self.0.__bindgen_anon_2.ia_vfsgid.as_ref() })
     }
@@ -61,9 +58,34 @@ impl Iattr {
         self.has(ATTR_MODE).then_some(umode_t(self.0.ia_mode))
     }
 
-    fields! {
-        atime: c::timespec64 = ATTR_ATIME, ia_atime;
-        mtime: c::timespec64 = ATTR_MTIME, ia_mtime;
-        ctime: c::timespec64 = ATTR_CTIME, ia_ctime;
+    pub(in crate::os) fn set_mode(&mut self, mode: umode_t) {
+        self.0.ia_mode = mode.0;
+        self.0.ia_valid |= ATTR_MODE;
+    }
+
+    pub fn atime(&self) -> Option<c::timespec64> {
+        self.has(ATTR_ATIME).then_some(self.0.ia_atime)
+    }
+
+    pub fn mtime(&self) -> Option<c::timespec64> {
+        self.has(ATTR_MTIME).then_some(self.0.ia_mtime)
+    }
+
+    pub fn ctime(&self) -> Option<c::timespec64> {
+        self.has(ATTR_CTIME).then_some(self.0.ia_ctime)
+    }
+
+    pub fn default_mtime_ctime(&mut self, now: c::timespec64) {
+        if !self.has(ATTR_MTIME) {
+            self.0.ia_mtime = now;
+        }
+        if !self.has(ATTR_CTIME) {
+            self.0.ia_ctime = now;
+        }
+        self.0.ia_valid |= ATTR_MTIME | ATTR_CTIME;
+    }
+
+    pub fn clear_size(&mut self) {
+        self.0.ia_valid &= !ATTR_SIZE;
     }
 }

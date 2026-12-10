@@ -184,7 +184,6 @@ mod vfs {
     use crate::posix::str_hash;
     use crate::util::os_str::{OsStr, OsStrExt};
     use crate::util::vstructs::Validated;
-    use crate::os::idmap::MntIdmap;
     use crate::os::iattr::{ATTR_CTIME, ATTR_MODE};
     use crate::os::posix_acl::{NewPosixAcl, PosixAcl};
     use crate::vfs::inode::InodeInfo;
@@ -296,9 +295,8 @@ mod vfs {
         Ok(())
     }
 
-    /// ->set_acl(): @v's ACL of @ty to @acl, the VFS's - None to remove it - and
-    /// the mode with it, through @idmap.
-    pub(crate) fn set_acl(idmap: MntIdmap<'_>, v: &InodeInfo, acl: Option<&PosixAcl>, ty: AclType)
+    /// ->set_acl(): @acl None removes it.
+    pub(crate) fn set_acl(v: &InodeInfo, acl: Option<&PosixAcl>, ty: AclType, mode: Option<umode_t>)
         -> Result<(), BchError>
     {
         let fs = v.fs();
@@ -308,29 +306,23 @@ mod vfs {
 
         let trans = crate::btree_trans!(fs);
         trans.lockrestart_do(|t| {
-            let mut acl = acl.map(PosixAcl::borrowed);
-
             subvolume::is_ro_trans(t, inum.subvol)?;
 
             let mut inode_iter = BtreeIter::uninit(t.trans());
             let mut inode = inode::peek(t, &mut inode_iter, inum, BtreeIterFlags::INTENT)?;
 
-            // The mode can say all an access ACL would: then there's none.
-            let mut mode = inode.bi_mode;
-            if ty == AclType::Access {
-                idmap.acl_update_mode(v.vfs(), &mut mode, &mut acl)?;
-            }
-
-            set_acl_trans(t, inum, &mut inode, acl.as_deref(), ty)?;
+            set_acl_trans(t, inum, &mut inode, acl, ty)?;
 
             inode.bi_ctime = fs.current_time();
-            inode.bi_mode  = mode;
+            if let Some(mode) = mode {
+                inode.bi_mode = mode;
+            }
 
             inode::write(t, &mut inode_iter, &mut inode)?;
             t.commit(None, CommitFlags::empty())?;
 
             v.update_after_write(t.trans(), &inode, ATTR_CTIME | ATTR_MODE);
-            v.vfs().set_cached_acl(ty, acl.as_deref());
+            v.vfs().set_cached_acl(ty, acl);
             Ok(())
         })
     }

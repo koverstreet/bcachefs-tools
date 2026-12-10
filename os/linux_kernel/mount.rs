@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! A mount, as a file opened through it has it: write access to it. (Its
-//! idmap is idmap.rs's.)
+//! idmap is caller.rs's.)
 
 use crate::c;
 use crate::util::errno::{ret_to_result_void, Errno};

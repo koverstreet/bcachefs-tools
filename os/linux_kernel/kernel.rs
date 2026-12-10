@@ -154,11 +154,11 @@ pub fn current_comm() -> Comm {
 /// The ids this task's new files are owned by. Its credentials are read as
 /// current_cred() reads them, without RCU: only the task itself replaces its
 /// own, so they live while it looks.
-pub fn current_fsuid() -> c::kuid_t {
+pub(in crate::os) fn current_fsuid() -> c::kuid_t {
     unsafe { (*(*crate::os::sched::current()).cred).fsuid }
 }
 
-pub fn current_fsgid() -> c::kgid_t {
+pub(in crate::os) fn current_fsgid() -> c::kgid_t {
     unsafe { (*(*crate::os::sched::current()).cred).fsgid }
 }
 

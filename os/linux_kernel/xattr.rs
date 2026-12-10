@@ -9,7 +9,7 @@ use core::marker::PhantomData;
 use crate::c;
 use crate::util::errno::{Errno, result_to_ret};
 use crate::os::dentry::Dentry;
-use crate::os::idmap::RawIdmap;
+use crate::os::caller::RawIdmap;
 use crate::os::ops::FromRaw;
 use crate::os::posix_acl::AclType;
 use crate::os::super_block::{FsError, IsInode};

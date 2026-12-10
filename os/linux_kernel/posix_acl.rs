@@ -50,11 +50,6 @@ impl PosixAcl {
         NonNull::new(acl).map(|acl| ManuallyDrop::new(PosixAcl(acl)))
     }
 
-    /// Another borrow of what this one holds.
-    pub fn borrowed(&self) -> ManuallyDrop<PosixAcl> {
-        ManuallyDrop::new(PosixAcl(self.0))
-    }
-
     /// Our reference, for C to keep.
     pub fn into_raw(self) -> *mut c::posix_acl {
         ManuallyDrop::new(self).0.as_ptr()

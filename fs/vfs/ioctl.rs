@@ -52,12 +52,12 @@ use super::file::InodeFile;
 use super::super_block::SuperBlock;
 use crate::os::ioctl::{Handle as _, UserArg, UserStr};
 use crate::util::ioctl::{dir, Ioctl};
-use crate::os::kernel::{capable, current_fsgid, current_fsuid, current_umask, Capability};
+use crate::os::kernel::{capable, current_umask, Capability};
 use crate::util::Printbuf;
 use crate::os::iov_iter::IovIter;
 use crate::vfs::{direct::direct_io_read, inode::{InodeInfo, InodeRef}};
 use crate::os::kiocb::{Kiocb, Taken};
-use crate::os::idmap::MntIdmap;
+use crate::os::caller::Caller;
 use crate::os::mount::WriteAccess;
 use crate::os::path::{Creating, Removing, UserPath};
 use crate::os::super_block::IsInode;
@@ -113,15 +113,15 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
         <BCHFS_IOC_CLEAR_DAMAGE as Ioctl>::OPCODE =>
             BCHFS_IOC_CLEAR_DAMAGE::no_arg(|| clear_damage(file, inode)),
         <BCHFS_IOC_READDIR_FLAGS as Ioctl>::OPCODE => {
-            let (dir, idmap) = (inode.inum(), MntIdmap::of(file));
+            let (dir, caller) = (inode.inum(), file.caller());
             let is_dir = inode.vfs().is_dir();
             BCHFS_IOC_READDIR_FLAGS::arg(user, |a| readdir_flags(fs, dir, is_dir,
-                |t, n| path_accessible(t, idmap, n, dir), a))
+                |t, n| path_accessible(t, caller, n, dir), a))
         }
         <BCH_IOCTL_SUBVOLUME_LIST as Ioctl>::OPCODE => {
-            let idmap = MntIdmap::of(file);
+            let caller = file.caller();
             BCH_IOCTL_SUBVOLUME_LIST::arg(user, |a| subvolume_list(fs, subvol,
-                |t, root, parent| subvol_accessible(t, idmap, root, parent), a))
+                |t, root, parent| subvol_accessible(t, caller, root, parent), a))
         }
         <BCH_IOCTL_SUBVOLUME_TO_PATH as Ioctl>::OPCODE =>
             BCH_IOCTL_SUBVOLUME_TO_PATH::arg(user, |a| subvolume_to_path(fs, a)),
@@ -134,14 +134,14 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
                 reflink_p_set_may_update_opts(fs, inode.inum())),
         <BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS as Ioctl>::OPCODE =>
             BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS::no_arg(|| {
-                if !MntIdmap::of(file).owner_or_capable(inode.vfs()) && !capable(Capability::SysAdmin) {
+                if !file.caller().owns(inode.vfs()) && !capable(Capability::SysAdmin) {
                     return fs.throw(Errcode::EPERM_non_admin_or_owner);
                 }
                 reflink_p_propagate_opts(fs, inode.inum())
             }),
         <BCHFS_IOC_UNPOISON as Ioctl>::OPCODE =>
             BCHFS_IOC_UNPOISON::input(user, |a| unpoison(fs, inode.inum(),
-                || MntIdmap::of(file).owner_or_capable(inode.vfs()), a)),
+                || file.caller().owns(inode.vfs()), a)),
         // The argument is the name's address
         <BCHFS_IOC_REINHERIT_ATTRS as Ioctl>::OPCODE => {
             let name = UserStr::read(user.as_mut_ptr() as u64, DIRENT_NAME_MAX as usize + 1)?;
@@ -196,6 +196,9 @@ pub(crate) fn fs_file_compat_ioctl(file: &File, inode: &InodeInfo, regular: Opti
 
 /// BCHFS_IOC_REINHERIT_ATTRS: the inode named @name in @dir takes on again the
 /// options it would inherit from @dir - and the project, quota and all.
+///
+/// No permission check: opening @dir took MAY_READ, which lists @name
+/// already, and the inode only takes on what a rename into @dir would give it.
 fn reinherit_attrs(file: &File, dir: &InodeInfo, name: &OsStr) -> Result<isize, BchError> {
     let fs = dir.fs();
     let hash = str_hash::hash_info_init(fs, &dir.inode())?;
@@ -284,13 +287,13 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
     }
 
     let sb = dir.sb();
-    if !sb.maps_ids(current_fsuid(), current_fsgid()) {
+    let caller = file.caller();
+    if !caller.maps_into(dir.vfs()) {
         prt!(err, "current uid/gid not mapped into fs namespace");
         return fs.throw(Errcode::EOVERFLOW_create_subvol_ids);
     }
 
-    let idmap = MntIdmap::of(file);
-    idmap.permission(dir.vfs(), c::MAY_WRITE | c::MAY_EXEC)?;
+    caller.may(dir.vfs(), c::MAY_WRITE | c::MAY_EXEC)?;
 
     let mut mode = umode_t(a.mode);
     if sb.flags() & c::SB_POSIXACL == 0 {
@@ -308,7 +311,7 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
             let umount = sb.umount().read();
             sb.sync_inodes(&umount);
         }
-        dir.create(idmap, dentry, mode | S_IFDIR, dev_t::NONE, snapshot_src, create_flags)?
+        dir.create(caller.new_owner(dir.vfs()), dentry, mode | S_IFDIR, dev_t::NONE, snapshot_src, create_flags)?
     };
 
     dentry.set_casefold_ops(inode.vfs());
@@ -332,7 +335,7 @@ fn subvolume_destroy(fs: &Fs, file: &File, a: IoctlSubvolume, err: ErrMsg)
             return fs.throw(Errcode::EXDEV_destroy_subvol);
         };
 
-        MntIdmap::of(file).permission(victim.inode().vfs(), c::MAY_WRITE)?;
+        file.caller().may(victim.inode().vfs(), c::MAY_WRITE)?;
         dir.unlink(victim, true)?;
         r.notify_rmdir();
         victim.invalidate();
@@ -359,7 +362,7 @@ fn pread_raw(file: &File<InodeFile>, inode: &InodeInfo, user: UserArg<IoctlPread
     if file.flags() & c::O_DIRECT == 0 {
         return fs.throw(Errcode::EINVAL_pread_raw_not_direct);
     }
-    if !MntIdmap::of(file).owner_or_capable(inode.vfs()) {
+    if !file.caller().owns(inode.vfs()) {
         return fs.throw(Errcode::EPERM_non_admin_or_owner);
     }
 
@@ -454,7 +457,7 @@ fn goingdown(sb: &SuperBlock, user: UserArg<u32>) -> Result<(), BchError> {
 
 fn clear_damage(file: &File, inode: &InodeInfo) -> Result<(), BchError> {
     // forensic metadata: erasing it takes ownership, as chattr does
-    if !MntIdmap::of(file).owner_or_capable(inode.vfs()) {
+    if !file.caller().owns(inode.vfs()) {
         return Err(Errcode::EPERM_clear_damage.into());
     }
 
@@ -470,7 +473,7 @@ fn clear_damage(file: &File, inode: &InodeInfo) -> Result<(), BchError> {
 /// on each directory above that, up to @dir, which open() checked - the
 /// whole VFS stack. Not if the walk up doesn't get to @dir: a rename raced
 /// it, or an inode's gone.
-fn path_accessible(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>,
+fn path_accessible(t: &TransAttempt<'_, '_>, caller: Caller<'_>,
                    n: SubvolInum, dir: SubvolInum) -> Result<bool, BchError> {
     let get = |inum| InodeInfo::get_trans(t, inum).found();
     let parent = |i: &InodeRef, inum| namei::parent_inum(inum, &i.inode());
@@ -490,13 +493,13 @@ fn path_accessible(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>,
         dirs.push(i)?;
     }
 
-    permitted(t, idmap, &dirs, c::MAY_READ)
+    permitted(t, caller, &dirs, c::MAY_READ)
 }
 
 /// Whether the caller may reach subvolume root @root from the root of its
 /// parent, @parent: MAY_EXEC on each directory of @parent's on the way. Not
 /// if the walk up from @root doesn't get there.
-fn subvol_accessible(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>,
+fn subvol_accessible(t: &TransAttempt<'_, '_>, caller: Caller<'_>,
                      root: SubvolInum, parent: u32) -> Result<bool, BchError> {
     let up = |i: &InodeRef| {
         let bi = i.inode();
@@ -520,7 +523,7 @@ fn subvol_accessible(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>,
         let (subvol, _, next) = up(&i);
         dirs.push(i)?;
         if subvol == parent {
-            return permitted(t, idmap, &dirs, c::MAY_EXEC);
+            return permitted(t, caller, &dirs, c::MAY_EXEC);
         }
         dir = next;
     }
@@ -529,13 +532,13 @@ fn subvol_accessible(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>,
 
 /// Whether the caller has @first on dirs[0] and MAY_EXEC on the rest, checked
 /// with the transaction unlocked: an ACL is read in a transaction of its own.
-fn permitted(t: &TransAttempt<'_, '_>, idmap: MntIdmap<'_>, dirs: &[InodeRef], first: u32)
+fn permitted(t: &TransAttempt<'_, '_>, caller: Caller<'_>, dirs: &[InodeRef], first: u32)
     -> Result<bool, BchError>
 {
     t.unlock();
     for (k, i) in dirs.iter().enumerate() {
         let mask = if k == 0 { first } else { c::MAY_EXEC };
-        if idmap.permission(i.vfs(), mask).is_err() {
+        if caller.may(i.vfs(), mask).is_err() {
             return Ok(false);
         }
     }

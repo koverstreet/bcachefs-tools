@@ -47,7 +47,7 @@ pub trait SuperData: Sized + 'static {
 
 pub trait FsType: Sized + 'static {
     const NAME: &'static CStr;
-    /// fs_flags: FS_REQUIRES_DEV and the rest.
+    /// fs_flags, but for FS_ALLOW_IDMAP, which the table sets.
     const FLAGS: i32;
 
     type Data: SuperData;
@@ -94,7 +94,8 @@ impl<T: FsType> FsTypeTable<T> {
         let mut t: c::file_system_type = ::pin_init::zeroed();
 
         t.name = T::NAME.as_ptr().cast();
-        t.fs_flags = T::FLAGS;
+        // The op adapters resolve the idmap before any op runs
+        t.fs_flags = T::FLAGS | c::FS_ALLOW_IDMAP as i32;
         t.init_fs_context = Some(init_fs_context::<T>);
         t.kill_sb = Some(kill_sb::<T>);
         // a module reference while mounted - built in, there's no module
