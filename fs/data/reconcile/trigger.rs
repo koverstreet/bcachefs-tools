@@ -11,6 +11,7 @@ use crate::btree::bkey::{pos, BkeySC, BkeyV, BkeyVal};
 use crate::btree::trigger::TriggerOp;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, NoRoom, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::data::compress::CompressionOptValue;
 use crate::data::ec::format::Stripe;
 use crate::btree::bbpos::Bbpos;
 use crate::data::reconcile::format::{ExtentRebalanceV1, ExtentReconcile,
@@ -400,9 +401,9 @@ macro_rules! reconcile_opts_to_text {
         crate::format::CsumOpt(r.data_checksum().into()).to_text(out);
         from_inode(out, r.data_checksum_from_inode());
 
-        if r.background_compression() != 0 || r.background_compression_from_inode() != 0 {
+        if r.background_compression() != CompressionOptValue::NONE || r.background_compression_from_inode() != 0 {
             write!(out, " background_compression=");
-            crate::data::compress::opt_to_text(out, r.background_compression().into());
+            r.background_compression().to_text(out);
             from_inode(out, r.background_compression_from_inode());
         }
         if r.background_target() != 0 || r.background_target_from_inode() != 0 {

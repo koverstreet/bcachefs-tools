@@ -40,7 +40,7 @@ use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::data::extents::Extents;
 use crate::data::extents_format::{BtreePtrV2, Extent};
-use crate::data::ptrs::{crc_is_compressed, extents_match, BkeyVPtrs, Ptrs};
+use crate::data::ptrs::{extents_match, BkeyVPtrs, Ptrs};
 use crate::data::reflink::make_extent_indirect;
 use crate::data::reflink_format::ReflinkP;
 use bitvec::slice::BitSlice;
@@ -317,7 +317,7 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
         let ptr_to_dev = |k: BkeySC<'_, Ptrs>| k.has_device_decode(fs, dev)
             .expect("a pointer to the backpointer's device").p;
         let (p1, p2) = (ptr_to_dev(extent), ptr_to_dev(other_extent));
-        let (k1_start, k2_start, overlap_len) = if crc_is_compressed(&p1.crc) || crc_is_compressed(&p2.crc) {
+        let (k1_start, k2_start, overlap_len) = if p1.crc.is_compressed() || p2.crc.is_compressed() {
             let same_view = p1.ptr.offset() == p2.ptr.offset() &&
                 p1.crc.compressed_size == p2.crc.compressed_size &&
                 p1.crc.offset == p2.crc.offset &&

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
+use crate::data::compress::CompressionOptValue;
 use crate::data::extents_format::ExtentEntryType;
 use crate::opts::InodeOpts;
+use crate::types::IntRepr;
 use cstruct_macros::{bitfield, stable_enum};
 
 /*
@@ -69,7 +71,7 @@ pub struct ExtentRebalanceV1 {
     erasure_code:                      u1,
     data_checksum:                     u4,
     data_replicas:                     u4,
-    background_compression:            u8, /* a CompressionOptValue */
+    #[bits(8)] background_compression: CompressionOptValue,
     background_target:                 u16,
 }
 
@@ -95,7 +97,7 @@ pub struct ExtentReconcile {
     data_replicas:                     u3,
     data_checksum:                     u4,
     erasure_code:                      u1,
-    background_compression:            u8, /* a CompressionOptValue */
+    #[bits(8)] background_compression: CompressionOptValue,
     background_target:                 u10,
     promote_target:                    u10,
 }
@@ -121,6 +123,15 @@ pub enum ReconcileOpt {
     promote_target,
 }
 
+/// @v as a field of @bits holds it, an @F: its integer cut to them, as C's
+/// bitfield assignment cuts it.
+fn truncated<T: IntRepr, F: IntRepr>(v: T, bits: usize) -> F
+    where T::Bits: Into<u64>, F::Bits: TryFrom<u64>
+{
+    let v = v.into_bits().into() & ((1u64 << bits) - 1);
+    F::Bits::try_from(v).ok().and_then(F::try_from_bits).expect("masked to its field")
+}
+
 impl ExtentReconcile {
     /// An entry with @opts' reconcile options, and whether the inode set
     /// each: io_opts_to_reconcile_opts(). Truncated to the entry's fields,
@@ -129,8 +140,7 @@ impl ExtentReconcile {
         let mut r = Self::new();
         macro_rules! opts {
             ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { $(
-                let mask = (1u64 << Self::[<$name:upper _BITS>]) - 1;
-                r.[<set_ $name>]((u64::from(opts.$name) & mask) as _);
+                r.[<set_ $name>](truncated(opts.$name, Self::[<$name:upper _BITS>]));
                 r.[<set_ $name _from_inode>](opts.[<$name _from_inode>]().into());
             )* } };
         }
@@ -143,7 +153,7 @@ impl ExtentReconcile {
     pub fn too_big(opts: &InodeOpts) -> impl Iterator<Item = (&'static str, u64)> {
         macro_rules! opts {
             ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { [$(
-                (stringify!($name), u64::from(opts.$name), Self::[<$name:upper _BITS>]),
+                (stringify!($name), opts.$name.into_bits().into(), Self::[<$name:upper _BITS>]),
             )*] } };
         }
         ReconcileOpt_arms!(opts).into_iter()

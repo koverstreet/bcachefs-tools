@@ -13,8 +13,7 @@
 //!                          an enum K of the same variants, valued by the
 //!                          column: its fn is K's variant - a recovery pass's
 //!                          stable id - and K's set, as #[mask]
-//!     NAME: value(T)       a T, any const expression - an inode option's
-//!                          width
+//!     NAME: value(T)       a T, any const expression
 //!   #[mask(NAME: REPR[, le])]
 //!                        NAME, the enum's set: a bit per value, REPR's bits
 //!                        wide - with le, in bytes, so it's stored as it is,

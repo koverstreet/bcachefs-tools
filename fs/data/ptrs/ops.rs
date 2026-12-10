@@ -119,12 +119,12 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
                 bkey_fsck_err_on!(v, u32::from(crc.offset).wrapping_add(crc.live_size) > crc.uncompressed_size,
                                   ptr_crc_uncompressed_size_too_small,
                                   "checksum offset + key size > uncompressed size")?;
-                bkey_fsck_err_on!(v, crc_is_encoded(&crc) &&
+                bkey_fsck_err_on!(v, crc.is_encoded() &&
                                      crc.uncompressed_size > fs.opts().encoded_extent_max.get() >> 9 &&
                                      v.from.flags().intersects(ValidateFlags::write |
                                                                ValidateFlags::commit),
                                   ptr_crc_uncompressed_size_too_big, "too large encoded extent")?;
-                bkey_fsck_err_on!(v, !crc_is_compressed(&crc) && crc.compressed_size != crc.uncompressed_size,
+                bkey_fsck_err_on!(v, !crc.is_compressed() && crc.compressed_size != crc.uncompressed_size,
                                   ptr_crc_uncompressed_size_mismatch,
                                   "not compressed but compressed != uncompressed size")?;
 

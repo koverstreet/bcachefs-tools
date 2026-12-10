@@ -15,7 +15,7 @@ use crate::sb::members::DevWriteRefKind;
 use crate::journal::flush_wait::Flush;
 use crate::data_structures::{dst_room::DstRoomIn, array_vec::ArrayVec};
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
-use crate::data::ptrs::{crc_is_encoded, extents_match, Ptrs, PtrsMut};
+use crate::data::ptrs::{extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, WriteState, WriteFor, WriteKeys, WriteArgs,
     Written, WriteFlags as w};
 use crate::data::write_replicas::{InFlight, IoRefs, Refs, ReplicaErrs};
@@ -37,7 +37,7 @@ fn extent_is_writeable(fs: &Fs, op: &WriteArgs, k: BkeySC<'_>) -> bool {
 
     let Some(e) = k.arm::<Ptrs>() else { return false };
 
-    if e.ptrs_decoded(fs).any(|p| crc_is_encoded(&p.p.crc) || p.p.has_ec) {
+    if e.ptrs_decoded(fs).any(|p| p.p.crc.is_encoded() || p.p.has_ec) {
         return false;
     }
 

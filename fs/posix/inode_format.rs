@@ -138,23 +138,22 @@ xmacro! {
 
 #[stable_enum(open)]
 #[nr]
-#[arm_columns(bits: value(u32))]
 /* subset of BCH_INODE_FIELDS */
 #[repr(u32)]
 #[mask(InodeOptIds: u16)]
 pub enum InodeOptId {
-    #[bits(8)]  data_checksum,
-    #[bits(8)]  compression,
-    #[bits(32)] project,
-    #[bits(8)]  background_compression,
-    #[bits(8)]  data_replicas,
-    #[bits(16)] promote_target,
-    #[bits(16)] foreground_target,
-    #[bits(16)] background_target,
-    #[bits(16)] erasure_code,
-    #[bits(8)]  nocow,
-    #[bits(8)]  inodes_32bit,
-    #[bits(8)]  casefold,
+    data_checksum(u8),
+    compression(crate::data::compress::CompressionOptValue),
+    project(u32),
+    background_compression(crate::data::compress::CompressionOptValue),
+    data_replicas(u8),
+    promote_target(u16),
+    foreground_target(u16),
+    background_target(u16),
+    erasure_code(u16),
+    nocow(u8),
+    inodes_32bit(u8),
+    casefold(u8),
 }
 
 /* bits 20+ reserved for packed fields below: */

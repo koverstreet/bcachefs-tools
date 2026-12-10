@@ -12,7 +12,7 @@ use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
 use crate::data::reflink_format::ReflinkP;
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
 use crate::data_structures::dst_room::DstRoomIn;
-use crate::data::ptrs::{crc_is_compressed, crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs};
+use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
@@ -411,7 +411,7 @@ fn ptrs_mergeable(fs: &Fs, rcu: &ReadGuard, l: &ExtentPtrDecoded, r: &ExtentPtrD
      * blobs can satisfy it by coincidence - and then merging remaps one range
      * onto the other blob's data:
      */
-    if crc_is_compressed(lc) &&
+    if lc.is_compressed() &&
         (l.ptr.offset() != r.ptr.offset() ||
          lc.uncompressed_size != rc.uncompressed_size ||
          lc.compressed_size != rc.compressed_size ||
@@ -426,7 +426,7 @@ fn ptrs_mergeable(fs: &Fs, rcu: &ReadGuard, l: &ExtentPtrDecoded, r: &ExtentPtrD
         CrcMerge::Both =>
             lc.csum_type == rc.csum_type &&
             lc.nonce == rc.nonce &&
-            !crc_is_compressed(lc) &&
+            !lc.is_compressed() &&
             lc.csum_type.get().mergeable() &&
             u32::from(lc.offset) + lc.live_size == lc.compressed_size &&
             rc.offset == 0 &&

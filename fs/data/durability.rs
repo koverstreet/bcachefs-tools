@@ -25,7 +25,7 @@ use crate::init::dev::DevsMask;
 use crate::opts::InodeOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ec::stripe::ptr_matches_stripe;
-use crate::data::ptrs::{crc_is_compressed, BkeyVPtrs, Branded, BtreePtrs, PtrMask, Ptrs, PtrsMut};
+use crate::data::ptrs::{BkeyVPtrs, Branded, BtreePtrs, PtrMask, Ptrs, PtrsMut};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::data_structures::{inline_vec::InlineVec, array_vec::ArrayVec};
@@ -202,7 +202,7 @@ fn reservation_durability(k: AnyKeySC<'_, Unvalidated>) -> Option<BkeyDurability
 /// much is compressed.
 fn count_ptr(ret: &mut BkeyDurability, p: &ExtentPtrDecoded) {
     let real = u8::from(u32::from(p.ptr.dev()) != MEMBER_INVALID);
-    let compressed = crc_is_compressed(&p.crc);
+    let compressed = p.crc.is_compressed();
 
     ret.nr_ptrs = ret.nr_ptrs.wrapping_add(real);
     ret.nr_replicas = ret.nr_replicas.wrapping_add(real);

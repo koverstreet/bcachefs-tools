@@ -44,13 +44,14 @@
 
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
-use crate::format::{CompressionOpt as opts, Bpos, CompressionType, SbFeatures, CompressionOpt_arms};
+use crate::format::{CompressionOpt, Bpos, CompressionType, SbFeatures, CompressionOpt_arms};
 use crate::errcode::{Errcode as e, BchError, ZSTD_ERRS};
 use crate::{message, btree_trans, fs::{Fs, SbLock, SbLockGuard}, fsck_err};
 use crate::init::error::{count_fsck_err, id};
 use crate::sb::errors::decompress_sb_err;
 use crate::os::kernel::{unlikely, READ, WRITE};
 use crate::os::bio::{BioRange, Mapped};
+use crate::data_structures::enum_array::EnumArray;
 use crate::util::{alloc::Box,
                   late::Late, mempool::Mempool,
                   volatile::{Out, VolatileSlice}, Printbuf, ToText};
@@ -58,41 +59,80 @@ use crate::os::compress::{lz4, zlib, zstd};
 use core::mem::MaybeUninit;
 use cstruct_macros::bitfield;
 
-/// A compression option's value: a type, and a level - 0 for the type's
-/// default.
-#[bitfield(u8)]
-pub struct CompressionOptValue {
-    type_: u4,
-    level: u4,
-}
-
-impl CompressionOptValue {
-    /// The compression type opt type @t writes, if it's one.
-    pub fn type_of(t: u8) -> Option<CompressionType> {
+impl CompressionOpt {
+    /// The compression type it writes, if it's one there is.
+    pub fn compression_type(self) -> Option<CompressionType> {
         macro_rules! map {
             ($(($t:ident, $n:literal)),* $(,)?) => {
-                match t {
-                    $($n => Some(CompressionType::$t),)*
+                match self {
+                    $(CompressionOpt::$t => Some(CompressionType::$t),)*
                     _ => None,
                 }
             };
         }
         CompressionOpt_arms!(map)
     }
+}
 
-    /// A type there is, and a level only with one.
-    pub fn valid(v: u8) -> bool {
-        let bits = Self::from_bits(v);
-        Self::type_of(bits.type_()).is_some() && !(bits.type_() == 0 && bits.level() != 0)
+impl CompressionType {
+    /// Whether data of it is compressed: incompressible was tried and isn't.
+    pub fn is_compressed(self) -> bool {
+        self != CompressionType::none && self != CompressionType::incompressible
+    }
+}
+
+/// A compression option's value: a type, and a level - 0 for the type's
+/// default.
+#[bitfield(u8)]
+#[derive(PartialEq, Eq)]
+pub struct CompressionOptValue {
+    #[bits(4)] type_: CompressionOpt,
+    level: u4,
+}
+
+impl CompressionOptValue {
+    pub const NONE: Self = Self::new();
+
+    /// Whether data written with it is compressed: its type isn't none.
+    pub fn compresses(self) -> bool {
+        self.type_() != CompressionOpt::none
     }
 
-    /// The compression type @v writes. An unknown type is none - options are
+    /// A type there is, and a level only with one.
+    pub fn valid(self) -> bool {
+        self.type_().compression_type().is_some() && !(self.type_() == CompressionOpt::none && self.level() != 0)
+    }
+
+    /// The compression type it writes. An unknown type is none - options are
     /// validated, so that's warned about.
-    pub fn to_type(v: u8, fs: &Fs) -> CompressionType {
-        Self::type_of(Self::from_bits(v).type_()).unwrap_or_else(|| {
-            crate::warn_once!(true, fs, "unknown compression opt {v}");
+    pub fn to_type(self, fs: &Fs) -> CompressionType {
+        self.type_().compression_type().unwrap_or_else(|| {
+            crate::warn_once!(true, fs, "unknown compression opt {}", self.into_bits());
             CompressionType::none
         })
+    }
+}
+
+impl ToText for CompressionOptValue {
+    fn to_text(&self, out: &mut Printbuf) {
+        self.type_().to_text(out);
+        if self.level() != 0 {
+            write!(out, ":{}", self.level());
+        }
+    }
+}
+crate::display_via_to_text!(CompressionOptValue);
+
+/// None for one that isn't valid().
+impl crate::types::IntRepr for CompressionOptValue {
+    type Bits = u8;
+
+    fn into_bits(self) -> u8 {
+        self.into_bits()
+    }
+
+    fn try_from_bits(v: u8) -> Option<Self> {
+        Some(Self::from_bits(v)).filter(|v| v.valid())
     }
 }
 
@@ -101,28 +141,25 @@ crate::module_param! {
     perm = 0o644, desc = "Decompress data immediately after compressing, and verify the result";
 }
 
-const OPT_NR: usize = opts::NR as usize;
-
-
 /// The opt whose pools decompress type @t.
-fn type_to_opt(t: CompressionType) -> usize {
+fn type_to_opt(t: CompressionType) -> CompressionOpt {
     match t {
-        CompressionType::none | CompressionType::incompressible => opts::none,
-        CompressionType::lz4_old | CompressionType::lz4 => opts::lz4,
-        CompressionType::gzip => opts::gzip,
-        CompressionType::zstd => opts::zstd,
+        CompressionType::none | CompressionType::incompressible => CompressionOpt::none,
+        CompressionType::lz4_old | CompressionType::lz4 => CompressionOpt::lz4,
+        CompressionType::gzip => CompressionOpt::gzip,
+        CompressionType::zstd => CompressionOpt::zstd,
         _ => panic!("compression type {}", t.0),
-    }.0 as usize
+    }
 }
 
 /// Opt type @t's superblock feature. None's is lz4's: compression=none
 /// still gets lz4's pools at mount.
-fn opt_feature(t: usize) -> SbFeatures {
+fn opt_feature(t: CompressionOpt) -> SbFeatures {
     macro_rules! map {
         ((none, $n0:literal), $(($t:ident, $n:literal)),* $(,)?) => {
             match t {
-                $n0 => SbFeatures::lz4,
-                $($n => SbFeatures::$t,)*
+                CompressionOpt::none => SbFeatures::lz4,
+                $(CompressionOpt::$t => SbFeatures::$t,)*
                 _ => panic!("compression opt type {t}"),
             }
         };
@@ -155,8 +192,8 @@ fn extent_max(fs: &Fs) -> usize {
 #[derive(::pin_init::Zeroable)]
 pub struct Compress {
     bounce:     [Late<Mempool<Compress>, SbLock>; 2],
-    workspace:  [Late<Mempool<Compress>, SbLock>; OPT_NR],
-    decompress: [Late<Mempool<Compress>, SbLock>; OPT_NR],
+    workspace:  EnumArray<CompressionOpt, Late<Mempool<Compress>, SbLock>>,
+    decompress: EnumArray<CompressionOpt, Late<Mempool<Compress>, SbLock>>,
 }
 
 // ── Bounce buffers ───────────────────────────────────────────────────────
@@ -273,7 +310,7 @@ pub(crate) fn buf_uncompress<'a>(fs: &Fs, dst: Out<'a>, src: VolatileSlice<'_>, 
                       "compression type {} set but not marked in superblock", t)? {
             return fs.throw(e::compression_workspace_not_initialized);
         }
-        check_set_has_compressed_data(fs, opt as u8)?;
+        check_set_has_compressed_data(fs, opt)?;
     }
 
     let (src_len, dst_len) = ((crc.compressed_size as usize) << 9, (crc.uncompressed_size as usize) << 9);
@@ -398,19 +435,20 @@ fn zstd_params(fs: &Fs, level: u32) -> zstd::Params {
  * the mempool element holds: the pool is sized for the worst case any caller
  * could ask for - highest level, and for lz4 the high-compression variant.
  */
-fn compress_workspace_size(fs: &Fs, t: usize, level: u32) -> usize {
-    match opts(t as u32) {
-        opts::lz4 if level < lz4::HC_MIN_CLEVEL => lz4::MEM_COMPRESS,
-        opts::lz4 => lz4::HC_MEM_COMPRESS,
-        opts::gzip => zlib::deflate_workspace_size(zlib::MAX_WBITS, zlib::DEF_MEM_LEVEL),
-        opts::zstd => zstd::cctx_workspace_bound(&zstd_params(fs, level)),
+fn compress_workspace_size(fs: &Fs, t: CompressionOpt, level: u32) -> usize {
+    match t {
+        CompressionOpt::lz4 if level < lz4::HC_MIN_CLEVEL => lz4::MEM_COMPRESS,
+        CompressionOpt::lz4 => lz4::HC_MEM_COMPRESS,
+        CompressionOpt::gzip => zlib::deflate_workspace_size(zlib::MAX_WBITS, zlib::DEF_MEM_LEVEL),
+        CompressionOpt::zstd => zstd::cctx_workspace_bound(&zstd_params(fs, level)),
         _ => panic!("compression opt type {t}"),
     }
 }
 
 /// @src, compressed; if it didn't fit, negative - how much of @src would, if
 /// the compressor can say - or 0.
-fn attempt_compress<'a>(fs: &Fs, ws: &mut [MaybeUninit<u8>], dst: Out<'a>, src: &[u8], t: usize, level: u32)
+fn attempt_compress<'a>(fs: &Fs, ws: &mut [MaybeUninit<u8>], dst: Out<'a>, src: &[u8],
+                        t: CompressionOpt, level: u32)
     -> Result<VolatileSlice<'a>, isize>
 {
     /*
@@ -423,18 +461,18 @@ fn attempt_compress<'a>(fs: &Fs, ws: &mut [MaybeUninit<u8>], dst: Out<'a>, src: 
     let (src_len, dst_len) = (src.len(), dst.len());
     assert!(src_len % 512 == 0 && dst_len % 512 == 0, "compressing {src_len} bytes into {dst_len}, not sectors");
 
-    match opts(t as u32) {
-        opts::lz4 if level < lz4::HC_MIN_CLEVEL => {
+    match t {
+        CompressionOpt::lz4 if level < lz4::HC_MIN_CLEVEL => {
             let (compressed, len) = lz4::compress_dest_size(src, dst, ws);
             if len < src_len { Err(-(len as isize)) } else { compressed.ok_or(0) }
         }
-        opts::lz4 => {
+        CompressionOpt::lz4 => {
             if dst_len <= LZ4HC_OUTPUT_SLOP {
                 return Err(-1);
             }
             lz4::compress_hc(src, dst.sub(0..dst_len - LZ4HC_OUTPUT_SLOP), level, ws).ok_or(-1)
         }
-        opts::gzip => {
+        CompressionOpt::gzip => {
             let level = match level {
                 0 => zlib::DEFAULT_COMPRESSION,
                 l => (l as i32).clamp(zlib::BEST_SPEED, zlib::BEST_COMPRESSION),
@@ -443,7 +481,7 @@ fn attempt_compress<'a>(fs: &Fs, ws: &mut [MaybeUninit<u8>], dst: Out<'a>, src: 
                           zlib::DEFAULT_STRATEGY)
                 .ok_or(0)
         }
-        opts::zstd => {
+        CompressionOpt::zstd => {
             /*
              * ZSTD requires that when we decompress we pass in the exact
              * compressed size - rounding it up to the nearest sector
@@ -468,7 +506,9 @@ fn attempt_compress<'a>(fs: &Fs, ws: &mut [MaybeUninit<u8>], dst: Out<'a>, src: 
 /// @src_len how much of it - or none or incompressible. @src a slice: what's
 /// compressed is written out, and has to be what's checksummed.
 fn compress<'a>(fs: &Fs, dst: Out<'a>, src: &[u8], src_len: &mut usize,
-                compression_opt: u8, write_pos: Bpos) -> (CompressionType, Option<VolatileSlice<'a>>) {
+                compression_opt: CompressionOptValue, write_pos: Bpos)
+    -> (CompressionType, Option<VolatileSlice<'a>>)
+{
     let block = fs.block_bytes() as usize;
 
     // If it's only one block, don't bother trying to compress:
@@ -476,17 +516,16 @@ fn compress<'a>(fs: &Fs, dst: Out<'a>, src: &[u8], src_len: &mut usize,
         return (CompressionType::incompressible, None);
     }
 
-    let bits = CompressionOptValue::from_bits(compression_opt);
-    let (t, level) = (bits.type_() as usize, bits.level() as u32);
-    let Some(compression_type) = CompressionOptValue::type_of(t as u8) else {
-        panic!("compressing with opt {compression_opt:#x}");
+    let (t, level) = (compression_opt.type_(), compression_opt.level() as u32);
+    let Some(compression_type) = t.compression_type() else {
+        panic!("compressing with opt {:#x}", compression_opt.into_bits());
     };
 
     if unlikely(!fs.compress.workspace[t].is_made()) {
         let fix = fsck_err!(fs, compression_opt_not_marked_in_sb,
-                            "compression opt {} set but not marked in superblock", opts(t as u32));
+                            "compression opt {} set but not marked in superblock", t);
         // not to fix, fsck_err() failing, or no memory for the pools: don't compress
-        if !matches!(fix, Ok(true)) || check_set_has_compressed_data(fs, t as u8).is_err() {
+        if !matches!(fix, Ok(true)) || check_set_has_compressed_data(fs, t).is_err() {
             return (CompressionType::none, None);
         }
     }
@@ -579,7 +618,7 @@ fn verify(fs: &Fs, dst: VolatileSlice<'_>, src: &[u8], t: CompressionType, pos: 
 /// uncompressed write too.
 #[inline(never)]
 pub(crate) fn bio_compress(fs: &Fs, dst: BioRange<'_>, dst_len: &mut usize,
-                           src: BioRange<'_>, src_len: &mut usize, compression_opt: u32,
+                           src: BioRange<'_>, src_len: &mut usize, compression_opt: CompressionOptValue,
                            write_pos: Bpos, bounce_source: bool) -> CompressionType {
     // Don't consume more than encoded_extent_max from @src, or make more than it:
     let consume_src = src.len().min(extent_max(fs) as u32);
@@ -597,7 +636,7 @@ pub(crate) fn bio_compress(fs: &Fs, dst: BioRange<'_>, dst_len: &mut usize,
         Src::Mapped(m) => unsafe { m.data().assume_stable() },
     };
     let bounced = matches!(dst_data, Dst::Bounced(_));
-    let (t, compressed) = compress(fs, dst_data.out(), src_slice, src_len, compression_opt as u8, write_pos);
+    let (t, compressed) = compress(fs, dst_data.out(), src_slice, src_len, compression_opt, write_pos);
     if let Some(compressed) = compressed {
         if bounced {
             dst.copy_from_volatile(compressed);
@@ -611,10 +650,9 @@ pub(crate) fn bio_compress(fs: &Fs, dst: BioRange<'_>, dst_len: &mut usize,
 
 // ── Setup ────────────────────────────────────────────────────────────────
 
-pub(crate) fn check_set_has_compressed_data(fs: &Fs, compression_opt: u8) -> Result<(), BchError> {
-    let t = CompressionOptValue::from_bits(compression_opt).type_() as usize;
-    assert!(t < OPT_NR, "compression opt {compression_opt:#x}");
-    if t == 0 {
+pub(crate) fn check_set_has_compressed_data(fs: &Fs, t: CompressionOpt) -> Result<(), BchError> {
+    assert!(t.known().is_some(), "compression opt type {t}");
+    if t == CompressionOpt::none {
         return Ok(());
     }
 
@@ -636,12 +674,13 @@ pub(crate) fn check_set_has_compressed_data(fs: &Fs, compression_opt: u8) -> Res
 /// The pools @features' types need, set up if they aren't.
 fn init_features(fs: &Fs, sb: &SbLockGuard<'_>, features: SbFeatures) -> Result<(), BchError> {
     let types = [
-        (opts::lz4, lz4::MEM_COMPRESS.max(lz4::HC_MEM_COMPRESS), 0),
-        (opts::gzip, zlib::deflate_workspace_size(zlib::MAX_WBITS, zlib::DEF_MEM_LEVEL),
+        (CompressionOpt::lz4, lz4::MEM_COMPRESS.max(lz4::HC_MEM_COMPRESS), 0),
+        (CompressionOpt::gzip, zlib::deflate_workspace_size(zlib::MAX_WBITS, zlib::DEF_MEM_LEVEL),
          zlib::inflate_workspace_size()),
-        (opts::zstd, zstd::cctx_workspace_bound(&zstd::get_params(zstd::max_clevel(), extent_max(fs) as u64)),
+        (CompressionOpt::zstd,
+         zstd::cctx_workspace_bound(&zstd::get_params(zstd::max_clevel(), extent_max(fs) as u64)),
          zstd::dctx_workspace_bound()),
-    ].map(|(t, w, d)| (t.0 as usize, w, d));
+    ];
     let has = |t| features.contains(opt_feature(t));
 
     if !types.iter().any(|&(t, ..)| has(t)) {
@@ -664,7 +703,7 @@ fn init_features(fs: &Fs, sb: &SbLockGuard<'_>, features: SbFeatures) -> Result<
 }
 
 pub fn compress_init(fs: &Fs) -> Result<(), BchError> {
-    let opt = |v: u8| opt_feature(CompressionOptValue::from_bits(v).type_().into());
+    let opt = |v: u8| opt_feature(CompressionOptValue::from_bits(v).type_());
     let f = fs.sb.features.get() | opt(fs.opts().compression.get()) | opt(fs.opts().background_compression.get());
     init_features(fs, &fs.sb_lock(), f)
 }
@@ -687,7 +726,7 @@ fn opt_parse(val: Option<&[u8]>, err: Option<&mut Printbuf>) -> Result<u64, BchE
     };
     let colon = s.iter().position(|&b| b == b':');
 
-    let names: &[&str] = crate::names_by_value!(opts);
+    let names: &[&str] = crate::names_by_value!(CompressionOpt);
     let Some(t) = names.iter().position(|n| n.as_bytes() == &s[..colon.unwrap_or(s.len())]) else {
         if let Some(err) = err {
             writeln!(err, "invalid compression type");
@@ -711,19 +750,15 @@ fn opt_parse(val: Option<&[u8]>, err: Option<&mut Printbuf>) -> Result<u64, BchE
             }
         };
     }
-    Ok(CompressionOptValue::new().with_type_(t as u8).with_level(level as u8).into_bits().into())
+    Ok(CompressionOptValue::new().with_type_(CompressionOpt(t as u32)).with_level(level as u8).into_bits().into())
 }
 
 pub fn opt_to_text(out: &mut Printbuf, v: u64) {
-    let bits = CompressionOptValue::from_bits(v as u8);
-    opts(bits.type_().into()).to_text(out);
-    if bits.level() != 0 {
-        write!(out, ":{}", bits.level());
-    }
+    CompressionOptValue::from_bits(v as u8).to_text(out)
 }
 
 fn opt_validate(v: u64, err: Option<&mut Printbuf>) -> Result<(), BchError> {
-    if !CompressionOptValue::valid(v as u8) {
+    if !CompressionOptValue::from_bits(v as u8).valid() {
         if let Some(err) = err {
             write!(err, "invalid compression opt {v}");
         }

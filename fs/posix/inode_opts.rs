@@ -24,6 +24,7 @@ use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::opts::{InodeOpts, Opts, OptId};
 use crate::posix::inode::InodeUnpacked;
+use crate::types::IntRepr;
 use crate::posix::inode_format::{InodeOptId, InodeOptId_arms, InodeFlags};
 use crate::posix::logged_ops_format::LoggedOpInodeOptPropagate;
 use crate::data::ptrs::{BtreePtrs, Ptrs};
@@ -182,7 +183,7 @@ impl InodeOpts {
             self.background_target = self.foreground_target;
             self.set_background_target_from_inode(self.foreground_target_from_inode());
         }
-        if self.background_compression == 0 && !self.background_compression_from_inode() {
+        if !self.background_compression.compresses() && !self.background_compression_from_inode() {
             self.background_compression = self.compression;
             self.set_background_compression_from_inode(self.compression_from_inode());
         }
@@ -191,8 +192,8 @@ impl InodeOpts {
         }
         if self.nocow != 0 {
             let from_inode = self.nocow_from_inode();
-            self.compression = 0;
-            self.background_compression = 0;
+            self.compression = CompressionOptValue::NONE;
+            self.background_compression = CompressionOptValue::NONE;
             self.data_checksum = 0;
             self.erasure_code = 0;
             self.set_compression_from_inode(from_inode);
@@ -208,7 +209,7 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
     let o = &fs.opts;
     let mut ret = InodeOpts::default();
     macro_rules! get {
-        ($(($name:ident, $($rest:tt)*)),* $(,)?) => { $(ret.$name = o.$name.get() as _;)* };
+        ($(($name:ident, $($rest:tt)*)),* $(,)?) => { $(ret.$name = o.$name.get().into();)* };
     }
     InodeOptId_arms!(get);
     ret.change_cookie = fs.opt_change_cookie.get();
@@ -217,8 +218,8 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
         ret.background_target = if o.metadata_target.get() != 0 { o.metadata_target.get() } else { o.foreground_target.get() };
         ret.data_replicas = o.metadata_replicas.get();
         ret.data_checksum = o.metadata_checksum.get();
-        ret.compression = 0;
-        ret.background_compression = 0;
+        ret.compression = CompressionOptValue::NONE;
+        ret.background_compression = CompressionOptValue::NONE;
         ret.erasure_code = 0;
     } else {
         ret.fixups();
@@ -231,7 +232,7 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
 pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
     macro_rules! values {
         ($(($name:ident, $($rest:tt)*)),* $(,)?) => {
-            [$((crate::opts::OptId::$name, opts.$name as u64)),*]
+            [$((crate::opts::OptId::$name, u64::from(opts.$name.into_bits()))),*]
         };
     }
     out.join(",", InodeOptId_arms!(values), |out, (id, v)| {
@@ -255,10 +256,10 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
     macro_rules! get {
         ($(($name:tt $(, $($rest:tt)*)?)),* $(,)?) => { crate::paste! { $(
             if inode.[<bi_ $name>] != 0 {
-                ret.$name = (inode.[<bi_ $name>] - 1) as _;
+                ret.$name = (inode.[<bi_ $name>] - 1).into();
                 ret.[<set_ $name _from_inode>](true);
             } else {
-                ret.$name = fs.opts.$name.get() as _;
+                ret.$name = fs.opts.$name.get().into();
                 ret.[<set_ $name _from_inode>](false);
             }
         )* } };
@@ -277,12 +278,12 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
         ret.data_checksum = fs.opts.data_checksum.get() as _;
         ret.set_data_checksum_from_inode(false);
     }
-    if unlikely(!CompressionOptValue::valid(ret.compression)) {
-        ret.compression = fs.opts.compression.get() as _;
+    if unlikely(!ret.compression.valid()) {
+        ret.compression = fs.opts.compression.get().into();
         ret.set_compression_from_inode(false);
     }
-    if unlikely(!CompressionOptValue::valid(ret.background_compression)) {
-        ret.background_compression = fs.opts.background_compression.get() as _;
+    if unlikely(!ret.background_compression.valid()) {
+        ret.background_compression = fs.opts.background_compression.get().into();
         ret.set_background_compression_from_inode(false);
     }
 
@@ -387,7 +388,7 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
         macro_rules! from_inode {
             ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { $(
                 if old.[<$name _from_inode>]() != 0 {
-                    opts.$name = old.$name() as _;
+                    opts.$name = old.$name().into();
                 }
                 opts.[<set_ $name _from_inode>](old.[<$name _from_inode>]() != 0);
             )* } };
@@ -405,8 +406,8 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
             opts.data_checksum = fs.opts.data_checksum.get() as _;
             opts.set_data_checksum_from_inode(false);
         }
-        if unlikely(!CompressionOptValue::valid(opts.background_compression)) {
-            opts.background_compression = fs.opts.background_compression.get() as _;
+        if unlikely(!opts.background_compression.valid()) {
+            opts.background_compression = fs.opts.background_compression.get().into();
             opts.set_background_compression_from_inode(false);
         }
     }

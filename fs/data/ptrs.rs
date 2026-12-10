@@ -666,7 +666,7 @@ pub fn ptr_data_type(fs: &Fs, k: BkeySC<'_>, d: &DecodedPtr<'_>) -> DataType {
 
 /// @sectors of @p's extent, as the sectors it takes on disk: compressed, if it is.
 pub fn ptr_disk_sectors(sectors: u64, p: &ExtentPtrDecoded) -> u64 {
-    if crc_is_compressed(&p.crc) {
+    if p.crc.is_compressed() {
         (sectors * u64::from(p.crc.compressed_size)).div_ceil(p.crc.uncompressed_size.into())
     } else {
         sectors
@@ -850,15 +850,21 @@ impl ExtentEntryMut<'_> {
     }
 }
 
-/// Whether @crc's data is compressed - incompressible isn't: crc_is_compressed().
-pub fn crc_is_compressed(crc: &ExtentCrcUnpacked) -> bool {
-    crc.compression_type != CompressionType::none &&
-        crc.compression_type != CompressionType::incompressible
+impl ExtentCrcUnpacked {
+    pub fn is_compressed(&self) -> bool {
+        self.compression_type.get().is_compressed()
+    }
+
+    /// Checksummed or compressed: read back whole, so bounded by
+    /// encoded_extent_max.
+    pub fn is_encoded(&self) -> bool {
+        self.csum_type != CsumType::none || self.is_compressed()
+    }
 }
 
 /// The nonce of @crc's data, in an extent of version @version: extent_nonce().
 pub fn extent_nonce(version: Bversion, crc: &ExtentCrcUnpacked) -> Nonce {
-    let compression_type = if crc_is_compressed(crc) { crc.compression_type.get().0 } else { 0 };
+    let compression_type = if crc.is_compressed() { crc.compression_type.get().0 } else { 0 };
     let size = if compression_type != 0 { crc.uncompressed_size } else { 0 };
     let (lo, hi) = (version.lo, version.hi);
     let nonce = Nonce {
@@ -871,12 +877,6 @@ pub fn extent_nonce(version: Bversion, crc: &ExtentCrcUnpacked) -> Nonce {
         ],
     };
     nonce + (u32::from(crc.nonce) << 9)
-}
-
-/// Whether @crc's data is checksummed or compressed - read back whole, so
-/// bounded by encoded_extent_max.
-pub fn crc_is_encoded(crc: &ExtentCrcUnpacked) -> bool {
-    crc.csum_type != CsumType::none || crc_is_compressed(crc)
 }
 
 /// Drop @k's stale cached pointers, if it has any, as an update through @iter:

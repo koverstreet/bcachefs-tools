@@ -182,7 +182,7 @@ impl TransBkey<'_, '_, PtrsMut> {
     pub fn narrow_crc(&mut self, fs: &Fs, old: ExtentCrcUnpacked, new: ExtentCrcUnpacked)
         -> bool
     {
-        assert!(!crc_is_compressed(&new) && new.offset == 0 && new.uncompressed_size == new.live_size,
+        assert!(!new.is_compressed() && new.offset == 0 && new.uncompressed_size == new.live_size,
                 "narrowing to a crc that isn't of all its data, uncompressed");
 
         let k = *self.k();

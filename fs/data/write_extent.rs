@@ -10,9 +10,8 @@ use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
 use crate::data::update::DataUpdateIndex;
-use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src,
-    CompressionOptValue};
-use crate::data::ptrs::{crc_is_compressed, extent_crc_append, extent_nonce};
+use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
+use crate::data::ptrs::{extent_crc_append, extent_nonce};
 use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteState, WriteKeys, WriteArgs,
     WriteFlags as w};
 use crate::errcode::{Errcode, BchError};
@@ -227,10 +226,10 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
        st.crc.uncompressed_size <= fs.opts().encoded_extent_max.get() >> 9 &&
        st.crc.compressed_size <= wp.sectors_free() &&
        st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() &&
-       (st.crc.compression_type == CompressionOptValue::to_type(op.compression(), fs) ||
+       (st.crc.compression_type == op.compression().to_type(fs) ||
         op.bits.incompressible() != 0) {
         if st.crc.csum_type != op.bits.csum_type() {
-            if !crc_is_compressed(&st.crc) {
+            if !st.crc.is_compressed() {
                 write_rechecksum(fs, op, st, data, op.bits.csum_type())?;
             } else {
                 /*
@@ -276,7 +275,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
      * If the data is compressed and we couldn't write the entire extent as
      * is, we have to decompress it:
      */
-    if crc_is_compressed(&st.crc) {
+    if st.crc.is_compressed() {
         /* Last point we can still verify checksum: */
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
@@ -334,7 +333,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
      * If we want to compress the data, it has to be decrypted:
      */
     if st.crc.csum_type.get().is_encryption() &&
-       (op.compression() != 0 || st.crc.csum_type != op.bits.csum_type()) {
+       (op.compression().compresses() || st.crc.csum_type != op.bits.csum_type()) {
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
         if csum_differs(st.crc.csum, csum) && fs.opts().no_data_io.get() == 0 {
@@ -407,7 +406,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
     }
 
     if ec_buf.is_some() ||
-       op.compression() != 0 ||
+       op.compression().compresses() ||
        (op.bits.csum_type() != CsumType::none && !op.has(w::pages_stable)) ||
        (op.bits.csum_type().is_encryption() && !op.has(w::pages_owned)) {
         dst = Some(write_bio_alloc(fs, wp, data.len(), opf, &mut short, ec_buf));
@@ -439,16 +438,17 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                 return Ok(());
             }
 
-            assert!(!(op.compression() != 0 && op.has(w::data_encoded) &&
+            assert!(!(op.compression().compresses() && op.has(w::data_encoded) &&
                       st.crc.csum_type.get().is_encryption()), "compressing data still encrypted");
-            assert!(!(op.compression() != 0 && !bounce), "compressing without bouncing");
+            assert!(!(op.compression().compresses() && !bounce),
+                    "compressing without bouncing");
 
             crc.compression_type.set(if op.bits.incompressible() != 0 {
                 CompressionType::incompressible
-            } else if op.compression() != 0 {
+            } else if op.compression().compresses() {
                 let (mut d, mut s) = (0usize, 0usize);
                 let dst_r = out.expect("compressing into a bio of its own");
-                let t = bio_compress(fs, dst_r, &mut d, *data, &mut s, op.compression().into(),
+                let t = bio_compress(fs, dst_r, &mut d, *data, &mut s, op.compression(),
                                      st.pos, !op.has(w::pages_stable));
                 (dst_len, src_len) = (d as u32, s as u32);
                 t
@@ -456,7 +456,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                 CompressionType::none
             });
 
-            if !crc_is_compressed(&crc) {
+            if !crc.is_compressed() {
                 dst_len = room(&out, data).min(src_size);
                 dst_len = dst_len.min(wp.sectors_free() << 9);
 
@@ -483,7 +483,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
             }
 
             if op.has(w::data_encoded) &&
-               !crc_is_compressed(&crc) &&
+               !crc.is_compressed() &&
                st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() {
                 let compression_type = crc.compression_type;
                 let nonce = crc.nonce;

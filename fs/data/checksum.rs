@@ -423,14 +423,14 @@ impl Fs {
                           crc_a: Option<&mut ExtentCrcUnpacked>,
                           crc_b: Option<&mut ExtentCrcUnpacked>,
                           len_a: u32, len_b: u32, new_csum_type: CsumType) -> Result<(), BchError> {
-        use crate::data::ptrs::{crc_is_compressed, extent_nonce};
+        use crate::data::ptrs::extent_nonce;
         let fs = self;
         let (old_ty, new_ty) = (crc_old.csum_type.get(), new_csum_type);
         let sectors = range.len() >> 9;
 
         assert!(len_a + len_b <= sectors, "rechecksumming {len_a} + {len_b} sectors of a bio of {sectors}");
         assert_eq!(crc_old.uncompressed_size, sectors, "rechecksumming a bio that isn't its crc's extent");
-        assert!(!crc_is_compressed(&crc_old), "rechecksumming compressed data");
+        assert!(!crc_old.is_compressed(), "rechecksumming compressed data");
         assert_eq!(old_ty.is_encryption(), new_ty.is_encryption(),
                    "rechecksumming {old_ty} as {new_ty}: that would encrypt or decrypt");
 

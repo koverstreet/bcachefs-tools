@@ -110,7 +110,7 @@ fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, cha
             }
         }
         OptId::compression | OptId::background_compression => {
-            compress::check_set_has_compressed_data(fs, v as u8)?;
+            compress::check_set_has_compressed_data(fs, compress::CompressionOptValue::from_bits(v as u8).type_())?;
         }
         OptId::erasure_code => {
             if v != 0 {

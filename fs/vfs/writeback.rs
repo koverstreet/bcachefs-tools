@@ -310,8 +310,9 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
         tmp.copy_from_slice(st.sectors());
         let nr_replicas_this_write = tmp.iter().filter(|x| x.has_data()).map(|x| x.replicas()).min().unwrap_or(u32::MAX);
 
+        let compressed = w.opts.compression.compresses();
         for x in st.sectors().iter_mut().filter(|x| x.has_data()) {
-            x.bits.set_nr_replicas(if w.opts.compression != 0 { 0 } else { nr_replicas_this_write as u8 });
+            x.bits.set_nr_replicas(if compressed { 0 } else { nr_replicas_this_write as u8 });
             x.bits.set_replicas_reserved(0);
             x.state = SectorState::allocated;
         }

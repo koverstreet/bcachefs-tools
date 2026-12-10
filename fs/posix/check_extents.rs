@@ -318,7 +318,7 @@ fn check_extent_overbig(fs: &Fs, k: BkeySC<'_>) {
     let Some(p) = k.arm::<Ptrs>() else { return };
 
     for crc in p.crcs(fs) {
-        if ptrs::crc_is_encoded(&crc) && crc.uncompressed_size > max_sectors {
+        if crc.is_encoded() && crc.uncompressed_size > max_sectors {
             fs.log().err(message!(
                 "overbig encoded extent, please report this:\n  {}", k.to_text(fs)));
         }

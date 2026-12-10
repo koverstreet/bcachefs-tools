@@ -717,6 +717,7 @@ use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::buckets::DiskReservation;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
+use crate::data::compress::CompressionOptValue;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, InlineDataCsum};
@@ -794,7 +795,7 @@ nest! {
              *
              * Read these, not @opts, when deciding what to produce.
              */
-            compression_opt: u8,
+            #[bits(8)] compression_opt: CompressionOptValue,
             #[bits(4)] csum_type: CsumType,
 
             /*
@@ -880,10 +881,10 @@ impl WriteArgs {
     }
 
     /// The compression to use: none if the data is incompressible.
-    pub(crate) fn compression(&self) -> u8 {
+    pub(crate) fn compression(&self) -> CompressionOptValue {
         match self.bits.incompressible() {
             0 => self.bits.compression_opt(),
-            _ => 0,
+            _ => CompressionOptValue::NONE,
         }
     }
 }

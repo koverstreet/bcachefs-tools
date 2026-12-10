@@ -84,7 +84,7 @@ use crate::{message, btree_trans, c, fs_inconsistent, ratelimit, prt};
 use crate::data::{compress::{bio_uncompress, decompress_err}, ec,
                   inline_data::{self, CsumMismatch, Inline, InlineDataRef},
                   promote::{promote_alloc, Promoted, PromoteTask}, update::read_err_benign};
-use crate::data::ptrs::{brand, crc_is_compressed, extent_nonce, BkeyVPtrs, BkeyVRead, PtrBits, Ptrs, PtrsMut};
+use crate::data::ptrs::{brand, extent_nonce, BkeyVPtrs, BkeyVRead, PtrBits, Ptrs, PtrsMut};
 use crate::data::reflink::{lookup_indirect_extent, Indirect};
 use crate::errcode::{Errcode as err, AtomicError, BchError};
 use crate::fs::{Dev, Fs, FsFlag};
@@ -927,7 +927,7 @@ fn resume_target(f: &Fragment<'_, '_>) -> Resume<'static> {
     let crc = &f.plan.pick.crc;
     let csum_type = crc.csum_type.get();
     if f.plan.narrow_crcs || matches!(f.kind, Kind::Promote(..)) ||
-              crc_is_compressed(crc) || csum_type.is_encryption() {
+              crc.is_compressed() || csum_type.is_encryption() {
         Resume::queue(Queue::system_dfl())
     } else if crc.csum_type != CsumType::none {
         Resume::queue(Queue::system_highpri())
@@ -937,7 +937,7 @@ fn resume_target(f: &Fragment<'_, '_>) -> Resume<'static> {
 }
 
 fn can_narrow_crc(n: &ExtentCrcUnpacked) -> bool {
-    n.csum_type != CsumType::none && n.live_size < n.uncompressed_size && !crc_is_compressed(n)
+    n.csum_type != CsumType::none && n.live_size < n.uncompressed_size && !n.is_compressed()
 }
 
 fn trace_read<E: Event<Kind = Sectors>>(fs: &Fs, read: &Rbio, e: E, sectors: u64, k: BkeySC<'_>, read_pos: Bpos,
@@ -1063,7 +1063,7 @@ pub(crate) fn stale(fs: &Fs, flags: F) -> BchError {
 
 fn narrow_crcs_from_read(fs: &Fs, rbio: &Rbio, p: &Plan) {
     let crc = p.pick.crc;
-    if crc.csum_type == CsumType::none || crc_is_compressed(&crc) {
+    if crc.csum_type == CsumType::none || crc.is_compressed() {
         return;
     }
 
@@ -1293,7 +1293,7 @@ fn fragment_of<'r, 'k>(t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, mut
         read_full = true;
     }
 
-    if orig.decodes() && (crc_is_compressed(&pick.crc) ||
+    if orig.decodes() && (pick.crc.is_compressed() ||
                   (pick.crc.csum_type != CsumType::none &&
                    ((range.len() >> 9) != pick.crc.uncompressed_size ||
                     (csum_type.is_encryption() && flags.contains(F::user_mapped)) ||
@@ -1732,7 +1732,7 @@ fn fragment_read_done(f: &mut Fragment<'_, '_>) -> Result<(), BchError> {
         crc.offset += p.offset_into_extent as u16;
         crc.live_size = dst.len() >> 9;
 
-        if crc_is_compressed(&crc) {
+        if crc.is_compressed() {
             decompress(src, dst, &crc, nonce)?;
         } else {
             nonce = nonce + (u32::from(crc.offset) << 9);
@@ -1745,7 +1745,7 @@ fn fragment_read_done(f: &mut Fragment<'_, '_>) -> Result<(), BchError> {
             }
         }
     } else {
-        if read.decodes() && crc_is_compressed(&crc) {
+        if read.decodes() && crc.is_compressed() {
             // dst_iter doesn't make sense here, it refers to the size of the
             // compressed extent on disk (what the data update path generally
             // wants), and here we're just verifying that the data

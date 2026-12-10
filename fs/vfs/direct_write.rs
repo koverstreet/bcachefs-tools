@@ -122,7 +122,7 @@ impl<P: UserPage> Dio<P> {
 #[inline(never)]
 fn dio_write_check_allocated<P: UserPage>(fs: &Fs, dio: &Dio<P>, op: &WriteArgs) -> bool {
     check_range_allocated(fs, dio.fdm.mapping().inode().inum(), op.pos.offset, dio.bio_sectors(),
-                          op.opts.data_replicas.into(), op.opts.compression != 0)
+                          op.opts.data_replicas.into(), op.opts.compression.compresses())
 }
 
 /*

@@ -647,12 +647,12 @@ pub struct Opts {
 
 /* inode opts: */
 macro_rules! __bch_inode_opts_0 {
-    ([$($acc:tt)*] $(($_name:tt, $_nr:expr, [$_bits:tt])),* $(,)?) => { ::paste::paste! {
+    ([$($acc:tt)*] $(($_name:tt, $_nr:expr, $($_ty:tt)+)),* $(,)?) => {
         InodeOptId_arms!(__bch_inode_opts_1 [
             $($acc)*
-            $(pub $_name: [<u $_bits>],)*
+            $(pub $_name: $($_ty)+,)*
         ]);
-    } };
+    };
 }
 macro_rules! __bch_inode_opts_1 {
     ([$($acc:tt)*] $(($_name:tt $(, $($__rest:tt)*)?)),* $(,)?) => { ::paste::paste! {
