@@ -11,8 +11,7 @@
 //!
 //! An update takes two turns as it's issued (util/turns.rs): its write's,
 //! which starts its write in the order the reads were issued, and its done
-//! turn, passed as it completes - what IoMark is, done once everything issued
-//! before it is.
+//! turn, passed as it completes, which flush_all() waits for.
 //!
 //! The context is pinned - its IO holds refs on it - and owns its
 //! transaction, trans(), which ratelimit(), flush_all() and move_extent()
@@ -140,11 +139,6 @@ impl MoveStats {
 pub fn key_sectors(fs: &Fs, k: BkeySC<'_>) -> u64 {
     if k.is::<BtreePtrs>() { fs.btree_sectors().into() } else { k.k.size.into() }
 }
-
-/// A point in a context's IO: io_done() says whether everything issued
-/// before it has completed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IoMark(u64);
 
 /*
  * Tracks in-flight data movement IO for ratelimiting.
@@ -472,15 +466,6 @@ impl<'a> Moving<'a> {
 
     pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
         self.shared.runq()
-    }
-
-    pub fn io_mark(&self) -> IoMark {
-        IoMark(self.shared.done.mark())
-    }
-
-    /// Whether everything issued before @mark has completed.
-    pub fn io_done(&self, mark: IoMark) -> bool {
-        self.shared.done.passed(mark.0)
     }
 }
 

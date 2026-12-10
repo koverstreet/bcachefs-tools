@@ -43,17 +43,6 @@ impl Turns {
         Turn { turns: self, n }
     }
 
-    /// The next turn's number: passed() of it says whether every turn taken
-    /// till now has passed.
-    pub fn mark(&self) -> u64 {
-        self.taken.lock().back_idx()
-    }
-
-    /// Whether every turn before @mark has passed.
-    pub fn passed(&self, mark: u64) -> bool {
-        self.taken.lock().front_idx() >= mark
-    }
-
     /// Whether every turn taken has passed.
     pub fn idle(&self) -> bool {
         self.taken.lock().is_empty()
