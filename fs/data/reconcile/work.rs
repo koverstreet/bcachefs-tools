@@ -73,7 +73,7 @@ use crate::data::reconcile::format::{ReconcileWorkId, ReconcileWorkId as w};
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::opts::InodeOpts;
 use crate::data::ec::{open::OpenStripe, repair::{stripe_repair, StripeRepair}};
-use crate::data::moving::{key_sectors, IoMark, MoveStats, MovingCtxt};
+use crate::data::moving::{key_sectors, IoMark, MovingCtxt};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::data::reconcile::plan::{move_err_parks, park, pending_mod, plan, ParkReason, Plan};
@@ -650,8 +650,8 @@ impl<'a, 'f> Walker<'a, 'f> {
 /// Phase @phase's work on device @dev, in its own moving context, until it's
 /// done - or anything fails: the next pass tries again. reconcile_phys_dev().
 fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
-    let stats = MoveStats::default();
-    let ctxt = MovingCtxt::new(fs, &stats, WritePointSpecifier::RECONCILE, true, Some(&fs.reconcile.thread))?;
+    let ctxt = MovingCtxt::new(fs, &fs.reconcile.work_stats, WritePointSpecifier::RECONCILE, true,
+                               Some(&fs.reconcile.thread))?;
     let mut walker = Walker::new(&ctxt)?;
     let mut work_pos = Bbpos { btree: phase.btree, pos: pos(dev.into(), 0) };
     let running = || ctxt.ratelimit().is_ok() && fs.reconcile_enabled() && !fs.flags.get(FsFlag::going_ro);
