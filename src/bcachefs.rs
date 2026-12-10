@@ -278,21 +278,21 @@ fn opts_table() -> String {
     out.push_str("% Generated from the options table by bcachefs _doc_gen - do not edit\n\n");
     out.push_str("\\small\n\\begin{description}\n");
 
-    for opt in &OPTS {
+    for opt in OPTS {
         let scope: Vec<_> = scopes.iter().filter(|(s, _)| opt.has(*s)).map(|(_, n)| *n).collect();
         if scope.is_empty() || opt.has(f::hidden) || opt.has(f::nodoc) {
             continue;
         }
 
-        let ty = match opt.ty {
+        let ty = match opt.ty() {
             OptType::Bool => None,
             OptType::Uint => Some("uint"),
             OptType::Str(_) | OptType::StrMember { .. } => Some("str"),
             OptType::Bitfield { .. } => Some("bitfield"),
             OptType::Fn(_) => Some("fn"),
         };
-        let v = DEFAULTS.get(opt.id);
-        let default = match opt.ty {
+        let v = DEFAULTS.get(opt);
+        let default = match opt.ty() {
             OptType::Bool => (if v != 0 { "true" } else { "false" }).to_string(),
             _ => {
                 let mut p = Printbuf::new();
@@ -302,7 +302,7 @@ fn opts_table() -> String {
         };
 
         writeln!(out, "\\label{{opt:{}}}\\item[\\texttt{{{}}}] \\hfill \\\\",
-                 opt.name.replace('_', "-"), escape_latex(opt.name)).unwrap();
+                 opt.name().replace('_', "-"), escape_latex(opt.name())).unwrap();
         write!(out, "\t\\textit{{{}}}", scope.join(", ")).unwrap();
         if let Some(ty) = ty {
             write!(out, " \\quad {ty}").unwrap();
@@ -312,7 +312,7 @@ fn opts_table() -> String {
         }
         writeln!(out, " \\\\").unwrap();
 
-        let help: Vec<_> = opt.help.unwrap_or_default().split_whitespace().collect();
+        let help: Vec<_> = opt.help().unwrap_or_default().split_whitespace().collect();
         if !help.is_empty() {
             writeln!(out, "\t{}", escape_latex(&help.join(" "))).unwrap();
         }

@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use anyhow::{anyhow, bail, Result};
 use bcachefs_kernel::errcode::Errcode;
-use bcachefs_kernel::opts::{Opt, OptType, OptFlags, OptId, OptsGiven};
+use bcachefs_kernel::opts::{opt, opt_lookup, Opt, OptType, OptFlags, OptsGiven};
 use bcachefs_kernel::sb::members_format::FailureDomain;
 use bcachefs_kernel::util::Printbuf;
 use clap::{Arg, ArgAction, ArgMatches};
@@ -14,11 +14,11 @@ fn leak(s: String) -> &'static str {
 }
 
 /// Iterate the options matching flag_filter, calling f for each.
-fn for_each_opt(flag_filter: OptFlags, mut f: impl FnMut(&'static str, &'static Opt)) {
-    for opt in &bcachefs_kernel::opts::OPTS {
-        if !opt.flags.intersects(flag_filter) { continue }
-        if opt.flags.intersects(OptFlags::hidden) { continue }
-        f(opt.name, opt);
+fn for_each_opt(flag_filter: OptFlags, mut f: impl FnMut(&'static str, &'static dyn Opt)) {
+    for opt in bcachefs_kernel::opts::OPTS {
+        if !opt.flags().intersects(flag_filter) { continue }
+        if opt.flags().intersects(OptFlags::hidden) { continue }
+        f(opt.name(), opt);
     }
 }
 
@@ -30,13 +30,13 @@ pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
     const HELPCOL: usize = 32;
     let mut out = String::new();
 
-    for opt in &bcachefs_kernel::opts::OPTS {
-        if !opt.flags.contains(flags_all) { continue }
-        if opt.flags.intersects(flags_none) { continue }
-        let name = opt.name;
+    for opt in bcachefs_kernel::opts::OPTS {
+        if !opt.flags().contains(flags_all) { continue }
+        if opt.flags().intersects(flags_none) { continue }
+        let name = opt.name();
 
         let mut col = 0;
-        let s = if matches!(opt.ty, OptType::Bool) {
+        let s = if matches!(opt.ty(), OptType::Bool) {
             format!("      --{name}, --no{name}")
         } else {
             format!("      --{name}")
@@ -44,7 +44,7 @@ pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
         col += s.len();
         out.push_str(&s);
 
-        match opt.ty {
+        match opt.ty() {
             OptType::Bool => {}
             OptType::Str(choices) => {
                 out.push_str("=(");
@@ -58,14 +58,14 @@ pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
                 col += 1;
             }
             _ => {
-                if let Some(h) = opt.hint {
+                if let Some(h) = opt.hint() {
                     let _ = write!(out, "={h}");
                     col += 1 + h.len();
                 }
             }
         }
 
-        if let Some(help) = opt.help {
+        if let Some(help) = opt.help() {
             for (j, line) in help.split('\n').enumerate() {
                 if line.is_empty() && j > 0 { break; }
                 // help text starts at HELPCOL - 1: wrap unless there's room
@@ -106,11 +106,11 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
             arg = arg.visible_alias(leak(name.replace('_', "-")));
         }
 
-        if let Some(h) = opt.help {
+        if let Some(h) = opt.help() {
             arg = arg.help(h);
         }
 
-        match opt.ty {
+        match opt.ty() {
             OptType::Bool => {
                 arg = arg.num_args(0..=1)
                          .default_missing_value("1")
@@ -143,13 +143,13 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
                 }
             }
             OptType::Bitfield { .. } => {
-                if let Some(h) = opt.hint {
+                if let Some(h) = opt.hint() {
                     arg = arg.value_name(h);
                 }
                 arg = arg.allow_hyphen_values(true);
             }
             _ => {
-                if let Some(h) = opt.hint {
+                if let Some(h) = opt.hint() {
                     arg = arg.value_name(h);
                 }
             }
@@ -162,19 +162,14 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
 }
 
 /// Look up a bcachefs option by name, handling --nooption negation for booleans.
-/// Returns (opt_id, opt_ref, negated).
-pub fn find_opt_negated(name: &str) -> Option<(OptId, &'static Opt, bool)> {
-    if let Some(r) = find_opt(name) {
-        return Some((r.0, r.1, false));
+/// Returns (opt, negated).
+pub fn find_opt_negated(name: &str) -> Option<(&'static dyn Opt, bool)> {
+    if let Some(opt) = opt_lookup(name) {
+        return Some((opt, false));
     }
     let rest = name.strip_prefix("no_").or_else(|| name.strip_prefix("no"))?;
-    let (id, opt) = find_opt(rest)?;
-    matches!(opt.ty, OptType::Bool).then_some((id, opt, true))
-}
-
-/// Look up a bcachefs option by name. Returns the typed option id and reference.
-pub fn find_opt(name: &str) -> Option<(OptId, &'static Opt)> {
-    bcachefs_kernel::opts::opt_lookup(name).map(|opt| (opt.id, opt))
+    let opt = opt_lookup(rest)?;
+    matches!(opt.ty(), OptType::Bool).then_some((opt, true))
 }
 
 /// Option names matching the filter.
@@ -190,7 +185,7 @@ pub fn options_from_matches(matches: &ArgMatches, flag_filter: OptFlags) -> Vec<
     for_each_opt(flag_filter, |name, opt| {
         if let Some(val) = matches.get_one::<String>(name) {
             opts.push((name.to_string(), val.clone()));
-        } else if matches!(opt.ty, OptType::Bool) {
+        } else if matches!(opt.ty(), OptType::Bool) {
             let no_name = format!("no{name}");
             if matches.get_flag(&no_name) {
                 opts.push((name.to_string(), "0".to_string()));
@@ -200,11 +195,11 @@ pub fn options_from_matches(matches: &ArgMatches, flag_filter: OptFlags) -> Vec<
     opts
 }
 
-/// @val_str, parsed, as option @opt_id in @opts: Ok(false) if it needs a
+/// @val_str, parsed, as option @opt in @opts: Ok(false) if it needs a
 /// superblock to resolve against - a label, a target - for the caller to keep
 /// as a string. A failure domain is a name, with no u64 form: set as one.
-pub(crate) fn set_opt_val(opts: &mut OptsGiven, opt_id: OptId, opt: &Opt, val_str: &str) -> Result<bool> {
-    if opt_id == OptId::failure_domain {
+pub(crate) fn set_opt_val(opts: &mut OptsGiven, opt: &dyn Opt, val_str: &str) -> Result<bool> {
+    if opt.index() == opt::failure_domain::INDEX {
         let name = FailureDomain::try_from(val_str.as_bytes())
             .map_err(|()| anyhow!("failure domain {val_str}: longer than {} bytes", FailureDomain::SIZE))?;
         opts.set_failure_domain(name);
@@ -212,7 +207,7 @@ pub(crate) fn set_opt_val(opts: &mut OptsGiven, opt_id: OptId, opt: &Opt, val_st
     }
     match parse_opt_val(opt, val_str)? {
         Some(v) => {
-            opts.set(opt_id, v)?;
+            opts.set(opt, v)?;
             Ok(true)
         }
         None => Ok(false),
@@ -226,7 +221,7 @@ pub(crate) fn set_opt_val(opts: &mut OptsGiven, opt_id: OptId, opt: &Opt, val_st
 ///   `Ok(Some(v))` — parsed value, ready to set with `Opts::set()`
 ///   `Err(...)` — parse error
 pub(crate) fn parse_opt_val(
-    opt: &Opt,
+    opt: &dyn Opt,
     val_str: &str,
 ) -> Result<Option<u64>> {
     let mut err = Printbuf::new();

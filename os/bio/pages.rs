@@ -16,7 +16,7 @@ use core::ptr::NonNull;
 
 use crate::c;
 use crate::locking::{bytelock::ByteLock, Locked};
-use crate::opts::OptId;
+use crate::opts::{opt, Opt};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::{alloc::{flags, Alloc, AllocError, AllocGfp, Allocator, Flags}, mempool::Mempool};
 use crate::util::errno::Errno;
@@ -80,7 +80,7 @@ impl LateInit for BouncePool {
 static BOUNCE: Late<BouncePool, ModuleInit> = pin_init::zeroed();
 
 pub fn pool_init(m: &ThisModule) -> Result<(), Errno> {
-    let max = OptId::btree_node_size.opt().max.max(OptId::encoded_extent_max.opt().max);
+    let max = opt::btree_node_size.max().max(opt::encoded_extent_max.max());
     BOUNCE.init(m, || BouncePool::new(max as usize))
 }
 

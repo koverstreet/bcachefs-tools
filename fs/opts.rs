@@ -6,9 +6,9 @@
 //! Terms:
 //! - An option, Opt: what its field's #[opt] says of one - its type and
 //!   bounds, when it may be set (flags, OptFlags), where the superblock keeps
-//!   it, if it does. OPTS is indexed by OptId.
-//! - A value is a u64, whatever the option's type: a bool's 0 or 1, a string
-//!   option's index into its choices, a bitfield's bits.
+//!   it, if it does: opt::name, a type each, and OPTS, each as a &dyn Opt by
+//!   its index().
+//! - A value, OptValue: an option's, of its type.
 //! - Opts: a value for each option - c->opts; DEFAULTS is the #[opt]s'
 //!   defaults. OptsGiven: a value for those given - mount options as
 //!   parsed - each an Option, and name_or_default() its value or default.
@@ -28,7 +28,6 @@ use crate::util::errno::Errno;
 use crate::alloc::{accounting_format::DataTypes, disk_groups_format::{DiskLabel, TargetEncoded}};
 use crate::init::{dev::DiskSb, passes_format::{RecoveryPass, RecoveryPasses}};
 use crate::errcode::{Errcode, BchError};
-use crate::posix::inode_opts::InodeOpt;
 use crate::sb::{io::SbState, members, members_format::{FailureDomain, MemberState, Member, MemberFlags}};
 use crate::prt;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
@@ -103,7 +102,7 @@ pub enum FsckErrOpt {
 /* how many options a OptsMask has room for */
 pub const OPTS_MAX: u32 = 128;
 
-/* options, by OptId: which are set */
+/* options, by index(): which are set */
 pub type OptsMask = bitvec::array::BitArray<[usize; bits_to_longs(OPTS_MAX as usize)]>;
 
 /// A OptsMask that changes while it's read: c->mount_opts.
@@ -112,8 +111,8 @@ pub type AtomicOptsMask = bitvec::array::BitArray<[core::sync::atomic::AtomicUsi
 /*
  * The options, a field each: its #[opt] - its type, when it may be set, its
  * superblock field, its default - and its doc comment, its help.
- * #[derive(Options)] (cstruct-macros/src/options.rs) makes their ids,
- * OptId, in field order, and their table, opts.rs's OPTS. Opts has every
+ * #[derive(Options)] (cstruct-macros/src/options.rs) makes their types,
+ * opt::name, in field order, and their table, opts.rs's OPTS. Opts has every
  * option, OptsGiven those given - mount options as parsed.
  */
 #[repr(C)]
@@ -682,10 +681,8 @@ macro_rules! __bch_inode_opts_1 {
 }
 InodeOptId_arms!(__bch_inode_opts_0 []);
 
-pub const NR: usize = OptId::NR as usize;
-
-/// By OptId: bch_opts' #[opt]s.
-pub static OPTS: [Opt; NR] = Opts::TABLE;
+/// By index(): bch_opts' #[opt]s.
+pub static OPTS: [&'static dyn Opt; NR] = Opts::TABLE;
 
 /// Each option's default.
 pub const DEFAULTS: Opts = Opts::DEFAULTS;
@@ -711,6 +708,7 @@ pub struct OptFn {
     pub validate: Option<fn(v: u64, err: Option<&mut Printbuf>) -> Result<(), BchError>>,
 }
 
+#[derive(Clone, Copy)]
 pub enum OptType {
     Bool,
     Uint,
@@ -727,18 +725,86 @@ pub enum OptType {
     },
 }
 
-pub struct Opt {
-    pub id:    OptId,
-    pub name:  &'static str,
-    pub flags: OptFlags,
-    pub ty:    OptType,
+/// An option: a unit type each, opt::name, #[derive(Options)]'s.
+pub trait Opt: Sync {
+    /// Its place in OPTS, and in an OptsMask.
+    fn index(&self) -> usize;
+    fn name(&self) -> &'static str;
+    fn flags(&self) -> OptFlags;
+    fn ty(&self) -> OptType;
     /// Bounds, inclusive: max 0 is none.
-    pub min:   u64,
-    pub max:   u64,
+    fn min(&self) -> u64;
+    fn max(&self) -> u64;
     /// Its superblock field, if it has one.
-    pub sb:    Option<&'static dyn SbOpt>,
-    pub hint:  Option<&'static str>,
-    pub help:  Option<&'static str>,
+    fn sb(&self) -> Option<&'static dyn SbOpt>;
+    fn hint(&self) -> Option<&'static str>;
+    fn help(&self) -> Option<&'static str>;
+
+    fn has(&self, flag: OptFlags) -> bool {
+        self.flags().intersects(flag)
+    }
+
+    /// Whether the superblock has it: a field, or a member's string.
+    fn in_sb(&self) -> bool {
+        self.sb().is_some() || matches!(self.ty(), OptType::StrMember { .. })
+    }
+
+    /// Its superblock field, if it's the superblock's or the ext section's:
+    /// a filesystem default.
+    fn fs_field(&self) -> Option<&'static dyn SbOpt> {
+        self.sb().filter(|f| !f.member())
+    }
+
+    /// Its superblock field, if it's a member's.
+    fn member_field(&self) -> Option<&'static dyn SbOpt> {
+        self.sb().filter(|f| f.member())
+    }
+
+    /// The choices of a string or bitfield option.
+    fn choices(&self) -> &'static [&'static str] {
+        match self.ty() {
+            OptType::Str(c) | OptType::Bitfield { choices: c, .. } => c,
+            _ => &[],
+        }
+    }
+
+    /// Its value from its superblock field's: the field may hold it scaled.
+    fn from_sb_field(&self, v: u64) -> u64 {
+        let mut v = v;
+        if self.has(OptFlags::sb_field_one_bias) {
+            v = v.wrapping_sub(1);
+        }
+        if self.has(OptFlags::sb_field_ilog2) {
+            v = 1u64.checked_shl(v as u32).unwrap_or(0);
+        }
+        if self.has(OptFlags::sb_field_sectors) {
+            v <<= 9;
+        }
+        v
+    }
+
+    /// Its superblock field's value for @v: from_sb_field()'s inverse.
+    fn to_sb_field(&self, v: u64) -> u64 {
+        let mut v = v;
+        if self.has(OptFlags::sb_field_sectors) {
+            v >>= 9;
+        }
+        if self.has(OptFlags::sb_field_ilog2) {
+            v = v.checked_ilog2().unwrap_or(0).into();
+        }
+        if self.has(OptFlags::sb_field_one_bias) {
+            v = v.wrapping_add(1);
+        }
+        v
+    }
+
+    /// A StrMember option's value: member @m's name.
+    fn member_str<'a>(&self, m: &'a Member) -> &'a [u8] {
+        let OptType::StrMember { get, .. } = self.ty() else {
+            panic!("{}: not a member string option", self.name());
+        };
+        get(m).as_bytes()
+    }
 }
 
 /// An option's superblock field, as stored - before the sb_field_*
@@ -859,94 +925,16 @@ pub(crate) const FIX_ERRORS: OptFn = OptFn {
     validate: None,
 };
 
-impl OptId {
-    pub fn opt(self) -> &'static Opt {
-        &OPTS[self]
-    }
-
-    pub fn inode_opt(self) -> Option<InodeOpt> {
-        InodeOpt::from_opt_id(self)
-    }
-}
-
-impl Opt {
-    pub fn has(&self, flag: OptFlags) -> bool {
-        self.flags.intersects(flag)
-    }
-
-    /// Whether the superblock has it: a field, or a member's string.
-    pub fn in_sb(&self) -> bool {
-        self.sb.is_some() || matches!(self.ty, OptType::StrMember { .. })
-    }
-
-    /// Its superblock field, if it's the superblock's or the ext section's:
-    /// a filesystem default.
-    pub fn fs_field(&self) -> Option<&'static dyn SbOpt> {
-        self.sb.filter(|f| !f.member())
-    }
-
-    /// Its superblock field, if it's a member's.
-    pub fn member_field(&self) -> Option<&'static dyn SbOpt> {
-        self.sb.filter(|f| f.member())
-    }
-
-    /// The choices of a string or bitfield option.
-    pub fn choices(&self) -> &'static [&'static str] {
-        match self.ty {
-            OptType::Str(c) | OptType::Bitfield { choices: c, .. } => c,
-            _ => &[],
-        }
-    }
-
-    /// Its value from its superblock field's: the field may hold it scaled.
-    pub fn from_sb_field(&self, v: u64) -> u64 {
-        let mut v = v;
-        if self.has(OptFlags::sb_field_one_bias) {
-            v = v.wrapping_sub(1);
-        }
-        if self.has(OptFlags::sb_field_ilog2) {
-            v = 1u64.checked_shl(v as u32).unwrap_or(0);
-        }
-        if self.has(OptFlags::sb_field_sectors) {
-            v <<= 9;
-        }
-        v
-    }
-
-    /// Its superblock field's value for @v: from_sb_field()'s inverse.
-    pub fn to_sb_field(&self, v: u64) -> u64 {
-        let mut v = v;
-        if self.has(OptFlags::sb_field_sectors) {
-            v >>= 9;
-        }
-        if self.has(OptFlags::sb_field_ilog2) {
-            v = v.checked_ilog2().unwrap_or(0).into();
-        }
-        if self.has(OptFlags::sb_field_one_bias) {
-            v = v.wrapping_add(1);
-        }
-        v
-    }
-
-    /// A StrMember option's value: member @m's name.
-    pub fn member_str<'a>(&self, m: &'a Member) -> &'a [u8] {
-        let OptType::StrMember { get, .. } = self.ty else {
-            panic!("{}: not a member string option", self.name);
-        };
-        get(m).as_bytes()
-    }
-}
-
 // ── bch_opts ─────────────────────────────────────────────────────────────
 
 // ── Parsing ──────────────────────────────────────────────────────────────
 
-pub fn opt_lookup(name: &str) -> Option<&'static Opt> {
-    OPTS.iter().find(|o| o.name == name)
+pub fn opt_lookup(name: &str) -> Option<&'static dyn Opt> {
+    OPTS.iter().copied().find(|o| o.name() == name)
 }
 
 /// As a mount option names it: "quota" is usrquota.
-fn mount_opt_lookup(name: &str) -> Option<&'static Opt> {
+fn mount_opt_lookup(name: &str) -> Option<&'static dyn Opt> {
     opt_lookup(match name {
         "quota" => "usrquota",
         n       => n,
@@ -963,14 +951,14 @@ fn opt_val_synonym<'a>(name: &str, val: &'a [u8]) -> &'a [u8] {
 }
 
 /// @opt's name and @msg, into @err if it's given.
-fn complain(err: Option<&mut Printbuf>, opt: &Opt, msg: core::fmt::Arguments<'_>) {
+fn complain(err: Option<&mut Printbuf>, opt: &dyn Opt, msg: core::fmt::Arguments<'_>) {
     if let Some(err) = err {
-        write!(err, "{}: {msg}", opt.name);
+        write!(err, "{}: {msg}", opt.name());
     }
 }
 
 /// Whether @v is within @opt's bounds, and what its flags and type require.
-pub fn opt_validate(opt: &Opt, v: u64, mut err: Option<&mut Printbuf>) -> Result<(), BchError> {
+pub fn opt_validate(opt: &dyn Opt, v: u64, mut err: Option<&mut Printbuf>) -> Result<(), BchError> {
     macro_rules! fail {
         ($e:expr, $($msg:tt)*) => {{
             complain(err.as_deref_mut(), opt, format_args!($($msg)*));
@@ -978,11 +966,11 @@ pub fn opt_validate(opt: &Opt, v: u64, mut err: Option<&mut Printbuf>) -> Result
         }};
     }
 
-    if v < opt.min {
-        fail!(Errcode::ERANGE_option_too_small, "too small (min {})", opt.min);
+    if v < opt.min() {
+        fail!(Errcode::ERANGE_option_too_small, "too small (min {})", opt.min());
     }
-    if opt.max != 0 && v > opt.max {
-        fail!(Errcode::ERANGE_option_too_big, "too big (max {})", opt.max);
+    if opt.max() != 0 && v > opt.max() {
+        fail!(Errcode::ERANGE_option_too_big, "too big (max {})", opt.max());
     }
     if opt.has(OptFlags::sb_field_sectors) && v & 511 != 0 {
         fail!(Errcode::opt_parse_error, "not a multiple of 512");
@@ -990,7 +978,7 @@ pub fn opt_validate(opt: &Opt, v: u64, mut err: Option<&mut Printbuf>) -> Result
     if opt.has(OptFlags::must_be_pow_2) && !v.is_power_of_two() {
         fail!(Errcode::opt_parse_error, "must be a power of two");
     }
-    match opt.ty {
+    match opt.ty() {
         OptType::Fn(OptFn { validate: Some(validate), .. }) => validate(v, err),
         _ => Ok(()),
     }
@@ -1023,7 +1011,7 @@ pub fn read_flag_list<'a>(val: &'a [u8], choices: &[&str], allowed: u64) -> Resu
 }
 
 /// @val as an @opt value: @fs enables options that need one.
-pub fn opt_parse(fs: Option<&Fs>, opt: &Opt, val: Option<&[u8]>, mut err: Option<&mut Printbuf>)
+pub fn opt_parse(fs: Option<&Fs>, opt: &dyn Opt, val: Option<&[u8]>, mut err: Option<&mut Printbuf>)
     -> Result<u64, BchError>
 {
     if let Some(err) = err.as_deref_mut() {
@@ -1036,7 +1024,7 @@ pub fn opt_parse(fs: Option<&Fs>, opt: &Opt, val: Option<&[u8]>, mut err: Option
         }};
     }
 
-    let v = match opt.ty {
+    let v = match opt.ty() {
         OptType::Bool => match val.unwrap_or(b"1") {
             b"1" | b"true" | b"yes" => 1,
             b"0" | b"false" | b"no" => 0,
@@ -1124,7 +1112,7 @@ pub fn parse_one_mount_opt(fs: Option<&Fs>, opts: Option<&mut OptsGiven>,
     };
 
     // a value for the synonyms - but OPT_FN is weird
-    if val.is_none() && !matches!(opt.ty, OptType::Fn(_)) {
+    if val.is_none() && !matches!(opt.ty(), OptType::Fn(_)) {
         val = Some(b"1");
     }
     let val = val.map(|v| opt_val_synonym(name_str.unwrap_or_default(), v));
@@ -1133,7 +1121,7 @@ pub fn parse_one_mount_opt(fs: Option<&Fs>, opts: Option<&mut OptsGiven>,
         return Err(Errcode::option_name.into());
     }
 
-    if (opt.id == OptId::usrquota || opt.id == OptId::grpquota) && !cfg!(CONFIG_BCACHEFS_QUOTA) {
+    if matches!(opt.index(), opt::usrquota::INDEX | opt::grpquota::INDEX) && !cfg!(CONFIG_BCACHEFS_QUOTA) {
         return Err(Errcode::option_name.into());
     }
 
@@ -1155,12 +1143,12 @@ pub fn parse_one_mount_opt(fs: Option<&Fs>, opts: Option<&mut OptsGiven>,
 
     if opt.has(OptFlags::mount_old) {
         Log::NO_FS.err(crate::message!(
-            "option {} may no longer be specified at mount time; set via sysfs opts dir", opt.name));
+            "option {} may no longer be specified at mount time; set via sysfs opts dir", opt.name()));
         return Ok(());
     }
 
     if let Some(opts) = opts {
-        opts.set(opt.id, v)?;
+        opts.set(opt, v)?;
     }
     Ok(())
 }
@@ -1220,21 +1208,21 @@ pub fn parse_mount_opts_vec(opts: &[String], ignore_unknown: bool) -> Result<Opt
 /// Shown as @flags say. Against @fs, or without one @sb: a target's, a
 /// label's names are theirs.
 #[cold]
-pub fn opt_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>, opt: &Opt, v: u64,
+pub fn opt_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>, opt: &dyn Opt, v: u64,
                    flags: OptShowFlags) {
     if flags.contains(OptShowFlags::MOUNT_STYLE) {
-        if let OptType::Bool = opt.ty {
-            write!(out, "{}{}", if v != 0 { "" } else { "no" }, opt.name);
+        if let OptType::Bool = opt.ty() {
+            write!(out, "{}{}", if v != 0 { "" } else { "no" }, opt.name());
             return;
         }
-        write!(out, "{}=", opt.name);
+        write!(out, "{}=", opt.name());
     }
 
-    match opt.ty {
+    match opt.ty() {
         OptType::Bool | OptType::Uint if opt.has(OptFlags::human_readable) => prt!(out, "{}", HumanReadable(v)),
         OptType::Bool | OptType::Uint => write!(out, "{}", v as i64),
         OptType::Str(choices) => match choices.get(v as usize) {
-            Some(_) if v < opt.min || v > opt.max => write!(out, "(invalid option {})", v as i64),
+            Some(_) if v < opt.min() || v > opt.max() => write!(out, "(invalid option {})", v as i64),
             Some(_) if flags.contains(OptShowFlags::FULL_LIST) => {
                 for (i, c) in choices.iter().enumerate() {
                     if i as u64 == v {
@@ -1260,29 +1248,28 @@ pub fn opt_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: Option<&Sb<Unvalidat
 #[cold]
 pub fn opts_to_text(out: &mut Printbuf, opts: &Opts, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>,
                     mask: Option<&OptsMask>, show_mask: OptFlags, hide_mask: OptFlags, flags: OptShowFlags) {
-    let shown = OPTS.iter()
+    let shown = OPTS.iter().copied()
         .filter(|opt| {
-            let f = opt.flags;
-            !f.intersects(hide_mask) && f.intersects(show_mask) && mask.is_none_or(|m| m[opt.id.0 as usize])
+            let f = opt.flags();
+            !f.intersects(hide_mask) && f.intersects(show_mask) && mask.is_none_or(|m| m[opt.index()])
         })
-        .map(|opt| (opt, opts.get(opt.id)))
-        .filter(|&(opt, v)| v != DEFAULTS.get(opt.id));
+        .map(|opt| (opt, opts.get(opt)))
+        .filter(|&(opt, v)| v != DEFAULTS.get(opt));
 
     out.join(",", shown, |out, (opt, v)| opt_to_text(out, fs, sb, opt, v, flags));
 }
 
 // ── The superblock ───────────────────────────────────────────────────────
 
-fn warn_no_member(opt: &Opt, dev: u32) {
+fn warn_no_member(opt: &dyn Opt, dev: u32) {
     Log::NO_FS.warn(crate::message!(
-        "tried to set device option {} on nonexistent device {dev}", opt.name));
+        "tried to set device option {} on nonexistent device {dev}", opt.name()));
     crate::warn_on!(true);
 }
 
-/// Option @id as the superblock has it - a device option, as member @dev's:
+/// Option @opt as the superblock has it - a device option, as member @dev's:
 /// 0 if it doesn't.
-pub fn opt_from_sb(sb: &Sb<Unvalidated>, id: OptId, dev: Option<u32>) -> u64 {
-    let opt = id.opt();
+pub fn opt_from_sb(sb: &Sb<Unvalidated>, opt: &dyn Opt, dev: Option<u32>) -> u64 {
     let v = match dev {
         None => opt.fs_field().and_then(|f| f.get(sb, 0)).unwrap_or(0),
         Some(dev) => match opt.member_field().and_then(|f| f.get(sb, dev)) {
@@ -1300,8 +1287,8 @@ pub fn opt_from_sb(sb: &Sb<Unvalidated>, id: OptId, dev: Option<u32>) -> u64 {
 /// option's type can't hold.
 pub fn opts_from_sb(sb: &Sb<Unvalidated>) -> Result<OptsGiven, BchError> {
     let mut opts = OptsGiven::default();
-    for opt in OPTS.iter().filter(|o| o.fs_field().is_some()) {
-        opts.set(opt.id, opt_from_sb(sb, opt.id, None))?;
+    for opt in OPTS.iter().copied().filter(|o| o.fs_field().is_some()) {
+        opts.set(opt, opt_from_sb(sb, opt, None))?;
     }
     Ok(opts)
 }
@@ -1309,9 +1296,9 @@ pub fn opts_from_sb(sb: &Sb<Unvalidated>) -> Result<OptsGiven, BchError> {
 /// Whether the filesystem defaults @sb has are valid, as options: an
 /// invalid one said in @out.
 pub fn opts_validate_sb(sb: &Sb<Unvalidated>, out: &mut Printbuf) -> Result<(), BchError> {
-    for opt in OPTS.iter().filter(|o| o.fs_field().is_some()) {
+    for opt in OPTS.iter().copied().filter(|o| o.fs_field().is_some()) {
         let mut err = Printbuf::new();
-        if let Err(e) = opt_validate(opt, opt_from_sb(sb, opt.id, None), Some(&mut err)) {
+        if let Err(e) = opt_validate(opt, opt_from_sb(sb, opt, None), Some(&mut err)) {
             writeln!(out, "Invalid superblock option {}", err.as_str());
             return Err(e);
         }
@@ -1333,7 +1320,7 @@ pub fn fs_opts(sb: &Sb<Unvalidated>, opts: &OptsGiven, out: &mut Printbuf) -> Re
 /// string for a member string option, which is left as it is without one:
 /// whether it changed. Err if @v doesn't fit in its field: options with no
 /// max have only the field's.
-pub fn opt_set_sb(sb: &mut DiskSb, dev: Option<u32>, opt: &Opt, v: u64, val: Option<&[u8]>)
+pub fn opt_set_sb(sb: &mut DiskSb, dev: Option<u32>, opt: &dyn Opt, v: u64, val: Option<&[u8]>)
     -> Result<bool, BchError>
 {
     let v = opt.to_sb_field(v);
@@ -1350,7 +1337,7 @@ pub fn opt_set_sb(sb: &mut DiskSb, dev: Option<u32>, opt: &Opt, v: u64, val: Opt
         };
         changed = c;
 
-        if opt.id == OptId::rotational {
+        if opt.index() == opt::rotational::INDEX {
             let m = sb.member_mut(dev).expect("set above");
             changed |= !m.rotational_set();
             m.set_rotational_set(true);
@@ -1358,7 +1345,7 @@ pub fn opt_set_sb(sb: &mut DiskSb, dev: Option<u32>, opt: &Opt, v: u64, val: Opt
     }
 
     if let (OptType::StrMember { get_mut, .. }, true, Some(dev), Some(val)) =
-        (&opt.ty, opt.has(OptFlags::device), dev, val) {
+        (&opt.ty(), opt.has(OptFlags::device), dev, val) {
         let name = FailureDomain::try_from(val).map_err(|()| BchError::from(Errno::ENAMETOOLONG))?;
         let m = members::sb_member(sb.sb(), dev).filter(|m| m.alive()).and_then(|_| sb.member_mut(dev));
         let Some(m) = m else {
@@ -1376,7 +1363,7 @@ impl Fs {
     /// Set @opt in the superblock - in device @ca's member for a device
     /// option - @val its string for a member string option, and write it if
     /// that changed it: whether it did.
-    pub fn opt_set_sb(&self, ca: Option<&Dev>, opt: &Opt, v: u64, val: Option<&[u8]>) -> Result<bool, BchError> {
+    pub fn opt_set_sb(&self, ca: Option<&Dev>, opt: &dyn Opt, v: u64, val: Option<&[u8]>) -> Result<bool, BchError> {
         let mut sb = self.sb_lock();
         let changed = opt_set_sb(&mut sb, ca.map(|ca| ca.dev_idx.into()), opt, v, val)?;
         if changed {

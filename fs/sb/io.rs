@@ -894,9 +894,9 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
     prt!(out, "\nOptions:\n");
     {
         let mut out = out.indent(2);
-        for opt in OPTS.iter().filter(|o| o.fs_field().is_some()) {
-            let v = opt_from_sb(sb, opt.id, None);
-            write!(out, "{}:\t", opt.name);
+        for opt in OPTS.iter().copied().filter(|o| o.fs_field().is_some()) {
+            let v = opt_from_sb(sb, opt, None);
+            write!(out, "{}:\t", opt.name());
             opt_to_text(&mut out, None, Some(sb), opt, v,
                         OptShowFlags::FULL_LIST);
             out.newline();

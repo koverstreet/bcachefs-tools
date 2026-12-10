@@ -20,13 +20,16 @@
 //! getter, `struct::getter`, its setter set_getter, or `struct::getter /
 //! setter`; `default`; `hint`.
 //!
-//! It makes, from the fields in order - each one's id, OptId::name:
+//! It makes, from the fields in order - each one's index():
 //!
 //! ```text
-//! OptId               the ids, and NR - a #[stable_enum(open)]
-//! bch_opts::TABLE          each option's Opt (opts.rs), by id
+//! NR                       how many there are
+//! opt::name                each option, a unit type, and its impl Opt: its
+//!                          index() - INDEX, to match on
+//! bch_opts::TABLE          each option, a &dyn Opt (opts.rs), by index()
+//! bch_opts::FLAGS, C_NAMES each one's flags and name, for const tables
 //! bch_opts::DEFAULTS       each one's default
-//! get(), set()             by id
+//! get(), set()             an option's value
 //! apply()                  the options a partial set has, set
 //! name(), set_name()       each option's value, and setting it
 //! OptsGiven                a partial set - those given: the same, get() and
@@ -115,8 +118,9 @@ struct Opt<'a> {
     doc:  Vec<String>,
 }
 
-/// An option's Opt, and what its set and get are.
-fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
+/// An option's type, opt::name, and its impl Opt: the @index'th.
+fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
+    let index = Literal::usize_unsuffixed(index);
     let name = f.name;
     let a = &f.attr;
     let o = quote!(crate::opts);
@@ -160,10 +164,13 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
         None => quote!(None),
         Some(SbField::Field { host, field }) => {
             let host = head(host);
-            quote!(Some(&#o::Field::<#host> {
-                get: |t| u64::from(t.#field.get()),
-                set: |t, v| Ok(t.#field.set(v.try_into().map_err(|_| ())?)),
-            } as &dyn #o::SbOpt))
+            quote!({
+                static SB: #o::Field<#host> = #o::Field {
+                    get: |t| u64::from(t.#field.get()),
+                    set: |t, v| Ok(t.#field.set(v.try_into().map_err(|_| ())?)),
+                };
+                Some(&SB)
+            })
         }
         Some(SbField::Accessors { host, getter }) => {
             let host = head(host);
@@ -174,10 +181,13 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
                 true  => quote!(match v { 0 => false, 1 => true, _ => return Err(()) }.into()),
                 false => quote!(crate::types::IntRepr::try_from_bits(v.try_into().map_err(|_| ())?).ok_or(())?),
             };
-            quote!(Some(&#o::Field::<#host> {
-                get: |t| u64::from(crate::types::IntRepr::into_bits(t.#getter())),
-                set: |t, v| t.#setter(#v),
-            } as &dyn #o::SbOpt))
+            quote!({
+                static SB: #o::Field<#host> = #o::Field {
+                    get: |t| u64::from(crate::types::IntRepr::into_bits(t.#getter())),
+                    set: |t, v| t.#setter(#v),
+                };
+                Some(&SB)
+            })
         }
     };
     let hint = match &a.hint {
@@ -195,16 +205,24 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
 
     let label = name.to_string();
     Ok(quote! {
-        #o::Opt {
-            id:    OptId::#name,
-            name:  #label,
-            flags: #o::OptFlags::from_bits(#flags),
-            ty:    #ty,
-            min:   #min,
-            max:   #max,
-            sb:    #sb,
-            hint:  #hint,
-            help:  #help,
+        pub struct #name;
+
+        impl #name {
+            pub const INDEX: usize = #index;
+            /// For const tables: sysfs's files, which can't call flags()
+            pub const FLAGS: #o::OptFlags = #o::OptFlags::from_bits(#flags);
+        }
+
+        impl #o::Opt for #name {
+            fn index(&self) -> usize { Self::INDEX }
+            fn name(&self) -> &'static str { #label }
+            fn flags(&self) -> #o::OptFlags { Self::FLAGS }
+            fn ty(&self) -> #o::OptType { #ty }
+            fn min(&self) -> u64 { #min }
+            fn max(&self) -> u64 { #max }
+            fn sb(&self) -> Option<&'static dyn #o::SbOpt> { #sb }
+            fn hint(&self) -> Option<&'static str> { #hint }
+            fn help(&self) -> Option<&'static str> { #help }
         }
     })
 }
@@ -232,8 +250,11 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         opts.push(Opt { name: ident, ty: &f.ty, attr, doc: f.attrs.iter().filter_map(doc_of).collect() });
     }
 
-    let ids = opts.iter().map(|f| f.name);
-    let table = opts.iter().map(option).collect::<syn::Result<Vec<_>>>()?;
+    let types = opts.iter().enumerate().map(|(i, f)| option(i, f)).collect::<syn::Result<Vec<_>>>()?;
+    let c_names = opts.iter().map(|f| {
+        let name = std::ffi::CString::new(f.name.to_string()).expect("an identifier has no NUL");
+        Literal::c_string(&name)
+    });
     // DEFAULTS starts zeroed: an option without a default is 0
     let defaults = opts.iter().filter_map(|f| {
         let (n, ty, d) = (f.name, f.ty, f.attr.default.as_ref()?);
@@ -265,17 +286,17 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         let get = opts.iter().map(|f| {
             let v = as_u64(f, (p.load)(f.name));
             let n = f.name;
-            quote!(OptId::#n => #v,)
+            quote!(opt::#n::INDEX => #v,)
         });
         let accessors = opts.iter().map(|f| {
             let (n, ty, value) = (f.name, f.ty, (p.load)(f.name));
             quote!(pub fn #n(&self) -> #ty { #value })
         });
         quote! {
-            pub fn get(&self, id: OptId) -> u64 {
-                match id {
+            pub fn get(&self, option: &dyn crate::opts::Opt) -> u64 {
+                match option.index() {
                     #(#get)*
-                    _ => panic!("not an option: {}", id.0),
+                    i => panic!("not an option: {i}"),
                 }
             }
 
@@ -295,7 +316,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                 "str_member" => quote!(Err::<#ty, ()>(())),
                 _            => quote!(<#ty as crate::types::IntRepr>::Bits::try_from(v).ok().and_then(crate::types::IntRepr::try_from_bits).ok_or(())),
             };
-            quote!(OptId::#n => {
+            quote!(opt::#n::INDEX => {
                 let v = #v
                     .map_err(|_| crate::errcode::BchError::from(crate::errcode::Errcode::EINVAL_opt_value_invalid))?;
                 #s;
@@ -322,10 +343,10 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         });
         quote! {
             /// Err if @v isn't a value of its field's type.
-            pub fn set(#recv, id: OptId, v: u64) -> Result<(), crate::errcode::BchError> {
-                match id {
+            pub fn set(#recv, option: &dyn crate::opts::Opt, v: u64) -> Result<(), crate::errcode::BchError> {
+                match option.index() {
                     #(#set)*
-                    _ => panic!("not an option: {}", id.0),
+                    i => panic!("not an option: {i}"),
                 }
                 Ok(())
             }
@@ -362,7 +383,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         let get = opts.iter().map(|f| {
             let n = f.name;
             let v = as_u64(f, quote!(v));
-            quote!(OptId::#n => self.#n.map(|v| #v),)
+            quote!(opt::#n::INDEX => self.#n.map(|v| #v),)
         });
         let accessors = opts.iter().map(|f| {
             let (n, ty) = (f.name, f.ty);
@@ -373,10 +394,10 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         });
         quote! {
-            pub fn get(&self, id: OptId) -> Option<u64> {
-                match id {
+            pub fn get(&self, option: &dyn crate::opts::Opt) -> Option<u64> {
+                match option.index() {
                     #(#get)*
-                    _ => panic!("not an option: {}", id.0),
+                    i => panic!("not an option: {i}"),
                 }
             }
 
@@ -389,18 +410,24 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let nr = Literal::usize_unsuffixed(opts.len());
 
     Ok(quote! {
-        #[cstruct_macros::stable_enum(open)]
-        #[nr]
-        #[repr(u32)]
-        pub enum OptId {
-            #(#ids,)*
-        }
+        pub const NR: usize = #nr;
 
         const _: () = assert!(#nr <= OPTS_MAX as usize, "more options than OPTS_MAX");
 
+        #[allow(non_camel_case_types)]
+        pub mod opt {
+            use super::*;
+
+            #(#types)*
+        }
+
         impl #name {
-            /// Each option, by OptId.
-            pub const TABLE: [crate::opts::Opt; #nr] = [#(#table),*];
+            pub const TABLE: [&'static dyn crate::opts::Opt; #nr] = [#(&opt::#names),*];
+
+            pub const FLAGS: [crate::opts::OptFlags; #nr] = [#(opt::#names::FLAGS),*];
+
+            /// Each option's name, by index(): its sysfs file's.
+            pub const C_NAMES: [&'static ::core::ffi::CStr; #nr] = [#(#c_names),*];
 
             pub const DEFAULTS: Self = {
                 let mut opts: Self = ::pin_init::zeroed();

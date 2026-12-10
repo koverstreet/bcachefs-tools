@@ -19,7 +19,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use anyhow::{anyhow, bail, Result};
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
-use bcachefs_kernel::opts::{OptsGiven, OptFlags, OptId};
+use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
 use bcachefs_kernel::fs::Fs;
 use bitvec::slice::BitSlice;
 use std::sync::atomic::AtomicUsize;
@@ -362,7 +362,7 @@ Report bugs to <linux-bcachefs@vger.kernel.org>
 
 fn migrate_fs(
     fs_path: &str,
-    fs_opt_strs: &[(OptId, String)],
+    fs_opt_strs: &[(&'static dyn Opt, String)],
     mut fs_opts: OptsGiven,
     format_opts: FormatOpts<'_>,
     force: bool,
@@ -637,7 +637,7 @@ fn cmd_migrate(argv: Vec<String>) -> Result<()> {
     let mut force = false;
 
     let mut fs_opts: OptsGiven = Default::default();
-    let mut deferred_opts: Vec<(OptId, String)> = Vec::new();
+    let mut deferred_opts: Vec<(&'static dyn Opt, String)> = Vec::new();
 
     let mut i = 1;
     while i < argv.len() {
@@ -651,20 +651,20 @@ fn cmd_migrate(argv: Vec<String>) -> Result<()> {
             };
             let name = raw_name.replace('-', "_");
 
-            if let Some((opt_id, opt, negated)) = find_opt_negated(&name) {
-                if opt.flags.intersects(opt_flags) {
+            if let Some((opt, negated)) = find_opt_negated(&name) {
+                if opt.flags().intersects(opt_flags) {
                     let val_str = if negated {
                         "0".to_string()
                     } else if let Some(v) = inline_val {
                         v.to_string()
-                    } else if !matches!(opt.ty, bcachefs_kernel::opts::OptType::Bool) {
+                    } else if !matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
                         take_opt_value(None, &argv, &mut i, raw_name)?
                     } else {
                         "1".to_string()
                     };
 
-                    if !set_opt_val(&mut fs_opts, opt_id, opt, &val_str)? {
-                        deferred_opts.push((opt_id, val_str));
+                    if !set_opt_val(&mut fs_opts, opt, &val_str)? {
+                        deferred_opts.push((opt, val_str));
                     }
                     i += 1;
                     continue;

@@ -472,15 +472,14 @@ mod vfs {
         let inode_opts = inode_opts::inode_opts_to_opts(inode)?;
 
         let Some(opt) = name.to_str().ok().and_then(opts::opt_lookup)
-            .filter(|opt| opt.id.inode_opt().is_some()) else {
+            .filter(|&opt| InodeOpt::from_opt(opt).is_some()) else {
             return Err(fs.err(Errcode::EINVAL_xattr_get_bad_opt));
         };
-        let id = opt.id;
-        let Some(inode_opt) = id.inode_opt() else {
+        let Some(inode_opt) = InodeOpt::from_opt(opt) else {
             return Err(fs.err(Errcode::EINVAL_xattr_get_not_inode_opt));
         };
 
-        let Some(v) = inode_opts.get(id).filter(|_| all || inode_opt.is_own(inode)) else {
+        let Some(v) = inode_opts.get(opt).filter(|_| all || inode_opt.is_own(inode)) else {
             return Err(Errcode::ENODATA_xattr_bcachefs_get_undefined.into());
         };
 
@@ -538,8 +537,7 @@ mod vfs {
         let Some(opt) = name.to_str().ok().and_then(opts::opt_lookup) else {
             return Err(fs.err(Errcode::EINVAL_xattr_set_bad_opt));
         };
-        let opt_id = opt.id;
-        let Some(inode_opt) = opt_id.inode_opt() else {
+        let Some(inode_opt) = InodeOpt::from_opt(opt) else {
             return Err(fs.err(Errcode::EINVAL_xattr_set_not_inode_opt));
         };
 
@@ -555,7 +553,7 @@ mod vfs {
             let value = value.split(|&b| b == 0).next().unwrap_or_default();
 
             v_parsed = opts::opt_parse(Some(fs), opt, Some(value), None)?;
-            change.pre_set(None, v.inode().bi_inum, opt_id, v_parsed)?;
+            change.pre_set(None, v.inode().bi_inum, opt, v_parsed)?;
 
             // +1 bias for inode options:
             inode_v = v_parsed + 1;
@@ -592,7 +590,7 @@ mod vfs {
             dentry.casefold_changed();
         }
 
-        change.post_set(None, v.inode().bi_inum, opt_id, v_parsed);
+        change.post_set(None, v.inode().bi_inum, opt, v_parsed);
         Ok(())
     }
 

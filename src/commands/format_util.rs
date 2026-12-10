@@ -9,7 +9,7 @@ use std::os::unix::io::RawFd;
 use bcachefs_kernel::c;
 use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target, disk_groups_format::{DiskLabel, TargetEncoded}};
 use bcachefs_kernel::init::dev::{DiskSb, SbHandle};
-use bcachefs_kernel::opts::{OptsGiven, OptId};
+use bcachefs_kernel::opts::{opt, Opt, OptsGiven};
 use bcachefs_kernel::sb::members_format::{Member, SbFieldMembersV2};
 use bcachefs_kernel::os::blkdev;
 
@@ -45,7 +45,7 @@ pub struct DevOpts {
     pub path: CString,
     /// Deferred device options (labels): their values are resolved against
     /// the superblock being built, after it exists.
-    pub opt_strs: Vec<(OptId, CString)>,
+    pub opt_strs: Vec<(&'static dyn Opt, CString)>,
     pub sb_offset: u64,
     pub sb_end: u64,
     pub nbuckets: u64,
@@ -125,10 +125,10 @@ fn opt_set_sb_all(sb: &mut DiskSb, dev_idx: Option<u32>, given: &OptsGiven) {
 
     let mut all = opts::DEFAULTS;
     all.apply(given);
-    for opt in &opts::OPTS {
-        let v = all.get(opt.id);
+    for opt in opts::OPTS {
+        let v = all.get(opt);
         opts::opt_set_sb(sb, dev_idx, opt, v, None)
-            .unwrap_or_else(|e| die(&format!("error setting {}={v}: {e}", opt.name)));
+            .unwrap_or_else(|e| die(&format!("error setting {}={v}: {e}", opt.name())));
     }
 }
 
@@ -138,7 +138,7 @@ fn opt_set_sb_all(sb: &mut DiskSb, dev_idx: Option<u32>, given: &OptsGiven) {
 ///
 /// Exits on fatal errors (matching the C `die()` behavior).
 pub fn format(
-    fs_opt_strs: &[(OptId, String)],
+    fs_opt_strs: &[(&'static dyn Opt, String)],
     mut fs_opts: OptsGiven,
     opts: FormatOpts<'_>,
     dev_slice: &mut [DevOpts],
@@ -281,9 +281,9 @@ pub fn format(
     // Deferred device options: labels resolve to a disk path against the sb we
     // just built.
     for (idx, dev) in dev_slice.iter().enumerate() {
-        for (opt_id, val) in &dev.opt_strs {
-            match *opt_id {
-                OptId::label => {
+        for (o, val) in &dev.opt_strs {
+            match o.index() {
+                opt::label::INDEX => {
                     let path_idx = sb.disk_path_find_or_create(val.to_bytes()).unwrap_or_else(|e|
                         die(&format!("error creating disk path {}: {e}", val.to_string_lossy())));
                     // Recompute m after sb modification (may have been reallocated)
@@ -291,18 +291,19 @@ pub fn format(
                         die(&format!("{}: more disk groups than a device's label can name", val.to_string_lossy())));
                     sb.member_mut(idx as u32).unwrap().set_group(label);
                 }
-                _ => die(&format!("can't resolve option {:?} at format time", opt_id)),
+                _ => die(&format!("can't resolve option {} at format time", o.name())),
             }
         }
     }
 
     // Targets
     // the last given, as a later option overrides an earlier
-    let target_str = |id| fs_opt_strs.iter().rev().find(|(i, _)| *i == id).map(|(_, s)| s.as_str());
-    let foreground = parse_target(&sb, dev_slice, target_str(OptId::foreground_target));
-    let background = parse_target(&sb, dev_slice, target_str(OptId::background_target));
-    let promote    = parse_target(&sb, dev_slice, target_str(OptId::promote_target));
-    let metadata   = parse_target(&sb, dev_slice, target_str(OptId::metadata_target));
+    let target_str = |t: &dyn Opt| fs_opt_strs.iter().rev()
+        .find(|(o, _)| o.index() == t.index()).map(|(_, s)| s.as_str());
+    let foreground = parse_target(&sb, dev_slice, target_str(&opt::foreground_target));
+    let background = parse_target(&sb, dev_slice, target_str(&opt::background_target));
+    let promote    = parse_target(&sb, dev_slice, target_str(&opt::promote_target));
+    let metadata   = parse_target(&sb, dev_slice, target_str(&opt::metadata_target));
     sb.sb_mut().set_foreground_target(foreground);
     sb.sb_mut().set_background_target(background);
     sb.sb_mut().set_promote_target(promote);

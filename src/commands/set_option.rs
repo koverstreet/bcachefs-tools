@@ -1,11 +1,11 @@
 
 use anyhow::{bail, Result};
-use bcachefs_kernel::opts::{OptsGiven, OptFlags};
+use bcachefs_kernel::opts::{opt_lookup, OptsGiven, OptFlags};
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::util::{rcu, Printbuf};
 use clap::{Arg, ArgAction, Command};
 
-use crate::commands::opts::{find_opt, option_args, options_from_matches};
+use crate::commands::opts::{option_args, options_from_matches};
 use crate::device_scan::OpenedFs;
 use crate::wrappers::{handle::BcachefsHandle, sysfs};
 
@@ -76,12 +76,12 @@ fn set_option_online(
 
     for (name, value) in opts {
 
-        let Some((_id, opt)) = find_opt(name) else {
+        let Some(opt) = opt_lookup(name) else {
             eprintln!("Unknown option: {name}");
             failed.insert(name.as_str());
             continue;
         };
-        let flags = opt.flags;
+        let flags = opt.flags();
 
         if !flags.intersects(opt_flags()) {
             eprintln!("Can't set option {name}");
@@ -163,12 +163,12 @@ fn set_option_offline(
 
     for (name, value) in opts {
 
-        let Some((opt_id, opt)) = find_opt(name) else {
+        let Some(opt) = opt_lookup(name) else {
             eprintln!("Unknown option: {name}");
             failed.insert(name.as_str());
             continue;
         };
-        let flags = opt.flags;
+        let flags = opt.flags();
 
         if !flags.intersects(opt_flags()) {
             eprintln!("Can't set option {name}");
@@ -187,7 +187,7 @@ fn set_option_offline(
         };
 
         if flags.intersects(OptFlags::fs) {
-            if let Err(e) = fs.opt_hook_pre_set(None, opt_id, val) {
+            if let Err(e) = fs.opt_hook_pre_set(None, opt, val) {
                 eprintln!("Error setting {name}: {e}");
                 failed.insert(name.as_str());
                 continue;
@@ -232,7 +232,7 @@ fn set_option_offline(
                     continue;
                 };
 
-                if let Err(e) = fs.opt_hook_pre_set(Some(&*ca), opt_id, val) {
+                if let Err(e) = fs.opt_hook_pre_set(Some(&*ca), opt, val) {
                     eprintln!("Error setting {name}: {e}");
                     failed.insert(name.as_str());
                     continue;

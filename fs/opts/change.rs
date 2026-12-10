@@ -14,25 +14,26 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{MemberState, SbFeature, VersionUpgradeOpt};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::locking::{ExclusiveGuard, Mutex};
-use crate::opts::{opt_set_sb, opt_to_text, OPTS, Opt, OptId, OptShowFlags};
+use crate::opts::{opt, opt_set_sb, opt_to_text, OPTS, Opt, OptShowFlags};
 use crate::sb::io::SbFieldOps;
 use crate::util::vstructs::Validated;
 use crate::util::Printbuf;
 
 impl Fs {
-    /// Before setting option @id to @v, for device @ca or the filesystem,
+    /// Before setting option @opt to @v, for device @ca or the filesystem,
     /// without an OptChange - offline: as OptChange::pre_set().
-    pub fn opt_hook_pre_set(&self, ca: Option<&Dev>, id: OptId, v: u64) -> Result<(), BchError> {
-        opt_hook_pre_set(self, ca, 0, id, v, true)
+    pub fn opt_hook_pre_set(&self, ca: Option<&Dev>, opt: &dyn Opt, v: u64) -> Result<(), BchError> {
+        opt_hook_pre_set(self, ca, 0, opt, v, true)
     }
 }
 
 /// The reconcile scans an option change needs, registered before it and
 /// done after: those of what it changes the io options of.
-fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bool)
+fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64, post: bool)
     -> Result<(), BchError>
 {
     use crate::data::reconcile::work::ReconcileScan as S;
+    let id = opt.index();
 
     if !fs.flags.get(FsFlag::started) {
         return Ok(());
@@ -47,36 +48,36 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
         // metadata's, without a metadata_target (get_fs()). With a filesystem
         // wide background_target, no extent's reconcile state depends on it,
         // and a filesystem scan would walk every extent for nothing
-        OptId::foreground_target if inum == 0 && fs.opts.background_target.get() != TargetEncoded::NONE => {
+        opt::foreground_target::INDEX if inum == 0 && fs.opts.background_target.get() != TargetEncoded::NONE => {
             if fs.opts.metadata_target.get() == TargetEncoded::NONE {
                 bracket(S::Metadata)?;
             }
         }
-        OptId::foreground_target |
-        OptId::background_target |
-        OptId::promote_target |
-        OptId::compression |
-        OptId::background_compression |
-        OptId::data_checksum |
-        OptId::data_replicas |
-        OptId::erasure_code |
-        OptId::nocow => bracket(if inum == 0 {
+        opt::foreground_target::INDEX |
+        opt::background_target::INDEX |
+        opt::promote_target::INDEX |
+        opt::compression::INDEX |
+        opt::background_compression::INDEX |
+        opt::data_checksum::INDEX |
+        opt::data_replicas::INDEX |
+        opt::erasure_code::INDEX |
+        opt::nocow::INDEX => bracket(if inum == 0 {
             S::Fs
         } else {
             S::Inum(inum)
         })?,
-        OptId::metadata_target |
-        OptId::metadata_checksum |
-        OptId::metadata_replicas => bracket(S::Metadata)?,
-        OptId::durability => {
+        opt::metadata_target::INDEX |
+        opt::metadata_checksum::INDEX |
+        opt::metadata_replicas::INDEX => bracket(S::Metadata)?,
+        opt::durability::INDEX => {
             if !post && v > ca.expect("a device option").mi.get().durability.into() {
                 fs.request_scan(S::Pending, false)?;
             }
             bracket(S::Device(dev()))?;
         }
         // The cap is in stripe.can_widen: existing stripes converge to it
-        OptId::ec_max_data_blocks => bracket(S::Stripes)?,
-        OptId::label | OptId::failure_domain => {
+        opt::ec_max_data_blocks::INDEX => bracket(S::Stripes)?,
+        opt::label::INDEX | opt::failure_domain::INDEX => {
             // The in-memory label tree before the scan wakes: reconcile reads
             // the groups' devs masks. An error (ENOMEM) leaves it stale until
             // the next superblock swap
@@ -86,7 +87,7 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
 
             // Only the label is in targets: a failure domain only spreads
             // future allocations
-            if id == OptId::label {
+            if id == opt::label::INDEX {
                 bracket(S::Pending)?;
                 // Data on the device may now be outside its target
                 bracket(S::Device(dev()))?;
@@ -97,27 +98,27 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, post: bo
     Ok(())
 }
 
-/// Before setting option @id to @v - for device @ca, or inode @inum, or with
+/// Before setting option @opt to @v - for device @ca, or inode @inum, or with
 /// neither (0) the filesystem: what it needs, and whether it may be; with
 /// @change, the scans it needs registered.
-fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, change: bool)
+fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64, change: bool)
     -> Result<(), BchError>
 {
-    match id {
-        OptId::state => {
+    match opt.index() {
+        opt::state::INDEX => {
             if let Some(ca) = ca {
                 return fs.dev_set_state(ca, MemberState(v as u8), ForceIf::DEGRADED, None);
             }
         }
-        OptId::compression | OptId::background_compression => {
+        opt::compression::INDEX | opt::background_compression::INDEX => {
             compress::check_set_has_compressed_data(fs, compress::CompressionOptValue::from_bits(v as u8).type_())?;
         }
-        OptId::erasure_code => {
+        opt::erasure_code::INDEX => {
             if v != 0 {
                 fs.check_set_feature(SbFeature::ec);
             }
         }
-        OptId::rotational => {
+        opt::rotational::INDEX => {
             // Offline: there's no post hook, and nothing to race with
             if let Some(ca) = ca {
                 if change && v != u64::from(ca.mi.get().rotational) && !fs.flags.get(FsFlag::started) {
@@ -125,7 +126,7 @@ fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, cha
                 }
             }
         }
-        OptId::casefold_disabled => {
+        opt::casefold_disabled::INDEX => {
             if v != 0 && fs.feature(SbFeature::casefolding) {
                 fs.log().err(crate::message!(
                     "cannot mount with casefolding disabled: casefolding already in use"));
@@ -136,26 +137,27 @@ fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64, cha
     }
 
     if change {
-        opt_hook_io(fs, ca, inum, id, v, false)?;
+        opt_hook_io(fs, ca, inum, opt, v, false)?;
     }
     Ok(())
 }
 
 /// Each option's pre-set hook, for c->opts as they are: at mount.
 pub(crate) fn opts_hooks_pre_set(fs: &Fs) -> Result<(), BchError> {
-    for opt in &OPTS {
-        opt_hook_pre_set(fs, None, 0, opt.id, fs.opts.get(opt.id), false)?;
+    for opt in OPTS {
+        opt_hook_pre_set(fs, None, 0, opt, fs.opts.get(opt), false)?;
     }
     Ok(())
 }
 
-/// After setting option @id to @v, as opt_hook_pre_set(): logged, and what
-/// the change starts.
-fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64) {
+/// After setting @opt to @v, as opt_hook_pre_set(): logged, and what the
+/// change starts.
+fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64) {
+    let id = opt.index();
     if fs.flags.get(FsFlag::started) {
         let mut buf = Printbuf::new();
-        write!(buf, "opt change: {}=", id.opt().name);
-        opt_to_text(&mut buf, Some(fs), None, id.opt(), v, OptShowFlags::empty());
+        write!(buf, "opt change: {}=", opt.name());
+        opt_to_text(&mut buf, Some(fs), None, opt, v, OptShowFlags::empty());
         if let Some(ca) = ca {
             write!(buf, " dev {}", ca.dev_idx);
         }
@@ -167,12 +169,12 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64) {
         let _ = fs.fs_log_msg(&buf);
     }
 
-    let _ = opt_hook_io(fs, ca, inum, id, v, true);
+    let _ = opt_hook_io(fs, ca, inum, opt, v, true);
 
     match id {
-        OptId::reconcile_enabled | OptId::read_only => fs.reconcile_wakeup(),
-        OptId::copygc_enabled => fs.copygc_wakeup(),
-        OptId::discard => {
+        opt::reconcile_enabled::INDEX | opt::read_only::INDEX => fs.reconcile_wakeup(),
+        opt::copygc_enabled::INDEX => fs.copygc_wakeup(),
+        opt::discard::INDEX => {
             if ca.is_none() {
                 let mut sb = fs.sb_lock();
                 for ca in fs.members() {
@@ -181,7 +183,7 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64) {
                 fs.write_super(&mut sb);
             }
         }
-        OptId::durability => {
+        opt::durability::INDEX => {
             let state = fs.state_lock_read();
             if let Some(ca) = ca {
                 if fs.flags.get(FsFlag::rw) && ca.is_online() &&
@@ -193,20 +195,20 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64) {
         }
         // XXX: in the future we'll likely want to do compatible upgrades at
         // runtime as well, but right now there's nothing that does that
-        OptId::version_upgrade => {
+        opt::version_upgrade::INDEX => {
             if v == VersionUpgradeOpt::incompatible.0.into() {
                 fs.upgrade_incompat();
             }
         }
         // Online: the new value has to be live before the pass runs
-        OptId::rotational => {
+        opt::rotational::INDEX => {
             if let Some(ca) = ca {
                 if fs.flags.get(FsFlag::started) {
                     rotational_changed(fs, ca);
                 }
             }
         }
-        OptId::btree_cache_shrinker_seeks => {
+        opt::btree_cache_shrinker_seeks::INDEX => {
             fs.btree.cache.set_shrinker_seeks(v as _);
         }
         _ => {}
@@ -235,21 +237,21 @@ impl<'f> OptChange<'f> {
         OptChange { fs, _lock }
     }
 
-    /// Before setting option @id to @v - for device @ca, or inode @inum, or
+    /// Before setting option @opt to @v - for device @ca, or inode @inum, or
     /// with neither (0) the filesystem: records what the change needs, and
     /// fails if it may not.
-    pub fn pre_set(&mut self, ca: Option<&Dev>, inum: u64, id: OptId, v: u64) -> Result<(), BchError> {
-        opt_hook_pre_set(self.fs, ca, inum, id, v, true)
+    pub fn pre_set(&mut self, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64) -> Result<(), BchError> {
+        opt_hook_pre_set(self.fs, ca, inum, opt, v, true)
     }
 
-    pub fn post_set(&self, ca: Option<&Dev>, inum: u64, id: OptId, v: u64) {
-        opt_hook_post_set(self.fs, ca, inum, id, v)
+    pub fn post_set(&self, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64) {
+        opt_hook_post_set(self.fs, ca, inum, opt, v)
     }
 
     /// Set @opt to @v - in the superblock if it's a field of it, @ca's member
     /// for a device option - and for a filesystem option in c->opts, no longer
     /// as mount set it; both under one sb_lock. Whether it changed.
-    pub fn set(&self, ca: Option<&Dev>, opt: &Opt, v: u64, val: &[u8]) -> Result<bool, BchError> {
+    pub fn set(&self, ca: Option<&Dev>, opt: &dyn Opt, v: u64, val: &[u8]) -> Result<bool, BchError> {
         let fs = self.fs;
         let mut sb = fs.sb_lock();
 
@@ -260,13 +262,13 @@ impl<'f> OptChange<'f> {
             }
             changed
         } else {
-            assert!(ca.is_none(), "device option {} isn't a superblock option: not supported", opt.name);
-            fs.opts().get(opt.id) != v
+            assert!(ca.is_none(), "device option {} isn't a superblock option: not supported", opt.name());
+            fs.opts().get(opt) != v
         };
 
         if changed && ca.is_none() {
-            fs.opts_writer(&mut sb).set(opt.id, v)?;
-            fs.mount_opts.set_aliased(opt.id.0 as usize, false);
+            fs.opts_writer(&mut sb).set(opt, v)?;
+            fs.mount_opts.set_aliased(opt.index(), false);
         }
         Ok(changed)
     }

@@ -23,7 +23,7 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::opts::{InodeOpts, OptsGiven, OptId};
+use crate::opts::{InodeOpts, Opt, OptsGiven};
 use crate::posix::inode::InodeUnpacked;
 use crate::types::IntRepr;
 use crate::posix::inode_format::{InodeOptId, InodeOptId_arms, InodeFlags};
@@ -60,7 +60,7 @@ const NR: usize = InodeOptId::NR as usize;
 struct Desc {
     name: &'static CStr,
     /// The filesystem option it is
-    opt:  OptId,
+    opt:  &'static dyn Opt,
     get:  fn(&InodeUnpacked) -> u64,
     set:  fn(&mut InodeUnpacked, u64),
 }
@@ -68,7 +68,7 @@ struct Desc {
 macro_rules! descs {
     ($(($name:tt $(, $($rest:tt)*)?)),* $(,)?) => { crate::paste! { [$(Desc {
         name: c_str(concat!(stringify!($name), "\0")),
-        opt:  crate::opts::OptId::$name,
+        opt:  &crate::opts::opt::$name,
         get:  |inode| inode.[<bi_ $name>].into_bits().into(),
         // as stored, biased: one past the field - no value of the option's -
         // is none
@@ -93,9 +93,9 @@ impl InodeOpt {
         InodeOptId::ALL.iter().map(|&i| InodeOpt(i))
     }
 
-    /// The inode option filesystem option @id is, if it's one.
-    pub fn from_opt_id(id: OptId) -> Option<InodeOpt> {
-        Self::all().find(|opt| opt.opt_id() == id)
+    /// The inode option filesystem option @opt is, if it's one.
+    pub fn from_opt(opt: &dyn Opt) -> Option<InodeOpt> {
+        Self::all().find(|i| i.opt().index() == opt.index())
     }
 
     pub fn id(self) -> InodeOptId {
@@ -106,7 +106,7 @@ impl InodeOpt {
         &DESCS[self.0]
     }
 
-    pub fn opt_id(self) -> OptId {
+    pub fn opt(self) -> &'static dyn Opt {
         self.desc().opt
     }
 
@@ -168,7 +168,7 @@ pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> Result<OptsGiven, BchError> 
     for opt in InodeOpt::all() {
         let v = opt.get(inode);
         if v != 0 {
-            ret.set(opt.opt_id(), v - 1)?;
+            ret.set(opt.opt(), v - 1)?;
         }
     }
 
@@ -238,12 +238,12 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
 pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
     macro_rules! values {
         ($(($name:ident, $($rest:tt)*)),* $(,)?) => {
-            [$((crate::opts::OptId::$name, u64::from(opts.$name.into_bits()))),*]
+            [$((&crate::opts::opt::$name as &dyn Opt, u64::from(opts.$name.into_bits()))),*]
         };
     }
-    out.join(",", InodeOptId_arms!(values), |out, (id, v)| {
-        write!(out, "{}=", id.opt().name);
-        opts::opt_to_text(out, Some(fs), None, id.opt(), v, opts::OptShowFlags::empty());
+    out.join(",", InodeOptId_arms!(values), |out, (opt, v)| {
+        write!(out, "{}=", opt.name());
+        opts::opt_to_text(out, Some(fs), None, opt, v, opts::OptShowFlags::empty());
     });
 }
 

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
 use crate::wrappers::fs::FsExt;
-use bcachefs_kernel::opts::{OptsGiven, OptFlags, OptId};
+use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
 use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::sb::SbFieldType;
@@ -103,7 +103,7 @@ Report bugs to <linux-bcachefs@vger.kernel.org>
 struct DevConfig {
     path: String,
     /// Device options that can only be resolved once the sb exists (labels):
-    opt_strs: Vec<(OptId, String)>,
+    opt_strs: Vec<(&'static dyn Opt, String)>,
     fs_size: u64,
     opts: OptsGiven,
 }
@@ -155,7 +155,7 @@ struct FormatConfig {
     format_version:  Option<MetadataVersion>,
     superblock_size: u32,
     fs_opts:         OptsGiven,
-    deferred_opts:   Vec<(OptId, String)>,
+    deferred_opts:   Vec<(&'static dyn Opt, String)>,
 }
 
 fn requested_replicas(fs_opts: &OptsGiven) -> u8 {
@@ -226,13 +226,13 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
     let mut superblock_size: u32 = SUPERBLOCK_SIZE_DEFAULT;
 
     // Per-device accumulator
-    let mut cur_dev_opt_strs: Vec<(OptId, String)> = Vec::new();
+    let mut cur_dev_opt_strs: Vec<(&'static dyn Opt, String)> = Vec::new();
     let mut cur_fs_size: u64 = 0;
     let mut cur_dev_opts: OptsGiven = Default::default();
     let mut unconsumed_dev_option = false;
 
     let mut fs_opts: OptsGiven = Default::default();
-    let mut deferred_opts: Vec<(OptId, String)> = Vec::new();
+    let mut deferred_opts: Vec<(&'static dyn Opt, String)> = Vec::new();
 
     macro_rules! push_device {
         ($path:expr) => {{
@@ -251,9 +251,10 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
     // Sticky like cur_dev_opts: a new value for the same option replaces
     // the old one.
     macro_rules! push_dev_opt_str {
-        ($id:expr, $val:expr) => {{
-            cur_dev_opt_strs.retain(|(id, _)| *id != $id);
-            cur_dev_opt_strs.push(($id, $val));
+        ($opt:expr, $val:expr) => {{
+            let opt: &'static dyn Opt = $opt;
+            cur_dev_opt_strs.retain(|(o, _)| o.index() != opt.index());
+            cur_dev_opt_strs.push((opt, $val));
             unconsumed_dev_option = true;
         }};
     }
@@ -281,28 +282,28 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
             };
             let name = raw_name.replace('-', "_");
 
-            if let Some((opt_id, opt, negated)) = find_opt_negated(&name) {
-                if opt.flags.intersects(opt_flags) {
+            if let Some((opt, negated)) = find_opt_negated(&name) {
+                if opt.flags().intersects(opt_flags) {
                     let val_str = if negated {
                         "0".to_string()
                     } else if let Some(v) = inline_val {
                         v.to_string()
-                    } else if !matches!(opt.ty, bcachefs_kernel::opts::OptType::Bool) {
+                    } else if !matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
                         take_opt_value(None, &argv, &mut i, raw_name)?
                     } else {
                         "1".to_string()
                     };
 
-                    let device = opt.flags.intersects(OptFlags::device);
+                    let device = opt.flags().intersects(OptFlags::device);
                     let opts = if device { &mut cur_dev_opts } else { &mut fs_opts };
-                    if !set_opt_val(opts, opt_id, opt, &val_str)? {
+                    if !set_opt_val(opts, opt, &val_str)? {
                         // Value needs a superblock to resolve against
                         // (labels, targets); device option values are
                         // per device, fs option values resolve once:
                         if device {
-                            push_dev_opt_str!(opt_id, val_str);
+                            push_dev_opt_str!(opt, val_str);
                         } else {
-                            deferred_opts.push((opt_id, val_str));
+                            deferred_opts.push((opt, val_str));
                         }
                     } else if device {
                         unconsumed_dev_option = true;
@@ -378,7 +379,7 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
                 }
                 b'l' => {
                     let val = take_short_value(arg, &argv, &mut i, 'l')?;
-                    push_dev_opt_str!(OptId::label, val);
+                    push_dev_opt_str!(&bcachefs_kernel::opts::opt::label, val);
                 }
                 b'U' => {
                     let val = take_short_value(arg, &argv, &mut i, 'U')?;

@@ -22,7 +22,7 @@ use bcachefs_kernel::alloc::buckets::DevUsageFull;
 use bcachefs_kernel::alloc::write_point::WritePointSpecifier;
 use bcachefs_kernel::data::{extents_format::BtreePtrV2, write::WriteFlags, moving::{MoveStats, MovingCtxt}};
 use bcachefs_kernel::errcode::Errcode;
-use bcachefs_kernel::opts::{OptsGiven, OptFlags, OptId};
+use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
 use bcachefs_kernel::sb::members::DevReadRefKind;
 use bcachefs_kernel::sb::members_format::SbFieldMembersV2;
 use crate::copy_fs::{CopyFsState, copy_fs};
@@ -392,7 +392,7 @@ fn finish_image(fs: &Fs, keep_alloc: bool, verbosity: u32) -> Result<(), anyhow:
 
 /// Create a new filesystem image from a directory.
 fn image_create_inner(
-    fs_opt_strs: &[(OptId, String)],
+    fs_opt_strs: &[(&'static dyn Opt, String)],
     fs_opts: OptsGiven,
     mut format_opts: FormatOpts<'_>,
     dev_opts: DevOpts,
@@ -702,7 +702,7 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
     let mut dev_opts: OptsGiven = Default::default();
 
     let mut fs_opts: OptsGiven = Default::default();
-    let mut deferred_opts: Vec<(OptId, String)> = Vec::new();
+    let mut deferred_opts: Vec<(&'static dyn Opt, String)> = Vec::new();
 
     let mut image_path: Option<String> = None;
 
@@ -726,21 +726,21 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
             };
             let name = raw_name.replace('-', "_");
 
-            if let Some((opt_id, opt, negated)) = find_opt_negated(&name) {
-                if opt.flags.intersects(opt_flags) {
+            if let Some((opt, negated)) = find_opt_negated(&name) {
+                if opt.flags().intersects(opt_flags) {
                     let val_str = if negated {
                         "0".to_string()
                     } else if let Some(v) = inline_val {
                         v.to_string()
-                    } else if !matches!(opt.ty, bcachefs_kernel::opts::OptType::Bool) {
+                    } else if !matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
                         take_opt_value(None, &argv, &mut i, raw_name)?
                     } else {
                         "1".to_string()
                     };
 
-                    let opts = if opt.flags.intersects(OptFlags::device) { &mut dev_opts } else { &mut fs_opts };
-                    if !set_opt_val(opts, opt_id, opt, &val_str)? {
-                        deferred_opts.push((opt_id, val_str));
+                    let opts = if opt.flags().intersects(OptFlags::device) { &mut dev_opts } else { &mut fs_opts };
+                    if !set_opt_val(opts, opt, &val_str)? {
+                        deferred_opts.push((opt, val_str));
                     }
 
                     i += 1;
@@ -888,7 +888,7 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
     d.fs_size = dev_fs_size;
     d.opts = dev_opts;
     if let Some(l) = dev_label_cstr {
-        d.opt_strs.push((OptId::label, l));
+        d.opt_strs.push((&bcachefs_kernel::opts::opt::label, l));
     }
 
     image_create_inner(

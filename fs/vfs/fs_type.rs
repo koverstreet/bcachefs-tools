@@ -37,7 +37,6 @@ use crate::errcode::{Errcode, BchError};
 use crate::fs::{Fs, Claimed, OpenFs, FsFlag};
 use crate::util::{alloc::Vec, refcount::RefGuard, vstructs::plain_bytes_mut, Printbuf};
 use crate::init::registry::{self, Claim, FsHandle, FsKey, Opener, Opening};
-use crate::OptId;
 use crate::os::fs_context::{FsContext, FsParam, ParamValue};
 use crate::os::fs_type::{FsType, FsTypeTable, SuperData};
 use crate::os::super_block::{MountedOn, ReconfSuper, Root};
@@ -100,8 +99,8 @@ impl DevPath {
 
 /// The options @opts has, as the mount's.
 fn set_mount_opts(fs: &Fs, opts: &OptsGiven) {
-    for id in (0..crate::opts::NR).filter(|&id| opts.get(OptId(id as u32)).is_some()) {
-        fs.mount_opts.set_aliased(id, true);
+    for opt in crate::opts::OPTS.iter().filter(|&&opt| opts.get(opt).is_some()) {
+        fs.mount_opts.set_aliased(opt.index(), true);
     }
 }
 

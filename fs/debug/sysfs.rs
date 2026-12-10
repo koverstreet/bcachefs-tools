@@ -32,7 +32,7 @@ use crate::format::{CompressionType, DataType};
 use crate::fs::{Dev, Fs, FsFlag, WriteRef};
 use crate::init::passes;
 use crate::locking::MemallocFlags;
-use crate::opts::{self, OptChange, OptFlag, OptFlags, OptId, OptShowFlags, OptType, Opts};
+use crate::opts::{self, Opt, OptChange, OptFlag, OptFlags, OptShowFlags, OptType, Opts};
 use crate::os::kernel::{READ, WRITE};
 use crate::os::kobject::{BinFile, BinFiles, Group, Groups, Kobject};
 use crate::os::sysfs::{self, gated, parse_int, Attr, Dir, Files};
@@ -298,7 +298,7 @@ const OPT_MODES: [u16; opts::NR] = {
     let mut modes = [0o444; opts::NR];
     let mut i = 0;
     while i < opts::NR {
-        if Opts::TABLE[i].flags.has(OptFlag::runtime) {
+        if Opts::FLAGS[i].has(OptFlag::runtime) {
             modes[i] = 0o644;
         }
         i += 1;
@@ -306,22 +306,20 @@ const OPT_MODES: [u16; opts::NR] = {
     modes
 };
 
-const FS_OPT_FILES: [Attr<Fs, BchError>; opts::NR] = Attr::list(&crate::cstr_names!(OptId), &OPT_MODES,
-    |c, i, out| opt_show(c, None, OptId(i as u32), out),
-    |c, i, s| opt_store(c, None, OptId(i as u32), s));
-const DEV_OPT_FILES: [Attr<Dev, BchError>; opts::NR] = Attr::list(&crate::cstr_names!(OptId), &OPT_MODES,
-    |ca, i, out| opt_show(ca.fs(), Some(ca), OptId(i as u32), out),
-    |ca, i, s| opt_store(ca.fs(), Some(ca), OptId(i as u32), s));
+const FS_OPT_FILES: [Attr<Fs, BchError>; opts::NR] = Attr::list(&Opts::C_NAMES, &OPT_MODES,
+    |c, i, out| opt_show(c, None, opts::OPTS[i], out),
+    |c, i, s| opt_store(c, None, opts::OPTS[i], s));
+const DEV_OPT_FILES: [Attr<Dev, BchError>; opts::NR] = Attr::list(&Opts::C_NAMES, &OPT_MODES,
+    |ca, i, out| opt_show(ca.fs(), Some(ca), opts::OPTS[i], out),
+    |ca, i, s| opt_store(ca.fs(), Some(ca), opts::OPTS[i], s));
 
-fn opt_show(c: &Fs, ca: Option<&Dev>, id: OptId, out: &mut Printbuf)
+fn opt_show(c: &Fs, ca: Option<&Dev>, opt: &dyn Opt, out: &mut Printbuf)
     -> Result<(), BchError>
 {
-    let opt = id.opt();
-
     let sb = c.sb_lock();
 
     let v = match ca {
-        Some(ca) if matches!(opt.ty, OptType::StrMember { .. }) => {
+        Some(ca) if matches!(opt.ty(), OptType::StrMember { .. }) => {
             // The value lives in the member, not a u64 - render it here:
             let Some(m) = members::sb_member(sb.sb(), ca.dev_idx as u32) else {
                 return c.throw(Errcode::ENOENT_dev_idx_not_found);
@@ -334,13 +332,13 @@ fn opt_show(c: &Fs, ca: Option<&Dev>, id: OptId, out: &mut Printbuf)
             if !(opt.has(OptFlags::device) && opt.member_field().is_some()) {
                 return c.throw(Errcode::EINVAL_sysfs_opt_not_found);
             }
-            opts::opt_from_sb(sb.sb().as_unvalidated(), id, Some(ca.dev_idx.into()))
+            opts::opt_from_sb(sb.sb().as_unvalidated(), opt, Some(ca.dev_idx.into()))
         }
         None => {
             if !opt.has(OptFlags::fs) {
                 return c.throw(Errcode::EINVAL_sysfs_opt_not_found);
             }
-            c.opts.get(id)
+            c.opts.get(opt)
         }
     };
 
@@ -349,8 +347,7 @@ fn opt_show(c: &Fs, ca: Option<&Dev>, id: OptId, out: &mut Printbuf)
     Ok(())
 }
 
-fn opt_store(c: &Fs, ca: Option<&Dev>, id: OptId, s: &str) -> Result<(), BchError> {
-    let opt = id.opt();
+fn opt_store(c: &Fs, ca: Option<&Dev>, opt: &dyn Opt, s: &str) -> Result<(), BchError> {
     // strim()
     let val = s.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')).as_bytes();
 
@@ -361,10 +358,10 @@ fn opt_store(c: &Fs, ca: Option<&Dev>, id: OptId, s: &str) -> Result<(), BchErro
     let mut change = OptChange::new(c);
 
     let v = opts::opt_parse(Some(c), opt, Some(val), None)?;
-    change.pre_set(ca, 0, id, v)?;
+    change.pre_set(ca, 0, opt, v)?;
 
     if change.set(ca, opt, v, val)? {
-        change.post_set(ca, 0, id, v);
+        change.post_set(ca, 0, opt, v);
     }
     Ok(())
 }
@@ -375,7 +372,7 @@ const fn opts_with_files(fs: bool) -> [bool; opts::NR] {
     let mut which = [false; opts::NR];
     let mut i = 0;
     while i < opts::NR {
-        let flags = Opts::TABLE[i].flags;
+        let flags = Opts::FLAGS[i];
         /*
          * For options that are both fs and device (currently only
          * @discard), expose only the per-device sysfs entry: the FS-level

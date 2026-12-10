@@ -351,8 +351,6 @@ pub mod c {
     pub use self::{system_unbound_wq as system_dfl_wq, system_wq as system_percpu_wq};
 }
 
-pub use crate::opts::OptId;
-
 macro_rules! btree_ids_known {
     ($(($name:ident, $nr:literal, $($rest:tt)*)),* $(,)?) => {
         pub const BTREE_IDS_KNOWN: &[Btree] = &[$(Btree::$name,)*];
@@ -473,12 +471,6 @@ impl From<CompressionType> for u32 {
 impl From<MetadataVersion> for u32 {
     fn from(v: MetadataVersion) -> u32 {
         v.0
-    }
-}
-
-impl From<OptId> for u32 {
-    fn from(id: OptId) -> u32 {
-        id.0
     }
 }
 
