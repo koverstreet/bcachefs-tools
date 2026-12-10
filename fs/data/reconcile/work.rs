@@ -551,7 +551,10 @@ impl<'a, 'f> Walker<'a, 'f> {
                     let why = ParkReason::MoveFailed { err: e, opts: &opts, data_opts: &d };
                     return park(t, iter, level, k, why).map(|()| None);
                 }
-                Err(e) => return Err(e),
+                Err(e) if e.is_restart() || e.matches(err::data_update_fail_space_coming) => return Err(e),
+                // not now, but not the configuration: nothing else walks the
+                // pending list, so the normal phases retry it
+                Err(_) => return pending_mod(t, iter, level, k, false).map(|()| None),
             }
 
             // The pending list is in logical inode:offset order, but data on
@@ -582,7 +585,10 @@ impl<'a, 'f> Walker<'a, 'f> {
                              e.matches(err::freelist_empty) ||
                              e.matches(err::open_buckets_empty)),
                            fs, "unhandled error from move_extent: {e}");
-                // skip it, and go on
+                // skip it, and go on - off the pending list, as above
+                if work.btree == Btree::reconcile_pending && !e.matches(Errno::EROFS) {
+                    pending_mod(t, iter, level, k, false)?;
+                }
             }
         }
         Ok(Some((opts, d)))

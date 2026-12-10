@@ -109,6 +109,10 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     let ret = match ret {
         Err(e) if e.matches(Errcode::ec_alloc_failed) && !e.matches(Errcode::ec_alloc_failed_transient) =>
             Err(crate::data::update_index::ec_alloc_failed(&u, e)),
+        Err(e) if !unreadable => {
+            crate::data::update_index::update_failed_unpark(&u);
+            Err(e)
+        }
         ret => ret,
     };
     // done once exit() has its nocow locks gone, as what waits for those waits

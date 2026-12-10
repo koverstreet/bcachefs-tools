@@ -40,9 +40,10 @@ use crate::opts::InodeOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, BkeyVDurability};
 use crate::data::{extents::Extents, extents_format::Extent};
-use crate::data::update::{ptr_bits_to_text, DataUpdate, DataUpdateIndex};
+use crate::data::update::{ptr_bits_to_text, DataUpdate, DataUpdateIndex, DataUpdateType};
 use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BkeyVPtrsEdit, Branded, PtrBits, PtrMask, Ptrs, PtrsMut};
-use crate::data::reconcile::plan::{offline_devs, park, ParkReason};
+use crate::data::reconcile::plan::{offline_devs, park, pending_mod, ParkReason};
+use crate::data::reconcile::trigger::BkeyVReconcile;
 use crate::fs::{Fs, WriteRef};
 use crate::init::error::{count_fsck_err, id};
 use crate::posix::inode_opts::get_io_opts;
@@ -486,25 +487,32 @@ pub(crate) fn index_update_nowrite(trans: &TransGuard<'_>, u: &DataUpdate) -> Re
     })
 }
 
-/// @u's extent parked for @why, so reconcile retries it from the pending list
-/// instead of the main scan: whether it was - not if it was rewritten or
-/// deleted while the update was in flight.
-fn park_update(u: &DataUpdate, why: ParkReason<'_>) -> Result<bool, BchError> {
+/// @f on @u's extent, if it's still the one the update read - not if it was
+/// rewritten or deleted while the update was in flight: whether it was.
+fn update_extent_do<F>(u: &DataUpdate, mut f: F) -> Result<bool, BchError>
+where
+    F: for<'a, 'k, 't> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'t>, BkeySC<'k>) -> Result<(), BchError>,
+{
     let fs = u.fs();
     let trans = crate::btree_trans!(fs);
     let old = BkeySC::from(u.index.k.as_ref());
-    let mut parked = false;
+    let mut found = false;
 
     fs.log().err_fn(for_each_old_slot(&trans, &u.index, None, |t, iter, k| {
         if !extents_match(fs, k, old) {
             return Ok(());
         }
-
-        park(t, iter, 0, k, why)?;
-        parked = true;
+        f(t, iter, k)?;
+        found = true;
         Ok(())
     }))?;
-    Ok(parked)
+    Ok(found)
+}
+
+/// @u's extent parked for @why, so reconcile retries it from the pending list
+/// instead of the main scan: whether it was.
+fn park_update(u: &DataUpdate, why: ParkReason<'_>) -> Result<bool, BchError> {
+    update_extent_do(u, |t, iter, k| park(t, iter, 0, k, why))
 }
 
 /// EC allocation failed, @err - the write never happened, but the extent still
@@ -524,6 +532,17 @@ pub(crate) fn ec_alloc_failed(u: &DataUpdate, err: BchError) -> BchError {
         return fs.err(Errcode::ec_alloc_failed_pending_race);
     }
     err
+}
+
+/// Reconcile's update of a parked extent failed, and not for the
+/// configuration: the extent comes off the pending list, which is walked only
+/// when the configuration changes, for the normal phases to retry.
+pub(crate) fn update_failed_unpark(u: &DataUpdate) {
+    let old = BkeySC::from(u.index.k.as_ref());
+    if u.index.opts.type_ == DataUpdateType::reconcile &&
+        old.arm::<Ptrs>().and_then(|kp| kp.reconcile_opts(u.fs()).copied()).is_some_and(|r| r.pending() != 0) {
+        let _ = update_extent_do(u, |t, iter, k| pending_mod(t, iter, 0, k, false));
+    }
 }
 
 /// The read had no device to read from: one the extent's on is offline, and
