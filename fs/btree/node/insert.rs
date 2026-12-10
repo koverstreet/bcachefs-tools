@@ -7,9 +7,9 @@ use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP};
 use crate::btree::interior::check_topology_msg;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::{key_at, Keys};
+use crate::btree::node::keys::key_at;
 use crate::btree::node::sort::maybe_compact_whiteouts;
-use crate::btree::node::{BtreeNode, BtreeWriteType, NodeContents};
+use crate::btree::node::{BtreeNode, BtreeWriteType, NodeContents, NodeContentsView};
 use crate::btree::path::{LockedNode, PathIdx, PathsUpdates, Write};
 use crate::btree::write::{init_next, node_write, post_write_cleanup, BtreeWriteFlags};
 use crate::errcode::{BchError, Errcode};
@@ -73,7 +73,7 @@ impl KeyInsert {
     }
 
     /// @iter, a path's at @keys' node, which is at @pos, fixed for the insert.
-    pub(crate) fn fix(&self, iter: &mut KeyIter, keys: &Keys<'_>, pos: &Bpos) {
+    pub(crate) fn fix(&self, iter: &mut KeyIter, keys: &NodeContentsView<'_>, pos: &Bpos) {
         if self.moved() {
             iter.fix(keys, keys.node().c.level.get(), keys.bkey_to_bset(self.where_), self.where_,
                      self.clobber_u64s, self.new_u64s, self.modified, pos);

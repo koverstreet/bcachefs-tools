@@ -1,55 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A node's keys, its buffers as slices: the node holds thin pointers, and
-//! a view is made of them once per operation, not per access. Keys and bsets
-//! are referred to, as in C, by their offsets in u64s from the node's start.
-
 use crate::btree::bkey::{BkeyP, BkeySC};
 use crate::btree::node::aux_tree::{aux_slice, AuxTree};
 use crate::btree::node::bset::{AuxTreeType, BsetTreeEntry};
-use crate::btree::node::{BtreeNode, NodeContents, NodeMeta};
+use crate::btree::node::{BsetTree, BsetTreeMut, BtreeNode, LastBsetMut, NodeContents, NodeContentsView, NodeMeta};
 use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
 use crate::util::vstructs::{dst_room::DstRoomIn, plain_bytes, EntryWalk, SelfSized, Unsized};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
-
-#[derive(Clone, Copy)]
-pub struct Keys<'a> {
-    node:     &'a BtreeNode,
-    contents: &'a NodeMeta,
-    /// The node's buffer up to its unwritten whiteouts: its header and bsets.
-    /// The whiteouts are the write lock's, or a write's - WriteClaim::keys().
-    pub buf:  &'a [u64],
-    /// The bsets' lookup tables, each at its set's aux_data_offset.
-    pub aux:  &'a [u64],
-}
-
-/// One of a node's sets, as C's bset_tree pointer is: its bset, its lookup
-/// table as its entry in the set table says it is, and the node's format to
-/// read its keys by. Keys are by their offsets in the node, as in C.
-#[derive(Clone, Copy)]
-pub struct BsetTree<'a> {
-    pub(super) meta: &'a NodeMeta,
-    pub(super) set:  usize,
-    bset:            &'a Bset,
-    pub(super) aux:  AuxTree<'a>,
-}
-
-/// One of a node's sets, to change: the node's contents and buffers, had
-/// mutably - one set's view of them at a time.
-pub struct BsetTreeMut<'a> {
-    node:                &'a BtreeNode,
-    pub(super) contents: &'a mut NodeMeta,
-    pub(super) buf:      &'a mut [u64],
-    pub(super) aux:      &'a mut [u64],
-    pub(super) set:      usize,
-}
-
-/// The node's last set, unwritten: what's inserted into the node goes in it,
-/// and only it has a rw aux tree.
-pub struct LastBsetMut<'a>(BsetTreeMut<'a>);
 
 impl BtreeNode {
     /// The aux trees' cachelines are the buffer's, by offset: rounding an
@@ -60,15 +20,15 @@ impl BtreeNode {
     }
 
     #[inline]
-    pub fn keys<'a>(&'a self, contents: &'a NodeContents) -> Keys<'a> {
+    pub fn keys<'a>(&'a self, contents: &'a NodeContents) -> NodeContentsView<'a> {
         self.keys_to(contents, self.unwritten_whiteouts().start)
     }
 
     #[inline]
-    pub(crate) fn keys_to<'a>(&'a self, contents: &'a NodeContents, end: usize) -> Keys<'a> {
+    pub(crate) fn keys_to<'a>(&'a self, contents: &'a NodeContents, end: usize) -> NodeContentsView<'a> {
         let buf = contents.bufs.data_to(end);
         Self::buf_aligned(buf);
-        Keys { node: self, contents, buf, aux: contents.bufs.aux() }
+        NodeContentsView { node: self, contents, buf, aux: contents.bufs.aux() }
     }
 
     /// Set @set, to change: the buffer and the aux trees are the contents',
@@ -210,7 +170,7 @@ pub(super) fn set_keys<'a>(buf: &'a [u64], t: &BsetTreeEntry) -> impl Iterator<I
     keys_between(buf, t.first_offset(), t.end_offset)
 }
 
-impl<'a> Keys<'a> {
+impl<'a> NodeContentsView<'a> {
     pub fn node(&self) -> &'a BtreeNode {
         self.node
     }
@@ -378,7 +338,7 @@ impl BsetTreeMut<'_> {
     }
 
     pub fn as_ref(&self) -> BsetTree<'_> {
-        Keys { node: self.node, contents: self.contents, buf: self.buf, aux: self.aux }.set(self.set)
+        NodeContentsView { node: self.node, contents: self.contents, buf: self.buf, aux: self.aux }.set(self.set)
     }
 
     /// Its bset, validated, where the node's set table says - in its room, its

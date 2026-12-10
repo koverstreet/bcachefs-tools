@@ -1,5 +1,45 @@
 // SPDX-License-Identifier: GPL-2.0
 
+//! A btree node in memory.
+//!
+//! BtreeNode is the node: what's read without its lock - its flags, its
+//! writes' journal pins and what blocks them, its place in the cache - and its
+//! contents, under its six lock, c.lock.
+//!
+//! NodeContents is everything that lock covers. It's one type because
+//! LockedBy wraps one: NodeMeta - the format and its unpack constants, the set
+//! table, the key counts - and NodeBufs, the data and aux buffers. The node's
+//! key is the lock's published half: stored under the write lock, peeked
+//! unlocked.
+//!
+//! The contents are read and changed through views, made from them once per
+//! operation; their methods are in keys.rs:
+//! - NodeContentsView: the whole node, read - keys by offset in the node,
+//!   across sets, as the node iterator reads them; the header; the unwritten
+//!   whiteouts.
+//! - BsetTree: one set, read - its bset and lookup table.
+//! - BsetTreeMut: one set, changed. LastBsetMut is the last set: the one
+//!   inserted into, and the only one with a rw lookup table.
+//!
+//! NodeMeta and NodeBufs are types of their own so a view can hold the meta
+//! and slices of the buffers as separate borrows.
+//!
+//! The data buffer holds the node's first entry, the header and first bset,
+//! then its other bsets, each at an offset in u64s from the buffer's start
+//! that the set table records; the unwritten whiteouts are at the buffer's
+//! end. Each set's lookup table is in the aux buffer.
+//!
+//! An interior update - a split, a merge - updates the parent in memory
+//! right away, but the parent's write must wait for the new children to be
+//! written: write_blocked has what blocks each write. A node that isn't
+//! reachable yet starts no further write - that write wouldn't be reachable
+//! either, and marking it complete before it is would be wrong:
+//! will_make_reachable.
+//!
+//! bset.rs has the set table and the bsets, aux_tree.rs the lookup tables,
+//! iter.rs the node iterator, insert.rs inserting into a leaf, and sort.rs
+//! the sorts that compact a node and that read and write it.
+
 pub mod aux_tree;
 pub mod bset;
 pub mod insert;
@@ -15,12 +55,12 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, POS_MIN,
     SPOS_MAX};
 use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCacheLockAt,
-    BtreeNodeCacheState, NodeBufs};
+    BtreeNodeCacheState};
 use crate::btree::interior::{UpdatesLockAt, WillMakeReachable, WriteBlocked};
 use crate::btree::locking::BtreeBkeyCachedCommon;
+use crate::btree::node::aux_tree::AuxTree;
 use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::Keys;
 use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
 use crate::btree::write::BsetWrite;
@@ -36,6 +76,135 @@ use crate::util::thin::{ThinMut, ThinRef};
 use crate::util::vstructs::{Head, State, Unsized};
 use cstruct_macros::{stable_enum, bitfield, Init, MaybeZeroable};
 use pin_init::pin_data;
+
+#[pin_data]
+#[repr(C)]
+#[derive(Init)]
+#[init_args(fs: &Fs, slot: Slot<'_, BtreeNode>, lock_flags: SixLockInitFlags, gfp: Flags)]
+pub struct BtreeNode {
+    #[pin]
+    #[init(BtreeBkeyCachedCommon::init(false, lock_flags, gfp))]
+    pub c: BtreeBkeyCachedCommon,
+
+    pub hash_val: Volatile<u64>,
+
+    pub flags: AtomicBtreeNodeFlags,
+    /*
+     * XXX: the node writer's - whoever cleared dirty, maybe holding only a
+     * read lock: they want a Volatile whose writer comes from clearing dirty.
+     */
+    pub written: Volatile<u16>,
+    pub whiteout_u64s: Volatile<u16>,
+
+    #[init(fs.opts.btree_node_size.get().ilog2() as u8)]
+    pub byte_order: u8,
+
+    #[init(LockedBy::new(NodeContents::new(), empty_key()))]
+    pub contents: LockedBy<NodeContents, NodeKey, NodeLock<BtreeNode>>,
+
+    /* the journal pins of its writes, back from write_idx: accumulating, pending, in flight */
+    pub writes: [Pin; 3],
+
+    /*
+     * XXX: a delete seq: a relock failing on a changed lock seq could still
+     * take the node, if it's still the one wanted
+     */
+
+    /* the interior updates blocking each write, by its slot of writes[] */
+    pub(crate) write_blocked: LockedBy<[WriteBlocked; NR_WRITES as usize], (), UpdatesLockAt>,
+
+    /* the pending write, built when it was made */
+    #[init(LockedBy::new(None, ()))]
+    pub(crate) pending_write: LockedBy<Option<BsetWrite>, (), UpdatesLockAt>,
+
+    #[init(WillMakeReachable::default())]
+    pub will_make_reachable: WillMakeReachable,
+
+    /* lru list */
+    pub list: ListLinks,
+
+    pub cache_state: LockedBy<BtreeNodeCacheState, (), BtreeCacheLockAt>,
+
+    /* its place in bc->nodes, from before it's made */
+    #[pin]
+    #[init(unsafe { Listed::reserved(slot) })]
+    pub listed: Placed<Listed<BtreeNode>, crate::at!(BtreeNode.listed)>,
+
+    // never moved, nor freed while the fs runs: what linking it promises -
+    // in a PhantomData, as a bare PhantomPinned isn't FFI-safe
+    _pin: PhantomData<PhantomPinned>,
+}
+
+#[derive(MaybeZeroable)]
+pub struct NodeContents {
+    pub meta: NodeMeta,
+    /* data swapped for a sort's bounce buffer, with the node held for write */
+    pub bufs: NodeBufs,
+}
+
+#[derive(MaybeZeroable)]
+pub struct NodeMeta {
+    pub nsets: u8,
+    pub nr_key_bits: u8,
+
+    pub format: BkeyFormat,
+
+    /* @format's unpack constants, from compute_unpack_consts() */
+    pub byte_aligned_fields: bool,
+    pub unpack: [BkeyUnpackField; BkeyField::BKEY_NR_FIELDS as usize],
+
+    /* Sets of sorted keys - the real btree node: each set's bset and lookup table, by offset */
+    pub set: [BsetTreeEntry; MAX_BSETS as usize],
+
+    pub nr: BtreeNrKeys,
+    /*
+     * Hints, written holding the node only intent locked - by merge - and read
+     * with it locked any way.
+     */
+    pub sib_u64s: [Volatile<u16>; 2],
+    pub unpack_fn_len: u8,
+}
+
+/// A node's buffers, allocated before the node they're for: its data and
+/// aux_data, for a node of 1 << byte_order bytes - none, a FREED node's.
+/// The cache allocates and frees them: cache/bufs.rs.
+#[derive(MaybeZeroable)]
+pub struct NodeBufs {
+    pub(in crate::btree) data:       *mut u64,
+    pub(in crate::btree) aux_data:   *mut u64,
+    pub(in crate::btree) byte_order: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct NodeContentsView<'a> {
+    node:     &'a BtreeNode,
+    contents: &'a NodeMeta,
+    /// The node's buffer up to its unwritten whiteouts: its header and bsets.
+    /// The whiteouts are the write lock's, or a write's - WriteClaim::keys().
+    pub buf:  &'a [u64],
+    /// The bsets' lookup tables, each at its set's aux_data_offset.
+    pub aux:  &'a [u64],
+}
+
+#[derive(Clone, Copy)]
+pub struct BsetTree<'a> {
+    meta: &'a NodeMeta,
+    set:  usize,
+    bset: &'a Bset,
+    aux:  AuxTree<'a>,
+}
+
+/// One of a node's sets, to change: the node's contents and buffers, had
+/// mutably - one set's view of them at a time.
+pub struct BsetTreeMut<'a> {
+    node:     &'a BtreeNode,
+    contents: &'a mut NodeMeta,
+    buf:      &'a mut [u64],
+    aux:      &'a mut [u64],
+    set:      usize,
+}
+
+pub struct LastBsetMut<'a>(BsetTreeMut<'a>);
 
 /// The checks behind debug_check_bset_lookups, in debug builds.
 fn check_lookups() -> bool {
@@ -91,8 +260,6 @@ pub struct BtreeNodeFlags {
 const _: () = assert!(BtreeNodeFlags::WRITE_TYPE_OFFSET == 0 &&
                       BtreeNodeFlags::WRITE_TYPE_BITS == BTREE_WRITE_TYPE_BITS as usize);
 
-/* Btree nodes: */
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, MaybeZeroable)]
 pub struct BtreeNrKeys {
     /*
@@ -140,9 +307,15 @@ impl BtreeNrKeys {
     }
 }
 
+/// A field of a packed key: an 8 byte load at @byte_offset from the key,
+/// shifted right by @shift_right - NodeMeta::compute_unpack_consts().
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct BkeyUnpackField {
+    /*
+     * Signed: for a field near the key's start, the load starts before the
+     * key - in its bset's header, or the key before it in the same bset.
+     */
     pub byte_offset: i8,
     pub shift_right: u8, /* 64 - bits, or 64 if field has no bits in packed */
 }
@@ -150,144 +323,6 @@ pub struct BkeyUnpackField {
 /// A node's writes[]: one in flight, and up to two not yet written - one
 /// pending, and the one accumulating - each with its journal pin.
 pub const NR_WRITES: u8 = 3;
-
-#[pin_data]
-#[repr(C)]
-#[derive(Init)]
-#[init_args(fs: &Fs, slot: Slot<'_, BtreeNode>, lock_flags: SixLockInitFlags, gfp: Flags)]
-pub struct BtreeNode {
-    #[pin]
-    #[init(BtreeBkeyCachedCommon::init(false, lock_flags, gfp))]
-    pub c: BtreeBkeyCachedCommon,
-
-    pub hash_val: Volatile<u64>,
-
-    pub flags: AtomicBtreeNodeFlags,
-    /*
-     * XXX: written and whiteout_u64s are the node writer's: the thread that
-     * cleared BTREE_NODE_dirty, which may hold only a read lock. They want a
-     * Volatile variant whose Writer has a private constructor - clearing the
-     * dirty bit - and borrows the guard on c.lock. With btree/write.c's
-     * conversion.
-     */
-    pub written: Volatile<u16>,
-    pub whiteout_u64s: Volatile<u16>,
-
-    #[init(fs.opts.btree_node_size.get().ilog2() as u8)]
-    pub byte_order: u8,
-
-    /* Key/pointer for this btree node: its published half */
-    #[init(LockedBy::new(NodeContents::new(), empty_key()))]
-    pub contents: LockedBy<NodeContents, NodeKey, NodeLock<BtreeNode>>,
-
-    /* the journal pins of its writes, back from write_idx: accumulating, pending, in flight */
-    pub writes: [Pin; 3],
-
-    /*
-     * XXX: add a delete sequence number, so when bch2_btree_node_relock()
-     * fails because the lock sequence number has changed - i.e. the
-     * contents were modified - we can still relock the node if it's still
-     * the one we want, without redoing the traversal
-     */
-
-    /*
-     * For asynchronous splits/interior node updates:
-     * When we do a split, we allocate new child nodes and update the parent
-     * node to point to them: we update the parent in memory immediately,
-     * but then we must wait until the children have been written out before
-     * the update to the parent can be written - this is a list of the
-     * btree_updates that are blocking this node from being
-     * written - each write's, by its slot of writes[]:
-     */
-    pub(crate) write_blocked: LockedBy<[WriteBlocked; NR_WRITES as usize], (), UpdatesLockAt>,
-
-    /* the pending write, built when it was made */
-    #[init(LockedBy::new(None, ()))]
-    pub(crate) pending_write: LockedBy<Option<BsetWrite>, (), UpdatesLockAt>,
-
-    /*
-     * Also for asynchronous splits/interior node updates:
-     * If a btree node isn't reachable yet, we don't want to kick off
-     * another write - because that write also won't yet be reachable and
-     * marking it as completed before it's reachable would be incorrect:
-     */
-    #[init(WillMakeReachable::default())]
-    pub will_make_reachable: WillMakeReachable,
-
-    /* lru list */
-    pub list: ListLinks,
-
-    pub cache_state: LockedBy<BtreeNodeCacheState, (), BtreeCacheLockAt>,
-
-    /* its place in bc->nodes, from before it's made */
-    #[pin]
-    #[init(unsafe { Listed::reserved(slot) })]
-    pub listed: Placed<Listed<BtreeNode>, crate::at!(BtreeNode.listed)>,
-
-    // never moved, nor freed while the fs runs: what linking it promises -
-    // in a PhantomData, as a bare PhantomPinned isn't FFI-safe
-    _pin: PhantomData<PhantomPinned>,
-}
-
-/// A node's keys, their buffer and their format: the node lock's -
-/// written with it held for write, read with it held any way.
-#[derive(MaybeZeroable)]
-pub struct NodeContents {
-    pub meta: NodeMeta,
-    /* data swapped for a sort's bounce buffer, with the node held for write */
-    pub bufs: NodeBufs,
-}
-
-/// A node's contents but its buffer.
-#[derive(MaybeZeroable)]
-pub struct NodeMeta {
-    pub nsets: u8,
-    pub nr_key_bits: u8,
-
-    pub format: BkeyFormat,
-
-    /*
-     * Per-field unpack constants, derived from @format at node init.
-     * Extract each field with:
-     *
-     *   field = (load_8_unaligned(bytes + byte_offset) >> (64 - bits))
-     *           + field_offset
-     *
-     * Load position chosen so the field ends at the top of the loaded
-     * value (load_offset + 8 == byte after field's MSB byte); junk from
-     * earlier-in-memory fields lands in the low bits and shifts off.
-     *
-     * byte_offset is signed: for a field near the start of @in, the
-     * load can need to start before @in. The byte(s) before @in are
-     * always valid memory in the callers we care about (bset payload
-     * after the bset header, or other bkeys in the same bset).
-     *
-     * Only handles formats where every field's MSB sits at a byte
-     * boundary (field_msb_bit % 8 == 7). bch2_bkey_format_done()
-     * rounds fields up to byte width when there are spare bits, so
-     * this is the common case. Formats too tight to byte-align take
-     * the slow path via byte_aligned_fields = false.
-     */
-    pub byte_aligned_fields: bool,
-    pub unpack: [BkeyUnpackField; BkeyField::BKEY_NR_FIELDS as usize],
-
-    /*
-     * Sets of sorted keys - the real btree node - plus a binary search tree
-     *
-     * set[0] is special; set[0]->tree, set[0]->prev and set[0]->data point
-     * to the memory we have allocated for this btree node. Additionally,
-     * set[0]->data points to the entire btree node as it exists on disk.
-     */
-    pub set: [BsetTreeEntry; MAX_BSETS as usize],
-
-    pub nr: BtreeNrKeys,
-    /*
-     * Hints, written holding the node only intent locked - by merge - and read
-     * with it locked any way.
-     */
-    pub sib_u64s: [Volatile<u16>; 2],
-    pub unpack_fn_len: u8,
-}
 
 pub type NodeKey = DstRoomIn<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
 
@@ -680,7 +715,7 @@ impl BtreeNode {
 }
 
 pub struct BtreeNodeToText<'b, 'f> {
-    keys: Keys<'b>,
+    keys: NodeContentsView<'b>,
     fs:   &'f Fs,
 }
 

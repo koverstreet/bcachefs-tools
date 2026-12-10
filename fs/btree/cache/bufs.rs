@@ -6,7 +6,7 @@ use crate::btree::cache::state::state_hashed;
 use crate::btree::cache::OwnedNode;
 use crate::btree::node::aux_tree::BkeyFloat;
 use crate::btree::node::bset::BSET_CACHELINE;
-use crate::btree::node::{BtreeNode, NodeContents};
+use crate::btree::node::{BtreeNode, NodeBufs, NodeContents};
 use crate::errcode::{BchError, Errcode};
 use crate::format::BtreeNodeFirstEntry;
 use crate::fs::Fs;
@@ -17,7 +17,6 @@ use crate::util::alloc::{flags, kv_layout, AllocError, AllocGfp, AllocTag, Alloc
 use crate::util::maybe_rcu_alloc::{ByAddr, RcuFreeing};
 use crate::util::mempool::Mempool;
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
-use cstruct_macros::MaybeZeroable;
 
 /// The bounce pool's elements, kvmalloc()'d as a bounce buffer is: accounted
 /// and reclaimable.
@@ -146,15 +145,6 @@ unsafe fn free_raw(p: *mut u64, layout: Result<Layout, AllocError>) {
     if let Some(p) = NonNull::new(p) {
         unsafe { KVmalloc.deallocate(p.cast(), layout.expect("its allocation's layout")) }
     }
-}
-
-/// A node's buffers, allocated before the node they're for: its data and
-/// aux_data, for a node of 1 << byte_order bytes - none, a FREED node's.
-#[derive(MaybeZeroable)]
-pub struct NodeBufs {
-    data:       *mut u64,
-    aux_data:   *mut u64,
-    byte_order: u32,
 }
 
 impl BtreeNode {

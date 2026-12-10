@@ -13,8 +13,7 @@ use crate::btree::interior::{check_topology_msg, BTREE_ROOT_LEVEL_BITS};
 use crate::btree::iter::{BtreeIterFlags, BtreeTrans, TransAttempt};
 use crate::btree::journal_overlay::BtreeAndJournalIter;
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::Keys;
-use crate::btree::node::{BtreeNode, NodeKey};
+use crate::btree::node::{BtreeNode, NodeContentsView, NodeKey};
 use crate::btree::path::{BtreePath, KeyVal, LockedNode, NodePtr, PathIdx, Paths};
 use crate::util::errno::Errno;
 use crate::data::extents_format::BtreePtrV2;
@@ -29,7 +28,7 @@ use crate::util::backtrace::prt_current_backtrace;
 
 // ── A level: its node, and its node iterator ────────────────────────────────
 
-pub(crate) fn advance_to_pos(iter: &mut KeyIter, keys: &Keys<'_>, pos: &Bpos, max_advance: i32) -> bool {
+pub(crate) fn advance_to_pos(iter: &mut KeyIter, keys: &NodeContentsView<'_>, pos: &Bpos, max_advance: i32) -> bool {
     let mut nr_advanced = 0;
 
     while let Some(k) = iter.peek_all() {
@@ -48,7 +47,7 @@ pub(crate) fn advance_to_pos(iter: &mut KeyIter, keys: &Keys<'_>, pos: &Bpos, ma
     true
 }
 
-fn level_unpack(keys: &Keys<'_>, k: Option<u16>, u: &mut Bkey) -> Option<KeyVal> {
+fn level_unpack(keys: &NodeContentsView<'_>, k: Option<u16>, u: &mut Bkey) -> Option<KeyVal> {
     match k {
         Some(k) => Some(KeyVal(keys.disassemble(k, u).val_ptr())),
         None => {
@@ -64,7 +63,7 @@ fn level_unpack(keys: &Keys<'_>, k: Option<u16>, u: &mut Bkey) -> Option<KeyVal>
 
 /// @iter, a path's at @pos in @keys' node at @level, initialized.
 #[inline]
-pub(crate) fn level_init_iter(iter: &mut KeyIter, fs: &Fs, keys: &Keys<'_>, pos: &Bpos, level: Level) {
+pub(crate) fn level_init_iter(iter: &mut KeyIter, fs: &Fs, keys: &NodeContentsView<'_>, pos: &Bpos, level: Level) {
     iter.init(fs, keys, pos);
 
     /*

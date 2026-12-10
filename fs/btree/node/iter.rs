@@ -5,8 +5,7 @@
 use core::cmp::Ordering;
 use crate::btree::bkey::{BkeySC, BkeyV};
 use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
-use crate::btree::node::keys::Keys;
-use crate::btree::node::{check_lookups, BtreeNode, BtreeNodeToText, NodeContents};
+use crate::btree::node::{check_lookups, BtreeNode, BtreeNodeToText, NodeContents, NodeContentsView};
 use crate::debug::trace::events;
 use crate::format::{Bkey, Bpos};
 use crate::fs::Fs;
@@ -46,7 +45,7 @@ fn prefetch_four_cachelines(p: *const u64) {
     }
 }
 
-impl Keys<'_> {
+impl NodeContentsView<'_> {
     #[inline(always)]
     fn btree_node_iter_cmp(&self, l: KeyIterSet, r: KeyIterSet) -> Ordering {
         self.contents().bkey_iter_cmp(self.key_at(l.k), self.key_at(r.k))
@@ -81,7 +80,7 @@ impl KeyIter {
 
     #[cold]
     #[inline(never)]
-    fn bad(&self, keys: Option<&Keys<'_>>, msg: &str) -> ! {
+    fn bad(&self, keys: Option<&NodeContentsView<'_>>, msg: &str) -> ! {
         let mut buf = Printbuf::new();
 
         prt!(&mut buf, "btree node iterator: {msg}\niter (k end):");
@@ -108,7 +107,7 @@ impl KeyIter {
      * Unlike the rest of __bch2_btree_node_iter_verify() this holds between every
      * step of an update, so the helpers below check it mid-update too.
      */
-    fn verify_shape(&self, keys: Option<&Keys<'_>>) {
+    fn verify_shape(&self, keys: Option<&NodeContentsView<'_>>) {
         if !cfg!(CONFIG_BCACHEFS_DEBUG) {
             return;
         }
@@ -124,7 +123,7 @@ impl KeyIter {
         }
     }
 
-    fn __push(&mut self, keys: &Keys<'_>, k: u16, end: u16) {
+    fn __push(&mut self, keys: &NodeContentsView<'_>, k: u16, end: u16) {
         if k != end {
             let pos = self.__used();
 
@@ -146,14 +145,14 @@ impl KeyIter {
         }
     }
 
-    pub fn push(&mut self, keys: &Keys<'_>, k: u16, end: u16) {
+    pub fn push(&mut self, keys: &NodeContentsView<'_>, k: u16, end: u16) {
         self.__push(keys, k, end);
         self.sort(keys);
     }
 
     #[cold]
     #[inline(never)]
-    fn init_pack_failed(&mut self, fs: &Fs, keys: &Keys<'_>, search: &Bpos) {
+    fn init_pack_failed(&mut self, fs: &Fs, keys: &NodeContentsView<'_>, search: &Bpos) {
         fs.event_inc_trace(events::bkey_pack_pos_fail, |out| {
             prt!(out, "{}", BtreeNodeToText { keys: *keys, fs });
             prt!(out, "failed to pack {search}");
@@ -214,7 +213,7 @@ impl KeyIter {
      *    So we've got to search for start_of_range, then after the lookup iterate
      *    past any extents that compare equal to the position we searched for.
      */
-    pub fn init(&mut self, fs: &Fs, keys: &Keys<'_>, search: &Bpos) {
+    pub fn init(&mut self, fs: &Fs, keys: &NodeContentsView<'_>, search: &Bpos) {
         let b = keys.contents();
         let mut k = [0u16; NR];
 
@@ -253,7 +252,7 @@ impl KeyIter {
         self.sort(keys);
     }
 
-    pub fn init_from_start(&mut self, keys: &Keys<'_>) {
+    pub fn init_from_start(&mut self, keys: &NodeContentsView<'_>) {
         *self = Self::default();
 
         for t in keys.contents().sets() {
@@ -267,7 +266,7 @@ impl KeyIter {
     }
 
     #[inline(always)]
-    fn sort_two(&mut self, keys: &Keys<'_>, first: usize) -> bool {
+    fn sort_two(&mut self, keys: &NodeContentsView<'_>, first: usize) -> bool {
         let ret = keys.btree_node_iter_cmp(self.data[first], self.data[first + 1]).is_gt();
 
         if ret {
@@ -276,7 +275,7 @@ impl KeyIter {
         ret
     }
 
-    pub fn sort(&mut self, keys: &Keys<'_>) {
+    pub fn sort(&mut self, keys: &NodeContentsView<'_>) {
         /* unrolled bubble sort: */
 
         if !self.__set_end(2) {
@@ -307,7 +306,7 @@ impl KeyIter {
     }
 
     #[inline(always)]
-    pub fn peek(&mut self, keys: &Keys<'_>) -> Option<u16> {
+    pub fn peek(&mut self, keys: &NodeContentsView<'_>) -> Option<u16> {
         while let Some(k) = self.peek_all() {
             if !keys.key_at(k).key_type().is_deleted() {
                 return Some(k);
@@ -318,7 +317,7 @@ impl KeyIter {
     }
 
     #[inline(always)]
-    fn __advance(&mut self, keys: &Keys<'_>) {
+    fn __advance(&mut self, keys: &NodeContentsView<'_>) {
         self.data[0].k = keys.bkey_p_next(self.__peek_all());
 
         ebug_assert!(self.data[0].k <= self.data[0].end);
@@ -346,7 +345,7 @@ impl KeyIter {
         self.sort_two(keys, 1);
     }
 
-    pub fn advance(&mut self, keys: &Keys<'_>) {
+    pub fn advance(&mut self, keys: &NodeContentsView<'_>) {
         if check_lookups() {
             self.__verify(keys);
             self.__next_check(keys);
@@ -358,7 +357,7 @@ impl KeyIter {
     /*
      * Expensive:
      */
-    pub fn prev_all(&mut self, keys: &Keys<'_>) -> Option<u16> {
+    pub fn prev_all(&mut self, keys: &NodeContentsView<'_>) -> Option<u16> {
         let b = keys.contents();
         let mut prev: Option<u16> = None;
         let mut end = 0;
@@ -392,7 +391,7 @@ impl KeyIter {
         Some(prev)
     }
 
-    pub fn prev(&mut self, keys: &Keys<'_>) -> Option<u16> {
+    pub fn prev(&mut self, keys: &NodeContentsView<'_>) -> Option<u16> {
         loop {
             let prev = self.prev_all(keys);
             if prev.is_none_or(|k| !keys.key_at(k).key_type().is_deleted()) {
@@ -401,13 +400,13 @@ impl KeyIter {
         }
     }
 
-    pub fn peek_unpack<'u>(&mut self, keys: &Keys<'u>, u: &'u mut Bkey) -> Option<BkeySC<'u>> {
+    pub fn peek_unpack<'u>(&mut self, keys: &NodeContentsView<'u>, u: &'u mut Bkey) -> Option<BkeySC<'u>> {
         let k = self.peek(keys)?;
 
         Some(keys.disassemble(k, u))
     }
 
-    fn set_set_pos(&mut self, keys: &Keys<'_>, end_offset: u16, k: u16) {
+    fn set_set_pos(&mut self, keys: &NodeContentsView<'_>, end_offset: u16, k: u16) {
         for i in 0..NR {
             if self.__set_end(i) {
                 break;
@@ -423,7 +422,7 @@ impl KeyIter {
         self.push(keys, k, end_offset);
     }
 
-    pub fn fix_key_modified(&mut self, keys: &Keys<'_>, where_: u16, pos: &Bpos) {
+    pub fn fix_key_modified(&mut self, keys: &NodeContentsView<'_>, where_: u16, pos: &Bpos) {
         if self.peek_all() == Some(where_) && keys.bkey_iter_pos_cmp(where_, pos).is_lt() {
             self.advance(keys);
             return;
@@ -442,7 +441,7 @@ impl KeyIter {
 
     /// The front entry moved past its key, unsorted: for fix(), which sorts
     /// after.
-    fn advance_unsorted(&mut self, keys: &Keys<'_>) {
+    fn advance_unsorted(&mut self, keys: &NodeContentsView<'_>) {
         self.data[0].k = keys.bkey_p_next(self.__peek_all());
 
         if self.__set_end(0) {
@@ -456,7 +455,7 @@ impl KeyIter {
     /// decided on the entries as they were, and nothing reads an entry the
     /// change moved until the one sort, a full sort over a total order, after
     /// both.
-    pub fn fix(&mut self, keys: &Keys<'_>, level: u8, t: usize, where_: u16, clobber_u64s: u16, new_u64s: u16,
+    pub fn fix(&mut self, keys: &NodeContentsView<'_>, level: u8, t: usize, where_: u16, clobber_u64s: u16, new_u64s: u16,
                modified: Option<u16>, pos: &Bpos) {
         let end = keys.contents().sets()[t].end_offset;
         let offset = where_;
@@ -557,7 +556,7 @@ impl KeyIter {
         self.verify(keys);
     }
 
-    fn __next_check(&self, keys: &Keys<'_>) {
+    fn __next_check(&self, keys: &NodeContentsView<'_>) {
         let b = keys.contents();
         let mut iter = *self;
 
@@ -591,7 +590,7 @@ impl KeyIter {
         }
     }
 
-    pub fn __verify(&self, keys: &Keys<'_>) {
+    pub fn __verify(&self, keys: &NodeContentsView<'_>) {
         let b = keys.contents();
 
         /*
@@ -638,14 +637,14 @@ impl KeyIter {
      * Always runs the cheap structural checks in debug builds; the expensive ones
      * are behind debug_check_bset_lookups.
      */
-    pub fn verify(&self, keys: &Keys<'_>) {
+    pub fn verify(&self, keys: &NodeContentsView<'_>) {
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             self.__verify(keys);
         }
     }
 
     #[cold]
-    pub fn dump(&self, keys: &Keys<'_>) {
+    pub fn dump(&self, keys: &NodeContentsView<'_>) {
         let b = keys.contents();
         let mut buf = Printbuf::new();
 

@@ -5,8 +5,9 @@ use core::fmt;
 use core::mem::offset_of;
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
 use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, AuxTree, BFLOAT_FAILED};
-use crate::btree::node::keys::{key_at, BsetTree, BsetTreeMut, Keys, LastBsetMut};
-use crate::btree::node::{check_lookups, BtreeNode, BtreeNrKeys, NodeContents, NodeMeta};
+use crate::btree::node::keys::key_at;
+use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, BtreeNode, BtreeNrKeys, LastBsetMut, NodeContents,
+    NodeContentsView, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
 use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyFormat, Bpos, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
@@ -273,7 +274,7 @@ fn pr_err(args: fmt::Arguments<'_>) {
     Log::NO_FS.err(&Msg(|out: &mut Printbuf| { let _ = out.write_fmt(args); }));
 }
 
-impl Keys<'_> {
+impl NodeContentsView<'_> {
     #[cold]
     pub fn bset_to_text(&self, out: &mut Printbuf, fs: Option<&Fs>, set: usize) {
         let b = self.contents();
@@ -350,7 +351,7 @@ impl Keys<'_> {
     }
 }
 
-impl Keys<'_> {
+impl NodeContentsView<'_> {
     pub fn btree_keys_stats(&self, stats: &mut BsetStats) {
         for t in self.sets() {
             let ty = t.aux_tree_type() as usize;
@@ -368,8 +369,8 @@ impl Keys<'_> {
 
 impl BtreeNode {
     /*
-     * A check is its gate, inline, and its body, out of line; the node's Keys
-     * are made behind the gate: making them isn't compiled out with a check that is.
+     * A check is its gate, inline, and its body, out of line; the node's view
+     * is made behind the gate: making it isn't compiled out with a check that is.
      */
     pub(crate) fn verify_btree_nr_keys(&self, contents: &NodeContents) {
         if cfg!(CONFIG_BCACHEFS_DEBUG) && debug_check_btree_accounting() {
@@ -447,7 +448,7 @@ impl BtreeNode {
 
 /* Bkey utility code */
 
-impl Keys<'_> {
+impl NodeContentsView<'_> {
     pub fn bkey_to_bset(&self, k: u16) -> usize {
         let i = self.contents().sets().iter().position(|t| k <= t.end_offset)
             .unwrap_or_else(|| panic!("key at {k}, past the end of the node's last set"));
@@ -666,7 +667,7 @@ fn deleted_first(k: ThinRef<'_, BkeyP>) -> Ordering {
     if k.key_type().is_deleted() { Ordering::Less } else { Ordering::Equal }
 }
 
-impl Keys<'_> {
+impl NodeContentsView<'_> {
     /* These assume r (the search key) is not a deleted key: */
     pub(crate) fn bkey_iter_pos_cmp(&self, l: u16, r: &Bpos) -> Ordering {
         self.unpack_pos(l).cmp(r).then_with(|| deleted_first(self.key_at(l)))
