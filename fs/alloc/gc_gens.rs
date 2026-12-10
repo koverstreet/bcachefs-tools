@@ -4,6 +4,7 @@
 
 use crate::alloc::{background::alloc_to_v4, capacity::DiskReservation};
 use crate::btree::bbpos::Bbpos;
+use crate::data_structures::enum_array::ArrayEnum;
 use crate::btree::bkey::POS_MIN;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
 use crate::util::errno::Errno;
@@ -58,7 +59,7 @@ fn recalc_oldest_gens(fs: &Fs, start_time: u64) -> Result<(), BchError> {
      */
     let res = DiskReservation::new(fs);
 
-    for btree in (0..Btree::NR).map(Btree).filter(|b| b.has_data_ptrs()) {
+    for btree in Btree::ALL.iter().copied().filter(|b| b.has_data_ptrs()) {
         fs.gc_gens.pos.set(Bbpos { btree, pos: POS_MIN });
 
         BtreeIter::new(&trans, btree, POS_MIN, BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS)

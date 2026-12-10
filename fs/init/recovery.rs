@@ -14,7 +14,7 @@ use crate::btree::interior::roots_journal_u64s;
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
     UpdateTriggerFlags, Watermark};
 use crate::btree::trigger::key_delete_trigger;
-use crate::data_structures::indexed::Indexed;
+use crate::data_structures::{enum_array::ArrayEnum, indexed::Indexed};
 use crate::btree::journal_overlay::{JournalKey, JournalKeys, journal_keys_put_initial, keys_sort,
     shoot_down_journal_keys};
 use crate::data::scrub_journal;
@@ -1127,8 +1127,8 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
         fs.write_super(&mut sb);
     }
 
-    for i in 0..Btree::NR {
-        fs.btree_root_alloc_fake(Btree(i), Level::LEAF);
+    for &btree in Btree::ALL {
+        fs.btree_root_alloc_fake(btree, Level::LEAF);
     }
 
     fs.flags.set(Flag::btree_running, true);

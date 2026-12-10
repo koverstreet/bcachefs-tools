@@ -9,7 +9,7 @@ use crate::btree::write_buffer::flush::move_keys_from_inc_to_flushing;
 use crate::btree::write_buffer::keys::{wb_key_u64s, KeysLiveMut, WbKeys};
 use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, AccountingKey, Buf,
     FlushingGuard, FsBtreeWriteBuffer, IncGuard, WB_RESIZE_GFP, WbBtree, WbFlushCaller as Caller};
-use crate::data_structures::eytzinger::Eytzinger0;
+use crate::data_structures::{enum_array::ArrayEnum, eytzinger::Eytzinger0};
 use crate::debug::trace::events;
 use crate::errcode::BchError;
 use crate::format::{jset_entry_write_buffer_keys, Btree, JsetEntry, JsetEntryType};
@@ -192,12 +192,12 @@ impl<'a> Intake<'a> {
         }
     }
 
-    fn btrees(&mut self) -> &mut [IntakeBtree<'a>] {
+    fn btrees(&mut self) -> &mut [IntakeBtree<'a>; WbBtree::NR as usize] {
         self.btrees.as_mut().expect("an intake not yet dropped")
     }
 
     fn btree(&mut self, idx: WbBtree) -> &mut IntakeBtree<'a> {
-        &mut self.btrees()[idx as usize]
+        &mut self.btrees()[idx]
     }
 
     /// The write buffer locked for a journal entry's keys, @seq's.
@@ -412,7 +412,7 @@ impl<'a> Intake<'a> {
          * that btree's intake buffer, compact the darray if mostly-zero, then
          * drop the empty-keys pin and release the locks taken in _start().
          */
-        for idx in (0..WbBtree::NR).map(WbBtree::from_bits) {
+        for &idx in WbBtree::ALL {
             let mut accounting = core::mem::take(&mut self.btree(idx).inc.accounting);
             let mut live_accounting_keys = 0;
 

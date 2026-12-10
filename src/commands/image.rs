@@ -262,10 +262,9 @@ fn print_image_usage(fs: &Fs, keep_alloc: bool, nbuckets: u64) {
     write!(&mut buf, "user");
     prt_sectors(&mut buf, v[0]);
 
-    let user_idx = DataType::user.0 as usize;
-    if usage.d[user_idx].fragmented != 0 {
+    if usage.d[DataType::user].fragmented != 0 {
         write!(&mut buf, "user fragmented");
-        prt_sectors(&mut buf, usage.d[user_idx].fragmented);
+        prt_sectors(&mut buf, usage.d[DataType::user].fragmented);
     }
 
     buf.tabstop_align();

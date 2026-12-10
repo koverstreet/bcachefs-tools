@@ -35,6 +35,7 @@
 
 use crate::fs::{Dev, Fs};
 use crate::alloc::accounting;
+use crate::data_structures::enum_array::ArrayEnum;
 use crate::alloc::backpointers::{backpointer_get_key, backpointer_get_node, BpScanIter};
 use crate::alloc::buckets::bucket_to_u64;
 use crate::alloc::capacity::DiskReservation;
@@ -261,7 +262,7 @@ impl DevDrop<'_> {
         let res = DiskReservation::new(fs);
 
         // FIXME: this does not handle unknown btrees with data pointers
-        for btree in (0..Btree::NR).map(Btree) {
+        for &btree in Btree::ALL {
             if !btree.has_data_ptrs() || btree == Btree::stripes {
                 continue;
             }

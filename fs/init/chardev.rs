@@ -55,6 +55,7 @@ use crate::bcachefs_ioctl::{BCH_IOCTL_DATA, BCH_IOCTL_DEV_USAGE, BCH_IOCTL_DEV_U
     IoctlQueryAccountingV2, IoctlQueryBtreeKeys, IoctlQueryUuid, IoctlReadSuper,
     QUERY_ACCOUNTING_FREE_NR, QueryBtreeKeysFlags};
 use crate::btree::for_each::Keys;
+use crate::data_structures::enum_array::ArrayEnum;
 use crate::btree::iter::{btree_iter_params_valid, BtreeIter, BtreeIterFlags};
 use crate::c;
 use crate::os::kernel::PATH_MAX;
@@ -726,9 +727,9 @@ impl FileOps for DataJob {
                 if let Some(ca) = fs.dev_get(scrub.dev) {
                     let mut u = DevUsageFull::default();
                     ca.usage_full_read_fast_into(&mut u);
-                    p.sectors_total = (DataType::btree.0..u.d.len() as u32).map(DataType)
-                        .filter(|&t| scrub.data_types.has(t))
-                        .map(|t| u.d[t.0 as usize].sectors)
+                    p.sectors_total = DataType::ALL.iter().copied()
+                        .filter(|&t| t >= DataType::btree && scrub.data_types.has(t))
+                        .map(|t| u.d[t].sectors)
                         .sum();
                 }
             } else {

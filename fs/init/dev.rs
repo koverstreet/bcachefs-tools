@@ -228,7 +228,7 @@ use crate::data::dev_bio::DevBio;
 use crate::data::migrate::{dev_data_drop, dev_data_drop_by_backpointers, dev_remove_stripes,
     DevDrop};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray};
+use crate::data_structures::{array_vec::ArrayVec, enum_array::{ArrayEnum, EnumArray}};
 use crate::data_structures::enum_set::EnumSet;
 use bitvec::array::BitArray;
 use crate::data_structures::dst_room::DstRoomIn;
@@ -1265,14 +1265,13 @@ impl StateLockWrite<'_> {
             /* Check if device still has data before blowing away alloc info */
             let usage = ca.usage_read_fast();
             let mut ret = Ok(());
-            for i in 0..DataType::NR {
-                let t = DataType(i);
-                if !t.is_empty() && !t.is_hidden() && usage.buckets[i as usize] != 0 {
+            for &t in DataType::ALL {
+                if !t.is_empty() && !t.is_hidden() && usage.buckets[t] != 0 {
                     if ret.is_ok() {
                         prt!(err, "Remove failed: still has data\n");
                         ret = fs.throw(Errcode::EBUSY_dev_remove_has_data);
                     }
-                    prt!(err, "  {}: {} buckets\n", t, usage.buckets[i as usize]);
+                    prt!(err, "  {}: {} buckets\n", t, usage.buckets[t]);
                 }
             }
             ret?;

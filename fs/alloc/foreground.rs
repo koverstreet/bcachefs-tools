@@ -1414,7 +1414,7 @@ impl Dev {
         writeln!(out);
 
         write!(out, "reserves:\n");
-        for w in (0..Watermark::NR).map(Watermark::from_bits) {
+        for &w in Watermark::ALL {
             write!(out, "{w}\t{}\r\n", self.buckets_reserved(w));
         }
         writeln!(out);

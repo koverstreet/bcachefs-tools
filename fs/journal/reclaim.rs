@@ -703,8 +703,8 @@ impl Journal {
 
         let mut reclaim = self.reclaim_lock.lock();
 
-        for ty in (0..JournalPinType::NR).rev() {
-            if self.flush_pins_or_still_flushing(&mut reclaim, seq_to_flush, JournalPinTypes::of(JournalPinType::from_bits(ty))) {
+        for &ty in JournalPinType::ALL.iter().rev() {
+            if self.flush_pins_or_still_flushing(&mut reclaim, seq_to_flush, JournalPinTypes::of(ty)) {
                 *did_work = true;
 
                 /*

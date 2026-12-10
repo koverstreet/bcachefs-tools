@@ -39,6 +39,7 @@ use crate::posix::{inode, logged_ops};
 use core::ffi::CStr;
 use core::ops::ControlFlow;
 use cstruct_macros::MaybeZeroable;
+use crate::data_structures::enum_array::ArrayEnum;
 use crate::format::{Btree, Bkey, CsumOpt, SbCompat};
 
 /*
@@ -85,7 +86,7 @@ impl InodeOpt {
     }
 
     pub fn all() -> impl Iterator<Item = InodeOpt> {
-        (0..InodeOptId::NR).map(|i| InodeOpt(InodeOptId(i)))
+        InodeOptId::ALL.iter().map(|&i| InodeOpt(i))
     }
 
     /// The inode option filesystem option @id is, if it's one.
@@ -97,12 +98,8 @@ impl InodeOpt {
         self.0
     }
 
-    fn idx(self) -> usize {
-        self.0.0 as usize
-    }
-
     fn desc(self) -> &'static Desc {
-        &DESCS[self.idx()]
+        &DESCS[self.0]
     }
 
     pub fn opt_id(self) -> OptId {
@@ -447,7 +444,7 @@ fn claimed_off_path(t: &TransAttempt<'_, '_>, inum: u64, ancestor: u32, origin_s
         let inode = inode::unpack(fs, k);
 
         for opt in InodeOpt::all() {
-            claimed[opt.idx()] = claimed[opt.idx()].max(opt.get(&inode));
+            claimed[opt.id()] = claimed[opt.id()].max(opt.get(&inode));
         }
         Ok(())
     })?;
@@ -489,7 +486,7 @@ fn merge_into_ancestor(
     let mut changed = false;
 
     for opt in InodeOpt::all() {
-        let claimed = claimed[opt.idx()];
+        let claimed = claimed[opt.id()];
         let mut v = opt.get(src);
         if v == 0 {
             continue;
