@@ -207,15 +207,25 @@ fn create_or_update_file(
 ) -> Result<InodeUnpacked, BchError> {
     let dir_hash = str_hash::hash_info_init(fs, dir)?;
 
-    let name = OsStr::from_bytes(name.to_bytes());
-    let child_inum = dirent::lookup(fs, dir_inum, &dir_hash, name);
+    let os_name = OsStr::from_bytes(name.to_bytes());
+    let mut existing = match dirent::lookup(fs, dir_inum, &dir_hash, os_name) {
+        Ok(inum) => Some(inode::find_by_inum(fs, inum)?),
+        Err(_) => None,
+    };
+
+    // Of another type, it's replaced: updating it in place would give its
+    // inode the new type, with the old one's contents
+    if let Some(old) = existing.take_if(|old| old.bi_mode.d_type() != mode.d_type()) {
+        let d = DirEntry { inum: old.bi_inum, dtype: old.bi_mode.d_type().0, name: name.to_owned() };
+        recursive_remove(fs, dir_inum, dir, &d)?;
+    }
 
     let mut child_inode: InodeUnpacked = Default::default();
     let mut child_subvol : Subvolume = Default::default();
 
-    if let Ok(child_inum) = child_inum {
+    if let Some(existing) = existing {
         // Already exists — update
-        child_inode = inode::find_by_inum(fs, child_inum)?;
+        child_inode = existing;
 
         child_inode.bi_mode = mode;
         child_inode.bi_uid = uid;
@@ -241,7 +251,7 @@ fn create_or_update_file(
                     dir,
                     &mut child_inode,
                     &mut child_subvol,
-                    Some(name),
+                    Some(os_name),
                     inode::Owner::stored(uid, gid),
                     mode,
                     rdev,
