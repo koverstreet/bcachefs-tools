@@ -1286,7 +1286,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
             (false, false) => AllocWait::Async(None),
         };
         let mut req = t.alloc_request(op.target,
-                                      op.opts.erasure_code != 0 && !op.has(w::cached),
+                                      op.opts.erasure_code && !op.has(w::cached),
                                       Some(&op.devs_have),
                                       op.bits.nr_replicas().into(),
                                       op.opts.data_replicas.into(),
@@ -1610,7 +1610,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
     let mut written = Written { ret: Ok(()), sectors: 0, i_sectors_delta: 0, inline };
 
     'write: {
-        if !inline && unlikely(op.opts.nocow != 0 && fs.opts().nocow_enabled.get()) &&
+        if !inline && unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) &&
            nocow_write(op, res, &mut st, &mut written, bio, of, Some(&mut flush)).await {
             break 'write;
         }

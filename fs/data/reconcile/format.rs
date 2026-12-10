@@ -70,7 +70,7 @@ pub struct ExtentRebalanceV1 {
     background_target_from_inode:      u1,
 
     #[bits(16)] promote_target:        TargetEncoded,
-    erasure_code:                      u1,
+    erasure_code:                      bool,
     #[bits(4)] data_checksum:          CsumOpt,
     data_replicas:                     u4,
     #[bits(8)] background_compression: CompressionOptValue,
@@ -98,7 +98,7 @@ pub struct ExtentReconcile {
 
     #[bits(3)] data_replicas:          u8,
     #[bits(4)] data_checksum:          CsumOpt,
-    erasure_code:                      u1,
+    erasure_code:                      bool,
     #[bits(8)] background_compression: CompressionOptValue,
     #[bits(10)] background_target:     TargetEncoded,
     #[bits(10)] promote_target:        TargetEncoded,
@@ -125,13 +125,13 @@ pub enum ReconcileOpt {
     promote_target,
 }
 
-/// @v as a field of @bits holds it, an @F: its integer cut to them, as C's
+/// @v as a field of @bits holds it: its integer cut to them, as C's
 /// bitfield assignment cuts it.
-fn truncated<T: IntRepr, F: IntRepr>(v: T, bits: usize) -> F
-    where T::Bits: Into<u64>, F::Bits: TryFrom<u64>
+fn truncated<T: IntRepr>(v: T, bits: usize) -> T
+    where T::Bits: Into<u64> + TryFrom<u64>
 {
     let v = v.into_bits().into() & ((1u64 << bits) - 1);
-    F::Bits::try_from(v).ok().and_then(F::try_from_bits).expect("masked to its field")
+    T::Bits::try_from(v).ok().and_then(T::try_from_bits).expect("masked to its field")
 }
 
 impl ExtentReconcile {

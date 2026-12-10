@@ -157,7 +157,7 @@ impl InlineDataCsum {
     /// data_checksum says - none for none, or for nocow - never an encryption
     /// type, whatever the filesystem is.
     pub fn new(fs: &Fs, opts: &InodeOpts, data: &[u8]) -> Self {
-        let ty = if opts.nocow != 0 {
+        let ty = if opts.nocow {
             CsumType::none
         } else {
             opts.data_checksum.to_type(fs, true)

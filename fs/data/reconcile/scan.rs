@@ -463,7 +463,7 @@ impl<'a> StripesRaise<'a> {
     /// skip @k's own update.
     fn mark(&mut self, t: &TransAttempt<'_, '_>, opts: &InodeOpts, k: BkeySC<'_>) -> Result<(), BchError> {
         let fs = t.fs();
-        let Some(kp) = k.arm::<Ptrs>().filter(|_| opts.erasure_code != 0) else { return Ok(()) };
+        let Some(kp) = k.arm::<Ptrs>().filter(|_| opts.erasure_code) else { return Ok(()) };
         let want = u32::from(opts.data_replicas).saturating_sub(1);
 
         for d in kp.ptrs_decoded(fs).filter(|d| d.p.has_ec && u32::from(d.p.ec.redundancy()) < want) {

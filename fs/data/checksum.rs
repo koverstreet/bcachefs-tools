@@ -297,7 +297,7 @@ impl Fs {
     /// can't checksum what it overwrites in place, and encrypted on an
     /// encrypted filesystem.
     pub fn data_checksum_type(&self, opts: &InodeOpts) -> CsumType {
-        if opts.nocow != 0 {
+        if opts.nocow {
             return CsumType::none;
         }
         if self.sb.encryption_type.get() != 0 {

@@ -416,8 +416,8 @@ macro_rules! reconcile_opts_to_text {
             target(out, r.promote_target());
             from_inode(out, r.promote_target_from_inode());
         }
-        if r.erasure_code() != 0 || r.erasure_code_from_inode() != 0 {
-            write!(out, " ec={}", r.erasure_code());
+        if r.erasure_code() || r.erasure_code_from_inode() != 0 {
+            write!(out, " ec={}", u8::from(r.erasure_code()));
             from_inode(out, r.erasure_code_from_inode());
         }
     }};

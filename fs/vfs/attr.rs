@@ -34,6 +34,7 @@ use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
 use crate::posix::quota::QuotaAcctMode;
 use crate::snapshots::subvolume;
+use crate::types::Biased;
 
 use super::dentry::Dentry;
 use crate::os::{iattr::{Iattr, ATTR_CTIME, ATTR_SIZE}, idmap::MntIdmap, super_block::IsInode};
@@ -64,7 +65,7 @@ fn flags_from(fl: &mut u32, bit: impl Fn(&(F, u32, u32)) -> u32) -> F {
 }
 
 /// What a fileattr_set() changes: the inode flags of @mask to @flags, and
-/// the project and casefolding if they're Some - the project stored +1.
+/// the project and casefolding if they're Some.
 #[derive(Default)]
 struct FileattrSet {
     mask:     F,
@@ -85,11 +86,11 @@ impl FileattrSet {
         }
 
         if let Some(casefold) = self.casefold.filter(|&cf| cf != bi.casefold(fs)) {
-            inode::set_casefold(t, inode.inum(), bi, casefold as u32)?;
+            inode::set_casefold(t, inode.inum(), bi, casefold)?;
         }
 
         if let Some(project) = self.project {
-            bi.bi_project = project;
+            bi.bi_project = Biased::new(Some(project)).map_err(|()| fs.err(Errcode::projid_too_big))?;
             InodeOpt::of(InodeOptId::project).set_own(bi, true);
         }
 
@@ -183,9 +184,9 @@ impl InodeAttrs for InodeInfo {
             if fa.fsx_projid >= u32::MAX {
                 return fs.throw(Errcode::projid_too_big);
             }
-            let project = self.ei_inode.bi_project.get();
-            if (project != 0 || fa.fsx_projid != 0) && project != fa.fsx_projid + 1 {
-                s.project = Some(fa.fsx_projid + 1);
+            // none is project 0
+            if self.ei_inode.bi_project.get().get().unwrap_or(0) != fa.fsx_projid {
+                s.project = Some(fa.fsx_projid);
             }
         }
 

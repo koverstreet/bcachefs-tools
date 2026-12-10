@@ -341,12 +341,9 @@ impl SectorState {
 }
 
 impl InodeInfo {
-    /* XXX: this should not be open coded */
     pub fn data_replicas(&self) -> u32 {
-        match self.ei_inode.bi_data_replicas.get() {
-            0 => u32::from(self.fs().opts.data_replicas.get()),
-            r => u32::from(r) - 1,
-        }
+        let r = self.ei_inode.bi_data_replicas.get().get();
+        u32::from(r.unwrap_or_else(|| self.fs().opts.data_replicas.get()))
     }
 
     /*

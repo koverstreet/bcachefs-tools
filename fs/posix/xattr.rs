@@ -509,7 +509,8 @@ mod vfs {
         let fs = t.fs();
 
         if opt.id() == InodeOptId::casefold {
-            inode::set_casefold(t, inum, bi, v as u32)?;
+            // @v is biased: on is 2
+            inode::set_casefold(t, inum, bi, v == 2)?;
         }
 
         if opt.id() == InodeOptId::inodes_32bit &&

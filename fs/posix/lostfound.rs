@@ -121,7 +121,7 @@ fn create_lostfound(
     lostfound.bi_dir      = root_inode.bi_inum;
     lostfound.bi_snapshot = snapshot;
 
-    let is_32bit = inode_opts::get_inode(fs, root_inode).inodes_32bit != 0;
+    let is_32bit = inode_opts::get_inode(fs, root_inode).inodes_32bit;
     let mut iter = BtreeIter::uninit(t.trans());
     inode::create(t, &mut iter, &mut lostfound, snapshot, is_32bit)?;
 

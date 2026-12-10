@@ -69,8 +69,10 @@ macro_rules! descs {
     ($(($name:tt $(, $($rest:tt)*)?)),* $(,)?) => { crate::paste! { [$(Desc {
         name: c_str(concat!(stringify!($name), "\0")),
         opt:  crate::opts::OptId::$name,
-        get:  |inode| inode.[<bi_ $name>] as u64,
-        set:  |inode, v| inode.[<bi_ $name>] = v as _,
+        get:  |inode| inode.[<bi_ $name>].into_bits().into(),
+        // as stored, biased: one past the field - no value of the option's -
+        // is none
+        set:  |inode, v| inode.[<bi_ $name>] = v.try_into().ok().and_then(IntRepr::try_from_bits).unwrap_or_default(),
     }),*] } };
 }
 
@@ -189,14 +191,14 @@ impl InodeOpts {
             self.set_background_compression_from_inode(self.compression_from_inode());
         }
         if self.data_replicas == 1 {
-            self.erasure_code = 0;
+            self.erasure_code = false;
         }
-        if self.nocow != 0 {
+        if self.nocow {
             let from_inode = self.nocow_from_inode();
             self.compression = CompressionOptValue::NONE;
             self.background_compression = CompressionOptValue::NONE;
             self.data_checksum = CsumOpt::none;
-            self.erasure_code = 0;
+            self.erasure_code = false;
             self.set_compression_from_inode(from_inode);
             self.set_background_compression_from_inode(from_inode);
             self.set_data_checksum_from_inode(from_inode);
@@ -224,7 +226,7 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
         ret.data_checksum = o.metadata_checksum.get();
         ret.compression = CompressionOptValue::NONE;
         ret.background_compression = CompressionOptValue::NONE;
-        ret.erasure_code = 0;
+        ret.erasure_code = false;
     } else {
         ret.fixups();
     }
@@ -258,15 +260,18 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
     let mut ret = InodeOpts::default();
 
     macro_rules! get {
-        ($(($name:tt $(, $($rest:tt)*)?)),* $(,)?) => { crate::paste! { $(
-            // biased, 0 for unset; one its type doesn't hold - a target past
-            // ten bits - is the filesystem's, as below
-            if let Some(v) = inode.[<bi_ $name>].checked_sub(1).and_then(|v| v.try_into().ok()).and_then(IntRepr::try_from_bits) {
-                ret.$name = v;
-                ret.[<set_ $name _from_inode>](true);
-            } else {
-                ret.$name = fs.opts.$name.get().into();
-                ret.[<set_ $name _from_inode>](false);
+        ($(($name:tt, $nr:tt, $($ty:tt)+)),* $(,)?) => { crate::paste! { $(
+            // one its type doesn't hold - a target past ten bits - is the
+            // filesystem's, as below
+            match inode.[<bi_ $name>].get() {
+                Some(v) => {
+                    ret.$name = v;
+                    ret.[<set_ $name _from_inode>](true);
+                }
+                None => {
+                    ret.$name = fs.opts.$name.get().into();
+                    ret.[<set_ $name _from_inode>](false);
+                }
             }
         )* } };
     }
@@ -394,7 +399,7 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
         macro_rules! from_inode {
             ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { $(
                 if old.[<$name _from_inode>]() != 0 {
-                    opts.$name = old.$name().into();
+                    opts.$name = old.$name();
                 }
                 opts.[<set_ $name _from_inode>](old.[<$name _from_inode>]() != 0);
             )* } };

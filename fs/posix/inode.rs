@@ -70,7 +70,7 @@ use crate::init::error::{id, BkeyValidate};
 use core::ops::ControlFlow;
 use core::ffi::CStr;
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, TypeInfo};
-use crate::types::{IntRepr, Le64};
+use crate::types::{Biased, IntRepr, Le64};
 use crate::util::projections::Volatile;
 use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature, Deleted, StrHashKind,
     Whiteout};
@@ -1700,7 +1700,7 @@ pub fn init_late(
     }
 
     if !inode.is_dir() {
-        inode.bi_casefold = 0;
+        inode.bi_casefold = Biased::NONE;
     }
 
     if inode.casefold(fs) {
@@ -1738,7 +1738,7 @@ pub fn set_casefold(
     t:     &TransAttempt<'_, '_>,
     inum:  SubvolInum,
     inode: &mut InodeUnpacked,
-    v:     u32,
+    v:     bool,
 ) -> Result<(), BchError> {
     let fs = t.fs();
 
@@ -1758,7 +1758,7 @@ pub fn set_casefold(
 
     fs.check_set_feature(SbFeature::casefolding);
 
-    inode.bi_casefold = v.wrapping_add(1) as _; // stored +1, 0 for unset
+    inode.bi_casefold = Biased::new(Some(v)).expect("a bool fits its field");
     crate::posix::inode_opts::InodeOpt::of(InodeOptId::casefold).set_own(inode, true);
 
     namei::maybe_propagate_has_case_insensitive(t, inum, inode)
@@ -1805,12 +1805,8 @@ impl InodeUnpacked {
     }
 
     /// Whether it's casefolded - set on it, or the filesystem's option.
-    /// Options are stored +1, 0 for unset.
     pub fn casefold(&self, fs: &Fs) -> bool {
-        match self.bi_casefold {
-            0 => fs.opts().casefold.get(),
-            v => v - 1 != 0,
-        }
+        self.bi_casefold.get().unwrap_or_else(|| fs.opts().casefold.get())
     }
 
     /// The links bi_nlink leaves out: as nlink_bias().
@@ -1885,7 +1881,7 @@ impl InodeUnpacked {
     pub fn has_opts(&self) -> bool {
         macro_rules! any_set {
             ($(($name:ident, $($rest:tt)*)),* $(,)?) => { crate::paste! {
-                false $(|| self.[<bi_ $name>] != 0)*
+                false $(|| self.[<bi_ $name>].is_some())*
             } };
         }
         InodeOptId_arms!(any_set)
@@ -1990,7 +1986,7 @@ mod tests {
             bi_uid:       1000,
             bi_nlink:     3,
             bi_dir:       4097,
-            bi_casefold:  1,
+            bi_casefold:  Biased::new(Some(false)).unwrap(),
             ..Default::default()
         }
     }

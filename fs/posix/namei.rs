@@ -50,6 +50,7 @@ use crate::init::error::{count_fsck_err, id};
 use crate::posix::inode_opts::{reinherit_attrs, InodeOptChange};
 use crate::snapshots::subvolume;
 use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf, ToText};
+use crate::types::Biased;
 use crate::{fs_inconsistent, fsck_err, fsck_err_on, prt};
 use core::ops::ControlFlow;
 use crate::format::{Btree, MetadataVersion};
@@ -83,12 +84,9 @@ pub(crate) fn parent_inum(inum: SubvolInum, inode: &InodeUnpacked) -> SubvolInum
 }
 
 /// Whether @dir's new inodes go below 2^32: its own inodes_32bit, else the
-/// filesystem's. Inode options are stored +1, 0 for unset.
+/// filesystem's.
 fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
-    match dir.bi_inodes_32bit {
-        0 => fs.opts().inodes_32bit.get(),
-        v => v - 1 != 0,
-    }
+    dir.bi_inodes_32bit.get().unwrap_or_else(|| fs.opts().inodes_32bit.get())
 }
 
 // ── Create, link, unlink, rename ─────────────────────────────────────────
@@ -1177,8 +1175,8 @@ pub fn check_inode_has_case_insensitive(
     if !inode.is_dir() {
         // Old versions set bi_casefold for non dirs, but that's unnecessary
         // and wasteful
-        if inode.bi_casefold != 0 {
-            inode.bi_casefold = 0;
+        if inode.bi_casefold.is_some() {
+            inode.bi_casefold = Biased::NONE;
             *do_update = true;
         }
         return Ok(());

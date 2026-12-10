@@ -73,7 +73,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
 
     let poisoned = k.poisoned(fs);
     let compression_type = r.background_compression().to_type(fs);
-    let csum_type = if opts.nocow == 0 { fs.data_checksum_type_rb(&r) } else { CsumType::none };
+    let csum_type = if !opts.nocow { fs.data_checksum_type_rb(&r) } else { CsumType::none };
     let stripe = k.is::<Stripe>();
 
     let (mut incompressible, mut unwritten, mut ec) = (false, false, false);
@@ -123,7 +123,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
                 }
             }
 
-            if p.has_ec && r.erasure_code() != 0 {
+            if p.has_ec && r.erasure_code() {
                 ec_redundancy = ec_redundancy.max(p.ec.redundancy().into());
             }
             ec |= p.has_ec;
@@ -158,7 +158,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
     if durability >= replicas + min {
         need(&mut r, o::data_replicas);
     }
-    if !unwritten && (r.erasure_code() != 0) != ec {
+    if !unwritten && r.erasure_code() != ec {
         need(&mut r, o::erasure_code);
     }
 

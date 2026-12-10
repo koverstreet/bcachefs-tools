@@ -157,7 +157,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
             (kb.none(), kb.none())
         };
 
-        if need(o::erasure_code) && r.erasure_code() == 0 {
+        if need(o::erasure_code) && !r.erasure_code() {
             kill_ec |= kb.where_(fs, |p| p.p.has_ec);
         }
 
@@ -173,7 +173,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
     })?;
 
     let mut ec_stripe_coming = false;
-    if need(o::erasure_code) && r.erasure_code() != 0 {
+    if need(o::erasure_code) && r.erasure_code() {
         let target = r.background_target();
         let redundancy = u32::from(r.data_replicas()).wrapping_sub(1);
 

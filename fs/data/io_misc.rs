@@ -51,7 +51,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
                             sectors: u64, opts: &InodeOpts, i_sectors_delta: &mut i64,
                             write_point: WritePointSpecifier) -> Result<(), BchError> {
     let fs = t.fs();
-    let unwritten = opts.nocow != 0 &&
+    let unwritten = opts.nocow &&
         fs.version() >= MetadataVersion::unwritten_extents;
 
     // the slot, trimmed whatever @iter's flags
