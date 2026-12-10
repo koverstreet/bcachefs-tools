@@ -442,7 +442,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         // a full bucket has no fragmentation lru position (0), and the blocks
         // a sparse stripe has left are typically full buckets
         let movable = if time == u64::MAX {
-            a.data_type().0 < DataType::NR && a.data_type().is_movable() && a.sectors_dirty() != 0
+            a.data_type().known().is_some() && a.data_type().is_movable() && a.sectors_dirty() != 0
         } else {
             let lru_idx = a.lru_idx_fragmentation(&ca);
             lru_idx != 0 && lru_idx <= time

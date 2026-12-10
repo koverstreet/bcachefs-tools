@@ -224,7 +224,7 @@ impl CsumType {
     /// Whether @fs can use it - a type this version knows, and an encryption
     /// type only with the key loaded.
     pub fn valid(self, fs: &Fs) -> bool {
-        self.0 < CsumType::NR && (!self.is_encryption() || fs.encryption_key().is_some())
+        self.known().is_some() && (!self.is_encryption() || fs.encryption_key().is_some())
     }
 
     /// @data's checksum, of a type that takes no key - nor so a nonce, or a

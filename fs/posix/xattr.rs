@@ -94,11 +94,6 @@ const TYPE_NAMES: [(&str, XattrType); 5] = [
 ];
 
 impl XattrType {
-    /// Whether this version has a handler for it.
-    pub fn known(self) -> bool {
-        TYPE_NAMES.iter().any(|&(_, ty)| ty == self)
-    }
-
     pub fn is_acl(self) -> bool {
         matches!(self, Self::POSIX_ACL_ACCESS |
                        Self::POSIX_ACL_DEFAULT)
@@ -178,9 +173,9 @@ pub fn to_text(out: &mut Printbuf, k: BkeySC<'_, Xattr<Unvalidated>>) {
     let ty = x.ty();
 
     match ty.prefix() {
-        Some(prefix)       => write!(out, "{prefix}"),
-        None if ty.known() => write!(out, "(type {})", ty.0),
-        None               => write!(out, "(unknown type {})", ty.0),
+        Some(prefix)                 => write!(out, "{prefix}"),
+        None if ty.known().is_some() => write!(out, "(type {})", ty.0),
+        None                         => write!(out, "(unknown type {})", ty.0),
     }
 
     let bytes    = &x.x_name_and_value;
@@ -215,7 +210,7 @@ impl crate::btree::bkey::BkeyOps for Xattr {
         bkey_fsck_err_on!(v, have > max, xattr_val_size_too_big,
                           "value too big ({} > {})", have, max)?;
 
-        bkey_fsck_err_on!(v, !x.ty().known(), xattr_invalid_type,
+        bkey_fsck_err_on!(v, x.ty().known().is_none(), xattr_invalid_type,
                           "invalid type ({})", x.x_type)?;
 
         // within the value, by the size checked above

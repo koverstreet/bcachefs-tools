@@ -52,7 +52,7 @@ impl StripeWhole {
 
     /// A checksum type this version doesn't know is an error, not a guess.
     pub fn csum_type_check(&self, fs: &Fs) -> Result<(), BchError> {
-        if self.csum_type.get().0 >= CsumType::NR {
+        if self.csum_type.get().known().is_none() {
             return fs.throw(Errcode::stripe_unknown_csum_type);
         }
         Ok(())

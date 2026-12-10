@@ -211,7 +211,7 @@ impl Btree {
     /// The key types it may hold - deleted, which every btree may, and its
     /// own. None for a btree this code doesn't know.
     pub const fn key_types(self) -> BkeyTypes {
-        if self.0 < Self::NR {
+        if self.known().is_some() {
             self.holds().union(BkeyTypes::deleted)
         } else {
             BkeyTypes::empty()

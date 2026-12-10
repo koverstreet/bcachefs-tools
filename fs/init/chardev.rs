@@ -763,7 +763,7 @@ fn data(fs: &Fs, arg: IoctlData) -> Result<i32, BchError> {
         return fs.throw(Errcode::EPERM_non_admin);
     }
 
-    if u32::from(arg.op) >= DataOp::NR || arg.flags != 0 {
+    if DataOp(arg.op.into()).known().is_none() || arg.flags != 0 {
         return fs.throw(Errcode::EINVAL_ioctl_data_bad_op);
     }
 

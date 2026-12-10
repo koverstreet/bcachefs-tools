@@ -126,7 +126,7 @@ impl DevDataType {
     /// in the table, but not in a device's usage, which has no slot for them.
     pub fn known_data_type(&self) -> Option<DataType> {
         let t = self.data_type.get();
-        (t.0 < DataType::NR).then_some(t)
+        t.known()
     }
 }
 

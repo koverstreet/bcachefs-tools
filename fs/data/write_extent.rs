@@ -205,7 +205,7 @@ fn write_op_decode(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioR
 
 fn csum_err(fs: &Fs, op: &WriteArgs, st: &WriteState, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
     let ty = st.crc.csum_type.get();
-    let ty_name: &dyn core::fmt::Display = if ty.0 < CsumType::NR { &ty } else { &"(unknown)" };
+    let ty_name: &dyn core::fmt::Display = if ty.known().is_some() { &ty } else { &"(unknown)" };
     write_op_error(fs, op, update, st.pos.offset, format_args!(
         "error verifying existing checksum while moving existing data (memory corruption?)\n  \
          expected {:0x}:{:0x} got {:0x}:{:0x} type {}",

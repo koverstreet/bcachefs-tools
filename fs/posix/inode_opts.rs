@@ -80,7 +80,7 @@ pub struct InodeOpt(InodeOptId);
 
 impl InodeOpt {
     pub const fn of(id: InodeOptId) -> Self {
-        assert!(id.0 < InodeOptId::NR, "not an inode option");
+        assert!(id.known().is_some(), "not an inode option");
         InodeOpt(id)
     }
 
@@ -276,7 +276,7 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
      * btree read time: that would reject valid inodes from newer
      * versions.)
      */
-    if unlikely(ret.data_checksum as u32 >= CsumOpt::NR) {
+    if unlikely(CsumOpt(ret.data_checksum.into()).known().is_none()) {
         ret.data_checksum = fs.opts.data_checksum.get() as _;
         ret.set_data_checksum_from_inode(false);
     }

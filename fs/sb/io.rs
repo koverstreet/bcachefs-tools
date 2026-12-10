@@ -150,7 +150,7 @@ use bitvec::array::BitArray;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
-    Btree, Csum, CsumType, DataType, DegradedAction, ErrorAction, Key, MetadataVersion, Nonce,
+    Btree, Csum, DataType, DegradedAction, ErrorAction, Key, MetadataVersion, Nonce,
     SINGLE_DEVICE_SB_FIELDS, Sb, SbCompat, SbCompats, SbFeature, SbFeatures, SbFieldCrypt,
     SbFieldExt, SbFieldExtWhole, SbFieldType, SbFieldTypes, SbHead, SbLayout};
 use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
@@ -1264,7 +1264,7 @@ fn read_one_super(io: &mut SbIo, storage: &mut SbStorage, offset: u64,
         };
 
         let ty = h.csum_type();
-        sb_err_on!(err, ty.0 >= CsumType::NR || ty.is_encryption(),
+        sb_err_on!(err, ty.known().is_none() || ty.is_encryption(),
                    invalid_sb_csum_type, "unknown checksum type {ty}")?;
 
         // XXX: verify MACs

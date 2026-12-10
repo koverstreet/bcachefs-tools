@@ -928,7 +928,7 @@ impl<S: InPlace> AllocV4<S> {
     /// fraction of 1 << 31, for movable data with room it isn't using:
     /// alloc_lru_idx_fragmentation().
     pub fn lru_idx_fragmentation(&self, ca: &Dev) -> u64 {
-        if self.data_type().0 >= DataType::NR ||
+        if self.data_type().known().is_none() ||
            !self.data_type().is_movable() ||
            self.sectors_fragmented(ca) == 0 {
             return 0;

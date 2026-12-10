@@ -10,7 +10,7 @@ use crate::data::reconcile::trigger::{extent_rebalance_v1_to_text, extent_reconc
 use crate::data::durability::BkeyVDurability;
 use crate::btree::{bkey::{BkeyOps, ValidateFlags, BkeyValidateFrom}, trigger::Trigger};
 use crate::util::{vstructs::Unvalidated, rcu::ReadGuard, Printbuf, ToText};
-use crate::format::{Btree, CompressionType, MetadataVersion, BKEY_PTRS_MAX,
+use crate::format::{Btree, MetadataVersion, BKEY_PTRS_MAX,
     REPLICAS_MAX};
 
 // ── validate ─────────────────────────────────────────────────────────────
@@ -113,7 +113,7 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
 
                 bkey_fsck_err_on!(v, !csum_type.valid(fs), ptr_crc_csum_type_unknown,
                                   "invalid checksum type")?;
-                bkey_fsck_err_on!(v, crc.compression_type.get().0 >= CompressionType::NR,
+                bkey_fsck_err_on!(v, crc.compression_type.get().known().is_none(),
                                   ptr_crc_compression_type_unknown, "invalid compression type")?;
 
                 bkey_fsck_err_on!(v, u32::from(crc.offset).wrapping_add(crc.live_size) > crc.uncompressed_size,

@@ -646,6 +646,7 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
         unsafe impl crate::util::vstructs::Plain for #name {}
         #(#le_values)*
     });
+    let known_arm = (!names.is_empty()).then(|| quote!(#(Self::#names)|* => Some(self),));
     out.extend(match e.kind {
         EnumKind::Closed => {
             // what it prints as: its label
@@ -681,6 +682,15 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
             impl #name {
                 #(#docs pub const #names: Self = Self(#values);)*
                 pub const fn from_bits(v: #repr) -> Self { Self(v) }
+
+                /// It, if it's a variant: a value read from outside may not be.
+                #[allow(unreachable_patterns)]
+                pub const fn known(self) -> Option<Self> {
+                    match self {
+                        #known_arm
+                        _ => None,
+                    }
+                }
             }
             #int_impls
         },

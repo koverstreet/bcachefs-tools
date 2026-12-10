@@ -142,7 +142,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
     // versioning was wrong - and getting it wrong would otherwise panic
     // converting it. The io options have had the same fallback: safe to take.
     let mut rb = r;
-    if u32::from(rb.data_checksum()) >= CsumOpt::NR {
+    if CsumOpt(rb.data_checksum().into()).known().is_none() {
         rb.set_data_checksum(opts.data_checksum);
     }
     if !CompressionOptValue::valid(rb.background_compression()) {

@@ -217,7 +217,7 @@ impl DevlistEntry {
     pub(crate) fn new(data_type: DataType, devs: DevsList) -> Self {
         assert!(data_type.0 != 0 &&
                 data_type != DataType::sb &&
-                data_type.0 < DataType::NR,
+                data_type.known().is_some(),
                 "replicas entry of data type {}", data_type.0);
 
         let mut r = ReplicasPadded::default();

@@ -174,7 +174,7 @@ pub(crate) fn csum_validate(v: &BkeyValidate<'_, '_>, h: &InlineDataCsum)
     -> Result<(), BchError>
 {
     let ty = h.csum_type.get();
-    bkey_fsck_err_on!(v, ty.0 >= CsumType::NR || ty.is_encryption(),
+    bkey_fsck_err_on!(v, ty.known().is_none() || ty.is_encryption(),
                       inline_data_csum_type_bad, "inline data with checksum type {}", ty.0)
 }
 

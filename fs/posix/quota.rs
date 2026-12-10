@@ -858,7 +858,7 @@ mod vfs {
             return fs.throw(Errcode::erofs_quota_set_info);
         }
 
-        let Some(ty) = u32::try_from(ty).ok().map(QuotaType).filter(|t| t.0 < QuotaType::NR) else {
+        let Some(ty) = u32::try_from(ty).ok().map(QuotaType).and_then(QuotaType::known) else {
             return fs.throw(Errcode::EINVAL_quota_set_info_bad_type);
         };
 

@@ -350,7 +350,7 @@ fn pread_raw(file: &File<InodeFile>, inode: &InodeInfo, user: UserArg<IoctlPread
 {
     let fs = inode.fs();
     let a = user.read()?;
-    if !PreadRawFlags::all().contains(a.flags) || a.err.pad != 0 {
+    if a.flags.known().is_none() || a.err.pad != 0 {
         return fs.throw(Errcode::EINVAL_pread_raw_args);
     }
     if a.len == 0 {

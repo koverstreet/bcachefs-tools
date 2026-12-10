@@ -545,9 +545,10 @@ pub(crate) fn journal_entry_validate(fs: &Fs, e: &mut [u8], version: MetadataVer
 }
 
 pub fn journal_entry_to_text(out: &mut Printbuf, fs: Option<&Fs>, e: &JsetEntry<Unvalidated>) {
-    JsetEntryType(e.type_.into()).to_text(out);
+    let t = JsetEntryType(e.type_.into());
+    t.to_text(out);
 
-    if u32::from(e.type_) < JsetEntryType::NR {
+    if t.known().is_some() {
         prt!(out, ": ");
         if let Ok(r) = e.typed() {
             JsetEntry_match!(r, a => a.to_text(e, out, fs))
