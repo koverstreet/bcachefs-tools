@@ -48,6 +48,7 @@ use bcachefs_kernel::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags,
     UpdateTriggerFlags,
 };
+use bcachefs_kernel::btree::trans_attempt::TransAttempt;
 use bcachefs_kernel::data::write::WriteFlags;
 use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::posix::{inode::InodeUnpacked, inode};
@@ -237,10 +238,8 @@ pub struct Cli {
     #[arg(long)]
     norecovery: bool,
 
-    /// Open read-write with full recovery: journal replay, scheduled repair
-    /// passes, version upgrades. Required for update/set/sb set. On a
-    /// damaged filesystem this can repair - rewrite - the state you may
-    /// have wanted to inspect.
+    /// Open read-write: journal replay, then stop - no repair passes, but
+    /// version upgrades still run. Required for update/set/sb set.
     #[arg(long)]
     rw: bool,
 
@@ -298,10 +297,23 @@ fn parse_assign(s: &str) -> Result<(&str, &str)> {
         .ok_or_else(|| anyhow!("expected field=value, got '{s}'"))
 }
 
+fn parse_assigns<'a>(args: &[&'a str]) -> Result<Vec<(&'a str, &'a str)>> {
+    args.iter().map(|s| parse_assign(s)).collect()
+}
+
+/// A leading @flag: whether it's there, and the arguments after it.
+fn take_flag<'a, 'b>(args: &'a [&'b str], flag: &str) -> (bool, &'a [&'b str]) {
+    match args {
+        [f, rest @ ..] if *f == flag => (true, rest),
+        _ => (false, args),
+    }
+}
+
 /// The bcachefs to_text methods are the faithful rendering of the on-disk
 /// structs - that is their purpose. The typeinfo field tables are for
 /// addressing fields on the write side (update/set), not for display.
-fn render_key(fs: &Fs, k: AnyKeySC<'_, Unvalidated>, key_only: bool) -> String {
+fn render_key<'k>(fs: &Fs, k: impl Into<AnyKeySC<'k, Unvalidated>>, key_only: bool) -> String {
+    let k = k.into();
     if key_only {
         format!("{}\n", k.k)
     } else {
@@ -400,10 +412,7 @@ fn set_fields(
 ) -> Result<(), BchError> {
     for (field, val) in assigns {
         let ret = if raw { k.set_raw(fs, field, val) } else { k.set(fs, field, val) };
-        if let Err(e) = ret {
-            *user_err = Some(anyhow!("{e}"));
-            return Err(no_key_err());
-        }
+        ret.map_err(|e| self::user_err(user_err, anyhow!("{e}")))?;
     }
     Ok(())
 }
@@ -456,8 +465,8 @@ fn render_read<'k>(fs: &Fs, k: impl Into<AnyKeySC<'k, Unvalidated>>, how: Render
         Render::Full => Ok(render_key(fs, k, false)),
         Render::KeyOnly => Ok(render_key(fs, k, true)),
         Render::Fields(_) | Render::RawFields(_) if k.k.key_type().is_deleted() => {
-            let (inode, offset, snapshot) = (k.k.p.inode, k.k.p.offset, k.k.p.snapshot);
-            Err(anyhow!("no key at {inode}:{offset}:{snapshot}"))
+            let pos = k.k.p;
+            Err(anyhow!("no key at {pos}"))
         }
         Render::Fields(paths) => render_key_fields(fs, k, paths),
         Render::RawFields(paths) => render_raw_fields(k, paths),
@@ -477,7 +486,7 @@ enum ReadOp {
 fn cmd_read(fs: &Fs, op: ReadOp, btree: Btree, pos: Bpos, level: u32, filtered: bool,
             how: Render<'_>) -> Result<String> {
     let trans = bcachefs_kernel::btree_trans!(fs);
-    let mut user_err: Option<anyhow::Error> = None;
+    let mut err = None;
     let out = trans.lockrestart_do(|t| {
         let mut iter;
         let out = if level > 0 {
@@ -497,17 +506,13 @@ fn cmd_read(fs: &Fs, op: ReadOp, btree: Btree, pos: Bpos, level: u32, filtered: 
             }
         }?;
         match out {
-            Some(k) => render_read(fs, k, how).map_err(|e| {
-                // Render errors (bad field path, no key for a field read)
-                // are the user's, not the transaction's: stash and abort
-                // the retry loop with a stand-in errcode.
-                user_err = Some(e);
-                BchError::from(Errcode::ENOENT_bkey_type_mismatch)
-            }),
+            // Render errors (bad field path, no key for a field read) are the
+            // user's, not the transaction's
+            Some(k) => render_read(fs, k, how).map_err(|e| user_err(&mut err, e)),
             None => Ok("(no key)\n".to_string()),
         }
     });
-    match user_err {
+    match err {
         Some(e) => Err(e),
         None => Ok(out?),
     }
@@ -588,11 +593,7 @@ fn cmd_list(fs: &Fs, btree: Btree, start: Bpos, end: Bpos, level: u32,
             out.push_str("(interrupted)\n");
             return Ok(ControlFlow::Break(()));
         }
-        if key_only {
-            out.push_str(&format!("{}\n", k.k));
-        } else {
-            out.push_str(&format!("{}\n", k.to_text(fs)));
-        }
+        out.push_str(&render_key(fs, k, key_only));
         Ok(ControlFlow::Continue(()))
     })?;
     Ok(out)
@@ -648,18 +649,33 @@ fn cmd_list_online(handle: &BcachefsHandle, fs: &Fs,
             out.push_str("(interrupted)\n");
             return ControlFlow::Break(());
         }
-        if key_only {
-            out.push_str(&format!("{}\n", k.k));
-        } else {
-            out.push_str(&format!("{}\n", k.to_text(fs)));
-        }
+        out.push_str(&render_key(fs, k, key_only));
         ControlFlow::Continue(())
     }).map_err(|e| anyhow!("BCH_IOCTL_QUERY_BTREE_KEYS: {e}"))?;
     Ok(out)
 }
 
-fn no_key_err() -> BchError {
+/// A user's error out of a transaction - no key, a bad field value - kept in
+/// @user_err, and the stand-in error that stops the transaction.
+fn user_err(user_err: &mut Option<anyhow::Error>, e: anyhow::Error) -> BchError {
+    *user_err = Some(e);
     Errcode::ENOENT_bkey_type_mismatch.into()
+}
+
+/// @f committed in a transaction of its own: what goes wrong that's the
+/// user's it reports through user_err(), and that's the error, not the
+/// transaction's.
+fn commit_user(
+    fs:    &Fs,
+    what:  &str,
+    mut f: impl FnMut(&TransAttempt<'_, '_>, &mut Option<anyhow::Error>) -> Result<(), BchError>,
+) -> Result<String> {
+    let trans = bcachefs_kernel::btree_trans!(fs);
+    let mut err = None;
+    match trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| f(t, &mut err)) {
+        Ok(())  => Ok(String::new()),
+        Err(e)  => Err(err.unwrap_or_else(|| anyhow!("{what} failed: {e}"))),
+    }
 }
 
 fn cmd_update(
@@ -670,49 +686,32 @@ fn cmd_update(
     assigns: &[(&str, &str)],
     raw: bool,
 ) -> Result<String> {
-    let trans = bcachefs_kernel::btree_trans!(fs);
-    let mut user_err: Option<anyhow::Error> = None;
+    commit_user(fs, "update", |t, err| {
+        let mut iter = if level > 0 {
+            BtreeIter::new_level(t, btree, pos, level, BtreeIterFlags::INTENT)
+        } else {
+            BtreeIter::new(t, btree, pos, RAW_EXACT | BtreeIterFlags::INTENT)
+        };
+        let Some(k) = iter.peek_slot(t)?.filter(|k| !k.k.key_type().is_deleted()) else {
+            return Err(user_err(err, anyhow!("no key at {pos}")));
+        };
 
-    let commit = trans.commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            let mut iter;
-            let k = if level > 0 {
-                iter = BtreeIter::new_level(t, btree, pos, level, BtreeIterFlags::INTENT);
-                iter.peek_slot(t)?
+        let mut new = SetKey::of(k);
+        set_fields(fs, &mut new, assigns, raw, err)?;
+        let new = unsafe { t.bkey_copy_unchecked(&new)? };
+
+        // A btree node pointer is its node's key, and updating it is an
+        // interior update, which commits itself
+        if level > 0 {
+            return if raw {
+                t.btree_node_update_key_at_pos_raw(btree, level, new)
             } else {
-                iter = BtreeIter::new(t, btree, pos, RAW_EXACT | BtreeIterFlags::INTENT);
-                iter.peek_slot(t)?
+                t.btree_node_update_key_at_pos(btree, level, new)
             };
-            let Some(k) = k.filter(|k| !k.k.key_type().is_deleted()) else {
-                let (inode, offset, snapshot) = (pos.inode, pos.offset, pos.snapshot);
-                user_err = Some(anyhow!("no key at {inode}:{offset}:{snapshot}"));
-                return Err(no_key_err());
-            };
+        }
 
-            let mut new = SetKey::of(k);
-            set_fields(fs, &mut new, assigns, raw, &mut user_err)?;
-            let new = unsafe { t.bkey_copy_unchecked(&new)? };
-
-            // A btree node pointer is its node's key, and updating it is an
-            // interior update, which commits itself
-            if level > 0 {
-                return if raw {
-                    t.btree_node_update_key_at_pos_raw(btree, level, new)
-                } else {
-                    t.btree_node_update_key_at_pos(btree, level, new)
-                };
-            }
-
-            t.update(&iter, new, raw_flags(UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE, raw))
-        },
-    );
-
-    match commit {
-        Ok(()) => Ok(String::new()),
-        Err(e) => Err(user_err.unwrap_or_else(|| anyhow!("update failed: {e}"))),
-    }
+        t.update(&iter, new, raw_flags(UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE, raw))
+    })
 }
 
 /// The -r writes: no triggers. They would restamp what was just set (an
@@ -731,67 +730,40 @@ fn raw_flags(flags: UpdateTriggerFlags, raw: bool) -> UpdateTriggerFlags {
 fn cmd_copy(fs: &Fs, btree: Btree, pos: Bpos, new_pos: Bpos, level: u32, assigns: &[(&str, &str)],
             raw: bool) -> Result<String>
 {
-    let trans = bcachefs_kernel::btree_trans!(fs);
-    let mut user_err: Option<anyhow::Error> = None;
-
-    let commit = trans.commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            if level > 0 {
-                let no_key = |p: Bpos| {
-                    let (inode, offset, snapshot) = (p.inode, p.offset, p.snapshot);
-                    anyhow!("no key at level {level}, {inode}:{offset}:{snapshot}")
-                };
-
-                let mut new_iter = BtreeIter::new_level(t, btree, new_pos, level, BtreeIterFlags::empty());
-                if new_pos != pos &&
-                   new_iter.peek_slot(t)?.is_some_and(|k| !k.k.key_type().is_deleted() && k.k.p == new_pos) {
-                    let (inode, offset, snapshot) = (new_pos.inode, new_pos.offset, new_pos.snapshot);
-                    user_err = Some(anyhow!("level {level}, {inode}:{offset}:{snapshot} is occupied"));
-                    return Err(no_key_err());
-                }
-
-                let mut iter = BtreeIter::new_level(t, btree, pos, level, BtreeIterFlags::empty());
-                let Some(k) = iter.peek_slot(t)?.filter(|k| !k.k.key_type().is_deleted()) else {
-                    user_err = Some(no_key(pos));
-                    return Err(no_key_err());
-                };
-
-                let mut new = SetKey::of(k);
-                new.k.p = new_pos;
-                set_fields(fs, &mut new, assigns, true, &mut user_err)?;
-                return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
+    commit_user(fs, "copy", |t, err| {
+        if level > 0 {
+            let mut new_iter = BtreeIter::new_level(t, btree, new_pos, level, BtreeIterFlags::empty());
+            if new_pos != pos &&
+               new_iter.peek_slot(t)?.is_some_and(|k| !k.k.key_type().is_deleted() && k.k.p == new_pos) {
+                return Err(user_err(err, anyhow!("level {level}, {new_pos} is occupied")));
             }
 
-            let mut iter = BtreeIter::new(t, btree, pos, RAW_EXACT);
-            let k = iter.peek_slot(t)?;
-            let Some(k) = k.filter(|k| !k.k.key_type().is_deleted()) else {
-                let (inode, offset, snapshot) = (pos.inode, pos.offset, pos.snapshot);
-                user_err = Some(anyhow!("no key at {inode}:{offset}:{snapshot}"));
-                return Err(no_key_err());
+            let mut iter = BtreeIter::new_level(t, btree, pos, level, BtreeIterFlags::empty());
+            let Some(k) = iter.peek_slot(t)?.filter(|k| !k.k.key_type().is_deleted()) else {
+                return Err(user_err(err, anyhow!("no key at level {level}, {pos}")));
             };
 
-            let mut new_iter = BtreeIter::new(t, btree, new_pos,
-                                              RAW_EXACT | BtreeIterFlags::INTENT);
-            let old = new_iter.peek_slot(t)?;
-            if old.is_some_and(|old| !old.k.key_type().is_deleted()) {
-                let (inode, offset, snapshot) = (new_pos.inode, new_pos.offset, new_pos.snapshot);
-                user_err = Some(anyhow!("{inode}:{offset}:{snapshot} is occupied"));
-                return Err(no_key_err());
-            }
+            let mut new = SetKey::of(k);
+            new.k.p = new_pos;
+            set_fields(fs, &mut new, assigns, true, err)?;
+            return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
+        }
 
-            let mut new = t.bkey_reassemble(k)?;
-            new.k_mut().p = new_pos;
+        let mut iter = BtreeIter::new(t, btree, pos, RAW_EXACT);
+        let Some(k) = iter.peek_slot(t)?.filter(|k| !k.k.key_type().is_deleted()) else {
+            return Err(user_err(err, anyhow!("no key at {pos}")));
+        };
 
-            t.update(&new_iter, new, raw_flags(UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE, raw))
-        },
-    );
+        let mut new_iter = BtreeIter::new(t, btree, new_pos, RAW_EXACT | BtreeIterFlags::INTENT);
+        if new_iter.peek_slot(t)?.is_some_and(|old| !old.k.key_type().is_deleted()) {
+            return Err(user_err(err, anyhow!("{new_pos} is occupied")));
+        }
 
-    match commit {
-        Ok(()) => Ok(String::new()),
-        Err(e) => Err(user_err.unwrap_or_else(|| anyhow!("copy failed: {e}"))),
-    }
+        let mut new = t.bkey_reassemble(k)?;
+        new.k_mut().p = new_pos;
+
+        t.update(&new_iter, new, raw_flags(UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE, raw))
+    })
 }
 
 /// The node the pointer at @pos, at @level of @btree, points to, rewritten:
@@ -820,65 +792,43 @@ fn cmd_set(
     let ty: BkeyType = type_name.parse().map_err(|_| anyhow!("unknown key type '{type_name}'"))?;
     let info = ty.info().expect("a key type by name is one this code knows");
 
-    let trans = bcachefs_kernel::btree_trans!(fs);
-    let mut user_err: Option<anyhow::Error> = None;
+    commit_user(fs, "set", |t, err| {
+        // A zeroed value of the struct's fixed size, in a buffer set() can
+        // grow it into - vartail elements (damage errors[n]) lie beyond the
+        // struct:
+        let mut new = SetKey::new(ty, pos, info.size);
 
-    let commit = trans.commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            if level > 0 {
-                if ty.is_deleted() {
-                    let mut iter = BtreeIter::new_level(t, btree, pos, level, BtreeIterFlags::empty());
-                    if iter.peek_slot(t)?.is_none_or(|k| k.k.key_type().is_deleted()) {
-                        let (inode, offset, snapshot) = (pos.inode, pos.offset, pos.snapshot);
-                        user_err = Some(anyhow!("no key at level {level}, {inode}:{offset}:{snapshot}"));
-                        return Err(no_key_err());
-                    }
+        if level > 0 {
+            if ty.is_deleted() {
+                let mut iter = BtreeIter::new_level(t, btree, pos, level, BtreeIterFlags::empty());
+                if iter.peek_slot(t)?.is_none_or(|k| k.k.key_type().is_deleted()) {
+                    return Err(user_err(err, anyhow!("no key at level {level}, {pos}")));
                 }
-
-                let mut new = SetKey::new(ty, pos, info.size);
-                set_fields(fs, &mut new, assigns, true, &mut user_err)?;
-                return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
             }
 
-            // Deletion has two meanings. Raw (the default): remove this
-            // exact key - a filtered iter would have update()
-            // convert the deletion into a whiteout whenever the key is
-            // visible in an ancestor snapshot, so deleting a whiteout
-            // silently rewrites it as itself. -s: delete within pos's
-            // snapshot - the filtered iter gets exactly that conversion,
-            // the same semantics as a runtime delete. The peek is just
-            // the traverse update() requires.
-            let (iter_flags, update_flags) = if in_snapshot {
-                (BtreeIterFlags::INTENT, UpdateTriggerFlags::empty())
-            } else {
-                (RAW_EXACT | BtreeIterFlags::INTENT,
-                 UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
-            };
-            let update_flags = raw_flags(update_flags, raw);
-            let mut iter = BtreeIter::new(
-                t,
-                btree,
-                pos,
-                iter_flags,
-            );
-            iter.peek_slot(t)?;
+            set_fields(fs, &mut new, assigns, true, err)?;
+            return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
+        }
 
-            // A zeroed value of the struct's fixed size, in a buffer set()
-            // can grow it into - vartail elements (damage errors[n]) lie
-            // beyond the struct:
-            let mut new = SetKey::new(ty, pos, info.size);
-            set_fields(fs, &mut new, assigns, false, &mut user_err)?;
+        // Deletion has two meanings. Raw (the default): remove this
+        // exact key - a filtered iter would have update()
+        // convert the deletion into a whiteout whenever the key is
+        // visible in an ancestor snapshot, so deleting a whiteout
+        // silently rewrites it as itself. -s: delete within pos's
+        // snapshot - the filtered iter gets exactly that conversion,
+        // the same semantics as a runtime delete. The peek is just
+        // the traverse update() requires.
+        let (iter_flags, update_flags) = if in_snapshot {
+            (BtreeIterFlags::INTENT, UpdateTriggerFlags::empty())
+        } else {
+            (RAW_EXACT | BtreeIterFlags::INTENT, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
+        };
+        let mut iter = BtreeIter::new(t, btree, pos, iter_flags);
+        iter.peek_slot(t)?;
 
-            t.update(&iter, unsafe { t.bkey_copy_unchecked(&new)? }, update_flags)
-        },
-    );
-
-    match commit {
-        Ok(()) => Ok(String::new()),
-        Err(e) => Err(user_err.unwrap_or_else(|| anyhow!("set failed: {e}"))),
-    }
+        set_fields(fs, &mut new, assigns, false, err)?;
+        t.update(&iter, unsafe { t.bkey_copy_unchecked(&new)? }, raw_flags(update_flags, raw))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,6 +1012,11 @@ struct Repl<'a> {
 }
 
 impl Repl<'_> {
+    /// The snapshot context, for @btree: none if its keys aren't snapshotted.
+    fn ctx(&self, btree: Btree) -> Option<u32> {
+        self.snapshot.filter(|_| btree_uses_snapshots(btree))
+    }
+
     /// The nodes keys were injected into written: once each, after all of a
     /// batch's keys, which share one bset - not one per key, each with a block
     /// of the node to itself.
@@ -1110,47 +1065,38 @@ struct Cmd {
     handler: CmdHandler,
 }
 
+/// A command on keys: what the table's entries differ from.
+const KEY_CMD: Cmd = Cmd {
+    name: "", aliases: &[], usage: "", completes_btree: true, subcommands: &[],
+    nostart_ok: false, needs_rw: false, needs_journal: false, handler: h_help,
+};
+
+/// A command that isn't on keys, and works without the btree.
+const OTHER_CMD: Cmd = Cmd { completes_btree: false, nostart_ok: true, ..KEY_CMD };
+
 const COMMANDS: &[Cmd] = &[
-    Cmd { name: "get", aliases: &[], usage: "get [-L <level>] [-k|-r] <btree> <pos> [<field>..]",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: false, needs_journal: false, handler: h_read },
-    Cmd { name: "peek", aliases: &[], usage: "peek [-k] <btree> <pos> [<field>..]",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: false, needs_journal: false, handler: h_read },
-    Cmd { name: "peek_prev", aliases: &[], usage: "peek_prev [-k] <btree> <pos> [<field>..]",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: false, needs_journal: false, handler: h_read },
-    Cmd { name: "list", aliases: &[], usage: "list [-L <level>] [-k] <btree> [start] [end]",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: false, needs_journal: false, handler: h_list },
-    Cmd { name: "update", aliases: &[], usage: "update [-L <level>] [-r] <btree> <pos> <field=val>...",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: true, needs_journal: false, handler: h_update },
-    Cmd { name: "set", aliases: &[], usage: "set [-L <level>] [-s] [-r] <btree> <pos> <type> [field=val]...",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: true, needs_journal: false, handler: h_set },
-    Cmd { name: "copy", aliases: &[], usage: "copy [-L <level>] [-r] <btree> <pos> <new_pos> [field=val]...",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: true, needs_journal: false, handler: h_copy },
-    Cmd { name: "rewrite", aliases: &[], usage: "rewrite -L <level> <btree> <pos>",
-          completes_btree: true, subcommands: &[],
-          nostart_ok: false, needs_rw: true, needs_journal: false, handler: h_rewrite },
-    Cmd { name: "sb", aliases: &[], usage: "sb get [-d <dev>] <field> | sb set [-d <dev>] <field=val>",
-          completes_btree: false, subcommands: &["get", "set"],
-          nostart_ok: true, needs_rw: false, needs_journal: false, handler: h_sb },
-    Cmd { name: "snapshot", aliases: &[], usage: "snapshot [<id>|none]",
-          completes_btree: false, subcommands: &[],
-          nostart_ok: true, needs_rw: false, needs_journal: false, handler: h_snapshot },
-    Cmd { name: "list_journal", aliases: &[],
-          usage: "list_journal [-k [+-]<btree>:<pos>[-<btree>:<pos>],...]",
-          completes_btree: false, subcommands: &[],
-          nostart_ok: false, needs_rw: false, needs_journal: true, handler: h_list_journal },
-    Cmd { name: "help", aliases: &["?"], usage: "help",
-          completes_btree: false, subcommands: &[],
-          nostart_ok: true, needs_rw: false, needs_journal: false, handler: h_help },
-    Cmd { name: "quit", aliases: &["exit", "q"], usage: "quit",
-          completes_btree: false, subcommands: &[],
-          nostart_ok: true, needs_rw: false, needs_journal: false, handler: h_quit },
+    Cmd { name: "get", usage: "get [-L <level>] [-k|-r] <btree> <pos> [<field>..]",
+          handler: h_read, ..KEY_CMD },
+    Cmd { name: "peek", usage: "peek [-k] <btree> <pos> [<field>..]", handler: h_read, ..KEY_CMD },
+    Cmd { name: "peek_prev", usage: "peek_prev [-k] <btree> <pos> [<field>..]",
+          handler: h_read, ..KEY_CMD },
+    Cmd { name: "list", usage: "list [-L <level>] [-k] <btree> [start] [end]",
+          handler: h_list, ..KEY_CMD },
+    Cmd { name: "update", usage: "update [-L <level>] [-r] <btree> <pos> <field=val>...",
+          needs_rw: true, handler: h_update, ..KEY_CMD },
+    Cmd { name: "set", usage: "set [-L <level>] [-s] [-r] <btree> <pos> <type> [field=val]...",
+          needs_rw: true, handler: h_set, ..KEY_CMD },
+    Cmd { name: "copy", usage: "copy [-L <level>] [-r] <btree> <pos> <new_pos> [field=val]...",
+          needs_rw: true, handler: h_copy, ..KEY_CMD },
+    Cmd { name: "rewrite", usage: "rewrite -L <level> <btree> <pos>",
+          needs_rw: true, handler: h_rewrite, ..KEY_CMD },
+    Cmd { name: "sb", usage: "sb get [-d <dev>] <field> | sb set [-d <dev>] <field=val>",
+          subcommands: &["get", "set"], handler: h_sb, ..OTHER_CMD },
+    Cmd { name: "snapshot", usage: "snapshot [<id>|none]", handler: h_snapshot, ..OTHER_CMD },
+    Cmd { name: "list_journal", usage: "list_journal [-k [+-]<btree>:<pos>[-<btree>:<pos>],...]",
+          nostart_ok: false, needs_journal: true, handler: h_list_journal, ..OTHER_CMD },
+    Cmd { name: "help", aliases: &["?"], usage: "help", handler: h_help, ..OTHER_CMD },
+    Cmd { name: "quit", aliases: &["exit", "q"], usage: "quit", handler: h_quit, ..OTHER_CMD },
 ];
 
 fn h_quit(_: &mut Repl, _: &Cmd, _: &[&str]) -> Result<ControlFlow<(), String>> {
@@ -1208,8 +1154,7 @@ fn h_read(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), S
         (true, _, _) => bail!("-k and field selection are mutually exclusive"),
     };
     let btree = parse_btree(btree)?;
-    let ctx = repl.snapshot
-        .filter(|_| btree_uses_snapshots(btree) && !pos_has_explicit_snapshot(pos));
+    let ctx = repl.ctx(btree).filter(|_| !pos_has_explicit_snapshot(pos));
     let mut pos = parse_pos(pos)?;
     if let Some(snap) = ctx {
         pos.snapshot = snap;
@@ -1228,18 +1173,13 @@ fn h_read(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), S
 
 fn h_list(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), String>> {
     let (level, args) = take_level(args)?;
-    let (key_only, args) = match args {
-        ["-k", rest @ ..] => (true, rest),
-        _ => (false, args),
-    };
+    let (key_only, args) = take_flag(args, "-k");
     let (btree, rest) = args
         .split_first()
         .ok_or_else(|| anyhow!("usage: {}", cmd.usage))?;
     let btree = parse_btree(btree)?;
-    let ctx = repl.snapshot.filter(|_| {
-        btree_uses_snapshots(btree)
-            && !rest.iter().take(2).any(|s| pos_has_explicit_snapshot(s))
-    });
+    let ctx = repl.ctx(btree)
+        .filter(|_| !rest.iter().take(2).any(|s| pos_has_explicit_snapshot(s)));
     let mut start = rest.first().map_or(Ok(POS_MIN), |s| parse_pos(s))?;
     let end = rest.get(1).map_or(Ok(SPOS_MAX), |s| parse_pos_ctx(s, ctx))?;
     // A filtered iterator's snapshot comes from the start pos - it's the
@@ -1254,10 +1194,7 @@ fn h_list(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), S
 
 fn h_update(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), String>> {
     let (level, args) = take_level(args)?;
-    let (raw, args) = match args {
-        ["-r", rest @ ..] => (true, rest),
-        _ => (false, args),
-    };
+    let (raw, args) = take_flag(args, "-r");
     let [btree, pos, assigns @ ..] = args else {
         bail!("usage: {}", cmd.usage);
     };
@@ -1265,13 +1202,10 @@ fn h_update(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(),
         bail!("usage: {}", cmd.usage);
     }
     let fs = repl.fs.offline()?;
-    let assigns = assigns
-        .iter()
-        .map(|s| parse_assign(s))
-        .collect::<Result<Vec<_>>>()?;
+    let assigns = parse_assigns(assigns)?;
     let btree = parse_btree(btree)?;
-    let ctx = repl.snapshot.filter(|_| btree_uses_snapshots(btree));
-    Ok(ControlFlow::Continue(cmd_update(fs, btree, parse_pos_ctx(pos, ctx)?, level, &assigns, raw)?))
+    let pos = parse_pos_ctx(pos, repl.ctx(btree))?;
+    Ok(ControlFlow::Continue(cmd_update(fs, btree, pos, level, &assigns, raw)?))
 }
 
 fn h_set(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), String>> {
@@ -1294,13 +1228,9 @@ fn h_set(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), St
         bail!("-s: a btree node pointer isn't in a snapshot");
     }
     let fs = repl.fs.offline()?;
-    let assigns = assigns
-        .iter()
-        .map(|s| parse_assign(s))
-        .collect::<Result<Vec<_>>>()?;
+    let assigns = parse_assigns(assigns)?;
     let btree = parse_btree(btree)?;
-    let ctx = repl.snapshot.filter(|_| btree_uses_snapshots(btree));
-    let pos = parse_pos_ctx(pos, ctx)?;
+    let pos = parse_pos_ctx(pos, repl.ctx(btree))?;
     let out = cmd_set(fs, btree, pos, level, type_name, &assigns, in_snapshot, raw)?;
     if level > 0 {
         repl.injected.push((btree, level, pos));
@@ -1310,10 +1240,7 @@ fn h_set(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), St
 
 fn h_copy(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), String>> {
     let (level, args) = take_level(args)?;
-    let (raw, args) = match args {
-        ["-r", rest @ ..] => (true, rest),
-        _ => (false, args),
-    };
+    let (raw, args) = take_flag(args, "-r");
     let [btree, pos, new_pos, assigns @ ..] = args else {
         bail!("usage: {}", cmd.usage);
     };
@@ -1321,12 +1248,9 @@ fn h_copy(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), S
         bail!("field=val on a copy only with -L: a btree node pointer's");
     }
     let fs = repl.fs.offline()?;
-    let assigns = assigns
-        .iter()
-        .map(|s| parse_assign(s))
-        .collect::<Result<Vec<_>>>()?;
+    let assigns = parse_assigns(assigns)?;
     let btree = parse_btree(btree)?;
-    let ctx = repl.snapshot.filter(|_| btree_uses_snapshots(btree));
+    let ctx = repl.ctx(btree);
     let new_pos = parse_pos_ctx(new_pos, ctx)?;
     let out = cmd_copy(fs, btree, parse_pos_ctx(pos, ctx)?, new_pos, level, &assigns, raw)?;
     if level > 0 {
