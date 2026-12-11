@@ -34,9 +34,7 @@ available options.")
             .help("Device path(s)"))
 }
 
-fn cmd_set_option(argv: Vec<String>) -> Result<()> {
-    let matches = set_option_cmd().get_matches_from(argv);
-
+fn cmd_set_option(matches: clap::ArgMatches) -> Result<()> {
     let devices: Vec<&String> = matches.get_many::<String>("devices").unwrap().collect();
     let dev_idxs: Vec<u32> = matches.get_many::<u32>("dev-idx")
         .map(|v| v.copied().collect())
@@ -239,4 +237,4 @@ fn name_to_dev_idx(fs: &Fs, name: &str) -> Option<usize> {
         .map(|ca| ca.dev_idx as usize)
 }
 
-pub const CMD: super::CmdDef = raw_cmd!("set-fs-option", "Set filesystem options", cmd_set_option);
+pub const CMD: super::CmdDef = built_cmd!("set-fs-option", "Set filesystem options", set_option_cmd(), cmd_set_option);

@@ -45,9 +45,7 @@ fn device_add_cmd() -> Command {
             .help("Device to add"))
 }
 
-fn cmd_device_add(argv: Vec<String>) -> Result<()> {
-    let matches = device_add_cmd().get_matches_from(argv);
-
+fn cmd_device_add(matches: clap::ArgMatches) -> Result<()> {
     let fs_path = matches.get_one::<String>("filesystem").unwrap();
     let dev_path = matches.get_one::<String>("device").unwrap();
     let force = matches.get_flag("force");
@@ -618,7 +616,7 @@ fn cmd_device_evacuate(cli: EvacuateCli) -> Result<()> {
     }
 }
 
-pub const CMD_ADD: super::CmdDef = raw_cmd!("add", "Add a device to a filesystem", cmd_device_add);
+pub const CMD_ADD: super::CmdDef = built_cmd!("add", "Add a device to a filesystem", device_add_cmd(), cmd_device_add);
 pub const CMD_ONLINE: super::CmdDef = typed_cmd!("online", "Bring a device online", OnlineCli, cmd_device_online);
 pub const CMD_OFFLINE: super::CmdDef = typed_cmd!("offline", "Take a device offline", OfflineCli, cmd_device_offline);
 pub const CMD_REMOVE: super::CmdDef = typed_cmd!("remove", "Remove a device", RemoveCli, cmd_device_remove);

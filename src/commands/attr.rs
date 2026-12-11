@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use bcachefs_kernel::opts::{opt, Opt, OptFlags};
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use rustix::fs::{removexattr, setxattr, statx, AtFlags, StatxFlags, XattrFlags};
 use walkdir::cursor::Cursor;
 
@@ -159,9 +159,7 @@ option, or --remove-all to clear all per-file options.")
             .required(true))
 }
 
-fn cmd_setattr(argv: Vec<String>) -> Result<()> {
-    let matches = setattr_cmd().get_matches_from(argv);
-
+fn cmd_setattr(matches: ArgMatches) -> Result<()> {
     let remove_all = matches.get_flag("remove-all");
     let opts = opts::options_from_matches(&matches, OptFlags::inode);
     let mut failed = 0;
@@ -197,8 +195,7 @@ options.")
             .required(true))
 }
 
-fn cmd_getattr(argv: Vec<String>) -> Result<()> {
-    let matches = getattr_cmd().get_matches_from(argv);
+fn cmd_getattr(matches: ArgMatches) -> Result<()> {
     let effective = matches.get_flag("effective");
     let all = matches.get_flag("all");
     let prefix = if effective { "bcachefs_effective" } else { "bcachefs" };
@@ -270,9 +267,7 @@ fn do_reflink_propagate(path: &str, set_may_update: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_reflink_option_propagate(argv: Vec<String>) -> Result<()> {
-    let matches = reflink_option_propagate_cmd().get_matches_from(argv);
-
+fn cmd_reflink_option_propagate(matches: ArgMatches) -> Result<()> {
     let set_may_update = matches.get_flag("set-may-update");
     let files: Vec<&String> = matches.get_many("files").unwrap().collect();
 
@@ -291,6 +286,9 @@ fn cmd_reflink_option_propagate(argv: Vec<String>) -> Result<()> {
     }
 }
 
-pub const CMD_SETATTR: super::CmdDef = raw_cmd!("set-file-option", "Set file-level options", cmd_setattr);
-pub const CMD_GETATTR: super::CmdDef = raw_cmd!("get-file-option", "Show file-level options", cmd_getattr);
-pub const CMD_REFLINK_PROPAGATE: super::CmdDef = raw_cmd!("reflink-option-propagate", "Propagate options to reflinked files", cmd_reflink_option_propagate);
+pub const CMD_SETATTR: super::CmdDef = built_cmd!("set-file-option", "Set file-level options",
+                                                 setattr_cmd(), cmd_setattr);
+pub const CMD_GETATTR: super::CmdDef = built_cmd!("get-file-option", "Show file-level options",
+                                                 getattr_cmd(), cmd_getattr);
+pub const CMD_REFLINK_PROPAGATE: super::CmdDef = built_cmd!("reflink-option-propagate",
+    "Propagate options to reflinked files", reflink_option_propagate_cmd(), cmd_reflink_option_propagate);

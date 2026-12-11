@@ -66,19 +66,36 @@ macro_rules! typed_cmd {
     }};
 }
 
+/// Define a command whose clap Command @cmd builds at runtime - one with the
+/// opts table's options: @handler gets its matches.
+#[macro_export]
+macro_rules! built_cmd {
+    ($name:literal, $about:literal, $cmd:expr, $handler:expr) => {
+        built_cmd!($name, $about, aliases: [], $cmd, $handler)
+    };
+    ($name:literal, $about:literal, aliases: [$($alias:literal),*], $cmd:expr, $handler:expr) => {{
+        fn __cmd() -> clap::Command { $cmd }
+        fn __run(argv: Vec<String>) -> std::process::ExitCode {
+            use std::process::Termination;
+            $handler(__cmd().get_matches_from(argv)).report()
+        }
+        $crate::commands::CmdDef {
+            name: $name, about: $about, aliases: &[$($alias),*],
+            kind: $crate::commands::CmdKind::Typed { cmd: __cmd, run: __run },
+        }
+    }};
+}
+
 /// Define a raw command (manual arg parsing).
 #[macro_export]
 macro_rules! raw_cmd {
-    ($name:literal, $about:literal, $handler:expr) => {
-        raw_cmd!($name, $about, aliases: [], $handler)
-    };
-    ($name:literal, $about:literal, aliases: [$($alias:literal),*], $handler:expr) => {{
+    ($name:literal, $about:literal, $handler:expr) => {{
         fn __run(argv: Vec<String>) -> std::process::ExitCode {
             use std::process::Termination;
             $handler(argv).report()
         }
         $crate::commands::CmdDef {
-            name: $name, about: $about, aliases: &[$($alias),*],
+            name: $name, about: $about, aliases: &[],
             kind: $crate::commands::CmdKind::Raw { run: __run },
         }
     }};

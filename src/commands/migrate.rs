@@ -543,8 +543,7 @@ fn migrate_superblock(dev_path: &str, sb_offset: u64) -> Result<()> {
 
 // ---- Public command entry points ----
 
-fn cmd_migrate(argv: Vec<String>) -> Result<()> {
-    let matches = migrate_cmd().get_matches_from(argv);
+fn cmd_migrate(matches: clap::ArgMatches) -> Result<()> {
     let encrypted = matches.get_flag("encrypted");
 
     let mut fs_opts = OptsGiven::default();
@@ -585,5 +584,5 @@ fn cmd_migrate_superblock(cli: MigrateSuperblockCli) -> Result<()> {
     migrate_superblock(&cli.device, cli.offset)
 }
 
-pub const CMD_MIGRATE: super::CmdDef = raw_cmd!("migrate", "Migrate existing filesystem to bcachefs", cmd_migrate);
+pub const CMD_MIGRATE: super::CmdDef = built_cmd!("migrate", "Migrate existing filesystem to bcachefs", migrate_cmd(), cmd_migrate);
 pub const CMD_MIGRATE_SUPERBLOCK: super::CmdDef = typed_cmd!("migrate-superblock", "Move superblock to standard location", MigrateSuperblockCli, cmd_migrate_superblock);

@@ -33,7 +33,7 @@ use bcachefs_kernel::sb::SbFieldType;
 use bcachefs_kernel::{POS_MIN, SPOS_MAX, pos};
 use clap::Parser;
 
-use crate::commands::format::{parse_format_args, FormatCmd};
+use crate::commands::format::{format_cmd, parse_format_args, FormatCmd};
 use crate::commands::format_util::{DevOpts, FormatOpts};
 use bcachefs_kernel::sb::io::SbResize;
 use bcachefs_kernel::format::{Btree, CompressionType, DataType, DataTypes, BkeyType, SbFeatures};
@@ -588,8 +588,8 @@ fn image_update_inner(
 
 // --- Argument parsing ---
 
-fn cmd_image_create(argv: Vec<String>) -> Result<()> {
-    let cfg = parse_format_args(FormatCmd::Image, argv)?;
+fn cmd_image_create(m: clap::ArgMatches) -> Result<()> {
+    let cfg = parse_format_args(FormatCmd::Image, &m)?;
     let passphrase = cfg.passphrase()?;
     let source = cfg.source.as_deref().expect("image create's arguments have a --source");
 
@@ -640,7 +640,8 @@ fn cmd_image_update(cli: ImageUpdateCli) -> Result<()> {
     image_update_inner(&cli.source, &cli.image, cli.keep_alloc, verbosity)
 }
 
-pub const CMD_CREATE: super::CmdDef = raw_cmd!("create", "Create a filesystem image", cmd_image_create);
+pub const CMD_CREATE: super::CmdDef = built_cmd!("create", "Create a filesystem image",
+                                                 format_cmd(FormatCmd::Image), cmd_image_create);
 pub const CMD_UPDATE: super::CmdDef = typed_cmd!("update", "Update a filesystem image", ImageUpdateCli, cmd_image_update);
 pub const CMD: super::CmdDef = super::CmdDef {
     name: "image", about: "Filesystem image commands", aliases: &[],

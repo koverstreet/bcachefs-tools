@@ -16,7 +16,7 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
 use bcachefs_kernel::os::blkdev;
@@ -60,7 +60,7 @@ fn opt_flags() -> OptFlags {
 }
 const DEVICE_OPTIONS: &str = "Device options";
 
-fn format_cmd(cmd: FormatCmd) -> Command {
+pub(crate) fn format_cmd(cmd: FormatCmd) -> Command {
     let (name, about, devices) = match cmd {
         FormatCmd::Format => ("format", "Create a new bcachefs filesystem on one or more devices",
                               Arg::new("devices").action(ArgAction::Append)),
@@ -249,14 +249,12 @@ enum Given<'a> {
     Device(&'a String),
 }
 
-pub(crate) fn parse_format_args(cmd: FormatCmd, argv: Vec<String>) -> Result<FormatConfig> {
-    let m = format_cmd(cmd).get_matches_from(argv);
-
-    let mut given: Vec<_> = option_occurrences(&m, opt_flags()).into_iter()
+pub(crate) fn parse_format_args(cmd: FormatCmd, m: &ArgMatches) -> Result<FormatConfig> {
+    let mut given: Vec<_> = option_occurrences(m, opt_flags()).into_iter()
         .map(|(i, opt, v)| (i, Given::Opt(opt, v)))
-        .chain(occurrences(&m, "replicas").map(|(i, &r)| (i, Given::Replicas(r))))
-        .chain(occurrences(&m, "fs_size").map(|(i, &s)| (i, Given::FsSize(s))))
-        .chain(occurrences(&m, "devices").map(|(i, d)| (i, Given::Device(d))))
+        .chain(occurrences(m,"replicas").map(|(i, &r)| (i, Given::Replicas(r))))
+        .chain(occurrences(m,"fs_size").map(|(i, &s)| (i, Given::FsSize(s))))
+        .chain(occurrences(m,"devices").map(|(i, d)| (i, Given::Device(d))))
         .collect();
     given.sort_by_key(|g| g.0);
 
@@ -342,8 +340,8 @@ pub(crate) fn parse_format_args(cmd: FormatCmd, argv: Vec<String>) -> Result<For
     })
 }
 
-fn cmd_format(argv: Vec<String>) -> Result<()> {
-    let cfg = parse_format_args(FormatCmd::Format, argv)?;
+fn cmd_format(m: ArgMatches) -> Result<()> {
+    let cfg = parse_format_args(FormatCmd::Format, &m)?;
     let passphrase = cfg.passphrase()?;
     let fmt_opts = cfg.format_opts(passphrase.as_ref());
     let mut fs_opts = cfg.fs_opts;
@@ -461,4 +459,5 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-pub const CMD: super::CmdDef = raw_cmd!("format", "Format a new filesystem", aliases: ["mkfs"], cmd_format);
+pub const CMD: super::CmdDef = built_cmd!("format", "Format a new filesystem", aliases: ["mkfs"],
+                                          format_cmd(FormatCmd::Format), cmd_format);
