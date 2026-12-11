@@ -188,6 +188,7 @@ pub mod posix {
     pub mod fix_reflink_p;
     pub mod inode;
     pub mod inode_format;
+    pub mod inode_info;
     pub mod inode_opts;
     #[cfg(kernel)]
     pub mod ioctl;

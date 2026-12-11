@@ -8,7 +8,7 @@ use core::ffi::CStr;
 
 use crate::posix::{inode::InodeUnpacked, xattr::XattrType};
 
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 
 /// Ours: a dentry of this filesystem, its inode an InodeInfo.
 pub type Dentry<'a> = crate::os::dentry::Dentry<'a, InodeInfo>;

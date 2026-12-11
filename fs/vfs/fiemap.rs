@@ -40,7 +40,7 @@ use crate::os::{fiemap::Fiemap, folio::FsMapping};
 use crate::fs::Fs;
 use crate::snapshots::subvolume;
 
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use crate::format::{Btree, BkeyType, CompressionType};
 
 enum Mapping {

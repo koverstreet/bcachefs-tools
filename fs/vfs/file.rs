@@ -69,7 +69,7 @@
 
 use crate::c;
 use crate::fs::FsFlag;
-use crate::vfs::inode::{InodeInfoFlag, PagecacheAdd, PagecacheBlock};
+use crate::posix::inode_info::{InodeInfoFlag, PagecacheAdd, PagecacheBlock};
 use crate::errcode::{Errcode, BchError};
 use crate::snapshots::subvolume;
 use crate::types::CStatic;
@@ -83,7 +83,7 @@ use core::cmp::{max, min};
 use kernel::page::PAGE_SHIFT;
 use cstruct_macros::vtable;
 
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use super::io;
 use super::folio::FolioSpan;
 use super::folio_reservation::FolioReservation;

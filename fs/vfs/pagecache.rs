@@ -42,7 +42,7 @@ use super::buffered_write::{self, WriteBegun};
 use super::folio::{Folio, FolioGuard, FolioLocked, FolioSpan, FolioStateGuard, HeldFolio, LockedFolio, Mapping,
                    Readahead};
 use super::folio_reservation::FolioReservation;
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use sum_refinements::Form;
 
 #[stable_enum(closed)]

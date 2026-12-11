@@ -36,7 +36,7 @@ use crate::types::Biased;
 
 use super::dentry::Dentry;
 use crate::os::{iattr::{Chown, Iattr, ATTR_CTIME}, super_block::IsInode};
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 
 use crate::posix::inode_format::InodeFlags as F;
 

@@ -26,7 +26,7 @@ use crate::posix::namei::CreateFlags;
 use crate::posix::quota_format::QuotaTypes;
 use crate::posix::str_hash::HashInfo;
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
-use crate::vfs::inode::InodeInfoFlag;
+use crate::posix::inode_info::InodeInfoFlag;
 use crate::posix::dirent::{self, Dirent};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::{inode, namei, quota, str_hash};
@@ -39,7 +39,8 @@ use cstruct_macros::vtable;
 use kernel::sync::aref::ARef;
 
 use super::dentry::Dentry;
-use super::inode::{InodeInfo, InodeRef};
+use super::inode::InodeRef;
+use crate::posix::inode_info::InodeInfo;
 use crate::os::iattr::{ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::super_block::IsInode;
 use crate::os::inode_ops::InodeOps;

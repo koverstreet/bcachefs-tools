@@ -16,7 +16,7 @@ use cstruct_macros::vtable;
 use super::dentry::Dentry;
 use crate::os::fiemap::Fiemap;
 use crate::os::inode_ops::{InodeOps, InodeVTable};
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use super::namei::DirOps;
 
 pub(super) struct FileInodeOps;

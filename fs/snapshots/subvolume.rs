@@ -498,7 +498,7 @@ pub(crate) fn revoked_io(fs: &Fs, inum: SubvolInum, e: &BchError) -> bool {
 
     #[cfg(kernel)]
     if fs.vfs.inode_cache.with_cached(inum, |inode| {
-        inode.ei_flags.swap(crate::vfs::inode::InodeInfoFlag::EI_INODE_REVOKED_REPORTED, true)
+        inode.ei_flags.swap(crate::posix::inode_info::InodeInfoFlag::EI_INODE_REVOKED_REPORTED, true)
     }) == Some(true) {
         return true;
     }

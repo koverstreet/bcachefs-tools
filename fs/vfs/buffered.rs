@@ -23,7 +23,7 @@
  */
 
 use super::folio::{FolioLocked, FolioSpan, Mapping, ReadPart, Readahead};
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use super::pagecache;
 use crate::btree::bkey::{pos, prelude::*, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
@@ -48,7 +48,7 @@ use crate::util::errno::Errno;
 use core::pin::Pin;
 use pin_init::{pin_data, pin_init, pinned_drop, stack_pin_init};
 use crate::opts::IoOpts;
-use crate::vfs::inode::PagecacheAdd;
+use crate::posix::inode_info::PagecacheAdd;
 
 type F = ReadFlags;
 /// A single folio's read: its caller waits for each extent's

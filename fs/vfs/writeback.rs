@@ -13,7 +13,7 @@ use crate::util::errno::Errno;
 use crate::alloc::{foreground::{OPEN_BUCKETS_COUNT, Watermark}, write_point::WritePointSpecifier};
 use crate::opts::IoOpts;
 use crate::util::time_stats::TimeStat;
-use crate::vfs::inode::InodeInfoFlag;
+use crate::posix::inode_info::InodeInfoFlag;
 use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
 use crate::data::in_flight::Limit;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};

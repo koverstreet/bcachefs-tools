@@ -8,7 +8,7 @@
 //! partially_uptodate is the read's to keep; the rest is under the state's
 //! lock, lock_state()'s.
 
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use crate::vfs::pagecache::{FolioSectors, FolioSector, FolioState};
 use crate::errcode::BchError;
 use crate::util::errno::Errno;

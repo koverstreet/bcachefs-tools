@@ -14,21 +14,63 @@ use crate::c;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::mode::{S_IFDIR, S_IFLNK, S_IFREG};
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum};
-use crate::vfs::inode::{InodeQuota, InodeInfoFlag};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::util::alloc::{flags, AllocError, Flags};
 use crate::os::{module::{Quiesced, ThisModule}, slab::KmemCache, workqueue::WorkAt};
+use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use core::mem::offset_of;
 use core::ptr::NonNull;
 
-use super::inode::InodeInfo;
-use crate::os::vfs_inode::New;
+use super::inode::VfsInodeInfo;
+use crate::posix::inode_info::{InodeInfo, Vfs};
+use crate::os::vfs_inode::{New, VfsInode};
 
-pub(crate) static INODE_CACHE: KmemCache<InodeInfo<New>> = KmemCache::new();
+pub(crate) static INODE_CACHE: KmemCache<VfsInodeInfo<New>> = KmemCache::new();
 
 pub type NewInode = crate::os::vfs_inode::NewInode<InodeInfo>;
+
+impl<St> Vfs for VfsInode<Fs, St> {
+    fn fs(&self) -> &Fs {
+        self.sb().fs()
+    }
+
+    fn update_after_write(&self, fs: &Fs, bi: &InodeUnpacked, fields: u32) {
+        self.set_nlink(bi.nlink());
+        self.set_uid(bi.bi_uid);
+        self.set_gid(bi.bi_gid);
+        self.set_mode(bi.bi_mode);
+
+        if fields & ATTR_SIZE != 0 {
+            self.set_size(bi.bi_size);
+        }
+        if fields & ATTR_ATIME != 0 {
+            self.set_atime(fs.time_to_timespec(bi.bi_atime as i64));
+        }
+        if fields & ATTR_MTIME != 0 {
+            self.set_mtime(fs.time_to_timespec(bi.bi_mtime as i64));
+        }
+        if fields & ATTR_CTIME != 0 {
+            self.set_ctime(fs.time_to_timespec(bi.bi_ctime as i64));
+        }
+
+        use crate::posix::inode_format::InodeFlags as F;
+        for (on, flag) in [(bi.flag(F::sync),      c::S_SYNC),
+                           (bi.flag(F::immutable), c::S_IMMUTABLE),
+                           (bi.flag(F::append),    c::S_APPEND),
+                           (bi.flag(F::noatime),   c::S_NOATIME),
+                           (bi.casefold(fs),                 c::S_CASEFOLD)] {
+            self.set_flag(flag, on);
+        }
+    }
+
+    fn fold_times(&self, fs: &Fs, bi: &mut InodeUnpacked) {
+        bi.bi_atime = fs.timespec_to_time(self.atime()) as u64;
+        bi.bi_mtime = fs.timespec_to_time(self.mtime()) as u64;
+        bi.bi_ctime = fs.timespec_to_time(self.ctime()) as u64;
+    }
+}
 
 #[cstruct_macros::incoherent]
 impl NewInode {
@@ -40,7 +82,7 @@ impl NewInode {
         let _gfp = MemallocFlags::for_gfp(gfp);
         let slot = fs.vfs.inodes.get_slot().ok()?;
 
-        NewInode::alloc(sb, gfp, InodeInfo::<New>::init(sb, slot, gfp))
+        NewInode::alloc(sb, gfp, VfsInodeInfo::<New>::init(sb, slot, gfp))
     }
 
     /// As new(), in @t: without blocking under its locks - else with them
@@ -60,17 +102,12 @@ impl NewInode {
 
         self.v.set_ino(inum.inum);
         self.ei_inum = inum;
-        self.update_after_write(trans, bi, !0);
+        self.init_from(trans, bi, subvol);
 
         self.v.set_blocks(bi.bi_sectors);
         self.v.set_rdev(bi.rdev());
         self.v.set_generation(bi.bi_generation);
         self.v.set_size(bi.bi_size);
-
-        *self.ei_quota.get_mut() = InodeQuota { ei_qid: crate::posix::quota::qid(bi), ei_quota_reserved: 0 };
-        if subvol.snap() {
-            self.ei_flags.set(InodeInfoFlag::EI_INODE_SNAPSHOT, true);
-        }
 
         match self.v.mode().file_type() {
             S_IFREG => {

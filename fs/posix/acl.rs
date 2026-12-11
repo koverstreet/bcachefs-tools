@@ -186,7 +186,7 @@ mod vfs {
     use crate::util::vstructs::Validated;
     use crate::os::iattr::{ATTR_CTIME, ATTR_MODE};
     use crate::os::posix_acl::{NewPosixAcl, PosixAcl};
-    use crate::vfs::inode::InodeInfo;
+    use crate::posix::inode_info::InodeInfo;
     use crate::posix::xattr::{self, Xattrs};
 
     // ── To and from disk ─────────────────────────────────────────────────

@@ -42,7 +42,7 @@ use crate::os::fs_type::{FsType, FsTypeTable, SuperData};
 use crate::os::super_block::{MountedOn, ReconfSuper, Root};
 use pin_init::{init, Init};
 
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use super::status_fd::StatusFile;
 
 pub(crate) struct Bcachefs;

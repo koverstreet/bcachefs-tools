@@ -25,7 +25,8 @@ use crate::prt;
 use crate::os::kernel::HZ;
 use core::ptr::NonNull;
 
-use super::inode::{InodeInfo, InodeRef};
+use super::inode::InodeRef;
+use crate::posix::inode_info::InodeInfo;
 use super::new_inode::NewInode;
 use crate::os::{super_block::IsInode, vfs_inode::VfsInode};
 

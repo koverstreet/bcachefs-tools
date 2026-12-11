@@ -358,7 +358,7 @@ mod vfs {
     use crate::os::posix_acl::AclType;
     use crate::os::xattr::{posix_acl_list_prefix, Handler, XattrHandler, XattrHandlers, XattrPrefix, XattrVTable};
     use crate::os::iattr::ATTR_CTIME;
-    use crate::vfs::inode::InodeInfo;
+    use crate::posix::inode_info::InodeInfo;
 
     /// What listxattr writes into: as C's struct xattr_buf. Without a buffer,
     /// only how much would be written is counted.

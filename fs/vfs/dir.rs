@@ -43,7 +43,7 @@ use crate::types::CStatic;
 use cstruct_macros::vtable;
 
 use super::io::fsync;
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use super::ioctl::fs_file_ioctl;
 
 const READDIR_32_FIRST: i64 = 2;

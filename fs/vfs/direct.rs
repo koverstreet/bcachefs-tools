@@ -17,7 +17,7 @@ use crate::os::kernel::SECTOR_SIZE;
 use crate::data::{extents::ReadFlags, read::{self, ReadErrRef, ReadErrReport, Rbio}};
 use crate::opts::IoOpts;
 use crate::snapshots::subvolume::SubvolInum;
-use crate::vfs::inode::PagecacheAdd;
+use crate::posix::inode_info::PagecacheAdd;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::os::blkdev::plugged;

@@ -15,7 +15,7 @@ use crate::init::{dev::DevsMask, error::{count_fsck_err, id}};
 use crate::posix::{inode::InodeUnpacked, inode};
 use crate::sb::members::DevWriteRefKind;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
-use crate::vfs::inode::PagecacheBlock;
+use crate::posix::inode_info::PagecacheBlock;
 use crate::data::dev_bio::DevBio;
 use crate::data::durability::BkeyVDurability;
 use crate::data::extents::{Allocation, BkeyVExtents, Data};
@@ -39,7 +39,8 @@ use crate::util::Nsecs;
 use crate::{fsck_err_on, prt};
 
 use crate::os::iattr::{Chown, Iattr, ATTR_CTIME, ATTR_MTIME};
-use super::inode::{InodeInfo, QuotaReservation};
+use super::inode::QuotaReservation;
+use crate::posix::inode_info::InodeInfo;
 use crate::os::vfs_inode::VfsInode;
 use sum_refinements::Form;
 
@@ -316,7 +317,7 @@ impl InodeInfo {
     }
 
     pub(crate) fn truncate(&self, new_size: u64, attr: &mut Iattr, chown: Chown) -> Result<(), BchError> {
-        use crate::vfs::inode::InodeInfoFlag::{EI_INODE_ERROR, EI_INODE_FLUSH_ON_CLOSE};
+        use crate::posix::inode_info::InodeInfoFlag::{EI_INODE_ERROR, EI_INODE_FLUSH_ON_CLOSE};
 
         let fs = self.fs();
         let v = self.vfs();

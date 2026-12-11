@@ -24,7 +24,7 @@ use crate::util::{Nsecs, Printbuf, rcu::read_lock};
 use cstruct_macros::vtable;
 
 use super::dentry::Dentry;
-use super::inode::InodeInfo;
+use crate::posix::inode_info::InodeInfo;
 use crate::os::{super_block::{SuperOps, SuperVTable}, iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME}};
 use crate::types::CStatic;
 
