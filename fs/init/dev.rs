@@ -2036,7 +2036,7 @@ impl Fs {
                 m.nbuckets = new_nbuckets.into();
                 m.set_resize_on_mount(false);
 
-                sb.sb_mut().features.update(|f| f - SbFeatures::small_image);
+                sb.sb_mut().features -= SbFeatures::small_image;
                 self.write_super(&mut sb);
             }
 

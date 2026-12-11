@@ -177,7 +177,7 @@ fn section_add(sb: &mut (impl SbResize + ?Sized), mut start: u64, mut end: u64) 
     f.start[i..].rotate_right(1);
     f.start[i] = JournalSeqBlacklistEntry { start: Le64::new(start), end: Le64::new(end) };
 
-    sb.sb_mut().features.update(|f| f | SbFeatures::journal_seq_blacklist_v3);
+    sb.sb_mut().features |= SbFeatures::journal_seq_blacklist_v3;
     true
 }
 

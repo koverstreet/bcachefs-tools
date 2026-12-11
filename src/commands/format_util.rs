@@ -222,7 +222,7 @@ pub fn format(
     sb.sb_mut().set_extent_bp_shift(16);
 
     if opts.version > MetadataVersion::disk_accounting_big_endian {
-        sb.sb_mut().features.update(|f| f | SbFeatures::ALL);
+        sb.sb_mut().features |= SbFeatures::ALL;
     }
 
     // Internal UUID (different from user_uuid)

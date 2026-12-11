@@ -567,7 +567,7 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &Opts, read_offset: u64,
     sb_compatible(sb, out)?;
 
     if opts.no_version_check == 0 {
-        let incompat = sb.features.get() - SbFeatures::all();
+        let incompat = sb.features - SbFeatures::all();
         let incompat_bit = if !incompat.is_empty() {
             incompat.into_bits().trailing_zeros()
         } else if sb.features_hi.get() != 0 {
@@ -752,7 +752,7 @@ impl Fs {
     pub(crate) fn set_feature(&self, feature: SbFeature) {
         let mut sb = self.sb_lock();
         if !self.feature(feature) {
-            sb.sb_mut().features.update(|f| f | feature);
+            sb.sb_mut().features |= feature;
             self.write_super(&mut sb);
         }
     }
@@ -771,7 +771,7 @@ impl Fs {
             "Now allowing incompatible features up to {v}, previously allowed up to {allowed}\n"));
 
         let s = sb.sb_mut();
-        s.features.update(|f| f | SbFeatures::ALL);
+        s.features |= SbFeatures::ALL;
         s.update_version_incompat_allowed(|a| a.max(v));
 
         set_upgrade_incompat(&mut sb, allowed, v);
@@ -804,7 +804,7 @@ pub(crate) fn check_version_downgrade(fs: &Fs, sb: &mut SbLockGuard<'_>) -> bool
     if fs.sb.version_min.get() > current {
         s.version_min.set(current);
     }
-    s.compat.update(|f| f & SbCompats::all());
+    s.compat &= SbCompats::all();
 
     current < fs.sb.version.get()
 }
@@ -822,7 +822,7 @@ pub(crate) fn sb_upgrade(fs: &Fs, sb: &mut SbLockGuard<'_>, new: MetadataVersion
     let s = sb.sb_mut();
     s.version.set(new);
     if incompat {
-        s.features.update(|f| f | SbFeatures::ALL);
+        s.features |= SbFeatures::ALL;
         s.update_version_incompat_allowed(|a| a.max(new));
     }
 }
@@ -884,8 +884,8 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
 
     let have = sb.start.iter().fold(0u64, |m, f| m | 1u64.checked_shl(f.type_.get()).unwrap_or(0));
     prt!(out, "Sections:\t{}\n", names::set::<SbFieldType>(have));
-    prt!(out, "Features:\t{}\n", sb.features.get());
-    prt!(out, "Compat features:\t{}\n", sb.compat.get());
+    prt!(out, "Features:\t{}\n", sb.features);
+    prt!(out, "Compat features:\t{}\n", sb.compat);
 
     prt!(out, "\nOptions:\n");
     {
@@ -1621,9 +1621,9 @@ impl<'a> SbWrite<'a> {
 
     /// Compat feature @compat set, recorded: whether it wasn't already.
     pub fn set_compat(&mut self, compat: SbCompat) -> bool {
-        let (v, bit) = (self.sb().compat.get(), SbCompats::from(compat));
-        self.sb_mut().compat.set(v | bit);
-        self.record(!v.contains(bit))
+        let was = self.sb().compat.has(compat);
+        self.sb_mut().compat |= compat;
+        self.record(!was)
     }
 
     /// The ext section, all of it: mount grows it to its full size, so a
@@ -2738,8 +2738,8 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
     cpu.time_base_lo.set(src.time_base_lo.get() / u64::from(nsec_per_time_unit));
     cpu.time_base_hi.set(src.time_base_hi.get());
 
-    cpu.features         .set(src.features.get());
-    cpu.compat           .set(src.compat.get());
+    cpu.features         .set(src.features);
+    cpu.compat           .set(src.compat);
     cpu.multi_device     .set(src.multi_device());
     cpu.dirents_sanitized.set(src.dirents_sanitized());
 

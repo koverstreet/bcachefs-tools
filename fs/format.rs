@@ -1263,10 +1263,10 @@ pub struct Sb {
     #[members] pub flags5: SbFlags5,
     #[members] pub flags6: SbFlags6,
     pub write_time: Le64,
-    pub features: Le64<SbFeatures>,
+    pub features: SbFeatures,
     /* features 64 on: there are none yet */
     pub features_hi: Le64,
-    pub compat: Le64<SbCompats>,
+    pub compat: SbCompats,
     pub compat_hi: Le64,
 
     pub layout: SbLayout,
@@ -1454,7 +1454,7 @@ impl SbFeatures {
 
 #[stable_enum(open)]
 #[nr]
-#[mask(SbFeatures: u64)]
+#[mask(SbFeatures: u64, le)]
 #[repr(u32)]
 pub enum SbFeature {
     lz4 = 0,
@@ -1490,7 +1490,7 @@ pub enum SbFeature {
 
 #[stable_enum(open)]
 #[nr]
-#[mask(SbCompats: u64)]
+#[mask(SbCompats: u64, le)]
 #[repr(u32)]
 pub enum SbCompat {
     alloc_info = 0,

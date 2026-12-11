@@ -236,7 +236,7 @@ fn reconstruct_alloc(fs: &Fs) {
         let opts = fs.opts_writer(&mut w);
         opts.recovery_passes.set(opts.recovery_passes.get() | passes::passes_from_stable(v));
 
-        w.sb_mut().features.update(|f| f - SbFeatures::no_alloc_info);
+        w.sb_mut().features -= SbFeatures::no_alloc_info;
         w.dirty();
     }
 
@@ -1108,11 +1108,11 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
 
     {
         let mut sb = fs.sb_lock();
-        sb.sb_mut().compat.update(|f| f | SbCompats::extents_above_btree_updates_done |
-                                          SbCompats::bformat_overflow_done |
-                                          SbCompats::no_stale_ptrs |
-                                          SbCompats::stripe_frag_accounting |
-                                          SbCompats::inode_opts_propagated);
+        sb.sb_mut().compat |= SbCompats::extents_above_btree_updates_done |
+                              SbCompats::bformat_overflow_done |
+                              SbCompats::no_stale_ptrs |
+                              SbCompats::stripe_frag_accounting |
+                              SbCompats::inode_opts_propagated;
 
         check_version_downgrade(fs, &mut sb);
 

@@ -385,7 +385,7 @@ impl TransAttempt<'_, '_> {
                             stale_ptr_with_no_stale_ptrs_feature,
                             "stale cached ptr, but have no_stale_ptrs feature\n{}", k.to_text(fs))? {
                 let mut sb = fs.sb_lock();
-                sb.sb_mut().compat.update(|f| f - SbCompats::no_stale_ptrs);
+                sb.sb_mut().compat -= SbCompats::no_stale_ptrs;
                 fs.write_super(&mut sb);
             }
             return Err(Errcode::cached_ptr_stale.into());

@@ -628,7 +628,7 @@ pub(crate) fn check_set_has_compressed_data(fs: &Fs, compression_opt: u8) -> Res
     }
 
     init_features(fs, &sb, fs.sb.features.get() | f)?;
-    sb.sb_mut().features.update(|x| x | f);
+    sb.sb_mut().features |= f;
     fs.write_super(&mut sb);
     Ok(())
 }

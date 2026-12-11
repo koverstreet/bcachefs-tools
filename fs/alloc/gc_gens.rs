@@ -96,7 +96,7 @@ fn recalc_oldest_gens(fs: &Fs, start_time: u64) -> Result<(), BchError> {
 
     if !fs.compat(SbCompat::no_stale_ptrs) {
         let mut sb = fs.sb_lock();
-        sb.sb_mut().compat.update(|f| f | SbCompats::no_stale_ptrs);
+        sb.sb_mut().compat |= SbCompats::no_stale_ptrs;
         fs.write_super(&mut sb);
     }
 

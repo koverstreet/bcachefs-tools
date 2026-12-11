@@ -474,7 +474,7 @@ fn migrate_fs(
     // Set no_default_sb feature — prevents rw mount until migrate-superblock is run
     {
         let mut sb = fs.sb_lock();
-        sb.sb_mut().features.update(|f| f | SbFeatures::no_default_sb);
+        sb.sb_mut().features |= SbFeatures::no_default_sb;
         fs.write_super_ret(&mut sb)
             .map_err(|e| anyhow!("Error writing superblock: {}", e))?;
     }
@@ -589,7 +589,7 @@ fn migrate_superblock(dev_path: &str, sb_offset: u64) -> Result<()> {
     // Clear no_default_sb feature so recovery doesn't force ro
     {
         let mut sb = fs.sb_lock();
-        sb.sb_mut().features.update(|f| f - SbFeatures::no_default_sb);
+        sb.sb_mut().features -= SbFeatures::no_default_sb;
         // Also update the cached copy — c->sb.features is host-endian
         *sb.published().features.place() -= SbFeatures::no_default_sb;
         fs.write_super_ret(&mut sb)

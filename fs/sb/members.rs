@@ -11,7 +11,7 @@ use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::data_structures::strided::{Strided, StridedMut};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, Bpos, DataType, DataTypes, MemberInitialized, MemberState,
-    MetadataVersion, Sb, SbFeatures, SbFieldType};
+    MetadataVersion, Sb, SbFeature, SbFieldType};
 use crate::fs::{Dev, Fs, SbLockGuard};
 use crate::init::dev::{DiskSb, read_identity, DevFlag, DevsMask};
 use crate::init::error::{count_fsck_err, id};
@@ -390,7 +390,7 @@ fn validate_member(err: &mut Printbuf, m: &Member, sb: &Sb<Unvalidated>, i: u32)
                invalid_sb_members, "device {i}: invalid btree_bitmap_shift {}",
                m.btree_bitmap_shift)?;
 
-    let no_alloc_info = sb.features.get().contains(SbFeatures::no_alloc_info);
+    let no_alloc_info = sb.features.has(SbFeature::no_alloc_info);
     sb_err_on!(err, m.freespace_initialized() && no_alloc_info, invalid_sb_members,
                "device {i}: freespace initialized but fs has no alloc info")?;
     Ok(())

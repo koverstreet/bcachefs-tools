@@ -15,8 +15,10 @@
 //!                          stable id
 //!     NAME: value(T)       a T, any const expression - an inode option's
 //!                          width
-//!   #[mask(NAME: REPR)]  the #[flags] NAME of bit numbers, 1 << each value,
-//!                        named as their variants
+//!   #[mask(NAME: REPR[, le])]
+//!                        NAME, the enum's set: a bit per value, REPR's bits
+//!                        wide - with le, in bytes, so it's stored as it is,
+//!                        little-endian
 //!   NAME_arms!(cb [pre]) cb! { [pre] (name, value, [Type], [column]..), .. }:
 //!                        the variants as a list's rows, for what expands
 //!                        them - a table
@@ -57,6 +59,29 @@ pub(crate) enum Column {
 }
 
 pub(crate) type Columns = Vec<(Ident, Column)>;
+
+/// An enum's set, `mask(SET: REPR[, le])`: SET, REPR's bits wide. With le,
+/// it's stored little-endian - its words are bytes - so it's its own on-disk
+/// form, a superblock field's type.
+pub(crate) struct Mask {
+    set:  Ident,
+    repr: Ident,
+    le:   bool,
+}
+
+fn mask_of(args: TokenStream) -> Result<Mask, String> {
+    let (mut set, mut le) = (None, false);
+    for part in comma_list(args) {
+        match part.as_slice() {
+            [TokenTree::Ident(l)] if l == "le" => le = true,
+            [TokenTree::Ident(n), c, TokenTree::Ident(r)] if is_punct(Some(c), ':') =>
+                set = Some((n.clone(), r.clone())),
+            _ => return Err("expected mask(SET: REPR[, le])".into()),
+        }
+    }
+    let (set, repr) = set.ok_or("mask(SET: REPR[, le]): no SET: REPR")?;
+    Ok(Mask { set, repr, le })
+}
 
 /// An arm's #[COLUMN(..)]: a set's names, or an enum or value column's value.
 #[derive(Clone)]
@@ -177,7 +202,7 @@ pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenSt
             Some("own_to_text") => own_to_text = true,
             Some("nr")          => nr = true,
             Some("arm_columns") => columns = self::columns(args()?).map_err(err)?,
-            Some("mask")        => mask = Some(tag_enum(args()?).map_err(err)?),
+            Some("mask")        => mask = Some(mask_of(args()?).map_err(err)?),
             Some("doc")         => docs.extend(doc_of(a)),
             _ => {
                 let path = a.path();
@@ -198,7 +223,7 @@ pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenSt
         }
     }
     match &mask {
-        Some(m) => out.extend(set_of(&e, &arms, &m.name, &m.repr).map_err(err)?),
+        Some(m) => out.extend(set_of(&e, &arms, m).map_err(err)?),
         None if e.kind == EnumKind::Closed => out.extend(bit_enum(&e, &arms)),
         None => {}
     }
@@ -271,13 +296,17 @@ fn bit_enum_impl(e: &EnumDef, word: TokenStream, words: TokenStream) -> TokenStr
     }
 }
 
-/// #[mask(@set: @set_repr)] on enum @e, of @arms: its set, EnumSet<@e>, as
-/// many bits as @set_repr - a flag per arm, `SET::arm` - and the const fns a
-/// set takes in a const, over the bit-array's: bitvec's, on its words.
-fn set_of(e: &EnumDef, arms: &[Arm], set: &Ident, set_repr: &Ident) -> Result<TokenStream, String> {
+/// #[mask(SET: REPR[, le])] on enum @e: SET, EnumSet<@e> - its flags,
+/// `SET::arm`, and its const fns. Its words are REPR's, up to u32, or with
+/// le, bytes.
+fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStream, String> {
     let name = &e.name;
-    let bits = int_bits(&set_repr.to_string()).ok_or("#[mask(SET: REPR)]: REPR is u8 to u64")?;
-    let word_bits = bits.min(32);
+    let Mask { set, repr: set_repr, le } = mask;
+    let bits = match set_repr.to_string().as_str() {
+        "u128" if *le => 128,
+        r => int_bits(r).ok_or("#[mask(SET: REPR)]: REPR is u8 to u64, or with le, u128")?,
+    };
+    let word_bits = if *le { 8 } else { bits.min(32) };
     let (word, words) = (format_ident!("u{word_bits}"), (bits / word_bits) as usize);
     let bit_enum = bit_enum_impl(e, quote!(#word), quote!(#words));
     let (bit, past) = match e.kind {
@@ -291,6 +320,40 @@ fn set_of(e: &EnumDef, arms: &[Arm], set: &Ident, set_repr: &Ident) -> Result<To
     let shifts: Vec<Literal> = (0..words).map(|i| Literal::u32_unsuffixed(i as u32 * word_bits)).collect();
     let idx: Vec<Literal> = (0..words).map(Literal::usize_unsuffixed).collect();
     let doc = format!("A set of {name}s: its flags, a bit each - {bits} of them.");
+    let into_u64 = (bits <= 64).then(|| quote! {
+        impl From<#set> for u64 {
+            fn from(s: #set) -> u64 { s.into_bits().into() }
+        }
+    });
+    // as a field, its members by name: kvdb's
+    let type_info = le.then(|| {
+        let bytes = Literal::u8_unsuffixed((bits / 8) as u8);
+        let members = arms.iter().map(|a| {
+            let (n, label) = (&a.name, a.name.to_string());
+            quote! {
+                crate::typeinfo::FieldInfo {
+                    name:   #label,
+                    offset: 0,
+                    kind:   crate::typeinfo::FieldKind::Bits {
+                        bytes:  #bytes,
+                        endian: crate::typeinfo::Endian::Little,
+                        lo:     { let v = #name::#n; #bit } as u8,
+                        hi:     { let v = #name::#n; #bit } as u8 + 1,
+                    },
+                }
+            }
+        });
+        quote! {
+            impl crate::typeinfo::TypeInfo for #set {
+                const INFO: &'static crate::typeinfo::StructInfo = &crate::typeinfo::StructInfo {
+                    name:   stringify!(#set),
+                    size:   ::core::mem::size_of::<#set>(),
+                    shape:  crate::typeinfo::Shape::Bitfield(crate::typeinfo::Endian::Little),
+                    fields: &[#(#members),*],
+                };
+            }
+        }
+    });
 
     Ok(quote! {
         const _: () = assert!(#past <= #bits as i64, #too_many);
@@ -366,19 +429,14 @@ fn set_of(e: &EnumDef, arms: &[Arm], set: &Ident, set_repr: &Ident) -> Result<To
             fn bitor(self, r: R) -> #set { #set::of(self) | r }
         }
 
-        impl crate::types::LeValue<#set_repr> for #set {
-            fn from_int(v: #set_repr) -> Self { Self::from_bits(v) }
-            fn into_int(self) -> #set_repr { self.into_bits() }
-        }
-
-        impl From<#set> for u64 {
-            fn from(s: #set) -> u64 { s.into_bits().into() }
-        }
+        #into_u64
 
         impl TryFrom<u64> for #set {
             type Error = <#set_repr as TryFrom<u64>>::Error;
             fn try_from(v: u64) -> Result<Self, Self::Error> { #set_repr::try_from(v).map(Self::from_bits) }
         }
+
+        #type_info
     })
 }
 

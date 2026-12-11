@@ -373,7 +373,7 @@ fn finish_image(fs: &Fs, keep_alloc: bool, verbosity: u32) -> Result<(), anyhow:
     }
 
     // Set small_image feature
-    sb.sb_mut().features.update(|f| f | SbFeatures::small_image);
+    sb.sb_mut().features |= SbFeatures::small_image;
 
     // Resize members_v2 to contain only one device
     let member_bytes = sb.field::<SbFieldMembersV2>()
