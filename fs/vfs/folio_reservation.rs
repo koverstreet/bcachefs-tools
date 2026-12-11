@@ -288,4 +288,47 @@ impl InodeInfo {
         self.i_sectors_acct(None, dirty_sectors);
     }
 
+    /// @folio dirtied as far as i_size, in whole blocks, reserved for: whether
+    /// it wasn't dirty before.
+    pub(crate) fn dirty_to_eof(&self, folio: &Folio) -> bool {
+        /*
+         * Folios above i_size are expected here rather than a curiosity:
+         * truncate_setsize() drops i_size before truncate_pagecache() runs, so
+         * there's a window where the mapping still holds folios past the new
+         * end, and a folio pinned by gup stays attached to the address_space
+         * until the pin drops. FolioReservation::dirty() has the longer version.
+         *
+         * A folio entirely past i_size has nothing to reserve or account for, so
+         * drop it; one straddling i_size is clamped by the min() below and only
+         * the part still within the file gets dirtied.
+         */
+        let file_size = self.vfs().size();
+        if folio.pos() >= file_size {
+            return false;
+        }
+
+        let dirty_bytes = (min(folio.end_pos(), file_size) - folio.pos()).next_multiple_of(self.fs().block_bytes()) as usize;
+
+        let mut res = FolioReservation::new(self);
+        let span = FolioSpan { folio, offset: 0, len: dirty_bytes };
+        res.add_nofail(span).expect("a nofail folio reservation");
+        res.dirty(span)
+    }
+
+    /// @folio, its private data made, dirty or about to be: if it has no
+    /// sector state, all of it's dirty. The kernel frees a clean folio's state
+    /// to split it, and what a rebuild from the btree gives can be stale - the
+    /// ei_reserved cache, past writes it hasn't seen - so what in it is dirty,
+    /// or on disk, isn't known. Whether it had none.
+    pub(crate) fn dirty_stateless(&self, folio: &Folio) -> bool {
+        {
+            let mut s = folio.lock_state();
+            if s.state_uptodate {
+                return false;
+            }
+            s.state_uptodate = true;
+        }
+        self.dirty_to_eof(folio);
+        true
+    }
 }

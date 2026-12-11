@@ -227,7 +227,9 @@ impl InodeInfo {
             folio.read_single(mapping, false)?;
         }
 
-        folio.update_state(self)?;
+        // not rebuilt, as a partial block zeroed here is written back only if
+        // its state says it has data
+        self.dirty_stateless(&folio);
 
         let block_bytes = fs.block_bytes() as usize;
         let blocks = start_offset.next_multiple_of(block_bytes) >> 9..(end_offset / block_bytes * block_bytes) >> 9;

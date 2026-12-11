@@ -584,30 +584,7 @@ impl AddressSpaceOps for InodeInfo {
     fn dirty_folio(mapping: Mapping, folio: &Folio) -> bool {
         // the PTE lock's: what's under it mustn't sleep
         let _noreclaim = MemallocFlags::noreclaim();
-        let inode = mapping.inode();
-
-        /*
-         * Folios above i_size are expected here rather than a curiosity:
-         * truncate_setsize() drops i_size before truncate_pagecache() runs, so
-         * there's a window where the mapping still holds folios past the new
-         * end, and a folio pinned by gup stays attached to the address_space
-         * until the pin drops. FolioReservation::dirty() has the longer version.
-         *
-         * A folio entirely past i_size has nothing to reserve or account for, so
-         * drop it; one straddling i_size is clamped by the min() below and only
-         * the part still within the file gets dirtied.
-         */
-        let file_size = inode.vfs().size();
-        if folio.pos() >= file_size {
-            return false;
-        }
-
-        let dirty_bytes = (min(folio.end_pos(), file_size) - folio.pos()).next_multiple_of(inode.fs().block_bytes()) as usize;
-
-        let mut res = FolioReservation::new(inode);
-        let span = FolioSpan { folio, offset: 0, len: dirty_bytes };
-        res.add_nofail(span).expect("a nofail folio reservation");
-        res.dirty(span)
+        mapping.inode().dirty_to_eof(folio)
     }
 
     fn write_begin(_w: VfsWriter, mapping: Mapping, pos: c::loff_t, len: u32,
