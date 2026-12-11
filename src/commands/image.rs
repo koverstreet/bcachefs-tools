@@ -730,12 +730,10 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
                 if opt.flags().intersects(opt_flags) {
                     let val_str = if negated {
                         "0".to_string()
-                    } else if let Some(v) = inline_val {
-                        v.to_string()
-                    } else if !matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
-                        take_opt_value(None, &argv, &mut i, raw_name)?
-                    } else {
+                    } else if inline_val.is_none() && matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
                         "1".to_string()
+                    } else {
+                        take_opt_value(inline_val, &argv, &mut i, raw_name)?
                     };
 
                     let opts = if opt.flags().intersects(OptFlags::device) { &mut dev_opts } else { &mut fs_opts };

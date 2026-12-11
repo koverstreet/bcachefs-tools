@@ -12,13 +12,10 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-/// Iterate the options matching flag_filter, calling f for each.
-fn for_each_opt(flag_filter: OptFlags, mut f: impl FnMut(&'static str, &'static dyn Opt)) {
-    for opt in bcachefs_kernel::opts::OPTS {
-        if !opt.flags().intersects(flag_filter) { continue }
-        if opt.flags().intersects(OptFlags::hidden) { continue }
-        f(opt.name(), opt);
-    }
+/// The options matching flag_filter, but not hidden ones.
+fn opts_with(flag_filter: OptFlags) -> impl Iterator<Item = &'static dyn Opt> {
+    bcachefs_kernel::opts::OPTS.iter().copied()
+        .filter(move |o| o.flags().intersects(flag_filter) && !o.flags().intersects(OptFlags::hidden))
 }
 
 /// Format usage text for bcachefs options matching the given flags.
@@ -98,7 +95,8 @@ pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
 pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
     let mut args = Vec::new();
 
-    for_each_opt(flag_filter, |name, opt| {
+    for opt in opts_with(flag_filter) {
+        let name = opt.name();
         let mut arg = Arg::new(name).long(name);
 
         if name.contains('_') {
@@ -155,7 +153,7 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
         }
 
         args.push(arg);
-    });
+    }
 
     args
 }
@@ -173,25 +171,20 @@ pub fn find_opt_negated(name: &str) -> Option<(&'static dyn Opt, bool)> {
 
 /// Option names matching the filter.
 pub fn option_names(flag_filter: OptFlags) -> Vec<&'static str> {
-    let mut names = Vec::new();
-    for_each_opt(flag_filter, |name, _| names.push(name));
-    names
+    opts_with(flag_filter).map(|o| o.name()).collect()
 }
 
 /// Extract bcachefs option (name, value) pairs from ArgMatches.
 pub fn options_from_matches(matches: &ArgMatches, flag_filter: OptFlags) -> Vec<(String, String)> {
-    let mut opts = Vec::new();
-    for_each_opt(flag_filter, |name, opt| {
-        if let Some(val) = matches.get_one::<String>(name) {
-            opts.push((name.to_string(), val.clone()));
-        } else if matches!(opt.ty(), OptType::Bool) {
-            let no_name = format!("no{name}");
-            if matches.get_flag(&no_name) {
-                opts.push((name.to_string(), "0".to_string()));
-            }
-        }
-    });
-    opts
+    opts_with(flag_filter).filter_map(|opt| {
+        let name = opt.name();
+        let val = match matches.get_one::<String>(name) {
+            Some(val) => val.clone(),
+            None if matches!(opt.ty(), OptType::Bool) && matches.get_flag(&format!("no{name}")) => "0".into(),
+            None => return None,
+        };
+        Some((name.to_string(), val))
+    }).collect()
 }
 
 /// @val_str, parsed, as option @opt in @opts: Ok(false) if it needs a
