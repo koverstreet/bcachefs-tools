@@ -31,7 +31,7 @@ use core::ptr::NonNull;
 use crate::c;
 use crate::util::errno::Errno;
 use crate::format::{BCACHEFS_STATFS_MAGIC, Key};
-use crate::opts::Opts;
+use crate::opts::OptsGiven;
 use crate::snapshots::subvolume::SubvolInum;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::{Fs, Claimed, OpenFs, FsFlag};
@@ -68,7 +68,7 @@ impl SuperData for OpenFs {
 /// A mount's or reconfigure's parameters, as parse_param has them so far:
 /// fc->fs_private, from new_context() until the context's free.
 pub(crate) struct MountParams {
-    opts:        Opts,
+    opts:        OptsGiven,
     /// The options that can't be parsed until the filesystem is open: start()
     /// parses them, after Claimed::open().
     parse_later: Printbuf,
@@ -98,9 +98,9 @@ impl DevPath {
     }
 }
 
-/// @opts' defined options, as the mount's.
-fn set_mount_opts(fs: &Fs, opts: &Opts) {
-    for id in (0..crate::opts::NR).filter(|&id| opts.defined(OptId(id as u32))) {
+/// The options @opts has, as the mount's.
+fn set_mount_opts(fs: &Fs, opts: &OptsGiven) {
+    for id in (0..crate::opts::NR).filter(|&id| opts.get(OptId(id as u32)).is_some()) {
         fs.mount_opts.set_aliased(id, true);
     }
 }
@@ -157,16 +157,16 @@ impl Bcachefs {
 
     /// Open the filesystem, its mount options set: those parsed only once it's
     /// open too.
-    fn open_opts(p: &MountParams, claimed: Claimed, opts: &mut Opts) -> Result<OpenFs, BchError> {
+    fn open_opts(p: &MountParams, claimed: Claimed, opts: &mut OptsGiven) -> Result<OpenFs, BchError> {
         let fs = claimed.open(opts, p.user_key.as_ref())?;
 
-        if opts.defined(OptId::discard) {
+        if opts.discard.is_some() {
             fs.flags.set(FsFlag::discard_mount_opt_set, true);
         }
         set_mount_opts(&fs, opts);
 
         // Some options can't be parsed until after the fs is started:
-        let mut later: Opts = Default::default();
+        let mut later: OptsGiven = Default::default();
         crate::opts::parse_mount_opts_into(Some(&fs), &mut later, None, p.parse_later.as_bytes(), false)?;
         fs.opts_writer(&mut fs.sb_lock()).apply(&later);
         set_mount_opts(&fs, &later);
@@ -282,7 +282,7 @@ impl FsType for Bcachefs {
 
     fn new_context() -> impl Init<MountParams, BchError> {
         init!(MountParams {
-            opts        <- pin_init::init_zeroed(),
+            opts:        Default::default(),
             parse_later: Printbuf::new(),
             devs:        Vec::new(),
             status:      None,
@@ -437,14 +437,13 @@ impl FsType for Bcachefs {
             return fs.throw(Errcode::emergency_ro);
         }
 
-        let want_ro = fc.ctx().opts.read_only;
-        if want_ro != fs.opts().read_only.get() {
+        if rdonly != fs.opts().read_only.get() {
             let state = fs.state_lock_write();
             // Stored as C did, not set as an option; sb_lock for the store
             // alone - going read-write writes the superblock
             let set_ro = |v: bool| fs.opts_writer(&mut fs.sb_lock()).read_only.set(v);
 
-            if want_ro {
+            if rdonly {
                 sb.sync()?;
                 state.read_only();
                 sb.set_rdonly(true);
@@ -463,12 +462,12 @@ impl FsType for Bcachefs {
                 sb.set_rdonly(false);
             }
 
-            set_ro(want_ro);
+            set_ro(rdonly);
         }
 
         let opts = &fc.ctx().opts;
-        if opts.defined(OptId::errors) {
-            fs.opts_writer(&mut fs.sb_lock()).errors.set(opts.errors);
+        if let Some(errors) = opts.errors {
+            fs.opts_writer(&mut fs.sb_lock()).errors.set(errors);
         }
         Ok(())
     }

@@ -937,7 +937,7 @@ pub mod ioctl {
     use crate::bcachefs_ioctl::{IoctlFsckOffline, IoctlFsckOnline};
     use crate::format::ErrorAction;
     use crate::fs::FsFlag;
-    use crate::opts::{Opts, FsckErrOpt, OptId};
+    use crate::opts::{OptsGiven, FsckErrOpt};
     use crate::fs::{OpenFs, RoRef};
     use crate::init::registry::{self, Claim, FsHandle, Opener};
     use crate::init::passes::{passes_match, run_passes, PassFlags, RecoveryPasses};
@@ -964,9 +964,9 @@ pub mod ioctl {
     }
 
     /// The options at user address @addr, or none if it's 0.
-    fn user_opts(addr: u64) -> Result<Opts, BchError> {
+    fn user_opts(addr: u64) -> Result<OptsGiven, BchError> {
         match addr {
-            0 => Ok(Opts::default()),
+            0 => Ok(OptsGiven::default()),
             _ => parse_mount_opts_cstr(None, UserStr::read(addr, 1 << 16)?.as_cstr(), false),
         }
     }
@@ -1077,7 +1077,7 @@ pub mod ioctl {
         Ok(fs.log().err_fn(thr.run_stdio(move |_, stdio| fsck_online_thread(fs_ref, opts, stdio)))?)
     }
 
-    fn fsck_online_thread(fs_ref: RoRef, opts: Opts, stdio: &Arc<StdioRedirect>) -> i32 {
+    fn fsck_online_thread(fs_ref: RoRef, opts: OptsGiven, stdio: &Arc<StdioRedirect>) -> i32 {
         let fs: &Fs = &fs_ref;
 
         // Another fsck is running, attached: this one tells its user itself.
@@ -1095,8 +1095,8 @@ pub mod ioctl {
         let online = passes_match(PassFlags::ONLINE);
         let mut passes = passes_match(PassFlags::FSCK) & online;
 
-        if opts.defined(OptId::recovery_passes) {
-            passes = opts.recovery_passes;
+        if let Some(p) = opts.recovery_passes {
+            passes = p;
 
             if !online.contains(passes) {
                 fs.log().err(message!("Cannot run passes {} online", passes - online));
@@ -1109,11 +1109,7 @@ pub mod ioctl {
         {
             let mut sb = fs.sb_lock();
             let w = fs.opts_writer(&mut sb);
-            w.fix_errors.set(if opts.defined(OptId::fix_errors) {
-                opts.fix_errors
-            } else {
-                FsckErrOpt::ask
-            });
+            w.fix_errors.set(opts.fix_errors.unwrap_or(FsckErrOpt::ask));
             w.fsck.set(true);
         }
         fs.flags.set(FsFlag::in_fsck, true);

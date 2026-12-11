@@ -19,7 +19,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use anyhow::{anyhow, bail, Result};
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
-use bcachefs_kernel::opts::{Opts, OptFlags, OptId};
+use bcachefs_kernel::opts::{OptsGiven, OptFlags, OptId};
 use bcachefs_kernel::fs::Fs;
 use bitvec::slice::BitSlice;
 use std::sync::atomic::AtomicUsize;
@@ -363,7 +363,7 @@ Report bugs to <linux-bcachefs@vger.kernel.org>
 fn migrate_fs(
     fs_path: &str,
     fs_opt_strs: &[(OptId, String)],
-    mut fs_opts: Opts,
+    mut fs_opts: OptsGiven,
     format_opts: FormatOpts<'_>,
     force: bool,
 ) -> Result<()> {
@@ -415,7 +415,7 @@ fn migrate_fs(
         let dev_opts = &mut c_dev.opts;
         dev_opts.set_bucket_size(bucket_size as u32);
     }
-    c_dev.nbuckets = c_dev.fs_size / c_dev.opts.bucket_size as u64;
+    c_dev.nbuckets = c_dev.fs_size / bucket_size;
 
     crate::commands::format_util::check_bucket_size(&fs_opts, &c_dev);
 
@@ -432,7 +432,7 @@ fn migrate_fs(
     let (sb_offset, sb_end) = find_superblock_space(
         &extents,
         format_opts.superblock_size,
-        c_dev.opts.bucket_size,
+        bucket_size as u32,
     )?;
     c_dev.sb_offset = sb_offset;
     c_dev.sb_end = sb_end;
@@ -453,7 +453,7 @@ fn migrate_fs(
 
     // Open the new filesystem
     let dev_path_pb = std::path::PathBuf::from(&dev_path);
-    let mut opts: Opts = Default::default();
+    let mut opts: OptsGiven = Default::default();
     opts.set_sb(sb_offset_val);
     opts.set_nostart(true);
     opts.set_noexcl(true);
@@ -506,7 +506,7 @@ fn migrate_fs(
 
     // Run fsck on the new filesystem
     println!("Migrate complete, running fsck:");
-    let mut fsck_opts: Opts = Default::default();
+    let mut fsck_opts: OptsGiven = Default::default();
     fsck_opts.set_sb(sb_offset_val);
     fsck_opts.set_noexcl(true);
     fsck_opts.set_nochanges(true);
@@ -541,7 +541,7 @@ fn migrate_superblock(dev_path: &str, sb_offset: u64) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
     // Read the existing superblock
-    let mut sb_opts: Opts = Default::default();
+    let mut sb_opts: OptsGiven = Default::default();
     sb_opts.set_sb(sb_offset);
     let dev_cstr = CString::new(dev_path)?;
     let mut sb = bcachefs_kernel::sb::io::read_super(&dev_cstr, &mut sb_opts, None)
@@ -570,7 +570,7 @@ fn migrate_superblock(dev_path: &str, sb_offset: u64) -> Result<()> {
 
     // Open the filesystem with nostart + sb offset
     let dev_path_pb = std::path::PathBuf::from(dev_path);
-    let mut opts: Opts = Default::default();
+    let mut opts: OptsGiven = Default::default();
     opts.set_nostart(true);
     opts.set_sb(sb_offset);
     opts.set_reconcile_enabled(false);
@@ -636,7 +636,7 @@ fn cmd_migrate(argv: Vec<String>) -> Result<()> {
     let mut no_passphrase = false;
     let mut force = false;
 
-    let mut fs_opts: Opts = Default::default();
+    let mut fs_opts: OptsGiven = Default::default();
     let mut deferred_opts: Vec<(OptId, String)> = Vec::new();
 
     let mut i = 1;

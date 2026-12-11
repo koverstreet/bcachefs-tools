@@ -28,29 +28,23 @@ use bcachefs_kernel::util::prompt::{fs_name, Choice, Prompt, Question, Reply, Wa
 use anyhow::Result;
 use bcachefs_kernel::errcode::{BchError, Errcode};
 use bcachefs_kernel::format::DegradedAction;
-use bcachefs_kernel::opts::{Opts, OptId};
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::init::dev::SbHandle;
 use log::{info, warn};
 use uuid::Uuid;
 
 use crate::device_scan;
 
-/// None if an option's value isn't one: the mount says which.
-fn sb_opts(sb: &SbHandle) -> Option<Opts> {
-    let mut opts: Opts = Default::default();
-    bcachefs_kernel::opts::opts_from_sb(&mut opts, sb.sb().as_unvalidated()).ok()?;
-    Some(opts)
-}
-
 /// What the filesystem says to do about a missing device, unless the caller
-/// said otherwise on the command line.
-fn degraded_action(sbs: &[(PathBuf, SbHandle)], cli_opts: &Opts) -> DegradedAction {
-    if cli_opts.defined(OptId::degraded) {
-        return cli_opts.degraded();
+/// said otherwise on the command line. An option of the superblock's whose
+/// value isn't one: the mount says which.
+fn degraded_action(sbs: &[(PathBuf, SbHandle)], cli_opts: &OptsGiven) -> DegradedAction {
+    if let Some(d) = cli_opts.degraded {
+        return d;
     }
 
     sbs.first()
-        .and_then(|(_, sb)| sb_opts(sb))
+        .and_then(|(_, sb)| bcachefs_kernel::opts::opts_from_sb(sb.sb().as_unvalidated()).ok())
         .map(|o| o.degraded_or_default())
         .unwrap_or(DegradedAction::ask)
 }
@@ -151,7 +145,7 @@ pub struct Ask {
     uuid:     Uuid,
     missing:  usize,
     expected: usize,
-    opts:     Opts,
+    opts:     OptsGiven,
     use_udev: bool,
 }
 
@@ -160,7 +154,7 @@ impl Ask {
     /// present, or the filesystem's degraded action is not `ask`, in which case
     /// the kernel acts on it itself and an explicit `-o degraded=` is the
     /// user's decision already.
-    pub fn new(sbs: &[(PathBuf, SbHandle)], cli_opts: &Opts) -> Option<Ask> {
+    pub fn new(sbs: &[(PathBuf, SbHandle)], cli_opts: &OptsGiven) -> Option<Ask> {
         let (_, first) = sbs.first()?;
 
         // By device, not by path: see device_scan::present_devices(). A member

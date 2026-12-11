@@ -9,11 +9,10 @@
 //!   it, if it does. OPTS is indexed by OptId.
 //! - A value is a u64, whatever the option's type: a bool's 0 or 1, a string
 //!   option's index into its choices, a bitfield's bits.
-//! - bch_opts: a value for each option, and whether it's defined - mount
-//!   options as parsed have only those given; c->opts has all of them.
-//!   DEFAULTS is the #[opt]s' defaults, all defined. Each option's field
-//!   has a getter, name(), a setter that defines it, set_name(), and
-//!   name_or_default().
+//! - Opts: a value for each option - c->opts; DEFAULTS is the #[opt]s'
+//!   defaults. OptsGiven: a value for those given - mount options as
+//!   parsed - each an Option, and name_or_default() its value or default.
+//!   Each option's field has a getter, name(), and a setter, set_name().
 //! - Where the superblock keeps an option: a bitfield of the superblock
 //!   itself, of its ext section, or of a member - its #[opt] names the
 //!   field's getter, and OptHost finds the struct it's on in a superblock.
@@ -52,10 +51,6 @@ use cstruct_macros::{MaybeZeroable, stable_enum, Options, Publish, TypeInfo};
  * Also exposed via sysfs: if an option is writeable, and it's also stored in
  * the superblock, changing it via sysfs (currently? might change this) also
  * updates the superblock.
- *
- * A bch_opts says which of its options are defined, in its mask: so we can
- * pass the mount options to bch2_fs_alloc() as a whole struct, and then only
- * apply the options from that struct that are defined.
  */
 
 /* When can be set: */
@@ -105,12 +100,6 @@ pub enum FsckErrOpt {
     ask = 3,
 }
 
-impl Default for FsckErrOpt {
-    fn default() -> Self {
-        Self::exit
-    }
-}
-
 /* how many options a OptsMask has room for */
 pub const OPTS_MAX: u32 = 128;
 
@@ -124,11 +113,11 @@ pub type AtomicOptsMask = bitvec::array::BitArray<[core::sync::atomic::AtomicUsi
  * The options, a field each: its #[opt] - its type, when it may be set, its
  * superblock field, its default - and its doc comment, its help.
  * #[derive(Options)] (cstruct-macros/src/options.rs) makes their ids,
- * OptId, in field order, and their table, opts.rs's OPTS. @defined:
- * those this bch_opts sets - mount options as parsed have only those given.
+ * OptId, in field order, and their table, opts.rs's OPTS. Opts has every
+ * option, OptsGiven those given - mount options as parsed.
  */
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Publish, TypeInfo, Options)]
+#[derive(Clone, Copy, MaybeZeroable, Publish, TypeInfo, Options)]
 pub struct Opts {
     /// Filesystem block size
     #[opt(uint(512, 1 << 15),
@@ -656,8 +645,6 @@ pub struct Opts {
           default = 5,
           hint = "%")]
     pub ec_stripe_buf_limit: u8,
-
-    pub defined: OptsMask,
 }
 
 /* inode opts: */
@@ -700,7 +687,7 @@ pub const NR: usize = OptId::NR as usize;
 /// By OptId: bch_opts' #[opt]s.
 pub static OPTS: [Opt; NR] = Opts::TABLE;
 
-/// Each option's default, all defined.
+/// Each option's default.
 pub const DEFAULTS: Opts = Opts::DEFAULTS;
 
 
@@ -1117,7 +1104,7 @@ pub fn opt_parse(fs: Option<&Fs>, opt: &Opt, val: Option<&[u8]>, mut err: Option
 /// One mount option, @name=@val, into @opts if it's given: an unknown
 /// option is skipped, and one that can't be parsed before the filesystem is
 /// open goes into @parse_later, if it's given, to parse then.
-pub fn parse_one_mount_opt(fs: Option<&Fs>, opts: Option<&mut Opts>,
+pub fn parse_one_mount_opt(fs: Option<&Fs>, opts: Option<&mut OptsGiven>,
                            parse_later: Option<&mut Printbuf>, name: &[u8], val: Option<&[u8]>,
                            err: &mut Printbuf) -> Result<(), BchError> {
     let name_str = core::str::from_utf8(name).ok();
@@ -1181,7 +1168,7 @@ pub fn parse_one_mount_opt(fs: Option<&Fs>, opts: Option<&mut Opts>,
 /// A mount option string, comma separated, into @opts: what can only be
 /// parsed with the filesystem open into @parse_later, as
 /// parse_one_mount_opt().
-pub fn parse_mount_opts_into(fs: Option<&Fs>, opts: &mut Opts, mut parse_later: Option<&mut Printbuf>,
+pub fn parse_mount_opts_into(fs: Option<&Fs>, opts: &mut OptsGiven, mut parse_later: Option<&mut Printbuf>,
                              options: &[u8], ignore_unknown: bool) -> Result<(), BchError> {
     // sys_fsconfig() occasionally hands us a list starting with a comma
     let options = options.strip_prefix(b",").unwrap_or(options);
@@ -1208,14 +1195,14 @@ pub fn parse_mount_opts_into(fs: Option<&Fs>, opts: &mut Opts, mut parse_later: 
 /// @optstr parsed into fresh options: what can only be parsed on a running
 /// filesystem too, if @fs is given.
 pub fn parse_mount_opts_cstr(fs: Option<&Fs>, optstr: &CStr, ignore_unknown: bool)
-        -> Result<Opts, BchError> {
+        -> Result<OptsGiven, BchError> {
     let mut opts = Default::default();
     parse_mount_opts_into(fs, &mut opts, None, optstr.to_bytes(), ignore_unknown)?;
     Ok(opts)
 }
 
 pub fn parse_mount_opts(fs: Option<&Fs>, optstr: Option<&str>, ignore_unknown: bool)
-        -> Result<Opts, BchError> {
+        -> Result<OptsGiven, BchError> {
     let mut opts = Default::default();
     if let Some(s) = optstr {
         parse_mount_opts_into(fs, &mut opts, None, s.as_bytes(), ignore_unknown)?;
@@ -1224,7 +1211,7 @@ pub fn parse_mount_opts(fs: Option<&Fs>, optstr: Option<&str>, ignore_unknown: b
 }
 
 #[cfg(feature = "std")]
-pub fn parse_mount_opts_vec(opts: &[String], ignore_unknown: bool) -> Result<Opts, BchError> {
+pub fn parse_mount_opts_vec(opts: &[String], ignore_unknown: bool) -> Result<OptsGiven, BchError> {
     parse_mount_opts(None, Some(&opts.join(",")), ignore_unknown)
 }
 
@@ -1309,13 +1296,14 @@ pub fn opt_from_sb(sb: &Sb<Unvalidated>, id: OptId, dev: Option<u32>) -> u64 {
     opt.from_sb_field(v)
 }
 
-/// The filesystem defaults @sb has, into @opts - every one it has,
-/// defined: Err for one its option's type can't hold.
-pub fn opts_from_sb(opts: &mut Opts, sb: &Sb<Unvalidated>) -> Result<(), BchError> {
+/// The filesystem defaults @sb has - every one it has: Err for one its
+/// option's type can't hold.
+pub fn opts_from_sb(sb: &Sb<Unvalidated>) -> Result<OptsGiven, BchError> {
+    let mut opts = OptsGiven::default();
     for opt in OPTS.iter().filter(|o| o.fs_field().is_some()) {
         opts.set(opt.id, opt_from_sb(sb, opt.id, None))?;
     }
-    Ok(())
+    Ok(opts)
 }
 
 /// Whether the filesystem defaults @sb has are valid, as options: an
@@ -1332,11 +1320,11 @@ pub fn opts_validate_sb(sb: &Sb<Unvalidated>, out: &mut Printbuf) -> Result<(), 
 }
 
 /// A filesystem's options: @sb's, valid, and the mount's @opts over them
-pub fn fs_opts(sb: &Sb<Unvalidated>, opts: &Opts, out: &mut Printbuf) -> Result<Opts, BchError> {
+pub fn fs_opts(sb: &Sb<Unvalidated>, opts: &OptsGiven, out: &mut Printbuf) -> Result<Opts, BchError> {
     opts_validate_sb(sb, out)?;
 
     let mut fs_opts = DEFAULTS;
-    opts_from_sb(&mut fs_opts, sb)?;
+    fs_opts.apply(&opts_from_sb(sb)?);
     fs_opts.apply(opts);
     Ok(fs_opts)
 }

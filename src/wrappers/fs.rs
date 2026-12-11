@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use bcachefs_kernel::format::Key;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::snapshots::subvolume::SubvolInum;
 use bcachefs_kernel::errcode::BchError;
@@ -23,8 +23,8 @@ use crate::wrappers::io::{self, WriteResult};
 
 /// Userspace extension methods on the core [`Fs`].
 pub trait FsExt {
-    fn open(devs: &[PathBuf], opts: Opts) -> Result<OpenFs, BchError>;
-    fn open_with_key(devs: &[PathBuf], opts: Opts, user_key: Option<&Key>)
+    fn open(devs: &[PathBuf], opts: OptsGiven) -> Result<OpenFs, BchError>;
+    fn open_with_key(devs: &[PathBuf], opts: OptsGiven, user_key: Option<&Key>)
         -> Result<OpenFs, BchError>;
     fn write(&self, inum: u64, offset: u64, subvol: u32, replicas: u32, data: &[u8], new_i_size: u64)
         -> Result<WriteResult, BchError>;
@@ -34,14 +34,14 @@ pub trait FsExt {
 }
 
 impl FsExt for Fs {
-    fn open(devs: &[PathBuf], opts: Opts) -> Result<OpenFs, BchError> {
+    fn open(devs: &[PathBuf], opts: OptsGiven) -> Result<OpenFs, BchError> {
         Self::open_with_key(devs, opts, None)
     }
 
     /// @user_key: the passphrase-derived key, for a passphrase-protected
     /// filesystem. Without it the open looks in the keyring, and failing
     /// that prompts for the passphrase on stdin itself (request_key()).
-    fn open_with_key(devs: &[PathBuf], mut opts: Opts, user_key: Option<&Key>)
+    fn open_with_key(devs: &[PathBuf], mut opts: OptsGiven, user_key: Option<&Key>)
         -> Result<OpenFs, BchError>
     {
         let devs: Vec<_> = devs

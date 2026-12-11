@@ -30,7 +30,7 @@ use bcachefs_kernel::errcode::{BchError, Errcode};
 use bcachefs_kernel::fs::{filter_dead, Fs, OpenFs};
 use bcachefs_kernel::util::alloc;
 use bcachefs_kernel::init::dev::SbHandle;
-use bcachefs_kernel::opts::{Opts, OptId};
+use bcachefs_kernel::opts::OptsGiven;
 use uuid::Uuid;
 use log::{debug, info, warn};
 
@@ -39,7 +39,7 @@ use crate::device_multipath::{
     find_multipath_holder, preferred_multipath_devnode, warn_multipath_component,
 };
 
-pub fn read_super_silent(path: impl AsRef<Path>, mut opts: Opts) -> Result<SbHandle, BchError> {
+pub fn read_super_silent(path: impl AsRef<Path>, mut opts: OptsGiven) -> Result<SbHandle, BchError> {
     opts.set_noexcl(true);
     opts.set_nochanges(true);
     opts.set_no_version_check(true);
@@ -132,7 +132,7 @@ fn get_all_block_devnodes() -> anyhow::Result<Vec<PathBuf>> {
 fn read_sbs_matching_uuid(
     uuid: Uuid,
     devices: &[PathBuf],
-    opts: &Opts,
+    opts: &OptsGiven,
     filter_multipath: bool,
 ) -> Result<Vec<(PathBuf, SbHandle)>, BchError> {
 	let sbs = devices
@@ -173,7 +173,7 @@ fn sb_label_matches(sb: &Sb, label: &str) -> bool {
 fn read_sbs_matching_label(
     label: &str,
     devices: &[PathBuf],
-    opts: &Opts,
+    opts: &OptsGiven,
     filter_multipath: bool,
 ) -> Result<Vec<(PathBuf, SbHandle)>, BchError> {
     let sbs = devices
@@ -205,7 +205,7 @@ fn sb_handle_path(sb: &SbHandle) -> PathBuf {
 
 pub fn filter_current_sbs(
 	sbs: Vec<(PathBuf, SbHandle)>,
-	opts: &Opts,
+	opts: &OptsGiven,
 ) -> Result<Vec<(PathBuf, SbHandle)>, BchError> {
 	// Ahead of filter_dead(), which frees the superblock of every
 	// device it drops - and drops one that diverged the same way it drops one
@@ -242,7 +242,7 @@ pub fn filter_current_sbs(
 
 pub fn get_devices_by_uuid(
     uuid: Uuid,
-    opts: &Opts,
+    opts: &OptsGiven,
     use_udev: bool
 ) -> anyhow::Result<Vec<(PathBuf, SbHandle)>> {
     if use_udev {
@@ -362,9 +362,9 @@ fn have_every_device(sbs: &[(PathBuf, SbHandle)]) -> bool {
 /// value, if we've found enough of one to read it. Zero on disk means "unset",
 /// since every filesystem written before the option existed reads back zero, so
 /// it falls through to the same built-in as having found nothing at all.
-fn missing_dev_timeout(sbs: &[(PathBuf, SbHandle)], cli_opts: &Opts) -> Duration {
-    if cli_opts.defined(OptId::missing_dev_timeout) {
-        return Duration::from_secs(cli_opts.missing_dev_timeout() as u64);
+fn missing_dev_timeout(sbs: &[(PathBuf, SbHandle)], cli_opts: &OptsGiven) -> Duration {
+    if let Some(secs) = cli_opts.missing_dev_timeout {
+        return Duration::from_secs(secs as u64);
     }
 
     let Some((_, sb)) = sbs.first() else {
@@ -372,10 +372,9 @@ fn missing_dev_timeout(sbs: &[(PathBuf, SbHandle)], cli_opts: &Opts) -> Duration
     };
 
     // an option whose value isn't one: the mount says which
-    let mut sb_opts: Opts = Default::default();
-    if bcachefs_kernel::opts::opts_from_sb(&mut sb_opts, sb.sb().as_unvalidated()).is_err() {
+    let Ok(sb_opts) = bcachefs_kernel::opts::opts_from_sb(sb.sb().as_unvalidated()) else {
         return DEFAULT_MISSING_DEV_TIMEOUT;
-    }
+    };
 
     match sb_opts.missing_dev_timeout_or_default() {
         0 => DEFAULT_MISSING_DEV_TIMEOUT,
@@ -394,7 +393,7 @@ fn missing_dev_timeout(sbs: &[(PathBuf, SbHandle)], cli_opts: &Opts) -> Duration
 ///
 /// Returns a short set rather than failing: what to do about missing members
 /// is the degraded action's question, not this one's.
-fn scan_waiting_for_devices<F>(cli_opts: &Opts, scan: F)
+fn scan_waiting_for_devices<F>(cli_opts: &OptsGiven, scan: F)
     -> Result<Vec<(PathBuf, SbHandle)>>
 where
     F: Fn() -> Result<Vec<(PathBuf, SbHandle)>>,
@@ -482,7 +481,7 @@ where
 
 fn get_devices_by_label(
     label: &str,
-    opts: &Opts,
+    opts: &OptsGiven,
     use_udev: bool,
 ) -> anyhow::Result<Vec<(PathBuf, SbHandle)>> {
     let sbs = if use_udev {
@@ -518,7 +517,7 @@ fn get_devices_by_label(
 
 fn devs_str_sbs_from_device(
     device: &Path,
-    opts: &Opts,
+    opts: &OptsGiven,
     use_udev: bool,
     wait: bool,
 ) -> anyhow::Result<Vec<(PathBuf, SbHandle)>> {
@@ -566,7 +565,7 @@ fn parse_label_equals(s: &str) -> Option<&str> {
 }
 
 /// Find a filesystem's members, without waiting for any that are absent.
-pub fn scan_sbs(device: &String, opts: &Opts) -> Result<Vec<(PathBuf, SbHandle)>> {
+pub fn scan_sbs(device: &String, opts: &OptsGiven) -> Result<Vec<(PathBuf, SbHandle)>> {
     scan_sbs_maybe_waiting(device, opts, false)
 }
 
@@ -576,7 +575,7 @@ pub fn scan_sbs(device: &String, opts: &Opts) -> Result<Vec<(PathBuf, SbHandle)>
 /// being run by someone at a prompt who already knows what is plugged in -
 /// `bcachefs device remove` on a dead disk should not sit for
 /// missing_dev_timeout before doing the thing it was asked to do.
-pub fn scan_sbs_for_mount(device: &String, opts: &Opts)
+pub fn scan_sbs_for_mount(device: &String, opts: &OptsGiven)
     -> Result<Vec<(PathBuf, SbHandle)>>
 {
     scan_sbs_maybe_waiting(device, opts, true)
@@ -584,14 +583,14 @@ pub fn scan_sbs_for_mount(device: &String, opts: &Opts)
 
 /// Waiting is for the search paths only: naming paths, with or without colons,
 /// is a statement about what exists.
-fn search<F>(opts: &Opts, wait: bool, f: F) -> Result<Vec<(PathBuf, SbHandle)>>
+fn search<F>(opts: &OptsGiven, wait: bool, f: F) -> Result<Vec<(PathBuf, SbHandle)>>
 where
     F: Fn() -> Result<Vec<(PathBuf, SbHandle)>>,
 {
     if wait { scan_waiting_for_devices(opts, f) } else { f() }
 }
 
-fn scan_sbs_maybe_waiting(device: &String, opts: &Opts, wait: bool)
+fn scan_sbs_maybe_waiting(device: &String, opts: &OptsGiven, wait: bool)
     -> Result<Vec<(PathBuf, SbHandle)>>
 {
     let udev = opts.mount_trusts_udev_or_default();
@@ -657,7 +656,7 @@ pub enum OpenedFs {
 /// "Couldn't tell" (e.g. a sysfs error on a mounted filesystem) is an
 /// error, never silently treated as offline - the offline fallback on a
 /// live filesystem is how you corrupt it.
-pub fn open_online_or_offline(devs: &[PathBuf], offline_opts: Opts)
+pub fn open_online_or_offline(devs: &[PathBuf], offline_opts: OptsGiven)
     -> Result<OpenedFs, BchError>
 {
     use crate::wrappers::handle::BcachefsHandle;
@@ -670,7 +669,7 @@ pub fn open_online_or_offline(devs: &[PathBuf], offline_opts: Opts)
 
 /// One device names a filesystem, so find its members the way mount does.
 /// Several were named deliberately, and pass through as-is.
-pub fn open_scan(devs: &[PathBuf], fs_opts: Opts) -> Result<OpenFs, BchError> {
+pub fn open_scan(devs: &[PathBuf], fs_opts: OptsGiven) -> Result<OpenFs, BchError> {
     let devs = if devs.len() == 1 {
         let mut dev_str = devs[0].to_string_lossy().into_owned();
 
@@ -701,7 +700,7 @@ pub fn open_scan(devs: &[PathBuf], fs_opts: Opts) -> Result<OpenFs, BchError> {
 pub struct DeviceWatch {
 	socket:	BlockMonitor,
 	uuid:	Uuid,
-	opts:	Opts,
+	opts:	OptsGiven,
 	use_udev: bool,
 }
 
@@ -709,7 +708,7 @@ impl DeviceWatch {
 	/// `None` when there is no way to watch: no udev to tell us about
 	/// arrivals. Polling for a disk on a timer while a question is on screen
 	/// is not worth the code.
-	pub fn new(uuid: Uuid, opts: &Opts, use_udev: bool) -> Option<Self> {
+	pub fn new(uuid: Uuid, opts: &OptsGiven, use_udev: bool) -> Option<Self> {
 		let socket = BlockMonitor::new().ok()?;
 
 		Some(DeviceWatch { socket, uuid, opts: *opts, use_udev })

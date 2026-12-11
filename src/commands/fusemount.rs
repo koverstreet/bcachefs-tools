@@ -64,7 +64,7 @@ use rustix::mount::MountFlags;
 
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::posix::dirent::{DType, RenameMode};
 use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::posix::dev::dev_t;
@@ -1769,7 +1769,7 @@ pub struct Cli {
 fn parse_fuse_mount_options(
     device: &str,
     options: Option<&str>,
-) -> anyhow::Result<(Opts, Vec<MountOption>, MountFlags)> {
+) -> anyhow::Result<(OptsGiven, Vec<MountOption>, MountFlags)> {
     let mut mount_options = vec![
         MountOption::FSName(device.to_string()),
         // Use CUSTOM instead of Subtype — fuser categorizes Subtype as

@@ -1,7 +1,7 @@
 
 use anyhow::Result;
 use bcachefs_kernel::format::SbFieldExt;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::init::passes::{RecoveryPass, RecoveryPasses};
 use clap::Parser;
 
@@ -39,7 +39,7 @@ fn cmd_recovery_pass(cli: RecoveryPassCli) -> Result<()> {
 
     let devs: Vec<std::path::PathBuf> = cli.devices.iter().map(|d| d.as_str().into()).collect();
 
-    let mut fs_opts = Opts::default();
+    let mut fs_opts = OptsGiven::default();
     fs_opts.set_nostart(true);
     fs_opts.set_will_not_start(true);
 

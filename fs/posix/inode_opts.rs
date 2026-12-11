@@ -23,7 +23,7 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::opts::{InodeOpts, Opts, OptId};
+use crate::opts::{InodeOpts, OptsGiven, OptId};
 use crate::posix::inode::InodeUnpacked;
 use crate::types::IntRepr;
 use crate::posix::inode_format::{InodeOptId, InodeOptId_arms, InodeFlags};
@@ -162,8 +162,8 @@ pub fn reinherit_attrs(dst: &mut InodeUnpacked, src: &InodeUnpacked) -> bool {
 }
 
 /// Those @inode sets, with the +1 bias removed.
-pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> Result<Opts, BchError> {
-    let mut ret = Opts::default();
+pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> Result<OptsGiven, BchError> {
+    let mut ret = OptsGiven::default();
 
     for opt in InodeOpt::all() {
         let v = opt.get(inode);

@@ -25,7 +25,7 @@ use log::warn;
 use bcachefs_kernel::util::prompt::{fs_name, Choice, Prompt, Question, Reply, NO_ONE_TO_ASK, PROMPT_TIMEOUT};
 use bcachefs_kernel::errcode::Errcode;
 use bcachefs_kernel::format::Sb;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::init::dev::{dev_in_fs, SbHandle};
 use bcachefs_kernel::fs::newest;
 use bcachefs_kernel::sb::members;
@@ -60,7 +60,7 @@ fn authoritative(sbs: &[(PathBuf, SbHandle)]) -> Option<usize> {
 
 /// Devices that have diverged, or an empty vec. Never errors: anything that is
 /// not divergence is somebody else's problem, reported at mount.
-pub fn find(sbs: &[(PathBuf, SbHandle)], opts: &Opts) -> Vec<Divergent> {
+pub fn find(sbs: &[(PathBuf, SbHandle)], opts: &OptsGiven) -> Vec<Divergent> {
     let Some(best_idx) = authoritative(sbs) else {
         return Vec::new();
     };
@@ -74,7 +74,8 @@ pub fn find(sbs: &[(PathBuf, SbHandle)], opts: &Opts) -> Vec<Divergent> {
             continue;
         }
 
-        let ret = dev_in_fs(best_handle.sb(), Some(best_handle.bdev()), handle, opts);
+        let ret = dev_in_fs(best_handle.sb(), Some(best_handle.bdev()), handle,
+                            opts.no_splitbrain_check_or_default());
 
         if ret.is_err_and(|e| e.matches(Errcode::device_splitbrain)) {
             let sb = handle.sb();

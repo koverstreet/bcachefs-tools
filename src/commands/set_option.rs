@@ -1,6 +1,6 @@
 
 use anyhow::{bail, Result};
-use bcachefs_kernel::opts::{Opts, OptFlags};
+use bcachefs_kernel::opts::{OptsGiven, OptFlags};
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::util::{rcu, Printbuf};
 use clap::{Arg, ArgAction, Command};
@@ -49,7 +49,7 @@ fn cmd_set_option(argv: Vec<String>) -> Result<()> {
 
     let devs: Vec<std::path::PathBuf> = devices.iter().map(|d| d.as_str().into()).collect();
 
-    let mut fs_opts = Opts::default();
+    let mut fs_opts = OptsGiven::default();
     fs_opts.set_nostart(true);
     fs_opts.set_will_not_start(true);
 

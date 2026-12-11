@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::{anyhow, bail, Context, Result};
 use bcachefs_kernel::format::{Key, EncryptedKey, SbFieldCrypt};
 use bcachefs_kernel::init::dev::DiskSb;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::fs::{Fs, OpenFs, SbLockGuard};
 use bcachefs_kernel::sb::io::read_super;
@@ -86,7 +86,7 @@ fn parse_device_list(args: &[String]) -> Vec<PathBuf> {
 
 /// Open a filesystem for superblock modification: never started.
 fn open_nostart(devs: &[PathBuf], user_key: Option<&Key>) -> Result<OpenFs> {
-    let mut opts = Opts::default();
+    let mut opts = OptsGiven::default();
     opts.set_nostart(true);
     opts.set_will_not_start(true);
     Fs::open_with_key(devs, opts, user_key)
@@ -108,7 +108,7 @@ fn open_and_verify(devs: &[PathBuf]) -> Result<(OpenFs, Key)> {
         .map(|p| p.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join(":");
-    let sbs = crate::device_scan::scan_sbs(&dev_str, &Opts::default())?;
+    let sbs = crate::device_scan::scan_sbs(&dev_str, &OptsGiven::default())?;
     let sb_handle = &sbs.first()
         .ok_or_else(|| anyhow!("no bcachefs superblock found on {dev_str}"))?.1;
 

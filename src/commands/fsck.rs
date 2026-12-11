@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{anyhow, Result};
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::bcachefs_ioctl::{IoctlFsckOffline, IoctlFsckOnline};
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::errcode::{BchError, Errcode};
 use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::format::MetadataVersion;
@@ -100,7 +100,7 @@ fn should_use_kernel_fsck(devs: &[String]) -> bool {
     }
 
     let dev_paths: Vec<std::path::PathBuf> = devs.iter().map(|d| d.as_str().into()).collect();
-    let mut opts = Opts::default();
+    let mut opts = OptsGiven::default();
     opts.set_nostart(true);
     opts.set_noexcl(true);
     opts.set_nochanges(true);
@@ -323,7 +323,7 @@ fn cmd_fsck(cli: FsckCli) -> Result<()> {
     run_userspace_fsck(devices, fs_opts)
 }
 
-fn run_userspace_fsck(devices: &[String], fs_opts: Opts) -> Result<()> {
+fn run_userspace_fsck(devices: &[String], fs_opts: OptsGiven) -> Result<()> {
     println!("Running userspace offline fsck");
 
     let dev_paths: Vec<std::path::PathBuf> = devices.iter().map(|d| d.as_str().into()).collect();

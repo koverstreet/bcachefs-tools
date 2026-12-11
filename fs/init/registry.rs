@@ -26,7 +26,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::__uuid_t;
 use crate::fs::{Claimed, Fs, FsFlag, FsRef, OpenFs};
 use crate::locking::{ByteLock, Locked};
-use crate::opts::Opts;
+use crate::opts::OptsGiven;
 use crate::os::blkdev;
 use crate::posix::dev::dev_t;
 use crate::prt;
@@ -248,7 +248,7 @@ pub enum Claim<C = Claimed> {
 impl Opening {
     /// Its devices claimed and read: a multi-device filesystem is then found
     /// by its UUID too
-    pub fn claim<'a>(self, devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut Opts)
+    pub fn claim<'a>(self, devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut OptsGiven)
         -> Result<Claim, BchError>
     {
         let claimed = OpenFs::claim(devs, opts, &self.holder)?;

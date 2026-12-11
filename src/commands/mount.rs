@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{ensure, Result};
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::init::dev::SbHandle;
 use bcachefs_kernel::errcode::{BchError, Errcode};
 use bcachefs_kernel::path_to_cstr;
@@ -271,7 +271,7 @@ fn mount_fs_context(
 ///
 /// Best effort. The filesystem is mounted; failing to pick up a straggler is
 /// worth saying out loud but is not a reason to fail the mount.
-fn online_late_devices(uuid: Uuid, mounted: &HashSet<u8>, opts: &Opts) {
+fn online_late_devices(uuid: Uuid, mounted: &HashSet<u8>, opts: &OptsGiven) {
     let use_udev = opts.mount_trusts_udev_or_default();
 
     let found = match device_scan::get_devices_by_uuid(uuid, opts, use_udev) {
@@ -596,7 +596,7 @@ fn is_splitbrain(err: &anyhow::Error) -> bool {
 ///
 /// Consenting leaves the diverged devices out of the mount, which is the
 /// missing-device case, so it answers the degraded question too.
-fn scan_or_ask_splitbrain(dev: &String, opts: &mut Opts)
+fn scan_or_ask_splitbrain(dev: &String, opts: &mut OptsGiven)
     -> Result<Vec<(std::path::PathBuf, SbHandle)>>
 {
     let err = match device_scan::scan_sbs_for_mount(dev, opts) {
@@ -647,7 +647,7 @@ struct Attempt {
 }
 
 impl Attempt {
-    fn new(sbs: Vec<(PathBuf, SbHandle)>, opts: &Opts) -> Attempt {
+    fn new(sbs: Vec<(PathBuf, SbHandle)>, opts: &OptsGiven) -> Attempt {
         let present = device_scan::present_devices(&sbs);
 
         Attempt {
@@ -672,7 +672,7 @@ fn mount_asking_about_degraded(
     cli: &Cli,
     mountpoint: &Path,
     sbs: Vec<(PathBuf, SbHandle)>,
-    opts: &mut Opts,
+    opts: &mut OptsGiven,
     parsed: &ParsedMountOptions,
     unlocked: Option<&Unlocked>,
 ) -> Result<()> {

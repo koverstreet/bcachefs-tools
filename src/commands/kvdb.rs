@@ -49,7 +49,7 @@ use bcachefs_kernel::btree::iter::{
     UpdateTriggerFlags,
 };
 use bcachefs_kernel::data::write::WriteFlags;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::posix::{inode::InodeUnpacked, inode};
 use bcachefs_kernel::errcode::{Errcode, BchError};
 use bcachefs_kernel::fs::{Fs, OpenFs};
@@ -1445,7 +1445,7 @@ fn run_line(repl: &mut Repl, line: &str) -> Result<ControlFlow<()>> {
 fn kvdb(cli: Cli) -> Result<()> {
     logging::setup(cli.verbose, cli.colorize);
 
-    let mut fs_opts = Opts::default();
+    let mut fs_opts = OptsGiven::default();
     fs_opts.set_degraded(DegradedAction::very);
     // An injection tool must not consume its own injections: background
     // workers in *this* fs instance would otherwise act on the state under

@@ -16,7 +16,7 @@ use bcachefs_kernel::data::inline_data::{Inline, InlineDataMut};
 use bcachefs_kernel::posix::dirent_format::{Dirent, RawNames};
 use bcachefs_kernel::data::ptrs::Ptrs;
 use bcachefs_kernel::data::extents_format::{ExtentPtr, InlineDataCsum};
-use bcachefs_kernel::opts::{Opts, FsckErrOpt};
+use bcachefs_kernel::opts::{OptsGiven, FsckErrOpt};
 use bcachefs_kernel::sb::members_format;
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::Fs;
@@ -650,7 +650,7 @@ fn cmd_dump(cli: DumpCli) -> Result<()> {
 
     // Open filesystem in read-only, no-recovery mode
     let devs: Vec<PathBuf> = cli.devices.iter().map(PathBuf::from).collect();
-    let mut opts: Opts = Default::default();
+    let mut opts: OptsGiven = Default::default();
     opts.set_direct_io(false);
     opts.set_read_only(true);
     opts.set_nochanges(true);

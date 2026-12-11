@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
 use crate::wrappers::fs::FsExt;
-use bcachefs_kernel::opts::{Opts, OptFlags, OptId};
+use bcachefs_kernel::opts::{OptsGiven, OptFlags, OptId};
 use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::sb::SbFieldType;
@@ -105,7 +105,7 @@ struct DevConfig {
     /// Device options that can only be resolved once the sb exists (labels):
     opt_strs: Vec<(OptId, String)>,
     fs_size: u64,
-    opts: Opts,
+    opts: OptsGiven,
 }
 
 /// Get the value for a long option, consuming the next argv entry if needed.
@@ -154,24 +154,12 @@ struct FormatConfig {
     uuid_bytes:      Option<[u8; 16]>,
     format_version:  Option<MetadataVersion>,
     superblock_size: u32,
-    fs_opts:         Opts,
+    fs_opts:         OptsGiven,
     deferred_opts:   Vec<(OptId, String)>,
 }
 
-fn requested_replicas(fs_opts: &Opts) -> u8 {
-    let defaults = bcachefs_kernel::opts::DEFAULTS;
-    let data = if fs_opts.data_replicas != 0 {
-        fs_opts.data_replicas
-    } else {
-        defaults.data_replicas
-    };
-    let metadata = if fs_opts.metadata_replicas != 0 {
-        fs_opts.metadata_replicas
-    } else {
-        defaults.metadata_replicas
-    };
-
-    data.max(metadata)
+fn requested_replicas(fs_opts: &OptsGiven) -> u8 {
+    fs_opts.data_replicas_or_default().max(fs_opts.metadata_replicas_or_default())
 }
 
 fn warn_same_parent_disk_replicas(cfg: &FormatConfig, devices: &[DevOpts]) {
@@ -240,10 +228,10 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
     // Per-device accumulator
     let mut cur_dev_opt_strs: Vec<(OptId, String)> = Vec::new();
     let mut cur_fs_size: u64 = 0;
-    let mut cur_dev_opts: Opts = Default::default();
+    let mut cur_dev_opts: OptsGiven = Default::default();
     let mut unconsumed_dev_option = false;
 
-    let mut fs_opts: Opts = Default::default();
+    let mut fs_opts: OptsGiven = Default::default();
     let mut deferred_opts: Vec<(OptId, String)> = Vec::new();
 
     macro_rules! push_device {
@@ -548,7 +536,7 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
     // (cpu-scaled, fs-size-capped, clamped to [0, 8]) is shard_bits_default(),
     // which superblock validate's rewrite of legacy bits=0 filesystems uses
     // too, so the two can't diverge.
-    if !cfg.fs_opts.defined(OptId::shard_inode_numbers_bits) {
+    if cfg.fs_opts.shard_inode_numbers_bits.is_none() {
         let nr_cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1) as u32;
@@ -564,14 +552,7 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
             d.fs_size
         }).sum();
 
-        // btree_node_size in bytes; 0 here if the user didn't override (the
-        // default isn't materialized until later), so fall back to the same
-        // 256K default the format path picks.
-        let btree_node_bytes = if cfg.fs_opts.btree_node_size != 0 {
-            cfg.fs_opts.btree_node_size as u64
-        } else {
-            256 << 10
-        };
+        let btree_node_bytes = cfg.fs_opts.btree_node_size_or_default() as u64;
 
         let bits = bcachefs_kernel::posix::inode::shard_bits_default(nr_cpus, total_fs_size,
                                                               btree_node_bytes);
@@ -597,7 +578,7 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
         let dev_paths: Vec<PathBuf> = cfg.devices.iter().map(|d| PathBuf::from(&d.path)).collect();
         drop(devices);
 
-        let open_opts: Opts = Default::default();
+        let open_opts: OptsGiven = Default::default();
 
         // Starting and stopping the filesystem log what the kernel would put
         // in dmesg: shown only if it fails. Copying in --source isn't

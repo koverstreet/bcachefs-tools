@@ -5,7 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use bcachefs_kernel::btree::bkey::ValidateFlags;
 use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::format::Sb;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::util::vstructs::Head;
 use bcachefs_kernel::sb::SbFieldType;
 use clap::Parser;
@@ -65,7 +65,7 @@ fn sb_last_mount_time(sb: &Sb) -> u64 {
 
 fn validate_sb(sb: SbBuf<Unvalidated>, offset_sectors: u64) -> Result<SbBuf, Printbuf> {
     let mut err = Printbuf::new();
-    sb.validate(&Opts::default(), offset_sectors, ValidateFlags::empty(), &mut err)
+    sb.validate(&OptsGiven::default(), offset_sectors, ValidateFlags::empty(), &mut err)
         .map_err(|_| err)
 }
 
@@ -163,7 +163,7 @@ fn recover_from_scan(
 }
 
 fn recover_from_member(src_device: &str, dev_idx: i32, dev_size: u64) -> Result<SbBuf> {
-    let mut opts = Opts::default();
+    let mut opts = OptsGiven::default();
     opts.set_noexcl(true);
     opts.set_nochanges(true);
 

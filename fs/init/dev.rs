@@ -242,7 +242,7 @@ use crate::fs::{Fs, FsFlag, StateLock, StateLockWrite};
 use crate::init::error::io_error_work;
 use crate::journal::buckets::{self, JournalDevice};
 use crate::locking::{Guard as _, Locked, LockedBy, MemallocFlags, Mutex};
-use crate::opts::Opts;
+use crate::opts::OptsGiven;
 use crate::os::bio::{Bio, BioBox, BioSet, BioSubmit, IO_ALIGN};
 use crate::os::blkdev::{self, BdevFile, BlockDevice};
 use crate::os::file::read_file;
@@ -915,9 +915,10 @@ pub fn read_identity(bdev: &BlockDevice, id: &mut DevIdentity) {
 }
 
 /// Whether @sb can be opened as a member of the filesystem whose superblock is
-/// @fs. A device that diverged from @fs - split brain - is reported.
+/// @fs. A device that diverged from @fs - split brain - is reported, unless
+/// @no_splitbrain_check.
 pub fn dev_in_fs(fs: &Sb, fs_bdev: Option<&BlockDevice>, sb: &SbHandle,
-                 opts: &Opts) -> Result<(), BchError> {
+                 no_splitbrain_check: bool) -> Result<(), BchError> {
     let dev = sb.sb();
     if core::ptr::eq(fs, dev) {
         return Ok(());
@@ -934,7 +935,7 @@ pub fn dev_in_fs(fs: &Sb, fs_bdev: Option<&BlockDevice>, sb: &SbHandle,
 
     let member_seq = MetadataVersion::member_seq.0;
     if u32::from(fs.version.get()) < member_seq || u32::from(dev.version.get()) < member_seq ||
-       opts.no_splitbrain_check_or_default() {
+       no_splitbrain_check {
         return Ok(());
     }
 
@@ -1457,7 +1458,7 @@ impl Fs {
 
     /* Add new device to running filesystem: */
     pub fn dev_add(&self, path: &CStr, err: &mut Printbuf) -> Result<(), BchError> {
-        let mut opts = Opts::default();
+        let mut opts = OptsGiven::default();
         let mut sb = read_super(path, &mut opts, Some(self.holder()))
             .inspect_err(|e| prt!(err, "error reading superblock: {}\n", e))?;
 
@@ -1584,7 +1585,7 @@ impl Fs {
 
     /* Hot add existing device to running filesystem: */
     pub fn dev_bring_online(&self, path: &CStr, err: &mut Printbuf) -> Result<(), BchError> {
-        let mut opts = Opts::default();
+        let mut opts = OptsGiven::default();
 
         /*
          * Read before taking state_lock: the read touches nothing of the
@@ -1609,7 +1610,7 @@ impl Fs {
 
         let dev_idx = u32::from(sb.sb().dev_idx);
 
-        dev_in_fs(self.sb_lock().sb(), None, &sb, &self.opts().load())
+        dev_in_fs(self.sb_lock().sb(), None, &sb, self.opts().no_splitbrain_check())
             .inspect_err(|e| prt!(err, "device not a member of fs: {}\n", e))?;
 
         state.dev_attach_bdev(&mut sb, err)?;

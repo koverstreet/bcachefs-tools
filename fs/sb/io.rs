@@ -157,7 +157,7 @@ use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
 use crate::init::dev::{DiskSb, DevsMask, FsSb, SbBio, SbHandle, SbIo, SbRoom, SbStorage};
 use crate::init::passes::{self, RecoveryPasses};
 use crate::locking::Guard as _;
-use crate::opts::{opt_from_sb, opt_to_text, OPTS, OptId, OptShowFlags, Opts};
+use crate::opts::{opt_from_sb, opt_to_text, OPTS, OptShowFlags, OptsGiven};
 use crate::os::bio::{buf_nr_bvecs, Bio, BioBox, BioOwner, BioSubmit};
 use crate::os::blkdev::{logical_block_size, open_by_path, BdevFile, BlockDevice};
 use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC, READ, WRITE};
@@ -559,13 +559,13 @@ fn repair(sb: &mut Sb<Unvalidated>, out: &mut Printbuf) {
 }
 
 /// Checks only: normalize() first, and on a read repair().
-pub fn validate(sb: &Sb<Unvalidated>, opts: &Opts, read_offset: u64,
+pub fn validate(sb: &Sb<Unvalidated>, opts: &OptsGiven, read_offset: u64,
                 flags: ValidateFlags, out: &mut Printbuf) -> Result<(), BchError> {
     let write = flags.contains(ValidateFlags::write);
 
     sb_compatible(sb, out)?;
 
-    if !opts.no_version_check {
+    if !opts.no_version_check_or_default() {
         let incompat = sb.features - SbFeatures::all();
         let incompat_bit = if !incompat.is_empty() {
             incompat.into_bits().trailing_zeros()
@@ -650,7 +650,7 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &Opts, read_offset: u64,
     Ok(())
 }
 
-pub fn validate_bytes<'a>(buf: &'a mut [u8], opts: &Opts, read_offset: u64,
+pub fn validate_bytes<'a>(buf: &'a mut [u8], opts: &OptsGiven, read_offset: u64,
                           flags: ValidateFlags, out: &mut Printbuf) -> Result<&'a mut Sb, BchError> {
     let sb = Sb::<Unvalidated>::from_bytes_mut(buf).map_err(|e| {
         write!(out, "Invalid superblock: {e}");
@@ -1361,7 +1361,7 @@ fn rewrite_primary_super(sb: &mut SbHandle) -> Result<(), BchError> {
 }
 
 /// The shim's buffered open, without direct_io: nothing, in the kernel.
-fn open_buffered(opts: &Opts) -> c::blk_mode_t {
+fn open_buffered(opts: &OptsGiven) -> c::blk_mode_t {
     #[cfg(not(kernel))]
     return if !opts.direct_io_or_default() { c::BLK_OPEN_BUFFERED } else { 0 };
     #[cfg(kernel)]
@@ -1374,7 +1374,7 @@ fn open_buffered(opts: &Opts) -> c::blk_mode_t {
 /// For a device whose logical block is bigger than the filesystem's: in
 /// userspace, buffered IO instead - the read's to be retried, direct_io off.
 /// Whether it is.
-fn buffered_instead(opts: &mut Opts) -> bool {
+fn buffered_instead(opts: &mut OptsGiven) -> bool {
     #[cfg(not(kernel))]
     {
         opts.set_direct_io(false);
@@ -1387,7 +1387,7 @@ fn buffered_instead(opts: &mut Opts) -> bool {
     }
 }
 
-fn read_super_and_backups(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Holder>>,
+fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc<Holder>>,
                           err: &mut Printbuf) -> Result<SbHandle, BchError>
 {
     let mut sb = SbHandle::default();
@@ -1453,10 +1453,9 @@ fn read_super_and_backups(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Hold
     let io = sb.io_mut();
     let mut storage = io.read_buf(size_of::<Head<Sb>>())?;
 
-    let (sb_offset, primary_bad) = if opts.defined(OptId::sb) {
+    let (sb_offset, primary_bad) = if let Some(offset) = opts.sb {
         // a superblock asked for, for recovery or debugging: that one, no
         // scan or fallback
-        let offset = opts.sb();
         read_one_super(io, &mut storage, offset, err)?;
         (offset, false)
     } else {
@@ -1506,7 +1505,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Hold
 }
 
 /// read_super_and_backups(), again with buffered IO if direct IO can't.
-fn read_super_err(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Holder>>,
+fn read_super_err(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc<Holder>>,
                   err: &mut Printbuf) -> Result<SbHandle, BchError> {
     loop {
         match read_super_and_backups(path, opts, holder, err) {
@@ -1519,7 +1518,7 @@ fn read_super_err(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Holder>>,
 /// The superblock of the device at @path, opened as @opts says - why not, or
 /// what reading a backup instead took, into @out. An exclusive open claims
 /// the device for @holder.
-pub fn read_super_to(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Holder>>, out: &mut Printbuf)
+pub fn read_super_to(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc<Holder>>, out: &mut Printbuf)
     -> Result<SbHandle, BchError>
 {
     let mut err = Printbuf::new();
@@ -1548,7 +1547,7 @@ pub fn read_super_to(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Holder>>,
 }
 
 /// read_super_to(), printed: an error at err, a backup's read at notice.
-pub fn read_super(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Holder>>)
+pub fn read_super(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc<Holder>>)
     -> Result<SbHandle, BchError>
 {
     let mut out = Printbuf::new();
@@ -1561,7 +1560,7 @@ pub fn read_super(path: &CStr, opts: &mut Opts, holder: Option<&Arc<Holder>>)
 }
 
 /// read_super(), printing nothing: for mount.bcachefs.
-pub fn read_super_silent(path: &CStr, opts: &mut Opts) -> Result<SbHandle, BchError> {
+pub fn read_super_silent(path: &CStr, opts: &mut OptsGiven) -> Result<SbHandle, BchError> {
     read_super_err(path, opts, None, &mut Printbuf::new())
 }
 
@@ -2179,7 +2178,7 @@ impl DevSbMut<'_> {
     fn validate_write(&mut self, err: &mut Printbuf) -> Result<(), BchError> {
         normalize(self.io.buf.sb_mut());
         let sb = Sb::<Unvalidated>::from_bytes(self.io.buf.sb_bytes()).expect("a superblock's own bytes");
-        validate(sb, &Opts::default(), 0, ValidateFlags::write, err)
+        validate(sb, &OptsGiven::default(), 0, ValidateFlags::write, err)
     }
 
     /// Made its copy for layout slot @idx - its offset, and its checksum, of
@@ -2915,7 +2914,7 @@ impl SbBuf<Unvalidated> {
     }
 
     /// validate(), as read from @read_offset: Validated if it passes.
-    pub fn validate(mut self, opts: &Opts, read_offset: u64, flags: ValidateFlags,
+    pub fn validate(mut self, opts: &OptsGiven, read_offset: u64, flags: ValidateFlags,
                     out: &mut Printbuf) -> Result<SbBuf<Validated>, BchError> {
         validate(self.sb_mut(), opts, read_offset, flags, out)?;
         Ok(SbBuf { buf: self.buf, _state: core::marker::PhantomData })

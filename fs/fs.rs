@@ -15,7 +15,7 @@ use crate::debug::async_objs::AsyncObjs;
 #[cfg(CONFIG_DEBUG_FS)]
 use crate::debug::debug::BtreeDebug;
 use crate::journal::journal::{Journal, JournalEntryRes};
-use crate::opts::{AtomicOptsMask, Opts, OptFlags, OptShowFlags, OptsMut, OptsPeek};
+use crate::opts::{AtomicOptsMask, Opts, OptsGiven, OptFlags, OptShowFlags, OptsMut, OptsPeek};
 use crate::posix::{logged_ops::FsLoggedOps, quota::Quotas};
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::snapshots::{FsSnapshots, subvolume::SubvolInum};
@@ -1049,13 +1049,13 @@ impl OpenFs {
     }
 
     /// @key unwraps the superblock's key, instead of the keyring
-    pub fn open<'a>(devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut Opts,
+    pub fn open<'a>(devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut OptsGiven,
                     key: Option<&Key>) -> Result<OpenFs, BchError> {
         Self::claim(devs, opts, &Holder::new()?)?.open(opts, key)
     }
 
     /// The open's first half: @devs claimed for @holder, and read
-    pub fn claim<'a>(devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut Opts,
+    pub fn claim<'a>(devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut OptsGiven,
                      holder: &Arc<Holder>) -> Result<Claimed, BchError> {
         let mut out = Printbuf::new();
         out.indent_add_nextline(2);
@@ -1066,7 +1066,7 @@ impl OpenFs {
         }
     }
 
-    fn claim_to<'a>(devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut Opts,
+    fn claim_to<'a>(devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut OptsGiven,
                     holder: &Arc<Holder>, out: &mut Printbuf) -> Result<Vec<SbHandle>, BchError> {
         if devs.len() == 0 {
             return Err(Errcode::EINVAL_open_no_devices.into());
@@ -1115,7 +1115,7 @@ impl Claimed {
     }
 
     /// @key unwraps the superblock's key, instead of the keyring
-    pub fn open(self, opts: &mut Opts, key: Option<&Key>) -> Result<OpenFs, BchError> {
+    pub fn open(self, opts: &mut OptsGiven, key: Option<&Key>) -> Result<OpenFs, BchError> {
         let (fs, out) = self.open_keeping(opts, key)?;
         if !out.as_bytes().is_empty() {
             fs.log().info(&out);
@@ -1125,14 +1125,14 @@ impl Claimed {
 
     /// open(), what it had to say kept for the caller to print: after attaching
     /// a redirect for it, say.
-    pub fn open_keeping(mut self, opts: &mut Opts, key: Option<&Key>) -> Result<(OpenFs, Printbuf), BchError> {
+    pub fn open_keeping(mut self, opts: &mut OptsGiven, key: Option<&Key>) -> Result<(OpenFs, Printbuf), BchError> {
         match self.open_to(opts, key) {
             Err(e) => Err(open_failed(e, &mut self.out)),
             Ok(fs) => Ok((fs, core::mem::replace(&mut self.out, Printbuf::new()))),
         }
     }
 
-    fn open_to(&mut self, opts: &mut Opts, key: Option<&Key>) -> Result<OpenFs, BchError> {
+    fn open_to(&mut self, opts: &mut OptsGiven, key: Option<&Key>) -> Result<OpenFs, BchError> {
         let out = &mut self.out;
         let sbs = &mut self.sbs;
 
@@ -1292,7 +1292,7 @@ pub fn newest<'a>(sbs: impl IntoIterator<Item = &'a Sb>) -> Option<usize> {
 }
 
 /// Newest first, without those removed from the filesystem or split from it
-pub fn filter_dead(sbs: &mut Vec<SbHandle>, opts: &Opts,
+pub fn filter_dead(sbs: &mut Vec<SbHandle>, opts: &OptsGiven,
                    mut out: Option<&mut Printbuf>) -> Result<(), BchError> {
     let Some(best) = newest(sbs.iter().map(|h| h.sb())) else {
         return Ok(());
@@ -1301,7 +1301,7 @@ pub fn filter_dead(sbs: &mut Vec<SbHandle>, opts: &Opts,
     let mut dead = Vec::from_elem(false, sbs.len())?;
     for i in (0..sbs.len()).rev() {
         let name = sbs[i].io().name().to_str().unwrap_or("?");
-        match dev_in_fs(sbs[best].sb(), Some(sbs[best].bdev()), &sbs[i], opts) {
+        match dev_in_fs(sbs[best].sb(), Some(sbs[best].bdev()), &sbs[i], opts.no_splitbrain_check_or_default()) {
             Ok(()) => {}
             Err(e) if e.matches(Errcode::device_has_been_removed) ||
                       e.matches(Errcode::device_splitbrain) => {

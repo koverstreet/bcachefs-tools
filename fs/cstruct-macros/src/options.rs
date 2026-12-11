@@ -9,6 +9,9 @@
 //! pub block_size: u16,
 //! ```
 //!
+//! The struct holds each value; OptsGiven, which it makes, those given, each
+//! an Option.
+//!
 //! The type first: `bool`, `uint(min, max)`, `str(Enum)`, `str_nolimit(Enum)`,
 //! `bitfield(Enum[, allowed])`, `with(OPT_FN)`, `str_member(member_field)` -
 //! a string or bitfield option's choices are its enum's Names. Then, each
@@ -22,19 +25,19 @@
 //! ```text
 //! OptId               the ids, and NR - a #[stable_enum(open)]
 //! bch_opts::TABLE          each option's Opt (opts.rs), by id
-//! bch_opts::DEFAULTS       each one's default, all defined
-//! get(), set(), defined(), apply()   by id; set() sets it defined, in the
-//!                          field `defined`, an OptsMask
-//! name(), set_name()       each option's value, and setting it, defined
-//! name_or_default()        its value, or its default if it isn't defined
+//! bch_opts::DEFAULTS       each one's default
+//! get(), set()             by id
+//! apply()                  the options a partial set has, set
+//! name(), set_name()       each option's value, and setting it
+//! OptsGiven                a partial set - those given: the same, get() and
+//!                          name() an Option, and name_or_default(), its
+//!                          value or its default
 //! OptsPeek                 the struct as published, #[derive(Publish)]'s:
 //!                          the filesystem's, c->opts, which anyone reads an
 //!                          option at a time and its lock's holder writes -
 //!                          the readers above, and load(), a bch_opts copy
 //! OptsMut                  it, as its writer has it: the writers above
 //! ```
-//!
-//! A field without #[opt] isn't an option: `defined`.
 
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -239,52 +242,41 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             false => quote!(opts.#n = #d;),
         })
     });
+    let (given, peek, mutn) = (format_ident!("{name}Given"), format_ident!("{name}Peek"), format_ident!("{name}Mut"));
 
     // What reads and writes a value of each option, generic over how a
-    // field's loaded and stored: the plain struct's fields, or its published
-    // mirror's Volatiles. @load(n) is field n's value; @store(n, v) sets it;
-    // @defined(id) and @define(id) test and set the defined bit of option id,
-    // an expression.
+    // field's loaded and stored: the plain struct's fields, its published
+    // mirror's Volatiles, or the partial struct's Options. @load(n) is field
+    // n's value, @store(n, v) sets it.
     struct Place<'a> {
-        load:    &'a dyn Fn(&Ident) -> TokenStream,
-        store:   &'a dyn Fn(&Ident, TokenStream) -> TokenStream,
-        defined: &'a dyn Fn(TokenStream) -> TokenStream,
-        define:  &'a dyn Fn(TokenStream) -> TokenStream,
-        recv:    TokenStream,
+        load:  &'a dyn Fn(&Ident) -> TokenStream,
+        store: &'a dyn Fn(&Ident, TokenStream) -> TokenStream,
+        recv:  TokenStream,
     }
 
+    // a member's name has no u64 form: its accessors have it
+    let as_u64 = |f: &Opt<'_>, v: TokenStream| match f.attr.kind == "str_member" {
+        true  => quote!({ let _ = #v; 0 }),
+        false => quote!(u64::from(crate::types::IntRepr::into_bits(#v))),
+    };
+
+    // every option has a value
     let readers = |p: &Place<'_>| -> TokenStream {
         let get = opts.iter().map(|f| {
-            let (n, v) = (f.name, (p.load)(f.name));
-            // a member's name has no u64 form: its accessors have it
-            match f.attr.kind == "str_member" {
-                true  => quote!(OptId::#n => 0,),
-                false => quote!(OptId::#n => u64::from(crate::types::IntRepr::into_bits(#v)),),
-            }
+            let v = as_u64(f, (p.load)(f.name));
+            let n = f.name;
+            quote!(OptId::#n => #v,)
         });
         let accessors = opts.iter().map(|f| {
-            let (n, ty) = (f.name, f.ty);
-            let or_default = format_ident!("{n}_or_default");
-            let (value, dflt) = ((p.load)(n), quote!(#name::DEFAULTS.#n));
-            quote! {
-                pub fn #n(&self) -> #ty { #value }
-                pub fn #or_default(&self) -> #ty {
-                    if self.defined(OptId::#n) { self.#n() } else { #dflt }
-                }
-            }
+            let (n, ty, value) = (f.name, f.ty, (p.load)(f.name));
+            quote!(pub fn #n(&self) -> #ty { #value })
         });
-        let defined = (p.defined)(quote!(id));
         quote! {
-            /// Its value for @id - defined or not.
             pub fn get(&self, id: OptId) -> u64 {
                 match id {
                     #(#get)*
                     _ => panic!("not an option: {}", id.0),
                 }
-            }
-
-            pub fn defined(&self, id: OptId) -> bool {
-                #defined
             }
 
             #(#accessors)*
@@ -311,39 +303,34 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         });
         let apply = opts.iter().map(|f| {
             let n = f.name;
-            let (s, d) = ((p.store)(n, quote!(src.#n)), (p.define)(quote!(OptId::#n)));
+            let s = (p.store)(n, quote!(v));
             quote! {
-                if src.defined[OptId::#n.0 as usize] {
+                if let Some(v) = src.#n {
                     #s;
-                    #d;
                 }
             }
         });
         let setters = opts.iter().map(|f| {
             let (n, ty) = (f.name, f.ty);
             let set_n = format_ident!("set_{n}");
-            let (s, d) = ((p.store)(n, quote!(v)), (p.define)(quote!(OptId::#n)));
+            let s = (p.store)(n, quote!(v));
             quote! {
                 pub fn #set_n(#recv, v: #ty) {
                     #s;
-                    #d;
                 }
             }
         });
-        let define = (p.define)(quote!(id));
         quote! {
-            /// Set, and defined: Err if @v isn't a value of its field's type.
+            /// Err if @v isn't a value of its field's type.
             pub fn set(#recv, id: OptId, v: u64) -> Result<(), crate::errcode::BchError> {
                 match id {
                     #(#set)*
                     _ => panic!("not an option: {}", id.0),
                 }
-                #define;
                 Ok(())
             }
 
-            /// Those @src defines, set.
-            pub fn apply(#recv, src: &#name) {
+            pub fn apply(#recv, src: &#given) {
                 #(#apply)*
             }
 
@@ -352,25 +339,54 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     };
 
     let plain = Place {
-        load:    &|n| quote!(self.#n),
-        store:   &|n, v| quote!(self.#n = #v),
-        defined: &|id| quote!(self.defined[#id.0 as usize]),
-        define:  &|id| quote!(self.defined.set(#id.0 as usize, true)),
-        recv:    quote!(&mut self),
+        load:  &|n| quote!(self.#n),
+        store: &|n, v| quote!(self.#n = #v),
+        recv:  quote!(&mut self),
     };
     let published = Place {
-        load:    &|n| quote!(self.#n.get()),
-        store:   &|n, v| quote!(self.#n.set(#v)),
-        defined: &|id| quote!(self.defined.get()[#id.0 as usize]),
-        define:  &|id| quote!(self.defined.place().set(#id.0 as usize, true)),
-        recv:    quote!(&self),
+        load:  &|n| quote!(self.#n.get()),
+        store: &|n, v| quote!(self.#n.set(#v)),
+        recv:  quote!(&self),
+    };
+    let partial = Place {
+        load:  &|n| quote!(self.#n),
+        store: &|n, v| quote!(self.#n = Some(#v)),
+        recv:  quote!(&mut self),
     };
     let (plain_readers, plain_writers) = (readers(&plain), writers(&plain));
     let (pub_readers, pub_writers) = (readers(&published), writers(&published));
+    let partial_writers = writers(&partial);
+
+    // some options have a value: those given
+    let partial_readers = {
+        let get = opts.iter().map(|f| {
+            let n = f.name;
+            let v = as_u64(f, quote!(v));
+            quote!(OptId::#n => self.#n.map(|v| #v),)
+        });
+        let accessors = opts.iter().map(|f| {
+            let (n, ty) = (f.name, f.ty);
+            let or_default = format_ident!("{n}_or_default");
+            quote! {
+                pub fn #n(&self) -> Option<#ty> { self.#n }
+                pub fn #or_default(&self) -> #ty { self.#n.unwrap_or(#name::DEFAULTS.#n) }
+            }
+        });
+        quote! {
+            pub fn get(&self, id: OptId) -> Option<u64> {
+                match id {
+                    #(#get)*
+                    _ => panic!("not an option: {}", id.0),
+                }
+            }
+
+            #(#accessors)*
+        }
+    };
 
     let names: Vec<_> = opts.iter().map(|f| f.name).collect();
+    let tys: Vec<_> = opts.iter().map(|f| f.ty).collect();
     let nr = Literal::usize_unsuffixed(opts.len());
-    let (peek, mutn) = (format_ident!("{name}Peek"), format_ident!("{name}Mut"));
 
     Ok(quote! {
         #[cstruct_macros::stable_enum(open)]
@@ -386,21 +402,24 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             /// Each option, by OptId.
             pub const TABLE: [crate::opts::Opt; #nr] = [#(#table),*];
 
-            /// Each option's default, all defined.
             pub const DEFAULTS: Self = {
                 let mut opts: Self = ::pin_init::zeroed();
                 #(#defaults)*
-                // bitvec's set() isn't const
-                let mut i = 0;
-                while i < #nr {
-                    opts.defined.data[i / usize::BITS as usize] |= 1 << (i % usize::BITS as usize);
-                    i += 1;
-                }
                 opts
             };
 
             #plain_readers
             #plain_writers
+        }
+
+        #[derive(Clone, Copy, Default)]
+        pub struct #given {
+            #(pub #names: Option<#tys>,)*
+        }
+
+        impl #given {
+            #partial_readers
+            #partial_writers
         }
 
         impl #peek {
@@ -409,7 +428,6 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             pub fn load(&self) -> #name {
                 #name {
                     #(#names: self.#names.get(),)*
-                    defined: self.defined.get(),
                 }
             }
 

@@ -22,7 +22,7 @@ use bcachefs_kernel::alloc::buckets::DevUsageFull;
 use bcachefs_kernel::alloc::write_point::WritePointSpecifier;
 use bcachefs_kernel::data::{extents_format::BtreePtrV2, write::WriteFlags, moving::{MoveStats, MovingCtxt}};
 use bcachefs_kernel::errcode::Errcode;
-use bcachefs_kernel::opts::{Opts, OptFlags, OptId};
+use bcachefs_kernel::opts::{OptsGiven, OptFlags, OptId};
 use bcachefs_kernel::sb::members::DevReadRefKind;
 use bcachefs_kernel::sb::members_format::SbFieldMembersV2;
 use crate::copy_fs::{CopyFsState, copy_fs};
@@ -393,7 +393,7 @@ fn finish_image(fs: &Fs, keep_alloc: bool, verbosity: u32) -> Result<(), anyhow:
 /// Create a new filesystem image from a directory.
 fn image_create_inner(
     fs_opt_strs: &[(OptId, String)],
-    fs_opts: Opts,
+    fs_opts: OptsGiven,
     mut format_opts: FormatOpts<'_>,
     dev_opts: DevOpts,
     src_path: &str,
@@ -465,7 +465,7 @@ fn image_create_inner(
         .collect();
     drop(devs);
 
-    let mut opts: Opts = Default::default();
+    let mut opts: OptsGiven = Default::default();
     opts.set_copygc_enabled(false);
     opts.set_reconcile_enabled(false);
     opts.set_nostart(true);
@@ -540,7 +540,7 @@ fn image_update_inner(
     }
 
     // Open filesystem
-    let mut opts: Opts = Default::default();
+    let mut opts: OptsGiven = Default::default();
     opts.set_copygc_enabled(false);
     opts.set_reconcile_enabled(false);
     opts.set_nostart(true);
@@ -699,9 +699,9 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
 
     let mut dev_label: Option<String> = None;
     let mut dev_fs_size: u64 = 0;
-    let mut dev_opts: Opts = Default::default();
+    let mut dev_opts: OptsGiven = Default::default();
 
-    let mut fs_opts: Opts = Default::default();
+    let mut fs_opts: OptsGiven = Default::default();
     let mut deferred_opts: Vec<(OptId, String)> = Vec::new();
 
     let mut image_path: Option<String> = None;

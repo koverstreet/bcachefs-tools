@@ -480,12 +480,12 @@ mod vfs {
             return Err(fs.err(Errcode::EINVAL_xattr_get_not_inode_opt));
         };
 
-        if !inode_opts.defined(id) || !(all || inode_opt.is_own(inode)) {
+        let Some(v) = inode_opts.get(id).filter(|_| all || inode_opt.is_own(inode)) else {
             return Err(Errcode::ENODATA_xattr_bcachefs_get_undefined.into());
-        }
+        };
 
         let mut out = Printbuf::new();
-        opts::opt_to_text(&mut out, Some(fs), None, opt, inode_opts.get(id), opts::OptShowFlags::empty());
+        opts::opt_to_text(&mut out, Some(fs), None, opt, v, opts::OptShowFlags::empty());
 
         if out.allocation_failure() {
             return Err(fs.err(Errcode::ENOMEM_xattr_bcachefs_get_opt_text));

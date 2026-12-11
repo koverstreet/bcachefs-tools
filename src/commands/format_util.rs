@@ -9,7 +9,7 @@ use std::os::unix::io::RawFd;
 use bcachefs_kernel::c;
 use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target, disk_groups_format::{DiskLabel, TargetEncoded}};
 use bcachefs_kernel::init::dev::{DiskSb, SbHandle};
-use bcachefs_kernel::opts::{Opts, OptId};
+use bcachefs_kernel::opts::{OptsGiven, OptId};
 use bcachefs_kernel::sb::members_format::{Member, SbFieldMembersV2};
 use bcachefs_kernel::os::blkdev;
 
@@ -50,7 +50,7 @@ pub struct DevOpts {
     pub sb_end: u64,
     pub nbuckets: u64,
     pub fs_size: u64,
-    pub opts: Opts,
+    pub opts: OptsGiven,
 }
 
 impl DevOpts {
@@ -119,12 +119,14 @@ fn parse_target(
         .unwrap_or_else(|()| die(&format!("target {target_str}: {target:?} is past what a target holds")))
 }
 
-/// Set all sb options from a bch_opts struct.
-fn opt_set_sb_all(sb: &mut DiskSb, dev_idx: Option<u32>, opts: &mut Opts) {
+/// Set all sb options: those @given, the rest their defaults.
+fn opt_set_sb_all(sb: &mut DiskSb, dev_idx: Option<u32>, given: &OptsGiven) {
     use bcachefs_kernel::opts;
 
+    let mut all = opts::DEFAULTS;
+    all.apply(given);
     for opt in &opts::OPTS {
-        let v = if opts.defined(opt.id) { opts.get(opt.id) } else { opts::DEFAULTS.get(opt.id) };
+        let v = all.get(opt.id);
         opts::opt_set_sb(sb, dev_idx, opt, v, None)
             .unwrap_or_else(|e| die(&format!("error setting {}={v}: {e}", opt.name)));
     }
@@ -137,7 +139,7 @@ fn opt_set_sb_all(sb: &mut DiskSb, dev_idx: Option<u32>, opts: &mut Opts) {
 /// Exits on fatal errors (matching the C `die()` behavior).
 pub fn format(
     fs_opt_strs: &[(OptId, String)],
-    mut fs_opts: Opts,
+    mut fs_opts: OptsGiven,
     opts: FormatOpts<'_>,
     dev_slice: &mut [DevOpts],
 ) -> Option<SbHandle> {
@@ -151,22 +153,20 @@ pub fn format(
         }
     }
 
-    if !fs_opts.defined(OptId::block_size) {
-        let block_size = pick_block_size(&fs_opts, dev_slice);
-        fs_opts.set_block_size(block_size as u16);
-    }
+    let block_size = fs_opts.block_size.unwrap_or_else(|| pick_block_size(&fs_opts, dev_slice) as u16);
+    fs_opts.set_block_size(block_size);
 
-    if fs_opts.block_size < 512 {
+    if block_size < 512 {
         die(&format!(
             "blocksize too small: {}, must be greater than one sector (512 bytes)",
-            fs_opts.block_size
+            block_size
         ));
     }
 
-    if fs_opts.defined(OptId::btree_node_size) && fs_opts.btree_node_size < BTREE_NODE_SIZE_MIN {
+    if let Some(s) = fs_opts.btree_node_size && s < BTREE_NODE_SIZE_MIN {
         die(&format!(
             "btree node size ({}) too small, must be at least {}",
-            fs_opts.btree_node_size, BTREE_NODE_SIZE_MIN
+            s, BTREE_NODE_SIZE_MIN
         ));
     }
 
@@ -174,31 +174,29 @@ pub fn format(
     let fs_bucket_size = pick_bucket_size(&fs_opts, dev_slice);
 
     for dev in dev_slice.iter_mut() {
-        let opts = &mut dev.opts;
-        if !opts.defined(OptId::bucket_size) {
+        if dev.opts.bucket_size.is_none() {
             let clamped = dev_bucket_size_clamp(fs_opts, dev.fs_size, fs_bucket_size);
-            opts.set_bucket_size(clamped as u32);
+            dev.opts.set_bucket_size(clamped as u32);
         }
     }
 
     for dev in dev_slice.iter_mut() {
-        dev.nbuckets = dev.fs_size / dev.opts.bucket_size as u64;
+        dev.nbuckets = dev.fs_size / dev.opts.bucket_size_or_default() as u64;
         check_bucket_size(&fs_opts, dev);
     }
 
     // Calculate btree node size
-    if !fs_opts.defined(OptId::btree_node_size) {
-        let mut s = bcachefs_kernel::opts::DEFAULTS.btree_node_size;
-        for dev in dev_slice.iter() {
-            s = s.min(dev.opts.bucket_size);
-        }
-        fs_opts.set_btree_node_size(s);
-    }
+    let btree_node_size = fs_opts.btree_node_size.unwrap_or_else(|| {
+        dev_slice.iter()
+            .map(|dev| dev.opts.bucket_size_or_default())
+            .fold(bcachefs_kernel::opts::DEFAULTS.btree_node_size, u32::min)
+    });
+    fs_opts.set_btree_node_size(btree_node_size);
 
-    if fs_opts.btree_node_size <= fs_opts.block_size as u32 {
+    if btree_node_size <= block_size as u32 {
         die(&format!(
             "btree node size ({}) must be greater than block size ({})",
-            fs_opts.btree_node_size, fs_opts.block_size
+            btree_node_size, block_size
         ));
     }
 
@@ -243,7 +241,7 @@ pub fn format(
     let ext_u64s = (std::mem::size_of::<SbFieldExt>() / std::mem::size_of::<u64>()) as u32;
     sb.field_get_minsize::<SbFieldExt>(ext_u64s);
 
-    opt_set_sb_all(&mut sb, None, &mut fs_opts);
+    opt_set_sb_all(&mut sb, None, &fs_opts);
 
     // Time
     let now = std::time::SystemTime::now()
@@ -269,17 +267,15 @@ pub fn format(
         m.nbuckets = dev.nbuckets.into();
         m.first_bucket = 0u16.into();
 
-        let rotational = blkdev::is_rotational(dev.as_fd());
-        let opts = &mut dev.opts;
-        if !opts.defined(OptId::rotational) {
-            opts.set_rotational(rotational);
+        if dev.opts.rotational.is_none() {
+            dev.opts.set_rotational(blkdev::is_rotational(dev.as_fd()));
         }
 
-        opt_set_sb_all(&mut sb, Some(idx as u32), &mut dev.opts);
+        opt_set_sb_all(&mut sb, Some(idx as u32), &dev.opts);
         let m = sb.member_mut(idx as u32).unwrap();
         m.set_rotational_set(true);
         // no u64 form, so not opt_set_sb_all()'s
-        m.failure_domain = dev.opts.failure_domain();
+        m.failure_domain = dev.opts.failure_domain_or_default();
     }
 
     // Deferred device options: labels resolve to a disk path against the sb we
@@ -348,8 +344,8 @@ pub fn format(
 
         if let Err(e) = sb_layout_init(
             &mut sb.sb_mut().layout,
-            fs_opts.block_size as u32,
-            dev.opts.bucket_size,
+            block_size as u32,
+            dev.opts.bucket_size_or_default(),
             opts.superblock_size,
             dev.sb_offset,
             dev.sb_end,
@@ -407,7 +403,7 @@ pub fn format_for_device_add(
     block_size: u32,
     btree_node_size: u32,
 ) -> anyhow::Result<()> {
-    let mut fs_opts = Opts::default();
+    let mut fs_opts = OptsGiven::default();
     fs_opts.set_block_size(block_size as u16);
     fs_opts.set_btree_node_size(btree_node_size);
 
@@ -448,12 +444,8 @@ const BTREE_NODE_SIZE_MIN: u32 = 64 << 10;
 
 /// The btree node size buckets must hold: the one given, or the smallest
 /// allowed.
-fn btree_node_size_min(opts: &Opts) -> u64 {
-    if opts.defined(OptId::btree_node_size) {
-        opts.btree_node_size as u64
-    } else {
-        BTREE_NODE_SIZE_MIN as u64
-    }
+fn btree_node_size_min(opts: &OptsGiven) -> u64 {
+    opts.btree_node_size.unwrap_or(BTREE_NODE_SIZE_MIN) as u64
 }
 
 /// Clamp fs-wide bucket size for a specific device that may be too small.
@@ -461,7 +453,7 @@ fn btree_node_size_min(opts: &Opts) -> u64 {
 /// Prefer at least 2048 buckets per device (512 is the absolute minimum
 /// but gets dicey). Within that constraint, try to reach at least
 /// encoded_extent_max to avoid fragmenting checksummed/compressed extents.
-fn dev_bucket_size_clamp(fs_opts: Opts, dev_size: u64, fs_bucket_size: u64) -> u64 {
+fn dev_bucket_size_clamp(fs_opts: OptsGiven, dev_size: u64, fs_bucket_size: u64) -> u64 {
     let min_nr_nbuckets = Member::MIN_NBUCKETS as u64;
 
     // Largest bucket size that still gives >= 2048 buckets
@@ -502,7 +494,7 @@ fn rounddown_pow_of_two(v: u64) -> u64 {
 /// to 512 bytes to avoid wasting space.
 ///
 /// Returns the block size in bytes.
-pub fn pick_block_size(_fs_opts: &Opts, dev_slice: &[DevOpts]) -> u32 {
+pub fn pick_block_size(_fs_opts: &OptsGiven, dev_slice: &[DevOpts]) -> u32 {
     let total_size: u64 = dev_slice.iter().map(|d| d.fs_size).sum();
 
     let block_size = if total_size >= 1u64 << 30 {
@@ -522,9 +514,9 @@ pub fn pick_block_size(_fs_opts: &Opts, dev_slice: &[DevOpts]) -> u32 {
 /// Pick the filesystem-wide bucket size based on device sizes and options.
 ///
 /// Returns the bucket size in bytes.
-pub fn pick_bucket_size(opts: &Opts, devs: &[DevOpts]) -> u64 {
+pub fn pick_bucket_size(opts: &OptsGiven, devs: &[DevOpts]) -> u64 {
     // Hard minimum: bucket must hold a btree node
-    let mut bucket_size = (opts.block_size as u64).max(btree_node_size_min(opts));
+    let mut bucket_size = (opts.block_size_or_default() as u64).max(btree_node_size_min(opts));
 
     let min_dev_size = Member::MIN_NBUCKETS as u64 * bucket_size;
     for dev in devs {
@@ -574,19 +566,20 @@ pub fn pick_bucket_size(opts: &Opts, devs: &[DevOpts]) -> u64 {
 /// Validate that a device's bucket size is consistent with filesystem options.
 ///
 /// Exits on validation failure (matches C `die()` behavior).
-pub fn check_bucket_size(opts: &Opts, dev: &DevOpts) {
-    if dev.opts.bucket_size < opts.block_size as u32 {
+pub fn check_bucket_size(opts: &OptsGiven, dev: &DevOpts) {
+    let (bucket_size, block_size) = (dev.opts.bucket_size_or_default(), opts.block_size_or_default());
+    if bucket_size < block_size as u32 {
         die(&format!(
             "Bucket size ({}) cannot be smaller than block size ({})",
-            dev.opts.bucket_size, opts.block_size
+            bucket_size, block_size
         ));
     }
 
-    if (dev.opts.bucket_size as u64) < btree_node_size_min(opts) {
+    if (bucket_size as u64) < btree_node_size_min(opts) {
         die(&format!(
             "Bucket size ({}) cannot be smaller than {}btree node size ({})",
-            dev.opts.bucket_size,
-            if opts.defined(OptId::btree_node_size) { "" } else { "the minimum " },
+            bucket_size,
+            if opts.btree_node_size.is_some() { "" } else { "the minimum " },
             btree_node_size_min(opts)
         ));
     }
@@ -596,7 +589,7 @@ pub fn check_bucket_size(opts: &Opts, dev: &DevOpts) {
             "Not enough buckets: {}, need {} (bucket size {})",
             dev.nbuckets,
             Member::MIN_NBUCKETS,
-            dev.opts.bucket_size
+            bucket_size
         ));
     }
 }

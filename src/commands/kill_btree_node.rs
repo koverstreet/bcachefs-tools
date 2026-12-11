@@ -46,7 +46,7 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Result};
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::sb::members::DevReadRefKind;
 use bcachefs_kernel::btree::{bkey::BkeySC, iter::{BtreeIterFlags, BtreeNodeIter}};
 use bcachefs_kernel::data::ptrs::Ptrs;
@@ -207,7 +207,7 @@ fn cmd_kill_btree_node(cli: KillBtreeNodeCli) -> Result<()> {
         .map(|s| parse_kill_node(s))
         .collect::<Result<Vec<_>>>()?;
 
-    let mut fs_opts = Opts::default();
+    let mut fs_opts = OptsGiven::default();
     fs_opts.set_read_only(true);
 
     let fs = crate::device_scan::open_scan(&cli.devices, fs_opts)?;

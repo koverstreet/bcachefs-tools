@@ -267,12 +267,6 @@ pub enum RecoveryPass {
     lookup_root_inode,
 }
 
-impl Default for RecoveryPass {
-    fn default() -> Self {
-        Self::recovery_pass_empty
-    }
-}
-
 /* We normally enumerate recovery passes in the order we run them: */
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]

@@ -11,7 +11,7 @@
 
 use anyhow::{anyhow, Result};
 use crate::wrappers::fs::FsExt;
-use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::format::SbFieldTypes;
 use bcachefs_kernel::sb::{members_format::SbFieldMembersV2, SbFieldType};
 use clap::Parser;
@@ -65,7 +65,7 @@ fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
         print_default_fields = false;
     }
 
-    let mut fs_opts = Opts::default();
+    let mut fs_opts = OptsGiven::default();
     fs_opts.set_noexcl(true);
     fs_opts.set_nochanges(true);
     fs_opts.set_no_version_check(true);
