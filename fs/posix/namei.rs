@@ -75,7 +75,7 @@ fn is_root(inode: &InodeUnpacked) -> bool {
 
 /// The directory @inode, which is @inum, is named in: in the parent
 /// subvolume, for a subvolume's root.
-pub(crate) fn parent_inum(inum: SubvolInum, inode: &InodeUnpacked) -> SubvolInum {
+pub fn parent_inum(inum: SubvolInum, inode: &InodeUnpacked) -> SubvolInum {
     SubvolInum {
         subvol: if inode.bi_parent_subvol != 0 { inode.bi_parent_subvol } else { inum.subvol },
         inum:   inode.bi_dir,

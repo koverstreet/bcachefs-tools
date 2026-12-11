@@ -5,10 +5,6 @@
 // support. Uses the fuser crate (pure Rust FUSE implementation).
 //
 // Key design notes:
-// - Inode numbers: FUSE uses flat u64. bcachefs uses (subvol, inum) pairs.
-//   Currently hardcoded to subvolume 1 with root inum 4096 mapped to FUSE
-//   ino 1. This is a FUSE protocol limitation — snapshot subvolumes with
-//   colliding inode numbers cannot be represented in a single FUSE mount.
 // - Daemonization: Must fork() before spawning threads (Linux constraint).
 //   bcachefs's shrinker threads and fs_start happen after fork. The daemon
 //   lives as long as the mount, not the process that mounted it, so it gets
@@ -48,7 +44,7 @@
 //   the other devices ourselves. Image files can't be fuseblk sources and
 //   keep plain fuse, race and all.
 
-use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::ffi::OsStr;
@@ -74,7 +70,6 @@ use bcachefs_kernel::posix::xattr_format::Xattr;
 use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
-use bcachefs_kernel::btree;
 use bcachefs_kernel::alloc::accounting;
 use bcachefs_kernel::posix::{dirent, namei, str_hash, inode, inode_opts};
 use bcachefs_kernel::btree::bkey::{pos, BkeyV};
@@ -82,8 +77,8 @@ use bcachefs_kernel::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
 use bcachefs_kernel::format::Btree;
 use bcachefs_kernel::posix::xattr::{self, XattrType};
 
-use bcachefs_kernel::os::{kernel::PAGE_SIZE, bio::io_buf};
-use bcachefs_kernel::util::alloc::{AlignedBox, Flags};
+use bcachefs_kernel::os::bio::{io_buf, IoBuf};
+use bcachefs_kernel::util::alloc::Flags;
 
 /// Guard that calls rcu_unregister_thread on drop (i.e. thread exit).
 struct RcuGuard;
@@ -95,9 +90,9 @@ impl Drop for RcuGuard {
 }
 
 thread_local! {
-    static THREAD_INITIALIZED: Cell<bool> = const { Cell::new(false) };
-    // Hold the guard so it lives until the thread exits
-    static RCU_GUARD: Cell<Option<RcuGuard>> = const { Cell::new(None) };
+    /// Set once the thread is initialized: its guard, held until the thread
+    /// exits - None for one whose registration isn't ours to drop.
+    static THREAD: OnceCell<Option<RcuGuard>> = const { OnceCell::new() };
 }
 
 /// Ensure the current thread has a valid `current` task_struct and
@@ -105,12 +100,11 @@ thread_local! {
 /// fuser spawns worker threads that don't run the sched_init() constructor,
 /// so `current` starts as NULL and RCU isn't set up.
 fn ensure_thread_init() {
-    THREAD_INITIALIZED.with(|init| {
-        if !init.get() {
+    THREAD.with(|t| {
+        t.get_or_init(|| {
             bcachefs_kernel::os::sched::linux_thread_init();
-            RCU_GUARD.with(|g| g.set(Some(RcuGuard)));
-            init.set(true);
-        }
+            Some(RcuGuard)
+        });
     });
 }
 
@@ -120,7 +114,7 @@ fn ensure_thread_init() {
 /// fuser::mount2()), and destroy() runs on it.
 fn shrinkers_init() {
     bcachefs_kernel::os::shrinker::linux_shrinkers_init();
-    THREAD_INITIALIZED.with(|init| init.set(true));
+    THREAD.with(|t| { let _ = t.set(None); });
 }
 
 use fuser::{
@@ -136,31 +130,6 @@ use fuser::{
 const TTL: Duration = Duration::MAX;
 
 const BCACHEFS_ROOT_INO: u64 = 4096;
-
-fn map_root_ino(ino: INodeNo) -> SubvolInum {
-    let ino: u64 = ino.0;
-    SubvolInum {
-        subvol: BCACHEFS_ROOT_SUBVOL,
-        inum: if ino == 1 { BCACHEFS_ROOT_INO } else { ino },
-    }
-}
-
-fn unmap_root_ino(ino: u64) -> u64 {
-    if ino == BCACHEFS_ROOT_INO { 1 } else { ino }
-}
-
-fn mode_to_filetype(mode: u32) -> FileType {
-    match rustix::fs::FileType::from_raw_mode(mode) {
-        rustix::fs::FileType::RegularFile     => FileType::RegularFile,
-        rustix::fs::FileType::Directory       => FileType::Directory,
-        rustix::fs::FileType::Symlink         => FileType::Symlink,
-        rustix::fs::FileType::BlockDevice     => FileType::BlockDevice,
-        rustix::fs::FileType::CharacterDevice => FileType::CharDevice,
-        rustix::fs::FileType::Fifo            => FileType::NamedPipe,
-        rustix::fs::FileType::Socket          => FileType::Socket,
-        _                                     => FileType::RegularFile,
-    }
-}
 
 /// What dirent::readdir() emits to, for a readdir: @reply.
 struct FuseDir<'r> {
@@ -217,31 +186,19 @@ const CHILD_ERR_SETUP: u8     = 3;
 /// if the parent is slow to read.
 const CHILD_MSG_MAX: usize = 512;
 
-fn signal_parent(fd: OwnedFd, byte: u8) {
-    let _ = File::from(fd).write_all(&[byte]);
-}
-
-/// Report a failure stage and why, in one write.
-fn signal_parent_err(fd: OwnedFd, byte: u8, reason: &str) {
-    let mut buf = Vec::with_capacity(1 + CHILD_MSG_MAX);
-    buf.push(byte);
-    // Truncate on a character boundary, keeping whole characters: the parent
-    // decodes this as UTF-8.
-    let end = reason
-        .char_indices()
-        .map(|(i, ch)| i + ch.len_utf8())
-        .take_while(|&e| e <= CHILD_MSG_MAX)
-        .last()
-        .unwrap_or(0);
-    buf.extend_from_slice(&reason.as_bytes()[..end]);
-    let _ = File::from(fd).write_all(&buf);
+/// Report a stage, and for a failure why, in one write. Truncated on a
+/// character boundary: the parent decodes it as UTF-8.
+fn signal_parent(fd: OwnedFd, stage: u8, reason: &str) {
+    let end = (0..=CHILD_MSG_MAX.min(reason.len())).rev().find(|&i| reason.is_char_boundary(i)).unwrap_or(0);
+    let reason = &reason[..end];
+    let _ = File::from(fd).write_all(&[&[stage], reason.as_bytes()].concat());
 }
 
 /// Reply to a getxattr or listxattr: with @size 0, the length alone - else
 /// all of @data, ERANGE if that's past @size.
-fn reply_xattr(reply: ReplyXattr, size: u32, data: Result<Vec<u8>, BchError>) {
+fn reply_xattr(reply: ReplyXattr, size: u32, data: Result<Vec<u8>, impl ReplyErr>) {
     match data {
-        Err(e) => reply.error(bch_err(&e)),
+        Err(e) => reply.error(e.errno()),
         Ok(d) if size == 0 => reply.size(d.len() as u32),
         Ok(d) if d.len() > size as usize => reply.error(Errno::ERANGE),
         Ok(d) => reply.data(&d),
@@ -290,13 +247,7 @@ fn xattr_set(fs: &Fs, inum: SubvolInum, name: &OsStr, value: Option<&[u8]>, flag
     let mut inode_u = InodeUnpacked::default();
     fs.trans_commit_do(None, CommitFlags::empty(), |t| {
         xattr::set_trans(t, inum, &mut inode_u, name, value, ty, flags)
-    }).map_err(|e| bch_err(&e))
-}
-
-/// Convert a BchError to a fuser Errno: the standard errno at the root of the
-/// bcachefs error hierarchy.
-fn bch_err(e: &BchError) -> Errno {
-    Errno::from_i32(e.errno().get().into())
+    }).map_err(ReplyErr::errno)
 }
 
 /// @req supplies the owner: the caller's fsuid and fsgid, which is what the
@@ -337,33 +288,14 @@ fn fuse_rename(
     dst_name: &OsStr,
     mode:     RenameMode,
 ) -> Result<InodeUnpacked, BchError> {
-    let mut src_dir_u: InodeUnpacked = Default::default();
-    let mut dst_dir_u: InodeUnpacked = Default::default();
-    let mut src_inode_u: InodeUnpacked = Default::default();
-    let mut dst_inode_u: InodeUnpacked = Default::default();
-    let mut src_opt_change: InodeOptChange = Default::default();
-    let mut dst_opt_change: InodeOptChange = Default::default();
+    let (mut src_dir_u, mut dst_dir_u, mut src_inode_u, mut dst_inode_u) = Default::default();
+    let (mut src_opt_change, mut dst_opt_change) = <(InodeOptChange, InodeOptChange)>::default();
 
-    fs.trans_commit_do(
-        None,
-        CommitFlags::empty(),
-        |t| {
-            namei::rename_trans(
-                t,
-                src_dir,
-                &mut src_dir_u,
-                dst_dir,
-                &mut dst_dir_u,
-                &mut src_inode_u,
-                &mut dst_inode_u,
-                src_name,
-                dst_name,
-                mode,
-                &mut src_opt_change,
-                &mut dst_opt_change,
-            )
-        },
-    )?;
+    fs.trans_commit_do(None, CommitFlags::empty(), |t| {
+        namei::rename_trans(t, src_dir, &mut src_dir_u, dst_dir, &mut dst_dir_u,
+                            &mut src_inode_u, &mut dst_inode_u, src_name, dst_name, mode,
+                            &mut src_opt_change, &mut dst_opt_change)
+    })?;
 
     // What the rename left to do, after its commit
     let trans = bcachefs_kernel::btree_trans!(fs);
@@ -372,75 +304,30 @@ fn fuse_rename(
     Ok(dst_inode_u)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn fuse_setattr(
-    fs:         &Fs,
-    inum:       SubvolInum,
-    mode:       Option<umode_t>,
-    uid:        Option<u32>,
-    gid:        Option<u32>,
-    size:       Option<u64>,
-    atime_flag: i32,
-    atime:      u64,
-    mtime_flag: i32,
-    mtime:      u64,
-    ctime:      Option<u64>,
-) -> Result<InodeUnpacked, BchError> {
-    let mut inode_out: InodeUnpacked = Default::default();
-
-    fs.trans_commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            let now = fs.current_time();
-            let mut iter = btree::iter::BtreeIter::uninit(t.trans());
-            let mut inode_u =
-                inode::peek(t, &mut iter, inum, btree::iter::BtreeIterFlags::INTENT)?;
-
-            if let Some(mode) = mode {
-                inode_u.bi_mode = mode;
-            }
-            if let Some(uid) = uid {
-                inode_u.bi_uid = uid;
-            }
-            if let Some(gid) = gid {
-                inode_u.bi_gid = gid;
-            }
-            if let Some(size) = size {
-                inode_u.bi_size = size;
-            }
-            if atime_flag == 1 {
-                inode_u.bi_atime = atime;
-            }
-            if atime_flag == 2 {
-                inode_u.bi_atime = now;
-            }
-            if mtime_flag == 1 {
-                inode_u.bi_mtime = mtime;
-            }
-            if mtime_flag == 2 {
-                inode_u.bi_mtime = now;
-            }
-            // Every attribute change is a status change. The kernel only
-            // sends a ctime with the writeback cache, so it's ours to set:
-            inode_u.bi_ctime = ctime.unwrap_or(now);
-
-            inode::write(t, &mut iter, &mut inode_u)?;
-            inode_out = inode_u;
-            Ok(())
-        },
-    )?;
-
-    Ok(inode_out)
+/// @inum's inode as @set - handed the time - leaves it, written in a
+/// transaction of its own, unless @set says there's nothing to write.
+fn write_inode(fs: &Fs, inum: SubvolInum, mut set: impl FnMut(&mut InodeUnpacked, u64) -> bool)
+    -> Result<InodeUnpacked, BchError>
+{
+    let mut ret = InodeUnpacked::default();
+    fs.trans_commit_do(None, CommitFlags::NO_ENOSPC, |t| {
+        let mut iter = BtreeIter::uninit(t.trans());
+        let mut bi = inode::peek(t, &mut iter, inum, BtreeIterFlags::INTENT)?;
+        if set(&mut bi, fs.current_time()) {
+            inode::write(t, &mut iter, &mut bi)?;
+        }
+        ret = bi;
+        Ok(())
+    })?;
+    Ok(ret)
 }
 
 /// Shrinking a file: zero the rest of the block the new EOF falls in, then drop
 /// everything past it. The kernel's own truncate zeroes that tail in the page
 /// cache; without it, truncating down and back up reads the old bytes again
-/// (xfstests generic/029). Growing needs only the new i_size, which
-/// fuse_setattr() writes.
-fn fuse_truncate(fs: &Fs, inum: SubvolInum, new_size: u64) -> Result<(), BchError> {
-    let bi = inode::find_by_inum(fs, inum)?;
+/// (xfstests generic/029). Growing needs only the new i_size, which setattr
+/// writes. @bi is the inode as it is.
+fn fuse_truncate(fs: &Fs, inum: SubvolInum, bi: &InodeUnpacked, new_size: u64) -> Result<(), BchError> {
     if new_size >= bi.bi_size {
         return Ok(());
     }
@@ -450,16 +337,20 @@ fn fuse_truncate(fs: &Fs, inum: SubvolInum, new_size: u64) -> Result<(), BchErro
     if tail != 0 {
         let block_start = new_size - tail as u64;
         let mut buf = io_buf(block_size as usize, Flags::empty())?;
-        fs.read(inum, block_start, &bi, &mut buf)?;
+        fs.read(inum, block_start, bi, &mut buf)?;
 
         if buf[tail..].iter().any(|&b| b != 0) {
             buf[tail..].fill(0);
-            let replicas = std::cmp::max(inode_opts::get_inode(fs, &bi).data_replicas as u32, 1);
-            fs.write(bi.bi_inum, block_start, inum.subvol, replicas, &buf, new_size)?;
+            fs.write(bi.bi_inum, block_start, inum.subvol, data_replicas(fs, bi), &buf, new_size)?;
         }
     }
 
     fs.truncate(inum, new_size)
+}
+
+/// How many copies of @bi's data a write makes.
+fn data_replicas(fs: &Fs, bi: &InodeUnpacked) -> u32 {
+    std::cmp::max(inode_opts::get_inode(fs, bi).data_replicas as u32, 1)
 }
 
 /// What the kernel's fsync() does once the page cache is written back, which
@@ -482,40 +373,24 @@ fn fuse_touch_atime(fs: &Fs, opts: AtimeOpts, inum: SubvolInum, bi: &InodeUnpack
         return;
     }
 
-    let ret = fs.trans_commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            let now = fs.current_time();
-            let mut iter = btree::iter::BtreeIter::uninit(t.trans());
-            let mut inode_u =
-                inode::peek(t, &mut iter, inum, btree::iter::BtreeIterFlags::INTENT)?;
-            if !opts.needs_update(fs, &inode_u, now) {
-                return Ok(());
-            }
-            inode_u.bi_atime = now;
-            inode::write(t, &mut iter, &mut inode_u)
-        },
-    );
+    let ret = write_inode(fs, inum, |bi, now| {
+        let update = opts.needs_update(fs, bi, now);
+        if update {
+            bi.bi_atime = now;
+        }
+        update
+    });
     if let Err(e) = ret {
         eprintln!("fusemount: updating atime of inode {}: {}", inum.inum, e);
     }
 }
 
-fn fuse_update_inode_after_write(fs: &Fs, inum: SubvolInum) -> Result<(), BchError> {
-    fs.trans_commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            let now = fs.current_time();
-            let mut iter = btree::iter::BtreeIter::uninit(t.trans());
-            let mut inode_u =
-                inode::peek(t, &mut iter, inum, btree::iter::BtreeIterFlags::INTENT)?;
-            inode_u.bi_mtime = now;
-            inode_u.bi_ctime = now;
-            inode::write(t, &mut iter, &mut inode_u)
-        },
-    )
+/// The block-aligned span covering @len bytes at @offset: where it starts,
+/// @offset's distance into it, and its length.
+fn block_span(offset: u64, len: usize, block_size: u64) -> (u64, usize, usize) {
+    let start = offset & !(block_size - 1);
+    let end = (offset + len as u64).next_multiple_of(block_size);
+    (start, (offset - start) as usize, (end - start) as usize)
 }
 
 /// fuse marks every inode S_NOATIME when it has no writeback cache (we don't
@@ -622,7 +497,10 @@ impl NodeMap {
         if self.is_alt(node) {
             return Err(Errno::ESTALE);
         }
-        Ok(map_root_ino(INodeNo(node)))
+        Ok(SubvolInum {
+            subvol: BCACHEFS_ROOT_SUBVOL,
+            inum:   if node == 1 { BCACHEFS_ROOT_INO } else { node },
+        })
     }
 
     fn is_alt(&self, node: u64) -> bool {
@@ -649,7 +527,7 @@ impl NodeMap {
         if inum.subvol != BCACHEFS_ROOT_SUBVOL {
             return None;
         }
-        let node = unmap_root_ino(inum.inum);
+        let node = if inum.inum == BCACHEFS_ROOT_INO { 1 } else { inum.inum };
         // Still a live node for an inode deleted under it, whose number this
         // one now has: see deleted()
         if self.is_alt(node) || self.by_node.contains_key(&node) {
@@ -728,14 +606,41 @@ impl NodeMap {
     }
 }
 
-/// In a handler: the inode @node stands for, or reply with the error and return.
-macro_rules! resolve {
-    ($self:expr, $node:expr, $reply:expr) => {
-        match $self.resolve($node) {
-            Ok(inum) => inum,
-            Err(e)   => { $reply.error(e); return; }
+/// An error, as a handler replies with it.
+trait ReplyErr {
+    fn errno(self) -> Errno;
+}
+
+impl ReplyErr for Errno {
+    fn errno(self) -> Errno { self }
+}
+
+/// The standard errno at the root of the bcachefs error hierarchy.
+impl ReplyErr for BchError {
+    fn errno(self) -> Errno { Errno::from_i32(BchError::errno(&self).get().into()) }
+}
+
+/// An I/O buffer of @len bytes.
+fn alloc_buf(len: usize) -> Result<IoBuf, Errno> {
+    io_buf(len, Flags::empty()).map_err(|_| Errno::ENOMEM)
+}
+
+/// In a handler: @r's value, or reply with its error and return.
+macro_rules! or_reply {
+    ($reply:expr, $r:expr) => {
+        match $r {
+            Ok(v)  => v,
+            Err(e) => { $reply.error(ReplyErr::errno(e)); return; }
         }
     };
+}
+
+/// Reply to a request that answers nothing but whether it worked.
+fn reply_empty(reply: ReplyEmpty, r: Result<(), impl ReplyErr>) {
+    match r {
+        Ok(())  => reply.ok(),
+        Err(e)  => reply.error(e.errno()),
+    }
 }
 
 struct BcachefsFs {
@@ -775,12 +680,19 @@ impl BcachefsFs {
         INodeNo(self.nodes.lock().unwrap().get(inum))
     }
 
+    /// Reply with @inum, whose inode is @bi, handing the kernel a reference to
+    /// it.
+    fn reply_entry(&self, reply: ReplyEntry, inum: SubvolInum, bi: &InodeUnpacked) {
+        let attr = self.inode_to_attr(bi);
+        reply.entry_with_nodeid(self.node_get(inum), &TTL, &attr, Generation(bi.bi_generation as u64));
+    }
+
     /// EROFS in a read-only subvolume. The core refuses creates, unlinks and
     /// xattr changes there itself; opening for write, setattr, link and rename
     /// the kernel driver refuses in its VFS ops (open() and friends),
     /// which our handlers stand in for.
     fn subvol_writable(&self, subvol: u32) -> Result<(), Errno> {
-        subvolume::is_ro(self.fs(), subvol).map_err(|e| bch_err(&e))
+        subvolume::is_ro(self.fs(), subvol).map_err(ReplyErr::errno)
     }
 
     /// forget: drop @nlookup references to @node; with the last, evict.
@@ -836,27 +748,23 @@ impl BcachefsFs {
 
     fn inode_to_attr(&self, bi: &InodeUnpacked) -> FileAttr {
         let fs = self.fs();
-        let ts_a = fs.time_to_timespec(bi.bi_atime as i64);
-        let ts_m = fs.time_to_timespec(bi.bi_mtime as i64);
-        let ts_c = fs.time_to_timespec(bi.bi_ctime as i64);
-        let blksize = fs.block_bytes() as u32;
-        let nlink = bi.nlink();
+        let time = |t: u64| ts_to_systime(fs.time_to_timespec(t as i64));
 
         FileAttr {
             ino: INodeNo(bi.bi_inum),
             size: bi.bi_size,
             blocks: bi.bi_sectors,
-            atime: ts_to_systime(ts_a),
-            mtime: ts_to_systime(ts_m),
-            ctime: ts_to_systime(ts_c),
+            atime: time(bi.bi_atime),
+            mtime: time(bi.bi_mtime),
+            ctime: time(bi.bi_ctime),
             crtime: UNIX_EPOCH,
-            kind: mode_to_filetype(bi.bi_mode.0 as u32),
+            kind: dtype_to_filetype(bi.bi_mode.d_type()),
             perm: bi.bi_mode.0 & 0o7777,
-            nlink,
+            nlink: bi.nlink(),
             uid: bi.bi_uid,
             gid: bi.bi_gid,
             rdev: bi.rdev().to_user() as u32,
-            blksize,
+            blksize: fs.block_bytes() as u32,
             flags: 0,
         }
     }
@@ -902,7 +810,7 @@ impl Filesystem for BcachefsFs {
         }
         // Signal parent that mount is established
         if let Some(fd) = self.signal_fd.take() {
-            signal_parent(fd, CHILD_OK);
+            signal_parent(fd, CHILD_OK, "");
         }
         Ok(())
     }
@@ -926,7 +834,7 @@ impl Filesystem for BcachefsFs {
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         ensure_thread_init();
-        let dir = resolve!(self, parent, reply);
+        let dir = or_reply!(reply, self.resolve(parent));
         let name_bytes = name.as_bytes();
 
         let fs = self.fs();
@@ -937,14 +845,7 @@ impl Filesystem for BcachefsFs {
             // subvolume.
             b"." => inode::find_by_inum(fs, dir).map(|bi| (dir, bi)),
             b".." => inode::find_by_inum(fs, dir).and_then(|dir_u| {
-                let parent = if dir == SubvolInum::ROOT {
-                    dir
-                } else {
-                    SubvolInum {
-                        subvol: if dir_u.bi_parent_subvol != 0 { dir_u.bi_parent_subvol } else { dir.subvol },
-                        inum:   dir_u.bi_dir,
-                    }
-                };
+                let parent = if dir == SubvolInum::ROOT { dir } else { namei::parent_inum(dir, &dir_u) };
                 inode::find_by_inum(fs, parent).map(|bi| (parent, bi))
             }),
             _ => inode::find_by_inum(fs, dir)
@@ -953,46 +854,29 @@ impl Filesystem for BcachefsFs {
                 .and_then(|inum| inode::find_by_inum(fs, inum).map(|bi| (inum, bi))),
         };
 
-        let (inum, bi) = match lookup {
-            Ok(v) => v,
-            Err(e) => {
-                // Negative dentry caching: return empty entry for ENOENT
-                if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) {
-                    let attr = FileAttr {
-                        ino: INodeNo(0),
-                        size: 0, blocks: 0,
-                        atime: UNIX_EPOCH, mtime: UNIX_EPOCH,
-                        ctime: UNIX_EPOCH, crtime: UNIX_EPOCH,
-                        kind: FileType::RegularFile, perm: 0,
-                        nlink: 0, uid: 0, gid: 0, rdev: 0,
-                        blksize: 0, flags: 0,
-                    };
-                    reply.entry(&TTL, &attr, Generation(0));
-                    return;
-                }
-                reply.error(bch_err(&e));
-                return;
+        match lookup {
+            Ok((inum, bi)) => self.reply_entry(reply, inum, &bi),
+            // Negative dentry caching: return empty entry for ENOENT
+            Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => {
+                let attr = FileAttr {
+                    ino: INodeNo(0),
+                    size: 0, blocks: 0,
+                    atime: UNIX_EPOCH, mtime: UNIX_EPOCH,
+                    ctime: UNIX_EPOCH, crtime: UNIX_EPOCH,
+                    kind: FileType::RegularFile, perm: 0,
+                    nlink: 0, uid: 0, gid: 0, rdev: 0,
+                    blksize: 0, flags: 0,
+                };
+                reply.entry(&TTL, &attr, Generation(0));
             }
-        };
-
-        let attr = self.inode_to_attr(&bi);
-        let node = self.node_get(inum);
-        reply.entry_with_nodeid(node, &TTL, &attr, Generation(bi.bi_generation as u64));
+            Err(e) => reply.error(e.errno()),
+        }
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
-
-        let fs = self.fs();
-        let bi = match inode::find_by_inum(fs, inum) {
-            Ok(bi) => bi,
-            Err(e) => {
-                reply.error(bch_err(&e));
-                return;
-            }
-        };
-
+        let inum = or_reply!(reply, self.resolve(ino));
+        let bi = or_reply!(reply, inode::find_by_inum(self.fs(), inum));
         reply.attr(&TTL, &self.inode_to_attr(&bi));
     }
 
@@ -1015,87 +899,53 @@ impl Filesystem for BcachefsFs {
         reply: ReplyAttr,
     ) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
-
-        if let Err(e) = self.subvol_writable(inum.subvol) {
-            reply.error(e);
-            return;
-        }
+        let inum = or_reply!(reply, self.resolve(ino));
+        or_reply!(reply, self.subvol_writable(inum.subvol));
 
         let fs = self.fs();
-
-        let parse_time = |time: &Option<TimeOrNow>| match time {
-            None => (0, 0),
-            Some(TimeOrNow::Now) => (2, 0),
-            Some(TimeOrNow::SpecificTime(t)) =>
-                (1, fs.timespec_to_time(systime_to_ts(*t)) as u64),
-        };
-
-        let (atime_flag, atime_val) = parse_time(&atime);
-        let (mut mtime_flag, mtime_val) = parse_time(&mtime);
-        let ctime = ctime.map(|t| fs.timespec_to_time(systime_to_ts(t)) as u64);
+        let mut mtime = mtime;
 
         if let Some(size) = size {
             // A size change modifies the file: truncate(2) sends only the
             // size, and leaves mtime to us as it does to a kernel filesystem.
             // Asked before truncating, which already changes it.
-            let size_changed = match inode::find_by_inum(fs, inum) {
-                Ok(bi) => bi.bi_size != size,
-                Err(e) => { reply.error(bch_err(&e)); return; }
-            };
-            if size_changed && mtime_flag == 0 {
-                mtime_flag = 2;
+            let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
+            if bi.bi_size != size {
+                mtime = mtime.or(Some(TimeOrNow::Now));
             }
-
-            if let Err(e) = fuse_truncate(fs, inum, size) {
-                reply.error(bch_err(&e));
-                return;
-            }
+            or_reply!(reply, fuse_truncate(fs, inum, &bi, size));
         }
 
-        let bi = match fuse_setattr(
-            fs,
-            inum,
-            mode.map(|mode| umode_t(mode as u16)),
-            uid,
-            gid,
-            size,
-            atime_flag,
-            atime_val,
-            mtime_flag,
-            mtime_val,
-            ctime,
-        ) {
-            Ok(inode) => inode,
-            Err(e)    => { reply.error(bch_err(&e)); return; }
-        };
+        let to_time = |t: SystemTime| fs.timespec_to_time(systime_to_ts(t)) as u64;
+        let bi = or_reply!(reply, write_inode(fs, inum, |bi, now| {
+            let time = |t: TimeOrNow| match t {
+                TimeOrNow::Now             => now,
+                TimeOrNow::SpecificTime(t) => to_time(t),
+            };
+            if let Some(mode) = mode { bi.bi_mode = umode_t(mode as u16) }
+            if let Some(uid)  = uid  { bi.bi_uid = uid }
+            if let Some(gid)  = gid  { bi.bi_gid = gid }
+            if let Some(size) = size { bi.bi_size = size }
+            if let Some(t) = atime   { bi.bi_atime = time(t) }
+            if let Some(t) = mtime   { bi.bi_mtime = time(t) }
+            // Every attribute change is a status change. The kernel only
+            // sends a ctime with the writeback cache, so it's ours to set:
+            bi.bi_ctime = ctime.map_or(now, to_time);
+            true
+        }));
 
         reply.attr(&TTL, &self.inode_to_attr(&bi));
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
+        let inum = or_reply!(reply, self.resolve(ino));
 
         let fs = self.fs();
-        let bi = match inode::find_by_inum(fs, inum) {
-            Ok(bi) => bi,
-            Err(e) => { reply.error(bch_err(&e)); return; }
-        };
-
+        let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
         let size = bi.bi_size as usize;
-        let block_size = fs.block_bytes() as usize;
-        let aligned_size = size.next_multiple_of(block_size);
-
-        let Ok(mut buf) = io_buf(aligned_size, Flags::empty()) else {
-            reply.error(Errno::ENOMEM);
-            return;
-        };
-
-        if let Err(e) = fs.read(inum, 0, &bi, &mut buf) {
-            reply.error(bch_err(&e));
-            return;
-        }
+        let mut buf = or_reply!(reply, alloc_buf(size.next_multiple_of(fs.block_bytes() as usize)));
+        or_reply!(reply, fs.read(inum, 0, &bi, &mut buf));
 
         let end = buf[..size].iter().position(|&b| b == 0).unwrap_or(size);
         reply.data(&buf[..end]);
@@ -1112,17 +962,10 @@ impl Filesystem for BcachefsFs {
         reply: ReplyEntry,
     ) {
         ensure_thread_init();
-        let dir = resolve!(self, parent, reply);
-
-        let fs = self.fs();
-        let new_inode = match fuse_create_inode(fs, req, dir, name, umode_t(mode as u16), dev_t::from_user(rdev as u64)) {
-            Ok(inode) => inode,
-            Err(e)    => { reply.error(bch_err(&e)); return; }
-        };
-
-        let attr = self.inode_to_attr(&new_inode);
-        let node = self.node_get(SubvolInum { subvol: dir.subvol, inum: new_inode.bi_inum });
-        reply.entry_with_nodeid(node, &TTL, &attr, Generation(new_inode.bi_generation as u64));
+        let dir = or_reply!(reply, self.resolve(parent));
+        let bi = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
+                                                    dev_t::from_user(rdev as u64)));
+        self.reply_entry(reply, SubvolInum { subvol: dir.subvol, inum: bi.bi_inum }, &bi);
     }
 
     fn mkdir(
@@ -1139,16 +982,11 @@ impl Filesystem for BcachefsFs {
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         ensure_thread_init();
-        let dir = resolve!(self, parent, reply);
+        let dir = or_reply!(reply, self.resolve(parent));
 
-        let fs = self.fs();
-        match fs.unlink(dir, &mut Default::default(), name) {
-            Ok(bi) => {
-                self.inode_unlinked(SubvolInum { subvol: dir.subvol, inum: bi.bi_inum }, &bi);
-                reply.ok()
-            }
-            Err(e) => reply.error(bch_err(&e)),
-        }
+        let bi = or_reply!(reply, self.fs().unlink(dir, &mut Default::default(), name));
+        self.inode_unlinked(SubvolInum { subvol: dir.subvol, inum: bi.bi_inum }, &bi);
+        reply.ok()
     }
 
     fn rmdir(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
@@ -1164,46 +1002,26 @@ impl Filesystem for BcachefsFs {
         reply: ReplyEntry,
     ) {
         ensure_thread_init();
-        let dir = resolve!(self, parent, reply);
+        let dir = or_reply!(reply, self.resolve(parent));
         let link_bytes = link.as_os_str().as_bytes();
 
-        // Create the symlink inode
         let fs = self.fs();
-        let new_inode = match fuse_create_inode(fs, req, dir, name, S_IFLNK | S_IRWXUGO, dev_t::NONE) {
-            Ok(inode) => inode,
-            Err(e)    => { reply.error(bch_err(&e)); return; }
-        };
+        let bi = or_reply!(reply, fuse_create_inode(fs, req, dir, name, S_IFLNK | S_IRWXUGO, dev_t::NONE));
+        let sym_inum = SubvolInum { subvol: dir.subvol, inum: bi.bi_inum };
 
         // Write the link target without a NUL, i_size its length, as the
         // kernel's page_symlink() does: the data ends at i_size, rounded up to
         // a block - one block more when the target's length is a multiple of
         // the block size is an extent past the end of the inode, which fsck
         // deletes. readlink stops at i_size.
-        let block_size = fs.block_bytes();
-        let padded = (link_bytes.len() as u64).next_multiple_of(block_size);
-
-        let Ok(mut buf) = AlignedBox::<[u8], PAGE_SIZE>::try_new_zeroed_slice_gfp(padded as usize, Flags::empty()) else {
-            reply.error(Errno::ENOMEM);
-            return;
-        };
+        let padded = (link_bytes.len() as u64).next_multiple_of(fs.block_bytes());
+        let mut buf = or_reply!(reply, alloc_buf(padded as usize));
         buf[..link_bytes.len()].copy_from_slice(link_bytes);
-
-        let sym_inum = SubvolInum { subvol: dir.subvol, inum: new_inode.bi_inum };
-        if let Err(e) = fs.write(new_inode.bi_inum, 0, dir.subvol, 1, &buf, link_bytes.len() as u64) {
-            reply.error(bch_err(&e));
-            return;
-        }
+        or_reply!(reply, fs.write(bi.bi_inum, 0, dir.subvol, 1, &buf, link_bytes.len() as u64));
 
         // Re-read inode to get updated state
-        let fs = self.fs();
-        let new_inode = match inode::find_by_inum(fs, sym_inum) {
-            Ok(bi) => bi,
-            Err(e) => { reply.error(bch_err(&e)); return; }
-        };
-
-        let attr = self.inode_to_attr(&new_inode);
-        let node = self.node_get(SubvolInum { subvol: dir.subvol, inum: new_inode.bi_inum });
-        reply.entry_with_nodeid(node, &TTL, &attr, Generation(new_inode.bi_generation as u64));
+        let bi = or_reply!(reply, inode::find_by_inum(fs, sym_inum));
+        self.reply_entry(reply, sym_inum, &bi);
     }
 
     fn rename(
@@ -1217,19 +1035,16 @@ impl Filesystem for BcachefsFs {
         reply: ReplyEmpty,
     ) {
         ensure_thread_init();
-        let src_dir = resolve!(self, parent, reply);
-        let dst_dir = resolve!(self, newparent, reply);
+        let src_dir = or_reply!(reply, self.resolve(parent));
+        let dst_dir = or_reply!(reply, self.resolve(newparent));
 
         if flags.contains(RenameFlags::RENAME_WHITEOUT) {
             reply.error(Errno::EINVAL);
             return;
         }
 
-        if let Err(e) = self.subvol_writable(src_dir.subvol)
-            .and_then(|_| self.subvol_writable(dst_dir.subvol)) {
-            reply.error(e);
-            return;
-        }
+        or_reply!(reply, self.subvol_writable(src_dir.subvol));
+        or_reply!(reply, self.subvol_writable(dst_dir.subvol));
 
         let fs = self.fs();
 
@@ -1238,37 +1053,20 @@ impl Filesystem for BcachefsFs {
         // existing name with it inserts a second dirent of that name. The
         // kernel holds both directories locked for the whole request, so the
         // target can't appear or vanish between this lookup and the rename.
-        let dst_exists = match dirent_exists(fs, dst_dir, newname) {
-            Ok(v)  => v,
-            Err(e) => { reply.error(bch_err(&e)); return; }
-        };
+        let dst_exists = or_reply!(reply, dirent_exists(fs, dst_dir, newname));
+        let mode = or_reply!(reply, match (flags.contains(RenameFlags::RENAME_EXCHANGE), dst_exists) {
+            (true, true)   => Ok(RenameMode::BCH_RENAME_EXCHANGE),
+            (true, false)  => Err(Errno::ENOENT),
+            (false, true) if flags.contains(RenameFlags::RENAME_NOREPLACE) => Err(Errno::EEXIST),
+            (false, true)  => Ok(RenameMode::BCH_RENAME_OVERWRITE),
+            (false, false) => Ok(RenameMode::BCH_RENAME),
+        });
 
-        let mode = if flags.contains(RenameFlags::RENAME_EXCHANGE) {
-            if !dst_exists {
-                reply.error(Errno::ENOENT);
-                return;
-            }
-            RenameMode::BCH_RENAME_EXCHANGE
-        } else if dst_exists {
-            if flags.contains(RenameFlags::RENAME_NOREPLACE) {
-                reply.error(Errno::EEXIST);
-                return;
-            }
-            RenameMode::BCH_RENAME_OVERWRITE
-        } else {
-            RenameMode::BCH_RENAME
-        };
-
-        match fuse_rename(fs, src_dir, name, dst_dir, newname, mode) {
-            Ok(dst_bi) => {
-                if mode == RenameMode::BCH_RENAME_OVERWRITE {
-                    self.inode_unlinked(SubvolInum { subvol: dst_dir.subvol, inum: dst_bi.bi_inum },
-                                        &dst_bi);
-                }
-                reply.ok()
-            }
-            Err(e) => reply.error(bch_err(&e)),
+        let dst_bi = or_reply!(reply, fuse_rename(fs, src_dir, name, dst_dir, newname, mode));
+        if mode == RenameMode::BCH_RENAME_OVERWRITE {
+            self.inode_unlinked(SubvolInum { subvol: dst_dir.subvol, inum: dst_bi.bi_inum }, &dst_bi);
         }
+        reply.ok()
     }
 
     fn link(
@@ -1280,35 +1078,22 @@ impl Filesystem for BcachefsFs {
         reply: ReplyEntry,
     ) {
         ensure_thread_init();
-        let src_inum = resolve!(self, ino, reply);
-        let parent = resolve!(self, newparent, reply);
+        let src_inum = or_reply!(reply, self.resolve(ino));
+        let parent = or_reply!(reply, self.resolve(newparent));
 
-        if let Err(e) = self.subvol_writable(parent.subvol)
-            .and_then(|_| self.subvol_writable(src_inum.subvol)) {
-            reply.error(e);
-            return;
-        }
+        or_reply!(reply, self.subvol_writable(parent.subvol));
+        or_reply!(reply, self.subvol_writable(src_inum.subvol));
 
-        let fs = self.fs();
-        let inode_u = match fs.link(parent, src_inum, newname) {
-            Ok(inode) => inode,
-            Err(e)    => { reply.error(bch_err(&e)); return; }
-        };
-
-        let attr = self.inode_to_attr(&inode_u);
-        let node = self.node_get(SubvolInum { subvol: parent.subvol, inum: inode_u.bi_inum });
-        reply.entry_with_nodeid(node, &TTL, &attr, Generation(inode_u.bi_generation as u64));
+        let bi = or_reply!(reply, self.fs().link(parent, src_inum, newname));
+        self.reply_entry(reply, SubvolInum { subvol: parent.subvol, inum: bi.bi_inum }, &bi);
     }
 
     fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
         ensure_thread_init();
 
         if flags.acc_mode() != OpenAccMode::O_RDONLY {
-            let inum = resolve!(self, ino, reply);
-            if let Err(e) = self.subvol_writable(inum.subvol) {
-                reply.error(e);
-                return;
-            }
+            let inum = or_reply!(reply, self.resolve(ino));
+            or_reply!(reply, self.subvol_writable(inum.subvol));
         }
 
         // A read the page cache answers never reaches us to update atime
@@ -1354,14 +1139,11 @@ impl Filesystem for BcachefsFs {
         reply: ReplyData,
     ) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
+        let inum = or_reply!(reply, self.resolve(ino));
         let size = size as usize;
 
         let fs = self.fs();
-        let bi = match inode::find_by_inum(fs, inum) {
-            Ok(bi) => bi,
-            Err(e) => { reply.error(bch_err(&e)); return; }
-        };
+        let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
 
         // Even a read at EOF, as filemap_read()'s file_accessed():
         fuse_touch_atime(fs, self.atime, inum, &bi);
@@ -1373,21 +1155,9 @@ impl Filesystem for BcachefsFs {
         }
         let read_size = (end - offset) as usize;
 
-        let block_size = fs.block_bytes();
-        let aligned_start = offset & !(block_size - 1);
-        let pad_start = (offset - aligned_start) as usize;
-        let aligned_end = (offset + read_size as u64).next_multiple_of(block_size);
-        let aligned_size = (aligned_end - aligned_start) as usize;
-
-        let Ok(mut buf) = io_buf(aligned_size, Flags::empty()) else {
-            reply.error(Errno::ENOMEM);
-            return;
-        };
-
-        if let Err(e) = fs.read(inum, aligned_start, &bi, &mut buf) {
-            reply.error(bch_err(&e));
-            return;
-        }
+        let (start, pad_start, len) = block_span(offset, read_size, fs.block_bytes());
+        let mut buf = or_reply!(reply, alloc_buf(len));
+        or_reply!(reply, fs.read(inum, start, &bi, &mut buf));
 
         reply.data(&buf[pad_start..pad_start + read_size]);
     }
@@ -1405,71 +1175,43 @@ impl Filesystem for BcachefsFs {
         reply: ReplyWrite,
     ) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
+        let inum = or_reply!(reply, self.resolve(ino));
         let size = data.len();
 
         let fs = self.fs();
-        let bi = match inode::find_by_inum(fs, inum) {
-            Ok(bi) => bi,
-            Err(e) => { reply.error(bch_err(&e)); return; }
-        };
+        let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
 
-        let block_size = fs.block_bytes();
-
-        // Compute alignment
-        let aligned_start = offset & !(block_size - 1);
-        let pad_start = (offset - aligned_start) as usize;
-        let aligned_end = (offset + size as u64).next_multiple_of(block_size);
-        let aligned_size = (aligned_end - aligned_start) as usize;
-
-        let Ok(mut buf) = io_buf(aligned_size, Flags::empty()) else {
-            reply.error(Errno::ENOMEM);
-            return;
-        };
-        let buf = &mut buf[..];
+        let block_size = fs.block_bytes() as usize;
+        let (start, pad_start, len) = block_span(offset, size, fs.block_bytes());
+        let mut buf = or_reply!(reply, alloc_buf(len));
 
         // RMW: read partial start block
         if pad_start > 0 {
-            if let Err(e) = fs.read(inum, aligned_start, &bi, &mut buf[..block_size as usize]) {
-                reply.error(bch_err(&e));
-                return;
-            }
+            or_reply!(reply, fs.read(inum, start, &bi, &mut buf[..block_size]));
         }
 
         // RMW: read partial end block (if different from start)
-        let pad_end = (aligned_end - offset - size as u64) as usize;
-        if pad_end > 0 && !(pad_start > 0 && aligned_size == block_size as usize) {
-            let end_block_offset = aligned_end - block_size;
-            let buf_offset = aligned_size - block_size as usize;
-            if let Err(e) = fs.read(inum, end_block_offset, &bi, &mut buf[buf_offset..]) {
-                reply.error(bch_err(&e));
-                return;
-            }
+        let pad_end = len - pad_start - size;
+        if pad_end > 0 && !(pad_start > 0 && len == block_size) {
+            let end_block = len - block_size;
+            or_reply!(reply, fs.read(inum, start + end_block as u64, &bi, &mut buf[end_block..]));
         }
 
         // Overlay user data
         buf[pad_start..pad_start + size].copy_from_slice(data);
-
-        // Get inode opts for replicas
-        let opts = inode_opts::get_inode(fs, &bi);
-        let replicas = std::cmp::max(opts.data_replicas as u32, 1);
 
         // Write aligned buffer. new_i_size is the file's size after the write,
         // not where this write ends: write() drops whatever of the buffer
         // lies past it, and a write into the middle of the file would lose the
         // rest of its last block (stored as a short inline extent).
         let new_i_size = std::cmp::max(bi.bi_size, offset + size as u64);
-        if let Err(e) = fs.write(bi.bi_inum, aligned_start, inum.subvol, replicas, buf, new_i_size) {
-            reply.error(bch_err(&e));
-            return;
-        }
+        or_reply!(reply, fs.write(bi.bi_inum, start, inum.subvol, data_replicas(fs, &bi), &buf, new_i_size));
 
-        // Update inode times
-        if let Err(e) = fuse_update_inode_after_write(fs, inum) {
-            reply.error(bch_err(&e));
-            return;
-        }
-
+        or_reply!(reply, write_inode(fs, inum, |bi, now| {
+            bi.bi_mtime = now;
+            bi.bi_ctime = now;
+            true
+        }));
         reply.written(size as u32);
     }
 
@@ -1480,29 +1222,20 @@ impl Filesystem for BcachefsFs {
     fn fsync(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _datasync: bool,
              reply: ReplyEmpty) {
         ensure_thread_init();
-        match fuse_fsync(self.fs()) {
-            Ok(()) => reply.ok(),
-            Err(e) => reply.error(bch_err(&e)),
-        }
+        reply_empty(reply, fuse_fsync(self.fs()));
     }
 
     fn fsyncdir(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _datasync: bool,
                 reply: ReplyEmpty) {
         ensure_thread_init();
-        match fuse_fsync(self.fs()) {
-            Ok(()) => reply.ok(),
-            Err(e) => reply.error(bch_err(&e)),
-        }
+        reply_empty(reply, fuse_fsync(self.fs()));
     }
 
     /// sync(2), syncfs(2): sync_fs(). Answering ENOSYS here - fuser's
     /// default - would make the kernel stop asking for the rest of the mount.
     fn syncfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyEmpty) {
         ensure_thread_init();
-        match fuse_fsync(self.fs()) {
-            Ok(()) => reply.ok(),
-            Err(e) => reply.error(bch_err(&e)),
-        }
+        reply_empty(reply, fuse_fsync(self.fs()));
     }
 
     fn readdir(
@@ -1514,48 +1247,25 @@ impl Filesystem for BcachefsFs {
         mut reply: ReplyDirectory,
     ) {
         ensure_thread_init();
-        let dir = resolve!(self, ino, reply);
+        let dir = or_reply!(reply, self.resolve(ino));
 
         let fs = self.fs();
-        let bi = match inode::find_by_inum(fs, dir) {
-            Ok(bi) => bi,
-            Err(e) => { reply.error(bch_err(&e)); return; }
-        };
+        let bi = or_reply!(reply, inode::find_by_inum(fs, dir));
         fuse_touch_atime(fs, self.atime, dir, &bi);
-        let parent_inum = if dir == SubvolInum::ROOT {
-            dir.inum
-        } else {
-            bi.bi_dir
-        };
 
-        let mut pos = offset;
-
-        // Handle . and ..
-        if pos == 0 {
-            if reply.add(INodeNo(dir.inum), 1, FileType::Directory, ".") {
+        // . and .., at positions 0 and 1
+        let dots = [(".", dir.inum), ("..", if dir == SubvolInum::ROOT { dir.inum } else { bi.bi_dir })];
+        for (i, (name, ino)) in dots.into_iter().enumerate().skip(offset as usize) {
+            if reply.add(INodeNo(ino), i as u64 + 1, FileType::Directory, name) {
                 reply.ok();
                 return;
             }
-            pos = 1;
         }
-        if pos == 1 {
-            if reply.add(INodeNo(parent_inum), 2, FileType::Directory, "..") {
-                reply.ok();
-                return;
-            }
-            pos = 2;
-        }
+        let pos = offset.max(2);
 
-        let mut hash = match str_hash::hash_info_init(fs, &bi) {
-            Ok(hash) => hash,
-            Err(e) => { reply.error(bch_err(&e)); return; }
-        };
-
-        let ret = dirent::readdir(fs, dir, &mut hash, &mut FuseDir { pos, reply: &mut reply });
-        match ret {
-            Ok(()) => reply.ok(),
-            Err(e) => reply.error(bch_err(&e)),
-        }
+        let mut hash = or_reply!(reply, str_hash::hash_info_init(fs, &bi));
+        or_reply!(reply, dirent::readdir(fs, dir, &mut hash, &mut FuseDir { pos, reply: &mut reply }));
+        reply.ok()
     }
 
     // xattrs: those xattr_type() serves. Permissions are the kernel's: with
@@ -1563,11 +1273,8 @@ impl Filesystem for BcachefsFs {
 
     fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
-        let (ty, name) = match xattr_type(name) {
-            Ok(x) => x,
-            Err(e) => { reply.error(e); return; }
-        };
+        let inum = or_reply!(reply, self.resolve(ino));
+        let (ty, name) = or_reply!(reply, xattr_type(name));
 
         let trans = bcachefs_kernel::btree_trans!(self.fs());
         let value = trans.lockrestart_do(|t| {
@@ -1585,7 +1292,7 @@ impl Filesystem for BcachefsFs {
 
     fn listxattr(&self, req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
+        let inum = or_reply!(reply, self.resolve(ino));
 
         // The kernel lists trusted.* only to CAP_SYS_ADMIN, and doesn't filter
         // the list for FUSE; we only see the caller's uid.
@@ -1597,21 +1304,16 @@ impl Filesystem for BcachefsFs {
     fn setxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, value: &[u8],
                 flags: i32, _position: u32, reply: ReplyEmpty) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
-        match xattr_set(self.fs(), inum, name, Some(value), flags) {
-            Ok(()) => reply.ok(),
-            Err(e) => reply.error(e),
-        }
+        let inum = or_reply!(reply, self.resolve(ino));
+        reply_empty(reply, xattr_set(self.fs(), inum, name, Some(value), flags));
     }
 
     fn removexattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         ensure_thread_init();
-        let inum = resolve!(self, ino, reply);
+        let inum = or_reply!(reply, self.resolve(ino));
         // As the VFS does: XATTR_REPLACE, so that a missing xattr is ENODATA
-        match xattr_set(self.fs(), inum, name, None, rustix::fs::XattrFlags::REPLACE.bits() as i32) {
-            Ok(()) => reply.ok(),
-            Err(e) => reply.error(e),
-        }
+        reply_empty(reply, xattr_set(self.fs(), inum, name, None,
+                                     rustix::fs::XattrFlags::REPLACE.bits() as i32));
     }
 
     fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
@@ -1653,26 +1355,16 @@ impl Filesystem for BcachefsFs {
         reply: ReplyCreate,
     ) {
         ensure_thread_init();
-        let dir = resolve!(self, parent, reply);
+        let dir = or_reply!(reply, self.resolve(parent));
 
-        let fs = self.fs();
-        let new_inode = match fuse_create_inode(fs, req, dir, name, umode_t(mode as u16), dev_t::NONE) {
-            Ok(inode) => inode,
-            Err(e)    => {
-                reply.error(bch_err(&e));
-                return;
-            }
-        };
+        let bi = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
+                                                    dev_t::NONE));
 
-        let attr = self.inode_to_attr(&new_inode);
-        let node = self.node_get(SubvolInum { subvol: dir.subvol, inum: new_inode.bi_inum });
+        let node = self.node_get(SubvolInum { subvol: dir.subvol, inum: bi.bi_inum });
         self.nodes.lock().unwrap().open(node.0);
-        reply.created_with_nodeid(
-            node, &TTL, &attr,
-            Generation(new_inode.bi_generation as u64),
-            FileHandle(0),
-            FopenFlags::FOPEN_KEEP_CACHE,
-        );
+        reply.created_with_nodeid(node, &TTL, &self.inode_to_attr(&bi),
+                                  Generation(bi.bi_generation as u64),
+                                  FileHandle(0), FopenFlags::FOPEN_KEEP_CACHE);
     }
 }
 
@@ -1899,36 +1591,8 @@ enum FuseMount {
     },
 }
 
-/// Mount fuseblk on @mountpoint and return the /dev/fuse fd to serve it on.
-///
-/// The option string is what fuser builds for plain fuse, plus blksize, so the
-/// two kinds of mount behave the same apart from unmount. That includes
-/// allow_other with default_permissions, and nodev/nosuid only when asked for
-/// - see parse_fuse_mount_options().
-fn mount_fuseblk(
-    source:     &Path,
-    mountpoint: &str,
-    ms_flags:   MountFlags,
-    blksize:    u32,
-) -> std::io::Result<OwnedFd> {
-    let dev_fuse = OpenOptions::new().read(true).write(true).open("/dev/fuse")?;
-    let rootmode = rustix::fs::FileType::from_raw_mode(std::fs::metadata(mountpoint)?.mode()).as_raw_mode();
-    let data = format!(
-        "fd={},rootmode={:o},user_id={},group_id={},blksize={},subtype=bcachefs,\
-         allow_other,default_permissions",
-        dev_fuse.as_raw_fd(), rootmode,
-        rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw(),
-        blksize,
-    );
-
-    let data = std::ffi::CString::new(data)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    rustix::mount::mount(source, mountpoint, "fuseblk", ms_flags, Some(data.as_c_str()))?;
-
-    Ok(dev_fuse.into())
-}
-
-/// For fuseblk, make the mount - before the filesystem is started.
+/// For fuseblk, make the mount - before the filesystem is started - and
+/// return the /dev/fuse fd to serve it on.
 ///
 /// The kernel's exclusive claim on the source device, taken by this mount, is
 /// what keeps a kernel bcachefs mount, or fsck/format, off a device we're
@@ -1937,17 +1601,31 @@ fn mount_fuseblk(
 /// could go read-write on a device the kernel has mounted, and only then fail
 /// here. It does nothing against another fusemount (sget: see lock_devices()).
 ///
+/// The option string is what fuser builds for plain fuse, plus blksize, so the
+/// two kinds of mount behave the same apart from unmount. That includes
+/// allow_other with default_permissions, and nodev/nosuid only when asked for
+/// - see parse_fuse_mount_options().
+///
 /// Plain fuse has no such claim and mounts in fuse_serve(), via fuser.
 fn fuse_claim(fs: &Fs, mountpoint: &str, mount: &FuseMount) -> std::io::Result<Option<OwnedFd>> {
     let FuseMount::Fuseblk { source, ms_flags } = mount else {
         return Ok(None);
     };
 
+    let dev_fuse = OpenOptions::new().read(true).write(true).open("/dev/fuse")?;
+    let rootmode = rustix::fs::FileType::from_raw_mode(std::fs::metadata(mountpoint)?.mode()).as_raw_mode();
     // fuseblk wants a power of two from 512 to the page size:
-    let blksize = (fs.block_bytes() as usize)
-        .clamp(512, rustix::param::page_size()) as u32;
+    let blksize = (fs.block_bytes() as usize).clamp(512, rustix::param::page_size());
+    let data = std::ffi::CString::new(format!(
+        "fd={},rootmode={:o},user_id={},group_id={},blksize={},subtype=bcachefs,\
+         allow_other,default_permissions",
+        dev_fuse.as_raw_fd(), rootmode,
+        rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw(),
+        blksize,
+    )).expect("numbers and fixed text have no NUL");
 
-    mount_fuseblk(source, mountpoint, *ms_flags, blksize).map(Some)
+    rustix::mount::mount(source, mountpoint, "fuseblk", *ms_flags, Some(data.as_c_str()))?;
+    Ok(Some(dev_fuse.into()))
 }
 
 /// Detach a fuseblk mount nothing is going to serve.
@@ -1981,9 +1659,13 @@ fn fuse_serve(
 /// Claim the devices the kernel doesn't (everything but the fuseblk source)
 /// exclusively, for the life of the mount: we opened them noexcl so the
 /// kernel's claim on the source doesn't collide with ours.
+fn is_block_device(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.file_type().is_block_device())
+}
+
 fn claim_devices(devs: &[PathBuf]) -> anyhow::Result<Vec<File>> {
     devs.iter()
-        .filter(|d| std::fs::metadata(d).map(|m| m.file_type().is_block_device()).unwrap_or(false))
+        .filter(|d| is_block_device(d))
         .map(|d| OpenOptions::new().read(true).custom_flags(rustix::fs::OFlags::EXCL.bits() as i32).open(d)
              .map_err(|e| anyhow::anyhow!("{}: device in use: {}", d.display(), e)))
         .collect()
@@ -2102,7 +1784,7 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     let devs: Vec<PathBuf> = sbs.iter().map(|(p, _)| p.clone()).collect();
 
     let mount = match devs.first() {
-        Some(d) if std::fs::metadata(d).map(|m| m.file_type().is_block_device()).unwrap_or(false) =>
+        Some(d) if is_block_device(d) =>
             FuseMount::Fuseblk { source: d.clone(), ms_flags },
         _ => FuseMount::Fuse,
     };
@@ -2139,27 +1821,12 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     config.n_threads = Some(std::thread::available_parallelism().map_or(4, |n| n.get()).min(16));
     config.clone_fd = true;
 
+    let atime = AtimeOpts::from_ms_flags(ms_flags);
+
     if cli.foreground {
         shrinkers_init();
-        let fd = fuse_claim(&fs, &cli.mountpoint, &mount)
-            .map_err(|e| anyhow::anyhow!("Error mounting filesystem: {}", e))?;
-        if let Err(e) = fs.start() {
-            if fd.is_some() {
-                fuse_unclaim(&cli.mountpoint);
-            }
-            anyhow::bail!("Error starting filesystem: {}", e);
-        }
-        let bcachefs_fs = BcachefsFs {
-            fs: Some(fs),
-            signal_fd: None,
-            nodes: Mutex::new(NodeMap::new()),
-            atime: AtimeOpts::from_ms_flags(ms_flags),
-            held,
-        };
-        if let Err(e) = fuse_serve(bcachefs_fs, &cli.mountpoint, &config, fd) {
-            anyhow::bail!("Error mounting filesystem: {}", e);
-        }
-        return Ok(());
+        return mount_and_serve(fs, &cli.mountpoint, &mount, &config, atime, held, None)
+            .map_err(|(stage, reason)| stage_error(stage, &reason));
     }
 
     // Daemonize with pipe-based synchronization.
@@ -2181,7 +1848,7 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     if pid > 0 {
         // The child owns the filesystem now: the parent's copy must never
         // shut it down, not even on the error paths below.
-        std::mem::forget(fs);
+        let _ = std::mem::ManuallyDrop::new(fs);
 
         move_to_own_scope(pid, &cli.device, &cli.mountpoint);
 
@@ -2197,37 +1864,21 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
 
         if got == 1 && status[0] == CHILD_OK {
             std::process::exit(0);
-        } else {
-            // A failing child writes stage and reason in a single write and
-            // then exits, so the rest is already queued and EOF follows.
-            let mut buf = Vec::with_capacity(1 + CHILD_MSG_MAX);
-            if got == 1 {
-                buf.push(status[0]);
-            }
-            let _ = pipe.take(CHILD_MSG_MAX as u64).read_to_end(&mut buf);
-            let pid = rustix::process::Pid::from_raw(pid)
-                .ok_or_else(|| anyhow::anyhow!("invalid child pid {}", pid))?;
-            let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
-
-            let reason = String::from_utf8_lossy(buf.get(1..).unwrap_or_default());
-            let reason = reason.trim();
-            match buf.first().copied() {
-                Some(CHILD_ERR_FS_START) if !reason.is_empty() =>
-                    anyhow::bail!("error starting filesystem: {reason}"),
-                Some(CHILD_ERR_FS_START) =>
-                    anyhow::bail!("error starting filesystem"),
-                Some(CHILD_ERR_MOUNT) if !reason.is_empty() =>
-                    anyhow::bail!("FUSE mount failed: {reason}"),
-                Some(CHILD_ERR_MOUNT) =>
-                    anyhow::bail!("FUSE mount failed"),
-                Some(CHILD_ERR_SETUP) if !reason.is_empty() =>
-                    anyhow::bail!("filesystem started but was never served: {reason}"),
-                Some(CHILD_ERR_SETUP) =>
-                    anyhow::bail!("filesystem started but was never served"),
-                _ =>
-                    anyhow::bail!("child exited without reporting a reason"),
-            }
         }
+
+        // A failing child writes stage and reason in a single write and
+        // then exits, so the rest is already queued and EOF follows.
+        let mut buf = Vec::with_capacity(1 + CHILD_MSG_MAX);
+        if got == 1 {
+            buf.push(status[0]);
+        }
+        let _ = pipe.take(CHILD_MSG_MAX as u64).read_to_end(&mut buf);
+        let pid = rustix::process::Pid::from_raw(pid)
+            .ok_or_else(|| anyhow::anyhow!("invalid child pid {}", pid))?;
+        let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
+
+        let reason = String::from_utf8_lossy(buf.get(1..).unwrap_or_default());
+        return Err(stage_error(buf.first().copied().unwrap_or(CHILD_OK), reason.trim()));
     }
 
     // Child
@@ -2259,64 +1910,71 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
 
     shrinkers_init();
 
-    // process::exit() skips destructors: drop fs explicitly before it.
-    let fuse_fd = match fuse_claim(&fs, &cli.mountpoint, &mount) {
-        Ok(fd) => fd,
-        Err(e) => {
-            eprintln!("fusemount: mount failed: {}", e);
-            drop(fs);
-            signal_parent_err(write_fd, CHILD_ERR_MOUNT, &format!("{e}"));
-            std::process::exit(1);
-        }
-    };
-
-    eprintln!("fusemount: starting filesystem");
-    if let Err(e) = fs.start() {
-        eprintln!("fusemount: starting the filesystem failed: {}", e);
-        if fuse_fd.is_some() {
-            fuse_unclaim(&cli.mountpoint);
-        }
-        drop(fs);
-        signal_parent_err(write_fd, CHILD_ERR_FS_START, &format!("{e:#}"));
-        std::process::exit(1);
-    }
-    eprintln!("fusemount: filesystem started, serving");
-
-    let signal_fd = match write_fd.try_clone() {
-        Ok(fd) => fd,
-        Err(e) => {
-            eprintln!("fusemount: couldn't duplicate the signal fd: {e}");
-            if fuse_fd.is_some() {
-                fuse_unclaim(&cli.mountpoint);
-            }
-            drop(fs);
-            signal_parent_err(write_fd, CHILD_ERR_SETUP,
-                              &format!("couldn't duplicate the signal fd: {e}"));
-            std::process::exit(1);
-        }
-    };
-    let bcachefs_fs = BcachefsFs {
-        fs: Some(fs),
-        signal_fd: Some(signal_fd),
-        nodes: Mutex::new(NodeMap::new()),
-        atime: AtimeOpts::from_ms_flags(ms_flags),
-        held,
-    };
-
-    match fuse_serve(bcachefs_fs, &cli.mountpoint, &config, fuse_fd) {
-        Ok(()) => {
-            eprintln!("fusemount: unmounted");
-        }
-        Err(e) => {
-            eprintln!("fusemount: mount failed: {}", e);
-            // The filesystem is already shut down: by destroy() if the
-            // session started, else dropped with bcachefs_fs.
-            signal_parent_err(write_fd, CHILD_ERR_MOUNT, &format!("{e}"));
+    match mount_and_serve(fs, &cli.mountpoint, &mount, &config, atime, held, Some(&write_fd)) {
+        Ok(()) => eprintln!("fusemount: unmounted"),
+        Err((stage, reason)) => {
+            eprintln!("fusemount: {}", stage_error(stage, &reason));
+            signal_parent(write_fd, stage, &reason);
             std::process::exit(1);
         }
     }
 
     Ok(())
+}
+
+/// Mount, start the filesystem and serve it until it's unmounted - with
+/// @signal_fd, telling the parent once it's mounted. The filesystem is shut
+/// down by the time this returns, so a failure can be reported - at its
+/// stage, as the child reports it - and exited on.
+fn mount_and_serve(
+    fs:         OpenFs,
+    mountpoint: &str,
+    mount:      &FuseMount,
+    config:     &Config,
+    atime:      AtimeOpts,
+    held:       Vec<File>,
+    signal_fd:  Option<&OwnedFd>,
+) -> Result<(), (u8, String)> {
+    let fd = fuse_claim(&fs, mountpoint, mount)
+        .map_err(|e| (CHILD_ERR_MOUNT, e.to_string()))?;
+    let unclaim = |stage, reason| {
+        if fd.is_some() {
+            fuse_unclaim(mountpoint);
+        }
+        (stage, reason)
+    };
+
+    eprintln!("fusemount: starting filesystem");
+    fs.start().map_err(|e| unclaim(CHILD_ERR_FS_START, format!("{e:#}")))?;
+    eprintln!("fusemount: filesystem started, serving");
+
+    let signal_fd = signal_fd.map(OwnedFd::try_clone).transpose()
+        .map_err(|e| unclaim(CHILD_ERR_SETUP, format!("couldn't duplicate the signal fd: {e}")))?;
+
+    let bcachefs_fs = BcachefsFs {
+        fs: Some(fs),
+        signal_fd,
+        nodes: Mutex::new(NodeMap::new()),
+        atime,
+        held,
+    };
+    // Failing, the filesystem is already shut down: by destroy() if the
+    // session started, else dropped with bcachefs_fs.
+    fuse_serve(bcachefs_fs, mountpoint, config, fd).map_err(|e| (CHILD_ERR_MOUNT, e.to_string()))
+}
+
+/// What failed at @stage of mount_and_serve(), and why.
+fn stage_error(stage: u8, reason: &str) -> anyhow::Error {
+    let what = match stage {
+        CHILD_ERR_FS_START => "error starting filesystem",
+        CHILD_ERR_MOUNT    => "FUSE mount failed",
+        CHILD_ERR_SETUP    => "filesystem started but was never served",
+        _                  => "child exited without reporting a reason",
+    };
+    match reason {
+        "" => anyhow::anyhow!("{what}"),
+        _  => anyhow::anyhow!("{what}: {reason}"),
+    }
 }
 
 pub const CMD: super::CmdDef = typed_cmd!("fusemount", "FUSE mount", Cli, cmd_fusemount);
