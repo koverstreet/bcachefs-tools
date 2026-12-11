@@ -64,29 +64,17 @@ pub fn should_skip_multipath_component(dev: &BlockDevice) -> bool {
     false
 }
 
-fn bcachefs_block_devices() -> anyhow::Result<impl Iterator<Item = BlockDevice>> {
+/// The bcachefs devices udev knows - @uuid's, with one - less multipath
+/// components.
+fn get_bcachefs_devnodes_udev(uuid: Option<Uuid>) -> anyhow::Result<Vec<PathBuf>> {
+    let uuid_matches = |dev: &BlockDevice| uuid.is_none_or(|uuid| {
+        dev.property("ID_FS_UUID").and_then(|s| Uuid::parse_str(s).ok()) == Some(uuid)
+    });
+
     Ok(udev::block_devices()?
         .into_iter()
-        .filter(|dev| dev.property("ID_FS_TYPE") == Some("bcachefs")))
-}
-
-fn get_devices_by_uuid_udev(uuid: Uuid) -> anyhow::Result<Vec<PathBuf>> {
-    debug!("Walking udev db!");
-
-    Ok(bcachefs_block_devices()?
-        .filter(|dev| {
-            dev.property("ID_FS_UUID")
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .is_some_and(|dev_uuid| dev_uuid == uuid)
-                && !should_skip_multipath_component(dev)
-        })
-        .map(|dev| dev.devnode)
-        .collect())
-}
-
-fn get_bcachefs_devnodes_udev() -> anyhow::Result<Vec<PathBuf>> {
-    Ok(bcachefs_block_devices()?
-        .filter(|dev| !should_skip_multipath_component(dev))
+        .filter(|dev| dev.property("ID_FS_TYPE") == Some("bcachefs") && uuid_matches(dev)
+                      && !should_skip_multipath_component(dev))
         .map(|dev| dev.devnode)
         .collect())
 }
@@ -102,13 +90,8 @@ fn get_all_block_devnodes_procfs() -> anyhow::Result<Vec<PathBuf>> {
         .lines()
         .skip(2) // skip header lines
         .filter_map(|line| {
-            let name = line.split_whitespace().nth(3)?;
-            let path = Path::new("/dev").join(name);
-            if path.exists() {
-                Some(path.to_path_buf())
-            } else {
-                None
-            }
+            let path = Path::new("/dev").join(line.split_whitespace().nth(3)?);
+            path.exists().then_some(path)
         })
         .collect();
     Ok(devices)
@@ -128,74 +111,39 @@ fn get_all_block_devnodes() -> anyhow::Result<Vec<PathBuf>> {
     }
 }
 
-fn read_sbs_matching_uuid(
-    uuid: Uuid,
+/// The superblocks on @devices that @matches, through filter_current_sbs().
+/// @filter_multipath: skip multipath components - when not from udev, which
+/// already has.
+fn read_sbs_matching(
     devices: &[PathBuf],
     opts: &OptsGiven,
     filter_multipath: bool,
+    matches: impl Fn(&Sb) -> bool,
 ) -> Result<Vec<(PathBuf, SbHandle)>, BchError> {
-	let sbs = devices
-		.iter()
-		.filter(|dev| {
-			// When not using udev (which already filters), skip multipath components
-			if filter_multipath && find_multipath_holder(dev).is_some() {
-				debug!(
-					"Skipping multipath component device in fallback scan: {}",
-					dev.display()
-				);
-				return false;
-			}
-			true
-		})
-		.filter_map(|dev| {
-			read_super_silent(dev, *opts)
-				.ok()
-				.map(|sb| {
-					let path = preferred_multipath_devnode(dev).unwrap_or_else(|| dev.to_path_buf());
-					(path, sb)
-				})
-		})
-		.filter(|(_, sb)| sb.sb().uuid() == uuid)
-		.collect::<Vec<_>>();
-
-	filter_current_sbs(sbs, opts)
-}
-
-fn sb_label_matches(sb: &Sb, label: &str) -> bool {
-    let label_len = sb.label.iter()
-        .position(|&b| b == 0)
-        .unwrap_or(sb.label.len());
-
-    &sb.label[..label_len] == label.as_bytes()
-}
-
-fn read_sbs_matching_label(
-    label: &str,
-    devices: &[PathBuf],
-    opts: &OptsGiven,
-    filter_multipath: bool,
-) -> Result<Vec<(PathBuf, SbHandle)>, BchError> {
-    let sbs = devices
-        .iter()
+    let sbs = devices.iter()
         .filter(|dev| {
-            if filter_multipath && find_multipath_holder(dev).is_some() {
-                debug!(
-                    "Skipping multipath component device in fallback scan: {}",
-                    dev.display()
-                );
-                return false;
+            let component = filter_multipath && find_multipath_holder(dev).is_some();
+            if component {
+                debug!("Skipping multipath component device in fallback scan: {}", dev.display());
             }
-            true
+            !component
         })
         .filter_map(|dev| {
-            read_super_silent(dev, *opts)
-                .ok()
-                .map(|sb| (PathBuf::from(dev), sb))
+            let sb = read_super_silent(dev, *opts).ok().filter(|sb| matches(sb.sb()))?;
+            Some((preferred_multipath_devnode(dev).unwrap_or_else(|| dev.to_path_buf()), sb))
         })
-        .filter(|(_, sb)| sb_label_matches(sb.sb(), label))
-        .collect::<Vec<_>>();
+        .collect();
 
     filter_current_sbs(sbs, opts)
+}
+
+fn uuid_matches(uuid: Uuid) -> impl Fn(&Sb) -> bool {
+    move |sb| sb.uuid() == uuid
+}
+
+/// The label, up to its NUL.
+fn label_matches(label: &str) -> impl Fn(&Sb) -> bool + '_ {
+    |sb| sb.label.split(|&b| b == 0).next() == Some(label.as_bytes())
 }
 
 fn sb_handle_path(sb: &SbHandle) -> PathBuf {
@@ -245,10 +193,10 @@ pub fn get_devices_by_uuid(
     use_udev: bool
 ) -> anyhow::Result<Vec<(PathBuf, SbHandle)>> {
     if use_udev {
-        let devs_from_udev = get_devices_by_uuid_udev(uuid)?;
+        let devs_from_udev = get_bcachefs_devnodes_udev(Some(uuid))?;
 
         if !devs_from_udev.is_empty() {
-	    let sbs = read_sbs_matching_uuid(uuid, &devs_from_udev, opts, false)?;
+            let sbs = read_sbs_matching(&devs_from_udev, opts, false, uuid_matches(uuid))?;
 
             // Check if udev found all expected devices. During early boot,
             // udev may not have finished processing all devices yet — if we
@@ -265,7 +213,7 @@ pub fn get_devices_by_uuid(
     // Falls back to /proc/partitions if udev is unavailable, so this works
     // without udevd running.
     let all_devs = get_all_block_devnodes()?;
-    Ok(read_sbs_matching_uuid(uuid, &all_devs, opts, true)?)
+    Ok(read_sbs_matching(&all_devs, opts, true, uuid_matches(uuid))?)
 }
 
 /// How long to wait for member devices before any of them have been found.
@@ -484,23 +432,16 @@ fn get_devices_by_label(
     opts: &OptsGiven,
     use_udev: bool,
 ) -> anyhow::Result<Vec<(PathBuf, SbHandle)>> {
-    let sbs = if use_udev {
-        let devs_from_udev = get_bcachefs_devnodes_udev()?;
-        if devs_from_udev.is_empty() {
-            Vec::new()
-        } else {
-            read_sbs_matching_label(label, &devs_from_udev, opts, false)?
+    let mut sbs = Vec::new();
+    if use_udev {
+        let devs_from_udev = get_bcachefs_devnodes_udev(None)?;
+        if !devs_from_udev.is_empty() {
+            sbs = read_sbs_matching(&devs_from_udev, opts, false, label_matches(label))?;
         }
-    } else {
-        Vec::new()
-    };
-
-    let sbs = if sbs.is_empty() {
-        let all_devs = get_all_block_devnodes()?;
-        read_sbs_matching_label(label, &all_devs, opts, true)?
-    } else {
-        sbs
-    };
+    }
+    if sbs.is_empty() {
+        sbs = read_sbs_matching(&get_all_block_devnodes()?, opts, true, label_matches(label))?;
+    }
 
     let mut uuids = sbs.iter()
         .map(|(_, sb)| sb.sb().uuid())
