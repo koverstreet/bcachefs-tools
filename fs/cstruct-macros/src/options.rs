@@ -10,7 +10,7 @@
 //! ```
 //!
 //! The struct holds each value; OptsGiven, which it makes, those given, each
-//! an Option.
+//! an Option; and as published, #[derive(Publish)]'s OptsPeek and OptsMut.
 //!
 //! An option's type is its kind - its OptValueType (opts.rs) parses and shows
 //! it. Each key is optional: `min` and `max`, its bounds - a set's max, the
@@ -29,17 +29,15 @@
 //! bch_opts::TABLE          each option, a &dyn Opt (opts.rs), by index()
 //! bch_opts::FLAGS, C_NAMES each one's flags and name, for const tables
 //! bch_opts::DEFAULTS       each one's default
-//! get(), set_value()       an option's OptValue, and setting it
-//! apply()                  the options a partial set has, set
-//! name(), set_name()       each option's value, and setting it
-//! OptsGiven                a partial set - those given: the same, get() and
-//!                          name() an Option, and name_or_default(), its
-//!                          value or its default
-//! OptsPeek                 the struct as published, #[derive(Publish)]'s:
-//!                          the filesystem's, c->opts, which anyone reads an
-//!                          option at a time and its lock's holder writes -
-//!                          the readers above, and load(), a bch_opts copy
-//! OptsMut                  it, as its writer has it: the writers above
+//! OptsGiven                the options given, each an Option
+//! get(), name()            an option's OptValue, and each option's value -
+//!                          of Opts, OptsGiven (an Option) and OptsPeek
+//! set_value(), apply(),    setting an option, the options a partial set
+//! set_name()               has, and each option - of Opts and OptsGiven,
+//!                          through &mut, and OptsMut, through &self
+//! name_or_default()        OptsGiven's: those given, or the default
+//! load()                   OptsPeek's, the filesystem's c->opts as anyone
+//!                          reads it, an option at a time: a copy
 //! ```
 
 use proc_macro2::{Literal, TokenStream};
@@ -246,101 +244,61 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         let (n, d) = (f.name, f.attr.default.as_ref()?);
         Some(quote!(opts.#n = #d;))
     });
+
+    let names: Vec<_> = opts.iter().map(|f| f.name).collect();
+    let tys: Vec<_> = opts.iter().map(|f| f.ty).collect();
+    let set_names: Vec<_> = names.iter().map(|n| format_ident!("set_{n}")).collect();
+
     let (given, peek, mutn) = (format_ident!("{name}Given"), format_ident!("{name}Peek"), format_ident!("{name}Mut"));
 
-    // What reads and writes a value of each option, generic over how a
-    // field's loaded and stored: the plain struct's fields, its published
-    // mirror's Volatiles, or the partial struct's Options. @load(n) is field
-    // n's value, @store(n, v) sets it.
-    struct Place<'a> {
-        load:  &'a dyn Fn(&Ident) -> TokenStream,
-        store: &'a dyn Fn(&Ident, TokenStream) -> TokenStream,
-        recv:  TokenStream,
-    }
-
-    // every option has a value
-    let readers = |p: &Place<'_>| -> TokenStream {
-        let get = opts.iter().map(|f| {
-            let (n, v) = (f.name, (p.load)(f.name));
-            quote!(opt::#n::INDEX => crate::opts::OptValue::#n(#v),)
-        });
-        let accessors = opts.iter().map(|f| {
-            let (n, ty, value) = (f.name, f.ty, (p.load)(f.name));
-            quote!(pub fn #n(&self) -> #ty { #value })
-        });
+    // What reads each option of a form: a getter each, @out(T) of @read(n),
+    // field n's value - an Option, of those given - and get(), by option, a
+    // @get of @value(n).
+    let readers = |out: &dyn Fn(&Type) -> TokenStream, read: &dyn Fn(&Ident) -> TokenStream,
+                   get: TokenStream, value: &dyn Fn(&Ident) -> TokenStream| -> TokenStream {
+        let outs = opts.iter().map(|f| out(f.ty));
+        let reads = opts.iter().map(|f| read(f.name));
+        let values = opts.iter().map(|f| value(f.name));
         quote! {
-            pub fn get(&self, option: &dyn crate::opts::Opt) -> crate::opts::OptValue {
+            pub fn get(&self, option: &dyn crate::opts::Opt) -> #get {
                 match option.index() {
-                    #(#get)*
+                    #(opt::#names::INDEX => #values,)*
                     i => panic!("not an option: {i}"),
                 }
             }
 
-            #(#accessors)*
+            #(pub fn #names(&self) -> #outs { #reads })*
         }
     };
 
-    let writers = |p: &Place<'_>| -> TokenStream {
-        let recv = &p.recv;
-        let apply = opts.iter().map(|f| {
-            let n = f.name;
-            let s = (p.store)(n, quote!(v));
-            quote! {
-                if let Some(v) = src.#n {
-                    #s;
-                }
-            }
-        });
-        let setters = opts.iter().map(|f| {
-            let (n, ty) = (f.name, f.ty);
-            let set_n = format_ident!("set_{n}");
-            let s = (p.store)(n, quote!(v));
-            quote! {
-                pub fn #set_n(#recv, v: #ty) {
-                    #s;
-                }
-            }
-        });
-        let set_value = opts.iter().map(|f| {
-            let (n, s) = (f.name, (p.store)(f.name, quote!(v)));
-            quote!(crate::opts::OptValue::#n(v) => #s,)
-        });
+    // What writes each option's field: @recv, and @store(n), which stores v
+    // in field n - through &mut, or as published, its writer's.
+    let writers = |recv: TokenStream, store: &dyn Fn(&Ident) -> TokenStream| -> TokenStream {
+        let stores: Vec<_> = names.iter().map(|n| store(n)).collect();
         quote! {
             pub fn apply(#recv, src: &#given) {
-                #(#apply)*
+                #(if let Some(v) = src.#names { #stores; })*
             }
 
             pub fn set_value(#recv, v: crate::opts::OptValue) {
                 match v {
-                    #(#set_value)*
+                    #(crate::opts::OptValue::#names(v) => #stores,)*
                 }
             }
 
-            #(#setters)*
+            #(pub fn #set_names(#recv, v: #tys) { #stores; })*
         }
     };
-
-    let plain = Place {
-        load:  &|n| quote!(self.#n),
-        store: &|n, v| quote!(self.#n = #v),
-        recv:  quote!(&mut self),
-    };
-    let published = Place {
-        load:  &|n| quote!(self.#n.get()),
-        store: &|n, v| quote!(self.#n.set(#v)),
-        recv:  quote!(&self),
-    };
-    let partial = Place {
-        load:  &|n| quote!(self.#n),
-        store: &|n, v| quote!(self.#n = Some(#v)),
-        recv:  quote!(&mut self),
-    };
-    let (plain_readers, plain_writers) = (readers(&plain), writers(&plain));
-    let (pub_readers, pub_writers) = (readers(&published), writers(&published));
-    let partial_writers = writers(&partial);
-
-    let names: Vec<_> = opts.iter().map(|f| f.name).collect();
-    let tys: Vec<_> = opts.iter().map(|f| f.ty).collect();
+    let o = quote!(crate::opts);
+    let readers_opts = readers(&|t| quote!(#t), &|n| quote!(self.#n),
+                               quote!(#o::OptValue), &|n| quote!(#o::OptValue::#n(self.#n)));
+    let readers_given = readers(&|t| quote!(Option<#t>), &|n| quote!(self.#n),
+                                quote!(Option<#o::OptValue>), &|n| quote!(self.#n.map(#o::OptValue::#n)));
+    let readers_peek = readers(&|t| quote!(#t), &|n| quote!(self.#n.get()),
+                               quote!(#o::OptValue), &|n| quote!(#o::OptValue::#n(self.#n.get())));
+    let writers_opts = writers(quote!(&mut self), &|n| quote!(self.#n = v));
+    let writers_given = writers(quote!(&mut self), &|n| quote!(self.#n = Some(v)));
+    let writers_published = writers(quote!(&self), &|n| quote!(self.#n.set(v)));
 
     let as_bool = opts.iter().map(|f| {
         let n = f.name;
@@ -370,32 +328,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    // some options have a value: those given
-    let partial_readers = {
-        let get = opts.iter().map(|f| {
-            let n = f.name;
-            quote!(opt::#n::INDEX => self.#n.map(crate::opts::OptValue::#n),)
-        });
-        let accessors = opts.iter().map(|f| {
-            let (n, ty) = (f.name, f.ty);
-            let or_default = format_ident!("{n}_or_default");
-            quote! {
-                pub fn #n(&self) -> Option<#ty> { self.#n }
-                pub fn #or_default(&self) -> #ty { self.#n.unwrap_or(#name::DEFAULTS.#n) }
-            }
-        });
-        quote! {
-            pub fn get(&self, option: &dyn crate::opts::Opt) -> Option<crate::opts::OptValue> {
-                match option.index() {
-                    #(#get)*
-                    i => panic!("not an option: {i}"),
-                }
-            }
-
-            #(#accessors)*
-        }
-    };
-
+    let or_defaults = names.iter().map(|n| format_ident!("{n}_or_default"));
     let nr = Literal::usize_unsuffixed(opts.len());
 
     Ok(quote! {
@@ -430,19 +363,39 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#defaults)*
                 opts
             };
-
-            #plain_readers
-            #plain_writers
         }
 
+        impl #name {
+            #readers_opts
+            #writers_opts
+        }
+
+        /// The options given - mount options, as parsed: each an Option.
         #[derive(Clone, Copy, Default)]
         pub struct #given {
             #(pub #names: Option<#tys>,)*
         }
 
         impl #given {
-            #partial_readers
-            #partial_writers
+            #readers_given
+            #writers_given
+            #(pub fn #or_defaults(&self) -> #tys { self.#names.unwrap_or(#name::DEFAULTS.#names) })*
+        }
+
+        impl #peek {
+            #readers_peek
+
+            /// A copy: each option as it was when it was read, not all as of
+            /// one moment.
+            pub fn load(&self) -> #name {
+                #name {
+                    #(#names: self.#names.get(),)*
+                }
+            }
+        }
+
+        impl #mutn {
+            #writers_published
         }
 
         impl crate::opts::OptValue {
@@ -478,22 +431,6 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                     #(#to_sb)*
                 }
             }
-        }
-
-        impl #peek {
-            /// A copy: each option as it was when it was read, not all as of one
-            /// moment.
-            pub fn load(&self) -> #name {
-                #name {
-                    #(#names: self.#names.get(),)*
-                }
-            }
-
-            #pub_readers
-        }
-
-        impl #mutn {
-            #pub_writers
         }
     })
 }
