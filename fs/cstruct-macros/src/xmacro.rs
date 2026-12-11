@@ -24,12 +24,7 @@ pub(crate) fn xmacro_expand(input: TokenStream) -> Result<TokenStream, String> {
 
     if subs.is_empty() {
         let entries = args(0, x.entries.len());
-        out.extend(quote! {
-            #[allow(unused_macros)]
-            macro_rules! #name { ($($cb:ident)::+ $([$($pre:tt)*])?) => { $($cb)::+! { $([$($pre)*])? #(#entries),* } } }
-            #[allow(unused_imports)]
-            pub(crate) use #name;
-        });
+        out.extend(crate::tokens::list_macro(name, quote!(#(#entries),*)));
         return Ok(out);
     }
 

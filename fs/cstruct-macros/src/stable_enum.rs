@@ -553,16 +553,7 @@ pub(crate) fn entries(name: &Ident, arms: &[Arm]) -> TokenStream {
         });
         quote!((#name, #value #ty #(, #cols)*),)
     });
-    quote! {
-        #[allow(unused_macros)]
-        macro_rules! #macro_name {
-            ($($cb:ident)::+ $([$($pre:tt)*])?) => {
-                $($cb)::+ ! { $([$($pre)*])? #(#rows)* }
-            };
-        }
-        #[allow(unused_imports)]
-        pub(crate) use #macro_name;
-    }
+    crate::tokens::list_macro(&macro_name, quote!(#(#rows)*))
 }
 
 impl Column {

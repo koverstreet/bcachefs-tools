@@ -4,6 +4,19 @@
 use proc_macro2::{Group, Ident, Spacing, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 
+/// @name!(cb [pre]): cb! { [pre] @rows } - a list, x-macro style, for what
+/// walks it; usable crate-wide.
+pub(crate) fn list_macro(name: &Ident, rows: TokenStream) -> TokenStream {
+    quote! {
+        #[allow(unused_macros)]
+        macro_rules! #name {
+            ($($cb:ident)::+ $([$($pre:tt)*])?) => { $($cb)::+ ! { $([$($pre)*])? #rows } };
+        }
+        #[allow(unused_imports)]
+        pub(crate) use #name;
+    }
+}
+
 /// vstructs/lib.rs, where what the generated code uses is.
 pub(crate) fn vs() -> TokenStream {
     quote!(crate::util::vstructs)
