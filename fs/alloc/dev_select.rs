@@ -26,7 +26,8 @@ use crate::init::dev::DevsMask;
 use crate::os::kernel::likely;
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::util::{projections::VolatilePeek, rcu::{read_lock, ReadGuard}};
-use cstruct_macros::{MaybeZeroable, Publish};
+use core::ops::Deref;
+use cstruct_macros::{MaybeZeroable, Publish, VolatileValue};
 
 /*
  * Per-(write_point, target) WFQ state: next_alloc[i] is the virtual time at
@@ -54,10 +55,32 @@ pub struct DevStripeState {
 #[repr(C)]
 #[derive(MaybeZeroable, Publish)]
 pub struct Placement {
-    /* bit n - 1: placement decides how much fits at n replicas */
-    pub placement_constrained: usize,
-    /* at n replicas, the devices every such allocation has to use */
-    pub placement_required: [DevsMask; REPLICAS_MAX as usize],
+    /* at n replicas, the devices every such allocation has to use: none
+     * unless placement decides how much fits */
+    pub placement_required: [RequiredDevs; REPLICAS_MAX as usize],
+}
+
+/// The devices placement requires at some count of replicas: some of the
+/// REPLICAS_MAX - 1 with the most free space - see DevFreeDist::required().
+#[derive(Clone, Copy, Default, MaybeZeroable, VolatileValue)]
+pub struct RequiredDevs {
+    nr:   u32,
+    devs: [u32; REPLICAS_MAX as usize - 1],
+}
+
+impl RequiredDevs {
+    pub fn push(&mut self, dev: u32) {
+        self.devs[self.nr as usize] = dev;
+        self.nr += 1;
+    }
+}
+
+impl Deref for RequiredDevs {
+    type Target = [u32];
+
+    fn deref(&self) -> &[u32] {
+        &self.devs[..self.nr as usize]
+    }
 }
 
 const HAND_RESCALE: u64 = 1 << 62;    /* rescale past this */
@@ -113,14 +136,15 @@ impl DevStripeState {
     /// @devs into @ret, ordered for allocation: by @domain_key, then those
     /// @required, then the hands - ties as they came, by device index.
     fn alloc_list(&mut self, devs: &DevsMask, domain_key: impl Fn(usize) -> u64,
-                  required: Option<&DevsMask>, ret: &mut DevAllocList) {
+                  required: Option<&RequiredDevs>, ret: &mut DevAllocList) {
         self.sync(devs);
 
         ret.clear();
         ret.extend(devs.iter_ones().map(|i| i as u8));
         insertion_sort_by_key(ret, |&d| {
+            let not_required = required.is_some_and(|r| !r.contains(&u32::from(d)));
             let d = usize::from(d);
-            (domain_key(d), required.is_some_and(|r| !r[d]), self.next_alloc[d], d)
+            (domain_key(d), not_required, self.next_alloc[d], d)
         });
     }
 }
@@ -128,7 +152,7 @@ impl DevStripeState {
 impl AllocRequest<'_, '_> {
     /// The devices placement requires of it - dev_alloc_required()'s - read
     /// now: None if none are.
-    pub fn devs_required(&self) -> Option<DevsMask> {
+    pub fn devs_required(&self) -> Option<RequiredDevs> {
         self.devs_required.map(VolatilePeek::get)
     }
 
@@ -137,10 +161,10 @@ impl AllocRequest<'_, '_> {
     /// for fresh buckets, but partial ones are first come first served.
     pub(crate) fn required_leaves_room(&self, dev: u32) -> bool {
         let Some(required) = self.devs_required() else { return true };
-        if required.test(dev as usize) {
+        if required.contains(&dev) {
             return true;
         }
-        let nr_required = required.iter_ones().filter(|&i| self.devs_may_alloc[i]).count() as u32;
+        let nr_required = required.iter().filter(|&&i| self.devs_may_alloc[i as usize]).count() as u32;
         u32::from(self.nr_replicas).wrapping_sub(self.nr_effective) > nr_required
     }
 }
@@ -179,18 +203,17 @@ impl Fs {
     /// decision: @req may use one of them, and has more devices to choose
     /// from than copies left to place. Not for erasure coding, whose
     /// nr_replicas is a block count.
-    pub(crate) fn dev_alloc_required(&self, req: &AllocRequest) -> Option<&VolatilePeek<DevsMask>> {
+    pub(crate) fn dev_alloc_required(&self, req: &AllocRequest) -> Option<&VolatilePeek<RequiredDevs>> {
         let n = u32::from(req.nr_replicas);
-        let p = &self.capacity.sectors_available_lock;
 
-        if req.bits.ec() || !(2..=REPLICAS_MAX).contains(&n) ||
-           p.placement_constrained.get() & 1 << (n - 1) == 0 {
+        if req.bits.ec() || !(2..=REPLICAS_MAX).contains(&n) {
             return None;
         }
 
-        let required = &p.placement_required[n as usize - 1];
+        let required = &self.capacity.sectors_available_lock.placement_required[n as usize - 1];
         let may = &req.devs_may_alloc;
-        ((required.get() & *may).any() && may.count_ones() as u32 > n.wrapping_sub(req.nr_effective)).then_some(required)
+        (required.get().iter().any(|&d| may[d as usize]) &&
+         may.count_ones() as u32 > n.wrapping_sub(req.nr_effective)).then_some(required)
     }
 
     /// An allocation of @req's made on @dev while placement was restricted,
@@ -201,11 +224,11 @@ impl Fs {
 
         self.event_inc_trace(events::bucket_alloc_placement_restricted, |out| {
             write!(out, "{} replicas, have {have}, allocated on dev {dev} ({}), required:", req.nr_replicas,
-                   if required.test(dev as usize) { "required" } else { "not required" });
+                   if required.contains(&dev) { "required" } else { "not required" });
 
             let rcu = read_lock();
-            for i in required.iter_ones() {
-                match self.dev_rcu(i as u32, &rcu) {
+            for &i in required.iter() {
+                match self.dev_rcu(i, &rcu) {
                     Some(ca) => write!(out, " {i} ({})", ca.name()),
                     None     => write!(out, " {i} ((missing))"),
                 };

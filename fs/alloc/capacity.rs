@@ -35,7 +35,7 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::alloc::buckets::{FsPlaceable, FsUsageBase, FsUsageShort, RESERVE_FACTOR,
     ReservationFlags};
-use crate::alloc::dev_select::{Placement, PlacementMut};
+use crate::alloc::dev_select::{Placement, PlacementMut, RequiredDevs};
 use crate::alloc::foreground::{OpenBucketSlot, Watermark};
 use crate::btree::iter::TransAttempt;
 use crate::util::errno::Errno;
@@ -43,7 +43,7 @@ use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{DataType, WriteDegradedAction};
 use crate::fs::{Dev, Fs, FsFlag, StateLockWrite};
-use crate::init::{dev::DevsMask, error::trans_inconsistent};
+use crate::init::error::trans_inconsistent;
 use crate::locking::{Locked, PercpuRwsemNoio, SpinLockIrq};
 use crate::os::{kernel::unlikely, percpu::{Counters, CpuGuard, PerCpu, PerCpuRef}};
 use crate::util::atomic::try_update;
@@ -524,8 +524,8 @@ impl DevFreeDist {
     /// so allocating less than the gap can't start a restriction. Frees
     /// aren't covered - freeing space on the device itself also closes it -
     /// but the margin is there for drift.
-    fn required(&self, n: usize, was: &DevsMask) -> (DevsMask, u64) {
-        let mut required = DevsMask::default();
+    fn required(&self, n: usize, was: &RequiredDevs) -> (RequiredDevs, u64) {
+        let mut required = RequiredDevs::default();
         let mut allowance = u64::MAX;
         let mut held = 0;
 
@@ -547,8 +547,8 @@ impl DevFreeDist {
             let engage  = smaller - (smaller >> PLACEMENT_ENGAGE_SHIFT);
             let release = smaller - (smaller >> PLACEMENT_RELEASE_SHIFT);
 
-            if have > if was.test(l.dev as usize) { release } else { engage } {
-                required.set(l.dev as usize, true);
+            if have > if was.contains(&l.dev) { release } else { engage } {
+                required.push(l.dev);
                 held += dur;
                 continue;
             }
@@ -768,17 +768,13 @@ impl Fs {
             .collect();
 
         let mut allowance = u64::MAX;
-        let mut constrained = placement.placement_constrained.get();
         for n in 2..=REPLICAS_MAX {
             let cur = &placement.placement_required[n - 1];
             let (required, a) = eventual.required(n, &cur.get());
 
-            let bit = 1 << (n - 1);
-            constrained = if required.not_any() { constrained & !bit } else { constrained | bit };
             cur.set(required);
             allowance = allowance.min(a);
         }
-        placement.placement_constrained.set(constrained);
 
         let counters = percpu_field!(self.capacity.pcpu.get(), counters).sum_nonnegative();
         (FreeSpace { dist: eventual, counters }, allowance)

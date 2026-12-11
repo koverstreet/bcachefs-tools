@@ -59,6 +59,7 @@ use core::ops::Deref;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicUsize};
 use crate::alloc::buckets::DevUsage;
+use crate::alloc::dev_select::RequiredDevs;
 use crate::alloc::discard::fast_discard_bucket_add;
 use crate::alloc::disk_groups::Target;
 use crate::alloc::write_point::{WRITE_POINT_MAX, WritePoint, WritePointsHash};
@@ -464,7 +465,7 @@ nest! {
         pub devs_chosen: DevsMask,
 
         /* devices this allocation should use first, see dev_alloc_required() */
-        pub devs_required: Option<&'f VolatilePeek<DevsMask>>,
+        pub devs_required: Option<&'f VolatilePeek<RequiredDevs>>,
 
         /* bch2_bucket_alloc_set_trans(): */
         pub devs_sorted: DevAllocList,
