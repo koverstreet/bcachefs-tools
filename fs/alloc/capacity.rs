@@ -410,11 +410,18 @@ impl DevPlaceable {
     }
 }
 
+/// A device's free space, by what a copy on it counts for.
 #[derive(Clone, Copy, Default)]
-struct LargestDev {
+struct DevFree {
     free: u64,
     dur:  u32,
     dev:  u32,
+}
+
+impl DevFree {
+    fn new(ca: &Dev, free: u64) -> Self {
+        DevFree { free, dur: ca.rw_durability(), dev: ca.dev_idx.into() }
+    }
 }
 
 /// The free space distribution, as much as placeable() needs: the total and
@@ -427,7 +434,21 @@ struct LargestDev {
 #[derive(Default)]
 struct DevFreeDist {
     total:   [u64; REPLICAS_MAX],
-    largest: [LargestDev; REPLICAS_MAX - 1],
+    largest: [DevFree; REPLICAS_MAX - 1],
+}
+
+impl Extend<DevFree> for DevFreeDist {
+    fn extend<I: IntoIterator<Item = DevFree>>(&mut self, devs: I) {
+        devs.into_iter().for_each(|d| self.add(d));
+    }
+}
+
+impl FromIterator<DevFree> for DevFreeDist {
+    fn from_iter<I: IntoIterator<Item = DevFree>>(devs: I) -> Self {
+        let mut dist = Self::default();
+        dist.extend(devs);
+        dist
+    }
 }
 
 /// required()'s hysteresis: restricting starts a margin before we're in
@@ -436,16 +457,15 @@ const PLACEMENT_ENGAGE_SHIFT: u32 = 3;     // start 1/8th early
 const PLACEMENT_RELEASE_SHIFT: u32 = 2;    // stop 1/4th late
 
 impl DevFreeDist {
-    fn add(&mut self, free: u64, dur: u32, dev: u32) {
-        if dur == 0 {
+    fn add(&mut self, mut d: DevFree) {
+        if d.dur == 0 {
             return;
         }
 
         for (n, total) in (1..).zip(&mut self.total) {
-            *total += free * u64::from(dur.min(n));
+            *total += d.free * u64::from(d.dur.min(n));
         }
 
-        let mut d = LargestDev { free, dur, dev };
         for l in &mut self.largest {
             if d.free > l.free {
                 core::mem::swap(&mut d, l);
@@ -609,25 +629,16 @@ fn take_from<'a>(slots: impl IntoIterator<Item = &'a mut u64>, mut todo: u64) ->
 }
 
 impl Fs {
-    fn free_dists(&self) -> (DevFreeDist, DevFreeDist) {
-        let (mut eventual, mut now) = (DevFreeDist::default(), DevFreeDist::default());
-
-        let rcu = read_lock();
-        for ca in self.devs_rcu(&rcu) {
-            let f = DevPlaceable::new(ca);
-            let dur = ca.rw_durability();
-
-            eventual.add(f.eventual, dur, ca.dev_idx.into());
-            now.add(f.now, dur, ca.dev_idx.into());
-        }
-        (eventual, now)
-    }
-
     /// Free space by the replica count it's placeable at, eventually and now,
     /// less what's reserved.
     pub fn sectors_placeable(&self) -> FsPlaceable {
         let _mark = self.mark_lock().read();
-        let (eventual, now) = self.free_dists();
+        let (eventual, now): (DevFreeDist, DevFreeDist) = self.devs_rcu(&read_lock())
+            .map(|ca| {
+                let f = DevPlaceable::new(ca);
+                (DevFree::new(ca, f.eventual), DevFree::new(ca, f.now))
+            })
+            .unzip();
 
         let b = percpu_field!(self.capacity.pcpu.get(), counters).sum_nonnegative();
 
@@ -752,7 +763,9 @@ impl Fs {
             caches.iter().for_each(|c| c.set(0));
         }
 
-        let (eventual, _) = self.free_dists();
+        let eventual: DevFreeDist = self.devs_rcu(&read_lock())
+            .map(|ca| DevFree::new(ca, DevPlaceable::new(ca).eventual))
+            .collect();
 
         let mut allowance = u64::MAX;
         let mut constrained = placement.placement_constrained.get();
