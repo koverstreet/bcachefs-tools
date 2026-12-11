@@ -16,7 +16,7 @@ use crate::c;
 use crate::os::dentry::Dentry;
 use crate::os::fiemap::Fiemap;
 use crate::os::file::OpeningTmpfile;
-use crate::os::iattr::{Chown, Iattr};
+use crate::os::iattr::{Iattr, SetAttr};
 use crate::os::caller::{Caller, RawIdmap};
 use crate::posix::{dev::dev_t, inode::Owner, mode::umode_t};
 use crate::os::ops::{FromRaw, IntoRaw};
@@ -34,7 +34,7 @@ pub trait InodeAttrs: IsInode + Sized {
     /// All but the owner, which the adapter fills in.
     fn getattr(&self, stat: &mut c::kstat, request_mask: u32);
     /// @attr has passed setattr_prepare(), and its mode is final.
-    fn setattr(&self, attr: &mut Iattr, chown: Chown) -> Result<(), Self::Error>;
+    fn setattr(&self, attr: SetAttr) -> Result<(), Self::Error>;
     fn get_acl(&self, ty: AclType) -> Result<Option<PosixAcl>, Self::Error>;
     /// @acl and @mode as posix_acl_update_mode() left them: @mode only for an
     /// access ACL.
@@ -110,18 +110,14 @@ crate::vfs_ops! {
         (stat.uid, stat.gid) = caller.owner(path.dentry().inode().vfs());
         IntoRaw::into_raw(ret)
     };
-    fn setattr(dentry: Dentry<'_, Self::Inode>, attr: &mut Iattr, chown: Chown)
-        -> Result<(), Self::Error>
+    fn setattr(dentry: Dentry<'_, Self::Inode>, attr: SetAttr) -> Result<(), Self::Error>
     {
-        dentry.inode().setattr(attr, chown)
+        dentry.inode().setattr(attr)
     }
         => try_from (caller: Caller<'_>, dentry: Dentry<'_, Self::Inode>, attr: &mut Iattr)
     {
         caller.setattr_prepare(dentry, attr)?;
-        let v = dentry.inode().into_ref().vfs();
-        caller.setattr_mode(v, attr);
-        let chown = caller.chown(v, attr);
-        Ok((dentry, attr, chown))
+        Ok((dentry, caller.set_attr(dentry.inode().vfs(), attr)))
     };
     fn get_inode_acl(inode: &Self::Inode, ty: AclType) -> Result<Option<PosixAcl>, Self::Error>
     {

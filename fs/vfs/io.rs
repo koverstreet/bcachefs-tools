@@ -38,7 +38,7 @@ use crate::util::task::{waiter, WaitSync};
 use crate::util::Nsecs;
 use crate::{fsck_err_on, prt};
 
-use crate::os::iattr::{Chown, Iattr, ATTR_CTIME, ATTR_MTIME};
+use crate::os::iattr::{SetAttr, ATTR_CTIME, ATTR_MTIME};
 use super::inode::QuotaReservation;
 use crate::posix::inode_info::InodeInfo;
 use crate::os::vfs_inode::VfsInode;
@@ -299,9 +299,7 @@ impl InodeInfo {
         Ok(ret)
     }
 
-    fn extend(&self, inode_u: &InodeUnpacked, new_size: u64, attr: &Iattr, chown: Chown)
-        -> Result<(), BchError>
-    {
+    fn extend(&self, inode_u: &InodeUnpacked, new_size: u64, attr: &SetAttr) -> Result<(), BchError> {
         self.zero_pagecache_posteof();
 
         /*
@@ -313,10 +311,10 @@ impl InodeInfo {
 
         self.vfs().truncate_setsize(new_size);
 
-        self.setattr_nonsize(attr, chown)
+        self.setattr_nonsize(attr)
     }
 
-    pub(crate) fn truncate(&self, new_size: u64, attr: &mut Iattr, chown: Chown) -> Result<(), BchError> {
+    pub(crate) fn truncate(&self, new_size: u64, mut attr: SetAttr) -> Result<(), BchError> {
         use crate::posix::inode_info::InodeInfoFlag::{EI_INODE_ERROR, EI_INODE_FLUSH_ON_CLOSE};
 
         let fs = self.fs();
@@ -330,7 +328,9 @@ impl InodeInfo {
          * do not need to update the cmtimes.
          */
         if new_size != v.size() {
-            attr.default_mtime_ctime(ktime_get_coarse_real_ts64());
+            let now = ktime_get_coarse_real_ts64();
+            attr.mtime.get_or_insert(now);
+            attr.ctime.get_or_insert(now);
         }
 
         v.dio_wait();
@@ -350,10 +350,10 @@ impl InodeInfo {
                           v.size(), inode_u.bi_size);
 
         if new_size > v.size() {
-            return self.extend(&inode_u, new_size, attr, chown);
+            return self.extend(&inode_u, new_size, &attr);
         }
 
-        attr.clear_size();
+        attr.size = None;
 
         self.truncate_folio_at(new_size)?;
 
@@ -393,7 +393,7 @@ impl InodeInfo {
             self.i_blocks_not_zero_at_truncate();
         }
 
-        self.setattr_nonsize(attr, chown)
+        self.setattr_nonsize(&attr)
     }
 
     #[cold]

@@ -173,6 +173,7 @@ pub mod debug {
 pub mod posix {
     pub mod acl;
     pub mod acl_format;
+    pub mod attr;
     pub mod check;
     pub mod check_dir_structure;
     pub mod check_dirents;

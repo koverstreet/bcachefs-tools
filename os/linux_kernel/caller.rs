@@ -7,7 +7,9 @@
 //! An id comes two ways: as the mount's users see it - vfsuid_t and
 //! vfsgid_t, an iattr's - and as the inode's filesystem has it, kuid_t and
 //! kgid_t. What leaves here is what an inode stores: new_owner() and
-//! chown().
+//! set_attr() - the mode with setattr_copy()'s setgid rule, which
+//! setattr_prepare() applies too, but not with ATTR_FORCE, which a write
+//! killing suid sets.
 
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -17,7 +19,7 @@ use crate::c;
 use crate::util::errno::{Errno, ret_to_result_void as ret_to_result};
 use crate::os::dentry::Dentry;
 use crate::os::file::File;
-use crate::os::iattr::{Chown, Iattr};
+use crate::os::iattr::{Iattr, SetAttr};
 use crate::os::kernel::{current_fsgid, current_fsuid};
 use crate::os::ops::from_raw;
 use crate::os::posix_acl::PosixAcl;
@@ -116,21 +118,17 @@ impl<'f> Caller<'f> {
         (c::kuid_t { val: uid.val }, c::kgid_t { val: gid.val })
     }
 
-    /// setattr_copy()'s setgid rule. setattr_prepare() applies it too, but not
-    /// with ATTR_FORCE, which a write killing suid sets.
-    pub(in crate::os) fn setattr_mode<S>(self, inode: &VfsInode<S>, attr: &mut Iattr) {
-        if let Some(mode) = attr.mode() {
-            let gid = attr.vfsgid().map_or_else(|| inode.kgid(), |gid| self.kgid(inode, gid));
-            if !self.in_group_or_capable(inode, gid) {
-                attr.set_mode(mode & !S_ISGID);
-            }
-        }
-    }
-
-    pub(in crate::os) fn chown<S>(self, inode: &VfsInode<S>, attr: &Iattr) -> Chown {
-        Chown {
-            uid: attr.vfsuid().map(|uid| inode.uid_of(self.kuid(inode, uid))),
-            gid: attr.vfsgid().map(|gid| inode.gid_of(self.kgid(inode, gid))),
+    pub(in crate::os) fn set_attr<S>(self, inode: &VfsInode<S>, attr: &Iattr) -> SetAttr {
+        let gid = attr.vfsgid().map(|gid| self.kgid(inode, gid));
+        let keeps_sgid = || self.in_group_or_capable(inode, gid.unwrap_or_else(|| inode.kgid()));
+        SetAttr {
+            uid:   attr.vfsuid().map(|uid| inode.uid_of(self.kuid(inode, uid))),
+            gid:   gid.map(|gid| inode.gid_of(gid)),
+            size:  attr.size(),
+            mode:  attr.mode().map(|mode| if keeps_sgid() { mode } else { mode & !S_ISGID }),
+            atime: attr.atime(),
+            mtime: attr.mtime(),
+            ctime: attr.ctime(),
         }
     }
 

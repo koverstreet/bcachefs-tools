@@ -1,44 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! An inode's attributes, as the VFS reads and changes them: getattr, and
-//! setattr - all but a size change, which is a truncate, and C's still.
+//! An inode's attributes, as the kernel's VFS reads and changes them:
+//! getattr, setattr - posix/attr.rs's, after a size change's truncate
+//! (io.rs) - and fileattr, ACLs, listxattr.
 //!
 //! getattr reads the VFS inode - its times are the VFS's, newer than the
 //! btree's under lazytime - and of ei_inode only what the VFS inode doesn't
 //! have: the creation time and the flags stat(2) reports.
-//!
-//! The inode_operations adapters resolve a new owner and mode before setattr
-//! is called: they come as stored.
-//!
-//! The quota follows the owner: a chown is a quota transfer, made before the
-//! transaction - it can fail, and then nothing changes - and undone if the
-//! transaction fails.
 //!
 //! fileattr is the inode flags FS_IOC_GETFLAGS and FS_IOC_FSGETXATTR show,
 //! each its own bit there - FLAGS - the project, and casefolding. Setting
 //! them checks the flags against the inode as the btree has it, not i_flags:
 //! the btree's locks are what keep two setters apart.
 
-
-use crate::posix::{acl, inode};
-use crate::os::{inode_ops::InodeAttrs, kernel::dev_to_kernel, posix_acl::{AclType, PosixAcl}};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
+use crate::btree::iter::TransAttempt;
 use crate::c;
+use crate::errcode::{BchError, Errcode};
+use crate::os::{inode_ops::InodeAttrs, kernel::dev_to_kernel, posix_acl::{AclType, PosixAcl}};
+use crate::os::{iattr::{SetAttr, ATTR_CTIME}, super_block::IsInode};
+use crate::posix::{acl, inode};
 use crate::posix::inode::InodeUnpacked;
-use crate::posix::mode::{umode_t, S_IFDIR, S_IFREG};
-use crate::posix::inode_format::InodeOptId;
-use crate::posix::quota_format::{QuotaType, QuotaTypes};
-use crate::errcode::{Errcode, BchError};
+use crate::posix::inode_format::{InodeFlags as F, InodeOptId};
+use crate::posix::inode_info::InodeInfo;
 use crate::posix::inode_opts::InodeOpt;
-use crate::posix::quota::QuotaAcctMode;
+use crate::posix::mode::{umode_t, S_IFDIR, S_IFREG};
+use crate::posix::quota_format::QuotaType;
 use crate::snapshots::subvolume;
 use crate::types::Biased;
 
 use super::dentry::Dentry;
-use crate::os::{iattr::{Chown, Iattr, ATTR_CTIME}, super_block::IsInode};
-use crate::posix::inode_info::InodeInfo;
-
-use crate::posix::inode_format::InodeFlags as F;
 
 /// Each flag's bit in FS_IOC_GETFLAGS's flags, and in FS_IOC_FSGETXATTR's.
 const FLAGS: [(F, u32, u32); 5] = [
@@ -212,14 +202,14 @@ impl InodeAttrs for InodeInfo {
         Ok(())
     }
 
-    fn setattr(&self, attr: &mut Iattr, chown: Chown) -> Result<(), BchError> {
+    fn setattr(&self, attr: SetAttr) -> Result<(), BchError> {
         self.vfs().assert_locked();
         subvolume::is_ro(self.fs(), self.inum().subvol)?;
 
-        if let Some(size) = attr.size() {
-            self.truncate(size, attr, chown)
+        if let Some(size) = attr.size {
+            self.truncate(size, attr)
         } else {
-            self.setattr_nonsize(attr, chown)
+            self.setattr_nonsize(&attr)
         }
     }
 
@@ -233,89 +223,5 @@ impl InodeAttrs for InodeInfo {
 
     fn listxattr(dentry: Dentry<'_>, buf: Option<&mut [u8]>) -> Result<usize, BchError> {
         crate::posix::xattr::listxattr(dentry, buf)
-    }
-}
-
-impl InodeInfo {
-    fn setattr_copy(&self, attr: &Iattr, chown: Chown, bi: &mut InodeUnpacked) {
-        let fs = self.fs();
-
-        if let Some(uid) = chown.uid {
-            bi.bi_uid = uid;
-        }
-        if let Some(gid) = chown.gid {
-            bi.bi_gid = gid;
-        }
-
-        if let Some(size) = attr.size() {
-            bi.bi_size = size;
-        }
-
-        for (ts, t) in [(attr.atime(), &mut bi.bi_atime), (attr.mtime(), &mut bi.bi_mtime),
-                        (attr.ctime(), &mut bi.bi_ctime)] {
-            if let Some(ts) = ts {
-                *t = fs.timespec_to_time(ts) as u64;
-            }
-        }
-
-        if let Some(mode) = attr.mode() {
-            bi.bi_mode = mode;
-        }
-    }
-
-    /// The caller has checked it may: setattr_prepare().
-    pub(crate) fn setattr_nonsize(&self, attr: &Iattr, chown: Chown) -> Result<(), BchError> {
-        let lock = self.update_lock();
-        let fs = self.fs();
-
-        let old_qid = self.ei_quota.lock().ei_qid;
-        let mut qid = old_qid;
-        if let Some(uid) = chown.uid {
-            qid.q[QuotaType::QTYP_USR] = uid;
-        }
-        if let Some(gid) = chown.gid {
-            qid.q[QuotaType::QTYP_GRP] = gid;
-        }
-
-        lock.quota_transfer(qid, QuotaTypes::all(), QuotaAcctMode::PREALLOC)?;
-
-        let trans = crate::btree_trans!(fs);
-        let ret = trans.lockrestart_do(|t| {
-            let mut iter = BtreeIter::uninit(t.trans());
-            let mut bi = inode::peek_warn(t, &mut iter, self.inum(), BtreeIterFlags::INTENT,
-                                          Some(crate::here!()))?;
-
-            self.fold_times(&mut bi);
-            self.setattr_copy(attr, chown, &mut bi);
-
-            let acl = match attr.mode() {
-                Some(_) => match acl::acl_chmod(t, self.inum(), &bi, bi.bi_mode)? {
-                    Some(acl) => PosixAcl::from_entries(t, &acl)?,
-                    None      => None,
-                },
-                None => None,
-            };
-
-            inode::write(t, &mut iter, &mut bi)?;
-            t.commit(None, CommitFlags::NO_ENOSPC)?;
-
-            self.update_after_write(t.trans(), &bi, attr.valid());
-            if acl.is_some() {
-                self.vfs().set_cached_acl(AclType::Access, acl.as_ref());
-            }
-            Ok(())
-        });
-
-        if ret.is_err() {
-            /*
-             * The btree commit failed, so the inode on disk still has the old
-             * qid: without the transfer undone, the in-memory quota counts
-             * diverge from what an inode scan would compute - generic/270
-             * catches it. NOCHECK: it's a qid we just came from, which had
-             * room.
-             */
-            let _ = lock.quota_transfer(old_qid, QuotaTypes::all(), QuotaAcctMode::NOCHECK);
-        }
-        ret
     }
 }

@@ -75,6 +75,8 @@ use bcachefs_kernel::posix::xattr::{self, XattrType};
 use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef};
 
 use bcachefs_kernel::os::bio::{io_buf, IoBuf};
+use bcachefs_kernel::os::iattr::{SetAttr, ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
+use bcachefs_kernel::os::kernel::ktime_get_coarse_real_ts64;
 use bcachefs_kernel::util::alloc::Flags;
 
 /// Guard that calls rcu_unregister_thread on drop (i.e. thread exit).
@@ -261,24 +263,6 @@ fn fuse_create_inode(
                SubvolInum::default(), namei::CreateFlags::empty(), |_, _, _, _| Ok(()))
 }
 
-/// @inum's inode as @set - handed the time - leaves it, written in a
-/// transaction of its own, unless @set says there's nothing to write.
-fn write_inode(fs: &Fs, inum: SubvolInum, mut set: impl FnMut(&mut InodeUnpacked, u64) -> bool)
-    -> Result<InodeUnpacked, BchError>
-{
-    let mut ret = InodeUnpacked::default();
-    fs.trans_commit_do(None, CommitFlags::NO_ENOSPC, |t| {
-        let mut iter = BtreeIter::uninit(t.trans());
-        let mut bi = inode::peek(t, &mut iter, inum, BtreeIterFlags::INTENT)?;
-        if set(&mut bi, fs.current_time()) {
-            inode::write(t, &mut iter, &mut bi)?;
-        }
-        ret = bi;
-        Ok(())
-    })?;
-    Ok(ret)
-}
-
 /// Shrinking a file: zero the rest of the block the new EOF falls in, then drop
 /// everything past it. The kernel's own truncate zeroes that tail in the page
 /// cache; without it, truncating down and back up reads the old bytes again
@@ -325,20 +309,22 @@ fn fuse_fsync(fs: &Fs) -> Result<(), BchError> {
 /// the caller already has it, so that the usual case - no update due - costs
 /// no transaction; the decision is made again on the current inode inside it.
 /// Failure doesn't fail the read, any more than it does in the kernel.
-fn fuse_touch_atime(fs: &Fs, opts: AtimeOpts, inum: SubvolInum, bi: &InodeUnpacked) {
+fn fuse_touch_atime(opts: AtimeOpts, inode: &InodeInfo, bi: &InodeUnpacked) {
+    let fs = inode.fs();
     if !opts.needs_update(fs, bi, fs.current_time()) {
         return;
     }
 
-    let ret = write_inode(fs, inum, |bi, now| {
+    let ret = inode.update_lock().write_inode_if(ATTR_ATIME, |_, bi| {
+        let now = fs.current_time();
         let update = opts.needs_update(fs, bi, now);
         if update {
             bi.bi_atime = now;
         }
-        update
+        Ok(update)
     });
     if let Err(e) = ret {
-        eprintln!("fusemount: updating atime of inode {}: {}", inum.inum, e);
+        eprintln!("fusemount: updating atime of inode {}: {}", inode.inum().inum, e);
     }
 }
 
@@ -826,42 +812,40 @@ impl Filesystem for BcachefsFs {
         reply: ReplyAttr,
     ) {
         ensure_thread_init();
-        let inum = or_reply!(reply, self.resolve(ino));
-        or_reply!(reply, self.subvol_writable(inum.subvol));
+        let inode = or_reply!(reply, self.inode(ino));
+        or_reply!(reply, self.subvol_writable(inode.inum().subvol));
 
         let fs = self.fs();
-        let mut mtime = mtime;
+        let now = ktime_get_coarse_real_ts64();
+        let time = |t: TimeOrNow| match t {
+            TimeOrNow::Now             => now,
+            TimeOrNow::SpecificTime(t) => systime_to_ts(t),
+        };
+        let mut attr = SetAttr {
+            uid,
+            gid,
+            size,
+            mode:  mode.map(|mode| umode_t(mode as u16)),
+            atime: atime.map(time),
+            mtime: mtime.map(time),
+            // Every attribute change is a status change. The kernel only
+            // sends a ctime with the writeback cache, so it's ours to set:
+            ctime: Some(ctime.map_or(now, systime_to_ts)),
+        };
 
         if let Some(size) = size {
             // A size change modifies the file: truncate(2) sends only the
             // size, and leaves mtime to us as it does to a kernel filesystem.
             // Asked before truncating, which already changes it.
-            let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
+            let bi = or_reply!(reply, inode::find_by_inum(fs, inode.inum()));
             if bi.bi_size != size {
-                mtime = mtime.or(Some(TimeOrNow::Now));
+                attr.mtime.get_or_insert(now);
             }
-            or_reply!(reply, fuse_truncate(fs, inum, &bi, size));
+            or_reply!(reply, fuse_truncate(fs, inode.inum(), &bi, size));
         }
 
-        let to_time = |t: SystemTime| fs.timespec_to_time(systime_to_ts(t)) as u64;
-        let bi = or_reply!(reply, write_inode(fs, inum, |bi, now| {
-            let time = |t: TimeOrNow| match t {
-                TimeOrNow::Now             => now,
-                TimeOrNow::SpecificTime(t) => to_time(t),
-            };
-            if let Some(mode) = mode { bi.bi_mode = umode_t(mode as u16) }
-            if let Some(uid)  = uid  { bi.bi_uid = uid }
-            if let Some(gid)  = gid  { bi.bi_gid = gid }
-            if let Some(size) = size { bi.bi_size = size }
-            if let Some(t) = atime   { bi.bi_atime = time(t) }
-            if let Some(t) = mtime   { bi.bi_mtime = time(t) }
-            // Every attribute change is a status change. The kernel only
-            // sends a ctime with the writeback cache, so it's ours to set:
-            bi.bi_ctime = ctime.map_or(now, to_time);
-            true
-        }));
-
-        reply.attr(&TTL, &self.inode_to_attr(&bi));
+        or_reply!(reply, inode.setattr_nonsize(&attr));
+        reply.attr(&TTL, &self.inode_to_attr(&inode.inode()));
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
@@ -1058,14 +1042,15 @@ impl Filesystem for BcachefsFs {
         reply: ReplyData,
     ) {
         ensure_thread_init();
-        let inum = or_reply!(reply, self.resolve(ino));
+        let inode = or_reply!(reply, self.inode(ino));
+        let inum = inode.inum();
         let size = size as usize;
 
         let fs = self.fs();
         let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
 
         // Even a read at EOF, as filemap_read()'s file_accessed():
-        fuse_touch_atime(fs, self.atime, inum, &bi);
+        fuse_touch_atime(self.atime, &inode, &bi);
 
         let end = std::cmp::min(bi.bi_size, offset + size as u64);
         if end <= offset {
@@ -1094,7 +1079,8 @@ impl Filesystem for BcachefsFs {
         reply: ReplyWrite,
     ) {
         ensure_thread_init();
-        let inum = or_reply!(reply, self.resolve(ino));
+        let inode = or_reply!(reply, self.inode(ino));
+        let inum = inode.inum();
         let size = data.len();
 
         let fs = self.fs();
@@ -1126,10 +1112,11 @@ impl Filesystem for BcachefsFs {
         let new_i_size = std::cmp::max(bi.bi_size, offset + size as u64);
         or_reply!(reply, fs.write(bi.bi_inum, start, inum.subvol, data_replicas(fs, &bi), &buf, new_i_size));
 
-        or_reply!(reply, write_inode(fs, inum, |bi, now| {
+        or_reply!(reply, inode.update_lock().write_inode(ATTR_MTIME | ATTR_CTIME, |_, bi| {
+            let now = fs.current_time();
             bi.bi_mtime = now;
             bi.bi_ctime = now;
-            true
+            Ok(())
         }));
         reply.written(size as u32);
     }
@@ -1166,11 +1153,12 @@ impl Filesystem for BcachefsFs {
         mut reply: ReplyDirectory,
     ) {
         ensure_thread_init();
-        let dir = or_reply!(reply, self.resolve(ino));
+        let dir_inode = or_reply!(reply, self.inode(ino));
+        let dir = dir_inode.inum();
 
         let fs = self.fs();
         let bi = or_reply!(reply, inode::find_by_inum(fs, dir));
-        fuse_touch_atime(fs, self.atime, dir, &bi);
+        fuse_touch_atime(self.atime, &dir_inode, &bi);
 
         // . and .., at positions 0 and 1
         let dots = [(".", dir.inum), ("..", if dir == SubvolInum::ROOT { dir.inum } else { bi.bi_dir })];
