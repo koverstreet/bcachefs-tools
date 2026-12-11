@@ -387,7 +387,7 @@ fn check_inode<'t>(
                          "inode unlinked, but not on deleted list\n{u}")? {
                 t.bit_mod_buffered(Btree::deleted_inodes, pos, true)?;
             }
-        } else if !inode::or_descendents_is_open(t, pos)? &&
+        } else if !crate::posix::inode_cache::or_descendents_is_open(t, pos)? &&
                   fsck_err!(t, inode_unlinked_and_not_open,
                             "inode unlinked and not open\n{u}")? {
             return Err(t.close(CommitFlags::NO_ENOSPC, |trans|

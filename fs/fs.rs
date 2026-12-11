@@ -16,14 +16,12 @@ use crate::debug::async_objs::AsyncObjs;
 use crate::debug::debug::BtreeDebug;
 use crate::journal::journal::{Journal, JournalEntryRes};
 use crate::opts::{AtomicOptsMask, Opts, OptsGiven, OptFlags, OptShowFlags, OptsMut, OptsPeek};
-use crate::posix::{logged_ops::FsLoggedOps, quota::Quotas};
+use crate::posix::{inode_cache::InodeCache, logged_ops::FsLoggedOps, quota::Quotas};
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::snapshots::{FsSnapshots, subvolume::SubvolInum};
 use crate::util::clock::IoClock;
 #[cfg(kernel)]
-use crate::vfs::FsVfs;
-#[cfg(kernel)]
-use crate::vfs::fdm::FdmHash;
+use crate::vfs::{fdm::FdmHash, FsVfs};
 use crate::errcode::{Errcode, BchError};
 use crate::alloc::foreground::{allocator_foreground_init, FsAllocator};
 use crate::alloc::replicas::{can_write_with_devs, WriteCheck};
@@ -460,6 +458,9 @@ pub struct Fs {
     #[cfg(kernel)]
     #[init(FdmHash::init())]
     pub fdm_table: FdmHash,
+    #[pin]
+    #[init(InodeCache::default())]
+    pub(crate) inode_cache: InodeCache,
 
     /// The in-memory quotas: quota.rs's alone.
     #[pin]

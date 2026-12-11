@@ -226,9 +226,8 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     // os/linux_kernel/kernel.rs, kthread.rs, workqueue.rs and sched.rs
     "mem_alloc_profiling_enabled", "local_clock", "msleep", "ktime_get_ns", "get_random_u64", "rust_in_interrupt",
     "queue_work", "queue_delayed_work", "kthread_stop", "sched_clock", "cpumask_local_spread",
-    // vfs/vfs_inode.rs, for the inode cache: static inlines, inode_state_*() from 6.19
-    "inode_state_read", "__iget", "inode_fake_hash", "inode_wake_up_bit",
-    "inode_sb_list_add", "inode_bit_waitqueue",
+    // vfs/vfs_inode.rs, for the inode cache: static inlines
+    "inode_fake_hash", "inode_sb_list_add",
     // vfs/vfs_inode.rs, a new inode's: a static inline, and the exports
     "mapping_set_folio_min_order", "inode_init_once", "inode_init_always_gfp", "make_bad_inode",
     "init_special_inode", "inode_nohighmem", "igrab", "write_inode_now",
@@ -239,8 +238,8 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "krealloc_node_align_noprof", "kvrealloc_node_align_noprof", "vrealloc_node_align_noprof",
     "krealloc_noprof", "kvrealloc_noprof",
     "__vmalloc_noprof", "vfree",
-    // vfs/vfs_inode.rs, an evicted inode's: a static inline from 6.19, and the exports
-    "inode_state_read_once", "is_bad_inode", "truncate_inode_pages_final", "d_mark_dontcache",
+    // vfs/vfs_inode.rs, an evicted inode's: the exports
+    "is_bad_inode", "truncate_inode_pages_final", "d_mark_dontcache",
     "clear_inode",
     // vfs/buffered_write.rs: a static inline
     "fgf_set_order",

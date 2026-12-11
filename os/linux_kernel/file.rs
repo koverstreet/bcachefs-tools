@@ -52,6 +52,7 @@ use {
     core::ptr::NonNull,
     kernel::fs::file::FileDescriptorReservation,
     kernel::sync::aref::{ARef, AlwaysRefCounted},
+    crate::util::refcount::RefGuard,
     crate::os::kernel::current_comm};
 
 // long, as the bindings have it: the kernel's is isize, core's i64
@@ -150,7 +151,7 @@ impl<'a, I: IsInode> OpeningTmpfile<'a, I> {
 
     /// @inode's, opened: d_mark_tmpfile(), the dentry instantiated with it,
     /// finish_open_simple().
-    pub fn finish(self, inode: ARef<I>) -> Result<(), Errno> {
+    pub fn finish(self, inode: RefGuard<I>) -> Result<(), Errno> {
         let vinode = core::ptr::from_ref::<I>(&inode).cast_mut().cast::<c::inode>();
         unsafe { c::d_mark_tmpfile(self.0.as_ptr(), vinode) };
         self.dentry().instantiate(inode);

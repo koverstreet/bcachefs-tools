@@ -17,6 +17,7 @@ pub mod file;
 pub mod fs;
 #[path = "../iattr.rs"]
 pub mod iattr;
+pub mod icount;
 pub mod jump_label;
 pub mod kernel;
 pub mod keyring;

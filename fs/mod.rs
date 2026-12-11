@@ -187,6 +187,7 @@ pub mod posix {
     pub mod dirent_format;
     pub mod fix_reflink_p;
     pub mod inode;
+    pub mod inode_cache;
     pub mod inode_format;
     pub mod inode_info;
     pub mod inode_opts;
@@ -200,6 +201,8 @@ pub mod posix {
     pub mod quota;
     pub mod quota_format;
     pub mod str_hash;
+    #[cfg(not(kernel))]
+    pub mod user_vfs;
     pub mod xattr;
     pub mod xattr_format;
 }

@@ -21,16 +21,15 @@
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
-use kernel::sync::aref::ARef;
-
 use crate::c;
 use crate::util::errno::{Errno, errptr_to_result};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::file::Any;
 use crate::os::ops::{err_ptr_of, from_raw};
 use crate::os::super_block::{IsInode, SuperBlock, SuperOps};
-use crate::os::vfs_inode::VfsInode;
+use crate::os::vfs_inode::{self, VfsInode};
 use crate::util::os_str::{OsStr, OsStrExt};
+use crate::util::refcount::{RefBorrow, RefGuard};
 
 /*
  * C's struct qstr is an OsStr with no lifetime: qstr() and qstr_name()
@@ -197,17 +196,16 @@ impl<'a, I> Dentry<'a, I> {
 }
 
 impl<'a, I: IsInode> Dentry<'a, I> {
-    /// A positive dentry's inode.
-    pub fn inode(&self) -> &'a I {
+    pub fn inode(&self) -> RefBorrow<'a, I> {
         self.inode_opt().expect("the inode of a negative dentry")
     }
 
-    pub fn inode_opt(&self) -> Option<&'a I> {
+    pub fn inode_opt(&self) -> Option<RefBorrow<'a, I>> {
         // SAFETY: an I, as borrow_raw() was promised. A referenced positive
         // dentry stays positive - d_delete() only unhashes one with other
         // references - and a negative one stays negative while the call holds
         // its directory locked, as a namespace operation does
-        unsafe { (*self.raw).d_inode.cast::<I>().as_ref() }
+        unsafe { (*self.raw).d_inode.cast::<I>().as_ref().map(|i| RefBorrow::new(i)) }
     }
 
     /// @f, of the parent directory's inode - None at a root, its own parent:
@@ -227,29 +225,29 @@ impl<'a, I: IsInode> Dentry<'a, I> {
     /// Give it @inode - None for a negative dentry - or give @inode's alias
     /// instead, for ->lookup to return: d_splice_alias(), which takes the
     /// reference, whatever it returns.
-    pub fn splice_alias(self, inode: Option<ARef<I>>) -> *mut c::dentry {
-        let inode = inode.map_or(core::ptr::null_mut(), |i| ARef::into_raw(i).as_ptr().cast());
+    pub fn splice_alias(self, inode: Option<RefGuard<I>>) -> *mut c::dentry {
+        let inode = inode.map_or(core::ptr::null_mut(), vfs_inode::into_raw);
         unsafe { c::d_splice_alias(inode, self.raw) }
     }
 
     /// Make this negative dentry @inode's: d_instantiate(), which takes the
     /// reference.
-    pub fn instantiate(&self, inode: ARef<I>) {
-        unsafe { c::d_instantiate(self.raw, ARef::into_raw(inode).as_ptr().cast()) }
+    pub fn instantiate(&self, inode: RefGuard<I>) {
+        unsafe { c::d_instantiate(self.raw, vfs_inode::into_raw(inode)) }
     }
 
     /// A dentry for @inode, connected or not, as exportfs wants one - its
     /// casefold ops set, for a directory: d_obtain_alias(), which takes the
     /// reference. An error, its errno, as an ERR_PTR.
-    pub fn obtain_alias<E: Into<Errno>>(inode: Result<ARef<I>, E>) -> *mut c::dentry {
+    pub fn obtain_alias<E: Into<Errno>>(inode: Result<RefGuard<I>, E>) -> *mut c::dentry {
         let inode = match inode {
-            Ok(inode) => ARef::into_raw(inode).cast::<c::inode>(),
+            Ok(inode) => vfs_inode::into_raw(inode),
             Err(e)    => return err_ptr_of(e),
         };
-        let dentry = unsafe { c::d_obtain_alias(inode.as_ptr()) };
+        let dentry = unsafe { c::d_obtain_alias(inode) };
         if errptr_to_result(NonNull::new(dentry).expect("a dentry, or an error")).is_ok() {
             // SAFETY: the dentry's, which holds the inode's reference
-            unsafe { Dentry::<I>::borrow_raw(dentry).set_casefold_ops(&*inode.as_ptr().cast::<VfsInode>()) };
+            unsafe { Dentry::<I>::borrow_raw(dentry).set_casefold_ops(&*inode.cast::<VfsInode>()) };
         }
         dentry
     }

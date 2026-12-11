@@ -32,13 +32,13 @@ use crate::os::dentry::Dentry;
 use crate::os::export::ExportOps;
 use crate::os::quota::QuotactlOps;
 use crate::os::seq_file::SeqFile;
-use crate::os::vfs_inode::{ILocked, VfsInode};
+use crate::os::vfs_inode::{self, VfsInode};
 use crate::os::xattr::XattrHandlers;
 use crate::os::slab::KmemCache;
 use crate::types::CStatic;
 use crate::util::ffi::Opaque;
 use kernel::error::{code::ENOMEM, to_result, Result};
-use kernel::sync::aref::{ARef, AlwaysRefCounted};
+use crate::util::refcount::{RefGuard, TryRefcount};
 
 use super::fs_type::{FsType, SuperData};
 use super::ops::{from_raw, FromRaw, SelfOf};
@@ -275,13 +275,12 @@ fn copy_str<const N: usize>(dst: &mut [u8; N], src: &CStr) {
 /// from a reference, and what the VFS's ops pass it as.
 ///
 /// # Safety
-/// Self starts with its VfsInode<Super>, and its AlwaysRefCounted reference
-/// is one on i_count - ihold(), iput(): is_inode!()'s, which checks the
-/// first.
+/// Self starts with its VfsInode<Super>, and its count is i_count:
+/// is_inode!()'s, which checks the first.
 /// What @I's filesystem's ops fail with: its superblock's.
 pub type FsError<I> = <<I as IsInode>::Super as SuperOps>::Error;
 
-pub unsafe trait IsInode: AlwaysRefCounted {
+pub unsafe trait IsInode: TryRefcount<Target = Self> {
     type Super: SuperOps<Inode = Self>;
     /// Self in the New state, NewInode's: the same struct but for its
     /// VfsInode's state.
@@ -302,17 +301,9 @@ pub unsafe trait IsInode: AlwaysRefCounted {
     {
         self.vfs().sb()
     }
-
-    /// A reference, taken under its i_lock - none, if the VFS is freeing it:
-    /// VfsInode::iget()'s, as one of Self's.
-    fn iget(&self, i_lock: &ILocked<'_>) -> Option<ARef<Self>>
-        where Self: Sized
-    {
-        self.vfs().iget(i_lock).map(|r| unsafe { ARef::from_raw(ARef::into_raw(r).cast()) })
-    }
 }
 
-/// IsInode, and AlwaysRefCounted, for $t: generic over its state, as its
+/// IsInode, and its count, for $t: generic over its state, as its
 /// field $v is - a VfsInode<$super, St>, first, as checked here - its memory
 /// $cache's.
 #[macro_export]
@@ -320,37 +311,47 @@ macro_rules! is_inode {
     ($t:ident { $v:ident }: $super:ty, $cache:path) => {
         const _: () = {
             use ::core::mem::{align_of, offset_of, size_of};
+            use $crate::os::super_block::IsInode;
             use $crate::os::vfs_inode::{Live, New, VfsInode};
+            use $crate::util::refcount::{Refcount, TryRefcount};
 
             assert!(offset_of!($t<Live>, $v) == 0 && offset_of!($t<New>, $v) == 0);
             assert!(size_of::<$t<Live>>() == size_of::<$t<New>>() &&
                     align_of::<$t<Live>>() == align_of::<$t<New>>());
             #[allow(dead_code)]
             fn v<St>(i: &$t<St>) -> &VfsInode<$super, St> { &i.$v }
-        };
 
-        unsafe impl $crate::os::super_block::IsInode for $t {
-            type Super = $super;
-            type New = $t<$crate::os::vfs_inode::New>;
+            unsafe impl IsInode for $t {
+                type Super = $super;
+                type New = $t<New>;
 
-            fn cache() -> &'static $crate::os::slab::KmemCache<Self::New> {
-                &$cache
-            }
-        }
-
-        // its count is its struct inode's
-        unsafe impl ::kernel::sync::aref::AlwaysRefCounted for $t {
-            fn inc_ref(&self) {
-                $crate::os::super_block::IsInode::vfs(self).inc_ref()
-            }
-
-            unsafe fn dec_ref(obj: ::core::ptr::NonNull<Self>) {
-                unsafe {
-                    <$crate::os::vfs_inode::VfsInode<$super> as ::kernel::sync::aref::AlwaysRefCounted>
-                        ::dec_ref(obj.cast())
+                fn cache() -> &'static $crate::os::slab::KmemCache<Self::New> {
+                    &$cache
                 }
             }
-        }
+
+            unsafe impl Refcount for $t {
+                type Target = Self;
+
+                fn target(&self) -> &Self {
+                    self
+                }
+
+                unsafe fn inc(&self) {
+                    unsafe { self.vfs().inc() }
+                }
+
+                unsafe fn dec(&self) {
+                    unsafe { self.vfs().dec() }
+                }
+            }
+
+            unsafe impl TryRefcount for $t {
+                fn try_inc(&self) -> bool {
+                    self.vfs().try_inc()
+                }
+            }
+        };
     };
 }
 
@@ -516,12 +517,12 @@ impl<T: FsType> NewSuper<T> {
 
     /// Its root, made from @root's reference - d_make_root() - which makes it
     /// active and mountable: into_root() then.
-    pub fn fill(&self, root: ARef<<Data<T> as SuperOps>::Inode>) -> Result
+    pub fn fill(&self, root: RefGuard<<Data<T> as SuperOps>::Inode>) -> Result
         where Data<T>: SuperOps
     {
         let sb = self.raw();
         debug_assert!(unsafe { (*sb).s_root }.is_null(), "a superblock is filled once");
-        let dentry = unsafe { c::d_make_root(ARef::into_raw(root).as_ptr().cast()) };
+        let dentry = unsafe { c::d_make_root(vfs_inode::into_raw(root)) };
         let dentry = NonNull::new(dentry).ok_or(ENOMEM)?;
 
         unsafe {

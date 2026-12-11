@@ -3,15 +3,21 @@
 //! The inode in memory, InodeInfo - C's struct bch_inode_info - both builds':
 //! the kernel's VFS inode, and FUSE's in userspace. One borrowed for a VFS call
 //! is a &InodeInfo: the call holds a reference on the inode for as long as it
-//! runs. InodeRef is one Rust holds a reference on itself.
+//! runs. InodeRef is one Rust holds a reference on itself: a RefGuard on its
+//! count, i_count in the kernel.
 //!
 //! ei_inode, the inode as last written, is read without a lock: its writers
 //! are serialized by the inode's btree position, which a transaction still
 //! holds locked after its commit, through update_after_write().
 //!
 //! Its VFS side is @v, a Vfs: in the kernel its struct inode, a VfsInode
-//! (vfs/inode.rs has the rest of the kernel's side), and in userspace only
-//! the filesystem.
+//! (vfs/inode.rs has the rest of the kernel's side), and in userspace a
+//! UserVfs, which keeps nothing of the inode. A Vfs keeps what it caches
+//! current: the inode after each write, its times folded into one. VfsCache
+//! is an inode's life in the cache: made, published - by a closure that puts
+//! it in at its address, the inode dropped if that fails - and freed once its
+//! last reference is put: tried for, as the cache finds inodes it doesn't
+//! hold.
 //!
 //! ei_update_lock, UpdateLock, serializes what the btree doesn't: a quota
 //! transfer and the inode write that goes with it - set_projid(), setattr's,
@@ -40,6 +46,9 @@
 
 use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data_structures::{array_vec::ArrayVec, enum_set::EnumSet};
+use core::ffi::CStr;
+use core::ops::Deref;
+use core::ptr::NonNull;
 use core::sync::atomic::AtomicUsize;
 
 use crate::btree::bkey::pos;
@@ -48,7 +57,7 @@ use crate::init::dev::AtomicDevsMask;
 use crate::posix::inode::{InodeUnpacked, VolatileInodeUnpacked};
 use crate::posix::inode_format::InodeOptId;
 use crate::posix::quota_format::{QuotaType, QuotaTypes};
-use crate::snapshots::{format::Subvolume, subvolume::SubvolInum};
+use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::posix::{inode, quota};
@@ -69,8 +78,10 @@ use {crate::data_structures::fast_list::{Listed, Slot},
      pin_init::Zeroable,
      crate::os::vfs_inode::{Live, New, VfsInode},
      crate::os::workqueue::{run_raw, RawDelayedWork},
-     crate::util::{alloc::Flags, place::Placed},
+     crate::util::place::Placed,
      crate::vfs::{inode::VfsInodeInfo, pagecache::FolioSectorState, super_block::SuperBlock}};
+use crate::util::alloc::{flags, AllocError, Flags};
+use crate::util::refcount::{RefGuard, TryRefcount};
 #[cfg(not(kernel))]
 use crate::fs::FsRef;
 
@@ -87,15 +98,14 @@ use crate::format::Btree;
 #[derive(TypeInfo, Init)]
 #[cfg_attr(kernel, init_for(VfsInodeInfo<New>))]
 #[cfg_attr(kernel, init_args(sb: &SuperBlock, list_slot: Slot<'_, InodeInfo>, gfp: Flags))]
-#[cfg_attr(not(kernel), init_for(InodeInfo<FsRef>))]
-#[cfg_attr(not(kernel), init_args(fs: FsRef, inum: SubvolInum))]
+#[cfg_attr(not(kernel), init_for(InodeInfo))]
+#[cfg_attr(not(kernel), init_args(fs: FsRef))]
 pub struct InodeInfo<V = ThisVfs> {
     #[pin]
     #[cfg_attr(kernel, init(VfsInode::new(sb, gfp)))]
-    #[cfg_attr(not(kernel), init(fs))]
+    #[cfg_attr(not(kernel), init(super::user_vfs::UserVfs::new(fs)))]
     pub v: V,
     /* the inode cache's key: set before it's in, unchanged while it is */
-    #[cfg_attr(not(kernel), init(inum))]
     pub ei_inum: SubvolInum,
 
     #[cfg(kernel)]
@@ -156,34 +166,32 @@ pub struct InodeInfo<V = ThisVfs> {
     pub ei_writeback_timer: RawDelayedWork,
 }
 
-/// The VFS's side of an InodeInfo: the kernel's VFS inode, or - FUSE's, in
-/// userspace, which has none - only the filesystem.
 pub trait Vfs {
     fn fs(&self) -> &Fs;
-    /// What the VFS keeps of the inode brought up to @bi, just written:
-    /// @fields, the ATTR_* that changed.
-    fn update_after_write(&self, fs: &Fs, bi: &InodeUnpacked, fields: u32);
-    /// The times the VFS keeps, into @bi.
-    fn fold_times(&self, fs: &Fs, bi: &mut InodeUnpacked);
+    fn update_after_write(&self, _fs: &Fs, _bi: &InodeUnpacked, _fields: u32) {}
+    fn fold_times(&self, _fs: &Fs, _bi: &mut InodeUnpacked) {}
+}
+
+pub trait VfsCache: Vfs + Sized
+    where InodeInfo<Self>: TryRefcount<Target = InodeInfo<Self>>
+{
+    type NewV: Vfs;
+    type New: Deref<Target = InodeInfo<Self::NewV>>;
+
+    fn alloc(fs: &Fs, gfp: Flags) -> Option<Self::New>;
+    fn init(new: &mut Self::New, trans: &BtreeTrans<'_>, inum: SubvolInum, bi: &InodeUnpacked,
+            subvol: &Subvolume);
+    fn publish<E>(new: Self::New, f: impl FnOnce(&InodeInfo<Self::NewV>, NonNull<InodeInfo<Self>>) -> Result<(), E>)
+        -> Result<RefGuard<InodeInfo<Self>>, E>;
+    fn uncached(_inode: &InodeInfo<Self>) {}
 }
 
 #[cfg(kernel)]
 pub type ThisVfs = VfsInode<Fs, Live>;
 #[cfg(not(kernel))]
-pub type ThisVfs = FsRef;
+pub type ThisVfs = super::user_vfs::UserVfs;
 
-/// FUSE's: the kernel's FUSE client caches what it's told, but keeps nothing
-/// we have to - ei_inode is the inode.
-#[cfg(not(kernel))]
-impl Vfs for FsRef {
-    fn fs(&self) -> &Fs {
-        self
-    }
-
-    fn update_after_write(&self, _: &Fs, _: &InodeUnpacked, _: u32) {}
-
-    fn fold_times(&self, _: &Fs, _: &mut InodeUnpacked) {}
-}
+pub type InodeRef = RefGuard<InodeInfo>;
 
 #[stable_enum(closed)]
 #[repr(u32)]
@@ -261,6 +269,97 @@ impl TwoState for PagecacheBlock {
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct QuotaRes {
     pub sectors: u64,
+}
+
+impl InodeInfo {
+    /// @inum's, looked up in @t, the inode cache first.
+    pub fn get_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<InodeRef, BchError> {
+        Self::get_in(t, inum, Some(crate::here!()))
+    }
+
+    /// get_trans(), logging as @warn if it isn't there.
+    fn get_in(t: &TransAttempt<'_, '_>, inum: SubvolInum, warn: Option<&CStr>) -> Result<InodeRef, BchError> {
+        if let Some(inode) = t.fs().inode_cache.find(Some(t), inum)? {
+            return Ok(inode);
+        }
+        let subvol = if warn.is_some() { subvolume::lookup_live(t, inum.subvol) } else { subvolume::find_live(t, inum.subvol) }?;
+        let bi = inode::find_by_inum_in_snapshot(t, inum, subvol.snapshot.get(), warn)?;
+        Self::cache_insert(t, inum, &bi, &subvol)
+    }
+
+    /// @inum's, the inode cache first, in a transaction of its own - and no
+    /// warning if it isn't there, as a file handle's may not be.
+    pub fn get(fs: &Fs, inum: SubvolInum) -> Result<InodeRef, BchError> {
+        Self::get_outside(fs, inum, None)
+    }
+
+    /// The cache, then a transaction.
+    pub(crate) fn get_outside(fs: &Fs, inum: SubvolInum, warn: Option<&CStr>) -> Result<InodeRef, BchError> {
+        if let Some(inode) = fs.inode_cache.find(None, inum)? {
+            return Ok(inode);
+        }
+        // before the locks its insert will be under
+        fs.inode_cache.make_room();
+        let trans = crate::btree_trans!(fs);
+        trans.lockrestart_do(|t| Self::get_in(t, inum, warn))
+    }
+
+    /// A new VFS inode for @inum, made from @bi and put in the inode cache -
+    /// or the one already there, if another lookup got there first. No
+    /// restart is taken from here on but in allocating the inode, and nothing
+    /// after: commit what the caller has first.
+    pub(crate) fn cache_insert(t: &TransAttempt<'_, '_>, inum: SubvolInum,
+                               bi: &InodeUnpacked, subvol: &Subvolume)
+        -> Result<InodeRef, BchError>
+    {
+        let fs = t.fs();
+        let mut inode = match ThisVfs::alloc(fs, flags::NOWAIT) {
+            Some(inode) => inode,
+            None => t.drop_locks_do(|| ThisVfs::alloc(fs, flags::NOIO).ok_or_else(|| AllocError.into()))?,
+        };
+        ThisVfs::init(&mut inode, t.trans(), inum, bi, subvol);
+        fs.inode_cache.insert(t, inode)
+    }
+
+    /// Whether evicting it deletes it: it has no links left. An unlinked
+    /// subvolume's root inode reads nlink 0, but its deletion belongs to the
+    /// subvolume deletion path, not us (see is_subvolume_root()): the
+    /// snapshot sweep takes its keys.
+    pub(crate) fn unlinked(&self, nlink: u32) -> bool {
+        nlink == 0 && !self.ei_inode.get().is_subvolume_root()
+    }
+
+    pub(crate) fn evict_with(&self, delete: bool, vfs: impl FnOnce()) {
+        let fs = self.fs();
+
+        // evict() has waited for outstanding writeback, we'll do no more IO
+        // through this inode: it's safe to remove from VFS inode hashtable here
+        //
+        // Do that now so that other threads aren't blocked from pulling it back
+        // in, there's no reason for them to be:
+        if !delete {
+            fs.inode_cache.remove(self);
+        }
+
+        vfs();
+
+        if delete {
+            let (qid, blocks) = {
+                let q = self.ei_quota.lock();
+                (q.ei_qid, q.ei_blocks)
+            };
+            if !self.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
+                let w = &mut QuotaWarnings::new(fs);
+                let _ = quota::acct(fs, qid, quota::Q_SPC, -(blocks as i64), QuotaAcctMode::WARN, w);
+                let _ = quota::acct(fs, qid, quota::Q_INO, -1, QuotaAcctMode::WARN, w);
+            }
+            let _ = inode::rm(fs, self.inum());
+
+            // If we are deleting, we need it present in the vfs hash table
+            // so that fsck can check if unlinked inodes are still open:
+            fs.inode_cache.remove(self);
+        }
+    }
 }
 
 // a new inode's too, NewInode::init()'s

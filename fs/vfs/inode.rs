@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! InodeInfo's kernel side (posix/inode_info.rs has the inode): its struct
-//! inode, a VfsInode - is_inode!(), and evict -, the inode cache, the
-//! writeback timer, revoking a subvolume's inodes, and for the page cache and
-//! direct IO, i_blocks and quota reservations.
+//! inode, a VfsInode - is_inode!(), and evict -, the writeback timer,
+//! revoking a subvolume's inodes, and for the page cache and direct IO,
+//! i_blocks and quota reservations.
 
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::AtomicUsize;
-
-use kernel::sync::aref::ARef;
 
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::errcode::BchError;
@@ -17,19 +15,15 @@ use crate::fs::Fs;
 use crate::init::error::{count_fsck_err, id};
 use crate::locking::TwoState;
 use crate::os::kernel::HZ;
-use crate::os::super_block::IsInode;
 use crate::os::vfs_inode::{DioCount, Live, VfsInode};
 use crate::posix::inode;
-use crate::posix::inode::InodeUnpacked;
-use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeQuota, PagecacheBlock, QuotaRes};
+use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeQuota, InodeRef, PagecacheBlock,
+                               QuotaRes};
 use crate::posix::quota::{self, QuotaAcctMode, QuotaWarnings};
 use crate::prt;
-use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
+use crate::snapshots::subvolume::SubvolInum;
 use crate::util::rcu::read_lock;
-
-use super::new_inode::NewInode;
-
-pub type InodeRef = ARef<InodeInfo>;
+use crate::util::refcount::TryRefcount;
 
 /// The kernel's: St is the VfsInode's state, New while it's a NewInode's.
 pub type VfsInodeInfo<St = Live> = InodeInfo<VfsInode<Fs, St>>;
@@ -37,110 +31,40 @@ pub type VfsInodeInfo<St = Live> = InodeInfo<VfsInode<Fs, St>>;
 // to_bch_ei(): an InodeInfo is where its struct inode is
 crate::is_inode!(VfsInodeInfo { v }: Fs, super::new_inode::INODE_CACHE);
 
+impl<St> VfsInodeInfo<St> {
+    pub fn vfs(&self) -> &VfsInode<Fs, St> {
+        &self.v
+    }
+}
+
 impl InodeInfo {
-    /// @inum's, looked up in @t, the inode cache first.
-    pub fn get_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<InodeRef, BchError> {
-        Self::get_in(t, inum, Some(crate::here!()))
-    }
-
-    /// get_trans(), logging as @warn if it isn't there.
-    fn get_in(t: &TransAttempt<'_, '_>, inum: SubvolInum, warn: Option<&CStr>) -> Result<InodeRef, BchError> {
-        if let Some(inode) = t.fs().vfs.inode_cache.find(Some(t), inum)? {
-            return Ok(inode);
-        }
-        let subvol = if warn.is_some() { subvolume::lookup_live(t, inum.subvol) } else { subvolume::find_live(t, inum.subvol) }?;
-        let bi = inode::find_by_inum_in_snapshot(t, inum, subvol.snapshot.get(), warn)?;
-        Self::cache_insert(t, inum, &bi, &subvol)
-    }
-
-    /// @inum's, the inode cache first, in a transaction of its own - and no
-    /// warning if it isn't there, as a file handle's may not be.
-    pub(crate) fn get(fs: &Fs, inum: SubvolInum) -> Result<InodeRef, BchError> {
-        Self::get_outside(fs, inum, None)
-    }
-
     /// As get(), warning as @func if it isn't there: one that has to be, the
     /// root at mount.
     pub(crate) fn get_warn(fs: &Fs, inum: SubvolInum, func: &CStr) -> Result<InodeRef, BchError> {
         Self::get_outside(fs, inum, Some(func))
     }
 
-    /// The cache, then a transaction.
-    fn get_outside(fs: &Fs, inum: SubvolInum, warn: Option<&CStr>) -> Result<InodeRef, BchError> {
-        if let Some(inode) = fs.vfs.inode_cache.find(None, inum)? {
-            return Ok(inode);
-        }
-        // before the locks its insert will be under
-        fs.vfs.inode_cache.make_room();
-        let trans = crate::btree_trans!(fs);
-        trans.lockrestart_do(|t| Self::get_in(t, inum, warn))
-    }
-
-    /// A new VFS inode for @inum, made from @bi and put in the inode cache -
-    /// or the one already there, if another lookup got there first. No
-    /// restart is taken from here on but in allocating the inode, and nothing
-    /// after: commit what the caller has first.
-    pub(crate) fn cache_insert(t: &TransAttempt<'_, '_>, inum: SubvolInum,
-                               bi: &InodeUnpacked, subvol: &Subvolume)
-        -> Result<InodeRef, BchError>
-    {
-        let mut inode = NewInode::new_trans(t)?;
-        inode.init(t.trans(), inum, bi, subvol);
-        t.fs().vfs.inode_cache.insert(t, inode)
-    }
-
     /// The VFS done with it: deleted, if it has no links left.
     pub(super) fn evict(&self) {
-        let fs = self.fs();
         let v = self.vfs();
-        // An unlinked subvolume's root inode reads i_nlink == 0, but its
-        // deletion belongs to the subvolume deletion path, not us (see
-        // is_subvolume_root()): the snapshot sweep takes its keys.
-        let delete = v.nlink() == 0 && !v.is_bad() && !self.ei_inode.get().is_subvolume_root();
+        let delete = !v.is_bad() && self.unlinked(v.nlink());
 
-        // evict() has waited for outstanding writeback, we'll do no more IO
-        // through this inode: it's safe to remove from VFS inode hashtable here
-        //
-        // Do that now so that other threads aren't blocked from pulling it back
-        // in, there's no reason for them to be:
-        if !delete {
-            fs.vfs.inode_cache.remove(self);
-        }
-
-        if cfg!(CONFIG_BCACHEFS_DEBUG) && delete {
-            let _ = v.write_now(true);
-        }
-        v.truncate_pages_final();
-
-        self.ei_writeback_timer.cancel_sync();
-
-        v.clear();
-
-        let (qid, reserved, blocks) = {
-            let q = self.ei_quota.lock();
-            (q.ei_qid, q.ei_quota_reserved, q.ei_blocks)
-        };
-        assert!(v.is_bad() || reserved == 0, "evicting inode {}:{} with {reserved} sectors of quota reserved",
-                self.ei_inum.subvol, self.ei_inum.inum);
-
-        if delete {
-            if !self.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
-                let w = &mut QuotaWarnings::new(fs);
-                let _ = quota::acct(fs, qid, quota::Q_SPC, -(blocks as i64), QuotaAcctMode::WARN, w);
-                let _ = quota::acct(fs, qid, quota::Q_INO, -1, QuotaAcctMode::WARN, w);
+        self.evict_with(delete, || {
+            if cfg!(CONFIG_BCACHEFS_DEBUG) && delete {
+                let _ = v.write_now(true);
             }
-            let _ = inode::rm(fs, self.inum());
+            v.truncate_pages_final();
 
-            // If we are deleting, we need it present in the vfs hash table
-            // so that fsck can check if unlinked inodes are still open:
-            fs.vfs.inode_cache.remove(self);
-        }
+            self.ei_writeback_timer.cancel_sync();
+
+            v.clear();
+
+            let reserved = self.ei_quota.lock().ei_quota_reserved;
+            assert!(v.is_bad() || reserved == 0, "evicting inode {}:{} with {reserved} sectors of quota reserved",
+                    self.ei_inum.subvol, self.ei_inum.inum);
+        });
 
         self.ei_listed.unlist();
-    }
-
-    pub fn raw(&self) -> *mut InodeInfo {
-        core::ptr::from_ref(self).cast_mut()
     }
 
     /// fold_times(), written in @t: for a write of this inode later in @t,
@@ -163,12 +87,6 @@ impl InodeInfo {
     }
 }
 
-impl<St> VfsInodeInfo<St> {
-    pub fn vfs(&self) -> &VfsInode<Fs, St> {
-        &self.v
-    }
-}
-
 /// @subvols are revoked (subvolume::lookup_live()): drop what their open files
 /// can still reach without the btree - cached pages, and mappings of them -
 /// and have their inodes and dentries evicted once they're unused.
@@ -188,7 +106,7 @@ pub fn revoke_subvolume_inodes(fs: &Fs, subvols: &[u32]) {
         let next = {
             let g = read_lock();
             fs.vfs.inodes.items_from(pos, &g).find_map(|(i, inode)| {
-                ours(inode).then(|| inode.iget(&inode.vfs().i_lock().lock())).flatten()
+                ours(inode).then(|| inode.tryget()).flatten()
                     .map(|r| (i, r))
             })
         };

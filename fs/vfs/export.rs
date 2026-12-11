@@ -29,8 +29,7 @@ use cstruct_macros::{vtable, Plain};
 
 use super::dentry::Dentry;
 use crate::os::export::{ExportOps, ExportVTable, FileHandle, HandleBuf, NameBuf};
-use super::inode::InodeRef;
-use crate::posix::inode_info::InodeInfo;
+use crate::posix::inode_info::{InodeInfo, InodeRef};
 use crate::format::Btree;
 
 /// @d's name, as get_name returns it: cut at NAME_MAX.

@@ -17,7 +17,6 @@ pub mod folio;
 pub mod folio_reservation;
 pub mod fs_type;
 pub mod inode;
-pub mod inode_cache;
 pub mod inode_ops;
 pub mod io;
 pub mod namei;
@@ -47,10 +46,6 @@ pub struct FsVfs {
     #[pin]
     #[init(crate::errcode::init_or(FastList::new(), Errcode::ENOMEM_fs_other_alloc))]
     pub inodes: FastList<InodeInfo>,
-    /* every VFS inode of ours, and which subvolumes hold an inode number */
-    #[pin]
-    #[init(crate::vfs::inode_cache::InodeCache::default())]
-    pub(crate) inode_cache: crate::vfs::inode_cache::InodeCache,
 
     #[late(BioSet::new(1), ENOMEM_nocow_flush_bioset_init)]
     pub nocow_flush_bioset: Late<BioSet<crate::data::dev_bio::DevBio>, StateLock>,

@@ -21,14 +21,15 @@ use crate::format::Bpos;
 use crate::fs::{Fs, FsFlag};
 use crate::locking::MemallocFlags;
 use crate::util::{alloc::Vec, rcu::read_lock, siphash::SipHash13Key, Printbuf, ToText};
-use crate::prt;
+use crate::util::refcount::TryRefcount;
+use crate::util::{futex::EventCount, sleep::Sleep};
 use crate::os::kernel::HZ;
+use crate::prt;
 use core::ptr::NonNull;
 
-use super::inode::InodeRef;
-use crate::posix::inode_info::InodeInfo;
-use super::new_inode::NewInode;
-use crate::os::{super_block::IsInode, vfs_inode::VfsInode};
+use super::inode_info::{InodeInfo, InodeRef, ThisVfs, VfsCache};
+
+type NewInode = <ThisVfs as VfsCache>::New;
 
 /// An inode as the cache keys it: by its subvol_inum, set before it's in and
 /// unchanged while it is.
@@ -48,6 +49,7 @@ pub struct InodeCache {
     inodes:  Cuckoo<Entry<Cached>, SipHash13Key, 3>,
     /// Inode number -> subvolumes holding it
     by_inum: CuckooMultimap<u64, u32, 2, SipHash13Key, 3>,
+    removed: EventCount,
 }
 
 impl InodeCache {
@@ -62,19 +64,23 @@ impl InodeCache {
                 let g = read_lock();
                 let Some(cached) = self.inodes.get_entry(&inum, &g) else { return Ok(None) };
                 let inode = &cached.0;
-                if let Some(r) = inode.iget(&inode.vfs().i_lock().lock()) {
+                if let Some(r) = inode.tryget() {
                     return Ok(Some(r));
                 }
-                NonNull::from(inode.vfs())
+                NonNull::from(inode)
             };
 
-            // remove()'s wake, which comes after it takes the inode out: a
-            // wait that finds it out, once on the waitqueue, won't miss it
+            // remove()'s wake comes after it takes the inode out: one after
+            // the snapshot, if it's still in
             let wait = || {
-                VfsInode::wait_new_bit(freeing, || {
+                let seen = self.removed.snapshot();
+                let still = {
                     let g = read_lock();
-                    self.inodes.get_entry(&inum, &g).is_some_and(|c| NonNull::from(c.0.vfs()) == freeing)
-                }, (HZ * 10) as _);
+                    self.inodes.get_entry(&inum, &g).is_some_and(|c| NonNull::from(&c.0) == freeing)
+                };
+                if still {
+                    let _ = self.removed.wait(seen, Sleep::UNINTERRUPTIBLE.timeout(10 * HZ as usize));
+                }
                 Ok(())
             };
             match t {
@@ -119,7 +125,7 @@ impl InodeCache {
         }
 
         // in the cache, it's published: lookups find it
-        let published = inode.publish(|inode, p| loop {
+        let published = ThisVfs::publish(inode, |inode, p| loop {
             // SAFETY: freed a grace period after it's out, as the VFS frees
             // inodes, by RCU; its key set
             let e = unsafe { Entry::new(p.cast::<Cached>()) };
@@ -134,18 +140,10 @@ impl InodeCache {
                 Err(_) => break Err(Err(inode.fs().err(Errcode::ENOMEM_inode_cache_insert))),
             }
         });
-        let inode = match published {
-            Ok(inode) => inode,
-            Err(ret) => {
-                self.remove_holder(inum);
-                return ret;
-            }
-        };
-
-        inode.vfs().fake_hash();
-        inode.vfs().sb_list_add();
-        inode.ei_listed.publish();
-        Ok(inode)
+        published.or_else(|ret| {
+            self.remove_holder(inum);
+            ret
+        })
     }
 
     /// @f of @inum's inode, if it's in - one being freed too: no reference
@@ -161,8 +159,8 @@ impl InodeCache {
             return;
         }
         self.remove_holder(inode.ei_inum);
-        inode.vfs().unfake_hash();
-        inode.vfs().wake_new_bit();
+        ThisVfs::uncached(inode);
+        self.removed.wake();
     }
 
     /// @inum held, for or_descendents_is_open(), until the guard's dropped.
@@ -248,7 +246,7 @@ pub fn or_descendents_is_open(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<boo
         return Ok(false);
     }
 
-    for subvol in fs.vfs.inode_cache.holders(pos.offset)? {
+    for subvol in fs.inode_cache.holders(pos.offset)? {
         let snap = subvolume::lookup(t, subvol)?.snapshot();
         if snapshot::is_ancestor(t, snap, pos.snapshot) {
             return Ok(true);

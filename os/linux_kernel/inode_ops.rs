@@ -118,7 +118,7 @@ crate::vfs_ops! {
         => try_from (caller: Caller<'_>, dentry: Dentry<'_, Self::Inode>, attr: &mut Iattr)
     {
         caller.setattr_prepare(dentry, attr)?;
-        let v = dentry.inode().vfs();
+        let v = dentry.inode().into_ref().vfs();
         caller.setattr_mode(v, attr);
         let chown = caller.chown(v, attr);
         Ok((dentry, attr, chown))

@@ -10,18 +10,20 @@
 //! where C uses them plainly; the rest - the times, the size, writes of the
 //! ids and link count - go through the kernel's helpers.
 //!
-//! Its reference count, i_count, is AlwaysRefCounted's - ihold(), iput() - so
-//! an InodeRef, ARef<InodeInfo>, holds one.
+//! Its reference count, i_count, is a TryRefcount, so an InodeRef,
+//! RefGuard<InodeInfo>, holds one. Not an AlwaysRefCounted: one may be had
+//! with none held - from our inode cache, or the superblock's list, at zero
+//! on the VFS's LRU or being freed - so a reference is tried for, igrab(),
+//! failing once the VFS is freeing it; ihold() only from one held.
 
 use core::ffi::CStr;
-use crate::util::ffi::c_long;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{read_volatile, write_volatile, NonNull};
 
 use crate::c;
 use crate::util::errno::{Errno, ret_to_result_void};
-use crate::locking::{ExclusiveGuard, Locked, RwSem, SpinLockIrq};
+use crate::locking::{Locked, RwSem, SpinLockIrq};
 use crate::os::dentry::Dentry;
 use crate::os::folio::Mapping;
 use crate::util::ffi::c_char;
@@ -35,14 +37,11 @@ use crate::os::super_block::{IsInode, SuperBlock, SuperOps};
 use crate::types::CStatic;
 use crate::util::alloc::Flags;
 use pin_init::PinInit;
-use kernel::sync::aref::{ARef, AlwaysRefCounted};
+use crate::util::refcount::{RefGuard, Refcount, TryRefcount};
 
 #[path = "../vfs_inode.rs"]
 mod common;
 pub use common::*;
-
-/// i_lock, held.
-pub type ILocked<'a> = ExclusiveGuard<'a, SpinLockIrq>;
 
 /// VfsInode's accessors that are a read or write and nothing else, as a
 /// table: name() -> T, or name(T) to set, and how - a field read or written
@@ -278,36 +277,6 @@ impl<S> VfsInode<S> {
         Locked::from_c(unsafe { &*(&raw const (*self.as_ptr()).i_lock).cast::<SpinLockIrq>() })
     }
 
-    /// The I_* flags: inode_state_read(), which wants i_lock.
-    pub fn state(&self, _i_lock: &ILocked<'_>) -> u32 {
-        #[cfg(linux_ge = "6.19")]
-        let s = unsafe { c::inode_state_read(self.as_ptr()) } as u32;
-        #[cfg(not(linux_ge = "6.19"))]
-        let s = unsafe { read_volatile(&raw const (*self.as_ptr()).i_state) } as u32;
-        s
-    }
-
-    /// state(), without i_lock: inode_state_read_once() - as of a moment.
-    pub fn state_once(&self) -> u32 {
-        #[cfg(linux_ge = "6.19")]
-        let s = unsafe { c::inode_state_read_once(self.as_ptr()) } as u32;
-        #[cfg(not(linux_ge = "6.19"))]
-        let s = unsafe { read_volatile(&raw const (*self.as_ptr()).i_state) } as u32;
-        s
-    }
-
-    /// A reference, taken under i_lock: __iget() - or none, if the VFS is
-    /// freeing it.
-    pub fn iget(&self, i_lock: &ILocked<'_>) -> Option<ARef<Self>> {
-        if self.state(i_lock) & (c::I_FREEING | c::I_WILL_FREE) != 0 {
-            return None;
-        }
-        unsafe {
-            c::__iget(self.as_ptr());
-            Some(ARef::from_raw(NonNull::from(self)))
-        }
-    }
-
     /// Hashed, for the VFS, which skips evicting from its hash what isn't -
     /// where it isn't in the VFS's hash but ours: inode_fake_hash().
     pub fn fake_hash(&self) {
@@ -323,34 +292,6 @@ impl<S> VfsInode<S> {
     /// On its superblock's list of inodes: inode_sb_list_add().
     pub fn sb_list_add(&self) {
         unsafe { c::inode_sb_list_add(self.as_ptr()) }
-    }
-
-    /// Sleep - up to @timeout jiffies - for @inode's wake_new_bit(), if
-    /// @still, asked once we're on the waitqueue, says it's coming: the
-    /// kernel's own wait for an inode being freed, on its __I_NEW bit's. The
-    /// waitqueue is found by @inode's address alone, so it needn't be live -
-    /// nothing of it is read.
-    pub fn wait_new_bit(inode: NonNull<Self>, still: impl FnOnce() -> bool, timeout: c_long) {
-        let mut wait: c::wait_bit_queue_entry = ::pin_init::zeroed();
-        unsafe {
-            let wq = c::inode_bit_waitqueue(&mut wait, inode.as_ptr().cast(), c::__I_NEW);
-            c::prepare_to_wait(wq, &mut wait.wq_entry, c::TASK_UNINTERRUPTIBLE as i32);
-            if still() {
-                c::schedule_timeout(timeout as _);
-            }
-            c::finish_wait(wq, &mut wait.wq_entry);
-        }
-    }
-
-    /// Wake wait_new_bit()'s sleepers: inode_wake_up_bit().
-    pub fn wake_new_bit(&self) {
-        unsafe { c::inode_wake_up_bit(self.as_ptr(), c::__I_NEW) }
-    }
-
-    /// A reference, if the VFS isn't freeing it: igrab().
-    pub fn igrab(&self) -> Option<ARef<Self>> {
-        // SAFETY: igrab()'s reference, if any, is ours
-        NonNull::new(unsafe { c::igrab(self.as_ptr()) }).map(|p| unsafe { ARef::from_raw(p.cast()) })
     }
 
     /// Written back now - and waited for, if @sync: write_inode_now().
@@ -487,9 +428,9 @@ impl<I: IsInode> NewInode<I> {
     /// Published by @f - put where others find it, from its address - and its
     /// reference given up, an I's. @f failing, it wasn't, and it's dropped:
     /// an @f that fails must leave it where only its creator has it.
-    pub fn publish<E>(self, f: impl FnOnce(&I::New, NonNull<I>) -> Result<(), E>) -> Result<ARef<I>, E> {
+    pub fn publish<E>(self, f: impl FnOnce(&I::New, NonNull<I>) -> Result<(), E>) -> Result<RefGuard<I>, E> {
         f(&self, self.0.cast())?;
-        Ok(unsafe { ARef::from_raw(ManuallyDrop::new(self).0.cast()) })
+        Ok(unsafe { RefGuard::adopt(ManuallyDrop::new(self).0.cast::<I>().as_ref()) })
     }
 }
 
@@ -563,13 +504,31 @@ impl<I: IsInode> Drop for DioCount<I> {
     }
 }
 
-// SAFETY: a borrowed VfsInode is referenced, as ihold() requires
-unsafe impl<S> AlwaysRefCounted for VfsInode<S> {
-    fn inc_ref(&self) {
+unsafe impl<S> Refcount for VfsInode<S> {
+    type Target = Self;
+
+    fn target(&self) -> &Self {
+        self
+    }
+
+    unsafe fn inc(&self) {
         unsafe { c::ihold(self.as_ptr()) }
     }
 
-    unsafe fn dec_ref(obj: NonNull<Self>) {
-        unsafe { c::iput(obj.as_ptr().cast()) }
+    unsafe fn dec(&self) {
+        unsafe { c::iput(self.as_ptr()) }
     }
+}
+
+unsafe impl<S> TryRefcount for VfsInode<S> {
+    fn try_inc(&self) -> bool {
+        !unsafe { c::igrab(self.as_ptr()) }.is_null()
+    }
+}
+
+/// @r's inode, its reference handed over: to a C call that takes it.
+pub fn into_raw<I: IsInode>(r: RefGuard<I>) -> *mut c::inode {
+    let p = core::ptr::from_ref(r.counted()).cast_mut().cast();
+    r.leak();
+    p
 }

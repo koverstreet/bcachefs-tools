@@ -36,6 +36,12 @@ const WAKE: u32    = 1 << 1;
 // SAFETY: zeroed, it's new()'s
 unsafe impl Zeroable for EventCount {}
 
+impl Default for EventCount {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EventCount {
     pub const fn new() -> Self {
         EventCount { count: AtomicU32::new(0), waiters: WaitLlist::new() }

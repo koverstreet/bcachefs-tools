@@ -1539,18 +1539,6 @@ fn __rm_snapshot(trans: &BtreeTrans<'_>, inum: u64, snapshot: u32) -> Result<(),
     ret
 }
 
-/// Whether the inode at @pos, or a version of it in a descendant snapshot,
-/// is open in the VFS: the inode cache's answer. Never, in userspace.
-#[cfg(kernel)]
-pub fn or_descendents_is_open(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<bool, BchError> {
-    crate::vfs::inode_cache::or_descendents_is_open(t, pos)
-}
-
-#[cfg(not(kernel))]
-pub fn or_descendents_is_open(_t: &TransAttempt<'_, '_>, _pos: Bpos) -> Result<bool, BchError> {
-    Ok(false)
-}
-
 /// After deleting an inode, there may be versions in older snapshots that
 /// should also be deleted - if they're not referenced by sibling snapshots
 /// and not open in other subvolumes: as delete_ancestor_snapshot_inodes().
@@ -1564,7 +1552,7 @@ fn delete_ancestor_snapshot_inodes(trans: &BtreeTrans<'_>, mut p: Bpos) -> Resul
         let Some((parent, true)) = parent else { return Ok(()) };
 
         p = parent;
-        if trans.lockrestart_do(|t| or_descendents_is_open(t, p))? {
+        if trans.lockrestart_do(|t| crate::posix::inode_cache::or_descendents_is_open(t, p))? {
             return Ok(());
         }
 

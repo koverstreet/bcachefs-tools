@@ -9,7 +9,7 @@
 //! is_inode!() says - which the VFS frees them back to, a grace period after
 //! evict.
 
-use crate::btree::iter::{BtreeTrans, TransAttempt};
+use crate::btree::iter::BtreeTrans;
 use crate::c;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::mode::{S_IFDIR, S_IFLNK, S_IFREG};
@@ -17,15 +17,17 @@ use crate::snapshots::{format::Subvolume, subvolume::SubvolInum};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
-use crate::util::alloc::{flags, AllocError, Flags};
+use crate::util::alloc::Flags;
 use crate::os::{module::{Quiesced, ThisModule}, slab::KmemCache, workqueue::WorkAt};
 use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
+use crate::os::super_block::IsInode;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 
 use super::inode::VfsInodeInfo;
-use crate::posix::inode_info::{InodeInfo, Vfs};
-use crate::os::vfs_inode::{New, VfsInode};
+use crate::posix::inode_info::{InodeInfo, InodeRef, Vfs, VfsCache};
+use crate::util::refcount::TryRefcount;
+use crate::os::vfs_inode::{Live, New, VfsInode};
 
 pub(crate) static INODE_CACHE: KmemCache<VfsInodeInfo<New>> = KmemCache::new();
 
@@ -72,12 +74,11 @@ impl<St> Vfs for VfsInode<Fs, St> {
     }
 }
 
-#[cstruct_macros::incoherent]
-impl NewInode {
-    /// An inode with its locks, timer and place on the filesystem's list, and
-    /// what inode_init_always() gives it - or none, if there's no memory as
-    /// @gfp allows.
-    pub fn new(fs: &Fs, gfp: Flags) -> Option<Self> {
+impl VfsCache for VfsInode<Fs, Live> {
+    type NewV = VfsInode<Fs, New>;
+    type New = NewInode;
+
+    fn alloc(fs: &Fs, gfp: Flags) -> Option<NewInode> {
         let sb = fs.vfs_super().expect("an inode for a filesystem with no VFS superblock");
         let _gfp = MemallocFlags::for_gfp(gfp);
         let slot = fs.vfs.inodes.get_slot().ok()?;
@@ -85,49 +86,52 @@ impl NewInode {
         NewInode::alloc(sb, gfp, VfsInodeInfo::<New>::init(sb, slot, gfp))
     }
 
-    /// As new(), in @t: without blocking under its locks - else with them
-    /// dropped, and a restart if they can't be had back.
-    pub fn new_trans(t: &TransAttempt<'_, '_>) -> Result<Self, BchError> {
-        let fs = t.fs();
-        if let Some(inode) = Self::new(fs, flags::NOWAIT) {
-            return Ok(inode);
-        }
-        t.drop_locks_do(|| Self::new(fs, flags::NOIO).ok_or_else(|| AllocError.into()))
-    }
+    fn init(new: &mut NewInode, trans: &BtreeTrans<'_>, inum: SubvolInum, bi: &InodeUnpacked,
+            subvol: &Subvolume) {
+        let block_bytes = new.fs().block_bytes();
 
-    /// Made from @bi - inode @inum, in @subvol.
-    pub fn init(&mut self, trans: &BtreeTrans<'_>, inum: SubvolInum, bi: &InodeUnpacked,
-                subvol: &Subvolume) {
-        let block_bytes = self.fs().block_bytes();
+        new.v.set_ino(inum.inum);
+        new.ei_inum = inum;
+        new.init_from(trans, bi, subvol);
 
-        self.v.set_ino(inum.inum);
-        self.ei_inum = inum;
-        self.init_from(trans, bi, subvol);
+        new.v.set_blocks(bi.bi_sectors);
+        new.v.set_rdev(bi.rdev());
+        new.v.set_generation(bi.bi_generation);
+        new.v.set_size(bi.bi_size);
 
-        self.v.set_blocks(bi.bi_sectors);
-        self.v.set_rdev(bi.rdev());
-        self.v.set_generation(bi.bi_generation);
-        self.v.set_size(bi.bi_size);
-
-        match self.v.mode().file_type() {
+        match new.v.mode().file_type() {
             S_IFREG => {
-                self.v.set_ops(&super::inode_ops::FILE_INODE_OPS);
-                self.v.set_fop(&super::file::FILE_OPS);
+                new.v.set_ops(&super::inode_ops::FILE_INODE_OPS);
+                new.v.set_fop(&super::file::FILE_OPS);
             }
             S_IFDIR => {
-                self.v.set_ops(&super::inode_ops::DIR_INODE_OPS);
-                self.v.set_fop(&super::dir::DIR_FILE_OPS);
+                new.v.set_ops(&super::inode_ops::DIR_INODE_OPS);
+                new.v.set_fop(&super::dir::DIR_FILE_OPS);
             }
             S_IFLNK => {
-                self.v.nohighmem();
-                self.v.set_ops(&super::inode_ops::SYMLINK_INODE_OPS);
+                new.v.nohighmem();
+                new.v.set_ops(&super::inode_ops::SYMLINK_INODE_OPS);
             }
             _ => {
-                self.v.init_special();
-                self.v.set_ops(&super::inode_ops::SPECIAL_INODE_OPS);
+                new.v.init_special();
+                new.v.set_ops(&super::inode_ops::SPECIAL_INODE_OPS);
             }
         }
-        self.v.set_folio_min_size(block_bytes as usize);
+        new.v.set_folio_min_size(block_bytes as usize);
+    }
+
+    fn publish<E>(new: NewInode, f: impl FnOnce(&VfsInodeInfo<New>, NonNull<InodeInfo>) -> Result<(), E>)
+        -> Result<InodeRef, E>
+    {
+        let inode = new.publish(f)?;
+        inode.vfs().fake_hash();
+        inode.vfs().sb_list_add();
+        inode.ei_listed.publish();
+        Ok(inode)
+    }
+
+    fn uncached(inode: &InodeInfo) {
+        inode.vfs().unfake_hash();
     }
 }
 
@@ -137,8 +141,8 @@ impl WorkAt for InodeInfo {
     const WORK: usize = offset_of!(InodeInfo, ei_writeback_timer) + offset_of!(c::delayed_work, work);
 
     unsafe fn run(this: NonNull<Self>) {
-        if let Some(r) = unsafe { this.as_ref() }.vfs().igrab() {
-            let _ = r.write_now(false);
+        if let Some(r) = unsafe { this.as_ref() }.tryget() {
+            let _ = r.vfs().write_now(false);
         }
     }
 }

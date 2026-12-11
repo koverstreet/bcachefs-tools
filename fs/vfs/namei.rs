@@ -32,15 +32,14 @@ use crate::errcode::{Errcode, BchError};
 use crate::posix::{inode, namei, quota, str_hash};
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings};
 use crate::util::os_str::OsStr;
+use crate::util::refcount::RefBorrow;
 use crate::os::file::OpeningTmpfile;
 use crate::os::security;
 use crate::posix::xattr::{self, XattrType};
 use cstruct_macros::vtable;
-use kernel::sync::aref::ARef;
 
 use super::dentry::Dentry;
-use super::inode::InodeRef;
-use crate::posix::inode_info::InodeInfo;
+use crate::posix::inode_info::{InodeInfo, InodeRef, ThisVfs, VfsCache};
 use crate::os::iattr::{ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::os::super_block::IsInode;
 use crate::os::inode_ops::InodeOps;
@@ -70,9 +69,9 @@ impl InodeInfo {
             (None, None)
         };
 
-        let mut inode = NewInode::new(fs, crate::util::alloc::flags::NOIO).ok_or_else(|| fs.err(Errcode::ENOMEM_new_inode))?;
+        let mut inode = ThisVfs::alloc(fs, crate::util::alloc::flags::NOIO).ok_or_else(|| fs.err(Errcode::ENOMEM_new_inode))?;
         // so that inserting it, which can't fail, rarely has to allocate
-        fs.vfs.inode_cache.make_room();
+        fs.inode_cache.make_room();
 
         let mut inode_u = InodeUnpacked::default();
         inode::init_early(fs, &mut inode_u);
@@ -113,7 +112,7 @@ impl InodeInfo {
                 // check_inode() doesn't touch.
                 if tmpfile {
                     drop(held.take());
-                    held = Some(fs.vfs.inode_cache.hold(fs, inum)?);
+                    held = Some(fs.inode_cache.hold(fs, inum)?);
                 }
                 init_security(t, self, &mut inode, name.map(|d| d.qstr()), inum, &inode_u, flags)?;
                 t.commit(None, CommitFlags::empty())
@@ -129,7 +128,7 @@ impl InodeInfo {
         }
         drop(dir_lock);
 
-        inode.init(&trans, inum, &inode_u, &subvol);
+        ThisVfs::init(&mut inode, &trans, inum, &inode_u, &subvol);
 
         if is_posixacl {
             inode.v.set_cached_acl(AclType::Access, acl.as_ref());
@@ -147,7 +146,7 @@ impl InodeInfo {
         // But that shouldn't be possible, since we still have the inode locked
         // that we just created, and we _really_ can't take a transaction
         // restart here.
-        Ok(fs.vfs.inode_cache.insert_nofail(inode))
+        Ok(fs.inode_cache.insert_nofail(inode))
     }
 
     /// The inode @name in this directory names, through the inode cache - @hash
@@ -156,7 +155,7 @@ impl InodeInfo {
     pub fn lookup(&self, hash: &HashInfo, name: &OsStr) -> Result<InodeRef, BchError> {
         let dir = self.inum();
         // before the locks an insert of what we find would be under
-        self.fs().vfs.inode_cache.make_room();
+        self.fs().inode_cache.make_room();
         let trans = crate::btree_trans!(self.fs());
 
         trans.lockrestart_do(|t| {
@@ -164,7 +163,7 @@ impl InodeInfo {
             let k = dirent::lookup_key(t, &mut iter, dir, hash, name, BtreeIterFlags::empty())?;
             let inum = dirent::lookup_target(t, dir, k)?;
 
-            if let Some(inode) = t.fs().vfs.inode_cache.find(Some(t), inum)? {
+            if let Some(inode) = t.fs().inode_cache.find(Some(t), inum)? {
                 return Ok(inode);
             }
 
@@ -217,7 +216,7 @@ impl InodeInfo {
 
     /// @deleting_subvol: @dentry is a subvolume's root, the subvolume going.
     pub fn unlink(&self, dentry: Dentry<'_>, deleting_subvol: bool) -> Result<(), BchError> {
-        let inode = dentry.inode();
+        let inode = dentry.inode().into_ref();
         {
             let _locks = InodeInfo::update_lock_all([self, inode]);
             let trans = crate::btree_trans!(self.fs());
@@ -326,7 +325,7 @@ impl InodeOps for DirOps {
         subvolume::is_ro(fs, dir.inum().subvol)?;
         subvolume::is_ro(fs, inode.inum().subvol)?;
         inode.link(dir, dentry.name())?;
-        dentry.instantiate(ARef::from(inode));
+        dentry.instantiate(inode.get());
         Ok(())
     }
 
@@ -373,8 +372,8 @@ impl InodeOps for DirOps {
         use crate::posix::dirent::RenameMode::*;
 
         let fs = src_dir.fs();
-        let src_inode = src_dentry.inode();
-        let dst_inode = dst_dentry.inode_opt();
+        let src_inode = src_dentry.inode().into_ref();
+        let dst_inode = dst_dentry.inode_opt().map(RefBorrow::into_ref);
         let mode = if flags & c::RENAME_EXCHANGE != 0 {
             BCH_RENAME_EXCHANGE
         } else if dst_inode.is_some() {
