@@ -25,6 +25,8 @@
 //! which it repairs. The inodes they return come from the inode cache. A
 //! create's VFS part - the LSMs' labels - runs in its transaction, before the
 //! commit; with a umask it gets ACLs as POSIX has them (acl::create_acls()).
+//! A symlink is made unlinked, its target written, then linked: never a
+//! symlink with no target.
 //!
 //! A link count or depth that's wrong is fsck's to repair, and must not be a
 //! panic here: link counts saturate and schedule the repair
@@ -63,7 +65,8 @@ use crate::btree::iter::CommitOpts;
 use crate::init::{passes::{RecoveryPass, RunRecoveryPassFlags}, passes};
 use crate::os::iattr::{ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeRef, ThisVfs, VfsCache};
-use crate::posix::mode::{S_IFCHR, WHITEOUT_MODE};
+use crate::posix::mode::{S_IFCHR, S_IFLNK, S_IRWXUGO, WHITEOUT_MODE};
+use crate::os::bio::io_buf;
 use crate::posix::quota::{self, QuotaAcctMode, QuotaWarnings};
 use crate::posix::quota_format::QuotaTypes;
 
@@ -1373,8 +1376,28 @@ impl InodeInfo {
         Ok(())
     }
 
-    /// @inode, @name in this directory, unlinked. @deleting_subvol: it's a
-    /// subvolume's root, the subvolume going.
+    pub fn symlink(&self, owner: Owner, name: &OsStr, target: &[u8],
+                   security: impl FnMut(&TransAttempt<'_, '_>, &mut NewInode, SubvolInum, &InodeUnpacked)
+                                        -> Result<(), BchError>)
+        -> Result<InodeRef, BchError>
+    {
+        let inode = self.create(owner, None, S_IFLNK | S_IRWXUGO, dev_t::NONE, None, SubvolInum::default(),
+                                CreateFlags::TMPFILE, security)?;
+
+        // As page_symlink() writes it: without a NUL, i_size its length - the
+        // data ends at i_size, rounded up to a block; a block past that would
+        // be an extent past the end of the inode, which fsck deletes
+        let len = target.len();
+        let fs = self.fs();
+        let mut buf = io_buf(len.next_multiple_of(fs.block_bytes() as usize), alloc::Flags::empty())
+            .map_err(|_| fs.err(Errcode::ENOMEM_symlink_buf))?;
+        buf[..len].copy_from_slice(target);
+        inode.write_buf(0, buf, len as u64)?;
+
+        inode.link(self, name)?;
+        Ok(inode)
+    }
+
     pub fn unlink(&self, inode: &InodeInfo, name: &OsStr, deleting_subvol: bool) -> Result<(), BchError> {
         let _locks = InodeInfo::update_lock_all([self, inode]);
         let trans = crate::btree_trans!(self.fs());

@@ -16,7 +16,6 @@
 //! on the VFS's LRU or being freed - so a reference is tried for, igrab(),
 //! failing once the VFS is freeing it; ihold() only from one held.
 
-use core::ffi::CStr;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{read_volatile, write_volatile, NonNull};
@@ -220,13 +219,6 @@ impl<S> VfsInode<S> {
     pub fn page_get_link<I>(&self, dentry: Option<Dentry<'_, I>>, done: &mut c::delayed_call) -> *const c_char {
         let dentry = dentry.map_or(core::ptr::null_mut(), |d| d.as_ptr());
         unsafe { c::page_get_link(dentry, self.as_ptr(), done).cast() }
-    }
-
-    /// A symlink's target, @target, written into its page cache:
-    /// page_symlink().
-    pub fn page_symlink(&self, target: &CStr) -> Result<(), Errno> {
-        let len = target.to_bytes_with_nul().len() as i32;
-        ret_to_result_void(unsafe { c::page_symlink(self.as_ptr(), target.as_ptr().cast(), len) })
     }
 
     pub fn write_and_wait(&self) -> Result<(), Errno> {

@@ -18,7 +18,7 @@ use crate::os::super_block::IsInode;
 use crate::posix::dev::dev_t;
 use crate::posix::inode::{InodeUnpacked, Owner};
 use crate::posix::inode_info::{InodeInfo, InodeRef};
-use crate::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO};
+use crate::posix::mode::{umode_t, S_IFDIR, S_IFREG};
 use crate::posix::namei::CreateFlags;
 use crate::posix::str_hash;
 use crate::posix::xattr::{self, XattrType};
@@ -135,16 +135,11 @@ impl InodeOps for DirOps {
         dir.unlink_dentry(dentry, false)
     }
 
-    /// The inode made unlinked, its @target written and flushed, then linked
-    /// - never a symlink with no target.
     fn symlink(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, target: &CStr)
         -> Result<(), BchError>
     {
-        let inode = dir.create_dentry(owner, dentry, S_IFLNK | S_IRWXUGO, dev_t::NONE,
-                               Default::default(), CreateFlags::TMPFILE)?;
-        inode.vfs().page_symlink(target)?;
-        inode.vfs().write_and_wait()?;
-        inode.link(dir, dentry.name())?;
+        let inode = dir.symlink(owner, dentry.name(), target.to_bytes(), |t, inode, inum, inode_u|
+            init_security(t, dir, inode, None, inum, inode_u, CreateFlags::TMPFILE))?;
         dentry.instantiate(inode);
         Ok(())
     }

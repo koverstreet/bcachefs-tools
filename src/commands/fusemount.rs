@@ -62,7 +62,7 @@ use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::posix::dirent::{DType, RenameMode};
 use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::posix::dev::dev_t;
-use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IRWXUGO};
+use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR};
 use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
@@ -891,22 +891,9 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
-        let link_bytes = link.as_os_str().as_bytes();
+        let owner = inode::Owner::stored(req.uid(), req.gid());
 
-        let fs = self.fs();
-        // a symlink's mode is its own: no umask
-        let inode = or_reply!(reply, fuse_create_inode(fs, req, &dir, name, S_IFLNK | S_IRWXUGO, dev_t::NONE, 0));
-
-        // Write the link target without a NUL, i_size its length, as the
-        // kernel's page_symlink() does: the data ends at i_size, rounded up to
-        // a block - one block more when the target's length is a multiple of
-        // the block size is an extent past the end of the inode, which fsck
-        // deletes. readlink stops at i_size.
-        let padded = (link_bytes.len() as u64).next_multiple_of(fs.block_bytes());
-        let mut buf = or_reply!(reply, alloc_buf(padded as usize));
-        buf[..link_bytes.len()].copy_from_slice(link_bytes);
-        or_reply!(reply, fs.write(inode.inum().inum, 0, inode.inum().subvol, 1, &buf, link_bytes.len() as u64));
-
+        let inode = or_reply!(reply, dir.symlink(owner, name, link.as_os_str().as_bytes(), |_, _, _, _| Ok(())));
         self.reply_entry(reply, inode);
     }
 
