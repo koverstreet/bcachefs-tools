@@ -185,7 +185,7 @@ use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes
     read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
     VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
-use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, prt};
+use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, percpu_field, prt};
 use cstruct_macros::{stable_enum, MaybeZeroable, Publish, TypeInfo};
 use pin_init::{init, stack_pin_init, zeroed, Init, Zeroable};
 
@@ -2636,7 +2636,7 @@ impl Fs {
         let mut total = 0u64;
 
         for ca in self.online_members() {
-            let sectors = ca.usage_full_read_fast().d[DataType::btree].sectors;
+            let sectors = percpu_field!(ca.usage.get(), d[DataType::btree.0 as usize].sectors).sum_nonnegative();
             if m.push((ca.dev_idx, sectors)).is_err() {
                 return self.write_super_flags(sb, SbWriteFlags::empty());
             }

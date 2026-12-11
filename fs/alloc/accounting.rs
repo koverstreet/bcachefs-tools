@@ -510,7 +510,7 @@ pub fn verify_accounting_clean(fs: &Fs) {
         }
 
         let (u, inmem) = usage_of(fs, &acc_k, d, |c| c.map(|c| c.sum()));
-        base = base.wrapping_add(u);
+        base.wrapping_add_assign(&u);
         if let Some(v) = inmem.filter(|v| d[..] != v[..]) {
             Log::NO_FS.err(message!("dev accounting mismatch: {} in mem {}",
                                              k.to_text(fs), Join(" ", v[..nr].iter())));

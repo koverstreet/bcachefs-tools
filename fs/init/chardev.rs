@@ -38,7 +38,7 @@ use core::mem::offset_of;
 use core::ops::ControlFlow;
 use core::pin::Pin;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::alloc::{accounting, accounting_mem};
+use crate::alloc::{accounting, accounting_mem, buckets::DevUsageFull};
 use crate::bcachefs_ioctl::{BCH_IOCTL_DATA, BCH_IOCTL_DEV_USAGE, BCH_IOCTL_DEV_USAGE_V2,
     BCH_IOCTL_DISK_ADD, BCH_IOCTL_DISK_ADD_v2, BCH_IOCTL_DISK_GET_IDX, BCH_IOCTL_DISK_OFFLINE,
     BCH_IOCTL_DISK_OFFLINE_v2, BCH_IOCTL_DISK_ONLINE, BCH_IOCTL_DISK_ONLINE_v2,
@@ -309,7 +309,8 @@ fn dev_usage(fs: &Fs, arg: &mut IoctlDevUsage) -> Result<(), BchError> {
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_bad_flags);
     };
     let ca = dev_lookup(fs, arg.dev, flags)?;
-    let src = ca.usage_full_read_fast();
+    let mut src = DevUsageFull::default();
+    ca.usage_full_read_fast_into(&mut src);
 
     arg.state       = ca.mi.get().state.0;
     arg.bucket_size = ca.mi.get().bucket_size.into();
@@ -332,7 +333,8 @@ fn dev_usage_v2(fs: &Fs, user: UserVstruct<IoctlDevUsageV2>) -> Result<(), BchEr
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_v2_bad_flags);
     };
     let ca = dev_lookup(fs, arg.dev, flags)?;
-    let src = ca.usage_full_read_fast();
+    let mut src = DevUsageFull::default();
+    ca.usage_full_read_fast_into(&mut src);
 
     arg.state         = ca.mi.get().state.0;
     arg.bucket_size   = ca.mi.get().bucket_size.into();
@@ -725,7 +727,8 @@ impl FileOps for DataJob {
             if DataOp(self.arg.op.into()) == DataOp::scrub {
                 let scrub = self.arg.scrub();
                 if let Some(ca) = fs.dev_get(scrub.dev) {
-                    let u = ca.usage_full_read_fast();
+                    let mut u = DevUsageFull::default();
+                    ca.usage_full_read_fast_into(&mut u);
                     p.sectors_total = (DataType::btree.0 as usize..u.d.len())
                         .filter(|&i| scrub.data_types & (1 << i) != 0)
                         .map(|i| u.d[i].sectors)

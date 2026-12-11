@@ -61,7 +61,7 @@ mod bitfield_atomic;
 mod in_place;
 mod detach;
 mod rcu_head;
-mod fieldwise;
+mod counters;
 mod options;
 mod init;
 mod late;
@@ -196,11 +196,11 @@ pub fn derive_rcu_head(input: proc_macro::TokenStream) -> proc_macro::TokenStrea
     expand_syn("#[derive(RcuHead)]", || rcu_head::derive(syn::parse(input)?))
 }
 
-/// `#[derive(Fieldwise)]`: each method `#[fieldwise(...)]` names, applied to
-/// every field - see fieldwise.rs.
-#[proc_macro_derive(Fieldwise, attributes(fieldwise))]
-pub fn derive_fieldwise(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    expand_syn("#[derive(Fieldwise)]", || fieldwise::derive(syn::parse(input)?))
+/// `#[derive(Counters)]`: os/percpu's Counters, field by field - see
+/// counters.rs.
+#[proc_macro_derive(Counters)]
+pub fn derive_counters(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand_syn("#[derive(Counters)]", || counters::derive(syn::parse(input)?))
 }
 
 /// `#[derive(ArrayEnum)]`: a fieldless enum as the index of an EnumArray -

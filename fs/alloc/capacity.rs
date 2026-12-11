@@ -54,13 +54,12 @@ use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::sleep::Sleep;
 use crate::util::{HumanReadable, Printbuf};
 use crate::{new_lock, percpu_field};
-use cstruct_macros::{Fieldwise, Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{Init, MaybeZeroable, TypeInfo};
 use pin_init::{pin_data, pinned_drop};
 
 /* capacity.pcpu's counters: each CPU's a delta, summed over them */
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo, Fieldwise)]
-#[fieldwise(Counters::wrapping_add(rhs), Counters::clamp_nonnegative)]
+#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo, Counters)]
 pub struct FsCapacityCounters {
     pub usage: FsUsageBase,
     /* Indexed by disk_res_slot(); physical sectors, not data size */

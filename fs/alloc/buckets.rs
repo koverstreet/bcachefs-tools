@@ -37,8 +37,7 @@ use crate::sb::{errors::SbErrorId, members_format::MEMBER_INVALID};
 use crate::types::bits_to_longs;
 use crate::util::{rcu::{read_lock, RcuArray, RcuArrayWriter, ReadGuard}, Printbuf, ToText};
 use crate::{btree_trans, fsck_err_on, message, percpu_field, prt, ratelimit};
-use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, Fieldwise, MaybeZeroable, Plain,
-    TypeInfo};
+use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
 
 #[stable_enum(flags)]
@@ -97,15 +96,13 @@ pub type BucketGensArray = RcuArray<AtomicU8, BucketGensHead>;
 
 /* Only info on bucket countns: */
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Fieldwise)]
-#[fieldwise(Counters::wrapping_add(rhs), Counters::clamp_nonnegative)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Counters)]
 pub struct DevUsage {
     pub buckets: [u64; DataType::NR as usize],
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Fieldwise)]
-#[fieldwise(Counters::wrapping_add(rhs), Counters::clamp_nonnegative)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Counters)]
 pub struct DevUsageType {
     pub buckets: u64,
     pub sectors: u64, /* _compressed_ sectors: */
@@ -118,15 +115,13 @@ pub struct DevUsageType {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Fieldwise)]
-#[fieldwise(Counters::wrapping_add(rhs), Counters::clamp_nonnegative)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Counters)]
 pub struct DevUsageFull {
     pub d: [DevUsageType; DataType::NR as usize],
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Fieldwise)]
-#[fieldwise(Counters::wrapping_add(rhs), Counters::clamp_nonnegative)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, Counters)]
 pub struct FsUsageBase {
     pub hidden: u64,
     pub btree: u64,
@@ -1067,7 +1062,7 @@ impl Dev {
                 *b = b.wrapping_add(percpu_field!(cpu, d[i].buckets).get());
             }
         }
-        *u = u.clamp_nonnegative();
+        u.clamp_nonnegative();
     }
 
     /// Its fragmented sectors by data type, as usage_read_fast(): copygc's,
@@ -1079,12 +1074,13 @@ impl Dev {
                 *s = s.wrapping_add(percpu_field!(cpu, d[i].fragmented).get());
             }
         }
-        f.clamp_nonnegative()
+        f.clamp_nonnegative();
+        f
     }
 
-    /// All of its usage, as usage_read_fast().
-    pub fn usage_full_read_fast(&self) -> DevUsageFull {
-        self.usage.sum_nonnegative()
+    /// All of its usage into @u, as usage_read_fast_into().
+    pub fn usage_full_read_fast_into(&self, u: &mut DevUsageFull) {
+        self.usage.sum_nonnegative_into(u)
     }
 
     /// @usage, of this device, as a table.

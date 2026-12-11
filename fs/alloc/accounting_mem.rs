@@ -641,7 +641,7 @@ fn read_mem_fixups(trans: &TransGuard<'_>) -> Result<(), BchError> {
                     c.set(v);
                 }
             });
-            usage = usage.wrapping_add(u);
+            usage.wrapping_add_assign(&u);
         }
     }
     /*

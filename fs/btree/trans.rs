@@ -545,7 +545,9 @@ impl<'f> BtreeTrans<'f> {
     }
 
     pub fn fs_usage_delta_add(&self, d: FsUsageBase) {
-        self.fs_usage_delta.set(self.fs_usage_delta.get().wrapping_add(d));
+        let mut v = self.fs_usage_delta.get();
+        v.wrapping_add_assign(&d);
+        self.fs_usage_delta.set(v);
     }
 
     pub(crate) fn fs(&self) -> &'f Fs {

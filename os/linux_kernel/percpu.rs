@@ -14,7 +14,8 @@
 //!   adds wrap, and a sum is exact only with the adders excluded: one that
 //!   races them can come out negative. Counters says how a T sums - wrapping,
 //!   and clamped for racing reads - field by field for a struct, by
-//!   #[derive(Fieldwise)].
+//!   #[derive(Counters)]. A sum reads each CPU's copy a counter at a time:
+//!   a volatile read of a whole struct is a register spilled per word.
 //!
 //! - Slots a CPU owns - capacity.pcpu's reservation caches, a cache of a
 //!   freed object: changed by their own CPU, by a read-modify-write or an
@@ -36,7 +37,7 @@
 //!   xchg() and cmpxchg() on this CPU's, each one operation.
 //! - CpuCopy<'a, T> is one CPU's, from cpus(), read volatile: to sum part of
 //!   a T - percpu_field!() of each - in one sweep over the CPUs, where a sum
-//!   of each part would be a sweep apiece and sum() reads all of T.
+//!   of each part would be a sweep apiece.
 //! - ThisCpu<'g, T> is this CPU's copy, while a Pinned guard keeps it this
 //!   CPU: a place, as util/projections.rs's are, or add() of a delta to a
 //!   struct of counters; a slot's, its Volatile. Pinned is a CpuGuard -
@@ -920,19 +921,37 @@ impl<T: Counters> PerCpu<T> {
     pub fn sum_nonnegative(&self) -> T {
         self.get().sum_nonnegative()
     }
+
+    pub fn sum_nonnegative_into(&self, out: &mut T) {
+        self.get().sum_nonnegative_into(out)
+    }
 }
 
+/// The _into()s are for a big T: returned, it's built in a local and copied
+/// out - neither rustc nor LLVM builds it in the caller's place.
 impl<T: Counters> PerCpuRef<'_, T> {
     /// Exact only with the adders excluded.
     pub fn sum(&self) -> T {
-        let mut cpus = self.cpus().map(|c| c.get());
-        let first = cpus.next().expect("CPU 0 is always possible");
-        cpus.fold(first, T::wrapping_add)
+        let mut sum = ::pin_init::zeroed();
+        self.sum_into(&mut sum);
+        sum
+    }
+
+    pub fn sum_into(&self, out: &mut T) {
+        *out = ::pin_init::zeroed();
+        self.cpus().for_each(|c| out.add_cpu(c));
     }
 
     /// For a read that races the adds.
     pub fn sum_nonnegative(&self) -> T {
-        self.sum().clamp_nonnegative()
+        let mut sum = ::pin_init::zeroed();
+        self.sum_nonnegative_into(&mut sum);
+        sum
+    }
+
+    pub fn sum_nonnegative_into(&self, out: &mut T) {
+        self.sum_into(out);
+        out.clamp_nonnegative();
     }
 }
 
@@ -1066,6 +1085,14 @@ impl<T: Copy> CpuCopy<'_, T> {
     }
 }
 
+impl<'a, T, const N: usize> CpuCopy<'a, [T; N]> {
+    #[inline]
+    pub fn at(self, i: usize) -> CpuCopy<'a, T> {
+        assert!(i < N);
+        CpuCopy(self.0.cast::<T>().wrapping_add(i), PhantomData)
+    }
+}
+
 /// This CPU's copy, as a place: see the top of the file.
 /// Not Send or Sync, as its guard isn't.
 pub struct ThisCpu<'g, T>(*mut T, PhantomData<(&'g (), *const ())>);
@@ -1134,7 +1161,9 @@ impl<T: Copy> ThisCpu<'_, T> {
 impl<T: Counters> ThisCpu<'_, T> {
     /// Not atomic as a whole: a load and a store of the struct.
     pub fn add(&self, delta: T) {
-        self.set(self.get().wrapping_add(delta))
+        let mut v = self.get();
+        v.wrapping_add_assign(&delta);
+        self.set(v)
     }
 }
 
@@ -1155,24 +1184,33 @@ impl<T: Copy> FakePlaceWrite for ThisCpu<'_, T> {
 // ── Counters ─────────────────────────────────────────────────────────────
 
 /// How a counter, or a struct or array of them, sums: see the top of the
-/// file. A struct gets it with #[fieldwise(Counters::wrapping_add(rhs),
-/// Counters::clamp_nonnegative)].
-pub trait Counters: Copy {
-    fn wrapping_add(self, rhs: Self) -> Self;
-    fn clamp_nonnegative(self) -> Self;
+/// file. A struct gets it with #[derive(Counters)]. In place: a sum of big
+/// structs isn't a stack of copies of them.
+pub trait Counters: Copy + ::pin_init::Zeroable {
+    fn wrapping_add_assign(&mut self, rhs: &Self);
+    fn clamp_nonnegative(&mut self);
+    /// @src, another CPU's copy, added a counter at a time.
+    fn add_cpu(&mut self, src: CpuCopy<'_, Self>);
 }
+
+pub use cstruct_macros::Counters;
 
 macro_rules! counters {
     ($($t:ty, $signed:ty);*) => { $(
         impl Counters for $t {
             #[inline]
-            fn wrapping_add(self, rhs: $t) -> $t {
-                <$t>::wrapping_add(self, rhs)
+            fn wrapping_add_assign(&mut self, rhs: &$t) {
+                *self = self.wrapping_add(*rhs);
             }
 
             #[inline]
-            fn clamp_nonnegative(self) -> $t {
-                (self as $signed).max(0) as $t
+            fn clamp_nonnegative(&mut self) {
+                *self = (*self as $signed).max(0) as $t;
+            }
+
+            #[inline]
+            fn add_cpu(&mut self, src: CpuCopy<'_, $t>) {
+                *self = self.wrapping_add(src.get());
             }
         }
     )* };
@@ -1181,12 +1219,17 @@ counters!(u32, i32; u64, i64);
 
 impl<T: Counters, const N: usize> Counters for [T; N] {
     #[inline]
-    fn wrapping_add(self, rhs: Self) -> Self {
-        core::array::from_fn(|i| self[i].wrapping_add(rhs[i]))
+    fn wrapping_add_assign(&mut self, rhs: &Self) {
+        self.iter_mut().zip(rhs).for_each(|(a, b)| a.wrapping_add_assign(b));
     }
 
     #[inline]
-    fn clamp_nonnegative(self) -> Self {
-        self.map(Counters::clamp_nonnegative)
+    fn clamp_nonnegative(&mut self) {
+        self.iter_mut().for_each(Counters::clamp_nonnegative);
+    }
+
+    #[inline]
+    fn add_cpu(&mut self, src: CpuCopy<'_, Self>) {
+        self.iter_mut().enumerate().for_each(|(i, a)| a.add_cpu(src.at(i)));
     }
 }

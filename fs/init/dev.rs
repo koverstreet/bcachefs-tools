@@ -271,14 +271,13 @@ use crate::util::time_stats::{TimeStatsArray, TimeStatsQuantiles};
 use crate::util::vstructs::Validated;
 use crate::util::{DateTime, Nsecs, Printbuf, ToText};
 use crate::{message, new_lock, prt};
-use cstruct_macros::{stable_enum, Fieldwise, Init, MaybeZeroable, Publish, TypeInfo};
+use cstruct_macros::{stable_enum, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 #[cfg(kernel)]
 use {crate::fs::RoRef, crate::util::sleep::Sleep, core::sync::atomic::Ordering::Acquire};
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable, Fieldwise)]
-#[fieldwise(Counters::wrapping_add(rhs), Counters::clamp_nonnegative)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Counters)]
 pub struct IoCount {
     pub sectors: [[u64; DataType::NR as usize]; 2],
 }

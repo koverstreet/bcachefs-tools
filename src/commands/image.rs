@@ -232,7 +232,8 @@ fn print_image_usage(fs: &Fs, keep_alloc: bool, nbuckets: u64) {
     buf.set_human_readable(true);
 
     let ca = fs.dev_get(0).expect("an image has device 0");
-    let usage = ca.usage_full_read_fast();
+    let mut usage = DevUsageFull::default();
+    ca.usage_full_read_fast_into(&mut usage);
 
     print_data_type_usage(&mut buf, &ca, &usage, DataType::sb);
     print_data_type_usage(&mut buf, &ca, &usage, DataType::journal);

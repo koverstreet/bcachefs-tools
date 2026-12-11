@@ -58,7 +58,7 @@ use core::convert::Infallible;
 use core::ops::Deref;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicUsize};
-use crate::alloc::buckets::DevUsage;
+use crate::alloc::buckets::{DevUsage, DevUsageFull};
 use crate::alloc::dev_select::RequiredDevs;
 use crate::alloc::discard::fast_discard_bucket_add;
 use crate::alloc::disk_groups::Target;
@@ -1418,7 +1418,9 @@ impl Dev {
     /// buckets to invalidate.
     #[cold]
     pub fn alloc_debug_to_text(&self, out: &mut Printbuf) {
-        self.usage_to_text(out, &self.usage_full_read_fast());
+        let mut usage = DevUsageFull::default();
+        self.usage_full_read_fast_into(&mut usage);
+        self.usage_to_text(out, &usage);
         writeln!(out);
 
         write!(out, "reserves:\n");
