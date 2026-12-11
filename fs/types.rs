@@ -26,11 +26,6 @@ macro_rules! le_int {
         #[plain(own_native)]
         pub struct $name<T = $t>($t, core::marker::PhantomData<T>);
 
-        impl LeValue<$t> for $t {
-            fn from_int(v: $t) -> Self { v }
-            fn into_int(self) -> $t { self }
-        }
-
         // SAFETY: the integer, and zero is one
         unsafe impl<T> ::pin_init::Zeroable for $name<T> {}
 
@@ -112,11 +107,26 @@ pub fn le64_bits_mut(w: &mut [Le64]) -> &mut BitSlice<u8, Lsb0> {
     BitSlice::from_slice_mut(plain_bytes_mut(w))
 }
 
-/// What an LeN field holds, stored as @I: its integer, or a type made from
-/// one.
+pub use crate::util::vstructs::{IntRepr, Total};
+
+/// What an LeN field holds, stored as @I: a Total IntRepr whose integer @I
+/// holds - its own, or narrower, a byte of a u32 enum.
 pub trait LeValue<I>: Copy {
     fn from_int(v: I) -> Self;
     fn into_int(self) -> I;
+}
+
+impl<I: Copy, T: Total> LeValue<I> for T
+    where T::Bits: From<I>, I: TryFrom<T::Bits>
+{
+    fn from_int(v: I) -> T {
+        T::try_from_bits(v.into()).expect("every integer is one")
+    }
+
+    fn into_int(self) -> I {
+        I::try_from(self.into_bits()).unwrap_or_else(|_|
+            panic!("{}: a value too wide for its field", core::any::type_name::<T>()))
+    }
 }
 
 // ---- Rust's own, that C reads ------------------------------------------------

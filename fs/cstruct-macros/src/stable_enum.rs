@@ -349,11 +349,6 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
         /// Every value its bits hold, named or not.
         pub const FULL: Self = Self::from_bits(!0);
     });
-    let into_u64 = (bits <= 64).then(|| quote! {
-        impl From<#set> for u64 {
-            fn from(s: #set) -> u64 { s.into_bits().into() }
-        }
-    });
     // as a field, its members by name: kvdb's. An le set is a little-endian
     // word, a native set of one word a native-endian one; two words aren't one
     let endian = if *le { quote!(Little) } else { quote!(Native) };
@@ -466,12 +461,13 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
             fn bitor(self, r: R) -> #set { #set::of(self) | r }
         }
 
-        #into_u64
-
-        impl TryFrom<u64> for #set {
-            type Error = <#set_repr as TryFrom<u64>>::Error;
-            fn try_from(v: u64) -> Result<Self, Self::Error> { #set_repr::try_from(v).map(Self::from_bits) }
+        // its bits, any of them
+        impl crate::types::IntRepr for #set {
+            type Bits = #set_repr;
+            fn into_bits(self) -> #set_repr { self.into_bits() }
+            fn try_from_bits(v: #set_repr) -> Option<Self> { Some(Self::from_bits(v)) }
         }
+        impl crate::types::Total for #set {}
 
         #type_info
     })
@@ -616,35 +612,19 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     let docs: Vec<_> = e.variants.iter().map(|v| { let d = &v.docs; quote!(#(#[doc = #d])*) }).collect();
     let discs = values.iter().map(|v| v.as_ref().map(|x| quote!(= #x)));
     let values = values.iter().map(|v| v.as_ref().expect("an open enum's values are all made"));
-    // An LeN field of an open enum is stored as its integer or a narrower
-    // one - a byte of a u32 enum
-    let uints = ["u8", "u16", "u32", "u64"];
-    let n = uints.iter().position(|u| repr == u).map_or(0, |i| i + 1);
-    let widths = &uints[..n];
-    let too_wide = format!("{name}: a value too wide for its field");
-    let le_values = widths.iter().map(|w| {
-        let w = format_ident!("{w}");
-        quote! {
-            impl crate::types::LeValue<#w> for #name {
-                fn from_int(v: #w) -> Self { Self(v.into()) }
-                fn into_int(self) -> #w { #w::try_from(self.0).expect(#too_wide) }
-            }
-        }
-    });
     let int_impls = (e.kind != EnumKind::Closed).then(|| quote! {
         impl #name {
             pub const fn into_bits(self) -> #repr { self.0 }
         }
-        impl From<#name> for u64 {
-            fn from(v: #name) -> u64 { v.0.into() }
+        impl crate::types::IntRepr for #name {
+            type Bits = #repr;
+            fn into_bits(self) -> #repr { self.0 }
+            fn try_from_bits(v: #repr) -> Option<Self> { Some(Self(v)) }
         }
-        impl TryFrom<u64> for #name {
-            type Error = <#repr as TryFrom<u64>>::Error;
-            fn try_from(v: u64) -> Result<Self, Self::Error> { #repr::try_from(v).map(Self) }
-        }
+        // every integer is one: an LeN field holds it, its or narrower
+        impl crate::types::Total for #name {}
         // SAFETY: its integer, every value of which is one
         unsafe impl crate::util::vstructs::Plain for #name {}
-        #(#le_values)*
     });
     let known_arm = (!names.is_empty()).then(|| quote!(#(Self::#names)|* => Some(self),));
     out.extend(match e.kind {
@@ -670,6 +650,11 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
                         match Self::try_from_bits(v) { Some(x) => x, None => panic!(#msg) }
                     }
                     pub const fn into_bits(self) -> #repr { self as #repr }
+                }
+                impl crate::types::IntRepr for #name {
+                    type Bits = #repr;
+                    fn into_bits(self) -> #repr { self as #repr }
+                    fn try_from_bits(v: #repr) -> Option<Self> { Self::try_from_bits(v) }
                 }
             }
         }

@@ -172,10 +172,10 @@ fn option(f: &Opt<'_>) -> syn::Result<TokenStream> {
             // erasure_code's is 16
             let v = match a.kind == "bool" {
                 true  => quote!(match v { 0 => false, 1 => true, _ => return Err(()) }.into()),
-                false => quote!(v.try_into().map_err(|_| ())?),
+                false => quote!(crate::types::IntRepr::try_from_bits(v.try_into().map_err(|_| ())?).ok_or(())?),
             };
             quote!(Some(&#o::Field::<#host> {
-                get: |t| u64::from(t.#getter()),
+                get: |t| u64::from(crate::types::IntRepr::into_bits(t.#getter())),
                 set: |t, v| t.#setter(#v),
             } as &dyn #o::SbOpt))
         }

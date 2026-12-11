@@ -79,6 +79,8 @@
 // #[marker] trait's. AllocError is allocator_api's; DstRoomIn
 // takes the filesystem's methods by rustc_attrs (#[incoherent]).
 #![feature(allocator_api, marker_trait_attr, negative_impls, rustc_attrs, with_negative_coherence)]
+// IntRepr's Bits: a machine integer - ZeroablePrimitive, core's bound for them.
+#![feature(nonzero_internals)]
 #![allow(internal_features)]
 
 pub mod dst_room;
@@ -158,10 +160,6 @@ unsafe impl<T: NonZeroPlain> Plain for Option<T> {}
 /// be a valid Self, and Self must have no padding.
 pub unsafe trait Plain: NoUninit {}
 
-macro_rules! plain {
-    ($($t:ty),*) => { $(unsafe impl Plain for $t {})* };
-}
-plain!(u8, u16, u32, u64, u128, i8, i16, i32, i64, i128);
 // no bytes
 unsafe impl<T: ?Sized> Plain for PhantomData<T> {}
 unsafe impl<T: Plain, const N: usize> Plain for [T; N] {}
@@ -173,12 +171,6 @@ unsafe impl<T: Plain> Plain for [T] {}
 unsafe impl<O: bitvec::order::BitOrder, const N: usize> Plain for bitvec::array::BitArray<[usize; N], O> {}
 unsafe impl<T: Plain + bitvec::store::BitStore, O: bitvec::order::BitOrder, const N: usize> Plain
     for bitvec::array::BitArray<[T; N], O> {}
-
-// zerocopy's byte order integers: an integer's bytes, any of which are one
-macro_rules! plain_byteorder {
-    ($($t:ident),*) => { $(unsafe impl<O: zerocopy::byteorder::ByteOrder> Plain for zerocopy::byteorder::$t<O> {})* };
-}
-plain_byteorder!(U16, U32, U64, U128, I16, I32, I64, I128);
 
 /// Nothing, at compile time, if @T is Plain: what #[derive(Plain)] and
 /// #[bitfield] check a type's fields with (cstruct-macros' vstructs.rs).
@@ -195,23 +187,57 @@ pub trait Native: Sized {
     fn from_native(n: Self::Native) -> Self;
 }
 
-macro_rules! native_self {
-    ($($t:ty),*) => { $(impl Native for $t {
-        type Native = Self;
-        fn to_native(self) -> Self { self }
-        fn from_native(n: Self) -> Self { n }
-    })* };
-}
-native_self!(u8, u16, u32, u64, u128, i8, i16, i32, i64, i128);
-
 impl<T: Native, const N: usize> Native for [T; N] {
     type Native = [T::Native; N];
     fn to_native(self) -> Self::Native { self.map(T::to_native) }
     fn from_native(n: Self::Native) -> Self { n.map(T::from_native) }
 }
 
-macro_rules! native_byteorder {
+/// A value stored as an integer: which machine integer - Bits, its own - and
+/// which of those are values of it. #[stable_enum]'s are its enums' const
+/// fns, which a const context calls.
+pub trait IntRepr: Copy {
+    type Bits: IntRepr + core::num::ZeroablePrimitive;
+    const SIGNED: bool = <Self::Bits as IntRepr>::SIGNED;
+
+    fn into_bits(self) -> Self::Bits;
+    fn try_from_bits(v: Self::Bits) -> Option<Self>;
+}
+
+/// An IntRepr every integer of which is one of its values: an integer, an
+/// open enum, a set.
+pub trait Total: IntRepr {}
+
+/// The machine integers: each its own Native and IntRepr - and Plain, but
+/// usize and isize, whose width is the platform's, which no format's is.
+macro_rules! machine_int {
+    ($($t:ty: $signed:literal),*) => { $(
+        unsafe impl Plain for $t {}
+        impl Native for $t {
+            type Native = Self;
+            fn to_native(self) -> Self { self }
+            fn from_native(n: Self) -> Self { n }
+        }
+        machine_int!(@sized $t: $signed);
+    )* };
+    (@sized $($t:ty: $signed:literal),*) => { $(
+        impl IntRepr for $t {
+            type Bits = $t;
+            const SIGNED: bool = $signed;
+            fn into_bits(self) -> $t { self }
+            fn try_from_bits(v: $t) -> Option<$t> { Some(v) }
+        }
+        impl Total for $t {}
+    )* };
+}
+machine_int!(u8: false, u16: false, u32: false, u64: false, u128: false,
+             i8: true, i16: true, i32: true, i64: true, i128: true);
+machine_int!(@sized usize: false, isize: true);
+
+/// zerocopy's byte order integers: an integer's bytes, any of which are one.
+macro_rules! byteorder_int {
     ($($t:ident: $n:ty),*) => { $(
+        unsafe impl<O: zerocopy::byteorder::ByteOrder> Plain for zerocopy::byteorder::$t<O> {}
         impl<O: zerocopy::byteorder::ByteOrder> Native for zerocopy::byteorder::$t<O> {
             type Native = $n;
             fn to_native(self) -> $n { self.get() }
@@ -219,7 +245,23 @@ macro_rules! native_byteorder {
         }
     )* };
 }
-native_byteorder!(U16: u16, U32: u32, U64: u64, U128: u128, I16: i16, I32: i32, I64: i64, I128: i128);
+byteorder_int!(U16: u16, U32: u32, U64: u64, U128: u128, I16: i16, I32: i32, I64: i64, I128: i128);
+
+impl IntRepr for bool {
+    type Bits = u8;
+
+    fn into_bits(self) -> u8 {
+        self.into()
+    }
+
+    fn try_from_bits(v: u8) -> Option<bool> {
+        match v {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+}
 
 /// A struct ending in a DST of ours, its last field - #[derive(SelfSized)]'s,
 /// which says what it is and where: what a room of one reaches it by,

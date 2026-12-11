@@ -70,7 +70,7 @@ use crate::init::error::{id, BkeyValidate};
 use core::ops::ControlFlow;
 use core::ffi::CStr;
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, TypeInfo};
-use crate::types::Le64;
+use crate::types::{IntRepr, Le64};
 use crate::util::projections::Volatile;
 use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature, Deleted, StrHashKind,
     Whiteout};
@@ -190,7 +190,7 @@ fn unpack_fields(
                 return Ok(());
             }
             let (v, len) = decode(in_, $bits).ok_or(fieldnr)?;
-            u.$name = u64::try_from(v).ok().and_then(|v| v.try_into().ok()).ok_or(fieldnr)?;
+            u.$name = v.try_into().ok().and_then(IntRepr::try_from_bits).ok_or(fieldnr)?;
             in_ = &in_[len..];
             fieldnr += 1;
         )*};
@@ -412,7 +412,7 @@ pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [u64; INODE_ROOM_U64S]> {
 
     macro_rules! fields {
         ($($name:ident = $bits:literal,)*) => {$(
-            let v = u64::from(inode.$name);
+            let v: u64 = inode.$name.into_bits().into();
             len += varint::encode(&mut fields[len..], v);
             if $bits > 64 {
                 len += varint::encode(&mut fields[len..], 0);
@@ -885,7 +885,7 @@ fn fields_to_text(out: &mut Printbuf, inode: &InodeUnpacked) {
 
     macro_rules! field {
         ($($name:ident = $bits:literal,)*) => {
-            $(writeln!(out, concat!(stringify!($name), "={}"), u64::from(inode.$name));)*
+            $(writeln!(out, concat!(stringify!($name), "={}"), inode.$name.into_bits());)*
         };
     }
     inode_fields_v3!(field);
