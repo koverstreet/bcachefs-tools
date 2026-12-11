@@ -21,14 +21,12 @@ use crate::wrappers::sysfs;
 /// The reconcile types by name, as they print - and as --help lists them.
 fn reconcile_type() -> impl clap::builder::TypedValueParser<Value = ReconcileType> {
     use clap::builder::TypedValueParser as _;
-    clap::builder::PossibleValuesParser::new(NAMES.iter().map(|&(n, _)| n))
-        .map(|n| ReconcileType(names::value_of(NAMES, &n).expect("one of NAMES") as u32))
+    clap::builder::PossibleValuesParser::new(ReconcileType::NAMES)
+        .map(|n| names::value_of(&n).expect("one of its NAMES"))
 }
 
-const NAMES: &[(&str, u64)] = <ReconcileType as Names>::ENTRIES;
-
 fn all() -> Vec<ReconcileType> {
-    NAMES.iter().map(|&(_, t)| ReconcileType(t as u32)).collect()
+    ReconcileType::VALUES.to_vec()
 }
 
 fn all_except_pending() -> Vec<ReconcileType> {
@@ -85,34 +83,24 @@ fn reconcile_status_to_text(
     let result = handle.query_accounting(DiskAccountingType::reconcile_work)
         .map_err(|e| anyhow!("query_accounting: {}", e))?;
 
-    // Build array of [data_sectors, metadata_sectors] per reconcile type
-    let nr = names::table_len(NAMES);
-    let mut v = vec![[0u64; 2]; nr];
-
-    for entry in &result.entries {
-        if let Ok(Acct::reconcile_work(r)) = entry.pos.get() {
-            let idx = r.type_.get().0 as usize;
-            if idx < nr {
-                v[idx][0] = entry.counter(0);
-                v[idx][1] = entry.counter(1);
-            }
-        }
-    }
+    // a type's [data, metadata] sectors
+    let sectors = |t: ReconcileType| result.entries.iter().find_map(|e| match e.pos.get() {
+        Ok(Acct::reconcile_work(r)) if r.type_.get() == t => Some([e.counter(0), e.counter(1)]),
+        _ => None,
+    }).unwrap_or_default();
 
     writeln!(out, "Scan pending:\t{}", scan_pending);
     write!(out, "\tdata\rmetadata\r\n");
 
     let mut have_pending = scan_pending != 0;
 
-    for t in display_types {
-        let idx = t.0 as usize;
-        if idx < nr {
-            write!(out, "  ");
-            t.to_text(out);
-            write!(out, ":\t{}\r{}\r\n", Sectors(v[idx][0]), Sectors(v[idx][1]));
-            if wait_types.contains(t) {
-                have_pending |= v[idx][0] != 0 || v[idx][1] != 0;
-            }
+    for &t in display_types {
+        let [data, metadata] = sectors(t);
+        write!(out, "  ");
+        t.to_text(out);
+        write!(out, ":\t{}\r{}\r\n", Sectors(data), Sectors(metadata));
+        if wait_types.contains(&t) {
+            have_pending |= data != 0 || metadata != 0;
         }
     }
     out.tabstop_align();

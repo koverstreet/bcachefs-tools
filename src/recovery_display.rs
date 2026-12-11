@@ -25,7 +25,7 @@ use rustix::fs::{flock, FlockOperation};
 
 use bcachefs_kernel::bcachefs_ioctl::{IoctlFsUsage, IoctlRecoveryStatus,
     ReplicasUsage, ProgressUnit};
-use bcachefs_kernel::init::{passes::RecoveryPass, passes};
+use bcachefs_kernel::init::passes::RecoveryPass;
 use bcachefs_kernel::format::DataType;
 use bcachefs_kernel::util::vstructs::{Entries, UnvalidatedWalk, Unvalidated};
 
@@ -408,7 +408,7 @@ fn fs_usage(fd: BorrowedFd<'_>) -> io::Result<FsUsage> {
 }
 
 fn pass_name(pass: u32) -> &'static str {
-    passes::name(pass).unwrap_or("(unknown)")
+    RecoveryPass::try_from_bits(pass).map_or("(unknown)", |p| p.name())
 }
 
 fn bar(pct: u64) -> String {

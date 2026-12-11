@@ -25,7 +25,7 @@ use crate::format::{BTREE_MAX_DEPTH, Bpos, Btree};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::damaged_path_to_text;
 use crate::os::{debugfs::{DebugDir, DebugFile, DebugOut, DebugRoot, Dir}, module::ModuleExit};
-use crate::util::{place::Contained, rcu, task::{TaskList, TASKS}, Printbuf};
+use crate::util::{names, place::Contained, rcu, task::{TaskList, TASKS}, Printbuf};
 use crate::{btree_trans, prt};
 use cstruct_macros::{placed, Init, MaybeZeroable};
 use pin_init::pin_data;
@@ -521,7 +521,7 @@ pub fn debug_init(fs: &Fs) {
     if let Some(btrees) = dir.subdir(c"btrees") {
         static NAMES: &[&CStr] = &crate::cstr_names!(Btree);
         for bd in fs.btree_debug.iter() {
-            let name = NAMES.get(bd.id.get() as usize).copied().unwrap_or(c"(unknown)");
+            let name = names::index_of(Btree::from_bits(bd.id.get())).map_or(c"(unknown)", |i| NAMES[i]);
             let Some(dir) = btrees.subdir(name) else { continue };
 
             dir.file_of::<Keys>(c"keys", bd);

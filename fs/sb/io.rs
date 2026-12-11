@@ -422,7 +422,7 @@ impl AnySbField<Unvalidated> {
 impl SbFieldType {
     /// The type named @name.
     pub fn from_name(name: &str) -> Option<Self> {
-        names::value_of(Self::ENTRIES, name).map(|t| Self(t as u32))
+        names::value_of(name)
     }
 }
 
@@ -666,9 +666,6 @@ pub fn validate_bytes<'a>(buf: &'a mut [u8], opts: &OptsGiven, read_offset: u64,
 
 // ── Versions ─────────────────────────────────────────────────────────────
 
-/// The versions this one knows, oldest first, and their names.
-const VERSIONS: &[(&str, u64)] = <MetadataVersion as Names>::ENTRIES;
-
 impl MetadataVersion {
     pub const fn new(major: u32, minor: u32) -> Self {
         Self(BCH_VERSION(major as u64, minor as u64) as u32)
@@ -691,7 +688,7 @@ impl MetadataVersion {
 
     /// Its name, if it's a version this one knows.
     pub fn name(self) -> Option<&'static str> {
-        names::name_of(VERSIONS, self.0.into())
+        names::name_of(self)
     }
 
     /// The newest version this one knows of the same major - itself at major
@@ -700,7 +697,7 @@ impl MetadataVersion {
         if self.major() == 0 {
             return self;
         }
-        VERSIONS.iter().map(|&(_, v)| Self(v as u32)).filter(|v| v.major() == self.major()).fold(self, Self::max)
+        Self::VALUES.iter().copied().filter(|v| v.major() == self.major()).fold(self, Self::max)
     }
 }
 

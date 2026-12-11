@@ -67,7 +67,7 @@ use crate::util::futex::EventCount;
 use crate::util::late::Late;
 use crate::util::mempool::Mempool;
 #[cfg(feature = "std")]
-use crate::util::names::{value_of, Names};
+use crate::util::names::value_of;
 use crate::util::ratelimit::Ratelimit;
 use crate::util::vstructs::Head;
 use cstruct_macros::{stable_enum, placed, Init, Late, MaybeZeroable, TypeInfo};
@@ -252,9 +252,7 @@ impl FromStr for Btree {
     type Err = BchError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        <Btree as Names>::ENTRIES.iter().find(|&&(n, _)| n == s)
-            .and_then(|&(_, v)| Btree::from_raw(v as u32))
-            .ok_or(Errcode::EINVAL_parse_btree_id.into())
+        value_of(s).ok_or(Errcode::EINVAL_parse_btree_id.into())
     }
 }
 
@@ -263,9 +261,7 @@ impl FromStr for BkeyType {
     type Err = BchError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        value_of(<Self as Names>::ENTRIES, s)
-            .map(|v| BkeyType(v as u32))
-            .ok_or_else(|| Errcode::EINVAL_parse_bkey_type.into())
+        value_of(s).ok_or_else(|| Errcode::EINVAL_parse_bkey_type.into())
     }
 }
 

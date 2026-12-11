@@ -55,7 +55,7 @@ use crate::os::kernel::{unlikely, READ, WRITE};
 use crate::os::bio::{BioRange, Mapped};
 use crate::data_structures::enum_array::EnumArray;
 use crate::util::{alloc::Box,
-                  late::Late, mempool::Mempool,
+                  late::Late, mempool::Mempool, names,
                   volatile::{Out, VolatileSlice}, Printbuf, ToText};
 use crate::os::compress::{lz4, zlib, zstd};
 use core::mem::MaybeUninit;
@@ -731,8 +731,8 @@ impl OptValueType for CompressionOptValue {
 fn opt_parse(s: &[u8], err: Option<&mut Printbuf>) -> Result<CompressionOptValue, BchError> {
     let colon = s.iter().position(|&b| b == b':');
 
-    let names: &[&str] = crate::names_by_value!(CompressionOpt);
-    let Some(t) = names.iter().position(|n| n.as_bytes() == &s[..colon.unwrap_or(s.len())]) else {
+    let name = core::str::from_utf8(&s[..colon.unwrap_or(s.len())]).ok();
+    let Some(t) = name.and_then(names::value_of::<CompressionOpt>) else {
         if let Some(err) = err {
             writeln!(err, "invalid compression type");
         }
@@ -744,7 +744,11 @@ fn opt_parse(s: &[u8], err: Option<&mut Printbuf>) -> Result<CompressionOptValue
         let l = core::str::from_utf8(&s[i + 1..])
             .map_err(|_| BchError::from(e::EINVAL_compression_level_utf8))
             .and_then(|l| Ok(crate::os::sysfs::parse_int::<u32>(l)?))
-            .and_then(|l| if l > 15 || (t == 0 && l != 0) { Err(e::EINVAL_compression_level.into()) } else { Ok(l) });
+            .and_then(|l| if l > 15 || (t == CompressionOpt::none && l != 0) {
+                Err(e::EINVAL_compression_level.into())
+            } else {
+                Ok(l)
+            });
         level = match l {
             Ok(l)    => l,
             Err(ret) => {
@@ -755,6 +759,6 @@ fn opt_parse(s: &[u8], err: Option<&mut Printbuf>) -> Result<CompressionOptValue
             }
         };
     }
-    Ok(CompressionOptValue::new().with_type_(CompressionOpt(t as u32)).with_level(level as u8))
+    Ok(CompressionOptValue::new().with_type_(t).with_level(level as u8))
 }
 

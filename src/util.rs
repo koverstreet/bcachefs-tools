@@ -5,6 +5,8 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
+use bcachefs_kernel::data_structures::enum_set::{BitEnum, EnumSet};
+use bcachefs_kernel::util::names::Names;
 use crossterm::{cursor, execute, terminal};
 
 /// Print error to stderr and exit with failure status.
@@ -180,12 +182,13 @@ pub fn fmt_num_human(n: u64) -> String {
     format!("{}", n)
 }
 
-/// Parse a comma-separated flag list against an enum's names - its Names'
-/// ENTRIES, a bit per value.
-///
-/// Returns a bitmask of matched flags, or an error if any flag is unrecognized.
-pub fn read_flag_list(s: &str, list: &[(&str, u64)], what: &str) -> Result<u64> {
-    let Ok(v) = bcachefs_kernel::opts::read_flag_list(s.as_bytes(), list, u64::MAX) else {
+/// A set of an enum's values, by name, comma separated: an error if one
+/// isn't a name.
+pub fn read_flag_list<E: BitEnum + Names>(s: &str, what: &str) -> Result<EnumSet<E>>
+    where EnumSet<E>: Copy
+{
+    let named: EnumSet<E> = E::VALUES.iter().copied().collect();
+    let Ok(v) = bcachefs_kernel::opts::read_flag_list(s.as_bytes(), named) else {
         bail!("Bad {} {}", what, s);
     };
     Ok(v)

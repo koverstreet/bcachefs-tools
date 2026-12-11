@@ -17,6 +17,7 @@ pub const MEMBERS_MAX: u32 = 256;
 pub const MEMBER_INVALID: u32 = 255;
 
 #[stable_enum(open)]
+#[nr]
 #[repr(u32)]
 pub enum IopsMeasurement {
     seqread = 0,
@@ -47,7 +48,7 @@ pub struct Member {
 
     #[members]
     pub flags: MemberFlags,
-    pub iops: [Le32; 4],
+    pub iops: [Le32; IopsMeasurement::NR as usize],
     pub errors: [Le64; MemberErrorType::NR as usize],
     pub errors_at_reset: [Le64; MemberErrorType::NR as usize],
     pub errors_reset_time: Le64,

@@ -36,14 +36,20 @@ use crate::fs::Fs;
 use crate::posix::{dirent, inode::{self, InodeUnpacked}};
 use crate::snapshots::format::{SnapshotState, SubvolumeState};
 use crate::typeinfo::{self, AccessError, FieldRef, ResolveError, TypeInfo};
-use crate::util::{names::Names, vstructs::Unvalidated};
+use crate::util::{names::{value_of, Names}, vstructs::Unvalidated};
 
-type EnumValues = &'static [(&'static str, u64)];
+/// A field holding an enum's codewords: the enum's names, and the codeword
+/// each names.
+#[derive(Clone, Copy)]
+struct EnumField {
+    names:    &'static [&'static str],
+    codeword: fn(&str) -> Option<u64>,
+}
 
 pub enum SetError<'p> {
     Resolve(ResolveError<'p>),
     Access { field: &'p str, err: AccessError },
-    BadValue { field: &'p str, val: &'p str, valid: Option<EnumValues> },
+    BadValue { field: &'p str, val: &'p str, valid: Option<&'static [&'static str]> },
     NoRoom(NoRoom),
     /// A dirent name that isn't one: empty, or past DIRENT_NAME_MAX.
     BadName { val: &'p str },
@@ -59,7 +65,7 @@ impl fmt::Display for SetError<'_> {
                 write!(f, "{field}: expected integer, got '{val}'"),
             SetError::BadValue { field, val, valid: Some(valid) } => {
                 write!(f, "{field}: unknown value '{val}' (valid:")?;
-                for (name, _) in *valid {
+                for name in *valid {
                     write!(f, " {name}")?;
                 }
                 write!(f, ")")
@@ -87,10 +93,16 @@ impl From<NoRoom> for SetError<'_> {
 
 /// The fields that hold enum codewords, and the enums' names; this goes away
 /// when the format has a real schema.
-fn field_enum(type_: u8, field: &str) -> Option<EnumValues> {
+fn field_enum(type_: u8, field: &str) -> Option<EnumField> {
     match (type_ as u32, field) {
-        (ty, "state") if ty == BkeyType::snapshot.0  => Some(<SnapshotState as Names>::ENTRIES),
-        (ty, "state") if ty == BkeyType::subvolume.0 => Some(<SubvolumeState as Names>::ENTRIES),
+        (ty, "state") if ty == BkeyType::snapshot.0 => Some(EnumField {
+            names:    SnapshotState::NAMES,
+            codeword: |s| value_of::<SnapshotState>(s).map(|v| v.0.into()),
+        }),
+        (ty, "state") if ty == BkeyType::subvolume.0 => Some(EnumField {
+            names:    SubvolumeState::NAMES,
+            codeword: |s| value_of::<SubvolumeState>(s).map(|v| v.0.into()),
+        }),
         _ => None,
     }
 }
@@ -111,10 +123,9 @@ pub(crate) fn parse_val<'p>(type_: u8, field: &'p str, val: &'p str) -> Result<u
         return Ok(v);
     }
 
-    let valid = field_enum(type_, field);
-    valid.and_then(|vals| vals.iter().find(|(name, _)| *name == val))
-        .map(|(_, v)| *v)
-        .ok_or(SetError::BadValue { field, val, valid })
+    let e = field_enum(type_, field);
+    e.and_then(|e| (e.codeword)(val))
+        .ok_or(SetError::BadValue { field, val, valid: e.map(|e| e.names) })
 }
 
 fn write<'p>(buf: &mut [u8], field: &'p str, target: &FieldRef, v: u64)

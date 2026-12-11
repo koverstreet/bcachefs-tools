@@ -760,20 +760,18 @@ fn names_gen(e: &EnumDef, name: &Ident) -> TokenStream {
     }
 
     let n = quote!(crate::util::names);
-    let entries = labelled.iter().map(|(l, v)| {
-        let i = variant_int(e, v);
-        quote!((#l, #i as u64))
-    });
+    let (labels, variants): (Vec<_>, Vec<_>) = labelled.into_iter().unzip();
     let mut out = quote! {
         impl #n::Names for #name {
-            const ENTRIES: &'static [(&'static str, u64)] = &[#(#entries),*];
+            const VALUES: &'static [Self] = &[#(Self::#variants),*];
+            const NAMES: &'static [&'static str] = &[#(#labels),*];
         }
     };
 
     let to_text = match e.kind {
         _ if e.own_to_text => None,
         EnumKind::Closed  => None,
-        EnumKind::Open    => Some(quote!(#n::prt_name(out, <Self as #n::Names>::ENTRIES, self.0 as u64))),
+        EnumKind::Open    => Some(quote!(#n::prt_name(out, *self, self.0))),
     };
     // A closed enum's derive gives it name(); an open one's is here
     if e.kind == EnumKind::Open && !e.own_to_text {
@@ -781,7 +779,7 @@ fn names_gen(e: &EnumDef, name: &Ident) -> TokenStream {
             impl #name {
                 /// Its name: None for a value this version has none for.
                 #[inline]
-                pub fn name(self) -> Option<&'static str> { #n::name_of(<Self as #n::Names>::ENTRIES, self.0 as u64) }
+                pub fn name(self) -> Option<&'static str> { #n::name_of(self) }
             }
         });
     }

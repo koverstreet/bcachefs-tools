@@ -2,101 +2,69 @@
 //! What an enum is named: Names, which #[stable_enum] implements for each, by
 //! its variants' names.
 //!
-//! A static description, not a visitor: ENTRIES is each variant's name and
-//! value, and a value with none is "(unknown 7)".
-//! Free to make, as it's only data; a dense table by
-//! value, as C's string tables are, is names_by_value!(T), made where it's
-//! wanted.
+//! A static description, not a visitor: VALUES is its labelled variants,
+//! NAMES their names, and a value with none is "(unknown 7)". NAMES is apart
+//! from the values so what doesn't have the type - an option's choices, to
+//! the tools - can still list them.
 //!
 //! What prints them is generic code over that, not code per enum: #[stable_enum]'s
 //! ToText for an open enum is a call to prt_name(), one copy, and #[inline] -
 //! an enum nothing prints costs nothing.
 
 use core::ffi::CStr;
+use core::fmt::Display;
 
 use crate::util::Printbuf;
 
-pub trait Names {
-    /// Each labelled variant's name and value, in the list's order.
-    const ENTRIES: &'static [(&'static str, u64)];
+pub trait Names: Copy + PartialEq + 'static {
+    /// Each labelled variant, in the list's order.
+    const VALUES: &'static [Self];
+    /// Their names: NAMES[i] is VALUES[i]'s.
+    const NAMES: &'static [&'static str];
 }
 
-/// @v's name in @entries.
-pub fn name_of(entries: &[(&'static str, u64)], v: u64) -> Option<&'static str> {
-    entries.iter().find(|&&(_, e)| e == v).map(|&(n, _)| n)
+/// @v's place in T::VALUES, and T::NAMES.
+pub fn index_of<T: Names>(v: T) -> Option<usize> {
+    T::VALUES.iter().position(|&e| e == v)
 }
 
-/// The value named @name in @entries.
-pub fn value_of(entries: &[(&'static str, u64)], name: &str) -> Option<u64> {
-    entries.iter().find(|&&(n, _)| n == name).map(|&(_, v)| v)
+/// @v's name.
+pub fn name_of<T: Names>(v: T) -> Option<&'static str> {
+    index_of(v).map(|i| T::NAMES[i])
 }
 
-/// @v's name in @entries, or "(unknown @v)".
-pub fn prt_name(out: &mut Printbuf, entries: &[(&'static str, u64)], v: u64) {
-    match name_of(entries, v) {
+/// The value named @name.
+pub fn value_of<T: Names>(name: &str) -> Option<T> {
+    T::NAMES.iter().position(|&n| n == name).map(|i| T::VALUES[i])
+}
+
+/// @v's name, or "(unknown @bits)".
+pub fn prt_name<T: Names>(out: &mut Printbuf, v: T, bits: impl Display) {
+    match name_of(v) {
         Some(name) => write!(out, "{name}"),
-        None       => write!(out, "(unknown {v})"),
+        None       => write!(out, "(unknown {bits})"),
     };
-}
-
-/// The names of @T's values, indexed by value - "" for a value none has: a
-/// table where one's wanted, for an enum whose values are dense - an option's
-/// choices, C's string tables. Built at compile time: two names for one value
-/// fail the build.
-#[macro_export]
-macro_rules! names_by_value {
-    ($t:ty) => {{
-        const N: usize = $crate::util::names::table_len(<$t as $crate::util::names::Names>::ENTRIES);
-        const T: [&str; N] = $crate::util::names::by_value(<$t as $crate::util::names::Names>::ENTRIES);
-        &T
-    }};
-}
-
-/// The length a table of @entries needs: the largest value, plus one.
-pub const fn table_len(entries: &[(&'static str, u64)]) -> usize {
-    let mut len = 0;
-    let mut i = 0;
-    while i < entries.len() {
-        if entries[i].1 as usize + 1 > len {
-            len = entries[i].1 as usize + 1;
-        }
-        i += 1;
-    }
-    len
-}
-
-/// @entries' names, each at its value.
-pub const fn by_value<const N: usize>(entries: &[(&'static str, u64)]) -> [&'static str; N] {
-    let mut names = [""; N];
-    let mut i = 0;
-    while i < entries.len() {
-        let (name, v) = entries[i];
-        assert!(names[v as usize].is_empty(), "two names for one value");
-        names[v as usize] = name;
-        i += 1;
-    }
-    names
 }
 
 // ── As C strings ─────────────────────────────────────────────────────────
 
-/// The length of @entries' names, each NUL terminated.
-pub const fn nul_len(entries: &[(&str, u64)]) -> usize {
+/// The length of @names, each NUL terminated.
+pub const fn nul_len(names: &[&str]) -> usize {
     let mut len = 0;
     let mut i = 0;
-    while i < entries.len() {
-        len += entries[i].0.len() + 1;
+    while i < names.len() {
+        len += names[i].len() + 1;
         i += 1;
     }
     len
 }
 
-/// @entries' names, each NUL terminated, in order.
-pub const fn nul_names<const B: usize>(entries: &[(&str, u64)]) -> [u8; B] {
+/// @names, each NUL terminated, in order.
+pub const fn nul_names<const B: usize>(names: &[&str]) -> [u8; B] {
     let mut buf = [0; B];
     let (mut i, mut at) = (0, 0);
-    while i < entries.len() {
-        let name = entries[i].0.as_bytes();
+    while i < names.len() {
+        let name = names[i].as_bytes();
         let mut j = 0;
         while j < name.len() {
             buf[at + j] = name[j];
@@ -108,28 +76,28 @@ pub const fn nul_names<const B: usize>(entries: &[(&str, u64)]) -> [u8; B] {
     buf
 }
 
-/// @T's names as C strings, by value - "" for a value none has: for what
-/// wants &CStr, sysfs's file names. Built at compile time: the names, NUL
+/// @T's NAMES as C strings, in its order - index_of()'s: for what wants
+/// &CStr, debugfs's directory names. Built at compile time: the names, NUL
 /// terminated, in a static of their own, and the table into it.
 #[macro_export]
 macro_rules! cstr_names {
     ($t:ty) => {{
-        const E: &[(&str, u64)] = <$t as $crate::util::names::Names>::ENTRIES;
-        static BUF: [u8; $crate::util::names::nul_len(E)] = $crate::util::names::nul_names(E);
-        $crate::util::names::cstr_table::<{ $crate::util::names::table_len(E) }>(&BUF, E)
+        const N: &[&str] = <$t as $crate::util::names::Names>::NAMES;
+        static BUF: [u8; $crate::util::names::nul_len(N)] = $crate::util::names::nul_names(N);
+        $crate::util::names::cstr_table::<{ N.len() }>(&BUF)
     }};
 }
 
-/// @entries' names, nul_names()'s @buf, as C strings, by value.
-pub const fn cstr_table<const N: usize>(buf: &'static [u8], entries: &[(&str, u64)]) -> [&'static CStr; N] {
+/// nul_names()'s @buf, as C strings.
+pub const fn cstr_table<const N: usize>(buf: &'static [u8]) -> [&'static CStr; N] {
     let mut t = [c""; N];
     let (mut i, mut at) = (0, 0);
-    while i < entries.len() {
-        t[entries[i].1 as usize] = match CStr::from_bytes_until_nul(buf.split_at(at).1) {
+    while i < N {
+        t[i] = match CStr::from_bytes_until_nul(buf.split_at(at).1) {
             Ok(name) => name,
             Err(_)   => panic!("nul_names() without its NUL"),
         };
-        at += entries[i].0.len() + 1;
+        at += t[i].count_bytes() + 1;
         i += 1;
     }
     t

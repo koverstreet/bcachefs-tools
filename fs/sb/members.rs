@@ -31,8 +31,8 @@ use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::refcount::{AtomicRef, PercpuRef, RefGuard, TryRefcount};
 use crate::util::vstructs::{Head, InPlace, Unvalidated, Validated};
 use crate::util::{Bytes, DateTime, HumanReadable, Nsecs, Printbuf, Sectors, ToText};
-use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, names_by_value,
-    percpu_field, prt, recovery_pass, sb_err_on};
+use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, percpu_field, prt,
+    recovery_pass, sb_err_on};
 use cstruct_macros::{stable_enum, MaybeZeroable, Plain, TypeInfo, VolatileValue};
 use pin_init::{zeroed, Zeroable};
 
@@ -356,9 +356,6 @@ impl<T: SbResize + ?Sized> SbMembersMut for T {}
 
 // ── Validating, and printing ─────────────────────────────────────────────
 
-/// By value, as a member's arrays of them are.
-const IOPS_NAMES: &[&str] = names_by_value!(IopsMeasurement);
-
 /// A __nonstring field: NUL terminated only if shorter than the field.
 fn nonstring(b: &[u8]) -> &[u8] {
     &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]
@@ -531,8 +528,8 @@ pub fn member_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, id
     for &ty in MemberErrorType::ALL {
         write!(out, "{ty} errors:\t{}\n", m.errors[ty].get());
     }
-    for (name, iops) in IOPS_NAMES.iter().zip(&m.iops) {
-        write!(out, "{name} iops:\t{}\n", iops.get());
+    for &ty in IopsMeasurement::ALL {
+        write!(out, "{ty} iops:\t{}\n", m.iops[ty].get());
     }
 
     prt!(out, "Bucket size:\t{}\n", Sectors(bucket_size));

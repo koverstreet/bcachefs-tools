@@ -725,7 +725,7 @@ pub enum Btree {
 impl Btree {
     /// Its name: None for a btree this version doesn't know.
     pub fn name(self) -> Option<&'static str> {
-        crate::util::names::name_of(<Self as crate::util::names::Names>::ENTRIES, self.0.into())
+        crate::util::names::name_of(self)
     }
 }
 

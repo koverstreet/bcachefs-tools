@@ -692,9 +692,9 @@ pub enum OptType {
     Bool,
     Uint,
     /// One of its enum's values, by name.
-    Str(&'static [(&'static str, u64)]),
+    Str(&'static [&'static str]),
     /// A set of its enum's values, by name.
-    Bitfield(&'static [(&'static str, u64)]),
+    Bitfield(&'static [&'static str]),
     /// Its type's own: given without a value, it says what that is.
     Fn,
 }
@@ -946,28 +946,28 @@ fn checked<T: TryFrom<u64>>(opt: &dyn Opt, v: u64, err: Option<&mut Printbuf>) -
     }
 }
 
-/// A bitfield option's value: the choices named, comma or semicolon
-/// separated - or with a leading '-', those allowed but not named.
-/// Err(a name that isn't one of the choices, or isn't allowed).
-pub fn read_flag_list<'a>(val: &'a [u8], choices: &[(&str, u64)], allowed: u64) -> Result<u64, &'a [u8]> {
+/// A set's values, by name: those named, comma or semicolon separated - or
+/// with a leading '-', those of @allowed not named. Err(a name that isn't
+/// one of @allowed's).
+pub fn read_flag_list<E: BitEnum + Names>(val: &[u8], allowed: EnumSet<E>) -> Result<EnumSet<E>, &[u8]>
+    where EnumSet<E>: Copy
+{
     let s = val.trim_ascii();
     let (invert, s) = match s.strip_prefix(b"-") {
         Some(s) => (true, s),
         None    => (false, s),
     };
 
-    let mut v = 0;
+    let mut v = EnumSet::default();
     for name in s.split(|&b| b == b',' || b == b';') {
-        let bit = choices.iter().find(|c| c.0.as_bytes() == name).ok_or(name)?.1;
-        if bit >= 64 || allowed & 1 << bit == 0 {
-            return Err(name);
-        }
-        v |= 1 << bit;
+        v |= core::str::from_utf8(name).ok()
+            .and_then(names::value_of::<E>)
+            .filter(|&e| allowed.into_iter().any(|a| a == e))
+            .ok_or(name)?;
     }
 
     if invert {
-        let all = choices.iter().filter(|c| c.1 < 64).fold(0, |all, c| all | 1 << c.1);
-        v = !v & all & allowed;
+        v = allowed - v;
     }
     Ok(v)
 }
@@ -1051,39 +1051,33 @@ macro_rules! uint_opt {
 uint_opt!(u8, u16, u32, u64);
 
 /// An enum's value, by name - with FULL_LIST, all of them, its bracketed.
-impl<E: Names + IntRepr> OptValueType for E
-    where E::Bits: Into<u64> + TryFrom<u64>
-{
-    const TYPE: OptType = OptType::Str(E::ENTRIES);
+impl<E: Names + ToText> OptValueType for E {
+    const TYPE: OptType = OptType::Str(E::NAMES);
 
     fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
-        match core::str::from_utf8(val).ok().and_then(|name| names::value_of(E::ENTRIES, name)) {
-            Some(v) => checked::<E::Bits>(opt, v, err)
-                .map(|b| E::try_from_bits(b).expect("a named value is one")),
+        match core::str::from_utf8(val).ok().and_then(names::value_of) {
+            Some(v) => Ok(v),
             None    => fail(err, opt, Errno::EINVAL, format_args!("invalid selection")),
         }
     }
 
     fn opt_to_text(self, out: &mut Printbuf, _: &dyn Opt, _: Option<&Fs>, _: Option<&Sb<Unvalidated>>,
                    flags: OptShowFlags) {
-        let v = self.into_bits().into();
-        match names::name_of(E::ENTRIES, v) {
-            Some(_) if flags.contains(OptShowFlags::FULL_LIST) => {
-                for &(name, e) in E::ENTRIES {
-                    if e == v {
-                        write!(out, "[{name}] ");
-                    } else {
-                        write!(out, "{name} ");
-                    }
+        if flags.contains(OptShowFlags::FULL_LIST) && self.known().is_some() {
+            for (&name, &v) in E::NAMES.iter().zip(E::VALUES) {
+                if v == self {
+                    write!(out, "[{name}] ");
+                } else {
+                    write!(out, "{name} ");
                 }
             }
-            Some(name) => write!(out, "{name}"),
-            None       => write!(out, "(invalid option {})", v as i64),
+        } else {
+            ToText::to_text(&self, out);
         }
     }
 
     fn known(self) -> Option<Self> {
-        names::name_of(E::ENTRIES, self.into_bits().into()).map(|_| self)
+        names::index_of(self).map(|_| self)
     }
 }
 
@@ -1092,13 +1086,18 @@ impl<E: Names + IntRepr> OptValueType for E
 impl<E: BitEnum + Names + ToText> OptValueType for EnumSet<E>
     where Self: IntRepr, <Self as IntRepr>::Bits: TryFrom<u64>
 {
-    const TYPE: OptType = OptType::Bitfield(E::ENTRIES);
+    const TYPE: OptType = OptType::Bitfield(E::NAMES);
 
     fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
-        let allowed = if opt.max() != 0 { opt.max() } else { u64::MAX };
-        match read_flag_list(val, E::ENTRIES, allowed) {
-            Ok(v)    => checked::<<Self as IntRepr>::Bits>(opt, v, err)
-                .map(|b| Self::try_from_bits(b).expect("every integer is a set")),
+        let named: Self = E::VALUES.iter().copied().collect();
+        // XXX: the max, as u64 - until an option's bounds are its type's
+        let max = <Self as IntRepr>::Bits::try_from(opt.max()).ok().and_then(Self::try_from_bits);
+        let allowed = match max {
+            Some(max) if opt.max() != 0 => named & max,
+            _ => named,
+        };
+        match read_flag_list(val, allowed) {
+            Ok(v)    => Ok(v),
             Err(bad) => fail(err, opt, Errcode::opt_parse_error, format_args!("invalid flag {}",
                              core::str::from_utf8(bad).unwrap_or("(not UTF-8)"))),
         }

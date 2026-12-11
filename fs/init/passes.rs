@@ -37,7 +37,7 @@ use crate::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::{self, SubvolInu
 use crate::types::{Le32, Le64};
 use crate::util::place::Contained;
 use crate::util::vstructs::{Head, Unvalidated, Validated};
-use crate::util::{alloc::Vec, names, DateTime, Nsecs, Printbuf};
+use crate::util::{alloc::Vec, DateTime, Nsecs, Printbuf};
 use crate::{here, message, new_lock, prt};
 use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
@@ -203,11 +203,6 @@ pub mod pass {
 /// Pass 0, recovery_pass_empty: what current_pass, rewound_to and
 /// rewound_from hold for none.
 const NONE: Pass = Pass::recovery_pass_empty;
-
-/// Pass number @pass's name, if it's one this version has.
-pub fn name(pass: u32) -> Option<&'static str> {
-    names::name_of(<Pass as names::Names>::ENTRIES, pass.into())
-}
 
 /// The passes that run at any of @flags.
 pub fn passes_match(flags: PassFlags) -> RecoveryPasses {

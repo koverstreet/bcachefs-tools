@@ -45,7 +45,7 @@ pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
             OptType::Str(choices) => {
                 out.push_str("=(");
                 col += 2;
-                for (j, (ch, _)) in choices.iter().enumerate() {
+                for (j, ch) in choices.iter().enumerate() {
                     if j > 0 { out.push('|'); col += 1; }
                     out.push_str(ch);
                     col += ch.len();
@@ -131,7 +131,7 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
                 args.push(no_arg);
             }
             OptType::Str(choices) => {
-                let mut choices: Vec<_> = choices.iter().map(|&(name, _)| name).collect();
+                let mut choices = choices.to_vec();
                 if !choices.is_empty() {
                     if allow_remove {
                         choices.push("-");

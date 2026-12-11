@@ -2,11 +2,10 @@
 use anyhow::Result;
 use bcachefs_kernel::format::SbFieldExt;
 use bcachefs_kernel::opts::OptsGiven;
-use bcachefs_kernel::init::passes::{RecoveryPass, RecoveryPasses};
+use bcachefs_kernel::init::passes::RecoveryPasses;
 use clap::Parser;
 
 use crate::util::read_flag_list;
-use bcachefs_kernel::util::names::Names;
 
 use bcachefs_kernel::util::{Printbuf, ToText};
 use bcachefs_kernel::sb::io::SbResize;
@@ -31,8 +30,7 @@ pub struct RecoveryPassCli {
 fn cmd_recovery_pass(cli: RecoveryPassCli) -> Result<()> {
 
     let parse = |strs: &[String]| strs.iter().try_fold(RecoveryPasses::empty(), |passes, s| {
-        read_flag_list(s, <RecoveryPass as Names>::ENTRIES, "recovery pass")
-            .map(|p| passes | RecoveryPasses::from_bits(p))
+        read_flag_list(s, "recovery pass").map(|p: RecoveryPasses| passes | p)
     }).map(RecoveryPasses::stable);
 
     let passes_to_set = parse(&cli.set)?;
