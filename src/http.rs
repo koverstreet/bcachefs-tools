@@ -86,14 +86,17 @@ extern "C" fn cleanup_socket() {
     let _ = std::fs::remove_file(path);
 }
 
-static STARTED_FOR_PID: AtomicU32 = AtomicU32::new(0);
+static TRIED_FOR_PID: AtomicU32 = AtomicU32::new(0);
 static ATEXIT_REGISTERED: AtomicBool = AtomicBool::new(false);
 static INIT_LOCK: Mutex<()> = Mutex::new(());
 
 /*
  * Bind a unix socket and spawn a thread serving sysfs/debugfs over HTTP.
- * Idempotent within a process: only the first call per pid actually
- * starts the server.
+ * Idempotent within a process: only the first call per pid tries to start
+ * the server, and a failure is reported once - it's called for every
+ * debugfs file, so a bind that can't succeed (e.g. root in a user
+ * namespace, without write access to /run) would otherwise be retried and
+ * logged for each of them.
  *
  * Called as a filesystem's debugfs files are made, through the hook main()
  * sets (os::debugfs::START_HTTP), so userspace fses (mount, fsck, format,
@@ -102,7 +105,7 @@ static INIT_LOCK: Mutex<()> = Mutex::new(());
  * Fork handling: process-local Once doesn't work — a child of a process
  * that already started the server would skip startup and have no http
  * thread (the parent's thread doesn't survive fork). We track the pid
- * the server started for, so a forked child that wants a server calls
+ * a start was tried for, so a forked child that wants a server calls
  * this again and binds its own at /run/.../<child-pid>.sock.
  *
  * That call must be explicit. It used to happen from a pthread_atfork
@@ -122,14 +125,15 @@ static INIT_LOCK: Mutex<()> = Mutex::new(());
  */
 pub fn start_lazy() {
     let my_pid = std::process::id();
-    if STARTED_FOR_PID.load(Ordering::Acquire) == my_pid {
+    if TRIED_FOR_PID.load(Ordering::Acquire) == my_pid {
         return;
     }
 
     let _guard = INIT_LOCK.lock().unwrap();
-    if STARTED_FOR_PID.load(Ordering::Relaxed) == my_pid {
+    if TRIED_FOR_PID.load(Ordering::Relaxed) == my_pid {
         return;
     }
+    TRIED_FOR_PID.store(my_pid, Ordering::Release);
 
     let path = http_socket_path();
     if let Some(parent) = std::path::Path::new(&path).parent() {
@@ -143,11 +147,10 @@ pub fn start_lazy() {
             if !ATEXIT_REGISTERED.swap(true, Ordering::AcqRel) {
                 unsafe { libc::atexit(cleanup_socket); }
             }
-            STARTED_FOR_PID.store(my_pid, Ordering::Release);
             std::thread::spawn(move || http_thread(server));
         }
         Err(e) => {
-            eprintln!("bcachefs: failed to bind {}: {}", path, e);
+            eprintln!("bcachefs: failed to bind {}: {}; sysfs/debugfs not served over http", path, e);
         }
     }
 }
