@@ -668,26 +668,28 @@ pub(super) fn fallocate(inode: &InodeInfo, file: &File, mode: i32, offset: i64, 
 
 fn seek_data(inode: &InodeInfo, file: &File, offset: u64) -> Result<u64, BchError> {
     let inum = inode.inum();
-    let mut next_data = MAX_FILE_SIZE;
 
     let isize = inode.vfs().size();
     if offset >= isize {
         return Err(Errcode::ENXIO_seek_data_past_eof.into());
     }
 
-    let trans = crate::btree_trans!(inode.fs());
-    let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset >> 9), BtreeIterFlags::TRIM);
-    subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX),
-                                                  inum.subvol, BtreeIterFlags::TRIM, |_, _, k| {
-        if k.is::<Data>() {
-            next_data = offset.max(k.k.start_offset() << 9);
-            Ok(ControlFlow::Break(()))
-        } else if k.k.p.offset << 9 > isize {
-            Ok(ControlFlow::Break(()))
-        } else {
-            Ok(ControlFlow::Continue(()))
-        }
-    })?;
+    // The transaction is gone before the pagecache walk, which sleeps on
+    // folio locks: buffered IO takes btree locks under a folio lock
+    let mut next_data = {
+        let trans = crate::btree_trans!(inode.fs());
+        let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset >> 9), BtreeIterFlags::TRIM);
+        subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX),
+                                                      inum.subvol, BtreeIterFlags::TRIM, |_, _, k| {
+            Ok(if k.is::<Data>() {
+                ControlFlow::Break(Some(offset.max(k.k.start_offset() << 9)))
+            } else if k.k.p.offset << 9 > isize {
+                ControlFlow::Break(None)
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?
+    }.unwrap_or(MAX_FILE_SIZE);
 
     if next_data > offset {
         next_data = inode.mapping().seek_data(offset, next_data, 0, false)?;
