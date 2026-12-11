@@ -23,7 +23,8 @@
 //! runs its transaction, and brings the VFS's inodes up to date with what it
 //! wrote. Lookup writes nothing, unless a dirent and its inode disagree,
 //! which it repairs. The inodes they return come from the inode cache. A
-//! create with a umask gets ACLs as POSIX has them (acl::create_acls()).
+//! create's VFS part - the LSMs' labels - runs in its transaction, before the
+//! commit; with a umask it gets ACLs as POSIX has them (acl::create_acls()).
 //!
 //! A link count or depth that's wrong is fsck's to repair, and must not be a
 //! panic here: link counts saturate and schedule the repair
@@ -53,7 +54,7 @@ use crate::fs::Fs;
 use crate::init::error::{count_fsck_err, id};
 use crate::posix::inode_opts::{reinherit_attrs, InodeOptChange};
 use crate::snapshots::subvolume;
-use crate::util::{alloc::Vec, errno::Errno, os_str::{OsStr, OsStrExt}, Printbuf, ToText};
+use crate::util::{alloc::{self, Vec}, errno::Errno, os_str::{OsStr, OsStrExt}, Printbuf, ToText};
 use crate::types::Biased;
 use crate::{fs_inconsistent, fsck_err, fsck_err_on, prt};
 use core::ops::ControlFlow;
@@ -61,7 +62,7 @@ use crate::format::{Btree, MetadataVersion};
 use crate::btree::iter::CommitOpts;
 use crate::init::{passes::{RecoveryPass, RunRecoveryPassFlags}, passes};
 use crate::os::iattr::{ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
-use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeRef};
+use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeRef, ThisVfs, VfsCache};
 use crate::posix::mode::{S_IFCHR, WHITEOUT_MODE};
 use crate::posix::quota::{self, QuotaAcctMode, QuotaWarnings};
 use crate::posix::quota_format::QuotaTypes;
@@ -1209,14 +1210,106 @@ pub fn check_inode_has_case_insensitive(
     Ok(())
 }
 
-// ── On the inodes in memory ──────────────────────────────────────────────
+const DIR_ENTRIES_CHANGED: u32 = ATTR_MTIME | ATTR_CTIME | ATTR_SIZE;
 
-pub(crate) const DIR_ENTRIES_CHANGED: u32 = ATTR_MTIME | ATTR_CTIME | ATTR_SIZE;
+type NewInode = <ThisVfs as VfsCache>::New;
 
 impl InodeInfo {
-    /// The inode @name in this directory names, through the inode cache.
-    /// ENOENT if there's no such name, or it's a subvolume this directory
-    /// doesn't list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(&self, owner: Owner, name: Option<&OsStr>, mode: umode_t, rdev: dev_t,
+                  umask: Option<umode_t>, snapshot_src: SubvolInum, flags: CreateFlags,
+                  mut security: impl FnMut(&TransAttempt<'_, '_>, &mut NewInode, SubvolInum, &InodeUnpacked)
+                                           -> Result<(), BchError>)
+        -> Result<InodeRef, BchError>
+    {
+        let fs = self.fs();
+        let tmpfile = flags.contains(CreateFlags::TMPFILE);
+
+        // preallocate vfs inode before btree transaction, so that nothing can
+        // fail after the transaction succeeds:
+        let mut inode = ThisVfs::alloc(fs, alloc::flags::NOIO).ok_or_else(|| fs.err(Errcode::ENOMEM_new_inode))?;
+        // so that inserting it, which can't fail, rarely has to allocate
+        fs.inode_cache.make_room();
+
+        let mut inode_u = InodeUnpacked::default();
+        inode::init_early(fs, &mut inode_u);
+
+        // ei->update_lock must be taken before our transaction:
+        let dir_lock = (!tmpfile).then(|| self.update_lock());
+        let trans = crate::btree_trans!(fs);
+        let mut held = None;
+        let mut dir_u = InodeUnpacked::default();
+        let mut subvol = Subvolume::default();
+        let mut cached_acls = None;
+
+        // Quotas count only master subvolume inodes; a new subvolume's root is
+        // in a new snapshot tree, and is its master unless it's a snapshot:
+        let quota = if flags.contains(CreateFlags::SUBVOL) {
+            !flags.contains(CreateFlags::SNAPSHOT)
+        } else {
+            !self.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT)
+        };
+
+        let inum = trans.lockrestart_do(|t| {
+            let acls = create_trans(t, self.inum(), &mut dir_u, &mut inode_u, &mut subvol,
+                                    name, owner, mode, rdev, umask, snapshot_src, flags)?;
+            let qid = quota::qid(&inode_u);
+            if quota {
+                quota::acct(fs, qid, quota::Q_INO, 1, QuotaAcctMode::PREALLOC, &mut QuotaWarnings::new(fs))?;
+            }
+
+            let inum = SubvolInum {
+                subvol: if inode_u.bi_subvol != 0 { inode_u.bi_subvol } else { self.inum().subvol },
+                inum:   inode_u.bi_inum,
+            };
+
+            let ret = (|| {
+                // Before the commit publishes the key. Only a tmpfile needs it:
+                // every other create commits with a dirent and nlink 1, which
+                // check_inode() doesn't touch.
+                if tmpfile {
+                    drop(held.take());
+                    held = Some(fs.inode_cache.hold(fs, inum)?);
+                }
+                if let Some(acls) = &acls {
+                    cached_acls = Some([(AclType::Default, inode.alloc_cached_acl(t, acls.default.as_deref())?),
+                                        (AclType::Access,  inode.alloc_cached_acl(t, acls.access.as_deref())?)]);
+                }
+                security(t, &mut inode, inum, &inode_u)?;
+                t.commit(None, CommitFlags::empty())
+            })();
+            if ret.is_err() && quota {
+                let _ = quota::acct(fs, qid, quota::Q_INO, -1, QuotaAcctMode::WARN, &mut QuotaWarnings::new(fs));
+            }
+            ret.map(|()| inum)
+        })?;
+
+        if !tmpfile {
+            self.update_after_write(&trans, &dir_u, DIR_ENTRIES_CHANGED);
+        }
+        drop(dir_lock);
+
+        ThisVfs::init(&mut inode, &trans, inum, &inode_u, &subvol);
+
+        // Before it's in the cache, where a set_acl() could get to it first
+        for (ty, acl) in cached_acls.into_iter().flatten() {
+            inode.set_cached_acl(ty, acl);
+        }
+
+        // we must insert the new inode into the inode cache before dropping
+        // the transaction and its locks, else we could race with another
+        // thread pulling the inode in and modifying it:
+        //
+        // also, inserting without passing in the transaction is sketchy - if
+        // we could ever end up waiting on an inode being freed, we'd risk
+        // deadlock.
+        //
+        // But that shouldn't be possible, since we still have the inode locked
+        // that we just created, and we _really_ can't take a transaction
+        // restart here.
+        Ok(fs.inode_cache.insert_nofail(inode))
+    }
+
     pub fn lookup(&self, name: &OsStr) -> Result<InodeRef, BchError> {
         let dir = self.inum();
         let hash = &self.fs().log().err_fn(str_hash::hash_info_init(self.fs(), &self.inode()))?;

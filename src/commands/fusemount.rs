@@ -68,7 +68,7 @@ use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::Subvol
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::alloc::accounting;
-use bcachefs_kernel::posix::{dirent, str_hash, inode, inode_opts};
+use bcachefs_kernel::posix::{dirent, namei, str_hash, inode, inode_opts};
 use bcachefs_kernel::btree::bkey::{pos, BkeyV};
 use bcachefs_kernel::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
 use bcachefs_kernel::format::Btree;
@@ -248,20 +248,18 @@ fn xattr_set(fs: &Fs, inum: SubvolInum, name: &OsStr, value: Option<&[u8]>, flag
     }).map_err(ReplyErr::errno)
 }
 
-/// @req supplies the owner: the caller's fsuid and fsgid, which is what the
-/// kernel gives a new inode. inode::init_late() then applies a setgid
-/// parent's group, and the kernel has already applied the umask and stripped
-/// setgid where the caller isn't entitled to it.
 fn fuse_create_inode(
     fs:    &Fs,
     req:   &Request,
-    dir:   SubvolInum,
+    dir:   &InodeInfo,
     name:  &OsStr,
     mode:  umode_t,
     rdev:  dev_t,
+    umask: u32,
 ) -> Result<InodeRef, BchError> {
-    let bi = fs.create(dir, &mut Default::default(), name, inode::Owner::stored(req.uid(), req.gid()), mode, rdev)?;
-    InodeInfo::get(fs, SubvolInum { subvol: dir.subvol, inum: bi.bi_inum })
+    let umask = fs.opts().acl.get().then_some(umode_t(umask as u16));
+    dir.create(inode::Owner::stored(req.uid(), req.gid()), Some(name), mode, rdev, umask,
+               SubvolInum::default(), namei::CreateFlags::empty(), |_, _, _, _| Ok(()))
 }
 
 /// @inum's inode as @set - handed the time - leaves it, written in a
@@ -736,6 +734,16 @@ impl Filesystem for BcachefsFs {
             eprintln!("bcachefs fuse: kernel lacks {unsupported:?}: file handles go stale \
                        once their inode leaves the cache");
         }
+        // With ACLs, a create's mode is masked by the directory's default ACL
+        // or, with none, by the umask - ours to apply, as the kernel's
+        // posix_acl_create() does. Without this the kernel masks it first, and
+        // a default ACL can't grant what the umask took.
+        if self.fs().opts().acl.get() {
+            if let Err(unsupported) = config.add_capabilities(fuser::InitFlags::FUSE_DONT_MASK) {
+                eprintln!("bcachefs fuse: kernel lacks {unsupported:?}: the umask masks a new \
+                           inode's mode even where a default ACL says otherwise");
+            }
+        }
         // Signal parent that mount is established
         if let Some(fd) = self.signal_fd.take() {
             signal_parent(fd, CHILD_OK, "");
@@ -877,14 +885,14 @@ impl Filesystem for BcachefsFs {
         parent: INodeNo,
         name: &OsStr,
         mode: u32,
-        _umask: u32,
+        umask: u32,
         rdev: u32,
         reply: ReplyEntry,
     ) {
         ensure_thread_init();
-        let dir = or_reply!(reply, self.resolve(parent));
-        let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
-                                                       dev_t::from_user(rdev as u64)));
+        let dir = or_reply!(reply, self.inode(parent));
+        let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, &dir, name, umode_t(mode as u16),
+                                                       dev_t::from_user(rdev as u64), umask));
         self.reply_entry(reply, inode);
     }
 
@@ -923,11 +931,12 @@ impl Filesystem for BcachefsFs {
         reply: ReplyEntry,
     ) {
         ensure_thread_init();
-        let dir = or_reply!(reply, self.resolve(parent));
+        let dir = or_reply!(reply, self.inode(parent));
         let link_bytes = link.as_os_str().as_bytes();
 
         let fs = self.fs();
-        let inode = or_reply!(reply, fuse_create_inode(fs, req, dir, name, S_IFLNK | S_IRWXUGO, dev_t::NONE));
+        // a symlink's mode is its own: no umask
+        let inode = or_reply!(reply, fuse_create_inode(fs, req, &dir, name, S_IFLNK | S_IRWXUGO, dev_t::NONE, 0));
 
         // Write the link target without a NUL, i_size its length, as the
         // kernel's page_symlink() does: the data ends at i_size, rounded up to
@@ -937,7 +946,7 @@ impl Filesystem for BcachefsFs {
         let padded = (link_bytes.len() as u64).next_multiple_of(fs.block_bytes());
         let mut buf = or_reply!(reply, alloc_buf(padded as usize));
         buf[..link_bytes.len()].copy_from_slice(link_bytes);
-        or_reply!(reply, fs.write(inode.inum().inum, 0, dir.subvol, 1, &buf, link_bytes.len() as u64));
+        or_reply!(reply, fs.write(inode.inum().inum, 0, inode.inum().subvol, 1, &buf, link_bytes.len() as u64));
 
         self.reply_entry(reply, inode);
     }
@@ -1261,16 +1270,15 @@ impl Filesystem for BcachefsFs {
         parent: INodeNo,
         name: &OsStr,
         mode: u32,
-        _umask: u32,
+        umask: u32,
         _flags: i32,
         reply: ReplyCreate,
     ) {
         ensure_thread_init();
-        let dir = or_reply!(reply, self.resolve(parent));
+        let dir = or_reply!(reply, self.inode(parent));
 
-        let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
-                                                       dev_t::NONE));
-        // just read, in its own transaction
+        let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, &dir, name, umode_t(mode as u16),
+                                                       dev_t::NONE, umask));
         let bi = inode.inode();
 
         let node = {

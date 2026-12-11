@@ -13,11 +13,13 @@
 //! Its VFS side is @v, a Vfs: in the kernel its struct inode, a VfsInode
 //! (vfs/inode.rs has the rest of the kernel's side), and in userspace a
 //! UserVfs, which keeps nothing of the inode. A Vfs keeps what it caches
-//! current: the inode after each write, its times folded into one. VfsCache
-//! is an inode's life in the cache: made, published - by a closure that puts
-//! it in at its address, the inode dropped if that fails - and freed once its
-//! last reference is put: tried for, as the cache finds inodes it doesn't
-//! hold.
+//! current: the inode after each write, its times folded into one, an ACL -
+//! made before the commit that writes it, so caching it can't fail after, and
+//! cached under the update lock, or before the inode's in the inode cache.
+//! VfsCache is an inode's life in the cache: made, published - by a closure
+//! that puts it in at its address, the inode dropped if that fails - and freed
+//! once its last reference is put: tried for, as the cache finds inodes it
+//! doesn't hold.
 //!
 //! ei_update_lock, UpdateLock, serializes what the btree doesn't: a quota
 //! transfer and the inode write that goes with it - set_projid(), setattr's,
@@ -58,6 +60,8 @@ use core::sync::atomic::AtomicUsize;
 use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, TransAttempt};
 use crate::init::dev::AtomicDevsMask;
+use crate::os::posix_acl::AclType;
+use crate::posix::acl_format::AclEntry;
 use crate::posix::inode::{InodeUnpacked, VolatileInodeUnpacked};
 use crate::posix::inode_format::InodeOptId;
 use crate::posix::quota_format::{QuotaType, QuotaTypes};
@@ -174,6 +178,14 @@ pub trait Vfs {
     fn fs(&self) -> &Fs;
     fn update_after_write(&self, _fs: &Fs, _bi: &InodeUnpacked, _fields: u32) {}
     fn fold_times(&self, _fs: &Fs, _bi: &mut InodeUnpacked) {}
+
+    type CachedAcl;
+    fn alloc_cached_acl(_t: &TransAttempt<'_, '_>, _acl: Option<&[AclEntry]>)
+        -> Result<Option<Self::CachedAcl>, BchError>
+    {
+        Ok(None)
+    }
+    fn set_cached_acl(&self, _ty: AclType, _acl: Self::CachedAcl) {}
 }
 
 pub trait VfsCache: Vfs + Sized
@@ -408,6 +420,18 @@ impl<V: Vfs> InodeInfo<V> {
         };
         if subvol.snap() {
             self.ei_flags.set(InodeInfoFlag::EI_INODE_SNAPSHOT, true);
+        }
+    }
+
+    pub(crate) fn alloc_cached_acl(&self, t: &TransAttempt<'_, '_>, acl: Option<&[AclEntry]>)
+        -> Result<Option<V::CachedAcl>, BchError>
+    {
+        V::alloc_cached_acl(t, acl)
+    }
+
+    pub(crate) fn set_cached_acl(&self, ty: AclType, acl: Option<V::CachedAcl>) {
+        if let Some(acl) = acl {
+            self.v.set_cached_acl(ty, acl);
         }
     }
 }

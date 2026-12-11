@@ -3,135 +3,30 @@
 //! The namespace operations as the kernel's VFS makes them: a directory's
 //! inode ops, DirOps's InodeOps (inode_ops.rs) - InodeInfo's own
 //! (posix/namei.rs), and the dentries' part: a link or create gives the
-//! dentry its inode - and create, with the LSMs' labels for a new inode.
+//! dentry its inode - and the LSMs' labels for a new inode.
 
 use core::ffi::CStr;
 
-use crate::btree::iter::{CommitFlags, TransAttempt};
+use crate::btree::iter::TransAttempt;
 use crate::c;
 use crate::errcode::{BchError, Errcode};
 use crate::os::file::OpeningTmpfile;
 use crate::os::inode_ops::InodeOps;
 use crate::os::kernel::current_umask;
-use crate::os::posix_acl::{AclType, PosixAcl};
 use crate::os::security;
 use crate::os::super_block::IsInode;
-use crate::posix::{inode, namei, quota};
 use crate::posix::dev::dev_t;
 use crate::posix::inode::{InodeUnpacked, Owner};
-use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeRef, ThisVfs, VfsCache};
+use crate::posix::inode_info::{InodeInfo, InodeRef};
 use crate::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO};
-use crate::posix::namei::{CreateFlags, DIR_ENTRIES_CHANGED};
-use crate::posix::quota::{QuotaAcctMode, QuotaWarnings};
+use crate::posix::namei::CreateFlags;
 use crate::posix::str_hash;
 use crate::posix::xattr::{self, XattrType};
-use crate::snapshots::{format::Subvolume, subvolume::SubvolInum};
+use crate::snapshots::subvolume::SubvolInum;
 use cstruct_macros::vtable;
 
 use super::dentry::Dentry;
 use super::new_inode::NewInode;
-
-impl InodeInfo {
-    /// A new inode in this directory for @dentry, in the btree and the inode
-    /// cache - linked, unless @flags has TMPFILE; a subvolume's root, a
-    /// snapshot of @snapshot_src's subvolume, with SUBVOL and SNAPSHOT. The reference is ours, not yet the dentry's.
-    pub(crate) fn create(&self, owner: Owner, dentry: Dentry<'_>, mode: umode_t,
-                         rdev: dev_t, snapshot_src: SubvolInum, flags: CreateFlags)
-        -> Result<InodeRef, BchError>
-    {
-        let fs = self.fs();
-        let tmpfile = flags.contains(CreateFlags::TMPFILE);
-        let name = (!tmpfile).then_some(dentry);
-        // Without, the VFS has masked @mode itself
-        let umask = (self.sb().flags() & c::SB_POSIXACL != 0).then(current_umask);
-
-        // preallocate vfs inode before btree transaction, so that nothing can
-        // fail after the transaction succeeds:
-        let mut inode = ThisVfs::alloc(fs, crate::util::alloc::flags::NOIO).ok_or_else(|| fs.err(Errcode::ENOMEM_new_inode))?;
-        // so that inserting it, which can't fail, rarely has to allocate
-        fs.inode_cache.make_room();
-
-        let mut inode_u = InodeUnpacked::default();
-        inode::init_early(fs, &mut inode_u);
-
-        // ei->update_lock must be taken before our transaction:
-        let dir_lock = (!tmpfile).then(|| self.update_lock());
-        let trans = crate::btree_trans!(fs);
-        let mut held = None;
-        let mut dir_u = InodeUnpacked::default();
-        let mut subvol = Subvolume::default();
-        let mut cached_acls = None;
-
-        // Quotas count only master subvolume inodes; a new subvolume's root is
-        // in a new snapshot tree, and is its master unless it's a snapshot:
-        let quota = if flags.contains(CreateFlags::SUBVOL) {
-            !flags.contains(CreateFlags::SNAPSHOT)
-        } else {
-            !self.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT)
-        };
-
-        let inum = trans.lockrestart_do(|t| {
-            let acls = namei::create_trans(t, self.inum(), &mut dir_u, &mut inode_u, &mut subvol,
-                                           name.map(|d| d.name()), owner, mode, rdev,
-                                           umask, snapshot_src, flags)?;
-            let qid = quota::qid(&inode_u);
-            if quota {
-                quota::acct(fs, qid, quota::Q_INO, 1, QuotaAcctMode::PREALLOC, &mut QuotaWarnings::new(fs))?;
-            }
-
-            let inum = SubvolInum {
-                subvol: if inode_u.bi_subvol != 0 { inode_u.bi_subvol } else { self.inum().subvol },
-                inum:   inode_u.bi_inum,
-            };
-
-            let ret = (|| {
-                // Before the commit publishes the key. Only a tmpfile needs it:
-                // every other create commits with a dirent and nlink 1, which
-                // check_inode() doesn't touch.
-                if tmpfile {
-                    drop(held.take());
-                    held = Some(fs.inode_cache.hold(fs, inum)?);
-                }
-                if let Some(acls) = &acls {
-                    let cached = |acl: Option<&[_]>| acl.map_or(Ok(None), |acl| PosixAcl::from_entries(t, acl));
-                    cached_acls = Some([(AclType::Default, cached(acls.default.as_deref())?),
-                                        (AclType::Access,  cached(acls.access.as_deref())?)]);
-                }
-                init_security(t, self, &mut inode, name.map(|d| d.qstr()), inum, &inode_u, flags)?;
-                t.commit(None, CommitFlags::empty())
-            })();
-            if ret.is_err() && quota {
-                let _ = quota::acct(fs, qid, quota::Q_INO, -1, QuotaAcctMode::WARN, &mut QuotaWarnings::new(fs));
-            }
-            ret.map(|()| inum)
-        })?;
-
-        if !tmpfile {
-            self.update_after_write(&trans, &dir_u, DIR_ENTRIES_CHANGED);
-        }
-        drop(dir_lock);
-
-        ThisVfs::init(&mut inode, &trans, inum, &inode_u, &subvol);
-
-        // Before it's in the cache, where a set_acl() could get to it first
-        for (ty, acl) in cached_acls.into_iter().flatten() {
-            inode.v.set_cached_acl(ty, acl.as_ref());
-        }
-
-        // we must insert the new inode into the inode cache before dropping
-        // the transaction and its locks, else we could race with another
-        // thread pulling the inode in and modifying it:
-        //
-        // also, inserting without passing in the transaction is sketchy - if
-        // we could ever end up waiting on an inode being freed, we'd risk
-        // deadlock.
-        //
-        // But that shouldn't be possible, since we still have the inode locked
-        // that we just created, and we _really_ can't take a transaction
-        // restart here.
-        Ok(fs.inode_cache.insert_nofail(inode))
-    }
-}
 
 /// The LSMs' xattrs for a new @inode in @dir.
 fn init_security(t: &TransAttempt<'_, '_>, dir: &InodeInfo, inode: &mut NewInode, name: Option<&c::qstr>,
@@ -169,8 +64,17 @@ fn init_security(t: &TransAttempt<'_, '_>, dir: &InodeInfo, inode: &mut NewInode
 }
 
 impl InodeInfo {
-    /// unlink(), of @dentry's inode and name. @deleting_subvol: it's a
-    /// subvolume's root, the subvolume going.
+    pub(crate) fn create_dentry(&self, owner: Owner, dentry: Dentry<'_>, mode: umode_t, rdev: dev_t,
+                                snapshot_src: SubvolInum, flags: CreateFlags) -> Result<InodeRef, BchError> {
+        let name = (!flags.contains(CreateFlags::TMPFILE)).then_some(dentry);
+        // Without, the VFS has masked @mode itself
+        let umask = (self.sb().flags() & c::SB_POSIXACL != 0).then(current_umask);
+
+        self.create(owner, name.map(|d| d.name()), mode, rdev, umask, snapshot_src, flags,
+                    |t, inode, inum, inode_u| init_security(t, self, inode, name.map(|d| d.qstr()),
+                                                            inum, inode_u, flags))
+    }
+
     pub(super) fn unlink_dentry(&self, dentry: Dentry<'_>, deleting_subvol: bool) -> Result<(), BchError> {
         self.unlink(&dentry.inode(), dentry.name(), deleting_subvol)?;
 
@@ -236,7 +140,7 @@ impl InodeOps for DirOps {
     fn symlink(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, target: &CStr)
         -> Result<(), BchError>
     {
-        let inode = dir.create(owner, dentry, S_IFLNK | S_IRWXUGO, dev_t::NONE,
+        let inode = dir.create_dentry(owner, dentry, S_IFLNK | S_IRWXUGO, dev_t::NONE,
                                Default::default(), CreateFlags::TMPFILE)?;
         inode.vfs().page_symlink(target)?;
         inode.vfs().write_and_wait()?;
@@ -258,7 +162,7 @@ impl InodeOps for DirOps {
     fn mknod(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t,
              rdev: dev_t) -> Result<(), BchError>
     {
-        let inode = dir.create(owner, dentry, mode, rdev, Default::default(), CreateFlags::empty())?;
+        let inode = dir.create_dentry(owner, dentry, mode, rdev, Default::default(), CreateFlags::empty())?;
         dentry.set_casefold_ops(inode.vfs());
         dentry.instantiate(inode);
         Ok(())
@@ -294,7 +198,7 @@ impl InodeOps for DirOps {
     fn tmpfile(owner: Owner, dir: &InodeInfo, file: OpeningTmpfile<'_, InodeInfo>, mode: umode_t)
         -> Result<(), BchError>
     {
-        let inode = dir.create(owner, file.dentry(), mode, dev_t::NONE, Default::default(), CreateFlags::TMPFILE)?;
+        let inode = dir.create_dentry(owner, file.dentry(), mode, dev_t::NONE, Default::default(), CreateFlags::TMPFILE)?;
         Ok(file.finish(inode)?)
     }
 }

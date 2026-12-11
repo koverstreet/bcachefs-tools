@@ -32,6 +32,8 @@ impl Vfs for UserVfs {
     fn fs(&self) -> &Fs {
         &self.fs
     }
+
+    type CachedAcl = core::convert::Infallible;
 }
 
 impl VfsCache for UserVfs {

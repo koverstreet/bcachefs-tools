@@ -9,8 +9,10 @@
 //! is_inode!() says - which the VFS frees them back to, a grace period after
 //! evict.
 
-use crate::btree::iter::BtreeTrans;
+use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::c;
+use crate::os::posix_acl::{AclType, PosixAcl};
+use crate::posix::acl_format::AclEntry;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::mode::{S_IFDIR, S_IFLNK, S_IFREG};
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum};
@@ -71,6 +73,18 @@ impl<St> Vfs for VfsInode<Fs, St> {
         bi.bi_atime = fs.timespec_to_time(self.atime()) as u64;
         bi.bi_mtime = fs.timespec_to_time(self.mtime()) as u64;
         bi.bi_ctime = fs.timespec_to_time(self.ctime()) as u64;
+    }
+
+    type CachedAcl = Option<PosixAcl>;
+
+    fn alloc_cached_acl(t: &TransAttempt<'_, '_>, acl: Option<&[AclEntry]>)
+        -> Result<Option<Self::CachedAcl>, BchError>
+    {
+        acl.map_or(Ok(None), |acl| PosixAcl::from_entries(t, acl)).map(Some)
+    }
+
+    fn set_cached_acl(&self, ty: AclType, acl: Option<PosixAcl>) {
+        VfsInode::set_cached_acl(self, ty, acl.as_ref());
     }
 }
 

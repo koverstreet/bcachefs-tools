@@ -330,7 +330,7 @@ fn create_subvolume(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: &mut P
             let umount = sb.umount().read();
             sb.sync_inodes(&umount);
         }
-        dir.create(caller.new_owner(dir.vfs()), dentry, mode | S_IFDIR, dev_t::NONE, snapshot_src, create_flags)?
+        dir.create_dentry(caller.new_owner(dir.vfs()), dentry, mode | S_IFDIR, dev_t::NONE, snapshot_src, create_flags)?
     };
 
     dentry.set_casefold_ops(inode.vfs());
