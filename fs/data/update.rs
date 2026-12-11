@@ -270,11 +270,17 @@ pub(crate) struct InFlight {
 }
 
 impl InFlight {
-    /// A pointer the table has no room for goes untracked.
-    fn add(fs: UpdateRef, k: BkeySC<'_, Ptrs>, type_: Type) -> Result<Self, BchError> {
+    fn new(fs: UpdateRef) -> Self {
+        InFlight { fs, ptrs: ArrayVec::new() }
+    }
+
+    /// @k's pointers added, where it is - it's as big as BKEY_PTRS_MAX of
+    /// them, not to be moved. A pointer the table has no room for goes
+    /// untracked.
+    fn add(&mut self, k: BkeySC<'_, Ptrs>, type_: Type) -> Result<(), BchError> {
         let copygc = type_ == Type::copygc;
-        let mut in_flight = InFlight { fs, ptrs: ArrayVec::new() };
-        let fs = &*in_flight.fs;
+        let InFlight { fs, ptrs } = self;
+        let fs: &Fs = fs;
         let _noreclaim = MemallocFlags::noreclaim();
 
         for d in k.ptrs_decoded(fs) {
@@ -282,7 +288,7 @@ impl InFlight {
             let Some(bucket) = fs.in_flight_bucket(&d.p.ptr, stripe) else { continue };
             let new = InFlightPtr { bp: extent_ptr_to_bp_pos(fs, k.into(), &d.p), copygc };
             match fs.update_table.add_unless(bucket, new, |p| new.conflicts(p)) {
-                Ok(true)  => in_flight.ptrs.push((bucket, new)),
+                Ok(true)  => ptrs.push((bucket, new)),
                 Ok(false) => {
                     fs.event_inc(events::data_update_in_flight);
                     return fs.throw(Errcode::data_update_fail_in_flight);
@@ -290,7 +296,7 @@ impl InFlight {
                 Err(_) => {}
             }
         }
-        Ok(in_flight)
+        Ok(())
     }
 }
 
@@ -790,7 +796,7 @@ impl DataUpdate {
                 Err(e) if !e.matches(Errno::ENOMEM) => return Err(e),
                 _ => {}
             }
-            held.in_flight = Some(InFlight::add(side.fs_ref(), kp, type_)?);
+            held.in_flight.insert(InFlight::new(side.fs_ref())).add(kp, type_)?;
         }
 
         if let Some(kp) = k.arm::<Ptrs>() {
