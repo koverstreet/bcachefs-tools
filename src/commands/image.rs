@@ -422,14 +422,8 @@ fn image_create_inner(
         bail!("temporary metadata device {} already exists", metadata_path);
     }
 
-    {
-        let dev0_opts = &mut devs[0].opts;
-        dev0_opts.set_data_allowed(DataTypes::user);
-    }
-    {
-        let meta_opts = &mut meta_dev.opts;
-        meta_opts.set_data_allowed(DataType::journal | DataType::btree);
-    }
+    devs[0].opts.set_data_allowed(DataTypes::user);
+    meta_dev.opts.set_data_allowed(DataType::journal | DataType::btree);
     devs.push(meta_dev);
 
     // Open devices for format — both primary and metadata get the same

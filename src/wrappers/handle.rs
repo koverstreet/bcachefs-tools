@@ -274,18 +274,13 @@ impl BcachefsHandle {
 
     /// Paths are looked up from the handle's own file, so they stay on its
     /// mount.
-    fn subvol_ioctl<V2, V1>(
-        &self,
-        flags: SubvolFlags,
-        mode: u16,
-        dst_ptr: u64,
-        src_ptr: u64,
-    ) -> Result<(), Errno>
+    fn subvol_ioctl<V2, V1>(&self, flags: SubvolFlags, dst_ptr: u64, src_ptr: u64) -> Result<(), Errno>
     where
         V2: Ioctl<Arg = IoctlSubvolumeV2>,
         V1: Ioctl<Arg = IoctlSubvolume>,
     {
         let dirfd = self.ioctl_fd().as_raw_fd() as u32;
+        let mode = 0o777;
         v2_v1_ioctl!(
             self.ioctl_fd(), V2, V1,
             IoctlSubvolumeV2 { flags, dirfd, mode, dst_ptr, src_ptr, ..Default::default() },
@@ -297,22 +292,14 @@ impl BcachefsHandle {
     pub fn create_subvolume<P: AsRef<Path>>(&self, dst: P) -> Result<(), Errno> {
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_CREATE_v2, BCH_IOCTL_SUBVOLUME_CREATE>(
-            SubvolFlags::empty(),
-            0o777,
-            dst.as_ptr() as u64,
-            0,
-        )
+            SubvolFlags::empty(), dst.as_ptr() as u64, 0)
     }
 
     /// @dst is relative to the handle's directory.
     pub fn delete_subvolume<P: AsRef<Path>>(&self, dst: P) -> Result<(), Errno> {
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_DESTROY_v2, BCH_IOCTL_SUBVOLUME_DESTROY>(
-            SubvolFlags::empty(),
-            0o777,
-            dst.as_ptr() as u64,
-            0,
-        )
+            SubvolFlags::empty(), dst.as_ptr() as u64, 0)
     }
 
     /// Snapshot @src, or the subvolume @dst's directory is in. Both paths are
@@ -327,7 +314,6 @@ impl BcachefsHandle {
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_CREATE_v2, BCH_IOCTL_SUBVOLUME_CREATE>(
             SubvolFlags::SNAPSHOT_CREATE | extra_flags,
-            0o777,
             dst.as_ptr() as u64,
             src.as_ref().map_or(0, |x| x.as_ptr() as u64),
         )
