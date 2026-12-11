@@ -35,20 +35,13 @@ use crate::commands::format_util::{format_opts_default, DevOpts, FormatOpts};
 use crate::util::{fmt_bytes_human, holes, ranges_sort_merge};
 use std::ops::Range;
 
-use fiemap::FiemapExtentFlags;
-
 /// Iterate over physical extents of a file via FIEMAP ioctl.
 fn fiemap_iter(fd: BorrowedFd<'_>) -> Result<Vec<Range<u64>>> {
-    let bad_flags = FiemapExtentFlags::UNKNOWN
-        | FiemapExtentFlags::ENCODED
-        | FiemapExtentFlags::NOT_ALIGNED
-        | FiemapExtentFlags::DATA_INLINE;
-
     let mut ranges = Vec::new();
 
     for extent in fiemap::Fiemap::new(fd) {
         let e = extent?;
-        if e.fe_flags.intersects(bad_flags) {
+        if e.fe_flags.intersects(crate::copy_fs::FIEMAP_UNLINKABLE) {
             bail!("Unable to continue: metadata file not fully mapped");
         }
         ranges.push(e.fe_physical..e.fe_physical + e.fe_length);
@@ -80,44 +73,18 @@ fn path_is_fs_root(path: &str) -> Result<bool> {
     let mountinfo = fs::read_to_string("/proc/self/mountinfo")
         .map_err(|e| anyhow!("Error reading mount information: {}", e))?;
 
-    for line in mountinfo.lines() {
-        // Fields: mount_id parent_id dev root mount_point ...
-        let mut fields = line.split(' ');
-        let _mount_id = fields.next();
-        let _parent_id = fields.next();
-        let _dev = fields.next();
-        let _root = fields.next();
-        if let Some(mount_point) = fields.next() {
-            if mount_point == path {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    // Fields: mount_id parent_id dev root mount_point ...
+    Ok(mountinfo.lines().any(|line| line.split(' ').nth(4) == Some(path)))
 }
 
-/// sector_to_bucket: sector / bucket_size
-fn sector_to_bucket(bucket_size: u32, sector: u64) -> u64 {
-    sector / bucket_size as u64
-}
-
-/// bucket_to_sector: bucket * bucket_size
-fn bucket_to_sector(bucket_size: u32, bucket: u64) -> u64 {
-    bucket * bucket_size as u64
-}
-
-/// Mark a range of buckets as nouse.
+/// Mark the buckets [sector_from, sector_to) touches as nouse - at least one.
 fn mark_nouse_range(ca: &Dev, sector_from: u64, sector_to: u64) {
-    let bucket_size = ca.mi.get().bucket_size as u32;
+    let first = ca.sector_to_bucket(sector_from);
+    let end = ca.sector_to_bucket(sector_to.saturating_sub(1)).max(first) + 1;
     ca.buckets_nouse.with(|w| {
         let nouse = BitSlice::<AtomicUsize>::from_slice(w);
-        let mut b = sector_to_bucket(bucket_size, sector_from);
-        loop {
+        for b in first..end {
             nouse.set_aliased(b as usize, true);
-            b += 1;
-            if bucket_to_sector(bucket_size, b) >= sector_to {
-                break;
-            }
         }
     })
 }
@@ -126,14 +93,12 @@ fn mark_nouse_range(ca: &Dev, sector_from: u64, sector_to: u64) {
 /// plus the space for the default superblock layout.
 fn mark_unreserved_space(fs: &Fs, extents: &[Range<u64>]) {
     let ca = fs.dev_get(0).expect("device 0");
-    let mi = ca.mi.get();
-    let (bucket_size, nbuckets) = (mi.bucket_size as u32, mi.nbuckets);
 
     // Byte-addressed max for hole iteration
-    let max_bytes = bucket_to_sector(bucket_size, nbuckets) << 9;
+    let max_bytes = ca.bucket_to_sector(ca.mi.get().nbuckets) << 9;
 
     for hole in holes(extents, max_bytes) {
-        mark_nouse_range(&ca, hole.start >> 9, (hole.end + (1 << 9) - 1) >> 9);
+        mark_nouse_range(&ca, hole.start >> 9, hole.end.div_ceil(512));
     }
 
     // Also mark space for the default sb layout
@@ -368,10 +333,7 @@ fn migrate_fs(
     fs_opts.set_block_size(block_size as u16);
 
     let bucket_size = crate::commands::format_util::pick_bucket_size(&fs_opts, std::slice::from_ref(&c_dev));
-    {
-        let dev_opts = &mut c_dev.opts;
-        dev_opts.set_bucket_size(bucket_size as u32);
-    }
+    c_dev.opts.set_bucket_size(bucket_size as u32);
     c_dev.nbuckets = c_dev.fs_size / bucket_size;
 
     crate::commands::format_util::check_bucket_size(&fs_opts, &c_dev);
@@ -571,9 +533,6 @@ fn migrate_superblock(dev_path: &str, sb_offset: u64) -> Result<()> {
         &ca,
         bcachefs_kernel::btree::iter::UpdateTriggerFlags::TRANSACTIONAL,
     ).map_err(|e| anyhow!("Error marking superblock buckets: {}", e))?;
-    drop(ca);
-
-    drop(fs);
     Ok(())
 }
 

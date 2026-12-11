@@ -46,6 +46,12 @@ use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::os::{kernel::PAGE_SIZE, bio::io_buf};
 use bcachefs_kernel::util::alloc::{AlignedBox, Flags};
 
+/// An extent with any of these can't be linked into bcachefs where it lies.
+pub(crate) const FIEMAP_UNLINKABLE: fiemap::FiemapExtentFlags = fiemap::FiemapExtentFlags::UNKNOWN
+    .union(fiemap::FiemapExtentFlags::ENCODED)
+    .union(fiemap::FiemapExtentFlags::NOT_ALIGNED)
+    .union(fiemap::FiemapExtentFlags::DATA_INLINE);
+
 /// Migrate type matching enum bch_migrate_type in posix_to_bcachefs.h.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum MigrateType {
@@ -481,11 +487,7 @@ fn link_file_data(
         // Copied, not linked: all of it unless migrating, extents fiemap
         // can't place, and data in bcachefs's superblock region
         if s.migrate_type == MigrateType::Copy
-            || extent.fe_flags.intersects(
-                fiemap::FiemapExtentFlags::UNKNOWN
-                    | fiemap::FiemapExtentFlags::ENCODED
-                    | fiemap::FiemapExtentFlags::NOT_ALIGNED
-                    | fiemap::FiemapExtentFlags::DATA_INLINE)
+            || extent.fe_flags.intersects(FIEMAP_UNLINKABLE)
             || extent.fe_physical < s.reserve_start
         {
             copy_data(fs, dst, src_fd, extent.fe_logical, extent.fe_logical + visible_len)?;
