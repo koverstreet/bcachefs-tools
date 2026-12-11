@@ -385,8 +385,8 @@ impl DevPlaceable {
             return Self::default();
         }
 
-        let f = ca.usage_full_read_fast();
-        let buckets = |t: DataType| f.d[t].buckets;
+        let usage = ca.usage.get();
+        let buckets = |t: DataType| percpu_field!(usage, d[t.0 as usize].buckets).sum_nonnegative();
         let bucket_size = u64::from(ca.mi.get().bucket_size);
 
         // Not the allocator's free or available buckets: those take out open
@@ -397,9 +397,9 @@ impl DevPlaceable {
         let now = buckets(DataType::free) * bucket_size;
         let reclaimable = buckets(DataType::free) + buckets(DataType::cached) +
             buckets(DataType::need_gc_gens) + buckets(DataType::need_discard);
-        let fragmented: u64 = f.d.iter().enumerate()
-            .filter(|&(t, _)| DataType(t as u32).is_movable())
-            .map(|(_, u)| u.fragmented)
+        let fragmented: u64 = (0..DataType::NR).map(DataType)
+            .filter(|t| t.is_movable())
+            .map(|t| percpu_field!(usage, d[t.0 as usize].fragmented).sum_nonnegative())
             .sum();
 
         let reserved = ca.reserved_sectors.get();
