@@ -3,7 +3,7 @@
 //! Per-inode io path options: storage, resolution against filesystem defaults,
 //! inheritance, propagation to ancestor snapshots.
 //!
-//! And struct InodeOpts, the io options data is written with: the
+//! And struct IoOpts, the io options data is written with: the
 //! filesystem's, an inode's, and a key's - get_io_opts(), by what the key is,
 //! the options of the inode it's in as of its snapshot for a file's data.
 //!
@@ -23,7 +23,7 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::opts::{InodeOpts, Opt, OptValue, Opts, OptsGiven};
+use crate::opts::{IoOpts, Opt, OptValue, Opts, OptsGiven};
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms, InodeFlags};
 use crate::types::Biased;
@@ -188,7 +188,7 @@ pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> OptsGiven {
     ret
 }
 
-impl InodeOpts {
+impl IoOpts {
     /// The options that follow from others, and what doesn't combine.
     pub fn fixups(&mut self) {
         /*
@@ -221,13 +221,13 @@ impl InodeOpts {
 }
 
 /// The filesystem's io options, or for metadata its metadata options.
-pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
+pub fn get_fs(fs: &Fs, metadata: bool) -> IoOpts {
     let o = &fs.opts;
-    let mut ret = InodeOpts::default();
+    let mut ret = IoOpts::default();
     macro_rules! get {
         ($(($name:ident, $($rest:tt)*)),* $(,)?) => { $(ret.$name = o.$name.get().into();)* };
     }
-    InodeOptId_arms!(get);
+    opts::IoOpts_members!(get);
     ret.change_cookie = fs.opt_change_cookie.get();
 
     if metadata {
@@ -248,13 +248,13 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
 
 /// Each, name=value, comma separated.
 #[cold]
-pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
+pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &IoOpts) {
     macro_rules! values {
         ($(($name:ident, $($rest:tt)*)),* $(,)?) => {
             [$(crate::opts::OptValue::$name(opts.$name)),*]
         };
     }
-    out.join(",", InodeOptId_arms!(values), |out, v| {
+    out.join(",", opts::IoOpts_members!(values), |out, v| {
         write!(out, "{}=", v.opt().name());
         v.to_text(out, Some(fs), None, opts::OptShowFlags::empty());
     });
@@ -263,17 +263,17 @@ pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
 /// get_inode() of the inode @k.
 // not inlined: its unpacked inode would be in its callers' frames, under their lookups
 #[inline(never)]
-pub fn get_inode_key(fs: &Fs, k: BkeySC<'_, inode::Inodes>) -> InodeOpts {
+pub fn get_inode_key(fs: &Fs, k: BkeySC<'_, inode::Inodes>) -> IoOpts {
     get_inode(fs, &inode::unpack(fs, k))
 }
 
 /// @inode's io options: its own where it sets them, the filesystem's where it
 /// doesn't, and for each which.
-pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
-    let mut ret = InodeOpts::default();
+pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> IoOpts {
+    let mut ret = IoOpts::default();
 
     macro_rules! get {
-        ($(($name:tt, $nr:tt, $($ty:tt)+)),* $(,)?) => { crate::paste! { $(
+        ($(($name:tt, $($ty:tt)+)),* $(,)?) => { crate::paste! { $(
             // one its type doesn't hold - a target past ten bits - is the
             // filesystem's, as below
             match inode.[<bi_ $name>].get() {
@@ -288,7 +288,7 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
             }
         )* } };
     }
-    InodeOptId_arms!(get);
+    opts::IoOpts_members!(get);
 
     /*
      * Forward compatibility: inodes written by newer versions may carry
@@ -327,7 +327,7 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> InodeOpts {
 /// @s caches them across a scan in key order: the filesystem's, and every
 /// snapshot version of the inode it's on.
 pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, k: BkeySC<'_>)
-    -> Result<InodeOpts, BchError>
+    -> Result<IoOpts, BchError>
 {
     enum Mode { Metadata, Reflink, User }
     let fs = t.fs();
@@ -410,7 +410,7 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
     let old = k.arm::<Ptrs>().filter(|_| matches!(mode, Mode::Reflink)).and_then(|k| k.reconcile_opts(fs).copied());
     if let Some(old) = old {
         macro_rules! from_inode {
-            ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { $(
+            ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { $(
                 if old.[<$name _from_inode>]() != 0 {
                     opts.$name = old.$name();
                 }

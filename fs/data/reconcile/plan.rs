@@ -64,7 +64,7 @@ use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpt
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::dev::DevsMask;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::durability::BkeyVDurability;
 use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, Branded, BtreePtrs, ExtentEntryMut, PtrMask, Ptrs,
@@ -87,9 +87,9 @@ pub enum ParkReason<'a> {
     Replicas(u32),
     /// Its move, with @opts and @data_opts, failed to start with @err, which
     /// move_err_parks(): the trace says why, as can_do_data_update() does.
-    MoveFailed { err: BchError, opts: &'a InodeOpts, data_opts: &'a DataUpdateOpts },
+    MoveFailed { err: BchError, opts: &'a IoOpts, data_opts: &'a DataUpdateOpts },
     /// Its data update, with @opts and @data_opts, ran and failed with @err.
-    UpdateFailed { err: BchError, opts: &'a InodeOpts, data_opts: &'a DataUpdateOpts },
+    UpdateFailed { err: BchError, opts: &'a IoOpts, data_opts: &'a DataUpdateOpts },
     /// It can't be read until a device in the mask, offline, is back:
     /// park_for_devs().
     DevsOffline(DevsMask),
@@ -102,7 +102,7 @@ pub enum Plan {
 }
 
 /// The plan for @k, its io options @opts: reconcile_set_data_opts().
-pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result<Plan, BchError> {
+pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Plan, BchError> {
     use crate::data::reconcile::format::ReconcileOpt as o;
     use crate::data::write::WriteFlags as w;
     let fs = t.fs();

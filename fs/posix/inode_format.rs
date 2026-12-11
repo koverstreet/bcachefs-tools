@@ -136,25 +136,9 @@ xmacro! {
     }
 }
 
-#[stable_enum(open)]
-#[nr]
-/* subset of BCH_INODE_FIELDS */
-#[repr(u32)]
-#[mask(InodeOptIds: u16)]
-pub enum InodeOptId {
-    data_checksum(crate::format::CsumOpt),
-    compression(crate::data::compress::CompressionOptValue),
-    project(u32),
-    background_compression(crate::data::compress::CompressionOptValue),
-    data_replicas(u8),
-    promote_target(crate::alloc::disk_groups_format::TargetEncoded),
-    foreground_target(crate::alloc::disk_groups_format::TargetEncoded),
-    background_target(crate::alloc::disk_groups_format::TargetEncoded),
-    erasure_code(bool),
-    nocow(bool),
-    inodes_32bit(bool),
-    casefold(bool),
-}
+/* the options with the inode flag: opts.rs's slice of them */
+pub use crate::opts::{InodeOptId, InodeOptIds};
+pub(crate) use crate::opts::InodeOptId_arms;
 
 /* bits 20+ reserved for packed fields below: */
 #[stable_enum(open)]

@@ -31,7 +31,7 @@ use core::borrow::Borrow;
 use crate::btree::bkey::ValidateFlags;
 use crate::sb_err_on;
 use crate::data::{extents::ExtentCrcUnpacked, reconcile::format::ExtentReconcile};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::util::{vstructs::{plain_bytes, Unvalidated, Validated, VStruct}, Printbuf};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
@@ -296,7 +296,7 @@ impl Fs {
     /// The checksum type data written with @opts gets - none for nocow, which
     /// can't checksum what it overwrites in place, and encrypted on an
     /// encrypted filesystem.
-    pub fn data_checksum_type(&self, opts: &InodeOpts) -> CsumType {
+    pub fn data_checksum_type(&self, opts: &IoOpts) -> CsumType {
         if opts.nocow {
             return CsumType::none;
         }

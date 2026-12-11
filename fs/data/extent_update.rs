@@ -27,7 +27,7 @@ use crate::btree::update::extent_whiteout_type;
 use crate::posix::{inode_format::{InodeFlags, InodeV3}, inode, inode_opts};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::ReflinkP;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::journal::flush_wait::Flush;
 use crate::data::extents::{Allocation, Extents};
 use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, Ptrs};
@@ -282,7 +282,7 @@ impl<'t> TransAttempt<'_, 't> {
     /// to @new_i_size, i_sectors by @i_sectors_delta, at @extent_iter's
     /// snapshot. Its io options in @opts.
     pub(crate) fn extent_update_i_size_sectors(&self, extent_iter: &BtreeIter<'t>, new_i_size: u64,
-                                    mut i_sectors_delta: i64, opts: &mut InodeOpts)
+                                    mut i_sectors_delta: i64, opts: &mut IoOpts)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -407,7 +407,7 @@ impl<'t> TransAttempt<'_, 't> {
                                   })?;
         }
 
-        let mut opts = InodeOpts::default();
+        let mut opts = IoOpts::default();
         self.extent_update_i_size_sectors(iter, (k.k().p.offset << 9).min(new_i_size),
                                           s.i_sectors_delta, &mut opts)?;
 

@@ -31,7 +31,7 @@ use crate::data::reconcile::trigger::{PerSnapshotIoOpts, SetNeedsReconcileCtx};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data::reflink_format::ReflinkP;
 use crate::data_structures::{array_vec::ArrayVec, cuckoo::{Cuckoo, Private}};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::data::ec::stripe::WidenCache;
 use crate::data::ec::repair::stripe_raise_to;
@@ -367,7 +367,7 @@ fn scan_btree(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIo
 /// The indirect extents a reflink pointer holds references on, @refs, given
 /// @opts - its inode's: do_reconcile_scan_indirect().
 fn scan_indirect(trans: &TransGuard<'_>, scan: &ReconcileScan, res: &DiskReservation<&Fs>, refs: Range<u64>,
-                 s: &mut PerSnapshotIoOpts, raise: &mut StripesRaise<'_>, opts: &InodeOpts)
+                 s: &mut PerSnapshotIoOpts, raise: &mut StripesRaise<'_>, opts: &IoOpts)
     -> Result<(), BchError>
 {
     let mut iter = BtreeIter::new(trans, Btree::reflink, pos(0, refs.start),
@@ -461,7 +461,7 @@ impl<'a> StripesRaise<'a> {
     /// all want more is marked to be raised - Stripe's needs_raise - which
     /// makes up the extents' shortfall. In @k's attempt, as a spent one would
     /// skip @k's own update.
-    fn mark(&mut self, t: &TransAttempt<'_, '_>, opts: &InodeOpts, k: BkeySC<'_>) -> Result<(), BchError> {
+    fn mark(&mut self, t: &TransAttempt<'_, '_>, opts: &IoOpts, k: BkeySC<'_>) -> Result<(), BchError> {
         let fs = t.fs();
         let Some(kp) = k.arm::<Ptrs>().filter(|_| opts.erasure_code) else { return Ok(()) };
         let want = u32::from(opts.data_replicas).saturating_sub(1);
@@ -489,7 +489,7 @@ impl<'a> StripesRaise<'a> {
 }
 
 /// update_reconcile_opts(), for a scan: traced as the scan's.
-fn update_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, opts: &InodeOpts,
+fn update_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, opts: &IoOpts,
                iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>, scan: &ReconcileScan) -> Result<(), BchError>
 {
     let fs = t.fs();

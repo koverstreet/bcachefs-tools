@@ -47,7 +47,7 @@ use crate::{btree_trans, c, ratelimit};
 use crate::util::errno::Errno;
 use core::pin::Pin;
 use pin_init::{pin_data, pin_init, pinned_drop, stack_pin_init};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::vfs::inode::PagecacheAdd;
 
 type F = ReadFlags;
@@ -234,7 +234,7 @@ pub fn pools_exit(q: &Quiesced<'_>) {
 struct PagecacheRead<'a> {
     fs:       &'a Fs,
     inode:    &'a InodeInfo,
-    opts:     InodeOpts,
+    opts:     IoOpts,
     /// The readahead window: past this is the speculative extension
     orig_end: u64,
     extend:   bool,

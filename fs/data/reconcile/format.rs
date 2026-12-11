@@ -4,7 +4,7 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents_format::ExtentEntryType;
 use crate::format::CsumOpt;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::types::IntRepr;
 use cstruct_macros::{bitfield, stable_enum};
 
@@ -112,18 +112,9 @@ pub struct ExtentReconcileBp {
     idx:   u55,
 }
 
-#[stable_enum(open)]
-/* subset of BCH_INODE_OPTS */
-#[mask(ReconcileOpts: u8)]
-#[repr(u32)]
-pub enum ReconcileOpt {
-    data_replicas,
-    data_checksum,
-    erasure_code,
-    background_compression,
-    background_target,
-    promote_target,
-}
+/* the options with the reconcile flag: opts.rs's slice of them */
+pub use crate::opts::{ReconcileOpt, ReconcileOpts};
+pub(crate) use crate::opts::ReconcileOpt_arms;
 
 /// @v as a field of @bits holds it: its integer cut to them, as C's
 /// bitfield assignment cuts it.
@@ -138,10 +129,10 @@ impl ExtentReconcile {
     /// An entry with @opts' reconcile options, and whether the inode set
     /// each: io_opts_to_reconcile_opts(). Truncated to the entry's fields,
     /// as C's bitfield assignments truncate.
-    pub fn from_io_opts(opts: &InodeOpts) -> Self {
+    pub fn from_io_opts(opts: &IoOpts) -> Self {
         let mut r = Self::new();
         macro_rules! opts {
-            ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { $(
+            ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { $(
                 r.[<set_ $name>](truncated(opts.$name, Self::[<$name:upper _BITS>]));
                 r.[<set_ $name _from_inode>](opts.[<$name _from_inode>]().into());
             )* } };
@@ -152,9 +143,9 @@ impl ExtentReconcile {
 
     /// Each of @opts' reconcile options too big for its field - what
     /// from_io_opts() truncates - as (name, value).
-    pub fn too_big(opts: &InodeOpts) -> impl Iterator<Item = (&'static str, u64)> {
+    pub fn too_big(opts: &IoOpts) -> impl Iterator<Item = (&'static str, u64)> {
         macro_rules! opts {
-            ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { [$(
+            ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { [$(
                 (stringify!($name), opts.$name.into_bits().into(), Self::[<$name:upper _BITS>]),
             )*] } };
         }

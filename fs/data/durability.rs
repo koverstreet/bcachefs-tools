@@ -22,7 +22,7 @@ use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data::extents::{BkeyDurability, ExtentPtrDecoded};
 use crate::data::extents_format::Reservation;
 use crate::init::dev::DevsMask;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ec::stripe::ptr_matches_stripe;
 use crate::data::ptrs::{BkeyVPtrs, Branded, BtreePtrs, PtrMask, Ptrs, PtrsMut};
@@ -350,7 +350,7 @@ impl<K: BkeyV> BkeyVDurability for K {}
 /// on a copy, the whole key's online durability recomputed - a per-pointer
 /// delta can't count devices pointers share. Either renumbers the pointers,
 /// so @k comes back unbranded.
-pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &InodeOpts,
+pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &IoOpts,
                                           k: Branded<'id, TransBkey<'a, 't, PtrsMut>>, mask: PtrMask<'id>,
                                           kill: bool)
     -> Result<TransBkey<'a, 't, PtrsMut>, BchError>
@@ -386,7 +386,7 @@ pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &Inode
 /// Of @k's pointers in @mask, the stripe_ptrs it can do without, dropped -
 /// tried on a copy, as drop_extra_durability().
 /// The devices are gathered first: dropping a stripe_ptr moves the entries.
-pub fn drop_extra_ec_durability<'id>(t: &TransAttempt<'_, '_>, opts: &InodeOpts,
+pub fn drop_extra_ec_durability<'id>(t: &TransAttempt<'_, '_>, opts: &IoOpts,
                                      k: &mut Branded<'id, TransBkey<'_, '_, PtrsMut>>, mask: PtrMask<'id>)
     -> Result<(), BchError>
 {

@@ -19,7 +19,7 @@ use crate::alloc::{disk_groups_format::TargetEncoded, write_point::WritePointSpe
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
 use sum_refinements::Form;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::util::{time_stats::TimeStat, atomic::try_update, refcount::TryRefcount, task::Resume};
 use crate::errcode::{Errcode, BchError};
 use crate::data::extents::BkeyVExtents;
@@ -110,7 +110,7 @@ pub(crate) async fn run<'h>(mut u: Body<'h>, read: ReadDone, start_time: u64) {
 
 // ── Making one ───────────────────────────────────────────────────────────
 
-fn should_promote(fs: &Fs, k: BkeySC<'_>, opts: &InodeOpts) -> Result<(), BchError> {
+fn should_promote(fs: &Fs, k: BkeySC<'_>, opts: &IoOpts) -> Result<(), BchError> {
     assert!(opts.promote_target != TargetEncoded::NONE, "should_promote() with no promote target");
 
     if k.arm::<Ptrs>().is_some_and(|k| k.has_target(fs, opts.promote_target.into())) {
@@ -148,7 +148,7 @@ impl UpdateBody<InFlight, ReadDone> for PromoteBody {
 /// A promote's task, awaiting its read.
 pub(crate) type PromoteTask = AwaitingRead<PromoteBody>;
 
-fn promote_new<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, btree: Btree, k: BkeySC<'_>, opts: &InodeOpts,
+fn promote_new<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, btree: Btree, k: BkeySC<'_>, opts: &IoOpts,
                    failed: Option<&mut IoFailures>) -> Result<PromoteTask, BchError> {
 
     if failed.is_none() {
@@ -211,7 +211,7 @@ pub(crate) struct Promoted {
 // is in the frame of every read's fragment_of()
 #[inline(never)]
 pub(crate) fn promote_alloc<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, k: BkeySC<'_>, orig: &'r Rbio,
-                                opts: &InodeOpts, failed: Option<&mut IoFailures>)
+                                opts: &IoOpts, failed: Option<&mut IoFailures>)
     -> Result<Option<Promoted>, BchError>
 {
     let self_healing = failed.is_some();

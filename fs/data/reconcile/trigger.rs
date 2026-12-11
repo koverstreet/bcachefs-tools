@@ -17,7 +17,7 @@ use crate::btree::bbpos::Bbpos;
 use crate::data::reconcile::format::{ExtentRebalanceV1, ExtentReconcile,
     ExtentReconcileBp, ReconcileOpt, ReconcileTypes, ReconcileWorkId};
 use crate::init::{dev::DevsMask, error::BkeyValidate};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
 use crate::errcode::BchError;
@@ -40,7 +40,7 @@ pub enum SetNeedsReconcileCtx {
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct SnapshotIoOptsEntry {
     pub snapshot: u32,
-    pub io_opts: InodeOpts,
+    pub io_opts: IoOpts,
 }
 
 #[derive(Default)]
@@ -51,7 +51,7 @@ pub struct PerSnapshotIoOpts {
     pub inum_scan_cookie: bool,
     pub dev_cookie: DevsMask,
 
-    pub fs_io_opts: InodeOpts,
+    pub fs_io_opts: IoOpts,
     pub d: Vec<SnapshotIoOptsEntry>,
 }
 

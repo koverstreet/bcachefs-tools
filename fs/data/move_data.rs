@@ -51,7 +51,7 @@ use crate::bcachefs_ioctl::{DataOp, DataProgressDataTypeSpecial, IoctlData,
 use crate::btree::bbpos::Bbpos;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 use crate::data::reconcile::trigger::{PerSnapshotIoOpts, SetNeedsReconcileCtx};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::errcode::{Errcode as err, BchError};
 use crate::data::ec::repair::{scrub_stripe_block, stripe_block_to_scrub};
 use crate::data::moving::{key_sectors, BucketMoves, MoveStats, Moving, MovingCtxt, MoveBucketKey};
@@ -72,7 +72,7 @@ use crate::format::{Bpos, Btree, DataType, DataTypes, Backpointer, CsumType};
 /// What to move: of @k, in @btree, with @io_opts, the move's options filled
 /// in, and whether to. In the walk's attempt, so it can look things up - an
 /// error, or a restart, is the walk's.
-pub type Pred<'p> = dyn FnMut(&TransAttempt<'_, '_>, Btree, BkeySC<'_>, &InodeOpts,
+pub type Pred<'p> = dyn FnMut(&TransAttempt<'_, '_>, Btree, BkeySC<'_>, &IoOpts,
                               &mut DataUpdateOpts) -> Result<bool, BchError> + 'p;
 
 // ── Moving a key ─────────────────────────────────────────────────────────
@@ -81,7 +81,7 @@ pub type Pred<'p> = dyn FnMut(&TransAttempt<'_, '_>, Btree, BkeySC<'_>, &InodeOp
 /// move: so a btree node's is traced here. @k is a copy - the rewrite frees
 /// the node the key was in.
 #[cold]
-fn move_btree_node_trace(fs: &Fs, opts: &InodeOpts, data_opts: &DataUpdateOpts, k: BkeySC<'_>,
+fn move_btree_node_trace(fs: &Fs, opts: &IoOpts, data_opts: &DataUpdateOpts, k: BkeySC<'_>,
                          ret: Result<(), BchError>) {
     let sectors = fs.btree_sectors().into();
     let msg = |out: &mut Printbuf| {
@@ -112,7 +112,7 @@ impl<'a> Moving<'a> {
         &self,
         t:         &TransAttempt<'_, '_>,
         bucket:    Option<&BucketMoves>,
-        opts:      &InodeOpts,
+        opts:      &IoOpts,
         data_opts: &DataUpdateOpts,
         iter:      &BtreeIter<'_>,
         level:     u32,
@@ -150,7 +150,7 @@ impl<'a> Moving<'a> {
         }
     }
 
-    fn move_btree_node(&self, t: &TransAttempt<'_, '_>, opts: &InodeOpts, data_opts: &DataUpdateOpts,
+    fn move_btree_node(&self, t: &TransAttempt<'_, '_>, opts: &IoOpts, data_opts: &DataUpdateOpts,
                        iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
         use crate::alloc::foreground::Watermark as wm;
         let fs = t.fs();
@@ -232,7 +232,7 @@ impl Moving<'_> {
     /// returning once the moves are issued.
     pub fn move_data_btree(&self, btree: Btree, levels: Range<u32>, start: Bpos, end: Bpos,
                            name: &str,
-                           mut pred: impl FnMut(&TransAttempt<'_, '_>, Btree, BkeySC<'_>, &InodeOpts,
+                           mut pred: impl FnMut(&TransAttempt<'_, '_>, Btree, BkeySC<'_>, &IoOpts,
                                                 &mut DataUpdateOpts) -> Result<bool, BchError>)
         -> Result<(), BchError>
     {
@@ -381,7 +381,7 @@ impl PhysWalker<'_, '_, '_> {
 
 /// The evacuates' predicate: the pointers @kill picks moved, to the
 /// background target.
-pub(crate) fn evacuate_ptrs(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, io_opts: &InodeOpts,
+pub(crate) fn evacuate_ptrs(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, io_opts: &IoOpts,
                             data_opts: &mut DataUpdateOpts, mut kill: impl FnMut(&ExtentPtrDecoded) -> bool)
     -> Result<bool, BchError>
 {

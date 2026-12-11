@@ -38,6 +38,11 @@
 //! name_or_default()        OptsGiven's: those given, or the default
 //! load()                   OptsPeek's, the filesystem's c->opts as anyone
 //!                          reads it, an option at a time: a copy
+//! #[slice(struct NAME      a struct of the options with FLAG, each its
+//!   = FLAG { fields })]    value's type, and fields of its own; and
+//!                          NAME_members!, those options as a list
+//! #[slice(enum NAME        an enum of them, each valued as its
+//!   = FLAG)]               #[opt(FLAG = N)] says
 //! ```
 
 use proc_macro2::{Literal, TokenStream};
@@ -57,6 +62,8 @@ struct OptAttr {
     sb:      Option<SbField>,
     default: Option<Expr>,
     hint:    Option<Expr>,
+    /// `FLAG = N`: its value in the enum slice of FLAG's options
+    slots:   Vec<(Ident, syn::LitInt)>,
 }
 
 /// An option's superblock field, on @host: an Le* integer, or what its
@@ -91,13 +98,77 @@ impl Parse for OptAttr {
                 }
                 "default" => a.default = Some(input.parse()?),
                 "hint" => a.hint = Some(input.parse()?),
-                _ => return Err(Error::new_spanned(&k, format!("{k}: not an #[opt] key"))),
+                _ => a.slots.push((k, input.parse()?)),
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>().map_err(|e| Error::new(e.span(), "expected `, key = value`"))?;
             }
         }
         Ok(a)
+    }
+}
+
+/// A #[slice(..)] of the options with FLAG:
+/// - `#[attrs] VIS struct NAME = FLAG { fields }`, a struct of them, each its
+///   value's type, and fields of its own - and NAME_members!, them as a list;
+/// - `#[attrs] VIS enum NAME = FLAG`, an enum of them, each with its value's
+///   type, valued as each one's #[opt(FLAG = N)] says: a stable value, which
+///   their order in Opts isn't.
+struct Slice {
+    attrs:  Vec<syn::Attribute>,
+    vis:    syn::Visibility,
+    name:   Ident,
+    flag:   Ident,
+    /// a struct's own fields; None for an enum
+    fields: Option<syn::FieldsNamed>,
+}
+
+impl Parse for Slice {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let attrs = input.call(syn::Attribute::parse_outer)?;
+        let vis = input.parse()?;
+        let is_enum = input.parse::<Option<Token![enum]>>()?.is_some();
+        if !is_enum {
+            input.parse::<Token![struct]>()?;
+        }
+        let name = input.parse()?;
+        input.parse::<Token![=]>()?;
+        let flag = input.parse()?;
+        let fields = if is_enum { None } else { Some(input.parse()?) };
+        Ok(Slice { attrs, vis, name, flag, fields })
+    }
+}
+
+impl Slice {
+    fn expand(&self, opts: &[Opt<'_>]) -> syn::Result<TokenStream> {
+        let Slice { attrs, vis, name, flag, fields } = self;
+        let opts: Vec<_> = opts.iter().filter(|f| f.attr.flags.contains(flag)).collect();
+        let Some(fields) = fields else {
+            let value = |f: &Opt<'_>| f.attr.slots.iter().find(|(k, _)| k == flag).map(|(_, v)| v.clone())
+                .ok_or_else(|| Error::new_spanned(f.name, format!("{}: in {name}, it's #[opt({flag} = N)]", f.name)));
+            let mut values = opts.iter().map(|f| Ok((value(f)?.base10_parse::<u64>()?, *f))).collect::<syn::Result<Vec<_>>>()?;
+            // in value order: an array of one per value, ArrayEnum's, is in declaration order
+            values.sort_by_key(|(v, _)| *v);
+            let variants = values.iter().map(|(v, f)| {
+                let (n, ty, v) = (f.name, f.ty, Literal::u64_unsuffixed(*v));
+                quote!(#n(#ty) = #v)
+            });
+            return Ok(quote! {
+                #(#attrs)*
+                #vis enum #name { #(#variants,)* }
+            });
+        };
+        let (names, tys): (Vec<_>, Vec<_>) = opts.iter().map(|f| (f.name, f.ty)).unzip();
+        let own = fields.named.iter();
+        let members = crate::tokens::list_macro(&format_ident!("{name}_members"), quote!(#((#names, #tys),)*));
+        Ok(quote! {
+            #(#attrs)*
+            #vis struct #name {
+                #(pub #names: #tys,)*
+                #(#own,)*
+            }
+            #members
+        })
     }
 }
 
@@ -330,8 +401,22 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let or_defaults = names.iter().map(|n| format_ident!("{n}_or_default"));
     let nr = Literal::usize_unsuffixed(opts.len());
+    let slices = input.attrs.iter().filter(|a| a.path().is_ident("slice"))
+        .map(|a| a.parse_args::<Slice>())
+        .collect::<syn::Result<Vec<_>>>()?;
+    // an #[opt] key not its own is its value in an enum slice it's in
+    for f in &opts {
+        if let Some((k, _)) = f.attr.slots.iter().find(|(k, _)| !f.attr.flags.contains(k) ||
+                !slices.iter().any(|s| s.fields.is_none() && s.flag == *k)) {
+            return Err(Error::new_spanned(k, format!("{}: {k}: not an #[opt] key, nor an enum slice of \
+                                                      options with the {k} flag it has", f.name)));
+        }
+    }
+    let slices = slices.iter().map(|s| s.expand(&opts)).collect::<syn::Result<Vec<_>>>()?;
 
     Ok(quote! {
+        #(#slices)*
+
         pub const NR: usize = #nr;
 
         /// An option and its value: a variant each, its field's name and type.

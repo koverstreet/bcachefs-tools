@@ -53,7 +53,7 @@ use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::posix::{inode, quota};
 use crate::posix::inode_opts::{self, InodeOpt, InodeOptChange};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, SpinLockIrq, TwoStateLock,
     TwoState, TwoStateGuard};
 use crate::{new_lock, prt};
@@ -357,7 +357,7 @@ impl<St> InodeInfo<St> {
 
     // not inlined: its copy of the inode would be in every IO entry point's frame
     #[inline(never)]
-    pub fn io_opts(&self) -> InodeOpts {
+    pub fn io_opts(&self) -> IoOpts {
         inode_opts::get_inode(self.fs(), &self.inode())
     }
 

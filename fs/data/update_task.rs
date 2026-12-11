@@ -31,7 +31,7 @@
 use crate::btree::{bkey::BkeySC, iter::{BtreeIter, TransAttempt}};
 use crate::util::errno::Errno;
 use crate::alloc::write_point::WritePointSpecifier;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::data::moving::{Moving, MovingRef, MovingShared};
 use crate::data::read::ReadDone;
 use crate::data::scrub_journal::BadRef;
@@ -134,7 +134,7 @@ impl<F: Future + Send, K> Spawned<F, K> {
     /// for its read: listed. On error the box is dropped.
     #[allow(clippy::too_many_arguments)]
     pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
-                wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
+                wp: WritePointSpecifier, io_opts: &IoOpts, data_opts: DataUpdateOpts,
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<F, K>, BchError> {
         let Spawned { slot, on, fs_ref } = self;
         let mut slot = slot.init(Update::init(DataUpdate::init(wp, io_opts, data_opts, btree, k, fs_ref)))?;

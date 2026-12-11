@@ -38,7 +38,6 @@ use crate::util::{parse_human_u64, HumanReadable, Printbuf, ToText};
 use crate::data_structures::enum_set::{BitEnum, EnumSet};
 use crate::os::sysfs::parse_int;
 use core::ffi::CStr;
-use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms};
 use crate::data::compress::CompressionOptValue;
 use crate::format::{CsumOpt, ErrorAction, StrHashOpt, VersionUpgradeOpt,
     WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt, SbFieldExtWhole,
@@ -73,6 +72,8 @@ pub enum OptFlag {
     hidden = 11,
     mount_old = 12,         /* May not be specified at mount time, but don't fail the mount */
     nodoc = 13,             /* Omit from generated documentation */
+    io = 14,                /* An inode option data is written with: IoOpts */
+    reconcile = 15,         /* An io option reconcile moves data to match: ReconcileOpt */
 }
 
 /* the ratelimit_errors option's default: on in the kernel */
@@ -121,6 +122,31 @@ pub type AtomicOptsMask = bitvec::array::BitArray<[core::sync::atomic::AtomicUsi
  */
 #[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable, Publish, TypeInfo, Options)]
+#[slice(
+    /// The io options data is written with - the filesystem's, an inode's,
+    /// a key's: get_io_opts() - and of each whether it's the inode's.
+    #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+    pub struct IoOpts = io {
+        /* the options that are the inode's, not the filesystem's */
+        from_inode: InodeOptIds,
+        pub change_cookie: u32,
+    }
+)]
+#[slice(
+    /* subset of BCH_INODE_FIELDS: its values bi_fields_set's bits */
+    #[stable_enum(open)]
+    #[nr]
+    #[repr(u32)]
+    #[mask(InodeOptIds: u16)]
+    pub enum InodeOptId = inode
+)]
+#[slice(
+    /* subset of BCH_INODE_OPTS: its values ExtentReconcile's need_rb bits */
+    #[stable_enum(open)]
+    #[mask(ReconcileOpts: u8)]
+    #[repr(u32)]
+    pub enum ReconcileOpt = reconcile
+)]
 pub struct Opts {
     /// Filesystem block size
     #[opt(min = 512, max = 1 << 15,
@@ -168,7 +194,7 @@ pub struct Opts {
 
     /// Number of data replicas
     #[opt(min = 1, max = REPLICAS_MAX,
-          flags = fs | inode | format | mount_old | runtime,
+          flags = fs | inode | io | reconcile | format | mount_old | runtime, inode = 4, reconcile = 0,
           sb = Sb::data_replicas_want,
           default = 1,
           hint = "#")]
@@ -189,7 +215,7 @@ pub struct Opts {
     pub metadata_checksum: CsumOpt,
 
     /// Checksum type for data writes
-    #[opt(flags =fs | inode | format | mount_old | runtime,
+    #[opt(flags =fs | inode | io | reconcile | format | mount_old | runtime, inode = 0, reconcile = 1,
           sb = Sb::data_csum_type,
           default = CsumOpt::crc32c)]
     pub data_checksum: CsumOpt,
@@ -199,13 +225,13 @@ pub struct Opts {
     pub checksum_err_retry_nr: u8,
 
     /// Compression type for data writes
-    #[opt(flags =fs | inode | format | mount_old | runtime,
+    #[opt(flags =fs | inode | io | format | mount_old | runtime, inode = 1,
           sb = Sb::compression_type,
           default = CompressionOptValue::NONE)]
     pub compression: CompressionOptValue,
 
     /// Compression type for background moves
-    #[opt(flags =fs | inode | format | mount_old | runtime,
+    #[opt(flags =fs | inode | io | reconcile | format | mount_old | runtime, inode = 3, reconcile = 3,
           sb = Sb::background_compression_type,
           default = CompressionOptValue::NONE)]
     pub background_compression: CompressionOptValue,
@@ -223,25 +249,26 @@ pub struct Opts {
     pub metadata_target: TargetEncoded,
 
     /// Device or label for foreground writes
-    #[opt(flags =fs | inode | format | mount_old | runtime,
+    #[opt(flags =fs | inode | io | format | mount_old | runtime, inode = 6,
           sb = Sb::foreground_target,
           hint = "(target)")]
     pub foreground_target: TargetEncoded,
 
     /// Device or label to move data to in the background
-    #[opt(flags =fs | inode | format | mount_old | runtime,
+    #[opt(flags =fs | inode | io | reconcile | format | mount_old | runtime, inode = 7, reconcile = 4,
           sb = Sb::background_target,
           hint = "(target)")]
     pub background_target: TargetEncoded,
 
     /// Device or label to promote data to on read
-    #[opt(flags =fs | inode | format | mount_old | runtime,
+    #[opt(flags =fs | inode | io | reconcile | format | mount_old | runtime, inode = 5, reconcile = 5,
           sb = Sb::promote_target,
           hint = "(target)")]
     pub promote_target: TargetEncoded,
 
     /// Enable erasure coding (RAID5/6; data replicas are capped at 3)
-    #[opt(flags = fs | inode | format | mount_old | runtime, sb = Sb::erasure_code)]
+    #[opt(flags = fs | inode | io | reconcile | format | mount_old | runtime, inode = 8, reconcile = 2,
+          sb = Sb::erasure_code)]
     pub erasure_code: bool,
 
     /// Cap data blocks per EC stripe (0 = use all active devs)
@@ -249,7 +276,7 @@ pub struct Opts {
     pub ec_max_data_blocks: u8,
 
     /// Dirent lookups are casefolded
-    #[opt(flags = fs | inode | format, sb = Sb::casefold)]
+    #[opt(flags = fs | inode | format, inode = 11, sb = Sb::casefold)]
     pub casefold: bool,
 
     /// Disable casefolding filesystem wide
@@ -257,7 +284,7 @@ pub struct Opts {
     pub casefold_disabled: bool,
 
     /// Constrain inode numbers to 32 bits
-    #[opt(flags = fs | inode | format | mount | runtime, sb = Sb::inode_32bit)]
+    #[opt(flags = fs | inode | format | mount | runtime, inode = 10, sb = Sb::inode_32bit)]
     pub inodes_32bit: bool,
 
     /// Shard new inode numbers by CPU id
@@ -511,13 +538,13 @@ pub struct Opts {
     pub version_upgrade: VersionUpgradeOpt,
 
     /* the inode stores it plus one: u32::MAX isn't one */
-    #[opt(max = u32::MAX - 1, flags = inode | nodoc)]
+    #[opt(max = u32::MAX - 1, flags = inode | nodoc, inode = 2)]
     pub project: u32,
 
     /// Nocow mode: Writes will be done in place when possible.
     /// Snapshots and reflink will still cause writes to be COW
     /// Implicitly disables data checksumming, compression and encryption
-    #[opt(flags = fs | format | mount | runtime | inode, sb = Sb::nocow)]
+    #[opt(flags = fs | format | mount | runtime | inode | io, inode = 9, sb = Sb::nocow)]
     pub nocow: bool,
 
     /// Enable nocow mode: enables runtime locking in
@@ -635,40 +662,22 @@ pub struct Opts {
     pub ec_stripe_buf_limit: u8,
 }
 
-/* inode opts: */
-macro_rules! __bch_inode_opts_0 {
-    ([$($acc:tt)*] $(($_name:tt, $_nr:expr, $($_ty:tt)+)),* $(,)?) => {
-        InodeOptId_arms!(__bch_inode_opts_1 [
-            $($acc)*
-            $(pub $_name: $($_ty)+,)*
-        ]);
-    };
-}
-macro_rules! __bch_inode_opts_1 {
-    ([$($acc:tt)*] $(($_name:tt $(, $($__rest:tt)*)?)),* $(,)?) => { ::paste::paste! {
-        impl InodeOpts {
+macro_rules! io_opts_from_inode {
+    ($(($name:ident, $ty:ty)),* $(,)?) => { ::paste::paste! {
+        impl IoOpts {
             $(
-                pub fn [<$_name _from_inode>](&self) -> bool {
-                    self.from_inode.has(InodeOptId::$_name)
+                pub fn [<$name _from_inode>](&self) -> bool {
+                    self.from_inode.has(InodeOptId::$name)
                 }
 
-                pub fn [<set_ $_name _from_inode>](&mut self, v: bool) {
-                    self.from_inode.set(InodeOptId::$_name, v)
+                pub fn [<set_ $name _from_inode>](&mut self, v: bool) {
+                    self.from_inode.set(InodeOptId::$name, v)
                 }
             )*
         }
-
-        #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
-        pub struct InodeOpts {
-            $($acc)*
-            /* the options that are the inode's, not the filesystem's */
-            from_inode: InodeOptIds,
-
-            pub change_cookie: u32,
-        }
     } };
 }
-InodeOptId_arms!(__bch_inode_opts_0 []);
+IoOpts_members!(io_opts_from_inode);
 
 /// By index(): bch_opts' #[opt]s.
 pub static OPTS: [&'static dyn Opt; NR] = Opts::TABLE;

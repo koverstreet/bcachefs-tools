@@ -105,7 +105,7 @@ fn expand_syn(what: &str, f: impl FnOnce() -> syn::Result<TokenStream>) -> proc_
 }
 
 /// bch_opts' options, a field each: options.rs.
-#[proc_macro_derive(Options, attributes(opt))]
+#[proc_macro_derive(Options, attributes(opt, slice))]
 pub fn derive_options(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_syn("#[derive(Options)]", || options::derive(syn::parse(input)?))
 }

@@ -723,7 +723,7 @@ use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, InlineDataCsum};
 use crate::data::update::{DataUpdateIndex, IOPRIO_IDLE};
 use crate::init::dev::{AtomicDevsMask, DevsList};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::util::time_stats::TimeStat;
 use crate::data::inline_data::InlineDataMut;
@@ -775,7 +775,7 @@ nest! {
     #[repr(C)]
     #[derive(BitfieldMembers, TypeInfo, Init)]
     #[init(by_value)]
-    #[init_args(fs: &Fs, opts: InodeOpts)]
+    #[init_args(fs: &Fs, opts: IoOpts)]
     pub struct WriteArgs {
         pub flags: WriteFlags,
 
@@ -822,13 +822,13 @@ nest! {
          * disagree, they do so deliberately.
          *
          * TODO: this should be the compact reconcile opts, not a full
-         * InodeOpts - the write path doesn't need foreground vs background
+         * IoOpts - the write path doesn't need foreground vs background
          * compression, its caller should be choosing that. Then the read bio
          * can carry the effective opts per extent too, and
          * read_extent_rbio_alloc() stops looking up a reflink_v's own.
          */
         #[init(opts)]
-        pub opts: InodeOpts,
+        pub opts: IoOpts,
 
         pub subvol: u32,
         #[init(crate::POS_MAX)]

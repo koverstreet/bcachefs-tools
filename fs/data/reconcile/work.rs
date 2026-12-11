@@ -71,7 +71,7 @@ use crate::data::extents::ReadFlags;
 use crate::data::reconcile::FsReconcile;
 use crate::data::reconcile::format::{ReconcileWorkId, ReconcileWorkId as w};
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::data::ec::repair::{stripe_open, stripe_repair, RepairRound, StripeRepair};
 use crate::data::moving::{key_sectors, BucketMoves, Moving, MovingCtxt, MovingRef, MovingShared};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs, PtrsMut};
@@ -448,7 +448,7 @@ struct Walker<'a, 'f> {
 }
 
 /// What do_reconcile() traces for a key: the move it started, if it did.
-type Moved = Option<(InodeOpts, DataUpdateOpts)>;
+type Moved = Option<(IoOpts, DataUpdateOpts)>;
 
 /// The iterator flags for reconciling a key in @btree: getting a stripe's
 /// handle needs it intent locked, so the stripe trigger can't delete the

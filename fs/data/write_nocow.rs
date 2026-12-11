@@ -10,7 +10,7 @@ use crate::c;
 use crate::util::errno::Errno;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Extent};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::sb::members::DevWriteRefKind;
 use crate::journal::flush_wait::Flush;
 use crate::data_structures::{dst_room::DstRoomIn, array_vec::ArrayVec};
@@ -79,7 +79,7 @@ fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeI
      * since been created. The write is still outstanding, so we're ok
      * w.r.t. snapshot atomicity:
      */
-    let mut opts = InodeOpts::default();
+    let mut opts = IoOpts::default();
 
     t.extent_update_i_size_sectors(iter, (new.k().p.offset << 9).min(op.new_i_size), 0, &mut opts)?;
     new.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_foreground,

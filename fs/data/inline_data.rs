@@ -14,7 +14,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFl
 use crate::util::errno::Errno;
 use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataCsumFlag, InlineDataV2};
 use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::data::checksum::csum_err_msg;
 use crate::errcode::BchError;
 use crate::format::{Bpos, Btree, Csum, CsumType};
@@ -156,7 +156,7 @@ impl InlineDataCsum {
     /// For @data, written now with @opts: offset 0, the checksum @opts'
     /// data_checksum says - none for none, or for nocow - never an encryption
     /// type, whatever the filesystem is.
-    pub fn new(fs: &Fs, opts: &InodeOpts, data: &[u8]) -> Self {
+    pub fn new(fs: &Fs, opts: &IoOpts, data: &[u8]) -> Self {
         let ty = if opts.nocow {
             CsumType::none
         } else {

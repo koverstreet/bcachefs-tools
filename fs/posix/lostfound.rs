@@ -27,7 +27,7 @@ use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, Subvolume};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::dirent::{self, DType, Dirent, DirentTarget, Dirents};
 use crate::errcode::{Errcode, BchError, Found};
-use crate::posix::{inode, inode_opts, namei, str_hash};
+use crate::posix::{inode, namei, str_hash};
 use crate::snapshots::{snapshot, subvolume};
 use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf, log::{LogLevel, LogMsg}};
 use crate::message;
@@ -121,9 +121,8 @@ fn create_lostfound(
     lostfound.bi_dir      = root_inode.bi_inum;
     lostfound.bi_snapshot = snapshot;
 
-    let is_32bit = inode_opts::get_inode(fs, root_inode).inodes_32bit;
     let mut iter = BtreeIter::uninit(t.trans());
-    inode::create(t, &mut iter, &mut lostfound, snapshot, is_32bit)?;
+    inode::create(t, &mut iter, &mut lostfound, snapshot, namei::inodes_32bit(fs, root_inode))?;
 
     iter.set_snapshot(snapshot);
     iter.traverse(t)?;

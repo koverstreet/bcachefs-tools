@@ -16,7 +16,7 @@ use crate::data::{extents_format::ExtentPtr, reflink_format::ReflinkV};
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpts, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::init::dev::DevsMask;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::durability::BkeyVDurability;
 use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs, PtrsMut};
@@ -36,7 +36,7 @@ use core::mem::size_of;
 fn should_have_rb_opts(k: &impl BkeyV, r: &ExtentReconcile) -> bool {
     if k.is::<ReflinkV>() {
         macro_rules! any_from_inode {
-            ($(($name:tt, $nr:expr)),* $(,)?) => { crate::paste! { false $(|| r.[<$name _from_inode>]() != 0)* } };
+            ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { false $(|| r.[<$name _from_inode>]() != 0)* } };
         }
         if ReconcileOpt_arms!(any_from_inode) {
             return true;
@@ -57,7 +57,7 @@ struct NeedsReconcile {
 /// pointers need, and which are moving - and the padding pointers it should
 /// gain or lose; None if it has them already. A stripe goes by its
 /// needs_reconcile bit: data_replicas work, or none.
-fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOpts)
+fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
     -> Result<Option<NeedsReconcile>, BchError>
 {
     use crate::data::reconcile::format::ReconcileOpt as o;
@@ -295,7 +295,7 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
     let old = old.copied().unwrap_or(ExtentReconcile::from_bits(0));
     let diff = Msg(|out: &mut Printbuf| {
         macro_rules! diff {
-            ($(($name:tt, $nr:expr)),* $(,)?) => { $(
+            ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { $(
                 if new_need_rb.has(o::$name) {
                     write!(out, "\n{} {} != {}", stringify!($name), old.$name(), new.$name());
                 }
@@ -316,7 +316,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
     /// or dropped. New work must be allowed - new_needs_rb_allowed().
     /// Its room is what it's grown into.
     pub fn set_needs_reconcile(&mut self, t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
-                               opts: &InodeOpts, ctx: SetNeedsReconcileCtx,
+                               opts: &IoOpts, ctx: SetNeedsReconcileCtx,
                                opt_change_cookie: u32) -> Result<(), BchError> {
         let fs = t.fs();
 
@@ -419,7 +419,7 @@ pub(crate) fn extent_trigger_set_needs_reconcile(t: &TransAttempt<'_, '_>, op: &
 /// reachable yet - its pointer, @k, is the split's, and completion computes its
 /// reconcile state:
 pub fn update_reconcile_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
-                             opts: &InodeOpts, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>,
+                             opts: &IoOpts, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>,
                              ctx: SetNeedsReconcileCtx) -> Result<(), BchError> {
     let flags = iter.iter_flags();
     assert!(!flags.contains(BtreeIterFlags::IS_EXTENTS), "update_reconcile_opts() on an extents iterator");

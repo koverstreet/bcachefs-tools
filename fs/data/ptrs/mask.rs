@@ -29,7 +29,7 @@ use core::ops::{BitAnd, BitOr, BitOrAssign};
 use crate::data::extents_format::ExtentPtr;
 use bitvec::BitArr;
 use crate::format::BKEY_PTRS_MAX;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 
 /// A set of a key's pointers, by their index among them, at rest: of a key
 /// whoever reads it has to know.
@@ -228,7 +228,7 @@ impl<'id, 'a, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'a, 't, V>> {
     /// shouldn't keep (drop_extra_cached_ptrs()). That can include some of
     /// @m's own: an erasure coded one, one outside the cache target, or one
     /// after another cached pointer.
-    pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &InodeOpts, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
+    pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &IoOpts, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
         for (i, ptr) in self.ptrs_mut(fs).enumerate() {
             if m.contains(i) {
                 ptr.set_cached(1);

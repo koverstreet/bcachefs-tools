@@ -11,7 +11,7 @@ use crate::btree::bkey::pos;
 use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::{foreground::{OPEN_BUCKETS_COUNT, Watermark}, write_point::WritePointSpecifier};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::util::time_stats::TimeStat;
 use crate::vfs::inode::InodeInfoFlag;
 use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
@@ -44,7 +44,7 @@ use pin_init::{pin_data, pin_init};
 #[repr(C)]
 struct Io {
     mapping:     Mapping,
-    opts:        InodeOpts,
+    opts:        IoOpts,
     nr_replicas: u32,
     write_point: WritePointSpecifier,
     /* its folios' reservations, at one count */
@@ -78,7 +78,7 @@ pub fn pools_exit(q: &Quiesced<'_>) {
 
 struct WritepageState {
     io:   Option<Slot>,
-    opts: InodeOpts,
+    opts: IoOpts,
 }
 
 impl BioSubmit for Io {

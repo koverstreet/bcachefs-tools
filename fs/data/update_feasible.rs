@@ -21,7 +21,7 @@ use crate::btree::{bkey::{BkeySC, BkeyV}, iter::TransAttempt};
 use sum_refinements::Form;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::dev::DevsList;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{extent_ptr_durability, BkeyVDurability};
@@ -144,7 +144,7 @@ impl Fs {
     /// "succeeds" off target and requeues forever; and the replacement gets
     /// whatever durability the filesystem has, which trades replicas for
     /// placement if it's less - worth it only to evacuate.
-    fn write_btree_feasible(&self, opts: &InodeOpts, data_opts: &DataUpdateOpts,
+    fn write_btree_feasible(&self, opts: &IoOpts, data_opts: &DataUpdateOpts,
                             k: BkeySC<'_, BtreePtrs>, mut trace: Option<&mut Printbuf>) -> Result<(), BchError> {
         let evacuating = self.btree_ptr_has_dev_evacuating(k);
         let replicas = u32::from(opts.data_replicas);
@@ -180,7 +180,7 @@ impl Fs {
         if worth_it { Ok(()) } else { no_room(self, coming) }
     }
 
-    pub fn data_update_write_feasible(&self, opts: &InodeOpts, data_opts: &DataUpdateOpts,
+    pub fn data_update_write_feasible(&self, opts: &IoOpts, data_opts: &DataUpdateOpts,
                                       devs_have: &DevsList, k: BkeySC<'_>,
                                       mut trace: Option<&mut Printbuf>) -> Result<(), BchError> {
         let btree = k.arm::<BtreePtrs>();
@@ -214,7 +214,7 @@ impl TransAttempt<'_, '_> {
     /// Ok if the update can be done; otherwise why not, a data_update_fail_*
     /// or ec_alloc_failed error, explained into @trace too. Getting a stripe
     /// head takes mutexes, so it can restart.
-    pub fn can_do_data_update(&self, opts: &InodeOpts, data_opts: &DataUpdateOpts,
+    pub fn can_do_data_update(&self, opts: &IoOpts, data_opts: &DataUpdateOpts,
                               k: BkeySC<'_>, mut trace: Option<&mut Printbuf>) -> Result<(), BchError> {
         let fs = self.fs();
         let mut devs_have = DevsList::default();

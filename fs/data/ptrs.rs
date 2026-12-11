@@ -32,7 +32,7 @@ use crate::data::extents_format::{BtreePtr, BtreePtrV2, Extent, ExtentCrc32, Ext
     ExtentCrc128, ExtentCrc64, ExtentFlags, ExtentCrc64Bits,
     ExtentCrc128Bits, AnyExtentEntry, extent_entry_type_at};
 use crate::init::dev::DevsList;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::fs::Fs;
 use crate::debug::trace::events;
@@ -429,7 +429,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
     }
 
     /// The first of its cached pointers that shouldn't be, and why.
-    fn cached_ptr_to_drop(&self, fs: &Fs, opts: &InodeOpts) -> Option<(EntryPos, &'static str)> {
+    fn cached_ptr_to_drop(&self, fs: &Fs, opts: &IoOpts) -> Option<(EntryPos, &'static str)> {
         let rcu = read_lock();
         let mut have_cached = false;
 
@@ -578,7 +578,7 @@ impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
     }
 
     /// Drops the cached pointers it shouldn't have.
-    pub fn drop_extra_cached_ptrs(&mut self, fs: &Fs, opts: &InodeOpts) {
+    pub fn drop_extra_cached_ptrs(&mut self, fs: &Fs, opts: &IoOpts) {
         while let Some((at, why)) = self.cached_ptr_to_drop(fs, opts) {
             self.drop_cached_ptr(fs, at, why);
         }
@@ -599,7 +599,7 @@ impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
 /// Why @d shouldn't be cached, if it's a cached pointer - @have_cached if one
 /// before it is: maybe_drop_cached_ptr()'s tests. A bucket its device doesn't
 /// have is stale, as C's -1 is.
-fn cached_ptr_drop_reason(fs: &Fs, opts: &InodeOpts, d: &DecodedPtr<'_>, have_cached: bool,
+fn cached_ptr_drop_reason(fs: &Fs, opts: &IoOpts, d: &DecodedPtr<'_>, have_cached: bool,
                           rcu: &ReadGuard) -> Option<&'static str> {
     let ptr = d.ptr;
     if ptr.cached() == 0 {

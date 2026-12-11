@@ -85,7 +85,7 @@ pub(crate) fn parent_inum(inum: SubvolInum, inode: &InodeUnpacked) -> SubvolInum
 
 /// Whether @dir's new inodes go below 2^32: its own inodes_32bit, else the
 /// filesystem's.
-fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
+pub(crate) fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
     dir.bi_inodes_32bit.get().unwrap_or_else(|| fs.opts().inodes_32bit.get())
 }
 

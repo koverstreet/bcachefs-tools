@@ -29,7 +29,7 @@ use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Reservation};
 use crate::data::reflink_format::ReflinkP;
 use crate::data::write::WriteFlags;
 use crate::init::dev::DevsList;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::posix::{logged_ops_format::{LoggedOpFinsert, LoggedOpTruncate}, inode, logged_ops};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::{extents::Extents, ptrs::PtrsMut};
@@ -48,7 +48,7 @@ use crate::format::{Bpos, Btree, MetadataVersion, SbFeature, Deleted};
 /// allocated now; @i_sectors_delta has what it added, @iter's past it after.
 /// Space short of a block per replica is ENOSPC.
 pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &mut BtreeIter<'t>,
-                            sectors: u64, opts: &InodeOpts, i_sectors_delta: &mut i64,
+                            sectors: u64, opts: &IoOpts, i_sectors_delta: &mut i64,
                             write_point: WritePointSpecifier) -> Result<(), BchError> {
     let fs = t.fs();
     let unwritten = opts.nocow &&

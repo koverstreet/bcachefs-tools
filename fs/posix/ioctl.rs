@@ -20,7 +20,7 @@ use crate::bcachefs_ioctl::{IoctlGetDamage, IoctlReaddirFlags, IoctlSnapshotNode
 use crate::data::extents_format::{ExtentFlagsEntry, ExtentFlags};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::ReflinkP;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::posix::dirent_format::DType;
 use crate::snapshots::format::{SnapshotState, SnapshotTree, SubvolumeState};
 use crate::snapshots::subvolume::SubvolInum;
@@ -625,7 +625,7 @@ pub fn snapshot_tree_v2(fs: &Fs, subvol: u32, user: UserArg<IoctlSnapshotTreeQue
 
 /// Bring the indirect extents in @range of the reflink btree in line with
 /// @opts: their reconcile state, each commit its own.
-fn propagate_to_reflink_v(fs: &Fs, trans: &BtreeTrans<'_>, opts: &InodeOpts, range: Range<u64>)
+fn propagate_to_reflink_v(fs: &Fs, trans: &BtreeTrans<'_>, opts: &IoOpts, range: Range<u64>)
     -> Result<(), BchError>
 {
     let res = DiskReservation::new(fs);

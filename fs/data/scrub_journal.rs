@@ -18,7 +18,7 @@ use crate::btree::journal_overlay::JournalKeys;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::{dev::DevsMask, damage, error::id, recovery::btree_lost_data};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::data::extents::{Extents, ReadFlags};
 use crate::data::moving::{key_sectors, MoveStats, Moving, MovingCtxt};
 use crate::data::ptrs::{brand, extents_match, BkeyVPtrs, BtreePtrs, PtrBits, Ptrs};
@@ -220,7 +220,7 @@ fn scrub_node<'s, 'f: 's>(fs: &'f Fs, nodes: &Scope<'s, Bad, waiter::Sync>, btre
 /// asynchronously, as a move: a bad one is queued for repair by the read path,
 /// and what's bad put to @found - its ref borrowing nothing, as the move's
 /// update holds it past any borrow.
-fn scrub_extent(m: &Moving<'_>, found: &Gather<Bad, waiter::Sync>, io_opts: &InodeOpts, btree: Btree,
+fn scrub_extent(m: &Moving<'_>, found: &Gather<Bad, waiter::Sync>, io_opts: &IoOpts, btree: Btree,
                 level: u32, k: BkeySC<'_>, dev: u32) -> Result<(), BchError> {
     let data_opts = DataUpdateOpts {
         type_:      DataUpdateType::scrub_no_repair,

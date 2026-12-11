@@ -123,7 +123,7 @@ use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded, ReadFlags};
 use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::{ExtentFlagsEntry, ExtentPtr, ExtentCrc128, ExtentFlags};
 use crate::data::reflink_format::ReflinkP;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::sb::members_format::MemberErrorType;
 use crate::util::time_stats::TimeStat;
 
@@ -186,7 +186,7 @@ pub struct RbioHdr {
     pub read_for: ReadFor,
 
     pub subvol: u32,
-    pub opts: InodeOpts,
+    pub opts: IoOpts,
 
     pub err_report: Option<ReadErrRef>,
 }
@@ -269,7 +269,7 @@ impl RbioHdr {
 }
 
 impl<B: BioOwns> Rbio<B> {
-    pub(crate) fn update<'a, E>(opts: InodeOpts, read_for: ReadFor, bio: impl PinInit<Bio<B>, E> + 'a)
+    pub(crate) fn update<'a, E>(opts: IoOpts, read_for: ReadFor, bio: impl PinInit<Bio<B>, E> + 'a)
         -> impl PinInit<Self, BchError> + 'a
     where
         B: 'a,
@@ -301,10 +301,10 @@ impl<B: BioOwns> Rbio<B> {
     where
         B: 'a,
     {
-        Self::with(orig.start_time, orig.read_for, 0, InodeOpts::default(), None, bio)
+        Self::with(orig.start_time, orig.read_for, 0, IoOpts::default(), None, bio)
     }
 
-    pub fn new<'a>(opts: InodeOpts, subvol: u32, err_report: Option<ReadErrRef>,
+    pub fn new<'a>(opts: IoOpts, subvol: u32, err_report: Option<ReadErrRef>,
                    bio: impl PinInit<Bio<B>, BchError> + 'a) -> impl PinInit<Self, BchError> + 'a
     where
         B: 'a,
@@ -312,7 +312,7 @@ impl<B: BioOwns> Rbio<B> {
         Self::with(local_clock(), ReadFor::BCH_READ_FOR_read, subvol, opts, err_report, bio)
     }
 
-    fn with(start_time: u64, read_for: ReadFor, subvol: u32, opts: InodeOpts,
+    fn with(start_time: u64, read_for: ReadFor, subvol: u32, opts: IoOpts,
             err_report: Option<ReadErrRef>, bio: impl PinInit<Bio<B>, BchError>)
         -> impl PinInit<Self, BchError>
     {
@@ -948,11 +948,11 @@ fn trace_read<E: Event<Kind = Sectors>>(fs: &Fs, read: &Rbio, e: E, sectors: u64
     });
 }
 
-// Out of line, and into @indirect: a InodeOpts returned through
+// Out of line, and into @indirect: a IoOpts returned through
 // fragment_of()'s frame is two of them there
 #[inline(never)]
-fn read_opts<'o>(t: &TransAttempt<'_, '_>, orig: &'o Rbio, k: BkeySC<'_>, indirect: &'o mut Option<InodeOpts>)
-    -> Result<&'o InodeOpts, BchError>
+fn read_opts<'o>(t: &TransAttempt<'_, '_>, orig: &'o Rbio, k: BkeySC<'_>, indirect: &'o mut Option<IoOpts>)
+    -> Result<&'o IoOpts, BchError>
 {
     if !k.is::<Indirect>() {
         return Ok(&orig.opts);
@@ -1310,7 +1310,7 @@ fn fragment_of<'r, 'k>(t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, mut
     // and written again on every read.
     //
     // TODO: carry the compact reconcile opts through the read and write paths
-    // instead of a full InodeOpts; then the read bio can hold the
+    // instead of a full IoOpts; then the read bio can hold the
     // effective opts per extent, and this goes.
     let mut indirect_opts = None;
     let opts = read_opts(t, orig, k, &mut indirect_opts)?;

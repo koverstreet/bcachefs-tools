@@ -35,7 +35,7 @@ use crate::btree::iter::CommitOpts;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::write::{WriteKeys, WriteArgs, WriteFlags};
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, extent_ptr_durability,
                                BkeyVDurability};
@@ -330,7 +330,7 @@ pub(crate) fn ptr_bits_to_text(out: &mut Printbuf, bits: PtrBits, name: &str) {
 
 impl Fs {
     #[cold]
-    pub fn data_update_opts_to_text(&self, out: &mut Printbuf, io_opts: &InodeOpts,
+    pub fn data_update_opts_to_text(&self, out: &mut Printbuf, io_opts: &IoOpts,
                                     data_opts: &DataUpdateOpts) {
         if out.nr_tabstops() == 0 {
             out.tabstop_push(20);
@@ -470,7 +470,7 @@ fn put_found(found: Option<&BadRef>, bad: Bad) {
 /// For an update with nothing to write: drops @k's killed pointers and extra
 /// cached pointers, and commits.
 fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
-                    io_opts: &InodeOpts, data_opts: &DataUpdateOpts) -> Result<(), BchError> {
+                    io_opts: &IoOpts, data_opts: &DataUpdateOpts) -> Result<(), BchError> {
     let fs = t.fs();
     // an extents btree update always wants a reservation passed in
     let res = DiskReservation::new(fs);
@@ -582,7 +582,7 @@ impl DataUpdate {
 
     /// The update of @k, holding @fs (in its reservation, if it's a write
     /// ref): readied by setup(), in its place.
-    pub(crate) fn init(wp: WritePointSpecifier, io_opts: &InodeOpts, data_opts: DataUpdateOpts,
+    pub(crate) fn init(wp: WritePointSpecifier, io_opts: &IoOpts, data_opts: DataUpdateOpts,
                        btree_id: Btree, k: BkeySC<'_>, fs: UpdateRef) -> impl PinInit<Self, BchError>
     {
         pin_init!(DataUpdate {
@@ -616,7 +616,7 @@ impl DataUpdate {
     /// has been given back, and data_update_done_* means there's nothing to
     /// read.
     pub(crate) fn setup(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>,
-                        moving: Option<&Moving<'_>>, io_opts: &InodeOpts) -> Result<(), BchError> {
+                        moving: Option<&Moving<'_>>, io_opts: &IoOpts) -> Result<(), BchError> {
         let r = self.check(t, iter, io_opts).and_then(|unwritten| self.hold(t, moving, unwritten));
         if let Err(e) = r {
             self.held = None;
@@ -650,7 +650,7 @@ impl DataUpdate {
     // not inlined: its locals would stay in setup()'s frame, under hold()'s
     // index update of an unwritten extent and that update's whole commit
     #[inline(never)]
-    fn check(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, io_opts: &InodeOpts)
+    fn check(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, io_opts: &IoOpts)
         -> Result<bool, BchError>
     {
         let fs = t.fs();

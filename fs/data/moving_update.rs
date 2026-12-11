@@ -19,7 +19,7 @@
 
 use crate::btree::{bkey::{BkeySC, BkeyV}, iter::{BtreeIter, TransAttempt}};
 use crate::util::errno::Errno;
-use crate::opts::InodeOpts;
+use crate::opts::IoOpts;
 use crate::os::kernel::{READ, WRITE};
 use crate::errcode::{Errcode, BchError};
 use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo, MovingRef, MovingShared};
@@ -151,7 +151,7 @@ impl UpdateBody<MovingRef> for Move {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn move_extent(moving: &MovingShared, mover: Option<&Moving<'_>>, t: &TransAttempt<'_, '_>,
                           bucket: Option<&BucketMoves>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
-                          io_opts: &InodeOpts, data_opts: &DataUpdateOpts, found: Option<BadRef>)
+                          io_opts: &IoOpts, data_opts: &DataUpdateOpts, found: Option<BadRef>)
     -> Result<(), BchError>
 {
     let btree = iter.btree();
