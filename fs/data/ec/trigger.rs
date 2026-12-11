@@ -175,7 +175,7 @@ fn dev_stripe_frag_acct(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new:
     add(&mut d, old, -1);
     add(&mut d, new, 1);
 
-    for (dev, v) in d {
+    for &(dev, v) in &d {
         if v != Default::default() {
             accounting::add(t, accounting::DevStripeFrag { dev }, v, gc)?;
         }
