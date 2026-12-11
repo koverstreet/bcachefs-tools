@@ -58,6 +58,9 @@
 // warning, which -D warnings would fail the build on).
 #![feature(ptr_metadata, layout_for_ptr)]
 #![allow(stable_features)]
+// types.rs's Biased: an Option<NonZero<R>> at a field's width, R any of
+// NonZero's integers - ZeroablePrimitive, core's bound for them.
+#![feature(nonzero_internals)]
 // ret_ip!(), C's _RET_IP_ - see os/linux_kernel/kernel.rs.
 #![cfg_attr(bch_return_address, feature(core_intrinsics))]
 // A cfg the build doesn't declare is an error, not a warning: a misspelled

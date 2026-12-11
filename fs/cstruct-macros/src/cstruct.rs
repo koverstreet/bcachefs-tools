@@ -360,6 +360,12 @@ pub(crate) struct IntType {
 /// zerocopy's le:: and be:: - and the unsigned atomics.
 fn int_type(ty: &syn::Type) -> Option<IntType> {
     let syn::Type::Path(p) = ty else { return None };
+    // a Biased<T, R> is stored as its R
+    if let Some(syn::PathArguments::AngleBracketed(a)) = p.path.segments.last()
+        .filter(|s| s.ident == "Biased").map(|s| &s.arguments) {
+        let Some(syn::GenericArgument::Type(r)) = a.args.iter().nth(1) else { return None };
+        return int_type(r);
+    }
     let le = p.path.segments.last()
         .is_some_and(|s| matches!(s.ident.to_string().as_str(), "Le8" | "Le16" | "Le32" | "Le64"));
     if p.qself.is_some() || p.path.segments.iter().rev().skip(le as usize).any(|s| !s.arguments.is_none()) {

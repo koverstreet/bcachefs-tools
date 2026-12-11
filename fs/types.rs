@@ -5,6 +5,8 @@
 //! ops table.
 
 use bitvec::{order::Lsb0, slice::BitSlice};
+use core::marker::PhantomData;
+use core::num::{NonZero, ZeroablePrimitive};
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 
 // ---- C's little-endian integers -------------------------------------------
@@ -128,6 +130,78 @@ impl<I: Copy, T: Total> LeValue<I> for T
             panic!("{}: a value too wide for its field", core::any::type_name::<T>()))
     }
 }
+
+// ---- An optional value, stored one more than it ----------------------------
+
+/// An optional T, stored as an R one more than its value, 0 for none: an
+/// inode's options, packed and unpacked, and a member's label. Unlike an
+/// Option<T>, one word - so a Volatile of it is.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Biased<T, R: ZeroablePrimitive> {
+    v: Option<NonZero<R>>,
+    t: PhantomData<T>,
+}
+
+unsafe impl<T, R: ZeroablePrimitive> ::pin_init::Zeroable for Biased<T, R> {}
+unsafe impl<T, R: ZeroablePrimitive> crate::util::vstructs::NoUninit for Biased<T, R> {}
+crate::volatile_word!(impl<T, R: ZeroablePrimitive> Biased<T, R>);
+
+impl<T, R: ZeroablePrimitive> Biased<T, R> {
+    pub const NONE: Self = Self { v: None, t: PhantomData };
+
+    /// Whether it holds a value - one get() may not read, if it's a T this
+    /// version doesn't know.
+    pub fn is_some(self) -> bool {
+        self.v.is_some()
+    }
+}
+
+impl<T: IntRepr, R: ZeroablePrimitive + Into<u64> + TryFrom<u64>> Biased<T, R>
+    where T::Bits: Into<u64> + TryFrom<u64>
+{
+    /// Err if one more than @v's integer doesn't fit R.
+    pub fn new(v: Option<T>) -> Result<Self, ()> {
+        let Some(v) = v else { return Ok(Self::NONE) };
+        let r = R::try_from(v.into_bits().into().checked_add(1).ok_or(())?).map_err(|_| ())?;
+        Ok(Self { v: NonZero::new(r), t: PhantomData })
+    }
+
+    /// Its value: None too for one that isn't a T - written by a version
+    /// that knew more of them.
+    pub fn get(self) -> Option<T> {
+        T::try_from_bits(T::Bits::try_from(self.v?.get().into() - 1).ok()?)
+    }
+}
+
+/// A bitfield's member of one, its eight bits as stored: a member's label.
+impl<T> Biased<T, u8> {
+    pub const fn from_bits(v: u8) -> Self {
+        Self { v: NonZero::new(v), t: PhantomData }
+    }
+
+    pub const fn into_bits(self) -> u8 {
+        match self.v {
+            Some(v) => v.get(),
+            None    => 0,
+        }
+    }
+}
+
+/// As stored, the packing's: 0 for none.
+impl<T: Copy, R: IntRepr + ZeroablePrimitive + Default> IntRepr for Biased<T, R> {
+    type Bits = R;
+
+    fn into_bits(self) -> R {
+        self.v.map_or(R::default(), NonZero::get)
+    }
+
+    fn try_from_bits(v: R) -> Option<Self> {
+        Some(Self { v: NonZero::new(v), t: PhantomData })
+    }
+}
+
+impl<T: Copy, R: IntRepr + ZeroablePrimitive + Default> Total for Biased<T, R> {}
 
 // ---- Rust's own, that C reads ------------------------------------------------
 
