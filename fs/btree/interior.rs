@@ -401,13 +401,6 @@ fn rewrite_reason(b: &BtreeNode) -> BtreeNodeRewriteReason {
     }
 }
 
-macro_rules! rewrite_reason_strs {
-    ($(($name:ident $(, $($rest:tt)*)?)),* $(,)?) => {
-        const REWRITE_REASON_STRS: &[&str] = &[$(stringify!($name),)*];
-    };
-}
-BtreeNodeRewriteReason_arms!(rewrite_reason_strs);
-
 /// An update, in an element of the interior updates' pool.
 type UpdateBox = Box<BtreeUpdate, &'static Mempool<BtreeUpdate>>;
 
@@ -448,7 +441,7 @@ impl BtreeUpdate {
         prt!(out, ": {} {} l={}-{} {} {}\n", self.flags, self.btree, self.level_start, self.level_end(),
              n.start, n.end);
         prt!(out, "written {}/{} u64s_remaining {} need_rewrite {}\n", n.written, n.sectors, n.remaining,
-             REWRITE_REASON_STRS[n.needed_rewrite as usize]);
+             n.needed_rewrite);
 
         let mode = match mode {
             None                 => "none",

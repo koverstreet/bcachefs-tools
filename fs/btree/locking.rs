@@ -184,10 +184,10 @@ fn node_lock(flags: SixLockInitFlags, gfp: Flags) -> impl PinInit<Locked<SixLock
 #[stable_enum(closed)]
 #[repr(i32)]
 pub enum BtreeNodeLockedType {
-    BTREE_NODE_UNLOCKED = -1,
-    BTREE_NODE_READ_LOCKED = SixLockType::SIX_LOCK_read as i32,
-    BTREE_NODE_INTENT_LOCKED = SixLockType::SIX_LOCK_intent as i32,
-    BTREE_NODE_WRITE_LOCKED = SixLockType::SIX_LOCK_write as i32,
+    #[label("unlocked")] BTREE_NODE_UNLOCKED = -1,
+    #[label("read")]     BTREE_NODE_READ_LOCKED = SixLockType::SIX_LOCK_read as i32,
+    #[label("intent")]   BTREE_NODE_INTENT_LOCKED = SixLockType::SIX_LOCK_intent as i32,
+    #[label("write")]    BTREE_NODE_WRITE_LOCKED = SixLockType::SIX_LOCK_write as i32,
 }
 
 /* trans locked state */

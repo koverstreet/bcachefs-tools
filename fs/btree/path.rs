@@ -1415,15 +1415,6 @@ impl BtreePath {
 
 // ── To text ─────────────────────────────────────────────────────────────────
 
-fn btree_node_locked_str(t: BtreeNodeLockedType) -> &'static str {
-    match t {
-        BTREE_NODE_UNLOCKED      => "unlocked",
-        BTREE_NODE_READ_LOCKED   => "read",
-        BTREE_NODE_INTENT_LOCKED => "intent",
-        BTREE_NODE_WRITE_LOCKED  => "write",
-    }
-}
-
 impl BtreePath {
     pub(crate) fn to_text_short(&self, out: &mut Printbuf, idx: PathIdx) {
         prt!(out, "path: idx {:3} ref {}:{} {} {} {} ", idx, self.ref_, self.intent_ref,
@@ -1450,7 +1441,7 @@ impl BtreePath {
 
         let out = &mut *out.indent(2);
         for l in levels() {
-            prt!(out, "l={} locks {} seq {} node ", l, btree_node_locked_str(self.locked_type(l)), self.l[l].lock_seq);
+            prt!(out, "l={} locks {} seq {} node ", l, self.locked_type(l), self.l[l].lock_seq);
             match self.l[l].b.get() {
                 Err(e)  => prt!(out, "{}", e),
                 Ok(b)   => prt!(out, "{:p}", b.map_or(ptr::null_mut(), NonNull::as_ptr)),
