@@ -134,22 +134,28 @@ pub fn fmt_sectors_human(sectors: u64) -> String {
 }
 
 pub fn fmt_bytes_human(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "K", "M", "G", "T", "P"];
-    if bytes == 0 { return "0B".to_string() }
-    let mut val = bytes as f64;
-    for unit in UNITS {
-        if val < 1024.0 || *unit == "P" {
-            return if val >= 100.0 {
-                format!("{:.0}{}", val, unit)
+    fmt_scaled(bytes, 1024, &["B", "K", "M", "G", "T", "P"])
+}
+
+/// @n in the largest of @units it reaches, each @base times the last: to
+/// three significant figures, or whole in the first.
+fn fmt_scaled(n: u64, base: u64, units: &[&str]) -> String {
+    let mut val = n as f64;
+    for (i, unit) in units.iter().enumerate() {
+        if val < base as f64 || i == units.len() - 1 {
+            return if i == 0 {
+                format!("{n}{unit}")
+            } else if val >= 100.0 {
+                format!("{val:.0}{unit}")
             } else if val >= 10.0 {
-                format!("{:.1}{}", val, unit)
+                format!("{val:.1}{unit}")
             } else {
-                format!("{:.2}{}", val, unit)
+                format!("{val:.2}{unit}")
             };
         }
-        val /= 1024.0;
+        val /= base as f64;
     }
-    format!("{}B", bytes)
+    unreachable!("the last unit takes any value")
 }
 
 /// Two units, because a third is precision an estimate doesn't have.
@@ -163,23 +169,7 @@ pub fn fmt_duration_human(secs: u64) -> String {
 }
 
 pub fn fmt_num_human(n: u64) -> String {
-    const UNITS: &[&str] = &["", "K", "M", "G", "T"];
-    let mut val = n as f64;
-    for unit in UNITS {
-        if val < 1000.0 || *unit == "T" {
-            return if val >= 100.0 {
-                format!("{:.0}{}", val, unit)
-            } else if val >= 10.0 {
-                format!("{:.1}{}", val, unit)
-            } else if unit.is_empty() {
-                format!("{}", n)
-            } else {
-                format!("{:.2}{}", val, unit)
-            };
-        }
-        val /= 1000.0;
-    }
-    format!("{}", n)
+    fmt_scaled(n, 1000, &["", "K", "M", "G", "T"])
 }
 
 /// A set of an enum's values, by name, comma separated: an error if one
