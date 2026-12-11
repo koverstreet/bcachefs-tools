@@ -33,6 +33,8 @@ pub(crate) fn derive(input: TokenStream) -> Result<TokenStream, String> {
         // a place's At is zero bytes of nothing: not described
         let described: Vec<_> = def.fields.iter().filter(|f| !crate::place::is_empty_at_field(f)).collect();
         let last = described.len().saturating_sub(1);
+        let is_param = |ty: &syn::Type| def.generics.type_params().any(|p| matches!(ty,
+            syn::Type::Path(t) if t.qself.is_none() && t.path.is_ident(&p.ident)));
         for (i, f) in described.into_iter().enumerate() {
             // a #[members] field is its bitfield's - a Cell's or a Volatile's,
             // the same bytes
@@ -41,6 +43,7 @@ pub(crate) fn derive(input: TokenStream) -> Result<TokenStream, String> {
                     let ty = generic_arg(&f.ty, "Cell").or(generic_arg(&f.ty, "Volatile")).unwrap_or(&f.ty);
                     quote!(crate::typeinfo::FieldKind::Struct(<#ty as crate::typeinfo::TypeInfo>::INFO))
                 }
+                false if is_param(&f.ty) => quote!(crate::typeinfo::FieldKind::Opaque),
                 false => kind(&f.ty, i == last),
             };
             let field = &f.ident;
