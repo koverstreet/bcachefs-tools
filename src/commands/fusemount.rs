@@ -45,7 +45,7 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::ffi::OsStr;
+use std::ffi::{c_long, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -74,6 +74,9 @@ use bcachefs_kernel::os::bio::{io_buf, IoBuf};
 use bcachefs_kernel::os::iattr::{SetAttr, ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
 use bcachefs_kernel::os::kernel::ktime_get_coarse_real_ts64;
 use bcachefs_kernel::util::alloc::Flags;
+use bcachefs_kernel::util::ioctl::{_IOR, _IOW};
+use bcachefs_kernel::util::vstructs::{plain_bytes, read_plain};
+use bcachefs_kernel::posix::fileattr::FileattrSet;
 
 /// Guard that calls rcu_unregister_thread on drop (i.e. thread exit).
 struct RcuGuard;
@@ -115,8 +118,8 @@ fn shrinkers_init() {
 use fuser::{
     Config, FileAttr, FileType, Filesystem, MountOption,
     ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty,
-    ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr,
-    Request, TimeOrNow,
+    ReplyEntry, ReplyIoctl, ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr,
+    Request, TimeOrNow, IoctlFlags,
     Errno, FileHandle, FopenFlags, Generation,
     INodeNo, OpenAccMode, OpenFlags, RenameFlags,
     BsdFileFlags, WriteFlags, LockOwner,
@@ -125,6 +128,13 @@ use fuser::{
 const TTL: Duration = Duration::MAX;
 
 const BCACHEFS_ROOT_INO: u64 = 4096;
+
+/// FS_IOC_GETFLAGS and _SETFLAGS are numbered for a long, but pass an unsigned
+/// int.
+const FS_IOC_GETFLAGS:   u32 = _IOR::<c_long>(b'f' as u32, 1);
+const FS_IOC_SETFLAGS:   u32 = _IOW::<c_long>(b'f' as u32, 2);
+const FS_IOC_FSGETXATTR: u32 = _IOR::<c::fsxattr>(b'X' as u32, 31);
+const FS_IOC_FSSETXATTR: u32 = _IOW::<c::fsxattr>(b'X' as u32, 32);
 
 /// What dirent::readdir() emits to, for a readdir: @reply.
 struct FuseDir<'r> {
@@ -588,12 +598,21 @@ impl BcachefsFs {
         -> Result<(), Errno>
     {
         match xattr_name(name)? {
+            XattrName::Opt { name: b"casefold", effective: false } => return Err(Errno::EOPNOTSUPP),
             XattrName::Stored(ty, name) => xattr::stored_set(inode, ty, name, value, flags),
             XattrName::Opt { name, effective: false } =>
                 xattr::bcachefs_set(inode, name, value, || self.parent_inode(inode)),
             // Nothing, as the kernel's: xattrs in this namespace are inherited
             XattrName::Opt { effective: true, .. } => Ok(()),
         }.map_err(ReplyErr::errno)
+    }
+
+    fn fileattr_set(&self, inode: &InodeInfo, set: FileattrSet) -> Result<(), Errno> {
+        let casefold = |flags: u32| flags & c::FS_CASEFOLD_FL != 0;
+        if matches!(set, FileattrSet::Flags(f) if casefold(f) != casefold(inode.fileattr().flags)) {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        inode.fileattr_set(set).map_err(ReplyErr::errno)
     }
 
     fn parent_inode(&self, inode: &InodeInfo) -> Result<Option<InodeUnpacked>, BchError> {
@@ -1191,7 +1210,35 @@ impl Filesystem for BcachefsFs {
                                           rustix::fs::XattrFlags::REPLACE.bits() as i32));
     }
 
-    /// The kernel's own statfs(), as for the file @ino - the fsid is FUSE's.
+    fn ioctl(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _flags: IoctlFlags, cmd: u32,
+             in_data: &[u8], _out_size: u32, reply: ReplyIoctl) {
+        ensure_thread_init();
+        let inode = or_reply!(reply, self.inode(ino));
+
+        match cmd {
+            FS_IOC_GETFLAGS => reply.ioctl(0, plain_bytes(&inode.fileattr().flags)),
+            FS_IOC_FSGETXATTR => {
+                let a = inode.fileattr();
+                let mut fsx = c::fsxattr::default();
+                fsx.0.fsx_xflags = a.xflags;
+                fsx.0.fsx_projid = a.projid;
+                reply.ioctl(0, plain_bytes(&fsx));
+            }
+            FS_IOC_SETFLAGS => {
+                let flags = or_reply!(reply, read_plain::<u32>(in_data).map_err(|_| Errno::EINVAL));
+                or_reply!(reply, self.fileattr_set(&inode, FileattrSet::Flags(flags)));
+                reply.ioctl(0, &[]);
+            }
+            FS_IOC_FSSETXATTR => {
+                let fsx = or_reply!(reply, read_plain::<c::fsxattr>(in_data).map_err(|_| Errno::EINVAL)).0;
+                let set = FileattrSet::Xattr { xflags: fsx.fsx_xflags, projid: fsx.fsx_projid };
+                or_reply!(reply, self.fileattr_set(&inode, set));
+                reply.ioctl(0, &[]);
+            }
+            _ => reply.error(Errno::ENOTTY),
+        }
+    }
+
     fn statfs(&self, _req: &Request, ino: INodeNo, reply: ReplyStatfs) {
         ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));

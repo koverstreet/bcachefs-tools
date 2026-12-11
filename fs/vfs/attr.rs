@@ -2,93 +2,26 @@
 
 //! An inode's attributes, as the kernel's VFS reads and changes them:
 //! getattr, setattr - posix/attr.rs's, after a size change's truncate
-//! (io.rs) - and fileattr, ACLs, listxattr.
+//! (io.rs) - and fileattr - posix/fileattr.rs's - ACLs, listxattr.
 //!
 //! getattr reads the VFS inode - its times are the VFS's, newer than the
 //! btree's under lazytime - and of ei_inode only what the VFS inode doesn't
 //! have: the creation time and the flags stat(2) reports.
-//!
-//! fileattr is the inode flags FS_IOC_GETFLAGS and FS_IOC_FSGETXATTR show,
-//! each its own bit there - FLAGS - the project, and casefolding. Setting
-//! them checks the flags against the inode as the btree has it, not i_flags:
-//! the btree's locks are what keep two setters apart.
 
 use core::ffi::CStr;
 
-use crate::btree::iter::TransAttempt;
 use crate::c;
-use crate::errcode::{BchError, Errcode};
+use crate::errcode::BchError;
 use crate::os::{inode_ops::InodeAttrs, kernel::dev_to_kernel, posix_acl::{AclType, PosixAcl}};
-use crate::os::{iattr::{SetAttr, ATTR_CTIME}, super_block::IsInode};
-use crate::posix::{acl, inode};
-use crate::posix::inode::InodeUnpacked;
-use crate::posix::inode_format::{InodeFlags as F, InodeOptId};
+use crate::os::{iattr::SetAttr, super_block::IsInode};
+use crate::posix::acl;
+use crate::posix::fileattr::FileattrSet;
+use crate::posix::inode_format::InodeFlags as F;
 use crate::posix::inode_info::InodeInfo;
-use crate::posix::inode_opts::InodeOpt;
-use crate::posix::mode::{umode_t, S_IFDIR, S_IFREG};
-use crate::posix::quota_format::QuotaType;
+use crate::posix::mode::umode_t;
 use crate::snapshots::subvolume;
-use crate::types::Biased;
 
 use super::dentry::Dentry;
-
-/// Each flag's bit in FS_IOC_GETFLAGS's flags, and in FS_IOC_FSGETXATTR's.
-const FLAGS: [(F, u32, u32); 5] = [
-    (F::sync,      c::FS_SYNC_FL,      c::FS_XFLAG_SYNC),
-    (F::immutable, c::FS_IMMUTABLE_FL, c::FS_XFLAG_IMMUTABLE),
-    (F::append,    c::FS_APPEND_FL,    c::FS_XFLAG_APPEND),
-    (F::nodump,    c::FS_NODUMP_FL,    c::FS_XFLAG_NODUMP),
-    (F::noatime,   c::FS_NOATIME_FL,   c::FS_XFLAG_NOATIME),
-];
-
-/// The inode flags of @fl, each flag's bit there given by @bit - and those
-/// bits cleared from @fl, leaving any it has no flag for.
-fn flags_from(fl: &mut u32, bit: impl Fn(&(F, u32, u32)) -> u32) -> F {
-    let mut flags = F::empty();
-    for f in &FLAGS {
-        if *fl & bit(f) != 0 {
-            *fl &= !bit(f);
-            flags |= f.0;
-        }
-    }
-    flags
-}
-
-/// What a fileattr_set() changes: the inode flags of @mask to @flags, and
-/// the project and casefolding if they're Some.
-#[derive(Default)]
-struct FileattrSet {
-    mask:     F,
-    flags:    F,
-    project:  Option<u32>,
-    casefold: Option<bool>,
-}
-
-impl FileattrSet {
-    fn apply(&self, t: &TransAttempt<'_, '_>, inode: &InodeInfo, bi: &mut InodeUnpacked)
-        -> Result<(), BchError>
-    {
-        let fs = t.fs();
-        let file_type = bi.bi_mode.file_type();
-        let others_may = F::nodump | F::noatime;
-        if file_type != S_IFREG && file_type != S_IFDIR && !others_may.contains(self.flags) {
-            return fs.throw(Errcode::EINVAL_setattr_bad_file_type);
-        }
-
-        if let Some(casefold) = self.casefold.filter(|&cf| cf != bi.casefold(fs)) {
-            inode::set_casefold(t, inode.inum(), bi, casefold)?;
-        }
-
-        if let Some(project) = self.project {
-            bi.opts.project = Biased::new(Some(project)).map_err(|()| fs.err(Errcode::projid_too_big))?;
-            InodeOpt::of(InodeOptId::project).set_own(bi, true);
-        }
-
-        bi.set_flags((bi.flags() - self.mask) | self.flags);
-        bi.bi_ctime = fs.timespec_to_time(inode.vfs().current_time()) as u64;
-        Ok(())
-    }
-}
 
 impl InodeAttrs for InodeInfo {
     type Error = BchError;
@@ -141,65 +74,20 @@ impl InodeAttrs for InodeInfo {
     }
 
     fn fileattr_get(&self, fa: &mut c::file_kattr) {
-        let bi = self.inode();
-        let xflags = FLAGS.iter().filter(|f| bi.flag(f.0)).fold(0, |x, f| x | f.2);
+        let a = self.fileattr();
 
-        crate::os::fileattr::fill_xflags(fa, xflags);
-        if InodeOpt::of(InodeOptId::project).is_own(&bi) {
-            fa.fsx_xflags |= c::FS_XFLAG_PROJINHERIT;
-        }
-        if bi.casefold(self.fs()) {
-            fa.flags |= c::FS_CASEFOLD_FL;
-        }
-        fa.fsx_projid = self.ei_quota.lock().ei_qid.q[QuotaType::QTYP_PRJ];
+        // the flags fill_xflags() makes of them have no FS_PROJINHERIT_FL, as C's had
+        crate::os::fileattr::fill_xflags(fa, a.xflags & !c::FS_XFLAG_PROJINHERIT);
+        fa.fsx_xflags = a.xflags;
+        fa.flags |= a.flags;
+        fa.fsx_projid = a.projid;
     }
 
-    fn fileattr_set(&self, fa: &mut c::file_kattr) -> Result<(), BchError>
-    {
-        let fs = self.fs();
-        let all = FLAGS.iter().fold(F::empty(), |m, f| m | f.0);
-        let mut s = FileattrSet::default();
-
-        if fa.fsx_valid() {
-            fa.fsx_xflags &= !c::FS_XFLAG_PROJINHERIT;
-            s.mask = all;
-            s.flags |= flags_from(&mut fa.fsx_xflags, |f| f.2);
-            if fa.fsx_xflags != 0 {
-                return fs.throw(Errcode::unsupported_fsx_flag);
-            }
-
-            if fa.fsx_projid >= u32::MAX {
-                return fs.throw(Errcode::projid_too_big);
-            }
-            // none is project 0
-            if self.ei_inode.opts.get().project.get().unwrap_or(0) != fa.fsx_projid {
-                s.project = Some(fa.fsx_projid);
-            }
-        }
-
-        if fa.flags_valid() {
-            s.mask = all;
-            s.casefold = Some(fa.flags & c::FS_CASEFOLD_FL != 0);
-            fa.flags &= !c::FS_CASEFOLD_FL;
-            s.flags |= flags_from(&mut fa.flags, |f| f.1);
-            if fa.flags != 0 {
-                return fs.throw(Errcode::unsupported_fa_flag);
-            }
-        }
-
-        {
-            let lock = self.update_lock();
-            subvolume::is_ro(fs, self.inum().subvol)?;
-            if s.project.is_some() {
-                lock.set_projid(fa.fsx_projid)?;
-            }
-            lock.write_inode(ATTR_CTIME, |t, bi| s.apply(t, self, bi))?;
-        }
-
-        if s.casefold.is_some() {
-            self.vfs().casefold_changed();
-        }
-        Ok(())
+    fn fileattr_set(&self, fa: &mut c::file_kattr) -> Result<(), BchError> {
+        InodeInfo::fileattr_set(self, match fa.fsx_valid() {
+            true  => FileattrSet::Xattr { xflags: fa.fsx_xflags, projid: fa.fsx_projid },
+            false => FileattrSet::Flags(fa.flags),
+        })
     }
 
     fn setattr(&self, attr: SetAttr) -> Result<(), BchError> {

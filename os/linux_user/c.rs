@@ -21,6 +21,10 @@ use core::sync::atomic::{fence, AtomicIsize, Ordering::{Acquire, Relaxed, Releas
 use super::blkdev::BlockDevice;
 
 pub use linux_raw_sys::errno::*;
+// The inode flags, as FS_IOC_GETFLAGS and FS_IOC_FSGETXATTR have them
+pub use linux_raw_sys::general::{FS_APPEND_FL, FS_CASEFOLD_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL,
+                                 FS_NODUMP_FL, FS_SYNC_FL, FS_XFLAG_APPEND, FS_XFLAG_IMMUTABLE,
+                                 FS_XFLAG_NOATIME, FS_XFLAG_NODUMP, FS_XFLAG_PROJINHERIT, FS_XFLAG_SYNC};
 
 pub type gfp_t   = u32;
 pub type uid_t   = u32;
@@ -46,6 +50,21 @@ pub struct atomic_t {
 pub struct list_head {
     pub next: *mut list_head,
     pub prev: *mut list_head,
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct fsxattr(pub linux_raw_sys::general::fsxattr);
+
+unsafe impl crate::util::vstructs::NoUninit for fsxattr {}
+unsafe impl crate::util::vstructs::Plain for fsxattr {}
+
+impl Default for fsxattr {
+    fn default() -> Self {
+        fsxattr(linux_raw_sys::general::fsxattr {
+            fsx_xflags: 0, fsx_extsize: 0, fsx_nextents: 0, fsx_projid: 0, fsx_cowextsize: 0, fsx_pad: [0; 8],
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, ::pin_init::Zeroable)]

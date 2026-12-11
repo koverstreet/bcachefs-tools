@@ -186,6 +186,7 @@ pub mod posix {
     pub mod dev;
     pub mod dirent;
     pub mod dirent_format;
+    pub mod fileattr;
     pub mod fix_reflink_p;
     pub mod inode;
     pub mod inode_cache;
