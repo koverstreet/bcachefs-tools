@@ -22,7 +22,7 @@ use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::termios;
 use std::io::{self, stdin, BufRead, IsTerminal, Read, Result};
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -225,13 +225,19 @@ impl Prompt {
 
 /// Installed, note - not listening. detect() supplies the evidence for that.
 fn ask_password_installed() -> bool {
-    Path::new(ASK_PASSWORD_DIR).is_dir()
-        && std::env::var_os("PATH")
-            .map(|path| {
-                std::env::split_paths(&path)
-                    .any(|dir| dir.join("systemd-ask-password").is_file())
-            })
-            .unwrap_or(false)
+    Path::new(ASK_PASSWORD_DIR).is_dir() && ask_password_path().is_some()
+}
+
+/// systemd-ask-password: where the build found it - a mount helper may be run
+/// with no PATH, or one without it - else wherever PATH has it.
+fn ask_password_path() -> Option<PathBuf> {
+    let built = Path::new(env!("SYSTEMD_ASK_PASSWORD"));
+    if built.is_file() {
+        return Some(built.into());
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join("systemd-ask-password"))
+        .find(|p| p.is_file())
 }
 
 /// Stdin being /dev/null is the signature of a process started by init: a
@@ -299,7 +305,7 @@ fn wait(
 /// systemd-ask-password, as every question is put through it: the message is
 /// the caller's, last.
 fn ask_password(id: &str, timeout: Option<Duration>) -> Command {
-    let mut command = Command::new("systemd-ask-password");
+    let mut command = Command::new(ask_password_path().unwrap_or_else(|| "systemd-ask-password".into()));
     command
         // Reached either with no tty, where this is a no-op (measured:
         // identical timeout behaviour with and without), or with one

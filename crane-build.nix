@@ -12,6 +12,7 @@
   # run time
   liburcu,
   lz4,
+  systemd,
   udev,
   util-linuxMinimal,
   zlib,
@@ -62,6 +63,9 @@ let
       PKG_CONFIG_SYSTEMD_SYSTEMDSYSTEMUNITDIR = "${placeholder "out"}/lib/systemd/system";
       PKG_CONFIG_SYSTEMD_SYSTEMDSYSTEMGENERATORDIR = "${placeholder "out"}/lib/systemd/system-generators";
       PKG_CONFIG_UDEV_UDEVDIR = "${placeholder "out"}/lib/udev";
+      # A mount helper may have no PATH; the initrd's systemd is this one, so
+      # the path is there too
+      SYSTEMD_ASK_PASSWORD = lib.getExe' systemd "systemd-ask-password";
     };
 
     makeFlags = [

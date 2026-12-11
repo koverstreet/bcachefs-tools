@@ -33,4 +33,13 @@ fn main() {
     println!("cargo:rerun-if-changed=build_config.rs");
 
     emit_userspace_config_cfgs();
+
+    // systemd-ask-password, where it is: a mount helper may be run with no
+    // PATH, or one without it. A packager says - NixOS has no one place, but a
+    // store path - else where the distros put it. Not what the build host has:
+    // a package is built in a chroot, for another machine.
+    println!("cargo:rerun-if-env-changed=SYSTEMD_ASK_PASSWORD");
+    let ask_password = std::env::var("SYSTEMD_ASK_PASSWORD")
+        .unwrap_or_else(|_| "/usr/bin/systemd-ask-password".into());
+    println!("cargo:rustc-env=SYSTEMD_ASK_PASSWORD={ask_password}");
 }
