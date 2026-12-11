@@ -27,7 +27,7 @@ RUST_VERSION="$6"
 
 CACHE_DIR="${CACHE_DIR:-/home/aptbcachefsorg/package-ci/cache}"
 CONTAINER="ci-binary-${DISTRO}-${ARCH}-$$"
-CACHE_VERSION=5  # bump to force cache rebuild
+CACHE_VERSION=6  # bump to force cache rebuild
 CACHE_IMAGE="ci-deps:${DISTRO}-${ARCH}-rust${RUST_VERSION}-v${CACHE_VERSION}"
 
 mkdir -p "$RESULT_DIR"
@@ -136,9 +136,15 @@ if need_cache_build; then
     # replace the distro cargo/rustc with symlinks to the rustup-managed
     # versions. Checked against RUST_VERSION, which names the image: a new
     # one rebuilds it.
+    #
+    # And always for a cross build: the build-deps' rustc and the foreign
+    # arch's libstd needn't be one version. trixie's build-dep takes
+    # rustc-web (1.96) natively, but libstd-rust-dev:ppc64el is rustc's
+    # (1.85) - E0514 on every crate. rustup's target matches its rustc.
     crun "
         v=\$(rustc --version 2>/dev/null | cut -d' ' -f2)
-        if ! dpkg --compare-versions \"\${v:-0}\" ge ${RUST_VERSION}; then
+        if [ -n '${CROSS_DPKG_ARCH}' ] ||
+           ! dpkg --compare-versions \"\${v:-0}\" ge ${RUST_VERSION}; then
             curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | \
                 sh -s -- --default-toolchain ${RUST_VERSION} --profile minimal -y
 
