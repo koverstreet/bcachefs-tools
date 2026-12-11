@@ -97,6 +97,25 @@ pub fn grow_on_erange<T>(mut bytes: usize, max: usize,
     }
 }
 
+/// A listing ioctl's next entries, as @parse has them: @call, handed a
+/// buffer, has the kernel fill it with whole entries from the listing's
+/// cursor - advancing it - and returns the bytes it used, none when the
+/// listing's done. A name has no limit: an entry bigger than the buffer is
+/// ERANGE, and the call is retried with twice the room. The buffer is u64s:
+/// the kernel writes each entry at a multiple of 8 from its start, aligned
+/// for one if the buffer is.
+pub fn list_ioctl<T>(mut call: impl FnMut(&mut [u64]) -> io::Result<u32>,
+                     parse: impl FnOnce(&[u8]) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let (buf, used) = grow_on_erange(64 << 10, u32::MAX as usize, |bytes| {
+        let mut buf = vec![0u64; bytes / 8];
+        let used = call(&mut buf)?;
+        Ok((buf, used))
+    })?;
+    let reply = plain_bytes(&buf[..]).get(..used as usize)
+        .ok_or_else(|| anyhow::anyhow!("{used} bytes used, of {}", buf.len() * 8))?;
+    parse(reply)
+}
+
 /// Owned, zeroed allocation for an ioctl argument that ends in a flexible
 /// array member: header `H`, then what follows it. The header is read and
 /// written through the struct; what follows, through this buffer - never the

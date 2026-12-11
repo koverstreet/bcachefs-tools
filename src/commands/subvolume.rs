@@ -10,7 +10,7 @@ use crate::util::{fmt_sectors_human, fmt_bytes_human, fmt_num_human, open_dir, s
 use bcachefs_kernel::util::vstructs::{plain_bytes, Entries, UnvalidatedWalk, Unvalidated};
 
 use crate::wrappers::handle::BcachefsHandle;
-use crate::wrappers::ioctl::{ioctl_ptr, ioctl_rw, FlexArrayIoctl, IoctlBuf,
+use crate::wrappers::ioctl::{ioctl_ptr, ioctl_rw, list_ioctl, FlexArrayIoctl, IoctlBuf,
     BCH_IOCTL_SUBVOLUME_LIST, BCH_IOCTL_SUBVOLUME_TO_PATH};
 
 // ---- CLI definitions ----
@@ -154,7 +154,6 @@ struct SubvolEntry {
     flags: u32,
     snapshot_parent: u32,
     otime_sec: i64,
-    otime_nsec: u32,
     path: String,
 }
 
@@ -199,34 +198,20 @@ fn bcachefs_flex_ioctl<H: FlexArrayIoctl>(
 }
 
 /// One BCH_IOCTL_SUBVOLUME_LIST call, advancing the cursor; empty when the
-/// listing's done. A path has no limit: an entry bigger than the buffer is
-/// ERANGE, and the call is retried with twice the room.
+/// listing's done.
 fn subvol_readdir(fd: &OwnedFd, pos: &mut u32) -> Result<Vec<SubvolEntry>> {
-    // u64s: the kernel writes each dirent at a multiple of 8 from the start,
-    // aligned for one if the buffer is
-    let mut buf = vec![0u64; (64 << 10) / 8];
-    let arg = loop {
+    list_ioctl(|buf| {
         let mut arg = IoctlSubvolReaddir {
             pos: *pos,
-            buf_size: u32::try_from(mem::size_of_val(&*buf))
-                .context("BCH_IOCTL_SUBVOLUME_LIST: an entry bigger than any buffer the ioctl can be given")?,
+            buf_size: mem::size_of_val(buf) as u32,
             buf: buf.as_mut_ptr() as u64,
             used: 0,
             pad: 0,
         };
-
-        match ioctl_rw::<BCH_IOCTL_SUBVOLUME_LIST>(fd, &mut arg) {
-            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::RANGE.raw_os_error()) => buf.resize(buf.len() * 2, 0),
-            r => { r.context("BCH_IOCTL_SUBVOLUME_LIST")?; break arg; }
-        }
-    };
-    *pos = arg.pos;
-
-    let reply = plain_bytes(&buf[..]).get(..arg.used as usize).ok_or_else(|| {
-        anyhow!("BCH_IOCTL_SUBVOLUME_LIST: {} bytes used, of {}", arg.used, arg.buf_size)
-    })?;
-
-    Entries::<IoctlSubvolDirent<Unvalidated>, Unvalidated>::new(reply).checked()
+        ioctl_rw::<BCH_IOCTL_SUBVOLUME_LIST>(fd, &mut arg)?;
+        *pos = arg.pos;
+        Ok(arg.used)
+    }, |reply| Entries::<IoctlSubvolDirent<Unvalidated>, Unvalidated>::new(reply).checked()
         .map(|d| {
             let d = d?;
             let path = CStr::from_bytes_until_nul(plain_bytes(&d.path))
@@ -237,12 +222,11 @@ fn subvol_readdir(fd: &OwnedFd, pos: &mut u32) -> Result<Vec<SubvolEntry>> {
                 flags: d.flags,
                 snapshot_parent: d.snapshot_parent,
                 otime_sec: d.otime_sec as i64,
-                otime_nsec: d.otime_nsec,
                 path: path.to_string_lossy().into_owned(),
             })
         })
-        .collect::<Result<_>>()
-        .context("BCH_IOCTL_SUBVOLUME_LIST reply")
+        .collect())
+        .context("BCH_IOCTL_SUBVOLUME_LIST")
 }
 
 fn list_children(fd: &OwnedFd) -> Result<Vec<SubvolEntry>> {
@@ -272,10 +256,6 @@ fn subvol_to_path(fd: &OwnedFd, subvolid: u32) -> Result<String> {
         .to_string_lossy()
         .into_owned();
     Ok(format!("/{}", path))
-}
-
-fn resolve_subvol_path(fd: &OwnedFd, subvolid: u32) -> Option<String> {
-    subvol_to_path(fd, subvolid).ok()
 }
 
 fn query_snapshot_tree(fd: &OwnedFd, tree_id: u32) -> Result<SnapshotTreeResult> {
@@ -345,14 +325,10 @@ fn flags_str(flags: u32) -> String {
     let mut parts = Vec::new();
     if flags & BCH_SUBVOLUME_RO != 0       { parts.push("ro"); }
     if flags & BCH_SUBVOLUME_UNLINKED != 0 { parts.push("unlinked"); }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        parts.join(",")
-    }
+    parts.join(",")
 }
 
-fn format_time(sec: i64, _nsec: u32) -> String {
+fn format_time(sec: i64) -> String {
     if sec == 0 {
         return "-".to_string();
     }
@@ -366,8 +342,7 @@ fn snapshot_parent_str(fd: &OwnedFd, parent: u32) -> String {
     if parent == 0 {
         return String::new();
     }
-    resolve_subvol_path(fd, parent)
-        .unwrap_or_else(|| parent.to_string())
+    subvol_to_path(fd, parent).unwrap_or_else(|_| parent.to_string())
 }
 
 // ---- Display: subvolume list ----
@@ -424,31 +399,40 @@ impl Skipped {
     }
 }
 
-fn collect_entries(dir: &Path, prefix: &str, recursive: bool,
-                   skipped: &mut Skipped) -> Result<Vec<(String, SubvolEntry)>> {
-    let fd = open_dir(dir)?;
-    let children = list_children(&fd)?;
+/// A subvolume a listing found, and those found under it.
+struct SubvolNode {
+    /// From the directory the walk started at
+    path:     String,
+    entry:    SubvolEntry,
+    children: Vec<SubvolNode>,
+}
+
+/// The subvolumes under @dir, at @prefix, that @keep keeps, and with
+/// @recursive what's under them in turn: one @keep drops isn't descended into.
+fn walk(dir: &Path, prefix: &str, recursive: bool, keep: &dyn Fn(&SubvolEntry) -> bool,
+        skipped: &mut Skipped) -> Result<Vec<SubvolNode>> {
     let mut out = Vec::new();
-
-    for e in children {
-        let full_path = if prefix.is_empty() {
-            e.path.clone()
-        } else {
-            format!("{}/{}", prefix, e.path)
-        };
-
-        let child_dir = dir.join(&e.path);
-        out.push((full_path.clone(), e));
-
-        if recursive {
-            let sub = collect_entries(&child_dir, &full_path, true, skipped);
-            if let Some(sub) = skipped.descend(&child_dir, sub) {
-                out.extend(sub);
-            }
+    for entry in list_children(&open_dir(dir)?)? {
+        if !keep(&entry) {
+            continue;
         }
+        let path = if prefix.is_empty() { entry.path.clone() } else { format!("{prefix}/{}", entry.path) };
+        let mut children = Vec::new();
+        if recursive {
+            let child_dir = dir.join(&entry.path);
+            let sub = walk(&child_dir, &path, true, keep, skipped);
+            children = skipped.descend(&child_dir, sub).unwrap_or_default();
+        }
+        out.push(SubvolNode { path, entry, children });
     }
-
     Ok(out)
+}
+
+/// @nodes and all under them, each before what's under it.
+fn flatten(nodes: Vec<SubvolNode>) -> Vec<(String, SubvolEntry)> {
+    nodes.into_iter()
+        .flat_map(|n| iter::once((n.path, n.entry)).chain(flatten(n.children)))
+        .collect()
 }
 
 fn print_flat(dir: &Path, recursive: bool, show_snapshots: bool,
@@ -456,131 +440,80 @@ fn print_flat(dir: &Path, recursive: bool, show_snapshots: bool,
               skipped: &mut Skipped) -> Result<()> {
     let fd = open_dir(dir)?;
     let sizes = subvol_sizes(&fd);
-    let mut entries = collect_entries(dir, "", recursive, skipped)?;
+    let size = |e: &SubvolEntry| sizes.as_ref().and_then(|s| s.get(&e.subvolid)).copied();
+    let mut entries = flatten(walk(dir, "", recursive, &|_| true, skipped)?);
 
-    entries.retain(|(_, e)| {
-        if !show_snapshots && e.snapshot_parent != 0 { return false; }
-        if readonly && (e.flags & BCH_SUBVOLUME_RO) == 0 { return false; }
-        true
-    });
+    entries.retain(|(_, e)| (show_snapshots || e.snapshot_parent == 0) &&
+                            (!readonly || e.flags & BCH_SUBVOLUME_RO != 0));
 
-    if let Some(ref sort) = sort {
-        match sort {
-            SortBy::Name => entries.sort_by(|a, b| a.0.cmp(&b.0)),
-            SortBy::Size => entries.sort_by(|a, b| {
-                let sa = sizes.as_ref().and_then(|s| s.get(&a.1.subvolid)).copied().unwrap_or(0);
-                let sb = sizes.as_ref().and_then(|s| s.get(&b.1.subvolid)).copied().unwrap_or(0);
-                sb.cmp(&sa)
-            }),
-            SortBy::Time => entries.sort_by_key(|b| std::cmp::Reverse(b.1.otime_sec)),
-        }
+    match sort {
+        Some(SortBy::Name) => entries.sort_by(|a, b| a.0.cmp(&b.0)),
+        Some(SortBy::Size) => entries.sort_by_key(|(_, e)| std::cmp::Reverse(size(e).unwrap_or(0))),
+        Some(SortBy::Time) => entries.sort_by_key(|(_, e)| std::cmp::Reverse(e.otime_sec)),
+        None => {}
     }
 
+    print!("{:<24} {:<8} {:<16} {:<12} ", "Path", "ID", "Created", "Flags");
     if show_snapshots {
-        println!("{:<24} {:<8} {:<16} {:<12} {:<12} Snapshot",
-            "Path", "ID", "Created", "Flags", "Size");
+        println!("{:<12} Snapshot", "Size");
     } else {
-        println!("{:<24} {:<8} {:<16} {:<12} Size",
-            "Path", "ID", "Created", "Flags");
+        println!("Size");
     }
 
     for (path, e) in &entries {
-        let f = flags_str(e.flags);
-        let flags_display = if f.is_empty() { "-".to_string() } else { f };
-        let size = sizes.as_ref()
-            .and_then(|s| s.get(&e.subvolid))
-            .map(|&s| fmt_sectors_human(s))
-            .unwrap_or_default();
+        let flags = Some(flags_str(e.flags)).filter(|f| !f.is_empty()).unwrap_or_else(|| "-".into());
+        print!("{:<24} {:<8} {:<16} {:<12} ", path, e.subvolid, format_time(e.otime_sec), flags);
 
+        let size = size(e).map(fmt_sectors_human).unwrap_or_default();
         if show_snapshots {
-            let snap = if e.snapshot_parent != 0 {
-                snapshot_parent_str(&fd, e.snapshot_parent)
-            } else {
-                String::new()
-            };
-            println!("{:<24} {:<8} {:<16} {:<12} {:<12} {}",
-                path, e.subvolid,
-                format_time(e.otime_sec, e.otime_nsec),
-                flags_display, size, snap);
+            println!("{:<12} {}", size, snapshot_parent_str(&fd, e.snapshot_parent));
         } else {
-            println!("{:<24} {:<8} {:<16} {:<12} {}",
-                path, e.subvolid,
-                format_time(e.otime_sec, e.otime_nsec),
-                flags_display, size);
+            println!("{}", size);
         }
     }
 
     Ok(())
 }
 
-fn print_tree_recursive(dir: &Path, prefix: &str, show_snapshots: bool,
-                        sizes: &Option<HashMap<u32, u64>>,
-                        skipped: &mut Skipped) -> Result<()> {
-    let fd = open_dir(dir)?;
-    let entries = list_children(&fd)?;
-
-    let entries: Vec<_> = entries.into_iter()
-        .filter(|e| show_snapshots || e.snapshot_parent == 0)
-        .collect();
-
-    for (i, e) in entries.iter().enumerate() {
-        let is_last = i == entries.len() - 1;
-        let connector = if is_last { "└── " } else { "├── " };
-        let child_indent = if is_last { "    " } else { "│   " };
+fn print_tree(fd: &OwnedFd, nodes: &[SubvolNode], prefix: &str, sizes: &Option<HashMap<u32, u64>>) {
+    for (i, n) in nodes.iter().enumerate() {
+        let (e, last) = (&n.entry, i + 1 == nodes.len());
 
         let mut annotations = Vec::new();
         if e.snapshot_parent != 0 {
-            let parent = resolve_subvol_path(&fd, e.snapshot_parent)
-                .unwrap_or_else(|| e.snapshot_parent.to_string());
-            annotations.push(format!("snap of {}", parent));
+            annotations.push(format!("snap of {}", snapshot_parent_str(fd, e.snapshot_parent)));
         }
         let f = flags_str(e.flags);
         if !f.is_empty() { annotations.push(f); }
         if let Some(&sectors) = sizes.as_ref().and_then(|s| s.get(&e.subvolid)) {
             annotations.push(fmt_sectors_human(sectors));
         }
-        let otime = format_time(e.otime_sec, e.otime_nsec);
-        if otime != "-" { annotations.push(otime); }
+        if e.otime_sec != 0 { annotations.push(format_time(e.otime_sec)); }
         let suffix = if annotations.is_empty() {
             String::new()
         } else {
             format!(" [{}]", annotations.join(", "))
         };
 
-        println!("{}{}{}{}", prefix, connector, e.path, suffix);
-
-        let next_prefix = format!("{}{}", prefix, child_indent);
-        let child_dir = dir.join(&e.path);
-        let sub = print_tree_recursive(&child_dir, &next_prefix, show_snapshots, sizes, skipped);
-        skipped.descend(&child_dir, sub);
+        println!("{prefix}{}{}{suffix}", if last { "└── " } else { "├── " }, e.path);
+        print_tree(fd, &n.children, &format!("{prefix}{}", if last { "    " } else { "│   " }), sizes);
     }
-
-    Ok(())
 }
 
-fn collect_subvol_json(dir: &Path, recursive: bool, show_snapshots: bool, readonly: bool,
-                       sizes: &Option<HashMap<u32, u64>>,
-                       skipped: &mut Skipped) -> Result<Vec<serde_json::Value>> {
-    let fd = open_dir(dir)?;
-    let entries = list_children(&fd)?;
-    let mut result = Vec::new();
-
-    for e in &entries {
-        if !show_snapshots && e.snapshot_parent != 0 { continue; }
-        if readonly && (e.flags & BCH_SUBVOLUME_RO) == 0 { continue; }
-
+fn subvol_json(fd: &OwnedFd, nodes: &[SubvolNode], sizes: &Option<HashMap<u32, u64>>)
+               -> Vec<serde_json::Value> {
+    nodes.iter().map(|n| {
+        let e = &n.entry;
         let mut obj = serde_json::json!({
             "subvolid": e.subvolid,
             "path":     &e.path,
         });
         if e.otime_sec != 0 {
-            obj["otime"] = serde_json::json!(format_time(e.otime_sec, e.otime_nsec));
+            obj["otime"] = serde_json::json!(format_time(e.otime_sec));
             obj["otime_unix"] = serde_json::json!(e.otime_sec);
         }
         if e.snapshot_parent != 0 {
-            let parent_path = resolve_subvol_path(&fd, e.snapshot_parent)
-                .unwrap_or_else(|| e.snapshot_parent.to_string());
-            obj["snapshot_parent"] = serde_json::json!(parent_path);
+            obj["snapshot_parent"] = serde_json::json!(snapshot_parent_str(fd, e.snapshot_parent));
         }
         let f = flags_str(e.flags);
         if !f.is_empty() {
@@ -590,29 +523,12 @@ fn collect_subvol_json(dir: &Path, recursive: bool, show_snapshots: bool, readon
             obj["size"] = serde_json::json!(fmt_sectors_human(sectors));
             obj["sectors"] = serde_json::json!(sectors);
         }
-        if recursive {
-            let child_dir = dir.join(&e.path);
-            let children = collect_subvol_json(&child_dir, true, show_snapshots, readonly,
-                sizes, skipped);
-            if let Some(children) = skipped.descend(&child_dir, children) {
-                if !children.is_empty() {
-                    obj["children"] = serde_json::json!(children);
-                }
-            }
+        let children = subvol_json(fd, &n.children, sizes);
+        if !children.is_empty() {
+            obj["children"] = serde_json::json!(children);
         }
-        result.push(obj);
-    }
-
-    Ok(result)
-}
-
-fn print_json(dir: &Path, recursive: bool, show_snapshots: bool, readonly: bool,
-              skipped: &mut Skipped) -> Result<()> {
-    let fd = open_dir(dir)?;
-    let sizes = subvol_sizes(&fd);
-    let tree = collect_subvol_json(dir, recursive, show_snapshots, readonly, &sizes, skipped)?;
-    println!("{}", serde_json::to_string_pretty(&tree)?);
-    Ok(())
+        obj
+    }).collect()
 }
 
 // ---- Display: snapshot tree ----
@@ -686,8 +602,8 @@ fn print_snapshot_tree(dir: &Path) -> Result<()> {
     let mut names: HashMap<u32, String> = HashMap::new();
     for n in &tree.nodes {
         if n.subvol != 0 {
-            let name = resolve_subvol_path(&fd, n.subvol)
-                .unwrap_or_else(|| format!("subvol {}", n.subvol));
+            let name = subvol_to_path(&fd, n.subvol)
+                .unwrap_or_else(|_| format!("subvol {}", n.subvol));
             names.insert(n.id, name);
         }
     }
@@ -713,34 +629,31 @@ fn print_snapshot_flat(dir: &Path, readonly: bool, sort: Option<SortBy>) -> Resu
         .filter(|n| n.subvol != 0)
         .filter(|n| !readonly || (n.flags & BCH_SUBVOLUME_RO) != 0)
         .map(|n| {
-            let path = resolve_subvol_path(&fd, n.subvol)
-                .unwrap_or_else(|| format!("subvol {}", n.subvol));
+            let path = subvol_to_path(&fd, n.subvol)
+                .unwrap_or_else(|_| format!("subvol {}", n.subvol));
             let cumulative = sizes.get(&n.subvol).copied().unwrap_or(0);
             (path, n, cumulative)
         })
         .collect();
 
-    if let Some(ref sort) = sort {
-        match sort {
-            SortBy::Name => entries.sort_by(|a, b| a.0.cmp(&b.0)),
-            SortBy::Size => entries.sort_by_key(|b| std::cmp::Reverse(b.2)),
-            SortBy::Time => {}
-        }
+    match sort {
+        Some(SortBy::Name) => entries.sort_by(|a, b| a.0.cmp(&b.0)),
+        Some(SortBy::Size) => entries.sort_by_key(|b| std::cmp::Reverse(b.2)),
+        Some(SortBy::Time) | None => {}
     }
 
     println!("{:<24} {:<8} {:<12} {:<10} {:<8} {:<12} Flags",
         "Path", "ID", "Own", "Meta", "Keys", "Total");
 
     for (path, n, cumulative) in &entries {
-        let f = flags_str(n.flags);
-        let flags_display = if f.is_empty() { "-".to_string() } else { f };
+        let flags = Some(flags_str(n.flags)).filter(|f| !f.is_empty()).unwrap_or_else(|| "-".into());
         println!("{:<24} {:<8} {:<12} {:<10} {:<8} {:<12} {}",
             path, n.subvol,
             fmt_sectors_human(n.sectors),
             fmt_bytes_human(n.key_bytes),
             fmt_num_human(n.nr_keys),
             fmt_sectors_human(*cumulative),
-            flags_display);
+            flags);
     }
 
     Ok(())
@@ -767,7 +680,7 @@ fn snapshot_json_value(dir: &Path) -> Result<serde_json::Value> {
             obj["flags"] = serde_json::json!(f);
         }
         if n.subvol != 0 {
-            if let Some(path) = resolve_subvol_path(&fd, n.subvol) {
+            if let Ok(path) = subvol_to_path(&fd, n.subvol) {
                 obj["path"] = serde_json::json!(path);
             }
         }
@@ -778,7 +691,7 @@ fn snapshot_json_value(dir: &Path) -> Result<serde_json::Value> {
         "subvol":   tree.master_subvol,
         "snapshot": tree.root_snapshot,
     });
-    if let Some(path) = resolve_subvol_path(&fd, tree.master_subvol) {
+    if let Ok(path) = subvol_to_path(&fd, tree.master_subvol) {
         query_root["path"] = path.into();
     }
 
@@ -803,7 +716,7 @@ fn collect_snapshot_targets(dir: &Path, recursive: bool,
     let mut targets = vec![(dir.display().to_string(), dir.to_path_buf())];
 
     if recursive {
-        for (path, entry) in collect_entries(dir, "", true, skipped)? {
+        for (path, entry) in flatten(walk(dir, "", true, &|_| true, skipped)?) {
             if entry.snapshot_parent == 0 {
                 targets.push((path.clone(), dir.join(path)));
             }
@@ -915,12 +828,16 @@ fn cmd_list(json: bool, tree: bool, recursive: bool, snapshots: bool,
      * walk has to start - see subvol_root(). */
     let target = subvol_root(&target)?;
     if json {
-        print_json(&target, recursive, snapshots, readonly, skipped)?;
+        let fd = open_dir(&target)?;
+        let keep = |e: &SubvolEntry| (snapshots || e.snapshot_parent == 0) &&
+                                     (!readonly || e.flags & BCH_SUBVOLUME_RO != 0);
+        let nodes = walk(&target, "", recursive, &keep, skipped)?;
+        println!("{}", serde_json::to_string_pretty(&subvol_json(&fd, &nodes, &subvol_sizes(&fd)))?);
     } else if tree {
         let fd = open_dir(&target)?;
-        let sizes = subvol_sizes(&fd);
+        let nodes = walk(&target, "", true, &|e| snapshots || e.snapshot_parent == 0, skipped)?;
         println!("{}", target.display());
-        print_tree_recursive(&target, "", snapshots, &sizes, skipped)?;
+        print_tree(&fd, &nodes, "", &subvol_sizes(&fd));
     } else {
         print_flat(&target, recursive, snapshots, readonly, sort, skipped)?;
     }

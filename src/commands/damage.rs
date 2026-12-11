@@ -18,11 +18,11 @@ use bcachefs_kernel::bcachefs_ioctl::{IoctlGetDamage, IoctlReaddirEntry,
     IoctlReaddirFlags, ReaddirFlags};
 use bcachefs_kernel::posix::dirent_format::DType;
 use bcachefs_kernel::sb::errors::SbErrorId;
-use bcachefs_kernel::util::vstructs::{plain_bytes, Entries, UnvalidatedWalk, Head, Unvalidated};
+use bcachefs_kernel::util::vstructs::{Entries, UnvalidatedWalk, Head, Unvalidated};
 use clap::{Parser, Subcommand};
 
 use crate::util::open_dir;
-use crate::wrappers::ioctl::{ioctl_none, ioctl_ptr, ioctl_rw, IoctlBuf,
+use crate::wrappers::ioctl::{ioctl_none, ioctl_ptr, ioctl_rw, list_ioctl, IoctlBuf,
     BCHFS_IOC_CLEAR_DAMAGE, BCHFS_IOC_GET_DAMAGE, BCHFS_IOC_READDIR_FLAGS};
 
 /// Show recorded damage
@@ -121,35 +121,21 @@ struct Entry {
 
 /// One BCHFS_IOC_READDIR_FLAGS call, advancing the opaque cursor. An
 /// empty result means enumeration is complete; an entry that doesn't fit
-/// in what the kernel says it wrote, or has no name, is an error. A
-/// recursive listing's paths have no limit: an entry bigger than the
-/// buffer is ERANGE, and the call is retried with twice the room.
+/// in what the kernel says it wrote, or has no name, is an error.
 fn readdir_flags(fd: &OwnedFd, flags: ReaddirFlags, pos: &mut [u64; 2]) -> Result<Vec<Entry>> {
-    // u64s: the kernel writes each entry at a multiple of 8 from the start,
-    // aligned for one if the buffer is
-    let mut buf = vec![0u64; (64 << 10) / 8];
-    let arg = loop {
+    list_ioctl(|buf| {
         let mut arg = IoctlReaddirFlags {
             pos: *pos,
             buf: buf.as_mut_ptr() as u64,
-            buf_size: u32::try_from(mem::size_of_val(&*buf))
-                .context("an entry bigger than any buffer the ioctl can be given")?,
+            buf_size: mem::size_of_val(buf) as u32,
             flags,
             used: 0,
             pad: 0,
         };
-
-        match ioctl_rw::<BCHFS_IOC_READDIR_FLAGS>(fd, &mut arg) {
-            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::RANGE.raw_os_error()) => buf.resize(buf.len() * 2, 0),
-            r => { r?; break arg; }
-        }
-    };
-    *pos = arg.pos;
-
-    let reply = plain_bytes(&buf[..]).get(..arg.used as usize)
-        .ok_or_else(|| anyhow!("{} bytes used, of {}", arg.used, arg.buf_size))?;
-
-    Entries::<IoctlReaddirEntry<Unvalidated>, Unvalidated>::new(reply).checked()
+        ioctl_rw::<BCHFS_IOC_READDIR_FLAGS>(fd, &mut arg)?;
+        *pos = arg.pos;
+        Ok(arg.used)
+    }, |reply| Entries::<IoctlReaddirEntry<Unvalidated>, Unvalidated>::new(reply).checked()
         .map(|e| {
             let e = e?;
             let name = CStr::from_bytes_until_nul(&e.name)
@@ -158,7 +144,7 @@ fn readdir_flags(fd: &OwnedFd, flags: ReaddirFlags, pos: &mut [u64; 2]) -> Resul
 
             Ok(Entry { d_type: e.d_type, name: name.to_bytes().to_vec() })
         })
-        .collect()
+        .collect())
 }
 
 // ---- Commands ----
