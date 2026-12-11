@@ -75,7 +75,7 @@ use crate::fs::{Fs, SbLockGuard};
 use crate::init::dev::CONGESTED_MAX;
 use crate::init::dev::{DiskSb, DevsMask};
 use crate::locking::Guard as _;
-use crate::opts::{parsed, Opt, OptShowFlags, OptValueType};
+use crate::opts::{parsed, Bounds, Opt, OptShowFlags, OptValueType};
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members;
 use crate::sb::members_format::{self, MEMBER_INVALID};
@@ -568,7 +568,9 @@ fn target_opt_parse(fs: Option<&Fs>, val: &[u8], mut err: Option<&mut Printbuf>)
 impl OptValueType for TargetEncoded {
     const NO_VALUE: Result<&'static [u8], Errcode> = Err(Errcode::option_target_no_value);
 
-    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], mut err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], _: Bounds<Self>, mut err: Option<&mut Printbuf>)
+        -> Result<Self, BchError>
+    {
         parsed(opt, target_opt_parse(fs, val, err.as_deref_mut()), err)
     }
 
@@ -587,7 +589,9 @@ impl OptValueType for TargetEncoded {
 impl OptValueType for DiskLabel {
     const NO_VALUE: Result<&'static [u8], Errcode> = Err(Errcode::option_target_no_value);
 
-    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], _: Bounds<Self>, err: Option<&mut Printbuf>)
+        -> Result<Self, BchError>
+    {
         let r = opt_fs(fs).and_then(|fs| dev_label_resolve(&mut fs.sb_resize(&mut fs.sb_lock()), val));
         parsed(opt, r, err)
     }

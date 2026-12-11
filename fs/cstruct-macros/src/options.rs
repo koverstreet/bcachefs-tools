@@ -236,8 +236,8 @@ fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
     let a = &f.attr;
     let o = quote!(crate::opts);
     let bound = |b: &Option<Expr>| match b {
-        Some(b) => quote!((#b) as u64),
-        None    => quote!(0),
+        Some(b) => quote!(Some(#b)),
+        None    => quote!(None),
     };
     let (min, max) = (bound(&a.min), bound(&a.max));
 
@@ -245,7 +245,7 @@ fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
     let flags = quote!(0 #(| #o::OptFlags::#flags.into_bits())*);
     // its value, of its field's, `stored`
     let from_stored = match is_int(ty) {
-        true  => quote!(#o::int_from_sb(self, u64::from(stored), err)),
+        true  => quote!(#o::int_from_sb(self, u64::from(stored), Self::BOUNDS, err)),
         false => quote!(#o::value_from_sb(self, #o::SbValue::from_stored(stored), err)),
     };
     let (in_sb, from_sb) = match sb_field(a) {
@@ -279,6 +279,7 @@ fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
             pub const INDEX: usize = #index;
             /// For const tables: sysfs's files, which can't call flags()
             pub const FLAGS: #o::OptFlags = #o::OptFlags::from_bits(#flags);
+            pub const BOUNDS: #o::Bounds<#ty> = #o::Bounds { min: #min, max: #max };
         }
 
         impl #o::Opt for #name {
@@ -286,8 +287,6 @@ fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
             fn name(&self) -> &'static str { #label }
             fn flags(&self) -> #o::OptFlags { Self::FLAGS }
             fn ty(&self) -> #o::OptType { <#ty as #o::OptValueType>::TYPE }
-            fn min(&self) -> u64 { #min }
-            fn max(&self) -> u64 { #max }
             fn in_sb(&self) -> bool { #in_sb }
 
             // superblock, not sb: an option's named that, and in here it's its type
@@ -308,7 +307,7 @@ fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
                 if let Some(err) = err.as_deref_mut() {
                     err.indent_add_nextline(2);
                 }
-                #o::parse_value::<#ty>(self, fs, val, err).map(#o::OptValue::#name)
+                #o::parse_value::<#ty>(self, fs, val, Self::BOUNDS, err).map(#o::OptValue::#name)
             }
         }
     })

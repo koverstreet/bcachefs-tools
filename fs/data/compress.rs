@@ -45,7 +45,7 @@
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::format::{CompressionOpt, Bpos, CompressionType, Sb, SbFeatures, CompressionOpt_arms};
-use crate::opts::{parsed, Opt, OptShowFlags, OptValueType};
+use crate::opts::{parsed, Bounds, Opt, OptShowFlags, OptValueType};
 use crate::util::vstructs::Unvalidated;
 use crate::errcode::{Errcode as e, BchError, ZSTD_ERRS};
 use crate::{message, btree_trans, fs::{Fs, SbLock, SbLockGuard}, fsck_err};
@@ -714,7 +714,9 @@ pub fn compress_init(fs: &Fs) -> Result<(), BchError> {
 
 /// compression=, background_compression=: a type, and a level - "zstd:3".
 impl OptValueType for CompressionOptValue {
-    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], mut err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], _: Bounds<Self>, mut err: Option<&mut Printbuf>)
+        -> Result<Self, BchError>
+    {
         parsed(opt, opt_parse(val, err.as_deref_mut()), err)
     }
 

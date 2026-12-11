@@ -185,7 +185,7 @@ pub struct Opts {
     pub write_error_timeout: u16,
 
     /// Number of metadata replicas (journal and btree)
-    #[opt(min = 1, max = REPLICAS_MAX,
+    #[opt(min = 1, max = REPLICAS_MAX as u8,
           flags = fs | format | mount_old | runtime,
           sb = Sb::meta_replicas_want,
           default = 1,
@@ -193,14 +193,14 @@ pub struct Opts {
     pub metadata_replicas: u8,
 
     /// Number of journal replicas, if not metadata_replicas
-    #[opt(max = REPLICAS_MAX,
+    #[opt(max = REPLICAS_MAX as u8,
           flags = fs | format | runtime,
           sb = SbFieldExt::journal_replicas,
           hint = "#")]
     pub journal_replicas: u8,
 
     /// Number of data replicas
-    #[opt(min = 1, max = REPLICAS_MAX,
+    #[opt(min = 1, max = REPLICAS_MAX as u8,
           flags = fs | inode | io | reconcile | format | mount_old | runtime, inode = 4, reconcile = 0,
           sb = Sb::data_replicas_want,
           default = 1,
@@ -520,7 +520,7 @@ pub struct Opts {
     pub direct_io: bool,
 
     /// Sector offset of superblock
-    #[opt(max = i64::MAX, flags = mount, default = Sb::SECTOR as u64, hint = "offset")]
+    #[opt(max = i64::MAX as u64, flags = mount, default = Sb::SECTOR as u64, hint = "offset")]
     pub sb: u64,
 
     #[opt(flags = fs | mount | hidden)]
@@ -603,8 +603,7 @@ pub struct Opts {
     pub failure_domain: FailureDomain,
 
     /// Specifies the bucket size; must be greater than the btree node size
-    #[opt(max = i64::MAX,
-          flags = device | human_readable | sb_field_sectors,
+    #[opt(flags = device | human_readable | sb_field_sectors,
           sb = Member.bucket_size,
           hint = "size")]
     pub bucket_size: u32,
@@ -619,7 +618,7 @@ pub struct Opts {
     pub durability: u8,
 
     /// Allowed data types for this device: journal, btree, and/or user
-    #[opt(max = DataTypes::journal.union(DataTypes::btree).union(DataTypes::user).into_bits(),
+    #[opt(max = DataTypes::journal.union(DataTypes::btree).union(DataTypes::user),
           flags =device | format,
           sb = Member::data_allowed,
           default = DataTypes::journal.union(DataTypes::btree).union(DataTypes::user),
@@ -652,7 +651,7 @@ pub struct Opts {
 
     /// Per-device readahead window size; summed across
     ///  all devices to set the filesystem readahead
-    #[opt(max = SbFieldExtFlags0::DEV_READAHEAD_MAX << 9,
+    #[opt(max = (SbFieldExtFlags0::DEV_READAHEAD_MAX as u64) << 9,
           flags = fs | mount | runtime | human_readable | sb_field_sectors,
           sb = SbFieldExt::dev_readahead,
           default = 2 << 20,
@@ -698,6 +697,14 @@ pub enum OptType {
     Fn,
 }
 
+/// An option's bounds, inclusive, as its type: its #[opt(min, max)] - a set's
+/// max, the set it may hold.
+#[derive(Clone, Copy)]
+pub struct Bounds<T> {
+    pub min: Option<T>,
+    pub max: Option<T>,
+}
+
 /// An option's value's type - its field's: how it's parsed and shown. The
 /// type is the option's kind: a bool, an integer, an enum's value by name, a
 /// set of them, or a type with its own impl.
@@ -709,9 +716,11 @@ pub trait OptValueType: Copy {
     /// Shown mount style as "name=" and its value; a bool is its own.
     const MOUNT_STYLE: bool = true;
 
-    /// @val, as given. With @fs, against it: without, Err(option_needs_open_fs)
-    /// for one that needs it. Why not, in @err.
-    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError>;
+    /// @val, as given, within @b - an integer's, a set's. With @fs, against
+    /// it: without, Err(option_needs_open_fs) for one that needs it. Why not,
+    /// in @err.
+    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], b: Bounds<Self>, err: Option<&mut Printbuf>)
+        -> Result<Self, BchError>;
 
     /// Shown as @flags say. Against @fs, or without one @sb: a target's, a
     /// label's names are theirs. Not to_text(): an enum is ToText too.
@@ -731,9 +740,6 @@ pub trait Opt: Sync {
     fn name(&self) -> &'static str;
     fn flags(&self) -> OptFlags;
     fn ty(&self) -> OptType;
-    /// Bounds, inclusive: max 0 is none.
-    fn min(&self) -> u64;
-    fn max(&self) -> u64;
     /// Whether the superblock has it: a field, or a member's name.
     fn in_sb(&self) -> bool;
     /// Its value as @sb has it - member @dev's, for a device option: None if
@@ -754,9 +760,9 @@ pub trait Opt: Sync {
 }
 
 /// An integer option's value, its superblock field's @stored: the field may
-/// hold it scaled - checked, as the option's type.
-pub(crate) fn int_from_sb<T: TryFrom<u64>>(opt: &dyn Opt, stored: u64, err: Option<&mut Printbuf>)
-    -> Result<T, BchError>
+/// hold it scaled - checked, as the option's type, within @b.
+pub(crate) fn int_from_sb<T: TryFrom<u64> + Into<u64>>(opt: &dyn Opt, stored: u64, b: Bounds<T>,
+                                                      err: Option<&mut Printbuf>) -> Result<T, BchError>
 {
     let mut v = stored;
     if opt.has(OptFlags::sb_field_one_bias) {
@@ -768,7 +774,7 @@ pub(crate) fn int_from_sb<T: TryFrom<u64>>(opt: &dyn Opt, stored: u64, err: Opti
     if opt.has(OptFlags::sb_field_sectors) {
         v <<= 9;
     }
-    checked(opt, v, err)
+    checked(opt, v, b, err)
 }
 
 /// An integer option's superblock field's value for @v: int_from_sb()'s
@@ -920,18 +926,19 @@ fn fail<T>(err: Option<&mut Printbuf>, opt: &dyn Opt, e: impl Into<BchError>, ms
     Err(e.into())
 }
 
-/// @v, as @opt's type, if it's within @opt's bounds and what its flags
-/// require: the end of each parse_*().
-fn checked<T: TryFrom<u64>>(opt: &dyn Opt, v: u64, err: Option<&mut Printbuf>) -> Result<T, BchError> {
+/// @v, as @opt's type, if it's within @b and what @opt's flags require.
+fn checked<T: TryFrom<u64> + Into<u64>>(opt: &dyn Opt, v: u64, b: Bounds<T>, err: Option<&mut Printbuf>)
+    -> Result<T, BchError>
+{
     macro_rules! invalid {
         ($e:expr, $($msg:tt)*) => { return fail(err, opt, $e, format_args!($($msg)*)) };
     }
 
-    if v < opt.min() {
-        invalid!(Errcode::ERANGE_option_too_small, "too small (min {})", opt.min());
+    if let Some(min) = b.min.map(Into::into) && v < min {
+        invalid!(Errcode::ERANGE_option_too_small, "too small (min {min})");
     }
-    if opt.max() != 0 && v > opt.max() {
-        invalid!(Errcode::ERANGE_option_too_big, "too big (max {})", opt.max());
+    if let Some(max) = b.max.map(Into::into) && v > max {
+        invalid!(Errcode::ERANGE_option_too_big, "too big (max {max})");
     }
     if opt.has(OptFlags::sb_field_sectors) && v & 511 != 0 {
         invalid!(Errcode::opt_parse_error, "not a multiple of 512");
@@ -971,11 +978,11 @@ pub fn read_flag_list<E: BitEnum + Names>(val: &[u8], allowed: EnumSet<E>) -> Re
     Ok(v)
 }
 
-/// Option @opt's value @val - or with none, its type's NO_VALUE.
-pub(crate) fn parse_value<T: OptValueType>(opt: &dyn Opt, fs: Option<&Fs>, val: Option<&[u8]>,
+/// Option @opt's value @val, within @b - or with none, its type's NO_VALUE.
+pub(crate) fn parse_value<T: OptValueType>(opt: &dyn Opt, fs: Option<&Fs>, val: Option<&[u8]>, b: Bounds<T>,
                                            err: Option<&mut Printbuf>) -> Result<T, BchError> {
     match val.map_or(T::NO_VALUE, Ok) {
-        Ok(val) => T::parse(opt, fs, val, err),
+        Ok(val) => T::parse(opt, fs, val, b, err),
         Err(e)  => fail(err, opt, e, format_args!("required value")),
     }
 }
@@ -995,7 +1002,9 @@ impl OptValueType for bool {
     const NO_VALUE: Result<&'static [u8], Errcode> = Ok(b"1");
     const MOUNT_STYLE: bool = false;
 
-    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<bool, BchError> {
+    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], _: Bounds<bool>, err: Option<&mut Printbuf>)
+        -> Result<bool, BchError>
+    {
         match val {
             b"1" | b"true" | b"yes" => Ok(true),
             b"0" | b"false" | b"no" => Ok(false),
@@ -1019,7 +1028,9 @@ macro_rules! uint_opt {
         const TYPE: OptType = OptType::Uint;
         const NO_VALUE: Result<&'static [u8], Errcode> = Err(Errcode::EINVAL_opt_parse_uint_required);
 
-        fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+        fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], b: Bounds<Self>, err: Option<&mut Printbuf>)
+            -> Result<Self, BchError>
+        {
             if val.starts_with(b"-") {
                 return fail(err, opt, Errcode::option_negative, format_args!("must be a non-negative number"));
             }
@@ -1031,7 +1042,7 @@ macro_rules! uint_opt {
                     parse_int(s)?
                 }));
             match v {
-                Ok(v)  => checked(opt, v, err),
+                Ok(v)  => checked(opt, v, b, err),
                 Err(e) => fail(err, opt, e, format_args!("must be a number")),
             }
         }
@@ -1053,7 +1064,9 @@ uint_opt!(u8, u16, u32, u64);
 impl<E: Names + ToText> OptValueType for E {
     const TYPE: OptType = OptType::Str(E::NAMES);
 
-    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], _: Bounds<Self>, err: Option<&mut Printbuf>)
+        -> Result<Self, BchError>
+    {
         match core::str::from_utf8(val).ok().and_then(names::value_of) {
             Some(v) => Ok(v),
             None    => fail(err, opt, Errno::EINVAL, format_args!("invalid selection")),
@@ -1083,19 +1096,15 @@ impl<E: Names + ToText> OptValueType for E {
 /// A set of an enum's values, by name, as read_flag_list() reads them: the
 /// option's max is the set of those it may hold.
 impl<E: BitEnum + Names + ToText> OptValueType for EnumSet<E>
-    where Self: IntRepr, <Self as IntRepr>::Bits: TryFrom<u64>
+    where Self: Copy
 {
     const TYPE: OptType = OptType::Bitfield(E::NAMES);
 
-    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], b: Bounds<Self>, err: Option<&mut Printbuf>)
+        -> Result<Self, BchError>
+    {
         let named: Self = E::VALUES.iter().copied().collect();
-        // XXX: the max, as u64 - until an option's bounds are its type's
-        let max = <Self as IntRepr>::Bits::try_from(opt.max()).ok().and_then(Self::try_from_bits);
-        let allowed = match max {
-            Some(max) if opt.max() != 0 => named & max,
-            _ => named,
-        };
-        match read_flag_list(val, allowed) {
+        match read_flag_list(val, b.max.map_or(named, |max| named & max)) {
             Ok(v)    => Ok(v),
             Err(bad) => fail(err, opt, Errcode::opt_parse_error, format_args!("invalid flag {}",
                              core::str::from_utf8(bad).unwrap_or("(not UTF-8)"))),
@@ -1110,7 +1119,9 @@ impl<E: BitEnum + Names + ToText> OptValueType for EnumSet<E>
 
 /// failure_domain: a name, up to FailureDomain::SIZE bytes.
 impl OptValueType for FailureDomain {
-    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], _: Bounds<Self>, err: Option<&mut Printbuf>)
+        -> Result<Self, BchError>
+    {
         FailureDomain::try_from(val).or_else(|()| fail(err, opt, Errno::ENAMETOOLONG,
                                                        format_args!("too long (max {} bytes)", FailureDomain::SIZE)))
     }
