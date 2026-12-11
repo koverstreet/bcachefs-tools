@@ -97,7 +97,8 @@ use crate::util::backref::BackRef;
 use crate::util::par::{self, Backend};
 use crate::util::place::{Contained, PlacedDrop};
 use crate::util::{HumanReadable, Nsecs, ToText, Printbuf};
-use crate::util::task::{MakeTask, Resume, Spawn, UninitSlot};
+use crate::util::task::{requeue, MakeTask, Resume, Spawn, UninitSlot};
+use crate::os::workqueue::Queue;
 use crate::util::alloc::Global;
 use crate::util::refcount::TryRefcount;
 use crate::util::turns::Turn;
@@ -406,17 +407,21 @@ async fn stripe_repair_task<'h>(m: &'h MovingRef, r: &'h StripeRepairTask, _done
 }
 
 /// Until every move issued into @moves is done: polled on the run queue's
-/// events, which each completion wakes.
+/// events, which each completion wakes - resumed off the run queue, as being
+/// dispatched there wakes them too: this wait, and every other task's, the
+/// wake nested in the one that dispatched it. Back on the run queue once
+/// they're done.
 async fn moves_done(m: &MovingShared, moves: &BucketMoves) {
     let runq = m.runq();
     let events = runq.events();
     loop {
         let seen = events.snapshot();
         if moves.drained() {
-            return;
+            break;
         }
-        events.wait_async(seen, Resume::run_queue(runq)).await;
+        events.wait_async(seen, Resume::queue(Queue::system_dfl())).await;
     }
+    requeue(Resume::run_queue(runq)).await;
 }
 
 /// Park stripe @idx, for @e: see the top of the file. If it can't be - no
