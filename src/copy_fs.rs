@@ -28,7 +28,7 @@ use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::dirent::DType;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFREG};
-use bcachefs_kernel::snapshots::{format::Subvolume, subvolume};
+use bcachefs_kernel::snapshots::subvolume;
 use bcachefs_kernel::btree::bkey::{spos, BkeyI, BkeyV, BKEY_U64S};
 use bcachefs_kernel::btree::iter::{CommitFlags, UpdateTriggerFlags};
 use bcachefs_kernel::data::extents::bkey_append_ptr;
@@ -39,7 +39,7 @@ use bcachefs_kernel::util::rcu::read_lock;
 use bcachefs_kernel::util::HumanReadable;
 use bcachefs_kernel::data::io_misc;
 use bcachefs_kernel::posix::xattr::XattrType;
-use bcachefs_kernel::posix::{acl, dirent, inode, namei, str_hash, xattr};
+use bcachefs_kernel::posix::{acl, dirent, inode, str_hash, xattr};
 use bcachefs_kernel::errcode::{BchError, Errcode};
 use bcachefs_kernel::fs::Fs;
 
@@ -95,25 +95,7 @@ fn unlink_and_rm(
     dir: &mut InodeUnpacked,
     child_name: &CStr,
 ) -> Result<(), BchError> {
-    let child_name = OsStr::from_bytes(child_name.to_bytes());
-    let mut child: InodeUnpacked = Default::default();
-
-    fs.trans_commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            namei::unlink_trans(
-                t,
-                dir_inum,
-                dir,
-                subvolume::SubvolInum::default(),
-                &mut child,
-                child_name,
-                false,
-            )
-        },
-    )?;
-
+    let child = fs.unlink(dir_inum, dir, OsStr::from_bytes(child_name.to_bytes()))?;
     if !child.flag(InodeFlags::unlinked) {
         return Ok(());
     }
@@ -146,14 +128,7 @@ fn create_or_update_link(
         }
     }
 
-    let mut dir_u: InodeUnpacked = Default::default();
-    let mut inode: InodeUnpacked = Default::default();
-
-    fs.trans_commit_do(
-        None,
-        CommitFlags::empty(),
-        |t| namei::link_trans(t, dir_inum, &mut dir_u, inum, &mut inode, os_name),
-    )
+    fs.link(dir_inum, inum, os_name).map(drop)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -182,50 +157,20 @@ fn create_or_update_file(
         recursive_remove(fs, dir_inum, dir, &d)?;
     }
 
-    let mut child_inode: InodeUnpacked = Default::default();
-    let mut child_subvol : Subvolume = Default::default();
+    let Some(mut child_inode) = existing else {
+        return fs.create(dir_inum, dir, os_name, inode::Owner::stored(uid, gid), mode, rdev);
+    };
 
-    if let Some(existing) = existing {
-        // Already exists — update
-        child_inode = existing;
+    // Already exists — update
+    child_inode.bi_mode = mode;
+    child_inode.bi_uid = uid;
+    child_inode.bi_gid = gid;
+    child_inode.bi_dev = rdev.to_disk();
 
-        child_inode.bi_mode = mode;
-        child_inode.bi_uid = uid;
-        child_inode.bi_gid = gid;
-        child_inode.bi_dev = rdev.to_disk();
-
-        // fsck_write_inode() has its own commit_do loop internally —
-        // don't wrap it in trans_commit_do or it double-nests.
-        {
-            let trans = bcachefs_kernel::btree_trans!(fs);
-            inode::fsck_write_inode(&trans, &mut child_inode)?;
-        }
-    } else {
-        inode::init_early(fs, &mut child_inode);
-
-        fs.trans_commit_do(
-            None,
-            CommitFlags::empty(),
-            |t| {
-                namei::create_trans(
-                    t,
-                    dir_inum,
-                    dir,
-                    &mut child_inode,
-                    &mut child_subvol,
-                    Some(os_name),
-                    inode::Owner::stored(uid, gid),
-                    mode,
-                    rdev,
-                    None,
-                    None,
-                    subvolume::SubvolInum::default(),
-                    namei::CreateFlags::empty(),
-                )
-            },
-        )?;
-    }
-
+    // fsck_write_inode() has its own commit_do loop internally —
+    // don't wrap it in trans_commit_do or it double-nests.
+    let trans = bcachefs_kernel::btree_trans!(fs);
+    inode::fsck_write_inode(&trans, &mut child_inode)?;
     Ok(child_inode)
 }
 

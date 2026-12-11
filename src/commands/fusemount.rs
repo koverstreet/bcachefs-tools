@@ -71,7 +71,7 @@ use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IRWXUGO};
 use bcachefs_kernel::posix::inode_opts::InodeOptChange;
 use bcachefs_kernel::posix::xattr_format::Xattr;
-use bcachefs_kernel::snapshots::{format::{BCACHEFS_ROOT_SUBVOL, Subvolume}, subvolume::SubvolInum, subvolume};
+use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::btree;
@@ -311,76 +311,7 @@ fn fuse_create_inode(
     mode:  umode_t,
     rdev:  dev_t,
 ) -> Result<InodeUnpacked, BchError> {
-    let mut dir_u: InodeUnpacked = Default::default();
-    let mut inode: InodeUnpacked = Default::default();
-    let mut subvol: Subvolume = Default::default();
-
-    inode::init_early(fs, &mut inode);
-
-    fs.trans_commit_do(
-        None,
-        CommitFlags::empty(),
-        |t| {
-            namei::create_trans(
-                t,
-                dir,
-                &mut dir_u,
-                &mut inode,
-                &mut subvol,
-                Some(name),
-                inode::Owner::stored(req.uid(), req.gid()),
-                mode,
-                rdev,
-                None,
-                None,
-                SubvolInum::default(),
-                namei::CreateFlags::empty(),
-            )
-        },
-    )?;
-
-    Ok(inode)
-}
-
-/// Returns the inode as the unlink left it.
-fn fuse_unlink(fs: &Fs, dir: SubvolInum, name: &OsStr) -> Result<InodeUnpacked, BchError> {
-    let mut dir_u: InodeUnpacked = Default::default();
-    let mut inode: InodeUnpacked = Default::default();
-
-    fs.trans_commit_do(
-        None,
-        CommitFlags::NO_ENOSPC,
-        |t| {
-            namei::unlink_trans(
-                t,
-                dir,
-                &mut dir_u,
-                SubvolInum::default(),
-                &mut inode,
-                name,
-                false,
-            )
-        },
-    )?;
-    Ok(inode)
-}
-
-fn fuse_link(
-    fs:        &Fs,
-    inum:      SubvolInum,
-    newparent: SubvolInum,
-    name:      &OsStr,
-) -> Result<InodeUnpacked, BchError> {
-    let mut dir_u: InodeUnpacked = Default::default();
-    let mut inode: InodeUnpacked = Default::default();
-
-    fs.trans_commit_do(
-        None,
-        CommitFlags::empty(),
-        |t| namei::link_trans(t, newparent, &mut dir_u, inum, &mut inode, name),
-    )?;
-
-    Ok(inode)
+    fs.create(dir, &mut Default::default(), name, inode::Owner::stored(req.uid(), req.gid()), mode, rdev)
 }
 
 /// Whether @name exists in @dir.
@@ -1211,7 +1142,7 @@ impl Filesystem for BcachefsFs {
         let dir = resolve!(self, parent, reply);
 
         let fs = self.fs();
-        match fuse_unlink(fs, dir, name) {
+        match fs.unlink(dir, &mut Default::default(), name) {
             Ok(bi) => {
                 self.inode_unlinked(SubvolInum { subvol: dir.subvol, inum: bi.bi_inum }, &bi);
                 reply.ok()
@@ -1359,7 +1290,7 @@ impl Filesystem for BcachefsFs {
         }
 
         let fs = self.fs();
-        let inode_u = match fuse_link(fs, src_inum, parent, newname) {
+        let inode_u = match fs.link(parent, src_inum, newname) {
             Ok(inode) => inode,
             Err(e)    => { reply.error(bch_err(&e)); return; }
         };
