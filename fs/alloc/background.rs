@@ -1657,7 +1657,7 @@ fn trigger_alloc(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result
             return inval_bucket_key(fs, as_sc(&new_key(new_a)));
         };
         let mut g = g.lock.lock();
-        g.set_gen_valid(1);
+        g.set_gen_valid(true);
         g.generation = new_a.generation;
     }
     Ok(())

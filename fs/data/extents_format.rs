@@ -247,9 +247,9 @@ pub struct ExtentPtr {
     #[bits(1, default = ExtentEntryType::ptr,
            from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]
     pub(self) type_:      ExtentEntryType,
-    cached:     u1,
+    cached:     bool,
     unused:     u1,
-    unwritten:  u1,
+    unwritten:  bool,
     offset:     u44, /* 8 petabytes */
     dev:        u8,
     generation: u8,

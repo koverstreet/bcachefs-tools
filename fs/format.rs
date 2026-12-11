@@ -181,7 +181,7 @@ impl PartialOrd for Bversion {
 #[bitfield(u8)]
 pub struct BkeyFormatBits {
     format:         u7,
-    needs_whiteout: u1,
+    needs_whiteout: bool,
 }
 
 /*

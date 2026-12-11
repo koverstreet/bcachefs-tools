@@ -70,8 +70,8 @@ pub fn rb_work_id(r: Option<&ExtentReconcile>) -> ReconcileWorkId {
     use crate::data::reconcile::format::ReconcileWorkId as w;
     match r {
         Some(r) if !r.need_rb().is_empty() =>
-            if r.pending() != 0 { w::pending }
-            else if r.hipri() != 0 { w::hipri }
+            if r.pending() { w::pending }
+            else if r.hipri() { w::hipri }
             else { w::normal },
         _ => w::none,
     }
@@ -175,7 +175,7 @@ pub trait BkeyVReconcile: BkeyV {
     {
         let key = self.as_sc();
         if let Some(s) = key.arm::<Stripe>() {
-            return if s.v().needs_reconcile() != 0 {
+            return if s.v().needs_reconcile() {
                 ReconcileWorkId::hipri
             } else {
                 ReconcileWorkId::none
@@ -258,10 +258,10 @@ fn rb_accounting_counters(r: Option<&ExtentReconcile>) -> ReconcileTypes {
     use ReconcileType as t;
     let Some(r) = r else { return ReconcileTypes::empty() };
     let mut ret: ReconcileTypes = r.need_rb().into_iter().filter_map(ReconcileOpt::work_type).collect();
-    if r.pending() != 0 {
+    if r.pending() {
         ret |= t::pending;
         ret -= t::target | t::replicas;
-    } else if r.hipri() != 0 {
+    } else if r.hipri() {
         ret |= t::high_priority;
     }
     ret
@@ -272,7 +272,7 @@ fn rb_accounting_counters(r: Option<&ExtentReconcile>) -> ReconcileTypes {
 /// trigger_dev_counters().
 fn trigger_dev_counters(t: &TransAttempt<'_, '_>, sectors: Option<u32>, k: BkeySC<'_>,
                         r: Option<&ExtentReconcile>, flags: UpdateTriggerFlags) -> Result<(), BchError> {
-    let Some(r) = r.filter(|r| r.ptrs_moving() != 0 && r.pending() == 0) else { return Ok(()) };
+    let Some(r) = r.filter(|r| r.ptrs_moving() != 0 && !r.pending()) else { return Ok(()) };
     let Some(k) = k.arm::<Ptrs>() else { return Ok(()) };
 
     for (i, d) in k.ptrs_decoded(t.fs()).enumerate() {
@@ -375,9 +375,9 @@ pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut Trigge
 
 /// A reconcile entry against itself.
 pub fn extent_reconcile_validate(v: &BkeyValidate<'_, '_>, r: &ExtentReconcile) -> Result<(), BchError> {
-    bkey_fsck_err_on!(v, r.pending() != 0 && r.need_rb().is_empty(), extent_reconcile_bad_pending,
+    bkey_fsck_err_on!(v, r.pending() && r.need_rb().is_empty(), extent_reconcile_bad_pending,
                       "pending incorrectly set")?;
-    bkey_fsck_err_on!(v, r.hipri() != 0 &&
+    bkey_fsck_err_on!(v, r.hipri() &&
                          !r.need_rb().has(ReconcileOpt::data_replicas),
                       extent_reconcile_bad_hipri, "hipri incorrectly set")?;
     bkey_fsck_err_on!(v, r.data_replicas() == 0, extent_reconcile_bad_replicas, "bad replicas")
@@ -388,7 +388,7 @@ pub fn extent_reconcile_validate(v: &BkeyValidate<'_, '_>, r: &ExtentReconcile) 
 macro_rules! reconcile_opts_to_text {
     ($out:expr, $fs:expr, $r:expr) => {{
         let (out, fs, r): (&mut Printbuf, Option<&Fs>, _) = ($out, $fs, $r);
-        let from_inode = |out: &mut Printbuf, v: u8| if v != 0 { write!(out, " (inode)") };
+        let from_inode = |out: &mut Printbuf, v: bool| if v { write!(out, " (inode)") };
         let target = |out: &mut Printbuf, t: TargetEncoded| match fs {
             Some(fs) => fs.target_to_text(out, t.into()),
             None => write!(out, "{t}"),
@@ -401,22 +401,22 @@ macro_rules! reconcile_opts_to_text {
         r.data_checksum().to_text(out);
         from_inode(out, r.data_checksum_from_inode());
 
-        if r.background_compression() != CompressionOptValue::NONE || r.background_compression_from_inode() != 0 {
+        if r.background_compression() != CompressionOptValue::NONE || r.background_compression_from_inode() {
             write!(out, " background_compression=");
             r.background_compression().to_text(out);
             from_inode(out, r.background_compression_from_inode());
         }
-        if r.background_target() != TargetEncoded::NONE || r.background_target_from_inode() != 0 {
+        if r.background_target() != TargetEncoded::NONE || r.background_target_from_inode() {
             write!(out, " background_target=");
             target(out, r.background_target());
             from_inode(out, r.background_target_from_inode());
         }
-        if r.promote_target() != TargetEncoded::NONE || r.promote_target_from_inode() != 0 {
+        if r.promote_target() != TargetEncoded::NONE || r.promote_target_from_inode() {
             write!(out, " promote_target=");
             target(out, r.promote_target());
             from_inode(out, r.promote_target_from_inode());
         }
-        if r.erasure_code() || r.erasure_code_from_inode() != 0 {
+        if r.erasure_code() || r.erasure_code_from_inode() {
             write!(out, " ec={}", u8::from(r.erasure_code()));
             from_inode(out, r.erasure_code_from_inode());
         }
@@ -431,10 +431,10 @@ pub fn extent_rebalance_v1_to_text(out: &mut Printbuf, fs: Option<&Fs>, r: &Exte
 pub fn extent_reconcile_to_text(out: &mut Printbuf, fs: Option<&Fs>, r: &ExtentReconcile) {
     write!(out, "need_rb=");
     r.need_rb().to_text(out);
-    if r.hipri() != 0 {
+    if r.hipri() {
         write!(out, " hipri");
     }
-    if r.pending() != 0 {
+    if r.pending() {
         write!(out, " pending");
     }
     write!(out, " ");

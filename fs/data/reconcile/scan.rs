@@ -473,7 +473,7 @@ impl<'a> StripesRaise<'a> {
             }
             let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx), BtreeIterFlags::INTENT);
             let (iter, st) = iter.peek_slot_shared(t)?;
-            let Some(st) = st.arm::<Stripe>().filter(|st| st.v().needs_raise() == 0) else { continue };
+            let Some(st) = st.arm::<Stripe>().filter(|st| !st.v().needs_raise()) else { continue };
 
             // needs_raise is 1.40's
             if stripe_raise_to(t, st, self.last_flushed.borrow())?.is_some() &&

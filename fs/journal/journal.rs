@@ -1434,7 +1434,7 @@ impl Journal {
         *g.get_mut_of(&buf.key) = JsetExtent::empty();
 
         /* if filesystem is clean, the first journal write must be a flush */
-        if fs.sb.clean.get() != 0 {
+        if fs.sb.clean.get() {
             self.flags.set(JournalFlag::need_flush_write, true);
         }
 

@@ -149,9 +149,9 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, u: &DataUpdateIndex,
 
     /* Don't replace non-cached replicas with cached: */
     let replacing_non_cached = with_remapped(fs, old, insert, u.opts.ptrs_kill,
-                                             |i, kill| i.ptrs_in(fs, kill).any(|p| p.cached() == 0));
+                                             |i, kill| i.ptrs_in(fs, kill).any(|p| !p.cached()));
 
-    if replacing_non_cached && ptrs(fs, new).ptrs(fs).any(|p| p.cached() != 0) {
+    if replacing_non_cached && ptrs(fs, new).ptrs(fs).any(|p| p.cached()) {
         let mut msg = crate::ratelimit!(fs.log()).msg();
         write!(msg, "data update tried to replace non cached data with cached:\n");
         key_to_text(&mut msg, fs, op, u, k, new.as_sc(), insert.as_sc());
@@ -178,7 +178,7 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, u: &DataUpdateIndex,
          */
         let insert_p = ptrs(fs, insert);
         let conflicted = brand(ptrs_mut(fs, new), |n| {
-            let conflicts = n.on_devs_of(fs, &insert_p, |p| p.cached() == 0);
+            let conflicts = n.on_devs_of(fs, &insert_p, |p| !p.cached());
             if !conflicts.is_empty() {
                 fs.event_add_trace(events::data_update_useless_write_fail,
                                    u64::from(k.k.size) * conflicts.bits().count_ones() as u64, |out| {
@@ -540,7 +540,7 @@ pub(crate) fn ec_alloc_failed(u: &DataUpdate, err: BchError) -> BchError {
 pub(crate) fn update_failed_unpark(u: &DataUpdate) {
     let old = BkeySC::from(u.index.k.as_ref());
     if u.index.opts.type_ == DataUpdateType::reconcile &&
-        old.arm::<Ptrs>().and_then(|kp| kp.reconcile_opts(u.fs()).copied()).is_some_and(|r| r.pending() != 0) {
+        old.arm::<Ptrs>().and_then(|kp| kp.reconcile_opts(u.fs()).copied()).is_some_and(|r| r.pending()) {
         let _ = update_extent_do(u, |t, iter, k| pending_mod(t, iter, 0, k, false));
     }
 }

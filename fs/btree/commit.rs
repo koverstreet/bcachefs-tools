@@ -777,7 +777,7 @@ impl BtreeTrans<'_> {
                 return Err(err);
             }
 
-            pu.updates[idx].key_mut().k.format_bits.set_needs_whiteout(0);
+            pu.updates[idx].key_mut().k.format_bits.set_needs_whiteout(false);
         }
         drop(pu);
 

@@ -124,7 +124,7 @@ pub(crate) fn buckets_to_sb(fs: &Fs, mut dev_sb: DevSbMut<'_>, buckets: &[u64]) 
 /// At a clean mount, before the journal starts: rewrite journal_v2 sorted,
 /// for devices where it isn't or a v1 field is left.
 pub(crate) fn sb_journal_sort(fs: &Fs) -> Result<(), BchError> {
-    assert!(fs.sb.clean.get() != 0);
+    assert!(fs.sb.clean.get());
     assert!(!fs.flags.get(FsFlag::rw));
 
     let mut sb = fs.sb_lock();

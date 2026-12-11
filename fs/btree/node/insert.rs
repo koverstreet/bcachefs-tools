@@ -136,7 +136,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
             if deleting {
                 push_whiteout(b, insert.k.p);
             } else {
-                insert.k.format_bits.set_needs_whiteout(1);
+                insert.k.format_bits.set_needs_whiteout(true);
             }
         }
     }

@@ -325,7 +325,7 @@ impl Fs {
 fn reconcile_stripe(ctxt: &Moving<'_>, t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     // a write buffer race
-    let Some(s) = k.arm::<Stripe>().filter(|s| s.v().needs_reconcile() != 0) else { return Ok(()) };
+    let Some(s) = k.arm::<Stripe>().filter(|s| s.v().needs_reconcile()) else { return Ok(()) };
     let idx = s.k.p.offset;
     if fs.stripe_parked(idx) || fs.stripe_is_open(idx) {
         return Ok(());

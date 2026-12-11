@@ -990,7 +990,7 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
      */
     let none = RecoveryPasses::empty();
     let mut passes = passes_match(PassFlags::ALWAYS)
-        | if fs.sb.clean.get() == 0 { passes_match(PassFlags::UNCLEAN) } else { none }
+        | if !fs.sb.clean.get() { passes_match(PassFlags::UNCLEAN) } else { none }
         | if opts.fsck.get() { fsck_passes() } else { none }
         | explicit
         | if !opts.recovery_passes_skip_scheduled.get() { fs.sb.recovery_passes_required.get() } else { none };
@@ -1101,7 +1101,7 @@ pub fn go_rw_in_recovery(fs: &Fs) -> bool {
     fs.flags.get(FsFlag::may_upgrade_downgrade) &&
         (fs.journal_keys_get().is_some_and(|jk| !jk.value().keys().is_empty()) ||
          !fs.opts().read_only.get() ||
-         fs.sb.clean.get() == 0 ||
+         !fs.sb.clean.get() ||
          !fs.opts().recovery_passes.get().is_empty() ||
          !fs.sb.recovery_passes_required.get().is_empty() ||
          !fs.recovery.runner.scheduled_passes_ephemeral.get().is_empty() ||

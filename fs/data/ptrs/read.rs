@@ -279,10 +279,10 @@ pub trait BkeyVRead: BkeyV<Holds: BkeyVal<State = Validated>> {
 
             for d in k.ptrs_decoded(fs) {
                 let mut p = d.p;
-                have_dirty_ptrs |= p.ptr.cached() == 0;
+                have_dirty_ptrs |= !p.ptr.cached();
 
                 // an unwritten extent reads as a hole, of zeroes
-                if p.ptr.unwritten() != 0 {
+                if p.ptr.unwritten() {
                     return Ok(None);
                 }
 
@@ -300,7 +300,7 @@ pub trait BkeyVRead: BkeyV<Holds: BkeyVal<State = Validated>> {
                 }
                 let ca = if missing { None } else { fs.dev_rcu(dev, &rcu) };
 
-                if p.ptr.cached() != 0 && ca.is_none_or(|ca| ca.dev_ptr_stale(&p.ptr, &rcu)) {
+                if p.ptr.cached() && ca.is_none_or(|ca| ca.dev_ptr_stale(&p.ptr, &rcu)) {
                     continue;
                 }
 

@@ -63,11 +63,11 @@ impl<S: State> BkeyP<S> {
     }
 
     pub fn needs_whiteout(&self) -> bool {
-        self.format_bits.needs_whiteout() != 0
+        self.format_bits.needs_whiteout()
     }
 
     pub fn set_needs_whiteout(&mut self, v: bool) {
-        self.format_bits.set_needs_whiteout(v as u8);
+        self.format_bits.set_needs_whiteout(v);
     }
 
     pub fn set_format(&mut self, format: u8) {

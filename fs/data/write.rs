@@ -808,7 +808,7 @@ nest! {
              */
             nr_replicas:     u4,
             #[bits(3)] watermark: Watermark,
-            incompressible:  u1,
+            incompressible:  bool,
             __pad:           u12,
         },
 
@@ -883,8 +883,8 @@ impl WriteArgs {
     /// The compression to use: none if the data is incompressible.
     pub(crate) fn compression(&self) -> CompressionOptValue {
         match self.bits.incompressible() {
-            0 => self.bits.compression_opt(),
-            _ => CompressionOptValue::NONE,
+            false => self.bits.compression_opt(),
+            true  => CompressionOptValue::NONE,
         }
     }
 }

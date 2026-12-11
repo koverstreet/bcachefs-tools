@@ -252,7 +252,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
                                     "pointer to invalid bucket on device {dev}\nwhile marking {marking}")?));
     };
 
-    let cached = p.ptr.cached() != 0;
+    let cached = p.ptr.cached();
     let ptr_gen = p.ptr.generation();
     let data_type = ptr_data_type(fs, k, d);
     // what the messages name it, as C's ptr_data_type(): a stripe's are user data
@@ -265,7 +265,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
     });
     let mut fix = PtrFix::empty();
 
-    let gen_valid = g.lock.lock().gen_valid() != 0;
+    let gen_valid = g.lock.lock().gen_valid();
     if fsck_err_on!(t, !gen_valid, ptr_to_missing_alloc_key,
                     "bucket {dev}:{b} data type {ptr_type} ptr gen {ptr_gen} missing in alloc btree\n\
                      while marking {marking}")? {
@@ -274,7 +274,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
         }
 
         let mut g = g.lock.lock();
-        g.set_gen_valid(1);
+        g.set_gen_valid(true);
         g.generation = ptr_gen;
     }
 
@@ -353,7 +353,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
         let idx = p.ec.idx();
         let (alive, matches) = fs.ec.gc_stripe(idx).map_or((false, false), |m| {
             let m = m.lock.lock();
-            let alive = m.alive() != 0;
+            let alive = m.alive();
             (alive, alive && ptr_matches_stripe_m(&m, p))
         });
 
@@ -400,9 +400,9 @@ fn no_valid_pointers_fix<'a, 't>(t: &TransAttempt<'_, '_>, btree: Btree, mut new
         let rcu = read_lock();
         let mut found = false;
         for ptr in new.ptrs_mut(fs) {
-            if ptr.cached() != 0 &&
+            if ptr.cached() &&
                fs.dev_rcu(ptr.dev().into(), &rcu).is_some_and(|ca| !ca.dev_ptr_stale(ptr, &rcu)) {
-                ptr.set_cached(0);
+                ptr.set_cached(false);
                 found = true;
             }
         }

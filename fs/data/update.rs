@@ -447,7 +447,7 @@ impl DataUpdateOpts {
 
         let kill = self.ptrs_kill;
         let mut rewrites = kp.ptrs(fs).enumerate()
-            .filter(|(i, ptr)| kill[*i] && ptr.cached() == 0);
+            .filter(|(i, ptr)| kill[*i] && !ptr.cached());
         if let Some((_, ptr)) = rewrites.next() {
             self.read_dev = ptr.dev().into();
         }
@@ -689,7 +689,7 @@ impl DataUpdate {
             while let Some((i, d)) = ptrs.next() {
                 let p = &d.p;
                 if index.opts.ptrs_kill[i] {
-                    unfreed += u32::from(p.ptr.cached() == 0 &&
+                    unfreed += u32::from(!p.ptr.cached() &&
                         (index.opts.bits.reserve_killed() || !fs.dev_in_capacity(p.ptr.dev().into(), &read_lock())));
                 } else {
                     keeping += if index.opts.ptrs_kill_ec[i] {
@@ -697,7 +697,7 @@ impl DataUpdate {
                     } else {
                         extent_ptr_durability(t, p)?
                     };
-                    if !index.opts.bits.no_devs_have() && p.ptr.cached() == 0 && !op.devs_have.contains(&p.ptr.dev()) {
+                    if !index.opts.bits.no_devs_have() && !p.ptr.cached() && !op.devs_have.contains(&p.ptr.dev()) {
                         op.devs_have.push(p.ptr.dev());
                     }
                 }
@@ -714,10 +714,10 @@ impl DataUpdate {
                 }
 
                 if p.crc.compression_type == CompressionType::incompressible {
-                    op.bits.set_incompressible(1);
+                    op.bits.set_incompressible(true);
                 }
 
-                unwritten |= p.ptr.unwritten() != 0;
+                unwritten |= p.ptr.unwritten();
             }
         }
 

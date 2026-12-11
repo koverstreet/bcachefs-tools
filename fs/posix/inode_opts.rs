@@ -379,7 +379,7 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
     if let Some(old) = old {
         macro_rules! from_inode {
             ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { $(
-                let from_inode = old.[<$name _from_inode>]() != 0;
+                let from_inode = old.[<$name _from_inode>]();
                 if from_inode {
                     opts.$name = old.$name();
                 }

@@ -24,8 +24,8 @@ nest! {
              * more parity, to the least any of them wants then. Set by an
              * option change scan, from inline_data_csum (1.40).
              */
-            needs_raise:     u1,
-            needs_reconcile: u1,
+            needs_raise:     bool,
+            needs_reconcile: bool,
             /*
              * can_widen: how many additional data blocks this stripe could grow
              * into if reused at the current pool's wider target geometry.

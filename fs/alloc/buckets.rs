@@ -72,7 +72,7 @@ nest! {
         #[members]
         #>[bitfield(u8)]
         pub bits: pub struct BucketBits {
-            gen_valid: u1,
+            gen_valid: bool,
             #[bits(7)] data_type: DataType,
         },
         pub generation: u8,
@@ -380,7 +380,7 @@ impl TransAttempt<'_, '_> {
                 type_str(*bucket_data_type)));
         }
 
-        if b_gen != ptr_gen && ptr.cached() != 0 {
+        if b_gen != ptr_gen && ptr.cached() {
             if fsck_err_on!(self, fs.compat(SbCompat::no_stale_ptrs),
                             stale_ptr_with_no_stale_ptrs_feature,
                             "stale cached ptr, but have no_stale_ptrs feature\n{}", k.to_text(fs))? {
@@ -460,7 +460,7 @@ fn mark_pointer(t: &TransAttempt<'_, '_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtr
 {
     let (generation, mut bucket_data_type) = (a.generation, a.data_type());
     let dst = if p.has_ec                { &mut a.stripe_sectors }
-              else if p.ptr.cached() == 0 { &mut a.dirty_sectors }
+              else if !p.ptr.cached() { &mut a.dirty_sectors }
               else                         { &mut a.cached_sectors };
     let ret = t.bucket_ref_update(ca, k, &p.ptr, sectors, ptr_data_type, generation, &mut bucket_data_type, dst);
     // as C's, even on error: a mismatch it let through is BCH_DATA_multiple
@@ -597,7 +597,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
 
         let acct = {
             let mut m = m.lock.lock();
-            if m.alive() == 0 || !ptr_matches_stripe_m(&m, p) {
+            if !m.alive() || !ptr_matches_stripe_m(&m, p) {
                 drop(m);
                 return mark_stripe_ptr_no_match(t, k, idx);
             }
@@ -650,7 +650,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
             Err(e) => return Err(e),
         };
 
-        if p.ptr.cached() != 0 {
+        if p.ptr.cached() {
             mod_dev_cached_sectors(t, p.ptr.dev().into(), disk_sectors, gc)?;
         } else if !p.has_ec {
             replicas_sectors += disk_sectors;

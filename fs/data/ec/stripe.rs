@@ -61,7 +61,7 @@ impl StripeWhole {
     /// What its needs_reconcile should be, @devs_need if a block's device is
     /// going: that, or needs_raise.
     pub fn should_need_reconcile(&self, devs_need: bool) -> bool {
-        devs_need || self.needs_raise() != 0
+        devs_need || self.needs_raise()
     }
 
     /// How many more data blocks @nr_devs RW members would let it have.
@@ -352,10 +352,10 @@ impl BkeyOps for Stripe {
             write!(out, "(none)");
         }
 
-        if s.needs_reconcile() != 0 {
+        if s.needs_reconcile() {
             write!(out, " needs_reconcile");
         }
-        if s.needs_raise() != 0 {
+        if s.needs_raise() {
             write!(out, " needs_raise");
         }
         if s.can_widen() != 0 {

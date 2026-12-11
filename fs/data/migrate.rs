@@ -251,7 +251,7 @@ impl DevDrop<'_> {
             }
             // degraded, so it needs rebuilding, whatever set_needs_reconcile()
             // made of the device
-            s.v_mut().bits.set_needs_reconcile(1u8.into());
+            s.v_mut().bits.set_needs_reconcile(true);
 
             accounting::add_at(t, &bkey_replicas_acct(fs, s.as_sc().into(), user), &[sectors], false)
         })

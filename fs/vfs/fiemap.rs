@@ -85,7 +85,7 @@ impl Mapping {
                 let mut flags = flags;
                 let mut offset = d.p.ptr.offset();
 
-                if d.p.ptr.unwritten() != 0 {
+                if d.p.ptr.unwritten() {
                     flags |= c::FIEMAP_EXTENT_UNWRITTEN;
                 }
                 if d.p.crc.compression_type != CompressionType::none {

@@ -467,7 +467,7 @@ fn needs_check<'k, T: HashTable>(hash_info: &HashInfo, k: BkeySC<'k>)
 {
     let k = k.arm::<T::Val>()?;
     let miscased = k.arm::<dirent_format::Dirent>().map(|k| k.v())
-        .is_some_and(|d| (d.d_casefold() != 0) == hash_info.cf_encoding.is_none());
+        .is_some_and(|d| (d.d_casefold()) == hash_info.cf_encoding.is_none());
 
     (T::hash_bkey(hash_info, k) != k.k.p.offset || miscased).then_some(k)
 }
@@ -764,7 +764,7 @@ impl Repair<'_, '_> {
         let fs = t.fs();
         let d = Dirent::new(k).expect("a dirent");
 
-        if !fsck_err_on!(t, (d.v().d_casefold() != 0) == self.hash_info.cf_encoding.is_none(),
+        if !fsck_err_on!(t, (d.v().d_casefold()) == self.hash_info.cf_encoding.is_none(),
                          dirent_casefold_mismatch,
                          "dirent casefold does not match dir casefold\n{}", k.to_text(fs))? {
             return Ok(());

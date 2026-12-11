@@ -84,7 +84,7 @@ impl Fs {
             if fsck_err!(self, sb_clean_missing,
                          "superblock marked clean but clean section not present")? {
                 sb.sb_mut().set_clean(false);
-                sb.published().clean.set(0);
+                sb.published().clean.set(false);
             }
             return Err(Errcode::invalid_sb_clean.into());
         };

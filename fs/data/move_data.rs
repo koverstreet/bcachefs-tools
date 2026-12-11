@@ -479,7 +479,7 @@ impl Moving<'_> {
             evacuate_ptrs(t, k, io_opts, d, |p| {
                 let kill = u64::from(p.ptr.dev()) == bucket.inode &&
                     (generation < 0 || generation == i32::from(p.ptr.generation())) &&
-                    p.ptr.cached() == 0;
+                    !p.ptr.cached();
                 if kill {
                     sectors += p.crc.compressed_size;
                 }

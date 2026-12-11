@@ -134,7 +134,7 @@ pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated
 fn readable_now(fs: &Fs, k: BkeySC<'_>) -> bool {
     let rcu = read_lock();
     k.arm::<Ptrs>().is_some_and(|kp| kp.ptrs_decoded(fs).any(|d| {
-        d.p.ptr.cached() == 0 &&
+        !d.p.ptr.cached() &&
             (d.p.has_ec || fs.dev_rcu(d.p.ptr.dev().into(), &rcu).is_some_and(|ca| ca.is_online()))
     }))
 }
@@ -467,7 +467,7 @@ fn stripe_repair_read(trans: &TransGuard<'_>, h: &OpenStripe<'_>,
             t.commit(None, CommitFlags::NO_ENOSPC)?;
             return Ok(None);
         }
-        if b.bad.not_any() && s.v().needs_raise() == 0 {
+        if b.bad.not_any() && !s.v().needs_raise() {
             stripe_repair_nothing_to_do(t, &iter, s)?;
             return Ok(None);
         }

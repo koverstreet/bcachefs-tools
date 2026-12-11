@@ -79,7 +79,7 @@ nest! {
         pub bits: pub struct DirentBits {
             #[bits(5)] d_type: DType,
             d_unused:   u2,
-            d_casefold: u1,
+            d_casefold: bool,
         },
 
         /*
@@ -104,7 +104,7 @@ tagged_union! {
 }
 
 pub fn dirent_casefold<S: InPlace>(d: &Dirent<S>) -> u8 {
-    d.d_casefold()
+    u8::from(d.d_casefold())
 }
 
 /// The name block of a dirent whose name isn't casefolded: d_name, NUL
@@ -248,12 +248,12 @@ fn unpadded(names: &[u8]) -> usize {
 /// write its names.
 impl<S: InPlace> Dirent<S> {
     pub fn plain_mut(&mut self) -> &mut DirentPlain<S> {
-        self.set_d_casefold(0);
+        self.set_d_casefold(false);
         self.arm_mut().expect("a plain dirent, as just made")
     }
 
     pub fn casefold_mut(&mut self) -> &mut DirentCf<S> {
-        self.set_d_casefold(1);
+        self.set_d_casefold(true);
         self.arm_mut().expect("a casefolded dirent, as just made")
     }
 }

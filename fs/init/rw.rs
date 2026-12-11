@@ -211,7 +211,7 @@ impl StateLockWrite<'_> {
            fs.flags.get(Flag::clean_shutdown) &&
            fs.recovery.runner.pass_done.get() >= RecoveryPass::journal_replay {
             assert_eq!(fs.journal.lock.lock().last_empty_seq, fs.journal_cur_seq());
-            assert!(fs.sb.clean.get() != 0);
+            assert!(fs.sb.clean.get());
             assert!(fs.btree.cache.lock.nr_dirty() == 0);
             assert_eq!(fs.btree.key_cache.nr_dirty.load(Relaxed), 0);
             for wb in &fs.btree.write_buffer {

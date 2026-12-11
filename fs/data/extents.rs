@@ -175,7 +175,7 @@ pub trait BkeyVExtents: BkeyV {
     fn extent_is_unwritten(&self, fs: &Fs) -> bool
     where Self::Holds: BkeyVal<State = Validated>
     {
-        self.as_sc().arm::<Ptrs>().is_some_and(|k| k.ptrs(fs).any(|p| p.unwritten() != 0))
+        self.as_sc().arm::<Ptrs>().is_some_and(|k| k.ptrs(fs).any(|p| p.unwritten()))
     }
 
     /// Whether it reserves space rather than holding data - a reservation, or

@@ -227,7 +227,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
        st.crc.compressed_size <= wp.sectors_free() &&
        st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() &&
        (st.crc.compression_type == op.compression().to_type(fs) ||
-        op.bits.incompressible() != 0) {
+        op.bits.incompressible()) {
         if st.crc.csum_type != op.bits.csum_type() {
             if !st.crc.is_compressed() {
                 write_rechecksum(fs, op, st, data, op.bits.csum_type())?;
@@ -443,7 +443,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
             assert!(!(op.compression().compresses() && !bounce),
                     "compressing without bouncing");
 
-            crc.compression_type.set(if op.bits.incompressible() != 0 {
+            crc.compression_type.set(if op.bits.incompressible() {
                 CompressionType::incompressible
             } else if op.compression().compresses() {
                 let (mut d, mut s) = (0usize, 0usize);

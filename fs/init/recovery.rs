@@ -693,7 +693,7 @@ crate::recovery_pass!(set_may_go_rw => set_may_go_rw);
 fn recovery(fs: &Fs) -> Result<(), BchError> {
     let mut journal_start = JournalStartInfo::default();
 
-    let mut clean = if fs.sb.clean.get() != 0 {
+    let mut clean = if fs.sb.clean.get() {
         let c = fs.read_superblock_clean()?;
 
         fs.log().info(message!(
@@ -708,7 +708,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
 
     journal_pos_from_member_info_resume(fs);
 
-    let read_journal = fs.sb.clean.get() == 0 ||
+    let read_journal = !fs.sb.clean.get() ||
         fs.opts.retain_recovery_info.get() ||
         fs.opts.journal_rewind.get() != 0 ||
         fs.opts.scrub_recent_journal_entries.get() == ScrubJournalOpt::always;
@@ -737,7 +737,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
          * bch2_journal_read() leaves clean false if it found no flush
          * entry at all - an empty journal, not a dirty one:
          */
-        if mustfix_fsck_err_on!(fs, fs.sb.clean.get() != 0 &&
+        if mustfix_fsck_err_on!(fs, fs.sb.clean.get() &&
                                     journal_start.replay_end != 0 &&
                                     !journal_start.clean,
                                 clean_but_journal_not_empty,
@@ -745,7 +745,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             let mut sb = fs.sb_lock();
             sb.published().compat.set(fs.sb.compat.get() - SbCompats::alloc_info);
             sb.sb_mut().set_clean(false);
-            sb.published().clean.set(0);
+            sb.published().clean.set(false);
         }
 
         let jk = fs.journal_keys_get().expect("recovery after it was done with the journal keys");
@@ -753,7 +753,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
         let mut last_journal_entry = jk.all_replays_rev().find(|(i, _)| !i.ignored()).map(|(_, j)| j);
 
         if last_journal_entry.is_none() {
-            fsck_err_on!(fs, fs.sb.clean.get() == 0, dirty_but_no_journal_entries,
+            fsck_err_on!(fs, !fs.sb.clean.get(), dirty_but_no_journal_entries,
                          "no journal entries found")?;
             if clean.is_some() {
                 use_clean = true;
@@ -771,7 +771,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             }
         }
 
-        if !use_clean && fs.sb.clean.get() != 0 {
+        if !use_clean && fs.sb.clean.get() {
             if let (Some(c), Some(j)) = (clean.as_deref(), last_journal_entry) {
                 if !fs.verify_superblock_clean(c, j)? {
                     clean = None;
@@ -852,7 +852,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
      * (j->in_flight.size, currently 256). Use a large margin so this
      * can't silently break if pipelining is increased.
      */
-    if fs.sb.clean.get() == 0 {
+    if !fs.sb.clean.get() {
         journal_start.cur_seq = journal_start.cur_seq.wrapping_add(4096);
     }
 
@@ -866,7 +866,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
      * Skip past versions that might have possibly been used (as nonces),
      * but hadn't had their pointers written:
      */
-    if fs.sb.encryption_type.get() != 0 && fs.sb.clean.get() == 0 {
+    if fs.sb.encryption_type.get() != 0 && !fs.sb.clean.get() {
         fs.key_version.fetch_add(1 << 16, Relaxed);
     }
 

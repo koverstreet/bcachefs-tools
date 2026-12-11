@@ -122,7 +122,7 @@ impl Fs {
         let rcu = read_lock();
 
         k.ptrs(self)
-            .filter(|ptr| ptr.cached() == 0)
+            .filter(|ptr| !ptr.cached())
             .map(|ptr| u32::from(ptr.dev()))
             .filter(|&dev| dev != MEMBER_INVALID && devs.test(dev as usize))
             .map(|dev| self.dev_durability(dev, &rcu))
@@ -231,7 +231,7 @@ impl TransAttempt<'_, '_> {
                     } else {
                         extent_ptr_durability(self, p)?
                     };
-                    if !data_opts.bits.no_devs_have() && p.ptr.cached() == 0 && !devs_have.contains(&p.ptr.dev()) {
+                    if !data_opts.bits.no_devs_have() && !p.ptr.cached() && !devs_have.contains(&p.ptr.dev()) {
                         devs_have.push(p.ptr.dev());
                     }
                 }

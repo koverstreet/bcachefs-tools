@@ -95,7 +95,7 @@ fn stripe_durability(t: &TransAttempt<'_, '_>, p: &ExtentPtrDecoded, ret: &mut B
     }
 
     stripe_key_durability(fs, s, ret, seen, desired_total)?;
-    Ok(s.v().needs_raise() != 0)
+    Ok(s.v().needs_raise())
 }
 
 /// stripe_durability() of the stripe @s, looked up.
@@ -169,7 +169,7 @@ fn stripe_devs_durability(devs: &mut [StripeDev], nr_blocks: u8, nr_redundant: u
 /// A pointer's durability: none for a cached one, its stripe's for an
 /// erasure coded one.
 pub fn extent_ptr_durability(t: &TransAttempt<'_, '_>, p: &ExtentPtrDecoded) -> Result<u32, BchError> {
-    if p.ptr.cached() != 0 {
+    if p.ptr.cached() {
         return Ok(0);
     }
 
@@ -239,7 +239,7 @@ pub trait BkeyVDurability: BkeyV {
         let mut iter = k.ptrs_decoded(fs);
         while let Some(d) = iter.next() {
             let p = &d.p;
-            if p.ptr.cached() != 0 {
+            if p.ptr.cached() {
                 continue;
             }
             count_ptr(&mut ret, p);
@@ -290,7 +290,7 @@ pub trait BkeyVDurability: BkeyV {
 
         for d in k.ptrs_decoded(fs) {
             let p = &d.p;
-            if p.ptr.cached() != 0 {
+            if p.ptr.cached() {
                 continue;
             }
             count_ptr(&mut ret, p);
@@ -316,7 +316,7 @@ pub trait BkeyVDurability: BkeyV {
 
         for ptr in self.ptrs(fs) {
             let dev = u32::from(ptr.dev());
-            if ptr.cached() == 0 && dev != MEMBER_INVALID {
+            if !ptr.cached() && dev != MEMBER_INVALID {
                 let d = fs.dev_durability(dev, &rcu) as u8;
                 if fs.dev_online(dev) {
                     ret.online = ret.online.wrapping_add(d);
@@ -334,7 +334,7 @@ pub trait BkeyVDurability: BkeyV {
     {
         self.as_sc().arm::<Ptrs>().is_some_and(|k| {
             k.ptrs_decoded(fs).any(|d| {
-                d.p.ptr.cached() == 0 &&
+                !d.p.ptr.cached() &&
                     (u32::from(d.p.ptr.dev()) != MEMBER_INVALID || d.p.has_ec)
             })
         })
@@ -364,15 +364,15 @@ pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &IoOpt
 
     for (i, bit) in mask.iter() {
         let ptr = n.ptrs_mut(fs).nth(i).expect("a mask's pointer, within its key's");
-        if ptr.cached() != 0 {
+        if ptr.cached() {
             continue;
         }
-        ptr.set_cached(1);
+        ptr.set_cached(true);
 
         if n.key().durability(t)?.online >= opts.data_replicas {
             ptrs_kill |= bit;
         } else {
-            n.ptrs_mut(fs).nth(i).expect("a mask's pointer, within its key's").set_cached(0);
+            n.ptrs_mut(fs).nth(i).expect("a mask's pointer, within its key's").set_cached(false);
         }
     }
 

@@ -59,7 +59,7 @@ nest! {
         #>[bitfield(u8)]
         pub bits: pub struct GcStripeBits {
             /* does a corresponding key exist in stripes btree? */
-            alive: u1,
+            alive: bool,
             __pad: u7,
         },
         pub sectors: u16,
@@ -439,7 +439,7 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
 
         let v = new.v();
         let mut d = m.lock.lock();
-        d.set_alive(1);
+        d.set_alive(true);
         d.sectors      = v.sectors.get();
         d.nr_blocks    = v.nr_blocks;
         d.nr_redundant = v.nr_redundant;

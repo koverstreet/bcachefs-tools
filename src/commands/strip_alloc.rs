@@ -21,7 +21,7 @@ fn cmd_strip_alloc(cli: Cli) -> anyhow::Result<()> {
         let fs = crate::device_scan::open_scan(&devs, opts)
             .map_err(|e| anyhow::anyhow!("Error opening filesystem: {}", e))?;
 
-        if fs.sb.clean.get() == 0 {
+        if !fs.sb.clean.get() {
             println!("Filesystem not clean, running recovery");
             if let Err(e) = fs.start() {
                 bail!("Error starting filesystem: {}", e);

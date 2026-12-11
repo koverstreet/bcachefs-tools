@@ -169,7 +169,7 @@ pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
     } else if let Some(kp) = k.arm::<Ptrs>() {
         let mut nr_required = 1;
         for p in kp.ptrs_decoded(fs) {
-            if p.ptr.cached() != 0 {
+            if p.ptr.cached() {
                 continue;
             }
             if p.p.has_ec {

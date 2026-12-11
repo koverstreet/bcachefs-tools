@@ -638,7 +638,7 @@ fn check_extent_to_backpointers(t: &TransAttempt<'_, '_>, s: &mut ExtentsToBpSta
             let rcu = read_lock();
             let Some(ca) = fs.dev_rcu(dev, &rcu) else { continue };
 
-            if d.p.ptr.cached() != 0 && ca.dev_ptr_stale(&d.p.ptr, &rcu) {
+            if d.p.ptr.cached() && ca.dev_ptr_stale(&d.p.ptr, &rcu) {
                 continue;
             }
 

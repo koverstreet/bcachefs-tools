@@ -216,7 +216,7 @@ pub struct SbCpu {
     pub version_upgrade_complete: MetadataVersion,
 
     pub nr_devices: u8,
-    pub clean: u8,
+    pub clean: bool,
     /* true if we've ever had more than one device */
     pub multi_device: bool,
     pub dirents_sanitized: bool,
@@ -2726,7 +2726,7 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
     cpu.version_min             .set(src.version_min.get());
     cpu.version_upgrade_complete.set(src.version_upgrade_complete());
     cpu.nr_devices              .set(src.nr_devices);
-    cpu.clean                   .set(src.clean() as u8);
+    cpu.clean                   .set(src.clean());
     cpu.encryption_type         .set(src.encryption_type());
 
     cpu.extent_bp_shift.set(match src.extent_bp_shift() {

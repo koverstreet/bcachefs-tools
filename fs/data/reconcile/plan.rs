@@ -131,7 +131,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Pl
     };
     // Replicas can't be added to or dropped from btree nodes incrementally:
     // they always need to be able to spill over to the whole filesystem
-    if r.hipri() == 0 && !k.is::<BtreePtrs>() {
+    if !r.hipri() && !k.is::<BtreePtrs>() {
         d.write_flags |= w::only_specified_devs;
     }
 
@@ -166,7 +166,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Pl
         kill |= kb.where_(fs, |p| {
             (need(o::data_checksum) && p.p.crc.csum_type != csum_type) ||
             (need(o::background_compression) && p.p.crc.compression_type != compression_type) ||
-            (need(o::background_target) && p.p.ptr.cached() == 0 &&
+            (need(o::background_target) && !p.p.ptr.cached() &&
              !fs.dev_in_target(p.p.ptr.dev().into(), target, &rcu))
         });
         Ok((kill.bits(), kill_ec.bits()))
@@ -266,23 +266,23 @@ fn ptrs_to_drop<'id>(t: &TransAttempt<'_, '_>, k: &Branded<'id, BkeySC<'_, Ptrs>
         for (i, bit) in n.all(fs).iter() {
             let ptr = *n.key().ptrs(fs).nth(i).expect("a pointer of the copy's");
             let dev = u32::from(ptr.dev());
-            if ptr.cached() != 0 || !(online_floor || offline(dev)) {
+            if ptr.cached() || !(online_floor || offline(dev)) {
                 continue;
             }
 
             let force = fs.dev_bad_or_evacuating(dev, &read_lock());
-            n.ptrs_mut(fs).nth(i).expect("a pointer of the copy's").set_cached(1);
+            n.ptrs_mut(fs).nth(i).expect("a pointer of the copy's").set_cached(true);
             let d = n.key().durability(t)?;
 
             if floor(&d) >= want && (force || floor(&d) < floor(&cur)) {
                 kill |= bit;
                 cur = d;
             } else {
-                n.ptrs_mut(fs).nth(i).expect("a pointer of the copy's").set_cached(0);
+                n.ptrs_mut(fs).nth(i).expect("a pointer of the copy's").set_cached(false);
             }
         }
 
-        let ec = n.where_(fs, |p| p.p.has_ec && p.p.ptr.cached() == 0 && (online_floor || offline(p.p.ptr.dev().into())));
+        let ec = n.where_(fs, |p| p.p.has_ec && !p.p.ptr.cached() && (online_floor || offline(p.p.ptr.dev().into())));
 
         for (_, bit) in ec.iter() {
             let mut sim = Sim::new(n.key().into());

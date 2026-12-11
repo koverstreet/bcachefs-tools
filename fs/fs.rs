@@ -976,7 +976,7 @@ impl Fs {
             prep_for_start(self, out);
         }
 
-        if self.sb.clean.get() != 0 {
+        if self.sb.clean.get() {
             self.flags.set(Flag::clean_recovery, true);
         }
         if opts.fsck.get() {

@@ -231,7 +231,7 @@ impl<'id, 'a, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'a, 't, V>> {
     pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &IoOpts, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
         for (i, ptr) in self.ptrs_mut(fs).enumerate() {
             if m.contains(i) {
-                ptr.set_cached(1);
+                ptr.set_cached(true);
             }
         }
         self.k.drop_extra_cached_ptrs(fs, opts);

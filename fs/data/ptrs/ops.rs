@@ -84,12 +84,12 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
             ExtentEntry::ptr(ptr) => {
                 extent_ptr_validate(v, ptr, size_ondisk)?;
 
-                bkey_fsck_err_on!(v, ptr.cached() != 0 && have_ec, ptr_cached_and_erasure_coded,
+                bkey_fsck_err_on!(v, ptr.cached() && have_ec, ptr_cached_and_erasure_coded,
                                   "cached, erasure coded ptr")?;
 
                 let real_dev = u32::from(ptr.dev()) != MEMBER_INVALID;
                 if real_dev {
-                    if ptr.unwritten() == 0 {
+                    if !ptr.unwritten() {
                         have_written = true;
                     } else {
                         have_unwritten = true;
@@ -97,7 +97,7 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
                 }
 
                 if real_dev || have_ec {
-                    if ptr.cached() == 0 {
+                    if !ptr.cached() {
                         have_non_inval_dev_ptrs_dirty = true;
                     }
                     have_non_inval_dev_ptrs = true;
@@ -215,10 +215,10 @@ pub(crate) fn extent_ptr_to_text(out: &mut Printbuf, fs: Option<&Fs>, ptr: &Exte
         }
     }
 
-    if ptr.cached() != 0 {
+    if ptr.cached() {
         write!(out, " cached");
     }
-    if ptr.unwritten() != 0 {
+    if ptr.unwritten() {
         write!(out, " unwritten");
     }
 }

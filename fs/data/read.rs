@@ -1267,7 +1267,7 @@ fn fragment_of<'r, 'k>(t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, mut
     // path, don't check here, it'll be caught in fragment_io() and we'll end up
     // in the retry path:
     if let (Some(f), Some(ca)) = (failed.as_deref_mut(), &ca) {
-        if pick.ptr.cached() == 0 && ca.dev_ptr_stale(&pick.ptr, &read_lock()) {
+        if !pick.ptr.cached() && ca.dev_ptr_stale(&pick.ptr, &read_lock()) {
             stale_dirty_pointer(trans, ca, k, pick.ptr);
             return Err(mark_failure(&pick, &mut f.io, fs.err(err::data_read_ptr_stale_dirty)));
         }
@@ -1318,7 +1318,7 @@ fn fragment_of<'r, 'k>(t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, mut
     // If it's being moved internally, we don't want to flag it as a cache
     // hit:
     if let Some(ca) = &ca {
-        if pick.ptr.cached() != 0 && !orig.is_update() {
+        if pick.ptr.cached() && !orig.is_update() {
             match bucket_read_time_reset(t, pos(pick.ptr.dev().into(), ca.ptr_bucket(&pick.ptr))) {
                 Err(e) if e.is_restart() => return Err(e),
                 _ => {}

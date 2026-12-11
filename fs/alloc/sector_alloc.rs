@@ -357,7 +357,7 @@ impl LockedWritePoint<'_> {
         g.sectors_allocated += u64::from(sectors);
 
         for ob in g.ptrs.iter().map(|i| i.get(fs)) {
-            let ptr = ob.ptr().with_cached(u8::from(cached || (user && ob.ca().mi.get().durability == 0)));
+            let ptr = ob.ptr().with_cached(cached || (user && ob.ca().mi.get().durability == 0));
             bkey_append_ptr(k, ptr).unwrap_or_else(|e| panic!("a write point's pointers past their key's room: {e}"));
 
             let free = ob.sectors_free.get();
@@ -379,7 +379,7 @@ impl LockedWritePoint<'_> {
         self.append_ptrs(k, sectors, false);
 
         if let Some(mut e) = BkeyS::from(&mut **k).arm::<PtrsMut>() {
-            e.ptrs_mut(self.fs).for_each(|p| p.set_unwritten(1));
+            e.ptrs_mut(self.fs).for_each(|p| p.set_unwritten(true));
         }
         sectors
     }

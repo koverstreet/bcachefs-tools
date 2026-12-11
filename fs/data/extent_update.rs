@@ -54,7 +54,7 @@ fn nr_alloc_ptrs(fs: &Fs, k: BkeySC<'_>) -> u32 {
         match e {
             ExtentEntry::ptr(p) => {
                 ptrs += 1;
-                lru += (p.cached() != 0) as u32;
+                lru += u32::from(p.cached());
             }
             ExtentEntry::stripe_ptr(_) => ptrs += 1,
             _ => {}

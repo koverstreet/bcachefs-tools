@@ -407,7 +407,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
         self.ptrs(fs).any(|p| {
             fs.dev_in_target(p.dev().into(), target, &rcu) &&
                 fs.dev_rcu(p.dev().into(), &rcu)
-                    .is_some_and(|ca| p.cached() == 0 || !ca.dev_ptr_stale(p, &rcu))
+                    .is_some_and(|ca| !p.cached() || !ca.dev_ptr_stale(p, &rcu))
         })
     }
 
@@ -437,7 +437,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
             if let Some(why) = cached_ptr_drop_reason(fs, opts, &d, have_cached, &rcu) {
                 return Some((d.pos, why));
             }
-            have_cached |= d.ptr.cached() != 0;
+            have_cached |= d.ptr.cached();
         }
         None
     }
@@ -446,7 +446,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
     fn has_stale_ptrs(&self, fs: &Fs) -> bool {
         let rcu = read_lock();
         self.ptrs(fs).any(|p| {
-            p.cached() != 0 &&
+            p.cached() &&
                 fs.dev_rcu(p.dev().into(), &rcu)
                     .is_some_and(|ca| ca.ptr_stale(p, &rcu).is_some_and(|stale| stale > 0))
         })
@@ -589,7 +589,7 @@ impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
     pub fn drop_stale_ptrs(&mut self, fs: &Fs) {
         let rcu = read_lock();
         self.drop_ptrs_noerror(fs, |d| {
-            d.ptr.cached() != 0 &&
+            d.ptr.cached() &&
                 fs.dev_rcu(d.ptr.dev().into(), &rcu)
                     .is_none_or(|ca| ca.ptr_stale(d.ptr, &rcu).is_some_and(|stale| stale > 0))
         });
@@ -602,7 +602,7 @@ impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
 fn cached_ptr_drop_reason(fs: &Fs, opts: &IoOpts, d: &DecodedPtr<'_>, have_cached: bool,
                           rcu: &ReadGuard) -> Option<&'static str> {
     let ptr = d.ptr;
-    if ptr.cached() == 0 {
+    if !ptr.cached() {
         return None;
     }
     if have_cached {
@@ -653,7 +653,7 @@ pub fn ptr_data_type(fs: &Fs, k: BkeySC<'_>, d: &DecodedPtr<'_>) -> DataType {
         BkeyType::btree_ptr | BkeyType::btree_ptr_v2 => DataType::btree,
         BkeyType::extent | BkeyType::reflink_v =>
             if d.p.has_ec { DataType::stripe }
-            else if d.p.ptr.cached() != 0 { DataType::cached }
+            else if d.p.ptr.cached() { DataType::cached }
             else { DataType::user },
         BkeyType::stripe => {
             let s = k.arm::<Stripe>().expect("a stripe");
@@ -764,8 +764,8 @@ impl ExtentPtr {
     /// fsck repairs.
     pub fn set_field<'p>(&mut self, field: &'p str, v: u64) -> Result<(), SetError<'p>> {
         let (bits, set): (u8, fn(&mut Self, u64)) = match field {
-            "cached"    => (1,  |p, v| p.set_cached(v as u8)),
-            "unwritten" => (1,  |p, v| p.set_unwritten(v as u8)),
+            "cached"    => (1,  |p, v| p.set_cached(v != 0)),
+            "unwritten" => (1,  |p, v| p.set_unwritten(v != 0)),
             "offset"    => (44, |p, v| p.set_offset(v)),
             "dev"       => (8,  |p, v| p.set_dev(v as u8)),
             "gen"       => (8,  |p, v| p.set_generation(v as u8)),

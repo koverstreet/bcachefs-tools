@@ -1322,7 +1322,7 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
             return Ok(JournalStartInfo::default());
         }
         Newest::NoFlush { cur_seq } => {
-            fsck_err_on!(fs, fs.sb.clean.get() == 0, dirty_but_no_journal_entries_post_drop_nonflushes,
+            fsck_err_on!(fs, !fs.sb.clean.get(), dirty_but_no_journal_entries_post_drop_nonflushes,
                          "journal read done, but no entries found after dropping non-flushes")?;
             return Ok(JournalStartInfo { cur_seq, ..Default::default() });
         }

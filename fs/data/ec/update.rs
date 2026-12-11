@@ -199,7 +199,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         }
     }
 
-    if p.ptr.cached() != 0 {
+    if p.ptr.cached() {
         assert!(!p.has_ec, "a cached pointer with a stripe");
         u.count(BpOutcome::cached, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {

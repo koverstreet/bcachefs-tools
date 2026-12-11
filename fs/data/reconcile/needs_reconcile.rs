@@ -36,7 +36,7 @@ use core::mem::size_of;
 fn should_have_rb_opts(k: &impl BkeyV, r: &ExtentReconcile) -> bool {
     if k.is::<ReflinkV>() {
         macro_rules! any_from_inode {
-            ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { false $(|| r.[<$name _from_inode>]() != 0)* } };
+            ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { false $(|| r.[<$name _from_inode>]())* } };
         }
         if ReconcileOpt_arms!(any_from_inode) {
             return true;
@@ -85,7 +85,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
             let dev = u32::from(p.ptr.dev());
 
             incompressible |= p.crc.compression_type == CompressionType::incompressible;
-            unwritten      |= p.ptr.unwritten() != 0;
+            unwritten      |= p.ptr.unwritten();
 
             // A stripe block counts for nothing on a device of durability 0 -
             // missing, evacuating, or set to 0.
@@ -97,7 +97,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
                 fs.dev_bad_or_evacuating(dev, &rcu) && !p.has_ec
             };
 
-            if !poisoned && !btree && p.ptr.cached() == 0 {
+            if !poisoned && !btree && !p.ptr.cached() {
                 if p.crc.csum_type != csum_type {
                     need(&mut r, o::data_checksum);
                 }
@@ -106,7 +106,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
                 }
             }
 
-            if !poisoned && !evacuating && p.ptr.cached() == 0 &&
+            if !poisoned && !evacuating && !p.ptr.cached() &&
                 r.background_target() != TargetEncoded::NONE &&
                 !fs.dev_in_target(dev, r.background_target().into(), &rcu) {
                 need(&mut r, o::background_target);
@@ -117,7 +117,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
 
             if evacuating {
                 need(&mut r, o::data_replicas);
-                r.set_hipri(1);
+                r.set_hipri(true);
                 if dev != MEMBER_INVALID {
                     r.set_ptr_moving(i);
                 }
@@ -135,7 +135,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
         // both ways: a device that stops evacuating leaves the bit set on
         // stripes that no longer need anything (#929)
         let needs = s.v().should_need_reconcile(r.need_rb().has(o::data_replicas));
-        return Ok((needs != (s.v().needs_reconcile() != 0)).then_some(NeedsReconcile { r, invalid_devs: 0 }));
+        return Ok((needs != (s.v().needs_reconcile())).then_some(NeedsReconcile { r, invalid_devs: 0 }));
     }
 
     if unwritten || incompressible {
@@ -153,7 +153,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
 
     if durability.max(ec_redundancy + 1) < replicas {
         need(&mut r, o::data_replicas);
-        r.set_hipri(1);
+        r.set_hipri(true);
     }
     if durability >= replicas + min {
         need(&mut r, o::data_replicas);
@@ -177,8 +177,8 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
     let old = k.reconcile_opts(fs);
     if let Some(old) = old.filter(|old| r.need_rb().contains(old.need_rb())) {
         r.set_pending(old.pending());
-        if r.hipri() != 0 && old.hipri() == 0 {
-            r.set_pending(0);
+        if r.hipri() && !old.hipri() {
+            r.set_pending(false);
         }
     }
 
@@ -388,7 +388,7 @@ impl TransBkey<'_, '_, Stripe<Validated>> {
 /// to explain the bit unset is an fsck error: set_needs_reconcile_stripe().
 fn set_needs_reconcile_stripe(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
                               mut k: TransBkey<'_, '_, Stripe<Validated>>, devs_need: bool) -> Result<(), BchError> {
-    if devs_need && k.v().needs_reconcile() == 0 && !dev_scan_cookie_set(t, &k, s.map(|s| &mut s.dev_cookie))? {
+    if devs_need && !k.v().needs_reconcile() && !dev_scan_cookie_set(t, &k, s.map(|s| &mut s.dev_cookie))? {
         fsck_err!(t, stripe_needs_reconcile_not_set, "stripe with needs_reconcile incorrectly unset\n{}",
                   k.to_text(t.fs()))?;
     }

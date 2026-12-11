@@ -43,7 +43,7 @@ fn extent_is_writeable(fs: &Fs, op: &WriteArgs, k: BkeySC<'_>) -> bool {
 
     let rcu = read_lock();
     let replicas: u32 = e.ptrs_decoded(fs)
-        .filter(|p| p.ptr.cached() == 0)
+        .filter(|p| !p.ptr.cached())
         .map(|p| fs.dev_durability(p.ptr.dev().into(), &rcu))
         .sum();
     replicas >= op.opts.data_replicas.into()
@@ -69,7 +69,7 @@ fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeI
     let mut new = t.bkey_reassemble_room(k, new_buf_u64s * size_of::<u64>())?;
 
     if let Some(mut ptrs) = new.reborrow().arm::<PtrsMut>() {
-        ptrs.ptrs_mut(fs).for_each(|ptr| ptr.set_unwritten(0));
+        ptrs.ptrs_mut(fs).for_each(|ptr| ptr.set_unwritten(false));
     }
 
     /*
@@ -255,7 +255,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
                     return Err(ret);
                 }
 
-                if ptr.unwritten() != 0 {
+                if ptr.unwritten() {
                     st.convert_unwritten = true;
                 }
             }
