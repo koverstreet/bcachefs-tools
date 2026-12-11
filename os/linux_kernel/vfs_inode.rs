@@ -114,6 +114,21 @@ impl<S, St> VfsInode<S, St> {
         unsafe { c::i_size_write(self.as_ptr(), loff(size)) }
     }
 
+    /// i_size raised to @size, if it's below: under i_lock, against the other
+    /// extenders.
+    pub fn size_extend(&self, size: u64) {
+        let _guard = self.i_lock().lock();
+        if size > self.size() {
+            self.set_size(size);
+        }
+    }
+
+    /// i_lock: the VFS's for its state and its hash, and the inode cache's
+    /// for whether the inode's in it.
+    pub fn i_lock(&self) -> &Locked<SpinLockIrq> {
+        Locked::from_c(unsafe { &*(&raw const (*self.as_ptr()).i_lock).cast::<SpinLockIrq>() })
+    }
+
     // ── Ownership ────────────────────────────────────────────────────────
 
     /// @kuid as the inode stores it, a number in its user namespace.
@@ -260,21 +275,6 @@ impl<S> VfsInode<S> {
     /// Its direct IO in flight done: inode_dio_wait().
     pub fn dio_wait(&self) {
         unsafe { c::inode_dio_wait(self.as_ptr()) }
-    }
-
-    /// i_size raised to @size, if it's below: under i_lock, against the other
-    /// extenders.
-    pub fn size_extend(&self, size: u64) {
-        let _guard = self.i_lock().lock();
-        if size > self.size() {
-            self.set_size(size);
-        }
-    }
-
-    /// i_lock: the VFS's for its state and its hash, and the inode cache's
-    /// for whether the inode's in it.
-    pub fn i_lock(&self) -> &Locked<SpinLockIrq> {
-        Locked::from_c(unsafe { &*(&raw const (*self.as_ptr()).i_lock).cast::<SpinLockIrq>() })
     }
 
     /// Hashed, for the VFS, which skips evicting from its hash what isn't -

@@ -66,7 +66,7 @@ use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IRWXUGO};
 use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
-use bcachefs_kernel::posix::{dirent, namei, str_hash, inode, inode_opts};
+use bcachefs_kernel::posix::{dirent, namei, str_hash, inode};
 use bcachefs_kernel::posix::xattr::{self, XattrType};
 use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef};
 
@@ -239,11 +239,13 @@ fn fuse_create_inode(
 /// cache; without it, truncating down and back up reads the old bytes again
 /// (xfstests generic/029). Growing needs only the new i_size, which setattr
 /// writes. @bi is the inode as it is.
-fn fuse_truncate(fs: &Fs, inum: SubvolInum, bi: &InodeUnpacked, new_size: u64) -> Result<(), BchError> {
+fn fuse_truncate(inode: &InodeInfo, bi: &InodeUnpacked, new_size: u64) -> Result<(), BchError> {
     if new_size >= bi.bi_size {
         return Ok(());
     }
 
+    let fs = inode.fs();
+    let inum = inode.inum();
     let block_size = fs.block_bytes();
     let tail = (new_size & (block_size - 1)) as usize;
     if tail != 0 {
@@ -253,27 +255,11 @@ fn fuse_truncate(fs: &Fs, inum: SubvolInum, bi: &InodeUnpacked, new_size: u64) -
 
         if buf[tail..].iter().any(|&b| b != 0) {
             buf[tail..].fill(0);
-            fs.write(bi.bi_inum, block_start, inum.subvol, data_replicas(fs, bi), &buf, new_size)?;
+            inode.write_buf(block_start, buf, new_size)?;
         }
     }
 
     fs.truncate(inum, new_size)
-}
-
-/// How many copies of @bi's data a write makes.
-fn data_replicas(fs: &Fs, bi: &InodeUnpacked) -> u32 {
-    std::cmp::max(inode_opts::get_inode(fs, bi).data_replicas as u32, 1)
-}
-
-/// What the kernel's fsync() does once the page cache is written back, which
-/// here it already is - writes complete before we reply to them. The kernel
-/// flushes the journal only as far as the inode's last update; we don't track
-/// that, so we flush all of it: more than the minimum, never less.
-fn fuse_fsync(fs: &Fs) -> Result<(), BchError> {
-    if fs.opts().journal_flush_disabled.get() {
-        return Ok(());
-    }
-    fs.journal_flush()
 }
 
 /// touch_atime(), for a read or readdir that reached us. @bi is the inode as
@@ -831,7 +817,7 @@ impl Filesystem for BcachefsFs {
             if bi.bi_size != size {
                 attr.mtime.get_or_insert(now);
             }
-            or_reply!(reply, fuse_truncate(fs, inode.inum(), &bi, size));
+            or_reply!(reply, fuse_truncate(&inode, &bi, size));
         }
 
         or_reply!(reply, inode.setattr_nonsize(&attr));
@@ -1100,7 +1086,7 @@ impl Filesystem for BcachefsFs {
         // lies past it, and a write into the middle of the file would lose the
         // rest of its last block (stored as a short inline extent).
         let new_i_size = std::cmp::max(bi.bi_size, offset + size as u64);
-        or_reply!(reply, fs.write(bi.bi_inum, start, inum.subvol, data_replicas(fs, &bi), &buf, new_i_size));
+        or_reply!(reply, inode.write_buf(start, buf, new_i_size));
 
         or_reply!(reply, inode.update_lock().write_inode(ATTR_MTIME | ATTR_CTIME, |_, bi| {
             let now = fs.current_time();
@@ -1115,23 +1101,31 @@ impl Filesystem for BcachefsFs {
     // filesystem needs no fsync: it stops asking, and every fsync after that
     // returns success with nothing made durable (xfstests generic/034, files
     // missing after a simulated power failure).
-    fn fsync(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _datasync: bool,
+    //
+    // What the kernel's fsync() does once the page cache is written back,
+    // which here it already is - writes complete before we reply to them.
+    fn fsync(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _datasync: bool,
              reply: ReplyEmpty) {
         ensure_thread_init();
-        reply_empty(reply, fuse_fsync(self.fs()));
+        let inode = or_reply!(reply, self.inode(ino));
+        reply_empty(reply, inode.flush_journal(&mut 0).map(drop));
     }
 
-    fn fsyncdir(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _datasync: bool,
+    fn fsyncdir(&self, req: &Request, ino: INodeNo, fh: FileHandle, datasync: bool,
                 reply: ReplyEmpty) {
-        ensure_thread_init();
-        reply_empty(reply, fuse_fsync(self.fs()));
+        self.fsync(req, ino, fh, datasync, reply);
     }
 
     /// sync(2), syncfs(2): sync_fs(). Answering ENOSYS here - fuser's
     /// default - would make the kernel stop asking for the rest of the mount.
     fn syncfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyEmpty) {
         ensure_thread_init();
-        reply_empty(reply, fuse_fsync(self.fs()));
+        let fs = self.fs();
+        if fs.opts().journal_flush_disabled.get() {
+            reply.ok();
+            return;
+        }
+        reply_empty(reply, fs.journal_flush());
     }
 
     fn readdir(

@@ -16,8 +16,8 @@ use crate::fs::Fs;
 
 use super::folio::{FolioStateGuard, Folio, FolioSpan};
 use crate::os::folio::FsMapping;
-use super::inode::QuotaReservation;
 use crate::posix::inode_info::InodeInfo;
+use crate::posix::io::QuotaReservation;
 use super::pagecache::{blocks_in, blocks_out};
 
 impl FolioStateGuard<'_> {

@@ -13,13 +13,13 @@
 //! Its VFS side is @v, a Vfs: in the kernel its struct inode, a VfsInode
 //! (vfs/inode.rs has the rest of the kernel's side), and in userspace a
 //! UserVfs, which keeps nothing of the inode. A Vfs keeps what it caches
-//! current: the inode after each write, its times folded into one, an ACL -
-//! made before the commit that writes it, so caching it can't fail after, and
-//! cached under the update lock, or before the inode's in the inode cache.
-//! VfsCache is an inode's life in the cache: made, published - by a closure
-//! that puts it in at its address, the inode dropped if that fails - and freed
-//! once its last reference is put: tried for, as the cache finds inodes it
-//! doesn't hold.
+//! current: the inode after each write, its times folded into one, i_blocks,
+//! i_size, an ACL - made before the commit that writes it, so caching it can't
+//! fail after, and cached under the update lock, or before the inode's in the
+//! inode cache. VfsCache is an inode's life in the cache: made, published - by
+//! a closure that puts it in at its address, the inode dropped if that fails -
+//! and freed once its last reference is put: tried for, as the cache finds
+//! inodes it doesn't hold.
 //!
 //! ei_update_lock, UpdateLock, serializes what the btree doesn't: a quota
 //! transfer and the inode write that goes with it - set_projid(), setattr's,
@@ -178,6 +178,8 @@ pub trait Vfs {
     fn fs(&self) -> &Fs;
     fn update_after_write(&self, _fs: &Fs, _bi: &InodeUnpacked, _fields: u32) {}
     fn fold_times(&self, _fs: &Fs, _bi: &mut InodeUnpacked) {}
+    fn set_blocks(&self, _blocks: u64) {}
+    fn size_extend(&self, _size: u64) {}
 
     type CachedAcl;
     fn alloc_cached_acl(_t: &TransAttempt<'_, '_>, _acl: Option<&[AclEntry]>)

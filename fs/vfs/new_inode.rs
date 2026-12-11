@@ -75,6 +75,14 @@ impl<St> Vfs for VfsInode<Fs, St> {
         bi.bi_ctime = fs.timespec_to_time(self.ctime()) as u64;
     }
 
+    fn set_blocks(&self, blocks: u64) {
+        VfsInode::set_blocks(self, blocks);
+    }
+
+    fn size_extend(&self, size: u64) {
+        VfsInode::size_extend(self, size);
+    }
+
     type CachedAcl = Option<PosixAcl>;
 
     fn alloc_cached_acl(t: &TransAttempt<'_, '_>, acl: Option<&[AclEntry]>)

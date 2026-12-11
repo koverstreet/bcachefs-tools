@@ -7,14 +7,14 @@ use kernel::page::PAGE_SHIFT;
 use pin_init::stack_pin_init;
 
 use crate::btree::bkey::{bkey_ge, pos};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags};
 use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::init::{dev::DevsMask, error::{count_fsck_err, id}};
 use crate::posix::{inode::InodeUnpacked, inode};
 use crate::sb::members::DevWriteRefKind;
-use crate::snapshots::{subvolume::SubvolInum, subvolume};
+use crate::snapshots::subvolume;
 use crate::posix::inode_info::PagecacheBlock;
 use crate::data::dev_bio::DevBio;
 use crate::data::durability::BkeyVDurability;
@@ -36,11 +36,11 @@ use crate::util::rcu::read_lock;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::Nsecs;
-use crate::{fsck_err_on, prt};
+use crate::prt;
 
 use crate::os::iattr::{SetAttr, ATTR_CTIME, ATTR_MTIME};
-use super::inode::QuotaReservation;
 use crate::posix::inode_info::InodeInfo;
+use crate::posix::io::QuotaReservation;
 use crate::os::vfs_inode::VfsInode;
 use sum_refinements::Form;
 
@@ -78,47 +78,12 @@ impl InodeInfo {
         g.wait_sync(Sleep::IDLE);
     }
 
-    /*
-     * inode->ei_inode.bi_journal_seq won't be up to date since it's set in an
-     * insert trigger: look up the btree inode instead
-     */
     fn flush(&self, flushed_seq: &mut u64) -> Result<(), BchError> {
-        let fs = self.fs();
-        *flushed_seq = 0;
-
-        if fs.opts.journal_flush_disabled.get() {
-            return Ok(());
+        if self.flush_journal(flushed_seq)? {
+            self.flush_nocow_writes();
         }
-
-        let Some(_write) = fs.writes.tryget() else {
-            return fs.throw(Errcode::erofs_no_writes_inode_flush);
-        };
-
-        fs.trans_commit_do(None, CommitFlags::empty(), |t| {
-            *flushed_seq = inode_journal_seq(t, self.inum())?;
-            Ok(())
-        })?;
-        fs.journal.flush_seq(*flushed_seq)?;
-        self.flush_nocow_writes();
         Ok(())
     }
-}
-
-fn inode_journal_seq(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u64, BchError> {
-    let fs = t.fs();
-    let mut iter = BtreeIter::uninit(t.trans());
-    let mut u = inode::peek_warn(t, &mut iter, inum, BtreeIterFlags::empty(),
-                                Some(crate::here!()))?;
-
-    let cur_seq = fs.journal_cur_seq();
-    let seq = cur_seq.min(u.bi_journal_seq);
-
-    if fsck_err_on!(t, u.bi_journal_seq > cur_seq, inode_journal_seq_in_future,
-                    "inode journal seq in future (currently at {cur_seq})\n{u}")? {
-        u.bi_journal_seq = cur_seq;
-        inode::write(t, &mut iter, &mut u)?;
-    }
-    Ok(seq)
 }
 
 pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::loff_t, datasync: i32)

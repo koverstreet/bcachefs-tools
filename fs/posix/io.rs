@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-2.0
+
+//! The data path's shared half, in both builds: i_blocks and the quota it's
+//! charged to - reserved before a write, what it allocated accounted after -
+//! fsync's journal flush, and a write whose data is in hand, not the VFS's
+//! pages: write_buf(), at a block boundary, raising i_size no further than
+//! its buffer reaches.
+
+use core::ops::{Deref, DerefMut};
+
+use crate::alloc::{capacity::{DiskReservation, ReservationFlags}, write_point::WritePointSpecifier};
+use crate::btree::bkey::pos;
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
+use crate::c;
+use crate::data::write::{self, WriteArgs, WriteBio, WriteFlags as w, WriteFor};
+use crate::errcode::{BchError, Errcode};
+use crate::init::error::{count_fsck_err, id};
+use crate::os::bio::{Bio, BioBox, BioSubmit, Buffer, IoBuf};
+use crate::os::kernel::current_id;
+use crate::os::workqueue::Queue;
+use crate::posix::inode;
+use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeQuota, QuotaRes, Vfs};
+use crate::posix::quota::{self, QuotaAcctMode, QuotaWarnings};
+use crate::snapshots::subvolume::SubvolInum;
+use crate::util::refcount::TryRefcount;
+use crate::util::sleep::Sleep;
+use crate::util::task::{waiter, Join, Resume, WaitSync};
+use crate::{fsck_err_on, prt};
+
+/// i_blocks gone below 0 - @blocks, less @sectors - and clamped there.
+#[must_use = "an underflow is logged, once ei_quota is unlocked"]
+pub(crate) struct IBlocksUnderflow {
+    blocks:  u64,
+    sectors: i64,
+}
+
+/// i_blocks and quota reservations, under ei_quota_lock: the _locked() forms
+/// take it as @q. A spinlock - a folio's dirtying charges the quota, and
+/// mustn't sleep - so what's found under it that would is done after: quota
+/// warnings by a QuotaWarnings made first, an underflow's log by the caller.
+impl InodeInfo {
+    /// i_blocks changed by @sectors, and the quota charged - from @quota_res
+    /// for an allocation it reserved.
+    pub(crate) fn i_sectors_acct_locked(&self, q: &mut InodeQuota, quota_res: Option<&mut QuotaRes>,
+                                        mut sectors: i64, w: &mut QuotaWarnings<'_>)
+        -> Option<IBlocksUnderflow>
+    {
+        let blocks = q.ei_blocks;
+        let underflow = ((blocks as i64) + sectors < 0).then(|| {
+            let u = IBlocksUnderflow { blocks, sectors };
+            sectors = -(blocks as i64);
+            u
+        });
+
+        q.ei_blocks = blocks.wrapping_add_signed(sectors);
+        self.v.set_blocks(q.ei_blocks);
+
+        if !cfg!(CONFIG_BCACHEFS_QUOTA) || self.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
+            return underflow;
+        }
+
+        match quota_res {
+            Some(res) if sectors > 0 => {
+                let sectors = sectors as u64;
+                assert!(sectors <= res.sectors && sectors <= q.ei_quota_reserved,
+                        "i_sectors_acct: {sectors} sectors from a quota reservation of {}, {} reserved",
+                        res.sectors, q.ei_quota_reserved);
+
+                res.sectors -= sectors;
+                q.ei_quota_reserved -= sectors;
+            }
+            _ => {
+                let _ = quota::acct(self.fs(), q.ei_qid, quota::Q_SPC, sectors,
+                                    QuotaAcctMode::WARN, w);
+            }
+        }
+        underflow
+    }
+
+    pub fn i_sectors_acct(&self, quota_res: Option<&mut QuotaRes>, sectors: i64) {
+        if sectors != 0 {
+            let w = &mut QuotaWarnings::new(self.fs());
+            let underflow = self.i_sectors_acct_locked(&mut self.ei_quota.lock(), quota_res, sectors, w);
+            if let Some(u) = underflow {
+                self.i_blocks_underflow(u);
+            }
+        }
+    }
+
+    /// An underflow i_sectors_acct_locked() clamped, logged with ei_quota
+    /// unlocked: an fsck error's count takes a mutex.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn i_blocks_underflow(&self, IBlocksUnderflow { blocks, sectors }: IBlocksUnderflow) {
+        let fs = self.fs();
+        let inum = self.inum();
+        let mut msg = fs.log().msg();
+        prt!(&mut msg, "subvol {} inode {} i_blocks underflow: {} + {} < 0 (ondisk {})",
+             inum.subvol, inum.inum, blocks, sectors, self.inode().bi_sectors as i64);
+
+        let log = count_fsck_err(fs, id::vfs_inode_i_blocks_underflow, &mut msg);
+        msg.set_suppressed(!log);
+    }
+
+    pub(crate) fn quota_reservation_add(&self, res: &mut QuotaRes, sectors: u64, check_enospc: bool)
+        -> Result<(), BchError>
+    {
+        if !cfg!(CONFIG_BCACHEFS_QUOTA) || self.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
+            return Ok(());
+        }
+
+        let w = &mut QuotaWarnings::new(self.fs());
+        let mut q = self.ei_quota.lock();
+        let mode = if check_enospc {
+            QuotaAcctMode::PREALLOC
+        } else {
+            QuotaAcctMode::NOCHECK
+        };
+        quota::acct(self.fs(), q.ei_qid, quota::Q_SPC, sectors as i64, mode, w)?;
+
+        q.ei_quota_reserved += sectors;
+        res.sectors += sectors;
+        Ok(())
+    }
+
+    fn quota_reservation_put_locked(&self, q: &mut InodeQuota, res: &mut QuotaRes,
+                                    w: &mut QuotaWarnings<'_>) {
+        if !cfg!(CONFIG_BCACHEFS_QUOTA) {
+            return;
+        }
+
+        assert!(res.sectors <= q.ei_quota_reserved,
+                "quota_reservation_put: a reservation of {} sectors, {} reserved",
+                res.sectors, q.ei_quota_reserved);
+
+        let _ = quota::acct(self.fs(), q.ei_qid, quota::Q_SPC, -(res.sectors as i64),
+                            QuotaAcctMode::PREALLOC, w);
+        q.ei_quota_reserved -= res.sectors;
+        res.sectors = 0;
+    }
+
+    pub(crate) fn quota_reservation_put(&self, res: &mut QuotaRes) {
+        if cfg!(CONFIG_BCACHEFS_QUOTA) && res.sectors != 0 {
+            let w = &mut QuotaWarnings::new(self.fs());
+            self.quota_reservation_put_locked(&mut self.ei_quota.lock(), res, w);
+        }
+    }
+
+    /// i_sectors_acct() from @res, and what's left of it put, under one hold
+    /// of the quota lock: a DIO write's, as each of its bios is written.
+    pub(crate) fn i_sectors_acct_put(&self, res: &mut QuotaRes, sectors: i64) {
+        let w = &mut QuotaWarnings::new(self.fs());
+        let underflow = {
+            let mut q = self.ei_quota.lock();
+            let underflow = self.i_sectors_acct_locked(&mut q, Some(&mut *res), sectors, w);
+            self.quota_reservation_put_locked(&mut q, res, w);
+            underflow
+        };
+        if let Some(u) = underflow {
+            self.i_blocks_underflow(u);
+        }
+    }
+
+    /// An empty quota reservation of @self's: added to, and put when dropped.
+    pub fn quota_reservation(&self) -> QuotaReservation<'_> {
+        QuotaReservation { inode: self, res: QuotaRes::default() }
+    }
+}
+
+pub struct QuotaReservation<'i> {
+    inode: &'i InodeInfo,
+    res:   QuotaRes,
+}
+
+impl<'i> QuotaReservation<'i> {
+    pub fn inode(&self) -> &'i InodeInfo {
+        self.inode
+    }
+
+    pub fn add(&mut self, sectors: u64, check_enospc: bool) -> Result<(), BchError> {
+        self.inode.quota_reservation_add(&mut self.res, sectors, check_enospc)
+    }
+}
+
+impl Deref for QuotaReservation<'_> {
+    type Target = QuotaRes;
+
+    fn deref(&self) -> &QuotaRes {
+        &self.res
+    }
+}
+
+impl DerefMut for QuotaReservation<'_> {
+    fn deref_mut(&mut self) -> &mut QuotaRes {
+        &mut self.res
+    }
+}
+
+impl Drop for QuotaReservation<'_> {
+    fn drop(&mut self) {
+        self.inode.quota_reservation_put(&mut self.res)
+    }
+}
+
+impl InodeInfo {
+    /*
+     * inode->ei_inode.bi_journal_seq won't be up to date since it's set in an
+     * insert trigger: look up the btree inode instead
+     */
+    pub fn flush_journal(&self, flushed_seq: &mut u64) -> Result<bool, BchError> {
+        let fs = self.fs();
+        *flushed_seq = 0;
+
+        if fs.opts.journal_flush_disabled.get() {
+            return Ok(false);
+        }
+
+        let Some(_write) = fs.writes.tryget() else {
+            return fs.throw(Errcode::erofs_no_writes_inode_flush);
+        };
+
+        fs.trans_commit_do(None, CommitFlags::empty(), |t| {
+            *flushed_seq = inode_journal_seq(t, self.inum())?;
+            Ok(())
+        })?;
+        fs.journal.flush_seq(*flushed_seq)?;
+        Ok(true)
+    }
+
+    pub fn write_buf(&self, offset: u64, buf: IoBuf, new_i_size: u64) -> Result<(), BchError> {
+        let fs = self.fs();
+        let write = fs.require(fs.writes.tryget(), Errcode::erofs_no_writes_data_write)?;
+        let sectors = (buf.len() >> 9) as u64;
+        let new_i_size = new_i_size.min(offset + buf.len() as u64);
+
+        let mut bio = BioBox::<Bio<Buffer<IoBuf>>>::new(Buffer::nr_vecs(&buf), c::req_op_REQ_OP_WRITE,
+            |b| b.init_from(|bio| Ok::<_, BchError>(Buffer::fill(bio, buf))))?;
+
+        let mut op = WriteArgs::new(&write, self.io_opts());
+        op.target      = op.opts.foreground_target;
+        op.write_point = WritePointSpecifier::hashed(current_id());
+        op.bits.set_nr_replicas(op.opts.data_replicas);
+        op.subvol      = self.inum().subvol;
+        op.pos         = pos(self.inum().inum, offset >> 9);
+        op.new_i_size  = new_i_size;
+        op.set(w::check_enospc);
+
+        let mut quota_res = self.quota_reservation();
+        quota_res.add(sectors, true)?;
+
+        let mut res = DiskReservation::new(write);
+        res.add(sectors, op.opts.data_replicas.into(), ReservationFlags::empty())?;
+
+        let mut join = Join::new();
+        let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {
+            write::write(&op, &mut res, WriteBio::Bio(bio.bio_mut()), WriteFor::Inode(&self.ei_devs_need_flush),
+                         Resume::queue(Queue::system_dfl())).await
+        }, waiter::Sync::current())?;
+        let written = wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a write's task, ended with what it wrote");
+
+        self.i_sectors_acct_put(&mut quota_res, written.i_sectors_delta);
+        written.ret?;
+        self.v.size_extend(new_i_size);
+        Ok(())
+    }
+}
+
+fn inode_journal_seq(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u64, BchError> {
+    let fs = t.fs();
+    let mut iter = BtreeIter::uninit(t.trans());
+    let mut u = inode::peek_warn(t, &mut iter, inum, BtreeIterFlags::empty(),
+                                Some(crate::here!()))?;
+
+    let cur_seq = fs.journal_cur_seq();
+    let seq = cur_seq.min(u.bi_journal_seq);
+
+    if fsck_err_on!(t, u.bi_journal_seq > cur_seq, inode_journal_seq_in_future,
+                    "inode journal seq in future (currently at {cur_seq})\n{u}")? {
+        u.bi_journal_seq = cur_seq;
+        inode::write(t, &mut iter, &mut u)?;
+    }
+    Ok(seq)
+}

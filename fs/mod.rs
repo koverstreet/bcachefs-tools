@@ -192,6 +192,7 @@ pub mod posix {
     pub mod inode_format;
     pub mod inode_info;
     pub mod inode_opts;
+    pub mod io;
     #[cfg(kernel)]
     pub mod ioctl;
     pub mod logged_ops;
