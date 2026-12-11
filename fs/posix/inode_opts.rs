@@ -15,7 +15,7 @@
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{spos, BkeyI, BkeySC, POS_MIN};
-use crate::util::{vstructs::Unvalidated, ffi::c_str, Printbuf, ToText};
+use crate::util::{vstructs::Unvalidated, Printbuf, ToText};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
                          TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -23,10 +23,10 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::opts::{InodeOpts, Opt, OptsGiven};
+use crate::opts::{InodeOpts, Opt, OptValue, Opts, OptsGiven};
 use crate::posix::inode::InodeUnpacked;
-use crate::types::IntRepr;
-use crate::posix::inode_format::{InodeOptId, InodeOptId_arms, InodeFlags};
+use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms, InodeFlags};
+use crate::types::Biased;
 use crate::posix::logged_ops_format::LoggedOpInodeOptPropagate;
 use crate::data::ptrs::{BtreePtrs, Ptrs};
 use crate::data::reconcile::trigger::{BkeyVReconcile, PerSnapshotIoOpts, SnapshotIoOptsEntry};
@@ -58,21 +58,32 @@ pub struct InodeOptChange {
 const NR: usize = InodeOptId::NR as usize;
 
 struct Desc {
-    name: &'static CStr,
     /// The filesystem option it is
-    opt:  &'static dyn Opt,
-    get:  fn(&InodeUnpacked) -> u64,
-    set:  fn(&mut InodeUnpacked, u64),
+    opt:    &'static dyn Opt,
+    get:    fn(&InodeUnpacked) -> Option<OptValue>,
+    set:    fn(&mut InodeUnpacked, Option<OptValue>),
+    /// The field, as stored: one this version knows the value of or not
+    is_set: fn(&InodeUnpacked) -> bool,
+    copy:   fn(&InodeUnpacked, &mut InodeUnpacked) -> bool,
 }
 
 macro_rules! descs {
-    ($(($name:tt $(, $($rest:tt)*)?)),* $(,)?) => { crate::paste! { [$(Desc {
-        name: c_str(concat!(stringify!($name), "\0")),
-        opt:  &crate::opts::opt::$name,
-        get:  |inode| inode.[<bi_ $name>].into_bits().into(),
-        // as stored, biased: one past the field - no value of the option's -
-        // is none
-        set:  |inode, v| inode.[<bi_ $name>] = v.try_into().ok().and_then(IntRepr::try_from_bits).unwrap_or_default(),
+    ($(($name:tt, $nr:tt, $($ty:tt)+)),* $(,)?) => { crate::paste! { [$(Desc {
+        opt:    &crate::opts::opt::$name,
+        get:    |inode| inode.[<bi_ $name>].get().map(OptValue::$name),
+        // one its field doesn't hold is none, as one it holds that this
+        // version doesn't know reads as none
+        set:    |inode, v| inode.[<bi_ $name>] = match v {
+            Some(OptValue::$name(v)) => Biased::new(Some(v)).unwrap_or_default(),
+            None                     => Biased::NONE,
+            Some(v) => panic!("inode option {}: set to option {}'s value", stringify!($name), v.opt().name()),
+        },
+        is_set: |inode| inode.[<bi_ $name>].is_some(),
+        copy:   |src, dst| {
+            let changed = dst.[<bi_ $name>] != src.[<bi_ $name>];
+            dst.[<bi_ $name>] = src.[<bi_ $name>];
+            changed
+        },
     }),*] } };
 }
 
@@ -111,17 +122,29 @@ impl InodeOpt {
     }
 
     pub fn name(self) -> &'static CStr {
-        self.desc().name
+        Opts::C_NAMES[self.opt().index()]
     }
 
-    /// Its value on @inode, biased: 0 for not set.
-    pub fn get(self, inode: &InodeUnpacked) -> u64 {
+    /// Its value on @inode: None for not set - or one this version doesn't
+    /// know, written by one that knew more.
+    pub fn get(self, inode: &InodeUnpacked) -> Option<OptValue> {
         (self.desc().get)(inode)
     }
 
-    /// @v biased, 0 for not set.
-    pub fn set(self, inode: &mut InodeUnpacked, v: u64) {
+    /// Set to @v, its option's - or with None, not set.
+    pub fn set(self, inode: &mut InodeUnpacked, v: Option<OptValue>) {
         (self.desc().set)(inode, v)
+    }
+
+    /// Whether @inode has a value of it, whether or not this version knows it.
+    pub fn is_set(self, inode: &InodeUnpacked) -> bool {
+        (self.desc().is_set)(inode)
+    }
+
+    /// @dst's set as @src's is, a value this version doesn't know as well:
+    /// whether that changed it.
+    pub fn copy(self, src: &InodeUnpacked, dst: &mut InodeUnpacked) -> bool {
+        (self.desc().copy)(src, dst)
     }
 
     /// Whether it's set on @inode itself, not inherited: bi_fields_set.
@@ -149,30 +172,20 @@ pub fn reinherit_attrs(dst: &mut InodeUnpacked, src: &InodeUnpacked) -> bool {
             continue;
         }
 
-        let v = opt.get(src);
-        if v == opt.get(dst) {
-            continue;
-        }
-
-        opt.set(dst, v);
-        ret = true;
+        ret |= opt.copy(src, dst);
     }
 
     ret
 }
 
-/// Those @inode sets, with the +1 bias removed.
-pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> Result<OptsGiven, BchError> {
+/// Those @inode sets - with a value this version knows.
+pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> OptsGiven {
     let mut ret = OptsGiven::default();
 
-    for opt in InodeOpt::all() {
-        let v = opt.get(inode);
-        if v != 0 {
-            ret.set(opt.opt(), v - 1)?;
-        }
+    for v in InodeOpt::all().filter_map(|opt| opt.get(inode)) {
+        ret.set_value(v);
     }
-
-    Ok(ret)
+    ret
 }
 
 impl InodeOpts {
@@ -238,12 +251,12 @@ pub fn get_fs(fs: &Fs, metadata: bool) -> InodeOpts {
 pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
     macro_rules! values {
         ($(($name:ident, $($rest:tt)*)),* $(,)?) => {
-            [$((&crate::opts::opt::$name as &dyn Opt, u64::from(opts.$name.into_bits()))),*]
+            [$(crate::opts::OptValue::$name(opts.$name)),*]
         };
     }
-    out.join(",", InodeOptId_arms!(values), |out, (opt, v)| {
-        write!(out, "{}=", opt.name());
-        opts::opt_to_text(out, Some(fs), None, opt, v, opts::OptShowFlags::empty());
+    out.join(",", InodeOptId_arms!(values), |out, v| {
+        write!(out, "{}=", v.opt().name());
+        v.to_text(out, Some(fs), None, opts::OptShowFlags::empty());
     });
 }
 
@@ -427,18 +440,25 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
 
 // ── Propagation to ancestor snapshots ────────────────────────────────────
 
+/// What the inode versions off the path have set: which options, and of
+/// data_replicas the most.
+struct Claimed {
+    set:           InodeOptIds,
+    data_replicas: Option<u8>,
+}
+
 /*
- * Per option, the strongest value held by an inode version below @ancestor and
- * off the path from @origin_snapshot; 0 if none.
+ * What's set by the inode versions below @ancestor and off the path from
+ * @origin_snapshot.
  *
  * A snapshot with no inode key isn't seen, deliberately: it reads @ancestor,
  * so it should follow the change.
  */
 fn claimed_off_path(t: &TransAttempt<'_, '_>, inum: u64, ancestor: u32, origin_snapshot: u32)
-    -> Result<[u64; NR], BchError>
+    -> Result<Claimed, BchError>
 {
     let fs = t.fs();
-    let mut claimed = [0; NR];
+    let mut claimed = Claimed { set: InodeOptIds::empty(), data_replicas: None };
 
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, 0), BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_max_norestart(t, spos(0, inum, u32::MAX), |_, k| {
@@ -455,8 +475,9 @@ fn claimed_off_path(t: &TransAttempt<'_, '_>, inum: u64, ancestor: u32, origin_s
 
         let inode = inode::unpack(fs, k);
 
-        for opt in InodeOpt::all() {
-            claimed[opt.id()] = claimed[opt.id()].max(opt.get(&inode));
+        claimed.set |= InodeOpt::all().filter(|opt| opt.is_set(&inode)).map(InodeOpt::id).collect::<InodeOptIds>();
+        if let Some(OptValue::data_replicas(r)) = InodeOpt::of(InodeOptId::data_replicas).get(&inode) {
+            claimed.data_replicas = claimed.data_replicas.max(Some(r));
         }
         Ok(())
     })?;
@@ -492,30 +513,28 @@ fn snapshot_is_master_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<
 fn merge_into_ancestor(
     src:           &InodeUnpacked,
     dst:           &mut InodeUnpacked,
-    claimed:       &[u64; NR],
+    claimed:       &Claimed,
     src_is_master: bool,
 ) -> bool {
     let mut changed = false;
 
     for opt in InodeOpt::all() {
-        let claimed = claimed[opt.id()];
-        let mut v = opt.get(src);
-        if v == 0 {
+        if !opt.is_set(src) {
             continue;
         }
 
         if opt.id() == InodeOptId::data_replicas {
-            v = v.max(claimed);
-        } else if claimed != 0 && !src_is_master {
-            continue;
+            let v = match (opt.get(src), claimed.data_replicas) {
+                (Some(OptValue::data_replicas(r)), Some(c)) => Some(OptValue::data_replicas(r.max(c))),
+                (v, _) => v,
+            };
+            if opt.get(dst) != v {
+                opt.set(dst, v);
+                changed = true;
+            }
+        } else if !claimed.set.has(opt.id()) || src_is_master {
+            changed |= opt.copy(src, dst);
         }
-
-        if opt.get(dst) == v {
-            continue;
-        }
-
-        opt.set(dst, v);
-        changed = true;
     }
 
     changed

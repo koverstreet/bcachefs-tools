@@ -44,7 +44,9 @@
 
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
-use crate::format::{CompressionOpt, Bpos, CompressionType, SbFeatures, CompressionOpt_arms};
+use crate::format::{CompressionOpt, Bpos, CompressionType, Sb, SbFeatures, CompressionOpt_arms};
+use crate::opts::{parsed, Opt, OptShowFlags, OptValueType};
+use crate::util::vstructs::Unvalidated;
 use crate::errcode::{Errcode as e, BchError, ZSTD_ERRS};
 use crate::{message, btree_trans, fs::{Fs, SbLock, SbLockGuard}, fsck_err};
 use crate::init::error::{count_fsck_err, id};
@@ -711,19 +713,22 @@ pub fn compress_init(fs: &Fs) -> Result<(), BchError> {
 // ── Options ──────────────────────────────────────────────────────────────
 
 /// compression=, background_compression=: a type, and a level - "zstd:3".
-pub const OPT: crate::opts::OptFn = crate::opts::OptFn {
-    parse:    |_, val, err| opt_parse(val, err),
-    to_text:  |out, _, _, v| opt_to_text(out, v),
-    validate: Some(opt_validate),
-};
+impl OptValueType for CompressionOptValue {
+    fn parse(opt: &dyn Opt, _: Option<&Fs>, val: &[u8], mut err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+        parsed(opt, opt_parse(val, err.as_deref_mut()), err)
+    }
 
-fn opt_parse(val: Option<&[u8]>, err: Option<&mut Printbuf>) -> Result<u64, BchError> {
-    let Some(s) = val else {
-        if let Some(err) = err {
-            writeln!(err, "compression type required");
-        }
-        return Err(e::EINVAL_opt_parse_str_required.into());
-    };
+    fn opt_to_text(self, out: &mut Printbuf, _: &dyn Opt, _: Option<&Fs>, _: Option<&Sb<Unvalidated>>,
+                   _: OptShowFlags) {
+        ToText::to_text(&self, out);
+    }
+
+    fn known(self) -> Option<Self> {
+        Some(self).filter(|v| v.valid())
+    }
+}
+
+fn opt_parse(s: &[u8], err: Option<&mut Printbuf>) -> Result<CompressionOptValue, BchError> {
     let colon = s.iter().position(|&b| b == b':');
 
     let names: &[&str] = crate::names_by_value!(CompressionOpt);
@@ -750,20 +755,6 @@ fn opt_parse(val: Option<&[u8]>, err: Option<&mut Printbuf>) -> Result<u64, BchE
             }
         };
     }
-    Ok(CompressionOptValue::new().with_type_(CompressionOpt(t as u32)).with_level(level as u8).into_bits().into())
-}
-
-pub fn opt_to_text(out: &mut Printbuf, v: u64) {
-    CompressionOptValue::from_bits(v as u8).to_text(out)
-}
-
-fn opt_validate(v: u64, err: Option<&mut Printbuf>) -> Result<(), BchError> {
-    if !CompressionOptValue::from_bits(v as u8).valid() {
-        if let Some(err) = err {
-            write!(err, "invalid compression opt {v}");
-        }
-        return Err(e::invalid_sb_opt_compression.into());
-    }
-    Ok(())
+    Ok(CompressionOptValue::new().with_type_(CompressionOpt(t as u32)).with_level(level as u8))
 }
 

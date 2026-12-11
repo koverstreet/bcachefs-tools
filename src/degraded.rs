@@ -44,7 +44,8 @@ fn degraded_action(sbs: &[(PathBuf, SbHandle)], cli_opts: &OptsGiven) -> Degrade
     }
 
     sbs.first()
-        .and_then(|(_, sb)| bcachefs_kernel::opts::opts_from_sb(sb.sb().as_unvalidated()).ok())
+        .and_then(|(_, sb)| bcachefs_kernel::opts::opts_from_sb(sb.sb().as_unvalidated(),
+                                                                &mut bcachefs_kernel::util::Printbuf::new()).ok())
         .map(|o| o.degraded_or_default())
         .unwrap_or(DegradedAction::ask)
 }

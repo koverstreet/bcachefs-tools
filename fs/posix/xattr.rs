@@ -351,7 +351,7 @@ mod vfs {
     use crate::errcode::Errcode;
     use crate::posix::inode_opts::{self, InodeOpt};
     use crate::locking::MemallocFlags;
-    use crate::opts::{self, OptChange};
+    use crate::opts::{self, OptChange, OptValue};
     use crate::types::CStatic;
     use cstruct_macros::vtable;
     use crate::vfs::dentry::Dentry;
@@ -393,7 +393,7 @@ mod vfs {
         let prefix: &[u8] = if all { b"bcachefs_effective." } else { b"bcachefs." };
 
         for opt in InodeOpt::all() {
-            if opt.get(inode) != 0 && (all || opt.is_own(inode)) {
+            if opt.is_set(inode) && (all || opt.is_own(inode)) {
                 buf.emit(prefix, opt.name().to_bytes())?;
             }
         }
@@ -469,7 +469,7 @@ mod vfs {
     {
         let fs = v.fs();
         let inode = &v.inode();
-        let inode_opts = inode_opts::inode_opts_to_opts(inode)?;
+        let inode_opts = inode_opts::inode_opts_to_opts(inode);
 
         let Some(opt) = name.to_str().ok().and_then(opts::opt_lookup)
             .filter(|&opt| InodeOpt::from_opt(opt).is_some()) else {
@@ -484,7 +484,7 @@ mod vfs {
         };
 
         let mut out = Printbuf::new();
-        opts::opt_to_text(&mut out, Some(fs), None, opt, v, opts::OptShowFlags::empty());
+        v.to_text(&mut out, Some(fs), None, opts::OptShowFlags::empty());
 
         if out.allocation_failure() {
             return Err(fs.err(Errcode::ENOMEM_xattr_bcachefs_get_opt_text));
@@ -493,23 +493,24 @@ mod vfs {
         copy_out(buffer, out.as_bytes())
     }
 
-    /// Set inode option @opt on @bi, inode @inum, to @v - biased, 0 for
-    /// inheriting - with what changing it needs: casefolding changes the
-    /// directory, and 31 bit dirent offsets need an empty one. As
-    /// inode_opt_set_fn().
+    /// Set inode option @opt on @bi, inode @inum, to @v - with None, to
+    /// @parent's, inheriting it, or without a parent to unset - with what
+    /// changing it needs: casefolding changes the directory, and 31 bit
+    /// dirent offsets need an empty one. As inode_opt_set_fn().
     fn inode_opt_set(
         t:       &TransAttempt<'_, '_>,
         inum:    SubvolInum,
         bi:      &mut InodeUnpacked,
         opt:     InodeOpt,
-        v:       u64,
-        defined: bool,
+        v:       Option<OptValue>,
+        parent:  Option<&InodeUnpacked>,
     ) -> Result<(), BchError> {
         let fs = t.fs();
+        let defined = v.is_some();
 
         if opt.id() == InodeOptId::casefold {
-            // @v is biased: on is 2
-            inode::set_casefold(t, inum, bi, v == 2)?;
+            let v = v.or_else(|| parent.and_then(|p| opt.get(p)));
+            inode::set_casefold(t, inum, bi, v == Some(OptValue::casefold(true)))?;
         }
 
         if opt.id() == InodeOptId::inodes_32bit &&
@@ -523,7 +524,12 @@ mod vfs {
         }
 
         opt.set_own(bi, defined);
-        opt.set(bi, v);
+        match (v, parent) {
+            (None, Some(parent)) => {
+                opt.copy(parent, bi);
+            }
+            (v, _) => opt.set(bi, v),
+        }
         Ok(())
     }
 
@@ -542,8 +548,8 @@ mod vfs {
         };
 
         let defined = value.is_some();
-        let mut inode_v = 0;
-        let mut v_parsed = 0;
+        let mut v_parsed = None;
+        let mut parent = None;
 
         let _noio = MemallocFlags::noio();
         let mut change = OptChange::new(fs);
@@ -552,17 +558,15 @@ mod vfs {
             // as a C string: up to a NUL
             let value = value.split(|&b| b == 0).next().unwrap_or_default();
 
-            v_parsed = opts::opt_parse(Some(fs), opt, Some(value), None)?;
-            change.pre_set(None, v.inode().bi_inum, opt, v_parsed)?;
-
-            // +1 bias for inode options:
-            inode_v = v_parsed + 1;
-        } else if let Some(parent) = dentry.parent_inode_opt(inode_opt) {
+            let parsed = opt.parse(Some(fs), Some(value), None)?;
+            change.pre_set(None, v.inode().bi_inum, parsed)?;
+            v_parsed = Some(parsed);
+        } else {
             // Set on the parent: switched back to inheriting from it.
             //
             // rename() also has to deal with keeping inherited options
             // up to date - see reinherit_attrs()
-            inode_v = parent;
+            parent = dentry.parent_inode();
         }
 
         {
@@ -575,15 +579,16 @@ mod vfs {
                 return Err(Errcode::ENODATA_xattr_bcachefs_set_undefined.into());
             }
 
-            // inode fields accessible via the xattr interface are stored
-            // with a +1 bias, so that 0 means unset:
             if inode_opt.id() == InodeOptId::project {
-                let projid = if inode_v != 0 { inode_v - 1 } else { 0 };
-                lock.set_projid(projid as u32)?;
+                let projid = match v_parsed.or_else(|| parent.as_ref().and_then(|p| inode_opt.get(p))) {
+                    Some(OptValue::project(projid)) => projid,
+                    _ => 0,
+                };
+                lock.set_projid(projid)?;
             }
 
             let inum = v.inum();
-            lock.write_inode(0, |t, bi| inode_opt_set(t, inum, bi, inode_opt, inode_v, defined))?;
+            lock.write_inode(0, |t, bi| inode_opt_set(t, inum, bi, inode_opt, v_parsed, parent.as_ref()))?;
         }
 
         if inode_opt.id() == InodeOptId::casefold {

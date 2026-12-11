@@ -372,7 +372,8 @@ fn missing_dev_timeout(sbs: &[(PathBuf, SbHandle)], cli_opts: &OptsGiven) -> Dur
     };
 
     // an option whose value isn't one: the mount says which
-    let Ok(sb_opts) = bcachefs_kernel::opts::opts_from_sb(sb.sb().as_unvalidated()) else {
+    let Ok(sb_opts) = bcachefs_kernel::opts::opts_from_sb(sb.sb().as_unvalidated(),
+                                                          &mut bcachefs_kernel::util::Printbuf::new()) else {
         return DEFAULT_MISSING_DEV_TIMEOUT;
     };
 

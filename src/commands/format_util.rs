@@ -126,9 +126,8 @@ fn opt_set_sb_all(sb: &mut DiskSb, dev_idx: Option<u32>, given: &OptsGiven) {
     let mut all = opts::DEFAULTS;
     all.apply(given);
     for opt in opts::OPTS {
-        let v = all.get(opt);
-        opts::opt_set_sb(sb, dev_idx, opt, v, None)
-            .unwrap_or_else(|e| die(&format!("error setting {}={v}: {e}", opt.name())));
+        all.get(opt).to_sb(sb, dev_idx)
+            .unwrap_or_else(|e| die(&format!("error setting {}: {e}", opt.name())));
     }
 }
 
@@ -274,8 +273,6 @@ pub fn format(
         opt_set_sb_all(&mut sb, Some(idx as u32), &dev.opts);
         let m = sb.member_mut(idx as u32).unwrap();
         m.set_rotational_set(true);
-        // no u64 form, so not opt_set_sb_all()'s
-        m.failure_domain = dev.opts.failure_domain_or_default();
     }
 
     // Deferred device options: labels resolve to a disk path against the sb we

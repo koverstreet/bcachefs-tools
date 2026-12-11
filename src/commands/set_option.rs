@@ -177,7 +177,7 @@ fn set_option_offline(
         }
 
         let mut err = Printbuf::new();
-        let Ok(val) = bcachefs_kernel::opts::opt_parse(Some(&fs), opt, Some(value.as_bytes()), Some(&mut err)) else {
+        let Ok(val) = opt.parse(Some(&fs), Some(value.as_bytes()), Some(&mut err)) else {
             match err.as_str().trim_end() {
                 ""  => eprintln!("Error parsing {name}={value}"),
                 msg => eprintln!("Error parsing {name}={value}: {msg}"),
@@ -187,12 +187,12 @@ fn set_option_offline(
         };
 
         if flags.intersects(OptFlags::fs) {
-            if let Err(e) = fs.opt_hook_pre_set(None, opt, val) {
+            if let Err(e) = fs.opt_hook_pre_set(None, val) {
                 eprintln!("Error setting {name}: {e}");
                 failed.insert(name.as_str());
                 continue;
             }
-            if let Err(e) = fs.opt_set_sb(None, opt, val, Some(value.as_bytes())) {
+            if let Err(e) = fs.opt_set_sb(None, val) {
                 eprintln!("Error setting {name}={value}: {e}");
                 failed.insert(name.as_str());
                 continue;
@@ -232,12 +232,12 @@ fn set_option_offline(
                     continue;
                 };
 
-                if let Err(e) = fs.opt_hook_pre_set(Some(&*ca), opt, val) {
+                if let Err(e) = fs.opt_hook_pre_set(Some(&*ca), val) {
                     eprintln!("Error setting {name}: {e}");
                     failed.insert(name.as_str());
                     continue;
                 }
-                if let Err(e) = fs.opt_set_sb(Some(&*ca), opt, val, Some(value.as_bytes())) {
+                if let Err(e) = fs.opt_set_sb(Some(&*ca), val) {
                     eprintln!("Error setting {name}={value} on device {idx}: {e}");
                     failed.insert(name.as_str());
                     continue;

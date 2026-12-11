@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! /// Filesystem block size
-//! #[opt(uint(512, 1 << 15), flags = fs | format | human_readable, sb = Sb.block_size,
+//! #[opt(min = 512, max = 1 << 15, flags = fs | format | human_readable, sb = Sb.block_size,
 //!       default = 4 << 10, hint = "size")]
 //! pub block_size: u16,
 //! ```
@@ -12,24 +12,24 @@
 //! The struct holds each value; OptsGiven, which it makes, those given, each
 //! an Option.
 //!
-//! The type first: `bool`, `uint(min, max)`, `str(Enum)`, `str_nolimit(Enum)`,
-//! `bitfield(Enum[, allowed])`, `with(OPT_FN)`, `str_member(member_field)` -
-//! a string or bitfield option's choices are its enum's Names. Then, each
-//! optional: `flags`, its OptFlags; `sb`, its
-//! superblock field - `struct.field`, a little-endian integer, or by its
-//! getter, `struct::getter`, its setter set_getter, or `struct::getter /
-//! setter`; `default`; `hint`.
+//! An option's type is its kind - its OptValueType (opts.rs) parses and shows
+//! it. Each key is optional: `min` and `max`, its bounds - a set's max, the
+//! set it may hold; `flags`, its OptFlags; `sb`, its superblock field -
+//! `struct.field`, a little-endian integer, or `struct::getter`, by its
+//! getter and its setter set_getter_checked; `default`; `hint`.
 //!
 //! It makes, from the fields in order - each one's index():
 //!
 //! ```text
 //! NR                       how many there are
 //! opt::name                each option, a unit type, and its impl Opt: its
-//!                          index() - INDEX, to match on
+//!                          index() - INDEX, to match on - and parse(), to
+//!                          its value
+//! OptValue                 an option's value: opt(), to_text(), to_sb()
 //! bch_opts::TABLE          each option, a &dyn Opt (opts.rs), by index()
 //! bch_opts::FLAGS, C_NAMES each one's flags and name, for const tables
 //! bch_opts::DEFAULTS       each one's default
-//! get(), set()             an option's value
+//! get(), set_value()       an option's OptValue, and setting it
 //! apply()                  the options a partial set has, set
 //! name(), set_name()       each option's value, and setting it
 //! OptsGiven                a partial set - those given: the same, get() and
@@ -46,14 +46,15 @@ use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{parenthesized, token, Data, DataStruct, DeriveInput, Error, Expr, Fields, Ident, Token, Type};
+use syn::{Data, DataStruct, DeriveInput, Error, Expr, Fields, Ident, Token, Type};
 
 use crate::cstruct::doc_of;
 
-/// An #[opt(...)]: its type, `kind(args)`, then its `key = value`s.
+/// An #[opt(...)]: its `key = value`s.
+#[derive(Default)]
 struct OptAttr {
-    kind:    Ident,
-    args:    Vec<Expr>,
+    min:     Option<Expr>,
+    max:     Option<Expr>,
     flags:   Vec<Ident>,
     sb:      Option<SbField>,
     default: Option<Expr>,
@@ -71,21 +72,13 @@ enum SbField {
 
 impl Parse for OptAttr {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let kind: Ident = input.parse()
-            .map_err(|e| Error::new(e.span(), "the type first: bool, uint(min, max), str(Enum), ..."))?;
-        let args = match input.peek(token::Paren) {
-            true => {
-                let inner;
-                parenthesized!(inner in input);
-                Punctuated::<Expr, Token![,]>::parse_terminated(&inner)?.into_iter().collect()
-            }
-            false => Vec::new(),
-        };
-        let mut a = OptAttr { kind, args, flags: Vec::new(), sb: None, default: None, hint: None };
-        while input.parse::<Option<Token![,]>>()?.is_some() && !input.is_empty() {
+        let mut a = OptAttr::default();
+        while !input.is_empty() {
             let k: Ident = input.parse()?;
             input.parse::<Token![=]>().map_err(|e| Error::new(e.span(), format!("{k}: expected key = value")))?;
             match k.to_string().as_str() {
+                "min" => a.min = Some(input.parse()?),
+                "max" => a.max = Some(input.parse()?),
                 "flags" => a.flags = Punctuated::<Ident, Token![|]>::parse_separated_nonempty(input)?
                     .into_iter().collect(),
                 "sb" => {
@@ -102,9 +95,9 @@ impl Parse for OptAttr {
                 "hint" => a.hint = Some(input.parse()?),
                 _ => return Err(Error::new_spanned(&k, format!("{k}: not an #[opt] key"))),
             }
-        }
-        if !input.is_empty() {
-            return Err(input.error("expected `, key = value`"));
+            if !input.is_empty() {
+                input.parse::<Token![,]>().map_err(|e| Error::new(e.span(), "expected `, key = value`"))?;
+            }
         }
         Ok(a)
     }
@@ -118,77 +111,52 @@ struct Opt<'a> {
     doc:  Vec<String>,
 }
 
-/// An option's type, opt::name, and its impl Opt: the @index'th.
-fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
-    let index = Literal::usize_unsuffixed(index);
-    let name = f.name;
-    let a = &f.attr;
-    let o = quote!(crate::opts);
-    let names = |t: &Expr| quote!(crate::names_by_value!(#t));
-
-    let (ty, min, max) = match (a.kind.to_string().as_str(), a.args.as_slice()) {
-        ("bool", []) => (quote!(#o::OptType::Bool), quote!(0), quote!(1)),
-        ("uint", [min, max]) => (quote!(#o::OptType::Uint), quote!((#min) as u64), quote!((#max) as u64)),
-        ("str", [t]) => {
-            let n = names(t);
-            (quote!(#o::OptType::Str(#n)), quote!(0), quote!((#n.len() - 1) as u64))
-        }
-        ("str_nolimit", [t]) => {
-            let n = names(t);
-            (quote!(#o::OptType::Str(#n)), quote!(0), quote!(u64::MAX))
-        }
-        ("bitfield", [t]) => {
-            let n = names(t);
-            (quote!(#o::OptType::Bitfield { choices: #n, allowed: u64::MAX }), quote!(0), quote!(0))
-        }
-        ("bitfield", [t, allowed]) => {
-            let n = names(t);
-            (quote!(#o::OptType::Bitfield { choices: #n, allowed: (#allowed) as u64 }), quote!(0), quote!(0))
-        }
-        ("with", [f]) => (quote!(#o::OptType::Fn(&#f)), quote!(0), quote!(0)),
-        ("str_member", [m]) => (quote!(#o::OptType::StrMember {
-            get: |m| &m.#m,
-            get_mut: |m| &mut m.#m,
-        }), quote!(0), quote!(0)),
-        (kind, _) => return Err(Error::new_spanned(&a.kind, format!("{name}: #[opt]: {kind}: not an option type"))),
-    };
-
-    let flags = &a.flags;
-    let flags = quote!(0 #(| #o::OptFlags::#flags.into_bits())*);
+/// An option's superblock field: what it's on - its OptHost - and how it's
+/// read on one, `t`, and written there, to `new`.
+fn sb_field(a: &OptAttr) -> Option<(Ident, TokenStream, TokenStream)> {
     // the head: what either state of a superblock has its fields on
     let head = |host: &Ident| match host == "Sb" {
         true => crate::tokens::derived(host, "head"),
         false => host.clone(),
     };
-    let sb = match &a.sb {
-        None => quote!(None),
-        Some(SbField::Field { host, field }) => {
-            let host = head(host);
-            quote!({
-                static SB: #o::Field<#host> = #o::Field {
-                    get: |t| u64::from(t.#field.get()),
-                    set: |t, v| Ok(t.#field.set(v.try_into().map_err(|_| ())?)),
-                };
-                Some(&SB)
-            })
-        }
-        Some(SbField::Accessors { host, getter }) => {
-            let host = head(host);
+    Some(match a.sb.as_ref()? {
+        SbField::Field { host, field } =>
+            (head(host), quote!(t.#field.get()), quote!({ t.#field.set(new); Ok::<(), ()>(()) })),
+        SbField::Accessors { host, getter } => {
             let setter = format_ident!("set_{getter}_checked");
-            // a bool option's field takes a bool if it's one bit, else a u64 -
-            // erasure_code's is 16
-            let v = match a.kind == "bool" {
-                true  => quote!(match v { 0 => false, 1 => true, _ => return Err(()) }.into()),
-                false => quote!(crate::types::IntRepr::try_from_bits(v.try_into().map_err(|_| ())?).ok_or(())?),
-            };
-            quote!({
-                static SB: #o::Field<#host> = #o::Field {
-                    get: |t| u64::from(crate::types::IntRepr::into_bits(t.#getter())),
-                    set: |t, v| t.#setter(#v),
-                };
-                Some(&SB)
-            })
+            (head(host), quote!(t.#getter()), quote!(t.#setter(new)))
         }
+    })
+}
+
+/// An option's type, opt::name, and its impl Opt: the @index'th.
+fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
+    let index = Literal::usize_unsuffixed(index);
+    let (name, ty) = (f.name, f.ty);
+    let a = &f.attr;
+    let o = quote!(crate::opts);
+    let bound = |b: &Option<Expr>| match b {
+        Some(b) => quote!((#b) as u64),
+        None    => quote!(0),
+    };
+    let (min, max) = (bound(&a.min), bound(&a.max));
+
+    let flags = &a.flags;
+    let flags = quote!(0 #(| #o::OptFlags::#flags.into_bits())*);
+    // its value, of its field's, `stored`
+    let from_stored = match is_int(ty) {
+        true  => quote!(#o::int_from_sb(self, u64::from(stored), err)),
+        false => quote!(#o::value_from_sb(self, #o::SbValue::from_stored(stored), err)),
+    };
+    let (in_sb, from_sb) = match sb_field(a) {
+        Some((host, read, _)) => (quote!(true), quote! {
+            if <#host as #o::OptHost>::MEMBER != dev.is_some() {
+                return None;
+            }
+            let stored = <#host as #o::OptHost>::with(superblock, dev.unwrap_or(0), |t| #read)?;
+            Some(#from_stored.map(#o::OptValue::#name))
+        }),
+        None => (quote!(false), quote!(None)),
     };
     let hint = match &a.hint {
         Some(h) => quote!(Some(#h)),
@@ -217,12 +185,31 @@ fn option(index: usize, f: &Opt<'_>) -> syn::Result<TokenStream> {
             fn index(&self) -> usize { Self::INDEX }
             fn name(&self) -> &'static str { #label }
             fn flags(&self) -> #o::OptFlags { Self::FLAGS }
-            fn ty(&self) -> #o::OptType { #ty }
+            fn ty(&self) -> #o::OptType { <#ty as #o::OptValueType>::TYPE }
             fn min(&self) -> u64 { #min }
             fn max(&self) -> u64 { #max }
-            fn sb(&self) -> Option<&'static dyn #o::SbOpt> { #sb }
+            fn in_sb(&self) -> bool { #in_sb }
+
+            // superblock, not sb: an option's named that, and in here it's its type
+            fn from_sb(&self, superblock: &crate::format::Sb<crate::util::vstructs::Unvalidated>,
+                       dev: Option<u32>, err: Option<&mut crate::util::Printbuf>)
+                -> Option<Result<#o::OptValue, crate::errcode::BchError>>
+            {
+                #from_sb
+            }
+
             fn hint(&self) -> Option<&'static str> { #hint }
             fn help(&self) -> Option<&'static str> { #help }
+
+            fn parse(&self, fs: Option<&crate::fs::Fs>, val: Option<&[u8]>,
+                     mut err: Option<&mut crate::util::Printbuf>)
+                -> Result<#o::OptValue, crate::errcode::BchError>
+            {
+                if let Some(err) = err.as_deref_mut() {
+                    err.indent_add_nextline(2);
+                }
+                #o::parse_value::<#ty>(self, fs, val, err).map(#o::OptValue::#name)
+            }
         }
     })
 }
@@ -242,11 +229,10 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     for f in &fields.named {
         let Some(a) = f.attrs.iter().rev().find(|a| a.path().is_ident("opt")) else { continue };
         let ident = f.ident.as_ref().expect("named fields");
-        let attr: OptAttr = a.parse_args().map_err(|e| Error::new(e.span(), format!("{ident}: #[opt]: {e}")))?;
-        let kind = attr.kind.to_string();
-        if matches!(kind.as_str(), "str" | "str_nolimit" | "bitfield") && is_int(&f.ty) {
-            return Err(Error::new_spanned(&f.ty, format!("{ident}: a {kind} option's field is its enum or set")));
-        }
+        let attr = match &a.meta {
+            syn::Meta::Path(_) => OptAttr::default(),
+            _ => a.parse_args().map_err(|e| Error::new(e.span(), format!("{ident}: #[opt]: {e}")))?,
+        };
         opts.push(Opt { name: ident, ty: &f.ty, attr, doc: f.attrs.iter().filter_map(doc_of).collect() });
     }
 
@@ -257,11 +243,8 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     });
     // DEFAULTS starts zeroed: an option without a default is 0
     let defaults = opts.iter().filter_map(|f| {
-        let (n, ty, d) = (f.name, f.ty, f.attr.default.as_ref()?);
-        Some(match is_int(ty) {
-            true  => quote!(opts.#n = (#d) as #ty;),
-            false => quote!(opts.#n = #d;),
-        })
+        let (n, d) = (f.name, f.attr.default.as_ref()?);
+        Some(quote!(opts.#n = #d;))
     });
     let (given, peek, mutn) = (format_ident!("{name}Given"), format_ident!("{name}Peek"), format_ident!("{name}Mut"));
 
@@ -275,25 +258,18 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         recv:  TokenStream,
     }
 
-    // a member's name has no u64 form: its accessors have it
-    let as_u64 = |f: &Opt<'_>, v: TokenStream| match f.attr.kind == "str_member" {
-        true  => quote!({ let _ = #v; 0 }),
-        false => quote!(u64::from(crate::types::IntRepr::into_bits(#v))),
-    };
-
     // every option has a value
     let readers = |p: &Place<'_>| -> TokenStream {
         let get = opts.iter().map(|f| {
-            let v = as_u64(f, (p.load)(f.name));
-            let n = f.name;
-            quote!(opt::#n::INDEX => #v,)
+            let (n, v) = (f.name, (p.load)(f.name));
+            quote!(opt::#n::INDEX => crate::opts::OptValue::#n(#v),)
         });
         let accessors = opts.iter().map(|f| {
             let (n, ty, value) = (f.name, f.ty, (p.load)(f.name));
             quote!(pub fn #n(&self) -> #ty { #value })
         });
         quote! {
-            pub fn get(&self, option: &dyn crate::opts::Opt) -> u64 {
+            pub fn get(&self, option: &dyn crate::opts::Opt) -> crate::opts::OptValue {
                 match option.index() {
                     #(#get)*
                     i => panic!("not an option: {i}"),
@@ -306,22 +282,6 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let writers = |p: &Place<'_>| -> TokenStream {
         let recv = &p.recv;
-        let set = opts.iter().map(|f| {
-            let (n, ty) = (f.name, f.ty);
-            let s = (p.store)(n, quote!(v));
-            // core has no TryFrom<u64> for bool; a member's name has no u64
-            // form, and is set by its setter
-            let v = match f.attr.kind.to_string().as_str() {
-                "bool"       => quote!(match v { 0 => Ok(false), 1 => Ok(true), _ => Err(()) }),
-                "str_member" => quote!(Err::<#ty, ()>(())),
-                _            => quote!(<#ty as crate::types::IntRepr>::Bits::try_from(v).ok().and_then(crate::types::IntRepr::try_from_bits).ok_or(())),
-            };
-            quote!(opt::#n::INDEX => {
-                let v = #v
-                    .map_err(|_| crate::errcode::BchError::from(crate::errcode::Errcode::EINVAL_opt_value_invalid))?;
-                #s;
-            })
-        });
         let apply = opts.iter().map(|f| {
             let n = f.name;
             let s = (p.store)(n, quote!(v));
@@ -341,18 +301,19 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
         });
+        let set_value = opts.iter().map(|f| {
+            let (n, s) = (f.name, (p.store)(f.name, quote!(v)));
+            quote!(crate::opts::OptValue::#n(v) => #s,)
+        });
         quote! {
-            /// Err if @v isn't a value of its field's type.
-            pub fn set(#recv, option: &dyn crate::opts::Opt, v: u64) -> Result<(), crate::errcode::BchError> {
-                match option.index() {
-                    #(#set)*
-                    i => panic!("not an option: {i}"),
-                }
-                Ok(())
-            }
-
             pub fn apply(#recv, src: &#given) {
                 #(#apply)*
+            }
+
+            pub fn set_value(#recv, v: crate::opts::OptValue) {
+                match v {
+                    #(#set_value)*
+                }
             }
 
             #(#setters)*
@@ -378,12 +339,42 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
     let (pub_readers, pub_writers) = (readers(&published), writers(&published));
     let partial_writers = writers(&partial);
 
+    let names: Vec<_> = opts.iter().map(|f| f.name).collect();
+    let tys: Vec<_> = opts.iter().map(|f| f.ty).collect();
+
+    let as_bool = opts.iter().map(|f| {
+        let n = f.name;
+        match matches!(f.ty, Type::Path(p) if p.path.is_ident("bool")) {
+            true  => quote!(Self::#n(v) => Some(v),),
+            false => quote!(Self::#n(_) => None,),
+        }
+    });
+
+    let to_sb = opts.iter().map(|f| {
+        let n = f.name;
+        let o = quote!(crate::opts);
+        // its field's value of it, `new`
+        let to_stored = match is_int(f.ty) {
+            true  => quote!(#o::int_to_sb(&opt::#n, u64::from(v)).try_into().map_err(|_| ())?),
+            false => quote!(#o::SbValue::to_stored(v)),
+        };
+        match sb_field(&f.attr) {
+            Some((host, read, write)) => quote! {
+                Self::#n(v) => #o::field_to_sb::<#host>(sb, dev, &opt::#n, |t| {
+                    let new = #to_stored;
+                    let changed = #read != new;
+                    (#write).map(|()| changed)
+                }),
+            },
+            None => quote!(Self::#n(_) => Ok(false),),
+        }
+    });
+
     // some options have a value: those given
     let partial_readers = {
         let get = opts.iter().map(|f| {
             let n = f.name;
-            let v = as_u64(f, quote!(v));
-            quote!(opt::#n::INDEX => self.#n.map(|v| #v),)
+            quote!(opt::#n::INDEX => self.#n.map(crate::opts::OptValue::#n),)
         });
         let accessors = opts.iter().map(|f| {
             let (n, ty) = (f.name, f.ty);
@@ -394,7 +385,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         });
         quote! {
-            pub fn get(&self, option: &dyn crate::opts::Opt) -> Option<u64> {
+            pub fn get(&self, option: &dyn crate::opts::Opt) -> Option<crate::opts::OptValue> {
                 match option.index() {
                     #(#get)*
                     i => panic!("not an option: {i}"),
@@ -405,12 +396,17 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
-    let names: Vec<_> = opts.iter().map(|f| f.name).collect();
-    let tys: Vec<_> = opts.iter().map(|f| f.ty).collect();
     let nr = Literal::usize_unsuffixed(opts.len());
 
     Ok(quote! {
         pub const NR: usize = #nr;
+
+        /// An option and its value: a variant each, its field's name and type.
+        #[allow(non_camel_case_types)]
+        #[derive(Clone, Copy, PartialEq)]
+        pub enum OptValue {
+            #(#names(#tys),)*
+        }
 
         const _: () = assert!(#nr <= OPTS_MAX as usize, "more options than OPTS_MAX");
 
@@ -447,6 +443,41 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         impl #given {
             #partial_readers
             #partial_writers
+        }
+
+        impl crate::opts::OptValue {
+            pub fn opt(&self) -> &'static dyn crate::opts::Opt {
+                match self {
+                    #(Self::#names(_) => &opt::#names,)*
+                }
+            }
+
+            /// Shown as @flags say. Against @fs, or without one @sb: a
+            /// target's, a label's names are theirs.
+            pub fn to_text(&self, out: &mut crate::util::Printbuf, fs: Option<&crate::fs::Fs>,
+                           sb: Option<&crate::format::Sb<crate::util::vstructs::Unvalidated>>,
+                           flags: crate::opts::OptShowFlags) {
+                match *self {
+                    #(Self::#names(v) => crate::opts::value_to_text(v, out, &opt::#names, fs, sb, flags),)*
+                }
+            }
+
+            /// A bool option's value, as a bool: None for another option's.
+            pub fn as_bool(self) -> Option<bool> {
+                match self {
+                    #(#as_bool)*
+                }
+            }
+
+            /// Set in @sb - for a device option, in member @dev's: whether
+            /// that changed it.
+            pub fn to_sb(self, sb: &mut crate::init::dev::DiskSb, dev: Option<u32>)
+                -> Result<bool, crate::errcode::BchError>
+            {
+                match self {
+                    #(#to_sb)*
+                }
+            }
         }
 
         impl #peek {

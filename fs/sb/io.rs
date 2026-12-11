@@ -157,7 +157,7 @@ use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
 use crate::init::dev::{DiskSb, DevsMask, FsSb, SbBio, SbHandle, SbIo, SbRoom, SbStorage};
 use crate::init::passes::{self, RecoveryPasses};
 use crate::locking::Guard as _;
-use crate::opts::{opt_from_sb, opt_to_text, OPTS, OptShowFlags, OptsGiven};
+use crate::opts::{OPTS, OptShowFlags, OptsGiven};
 use crate::os::bio::{buf_nr_bvecs, Bio, BioBox, BioOwner, BioSubmit};
 use crate::os::blkdev::{logical_block_size, open_by_path, BdevFile, BlockDevice};
 use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC, READ, WRITE};
@@ -894,11 +894,13 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
     prt!(out, "\nOptions:\n");
     {
         let mut out = out.indent(2);
-        for opt in OPTS.iter().copied().filter(|o| o.fs_field().is_some()) {
-            let v = opt_from_sb(sb, opt, None);
+        for opt in OPTS {
+            let Some(v) = opt.from_sb(sb, None, None) else { continue };
             write!(out, "{}:\t", opt.name());
-            opt_to_text(&mut out, None, Some(sb), opt, v,
-                        OptShowFlags::FULL_LIST);
+            match v {
+                Ok(v)  => v.to_text(&mut out, None, Some(sb), OptShowFlags::FULL_LIST),
+                Err(e) => prt!(out, "(invalid: {e})"),
+            }
             out.newline();
         }
     }

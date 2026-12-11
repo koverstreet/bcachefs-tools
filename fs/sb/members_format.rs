@@ -107,6 +107,18 @@ impl TryFrom<&[u8]> for FailureDomain {
     }
 }
 
+/// The failure_domain option's accessors.
+impl Member {
+    pub fn failure_domain(&self) -> FailureDomain {
+        self.failure_domain
+    }
+
+    pub fn set_failure_domain_checked(&mut self, d: FailureDomain) -> Result<(), ()> {
+        self.failure_domain = d;
+        Ok(())
+    }
+}
+
 /*
  * btree_allocated_bitmap can represent sector addresses of a u64: it itself has
  * 64 elements, so 64 - ilog2(64)

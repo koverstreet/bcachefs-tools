@@ -180,10 +180,11 @@ pub fn fmt_num_human(n: u64) -> String {
     format!("{}", n)
 }
 
-/// Parse a comma-separated flag list against a table of names.
+/// Parse a comma-separated flag list against an enum's names - its Names'
+/// ENTRIES, a bit per value.
 ///
 /// Returns a bitmask of matched flags, or an error if any flag is unrecognized.
-pub fn read_flag_list(s: &str, list: &[&str], what: &str) -> Result<u64> {
+pub fn read_flag_list(s: &str, list: &[(&str, u64)], what: &str) -> Result<u64> {
     let Ok(v) = bcachefs_kernel::opts::read_flag_list(s.as_bytes(), list, u64::MAX) else {
         bail!("Bad {} {}", what, s);
     };

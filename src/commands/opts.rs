@@ -1,9 +1,8 @@
 use std::fmt::Write;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use bcachefs_kernel::errcode::Errcode;
-use bcachefs_kernel::opts::{opt, opt_lookup, Opt, OptType, OptFlags, OptsGiven};
-use bcachefs_kernel::sb::members_format::FailureDomain;
+use bcachefs_kernel::opts::{opt_lookup, Opt, OptType, OptFlags, OptValue, OptsGiven};
 use bcachefs_kernel::util::Printbuf;
 use clap::{Arg, ArgAction, ArgMatches};
 
@@ -49,7 +48,7 @@ pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
             OptType::Str(choices) => {
                 out.push_str("=(");
                 col += 2;
-                for (j, ch) in choices.iter().enumerate() {
+                for (j, (ch, _)) in choices.iter().enumerate() {
                     if j > 0 { out.push('|'); col += 1; }
                     out.push_str(ch);
                     col += ch.len();
@@ -134,7 +133,7 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
                 args.push(no_arg);
             }
             OptType::Str(choices) => {
-                let mut choices = choices.to_vec();
+                let mut choices: Vec<_> = choices.iter().map(|&(name, _)| name).collect();
                 if !choices.is_empty() {
                     if allow_remove {
                         choices.push("-");
@@ -142,7 +141,7 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
                     arg = arg.value_parser(choices);
                 }
             }
-            OptType::Bitfield { .. } => {
+            OptType::Bitfield(_) => {
                 if let Some(h) = opt.hint() {
                     arg = arg.value_name(h);
                 }
@@ -197,35 +196,29 @@ pub fn options_from_matches(matches: &ArgMatches, flag_filter: OptFlags) -> Vec<
 
 /// @val_str, parsed, as option @opt in @opts: Ok(false) if it needs a
 /// superblock to resolve against - a label, a target - for the caller to keep
-/// as a string. A failure domain is a name, with no u64 form: set as one.
+/// as a string.
 pub(crate) fn set_opt_val(opts: &mut OptsGiven, opt: &dyn Opt, val_str: &str) -> Result<bool> {
-    if opt.index() == opt::failure_domain::INDEX {
-        let name = FailureDomain::try_from(val_str.as_bytes())
-            .map_err(|()| anyhow!("failure domain {val_str}: longer than {} bytes", FailureDomain::SIZE))?;
-        opts.set_failure_domain(name);
-        return Ok(true);
-    }
     match parse_opt_val(opt, val_str)? {
         Some(v) => {
-            opts.set(opt, v)?;
+            opts.set_value(v);
             Ok(true)
         }
         None => Ok(false),
     }
 }
 
-/// Parse a bcachefs option value string using the C option table.
+/// Parse a bcachefs option value string using the option table.
 ///
 /// Returns:
 ///   `Ok(None)` — option needs an open filesystem, should be deferred
-///   `Ok(Some(v))` — parsed value, ready to set with `Opts::set()`
+///   `Ok(Some(v))` — parsed value, ready to set with `Opts::set_value()`
 ///   `Err(...)` — parse error
 pub(crate) fn parse_opt_val(
     opt: &dyn Opt,
     val_str: &str,
-) -> Result<Option<u64>> {
+) -> Result<Option<OptValue>> {
     let mut err = Printbuf::new();
-    match bcachefs_kernel::opts::opt_parse(None, opt, Some(val_str.as_bytes()), Some(&mut err)) {
+    match opt.parse(None, Some(val_str.as_bytes()), Some(&mut err)) {
         Ok(v) => Ok(Some(v)),
         Err(e) if e == Errcode::option_needs_open_fs.into() => Ok(None),
         Err(_) => {

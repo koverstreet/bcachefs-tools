@@ -32,14 +32,13 @@ use crate::format::{CompressionType, DataType};
 use crate::fs::{Dev, Fs, FsFlag, WriteRef};
 use crate::init::passes;
 use crate::locking::MemallocFlags;
-use crate::opts::{self, Opt, OptChange, OptFlag, OptFlags, OptShowFlags, OptType, Opts};
+use crate::opts::{self, Opt, OptChange, OptFlag, OptFlags, OptShowFlags, Opts};
 use crate::os::kernel::{READ, WRITE};
 use crate::os::kobject::{BinFile, BinFiles, Group, Groups, Kobject};
 use crate::os::sysfs::{self, gated, parse_int, Attr, Dir, Files};
 use crate::prt;
 use crate::sb::counters::COUNTERS;
 use crate::sb::counters_format::{PersistentCounter, PersistentCounter_arms};
-use crate::sb::members;
 use crate::snapshots::delete::delete_dead_snapshots_forced;
 use crate::util::place::Placed;
 use crate::util::refcount::TryRefcount;
@@ -319,20 +318,18 @@ fn opt_show(c: &Fs, ca: Option<&Dev>, opt: &dyn Opt, out: &mut Printbuf)
     let sb = c.sb_lock();
 
     let v = match ca {
-        Some(ca) if matches!(opt.ty(), OptType::StrMember { .. }) => {
-            // The value lives in the member, not a u64 - render it here:
-            let Some(m) = members::sb_member(sb.sb(), ca.dev_idx as u32) else {
-                return c.throw(Errcode::ENOENT_dev_idx_not_found);
-            };
-            out.write_bytes(opt.member_str(&m));
-            out.write_bytes(b"\n");
-            return Ok(());
-        }
         Some(ca) => {
-            if !(opt.has(OptFlags::device) && opt.member_field().is_some()) {
+            if !(opt.has(OptFlags::device) && opt.in_sb()) {
                 return c.throw(Errcode::EINVAL_sysfs_opt_not_found);
             }
-            opts::opt_from_sb(sb.sb().as_unvalidated(), opt, Some(ca.dev_idx.into()))
+            match opt.from_sb(sb.sb().as_unvalidated(), Some(ca.dev_idx.into()), None) {
+                Some(Ok(v)) => v,
+                Some(Err(e)) => {
+                    prt!(out, "(invalid: {e})\n");
+                    return Ok(());
+                }
+                None => return c.throw(Errcode::ENOENT_dev_idx_not_found),
+            }
         }
         None => {
             if !opt.has(OptFlags::fs) {
@@ -342,7 +339,7 @@ fn opt_show(c: &Fs, ca: Option<&Dev>, opt: &dyn Opt, out: &mut Printbuf)
         }
     };
 
-    opts::opt_to_text(out, Some(c), None, opt, v, OptShowFlags::FULL_LIST);
+    v.to_text(out, Some(c), None, OptShowFlags::FULL_LIST);
     out.write_bytes(b"\n");
     Ok(())
 }
@@ -357,11 +354,11 @@ fn opt_store(c: &Fs, ca: Option<&Dev>, opt: &dyn Opt, s: &str) -> Result<(), Bch
     let _noio = MemallocFlags::noio();
     let mut change = OptChange::new(c);
 
-    let v = opts::opt_parse(Some(c), opt, Some(val), None)?;
-    change.pre_set(ca, 0, opt, v)?;
+    let v = opt.parse(Some(c), Some(val), None)?;
+    change.pre_set(ca, 0, v)?;
 
-    if change.set(ca, opt, v, val)? {
-        change.post_set(ca, 0, opt, v);
+    if change.set(ca, v)? {
+        change.post_set(ca, 0, opt, Some(v));
     }
     Ok(())
 }

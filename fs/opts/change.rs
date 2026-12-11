@@ -14,22 +14,23 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{MemberState, SbFeature, VersionUpgradeOpt};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::locking::{ExclusiveGuard, Mutex};
-use crate::opts::{opt, opt_set_sb, opt_to_text, OPTS, Opt, OptShowFlags};
+use crate::opts::{opt, OPTS, Opt, OptShowFlags, OptValue};
 use crate::sb::io::SbFieldOps;
 use crate::util::vstructs::Validated;
 use crate::util::Printbuf;
 
 impl Fs {
-    /// Before setting option @opt to @v, for device @ca or the filesystem,
+    /// Before setting @v's option to it, for device @ca or the filesystem,
     /// without an OptChange - offline: as OptChange::pre_set().
-    pub fn opt_hook_pre_set(&self, ca: Option<&Dev>, opt: &dyn Opt, v: u64) -> Result<(), BchError> {
-        opt_hook_pre_set(self, ca, 0, opt, v, true)
+    pub fn opt_hook_pre_set(&self, ca: Option<&Dev>, v: OptValue) -> Result<(), BchError> {
+        opt_hook_pre_set(self, ca, 0, v, true)
     }
 }
 
 /// The reconcile scans an option change needs, registered before it and
-/// done after: those of what it changes the io options of.
-fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64, post: bool)
+/// done after: those of what it changes the io options of. @v None: an
+/// inode's, unset - inherited.
+fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Option<OptValue>, post: bool)
     -> Result<(), BchError>
 {
     use crate::data::reconcile::work::ReconcileScan as S;
@@ -70,7 +71,8 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64, post
         opt::metadata_checksum::INDEX |
         opt::metadata_replicas::INDEX => bracket(S::Metadata)?,
         opt::durability::INDEX => {
-            if !post && v > ca.expect("a device option").mi.get().durability.into() {
+            if let (false, Some(OptValue::durability(d))) = (post, v) &&
+               d > ca.expect("a device option").mi.get().durability {
                 fs.request_scan(S::Pending, false)?;
             }
             bracket(S::Device(dev()))?;
@@ -98,46 +100,40 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64, post
     Ok(())
 }
 
-/// Before setting option @opt to @v - for device @ca, or inode @inum, or with
+/// Before setting @v's option to it - for device @ca, or inode @inum, or with
 /// neither (0) the filesystem: what it needs, and whether it may be; with
 /// @change, the scans it needs registered.
-fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64, change: bool)
+fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, v: OptValue, change: bool)
     -> Result<(), BchError>
 {
-    match opt.index() {
-        opt::state::INDEX => {
+    match v {
+        OptValue::state(state) => {
             if let Some(ca) = ca {
-                return fs.dev_set_state(ca, MemberState(v as u8), ForceIf::DEGRADED, None);
+                return fs.dev_set_state(ca, state, ForceIf::DEGRADED, None);
             }
         }
-        opt::compression::INDEX | opt::background_compression::INDEX => {
-            compress::check_set_has_compressed_data(fs, compress::CompressionOptValue::from_bits(v as u8).type_())?;
+        OptValue::compression(c) | OptValue::background_compression(c) => {
+            compress::check_set_has_compressed_data(fs, c.type_())?;
         }
-        opt::erasure_code::INDEX => {
-            if v != 0 {
-                fs.check_set_feature(SbFeature::ec);
-            }
-        }
-        opt::rotational::INDEX => {
+        OptValue::erasure_code(true) => fs.check_set_feature(SbFeature::ec),
+        OptValue::rotational(rotational) => {
             // Offline: there's no post hook, and nothing to race with
             if let Some(ca) = ca {
-                if change && v != u64::from(ca.mi.get().rotational) && !fs.flags.get(FsFlag::started) {
+                if change && rotational != ca.mi.get().rotational && !fs.flags.get(FsFlag::started) {
                     rotational_changed(fs, ca);
                 }
             }
         }
-        opt::casefold_disabled::INDEX => {
-            if v != 0 && fs.feature(SbFeature::casefolding) {
-                fs.log().err(crate::message!(
-                    "cannot mount with casefolding disabled: casefolding already in use"));
-                return fs.throw(Errcode::casefolding_in_use);
-            }
+        OptValue::casefold_disabled(true) if fs.feature(SbFeature::casefolding) => {
+            fs.log().err(crate::message!(
+                "cannot mount with casefolding disabled: casefolding already in use"));
+            return fs.throw(Errcode::casefolding_in_use);
         }
         _ => {}
     }
 
     if change {
-        opt_hook_io(fs, ca, inum, opt, v, false)?;
+        opt_hook_io(fs, ca, inum, v.opt(), Some(v), false)?;
     }
     Ok(())
 }
@@ -145,19 +141,22 @@ fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64,
 /// Each option's pre-set hook, for c->opts as they are: at mount.
 pub(crate) fn opts_hooks_pre_set(fs: &Fs) -> Result<(), BchError> {
     for opt in OPTS {
-        opt_hook_pre_set(fs, None, 0, opt, fs.opts.get(opt), false)?;
+        opt_hook_pre_set(fs, None, 0, fs.opts.get(opt), false)?;
     }
     Ok(())
 }
 
 /// After setting @opt to @v, as opt_hook_pre_set(): logged, and what the
-/// change starts.
-fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64) {
+/// change starts. @v None: an inode's, unset - inherited.
+fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Option<OptValue>) {
     let id = opt.index();
     if fs.flags.get(FsFlag::started) {
         let mut buf = Printbuf::new();
         write!(buf, "opt change: {}=", opt.name());
-        opt_to_text(&mut buf, Some(fs), None, opt, v, OptShowFlags::empty());
+        match v {
+            Some(v) => v.to_text(&mut buf, Some(fs), None, OptShowFlags::empty()),
+            None    => write!(buf, "(inherited)"),
+        }
         if let Some(ca) = ca {
             write!(buf, " dev {}", ca.dev_idx);
         }
@@ -196,7 +195,7 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64
         // XXX: in the future we'll likely want to do compatible upgrades at
         // runtime as well, but right now there's nothing that does that
         opt::version_upgrade::INDEX => {
-            if v == VersionUpgradeOpt::incompatible.0.into() {
+            if v == Some(OptValue::version_upgrade(VersionUpgradeOpt::incompatible)) {
                 fs.upgrade_incompat();
             }
         }
@@ -209,7 +208,9 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64
             }
         }
         opt::btree_cache_shrinker_seeks::INDEX => {
-            fs.btree.cache.set_shrinker_seeks(v as _);
+            if let Some(OptValue::btree_cache_shrinker_seeks(seeks)) = v {
+                fs.btree.cache.set_shrinker_seeks(seeks as _);
+            }
         }
         _ => {}
     }
@@ -237,26 +238,28 @@ impl<'f> OptChange<'f> {
         OptChange { fs, _lock }
     }
 
-    /// Before setting option @opt to @v - for device @ca, or inode @inum, or
+    /// Before setting @v's option to it - for device @ca, or inode @inum, or
     /// with neither (0) the filesystem: records what the change needs, and
     /// fails if it may not.
-    pub fn pre_set(&mut self, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64) -> Result<(), BchError> {
-        opt_hook_pre_set(self.fs, ca, inum, opt, v, true)
+    pub fn pre_set(&mut self, ca: Option<&Dev>, inum: u64, v: OptValue) -> Result<(), BchError> {
+        opt_hook_pre_set(self.fs, ca, inum, v, true)
     }
 
-    pub fn post_set(&self, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: u64) {
+    /// After setting @opt to @v - None: an inode's, unset.
+    pub fn post_set(&self, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Option<OptValue>) {
         opt_hook_post_set(self.fs, ca, inum, opt, v)
     }
 
-    /// Set @opt to @v - in the superblock if it's a field of it, @ca's member
-    /// for a device option - and for a filesystem option in c->opts, no longer
-    /// as mount set it; both under one sb_lock. Whether it changed.
-    pub fn set(&self, ca: Option<&Dev>, opt: &dyn Opt, v: u64, val: &[u8]) -> Result<bool, BchError> {
+    /// Set @v's option to it - in the superblock if it's a field of it, @ca's
+    /// member for a device option - and for a filesystem option in c->opts,
+    /// no longer as mount set it; both under one sb_lock. Whether it changed.
+    pub fn set(&self, ca: Option<&Dev>, v: OptValue) -> Result<bool, BchError> {
         let fs = self.fs;
+        let opt = v.opt();
         let mut sb = fs.sb_lock();
 
         let changed = if opt.in_sb() {
-            let changed = opt_set_sb(&mut sb, ca.map(|ca| ca.dev_idx.into()), opt, v, Some(val))?;
+            let changed = v.to_sb(&mut sb, ca.map(|ca| ca.dev_idx.into()))?;
             if changed {
                 fs.write_super(&mut sb);
             }
@@ -267,7 +270,7 @@ impl<'f> OptChange<'f> {
         };
 
         if changed && ca.is_none() {
-            fs.opts_writer(&mut sb).set(opt, v)?;
+            fs.opts_writer(&mut sb).set_value(v);
             fs.mount_opts.set_aliased(opt.index(), false);
         }
         Ok(changed)

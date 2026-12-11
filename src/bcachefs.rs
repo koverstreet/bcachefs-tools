@@ -266,7 +266,7 @@ fn generate_cli_doc() -> ExitCode {
 /// The options reference, from the options table: those that may be set -
 /// not hidden, not internal plumbing set only by the code.
 fn opts_table() -> String {
-    use bcachefs_kernel::opts::{opt_to_text, OptShowFlags, OptType, DEFAULTS, OPTS};
+    use bcachefs_kernel::opts::{OptShowFlags, OptType, DEFAULTS, OPTS};
     use bcachefs_kernel::util::Printbuf;
     use bcachefs_kernel::opts::OptFlags as f;
     use std::fmt::Write;
@@ -287,16 +287,16 @@ fn opts_table() -> String {
         let ty = match opt.ty() {
             OptType::Bool => None,
             OptType::Uint => Some("uint"),
-            OptType::Str(_) | OptType::StrMember { .. } => Some("str"),
-            OptType::Bitfield { .. } => Some("bitfield"),
-            OptType::Fn(_) => Some("fn"),
+            OptType::Str(_) => Some("str"),
+            OptType::Bitfield(_) => Some("bitfield"),
+            OptType::Fn => Some("fn"),
         };
         let v = DEFAULTS.get(opt);
         let default = match opt.ty() {
-            OptType::Bool => (if v != 0 { "true" } else { "false" }).to_string(),
+            OptType::Bool => (if v.as_bool() == Some(true) { "true" } else { "false" }).to_string(),
             _ => {
                 let mut p = Printbuf::new();
-                opt_to_text(&mut p, None, None, opt, v, OptShowFlags::empty());
+                v.to_text(&mut p, None, None, OptShowFlags::empty());
                 p.as_str().to_string()
             }
         };

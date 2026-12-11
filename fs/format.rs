@@ -69,7 +69,7 @@
 //! inode number, 64 bit offset, 96 bit version field, etc.) for negligible cost.
 
 use crate::alloc::{disk_groups_format::{TargetEncoded, LABEL_SIZE}, replicas_format::ReplicasEntryV1};
-use crate::data::{extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
+use crate::data::{compress::CompressionOptValue, extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::init::passes_format::RecoveryPassStables;
 use crate::types::{Le8, Le16, Le32, Le64};
 use crate::util::vstructs::{cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, plain_bytes_mut, Entries,
@@ -1396,22 +1396,22 @@ impl Default for SbHead {
 
 /// The compression options, each in two fields: _HI is the bits it grew.
 impl SbHead {
-    pub fn compression_type(&self) -> u8 {
-        self.compression_type_lo() | self.compression_type_hi() << 4
+    pub fn compression_type(&self) -> CompressionOptValue {
+        CompressionOptValue::from_bits(self.compression_type_lo() | self.compression_type_hi() << 4)
     }
 
-    pub fn background_compression_type(&self) -> u8 {
-        self.background_compression_type_lo() | self.background_compression_type_hi() << 4
+    pub fn background_compression_type(&self) -> CompressionOptValue {
+        CompressionOptValue::from_bits(self.background_compression_type_lo() | self.background_compression_type_hi() << 4)
     }
 
-    pub fn set_compression_type_checked(&mut self, v: u8) -> Result<(), ()> {
-        self.set_compression_type_hi_checked(v >> 4)?;
-        self.set_compression_type_lo_checked(v & 15)
+    pub fn set_compression_type_checked(&mut self, v: CompressionOptValue) -> Result<(), ()> {
+        self.set_compression_type_hi_checked(v.into_bits() >> 4)?;
+        self.set_compression_type_lo_checked(v.into_bits() & 15)
     }
 
-    pub fn set_background_compression_type_checked(&mut self, v: u8) -> Result<(), ()> {
-        self.set_background_compression_type_hi_checked(v >> 4)?;
-        self.set_background_compression_type_lo_checked(v & 15)
+    pub fn set_background_compression_type_checked(&mut self, v: CompressionOptValue) -> Result<(), ()> {
+        self.set_background_compression_type_hi_checked(v.into_bits() >> 4)?;
+        self.set_background_compression_type_lo_checked(v.into_bits() & 15)
     }
 }
 

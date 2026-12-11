@@ -75,7 +75,7 @@ use crate::fs::{Fs, SbLockGuard};
 use crate::init::dev::CONGESTED_MAX;
 use crate::init::dev::{DiskSb, DevsMask};
 use crate::locking::Guard as _;
-use crate::opts::OptFn;
+use crate::opts::{parsed, Opt, OptShowFlags, OptValueType};
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members;
 use crate::sb::members_format::{self, MEMBER_INVALID};
@@ -549,45 +549,52 @@ fn opt_target_parse(fs: &Fs, val: &[u8], err: Option<&mut Printbuf>) -> Result<T
     fs.throw(Errcode::EINVAL_opt_target_parse_not_found)
 }
 
-/// A target's, a label's value: none is EINVAL, and the filesystem's names
-/// are needed.
-fn opt_parse_args<'a>(fs: Option<&'a Fs>, val: Option<&'a [u8]>) -> Result<(&'a Fs, &'a [u8]), BchError> {
-    let val = val.ok_or(BchError::from(Errcode::option_target_no_value))?;
-    let fs = fs.ok_or(BchError::from(Errcode::option_needs_open_fs))?;
-    Ok((fs, val))
+/// A target's, a label's filesystem, whose names they are.
+fn opt_fs(fs: Option<&Fs>) -> Result<&Fs, BchError> {
+    fs.ok_or(Errcode::option_needs_open_fs.into())
+}
+
+fn target_opt_parse(fs: Option<&Fs>, val: &[u8], mut err: Option<&mut Printbuf>) -> Result<TargetEncoded, BchError> {
+    let t = opt_target_parse(opt_fs(fs)?, val, err.as_deref_mut())?;
+    TargetEncoded::try_from(t).map_err(|()| {
+        if let Some(err) = err {
+            write!(err, "{t:?}: past what a target holds ({} bits)", TargetEncoded::BITS);
+        }
+        Errcode::ERANGE_option_too_big.into()
+    })
 }
 
 /// metadata_target= and the rest: a device, a disk label, or none.
-pub const TARGET_OPT: OptFn = OptFn {
-    parse: |fs, val, mut err| {
-        let (fs, val) = opt_parse_args(fs, val)?;
-        let t = opt_target_parse(fs, val, err.as_deref_mut())?;
-        TargetEncoded::try_from(t).map(|t| t.into_bits().into()).map_err(|()| {
-            if let Some(err) = err {
-                write!(err, "{t:?}: past what a target holds ({} bits)", TargetEncoded::BITS);
-            }
-            Errcode::ERANGE_option_too_big.into()
-        })
-    },
-    to_text: |out, fs, sb, v| {
-        let t = Target::decode(v as u32);
+impl OptValueType for TargetEncoded {
+    const NO_VALUE: Result<&'static [u8], Errcode> = Err(Errcode::option_target_no_value);
+
+    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], mut err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+        parsed(opt, target_opt_parse(fs, val, err.as_deref_mut()), err)
+    }
+
+    fn opt_to_text(self, out: &mut Printbuf, _: &dyn Opt, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>,
+                   _: OptShowFlags) {
+        let t = Target::from(self);
         match (fs, sb) {
             (Some(fs), _)    => fs.target_to_text(out, t),
             (None, Some(sb)) => target_to_text_sb(out, sb, t),
-            (None, None)     => write!(out, "{v}"),
+            (None, None)     => write!(out, "{self}"),
         }
-    },
-    validate: None,
-};
+    }
+}
 
 /// label=: a device's disk label, by path - created if it's new.
-pub const LABEL_OPT: OptFn = OptFn {
-    parse: |fs, val, _| {
-        let (fs, val) = opt_parse_args(fs, val)?;
-        Ok(dev_label_resolve(&mut fs.sb_resize(&mut fs.sb_lock()), val)?.into_bits().into())
-    },
-    to_text: |out, fs, sb, v| {
-        let Some(v) = u8::try_from(v).ok().and_then(DiskLabel::try_from_bits).and_then(DiskLabel::get) else {
+impl OptValueType for DiskLabel {
+    const NO_VALUE: Result<&'static [u8], Errcode> = Err(Errcode::option_target_no_value);
+
+    fn parse(opt: &dyn Opt, fs: Option<&Fs>, val: &[u8], err: Option<&mut Printbuf>) -> Result<Self, BchError> {
+        let r = opt_fs(fs).and_then(|fs| dev_label_resolve(&mut fs.sb_resize(&mut fs.sb_lock()), val));
+        parsed(opt, r, err)
+    }
+
+    fn opt_to_text(self, out: &mut Printbuf, _: &dyn Opt, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>,
+                   _: OptShowFlags) {
+        let Some(v) = self.get() else {
             write!(out, "none");
             return;
         };
@@ -596,9 +603,8 @@ pub const LABEL_OPT: OptFn = OptFn {
             (None, Some(sb)) => disk_path_to_text_in(out, sb_groups(sb), v),
             (None, None)     => write!(out, "{v}"),
         }
-    },
-    validate: None,
-};
+    }
+}
 
 // ── The superblock section ───────────────────────────────────────────────
 

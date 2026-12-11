@@ -6,7 +6,7 @@
 
 use core::ffi::CStr;
 
-use crate::posix::{inode_opts::InodeOpt, xattr::XattrType};
+use crate::posix::{inode::InodeUnpacked, xattr::XattrType};
 
 use super::inode::InodeInfo;
 
@@ -15,10 +15,10 @@ pub type Dentry<'a> = crate::os::dentry::Dentry<'a, InodeInfo>;
 
 #[cstruct_macros::incoherent]
 impl<'a> Dentry<'a> {
-    /// Inode option @opt of the parent directory - None at the root, which
-    /// has none: what clearing it on this inode inherits.
-    pub fn parent_inode_opt(&self, opt: InodeOpt) -> Option<u64> {
-        self.with_parent_inode(|dir| dir.map(|dir| opt.get(&dir.inode())))
+    /// The parent directory's inode - None at the root: what clearing an
+    /// inode option on this one inherits from.
+    pub fn parent_inode(&self) -> Option<InodeUnpacked> {
+        self.with_parent_inode(|dir| dir.map(|dir| dir.inode()))
     }
 
     /// The prefix xattrs of @ty list under, here - None for a type that

@@ -13,6 +13,7 @@ use bcachefs_kernel::util::{vstructs::SelfSized, Printbuf, ToText};
 use clap::Parser;
 
 use crate::util::read_flag_list;
+use bcachefs_kernel::util::names::Names;
 use crate::wrappers::journal::JournalReplays;
 use bcachefs_kernel::format::{Btree, Btrees, DegradedAction, ErrorAction, Jset, JsetEntry};
 
@@ -685,7 +686,7 @@ fn cmd_list_journal(cli: Cli) -> Result<()> {
 
     if let Some(ref btree_arg) = cli.btree {
         let (sign, rest) = parse_sign(btree_arg);
-        f.btree_filter = Btrees::from_bits(read_flag_list(rest, bcachefs_kernel::names_by_value!(Btree), "btree id")?);
+        f.btree_filter = Btrees::from_bits(read_flag_list(rest, <Btree as Names>::ENTRIES, "btree id")?);
         if sign < 0 {
             f.btree_filter = Btrees::FULL - f.btree_filter;
         }
