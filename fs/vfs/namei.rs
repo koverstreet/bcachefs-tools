@@ -1,51 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! The namespace operations as the VFS makes them: each takes the update
-//! locks of the inodes it changes, runs its transaction - posix/namei.rs's - and
-//! brings the VFS inodes up to date with what it wrote - and gives the dentry
-//! a link or create made its inode. They're a directory's inode ops, DirOps's
-//! InodeOps (inode_ops.rs), and InodeInfo's where something else calls them.
-//!
-//! Lookup writes nothing, unless a dirent and its inode disagree, which it
-//! repairs. The inodes it returns come from the inode cache.
+//! The namespace operations as the kernel's VFS makes them: a directory's
+//! inode ops, DirOps's InodeOps (inode_ops.rs) - InodeInfo's own
+//! (posix/namei.rs), and the dentries' part: a link or create gives the
+//! dentry its inode - and create, with the LSMs' labels for a new inode.
 
 use core::ffi::CStr;
 
-use crate::os::posix_acl::{AclType, PosixAcl};
-use crate::init::{passes::{RecoveryPass, RunRecoveryPassFlags}, passes};
-use crate::btree::bkey::BkeyV;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts,
-                         TransAttempt};
+use crate::btree::iter::{CommitFlags, TransAttempt};
 use crate::c;
-use crate::util::errno::Errno;
-use crate::posix::inode::{InodeUnpacked, Owner};
-use crate::posix::dev::dev_t;
-use crate::posix::mode::{umode_t, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO, WHITEOUT_MODE};
-use crate::posix::inode_opts::InodeOptChange;
-use crate::posix::namei::CreateFlags;
-use crate::posix::quota_format::QuotaTypes;
-use crate::posix::str_hash::HashInfo;
-use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
-use crate::posix::inode_info::InodeInfoFlag;
-use crate::posix::dirent::{self, Dirent};
-use crate::errcode::{Errcode, BchError};
-use crate::posix::{inode, namei, quota, str_hash};
-use crate::posix::quota::{QuotaAcctMode, QuotaWarnings};
-use crate::util::os_str::OsStr;
-use crate::util::refcount::RefBorrow;
+use crate::errcode::{BchError, Errcode};
 use crate::os::file::OpeningTmpfile;
+use crate::os::inode_ops::InodeOps;
+use crate::os::posix_acl::{AclType, PosixAcl};
 use crate::os::security;
+use crate::os::super_block::IsInode;
+use crate::posix::{inode, namei, quota};
+use crate::posix::dev::dev_t;
+use crate::posix::inode::{InodeUnpacked, Owner};
+use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeRef, ThisVfs, VfsCache};
+use crate::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO};
+use crate::posix::namei::{CreateFlags, DIR_ENTRIES_CHANGED};
+use crate::posix::quota::{QuotaAcctMode, QuotaWarnings};
+use crate::posix::str_hash;
 use crate::posix::xattr::{self, XattrType};
+use crate::snapshots::{format::Subvolume, subvolume::SubvolInum};
 use cstruct_macros::vtable;
 
 use super::dentry::Dentry;
-use crate::posix::inode_info::{InodeInfo, InodeRef, ThisVfs, VfsCache};
-use crate::os::iattr::{ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
-use crate::os::super_block::IsInode;
-use crate::os::inode_ops::InodeOps;
 use super::new_inode::NewInode;
-
-const DIR_ENTRIES_CHANGED: u32 = ATTR_MTIME | ATTR_CTIME | ATTR_SIZE;
 
 impl InodeInfo {
     /// A new inode in this directory for @dentry, in the btree and the inode
@@ -148,101 +131,6 @@ impl InodeInfo {
         // restart here.
         Ok(fs.inode_cache.insert_nofail(inode))
     }
-
-    /// The inode @name in this directory names, through the inode cache - @hash
-    /// is this directory's. ENOENT if there's no such name, or it's a subvolume
-    /// this directory doesn't list.
-    pub fn lookup(&self, hash: &HashInfo, name: &OsStr) -> Result<InodeRef, BchError> {
-        let dir = self.inum();
-        // before the locks an insert of what we find would be under
-        self.fs().inode_cache.make_room();
-        let trans = crate::btree_trans!(self.fs());
-
-        trans.lockrestart_do(|t| {
-            let mut iter = BtreeIter::uninit(t.trans());
-            let k = dirent::lookup_key(t, &mut iter, dir, hash, name, BtreeIterFlags::empty())?;
-            let inum = dirent::lookup_target(t, dir, k)?;
-
-            if let Some(inode) = t.fs().inode_cache.find(Some(t), inum)? {
-                return Ok(inode);
-            }
-
-            // Peeked again for the iterator and the dirent together, as
-            // check_dirent_target() takes them
-            let (iter, k) = iter.peek_slot_with(t)?.expect("the dirent lookup_key() found");
-            let d = Dirent::new(k).expect("a dirent");
-
-            // check_dirent_target()'s repairs are committed before the insert,
-            // past which no restart can be taken
-            let mut subvol = Subvolume::default();
-            let ret = (|| {
-                subvol = subvolume::lookup_live(t, inum.subvol)?;
-                let mut bi = inode::find_by_inum_snapshot(t, inum.inum, subvol.snapshot.get(),
-                                                          BtreeIterFlags::CACHED)?;
-                namei::check_dirent_target(t, iter, d, &mut bi, false)?;
-                t.commit(None, CommitFlags::NO_ENOSPC)?;
-                InodeInfo::cache_insert(t, inum, &mut bi, &mut subvol)
-            })();
-
-            match ret {
-                // The dirent stays: check_inodes may find an inode that points
-                // back to it
-                Err(e) if e.matches(Errno::ENOENT) => {
-                    dirent_to_missing_inode(t, d, dir, inum, subvol.snapshot.get(), &e)?;
-                    Err(e)
-                }
-                ret => ret,
-            }
-        })
-    }
-
-    /// Only this inode's update lock, as C took: the directory's VFS inode is
-    /// updated under its btree position's lock, which serializes that.
-    pub fn link(&self, dir: &InodeInfo, name: &OsStr) -> Result<(), BchError> {
-        let _lock = self.update_lock();
-        let trans = crate::btree_trans!(self.fs());
-        let [mut dir_u, mut inode_u] = [InodeUnpacked::default(); 2];
-
-        trans.commit_do(None, CommitOpts::new(), |t| {
-            dir.fold_times_trans(t)?;
-            self.fold_times_trans(t)?;
-            namei::link_trans(t, dir.inum(), &mut dir_u, self.inum(), &mut inode_u, name)
-        })?;
-
-        dir.update_after_write(&trans, &dir_u, DIR_ENTRIES_CHANGED);
-        self.update_after_write(&trans, &inode_u, ATTR_CTIME);
-        Ok(())
-    }
-
-    /// @deleting_subvol: @dentry is a subvolume's root, the subvolume going.
-    pub fn unlink(&self, dentry: Dentry<'_>, deleting_subvol: bool) -> Result<(), BchError> {
-        let inode = dentry.inode().into_ref();
-        {
-            let _locks = InodeInfo::update_lock_all([self, inode]);
-            let trans = crate::btree_trans!(self.fs());
-            let [mut dir_u, mut inode_u] = [InodeUnpacked::default(); 2];
-
-            trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {
-                self.fold_times_trans(t)?;
-                inode.fold_times_trans(t)?;
-                namei::unlink_trans(t, self.inum(), &mut dir_u, inode.inum(), &mut inode_u,
-                                    dentry.name(), deleting_subvol)
-            })?;
-
-            self.update_after_write(&trans, &dir_u, DIR_ENTRIES_CHANGED);
-            inode.update_after_write(&trans, &inode_u, ATTR_CTIME);
-        }
-
-        /*
-         * d_invalidate() waits for other threads killing child dentries, and
-         * evicting a deleted child takes btree locks: called with none of ours
-         * held, as vfs_rmdir() does shrink_dcache_parent()
-         */
-        if self.vfs().flag(c::S_CASEFOLD) {
-            dentry.invalidate();
-        }
-        Ok(())
-    }
 }
 
 /// The LSMs' xattrs for a new @inode in @dir.
@@ -280,6 +168,24 @@ fn init_security(t: &TransAttempt<'_, '_>, dir: &InodeInfo, inode: &mut NewInode
     })
 }
 
+impl InodeInfo {
+    /// unlink(), of @dentry's inode and name. @deleting_subvol: it's a
+    /// subvolume's root, the subvolume going.
+    pub(super) fn unlink_dentry(&self, dentry: Dentry<'_>, deleting_subvol: bool) -> Result<(), BchError> {
+        self.unlink(&dentry.inode(), dentry.name(), deleting_subvol)?;
+
+        /*
+         * d_invalidate() waits for other threads killing child dentries, and
+         * evicting a deleted child takes btree locks: called with none of ours
+         * held, as vfs_rmdir() does shrink_dcache_parent()
+         */
+        if self.vfs().flag(c::S_CASEFOLD) {
+            dentry.invalidate();
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct DirOps;
 
 #[vtable]
@@ -289,12 +195,7 @@ impl InodeOps for DirOps {
     /// Any error is a negative dentry, as C had it - but a subvolume being
     /// deleted, which is ESTALE.
     fn lookup(dir: &InodeInfo, dentry: Dentry<'_>, _flags: u32) -> *mut c::dentry {
-        let fs = dir.fs();
-
-        let Ok(hash) = fs.log().err_fn(str_hash::hash_info_init(fs, &dir.inode())) else {
-            return dentry.splice_alias(None);
-        };
-        let inode = match dir.lookup(&hash, dentry.name()) {
+        let inode = match dir.lookup(dentry.name()) {
             Err(e) if e.matches(Errcode::ESTALE_subvolume_revoked) => return crate::os::ops::err_ptr_of(e),
             ret => ret.ok(),
         };
@@ -321,16 +222,13 @@ impl InodeOps for DirOps {
         let inode = old.inode();
         inode.vfs().assert_locked();
 
-        let fs = dir.fs();
-        subvolume::is_ro(fs, dir.inum().subvol)?;
-        subvolume::is_ro(fs, inode.inum().subvol)?;
         inode.link(dir, dentry.name())?;
         dentry.instantiate(inode.get());
         Ok(())
     }
 
     fn unlink(dir: &InodeInfo, dentry: Dentry<'_>) -> Result<(), BchError> {
-        dir.unlink(dentry, false)
+        dir.unlink_dentry(dentry, false)
     }
 
     /// The inode made unlinked, its @target written and flushed, then linked
@@ -354,7 +252,7 @@ impl InodeOps for DirOps {
     }
 
     fn rmdir(dir: &InodeInfo, dentry: Dentry<'_>) -> Result<(), BchError> {
-        dir.unlink(dentry, false)
+        dir.unlink_dentry(dentry, false)
     }
 
     fn mknod(owner: Owner, dir: &InodeInfo, dentry: Dentry<'_>, mode: umode_t,
@@ -372,8 +270,8 @@ impl InodeOps for DirOps {
         use crate::posix::dirent::RenameMode::*;
 
         let fs = src_dir.fs();
-        let src_inode = src_dentry.inode().into_ref();
-        let dst_inode = dst_dentry.inode_opt().map(RefBorrow::into_ref);
+        let src_inode = src_dentry.inode();
+        let dst_inode = dst_dentry.inode_opt();
         let mode = if flags & c::RENAME_EXCHANGE != 0 {
             BCH_RENAME_EXCHANGE
         } else if dst_inode.is_some() {
@@ -390,88 +288,7 @@ impl InodeOps for DirOps {
             src_inode.vfs().write_and_wait()?;
         }
 
-        // Without a dst_inode, src_inode in its place: locked once all the same
-        let locks = InodeInfo::update_lock_all([src_dir, dst_dir, src_inode,
-                                                dst_inode.unwrap_or(src_inode)]);
-        let ret = (|| {
-            let trans = crate::btree_trans!(fs);
-
-            trans.lockrestart_do(|t| {
-                subvolume::is_ro_trans(t, src_dir.inum().subvol)?;
-                subvolume::is_ro_trans(t, dst_dir.inum().subvol)?;
-                Ok(())
-            })?;
-
-            // An inode moved into a directory whose project it inherits is
-            // charged to that project from here: put back below to the project
-            // the inode was written with, whatever happens
-            locks.get(src_inode).inherit_project(dst_dir)?;
-            if mode == BCH_RENAME_EXCHANGE {
-                let dst_inode = dst_inode.expect("an exchange with nothing to exchange");
-                locks.get(dst_inode).inherit_project(src_dir)?;
-            }
-
-            let [mut src_dir_u, mut dst_dir_u, mut src_inode_u, mut dst_inode_u] =
-                [InodeUnpacked::default(); 4];
-            // Outside the attempts: the propagates they start are finished after
-            // the commit
-            let mut src_opt_change = InodeOptChange::new();
-            let mut dst_opt_change = InodeOptChange::new();
-
-            trans.lockrestart_do(|t| {
-                for inode in [src_dir, dst_dir, src_inode].into_iter().chain(dst_inode) {
-                    inode.fold_times_trans(t)?;
-                }
-                namei::rename_trans(t, src_dir.inum(), &mut src_dir_u, dst_dir.inum(), &mut dst_dir_u,
-                                    &mut src_inode_u, &mut dst_inode_u,
-                                    src_dentry.name(), dst_dentry.name(), mode,
-                                    &mut src_opt_change, &mut dst_opt_change)?;
-
-                if let Some(owner) = whiteout {
-                    // In the transaction's memory, as C had it: off the stack
-                    let mut w = t.alloc(::pin_init::init_zeroed::<InodeUnpacked>())?;
-                    inode::init_early(fs, &mut w);
-
-                    let mut new_subvol = Subvolume::default();
-                    namei::create_trans(t, src_dir.inum(), &mut src_dir_u, &mut w, &mut new_subvol,
-                                        Some(src_dentry.name()), owner,
-                                        S_IFCHR | WHITEOUT_MODE, dev_t::NONE,
-                                        None, None, SubvolInum::default(), CreateFlags::empty())?;
-                    if !src_dir.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
-                        quota::acct(fs, quota::qid(&w), quota::Q_INO, 1,
-                                    QuotaAcctMode::PREALLOC, &mut QuotaWarnings::new(fs))?;
-                    }
-                }
-
-                t.commit(None, CommitOpts::new())
-            })?;
-
-            assert_eq!(src_inode.inum().inum, src_inode_u.bi_inum, "renamed the wrong inode");
-            if let Some(dst_inode) = dst_inode {
-                assert_eq!(dst_inode.inum().inum, dst_inode_u.bi_inum, "renamed over the wrong inode");
-            }
-
-            src_dir.update_after_write(&trans, &src_dir_u, DIR_ENTRIES_CHANGED);
-            if !core::ptr::eq(src_dir, dst_dir) {
-                dst_dir.update_after_write(&trans, &dst_dir_u, DIR_ENTRIES_CHANGED);
-            }
-            src_inode.update_after_write(&trans, &src_inode_u, ATTR_CTIME);
-            if let Some(dst_inode) = dst_inode {
-                dst_inode.update_after_write(&trans, &dst_inode_u, ATTR_CTIME);
-            }
-
-            src_opt_change.finish(&trans)?;
-            dst_opt_change.finish(&trans)
-        })();
-
-        // Whether it happened or not, the project quota is the inode's, as
-        // written:
-        let prj = QuotaTypes::QTYP_PRJ;
-        for inode in [Some(src_inode), dst_inode].into_iter().flatten() {
-            let _ = locks.get(inode).quota_transfer(quota::qid(&inode.inode()), prj,
-                                                    QuotaAcctMode::NOCHECK);
-        }
-        ret
+        src_dir.rename(src_dentry.name(), &src_inode, dst_dir, dst_dentry.name(), dst_inode.as_deref(), mode, whiteout)
     }
 
     fn tmpfile(owner: Owner, dir: &InodeInfo, file: OpeningTmpfile<'_, InodeInfo>, mode: umode_t)
@@ -480,24 +297,4 @@ impl InodeOps for DirOps {
         let inode = dir.create(owner, file.dentry(), mode, dev_t::NONE, Default::default(), CreateFlags::TMPFILE)?;
         Ok(file.finish(inode)?)
     }
-}
-
-/// Dirent @d, in @dir, points at @inum, which isn't there: @err, looking for
-/// it in @snapshot. Not a reason to take the filesystem read-only - logged, and
-/// check_dirents scheduled.
-fn dirent_to_missing_inode(t: &TransAttempt<'_, '_>, d: Dirent<'_>, dir: SubvolInum,
-                           inum: SubvolInum, snapshot: u32, err: &BchError)
-    -> Result<(), BchError>
-{
-    let fs = t.fs();
-    let mut msg = fs.log().msg();
-
-    write!(msg, "dirent to missing inode: ({err})\n{}\n in: ", d.k().to_text(fs));
-    namei::inum_to_path(t, dir, &mut msg)?;
-    write!(msg, "\ndir subvol {} inum subvol {} snapshot {snapshot}\n", dir.subvol, inum.subvol);
-
-    // Scheduling the pass takes sb_lock, and may write the superblock
-    t.unlock();
-    passes::run_explicit(fs, &mut msg, RecoveryPass::check_dirents,
-                         RunRecoveryPassFlags::empty())
 }

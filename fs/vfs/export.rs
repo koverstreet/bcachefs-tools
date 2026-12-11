@@ -126,13 +126,7 @@ impl ExportOps for Fs {
     /// The inode's backpointer: its directory, in the parent subvolume if
     /// it's a subvolume's root.
     fn get_parent(&self, child: Dentry<'_>) -> *mut c::dentry {
-        let inode = child.inode();
-        let parent_subvol = inode.ei_inode.bi_parent_subvol.get();
-        let parent = SubvolInum {
-            subvol: if parent_subvol != 0 { parent_subvol } else { inode.inum().subvol },
-            inum:   inode.ei_inode.bi_dir.get(),
-        };
-        Dentry::obtain_alias(InodeInfo::get(self, parent))
+        Dentry::obtain_alias(InodeInfo::get(self, child.inode().parent()))
     }
 
     fn encode_fh(&self, inode: &InodeInfo, fh: &mut HandleBuf<'_>, parent: Option<&InodeInfo>) -> i32 {

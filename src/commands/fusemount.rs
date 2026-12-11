@@ -12,20 +12,18 @@
 //   one per test) would otherwise kill it and leave a dead mount.
 // - I/O alignment: All reads and writes must be block-aligned. Unaligned
 //   requests get read-modify-write treatment in the write handler.
-// - Inode lifetime: there is no VFS inode cache here, so we keep the part of
-//   it that matters - how many references the kernel holds (FUSE's lookup
-//   count: one per entry we hand it, dropped by forget). When that reaches
-//   zero we do what the kernel's evict does: an inode with no links left is
-//   deleted. Unlink only queues an inode for deletion; without this nothing
-//   ever deleted it, its space was never freed, and unmount left the
-//   filesystem marked clean with deleted inodes outstanding. FUSE doesn't
-//   promise a forget for every inode at unmount, so destroy() evicts
-//   whatever is still referenced.
+// - Inode lifetime: inodes are the inode cache's, InodeInfo, as the kernel's
+//   are - and the namespace ops InodeInfo's, the kernel driver's own. Each
+//   node the kernel holds (FUSE's lookup count: one per entry we hand it,
+//   dropped by forget) references its inode; the last reference put evicts
+//   it, and an inode with no links left is deleted. FUSE doesn't promise a
+//   forget for every inode at unmount, so destroy() lets go of whatever is
+//   still referenced.
 //   Forget comes whenever the kernel gets round to sending it, though, and
 //   the kernel's own unlink frees the space before returning. So we also
 //   count open files (open/create to release), and an inode whose last link
-//   goes with nothing open on it is deleted right away, in unlink, rename
-//   or the last release: see inode_unlinked().
+//   goes with nothing open on it is let go right away, in unlink, rename or
+//   the last release: see inode_unlinked().
 // - Node IDs: FUSE names inodes by a 64-bit node ID, and an inode number
 //   isn't one - a snapshot shares inode numbers and generations with its
 //   origin. Root subvolume inodes are their own number, so a file handle
@@ -65,17 +63,17 @@ use bcachefs_kernel::posix::dirent::{DType, RenameMode};
 use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IRWXUGO};
-use bcachefs_kernel::posix::inode_opts::InodeOptChange;
 use bcachefs_kernel::posix::xattr_format::Xattr;
 use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::alloc::accounting;
-use bcachefs_kernel::posix::{dirent, namei, str_hash, inode, inode_opts};
+use bcachefs_kernel::posix::{dirent, str_hash, inode, inode_opts};
 use bcachefs_kernel::btree::bkey::{pos, BkeyV};
 use bcachefs_kernel::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
 use bcachefs_kernel::format::Btree;
 use bcachefs_kernel::posix::xattr::{self, XattrType};
+use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef};
 
 use bcachefs_kernel::os::bio::{io_buf, IoBuf};
 use bcachefs_kernel::util::alloc::Flags;
@@ -261,47 +259,9 @@ fn fuse_create_inode(
     name:  &OsStr,
     mode:  umode_t,
     rdev:  dev_t,
-) -> Result<InodeUnpacked, BchError> {
-    fs.create(dir, &mut Default::default(), name, inode::Owner::stored(req.uid(), req.gid()), mode, rdev)
-}
-
-/// Whether @name exists in @dir.
-fn dirent_exists(fs: &Fs, dir: SubvolInum, name: &OsStr) -> Result<bool, BchError> {
-    let lookup = inode::find_by_inum(fs, dir)
-        .and_then(|dir_u| str_hash::hash_info_init(fs, &dir_u))
-        .and_then(|hash_info| dirent::lookup(fs, dir, &hash_info, name));
-
-    match lookup {
-        Ok(_) => Ok(true),
-        Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-/// Returns the destination inode as the rename left it: for
-/// BCH_RENAME_OVERWRITE, the one it replaced.
-fn fuse_rename(
-    fs:       &Fs,
-    src_dir:  SubvolInum,
-    src_name: &OsStr,
-    dst_dir:  SubvolInum,
-    dst_name: &OsStr,
-    mode:     RenameMode,
-) -> Result<InodeUnpacked, BchError> {
-    let (mut src_dir_u, mut dst_dir_u, mut src_inode_u, mut dst_inode_u) = Default::default();
-    let (mut src_opt_change, mut dst_opt_change) = <(InodeOptChange, InodeOptChange)>::default();
-
-    fs.trans_commit_do(None, CommitFlags::empty(), |t| {
-        namei::rename_trans(t, src_dir, &mut src_dir_u, dst_dir, &mut dst_dir_u,
-                            &mut src_inode_u, &mut dst_inode_u, src_name, dst_name, mode,
-                            &mut src_opt_change, &mut dst_opt_change)
-    })?;
-
-    // What the rename left to do, after its commit
-    let trans = bcachefs_kernel::btree_trans!(fs);
-    src_opt_change.finish(&trans)?;
-    dst_opt_change.finish(&trans)?;
-    Ok(dst_inode_u)
+) -> Result<InodeRef, BchError> {
+    let bi = fs.create(dir, &mut Default::default(), name, inode::Owner::stored(req.uid(), req.gid()), mode, rdev)?;
+    InodeInfo::get(fs, SubvolInum { subvol: dir.subvol, inum: bi.bi_inum })
 }
 
 /// @inum's inode as @set - handed the time - leaves it, written in a
@@ -453,15 +413,14 @@ const ALT_NODE_BASE: u64 = 1 << 63;
 
 /// A node ID the kernel holds: the inode it stands for, and FUSE's lookup count
 /// - one per entry we hand out, dropped by forget.
-struct NodeRef {
+struct NodeRef<I> {
     inum:    SubvolInum,
+    inode:   Option<I>,
     nlookup: u64,
     /// Open files on it: open() and create() to release(). An unlinked inode
-    /// is deleted when the last link and the last open are both gone, as the
+    /// is let go when the last link and the last open are both gone, as the
     /// kernel's iput() does - not when the kernel gets round to forgetting it.
     opens:   u64,
-    /// Deleted while the kernel still holds the node: see NodeMap::deleted().
-    deleted: bool,
 }
 
 /// Node IDs - the kernel's name for an inode - and the inodes they stand for.
@@ -471,8 +430,16 @@ struct NodeRef {
 /// still resolves. Every other inode gets an alternate from a counter that
 /// starts at ALT_NODE_BASE and never goes back: a forgotten alternate is
 /// stale, and can never come to stand for a different inode.
-struct NodeMap {
-    by_node:  HashMap<u64, NodeRef>,
+///
+/// A node references its inode until its last forget - or, with no links left
+/// and nothing open, until it's unlinked, after which it stands for nothing
+/// (ENOENT) and its inode number may be another inode's. What put(),
+/// release(), unlinked() and drain() hand back the caller puts with the lock
+/// dropped: the last put evicts.
+///
+/// @I is a reference to an inode: InodeRef, but for the tests here.
+struct NodeMap<I = InodeRef> {
+    by_node:  HashMap<u64, NodeRef<I>>,
     by_inum:  HashMap<SubvolInum, u64>,
     next_alt: u64,
     /// Root subvolume inodes at or above ALT_NODE_BASE that were given their
@@ -480,7 +447,7 @@ struct NodeMap {
     high_own: HashSet<u64>,
 }
 
-impl NodeMap {
+impl<I: Clone> NodeMap<I> {
     fn new() -> Self {
         NodeMap {
             by_node:  HashMap::new(),
@@ -491,8 +458,10 @@ impl NodeMap {
     }
 
     fn resolve(&self, node: u64) -> Result<SubvolInum, Errno> {
-        if let Some(r) = self.by_node.get(&node) {
-            return Ok(r.inum);
+        match self.by_node.get(&node) {
+            Some(NodeRef { inum, inode: Some(_), .. }) => return Ok(*inum),
+            Some(_) => return Err(Errno::ENOENT),
+            None => {}
         }
         if self.is_alt(node) {
             return Err(Errno::ESTALE);
@@ -503,18 +472,21 @@ impl NodeMap {
         })
     }
 
+    fn held(&self, node: u64) -> Option<I> {
+        self.by_node.get(&node)?.inode.clone()
+    }
+
     fn is_alt(&self, node: u64) -> bool {
         (ALT_NODE_BASE..self.next_alt).contains(&node) && !self.high_own.contains(&node)
     }
 
-    /// A reference to @inum's node ID, counted until put().
-    fn get(&mut self, inum: SubvolInum) -> u64 {
+    fn get(&mut self, inum: SubvolInum, inode: I) -> u64 {
         let node = match self.by_inum.get(&inum) {
             Some(&node) => node,
             None => {
                 let node = self.own_node(inum).unwrap_or_else(|| self.alloc_alt());
                 self.by_inum.insert(inum, node);
-                self.by_node.insert(node, NodeRef { inum, nlookup: 0, opens: 0, deleted: false });
+                self.by_node.insert(node, NodeRef { inum, inode: Some(inode), nlookup: 0, opens: 0 });
                 node
             }
         };
@@ -547,62 +519,49 @@ impl NodeMap {
         self.next_alt - 1
     }
 
-    /// Drop @nlookup references to @node; with the last, return the inode it
-    /// stood for.
-    fn put(&mut self, node: u64, nlookup: u64) -> Option<SubvolInum> {
+    fn put(&mut self, node: u64, nlookup: u64) -> Option<I> {
         let r = self.by_node.get_mut(&node)?;
         r.nlookup = r.nlookup.saturating_sub(nlookup);
         if r.nlookup != 0 {
             return None;
         }
         let r = self.by_node.remove(&node)?;
-        if r.deleted {
-            return None;
-        }
+        let inode = r.inode?;
         self.by_inum.remove(&r.inum);
-        Some(r.inum)
+        Some(inode)
     }
 
     /// An open file on @node, counted until release(). False if its inode has
-    /// been deleted - unlinked between the open's FUSE_LOOKUP and its
-    /// FUSE_OPEN: see inode_unlinked().
+    /// been let go - unlinked between the open's FUSE_LOOKUP and its
+    /// FUSE_OPEN: see unlinked().
     fn open(&mut self, node: u64) -> bool {
         match self.by_node.get_mut(&node) {
-            Some(r) if r.deleted => false,
+            Some(NodeRef { inode: None, .. }) => false,
             Some(r) => { r.opens += 1; true }
             None => true,
         }
     }
 
     /// An open file on @node closed: its inode, if that was the last.
-    fn release(&mut self, node: u64) -> Option<SubvolInum> {
+    fn release(&mut self, node: u64) -> Option<I> {
         let r = self.by_node.get_mut(&node)?;
         r.opens = r.opens.saturating_sub(1);
-        (r.opens == 0 && !r.deleted).then_some(r.inum)
+        if r.opens == 0 { r.inode.clone() } else { None }
     }
 
-    /// Claims the deletion of @inum, which has no links left: false if it's
-    /// still open, or if a racing unlink or release claimed it first - two
-    /// inode::rm()s of one inode, run together, both find it and the
-    /// second finds it gone, which is an inconsistency.
-    ///
-    /// The node is marked deleted, as the kernel may still hold it: forget
-    /// mustn't evict it again, and the inode number is free to be reused - by
-    /// an inode that mustn't be handed this node (own_node()).
-    fn delete(&mut self, inum: SubvolInum) -> bool {
-
-        match self.by_inum.get(&inum).and_then(|node| self.by_node.get_mut(node)) {
-            Some(r) if r.opens == 0 => r.deleted = true,
-            _ => return false,
+    fn unlinked(&mut self, inum: SubvolInum) -> Option<I> {
+        let r = self.by_node.get_mut(self.by_inum.get(&inum)?)?;
+        if r.opens != 0 {
+            return None;
         }
+        let inode = r.inode.take();
         self.by_inum.remove(&inum);
-        true
+        inode
     }
 
-    /// Forget everything: the inodes still referenced.
-    fn drain(&mut self) -> Vec<SubvolInum> {
+    fn drain(&mut self) -> Vec<I> {
         self.by_inum.clear();
-        self.by_node.drain().filter(|(_, r)| !r.deleted).map(|(_, r)| r.inum).collect()
+        self.by_node.drain().filter_map(|(_, r)| r.inode).collect()
     }
 }
 
@@ -674,76 +633,45 @@ impl BcachefsFs {
         self.nodes.lock().unwrap().resolve(node.0)
     }
 
-    /// Hand the kernel a reference to @inum: its node ID, counted until forget.
-    /// Taken before the reply goes out, so the forget can't arrive first.
-    fn node_get(&self, inum: SubvolInum) -> INodeNo {
-        INodeNo(self.nodes.lock().unwrap().get(inum))
+    fn inode(&self, node: INodeNo) -> Result<InodeRef, Errno> {
+        let inum = {
+            let nodes = self.nodes.lock().unwrap();
+            if let Some(inode) = nodes.held(node.0) {
+                return Ok(inode);
+            }
+            nodes.resolve(node.0)?
+        };
+        InodeInfo::get(self.fs(), inum).map_err(ReplyErr::errno)
     }
 
-    /// Reply with @inum, whose inode is @bi, handing the kernel a reference to
-    /// it.
-    fn reply_entry(&self, reply: ReplyEntry, inum: SubvolInum, bi: &InodeUnpacked) {
-        let attr = self.inode_to_attr(bi);
-        reply.entry_with_nodeid(self.node_get(inum), &TTL, &attr, Generation(bi.bi_generation as u64));
+    /// Reply with @inode, as it is in the btree - its attributes - handing the
+    /// kernel a reference to its node ID, counted until forget: taken before
+    /// the reply goes out, so the forget can't arrive first.
+    fn reply_entry(&self, reply: ReplyEntry, inode: InodeRef) {
+        let bi = or_reply!(reply, inode::find_by_inum(self.fs(), inode.inum()));
+        let node = INodeNo(self.nodes.lock().unwrap().get(inode.inum(), inode));
+        reply.entry_with_nodeid(node, &TTL, &self.inode_to_attr(&bi), Generation(bi.bi_generation as u64));
     }
 
-    /// EROFS in a read-only subvolume. The core refuses creates, unlinks and
-    /// xattr changes there itself; opening for write, setattr, link and rename
-    /// the kernel driver refuses in its VFS ops (open() and friends),
-    /// which our handlers stand in for.
     fn subvol_writable(&self, subvol: u32) -> Result<(), Errno> {
         subvolume::is_ro(self.fs(), subvol).map_err(ReplyErr::errno)
     }
 
-    /// forget: drop @nlookup references to @node; with the last, evict.
     fn node_put(&self, node: INodeNo, nlookup: u64) {
+        // put with the lock dropped: it may evict
         let unreferenced = self.nodes.lock().unwrap().put(node.0, nlookup);
-        if let Some(inum) = unreferenced {
-            self.inode_evict(inum);
-        }
+        drop(unreferenced);
     }
 
-    /// The kernel's evict, InodeInfo::evict(): nothing references the inode
-    /// any more, so if it has no links left, delete it. A subvolume root with no links is the
-    /// subvolume deletion path's to delete, not ours.
-    fn inode_evict(&self, inum: SubvolInum) {
-        let fs = self.fs();
-        let bi = match inode::find_by_inum(fs, inum) {
-            Ok(bi) => bi,
-            Err(e) => {
-                eprintln!("bcachefs fuse: evicting inode {}: lookup error {}", inum.inum, e);
-                return;
-            }
-        };
-
-        if bi.nlink() != 0 || bi.is_subvolume_root() {
+    fn inode_unlinked(&self, inode: InodeRef) {
+        let bi = inode.inode();
+        if bi.nlink() != 0 || bi.is_dir() {
             return;
         }
 
-        if let Err(e) = inode::rm(fs, inum) {
-            eprintln!("bcachefs fuse: deleting unlinked inode {}: {}", inum.inum, e);
-        }
-    }
-
-    /// The kernel's iput() at the end of an unlink, or of the last close: an
-    /// inode with no links left and no open files is deleted now, so its space
-    /// is back before the syscall returns. Leaving it to forget left it to
-    /// whenever the kernel sent that (generic/015: rm; sync; df). @bi is the
-    /// inode as the caller has it. Not directories - an rmdir'd one is empty,
-    /// and we don't count open directory handles.
-    ///
-    /// FUSE opens an existing file in two requests, FUSE_LOOKUP then
-    /// FUSE_OPEN, and an unlink can land between them. That open finds the
-    /// inode deleted and gets ENOENT (NodeMap::open()), as if the unlink had
-    /// come before its lookup.
-    fn inode_unlinked(&self, inum: SubvolInum, bi: &InodeUnpacked) {
-        if bi.nlink() != 0 || bi.is_dir() || bi.is_subvolume_root() {
-            return;
-        }
-
-        if self.nodes.lock().unwrap().delete(inum) {
-            self.inode_evict(inum);
-        }
+        // put with the lock dropped: it may evict
+        let let_go = self.nodes.lock().unwrap().unlinked(inode.inum());
+        drop(let_go);
     }
 
     fn inode_to_attr(&self, bi: &InodeUnpacked) -> FileAttr {
@@ -819,9 +747,7 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
 
         let referenced = self.nodes.lock().unwrap().drain();
-        for inum in referenced {
-            self.inode_evict(inum);
-        }
+        drop(referenced);
 
         self.fs = None;
         self.held.clear();
@@ -834,28 +760,22 @@ impl Filesystem for BcachefsFs {
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         ensure_thread_init();
-        let dir = or_reply!(reply, self.resolve(parent));
-        let name_bytes = name.as_bytes();
+        let dir = or_reply!(reply, self.inode(parent));
 
         let fs = self.fs();
-        let lookup = match name_bytes {
+        let lookup = match name.as_bytes() {
             // Only sent to resolve a file handle (FUSE_EXPORT_SUPPORT, see
             // init()); there are no dirents for them. The parent is
             // get_parent()'s: a subvolume root's is in its parent
             // subvolume.
-            b"." => inode::find_by_inum(fs, dir).map(|bi| (dir, bi)),
-            b".." => inode::find_by_inum(fs, dir).and_then(|dir_u| {
-                let parent = if dir == SubvolInum::ROOT { dir } else { namei::parent_inum(dir, &dir_u) };
-                inode::find_by_inum(fs, parent).map(|bi| (parent, bi))
-            }),
-            _ => inode::find_by_inum(fs, dir)
-                .and_then(|dir_u| str_hash::hash_info_init(fs, &dir_u))
-                .and_then(|hash_info| dirent::lookup(fs, dir, &hash_info, name))
-                .and_then(|inum| inode::find_by_inum(fs, inum).map(|bi| (inum, bi))),
+            b"." => Ok(dir),
+            b".." if dir.inum() == SubvolInum::ROOT => Ok(dir),
+            b".." => InodeInfo::get(fs, dir.parent()),
+            _ => dir.lookup(name),
         };
 
         match lookup {
-            Ok((inum, bi)) => self.reply_entry(reply, inum, &bi),
+            Ok(inode) => self.reply_entry(reply, inode),
             // Negative dentry caching: return empty entry for ENOENT
             Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => {
                 let attr = FileAttr {
@@ -963,9 +883,9 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = or_reply!(reply, self.resolve(parent));
-        let bi = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
-                                                    dev_t::from_user(rdev as u64)));
-        self.reply_entry(reply, SubvolInum { subvol: dir.subvol, inum: bi.bi_inum }, &bi);
+        let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
+                                                       dev_t::from_user(rdev as u64)));
+        self.reply_entry(reply, inode);
     }
 
     fn mkdir(
@@ -982,10 +902,11 @@ impl Filesystem for BcachefsFs {
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         ensure_thread_init();
-        let dir = or_reply!(reply, self.resolve(parent));
+        let dir = or_reply!(reply, self.inode(parent));
+        let inode = or_reply!(reply, dir.lookup(name));
 
-        let bi = or_reply!(reply, self.fs().unlink(dir, &mut Default::default(), name));
-        self.inode_unlinked(SubvolInum { subvol: dir.subvol, inum: bi.bi_inum }, &bi);
+        or_reply!(reply, dir.unlink(&inode, name, false));
+        self.inode_unlinked(inode);
         reply.ok()
     }
 
@@ -1006,8 +927,7 @@ impl Filesystem for BcachefsFs {
         let link_bytes = link.as_os_str().as_bytes();
 
         let fs = self.fs();
-        let bi = or_reply!(reply, fuse_create_inode(fs, req, dir, name, S_IFLNK | S_IRWXUGO, dev_t::NONE));
-        let sym_inum = SubvolInum { subvol: dir.subvol, inum: bi.bi_inum };
+        let inode = or_reply!(reply, fuse_create_inode(fs, req, dir, name, S_IFLNK | S_IRWXUGO, dev_t::NONE));
 
         // Write the link target without a NUL, i_size its length, as the
         // kernel's page_symlink() does: the data ends at i_size, rounded up to
@@ -1017,11 +937,9 @@ impl Filesystem for BcachefsFs {
         let padded = (link_bytes.len() as u64).next_multiple_of(fs.block_bytes());
         let mut buf = or_reply!(reply, alloc_buf(padded as usize));
         buf[..link_bytes.len()].copy_from_slice(link_bytes);
-        or_reply!(reply, fs.write(bi.bi_inum, 0, dir.subvol, 1, &buf, link_bytes.len() as u64));
+        or_reply!(reply, fs.write(inode.inum().inum, 0, dir.subvol, 1, &buf, link_bytes.len() as u64));
 
-        // Re-read inode to get updated state
-        let bi = or_reply!(reply, inode::find_by_inum(fs, sym_inum));
-        self.reply_entry(reply, sym_inum, &bi);
+        self.reply_entry(reply, inode);
     }
 
     fn rename(
@@ -1035,26 +953,24 @@ impl Filesystem for BcachefsFs {
         reply: ReplyEmpty,
     ) {
         ensure_thread_init();
-        let src_dir = or_reply!(reply, self.resolve(parent));
-        let dst_dir = or_reply!(reply, self.resolve(newparent));
+        let src_dir = or_reply!(reply, self.inode(parent));
+        let dst_dir = or_reply!(reply, self.inode(newparent));
 
         if flags.contains(RenameFlags::RENAME_WHITEOUT) {
             reply.error(Errno::EINVAL);
             return;
         }
 
-        or_reply!(reply, self.subvol_writable(src_dir.subvol));
-        or_reply!(reply, self.subvol_writable(dst_dir.subvol));
-
-        let fs = self.fs();
-
-        // The mode, chosen as the kernel's rename() chooses it. BCH_RENAME
-        // means "there is no target" and isn't checked: renaming onto an
-        // existing name with it inserts a second dirent of that name. The
+        // The inodes, and the mode, as the kernel's rename() has them. The
         // kernel holds both directories locked for the whole request, so the
-        // target can't appear or vanish between this lookup and the rename.
-        let dst_exists = or_reply!(reply, dirent_exists(fs, dst_dir, newname));
-        let mode = or_reply!(reply, match (flags.contains(RenameFlags::RENAME_EXCHANGE), dst_exists) {
+        // target can't appear or vanish between these lookups and the rename.
+        let src_inode = or_reply!(reply, src_dir.lookup(name));
+        let dst_inode = match dst_dir.lookup(newname) {
+            Ok(inode) => Some(inode),
+            Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => None,
+            Err(e) => { reply.error(e.errno()); return; }
+        };
+        let mode = or_reply!(reply, match (flags.contains(RenameFlags::RENAME_EXCHANGE), dst_inode.is_some()) {
             (true, true)   => Ok(RenameMode::BCH_RENAME_EXCHANGE),
             (true, false)  => Err(Errno::ENOENT),
             (false, true) if flags.contains(RenameFlags::RENAME_NOREPLACE) => Err(Errno::EEXIST),
@@ -1062,9 +978,9 @@ impl Filesystem for BcachefsFs {
             (false, false) => Ok(RenameMode::BCH_RENAME),
         });
 
-        let dst_bi = or_reply!(reply, fuse_rename(fs, src_dir, name, dst_dir, newname, mode));
-        if mode == RenameMode::BCH_RENAME_OVERWRITE {
-            self.inode_unlinked(SubvolInum { subvol: dst_dir.subvol, inum: dst_bi.bi_inum }, &dst_bi);
+        or_reply!(reply, src_dir.rename(name, &src_inode, &dst_dir, newname, dst_inode.as_deref(), mode, None));
+        if let (RenameMode::BCH_RENAME_OVERWRITE, Some(dst_inode)) = (mode, dst_inode) {
+            self.inode_unlinked(dst_inode);
         }
         reply.ok()
     }
@@ -1078,14 +994,11 @@ impl Filesystem for BcachefsFs {
         reply: ReplyEntry,
     ) {
         ensure_thread_init();
-        let src_inum = or_reply!(reply, self.resolve(ino));
-        let parent = or_reply!(reply, self.resolve(newparent));
+        let inode = or_reply!(reply, self.inode(ino));
+        let dir = or_reply!(reply, self.inode(newparent));
 
-        or_reply!(reply, self.subvol_writable(parent.subvol));
-        or_reply!(reply, self.subvol_writable(src_inum.subvol));
-
-        let bi = or_reply!(reply, self.fs().link(parent, src_inum, newname));
-        self.reply_entry(reply, SubvolInum { subvol: parent.subvol, inum: bi.bi_inum }, &bi);
+        or_reply!(reply, inode.link(&dir, newname));
+        self.reply_entry(reply, inode);
     }
 
     fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
@@ -1119,10 +1032,8 @@ impl Filesystem for BcachefsFs {
 
         // The last open of an inode with no links left: it goes now
         let last = self.nodes.lock().unwrap().release(ino.0);
-        if let Some(inum) = last {
-            if let Ok(bi) = inode::find_by_inum(self.fs(), inum) {
-                self.inode_unlinked(inum, &bi);
-            }
+        if let Some(inode) = last {
+            self.inode_unlinked(inode);
         }
         reply.ok();
     }
@@ -1357,11 +1268,17 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let dir = or_reply!(reply, self.resolve(parent));
 
-        let bi = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
-                                                    dev_t::NONE));
+        let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, dir, name, umode_t(mode as u16),
+                                                       dev_t::NONE));
+        // just read, in its own transaction
+        let bi = inode.inode();
 
-        let node = self.node_get(SubvolInum { subvol: dir.subvol, inum: bi.bi_inum });
-        self.nodes.lock().unwrap().open(node.0);
+        let node = {
+            let mut nodes = self.nodes.lock().unwrap();
+            let node = nodes.get(inode.inum(), inode);
+            nodes.open(node);
+            INodeNo(node)
+        };
         reply.created_with_nodeid(node, &TTL, &self.inode_to_attr(&bi),
                                   Generation(bi.bi_generation as u64),
                                   FileHandle(0), FopenFlags::FOPEN_KEEP_CACHE);
@@ -2082,7 +1999,7 @@ mod tests {
         SubvolInum { subvol, inum }
     }
 
-    fn resolves_to(map: &NodeMap, node: u64, want: SubvolInum) {
+    fn resolves_to(map: &NodeMap<()>, node: u64, want: SubvolInum) {
         let got = map.resolve(node).unwrap();
         assert_eq!((got.subvol, got.inum), (want.subvol, want.inum), "node {node:#x}");
     }
@@ -2093,9 +2010,9 @@ mod tests {
         let root = inum(BCACHEFS_ROOT_SUBVOL, BCACHEFS_ROOT_INO);
         let f = inum(BCACHEFS_ROOT_SUBVOL, 5000);
 
-        assert_eq!(map.get(root), 1);
-        assert_eq!(map.get(f), 5000);
-        assert_eq!(map.get(f), 5000);
+        assert_eq!(map.get(root, ()), 1);
+        assert_eq!(map.get(f, ()), 5000);
+        assert_eq!(map.get(f, ()), 5000);
 
         // Forgotten, they still resolve: file handles outlive the kernel's references
         assert!(map.put(5000, 1).is_none());
@@ -2112,11 +2029,11 @@ mod tests {
         let snap   = inum(3, 5000);
         let snap2  = inum(4, 5000);
 
-        assert_eq!(map.get(origin), 5000);
-        let a = map.get(snap);
-        let b = map.get(snap2);
+        assert_eq!(map.get(origin, ()), 5000);
+        let a = map.get(snap, ());
+        let b = map.get(snap2, ());
         assert!(a >= ALT_NODE_BASE && b >= ALT_NODE_BASE && a != b);
-        assert_eq!(map.get(snap), a, "one inode, one node ID");
+        assert_eq!(map.get(snap, ()), a, "one inode, one node ID");
         resolves_to(&map, 5000, origin);
         resolves_to(&map, a, snap);
         resolves_to(&map, b, snap2);
@@ -2125,7 +2042,7 @@ mod tests {
         // reference gets a new one
         map.put(a, 2);
         assert_eq!(map.resolve(a).unwrap_err().code(), rustix::io::Errno::STALE.raw_os_error());
-        let a2 = map.get(snap);
+        let a2 = map.get(snap, ());
         assert!(a2 != a && a2 != b);
         resolves_to(&map, a2, snap);
     }
@@ -2135,9 +2052,9 @@ mod tests {
         let mut map = NodeMap::new();
 
         // An inode number the alternates have already used can't be its own node
-        let a = map.get(inum(3, 5000));
+        let a = map.get(inum(3, 5000), ());
         let clash = inum(BCACHEFS_ROOT_SUBVOL, a);
-        let c_node = map.get(clash);
+        let c_node = map.get(clash, ());
         assert!(c_node != a);
         resolves_to(&map, c_node, clash);
         resolves_to(&map, a, inum(3, 5000));
@@ -2145,9 +2062,9 @@ mod tests {
         // One they haven't reached yet is its own node, and they skip it -
         // even once forgotten, it still resolves to that inode
         let high = inum(BCACHEFS_ROOT_SUBVOL, map.next_alt);
-        assert_eq!(map.get(high), high.inum);
+        assert_eq!(map.get(high, ()), high.inum);
         map.put(high.inum, 1);
-        let next = map.get(inum(5, 6000));
+        let next = map.get(inum(5, 6000), ());
         assert!(next != high.inum);
         resolves_to(&map, high.inum, high);
     }
@@ -2157,19 +2074,20 @@ mod tests {
         let mut map = NodeMap::new();
         let old = inum(BCACHEFS_ROOT_SUBVOL, 5000);
 
-        let node = map.get(old);
+        let node = map.get(old, ());
         assert!(map.open(node));
-        assert!(!map.delete(old), "still open");
-        assert_eq!(map.release(node).map(|i| i.inum), Some(5000), "last close");
+        assert!(map.unlinked(old).is_none(), "still open");
+        assert!(map.release(node).is_some(), "last close");
 
-        // Unlinked and deleted while the kernel still holds the node
-        assert!(map.delete(old));
-        assert!(!map.delete(old), "an unlink and a release both deleting it");
+        // Unlinked and let go while the kernel still holds the node
+        assert!(map.unlinked(old).is_some());
+        assert!(map.unlinked(old).is_none(), "an unlink and a release both letting it go");
         assert!(!map.open(node), "an open racing the unlink");
+        assert!(map.resolve(node).is_err(), "the node stands for nothing");
 
         // The inode number is free and reused: the new inode can't have the
         // node the kernel still holds for the old one
-        let new = map.get(old);
+        let new = map.get(old, ());
         assert!(new != node);
         resolves_to(&map, new, old);
 

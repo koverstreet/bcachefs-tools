@@ -9,14 +9,12 @@ use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::AtomicUsize;
 
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::{count_fsck_err, id};
 use crate::locking::TwoState;
 use crate::os::kernel::HZ;
 use crate::os::vfs_inode::{DioCount, Live, VfsInode};
-use crate::posix::inode;
 use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeQuota, InodeRef, PagecacheBlock,
                                QuotaRes};
 use crate::posix::quota::{self, QuotaAcctMode, QuotaWarnings};
@@ -65,15 +63,6 @@ impl InodeInfo {
         });
 
         self.ei_listed.unlist();
-    }
-
-    /// fold_times(), written in @t: for a write of this inode later in @t,
-    /// whose peek sees it.
-    pub(crate) fn fold_times_trans(&self, t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
-        let mut iter = BtreeIter::uninit(t.trans());
-        let mut bi = inode::peek(t, &mut iter, self.inum(), BtreeIterFlags::INTENT)?;
-        self.fold_times(&mut bi);
-        inode::write(t, &mut iter, &mut bi)
     }
 
     /// Writeback of it scheduled, writeback_timeout from now.

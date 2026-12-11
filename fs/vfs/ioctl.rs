@@ -361,7 +361,7 @@ fn subvolume_destroy(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: ErrMs
         let (victim, dir) = (r.victim(), r.dir().inode());
 
         file.caller().may(victim.inode().vfs(), c::MAY_WRITE)?;
-        dir.unlink(victim, true)?;
+        dir.unlink_dentry(victim, true)?;
         r.notify_rmdir();
         victim.invalidate();
         Ok(())

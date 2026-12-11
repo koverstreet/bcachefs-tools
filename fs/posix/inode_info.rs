@@ -29,6 +29,10 @@
 //! bi_sectors as the inode's writes change it, ahead of ei_inode, which only
 //! an inode write updates.
 //!
+//! parent() is the directory its backpointer names - the parent subvolume's,
+//! for a subvolume's root; a file with more than one link is in more than
+//! one.
+//!
 //! The times go both ways: the btree's writes set them, and
 //! update_after_write() copies them in; the VFS sets them itself - atime on
 //! access, mtime and ctime on a data write - and ->write_inode writes them
@@ -409,9 +413,22 @@ impl<V: Vfs> InodeInfo<V> {
 }
 
 impl InodeInfo {
+    pub fn parent(&self) -> SubvolInum {
+        crate::posix::namei::parent_inum(self.inum(), &self.inode())
+    }
+
     /// @bi, about to be written, with the VFS's times: see the file comment.
     pub(crate) fn fold_times(&self, bi: &mut InodeUnpacked) {
         self.v.fold_times(self.fs(), bi);
+    }
+
+    /// fold_times(), written in @t: for a write of this inode later in @t,
+    /// whose peek sees it.
+    pub(crate) fn fold_times_trans(&self, t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
+        let mut iter = BtreeIter::uninit(t.trans());
+        let mut bi = inode::peek(t, &mut iter, self.inum(), BtreeIterFlags::INTENT)?;
+        self.fold_times(&mut bi);
+        inode::write(t, &mut iter, &mut bi)
     }
 
     /// Forget the cached allocation state, as anything that deallocates must:
