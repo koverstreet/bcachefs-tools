@@ -20,9 +20,10 @@ use core::mem::size_of;
 
 
 /// Whole keys back to back, the first @N u64s of them inline: each built in
-/// place by push_with(), as a Validated key - so its walk trusts them.
+/// place by push_with(), as a Validated key - so its walk trusts them. 16 by
+/// default: a typical extent key, and small enough for the stack.
 #[repr(transparent)]
-pub struct Keylist<const N: usize>(List<BkeyI, Validated, Exact, InlineVec<u64, N>>);
+pub struct Keylist<const N: usize = 16>(List<BkeyI, Validated, Exact, InlineVec<u64, N>>);
 
 /// A keylist's key, to edit where it is.
 pub type KeylistKey<'a, const N: usize> =
