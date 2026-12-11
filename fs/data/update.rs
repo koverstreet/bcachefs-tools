@@ -647,6 +647,9 @@ impl DataUpdate {
 
     /// The update's checks: its pointers walked, their durability looked up,
     /// what it writes, and whether it can. Whether its extent's unwritten.
+    // not inlined: its locals would stay in setup()'s frame, under hold()'s
+    // index update of an unwritten extent and that update's whole commit
+    #[inline(never)]
     fn check(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, io_opts: &InodeOpts)
         -> Result<bool, BchError>
     {
