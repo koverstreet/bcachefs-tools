@@ -213,21 +213,19 @@ where
         Ok(())
     }
 
+    /// The depth limit: the branch isn't followed, and a cycle past it can't
+    /// be ruled out. The walk's own waiter gives up its wait once the walk's
+    /// done, unless it may not fail: then the waiters on the way here are
+    /// woken, to run the detector again.
     #[cold]
     #[inline(never)]
-    fn recursion_limit(&mut self, w: &'a Waiter<W>, rcu: &ReadGuard) -> Result<(), Deadlock<'a, W>> {
-        let own = self.frames[0].w;
-
-        if own.may_not_fail.get() {
+    fn recursion_limit(&self, rcu: &ReadGuard) {
+        if self.frames[0].w.may_not_fail.get() {
             /* Other threads will have to rerun the cycle detector: */
             for i in &self.frames[1..] {
                 Self::wake(i.w, rcu);
             }
-            return Ok(());
         }
-
-        self.frames.clear();
-        Err(Deadlock::RecursionLimit(w))
     }
 
     fn descend(&mut self, w: &'a Waiter<W>, rcu: &'a ReadGuard) -> Option<Stop<'a, W>> {
@@ -356,13 +354,28 @@ where
     pub(crate) fn walk(&mut self, own: &'a Waiter<W>, rcu: &'a ReadGuard) -> Result<(), Deadlock<'a, W>> {
         self.start(own, rcu)?;
 
+        /*
+         * On past the depth limit, not ended there: ended, a cycle the walk
+         * would have reached by another branch went unbroken - with many
+         * waiters on the same locks every walk reached the limit first, and
+         * its restart only rotated which waiter closed the cycle again.
+         */
+        let mut limit = None;
         while let Some(stop) = self.next_stop(rcu, None)? {
             match stop {
                 Stop::Cycle(from) => self.break_cycle(from, rcu)?,
-                Stop::Limit(w)    => self.recursion_limit(w, rcu)?,
+                Stop::Limit(w) if limit.is_none() => {
+                    self.recursion_limit(rcu);
+                    limit = Some(w);
+                }
+                Stop::Limit(_) => {}
             }
         }
-        Ok(())
+
+        match limit {
+            Some(w) if !own.may_not_fail.get() => Err(Deadlock::RecursionLimit(w)),
+            _ => Ok(()),
+        }
     }
 
     /// A check, as debugfs's, of a waiter maybe not waiting at all: whether
