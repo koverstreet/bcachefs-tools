@@ -15,6 +15,8 @@ pub mod debugfs;
 #[path = "../linux_kernel/file.rs"]
 pub mod file;
 pub mod fs;
+#[path = "../iattr.rs"]
+pub mod iattr;
 pub mod jump_label;
 pub mod kernel;
 pub mod keyring;
