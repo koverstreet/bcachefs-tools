@@ -442,14 +442,6 @@ impl Extend<DevFree> for DevFreeDist {
     }
 }
 
-impl FromIterator<DevFree> for DevFreeDist {
-    fn from_iter<I: IntoIterator<Item = DevFree>>(devs: I) -> Self {
-        let mut dist = Self::default();
-        dist.extend(devs);
-        dist
-    }
-}
-
 /// required()'s hysteresis: restricting starts a margin before we're in
 /// trouble, so every device can be filled, and stops a wider one after.
 const PLACEMENT_ENGAGE_SHIFT: u32 = 3;     // start 1/8th early
@@ -603,6 +595,7 @@ impl DevFreeDist {
 
 /// What a recompute computed each slot's free space from: kept, for an ENOSPC
 /// to be explained from what decided it.
+#[derive(Default)]
 struct FreeSpace {
     dist:     DevFreeDist,
     counters: FsCapacityCounters,
@@ -753,30 +746,30 @@ impl Fs {
     /// under sectors_available_lock - @placement is its guard's. Every slot,
     /// not just the one that ran short: consuming at one count shrinks the
     /// others, and not linearly, so they only stay honest recomputed
-    /// together. The free space, and how much the caches may hand out before
-    /// the placement could change.
-    fn reservation_recompute(&self, placement: &PlacementMut) -> (FreeSpace, u64) {
+    /// together. The free space into @free, and how much the caches may hand
+    /// out before the placement could change.
+    fn reservation_recompute(&self, placement: &PlacementMut, free: &mut FreeSpace) -> u64 {
         // A zero racing a CPU's take from its own cache can be lost: what
         // that cache held is handed out twice, as it was with C's
         for caches in percpu_field!(self.capacity.pcpu.get(), sectors_available).each_cpu() {
             caches.iter().for_each(|c| c.set(0));
         }
 
-        let eventual: DevFreeDist = self.devs_rcu(&read_lock())
-            .map(|ca| DevFree::new(ca, DevPlaceable::new(ca).eventual))
-            .collect();
+        free.dist = DevFreeDist::default();
+        free.dist.extend(self.devs_rcu(&read_lock())
+            .map(|ca| DevFree::new(ca, DevPlaceable::new(ca).eventual)));
 
         let mut allowance = u64::MAX;
         for n in 2..=REPLICAS_MAX {
             let cur = &placement.placement_required[n - 1];
-            let (required, a) = eventual.required(n, &cur.get());
+            let (required, a) = free.dist.required(n, &cur.get());
 
             cur.set(required);
             allowance = allowance.min(a);
         }
 
-        let counters = percpu_field!(self.capacity.pcpu.get(), counters).sum_nonnegative();
-        (FreeSpace { dist: eventual, counters }, allowance)
+        percpu_field!(self.capacity.pcpu.get(), counters).sum_nonnegative_into(&mut free.counters);
+        allowance
     }
 
     /// The global caches set to @avail, and what the fastpath may hand out
@@ -797,7 +790,8 @@ impl Fs {
     /// computed against the old ones.
     pub fn disk_reservation_caches_invalidate(&self) {
         let mut g = self.capacity.sectors_available_lock.lock();
-        let (free, allowance) = self.reservation_recompute(g.published());
+        let mut free = FreeSpace::default();
+        let allowance = self.reservation_recompute(g.published(), &mut free);
         self.reservation_caches_store(&free.avail(), allowance);
     }
 
@@ -860,7 +854,8 @@ impl Fs {
         let slot = disk_res_slot(nr_replicas);
 
         let mut g = self.capacity.sectors_available_lock.lock();
-        let (free, allowance) = self.reservation_recompute(g.published());
+        let mut free = FreeSpace::default();
+        let allowance = self.reservation_recompute(g.published(), &mut free);
         let mut avail = free.avail();
 
         // anything placeable at more replicas than we need will do
