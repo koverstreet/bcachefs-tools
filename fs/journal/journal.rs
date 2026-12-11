@@ -1789,15 +1789,13 @@ impl Journal {
         }
 
         /*
-         * Journal is full - can't rely on reclaim from work item due to
-         * freezing:
+         * Not reclaimed here: we're in a commit, and reclaim flushing the key
+         * cache is another whole commit, on top of this one's stack
          */
         if (err == Errcode::journal_full.into() || err == Errcode::journal_pin_full.into()) &&
             flags & JOURNAL_RES_GET_NONBLOCK == 0 &&
             (self.flags.get(JournalFlag::low_on_space) || self.flags.get(JournalFlag::low_on_pin)) {
-            if let Some(mut reclaim) = self.reclaim_lock.try_lock() {
-                let _ = self.reclaim(&mut reclaim);
-            }
+            self.reclaim_kick();
         }
 
         Err(err)
