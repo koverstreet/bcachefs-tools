@@ -15,7 +15,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use walkdir::cursor::Cursor;
 use walkdir::os::unix::OpenOptionsExt;
 
-use crate::util::walk_error;
+use crate::util::{holes, ranges_sort_merge, walk_error};
 use crate::wrappers::{fs::FsExt, io::MAX_IO_SIZE};
 use bcachefs_kernel::c;
 use bcachefs_kernel::posix::acl_format::AclEntry;
@@ -67,7 +67,7 @@ pub struct CopyFsState {
     pub bcachefs_inum:  u64,
     pub dev:            u64,
     pub reserve_start:  u64,
-    pub extents:        Vec<(u64, u64)>,  // (start, end) byte ranges
+    pub extents:        Vec<std::ops::Range<u64>>,
     pub verbosity:      u32,
 
     pub total_files:    u64,
@@ -568,49 +568,11 @@ fn link_file_data(
             return Err(BchError::from(Errcode::EINVAL_copy_fs_unaligned_physical));
         }
 
-        range_add(&mut s.extents, extent.fe_physical, length);
+        s.extents.push(extent.fe_physical..extent.fe_physical + length);
         link_data(fs, dst, extent.fe_logical, extent.fe_physical, length)?;
         s.total_linked += length;
     }
 
-    Ok(())
-}
-
-/// Add a range to the extents list.
-fn range_add(extents: &mut Vec<(u64, u64)>, start: u64, len: u64) {
-    extents.push((start, start + len));
-}
-
-/// Sort and merge overlapping ranges.
-fn ranges_sort_merge(extents: &mut Vec<(u64, u64)>) {
-    extents.sort_by_key(|&(start, _)| start);
-    let mut i = 0;
-    while i + 1 < extents.len() {
-        if extents[i].1 >= extents[i + 1].0 {
-            extents[i].1 = std::cmp::max(extents[i].1, extents[i + 1].1);
-            extents.remove(i + 1);
-        } else {
-            i += 1;
-        }
-    }
-}
-
-/// Iterate over holes in [0, end) not covered by extents.
-fn for_each_hole(
-    extents: &[(u64, u64)],
-    end: u64,
-    mut f: impl FnMut(u64, u64) -> Result<(), BchError>,
-) -> Result<(), BchError> {
-    let mut pos = 0u64;
-    for &(start, stop) in extents {
-        if pos < start {
-            f(pos, start)?;
-        }
-        pos = stop;
-    }
-    if pos < end {
-        f(pos, end)?;
-    }
     Ok(())
 }
 
@@ -1010,18 +972,14 @@ fn copy_entry(
     Ok(None)
 }
 
-fn first_device_total_sectors(fs: &Fs) -> u64 {
-    let ca = fs.dev_get(0).expect("device 0 should exist");
-    ca.mi.get().nbuckets * ca.mi.get().bucket_size as u64
-}
-
 fn reserve_old_fs_space(
     fs: &Fs,
     root_inode: &mut InodeUnpacked,
-    extents: &mut Vec<(u64, u64)>,
+    extents: &mut Vec<std::ops::Range<u64>>,
     reserve_start: u64,
 ) -> Result<(), BchError> {
-    let total_sectors = first_device_total_sectors(fs);
+    let ca = fs.dev_get(0).expect("device 0 should exist");
+    let total_sectors = ca.mi.get().nbuckets * ca.mi.get().bucket_size as u64;
 
     let root_inum = subvol_inum(root_inode.bi_inum);
     let name = CString::new("old_migrated_filesystem").unwrap();
@@ -1033,13 +991,13 @@ fn reserve_old_fs_space(
 
     ranges_sort_merge(extents);
 
-    for_each_hole(extents, total_sectors << 9, |hole_start, hole_end| {
-        if hole_end <= reserve_start {
-            return Ok(());
+    for hole in holes(extents, total_sectors << 9) {
+        if hole.end <= reserve_start {
+            continue;
         }
-        let start = std::cmp::max(hole_start, reserve_start);
-        link_data(fs, &mut dst, start, start, hole_end - start)
-    })?;
+        let start = hole.start.max(reserve_start);
+        link_data(fs, &mut dst, start, start, hole.end - start)?;
+    }
 
     update_inode(fs, &dst)
 }

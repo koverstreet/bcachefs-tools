@@ -10,7 +10,7 @@ use std::os::fd::BorrowedFd;
 
 use anyhow::{anyhow, Result};
 use bcachefs_kernel::os::blkdev;
-use crate::util::{read_exact_at, write_all_at};
+use crate::util::{ranges_sort_merge, read_exact_at, write_all_at};
 
 // ---- Ranges helpers ----
 
@@ -25,22 +25,6 @@ fn ranges_roundup(ranges: &mut Ranges, block_size: u64) {
         r.start = r.start / block_size * block_size;
         r.end = r.end.next_multiple_of(block_size);
     }
-}
-
-fn ranges_sort_merge(ranges: &mut Ranges) {
-    ranges.sort_by_key(|r| r.start);
-    let mut merged = Vec::with_capacity(ranges.len());
-    for r in ranges.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            let last: &mut Range<u64> = last;
-            if last.end >= r.start {
-                last.end = last.end.max(r.end);
-                continue;
-            }
-        }
-        merged.push(r);
-    }
-    *ranges = merged;
 }
 
 pub fn ranges_sort(ranges: &mut Ranges) {

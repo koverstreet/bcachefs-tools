@@ -1,6 +1,8 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
+use std::iter;
+use std::ops::Range;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
 
@@ -51,6 +53,25 @@ pub fn open_dir(path: &Path) -> Result<OwnedFd> {
         .open(path)
         .with_context(|| format!("Failed to open {}", path.display()))?;
     Ok(f.into())
+}
+
+/// Sorted by start, with ranges that overlap or touch merged.
+pub fn ranges_sort_merge(ranges: &mut Vec<Range<u64>>) {
+    ranges.sort_by_key(|r| r.start);
+    ranges.dedup_by(|next, prev| {
+        let merge = prev.end >= next.start;
+        if merge {
+            prev.end = prev.end.max(next.end);
+        }
+        merge
+    });
+}
+
+/// The gaps between sorted, merged @ranges, and after them up to @end.
+pub fn holes(ranges: &[Range<u64>], end: u64) -> impl Iterator<Item = Range<u64>> + '_ {
+    let starts = iter::once(0).chain(ranges.iter().map(|r| r.end));
+    let ends = ranges.iter().map(|r| r.start).chain(iter::once(end));
+    starts.zip(ends).map(|(start, end)| start..end).filter(|h| !h.is_empty())
 }
 
 /// A walkdir error as "path: error", its path under @root: a walk from
