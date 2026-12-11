@@ -4,15 +4,16 @@
 #
 # bcachefs is currently maintained out of mainline, so people who want to build
 # their own kernel with bcachefs support have to re-add it by hand. This does
-# that: it copies this checkout's fs/ to <kernel>/fs/bcachefs/ and wires it into
-# the kernel's fs/Kconfig and fs/Makefile.
+# that: it puts the module's source in <kernel>/fs/ - what DKMS installs, as
+# dkms/install.rs stages it: fs/ as fs/bcachefs/, the crates beside it that it
+# builds from (errno/, futex/, vstructs/, sum_refinements/, os/), and the
+# crates.io and git crates it takes from fs/bcachefs/vendor/, from wherever
+# cargo has them - and wires it into the kernel's fs/Kconfig and fs/Makefile.
 #
 # The copied fs/Makefile builds correctly in-tree as-is: its DKMS / out-of-tree
 # machinery is all guarded by `ifdef KBUILD_EXTMOD`, which kbuild sets only for
 # M= builds, so CONFIG_BCACHEFS_FS comes from the kernel's own .config like any
-# other filesystem. The userspace-tools scaffolding that also lives under fs/ (Rust
-# codegen, vendored crates) is inert to kbuild — it only builds what's in the
-# bcachefs-y object list.
+# other filesystem.
 #
 # Idempotent: re-running refreshes the copied source and leaves the Kconfig /
 # Makefile edits in place without duplicating them.
@@ -31,10 +32,18 @@ src=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)	# bcachefs-tools root
 [ -f "$ktree/Makefile" ] && [ -f "$ktree/fs/Kconfig" ] && [ -f "$ktree/fs/Makefile" ] ||
 	die "$ktree doesn't look like a kernel source tree (no fs/Kconfig)"
 
-dst=$ktree/fs/bcachefs
-echo "install-to-kernel: copying fs/ -> $dst"
-rm -rf "$dst"
-cp -a "$src/fs" "$dst"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+echo "install-to-kernel: staging the module's source"
+(cd "$src" && ${CARGO:-cargo} run -q -p bcachefs-dkms --target-dir target/dkms -- "$stage") ||
+	die "staging the module's source failed"
+
+for d in "$stage"/src/fs/*; do
+	dst=$ktree/fs/$(basename "$d")
+	echo "install-to-kernel: copying $(basename "$d")/ -> $dst"
+	rm -rf "$dst"
+	cp -a "$d" "$dst"
+done
 
 # fs/Kconfig: source bcachefs's Kconfig from inside the block-filesystem section
 # (bcachefs depends on BLOCK). Anchor after btrfs, which is reliably present and
