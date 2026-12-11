@@ -363,7 +363,7 @@ fn predict_split(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], inserting: Option<
     state[1].add_pos(pivot.successor());
     state[1].add_pos(last.max_key);
 
-    let format = state.map(|mut s| s.done());
+    let format = [state[0].done(), state[1].done()];
     let size = [0, 1].map(|i| nr_keys[i] * usize::from(format[i].key_u64s) + val_u64s[i]);
     SplitLayout { pivot, format, size }
 }
@@ -446,16 +446,21 @@ fn merge_layout(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>]) -> Option<SplitLayo
             }
         }
 
-        candidates.iter()
-            .map(|&pivot| predict_split(t, srcs, None, 0, pivot))
+        let worst = |l: &SplitLayout| l.size[0].max(l.size[1]);
+        let mut best: Option<SplitLayout> = None;
+        for &pivot in &candidates {
+            let cand = predict_split(t, srcs, None, 0, pivot);
             /*
              * Empty-side candidate scores 0 on its empty side and
              * would beat a balanced candidate whose far side
              * inherits a wide format from the trailing src's
              * max_key. Reject before the min-worst comparison.
              */
-            .filter(|cand| cand.size[0] != 0 && cand.size[1] != 0)
-            .min_by_key(|cand| cand.size[0].max(cand.size[1]))
+            if cand.size[0] != 0 && cand.size[1] != 0 && best.as_ref().is_none_or(|b| worst(&cand) < worst(b)) {
+                best = Some(cand);
+            }
+        }
+        best
     };
 
     best.filter(|best| best.size[0].max(best.size[1]) <= split_threshold(fs))
