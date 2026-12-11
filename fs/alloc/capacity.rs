@@ -37,7 +37,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::dev_select::{Placement, PlacementMut, RequiredDevs};
 use crate::alloc::foreground::{OpenBucketFlag, Watermark};
+use crate::alloc::accounting;
 use crate::btree::iter::TransAttempt;
+use crate::opts::IoOpts;
+use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::util::errno::Errno;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -284,7 +287,7 @@ fn reserve_factor(r: u64) -> u64 {
 }
 
 /// reserve_factor()'s inverse: what's free, less the margin.
-pub(crate) fn avail_factor(r: u64) -> u64 {
+fn avail_factor(r: u64) -> u64 {
     (r << RESERVE_FACTOR) / ((1 << RESERVE_FACTOR) + 1)
 }
 
@@ -314,6 +317,43 @@ impl Fs {
 
         FsUsageShort { capacity, used, free: capacity - used }
     }
+
+    pub fn statfs(&self, opts: &IoOpts) -> Statfs {
+        let usage = self.usage_read_short();
+        let block_bytes = self.block_bytes();
+        let shift = block_bytes.ilog2() - 9;
+
+        // Inodes as 256 bytes each - 144 to 160 is typical, since bi_dir and
+        // bi_dir_offset, which shouldn't have been varints
+        let avail_inodes = (usage.capacity - usage.used) << 1;
+
+        // A reservation at the inode's replica count, from placeable space -
+        // whole free buckets - which applications size fallocate() from; and
+        // never more than capacity less used
+        let nr_replicas = (opts.data_replicas as usize).clamp(1, REPLICAS_MAX);
+        let placeable = self.sectors_placeable().eventual[nr_replicas - 1];
+        let avail = avail_factor(usage.free).min(placeable) / nr_replicas as u64;
+
+        Statfs {
+            bsize:   block_bytes,
+            blocks:  usage.capacity >> shift,
+            bfree:   usage.free >> shift,
+            bavail:  avail >> shift,
+            files:   accounting::nr_inodes(self) + avail_inodes,
+            ffree:   avail_inodes,
+            namelen: DIRENT_NAME_MAX,
+        }
+    }
+}
+
+pub struct Statfs {
+    pub bsize:   u64,
+    pub blocks:  u64,
+    pub bfree:   u64,
+    pub bavail:  u64,
+    pub files:   u64,
+    pub ffree:   u64,
+    pub namelen: u32,
 }
 
 /// The usage a committing transaction changes, under mark_lock: added to this

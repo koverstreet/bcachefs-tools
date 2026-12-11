@@ -67,7 +67,6 @@ use bcachefs_kernel::posix::xattr_format::Xattr;
 use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
-use bcachefs_kernel::alloc::accounting;
 use bcachefs_kernel::posix::{dirent, namei, str_hash, inode, inode_opts};
 use bcachefs_kernel::btree::bkey::{pos, BkeyV};
 use bcachefs_kernel::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
@@ -1236,32 +1235,14 @@ impl Filesystem for BcachefsFs {
                                      rustix::fs::XattrFlags::REPLACE.bits() as i32));
     }
 
-    fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
+    /// The kernel's own statfs(), as for the file @ino - the fsid is FUSE's.
+    fn statfs(&self, _req: &Request, ino: INodeNo, reply: ReplyStatfs) {
         ensure_thread_init();
+        let inode = or_reply!(reply, self.inode(ino));
 
-        let fs = self.fs();
-        let usage = fs.usage_read_short();
-        let block_size = fs.block_bytes();
-        // usage is in 512 byte sectors - as the kernel's statfs():
-        let shift = block_size.trailing_zeros() as u64 - 9;
-
-        let nr_inodes = accounting::nr_inodes(fs);
-        // As the kernel's statfs(): inodes have no fixed limit, so count the
-        // free space as room for ~256 byte inodes. (u64::MAX here read as -1,
-        // "unknown", and df -i showed "-" - which xfstests generic/273 then
-        // fed to arithmetic.)
-        let avail_inodes = (usage.capacity - usage.used) << 1;
-
-        reply.statfs(
-            usage.capacity >> shift,
-            usage.free >> shift,
-            (usage.capacity - usage.used) >> shift,
-            nr_inodes + avail_inodes,
-            avail_inodes,
-            block_size as u32,
-            255,
-            block_size as u32,
-        );
+        let s = self.fs().statfs(&inode.io_opts());
+        reply.statfs(s.blocks, s.bfree, s.bavail, s.files, s.ffree, s.bsize as u32, s.namelen,
+                     s.bsize as u32);
     }
 
     fn create(

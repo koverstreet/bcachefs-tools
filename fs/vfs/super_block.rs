@@ -9,11 +9,9 @@
 //! table mount (vfs/fs_type.rs) sets s_op to.
 
 
-use crate::alloc::{accounting, capacity::avail_factor};
 use crate::c;
-use crate::format::{BCACHEFS_STATFS_MAGIC, REPLICAS_MAX};
+use crate::format::BCACHEFS_STATFS_MAGIC;
 use crate::opts::{OptFlags, OptShowFlags};
-use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, FsFlag};
 use crate::locking::Guard as _;
@@ -82,32 +80,17 @@ impl SuperOps for Fs {
     }
 
     fn statfs(&self, dentry: Dentry<'_>, buf: &mut c::kstatfs) -> Result<(), BchError> {
-        let inode = dentry.inode();
-        let usage = self.usage_read_short();
-        let block_bytes = self.block_bytes();
-        let shift = block_bytes.ilog2() - 9;
-
-        // Inodes as 256 bytes each - 144 to 160 is typical, since bi_dir and
-        // bi_dir_offset, which shouldn't have been varints
-        let avail_inodes = (usage.capacity - usage.used) << 1;
-
-        // A reservation at the inode's replica count, from placeable space -
-        // whole free buckets - which applications size fallocate() from; and
-        // never more than capacity less used
-        let opts = inode.io_opts();
-        let nr_replicas = (opts.data_replicas as usize).clamp(1, REPLICAS_MAX as usize);
-        let placeable = self.sectors_placeable().eventual[nr_replicas - 1];
-        let avail = avail_factor(usage.free).min(placeable) / nr_replicas as u64;
+        let s = self.statfs(&dentry.inode().io_opts());
 
         buf.f_type    = BCACHEFS_STATFS_MAGIC as _;
-        buf.f_bsize   = block_bytes as _;
-        buf.f_blocks  = usage.capacity >> shift;
-        buf.f_bfree   = usage.free >> shift;
-        buf.f_bavail  = avail >> shift;
-        buf.f_files   = accounting::nr_inodes(self) + avail_inodes;
-        buf.f_ffree   = avail_inodes;
+        buf.f_bsize   = s.bsize as _;
+        buf.f_blocks  = s.blocks;
+        buf.f_bfree   = s.bfree;
+        buf.f_bavail  = s.bavail;
+        buf.f_files   = s.files;
+        buf.f_ffree   = s.ffree;
         buf.f_fsid    = uuid_to_fsid(&self.sb.user_uuid.each_ref().map(|b| b.get()));
-        buf.f_namelen = DIRENT_NAME_MAX as _;
+        buf.f_namelen = s.namelen as _;
         Ok(())
     }
 
