@@ -24,8 +24,8 @@ pub(crate) fn derive(input: TokenStream) -> Result<TokenStream, String> {
     let inst = &def.ident;
 
     let shape = match def.kind {
-        StructKind::Struct => quote!(Struct),
-        StructKind::Union  => quote!(Union),
+        StructKind::Struct => quote!(crate::typeinfo::Shape::Struct),
+        StructKind::Union  => quote!(crate::typeinfo::Shape::Union),
     };
 
     let mut fields = Vec::new();
@@ -71,7 +71,7 @@ pub(crate) fn info(ty: &Ident, generics: &syn::Generics, name: &Ident, shape: To
             const INFO: &'static crate::typeinfo::StructInfo = &crate::typeinfo::StructInfo {
                 name: #name,
                 size: ::core::mem::size_of::<Self>(),
-                shape: crate::typeinfo::Shape::#shape,
+                shape: #shape,
                 fields: &[#(#fields),*],
             };
         }

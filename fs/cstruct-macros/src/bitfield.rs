@@ -102,20 +102,12 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
     let held = rest.iter()
         .find_map(|a| key_value(a).filter(|(k, _)| k == "repr").map(|(_, v)| v))
         .unwrap_or_else(|| storage.to_token_stream());
-    // TypeInfo: each member but padding, as its bits of the word - the
-    // storage integer, in its repr's byte order. A u128's aren't: kvdb's
-    // integers are up to 8 bytes
-    let bytes = int_bits(&storage.to_string()).map(|b| (b / 8) as u8);
-    let little = syn::parse2::<syn::Type>(held.clone()).ok()
-        .and_then(|t| match t {
-            syn::Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
-            _ => None,
-        })
-        .is_some_and(|r| matches!(r.as_str(), "Le16" | "Le32" | "Le64"));
-    let endian = format_ident!("{}", if little { "Little" } else { "Native" });
+    // TypeInfo: what it holds' - an integer, in its byte order - and each
+    // member but padding, as its bits of it
+    let held_info = quote!(<#held as crate::typeinfo::TypeInfo>::INFO);
     let mut lo = 0u32;
     let mut member_info = Vec::new();
-    for (f, bytes) in item.fields.iter().filter_map(|f| Some((f, bytes?))) {
+    for f in &item.fields {
         let m = f.ident.as_ref().expect("named members");
         let hi = lo + member_width(f)?;
         if !m.to_string().starts_with('_') {
@@ -124,19 +116,17 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
                 crate::typeinfo::FieldInfo {
                     name: #m,
                     offset: 0,
-                    kind: crate::typeinfo::FieldKind::Bits {
-                        bytes: #bytes, endian: crate::typeinfo::Endian::#endian, lo: #lo, hi: #hi,
-                    },
+                    kind: crate::typeinfo::FieldKind::Bits { word: #held_info, lo: #lo, hi: #hi },
                 }
             });
         }
         lo = hi;
     }
-    let shape = quote!(Int { endian: crate::typeinfo::Endian::#endian, signed: false });
+    let shape = quote!(#held_info.shape);
     let (info, plain) = (typeinfo::info(name, &Default::default(), name, shape, &member_info), vstructs::plain(name, &[held]));
     let atomic = args.atomic.then(|| bitfield_atomic::atomic(&item, storage));
     // held as its integer, of up to a word: loaded and stored whole
-    let word = (bytes.is_some() && !rest.iter().any(|a| key_value(a).is_some_and(|(k, _)| k == "repr")))
+    let word = (int_bits(&storage.to_string()).is_some() && !rest.iter().any(|a| key_value(a).is_some_and(|(k, _)| k == "repr")))
         .then(|| quote!(crate::volatile_word!(#name);));
     // The struct as tokens, not text: an error in a member points at it
     Ok(quote! {

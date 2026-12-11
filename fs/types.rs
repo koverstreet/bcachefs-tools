@@ -279,6 +279,11 @@ impl Align8U64 {
     pub const fn to_u64(self) -> u64 { self.0 }
 }
 
+impl crate::typeinfo::TypeInfo for Align8U64 {
+    const INFO: &'static crate::typeinfo::StructInfo =
+        &crate::typeinfo::int_info::<u64>("Align8U64", crate::typeinfo::Endian::Native);
+}
+
 /// BITS_TO_LONGS(): the unsigned longs a bitmap of @nr bits takes, for an
 /// array dimension - C's `unsigned long d[BITS_TO_LONGS(nr)]`.
 pub const fn bits_to_longs(nr: usize) -> usize {

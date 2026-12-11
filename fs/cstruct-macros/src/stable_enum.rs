@@ -347,11 +347,15 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
         /// Every value its bits hold, named or not.
         pub const FULL: Self = Self::from_bits(!0);
     });
-    // as a field, its members by name: kvdb's. An le set is a little-endian
-    // word, a native set of one word a native-endian one; two words aren't one
-    let endian = if *le { quote!(Little) } else { quote!(Native) };
+    // as a field, its members by name: kvdb's - bits of its word, its integer
+    // in its byte order. An le set is a little-endian word, a native set of
+    // one word a native-endian one; two words aren't one
     let type_info = (*le || words == 1).then(|| {
-        let bytes = Literal::u8_unsuffixed((bits / 8) as u8);
+        let word = match bits {
+            16.. if *le => { let u = format_ident!("U{bits}"); quote!(::zerocopy::byteorder::little_endian::#u) }
+            _ => quote!(#set_repr),
+        };
+        let word = quote!(<#word as crate::typeinfo::TypeInfo>::INFO);
         let members = arms.iter().map(|a| {
             let (n, label) = (&a.name, a.name.to_string());
             quote! {
@@ -359,10 +363,9 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
                     name:   #label,
                     offset: 0,
                     kind:   crate::typeinfo::FieldKind::Bits {
-                        bytes:  #bytes,
-                        endian: crate::typeinfo::Endian::#endian,
-                        lo:     { let v = #name::#n; #bit } as u8,
-                        hi:     { let v = #name::#n; #bit } as u8 + 1,
+                        word: #word,
+                        lo:   { let v = #name::#n; #bit } as u8,
+                        hi:   { let v = #name::#n; #bit } as u8 + 1,
                     },
                 }
             }
@@ -372,7 +375,7 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
                 const INFO: &'static crate::typeinfo::StructInfo = &crate::typeinfo::StructInfo {
                     name:   stringify!(#set),
                     size:   ::core::mem::size_of::<#set>(),
-                    shape:  crate::typeinfo::Shape::Int { endian: crate::typeinfo::Endian::#endian, signed: false },
+                    shape:  #word.shape,
                     fields: &[#(#members),*],
                 };
             }

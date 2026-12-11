@@ -85,10 +85,10 @@ pub enum FieldKind {
     /// Not interpretable (pointer, union contents, kernel-internal type).
     /// Byte extent is derived from the following field's offset.
     Opaque,
-    /// A #[bitfield]'s member: bits @lo..@hi of the word at its offset.
+    /// A #[bitfield]'s or a set's member: bits @lo..@hi of the integer at
+    /// its offset, a @word.
     Bits {
-        bytes: u8,
-        endian: Endian,
+        word: &'static StructInfo,
         lo: u8,
         hi: u8,
     },
@@ -183,8 +183,8 @@ impl core::fmt::Display for ResolveError<'_> {
 
 fn kind_len(kind: &FieldKind, bound: usize) -> usize {
     match kind {
-        FieldKind::Int { bytes, .. } | FieldKind::Bits { bytes, .. } => *bytes as usize,
-        FieldKind::Struct(s) => s.size,
+        FieldKind::Int { bytes, .. } => *bytes as usize,
+        FieldKind::Struct(s) | FieldKind::Bits { word: s, .. } => s.size,
         FieldKind::Array { n, stride, .. } => n * stride,
         FieldKind::VarTail { .. } => 0,
         FieldKind::Opaque => bound,
@@ -349,12 +349,12 @@ fn is_le(endian: Endian) -> bool {
     }
 }
 
-/// A #[bitfield]'s word, as a field: its width and byte order - read and
-/// written whole as the integer it is, as its members are bits of it.
-fn bitfield_word(kind: &FieldKind) -> Option<(u8, Endian)> {
-    match kind {
-        FieldKind::Struct(StructInfo { shape: Shape::Int { endian, .. }, size, .. }) if *size <= 8 =>
-            Some((*size as u8, *endian)),
+/// An integer with members - a #[bitfield], a set - as a word: its width and
+/// byte order, read and written whole, as its members are bits of it. Up to
+/// a u64's, as kvdb's integers are.
+fn int_word(s: &StructInfo) -> Option<(u8, Endian)> {
+    match *s {
+        StructInfo { shape: Shape::Int { endian, .. }, size, .. } if size <= 8 => Some((size as u8, endian)),
         _ => None,
     }
 }
@@ -363,12 +363,15 @@ fn bitfield_word(kind: &FieldKind) -> Option<(u8, Endian)> {
 pub fn read_scalar(buf: &[u8], r: &FieldRef) -> Result<u64, AccessError> {
     match *r.kind {
         FieldKind::Int { bytes, endian, .. } => read_word(buf, r.offset, bytes, endian),
-        FieldKind::Bits { bytes, endian, lo, hi } =>
-            Ok((read_word(buf, r.offset, bytes, endian)? >> lo) & bits_mask(lo, hi)),
-        ref k => match bitfield_word(k) {
-            Some((bytes, endian)) => read_word(buf, r.offset, bytes, endian),
-            None => Err(AccessError::NotScalar),
-        },
+        FieldKind::Bits { word, lo, hi } => {
+            let (bytes, endian) = int_word(word).ok_or(AccessError::NotScalar)?;
+            Ok((read_word(buf, r.offset, bytes, endian)? >> lo) & bits_mask(lo, hi))
+        }
+        FieldKind::Struct(s) => {
+            let (bytes, endian) = int_word(s).ok_or(AccessError::NotScalar)?;
+            read_word(buf, r.offset, bytes, endian)
+        }
+        _ => Err(AccessError::NotScalar),
     }
 }
 
@@ -391,8 +394,9 @@ fn struct_extents(s: &StructInfo, at: usize, f: &mut dyn FnMut(usize, usize)) {
 
 fn kind_extents(kind: &FieldKind, at: usize, f: &mut dyn FnMut(usize, usize)) {
     match kind {
-        FieldKind::Int { bytes, .. } | FieldKind::Bits { bytes, .. } => f(at, *bytes as usize),
-        FieldKind::Struct(s) => match bitfield_word(kind) {
+        FieldKind::Int { bytes, .. } => f(at, *bytes as usize),
+        FieldKind::Bits { word, .. } => f(at, word.size),
+        FieldKind::Struct(s) => match int_word(s) {
             Some((bytes, _)) => f(at, bytes as usize),
             None => struct_extents(s, at, f),
         },
@@ -454,7 +458,8 @@ pub fn write_scalar(buf: &mut [u8], r: &FieldRef, v: u64) -> Result<(), AccessEr
         // read-modify-write of the word; an oversized value is an error, not
         // masked as C's SET_*() did - an injection tool mustn't corrupt
         // differently than asked
-        FieldKind::Bits { bytes, endian, lo, hi } => {
+        FieldKind::Bits { word, lo, hi } => {
+            let (bytes, endian) = int_word(word).ok_or(AccessError::NotScalar)?;
             let mask = bits_mask(lo, hi);
             if v & !mask != 0 {
                 return Err(AccessError::BitsOverflow { bits: hi - lo, val: v });
@@ -462,10 +467,11 @@ pub fn write_scalar(buf: &mut [u8], r: &FieldRef, v: u64) -> Result<(), AccessEr
             let old = read_word(buf, r.offset, bytes, endian)?;
             return write_word(buf, r.offset, bytes, endian, old & !(mask << lo) | (v << lo));
         }
-        ref k => match bitfield_word(k) {
-            Some((bytes, endian)) => (bytes, endian, false),
-            None => return Err(AccessError::NotScalar),
-        },
+        FieldKind::Struct(s) => {
+            let (bytes, endian) = int_word(s).ok_or(AccessError::NotScalar)?;
+            (bytes, endian, false)
+        }
+        _ => return Err(AccessError::NotScalar),
     };
     let fits = if signed {
         sign_extend(v, bytes) as u64 == v
@@ -539,7 +545,7 @@ fn bitfield_to_text(
     buf: &[u8],
     offset: usize,
 ) -> core::fmt::Result {
-    let Some((bytes, endian)) = bitfield_word(&FieldKind::Struct(w)) else {
+    let Some((bytes, endian)) = int_word(w) else {
         for b in buf.get(offset..(offset + w.size).min(buf.len())).unwrap_or_default() {
             write!(out, "{b:02x}")?;
         }
