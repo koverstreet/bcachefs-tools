@@ -4,13 +4,14 @@ use anyhow::{anyhow, Context, Result};
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::format::DegradedAction;
-use bcachefs_kernel::sb::{counters_format::PersistentCounter, counters::COUNTERS};
+use bcachefs_kernel::data_structures::enum_array::ArrayEnum;
+use bcachefs_kernel::sb::counters_format::PersistentCounter;
 use bcachefs_kernel::fs::Fs;
+use bcachefs_kernel::util::names;
 use clap::Parser;
 
-fn match_counter(name: &str) -> Result<usize> {
-    COUNTERS.iter().position(|c| c.name == name)
-        .ok_or_else(|| anyhow!("invalid counter '{}'", name))
+fn match_counter(name: &str) -> Result<PersistentCounter> {
+    names::value_of(name).ok_or_else(|| anyhow!("invalid counter '{}'", name))
 }
 
 #[derive(Parser, Debug)]
@@ -26,7 +27,7 @@ pub struct Cli {
 
 fn cmd_reset_counters(cli: Cli) -> Result<()> {
 
-    let to_reset: Vec<usize> = if let Some(ref names) = cli.counters {
+    let to_reset: Vec<PersistentCounter> = if let Some(ref names) = cli.counters {
         names.split(',')
             .map(|s| match_counter(s.trim()))
             .collect::<Result<Vec<_>>>()?
@@ -48,14 +49,9 @@ fn cmd_reset_counters(cli: Cli) -> Result<()> {
     let fs = Fs::open(&devs, fs_opts)
         .context("opening filesystem")?;
 
-    if to_reset.is_empty() {
-        for i in 0..PersistentCounter::NR as usize {
-            fs.counter_reset(i);
-        }
-    } else {
-        for &i in &to_reset {
-            fs.counter_reset(i);
-        }
+    let to_reset = if to_reset.is_empty() { PersistentCounter::ALL } else { &to_reset };
+    for &c in to_reset {
+        fs.counter_reset(c);
     }
 
     // persist to superblock

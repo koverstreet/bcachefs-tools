@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bcachefs_kernel::bcachefs_ioctl::IoctlQueryCounters;
-use bcachefs_kernel::sb::counters::{COUNTERS, CounterInfo};
+use bcachefs_kernel::data_structures::enum_array::ArrayEnum;
+use bcachefs_kernel::sb::counters_format::PersistentCounter;
 use bcachefs_kernel::util::vstructs::Head;
 use clap::Parser;
 use crossterm::{
@@ -363,8 +364,8 @@ impl TopState {
         })
     }
 
-    fn get_val(vals: &[u64], stable_id: u16) -> u64 {
-        let idx = stable_id as usize;
+    fn get_val(vals: &[u64], c: PersistentCounter) -> u64 {
+        let idx = c.stable().0 as usize;
         if idx < vals.len() { vals[idx] } else { 0 }
     }
 
@@ -374,7 +375,7 @@ impl TopState {
         if self.page != Page::Base { return None; }
         active_counters(curr, &self.mount_vals)
             .nth(self.cursor)
-            .map(|c| c.name.to_string())
+            .map(|c| c.to_string())
     }
 }
 
@@ -384,10 +385,10 @@ impl TopState {
  * disagree about what's at a given row. (Counters are monotonic since mount,
  * so "changed since mount" is just curr != mount.) */
 fn active_counters<'a>(curr: &'a [u64], mount: &'a [u64])
-    -> impl Iterator<Item = &'static CounterInfo> + 'a
+    -> impl Iterator<Item = PersistentCounter> + 'a
 {
-    COUNTERS.iter().filter(move |c|
-        TopState::get_val(curr, c.stable_id) != TopState::get_val(mount, c.stable_id))
+    PersistentCounter::ALL.iter().copied().filter(move |&c|
+        TopState::get_val(curr, c) != TopState::get_val(mount, c))
 }
 
 /* Build the current frame as Vec<String>, return the line index of the
@@ -430,20 +431,20 @@ fn build_frame(state: &TopState, curr: &[u64], dev_io: &[DevIoEntry])
                 "", format!("{}/s", state.interval_secs), "total", "mount"));
 
             for (row, c) in active_counters(curr, &state.mount_vals).enumerate() {
-                let cv = TopState::get_val(curr, c.stable_id);
-                let pv = TopState::get_val(&state.prev_vals, c.stable_id);
-                let sv = TopState::get_val(&state.start_vals, c.stable_id);
-                let mv = TopState::get_val(&state.mount_vals, c.stable_id);
+                let cv = TopState::get_val(curr, c);
+                let pv = TopState::get_val(&state.prev_vals, c);
+                let sv = TopState::get_val(&state.start_vals, c);
+                let mv = TopState::get_val(&state.mount_vals, c);
 
                 let v_rate  = cv.wrapping_sub(pv);
                 let v_total = cv.wrapping_sub(sv);
                 let v_mount = cv.wrapping_sub(mv);
 
                 let row_str = format!("{:<40} {:>12}/s {:>14} {:>14}",
-                    c.name,
-                    fmt_counter(v_rate / interval, c.is_sectors, h),
-                    fmt_counter(v_total, c.is_sectors, h),
-                    fmt_counter(v_mount, c.is_sectors, h));
+                    c.to_string(),
+                    fmt_counter(v_rate / interval, c.is_sectors(), h),
+                    fmt_counter(v_total, c.is_sectors(), h),
+                    fmt_counter(v_mount, c.is_sectors(), h));
 
                 if row == state.cursor {
                     cursor_line = Some(lines.len());
@@ -526,19 +527,19 @@ fn print_frame(
     println!("counters:");
     println!("  {:<40} {:>12}   {:>14} {:>14}",
         "", format!("{}/s", delay), "total", "mount");
-    for c in COUNTERS {
-        let cv = TopState::get_val(curr, c.stable_id);
-        let pv = TopState::get_val(prev, c.stable_id);
-        let mv = TopState::get_val(mount, c.stable_id);
+    for &c in PersistentCounter::ALL {
+        let cv = TopState::get_val(curr, c);
+        let pv = TopState::get_val(prev, c);
+        let mv = TopState::get_val(mount, c);
         let v_mount = cv.wrapping_sub(mv);
         if v_mount == 0 { continue }
 
         let v_rate = cv.wrapping_sub(pv);
         println!("  {:<40} {:>12}/s {:>14} {:>14}",
-            c.name,
-            fmt_counter(v_rate / d, c.is_sectors, h),
-            fmt_counter(cv,         c.is_sectors, h),
-            fmt_counter(v_mount,    c.is_sectors, h));
+            c.to_string(),
+            fmt_counter(v_rate / d, c.is_sectors(), h),
+            fmt_counter(cv,         c.is_sectors(), h),
+            fmt_counter(v_mount,    c.is_sectors(), h));
     }
 
     if !dev_io.is_empty() {

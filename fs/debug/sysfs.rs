@@ -37,7 +37,7 @@ use crate::os::kernel::{READ, WRITE};
 use crate::os::kobject::{BinFile, BinFiles, Group, Groups, Kobject};
 use crate::os::sysfs::{self, gated, parse_int, Attr, Dir, Files};
 use crate::prt;
-use crate::sb::counters::COUNTERS;
+use crate::data_structures::enum_array::ArrayEnum;
 use crate::sb::counters_format::{PersistentCounter, PersistentCounter_arms};
 use crate::snapshots::delete::delete_dead_snapshots_forced;
 use crate::util::place::Placed;
@@ -271,15 +271,15 @@ PersistentCounter_arms!(counter_names);
 const COUNTERS_NR: usize = PersistentCounter::NR as usize;
 
 const COUNTER_FILES: [Attr<Fs, BchError>; COUNTERS_NR] = Attr::list(&COUNTER_NAMES, &[0o644; COUNTERS_NR],
-    |c, i, out| Ok(counter_to_text(c, i, out)),
-    |c, i, _| Ok(c.counter_reset(i)));
+    |c, i, out| Ok(counter_to_text(c, PersistentCounter::ALL[i], out)),
+    |c, i, _| Ok(c.counter_reset(PersistentCounter::ALL[i])));
 
-fn counter_to_text(c: &Fs, i: usize, out: &mut Printbuf) {
-    let count = c.counter_read(i);
-    let since_mount = count.wrapping_sub(c.counters.mount(i));
+fn counter_to_text(c: &Fs, ctr: PersistentCounter, out: &mut Printbuf) {
+    let count = c.counter_read(ctr);
+    let since_mount = count.wrapping_sub(c.counters.mount(ctr));
 
     out.tabstop_push(32);
-    if COUNTERS[i].is_sectors {
+    if ctr.is_sectors() {
         prt!(out, "since mount:\t{}\nsince filesystem creation:\t{}\n",
              HumanReadable(since_mount << 9), HumanReadable(count << 9));
     } else {

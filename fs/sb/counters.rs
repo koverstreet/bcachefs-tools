@@ -13,6 +13,7 @@
 //! Counters are os::percpu's PerCpu, added to on this CPU.
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use crate::data_structures::enum_array::ArrayEnum;
 use crate::debug::trace::{events, TraceEvent};
 use crate::errcode::BchError;
 use crate::format::Sb;
@@ -56,8 +57,7 @@ impl Kind for Sectors {}
 pub trait Event: TraceEvent {
     type Kind: Kind;
 
-    /// Its counter's index in counters.now[]: BCH_COUNTER_<name>.
-    const IDX: usize;
+    const COUNTER: PersistentCounter;
 }
 
 macro_rules! event_kind {
@@ -71,32 +71,12 @@ macro_rules! counter_events {
             impl Event for events::$name {
                 type Kind = event_kind!($ty);
 
-                const IDX: usize = crate::sb::counters_format::PersistentCounter::$name as usize;
+                const COUNTER: PersistentCounter = PersistentCounter::$name;
             }
         )*
     };
 }
 PersistentCounter_arms!(counter_events);
-
-pub struct CounterInfo {
-    pub name: &'static str,
-    pub stable_id: u16,
-    pub is_sectors: bool,
-}
-
-// From PersistentCounter_arms!(): (name, index, [stable id], [type]).
-macro_rules! counter_is_sectors {
-    (sectors) => { true };
-    ($other:tt) => { false };
-}
-macro_rules! counter_table {
-    ($(($name:tt, $nr:expr, [$id:tt], [$ty:tt])),* $(,)?) => {
-        pub const COUNTERS: &[CounterInfo] = &[$(
-            CounterInfo { name: stringify!($name), stable_id: $id, is_sectors: counter_is_sectors!($ty) },
-        )*];
-    };
-}
-PersistentCounter_arms!(counter_table);
 
 impl Fs {
     /// Count @_e once: event_inc().
@@ -113,7 +93,7 @@ impl Fs {
 
     #[inline(always)]
     fn event_count<E: Event>(&self, nr: u64) {
-        self.counters.now.at(E::IDX).add(nr);
+        self.counters.now.at(E::COUNTER as usize).add(nr);
     }
 
     /// event_trace(), then event_inc(): event_inc_trace().
@@ -134,28 +114,32 @@ impl Fs {
 
 // ── The counters, in memory and in the superblock ──────────────────────────
 //
-// In memory by BCH_COUNTER_* index, COUNTERS' order; in the superblock and the
-// ioctl by stable id. mount[] and recent[] are written racing readers that
-// only print them, as in C: each a u64 on its own, so relaxed atomics.
+// In memory by counter; in the superblock and the ioctl by stable id.
+// mount[] and recent[] are written racing readers that only print them, as in
+// C: each a u64 on its own, so relaxed atomics.
 
-const NR: usize = PersistentCounter::NR as usize;
 const NR_STABLE: usize = PersistentCounterStable::NR as usize;
 
+/// @c's slot in the superblock's counters and the ioctl's: its stable id.
+fn slot(c: PersistentCounter) -> usize {
+    c.stable().0 as usize
+}
+
 impl FsCounters {
-    /// Counter @i, every CPU's count summed.
-    fn now(&self, i: usize) -> u64 {
-        self.now.at(i).sum()
+    /// Counter @c, every CPU's count summed.
+    fn now(&self, c: PersistentCounter) -> u64 {
+        self.now.at(c as usize).sum()
     }
 
-    /// Counter @i set to @v: an event counted as it's set may as well not
+    /// Counter @c set to @v: an event counted as it's set may as well not
     /// have been.
-    fn set_now(&self, i: usize, v: u64) {
-        self.now.at(i).set(v)
+    fn set_now(&self, c: PersistentCounter, v: u64) {
+        self.now.at(c as usize).set(v)
     }
 
-    /// Counter @i at mount.
-    pub fn mount(&self, i: usize) -> u64 {
-        self.mount[i].load(Relaxed)
+    /// Counter @c at mount.
+    pub fn mount(&self, c: PersistentCounter) -> u64 {
+        self.mount[c].load(Relaxed)
     }
 
     /// The counts now, as recent[]'s newest sample, the rest moved down one.
@@ -165,17 +149,17 @@ impl FsCounters {
                 to.store(from.load(Relaxed), Relaxed);
             }
         }
-        for (i, v) in self.recent[0].iter().enumerate() {
-            v.store(self.now(i), Relaxed);
+        for &c in PersistentCounter::ALL {
+            self.recent[0][c].store(self.now(c), Relaxed);
         }
     }
 
-    /// What's relative to counter @i zeroed with it: its count at mount and
+    /// What's relative to counter @c zeroed with it: its count at mount and
     /// its recent samples.
-    fn reset_relative(&self, i: usize) {
-        self.mount[i].store(0, Relaxed);
+    fn reset_relative(&self, c: PersistentCounter) {
+        self.mount[c].store(0, Relaxed);
         for sample in &self.recent {
-            sample[i].store(0, Relaxed);
+            sample[c].store(0, Relaxed);
         }
     }
 
@@ -184,15 +168,15 @@ impl FsCounters {
     pub fn recent_to_text(&self, out: &mut Printbuf) {
         let oldest = &self.recent[NR_RECENT_COUNTERS as usize - 1];
 
-        for (i, ctr) in COUNTERS.iter().enumerate() {
-            let mut prev = self.now(i);
-            if oldest[i].load(Relaxed) == prev {
+        for &c in PersistentCounter::ALL {
+            let mut prev = self.now(c);
+            if oldest[c].load(Relaxed) == prev {
                 continue;
             }
 
-            prt!(out, "{}:", ctr.name);
+            prt!(out, "{c}:");
             for sample in &self.recent {
-                let s = sample[i].load(Relaxed);
+                let s = sample[c].load(Relaxed);
                 prt!(out, "\t{}", prev.wrapping_sub(s));
                 prev = s;
             }
@@ -202,29 +186,24 @@ impl FsCounters {
 }
 
 impl Fs {
-    pub fn counter_read(&self, idx: usize) -> u64 {
-        assert!(idx < NR);
-        self.counters.now(idx)
+    pub fn counter_read(&self, c: PersistentCounter) -> u64 {
+        self.counters.now(c)
     }
 
-    /// Zero counter @idx - and what's relative to it, its count at mount and
+    /// Zero counter @c - and what's relative to it, its count at mount and
     /// its recent samples, which would otherwise read as having gone backwards.
-    pub fn counter_reset(&self, idx: usize) {
-        if idx >= NR {
-            return;
-        }
-
-        self.counters.set_now(idx, 0);
-        self.counters.reset_relative(idx);
+    pub fn counter_reset(&self, c: PersistentCounter) {
+        self.counters.set_now(c, 0);
+        self.counters.reset_relative(c);
     }
 }
 
 impl SbFieldOps for SbFieldCounters<Validated> {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldCounters<Unvalidated>) {
-        for ctr in COUNTERS {
-            if let Some(v) = f.d.get(ctr.stable_id as usize) {
-                prt!(out, "{} \t{}\n", ctr.name, v.get());
+        for &c in PersistentCounter::ALL {
+            if let Some(v) = f.d.get(slot(c)) {
+                prt!(out, "{c} \t{}\n", v.get());
             }
         }
     }
@@ -232,9 +211,9 @@ impl SbFieldOps for SbFieldCounters<Validated> {
     /// The counts now; those it has no slot for are left as they are.
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         let d: &[Le64] = sb.field::<SbFieldCounters>().map_or(&[], |f| &f.d);
-        for (i, ctr) in COUNTERS.iter().enumerate() {
-            if let Some(v) = d.get(ctr.stable_id as usize) {
-                fs.counters.set_now(i, v.get());
+        for &c in PersistentCounter::ALL {
+            if let Some(v) = d.get(slot(c)) {
+                fs.counters.set_now(c, v.get());
             }
         }
         Ok(())
@@ -249,9 +228,9 @@ impl SbFieldOps for SbFieldCounters<Validated> {
         let _ = sb.field_get_minsize::<SbFieldCounters>(u64s);
         let Some(f) = sb.field_mut::<SbFieldCounters>() else { return Ok(()) };
 
-        for (i, ctr) in COUNTERS.iter().enumerate() {
-            if let Some(d) = f.d.get_mut(ctr.stable_id as usize) {
-                *d = Le64::new(fs.counters.now(i));
+        for &c in PersistentCounter::ALL {
+            if let Some(d) = f.d.get_mut(slot(c)) {
+                *d = Le64::new(fs.counters.now(c));
             }
         }
         Ok(())
@@ -275,8 +254,8 @@ pub fn counters_init(fs: &Fs) {
     let _ = SbFieldCounters::<Validated>::to_cpu(fs, &mut sb);
 
     let d: &[Le64] = sb.field::<SbFieldCounters>().map_or(&[], |f| &f.d);
-    for (i, ctr) in COUNTERS.iter().enumerate() {
-        fs.counters.mount[i].store(d.get(ctr.stable_id as usize).map_or(0, |v| v.get()), Relaxed);
+    for &c in PersistentCounter::ALL {
+        fs.counters.mount[c].store(d.get(slot(c)).map_or(0, |v| v.get()), Relaxed);
     }
 }
 
@@ -306,10 +285,10 @@ pub mod ioctl {
         user.set_head(&arg)?;
 
         let d = user.tail(&arg);
-        for (i, ctr) in COUNTERS.iter().enumerate() {
-            if ctr.stable_id < arg.nr {
-                let v = if mount { fs.counters.mount(i) } else { fs.counters.now(i) };
-                d.set(ctr.stable_id.into(), &v)?;
+        for &c in PersistentCounter::ALL {
+            if slot(c) < usize::from(arg.nr) {
+                let v = if mount { fs.counters.mount(c) } else { fs.counters.now(c) };
+                d.set(slot(c), &v)?;
             }
         }
         Ok(())

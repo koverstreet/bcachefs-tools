@@ -317,6 +317,13 @@ pub enum PersistentCounter {
     #[stable(93)] #[flags(counter)] error_throw,
 }
 
+impl PersistentCounter {
+    /// Whether it counts sectors, not occurrences.
+    pub const fn is_sectors(self) -> bool {
+        self.flags().has(CounterFlag::sectors)
+    }
+}
+
 #[whole(tail = d: [Le64])]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
