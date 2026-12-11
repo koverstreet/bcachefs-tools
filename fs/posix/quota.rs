@@ -202,7 +202,7 @@ pub fn enabled(fs: &Fs, t: QuotaType) -> bool {
 
 /// The ids an inode's usage is charged to: no project is project 0.
 pub fn qid(u: &InodeUnpacked) -> Qid {
-    Qid { q: EnumArray::new([u.bi_uid, u.bi_gid, u.bi_project.get().unwrap_or(0)]) }
+    Qid { q: EnumArray::new([u.bi_uid, u.bi_gid, u.opts.project.get().unwrap_or(0)]) }
 }
 
 #[cfg(CONFIG_BCACHEFS_QUOTA)]

@@ -71,7 +71,8 @@ pub struct InodeGeneration {
 
 xmacro! {
     /*
-     * bi_subvol and bi_parent_subvol are only set for subvolume roots:
+     * bi_subvol and bi_parent_subvol are only set for subvolume roots - and
+     * an option's place is in the unpacked inode's opts, as in v3's:
      */
     BCH_INODE_FIELDS_v2 {
         (bi_atime, 96),
@@ -85,15 +86,15 @@ xmacro! {
         (bi_nlink, 32),
         (bi_generation, 32),
         (bi_dev, 32),
-        (bi_data_checksum, 8),
-        (bi_compression, 8),
-        (bi_project, 32),
-        (bi_background_compression, 8),
-        (bi_data_replicas, 8),
-        (bi_promote_target, 16),
-        (bi_foreground_target, 16),
-        (bi_background_target, 16),
-        (bi_erasure_code, 16),
+        (bi_data_checksum, 8, opts.data_checksum),
+        (bi_compression, 8, opts.compression),
+        (bi_project, 32, opts.project),
+        (bi_background_compression, 8, opts.background_compression),
+        (bi_data_replicas, 8, opts.data_replicas),
+        (bi_promote_target, 16, opts.promote_target),
+        (bi_foreground_target, 16, opts.foreground_target),
+        (bi_background_target, 16, opts.background_target),
+        (bi_erasure_code, 16, opts.erasure_code),
         (bi_fields_set, 16),
         (bi_dir, 64),
         (bi_dir_offset, 64),
@@ -103,7 +104,10 @@ xmacro! {
 }
 
 xmacro! {
-    /* each: the field, the bits it packs in, and its type unpacked */
+    /*
+     * each: the field, the bits it packs in, and its type unpacked - or an
+     * option, its place in the unpacked inode's opts
+     */
     BCH_INODE_FIELDS_v3 {
         (bi_atime, 96, u96),
         (bi_ctime, 96, u96),
@@ -114,24 +118,24 @@ xmacro! {
         (bi_nlink, 32, u32),
         (bi_generation, 32, u32),
         (bi_dev, 32, u32),
-        (bi_data_checksum, 8, crate::types::Biased<crate::format::CsumOpt, u8>),
-        (bi_compression, 8, crate::types::Biased<crate::data::compress::CompressionOptValue, u8>),
-        (bi_project, 32, crate::types::Biased<u32, u32>),
-        (bi_background_compression, 8, crate::types::Biased<crate::data::compress::CompressionOptValue, u8>),
-        (bi_data_replicas, 8, crate::types::Biased<u8, u8>),
-        (bi_promote_target, 16, crate::types::Biased<crate::alloc::disk_groups_format::TargetEncoded, u16>),
-        (bi_foreground_target, 16, crate::types::Biased<crate::alloc::disk_groups_format::TargetEncoded, u16>),
-        (bi_background_target, 16, crate::types::Biased<crate::alloc::disk_groups_format::TargetEncoded, u16>),
-        (bi_erasure_code, 16, crate::types::Biased<bool, u16>),
+        (bi_data_checksum, 8, opts.data_checksum),
+        (bi_compression, 8, opts.compression),
+        (bi_project, 32, opts.project),
+        (bi_background_compression, 8, opts.background_compression),
+        (bi_data_replicas, 8, opts.data_replicas),
+        (bi_promote_target, 16, opts.promote_target),
+        (bi_foreground_target, 16, opts.foreground_target),
+        (bi_background_target, 16, opts.background_target),
+        (bi_erasure_code, 16, opts.erasure_code),
         (bi_fields_set, 16, crate::posix::inode_format::InodeOptIds),
         (bi_dir, 64, u64),
         (bi_dir_offset, 64, u64),
         (bi_subvol, 32, u32),
         (bi_parent_subvol, 32, u32),
-        (bi_nocow, 8, crate::types::Biased<bool, u8>),
+        (bi_nocow, 8, opts.nocow),
         (bi_depth, 32, u32),
-        (bi_inodes_32bit, 8, crate::types::Biased<bool, u8>),
-        (bi_casefold, 8, crate::types::Biased<bool, u8>),
+        (bi_inodes_32bit, 8, opts.inodes_32bit),
+        (bi_casefold, 8, opts.casefold),
         (bi_unused_ec_max_data_blocks, 8, u8),
     }
 }

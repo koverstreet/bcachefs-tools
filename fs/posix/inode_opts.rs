@@ -7,11 +7,11 @@
 //! filesystem's, an inode's, and a key's - get_io_opts(), by what the key is,
 //! the options of the inode it's in as of its snapshot for a file's data.
 //!
-//! BCH_INODE_OPTS(): the options an inode can set for itself and what's below
-//! it. Stored with a +1 bias: 0 is unset (inherit), 1 is an explicit "none";
-//! bi_fields_set says which were set on the inode itself, rather than
-//! propagated from a parent. Nothing outside this file should touch
-//! bi_<option> directly.
+//! InodeOpts, an unpacked inode's opts: the options an inode can set for
+//! itself and what's below it. Stored with a +1 bias: 0 is unset (inherit), 1
+//! is an explicit "none"; bi_fields_set says which were set on the inode
+//! itself, rather than propagated from a parent. Nothing outside this file
+//! should touch an inode's opts directly.
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{spos, BkeyI, BkeySC, POS_MIN};
@@ -23,7 +23,7 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::opts::{IoOpts, Opt, OptValue, Opts, OptsGiven};
+use crate::opts::{IoOpts, Opt, OptValue, Opts};
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms, InodeFlags};
 use crate::types::Biased;
@@ -68,23 +68,23 @@ struct Desc {
 }
 
 macro_rules! descs {
-    ($(($name:tt, $nr:tt, $($ty:tt)+)),* $(,)?) => { crate::paste! { [$(Desc {
+    ($(($name:tt, $nr:tt, $($ty:tt)+)),* $(,)?) => { [$(Desc {
         opt:    &crate::opts::opt::$name,
-        get:    |inode| inode.[<bi_ $name>].get().map(OptValue::$name),
+        get:    |inode| inode.opts.$name.get().map(OptValue::$name),
         // one its field doesn't hold is none, as one it holds that this
         // version doesn't know reads as none
-        set:    |inode, v| inode.[<bi_ $name>] = match v {
+        set:    |inode, v| inode.opts.$name = match v {
             Some(OptValue::$name(v)) => Biased::new(Some(v)).unwrap_or_default(),
             None                     => Biased::NONE,
             Some(v) => panic!("inode option {}: set to option {}'s value", stringify!($name), v.opt().name()),
         },
-        is_set: |inode| inode.[<bi_ $name>].is_some(),
+        is_set: |inode| inode.opts.$name.is_some(),
         copy:   |src, dst| {
-            let changed = dst.[<bi_ $name>] != src.[<bi_ $name>];
-            dst.[<bi_ $name>] = src.[<bi_ $name>];
+            let changed = dst.opts.$name != src.opts.$name;
+            dst.opts.$name = src.opts.$name;
             changed
         },
-    }),*] } };
+    }),*] };
 }
 
 /// In InodeOptId's order.
@@ -178,44 +178,34 @@ pub fn reinherit_attrs(dst: &mut InodeUnpacked, src: &InodeUnpacked) -> bool {
     ret
 }
 
-/// Those @inode sets - with a value this version knows.
-pub fn inode_opts_to_opts(inode: &InodeUnpacked) -> OptsGiven {
-    let mut ret = OptsGiven::default();
-
-    for v in InodeOpt::all().filter_map(|opt| opt.get(inode)) {
-        ret.set_value(v);
-    }
-    ret
-}
-
 impl IoOpts {
     /// The options that follow from others, and what doesn't combine.
     pub fn fixups(&mut self) {
+        use InodeOptId as o;
         /*
          * A derived value comes from wherever its source did: shared data's
          * options keep only what's marked as the inode's, and would lose it.
          */
         if self.background_target == TargetEncoded::NONE {
             self.background_target = self.foreground_target;
-            self.set_background_target_from_inode(self.foreground_target_from_inode());
+            self.from_inode.set(o::background_target, self.from_inode.has(o::foreground_target));
         }
-        if !self.background_compression.compresses() && !self.background_compression_from_inode() {
+        if !self.background_compression.compresses() && !self.from_inode.has(o::background_compression) {
             self.background_compression = self.compression;
-            self.set_background_compression_from_inode(self.compression_from_inode());
+            self.from_inode.set(o::background_compression, self.from_inode.has(o::compression));
         }
         if self.data_replicas == 1 {
             self.erasure_code = false;
         }
         if self.nocow {
-            let from_inode = self.nocow_from_inode();
+            let from_inode = self.from_inode.has(o::nocow);
             self.compression = CompressionOptValue::NONE;
             self.background_compression = CompressionOptValue::NONE;
             self.data_checksum = CsumOpt::none;
             self.erasure_code = false;
-            self.set_compression_from_inode(from_inode);
-            self.set_background_compression_from_inode(from_inode);
-            self.set_data_checksum_from_inode(from_inode);
-            self.set_erasure_code_from_inode(from_inode);
+            for id in [o::compression, o::background_compression, o::data_checksum, o::erasure_code] {
+                self.from_inode.set(id, from_inode);
+            }
         }
     }
 }
@@ -272,44 +262,22 @@ pub fn get_inode_key(fs: &Fs, k: BkeySC<'_, inode::Inodes>) -> IoOpts {
 pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> IoOpts {
     let mut ret = IoOpts::default();
 
-    macro_rules! get {
-        ($(($name:tt, $($ty:tt)+)),* $(,)?) => { crate::paste! { $(
-            // one its type doesn't hold - a target past ten bits - is the
-            // filesystem's, as below
-            match inode.[<bi_ $name>].get() {
-                Some(v) => {
-                    ret.$name = v;
-                    ret.[<set_ $name _from_inode>](true);
-                }
-                None => {
-                    ret.$name = fs.opts.$name.get().into();
-                    ret.[<set_ $name _from_inode>](false);
-                }
-            }
-        )* } };
-    }
-    opts::IoOpts_members!(get);
-
     /*
      * Forward compatibility: inodes written by newer versions may carry
      * checksum/compression types we don't know about — fall back to the
-     * filesystem option for new writes. Reads are unaffected, extents
-     * carry their own types. (This is why these aren't validated at
-     * btree read time: that would reject valid inodes from newer
-     * versions.)
+     * filesystem option for new writes, as for one its type doesn't hold,
+     * a target past ten bits. Reads are unaffected, extents carry their own
+     * types. (This is why these aren't validated at btree read time: that
+     * would reject valid inodes from newer versions.)
      */
-    if unlikely(ret.data_checksum.known().is_none()) {
-        ret.data_checksum = fs.opts.data_checksum.get();
-        ret.set_data_checksum_from_inode(false);
+    macro_rules! get {
+        ($(($name:tt, $($ty:tt)+)),* $(,)?) => { $(
+            let v = inode.opts.$name.get().and_then(opts::OptValueType::known);
+            ret.from_inode.set(InodeOptId::$name, v.is_some());
+            ret.$name = v.unwrap_or_else(|| fs.opts.$name.get());
+        )* };
     }
-    if unlikely(!ret.compression.valid()) {
-        ret.compression = fs.opts.compression.get();
-        ret.set_compression_from_inode(false);
-    }
-    if unlikely(!ret.background_compression.valid()) {
-        ret.background_compression = fs.opts.background_compression.get();
-        ret.set_background_compression_from_inode(false);
-    }
+    opts::IoOpts_members!(get);
 
     ret.change_cookie = fs.opt_change_cookie.get();
 
@@ -411,10 +379,11 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
     if let Some(old) = old {
         macro_rules! from_inode {
             ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { $(
-                if old.[<$name _from_inode>]() != 0 {
+                let from_inode = old.[<$name _from_inode>]() != 0;
+                if from_inode {
                     opts.$name = old.$name();
                 }
-                opts.[<set_ $name _from_inode>](old.[<$name _from_inode>]() != 0);
+                opts.from_inode.set(InodeOptId::$name, from_inode);
             )* } };
         }
         ReconcileOpt_arms!(from_inode);
@@ -428,11 +397,11 @@ pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, 
         // mistake: the filesystem's options, as get_inode() falls back to.
         if unlikely(opts.data_checksum.known().is_none()) {
             opts.data_checksum = fs.opts.data_checksum.get();
-            opts.set_data_checksum_from_inode(false);
+            opts.from_inode.set(InodeOptId::data_checksum, false);
         }
         if unlikely(!opts.background_compression.valid()) {
             opts.background_compression = fs.opts.background_compression.get();
-            opts.set_background_compression_from_inode(false);
+            opts.from_inode.set(InodeOptId::background_compression, false);
         }
     }
     Ok(opts)
@@ -476,9 +445,7 @@ fn claimed_off_path(t: &TransAttempt<'_, '_>, inum: u64, ancestor: u32, origin_s
         let inode = inode::unpack(fs, k);
 
         claimed.set |= InodeOpt::all().filter(|opt| opt.is_set(&inode)).map(InodeOpt::id).collect::<InodeOptIds>();
-        if let Some(OptValue::data_replicas(r)) = InodeOpt::of(InodeOptId::data_replicas).get(&inode) {
-            claimed.data_replicas = claimed.data_replicas.max(Some(r));
-        }
+        claimed.data_replicas = claimed.data_replicas.max(inode.opts.data_replicas.get());
         Ok(())
     })?;
 
@@ -524,12 +491,12 @@ fn merge_into_ancestor(
         }
 
         if opt.id() == InodeOptId::data_replicas {
-            let v = match (opt.get(src), claimed.data_replicas) {
-                (Some(OptValue::data_replicas(r)), Some(c)) => Some(OptValue::data_replicas(r.max(c))),
+            let v = match (src.opts.data_replicas.get(), claimed.data_replicas) {
+                (Some(r), Some(c)) => Some(r.max(c)),
                 (v, _) => v,
             };
-            if opt.get(dst) != v {
-                opt.set(dst, v);
+            if dst.opts.data_replicas.get() != v {
+                dst.opts.data_replicas = Biased::new(v).unwrap_or_default();
                 changed = true;
             }
         } else if !claimed.set.has(opt.id()) || src_is_master {

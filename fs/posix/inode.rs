@@ -44,8 +44,8 @@ use crate::util::errno::Errno;
 use crate::data::reconcile::format::ExtentReconcile;
 use crate::posix::dirent_format::DType;
 use crate::posix::inode_format::{BLOCKDEV_INODE_MAX, Inode, InodeAllocCursor, InodeGeneration,
-    InodeOptId, InodeV2, InodeV3, INODEv3_FIELDS_START_INITIAL, InodeOptId_arms, InodeFlags,
-    BCH_INODE_FIELDS_v3};
+    InodeOptId, InodeV2, InodeV3, INODEv3_FIELDS_START_INITIAL, InodeFlags, BCH_INODE_FIELDS_v3};
+use crate::opts::InodeOpts;
 use crate::posix::logged_ops_format::LoggedOpsInum;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_ISGID};
@@ -78,8 +78,25 @@ use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature, Deleted, 
 #[allow(non_camel_case_types)]
 pub type u96 = u64;
 
-macro_rules! __bch_inode_unpacked_0 {
-    ([$($(#[$m:meta])* pub $f:ident: $ft:ty),* $(,)?] $(($_name:tt, $_bits:tt, $($_ty:tt)+)),* $(,)?) => { ::paste::paste! {
+// An inode field list, BCH_INODE_FIELDS_v2 or _v3, for m!: `places`, as
+// m! { name (place) = bits, .. }, the way C uses them - each user defines its
+// own m, as C code defines its own x() - a field's place in InodeUnpacked its
+// name, an option's in its opts; `typed`, as m! { [pre] (name, Type) .. },
+// the fields with a type of their own.
+macro_rules! inode_fields {
+    (@ $k:ident $m:ident $pre:tt [$($t:tt)*] [$($p:tt)*] ($name:ident, $bits:tt, opts.$o:ident) $($rest:tt)*) => {
+        inode_fields! { @ $k $m $pre [$($t)*] [$($p)* $name (opts.$o) = $bits,] $($rest)* }
+    };
+    (@ $k:ident $m:ident $pre:tt [$($t:tt)*] [$($p:tt)*] ($name:ident, $bits:tt $(, $($ty:tt)+)?) $($rest:tt)*) => {
+        inode_fields! { @ $k $m $pre [$($t)* $(($name, $($ty)+))?] [$($p)* $name ($name) = $bits,] $($rest)* }
+    };
+    (@ typed $m:ident [$($pre:tt)*] [$($t:tt)*] $p:tt) => { $m! { [$($pre)*] $($t)* } };
+    (@ places $m:ident $pre:tt $t:tt [$($p:tt)*]) => { $m! { $($p)* } };
+    ([$k:ident $m:ident $pre:tt] $($e:tt),* $(,)?) => { inode_fields! { @ $k $m $pre [] [] $($e)* } };
+}
+
+macro_rules! __bch_inode_unpacked {
+    ([$($(#[$m:meta])* pub $f:ident: $ft:ty),* $(,)?] $(($_name:tt, $($_ty:tt)+))*) => { ::paste::paste! {
         #[repr(C)]
         #[derive(Clone, Copy, Debug, Default, MaybeZeroable, TypeInfo, BitfieldMembers)]
         pub struct InodeUnpacked {
@@ -122,7 +139,7 @@ macro_rules! __bch_inode_unpacked_0 {
         };
     } };
 }
-BCH_INODE_FIELDS_v3!(__bch_inode_unpacked_0 [
+BCH_INODE_FIELDS_v3!(inode_fields [typed __bch_inode_unpacked [
     pub bi_inum: u64,
     pub bi_snapshot: u32,
     pub bi_journal_seq: u64,
@@ -133,7 +150,8 @@ BCH_INODE_FIELDS_v3!(__bch_inode_unpacked_0 [
     #[members]
     pub bi_flags: InodeUnpackedBiFlags,
     pub bi_mode: umode_t,
-]);
+    pub opts: InodeOpts,
+]]);
 
 #[bitfield(u32)]
 pub struct InodeUnpackedBiFlags {
@@ -145,22 +163,17 @@ pub struct InodeUnpackedBiFlags {
 }
 
 macro_rules! __V3_FIELDS_MAX_BYTES {
-    ($(($_name:tt, $_bits:tt $(, $_ty:ty)?)),* $(,)?) => {
+    ($(($_name:tt, $_bits:tt $(, $($_ty:tt)+)?)),* $(,)?) => {
         #[allow(non_upper_case_globals)]
         const V3_FIELDS_MAX_BYTES: usize = 0 + (0 $(+ 8 + (($_bits) as usize) / 8)*);
     };
 }
 BCH_INODE_FIELDS_v3!(__V3_FIELDS_MAX_BYTES);
 
-// The inode x-macros as m! { name = arg, ... }, the way C uses them: each
-// user defines its own m, as C code defines its own x().
-macro_rules! name_eq_arg {
-    ([$m:ident] $(($name:tt, $arg:tt $(, $_ty:ty)?)),* $(,)?) => { $m! { $($name = $arg,)* } };
-}
 #[allow(unused_macros)]
-macro_rules! inode_fields_v2 { ($m:ident) => { crate::posix::inode_format::BCH_INODE_FIELDS_v2!(name_eq_arg [$m]) }; }
+macro_rules! inode_fields_v2 { ($m:ident) => { crate::posix::inode_format::BCH_INODE_FIELDS_v2!(inode_fields [places $m []]) }; }
 #[allow(unused_macros)]
-macro_rules! inode_fields_v3 { ($m:ident) => { crate::posix::inode_format::BCH_INODE_FIELDS_v3!(name_eq_arg [$m]) }; }
+macro_rules! inode_fields_v3 { ($m:ident) => { crate::posix::inode_format::BCH_INODE_FIELDS_v3!(inode_fields [places $m []]) }; }
 
 // ── Packing ──────────────────────────────────────────────────────────────
 
@@ -173,7 +186,7 @@ const V3_FIELDS_OFFSET: usize = offset_of!(InodeV3, repr.fields);
 /// @nr_fields, in inode_fields_v3!() order if @v3, else inode_fields_v2!(),
 /// the rest left as they are. @decode reads one field, of so many bits, from
 /// the start of a slice: its value and length. Err(the field number) at a
-/// field that doesn't decode, or is too big for its field in @u.
+/// field that doesn't decode, or is too big for its bits or its field in @u.
 #[allow(unused_assignments)]
 fn unpack_fields(
     u:         &mut InodeUnpacked,
@@ -185,12 +198,15 @@ fn unpack_fields(
     let mut fieldnr = 0;
 
     macro_rules! fields {
-        ($($name:ident = $bits:literal,)*) => {$(
+        ($($name:ident ($($place:tt)+) = $bits:literal,)*) => {$(
             if fieldnr == nr_fields {
                 return Ok(());
             }
             let (v, len) = decode(in_, $bits).ok_or(fieldnr)?;
-            u.$name = v.try_into().ok().and_then(IntRepr::try_from_bits).ok_or(fieldnr)?;
+            if v >> $bits != 0 {
+                return Err(fieldnr);
+            }
+            u.$($place)+ = v.try_into().ok().and_then(IntRepr::try_from_bits).ok_or(fieldnr)?;
             in_ = &in_[len..];
             fieldnr += 1;
         )*};
@@ -321,7 +337,7 @@ fn try_unpack(k: BkeySC<'_, Inodes<Unvalidated>>)
 fn unpack_error(fs: &Fs, k: BkeySC<'_, Inodes<Unvalidated>>, u: &InodeUnpacked,
                 fieldnr: usize) {
     macro_rules! names {
-        ($($name:ident = $bits:literal,)*) => { &[$(stringify!($name),)*] };
+        ($($name:ident $_place:tt = $bits:literal,)*) => { &[$(stringify!($name),)*] };
     }
     let names: &[&str] = if matches!(k.typed(), InodesTyped::inode_v3(_)) {
         inode_fields_v3!(names)
@@ -411,8 +427,8 @@ pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [u64; INODE_ROOM_U64S]> {
     let (mut used_len, mut used_nr) = (0, 0);
 
     macro_rules! fields {
-        ($($name:ident = $bits:literal,)*) => {$(
-            let v: u64 = inode.$name.into_bits().into();
+        ($($name:ident ($($place:tt)+) = $bits:literal,)*) => {$(
+            let v: u64 = inode.$($place)+.into_bits().into();
             len += varint::encode(&mut fields[len..], v);
             if $bits > 64 {
                 len += varint::encode(&mut fields[len..], 0);
@@ -438,14 +454,14 @@ pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [u64; INODE_ROOM_U64S]> {
             .unwrap_or_else(|(_, fieldnr)| panic!("packed inode doesn't unpack, at field {fieldnr}"));
 
         macro_rules! check {
-            ($($name:ident),*) => {$(
-                assert_eq!(u.$name, inode.$name, concat!("packed inode's ", stringify!($name)));
+            ($($($place:ident).+),*) => {$(
+                assert_eq!(u.$($place).+, inode.$($place).+, concat!("packed inode's ", stringify!($($place).+)));
             )*};
         }
         check!(bi_inum, bi_hash_seed, bi_sectors, bi_size, bi_version, bi_mode);
 
         macro_rules! fields {
-            ($($name:ident = $bits:literal,)*) => { check!($($name),*); };
+            ($($name:ident ($($place:ident).+) = $bits:literal,)*) => { check!($($($place).+),*); };
         }
         inode_fields_v3!(fields);
     }
@@ -884,8 +900,8 @@ fn fields_to_text(out: &mut Printbuf, inode: &InodeUnpacked) {
     writeln!(out, "bi_version={}", inode.bi_version);
 
     macro_rules! field {
-        ($($name:ident = $bits:literal,)*) => {
-            $(writeln!(out, concat!(stringify!($name), "={}"), inode.$name.into_bits());)*
+        ($($name:ident ($($place:tt)+) = $bits:literal,)*) => {
+            $(writeln!(out, concat!(stringify!($name), "={}"), inode.$($place)+.into_bits());)*
         };
     }
     inode_fields_v3!(field);
@@ -1691,16 +1707,11 @@ pub fn init_late(
             }
         }
 
-        macro_rules! inherit {
-            ($(($name:ident, $($rest:tt)*)),* $(,)?) => { crate::paste! {
-                $(inode.[<bi_ $name>] = parent.[<bi_ $name>];)*
-            } };
-        }
-        InodeOptId_arms!(inherit);
+        inode.opts = parent.opts;
     }
 
     if !inode.is_dir() {
-        inode.bi_casefold = Biased::NONE;
+        inode.opts.casefold = Biased::NONE;
     }
 
     if inode.casefold(fs) {
@@ -1758,7 +1769,7 @@ pub fn set_casefold(
 
     fs.check_set_feature(SbFeature::casefolding);
 
-    inode.bi_casefold = Biased::new(Some(v)).expect("a bool fits its field");
+    inode.opts.casefold = Biased::new(Some(v)).expect("a bool fits its field");
     crate::posix::inode_opts::InodeOpt::of(InodeOptId::casefold).set_own(inode, true);
 
     namei::maybe_propagate_has_case_insensitive(t, inum, inode)
@@ -1806,7 +1817,7 @@ impl InodeUnpacked {
 
     /// Whether it's casefolded - set on it, or the filesystem's option.
     pub fn casefold(&self, fs: &Fs) -> bool {
-        self.bi_casefold.get().unwrap_or_else(|| fs.opts().casefold.get())
+        self.opts.casefold.get().unwrap_or_else(|| fs.opts().casefold.get())
     }
 
     /// The links bi_nlink leaves out: as nlink_bias().
@@ -1879,12 +1890,7 @@ impl InodeUnpacked {
     /// Whether any per-inode option is set - what BCH_INODE_has_inode_opts
     /// records.
     pub fn has_opts(&self) -> bool {
-        macro_rules! any_set {
-            ($(($name:ident, $($rest:tt)*)),* $(,)?) => { crate::paste! {
-                false $(|| self.[<bi_ $name>].is_some())*
-            } };
-        }
-        InodeOptId_arms!(any_set)
+        self.opts != InodeOpts::default()
     }
 }
 
@@ -1986,7 +1992,7 @@ mod tests {
             bi_uid:       1000,
             bi_nlink:     3,
             bi_dir:       4097,
-            bi_casefold:  Biased::new(Some(false)).unwrap(),
+            opts:         InodeOpts { casefold: Biased::new(Some(false)).unwrap(), ..Default::default() },
             ..Default::default()
         }
     }
@@ -2012,7 +2018,7 @@ mod tests {
         assert_eq!(v.bi_uid, u.bi_uid);
         assert_eq!(v.bi_nlink, u.bi_nlink);
         assert_eq!(v.bi_dir, u.bi_dir);
-        assert_eq!(v.bi_casefold, u.bi_casefold);
+        assert_eq!(v.opts, u.opts);
         // An option field is set - bi_casefold - so pack sets has_inode_opts:
         assert!(v.flag(InodeFlags::has_inode_opts));
     }

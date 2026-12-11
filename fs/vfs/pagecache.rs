@@ -342,7 +342,7 @@ impl SectorState {
 
 impl InodeInfo {
     pub fn data_replicas(&self) -> u32 {
-        let r = self.ei_inode.bi_data_replicas.get().get();
+        let r = self.ei_inode.opts.get().data_replicas.get();
         u32::from(r.unwrap_or_else(|| self.fs().opts.data_replicas.get()))
     }
 

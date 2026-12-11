@@ -86,7 +86,7 @@ pub(crate) fn parent_inum(inum: SubvolInum, inode: &InodeUnpacked) -> SubvolInum
 /// Whether @dir's new inodes go below 2^32: its own inodes_32bit, else the
 /// filesystem's.
 pub(crate) fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
-    dir.bi_inodes_32bit.get().unwrap_or_else(|| fs.opts().inodes_32bit.get())
+    dir.opts.inodes_32bit.get().unwrap_or_else(|| fs.opts().inodes_32bit.get())
 }
 
 // ── Create, link, unlink, rename ─────────────────────────────────────────
@@ -1175,8 +1175,8 @@ pub fn check_inode_has_case_insensitive(
     if !inode.is_dir() {
         // Old versions set bi_casefold for non dirs, but that's unnecessary
         // and wasteful
-        if inode.bi_casefold.is_some() {
-            inode.bi_casefold = Biased::NONE;
+        if inode.opts.casefold.is_some() {
+            inode.opts.casefold = Biased::NONE;
             *do_update = true;
         }
         return Ok(());

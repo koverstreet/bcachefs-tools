@@ -90,7 +90,7 @@ impl FileattrSet {
         }
 
         if let Some(project) = self.project {
-            bi.bi_project = Biased::new(Some(project)).map_err(|()| fs.err(Errcode::projid_too_big))?;
+            bi.opts.project = Biased::new(Some(project)).map_err(|()| fs.err(Errcode::projid_too_big))?;
             InodeOpt::of(InodeOptId::project).set_own(bi, true);
         }
 
@@ -185,7 +185,7 @@ impl InodeAttrs for InodeInfo {
                 return fs.throw(Errcode::projid_too_big);
             }
             // none is project 0
-            if self.ei_inode.bi_project.get().get().unwrap_or(0) != fa.fsx_projid {
+            if self.ei_inode.opts.get().project.get().unwrap_or(0) != fa.fsx_projid {
                 s.project = Some(fa.fsx_projid);
             }
         }

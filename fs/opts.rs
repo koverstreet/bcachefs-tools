@@ -128,9 +128,16 @@ pub type AtomicOptsMask = bitvec::array::BitArray<[core::sync::atomic::AtomicUsi
     #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
     pub struct IoOpts = io {
         /* the options that are the inode's, not the filesystem's */
-        from_inode: InodeOptIds,
+        pub from_inode: InodeOptIds,
         pub change_cookie: u32,
     }
+)]
+#[slice(
+    /// An inode's options, as it has them: each set or not, by it or what
+    /// it inherited - bi_fields_set says which. InodeUnpacked's opts.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, MaybeZeroable, TypeInfo, cstruct_macros::VolatileValue)]
+    pub struct InodeOpts = inode map(crate::types::Biased<T, u32>) {}
 )]
 #[slice(
     /* subset of BCH_INODE_FIELDS: its values bi_fields_set's bits */
@@ -661,23 +668,6 @@ pub struct Opts {
           hint = "%")]
     pub ec_stripe_buf_limit: u8,
 }
-
-macro_rules! io_opts_from_inode {
-    ($(($name:ident, $ty:ty)),* $(,)?) => { ::paste::paste! {
-        impl IoOpts {
-            $(
-                pub fn [<$name _from_inode>](&self) -> bool {
-                    self.from_inode.has(InodeOptId::$name)
-                }
-
-                pub fn [<set_ $name _from_inode>](&mut self, v: bool) {
-                    self.from_inode.set(InodeOptId::$name, v)
-                }
-            )*
-        }
-    } };
-}
-IoOpts_members!(io_opts_from_inode);
 
 /// By index(): bch_opts' #[opt]s.
 pub static OPTS: [&'static dyn Opt; NR] = Opts::TABLE;

@@ -134,7 +134,7 @@ impl ExtentReconcile {
         macro_rules! opts {
             ($(($name:tt, $nr:expr, $ty:ty)),* $(,)?) => { crate::paste! { $(
                 r.[<set_ $name>](truncated(opts.$name, Self::[<$name:upper _BITS>]));
-                r.[<set_ $name _from_inode>](opts.[<$name _from_inode>]().into());
+                r.[<set_ $name _from_inode>](opts.from_inode.has(crate::opts::InodeOptId::$name).into());
             )* } };
         }
         ReconcileOpt_arms!(opts);

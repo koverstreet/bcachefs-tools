@@ -349,7 +349,7 @@ mod vfs {
     use crate::btree::bkey::pos;
     use crate::btree::iter::CommitFlags;
     use crate::errcode::Errcode;
-    use crate::posix::inode_opts::{self, InodeOpt};
+    use crate::posix::inode_opts::InodeOpt;
     use crate::locking::MemallocFlags;
     use crate::opts::{self, OptChange, OptValue};
     use crate::types::CStatic;
@@ -469,7 +469,6 @@ mod vfs {
     {
         let fs = v.fs();
         let inode = &v.inode();
-        let inode_opts = inode_opts::inode_opts_to_opts(inode);
 
         let Some(opt) = name.to_str().ok().and_then(opts::opt_lookup)
             .filter(|&opt| InodeOpt::from_opt(opt).is_some()) else {
@@ -479,7 +478,7 @@ mod vfs {
             return Err(fs.err(Errcode::EINVAL_xattr_get_not_inode_opt));
         };
 
-        let Some(v) = inode_opts.get(opt).filter(|_| all || inode_opt.is_own(inode)) else {
+        let Some(v) = inode_opt.get(inode).filter(|_| all || inode_opt.is_own(inode)) else {
             return Err(Errcode::ENODATA_xattr_bcachefs_get_undefined.into());
         };
 
