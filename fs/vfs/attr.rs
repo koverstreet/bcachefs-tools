@@ -154,9 +154,7 @@ impl InodeAttrs for InodeInfo {
         fa.fsx_projid = self.ei_quota.lock().ei_qid.q[QuotaType::QTYP_PRJ];
     }
 
-    /// @dentry is this inode's.
-    fn fileattr_set(&self, dentry: Dentry<'_>, fa: &mut c::file_kattr)
-        -> Result<(), BchError>
+    fn fileattr_set(&self, fa: &mut c::file_kattr) -> Result<(), BchError>
     {
         let fs = self.fs();
         let all = FLAGS.iter().fold(F::empty(), |m, f| m | f.0);
@@ -199,7 +197,7 @@ impl InodeAttrs for InodeInfo {
         }
 
         if s.casefold.is_some() {
-            dentry.casefold_changed();
+            self.vfs().casefold_changed();
         }
         Ok(())
     }

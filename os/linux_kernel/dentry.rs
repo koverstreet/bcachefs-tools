@@ -195,6 +195,14 @@ impl<'a, I> Dentry<'a, I> {
     }
 }
 
+impl<S, St> VfsInode<S, St> {
+    pub fn casefold_changed(&self) {
+        let Some(d) = NonNull::new(unsafe { c::d_find_alias(self.as_ptr()) }) else { return };
+        unsafe { Dentry::<Any>::borrow_raw(d.as_ptr()) }.casefold_changed();
+        unsafe { c::dput(d.as_ptr()) }
+    }
+}
+
 impl<'a, I: IsInode> Dentry<'a, I> {
     pub fn inode(&self) -> RefBorrow<'a, I> {
         self.inode_opt().expect("the inode of a negative dentry")

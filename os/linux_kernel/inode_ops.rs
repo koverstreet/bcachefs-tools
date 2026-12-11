@@ -40,7 +40,7 @@ pub trait InodeAttrs: IsInode + Sized {
     /// access ACL.
     fn set_acl(&self, acl: Option<&PosixAcl>, ty: AclType, mode: Option<umode_t>) -> Result<(), Self::Error>;
     fn fileattr_get(&self, fa: &mut c::file_kattr);
-    fn fileattr_set(&self, dentry: Dentry<'_, Self>, fa: &mut c::file_kattr) -> Result<(), Self::Error>;
+    fn fileattr_set(&self, fa: &mut c::file_kattr) -> Result<(), Self::Error>;
     fn listxattr(dentry: Dentry<'_, Self>, buf: Option<&mut [u8]>) -> Result<usize, Self::Error>;
 }
 
@@ -155,7 +155,7 @@ crate::vfs_ops! {
     /// vfs_fileattr_set() has checked the caller owns the inode.
     fn fileattr_set(dentry: Dentry<'_, Self::Inode>, fa: &mut c::file_kattr) -> Result<(), Self::Error>
     {
-        dentry.inode().fileattr_set(dentry, fa)
+        dentry.inode().fileattr_set(fa)
     }
         => from (_caller: Caller<'_>, dentry: Dentry<'_, Self::Inode>, fa: &mut c::file_kattr)
         { (dentry, fa) };

@@ -28,7 +28,7 @@ use crate::os::iattr::ATTR_CTIME;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::inode_format::{InodeFlags, InodeOptId};
 use crate::posix::inode_opts::InodeOpt;
-use crate::posix::inode_info::InodeInfo;
+use crate::posix::inode_info::{InodeInfo, Vfs};
 use crate::posix::xattr_format::Xattr;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{BchError, Errcode, Found};
@@ -507,12 +507,9 @@ fn inode_opt_set(
     Ok(())
 }
 
-/// Set option @name on @v to @value, or with None, go back to inheriting it:
-/// @parent gives the parent directory's inode, None at the root. The option
-/// set - casefolding's change is the caller's to show.
 pub fn bcachefs_set(v: &InodeInfo, name: &[u8], value: Option<&[u8]>,
                     parent: impl FnOnce() -> Result<Option<InodeUnpacked>, BchError>)
-    -> Result<InodeOpt, BchError>
+    -> Result<(), BchError>
 {
     let fs = v.fs();
 
@@ -568,7 +565,10 @@ pub fn bcachefs_set(v: &InodeInfo, name: &[u8], value: Option<&[u8]>,
     }
 
     change.post_set(None, v.inode().bi_inum, opt, v_parsed);
-    Ok(inode_opt)
+    if inode_opt.id() == InodeOptId::casefold {
+        v.v.casefold_changed();
+    }
+    Ok(())
 }
 
 #[cfg(kernel)]
@@ -633,11 +633,7 @@ mod vfs {
         fn set(dentry: Dentry<'_>, inode: &InodeInfo, name: &CStr, value: Option<&[u8]>, _flags: i32)
             -> Result<(), BchError>
         {
-            let opt = bcachefs_set(inode, name.to_bytes(), value, || Ok(dentry.parent_inode()))?;
-            if opt.id() == InodeOptId::casefold {
-                dentry.casefold_changed();
-            }
-            Ok(())
+            bcachefs_set(inode, name.to_bytes(), value, || Ok(dentry.parent_inode()))
         }
     }
 

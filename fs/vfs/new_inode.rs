@@ -83,6 +83,10 @@ impl<St> Vfs for VfsInode<Fs, St> {
         VfsInode::size_extend(self, size);
     }
 
+    fn casefold_changed(&self) {
+        VfsInode::casefold_changed(self);
+    }
+
     type CachedAcl = Option<PosixAcl>;
 
     fn alloc_cached_acl(t: &TransAttempt<'_, '_>, acl: Option<&[AclEntry]>)

@@ -590,7 +590,7 @@ impl BcachefsFs {
         match xattr_name(name)? {
             XattrName::Stored(ty, name) => xattr::stored_set(inode, ty, name, value, flags),
             XattrName::Opt { name, effective: false } =>
-                xattr::bcachefs_set(inode, name, value, || self.parent_inode(inode)).map(drop),
+                xattr::bcachefs_set(inode, name, value, || self.parent_inode(inode)),
             // Nothing, as the kernel's: xattrs in this namespace are inherited
             XattrName::Opt { effective: true, .. } => Ok(()),
         }.map_err(ReplyErr::errno)

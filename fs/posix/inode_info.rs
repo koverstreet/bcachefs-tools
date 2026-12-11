@@ -180,6 +180,7 @@ pub trait Vfs {
     fn fold_times(&self, _fs: &Fs, _bi: &mut InodeUnpacked) {}
     fn set_blocks(&self, _blocks: u64) {}
     fn size_extend(&self, _size: u64) {}
+    fn casefold_changed(&self) {}
 
     type CachedAcl;
     fn alloc_cached_acl(_t: &TransAttempt<'_, '_>, _acl: Option<&[AclEntry]>)
