@@ -1,5 +1,247 @@
 # Changelog
 
+## v1.40.0 - Sat Dec 12 2026
+
+### Major changes:
+
+#### bcachefs is now written in Rust
+
+No C remains in the codebase, apart from shim code in the vendored kernel Rust
+support. After the initial translation, major refactoring was done to convert
+to Rust async from manual C continuation passing style, for unsafety removal,
+and general architectural cleanups.
+
+Notably, this also gives us major improvements to portability; the new os/
+portability layer is much easier to work with than the previous C header
+compatibility mess, and the os/ compatibility layer will itself be reduced as
+we break out library code into nostd crates.
+
+#### Building the kernel module
+
+The module, and DKMS, need rustc (>= 1.89), rust-src and bindgen (`cargo
+install bindgen-cli`), plus the kernel's headers. On kernels from 7.4 built
+with Rust, where rustc matches the one the kernel was built with, the module
+uses the kernel's own Rust support; otherwise it builds bcachefs's vendored
+copy, which is what needs rust-src. A prebuilt module doesn't need Rust.
+
+DKMS checks all of this up front and says exactly what's missing. It refuses
+kernels built with RANDSTRUCT, or with CFI but without Rust, and the vendored
+Rust on FineIBT kernels.
+
+For packagers: `fs/vendor` is gone. `dkms install` copies the crates the
+module needs from wherever cargo has their source - its registry, a git
+checkout, a vendored tarball's `vendor/`, or a distro's own registry - and the
+module build itself stays offline.
+
+The Rust MSRV has been increased from 1.85 to 1.89.
+
+#### On-disk format version 1.40
+
+Version 1.40 (`inline_data_csum`) is taken when a filesystem first needs it:
+
+ - Inline data extents carry their own checksums: writes add them, scrub
+   checks them, and a failing one is poisoned and its damage recorded.
+ - Stripe backpointers carry the stripe index, so two stripes sharing a block
+   while one replaces the other no longer share a backpointer.
+ - Erasure coded stripes can have more than two parity blocks (see below).
+ - Stripes have a `needs_raise` bit, for raising an existing stripe's
+   redundancy.
+ - The stripe LRU is split in two. It served two readers wanting different
+   orders: stripe reuse, looking for a stripe a new one can be packed into,
+   and copygc, looking for the emptiest stripes. Ordered for reuse, it served
+   neither. Reuse walked every stripe under the stripe head and write point
+   locks, skipping the ones it couldn't use: about 85% of CPU during a RAID6
+   reconcile, and a write asleep on the stripes it walked wedged stripe
+   creation and deletion. Copygc compared room in a stripe, which isn't how
+   full it is. Now copygc has a stripe fragmentation LRU, ordered by how full a
+   stripe's data blocks are on the same scale as the bucket fragmentation
+   LRUs, and reuse has its own LRU, keyed by stripe kind and then live blocks,
+   so every stripe it walks fits.
+
+Upgrading a filesystem with stripes to 1.40, or downgrading it, moves the
+stripe backpointers and the stripe LRU entries: the first mount runs
+`check_backpointers_to_extents`, `check_extents_to_backpointers`,
+`check_reconcile_work`, `check_lrus` and `check_alloc_to_lru_refs`, which on a
+large erasure coded filesystem takes a while.
+
+Where `version_upgrade` doesn't allow 1.40, a write that wants a stripe with
+more than two parity blocks is replicated instead.
+
+The oldest metadata version anything reads is now 0.14
+(`btree_ptr_sectors_written`). Mount already refused older filesystems; now
+the tools do too. A filesystem that old has to be upgraded by an older
+bcachefs-tools' fsck first.
+
+#### Erasure coding
+
+ - More than two parity blocks: `data_replicas` goes up to 4 with erasure
+   coding, that is, 3 parity blocks. Parity is computed by new SIMD kernels
+   (SSSE3, AVX2, AVX-512, GFNI and NEON), picked at module init. The kernel's
+   raid6 library is no longer used.
+ - Raising `data_replicas` raises existing stripes: when every extent in a
+   stripe wants more redundancy, the stripe is rebuilt with more parity rather
+   than each extent being rewritten into a new stripe.
+ - Stripe repair: reconcile repairs stripes in the background. A stripe that
+   has lost a block is rebuilt. One that can't be rebuilt at its width,
+   because too few devices are left, is narrowed: its data is moved off the
+   blocks that have to go, then the stripe is rebuilt. One that can't be
+   reconstructed at all is rebuilt around what's left. Scrub repairs a bad
+   stripe block instead of invalidating it.
+ - Device removal and evacuation wait for stripes being repaired on the
+   device.
+ - Stripe reuse and copygc now use separate LRUs. Reuse walked every stripe
+   under the stripe head and write point locks: about 85% of CPU in a RAID6
+   reconcile (feedc0de's profile), and it could wedge stripe creation and
+   deletion behind a sleeping write.
+ - Copygc's stripe evacuation can move a full bucket, so sparse stripes
+   actually get freed.
+ - Stripes being written are no longer held to `ec_stripe_buf_limit`. Stripe
+   buffer memory is charged against a budget.
+ - `new_stripes` in debugfs shows the stripes being made, block by block.
+
+#### Subvolume deletion
+
+Unlinking a subvolume now revokes it on the spot: operations on it get ESTALE,
+and the deletion itself no longer waits uninterruptibly for every inode of
+the subvolume to be freed. Something holding a file open (a loop device, an
+NFS export, a CSI driver; GH #1041) used to keep the delete worker in D state,
+and every later deletion and going read-only queued behind it.
+
+Subvolumes still unlinked when the filesystem went down are now finished at
+the next mount (GH #1210). The delete worker's list was only in memory, so a
+week of podman layers (9768 subvolumes, 403G) survived two reboots and was
+only freed by an explicit fsck.
+
+#### Fewer dependencies
+
+The tools no longer depend on libuuid, libaio, libunwind, libudev, libfuse3,
+libkeyutils, libsodium or Python. Device scanning reads udev's database and
+event socket directly, the keyring is the `linux-keyutils` crate, and
+passphrase key derivation is RustCrypto's scrypt, pinned by a test to give
+exactly the key libsodium did. FUSE support is always built: fuser talks to
+`/dev/fuse` itself. The MSRV is 1.89.
+
+Debian packages ship `bcachefs-archive-keyring`, so apt.bcachefs.org's
+signing key arrives, and can be rotated, with ordinary upgrades.
+
+### Features
+
+ - New option `journal_replicas`.
+ - New options `writeback_bytes_in_flight` (default 64M) and
+   `writeback_ios_in_flight` (64) bound writeback's IO in flight. Under
+   memory pressure, writeback used to keep issuing until the OOM killer had
+   nothing left to kill.
+ - Setting an option to a value too big for its superblock field is an error
+   (`ERANGE_option_too_big`) from `set-fs-option`, `format` and sysfs. It used
+   to be truncated silently.
+ - Error messages say where the error was raised, e.g. which allocation
+   failed in an ENOMEM (GH #1244).
+ - `internal/trigger_copygc` in sysfs runs a copygc pass over every device on
+   demand.
+ - The FUSE daemon's log goes to journald (identifier `bcachefs`). A FUSE
+   mount that died used to leave nothing behind.
+ - The tools' HTTP server for a userspace filesystem's sysfs takes writes, by
+   PUT or POST.
+ - Closing an fsck's file descriptor cancels the fsck, online or offline.
+ - A filesystem with a block size bigger than the page size can be fscked
+   offline through the chardev without `CONFIG_TRANSPARENT_HUGEPAGE`; only
+   mounting needs it.
+ - A failed device remove names the data types still on the device. "insufficient
+   devices online for replicas entry" says how many sectors the entry
+   accounts for; none means a stale entry.
+ - `kvdb`: get and update raw values (`-r`), copy keys, set without triggers,
+   set fields by unpacked inode name and `ptrs[N].field`, and work on interior
+   nodes (`-L <level>`).
+ - `bcachefs format --source` and `migrate` copy ACLs in bcachefs's own
+   format. They skip, and name, an xattr too big for a bcachefs key instead of
+   failing. Migrate pins its reservation file on f2fs, whose GC would
+   otherwise move the new superblock.
+ - New `disk_reservation_enospc` tracepoint, superblock counters for events
+   that were only log lines, and time stats for btree node allocation
+   failures.
+
+### Behaviour changes
+
+ - fsck exits 1, not 9, when it fixed errors.
+ - `journal_scrub=no` turned journal scrub *on*: every unclean mount
+   scrubbed. Fixed. The default, `unclean`, still does nothing for now.
+ - `journal_rewind=` refuses a target that isn't a flush entry
+   (`EINVAL_journal_rewind_not_flush`). Rewinding into noflush entries could
+   reach data already discarded.
+ - Changing `foreground_target` no longer rescans every extent when
+   `background_target` is set. On a ~190T filesystem whose foreground target
+   was switched by a governor, each change cost a 10-60 minute scan.
+ - Changing a device's label never rescans the device's data.
+ - A data move that can't read because a device is offline parks until the
+   device is back; it used to retry thousands of times a second. Reconcile
+   work that failed for a transient reason comes off the parked list.
+ - Copygc runs as soon as the filesystem goes read-write.
+ - New replicas entries are marked as their keys go into the journal, and the
+   superblock is written once per journal flush, not once per commit that
+   adds an entry.
+ - The btree node cannibalize lock is taken only when actually low on memory.
+   Scrubs that rewrite many nodes were serialized on it, and under real
+   memory pressure it was dropped before it could be used.
+ - The inode cache's hash tables are about 40% smaller.
+ - The key cache shrinker frees in the default batch, outside RCU, and
+   shrinks its table afterwards.
+ - Reading `bcachefs.*` xattrs for an unknown or non-inode option returns
+   EINVAL, not a private error code that printed as "unknown error".
+ - Partitions on rotational disks are detected as rotational. They always
+   read as non-rotational.
+ - Journal writes stick to the last write's devices unless those are slow.
+ - The `READDIR_FLAGS` ioctl's entries carry their length (new ioctl number).
+   The tools validate the accounting, usage, subvolume list and
+   online_iter replies.
+
+### Bugfixes
+
+Forward progress: this release fixes essentially every deadlock and stall
+that was causing test timeouts in CI. Among them: lock cycles the cycle
+detector missed, umount waiting on journal reclaim writing alloc leaves one
+key at a time, a stream of interior updates holding the journal pin until it
+filled, evacuating into a full filesystem eating copygc's reserve,
+allocations waiting on discards that needed a journal flush nobody did, and
+a btree node with an invalid key retried on the same replica forever.
+
+The lists below are partial; the full history is in git.
+
+Bugs in the C that the conversion found:
+
+ - Bitrot repair of a compressed extent wrote a checksum over more than its
+   data.
+ - A data move that cut a large extent into pieces could drop the good copy
+   if a later piece failed its checksum.
+ - Dropping an invalid key while reading a btree node truncated the rest of
+   the bset.
+ - A btree node read retry read into a buffer that had already been freed.
+ - The rewind limit on disk could be newer than the write carried, so discard
+   could free a bucket a rewind still needed.
+ - A backpointer scan that failed an allocation stopped and reported
+   success, ending evacuate and fsck early.
+ - Double allocation repair restored the wrong extent, and took more than one
+   fsck.
+ - A write could wait on mempool memory that only its own extent would give
+   back.
+
+Other fixes:
+
+ - A device going read-only didn't flush its write cache: writes after the
+   journal's last flush stayed volatile, though counted as durable.
+ - After a crash, a file unlinked while open could stay undeleted if its
+   inherited version had a child snapshot (agostonszepessy).
+ - fsck repairs much more of the snapshot tree and subvolumes, and fixes
+   a stale and a missing backpointer in the same bucket in one pass.
+ - `promote_target` on durability 0 devices promoted nothing (GH #1222,
+   webstrand).
+ - Spurious `data_decompress_err` counts on top of checksum errors.
+ - Quota: transfer limit check double-counted; snapshot inodes charged but
+   never counted.
+ - `format --source` wrote directory ACL flags after the children, which fsck
+   then flagged on every directory with an ACL.
+ - Online fsck output to an unread descriptor pinned kernel memory without
+   limit.
+
 ## v1.39.7 - Sun Oct 4 2026
 
 ### Major changes:
