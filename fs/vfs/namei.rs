@@ -12,6 +12,7 @@ use crate::c;
 use crate::errcode::{BchError, Errcode};
 use crate::os::file::OpeningTmpfile;
 use crate::os::inode_ops::InodeOps;
+use crate::os::kernel::current_umask;
 use crate::os::posix_acl::{AclType, PosixAcl};
 use crate::os::security;
 use crate::os::super_block::IsInode;
@@ -34,24 +35,18 @@ impl InodeInfo {
     /// A new inode in this directory for @dentry, in the btree and the inode
     /// cache - linked, unless @flags has TMPFILE; a subvolume's root, a
     /// snapshot of @snapshot_src's subvolume, with SUBVOL and SNAPSHOT. The reference is ours, not yet the dentry's.
-    pub(crate) fn create(&self, owner: Owner, dentry: Dentry<'_>, mut mode: umode_t,
+    pub(crate) fn create(&self, owner: Owner, dentry: Dentry<'_>, mode: umode_t,
                          rdev: dev_t, snapshot_src: SubvolInum, flags: CreateFlags)
         -> Result<InodeRef, BchError>
     {
         let fs = self.fs();
-        let dir = self.vfs();
         let tmpfile = flags.contains(CreateFlags::TMPFILE);
         let name = (!tmpfile).then_some(dentry);
-        let is_posixacl = self.sb().flags() & c::SB_POSIXACL != 0;
+        // Without, the VFS has masked @mode itself
+        let umask = (self.sb().flags() & c::SB_POSIXACL != 0).then(current_umask);
 
-        // preallocate acls + vfs inode before btree transaction, so that
-        // nothing can fail after the transaction succeeds:
-        let (default_acl, acl) = if is_posixacl {
-            PosixAcl::create(dir, &mut mode)?
-        } else {
-            (None, None)
-        };
-
+        // preallocate vfs inode before btree transaction, so that nothing can
+        // fail after the transaction succeeds:
         let mut inode = ThisVfs::alloc(fs, crate::util::alloc::flags::NOIO).ok_or_else(|| fs.err(Errcode::ENOMEM_new_inode))?;
         // so that inserting it, which can't fail, rarely has to allocate
         fs.inode_cache.make_room();
@@ -59,13 +54,13 @@ impl InodeInfo {
         let mut inode_u = InodeUnpacked::default();
         inode::init_early(fs, &mut inode_u);
 
+        // ei->update_lock must be taken before our transaction:
         let dir_lock = (!tmpfile).then(|| self.update_lock());
-        // posix_acl_create() calls get_acl -> btree transaction, don't start
-        // ours until after, ei->update_lock must also be taken first:
         let trans = crate::btree_trans!(fs);
         let mut held = None;
         let mut dir_u = InodeUnpacked::default();
         let mut subvol = Subvolume::default();
+        let mut cached_acls = None;
 
         // Quotas count only master subvolume inodes; a new subvolume's root is
         // in a new snapshot tree, and is its master unless it's a snapshot:
@@ -76,9 +71,9 @@ impl InodeInfo {
         };
 
         let inum = trans.lockrestart_do(|t| {
-            namei::create_trans(t, self.inum(), &mut dir_u, &mut inode_u, &mut subvol,
-                                name.map(|d| d.name()), owner, mode, rdev,
-                                default_acl.as_ref(), acl.as_ref(), snapshot_src, flags)?;
+            let acls = namei::create_trans(t, self.inum(), &mut dir_u, &mut inode_u, &mut subvol,
+                                           name.map(|d| d.name()), owner, mode, rdev,
+                                           umask, snapshot_src, flags)?;
             let qid = quota::qid(&inode_u);
             if quota {
                 quota::acct(fs, qid, quota::Q_INO, 1, QuotaAcctMode::PREALLOC, &mut QuotaWarnings::new(fs))?;
@@ -97,6 +92,11 @@ impl InodeInfo {
                     drop(held.take());
                     held = Some(fs.inode_cache.hold(fs, inum)?);
                 }
+                if let Some(acls) = &acls {
+                    let cached = |acl: Option<&[_]>| acl.map_or(Ok(None), |acl| PosixAcl::from_entries(t, acl));
+                    cached_acls = Some([(AclType::Default, cached(acls.default.as_deref())?),
+                                        (AclType::Access,  cached(acls.access.as_deref())?)]);
+                }
                 init_security(t, self, &mut inode, name.map(|d| d.qstr()), inum, &inode_u, flags)?;
                 t.commit(None, CommitFlags::empty())
             })();
@@ -113,9 +113,9 @@ impl InodeInfo {
 
         ThisVfs::init(&mut inode, &trans, inum, &inode_u, &subvol);
 
-        if is_posixacl {
-            inode.v.set_cached_acl(AclType::Access, acl.as_ref());
-            inode.v.set_cached_acl(AclType::Default, default_acl.as_ref());
+        // Before it's in the cache, where a set_acl() could get to it first
+        for (ty, acl) in cached_acls.into_iter().flatten() {
+            inode.v.set_cached_acl(ty, acl.as_ref());
         }
 
         // we must insert the new inode into the inode cache before dropping

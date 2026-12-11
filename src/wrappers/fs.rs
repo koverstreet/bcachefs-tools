@@ -103,7 +103,8 @@ impl FsExt for Fs {
 
         self.trans_commit_do(None, CommitFlags::empty(), |t| {
             namei::create_trans(t, dir, dir_u, &mut inode, &mut subvol, Some(name), owner, mode,
-                                rdev, None, None, SubvolInum::default(), namei::CreateFlags::empty())
+                                rdev, None, SubvolInum::default(), namei::CreateFlags::empty())?;
+            Ok(())
         })?;
         Ok(inode)
     }

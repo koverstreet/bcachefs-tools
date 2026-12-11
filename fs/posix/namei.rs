@@ -22,13 +22,15 @@
 //! ops and FUSE's - each op takes the update locks of the inodes it changes,
 //! runs its transaction, and brings the VFS's inodes up to date with what it
 //! wrote. Lookup writes nothing, unless a dirent and its inode disagree,
-//! which it repairs. The inodes they return come from the inode cache.
+//! which it repairs. The inodes they return come from the inode cache. A
+//! create with a umask gets ACLs as POSIX has them (acl::create_acls()).
 //!
 //! A link count or depth that's wrong is fsck's to repair, and must not be a
 //! panic here: link counts saturate and schedule the repair
 //! (inode::nlink_add()), depths wrap, as C's did.
 
-use crate::os::posix_acl::PosixAcl;
+use crate::os::posix_acl::AclType;
+use crate::posix::acl;
 use cstruct_macros::stable_enum;
 use crate::btree::bkey::{pos, spos, BkeySC};
 use crate::btree::bkey::prelude::*;
@@ -107,8 +109,7 @@ pub(crate) fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
 /// TMPFILE gives the inode no name - @name is None then, and only then.
 ///
 /// @dir_u and @new_inode are read and returned; @new_subvol is @dir's
-/// subvolume, or the new one if one's created. The new inode gets @acl and
-/// @default_acl - none, in userspace, which has no struct posix_acl.
+/// subvolume, or the new one if one's created.
 #[allow(clippy::too_many_arguments)]
 pub fn create_trans(
     t:                &TransAttempt<'_, '_>,
@@ -118,13 +119,12 @@ pub fn create_trans(
     new_subvol:       &mut Subvolume,
     name:             Option<&OsStr>,
     owner:            Owner,
-    mode:             umode_t,
+    mut mode:         umode_t,
     rdev:             dev_t,
-    default_acl:      Option<&PosixAcl>,
-    acl:              Option<&PosixAcl>,
+    umask:            Option<umode_t>,
     mut snapshot_src: SubvolInum,
     mut flags:        CreateFlags,
-) -> Result<(), BchError> {
+) -> Result<Option<acl::NewAcls>, BchError> {
     let fs = t.fs();
     let mut dir_iter = BtreeIter::uninit(t.trans());
     let mut inode_iter = BtreeIter::uninit(t.trans());
@@ -140,6 +140,11 @@ pub fn create_trans(
 
     inode::peek_snapshot_into(t, &mut dir_iter, dir, dir_snapshot, BtreeIterFlags::INTENT, dir_u)?;
 
+    let acls = match umask {
+        Some(umask) if !flags.contains(CreateFlags::SNAPSHOT) => Some(acl::create_acls(t, dir, dir_u, &mut mode, umask)?),
+        _ => None,
+    };
+
     if !flags.contains(CreateFlags::SNAPSHOT) {
         // Normal create path - allocate a new inode:
         inode::init_late(fs, new_inode, now, owner, mode, rdev, Some(dir_u));
@@ -148,11 +153,13 @@ pub fn create_trans(
             new_inode.set_flag(InodeFlags::unlinked, true);
         }
 
-        if acl.is_some() {
-            new_inode.set_flag(InodeFlags::has_access_acl, true);
-        }
-        if default_acl.is_some() {
-            new_inode.set_flag(InodeFlags::has_default_acl, true);
+        if let Some(acls) = &acls {
+            if acls.access.is_some() {
+                new_inode.set_flag(InodeFlags::has_access_acl, true);
+            }
+            if acls.default.is_some() {
+                new_inode.set_flag(InodeFlags::has_default_acl, true);
+            }
         }
 
         inode::create(t, &mut inode_iter, new_inode, dir_snapshot, inodes_32bit(fs, dir_u))?;
@@ -198,28 +205,22 @@ pub fn create_trans(
         dir_iter.traverse(t)?;
     }
 
-    if !flags.contains(CreateFlags::SNAPSHOT) {
-        #[cfg(kernel)]
-        {
-            use crate::posix::acl::set_acl_trans;
-            use crate::os::posix_acl::AclType;
+    if let Some(acls) = &acls {
+        // In the new subvolume, if one was made:
+        let new_inum = SubvolInum {
+            subvol: if flags.contains(CreateFlags::SUBVOL) {
+                new_inode.bi_subvol
+            } else {
+                dir.subvol
+            },
+            inum:   new_inode.bi_inum,
+        };
 
-            // In the new subvolume, if one was made:
-            let new_inum = SubvolInum {
-                subvol: if flags.contains(CreateFlags::SUBVOL) {
-                    new_inode.bi_subvol
-                } else {
-                    dir.subvol
-                },
-                inum:   new_inode.bi_inum,
-            };
-
-            if default_acl.is_some() {
-                set_acl_trans(t, new_inum, new_inode, default_acl, AclType::Default)?;
-            }
-            if acl.is_some() {
-                set_acl_trans(t, new_inum, new_inode, acl, AclType::Access)?;
-            }
+        if acls.default.is_some() {
+            acl::set_acl_trans(t, new_inum, new_inode, acls.default.as_deref(), AclType::Default)?;
+        }
+        if acls.access.is_some() {
+            acl::set_acl_trans(t, new_inum, new_inode, acls.access.as_deref(), AclType::Access)?;
         }
     }
 
@@ -254,7 +255,8 @@ pub fn create_trans(
     inode_iter.set_snapshot(child_snapshot);
 
     inode_iter.traverse(t)?;
-    inode::write(t, &mut inode_iter, new_inode)
+    inode::write(t, &mut inode_iter, new_inode)?;
+    Ok(acls)
 }
 
 /// Link inode @inum into directory @dir as @name - not across subvolumes,
@@ -1349,7 +1351,7 @@ impl InodeInfo {
                     create_trans(t, src_dir.inum(), &mut src_dir_u, &mut w, &mut new_subvol,
                                  Some(src_name), owner,
                                  S_IFCHR | WHITEOUT_MODE, dev_t::NONE,
-                                 None, None, SubvolInum::default(), CreateFlags::empty())?;
+                                 None, SubvolInum::default(), CreateFlags::empty())?;
                     if !src_dir.ei_flags.get(InodeInfoFlag::EI_INODE_SNAPSHOT) {
                         quota::acct(fs, quota::qid(&w), quota::Q_INO, 1,
                                     QuotaAcctMode::PREALLOC, &mut QuotaWarnings::new(fs))?;

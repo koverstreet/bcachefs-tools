@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! POSIX ACLs: their on-disk form, acl_format.rs's, read and written - and
-//! converted to and from the VFS's struct posix_acl.
+//! POSIX ACLs: their on-disk form, acl_format.rs's, read and written, and
+//! what POSIX does with them - a new inode's from its directory's default
+//! ACL, an access ACL's on chmod - over our own entries, in both builds. The
+//! VFS's struct posix_acl is the kernel's entry points' alone, converted to
+//! and from there.
 //!
 //! An entry is an AclEntry, a tagged_union! as long as its arm. A tag it
 //! doesn't know is one there's no stepping past, so an ACL with one isn't an
@@ -14,12 +17,21 @@
 use core::mem::size_of;
 
 use crate::posix::inode_format::InodeFlags;
+use crate::posix::mode::{umode_t, S_IRWXG, S_IRWXO, S_IRWXU, S_IRWXUGO};
 use crate::posix::acl_format::{AclEntry, ACL_VERSION, AclEntryLong, AclHeader};
 use crate::init::error::id;
 use crate::os::posix_acl::AclType;
 use crate::sb::errors::SbErrorId;
-use crate::util::{vstructs::{cast_plain, plain_bytes, ArmSized, ArmWalkError}, Printbuf};
-use crate::posix::xattr::XattrType;
+use crate::util::{vstructs::{cast_plain, plain_bytes, ArmSized, ArmWalkError, Validated}, Printbuf};
+use crate::util::{alloc::Vec, errno::Errno, os_str::{OsStr, OsStrExt}};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::errcode::{BchError, Errcode, Found};
+use crate::message;
+use crate::posix::inode::InodeUnpacked;
+use crate::posix::str_hash;
+use crate::posix::xattr::{self, XattrType, Xattrs};
+use crate::posix::xattr_format::Xattr;
+use crate::snapshots::subvolume::SubvolInum;
 
 impl AclEntry {
     /// From the VFS's (tag, perm, id) - @id only for ACL_USER and ACL_GROUP:
@@ -36,7 +48,18 @@ impl AclEntry {
             Self::user(e) | Self::group(e) => e.e_id.get(),
             _                              => 0,
         };
-        (self.e_tag(), self.head().e_perm.get(), id)
+        (self.e_tag(), self.perm(), id)
+    }
+
+    pub fn perm(&self) -> u16 {
+        self.head().e_perm.get()
+    }
+
+    pub fn set_perm(&mut self, perm: u16) {
+        match self {
+            Self::user(e) | Self::group(e) => e.e_perm = perm.into(),
+            Self::user_obj(e) | Self::group_obj(e) | Self::mask(e) | Self::other(e) => e.e_perm = perm.into(),
+        }
     }
 }
 
@@ -47,6 +70,7 @@ pub enum AclError {
     Version(u32),
     /// Cut off, or of a tag ACLs don't have - at its byte offset in the value.
     Entry(ArmWalkError<u16>),
+    NoGroup,
 }
 
 impl core::fmt::Display for AclError {
@@ -55,8 +79,67 @@ impl core::fmt::Display for AclError {
             Self::Short(len)  => write!(f, "{len} bytes, too few for its header"),
             Self::Version(v)  => write!(f, "version {v}, not {ACL_VERSION}"),
             Self::Entry(err)  => write!(f, "{err}"),
+            Self::NoGroup     => write!(f, "neither a mask nor a group_obj entry"),
         }
     }
+}
+
+/*
+ * mode_p initially must contain the mode parameter to the open() / creat()
+ * system calls. All permissions that are not granted by the acl are removed.
+ * The permissions in the acl are changed to reflect the mode_p parameter.
+ */
+pub fn create_masq(entries: &mut [AclEntry], mode_p: &mut umode_t) -> Result<bool, AclError> {
+    let mut mode = mode_p.0;
+    let (mut group_obj, mut mask_obj) = (None, None);
+    let mut not_equiv = false;
+
+    for (i, pa) in entries.iter_mut().enumerate() {
+        match *pa {
+            AclEntry::user_obj(_) => {
+                pa.set_perm(pa.perm() & ((mode >> 6) | !S_IRWXO.0));
+                mode &= (pa.perm() << 6) | !S_IRWXU.0;
+            }
+            AclEntry::user(_) | AclEntry::group(_) => not_equiv = true,
+            AclEntry::group_obj(_) => group_obj = Some(i),
+            AclEntry::other(_) => {
+                pa.set_perm(pa.perm() & (mode | !S_IRWXO.0));
+                mode &= pa.perm() | !S_IRWXO.0;
+            }
+            AclEntry::mask(_) => {
+                mask_obj = Some(i);
+                not_equiv = true;
+            }
+        }
+    }
+
+    let pa = &mut entries[mask_obj.or(group_obj).ok_or(AclError::NoGroup)?];
+    pa.set_perm(pa.perm() & ((mode >> 3) | !S_IRWXO.0));
+    mode &= (pa.perm() << 3) | !S_IRWXG.0;
+
+    *mode_p = umode_t((mode_p.0 & !S_IRWXUGO.0) | mode);
+    Ok(not_equiv)
+}
+
+/*
+ * Modify the ACL for the chmod syscall.
+ */
+pub fn chmod_masq(entries: &mut [AclEntry], mode: umode_t) -> Result<(), AclError> {
+    let mode = mode.0;
+    let (mut group_obj, mut mask_obj) = (None, None);
+
+    for (i, pa) in entries.iter_mut().enumerate() {
+        match *pa {
+            AclEntry::user_obj(_) => pa.set_perm((mode & S_IRWXU.0) >> 6),
+            AclEntry::user(_) | AclEntry::group(_) => {}
+            AclEntry::group_obj(_) => group_obj = Some(i),
+            AclEntry::mask(_) => mask_obj = Some(i),
+            AclEntry::other(_) => pa.set_perm(mode & S_IRWXO.0),
+        }
+    }
+
+    entries[mask_obj.or(group_obj).ok_or(AclError::NoGroup)?].set_perm((mode & S_IRWXG.0) >> 3);
+    Ok(())
 }
 
 const HEADER_BYTES: usize = size_of::<AclHeader>();
@@ -163,6 +246,129 @@ impl AclType {
     }
 }
 
+fn invalid(t: &TransAttempt<'_, '_>, err: AclError) -> BchError {
+    t.fs().log().err(message!("invalid acl: {err}"));
+    t.fs().err(Errcode::EINVAL_acl_from_disk)
+}
+
+fn collect(t: &TransAttempt<'_, '_>, entries: impl Iterator<Item = AclEntry> + Clone)
+    -> Result<Vec<AclEntry>, BchError>
+{
+    let nr = entries.clone().count();
+    let mut acl = t.allocate_dropping_locks(|| Ok(Vec::with_capacity(nr)?))?;
+    for e in entries {
+        acl.push_within_capacity(e).ok().expect("an entry past the ACL's count");
+    }
+    Ok(acl)
+}
+
+/// The xattr key storing ACL @entries, of @ty: E2BIG if it doesn't fit in a
+/// key.
+fn xattr_of<'a, 't>(t: &TransAttempt<'a, 't>, ty: AclType, entries: &[AclEntry])
+    -> Result<TransBkey<'a, 't, Xattr<Validated>>, BchError>
+{
+    let mut k = xattr::new_key(t, ty.xattr_type(), b"", encoded_len(entries.iter().copied()))?
+        .ok_or(BchError::from(Errno::E2BIG))?;
+    encode(entries.iter().copied(), xattr::value_mut(&mut k));
+    Ok(k)
+}
+
+/// Inode @inode's (@inum's) ACL of @ty, @iter pointed at its xattr - None if
+/// it has none, or one with no entries. May unlock to allocate: a restart
+/// then.
+pub fn lookup<'a>(t: &TransAttempt<'a, '_>, iter: &mut BtreeIter<'a>,
+                  inode: &InodeUnpacked, inum: SubvolInum, ty: AclType,
+                  flags: BtreeIterFlags) -> Result<Option<Vec<AclEntry>>, BchError> {
+    let Some(k) = xattr::lookup(t, iter, inode, inum, ty.xattr_type(), OsStr::from_bytes(b""), flags)
+        .found()? else {
+        return Ok(None);
+    };
+    let entries = entries(xattr::value(k)).map_err(|err| invalid(t, err))?;
+    if entries.clone().next().is_none() {
+        return Ok(None);
+    }
+    collect(t, entries).map(Some)
+}
+
+#[derive(Default)]
+pub struct NewAcls {
+    pub default: Option<Vec<AclEntry>>,
+    pub access:  Option<Vec<AclEntry>>,
+}
+
+pub fn create_acls(t: &TransAttempt<'_, '_>, dir: SubvolInum, dir_u: &InodeUnpacked,
+                   mode: &mut umode_t, umask: umode_t)
+    -> Result<NewAcls, BchError>
+{
+    if mode.is_lnk() {
+        return Ok(NewAcls::default());
+    }
+
+    // The flag clear means there's no ACL xattr
+    let mut iter = BtreeIter::uninit(t.trans());
+    let default = match dir_u.flag(AclType::Default.inode_flag()) {
+        true  => lookup(t, &mut iter, dir_u, dir, AclType::Default, BtreeIterFlags::empty())?,
+        false => None,
+    };
+    let Some(default) = default else {
+        *mode &= !umask;
+        return Ok(NewAcls::default());
+    };
+
+    let mut acl = collect(t, default.iter().copied())?;
+    let not_equiv = create_masq(&mut acl, mode).map_err(|err| invalid(t, err))?;
+    Ok(NewAcls { default: mode.is_dir().then_some(default), access: not_equiv.then_some(acl) })
+}
+
+/// Set inode @inum's ACL of @ty to @acl, or with None remove it, and its
+/// flag saying it has one. @inode is the inode to write; a default ACL is
+/// only for directories.
+pub fn set_acl_trans(
+    t:     &TransAttempt<'_, '_>,
+    inum:  SubvolInum,
+    inode: &mut InodeUnpacked,
+    acl:   Option<&[AclEntry]>,
+    ty:    AclType,
+) -> Result<(), BchError> {
+    let hash_info = str_hash::hash_info_init(t.fs(), inode)?;
+
+    if ty == AclType::Default && !inode.bi_mode.is_dir() {
+        return if acl.is_none() { Ok(()) } else { t.fs().throw(Errcode::EACCES_default_acl_not_dir) };
+    }
+
+    if let Some(acl) = acl {
+        let k = xattr_of(t, ty, acl)?;
+        str_hash::set::<Xattrs>(t, &hash_info, inum, k, str_hash::SetFlags::empty(),
+                                UpdateTriggerFlags::empty())?;
+        inode.set_flag(ty.inode_flag(), true);
+    } else {
+        let search = xattr::XattrKey { ty: ty.xattr_type(), name: OsStr::from_bytes(b"") };
+        str_hash::delete::<Xattrs>(t, &hash_info, inum, &search).found()?;
+        inode.set_flag(ty.inode_flag(), false);
+    }
+    Ok(())
+}
+
+/// Apply new mode @mode to inode @inum's access ACL, if it has one. The new
+/// ACL, which the caller caches once this has committed.
+pub fn acl_chmod(
+    t:     &TransAttempt<'_, '_>,
+    inum:  SubvolInum,
+    inode: &InodeUnpacked,
+    mode:  umode_t,
+) -> Result<Option<Vec<AclEntry>>, BchError> {
+    let mut iter = BtreeIter::uninit(t.trans());
+    let Some(mut acl) = lookup(t, &mut iter, inode, inum, AclType::Access, BtreeIterFlags::INTENT)? else {
+        return Ok(None);
+    };
+    chmod_masq(&mut acl, mode).map_err(|err| invalid(t, err))?;
+
+    let mut new = xattr_of(t, AclType::Access, &acl)?;
+    new.k_mut().p = iter.pos();
+    t.update(&iter, new, UpdateTriggerFlags::empty())?;
+    Ok(Some(acl))
+}
+
 #[cfg(kernel)]
 pub use vfs::*;
 
@@ -170,75 +376,43 @@ pub use vfs::*;
 #[cfg(kernel)]
 mod vfs {
     use super::*;
-    use crate::posix::inode::InodeUnpacked;
     use crate::posix::mode::umode_t;
-    use crate::posix::xattr_format::Xattr;
-    use crate::snapshots::subvolume::SubvolInum;
-    use crate::message;
-    use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags,
-                             TransAttempt, TransBkey, UpdateTriggerFlags};
-    use crate::util::errno::Errno;
-    use crate::errcode::{Errcode, BchError, Found};
+    use crate::btree::iter::CommitFlags;
     use crate::posix::inode;
     use crate::snapshots::subvolume;
-    use crate::posix::str_hash;
-    use crate::util::os_str::{OsStr, OsStrExt};
-    use crate::util::vstructs::Validated;
     use crate::os::iattr::{ATTR_CTIME, ATTR_MODE};
     use crate::os::posix_acl::{NewPosixAcl, PosixAcl};
     use crate::posix::inode_info::InodeInfo;
-    use crate::posix::xattr::{self, Xattrs};
 
-    // ── To and from disk ─────────────────────────────────────────────────
+    // ── To and from ours ─────────────────────────────────────────────────
 
     #[cstruct_macros::incoherent]
     impl PosixAcl {
-        /// None for one with no entries. May unlock to allocate: a restart
-        /// then.
-        fn from_disk(t: &TransAttempt<'_, '_>, value: &[u8]) -> Result<Option<Self>, BchError> {
-            let entries = entries(value).map_err(|err| {
-                t.fs().log().err(message!("invalid acl: {err}"));
-                t.fs().err(Errcode::EINVAL_acl_from_disk)
-            })?;
-            let nr = entries.clone().count();
-            if nr == 0 {
+        /// None for no entries. May unlock to allocate: a restart then.
+        pub(crate) fn from_entries(t: &TransAttempt<'_, '_>, entries: &[AclEntry])
+            -> Result<Option<Self>, BchError>
+        {
+            if entries.is_empty() {
                 return Ok(None);
             }
 
             let mut acl = t.allocate_dropping_locks(|| {
-                NewPosixAcl::alloc(nr as u32).ok_or(BchError::from(Errcode::ENOMEM_acl))
+                NewPosixAcl::alloc(entries.len() as u32).ok_or(BchError::from(Errcode::ENOMEM_acl))
             })?;
-            for (i, e) in entries.enumerate() {
+            for (i, e) in entries.iter().enumerate() {
                 acl.set(i, e.vfs());
             }
             Ok(Some(acl.into()))
         }
 
-        /// Inode @inode's (@inum's) ACL of @ty, @iter pointed at its xattr -
-        /// None if it has none, or one with no entries.
-        fn lookup<'a>(t: &TransAttempt<'a, '_>, iter: &mut BtreeIter<'a>,
-                      inode: &InodeUnpacked, inum: SubvolInum, ty: AclType,
-                      flags: BtreeIterFlags) -> Result<Option<Self>, BchError> {
-            xattr::lookup(t, iter, inode, inum, ty.xattr_type(), OsStr::from_bytes(b""), flags).found()?
-                .map_or(Ok(None), |k| Self::from_disk(t, xattr::value(k)))
-        }
-
-        /// The xattr key storing it: E2BIG if it doesn't fit in a key.
-        fn to_xattr<'a, 't>(&self, t: &TransAttempt<'a, 't>, ty: AclType)
-            -> Result<TransBkey<'a, 't, Xattr<Validated>>, BchError>
-        {
-            let entries = || self.entries().map(|(tag, perm, id)| AclEntry::new(tag, perm, id));
-
-            // A tag ACLs don't have: EINVAL
-            if entries().any(|e| e.is_err()) {
-                return t.fs().throw(Errcode::EINVAL_acl_bad_tag);
+        /// Its entries, ours: EINVAL for a tag ACLs don't have.
+        fn to_entries(&self, fs: &crate::fs::Fs) -> Result<Vec<AclEntry>, BchError> {
+            let mut acl = Vec::with_capacity(self.count())?;
+            for (tag, perm, id) in self.entries() {
+                let e = AclEntry::new(tag, perm, id).map_err(|_| fs.err(Errcode::EINVAL_acl_bad_tag))?;
+                acl.push_within_capacity(e).ok().expect("an entry past the ACL's count");
             }
-            let entries = || entries().map(|e| e.expect("checked above"));
-
-            let mut k = xattr::new_key(t, ty.xattr_type(), b"", encoded_len(entries()))?
-                .ok_or(BchError::from(Errno::E2BIG))?;
-            encode(entries(), xattr::value_mut(&mut k));
-            Ok(k)
+            Ok(acl)
         }
     }
 
@@ -259,40 +433,14 @@ mod vfs {
         let trans = crate::btree_trans!(fs);
         let acl = trans.lockrestart_do(|t| {
             let mut iter = BtreeIter::uninit(t.trans());
-            PosixAcl::lookup(t, &mut iter, inode, inum, ty, BtreeIterFlags::empty())
+            match lookup(t, &mut iter, inode, inum, ty, BtreeIterFlags::empty())? {
+                Some(acl) => PosixAcl::from_entries(t, &acl),
+                None      => Ok(None),
+            }
         })?;
 
         v.vfs().set_cached_acl(ty, acl.as_ref());
         Ok(acl)
-    }
-
-    /// Set inode @inum's ACL of @ty to @acl, or with None remove it, and its
-    /// flag saying it has one. @inode is the inode to write; a default ACL is
-    /// only for directories.
-    pub fn set_acl_trans(
-        t:     &TransAttempt<'_, '_>,
-        inum:  SubvolInum,
-        inode: &mut InodeUnpacked,
-        acl:   Option<&PosixAcl>,
-        ty:    AclType,
-    ) -> Result<(), BchError> {
-        let hash_info = str_hash::hash_info_init(t.fs(), inode)?;
-
-        if ty == AclType::Default && !inode.bi_mode.is_dir() {
-            return if acl.is_none() { Ok(()) } else { t.fs().throw(Errcode::EACCES_default_acl_not_dir) };
-        }
-
-        if let Some(acl) = acl {
-            let k = acl.to_xattr(t, ty)?;
-            str_hash::set::<Xattrs>(t, &hash_info, inum, k, str_hash::SetFlags::empty(),
-                                    UpdateTriggerFlags::empty())?;
-            inode.set_flag(ty.inode_flag(), true);
-        } else {
-            let search = xattr::XattrKey { ty: ty.xattr_type(), name: OsStr::from_bytes(b"") };
-            str_hash::delete::<Xattrs>(t, &hash_info, inum, &search).found()?;
-            inode.set_flag(ty.inode_flag(), false);
-        }
-        Ok(())
     }
 
     /// ->set_acl(): @acl None removes it.
@@ -301,6 +449,7 @@ mod vfs {
     {
         let fs = v.fs();
         let inum = v.inum();
+        let entries = acl.map(|acl| acl.to_entries(fs)).transpose()?;
 
         let _lock = v.update_lock();
 
@@ -311,7 +460,7 @@ mod vfs {
             let mut inode_iter = BtreeIter::uninit(t.trans());
             let mut inode = inode::peek(t, &mut inode_iter, inum, BtreeIterFlags::INTENT)?;
 
-            set_acl_trans(t, inum, &mut inode, acl, ty)?;
+            set_acl_trans(t, inum, &mut inode, entries.as_deref(), ty)?;
 
             inode.bi_ctime = fs.current_time();
             if let Some(mode) = mode {
@@ -325,28 +474,5 @@ mod vfs {
             v.vfs().set_cached_acl(ty, acl);
             Ok(())
         })
-    }
-
-    /// Apply new mode @mode to inode @inum's access ACL, if it has one. The new
-    /// ACL, which the caller caches once this has committed.
-    pub fn acl_chmod(
-        t:     &TransAttempt<'_, '_>,
-        inum:  SubvolInum,
-        inode: &InodeUnpacked,
-        mode:  umode_t,
-    ) -> Result<Option<PosixAcl>, BchError> {
-        // None, or one with no entries: nothing to change.
-        let mut iter = BtreeIter::uninit(t.trans());
-        let Some(acl) = PosixAcl::lookup(t, &mut iter, inode, inum, AclType::Access,
-                                         BtreeIterFlags::INTENT)? else {
-            return Ok(None);
-        };
-
-        let acl = t.allocate_dropping_locks(|| Ok(acl.chmod(mode)?))?;
-
-        let mut new = acl.to_xattr(t, AclType::Access)?;
-        new.k_mut().p = iter.pos();
-        t.update(&iter, new, UpdateTriggerFlags::empty())?;
-        Ok(Some(acl))
     }
 }

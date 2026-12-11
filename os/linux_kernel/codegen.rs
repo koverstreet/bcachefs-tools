@@ -186,8 +186,8 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "fileattr_fill_xflags", "in_compat_syscall", "dir_emit_dots", "finish_open_simple", "file_accessed",
     "i_user_ns", "inode_get_atime", "inode_get_mtime", "inode_get_ctime",
     "inode_set_atime_to_ts", "inode_set_mtime_to_ts", "inode_set_ctime_to_ts",
-    "posix_acl_alloc", "posix_acl_dup", "posix_acl_release", "__posix_acl_chmod",
-    "posix_acl_update_mode", "set_cached_acl", "posix_acl_create",
+    "posix_acl_alloc", "posix_acl_dup", "posix_acl_release",
+    "posix_acl_update_mode", "set_cached_acl",
     // vfs/namei.rs's create
     "security_inode_init_security",
     // from_kuid() the kernel crate has

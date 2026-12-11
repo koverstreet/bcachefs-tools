@@ -288,10 +288,12 @@ impl InodeInfo {
             self.fold_times(&mut bi);
             self.setattr_copy(attr, chown, &mut bi);
 
-            let acl = if attr.mode().is_some() {
-                acl::acl_chmod(t, self.inum(), &bi, bi.bi_mode)?
-            } else {
-                None
+            let acl = match attr.mode() {
+                Some(_) => match acl::acl_chmod(t, self.inum(), &bi, bi.bi_mode)? {
+                    Some(acl) => PosixAcl::from_entries(t, &acl)?,
+                    None      => None,
+                },
+                None => None,
             };
 
             inode::write(t, &mut iter, &mut bi)?;

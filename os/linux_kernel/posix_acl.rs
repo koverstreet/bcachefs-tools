@@ -6,10 +6,8 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 
 use crate::c;
-use crate::util::errno::{Errno, ret_to_result_void};
+use crate::util::errno::Errno;
 use crate::os::ops::{err_ptr_of, from_raw, into_raw};
-use crate::os::vfs_inode::VfsInode;
-use crate::posix::mode::umode_t;
 use crate::util::alloc::current_gfp;
 
 #[path = "../posix_acl.rs"]
@@ -66,7 +64,7 @@ impl PosixAcl {
 
     /// Its entries, as (tag, perm, id): the id in the initial user namespace,
     /// 0 for a tag that has none.
-    pub fn entries(&self) -> impl Iterator<Item = (u16, u16, u32)> + '_ {
+    pub fn entries(&self) -> impl Iterator<Item = (u16, u16, u32)> + Clone + '_ {
         // an ACL's entries follow it, a_count of them
         let entries = unsafe { (*self.as_raw()).a_entries.as_slice(self.count()) };
         entries.iter().map(|e| {
@@ -81,29 +79,6 @@ impl PosixAcl {
             };
             (tag, e.e_perm, id)
         })
-    }
-
-    /// A copy with its permissions changed to match file mode @mode:
-    /// __posix_acl_chmod(), allocating with the current scope's flags.
-    pub fn chmod(&self, mode: umode_t) -> Result<PosixAcl, Errno> {
-        // __posix_acl_chmod() consumes the reference it's given, failing too
-        let mut acl = self.clone().into_raw();
-        let ret = ret_to_result_void(unsafe { c::__posix_acl_chmod(&mut acl, current_gfp(), mode.0) });
-        let acl = NonNull::new(acl).map(PosixAcl);
-        ret?;
-        Ok(acl.expect("__posix_acl_chmod() succeeded without an ACL"))
-    }
-
-    /// A new inode's in @dir, with @mode as they make it: its default
-    /// ACL, inherited, and its access ACL - posix_acl_create(). None for
-    /// either it doesn't get.
-    pub fn create<S>(dir: &VfsInode<S>, mode: &mut umode_t)
-        -> Result<(Option<PosixAcl>, Option<PosixAcl>), Errno>
-    {
-        let (mut default_acl, mut acl) = (core::ptr::null_mut(), core::ptr::null_mut());
-        ret_to_result_void(unsafe { c::posix_acl_create(dir.as_ptr(), &mut mode.0, &mut default_acl, &mut acl) })?;
-        Ok((NonNull::new(default_acl).map(|p| unsafe { PosixAcl::from_raw(p) }),
-            NonNull::new(acl).map(|p| unsafe { PosixAcl::from_raw(p) })))
     }
 }
 

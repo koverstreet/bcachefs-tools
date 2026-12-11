@@ -1201,7 +1201,8 @@ fn create_root(fs: &Fs) -> Result<(), BchError> {
     fs.log().err_msg(fs.trans_commit_do(None, CommitFlags::empty(), |t| {
         namei::create_trans(t, SubvolInum::ROOT, &mut root_inode, &mut lostfound_inode, &mut new_subvol,
                             Some(OsStr::from_bytes(b"lost+found")), inode::Owner::ROOT, S_IFDIR | umode_t(0o700), dev_t::NONE,
-                            None, None, SubvolInum::default(), CreateFlags::empty())
+                            None, SubvolInum::default(), CreateFlags::empty())?;
+        Ok(())
     }), message!("creating lost+found"))?;
     Ok(())
 }

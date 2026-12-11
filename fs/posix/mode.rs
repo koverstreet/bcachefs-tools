@@ -34,6 +34,9 @@ pub const S_IFIFO:  umode_t = umode_t(0o010000);
 pub const S_ISUID:   umode_t = umode_t(0o4000);
 pub const S_ISGID:   umode_t = umode_t(0o2000);
 pub const S_ISVTX:   umode_t = umode_t(0o1000);
+pub const S_IRWXU:   umode_t = umode_t(0o700);
+pub const S_IRWXG:   umode_t = umode_t(0o070);
+pub const S_IRWXO:   umode_t = umode_t(0o007);
 pub const S_IRWXUGO: umode_t = umode_t(0o777);
 
 /// A whiteout's, with S_IFCHR: a device 0:0.
