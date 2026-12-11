@@ -622,13 +622,18 @@ impl BcachefsFs {
         Ok(Some(InodeInfo::get(self.fs(), inode.parent())?.inode()))
     }
 
-    /// Reply with @inode, as it is in the btree - its attributes - handing the
-    /// kernel a reference to its node ID, counted until forget: taken before
-    /// the reply goes out, so the forget can't arrive first.
-    fn reply_entry(&self, reply: ReplyEntry, inode: InodeRef) {
+    fn reply_entry(&self, reply: ReplyEntry, dir: &InodeInfo, inode: InodeRef) {
         let bi = or_reply!(reply, inode::find_by_inum(self.fs(), inode.inum()));
         let node = INodeNo(self.nodes.lock().unwrap().get(inode.inum(), inode));
-        reply.entry_with_nodeid(node, &TTL, &self.inode_to_attr(&bi), Generation(bi.bi_generation as u64));
+        reply.entry_with_nodeid(node, &self.entry_ttl(dir), &self.inode_to_attr(&bi),
+                                Generation(bi.bi_generation as u64));
+    }
+
+    fn entry_ttl(&self, dir: &InodeInfo) -> Duration {
+        match dir.inode().casefold(self.fs()) {
+            true  => Duration::ZERO,
+            false => TTL,
+        }
     }
 
     fn subvol_writable(&self, subvol: u32) -> Result<(), Errno> {
@@ -756,15 +761,15 @@ impl Filesystem for BcachefsFs {
             // init()); there are no dirents for them. The parent is
             // get_parent()'s: a subvolume root's is in its parent
             // subvolume.
-            b"." => Ok(dir),
-            b".." if dir.inum() == SubvolInum::ROOT => Ok(dir),
+            b"." => Ok(dir.clone()),
+            b".." if dir.inum() == SubvolInum::ROOT => Ok(dir.clone()),
             b".." => InodeInfo::get(fs, dir.parent()),
             _ => dir.lookup(name),
         };
 
         match lookup {
-            Ok(inode) => self.reply_entry(reply, inode),
-            // Negative dentry caching: return empty entry for ENOENT
+            Ok(inode) => self.reply_entry(reply, &dir, inode),
+            // A negative entry, kept as long as a name would be
             Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => {
                 let attr = FileAttr {
                     ino: INodeNo(0),
@@ -775,7 +780,7 @@ impl Filesystem for BcachefsFs {
                     nlink: 0, uid: 0, gid: 0, rdev: 0,
                     blksize: 0, flags: 0,
                 };
-                reply.entry(&TTL, &attr, Generation(0));
+                reply.entry(&self.entry_ttl(&dir), &attr, Generation(0));
             }
             Err(e) => reply.error(e.errno()),
         }
@@ -871,7 +876,7 @@ impl Filesystem for BcachefsFs {
         let dir = or_reply!(reply, self.inode(parent));
         let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, &dir, name, umode_t(mode as u16),
                                                        dev_t::from_user(rdev as u64), umask));
-        self.reply_entry(reply, inode);
+        self.reply_entry(reply, &dir, inode);
     }
 
     fn mkdir(
@@ -913,7 +918,7 @@ impl Filesystem for BcachefsFs {
         let owner = inode::Owner::stored(req.uid(), req.gid());
 
         let inode = or_reply!(reply, dir.symlink(owner, name, link.as_os_str().as_bytes(), |_, _, _, _| Ok(())));
-        self.reply_entry(reply, inode);
+        self.reply_entry(reply, &dir, inode);
     }
 
     fn rename(
@@ -972,7 +977,7 @@ impl Filesystem for BcachefsFs {
         let dir = or_reply!(reply, self.inode(newparent));
 
         or_reply!(reply, inode.link(&dir, newname));
-        self.reply_entry(reply, inode);
+        self.reply_entry(reply, &dir, inode);
     }
 
     fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
@@ -1271,7 +1276,7 @@ impl Filesystem for BcachefsFs {
             nodes.open(node);
             INodeNo(node)
         };
-        reply.created_with_nodeid(node, &TTL, &self.inode_to_attr(&bi),
+        reply.created_with_nodeid(node, &self.entry_ttl(&dir), &self.inode_to_attr(&bi),
                                   Generation(bi.bi_generation as u64),
                                   FileHandle(0), FopenFlags::FOPEN_KEEP_CACHE);
     }
