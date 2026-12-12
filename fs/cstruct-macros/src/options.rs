@@ -492,6 +492,9 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #given {
+            /// None given: what a preset of some is made from, `..NONE`.
+            pub const NONE: Self = Self { #(#names: None,)* };
+
             #readers_given
             #writers_given
             #(pub fn #or_defaults(&self) -> #tys { self.#names.unwrap_or(#name::DEFAULTS.#names) })*

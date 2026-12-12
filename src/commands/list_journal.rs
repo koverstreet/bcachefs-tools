@@ -1,7 +1,6 @@
 
 use anyhow::{anyhow, bail, Result};
 use bcachefs_kernel::btree::{bkey::BkeyI, bbpos::Bbpos, journal_overlay::JournalReplay};
-use bcachefs_kernel::opts::FsckErrOpt;
 use bcachefs_kernel::{BbposRange, bbpos_range_parse};
 use bcachefs_kernel::journal::read::{
     entry_type, entry_btree_id, entry_log_str_eq,
@@ -12,9 +11,10 @@ use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::util::{vstructs::SelfSized, Printbuf, ToText};
 use clap::Parser;
 
+use crate::commands::opts::preset;
 use crate::util::read_flag_list;
 use crate::wrappers::journal::JournalReplays;
-use bcachefs_kernel::format::{Btree, Btrees, DegradedAction, ErrorAction, Jset, JsetEntry};
+use bcachefs_kernel::format::{Btree, Btrees, Jset, JsetEntry};
 
 // ---- entry classification ----
 
@@ -614,16 +614,7 @@ fn cmd_list_journal(cli: Cli) -> Result<()> {
 
     let mut opts = bcachefs_kernel::opts::parse_mount_opts_vec(&cli.opts, false)
         .map_err(|e| anyhow!("error parsing options: {}", e))?;
-    opts.set_noexcl(true);
-    opts.set_nochanges(true);
-    opts.set_norecovery(true);
-    opts.set_read_only(true);
-    opts.set_degraded(DegradedAction::very);
-    opts.set_errors(ErrorAction::continue_);
-    opts.set_fix_errors(FsckErrOpt::yes);
-    opts.set_retain_recovery_info(true);
-    opts.set_read_journal_only(true);
-    opts.set_read_entire_journal(true);
+    opts.apply(&preset::READ_JOURNAL);
 
     let mut contiguous_only = true;
     let mut seq_start = 0u64;

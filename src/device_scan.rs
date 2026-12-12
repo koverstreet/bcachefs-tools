@@ -23,6 +23,7 @@ use std::{
 };
 
 use anyhow::Result;
+use crate::commands::opts::preset;
 use crate::wrappers::{sysfs::DevInfo, fs::FsExt};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use bcachefs_kernel::format::Sb;
@@ -40,9 +41,7 @@ use crate::device_multipath::{
 };
 
 pub fn read_super_silent(path: impl AsRef<Path>, mut opts: OptsGiven) -> Result<SbHandle, BchError> {
-    opts.set_noexcl(true);
-    opts.set_nochanges(true);
-    opts.set_no_version_check(true);
+    opts.apply(&OptsGiven { no_version_check: Some(true), ..preset::INSPECT });
 
     bcachefs_kernel::sb::io::read_super_silent(&bcachefs_kernel::path_to_cstr(path), &mut opts)
 }
@@ -606,9 +605,7 @@ fn scan_sbs_maybe_waiting(device: &String, opts: &OptsGiven, wait: bool)
 
     if device.contains(':') {
         let mut opts = *opts;
-        opts.set_noexcl(true);
-        opts.set_nochanges(true);
-        opts.set_no_version_check(true);
+        opts.apply(&OptsGiven { no_version_check: Some(true), ..preset::INSPECT });
 
         // If the device string contains ":" we will assume the user knows the
         // entire list. If they supply a single device it could be either the FS

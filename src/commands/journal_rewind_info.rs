@@ -1,11 +1,11 @@
 use std::fmt::Write;
 
 use anyhow::{anyhow, bail, Result};
-use bcachefs_kernel::format::{DegradedAction, ErrorAction, Jset, JsetEntryRef};
-use bcachefs_kernel::opts::FsckErrOpt;
+use bcachefs_kernel::format::{Jset, JsetEntryRef};
 use chrono::{TimeZone, Utc};
 use clap::Parser;
 
+use crate::commands::opts::preset;
 use crate::wrappers::journal::JournalReplays;
 
 // ---- per-jset accessors ----
@@ -60,16 +60,7 @@ pub struct Cli {
 fn cmd_journal_rewind_info(cli: Cli) -> Result<()> {
     let mut opts = bcachefs_kernel::opts::parse_mount_opts_vec(&cli.opts, false)
         .map_err(|e| anyhow!("error parsing options: {}", e))?;
-    opts.set_noexcl(true);
-    opts.set_nochanges(true);
-    opts.set_norecovery(true);
-    opts.set_read_only(true);
-    opts.set_degraded(DegradedAction::very);
-    opts.set_errors(ErrorAction::continue_);
-    opts.set_fix_errors(FsckErrOpt::yes);
-    opts.set_retain_recovery_info(true);
-    opts.set_read_journal_only(true);
-    opts.set_read_entire_journal(true);
+    opts.apply(&preset::READ_JOURNAL);
     if cli.verbose {
         opts.set_verbose(true);
     }

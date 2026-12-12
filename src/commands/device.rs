@@ -5,6 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
+use crate::commands::opts::preset;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::opts::{opt_lookup, OptsGiven, OptFlags};
 use bcachefs_kernel::format::{DegradedAction, MetadataVersion};
@@ -346,10 +347,7 @@ fn cmd_device_set_state(cli: SetStateCli) -> Result<()> {
 
 fn set_state_offline(device: &str, new_state: members_format::MemberState) -> Result<()> {
 
-    let mut opts: OptsGiven = Default::default();
-    opts.set_nostart(true);
-    opts.set_will_not_start(true);
-    opts.set_degraded(DegradedAction::very);
+    let mut opts = OptsGiven { degraded: Some(DegradedAction::very), ..preset::NEVER_START };
 
     // Read superblock to get dev_idx
     let sb_handle = bcachefs_kernel::sb::io::read_super(&bcachefs_kernel::path_to_cstr(device), &mut opts, None)

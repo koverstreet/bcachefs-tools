@@ -1,10 +1,10 @@
 
 use anyhow::Result;
 use bcachefs_kernel::format::SbFieldExt;
-use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::init::passes::RecoveryPasses;
 use clap::Parser;
 
+use crate::commands::opts::preset;
 use crate::util::read_flag_list;
 
 use bcachefs_kernel::util::{Printbuf, ToText};
@@ -38,11 +38,7 @@ fn cmd_recovery_pass(cli: RecoveryPassCli) -> Result<()> {
 
     let devs: Vec<std::path::PathBuf> = cli.devices.iter().map(|d| d.as_str().into()).collect();
 
-    let mut fs_opts = OptsGiven::default();
-    fs_opts.set_nostart(true);
-    fs_opts.set_will_not_start(true);
-
-    let fs = crate::device_scan::open_scan(&devs, fs_opts)?;
+    let fs = crate::device_scan::open_scan(&devs, preset::NEVER_START)?;
 
     let scheduled = {
         let mut sb = fs.sb_lock();

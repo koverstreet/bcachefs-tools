@@ -1,6 +1,6 @@
 use bcachefs_kernel::format::{BkeyType, SbLayout, Val, Bkey,
-    BkeyFormat, BKEY_U64s, Bset, BTREE_MAX_DEPTH, BtreeNodeFirstEntry, BtreeNodeEntry, DegradedAction,
-    ErrorAction, Jset};
+    BkeyFormat, BKEY_U64s, Bset, BTREE_MAX_DEPTH, BtreeNodeFirstEntry, BtreeNodeEntry,
+    Jset};
 use bcachefs_kernel::fs::Dev;
 use bcachefs_kernel::sb::members::{DevIoRef, DevReadRefKind};
 use bcachefs_kernel::btree::bkey::prelude::*;
@@ -24,6 +24,7 @@ use bcachefs_kernel::journal::read::{entry_type, JsetEntryType};
 use bcachefs_kernel::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, plain_bytes_mut, UnvalidatedWalk,
                                       Head, SelfSized, Unvalidated};
 
+use crate::commands::opts::preset;
 use crate::qcow2::{self, Qcow2Image, Ranges, range_add, ranges_sort};
 
 // The sanitize path's crypto: a bset - a node's first, or a later entry's, at
@@ -650,21 +651,13 @@ fn cmd_dump(cli: DumpCli) -> Result<()> {
 
     // Open filesystem in read-only, no-recovery mode
     let devs: Vec<PathBuf> = cli.devices.iter().map(PathBuf::from).collect();
-    let mut opts: OptsGiven = Default::default();
-    opts.set_direct_io(false);
-    opts.set_read_only(true);
-    opts.set_nochanges(true);
-    opts.set_norecovery(true);
-    opts.set_degraded(DegradedAction::very);
-    opts.set_errors(ErrorAction::continue_);
-    opts.set_fix_errors(FsckErrOpt::no);
-
-    if cli.noexcl {
-        opts.set_noexcl(true);
-    }
-    if cli.verbose {
-        opts.set_verbose(true);
-    }
+    let opts = OptsGiven {
+        direct_io:  Some(false),
+        fix_errors: Some(FsckErrOpt::no),
+        noexcl:     cli.noexcl.then_some(true),
+        verbose:    cli.verbose.then_some(true),
+        ..preset::READ_OFFLINE
+    };
 
     let fs = crate::device_scan::open_scan(&devs, opts)?;
     dump_fs(&fs, &cli, sanitize, sanitize_filenames)

@@ -4,6 +4,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::Path;
 
 use anyhow::{anyhow, Result};
+use crate::commands::opts::preset;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::bcachefs_ioctl::{IoctlFsckOffline, IoctlFsckOnline};
 use bcachefs_kernel::opts::OptsGiven;
@@ -100,11 +101,7 @@ fn should_use_kernel_fsck(devs: &[String]) -> bool {
     }
 
     let dev_paths: Vec<std::path::PathBuf> = devs.iter().map(|d| d.as_str().into()).collect();
-    let mut opts = OptsGiven::default();
-    opts.set_nostart(true);
-    opts.set_noexcl(true);
-    opts.set_nochanges(true);
-    opts.set_read_only(true);
+    let opts = OptsGiven { nostart: Some(true), read_only: Some(true), ..preset::INSPECT };
 
     let fs = match Fs::open(&dev_paths, opts) {
         Ok(fs) => fs,

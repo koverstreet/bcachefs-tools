@@ -5,8 +5,8 @@ use std::path::Path;
 
 use bcachefs_kernel::bcachefs_ioctl::{IoctlDevUsage, IoctlDevUsageV2, IoctlDisk, IoctlDiskV2, IoctlDiskSetState, IoctlDiskSetStateV2, IoctlDiskResize, IoctlDiskResizeV2, IoctlDiskResizeJournal, IoctlDiskResizeJournalV2, IoctlSubvolume, IoctlSubvolumeV2, IoctlQueryBtreeKeys, IoctlQueryUuid, IoctlReadSuper, ForceIf, IoctlFlags, SubvolFlags};
 use bcachefs_kernel::sb::members_format::MemberState;
+use crate::commands::opts::preset;
 use crate::wrappers::{ioctl::*, sysfs};
-use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::format::{Sb, DataType, MetadataVersion};
 use bcachefs_kernel::util::vstructs::{read_past, Head};
 use bcachefs_kernel::errcode::{BchError, Errcode};
@@ -267,9 +267,7 @@ impl BcachefsHandle {
     /// Open by reading superblock from a device/file path.
     fn open_via_superblock(path: &Path) -> Result<Self, BchError> {
 
-        let mut opts = OptsGiven::default();
-        opts.set_noexcl(true);
-        opts.set_nochanges(true);
+        let mut opts = preset::INSPECT;
 
         let sb = bcachefs_kernel::sb::io::read_super(&bcachefs_kernel::path_to_cstr(path), &mut opts, None)?;
 

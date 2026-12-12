@@ -2,9 +2,44 @@ use std::fmt::Write;
 
 use anyhow::{bail, Result};
 use bcachefs_kernel::errcode::Errcode;
-use bcachefs_kernel::opts::{opt_lookup, Opt, OptType, OptFlags, OptValue, OptsGiven};
+use bcachefs_kernel::format::{DegradedAction, ErrorAction};
+use bcachefs_kernel::opts::{opt_lookup, FsckErrOpt, Opt, OptType, OptFlags, OptValue, OptsGiven};
 use bcachefs_kernel::util::Printbuf;
 use clap::{Arg, ArgAction, ArgMatches};
+
+/// How the tools open a filesystem, by what they want of it: presets of the
+/// mount options, a command's own over them as `OptsGiven { .., ..PRESET }`,
+/// or applied over the user's with apply().
+pub mod preset {
+    use super::*;
+
+    /// To edit it offline - its superblock, its members - never to run it.
+    pub const NEVER_START: OptsGiven = OptsGiven {
+        nostart: Some(true), will_not_start: Some(true), ..OptsGiven::NONE
+    };
+
+    /// To look at, while it may be in use: not held exclusively, nothing
+    /// written.
+    pub const INSPECT: OptsGiven = OptsGiven {
+        noexcl: Some(true), nochanges: Some(true), ..OptsGiven::NONE
+    };
+
+    /// To read, however damaged: read-only, without recovery, with any devices
+    /// missing, errors passed over.
+    pub const READ_OFFLINE: OptsGiven = OptsGiven {
+        read_only: Some(true), norecovery: Some(true), degraded: Some(DegradedAction::very),
+        errors: Some(ErrorAction::continue_),
+        ..INSPECT
+    };
+
+    /// To read its journal: all of it, and only it, kept - what's wrong in it
+    /// fixed in memory as it's read.
+    pub const READ_JOURNAL: OptsGiven = OptsGiven {
+        fix_errors: Some(FsckErrOpt::yes),
+        retain_recovery_info: Some(true), read_journal_only: Some(true), read_entire_journal: Some(true),
+        ..READ_OFFLINE
+    };
+}
 
 /// Leak a String to get a &'static str. Used for Clap args built at
 /// runtime — allocated once at startup, lives for the process.

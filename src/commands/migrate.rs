@@ -17,6 +17,7 @@ use std::{fs, io};
 use std::os::fd::{AsFd, BorrowedFd};
 
 use anyhow::{anyhow, bail, Result};
+use crate::commands::opts::preset;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
 use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
@@ -506,11 +507,7 @@ fn migrate_fs(
 
     // Run fsck on the new filesystem
     println!("Migrate complete, running fsck:");
-    let mut fsck_opts: OptsGiven = Default::default();
-    fsck_opts.set_sb(sb_offset_val);
-    fsck_opts.set_noexcl(true);
-    fsck_opts.set_nochanges(true);
-    fsck_opts.set_read_only(true);
+    let fsck_opts = OptsGiven { sb: Some(sb_offset_val), read_only: Some(true), ..preset::INSPECT };
 
     let fs = Fs::open(std::slice::from_ref(&dev_path_pb), fsck_opts)
         .map_err(|e| anyhow!("Error opening new filesystem for fsck: {}", e))?;

@@ -4,6 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use bcachefs_kernel::format::{Key, EncryptedKey, SbFieldCrypt};
 use bcachefs_kernel::init::dev::DiskSb;
 use bcachefs_kernel::opts::OptsGiven;
+use crate::commands::opts::preset;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::fs::{Fs, OpenFs, SbLockGuard};
 use bcachefs_kernel::sb::io::read_super;
@@ -86,10 +87,7 @@ fn parse_device_list(args: &[String]) -> Vec<PathBuf> {
 
 /// Open a filesystem for superblock modification: never started.
 fn open_nostart(devs: &[PathBuf], user_key: Option<&Key>) -> Result<OpenFs> {
-    let mut opts = OptsGiven::default();
-    opts.set_nostart(true);
-    opts.set_will_not_start(true);
-    Fs::open_with_key(devs, opts, user_key)
+    Fs::open_with_key(devs, preset::NEVER_START, user_key)
         .map_err(|e| anyhow::anyhow!("Error opening {:?}: {}", devs, e))
 }
 

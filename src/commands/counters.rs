@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Context, Result};
+use crate::commands::opts::preset;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::format::DegradedAction;
@@ -41,10 +42,7 @@ fn cmd_reset_counters(cli: Cli) -> Result<()> {
     let devs: Vec<PathBuf> = sbs.into_iter().map(|(p, _)| p).collect();
 
     // open fs in nostart mode
-    let mut fs_opts = OptsGiven::default();
-    fs_opts.set_nostart(true);
-    fs_opts.set_will_not_start(true);
-    fs_opts.set_degraded(DegradedAction::very);
+    let fs_opts = OptsGiven { degraded: Some(DegradedAction::very), ..preset::NEVER_START };
 
     let fs = Fs::open(&devs, fs_opts)
         .context("opening filesystem")?;

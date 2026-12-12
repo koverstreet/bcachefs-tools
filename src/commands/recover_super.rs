@@ -10,6 +10,7 @@ use bcachefs_kernel::util::vstructs::Head;
 use bcachefs_kernel::sb::SbFieldType;
 use clap::Parser;
 
+use crate::commands::opts::preset;
 use crate::util::parse_human_size;
 use bcachefs_kernel::sb::io::{read_super, SbBuf, BCACHE_MAGIC, BCHFS_MAGIC, SbResize};
 use bcachefs_kernel::util::{vstructs::Unvalidated, HumanReadable, Printbuf};
@@ -163,9 +164,7 @@ fn recover_from_scan(
 }
 
 fn recover_from_member(src_device: &str, dev_idx: i32, dev_size: u64) -> Result<SbBuf> {
-    let mut opts = OptsGiven::default();
-    opts.set_noexcl(true);
-    opts.set_nochanges(true);
+    let mut opts = preset::INSPECT;
 
     let mut src_sb = read_super(&bcachefs_kernel::path_to_cstr(src_device), &mut opts, None)
         .map_err(|e| anyhow!("Error opening {}: {}", src_device, e))?;

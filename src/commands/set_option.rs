@@ -1,11 +1,11 @@
 
 use anyhow::{bail, Result};
-use bcachefs_kernel::opts::{opt_lookup, OptsGiven, OptFlags};
+use bcachefs_kernel::opts::{opt_lookup, OptFlags};
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::util::{rcu, Printbuf};
 use clap::{Arg, ArgAction, Command};
 
-use crate::commands::opts::{option_args, options_from_matches};
+use crate::commands::opts::{option_args, options_from_matches, preset};
 use crate::device_scan::OpenedFs;
 use crate::wrappers::{handle::BcachefsHandle, sysfs};
 
@@ -49,11 +49,7 @@ fn cmd_set_option(argv: Vec<String>) -> Result<()> {
 
     let devs: Vec<std::path::PathBuf> = devices.iter().map(|d| d.as_str().into()).collect();
 
-    let mut fs_opts = OptsGiven::default();
-    fs_opts.set_nostart(true);
-    fs_opts.set_will_not_start(true);
-
-    match crate::device_scan::open_online_or_offline(&devs, fs_opts)? {
+    match crate::device_scan::open_online_or_offline(&devs, preset::NEVER_START)? {
         OpenedFs::Online(fs)  => set_option_online(fs, &devices, &dev_idxs, &opts),
         OpenedFs::Offline(fs) => set_option_offline(fs, &devices, &dev_idxs, &opts),
     }

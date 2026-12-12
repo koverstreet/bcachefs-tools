@@ -1,18 +1,18 @@
 use std::ops::ControlFlow;
 
 use anyhow::{bail, Result};
-use bcachefs_kernel::opts::{OptsGiven, FsckErrOpt};
+use bcachefs_kernel::opts::FsckErrOpt;
 use bcachefs_kernel::btree::{bkey::prelude::*, iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter}};
 use bcachefs_kernel::fs::Fs;
-use bcachefs_kernel::format::DegradedAction;
 use clap::Parser;
 use std::io::{stdout, IsTerminal};
 
+use crate::commands::opts::preset;
 use crate::logging;
 use crate::device_scan::OpenedFs;
 use crate::wrappers::{handle::BcachefsHandle, online_iter::OnlineBtreeIter};
 use bcachefs_kernel::bcachefs_ioctl::QueryBtreeKeysFlags;
-use bcachefs_kernel::format::{Bpos, Btree, BkeyType, BTREE_MAX_DEPTH, ErrorAction};
+use bcachefs_kernel::format::{Bpos, Btree, BkeyType, BTREE_MAX_DEPTH};
 
 fn list_keys(fs: &Fs, opt: &Cli) -> anyhow::Result<()> {
     let trans = bcachefs_kernel::btree_trans!(fs);
@@ -230,14 +230,7 @@ pub struct Cli {
 }
 
 fn cmd_list_inner(opt: &Cli) -> anyhow::Result<()> {
-    let mut fs_opts = OptsGiven::default();
-
-    fs_opts.set_noexcl(true);
-    fs_opts.set_nochanges(true);
-    fs_opts.set_read_only(true);
-    fs_opts.set_norecovery(true);
-    fs_opts.set_degraded(DegradedAction::very);
-    fs_opts.set_errors(ErrorAction::continue_);
+    let mut fs_opts = preset::READ_OFFLINE;
 
     if opt.fsck {
         fs_opts.set_fix_errors(FsckErrOpt::yes);

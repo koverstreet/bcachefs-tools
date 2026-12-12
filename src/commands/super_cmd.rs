@@ -10,6 +10,7 @@
 
 
 use anyhow::{anyhow, Result};
+use crate::commands::opts::preset;
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::format::SbFieldTypes;
@@ -65,11 +66,7 @@ fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
         print_default_fields = false;
     }
 
-    let mut fs_opts = OptsGiven::default();
-    fs_opts.set_noexcl(true);
-    fs_opts.set_nochanges(true);
-    fs_opts.set_no_version_check(true);
-    fs_opts.set_nostart(true);
+    let fs_opts = OptsGiven { no_version_check: Some(true), nostart: Some(true), ..preset::INSPECT };
 
     let fs = bcachefs_kernel::fs::Fs::open(&[std::path::PathBuf::from(&cli.device)], fs_opts)?;
 
