@@ -195,8 +195,12 @@ impl JournalEntries {
         self.0.iter_rev().filter_map(|(_, i)| i.as_ref())
     }
 
+    fn read_from(&self, fs: &Fs, seq: u64) -> impl Iterator<Item = &Replay> {
+        self.0.iter_from(Self::idx_from(fs, seq)).filter_map(|(_, i)| i.as_ref())
+    }
+
     fn kept_from(&self, fs: &Fs, seq: u64) -> impl Iterator<Item = &Replay> {
-        self.0.iter_from(Self::idx_from(fs, seq)).filter_map(|(_, i)| i.as_ref().filter(|i| !i.ignored()))
+        self.read_from(fs, seq).filter(|i| !i.ignored())
     }
 
     fn slots_mut(&mut self) -> impl Iterator<Item = &mut Option<Replay>> {
@@ -1077,12 +1081,15 @@ pub fn journal_entry_missing_range(fs: &Fs, start: u64, end: u64) -> Option<Rang
  * path; the bsearch on any single device may legitimately have gaps on
  * multi-device + replication setups, but the union across devices must
  * cover the live range.
+ *
+ * An entry we read but won't replay - a noflush entry after the newest flush -
+ * is not missing: this asks what the read found, not what replay will use.
  */
 fn journal_has_any_missing(fs: &Fs, entries: &JournalEntries, start_seq: u64, end_seq: u64) -> bool {
     let mut seq = start_seq;
 
     /* From start_seq: entries before it are only kept for the journal scrub */
-    for i in entries.kept_from(fs, start_seq) {
+    for i in entries.read_from(fs, start_seq) {
         if journal_entry_missing_range(fs, seq, i.seq()).is_some() {
             return true;
         }
@@ -1295,7 +1302,7 @@ fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchErro
 }
 
 pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
-    let bsearch_used = fs.opts.read_entire_journal.get() == 0;
+    let mut bsearch_used = fs.opts.read_entire_journal.get() == 0;
 
     let mut not_rw = fs.not_rw();
     let (entries, rewind_ranges) = not_rw.split::<(Mut<field!(journal_keys.*.entries)>,
@@ -1307,16 +1314,68 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         scrub_seq: 0,
     }));
 
-    let devs = journal_devs(fs, |ca| {
+    /*
+     * A device the journal no longer writes to still has its journal buckets,
+     * and old entries in them: only read those when asked for everything.
+     */
+    let wanted = |ca: &Dev| {
         fs.opts.read_entire_journal.get() != 0 ||
             fs.opts.fsck.get() != 0 ||
             ca.has_data().contains(DataTypes::journal)
-    }, true)?;
-    read_devices(fs, &read, devs, false)?;
+    };
+    read_devices(fs, &read, journal_devs(fs, &wanted, true)?, false)?;
 
     let mut state = read.lock();
 
-    let mut info = match newest_flush(fs, state.entries)? {
+    let newest = loop {
+        let newest = newest_flush(fs, state.entries)?;
+
+        /*
+         * The fast path walks back from the write head and takes the first
+         * empty bucket for the end of the journal. A journal write that was
+         * in flight when we crashed, and never landed, leaves an empty bucket
+         * of its own among the unflushed entries - newer writes can complete
+         * first - and the walk stops there, short of the newest flush.
+         *
+         * What it found is only the journal if it's all there, from last_seq
+         * to the newest entry. If not, read everything and start over: the
+         * newest flush entry may be one we haven't seen yet, and the one we
+         * picked may be a stale one, from a device the journal has since left.
+         */
+        let complete = match &newest {
+            Newest::Nothing         => true,
+            Newest::NoFlush { .. }  => false,
+            Newest::Flush(info)     => {
+                let need_from = match fs.opts.journal_rewind.get() {
+                    0       => info.last_seq,
+                    rewind  => info.last_seq.min(rewind),
+                };
+                !journal_has_any_missing(fs, state.entries, need_from, info.cur_seq - 1)
+            }
+        };
+        if !bsearch_used || complete {
+            break newest;
+        }
+
+        /*
+         * Re-read every journal bucket on every member device that could
+         * have used the bsearch fast path (nr > 32), in parallel, each
+         * device's reader skipping bsearch for the peek-every-bucket
+         * path. entry_add() dedupes by genradix slot so re-adding seqs
+         * the initial round already found is a no-op.
+         */
+        drop(state);
+        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() > 32 && wanted(ca), false)?, true)?;
+        state = read.lock();
+        bsearch_used = false;
+
+        /* Undo newest_flush(): */
+        for i in state.entries.slots_mut().flatten() {
+            i.ignore_blacklisted = false;
+        }
+    };
+
+    let mut info = match newest {
         Newest::Nothing => {
             fs.log().info(message!("journal read done, but no entries found"));
             return Ok(JournalStartInfo::default());
@@ -1382,27 +1441,6 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
                          "found blacklisted journal entry {}", seq)?;
             i.ignore_blacklisted = true;
         }
-    }
-
-    /*
-     * If the per-device bsearch fast path was used, it may legitimately
-     * have gaps in any single device's bucket_seq (multi-device with
-     * replication: seqs that went to other devices), so the only valid
-     * place to verify completeness is here, against the union of all
-     * devices' entries. If anything's missing, fall back to a full
-     * per-device read before erroring.
-     */
-    if bsearch_used && journal_has_any_missing(fs, state.entries, drop_before, info.replay_end) {
-        /*
-         * Re-read every journal bucket on every member device that could
-         * have used the bsearch fast path (nr > 32), in parallel, each
-         * device's reader skipping bsearch for the peek-every-bucket
-         * path. entry_add() dedupes by genradix slot so re-adding seqs
-         * the initial round already found is a no-op.
-         */
-        drop(state);
-        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() > 32, false)?, true)?;
-        state = read.lock();
     }
 
     journal_check_for_missing(fs, state.entries, drop_before, info.replay_end)?;
