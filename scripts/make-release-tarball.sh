@@ -31,14 +31,17 @@ scp bcachefs-tools-$version.tar.asc	evilpiepirate.org:/var/www/htdocs/bcachefs-t
 scp bcachefs-tools-$version.tar.sign	evilpiepirate.org:/var/www/htdocs/bcachefs-tools/
 
 # The source replacement config it prints covers every vendored source -
-# crates.io and any git dependencies - so it's never out of date:
-mkdir .cargo
-cargo-vendor-filterer > .cargo/config.toml
+# crates.io and any git dependencies - so it's never out of date. It's added
+# to the tracked config, not put in its place: that one's [env] is
+# RUSTC_BOOTSTRAP for our crates, without which they don't build.
+cargo-vendor-filterer >> .cargo/config.toml
 
 cp bcachefs-tools-$version.tar bcachefs-tools-vendored-$version.tar
 tar --append --file bcachefs-tools-vendored-$version.tar	\
     --transform="s_^_bcachefs-tools-$version/_"			\
     .cargo vendor
+
+git checkout .cargo/config.toml
 
 zstd -z --ultra			bcachefs-tools-vendored-$version.tar
 
