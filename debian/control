@@ -56,8 +56,8 @@ Section: kernel
 Depends: ${misc:Depends},
 	 openssl,
 	 xz-utils,
-	 rustc (>= 1.85),
-	 rust-src,
+	 rustc (>= 1.89),
+	 rust-src (>= 1.89),
 	 bindgen,
 	 initramfs-tools | linux-initramfs-tool,
 	 linux-headers-generic (>= 6.16) |
