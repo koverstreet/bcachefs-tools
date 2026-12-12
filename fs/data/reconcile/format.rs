@@ -80,7 +80,8 @@ pub struct ExtentReconcile {
     ptrs_moving:                       u5,
     hipri:                             u1,
     pending:                           u1,
-    need_rb:                           u5,
+    #[bits(5)]
+    need_rb:                           ReconcileOpts,
 
     data_replicas_from_inode:          u1,
     data_checksum_from_inode:          u1,
@@ -106,6 +107,7 @@ pub struct ExtentReconcileBp {
 
 #[stable_enum(open)]
 /* subset of BCH_INODE_OPTS */
+#[mask(ReconcileOpts: u8)]
 #[repr(u32)]
 pub enum ReconcileOpt {
     data_replicas,
@@ -157,6 +159,7 @@ impl ExtentReconcile {
 
 #[stable_enum(open)]
 #[repr(u32)]
+#[mask(ReconcileTypes: u8)]
 pub enum ReconcileType {
     replicas = 0,
     checksum = 1,
@@ -166,6 +169,22 @@ pub enum ReconcileType {
     high_priority = 5,
     pending = 6,
     stripes = 7,
+}
+
+impl ReconcileOpt {
+    /// The reconcile_work accounting a key needing this counts toward: none
+    /// for promote_target, which need_rb has no bit for.
+    pub fn work_type(self) -> Option<ReconcileType> {
+        use ReconcileType as t;
+        Some(match self {
+            Self::data_replicas          => t::replicas,
+            Self::data_checksum          => t::checksum,
+            Self::erasure_code           => t::erasure_code,
+            Self::background_compression => t::compression,
+            Self::background_target      => t::target,
+            _                            => return None,
+        })
+    }
 }
 
 #[stable_enum(open)]

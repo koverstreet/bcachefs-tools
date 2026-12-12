@@ -14,7 +14,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, NoRoom, TransAt
 use crate::data::ec::format::Stripe;
 use crate::btree::bbpos::Bbpos;
 use crate::data::reconcile::format::{ExtentRebalanceV1, ExtentReconcile,
-    ExtentReconcileBp, ReconcileOpt, ReconcileWorkId};
+    ExtentReconcileBp, ReconcileOpt, ReconcileTypes, ReconcileWorkId};
 use crate::init::{dev::DevsMask, error::BkeyValidate};
 use crate::opts::InodeOpts;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
@@ -68,7 +68,7 @@ impl PerSnapshotIoOpts {
 pub fn rb_work_id(r: Option<&ExtentReconcile>) -> ReconcileWorkId {
     use crate::data::reconcile::format::ReconcileWorkId as w;
     match r {
-        Some(r) if r.need_rb() != 0 =>
+        Some(r) if !r.need_rb().is_empty() =>
             if r.pending() != 0 { w::pending }
             else if r.hipri() != 0 { w::hipri }
             else { w::normal },
@@ -250,17 +250,18 @@ pub(crate) fn add_reconcile_bp(t: &TransAttempt<'_, '_>, btree: Btree, level: u3
 
 // ── the trigger ──────────────────────────────────────────────────────────
 
-/// What a reconcile entry counts toward reconcile_work accounting: its need_rb
-/// bits - their accounting types are ReconcileOpt's order - pending in
-/// place of target and replicas, or high_priority added: rb_accounting_counters().
-fn rb_accounting_counters(r: Option<&ExtentReconcile>) -> u32 {
-    let Some(r) = r else { return 0 };
-    let mut ret = u32::from(r.need_rb());
+/// What a reconcile entry counts toward reconcile_work accounting: what it
+/// needs, pending in place of target and replicas, or high_priority added:
+/// rb_accounting_counters().
+fn rb_accounting_counters(r: Option<&ExtentReconcile>) -> ReconcileTypes {
+    use ReconcileType as t;
+    let Some(r) = r else { return ReconcileTypes::empty() };
+    let mut ret: ReconcileTypes = r.need_rb().into_iter().filter_map(ReconcileOpt::work_type).collect();
     if r.pending() != 0 {
-        ret |= 1 << ReconcileType::pending.0;
-        ret &= !(1 << ReconcileType::target.0 | 1 << ReconcileType::replicas.0);
+        ret |= t::pending;
+        ret -= t::target | t::replicas;
     } else if r.hipri() != 0 {
-        ret |= 1 << ReconcileType::high_priority.0;
+        ret |= t::high_priority;
     }
     ret
 }
@@ -295,7 +296,7 @@ pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut Trigge
     let old_r = op.old.arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied());
     let new_r = op.new.as_sc().arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied());
 
-    let needs_trigger = |r: Option<ExtentReconcile>| r.is_some_and(|r| r.need_rb() | r.ptrs_moving() != 0);
+    let needs_trigger = |r: Option<ExtentReconcile>| r.is_some_and(|r| !r.need_rb().is_empty() || r.ptrs_moving() != 0);
     if !needs_trigger(old_r) && !needs_trigger(new_r) {
         return Ok(());
     }
@@ -350,21 +351,18 @@ pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut Trigge
         let new_size = i64::from(sectors.unwrap_or(new.k.size));
 
         let (old_a, new_a) = (rb_accounting_counters(old_r), rb_accounting_counters(new_r));
-        let mut delta = if old_size == new_size { old_a ^ new_a } else { old_a | new_a };
+        let delta = if old_size == new_size { (old_a - new_a) | (new_a - old_a) } else { old_a | new_a };
 
-        while delta != 0 {
-            let ty = delta.trailing_zeros();
-            delta &= delta - 1;
-
+        for ty in delta {
             let mut v = accounting::ReconcileWorkCounters::<i64>::default();
             let s = if sectors.is_some() { &mut v.metadata } else { &mut v.data };
-            if old_a >> ty & 1 != 0 {
+            if old_a.has(ty) {
                 *s -= old_size;
             }
-            if new_a >> ty & 1 != 0 {
+            if new_a.has(ty) {
                 *s += new_size;
             }
-            accounting::add(t, accounting::ReconcileWork { type_: ty as u8 }, v,
+            accounting::add(t, accounting::ReconcileWork { type_: ty.0 as u8 }, v,
                             flags.contains(UpdateTriggerFlags::GC))?;
         }
 
@@ -376,10 +374,10 @@ pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut Trigge
 
 /// A reconcile entry against itself.
 pub fn extent_reconcile_validate(v: &BkeyValidate<'_, '_>, r: &ExtentReconcile) -> Result<(), BchError> {
-    bkey_fsck_err_on!(v, r.pending() != 0 && r.need_rb() == 0, extent_reconcile_bad_pending,
+    bkey_fsck_err_on!(v, r.pending() != 0 && r.need_rb().is_empty(), extent_reconcile_bad_pending,
                       "pending incorrectly set")?;
     bkey_fsck_err_on!(v, r.hipri() != 0 &&
-                         r.need_rb() & (1 << ReconcileOpt::data_replicas.0) == 0,
+                         !r.need_rb().has(ReconcileOpt::data_replicas),
                       extent_reconcile_bad_hipri, "hipri incorrectly set")?;
     bkey_fsck_err_on!(v, r.data_replicas() == 0, extent_reconcile_bad_replicas, "bad replicas")
 }
@@ -431,7 +429,7 @@ pub fn extent_rebalance_v1_to_text(out: &mut Printbuf, fs: Option<&Fs>, r: &Exte
 /// What it needs, then its options.
 pub fn extent_reconcile_to_text(out: &mut Printbuf, fs: Option<&Fs>, r: &ExtentReconcile) {
     write!(out, "need_rb=");
-    crate::util::names::prt_set::<ReconcileOpt>(out, r.need_rb().into());
+    r.need_rb().to_text(out);
     if r.hipri() != 0 {
         write!(out, " hipri");
     }

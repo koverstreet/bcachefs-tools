@@ -103,35 +103,36 @@ xmacro! {
 }
 
 xmacro! {
+    /* each: the field, the bits it packs in, and its type unpacked */
     BCH_INODE_FIELDS_v3 {
-        (bi_atime, 96),
-        (bi_ctime, 96),
-        (bi_mtime, 96),
-        (bi_otime, 96),
-        (bi_uid, 32),
-        (bi_gid, 32),
-        (bi_nlink, 32),
-        (bi_generation, 32),
-        (bi_dev, 32),
-        (bi_data_checksum, 8),
-        (bi_compression, 8),
-        (bi_project, 32),
-        (bi_background_compression, 8),
-        (bi_data_replicas, 8),
-        (bi_promote_target, 16),
-        (bi_foreground_target, 16),
-        (bi_background_target, 16),
-        (bi_erasure_code, 16),
-        (bi_fields_set, 16),
-        (bi_dir, 64),
-        (bi_dir_offset, 64),
-        (bi_subvol, 32),
-        (bi_parent_subvol, 32),
-        (bi_nocow, 8),
-        (bi_depth, 32),
-        (bi_inodes_32bit, 8),
-        (bi_casefold, 8),
-        (bi_unused_ec_max_data_blocks, 8),
+        (bi_atime, 96, u96),
+        (bi_ctime, 96, u96),
+        (bi_mtime, 96, u96),
+        (bi_otime, 96, u96),
+        (bi_uid, 32, u32),
+        (bi_gid, 32, u32),
+        (bi_nlink, 32, u32),
+        (bi_generation, 32, u32),
+        (bi_dev, 32, u32),
+        (bi_data_checksum, 8, u8),
+        (bi_compression, 8, u8),
+        (bi_project, 32, u32),
+        (bi_background_compression, 8, u8),
+        (bi_data_replicas, 8, u8),
+        (bi_promote_target, 16, u16),
+        (bi_foreground_target, 16, u16),
+        (bi_background_target, 16, u16),
+        (bi_erasure_code, 16, u16),
+        (bi_fields_set, 16, crate::posix::inode_format::InodeOptIds),
+        (bi_dir, 64, u64),
+        (bi_dir_offset, 64, u64),
+        (bi_subvol, 32, u32),
+        (bi_parent_subvol, 32, u32),
+        (bi_nocow, 8, u8),
+        (bi_depth, 32, u32),
+        (bi_inodes_32bit, 8, u8),
+        (bi_casefold, 8, u8),
+        (bi_unused_ec_max_data_blocks, 8, u8),
     }
 }
 
@@ -140,6 +141,7 @@ xmacro! {
 #[arm_columns(bits: value(u32))]
 /* subset of BCH_INODE_FIELDS */
 #[repr(u32)]
+#[mask(InodeOptIds: u16)]
 pub enum InodeOptId {
     #[bits(8)]  data_checksum,
     #[bits(8)]  compression,

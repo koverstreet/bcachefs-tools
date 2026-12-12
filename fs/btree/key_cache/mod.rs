@@ -27,7 +27,7 @@ use crate::btree::FsBtree;
 #[cfg(kernel)]
 use crate::c;
 use crate::util::errno::Errno;
-use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoomIn, enum_array::{ArrayEnum, EnumArray},
+use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoomIn, enum_array::{ArrayEnum, EnumArray}, enum_set::EnumSet,
                              fast_list::{FastList, Listed}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};
@@ -52,12 +52,16 @@ use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, Srcu, SrcuReadGuard};
 use crate::util::rcu_pending::{Allocated, RcuPending, RcuRealloc};
 use crate::util::time_stats::TimeStat;
 use crate::util::{Printbuf, ToText};
-use cstruct_macros::{placed, Init, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{placed, stable_enum, Init, MaybeZeroable, Plain, TypeInfo};
 use pin_init::{pin_data, pin_init, PinInit};
 
-pub const BKEY_CACHED_ACCESSED: u32 = 0;
-pub const BKEY_CACHED_DIRTY: u32 = 1;
-pub const BKEY_CACHED_IMMEDIATE_FLUSH: u32 = 2;
+#[stable_enum(closed)]
+#[repr(u32)]
+pub enum BkeyCachedFlag {
+    accessed = 0,
+    dirty = 1,
+    immediate_flush = 2,
+}
 
 #[pin_data]
 #[repr(C)]
@@ -68,8 +72,8 @@ pub struct BkeyCached {
     #[init(BtreeBkeyCachedCommon::init(true, lock_flags, Flags::empty()))]
     pub c: BtreeBkeyCachedCommon,
 
-    #[init(AtomicUsize::new(0))]
-    pub flags: AtomicUsize,
+    #[init(EnumSet::<BkeyCachedFlag, AtomicUsize>::default())]
+    pub flags: EnumSet<BkeyCachedFlag, AtomicUsize>,
     /* set write locked; read unlocked, by the table's lookups and the flush walk */
     pub key: Volatile<BkeyCachedKey>,
 
@@ -88,29 +92,16 @@ pub struct BkeyCached {
 }
 
 impl BkeyCached {
-    /* C's test_bit()s and set_bit()s */
-    fn flag(&self, bit: u32) -> bool {
-        self.flags.load(Relaxed) & (1 << bit) != 0
-    }
-
     pub fn dirty(&self) -> bool {
-        self.flag(BKEY_CACHED_DIRTY)
+        self.flags.get(BkeyCachedFlag::dirty)
     }
 
     pub fn accessed(&self) -> bool {
-        self.flag(BKEY_CACHED_ACCESSED)
+        self.flags.get(BkeyCachedFlag::accessed)
     }
 
     pub fn immediate_flush(&self) -> bool {
-        self.flag(BKEY_CACHED_IMMEDIATE_FLUSH)
-    }
-
-    pub fn set_flag(&self, bit: u32) {
-        self.flags.fetch_or(1 << bit, Relaxed);
-    }
-
-    pub fn clear_flag(&self, bit: u32) {
-        self.flags.fetch_and(!(1 << bit), Relaxed);
+        self.flags.get(BkeyCachedFlag::immediate_flush)
     }
 }
 
@@ -584,7 +575,7 @@ impl FsBtreeKeyCache {
                 if ck.dirty() {
                     self.shrunk(Shrunk::skipped_dirty);
                 } else if ck.accessed() {
-                    ck.clear_flag(BKEY_CACHED_ACCESSED);
+                    ck.flags.set(BkeyCachedFlag::accessed, false);
                     self.shrunk(Shrunk::skipped_accessed);
                 } else if let Some(mut ck) = bkey_cached_lock_for_evict(ck) {
                     if self.bkey_cached_evict(&mut ck) {

@@ -79,12 +79,12 @@ use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature, Deleted, 
 pub type u96 = u64;
 
 macro_rules! __bch_inode_unpacked_0 {
-    ([$($(#[$m:meta])* pub $f:ident: $ft:ty),* $(,)?] $(($_name:tt, $_bits:tt)),* $(,)?) => { ::paste::paste! {
+    ([$($(#[$m:meta])* pub $f:ident: $ft:ty),* $(,)?] $(($_name:tt, $_bits:tt, $($_ty:tt)+)),* $(,)?) => { ::paste::paste! {
         #[repr(C)]
         #[derive(Clone, Copy, Debug, Default, MaybeZeroable, TypeInfo, BitfieldMembers)]
         pub struct InodeUnpacked {
             $($(#[$m])* pub $f: $ft,)*
-            $(pub $_name: [<u $_bits>],)*
+            $(pub $_name: $($_ty)+,)*
         }
 
         /// A bch_inode_unpacked shared - a VFS inode's ei_inode: written by
@@ -94,7 +94,7 @@ macro_rules! __bch_inode_unpacked_0 {
         #[derive(MaybeZeroable, TypeInfo, BitfieldMembers)]
         pub struct VolatileInodeUnpacked {
             $($(#[$m])* pub $f: Volatile<$ft>,)*
-            $(pub $_name: Volatile<[<u $_bits>]>,)*
+            $(pub $_name: Volatile<$($_ty)+>,)*
         }
 
         impl VolatileInodeUnpacked {
@@ -145,7 +145,7 @@ pub struct InodeUnpackedBiFlags {
 }
 
 macro_rules! __V3_FIELDS_MAX_BYTES {
-    ($(($_name:tt, $_bits:tt)),* $(,)?) => {
+    ($(($_name:tt, $_bits:tt $(, $_ty:ty)?)),* $(,)?) => {
         #[allow(non_upper_case_globals)]
         const V3_FIELDS_MAX_BYTES: usize = 0 + (0 $(+ 8 + (($_bits) as usize) / 8)*);
     };
@@ -155,7 +155,7 @@ BCH_INODE_FIELDS_v3!(__V3_FIELDS_MAX_BYTES);
 // The inode x-macros as m! { name = arg, ... }, the way C uses them: each
 // user defines its own m, as C code defines its own x().
 macro_rules! name_eq_arg {
-    ([$m:ident] $(($name:tt, $arg:tt)),* $(,)?) => { $m! { $($name = $arg,)* } };
+    ([$m:ident] $(($name:tt, $arg:tt $(, $_ty:ty)?)),* $(,)?) => { $m! { $($name = $arg,)* } };
 }
 #[allow(unused_macros)]
 macro_rules! inode_fields_v2 { ($m:ident) => { crate::posix::inode_format::BCH_INODE_FIELDS_v2!(name_eq_arg [$m]) }; }
@@ -190,7 +190,7 @@ fn unpack_fields(
                 return Ok(());
             }
             let (v, len) = decode(in_, $bits).ok_or(fieldnr)?;
-            u.$name = v.try_into().map_err(|_| fieldnr)?;
+            u.$name = u64::try_from(v).ok().and_then(|v| v.try_into().ok()).ok_or(fieldnr)?;
             in_ = &in_[len..];
             fieldnr += 1;
         )*};
@@ -412,7 +412,7 @@ pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [u64; INODE_ROOM_U64S]> {
 
     macro_rules! fields {
         ($($name:ident = $bits:literal,)*) => {$(
-            let v = inode.$name as u64;
+            let v = u64::from(inode.$name);
             len += varint::encode(&mut fields[len..], v);
             if $bits > 64 {
                 len += varint::encode(&mut fields[len..], 0);
@@ -885,7 +885,7 @@ fn fields_to_text(out: &mut Printbuf, inode: &InodeUnpacked) {
 
     macro_rules! field {
         ($($name:ident = $bits:literal,)*) => {
-            $(writeln!(out, concat!(stringify!($name), "={}"), inode.$name as u64);)*
+            $(writeln!(out, concat!(stringify!($name), "={}"), u64::from(inode.$name));)*
         };
     }
     inode_fields_v3!(field);

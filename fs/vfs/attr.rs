@@ -29,7 +29,7 @@ use crate::c;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::mode::{S_IFDIR, S_IFREG, S_ISGID};
 use crate::posix::inode_format::InodeOptId;
-use crate::posix::quota_format::QuotaType;
+use crate::posix::quota_format::{QuotaType, QuotaTypes};
 use crate::errcode::{Errcode, BchError};
 use crate::posix::inode_opts::InodeOpt;
 use crate::posix::quota::QuotaAcctMode;
@@ -295,7 +295,7 @@ impl InodeInfo {
             qid.q[QuotaType::QTYP_GRP] = v.gid_of(gid);
         }
 
-        lock.quota_transfer(qid, !0, QuotaAcctMode::PREALLOC)?;
+        lock.quota_transfer(qid, QuotaTypes::all(), QuotaAcctMode::PREALLOC)?;
 
         let trans = crate::btree_trans!(fs);
         let ret = trans.lockrestart_do(|t| {
@@ -330,7 +330,7 @@ impl InodeInfo {
              * catches it. NOCHECK: it's a qid we just came from, which had
              * room.
              */
-            let _ = lock.quota_transfer(old_qid, !0, QuotaAcctMode::NOCHECK);
+            let _ = lock.quota_transfer(old_qid, QuotaTypes::all(), QuotaAcctMode::NOCHECK);
         }
         ret
     }

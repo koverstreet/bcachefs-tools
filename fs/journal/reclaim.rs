@@ -15,7 +15,7 @@ use crate::journal::buckets::{JournalBucketStage::{JOURNAL_BUCKET_cur, JOURNAL_B
     JournalDevice};
 use crate::journal::journal::{Journal, JournalCycleFlags, JournalFlag, JournalGuard};
 use crate::journal::pins::{JournalEntryPin, JournalPinType::{self, JOURNAL_PIN_TYPE_btree0,
-    JOURNAL_PIN_TYPE_key_cache}, PinsRead};
+    JOURNAL_PIN_TYPE_key_cache}, JournalPinTypes, PinsRead};
 use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, jiffies, jiffies_to_msecs, msecs_to_jiffies, time_after,
@@ -483,22 +483,26 @@ impl Journal {
      */
 
     /* returns true if we did work */
-    fn flush_pins_locked(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, allowed_below_seq: u32,
+    fn flush_pins_locked(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, allowed_below_seq: JournalPinTypes,
                          mut min_any: usize, mut min_key_cache: usize) -> usize {
         let fs = self.fs();
         let mut nr_flushed = 0;
 
         loop {
-            let any = if min_any != 0 { !0 } else { 0 };
-            let key_cache = if min_key_cache != 0 { 1 << JOURNAL_PIN_TYPE_key_cache as u32 } else { 0 };
-            let allowed_above = any | key_cache;
+            let allowed_above = if min_any != 0 {
+                JournalPinTypes::all()
+            } else if min_key_cache != 0 {
+                JournalPinTypes::of(JOURNAL_PIN_TYPE_key_cache)
+            } else {
+                JournalPinTypes::empty()
+            };
 
             cond_resched();
 
             reclaim.published().last_flushed.set(jiffies());
 
             let Some(mut flushing) =
-                self.pins().next_to_flush(seq_to_flush, allowed_below_seq | allowed_above, allowed_above) else {
+                self.pins().next_to_flush(seq_to_flush, allowed_below_seq.union(allowed_above), allowed_above) else {
                 break;
             };
             let ty = flushing.ty;
@@ -609,7 +613,7 @@ impl Journal {
                      kc.nr_dirty.load(Relaxed), kc.nr_keys.load(Relaxed));
             });
 
-            let nr_flushed = self.flush_pins_locked(reclaim, seq_to_flush, !0, min_nr, min_key_cache);
+            let nr_flushed = self.flush_pins_locked(reclaim, seq_to_flush, JournalPinTypes::all(), min_nr, min_key_cache);
 
             let p = reclaim.published();
             let nr = if direct { &p.nr_direct_reclaim } else { &p.nr_background_reclaim };
@@ -686,7 +690,7 @@ impl Journal {
         self.reclaim_events.wake();
     }
 
-    fn flush_pins_or_still_flushing(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, types: u32) -> bool {
+    fn flush_pins_or_still_flushing(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, types: JournalPinTypes) -> bool {
         self.flush_pins_locked(reclaim, seq_to_flush, types, 0, 0) != 0 ||
             self.pins().still_flushing(seq_to_flush, types)
     }
@@ -699,7 +703,7 @@ impl Journal {
         let mut reclaim = self.reclaim_lock.lock();
 
         for ty in (0..JournalPinType::NR).rev() {
-            if self.flush_pins_or_still_flushing(&mut reclaim, seq_to_flush, 1 << ty) {
+            if self.flush_pins_or_still_flushing(&mut reclaim, seq_to_flush, JournalPinTypes::of(JournalPinType::from_bits(ty))) {
                 *did_work = true;
 
                 /*

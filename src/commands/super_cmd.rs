@@ -12,6 +12,7 @@
 use anyhow::{anyhow, Result};
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::opts::Opts;
+use bcachefs_kernel::format::SbFieldTypes;
 use bcachefs_kernel::sb::{members_format::SbFieldMembersV2, SbFieldType};
 use clap::Parser;
 
@@ -43,8 +44,7 @@ pub struct ShowSuperCli {
 
 fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
 
-    let ext_bit = SbFieldType::ext.bit();
-    let mut fields = ext_bit;
+    let mut fields = SbFieldTypes::ext;
     let mut field_only = None;
     let mut print_default_fields = true;
 
@@ -53,9 +53,9 @@ fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
 
     if let Some(ref f) = cli.fields {
         fields = if f == "all" {
-            !0
+            SbFieldTypes::FULL
         } else {
-            f.split(',').map(field_type).try_fold(0, |m, t| t.map(|t| m | t.bit()))?
+            f.split(',').map(field_type).collect::<Result<_>>()?
         };
         print_default_fields = false;
     }
@@ -84,11 +84,11 @@ fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
         let mut fields = fields;
         if print_default_fields {
             if sb.field::<SbFieldMembersV2>().is_some() {
-                fields |= SbFieldType::members_v2.bit();
+                fields |= SbFieldType::members_v2;
             } else {
-                fields |= SbFieldType::members_v1.bit();
+                fields |= SbFieldType::members_v1;
             }
-            fields |= SbFieldType::errors.bit();
+            fields |= SbFieldType::errors;
         }
 
         let mut buf = Printbuf::new();

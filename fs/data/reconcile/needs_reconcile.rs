@@ -14,7 +14,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, Upd
 use crate::data::ec::format::Stripe;
 use crate::data::compress::CompressionOptValue;
 use crate::data::{extents_format::ExtentPtr, reflink_format::ReflinkV};
-use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpt_arms};
+use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpts, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::init::dev::DevsMask;
 use crate::opts::InodeOpts;
@@ -31,11 +31,6 @@ use crate::os::kernel::unlikely;
 use crate::util::{rcu::read_lock, vstructs::Validated, Msg, Printbuf};
 use core::mem::size_of;
 
-/// Option @o's need_rb bit.
-pub(crate) fn rb_bit(o: ReconcileOpt) -> u8 {
-    1 << o.0
-}
-
 /// Whether a key should carry @r: while it has work - and a reflink_v while
 /// it has any option its inode set, as it has no inode to take them from
 /// after. bkey_should_have_rb_opts().
@@ -48,7 +43,7 @@ fn should_have_rb_opts(k: &impl BkeyV, r: &ExtentReconcile) -> bool {
             return true;
         }
     }
-    r.need_rb() != 0
+    !r.need_rb().is_empty()
 }
 
 /// What a key's reconcile state should be: needs_reconcile()'s.
@@ -75,7 +70,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
     }
 
     let mut r = ExtentReconcile::from_io_opts(opts);
-    let need = |r: &mut ExtentReconcile, opt| r.update_need_rb(|n| n | rb_bit(opt));
+    let need = |r: &mut ExtentReconcile, opt: ReconcileOpt| r.update_need_rb(|n| n | opt);
 
     let poisoned = k.poisoned(fs);
     let compression_type = CompressionOptValue::to_type(r.background_compression(), fs);
@@ -140,15 +135,15 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
     if let Some(s) = k.arm::<Stripe>() {
         // both ways: a device that stops evacuating leaves the bit set on
         // stripes that no longer need anything (#929)
-        let needs = s.v().should_need_reconcile(r.need_rb() & rb_bit(o::data_replicas) != 0);
+        let needs = s.v().should_need_reconcile(r.need_rb().has(o::data_replicas));
         return Ok((needs != (s.v().needs_reconcile() != 0)).then_some(NeedsReconcile { r, invalid_devs: 0 }));
     }
 
     if unwritten || incompressible {
-        r.update_need_rb(|n| n & !rb_bit(o::background_compression));
+        r.update_need_rb(|n| n - o::background_compression);
     }
     if unwritten {
-        r.update_need_rb(|n| n & !rb_bit(o::data_checksum));
+        r.update_need_rb(|n| n - o::data_checksum);
     }
 
     // whole-key durability: a device shared between the extent's stripes
@@ -181,7 +176,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &InodeOp
     }
 
     let old = k.reconcile_opts(fs);
-    if let Some(old) = old.filter(|old| old.need_rb() & !r.need_rb() == 0) {
+    if let Some(old) = old.filter(|old| r.need_rb().contains(old.need_rb())) {
         r.set_pending(old.pending());
         if r.hipri() != 0 && old.hipri() == 0 {
             r.set_pending(0);
@@ -250,7 +245,7 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
                         k: &impl BkeyVPtrs<Holds: BkeyVal<State = Validated>>,
                         ctx: SetNeedsReconcileCtx, opt_change_cookie: u32,
                         old: Option<&ExtentReconcile>, new: &ExtentReconcile,
-                        mut new_need_rb: u8) -> Result<(), BchError> {
+                        mut new_need_rb: ReconcileOpts) -> Result<(), BchError> {
     use crate::data::reconcile::format::ReconcileOpt as o;
     use crate::data::reconcile::trigger::SetNeedsReconcileCtx as x;
     let fs = t.fs();
@@ -261,21 +256,19 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
 
     // foreground writes aren't erasure coded at first, and we may crash
     // before a stripe is made
-    if new_need_rb & rb_bit(o::erasure_code) != 0 &&
+    if new_need_rb.has(o::erasure_code) &&
         !k.extent_entries(fs).any(|e| matches!(e, ExtentEntry::stripe_ptr(_))) {
-        new_need_rb &= !rb_bit(o::erasure_code);
+        new_need_rb -= o::erasure_code;
     }
 
     if ctx == x::SET_NEEDS_RECONCILE_foreground {
         // XXX: a foreground write can end up degraded when a device is
         // yanked - retries in the write path would fix that, carefully
-        new_need_rb &= !(rb_bit(o::background_compression) |
-                         rb_bit(o::background_target) |
-                         rb_bit(o::data_replicas));
+        new_need_rb -= o::background_compression | o::background_target | o::data_replicas;
         // the caller took @opt_change_cookie with its options: if they've
         // changed since, the write may rightly not match - and a scan for
         // the new ones is triggered on its own
-        if new_need_rb == 0 || opt_change_cookie != fs.opt_change_cookie.get() {
+        if new_need_rb.is_empty() || opt_change_cookie != fs.opt_change_cookie.get() {
             return Ok(());
         }
     }
@@ -296,7 +289,7 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
         return Ok(());
     }
 
-    if new_need_rb == rb_bit(o::data_replicas) && dev_scan_cookie_set(t, k, dev_cookie)? {
+    if new_need_rb == ReconcileOpts::data_replicas && dev_scan_cookie_set(t, k, dev_cookie)? {
         return Ok(());
     }
 
@@ -304,7 +297,7 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
     let diff = Msg(|out: &mut Printbuf| {
         macro_rules! diff {
             ($(($name:tt, $nr:expr)),* $(,)?) => { $(
-                if new_need_rb & rb_bit(o::$name) != 0 {
+                if new_need_rb.has(o::$name) {
                     write!(out, "\n{} {} != {}", stringify!($name), old.$name(), new.$name());
                 }
             )* };
@@ -336,12 +329,12 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
         let Some(mut k) = self.reborrow().arm::<PtrsMut>() else {
             let stripe = self.reborrow().arm::<Stripe>().expect("with pointers, and not PtrsMut: a stripe");
             return set_needs_reconcile_stripe(t, s, stripe,
-                new.need_rb() & rb_bit(ReconcileOpt::data_replicas) != 0);
+                new.need_rb().has(ReconcileOpt::data_replicas));
         };
         let old = k.reconcile_opts(fs).copied();
-        let new_need_rb = new.need_rb() & !old.map_or(0, |old| old.need_rb());
+        let new_need_rb = new.need_rb() - old.map_or(ReconcileOpts::empty(), |old| old.need_rb());
 
-        if unlikely(new_need_rb != 0) {
+        if unlikely(!new_need_rb.is_empty()) {
             new_needs_rb_allowed(t, s, &k, ctx, opt_change_cookie, old.as_ref(), &new, new_need_rb)?;
         }
 

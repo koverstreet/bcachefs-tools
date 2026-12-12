@@ -23,7 +23,7 @@ use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG, S_IRWXUGO, WHITEOUT_MODE};
 use crate::posix::inode_opts::InodeOptChange;
 use crate::posix::namei::CreateFlags;
-use crate::posix::quota_format::QuotaType;
+use crate::posix::quota_format::QuotaTypes;
 use crate::posix::str_hash::HashInfo;
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::vfs::inode::InodeInfoFlag;
@@ -472,7 +472,7 @@ impl InodeOps for DirOps {
 
         // Whether it happened or not, the project quota is the inode's, as
         // written:
-        let prj = 1 << QuotaType::QTYP_PRJ.0;
+        let prj = QuotaTypes::QTYP_PRJ;
         for inode in [Some(src_inode), dst_inode].into_iter().flatten() {
             let _ = locks.get(inode).quota_transfer(quota::qid(&inode.inode()), prj,
                                                     QuotaAcctMode::NOCHECK);

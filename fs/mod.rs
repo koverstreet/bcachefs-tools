@@ -424,12 +424,6 @@ pub fn path_to_cstr<P: AsRef<std::path::Path>>(p: P) -> CString {
     CString::new(p.as_ref().as_os_str().as_bytes()).unwrap()
 }
 
-impl crate::format::SbFieldType {
-    pub fn bit(self) -> u32 {
-        1u32 << self.0
-    }
-}
-
 impl DataType {
     /// Free/empty data types — not counted as "used" space.
     pub fn is_empty(self) -> bool {

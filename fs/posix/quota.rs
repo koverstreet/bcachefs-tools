@@ -15,7 +15,7 @@
 use crate::btree::bkey::BkeySC;
 use crate::format::Sb;
 use crate::posix::inode::InodeUnpacked;
-use crate::posix::quota_format::{SbFieldQuota, Quota, QuotaCounter, QuotaType};
+use crate::posix::quota_format::{SbFieldQuota, Quota, QuotaCounter, QuotaType, QuotaTypes};
 use crate::util::{vstructs::{Unvalidated, Validated}, Printbuf};
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -52,7 +52,20 @@ pub struct MemquotaCounter {
     pub softlimit:      u64,
     pub timer:          i64,
     pub warns:          i32,
-    pub warning_issued: u32,
+    pub warning_issued: QuotaMsgs,
+}
+
+/// A quota warning, as the VFS sends them: warning_issued, those sent.
+#[stable_enum(closed)]
+#[mask(QuotaMsgs: u8)]
+#[repr(u32)]
+pub enum QuotaMsg {
+    SoftWarn,     /* Softlimit reached */
+    SoftLongWarn, /* Grace time expired */
+    HardWarn,     /* Hardlimit reached */
+
+    HardBelow,    /* Usage got below inode hardlimit */
+    SoftBelow,    /* Usage got below inode softlimit */
 }
 
 /// One id's in-memory quota - a uid's, a gid's or a project's.
@@ -174,20 +187,17 @@ impl crate::btree::bkey::BkeyOps for Quota {
 }
 
 /// The quota types the mount options turn on.
-pub fn enabled_qtypes(fs: &Fs) -> u32 {
-    (fs.opts.usrquota.get() as u32) << QuotaType::QTYP_USR.0 |
-    (fs.opts.grpquota.get() as u32) << QuotaType::QTYP_GRP.0 |
-    (fs.opts.prjquota.get() as u32) << QuotaType::QTYP_PRJ.0
+pub fn enabled_qtypes(fs: &Fs) -> QuotaTypes {
+    let mut s = QuotaTypes::empty();
+    s.set(QuotaType::QTYP_USR, fs.opts.usrquota.get() != 0);
+    s.set(QuotaType::QTYP_GRP, fs.opts.grpquota.get() != 0);
+    s.set(QuotaType::QTYP_PRJ, fs.opts.prjquota.get() != 0);
+    s
 }
 
 /// Whether quota type @t is turned on.
 pub fn enabled(fs: &Fs, t: QuotaType) -> bool {
-    enabled_qtypes(fs) & (1 << t.0) != 0
-}
-
-/// The quota types in mask @qtypes.
-pub fn set_qtypes(qtypes: u32) -> impl Iterator<Item = QuotaType> {
-    QuotaType::ALL.iter().copied().filter(move |t| qtypes & (1 << t.0) != 0)
+    enabled_qtypes(fs).has(t)
 }
 
 /// The ids an inode's usage is charged to.
@@ -225,7 +235,7 @@ pub fn fs_quota_read(_fs: &Fs) -> Result<(), BchError> {
 }
 
 #[cfg(not(CONFIG_BCACHEFS_QUOTA))]
-pub fn transfer(_fs: &Fs, _qtypes: u32, _dst: Qid, _src: Qid, _space: u64,
+pub fn transfer(_fs: &Fs, _qtypes: QuotaTypes, _dst: Qid, _src: Qid, _space: u64,
                 _mode: QuotaAcctMode, _w: &mut QuotaWarnings<'_>) -> Result<(), BchError> {
     Ok(())
 }
@@ -308,21 +318,7 @@ mod vfs {
          */
     }
 
-    #[derive(Clone, Copy)]
-    enum QuotaMsg {
-        SoftWarn,     /* Softlimit reached */
-        SoftLongWarn, /* Grace time expired */
-        HardWarn,     /* Hardlimit reached */
-
-        HardBelow,    /* Usage got below inode hardlimit */
-        SoftBelow,    /* Usage got below inode softlimit */
-    }
-
     impl QuotaMsg {
-        fn bit(self) -> u32 {
-            1 << self as u32
-        }
-
         /// The netlink warning for this, on @counter.
         fn nl(self, counter: QuotaCounter) -> u32 {
             let spc = counter == Q_SPC;
@@ -360,11 +356,11 @@ mod vfs {
         /// Once, until usage goes back below the limit.
         fn prepare_warning(&mut self, qc: &mut MemquotaCounter, qtype: QuotaType, id: usize, counter: QuotaCounter,
                            msg: QuotaMsg) {
-            if qc.warning_issued & msg.bit() != 0 {
+            if qc.warning_issued.has(msg) {
                 return;
             }
 
-            qc.warning_issued |= msg.bit();
+            qc.warning_issued |= msg;
             self.prepare(qtype, id, counter, msg);
         }
     }
@@ -390,19 +386,19 @@ mod vfs {
     /// For each limit usage @n isn't over, clear its warnings - and the soft
     /// limit's grace period - so they're only set while it is, as the VFS's
     /// are. Returns the warnings cleared.
-    fn clear_over(qc: &mut MemquotaCounter, n: u64) -> u32 {
-        let mut clear = 0;
+    fn clear_over(qc: &mut MemquotaCounter, n: u64) -> QuotaMsgs {
+        let mut clear = QuotaMsgs::empty();
 
         if !over(qc.hardlimit, n) {
-            clear |= QuotaMsg::HardWarn.bit();
+            clear |= QuotaMsg::HardWarn;
         }
         if !over(qc.softlimit, n) {
-            clear |= QuotaMsg::SoftWarn.bit() | QuotaMsg::SoftLongWarn.bit();
+            clear |= QuotaMsg::SoftWarn | QuotaMsg::SoftLongWarn;
             qc.timer = 0;
         }
 
         let cleared = qc.warning_issued & clear;
-        qc.warning_issued &= !clear;
+        qc.warning_issued -= clear;
         cleared
     }
 
@@ -468,10 +464,10 @@ mod vfs {
             if v <= 0 {
                 let cleared = clear_over(qc, n);
 
-                if cleared & QuotaMsg::HardWarn.bit() != 0 {
+                if cleared.has(QuotaMsg::HardWarn) {
                     msgs.prepare(qtype, idx, counter, QuotaMsg::HardBelow);
                 }
-                if cleared & QuotaMsg::SoftWarn.bit() != 0 {
+                if cleared.has(QuotaMsg::SoftWarn) {
                     msgs.prepare(qtype, idx, counter, QuotaMsg::SoftBelow);
                 }
                 return Ok(());
@@ -502,11 +498,11 @@ mod vfs {
     /// mutex_lock_nested() subclasses: a lock class each, QuotaType.rs.
     fn with_locks<'a>(
         fs:     &'a Fs,
-        qtypes: u32,
+        qtypes: QuotaTypes,
         f:      impl FnOnce(&mut [Option<Locked<'a>>; QTYP_NR]) -> Result<(), BchError>,
     ) -> Result<(), BchError> {
         let mut locked = [None, None, None];
-        for t in set_qtypes(qtypes) {
+        for t in qtypes {
             locked[t] = Some(Locked::new(fs, t));
         }
         let ret = f(&mut locked);
@@ -522,7 +518,7 @@ mod vfs {
     /// under a lock - an inode's ei_quota - needs made first, as it can't
     /// allocate there.
     pub fn prealloc(fs: &Fs, qid: Qid) -> Result<(), BchError> {
-        for t in set_qtypes(enabled_qtypes(fs)) {
+        for t in enabled_qtypes(fs) {
             fs.quotas[t].table.prealloc(qid.q[t] as usize)?;
         }
         Ok(())
@@ -559,7 +555,7 @@ mod vfs {
     /// warnings are @w's to send.
     pub fn transfer(
         fs:     &Fs,
-        qtypes: u32,
+        qtypes: QuotaTypes,
         dst:    Qid,
         src:    Qid,
         space:  u64,
@@ -839,7 +835,7 @@ mod vfs {
             s.flags |= c::QCI_SYSFILE;
         }
 
-        for t in set_qtypes(enabled_qtypes(fs)) {
+        for t in enabled_qtypes(fs) {
             let s = &mut state.s_state[t.0 as usize];
             s.flags |= c::QCI_ACCT_ENABLED;
 

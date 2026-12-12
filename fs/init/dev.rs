@@ -236,7 +236,7 @@ use crate::data_structures::genradix::SharedGenRadix;
 use crate::debug::sysfs::{DEV_GROUPS, DevDir};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, BKEY_PTRS_MAX, DataType, MemberInitialized, MemberState,
-    MetadataVersion, Sb, SbCompat, SbFeatures, SbLayout};
+    MetadataVersion, Sb, SbCompat, SbFeatures, SbFieldTypes, SbLayout};
 use crate::fs::{Fs, FsFlag, StateLock, StateLockWrite};
 use crate::init::error::io_error_work;
 use crate::journal::buckets::{self, JournalDevice};
@@ -482,9 +482,9 @@ pub(crate) type SbRoom = DstRoomIn<Sb, SbStorage>;
 #[derive(Default, MaybeZeroable, TypeInfo)]
 pub struct DiskSb {
     pub(crate) data: Option<SbRoom>,
-    /// The section types edited since the last write, by bit: set by
+    /// The section types edited since the last write: set by
     /// field_mut() and resizing, for the filesystem's to_cpu() to read.
-    pub dirty:       u64,
+    pub dirty:       SbFieldTypes,
 }
 
 /// The filesystem's superblock, c->disk_sb: what its devices' are copied

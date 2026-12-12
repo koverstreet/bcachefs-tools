@@ -452,7 +452,7 @@ fn image_create_inner(
     if verbosity > 1 {
         let mut buf = Printbuf::new();
         buf.set_human_readable(true);
-        bcachefs_kernel::sb::io::sb_to_text(&mut buf, None, sb.sb().as_unvalidated(), false, SbFieldType::members_v2.bit());
+        bcachefs_kernel::sb::io::sb_to_text(&mut buf, None, sb.sb().as_unvalidated(), false, SbFieldType::members_v2.into());
         print!("{}", buf);
     }
     drop(sb);

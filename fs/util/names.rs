@@ -3,7 +3,7 @@
 //! its variants' names.
 //!
 //! A static description, not a visitor: ENTRIES is each variant's name and
-//! value - a flags type's, its bit - and a value with none is "(unknown 7)".
+//! value, and a value with none is "(unknown 7)".
 //! Free to make, as it's only data; a dense table by
 //! value, as C's string tables are, is names_by_value!(T), made where it's
 //! wanted.
@@ -13,13 +13,11 @@
 //! an enum nothing prints costs nothing.
 
 use core::ffi::CStr;
-use core::marker::PhantomData;
 
-use crate::util::{Join, Printbuf, ToText};
+use crate::util::Printbuf;
 
 pub trait Names {
-    /// Each labelled variant's name and value - a flags type's, its bit - in
-    /// the list's order.
+    /// Each labelled variant's name and value, in the list's order.
     const ENTRIES: &'static [(&'static str, u64)];
 }
 
@@ -39,12 +37,6 @@ pub fn prt_name(out: &mut Printbuf, entries: &[(&'static str, u64)], v: u64) {
         Some(name) => write!(out, "{name}"),
         None       => write!(out, "(unknown {v})"),
     };
-}
-
-/// The names of the bits set in @v, comma separated.
-pub fn prt_flags(out: &mut Printbuf, entries: &[(&'static str, u64)], v: u64) {
-    let set = entries.iter().filter(|&&(_, bit)| bit < 64 && v & 1 << bit != 0);
-    write!(out, "{}", Join(",", set.map(|&(name, _)| name)));
 }
 
 /// The names of @T's values, indexed by value - "" for a value none has: a
@@ -84,32 +76,6 @@ pub const fn by_value<const N: usize>(entries: &[(&'static str, u64)]) -> [&'sta
         i += 1;
     }
     names
-}
-
-/// A flags type's bit, for @mask: a flag is one bit.
-pub const fn bit(mask: u64) -> u64 {
-    assert!(mask.is_power_of_two(), "a flag that isn't one bit");
-    mask.trailing_zeros() as u64
-}
-
-/// The values set in @mask - a bit each - by name, comma separated: a set of
-/// @T, a btree id mask's ids.
-#[inline]
-pub fn prt_set<T: Names>(out: &mut Printbuf, mask: u64) {
-    prt_flags(out, T::ENTRIES, mask)
-}
-
-/// prt_set(), for a format string: `prt!(out, "{}", set::<T>(mask))`.
-pub fn set<T: Names>(mask: u64) -> Set<T> {
-    Set(mask, PhantomData)
-}
-
-pub struct Set<T>(u64, PhantomData<T>);
-
-impl<T: Names> ToText for Set<T> {
-    fn to_text(&self, out: &mut Printbuf) {
-        prt_set::<T>(out, self.0)
-    }
 }
 
 // ── As C strings ─────────────────────────────────────────────────────────

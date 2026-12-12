@@ -152,7 +152,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
     Btree, Csum, CsumType, DataType, DegradedAction, ErrorAction, Key, MetadataVersion, Nonce,
     SINGLE_DEVICE_SB_FIELDS, Sb, SbCompat, SbCompats, SbFeature, SbFeatures, SbFieldCrypt,
-    SbFieldExt, SbFieldExtWhole, SbFieldType, SbHead, SbLayout};
+    SbFieldExt, SbFieldExtWhole, SbFieldType, SbFieldTypes, SbHead, SbLayout};
 use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
 use crate::init::dev::{DiskSb, DevsMask, FsSb, SbBio, SbHandle, SbIo, SbRoom, SbStorage};
 use crate::init::passes::{self, RecoveryPasses};
@@ -254,7 +254,7 @@ pub struct SbCpu {
 pub trait SbField<S: State = Validated>: ArmOf<AnySbField<S>, Tag = u32> + ArmRef + InState<State = S> {
     const FIELD_TYPE: SbFieldType = SbFieldType(Self::TAG);
     /// Each device has its own: copy_super() leaves it.
-    const SINGLE_DEVICE: bool = SINGLE_DEVICE_SB_FIELDS & (1 << Self::TAG) != 0;
+    const SINGLE_DEVICE: bool = SINGLE_DEVICE_SB_FIELDS.has(Self::FIELD_TYPE);
 }
 
 impl<S: State, F: ArmOf<AnySbField<S>, Tag = u32> + ArmRef + InState<State = S> + ?Sized> SbField<S> for F {}
@@ -391,7 +391,6 @@ fn validate_at(sb: &Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: &mut
 // ── The sections, by type ────────────────────────────────────────────────
 
 const FIELD_NR: usize = SbFieldType::NR as usize;
-const _: () = assert!(FIELD_NR <= 64, "DiskSb.dirty: a bit per section type");
 
 impl AnySbField<Unvalidated> {
     /// Where its whole entries end, from its start, as its type says: None if
@@ -841,7 +840,7 @@ pub fn layout_to_text(out: &mut Printbuf, l: &SbLayout) {
 /// The superblock: its header, options, and - if @print_layout - its
 /// layout; then the sections whose types are in @fields.
 #[cold]
-pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, print_layout: bool, fields: u32) {
+pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, print_layout: bool, fields: SbFieldTypes) {
     if out.nr_tabstops() == 0 {
         out.tabstop_push(44);
     }
@@ -882,8 +881,13 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
     }
     write!(out, "Devices:\t{}\n", sb.number_of_devices());
 
-    let have = sb.start.iter().fold(0u64, |m, f| m | 1u64.checked_shl(f.type_.get()).unwrap_or(0));
-    prt!(out, "Sections:\t{}\n", names::set::<SbFieldType>(have));
+    // a type past SbFieldTypes' bits - a newer version's - is listed after the set
+    let types = || sb.start.iter().map(|f| SbFieldType(f.type_.get()));
+    let fits = |t: &SbFieldType| SbFieldTypes::try_of(*t).is_some();
+    let have: SbFieldTypes = types().filter(fits).collect();
+    write!(out, "Sections:\t");
+    out.join(",", Iterator::chain(have.into_iter(), types().filter(|t| !fits(t))), |out, t| t.to_text(out));
+    out.newline();
     prt!(out, "Features:\t{}\n", sb.features);
     prt!(out, "Compat features:\t{}\n", sb.compat);
 
@@ -904,7 +908,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
         layout_to_text(&mut out.indent(2), &sb.layout);
     }
 
-    let printed = |f: &&AnySbField<Unvalidated>| 1u32.checked_shl(f.type_.get()).is_some_and(|b| fields & b != 0);
+    let printed = |f: &&AnySbField<Unvalidated>| fields.has(SbFieldType(f.type_.get()));
     for f in sb.start.iter().filter(printed) {
         out.newline();
         field_to_text(out, fs, sb, f);
@@ -1031,9 +1035,11 @@ impl DiskSb {
     }
 
     /// Section @ty edited: to_cpu() it, after the next write, if this is the
-    /// filesystem's.
+    /// filesystem's - a type past SbFieldTypes' bits has none.
     fn mark_dirty(&mut self, ty: SbFieldType) {
-        self.dirty |= 1 << ty.0;
+        if let Some(t) = SbFieldTypes::try_of(ty) {
+            self.dirty |= t;
+        }
     }
 
     /// The superblock's full vstruct extent as bytes.
@@ -2552,7 +2558,7 @@ fn write_super_devs(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>,
 
     let dirty = core::mem::take(&mut sb.dirty);
     let ret = write_super_locked(fs, sb, devs, flags);
-    sb.dirty = 0;
+    sb.dirty = SbFieldTypes::empty();
     sb_update(fs, sb);
 
     // XXX enable after all sb access in Rust: C edits sections through raw
@@ -2566,10 +2572,10 @@ fn write_super_devs(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>,
     if TO_CPU_DIRTY { ret.and(sections_to_cpu(fs, sb, dirty)) } else { ret }
 }
 
-/// to_cpu() for each section the superblock has that @dirty names, by bit:
+/// to_cpu() for each section the superblock has that @dirty names:
 /// each, whichever fails. XXX: not one deleted since the last write.
-fn sections_to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>, dirty: u64) -> Result<(), BchError> {
-    let types = section_types(sb.sb(), |f| dirty & 1u64.checked_shl(f.type_.get()).unwrap_or(0) != 0);
+fn sections_to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>, dirty: SbFieldTypes) -> Result<(), BchError> {
+    let types = section_types(sb.sb(), |f| dirty.has(SbFieldType(f.type_.get())));
     types.into_iter().fold(Ok(()), |ret, t| {
         ret.and(AnySbField_by_tag!(t, A => <A<Validated> as SbFieldOps>::to_cpu(fs, sb), _ => Ok(())))
     })
@@ -2793,7 +2799,7 @@ fn copy_super<T: SbResize + ?Sized>(dst: &mut T, src: &Sb) -> Result<(), BchErro
     d.compat_hi      = src.compat_hi;
 
     for ty in (0..FIELD_NR as u32).map(SbFieldType) {
-        if SINGLE_DEVICE_SB_FIELDS & (1 << ty.0) != 0 {
+        if SINGLE_DEVICE_SB_FIELDS.has(ty) {
             continue;
         }
 
@@ -2836,7 +2842,7 @@ pub fn sb_to_fs(fs: &Fs, sb: &mut SbLockGuard<'_>, src: &Sb) -> Result<(), BchEr
         return fs.throw(Errcode::ENOSPC_sb_extent_type_u64s);
     }
     // nothing to read back after the first write: init reads every section
-    sb.dirty = 0;
+    sb.dirty = SbFieldTypes::empty();
 
     SbFieldReplicas::<Validated>::to_cpu(fs, sb)?;
     SbFieldDiskGroups::<Validated>::to_cpu(fs, sb)?;

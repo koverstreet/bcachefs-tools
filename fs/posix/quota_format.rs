@@ -6,6 +6,7 @@ use cstruct_macros::{stable_enum, whole, MaybeZeroable, Plain, TypeInfo, sized_v
 
 /* KEY_TYPE_quota: */
 #[stable_enum(open)]
+#[mask(QuotaTypes: u8)]
 #[nr]
 #[repr(u32)]
 pub enum QuotaType {

@@ -61,7 +61,7 @@ use crate::util::errno::Errno;
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents::BkeyDurability;
 use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
-use crate::data::reconcile::format::{ExtentReconcile, ReconcileWorkId};
+use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpts, ReconcileWorkId};
 use crate::data::reconcile::work::ReconcileScan;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::dev::DevsMask;
@@ -70,7 +70,6 @@ use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::durability::BkeyVDurability;
 use crate::data::ptrs::{brand, BkeyVPtrs, BkeyVPtrsEdit, Branded, BtreePtrs, ExtentEntryMut, PtrMask, Ptrs,
     PtrsMut};
-use crate::data::reconcile::needs_reconcile::rb_bit;
 use crate::data::reconcile::trigger::{rb_work_id, BkeyVReconcile};
 use crate::errcode::BchError;
 use crate::format::CsumOpt;
@@ -112,9 +111,9 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &InodeOpts) -> Result
 
     let Some(kp) = k.arm::<Ptrs>() else { return Ok(Plan::Nothing) };
     // none: a write buffer race
-    let Some(&r) = kp.reconcile_opts(fs).filter(|r| r.need_rb() != 0) else { return Ok(Plan::Nothing) };
-    let need = |opt| r.need_rb() & rb_bit(opt) != 0;
-    let only = |opt| r.need_rb() == rb_bit(opt);
+    let Some(&r) = kp.reconcile_opts(fs).filter(|r| !r.need_rb().is_empty()) else { return Ok(Plan::Nothing) };
+    let need = |opt: ReconcileOpt| r.need_rb().has(opt);
+    let only = |opt: ReconcileOpt| r.need_rb() == ReconcileOpts::of(opt);
 
     // its stripes are being raised, which makes up its shortfall
     if only(o::data_replicas) && k.durability(t)?.stripes_raising {
@@ -455,7 +454,7 @@ pub fn pending_mod(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, level: u32, k
 {
     let fs = t.fs();
     let Some(r) = k.arm::<Ptrs>().and_then(|kp| kp.reconcile_opts(fs).copied()) else { return Ok(()) };
-    if r.need_rb() == 0 || (rb_work_id(Some(&r)) == ReconcileWorkId::pending) == set {
+    if r.need_rb().is_empty() || (rb_work_id(Some(&r)) == ReconcileWorkId::pending) == set {
         return Ok(());
     }
 

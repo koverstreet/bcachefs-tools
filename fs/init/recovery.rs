@@ -997,7 +997,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
         fs.flags.set(Flag::errors_fixed_silent, saved_fixed_silent);
     }
 
-    if quota::enabled_qtypes(fs) != 0 {
+    if !quota::enabled_qtypes(fs).is_empty() {
         fs.log().verbose(message!("reading quotas"));
         quota::fs_quota_read(fs)?;
         fs.log().verbose(message!("quotas done"));
@@ -1159,7 +1159,7 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
     fs.copygc_wakeup();
     fs.reconcile_wakeup();
 
-    if quota::enabled_qtypes(fs) != 0 {
+    if !quota::enabled_qtypes(fs).is_empty() {
         quota::fs_quota_read(fs)?;
     }
 

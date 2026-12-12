@@ -6,7 +6,7 @@ use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::{bkey_val_to_text, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::btree::journal_overlay::peek_max;
-use crate::btree::key_cache::{key_buf, LockedEntry, BKEY_CACHED_ACCESSED, BKEY_CACHED_IMMEDIATE_FLUSH,
+use crate::btree::key_cache::{key_buf, LockedEntry, BkeyCachedFlag,
     BkeyCached, BkeyCachedKey};
 use crate::btree::path::{NodePtr, PathIdx, Paths};
 use crate::btree::trans::BtreeTrans;
@@ -96,7 +96,9 @@ impl BtreeTrans<'_> {
         ck.c.level.set(0);
         ck.c.btree_id.set(btree.0 as u8);
         ck.key.set(BkeyCachedKey { btree_id: btree.0, pos });
-        ck.flags.store(1 << BKEY_CACHED_ACCESSED, Relaxed);
+        // never dirty: eviction, which freed or reuses it, leaves dirty ones be
+        ck.flags.set(BkeyCachedFlag::accessed, true);
+        ck.flags.set(BkeyCachedFlag::immediate_flush, false);
 
         let ret = self.btree_key_cache_insert(t, paths, path, ck_path, &mut ck, k, key_u64s);
 
@@ -204,7 +206,7 @@ impl BtreeTrans<'_> {
 
                 if needs_immediate_flush {
                     paths[ck_path].locked_key_cached().expect("a key cache entry, just created")
-                        .set_flag(BKEY_CACHED_IMMEDIATE_FLUSH);
+                        .flags.set(BkeyCachedFlag::immediate_flush, true);
                 }
 
                 fs.event_inc_trace(events::btree_key_cache_fill, |out| {
@@ -240,7 +242,7 @@ impl BtreeTrans<'_> {
             }
 
             if !ck.accessed() {
-                ck.set_flag(BKEY_CACHED_ACCESSED);
+                ck.flags.set(BkeyCachedFlag::accessed, true);
             }
 
             self.btree_path_cached_set(paths, idx, ck, held);

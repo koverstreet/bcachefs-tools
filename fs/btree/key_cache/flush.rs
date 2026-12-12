@@ -5,7 +5,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::BkeySC;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts, TransAttempt,
     UpdateTriggerFlags, Watermark};
-use crate::btree::key_cache::{BKEY_CACHED_DIRTY, BkeyCached, BkeyCachedKey, LockedEntry};
+use crate::btree::key_cache::{BkeyCached, BkeyCachedFlag, BkeyCachedKey, LockedEntry};
 use crate::btree::path::{LockedNode, NodePtr, PathIdx, PathNode, Paths};
 use crate::btree::trans::BtreeTrans;
 use crate::btree::update::BtreeInsertEntry;
@@ -139,7 +139,7 @@ fn btree_key_cache_flush_pos(t: &TransAttempt<'_, '_>, key: BkeyCachedKey, journ
     if !evict {
         let ck = paths[path].locked_key_cached().expect("a flushed cached path not locked");
         if ck.dirty() {
-            ck.clear_flag(BKEY_CACHED_DIRTY);
+            ck.flags.set(BkeyCachedFlag::dirty, false);
             bc.nr_dirty.fetch_sub(1, Relaxed);
         }
         bkey_cached_check_pin(fs, ck);
@@ -155,7 +155,7 @@ fn btree_key_cache_flush_pos(t: &TransAttempt<'_, '_>, key: BkeyCachedKey, journ
         let (node, held) = paths[path].take_level(Level::LEAF).expect("a flushed cached path not locked");
         let mut ck = LockedEntry::new(BkeyCached::from_common(node).expect("a flushed path's btree node"), held);
         if ck.dirty() {
-            ck.clear_flag(BKEY_CACHED_DIRTY);
+            ck.flags.set(BkeyCachedFlag::dirty, false);
             bc.nr_dirty.fetch_sub(1, Relaxed);
         }
         bkey_cached_check_pin(fs, ck.held());
@@ -316,7 +316,7 @@ pub fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, 
 
     if !ck.dirty() {
         ebug_assert!(!fs.flags.get(FsFlag::clean_shutdown));
-        ck.set_flag(BKEY_CACHED_DIRTY);
+        ck.flags.set(BkeyCachedFlag::dirty, true);
         bc.nr_dirty.fetch_add(1, Relaxed);
 
         if bc.nr_keys_need_flush() != 0 {
@@ -375,7 +375,7 @@ pub fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: 
      * cache key is now stale and must be dropped, even if dirty:
      */
     if ck.dirty() {
-        ck.clear_flag(BKEY_CACHED_DIRTY);
+        ck.flags.set(BkeyCachedFlag::dirty, false);
         bc.nr_dirty.fetch_sub(1, Relaxed);
         fs.journal.pin_drop(&ck.journal);
     }

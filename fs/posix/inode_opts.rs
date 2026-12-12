@@ -125,16 +125,11 @@ impl InodeOpt {
 
     /// Whether it's set on @inode itself, not inherited: bi_fields_set.
     pub fn is_own(self, inode: &InodeUnpacked) -> bool {
-        inode.bi_fields_set & (1 << self.0.0) != 0
+        inode.bi_fields_set.has(self.0)
     }
 
     pub fn set_own(self, inode: &mut InodeUnpacked, own: bool) {
-        let bit = 1 << self.0.0;
-        if own {
-            inode.bi_fields_set |= bit;
-        } else {
-            inode.bi_fields_set &= !bit;
-        }
+        inode.bi_fields_set.set(self.0, own);
     }
 }
 

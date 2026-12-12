@@ -38,7 +38,7 @@ use crate::util::names::{self, Names};
 use crate::util::{parse_human_u64, HumanReadable, Printbuf};
 use crate::os::sysfs::parse_int;
 use core::ffi::CStr;
-use crate::posix::inode_format::{InodeOptId, InodeOptId_arms};
+use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms};
 use crate::format::{CompressionOpt, CsumOpt, ErrorAction, StrHashOpt, VersionUpgradeOpt,
     WriteDegradedAction, REPLICAS_MAX, Sb, SbHead, SbFieldExt, SbFieldExtWhole,
     SbFieldExtFlags0, DegradedAction, ScrubJournalOpt, DataType};
@@ -659,12 +659,11 @@ macro_rules! __bch_inode_opts_1 {
         impl InodeOpts {
             $(
                 pub fn [<$_name _from_inode>](&self) -> bool {
-                    self.from_inode & (1 << InodeOptId::$_name.0) != 0
+                    self.from_inode.has(InodeOptId::$_name)
                 }
 
                 pub fn [<set_ $_name _from_inode>](&mut self, v: bool) {
-                    let bit = 1 << InodeOptId::$_name.0;
-                    if v { self.from_inode |= bit } else { self.from_inode &= !bit }
+                    self.from_inode.set(InodeOptId::$_name, v)
                 }
             )*
         }
@@ -672,15 +671,14 @@ macro_rules! __bch_inode_opts_1 {
         #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
         pub struct InodeOpts {
             $($acc)*
-            /* by InodeOptId: the options that are the inode's, not the filesystem's */
-            from_inode: u32,
+            /* the options that are the inode's, not the filesystem's */
+            from_inode: InodeOptIds,
 
             pub change_cookie: u32,
         }
     } };
 }
 InodeOptId_arms!(__bch_inode_opts_0 []);
-const _: () = assert!(InodeOptId::NR <= u32::BITS);
 
 pub const NR: usize = OptId::NR as usize;
 

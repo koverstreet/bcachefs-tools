@@ -43,6 +43,7 @@ use self::JournalPinType as PinType;
  * flushed:
  */
 #[stable_enum(closed)]
+#[mask(JournalPinTypes: u8)]
 #[nr]
 #[repr(u32)]
 pub enum JournalPinType {
@@ -695,7 +696,7 @@ impl<'a> PinsRead<'a> {
      * a type allowed: up to @seq_to_flush, of those in @below; any, of those in
      * @above - now the flush in progress, until the Flushing is dropped
      */
-    pub(crate) fn next_to_flush(&self, seq_to_flush: u64, below: u32, above: u32) -> Option<Flushing<'a>> {
+    pub(crate) fn next_to_flush(&self, seq_to_flush: u64, below: JournalPinTypes, above: JournalPinTypes) -> Option<Flushing<'a>> {
         for seq in self.front()..self.back() {
             let l = self.slot(seq);
             let g = l.lists.lock();
@@ -705,7 +706,7 @@ impl<'a> PinsRead<'a> {
              * consuming journal space: don't get ahead of journal replay to
              * avoid deadlocking
              */
-            if l.unreplayed.get() || (seq > seq_to_flush && above == 0) {
+            if l.unreplayed.get() || (seq > seq_to_flush && above.is_empty()) {
                 break;
             }
 
@@ -716,9 +717,9 @@ impl<'a> PinsRead<'a> {
              * seq, and those go after it, or each one is written once per
              * update
              */
-            let types = if seq <= seq_to_flush { below | above } else { above };
+            let types = if seq <= seq_to_flush { below.union(above) } else { above };
             let pin = g.unflushed.iter().rev()
-                .filter(|&(t, _)| types & (1 << t as u32) != 0)
+                .filter(|&(t, _)| types.has(t))
                 .find_map(|(_, list)| list.first());
 
             if let Some(pin) = pin {
@@ -768,14 +769,14 @@ impl<'a> PinsRead<'a> {
         self.j.flush_in_progress.store(ptr::null_mut(), Release);
     }
 
-    pub(crate) fn still_flushing(&self, seq_to_flush: u64, types: u32) -> bool {
+    pub(crate) fn still_flushing(&self, seq_to_flush: u64, types: JournalPinTypes) -> bool {
         let end = self.back().min(seq_to_flush.saturating_add(1));
 
         (self.front()..end).any(|seq| {
             let g = self.slot(seq).lists.lock();
 
-            g.unflushed.iter().any(|(t, l)| types & (1 << t as u32) != 0 && !l.is_empty()) ||
-                g.flushed.iter().any(|p| types & (1 << self.locked(p, &g).pin_type.get() as u32) != 0)
+            g.unflushed.iter().any(|(t, l)| types.has(t) && !l.is_empty()) ||
+                g.flushed.iter().any(|p| types.has(self.locked(p, &g).pin_type.get()))
         })
     }
 

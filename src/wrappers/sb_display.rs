@@ -5,7 +5,7 @@
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-use bcachefs_kernel::format::Sb;
+use bcachefs_kernel::format::{Sb, SbFieldTypes};
 use bcachefs_kernel::sb::{members_format::Member, self, SbFieldType, io::SbState};
 use bcachefs_kernel::util::{vstructs::Unvalidated, Printbuf};
 use bcachefs_kernel::init::dev::SbHandle;
@@ -61,7 +61,7 @@ pub fn sb_to_text_with_names(
     fs: Option<&Fs>,
     sb: &Sb,
     print_layout: bool,
-    fields: u32,
+    fields: SbFieldTypes,
     field_only: Option<SbFieldType>,
 ) {
     // Build UUID= device string for scanning
@@ -80,12 +80,11 @@ pub fn sb_to_text_with_names(
     } else {
         out.tabstop_push(44);
 
-        let member_mask = SbFieldType::members_v1.bit()
-            | SbFieldType::members_v2.bit();
-        sb::io::sb_to_text(out, fs, sb_as_read, print_layout, fields & !member_mask);
+        let members = SbFieldType::members_v1 | SbFieldType::members_v2;
+        sb::io::sb_to_text(out, fs, sb_as_read, print_layout, fields - members);
 
         // members_v1
-        if (fields & SbFieldType::members_v1.bit()) != 0 {
+        if fields.has(SbFieldType::members_v1) {
             if let Some(mi1) = sb::members::members_v1(sb) {
                 for i in 0..mi1.nr_devices() {
                     if let Some(m) = mi1.get(i) {
@@ -96,7 +95,7 @@ pub fn sb_to_text_with_names(
         }
 
         // members_v2
-        if (fields & SbFieldType::members_v2.bit()) != 0 {
+        if fields.has(SbFieldType::members_v2) {
             if let Some(mi2) = sb::members::members_v2(sb) {
                 for i in 0..mi2.nr_devices() {
                     if let Some(m) = mi2.get(i) {

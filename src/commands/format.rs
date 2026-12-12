@@ -601,7 +601,7 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
     if !cfg.quiet {
         let mut buf = Printbuf::new();
         buf.set_human_readable(true);
-        let fields = SbFieldType::members_v2.bit();
+        let fields = SbFieldType::members_v2.into();
         crate::wrappers::sb_display::sb_to_text_with_names(&mut buf, None, sb.sb(), false, fields, None);
         print!("{}", buf);
     }

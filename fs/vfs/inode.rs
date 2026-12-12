@@ -47,7 +47,7 @@ use crate::c;
 use crate::init::{dev::AtomicDevsMask, error::{count_fsck_err, id}};
 use crate::posix::inode::{InodeUnpacked, VolatileInodeUnpacked};
 use crate::posix::inode_format::InodeOptId;
-use crate::posix::quota_format::QuotaType;
+use crate::posix::quota_format::{QuotaType, QuotaTypes};
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -521,7 +521,7 @@ impl<'i> UpdateLock<'i> {
     /// Move the inode's quota charges - its usage, i_blocks +
     /// ei_quota_reserved, and the inode itself - to @qid, in the quota types
     /// of @qtypes that are accounted.
-    pub fn quota_transfer(&self, qid: Qid, qtypes: u32, mode: QuotaAcctMode)
+    pub fn quota_transfer(&self, qid: Qid, qtypes: QuotaTypes, mode: QuotaAcctMode)
         -> Result<(), BchError>
     {
         let inode = self.inode;
@@ -531,10 +531,10 @@ impl<'i> UpdateLock<'i> {
         let w = &mut QuotaWarnings::new(fs);
         let mut q = inode.ei_quota.lock();
 
-        let qtypes = quota::set_qtypes(qtypes & quota::enabled_qtypes(fs))
+        let qtypes: QuotaTypes = (qtypes & quota::enabled_qtypes(fs)).into_iter()
             .filter(|&t| qid.q[t] != q.ei_qid.q[t])
-            .fold(0, |m, t| m | 1 << t.0);
-        if qtypes == 0 {
+            .collect();
+        if qtypes.is_empty() {
             return Ok(());
         }
 
@@ -544,7 +544,7 @@ impl<'i> UpdateLock<'i> {
             quota::transfer(fs, qtypes, qid, q.ei_qid, inode.vfs().blocks() + q.ei_quota_reserved, mode, w)?;
         }
 
-        for i in quota::set_qtypes(qtypes) {
+        for i in qtypes {
             q.ei_qid.q[i] = qid.q[i];
         }
         Ok(())
@@ -555,7 +555,7 @@ impl<'i> UpdateLock<'i> {
         let mut qid = self.inode.ei_quota.lock().ei_qid;
         qid.q[QuotaType::QTYP_PRJ] = projid;
 
-        self.quota_transfer(qid, 1 << QuotaType::QTYP_PRJ.0, QuotaAcctMode::PREALLOC)
+        self.quota_transfer(qid, QuotaTypes::QTYP_PRJ, QuotaAcctMode::PREALLOC)
     }
 
     /// Move the inode to @dir's project, if moving it into @dir would: it has

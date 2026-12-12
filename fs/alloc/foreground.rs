@@ -69,7 +69,7 @@ use crate::data::ec::stripe_new::{IoRef, StripeNew};
 use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::IoFailures;
 use crate::data::write::WriteFlags;
-use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray, inline_vec::InlineVec};
+use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray, enum_set::EnumSet, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, DataType};
@@ -250,7 +250,7 @@ nest! {
         pub data_type: Volatile<u8>,
         /* the data type its device's nr_open counts it under */
         pub counted: Volatile<DataType>,
-        pub flags: AtomicU8,
+        pub flags: EnumSet<OpenBucketFlag, AtomicU8>,
     }
 }
 
@@ -631,23 +631,18 @@ pub(crate) type FreelistGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, OpenBucketsF
 /// An open bucket's lock, held.
 pub(crate) type ObGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, (), OpenBucketIdentity>;
 
-impl OpenBucketSlot {
-    pub const ON_PARTIAL_LIST: u8  = 1 << 0;
-    pub const DO_DISCARDS_FAST: u8 = 1 << 1;
+#[stable_enum(closed)]
+#[mask(OpenBucketFlags: u8)]
+#[repr(u32)]
+pub enum OpenBucketFlag {
+    ON_PARTIAL_LIST = 0,
+    DO_DISCARDS_FAST = 1,
+}
 
+impl OpenBucketSlot {
     /// Which bucket it is, and whether it's open: read whole.
     pub fn id(&self) -> OpenBucketId {
         self.lock.id.get()
-    }
-
-    pub fn flag(&self, f: u8) -> bool {
-        self.flags.load(Relaxed) & f != 0
-    }
-
-    /// @f set if @v, else cleared: whether it was set.
-    pub fn set_flag(&self, f: u8, v: bool) -> bool {
-        let old = if v { self.flags.fetch_or(f, Relaxed) } else { self.flags.fetch_and(!f, Relaxed) };
-        old & f != 0
     }
 
     /// Its index, which the hash and the lists link it by.
@@ -727,7 +722,7 @@ impl Fs {
     /// @dev's open @bucket to be discarded as soon as it's freed - false if
     /// it isn't open.
     pub fn bucket_set_discard_fast(&self, dev: u32, bucket: u64) -> bool {
-        self.open_bucket_locked(dev, bucket, |ob| { ob.set_flag(OpenBucketSlot::DO_DISCARDS_FAST, true); })
+        self.open_bucket_locked(dev, bucket, |ob| { ob.flags.set(OpenBucketFlag::DO_DISCARDS_FAST, true); })
     }
 
     /// @ca's @bucket, if it's open, counted under @t: its alloc key's new
@@ -860,7 +855,7 @@ impl Fs {
             t
         };
 
-        let fast = o.set_flag(OpenBucketSlot::DO_DISCARDS_FAST, false);
+        let fast = o.flags.swap(OpenBucketFlag::DO_DISCARDS_FAST, false);
         if fast {
             fast_discard_bucket_add(ca, ob.id().bucket());
         }
@@ -900,7 +895,7 @@ impl Fs {
 
             let ca = ob.ca();
             ca.nr_partial_buckets.set(ca.nr_partial_buckets.get() + 1);
-            ob.set_flag(OpenBucketSlot::ON_PARTIAL_LIST, true);
+            ob.flags.set(OpenBucketFlag::ON_PARTIAL_LIST, true);
             free.open_buckets_partial[n] = Some(ob.into_idx());
             *nr.open_buckets_partial_nr.place() += 1;
         }
@@ -920,7 +915,7 @@ impl Fs {
         *nr.open_buckets_partial_nr.place() -= 1;
 
         let ob = idx.into_ob(self);
-        ob.set_flag(OpenBucketSlot::ON_PARTIAL_LIST, false);
+        ob.flags.set(OpenBucketFlag::ON_PARTIAL_LIST, false);
         let ca = ob.ca();
         ca.nr_partial_buckets.set(ca.nr_partial_buckets.get() - 1);
         ob
@@ -1464,7 +1459,7 @@ impl ToText for OpenBucketRef {
         if let Some(s) = self.stripe() {
             write!(out, " ec idx {}", s.idx.load(Relaxed));
         }
-        if self.flag(OpenBucketSlot::ON_PARTIAL_LIST) {
+        if self.flags.get(OpenBucketFlag::ON_PARTIAL_LIST) {
             write!(out, " partial");
         }
         writeln!(out);

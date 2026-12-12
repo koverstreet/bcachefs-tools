@@ -746,7 +746,7 @@ tagged_union! {
     in crate::format;
     #[storage(crate::format::AnySbField)]
     #[tag(type_: u32)]
-    #[tag_enum(SbFieldType: u32, nr)]
+    #[tag_enum(SbFieldType: u32, nr, mask(SbFieldTypes: u32))]
     #[size(header)]
     pub enum AnySbField {
         /// Journal bucket list for this device
@@ -799,9 +799,8 @@ tagged_union! {
  * Most superblock fields are replicated in all device's superblocks - a few are
  * not:
  */
-pub const SINGLE_DEVICE_SB_FIELDS: u32 =
-    (1 << SbFieldType::journal.0) |
-    (1 << SbFieldType::journal_v2.0);
+pub const SINGLE_DEVICE_SB_FIELDS: SbFieldTypes =
+    SbFieldTypes::journal.union(SbFieldTypes::journal_v2);
 
 /* BCH_SB_FIELD_journal: */
 
