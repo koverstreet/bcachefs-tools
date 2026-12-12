@@ -16,20 +16,21 @@
 
 use core::fmt;
 use core::mem::offset_of;
-use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 use crate::data_structures::sort::insertion_sort;
 use crate::alloc::accounting::{replicas_entry, CounterSet, DiskAccountingPos, ReplicasCounters};
-use crate::alloc::accounting_mem;
+use crate::alloc::accounting_mem::{self, bversion_journal_seq};
 use crate::alloc::replicas_format::{ReplicasEntryV0, ReplicasEntryV1, SbFieldReplicas,
     SbFieldReplicasV0};
 use crate::bcachefs_ioctl::ForceIf;
 use crate::btree::bkey::{BkeySC, BkeyV, ValidateFlags};
+use crate::btree::write_buffer::Intake;
 use sum_refinements::Form;
 use crate::data::{ec::format::Stripe, ptrs::{BkeyVPtrs, BtreePtrs, Ptrs}};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, enum_array::EnumArray,
     eytzinger::Eytzinger0, strided::StridedBuf};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BKEY_PTRS_MAX, DataType, DataTypes, MetadataVersion, Sb, SbFieldType};
+use crate::format::{BKEY_PTRS_MAX, Bversion, DataType, DataTypes, MetadataVersion, Sb, SbFieldType};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
 use crate::init::{dev::{DevsList, DevsMask}, passes::RecoveryPass};
 use crate::os::kernel::{cold_path, likely};
@@ -427,26 +428,76 @@ pub(crate) fn can_write_with_devs(fs: &Fs, devs: &DevsMask, check: WriteCheck,
 // a write buffer flush leaves its accounting at zero, with no newer key taken
 // in for it, once the journal is durable through what that flush flushed.
 //
-// What's kept beside each entry is in its Slot, atomics taken and put under
-// the read lock.
+// Newer is by version, not journal seq: a journal entry can be taken in a
+// piece at a time - the write buffer fetches the open entry's keys, and its
+// write takes the rest - each piece's newer than the last.
+//
+// What's kept beside each entry is in its Slot: refs are taken and put under
+// the read lock; what's been taken in is Taken's; dead_at is set under the
+// write lock.
+
+mod taken {
+    use core::fmt;
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+    use crate::btree::write_buffer::Intake;
+    use crate::format::Bversion;
+
+    /// The newest version taken in for an entry: two words, advanced under
+    /// the table's read lock by an intake - which holds the write buffer, so
+    /// there's one at a time - and had whole under its write lock, @&mut,
+    /// when no intake can be advancing it.
+    #[derive(Default)]
+    pub(super) struct Taken {
+        hi: AtomicU32,
+        lo: AtomicU64,
+    }
+
+    impl Taken {
+        /// @v taken in by @_intake, if it's newer.
+        pub(super) fn advance(&self, v: Bversion, _intake: &Intake<'_>) {
+            if v > (Bversion { hi: self.hi.load(Relaxed), lo: self.lo.load(Relaxed) }) {
+                self.hi.store(v.hi, Relaxed);
+                self.lo.store(v.lo, Relaxed);
+            }
+        }
+
+        pub(super) fn get(&mut self) -> Bversion {
+            Bversion { hi: *self.hi.get_mut(), lo: *self.lo.get_mut() }
+        }
+    }
+
+    /// A listing's - seq:offset - under the read lock, maybe as an intake
+    /// advances it.
+    impl fmt::Display for Taken {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let v = Bversion { hi: self.hi.load(Relaxed), lo: self.lo.load(Relaxed) };
+            write!(f, "{}:{}", super::bversion_journal_seq(v), v.lo as u32)
+        }
+    }
+}
+use taken::Taken;
 
 /// What the table keeps beside an entry.
 #[derive(Default)]
 struct Slot {
     /// A journal entry's: the journal writes holding it.
     refs:    AtomicI32,
-    /// An accounting key's: the newest journal seq intake took a key in at.
-    seq:     AtomicU64,
-    /// An accounting key's: the seq a flush left its accounting at zero as of.
-    dead_at: AtomicU64,
+    /// An accounting key's: the newest version intake took a key in at.
+    taken:   Taken,
+    /// An accounting key's: the version a flush left its accounting at zero
+    /// as of.
+    dead_at: Option<Bversion>,
 }
 
 impl Slot {
-    /// Dead, with the journal durable through @durable: left at zero as of a
-    /// seq that is, and nothing taken in since.
-    fn dead(&self, durable: u64) -> bool {
-        let dead_at = self.dead_at.load(Ordering::Relaxed);
-        dead_at != 0 && dead_at <= durable && self.seq.load(Ordering::Relaxed) <= dead_at
+    /// Left at zero as of a version the journal's durable through, @durable:
+    /// dead, if nothing's been taken in since - dead().
+    fn zero_durable(&self, durable: u64) -> Option<Bversion> {
+        self.dead_at.filter(|&d| bversion_journal_seq(d) <= durable)
+    }
+
+    fn dead(&mut self, durable: u64) -> bool {
+        self.zero_durable(durable).is_some_and(|d| self.taken.get() <= d)
     }
 }
 
@@ -537,10 +588,10 @@ impl ReplicasCpu {
     }
 
     /// Those @keep says to, the rest dropped. Whether any were.
-    fn retain(&mut self, keep: impl Fn(&Entry, &Slot) -> bool) -> bool {
+    fn retain(&mut self, mut keep: impl FnMut(&Entry, &mut Slot) -> bool) -> bool {
         let mut dst = 0;
         for i in 0..self.len() {
-            if keep(self.entry(i), &self.slots[i]) {
+            if keep(self.entries.slot(i), &mut self.slots[i]) {
                 self.entries.copy(i, dst);
                 self.slots.swap(i, dst);
                 dst += 1;
@@ -628,8 +679,9 @@ impl ReplicasCpu {
 impl ToText for ReplicasCpu {
     fn to_text(&self, out: &mut Printbuf) {
         out.join(" ", self.with_slots(), |out, (e, s)| {
-            write!(out, "ref={} seq={} dead_at={} ", s.refs.load(Ordering::Relaxed) as u32,
-                   s.seq.load(Ordering::Relaxed), s.dead_at.load(Ordering::Relaxed));
+            let d = s.dead_at.unwrap_or_default();
+            write!(out, "ref={} taken={} dead_at={}:{} ", s.refs.load(Ordering::Relaxed) as u32,
+                   s.taken, bversion_journal_seq(d), d.lo as u32);
             e.to_text(out);
         });
     }
@@ -794,26 +846,26 @@ impl Fs {
     }
 
     /// The replicas positions @walk yields, in bpos order - their entries'
-    /// byte order, the table's - for accounting keys going into journal
-    /// write @seq: their entries added if they aren't
-    /// there - written by replicas_write_unwritten(), before the flush write
-    /// that makes the keys durable - and @seq the newest taken in for them.
-    /// @walk is walked alongside the table, both in order - and again, write
-    /// locked, only if an entry was missing.
-    pub fn replicas_intake<I>(&self, walk: impl Fn() -> I, seq: u64)
-        where I: Iterator<Item = DiskAccountingPos<Unvalidated>>
+    /// byte order, the table's - with the versions of the accounting keys
+    /// going into a journal write for them: their entries added if they
+    /// aren't there - written by replicas_write_unwritten(), before the flush
+    /// write that makes the keys durable - and the versions taken in, by
+    /// @intake. @walk is walked alongside the table, both in order - and
+    /// again, write locked, only if an entry was missing.
+    pub fn replicas_intake<I>(&self, intake: &Intake<'_>, walk: impl Fn() -> I)
+        where I: Iterator<Item = (DiskAccountingPos<Unvalidated>, Bversion)>
     {
         let mut missing = false;
         {
             let r = self.replicas.read();
             let mut table = Eytzinger0::<usize>::new(r.len()).iter().peekable();
-            for p in walk() {
+            for (p, v) in walk() {
                 let Some(e) = self.intake_entry(&p) else { continue };
                 let want = e.as_bytes();
 
                 while table.next_if(|&i| r.cmp(i, want).is_lt()).is_some() {}
                 match table.next_if(|&i| r.cmp(i, want).is_eq()) {
-                    Some(i) => { r.slots[i].seq.fetch_max(seq, Ordering::Relaxed); }
+                    Some(i) => r.slots[i].taken.advance(v, intake),
                     None    => missing = true,
                 }
             }
@@ -824,22 +876,23 @@ impl Fs {
         }
 
         let mut r = self.replicas.write();
-        for p in walk() {
+        for (p, v) in walk() {
             let Some(e) = self.intake_entry(&p) else { continue };
             let i = r.add(e);
-            r.slots[i].seq.fetch_max(seq, Ordering::Relaxed);
+            r.slots[i].taken.advance(v, intake);
         }
     }
 
     /// A write buffer flush has left @e's accounting at zero, with what was
-    /// taken in up to @seq: unless something newer has been taken in for it,
-    /// it dies once the journal is durable through @seq -
+    /// taken in up to version @v: unless something newer has been taken in
+    /// for it, it dies once the journal is durable through @v -
     /// replicas_kill_dead().
-    pub fn replicas_flushed_zero(&self, e: &Entry, seq: u64) {
-        let r = self.replicas.read();
-        if let Some(s) = r.find(e).map(|i| &r.slots[i]) {
-            if s.seq.load(Ordering::Relaxed) <= seq {
-                s.dead_at.store(seq, Ordering::Relaxed);
+    pub fn replicas_flushed_zero(&self, e: &Entry, v: Bversion) {
+        let mut r = self.replicas.write();
+        if let Some(i) = r.find(e) {
+            let s = &mut r.slots[i];
+            if s.taken.get() <= v {
+                s.dead_at = Some(v);
             }
         }
     }
@@ -847,7 +900,7 @@ impl Fs {
     /// The entries dead with the journal durable through @durable killed, and
     /// the superblock written without them.
     pub fn replicas_kill_dead(&self, durable: u64) {
-        if likely(!self.replicas.read().slots.iter().any(|s| s.dead(durable))) {
+        if likely(!self.replicas.read().slots.iter().any(|s| s.zero_durable(durable).is_some())) {
             return;
         }
         if let Err(e) = self.replicas_edit(|r| Ok(r.retain(|_, s| !s.dead(durable)))) {
@@ -977,7 +1030,7 @@ impl Fs {
             let mut r = self.replicas.write();
 
             r.retain(|e, s| e.data_type == DataType::journal ||
-                     s.seq.load(Ordering::Relaxed) != 0 ||
+                     s.taken.get() != Bversion::default() ||
                      accounting_mem::has_replicas(self, &mark, e));
             r.write_sb(self, &mut sb)?;
         }

@@ -235,7 +235,7 @@ fn insert_locked(fs: &Fs, a: Delta<'_>, mark: &mut MarkWrite<'_>) -> Result<(), 
 
 /// A write buffer flush has left @k's position at zero: its replicas entry, if
 /// it has one, dies once the journal is durable through the newest key
-/// coalesced into @k, its version's seq.
+/// coalesced into @k - its version.
 pub fn flushed_zero(fs: &Fs, k: &BkeyI) {
     let pos = DiskAccountingPos::from_bpos(k.k.p);
     let Some(e) = replicas_entry(&pos) else { return };
@@ -245,7 +245,7 @@ pub fn flushed_zero(fs: &Fs, k: &BkeyI) {
         return;
     }
 
-    fs.replicas_flushed_zero(e, bversion_journal_seq(k.k.bversion));
+    fs.replicas_flushed_zero(e, k.k.bversion);
 }
 
 pub(crate) fn mem_gc(fs: &Fs) {
@@ -812,7 +812,7 @@ fn journal_pos_to_bversion(res: &JournalRes, offset: usize) -> Bversion {
 }
 
 /// The journal seq journal_pos_to_bversion() put in @v.
-fn bversion_journal_seq(v: Bversion) -> u64 {
+pub(crate) fn bversion_journal_seq(v: Bversion) -> u64 {
     (u64::from(v.hi) << 32) | (v.lo >> 32)
 }
 

@@ -419,11 +419,11 @@ impl<'a> Intake<'a> {
             if ret.is_ok() {
                 let replicas = accounting::type_range(DiskAccountingType::replicas);
                 let first = Eytzinger0::find_ge_by(&accounting, |a| a.k.k.p.cmp(&replicas.start));
-                self.fs.replicas_intake(|| Eytzinger0::of(&accounting).iter_from(first)
+                self.fs.replicas_intake(self, || Eytzinger0::of(&accounting).iter_from(first)
                     .map(|i| &accounting[i].k)
                     .take_while(|k| k.k.p < replicas.end)
                     .filter(|k| !accounting::is_zero(BkeySC::from(*k)))
-                    .map(|k| DiskAccountingPos::from_bpos(k.k.p)), seq);
+                    .map(|k| (DiskAccountingPos::from_bpos(k.k.p), k.k.bversion)));
 
                 for a in accounting.iter_mut() {
                     if !accounting::is_zero(BkeySC::from(&a.k)) {
