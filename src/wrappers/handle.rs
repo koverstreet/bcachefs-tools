@@ -299,7 +299,7 @@ impl BcachefsHandle {
 
     fn subvol_ioctl<V2, V1>(
         &self,
-        flags: u32,
+        flags: SubvolFlags,
         dirfd: u32,
         mode: u16,
         dst_ptr: u64,
@@ -321,7 +321,7 @@ impl BcachefsHandle {
     pub fn create_subvolume<P: AsRef<Path>>(&self, dst: P) -> Result<(), Errno> {
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_CREATE_v2, BCH_IOCTL_SUBVOLUME_CREATE>(
-            0,
+            SubvolFlags::empty(),
             rustix::fs::CWD.as_raw_fd() as u32,
             0o777,
             dst.as_ptr() as u64,
@@ -334,7 +334,7 @@ impl BcachefsHandle {
     pub fn delete_subvolume<P: AsRef<Path>>(&self, dst: P) -> Result<(), Errno> {
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_DESTROY_v2, BCH_IOCTL_SUBVOLUME_DESTROY>(
-            0,
+            SubvolFlags::empty(),
             rustix::fs::CWD.as_raw_fd() as u32,
             0o777,
             dst.as_ptr() as u64,
@@ -353,7 +353,7 @@ impl BcachefsHandle {
         let src = src.map(|src| path_to_cstr(src));
         let dst = path_to_cstr(dst);
         self.subvol_ioctl::<BCH_IOCTL_SUBVOLUME_CREATE_v2, BCH_IOCTL_SUBVOLUME_CREATE>(
-            (SubvolFlags::SNAPSHOT_CREATE | extra_flags).into_bits(),
+            SubvolFlags::SNAPSHOT_CREATE | extra_flags,
             rustix::fs::CWD.as_raw_fd() as u32,
             0o777,
             dst.as_ptr() as u64,
@@ -361,7 +361,7 @@ impl BcachefsHandle {
         )
     }
 
-    fn disk_ioctl<V2, V1>(&self, flags: u32, dev: u64) -> Result<(), Errno>
+    fn disk_ioctl<V2, V1>(&self, flags: IoctlFlags, dev: u64) -> Result<(), Errno>
     where
         V2: Ioctl<Arg = IoctlDiskV2>,
         V1: Ioctl<Arg = IoctlDisk>,
@@ -376,34 +376,34 @@ impl BcachefsHandle {
     /// Add a new device to this filesystem.
     pub(crate) fn disk_add(&self, dev_path: &CStr) -> Result<(), Errno> {
         self.disk_ioctl::<BCH_IOCTL_DISK_ADD_v2, BCH_IOCTL_DISK_ADD>(
-            0, dev_path.as_ptr() as u64,
+            IoctlFlags::empty(), dev_path.as_ptr() as u64,
         )
     }
 
     /// Remove a device (by index) from this filesystem.
     pub(crate) fn disk_remove(&self, dev_idx: u32, flags: ForceIf) -> Result<(), Errno> {
         self.disk_ioctl::<BCH_IOCTL_DISK_REMOVE_v2, BCH_IOCTL_DISK_REMOVE>(
-            (IoctlFlags::from(flags) | IoctlFlags::BY_INDEX).into_bits(), dev_idx as u64,
+            IoctlFlags::from(flags) | IoctlFlags::BY_INDEX, dev_idx as u64,
         )
     }
 
     /// Re-add an offline device to this filesystem.
     pub(crate) fn disk_online(&self, dev_path: &CStr) -> Result<(), Errno> {
         self.disk_ioctl::<BCH_IOCTL_DISK_ONLINE_v2, BCH_IOCTL_DISK_ONLINE>(
-            0, dev_path.as_ptr() as u64,
+            IoctlFlags::empty(), dev_path.as_ptr() as u64,
         )
     }
 
     /// Take a device offline without removing it.
     pub(crate) fn disk_offline(&self, dev_idx: u32, flags: ForceIf) -> Result<(), Errno> {
         self.disk_ioctl::<BCH_IOCTL_DISK_OFFLINE_v2, BCH_IOCTL_DISK_OFFLINE>(
-            (IoctlFlags::from(flags) | IoctlFlags::BY_INDEX).into_bits(), dev_idx as u64,
+            IoctlFlags::from(flags) | IoctlFlags::BY_INDEX, dev_idx as u64,
         )
     }
 
     /// Change device state (rw, ro, evacuating, spare).
     pub(crate) fn disk_set_state(&self, dev_idx: u32, new_state: MemberState, flags: ForceIf) -> Result<(), Errno> {
-        let flags = (IoctlFlags::from(flags) | IoctlFlags::BY_INDEX).into_bits();
+        let flags = IoctlFlags::from(flags) | IoctlFlags::BY_INDEX;
         v2_v1_ioctl!(
             self.ioctl_fd(), BCH_IOCTL_DISK_SET_STATE_v2, BCH_IOCTL_DISK_SET_STATE,
             IoctlDiskSetStateV2 { flags, new_state: new_state.0, dev: dev_idx as u64, ..Default::default() },
@@ -415,8 +415,8 @@ impl BcachefsHandle {
     pub(crate) fn disk_resize(&self, dev_idx: u32, nbuckets: u64) -> Result<(), Errno> {
         v2_v1_ioctl!(
             self.ioctl_fd(), BCH_IOCTL_DISK_RESIZE_v2, BCH_IOCTL_DISK_RESIZE,
-            IoctlDiskResizeV2 { flags: IoctlFlags::BY_INDEX.into_bits(), dev: dev_idx as u64, nbuckets, ..Default::default() },
-            IoctlDiskResize    { flags: IoctlFlags::BY_INDEX.into_bits(), dev: dev_idx as u64, nbuckets, ..Default::default() }
+            IoctlDiskResizeV2 { flags: IoctlFlags::BY_INDEX, dev: dev_idx as u64, nbuckets, ..Default::default() },
+            IoctlDiskResize    { flags: IoctlFlags::BY_INDEX, dev: dev_idx as u64, nbuckets, ..Default::default() }
         )
     }
 
@@ -424,8 +424,8 @@ impl BcachefsHandle {
     pub(crate) fn disk_resize_journal(&self, dev_idx: u32, nbuckets: u64) -> Result<(), Errno> {
         v2_v1_ioctl!(
             self.ioctl_fd(), BCH_IOCTL_DISK_RESIZE_JOURNAL_v2, BCH_IOCTL_DISK_RESIZE_JOURNAL,
-            IoctlDiskResizeJournalV2 { flags: IoctlFlags::BY_INDEX.into_bits(), dev: dev_idx as u64, nbuckets, ..Default::default() },
-            IoctlDiskResizeJournal    { flags: IoctlFlags::BY_INDEX.into_bits(), dev: dev_idx as u64, nbuckets, ..Default::default() }
+            IoctlDiskResizeJournalV2 { flags: IoctlFlags::BY_INDEX, dev: dev_idx as u64, nbuckets, ..Default::default() },
+            IoctlDiskResizeJournal    { flags: IoctlFlags::BY_INDEX, dev: dev_idx as u64, nbuckets, ..Default::default() }
         )
     }
 
@@ -470,7 +470,7 @@ impl BcachefsHandle {
         let mut buf = IoctlBuf::<Head<IoctlDevUsageV2>>::new(nr_data_types);
         let hdr = buf.hdr_mut();
         hdr.dev = dev_idx as u64;
-        hdr.flags = IoctlFlags::BY_INDEX.into_bits();
+        hdr.flags = IoctlFlags::BY_INDEX;
         hdr.nr_data_types = nr_data_types as u8;
 
         let ret = unsafe {
@@ -498,7 +498,7 @@ impl BcachefsHandle {
         // v1 fallback
         let mut u_v1 = IoctlDevUsage {
             dev: dev_idx as u64,
-            flags: IoctlFlags::BY_INDEX.into_bits(),
+            flags: IoctlFlags::BY_INDEX,
             ..Default::default()
         };
         ioctl_rw::<BCH_IOCTL_DEV_USAGE>(self.ioctl_fd(), &mut u_v1).map_err(io_errno)?;

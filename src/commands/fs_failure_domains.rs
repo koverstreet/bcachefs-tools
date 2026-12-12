@@ -319,7 +319,7 @@ fn fs_failure_domains_to_text(out: &mut Printbuf, cli: &Cli, name_mode: DeviceNa
     let sysfs_path = sysfs::sysfs_path_from_fd(handle.sysfs_fd())?;
     let devs = sysfs::fs_get_devices(&sysfs_path, name_mode)?;
 
-    let acct = handle.query_accounting(DiskAccountingType::replicas.bit())
+    let acct = handle.query_accounting(DiskAccountingType::replicas)
         .map_err(|e| anyhow!("query_accounting ioctl failed (kernel too old?): {}", e))?;
     let acct_refs: Vec<&AccountingEntry> = acct.entries.iter().collect();
 

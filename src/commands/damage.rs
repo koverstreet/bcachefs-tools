@@ -134,7 +134,7 @@ fn readdir_flags(fd: &OwnedFd, flags: ReaddirFlags, pos: &mut [u64; 2]) -> Resul
             buf: buf.as_mut_ptr() as u64,
             buf_size: u32::try_from(mem::size_of_val(&*buf))
                 .context("an entry bigger than any buffer the ioctl can be given")?,
-            flags: flags.into_bits(),
+            flags,
             used: 0,
             pad: 0,
         };

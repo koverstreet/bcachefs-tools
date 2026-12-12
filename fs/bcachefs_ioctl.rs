@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::sb::errors_format::SbFieldErrorEntryV2;
+use crate::alloc::accounting_format::{DataTypes, DiskAccountingTypes};
 use crate::alloc::replicas_format::ReplicasEntryV1;
+use crate::init::passes_format::{RecoveryPass, RecoveryPasses};
+use bitvec::{order::Lsb0, view::BitView};
 use crate::util::{ffi::c_char, vstructs::{plain_bytes, read_plain, Head}};
 use cstruct_macros::{stable_enum, ioctl, counted, unsized_vstruct, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
@@ -50,10 +53,10 @@ pub enum IoctlFlag {
 impl IoctlFlags {
     pub const FORCE: Self = Self::from_bits(ForceIf::all().into_bits());
 
-    /// @raw, if it sets no flag but @allowed's: the check every ioctl's flags
+    /// It, if it sets no flag but @allowed's: the check every ioctl's flags
     /// get.
-    pub fn within(raw: u32, allowed: IoctlFlags) -> Option<IoctlFlags> {
-        IoctlFlags::from_bits(raw).known().filter(|f| allowed.contains(*f))
+    pub fn within(self, allowed: IoctlFlags) -> Option<IoctlFlags> {
+        allowed.contains(self).then_some(self)
     }
 
     pub fn force(self) -> ForceIf {
@@ -211,7 +214,7 @@ pub struct IoctlReaddirFlags {
     pub pos: [u64; 2],
     pub buf: u64,
     pub buf_size: u32,
-    pub flags: u32,
+    pub flags: ReaddirFlags,
     pub used: u32,
     pub pad: u32,
 }
@@ -304,7 +307,7 @@ pub struct IoctlQueryUuid {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDisk {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub pad: u32,
     pub dev: u64,
 }
@@ -312,7 +315,7 @@ pub struct IoctlDisk {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDiskV2 {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub pad: u32,
     pub dev: u64,
     pub err: IoctlErrMsg,
@@ -331,7 +334,7 @@ pub struct IoctlDiskV2 {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDiskSetState {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub new_state: u8,
     pub pad: [u8; 3],
     pub dev: u64,
@@ -340,7 +343,7 @@ pub struct IoctlDiskSetState {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDiskSetStateV2 {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub new_state: u8,
     pub pad: [u8; 3],
     pub dev: u64,
@@ -385,7 +388,7 @@ nest! {
             #>[repr(C)]
             pub scrub: pub struct IoctlDataScrub {
                 pub dev: u32,
-                pub data_types: u32,
+                pub data_types: DataTypes,
                 pub _pad: [u64; 7],
             },
             #>[repr(C)]
@@ -520,7 +523,7 @@ pub struct IoctlDevUsageType {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDevUsage {
     pub dev: u64,
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub state: u8,
     pub pad: [u8; 7],
 
@@ -538,7 +541,7 @@ pub struct IoctlDevUsage {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDevUsageV2 {
     pub dev: u64,
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub state: u8,
     pub nr_data_types: u8,
     pub pad: [u8; 6],
@@ -566,7 +569,7 @@ pub struct IoctlDevUsageV2 {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlReadSuper {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub pad: u32,
     pub dev: u64,
     pub size: u64,
@@ -594,7 +597,7 @@ pub struct IoctlDiskGetIdx {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDiskResize {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub pad: u32,
     pub dev: u64,
     pub nbuckets: u64,
@@ -603,7 +606,7 @@ pub struct IoctlDiskResize {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDiskResizeV2 {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub pad: u32,
     pub dev: u64,
     pub nbuckets: u64,
@@ -619,7 +622,7 @@ pub struct IoctlDiskResizeV2 {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDiskResizeJournal {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub pad: u32,
     pub dev: u64,
     pub nbuckets: u64,
@@ -628,7 +631,7 @@ pub struct IoctlDiskResizeJournal {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlDiskResizeJournalV2 {
-    pub flags: u32,
+    pub flags: IoctlFlags,
     pub pad: u32,
     pub dev: u64,
     pub nbuckets: u64,
@@ -638,7 +641,7 @@ pub struct IoctlDiskResizeJournalV2 {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlSubvolume {
-    pub flags: u32,
+    pub flags: SubvolFlags,
     pub dirfd: u32,
     pub mode: u16,
     pub pad: [u16; 3],
@@ -649,7 +652,7 @@ pub struct IoctlSubvolume {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlSubvolumeV2 {
-    pub flags: u32,
+    pub flags: SubvolFlags,
     pub dirfd: u32,
     pub mode: u16,
     pub pad: [u16; 3],
@@ -718,7 +721,7 @@ pub struct IoctlQueryAccounting {
     pub online_reserved: u64,
 
     pub accounting_u64s: u32, /* input parameter */
-    pub accounting_types_mask: u32, /* input parameter */
+    pub accounting_types_mask: DiskAccountingTypes, /* input parameter */
 
     /* C's typed keys after - an accounting value's header, sized, its counters
      * after - read and written as bytes */
@@ -757,7 +760,7 @@ pub struct IoctlQueryAccountingV2 {
     pub free_now: [u64; QUERY_ACCOUNTING_FREE_NR as usize],
 
     pub accounting_u64s: u32, /* input parameter */
-    pub accounting_types_mask: u32, /* input parameter */
+    pub accounting_types_mask: DiskAccountingTypes, /* input parameter */
 
     /* C's typed keys after - an accounting value's header, sized, its counters
      * after - read and written as bytes */
@@ -777,7 +780,7 @@ pub enum QueryCountersFlag {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IoctlQueryCounters {
     pub nr: u16,
-    pub flags: u16,
+    pub flags: QueryCountersFlags,
     pub pad: u32,
     pub d: [u64; 0],
 }
@@ -953,6 +956,22 @@ pub struct RecoveryPassMask {
     pub v: [u64; 2],
 }
 
+impl From<RecoveryPasses> for RecoveryPassMask {
+    fn from(p: RecoveryPasses) -> Self {
+        Self { v: [p.into_bits(), 0] }
+    }
+}
+
+impl RecoveryPassMask {
+    pub fn has(&self, pass: RecoveryPass) -> bool {
+        self.v.view_bits::<Lsb0>().get(pass as usize).is_some_and(|b| *b)
+    }
+
+    pub fn len(&self) -> u32 {
+        self.v.view_bits::<Lsb0>().count_ones() as u32
+    }
+}
+
 /*
  * BCH_IOCTL_RECOVERY_STATUS: what recovery is doing, so a caller can draw a
  * progress display instead of scraping log lines.
@@ -986,7 +1005,7 @@ pub struct IoctlRecoveryStatus {
     pub passes_remaining: RecoveryPassMask,
 
     pub pass: u32, /* enum bch_recovery_pass, 0 = idle */
-    pub units: u32, /* enum ProgressUnit */
+    pub units: ProgressUnit,
     pub seen: u64,
     pub total: u64,
 }
@@ -1027,8 +1046,8 @@ pub struct IoctlPreadRaw {
     pub offset: u64,
     pub len: u64,
     pub buf: u64, /* userspace data buffer */
-    pub flags: u32, /* PreadRawFlags, input */
-    pub errors: u32, /* output: ReadErr */
+    pub flags: PreadRawFlags, /* input */
+    pub errors: ReadErr, /* output */
     pub err: IoctlErrMsg,
 }
 
@@ -1110,7 +1129,7 @@ pub enum QueryBtreeKeysFlag {
 pub struct IoctlQueryBtreeKeys {
     pub btree: u32,
     pub level: u32,
-    pub flags: u32,
+    pub flags: QueryBtreeKeysFlags,
     pub done: u32,
     pub start: Bpos,
     pub end: Bpos,

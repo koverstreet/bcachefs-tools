@@ -297,7 +297,7 @@ pub mod ioctl {
     {
         let mut arg = user.head()?;
 
-        let Some(flags) = QueryCountersFlags::from_bits(arg.flags).filter(|_| arg.pad == 0) else {
+        let Some(flags) = arg.flags.known().filter(|_| arg.pad == 0) else {
             return fs.throw(Errcode::EINVAL_ioctl_query_counters_bad_flags);
         };
         let mount = flags.contains(QueryCountersFlags::MOUNT);

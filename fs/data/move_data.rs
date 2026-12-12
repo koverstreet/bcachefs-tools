@@ -67,7 +67,7 @@ use crate::os::kthread::Daemon;
 use crate::util::Printbuf;
 use crate::{message, warn_once};
 use core::ops::Range;
-use crate::format::{Bpos, Btree, DataType, Backpointer, CsumType};
+use crate::format::{Bpos, Btree, DataType, DataTypes, Backpointer, CsumType};
 
 /// What to move: of @k, in @btree, with @io_opts, the move's options filled
 /// in, and whether to. In the walk's attempt, so it can look things up - an
@@ -271,8 +271,8 @@ struct PhysWalk {
     /// Sectors @start..@end
     start:          u64,
     end:            u64,
-    /// Bit per data type to move
-    data_types:     u32,
+    /// The data types to move
+    data_types:     DataTypes,
     /// Scrub: check the device's stripe blocks against their checksums
     verify_stripes: bool,
     /// Copygc's: the audit schedules its repair ratelimited
@@ -282,7 +282,7 @@ struct PhysWalk {
 impl PhysWalk {
     /// Every data type, no stripe scrub, no copygc.
     fn new(dev: u32, start: u64, end: u64) -> Self {
-        PhysWalk { dev, start, end, data_types: !0, verify_stripes: false, copygc: false }
+        PhysWalk { dev, start, end, data_types: DataTypes::FULL, verify_stripes: false, copygc: false }
     }
 }
 
@@ -323,7 +323,7 @@ impl PhysWalker<'_, '_, '_> {
         let fs = t.fs();
         let moving = self.mover.moving;
         let v = &bp.v;
-        let moved = self.w.data_types & (1 << v.data_type) != 0;
+        let moved = self.w.data_types.has(DataType(v.data_type.into()));
 
         moving.stats().at.offset.set(bp.k.p.offset >> fs.sb.extent_bp_shift.get());
 

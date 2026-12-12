@@ -59,7 +59,7 @@ impl<'h> OnlineBtreeIter<'h> {
             arg: IoctlQueryBtreeKeys {
                 btree: btree.into(),
                 level,
-                flags: flags.into_bits(),
+                flags,
                 start,
                 end,
                 ..Default::default()

@@ -87,7 +87,7 @@ tagged_union! {
     #[derive(Clone, Copy, MaybeZeroable, Plain, TypeInfo)]*
     #[derive(TypeInfo)]
     #[tag(type_: u8)]
-    #[tag_enum(DiskAccountingType: u32, nr)]
+    #[tag_enum(DiskAccountingType: u32, nr, mask(DiskAccountingTypes: u32))]
     #[pad(Bpos)]
     #[size(pad)]
     #[packed]

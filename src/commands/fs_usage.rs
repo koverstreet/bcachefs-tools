@@ -113,22 +113,22 @@ fn fs_usage_v1_to_text(
 ) -> Result<()> {
     let has = |f: Field| -> bool { fields.contains(&f) };
 
-    let mut accounting_types: u32 =
-        DiskAccountingType::replicas.bit() |
-        DiskAccountingType::persistent_reserved.bit();
+    let mut accounting_types =
+        DiskAccountingType::replicas |
+        DiskAccountingType::persistent_reserved;
 
     if has(Field::Compression) {
-        accounting_types |= DiskAccountingType::compression.bit();
+        accounting_types |= DiskAccountingType::compression;
     }
     if has(Field::Btree) {
-        accounting_types |= DiskAccountingType::btree.bit();
+        accounting_types |= DiskAccountingType::btree;
     }
     if has(Field::RebalanceWork) {
         if bcachefs_kernel_version().is_none_or(|v| v < MetadataVersion::reconcile) {
-            accounting_types |= DiskAccountingType::rebalance_work.bit();
+            accounting_types |= DiskAccountingType::rebalance_work;
         } else {
-            accounting_types |= DiskAccountingType::reconcile_work.bit();
-            accounting_types |= DiskAccountingType::dev_leaving.bit();
+            accounting_types |= DiskAccountingType::reconcile_work;
+            accounting_types |= DiskAccountingType::dev_leaving;
         }
     }
 
@@ -523,14 +523,14 @@ fn devs_usage_to_text(
     let has = |f: Field| -> bool { fields.contains(&f) };
 
     // Query dev_leaving accounting if available
-    let dev_leaving_map = match handle.query_accounting(DiskAccountingType::dev_leaving.bit()) {
+    let dev_leaving_map = match handle.query_accounting(DiskAccountingType::dev_leaving) {
         Ok(result) => result.entries,
         Err(_) => Vec::new(),
     };
 
     // The kernel withholds these until the accounting has been computed, so an
     // absent entry means unknown, not zero.
-    let dev_stripe_frag_map = match handle.query_accounting(DiskAccountingType::dev_stripe_frag.bit()) {
+    let dev_stripe_frag_map = match handle.query_accounting(DiskAccountingType::dev_stripe_frag) {
         Ok(result) => result.entries,
         Err(_) => Vec::new(),
     };

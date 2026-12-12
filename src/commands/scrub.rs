@@ -1,5 +1,5 @@
 use std::io::{self, IsTerminal, Read, Write};
-use bcachefs_kernel::format::DataType;
+use bcachefs_kernel::format::DataTypes;
 use bcachefs_kernel::util::vstructs::read_past;
 use std::os::unix::io::FromRawFd;
 use std::{process, thread};
@@ -41,7 +41,7 @@ fn read_data_event(fd: &mut std::fs::File) -> io::Result<(u8, u8, IoctlDataProgr
     Ok((event_type, event_ret, p))
 }
 
-fn start_scrub(ioctl_fd: std::os::fd::BorrowedFd, dev_idx: u32, data_types: u32) -> Result<std::fs::File> {
+fn start_scrub(ioctl_fd: std::os::fd::BorrowedFd, dev_idx: u32, data_types: DataTypes) -> Result<std::fs::File> {
     let cmd = IoctlData {
         op: DataOp::scrub.0 as u16,
         args: IoctlDataArgs {
@@ -108,11 +108,7 @@ fn scrub(cli: Cli) -> Result<()> {
                      sigint_handler as extern "C" fn(core::ffi::c_int) as libc::sighandler_t);
     }
 
-    let data_types: u32 = if cli.metadata {
-        1 << u32::from(DataType::btree)
-    } else {
-        !0u32
-    };
+    let data_types = if cli.metadata { DataTypes::btree } else { DataTypes::FULL };
 
     let handle = BcachefsHandle::open(&cli.filesystem)
         .with_context(|| format!("opening filesystem '{}'", cli.filesystem))?;

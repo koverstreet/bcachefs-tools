@@ -238,8 +238,7 @@ fn query_accounting(fs: &Fs, arg: &mut IoctlQueryAccountingV2,
      * reachable by any user via the file ioctl path, not just the root-owned
      * control device.
      */
-    let privileged = 1 << T::inum.0 | 1 << T::snapshot.0;
-    if arg.accounting_types_mask & privileged != 0 && !capable(Capability::SysAdmin) {
+    if arg.accounting_types_mask.intersects(T::inum | T::snapshot) && !capable(Capability::SysAdmin) {
         return fs.throw(Errcode::EPERM_non_admin);
     }
 
@@ -252,8 +251,7 @@ fn query_accounting(fs: &Fs, arg: &mut IoctlQueryAccountingV2,
      * would be a lie.
      */
     if !fs.compat(SbCompat::stripe_frag_accounting) {
-        arg.accounting_types_mask &= !(1 << T::stripe_frag.0 |
-                                       1 << T::dev_stripe_frag.0);
+        arg.accounting_types_mask -= T::stripe_frag | T::dev_stripe_frag;
     }
 
     let keys = accounting_mem::to_keys(fs, arg.accounting_types_mask)?;
@@ -303,7 +301,7 @@ fn query_accounting_v2(fs: &Fs, user: UserArg<IoctlQueryAccountingV2>) -> Result
 
 /* obsolete, didn't allow for new data types: */
 fn dev_usage(fs: &Fs, arg: &mut IoctlDevUsage) -> Result<(), BchError> {
-    let Some(flags) = IoctlFlags::within(arg.flags, IoctlFlags::BY_INDEX)
+    let Some(flags) = arg.flags.within(IoctlFlags::BY_INDEX)
         .filter(|_| arg.pad[..3] == [0; 3]) else {
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_bad_flags);
     };
@@ -327,7 +325,7 @@ fn dev_usage_v2(fs: &Fs, user: UserVstruct<IoctlDevUsageV2>) -> Result<(), BchEr
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_v2_accounting_not_read);
     }
     let mut arg = user.head()?;
-    let Some(flags) = IoctlFlags::within(arg.flags, IoctlFlags::BY_INDEX)
+    let Some(flags) = arg.flags.within(IoctlFlags::BY_INDEX)
         .filter(|_| arg.pad[..3] == [0; 3]) else {
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_v2_bad_flags);
     };
@@ -354,7 +352,7 @@ fn dev_usage_v2(fs: &Fs, user: UserVstruct<IoctlDevUsageV2>) -> Result<(), BchEr
 
 fn read_super(fs: &Fs, arg: IoctlReadSuper) -> Result<(), BchError> {
     admin(fs)?;
-    let Some(flags) = IoctlFlags::within(arg.flags, IoctlFlags::BY_INDEX | IoctlFlags::READ_DEV)
+    let Some(flags) = arg.flags.within(IoctlFlags::BY_INDEX | IoctlFlags::READ_DEV)
         .filter(|_| arg.pad == 0) else {
         return fs.throw(Errcode::EINVAL_ioctl_read_super_bad_flags);
     };
@@ -405,7 +403,7 @@ fn query_btree_keys(fs: &Fs, arg: &mut IoctlQueryBtreeKeys) -> Result<(), BchErr
      */
     admin(fs)?;
 
-    let Some(qflags) = QueryBtreeKeysFlags::from_bits(arg.flags) else {
+    let Some(qflags) = arg.flags.known() else {
         return fs.throw(Errcode::EINVAL_ioctl_query_btree_keys_bad_flags);
     };
     let mut flags = FLAGS.iter()
@@ -561,7 +559,7 @@ fn admin(fs: &Fs) -> Result<(), BchError> {
 
 fn disk_add(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
     admin(fs)?;
-    if a.flags != 0 || a.pad != 0 {
+    if !a.flags.is_empty() || a.pad != 0 {
         return fs.throw(bad_flags);
     }
     let path = UserStr::read(a.dev, PATH_MAX)?;
@@ -573,7 +571,7 @@ fn disk_add(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<()
 
 fn disk_remove(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
     admin(fs)?;
-    let Some(flags) = IoctlFlags::within(a.flags, FORCE_FLAGS).filter(|_| a.pad == 0) else {
+    let Some(flags) = a.flags.within(FORCE_FLAGS).filter(|_| a.pad == 0) else {
         return fs.throw(bad_flags);
     };
     let ca = dev_lookup_outer(fs, a.dev, flags)?;
@@ -590,7 +588,7 @@ fn disk_remove(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result
 
 fn disk_online(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
     admin(fs)?;
-    if a.flags != 0 || a.pad != 0 {
+    if !a.flags.is_empty() || a.pad != 0 {
         return fs.throw(bad_flags);
     }
     let path = UserStr::read(a.dev, PATH_MAX)?;
@@ -607,7 +605,7 @@ fn disk_online(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result
 
 fn disk_offline(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
     admin(fs)?;
-    let Some(flags) = IoctlFlags::within(a.flags, FORCE_FLAGS).filter(|_| a.pad == 0) else {
+    let Some(flags) = a.flags.within(FORCE_FLAGS).filter(|_| a.pad == 0) else {
         return fs.throw(bad_flags);
     };
     let ca = dev_lookup_outer(fs, a.dev, flags)?;
@@ -627,7 +625,7 @@ fn disk_set_state(fs: &Fs, a: IoctlDiskSetState, msg: ErrMsg, bad_args: Errcode)
 {
     admin(fs)?;
     let new_state = MemberState(a.new_state);
-    let Some(flags) = IoctlFlags::within(a.flags, FORCE_FLAGS)
+    let Some(flags) = a.flags.within(FORCE_FLAGS)
         .filter(|_| a.pad == [0; 3] && a.new_state < MemberState::NR) else {
         return fs.throw(bad_args);
     };
@@ -642,7 +640,7 @@ fn disk_resize(fs: &Fs, a: IoctlDiskResize, msg: ErrMsg, bad_flags: Errcode)
     -> Result<(), BchError>
 {
     admin(fs)?;
-    let Some(flags) = IoctlFlags::within(a.flags, IoctlFlags::BY_INDEX).filter(|_| a.pad == 0) else {
+    let Some(flags) = a.flags.within(IoctlFlags::BY_INDEX).filter(|_| a.pad == 0) else {
         return fs.throw(bad_flags);
     };
     let ca = dev_lookup_outer(fs, a.dev, flags)?;
@@ -660,7 +658,7 @@ fn disk_resize(fs: &Fs, a: IoctlDiskResize, msg: ErrMsg, bad_flags: Errcode)
 fn disk_resize_journal(fs: &Fs, a: IoctlDiskResizeJournal, msg: ErrMsg,
                        bad_flags: Errcode, too_big: Errcode) -> Result<(), BchError> {
     admin(fs)?;
-    let Some(flags) = IoctlFlags::within(a.flags, IoctlFlags::BY_INDEX).filter(|_| a.pad == 0) else {
+    let Some(flags) = a.flags.within(IoctlFlags::BY_INDEX).filter(|_| a.pad == 0) else {
         return fs.throw(bad_flags);
     };
     if a.nbuckets > u64::from(u32::MAX) {
@@ -728,9 +726,9 @@ impl FileOps for DataJob {
                 if let Some(ca) = fs.dev_get(scrub.dev) {
                     let mut u = DevUsageFull::default();
                     ca.usage_full_read_fast_into(&mut u);
-                    p.sectors_total = (DataType::btree.0 as usize..u.d.len())
-                        .filter(|&i| scrub.data_types & (1 << i) != 0)
-                        .map(|i| u.d[i].sectors)
+                    p.sectors_total = (DataType::btree.0..u.d.len() as u32).map(DataType)
+                        .filter(|&t| scrub.data_types.has(t))
+                        .map(|t| u.d[t.0 as usize].sectors)
                         .sum();
                 }
             } else {

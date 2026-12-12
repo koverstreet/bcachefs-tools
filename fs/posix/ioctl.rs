@@ -338,7 +338,7 @@ where
     A: FnMut(&TransAttempt<'_, '_>, SubvolInum) -> Result<bool, BchError>,
 {
     let arg = user.read()?;
-    let Some(flags) = ReaddirFlags::from_bits(arg.flags).filter(|_| arg.pad == 0 && arg.used == 0) else {
+    let Some(flags) = arg.flags.known().filter(|_| arg.pad == 0 && arg.used == 0) else {
         return fs.throw(Errcode::EINVAL_readdir_flags_args);
     };
     if !is_dir {

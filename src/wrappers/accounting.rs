@@ -1,6 +1,6 @@
 use bcachefs_kernel::btree::{bkey::prelude::*, bkey::AnyKey};
 use anyhow::anyhow;
-use bcachefs_kernel::alloc::accounting_format::Accounting;
+use bcachefs_kernel::alloc::accounting_format::{Accounting, DiskAccountingTypes};
 use bcachefs_kernel::bcachefs_ioctl::{IoctlQueryAccounting, IoctlQueryAccountingV2};
 use bcachefs_kernel::format::MetadataVersion;
 use bcachefs_kernel::util::vstructs::{Entries, UnvalidatedWalk, Unvalidated};
@@ -51,19 +51,20 @@ impl BcachefsHandle {
     /// falls back to v1 on a kernel that doesn't have it. ENOTTY is the only
     /// error that means "too old" - anything else is a real failure and is
     /// returned, rather than silently downgraded.
-    pub fn query_accounting(&self, type_mask: u32) -> anyhow::Result<AccountingResult> {
-        match self.query_accounting_v2(type_mask) {
+    pub fn query_accounting(&self, types: impl Into<DiskAccountingTypes>) -> anyhow::Result<AccountingResult> {
+        let types = types.into();
+        match self.query_accounting_v2(types) {
             Err(e) if e.downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error())
-                == Some(rustix::io::Errno::NOTTY.raw_os_error()) => self.query_accounting_v1(type_mask),
+                == Some(rustix::io::Errno::NOTTY.raw_os_error()) => self.query_accounting_v1(types),
             r => r,
         }
     }
 
-    fn query_accounting_v2(&self, type_mask: u32) -> anyhow::Result<AccountingResult> {
+    fn query_accounting_v2(&self, types: DiskAccountingTypes) -> anyhow::Result<AccountingResult> {
         let buf = grow_on_erange(1 << 10, MAX_REPLY, |bytes| {
             let mut buf = IoctlBuf::<IoctlQueryAccountingV2>::with_trailing_bytes(bytes);
             buf.hdr_mut().accounting_u64s = (bytes / 8) as u32;
-            buf.hdr_mut().accounting_types_mask = type_mask;
+            buf.hdr_mut().accounting_types_mask = types;
             unsafe { ioctl_ptr::<BCH_IOCTL_QUERY_ACCOUNTING_v2>(&self.ioctl_fd(), buf.as_mut_ptr())? };
             Ok(buf)
         })?;
@@ -79,11 +80,11 @@ impl BcachefsHandle {
         })
     }
 
-    fn query_accounting_v1(&self, type_mask: u32) -> anyhow::Result<AccountingResult> {
+    fn query_accounting_v1(&self, types: DiskAccountingTypes) -> anyhow::Result<AccountingResult> {
         let buf = grow_on_erange(1 << 10, MAX_REPLY, |bytes| {
             let mut buf = IoctlBuf::<IoctlQueryAccounting>::with_trailing_bytes(bytes);
             buf.hdr_mut().accounting_u64s = (bytes / 8) as u32;
-            buf.hdr_mut().accounting_types_mask = type_mask;
+            buf.hdr_mut().accounting_types_mask = types;
             unsafe { ioctl_ptr::<BCH_IOCTL_QUERY_ACCOUNTING>(&self.ioctl_fd(), buf.as_mut_ptr())? };
             Ok(buf)
         })?;

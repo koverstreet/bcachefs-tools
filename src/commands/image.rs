@@ -422,11 +422,11 @@ fn image_create_inner(
 
     {
         let dev0_opts = &mut devs[0].opts;
-        dev0_opts.set_data_allowed(DataType::user.bit() as u8);
+        dev0_opts.set_data_allowed(DataTypes::user.into_bits() as u8);
     }
     {
         let meta_opts = &mut meta_dev.opts;
-        meta_opts.set_data_allowed((DataType::journal.bit() | DataType::btree.bit()) as u8);
+        meta_opts.set_data_allowed((DataType::journal | DataType::btree).into_bits() as u8);
     }
     devs.push(meta_dev);
 

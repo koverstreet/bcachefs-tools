@@ -34,7 +34,7 @@ fn read_counters(fd: std::os::fd::BorrowedFd, flags: QueryCountersFlags, nr_stab
     let mut buf = IoctlBuf::<Head<IoctlQueryCounters>>::new(nr_stable as usize);
     let hdr = buf.hdr_mut();
     hdr.nr = nr_stable;
-    hdr.flags = flags.into_bits();
+    hdr.flags = flags;
 
     unsafe { ioctl_ptr::<BCH_IOCTL_QUERY_COUNTERS>(fd, buf.as_mut_ptr())? };
 

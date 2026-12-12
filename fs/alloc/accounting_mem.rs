@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::alloc::accounting::{self, accounting_bkey, is_mem, key_to_text, replicas_entry,
-    Accounting, CounterSet, Counters, DiskAccountingPos, MAX_COUNTERS};
+    Accounting, CounterSet, Counters, DiskAccountingPos, DiskAccountingTypes, MAX_COUNTERS};
 use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::capacity::MarkLockAt;
 use crate::alloc::replicas::{can_read_with_devs, try_replicas_acct};
@@ -188,12 +188,11 @@ pub fn replicas_usage_read(fs: &Fs) -> Result<Vec<u8>, BchError> {
     Ok(out)
 }
 
-pub fn to_keys(fs: &Fs, types_mask: u32) -> Result<Vec<u8>, BchError> {
+pub fn to_keys(fs: &Fs, types: DiskAccountingTypes) -> Result<Vec<u8>, BchError> {
     let mark = fs.mark_lock().read();
     let mut out = Vec::new();
     for e in fs.accounting_mem(&mark).entries.iter() {
-        let ty = DiskAccountingPos::from_bpos(e.pos).type_().0;
-        if types_mask.checked_shr(ty.into()).unwrap_or(0) & 1 == 0 {
+        if !types.has(DiskAccountingPos::from_bpos(e.pos).type_()) {
             continue;
         }
 

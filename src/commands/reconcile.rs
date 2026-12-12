@@ -82,7 +82,7 @@ fn reconcile_status_to_text(
         .map(|s| s.trim().parse::<u64>().unwrap_or(0))
         .unwrap_or(0);
 
-    let result = handle.query_accounting(DiskAccountingType::reconcile_work.bit())
+    let result = handle.query_accounting(DiskAccountingType::reconcile_work)
         .map_err(|e| anyhow!("query_accounting: {}", e))?;
 
     // Build array of [data_sectors, metadata_sectors] per reconcile type

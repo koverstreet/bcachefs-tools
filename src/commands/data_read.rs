@@ -19,7 +19,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 
-use bcachefs_kernel::bcachefs_ioctl::{IoctlErrMsg, IoctlPreadRaw};
+use bcachefs_kernel::bcachefs_ioctl::{IoctlErrMsg, IoctlPreadRaw, PreadRawFlags, ReadErr};
 use clap::Parser;
 
 use bcachefs_kernel::util::alloc::{AlignedBox, Flags};
@@ -109,13 +109,8 @@ impl Sink {
     }
 }
 
-fn errors_to_text(errors: u32) -> String {
-    let mut out = Vec::new();
-    if errors & (1 << 0) != 0 { out.push("checksum"); }
-    if errors & (1 << 1) != 0 { out.push("io"); }
-    if errors & (1 << 2) != 0 { out.push("decompression"); }
-    if errors & (1 << 3) != 0 { out.push("ec_reconstruct"); }
-    out.join(", ")
+fn errors_to_text(errors: ReadErr) -> String {
+    errors.into_iter().map(|e| e.name().to_lowercase()).collect::<Vec<_>>().join(", ")
 }
 
 fn cmd_data_read(cli: Cli) -> anyhow::Result<()> {
@@ -141,7 +136,7 @@ fn cmd_data_read_inner(cli: &Cli) -> anyhow::Result<()> {
     };
 
     let mut pos = 0;
-    let mut errors = 0u32;
+    let mut errors = ReadErr::empty();
     let mut failed = false;
 
     while pos < cli.len {
@@ -155,8 +150,8 @@ fn cmd_data_read_inner(cli: &Cli) -> anyhow::Result<()> {
             offset: cli.offset + pos,
             len:    want,
             buf:    buf.as_mut_ptr() as u64,
-            flags:  if cli.no_poison_check { 1 << 0 } else { 0 },
-            errors: 0,
+            flags:  if cli.no_poison_check { PreadRawFlags::NO_POISON_CHECK } else { PreadRawFlags::empty() },
+            errors: ReadErr::empty(),
             err: IoctlErrMsg {
                 msg_ptr: err_msg_buf.as_mut_ptr() as u64,
                 msg_len: err_msg_buf.len() as u32,

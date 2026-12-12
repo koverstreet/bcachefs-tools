@@ -24,7 +24,7 @@ use anyhow::Context;
 use rustix::fs::{flock, FlockOperation};
 
 use bcachefs_kernel::bcachefs_ioctl::{IoctlFsUsage, IoctlRecoveryStatus,
-    RecoveryPassMask, ReplicasUsage, ProgressUnit};
+    ReplicasUsage, ProgressUnit};
 use bcachefs_kernel::init::{passes::RecoveryPass, passes};
 use bcachefs_kernel::format::DataType;
 use bcachefs_kernel::util::vstructs::{Entries, UnvalidatedWalk, Unvalidated};
@@ -132,7 +132,7 @@ impl<'a> RecoveryDisplay<'a> {
         let online = self.devs.iter().filter(|d| d.online).count();
         let head = format!("mounting with {}/{} devices", online, self.devs.len());
 
-        if !pass_complete(s, RecoveryPass::accounting_read) {
+        if !s.passes_complete.has(RecoveryPass::accounting_read) {
             return format!("{head}, redundancy unknown (reading accounting)");
         }
 
@@ -185,8 +185,8 @@ impl<'a> RecoveryDisplay<'a> {
         // The denominator is what this run will have touched, which grows if a
         // pass reschedules an earlier one - so the count can go backwards, and
         // that is the truth rather than a glitch.
-        let complete = mask_count(&s.passes_complete);
-        let remaining = mask_count(&s.passes_remaining);
+        let complete = s.passes_complete.len();
+        let remaining = s.passes_remaining.len();
 
         let elapsed = self.started.map_or(Duration::ZERO, |t| t.elapsed());
         let devices = self.devices_line(s);
@@ -199,7 +199,7 @@ impl<'a> RecoveryDisplay<'a> {
             elapsed,
             seen:       s.seen,
             pass_total: s.total,
-            units:      units_name(s.units),
+            units:      s.units,
             devices,
         }
     }
@@ -317,7 +317,7 @@ struct Fields<'a> {
     /// its own size, which is a bare count instead of a bar.
     seen:       u64,
     pass_total: u64,
-    units:      &'static str,
+    units:      ProgressUnit,
 
     devices: String,
 }
@@ -375,12 +375,6 @@ fn render_line(f: &Fields, cols: usize) -> String {
     l
 }
 
-fn pass_complete(s: &IoctlRecoveryStatus, pass: RecoveryPass) -> bool {
-    let n = pass as u32;
-
-    s.passes_complete.v[(n / 64) as usize] & (1u64 << (n % 64)) != 0
-}
-
 /// BCH_IOCTL_FS_USAGE's reply: a fixed header followed by variable-size
 /// replicas entries, each as long as its own device list.
 struct FsUsage {
@@ -413,20 +407,8 @@ fn fs_usage(fd: BorrowedFd<'_>) -> io::Result<FsUsage> {
     })
 }
 
-fn mask_count(m: &RecoveryPassMask) -> u32 {
-    m.v.iter().map(|w| w.count_ones()).sum()
-}
-
 fn pass_name(pass: u32) -> &'static str {
     passes::name(pass).unwrap_or("(unknown)")
-}
-
-fn units_name(units: u32) -> &'static str {
-    if units == ProgressUnit::keys.0 {
-        "keys"
-    } else {
-        "nodes"
-    }
 }
 
 fn bar(pct: u64) -> String {

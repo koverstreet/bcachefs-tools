@@ -431,10 +431,6 @@ impl crate::format::SbFieldType {
 }
 
 impl DataType {
-    pub fn bit(self) -> u64 {
-        1u64 << self.0
-    }
-
     /// Free/empty data types — not counted as "used" space.
     pub fn is_empty(self) -> bool {
         self == DataType::free
@@ -462,12 +458,6 @@ impl DataType {
     /// Whether copygc moves data of this type.
     pub fn is_movable(self) -> bool {
         crate::alloc::format::DATA_TYPES_MOVABLE.contains(self.into())
-    }
-}
-
-impl crate::alloc::accounting_format::DiskAccountingType {
-    pub fn bit(self) -> u32 {
-        1u32 << self.0
     }
 }
 

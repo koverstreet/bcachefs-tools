@@ -242,7 +242,7 @@ fn create_subvolume(fs: &Fs, file: &File, a: IoctlSubvolume, err: &mut Printbuf)
     use Errcode as E;
     use crate::bcachefs_ioctl::SubvolFlags as F;
 
-    let Some(flags) = F::from_bits(a.flags) else {
+    let Some(flags) = a.flags.known() else {
         prt!(err, "invalid flags");
         return fs.throw(E::EINVAL_subvol_create_bad_flags);
     };
@@ -323,7 +323,7 @@ fn subvolume_destroy(fs: &Fs, file: &File, a: IoctlSubvolume, err: ErrMsg)
     -> Result<(), BchError>
 {
     let ret = (|| {
-        if a.flags != 0 {
+        if !a.flags.is_empty() {
             return fs.throw(Errcode::EINVAL_subvol_destroy_bad_flags);
         }
 
@@ -350,9 +350,9 @@ fn pread_raw(file: &File<InodeFile>, inode: &InodeInfo, user: UserArg<IoctlPread
 {
     let fs = inode.fs();
     let a = user.read()?;
-    let Some(raw_flags) = PreadRawFlags::from_bits(a.flags).filter(|_| a.err.pad == 0) else {
+    if !PreadRawFlags::all().contains(a.flags) || a.err.pad != 0 {
         return fs.throw(Errcode::EINVAL_pread_raw_args);
-    };
+    }
     if a.len == 0 {
         return Ok(0);
     }
@@ -371,7 +371,7 @@ fn pread_raw(file: &File<InodeFile>, inode: &InodeInfo, user: UserArg<IoctlPread
     let mut kiocb = MaybeUninit::uninit();
     let mut kiocb = Kiocb::sync(&mut kiocb, file, pos);
 
-    let flags = if raw_flags.contains(PreadRawFlags::NO_POISON_CHECK) {
+    let flags = if a.flags.contains(PreadRawFlags::NO_POISON_CHECK) {
         ReadFlags::no_poison_check
     } else {
         ReadFlags::empty()
