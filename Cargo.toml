@@ -21,7 +21,7 @@ bitvec = { git = "https://github.com/koverstreet/ferrilab.git", branch = "bcache
 
 [package]
 name = "bcachefs-tools"
-version = "1.39.7"
+version = "1.40.1"
 authors = ["Yuxuan Shui <yshuiv7@gmail.com>", "Kayla Firestack <dev@kaylafire.me>", "Kent Overstreet <kent.overstreet@linux.dev>" ]
 edition = "2024"
 rust-version = "1.89.0"

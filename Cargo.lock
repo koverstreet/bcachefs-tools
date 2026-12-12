@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "bcachefs-tools"
-version = "1.39.7"
+version = "1.40.1"
 dependencies = [
  "anyhow",
  "bcachefs-kernel",
