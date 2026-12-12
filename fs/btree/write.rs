@@ -190,8 +190,8 @@ fn write_update_key(t: &TransAttempt<'_, '_>, key: &NodeKey, failed: &IoFailures
                             failed.is_empty())
 }
 
-/// A node's write, sorted and sealed by node_write(): written to each device
-/// of the node's key, the key updated - on write_complete_wq, on the node's
+/// A node's write, sorted and sealed by node_write(), on write_complete_wq:
+/// written to each device of the node's key, the key updated - on the node's
 /// shard cpu where it has one - and the write done.
 #[in_place(NodeWriteFut, Start)]
 async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<BtreeNode>, w: BsetWrite,
@@ -484,7 +484,7 @@ fn start_write(fs: &Fs, fs_ref: BackRef<Fs>, b: LockedNode<'_, BtreeNode>, w: Bs
     /* write_in_flight pins the node's identity: reclaim leaves it */
     let b = unsafe { BackRef::new(b.node()) };
     /* no block layer work while the caller holds btree node locks */
-    slot.start_held(fs_ref, |fs| Spawn::Queue(&fs.btree_update_wq), fs.tasks(),
+    slot.start_held(fs_ref, |fs| Spawn::Queue(&fs.btree.write_complete_wq), fs.tasks(),
                     Start(b, w, key, sector_offset, shard_cpu, start_time));
 }
 
