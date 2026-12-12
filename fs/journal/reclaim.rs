@@ -75,20 +75,20 @@ impl Journal {
     /// The lowest watermark it takes reservations at, read without the
     /// journal's lock, which it's written under.
     pub fn watermark(&self) -> Watermark {
-        Watermark::from_bits(self.lock.hot.watermark.get())
+        self.lock.hot.watermark.get()
     }
 
-    /// The open bucket pool can't serve below @watermark - 0 for all of them:
+    /// The open bucket pool can't serve below @watermark - stripe for all of them:
     /// the journal throttles work that would need what it can't have. The
     /// unchanged case is a compare: the allocator's fast paths report on
     /// every bucket.
-    pub fn set_open_buckets_watermark(&self, watermark: u32) {
+    pub fn set_open_buckets_watermark(&self, watermark: Watermark) {
         let p = &self.lock.watermark_open_buckets;
-        if u32::from(p.get()) != watermark {
+        if p.get() != watermark {
             let mut g = self.lock.lock();
             /* Recheck: two reporters can see the same crossing. */
-            if u32::from(p.get()) != watermark {
-                g.published().watermark_open_buckets.set(watermark as u8);
+            if p.get() != watermark {
+                g.published().watermark_open_buckets.set(watermark);
                 self.set_watermark(&mut g);
             }
         }
@@ -110,14 +110,15 @@ impl Journal {
             Watermark::reclaim
         } else {
             Watermark::stripe
-        } as u32;
+        };
 
-        let watermark = watermark.max(open_buckets.into());
+        let watermark = watermark.max(open_buckets);
 
         let mut changed = false;
         changed |= fs.time(TimeStat::blocked_journal_low_on_space).track_event_change(low_on_space);
         changed |= fs.time(TimeStat::blocked_journal_low_on_pin).track_event_change(low_on_pin);
-        changed |= fs.time(TimeStat::blocked_journal_low_on_open_buckets).track_event_change(open_buckets > 0);
+        changed |= fs.time(TimeStat::blocked_journal_low_on_open_buckets)
+            .track_event_change(open_buckets != Watermark::stripe);
         changed |= fs.time(TimeStat::blocked_write_buffer_full).track_event_change(low_on_wb);
 
         if changed {
@@ -125,7 +126,7 @@ impl Journal {
                 let _f = MemallocFlags::noreclaim();
                 prt!(out, "low_on_space {}\n", low_on_space as u32);
                 prt!(out, "low_on_pin {}\n", low_on_pin as u32);
-                prt!(out, "watermark_open_buckets {open_buckets}\n");
+                prt!(out, "watermark_open_buckets {}\n", open_buckets.name());
                 prt!(out, "low_on_wb {}\n", low_on_wb as u32);
                 if low_on_wb {
                     fs.btree_write_buffer_to_text(out);
@@ -513,7 +514,7 @@ impl Journal {
 
             min_any = min_any.saturating_sub(1);
 
-            let flush_time = if (ty as u32) <= JOURNAL_PIN_TYPE_btree0 as u32 {
+            let flush_time = if ty <= JOURNAL_PIN_TYPE_btree0 {
                 TimeStat::journal_pin_flush_btree
             } else if ty == JOURNAL_PIN_TYPE_key_cache {
                 TimeStat::journal_pin_flush_key_cache

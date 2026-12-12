@@ -65,7 +65,7 @@ use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
 use crate::alloc::foreground::Watermark;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
-use crate::btree::update::TransCommitFlags;
+use crate::btree::iter::CommitOpts;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::dev::DevsMask;
 use crate::errcode::{Errcode, BchError};
@@ -656,7 +656,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
     {
         let data_opts = DataUpdateOpts {
             type_:        DataUpdateType::copygc,
-            commit_flags: TransCommitFlags::from_bits(Watermark::copygc as u32),
+            commit_opts:  CommitOpts::new().watermark(Watermark::copygc),
             ..::pin_init::zeroed()
         };
 

@@ -227,7 +227,7 @@ fn throttle_writes(fs: &Fs) {
         let journal_seen = fs.journal.async_wait.snapshot();
         let in_flight_seen = fs.vfs.writeback_done.snapshot();
         let open_buckets_low = unlikely(u32::from(fs.allocator.freelist_lock.open_buckets_nr_free.get()) <= reserved);
-        let journal_low = (Watermark::normal as u32) < fs.journal.watermark() as u32 && fs.journal.error().is_ok();
+        let journal_low = Watermark::normal < fs.journal.watermark() && fs.journal.error().is_ok();
         let in_flight_full = !fs.vfs.writeback_in_flight.under(limit);
         if !open_buckets_low && !journal_low && !in_flight_full {
             break;

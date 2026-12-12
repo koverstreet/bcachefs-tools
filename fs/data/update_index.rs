@@ -31,7 +31,7 @@
 use crate::alloc::{capacity::{DiskReservation, DiskReserved}, buckets::ReservationFlags};
 use crate::btree::bkey::{bkey_le, AnyVal, BkeyI, BkeySC, BkeyV};
 use sum_refinements::{Form, SumRefinement};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, LoopFlow, TransAttempt,
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, LoopFlow, TransAttempt,
                          TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
@@ -361,7 +361,7 @@ fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, res: &DiskRese
         .then(|| BkeyBuf::from_key(insert.as_sc()));
 
     t.update(iter, insert, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)?;
-    t.commit(Some(res), CommitOpts::from(u.opts.commit_flags)
+    t.commit(Some(res), u.opts.commit_opts
                         .flags(CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC))?;
 
     fs.event_add_trace(events::data_update_key, new.k().size.into(), |out| {

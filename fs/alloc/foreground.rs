@@ -69,7 +69,7 @@ use crate::data::ec::stripe_new::{IoRef, StripeNew};
 use crate::data::extents_format::ExtentPtr;
 use crate::data::ptrs::IoFailures;
 use crate::data::write::WriteFlags;
-use crate::data_structures::{array_vec::ArrayVec, enum_array::EnumArray, enum_set::EnumSet, inline_vec::InlineVec};
+use crate::data_structures::{array_vec::ArrayVec, enum_array::{ArrayEnum, EnumArray}, enum_set::EnumSet, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, DataType};
@@ -109,11 +109,6 @@ pub enum Watermark {
     btree_copygc,
     reclaim,
     interior_updates,
-}
-
-impl Watermark {
-    pub const BITS: u32 = 3;
-    pub const MASK: u32 = !(!0 << Self::BITS);
 }
 
 pub const OPEN_BUCKETS_COUNT: u32 = 4096;
@@ -777,12 +772,12 @@ impl FsAllocator {
 }
 
 impl Fs {
-    /// The lowest watermark the open bucket pool can still serve - 0 if it
-    /// isn't starved: one short of the top, to leave interior updates a way.
-    pub(crate) fn open_buckets_starved_watermark(&self) -> u32 {
+    /// The lowest watermark the open bucket pool can still serve - stripe if
+    /// it isn't starved: one short of the top, to leave interior updates a way.
+    pub(crate) fn open_buckets_starved_watermark(&self) -> Watermark {
         let nr_free = u32::from(self.allocator.freelist_lock.open_buckets_nr_free.get());
-        (0..Watermark::NR - 1).find(|&w| nr_free >= open_buckets_reserved(Watermark::from_bits(w)))
-            .unwrap_or(Watermark::NR - 1)
+        let (&top, below) = Watermark::ALL.split_last().expect("watermarks");
+        below.iter().copied().find(|&w| nr_free >= open_buckets_reserved(w)).unwrap_or(top)
     }
 
     /// Bucket @bucket of @ca, of generation @generation, opened: None if it's

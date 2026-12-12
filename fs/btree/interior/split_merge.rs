@@ -1235,12 +1235,12 @@ fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, leve
      * interior update path is generating too many new interior updates we
      * deadlock:
      */
-    let watermark = commit.get_watermark();
+    let watermark = commit.watermark;
     if watermark == Watermark::interior_updates {
         return Ok(false);
     }
 
-    let commit = if watermark as u32 <= Watermark::reclaim as u32 {
+    let commit = if watermark <= Watermark::reclaim {
         commit.watermark(Watermark::btree).flags(CommitFlags::JOURNAL_RECLAIM)
     } else {
         commit

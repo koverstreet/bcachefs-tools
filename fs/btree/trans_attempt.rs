@@ -21,7 +21,7 @@
 //!    btree node helpers.
 //!  - TransBkey: a key in transaction memory, in a buffer C hands over, or in
 //!    any room, edited in place - what changes a key's size.
-//!  - Watermark and CommitOpts: the commit's flags word.
+//!  - Watermark and CommitOpts: a commit's watermark and flags.
 //!
 //! What an attempt hands out - memory, keys, iterator positions - is good
 //! until the transaction next begins. A begin inside an attempt ends it: the
@@ -51,7 +51,6 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::node::BtreeWriteType;
 use crate::btree::path::Paths;
 use crate::btree::trans::{BTREE_TRANS_MEM_MAX, BtreeTrans, TransAlloc, TransBox, TransGuard};
-use crate::btree::update::TransCommitFlags;
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
@@ -66,6 +65,7 @@ use crate::util::alloc::flags;
 use crate::util::futex::EventCount;
 use crate::util::vstructs::{plain_bytes_mut, ArmRef, State, Unvalidated, Validated};
 use crate::util::{Printbuf, ToText};
+use cstruct_macros::MaybeZeroable;
 
 /// One attempt at @trans: from one begin() to the next.
 ///
@@ -1172,45 +1172,44 @@ impl<V: ?Sized + ValidatedVal, C: KeyCursor> AsMut<BkeyI> for TransBkey<'_, '_, 
     }
 }
 
-/// A Watermark and CommitFlags, in C's one word. The commits take
+/// A commit's Watermark and CommitFlags. The commits take
 /// `impl Into<CommitOpts>`, so CommitFlags alone do: a CommitOpts is only
 /// needed for a watermark.
-#[derive(Clone, Copy, Default)]
-pub struct CommitOpts(u32);
+#[derive(Clone, Copy, MaybeZeroable)]
+pub struct CommitOpts {
+    pub watermark: Watermark,
+    pub flags:     CommitFlags,
+}
 
 impl CommitOpts {
-    /// Mask of the watermark bits: everything below the lowest flag bit.
-    const WATERMARK_MASK: u32 = CommitFlags::NO_ENOSPC.into_bits() - 1;
-
+    /// The lowest watermark, stripe, as C's 0 was, and no flags.
     pub const fn new() -> Self {
-        CommitOpts(0)
+        CommitOpts { watermark: Watermark::stripe, flags: CommitFlags::empty() }
     }
 
     pub const fn flags(self, flags: CommitFlags) -> Self {
-        CommitOpts(self.0 | flags.into_bits())
+        CommitOpts { flags: self.flags.union(flags), ..self }
     }
 
     pub const fn watermark(self, w: Watermark) -> Self {
-        CommitOpts((self.0 & !Self::WATERMARK_MASK) | (w as u32 & Self::WATERMARK_MASK))
-    }
-
-    pub(crate) fn get_watermark(self) -> Watermark {
-        Watermark::from_bits(self.0 & Self::WATERMARK_MASK)
-    }
-
-    pub(crate) const fn to_c(self) -> TransCommitFlags {
-        TransCommitFlags::from_bits(self.0)
+        CommitOpts { watermark: w, ..self }
     }
 
     /// A btree update's watermark: copygc's becomes btree_copygc, and below
     /// btree, btree - btree_update_set_watermark_hipri().
     pub fn watermark_hipri(self) -> Self {
-        let w = match Watermark::from_bits(self.0 & Self::WATERMARK_MASK) {
-            Watermark::copygc                         => Watermark::btree_copygc,
-            w if (w as u32) < Watermark::btree as u32 => Watermark::btree,
-            w                                         => w,
+        let w = match self.watermark {
+            Watermark::copygc            => Watermark::btree_copygc,
+            w if w < Watermark::btree    => Watermark::btree,
+            w                            => w,
         };
         self.watermark(w)
+    }
+}
+
+impl Default for CommitOpts {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1222,19 +1221,10 @@ impl From<CommitFlags> for CommitOpts {
 
 impl ToText for CommitOpts {
     fn to_text(&self, out: &mut Printbuf) {
-        let watermark = self.get_watermark();
-        let flags = TransCommitFlags::from_bits(self.0 & !Self::WATERMARK_MASK);
-
-        crate::prt!(out, "watermark={watermark}");
-        if !flags.is_empty() {
-            crate::prt!(out, " {flags}");
+        crate::prt!(out, "watermark={}", self.watermark);
+        if !self.flags.is_empty() {
+            crate::prt!(out, " {}", self.flags);
         }
-    }
-}
-
-impl From<TransCommitFlags> for CommitOpts {
-    fn from(flags: TransCommitFlags) -> Self {
-        CommitOpts(flags.into_bits())
     }
 }
 

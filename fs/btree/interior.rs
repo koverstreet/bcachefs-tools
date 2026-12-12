@@ -12,11 +12,10 @@ use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize,
 use crate::alloc::{capacity::DiskReserved, foreground::{OpenBucket, OpenBuckets}};
 use crate::btree::bkey::{BkeyI, BkeyV};
 use crate::btree::cache::OwnedNode;
-use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitOpts, TransAttempt, Watermark};
+use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitFlags, CommitOpts, TransAttempt};
 use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::write::BsetWrite;
 use crate::btree::path::{level_into_bits, LockedNode, NodePtr, PathIdx, Paths};
-use crate::btree::update::TransCommitFlags;
 use crate::btree::FsBtree;
 use crate::util::errno::Errno;
 use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
@@ -667,7 +666,7 @@ impl<'t> InteriorUpdate<'t> {
         trans.verify_paths(paths);
         assert!(paths[path].should_be_locked(), "an interior update on a path that isn't locked");
 
-        let mut watermark = commit.get_watermark();
+        let mut watermark = commit.watermark;
         if watermark == wm::stripe {
             watermark = wm::normal;
         }
@@ -679,15 +678,15 @@ impl<'t> InteriorUpdate<'t> {
          * reclaim watermark a node allocation can wait on the btree reserve
          * forever (unmount hanging in wait_on_allocator()):
          */
-        if fs.flags.get(FsFlag::going_ro) && (watermark as u32) < wm::reclaim as u32 {
+        if fs.flags.get(FsFlag::going_ro) && watermark < wm::reclaim {
             watermark = wm::reclaim;
         }
-        commit = commit.watermark(Watermark::from(watermark));
+        commit = commit.watermark(watermark);
 
         let journal_low = || fs.journal.flags.get(JournalFlag::low_on_space) ||
                               fs.journal.flags.get(JournalFlag::low_on_pin);
-        if (watermark as u32) < wm::reclaim as u32 && journal_low() {
-            if commit.to_c().contains(TransCommitFlags::journal_reclaim) {
+        if watermark < wm::reclaim && journal_low() {
+            if commit.flags.contains(CommitFlags::JOURNAL_RECLAIM) {
                 return Err(BchError::from(Errcode::journal_reclaim_would_deadlock));
             }
 

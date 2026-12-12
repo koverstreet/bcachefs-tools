@@ -335,8 +335,7 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
 /// writes until it's done: waiting behind the journal's free space throttle
 /// would deadlock a full filesystem.
 pub(crate) fn create_watermark(w: Watermark) -> Watermark {
-    use crate::alloc::foreground::Watermark as W;
-    if w as u32 > W::copygc as u32 { w } else { W::copygc }
+    w.max(Watermark::copygc)
 }
 
 pub fn resume_logged_op(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {

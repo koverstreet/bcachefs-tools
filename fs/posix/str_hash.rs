@@ -235,11 +235,9 @@ pub enum SetFlag {
 }
 
 /// Where @insert goes, in inode @inum as seen in @snapshot: None, with @iter
-/// at its slot and @insert's position set, for the caller to queue it there
-/// with @update_flags. With SetFlags::MUST_CREATE, a key of the same name
-/// already there is returned instead, through @iter; with MUST_REPLACE, there
-/// must be one.
-#[allow(clippy::too_many_arguments)]
+/// at its slot and @insert's position set, for the caller to queue it there.
+/// With SetFlags::MUST_CREATE, a key of the same name already there is
+/// returned instead, through @iter; with MUST_REPLACE, there must be one.
 fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
     t:            &'i TransAttempt<'a, 't>,
     iter:         &'i mut BtreeIter<'a>,
@@ -248,11 +246,9 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
     snapshot:     u32,
     insert:       &mut TransBkey<'_, 't, TableVal<T>>,
     set_flags:    SetFlags,
-    update_flags: UpdateTriggerFlags,
 ) -> Result<Option<TableKey<'i, T>>, BchError> {
     let fs = t.fs();
-    let peek_flags = BtreeIterFlags::from_bits(update_flags.into_bits()) |
-        BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT;
+    let peek_flags = BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT;
     let must_create  = set_flags.contains(SetFlags::MUST_CREATE);
     let must_replace = set_flags.contains(SetFlags::MUST_REPLACE);
 
@@ -307,8 +303,7 @@ pub fn set_in_snapshot<'a, 't, T: HashTable>(
     update_flags: UpdateTriggerFlags,
 ) -> Result<Bpos, BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
-    if slot_in_snapshot::<T>(t, &mut iter, hash_info, inum, snapshot, &mut insert,
-                             set_flags, update_flags)?.is_some() {
+    if slot_in_snapshot::<T>(t, &mut iter, hash_info, inum, snapshot, &mut insert, set_flags)?.is_some() {
         return Err(t.fs().err(Errcode::EEXIST_str_hash_set));
     }
     let p = insert.k().p;
@@ -655,8 +650,7 @@ impl Repair<'_, '_> {
             let mut iter = BtreeIter::uninit(t.trans());
             match slot_in_snapshot::<Dirents>(t, &mut iter, self.hash_info, dir,
                                               old.k.p.snapshot, &mut new,
-                                              SetFlags::MUST_CREATE,
-                                              UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)? {
+                                              SetFlags::MUST_CREATE)? {
                 None => {
                     *self.updated_before_k_pos |= new.k().p < old.k.p;
                     self.update_backpointers::<Dirents>(t, old.k.p, new.as_ref())?;
@@ -730,8 +724,7 @@ impl Repair<'_, '_> {
 
         if let Some(dup) = slot_in_snapshot::<T>(t, &mut iter, self.hash_info, dir,
                                                  k.k.p.snapshot, &mut new,
-                                                 SetFlags::MUST_CREATE,
-                                                 UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)? {
+                                                 SetFlags::MUST_CREATE)? {
             return self.dup_entries::<T>(t, k, dup);
         }
         let new_pos = new.k().p;

@@ -240,7 +240,7 @@ fn run_one_trans_trigger(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: u
     let i = paths.update_mut(idx);
     let mut deleted = deleted_room(i.key().k.p);
     let old_k = i.old_k;
-    let mut flags = UpdateTriggerFlags::from_bits(i.flags) | UpdateTriggerFlags::TRANSACTIONAL;
+    let mut flags = i.flags | UpdateTriggerFlags::TRANSACTIONAL;
     let mut op = unsafe { update_op(t, i, &old_k, flags) };
     let (old_ops, new_ops) = (old_k.key_type().ops(), op.new.k().key_type().ops());
 
@@ -272,7 +272,7 @@ fn run_one_trans_trigger(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: u
 }
 
 fn trans_triggers_run(i: &BtreeInsertEntry) -> bool {
-    i.flags & UpdateTriggerFlags::NORUN.into_bits() != 0 ||
+    i.flags.contains(UpdateTriggerFlags::NORUN) ||
         !i.has_trans_triggers() ||
         (i.bits.insert_trigger_run() && i.bits.overwrite_trigger_run())
 }
@@ -340,7 +340,7 @@ pub(crate) fn run_trans_triggers(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>
 /// updates its walk has passed. In the atomic phase, which has @paths.
 pub(crate) fn run_mem_triggers(t: &TransAttempt<'_, '_>, paths: &Paths<'_>) -> Result<(), BchError> {
     for i in paths.updates() {
-        let flags = UpdateTriggerFlags::from_bits(i.flags);
+        let flags = i.flags;
 
         if i.has_atomic_triggers() && !flags.contains(UpdateTriggerFlags::NORUN) {
             run_one_mem_trigger(t, paths, i, flags | UpdateTriggerFlags::ATOMIC)?;
@@ -358,7 +358,7 @@ fn run_gc_triggers(t: &TransAttempt<'_, '_>, paths: &Paths<'_>) -> Result<(), Bc
     let gc = &t.fs().gc;
 
     for i in paths.updates() {
-        let flags = UpdateTriggerFlags::from_bits(i.flags);
+        let flags = i.flags;
 
         if i.has_triggers() && !flags.contains(UpdateTriggerFlags::NORUN) &&
            gc.visited(GcPos::in_btree(i.bits.btree_id(), i.bits.level().into(), i.key().k.p)) {

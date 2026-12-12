@@ -153,7 +153,6 @@ use crate::btree::cache::cached_node;
 use crate::btree::journal_overlay;
 use crate::btree::node::BtreeNode;
 use crate::btree::path::{level_into_bits, KeyVal, LockedNode, PathIdx, Paths};
-use crate::btree::update::TransCommitFlagBit;
 use crate::data::{extents::{cut_back_s, cut_front_s}, ptrs::BtreePtrs};
 use crate::debug::{params::debug_check_iterators, trace::events};
 use crate::errcode::{BchError, Errcode};
@@ -164,69 +163,6 @@ use crate::snapshots::snapshot::is_ancestor;
 use crate::util::{max_of, vstructs::Validated, Printbuf};
 use cstruct_macros::{stable_enum, bitfield, BitfieldMembers};
 use nestify::nest;
-
-#[stable_enum(closed)]
-#[mask(BtreeIterUpdateTriggerFlags: u32)]
-#[repr(u32)]
-pub enum BtreeIterFlagBit {
-    slots,
-    prev,
-    intent,
-    prefetch,
-    is_extents,
-    not_extents,
-    cached,
-    with_key_cache,
-    with_journal,
-    snapshot_field,
-    all_snapshots,
-    filter_snapshots,
-    nofilter_whiteouts,
-    nopreserve,
-    nofill,
-    cached_nofill,
-    key_cache_fill,
-    committed,
-    trim,
-    read_errors,
-
-    internal_snapshot_node,
-    nojournal,
-    key_cache_reclaim,
-    overwrite_triggered,
-
-    /*
-     * norun - don't run triggers at all
-     *
-     * transactional - we're running transactional triggers as part of
-     * a transaction commit: triggers may generate new updates
-     *
-     * atomic - we're running atomic triggers during a transaction
-     * commit: we have our journal reservation, we're holding btree node write
-     * locks, and we know the transaction is going to commit (returning an error
-     * here is a fatal error, causing us to go emergency read-only)
-     *
-     * gc - we're in gc/fsck: running triggers to recalculate e.g. disk usage
-     *
-     * transactional, atomic and gc are the phase a trigger runs in, and every
-     * caller passes exactly one - commit's three passes, gc's check, interior
-     * updates. Triggers rely on it: the reflink_p trigger's transactional and
-     * gc passes share one walk position, right only because one of them runs.
-     * XXX: a bitmask can't say "exactly one"; the phase wants to be in the
-     * trigger's type, dependent typing over the flags.
-     *
-     * inserting - @new is entering the btree
-     * overwriting - @old is leaving the btree
-     */
-    norun,
-    transactional,
-    atomic,
-    gc,
-    inserting,
-    overwriting,
-    is_discard,
-    set_needs_reconcile_done,
-}
 
 /*
  * btree_iter: the high level btree iterator API, iterates over keys.
@@ -254,7 +190,7 @@ nest! {
         pub(in crate::btree) min_depth: u8,
 
         /* btree_iter_copy starts here: */
-        pub(in crate::btree) flags: u32,
+        pub(in crate::btree) flags: BtreeIterFlags,
 
         /* When we're filtering by snapshot, the snapshot ID we're looking for: */
         pub(in crate::btree) snapshot: u32,
@@ -289,68 +225,102 @@ impl BtreeIter<'_> {
 #[mask(BtreeIterFlags: u32)]
 #[repr(u32)]
 pub enum BtreeIterFlag {
-    SLOTS = BtreeIterFlagBit::slots as u32,
-    PREV = BtreeIterFlagBit::prev as u32,
-    INTENT = BtreeIterFlagBit::intent as u32,
-    PREFETCH = BtreeIterFlagBit::prefetch as u32,
-    IS_EXTENTS = BtreeIterFlagBit::is_extents as u32,
-    NOT_EXTENTS = BtreeIterFlagBit::not_extents as u32,
-    CACHED = BtreeIterFlagBit::cached as u32,
-    KEY_CACHED = BtreeIterFlagBit::with_key_cache as u32,
-    WITH_JOURNAL = BtreeIterFlagBit::with_journal as u32,
-    SNAPSHOT_FIELD = BtreeIterFlagBit::snapshot_field as u32,
-    ALL_SNAPSHOTS = BtreeIterFlagBit::all_snapshots as u32,
-    FILTER_SNAPSHOTS = BtreeIterFlagBit::filter_snapshots as u32,
-    NOFILTER_WHITEOUTS = BtreeIterFlagBit::nofilter_whiteouts as u32,
-    NOPRESERVE = BtreeIterFlagBit::nopreserve as u32,
-    NOFILL = BtreeIterFlagBit::nofill as u32,
-    CACHED_NOFILL = BtreeIterFlagBit::cached_nofill as u32,
-    KEY_CACHE_FILL = BtreeIterFlagBit::key_cache_fill as u32,
-    COMMITTED = BtreeIterFlagBit::committed as u32,
+    SLOTS,
+    PREV,
+    INTENT,
+    PREFETCH,
+    IS_EXTENTS,
+    NOT_EXTENTS,
+    CACHED,
+    KEY_CACHED,
+    WITH_JOURNAL,
+    SNAPSHOT_FIELD,
+    ALL_SNAPSHOTS,
+    FILTER_SNAPSHOTS,
+    NOFILTER_WHITEOUTS,
+    NOPRESERVE,
+    NOFILL,
+    CACHED_NOFILL,
+    KEY_CACHE_FILL,
+    COMMITTED,
     /// Extents: a peek returns its key cut to the window - [position, end),
     /// or backwards [min, position) - the iterator's key with it, so a walk
     /// steps to the window's edge at most, where it ends. An update of
     /// what's returned replaces only the window.
-    TRIM = BtreeIterFlagBit::trim as u32,
+    TRIM,
     /// A node that failed to read is had, held, as any other - its
     /// level's iterator empty, its keys never looked at: for topology
     /// repair, to evict it through the path that holds it.
-    READ_ERRORS = BtreeIterFlagBit::read_errors as u32,
+    READ_ERRORS,
 }
 
-/// The BTREE_UPDATE_* and BTREE_TRIGGER_* half of C's
-/// BtreeIterUpdateTriggerFlags: how an update commits, and which
-/// triggers it runs.
+/// How an update commits, and which triggers it runs: C's BTREE_UPDATE_*
+/// and BTREE_TRIGGER_*, which shared one enum - and a word - with the
+/// iterator's flags.
 #[stable_enum(closed)]
 #[mask(UpdateTriggerFlags: u32)]
 #[repr(u32)]
 pub enum UpdateTriggerFlag {
-    INTERNAL_SNAPSHOT_NODE = BtreeIterFlagBit::internal_snapshot_node as u32,
-    NOJOURNAL = BtreeIterFlagBit::nojournal as u32,
-    KEY_CACHE_RECLAIM = BtreeIterFlagBit::key_cache_reclaim as u32,
-    OVERWRITE_TRIGGERED = BtreeIterFlagBit::overwrite_triggered as u32,
-    NORUN = BtreeIterFlagBit::norun as u32,
-    TRANSACTIONAL = BtreeIterFlagBit::transactional as u32,
-    ATOMIC = BtreeIterFlagBit::atomic as u32,
-    GC = BtreeIterFlagBit::gc as u32,
-    INSERT = BtreeIterFlagBit::inserting as u32,
-    OVERWRITE = BtreeIterFlagBit::overwriting as u32,
-    IS_DISCARD = BtreeIterFlagBit::is_discard as u32,
-    SET_NEEDS_RECONCILE_DONE = BtreeIterFlagBit::set_needs_reconcile_done as u32,
+    INTERNAL_SNAPSHOT_NODE,
+    NOJOURNAL,
+    KEY_CACHE_RECLAIM,
+    OVERWRITE_TRIGGERED,
+
+    /*
+     * NORUN - don't run triggers at all
+     *
+     * TRANSACTIONAL - we're running transactional triggers as part of
+     * a transaction commit: triggers may generate new updates
+     *
+     * ATOMIC - we're running atomic triggers during a transaction
+     * commit: we have our journal reservation, we're holding btree node write
+     * locks, and we know the transaction is going to commit (returning an error
+     * here is a fatal error, causing us to go emergency read-only)
+     *
+     * GC - we're in gc/fsck: running triggers to recalculate e.g. disk usage
+     *
+     * TRANSACTIONAL, ATOMIC and GC are the phase a trigger runs in, and every
+     * caller passes exactly one - commit's three passes, gc's check, interior
+     * updates. Triggers rely on it: the reflink_p trigger's transactional and
+     * gc passes share one walk position, right only because one of them runs.
+     * XXX: a bitmask can't say "exactly one"; the phase wants to be in the
+     * trigger's type, dependent typing over the flags.
+     *
+     * INSERT - @new is entering the btree
+     * OVERWRITE - @old is leaving the btree
+     */
+    NORUN,
+    TRANSACTIONAL,
+    ATOMIC,
+    GC,
+    INSERT,
+    OVERWRITE,
+    IS_DISCARD,
+    SET_NEEDS_RECONCILE_DONE,
 }
 
-/// The bits of TransCommitFlags above the watermark.
+/// A commit's flags: CommitOpts', beside its watermark.
 #[stable_enum(closed)]
 #[mask(CommitFlags: u32)]
 #[repr(u32)]
 pub enum CommitFlag {
-    NO_ENOSPC = TransCommitFlagBit::no_enospc as u32,
-    NO_CHECK_RW = TransCommitFlagBit::no_check_rw as u32,
-    NO_JOURNAL_RES = TransCommitFlagBit::no_journal_res as u32,
-    NO_SKIP_NOOPS = TransCommitFlagBit::no_skip_noops as u32,
-    JOURNAL_RECLAIM = TransCommitFlagBit::journal_reclaim as u32,
-    JOURNAL_REPLAY = TransCommitFlagBit::journal_replay as u32,
-    SKIP_ACCOUNTING_APPLY = TransCommitFlagBit::skip_accounting_apply as u32,
+    /// don't check for enospc
+    NO_ENOSPC,
+    /// don't attempt to take a ref on c->writes
+    NO_CHECK_RW,
+    /// don't take a journal reservation, instead pin journal entry
+    /// referred to by trans->JournalRes.seq
+    NO_JOURNAL_RES,
+    /// don't drop noop updates
+    NO_SKIP_NOOPS,
+    /// operation required for journal reclaim; may return error instead
+    /// of deadlocking if BCH_WATERMARK_reclaim not specified
+    JOURNAL_RECLAIM,
+    /// in journal replay
+    JOURNAL_REPLAY,
+    /// we're in journal replay - accounting updates have already been
+    /// applied
+    SKIP_ACCOUNTING_APPLY,
 }
 
 /// @k as a @K, its value in place, if it's one: ENOENT_bkey_type_mismatch if
@@ -365,7 +335,7 @@ fn bkey_arm<'k, K: ?Sized + SumRefinement<AnyVal>>(fs: &Fs, k: BkeySC<'k>) -> Re
  */
 impl BtreeIter<'_> {
     pub(crate) fn iter_flags(&self) -> BtreeIterFlags {
-        BtreeIterFlags::from_bits(self.flags)
+        self.flags
     }
 
     /// Its path isn't wanted after this: not preserved, and - if only this
@@ -1824,7 +1794,7 @@ impl<'t> BtreeIter<'t> {
         let mut iter = BtreeIter::uninit(trans);
 
         iter.set_btree(btree);
-        iter.flags = flags.into_bits();
+        iter.flags = flags;
         iter.snapshot = pos.snapshot;
         iter.pos = pos;
         iter.k = Bkey { p: pos, ..Bkey::new() };
@@ -2073,7 +2043,7 @@ impl<'t> BtreeIter<'t> {
             key_cache_path: Default::default(),
             bits:           ::pin_init::zeroed(),
             min_depth:      0,
-            flags:          0,
+            flags:          BtreeIterFlags::empty(),
             snapshot:       0,
             pos:            Default::default(),
             k:              Bkey::new(),
@@ -2174,13 +2144,13 @@ impl<'t> BtreeIter<'t> {
     /// with - the loops peek with the iterator's own - as C's _continue
     /// loops pass theirs.
     pub fn set_flags(&mut self, flags: BtreeIterFlags) {
-        self.flags |= flags.into_bits();
+        self.flags |= flags;
     }
 
     /// Turn off @flags: for an iterator going on with flags it was made
     /// without.
     pub fn clear_flags(&mut self, flags: BtreeIterFlags) {
-        self.flags &= !flags.into_bits();
+        self.flags -= flags;
     }
 
     /// A second iterator at the same position, sharing this one's paths.

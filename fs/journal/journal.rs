@@ -414,7 +414,7 @@ pub struct JournalHot {
     pub res_seq: AtomicI64,
     /* Max size of current journal entry */
     pub cur_entry_u64s: u32,
-    pub watermark: u32,
+    pub watermark: Watermark,
     /*
      * Each open reservation's ring slot, indexed by seq &
      * JOURNAL_STATE_BUF_MASK: its journal_buf's data, and whether the
@@ -448,7 +448,7 @@ pub struct JournalPublished {
      * btree write buffer allocates btree nodes after the journal -
      * otherwise we'd get HOL blocking and priority inversion:
      */
-    pub watermark_open_buckets: u8,
+    pub watermark_open_buckets: Watermark,
 
     /* Reserved space in journal entry to be used just prior to write */
     pub entry_u64s_reserved: u32,
@@ -657,16 +657,16 @@ pub enum JournalCycleFlag {
     force_close = 2,
 }
 
-/* First bits for BCH_WATERMARK: */
+/// How a journal reservation is got, beside its watermark.
 #[stable_enum(closed)]
+#[mask(JournalResFlags: u32)]
 #[repr(u32)]
 pub enum JournalResFlag {
-    __JOURNAL_RES_GET_NONBLOCK = Watermark::BITS,
-    __JOURNAL_RES_GET_CHECK,
+    /// don't wait for room
+    NONBLOCK,
+    /// only check there's room: take no reservation
+    CHECK,
 }
-
-pub const JOURNAL_RES_GET_NONBLOCK: u32 = 1 << JournalResFlag::__JOURNAL_RES_GET_NONBLOCK as u32;
-pub const JOURNAL_RES_GET_CHECK: u32 = 1 << JournalResFlag::__JOURNAL_RES_GET_CHECK as u32;
 
 impl Journal {
     /// For C, which writes what it changes through it as its locks allow.
@@ -973,12 +973,12 @@ impl Journal {
      * btree transactions, to discard journal buckets, nor acquire priority
      * (reserved watermark) reservation.
      */
-    fn error_check_stuck(&self, error: BchError, flags: u32) -> bool {
+    fn error_check_stuck(&self, error: BchError, watermark: Watermark) -> bool {
         let fs = self.fs();
         let ret = !self.lock.can_discard.get() &&
             self.lock.seq_ondisk.get() == fs.journal_cur_seq() &&
             self.lock.cur_entry_error.load().is_some() &&
-            (flags & Watermark::MASK) >= Watermark::reclaim as u32;
+            watermark >= Watermark::reclaim;
 
         if ret {
             let mut msg = fs.log().msg();
@@ -1093,7 +1093,7 @@ impl Journal {
     }
 
     #[inline(always)]
-    fn res_get_fast(&self, res: &mut JournalRes, flags: u32) -> bool {
+    fn res_get_fast(&self, res: &mut JournalRes, watermark: Watermark, flags: JournalResFlags) -> bool {
         let u64s = u32::from(res.u64s);
         let mut check_ok = false;
         let mut offset = 0;
@@ -1110,7 +1110,7 @@ impl Journal {
 
             ebug_assert!(new.count(new.idx()) != 0, "journal entry open with no ref on its buf");
 
-            if (flags & Watermark::MASK) < self.lock.hot.watermark.get() {
+            if watermark < self.watermark() {
                 return None;
             }
 
@@ -1124,7 +1124,7 @@ impl Journal {
                 return None;
             }
 
-            if flags & JOURNAL_RES_GET_CHECK != 0 {
+            if flags.contains(JournalResFlags::CHECK) {
                 check_ok = true;
                 return None;
             }
@@ -1143,10 +1143,11 @@ impl Journal {
     }
 
     #[inline(always)]
-    pub fn res_get(&self, res: &mut JournalRes, u64s: u32, flags: u32, trans: Option<&TransAttempt<'_, '_>>)
+    pub fn res_get(&self, res: &mut JournalRes, u64s: u32, watermark: Watermark, flags: JournalResFlags,
+                   trans: Option<&TransAttempt<'_, '_>>)
         -> Result<(), BchError>
     {
-        self.res_get_waiting(res, u64s, flags, |ev, cond, timeout| match trans {
+        self.res_get_waiting(res, u64s, watermark, flags, |ev, cond, timeout| match trans {
             Some(trans) => trans.wait_until_timeout(ev, || cond().then_some(()), timeout).is_some(),
             None => ev.wait_until(Sleep::UNINTERRUPTIBLE.timeout(timeout as usize), || cond().then_some(())).is_ok(),
         })
@@ -1155,7 +1156,7 @@ impl Journal {
     /// res_get(), blocking with @wait: wait_until_timeout() as the caller's
     /// transaction does it.
     #[inline(always)]
-    pub fn res_get_waiting(&self, res: &mut JournalRes, u64s: u32, flags: u32,
+    pub fn res_get_waiting(&self, res: &mut JournalRes, u64s: u32, watermark: Watermark, flags: JournalResFlags,
                            mut wait: impl FnMut(&EventCount, &mut dyn FnMut() -> bool, isize) -> bool)
         -> Result<(), BchError>
     {
@@ -1170,13 +1171,13 @@ impl Journal {
 
         res.u64s = u64s as u16;
 
-        if !self.res_get_fast(res, flags) {
-            self.res_get_slowpath(res, flags, &mut wait)?;
+        if !self.res_get_fast(res, watermark, flags) {
+            self.res_get_slowpath(res, watermark, flags, &mut wait)?;
         }
 
-        if flags & JOURNAL_RES_GET_CHECK == 0 {
+        if !flags.contains(JournalResFlags::CHECK) {
             #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
-            self.res_map.acquire(flags & JOURNAL_RES_GET_NONBLOCK != 0, true, 0);
+            self.res_map.acquire(flags.contains(JournalResFlags::NONBLOCK), true, 0);
             ebug_assert!(res.ref_, "journal reservation got, with no ref");
             assert!(res.seq != 0, "journal reservation got, with no seq");
         }
@@ -1326,7 +1327,7 @@ impl Journal {
          * that found more than that dirty, once reclaim has caught up.
          * queue_work is idempotent — subsequent triggers while a resize is
          * pending coalesce. Off the open path because some callers hit it with
-         * btree locks held (JOURNAL_RES_GET_NONBLOCK) and can't tolerate the
+         * btree locks held (JournalResFlags::NONBLOCK) and can't tolerate the
          * alloc/sleep.
          */
         if self.pin_fifo_want_resize() {
@@ -1706,11 +1707,11 @@ impl Journal {
         }
     }
 
-    fn __res_get(&self, res: &mut JournalRes, flags: u32) -> Result<(), BchError> {
+    fn __res_get(&self, res: &mut JournalRes, watermark: Watermark, flags: JournalResFlags) -> Result<(), BchError> {
         let fs = self.fs();
 
         let ret = loop {
-            if self.res_get_fast(res, flags) {
+            if self.res_get_fast(res, watermark, flags) {
                 break Ok(());
             }
 
@@ -1720,7 +1721,7 @@ impl Journal {
                 return fs.throw(Errcode::journal_blocked);
             }
 
-            if (flags & Watermark::MASK) < self.lock.hot.watermark.get() {
+            if watermark < self.watermark() {
                 break fs.throw(Errcode::journal_full);
             }
 
@@ -1731,7 +1732,7 @@ impl Journal {
              * Recheck after taking the lock, so we don't race with another thread
              * that just opened a new entry and cycle the journal unnecessarily
              */
-            if self.res_get_fast(res, flags) {
+            if self.res_get_fast(res, watermark, flags) {
                 break Ok(());
             }
 
@@ -1762,7 +1763,7 @@ impl Journal {
             Err(e) => e,
         };
 
-        if self.error_check_stuck(err, flags) {
+        if self.error_check_stuck(err, watermark) {
             err = fs.err(Errcode::journal_stuck);
         }
 
@@ -1794,7 +1795,7 @@ impl Journal {
          * cache is another whole commit, on top of this one's stack
          */
         if (err == Errcode::journal_full.into() || err == Errcode::journal_pin_full.into()) &&
-            flags & JOURNAL_RES_GET_NONBLOCK == 0 &&
+            !flags.contains(JournalResFlags::NONBLOCK) &&
             (self.flags.get(JournalFlag::low_on_space) || self.flags.get(JournalFlag::low_on_pin)) {
             self.reclaim_kick();
         }
@@ -1813,12 +1814,12 @@ impl Journal {
      * btree node write locks.
      */
     #[inline(never)]
-    fn res_get_slowpath(&self, res: &mut JournalRes, flags: u32,
+    fn res_get_slowpath(&self, res: &mut JournalRes, watermark: Watermark, flags: JournalResFlags,
                         wait_on: &mut dyn FnMut(&EventCount, &mut dyn FnMut() -> bool, isize) -> bool)
         -> Result<(), BchError>
     {
-        if flags & JOURNAL_RES_GET_NONBLOCK != 0 {
-            return self.__res_get(res, flags);
+        if flags.contains(JournalResFlags::NONBLOCK) {
+            return self.__res_get(res, watermark, flags);
         }
 
         let fs = self.fs();
@@ -1834,7 +1835,7 @@ impl Journal {
 
         let ret = Cell::new(Ok(()));
         let mut got = || {
-            ret.set(self.__res_get(res, flags));
+            ret.set(self.__res_get(res, watermark, flags));
             !ret.get().is_err_and(|e| e.matches(Errcode::operation_blocked))
         };
         let mut wait = |timeout| wait_on(&self.async_wait, &mut got, timeout);
@@ -2148,7 +2149,7 @@ impl Journal {
          */
         let mut res = JournalRes::default();
         let u64s = (size_of::<Head<JsetEntry>>() / size_of::<u64>()) as u32;
-        self.res_get(&mut res, u64s, Watermark::reclaim as u32, None)?;
+        self.res_get(&mut res, u64s, Watermark::reclaim, JournalResFlags::empty(), None)?;
         FlushWait::new(slot.as_mut(), waiter::Sync::current()).attach(self, res.seq);
         self.res_put(&mut res);
 
@@ -2335,10 +2336,10 @@ impl Journal {
         prt!(out, "rewind_seq:\t{}\n",                  self.lock.rewind_seq.get());
         prt!(out, "rewind_seq_ondisk:\t{}\n",           self.lock.rewind_seq_ondisk.get());
         prt!(out, "watermark:\t");
-        Watermark::from_bits(self.lock.hot.watermark.get()).to_text(out);
+        self.watermark().to_text(out);
         out.newline();
         prt!(out, "watermark_open_buckets:\t");
-        Watermark::from_bits(self.lock.watermark_open_buckets.get().into()).to_text(out);
+        self.lock.watermark_open_buckets.get().to_text(out);
         out.newline();
         prt!(out, "each entry reserved:\t{}\n",         self.lock.entry_u64s_reserved.get());
         prt!(out, "nr flush writes:\t{}\n",             g.nr_flush_writes);

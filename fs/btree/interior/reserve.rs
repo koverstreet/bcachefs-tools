@@ -16,11 +16,10 @@ use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::cache::BtreeNodeCacheState;
 use crate::btree::interior::{BTREE_RESERVE_MAX, BtreeAlloc, BtreeUpdate, InteriorUpdate, NewNode, Reserved,
     Taken, TakenNode};
-use crate::btree::iter::CommitOpts;
+use crate::btree::iter::{CommitFlags, CommitOpts};
 use crate::btree::node::sort::{btree_sort_into, build_aux_trees};
 use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::path::{LockedNode, PathIdx, Paths};
-use crate::btree::update::TransCommitFlags;
 use crate::util::errno::Errno;
 use crate::data_structures::array_vec::CapacityError;
 use crate::data::durability::BkeyVDurability;
@@ -122,9 +121,8 @@ impl<'t> InteriorUpdate<'t> {
         let t = self.t();
         let trans = t.trans();
         let fs = self.fs();
-        let watermark = commit.get_watermark();
-        let flags = commit.to_c();
-        let disk_res_flags = if flags.contains(TransCommitFlags::no_enospc) {
+        let watermark = commit.watermark;
+        let disk_res_flags = if commit.flags.contains(CommitFlags::NO_ENOSPC) {
             ReservationFlags::nofail
         } else {
             ReservationFlags::empty()
@@ -147,8 +145,8 @@ impl<'t> InteriorUpdate<'t> {
                  * flag
                  */
                 if e.matches(Errno::EAGAIN) &&
-                   flags.contains(TransCommitFlags::journal_reclaim) &&
-                   (watermark as u32) < wm::reclaim as u32 {
+                   commit.flags.contains(CommitFlags::JOURNAL_RECLAIM) &&
+                   watermark < wm::reclaim {
                     return fs.throw(Errcode::journal_reclaim_would_deadlock);
                 }
 

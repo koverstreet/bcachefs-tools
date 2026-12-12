@@ -13,7 +13,7 @@ use crate::btree::bkey::{bkey_validate, BkeyI, BkeySC, BkeyValidateContext, Bkey
 use crate::btree::bkey_buf::copy_key;
 use crate::btree::cache::BTREE_WRITE_IO_LIMIT;
 use crate::btree::interior::{merge, split_leaf};
-use crate::btree::iter::{BtreeIterUpdateTriggerFlags, BtreeTrans, CommitFlags, CommitOpts,
+use crate::btree::iter::{BtreeTrans, CommitFlags, CommitOpts, UpdateTriggerFlags,
     TransAttempt};
 use crate::btree::journal_overlay::{self, JournalKeys};
 use crate::btree::key_cache::{btree_insert_key_cached, btree_key_cache_drop, key_buf};
@@ -31,7 +31,7 @@ use crate::format::{Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef, Le
 use crate::fs::FsFlag;
 use crate::init::{error::BkeyValidate, recovery::NotRw};
 use crate::journal::entries::NoRoom;
-use crate::journal::journal::{JOURNAL_RES_GET_CHECK, JOURNAL_RES_GET_NONBLOCK, JournalFlag,
+use crate::journal::journal::{JournalFlag, JournalResFlags,
     JournalRes};
 use crate::journal::flush_wait::Flush;
 use crate::journal::pins::{JournalEntryPin, JournalPinType};
@@ -49,14 +49,6 @@ const JSET_ENTRY_LOG_U64S: usize = 4;
 
 fn jset_u64s(u64s: usize) -> usize {
     u64s + JSET_KEYS_U64s
-}
-
-fn watermark(flags: CommitOpts) -> u32 {
-    flags.to_c().into_bits() & Watermark::MASK
-}
-
-fn has(flags: CommitOpts, f: CommitFlags) -> bool {
-    flags.to_c().into_bits() & f.into_bits() != 0
 }
 
 /// What a commit hands its journal reservation's seq to: a flush, taken and
@@ -186,7 +178,7 @@ impl BtreeTrans<'_> {
         assert!(u32::from(i.bkey_type) == BtreeNodeType::of(i.level().into(), path.btree_id()).0);
         ebug_assert!(!(i.level() == Level::LEAF &&
                        i.btree_id().has_snapshots() &&
-                       i.flags & BtreeIterUpdateTriggerFlags::internal_snapshot_node.into_bits() == 0 &&
+                       !i.flags.contains(UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE) &&
                        fs.journal.flags.get(JournalFlag::replay_done) &&
                        k.k.p.snapshot != 0 &&
                        fs.snapshots.is_leaf(k.k.p.snapshot) == Ok(false)));
@@ -200,10 +192,11 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(always)]
-    fn commit_journal_res_get(&self, paths: &mut Paths<'_>, res: &mut JournalRes, flags: u32)
+    fn commit_journal_res_get(&self, paths: &mut Paths<'_>, res: &mut JournalRes, watermark: Watermark,
+                              flags: JournalResFlags)
         -> Result<(), BchError>
     {
-        let ret = self.fs().journal.res_get_waiting(res, self.journal_u64s.get(), flags, |ev, cond, timeout| {
+        let ret = self.fs().journal.res_get_waiting(res, self.journal_u64s.get(), watermark, flags, |ev, cond, timeout| {
             self.wait_until_timeout_in(paths, ev, || cond().then_some(()), timeout).is_some()
         });
         self.journal_res_seq.set(res.seq);
@@ -264,7 +257,7 @@ impl BtreeTrans<'_> {
             ck.contents_mut().k = Some(new_k);
         }
 
-        if watermark(flags) < Watermark::reclaim as u32 &&
+        if flags.watermark < Watermark::reclaim &&
            !paths[path].locked_key_cached().expect("a cached update's path holds its entry").dirty() &&
            fs.btree.key_cache.must_wait() &&
            fs.journal.flags.get(JournalFlag::replay_done)
@@ -366,7 +359,7 @@ impl BtreeTrans<'_> {
     {
         let mut g = jk.overwrites.lock();
 
-        if has(flags, CommitFlags::JOURNAL_REPLAY) &&
+        if flags.flags.contains(CommitFlags::JOURNAL_REPLAY) &&
            self.check_drop_overwrites_from_journal(t, paths, jk, &mut g, true) {
             drop(g);
             self.unlock_updates_write(paths);
@@ -402,12 +395,12 @@ impl BtreeTrans<'_> {
              * XXX: this should probably be a separate BTREE_INSERT_NONBLOCK
              * flag
              */
-            if has(flags, CommitFlags::JOURNAL_RECLAIM) && watermark(flags) < Watermark::reclaim as u32 {
+            if flags.flags.contains(CommitFlags::JOURNAL_RECLAIM) && flags.watermark < Watermark::reclaim {
                 return fs.throw(Errcode::journal_reclaim_would_deadlock);
             }
 
             return t.drop_locks_do_in(paths, |paths| {
-                self.commit_journal_res_get(paths, res, watermark(flags) | JOURNAL_RES_GET_CHECK)
+                self.commit_journal_res_get(paths, res, flags.watermark, JournalResFlags::CHECK)
             });
         }
 
@@ -464,7 +457,7 @@ impl BtreeTrans<'_> {
 
         assert!(ret.as_ref().is_err_and(BchError::is_restart) == (self.restarted().is_some()));
 
-        if let Some(err) = ret.as_ref().err().filter(|e| e.matches(Errno::ENOSPC) && has(flags, CommitFlags::NO_ENOSPC)) {
+        if let Some(err) = ret.as_ref().err().filter(|e| e.matches(Errno::ENOSPC) && flags.flags.contains(CommitFlags::NO_ENOSPC)) {
             fs_inconsistent!(fs, "commit_error: incorrectly got {err}\n");
         }
         ret
@@ -476,7 +469,7 @@ impl BtreeTrans<'_> {
     fn commit_accounting_apply(&self, t: &TransAttempt<'_, '_>, mark: &mut MarkRead<'_>, flags: CommitOpts)
         -> Result<(), (BchError, usize)>
     {
-        if has(flags, CommitFlags::SKIP_ACCOUNTING_APPLY) {
+        if flags.flags.contains(CommitFlags::SKIP_ACCOUNTING_APPLY) {
             return Ok(());
         }
 
@@ -564,7 +557,7 @@ impl BtreeTrans<'_> {
 
         let res = disk_res.expect("extra_disk_res charged with no disk reservation");
         res.add_physical(t.fs(), self.extra_disk_res.get(), self.extra_disk_res_replicas.get().into(),
-                         if has(flags, CommitFlags::NO_ENOSPC) {
+                         if flags.flags.contains(CommitFlags::NO_ENOSPC) {
                              ReservationFlags::nofail
                          } else {
                              ReservationFlags::empty()
@@ -587,7 +580,7 @@ impl BtreeTrans<'_> {
 
         for i in paths.updates() {
             crate::warn_once!(i.level() == Level::LEAF &&
-                              i.flags & BtreeIterUpdateTriggerFlags::norun.into_bits() == 0 &&
+                              !i.flags.contains(UpdateTriggerFlags::NORUN) &&
                               matches!(i.btree_id(), Btree::extents | Btree::reflink),
                               self.fs(), "{}(): update to {} without a disk reservation",
                               self.fn_name(), i.btree_id());
@@ -636,7 +629,7 @@ impl BtreeTrans<'_> {
          * the inode - and the journal_seq isn't updated until
          * the atomic trigger:
          */
-        likely(!has(flags, CommitFlags::NO_SKIP_NOOPS) &&
+        likely(!flags.flags.contains(CommitFlags::NO_SKIP_NOOPS) &&
                u32::from(i.bkey_type) != BtreeNodeType::of(0, Btree::inodes).0 &&
                old.and_val_eq(BkeySC::from(i.key())))
     }
@@ -692,7 +685,7 @@ impl BtreeTrans<'_> {
             }
 
             for (i, k) in paths.update_keys() {
-                if i.key_cache_already_flushed() || i.flags & BtreeIterUpdateTriggerFlags::nojournal.into_bits() != 0 {
+                if i.key_cache_already_flushed() || i.flags.contains(UpdateTriggerFlags::NOJOURNAL) {
                     continue;
                 }
 
@@ -788,14 +781,14 @@ impl BtreeTrans<'_> {
         }
         drop(pu);
 
-        let no_journal_res = has(flags, CommitFlags::NO_JOURNAL_RES);
+        let no_journal_res = flags.flags.contains(CommitFlags::NO_JOURNAL_RES);
 
         /*
          * Don't get journal reservation until after we know insert will
          * succeed:
          */
         if likely(!no_journal_res) {
-            self.commit_journal_res_get(paths, res, watermark(flags) | JOURNAL_RES_GET_NONBLOCK)?;
+            self.commit_journal_res_get(paths, res, flags.watermark, JournalResFlags::NONBLOCK)?;
         }
 
         /*
@@ -980,7 +973,7 @@ impl BtreeTrans<'_> {
             return Ok(());
         }
 
-        if watermark(flags) <= Watermark::normal as u32 &&
+        if flags.watermark <= Watermark::normal &&
            likely(fs.journal.flags.get(JournalFlag::replay_done)) &&
            unlikely(fs.btree.cache.should_throttle.load(Relaxed))
         {
@@ -1038,7 +1031,7 @@ impl BtreeTrans<'_> {
 
             ebug_assert!(pu.paths[i.path].intent_locked(i.level()));
 
-            if i.key_cache_already_flushed() || i.flags & BtreeIterUpdateTriggerFlags::nojournal.into_bits() != 0 {
+            if i.key_cache_already_flushed() || i.flags.contains(UpdateTriggerFlags::NOJOURNAL) {
                 idx += 1;
                 continue;
             }
@@ -1085,7 +1078,7 @@ impl BtreeTrans<'_> {
             self.commit_extra_disk_res(t, disk_res, flags)?;
         }
 
-        let _write = if has(flags, CommitFlags::NO_CHECK_RW) {
+        let _write = if flags.flags.contains(CommitFlags::NO_CHECK_RW) {
             None
         } else {
             let Some(w) = fs.writes.tryget() else {
@@ -1101,7 +1094,7 @@ impl BtreeTrans<'_> {
             let mut errored_at = None;
 
             self.verify_not_unlocked_or_in_restart();
-            if likely(!has(flags, CommitFlags::NO_JOURNAL_RES)) {
+            if likely(!flags.flags.contains(CommitFlags::NO_JOURNAL_RES)) {
                 res = Default::default();
                 self.journal_res_seq.set(0);
             }

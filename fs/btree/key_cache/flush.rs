@@ -338,7 +338,7 @@ pub fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, 
      * flushing. The flush callback will not proceed unless ->seq matches
      * the latest pin, so make sure it starts with a consistent value.
      */
-    let nojournal = i.flags & UpdateTriggerFlags::NOJOURNAL.into_bits() != 0;
+    let nojournal = i.flags.contains(UpdateTriggerFlags::NOJOURNAL);
     if !nojournal || ck.journal.seq() == 0 {
         ck.contents_mut().seq = journal_res_seq;
     }

@@ -40,7 +40,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, BkeyI, BkeySC};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::scrub::btree_node_scrub;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeLevels, CommitFlags, CommitOpts, TransAttempt};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeLevels, CommitFlags, TransAttempt};
 use crate::btree::write_buffer::WbMaybeFlush;
 use crate::util::errno::Errno;
 use crate::data::{ec::format::Stripe, extents_format::BtreePtrV2};
@@ -166,8 +166,8 @@ impl<'a> Moving<'a> {
 
         let node_key = BkeyBuf::from_key(k);
 
-        let mut flags = CommitOpts::from(data_opts.commit_flags);
-        if data_opts.commit_flags.into_bits() & wm::MASK == wm::copygc as u32 {
+        let mut flags = data_opts.commit_opts;
+        if flags.watermark == wm::copygc {
             flags = flags.watermark_hipri();
         }
 

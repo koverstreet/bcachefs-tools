@@ -483,7 +483,7 @@ impl TransAttempt<'_, '_> {
 
             // before check_allocations the counts may be wrong: above the
             // normal watermark, look anyway
-            if avail == 0 && !(req.watermark as u32 > Watermark::normal as u32 &&
+            if avail == 0 && !(req.watermark > Watermark::normal &&
                                fs.recovery.runner.pass_done.get() <
                                RecoveryPass::check_allocations) {
                 space_coming = ca.space_coming(&req.usage, &fs.mark_lock().read());

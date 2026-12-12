@@ -21,7 +21,7 @@
 
 
 use crate::alloc::capacity::DiskReservation;
-use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
+use crate::alloc::foreground::{AllocWait, OpenBuckets};
 use crate::alloc::disk_groups::Target;
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
@@ -31,7 +31,7 @@ use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::buckets::ReservationFlags;
 use crate::alloc::write_point::WritePointSpecifier;
-use crate::btree::update::TransCommitFlags;
+use crate::btree::iter::CommitOpts;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::write::{WriteKeys, WriteArgs, WriteFlags};
@@ -109,7 +109,7 @@ nest! {
         pub read_dev: u32,
         pub read_flags: ReadFlags,
         pub write_flags: WriteFlags,
-        pub commit_flags: TransCommitFlags,
+        pub commit_opts: CommitOpts,
     }
 }
 
@@ -544,8 +544,8 @@ impl DataUpdate {
             let r = trans.lockrestart_do(|t| {
                 let nr = op.bits.nr_replicas().into();
                 let mut req = t.alloc_request(op.target.into(), false, Some(&op.devs_have), nr, nr,
-                                              Watermark::from_bits(op.bits.watermark().into()),
-                                              op.flags(), AllocWait::Sync(None))?;
+                                              op.bits.watermark(),
+                                              op.flags, AllocWait::Sync(None))?;
                 match t.alloc_sectors(&mut req, op.write_point) {
                     Err(e) if e.matches(Errcode::operation_blocked) => {
                         t.wait_on_allocator(&mut req, e)?;
@@ -602,7 +602,7 @@ impl DataUpdate {
                 use crate::data::write::WriteFlags as w;
                 op.set(w::pages_stable | w::pages_owned | w::data_encoded | w::update | data_opts.write_flags);
                 op.bits.set_compression_opt(io_opts.background_compression);
-                op.bits.set_watermark(data_opts.write_watermark() as u8);
+                op.bits.set_watermark(data_opts.write_watermark());
             },
             side: UpdateSide::new(fs),
             buf: pages::none(),

@@ -753,7 +753,7 @@ use cstruct_macros::{Init, bitfield, stable_enum, TypeInfo, BitfieldMembers};
 use nestify::nest;
 
 #[stable_enum(closed)]
-#[mask(WriteFlags: u32)]
+#[mask(WriteFlags: u16)]
 #[repr(u32)]
 pub enum WriteFlagBit {
     alloc_nowait,
@@ -776,13 +776,13 @@ nest! {
     #[init(by_value)]
     #[init_args(fs: &Fs, opts: InodeOpts)]
     pub struct WriteArgs {
-        pub flags: u16,
+        pub flags: WriteFlags,
 
         #[members]
         #[init(WriteArgsBits::new()
                .with_csum_type(fs.data_checksum_type(&opts))
                .with_compression_opt(opts.compression)
-               .with_watermark(Watermark::normal as u8))]
+               .with_watermark(Watermark::normal))]
         #>[bitfield(u32)]
         pub bits: pub struct WriteArgsBits {
             /*
@@ -806,7 +806,7 @@ nest! {
              * compressed thus reserves for 1 and writes 2.
              */
             nr_replicas:     u4,
-            watermark:       u3,
+            #[bits(3)] watermark: Watermark,
             incompressible:  u1,
             __pad:           u12,
         },
@@ -854,9 +854,6 @@ nest! {
     }
 }
 
-const _: () = assert!((WriteFlagBit::replicas_best_effort as u32) < u16::BITS,
-                      "the write flags don't fit in WriteArgs's flags");
-
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 crate::module_param! {
     pub(crate) static write_corrupt_ratio: u32 = 0;
@@ -870,20 +867,16 @@ pub(crate) type WriteKeys = Keylist;
 pub(crate) type DevWriteRef = DevIoRef<DevWriteRefKind>;
 
 impl WriteArgs {
-    pub(crate) fn flags(&self) -> w {
-        w::from_bits(self.flags.into())
-    }
-
     pub(crate) fn has(&self, f: w) -> bool {
-        u32::from(self.flags) & f.into_bits() != 0
+        self.flags.intersects(f)
     }
 
     pub fn set(&mut self, f: w) {
-        self.flags |= f.into_bits() as u16;
+        self.flags |= f;
     }
 
     pub(crate) fn clear(&mut self, f: w) {
-        self.flags &= !(f.into_bits() as u16);
+        self.flags -= f;
     }
 
     /// The compression to use: none if the data is incompressible.
@@ -957,7 +950,7 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
 }
 
 pub(crate) fn index_update_wq<'f>(fs: &'f Fs, op: &WriteArgs) -> &'f Queue {
-    if op.bits.watermark() == Watermark::copygc as u8 {
+    if op.bits.watermark() == Watermark::copygc {
         &fs.copygc.wq
     } else {
         &fs.btree_update_wq
@@ -1280,7 +1273,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
         Next::End(BatchEnd::Last(Err(e)))
     };
 
-    let mut flags = op.flags();
+    let mut flags = op.flags;
     if op.has(w::only_specified_devs) {
         flags |= w::alloc_nowait;
     }
@@ -1296,7 +1289,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
                                       Some(&op.devs_have),
                                       op.bits.nr_replicas().into(),
                                       op.opts.data_replicas.into(),
-                                      Watermark::from_bits(op.bits.watermark().into()),
+                                      op.bits.watermark(),
                                       flags,
                                       wait)?;
         req.ec_max_data_blocks = fs.opts().ec_max_data_blocks.get() as _;
@@ -1689,10 +1682,10 @@ pub fn __write_op_to_text(out: &mut Printbuf, fs: &Fs, op: &WriteArgs) {
     let mut out = out.indent(2);
 
     prt!(out, "flags:\t");
-    op.flags().to_text(&mut out);
+    op.flags.to_text(&mut out);
     out.newline();
 
-    prt!(out, "watermark:\t{}\n", Watermark::from_bits(op.bits.watermark().into()).name());
+    prt!(out, "watermark:\t{}\n", op.bits.watermark().name());
 
     prt!(out, "nr_replicas:\t{}\n", op.bits.nr_replicas());
     prt!(out, "devs_have:\t");
