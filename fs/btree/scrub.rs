@@ -209,7 +209,7 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
     let good = r.good(read, &key, ", rewriting node");
     drop(r);
 
-    if key.level == 1 && key.btree.key_types() & <Inline as SumRefinement<AnyVal>>::TAGS != 0 {
+    if key.level == 1 && key.btree.key_types().into_bits() & <Inline as SumRefinement<AnyVal>>::TAGS != 0 {
         let bad = inline_data_bad(fs, &key);
         io.stats().sectors_error_uncorrected.fetch_add(bad as i64, Relaxed);
     }

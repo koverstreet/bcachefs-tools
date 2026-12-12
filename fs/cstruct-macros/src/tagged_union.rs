@@ -43,9 +43,10 @@
 //! arm type and what it nests, not for the storage. It's reported where it's
 //! written: the definition keeps its tokens' spans.
 //!
-//! `#[tag_enum(NAME: REPR[, nr])]`:
-//! the tag's enum, an open #[stable_enum] of the arms (stable_enum.rs). NAME_arms!
-//! is the arms as a list, (name, value, Type), for what's made from each.
+//! `#[tag_enum(NAME: REPR[, nr][, mask(SET: REPR[, le])])]`:
+//! the tag's enum, an open #[stable_enum] of the arms (stable_enum.rs), and
+//! its set, as #[mask]. NAME_arms! is the arms as a list, (name, value,
+//! Type), for what's made from each.
 //!
 //! A type whose bytes come from outside - off a device, from the kernel -
 //! with a tag that says which of its arms it holds, and that may be one this
@@ -315,7 +316,7 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
                                             names the arms' enum by it"))?;
 
     let mut tag: Option<(Ident, Option<syn::Path>, syn::Type)> = None;
-    let mut tag_enum: Option<EnumDef> = None;
+    let (mut tag_enum, mut tag_mask): (Option<EnumDef>, _) = (None, None);
     let (mut storage, mut pad, mut size, mut packed) = (None, None, None, false);
     for a in &ours {
         let kind = a.path().get_ident().map(ToString::to_string).unwrap_or_default();
@@ -331,8 +332,11 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
                 let field = if by.is_some() { format_ident!("ty") } else { field };
                 Ok((field, by, i.parse()?))
             }).map_err(|_| err("#[tag(FIELD: TYPE)] or #[tag(by FN: TYPE)]"))?),
-            "tag_enum" => tag_enum = Some(stable_enum::tag_enum(a.parse_args().map_err(bad)?)
-                .map_err(|m| err(&format!("#[tag_enum(..)]: {m}")))?),
+            "tag_enum" => {
+                let (e, mask) = stable_enum::tag_enum_masked(a.parse_args().map_err(bad)?)
+                    .map_err(|m| err(&format!("#[tag_enum(..)]: {m}")))?;
+                (tag_enum, tag_mask) = (Some(e), mask);
+            }
             "storage" => storage = Some(a.parse_args().map_err(bad)?),
             "pad"     => pad = Some(a.parse_args().map_err(bad)?),
             "size"    => size = Some(match a.parse_args::<Ident>().map_err(bad)?.to_string().as_str() {
@@ -356,6 +360,9 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
     let mut out = TokenStream::new();
     if let Some(e) = &tag_enum {
         out.extend(stable_enum::generate(e, &arms, &Vec::new()));
+        if let Some(m) = &tag_mask {
+            out.extend(stable_enum::set_of(e, &arms, m).map_err(|m| err(&m))?);
+        }
     }
     out.extend(stable_enum::entries(&name, &arms));
 

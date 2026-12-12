@@ -54,7 +54,7 @@ use crate::btree::write_buffer::{FsBtreeWriteBuffer, WbBtree};
 use crate::data_structures::enum_array::EnumArray;
 #[cfg(feature = "std")]
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BtreeNodeFirstEntry, BkeyType, Btree, BtreeFlags};
+use crate::format::{BtreeNodeFirstEntry, BkeyType, BkeyTypes, Btree, BtreeFlags};
 use crate::fs::{Fs, StateLock};
 use crate::journal::journal::JournalEntryRes;
 use crate::new_lock;
@@ -207,14 +207,13 @@ impl Btree {
         }
     }
 
-    /// The key types it may hold, a bit each - deleted, which every btree
-    /// may, and its own. 0 for a btree this code
-    /// doesn't know.
-    pub const fn key_types(self) -> u64 {
+    /// The key types it may hold - deleted, which every btree may, and its
+    /// own. None for a btree this code doesn't know.
+    pub const fn key_types(self) -> BkeyTypes {
         if self.0 < Self::NR {
-            self.holds() | 1 << BkeyType::deleted.0
+            self.holds().union(BkeyTypes::deleted)
         } else {
-            0
+            BkeyTypes::empty()
         }
     }
 

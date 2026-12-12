@@ -20,7 +20,7 @@ use crate::util::{rcu::{read_lock, ReadGuard}, vstructs::{Unvalidated, Validated
 use sum_refinements::{sum_refinement, Form, SumRefinement};
 use cstruct_macros::{MaybeZeroable, stable_enum, TypeInfo};
 use crate::types::Le8;
-use crate::format::{Bpos, Btree, BkeyType, Csum, REPLICAS_MAX, Bkey, CompressionType, CsumType};
+use crate::format::{Bpos, Btree, BkeyType, BkeyTypes, Csum, REPLICAS_MAX, Bkey, CompressionType, CsumType};
 
 /*
  * Everything one walk of a key's pointer list can say about its replication.
@@ -142,14 +142,14 @@ pub trait ExtentVal {}
  * what each extents btree #[holds].
  */
 const _: () = {
-    let (mut extents_btrees_key_types, mut id) = (0, 0);
+    let (mut extents_btrees_key_types, mut id) = (BkeyTypes::empty(), 0);
     while id < Btree::NR {
         if crate::BTREE_IS_EXTENTS_MASK & (1 << id) != 0 {
-            extents_btrees_key_types |= Btree(id).key_types();
+            extents_btrees_key_types = extents_btrees_key_types.union(Btree(id).key_types());
         }
         id += 1;
     }
-    assert!(<Extents as SumRefinement<AnyVal>>::TAGS == extents_btrees_key_types,
+    assert!(<Extents as SumRefinement<AnyVal>>::TAGS == extents_btrees_key_types.into_bits(),
             "ExtentVal isn't on exactly the key types extents btrees hold");
 };
 

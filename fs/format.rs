@@ -332,6 +332,7 @@ pub enum BkeyField {
 
 #[stable_enum(open)]
 #[nr]
+#[mask(BkeyTypes: u64)]
 #[repr(u32)]
 pub enum BkeyType {
     /// Transient during btree updates; inserting a deleted key removes any

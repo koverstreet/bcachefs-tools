@@ -283,12 +283,11 @@ pub fn bkey_header_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
         btree.is_none() ||
         known && !v.k.is::<Generic>();
     let allowed = match btree {
-        None    => [BkeyType::deleted, BkeyType::btree_ptr,
-                    BkeyType::btree_ptr_v2].iter().fold(0, |m, t| m | 1 << t.0),
+        None    => BkeyType::deleted | BkeyType::btree_ptr | BkeyType::btree_ptr_v2,
         Some(b) => b.key_types(),
     };
 
-    bkey_fsck_err_on!(v, strict && known && allowed & (1 << k.type_) == 0,
+    bkey_fsck_err_on!(v, strict && known && !allowed.has(ty),
                       bkey_invalid_type_for_btree, "invalid key type for btree {} ({})",
                       NodeType(btree), ty.name().unwrap_or("(unknown)"))?;
 

@@ -505,7 +505,7 @@ pub(crate) fn set_pass_done(fs: &Fs, pass: Pass) {
 fn pass_dependents(pass: usize) -> u64 {
     let mut passes = 1u64 << pass;
     loop {
-        let more = (0..NR).filter(|&i| passes & 1 << i == 0 && passes & Pass::from_bits(i as u32).depends() != 0)
+        let more = (0..NR).filter(|&i| passes & 1 << i == 0 && passes & Pass::from_bits(i as u32).depends().into_bits() != 0)
                           .fold(0, |m, i| m | 1 << i);
         if more == 0 {
             return passes;

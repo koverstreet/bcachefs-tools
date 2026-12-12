@@ -14,7 +14,9 @@
 //! An open enum's set has a bit for every value its REPR holds - not only
 //! those this version names - so a set read from disk keeps the values a
 //! newer version wrote. Iterating it yields them; printing it prints them
-//! by number.
+//! by number. A value past its bits isn't one it can hold: has() says false,
+//! and what adds one - of(), From, |= - panics, so a value from
+//! outside goes in through try_of().
 
 use core::fmt;
 use core::marker::PhantomData;

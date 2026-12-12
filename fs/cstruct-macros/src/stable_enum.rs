@@ -7,12 +7,12 @@
 //!                        written #[COLUMN(..)]:
 //!     NAME: FLAGS          a set of #[flags] FLAGS, by its names - a
 //!                          btree's flags
-//!     NAME: set(ENUM)      a set of ENUM's values, a u64 a bit each - a
+//!     NAME: set(ENUM)      a set of ENUM's values, its #[mask]'s - a
 //!                          btree's key types
-//!     NAME: enum([closed,] K: REPR[, nr])
+//!     NAME: enum([closed,] K: REPR[, nr][, mask(SET: REPR[, le])])
 //!                          an enum K of the same variants, valued by the
 //!                          column: its fn is K's variant - a recovery pass's
-//!                          stable id
+//!                          stable id - and K's set, as #[mask]
 //!     NAME: value(T)       a T, any const expression - an inode option's
 //!                          width
 //!   #[mask(NAME: REPR[, le])]
@@ -54,7 +54,8 @@ pub(crate) struct Arm {
 pub(crate) enum Column {
     Flags(syn::Type),
     Set(syn::Type),
-    Enum(EnumDef),
+    /// The enum, and its set: `enum(.., mask(SET: REPR))`
+    Enum(EnumDef, Option<Mask>),
     Value(syn::Type),
 }
 
@@ -121,7 +122,7 @@ pub(crate) fn columns(args: TokenStream) -> Result<Columns, String> {
             (n.clone(), Column::Set(ty(g.stream())?)),
         [TokenTree::Ident(n), colon, TokenTree::Ident(kind), TokenTree::Group(g)]
             if is_punct(Some(colon), ':') && g.delimiter() == Delimiter::Parenthesis && kind == "enum" =>
-            (n.clone(), Column::Enum(tag_enum(g.stream())?)),
+            { let (e, mask) = tag_enum_masked(g.stream())?; (n.clone(), Column::Enum(e, mask)) }
         [TokenTree::Ident(n), colon, TokenTree::Ident(kind), TokenTree::Group(g)]
             if is_punct(Some(colon), ':') && g.delimiter() == Delimiter::Parenthesis && kind == "value" =>
             (n.clone(), Column::Value(ty(g.stream())?)),
@@ -129,6 +130,20 @@ pub(crate) fn columns(args: TokenStream) -> Result<Columns, String> {
             (n.clone(), Column::Flags(ty(rest.iter().cloned().collect())?)),
         _ => return Err(SYNTAX.to_string()),
     })).collect()
+}
+
+/// `[closed,] K: REPR[, nr][, mask(SET: REPR[, le])]`: an enum, and its set
+/// if it has one - an enum column's, or a tagged union's tag enum.
+pub(crate) fn tag_enum_masked(args: TokenStream) -> Result<(EnumDef, Option<Mask>), String> {
+    let (mut rest, mut mask) = (Vec::new(), None);
+    for part in comma_list(args) {
+        match part.as_slice() {
+            [TokenTree::Ident(m), TokenTree::Group(g)] if m == "mask" && g.delimiter() == Delimiter::Parenthesis =>
+                mask = Some(mask_of(g.stream())?),
+            _ => rest.push(part.into_iter().collect::<TokenStream>()),
+        }
+    }
+    Ok((tag_enum(quote!(#(#rest),*))?, mask))
 }
 
 /// The arms of @body: `[#[COLUMN(..)]..] name[(Type)] [= value]`, a value not
@@ -150,7 +165,7 @@ pub(crate) fn arms(body: TokenStream, columns: &Columns, typed: bool) -> Result<
                 .ok_or_else(|| format!("{name}: #[{}]: not one of its #[arm_columns]", quote!(#path)))?;
             let err = |e: syn::Error| format!("{name}: #[{}(..)]: {e}", columns[i].0);
             cols[i] = Some(match columns[i].1 {
-                Column::Enum(_) | Column::Value(_) => Cell::Value(a.parse_args().map_err(err)?),
+                Column::Enum(..) | Column::Value(_) => Cell::Value(a.parse_args().map_err(err)?),
                 _ => Cell::Names(a.parse_args_with(Punctuated::<Ident, syn::Token![,]>::parse_terminated)
                     .map_err(err)?.into_iter().collect()),
             });
@@ -177,7 +192,7 @@ pub(crate) fn arms(body: TokenStream, columns: &Columns, typed: bool) -> Result<
         base.1 += 1;
         let cols = columns.iter().zip(cols).map(|((c, col), cell)| match (col, cell) {
             (_, Some(cell)) => Ok(cell),
-            (Column::Enum(_) | Column::Value(_), None) => Err(format!("{name}: no #[{c}(..)]")),
+            (Column::Enum(..) | Column::Value(_), None) => Err(format!("{name}: no #[{c}(..)]")),
             (Column::Flags(_) | Column::Set(_), None) => Ok(Cell::Names(Vec::new())),
         }).collect::<Result<_, _>>()?;
         arms.push(Arm { docs: v.docs, name, label: v.label, ty, value, cols });
@@ -218,8 +233,11 @@ pub(crate) fn declaration(kind: EnumKind, item: syn::ItemEnum) -> Result<TokenSt
     let mut out = generate(&e, &arms, &columns);
     out.extend(entries(&name, &arms));
     for (i, (_, col)) in columns.iter().enumerate() {
-        if let Column::Enum(k) = col {
+        if let Column::Enum(k, mask) = col {
             out.extend(enum_of(k, arms.iter().map(|a| (a, a.cols[i].value()))));
+            if let Some(mask) = mask {
+                out.extend(set_of(k, &arms, mask).map_err(err)?);
+            }
         }
     }
     match &mask {
@@ -299,7 +317,7 @@ fn bit_enum_impl(e: &EnumDef, word: TokenStream, words: TokenStream) -> TokenStr
 /// #[mask(SET: REPR[, le])] on enum @e: SET, EnumSet<@e> - its flags,
 /// `SET::arm`, and its const fns. Its words are REPR's, up to u32, or with
 /// le, bytes.
-fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStream, String> {
+pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStream, String> {
     let name = &e.name;
     let Mask { set, repr: set_repr, le } = mask;
     let bits = match set_repr.to_string().as_str() {
@@ -309,14 +327,21 @@ fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStream, String>
     let word_bits = if *le { 8 } else { bits.min(32) };
     let (word, words) = (format_ident!("u{word_bits}"), (bits / word_bits) as usize);
     let bit_enum = bit_enum_impl(e, quote!(#word), quote!(#words));
-    let (bit, past) = match e.kind {
-        EnumKind::Closed => (quote!(v as usize),
-                             past_largest(arms.iter().map(|a| { let n = &a.name; quote!(#name::#n as i64) }), quote!(i64))),
-        _ => (quote!(v.0 as usize), quote!(0)),
+    let (bit, int) = match e.kind {
+        EnumKind::Closed => (quote!(v as usize), quote!(as i64)),
+        _                => (quote!(v.0 as usize), quote!(.0 as i64)),
     };
+    // every named value fits: of() takes any of them
+    let past = past_largest(arms.iter().map(|a| { let n = &a.name; quote!(#name::#n #int) }), quote!(i64));
     let too_many = format!("{name}: more values than #[mask({set}: {set_repr})] has bits");
     let names: Vec<&Ident> = arms.iter().map(|a| &a.name).collect();
-    let docs = arms.iter().map(|a| { let d = &a.docs; quote!(#(#[doc = #d])*) });
+    // a variant's flag, unless a method of the set has its name - BkeyType's
+    // set: that one's a set by From, as any value is
+    const METHODS: &[&str] = &["empty", "all", "of", "try_of", "has", "into_bits", "from_bits",
+        "known", "contains", "intersects", "union", "is_empty", "len", "set"];
+    let flags: Vec<&Arm> = arms.iter().filter(|a| !METHODS.contains(&a.name.to_string().as_str())).collect();
+    let flag_names: Vec<_> = flags.iter().map(|a| &a.name).collect();
+    let docs = flags.iter().map(|a| { let d = &a.docs; quote!(#(#[doc = #d])*) });
     let shifts: Vec<Literal> = (0..words).map(|i| Literal::u32_unsuffixed(i as u32 * word_bits)).collect();
     let idx: Vec<Literal> = (0..words).map(Literal::usize_unsuffixed).collect();
     let doc = format!("A set of {name}s: its flags, a bit each - {bits} of them.");
@@ -365,7 +390,7 @@ fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStream, String>
 
         #[allow(non_upper_case_globals)]
         impl crate::data_structures::enum_set::EnumSet<#name> {
-            #(#docs pub const #names: Self = Self::of(#name::#names);)*
+            #(#docs pub const #flag_names: Self = Self::of(#name::#flag_names);)*
 
             pub const fn empty() -> Self {
                 Self(::bitvec::array::BitArray::ZERO, ::core::marker::PhantomData)
@@ -375,9 +400,13 @@ fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStream, String>
                 Self::from_bits(0 #(| (1 as #set_repr) << { let v = #name::#names; #bit })*)
             }
 
-            /// @v, a set of one.
+            /// Panics on a value past its bits.
             pub const fn of(v: #name) -> Self {
                 Self(Self::empty().0.with(#bit), ::core::marker::PhantomData)
+            }
+
+            pub const fn try_of(v: #name) -> Option<Self> {
+                if (#bit) < #bits as usize { Some(Self::of(v)) } else { None }
             }
 
             /// False for a value past its bits.
@@ -500,11 +529,11 @@ impl Column {
     fn ty(&self, other: bool) -> TokenStream {
         let ty = match self {
             Column::Flags(ty) | Column::Value(ty) => quote!(#ty),
-            Column::Set(_)    => quote!(u64),
-            Column::Enum(e)   => { let n = &e.name; quote!(#n) }
+            Column::Set(ty)   => quote!(crate::data_structures::enum_set::EnumSet<#ty>),
+            Column::Enum(e, _) => { let n = &e.name; quote!(#n) }
         };
         match self {
-            Column::Enum(_) | Column::Value(_) if other => quote!(Option<#ty>),
+            Column::Enum(..) | Column::Value(_) if other => quote!(Option<#ty>),
             _ => ty,
         }
     }
@@ -514,12 +543,12 @@ impl Column {
     fn value(&self, arm: &Ident, cell: &Cell, other: bool) -> TokenStream {
         let v = match self {
             Column::Flags(ty) => cell.names().iter().fold(self.none(), |v, f| quote!(#v.union(#ty::#f))),
-            Column::Set(ty)   => cell.names().iter().fold(self.none(), |v, f| quote!(#v | 1u64 << #ty::#f.into_bits())),
-            Column::Enum(e)   => { let n = &e.name; quote!(#n::#arm) }
+            Column::Set(ty)   => cell.names().iter().fold(self.none(), |v, f| quote!(#v.union(crate::data_structures::enum_set::EnumSet::<#ty>::of(#ty::#f)))),
+            Column::Enum(e, _) => { let n = &e.name; quote!(#n::#arm) }
             Column::Value(ty) => { let x = cell.value(); quote!(((#x) as #ty)) }
         };
         match self {
-            Column::Enum(_) | Column::Value(_) if other => quote!(Some(#v)),
+            Column::Enum(..) | Column::Value(_) if other => quote!(Some(#v)),
             _ => v,
         }
     }
@@ -528,8 +557,8 @@ impl Column {
     fn none(&self) -> TokenStream {
         match self {
             Column::Flags(ty) => quote!(#ty::empty()),
-            Column::Set(_)    => quote!(0u64),
-            Column::Enum(_) | Column::Value(_) => quote!(None),
+            Column::Set(ty)   => quote!(crate::data_structures::enum_set::EnumSet::<#ty>::empty()),
+            Column::Enum(..) | Column::Value(_) => quote!(None),
         }
     }
 }

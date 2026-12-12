@@ -24,7 +24,8 @@ pub enum PassFlag {
  */
 #[stable_enum(closed)]
 #[nr]
-#[arm_columns(stable: enum(RecoveryPassStable: u32),
+#[mask(RecoveryPasses: u64)]
+#[arm_columns(stable: enum(RecoveryPassStable: u32, mask(RecoveryPassStables: u128, le)),
               when: PassFlags, depends: set(RecoveryPass))]
 #[repr(u32)]
 pub enum RecoveryPass {
