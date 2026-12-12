@@ -27,71 +27,40 @@ pub fn get_blocksize_physical_hint(fd: impl AsFd) -> u32 {
 /// Returns the device model string for a block device fd, or a
 /// fallback description for regular files / unknown devices.
 pub fn fd_to_dev_model(fd: RawFd) -> String {
-    let metadata = fd_metadata(fd);
-
-    if !metadata.file_type().is_block_device() {
+    let Some(sysfs) = block_sysfs(fd) else {
         return "(image file)".to_string();
-    }
-
-    let major = rustix::fs::major(metadata.rdev());
-    let minor = rustix::fs::minor(metadata.rdev());
-    let sysfs = format!("/sys/dev/block/{}:{}", major, minor);
-
-    // Try device/model, then parent's device/model (partition),
-    // then loop/backing_file
-    for suffix in &["device/model", "../device/model", "loop/backing_file"] {
-        let path = format!("{}/{}", sysfs, suffix);
-        if let Ok(contents) = std::fs::read_to_string(&path) {
-            let trimmed = contents.trim_end_matches('\n');
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-
-    "(unknown model)".to_string()
+    };
+    // a partition's is its disk's; a loop device has its file
+    first_attr(&sysfs, &["device/model", "../device/model", "loop/backing_file"])
+        .unwrap_or_else(|| "(unknown model)".to_string())
 }
 
 /// Returns the device serial number for a block device fd, or None
 /// if not available (image files, devices without serial sysfs entry).
 pub fn fd_to_dev_serial(fd: RawFd) -> Option<String> {
-    let metadata = fd_metadata(fd);
+    first_attr(&block_sysfs(fd)?, &["device/serial", "../device/serial"])
+}
 
-    if !metadata.file_type().is_block_device() {
-        return None;
-    }
+/// @fd's /sys/dev/block directory, if it's a block device.
+fn block_sysfs(fd: RawFd) -> Option<String> {
+    let m = fd_metadata(fd);
+    m.file_type().is_block_device()
+        .then(|| format!("/sys/dev/block/{}:{}", rustix::fs::major(m.rdev()), rustix::fs::minor(m.rdev())))
+}
 
-    let major = rustix::fs::major(metadata.rdev());
-    let minor = rustix::fs::minor(metadata.rdev());
-    let sysfs = format!("/sys/dev/block/{}:{}", major, minor);
-
-    // Try device/serial, then parent's device/serial (partition)
-    for suffix in &["device/serial", "../device/serial"] {
-        let path = format!("{}/{}", sysfs, suffix);
-        if let Ok(contents) = std::fs::read_to_string(&path) {
-            let trimmed = contents.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-
-    None
+/// The first of @attrs under @sysfs that has something in it.
+fn first_attr(sysfs: &str, attrs: &[&str]) -> Option<String> {
+    attrs.iter().find_map(|attr| {
+        std::fs::read_to_string(format!("{sysfs}/{attr}")).ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
 }
 
 /// Returns a stable sysfs identity for the whole disk backing this block
 /// device. Partitions are resolved to their parent disk.
 pub fn fd_to_parent_disk_sysfs(fd: RawFd) -> Option<PathBuf> {
-    let metadata = fd_metadata(fd);
-
-    if !metadata.file_type().is_block_device() {
-        return None;
-    }
-
-    let major = rustix::fs::major(metadata.rdev());
-    let minor = rustix::fs::minor(metadata.rdev());
-    let sysfs = PathBuf::from(format!("/sys/dev/block/{}:{}", major, minor));
-    let path = std::fs::canonicalize(sysfs).ok()?;
+    let path = std::fs::canonicalize(block_sysfs(fd)?).ok()?;
 
     if path.join("partition").exists() {
         path.parent().map(PathBuf::from)

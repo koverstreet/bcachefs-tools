@@ -61,45 +61,41 @@ impl BcachefsHandle {
     }
 
     fn query_accounting_v2(&self, types: DiskAccountingTypes) -> anyhow::Result<AccountingResult> {
-        let buf = grow_on_erange(1 << 10, MAX_REPLY, |bytes| {
-            let mut buf = IoctlBuf::<IoctlQueryAccountingV2>::with_trailing_bytes(bytes);
-            buf.hdr_mut().accounting_u64s = (bytes / 8) as u32;
-            buf.hdr_mut().accounting_types_mask = types;
-            unsafe { ioctl_ptr::<BCH_IOCTL_QUERY_ACCOUNTING_v2>(&self.ioctl_fd(), buf.as_mut_ptr())? };
-            Ok(buf)
-        })?;
-        let hdr = buf.hdr();
-
-        Ok(AccountingResult {
-            capacity: hdr.capacity,
-            used: hdr.used,
-            online_reserved: hdr.online_reserved,
-            free: hdr.free.to_vec(),
-            free_now: hdr.free_now.to_vec(),
-            entries: parse_accounting_entries(buf.trailing_bytes(hdr.accounting_u64s as usize * 8))?,
-        })
+        query_accounting!(self, types, IoctlQueryAccountingV2, BCH_IOCTL_QUERY_ACCOUNTING_v2,
+                          |hdr| (hdr.free.to_vec(), hdr.free_now.to_vec()))
     }
 
     fn query_accounting_v1(&self, types: DiskAccountingTypes) -> anyhow::Result<AccountingResult> {
-        let buf = grow_on_erange(1 << 10, MAX_REPLY, |bytes| {
-            let mut buf = IoctlBuf::<IoctlQueryAccounting>::with_trailing_bytes(bytes);
-            buf.hdr_mut().accounting_u64s = (bytes / 8) as u32;
-            buf.hdr_mut().accounting_types_mask = types;
-            unsafe { ioctl_ptr::<BCH_IOCTL_QUERY_ACCOUNTING>(&self.ioctl_fd(), buf.as_mut_ptr())? };
-            Ok(buf)
-        })?;
-        let hdr = buf.hdr();
-
-        Ok(AccountingResult {
-            capacity: hdr.capacity,
-            used: hdr.used,
-            online_reserved: hdr.online_reserved,
-            free: Vec::new(),
-            free_now: Vec::new(),
-            entries: parse_accounting_entries(buf.trailing_bytes(hdr.accounting_u64s as usize * 8))?,
-        })
+        query_accounting!(self, types, IoctlQueryAccounting, BCH_IOCTL_QUERY_ACCOUNTING,
+                          |_hdr| (Vec::new(), Vec::new()))
     }
 }
+
+/// A QUERY_ACCOUNTING version's reply - header @H, ioctl @I - with @free its
+/// free space vectors.
+macro_rules! query_accounting {
+    ($self:ident, $types:expr, $H:ty, $I:ty, |$hdr:ident| $free:expr) => {{
+        let buf = grow_on_erange(1 << 10, MAX_REPLY, |bytes| {
+            let mut buf = IoctlBuf::<$H>::with_trailing_bytes(bytes);
+            buf.hdr_mut().accounting_u64s = (bytes / 8) as u32;
+            buf.hdr_mut().accounting_types_mask = $types;
+            unsafe { ioctl_ptr::<$I>(&$self.ioctl_fd(), buf.as_mut_ptr())? };
+            Ok(buf)
+        })?;
+        let $hdr = buf.hdr();
+        let (free, free_now) = $free;
+
+        Ok(AccountingResult {
+            capacity: $hdr.capacity,
+            used: $hdr.used,
+            online_reserved: $hdr.online_reserved,
+            free,
+            free_now,
+            entries: parse_accounting_entries(buf.trailing_bytes($hdr.accounting_u64s as usize * 8))?,
+        })
+    }};
+}
+use query_accounting;
 
 /// A reply bigger than this is a kernel that won't stop saying ERANGE:
 /// per-inode accounting on a large filesystem is the most there is.

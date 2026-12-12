@@ -3,7 +3,7 @@ use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
-use bcachefs_kernel::bcachefs_ioctl::{IoctlDevUsage, IoctlDevUsageV2, IoctlDisk, IoctlDiskV2, IoctlDiskSetState, IoctlDiskSetStateV2, IoctlDiskResize, IoctlDiskResizeV2, IoctlDiskResizeJournal, IoctlDiskResizeJournalV2, IoctlSubvolume, IoctlSubvolumeV2, IoctlQueryBtreeKeys, IoctlQueryUuid, IoctlReadSuper, ForceIf, IoctlFlags, SubvolFlags};
+use bcachefs_kernel::bcachefs_ioctl::{IoctlDevUsage, IoctlDevUsageType, IoctlDevUsageV2, IoctlDisk, IoctlDiskV2, IoctlDiskSetState, IoctlDiskSetStateV2, IoctlDiskResize, IoctlDiskResizeV2, IoctlDiskResizeJournal, IoctlDiskResizeJournalV2, IoctlSubvolume, IoctlSubvolumeV2, IoctlQueryBtreeKeys, IoctlQueryUuid, IoctlReadSuper, ForceIf, IoctlFlags, SubvolFlags};
 use bcachefs_kernel::sb::members_format::MemberState;
 use crate::commands::opts::preset;
 use crate::wrappers::{ioctl::*, sysfs};
@@ -16,6 +16,10 @@ use uuid::Uuid;
 
 fn io_errno(e: std::io::Error) -> Errno {
     Errno::from_io_error(&e).unwrap_or(Errno::IO)
+}
+
+fn open(path: &str, flags: rustix::fs::OFlags) -> Result<OwnedFd, BchError> {
+    Ok(rustix::fs::open(path, flags, rustix::fs::Mode::empty())?)
 }
 
 /// Try a v2 ioctl (with error message buffer), falling back to v1 on ENOTTY.
@@ -208,31 +212,16 @@ impl BcachefsHandle {
 
     /// Open a mounted filesystem path. The fd becomes the ioctl fd.
     fn open_mounted_path(ioctl_fd: OwnedFd, uuid: [u8; 16]) -> Result<Self, BchError> {
-        // Try FS_IOC_GETFSSYSFSPATH to get sysfs path
-        let sysfs_fd = if let Ok(fs_path) = unsafe { rustix::ioctl::ioctl(&ioctl_fd, GetFsSysfsPath::new()) } {
-            let name_len = fs_path.len as usize;
-            let name = std::str::from_utf8(&fs_path.name[..name_len])
-                .map_err(|_| BchError::from(Errcode::EINVAL_fs_sysfs_path_utf8))?;
-            let sysfs = format!("/sys/fs/{}", name);
-            rustix::fs::open(
-                sysfs.as_str(),
-                rustix::fs::OFlags::RDONLY,
-                rustix::fs::Mode::empty(),
-            ).map_err(|e| BchError::from(e))?
-        } else {
-            // Fallback: use UUID
-            let uuid_str = Uuid::from_bytes(uuid).to_string();
-            let sysfs = format!("{}{}", SYSFS_BASE, uuid_str);
-            rustix::fs::open(
-                sysfs.as_str(),
-                rustix::fs::OFlags::RDONLY,
-                rustix::fs::Mode::empty(),
-            ).map_err(|e| BchError::from(e))?
+        // The sysfs dir by FS_IOC_GETFSSYSFSPATH, else by UUID
+        let sysfs = match unsafe { rustix::ioctl::ioctl(&ioctl_fd, GetFsSysfsPath::new()) } {
+            Ok(fs_path) => format!("/sys/fs/{}", std::str::from_utf8(&fs_path.name[..fs_path.len as usize])
+                .map_err(|_| BchError::from(Errcode::EINVAL_fs_sysfs_path_utf8))?),
+            Err(_) => format!("{SYSFS_BASE}{}", Uuid::from_bytes(uuid)),
         };
 
         Ok(BcachefsHandle {
             ioctl_fd,
-            sysfs_fd,
+            sysfs_fd: open(&sysfs, rustix::fs::OFlags::RDONLY)?,
             uuid,
             dev_idx: -1,
         })
@@ -240,21 +229,9 @@ impl BcachefsHandle {
 
     /// Open by sysfs name (UUID string). Reads minor number, opens /dev/bcachefsN-ctl.
     fn open_by_name(name: &str, uuid: Option<[u8; 16]>) -> Result<Self, BchError> {
-        let sysfs_path = format!("{}{}", SYSFS_BASE, name);
-        let sysfs_fd = rustix::fs::open(
-            sysfs_path.as_str(),
-            rustix::fs::OFlags::RDONLY,
-            rustix::fs::Mode::empty(),
-        ).map_err(|e| BchError::from(e))?;
-
+        let sysfs_fd = open(&format!("{SYSFS_BASE}{name}"), rustix::fs::OFlags::RDONLY)?;
         let minor = sysfs::read_sysfs_fd_str(sysfs_fd.as_fd(), "minor")?;
-
-        let ctl_path = format!("/dev/bcachefs{}-ctl", minor);
-        let ioctl_fd = rustix::fs::open(
-            ctl_path.as_str(),
-            rustix::fs::OFlags::RDWR,
-            rustix::fs::Mode::empty(),
-        ).map_err(|e| BchError::from(e))?;
+        let ioctl_fd = open(&format!("/dev/bcachefs{minor}-ctl"), rustix::fs::OFlags::RDWR)?;
 
         Ok(BcachefsHandle {
             ioctl_fd,
@@ -480,7 +457,7 @@ impl BcachefsHandle {
                 bucket_size: hdr.bucket_size,
                 nr_buckets: hdr.nr_buckets,
                 data_types: buf.get().map_err(|_| Errno::IO)?.d.iter()
-                    .map(|d| DevUsageType { buckets: d.buckets, sectors: d.sectors, fragmented: d.fragmented })
+                    .copied()
                     .collect(),
             });
         }
@@ -498,16 +475,11 @@ impl BcachefsHandle {
         };
         ioctl_rw::<BCH_IOCTL_DEV_USAGE>(self.ioctl_fd(), &mut u_v1).map_err(io_errno)?;
 
-        let mut data_types = Vec::new();
-        for d in &u_v1.d {
-            data_types.push(DevUsageType { buckets: d.buckets, sectors: d.sectors, fragmented: d.fragmented });
-        }
-
         Ok(DevUsage {
             state: u_v1.state,
             bucket_size: u_v1.bucket_size,
             nr_buckets: u_v1.nr_buckets,
-            data_types,
+            data_types: u_v1.d.to_vec(),
         })
     }
 }
@@ -517,13 +489,13 @@ pub(crate) struct DevUsage {
     pub state: u8,
     pub bucket_size: u32,
     pub nr_buckets: u64,
-    pub data_types: Vec<DevUsageType>,
+    pub data_types: Vec<IoctlDevUsageType>,
 }
 
 impl DevUsage {
     /// Iterate data types with their typed enum key.
     /// Caps at DataType::NR to avoid UB if the kernel returns more types than we know.
-    pub fn iter_typed(&self) -> impl Iterator<Item = (DataType, &DevUsageType)> {
+    pub fn iter_typed(&self) -> impl Iterator<Item = (DataType, &IoctlDevUsageType)> {
 
         let max = DataType::NR as usize;
         self.data_types.iter().enumerate()
@@ -562,13 +534,6 @@ impl DevUsage {
             .map(|(_, dt)| dt.buckets)
             .sum()
     }
-}
-
-/// Per-data-type usage on a device.
-pub(crate) struct DevUsageType {
-    pub buckets: u64,
-    pub sectors: u64,
-    pub fragmented: u64,
 }
 
 fn print_errmsg(err_buf: &[u8]) {

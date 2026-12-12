@@ -56,13 +56,9 @@ pub fn dev_display_name_from_sysfs(dev_sysfs_path: &Path, mode: DeviceNameMode) 
         return name;
     }
 
-    if let Some(path) = preferred_multipath_devnode_for_block_name(&name) {
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or(name)
-    } else {
-        name
-    }
+    preferred_multipath_devnode_for_block_name(&name)
+        .and_then(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or(name)
 }
 
 pub fn sysfs_path_from_fd(fd: BorrowedFd<'_>) -> Result<PathBuf> {

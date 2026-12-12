@@ -13,11 +13,6 @@ use bcachefs_kernel::fs::Fs;
 
 use crate::device_scan;
 
-/// Find a scanned device by its superblock dev_idx.
-fn find_dev(sbs: &[(PathBuf, SbHandle)], idx: u32) -> Option<&(PathBuf, SbHandle)> {
-    sbs.iter().find(|(_, sb_handle)| sb_handle.sb().dev_idx as u32 == idx)
-}
-
 /// Print one member device's info: name, model, and detailed member text.
 fn print_one_member(
     out: &mut Printbuf,
@@ -30,7 +25,7 @@ fn print_one_member(
         return;
     }
 
-    let dev = find_dev(sbs, idx);
+    let dev = sbs.iter().find(|(_, sb_handle)| sb_handle.sb().dev_idx as u32 == idx);
     let name_str = dev
         .map(|(path, _)| path.to_string_lossy().into_owned())
         .unwrap_or_else(|| "(not found)".to_string());
@@ -105,7 +100,4 @@ pub fn sb_to_text_with_names(
             }
         }
     }
-
-    // sbs (Vec<(PathBuf, SbHandle)>) is dropped here — freed by
-    // Rust's allocator, not kvfree. This is the whole point.
 }
