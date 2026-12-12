@@ -21,9 +21,6 @@
 //! - BsetTreeMut: one set, changed. LastBsetMut is the last set: the one
 //!   inserted into, and the only one with a rw lookup table.
 //!
-//! NodeMeta and NodeBufs are types of their own so a view can hold the meta
-//! and slices of the buffers as separate borrows.
-//!
 //! The data buffer holds the node's first entry, the header and first bset,
 //! then its other bsets, each at an offset in u64s from the buffer's start
 //! that the set table records; the unwritten whiteouts are at the buffer's
@@ -58,7 +55,7 @@ use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCache
     BtreeNodeCacheState};
 use crate::btree::interior::{UpdatesLockAt, WillMakeReachable, WriteBlocked};
 use crate::btree::locking::BtreeBkeyCachedCommon;
-use crate::btree::node::aux_tree::AuxTree;
+use crate::btree::node::aux_tree::{AuxTree, AuxTreeMut};
 use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::path::{LockedNode, NodeLock};
@@ -194,17 +191,24 @@ pub struct BsetTree<'a> {
     aux:  AuxTree<'a>,
 }
 
-/// One of a node's sets, to change: the node's contents and buffers, had
-/// mutably - one set's view of them at a time.
+/// BsetTree, mutably: its bset and lookup table each in its room, the part of
+/// the node's buffers it may grow into.
 pub struct BsetTreeMut<'a> {
-    node:     &'a BtreeNode,
-    contents: &'a mut NodeMeta,
-    buf:      &'a mut [u64],
-    aux:      &'a mut [u64],
-    set:      usize,
+    meta: &'a mut NodeMeta,
+    set:  usize,
+    bset: DstRoomIn<Bset, &'a mut [u64]>,
+    aux:  AuxTreeMut<'a>,
 }
 
 pub struct LastBsetMut<'a>(BsetTreeMut<'a>);
+
+/// A set's keys being added after its last: written past its end, its
+/// length set once, when the appender's dropped.
+pub struct BsetAppender<'v, 'a> {
+    t:   &'v mut BsetTreeMut<'a>,
+    /// Where the next key goes: past those appended so far.
+    end: usize,
+}
 
 /// The checks behind debug_check_bset_lookups, in debug builds.
 fn check_lookups() -> bool {

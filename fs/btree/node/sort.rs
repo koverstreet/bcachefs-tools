@@ -9,7 +9,7 @@ use crate::btree::cache::Bounce;
 use crate::btree::node::bset::{BsetTreeEntry, MAX_BSETS};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::keys::{key_at, keys_in};
-use crate::btree::node::{BsetTreeMut, BtreeNode, BtreeNrKeys, NodeContents, NodeContentsView, NodeMeta};
+use crate::btree::node::{BsetAppender, BtreeNode, BtreeNrKeys, NodeContents, NodeContentsView, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
@@ -460,7 +460,7 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
         out.u64s()[..NODE_U64S].copy_from_slice(&b.keys(contents).buf[..NODE_U64S]);
         out.swap(b, contents);
     } else {
-        b.set_mut(contents, start_idx).buf[first..][..u64s].copy_from_slice(&out.u64s()[NODE_U64S..][..u64s]);
+        contents.bufs.data_mut()[first..][..u64s].copy_from_slice(&out.u64s()[NODE_U64S..][..u64s]);
     }
 
     let nsets = contents.nsets as usize;
@@ -474,42 +474,37 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
         b.flags.set_nr_written_bsets((written - shift) as u8, Relaxed);
     }
 
-    let mut t = b.set_mut(contents, start_idx);
-    t.set_u64s(u64s);
-    t.contents.set_no_aux_tree(start_idx);
+    b.set_mut(contents, start_idx).set_u64s(u64s);
+    contents.set_no_aux_tree(start_idx);
 
     drop(out);
 
     b.verify_btree_nr_keys(contents);
 }
 
-impl BsetTreeMut<'_> {
-    /// @k, a key of node @src's, at @out in this set - copied, or if @repack in
-    /// this node's format, unpacked if it doesn't pack there - not needing a
-    /// whiteout, and accounted: the u64s it takes.
-    pub(crate) fn repack_key(&mut self, out: usize, src: &NodeMeta, k: ThinRef<'_, BkeyP>, repack: bool) -> usize {
-        let room = &mut self.buf[out..];
-
-        if !repack {
-            copy_key(room, 0, k, |_| {});
-        } else {
-            assert!(room.len() >= BKEY_U64S + k.val_u64s(&src.format),
-                    "repacking a {} u64 key into a node with {} u64s left", k.u64s(), room.len());
-
-            let k_f = if k.is_packed() { &src.format } else { &BKEY_FORMAT_CURRENT };
-            if bkey::transform(&self.contents.format, room, k_f, k) {
-                BkeyP::from_slice_mut(room).expect("a transformed key").set_format(KEY_FORMAT_LOCAL_BTREE as u8);
+impl BsetAppender<'_, '_> {
+    /// @k, a key of node @src's, appended - copied, or if @repack in this
+    /// node's format, unpacked if it doesn't pack there - not needing a
+    /// whiteout.
+    pub(crate) fn repack_key(&mut self, src: &NodeMeta, k: ThinRef<'_, BkeyP>, repack: bool) {
+        self.push_with(|dst, room| {
+            if !repack {
+                copy_key(room.storage_mut(), 0, k, |_| {});
             } else {
-                k.unpack_into(src, room);
+                let room_u64s = room.storage_mut().len();
+                assert!(room_u64s >= BKEY_U64S + k.val_u64s(&src.format),
+                        "repacking a {} u64 key into a node with {room_u64s} u64s left", k.u64s());
+
+                let k_f = if k.is_packed() { &src.format } else { &BKEY_FORMAT_CURRENT };
+                if bkey::transform(&dst.format, room.storage_mut(), k_f, k) {
+                    room.set_format(KEY_FORMAT_LOCAL_BTREE as u8);
+                } else {
+                    k.unpack_into(src, room.storage_mut());
+                }
             }
-        }
 
-        let k = BkeyP::from_slice_mut(room).expect("a repacked key");
-        k.set_needs_whiteout(false);
-
-        let k = ThinRef::from(&*k);
-        self.contents.nr.account_key_add(self.set, k);
-        k.u64s()
+            room.set_needs_whiteout(false);
+        })
     }
 }
 
@@ -519,8 +514,8 @@ pub fn btree_sort_into(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>, src: L
     let nsets = b.contents().nsets;
     assert!(nsets == 1, "sorting into a node with {nsets} bsets");
 
+    b.contents_mut().set_no_aux_tree(0);
     let mut dst = b.set_mut(0);
-    dst.contents.set_no_aux_tree(0);
 
     let src_contents = src.contents();
     let src_keys = src.keys(src_contents);
@@ -528,16 +523,14 @@ pub fn btree_sort_into(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>, src: L
     src_iter.init_from_start(&src_keys);
 
     /* Sort + repack in a new format: */
-    let t = *dst.entry();
-    let repack = dst.contents.format != src_contents.format;
-    let mut out = t.end_offset as usize;
+    let repack = dst.meta.format != src_contents.format;
+    let mut out = dst.appender();
 
     while let Some(i) = src_iter.peek(&src_keys) {
-        out += dst.repack_key(out, src_contents, src_keys.key_at(i), repack);
+        out.repack_key(src_contents, src_keys.key_at(i), repack);
         src_iter.advance(&src_keys);
     }
-
-    dst.set_u64s(out - t.first_offset() as usize);
+    drop(out);
 
     fs.time(TimeStat::btree_node_sort).update(start_time);
 
@@ -569,7 +562,11 @@ pub fn build_aux_trees(b: &BtreeNode, contents: &mut NodeContents) {
     let bounds = data.min_key..=data.max_key;
 
     for set in 0..nsets {
-        b.set_mut(contents, set).bset_build_aux_tree(!b.bset_written(set) && set + 1 == nsets, bounds.clone());
+        let (writeable, t) = (!b.bset_written(set) && set + 1 == nsets, &contents.sets()[set]);
+        if !(if writeable { t.has_rw_aux_tree() } else { t.has_ro_aux_tree() }) {
+            contents.set_no_aux_tree(set);
+            b.set_mut(contents, set).bset_build_aux_tree(writeable, bounds.clone());
+        }
         b.bset_aux_tree_verify(contents);
     }
 }
@@ -595,7 +592,7 @@ impl WriteSortRuns {
 
 pub fn btree_node_set_needs_whiteout(b: &BtreeNode, contents: &mut NodeContents, sets: Range<usize>) {
     for set in sets {
-        b.set_mut(contents, set).keys_mut().for_each(|mut k| k.set_needs_whiteout(true));
+        b.set_mut(contents, set).keys_mut().for_each(|k| k.set_needs_whiteout(true));
     }
 }
 

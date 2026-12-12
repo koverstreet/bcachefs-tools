@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::btree::bkey::{BkeyP, BkeySC};
-use crate::btree::node::aux_tree::{aux_slice, AuxTree};
-use crate::btree::node::bset::{AuxTreeType, BsetTreeEntry};
-use crate::btree::node::{BsetTree, BsetTreeMut, BtreeNode, LastBsetMut, NodeContents, NodeContentsView, NodeMeta};
-use crate::format::{BtreeNodeFirstEntry, Bkey, Bpos, Bset};
+use crate::btree::node::aux_tree::{AuxTree, AuxTreeMut};
+use crate::btree::node::bset::BsetTreeEntry;
+use crate::btree::node::{BsetAppender, BsetTree, BsetTreeMut, BtreeNode, LastBsetMut, NodeContents,
+    NodeContentsView, NodeMeta};
+use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyType, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
-use crate::util::vstructs::{dst_room::DstRoomIn, plain_bytes, EntryWalk, SelfSized, Unsized};
+use crate::util::vstructs::{dst_room::DstRoomIn, plain_bytes, EntryWalk, SelfSized, Unsized, Unvalidated};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
 impl BtreeNode {
     /// The aux trees' cachelines are the buffer's, by offset: rounding an
     /// offset is rounding the address only if the buffer is L1-aligned.
-    fn buf_aligned(buf: &[u64]) {
-        ebug_assert!(buf.as_ptr().addr() % L1_CACHE_BYTES == 0,
-                     "btree node buffer at {:p}, not {L1_CACHE_BYTES} byte aligned", buf.as_ptr());
+    fn buf_aligned(buf: *const u64) {
+        ebug_assert!(buf.addr() % L1_CACHE_BYTES == 0, "btree node buffer at {buf:p}, not {L1_CACHE_BYTES} byte aligned");
     }
 
     #[inline]
@@ -27,18 +27,28 @@ impl BtreeNode {
     #[inline]
     pub(crate) fn keys_to<'a>(&'a self, contents: &'a NodeContents, end: usize) -> NodeContentsView<'a> {
         let buf = contents.bufs.data_to(end);
-        Self::buf_aligned(buf);
+        Self::buf_aligned(buf.as_ptr());
         NodeContentsView { node: self, contents, buf, aux: contents.bufs.aux() }
     }
 
-    /// Set @set, to change: the buffer and the aux trees are the contents',
-    /// had mutably with them.
+    /// Set @set, to change: its bset in its room - to where the next set's
+    /// bset starts, or the last set's to the unwritten whiteouts, less the
+    /// u64 of slack u64s_remaining() leaves - and its lookup table in its
+    /// span of the aux data.
     pub fn set_mut<'a>(&'a self, contents: &'a mut NodeContents, set: usize) -> BsetTreeMut<'a> {
-        assert!(set < contents.sets().len(), "set {set} of a node's {}", contents.sets().len());
         let NodeContents { meta, bufs } = contents;
+        let sets = meta.sets();
+        assert!(set < sets.len(), "set {set} of a node's {}", sets.len());
+
+        let t = sets[set];
+        let end = sets.get(set + 1).map_or(self.unwritten_whiteouts().start - 1, |n| n.data_offset as usize);
         let (buf, aux) = bufs.data_aux_mut();
-        Self::buf_aligned(buf);
-        BsetTreeMut { node: self, contents: meta, buf, aux, set }
+        Self::buf_aligned(buf.as_ptr());
+        let span = meta.aux_span(set, aux.len());
+
+        // XXX: bset positions, as key_at()'s
+        let bset = unsafe { DstRoomIn::from_storage_unchecked(&mut buf[t.data_offset as usize..end]) };
+        BsetTreeMut { set, bset, aux: AuxTreeMut::new(&t, &mut aux[span]), meta }
     }
 
     /// The last set, to insert into: unwritten.
@@ -61,15 +71,6 @@ pub(super) fn key_at(buf: &[u64], offset: impl Into<usize>) -> ThinRef<'_, BkeyP
     k
 }
 
-/// key_at(), mutably.
-#[inline(always)]
-fn key_at_mut(buf: &mut [u64], offset: impl Into<usize>) -> ThinMut<'_, BkeyP> {
-    let (at, len) = (offset.into(), buf.len());
-    let k = buf_at_mut::<BkeyP>(buf, at);
-    invariant!(k.u64s() != 0, k.u64s() <= len - at);
-    k
-}
-
 /// What's at @at in @buf, a node's buffer: a key, a bset, the node's first
 /// entry. Offsets into it are trusted - what changes a node fixes up every
 /// offset into it.
@@ -78,20 +79,6 @@ pub(super) fn buf_at<T: ?Sized + SelfSized>(buf: &[u64], at: usize) -> ThinRef<'
     invariant!(at < buf.len());
     // XXX: node buffer positions
     unsafe { ThinRef::from_raw(NonNull::from(buf).cast::<u64>().add(at).cast()) }
-}
-
-/// buf_at(), mutably.
-#[inline(always)]
-pub(super) fn buf_at_mut<T: ?Sized + SelfSized>(buf: &mut [u64], at: usize) -> ThinMut<'_, T> {
-    invariant!(at < buf.len());
-    // XXX: node buffer positions, as buf_at()'s
-    unsafe { ThinMut::from_raw(NonNull::from(buf).cast::<u64>().add(at).cast()) }
-}
-
-/// The u64s of the key at @at in @buf: key_at()'s.
-#[inline(always)]
-fn key_u64s_at(buf: &[u64], at: usize) -> usize {
-    key_at(buf, at).u64s()
 }
 
 /// The bset at @offset in @buf, by its own u64s: what a set table entry's end
@@ -117,18 +104,10 @@ fn node_at(buf: &[u64]) -> ThinRef<'_, BtreeNodeFirstEntry> {
 #[inline(always)]
 pub(super) fn node_at_mut(buf: &mut [u64]) -> ThinMut<'_, BtreeNodeFirstEntry> {
     let bytes = size_of_val(buf);
-    let n = buf_at_mut::<BtreeNodeFirstEntry>(buf, 0);
+    // XXX: node buffer positions, as buf_at()'s
+    let n = unsafe { ThinMut::<BtreeNodeFirstEntry>::from_raw(NonNull::from(buf).cast()) };
     ebug_assert!(size_of_val::<BtreeNodeFirstEntry>(&n) <= bytes, "a node's first entry past its buffer");
     n
-}
-
-/// The key after the one at @k in @buf: its end is an offset, a u16, as node
-/// read validates.
-#[inline(always)]
-pub(super) fn bkey_p_next(buf: &[u64], k: u16) -> u16 {
-    let next = k as usize + key_u64s_at(buf, k.into());
-    invariant!(next <= u16::MAX as usize);
-    u16::try_from(next).unwrap_or_else(|_| panic!("a key at offset {k} of a node, past its last u16 offset"))
 }
 
 /// The keys in @buf from @k to @end, in order, with their offsets.
@@ -145,31 +124,6 @@ pub(super) fn keys_in(buf: &[u64], mut k: usize, end: usize) -> impl Iterator<It
     })
 }
 
-/// keys_in(), mutably.
-fn keys_in_mut(buf: &mut [u64], k: usize, end: usize) -> impl Iterator<Item = ThinMut<'_, BkeyP>> {
-    let mut rest = &mut buf[k..end];
-    core::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
-        let u64s = key_u64s_at(rest, 0);
-        let (key, tail) = core::mem::take(&mut rest).split_at_mut(u64s);
-        rest = tail;
-        Some(key_at_mut(key, 0usize))
-    })
-}
-
-/// keys_in(), between a node's offsets.
-#[inline(always)]
-pub(super) fn keys_between(buf: &[u64], k: u16, end: u16) -> impl Iterator<Item = (u16, ThinRef<'_, BkeyP>)> {
-    keys_in(buf, k.into(), end.into()).map(|(at, k)| (at as u16, k))
-}
-
-/// Set @t's keys in @buf, in order, with their offsets.
-pub(super) fn set_keys<'a>(buf: &'a [u64], t: &BsetTreeEntry) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
-    keys_between(buf, t.first_offset(), t.end_offset)
-}
-
 impl<'a> NodeContentsView<'a> {
     pub fn node(&self) -> &'a BtreeNode {
         self.node
@@ -184,9 +138,13 @@ impl<'a> NodeContentsView<'a> {
         key_at(self.buf, offset)
     }
 
+    /// The key after the one at @k: its end is an offset, a u16, as node read
+    /// validates.
     #[inline(always)]
     pub fn bkey_p_next(&self, k: u16) -> u16 {
-        bkey_p_next(self.buf, k)
+        let next = k as usize + self.key_at(k).u64s();
+        invariant!(next <= u16::MAX as usize);
+        u16::try_from(next).unwrap_or_else(|_| panic!("a key at offset {k} of a node, past its last u16 offset"))
     }
 
     pub fn unpack_pos(&self, k: u16) -> Bpos {
@@ -218,16 +176,12 @@ impl<'a> NodeContentsView<'a> {
 
     #[inline(always)]
     pub fn keys_between(&self, k: u16, end: u16) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
-        keys_between(self.buf, k, end)
+        keys_in(self.buf, k.into(), end.into()).map(|(at, k)| (at as u16, k))
     }
 
     pub fn set(&self, set: usize) -> BsetTree<'a> {
         let t = &self.contents.sets()[set];
-        let aux = match t.aux_tree_type() {
-            AuxTreeType::BSET_NO_AUX_TREE => AuxTree::None,
-            AuxTreeType::BSET_RO_AUX_TREE => AuxTree::Ro(aux_slice(self.aux, t)),
-            AuxTreeType::BSET_RW_AUX_TREE => AuxTree::Rw(aux_slice(self.aux, t)),
-        };
+        let aux = AuxTree::new(t, self.aux);
         /* its extent the set table's, as C's bset_tree's: its end isn't a load of its u64s */
         let extent = &self.buf[t.data_offset as usize..t.end_offset as usize];
         // XXX: bset positions, as key_at()'s
@@ -332,56 +286,115 @@ impl DerefMut for LastBsetMut<'_> {
     }
 }
 
-impl BsetTreeMut<'_> {
+impl<'a> BsetTreeMut<'a> {
     pub fn entry(&self) -> &BsetTreeEntry {
-        &self.contents.sets()[self.set]
+        &self.meta.sets()[self.set]
     }
 
     pub fn as_ref(&self) -> BsetTree<'_> {
-        NodeContentsView { node: self.node, contents: self.contents, buf: self.buf, aux: self.aux }.set(self.set)
-    }
-
-    /// Its bset, validated, where the node's set table says - in its room, its
-    /// own u64s.
-    fn bset_room(&mut self) -> DstRoomIn<Bset, &mut [u64]> {
-        let t = self.contents.sets()[self.set];
-        let room = &mut self.buf[t.data_offset as usize..t.end_offset as usize];
-        unsafe { DstRoomIn::from_storage_unchecked(room) }
+        BsetTree { meta: &*self.meta, set: self.set, bset: &self.bset, aux: self.aux.as_ref(self.entry().size.into()) }
     }
 
     /// Its keys @keep says to, in order, moved down: Vec::retain(), its end
     /// following, its lookup table to be built again.
-    pub fn retain(&mut self, mut keep: impl FnMut(ThinRef<'_, BkeyP>) -> bool) {
-        let mut i = self.bset_room();
-        i.retain(|k| keep(k.into()));
-        let u64s = i.u64s();
+    pub fn retain(mut self, mut keep: impl FnMut(ThinRef<'_, BkeyP>) -> bool) {
+        self.bset.retain(|k| keep(k.into()));
+        let u64s = self.bset.u64s();
 
-        self.contents.sets_mut()[self.set].set_u64s(u64s);
-        self.contents.set_no_aux_tree(self.set);
+        self.meta.sets_mut()[self.set].set_u64s(u64s);
+        self.meta.set_no_aux_tree(self.set);
     }
 
-    pub fn keys_mut(&mut self) -> impl Iterator<Item = ThinMut<'_, BkeyP>> {
-        let t = self.contents.sets()[self.set];
-        keys_in_mut(self.buf, t.first_offset().into(), t.end_offset.into())
+    pub fn keys_mut(&mut self) -> impl Iterator<Item = &mut BkeyP> {
+        self.bset.start.iter_mut()
     }
 
-    pub fn key_at_mut(&mut self, offset: u16) -> ThinMut<'_, BkeyP> {
-        key_at_mut(self.buf, offset)
+    /// The key at @k made a deleted key, in place, and unaccounted.
+    pub fn set_deleted(&mut self, k: u16) -> &mut BkeyP {
+        let at = (k - self.entry().first_offset()) as usize * size_of::<u64>();
+        // XXX: key positions, as key_at()'s
+        let key = unsafe { self.bset.start.at_mut(at) }.unwrap_or_else(|| panic!("no key at offset {k}, its bset's end"));
+        self.meta.nr.account_key_drop(self.set, ThinRef::from(&*key));
+        key.set_key_type(BkeyType::deleted);
+        key
     }
 
     pub fn bset_mut(&mut self) -> &mut Bset {
-        let t = *self.entry();
-        let extent = &mut self.buf[t.data_offset as usize..t.end_offset as usize];
-        // XXX: bset positions, as key_at()'s
-        let i = unsafe { &mut *Bset::from_raw_mut(extent.as_mut_ptr().cast(), size_of_val(extent)) };
-        ebug_assert!(i.u64s() == t.u64s(), "set {}'s bset has {} u64s, its set table entry {}", self.set, i.u64s(), t.u64s());
-        i
+        &mut self.bset
     }
 
-    /// Its bset @u64s long, and its end with it.
+    /// Its bset @u64s long, in its room, and its end with it.
     pub fn set_u64s(&mut self, u64s: usize) {
-        self.bset_mut().set_u64s(u64s);
-        self.contents.sets_mut()[self.set].set_u64s(u64s);
+        self.meta.sets_mut()[self.set].set_u64s(u64s);
+        self.bset.set_u64s(u64s);
+    }
+
+    pub fn appender(&mut self) -> BsetAppender<'_, 'a> {
+        let end = self.entry().end_offset as usize;
+        BsetAppender { t: self, end }
+    }
+
+    /// The @remove_u64s at offset @at replaced by the key @f makes in a room
+    /// of @u64s, accounted: Vec::splice(). The keys after move, and its length
+    /// is set once.
+    pub fn splice_with(&mut self, at: u16, remove_u64s: u16, u64s: u16,
+                       f: impl FnOnce(&mut DstRoomIn<BkeyP<Unvalidated>, &mut [u64]>)) {
+        let t = *self.entry();
+        invariant!(t.first_offset() <= at, at + remove_u64s <= t.end_offset);
+        let (at, end, remove_u64s, u64s) =
+            ((at - t.data_offset) as usize, (t.end_offset - t.data_offset) as usize, remove_u64s as usize, u64s as usize);
+
+        let words = self.bset.elems_mut();
+        assert!(end - remove_u64s + u64s <= words.len(),
+                "a bset spliced to {} u64s, past its room of {}", end - remove_u64s + u64s, words.len());
+        words.copy_within(at + remove_u64s..end, at + u64s);
+
+        if u64s != 0 {
+            let mut room = DstRoomIn::from_storage(&mut words[at..at + u64s]);
+            f(&mut room);
+            assert!(room.u64s() as usize == u64s, "a {} u64 key made in a {u64s} u64 room", room.u64s());
+            self.meta.nr.account_key_add(self.set, ThinRef::from(&*room));
+        }
+
+        if u64s != remove_u64s {
+            self.set_u64s(t.u64s() + u64s - remove_u64s);
+        }
+    }
+
+    /// The @u64s at offset @at gone, the keys after moved down: Vec::drain().
+    pub fn remove(&mut self, at: u16, u64s: u16) {
+        self.splice_with(at, u64s, 0, |_| {})
+    }
+
+    /// Its keys from offset @at on gone.
+    pub fn truncate(&mut self, at: u16) {
+        self.remove(at, self.entry().end_offset - at)
+    }
+}
+
+impl BsetAppender<'_, '_> {
+    /// The key @f makes - given the set's meta, its format - in the bset's
+    /// room past the keys appended so far: appended, and accounted.
+    pub fn push_with(&mut self, f: impl FnOnce(&NodeMeta, &mut DstRoomIn<BkeyP<Unvalidated>, &mut [u64]>)) {
+        let t = &mut *self.t;
+        let at = self.end - t.entry().data_offset as usize;
+        let words = t.bset.elems_mut();
+        assert!(at <= words.len(), "appending at {at} of a bset's room of {} u64s", words.len());
+        let mut room = DstRoomIn::from_storage(&mut words[at..]);
+
+        f(t.meta, &mut room);
+
+        let u64s = room.u64s();
+        assert!(u64s != 0 && u64s * size_of::<u64>() <= room.capacity(), "a {u64s} u64 key appended in a {} byte room", room.capacity());
+        t.meta.nr.account_key_add(t.set, ThinRef::from(&*room));
+        self.end += u64s;
+    }
+}
+
+impl Drop for BsetAppender<'_, '_> {
+    fn drop(&mut self) {
+        let u64s = self.end - self.t.entry().first_offset() as usize;
+        self.t.set_u64s(u64s);
     }
 }
 

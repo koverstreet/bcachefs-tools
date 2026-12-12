@@ -506,8 +506,8 @@ fn alloc_dst<'u>(update: &'u InteriorUpdate<'_>, srcs: &[Node<'_>],
 fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNode<'_>; 2]) {
     let pivot = dsts[0].held().contents().data().max_key;
     let mut dsts = dsts.each_mut().map(|n| n.locked());
-    let mut out = dsts.each_mut().map(|n| n.set_mut(0));
-    let mut at = out.each_ref().map(|t| t.entry().first_offset() as usize);
+    let mut sets = dsts.each_mut().map(|n| n.set_mut(0));
+    let mut out = sets.each_mut().map(|t| t.appender());
 
     for src in srcs {
         let src_contents = src.contents();
@@ -517,16 +517,12 @@ fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNo
 
         while let Some(i) = iter.peek(&src_keys) {
             let side = usize::from(src_keys.unpack_pos(i) > pivot);
-            at[side] += out[side].repack_key(at[side], src_contents, src_keys.key_at(i), true);
+            out[side].repack_key(src_contents, src_keys.key_at(i), true);
 
             iter.advance(&src_keys);
         }
     }
-
-    for (side, mut t) in out.into_iter().enumerate() {
-        let first = t.entry().first_offset() as usize;
-        t.set_u64s(at[side] - first);
-    }
+    drop(out);
 
     for n in dsts.iter_mut() {
         n.reset_sib_u64s(n.contents());

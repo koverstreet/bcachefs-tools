@@ -7,13 +7,12 @@ use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP};
 use crate::btree::interior::check_topology_msg;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
 use crate::btree::node::iter::KeyIter;
-use crate::btree::node::keys::key_at;
 use crate::btree::node::sort::maybe_compact_whiteouts;
 use crate::btree::node::{BtreeNode, BtreeWriteType, NodeContents, NodeContentsView};
 use crate::btree::path::{LockedNode, PathIdx, PathsUpdates, Write};
 use crate::btree::write::{init_next, node_write, post_write_cleanup, BtreeWriteFlags};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyType, Bpos, Level};
+use crate::format::{Bpos, Level};
 use crate::fs::Fs;
 use crate::journal::pins::{JournalPinType, PinHolder};
 use crate::locking::six::SixLockType;
@@ -123,10 +122,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
             let set = b.keys(b.contents()).bkey_to_bset(k);
             let mut t = b.set_mut(set);
 
-            t.contents.nr.account_key_drop(set, key_at(t.buf, k));
-
-            let mut key = t.key_at_mut(k);
-            key.set_key_type(BkeyType::deleted);
+            let key = t.set_deleted(k);
             if k_writeable {
                 clobber_u64s = key.u64s() as u16;
             }
