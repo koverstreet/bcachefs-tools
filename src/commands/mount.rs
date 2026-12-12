@@ -744,7 +744,8 @@ fn cmd_mount_inner(cli: &Cli) -> Result<()> {
     let devices = device_scan::joined_device_str(&sbs);
 
     let first_sb = &sbs[0].1;
-    let unlocked = if crate::key::sb_is_encrypted(first_sb) {
+    // A remount doesn't need the key: the filesystem is already mounted
+    let unlocked = if !parsed.remount && crate::key::sb_is_encrypted(first_sb) {
         Some(handle_unlock(cli, first_sb)?)
     } else {
         None
