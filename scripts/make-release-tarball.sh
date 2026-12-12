@@ -32,7 +32,7 @@ scp bcachefs-tools-$version.tar.sign	evilpiepirate.org:/var/www/htdocs/bcachefs-
 
 # The source replacement config it prints covers every vendored source -
 # crates.io and any git dependencies - so it's never out of date:
-mkdir .cargo
+mkdir -p .cargo
 cargo-vendor-filterer > .cargo/config.toml
 
 cp bcachefs-tools-$version.tar bcachefs-tools-vendored-$version.tar
