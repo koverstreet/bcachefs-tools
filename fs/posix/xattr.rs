@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Xattrs: extended attributes - a hash table per inode in the xattrs btree,
-//! keyed by type and name - and their VFS end: get, set and listxattr, the
-//! xattr_handler tables the VFS dispatches through, and the bcachefs.*
-//! namespace, which is inode options.
+//! keyed by type and name - and their VFS end: get, set and listxattr, and
+//! the bcachefs.* namespace, which is inode options, both builds' - FUSE's
+//! in userspace; and the xattr_handler tables the kernel's VFS dispatches
+//! through.
 //!
 //! POSIX ACLs are xattrs too - types POSIX_ACL_ACCESS and POSIX_ACL_DEFAULT,
 //! with an empty name - and are acl.rs's.
 
 use crate::btree::bkey::prelude::*;
 pub use crate::posix::xattr_format::XattrType;
+use core::ffi::CStr;
 use core::mem::{offset_of, size_of};
 
 use crate::posix::{acl, inode};
 use crate::bkey_fsck_err_on;
-use crate::btree::bkey::{BKEY_U64S, BkeySC, POS_MIN};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::btree::bkey::{pos, BKEY_U64S, BkeySC, POS_MIN};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
+                         UpdateTriggerFlags};
 #[cfg(kernel)]
 use crate::c;
+use crate::format::MetadataVersion;
+use crate::locking::MemallocFlags;
+use crate::opts::{self, OptChange, OptValue};
+use crate::os::iattr::ATTR_CTIME;
 use crate::posix::inode::InodeUnpacked;
+use crate::posix::inode_format::{InodeFlags, InodeOptId};
+use crate::posix::inode_opts::InodeOpt;
+use crate::posix::inode_info::InodeInfo;
 use crate::posix::xattr_format::Xattr;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{BchError, Errcode, Found};
@@ -332,271 +342,247 @@ pub fn set_trans(
     }
 }
 
+pub const OPT_PREFIX: &CStr = c"bcachefs.";
+pub const OPT_EFFECTIVE_PREFIX: &CStr = c"bcachefs_effective.";
+
+/// What listxattr writes into: as C's struct xattr_buf. Without a buffer,
+/// only how much would be written is counted.
+struct XattrBuf<'b> {
+    buf:  Option<&'b mut [u8]>,
+    used: usize,
+}
+
+impl XattrBuf<'_> {
+    /// @prefix and @name, NUL terminated. ERANGE if it doesn't fit.
+    fn emit(&mut self, prefix: &[u8], name: &[u8]) -> Result<(), BchError> {
+        let total = prefix.len() + name.len() + 1;
+
+        if let Some(buf) = self.buf.as_deref_mut() {
+            let out = buf.get_mut(self.used..self.used + total)
+                .ok_or(BchError::from(Errcode::ERANGE_xattr_list_buf))?;
+            out[..prefix.len()].copy_from_slice(prefix);
+            out[prefix.len()..][..name.len()].copy_from_slice(name);
+            out[total - 1] = 0;
+        }
+
+        self.used += total;
+        Ok(())
+    }
+}
+
+/// @inode's options, as bcachefs.* xattrs - or with @all,
+/// bcachefs_effective.*, inherited ones too.
+fn list_bcachefs(inode: &InodeUnpacked, buf: &mut XattrBuf<'_>, all: bool)
+    -> Result<(), BchError>
+{
+    let prefix = if all { OPT_EFFECTIVE_PREFIX } else { OPT_PREFIX };
+
+    for opt in InodeOpt::all() {
+        if opt.is_set(inode) && (all || opt.is_own(inode)) {
+            buf.emit(prefix.to_bytes(), opt.name().to_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn listxattr(v: &InodeInfo, list_prefix: impl Fn(XattrType) -> Option<&'static [u8]>,
+                 buffer: Option<&mut [u8]>) -> Result<usize, BchError>
+{
+    let inum = v.inum();
+    let mut buf = XattrBuf { buf: buffer, used: 0 };
+
+    let trans = crate::btree_trans!(v.fs());
+    let mut iter = BtreeIter::new(&trans, Btree::xattrs, pos(inum.inum, 0),
+                                  BtreeIterFlags::empty());
+
+    let ret = subvolume::for_each_in_subvolume_max_in_trans(
+        &trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
+        BtreeIterFlags::empty(), |_, _, k| {
+            let Some(k) = k.arm::<Xattr>() else {
+                return Ok(());
+            };
+            let x = k.v();
+            match list_prefix(x.ty()) {
+                Some(prefix) => buf.emit(prefix, x.name()),
+                None         => Ok(()),
+            }
+        })
+        .and_then(|_| list_bcachefs(&v.inode(), &mut buf, false))
+        .and_then(|_| list_bcachefs(&v.inode(), &mut buf, true));
+
+    ret.map(|()| buf.used)
+}
+
+pub fn stored_get(v: &InodeInfo, ty: XattrType, name: &OsStr, mut buffer: Option<&mut [u8]>)
+    -> Result<usize, BchError>
+{
+    let trans = crate::btree_trans!(v.fs());
+    trans.lockrestart_do(|t| get_trans(t, &v.inode(), v.inum(), ty, name, buffer.as_deref_mut()))
+        .found()?.ok_or_else(|| Errcode::ENODATA_xattr_get.into())
+}
+
+pub fn stored_set(v: &InodeInfo, ty: XattrType, name: &OsStr, value: Option<&[u8]>, flags: i32)
+    -> Result<(), BchError>
+{
+    let mut inode = InodeUnpacked::default();
+
+    // Updating the VFS inode wants the inode's btree position still
+    // locked: in the attempt that wrote it, after its commit.
+    let trans = crate::btree_trans!(v.fs());
+    trans.lockrestart_do(|t| {
+        set_trans(t, v.inum(), &mut inode, name, value, ty, flags)?;
+        t.commit(None, CommitFlags::empty())?;
+        v.update_after_write(t.trans(), &inode, ATTR_CTIME);
+        Ok(())
+    })
+}
+
+// bcachefs.* and bcachefs_effective.*: inode options
+
+pub fn bcachefs_get(v: &InodeInfo, name: &[u8], buffer: Option<&mut [u8]>, all: bool)
+    -> Result<usize, BchError>
+{
+    let fs = v.fs();
+    let inode = &v.inode();
+
+    let Some(opt) = core::str::from_utf8(name).ok().and_then(opts::opt_lookup)
+        .filter(|&opt| InodeOpt::from_opt(opt).is_some()) else {
+        return Err(fs.err(Errcode::EINVAL_xattr_get_bad_opt));
+    };
+    let Some(inode_opt) = InodeOpt::from_opt(opt) else {
+        return Err(fs.err(Errcode::EINVAL_xattr_get_not_inode_opt));
+    };
+
+    let Some(v) = inode_opt.get(inode).filter(|_| all || inode_opt.is_own(inode)) else {
+        return Err(Errcode::ENODATA_xattr_bcachefs_get_undefined.into());
+    };
+
+    let mut out = Printbuf::new();
+    v.to_text(&mut out, Some(fs), None, opts::OptShowFlags::empty());
+
+    if out.allocation_failure() {
+        return Err(fs.err(Errcode::ENOMEM_xattr_bcachefs_get_opt_text));
+    }
+
+    copy_out(buffer, out.as_bytes())
+}
+
+/// Set inode option @opt on @bi, inode @inum, to @v - with None, to
+/// @parent's, inheriting it, or without a parent to unset - with what
+/// changing it needs: casefolding changes the directory, and 31 bit
+/// dirent offsets need an empty one. As inode_opt_set_fn().
+fn inode_opt_set(
+    t:       &TransAttempt<'_, '_>,
+    inum:    SubvolInum,
+    bi:      &mut InodeUnpacked,
+    opt:     InodeOpt,
+    v:       Option<OptValue>,
+    parent:  Option<&InodeUnpacked>,
+) -> Result<(), BchError> {
+    let fs = t.fs();
+    let defined = v.is_some();
+
+    if opt.id() == InodeOptId::casefold {
+        let v = v.or_else(|| parent.and_then(|p| opt.get(p)));
+        inode::set_casefold(t, inum, bi, v == Some(OptValue::casefold(true)))?;
+    }
+
+    if opt.id() == InodeOptId::inodes_32bit &&
+       fs.request_incompat_feature(
+           MetadataVersion::dirent_offset_31bit).is_ok() {
+        // Make sure the dir is empty, as otherwise we'd need to
+        // rehash everything and update the dirent keys.
+        crate::posix::dirent::empty_dir_trans(t, inum)?;
+
+        bi.set_flag(InodeFlags::dirent_offset_31bit, defined);
+    }
+
+    opt.set_own(bi, defined);
+    match (v, parent) {
+        (None, Some(parent)) => {
+            opt.copy(parent, bi);
+        }
+        (v, _) => opt.set(bi, v),
+    }
+    Ok(())
+}
+
+/// Set option @name on @v to @value, or with None, go back to inheriting it:
+/// @parent gives the parent directory's inode, None at the root. The option
+/// set - casefolding's change is the caller's to show.
+pub fn bcachefs_set(v: &InodeInfo, name: &[u8], value: Option<&[u8]>,
+                    parent: impl FnOnce() -> Result<Option<InodeUnpacked>, BchError>)
+    -> Result<InodeOpt, BchError>
+{
+    let fs = v.fs();
+
+    let Some(opt) = core::str::from_utf8(name).ok().and_then(opts::opt_lookup) else {
+        return Err(fs.err(Errcode::EINVAL_xattr_set_bad_opt));
+    };
+    let Some(inode_opt) = InodeOpt::from_opt(opt) else {
+        return Err(fs.err(Errcode::EINVAL_xattr_set_not_inode_opt));
+    };
+
+    let defined = value.is_some();
+    let mut v_parsed = None;
+    let mut parent_inode = None;
+
+    let _noio = MemallocFlags::noio();
+    let mut change = OptChange::new(fs);
+
+    if let Some(value) = value {
+        // as a C string: up to a NUL
+        let value = value.split(|&b| b == 0).next().unwrap_or_default();
+
+        let parsed = opt.parse(Some(fs), Some(value), None)?;
+        change.pre_set(None, v.inode().bi_inum, parsed)?;
+        v_parsed = Some(parsed);
+    } else {
+        // Set on the parent: switched back to inheriting from it.
+        //
+        // rename() also has to deal with keeping inherited options
+        // up to date - see reinherit_attrs()
+        parent_inode = parent()?;
+    }
+
+    {
+        let lock = v.update_lock();
+
+        // Removing an option the inode doesn't set itself is a no-op -
+        // and must not reach inode_opt_set(), which would enable what
+        // the option needs
+        if !defined && !inode_opt.is_own(&v.inode()) {
+            return Err(Errcode::ENODATA_xattr_bcachefs_set_undefined.into());
+        }
+
+        if inode_opt.id() == InodeOptId::project {
+            let projid = match v_parsed.or_else(|| parent_inode.as_ref().and_then(|p| inode_opt.get(p))) {
+                Some(OptValue::project(projid)) => projid,
+                _ => 0,
+            };
+            lock.set_projid(projid)?;
+        }
+
+        let inum = v.inum();
+        lock.write_inode(0, |t, bi| inode_opt_set(t, inum, bi, inode_opt, v_parsed, parent_inode.as_ref()))?;
+    }
+
+    change.post_set(None, v.inode().bi_inum, opt, v_parsed);
+    Ok(inode_opt)
+}
+
 #[cfg(kernel)]
 pub use vfs::*;
 
-/// The VFS's entry points: listxattr, the handlers and their tables, and the
-/// bcachefs.* namespace - kernel only.
+/// The VFS's entry points: the handlers and their tables - kernel only.
 #[cfg(kernel)]
 mod vfs {
     use super::*;
-    use crate::posix::inode_format::InodeFlags;
-    use crate::posix::inode_format::InodeOptId;
-
-    use crate::format::MetadataVersion;
-    use crate::format::BkeyType;
-    use core::ffi::CStr;
-    use crate::btree::bkey::pos;
-    use crate::btree::iter::CommitFlags;
-    use crate::errcode::Errcode;
-    use crate::posix::inode_opts::InodeOpt;
-    use crate::locking::MemallocFlags;
-    use crate::opts::{self, OptChange, OptValue};
     use crate::types::CStatic;
     use cstruct_macros::vtable;
     use crate::vfs::dentry::Dentry;
     use crate::os::posix_acl::AclType;
     use crate::os::xattr::{posix_acl_list_prefix, Handler, XattrHandler, XattrHandlers, XattrPrefix, XattrVTable};
-    use crate::os::iattr::ATTR_CTIME;
-    use crate::posix::inode_info::InodeInfo;
-
-    /// What listxattr writes into: as C's struct xattr_buf. Without a buffer,
-    /// only how much would be written is counted.
-    struct XattrBuf<'b> {
-        buf:  Option<&'b mut [u8]>,
-        used: usize,
-    }
-
-    impl XattrBuf<'_> {
-        /// @prefix and @name, NUL terminated. ERANGE if it doesn't fit.
-        fn emit(&mut self, prefix: &[u8], name: &[u8]) -> Result<(), BchError> {
-            let total = prefix.len() + name.len() + 1;
-
-            if let Some(buf) = self.buf.as_deref_mut() {
-                let out = buf.get_mut(self.used..self.used + total)
-                    .ok_or(BchError::from(Errcode::ERANGE_xattr_list_buf))?;
-                out[..prefix.len()].copy_from_slice(prefix);
-                out[prefix.len()..][..name.len()].copy_from_slice(name);
-                out[total - 1] = 0;
-            }
-
-            self.used += total;
-            Ok(())
-        }
-    }
-
-    /// @inode's options, as bcachefs.* xattrs - or with @all,
-    /// bcachefs_effective.*, inherited ones too.
-    fn list_bcachefs(inode: &InodeUnpacked, buf: &mut XattrBuf<'_>, all: bool)
-        -> Result<(), BchError>
-    {
-        let prefix: &[u8] = if all { b"bcachefs_effective." } else { b"bcachefs." };
-
-        for opt in InodeOpt::all() {
-            if opt.is_set(inode) && (all || opt.is_own(inode)) {
-                buf.emit(prefix, opt.name().to_bytes())?;
-            }
-        }
-        Ok(())
-    }
-
-    /// ->listxattr(): @dentry's xattrs' names, into @buffer - or, without one,
-    /// how long they'd be. ERANGE if they don't fit.
-    pub fn listxattr(dentry: Dentry<'_>, buffer: Option<&mut [u8]>) -> Result<usize, BchError> {
-        let v = dentry.inode();
-        let inum = v.inum();
-        let mut buf = XattrBuf { buf: buffer, used: 0 };
-
-        let trans = crate::btree_trans!(v.fs());
-        let mut iter = BtreeIter::new(&trans, Btree::xattrs, pos(inum.inum, 0),
-                                      BtreeIterFlags::empty());
-
-        let ret = subvolume::for_each_in_subvolume_max_in_trans(
-            &trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
-            BtreeIterFlags::empty(), |_, _, k| {
-                let Some(k) = k.arm::<Xattr>() else {
-                    return Ok(());
-                };
-                let x = k.v();
-                match dentry.xattr_list_prefix(x.ty()) {
-                    Some(prefix) => buf.emit(prefix.to_bytes(), x.name()),
-                    None         => Ok(()),
-                }
-            })
-            .and_then(|_| list_bcachefs(&v.inode(), &mut buf, false))
-            .and_then(|_| list_bcachefs(&v.inode(), &mut buf, true));
-
-        ret.map(|()| buf.used)
-    }
-
-    /// The value of xattr @name of @ty on @v, into @buffer: the user, trusted
-    /// and security handlers' get. ENODATA if there's no such xattr.
-    fn stored_get(v: &InodeInfo, ty: XattrType, name: &CStr, mut buffer: Option<&mut [u8]>)
-        -> Result<usize, BchError>
-    {
-        let name = OsStr::from_bytes(name.to_bytes());
-        let trans = crate::btree_trans!(v.fs());
-        trans.lockrestart_do(|t| get_trans(t, &v.inode(), v.inum(), ty, name, buffer.as_deref_mut()))
-            .found()?.ok_or_else(|| Errcode::ENODATA_xattr_get.into())
-    }
-
-    /// Xattr @name of @ty on @v set to @value, or with None removed: the user,
-    /// trusted and security handlers' set.
-    fn stored_set(v: &InodeInfo, ty: XattrType, name: &CStr, value: Option<&[u8]>, flags: i32)
-        -> Result<(), BchError>
-    {
-        let name = OsStr::from_bytes(name.to_bytes());
-        let mut inode = InodeUnpacked::default();
-
-        // Updating the VFS inode wants the inode's btree position still
-        // locked: in the attempt that wrote it, after its commit.
-        let trans = crate::btree_trans!(v.fs());
-        trans.lockrestart_do(|t| {
-            set_trans(t, v.inum(), &mut inode, name, value, ty, flags)?;
-            t.commit(None, CommitFlags::empty())?;
-            v.update_after_write(t.trans(), &inode, ATTR_CTIME);
-            Ok(())
-        })
-    }
-
-    // bcachefs.* and bcachefs_effective.*: inode options
-
-    /// The value of option @name on @vinode, as text, into @buffer. Only an
-    /// option set on the inode itself counts, without @all; with it, an
-    /// inherited one does too.
-    fn bcachefs_get(v: &InodeInfo, name: &CStr, buffer: Option<&mut [u8]>, all: bool)
-        -> Result<usize, BchError>
-    {
-        let fs = v.fs();
-        let inode = &v.inode();
-
-        let Some(opt) = name.to_str().ok().and_then(opts::opt_lookup)
-            .filter(|&opt| InodeOpt::from_opt(opt).is_some()) else {
-            return Err(fs.err(Errcode::EINVAL_xattr_get_bad_opt));
-        };
-        let Some(inode_opt) = InodeOpt::from_opt(opt) else {
-            return Err(fs.err(Errcode::EINVAL_xattr_get_not_inode_opt));
-        };
-
-        let Some(v) = inode_opt.get(inode).filter(|_| all || inode_opt.is_own(inode)) else {
-            return Err(Errcode::ENODATA_xattr_bcachefs_get_undefined.into());
-        };
-
-        let mut out = Printbuf::new();
-        v.to_text(&mut out, Some(fs), None, opts::OptShowFlags::empty());
-
-        if out.allocation_failure() {
-            return Err(fs.err(Errcode::ENOMEM_xattr_bcachefs_get_opt_text));
-        }
-
-        copy_out(buffer, out.as_bytes())
-    }
-
-    /// Set inode option @opt on @bi, inode @inum, to @v - with None, to
-    /// @parent's, inheriting it, or without a parent to unset - with what
-    /// changing it needs: casefolding changes the directory, and 31 bit
-    /// dirent offsets need an empty one. As inode_opt_set_fn().
-    fn inode_opt_set(
-        t:       &TransAttempt<'_, '_>,
-        inum:    SubvolInum,
-        bi:      &mut InodeUnpacked,
-        opt:     InodeOpt,
-        v:       Option<OptValue>,
-        parent:  Option<&InodeUnpacked>,
-    ) -> Result<(), BchError> {
-        let fs = t.fs();
-        let defined = v.is_some();
-
-        if opt.id() == InodeOptId::casefold {
-            let v = v.or_else(|| parent.and_then(|p| opt.get(p)));
-            inode::set_casefold(t, inum, bi, v == Some(OptValue::casefold(true)))?;
-        }
-
-        if opt.id() == InodeOptId::inodes_32bit &&
-           fs.request_incompat_feature(
-               MetadataVersion::dirent_offset_31bit).is_ok() {
-            // Make sure the dir is empty, as otherwise we'd need to
-            // rehash everything and update the dirent keys.
-            crate::posix::dirent::empty_dir_trans(t, inum)?;
-
-            bi.set_flag(InodeFlags::dirent_offset_31bit, defined);
-        }
-
-        opt.set_own(bi, defined);
-        match (v, parent) {
-            (None, Some(parent)) => {
-                opt.copy(parent, bi);
-            }
-            (v, _) => opt.set(bi, v),
-        }
-        Ok(())
-    }
-
-    /// Set option @name on @dentry's inode to @value, or with None, go back
-    /// to inheriting it from the parent.
-    fn bcachefs_set(dentry: Dentry<'_>, v: &InodeInfo, name: &CStr, value: Option<&[u8]>)
-        -> Result<(), BchError>
-    {
-        let fs = v.fs();
-
-        let Some(opt) = name.to_str().ok().and_then(opts::opt_lookup) else {
-            return Err(fs.err(Errcode::EINVAL_xattr_set_bad_opt));
-        };
-        let Some(inode_opt) = InodeOpt::from_opt(opt) else {
-            return Err(fs.err(Errcode::EINVAL_xattr_set_not_inode_opt));
-        };
-
-        let defined = value.is_some();
-        let mut v_parsed = None;
-        let mut parent = None;
-
-        let _noio = MemallocFlags::noio();
-        let mut change = OptChange::new(fs);
-
-        if let Some(value) = value {
-            // as a C string: up to a NUL
-            let value = value.split(|&b| b == 0).next().unwrap_or_default();
-
-            let parsed = opt.parse(Some(fs), Some(value), None)?;
-            change.pre_set(None, v.inode().bi_inum, parsed)?;
-            v_parsed = Some(parsed);
-        } else {
-            // Set on the parent: switched back to inheriting from it.
-            //
-            // rename() also has to deal with keeping inherited options
-            // up to date - see reinherit_attrs()
-            parent = dentry.parent_inode();
-        }
-
-        {
-            let lock = v.update_lock();
-
-            // Removing an option the inode doesn't set itself is a no-op -
-            // and must not reach inode_opt_set(), which would enable what
-            // the option needs
-            if !defined && !inode_opt.is_own(&v.inode()) {
-                return Err(Errcode::ENODATA_xattr_bcachefs_set_undefined.into());
-            }
-
-            if inode_opt.id() == InodeOptId::project {
-                let projid = match v_parsed.or_else(|| parent.as_ref().and_then(|p| inode_opt.get(p))) {
-                    Some(OptValue::project(projid)) => projid,
-                    _ => 0,
-                };
-                lock.set_projid(projid)?;
-            }
-
-            let inum = v.inum();
-            lock.write_inode(0, |t, bi| inode_opt_set(t, inum, bi, inode_opt, v_parsed, parent.as_ref()))?;
-        }
-
-        if inode_opt.id() == InodeOptId::casefold {
-            dentry.casefold_changed();
-        }
-
-        change.post_set(None, v.inode().bi_inum, opt, v_parsed);
-        Ok(())
-    }
 
     // ── The handlers ─────────────────────────────────────────────────────
 
@@ -621,47 +607,51 @@ mod vfs {
         }
 
         fn get(inode: &InodeInfo, name: &CStr, buffer: Option<&mut [u8]>) -> Result<usize, BchError> {
-            stored_get(inode, XattrType(TY), name, buffer)
+            stored_get(inode, XattrType(TY), OsStr::from_bytes(name.to_bytes()), buffer)
         }
 
         fn set(_dentry: Dentry<'_>, inode: &InodeInfo, name: &CStr, value: Option<&[u8]>, flags: i32)
             -> Result<(), BchError>
         {
-            stored_set(inode, XattrType(TY), name, value, flags)
+            stored_set(inode, XattrType(TY), OsStr::from_bytes(name.to_bytes()), value, flags)
         }
     }
 
     /// bcachefs.*: the inode's options, those set on it.
     struct Bcachefs;
 
-    impl XattrPrefix for Bcachefs { const PREFIX: &'static CStr = c"bcachefs."; }
+    impl XattrPrefix for Bcachefs { const PREFIX: &'static CStr = OPT_PREFIX; }
 
     #[vtable]
     impl XattrHandler for Bcachefs {
         type Inode = InodeInfo;
 
         fn get(inode: &InodeInfo, name: &CStr, buffer: Option<&mut [u8]>) -> Result<usize, BchError> {
-            bcachefs_get(inode, name, buffer, false)
+            bcachefs_get(inode, name.to_bytes(), buffer, false)
         }
 
         fn set(dentry: Dentry<'_>, inode: &InodeInfo, name: &CStr, value: Option<&[u8]>, _flags: i32)
             -> Result<(), BchError>
         {
-            bcachefs_set(dentry, inode, name, value)
+            let opt = bcachefs_set(inode, name.to_bytes(), value, || Ok(dentry.parent_inode()))?;
+            if opt.id() == InodeOptId::casefold {
+                dentry.casefold_changed();
+            }
+            Ok(())
         }
     }
 
     /// bcachefs_effective.*: the inode's options, inherited ones too.
     struct BcachefsEffective;
 
-    impl XattrPrefix for BcachefsEffective { const PREFIX: &'static CStr = c"bcachefs_effective."; }
+    impl XattrPrefix for BcachefsEffective { const PREFIX: &'static CStr = OPT_EFFECTIVE_PREFIX; }
 
     #[vtable]
     impl XattrHandler for BcachefsEffective {
         type Inode = InodeInfo;
 
         fn get(inode: &InodeInfo, name: &CStr, buffer: Option<&mut [u8]>) -> Result<usize, BchError> {
-            bcachefs_get(inode, name, buffer, true)
+            bcachefs_get(inode, name.to_bytes(), buffer, true)
         }
 
         /// Nothing: xattrs in this namespace are inherited.

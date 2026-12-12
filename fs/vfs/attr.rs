@@ -13,6 +13,8 @@
 //! them checks the flags against the inode as the btree has it, not i_flags:
 //! the btree's locks are what keep two setters apart.
 
+use core::ffi::CStr;
+
 use crate::btree::iter::TransAttempt;
 use crate::c;
 use crate::errcode::{BchError, Errcode};
@@ -222,6 +224,6 @@ impl InodeAttrs for InodeInfo {
     }
 
     fn listxattr(dentry: Dentry<'_>, buf: Option<&mut [u8]>) -> Result<usize, BchError> {
-        crate::posix::xattr::listxattr(dentry, buf)
+        crate::posix::xattr::listxattr(&dentry.inode(), |ty| dentry.xattr_list_prefix(ty).map(CStr::to_bytes), buf)
     }
 }

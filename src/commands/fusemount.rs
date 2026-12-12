@@ -63,14 +63,10 @@ use bcachefs_kernel::posix::dirent::{DType, RenameMode};
 use bcachefs_kernel::posix::inode::InodeUnpacked;
 use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR, S_IFLNK, S_IRWXUGO};
-use bcachefs_kernel::posix::xattr_format::Xattr;
 use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::posix::{dirent, namei, str_hash, inode, inode_opts};
-use bcachefs_kernel::btree::bkey::{pos, BkeyV};
-use bcachefs_kernel::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags};
-use bcachefs_kernel::format::Btree;
 use bcachefs_kernel::posix::xattr::{self, XattrType};
 use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef};
 
@@ -195,58 +191,33 @@ fn signal_parent(fd: OwnedFd, stage: u8, reason: &str) {
 
 /// Reply to a getxattr or listxattr: with @size 0, the length alone - else
 /// all of @data, ERANGE if that's past @size.
-fn reply_xattr(reply: ReplyXattr, size: u32, data: Result<Vec<u8>, impl ReplyErr>) {
-    match data {
+fn reply_xattr(reply: ReplyXattr, size: u32,
+               get: impl FnOnce(Option<&mut [u8]>) -> Result<usize, BchError>) {
+    let mut buf = vec![0; size as usize];
+    match get((size != 0).then_some(&mut buf[..])) {
         Err(e) => reply.error(e.errno()),
-        Ok(d) if size == 0 => reply.size(d.len() as u32),
-        Ok(d) if d.len() > size as usize => reply.error(Errno::ERANGE),
-        Ok(d) => reply.data(&d),
+        Ok(len) if size == 0 => reply.size(len as u32),
+        Ok(len) => reply.data(&buf[..len]),
     }
 }
 
-/// The xattrs served, by their names' prefixes: user., trusted. and
-/// security. system.posix_acl_* is stored in bcachefs's own ACL format and
-/// bcachefs.* names inode options rather than xattrs - both need conversions
-/// this doesn't do. @name's type, and its name past the prefix.
-fn xattr_type(name: &OsStr) -> Result<(XattrType, &OsStr), Errno> {
-    XattrType::from_name(name.as_bytes())
+enum XattrName<'a> {
+    Stored(XattrType, &'a OsStr),
+    Opt { name: &'a [u8], effective: bool },
+}
+
+fn xattr_name(name: &OsStr) -> Result<XattrName<'_>, Errno> {
+    let name = name.as_bytes();
+    if let Some(name) = name.strip_prefix(xattr::OPT_PREFIX.to_bytes()) {
+        return Ok(XattrName::Opt { name, effective: false });
+    }
+    if let Some(name) = name.strip_prefix(xattr::OPT_EFFECTIVE_PREFIX.to_bytes()) {
+        return Ok(XattrName::Opt { name, effective: true });
+    }
+    XattrType::from_name(name)
         .filter(|(ty, _)| [XattrType::USER, XattrType::TRUSTED, XattrType::SECURITY].contains(ty))
-        .map(|(ty, n)| (ty, OsStr::from_bytes(n)))
+        .map(|(ty, n)| XattrName::Stored(ty, OsStr::from_bytes(n)))
         .ok_or(Errno::EOPNOTSUPP)
-}
-
-/// @inum's xattrs' names, NUL separated, as listxattr(2) has them - those
-/// xattr_type() serves. trusted.* only with @show_trusted: the kernel lists
-/// those only to CAP_SYS_ADMIN, and decides that from the caller, which we
-/// can't see.
-fn xattr_names(fs: &Fs, inum: SubvolInum, show_trusted: bool) -> Result<Vec<u8>, BchError> {
-    let trans = bcachefs_kernel::btree_trans!(fs);
-    let mut iter = BtreeIter::new(&trans, Btree::xattrs, pos(inum.inum, 0), BtreeIterFlags::empty());
-    let mut names = Vec::new();
-    subvolume::for_each_in_subvolume_max(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
-                                         BtreeIterFlags::empty(), |_, _, k| {
-        let Some(x) = k.arm::<Xattr>() else { return Ok(()) };
-        let ty = x.v().ty();
-        if [XattrType::USER, XattrType::SECURITY].contains(&ty) || (ty == XattrType::TRUSTED && show_trusted) {
-            names.extend_from_slice(ty.prefix().expect("a served type's prefix").as_bytes());
-            names.extend_from_slice(x.v().name());
-            names.push(0);
-        }
-        Ok(())
-    })?;
-    Ok(names)
-}
-
-/// Set xattr @name on @inum, or with @value None remove it - and its ctime.
-/// @flags: XATTR_CREATE, XATTR_REPLACE.
-fn xattr_set(fs: &Fs, inum: SubvolInum, name: &OsStr, value: Option<&[u8]>, flags: i32)
-    -> Result<(), Errno>
-{
-    let (ty, name) = xattr_type(name)?;
-    let mut inode_u = InodeUnpacked::default();
-    fs.trans_commit_do(None, CommitFlags::empty(), |t| {
-        xattr::set_trans(t, inum, &mut inode_u, name, value, ty, flags)
-    }).map_err(ReplyErr::errno)
 }
 
 fn fuse_create_inode(
@@ -625,6 +596,25 @@ impl BcachefsFs {
             nodes.resolve(node.0)?
         };
         InodeInfo::get(self.fs(), inum).map_err(ReplyErr::errno)
+    }
+
+    fn xattr_set(&self, inode: &InodeInfo, name: &OsStr, value: Option<&[u8]>, flags: i32)
+        -> Result<(), Errno>
+    {
+        match xattr_name(name)? {
+            XattrName::Stored(ty, name) => xattr::stored_set(inode, ty, name, value, flags),
+            XattrName::Opt { name, effective: false } =>
+                xattr::bcachefs_set(inode, name, value, || self.parent_inode(inode)).map(drop),
+            // Nothing, as the kernel's: xattrs in this namespace are inherited
+            XattrName::Opt { effective: true, .. } => Ok(()),
+        }.map_err(ReplyErr::errno)
+    }
+
+    fn parent_inode(&self, inode: &InodeInfo) -> Result<Option<InodeUnpacked>, BchError> {
+        if inode.inum() == SubvolInum::ROOT {
+            return Ok(None);
+        }
+        Ok(Some(InodeInfo::get(self.fs(), inode.parent())?.inode()))
     }
 
     /// Reply with @inode, as it is in the btree - its attributes - handing the
@@ -1180,47 +1170,44 @@ impl Filesystem for BcachefsFs {
 
     fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
         ensure_thread_init();
-        let inum = or_reply!(reply, self.resolve(ino));
-        let (ty, name) = or_reply!(reply, xattr_type(name));
+        let inode = or_reply!(reply, self.inode(ino));
+        let name = or_reply!(reply, xattr_name(name));
 
-        let trans = bcachefs_kernel::btree_trans!(self.fs());
-        let value = trans.lockrestart_do(|t| {
-            let inode_u = inode::find_by_inum_trans(t, inum, bcachefs_kernel::here!())?;
-            let mut iter = BtreeIter::uninit(t.trans());
-            let k = xattr::lookup(t, &mut iter, &inode_u, inum, ty, name, BtreeIterFlags::empty())?;
-            Ok(xattr::value(k).to_vec())
+        reply_xattr(reply, size, |buf| match name {
+            XattrName::Stored(ty, name)        => xattr::stored_get(&inode, ty, name, buf),
+            XattrName::Opt { name, effective } => xattr::bcachefs_get(&inode, name, buf, effective),
         });
-        match value {
-            // as the VFS's getxattr: a missing xattr is ENODATA
-            Err(e) if e.matches(bcachefs_kernel::util::errno::Errno::ENOENT) => reply.error(Errno::ENODATA),
-            value => reply_xattr(reply, size, value),
-        }
     }
 
     fn listxattr(&self, req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
         ensure_thread_init();
-        let inum = or_reply!(reply, self.resolve(ino));
+        let inode = or_reply!(reply, self.inode(ino));
 
         // The kernel lists trusted.* only to CAP_SYS_ADMIN, and doesn't filter
         // the list for FUSE; we only see the caller's uid.
         let show_trusted = req.uid() == 0;
+        let list_prefix = |ty| match ty {
+            XattrType::USER | XattrType::SECURITY => ty.prefix(),
+            XattrType::TRUSTED if show_trusted    => ty.prefix(),
+            _ => None,
+        }.map(str::as_bytes);
 
-        reply_xattr(reply, size, xattr_names(self.fs(), inum, show_trusted));
+        reply_xattr(reply, size, |buf| xattr::listxattr(&inode, list_prefix, buf));
     }
 
     fn setxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, value: &[u8],
                 flags: i32, _position: u32, reply: ReplyEmpty) {
         ensure_thread_init();
-        let inum = or_reply!(reply, self.resolve(ino));
-        reply_empty(reply, xattr_set(self.fs(), inum, name, Some(value), flags));
+        let inode = or_reply!(reply, self.inode(ino));
+        reply_empty(reply, self.xattr_set(&inode, name, Some(value), flags));
     }
 
     fn removexattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         ensure_thread_init();
-        let inum = or_reply!(reply, self.resolve(ino));
+        let inode = or_reply!(reply, self.inode(ino));
         // As the VFS does: XATTR_REPLACE, so that a missing xattr is ENODATA
-        reply_empty(reply, xattr_set(self.fs(), inum, name, None,
-                                     rustix::fs::XattrFlags::REPLACE.bits() as i32));
+        reply_empty(reply, self.xattr_set(&inode, name, None,
+                                          rustix::fs::XattrFlags::REPLACE.bits() as i32));
     }
 
     /// The kernel's own statfs(), as for the file @ino - the fsid is FUSE's.
