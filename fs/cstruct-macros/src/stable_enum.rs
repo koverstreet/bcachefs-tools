@@ -337,7 +337,7 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
     let names: Vec<&Ident> = arms.iter().map(|a| &a.name).collect();
     // a variant's flag, unless a method of the set has its name - BkeyType's
     // set: that one's a set by From, as any value is
-    const METHODS: &[&str] = &["empty", "all", "of", "try_of", "has", "into_bits", "from_bits",
+    const METHODS: &[&str] = &["FULL", "empty", "all", "of", "try_of", "has", "into_bits", "from_bits",
         "known", "contains", "intersects", "union", "is_empty", "len", "set"];
     let flags: Vec<&Arm> = arms.iter().filter(|a| !METHODS.contains(&a.name.to_string().as_str())).collect();
     let flag_names: Vec<_> = flags.iter().map(|a| &a.name).collect();
@@ -345,13 +345,19 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
     let shifts: Vec<Literal> = (0..words).map(|i| Literal::u32_unsuffixed(i as u32 * word_bits)).collect();
     let idx: Vec<Literal> = (0..words).map(Literal::usize_unsuffixed).collect();
     let doc = format!("A set of {name}s: its flags, a bit each - {bits} of them.");
+    let full = (e.kind != EnumKind::Closed).then(|| quote! {
+        /// Every value its bits hold, named or not.
+        pub const FULL: Self = Self::from_bits(!0);
+    });
     let into_u64 = (bits <= 64).then(|| quote! {
         impl From<#set> for u64 {
             fn from(s: #set) -> u64 { s.into_bits().into() }
         }
     });
-    // as a field, its members by name: kvdb's
-    let type_info = le.then(|| {
+    // as a field, its members by name: kvdb's. An le set is a little-endian
+    // word, a native set of one word a native-endian one; two words aren't one
+    let endian = if *le { quote!(Little) } else { quote!(Native) };
+    let type_info = (*le || words == 1).then(|| {
         let bytes = Literal::u8_unsuffixed((bits / 8) as u8);
         let members = arms.iter().map(|a| {
             let (n, label) = (&a.name, a.name.to_string());
@@ -361,7 +367,7 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
                     offset: 0,
                     kind:   crate::typeinfo::FieldKind::Bits {
                         bytes:  #bytes,
-                        endian: crate::typeinfo::Endian::Little,
+                        endian: crate::typeinfo::Endian::#endian,
                         lo:     { let v = #name::#n; #bit } as u8,
                         hi:     { let v = #name::#n; #bit } as u8 + 1,
                     },
@@ -373,7 +379,7 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
                 const INFO: &'static crate::typeinfo::StructInfo = &crate::typeinfo::StructInfo {
                     name:   stringify!(#set),
                     size:   ::core::mem::size_of::<#set>(),
-                    shape:  crate::typeinfo::Shape::Bitfield(crate::typeinfo::Endian::Little),
+                    shape:  crate::typeinfo::Shape::Bitfield(crate::typeinfo::Endian::#endian),
                     fields: &[#(#members),*],
                 };
             }
@@ -391,6 +397,8 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
         #[allow(non_upper_case_globals)]
         impl crate::data_structures::enum_set::EnumSet<#name> {
             #(#docs pub const #flag_names: Self = Self::of(#name::#flag_names);)*
+
+            #full
 
             pub const fn empty() -> Self {
                 Self(::bitvec::array::BitArray::ZERO, ::core::marker::PhantomData)

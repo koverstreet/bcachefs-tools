@@ -1,27 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Sets of an enum's values, a bit each: EnumSet<E>, of words @S - and, @S
-//! atomic, C's flags words, set_bit() on by an enum's numbers.
+//! Sets of an enum's values, a bit each: EnumSet<E> - and, its words atomic,
+//! a set threads share. #[stable_enum]'s #[mask(SET: REPR)] makes an enum's,
+//! and its const fns: each set's own, since a const fn can't call E's.
 //!
-//! #[stable_enum]'s #[mask(SET: REPR)] names an enum's set, SET, a REPR's
-//! bits wide: both shapes, an enum's values and a flags type's flags. Each
-//! value is a flag, SET::value, a set of one; From makes a value its set,
-//! and what takes a set takes either. A set iterates as its values. Its
-//! const fns - empty(), contains(), union(), bits() and the rest - are each
-//! set's own, generated: a const fn calls bitvec's on a bit-array whose
-//! words it knows.
-//!
-//! An open enum's set has a bit for every value its REPR holds - not only
-//! those this version names - so a set read from disk keeps the values a
-//! newer version wrote. Iterating it yields them; printing it prints them
-//! by number. A value past its bits isn't one it can hold: has() says false,
-//! and what adds one - of(), From, |= - panics, so a value from
-//! outside goes in through try_of().
+//! An open enum's set has a bit for every value its REPR holds, so a set read
+//! from disk keeps the values a newer version wrote. of() panics on a value
+//! past its bits: one from outside goes in by try_of(), and known() says
+//! whether a set's bits are all named values.
 
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::DerefMut;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use bitvec::{slice::BitSlice, store::BitStore};
 use crate::prt;
 use crate::util::{Printbuf, ToText};
@@ -145,24 +136,28 @@ by_assign!(BitOr bitor = BitOrAssign bitor_assign,
            BitAnd bitand = BitAndAssign bitand_assign,
            Sub sub = SubAssign sub_assign);
 
-/// C's flags word - `unsigned long flags`, set_bit() on - as many words as E
-/// needs.
-impl<E: BitEnum<Word = usize>> EnumSet<E, AtomicUsize> {
-    /// test_bit()
-    pub fn get(&self, f: E) -> bool {
-        self.0[f.bit()]
-    }
+/// A set shared between threads, each flag set and tested on its own: its
+/// words atomic - usize, or with #[mask], its own.
+macro_rules! atomic_set {
+    ($($w:ty => $a:ty),*) => { $(
+        impl<E: BitEnum<Word = $w>> EnumSet<E, $a> {
+            pub fn get(&self, f: E) -> bool {
+                self.0[f.bit()]
+            }
 
-    /// set_bit(), clear_bit()
-    pub fn set(&self, f: E, v: bool) {
-        self.0.set_aliased(f.bit(), v)
-    }
+            pub fn set(&self, f: E, v: bool) {
+                self.0.set_aliased(f.bit(), v)
+            }
 
-    /// Set to @v, and what it was: test_and_set_bit(), test_and_clear_bit().
-    pub fn swap(&self, f: E, v: bool) -> bool {
-        self.0.replace_aliased(f.bit(), v, Ordering::SeqCst)
-    }
+            /// Set to @v, and what it was.
+            pub fn swap(&self, f: E, v: bool) -> bool {
+                self.0.replace_aliased(f.bit(), v, Ordering::SeqCst)
+            }
+        }
+    )* };
 }
+
+atomic_set!(u8 => AtomicU8, usize => AtomicUsize);
 
 impl<E: BitEnum + ToText, S: BitStore<Mem = E::Word>> ToText for EnumSet<E, S> {
     /// Its values, by name - by number, a bit the enum has no name for.
