@@ -5,7 +5,6 @@ use core::fmt;
 use core::mem::offset_of;
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
 use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, AuxTree, BFLOAT_FAILED};
-use crate::btree::node::keys::key_at;
 use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, BtreeNode, BtreeNrKeys, LastBsetMut, NodeContents,
     NodeContentsView, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
@@ -583,21 +582,15 @@ impl BsetTreeMut<'_> {
             .find(|&(at, _)| keys.unpack_pos(at) >= min)
             .map_or(t.end_offset, |(at, _)| at);
 
-        if k != t.first_offset() {
-            let shift = k - t.first_offset();
+        self.remove(t.first_offset(), k - t.first_offset());
 
-            self.buf.copy_within(k as usize..t.end_offset as usize, t.first_offset() as usize);
-            self.set_u64s(t.u64s() - shift as usize);
-        }
-
-        let t = *self.entry();
         let keys = self.as_ref();
         let past = keys.keys()
             .find(|&(at, _)| keys.unpack_pos(at) > max)
             .map(|(at, _)| at);
 
         if let Some(k) = past {
-            self.set_u64s((k - t.first_offset()) as usize);
+            self.truncate(k);
         }
     }
 }
@@ -609,8 +602,7 @@ impl LastBsetMut<'_> {
 
         self.as_ref().bset_verify_rw_aux_tree();
 
-        let s = &mut **self;
-        let f = &s.contents.format;
+        let f = &self.meta.format;
         let (packed, val) = (f.pack_key(&insert.k), insert_p.val(f));
         let src_key = match &packed {
             Some(k) => k.as_slice(),
@@ -618,22 +610,12 @@ impl LastBsetMut<'_> {
         };
         let src_u64s = (src_key.len() + val.len()) as u16;
 
-        let (w, clobber, u64s) = (where_ as usize, clobber_u64s as usize, src_u64s as usize);
-
-        if src_u64s != clobber_u64s {
-            let t = *s.entry();
-
-            ebug_assert!(t.u64s() as isize >= clobber as isize - u64s as isize);
-
-            s.buf.copy_within(w + clobber..t.end_offset as usize, w + u64s);
-            s.set_u64s(t.u64s() + u64s - clobber);
-        }
-
-        s.buf[w..w + src_key.len()].copy_from_slice(src_key);
-        s.buf[w + src_key.len()..w + u64s].copy_from_slice(val);
-        BkeyP::from_slice_mut(&mut s.buf[w..w + u64s]).expect("a key just inserted").set_u64s(u64s);
-
-        s.contents.nr.account_key_add(s.set, key_at(s.buf, where_));
+        self.splice_with(where_, clobber_u64s, src_u64s, |room| {
+            let w = room.storage_mut();
+            w[..src_key.len()].copy_from_slice(src_key);
+            w[src_key.len()..].copy_from_slice(val);
+            room.set_u64s(src_u64s.into());
+        });
 
         if src_u64s != clobber_u64s {
             self.bset_fix_lookup_table(where_, clobber_u64s, src_u64s);
@@ -642,15 +624,9 @@ impl LastBsetMut<'_> {
     }
 
     pub fn bset_delete(&mut self, where_: u16, clobber_u64s: u16) {
-        let t = *self.entry();
-        let (w, clobber) = (where_ as usize, clobber_u64s as usize);
-
         self.as_ref().bset_verify_rw_aux_tree();
 
-        ebug_assert!(t.u64s() >= clobber);
-
-        self.buf.copy_within(w + clobber..t.end_offset as usize, w);
-        self.set_u64s(t.u64s() - clobber);
+        self.remove(where_, clobber_u64s);
 
         self.bset_fix_lookup_table(where_, clobber_u64s, 0);
     }
