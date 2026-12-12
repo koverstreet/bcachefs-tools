@@ -113,7 +113,7 @@ pub unsafe fn save_tsk(task: *mut c::task_struct, store: *mut c_ulong, size: usi
     let r = Request { store, size, skipnr, target: pid, nr: AtomicUsize::new(0), done: AtomicBool::new(false) };
     BT_IN_FLIGHT.store(ptr::from_ref(&r).cast_mut(), Release);
 
-    if unsafe { libc::tgkill(libc::getpid(), pid, libc::SIGRTMIN()) } == 0 {
+    if unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), pid, libc::SIGRTMIN()) } == 0 {
         while !r.done.load(Acquire) {
             std::thread::yield_now();
         }
