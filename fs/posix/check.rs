@@ -649,10 +649,9 @@ pub fn reconstruct_inode(
 }
 
 /// The root inode for recreating subvolume @subvol at @snapshot: @inum if the
-/// caller knows it, else found. fsck_repair_unimplemented if it can't be,
-/// decided before anything is queued, so a caller can fall back to reporting.
-/// @snapshot must be a leaf: the subvolume key sets its subvol backref, which
-/// The snapshot key's validate rejects on a node with children.
+/// caller knows it, else found, else a new one. @snapshot must be a leaf: the
+/// subvolume key sets its subvol backref, which the snapshot key's validate
+/// rejects on a node with children.
 pub fn reconstruct_subvol_root(
     t:        &TransAttempt<'_, '_>,
     snapshot: u32,
@@ -671,10 +670,28 @@ pub fn reconstruct_subvol_root(
         return Ok(inum);
     }
 
-    subvol_root_named(t, subvol)?.ok_or_else(|| {
-        fs.log().err(message!("no root inode found for subvol {subvol}, can't reconstruct"));
-        fs.err(Errcode::fsck_repair_unimplemented)
-    })
+    match subvol_root_named(t, subvol)? {
+        Some(inum) => Ok(inum),
+        None       => subvol_root_create(t, snapshot, subvol),
+    }
+}
+
+/// A new, empty root directory for subvolume @subvol at @snapshot, when no
+/// inode names it: what's left of its contents is reattached under it, in
+/// lost+found, by check_directory_structure.
+pub fn subvol_root_create(t: &TransAttempt<'_, '_>, snapshot: u32, subvol: u32) -> Result<u64, BchError> {
+    let fs = t.fs();
+
+    let mut root = inode::init(fs, 0, 0, S_IFDIR | umode_t(0o700), dev_t::NONE, None);
+    root.bi_subvol = subvol;
+
+    inode::create(t, &mut BtreeIter::uninit(t.trans()), &mut root, snapshot, fs.opts().inodes_32bit.get())?;
+    root.bi_snapshot = snapshot;
+
+    fs.log().info(message!("no root inode found for subvol {subvol}: creating an empty one, inode {}",
+                           root.bi_inum));
+    inode::fsck_write(t, &mut root)?;
+    Ok(root.bi_inum)
 }
 
 /// The first inode, in any snapshot, that @pred accepts, as (subvolume, inum):

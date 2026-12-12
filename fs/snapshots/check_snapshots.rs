@@ -81,23 +81,27 @@ fn subvol_misdirected(t: &TransAttempt<'_, '_>, id: u32, subvol: u32, s: &Subvol
     Ok(subvol_claiming(t, id)?.is_none())
 }
 
-/// The subvolume to rebuild for live leaf @id, and the root to rebuild it
-/// around: @want, if the leaf's backref names it, around the root inode naming
-/// it; else the one the leaf's root inode names, unless that id's taken. If the
-/// root is gone too, the root its tree's master has - None if there's no master
-/// either. Decided before anything is queued.
-fn lost_subvol(t: &TransAttempt<'_, '_>, id: u32, want: Option<u32>) -> Result<Option<(u32, u64)>, BchError> {
-    let fs = t.fs();
+/// The subvolume to rebuild for live leaf @id, of tree @tree, and the root to
+/// rebuild it around: @want, if the leaf's backref names it, around the root
+/// inode naming it; else the one the leaf's root inode names, unless that id's
+/// taken. If the root is gone too, the root its tree's master has - None if
+/// there's no master either, for a new one. Decided before anything is queued.
+///
+/// @tree is the node's, not the table's: a repair this visit may have just
+/// given the node a new tree, which the table sees after the commit.
+fn lost_subvol(t: &TransAttempt<'_, '_>, id: u32, tree: u32, want: Option<u32>)
+    -> Result<(u32, Option<u64>), BchError>
+{
     let own = match want {
         Some(subvol) => check::subvol_root_named(t, subvol)?.map(|inum| (subvol, inum)),
         None         => check::subvol_root_at(t, id)?,
     };
 
     let root = match own {
-        Some((_, inum)) => inum,
-        None => match snapshot::tree_lookup(t, fs.snapshots.tree(id))?.master_subvol.get() {
-            0      => return Ok(None),
-            master => subvolume::get(t, master, false)?.inode.get(),
+        Some((_, inum)) => Some(inum),
+        None => match snapshot::tree_lookup(t, tree).found()?.map_or(0, |st| st.master_subvol.get()) {
+            0      => None,
+            master => subvolume::get(t, master, false).found()?.map(|s| s.inode.get()),
         },
     };
 
@@ -111,7 +115,17 @@ fn lost_subvol(t: &TransAttempt<'_, '_>, id: u32, want: Option<u32>) -> Result<O
         }
     };
 
-    Ok(Some((subvol, root)))
+    Ok((subvol, root))
+}
+
+/// Rebuild subvolume @subvol for live leaf @id, around @root - a new, empty
+/// one if None.
+fn rebuild_subvol(t: &TransAttempt<'_, '_>, id: u32, subvol: u32, root: Option<u64>) -> Result<(), BchError> {
+    let root = match root {
+        Some(root) => root,
+        None       => check::subvol_root_create(t, id, subvol)?,
+    };
+    check::reconstruct_subvol(t, id, subvol, root)
 }
 
 /// A state field by name; "(invalid state)" if it isn't one.
@@ -1123,15 +1137,13 @@ fn check_to_subvol<'a, 't>(
         // dirent's snapshot can't promise. Not while the snapshot is deleting: that's
         // a tombstoned deletion in flight.
         if subvol.is_none() && !snap_deleting && fs.snapshots.is_leaf(id)? {
-            if let Some((subvol, root)) = lost_subvol(t, id, Some(subvol_id))? {
-                if fsck_err!(t, snapshot_subvol_backref_wrong,
-                             "snapshot points to missing subvolume {subvol_id} - reconstructing it:\n{}",
-                             n.to_text(fs))? {
-                    check::reconstruct_subvol(t, id, subvol, root)?;
-                }
-                return Ok(());
+            let (subvol, root) = lost_subvol(t, id, n.v().tree(), Some(subvol_id))?;
+            if fsck_err!(t, snapshot_subvol_backref_wrong,
+                         "snapshot points to missing subvolume {subvol_id} - reconstructing it:\n{}",
+                         n.to_text(fs))? {
+                rebuild_subvol(t, id, subvol, root)?;
             }
-            // no root to rebuild it around - fall through and report
+            return Ok(());
         }
 
         // Wrong backref, or not rebuildable: the repair belongs to the pass after
@@ -1199,12 +1211,8 @@ fn check_to_subvol<'a, 't>(
         } else if fsck_err!(t, subvol_missing,
                             "live snapshot leaf has no subvolume, and none points at it - rebuilding it:\n{}",
                             n.to_text(fs))? {
-            let Some((subvol, root)) = lost_subvol(t, id, None)? else {
-                fs.log().err(message!("snapshot {id} has no subvolume, no root inode, and its tree no master: \
-                                       can't rebuild a subvolume for it"));
-                return Err(fs.err(Errcode::fsck_repair_unimplemented));
-            };
-            return check::reconstruct_subvol(t, id, subvol, root);
+            let (subvol, root) = lost_subvol(t, id, n.v().tree(), None)?;
+            return rebuild_subvol(t, id, subvol, root);
         }
     }
 
