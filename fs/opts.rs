@@ -85,9 +85,16 @@ pub const RATELIMIT_ERRORS_DEFAULT: bool = cfg!(__KERNEL__);
 /* the verbose option's default: on in debug builds */
 pub const BCACHEFS_VERBOSE_DEFAULT: bool = cfg!(CONFIG_BCACHEFS_DEBUG);
 
-/* bch2_opt_to_text()'s flags */
-pub const OPT_SHOW_FULL_LIST: u32 = 1 << 0;
-pub const OPT_SHOW_MOUNT_STYLE: u32 = 1 << 1;
+/// How opt_to_text() shows an option.
+#[stable_enum(closed)]
+#[mask(OptShowFlags: u32)]
+#[repr(u32)]
+pub enum OptShowFlag {
+    /// a choice among its choices, the one taken [bracketed]
+    FULL_LIST,
+    /// as a mount option: name=value, or name/noname
+    MOUNT_STYLE,
+}
 
 #[stable_enum(closed)]
 #[repr(u32)]
@@ -1229,12 +1236,12 @@ pub fn parse_mount_opts_vec(opts: &[String], ignore_unknown: bool) -> Result<Opt
 
 // ── Printing ─────────────────────────────────────────────────────────────
 
-/// @flags: OPT_SHOW_*. Against @fs, or without one @sb: a target's, a
+/// Shown as @flags say. Against @fs, or without one @sb: a target's, a
 /// label's names are theirs.
 #[cold]
 pub fn opt_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>, opt: &Opt, v: u64,
-                   flags: u32) {
-    if flags & OPT_SHOW_MOUNT_STYLE != 0 {
+                   flags: OptShowFlags) {
+    if flags.contains(OptShowFlags::MOUNT_STYLE) {
         if let OptType::Bool = opt.ty {
             write!(out, "{}{}", if v != 0 { "" } else { "no" }, opt.name);
             return;
@@ -1247,7 +1254,7 @@ pub fn opt_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: Option<&Sb<Unvalidat
         OptType::Bool | OptType::Uint => write!(out, "{}", v as i64),
         OptType::Str(choices) => match choices.get(v as usize) {
             Some(_) if v < opt.min || v > opt.max => write!(out, "(invalid option {})", v as i64),
-            Some(_) if flags & OPT_SHOW_FULL_LIST != 0 => {
+            Some(_) if flags.contains(OptShowFlags::FULL_LIST) => {
                 for (i, c) in choices.iter().enumerate() {
                     if i as u64 == v {
                         write!(out, "[{c}] ");
@@ -1271,11 +1278,11 @@ pub fn opt_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: Option<&Sb<Unvalidat
 /// it's given.
 #[cold]
 pub fn opts_to_text(out: &mut Printbuf, opts: &Opts, fs: Option<&Fs>, sb: Option<&Sb<Unvalidated>>,
-                    mask: Option<&OptsMask>, show_mask: u32, hide_mask: u32, flags: u32) {
+                    mask: Option<&OptsMask>, show_mask: OptFlags, hide_mask: OptFlags, flags: OptShowFlags) {
     let shown = OPTS.iter()
         .filter(|opt| {
-            let f = opt.flags.into_bits();
-            f & hide_mask == 0 && f & show_mask != 0 && mask.is_none_or(|m| m[opt.id.0 as usize])
+            let f = opt.flags;
+            !f.intersects(hide_mask) && f.intersects(show_mask) && mask.is_none_or(|m| m[opt.id.0 as usize])
         })
         .map(|opt| (opt, opts.get(opt.id)))
         .filter(|&(opt, v)| v != DEFAULTS.get(opt.id));

@@ -266,7 +266,7 @@ fn generate_cli_doc() -> ExitCode {
 /// The options reference, from the options table: those that may be set -
 /// not hidden, not internal plumbing set only by the code.
 fn opts_table() -> String {
-    use bcachefs_kernel::opts::{opt_to_text, OptType, DEFAULTS, OPTS};
+    use bcachefs_kernel::opts::{opt_to_text, OptShowFlags, OptType, DEFAULTS, OPTS};
     use bcachefs_kernel::util::Printbuf;
     use bcachefs_kernel::opts::OptFlags as f;
     use std::fmt::Write;
@@ -296,7 +296,7 @@ fn opts_table() -> String {
             OptType::Bool => (if v != 0 { "true" } else { "false" }).to_string(),
             _ => {
                 let mut p = Printbuf::new();
-                opt_to_text(&mut p, None, None, opt, v, 0);
+                opt_to_text(&mut p, None, None, opt, v, OptShowFlags::empty());
                 p.as_str().to_string()
             }
         };

@@ -639,12 +639,12 @@ fn image_update_inner(
 
 fn image_create_usage() {
     let fs_opts = opts_usage_str(
-        OptFlags::format.into_bits() | OptFlags::fs.into_bits(),
-        OptFlags::device.into_bits(),
+        OptFlags::format | OptFlags::fs,
+        OptFlags::device,
     );
     let dev_opts = opts_usage_str(
-        OptFlags::device.into_bits(),
-        0,
+        OptFlags::device,
+        OptFlags::empty(),
     );
 
     print!("\
@@ -681,9 +681,9 @@ Report bugs to <linux-bcachefs@vger.kernel.org>
 }
 
 fn cmd_image_create(argv: Vec<String>) -> Result<()> {
-    let opt_flags = OptFlags::format.into_bits()
-        | OptFlags::fs.into_bits()
-        | OptFlags::device.into_bits();
+    let opt_flags = OptFlags::format
+        | OptFlags::fs
+        | OptFlags::device;
 
     let mut source: Option<String> = None;
     let mut keep_alloc = false;
@@ -726,7 +726,7 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
             let name = raw_name.replace('-', "_");
 
             if let Some((opt_id, opt, negated)) = find_opt_negated(&name) {
-                if opt.flags.into_bits() & opt_flags != 0 {
+                if opt.flags.intersects(opt_flags) {
                     let val_str = if negated {
                         "0".to_string()
                     } else if let Some(v) = inline_val {
@@ -740,9 +740,9 @@ fn cmd_image_create(argv: Vec<String>) -> Result<()> {
                     match parse_opt_val(opt, &val_str)? {
                         None => deferred_opts.push((opt_id, val_str)),
                         Some(v) => {
-                            if opt.flags.into_bits() & OptFlags::device.into_bits() != 0 {
+                            if opt.flags.intersects(OptFlags::device) {
                                 dev_opts.set(opt_id, v)?;
-                            } else if opt.flags.into_bits() & OptFlags::fs.into_bits() != 0 {
+                            } else if opt.flags.intersects(OptFlags::fs) {
                                 fs_opts.set(opt_id, v)?;
                             }
                         }

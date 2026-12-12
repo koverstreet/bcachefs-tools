@@ -32,7 +32,7 @@ use crate::format::{CompressionType, DataType};
 use crate::fs::{Dev, Fs, FsFlag, WriteRef};
 use crate::init::passes;
 use crate::locking::MemallocFlags;
-use crate::opts::{self, OPT_SHOW_FULL_LIST, OptChange, OptFlags, OptId, OptType, Opts};
+use crate::opts::{self, OptChange, OptFlag, OptFlags, OptId, OptShowFlags, OptType, Opts};
 use crate::os::kernel::{READ, WRITE};
 use crate::os::kobject::{BinFile, BinFiles, Group, Groups, Kobject};
 use crate::os::sysfs::{self, gated, parse_int, Attr, Dir, Files};
@@ -298,7 +298,7 @@ const OPT_MODES: [u16; opts::NR] = {
     let mut modes = [0o444; opts::NR];
     let mut i = 0;
     while i < opts::NR {
-        if Opts::TABLE[i].flags.into_bits() & OptFlags::runtime.into_bits() != 0 {
+        if Opts::TABLE[i].flags.has(OptFlag::runtime) {
             modes[i] = 0o644;
         }
         i += 1;
@@ -344,7 +344,7 @@ fn opt_show(c: &Fs, ca: Option<&Dev>, id: OptId, out: &mut Printbuf)
         }
     };
 
-    opts::opt_to_text(out, Some(c), None, opt, v, OPT_SHOW_FULL_LIST);
+    opts::opt_to_text(out, Some(c), None, opt, v, OptShowFlags::FULL_LIST);
     out.write_bytes(b"\n");
     Ok(())
 }
@@ -372,12 +372,10 @@ fn opt_store(c: &Fs, ca: Option<&Dev>, id: OptId, s: &str) -> Result<(), BchErro
 /// Which options have a file: those of the filesystem's, @fs, or a device's
 /// - but none that's hidden.
 const fn opts_with_files(fs: bool) -> [bool; opts::NR] {
-    let (hidden, fs_opt, dev_opt) =
-        (OptFlags::hidden.into_bits(), OptFlags::fs.into_bits(), OptFlags::device.into_bits());
     let mut which = [false; opts::NR];
     let mut i = 0;
     while i < opts::NR {
-        let flags = Opts::TABLE[i].flags.into_bits();
+        let flags = Opts::TABLE[i].flags;
         /*
          * For options that are both fs and device (currently only
          * @discard), expose only the per-device sysfs entry: the FS-level
@@ -386,8 +384,8 @@ const fn opts_with_files(fs: bool) -> [bool; opts::NR] {
          * no-ops and reads can't disambiguate which scope is being shown.
          * Mount-time @-o discard= remains the only fs-scope handle.
          */
-        which[i] = flags & hidden == 0 &&
-            if fs { flags & fs_opt != 0 && flags & dev_opt == 0 } else { flags & dev_opt != 0 };
+        which[i] = !flags.has(OptFlag::hidden) &&
+            if fs { flags.has(OptFlag::fs) && !flags.has(OptFlag::device) } else { flags.has(OptFlag::device) };
         i += 1;
     }
     which

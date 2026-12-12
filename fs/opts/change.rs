@@ -14,7 +14,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{MemberState, SbFeature, VersionUpgradeOpt};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::locking::{ExclusiveGuard, Mutex};
-use crate::opts::{opt_set_sb, opt_to_text, OPTS, Opt, OptId};
+use crate::opts::{opt_set_sb, opt_to_text, OPTS, Opt, OptId, OptShowFlags};
 use crate::sb::io::SbFieldOps;
 use crate::util::vstructs::Validated;
 use crate::util::Printbuf;
@@ -155,7 +155,7 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, id: OptId, v: u64) {
     if fs.flags.get(FsFlag::started) {
         let mut buf = Printbuf::new();
         write!(buf, "opt change: {}=", id.opt().name);
-        opt_to_text(&mut buf, Some(fs), None, id.opt(), v, 0);
+        opt_to_text(&mut buf, Some(fs), None, id.opt(), v, OptShowFlags::empty());
         if let Some(ca) = ca {
             write!(buf, " dev {}", ca.dev_idx);
         }

@@ -15,7 +15,7 @@ use crate::debug::async_objs::AsyncObjs;
 #[cfg(CONFIG_DEBUG_FS)]
 use crate::debug::debug::BtreeDebug;
 use crate::journal::journal::{Journal, JournalEntryRes};
-use crate::opts::{AtomicOptsMask, Opts, OPT_SHOW_MOUNT_STYLE, OptFlags, OptsMut, OptsPeek};
+use crate::opts::{AtomicOptsMask, Opts, OptFlags, OptShowFlags, OptsMut, OptsPeek};
 use crate::posix::{logged_ops::FsLoggedOps, quota::Quotas};
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::snapshots::{FsSnapshots, subvolume::SubvolInum};
@@ -945,7 +945,7 @@ impl Fs {
 
         let mut mount_opts = Printbuf::new();
         crate::opts::opts_to_text(&mut mount_opts, &opts.load(), Some(self), Some(self.sb_lock().sb().as_unvalidated()),
-                                  None, OptFlags::mount.into_bits(), 0, OPT_SHOW_MOUNT_STYLE);
+                                  None, OptFlags::mount, OptFlags::empty(), OptShowFlags::MOUNT_STYLE);
         if !mount_opts.as_bytes().is_empty() {
             prt!(out, "with options: ");
             out.write_bytes(mount_opts.as_bytes());

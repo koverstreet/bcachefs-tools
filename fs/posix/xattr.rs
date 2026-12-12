@@ -485,7 +485,7 @@ mod vfs {
         }
 
         let mut out = Printbuf::new();
-        opts::opt_to_text(&mut out, Some(fs), None, opt, inode_opts.get(id), 0);
+        opts::opt_to_text(&mut out, Some(fs), None, opt, inode_opts.get(id), opts::OptShowFlags::empty());
 
         if out.allocation_failure() {
             return Err(fs.err(Errcode::ENOMEM_xattr_bcachefs_get_opt_text));

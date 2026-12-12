@@ -157,7 +157,7 @@ use crate::fs::{Dev, Fs, FsFlag, SbLockGuard};
 use crate::init::dev::{DiskSb, DevsMask, FsSb, SbBio, SbHandle, SbIo, SbRoom, SbStorage};
 use crate::init::passes::{self, RecoveryPasses};
 use crate::locking::Guard as _;
-use crate::opts::{opt_from_sb, opt_to_text, OPTS, OPT_SHOW_FULL_LIST, OptFlags, OptId, Opts};
+use crate::opts::{opt_from_sb, opt_to_text, OPTS, OptId, OptShowFlags, Opts};
 use crate::os::bio::{buf_nr_bvecs, Bio, BioBox, BioOwner, BioSubmit};
 use crate::os::blkdev::{logical_block_size, open_by_path, BdevFile, BlockDevice};
 use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC, READ, WRITE};
@@ -898,7 +898,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
             let v = opt_from_sb(sb, opt.id, None);
             write!(out, "{}:\t", opt.name);
             opt_to_text(&mut out, None, Some(sb), opt, v,
-                        OptFlags::human_readable.into_bits() | OPT_SHOW_FULL_LIST);
+                        OptShowFlags::FULL_LIST);
             out.newline();
         }
     }

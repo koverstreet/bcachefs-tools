@@ -13,10 +13,10 @@ fn leak(s: String) -> &'static str {
 }
 
 /// Iterate the options matching flag_filter, calling f for each.
-fn for_each_opt(flag_filter: u32, mut f: impl FnMut(&'static str, &'static Opt)) {
+fn for_each_opt(flag_filter: OptFlags, mut f: impl FnMut(&'static str, &'static Opt)) {
     for opt in &bcachefs_kernel::opts::OPTS {
-        if opt.flags.into_bits() & flag_filter == 0 { continue }
-        if opt.flags.into_bits() & OptFlags::hidden.into_bits() != 0 { continue }
+        if !opt.flags.intersects(flag_filter) { continue }
+        if opt.flags.intersects(OptFlags::hidden) { continue }
         f(opt.name, opt);
     }
 }
@@ -25,13 +25,13 @@ fn for_each_opt(flag_filter: u32, mut f: impl FnMut(&'static str, &'static Opt))
 ///
 /// `flags_all` bits must all be set, `flags_none` bits must not be set.
 /// Returns a formatted multi-line string with option names, types, and help text.
-pub fn opts_usage_str(flags_all: u32, flags_none: u32) -> String {
+pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
     const HELPCOL: usize = 32;
     let mut out = String::new();
 
     for opt in &bcachefs_kernel::opts::OPTS {
-        if opt.flags.into_bits() & flags_all != flags_all { continue }
-        if opt.flags.into_bits() & flags_none != 0 { continue }
+        if !opt.flags.contains(flags_all) { continue }
+        if opt.flags.intersects(flags_none) { continue }
         let name = opt.name;
 
         let mut col = 0;
@@ -95,7 +95,7 @@ pub fn opts_usage_str(flags_all: u32, flags_none: u32) -> String {
 /// options — the sentinel set-file-option uses to delete a per-file option.
 /// Without it, clap's choice validation rejects "-" before the command sees it.
 /// Commands with no removal semantics (set-option, device add) pass false.
-pub fn option_args(flag_filter: u32, allow_remove: bool) -> Vec<Arg> {
+pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
     let mut args = Vec::new();
 
     for_each_opt(flag_filter, |name, opt| {
@@ -177,14 +177,14 @@ pub fn find_opt(name: &str) -> Option<(OptId, &'static Opt)> {
 }
 
 /// Option names matching the filter.
-pub fn option_names(flag_filter: u32) -> Vec<&'static str> {
+pub fn option_names(flag_filter: OptFlags) -> Vec<&'static str> {
     let mut names = Vec::new();
     for_each_opt(flag_filter, |name, _| names.push(name));
     names
 }
 
 /// Extract bcachefs option (name, value) pairs from ArgMatches.
-pub fn options_from_matches(matches: &ArgMatches, flag_filter: u32) -> Vec<(String, String)> {
+pub fn options_from_matches(matches: &ArgMatches, flag_filter: OptFlags) -> Vec<(String, String)> {
     let mut opts = Vec::new();
     for_each_opt(flag_filter, |name, opt| {
         if let Some(val) = matches.get_one::<String>(name) {

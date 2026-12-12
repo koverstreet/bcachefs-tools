@@ -237,7 +237,7 @@ pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &InodeOpts) {
     }
     out.join(",", InodeOptId_arms!(values), |out, (id, v)| {
         write!(out, "{}=", id.opt().name);
-        opts::opt_to_text(out, Some(fs), None, id.opt(), v, 0);
+        opts::opt_to_text(out, Some(fs), None, id.opt(), v, opts::OptShowFlags::empty());
     });
 }
 
