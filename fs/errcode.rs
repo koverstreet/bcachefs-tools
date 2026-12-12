@@ -7,10 +7,10 @@
 //! whether @class is on the chain, errno() is its root: what the VFS and
 //! userspace see.
 //!
-//! ERRCODES, generated from BCH_ERRCODES(), holds each errcode's name and
-//! parent. Parents are written as an errno or an errcode, and `class`
-//! resolves both to numbers - the errnos c::'s, in both builds. An errno's
-//! name is util/errno.rs's: "ENOENT".
+//! An errcode's name is Errcode's; PARENTS, generated from BCH_ERRCODES(),
+//! holds each one's parent. Parents are written as an errno or an errcode,
+//! and `class` resolves both to numbers - the errnos c::'s, in both builds.
+//! An errno's name is util/errno.rs's: "ENOENT".
 //!
 //! A number with no entry has no parent and stands for itself. That includes
 //! codes past Errcode::MAX: the tools and the DKMS module are versioned
@@ -869,9 +869,14 @@ macro_rules! errcode_enum {
         #[stable_enum(open)]
         #[repr(u32)]
         pub enum Errcode {
-            START = 2048,
             $($err = Errcode::START.0 + ($nr as u32),)*
-            MAX = Errcode::START.0 + max_nr(&[$($nr as u32),*]) + 1,
+        }
+
+        /// Where the errcodes start and end: bounds, not errcodes - each
+        /// value has one name.
+        impl Errcode {
+            pub const START: Self = Self(2048);
+            pub const MAX: Self = Self(Self::START.0 + max_nr(&[$($nr as u32),*]) + 1);
         }
     };
 }
@@ -955,19 +960,21 @@ macro_rules! class_of {
     ($class:ident) => { class::$class as u32 };
 }
 
-macro_rules! errcode_table {
+macro_rules! errcode_parents {
     ($(($class:tt, $err:tt, $nr:tt)),* $(,)?) => {
-        static ERRCODES: [Option<(&str, u32)>; N] = {
-            let mut t = [None; N];
-            $(t[$nr] = Some((stringify!($err), class_of!($class)));)*
+        static PARENTS: [u32; N] = {
+            let mut t = [0; N];
+            $(t[$nr] = class_of!($class);)*
             t
         };
     };
 }
-BCH_ERRCODES!(errcode_table);
+BCH_ERRCODES!(errcode_parents);
 
-fn errcode(err: u32) -> Option<(&'static str, u32)> {
-    ERRCODES.get(err.checked_sub(START)? as usize).copied().flatten()
+/// @err's parent: None for an errno, an errcode without one, or a number
+/// past what this version knows.
+fn parent(err: u32) -> Option<u32> {
+    PARENTS.get(err.checked_sub(START)? as usize).copied().filter(|&p| p != 0)
 }
 
 /// A bcachefs error code or errno, positive: errnos below Errcode::START (2048),
@@ -1087,14 +1094,12 @@ impl BchError {
 
     pub fn msg(&self) -> &'static str {
         let e = u32::from(self.code.get());
-        let name = if e < START { Errno::new(e as i32).and_then(Errno::name) } else { errcode(e).map(|(name, _)| name) };
+        let name = if e < START { Errno::new(e as i32).and_then(Errno::name) } else { Errcode(e).name() };
         name.unwrap_or("(Invalid error)")
     }
 
     fn chain(&self) -> impl Iterator<Item = u32> {
-        iter::successors(Some(u32::from(self.code.get())), |&e| {
-            errcode(e).map(|(_, parent)| parent).filter(|&p| p != 0)
-        })
+        iter::successors(Some(u32::from(self.code.get())), |&e| parent(e))
     }
 
     pub fn matches(&self, class: impl Into<BchError>) -> bool {
@@ -1374,6 +1379,13 @@ mod tests {
     fn an_errno_has_its_name() {
         assert_eq!(BchError::from(Errno::ENOMEM).msg(), "ENOMEM");
         assert_eq!(BchError::from(Errno::EHWPOISON).msg(), "EHWPOISON");
+    }
+
+    /// The first errcode is Errcode::START's value: its name is its own
+    #[test]
+    fn an_errcode_has_its_name() {
+        assert_eq!(BchError::from(Errcode::blockdev_io_error).msg(), "blockdev_io_error");
+        assert_eq!(BchError::from(Errcode::transaction_restart).msg(), "transaction_restart");
     }
 
     #[test]
