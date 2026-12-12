@@ -12,8 +12,7 @@ use crate::format::{Bkey, Bpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
 use crate::types::{L1_CACHE_BYTES, SMP_CACHE_BYTES};
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{cast_plain_slice, cast_plain_slice_mut, plain_bytes, plain_bytes_mut,
-    Plain};
+use crate::util::vstructs::{cast_plain_slice_mut, cast_words, plain_bytes, plain_bytes_mut, Plain};
 use cstruct_macros::Plain;
 
 const BFLOAT_FAILED_UNPACKED: u8 = u8::MAX;
@@ -52,11 +51,9 @@ pub(super) fn aux_slice<'a, T: Plain>(aux: &'a [u64], t: &BsetTreeEntry) -> &'a 
     let off = t.aux_data_offset as usize;
     invariant!(off <= aux.len());
 
-    let rest = plain_bytes(&aux[off..]);
-    let bytes = t.size as usize * size_of::<T>();
-    invariant!(bytes <= rest.len());
-
-    cast_plain_slice(&rest[..bytes]).expect("a u64 aligned aux tree")
+    let table = cast_words(&aux[off..]);
+    invariant!(t.size as usize <= table.len());
+    &table[..t.size as usize]
 }
 
 /// Set @t's table in @aux, to its end: as many entries as the last set's can

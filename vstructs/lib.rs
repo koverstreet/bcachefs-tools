@@ -1336,6 +1336,23 @@ pub fn cast_plain_slice_mut<T: Plain>(b: &mut [u8]) -> Option<&mut [T]> {
         .then(|| unsafe { core::slice::from_raw_parts_mut(b.as_mut_ptr().cast::<T>(), b.len() / size_of::<T>()) })
 }
 
+/// The Plain @T's that fit whole in @w: a table kept in a buffer of u64s. T is
+/// no more aligned than a u64, so no check can fail.
+pub fn cast_words<T: Plain>(w: &[u64]) -> &[T] {
+    const { assert!(align_of::<T>() <= align_of::<u64>() && size_of::<T>() != 0) };
+    // SAFETY: u64 aligned, so T aligned; that many T's bytes, all initialized;
+    // T is Plain, so any bytes are one
+    unsafe { core::slice::from_raw_parts(w.as_ptr().cast::<T>(), size_of_val(w) / size_of::<T>()) }
+}
+
+/// cast_words(), mutably.
+pub fn cast_words_mut<T: Plain>(w: &mut [u64]) -> &mut [T] {
+    const { assert!(align_of::<T>() <= align_of::<u64>() && size_of::<T>() != 0) };
+    // SAFETY: as cast_words(); Plain has no padding, so writing a T leaves no
+    // byte of @w uninitialized
+    unsafe { core::slice::from_raw_parts_mut(w.as_mut_ptr().cast::<T>(), size_of_val(w) / size_of::<T>()) }
+}
+
 /// @v's bytes, every one - to write it into bytes that needn't be aligned for
 /// it; or a slice's, to read records out of a buffer of u64s. Reading them
 /// needs them all initialized, NoUninit, not that any bytes are a value.
