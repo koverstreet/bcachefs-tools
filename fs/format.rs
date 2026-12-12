@@ -1181,6 +1181,9 @@ pub enum MetadataVersion {
     /// during reuse don't share a backpointer; stripes have more than two
     /// parity blocks
     inline_data_csum = BCH_VERSION(1, 40),
+    /// 2026-09: Directories that get wiped on mounts and whose contents
+    /// aren't made durable
+    tmpdir = BCH_VERSION(1, 41),
 }
 
 impl MetadataVersion {
@@ -1432,7 +1435,8 @@ pub struct SbFlags6 {
      */
     dirents_sanitized:                  bool,
     #[bits(2)]  write_degraded_action:  WriteDegradedAction,
-    __:                                 u2,
+    tmpdir:                             bool,
+    __:                                 u1,
 }
 
 
@@ -1485,6 +1489,7 @@ pub enum SbFeature {
     no_alloc_info = 21,
     small_image = 22,
     no_default_sb = 23,
+    tmpdir = 24,
 }
 
 #[stable_enum(open)]
