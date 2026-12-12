@@ -23,10 +23,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// Check if a superblock has an encrypted passphrase set.
 pub fn sb_is_encrypted(sb: &DiskSb) -> bool {
-    sb.sb()
-        .crypt()
-        .map(|c| c.key().is_encrypted())
-        .unwrap_or(false)
+    sb.sb().crypt().is_some_and(|c| c.key().is_encrypted())
 }
 
 /// Target keyring for key storage.

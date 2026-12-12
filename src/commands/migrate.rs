@@ -408,7 +408,7 @@ fn migrate_fs(
         .map_err(|e| anyhow!("error getting size of {dev_path}: {e}"))?;
     c_dev.fs_size = dev_size;
 
-    let block_size = crate::commands::format_util::pick_block_size(&fs_opts, std::slice::from_ref(&c_dev));
+    let block_size = crate::commands::format_util::pick_block_size(std::slice::from_ref(&c_dev));
     fs_opts.set_block_size(block_size as u16);
 
     let bucket_size = crate::commands::format_util::pick_bucket_size(&fs_opts, std::slice::from_ref(&c_dev));

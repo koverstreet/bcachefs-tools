@@ -40,6 +40,7 @@ pub struct FormatOpts<'a> {
 /// Device options for formatting — Rust replacement for C struct dev_opts.
 ///
 /// Owns the file descriptor and string data.
+#[derive(Default)]
 pub struct DevOpts {
     file: Option<OwnedFd>,
     pub path: CString,
@@ -56,16 +57,7 @@ pub struct DevOpts {
 impl DevOpts {
     /// Create a new DevOpts with the given path, no fd yet.
     pub fn new(path: CString) -> Self {
-        DevOpts {
-            file: None,
-            path,
-            opt_strs: Vec::new(),
-            sb_offset: 0,
-            sb_end: 0,
-            nbuckets: 0,
-            fs_size: 0,
-            opts: Default::default(),
-        }
+        DevOpts { path, ..Default::default() }
     }
 
     /// The device fd, for interfaces that take raw fds.
@@ -152,7 +144,7 @@ pub fn format(
         }
     }
 
-    let block_size = fs_opts.block_size.unwrap_or_else(|| pick_block_size(&fs_opts, dev_slice) as u16);
+    let block_size = fs_opts.block_size.unwrap_or_else(|| pick_block_size(dev_slice) as u16);
     fs_opts.set_block_size(block_size);
 
     if block_size < 512 {
@@ -478,10 +470,7 @@ fn total_system_ram() -> u64 {
 }
 
 fn rounddown_pow_of_two(v: u64) -> u64 {
-    if v == 0 {
-        return 0;
-    }
-    1u64 << (63 - v.leading_zeros())
+    v.checked_ilog2().map_or(0, |b| 1 << b)
 }
 
 /// Pick the filesystem-wide block size based on device sizes and topology.
@@ -492,21 +481,18 @@ fn rounddown_pow_of_two(v: u64) -> u64 {
 /// to 512 bytes to avoid wasting space.
 ///
 /// Returns the block size in bytes.
-pub fn pick_block_size(_fs_opts: &OptsGiven, dev_slice: &[DevOpts]) -> u32 {
+pub fn pick_block_size(dev_slice: &[DevOpts]) -> u32 {
     let total_size: u64 = dev_slice.iter().map(|d| d.fs_size).sum();
 
     let block_size = if total_size >= 1u64 << 30 {
-        let mut bs = 4096u32;
-        for dev in dev_slice.iter() {
-            bs = bs.max(crate::wrappers::bdev::get_blocksize_physical_hint(dev.as_fd()));
-        }
-        bs
+        dev_slice.iter()
+            .map(|dev| crate::wrappers::bdev::get_blocksize_physical_hint(dev.as_fd()))
+            .fold(4096, u32::max)
     } else {
-        512u32
+        512
     };
 
-    block_size
-        .min((u16::MAX as u32 >> 1) + 1)
+    block_size.min((u16::MAX as u32 >> 1) + 1)
 }
 
 /// Pick the filesystem-wide bucket size based on device sizes and options.
@@ -517,14 +503,9 @@ pub fn pick_bucket_size(opts: &OptsGiven, devs: &[DevOpts]) -> u64 {
     let mut bucket_size = (opts.block_size_or_default() as u64).max(btree_node_size_min(opts));
 
     let min_dev_size = Member::MIN_NBUCKETS as u64 * bucket_size;
-    for dev in devs {
-        if dev.fs_size < min_dev_size {
-            let path = dev.path.to_string_lossy();
-            die(&format!(
-                "cannot format {}, too small ({} bytes, min {})",
-                path, dev.fs_size, min_dev_size
-            ));
-        }
+    if let Some(dev) = devs.iter().find(|dev| dev.fs_size < min_dev_size) {
+        die(&format!("cannot format {}, too small ({} bytes, min {min_dev_size})",
+                     dev.path.to_string_lossy(), dev.fs_size));
     }
 
     let total_fs_size: u64 = devs.iter().map(|d| d.fs_size).sum();
