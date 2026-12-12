@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use bcachefs_kernel::data_structures::enum_set::{BitEnum, EnumSet};
-use bcachefs_kernel::util::names::Names;
+use bcachefs_kernel::util::names::{self, Names};
 use crossterm::{cursor, execute, terminal};
 
 /// Print error to stderr and exit with failure status.
@@ -72,6 +72,14 @@ pub fn holes(ranges: &[Range<u64>], end: u64) -> impl Iterator<Item = Range<u64>
     let starts = iter::once(0).chain(ranges.iter().map(|r| r.end));
     let ends = ranges.iter().map(|r| r.start).chain(iter::once(end));
     starts.zip(ends).map(|(start, end)| start..end).filter(|h| !h.is_empty())
+}
+
+/// A clap value parser of @T's names - as --help lists them - giving the @T
+/// of the name.
+pub fn names_parser<T: Names + Send + Sync>() -> impl clap::builder::TypedValueParser<Value = T> {
+    use clap::builder::TypedValueParser as _;
+    clap::builder::PossibleValuesParser::new(T::NAMES)
+        .map(|n| names::value_of(&n).expect("one of its NAMES"))
 }
 
 /// A walkdir error as "path: error", its path under @root: a walk from

@@ -14,12 +14,12 @@ use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::sb::members_format;
 use bcachefs_kernel::path_to_cstr;
-use clap::{Arg, ArgAction, Command, Parser, ValueEnum};
+use clap::{Arg, ArgAction, Command, Parser};
 
 use crate::commands::opts::{option_args, options_from_matches, set_opt_val};
 use crate::device_multipath::{find_multipath_holder, warn_multipath_component};
 use crate::device_scan::OpenedFs;
-use crate::util::{fmt_bytes_human, fmt_duration_human, fmt_sectors_human, parse_human_size};
+use crate::util::{fmt_bytes_human, fmt_duration_human, fmt_sectors_human, names_parser, parse_human_size};
 
 use crate::wrappers::{handle::BcachefsHandle, sysfs::{self, bcachefs_kernel_version}};
 
@@ -267,25 +267,6 @@ fn cmd_device_remove(cli: RemoveCli) -> Result<()> {
         .with_context(|| format!("removing device '{}'", cli.device))
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum MemberState {
-    Rw,
-    Ro,
-    Evacuating,
-    Spare,
-}
-
-impl MemberState {
-    fn state(self) -> members_format::MemberState {
-        match self {
-            MemberState::Rw         => members_format::MemberState::rw,
-            MemberState::Ro         => members_format::MemberState::ro,
-            MemberState::Evacuating => members_format::MemberState::evacuating,
-            MemberState::Spare      => members_format::MemberState::spare,
-        }
-    }
-}
-
 fn device_size(dev: &str) -> Result<u64> {
     let f = std::fs::File::open(dev)
         .with_context(|| format!("opening {}", dev))?;
@@ -308,9 +289,9 @@ pub struct SetStateCli {
     #[arg(short = 'o', long)]
     offline: bool,
 
-    /// New member state: rw, ro, evacuating, or spare
-    #[arg(value_enum)]
-    new_state: MemberState,
+    /// New member state
+    #[arg(value_parser = names_parser::<members_format::MemberState>())]
+    new_state: members_format::MemberState,
 
     /// Device path or numeric device index
     device: String,
@@ -321,7 +302,7 @@ pub struct SetStateCli {
 
 fn cmd_device_set_state(cli: SetStateCli) -> Result<()> {
 
-    let new_state = cli.new_state.state();
+    let new_state = cli.new_state;
 
     if cli.offline {
         if cli.device.parse::<u32>().is_ok() {

@@ -11,19 +11,12 @@ use crossterm::{
     terminal::{self, ClearType},
 };
 
-use crate::util::run_tui;
+use crate::util::{names_parser, run_tui};
 use crate::wrappers::accounting::{DiskAccountingType, ReconcileType};
 use bcachefs_kernel::alloc::accounting_format::DiskAccountingPosRef as Acct;
 use crate::wrappers::handle::BcachefsHandle;
-use bcachefs_kernel::util::{names::{self, Names}, Printbuf, Sectors, ToText};
+use bcachefs_kernel::util::{names::Names, Printbuf, Sectors, ToText};
 use crate::wrappers::sysfs;
-
-/// The reconcile types by name, as they print - and as --help lists them.
-fn reconcile_type() -> impl clap::builder::TypedValueParser<Value = ReconcileType> {
-    use clap::builder::TypedValueParser as _;
-    clap::builder::PossibleValuesParser::new(ReconcileType::NAMES)
-        .map(|n| names::value_of(&n).expect("one of its NAMES"))
-}
 
 fn all() -> Vec<ReconcileType> {
     ReconcileType::VALUES.to_vec()
@@ -42,7 +35,7 @@ pub struct StatusCli {
     _help: (),
 
     /// Reconcile types to display (comma-separated)
-    #[arg(short = 't', long = "types", value_delimiter = ',', value_parser = reconcile_type())]
+    #[arg(short = 't', long = "types", value_delimiter = ',', value_parser = names_parser::<ReconcileType>())]
     types: Vec<ReconcileType>,
 
     /// Filesystem mountpoint
@@ -59,7 +52,7 @@ pub struct WaitCli {
     _help: (),
 
     /// Reconcile types to wait on (comma-separated)
-    #[arg(short = 't', long = "types", value_delimiter = ',', value_parser = reconcile_type())]
+    #[arg(short = 't', long = "types", value_delimiter = ',', value_parser = names_parser::<ReconcileType>())]
     types: Vec<ReconcileType>,
 
     /// Filesystem mountpoint
