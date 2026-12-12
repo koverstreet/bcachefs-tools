@@ -146,7 +146,6 @@ use crate::c;
 use crate::data::checksum::{csum_err_msg, csum_vstruct};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
 use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
-use bitvec::array::BitArray;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
@@ -166,10 +165,10 @@ use crate::sb::counters_format::SbFieldCounters;
 use crate::sb::downgrade::set_upgrade_incompat;
 use crate::sb::downgrade_format::SbFieldDowngrade;
 use crate::sb::errors::SbErrorId;
-use crate::sb::errors_format::SbFieldErrorsV2;
+use crate::sb::errors_format::{SbErrorIds, SbFieldErrorsV2};
 use crate::sb::members::{self, DevReadRefKind, SbMembersMut};
 use crate::sb::members_format::{MEMBERS_MAX, MemberErrorType, SbFieldMembersV2};
-use crate::types::{bits_to_longs, le64_bits, le64_bits_mut, Le32, Le64};
+use crate::types::{Le32, Le64};
 use crate::util::alloc::{arc_new, AllocError, Arc, Flags, Vec};
 use crate::util::errno::Errno;
 use crate::util::gather::{Gather, Scope};
@@ -235,7 +234,7 @@ pub struct SbCpu {
     pub features: SbFeatures,
     pub compat: SbCompats,
     pub recovery_passes_required: RecoveryPasses,
-    pub errors_silent: BitArray<[usize; bits_to_longs(SbErrorId::NR as usize)]>,
+    pub errors_silent: SbErrorIds,
     pub btrees_lost_data: crate::Btrees,
     pub btrees_clean: crate::Btrees,
 
@@ -1619,7 +1618,8 @@ impl<'a> SbWrite<'a> {
     pub fn set_err_silent(&mut self, err: SbErrorId) -> bool {
         let ext = self.field_mut::<SbFieldExt<Validated>>()
             .expect("an ext section: a mounted filesystem's superblock has one");
-        let was = le64_bits_mut(&mut ext.errors_silent).replace(err.0 as usize, true);
+        let was = ext.errors_silent.has(err);
+        ext.errors_silent |= err;
         self.record(!was)
     }
 
@@ -2750,16 +2750,12 @@ pub(crate) fn sb_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
     match handle.field::<SbFieldExt<Validated>>() {
         Some(e) => {
             cpu.recovery_passes_required.set(e.recovery_passes_required.passes());
-
-            const _: () = assert!(SbErrorId::NR as usize <= 8 * 64, "errors_silent is [Le64; 8]");
-            let silent = le64_bits(&e.errors_silent);
-            cpu.errors_silent.set((0..SbErrorId::NR as usize).filter(|&id| silent.test(id)).collect());
-
+            cpu.errors_silent.set(e.errors_silent);
             cpu.btrees_lost_data.set(e.btrees_lost_data());
             // grown since: 0 in an older version's section
             cpu.btrees_clean.set(e.btrees_clean());
         }
-        None => cpu.errors_silent.set(BitArray::ZERO),
+        None => cpu.errors_silent.set(SbErrorIds::empty()),
     }
 
     let _ = SbFieldMembersV2::<Validated>::to_cpu(fs, sb);
@@ -2974,7 +2970,7 @@ mod tests {
     use crate::init::dev::SbHandle;
     use crate::posix::quota_format::SbFieldQuota;
     use crate::sb::counters_format::SbFieldCounters;
-    use crate::sb::errors_format::{SbErrorId, SbFieldErrorsV2};
+    use crate::sb::errors_format::{SbErrorId, SbErrorIds, SbFieldErrorsV2};
     use crate::types::Le32;
     use crate::util::vstructs::{cast_plain_mut, plain_bytes, plain_bytes_mut, Head, Unvalidated,
         VStructError, Validated};
@@ -3047,11 +3043,12 @@ mod tests {
     fn sb_field_get_short_section() {
         let mut buf = [u64::MAX; 16];
         buf[..11].fill(0);
-        buf[3] = 0x5a;                          // errors_silent[0]
+        buf[3] = 0x5a;                          // errors_silent: ids 1, 3, 4 and 6
         let f = field(&mut buf, SbFieldType::ext, 11);
 
         let Ok(AnySbFieldRef::ext(e)) = f.typed() else { panic!("an ext section") };
-        assert_eq!(e.errors_silent[0].get(), 0x5a);
+        let silent: SbErrorIds = [1, 3, 4, 6].into_iter().map(SbErrorId).collect();
+        assert!(e.errors_silent == silent);
         assert!(e.btrees_lost_data().is_empty());
         assert!(e.btrees_clean().is_empty());
         assert!(e.whole().is_none());
@@ -3059,7 +3056,7 @@ mod tests {
 
         // and as the one arm field() asks for
         let e = f.arm::<SbFieldExt<Validated>>().expect("an ext section");
-        assert!(e.errors_silent[0].get() == 0x5a && e.btrees_lost_data().is_empty());
+        assert!(e.errors_silent == silent && e.btrees_lost_data().is_empty());
         assert!(f.arm::<SbFieldCrypt<Validated>>().is_none());
     }
 

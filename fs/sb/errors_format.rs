@@ -19,6 +19,7 @@ pub enum FsckFlag {
 #[stable_enum(open)]
 #[nr]
 #[arm_columns(flags: FsckFlags)]
+#[mask(SbErrorIds: [u64; 8], le)]
 #[repr(u32)]
 pub enum SbErrorId {
     clean_but_journal_not_empty = 0,

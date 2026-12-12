@@ -43,7 +43,7 @@ use crate::sb::io::{check_version_downgrade, sb_upgrade, SbWrite};
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume};
 use crate::snapshots::snapshot::snapshots_read;
 use crate::snapshots::subvolume::{self, SubvolInum};
-use crate::types::Le64;
+use crate::sb::errors_format::SbErrorIds;
 use crate::util::vstructs::Validated;
 use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf};
 use crate::{btree_trans, fs_fatal_error, fsck_err_on, message, mustfix_fsck_err,
@@ -1176,7 +1176,7 @@ pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {
         w.sb_mut().set_clean(false);
 
         let ext = w.ext_mut();
-        ext.errors_silent.fill(Le64::new(0));
+        ext.errors_silent = SbErrorIds::empty();
         ext.recovery_passes_required = RecoveryPassStables::empty();
         w.dirty();
     }

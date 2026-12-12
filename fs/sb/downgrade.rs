@@ -14,8 +14,8 @@ use crate::fs::{Fs, FsFlag, SbLockGuard};
 use crate::init::{dev::DiskSb, passes::{self, RecoveryPasses, RecoveryPassStables}};
 use crate::sb::downgrade_format::{SbFieldDowngrade, SbFieldDowngradeEntry};
 use crate::sb::errors::{prt_error_ids, SbErrorId};
+use crate::sb::errors_format::SbErrorIds;
 use crate::sb::io::{SbFieldOps, SbResize};
-use crate::types::{le64_bits_mut, Le64};
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::vstructs::{ArmRef, Head, Unsized, Unvalidated, Validated};
 use crate::util::Printbuf;
@@ -242,8 +242,8 @@ fn set_upgrade(sb: &mut DiskSb, table: &[UpDown], old: MetadataVersion, new: Met
     for i in table.iter().filter(|i| old < i.version && i.version <= new) {
         let fsck = if i.all_fsck { passes::fsck_passes() } else { RecoveryPasses::empty() };
         ext.recovery_passes_required |= (i.passes | fsck).stable();
-        for e in i.errors {
-            le64_bits_mut(&mut ext.errors_silent).set(e.0 as usize, true);
+        for &e in i.errors {
+            ext.errors_silent |= e;
         }
     }
 }
@@ -287,7 +287,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
     let Some(d) = handle.field::<Section>() else { return };
 
     let mut passes = RecoveryPassStables::empty();
-    let mut silent = [Le64::new(0); 8];
+    let mut silent = SbErrorIds::empty();
     for e in d.start.iter() {
         let minor = e.version.get().minor();
         if !(new_minor < minor && minor <= old_minor) {
@@ -295,21 +295,16 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
         }
 
         passes |= e.recovery_passes;
-        for id in e.errors.iter().map(|id| usize::from(id.get())) {
-            if id < SbErrorId::NR as usize {
-                cpu.errors_silent.place().set(id, true);
-            }
-            if id < silent.len() * 64 {
-                le64_bits_mut(&mut silent).set(id, true);
-            }
+        // an id past the set's bits is none this version can silence
+        for id in e.errors.iter().filter_map(|id| SbErrorIds::try_of(SbErrorId(id.get().into()))) {
+            silent |= id;
         }
     }
+    *cpu.errors_silent.place() |= silent;
 
     let ext = ext(sb);
     ext.recovery_passes_required |= passes;
-    for (w, s) in ext.errors_silent.iter_mut().zip(silent) {
-        *w |= s.get();
-    }
+    ext.errors_silent |= silent;
 }
 
 // A DOWNGRADE_STRIPES row is written into its version's DOWNGRADE entry: one

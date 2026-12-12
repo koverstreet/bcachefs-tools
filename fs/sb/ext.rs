@@ -8,7 +8,7 @@ use core::mem::offset_of;
 use crate::format::{Sb, SbFieldExt, SbFieldExtWhole};
 use crate::fs::Fs;
 use crate::sb::{errors::{prt_error_ids, SbErrorId}, io::SbFieldOps};
-use crate::types::{le64_bits, Le64};
+use crate::types::Le64;
 use crate::util::{vstructs::{InPlace, Unvalidated, Validated}, Printbuf, ToText};
 
 type Section = SbFieldExt<Validated>;
@@ -35,9 +35,7 @@ impl SbFieldOps for Section {
         out.newline();
 
         write!(out, "Errors to silently fix:\t");
-        let silent = le64_bits(&e.errors_silent).iter_ones();
-        prt_error_ids(out, silent.take_while(|&id| id < SbErrorId::NR as usize)
-                                 .map(|id| SbErrorId(id as u32)));
+        prt_error_ids(out, e.errors_silent.into_iter().filter_map(SbErrorId::known));
         out.newline();
 
         prt_btrees(out, "Btrees with missing data", e.btrees_lost_data());

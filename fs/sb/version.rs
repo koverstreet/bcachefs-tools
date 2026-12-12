@@ -12,7 +12,7 @@ use crate::prt;
 use crate::sb::downgrade::{ext, sb_set_downgrade, sb_set_upgrade};
 use crate::sb::errors::SbErrorId;
 use crate::sb::io::{check_version_downgrade, sb_upgrade};
-use crate::types::{le64_bits_mut, Le64};
+use crate::types::Le64;
 use crate::util::{rcu::read_lock, Printbuf, ToText};
 
 /// Older than this, an upgrade isn't optional
@@ -144,9 +144,7 @@ pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
         let ext = ext(&mut sb);
         ext.recovery_passes_required |=
             (RecoveryPass::check_extents_to_backpointers | RecoveryPass::check_backpointers_to_extents).stable();
-        let silent = le64_bits_mut(&mut ext.errors_silent);
-        silent.set(SbErrorId::backpointer_to_missing_ptr.0 as usize, true);
-        silent.set(SbErrorId::ptr_to_missing_backpointer.0 as usize, true);
+        ext.errors_silent |= SbErrorId::backpointer_to_missing_ptr | SbErrorId::ptr_to_missing_backpointer;
     }
 
     fs.flags.set(Flag::sb_dirty, true);

@@ -34,6 +34,7 @@ use crate::os::workqueue::{Queue, ReffedWork};
 use crate::posix::{inode, inode_format::BCACHEFS_ROOT_INO};
 use crate::sb::io::{SbFieldOps, SbResize, SbWrite};
 use crate::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::{self, SubvolInum}};
+use crate::sb::errors_format::SbErrorIds;
 use crate::types::{Le32, Le64};
 use crate::util::place::Contained;
 use crate::util::vstructs::{Head, Unvalidated, Validated};
@@ -383,7 +384,7 @@ fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
     // the runner takes each pass off current_passes before running it: none
     // left, this was the last
     if fs.recovery.runner.current_passes.get().is_empty() {
-        ext.errors_silent.fill(Le64::new(0));
+        ext.errors_silent = SbErrorIds::empty();
     }
 
     if let Some(e) = entry_mut(fs, &mut sb, pass) {

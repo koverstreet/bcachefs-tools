@@ -999,7 +999,7 @@ pub struct SbFieldClean {
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct SbFieldExt {
     pub recovery_passes_required: RecoveryPassStables,
-    pub errors_silent: [Le64; 8],
+    pub errors_silent: crate::sb::errors_format::SbErrorIds,
     pub btrees_lost_data: Btrees,
     #[members]
     pub flags0: SbFieldExtFlags0,
