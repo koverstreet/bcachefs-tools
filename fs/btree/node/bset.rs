@@ -325,9 +325,7 @@ impl NodeContentsView<'_> {
 
         for t in self.sets() {
             for (_, k) in t.keys() {
-                if !k.key_type().is_deleted() {
-                    nr.account_key_add(t.set, k);
-                }
+                nr.account_key_add(t.set, k);
             }
         }
         nr
@@ -635,9 +633,7 @@ impl LastBsetMut<'_> {
         s.buf[w + src_key.len()..w + u64s].copy_from_slice(val);
         BkeyP::from_slice_mut(&mut s.buf[w..w + u64s]).expect("a key just inserted").set_u64s(u64s);
 
-        if !insert.k.key_type().is_deleted() {
-            s.contents.nr.account_key_add(s.set, key_at(s.buf, where_));
-        }
+        s.contents.nr.account_key_add(s.set, key_at(s.buf, where_));
 
         if src_u64s != clobber_u64s {
             self.bset_fix_lookup_table(where_, clobber_u64s, src_u64s);
