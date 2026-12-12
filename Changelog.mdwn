@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.40.1 - Sat Dec 12 2026
+
+### Packaging:
+
+ - v1.40.0 was tagged with Cargo.toml still at 1.39.7, which DKMS takes its
+   version from: the 1.40.0 packages installed the module source as
+   `bcachefs-1.39.7`, and `modinfo` reported 1.39.7.
+ - The vendored release tarball didn't build (GH #1272): its
+   `.cargo/config.toml` had lost the `[env]` section, which sets
+   `RUSTC_BOOTSTRAP` for our own crates.
+ - Debian: `bcachefs-kernel-dkms` depends on rustc and rust-src (>= 1.89),
+   and takes the headers of any Proxmox kernel series
+   (`proxmox-default-headers`, or 7.3, 7.0 or 6.17).
+
+### Fixes:
+
+ - fsck: a live snapshot with no subvolume, and neither a root inode nor a
+   snapshot tree master to rebuild one around, failed the mount with
+   `fsck_repair_unimplemented` ("can't rebuild a subvolume for it"). fsck
+   creates this state itself: a subvolume deleted by an older version, whose
+   deletion missed some keys, has its snapshot undeleted because data is
+   still accounted to it. The subvolume is now rebuilt around a new, empty
+   root directory and reattached in `lost+found`, with what's left of its
+   contents in its own `lost+found`.
+ - `bcachefs device add --failure_domain=` added the device with no failure
+   domain.
+
+Most of the rest is internal: options, inode options, enums, sets of enum
+values and flag words are typed throughout, replacing integers and
+hand-built masks.
+
 ## v1.40.0 - Sat Dec 12 2026
 
 ### Major changes:
