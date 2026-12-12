@@ -275,7 +275,12 @@ pub struct BtreeNrKeys {
 }
 
 impl BtreeNrKeys {
+    /// A deleted key isn't counted.
     fn account_key(&mut self, set: usize, k: ThinRef<'_, BkeyP<impl State>>, sign: i16) {
+        if k.key_type().is_deleted() {
+            return;
+        }
+
         let u64s = k.u64s() as i16 * sign;
 
         self.live_u64s = self.live_u64s.wrapping_add_signed(u64s);
