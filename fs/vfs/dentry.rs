@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! A dentry's bcachefs side: our dentries are InodeInfo's, and what of them
-//! is bcachefs's - inode options, xattr prefixes; the dentry itself is
-//! os::dentry's.
+//! is bcachefs's - inode options; the dentry itself is os::dentry's.
 
-use core::ffi::CStr;
-
-use crate::posix::{inode::InodeUnpacked, xattr::XattrType};
+use crate::posix::inode::InodeUnpacked;
 
 use crate::posix::inode_info::InodeInfo;
 
@@ -19,11 +16,5 @@ impl<'a> Dentry<'a> {
     /// inode option on this one inherits from.
     pub fn parent_inode(&self) -> Option<InodeUnpacked> {
         self.with_parent_inode(|dir| dir.map(|dir| dir.inode()))
-    }
-
-    /// The prefix xattrs of @ty list under, here - None for a type that
-    /// isn't listed, or that the caller may not see.
-    pub fn xattr_list_prefix(&self, ty: XattrType) -> Option<&'static CStr> {
-        crate::posix::xattr::list_prefix(ty, *self)
     }
 }

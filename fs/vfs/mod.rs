@@ -2,6 +2,7 @@
 
 #![allow(non_camel_case_types)]
 
+pub mod acl;
 pub mod attr;
 pub mod buffered;
 pub mod buffered_write;
@@ -26,6 +27,7 @@ pub mod status_fd;
 pub mod super_block;
 pub mod ioctl;
 pub mod writeback;
+pub mod xattr;
 
 use crate::data::in_flight::InFlight;
 use crate::data_structures::fast_list::FastList;

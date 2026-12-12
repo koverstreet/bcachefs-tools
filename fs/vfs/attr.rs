@@ -14,7 +14,6 @@ use crate::c;
 use crate::errcode::BchError;
 use crate::os::{inode_ops::InodeAttrs, kernel::dev_to_kernel, posix_acl::{AclType, PosixAcl}};
 use crate::os::{iattr::SetAttr, super_block::IsInode};
-use crate::posix::acl;
 use crate::posix::fileattr::FileattrSet;
 use crate::posix::inode_format::InodeFlags as F;
 use crate::posix::inode_info::InodeInfo;
@@ -22,6 +21,7 @@ use crate::posix::mode::umode_t;
 use crate::snapshots::subvolume;
 
 use super::dentry::Dentry;
+use super::{acl, xattr};
 
 impl InodeAttrs for InodeInfo {
     type Error = BchError;
@@ -110,6 +110,6 @@ impl InodeAttrs for InodeInfo {
     }
 
     fn listxattr(dentry: Dentry<'_>, buf: Option<&mut [u8]>) -> Result<usize, BchError> {
-        crate::posix::xattr::listxattr(&dentry.inode(), |ty| dentry.xattr_list_prefix(ty).map(CStr::to_bytes), buf)
+        crate::posix::xattr::listxattr(&dentry.inode(), |ty| xattr::list_prefix(ty, dentry).map(CStr::to_bytes), buf)
     }
 }
