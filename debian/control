@@ -62,7 +62,7 @@ Depends: ${misc:Depends},
 	 initramfs-tools | linux-initramfs-tool,
 	 linux-headers-generic (>= 6.16) |
 	 linux-headers-generic-hwe-24.04 (>= 6.16) |
-	 proxmox-headers-6.17 [amd64] |
+	 proxmox-default-headers [amd64] | proxmox-headers-7.3 [amd64] | proxmox-headers-7.0 [amd64] | proxmox-headers-6.17 [amd64] |
 	 linux-headers-amd64 (>= 6.16) [amd64] | linux-headers-cloud-amd64 (>= 6.16) [amd64] | linux-headers-rt-amd64 (>= 6.16) [amd64] |
 	 linux-headers-arm64 (>= 6.16) [arm64] | linux-headers-cloud-arm64 (>= 6.16) [arm64] | linux-headers-rt-arm64 (>= 6.16) [arm64] |
 	 linux-headers-ppc64el (>= 6.16) [ppc64el] | linux-headers-cloud-ppc64el (>= 6.16) [ppc64el] | linux-headers-rt-ppc64el (>= 6.16) [ppc64el] |
