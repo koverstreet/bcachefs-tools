@@ -179,6 +179,7 @@ impl<'a, 't> TransAttempt<'t> {
              */
             trans.set_has_interior_updates(true);
 
+            let mut key = key.leak();
             if !skip_triggers {
                 let mut op = TriggerOp::new(btree, u32::from(level) + 1, BkeySC::from(&*old), key.reborrow(),
                                             UpdateTriggerFlags::INSERT |
@@ -202,15 +203,14 @@ impl<'a, 't> TransAttempt<'t> {
         // the commit dropped the update as a noop
         let res = DiskReservation::new(fs);
         let key = self.commit_then(Some(&res), flags, |paths| {
-            let mut k = NodeKey::default();
-            match &root_key {
-                Some(key) => k.set_key(key.as_sc()),
-                None => k.set_key(paths.update_keys()
+            let k = match &root_key {
+                Some(key) => NodeKey::init(key.as_sc()),
+                None => NodeKey::init(paths.update_keys()
                     .find(|(e, u)| e.bits.btree_id() == btree &&
                                    Some(e.bits.level()) == level.parent() &&
-                                   u.k.p == pos)?.1),
-            }
-            Some(k)
+                                   u.k.p == pos)?.1.as_sc()),
+            };
+            Some(k.unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}")))
         })?;
         let Some(key) = key else { return Ok(false) };
 

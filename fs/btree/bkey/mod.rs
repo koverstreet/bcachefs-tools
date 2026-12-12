@@ -75,7 +75,8 @@
 //! reference it is. A form trait builds on it for every form of key whose V
 //! has it: BkeyVPtrs (the entry walk), BkeyVPtrsEdit (editing the entries),
 //! BkeyVExtents (the unwritten and reservation tests). bkey::prelude has the
-//! form traits.
+//! form traits, and KeyCursor, what holds a key in place and a key is copied
+//! to.
 //! What changes a key's size - inserting and dropping entries, dropping
 //! pointers, cutting an extent - is TransBkey's alone: the other forms don't
 //! know where the key is held, and its room does.

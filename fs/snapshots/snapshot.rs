@@ -1114,8 +1114,7 @@ pub fn tree_create<'a, 't, R>(t: &'a TransAttempt<'t>,
         r => r?,
     }
 
-    let mut k = t.bkey_alloc_typed::<SnapshotTree>()?;
-    k.k_mut().p = iter.pos().into();
+    let k = t.bkey_reassemble(BkeySC::<SnapshotTree>::from(&BkeyI::at(iter.pos())))?;
     t.edit_update(&iter, k, UpdateTriggerFlags::empty(), fill)
 }
 
@@ -1138,11 +1137,7 @@ fn create_snapids(
             _ => return fs.throw(Errcode::ENOSPC_snapshot_create),
         };
 
-        let mut n = t.bkey_alloc_typed::<Snapshot>()?;
-        n.k_mut().p = p;
-
-        let v = n.v_mut();
-        v.flags    = Default::default();
+        let mut v = Snapshot::default();
         v.parent   = parent.into();
         v.subvol   = subvol.into();
         v.tree     = tree.into();
@@ -1156,7 +1151,8 @@ fn create_snapids(
 
         v.set_state(SnapshotState::live);
 
-        mark_snapshot(fs, BkeySC::from(n.as_ref()))?;
+        let n = t.alloc_dst(BkeyI::new(p.into(), v))?;
+        mark_snapshot(fs, BkeySC::from(&*n))?;
         t.update(&iter, n, UpdateTriggerFlags::empty())?;
 
         *new_id = p.offset as u32;

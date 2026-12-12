@@ -9,8 +9,7 @@
 //! its slice - a whole u64 at once where the slice has 8 bytes, as most do.
 //! The _fast ones move a whole u64 whatever the length, so the buffer needs
 //! room past where its data ends - as C's did, up to 8 bytes: what the slack
-//! after a btree node's keys, a cached key, or bkey_reassemble_room()'s copy
-//! is for. Both give the same values, and the same errors.
+//! after a btree node's keys, or a cached key, is for. Both give the same values, and the same errors.
 //!
 //! What's under 8 bytes is loaded and stored by overlapping power of two
 //! accesses - what an inlined memcpy() of a length known only at runtime is

@@ -25,7 +25,7 @@ use bcachefs_kernel::c;
 use bcachefs_kernel::posix::acl_format::AclEntry;
 use bcachefs_kernel::posix::inode_format::InodeFlags;
 use bcachefs_kernel::alloc::capacity::{DiskReservation, ReservationFlags};
-use bcachefs_kernel::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX,
+use bcachefs_kernel::data::extents_format::{Extent, ExtentPtr, BKEY_EXTENT_U64s_MAX,
     BKEY_EXTENT_VAL_U64s_MAX};
 use bcachefs_kernel::data::reconcile::trigger::SetNeedsReconcileCtx;
 use bcachefs_kernel::posix::inode::InodeUnpacked;
@@ -35,9 +35,8 @@ use bcachefs_kernel::posix::mode::{umode_t, S_IFREG};
 use bcachefs_kernel::snapshots::subvolume;
 use bcachefs_kernel::btree::bkey::{spos, BkeyI, BkeyV, BKEY_U64S};
 use bcachefs_kernel::btree::iter::{CommitFlags, UpdateTriggerFlags};
-use bcachefs_kernel::data::extents::bkey_append_ptr;
-use bcachefs_kernel::data_structures::dst_room::DstRoomIn;
-use bcachefs_kernel::format::{BkeyType, Btree, Bkey};
+use bcachefs_kernel::data_structures::dst_room::{Cursor as _, DstRoomIn};
+use bcachefs_kernel::format::Btree;
 use bcachefs_kernel::posix::inode_opts::get_io_opts;
 use bcachefs_kernel::util::rcu::read_lock;
 use bcachefs_kernel::util::HumanReadable;
@@ -288,9 +287,7 @@ fn acl_from_xattr(value: &[u8]) -> Option<Vec<u8>> {
                                u32::from_le_bytes([e[4], e[5], e[6], e[7]])).ok())
         .collect::<Option<_>>()?;
 
-    let mut out = vec![0u8; acl::encoded_len(entries.iter().copied())];
-    acl::encode(entries.iter().copied(), &mut out);
-    Some(out)
+    Some(acl::encode(entries.iter().copied()).collect())
 }
 
 fn write_data(
@@ -366,16 +363,13 @@ fn link_data(
         let b = ca.sector_to_bucket(physical);
         let sectors = (bucket_size - (physical & (bucket_size - 1))).min(length);
 
-        let mut k = DstRoomIn::<BkeyI, [u64; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
-        k.k = Bkey {
-            type_: BkeyType::extent.0 as u8,
-            p:     spos(dst.bi_inum, logical + sectors, u32::MAX).into(),
-            size:  sectors as u32,
-            ..Bkey::new()
-        };
         let generation = ca.bucket_gen(b, &read_lock()).expect("a bucket of the device");
-        bkey_append_ptr(&mut k.reborrow(), ExtentPtr::new().with_offset(physical).with_dev(0).with_generation(generation))
-            .expect("room for a pointer");
+        let ptr = ExtentPtr::new().with_offset(physical).with_dev(0).with_generation(generation);
+
+        let mut k = DstRoomIn::<BkeyI, [u64; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
+        k.set(BkeyI::new(spos(dst.bi_inum, logical + sectors, u32::MAX), Extent::new([(&ptr).into()])))
+            .expect("room for an extent of one pointer");
+        k.k.size = sectors as u32;
 
         let res = DiskReservation::new(fs);
         res.add(sectors, 1, ReservationFlags::nofail)?;

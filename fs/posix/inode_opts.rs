@@ -660,7 +660,7 @@ fn propagate_start(
         return Ok(());
     }
 
-    *op = BkeyI::new();
+    *op = BkeyI::blank();
     op.v.inum            = inum.into();
     op.v.origin_snapshot = snapshot.into();
     op.v.cursor_snapshot = snapshot.into();

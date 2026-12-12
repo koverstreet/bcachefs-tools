@@ -7,7 +7,7 @@
 
 use crate::fsck_err;
 use crate::alloc::disk_groups_format::TargetEncoded;
-use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, BkeyVal};
+use crate::btree::bkey::{AnyVal, BkeySC, BkeyV, BkeyVMut, BkeyVal, KeyCursor};
 use sum_refinements::Form;
 use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -316,12 +316,14 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>,
 }
 
 /// Of a key of any type, typed or not.
-impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
+impl<V: ?Sized + BkeyVal<State = Validated>, C: KeyCursor> TransBkey<'_, '_, V, C>
+where
+    BchError: From<C::Err>,
+{
     /// Its reconcile state brought in line with options @opts: a stripe's
     /// needs_reconcile bit; a data key's reconcile entry set, or dropped if
     /// it needs none, and its padding pointers to MEMBER_INVALID added
     /// or dropped. New work must be allowed - new_needs_rb_allowed().
-    /// Its room is what it's grown into.
     pub fn set_needs_reconcile(&mut self, t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>,
                                opts: &IoOpts, ctx: SetNeedsReconcileCtx,
                                opt_change_cookie: u32) -> Result<(), BchError> {
@@ -354,7 +356,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
             Some((at, _)) => k.drop_entry(fs, at),
             None if should_have => {
                 let end = k.entries_end();
-                k.insert_entry(end, &[new.into_bits()]).expect("room for a reconcile entry: its caller's");
+                k.insert_entry(fs, end, (&new).into())?;
             }
             None => {}
         }
@@ -373,7 +375,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
             for _ in 0..n {
                 let end = k.entries_end();
                 let ptr = ExtentPtr::new().with_dev(MEMBER_INVALID as u8);
-                k.insert_entry(end, &[ptr.into_bits().0]).expect("room for padding pointers: its caller's");
+                k.insert_entry(fs, end, (&ptr).into())?;
             }
         }
         Ok(())
@@ -394,7 +396,8 @@ impl TransBkey<'_, '_, Stripe<Validated>> {
 /// what its devices need. Its devices needing it with no device scan pending
 /// to explain the bit unset is an fsck error: set_needs_reconcile_stripe().
 fn set_needs_reconcile_stripe(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>,
-                              mut k: TransBkey<'_, '_, Stripe<Validated>>, devs_need: bool) -> Result<(), BchError> {
+                              mut k: TransBkey<'_, '_, Stripe<Validated>, impl KeyCursor>, devs_need: bool)
+                              -> Result<(), BchError> {
     if devs_need && !k.v().needs_reconcile() && !dev_scan_cookie_set(t, &k, s.map(|s| &mut s.dev_cookie))? {
         fsck_err!(t, stripe_needs_reconcile_not_set, "stripe with needs_reconcile incorrectly unset\n{}",
                   k.to_text(t.fs()))?;
@@ -454,7 +457,7 @@ pub fn update_reconcile_opts(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoO
 /// @k's reconcile state taken off - its reconcile entries, and the padding
 /// pointers to MEMBER_INVALID: for a node pointer whose triggers never
 /// saw it.
-pub(crate) fn strip_reconcile(fs: &Fs, k: TransBkey<'_, '_>) {
+pub(crate) fn strip_reconcile(fs: &Fs, k: TransBkey<'_, '_, AnyVal, impl KeyCursor>) {
     if k.k().key_type().is_deleted() {
         return;
     }

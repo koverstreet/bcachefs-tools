@@ -17,7 +17,7 @@ use crate::util::vstructs::{len_at, plain_bytes, plain_bytes_mut, ArmRef, Unvali
 fn bkey_short_value() {
     assert_eq!(Snapshot::MIN_VAL_SIZE, 24);
 
-    let mut k = BkeyI::<Snapshot>::new();
+    let mut k = BkeyI::<Snapshot>::blank();
     k.v.subvol = Le32::new(5);
     k.v.children = [Le32::new(3), Le32::new(4)];
     k.v.depth = Le32::new(7);
@@ -34,7 +34,7 @@ fn bkey_short_value() {
 /// of it read as one - inline too: dispatch is by type, as C's.
 #[test]
 fn bkey_typed_short_values() {
-    let mut k = BkeyI::<Subvolume>::new();
+    let mut k = BkeyI::<Subvolume>::blank();
     k.v.snapshot = Le32::new(5);
     k.k.set_val_bytes(16);
     match BkeySC::from(k.as_ref()).typed() {
@@ -48,7 +48,7 @@ fn bkey_typed_short_values() {
         _ => panic!("a subvolume"),
     }
 
-    let mut g = BkeyI::<InodeGeneration>::new();
+    let mut g = BkeyI::<InodeGeneration>::blank();
     g.v.bi_generation = Le32::new(3);
     assert_eq!(BkeySC::from(g.as_ref()).arm::<InodeGeneration>().map(|g| g.v().bi_generation.get()),
                Some(3));
@@ -70,7 +70,7 @@ fn bkey_unfloored() {
 /// write the key wouldn't carry. One grown whole does.
 #[test]
 fn bkey_edit_short_value() {
-    let mut k = BkeyI::<Subvolume>::new();
+    let mut k = BkeyI::<Subvolume>::blank();
     k.k.set_val_bytes(16);
     let k = k.as_mut();
 
@@ -80,7 +80,7 @@ fn bkey_edit_short_value() {
     let AnyValTyped::subvolume(mut s) = s.typed() else { panic!("a subvolume") };
     s.v_mut().snapshot = Le32::new(5);
 
-    let mut full = BkeyI::<Subvolume>::new();
+    let mut full = BkeyI::<Subvolume>::blank();
     full.v.fs_path_parent = Le32::new(9);
     assert_eq!(full.v.fs_path_parent, 9);
     let s = BkeySC::from(&*k).arm::<Subvolume>().expect("a subvolume").v();

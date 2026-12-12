@@ -94,7 +94,7 @@ fn backpointer_set_reconcile_phys(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpoint
     if let Some(btree) = want.phys_btree() {
         t.bit_mod_buffered(btree, bp.k.p.into(), true)?;
     }
-    t.update_buffered(Btree::backpointers, &n)
+    t.update_buffered(Btree::backpointers, n.as_sc())
 }
 
 /// @bp's reconcile phys bits, not @want - for @extent, if it's found -
@@ -375,7 +375,7 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, le
     let set_bp = |idx: u64| -> Result<(), BchError> {
         t.btree_node_edit_key(btree, level, k.k.p.into(), |n| {
             n.reborrow().arm::<PtrsMut>().expect("a btree node's key, a pointer")
-                .set_reconcile_bp(fs, idx).expect("room for a reconcile_bp entry: BKEY_BTREE_PTR_U64s_MAX");
+                .set_reconcile_bp(fs, idx)?;
             Ok(())
         }).map(drop)
     };
@@ -408,10 +408,7 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, le
               k.to_text(fs), bp_k.to_text(fs))?;
 
     let alloc_bp = |iter: &BtreeIter<'_>| -> Result<(), BchError> {
-        let mut bp = t.bkey_alloc_typed::<Backpointer>()?;
-        bp.k_mut().p = iter.pos().into();
-        *bp.v_mut() = want;
-        t.update(iter, bp, UpdateTriggerFlags::empty())
+        t.update(iter, t.alloc_dst(BkeyI::new(iter.pos(), want))?, UpdateTriggerFlags::empty())
     };
 
     if !is_bp {

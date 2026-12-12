@@ -500,7 +500,7 @@ use crate::alloc::lru::{dev_remove_lrus, lru_change, LruId};
 use crate::alloc::lru_format::{LRU_BUCKET_FRAGMENTATION_START, LRU_TIME_MAX};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeyS, BkeyOps, BkeySC, BkeyVal, BkeyWhole, POS_MIN};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, LoopFlow, TransAttempt, TransBkey,
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, KeyInPlace, LoopFlow, TransAttempt, TransBkey,
     UpdateTriggerFlags};
 use crate::btree::trigger::TriggerOp;
 use crate::errcode::{BchError, Errcode};
@@ -705,10 +705,7 @@ impl<'a, 't> TransAttempt<'t> {
             return Ok(a);
         }
 
-        let mut a = self.bkey_alloc_typed::<AllocV4>()?;
-        a.k_mut().p = k.k.p;
-        *a.v_mut() = alloc_to_v4(k);
-        Ok(a)
+        self.bkey_reassemble(BkeySC::from(&BkeyI { v: alloc_to_v4(k), ..BkeyI::at(k.k.p.into()) }))
     }
 
     /// The alloc key of bucket @pos for @edit, then queued as its update - the
@@ -717,7 +714,7 @@ impl<'a, 't> TransAttempt<'t> {
         &'a self,
         pos:   Bpos,
         flags: UpdateTriggerFlags,
-        edit:  impl FnOnce(&mut TransBkey<'a, 't, AllocV4>) -> Result<R, BchError>,
+        edit:  impl FnOnce(&mut TransBkey<'a, 't, AllocV4, KeyInPlace<'a>>) -> Result<R, BchError>,
     ) -> Result<R, BchError> {
         let mut iter = BtreeIter::new(self, Btree::alloc, pos,
                                       BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
@@ -734,8 +731,10 @@ impl<'a, 't> TransAttempt<'t> {
             return edit(&mut unsafe { a.whole_unchecked() });
         }
 
-        let a = self.alloc_to_v4_mut(k)?;
-        self.edit_update(&iter, a, flags, edit)
+        let mut a = self.alloc_to_v4_mut(k)?.leak();
+        let r = edit(&mut a)?;
+        self.update(&iter, a, flags)?;
+        Ok(r)
     }
 }
 
@@ -1102,10 +1101,7 @@ fn bucket_gens_init(fs: &Fs) -> Result<(), BchError> {
     let mut g: Option<(Bpos, BucketGens)> = None;
 
     fn insert(t: &TransAttempt<'_>, (p, gens): (Bpos, BucketGens)) -> Result<(), BchError> {
-        let mut k = t.bkey_alloc_typed::<BucketGens>()?;
-        k.k_mut().p = p.into();
-        *k.v_mut() = gens;
-        t.insert(Btree::bucket_gens, k, UpdateTriggerFlags::empty())
+        t.insert(Btree::bucket_gens, t.alloc_dst(BkeyI::new(p, gens))?, UpdateTriggerFlags::empty())
     }
 
     let mut iter = BtreeIter::new(&trans, Btree::alloc, POS_MIN, BtreeIterFlags::PREFETCH);
@@ -1288,11 +1284,7 @@ fn bucket_gen_update(t: &TransAttempt<'_>, bucket: Bpos, generation: u8) -> Resu
 
     let mut g = match k.arm::<BucketGens>() {
         Some(k) => t.bkey_make_mut_noupdate(k)?,
-        None => {
-            let mut g = t.bkey_alloc_typed::<BucketGens>()?;
-            g.k_mut().p = iter.pos().into();
-            g
-        }
+        None    => t.bkey_reassemble(BkeySC::<BucketGens>::from(&BkeyI::at(iter.pos())))?,
     };
     g.v_mut().gens[pos.idx] = generation;
     t.update(&iter, g, UpdateTriggerFlags::empty())

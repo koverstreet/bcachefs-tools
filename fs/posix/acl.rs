@@ -23,7 +23,9 @@ use crate::os::posix_acl::AclType;
 use crate::sb::errors::SbErrorId;
 use crate::util::{vstructs::{cast_plain, plain_bytes, ArmSized, ArmWalkError, Validated}, Printbuf};
 use crate::util::{alloc::Vec, errno::Errno, os_str::{OsStr, OsStrExt}};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::btree::bkey::{BkeyI, POS_MIN};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, UpdateTriggerFlags};
+use crate::util::thin::ThinMut;
 use crate::errcode::{BchError, Errcode, Found};
 use crate::message;
 use crate::posix::inode::InodeUnpacked;
@@ -167,21 +169,15 @@ pub fn entries(value: &[u8]) -> Result<impl Iterator<Item = AclEntry> + Clone + 
     Ok(AclEntry::walk(entries).map(|e| e.expect("an entry checked above")))
 }
 
-/// Header included.
-pub fn encoded_len(entries: impl Iterator<Item = AclEntry>) -> usize {
-    HEADER_BYTES + entries.map(|e| e.bytes()).sum::<usize>()
-}
-
-/// @out must be encoded_len() long.
-pub fn encode(entries: impl Iterator<Item = AclEntry>, out: &mut [u8]) {
-    let h = AclHeader { a_version: ACL_VERSION.into() };
-    out[..HEADER_BYTES].copy_from_slice(plain_bytes(&h));
-
-    let mut rest = &mut out[HEADER_BYTES..];
-    for e in entries {
-        rest = e.write(rest);
-    }
-    assert!(rest.is_empty(), "encode() given a buffer encoded_len() didn't size");
+/// The ACL value of @entries, a byte at a time: its header, then each entry.
+pub fn encode(entries: impl Iterator<Item = AclEntry> + Clone) -> impl Iterator<Item = u8> + Clone {
+    let header: [u8; HEADER_BYTES] = plain_bytes(&AclHeader { a_version: ACL_VERSION.into() }).try_into()
+        .expect("an ACL's header");
+    header.into_iter().chain(entries.flat_map(|e| {
+        let mut b = [0; size_of::<AclEntryLong>()];
+        b[..e.bytes()].copy_from_slice(e.arm_bytes());
+        b.into_iter().take(e.bytes())
+    }))
 }
 
 /// The entries as far as they can be read; where they can't - or the header
@@ -263,13 +259,12 @@ fn collect(t: &TransAttempt<'_>, entries: impl Iterator<Item = AclEntry> + Clone
 
 /// The xattr key storing ACL @entries, of @ty: E2BIG if it doesn't fit in a
 /// key.
-fn xattr_of<'a, 't>(t: &'a TransAttempt<'t>, ty: AclType, entries: &[AclEntry])
-    -> Result<TransBkey<'a, 't, Xattr<Validated>>, BchError>
+fn xattr_of<'a>(t: &'a TransAttempt<'_>, ty: AclType, entries: &[AclEntry])
+    -> Result<ThinMut<'a, BkeyI<Xattr<Validated>>>, BchError>
 {
-    let mut k = xattr::new_key(t, ty.xattr_type(), b"", encoded_len(entries.iter().copied()))?
+    let v = Xattr::new(ty.xattr_type(), b"", encode(entries.iter().copied()))
         .ok_or(BchError::from(Errno::E2BIG))?;
-    encode(entries.iter().copied(), xattr::value_mut(&mut k));
-    Ok(k)
+    t.alloc_dst(BkeyI::new(POS_MIN, v))
 }
 
 /// Inode @inode's (@inum's) ACL of @ty, @iter pointed at its xattr - None if
@@ -363,7 +358,7 @@ pub fn acl_chmod(
     chmod_masq(&mut acl, mode).map_err(|err| invalid(t, err))?;
 
     let mut new = xattr_of(t, AclType::Access, &acl)?;
-    new.k_mut().p = iter.pos().into();
+    new.k.p = iter.pos().into();
     t.update(&iter, new, UpdateTriggerFlags::empty())?;
     Ok(Some(acl))
 }

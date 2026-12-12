@@ -11,7 +11,7 @@
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeySC, BkeySCToText, BkeyWhole, In, MutBkey};
-use crate::btree::iter::{BtreeIter, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, KeyInPlace, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::errcode::BchError;
 use crate::format::Bpos;
 use crate::fs::Fs;
@@ -25,7 +25,7 @@ pub struct CowKey<'i, 'k, 'a, 't, K: BkeyWhole> {
     v:    K,
     /// The key as it will be written, once anything has been repaired: its
     /// update's, lent back.
-    u:    Option<TransBkey<'a, 't, K>>,
+    u:    Option<TransBkey<'a, 't, K, KeyInPlace<'a>>>,
 }
 
 impl<'i, 'k, 'a, 't, K: BkeyWhole> CowKey<'i, 'k, 'a, 't, K>
@@ -56,7 +56,7 @@ where
     }
 
     /// The key, made mutable and queued as its update if it isn't yet.
-    pub fn u(&mut self, t: &'a TransAttempt<'t>) -> Result<&mut TransBkey<'a, 't, K>, BchError> {
+    pub fn u(&mut self, t: &'a TransAttempt<'t>) -> Result<&mut TransBkey<'a, 't, K, KeyInPlace<'a>>, BchError> {
         if self.u.is_none() {
             let u = t.bkey_make_mut_noupdate(self.k)?;
             self.u = Some(t.update_lent(self.iter, u, UpdateTriggerFlags::empty())?);

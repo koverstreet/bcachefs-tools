@@ -8,7 +8,7 @@ use core::mem::{offset_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut, Index, IndexMut};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, lex_order, BkeyI, BkeyV};
+use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, lex_order, BkeyI, BkeyV, ValidatedVal};
 use crate::btree::cache::{btree_id_level_to_text, OwnedNode};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeRef, BtreeTrans};
 use crate::btree::key_cache::{BkeyCached, EntryContents};
@@ -1934,7 +1934,7 @@ impl LockedNode<'_, BtreeNode, Write> {
         self.node.key(self.contents())
     }
 
-    pub fn set_key(&mut self, k: impl BkeyV) {
+    pub fn set_key(&mut self, k: impl BkeyV<Holds: ValidatedVal>) {
         let b = self.node;
         b.set_key(self.contents_mut(), k)
     }

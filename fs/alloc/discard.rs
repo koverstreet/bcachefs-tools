@@ -911,7 +911,7 @@ fn invalidate_one_bp(t: &TransAttempt<'_>, ca: &Dev, bp: BkeySC<'_, Backpointer>
     let mut n: TransBkey<'_, '_> = n.into();
 
     if !n.as_sc().can_read(fs) {
-        n.set_error(fs, ErrorKeyReason::device_removed);
+        n.set_error(fs, ErrorKeyReason::device_removed)?;
         damage::record_data_loss(t, bp.v().btree_id.get(), n.k().p.into(), id::data_lost_device_removed)?;
     }
     t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)

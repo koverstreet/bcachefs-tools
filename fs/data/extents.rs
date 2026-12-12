@@ -4,15 +4,17 @@
 
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_ge, bkey_gt, bkey_le, bkey_lt, AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal,
-    BkeyVMut, BkeyI, BkeyOps};
+    BkeyVMut, BkeyOps, In, KeyCursor};
 use crate::btree::trigger::TriggerOp;
-use crate::btree::iter::{KeyCursor, NoRoom, TransAttempt, TransBkey};
-use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
-    CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
+use crate::btree::iter::{TransAttempt, TransBkey};
+use crate::data::extents_format::{AnyExtentEntry, BtreePtr, BtreePtrV2, Extent, ExtentPtr, ExtentStripePtr,
+    CRC128_SIZE_MAX, CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
 use crate::data::reflink_format::ReflinkP;
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
-use crate::data_structures::dst_room::DstRoomIn;
-use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntrySizes, ExtentEntry, ExtentEntryMut, Ptrs};
+use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntrySizes, ExtentEntry, ExtentEntryMut,
+                        Ptrs};
+use crate::data_structures::dst_room::{collect, entries_by, CopyOf, DstInit};
+use crate::util::vstructs::Measure;
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
@@ -344,16 +346,49 @@ pub fn cut_back_s(where_: Bpos, k: TransBkey<'_, '_, AnyVal, impl KeyCursor>) ->
     i32::from(k.k().u64s) - u64s
 }
 
-// ── appending pointers ───────────────────────────────────────────────────
+// ── making values with pointers ──────────────────────────────────────────
 
-/// @ptr after @k's value - its last entry - and @k a u64 longer: @k a key
-/// with pointers - btree_ptr, btree_ptr_v2, extent - and @ptr to a device it
-/// has none on.
-pub fn bkey_append_ptr(k: &mut DstRoomIn<BkeyI, &mut [u64]>, ptr: ExtentPtr) -> Result<(), NoRoom> {
-    let t = k.k.key_type();
-    assert!(matches!(t, BkeyType::btree_ptr | BkeyType::btree_ptr_v2 | BkeyType::extent),
-            "a pointer appended to a key of type {}", t.0);
-    k.append_val(&[ptr.into_bits().0])
+impl Extent {
+    /// An extent's value: @entries - its extent entries, of this code's
+    /// types - collected.
+    pub fn new<'a, E>(entries: E) -> impl DstInit<In<Self, Validated>> + 'a
+    where
+        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+    {
+        collect(Default::default(), entries_by(EntrySizes::ours(), entries.into_iter().map(CopyOf)))
+    }
+}
+
+impl BtreePtr {
+    /// A btree_ptr's value: @entries - its extent entries, of this code's
+    /// types - collected.
+    pub fn new<'a, E>(entries: E) -> impl DstInit<In<Self, Validated>> + 'a
+    where
+        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+    {
+        collect(Default::default(), entries_by(EntrySizes::ours(), entries.into_iter().map(CopyOf)))
+    }
+}
+
+impl BtreePtrV2 {
+    /// A btree_ptr_v2's value: @head's fields, then @entries - its extent
+    /// entries, of this code's types - collected.
+    pub fn new<'a, E>(head: &'a Self, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
+    where
+        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+    {
+        Self::new_by(head, EntrySizes::ours(), entries)
+    }
+
+    /// new(), @entries as long as @sizes says: a filesystem's, which knows
+    /// types newer than this code.
+    pub fn new_by<'a, E, M>(head: &'a Self, sizes: M, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
+    where
+        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+        M: Measure<AnyExtentEntry<Validated>> + 'a,
+    {
+        collect(head.repr.clone(), entries_by(sizes, entries.into_iter().map(CopyOf)))
+    }
 }
 
 // ── merging ──────────────────────────────────────────────────────────────

@@ -13,7 +13,8 @@
 
 use crate::alloc::lru::{LruId, LruPos};
 use crate::bkey_fsck_err_on;
-use crate::btree::bkey::{bkey_eq, pos, BkeyI, BkeySC, BkeyV, POS_MIN, BkeyOps};
+use crate::btree::bkey::{bkey_eq, pos, BkeyI, BkeySC, BkeyV, In, POS_MIN, BkeyOps};
+use crate::data_structures::dst_room::{collect, Cursor, DstInit};
 use crate::util::vstructs::{get, get_mut, InPlace, Partial, Plain, State, Unvalidated, cast_plain_slice,
     cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Validated};
 use crate::data::ec::format::{Stripe, StripeRedundancy, StripeWhole};
@@ -22,7 +23,7 @@ use crate::data::extents_format::{ExtentPtr, ExtentStripePtr};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ptrs::{bkey_ptrs_validate, extent_ptr_to_text};
 use crate::errcode::{Errcode, BchError};
-use crate::format::{BkeyType, BKEY_PTRS_MAX, Csum, Bkey, BKEY_U64s_MAX, CsumType};
+use crate::format::{BKEY_PTRS_MAX, Csum, Bkey, BkeyType, BKEY_U64s_MAX, CsumType};
 use crate::fs::Fs;
 use crate::btree::{iter::TransAttempt, trigger::TriggerOp};
 use crate::init::error::BkeyValidate;
@@ -102,6 +103,16 @@ impl StripeWhole {
 impl StripeRedundancy {
     pub fn changing(self) -> bool {
         matches!(self, Self::decide | Self::lower)
+    }
+}
+
+impl Stripe {
+    /// A new stripe of @head's shape: none of its blocks allocated yet - their
+    /// pointers, checksums and sector counts zeroes.
+    pub(crate) fn new(head: &Stripe) -> impl DstInit<In<Self, Validated>> + '_ {
+        head.csums_at().expect("a new stripe's checksum type");
+        let tail = head.val_u64s() as usize * size_of::<u64>() - STRIPE_PTRS;
+        collect(head.repr, core::iter::repeat_n(0, tail))
     }
 }
 
@@ -559,17 +570,11 @@ impl StripeKey {
     }
 
     pub fn set(&mut self, k: BkeySC<'_, Stripe<Validated>>) {
-        self.room.set_key(k)
+        self.room.set(k).expect("a key, in a room for any key")
     }
 
-    /// Past the header the value is as it was: zeroed, for a new stripe.
     pub(crate) fn init(&mut self, v: &Stripe) {
-        let mut k = Bkey::new();
-        k.set_key_type(BkeyType::stripe);
-        k.set_val_bytes(v.val_u64s() as usize * size_of::<u64>());
-
-        self.room.k = k;
-        plain_bytes_mut(self.room.val_mut())[..size_of::<Stripe>()].copy_from_slice(plain_bytes(v));
+        self.room.set(BkeyI::new(POS_MIN, Stripe::new(v))).expect("a stripe, in a room for any key");
     }
 
     pub(crate) fn set_lowered(&mut self, s: BkeySC<'_, Stripe<Validated>>, redundancy: u8) {

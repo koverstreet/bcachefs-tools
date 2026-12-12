@@ -2,7 +2,7 @@
 
 use core::cmp::{Ordering, Reverse};
 use core::mem::{offset_of, replace};
-use crate::btree::bkey::{bkey_validate, BkeyV, BposFields, BkeyVMut, BkeyValidateContext, BkeyValidateFrom,
+use crate::btree::bkey::{bkey_validate, BkeyI, BkeyV, BposFields, BkeyValidateContext, BkeyValidateFrom,
     POS_MIN, SPOS_MAX};
 use crate::btree::cache::{node_mem_alloc, OwnedNode};
 use crate::btree::journal_overlay;
@@ -16,7 +16,7 @@ use crate::data_structures::eytzinger::Eytzinger0;
 use crate::data_structures::heap::{Heap, Order, PeekMut};
 use crate::data_structures::sort::dedup_by;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BtreeNodeFirstEntry, BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, DataType, Level,
+use crate::format::{BtreeNodeFirstEntry, BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, Bpos, Btree, DataType, Level,
     MetadataVersion, REPLICAS_MAX};
 use crate::fs::{btree_id_can_reconstruct, btree_id_recovers_from_scan, Fs};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
@@ -29,7 +29,7 @@ use crate::types::{Le16, Le64};
 use crate::util::alloc::Vec;
 use crate::util::par::{self, Backend};
 use crate::util::rcu::read_lock;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Head};
+use crate::util::vstructs::{plain_bytes_mut, Head};
 use crate::util::Printbuf;
 use crate::{message, prt, ratelimit};
 
@@ -97,23 +97,14 @@ impl FoundBtreeNode {
     }
 
     fn to_key(&self) -> NodeKey {
-        const V_U64S: usize = size_of::<BtreePtrV2>() / size_of::<u64>();
-
-        let mut k = NodeKey::default();
-        k.k.set_key_type(BkeyType::btree_ptr_v2);
-        k.k.p = self.max_key.into();
-        k.set_val_u64s(V_U64S + self.ptrs.len()).expect("a node key's room, for a node's pointers");
-
-        let mut key = &mut *k;
-        let mut p = key.as_s().arm::<BtreePtrV2>().expect("a btree_ptr_v2");
-        let v = p.v_mut();
+        let mut v = BtreePtrV2::default();
         v.seq = Le64::new(self.cookie);
         v.sectors_written = Le16::new(self.sectors_written);
         v.min_key = self.min_key.into();
         v.set_range_updated(self.range_updated);
 
-        plain_bytes_mut(&mut k.val_mut()[V_U64S..]).copy_from_slice(plain_bytes(&self.ptrs[..]));
-        k
+        NodeKey::init(BkeyI::new(self.max_key, BtreePtrV2::new(&v, self.ptrs.iter().map(Into::into))))
+            .expect("a found node's pointers, in a node key")
     }
 }
 

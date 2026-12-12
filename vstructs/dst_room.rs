@@ -5,12 +5,10 @@
 //! room. What a room is lent as, &mut DstRoom<T>, and what a Box of one grows.
 //!
 //! DstRoomIn<T, B>: a room in storage B - room() - and its T. B is [E; N], its
-//! room a type parameter, or &mut [E], words it borrows - a List's, a
-//! transaction's memory, another room's, as reborrow() lends any room on. Or B
-//! is an InlineOrBoxed - InlineVec's, for a single value: its room in itself,
-//! and once that's outgrown, a boxed slice. Or an AlignedBox<[E], A>, for
-//! storage IO needs aligned further. Or a Box of any storage - of MappedPages,
-//! a bio's own pages, as words.
+//! room a type parameter, or an InlineOrBoxed - InlineVec's, for a single value:
+//! its room in itself, and once that's outgrown, a boxed slice. Or an
+//! AlignedBox<[E], A>, for storage IO needs aligned further. Or a Box of any
+//! storage - of MappedPages, a bio's own pages.
 //!
 //! A room holds a T in T's state: what each way of making one here says, and
 //! what its Deref trusts.
@@ -141,18 +139,6 @@ impl<T: ?Sized + LastField, B: Storage> DstRoomIn<T, B> {
 }
 
 impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoomIn<T, &'a mut [E]> {
-    /// Its first @n elements, as a room holding its T: past them isn't the
-    /// T's to grow into. Panics if the T is longer.
-    pub fn cut(self, n: usize) -> Self
-    where
-        T: Unsized,
-    {
-        let have = size_of_val::<T>(&self);
-        let room = &mut self.buf[..n];
-        assert!(have <= size_of_val(room), "a room cut to {} bytes, its T {have}", size_of_val(room));
-        DstRoomIn { _t: PhantomData, buf: room }
-    }
-
     /// Its T, for as long as it was lent: the room given up.
     pub fn into_mut(self) -> &'a mut T {
         let () = Self::ALIGNED;
@@ -236,14 +222,6 @@ impl<T: ?Sized, B: Storage + ?Sized> DstRoomIn<T, B> {
         size_of_val(self.buf.elems())
     }
 
-    /// All of its storage, grown to room for @n elements if it grows:
-    /// Storage::grow().
-    ///
-    /// XXX: known soundness issue w.r.t. value type, as elems_mut()'s.
-    pub fn grow(&mut self, n: usize) -> &mut [B::Elem] {
-        Storage::grow(&mut self.buf, n)
-    }
-
     /// All of its storage, the T first: for a T made in place, as by
     /// unpacking one.
     pub fn elems(&self) -> &[B::Elem] {
@@ -259,12 +237,6 @@ impl<T: ?Sized, B: Storage + ?Sized> DstRoomIn<T, B> {
     /// What it's stored in: for what it does besides hold the T - its IO.
     pub fn storage(&self) -> &B {
         &self.buf
-    }
-
-    /// The same room, lent: its elements, holding its T - what's passed on,
-    /// as BorrowedCursor::reborrow() passes a cursor on.
-    pub fn reborrow(&mut self) -> DstRoomIn<T, &mut [B::Elem]> {
-        DstRoomIn { _t: PhantomData, buf: self.buf.elems_mut() }
     }
 }
 
@@ -519,7 +491,7 @@ impl<T: ?Sized + SelfSized> DerefMut for DstRoom<T> {
 pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
     /// What its room fails to hold a T with: its storage's.
     type Err: From<NoRoom> + core::fmt::Debug;
-    type Reborrow<'b>: Cursor<T> where Self: 'b;
+    type Reborrow<'b>: Cursor<T, Err = Self::Err> where Self: 'b;
 
     /// The room it holds.
     fn room(&self) -> &DstRoom<T>;
@@ -645,7 +617,7 @@ where
 
 impl<T: ?Sized + SelfSized + Unsized, B: Storage> Cursor<T> for DstRoomIn<T, B> {
     type Err = NoRoom;
-    type Reborrow<'b> = DstRoomIn<T, &'b mut [B::Elem]> where Self: 'b;
+    type Reborrow<'b> = &'b mut Self where Self: 'b;
 
     fn room(&self) -> &DstRoom<T> {
         DstRoomIn::room(self)
@@ -663,8 +635,8 @@ impl<T: ?Sized + SelfSized + Unsized, B: Storage> Cursor<T> for DstRoomIn<T, B> 
         Ok(())
     }
 
-    fn reborrow(&mut self) -> DstRoomIn<T, &mut [B::Elem]> {
-        DstRoomIn::reborrow(self)
+    fn reborrow(&mut self) -> &mut Self {
+        self
     }
 }
 
@@ -730,8 +702,7 @@ unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoomIn<T, B> {}
 
 /// Any storage as a room holding what it holds: a T any bytes are -
 /// Unvalidated. A Validated T's room is made holding one: init_storage(),
-/// T's empty value; validate(); cut(), last_mut() or reborrow(), of a room
-/// holding one.
+/// T's empty value; new_with(), the one a constructor makes; validate().
 impl<T: ?Sized + Plain, B: Storage> DstRoomIn<T, B> {
     /// @buf as a room, holding what it holds.
     pub fn from_storage(buf: B) -> Self {

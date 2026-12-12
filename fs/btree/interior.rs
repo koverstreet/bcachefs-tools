@@ -45,7 +45,6 @@ use crate::util::mempool::Mempool;
 use crate::util::place::{Contained, Placed};
 use crate::util::sleep::Sleep;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::plain_bytes_mut;
 use crate::util::Printbuf;
 use crate::{new_lock, prt};
 use cstruct_macros::{stable_enum, placed, Init, Late, MaybeZeroable, TypeInfo};
@@ -211,9 +210,7 @@ impl FsBtreeInteriorUpdates {
 }
 
 fn node_key(b: LockedNode<'_, BtreeNode>) -> NodeKey {
-    let mut key = NodeKey::default();
-    key.set_key(b.key());
-    key
+    NodeKey::init(b.key().as_sc()).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"))
 }
 
 /// A node the update frees: its pointer, which the commit deletes, and its
@@ -1032,9 +1029,7 @@ fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: Btrees, w: &mut EntryWr
     -> Result<(), NoRoom>
 {
     for (id, r) in roots(fs, root_lock, skip) {
-        let k = &*r.key;
-        plain_bytes_mut(w.add_entry(JsetEntryType::btree_root, id as u8, r.level, k.k.u64s.into())?)
-            .copy_from_slice(k.as_bytes());
+        w.push_key(JsetEntryType::btree_root, id as u8, r.level, &*r.key)?;
     }
     Ok(())
 }

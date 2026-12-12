@@ -186,10 +186,10 @@ impl<'id, K: BkeyVMut<Holds: PtrsBkey>> Branded<'id, K> {
 }
 
 /// The edits that keep the numbering, and shrink it: in its room.
-impl<'id, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'_, 't, V>> {
+impl<'id, 't, V: ?Sized + PtrsBkey, C: KeyCursor> Branded<'id, TransBkey<'_, 't, V, C>> {
     /// Its entries, to drop a stripe_ptr from: a key with one has entries
     /// that can be edited.
-    fn entries_mut(&mut self, fs: &Fs) -> TransBkey<'_, 't, PtrsMut> {
+    fn entries_mut(&mut self, fs: &Fs) -> TransBkey<'_, 't, PtrsMut, C::Reborrow<'_>> {
         assert!(self.k.is::<PtrsMut>(), "dropping a stripe_ptr of a key whose entries can't be: {}",
                 self.k.to_text(fs));
         self.k.reborrow().arm::<PtrsMut>().unwrap()
@@ -211,10 +211,10 @@ impl<'id, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'_, 't, V>> {
 }
 
 /// The edits that renumber: the key comes back unbranded.
-impl<'id, 'a, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'a, 't, V>> {
+impl<'id, 'a, 't, V: ?Sized + PtrsBkey, C: KeyCursor> Branded<'id, TransBkey<'a, 't, V, C>> {
     /// The pointers of @m dropped - the highest first, so the lower are where
     /// they were.
-    pub fn drop_ptrs_mask(mut self, fs: &Fs, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
+    pub fn drop_ptrs_mask(mut self, fs: &Fs, m: PtrMask<'id>) -> TransBkey<'a, 't, V, C> {
         for (i, _) in m.iter().rev() {
             let at = self.k.ptrs_decoded(fs).nth(i).map(|p| p.pos)
                 .expect("a mask's pointer, within its key's");
@@ -227,7 +227,7 @@ impl<'id, 'a, 't, V: ?Sized + PtrsBkey> Branded<'id, TransBkey<'a, 't, V>> {
     /// shouldn't keep (drop_extra_cached_ptrs()). That can include some of
     /// @m's own: an erasure coded one, one outside the cache target, or one
     /// after another cached pointer.
-    pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &IoOpts, m: PtrMask<'id>) -> TransBkey<'a, 't, V> {
+    pub fn set_ptrs_cached_mask(mut self, fs: &Fs, opts: &IoOpts, m: PtrMask<'id>) -> TransBkey<'a, 't, V, C> {
         for (i, ptr) in self.ptrs_mut(fs).enumerate() {
             if m.contains(i) {
                 ptr.set_cached(true);

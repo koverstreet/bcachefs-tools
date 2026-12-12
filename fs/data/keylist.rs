@@ -10,13 +10,12 @@
 //! at the top, in room reserve() made, by push_with() - which checks what's
 //! appended to it against the room. Its walks are the List's.
 
-use crate::btree::{bkey::{AnyVal, BkeyI, BkeySC, BkeyV, BKEY_U64S}, iter::{KeyInPlace, TransBkey}};
-use crate::format::Bkey;
-use crate::data_structures::{dst_room::{Cursor, DstRoomIn, NoRoom, Storage}, inline_vec::InlineVec};
+use crate::btree::{bkey::{AnyVal, BkeyI, BkeyV, ValidatedVal, BKEY_U64S},
+                   iter::{KeyInPlace, TransBkey}};
+use crate::data_structures::{dst_room::{Cursor, DstRoomIn}, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
 use crate::util::alloc::AllocError;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Exact, List, SelfSized, Unsized, Validated};
-use core::mem::size_of;
+use crate::util::vstructs::{Exact, List, SelfSized, Unsized, Validated};
 
 
 /// Whole keys back to back, the first @N u64s of them inline: each built in
@@ -58,8 +57,8 @@ impl<const N: usize> Keylist<N> {
     }
 
     /// A copy of @k added, in room reserve() made.
-    pub fn push_key(&mut self, k: &BkeyI) {
-        self.push_with(k.k().u64s.into(), |r| r.reassemble(k.into()).expect("room for its u64s"))
+    pub fn push_key(&mut self, k: impl BkeyV<Holds: ValidatedVal>) {
+        self.push_with(k.k().u64s.into(), |r| r.set(k.as_sc()).unwrap_or_else(|e| panic!("{e}, in room reserve() made")))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &BkeyI> + '_ {
@@ -125,67 +124,6 @@ impl<const N: usize> Keylist<N> {
     }
 }
 
-/// A key built in place, in a room: a keylist's top, a builder's own buffer,
-/// or a key kept in a struct - C's "struct bkey_i key; u64 key_pad[N];", a
-/// DstRoomIn<BkeyI, [u64; N]>, which zeroed is no key, its u64s 0, short of
-/// its own header, until one's written there. What grows it is checked
-/// against the room.
-#[cstruct_macros::incoherent]
-impl<V: ?Sized + Unsized, B: Storage<Elem = u64>> DstRoomIn<BkeyI<V>, B>
-where
-    BkeyI<V>: SelfSized,
-{
-    /// A deleted key, as bkey_init() leaves one.
-    pub fn init(&mut self) -> &mut Self {
-        let have_u64s = self.elems().len();
-        assert!(have_u64s >= BKEY_U64S, "room of {have_u64s} u64s, short of a key's header");
-        plain_bytes_mut(&mut self.elems_mut()[..BKEY_U64S]).copy_from_slice(plain_bytes(&Bkey::new()));
-        self
-    }
-
-    /// Its value, as long as its u64s say.
-    ///
-    /// XXX: known soundness issue w.r.t. value type: any words written under
-    /// a key that may be Validated.
-    pub fn val_mut(&mut self) -> &mut [u64] {
-        let u64s = usize::from(self.k.u64s);
-        &mut self.elems_mut()[BKEY_U64S..u64s]
-    }
-
-    /// Its value made @val_u64s long: key_set_val_u64s().
-    pub fn set_val_u64s(&mut self, val_u64s: usize) -> Result<(), NoRoom> {
-        key_set_val_u64s(self, val_u64s)
-    }
-
-    /// @words appended to its value.
-    ///
-    /// XXX: known soundness issue w.r.t. value type, as val_mut()'s.
-    pub fn append_val(&mut self, words: &[u64]) -> Result<(), NoRoom> {
-        let n = self.val_mut().len();
-        self.set_val_u64s(n + words.len())?;
-        self.val_mut()[n..].copy_from_slice(words);
-        Ok(())
-    }
-
-    /// A copy of @k, header and value.
-    pub fn reassemble(&mut self, k: BkeySC<'_>) -> Result<(), NoRoom> {
-        let val = k.val_bytes();
-        self.set_val_u64s(val.len() / size_of::<u64>())?;
-        self.k = *k.k;
-        plain_bytes_mut(self.val_mut()).copy_from_slice(val);
-        Ok(())
-    }
-
-    /// @k copied in, from any form of key, panicking if it doesn't fit: the
-    /// generic part reads its header and value, so each instance is that and
-    /// a call.
-    pub fn set_key(&mut self, k: impl BkeyV) {
-        let k = k.as_sc();
-        key_set(self.grow(k.k.u64s.into()), k.k, k.val_bytes())
-    }
-}
-
-
 /// @k's value made @val_u64s long, where its cursor holds it - its room grown,
 /// if it grows. Grown, the new u64s are zeroes - what fields past an older
 /// value read as; shrunk, the u64s it gave up are zeroed, as a cut's are.
@@ -199,34 +137,38 @@ where
     k.resize((BKEY_U64S + val_u64s) * size_of::<u64>())
 }
 
-/// A key - header @k, value @val - copied into @room: one copy of the code for
-/// every key type and room size.
-#[inline(never)]
-fn key_set(room: &mut [u64], k: &Bkey, val: &[u8]) {
-    let u64s = usize::from(k.u64s);
-    assert!(u64s <= room.len(), "a key of {u64s} u64s in a room of {}", room.len());
-    crate::btree::bkey_buf::copy_key(room, k, val)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::btree::bkey::{pos, BkeyS};
+    use crate::data::extents_format::{AnyExtentEntry, Extent, ExtentPtr, InlineData};
+    use crate::data::ptrs::{EntrySizes, HasPtrsMutEdit, PtrsMut};
+    use crate::util::vstructs::{List, Validated};
 
-    /// A key at @offset with @val_u64s of value, added to @l.
+    fn entries(k: &mut BkeyI) -> &mut List<AnyExtentEntry<Validated>, Validated> {
+        BkeyS::from(k).arm::<PtrsMut>().expect("an extent").into_list_mut()
+    }
+
+    /// An inline data key at @offset with @val_u64s of value, added to @l.
     fn push(l: &mut Keylist<0>, offset: u64, val_u64s: usize) {
         l.reserve(BKEY_U64S + val_u64s).unwrap();
         l.push_with(BKEY_U64S + val_u64s, |r| {
-            r.k.p.offset = offset;
-            r.set_val_u64s(val_u64s).unwrap();
+            r.set(BkeyI::new(pos(0, offset), InlineData::new(core::iter::repeat_n(0, val_u64s * size_of::<u64>()))))
+                .unwrap()
         });
     }
 
-    /// Keys at 1 and 2, of 3 and 2 u64s of value; the first shrunk in place
-    /// by @shrink, as dropping a pointer or cutting inline data does: it
+    /// An extent at 1 of 3 pointers, then a key at 2 of 2 u64s of value; the
+    /// first shrunk in place by @shrink, by dropping two of its pointers: it
     /// takes only the u64s it says after, and the key after it moves down.
     fn shrunk_first(shrink: impl FnOnce(&mut Keylist<0>)) {
+        let ptrs = [1, 2, 3].map(|dev| ExtentPtr::new().with_dev(dev));
         let mut l = Keylist::<0>::new();
-        push(&mut l, 1, 3);
+        l.reserve(BKEY_U64S + 3).unwrap();
+        l.push_with(BKEY_U64S + 3, |r| {
+            r.set(BkeyI::new(pos(0, 1), Extent::new(ptrs.each_ref().map(Into::into)))).unwrap()
+        });
         push(&mut l, 2, 2);
 
         shrink(&mut l);
@@ -236,11 +178,16 @@ mod tests {
         assert_eq!(l.u64s(), 2 * BKEY_U64S + 3);
     }
 
+    /// Its first two pointers dropped.
+    fn drop_two(k: &mut KeylistKey<'_>) {
+        (0..2).for_each(|_| k.remove_at(entries, 0, EntrySizes::ours()));
+    }
+
     #[test]
     fn a_key_shrunk_in_place_moves_the_rest_down() {
         shrunk_first(|l| l.try_for_each_shrink(|mut k| {
             if k.k().p.offset == 1 {
-                k.set_val_u64s(1).unwrap();
+                drop_two(&mut k);
             }
             Ok::<_, ()>(())
         }).unwrap());
@@ -248,6 +195,6 @@ mod tests {
 
     #[test]
     fn the_front_key_shrunk_in_place_moves_the_rest_down() {
-        shrunk_first(|l| l.shrink_front(|mut k| k.set_val_u64s(1).unwrap()));
+        shrunk_first(|l| l.shrink_front(|mut k| drop_two(&mut k)));
     }
 }

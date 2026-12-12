@@ -25,6 +25,7 @@
 //! again - see backpointers.rs.
 
 use core::ops::{ControlFlow, RangeInclusive};
+use crate::data_structures::dst_room::Cursor;
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_del, backpointers_match, backpointers_maybe_flush,
     bucket_backpointer_mod, bucket_backpointers_maybe_flush, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter, BpSums, BucketCounts,
@@ -189,12 +190,11 @@ fn extents_to_reflink(t: &TransAttempt<'_>, [e1, e2]: [&Claim<'_>; 2], starts: [
     let mut iter2 = BtreeIter::new_level(t, e2.btree, p2, e2.level.into(), BtreeIterFlags::INTENT);
     iter2.traverse(t)?;
 
-    let mut rp = t.bkey_alloc_typed::<ReflinkP>()?;
-    let k = rp.k_mut();
-    k.p = p2.with_offset(starts[1] + u64::from(len)).into();
-    k.size = len;
-    k.bversion = e2.k.k.bversion;
-    rp.v_mut().set_idx(r_v_idx);
+    let mut v = ReflinkP::default();
+    v.set_idx(r_v_idx);
+    let mut rp = t.alloc_dst(BkeyI::new(p2.with_offset(starts[1] + u64::from(len)), v))?;
+    rp.k.size = len;
+    rp.k.bversion = e2.k.k.bversion;
 
     t.update(&iter2, rp, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
@@ -713,7 +713,7 @@ fn for_each_node_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &BtreeCache
             return Ok(ControlFlow::Break(()));
         }
 
-        tmp.set_key(k);
+        tmp.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
         visit(t, iter, tmp.as_ref())?;
         Ok(ControlFlow::Continue(()))
     })?;

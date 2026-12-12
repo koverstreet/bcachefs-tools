@@ -14,7 +14,7 @@
 //!
 //! The counts are BkeyDurability's u8s, summed as C's are: wrapping.
 
-use crate::btree::bkey::{pos, AnyKeySC, BkeySC, BkeyV, BkeyVal};
+use crate::btree::bkey::{pos, AnyKeySC, BkeySC, BkeyV, BkeyVal, KeyCursor};
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::data::ec::format::{Stripe, StripeRedundancy};
@@ -348,10 +348,10 @@ impl<K: BkeyV> BkeyVDurability for K {}
 /// on a copy, the whole key's online durability recomputed - a per-pointer
 /// delta can't count devices pointers share. Either renumbers the pointers,
 /// so @k comes back unbranded.
-pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_>, opts: &IoOpts,
-                                          k: Branded<'id, TransBkey<'a, 't, PtrsMut>>, mask: PtrMask<'id>,
-                                          kill: bool)
-    -> Result<TransBkey<'a, 't, PtrsMut>, BchError>
+pub fn drop_extra_durability<'id, 'a, 't, C: KeyCursor>(t: &TransAttempt<'_>, opts: &IoOpts,
+                                                        k: Branded<'id, TransBkey<'a, 't, PtrsMut, C>>,
+                                                        mask: PtrMask<'id>, kill: bool)
+    -> Result<TransBkey<'a, 't, PtrsMut, C>, BchError>
 {
     if mask.is_empty() {
         return Ok(k.into_inner());
@@ -385,7 +385,8 @@ pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_>, opts: &IoOpts,
 /// tried on a copy, as drop_extra_durability().
 /// The devices are gathered first: dropping a stripe_ptr moves the entries.
 pub fn drop_extra_ec_durability<'id>(t: &TransAttempt<'_>, opts: &IoOpts,
-                                     k: &mut Branded<'id, TransBkey<'_, '_, PtrsMut>>, mask: PtrMask<'id>)
+                                     k: &mut Branded<'id, TransBkey<'_, '_, PtrsMut, impl KeyCursor>>,
+                                     mask: PtrMask<'id>)
     -> Result<(), BchError>
 {
     if mask.is_empty() {

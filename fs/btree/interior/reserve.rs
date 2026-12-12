@@ -12,7 +12,8 @@ use crate::alloc::capacity::DiskReserved;
 use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::alloc::foreground::{AllocRequest, AllocWait, OpenBuckets};
 use crate::alloc::write_point::WritePointSpecifier;
-use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::cache::BtreeNodeCacheState;
 use crate::btree::interior::{BTREE_RESERVE_MAX, BtreeAlloc, BtreeUpdate, InteriorUpdate, NewNode, Reserved,
     Taken, TakenNode};
@@ -28,7 +29,7 @@ use crate::data::ptrs::{BkeyVPtrs, BtreePtrs};
 use crate::data::write::WriteFlags;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyFormat, BkeyType, Bpos, DataType, DiskBpos, Level};
+use crate::format::{BkeyFormat, Bpos, DataType, DiskBpos, Level};
 use crate::fs::Fs;
 use crate::init::dev::DevsList;
 use crate::os::kernel::WRITE;
@@ -260,12 +261,10 @@ impl<'t> InteriorUpdate<'t> {
             }
             drop(cache);
 
+            let ptrs = wp.take_ptrs(fs.btree_sectors(), false);
             n.update_key(|k| {
-                let k = k.init();
-                k.k.set_key_type(BkeyType::btree_ptr_v2);
-                k.set_val_u64s(size_of::<BtreePtrV2>() / size_of::<u64>())
-                    .expect("a btree node's key with room for a btree_ptr_v2");
-                wp.append_ptrs(&mut k.reborrow(), fs.btree_sectors(), false);
+                k.set(BkeyI::new(POS_MIN, BtreePtrV2::new(&BtreePtrV2::default(), ptrs.iter().map(Into::into))))
+                    .expect("a new node's pointers, in a node key");
             });
 
             wp.open_buckets_get(&mut ob);
@@ -471,7 +470,7 @@ impl BtreeUpdate {
             // made in place: a key's worth of stack
             let a = cache.push_init(init!(BtreeAlloc { ob, k <- NodeKey::init_default() }? CapacityError))
                 .expect("room in the reserve cache, checked under its lock");
-            a.k.set_key(&*key);
+            a.k.set(&*key).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
         } else {
             ob.into_iter().for_each(|i| i.put(fs));
         }

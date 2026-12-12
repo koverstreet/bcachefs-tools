@@ -5,17 +5,11 @@
 //! it moves.
 
 use super::*;
-use crate::btree::{bkey::{BkeyI, BkeyS, BKEY_U64S}, iter::{KeyCursor, NoRoom, TransBkey}};
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::btree::{bkey::{BkeyI, BkeyS, KeyCursor}, iter::TransBkey};
+use crate::data_structures::dst_room::CopyOf;
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
-use crate::util::vstructs::plain_bytes;
-use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, BKEY_EXTENT_VAL_U64s_MAX,
-    ExtentEntryType, ExtentCrc128, ExtentCrc64, ExtentFlags};
-
-/// A key with pointers' entries: its value's List.
-fn key_entries(k: &mut BkeyI) -> &mut EntryList<Validated> {
-    BkeyS::from(k).arm::<PtrsMut>().expect("a key with pointers").into_list_mut()
-}
+use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, ExtentEntryType, ExtentCrc128, ExtentCrc64,
+    ExtentFlags};
 
 impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Where an entry inserted last goes: the value's end.
@@ -111,32 +105,47 @@ fn entry_before<K: BkeyV<Holds = PtrsMut>>(k: &K, fs: &Fs, at: EntryPos) -> Opti
         .map(|(p, e)| (p, EntryKind::of(e)))
 }
 
-impl TransBkey<'_, '_, PtrsMut> {
-    /// Insert @entry - an extent entry, as its u64s - at @at, the entries from
-    /// there moving up: __extent_entry_insert(); at entries_end(), appended.
-    /// NoRoom if the key's buffer can't hold it.
-    pub fn insert_entry(&mut self, at: EntryPos, entry: &[u64]) -> Result<(), NoRoom> {
-        let val_u64s = self.k().val_u64s();
-        let at = val_u64s - self.as_sc().list().as_u64s().len() + at.0;
-        assert!(at <= val_u64s, "inserting at u64 {at} of a value of {val_u64s}");
+/// A key with pointers' entries: its value's List.
+fn key_entries(k: &mut BkeyI) -> &mut EntryList<Validated> {
+    BkeyS::from(k).arm::<PtrsMut>().expect("a key with pointers").into_list_mut()
+}
 
-        self.set_val_u64s(val_u64s + entry.len())?;
-        let val = &mut self.as_mut_u64s()[BKEY_U64S..][..val_u64s + entry.len()];
-        val.copy_within(at..val_u64s, at + entry.len());
-        val[at..][..entry.len()].copy_from_slice(entry);
+impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
+    /// Insert @entries, in order, at @at, the entries from there moving up:
+    /// __extent_entry_insert(); at entries_end(), appended. NoRoom if the
+    /// key's room can't hold them, and the key's as it was.
+    pub fn insert_entries(&mut self, fs: &Fs, at: EntryPos, entries: &[&AnyExtentEntry<Validated>])
+        -> Result<(), C::Err>
+    {
+        let sizes = EntrySizes::of(fs);
+        let mut pos = at.0;
+        for (i, e) in entries.iter().enumerate() {
+            if let Err(err) = self.insert_at(key_entries, pos * size_of::<u64>(), sizes, CopyOf(*e)) {
+                (0..i).for_each(|_| self.drop_entry(fs, at));
+                return Err(err);
+            }
+            pos += e._data.len();
+        }
         Ok(())
+    }
+
+    /// insert_entries() of one.
+    pub fn insert_entry(&mut self, fs: &Fs, at: EntryPos, entry: &AnyExtentEntry<Validated>)
+        -> Result<(), C::Err>
+    {
+        self.insert_entries(fs, at, &[entry])
     }
 
     /// Its extent flags made @flags: its flags entry's, which comes first, or
     /// one inserted first - NoRoom if the buffer can't hold it. The caller
     /// requests the extent_flags incompat feature.
-    pub fn extent_flags_set(&mut self, fs: &Fs, flags: ExtentFlags) -> Result<(), NoRoom> {
+    pub fn extent_flags_set(&mut self, fs: &Fs, flags: ExtentFlags) -> Result<(), C::Err> {
         if let Some(ExtentEntryMut::flags(f)) = self.extent_entries_mut(fs).next() {
             f.set_flags(flags);
             return Ok(());
         }
 
-        self.insert_entry(EntryPos(0), &[ExtentFlagsEntry::new().with_flags(flags).into_bits()])
+        self.insert_entry(fs, EntryPos(0), (&ExtentFlagsEntry::new().with_flags(flags)).into())
     }
 
     /// @p inserted where its crc applies: its pointer, after its stripe_ptr if
@@ -146,8 +155,8 @@ impl TransBkey<'_, '_, PtrsMut> {
     /// else after a new one, at the end. Only the last is an append: the
     /// others go ahead of pointers already there, renumbering them. NoRoom if
     /// the buffer can't hold it, and the key's as it was.
-    pub fn insert_decoded_ptr(&mut self, fs: &Fs, p: &ExtentPtrDecoded) -> Result<(), NoRoom> {
-        let mut entries = ArrayVec::<u64, 5>::new();
+    pub fn insert_decoded_ptr(&mut self, fs: &Fs, p: &ExtentPtrDecoded) -> Result<(), C::Err> {
+        let mut crc = None;
 
         let at = if p.crc == crc_none(self.k()) {
             match self.extent_entries(fs).next() {
@@ -160,15 +169,17 @@ impl TransBkey<'_, '_, PtrsMut> {
         {
             at
         } else {
-            entries.extend(crc_entry(&p.crc, ExtentEntryType::crc32));
+            crc = Some(CrcEntry::pack(&p.crc, ExtentEntryType::crc32));
             self.entries_end()
         };
 
-        if let Some(ec) = p.ec {
-            entries.push(ec.into_bits());
+        let mut entries = ArrayVec::<&AnyExtentEntry<Validated>, 3>::new();
+        entries.extend(crc.as_ref().map(CrcEntry::entry));
+        if let Some(ec) = &p.ec {
+            entries.push(ec.into());
         }
-        entries.push(p.ptr.into_bits().0);
-        self.insert_entry(at, &entries)
+        entries.push((&p.ptr).into());
+        self.insert_entries(fs, at, &entries)
     }
 
     /// We're writing another replica for this extent, so while we've got the
@@ -206,21 +217,18 @@ impl TransBkey<'_, '_, PtrsMut> {
         // which may no longer fit the old entry's nonce field: replace it with
         // a larger entry in the same position. The caller leaves room for a
         // crc128.
-        let entry = crc_entry(&new, ExtentEntryType(old_ty));
+        let entry = CrcEntry::pack(&new, ExtentEntryType(old_ty));
         self.drop_entry(fs, at);
-        self.insert_entry(at, &entry).expect("room for a crc128: narrowing's caller makes it");
+        self.insert_entry(fs, at, entry.entry()).expect("room for a crc128: narrowing's caller makes it");
         true
     }
 }
 
-/// @crc appended to @k's entries, as the smallest entry it packs into. @k is
-/// a key with pointers, its entries running to its value's end.
-pub(crate) fn extent_crc_append(k: &mut DstRoomIn<BkeyI, &mut [u64]>, crc: &ExtentCrcUnpacked) -> Result<(), NoRoom> {
-    let e = crc_entry(crc, ExtentEntryType::crc32);
-    let val_u64s = k.k.val_u64s();
-    assert!(val_u64s + e.len() <= BKEY_EXTENT_VAL_U64s_MAX,
-            "appending a crc past an extent's largest value");
-    k.append_val(&e)
+/// A crc entry, of whichever width a crc packed into.
+pub(crate) enum CrcEntry {
+    Crc32(ExtentCrc32),
+    Crc64(ExtentCrc64),
+    Crc128(ExtentCrc128),
 }
 
 /// The smallest crc entry type @crc fits, of type @min or larger:
@@ -240,15 +248,23 @@ fn crc_width(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> ExtentEntryType {
     }
 }
 
-/// @crc as the smallest crc entry it packs into, of type @min or larger, in
-/// u64s.
-pub(crate) fn crc_entry(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> ArrayVec<u64, 3> {
-    use crate::data::extents_format::ExtentEntryType as t;
-    let words = |b: &[u8]| b.chunks(8).map(|w| u64::from_ne_bytes(w.try_into().unwrap())).collect();
+impl CrcEntry {
+    /// @crc as the smallest crc entry it packs into, of type @min or larger.
+    pub(crate) fn pack(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> Self {
+        use crate::data::extents_format::ExtentEntryType as t;
 
-    match crc_width(crc, min) {
-        t::crc32 => [ExtentCrc32::pack_fitting(crc).into_bits().0].into_iter().collect(),
-        t::crc64 => words(plain_bytes(&ExtentCrc64::pack_fitting(crc))),
-        _        => words(plain_bytes(&ExtentCrc128::pack_fitting(crc))),
+        match crc_width(crc, min) {
+            t::crc32 => Self::Crc32(ExtentCrc32::pack_fitting(crc)),
+            t::crc64 => Self::Crc64(ExtentCrc64::pack_fitting(crc)),
+            _        => Self::Crc128(ExtentCrc128::pack_fitting(crc)),
+        }
+    }
+
+    pub(crate) fn entry(&self) -> &AnyExtentEntry<Validated> {
+        match self {
+            Self::Crc32(e)  => e.into(),
+            Self::Crc64(e)  => e.into(),
+            Self::Crc128(e) => e.into(),
+        }
     }
 }

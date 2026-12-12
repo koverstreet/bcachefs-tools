@@ -4,6 +4,7 @@
 
 use core::ptr;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{bkey_validate, BkeyFormatState, BposFields, BkeyI, BkeySC, BkeyV, POS_MIN, SPOS_MAX,
     ValidateFlags};
 use crate::btree::bkey_buf::BkeyBuf;
@@ -261,7 +262,7 @@ pub(crate) fn check_topology_msg(t: &TransAttempt<'_>, b: Node<'_>, out: &mut Pr
             return Err(topology_err(fs, b, out));
         }
 
-        prev.set_key(k);
+        prev.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
         iter.advance();
     }
 

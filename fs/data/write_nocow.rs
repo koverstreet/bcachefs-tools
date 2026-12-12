@@ -13,6 +13,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::opts::IoOpts;
 use crate::sb::members::DevWriteRefKind;
 use crate::journal::flush_wait::Flush;
+use crate::data_structures::dst_room::Cursor;
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, WriteState, WriteFor, WriteKeys, WriteArgs,
@@ -211,7 +212,7 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, st: &mut WriteState<'_>,
         };
 
         /* Unlock before taking nocow locks, doing IO: */
-        keys.push_with(k.k.u64s.into(), |r| r.reassemble(k).expect("room for its u64s"));
+        keys.push_with(k.k.u64s.into(), |r| r.set(k).expect("room for its u64s"));
         let key = keys.last().expect("the key just pushed");
         let k = BkeySC::from(key);
 

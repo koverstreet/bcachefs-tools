@@ -27,10 +27,10 @@
 //! enum-coded field the codeword's name.
 
 use core::fmt;
-use crate::btree::{bkey::{prelude::*, AnyKey, BkeyI, BkeyP, BkeyS, BkeySC}, bkey_buf::copy_key,
+use crate::btree::{bkey::{prelude::*, AnyKey, AnyVal, BkeyI, BkeyS, BkeySC},
     iter::{NoRoom, TransBkey}};
-use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, Ptrs};
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::data::{keylist::key_set_val_u64s, ptrs::{BkeyVPtrs, BkeyVPtrsEdit, Ptrs}};
+use crate::data_structures::dst_room::{Cursor, DstRoomIn};
 use crate::format::{BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
 use crate::fs::Fs;
 use crate::posix::{dirent, inode::{self, InodeUnpacked}};
@@ -134,19 +134,20 @@ fn write<'p>(buf: &mut [u8], field: &'p str, target: &FieldRef, v: u64)
     typeinfo::write_scalar(buf, target, v).map_err(|err| SetError::Access { field, err })
 }
 
-impl TransBkey<'_, '_> {
+impl<C: KeyCursor> TransBkey<'_, '_, AnyVal, C> {
     /// Made an error key, saying @err if the filesystem's version allows it:
-    pub fn set_error(&mut self, fs: &Fs, err: ErrorKeyReason) {
+    pub fn set_error(&mut self, fs: &Fs, err: ErrorKeyReason) -> Result<(), C::Err> {
         if fs.request_incompat_feature(
             MetadataVersion::extented_key_type_error).is_ok() {
             let mut e = BkeyI::<Error>::new_at(self.k());
             e.v.err = err.into();
-            self.reassemble(BkeySC::<Error>::from(&e).into()).unwrap_or_else(|e| panic!("an error key: {e}"));
+            self.set(&e)?;
         } else {
             let k = self.k_mut();
             k.set_key_type(BkeyType::error);
             k.set_val_bytes(0);
         }
+        Ok(())
     }
 }
 
@@ -158,9 +159,7 @@ pub type SetKey = DstRoomIn<AnyKey<Unvalidated>, [u64; u8::MAX as usize]>;
 impl SetKey {
     /// A copy of @k.
     pub fn of(k: BkeySC<'_>) -> Self {
-        let mut s = SetKey::default();
-        copy_key(s.storage_mut(), k.k, k.val_bytes());
-        s
+        Self::init(k).expect("a key, in a room for any key")
     }
 
     /// A new key of type @ty at @pos, its value @val_bytes of zeroes, to the
@@ -224,7 +223,7 @@ impl SetKey {
         // grown to reach the field, if it doesn't
         let need_val_u64s = (target.offset + target.len).div_ceil(8);
         if self.k.val_bytes() < need_val_u64s * size_of::<u64>() {
-            self.set_val_u64s(need_val_u64s)?;
+            key_set_val_u64s(self, need_val_u64s)?;
         }
 
         write(BkeyS::from(&mut **self).into_val_bytes_mut(), field, &target, v)
@@ -246,10 +245,7 @@ impl SetKey {
 
         let mut packed = inode::pack(&u);
         packed.k.p = self.k.p;
-
-        // The packed key, header first - within the buffer pack() sized for it:
-        let packed_u64s = <&BkeyP>::from(&*packed).as_slice();
-        self.storage_mut()[..packed_u64s.len()].copy_from_slice(packed_u64s);
+        Cursor::set(self, &*packed).expect("a packed inode, in a room for any key");
         Ok(())
     }
 }

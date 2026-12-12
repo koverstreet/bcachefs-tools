@@ -98,6 +98,7 @@ pub(crate) fn sized_val(attr: TokenStream, item: TokenStream) -> Result<TokenStr
         }
 
         crate::vstruct_family!(@sized_self_sized [S: #vs::State] #name<S>);
+        crate::vstruct_family!(@whole_init #name);
 
         const _: () = { #(#vs::assert_plain::<#tys>();)* };
 
@@ -1389,6 +1390,15 @@ fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)
                 type Mut = #name;
                 const MIN_BYTES: usize = ::core::mem::size_of::<crate::btree::bkey::BkeyI<#name>>();
             }
+        },
+    };
+    // and a key holding one in place is as long as its header says
+    let bkey_impls = match bkey {
+        false => bkey_impls,
+        true => quote! {
+            #bkey_impls
+            crate::btree::bkey::key_self_sized!([] #name<#vs::Validated>);
+            crate::btree::bkey::key_self_sized!([] #name<#vs::Unvalidated>);
         },
     };
     // The struct as written, renamed X_whole: X<Whole>'s representation

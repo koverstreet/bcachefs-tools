@@ -54,7 +54,7 @@ pub unsafe trait Alloc: Allocator {
     type Frees: Frees = AsTypeSays;
 
     /// What an allocation it couldn't make is, to what grows in it: NoRoom -
-    /// or what it says instead.
+    /// or a transaction's restart, which grows its memory.
     type Exhausted: From<NoRoom> + core::fmt::Debug = NoRoom;
 
     /// Allocating @need bytes failed: what that is.

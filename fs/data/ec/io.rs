@@ -12,6 +12,7 @@
 //! them back.
 
 use crate::init::passes::{RecoveryPass, RunRecoveryPassFlags};
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags};
@@ -384,7 +385,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
             let Some(s) = iter.peek_slot(t)?.expect("a slot always has a key").arm::<Stripe>() else {
                 return Ok(Some(false));
             };
-            key.set_key(s);
+            key.set(s.as_sc()).unwrap_or_else(|e| panic!("a stripe key, in its room: {e}"));
             stale = StripeBlockMask::default();
             let rcu = read_lock();
             for (i, p) in s.v().block_ptrs().iter().enumerate() {

@@ -134,7 +134,7 @@ pub(super) fn drop_double_allocation(t: &TransAttempt<'_>, loser: &Claim<'_>, de
     }
 
     if !n.as_sc().can_read(fs) {
-        n.set_error(fs, ErrorKeyReason::double_allocation);
+        n.set_error(fs, ErrorKeyReason::double_allocation)?;
         damage::record_data_loss(t, btree, n.k().p.into(), id::data_lost_double_allocation)?;
     }
 
@@ -420,7 +420,7 @@ fn no_valid_pointers_fix<'a, 't>(t: &TransAttempt<'_>, btree: Btree, mut new: Tr
         inode_fsck_err!(t, damage_pos, extent_ptrs_all_invalid,
                         "extent without valid pointers\n{}", new.as_sc().to_text(fs))?;
 
-        new.set_error(fs, ErrorKeyReason::no_valid_pointers_repair);
+        new.set_error(fs, ErrorKeyReason::no_valid_pointers_repair)?;
     }
     Ok(new)
 }
@@ -518,7 +518,7 @@ fn repair_ptrs(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, btree: Btree, level: 
         let ptr = ExtentPtr::new().with_dev(MEMBER_INVALID as u8);
         let mut kp = new.reborrow().arm::<PtrsMut>().expect("a btree node pointer: entries to its end");
         let end = kp.entries_end();
-        kp.insert_entry(end, &[ptr.into_bits().0]).expect("room for a pointer: the copy's made with it");
+        kp.insert_entry(fs, end, (&ptr).into())?;
     }
 
     // No triggers, at either level: gc owns alloc info and accounting here

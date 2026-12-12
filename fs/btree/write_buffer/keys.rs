@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{BKEY_U64S, BkeyI};
 use crate::btree::write_buffer::{BtreeWriteBufferedKey, SEQ_U64S, WbKeyRef};
 use crate::format::Bkey;
@@ -126,7 +127,7 @@ impl WbKeys {
     pub(super) fn push(&mut self, live: &KeysLiveMut, seq: u64, k: &BkeyI) {
         self.0.push_with(wb_key_u64s(&k.k), |r| {
             r.journal_seq = seq;
-            r.last_mut().set_key(k);
+            r.last_mut().set(k).unwrap_or_else(|e| panic!("a write buffer key, in its room: {e}"));
         });
         self.publish(live);
     }

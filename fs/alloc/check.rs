@@ -30,7 +30,7 @@ use crate::alloc::format::BucketGens;
 use crate::alloc::lru::{lru_check_set, lru_mod, per_dev_fragmentation_lru, LruId, LruPos};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_eq, bkey_lt, bkey_min, pos, BkeySC, POS_MAX, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{bkey_eq, bkey_lt, bkey_min, pos, BkeyI, BkeySC, POS_MAX, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt,
     UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -243,11 +243,7 @@ fn check_alloc_key<'t>(
                     bucket_gen, a.v().generation, alloc_k.to_text(fs))? {
         let mut g = match k.arm::<BucketGens>() {
             Some(g) => t.bkey_reassemble(g)?,
-            None => {
-                let mut g = t.bkey_alloc_typed::<BucketGens>()?;
-                g.k_mut().p = gens_pos.key.into();
-                g
-            }
+            None    => t.bkey_reassemble(BkeySC::<BucketGens>::from(&BkeyI::at(gens_pos.key)))?,
         };
         g.v_mut().gens[gens_pos.idx] = a.v().generation;
         t.update(bucket_gens_iter, g, UpdateTriggerFlags::empty())?;
@@ -287,9 +283,8 @@ fn check_alloc_hole_freespace<'t>(
                     { p.inode }, { p.offset }, { end.offset })? {
         let size = (end.offset - p.offset).min(u32::MAX.into());
 
-        let mut u = t.bkey_alloc_typed::<Set>()?;
-        u.k_mut().p = pos(p.inode, p.offset + size).into();
-        u.k_mut().size = size as u32;
+        let mut u = t.alloc_dst(BkeyI::new(pos(p.inode, p.offset + size), Set::default()))?;
+        u.k.size = size as u32;
         t.update(freespace_iter, u, UpdateTriggerFlags::empty())?;
     }
     Ok(())
@@ -726,9 +721,8 @@ fn dev_freespace_init_iter<'t>(t: &TransAttempt<'t>, ca: &Dev, iter: &mut BtreeI
             iter.advance();
         }
         KeyOrHole::Hole { start, end } => {
-            let mut freespace = t.bkey_alloc_typed::<Set>()?;
-            freespace.k_mut().p = end.into();
-            freespace.k_mut().size = (end.offset - start.offset) as u32;
+            let mut freespace = t.alloc_dst(BkeyI::new(end, Set::default()))?;
+            freespace.k.size = (end.offset - start.offset) as u32;
 
             t.insert(Btree::freespace, freespace, UpdateTriggerFlags::empty())?;
             t.commit(None, CommitFlags::NO_ENOSPC)?;

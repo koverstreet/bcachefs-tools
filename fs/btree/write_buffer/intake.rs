@@ -3,6 +3,7 @@
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use crate::alloc::accounting::{self, DiskAccountingPos, DiskAccountingType};
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::write_buffer::flush::move_keys_from_inc_to_flushing;
@@ -255,7 +256,7 @@ impl<'a> Intake<'a> {
                 });
 
                 let mut new = AccountingKey::default();
-                new.last_mut().set_key(k);
+                new.last_mut().set(k.as_sc()).unwrap_or_else(|e| panic!("an accounting key, in its room: {e}"));
 
                 b.inc.accounting.push(new)?;
 

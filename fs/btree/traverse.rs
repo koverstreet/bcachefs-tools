@@ -6,6 +6,7 @@
 use core::cmp::Ordering;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::cache::{btree_bad_header, btree_check_header, btree_id_level_to_text};
@@ -193,7 +194,7 @@ fn down_key_mem_ptr_reload(dst: &mut NodeKey, k: BkeySC<'_>) {
 }
 
 fn set_down_key(dst: &mut NodeKey, k: BkeySC<'_>) {
-    dst.set_key(k);
+    dst.set(k).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
     down_key_mem_ptr_reload(dst, k);
 }
 
@@ -310,7 +311,7 @@ impl BtreeTrans<'_> {
                 let Some(k) = node_iter.peek(&keys) else { break };
 
                 let mut u = Bkey::new();
-                tmp.set_key(keys.disassemble(k, &mut u));
+                tmp.set(keys.disassemble(k, &mut u)).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
             }
             self.node_prefetch(paths, idx, &tmp, level)?;
         }
@@ -342,7 +343,7 @@ impl BtreeTrans<'_> {
             let b = paths[idx].locked_btree_node(level).expect("a node prefetched from, relocked");
             let Some(k) = jiter.peek(b) else { break };
 
-            tmp.set_key(k);
+            tmp.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
             ret = self.node_prefetch(paths, idx, &tmp, level);
             if ret.is_err() {
                 break;

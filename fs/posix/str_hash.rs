@@ -2,11 +2,14 @@
 
 use crate::posix::{dirent_format, inode};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeySC, BkeyVal, In, MutBkey, SPOS_MAX};
+use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeyS, BkeySC, BkeyVal, In, MutBkey, SPOS_MAX};
 use sum_refinements::SumRefinement;
+use crate::btree::trans::TransBox;
+use crate::btree::update::UpdateKey;
+use crate::posix::dirent_format::DirentName;
+use crate::util::thin::ThinMut;
 use crate::btree::iter::{
-    polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
-    UpdateTriggerFlags,
+    polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
 };
 use crate::posix::inode_format::InodeFlags;
 use crate::posix::inode::InodeUnpacked;
@@ -18,7 +21,7 @@ use crate::fs::Fs;
 use crate::os::{checksum::{Checksum, Crc32c, Crc64}, unicode::UnicodeMap};
 // a glob: userspace's are RustCrypto's, called through their traits
 use crate::os::crypto::*;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Validated};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, SelfSized, Validated};
 use crate::util::os_str::OsStrExt;
 use crate::util::siphash::{SipHash24, SIPHASH_KEY};
 use crate::util::Printbuf;
@@ -244,7 +247,7 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     snapshot:     u32,
-    insert:       &mut TransBkey<'_, 't, TableVal<T>>,
+    insert:       BkeyS<'_, TableVal<T>>,
     set_flags:    SetFlags,
 ) -> Result<Option<TableKey<'i, T>>, BchError> {
     let fs = t.fs();
@@ -252,7 +255,7 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
     let must_create  = set_flags.contains(SetFlags::MUST_CREATE);
     let must_replace = set_flags.contains(SetFlags::MUST_REPLACE);
 
-    let inode = insert.k().p.inode;
+    let inode = insert.k.p.inode;
     let insert_k = insert.as_sc();
     *iter = BtreeIter::new(t, T::BTREE.0, spos(inode, T::hash_bkey(hash_info, insert_k), snapshot),
                            peek_flags);
@@ -287,7 +290,7 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
         core::mem::swap(iter, slot);
     }
 
-    insert.k_mut().p = iter.pos().into();
+    insert.k.p = iter.pos().into();
     Ok(None)
 }
 
@@ -298,15 +301,20 @@ pub fn set_in_snapshot<'a, 't, T: HashTable>(
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     snapshot:     u32,
-    mut insert:   TransBkey<'a, 't, TableVal<T>>,
+    mut insert:   ThinMut<'a, BkeyI<TableVal<T>>>,
     set_flags:    SetFlags,
     update_flags: UpdateTriggerFlags,
-) -> Result<Bpos, BchError> {
+) -> Result<Bpos, BchError>
+where
+    BkeyI<TableVal<T>>: SelfSized,
+    ThinMut<'a, BkeyI<TableVal<T>>>: Into<UpdateKey<'a>>,
+{
     let mut iter = BtreeIter::uninit(t.trans());
-    if slot_in_snapshot::<T>(t, &mut iter, hash_info, inum, snapshot, &mut insert, set_flags)?.is_some() {
+    if slot_in_snapshot::<T>(t, &mut iter, hash_info, inum, snapshot, BkeyS::from(&mut *insert),
+                             set_flags)?.is_some() {
         return Err(t.fs().err(Errcode::EEXIST_str_hash_set));
     }
-    let p = insert.k().p.into();
+    let p = insert.k.p.into();
     t.update(&iter, insert, update_flags)?;
     Ok(p)
 }
@@ -317,11 +325,15 @@ pub fn set<'a, 't, T: HashTable>(
     t:            &'a TransAttempt<'t>,
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
-    mut insert:   TransBkey<'a, 't, TableVal<T>>,
+    mut insert:   ThinMut<'a, BkeyI<TableVal<T>>>,
     set_flags:    SetFlags,
     update_flags: UpdateTriggerFlags,
-) -> Result<Bpos, BchError> {
-    insert.k_mut().p.inode = inum.inum;
+) -> Result<Bpos, BchError>
+where
+    BkeyI<TableVal<T>>: SelfSized,
+    ThinMut<'a, BkeyI<TableVal<T>>>: Into<UpdateKey<'a>>,
+{
+    insert.k.p.inode = inum.inum;
 
     let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     set_in_snapshot::<T>(t, hash_info, inum, snapshot, insert, set_flags, update_flags)
@@ -340,13 +352,13 @@ pub fn delete_at<'t, T: HashTable>(
 
 /// A key deleting @pos: a whiteout, if a later key in its probe sequence needs
 /// one - @whiteout - else a deletion.
-pub fn deletion<'a, 't>(t: &'a TransAttempt<'t>, pos: Bpos, whiteout: bool)
-    -> Result<TransBkey<'a, 't>, BchError>
+pub fn deletion<'a>(t: &'a TransAttempt<'_>, pos: Bpos, whiteout: bool)
+    -> Result<ThinMut<'a, BkeyI>, BchError>
 {
     Ok(if whiteout {
-        t.bkey_alloc_init::<HashWhiteout>(0, pos)?.into()
+        t.alloc_dst(BkeyI::new(pos, HashWhiteout::default()))?.into_any()
     } else {
-        t.bkey_alloc_init::<Deleted>(0, pos)?.into()
+        t.alloc_dst(BkeyI::new(pos, Deleted::default()))?.into_any()
     })
 }
 
@@ -625,8 +637,13 @@ impl Repair<'_, '_> {
         let old_name = old_d.name();
         let dir = SubvolInum { subvol: 0, inum: old.k.p.inode };
 
-        let mut new = dirent::alloc_max(t, old.k.p.into())?;
-        new.v_mut().set_target(old_d.target());
+        // each name's dirent in turn, in one room as long as any key - in a
+        // casefolded directory each name casefolded into one buffer
+        let mut room = t.bkey_alloc(u8::MAX.into())?;
+        let mut cf_buf = match self.hash_info.cf_encoding {
+            Some(_) => Some(TransBox::leak(t.alloc_slice::<u8>(dirent::CASEFOLD_MAX)?)),
+            None    => None,
+        };
 
         // printed only if every name is taken, with a sample of the dirents
         // already at the fsck_renamed-N names
@@ -643,18 +660,25 @@ impl Repair<'_, '_> {
             let mut name = Printbuf::new();
             name.write_bytes(old_name.as_bytes());
             write!(name, ".fsck_renamed-{i}");
+            let name = name.as_os_str();
 
-            new.k_mut().u64s = u8::MAX;
-            dirent::init_name(fs, new.as_s(), self.hash_info, name.as_os_str(), None)?;
+            let names = match (self.hash_info.cf_encoding, cf_buf.as_deref_mut()) {
+                (Some(map), Some(buf)) =>
+                    DirentName::Casefolded { name, cf: dirent::casefold_into(fs, map, name, buf)? },
+                _ => DirentName::Plain(name),
+            };
+            let v = dirent_format::Dirent::new(old_d.target(), names)?;
+            room.set(BkeyI::new(old.k.p.into(), v))?;
+            let new = BkeyS::from(&mut room).arm::<dirent_format::Dirent>().expect("a dirent, as just made");
 
             let mut iter = BtreeIter::uninit(t.trans());
             match slot_in_snapshot::<Dirents>(t, &mut iter, self.hash_info, dir,
-                                              old.k.p.snapshot, &mut new,
+                                              old.k.p.snapshot, new,
                                               SetFlags::MUST_CREATE)? {
                 None => {
-                    *self.updated_before_k_pos |= new.k().p < old.k.p;
-                    self.update_backpointers::<Dirents>(t, old.k.p.into(), new.as_ref())?;
-                    return t.update(&iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE);
+                    *self.updated_before_k_pos |= room.k().p < old.k.p;
+                    self.update_backpointers::<Dirents>(t, old.k.p.into(), room.as_ref())?;
+                    return t.update(&iter, room, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE);
                 }
                 // name taken - record a sample of the dirents that hold them
                 Some(dup) if i < 10 => prt!(msg, "\n{}", dup.to_text(fs)),
@@ -723,7 +747,7 @@ impl Repair<'_, '_> {
         let dir = SubvolInum { subvol: 0, inum: k.k.p.inode };
 
         if let Some(dup) = slot_in_snapshot::<T>(t, &mut iter, self.hash_info, dir,
-                                                 k.k.p.snapshot, &mut new,
+                                                 k.k.p.snapshot, new.as_s(),
                                                  SetFlags::MUST_CREATE)? {
             return self.dup_entries::<T>(t, k, dup);
         }
@@ -772,13 +796,13 @@ impl Repair<'_, '_> {
         }
 
         let mut new = dirent::create_key(t, self.hash_info, k.k.p.inode, d.name(), None, d.target())?;
-        new.k_mut().p.snapshot = k.k.p.snapshot;
+        new.k.p.snapshot = k.k.p.snapshot;
 
         let mut iter = BtreeIter::new(t, Btree::dirents, k.k.p.into(), BtreeIterFlags::SLOTS);
         delete_at::<Dirents>(t, self.hash_info, &mut iter,
                              UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 
-        self.repair_key::<Dirents>(t, new.as_sc(), None)?;
+        self.repair_key::<Dirents>(t, (&*new).as_sc(), None)?;
         Err(fs.err(Errcode::str_hash_key_repaired))
     }
 

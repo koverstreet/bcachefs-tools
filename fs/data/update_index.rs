@@ -35,7 +35,7 @@
 //! or have none takes the filesystem emergency read-only: it's a bug.
 
 use crate::alloc::capacity::{DiskReservation, DiskReserved, ReservationFlags};
-use crate::btree::bkey::{bkey_le, AnyVal, BkeyI, BkeySC, BkeyV};
+use crate::btree::bkey::{bkey_le, AnyVal, BkeyI, BkeySC, BkeyV, KeyCursor};
 use sum_refinements::{Form, SumRefinement};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, LoopFlow, TransAttempt,
                          TransBkey, UpdateTriggerFlags};
@@ -74,25 +74,31 @@ fn check_is<F: ?Sized + SumRefinement<AnyVal>>(fs: &Fs, k: BkeySC<'_>, what: &st
     assert!(k.is::<F>(), "data update: {what}: {}", k.to_text(fs));
 }
 
-fn extents_mut<'b, 't>(fs: &Fs, k: &'b mut TransBkey<'_, 't>) -> TransBkey<'b, 't, Extents> {
+fn extents_mut<'b, 't, C: KeyCursor>(fs: &Fs, k: &'b mut TransBkey<'_, 't, AnyVal, C>)
+    -> TransBkey<'b, 't, Extents, C::Reborrow<'b>>
+{
     check_is::<Extents>(fs, k.as_sc(), "not a key of an extents btree");
     k.reborrow().arm::<Extents>().unwrap()
 }
 
-fn ptrs<'b>(fs: &Fs, k: &'b TransBkey<'_, '_>) -> BkeySC<'b, Ptrs> {
+fn ptrs<'b>(fs: &Fs, k: &'b TransBkey<'_, '_, AnyVal, impl KeyCursor>) -> BkeySC<'b, Ptrs> {
     check_is::<Ptrs>(fs, k.as_sc(), MATCHED);
     k.as_sc().arm::<Ptrs>().unwrap()
 }
 
-fn ptrs_mut<'b, 't>(fs: &Fs, k: &'b mut TransBkey<'_, 't>) -> TransBkey<'b, 't, PtrsMut> {
+fn ptrs_mut<'b, 't, C: KeyCursor>(fs: &Fs, k: &'b mut TransBkey<'_, 't, AnyVal, C>)
+    -> TransBkey<'b, 't, PtrsMut, C::Reborrow<'b>>
+{
     check_is::<PtrsMut>(fs, k.as_sc(), MATCHED);
     k.reborrow().arm::<PtrsMut>().unwrap()
 }
 
 /// @f with @insert under a fresh brand, and @bits - a mask of @old's - remapped
 /// onto it.
-fn with_remapped<'b, 't, R>(fs: &Fs, old: BkeySC<'_, Ptrs>, insert: &'b mut TransBkey<'_, 't>, bits: PtrBits,
-                            f: impl for<'i> FnOnce(Branded<'i, TransBkey<'b, 't, PtrsMut>>, PtrMask<'i>) -> R) -> R
+fn with_remapped<'b, 't, C: KeyCursor, R>(fs: &Fs, old: BkeySC<'_, Ptrs>, insert: &'b mut TransBkey<'_, 't, AnyVal, C>,
+                                         bits: PtrBits,
+                                         f: impl for<'i> FnOnce(Branded<'i, TransBkey<'b, 't, PtrsMut, C::Reborrow<'b>>>,
+                                                                PtrMask<'i>) -> R) -> R
 {
     brand(old, |o| brand(ptrs_mut(fs, insert), |i| {
         let m = o.remap(fs, o.assume(fs, bits), &i);

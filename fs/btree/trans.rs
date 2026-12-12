@@ -1062,6 +1062,13 @@ unsafe impl Allocator for TransAlloc<'_, '_> {
 
 unsafe impl Alloc for TransAlloc<'_, '_> {
     charges_itself!();
+
+    type Exhausted = BchError;
+
+    /// The restart that grows the attempt's memory by @need.
+    fn exhausted(&self, need: usize) -> BchError {
+        self.0.kmalloc_grow(need.next_multiple_of(size_of::<u64>()), crate::ret_ip!())
+    }
 }
 
 impl TransMem {

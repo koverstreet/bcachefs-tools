@@ -698,7 +698,7 @@ fn cmd_update(
 
         let mut new = SetKey::of(k);
         set_fields(fs, &mut new, assigns, raw, err)?;
-        let new = unsafe { t.bkey_copy_unchecked(&new)? };
+        let new = t.bkey_copy(unsafe { new.assume_validated() })?;
 
         // A btree node pointer is its node's key, and updating it is an
         // interior update, which commits itself
@@ -746,7 +746,7 @@ fn cmd_copy(fs: &Fs, btree: Btree, pos: Bpos, new_pos: Bpos, level: u32, assigns
             let mut new = SetKey::of(k);
             new.k.p = new_pos.into();
             set_fields(fs, &mut new, assigns, true, err)?;
-            return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
+            return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy(new.assume_validated())?) };
         }
 
         let mut iter = BtreeIter::new(t, btree, pos, RAW_EXACT);
@@ -807,7 +807,7 @@ fn cmd_set(
             }
 
             set_fields(fs, &mut new, assigns, true, err)?;
-            return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
+            return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy(new.assume_validated())?) };
         }
 
         // Deletion has two meanings. Raw (the default): remove this
@@ -827,7 +827,7 @@ fn cmd_set(
         iter.peek_slot(t)?;
 
         set_fields(fs, &mut new, assigns, false, err)?;
-        t.update(&iter, unsafe { t.bkey_copy_unchecked(&new)? }, raw_flags(update_flags, raw))
+        t.update(&iter, t.bkey_copy(unsafe { new.assume_validated() })?, raw_flags(update_flags, raw))
     })
 }
 

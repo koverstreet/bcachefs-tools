@@ -17,8 +17,7 @@
 use crate::btree::bkey::{BkeyI, BkeySC};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::data_structures::inline_vec::InlineOrBoxed;
-use crate::format::{Bkey, Btree};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
+use crate::format::Btree;
 
 const ONSTACK_U64S: usize = 12;
 
@@ -39,17 +38,8 @@ impl DstRoomIn<BkeyI, InlineOrBoxed<u64, ONSTACK_U64S, HEAP_U64S>> {
 
     /// A copy of @k.
     pub fn from_key(k: BkeySC<'_>) -> Self {
-        let mut b = Self::new();
-        b.set_key(k);
-        b
+        Self::init(k).expect("a key, in a room for any key")
     }
-}
-
-/// Copies a key - header @k, value @val - to the front of @dst.
-pub(crate) fn copy_key(dst: &mut [u64], k: &Bkey, val: &[u8]) {
-    let dst = plain_bytes_mut(dst);
-    dst[..size_of::<Bkey>()].copy_from_slice(plain_bytes(k));
-    dst[size_of::<Bkey>()..][..val.len()].copy_from_slice(val);
 }
 
 impl<'a> From<&'a BkeyBuf> for BkeySC<'a> {

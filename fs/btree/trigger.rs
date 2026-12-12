@@ -4,9 +4,9 @@ use core::ptr::NonNull;
 
 use crate::alloc::buckets::trigger_snapshot_nr_keys;
 use crate::btree::bbpos::Blbpos;
-use crate::btree::bkey::{bkey_to_text, BKEY_U64S, BkeyI, BkeyOps, BkeySC};
+use crate::btree::bkey::{bkey_to_text, AnyVal, BKEY_U64S, BkeyI, BkeyOps, BkeySC};
 use crate::btree::check_allocations::{GcPhase, GcPos};
-use crate::btree::iter::{TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::btree::iter::{KeyInPlace, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::journal_overlay;
 use crate::btree::path::Paths;
 use crate::btree::update::{peek_slot_exact, BtreeInsertEntry};
@@ -31,13 +31,13 @@ pub struct TriggerOp<'a, 't> {
     pub level: u32,
     pub old:   BkeySC<'a>,
     /// The key going in, and its room.
-    pub new:   TransBkey<'a, 't>,
+    pub new:   TransBkey<'a, 't, AnyVal, KeyInPlace<'a>>,
     pub flags: UpdateTriggerFlags,
 }
 
 impl<'a, 't> TriggerOp<'a, 't> {
     /// @old overwritten by @new, at @level of @btree.
-    pub(crate) fn new(btree: Btree, level: u32, old: BkeySC<'a>, new: TransBkey<'a, 't>,
+    pub(crate) fn new(btree: Btree, level: u32, old: BkeySC<'a>, new: TransBkey<'a, 't, AnyVal, KeyInPlace<'a>>,
                       flags: UpdateTriggerFlags) -> Self {
         TriggerOp { btree, level, old, new, flags }
     }
@@ -45,7 +45,7 @@ impl<'a, 't> TriggerOp<'a, 't> {
     /// @new with room for @needed_u64s, to edit: in place, if it has the
     /// room. An insert's.
     pub fn new_with_room(&mut self, t: &TransAttempt<'_>, needed_u64s: u32)
-        -> Result<TransBkey<'_, 't>, BchError>
+        -> Result<TransBkey<'_, 't, AnyVal, KeyInPlace<'_>>, BchError>
     {
         assert!(self.flags.contains(UpdateTriggerFlags::INSERT), "growing the key of a trigger that isn't an insert's");
 
@@ -202,7 +202,7 @@ pub(crate) fn key_delete_trigger(t: &TransAttempt<'_>, btree: Btree, level: u32,
     -> Result<(), BchError>
 {
     let mut deleted = deleted_room(k.k.p.into());
-    let mut op = TriggerOp::new(btree, level, BkeySC::from(k), TransBkey::from_cursor(deleted.reborrow()),
+    let mut op = TriggerOp::new(btree, level, BkeySC::from(k), TransBkey::from_cursor(deleted.room_mut()),
                                 UpdateTriggerFlags::OVERWRITE | UpdateTriggerFlags::TRANSACTIONAL);
     key_trigger(t, &mut op)
 }
@@ -242,7 +242,7 @@ fn run_one_mem_trigger(t: &TransAttempt<'_>, paths: &Paths<'_>, i: &BtreeInsertE
     if old_trigger.is_some() {
         op.flags = flags | UpdateTriggerFlags::OVERWRITE;
         op.old   = old;
-        op.new   = TransBkey::from_cursor(no_new.reborrow());
+        op.new   = TransBkey::from_cursor(no_new.room_mut());
         run_trigger(t, old_trigger, &mut op)?;
     }
     Ok(())
@@ -271,7 +271,7 @@ fn run_one_trans_trigger(t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: usize
     } else if !i.bits.overwrite_trigger_run() {
         i.bits.set_overwrite_trigger_run(true);
         flags |= UpdateTriggerFlags::OVERWRITE;
-        op.new = TransBkey::from_cursor(deleted.reborrow());
+        op.new = TransBkey::from_cursor(deleted.room_mut());
     } else if !i.bits.insert_trigger_run() {
         i.bits.set_insert_trigger_run(true);
         flags |= UpdateTriggerFlags::INSERT;

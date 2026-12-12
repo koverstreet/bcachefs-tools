@@ -5,10 +5,13 @@
 
 use crate::alloc::sector_alloc::LockedWritePoint;
 use crate::util::{alloc::flags, volatile::Out};
+use crate::btree::bkey::BkeyI;
+use crate::data_structures::dst_room::Cursor;
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
+use crate::data::extents_format::{self, ExtentEntryType};
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
-use crate::data::ptrs::{extent_crc_append, extent_nonce};
+use crate::data::ptrs::{extent_nonce, CrcEntry};
 use crate::data::write::{write_op_error, BatchKept, BatchKeys, WRITE_BUFS, WRITE_BVECS, ExtentBuf, ExtentVecs, WriteState,
     WriteFlags as w, WRITE_EXTENT_U64s_MAX};
 use crate::errcode::{Errcode, BchError};
@@ -17,8 +20,8 @@ use crate::locking::MemallocFlags;
 use crate::os::bio::{pages, BioRange, BioVecs, MappedBuf, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
-use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType};
-use pin_init::{init, Init};
+use crate::format::{Bversion, Csum, CompressionType, CsumType};
+use pin_init::init;
 
 fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
@@ -35,16 +38,16 @@ fn init_append_extent(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, wp: &mu
     st.pos.offset += u64::from(crc.live_size);
 
     let (pos, cached) = (st.pos, st.op.has(w::cached));
+    let crc_entry = (crc.csum_type != CsumType::none || crc.compression_type != CompressionType::none || crc.nonce != 0)
+        .then(|| CrcEntry::pack(&crc, ExtentEntryType::crc32));
+    let ptrs = wp.take_ptrs(crc.compressed_size, cached);
+    let entries = crc_entry.iter().map(CrcEntry::entry).chain(ptrs.iter().map(Into::into));
+
     keys.push_with(WRITE_EXTENT_U64s_MAX, |e| {
-        e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos.into(), bversion: version,
-                            ..Bkey::new() };
+        e.set(BkeyI::new(pos, extents_format::Extent::new(entries)))
+            .unwrap_or_else(|err| panic!("an extent past its room: {err}"));
         e.k.size = crc.live_size;
-
-        if crc.csum_type != CsumType::none || crc.compression_type != CompressionType::none || crc.nonce != 0 {
-            extent_crc_append(e, &crc).unwrap_or_else(|err| panic!("an extent's crc past its room: {err}"));
-        }
-
-        wp.append_ptrs(e, crc.compressed_size, cached);
+        e.k.bversion = version;
     })
 }
 
@@ -100,10 +103,10 @@ fn write_buf_alloc<'s>(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut
              * overwritten with real data:
              */
             let required = output_available.min(fs.opts().encoded_extent_max.get());
-            kept.keep(init!(ExtentBuf {
+            kept.keep(pin_init::Init::chain(init!(ExtentBuf {
                 vecs: ExtentVecs::Bounce(BioVecs::<Pages>::new_in(WRITE_BVECS.alloc())),
                 len:  0,
-            }).chain(|b| {
+            }), |b| {
                 let ExtentVecs::Bounce(vecs) = &mut b.vecs else { unreachable!() };
                 let (covers, pool) = pages::fill(vecs, block_size, output_available as usize, required as usize,
                                                  flags::NOIO | flags::SKIP_ZERO)

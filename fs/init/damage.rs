@@ -31,9 +31,9 @@
 
 use core::cmp::Ordering;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{spos, BkeyOps, BkeySC, POS_MIN, SPOS_MAX};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
-    UpdateTriggerFlags};
+use crate::btree::bkey::{spos, BkeyI, BkeyOps, BkeySC, In, POS_MIN, SPOS_MAX};
+use crate::data_structures::dst_room::{collect, DstInit};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::data::extents_format::BtreePtrV2;
 use crate::errcode::BchError;
 use crate::format::{BKEY_VAL_U64s_MAX, BkeyType, Bpos, Btree};
@@ -44,7 +44,7 @@ use crate::posix::inode;
 use crate::sb::errors::{merge, prt_error_nr, ErrorEntry, SbErrorEntryCpu, SbErrorId};
 use crate::sb::errors_format::SbFieldErrorEntryV2 as Entry;
 use crate::snapshots::subvolume::{self, SubvolInum};
-use crate::util::{alloc::Vec, vstructs::{Unvalidated, Validated}, DateTime, Printbuf};
+use crate::util::{alloc::Vec, thin::ThinMut, vstructs::{Unvalidated, Validated}, DateTime, Printbuf};
 use crate::{bkey_fsck_err_on, btree_trans, fsck_err_on, message, prt, ratelimit};
 
 // ── The key ──────────────────────────────────────────────────────────────
@@ -53,6 +53,13 @@ const ENTRY: usize = size_of::<Entry>();
 
 /// The most entries a key's value holds: its u64s are a u8.
 const MAX_ENTRIES: usize = BKEY_VAL_U64s_MAX * size_of::<u64>() / ENTRY;
+
+impl Damage {
+    /// A damage key's value: @entries, collected.
+    pub fn new(entries: impl DstInit<[Entry]>) -> impl DstInit<In<Self, Validated>> {
+        collect(Default::default(), entries)
+    }
+}
 
 impl BkeyOps for Damage {
     fn validate(v: &BkeyValidate<'_, '_, Damage<Unvalidated>>) -> Result<(), BchError> {
@@ -160,18 +167,17 @@ pub fn record(t: &TransAttempt<'_>, pos: Bpos, err: SbErrorId) -> Result<(), Bch
     }
 
     let now = UNIX_EPOCH.elapsed().as_secs();
-    let mut n = t.bkey_alloc_init::<Damage>(nr * ENTRY / size_of::<u64>(), at)?;
-    let dst = &mut n.v_mut().entries;
-    if found {
-        dst.copy_from_slice(old);
-        let e = dst[idx];
-        dst[idx] = Entry::new(e.id(), e.nr() + 1, e.first(), now);
+    let e = if found {
+        let e = old[idx];
+        Entry::new(e.id(), e.nr() + 1, e.first(), now)
     } else {
-        dst[..idx].copy_from_slice(&old[..idx]);
-        dst[idx + 1..].copy_from_slice(&old[idx..]);
-        dst[idx] = Entry::new(err, 1, now, now);
-    }
+        Entry::new(err, 1, now, now)
+    };
+    let entries = old[..idx].iter().copied()
+        .chain([e])
+        .chain(old[idx + usize::from(found)..].iter().copied());
 
+    let n = t.alloc_dst(BkeyI::new(at, Damage::new(entries)))?;
     t.update(&iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
 
@@ -264,34 +270,30 @@ pub fn keys_merge<'a, 't>(
     pos: Bpos,
     a:   BkeySC<'_>,
     b:   BkeySC<'_>,
-) -> Result<TransBkey<'a, 't, Damage<Validated>>, BchError> {
+) -> Result<ThinMut<'a, BkeyI>, BchError> {
     let ea = &a.arm::<Damage>().expect("a damage key").v().entries;
     let eb = &b.arm::<Damage>().expect("a damage key").v().entries;
 
-    let nr = (ea.len() + eb.len()).min(MAX_ENTRIES);
-    let mut n = t.bkey_alloc_init::<Damage>(nr * ENTRY / size_of::<u64>(), pos)?;
-
-    let (mut i, mut j, mut out) = (0, 0, 0);
-    let dst = &mut n.v_mut().entries;
-    while (i < ea.len() || j < eb.len()) && out < dst.len() {
+    let (mut i, mut j) = (0, 0);
+    let merged = core::iter::from_fn(move || {
+        if i == ea.len() && j == eb.len() {
+            return None;
+        }
         let id_a = ea.get(i).map_or(u32::MAX, |e| e.id().0);
         let id_b = eb.get(j).map_or(u32::MAX, |e| e.id().0);
 
-        dst[out] = match id_a.cmp(&id_b) {
+        Some(match id_a.cmp(&id_b) {
             Ordering::Equal => {
                 let (x, y) = (&ea[i], &eb[j]);
                 (i, j) = (i + 1, j + 1);
-                Entry::new(x.id(), x.nr() + y.nr(),
-                                                    x.first().min(y.first()), x.last().max(y.last()))
+                Entry::new(x.id(), x.nr() + y.nr(), x.first().min(y.first()), x.last().max(y.last()))
             }
             Ordering::Less    => { i += 1; ea[i - 1] }
             Ordering::Greater => { j += 1; eb[j - 1] }
-        };
-        out += 1;
-    }
+        })
+    });
 
-    n.k_mut().set_val_bytes(out * ENTRY);
-    Ok(n)
+    Ok(t.alloc_dst(BkeyI::new(pos, Damage::new(merged.take(MAX_ENTRIES))))?.into_any())
 }
 
 /* For C's: in the attempt C has in progress */

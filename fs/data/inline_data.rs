@@ -7,21 +7,23 @@
 //! checksum can't say which of its keys went bad.
 
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, BkeyOps};
+use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, BkeyOps, In};
+use crate::data_structures::dst_room::{collect, DstInit};
+use crate::os::bio::BioRange;
 use sum_refinements::sum_refinement;
 use crate::btree::bkey_buf::BtreeKeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, UpdateTriggerFlags};
 use crate::util::errno::Errno;
-use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataCsumFlag, InlineDataV2};
+use crate::data::extents_format::{InlineData, InlineDataCsum, InlineDataCsumFlag, InlineDataV2, InlineDataV2Whole};
 use crate::data::reflink_format::{IndirectInlineData, IndirectInlineDataV2};
 use crate::opts::IoOpts;
 use crate::data::checksum::csum_err_msg;
 use crate::errcode::BchError;
-use crate::format::{Bpos, Btree, Csum, CsumType};
+use crate::format::{Bpos, Btree, Csum, CsumType, Val};
 use crate::fs::{Fs, WriteRef};
 use crate::init::{damage, error::{id, BkeyValidate}};
 use crate::util::refcount::TryRefcount;
-use crate::util::vstructs::{InPlace, Unvalidated};
+use crate::util::vstructs::{InPlace, Unvalidated, Validated};
 use crate::os::workqueue::Queue;
 use crate::util::task::Spawn;
 use crate::util::Printbuf;
@@ -70,6 +72,20 @@ macro_rules! inline_vals {
     };
 }
 inline_vals!(InlineData, IndirectInlineData; InlineDataV2, IndirectInlineDataV2);
+
+impl InlineData {
+    /// An inline_data's value: @data, collected.
+    pub fn new(data: impl DstInit<[u8]>) -> impl DstInit<In<Self, Validated>> {
+        collect(Default::default(), data)
+    }
+}
+
+impl InlineDataV2 {
+    /// An inline_data_v2's value: @data, collected, and @csum, its checksum.
+    pub fn new(csum: InlineDataCsum, data: impl DstInit<[u8]>) -> impl DstInit<In<Self, Validated>> {
+        collect(InlineDataV2Whole { v: Val { __nothing: [] }, csum, data: [] }, data)
+    }
+}
 
 /// An inline data key's data[], and the checksum over all of it, if it has
 /// one. A key with one starts @offset sectors into data[]: a cut moves it,
@@ -154,16 +170,16 @@ impl CsumMismatch {
 }
 
 impl InlineDataCsum {
-    /// For @data, written now with @opts: offset 0, the checksum @opts'
-    /// data_checksum says - none for none, or for nocow - never an encryption
-    /// type, whatever the filesystem is.
-    pub fn new(fs: &Fs, opts: &IoOpts, data: &[u8]) -> Self {
+    /// For data @r's, then the @zeroes it's padded with, written now with
+    /// @opts: offset 0, the checksum @opts' data_checksum says - none for none,
+    /// or for nocow - never an encryption type, whatever the filesystem is.
+    pub fn new(fs: &Fs, opts: &IoOpts, r: BioRange<'_>, zeroes: usize) -> Self {
         let ty = if opts.nocow {
             CsumType::none
         } else {
             opts.data_checksum.to_type(fs, true)
         };
-        Self { csum_type: ty.into(), csum: ty.checksum_unkeyed(data), ..Default::default() }
+        Self { csum_type: ty.into(), csum: ty.checksum_unkeyed_range(r, zeroes), ..Default::default() }
     }
 
     pub fn poisoned(&self) -> bool {

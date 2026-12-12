@@ -297,8 +297,7 @@ impl InodeWalker {
             new.bi_snapshot = snapshot;
             inode::fsck_write(t, &mut new)?;
         } else {
-            let whiteout = t.bkey_alloc_init::<Whiteout>(0,
-                                             spos(0, e.inode.bi_inum, snapshot))?;
+            let whiteout = t.alloc_dst(BkeyI::new(spos(0, e.inode.bi_inum, snapshot), Whiteout::default()))?;
             t.insert_with(Btree::inodes, whiteout, BtreeIterFlags::CACHED,
                           UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
         }
@@ -804,14 +803,13 @@ pub fn reconstruct_subvol(
         }),
         message!("getting snapshot tree {tree}"))?;
 
-    let mut k = t.bkey_alloc_typed::<Subvolume>()?;
-    k.k_mut().p = pos(0, subvol as u64).into();
-    let v = k.v_mut();
+    let mut v = Subvolume::default();
     v.snapshot       = snapshot.into();
     v.inode          = root.into();
     v.fs_path_parent = fs_path_parent.into();
     v.set_snap(master != subvol);
     v.set_state(SubvolumeState::live);
+    let k = t.alloc_dst(BkeyI::new(pos(0, subvol as u64), v))?;
     t.insert(Btree::subvolumes, k, UpdateTriggerFlags::empty())
 }
 

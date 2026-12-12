@@ -825,15 +825,14 @@ pub fn make_extent_indirect<'a, 't>(
     let r_v_start = r_v.k().start_offset();
     t.update(&reflink_iter, r_v, UpdateTriggerFlags::empty())?;
 
-    /* orig, rewritten in place as the reflink_p - in the room the caller gave it */
+    /* orig, rewritten as the reflink_p */
     let mut r_p = BkeyI::<ReflinkP>::new_at(orig.k());
     r_p.v.set_idx(r_v_start);
 
     if reflink_p_may_update_opts_field {
         r_p.v.set_may_update_options(true);
     }
-    orig.reassemble((&r_p).into())
-        .unwrap_or_else(|e| panic!("no room in {} for a reflink_p: {e}", orig.k()));
+    orig.set(&r_p)?;
     t.update(extent_iter, orig, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
     Ok(r_p)
 }
@@ -921,22 +920,22 @@ pub fn remap_range(
                 BkeyI::from_key(src.as_sc()).expect("a reflink_p")
             };
 
-            let mut dst_p = t.bkey_alloc_typed::<ReflinkP>()?;
+            let mut v = ReflinkP::default();
 
-            dst_p.v_mut().set_idx(src_p.v.idx() + (src_want.offset - src_p.k.start_offset()));
+            v.set_idx(src_p.v.idx() + (src_want.offset - src_p.k.start_offset()));
 
             if reflink_p_may_update_opts_field &&
                may_change_src_io_path_opts &&
                src_p.v.may_update_options() {
-                dst_p.v_mut().set_may_update_options(true);
+                v.set_may_update_options(true);
             }
 
-            dst_p.k_mut().p = dst_iter.pos().into();
+            let mut dst_p = t.bkey_reassemble(BkeySC::<ReflinkP>::from(&BkeyI { v, ..BkeyI::at(dst_iter.pos()) }))?;
             dst_p.k_mut().resize((src_p.k.p.offset - src_want.offset)
                                  .min(dst_end.offset - dst_iter.pos().offset) as u32);
 
             let res = DiskReservation::new(fs);
-            t.extent_update(&mut dst_iter, &mut dst_p, &res, Some(&mut *i_sectors_delta),
+            t.extent_update(&mut dst_iter, dst_p, &res, Some(&mut *i_sectors_delta),
                             ExtentUpdateOpts { new_i_size, ..ExtentUpdateOpts::check_enospc() })
         });
     }

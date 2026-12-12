@@ -33,12 +33,13 @@
 #![allow(non_camel_case_types)]
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, AnyVal, BKEY_U64S, BkeyI, BkeyS,
-    BkeySC, POS_MIN, SPOS_MAX, BkeyOps};
+use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeyS,
+    BkeySC, In, POS_MIN, SPOS_MAX, BkeyOps};
+use crate::data_structures::dst_room::{collect, DstInit};
 use sum_refinements::sum_refinement;
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::os::{unicode::UnicodeMap, kernel::random_u64};
-use crate::util::vstructs::{plain_bytes_mut, InPlace, Unvalidated, Validated};
+use crate::util::vstructs::{InPlace, Unvalidated, Validated};
 use crate::c;
 use crate::util::errno::Errno;
 use crate::data::reconcile::format::ExtentReconcile;
@@ -72,7 +73,7 @@ use core::ffi::CStr;
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, TypeInfo};
 use crate::types::{Biased, IntRepr, Le64};
 use crate::util::projections::Volatile;
-use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature, Deleted, StrHashKind,
+use crate::format::{BkeyType, Bpos, Btree, MetadataVersion, SbFeature, Deleted, StrHashKind,
     Whiteout};
 
 #[allow(non_camel_case_types)]
@@ -384,70 +385,63 @@ pub fn unpack<'k>(fs: &Fs, k: impl Into<BkeySC<'k, Inodes<Unvalidated>>>) -> Ino
 /// Room for an inode_v3 key: its fixed part, then every field at its biggest.
 const INODE_ROOM_U64S: usize = (size_of::<BkeyI<InodeV3>>() + V3_FIELDS_MAX_BYTES).div_ceil(size_of::<u64>());
 
-/// Where the packed fields start, in the room: after the value's fixed part.
-const FIELDS_AT: usize = offset_of!(BkeyI<InodeV3>, v) + V3_FIELDS_OFFSET;
-
 /// What pack() made, as an inode.
 #[cfg(any(test, CONFIG_BCACHEFS_DEBUG))]
 fn packed_sc(k: &BkeyI) -> BkeySC<'_, Inodes> {
     BkeySC::from(k).arm::<Inodes>().expect("pack() makes an inode")
 }
 
-/// An inode_v3 key's fixed fields, in a room pack() made one in.
-fn v3_mut(k: &mut BkeyI) -> &mut InodeV3<Validated> {
-    &mut k.arm::<InodeV3>().expect("pack() makes an inode_v3").v
+impl InodeV3 {
+    /// An inode_v3's value: @inode packed. It ends at the last nonzero field,
+    /// and has_inode_opts is recomputed - packing is what maintains it.
+    pub fn new(inode: &InodeUnpacked) -> impl DstInit<In<Self, Validated>> + '_ {
+        let mut fields = [0u8; V3_FIELDS_MAX_BYTES];
+
+        let (mut len, mut nr) = (0, 0);
+        let (mut used_len, mut used_nr) = (0, 0);
+
+        macro_rules! fields {
+            ($($name:ident ($($place:tt)+) = $bits:literal,)*) => {$(
+                let v: u64 = inode.$($place)+.into_bits().into();
+                len += varint::encode(&mut fields[len..], v);
+                if $bits > 64 {
+                    len += varint::encode(&mut fields[len..], 0);
+                }
+                nr += 1;
+
+                if v != 0 {
+                    used_len = len;
+                    used_nr  = nr;
+                }
+            )*};
+        }
+        inode_fields_v3!(fields);
+
+        let mut flags = inode.flags();
+        flags.set(InodeFlags::has_inode_opts, inode.has_opts());
+
+        let mut v = InodeV3::default();
+        v.bi_journal_seq = inode.bi_journal_seq.into();
+        v.bi_hash_seed   = inode.bi_hash_seed;
+        v.set_flags(flags);
+        v.set_str_hash(inode.str_hash());
+        v.bi_sectors     = inode.bi_sectors.into();
+        v.bi_size        = inode.bi_size.into();
+        v.bi_version     = inode.bi_version.into();
+        v.set_mode(inode.bi_mode.0);
+        v.set_fields_start((V3_FIELDS_OFFSET / 8) as u8);
+        // Trailing zero fields are left off; what they encoded to is
+        // zeroes, as the value's last u64 is padded with
+        v.set_nr_fields(used_nr);
+
+        collect(v.repr, fields.into_iter().take(used_len))
+    }
 }
 
 /// @inode packed, as an inode_v3 key at snapshot 0 - the caller's to set.
-/// The key ends at the last nonzero field, and has_inode_opts is recomputed -
-/// pack is what maintains it.
 pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [u64; INODE_ROOM_U64S]> {
-    let mut out = DstRoomIn::<BkeyI, [u64; INODE_ROOM_U64S]>::default();
-
-    let mut flags = inode.flags();
-    flags.set(InodeFlags::has_inode_opts, inode.has_opts());
-
-    out.k.set_key_type(BkeyType::inode_v3);
-    out.k.set_val_bytes(size_of::<InodeV3>());
-    out.k.p.offset = inode.bi_inum;
-
-    let v = v3_mut(&mut out);
-    v.bi_journal_seq = inode.bi_journal_seq.into();
-    v.bi_hash_seed   = inode.bi_hash_seed;
-    v.set_flags(flags);
-    v.set_str_hash(inode.str_hash());
-    v.bi_sectors     = inode.bi_sectors.into();
-    v.bi_size        = inode.bi_size.into();
-    v.bi_version     = inode.bi_version.into();
-    v.set_mode(inode.bi_mode.0);
-    v.set_fields_start((V3_FIELDS_OFFSET / 8) as u8);
-
-    let fields = &mut plain_bytes_mut(out.elems_mut())[FIELDS_AT..];
-
-    let (mut len, mut nr) = (0, 0);
-    let (mut used_len, mut used_nr) = (0, 0);
-
-    macro_rules! fields {
-        ($($name:ident ($($place:tt)+) = $bits:literal,)*) => {$(
-            let v: u64 = inode.$($place)+.into_bits().into();
-            len += varint::encode(&mut fields[len..], v);
-            if $bits > 64 {
-                len += varint::encode(&mut fields[len..], 0);
-            }
-            nr += 1;
-
-            if v != 0 {
-                used_len = len;
-                used_nr  = nr;
-            }
-        )*};
-    }
-    inode_fields_v3!(fields);
-
-    // Trailing zero fields are left off; what they encoded to is zeroes,
-    // so the value's last u64 is zero-padded:
-    v3_mut(&mut out).set_nr_fields(used_nr);
-    out.k.u64s = (BKEY_U64S + (V3_FIELDS_OFFSET + used_len).div_ceil(8)) as u8;
+    let out = DstRoomIn::<BkeyI, [u64; INODE_ROOM_U64S]>::init(BkeyI::new(pos(0, inode.bi_inum), InodeV3::new(inode)))
+        .expect("a packed inode, in a room for its every field");
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     {
@@ -717,7 +711,7 @@ pub fn find_any_snapshot(t: &TransAttempt<'_>, inum: u64)
 fn pack_trans<'a, 't>(t: &'a TransAttempt<'t>, inode: &InodeUnpacked)
     -> Result<TransBkey<'a, 't>, BchError>
 {
-    t.bkey_copy(&pack(inode))
+    t.bkey_copy(&*pack(inode))
 }
 
 /// Queue writing @inode back through @iter, which peeked it, with @flags.
@@ -999,12 +993,8 @@ fn alloc_cursor_get<'a, 't>(t: &'a TransAttempt<'t>, is_32bit: bool)
                                   BtreeIterFlags::INTENT | BtreeIterFlags::CACHED);
     let mut cursor = match iter.peek_slot_typed::<InodeAllocCursor>(t).found()? {
         Some(cursor) => t.bkey_make_mut_noupdate(cursor)?,
-        None => {
-            // No cursor there yet:
-            let mut k = t.bkey_alloc_typed::<InodeAllocCursor>()?;
-            k.k_mut().p = cursor_pos.into();
-            k
-        }
+        // No cursor there yet:
+        None => t.bkey_reassemble(BkeySC::<InodeAllocCursor>::from(&BkeyI::at(cursor_pos)))?,
     };
 
     let v = cursor.v_mut();
@@ -1411,9 +1401,9 @@ fn delete_keys(trans: &TransGuard<'_>, inum: SubvolInum, btree: Btree)
     subvolume::for_each_in_subvolume_max_commit(trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol,
                                                 BtreeIterFlags::empty(), Some(&res), CommitFlags::NO_ENOSPC,
                                                 |t, iter, k| {
-        let mut delete = t.bkey_alloc_init::<Deleted>(0, iter.pos())?;
+        let mut delete = t.alloc_dst(BkeyI::new(iter.pos(), Deleted::default()))?;
         if iter.is_extents() {
-            delete.k_mut().resize(k.k.size);
+            delete.k.resize(k.k.size);
         }
         t.update(iter, delete, UpdateTriggerFlags::empty())
     })
@@ -1528,8 +1518,7 @@ fn __rm_snapshot(trans: &BtreeTrans<'_>, inum: u64, snapshot: u32) -> Result<(),
         "deleting content of inode {inum}:{snapshot}, leaving whiteout"));
 
     trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {
-        let whiteout = t.bkey_alloc_init::<Whiteout>(0,
-                                         spos(0, inum, snapshot))?;
+        let whiteout = t.alloc_dst(BkeyI::new(spos(0, inum, snapshot), Whiteout::default()))?;
         t.insert(Btree::inodes, whiteout, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
         crate::init::damage::delete(t, inum, snapshot)
     })?;
@@ -1984,6 +1973,7 @@ pub fn nlink_dec(t: &TransAttempt<'_>, inode: &mut InodeUnpacked) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::btree::{bkey::BKEY_U64S, bkey_methods::SetKey};
 
     fn sample() -> InodeUnpacked {
         InodeUnpacked {
@@ -2001,11 +1991,25 @@ mod tests {
         }
     }
 
+    /// @u packed, to damage: an Unvalidated copy.
+    fn damageable(u: &InodeUnpacked) -> SetKey {
+        SetKey::of(BkeySC::from(&*pack(u)))
+    }
+
+    /// Its inode_v3's fixed fields.
+    fn v3_mut(k: &mut SetKey) -> &mut InodeV3<Unvalidated> {
+        &mut (&mut **k).arm::<InodeV3>().expect("pack() makes an inode_v3").v
+    }
+
     /// Set the key's value to @fields_bytes of packed fields, @nr_fields of
     /// them.
-    fn set_fields_len(k: &mut BkeyI, fields_bytes: usize, nr_fields: u8) {
+    fn set_fields_len(k: &mut SetKey, fields_bytes: usize, nr_fields: u8) {
         v3_mut(k).set_nr_fields(nr_fields);
         k.k.u64s = (BKEY_U64S + (V3_FIELDS_OFFSET + fields_bytes).div_ceil(8)) as u8;
+    }
+
+    fn try_unpack_damaged(k: &SetKey) -> Result<InodeUnpacked, (InodeUnpacked, usize)> {
+        try_unpack(BkeySC::from(&**k).arm::<Inodes>().expect("pack() makes an inode"))
     }
 
     #[test]
@@ -2033,15 +2037,14 @@ mod tests {
     #[test]
     fn unpack_truncated_field() {
         let u = sample();
-        let mut packed = pack(&u);
+        let mut packed = damageable(&u);
 
         // bi_atime: 45 bits, a 7 byte varint, then the high half's 1 byte -
         // so the first u64 of fields holds exactly field 0:
         let nr_fields = v3_mut(&mut packed).nr_fields();
         set_fields_len(&mut packed, 8, nr_fields);
 
-        let (v, fieldnr) = try_unpack(packed_sc(&packed).into())
-            .expect_err("a truncated value doesn't unpack");
+        let (v, fieldnr) = try_unpack_damaged(&packed).expect_err("a truncated value doesn't unpack");
 
         assert_eq!(fieldnr, 1);
         assert_eq!(v.bi_atime, u.bi_atime);
@@ -2056,18 +2059,16 @@ mod tests {
     /// A field whose value doesn't fit it: Err at that field.
     #[test]
     fn unpack_field_too_big() {
-        let mut packed = pack(&InodeUnpacked { bi_inum: 4096, ..Default::default() });
+        let mut packed = damageable(&InodeUnpacked { bi_inum: 4096, ..Default::default() });
 
         // The four 96 bit timestamps, zero: two bytes each. Then bi_uid,
         // 32 bits, given 2^40:
-        let fields = &mut plain_bytes_mut(packed.elems_mut())[FIELDS_AT..];
-        let mut len = 8;
-        fields[..len].fill(0);
-        len += varint::encode(&mut fields[len..], 1 << 40);
+        let mut fields = [0u8; 8 + varint::MAX_BYTES];
+        let len = 8 + varint::encode(&mut fields[8..], 1 << 40);
         set_fields_len(&mut packed, len, 5);
+        BkeyS::from(&mut *packed).into_val_bytes_mut()[V3_FIELDS_OFFSET..][..len].copy_from_slice(&fields[..len]);
 
-        let (v, fieldnr) = try_unpack(packed_sc(&packed).into())
-            .expect_err("an oversized field doesn't unpack");
+        let (v, fieldnr) = try_unpack_damaged(&packed).expect_err("an oversized field doesn't unpack");
         assert_eq!(fieldnr, 4);
         assert_eq!(v.bi_uid, 0);
     }

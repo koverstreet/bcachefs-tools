@@ -4,6 +4,8 @@
 //! each whole, a u64 multiple, after the last: jset_entry_init() and
 //! journal_entry_set(), bounded by the buffer.
 
+use crate::btree::bkey::{BkeyI, BkeyV, ValidatedVal};
+use crate::data_structures::dst_room::{Cursor, DstRoomIn};
 use crate::format::{JSET_KEYS_U64s, JsetEntry, JsetEntryType};
 use crate::util::vstructs::{plain_bytes, plain_bytes_mut, ArmOf, Head, NoUninit};
 
@@ -98,6 +100,16 @@ impl<'a> EntryWriter<'a> {
     /// @entries, whole entries already written, their counts set.
     pub fn push_entries(&mut self, entries: &[u64]) -> Result<(), NoRoom> {
         self.reserve(entries.len())?.copy_from_slice(entries);
+        Ok(())
+    }
+
+    /// An entry of @ty, for @btree_id at @level, holding a copy of @k - any
+    /// form of key, of any type.
+    pub fn push_key(&mut self, ty: JsetEntryType, btree_id: u8, level: u8, k: impl BkeyV<Holds: ValidatedVal>)
+        -> Result<(), NoRoom>
+    {
+        let v = self.add_entry(ty, btree_id, level, k.k().u64s.into())?;
+        DstRoomIn::<BkeyI, _>::init_storage(v).set(k.as_sc()).unwrap_or_else(|e| panic!("{e}, in its entry's room"));
         Ok(())
     }
 

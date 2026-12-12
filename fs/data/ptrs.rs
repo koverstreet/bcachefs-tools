@@ -20,9 +20,9 @@
 //! masks of a key's pointers, ptrs/mask.rs's.
 
 use crate::alloc::disk_groups::Target;
-use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, KeyState};
+use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, KeyCursor, KeyState};
 use crate::btree::bkey_methods::SetError;
-use crate::btree::iter::{BtreeIter, KeyCursor, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::checksum::NONCE_EXTENT;
 use crate::data::extents::{BkeyVExtents, ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::errcode::BchError;
@@ -54,7 +54,7 @@ mod read;
 mod ops;
 mod mask;
 
-pub(crate) use edit::extent_crc_append;
+pub(crate) use edit::CrcEntry;
 pub use mask::{brand, Branded, PtrBits, PtrMask};
 pub use read::{dev_to_text, BkeyVRead, DevIoFailures, IoFailures};
 pub use ops::{bkey_ptrs_to_text, bkey_ptrs_validate, ptr_swab};

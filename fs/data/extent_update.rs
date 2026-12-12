@@ -29,7 +29,7 @@
 
 use crate::alloc::capacity::{DiskReserved, ReservationFlags};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, ValidatedVal};
+use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, KeyCursor, ValidatedVal};
 use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::update::extent_whiteout_type;
@@ -130,7 +130,7 @@ impl<'t> TransAttempt<'t> {
     /// Cut @insert back, if it must be, so that its transaction needs no more
     /// than EXTENT_ITERS_MAX iterators: it's to go in at @iter, which only
     /// gives where - the walk is a copy's.
-    pub fn extent_trim_atomic(&self, iter: &BtreeIter<'t>, insert: &mut TransBkey<'_, '_, Extents>)
+    pub fn extent_trim_atomic(&self, iter: &BtreeIter<'t>, insert: &mut TransBkey<'_, '_, Extents, impl KeyCursor>)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -238,7 +238,7 @@ impl ExtentUpdateOpts<'_, '_> {
     }
 }
 
-impl<'t> TransAttempt<'t> {
+impl<'a, 't> TransAttempt<'t> {
     /// @new's SectorOverwrites, from @extent_iter at @new's start.
     pub fn sum_sector_overwrites(&self, extent_iter: &BtreeIter<'t>, new: &BkeyI) -> Result<SectorOverwrites, BchError> {
         let fs = self.fs();
@@ -364,8 +364,7 @@ impl<'t> TransAttempt<'t> {
                                       BtreeIterFlags::INTENT | BtreeIterFlags::CACHED);
         let k = iter.peek_slot(self)?.expect("a slot");
 
-        /* Slack for varint::decode_fast(), which reads up to 7 bytes past the end: */
-        let mut k_mut: TransBkey<'_, 't> = self.bkey_reassemble_room(k, 0)?;
+        let mut k_mut: TransBkey<'_, 't> = self.bkey_reassemble(k)?;
 
         if unlikely(!k_mut.is::<InodeV3>()) {
             k_mut = inode::to_v3(self, k_mut.as_ref())?;
@@ -426,17 +425,17 @@ impl<'t> TransAttempt<'t> {
     /// Commit as much of @k as fits in one transaction and advance @iter
     /// to its end. Raise i_size up to the lesser of @opts.new_i_size and
     /// the key's end. Add the change in i_sectors to @i_sectors_delta_total.
-    /// @k may grow into its spare room for a reconcile entry.
+    /// @k may grow, for a reconcile entry.
     ///
     /// Top up @disk_res according to @opts.check_enospc. Only the last
     /// commit takes @opts.flush if the key is split.
     pub fn extent_update<V: ?Sized + ValidatedVal>(&self, iter: &mut BtreeIter<'t>,
-                                    k: &mut TransBkey<'_, 't, V>, disk_res: &DiskReserved,
+                                    k: TransBkey<'a, 't, V>, disk_res: &DiskReserved,
                                     i_sectors_delta_total: Option<&mut i64>,
                                     opts: ExtentUpdateOpts<'_, '_>) -> Result<(), BchError>
     {
         let ExtentUpdateOpts { new_i_size, check_enospc, change_cookie, mut flush, inode_update } = opts;
-        let mut k: TransBkey<'_, 't> = k.reborrow().into_any();
+        let mut k = k.into_any();
 
         /*
          * This traverses us the iterator without changing iter->path->pos to

@@ -209,6 +209,7 @@
 
 use core::cmp::Ordering;
 use core::sync::atomic::Ordering::Relaxed;
+use crate::data_structures::dst_room::Cursor;
 use crate::alloc::accounting;
 use crate::bcachefs_ioctl::ProgressUnit as Units;
 use crate::btree::bkey::prelude::*;
@@ -547,7 +548,7 @@ fn journal_replay_key(t: &TransAttempt<'_>, jk: &JournalKeys, idx: usize) -> Res
     }
 
     if bk.is::<accounting::Accounting>() {
-        return t.subbuf_push_key_with(&t.trans().accounting, bk.k.u64s.into(), |r| r.set_key(bk));
+        return t.subbuf_push_key_with(&t.trans().accounting, bk.k.u64s.into(), |r| r.set(bk.as_sc()).unwrap_or_else(|e| panic!("{e}, in its room")));
     }
 
     let new = t.bkey_make_mut_noupdate(BkeySC::from(bk))?;
@@ -840,7 +841,7 @@ fn journal_replay_entry_early(fs: &Fs, entry: &JsetEntry) -> Result<(), BchError
 
             let r = roots.get_mut(id).expect("grown to it");
             r.level = entry.level;
-            r.key.set_key(k);
+            r.key.set(k).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
             r.alive = 1;
             roots.published().roots_error[id as usize].store(None);
 

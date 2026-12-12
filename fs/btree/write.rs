@@ -477,8 +477,8 @@ fn start_write(trans: &BtreeTrans<'_>, fs_ref: BackRef<Fs>, b: LockedNode<'_, Bt
                ty: BtreeWriteType, start_time: Instant<Local>) {
     let fs = trans.fs();
     let contents = b.contents();
-    let mut key = NodeKey::default();
-    key.set_key(b.key());
+    let mut key = NodeKey::init(b.key().as_sc())
+        .unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
 
     let sector_offset = b.written.get();
     b.written.set(b.written.get() + w.sectors);

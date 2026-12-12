@@ -6,15 +6,17 @@
 
 use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::btree::bkey::{BkeyV, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{BkeyI, BkeyV, POS_MIN, SPOS_MAX};
 use crate::btree::interior::{reserve, BtreeAlloc, InteriorUpdate, NewNode};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::sort::build_aux_trees;
 use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::{PathIdx, Paths};
+use crate::data_structures::dst_room::Cursor;
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError};
-use crate::format::{jset_entry_btree_root, BTREE_ID_NR_MAX, BkeyType, Btree, JsetEntry, Level};
+use crate::data::extents_format::BtreePtr;
+use crate::format::{jset_entry_btree_root, BTREE_ID_NR_MAX, Btree, JsetEntry, Level};
 use crate::fs::Fs;
 use crate::locking::{ExclusiveGuard, Mutex};
 use crate::prt;
@@ -193,7 +195,7 @@ impl Fs {
 
         r.level = e.level;
         r.alive = 1;
-        r.key.set_key(k);
+        r.key.set(k).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
     }
 
     fn btree_alloc_to_text(&self, out: &mut Printbuf, a: &BtreeAlloc) {
@@ -232,9 +234,7 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
     let mut locked = b.locked();
     let n = locked.node();
     locked.update_key(|room| {
-        let k = room.init();
-        k.k.set_key_type(BkeyType::btree_ptr);
-        k.k.p = SPOS_MAX.into();
+        room.set(BkeyI::new(SPOS_MAX, BtreePtr::new([]))).expect("an empty btree_ptr, in a node key");
     });
 
     let contents = locked.contents_mut();

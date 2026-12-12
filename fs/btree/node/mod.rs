@@ -49,8 +49,9 @@ use core::mem::offset_of;
 use core::ops::{ControlFlow, Deref, DerefMut, Range};
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, POS_MIN,
-    SPOS_MAX};
+use crate::data_structures::dst_room::Cursor;
+use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, ValidatedVal,
+    POS_MIN, SPOS_MAX};
 use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCacheLockAt,
     BtreeNodeCacheState};
 use crate::btree::interior::{UpdatesLockAt, WillMakeReachable, WriteBlocked};
@@ -61,10 +62,10 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
 use crate::btree::write::BsetWrite;
-use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
+use crate::data::extents_format::{BtreePtr, BKEY_BTREE_PTR_U64s_MAX};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn, fast_list::{Listed, Slot}, list::ListLinks};
 use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups};
-use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
+use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyField, BkeyFormat, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy, Publish};
@@ -338,9 +339,7 @@ pub type NodeKey = DstRoomIn<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
 
 /// A new node's: an empty btree_ptr.
 fn empty_key() -> NodeKey {
-    let mut k = NodeKey::default();
-    k.k.set_key_type(BkeyType::btree_ptr);
-    k
+    NodeKey::init(BkeyI::new(POS_MIN, BtreePtr::new([]))).expect("an empty btree_ptr, in a node key")
 }
 
 /// A node's key, as it's peeked at unlocked: its words.
@@ -419,8 +418,8 @@ impl BtreeNode {
         ret
     }
 
-    pub fn set_key(&self, contents: &mut NodeContents, k: impl BkeyV) {
-        self.update_key(contents, |room| room.set_key(k))
+    pub fn set_key(&self, contents: &mut NodeContents, k: impl BkeyV<Holds: ValidatedVal>) {
+        self.update_key(contents, |room| room.set(k.as_sc()).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}")))
     }
 
     /// Its key, unlocked: a copy an update may tear.

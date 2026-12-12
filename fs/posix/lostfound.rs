@@ -13,7 +13,7 @@
 //! reattach dirent after a partial commit, a taken name, the descendant fixup.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, POS_MIN};
+use crate::btree::bkey::{pos, spos, BkeyI, POS_MIN};
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
 };
@@ -314,7 +314,7 @@ fn maybe_delete_dirent(t: &TransAttempt<'_>, d_pos: Bpos, snapshot: u32)
     // Explicit: delete_at() needs need_whiteout_for_snapshot() to see the
     // uncommitted dirent, which iterators couldn't when this was written.
     // XXX: they can now - switch once fault injection covers this path.
-    let whiteout = t.bkey_alloc_init::<Whiteout>(0, iter.pos())?;
+    let whiteout = t.alloc_dst(BkeyI::new(iter.pos(), Whiteout::default()))?;
     t.update(&iter, whiteout, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
 

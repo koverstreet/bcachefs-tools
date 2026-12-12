@@ -594,7 +594,7 @@ fn edge_repair_commit(t: &TransAttempt<'_>) -> Result<(), BchError> {
 /// children it was never spliced out: setting it live is the whole repair,
 /// and node_undelete() rejects that shape. Otherwise it relinks through the
 /// parent, which has to be live first.
-fn undelete_owns_data<'t>(t: &TransAttempt<'t>, u: &mut TransBkey<'_, 't, Snapshot>)
+fn undelete_owns_data<'t>(t: &TransAttempt<'t>, u: &mut TransBkey<'_, 't, Snapshot, impl KeyCursor>)
     -> Result<(), BchError>
 {
     let s = u.v_mut();
@@ -657,10 +657,7 @@ struct Place {
 fn recreate(t: &TransAttempt<'_>, id: u32, place: Place) -> Result<(), BchError> {
     let fs = t.fs();
 
-    let mut n = t.bkey_alloc_typed::<Snapshot>()?;
-    n.k_mut().p = pos(0, id as u64).into();
-
-    let v = n.v_mut();
+    let mut v = Snapshot::default();
     v.parent    = place.parent.into();
     v.children  = place.children.map(Into::into);
     v.normalize_children();
@@ -675,7 +672,7 @@ fn recreate(t: &TransAttempt<'_>, id: u32, place: Place) -> Result<(), BchError>
     v.set_state(SnapshotState::live);
 
     fs.snapshots.table_make_room(id)?;
-    t.insert(Btree::snapshots, n, UpdateTriggerFlags::empty())
+    t.insert(Btree::snapshots, t.alloc_dst(BkeyI::new(pos(0, id as u64), v))?, UpdateTriggerFlags::empty())
 }
 
 /// The nodes from @start up that @pred accepts.

@@ -10,7 +10,6 @@ use crate::alloc::foreground::Watermark;
 use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_validate, BkeyI, BkeySC, BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
-use crate::btree::bkey_buf::copy_key;
 use crate::btree::interior::{merge, split_leaf};
 use crate::btree::iter::{BtreeTrans, CommitFlags, CommitOpts, UpdateTriggerFlags,
     TransAttempt};
@@ -23,6 +22,7 @@ use crate::btree::trigger::{run_mem_triggers, run_trans_triggers, verify_update_
 use crate::btree::update::BtreeInsertEntry;
 use crate::btree::BtreeNodeType;
 use crate::util::errno::Errno;
+use crate::data_structures::dst_room::Cursor;
 use crate::debug::{params::{inject_invalid_keys, journal_seq_verify}, trace::events};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Bversion, JSET_KEYS_U64s, JsetEntry, JsetEntryRef, Level,
@@ -244,7 +244,7 @@ impl BtreeTrans<'_> {
             let PathsUpdates { paths, updates } = paths.paths_and_updates();
             let mut ck = paths[path].locked_key_cached_mut().expect("a cached update's entry, write locked");
             let old_k = ck.contents().key();
-            new_k.set_key(old_k);
+            new_k.set(old_k.as_sc()).unwrap_or_else(|e| panic!("a cached key, in its entry's buffer: {e}"));
             let (old_v, new_v) = (NonNull::from(&old_k.v).cast(), NonNull::from(&new_k.v).cast());
 
             for i in updates.iter_mut() {
@@ -693,13 +693,11 @@ impl BtreeTrans<'_> {
                 if names {
                     let old = i.old();
                     invariant!(w.room() >= jset_u64s(old.k.u64s.into()));
-                    copy_key(w.add_entry(JsetEntryType::overwrite, btree, level, old.k.u64s.into())?,
-                             old.k, old.val_bytes());
+                    w.push_key(JsetEntryType::overwrite, btree, level, old)?;
                 }
 
                 invariant!(w.room() >= jset_u64s(k.k.u64s.into()));
-                plain_bytes_mut(w.add_entry(JsetEntryType::btree_keys, btree, level, k.k.u64s.into())?)
-                    .copy_from_slice(k.as_bytes());
+                w.push_key(JsetEntryType::btree_keys, btree, level, k)?;
             }
 
             self.journal_entries.get().with(self, |e| {

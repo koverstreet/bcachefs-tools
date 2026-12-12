@@ -26,7 +26,7 @@ pub use intake::Intake;
 pub(in crate::btree) use flush::FlushKey;
 
 use core::sync::atomic::fence;
-use crate::btree::bkey::{lex_order, BKEY_U64S, BkeyI, BkeySC, BkeyV};
+use crate::btree::bkey::{lex_order, AnyKeySC, BKEY_U64S, BkeyI, BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
@@ -35,7 +35,7 @@ use crate::btree::write_buffer::keys::{KeysLive, WbKeys};
 use crate::btree::write_buffer::WbFlushCaller as Caller;
 use crate::btree::FsBtree;
 use crate::data::ptrs::BtreePtrs;
-use crate::data_structures::{dst_room::DstRoomIn, enum_array::EnumArray};
+use crate::data_structures::{dst_room::{Cursor, DstRoomIn}, enum_array::EnumArray};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, Btree, BtreeFlags, DiskBpos};
@@ -48,7 +48,7 @@ use crate::util::place::{Contained, FieldPath};
 use crate::util::projections::{Volatile, VolatilePeek};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{cast_plain, plain_bytes, DstHead};
+use crate::util::vstructs::{cast_plain, plain_bytes, DstHead, Unvalidated};
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, new_lock, prt};
 use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, Plain, SelfSized, TypeInfo};
@@ -356,17 +356,19 @@ pub fn wb_btree_to_btree(idx: WbBtree) -> Btree {
     WbBtree_arms!(btree)
 }
 
-fn insert_err(fs: &Fs, btree: Btree, k: &BkeyI) -> BchError {
+fn insert_err(fs: &Fs, btree: Btree, k: AnyKeySC<'_, Unvalidated>) -> BchError {
     crate::fs_inconsistent!(fs, "attempting to do write buffer update on non wb btree={btree}\n{}",
-                            BkeySC::from(k).to_text(fs));
+                            k.to_text(fs));
     fs.err(Errcode::erofs_wb_update_non_wb_btree)
 }
 
 /// An update through the write buffer, for a btree that doesn't use it, is an
 /// error.
-pub fn insert_checks(fs: &Fs, btree: Btree, k: &BkeyI) -> Result<(), BchError> {
+pub fn insert_checks<K: BkeyV>(fs: &Fs, btree: Btree, k: K) -> Result<(), BchError>
+    where for<'b> BkeySC<'b, K::Holds>: Into<AnyKeySC<'b, Unvalidated>>
+{
     if !btree.uses_write_buffer() {
-        return Err(insert_err(fs, btree, k));
+        return Err(insert_err(fs, btree, k.as_sc().into()));
     }
     Ok(())
 }
@@ -637,7 +639,7 @@ impl WbFlush<'_> {
             let mut did_work = false;
             flush_seq(trans, fs.journal_cur_seq(), &mut did_work, Caller::maybe)?;
 
-            f.last_flushed.set_key(BkeySC::from(&tmp));
+            f.last_flushed.set(BkeySC::from(&tmp)).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
             /* after the flush: it commits, and those commits are not a repair */
             f.flushed_commit_count = trans.commit_count();
             f.nr_flushes += 1;

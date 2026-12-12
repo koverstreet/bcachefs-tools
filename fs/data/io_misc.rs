@@ -36,7 +36,6 @@ use crate::opts::IoOpts;
 use crate::posix::{logged_ops_format::{LoggedOpFinsert, LoggedOpTruncate}, inode, logged_ops};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::{extents::Extents, ptrs::PtrsMut};
-use crate::data_structures::dst_room::DstRoomIn;
 use crate::data::reflink;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
@@ -113,14 +112,14 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut B
             }
         };
         let Some(wp) = wp else {
-            let mut r = t.bkey_alloc_init::<Reservation>(1, iter.pos())?;
+            let v = Reservation { nr_replicas: nr_replicas as u8, ..Default::default() };
+            let mut r = t.bkey_reassemble(BkeySC::<Reservation>::from(&BkeyI { v, ..BkeyI::at(iter.pos()) }))?;
             r.k_mut().resize(sectors as u32);
-            r.v_mut().nr_replicas = nr_replicas as u8;
-            return t.extent_update(iter, &mut r, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc());
+            return t.extent_update(iter, r, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc());
         };
-        let got = wp.unwritten_extent(&mut DstRoomIn::<BkeyI, _>::init_storage(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
+        let got = wp.unwritten_extent(e.cursor_mut(), iter.pos(), sectors as u32, &mut obs);
         sectors_allocated = got.into();
-        t.extent_update(iter, &mut e, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc())
+        t.extent_update(iter, e, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc())
     })();
 
     match &ret {
@@ -155,7 +154,7 @@ pub fn fpunch_snapshot(trans: &BtreeTrans<'_>, start: Bpos, end: Bpos) -> Result
 
     iter.for_each_max_commit(trans, end, BtreeIterFlags::empty(), Some(&res), CommitFlags::NO_ENOSPC,
                              |t, iter, _| {
-        let mut delete = t.bkey_alloc_init::<Deleted>(0, iter.pos())?;
+        let mut delete = t.bkey_reassemble(BkeySC::<Deleted>::from(&BkeyI::at(iter.pos())))?;
 
         /* create the biggest key we can */
         let max_sectors = max_of(&delete.k().size) & (!0 << fs.block_bits());
@@ -199,10 +198,10 @@ pub fn fpunch_one<'t>(
     };
     iter.set_pos(start);
 
-    let mut delete = t.bkey_alloc_init::<Deleted>(0, start)?;
+    let mut delete = t.bkey_reassemble(BkeySC::<Deleted>::from(&BkeyI::at(start)))?;
     delete.k_mut().resize(sectors);
 
-    t.extent_update(iter, &mut delete, &res, i_sectors_delta, ExtentUpdateOpts::nofail())?;
+    t.extent_update(iter, delete, &res, i_sectors_delta, ExtentUpdateOpts::nofail())?;
     Ok(false)
 }
 
@@ -291,7 +290,7 @@ pub fn resume_truncate(trans: &TransGuard<'_>, op_k: &mut BkeyI) -> Result<(), B
 pub fn truncate(fs: &Fs, inum: SubvolInum, new_i_size: u64, i_sectors_delta: &mut i64)
     -> Result<(), BchError>
 {
-    let mut op = BkeyI::<LoggedOpTruncate>::new();
+    let mut op = BkeyI::<LoggedOpTruncate>::blank();
     op.v.subvol     = (inum.subvol).into();
     op.v.inum       = inum.inum.into();
     op.v.new_i_size = new_i_size.into();
@@ -395,9 +394,10 @@ fn finsert_take_ancestor_extent<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
 fn finsert_ancestor_unwritten<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
     -> Result<TransBkey<'a, 't>, BchError>
 {
-    let mut r = t.bkey_alloc_init::<Reservation>(1, k.k.p.into())?;
+    let nr_replicas = k.durability_safe(t.fs()).total;
+    let v = Reservation { nr_replicas, ..Default::default() };
+    let mut r = t.bkey_reassemble(BkeySC::<Reservation>::from(&BkeyI { v, ..BkeyI::at(k.k.p.into()) }))?;
     r.k_mut().size = k.k.size;
-    r.v_mut().nr_replicas = k.durability_safe(t.fs()).total;
     Ok(r.into())
 }
 
@@ -507,7 +507,8 @@ fn __resume_finsert(
                     }
                 }
 
-                let mut delete = t.bkey_alloc_init::<Deleted>(0, Bpos::from(copy.k().p).with_snapshot(snapshot))?;
+                let at = Bpos::from(copy.k().p).with_snapshot(snapshot);
+                let mut delete = t.bkey_reassemble(BkeySC::<Deleted>::from(&BkeyI::at(at)))?;
                 delete.k_mut().size = copy.k().size;
 
                 let p = &mut copy.k_mut().p;
@@ -565,7 +566,7 @@ pub fn fcollapse_finsert(
 ) -> Result<(), BchError> {
     let shift = if insert { len as i64 } else { (len as i64).wrapping_neg() };
 
-    let mut op = BkeyI::<LoggedOpFinsert>::new();
+    let mut op = BkeyI::<LoggedOpFinsert>::blank();
     op.v.subvol     = (inum.subvol).into();
     op.v.inum       = inum.inum.into();
     op.v.dst_offset = offset.wrapping_add_signed(shift).into();

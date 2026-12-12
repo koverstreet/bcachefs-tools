@@ -147,7 +147,7 @@ pub(crate) fn stripe_lower(trans: &TransGuard<'_>, idx: u64, redundancy: u32) ->
     stack_pin_init!(let new = StripeKey::empty());
     let new = new.get_mut();
 
-    let mut op = BkeyI::<LoggedOpStripeUpdate>::new();
+    let mut op = BkeyI::<LoggedOpStripeUpdate>::blank();
     op.v.old_idx = idx.into();
     op.v.new_idx = idx.into();
 

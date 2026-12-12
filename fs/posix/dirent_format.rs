@@ -17,12 +17,11 @@
 //! which reads a valid dirent with nothing to check.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BkeySC, KeyState, ValidateFlags, BkeyValidateFrom};
+use crate::btree::bkey::{BkeyI, BkeySC, KeyState, ValidateFlags, BkeyValidateFrom};
 use crate::util::vstructs::{cast_plain, plain_bytes, InPlace, Unvalidated, Validated};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey_methods::{self, SetError, SetKey};
-use crate::format::Val;
-use crate::posix::str_hash::HashInfo;
+use crate::format::{Bkey, Val};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
@@ -185,19 +184,24 @@ impl<S: InPlace> Dirent<S> {
     }
 }
 
+impl DirentTarget {
+    /// As a dirent stores it, and the type the dirent lists it as.
+    pub fn raw(self) -> (DirentTargetRaw, DType) {
+        match self {
+            DirentTarget::Inode { inum, d_type } => (DirentTargetRaw { d_inum: inum.into() }, d_type),
+            DirentTarget::Subvol { child, parent } => (DirentTargetRaw {
+                subvol: DirentSubvol { d_child_subvol: child.into(), d_parent_subvol: parent.into() },
+            }, DType::subvol),
+        }
+    }
+}
+
 impl Dirent<Validated> {
     /// Point it at @target.
     pub fn set_target(&mut self, target: DirentTarget) {
-        match target {
-            DirentTarget::Inode { inum, d_type } => {
-                self.set_d_type(d_type);
-                self.target.d_inum = inum.into();
-            }
-            DirentTarget::Subvol { child, parent } => {
-                self.set_d_type(DType::subvol);
-                self.target.subvol = DirentSubvol { d_child_subvol: child.into(), d_parent_subvol: parent.into() };
-            }
-        }
+        let (raw, d_type) = target.raw();
+        self.target = raw;
+        self.set_d_type(d_type);
     }
 
     /// Set the subvolume a DT_SUBVOL dirent lives in.
@@ -462,18 +466,17 @@ pub fn set_field<'p>(k: &mut SetKey, fs: &Fs, field: &'p str, val: &'p str)
     Ok(())
 }
 
-fn set_name<'p>(k: &mut SetKey, fs: &Fs, val: &'p str) -> Result<(), SetError<'p>> {
-    if val.is_empty() || val.len() > DIRENT_NAME_MAX as usize {
+fn set_name<'p>(k: &mut SetKey, _fs: &Fs, val: &'p str) -> Result<(), SetError<'p>> {
+    if val.is_empty() {
         return Err(SetError::BadName { val });
     }
 
-    // init_name() sizes the value down to the name, from whatever room the
-    // key claims:
-    k.k.u64s = u8::MAX;
-
-    // Only cf_encoding is read, and None means not casefolded:
-    let hash_info = ::pin_init::zeroed::<HashInfo<'_>>();
-    let k = (&mut **k).arm::<Dirent>().expect("a dirent");
-    super::dirent::init_name(fs, k.into(), &hash_info, OsStr::from_bytes(val.as_bytes()), None)
-        .map_err(|_| SetError::BadName { val })
+    // the same dirent but for its name - not casefolded - and its header
+    let d = (&**k).arm::<Dirent>().expect("a dirent");
+    let (h, target) = (d.k, d.v().target());
+    let v = Dirent::new(target, DirentName::Plain(OsStr::from_bytes(val.as_bytes())))
+        .map_err(|_| SetError::BadName { val })?;
+    crate::data_structures::dst_room::Cursor::set(k, BkeyI::new(h.p.into(), v)).expect("a dirent, in a room for any key");
+    k.k = Bkey { u64s: k.k.u64s, type_: k.k.type_, ..h };
+    Ok(())
 }

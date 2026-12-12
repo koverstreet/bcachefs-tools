@@ -180,7 +180,7 @@ fn next_mapping(t: &TransAttempt<'_>, inode: &InodeInfo, start: u64, end: u64)
     let sectors = sectors.min(buf.k.size - offset_into_extent as u32);
 
     let cut = pos(buf.k.p.inode, buf.k.start_offset() + offset_into_extent);
-    TransBkey::from_cursor(buf.reborrow()).arm::<Extents>().expect("an indirect extent is an extent")
+    TransBkey::from_cursor(buf.room_mut()).arm::<Extents>().expect("an indirect extent is an extent")
         .cut_front_in_place(fs, cut);
     let k = buf.as_mut();
     k.k.resize(sectors);

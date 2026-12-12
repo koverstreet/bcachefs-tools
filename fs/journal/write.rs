@@ -12,19 +12,19 @@ use crate::alloc::{disk_groups::{ChosenDomains, Target}, disk_groups_format::Tar
 use crate::alloc::foreground::{DevAllocList, Watermark};
 use crate::alloc::replicas::DevlistEntry;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC, ValidateFlags};
+use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC, ValidateFlags, POS_MIN};
 use crate::btree::interior::btree_roots_to_journal_entries;
+use crate::btree::iter::TransBkey;
 use crate::btree::write_buffer;
 use crate::c;
 use crate::data::dev_bio::{DevBio, DevErrs};
-use crate::data::extents::bkey_append_ptr;
-use crate::data::extents_format::ExtentPtr;
-use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data::extents_format::{Extent, ExtentPtr};
+use crate::data::ptrs::{BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::write_replicas::{CloneSet, InFlight, IoRefs, Refs, ReplicaErrs};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Btree, Btrees, DataType, Jset, JsetEntryDatetime, JsetEntryRewindLimit,
+use crate::format::{Btree, Btrees, DataType, Jset, JsetEntryDatetime, JsetEntryRewindLimit,
     JsetEntryType, MetadataVersion, REPLICAS_MAX};
 use crate::fs::{Dev, Fs};
 use crate::init::dev::{DevFlag, DevsList, DevsMask};
@@ -205,10 +205,7 @@ pub type JsetExtent = DstRoomIn<BkeyI, [u64; BKEY_U64S + REPLICAS_MAX as usize]>
 #[cstruct_macros::incoherent]
 impl JsetExtent {
     pub fn empty() -> Self {
-        let mut key = Self::default();
-        key.k = Bkey::new();
-        key.k.set_key_type(BkeyType::extent);
-        key
+        Self::init(BkeyI::new(POS_MIN, Extent::new([]))).expect("an extent with no pointers, in a journal key")
     }
 }
 
@@ -480,7 +477,9 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
         warn_once!(offset == ca.prev_journal_sector.get(), fs, "journal write to {}:{offset} again", ca.dev_idx);
         ca.prev_journal_sector.set(offset);
 
-        bkey_append_ptr(&mut key.reborrow(), ExtentPtr::new().with_offset(offset).with_dev(ca.dev_idx))
+        let mut k = TransBkey::from_cursor(key.room_mut()).arm::<PtrsMut>().expect("a journal key: an extent");
+        let end = k.entries_end();
+        k.insert_entry(fs, end, (&ExtentPtr::new().with_offset(offset).with_dev(ca.dev_idx)).into())
             .expect("a journal key's pointers fit in key_pad");
         chosen.set(ca.dev_idx.into(), true);
 

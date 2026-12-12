@@ -175,7 +175,7 @@ nest! {
     /// - @idx: fixed from when the table's built.
     /// - @sectors_free: set at the open, then its writer's - written under the
     ///   lock of the write point that has it: alloc_sectors_wp()'s alignment,
-    ///   append_ptrs(), retire_short(). Fixed once the writer's pin is put.
+    ///   take_ptrs(), retire_short(). Fixed once the writer's pin is put.
     /// - @data_type: its holder's - set when it's handed out, and by
     ///   open_buckets_get() under the write point's lock; cleared at the
     ///   close.

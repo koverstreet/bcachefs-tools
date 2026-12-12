@@ -737,7 +737,8 @@
 
 use crate::alloc::foreground::{AllocRequest, AllocWait, Blocked, OpenBuckets, Watermark};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_ge, BkeyI, BkeyS, BkeySC};
+use crate::btree::bkey::{bkey_ge, BkeyI, BkeySC};
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::c;
 use crate::util::errno::Errno;
@@ -747,13 +748,12 @@ use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::compress::CompressionOptValue;
 use crate::data::extent_update::ExtentUpdateOpts;
 use crate::data::extents::ExtentCrcUnpacked;
-use crate::data::extents_format::{ExtentCrc128, ExtentPtr, InlineDataCsum};
+use crate::data::extents_format::{ExtentCrc128, ExtentPtr, InlineData, InlineDataCsum, InlineDataV2};
 use crate::data::update::DataUpdateIndex;
 use crate::init::dev::{AtomicDevsMask, DevsList};
 use crate::opts::IoOpts;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::util::time_stats::TimeStat;
-use crate::data::inline_data::InlineDataMut;
 use crate::data::keylist::Keylist;
 use crate::data::ptrs::{EntrySizes, Ptrs, PtrsMut};
 use crate::data::write_extent::{write_extent, Extent};
@@ -762,7 +762,7 @@ use crate::data::write_replicas::{Dest, InFlight, Landed, Refs, Replica, Replica
 use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
-    BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, Bkey, CsumType};
+    BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::locking::{maybe_locked::Owner, MaybeLocked, MemallocFlags, SpinLockIrq};
 use crate::debug::trace::events;
@@ -1211,7 +1211,7 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
             let mut iter = BtreeIter::new(t, crate::format::Btree::extents, sk.k().start_pos(),
                                           BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
 
-            t.extent_update(&mut iter, &mut sk, res, Some(&mut *i_sectors_delta),
+            t.extent_update(&mut iter, sk, res, Some(&mut *i_sectors_delta),
                             ExtentUpdateOpts {
                                 new_i_size: op.new_i_size,
                                 check_enospc,
@@ -1464,23 +1464,24 @@ fn inline_data_key(st: &mut WriteState<'_>, keys: &mut WriteKeys, data: BioRange
 
     let sectors = data.len() >> 9;
     let p = st.pos.with_offset(st.pos.offset + u64::from(sectors));
-    let k = Bkey { type_: ty.0 as u8, p: p.into(), size: sectors, bversion: op.version, ..Bkey::new() };
+    let version = op.version;
 
-    let len = data_len as usize;
-    let val_u64s = (k.key_type().min_val_size() + len).div_ceil(8);
-    let room = crate::btree::bkey::BKEY_U64S + val_u64s;
+    let data = data.take(data_len);
+    let val_bytes = ty.min_val_size() + data_len as usize;
+    let pad = val_bytes.next_multiple_of(size_of::<u64>()) - val_bytes;
+    let room = crate::btree::bkey::BKEY_U64S + val_bytes.div_ceil(size_of::<u64>());
     keys.reserve(room)?;
     st.pos = p;
 
     keys.push_with(room, |id| {
-        id.k = k;
-        id.set_val_u64s(val_u64s).expect("reserved");
-
-        let d = InlineDataMut::of(BkeyS::from(&mut **id)).expect("an inline data key");
-        data.copy_to(&mut d.data[..len]);
-        if let Some(h) = d.csum {
-            *h = InlineDataCsum::new(fs, &op.opts, d.data);
-        }
+        if ty == BkeyType::inline_data_v2 {
+            let csum = InlineDataCsum::new(fs, &op.opts, data, pad);
+            id.set(BkeyI::new(p, InlineDataV2::new(csum, data)))
+        } else {
+            id.set(BkeyI::new(p, InlineData::new(data)))
+        }.expect("reserved");
+        id.k.size = sectors;
+        id.k.bversion = version;
     });
     Ok(())
 }

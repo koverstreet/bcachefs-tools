@@ -45,8 +45,7 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::alloc::{buckets::FsUsageBase, capacity::DiskReserved, disk_groups_format::TargetEncoded};
 use crate::btree::bkey::*;
-use sum_refinements::{Form, Payload, Retype, SumRefinement};
-use crate::btree::bkey_buf::copy_key;
+use sum_refinements::{Form, Payload, Retype};
 use crate::btree::cache::btree_ptr_hash_val;
 use crate::btree::commit::CommitJournal;
 use crate::btree::interior::{increase_depth, node_rewrite};
@@ -58,19 +57,21 @@ use crate::btree::node::BtreeWriteType;
 use crate::btree::path::Paths;
 use crate::btree::trans::{BTREE_TRANS_MEM_MAX, BtreeTrans, TransAlloc, TransBox, TransGuard};
 use crate::os::time::{Coarse, Deadline};
+use crate::btree::update::UpdateKey;
+use crate::util::thin::ThinMut;
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
 use crate::data::{keylist::key_set_val_u64s, write::WriteFlags};
-use crate::data_structures::dst_room::{Cursor, DstRoom, DstRoomIn};
+use crate::data_structures::dst_room::{DstInit, DstRoom};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
+use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Deleted, Val};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
-use crate::util::alloc::flags;
+use crate::util::alloc::{flags, Box};
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{plain_bytes_mut, ArmRef, List, ListEnd, Measure, State, Unvalidated, Validated, WalkState};
+use crate::util::vstructs::{ArmRef, List, ListEnd, Measure, SelfSized, State, Unsized, Validated, WalkState};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
@@ -316,16 +317,21 @@ impl TransGuard<'_> {
     }
 }
 
-/// A key to update with, ours to edit while the attempt runs - or any key
-/// where it is, from_cursor(): in its buffer, never moved - what won't fit is
-/// NoRoom. What changes its size is its: @C holds it, a room of its own or a
+/// A key to update with, ours to edit while the attempt runs: in an
+/// allocation of its own in the attempt's memory, grown there - or any key
+/// where it is, from_cursor(), KeyInPlace: queued, or in its buffer, never
+/// moved - what won't fit is NoRoom. What changes its size is its: @C holds it, a room of its own or a
 /// List's entry, and its length is the key's. Typed, its value is a whole
 /// @V; untyped, any key.
-pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = DstRoomIn<BkeyI, &'a mut [u64]>> {
+pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = Box<DstRoom<BkeyI>, TransAlloc<'a, 't>>> {
     cursor: C,
     t:    PhantomData<&'a mut TransAttempt<'t>>,
     v:    PhantomData<*const V>,
 }
+
+/// A key where it is, not to be moved: an update's, queued, a List's entry,
+/// a trigger's stand-in - grown only within the room it has.
+pub type KeyInPlace<'a> = &'a mut DstRoom<BkeyI>;
 
 /// A key that won't fit, in its buffer or a key's u8 of u64s: a room's.
 pub use crate::data_structures::dst_room::NoRoom;
@@ -748,77 +754,46 @@ impl<'t> TransAttempt<'t> {
         self.trans.kmalloc_grow(layout.size().next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 
+    /// A room of @u64s of this attempt's memory, holding a deleted key.
     pub fn bkey_alloc(&self, u64s: u32) -> Result<TransBkey<'_, 't>, BchError> {
-        let words = TransBox::leak(self.alloc_slice::<u64>(u64s as usize)?);
-
-        Ok(TransBkey { cursor: DstRoomIn::init_storage(words), t: PhantomData, v: PhantomData })
+        let k = BkeyI::new(POS_MIN, Deleted::default());
+        Ok(TransBkey { cursor: Box::with_capacity_in(k, u64s as usize * size_of::<u64>(), self.allocator())?,
+                       t: PhantomData, v: PhantomData })
     }
 
-    pub fn bkey_alloc_typed<K: BkeyWhole>(&self) -> Result<TransBkey<'_, 't, K>, BchError> {
-        debug_assert_eq!(size_of::<BkeyI<K>>() % size_of::<u64>(), 0);
-
-        let u64s = (size_of::<BkeyI<K>>() / size_of::<u64>()) as u32;
-        let mut k = self.bkey_alloc(u64s)?;
-
-        unsafe {
-            k.as_mut_ptr().cast::<BkeyI<K>>().write(BkeyI::new());
-        }
-
-        Ok(unsafe { k.whole_unchecked() })
-    }
-
-    pub fn bkey_copy(&self, k: &BkeyI) -> Result<TransBkey<'_, 't>, BchError> {
-        let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
-        dst.reassemble(k.into()).unwrap_or_else(|e| panic!("{e}, as allocated"));
-        Ok(dst)
-    }
-
-    /// bkey_copy(), of a key that hasn't been validated - kvdb's, which may
-    /// be meant not to.
-    ///
-    /// # Safety
-    /// What reads the copy trusts it's valid: only for a filesystem being
-    /// damaged on purpose, whatever doesn't validate in @k being the damage.
-    pub unsafe fn bkey_copy_unchecked(&self, k: &AnyKey<Unvalidated>) -> Result<TransBkey<'_, 't>, BchError> {
-        let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
-        let src = k.as_bytes();
-        plain_bytes_mut(dst.as_mut_u64s())[..src.len()].copy_from_slice(src);
-        Ok(dst)
+    /// A copy of @k - any form of key, of any type - as any key's.
+    pub fn bkey_copy(&self, k: impl BkeyV<Holds: ValidatedVal>) -> Result<TransBkey<'_, 't>, BchError> {
+        TransBkey::new_in(k.as_sc(), self.allocator())
     }
 
     /// @k, copied as it is, of the type it's read as: any key, or a type an
     /// exact copy of is whole - a plain type, not a grown one, whose older
     /// values bkey_make_mut_noupdate() grows.
-    pub fn bkey_reassemble<V: MutBkey<Mut = V> + ?Sized>(&self, k: BkeySC<'_, V>)
+    pub fn bkey_reassemble<V: MutBkey<Mut = V> + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>)
         -> Result<TransBkey<'_, 't, V>, BchError>
     {
-        let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
-        copy_key(dst.as_mut_u64s(), k.k, k.val_bytes());
+        let dst = TransBkey::new_in(k, self.allocator())?;
 
         debug_assert!(dst.buf_u64s() as usize * size_of::<u64>() >= V::MIN_BYTES);
         Ok(unsafe { dst.cast() })
     }
 
-    /// A fresh @K: bkey_init()ed header at `pos`, and `val_u64s` of zeroed
-    /// value space - at least a @K's min_val_size.
-    pub fn bkey_alloc_init<K: BkeyTag + SumRefinement<AnyVal>>(&self, val_u64s: usize, pos: Bpos)
-        -> Result<TransBkey<'_, 't, In<K, Validated>>, BchError>
+    /// The key @init makes, of its type, in this attempt's memory - or the
+    /// restart that grows it: in a room as long as @init says.
+    pub fn alloc_dst<V, I>(&self, init: KeyInit<V, I>) -> Result<ThinMut<'_, BkeyI<V>>, BchError>
+    where
+        V: ?Sized + ValTag + Unsized,
+        I: DstInit<V>,
+        BkeyI<V>: SelfSized + Unsized,
     {
-        assert!(val_u64s * size_of::<u64>() >= K::MIN_VAL_SIZE,
-                "{val_u64s} u64s of value, shorter than a {:?}'s {}", K::TYPE, K::MIN_VAL_SIZE);
-        let mut k = self.bkey_alloc((BKEY_U64S + val_u64s) as u32)?;
-        k.as_mut_u64s().fill(0);
-        *k.k_mut() = Bkey::new();
-        k.k_mut().u64s = (BKEY_U64S + val_u64s) as u8;
-        k.k_mut().type_ = K::TYPE.0 as u8;
-        k.k_mut().p = pos.into();
-        Ok(unsafe { k.cast() })
+        let room = TransBox::<DstRoom<BkeyI<V>>>::new_in(init, self.allocator())?;
+        Ok(ThinMut::from(&mut **TransBox::leak(room)))
     }
 
-    /// A copy of @k, as long as it was, in a buffer of at least @min_bytes -
-    /// room for a callee to grow it - and a u64 more past the end, for
-    /// varint::decode_fast().
-    pub fn bkey_reassemble_room<V: MutBkey<Mut = V> + ?Sized>(&self, k: BkeySC<'_, V>, min_bytes: usize)
+    /// A copy of @k, as long as it was, its room grown to @min_bytes: what a
+    /// callee is expected to grow it to.
+    pub fn bkey_reassemble_room<V: MutBkey<Mut = V> + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>,
+                                                                             min_bytes: usize)
         -> Result<TransBkey<'_, 't, V>, BchError>
     {
         self.reassemble_room(k, min_bytes)
@@ -826,21 +801,18 @@ impl<'t> TransAttempt<'t> {
 
     /// bkey_reassemble_room(), of any V: the copy as long as @k, read as @k
     /// is - the caller makes it what it's read as after.
-    fn reassemble_room<V: ?Sized + BkeyVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
+    fn reassemble_room<V: ?Sized + ValidatedVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
         -> Result<TransBkey<'_, 't, V>, BchError>
     {
-        let k_u64s = k.k.u64s as usize;
-        let u64s   = k_u64s.max(min_bytes.div_ceil(size_of::<u64>()));
-
-        let mut dst = self.bkey_alloc(u64s as u32 + 1)?.room_cut(u64s);
-        copy_key(dst.as_mut_u64s(), k.k, k.val_bytes());
-        Ok(unsafe { dst.cast() })
+        let dst: TransBkey<'_, 't> = TransBkey { cursor: Box::with_capacity_in(k, min_bytes, self.allocator())?,
+                                                 t: PhantomData, v: PhantomData };
+        Ok(unsafe { dst.cast::<V>() })
     }
 
     /// @k as a mutable copy, for an update, with at least @min_bytes: past
     /// @k's own value, zeroes, which is what those fields read as, and the key
     /// covers them, so writes there go in with the commit.
-    pub(crate) fn make_mut_noupdate<V: ?Sized + BkeyVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
+    pub(crate) fn make_mut_noupdate<V: ?Sized + ValidatedVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
         -> Result<TransBkey<'_, 't, V>, BchError>
     {
         let mut dst = self.reassemble_room(k, min_bytes)?;
@@ -851,7 +823,7 @@ impl<'t> TransAttempt<'t> {
     /// @k as a mutable copy, not yet an update: of the type @k is read as -
     /// any key's, as it is, or a typed key's, grown to all of its value
     /// (MutBkey).
-    pub fn bkey_make_mut_noupdate<V: MutBkey + ?Sized>(&self, k: BkeySC<'_, V>)
+    pub fn bkey_make_mut_noupdate<V: MutBkey + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>)
         -> Result<TransBkey<'_, 't, V::Mut>, BchError>
     {
         let k = self.make_mut_noupdate(k, V::MIN_BYTES)?;
@@ -1005,40 +977,48 @@ impl<'t> TransAttempt<'t> {
     }
 }
 
-/// What holds a TransBkey's key: a room of its own, or a List's entry.
-pub trait KeyCursor: Cursor<BkeyI> {}
-
-impl<C: Cursor<BkeyI>> KeyCursor for C {}
-
-/// A key where it is, not to be moved: a List's entry - grown only within the
-/// room it has.
-pub type KeyInPlace<'a> = &'a mut DstRoom<BkeyI>;
+impl<'a, 't> TransBkey<'a, 't> {
+    /// The key @init makes, in a room of @alloc's - the attempt's memory -
+    /// as long as it is, grown there as it's edited: or the restart that
+    /// grows the memory.
+    pub fn new_in(init: impl DstInit<BkeyI>, alloc: TransAlloc<'a, 't>) -> Result<Self, BchError> {
+        let cursor = Box::new_in(init, alloc)?;
+        Ok(TransBkey { cursor, t: PhantomData, v: PhantomData })
+    }
+}
 
 impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
-    /// Where the key is, and its room, in u64s - for an update to queue.
-    pub(crate) fn as_raw(&mut self) -> (NonNull<BkeyI<Val>>, u32) {
-        let u64s = self.buf_u64s();
-        (NonNull::from(&mut *self.cursor).cast(), u64s)
-    }
-
-    /// Its room cut to @u64s: what's past them isn't its to grow into.
-    fn room_cut(self, u64s: usize) -> Self {
-        let TransBkey { cursor: room, .. } = self;
-        TransBkey { cursor: room.cut(u64s), t: PhantomData, v: PhantomData }
-    }
-
-    pub fn as_mut_ptr(&mut self) -> *mut BkeyI<Val> {
-        core::ptr::from_mut(&mut *self.cursor).cast()
-    }
-
-    /// XXX: known soundness issue w.r.t. value type: any words written under
-    /// a key that may be Validated.
-    pub fn as_mut_u64s(&mut self) -> &mut [u64] {
-        self.cursor.elems_mut()
+    /// The key where it is, for the rest of the attempt: its room given up,
+    /// for an update to queue - which holds it there.
+    pub(crate) fn leak(self) -> TransBkey<'a, 't, V, KeyInPlace<'a>> {
+        TransBkey { cursor: Box::leak(self.cursor), t: PhantomData, v: PhantomData }
     }
 }
 
 impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
+    /// Where the key is, and its room, in u64s - for an update to queue.
+    pub(crate) fn as_raw(&mut self) -> (NonNull<BkeyI<Val>>, u32) {
+        let u64s = self.buf_u64s();
+        (NonNull::from(self.cursor.room_mut()).cast(), u64s)
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut BkeyI<Val> {
+        core::ptr::from_mut(self.cursor.room_mut()).cast()
+    }
+
+    /// The entry @init makes put in at byte @at of its key's List @list, the
+    /// key as much longer: Cursor::insert_at()'s.
+    pub fn insert_at<E, End, M>(&mut self, list: impl FnOnce(&mut BkeyI) -> &mut List<E, Validated, End>, at: usize,
+                                m: M, init: impl DstInit<E>) -> Result<(), C::Err>
+    where
+        E: Unsized + ?Sized,
+        Validated: WalkState<E>,
+        End: ListEnd<E>,
+        M: Measure<E> + Clone,
+    {
+        self.cursor.insert_at(list, at, m, init)
+    }
+
     /// The entry at byte @at of its key's List @list taken out, the key as
     /// much shorter: Cursor::remove_at()'s.
     pub fn remove_at<E, End, M>(&mut self, list: impl FnOnce(&mut BkeyI) -> &mut List<E, Validated, End>, at: usize,
@@ -1103,7 +1083,7 @@ impl<'a, 't, F: 'static, S: State, C: KeyCursor> TransBkey<'a, 't, FamilyVal<F, 
     }
 }
 
-impl<'a, 't, V: BkeyWhole> TransBkey<'a, 't, V> {
+impl<'a, 't, V: BkeyWhole, C: KeyCursor> TransBkey<'a, 't, V, C> {
     /// The key, as a @V's: all of its value there, as the typed constructors
     /// make it.
     pub fn key(&self) -> &BkeyI<V> {
@@ -1131,13 +1111,31 @@ impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, AnyVal, C> {
     pub(crate) fn from_cursor(cursor: C) -> Self {
         TransBkey { cursor, t: PhantomData, v: PhantomData }
     }
+
+    /// Where it holds its key: any key's, so any key may be built there.
+    pub fn cursor_mut(&mut self) -> &mut C {
+        &mut self.cursor
+    }
 }
 
-impl<'a, 't> TransBkey<'a, 't> {
-    pub fn reassemble(&mut self, k: BkeySC<'_>) -> Result<(), NoRoom> {
-        self.cursor.reassemble(k)
+impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, AnyVal, C> {
+    /// The key replaced by the one @init makes: Cursor::set()'s.
+    pub fn set(&mut self, init: impl DstInit<BkeyI>) -> Result<(), C::Err> {
+        self.cursor.set(init)
     }
 
+    /// The key as a @V's, whole, unchecked.
+    ///
+    /// # Safety
+    /// It's of @V's type, and the buffer holds a whole BkeyI<@V>.
+    pub(crate) unsafe fn whole_unchecked<V: BkeyWhole>(self) -> TransBkey<'a, 't, V, C> {
+        debug_assert!(self.is::<V>());
+        debug_assert!(self.buf_u64s() as usize * size_of::<u64>() >= size_of::<BkeyI<V>>());
+        unsafe { self.cast() }
+    }
+}
+
+impl<'a, 't> TransBkey<'a, 't, AnyVal, KeyInPlace<'a>> {
     /// A key C has with room past its own u64s - @buf_u64s long, for what
     /// grows it: in @t's memory, or a trigger's update's.
     ///
@@ -1145,23 +1143,8 @@ impl<'a, 't> TransBkey<'a, 't> {
     /// @ptr is a key valid and the caller's to edit while @t's attempt runs,
     /// and @buf_u64s u64s there are its.
     pub(crate) unsafe fn from_raw_room(_t: &TransAttempt<'_>, ptr: *mut BkeyI<Val>, buf_u64s: u32) -> Self {
-        assert!(!ptr.is_null(), "a key with room");
-        let room = unsafe {
-            DstRoomIn::from_storage_unchecked(core::slice::from_raw_parts_mut(ptr.cast::<u64>(), buf_u64s as usize))
-        };
-        let k = TransBkey { cursor: room, t: PhantomData, v: PhantomData };
-        assert!(buf_u64s >= k.k().u64s.into(), "a key's buffer of {buf_u64s} u64s, shorter than it is");
-        k
-    }
-
-    /// The key as a @V's, whole, unchecked.
-    ///
-    /// # Safety
-    /// It's of @V's type, and the buffer holds a whole BkeyI<@V>.
-    pub(crate) unsafe fn whole_unchecked<V: BkeyWhole>(self) -> TransBkey<'a, 't, V> {
-        debug_assert!(self.is::<V>());
-        debug_assert!(self.buf_u64s() as usize * size_of::<u64>() >= size_of::<BkeyI<V>>());
-        unsafe { self.cast() }
+        let room = unsafe { DstRoom::from_raw_mut(ptr.cast(), buf_u64s as usize * size_of::<u64>()) };
+        TransBkey { cursor: room, t: PhantomData, v: PhantomData }
     }
 }
 
@@ -1172,6 +1155,21 @@ impl<'a, 't, V: ?Sized + ValidatedVal, C: KeyCursor> TransBkey<'a, 't, V, C> {
     }
 }
 
+/// Its key, and its room: what a trigger may grow it into.
+impl<'a, V: ?Sized + ValidatedVal> From<TransBkey<'a, '_, V, KeyInPlace<'a>>> for UpdateKey<'a> {
+    fn from(k: TransBkey<'a, '_, V, KeyInPlace<'a>>) -> Self {
+        let buf_u64s = k.buf_u64s();
+        let room = k.into_any().cursor;
+        UpdateKey { k: ThinMut::from(&mut **room), buf_u64s }
+    }
+}
+
+impl<'a, V: ?Sized + ValidatedVal> From<TransBkey<'a, '_, V>> for UpdateKey<'a> {
+    fn from(k: TransBkey<'a, '_, V>) -> Self {
+        UpdateKey::from(k.leak())
+    }
+}
+
 // A key in transaction memory, as a form of key like the others: types.rs'
 // key_form!, and its value in place, in its room's memory.
 
@@ -1179,7 +1177,16 @@ impl<'a, V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<'a, W> for T
     type Ref = &'a mut W;
 
     unsafe fn into_payload(self) -> &'a mut W {
-        unsafe { Retype::<W>::retype(BkeyS::from(self.cursor.into_mut())) }.into_v_mut()
+        unsafe { self.leak().into_payload() }
+    }
+}
+
+impl<'a, V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<'a, W> for TransBkey<'a, '_, V, KeyInPlace<'a>> {
+    type Ref = &'a mut W;
+
+    unsafe fn into_payload(self) -> &'a mut W {
+        let room = self.cursor;
+        unsafe { Retype::<W>::retype(BkeyS::from(&mut **room)) }.into_v_mut()
     }
 }
 
@@ -1199,7 +1206,14 @@ impl<V: ?Sized + BkeyVal + 'static, C: KeyCursor> BkeyVMut for TransBkey<'_, '_,
 /// there.
 impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V>> for BkeySC<'a, V> {
     fn from(k: TransBkey<'a, '_, V>) -> Self {
-        let key: &'a BkeyI = k.cursor.into_mut();
+        BkeySC::from(k.leak())
+    }
+}
+
+impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V, KeyInPlace<'a>>> for BkeySC<'a, V> {
+    fn from(k: TransBkey<'a, '_, V, KeyInPlace<'a>>) -> Self {
+        let room = k.cursor;
+        let key: &'a BkeyI = room;
         unsafe { Retype::<V>::retype(BkeySC::from(key)) }
     }
 }

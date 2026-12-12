@@ -438,10 +438,7 @@ pub fn create(
                       |k| Ok(k.v_mut().snapshot = new_nodes[1].into()))?;
     }
 
-    let mut k = t.bkey_alloc_typed::<Subvolume>()?;
-    k.k_mut().p = dst_iter.pos().into();
-    let v = k.v_mut();
-    v.flags           = Default::default();
+    let mut v = Subvolume::default();
     v.snapshot        = new_nodes[0].into();
     v.inode           = inode.into();
     v.creation_parent = src.into();
@@ -451,9 +448,8 @@ pub fn create(
     v.set_ro(ro);
     v.set_snap(src != 0);
     v.set_state(SubvolumeState::live);
-    let v = *k.v();
 
-    t.update(&dst_iter, k, UpdateTriggerFlags::empty())?;
+    t.update(&dst_iter, t.alloc_dst(BkeyI::new(dst_iter.pos(), v))?, UpdateTriggerFlags::empty())?;
 
     Ok(Created { subvol: new_id, snapshot: new_nodes[0], v })
 }
@@ -903,13 +899,13 @@ fn check_subvol_children(fs: &Fs) -> Result<(), BchError> {
 crate::recovery_pass!(check_subvol_children => check_subvol_children);
 
 pub(crate) fn initialize(fs: &Fs) -> Result<(), BchError> {
-    let mut root_tree = BkeyI::<SnapshotTree>::new();
+    let mut root_tree = BkeyI::<SnapshotTree>::blank();
     root_tree.k.p.offset = 1;
     let v = &mut root_tree.v;
     v.master_subvol = (1u32).into();
     v.root_snapshot = (u32::MAX).into();
 
-    let mut root_snapshot = BkeyI::<Snapshot>::new();
+    let mut root_snapshot = BkeyI::<Snapshot>::blank();
     root_snapshot.k.p.offset = u32::MAX as u64;
     let v = &mut root_snapshot.v;
     v.flags  = Default::default();
@@ -918,7 +914,7 @@ pub(crate) fn initialize(fs: &Fs) -> Result<(), BchError> {
     v.tree   = (1u32).into();
     v.set_state(SnapshotState::live);
 
-    let mut root_volume = BkeyI::<Subvolume>::new();
+    let mut root_volume = BkeyI::<Subvolume>::blank();
     root_volume.k.p.offset = BCACHEFS_ROOT_SUBVOL as u64;
     let v = &mut root_volume.v;
     v.flags    = Default::default();

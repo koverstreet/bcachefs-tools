@@ -22,6 +22,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use super::{Bio, BioVec};
+use crate::data_structures::dst_room::{DstInit, NoRoom};
 use crate::util::alloc::{Alloc, Box};
 use crate::util::volatile::VolatileSlice;
 use crate::c;
@@ -192,6 +193,33 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
         done
     }
 
+    /// All of it, to @dst.
+    ///
+    /// # Safety
+    /// @dst is the place of as many bytes as it has.
+    unsafe fn copy_to_raw(&self, dst: *mut u8) {
+        let mut done = 0;
+        for chunk in *self {
+            let n = chunk.len() as usize;
+            chunk.with_mapped(|p, _| unsafe { core::ptr::copy_nonoverlapping(p, dst.add(done), n) });
+            done += n;
+        }
+    }
+}
+
+/// Its bytes, copied out: what they're collected into.
+impl<V: Borrow<c::bio_vec>> DstInit<[u8]> for BioRange<'_, V> {
+    fn size(&self) -> Result<usize, NoRoom> {
+        Ok(self.len() as usize)
+    }
+
+    unsafe fn init(self, slot: *mut [u8]) {
+        assert_eq!(self.len() as usize, slot.len(), "a bio range collected into a slot of another length");
+        unsafe { self.copy_to_raw(slot.cast()) }
+    }
+}
+
+impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
     /// As copy_to().
     pub fn copy_from(&self, src: &[u8]) -> usize {
         let mut done = 0;
@@ -208,17 +236,10 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
     /// written. Panics if they differ.
     pub fn copy_into<A: Alloc>(&self, mut b: Box<[MaybeUninit<u8>], A>) -> Box<[u8], A> {
         assert_eq!(self.len() as usize, b.len(), "copying a bio range into a buffer of another length");
-        let dst = b.as_mut_ptr().cast::<u8>();
-        let mut done = 0;
-        for chunk in *self {
-            let n = chunk.len() as usize;
-            // SAFETY: the chunk's bytes, mapped, into n of @b - within it, as
-            // the range is its length
-            chunk.with_mapped(|p, _| unsafe { core::ptr::copy_nonoverlapping(p, dst.add(done), n) });
-            done += n;
+        unsafe {
+            self.copy_to_raw(b.as_mut_ptr().cast());
+            b.assume_init()
         }
-        // SAFETY: every byte, the range's, copied
-        unsafe { b.assume_init() }
     }
 
     /// As copy_to(), for memory that can't be a slice.

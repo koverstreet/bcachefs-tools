@@ -23,13 +23,13 @@ use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::read::drop_keys_outside_node;
 use crate::btree::trans::BtreeTrans;
 use crate::util::errno::Errno;
-use crate::data::extents_format::BtreePtrV2;
+use crate::data::{extents_format::BtreePtrV2, ptrs::{EntrySizes, HasPtrsMut, PtrsMut}};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level};
+use crate::format::{BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, Level};
 use crate::fs::{btree_id_can_reconstruct, btree_id_recovers_from_scan, Fs};
 use crate::init::recovery::{btree_lost_data, repair_drop_triggers};
 use crate::sb::errors::FsckFlags;
-use crate::util::{vstructs::{plain_bytes, plain_bytes_mut}, Printbuf};
+use crate::util::Printbuf;
 use crate::{btree_trans, fsck_err_flags, message, mustfix_fsck_err, mustfix_fsck_err_on, prt};
 
 type Node<'n> = LockedNode<'n, BtreeNode>;
@@ -43,41 +43,29 @@ enum Repair {
     DropPrev,
 }
 
-/// @b's key as a btree_ptr_v2 - a v1's converted - with its header and
-/// value's head as @f leaves them.
-fn btree_ptr_to_v2(b: Node<'_>, f: impl FnOnce(&mut Bkey, &mut BtreePtrV2)) -> NodeKey {
+/// @b's key as a btree_ptr_v2 - a v1's converted - at the position and with
+/// the value's head as @f leaves them.
+fn btree_ptr_to_v2(fs: &Fs, b: Node<'_>, f: impl FnOnce(&mut Bpos, &mut BtreePtrV2)) -> NodeKey {
     let contents = b.contents();
     let src = BkeySC::from(b.key());
-    let val = src.val_bytes();
-    let mut v = BtreePtrV2::default();
 
-    let ptrs = match src.k.key_type() {
+    let mut v = match src.k.key_type() {
         BkeyType::btree_ptr => {
+            let mut v = BtreePtrV2::default();
             v.seq     = contents.data().keys.seq;
             v.min_key = contents.data().min_key;
-            val
+            v
         }
-        BkeyType::btree_ptr_v2 => {
-            v = src.arm::<BtreePtrV2>().expect("a btree_ptr_v2").v().to_whole();
-            &val[size_of::<BtreePtrV2>()..]
-        }
+        BkeyType::btree_ptr_v2 => src.arm::<BtreePtrV2>().expect("a btree_ptr_v2").v().to_whole(),
         _ => unreachable!("a btree node's key is a btree pointer"),
     };
+    let mut p = src.k.p.into();
+    f(&mut p, &mut v);
 
-    let mut k = Bkey::new();
-    k.set_key_type(BkeyType::btree_ptr_v2);
-    k.p = src.k.p;
-    k.set_val_bytes(size_of::<BtreePtrV2>() + ptrs.len());
-
-    f(&mut k, &mut v);
-
-    let mut dst = NodeKey::default();
-    let (hdr, val) = plain_bytes_mut(dst.elems_mut()).split_at_mut(size_of::<Bkey>());
-    let (head, rest) = val.split_at_mut(size_of::<BtreePtrV2>());
-    hdr.copy_from_slice(plain_bytes(&k));
-    head.copy_from_slice(plain_bytes(&v));
-    rest[..ptrs.len()].copy_from_slice(ptrs);
-    dst
+    let ptrs = src.arm::<PtrsMut>().expect("a btree node's key, with pointers");
+    let sizes = EntrySizes::of(fs);
+    NodeKey::init(BkeyI::new(p, BtreePtrV2::new_by(&v, sizes, ptrs.list().iter_by(sizes))))
+        .expect("a node key's pointers, in a node key")
 }
 
 /// The level of an interior node's children.
@@ -95,7 +83,7 @@ fn set_node_min(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
             "set_node_min(): {} -> {new_min}", BkeySC::from(b.key()).to_text(fs)));
     }
 
-    let new = btree_ptr_to_v2(b, |_, v| {
+    let new = btree_ptr_to_v2(fs, b, |_, v| {
         v.min_key = new_min.into();
         v.set_range_updated(true);
     });
@@ -125,8 +113,8 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
             "set_node_max(): {} -> {new_max}", BkeySC::from(b.key()).to_text(fs)));
     }
 
-    let new = btree_ptr_to_v2(b, |k, v| {
-        k.p = new_max.into();
+    let new = btree_ptr_to_v2(fs, b, |p, v| {
+        *p = new_max;
         v.set_range_updated(true);
     });
 
@@ -326,9 +314,7 @@ fn child_key(t: &TransAttempt<'_>, paths: &mut Paths<'_>, parent: &BtreeNodeIter
     assert!(k.k.p >= data.min_key && k.k.p <= data.max_key,
             "a child key at {}, outside its parent's {} - {}", k.k.p, data.min_key, data.max_key);
 
-    let mut buf = BkeyBuf::new();
-    buf.set_key(k);
-    Ok(Some(buf))
+    Ok(Some(BkeyBuf::from_key(k.as_sc())))
 }
 
 /// The child of @node at or after @pos, checked against the one before it:

@@ -532,7 +532,7 @@ fn cannot_undelete<T>(fs: &Fs, msg: &mut LogMsg<'_>, why: &str) -> Result<T, Bch
     fs.throw(Errcode::fsck_repair_unimplemented)
 }
 
-pub fn node_undelete<'t>(t: &TransAttempt<'t>, u: &mut TransBkey<'_, 't, Snapshot>)
+pub fn node_undelete<'t>(t: &TransAttempt<'t>, u: &mut TransBkey<'_, 't, Snapshot, impl KeyCursor>)
     -> Result<(), BchError>
 {
     let fs = t.fs();

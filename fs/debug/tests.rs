@@ -7,13 +7,13 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::alloc::capacity::{DiskReservation, ReservationFlags};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, BkeyI, BkeySC, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{pos, spos, BkeyI, BkeySC, BKEY_U64S, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags,
     TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::os::kernel::NSEC_PER_SEC;
-use crate::data::{ec::open::OpenStripe, extents_format::Extent, ptrs::{BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs}};
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::data::{ec::open::OpenStripe, extents_format::{Extent, InlineData}, ptrs::{BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs}};
+use crate::data_structures::dst_room::{Cursor, DstRoomIn};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Cookie};
 use crate::fs::Fs;
@@ -83,7 +83,7 @@ fn insert_cookie(fs: &Fs, btree: Btree, k: &mut BkeyI<Cookie>) -> TestRet {
 fn trans_cookie_alloc<'a, 't>(
     t: &'a TransAttempt<'t>,
 ) -> Result<TransBkey<'a, 't, Cookie>, BchError> {
-    t.bkey_alloc_typed::<Cookie>()
+    t.bkey_reassemble(BkeySC::<Cookie>::from(&BkeyI::blank()))
 }
 
 fn test_delete(fs: &Fs, _nr: u64) -> TestRet {
@@ -142,7 +142,7 @@ fn test_iterate(fs: &Fs, nr: u64) -> TestRet {
     delete_test_keys(fs)?;
 
     for i in 0..nr {
-        let mut k = BkeyI::<Cookie>::new();
+        let mut k = BkeyI::<Cookie>::blank();
         k.k.p.offset = i;
         k.k.p.snapshot = u32::MAX;
         insert_cookie(fs, Btree::xattrs, &mut k)?;
@@ -172,7 +172,7 @@ fn test_iterate_extents(fs: &Fs, nr: u64) -> TestRet {
     delete_test_keys(fs)?;
 
     for i in (0..nr).step_by(8) {
-        let mut k = BkeyI::<Cookie>::new();
+        let mut k = BkeyI::<Cookie>::blank();
         k.k.p.offset = i + 8;
         k.k.p.snapshot = u32::MAX;
         k.k.size = 8;
@@ -205,7 +205,7 @@ fn test_iterate_extents_trim(fs: &Fs, nr: u64) -> TestRet {
     delete_test_keys(fs)?;
 
     for i in (0..nr).step_by(8) {
-        let mut k = BkeyI::<Cookie>::new();
+        let mut k = BkeyI::<Cookie>::blank();
         k.k.p.offset = i + 8;
         k.k.p.snapshot = u32::MAX;
         k.k.size = 8;
@@ -277,7 +277,7 @@ fn test_peek_extent_past_leaf(fs: &Fs, nr: u64) -> TestRet {
     delete_test_keys(fs)?;
 
     for i in (0..nr).step_by(8) {
-        let mut k = BkeyI::<Cookie>::new();
+        let mut k = BkeyI::<Cookie>::blank();
         k.k.p.offset = i + 8;
         k.k.p.snapshot = u32::MAX;
         k.k.size = 8;
@@ -296,7 +296,7 @@ fn test_peek_extent_past_leaf(fs: &Fs, nr: u64) -> TestRet {
 
     // Over the leaf's end: in the next leaf, as it ends there; this one keeps
     // nothing ending past leaf_end - 4 but the overwritten key's whiteout
-    let mut k = BkeyI::<Cookie>::new();
+    let mut k = BkeyI::<Cookie>::blank();
     k.k.p.offset = leaf_end + 4;
     k.k.p.snapshot = u32::MAX;
     k.k.size = 8;
@@ -320,7 +320,7 @@ fn test_iterate_slots(fs: &Fs, nr: u64) -> TestRet {
     delete_test_keys(fs)?;
 
     for i in 0..nr {
-        let mut k = BkeyI::<Cookie>::new();
+        let mut k = BkeyI::<Cookie>::blank();
         k.k.p.offset = i * 2;
         k.k.p.snapshot = u32::MAX;
         insert_cookie(fs, Btree::xattrs, &mut k)?;
@@ -354,7 +354,7 @@ fn test_iterate_slots_extents(fs: &Fs, nr: u64) -> TestRet {
     delete_test_keys(fs)?;
 
     for i in (0..nr).step_by(16) {
-        let mut k = BkeyI::<Cookie>::new();
+        let mut k = BkeyI::<Cookie>::blank();
         k.k.p.offset = i + 16;
         k.k.p.snapshot = u32::MAX;
         k.k.size = 8;
@@ -412,7 +412,7 @@ fn test_peek_end_extents(fs: &Fs, _nr: u64) -> TestRet {
 static TEST_VERSION: AtomicU64 = AtomicU64::new(0);
 
 fn insert_test_extent(fs: &Fs, start: u64, end: u64) -> TestRet {
-    let mut k = BkeyI::<Cookie>::new();
+    let mut k = BkeyI::<Cookie>::blank();
     k.k.p.offset = end;
     k.k.p.snapshot = u32::MAX;
     k.k.size = (end - start) as u32;
@@ -702,7 +702,7 @@ fn test_stripe_open_invalidates_update(fs: &Fs, _nr: u64) -> TestRet {
 }
 
 fn test_snapshot_filter(fs: &Fs, snapid_lo: u32, snapid_hi: u32) -> TestRet {
-    let mut cookie = BkeyI::<Cookie>::new();
+    let mut cookie = BkeyI::<Cookie>::blank();
     cookie.k.p.snapshot = snapid_hi;
     insert_cookie(fs, Btree::xattrs, &mut cookie)?;
 
@@ -718,7 +718,7 @@ fn test_snapshot_filter(fs: &Fs, snapid_lo: u32, snapid_hi: u32) -> TestRet {
 }
 
 fn test_snapshots(fs: &Fs, _nr: u64) -> TestRet {
-    let mut cookie = BkeyI::<Cookie>::new();
+    let mut cookie = BkeyI::<Cookie>::blank();
     cookie.k.p.snapshot = u32::MAX;
     insert_cookie(fs, Btree::xattrs, &mut cookie)?;
 
@@ -736,15 +736,13 @@ fn test_snapshots(fs: &Fs, _nr: u64) -> TestRet {
     test_snapshot_filter(fs, snapids[0], snapids[1])
 }
 
-/// Fill @buf with a key of its size, value words counting up from @seed.
+/// Fill @buf with a key of its size, at most 64 u64s: inline data, its bytes
+/// counting up from @seed.
 fn bkey_buf_test_key(buf: &mut [u64], seed: u64) -> BkeySC<'_> {
-    let u64s = buf.len();
-    let mut k = DstRoomIn::<BkeyI, _>::init_storage(buf);
-    k.k.u64s = u64s as u8;
-    k.k.p.offset = seed;
-    for (i, v) in k.val_mut().iter_mut().enumerate() {
-        *v = seed + i as u64;
-    }
+    let data = (0..(buf.len() - BKEY_U64S) * size_of::<u64>()).map(|i| (seed as usize + i) as u8);
+
+    let k = DstRoomIn::<BkeyI, _>::new_with(buf, BkeyI::new(pos(0, seed), InlineData::new(data)))
+        .expect("a key of its room's size");
     let k: &BkeyI = k.into_mut();
     BkeySC::from(k)
 }
@@ -766,19 +764,19 @@ fn test_bkey_buf(_fs: &Fs, _nr: u64) -> TestRet {
     assert!(b.as_ref().k.key_type().is_deleted());
 
     let k = bkey_buf_test_key(&mut small, 100);
-    b.set_key(k);
+    b.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
     let b = core::hint::black_box(b);
     assert!(bkey_buf_holds(&b, k));
 
     let mut b = b;
     let k = bkey_buf_test_key(&mut big, 1000);
-    b.set_key(k);
+    b.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
     let mut b = core::hint::black_box(b);
     assert!(bkey_buf_holds(&b, k));
 
     // Back to a small key, from the heap:
     let k = bkey_buf_test_key(&mut small, 100);
-    b.set_key(k);
+    b.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
     assert!(bkey_buf_holds(&b, k));
     Ok(())
 }

@@ -207,7 +207,7 @@ fn gc_mark_key(t: &TransAttempt<'_>, btree: Btree, level: u32, iter: &BtreeIter<
 
     let deleted = BkeyI::<Deleted>::at(k.k.p.into());
     let old = BkeySC::from(deleted.as_ref());
-    let mut new = t.bkey_reassemble_room(k, 0)?;
+    let mut new = t.bkey_reassemble(k)?.leak();
     let mut op = TriggerOp::new(btree, level, old, new.reborrow(), UpdateTriggerFlags::GC | UpdateTriggerFlags::INSERT);
     key_trigger(t, &mut op)
 }

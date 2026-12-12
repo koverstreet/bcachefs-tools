@@ -57,7 +57,9 @@ use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::replicas::{replicas_acct, SbEntry};
 use crate::alloc::replicas_format::ReplicasEntryV1;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, POS_MIN, ValidateFlags};
+use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyOps, BkeyS, BkeySC, BkeyTag, In, POS_MIN,
+    ValidateFlags};
+use crate::data_structures::dst_room::{collect, Cursor, DstInit};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, LoopFlow, TransAttempt};
 use crate::errcode::BchError;
 use crate::format::{self, Bpos};
@@ -67,7 +69,7 @@ use crate::os::percpu::Counters as _;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::util::log::Log;
 use crate::util::vstructs::{cast_plain_slice, plain_bytes, ArmError, ArmOf, Head,
-    Unvalidated, VStructError};
+    Unvalidated, VStructError, Validated};
 use crate::util::{rcu, Join, Printbuf};
 use crate::{bkey_fsck_err, bkey_fsck_err_on, btree_trans, message, percpu_field};
 
@@ -190,6 +192,13 @@ macro_rules! acct_counters {
     };
 }
 pub(crate) use acct_counters;
+
+impl Accounting {
+    /// An accounting key's value: @d, its counters.
+    pub fn new(d: &[u64]) -> impl DstInit<In<Self, Validated>> + '_ {
+        collect(Default::default(), d.iter().copied())
+    }
+}
 
 pub(crate) fn accounting_bkey(p: Bpos, nr_counters: usize) -> format::Bkey {
     let mut k = format::Bkey { type_: <Accounting as BkeyTag>::TYPE.0 as u8, p: p.into(), ..format::Bkey::new() };
@@ -339,8 +348,7 @@ pub(crate) fn mod_normal(t: &TransAttempt<'_>, pos: &DiskAccountingPos, d: &[u64
 
     if !queued {
         t.subbuf_push_key_with(accounting, BKEY_U64S + d.len(), |r| {
-            r.k = accounting_bkey(p, d.len());
-            r.val_mut().copy_from_slice(d);
+            r.set(BkeyI::new(p, Accounting::new(d))).unwrap_or_else(|e| panic!("{e}, in the room its counters made"))
         })?;
     }
     Ok(())

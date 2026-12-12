@@ -945,6 +945,23 @@ macro_rules! vstruct_family {
         $crate::vstruct_family!(@arm $name, $fam);
         $crate::vstruct_family!(@in_place $name, $fam, $inplace);
         $crate::vstruct_family!(@whole $name, $whole $(, $derive)*);
+        $crate::vstruct_family!(@whole_init $name<$crate::Whole>);
+    };
+
+    // A whole value, by value, is its form in place's constructor
+    (@whole_init $by_value:ty) => {
+        impl $crate::dst_room::DstInit<<$by_value as $crate::InState>::In<$crate::Validated>> for $by_value {
+            #[inline]
+            fn size(&self) -> ::core::result::Result<usize, $crate::dst_room::NoRoom> {
+                Ok(::core::mem::size_of::<Self>())
+            }
+
+            #[inline]
+            unsafe fn init(self, slot: *mut <$by_value as $crate::InState>::In<$crate::Validated>) {
+                unsafe { ::core::ptr::copy_nonoverlapping((&raw const self).cast::<u8>(), slot.cast::<u8>(),
+                                                          ::core::mem::size_of::<Self>()) }
+            }
+        }
     };
 
     // An unsized type's X<S>, its own definition in every state: a sized
@@ -2229,6 +2246,14 @@ macro_rules! entries_walk {
 }
 entries_walk!(Entries, step);
 entries_walk!(EntriesMut, step_mut, mut);
+
+/// A shared walk, walked again from where it is: what a constructor that
+/// collects it runs again, if its room was short.
+impl<E: ?Sized, S: State<Err<VStructError>: Copy>, End, M: Clone> Clone for Entries<'_, E, S, End, M> {
+    fn clone(&self) -> Self {
+        Entries { rest: self.rest, at: self.at, m: self.m.clone(), err: self.err, _entry: PhantomData }
+    }
+}
 
 impl<'a, E: ?Sized> Entries<'a, E, Unvalidated> {
     /// The entries in @rest: a container's, from its start[] - or an ioctl's

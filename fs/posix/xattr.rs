@@ -15,9 +15,10 @@ use core::mem::{offset_of, size_of};
 
 use crate::posix::{acl, inode};
 use crate::bkey_fsck_err_on;
-use crate::btree::bkey::{pos, BKEY_U64S, BkeySC, POS_MIN};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
-                         UpdateTriggerFlags};
+use crate::btree::bkey::{pos, BKEY_U64S, BkeyI, BkeySC, In, POS_MIN};
+use crate::data_structures::dst_room::{collect, DstInit};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
+use crate::types::Le16;
 use crate::format::MetadataVersion;
 use crate::locking::MemallocFlags;
 use crate::opts::{self, OptChange, OptValue};
@@ -26,14 +27,14 @@ use crate::posix::inode::InodeUnpacked;
 use crate::posix::inode_format::{InodeFlags, InodeOptId};
 use crate::posix::inode_opts::InodeOpt;
 use crate::posix::inode_info::{InodeInfo, Vfs};
-use crate::posix::xattr_format::Xattr;
+use crate::posix::xattr_format::{Xattr, XattrWhole};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{BchError, Errcode, Found};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::posix::str_hash::{self, HashTable, HashInfo};
 use crate::util::{os_str::{OsStr, OsStrExt}, vstructs::{InPlace, Unvalidated, Validated}, Printbuf};
-use crate::format::Btree;
+use crate::format::{Btree, Val};
 
 /// setxattr() flags - <uapi/linux/xattr.h>:
 pub const XATTR_CREATE:  i32 = 0x1;
@@ -142,30 +143,25 @@ pub fn value(k: BkeySC<'_, Xattr<Validated>>) -> &[u8] {
     &x.x_name_and_value[x.x_name_len as usize..][..x.x_val_len.get() as usize]
 }
 
-/// @k's value, to fill in - @k an xattr, as new_key() makes one.
-pub fn value_mut<'k>(k: &'k mut TransBkey<'_, '_, Xattr<Validated>>) -> &'k mut [u8] {
-    let x = k.v_mut();
-    let (name_len, val_len) = (x.x_name_len as usize, x.x_val_len.get() as usize);
-    &mut x.x_name_and_value[name_len..][..val_len]
-}
-
-/// An xattr key of type @ty named @name, with @val_len bytes of value for
-/// the caller to fill in - value_mut(): None if they don't fit in a key.
-pub fn new_key<'a, 't>(t: &'a TransAttempt<'t>, ty: XattrType, name: &[u8], val_len: usize)
-    -> Result<Option<TransBkey<'a, 't, Xattr<Validated>>>, BchError>
-{
-    let val_u64s = val_u64s(name.len(), val_len);
-    if BKEY_U64S + val_u64s > u8::MAX as usize {
-        return Ok(None);
+impl Xattr {
+    /// An xattr's value: of type @ty, named @name, its value @val collected -
+    /// None if they don't fit in a key.
+    pub fn new<'a>(ty: XattrType, name: &'a [u8], val: impl IntoIterator<Item = u8, IntoIter: Clone + 'a>)
+        -> Option<impl DstInit<In<Self, Validated>> + 'a>
+    {
+        let val = val.into_iter();
+        let val_len = val.clone().count();
+        (BKEY_U64S + val_u64s(name.len(), val_len) <= u8::MAX as usize).then(|| {
+            let head = XattrWhole {
+                v:                Val { __nothing: [] },
+                x_type:           ty.0 as u8,
+                x_name_len:       name.len() as u8,
+                x_val_len:        Le16::from(val_len as u16),
+                x_name_and_value: [],
+            };
+            collect(head, name.iter().copied().chain(val))
+        })
     }
-
-    let mut k = t.bkey_alloc_init::<Xattr>(val_u64s, POS_MIN)?;
-    let x = k.v_mut();
-    x.x_type     = ty.0 as u8;
-    x.x_name_len = name.len() as u8;
-    x.x_val_len  = (val_len as u16).into();
-    x.x_name_and_value[..name.len()].copy_from_slice(name);
-    Ok(Some(k))
 }
 
 /// The bytes of @b up to its first NUL, as printf's %.*s prints them.
@@ -286,9 +282,9 @@ pub fn set_key(
     ty:        XattrType,
     flags:     i32,
 ) -> Result<(), BchError> {
-    let mut k = new_key(t, ty, name.as_bytes(), value.len())?
+    let v = Xattr::new(ty, name.as_bytes(), value.iter().copied())
         .ok_or_else(|| t.fs().err(Errcode::ERANGE_xattr_set_too_big))?;
-    value_mut(&mut k).copy_from_slice(value);
+    let k = t.alloc_dst(BkeyI::new(POS_MIN, v))?;
 
     let mut set_flags = str_hash::SetFlags::empty();
     set_flags.set(str_hash::SetFlags::MUST_CREATE,  flags & XATTR_CREATE != 0);

@@ -190,6 +190,19 @@ fn checksum(fs: Option<&Fs>, ty: CsumType, nonce: Nonce, data: &[u8]) -> Csum {
     csum.finish()
 }
 
+/// checksum() of @r's data, then @zeroes zero bytes. Not inlined: a CsumState
+/// is hundreds of bytes, and the write path, where it's called from, is deep.
+#[inline(never)]
+fn checksum_range<V: Borrow<c::bio_vec>>(fs: Option<&Fs>, ty: CsumType, nonce: Nonce, r: BioRange<'_, V>,
+                                         zeroes: usize) -> Csum {
+    let mut csum = CsumState::new(fs, ty, nonce);
+    for chunk in r {
+        chunk.with_mapped(|p, len| csum.update(unsafe { core::slice::from_raw_parts(p, len) }));
+    }
+    csum.update(&[0; size_of::<u64>()][..zeroes]);
+    csum.finish()
+}
+
 impl CsumType {
     /// Whether it's an encryption type.
     pub fn is_encryption(self) -> bool {
@@ -232,6 +245,13 @@ impl CsumType {
     pub fn checksum_unkeyed(self, data: &[u8]) -> Csum {
         assert!(!self.is_encryption(), "an unkeyed checksum, of encryption type {}", self.0);
         checksum(None, self, Nonce::default(), data)
+    }
+
+    /// checksum_unkeyed() of @r's data, then @zeroes zero bytes - fewer than a
+    /// u64's: what it's padded to.
+    pub fn checksum_unkeyed_range(self, r: BioRange<'_>, zeroes: usize) -> Csum {
+        assert!(!self.is_encryption(), "an unkeyed checksum, of encryption type {}", self.0);
+        checksum_range(None, self, Nonce::default(), r, zeroes)
     }
 
     /// The checksum of a range whose two halves checksum to @a and @b, @b
@@ -331,15 +351,9 @@ impl Fs {
         checksum(Some(self), ty, nonce, data)
     }
 
-    /// The checksum of @r's data. As checksum(). Not inlined: a CsumState is
-    /// hundreds of bytes, and the write path, where it's called from, is deep.
-    #[inline(never)]
+    /// The checksum of @r's data. As checksum().
     pub fn checksum_range<V: Borrow<c::bio_vec>>(&self, ty: CsumType, nonce: Nonce, r: BioRange<'_, V>) -> Csum {
-        let mut csum = CsumState::new(Some(self), ty, nonce);
-        for chunk in r {
-            chunk.with_mapped(|p, len| csum.update(unsafe { core::slice::from_raw_parts(p, len) }));
-        }
-        csum.finish()
+        checksum_range(Some(self), ty, nonce, r, 0)
     }
 }
 

@@ -72,9 +72,10 @@ use crate::alloc::{disk_groups_format::{TargetEncoded, LABEL_SIZE}, replicas_for
 use crate::data::{compress::CompressionOptValue, extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::init::passes_format::RecoveryPassStables;
 use crate::types::{Le8, Le16, Le32, Le64};
-use crate::util::vstructs::{cast_plain_mut, dst_room::DstRoomIn, from_bytes_mut, plain_bytes_mut, Entries,
-                            EntriesMut, Head, State, Unsized, Unvalidated, VStructError, Validated};
-use crate::btree::bkey::{AnyKey, BKEY_U64S};
+use crate::util::vstructs::dst_room::{collect, entries_by, Collect, CopyOf, DstInit, DstRoomIn, NoRoom};
+use crate::util::vstructs::{cast_plain_mut, from_bytes_mut, plain_bytes_mut, ArmOf, Entries,
+                            EntriesMut, Head, List, SelfLen, State, Unsized, Unvalidated, VStructError, Validated};
+use crate::btree::bkey::{AnyKey, BkeySC, ValidatedVal, BKEY_U64S};
 use cstruct_macros::{bitfield, stable_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 
 pub use crate::alloc::accounting_format::{DataType, DataTypes};
@@ -1811,12 +1812,38 @@ macro_rules! jset_entry_keys {
         #[repr(C, align(8))]
         #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
         pub struct $name {}
+
+        impl $name<Validated> {
+            /// A copy of @k - any form of key, of any type.
+            pub fn of<'a, V: ?Sized + ValidatedVal>(k: BkeySC<'a, V>) -> impl DstInit<Self> + 'a {
+                collect::<Self, List<AnyKey<Validated>, Validated>, _>(Default::default(),
+                                                                         entries_by(SelfLen, core::iter::once(k)))
+            }
+
+            /// Copies of @keys.
+            pub fn keys(keys: &List<AnyKey<Validated>, Validated>) -> impl DstInit<Self> + '_ {
+                collect::<Self, List<AnyKey<Validated>, Validated>, _>(Default::default(),
+                                                                         entries_by(SelfLen, keys.iter().map(CopyOf)))
+            }
+        }
     )* };
 }
 jset_entry_keys!(jset_entry_btree_keys, jset_entry_btree_root, jset_entry_overwrite,
                  jset_entry_write_buffer_keys, jset_entry_log_bkey);
 
 impl JsetEntry<Validated> {
+    /// An entry for @btree_id at @level, its payload the A @arm makes:
+    /// jset_entry_init(), filled in.
+    pub fn new<A, I>(btree_id: u8, level: u8, arm: I) -> EntryInit<A, I>
+    where
+        A: ?Sized + ArmOf<JsetEntry<Validated>, Tag = u8> + Unsized,
+        I: DstInit<A>,
+    {
+        let u64s = arm.size().map_or(0, |s| s / size_of::<u64>()) as u16;
+        let h = JsetEntryHead { u64s: u64s.into(), btree_id, level, type_: A::TAG, pad: [0; 3], _data: [] };
+        EntryInit(collect(h, arm))
+    }
+
     /// Its keys, if its payload is keys: None for any other entry.
     pub fn keys(&self) -> Option<Entries<'_, AnyKey<Validated>, Validated>> {
         Some(match self.typed().ok()? {
@@ -1827,6 +1854,28 @@ impl JsetEntry<Validated> {
             JsetEntryRef::log_bkey(e)          => e.start.iter(),
             _ => return None,
         })
+    }
+}
+
+/// An A entry as JsetEntry::new() makes it: its header, then its arm.
+pub struct EntryInit<A: ?Sized, I>(Collect<JsetEntry<Validated>, A, I>);
+
+impl<A: ?Sized + Unsized, I: DstInit<A>> DstInit<JsetEntry<Validated>> for EntryInit<A, I> {
+    /// NoRoom past what an entry's u16 of u64s says.
+    #[inline]
+    fn size(&self) -> Result<usize, NoRoom> {
+        let need = self.0.size()?;
+        assert!(need % size_of::<u64>() == 0, "a journal entry of {need} bytes, not whole u64s");
+        let max = size_of::<Head<JsetEntry>>() + usize::from(u16::MAX) * size_of::<u64>();
+        if need > max {
+            return Err(NoRoom { need, have: max });
+        }
+        Ok(need)
+    }
+
+    #[inline]
+    unsafe fn init(self, slot: *mut JsetEntry<Validated>) {
+        unsafe { self.0.init(slot) }
     }
 }
 
@@ -1938,6 +1987,14 @@ pub struct JsetEntryDevUsage {
 #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct JsetEntryLog {
     pub d: [u8; 0],
+}
+
+impl JsetEntryLog<Validated> {
+    /// @msg, zero padded to a u64.
+    pub fn new(msg: &[u8]) -> impl DstInit<Self> + '_ {
+        let pad = msg.len().next_multiple_of(size_of::<u64>()) - msg.len();
+        collect::<Self, _, _>(Default::default(), msg.iter().copied().chain(core::iter::repeat_n(0, pad)))
+    }
 }
 
 #[whole]

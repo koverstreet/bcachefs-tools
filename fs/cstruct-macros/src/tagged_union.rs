@@ -159,7 +159,9 @@
 //! edit; on the enum ty(), bytes(), and arm_bytes(), an arm's size by its
 //! tag; and on the storage ty(), typed(), and typed_mut(). An arm is edited
 //! as its type, never as bytes, so a typed edit keeps the tag the arm's own
-//! bits hold.
+//! bits hold. Each arm's type is ArmOf the storage, and a reference to one
+//! upcasts, From, to a reference to the entry it is - checked that its bits
+//! say so.
 //!
 //! The declaration is parsed into a TaggedUnion, which generate() takes.
 
@@ -725,8 +727,36 @@ impl Gen<'_> {
         let tag_consts = quote!(#(const #consts: #tag_ty = #values;)*);
         let doc = format!(" One of {name}'s arms, all of an entry - or Unknown, a tag this\n \
                            version doesn't know, which its List's table steps over.");
+        // An arm is all of an entry, its tag in its own bits: upcast by
+        // reference, if its bits say it's that arm
+        let ups = arms.iter().zip(&values).map(|(a, v)| {
+            let ty = &a.ty;
+            let msg = format!("tagged_union! {name}: an arm {} whose bits say it's another", a.name);
+            quote! {
+                impl<S: #vs::InPlace> crate::util::vstructs::ArmOf<#s_ty<S>> for #ty {
+                    type Tag = #tag_ty;
+                    const TAG: #tag_ty = #v;
+                }
+
+                impl<'a, S: #vs::InPlace> From<&'a #ty> for &'a #s_ty<S> {
+                    fn from(arm: &'a #ty) -> Self {
+                        const {
+                            assert!(::core::mem::align_of::<#ty>() >= <#s_ty<S> as #vs::Unsized>::ALIGN);
+                            assert!(::core::mem::size_of::<#ty>() %
+                                    ::core::mem::size_of::<<#s_ty<S> as #vs::Unsized>::Elem>() == 0);
+                        }
+                        let b = #vs::plain_bytes(arm);
+                        let e: &#s_ty<S> = unsafe { &*<#s_ty<S> as #vs::Unsized>::from_raw(b.as_ptr(), b.len()) };
+                        assert!(e.ty() == #v, #msg);
+                        e
+                    }
+                }
+            }
+        });
         Ok(quote! {
             const _: () = { #(#vs::assert_plain::<#tys>();)* };
+
+            #(#ups)*
 
             #[doc = #doc]
             #[derive(Clone, Copy)]

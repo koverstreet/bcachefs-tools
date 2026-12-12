@@ -74,6 +74,7 @@
 //! Option its caller holds: one returned, or moved through the poll, is a
 //! copy of it in the frame.
 
+use crate::data_structures::dst_room::Cursor;
 use crate::alloc::{background::bucket_read_time_reset, capacity::DiskReservation, disk_groups_format::TargetEncoded};
 use crate::bcachefs_ioctl::ReadErr;
 use crate::btree::bkey::{pos, prelude::*, BkeyI, BkeySC};
@@ -1227,7 +1228,7 @@ fn maybe_poison_extent(t: &TransAttempt<'_>, read: &Rbio, e: Extent<'_>, flags: 
     let mut new = t.bkey_reassemble_room(k, usize::from(k.k.u64s) * size_of::<u64>() +
                                              size_of::<ExtentFlagsEntry>())?;
     new.reborrow().arm::<PtrsMut>().expect("poisoning an extent whose entries can't be edited")
-        .extent_flags_set(fs, extent_flags | ExtentFlags::poisoned).expect("room for an extent flags entry: made for it");
+        .extent_flags_set(fs, extent_flags | ExtentFlags::poisoned)?;
     let poisoned = read.is_update().then(|| {
         Box::init_in(BkeyBuf::from_key(new.as_sc()), Global.with_flags(flags::NOFAIL))
             .expect("a NOFAIL allocation")
@@ -1822,7 +1823,7 @@ fn retry_fragment_of<'r>(t: &TransAttempt<'_>, fs: &'r Fs, read: &'r Rbio, e: Ex
 {
     if !e.k.and_val_eq(BkeySC::from(&*prev_read)) {
         failed.io.reset_devs();
-        prev_read.set_key(e.k);
+        prev_read.set(e.k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
     }
     let (range, step) = walk.fragment(&e);
     if let Some(p) = fragment_of(t, fs, read, range, e, Some(&mut *failed), walk.flags, walk.split, u32::MAX)? {
@@ -1870,7 +1871,7 @@ fn retry_key(fs: &Fs, data_btree: Btree, data_pos: Bpos, pick: &ExtentPtrDecoded
         let mut iter = BtreeIter::new(t, data_btree, data_pos, BtreeIterFlags::empty());
         if let Some(k) = iter.peek_slot(t)? {
             if k.arm::<Ptrs>().is_some_and(|kp| kp.matches_ptr(fs, &pick.ptr, data_offset)) {
-                sk.set_key(k);
+                sk.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
             }
         }
         Ok(())

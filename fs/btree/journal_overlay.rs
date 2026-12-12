@@ -41,6 +41,7 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU64, AtomicUsize};
+use crate::data_structures::dst_room::Cursor;
 use crate::alloc::accounting;
 use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BposFields, SPOS_MAX};
@@ -811,7 +812,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
             let Some(b) = paths[idx].locked_btree_node(level) else { break };
             let Some(k) = iter.peek(b) else { break };
 
-            tmp.set_key(k);
+            tmp.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
             let _ = self.trans.btree_node_prefetch(paths, None, tmp.as_ref(), iter.journal.at.btree, child);
         }
     }

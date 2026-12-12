@@ -19,7 +19,7 @@
 //! frees one up and tries again.
 //!
 //! The write point's lock is held for the write: a LockedWritePoint, whose
-//! append_ptrs() gives the write its pointers - or unwritten_extent(), for
+//! take_ptrs() gives the write its pointers - or unwritten_extent(), for
 //! fallocate and data updates, an extent of space not written yet - and
 //! whose drop - as alloc_sectors_done() - keeps what's left of the buckets
 //! for the next write.
@@ -30,12 +30,12 @@ use crate::alloc::foreground::{AllocRequest, OpenBucketFlag, OpenBuckets};
 use crate::alloc::zones::AppendLimit;
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
-use crate::btree::{bkey::{prelude::*, BkeyI, BkeyS}, iter::TransAttempt};
-use crate::data::{extents::bkey_append_ptr, ptrs::PtrsMut, write::WriteFlags, write_replicas::{Dest, Replica}};
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::btree::{bkey::{prelude::*, BkeyI}, iter::TransAttempt};
+use crate::data::{extents_format::{Extent, ExtentPtr}, write::WriteFlags, write_replicas::{Dest, Replica}};
+use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Bpos, DataType};
+use crate::format::{Bpos, DataType, BKEY_PTRS_MAX};
 use crate::fs::Fs;
 use crate::init::dev::DevsMask;
 use crate::locking::MemallocFlags;
@@ -354,7 +354,7 @@ impl<'f> TransAttempt<'f> {
 }
 
 /// A write point with room for a write, locked until it's dropped: the
-/// write's pointers appended to its key from it, and dropped,
+/// write's pointers taken from it for its key, and dropped,
 /// alloc_sectors_done().
 pub struct LockedWritePoint<'f> {
     fs:     &'f Fs,
@@ -387,50 +387,48 @@ impl<'f> LockedWritePoint<'f> {
         }
     }
 
-    /// Appends to @k a pointer to the next @sectors of each of its buckets -
-    /// cached if @cached, or on a device of durability 0 for user data - and
-    /// takes them from what's free. @k is a key with pointers - btree_ptr,
-    /// btree_ptr_v2, extent - on none of their devices, with room for one per
-    /// bucket.
-    pub fn append_ptrs(&mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, sectors: u32, cached: bool) {
+    /// A pointer to the next @sectors of each of its buckets - cached if
+    /// @cached, or on a device of durability 0 for user data - taken from
+    /// what's free: the write's, for its key.
+    pub fn take_ptrs(&mut self, sectors: u32, cached: bool) -> ArrayVec<ExtentPtr, { BKEY_PTRS_MAX as usize }> {
         let (fs, user) = (self.fs, self.wp.alloc.data_type == DataType::user);
         let Some(g) = self.g.as_mut() else { crate::bug!() };
         crate::bug_on!(sectors > g.sectors_free);
         g.sectors_free -= sectors;
         g.sectors_allocated = g.sectors_allocated.wrapping_add(u64::from(sectors));
 
-        for ob in g.ptrs.iter().map(|i| i.get(fs)) {
+        g.ptrs.iter().map(|i| i.get(fs)).map(|ob| {
             let ca = ob.ca();
-            let mut ptr = ob.ptr_on(ca).with_cached(cached || (user && ca.mi.durability() == 0));
-            if ob.flags.get(OpenBucketFlag::SEQ) {
-                crate::bug_on!(self.extent == 0 || u64::from(self.extent) >= ca.bucket_to_sector(1));
-                ptr = ptr.with_offset(self.extent.into());
-            }
-            bkey_append_ptr(k, ptr).unwrap_or_else(|e| panic!("a write point's pointers past their key's room: {e}"));
+            let ptr = ob.ptr_on(ca).with_cached(cached || (user && ca.mi.durability() == 0));
 
             let free = ob.sectors_free.get();
             crate::bug_on!(sectors > free);
             ob.sectors_free.set(free - sectors);
-        }
+
+            if !ob.flags.get(OpenBucketFlag::SEQ) {
+                return ptr;
+            }
+            crate::bug_on!(self.extent == 0 || u64::from(self.extent) >= ca.bucket_to_sector(1));
+            ptr.with_offset(self.extent.into())
+        }).collect()
     }
 
-    /// Builds in @k an unwritten extent from @pos: up to @sectors, as many as
+    /// Makes in @k an unwritten extent from @pos: up to @sectors, as many as
     /// are free, its buckets pinned in @ptrs for the index update. Returns
     /// its size.
-    pub fn unwritten_extent(mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, pos: Bpos, sectors: u32,
+    pub fn unwritten_extent(mut self, k: &mut impl KeyCursor, pos: Bpos, sectors: u32,
                             ptrs: &mut OpenBuckets) -> u32 {
         assert!(self.append_limit().is_none(), "an unwritten extent allocated without no_zoned_devs");
 
         let sectors = sectors.min(self.sectors_free());
-        k.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos.into(), ..Bkey::new() };
-        k.k.resize(sectors);
 
         self.open_buckets_get(ptrs);
-        self.append_ptrs(k, sectors, false);
+        let mut ptrs = self.take_ptrs(sectors, false);
+        ptrs.iter_mut().for_each(|p| p.set_unwritten(true));
 
-        if let Some(mut e) = BkeyS::from(&mut **k).arm::<PtrsMut>() {
-            e.ptrs_mut(self.fs).for_each(|p| p.set_unwritten(true));
-        }
+        k.set(BkeyI::new(pos, Extent::new(ptrs.iter().map(Into::into))))
+            .unwrap_or_else(|e| panic!("an unwritten extent past its key's room: {e:?}"));
+        k.room_mut().k.resize(sectors);
         sectors
     }
 

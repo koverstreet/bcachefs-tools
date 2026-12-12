@@ -21,6 +21,7 @@
 //! may be queued on a path that renumbers. Today the walk only reads, and
 //! repairs return before it.
 
+use crate::data_structures::dst_room::Cursor;
 use crate::posix::{dirent_format, inode, lostfound, namei};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, BkeySC, POS_MIN, SPOS_MAX};
@@ -154,7 +155,7 @@ fn check_subvol_path(t: &TransAttempt<'_>, k: BkeySC<'_>) -> Result<(), BchError
         parent_iter.set_pos(pos(0, parent as u64));
         match parent_iter.peek_slot(t)? {
             Some(pk) if pk.is::<Subvolume>() => {
-                cur.set_key(pk);
+                cur.set(pk).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
             }
             _ => {
                 if inode_fsck_err!(t, inode_pos, subvol_unreachable,

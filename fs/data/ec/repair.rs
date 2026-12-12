@@ -18,6 +18,7 @@
 //! hands the new stripe to its task. A round drops the locks to read and
 //! write, and runs attempts of its own.
 
+use crate::data_structures::dst_room::Cursor;
 use crate::fs::{Dev, Fs};
 use crate::alloc::backpointers::{BackpointerPos, Extent};
 use crate::alloc::capacity::DiskReservation;
@@ -170,7 +171,7 @@ fn drop_block_extent(t: &TransAttempt<'_>, idx: u64, block: u32, bp: BkeySC<'_, 
         let opts = get_io_opts(t, None, k)?;
         n.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change, 0)?;
     } else {
-        n.set_error(fs, ErrorKeyReason::device_removed);
+        n.set_error(fs, ErrorKeyReason::device_removed)?;
     }
 
     // reflink extents name no inode to record against
@@ -363,7 +364,7 @@ fn stripe_repair_narrow<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
 /// Our own extent updates change its block counts.
 fn stripe_repair_reload(t: &TransAttempt<'_>, key: &mut BkeyBuf, s: Bpos) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(t, Btree::stripes, s, BtreeIterFlags::empty());
-    key.set_key(iter.peek_slot_typed::<Stripe>(t)?);
+    key.set(iter.peek_slot_typed::<Stripe>(t)?.as_sc()).unwrap_or_else(|e| panic!("a stripe key, in a BkeyBuf: {e}"));
     Ok(())
 }
 

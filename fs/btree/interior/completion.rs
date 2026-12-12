@@ -9,14 +9,14 @@
 
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BkeyVMut};
+use crate::btree::bkey::{AnyVal, BkeyI, BkeySC, BkeyV, BkeyVMut};
 use crate::btree::cache::btree_ptr_hash_val;
 use crate::btree::commit::CommitJournal;
 use crate::btree::interior::{update_free, write_blocked, BtreeUpdate, InteriorUpdate,
     Mode, NewNode, NewPointer, OldNode, Pointee, TakenNode, UPDATE_NODES_MAX, UpdateBox,
     WriteBlocked};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, BtreeNodeRef, CommitFlags, CommitOpts,
-    TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
+    KeyInPlace, TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
 use crate::btree::node::{BtreeNode, BtreeNodeFlags, BtreeWriteType, NR_WRITES};
 use crate::btree::path::{LockedNode, Paths};
 use crate::btree::trigger::{key_delete_trigger, key_trigger, TriggerOp};
@@ -187,7 +187,7 @@ fn has_reconcile(fs: &Fs, k: BkeySC<'_>) -> bool {
 
 /// A new node the commit gives its key, held for intent through the commit by
 /// its iterator - so nothing frees it meanwhile - and the key.
-type Held<'t> = ArrayVec<(BtreeNodeIter<'t>, TransBkey<'t, 't>), UPDATE_NODES_MAX>;
+type Held<'t> = ArrayVec<(BtreeNodeIter<'t>, TransBkey<'t, 't, AnyVal, KeyInPlace<'t>>), UPDATE_NODES_MAX>;
 
 /*
  * The transactional part of an interior btree node update, where we journal the
@@ -233,6 +233,7 @@ fn nodes_written_trans<'t>(t: &'t TransAttempt<'t>, u: &BtreeUpdate, held: &mut 
                                            BKEY_BTREE_PTR_U64s_MAX * size_of::<u64>())?;
         strip_reconcile(fs, k.reborrow());
         k.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_foreground, 0)?;
+        let mut k = k.leak();
 
         /*
          * This is not strictly the best way of doing this, what we

@@ -709,7 +709,7 @@ fn unpoison_extent(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, k: BkeySC<'_>) ->
     // room for a flags entry, if it has none
     let room = (usize::from(k.k.u64s) + size_of::<ExtentFlagsEntry>() / size_of::<u64>()) * size_of::<u64>();
     let mut n = t.bkey_reassemble_room(k, room)?;
-    n.extent_flags_set(fs, flags - ExtentFlags::poisoned).expect("room for a flags entry: reassembled with it");
+    n.extent_flags_set(fs, flags - ExtentFlags::poisoned)?;
     t.update(iter, n, UpdateTriggerFlags::empty())
 }
 

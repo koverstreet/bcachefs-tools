@@ -23,7 +23,7 @@
 //!    edits may. Implies is Weaker, as a bound on a state;
 //!  - BkeyTag: a key type's tag and minimum value size - the row's data, all
 //!    key_types! writes for every type;
-//!  - BkeyWhole: a key type whose value can be had by value - BkeyI::new(),
+//!  - BkeyWhole: a key type whose value can be had by value - BkeyI::blank(),
 //!    from_key();
 //!  - MutBkey: what a mutable copy of a key read as V is - bkey_make_mut();
 //!  - SizedVal: a sized key type's value, itself in place - what the generic
@@ -48,12 +48,14 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use crate::btree::{bkey::BkeySCToText, iter::{BtreeIter, KeyCursor, TransBkey}};
-use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val};
+use crate::btree::{bkey::BkeySCToText, iter::{BtreeIter, NoRoom, TransBkey}};
+use crate::data_structures::dst_room::{Cursor, DstInit};
+use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val, BKEY_U64s_MAX};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
-use crate::util::vstructs::{checked, len_at, ArmRef, DstHead, InState, Plain,
-    SelfSized, SetLen, State, Unsized, Unvalidated, VStructError, Validated, Whole};
+use crate::util::thin::ThinMut;
+use crate::util::vstructs::{checked, ArmRef,
+    DstHead, InState, Plain, SelfSized, SetLen, State, Unsized, Unvalidated, Validated, Whole};
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 
 /// V, what it holds, is unbounded here: a form holds any value type, as
@@ -109,12 +111,15 @@ impl<V: ?Sized> DstHead for BkeyI<V> {
     type Head = Bkey;
 }
 
+/// The longest a key can be: its u8 of u64s.
+pub const KEY_MAX_BYTES: usize = BKEY_U64s_MAX as usize * size_of::<u64>();
+
 /// Its header's u64s: what a cursor resizing it, or an entry in it, sets.
 impl<V: ?Sized> SetLen for BkeyI<V>
 where
     BkeyI<V>: SelfSized,
 {
-    const MAX_BYTES: usize = u8::MAX as usize * size_of::<u64>();
+    const MAX_BYTES: usize = BKEY_U64s_MAX as usize * size_of::<u64>();
 
     fn set_len(h: &mut Bkey, bytes: usize) {
         h.u64s = (bytes / size_of::<u64>()) as u8;
@@ -143,20 +148,30 @@ unsafe impl<V: Unsized + ?Sized> Unsized for BkeyI<V> {
 // SAFETY: a bkey, Plain, and a V
 unsafe impl<V: Plain + ?Sized> Plain for BkeyI<V> {}
 
-// XXX: what it reads its length from, k.u64s, can change through a &mut
-// Self - the XXX on BkeyI
-unsafe impl<F: 'static, S: State> SelfSized for BkeyI<FamilyVal<F, S>> {
-    const ALIGN: usize = align_of::<Bkey>();
-    const MIN_BYTES: usize = <Self as Unsized>::MIN_BYTES;
+/// `key_self_sized!([generics] V)`: a key holding V, a value in place, is as
+/// long as its header says - a family's value, or a type's with a tail.
+macro_rules! key_self_sized {
+    ([$($g:tt)*] $v:ty) => {
+        // XXX: what it reads its length from, k.u64s, can change through a
+        // &mut Self - the XXX on BkeyI
+        unsafe impl<$($g)*> $crate::util::vstructs::SelfSized for $crate::btree::bkey::BkeyI<$v> {
+            const ALIGN: usize = ::core::mem::align_of::<$crate::format::Bkey>();
+            const MIN_BYTES: usize = <Self as $crate::util::vstructs::Unsized>::MIN_BYTES;
 
-    unsafe fn from_thin(p: *const ()) -> *const Self {
-        <Self as Unsized>::from_raw(p.cast(), unsafe { (*p.cast::<Bkey>()).bytes() })
-    }
+            unsafe fn from_thin(p: *const ()) -> *const Self {
+                <Self as $crate::util::vstructs::Unsized>::from_raw(p.cast(),
+                    unsafe { (*p.cast::<$crate::format::Bkey>()).bytes() })
+            }
 
-    fn len_in(b: &[u8]) -> Result<usize, VStructError> {
-        len_at::<Self>(b, Bkey::bytes)
-    }
+            fn len_in(b: &[u8]) -> Result<usize, $crate::util::vstructs::VStructError> {
+                $crate::util::vstructs::len_at::<Self>(b, $crate::format::Bkey::bytes)
+            }
+        }
+    };
 }
+pub(crate) use key_self_sized;
+
+key_self_sized!([F: 'static, S: State] FamilyVal<F, S>);
 
 // A whole key's value is as long as its type: so is the key, whatever its
 // u64s - an older version's, shorter, is zero padded
@@ -250,6 +265,17 @@ impl BkeyI {
     }
 }
 
+impl AnyKey<Unvalidated> {
+    /// It, Validated - the unsafe way up.
+    ///
+    /// # Safety
+    /// What Validated says of it is true: validate passed - or, damaging a
+    /// filesystem on purpose, what doesn't validate is the damage.
+    pub unsafe fn assume_validated(&self) -> &AnyKey<Validated> {
+        unsafe { Retype::<AnyVal>::retype(self) }
+    }
+}
+
 impl<V: ?Sized> BkeyI<V> {
     /// All of it, as its u64s say: header and value.
     pub fn as_bytes(&self) -> &[u8] {
@@ -285,7 +311,8 @@ impl<V: ?Sized> BkeyI<V> {
 unsafe impl<V: ::pin_init::Zeroable> ::pin_init::Zeroable for BkeyI<V> {}
 
 impl<V: BkeyWhole> BkeyI<V> {
-    pub fn new() -> Self {
+    /// A V at POS_MIN, its value zeroes: bkey_X_init().
+    pub fn blank() -> Self {
         let mut k = Bkey::new();
         k.type_ = V::TYPE.0 as u8;
         k.set_val_bytes(size_of::<V>());
@@ -295,13 +322,13 @@ impl<V: BkeyWhole> BkeyI<V> {
     /// One where @k is: @k's header, but for its type and length - what C
     /// does to a key, changing its type in place.
     pub fn new_at(k: &Bkey) -> Self {
-        let new = Self::new();
+        let new = Self::blank();
         BkeyI { k: Bkey { u64s: new.k.u64s, type_: new.k.type_, ..*k }, ..new }
     }
 
     /// One at @p.
     pub fn at(p: Bpos) -> Self {
-        let mut k = Self::new();
+        let mut k = Self::blank();
         k.k.p = p.into();
         k
     }
@@ -399,8 +426,124 @@ pub trait BkeyVMut: BkeyV {
     }
 }
 
+/// What holds a key in state S in place - a room of its own, or a List's
+/// entry: what a key is written to, and a TransBkey's key is held by.
+pub trait KeyCursor<S: KeyState = Validated>: Cursor<AnyKey<S>> {}
+
+/// A key in place, as any key's: what an update takes.
+impl<'a, V: ?Sized + BkeyVal> ThinMut<'a, BkeyI<V>>
+where
+    BkeyI<V>: SelfSized,
+{
+    pub fn into_any(self) -> ThinMut<'a, BkeyI>
+    where
+        &'a mut BkeyI: From<&'a mut BkeyI<V>>,
+    {
+        ThinMut::from(<&mut BkeyI>::from(self.into_mut()))
+    }
+}
+
+impl BkeyI {
+    /// A key at @p, its value the V @v makes: its constructor - of a key of
+    /// V's type, or any key. Its type is V's.
+    pub fn new<V: ?Sized + ValTag, I: DstInit<V>>(p: Bpos, v: I) -> KeyInit<V, I> {
+        KeyInit { p, v, _v: PhantomData }
+    }
+}
+
+/// A key as BkeyI::new() makes it: its position, and its value's
+/// constructor.
+pub struct KeyInit<V: ?Sized, I> {
+    p:  Bpos,
+    v:  I,
+    _v: PhantomData<fn(&V)>,
+}
+
+/// Its header, its value by its constructor, then zeroes to the u64 - what
+/// a key is padded with.
+impl<V, I> DstInit<BkeyI<V>> for KeyInit<V, I>
+where
+    V: ?Sized + ValTag + Unsized,
+    I: DstInit<V>,
+    BkeyI<V>: SelfSized,
+{
+    /// To the u64: NoRoom past what a key's u8 of u64s says, or what V can be.
+    fn size(&self) -> Result<usize, NoRoom> {
+        BkeyI::<V>::fits((size_of::<Bkey>() + self.v.size()?).next_multiple_of(size_of::<u64>()))
+    }
+
+    unsafe fn init(self, slot: *mut BkeyI<V>) {
+        let size = DstInit::<BkeyI<V>>::size(&self).expect("a key's size, as its slot was made");
+        let h = Bkey { u64s: (size / size_of::<u64>()) as u8, type_: V::Tag::TYPE.0 as u8, p: self.p.into(), ..Bkey::new() };
+        unsafe { (&raw mut (*slot).k).write(h) };
+
+        let (v, len) = (unsafe { &raw mut (*slot).v }.cast::<u8>(), self.v.size().expect("a value's size, as its key's"));
+        unsafe {
+            self.v.init(V::from_raw_mut(v, len));
+            v.add(len).write_bytes(0, size - size_of::<Bkey>() - len);
+        }
+    }
+}
+
+/// As any key's: a key of a type, Validated, is any key in a state Validated
+/// implies - what any key's room, or a List of them, is made holding.
+impl<V, I, S> DstInit<AnyKey<S>> for KeyInit<V, I>
+where
+    V: ?Sized + ValTag + Unsized,
+    I: DstInit<V>,
+    S: KeyState,
+    Validated: Implies<S>,
+    BkeyI<V>: SelfSized,
+{
+    fn size(&self) -> Result<usize, NoRoom> {
+        DstInit::<BkeyI<V>>::size(self)
+    }
+
+    unsafe fn init(self, slot: *mut AnyKey<S>) {
+        let size = DstInit::<BkeyI<V>>::size(&self).expect("a key's size, as its slot was made");
+        unsafe { DstInit::<BkeyI<V>>::init(self, <BkeyI<V>>::from_raw_mut(slot.cast(), size)) }
+    }
+}
+
+impl<S: KeyState, C: Cursor<AnyKey<S>>> KeyCursor<S> for C {}
+
+/// A key is its copy's constructor - its header and its value - as a key in
+/// any state its own implies.
+impl<V, S> DstInit<AnyKey<S>> for BkeySC<'_, V>
+where
+    V: ?Sized + BkeyVal<State: Implies<S>>,
+    S: KeyState,
+{
+    fn size(&self) -> Result<usize, NoRoom> {
+        Ok(self.k.bytes())
+    }
+
+    unsafe fn init(self, slot: *mut AnyKey<S>) {
+        let v = BkeySC::from(self).val_bytes();
+        unsafe {
+            (&raw mut (*slot).k).write(*self.k);
+            core::ptr::copy_nonoverlapping(v.as_ptr(), (&raw mut (*slot).v).cast::<u8>(), v.len());
+        }
+    }
+}
+
+impl<V, S> DstInit<AnyKey<S>> for &BkeyI<V>
+where
+    V: ?Sized + BkeyVal<State: Implies<S>>,
+    S: KeyState,
+    BkeyI<V>: SelfSized,
+{
+    fn size(&self) -> Result<usize, NoRoom> {
+        Ok(self.k.bytes())
+    }
+
+    unsafe fn init(self, slot: *mut AnyKey<S>) {
+        unsafe { BkeySC::from(self).init(slot) }
+    }
+}
+
 pub mod prelude {
-    pub use super::{BkeyV, BkeyVMut};
+    pub use super::{BkeyV, BkeyVMut, KeyCursor};
     pub use crate::btree::bkey::BposFields;
     pub use sum_refinements::Form;
     pub use crate::data::durability::BkeyVDurability;
@@ -604,6 +747,12 @@ pub trait BkeyTag {
     const MIN_VAL_SIZE: usize;
 }
 
+/// A key type's value in place, Validated: the key type it's the value of -
+/// what a key made of one is, BkeyI::new().
+pub trait ValTag {
+    type Tag: BkeyTag;
+}
+
 /// A plain type, or a grown type's struct - not a type with a tail.
 ///
 /// # Safety
@@ -682,6 +831,10 @@ macro_rules! key_types {
             const TYPE: BkeyType = BkeyType($nr);
             const MIN_VAL_SIZE: usize =
                 <<Self as InState>::In<Validated> as Unsized>::MIN_BYTES;
+        }
+
+        impl ValTag for In<$ty, Validated> {
+            type Tag = $ty;
         })*
 
         impl BkeyType {
@@ -797,13 +950,13 @@ BkeyType_arms!(sum_refinements::shared_header_sum [
     #[order(crate::btree::bkey::Weaker, mut crate::btree::bkey::WeakerMut)]
     #[forms(for<'a> crate::btree::bkey::BkeySC<'a, _>, mut for<'a> crate::btree::bkey::BkeyS<'a, _>,
             for<'a> &'a crate::btree::bkey::BkeyI<_>, mut for<'a> &'a mut crate::btree::bkey::BkeyI<_>,
-            mut for<'a, 't, C: crate::btree::iter::KeyCursor> crate::btree::iter::TransBkey<'a, 't, _, C>,
+            mut for<'a, 't, C: crate::btree::bkey::KeyCursor> crate::btree::iter::TransBkey<'a, 't, _, C>,
             for<'a> &'a crate::btree::bkey::BkeyI<_> => crate::btree::bkey::BkeySC<'a, _>,
             for<'a, 'b> &'a crate::btree::bkey::BkeyS<'b, _> => crate::btree::bkey::BkeySC<'a, _>,
             mut for<'a> &'a mut crate::btree::bkey::BkeyI<_> => crate::btree::bkey::BkeyS<'a, _>,
-            for<'a, 'b, 't, C: crate::btree::iter::KeyCursor>
+            for<'a, 'b, 't, C: crate::btree::bkey::KeyCursor>
                 &'a crate::btree::iter::TransBkey<'b, 't, _, C> => crate::btree::bkey::BkeySC<'a, _>,
-            mut for<'a, 'b, 't, C: crate::btree::iter::KeyCursor>
+            mut for<'a, 'b, 't, C: crate::btree::bkey::KeyCursor>
                 &'a mut crate::btree::iter::TransBkey<'b, 't, _, C> => crate::btree::bkey::BkeyS<'a, _>)]
     pub AnyVal<S: crate::btree::bkey::KeyState = crate::util::vstructs::Validated>
 ]);

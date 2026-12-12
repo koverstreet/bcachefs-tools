@@ -429,7 +429,7 @@ async fn create_taken(fs: &Fs, w: &mut Working, at: Resume<'_>) -> Result<(), Bc
     let old_idx = reuse.as_ref().map_or(0, |r| r.stripe.idx());
     let new_idx = new_stripe.idx();
 
-    let mut op = BkeyI::<LoggedOpStripeUpdate>::new();
+    let mut op = BkeyI::<LoggedOpStripeUpdate>::blank();
     op.v.old_idx       = old_idx.into();
     op.v.new_idx       = new_idx.into();
     op.v.old_blocks_nr = old_block_map.len() as u8;

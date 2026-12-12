@@ -17,6 +17,7 @@
 //! separately, and mount.bcachefs acts on the errcode a syscall returned, so a
 //! newer module can return one this build doesn't know.
 
+use crate::data_structures::dst_room::NoRoom;
 use crate::os::bio::BlkStatus;
 use crate::util::alloc::{init_map_err, AllocError, KVmalloc};
 use crate::util::errno::Errno;
@@ -854,6 +855,7 @@ xmacro! {
         (EINVAL, dev_zones_invalid, 861),
         (ENOMEM, ENOMEM_dev_zones, 862),
         (EFAULT, EFAULT_dio_read_pin_short, 863),
+        (ERANGE, ERANGE_bkey_too_big, 864),
     }
 }
 
@@ -1050,6 +1052,15 @@ impl From<Errcode> for BchError {
     #[track_caller]
     fn from(code: Errcode) -> Self {
         Self::new(code.0 as i32).expect("an errcode, not 0")
+    }
+}
+
+/// A DST longer than its type can say - a key past its u8 of u64s - where
+/// what holds it fails with a BchError.
+impl From<NoRoom> for BchError {
+    #[track_caller]
+    fn from(_: NoRoom) -> Self {
+        Errcode::ERANGE_bkey_too_big.into()
     }
 }
 

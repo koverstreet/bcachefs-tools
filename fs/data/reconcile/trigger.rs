@@ -7,10 +7,10 @@
 
 use crate::alloc::{accounting::ReconcileType, accounting, disk_groups_format::TargetEncoded};
 use crate::{bkey_fsck_err_on, fsck_err, prt};
-use crate::btree::bkey::{pos, BkeySC, BkeyV, BkeyVal};
+use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, BkeyVal, KeyCursor};
 use crate::btree::trigger::TriggerOp;
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, NoRoom, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::compress::CompressionOptValue;
 use crate::data::ec::format::Stripe;
 use crate::btree::bbpos::Bbpos;
@@ -187,10 +187,10 @@ pub trait BkeyVReconcile: BkeyV {
 
 impl<K: BkeyV> BkeyVReconcile for K {}
 
-impl TransBkey<'_, '_, PtrsMut> {
+impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Its reconcile_bp entry made @idx - dropped for 0, appended if it has
     /// none.
-    pub fn set_reconcile_bp(&mut self, fs: &Fs, idx: u64) -> Result<(), NoRoom> {
+    pub fn set_reconcile_bp(&mut self, fs: &Fs, idx: u64) -> Result<(), C::Err> {
         let bp = self.extent_entries_mut_at(fs).find_map(|(at, e)| match e {
             ExtentEntryMut::reconcile_bp(bp) => Some((at, bp)),
             _ => None,
@@ -201,7 +201,7 @@ impl TransBkey<'_, '_, PtrsMut> {
             Some((_, bp)) => bp.set_idx(idx),
             None if idx != 0 => {
                 let end = self.entries_end();
-                self.insert_entry(end, &[ExtentReconcileBp::new().with_idx(idx).into_bits()])?;
+                self.insert_entry(fs, end, (&ExtentReconcileBp::new().with_idx(idx)).into())?;
             }
             None => {}
         }
@@ -242,10 +242,7 @@ pub(crate) fn add_reconcile_bp(t: &TransAttempt<'_>, btree: Btree, level: u32, k
     let mut iter = BtreeIter::uninit(t.trans());
     t.bkey_get_empty_slot(&mut iter, Btree::reconcile_scan, pos(work, 1), pos(work, u64::MAX))?;
 
-    let mut bp = t.bkey_alloc_typed::<Backpointer>()?;
-    bp.k_mut().p = iter.pos().into();
-    *bp.v_mut() = rb_bp(btree, level, k);
-    t.update(&iter, bp, UpdateTriggerFlags::empty())?;
+    t.update(&iter, t.alloc_dst(BkeyI::new(iter.pos(), rb_bp(btree, level, k)))?, UpdateTriggerFlags::empty())?;
     Ok(iter.pos())
 }
 

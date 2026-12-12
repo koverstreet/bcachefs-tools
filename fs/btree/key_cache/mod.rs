@@ -19,6 +19,7 @@ use core::hash::{Hash, Hasher};
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::bkey::{BkeyI, BkeySC, SPOS_MAX};
 use crate::btree::iter::TransAttempt;
 use crate::btree::locking::BtreeBkeyCachedCommon;
@@ -430,7 +431,8 @@ impl EntryContents {
     }
 
     fn set_key(&mut self, k: BkeySC<'_>) {
-        self.k.as_mut().expect("a key cache entry's key buffer").set_key(k)
+        self.k.as_mut().expect("a key cache entry's key buffer").set(k)
+            .unwrap_or_else(|e| panic!("a key cache key, in its entry's buffer: {e}"))
     }
 }
 

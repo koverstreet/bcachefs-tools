@@ -8,6 +8,7 @@
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Relaxed, Release}};
+use crate::data_structures::dst_room::{DstInit, NoRoom};
 use crate::util::alloc::{stateless, Alloc, Box, Global};
 use crate::util::rcu::rcu_dereference;
 use pin_init::Zeroable;
@@ -15,6 +16,23 @@ use pin_init::Zeroable;
 pub enum Either<L, R> {
     Left(L),
     Right(R),
+}
+
+/// One of two constructors of a T: the one there is.
+impl<T: ?Sized, L: DstInit<T>, R: DstInit<T>> DstInit<T> for Either<L, R> {
+    fn size(&self) -> Result<usize, NoRoom> {
+        match self {
+            Either::Left(l)  => l.size(),
+            Either::Right(r) => r.size(),
+        }
+    }
+
+    unsafe fn init(self, slot: *mut T) {
+        match self {
+            Either::Left(l)  => unsafe { l.init(slot) },
+            Either::Right(r) => unsafe { r.init(slot) },
+        }
+    }
 }
 
 const RIGHT: usize = 1;

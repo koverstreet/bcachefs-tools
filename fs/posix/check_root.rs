@@ -12,7 +12,7 @@
 //! has no repair.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, POS_MIN};
+use crate::btree::bkey::{pos, BkeyI, POS_MIN};
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
 };
@@ -57,14 +57,12 @@ fn check_root_trans(t: &TransAttempt<'_>) -> Result<(), BchError> {
             let snapshot = if root_snapshot != 0 { root_snapshot } else { u32::MAX };
             let inum = BCACHEFS_ROOT_INO as u64;
 
-            let mut k = t.bkey_alloc_typed::<Subvolume>()?;
-            k.k_mut().p = pos(0, BCACHEFS_ROOT_SUBVOL as u64).into();
-            let v = k.v_mut();
-            v.flags    = Default::default();
+            let mut v = Subvolume::default();
             v.snapshot = snapshot.into();
             v.inode    = inum.into();
             v.set_state(SubvolumeState::live);
 
+            let k = t.alloc_dst(BkeyI::new(pos(0, BCACHEFS_ROOT_SUBVOL as u64), v))?;
             t.insert(Btree::subvolumes, k, UpdateTriggerFlags::empty())?;
             (snapshot, inum)
         }
