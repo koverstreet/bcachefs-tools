@@ -6,9 +6,8 @@
 //! on-disk structs, produced by `#[derive(TypeInfo)]`
 //! (fs/cstruct-macros/src/typeinfo.rs) on their Rust definitions. Offsets come
 //! from `offset_of!`, so the compiler guarantees them against the real layout;
-//! width, endianness and signedness are read from the C type a field renders
-//! as (`Le32` is `__le32`) - the syntax, which is why this is a derive macro
-//! and not a generic reflection library.
+//! a field's type gives the rest by its own TypeInfo - an integer's is its
+//! IntRepr's machine integer, in its byte order (int_info()).
 //!
 //! Primary consumer: the btree REPL (`bcachefs kvdb`), which reads and writes
 //! btree keys by field name — both for field debugging and for corruption
@@ -18,8 +17,8 @@
 //! Scope and limits:
 //! - Fixed-layout structs are fully described (the snapshots/subvolumes world,
 //!   most val types).
-//! - Unions and enums degrade to size-only opaque entries; pointers, function
-//!   pointers and kernel-internal types degrade to `Opaque` fields. A field's
+//! - Unions degrade to size-only opaque entries; pointers, function pointers
+//!   and kernel-internal types degrade to `Opaque` fields. A field's
 //!   byte extent is always recoverable from the *next* field's offset, so
 //!   opaque fields can still be hexdumped, just not interpreted.
 //! - Varint-packed types (`bch_inode`) and entry-stream vals (`bch_extent`)
@@ -28,8 +27,11 @@
 //!   reflection.
 //!
 //! A #[bitfield]'s members are part of its type: its TypeInfo describes each
-//! (`Shape::Bitfield`, `FieldKind::Bits`), and a field of it resolves as its
+//! (`Shape::Int`, `FieldKind::Bits`), and a field of it resolves as its
 //! bit range - `flags0.clean`, or bare, `clean`, when no field has the name.
+
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize};
+use crate::IntRepr;
 
 /// Byte order of an integer field. `Native` is for in-memory types bound as
 /// plain `u32`/`u64`; on-disk formats always use explicit `Little`/`Big`.
@@ -44,10 +46,10 @@ pub enum Endian {
 pub enum Shape {
     Struct,
     Union,
-    Enum,
-    /// A #[bitfield]: a word, in that byte order, its fields its members'
-    /// bits of it.
-    Bitfield(Endian),
+    /// An integer, its size the type's - an IntRepr's machine integer: an
+    /// enum's, a set's, a #[bitfield]'s, whose fields are its members' bits
+    /// of it.
+    Int { endian: Endian, signed: bool },
 }
 
 pub struct StructInfo {
@@ -101,8 +103,34 @@ pub trait TypeInfo {
 pub struct KindOf<T>(core::marker::PhantomData<T>);
 
 impl<T: TypeInfo> KindOf<T> {
-    pub const KIND: FieldKind = FieldKind::Struct(T::INFO);
+    // kvdb's integers are up to a u64: a u128's bitfield is its bytes
+    pub const KIND: FieldKind = match T::INFO {
+        &StructInfo { size, shape: Shape::Int { endian, signed }, fields: [], .. } if size <= 8 =>
+            FieldKind::Int { bytes: size as u8, endian, signed },
+        info => FieldKind::Struct(info),
+    };
 }
+
+/// @T's TypeInfo, named @name, as an integer in byte order @endian: its
+/// IntRepr's machine integer.
+pub const fn int_info<T: IntRepr>(name: &'static str, endian: Endian) -> StructInfo {
+    StructInfo {
+        name,
+        size: size_of::<T::Bits>(),
+        shape: Shape::Int { endian, signed: T::SIGNED },
+        fields: &[],
+    }
+}
+
+// a machine integer's own is with it, in lib.rs
+macro_rules! int_type_info {
+    ($($t:ty: $int:ty),*) => { $(
+        impl TypeInfo for $t {
+            const INFO: &'static StructInfo = &int_info::<$int>(stringify!($t), Endian::Native);
+        }
+    )* };
+}
+int_type_info!(bool: bool, AtomicU8: u8, AtomicU16: u16, AtomicU32: u32, AtomicU64: u64, AtomicUsize: usize);
 
 /// KindOf's KIND for a T without TypeInfo: the inherent one is resolved
 /// first, where its bound holds.
@@ -270,7 +298,7 @@ pub fn resolve_with_bits<'p>(
 
     if !path.contains('.') {
         let member = info.fields.iter().find_map(|f| match &f.kind {
-            FieldKind::Struct(w) if matches!(w.shape, Shape::Bitfield(_)) =>
+            FieldKind::Struct(w) if matches!(w.shape, Shape::Int { .. }) =>
                 w.fields.iter().find(|m| m.name == path).map(|m| (f.offset, m)),
             _ => None,
         });
@@ -325,7 +353,7 @@ fn is_le(endian: Endian) -> bool {
 /// written whole as the integer it is, as its members are bits of it.
 fn bitfield_word(kind: &FieldKind) -> Option<(u8, Endian)> {
     match kind {
-        FieldKind::Struct(StructInfo { shape: Shape::Bitfield(endian), size, .. }) if *size <= 8 =>
+        FieldKind::Struct(StructInfo { shape: Shape::Int { endian, .. }, size, .. }) if *size <= 8 =>
             Some((*size as u8, *endian)),
         _ => None,
     }
@@ -544,7 +572,7 @@ fn fields_to_text(
                 int_to_text(out, buf, offset, &f.kind)?;
                 writeln!(out)?;
             }
-            FieldKind::Struct(w) if matches!(w.shape, Shape::Bitfield(_)) => {
+            FieldKind::Struct(w) if matches!(w.shape, Shape::Int { .. }) => {
                 bitfield_to_text(out, w, buf, offset)?;
                 writeln!(out)?;
             }

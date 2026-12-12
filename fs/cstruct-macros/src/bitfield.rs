@@ -132,7 +132,7 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
         }
         lo = hi;
     }
-    let shape = quote!(Bitfield(crate::typeinfo::Endian::#endian));
+    let shape = quote!(Int { endian: crate::typeinfo::Endian::#endian, signed: false });
     let (info, plain) = (typeinfo::info(name, &Default::default(), name, shape, &member_info), vstructs::plain(name, &[held]));
     let atomic = args.atomic.then(|| bitfield_atomic::atomic(&item, storage));
     // held as its integer, of up to a word: loaded and stored whole

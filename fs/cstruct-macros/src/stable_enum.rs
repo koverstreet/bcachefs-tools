@@ -34,7 +34,6 @@ use syn::punctuated::Punctuated;
 
 use crate::cstruct::{doc_of, int_bits, int_of, parse_variant, split_commas, EnumDef, EnumKind, EnumVariant};
 use crate::tokens::comma_list;
-use crate::typeinfo;
 
 pub(crate) struct Arm {
     pub docs:  Vec<String>,
@@ -373,7 +372,7 @@ pub(crate) fn set_of(e: &EnumDef, arms: &[Arm], mask: &Mask) -> Result<TokenStre
                 const INFO: &'static crate::typeinfo::StructInfo = &crate::typeinfo::StructInfo {
                     name:   stringify!(#set),
                     size:   ::core::mem::size_of::<#set>(),
-                    shape:  crate::typeinfo::Shape::Bitfield(crate::typeinfo::Endian::#endian),
+                    shape:  crate::typeinfo::Shape::Int { endian: crate::typeinfo::Endian::#endian, signed: false },
                     fields: &[#(#members),*],
                 };
             }
@@ -702,7 +701,12 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     }
 
     out.extend(names_gen(e, name));
-    out.extend(typeinfo::info(name, &Default::default(), name, quote!(Enum), &[]));
+    out.extend(quote! {
+        impl crate::typeinfo::TypeInfo for #name {
+            const INFO: &'static crate::typeinfo::StructInfo =
+                &crate::typeinfo::int_info::<Self>(stringify!(#name), crate::typeinfo::Endian::Native);
+        }
+    });
 
     // Zeroed is a value of it - so a struct holding one can be Zeroable:
     // any integer is an open enum's or flags', a closed enum's only if a

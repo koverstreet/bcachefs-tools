@@ -358,7 +358,7 @@ fn render_fields(val: &[u8], info: &'static StructInfo, paths: &[&str]) -> Resul
         let line = match r.kind {
             FieldKind::Int { .. } | FieldKind::Bits { .. } => read_int(path, &r)?,
             // a #[bitfield]'s word, whole
-            FieldKind::Struct(w) if matches!(w.shape, typeinfo::Shape::Bitfield(_)) => read_int(path, &r)?,
+            FieldKind::Struct(w) if matches!(w.shape, typeinfo::Shape::Int { .. }) => read_int(path, &r)?,
             FieldKind::Array { elem, n, stride }
                     if matches!(elem, FieldKind::Int { .. }) => {
                 (0..*n)

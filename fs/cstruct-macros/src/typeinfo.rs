@@ -6,17 +6,17 @@
 //! guarantees it) and kind. The fields are cstruct.rs's parse, and a field's
 //! kind is its type's, cstruct::field_type().
 //!
-//! Field types it can't describe - pointers, function pointers, generics,
+//! Field types it can't describe - pointers, function pointers,
 //! kernel-internal structs - are Opaque rather than an error, so deriving it
 //! on a large in-memory struct is harmless. Unions get their size and no
-//! fields, as do the enums and bitfields the other macros here give TypeInfo.
-//! A field of a type with TypeInfo is described by that type's own INFO
-//! (typeinfo::KindOf), one of a type without it as Opaque.
+//! fields. A field of a type with TypeInfo is described by that type's own
+//! INFO (typeinfo::KindOf) - an integer's, its IntRepr's - one of a type
+//! without it as Opaque.
 
 use proc_macro2::{Ident, TokenStream};
-use quote::{format_ident, quote};
+use quote::quote;
 
-use crate::cstruct::{field_type, flex_elem, generic_arg, parse_cstruct, StructKind, FieldType, IntType};
+use crate::cstruct::{field_type, flex_elem, generic_arg, parse_cstruct, StructKind, FieldType};
 
 /// By its type's name: a family's definition, X_head, is X.
 pub(crate) fn derive(input: TokenStream) -> Result<TokenStream, String> {
@@ -92,25 +92,7 @@ fn kind(ty: &syn::Type, last: bool) -> TokenStream {
                 quote!(crate::typeinfo::FieldKind::Array { elem: &#elem_kind, n: #n, stride: #stride })
             }
         }
-        FieldType::Named { int: Some(IntType { bytes, endian, signed }), .. } => {
-            let bytes = match bytes {
-                // what field_bytes() reads of the field
-                Some(b) => quote!({
-                    const _: () = assert!(::core::mem::size_of::<#ty>() == #b as usize);
-                    #b
-                }),
-                None    => quote!(::core::mem::size_of::<#ty>() as u8),
-            };
-            let endian = format_ident!("{endian}");
-            quote! {
-                crate::typeinfo::FieldKind::Int {
-                    bytes: #bytes,
-                    endian: crate::typeinfo::Endian::#endian,
-                    signed: #signed,
-                }
-            }
-        }
-        FieldType::Named { .. } => quote!({
+        FieldType::Named => quote!({
             use crate::typeinfo::OpaqueKind as _;
             crate::typeinfo::KindOf::<#ty>::KIND
         }),

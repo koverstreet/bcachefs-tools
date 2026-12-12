@@ -332,102 +332,31 @@ pub(crate) fn generic_args<'a>(ty: &'a syn::Type, name: &str) -> Option<Vec<&'a 
     }
 }
 
-/// Whether @ty is a plain path - no generics but lifetimes, which don't
-/// change what it is.
+/// Whether @ty is a type by its path - Le32<SnapshotState> - not a qualified
+/// one or a function's.
 fn is_plain_path(ty: &syn::Type) -> bool {
-    let lifetimes_only = |a: &syn::PathArguments| match a {
-        syn::PathArguments::None => true,
-        syn::PathArguments::AngleBracketed(a) => a.args.iter().all(|a| matches!(a, syn::GenericArgument::Lifetime(_))),
-        syn::PathArguments::Parenthesized(_) => false,
-    };
-    matches!(ty, syn::Type::Path(p) if p.qself.is_none() && p.path.segments.iter().all(|s| lifetimes_only(&s.arguments)))
+    matches!(ty, syn::Type::Path(p) if p.qself.is_none() && p.path.segments.iter()
+        .all(|s| !matches!(s.arguments, syn::PathArguments::Parenthesized(_))))
 }
 
 // ---- field types --------------------------------------------------------------
-
-/// An integer, as TypeInfo reads one: its size in bytes - None for the
-/// platform's, which the compiler supplies - its endianness, Native, Little
-/// or Big, and whether it's signed.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct IntType {
-    pub(crate) bytes:  Option<u8>,
-    pub(crate) endian: &'static str,
-    pub(crate) signed: bool,
-}
-
-/// The integer type @ty is, if it's one TypeInfo reads as an integer: Rust's
-/// and C's integers, the endian ones - Le8..Le64, whatever value they hold,
-/// zerocopy's le:: and be:: - and the unsigned atomics.
-fn int_type(ty: &syn::Type) -> Option<IntType> {
-    let syn::Type::Path(p) = ty else { return None };
-    // a Biased<T, R> is stored as its R
-    if let Some(syn::PathArguments::AngleBracketed(a)) = p.path.segments.last()
-        .filter(|s| s.ident == "Biased").map(|s| &s.arguments) {
-        let Some(syn::GenericArgument::Type(r)) = a.args.iter().nth(1) else { return None };
-        return int_type(r);
-    }
-    let le = p.path.segments.last()
-        .is_some_and(|s| matches!(s.ident.to_string().as_str(), "Le8" | "Le16" | "Le32" | "Le64"));
-    if p.qself.is_some() || p.path.segments.iter().rev().skip(le as usize).any(|s| !s.arguments.is_none()) {
-        return None;
-    }
-    let path: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
-    let int = |bytes, endian, signed| Some(IntType { bytes, endian, signed });
-    match path.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["u8"] | ["bool"]                       => int(Some(1), "Native", false),
-        ["u16"]                                 => int(Some(2), "Native", false),
-        ["u32"]                                 => int(Some(4), "Native", false),
-        ["u64"]                                 => int(Some(8), "Native", false),
-        ["i8"]                                  => int(Some(1), "Native", true),
-        ["i16"]                                 => int(Some(2), "Native", true),
-        ["i32"]                                 => int(Some(4), "Native", true),
-        ["i64"]                                 => int(Some(8), "Native", true),
-        ["usize"]                               => int(None,    "Native", false),
-        ["isize"]                               => int(None,    "Native", true),
-        [.., "c_char"]                          => int(Some(1), "Native", true),
-        [.., "c_short"]                         => int(Some(2), "Native", true),
-        [.., "c_ushort"] | [.., "umode_t"]      => int(Some(2), "Native", false),
-        [.., "c_int"]                           => int(Some(4), "Native", true),
-        [.., "c_uint"]                          => int(Some(4), "Native", false),
-        [.., "c_long"]                          => int(None,    "Native", true),
-        [.., "c_ulong"]                         => int(None,    "Native", false),
-        [.., "c_longlong"]                      => int(Some(8), "Native", true),
-        [.., "c_ulonglong"]                     => int(Some(8), "Native", false),
-        [.., "AtomicU8"]                        => int(Some(1), "Native", false),
-        [.., "AtomicU16"]                       => int(Some(2), "Native", false),
-        [.., "AtomicU32"]                       => int(Some(4), "Native", false),
-        [.., "AtomicU64"]                       => int(Some(8), "Native", false),
-        [.., "AtomicUsize"]                     => int(None,    "Native", false),
-        [.., "Le8"]                             => int(Some(1), "Little", false),
-        [.., "Le16"] | ["le", "U16"]            => int(Some(2), "Little", false),
-        [.., "Le32"] | ["le", "U32"]            => int(Some(4), "Little", false),
-        [.., "Le64"] | ["le", "U64"]            => int(Some(8), "Little", false),
-        ["be", "U16"]                           => int(Some(2), "Big",    false),
-        ["be", "U32"]                           => int(Some(4), "Big",    false),
-        ["be", "U64"]                           => int(Some(8), "Big",    false),
-        _ => None,
-    }
-}
 
 /// A field's Rust type, as #[derive(TypeInfo)] describes it.
 pub(crate) enum FieldType<'a> {
     /// `[elem; n]`
     Array { elem: &'a syn::Type, n: &'a syn::Expr },
-    /// A pointer, reference, function or generic: nothing to describe
+    /// A pointer, reference or function: nothing to describe
     Opaque,
-    /// Anything else: the integer it is, if it's one.
-    Named { int: Option<IntType> },
+    /// Anything else: described by its own TypeInfo, if it has one.
+    Named,
 }
 
 /// What @ty is, for #[derive(TypeInfo)].
 pub(crate) fn field_type(ty: &syn::Type) -> FieldType<'_> {
     match ty {
         syn::Type::Array(a) => FieldType::Array { elem: &a.elem, n: &a.len },
-        t => match int_type(t) {
-            Some(int) => FieldType::Named { int: Some(int) },
-            None if is_plain_path(t) => FieldType::Named { int: None },
-            None => FieldType::Opaque,
-        },
+        t if is_plain_path(t) => FieldType::Named,
+        _ => FieldType::Opaque,
     }
 }
 

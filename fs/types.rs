@@ -28,6 +28,11 @@ macro_rules! le_int {
         #[plain(own_native)]
         pub struct $name<T = $t>($t, core::marker::PhantomData<T>);
 
+        impl<T> crate::typeinfo::TypeInfo for $name<T> {
+            const INFO: &'static crate::typeinfo::StructInfo =
+                &crate::typeinfo::int_info::<$t>(stringify!($name), crate::typeinfo::Endian::Little);
+        }
+
         // SAFETY: the integer, and zero is one
         unsafe impl<T> ::pin_init::Zeroable for $name<T> {}
 
@@ -202,6 +207,11 @@ impl<T: Copy, R: IntRepr + ZeroablePrimitive + Default> IntRepr for Biased<T, R>
 }
 
 impl<T: Copy, R: IntRepr + ZeroablePrimitive + Default> Total for Biased<T, R> {}
+
+impl<T, R: IntRepr + ZeroablePrimitive> crate::typeinfo::TypeInfo for Biased<T, R> {
+    const INFO: &'static crate::typeinfo::StructInfo =
+        &crate::typeinfo::int_info::<R>("Biased", crate::typeinfo::Endian::Native);
+}
 
 // ---- Rust's own, that C reads ------------------------------------------------
 

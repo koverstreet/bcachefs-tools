@@ -208,8 +208,9 @@ pub trait IntRepr: Copy {
 /// open enum, a set.
 pub trait Total: IntRepr {}
 
-/// The machine integers: each its own Native and IntRepr - and Plain, but
-/// usize and isize, whose width is the platform's, which no format's is.
+/// The machine integers: each its own Native, IntRepr and TypeInfo - and
+/// Plain, but usize and isize, whose width is the platform's, which no
+/// format's is.
 macro_rules! machine_int {
     ($($t:ty: $signed:literal),*) => { $(
         unsafe impl Plain for $t {}
@@ -228,13 +229,18 @@ macro_rules! machine_int {
             fn try_from_bits(v: $t) -> Option<$t> { Some(v) }
         }
         impl Total for $t {}
+        impl typeinfo::TypeInfo for $t {
+            const INFO: &'static typeinfo::StructInfo =
+                &typeinfo::int_info::<$t>(stringify!($t), typeinfo::Endian::Native);
+        }
     )* };
 }
 machine_int!(u8: false, u16: false, u32: false, u64: false, u128: false,
              i8: true, i16: true, i32: true, i64: true, i128: true);
 machine_int!(@sized usize: false, isize: true);
 
-/// zerocopy's byte order integers: an integer's bytes, any of which are one.
+/// zerocopy's byte order integers: an integer's bytes, any of which are one,
+/// in their byte order.
 macro_rules! byteorder_int {
     ($($t:ident: $n:ty),*) => { $(
         unsafe impl<O: zerocopy::byteorder::ByteOrder> Plain for zerocopy::byteorder::$t<O> {}
@@ -242,6 +248,12 @@ macro_rules! byteorder_int {
             type Native = $n;
             fn to_native(self) -> $n { self.get() }
             fn from_native(n: $n) -> Self { Self::new(n) }
+        }
+        impl<O: zerocopy::byteorder::ByteOrder> typeinfo::TypeInfo for zerocopy::byteorder::$t<O> {
+            const INFO: &'static typeinfo::StructInfo = &typeinfo::int_info::<$n>(stringify!($t), match O::ORDER {
+                zerocopy::byteorder::Order::LittleEndian => typeinfo::Endian::Little,
+                zerocopy::byteorder::Order::BigEndian    => typeinfo::Endian::Big,
+            });
         }
     )* };
 }
