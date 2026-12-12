@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use crate::commands::opts::preset;
 use crate::wrappers::fs::FsExt;
-use bcachefs_kernel::opts::{opt_lookup, OptsGiven, OptFlags};
+use bcachefs_kernel::opts::{OptsGiven, OptFlags};
 use bcachefs_kernel::format::{DegradedAction, MetadataVersion};
 use bcachefs_kernel::bcachefs_ioctl::ForceIf;
 use bcachefs_kernel::os::blkdev;
@@ -126,8 +126,7 @@ fn device_add_format(
     let mut dev_opts = DevOpts::new(CString::new(dev_path)?);
 
     let bch_opts = options_from_matches(matches, device_add_opt_flags());
-    for (name, value) in &bch_opts {
-        let Some(opt) = opt_lookup(name) else { continue };
+    for &(opt, ref value) in &bch_opts {
         // Values that resolve against a superblock (labels) - the new
         // device's sb, once format_for_device_add builds it:
         if !set_opt_val(&mut dev_opts.opts, opt, value)? {

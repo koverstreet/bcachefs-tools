@@ -1,6 +1,6 @@
 
 use anyhow::{bail, Result};
-use bcachefs_kernel::opts::{opt_lookup, OptFlags};
+use bcachefs_kernel::opts::{Opt, OptFlags};
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::util::{rcu, Printbuf};
 use clap::{Arg, ArgAction, Command};
@@ -59,7 +59,7 @@ fn set_option_online(
     fs: BcachefsHandle,
     devices: &[&String],
     dev_idxs: &[u32],
-    opts: &[(String, String)],
+    opts: &[(&'static dyn Opt, String)],
 ) -> Result<()> {
     for dev in &devices[1..] {
         let fs2 = BcachefsHandle::open(dev.as_str())?;
@@ -70,32 +70,20 @@ fn set_option_online(
 
     let mut failed = std::collections::BTreeSet::new();
 
-    for (name, value) in opts {
-
-        let Some(opt) = opt_lookup(name) else {
-            eprintln!("Unknown option: {name}");
-            failed.insert(name.as_str());
-            continue;
-        };
-        let flags = opt.flags();
-
-        if !flags.intersects(opt_flags()) {
-            eprintln!("Can't set option {name}");
-            failed.insert(name.as_str());
-            continue;
-        }
+    for &(opt, ref value) in opts {
+        let (name, flags) = (opt.name(), opt.flags());
 
         // The online path can only write sysfs, and the kernel creates an
         // option's attribute 0444 unless it is a runtime option (OPT_FILES,
         // fs/debug/sysfs.rs). So a
         // non-runtime option has a file that cannot be opened for writing,
-        // and testing fs|device above lets it through to fail.
+        // and the args' fs|device filter lets it through to fail.
         // Many such options *can* be set with the filesystem unmounted, so
         // say that rather than just refusing.
         if !flags.intersects(OptFlags::runtime) {
             eprintln!("{name} cannot be set while the filesystem is mounted \
                        (unmount and set it offline)");
-            failed.insert(name.as_str());
+            failed.insert(name);
             continue;
         }
 
@@ -105,7 +93,7 @@ fn set_option_online(
         if is_fs_opt && !is_device_opt {
             if let Err(e) = sysfs::sysfs_write_str(fs.sysfs_fd(), &format!("options/{name}"), value) {
                 eprintln!("Error setting {name}: {e}");
-                failed.insert(name.as_str());
+                failed.insert(name);
             }
         }
 
@@ -114,7 +102,7 @@ fn set_option_online(
                 for dev_idx in dev_idxs {
                     if let Err(e) = sysfs::sysfs_write_str(fs.sysfs_fd(), &format!("dev-{dev_idx}/{name}"), value) {
                         eprintln!("Error setting {name} on device {dev_idx}: {e}");
-                        failed.insert(name.as_str());
+                        failed.insert(name);
                     }
                 }
                 continue;
@@ -125,13 +113,13 @@ fn set_option_online(
                 let dev_idx = fs2.dev_idx();
                 if dev_idx < 0 {
                     eprintln!("Couldn't determine device index for {dev}; use --dev-idx");
-                    failed.insert(name.as_str());
+                    failed.insert(name);
                     continue;
                 }
 
                 if let Err(e) = sysfs::sysfs_write_str(fs.sysfs_fd(), &format!("dev-{dev_idx}/{name}"), value) {
                     eprintln!("Error setting {name} on device {dev_idx}: {e}");
-                    failed.insert(name.as_str());
+                    failed.insert(name);
                 }
             }
         }
@@ -152,25 +140,13 @@ fn set_option_offline(
     fs: OpenFs,
     devices: &[&String],
     dev_idxs: &[u32],
-    opts: &[(String, String)],
+    opts: &[(&'static dyn Opt, String)],
 ) -> Result<()> {
     let mut modified = false;
     let mut failed = std::collections::BTreeSet::new();
 
-    for (name, value) in opts {
-
-        let Some(opt) = opt_lookup(name) else {
-            eprintln!("Unknown option: {name}");
-            failed.insert(name.as_str());
-            continue;
-        };
-        let flags = opt.flags();
-
-        if !flags.intersects(opt_flags()) {
-            eprintln!("Can't set option {name}");
-            failed.insert(name.as_str());
-            continue;
-        }
+    for &(opt, ref value) in opts {
+        let (name, flags) = (opt.name(), opt.flags());
 
         let mut err = Printbuf::new();
         let Ok(val) = opt.parse(Some(&fs), Some(value.as_bytes()), Some(&mut err)) else {
@@ -178,19 +154,19 @@ fn set_option_offline(
                 ""  => eprintln!("Error parsing {name}={value}"),
                 msg => eprintln!("Error parsing {name}={value}: {msg}"),
             }
-            failed.insert(name.as_str());
+            failed.insert(name);
             continue;
         };
 
         if flags.intersects(OptFlags::fs) {
             if let Err(e) = fs.opt_hook_pre_set(None, val) {
                 eprintln!("Error setting {name}: {e}");
-                failed.insert(name.as_str());
+                failed.insert(name);
                 continue;
             }
             if let Err(e) = fs.opt_set_sb(None, val) {
                 eprintln!("Error setting {name}={value}: {e}");
-                failed.insert(name.as_str());
+                failed.insert(name);
                 continue;
             }
             modified = true;
@@ -209,7 +185,7 @@ fn set_option_offline(
                         Some(i) => idxs.push(i as u32),
                         None => {
                             eprintln!("Couldn't find device {dev} in this filesystem");
-                            failed.insert(name.as_str());
+                            failed.insert(name);
                         }
                     }
                 }
@@ -218,24 +194,24 @@ fn set_option_offline(
 
             if indices.is_empty() {
                 eprintln!("No devices to set {name} on");
-                failed.insert(name.as_str());
+                failed.insert(name);
             }
 
             for idx in indices {
                 let Some(ca) = fs.dev_get(idx) else {
                     eprintln!("Couldn't look up device {idx}");
-                    failed.insert(name.as_str());
+                    failed.insert(name);
                     continue;
                 };
 
                 if let Err(e) = fs.opt_hook_pre_set(Some(&*ca), val) {
                     eprintln!("Error setting {name}: {e}");
-                    failed.insert(name.as_str());
+                    failed.insert(name);
                     continue;
                 }
                 if let Err(e) = fs.opt_set_sb(Some(&*ca), val) {
                     eprintln!("Error setting {name}={value} on device {idx}: {e}");
-                    failed.insert(name.as_str());
+                    failed.insert(name);
                     continue;
                 }
                 modified = true;

@@ -1,9 +1,7 @@
-use std::fmt::Write;
-
 use anyhow::{bail, Result};
 use bcachefs_kernel::errcode::Errcode;
 use bcachefs_kernel::format::{DegradedAction, ErrorAction};
-use bcachefs_kernel::opts::{opt_lookup, FsckErrOpt, Opt, OptType, OptFlags, OptValue, OptsGiven};
+use bcachefs_kernel::opts::{FsckErrOpt, Opt, OptType, OptFlags, OptValue, OptsGiven};
 use bcachefs_kernel::util::Printbuf;
 use clap::{Arg, ArgAction, ArgMatches};
 
@@ -48,80 +46,23 @@ fn leak(s: String) -> &'static str {
 }
 
 /// The options matching flag_filter, but not hidden ones.
-fn opts_with(flag_filter: OptFlags) -> impl Iterator<Item = &'static dyn Opt> {
+pub fn opts_with(flag_filter: OptFlags) -> impl Iterator<Item = &'static dyn Opt> {
     bcachefs_kernel::opts::OPTS.iter().copied()
         .filter(move |o| o.flags().intersects(flag_filter) && !o.flags().intersects(OptFlags::hidden))
 }
 
-/// Format usage text for bcachefs options matching the given flags.
-///
-/// `flags_all` bits must all be set, `flags_none` bits must not be set.
-/// Returns a formatted multi-line string with option names, types, and help text.
-pub fn opts_usage_str(flags_all: OptFlags, flags_none: OptFlags) -> String {
-    const HELPCOL: usize = 32;
-    let mut out = String::new();
-
-    for opt in bcachefs_kernel::opts::OPTS {
-        if !opt.flags().contains(flags_all) { continue }
-        if opt.flags().intersects(flags_none) { continue }
-        let name = opt.name();
-
-        let mut col = 0;
-        let s = if matches!(opt.ty(), OptType::Bool) {
-            format!("      --{name}, --no{name}")
-        } else {
-            format!("      --{name}")
-        };
-        col += s.len();
-        out.push_str(&s);
-
-        match opt.ty() {
-            OptType::Bool => {}
-            OptType::Str(choices) => {
-                out.push_str("=(");
-                col += 2;
-                for (j, ch) in choices.iter().enumerate() {
-                    if j > 0 { out.push('|'); col += 1; }
-                    out.push_str(ch);
-                    col += ch.len();
-                }
-                out.push(')');
-                col += 1;
-            }
-            _ => {
-                if let Some(h) = opt.hint() {
-                    let _ = write!(out, "={h}");
-                    col += 1 + h.len();
-                }
-            }
-        }
-
-        if let Some(help) = opt.help() {
-            for (j, line) in help.split('\n').enumerate() {
-                if line.is_empty() && j > 0 { break; }
-                // help text starts at HELPCOL - 1: wrap unless there's room
-                // for at least one space before it
-                if j > 0 || col >= HELPCOL - 1 {
-                    out.push('\n');
-                    col = 0;
-                }
-                while col < HELPCOL - 1 {
-                    out.push(' ');
-                    col += 1;
-                }
-                out.push_str(line);
-                out.push('\n');
-                col = 0;
-            }
-        } else {
-            out.push('\n');
-        }
+/// An option --@name, and --@name with dashes for underscores.
+pub fn long_arg(name: &'static str) -> Arg {
+    let arg = Arg::new(name).long(name);
+    if name.contains('_') {
+        arg.visible_alias(leak(name.replace('_', "-")))
+    } else {
+        arg
     }
-
-    out
 }
 
-/// Build Clap arguments from the options matching flag_filter.
+/// Build Clap arguments from the options matching flag_filter: each kept every
+/// time it's given, for option_occurrences().
 ///
 /// `allow_remove` adds "-" as an accepted value for choice-typed (BCH_OPT_STR)
 /// options — the sentinel set-file-option uses to delete a per-file option.
@@ -132,11 +73,7 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
 
     for opt in opts_with(flag_filter) {
         let name = opt.name();
-        let mut arg = Arg::new(name).long(name);
-
-        if name.contains('_') {
-            arg = arg.visible_alias(leak(name.replace('_', "-")));
-        }
+        let mut arg = long_arg(name).action(ArgAction::Append);
 
         if let Some(h) = opt.help() {
             arg = arg.help(h);
@@ -146,24 +83,19 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
             OptType::Bool => {
                 arg = arg.num_args(0..=1)
                          .default_missing_value("1")
-                         .require_equals(true)
-                         .action(ArgAction::Set);
+                         .require_equals(true);
 
+                // A value, "0", so that each one given has its index
+                let dashes = name.replace('_', "-");
                 let no_name = leak(format!("no{name}"));
-                let mut no_arg = Arg::new(no_name)
+                args.push(Arg::new(no_name)
                     .long(no_name)
+                    .aliases([format!("no_{name}"), format!("no{dashes}"), format!("no-{dashes}")]
+                             .into_iter().filter(|a| a != no_name).map(leak))
                     .num_args(0)
-                    .action(ArgAction::SetTrue)
-                    .hide(true);
-
-                if name.contains('_') {
-                    no_arg = no_arg.alias(leak(format!("no{}", name.replace('_', "-"))))
-                                   .alias(leak(format!("no-{}", name.replace('_', "-"))));
-                } else {
-                    no_arg = no_arg.alias(leak(format!("no-{name}")));
-                }
-
-                args.push(no_arg);
+                    .default_missing_value("0")
+                    .action(ArgAction::Append)
+                    .hide(true));
             }
             OptType::Str(choices) => {
                 let mut choices = choices.to_vec();
@@ -193,33 +125,32 @@ pub fn option_args(flag_filter: OptFlags, allow_remove: bool) -> Vec<Arg> {
     args
 }
 
-/// Look up a bcachefs option by name, handling --nooption negation for booleans.
-/// Returns (opt, negated).
-pub fn find_opt_negated(name: &str) -> Option<(&'static dyn Opt, bool)> {
-    if let Some(opt) = opt_lookup(name) {
-        return Some((opt, false));
-    }
-    let rest = name.strip_prefix("no_").or_else(|| name.strip_prefix("no"))?;
-    let opt = opt_lookup(rest)?;
-    matches!(opt.ty(), OptType::Bool).then_some((opt, true))
+/// Arg @id's values in @m, each with its index: clap's count of where on the
+/// command line it was, which orders every argument's values.
+pub fn occurrences<'a, T: Clone + Send + Sync + 'static>(m: &'a ArgMatches, id: &str)
+    -> impl Iterator<Item = (usize, &'a T)>
+{
+    m.indices_of(id).into_iter().flatten().zip(m.get_many::<T>(id).into_iter().flatten())
 }
 
-/// Option names matching the filter.
-pub fn option_names(flag_filter: OptFlags) -> Vec<&'static str> {
-    opts_with(flag_filter).map(|o| o.name()).collect()
+/// The options option_args() gave @matches, every time each was given, with
+/// its value and index, in command line order.
+pub fn option_occurrences(m: &ArgMatches, flag_filter: OptFlags) -> Vec<(usize, &'static dyn Opt, String)> {
+    let mut ret: Vec<_> = opts_with(flag_filter).flat_map(|opt| {
+        let no = matches!(opt.ty(), OptType::Bool).then(|| format!("no{}", opt.name()));
+        occurrences::<String>(m, opt.name())
+            .chain(no.iter().flat_map(|no| occurrences::<String>(m, no)))
+            .map(move |(i, v)| (i, opt, v.clone()))
+            .collect::<Vec<_>>()
+    }).collect();
+    ret.sort_by_key(|o| o.0);
+    ret
 }
 
-/// Extract bcachefs option (name, value) pairs from ArgMatches.
-pub fn options_from_matches(matches: &ArgMatches, flag_filter: OptFlags) -> Vec<(String, String)> {
-    opts_with(flag_filter).filter_map(|opt| {
-        let name = opt.name();
-        let val = match matches.get_one::<String>(name) {
-            Some(val) => val.clone(),
-            None if matches!(opt.ty(), OptType::Bool) && matches.get_flag(&format!("no{name}")) => "0".into(),
-            None => return None,
-        };
-        Some((name.to_string(), val))
-    }).collect()
+/// The options option_args() gave @matches, with their values, in command line
+/// order.
+pub fn options_from_matches(m: &ArgMatches, flag_filter: OptFlags) -> Vec<(&'static dyn Opt, String)> {
+    option_occurrences(m, flag_filter).into_iter().map(|(_, opt, v)| (opt, v)).collect()
 }
 
 /// @val_str, parsed, as option @opt in @opts: Ok(false) if it needs a

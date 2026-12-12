@@ -23,7 +23,7 @@ use bcachefs_kernel::alloc::buckets::DevUsageFull;
 use bcachefs_kernel::alloc::write_point::WritePointSpecifier;
 use bcachefs_kernel::data::{extents_format::BtreePtrV2, write::WriteFlags, moving::{MoveStats, MovingCtxt}};
 use bcachefs_kernel::errcode::Errcode;
-use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
+use bcachefs_kernel::opts::{Opt, OptsGiven};
 use bcachefs_kernel::sb::members::DevReadRefKind;
 use bcachefs_kernel::sb::members_format::SbFieldMembersV2;
 use crate::copy_fs::{CopyFsState, copy_fs};
@@ -33,17 +33,10 @@ use bcachefs_kernel::sb::SbFieldType;
 use bcachefs_kernel::{POS_MIN, SPOS_MAX, pos};
 use clap::Parser;
 
-use crate::commands::format::{
-    take_opt_value, take_short_value, version_parse,
-};
-use crate::commands::format_util::{kernel_format_version, DevOpts, FormatOpts};
-use crate::commands::opts::{find_opt_negated, opts_usage_str, set_opt_val};
-use crate::key::Passphrase;
-use crate::util::parse_human_size;
-use crate::commands::format_util::SUPERBLOCK_SIZE_DEFAULT;
+use crate::commands::format::{parse_format_args, FormatCmd};
+use crate::commands::format_util::{DevOpts, FormatOpts};
 use bcachefs_kernel::sb::io::SbResize;
-use bcachefs_kernel::format::{Btree, CompressionType, DataType, DataTypes, BkeyType, MetadataVersion, REPLICAS_MAX,
-    SbFeatures};
+use bcachefs_kernel::format::{Btree, CompressionType, DataType, DataTypes, BkeyType, SbFeatures};
 
 const BTREE_MAX_DEPTH: u32 = 4;
 
@@ -595,265 +588,19 @@ fn image_update_inner(
 
 // --- Argument parsing ---
 
-fn image_create_usage() {
-    let fs_opts = opts_usage_str(
-        OptFlags::format | OptFlags::fs,
-        OptFlags::device,
-    );
-    let dev_opts = opts_usage_str(
-        OptFlags::device,
-        OptFlags::empty(),
-    );
-
-    print!("\
-bcachefs image create - create a filesystem image from a directory
-Usage: bcachefs image create [OPTION]... <image>
-
-Options:
-      --source=path            Source directory (required)
-  -a, --keep-alloc             Include allocation info in the filesystem
-                               6.16+ regenerates alloc info on first rw mount
-{fs_opts}\
-      --replicas=#             Sets both data and metadata replicas
-                               With erasure coding, data replicas are capped at 3 (RAID6)
-      --encrypted              Enable whole filesystem encryption (chacha20/poly1305)
-      --passphrase_file=file   File containing passphrase used for encryption/decryption
-      --no_passphrase          Store master encryption key unencrypted in superblock
-  -L, --fs_label=label
-  -U, --uuid=uuid
-      --superblock_size=size
-      --version=version        Create filesystem with specified on disk format version
-
-Device specific options:
-{dev_opts}\
-      --fs_size=size           Size of filesystem on device
-  -l, --label=label            Disk label
-
-  -f, --force
-  -q, --quiet                  Only print errors
-  -v, --verbose                Verbose filesystem initialization
-  -h, --help                   Display this help and exit
-
-Report bugs to <linux-bcachefs@vger.kernel.org>
-");
-}
-
 fn cmd_image_create(argv: Vec<String>) -> Result<()> {
-    let opt_flags = OptFlags::format
-        | OptFlags::fs
-        | OptFlags::device;
-
-    let mut source: Option<String> = None;
-    let mut keep_alloc = false;
-    let mut encrypted = false;
-    let mut no_passphrase = false;
-    let mut passphrase_file: Option<String> = None;
-    let mut fs_label: Option<String> = None;
-    let mut uuid_bytes: Option<[u8; 16]> = None;
-    let mut format_version: Option<MetadataVersion> = None;
-    let mut superblock_size: u32 = SUPERBLOCK_SIZE_DEFAULT;
-    let mut verbosity: u32 = 1;
-
-    let mut dev_label: Option<String> = None;
-    let mut dev_fs_size: u64 = 0;
-    let mut dev_opts: OptsGiven = Default::default();
-
-    let mut fs_opts: OptsGiven = Default::default();
-    let mut deferred_opts: Vec<(&'static dyn Opt, String)> = Vec::new();
-
-    let mut image_path: Option<String> = None;
-
-    let mut i = 1;
-    while i < argv.len() {
-        let arg = &argv[i];
-
-        if arg == "--" {
-            i += 1;
-            if i < argv.len() {
-                image_path = Some(argv[i].clone());
-            }
-            break;
-        }
-
-        if arg.starts_with("--") && arg.len() > 2 {
-            let opt_part = &arg[2..];
-            let (raw_name, inline_val) = match opt_part.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (opt_part, None),
-            };
-            let name = raw_name.replace('-', "_");
-
-            if let Some((opt, negated)) = find_opt_negated(&name) {
-                if opt.flags().intersects(opt_flags) {
-                    let val_str = if negated {
-                        "0".to_string()
-                    } else if inline_val.is_none() && matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
-                        "1".to_string()
-                    } else {
-                        take_opt_value(inline_val, &argv, &mut i, raw_name)?
-                    };
-
-                    let opts = if opt.flags().intersects(OptFlags::device) { &mut dev_opts } else { &mut fs_opts };
-                    if !set_opt_val(opts, opt, &val_str)? {
-                        deferred_opts.push((opt, val_str));
-                    }
-
-                    i += 1;
-                    continue;
-                }
-            }
-
-            match name.as_str() {
-                "source" => {
-                    source = Some(take_opt_value(inline_val, &argv, &mut i, raw_name)?);
-                }
-                "keep_alloc" => keep_alloc = true,
-                "replicas" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    let v: u32 = val.parse().map_err(|_| anyhow!("invalid replicas"))?;
-                    if v == 0 || v > REPLICAS_MAX {
-                        bail!("invalid replicas");
-                    }
-                    fs_opts.set_metadata_replicas(v as u8);
-                    fs_opts.set_data_replicas(v as u8);
-                }
-                "encrypted" => encrypted = true,
-                "passphrase_file" => {
-                    passphrase_file =
-                        Some(take_opt_value(inline_val, &argv, &mut i, raw_name)?);
-                }
-                "no_passphrase" => no_passphrase = true,
-                "fs_label" => {
-                    fs_label = Some(take_opt_value(inline_val, &argv, &mut i, raw_name)?);
-                }
-                "uuid" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    let u = uuid::Uuid::parse_str(&val).map_err(|_| anyhow!("Bad uuid"))?;
-                    uuid_bytes = Some(*u.as_bytes());
-                }
-                "fs_size" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    dev_fs_size = parse_human_size(&val)?;
-                }
-                "superblock_size" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    let size = parse_human_size(&val)?;
-                    superblock_size = (size >> 9) as u32;
-                }
-                "label" => {
-                    dev_label = Some(take_opt_value(inline_val, &argv, &mut i, raw_name)?);
-                }
-                "version" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    format_version = Some(version_parse(&val)?);
-                }
-                "force" => {}
-                "quiet" => verbosity = 0,
-                "verbose" => verbosity = verbosity.saturating_add(1),
-                "help" => {
-                    image_create_usage();
-                    return Ok(());
-                }
-                _ => bail!("unknown option: {}", arg),
-            }
-
-            i += 1;
-            continue;
-        }
-
-        if arg.starts_with('-') && arg.len() > 1 {
-            match arg.as_bytes()[1] {
-                b'L' => {
-                    fs_label = Some(take_short_value(arg, &argv, &mut i, 'L')?);
-                }
-                b'l' => {
-                    dev_label = Some(take_short_value(arg, &argv, &mut i, 'l')?);
-                }
-                b'U' => {
-                    let val = take_short_value(arg, &argv, &mut i, 'U')?;
-                    let u = uuid::Uuid::parse_str(&val).map_err(|_| anyhow!("Bad uuid"))?;
-                    uuid_bytes = Some(*u.as_bytes());
-                }
-                b'a' => keep_alloc = true,
-                b'f' => {}
-                b'q' => verbosity = 0,
-                b'v' => verbosity = verbosity.saturating_add(1),
-                b'h' => {
-                    image_create_usage();
-                    return Ok(());
-                }
-                _ => bail!("unknown option: {}", arg),
-            }
-
-            i += 1;
-            continue;
-        }
-
-        // Positional: image path
-        image_path = Some(arg.clone());
-        i += 1;
-    }
-
-    let source = source.ok_or_else(|| {
-        image_create_usage();
-        anyhow!("--source is required")
-    })?;
-
-    let image_path = image_path.ok_or_else(|| {
-        image_create_usage();
-        anyhow!("please supply an image path")
-    })?;
-
-    // Handle encryption
-    if passphrase_file.is_some() && !encrypted {
-        bail!("--passphrase_file requires --encrypted");
-    }
-    if passphrase_file.is_some() && no_passphrase {
-        bail!("--passphrase_file, --no_passphrase are incompatible");
-    }
-
-    let passphrase: Option<Passphrase> = if encrypted && !no_passphrase {
-        Some(if let Some(ref path) = passphrase_file {
-            Passphrase::read_from_file(path)?
-        } else {
-            Passphrase::ask_for_new_passphrase()?
-        })
-    } else {
-        None
-    };
-
-    let kernel_version = kernel_format_version();
-    let version = format_version.unwrap_or(kernel_version);
-
-    let dev_label_cstr = dev_label.as_ref().map(|l| CString::new(l.as_str())).transpose()?;
-    let path_cstr = CString::new(image_path.as_str())?;
-
-    let fmt_opts = FormatOpts {
-        label:           fs_label.as_deref(),
-        uuid:            uuid_bytes,
-        version,
-        superblock_size,
-        encrypted,
-        passphrase:      passphrase.as_ref(),
-        no_sb_at_end:    false,
-    };
-
-    // Build DevOpts
-    let mut d = DevOpts::new(path_cstr);
-    d.fs_size = dev_fs_size;
-    d.opts = dev_opts;
-    if let Some(l) = dev_label_cstr {
-        d.opt_strs.push((&bcachefs_kernel::opts::opt::label, l));
-    }
+    let cfg = parse_format_args(FormatCmd::Image, argv)?;
+    let passphrase = cfg.passphrase()?;
+    let source = cfg.source.as_deref().expect("image create's arguments have a --source");
 
     image_create_inner(
-        &deferred_opts,
-        fs_opts,
-        fmt_opts,
-        d,
-        &source,
-        keep_alloc,
-        verbosity,
+        &cfg.deferred_opts,
+        cfg.fs_opts,
+        cfg.format_opts(passphrase.as_ref()),
+        cfg.devices[0].dev_opts()?,
+        source,
+        cfg.keep_alloc,
+        cfg.verbosity,
     )
 }
 

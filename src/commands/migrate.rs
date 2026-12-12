@@ -26,10 +26,9 @@ use bitvec::slice::BitSlice;
 use std::sync::atomic::AtomicUsize;
 use bcachefs_kernel::util::vstructs::Head;
 use bcachefs_kernel::util::ioctl::{_IOW, Ioctl, dir};
-use clap::Parser;
+use clap::{Arg, ArgAction, Command, Parser};
 
-use crate::commands::format::take_opt_value;
-use crate::commands::opts::{find_opt_negated, set_opt_val};
+use crate::commands::opts::{option_args, options_from_matches, set_opt_val};
 use crate::key::{KeyHandle, Keyring, Passphrase};
 use crate::commands::format_util::{format_opts_default, DevOpts, FormatOpts};
 use crate::util::{fmt_bytes_human, holes, ranges_sort_merge};
@@ -266,20 +265,26 @@ fn add_default_sb_layout(layout: &mut SbLayout) -> Result<u32> {
 
 // ---- Main commands ----
 
-fn migrate_usage() {
-    print!("\
-bcachefs migrate - migrate an existing filesystem to bcachefs
-Usage: bcachefs migrate [OPTION]...
-
-Options:
-  -f fs                        Root of filesystem to migrate(s)
-      --encrypted              Enable whole filesystem encryption (chacha20/poly1305)
-      --no_passphrase          Store master encryption key unencrypted in superblock
-  -F                           Force, even if metadata file already exists
-  -h, --help                   Display this help and exit
-
-Report bugs to <linux-bcachefs@vger.kernel.org>
-");
+fn migrate_cmd() -> Command {
+    Command::new("migrate")
+        .about("Migrate an existing filesystem to bcachefs")
+        .args(option_args(OptFlags::format, false))
+        .arg(Arg::new("fs")
+            .short('f')
+            .required(true)
+            .help("Root of filesystem to migrate"))
+        .arg(Arg::new("encrypted")
+            .long("encrypted")
+            .action(ArgAction::SetTrue)
+            .help("Enable whole filesystem encryption (chacha20/poly1305)"))
+        .arg(Arg::new("no_passphrase")
+            .long("no_passphrase")
+            .action(ArgAction::SetTrue)
+            .help("Store master encryption key unencrypted in superblock"))
+        .arg(Arg::new("force")
+            .short('F')
+            .action(ArgAction::SetTrue)
+            .help("Force, even if metadata file already exists"))
 }
 
 fn migrate_fs(
@@ -539,101 +544,28 @@ fn migrate_superblock(dev_path: &str, sb_offset: u64) -> Result<()> {
 // ---- Public command entry points ----
 
 fn cmd_migrate(argv: Vec<String>) -> Result<()> {
-    let opt_flags = OptFlags::format;
+    let matches = migrate_cmd().get_matches_from(argv);
+    let encrypted = matches.get_flag("encrypted");
 
-    let mut fs_path: Option<String> = None;
-    let mut encrypted = false;
-    let mut no_passphrase = false;
-    let mut force = false;
-
-    let mut fs_opts: OptsGiven = Default::default();
-    let mut deferred_opts: Vec<(&'static dyn Opt, String)> = Vec::new();
-
-    let mut i = 1;
-    while i < argv.len() {
-        let arg = &argv[i];
-
-        if arg.starts_with("--") && arg.len() > 2 {
-            let opt_part = &arg[2..];
-            let (raw_name, inline_val) = match opt_part.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (opt_part, None),
-            };
-            let name = raw_name.replace('-', "_");
-
-            if let Some((opt, negated)) = find_opt_negated(&name) {
-                if opt.flags().intersects(opt_flags) {
-                    let val_str = if negated {
-                        "0".to_string()
-                    } else if inline_val.is_none() && matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
-                        "1".to_string()
-                    } else {
-                        take_opt_value(inline_val, &argv, &mut i, raw_name)?
-                    };
-
-                    if !set_opt_val(&mut fs_opts, opt, &val_str)? {
-                        deferred_opts.push((opt, val_str));
-                    }
-                    i += 1;
-                    continue;
-                }
-            }
-
-            match name.as_str() {
-                "encrypted" => encrypted = true,
-                "no_passphrase" => no_passphrase = true,
-                "help" => {
-                    migrate_usage();
-                    return Ok(());
-                }
-                _ => bail!("unknown option: {}", arg),
-            }
-
-            i += 1;
-            continue;
+    let mut fs_opts = OptsGiven::default();
+    let mut deferred_opts = Vec::new();
+    for (opt, value) in options_from_matches(&matches, OptFlags::format) {
+        if !set_opt_val(&mut fs_opts, opt, &value)? {
+            deferred_opts.push((opt, value));
         }
-
-        if arg.starts_with('-') && arg.len() > 1 {
-            match arg.as_bytes()[1] {
-                b'f' => {
-                    i += 1;
-                    if i >= argv.len() {
-                        bail!("-f requires a value");
-                    }
-                    fs_path = Some(argv[i].clone());
-                }
-                b'F' => force = true,
-                b'h' => {
-                    migrate_usage();
-                    return Ok(());
-                }
-                _ => bail!("unknown option: {}", arg),
-            }
-
-            i += 1;
-            continue;
-        }
-
-        bail!("unexpected argument: {}", arg);
     }
 
-    let fs_path = fs_path.ok_or_else(|| {
-        migrate_usage();
-        anyhow!("please specify a filesystem to migrate")
-    })?;
-
-    let passphrase: Option<Passphrase> = if encrypted && !no_passphrase {
-        Some(Passphrase::ask_for_new_passphrase()?)
-    } else {
-        None
-    };
+    let passphrase = (encrypted && !matches.get_flag("no_passphrase"))
+        .then(Passphrase::ask_for_new_passphrase)
+        .transpose()?;
     let fmt_opts = FormatOpts {
         encrypted,
         passphrase: passphrase.as_ref(),
         ..format_opts_default()
     };
 
-    migrate_fs(&fs_path, &deferred_opts, fs_opts, fmt_opts, force)
+    migrate_fs(matches.get_one::<String>("fs").unwrap(), &deferred_opts, fs_opts, fmt_opts,
+               matches.get_flag("force"))
 }
 
 /// Migrate superblock to standard location

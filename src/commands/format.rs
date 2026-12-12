@@ -1,28 +1,22 @@
 // format: Create a new bcachefs filesystem.
 //
-// This uses manual argument parsing (~225 lines) rather than clap because:
-// - Per-device options (--label, --discard, etc.) must apply to the next
-//   device on the command line, not globally — clap can't express this.
-// - The opts table is dynamic and parsed via opt_parse(), so duplicating it
-//   in clap would create a maintenance burden.
-// - Several options (--encrypted, --replicas, --label) have special handling
-//   that maps to multiple underlying C opts.
+// Its arguments are image create's too. A device option (--label, --discard,
+// etc.) applies to the devices after it on the command line, until it's given
+// again: clap gives every value its index, and the options and devices are
+// walked in command line order.
 //
 // The format flow: parse args → collect the options resolved after the
 // superblock exists (targets, a device's label) → call format() → optionally
 // write encryption key → print superblock.
-//
-// Per-device options work by accumulating device entries with their own
-// option strings. When a bare path argument is seen, it captures whatever
-// per-device options preceded it.
 
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::{io, process};
+use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
+use clap::{Arg, ArgAction, Command};
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
 use bcachefs_kernel::os::blkdev;
@@ -30,7 +24,8 @@ use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::sb::SbFieldType;
 
 use crate::commands::format_util::{kernel_format_version, DevOpts, FormatOpts};
-use crate::commands::opts::{find_opt_negated, opts_usage_str, set_opt_val};
+use crate::commands::opts::{long_arg, occurrences, option_args, option_occurrences, opts_with,
+                            parse_opt_val};
 use crate::device_multipath::{find_multipath_holder, warn_multipath_component};
 use crate::key::Passphrase;
 use crate::util::parse_human_size;
@@ -40,7 +35,7 @@ use crate::commands::format_util::SUPERBLOCK_SIZE_DEFAULT;
 
 
 /// Parse a version string "major.minor" or just "minor" (major defaults to 0).
-pub(crate) fn version_parse(s: &str) -> Result<MetadataVersion> {
+fn version_parse(s: &str) -> Result<MetadataVersion> {
     let (major, minor) = match s.split_once('.') {
         Some((maj, min)) => {
             let major: u32 = maj.parse().map_err(|_| anyhow!("invalid version {}", s))?;
@@ -55,52 +50,83 @@ pub(crate) fn version_parse(s: &str) -> Result<MetadataVersion> {
     Ok(MetadataVersion::new(major, minor))
 }
 
-fn format_usage() {
-    let fs_opts = opts_usage_str(
-        OptFlags::format | OptFlags::fs,
-        OptFlags::device,
-    );
-    let dev_opts = opts_usage_str(
-        OptFlags::device,
-        OptFlags::empty(),
-    );
+/// What the arguments are for: format, or image create - a filesystem made
+/// in one image file, from --source.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum FormatCmd { Format, Image }
 
-    print!("\
-bcachefs format - create a new bcachefs filesystem on one or more devices
-Usage: bcachefs format [OPTION]... <devices>
+fn opt_flags() -> OptFlags {
+    OptFlags::format | OptFlags::fs | OptFlags::device
+}
+const DEVICE_OPTIONS: &str = "Device options";
 
-Options:
-{fs_opts}\
-      --replicas=#             Sets both data and metadata replicas
-                               With erasure coding, data replicas are capped at 3 (RAID6)
-      --encrypted              Enable whole filesystem encryption (chacha20/poly1305)
-      --passphrase_file=file   File containing passphrase used for encryption/decryption
-      --no_passphrase          Store master encryption key unencrypted in superblock
-  -L, --fs_label=label
-  -U, --uuid=uuid
-      --superblock_size=size
-      --version=version        Create filesystem with specified on disk format version instead of the latest
-      --source=path            Initialize the bcachefs filesystem from this root directory
+fn format_cmd(cmd: FormatCmd) -> Command {
+    let (name, about, devices) = match cmd {
+        FormatCmd::Format => ("format", "Create a new bcachefs filesystem on one or more devices",
+                              Arg::new("devices").action(ArgAction::Append)),
+        FormatCmd::Image  => ("create", "Create a filesystem image from a directory",
+                              Arg::new("devices").value_name("image")),
+    };
+    let device_opts: Vec<_> = opts_with(OptFlags::device).map(|o| o.name()).collect();
 
-Device specific options:
-{dev_opts}\
-      --fs_size=size           Size of filesystem on device
-  -l, --label=label            Disk label
+    let cmd_args = match cmd {
+        FormatCmd::Format => vec![
+            long_arg("source").value_name("path")
+                .help("Initialize the bcachefs filesystem from this root directory"),
+            long_arg("no_initialize").action(ArgAction::SetTrue).conflicts_with("source")
+                .help("Don't initialize the filesystem: its first mount does"),
+        ],
+        FormatCmd::Image => vec![
+            long_arg("source").value_name("path").required(true)
+                .help("Source directory"),
+            long_arg("keep_alloc").short('a').action(ArgAction::SetTrue)
+                .help("Include allocation info in the filesystem\n\
+                       6.16+ regenerates alloc info on first rw mount"),
+        ],
+    };
 
-  -f, --force
-  -q, --quiet                  Only print errors
-  -v, --verbose                Verbose filesystem initialization
-  -h, --help                   Display this help and exit
-
-Device specific options must come before corresponding devices, e.g.
-  bcachefs format --label cache /dev/sdb /dev/sdc
-
-Report bugs to <linux-bcachefs@vger.kernel.org>
-");
+    Command::new(name)
+        .about(about)
+        .args_override_self(true)
+        .args(cmd_args)
+        .args(option_args(opt_flags(), false).into_iter().map(|a| {
+            let a = if a.get_id() == "label" { a.short('l') } else { a };
+            if device_opts.contains(&a.get_id().as_str()) { a.help_heading(DEVICE_OPTIONS) } else { a }
+        }))
+        .arg(long_arg("replicas").value_name("#").action(ArgAction::Append)
+             .value_parser(clap::value_parser!(u8).range(1..=REPLICAS_MAX as i64))
+             .help("Sets both data and metadata replicas\n\
+                    With erasure coding, data replicas are capped at 3 (RAID6)"))
+        .arg(long_arg("encrypted").action(ArgAction::SetTrue)
+             .help("Enable whole filesystem encryption (chacha20/poly1305)"))
+        .arg(long_arg("passphrase_file").value_name("file").requires("encrypted")
+             .help("File containing passphrase used for encryption/decryption"))
+        .arg(long_arg("no_passphrase").action(ArgAction::SetTrue).conflicts_with("passphrase_file")
+             .help("Store master encryption key unencrypted in superblock"))
+        .arg(long_arg("fs_label").short('L').value_name("label").help("Filesystem label"))
+        .arg(long_arg("uuid").short('U').value_parser(uuid::Uuid::parse_str).help("Filesystem UUID"))
+        .arg(long_arg("superblock_size").value_name("size").value_parser(parse_human_size))
+        .arg(long_arg("version").value_name("version").value_parser(version_parse)
+             .help("Create filesystem with specified on disk format version instead of the latest"))
+        .arg(long_arg("fs_size").value_name("size").value_parser(parse_human_size)
+             .action(ArgAction::Append).help_heading(DEVICE_OPTIONS)
+             .help("Size of filesystem on device"))
+        .arg(Arg::new("force").short('f').long("force").action(ArgAction::SetTrue)
+             .help("Format over an existing filesystem or partition table without asking, \
+                    and a multipath component"))
+        .arg(Arg::new("quiet").short('q').long("quiet").action(ArgAction::SetTrue)
+             .help("Only print errors"))
+        // --verbose is the opts table's
+        .arg(Arg::new("v").short('v').action(ArgAction::Count)
+             .help("Verbose filesystem initialization"))
+        .arg(devices.required(true))
+        .after_help("Device options apply to the devices after them, e.g.\n  \
+                     bcachefs format --label cache /dev/sdb /dev/sdc")
 }
 
 /// Per-device configuration accumulated during parsing.
-struct DevConfig {
+#[derive(Clone, Default)]
+pub(crate) struct DevConfig {
     path: String,
     /// Device options that can only be resolved once the sb exists (labels):
     opt_strs: Vec<(&'static dyn Opt, String)>,
@@ -108,54 +134,61 @@ struct DevConfig {
     opts: OptsGiven,
 }
 
-/// Get the value for a long option, consuming the next argv entry if needed.
-pub(crate) fn take_opt_value<'a>(
-    inline_val: Option<&'a str>,
-    argv: &'a [String],
-    i: &mut usize,
-    name: &str,
-) -> Result<String> {
-    if let Some(v) = inline_val {
-        Ok(v.to_string())
-    } else {
-        *i += 1;
-        if *i >= argv.len() {
-            bail!("option --{} requires a value", name);
-        }
-        Ok(argv[*i].clone())
-    }
-}
-
-/// Get the value for a short option, consuming the next argv entry if needed.
-/// If the arg has chars after the flag letter (e.g. "-Lfoo"), use those.
-pub(crate) fn take_short_value(arg: &str, argv: &[String], i: &mut usize, flag: char) -> Result<String> {
-    if arg.len() > 2 {
-        Ok(arg[2..].to_string())
-    } else {
-        *i += 1;
-        if *i >= argv.len() {
-            bail!("-{} requires a value", flag);
-        }
-        Ok(argv[*i].clone())
+impl DevConfig {
+    pub(crate) fn dev_opts(&self) -> Result<DevOpts> {
+        let mut d = DevOpts::new(CString::new(self.path.as_str())?);
+        d.opt_strs = self.opt_strs.iter()
+            .map(|(id, v)| Ok((*id, CString::new(v.as_str())?)))
+            .collect::<Result<_>>()?;
+        d.fs_size = self.fs_size;
+        d.opts = self.opts;
+        Ok(d)
     }
 }
 
 /// Parsed format configuration — all state from argument parsing.
-struct FormatConfig {
-    devices:         Vec<DevConfig>,
-    force:           bool,
-    quiet:           bool,
-    initialize:      bool,
-    encrypted:       bool,
-    no_passphrase:   bool,
-    passphrase_file: Option<String>,
-    source:          Option<String>,
-    fs_label:        Option<String>,
-    uuid_bytes:      Option<[u8; 16]>,
-    format_version:  Option<MetadataVersion>,
-    superblock_size: u32,
-    fs_opts:         OptsGiven,
-    deferred_opts:   Vec<(&'static dyn Opt, String)>,
+pub(crate) struct FormatConfig {
+    pub(crate) devices:       Vec<DevConfig>,
+    force:                    bool,
+    pub(crate) verbosity:     u32,
+    initialize:               bool,
+    pub(crate) keep_alloc:    bool,
+    encrypted:                bool,
+    no_passphrase:            bool,
+    passphrase_file:          Option<String>,
+    pub(crate) source:        Option<String>,
+    fs_label:                 Option<String>,
+    uuid_bytes:               Option<[u8; 16]>,
+    format_version:           Option<MetadataVersion>,
+    superblock_size:          u32,
+    pub(crate) fs_opts:       OptsGiven,
+    pub(crate) deferred_opts: Vec<(&'static dyn Opt, String)>,
+}
+
+impl FormatConfig {
+    /// The passphrase to encrypt the master key with, if it's to be: from
+    /// --passphrase_file, or asked for.
+    pub(crate) fn passphrase(&self) -> Result<Option<Passphrase>> {
+        if !self.encrypted || self.no_passphrase {
+            return Ok(None);
+        }
+        Ok(Some(match &self.passphrase_file {
+            Some(path) => Passphrase::read_from_file(path)?,
+            None       => Passphrase::ask_for_new_passphrase()?,
+        }))
+    }
+
+    pub(crate) fn format_opts<'a>(&'a self, passphrase: Option<&'a Passphrase>) -> FormatOpts<'a> {
+        FormatOpts {
+            label:           self.fs_label.as_deref(),
+            uuid:            self.uuid_bytes,
+            version:         self.format_version.unwrap_or_else(kernel_format_version),
+            superblock_size: self.superblock_size,
+            encrypted:       self.encrypted,
+            passphrase,
+            no_sb_at_end:    false,
+        }
+    }
 }
 
 fn requested_replicas(fs_opts: &OptsGiven) -> u8 {
@@ -163,7 +196,7 @@ fn requested_replicas(fs_opts: &OptsGiven) -> u8 {
 }
 
 fn warn_same_parent_disk_replicas(cfg: &FormatConfig, devices: &[DevOpts]) {
-    if cfg.quiet {
+    if cfg.verbosity == 0 {
         return;
     }
 
@@ -207,216 +240,80 @@ fn warn_same_parent_disk_replicas(cfg: &FormatConfig, devices: &[DevOpts]) {
     );
 }
 
-fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
-    let opt_flags = OptFlags::format
-        | OptFlags::fs
-        | OptFlags::device;
+/// What the command line gives, in order: a device takes the device options
+/// given before it.
+enum Given<'a> {
+    Opt(&'static dyn Opt, String),
+    Replicas(u8),
+    FsSize(u64),
+    Device(&'a String),
+}
 
-    let mut devices: Vec<DevConfig> = Vec::new();
-    let mut force = false;
-    let mut no_passphrase = false;
-    let mut quiet = false;
-    let mut initialize = true;
-    let mut encrypted = false;
-    let mut passphrase_file: Option<String> = None;
-    let mut source: Option<String> = None;
-    let mut fs_label: Option<String> = None;
-    let mut uuid_bytes: Option<[u8; 16]> = None;
-    let mut format_version: Option<MetadataVersion> = None;
-    let mut superblock_size: u32 = SUPERBLOCK_SIZE_DEFAULT;
+pub(crate) fn parse_format_args(cmd: FormatCmd, argv: Vec<String>) -> Result<FormatConfig> {
+    let m = format_cmd(cmd).get_matches_from(argv);
 
-    // Per-device accumulator
-    let mut cur_dev_opt_strs: Vec<(&'static dyn Opt, String)> = Vec::new();
-    let mut cur_fs_size: u64 = 0;
-    let mut cur_dev_opts: OptsGiven = Default::default();
+    let mut given: Vec<_> = option_occurrences(&m, opt_flags()).into_iter()
+        .map(|(i, opt, v)| (i, Given::Opt(opt, v)))
+        .chain(occurrences(&m, "replicas").map(|(i, &r)| (i, Given::Replicas(r))))
+        .chain(occurrences(&m, "fs_size").map(|(i, &s)| (i, Given::FsSize(s))))
+        .chain(occurrences(&m, "devices").map(|(i, d)| (i, Given::Device(d))))
+        .collect();
+    given.sort_by_key(|g| g.0);
+
+    let mut devices = Vec::new();
+    let mut fs_opts = OptsGiven::default();
+    let mut deferred_opts = Vec::new();
+    // Device options are sticky: they apply to all subsequent devices until
+    // overridden by a new value.
+    let mut dev = DevConfig::default();
     let mut unconsumed_dev_option = false;
 
-    let mut fs_opts: OptsGiven = Default::default();
-    let mut deferred_opts: Vec<(&'static dyn Opt, String)> = Vec::new();
-
-    macro_rules! push_device {
-        ($path:expr) => {{
-            // Device options are sticky: they apply to all subsequent
-            // devices until overridden by a new value.
-            devices.push(DevConfig {
-                path: $path,
-                opt_strs: cur_dev_opt_strs.clone(),
-                fs_size: cur_fs_size,
-                opts: cur_dev_opts,
-            });
-            unconsumed_dev_option = false;
-        }};
-    }
-
-    // Sticky like cur_dev_opts: a new value for the same option replaces
-    // the old one.
-    macro_rules! push_dev_opt_str {
-        ($opt:expr, $val:expr) => {{
-            let opt: &'static dyn Opt = $opt;
-            cur_dev_opt_strs.retain(|(o, _)| o.index() != opt.index());
-            cur_dev_opt_strs.push((opt, $val));
-            unconsumed_dev_option = true;
-        }};
-    }
-
-    // Parse arguments (skip argv[0] which is the command/program name)
-    let mut i = 1;
-    while i < argv.len() {
-        let arg = &argv[i];
-
-        // Handle -- separator: everything after is device paths
-        if arg == "--" {
-            i += 1;
-            while i < argv.len() {
-                push_device!(argv[i].clone());
-                i += 1;
+    for (_, g) in given {
+        match g {
+            Given::Device(path) => {
+                devices.push(DevConfig { path: path.clone(), ..dev.clone() });
+                unconsumed_dev_option = false;
             }
-            break;
-        }
+            Given::FsSize(size) => {
+                dev.fs_size = size;
+                unconsumed_dev_option = true;
+            }
+            Given::Replicas(r) => {
+                fs_opts.set_metadata_replicas(r);
+                fs_opts.set_data_replicas(r);
+            }
+            Given::Opt(opt, val) => {
+                let parsed = parse_opt_val(opt, &val)?;
+                let is_dev = opt.has(OptFlags::device);
 
-        if arg.starts_with("--") && arg.len() > 2 {
-            let opt_part = &arg[2..];
-            let (raw_name, inline_val) = match opt_part.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (opt_part, None),
-            };
-            let name = raw_name.replace('-', "_");
-
-            if let Some((opt, negated)) = find_opt_negated(&name) {
-                if opt.flags().intersects(opt_flags) {
-                    let val_str = if negated {
-                        "0".to_string()
-                    } else if inline_val.is_none() && matches!(opt.ty(), bcachefs_kernel::opts::OptType::Bool) {
-                        "1".to_string()
-                    } else {
-                        take_opt_value(inline_val, &argv, &mut i, raw_name)?
-                    };
-
-                    let device = opt.flags().intersects(OptFlags::device);
-                    let opts = if device { &mut cur_dev_opts } else { &mut fs_opts };
-                    if !set_opt_val(opts, opt, &val_str)? {
-                        // Value needs a superblock to resolve against
-                        // (labels, targets); device option values are
-                        // per device, fs option values resolve once:
-                        if device {
-                            push_dev_opt_str!(opt, val_str);
-                        } else {
-                            deferred_opts.push((opt, val_str));
-                        }
-                    } else if device {
+                match (parsed, is_dev) {
+                    (Some(v), true) => {
+                        dev.opts.set_value(v);
                         unconsumed_dev_option = true;
                     }
-
-                    i += 1;
-                    continue;
-                }
-            }
-
-            // Format-specific long options
-            match name.as_str() {
-                "replicas" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    let v: u32 = val.parse().map_err(|_| anyhow!("invalid replicas"))?;
-                    if v == 0 || v > REPLICAS_MAX {
-                        bail!("invalid replicas");
+                    (Some(v), false) => if opt.has(OptFlags::fs) {
+                        fs_opts.set_value(v);
+                    },
+                    // Value needs a superblock to resolve against (labels,
+                    // targets); device option values are per device, fs
+                    // option values resolve once:
+                    (None, true) => {
+                        dev.opt_strs.retain(|(o, _)| o.index() != opt.index());
+                        dev.opt_strs.push((opt, val));
+                        unconsumed_dev_option = true;
                     }
-                    fs_opts.set_metadata_replicas(v as u8);
-                    fs_opts.set_data_replicas(v as u8);
+                    (None, false) => deferred_opts.push((opt, val)),
                 }
-                "encrypted" => encrypted = true,
-                "passphrase_file" => {
-                    passphrase_file =
-                        Some(take_opt_value(inline_val, &argv, &mut i, raw_name)?);
-                }
-                "no_passphrase" => no_passphrase = true,
-                "fs_label" => {
-                    fs_label = Some(take_opt_value(inline_val, &argv, &mut i, raw_name)?);
-                }
-                "uuid" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    let u = uuid::Uuid::parse_str(&val).map_err(|_| anyhow!("Bad uuid"))?;
-                    uuid_bytes = Some(*u.as_bytes());
-                }
-                "fs_size" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    cur_fs_size = parse_human_size(&val)?;
-                    unconsumed_dev_option = true;
-                }
-                "superblock_size" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    let size = parse_human_size(&val)?;
-                    superblock_size = (size >> 9) as u32;
-                }
-                "version" => {
-                    let val = take_opt_value(inline_val, &argv, &mut i, raw_name)?;
-                    format_version = Some(version_parse(&val)?);
-                }
-                "no_initialize" => initialize = false,
-                "source" => {
-                    source = Some(take_opt_value(inline_val, &argv, &mut i, raw_name)?);
-                }
-                "force" => force = true,
-                "quiet" => quiet = true,
-                "verbose" => {}
-                "help" => {
-                    format_usage();
-                    process::exit(0);
-                }
-                _ => bail!("unknown option: {}", arg),
             }
-
-            i += 1;
-            continue;
         }
-
-        if arg.starts_with('-') && arg.len() > 1 {
-            // Short options
-            match arg.as_bytes()[1] {
-                b'L' => {
-                    fs_label = Some(take_short_value(arg, &argv, &mut i, 'L')?);
-                }
-                b'l' => {
-                    let val = take_short_value(arg, &argv, &mut i, 'l')?;
-                    push_dev_opt_str!(&bcachefs_kernel::opts::opt::label, val);
-                }
-                b'U' => {
-                    let val = take_short_value(arg, &argv, &mut i, 'U')?;
-                    let u = uuid::Uuid::parse_str(&val).map_err(|_| anyhow!("Bad uuid"))?;
-                    uuid_bytes = Some(*u.as_bytes());
-                }
-                b'f' => force = true,
-                b'q' => quiet = true,
-                b'v' => {}
-                b'h' => {
-                    format_usage();
-                    process::exit(0);
-                }
-                _ => bail!("unknown option: {}", arg),
-            }
-
-            i += 1;
-            continue;
-        }
-
-        // Positional argument: device path
-        push_device!(arg.clone());
-        i += 1;
     }
 
-    // Validations
     if unconsumed_dev_option {
         bail!("Options for devices apply to subsequent devices; got a device option with no device");
     }
 
-    if devices.is_empty() {
-        format_usage();
-        bail!("Please supply a device");
-    }
-
-    if source.is_some() && !initialize {
-        bail!("--source, --no_initialize are incompatible");
-    }
-
+    let source = m.get_one::<String>("source").cloned();
+    let format_version = m.get_one::<MetadataVersion>("version").copied();
     if source.is_some() && format_version.is_some() {
         bail!("--version cannot be used with --source: populating the \
                filesystem runs the current code's write path, which upgrades \
@@ -425,57 +322,39 @@ fn parse_format_args(argv: Vec<String>) -> Result<FormatConfig> {
                alone, then populate using tools of that version.");
     }
 
-    if passphrase_file.is_some() && !encrypted {
-        bail!("--passphrase_file requires --encrypted");
-    }
-
-    if passphrase_file.is_some() && no_passphrase {
-        bail!("--passphrase_file, --no_passphrase are incompatible");
-    }
-
     Ok(FormatConfig {
         devices,
-        force,
-        quiet,
-        initialize,
-        encrypted,
-        no_passphrase,
-        passphrase_file,
+        force:           m.get_flag("force"),
+        verbosity:       if m.get_flag("quiet") { 0 } else { 1 + m.get_count("v") as u32 },
+        initialize:      !(cmd == FormatCmd::Format && m.get_flag("no_initialize")),
+        keep_alloc:      cmd == FormatCmd::Image && m.get_flag("keep_alloc"),
+        encrypted:       m.get_flag("encrypted"),
+        no_passphrase:   m.get_flag("no_passphrase"),
+        passphrase_file: m.get_one::<String>("passphrase_file").cloned(),
         source,
-        fs_label,
-        uuid_bytes,
+        fs_label:        m.get_one::<String>("fs_label").cloned(),
+        uuid_bytes:      m.get_one::<uuid::Uuid>("uuid").map(|u| *u.as_bytes()),
         format_version,
-        superblock_size,
+        superblock_size: m.get_one::<u64>("superblock_size")
+            .map_or(SUPERBLOCK_SIZE_DEFAULT, |&s| (s >> 9) as u32),
         fs_opts,
         deferred_opts,
     })
 }
 
 fn cmd_format(argv: Vec<String>) -> Result<()> {
-    let mut cfg = parse_format_args(argv)?;
-
-    // Handle encryption
-    let passphrase: Option<Passphrase> = if cfg.encrypted && !cfg.no_passphrase {
-        let p = if let Some(ref path) = cfg.passphrase_file {
-            Passphrase::read_from_file(path)?
-        } else {
-            Passphrase::ask_for_new_passphrase()?
-        };
-        cfg.initialize = false;
-        Some(p)
-    } else {
-        None
-    };
-
-    let kernel_version = kernel_format_version();
-    let current_version = MetadataVersion::CURRENT;
-    let version = cfg.format_version.unwrap_or(kernel_version);
+    let cfg = parse_format_args(FormatCmd::Format, argv)?;
+    let passphrase = cfg.passphrase()?;
+    let fmt_opts = cfg.format_opts(passphrase.as_ref());
+    let mut fs_opts = cfg.fs_opts;
+    let mut initialize = cfg.initialize && passphrase.is_none();
 
     if cfg.source.is_none() {
         if std::env::var_os("BCACHEFS_KERNEL_ONLY").is_some() {
-            cfg.initialize = false;
+            initialize = false;
         }
 
+        let (version, current_version) = (fmt_opts.version, MetadataVersion::CURRENT);
         if version != current_version {
             // Not an error: we format at whatever the running kernel supports,
             // and leave it to create the btree roots at first mount. Say so,
@@ -486,30 +365,12 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
                       (these tools support {}); the filesystem will be \
                       initialized when it is first mounted",
                      version, current_version);
-            cfg.initialize = false;
+            initialize = false;
         }
     }
 
-    let fmt_opts = FormatOpts {
-        label:           cfg.fs_label.as_deref(),
-        uuid:            cfg.uuid_bytes,
-        version,
-        superblock_size: cfg.superblock_size,
-        encrypted:       cfg.encrypted,
-        passphrase:      passphrase.as_ref(),
-        no_sb_at_end:    false,
-    };
-
     let mut devices: Vec<DevOpts> = cfg.devices.iter()
-        .map(|dev| {
-            let mut d = DevOpts::new(CString::new(dev.path.as_str())?);
-            d.opt_strs = dev.opt_strs.iter()
-                .map(|(id, v)| Ok((*id, CString::new(v.as_str())?)))
-                .collect::<Result<_>>()?;
-            d.fs_size = dev.fs_size;
-            d.opts = dev.opts;
-            Ok(d)
-        })
+        .map(DevConfig::dev_opts)
         .collect::<Result<_>>()?;
 
     // Open all devices for format
@@ -535,7 +396,7 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
     // (cpu-scaled, fs-size-capped, clamped to [0, 8]) is shard_bits_default(),
     // which superblock validate's rewrite of legacy bits=0 filesystems uses
     // too, so the two can't diverge.
-    if cfg.fs_opts.shard_inode_numbers_bits.is_none() {
+    if fs_opts.shard_inode_numbers_bits.is_none() {
         let nr_cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1) as u32;
@@ -551,19 +412,19 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
             d.fs_size
         }).sum();
 
-        let btree_node_bytes = cfg.fs_opts.btree_node_size_or_default() as u64;
+        let btree_node_bytes = fs_opts.btree_node_size_or_default() as u64;
 
         let bits = bcachefs_kernel::posix::inode::shard_bits_default(nr_cpus, total_fs_size,
                                                               btree_node_bytes);
-        cfg.fs_opts.set_shard_inode_numbers_bits(bits as u8);
+        fs_opts.set_shard_inode_numbers_bits(bits as u8);
     }
 
-    let Some(sb) = crate::commands::format_util::format(&cfg.deferred_opts, cfg.fs_opts, fmt_opts, &mut devices) else {
+    let Some(sb) = crate::commands::format_util::format(&cfg.deferred_opts, fs_opts, fmt_opts, &mut devices) else {
         bail!("format failed");
     };
 
     // Print superblock
-    if !cfg.quiet {
+    if cfg.verbosity != 0 {
         let mut buf = Printbuf::new();
         buf.set_human_readable(true);
         let fields = SbFieldType::members_v2.into();
@@ -573,7 +434,7 @@ fn cmd_format(argv: Vec<String>) -> Result<()> {
     drop(sb);
 
     // Initialize filesystem
-    if cfg.initialize {
+    if initialize {
         let dev_paths: Vec<PathBuf> = cfg.devices.iter().map(|d| PathBuf::from(&d.path)).collect();
         drop(devices);
 

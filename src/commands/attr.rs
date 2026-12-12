@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
-use bcachefs_kernel::opts::OptFlags;
+use bcachefs_kernel::opts::{opt, Opt, OptFlags};
 use clap::{Arg, ArgAction, Command};
 use rustix::fs::{removexattr, setxattr, statx, AtFlags, StatxFlags, XattrFlags};
 use walkdir::cursor::Cursor;
@@ -72,7 +72,7 @@ fn remove_bcachefs_attr(path: &Path, attr_name: &str) {
 
 /// @opts set on @path, and if it's a directory, reinherited down it: how
 /// many of its descendants failed to.
-fn do_setattr(path: &Path, opts: &[(String, String)], remove_all: bool) -> Result<usize> {
+fn do_setattr(path: &Path, opts: &[(&dyn Opt, String)], remove_all: bool) -> Result<usize> {
     let is_dir = std::fs::metadata(path)
         .with_context(|| format!("stat {}", path.display()))?
         .is_dir();
@@ -83,18 +83,19 @@ fn do_setattr(path: &Path, opts: &[(String, String)], remove_all: bool) -> Resul
                 .with_context(|| format!("reading directory {}", path.display()))?
                 .next().is_some();
 
-        for name in opts::option_names(OptFlags::inode) {
+        for opt in opts::opts_with(OptFlags::inode) {
             // These change how a directory's names hash: the kernel refuses
             // to change them on a nonempty directory, and casefold is
             // directory-only
-            if nonempty_dir && (name == "casefold" || name == "inodes_32bit") { continue }
-            if !is_dir && name == "casefold" { continue }
-            remove_bcachefs_attr(path, &format!("bcachefs.{}", name));
+            let i = opt.index();
+            if nonempty_dir && (i == opt::casefold::INDEX || i == opt::inodes_32bit::INDEX) { continue }
+            if !is_dir && i == opt::casefold::INDEX { continue }
+            remove_bcachefs_attr(path, &format!("bcachefs.{}", opt.name()));
         }
     }
 
-    for (name, value) in opts {
-        let attr = format!("bcachefs.{}", name);
+    for (opt, value) in opts {
+        let attr = format!("bcachefs.{}", opt.name());
 
         if value == "-" {
             remove_bcachefs_attr(path, &attr);
@@ -202,12 +203,11 @@ fn cmd_getattr(argv: Vec<String>) -> Result<()> {
     let all = matches.get_flag("all");
     let prefix = if effective { "bcachefs_effective" } else { "bcachefs" };
     let files: Vec<&String> = matches.get_many("files").unwrap().collect();
-    let names = opts::option_names(OptFlags::inode);
     let multi_file = files.len() > 1;
 
     for file in files {
         let path = Path::new(file);
-        for name in &names {
+        for name in opts::opts_with(OptFlags::inode).map(|opt| opt.name()) {
             let value = match read_bcachefs_attr(path, &format!("{prefix}.{name}"))? {
                 Some(value) => value,
                 None if all => "-".into(),
