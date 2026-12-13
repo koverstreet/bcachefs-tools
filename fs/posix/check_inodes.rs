@@ -15,7 +15,7 @@ use crate::posix::inode_format::InodeFlags;
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{S_IFBLK, S_IFCHR};
-use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, SnapshotState};
+use crate::snapshots::format::{BCACHEFS_GONE_SUBVOL, BCACHEFS_ROOT_SUBVOL, Snapshot, SnapshotState};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::{check, inode, inode_opts, namei, str_hash};
 use crate::errcode::{Errcode, BchError, Found};
@@ -30,8 +30,8 @@ use core::fmt;
 use crate::format::{Bpos, Btree, Set};
 
 struct CheckInodes {
-    /// The oldest version the current key sees: every version takes its hash
-    /// info from it.
+    /// The oldest version the current key sees: check_inode_versions() holds
+    /// every version to it.
     snapshot_root: InodeUnpacked,
 }
 
@@ -245,6 +245,56 @@ fn write_if_changed(
     fs.log().err_msg(inode::fsck_write(t, u), message!("in fsck updating inode"))
 }
 
+/// The snapshot versions of an inum agree on what's the inum's, not the
+/// version's: its hash info, and whether it's a subvolume root. Each version
+/// is checked against its snapshot root, the oldest version it descends from.
+/// Whether @u, at a leaf if @leaf, changed.
+fn check_inode_versions(
+    t:    &TransAttempt<'_, '_>,
+    u:    &mut InodeUnpacked,
+    leaf: bool,
+    st:   &mut CheckInodes,
+) -> Result<bool, BchError> {
+    if st.snapshot_root.bi_inum != u.bi_inum ||
+       !snapshot::is_ancestor(t, u.bi_snapshot, st.snapshot_root.bi_snapshot) {
+        st.snapshot_root = inode::find_oldest_snapshot(t, u.bi_inum, u.bi_snapshot)?;
+    }
+    let root = &mut st.snapshot_root;
+
+    if u.bi_hash_seed != root.bi_hash_seed ||
+       u.str_hash() != root.str_hash() {
+        str_hash::repair_inode_hash_info(t, u, root)?;
+    }
+
+    // Leaves say whether it's a subvolume root: check_subvol() and
+    // check_inode_subvol() hold them to the subvolumes btree. What disagrees
+    // with them is an old version an older fsck stripped, when its subvolume
+    // was deleted - so of two versions that disagree, the one that says no is
+    // wrong, unless it's a leaf.
+    if (u.bi_subvol != 0) == (root.bi_subvol != 0) {
+        return Ok(false);
+    }
+
+    if u.bi_subvol != 0 {
+        // Ancestors have higher IDs: the snapshot root is repaired when the
+        // walk gets to it, against this. Not written from here - the walk
+        // wouldn't see the write.
+        root.bi_subvol = BCACHEFS_GONE_SUBVOL;
+        return Ok(false);
+    }
+
+    if leaf ||
+       !fsck_err!(t, inode_snapshot_subvol_root_mismatch,
+                  "inum {}: old version in snapshot {} of a subvolume root has bi_subvol 0\n{u}\n\
+                   marking it as one whose subvolume is gone",
+                  u.bi_inum, u.bi_snapshot)? {
+        return Ok(false);
+    }
+
+    u.bi_subvol = BCACHEFS_GONE_SUBVOL;
+    Ok(true)
+}
+
 fn check_inode<'t>(
     t:    &TransAttempt<'_, 't>,
     iter: &BtreeIter<'t>,
@@ -265,23 +315,18 @@ fn check_inode<'t>(
     let mut u = inode::unpack(fs, k);
     assert_eq!(u.bi_snapshot, pos.snapshot);
 
-    if st.snapshot_root.bi_inum != u.bi_inum ||
-       !snapshot::is_ancestor(t, u.bi_snapshot, st.snapshot_root.bi_snapshot) {
-        st.snapshot_root = inode::find_oldest_snapshot(t, u.bi_inum, u.bi_snapshot)?;
-    }
-
-    if u.bi_hash_seed != st.snapshot_root.bi_hash_seed ||
-       u.str_hash() != st.snapshot_root.str_hash() {
-        str_hash::repair_inode_hash_info(t, &mut u, &st.snapshot_root)?;
-    }
-
     let mut changed = false;
 
     // First: the rest - and the passes after - read bi_subvol, and a leaf's is
     // what says whether the inum is a subvolume root
-    if u.bi_subvol != 0 && fs.snapshots.is_leaf(pos.snapshot)? {
+    let leaf = fs.snapshots.is_leaf(pos.snapshot)?;
+    if u.bi_subvol != 0 && leaf {
         changed |= check_inode_subvol(t, pos, &mut u)?;
     }
+
+    // After the leaf check, whose answer it carries to the old versions above;
+    // before the backpointer check, which exempts an old version of a root
+    changed |= check_inode_versions(t, &mut u, leaf, st)?;
 
     // ENOENT: a disconnected inode, which a later pass fixes
     fs.log().err_msg(namei::check_inode_has_case_insensitive(t, &mut u, &mut changed)

@@ -270,6 +270,7 @@ pub enum SbErrorId {
     inode_str_hash_invalid = 194,
     inode_v3_fields_start_bad = 195,
     #[flags(AUTOFIX)] inode_snapshot_mismatch = 196,
+    #[flags(AUTOFIX)] inode_snapshot_subvol_root_mismatch = 446,
     #[flags(AUTOFIX)] snapshot_key_missing_inode_snapshot = 314,
     inode_unlinked_but_clean = 197,
     inode_unlinked_but_nlink_nonzero = 198,

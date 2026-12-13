@@ -7,6 +7,10 @@ use cstruct_macros::{stable_enum, bitfield, grown, sized_val, BitfieldMembers, M
 
 pub const BCACHEFS_ROOT_SUBVOL: u32 = 1;
 
+/// bi_subvol of an old version of a subvolume root whose subvolume is gone.
+/// Subvolume IDs stop at i32::MAX (subvol_pos_bad), so it never names one.
+pub const BCACHEFS_GONE_SUBVOL: u32 = u32::MAX;
+
 #[sum_refinements::summand]
 #[grown(from = creation_parent, bkey)]
 #[repr(C)]
