@@ -118,16 +118,8 @@ impl fmt::Display for MaybeSnapshot<'_> {
     }
 }
 
-enum SubvolCheck {
-    Ok,
-    Repaired,
-    /// The caller recreates the subvolume key with this root inode, and skips
-    /// the rest of the checks.
-    Reconstruct(u64),
-}
-
 /// The subvolume must exist and point back at this inode, at a snapshot that
-/// sees this version.
+/// sees this version. Whether @u changed.
 ///
 /// Only for a version at a leaf. bi_subvol at an interior node means something
 /// only as seen through a leaf, and that's checked from the subvolume's side:
@@ -143,7 +135,7 @@ fn check_inode_subvol(
     t:     &TransAttempt<'_, '_>,
     pos:   Bpos,
     u:     &mut InodeUnpacked,
-) -> Result<SubvolCheck, BchError> {
+) -> Result<bool, BchError> {
     let fs = t.fs();
 
     let subvol   = subvolume::get(t, u.bi_subvol, false).found()?;
@@ -161,7 +153,8 @@ fn check_inode_subvol(
 
     if subvol.is_none() && (fs.btree_lost_data(Btree::subvolumes) || snapshot_agrees) {
         let root = check::reconstruct_subvol_root(t, pos.snapshot, u.bi_subvol, Some(u.bi_inum))?;
-        return Ok(SubvolCheck::Reconstruct(root));
+        check::reconstruct_subvol(t, pos.snapshot, u.bi_subvol, root)?;
+        return Ok(false);
     }
 
     // No exemption for a missing subvolume: an unlinked one still resolves, and
@@ -172,7 +165,7 @@ fn check_inode_subvol(
     // Except the root subvolume, which always exists (check_root() recreates
     // it): stripping bi_subvol would reattach the root directory in lost+found.
     if subvol.is_none() && u.bi_subvol == BCACHEFS_ROOT_SUBVOL {
-        return Ok(SubvolCheck::Ok);
+        return Ok(false);
     }
 
     let snap = MaybeSnapshot(snapshot.as_ref());
@@ -191,12 +184,12 @@ fn check_inode_subvol(
                          u.bi_snapshot)?,
     };
     if !repair {
-        return Ok(SubvolCheck::Ok);
+        return Ok(false);
     }
 
     u.bi_subvol        = 0;
     u.bi_parent_subvol = 0;
-    Ok(SubvolCheck::Repaired)
+    Ok(true)
 }
 
 /// An unlinked directory is allowed if it's an unlinked subvolume's root -
@@ -283,6 +276,12 @@ fn check_inode<'t>(
     }
 
     let mut changed = false;
+
+    // First: the rest - and the passes after - read bi_subvol, and a leaf's is
+    // what says whether the inum is a subvolume root
+    if u.bi_subvol != 0 && fs.snapshots.is_leaf(pos.snapshot)? {
+        changed |= check_inode_subvol(t, pos, &mut u)?;
+    }
 
     // ENOENT: a disconnected inode, which a later pass fixes
     fs.log().err_msg(namei::check_inode_has_case_insensitive(t, &mut u, &mut changed)
@@ -372,17 +371,6 @@ fn check_inode<'t>(
                         "inode has BCH_INODE_has_{}_acl set but no acl xattr\n{u}", acl.name())? {
             u.set_flag(acl.inode_flag(), false);
             changed = true;
-        }
-    }
-
-    if u.bi_subvol != 0 && fs.snapshots.is_leaf(pos.snapshot)? {
-        match check_inode_subvol(t, pos, &mut u)? {
-            SubvolCheck::Ok                => {}
-            SubvolCheck::Repaired          => changed = true,
-            SubvolCheck::Reconstruct(root) => {
-                check::reconstruct_subvol(t, pos.snapshot, u.bi_subvol, root)?;
-                return write_if_changed(t, &mut u, changed);
-            }
         }
     }
 

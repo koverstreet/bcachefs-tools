@@ -180,7 +180,7 @@ pub enum RecoveryPass {
     /// Validate inode fields (mode, flags, i_size, bi_subvol), delete
     /// orphaned unlinked inodes, repair invalid backpointers
     #[stable(24)] #[when(FSCK)]
-    #[depends(check_snapshots, delete_dead_snapshots)]
+    #[depends(check_snapshots, check_subvols, delete_dead_snapshots)]
     check_inodes,
     /// Validate extent keys: owning inode exists, snapshot valid, no
     /// overlaps, i_size and i_sectors consistent
