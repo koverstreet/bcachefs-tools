@@ -906,21 +906,26 @@ impl<'a> DevReader<'a> {
         self.seqs()[bucket]
     }
 
-    fn read_live(&mut self, read: &ReadLock<'_>, mut order: Vec<(usize, u64)>) -> Result<(), BchError> {
-        let nr = self.nr();
-
+    /*
+     * Read the buckets in @order - (bucket, the seq of its first entry) - and
+     * return the oldest one we keep, if what we read reaches back to last_seq:
+     * a bucket whose first entry is at or before it. None if it doesn't.
+     */
+    fn read_live(&mut self, read: &ReadLock<'_>, order: &mut [(usize, u64)]) -> Result<Option<usize>, BchError> {
         /*
          * Sort by seq descending, then read in that order. Once
          * we've read past what we keep (last_seq, or the journal
          * scrub's start), all remaining buckets are dead — stop.
          */
-        heapsort_by(&mut order, |a, b| b.1.cmp(&a.1));
+        heapsort_by(order, |a, b| b.1.cmp(&a.1));
 
         let mut last_seq_idx = 0;
+        let mut oldest_first_seq = u64::MAX;
         let mut nr_read = 0;
-        for &(bucket, _) in order.iter() {
+        for &(bucket, first_seq) in order.iter() {
             self.read_bucket(read, bucket)?;
             nr_read += 1;
+            oldest_first_seq = first_seq;
 
             let keep_from = read.lock().keep_from();
 
@@ -936,6 +941,16 @@ impl<'a> DevReader<'a> {
             last_seq_idx = bucket;
         }
 
+        if self.fs.opts.verbose.get() {
+            self.ca.log().info(message!("journal read: {}/{} buckets read", nr_read, self.nr()));
+        }
+
+        let last_seq = read.lock().last_seq;
+        Ok((last_seq != 0 && oldest_first_seq <= last_seq).then_some(last_seq_idx))
+    }
+
+    fn check_monotonic(&self, last_seq_idx: usize) {
+        let nr = self.nr();
         let bucket_seq = self.seqs();
 
         /* Find write head — bucket with max seq among all buckets */
@@ -950,11 +965,6 @@ impl<'a> DevReader<'a> {
             violations.to_text(&mut msg);
             sb_error_count(self.fs, id::journal_bucket_seq_not_monotonic);
         }
-
-        if self.fs.opts.verbose.get() {
-            self.ca.log().info(message!("journal read: {}/{} buckets read", nr_read, nr));
-        }
-        Ok(())
     }
 
     fn read_device(mut self, read: &ReadLock<'_>, full_read: bool) -> Result<Found, BchError> {
@@ -967,26 +977,56 @@ impl<'a> DevReader<'a> {
          *
          * Skip when reading the entire journal is requested (fsck, debugging).
          */
-        let order = if !self.fs.opts.read_entire_journal.get() && nr > 32 && !full_read {
-            /*
-             * Fast path: O(log nr + dirty_size) peeks via binary search +
-             * monotonic backwards walk. bsearch_collect handles its own
-             * fallback internally (rebuilds order from all peeked buckets if
-             * bsearch / walk fails). An empty order on return means the
-             * journal itself is empty -> slow full-bucket-read.
-             */
-            let mut peeked = Vec::from_elem(false, nr)?;
-            bsearch_collect(nr, |i| self.peek_once(&mut peeked, i))?
-        } else {
-            Vec::new()
-        };
+        if self.fs.opts.read_entire_journal.get() || nr <= 32 || full_read {
+            return self.read_all(read);
+        }
 
-        if !order.is_empty() {
-            self.read_live(read, order)?;
-        } else {
-            for i in 0..nr {
-                self.read_bucket(read, i)?;
+        /*
+         * Fast path: O(log nr + dirty_size) peeks via binary search +
+         * monotonic backwards walk. bsearch_collect handles its own
+         * fallback internally (rebuilds order from all peeked buckets if
+         * bsearch / walk fails). An empty order on return means the
+         * journal itself is empty -> slow full-bucket-read.
+         */
+        let mut peeked = Vec::from_elem(false, nr)?;
+        let mut order = bsearch_collect(nr, |i| self.peek_once(&mut peeked, i))?;
+        if order.is_empty() {
+            return self.read_all(read);
+        }
+
+        if let Some(last_seq_idx) = self.read_live(read, &mut order)? {
+            self.check_monotonic(last_seq_idx);
+            return Ok(self.found);
+        }
+
+        /*
+         * The walk back from the write head stops at the first empty bucket,
+         * and a crash can leave one among the live buckets: a journal write
+         * in flight that never landed, its bucket discarded, with newer
+         * writes completed past it. Then what we read doesn't reach back to
+         * last_seq - it may not have found a flush entry at all. Peek every
+         * bucket, and read the ones that aren't empty that we haven't.
+         *
+         * Not checked for monotonic: the empty bucket that sent us here isn't.
+         */
+        let mut done = Vec::from_elem(false, nr)?;
+        for &(bucket, _) in order.iter() {
+            done[bucket] = true;
+        }
+        let mut rest = Vec::new();
+        for i in (0..nr).filter(|&i| !done[i]) {
+            let seq = self.peek_once(&mut peeked, i);
+            if seq != 0 {
+                rest.push((i, seq))?;
             }
+        }
+        self.read_live(read, &mut rest)?;
+        Ok(self.found)
+    }
+
+    fn read_all(mut self, read: &ReadLock<'_>) -> Result<Found, BchError> {
+        for i in 0..self.nr() {
+            self.read_bucket(read, i)?;
         }
         Ok(self.found)
     }
