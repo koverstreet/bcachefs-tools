@@ -14,4 +14,6 @@ path = "install.rs"
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
+# The staged workspace's manifest, from ours, and cargo vendor's source config
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 walkdir = "3.1"

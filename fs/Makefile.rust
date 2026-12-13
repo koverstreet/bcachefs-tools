@@ -11,27 +11,30 @@
 # (Makefile.rust.vendor); failing both, say why. BCACHEFS_RUST_VENDOR=1 forces
 # the vendored one, for testing.
 
+CARGO ?= cargo
+bch-cargo-target := $(abspath $(obj)/cargo-target)
+
+# In a tree install_dkms made, the crates cargo builds ours from are vendored
+# beside them (dkms/install.rs: vendor()), and built from offline: the source
+# replacements it wrote, for the directory where the tree is now.
+bch-cargo-vendor := $(wildcard $(abspath $(src)/../cargo-vendor))
+bch-cargo-vendor-env := $(if $(bch-cargo-vendor),CARGO_HOME='$(abspath $(obj)/cargo-home)')
+bch-cargo-vendor-flags := $(if $(bch-cargo-vendor),--offline \
+	--config '$(abspath $(src)/../cargo-vendor.toml)' \
+	--config 'source.vendored-sources.directory="$(bch-cargo-vendor)"')
+
 # bindgen: its CLI at the version Cargo.lock has (os/linux_kernel/bindgen), not
 # the distro's - a bindgen we haven't built with can get a struct's layout
-# wrong, and nothing notices (0.73: task_struct). Built from the sources
-# install_dkms vendored beside it, offline, when there are some; built now,
-# not as a target, as the kernel's rust_is_available.sh checks the bindgen
-# we'll use (rust-available.sh). cargo leaves the binary alone when nothing
-# changed.
-CARGO ?= cargo
+# wrong, and nothing notices (0.73: task_struct). Built now, not as a target,
+# as the kernel's rust_is_available.sh checks the bindgen we'll use
+# (rust-available.sh). cargo leaves the binary alone when nothing changed.
 bch-bindgen-src := $(abspath $(src)/../os/linux_kernel/bindgen)
-bch-bindgen-vendor := $(wildcard $(bch-bindgen-src)/vendor)
-bch-cargo-target := $(abspath $(obj)/cargo-target)
 BINDGEN := $(bch-cargo-target)/release/bcachefs-bindgen
 
 ifneq ($(.DEFAULT_GOAL),__clean)
-$(shell env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS RUSTC='$(HOSTRUSTC)'	\
-	$(if $(bch-bindgen-vendor),CARGO_HOME='$(abspath $(obj)/cargo-home)')	\
+$(shell env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS RUSTC='$(HOSTRUSTC)' $(bch-cargo-vendor-env) \
 	$(CARGO) build --quiet --release --locked --target-dir '$(bch-cargo-target)' \
-	--manifest-path '$(bch-bindgen-src)/Cargo.toml'				\
-	$(if $(bch-bindgen-vendor),--offline					\
-		--config 'source.crates-io.replace-with="bch-vendor"'		\
-		--config 'source.bch-vendor.directory="$(bch-bindgen-vendor)"') >&2)
+	--manifest-path '$(bch-bindgen-src)/Cargo.toml' $(bch-cargo-vendor-flags) >&2)
 endif
 
 # Can we build against the kernel's Rust, or our own? "y", or why not.
@@ -352,8 +355,9 @@ quiet_cmd_bch_cargo = CARGO   $@
 	RUSTC='$(RUSTC)' RUSTC_BOOTSTRAP=1 CARGO_PROFILE_RELEASE_DEBUG=false \
 	OBJTREE='$(bch-rust-objtree)' RUST_MODFILE='$(modfile)' \
 	BCACHEFS_GEN_DIR='$(abspath $(obj)/rust)' \
+	$(bch-cargo-vendor-env) \
 	$(CARGO) $(if $(filter %.json,$(bch-kernel-target)),$(bch-cargo-json-flag)) \
-	rustc --quiet --release --locked --lib --no-default-features \
+	rustc --quiet --release --locked --lib --no-default-features $(bch-cargo-vendor-flags) \
 	--manifest-path '$(abspath $(src))/Cargo.toml' \
 	--target '$(if $(filter %.json,$(bch-kernel-target)),$(abspath $(bch-kernel-target)),$(bch-kernel-target))' \
 	--target-dir '$(bch-cargo-target)' \
@@ -388,6 +392,8 @@ endif
 # what they use of it is inlined into them, else they'd call Rust built
 # without their ISA, which the check fails on. They run between
 # kernel_fpu_begin() and kernel_fpu_end() (os/linux_kernel/simd.rs).
+#
+# From install_dkms's vendored crates: the version cargo builds g2p with.
 #
 # After Makefile.rust.vendor: its target.json is the kernel's target then.
 ifneq ($(bch-g2pk-hf),)
@@ -431,7 +437,7 @@ $(obj)/g2p_kernels_hf.o: private rs-flags := --cap-lints=allow --cfg g2p_export 
 	$(if $(call bch-rustc-min,108900),--cfg g2p_avx512)
 $(obj)/g2p_kernels_hf.o: private rs-post = ; if $(NM) -u $@ | grep -E ' (_R|_ZN)'; then \
 	echo >&2 "bcachefs: $@ calls the Rust above, built without its kernels' ISA"; rm $@; false; fi
-$(obj)/g2p_kernels_hf.o: $(src)/vendor/g2p-kernels/src/lib.rs $(bch-hf-metas) FORCE
+$(obj)/g2p_kernels_hf.o: $(src)/../cargo-vendor/g2p-kernels/src/lib.rs $(bch-hf-metas) FORCE
 	$(call if_changed_dep,bch_hf)
 
 bch-rust-gc-in += g2p_kernels_hf.o

@@ -22,12 +22,6 @@ default = ["std"]
 # wipes key material with a hand-rolled volatile memset instead (see mod.rs).
 std = ["bcachefs-errno/std", "dep:zeroize", "dep:linux-keyutils"]
 
-# What the module builds of a dependency outside cargo (Makefile.rust): g2p's
-# kernels, hard-float. install_dkms copies its source, from cargo's
-# (dkms/install.rs).
-[package.metadata.dkms]
-crates = ["g2p-kernels"]
-
 # Both builds', as the kernel takes them - no std: each build's table below
 # adds its own.
 [dependencies]
