@@ -440,27 +440,23 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
         let below = snapshot::is_ancestor(t, id, inode.bi_snapshot) &&
             !whiteouts_done.iter().any(|&w| snapshot::is_ancestor(t, id, w));
 
-        // Deleted there: the dirent would name nothing (dirent_to_overwritten_inode)
-        let mut hide = below && child.is_none();
-
-        let child = child.as_mut().filter(|child| {
-            below &&
+        let hide = below && match child.as_mut() {
+            // Deleted there: the dirent would name nothing (dirent_to_overwritten_inode)
+            None => true,
             // Fixed by an earlier partial commit. Before inode_should_reattach():
-            // with a backpointer, it would take the whiteout arm and dangle
-            (child.bi_dir, child.bi_dir_offset) != (inode.bi_dir, inode.bi_dir_offset)
-        });
-
-        if let Some(child) = child {
-            if inode_should_reattach(child) {
+            // with a backpointer, it would take the hide arm and dangle
+            Some(child) if (child.bi_dir, child.bi_dir_offset) ==
+                           (inode.bi_dir, inode.bi_dir_offset) => false,
+            Some(child) if inode_should_reattach(child) => {
                 iter.set_snapshot(id);
                 child.bi_dir        = inode.bi_dir;
                 child.bi_dir_offset = inode.bi_dir_offset;
                 inode::write_flags(t, &mut iter, child,
                                    UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
-            } else {
-                hide = true;
+                false
             }
-        }
+            Some(_) => true,
+        };
 
         if hide {
             maybe_delete_dirent(t, spos(lostfound.bi_inum, inode.bi_dir_offset,
