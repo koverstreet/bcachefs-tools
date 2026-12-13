@@ -274,20 +274,18 @@ fn lookup_lostfound(t: &TransAttempt<'_, '_>, snapshot: u32)
 }
 
 /// Whether @inode is unreachable and has to be reattached: no backpointer,
-/// not unlinked, and not the root or an old version of a subvolume root.
-/// @subvol_root: whether its inum is one, which an old version's bi_subvol
-/// can't say - it may predate the subvolume, or fsck may have stripped it.
-pub fn inode_should_reattach(inode: &InodeUnpacked, subvol_root: bool) -> bool {
+/// not unlinked, and not the root or an old version of a subvolume root -
+/// which check_inodes has marked as one, if an older fsck stripped it.
+pub fn inode_should_reattach(inode: &InodeUnpacked) -> bool {
     if inode.bi_inum == BCACHEFS_ROOT_INO as u64 && inode.bi_subvol == BCACHEFS_ROOT_SUBVOL {
         return false;
     }
 
     // A subvolume root has one dirent, in the parent subvolume, unversioned:
     // renamed after a snapshot, its old version is disconnected, as expected.
-    // Taking a snapshot always rewrites the root inode, so a version with
-    // has_child_snapshot is never the visible one. Reattached, it would go in
-    // the lost+found of its own snapshot tree - inside itself.
-    if subvol_root && inode.flag(InodeFlags::has_child_snapshot) {
+    // Reattached, it would go in the lost+found of its own snapshot tree -
+    // inside itself.
+    if inode.bi_subvol != 0 && inode.flag(InodeFlags::has_child_snapshot) {
         return false;
     }
 
@@ -453,7 +451,7 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
         });
 
         if let Some(child) = child {
-            if inode_should_reattach(child, child.bi_subvol != 0) {
+            if inode_should_reattach(child) {
                 iter.set_snapshot(id);
                 child.bi_dir        = inode.bi_dir;
                 child.bi_dir_offset = inode.bi_dir_offset;

@@ -29,23 +29,6 @@ use crate::posix::{check_dirents, inode, namei};
 use core::ops::ControlFlow;
 use crate::format::{Bpos, Btree};
 
-/// Whether this inum is a subvolume root, from the first version seen.
-///
-/// bi_subvol can't be read off an arbitrary version: taking a snapshot updates
-/// the new subvolume's root inode but not the old one's, and older versions may
-/// predate the subvolume, so an old version of a root reads bi_subvol == 0.
-///
-/// The first version seen is one fsck maintains bi_subvol on: within an inum we
-/// visit snapshot IDs ascending, a snapshot's ID is less than its parent's
-/// (the snapshot key's validate), and only a descendant's version can shadow a
-/// version - so nothing shadows it. Being a subvolume root is a property of the
-/// inum, so the answer holds for every version.
-#[derive(Default)]
-struct SubvolRootSeen {
-    inum:           u64,
-    is_subvol_root: bool,
-}
-
 /// We find versions leaves first: walk @inode up to the oldest version that
 /// also needs reattaching.
 fn find_oldest_inode_needs_reattach(
@@ -70,7 +53,7 @@ fn find_oldest_inode_needs_reattach(
         };
 
         let parent = inode::unpack(fs, k);
-        if !inode_should_reattach(&parent, false) {
+        if !inode_should_reattach(&parent) {
             return Ok(ControlFlow::Break(()));
         }
 
@@ -232,9 +215,8 @@ fn reattach_via_descendant_dirent<'a, 't>(
 }
 
 fn check_unreachable_inode(
-    t:    &TransAttempt<'_, '_>,
-    k:    crate::btree::bkey::BkeySC<'_>,
-    seen: &mut SubvolRootSeen,
+    t: &TransAttempt<'_, '_>,
+    k: crate::btree::bkey::BkeySC<'_>,
 ) -> Result<(), BchError> {
     let Some(k) = k.arm::<inode::Inodes>() else {
         return Ok(());
@@ -242,13 +224,7 @@ fn check_unreachable_inode(
 
     let mut u = inode::unpack(t.fs(), k);
 
-    // Every version, including those that don't need reattaching
-    if u.bi_inum != seen.inum {
-        seen.inum           = u.bi_inum;
-        seen.is_subvol_root = u.bi_subvol != 0;
-    }
-
-    if !inode_should_reattach(&u, seen.is_subvol_root) {
+    if !inode_should_reattach(&u) {
         return Ok(());
     }
 
@@ -257,7 +233,7 @@ fn check_unreachable_inode(
     // anyway reattached an ancestor - without bi_subvol - in lost+found, and
     // the root was then reachable twice: inode_dir_multiple_links, emergency
     // read-only (field report, 2026-08-04).
-    if !seen.is_subvol_root {
+    if u.bi_subvol == 0 {
         find_oldest_inode_needs_reattach(t, &mut u)?;
     }
 
@@ -286,14 +262,12 @@ fn check_unreachable_inodes(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
     let progress = Progress::recovery(fs, c"check_unreachable_inodes",
                                       &[Btree::inodes], &[]);
-    let mut seen = SubvolRootSeen::default();
-
     let mut iter = BtreeIter::new(&trans, Btree::inodes, POS_MIN,
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
 
     iter.for_each_commit(&trans, None, CommitFlags::NO_ENOSPC, |t, iter, k| {
         progress.update(t, iter)?;
-        check_unreachable_inode(t, k, &mut seen)
+        check_unreachable_inode(t, k)
     })
 }
 
