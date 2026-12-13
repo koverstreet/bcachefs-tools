@@ -115,10 +115,19 @@ run "
     export DEBFULLNAME='Kent Overstreet'
     cd /src
 
-    # Update changelog with correct version (use dch directly — gbp dch
-    # fails on detached HEAD and || true silently swallows the error)
-    dch --newversion '$DEB_VERSION' --distribution unstable --urgency medium \
-        'Release $NEW_VERSION'
+    # A release's changelog entry is in the tree - scripts/release.sh made it,
+    # and a tag without one doesn't build. A snapshot's is made here (dch
+    # directly: gbp dch fails on detached HEAD).
+    if [ -n '$TAG' ]; then
+        v=\$(dpkg-parsechangelog -S Version)
+        [ \"\$v\" = '$DEB_VERSION' ] || {
+            echo \"debian/changelog is at \$v, $TAG is $DEB_VERSION: tag with scripts/release.sh\" >&2
+            exit 1
+        }
+    else
+        dch --newversion '$DEB_VERSION' --distribution unstable --urgency medium \
+            'Snapshot $NEW_VERSION'
+    fi
 
     # Build source-only package
     dpkg-buildpackage -d -S -us -uc -nc

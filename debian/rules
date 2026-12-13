@@ -54,6 +54,15 @@ export CARGO_BUILD_TARGET = ${DEB_HOST_RUST_TYPE}
 %:
 	dh $@ --parallel --with dkms
 
+# The package's version is the changelog's, the program's is Cargo.toml's:
+# scripts/release.sh sets both. A snapshot is the last release's, plus
+# +git<date>.<commit>.
+CARGO_VERSION := $(shell sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+
+execute_before_dh_auto_configure:
+	@[ "$(firstword $(subst +, ,$(DEB_VERSION_UPSTREAM)))" = "$(CARGO_VERSION)" ] || \
+		{ echo "debian/changelog is at $(DEB_VERSION_UPSTREAM), Cargo.toml at $(CARGO_VERSION)" >&2; exit 1; }
+
 override_dh_auto_test:
 
 # Generate (Static-)Built-Using

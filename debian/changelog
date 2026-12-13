@@ -1,3 +1,9 @@
+bcachefs-tools (1:1.40.1) unstable; urgency=medium
+
+  * New upstream release; see Changelog.mdwn.
+
+ -- Kent Overstreet <kent.overstreet@linux.dev>  Sat, 12 Dec 2026 17:01:50 -0500
+
 bcachefs-tools (1:1.31.2~3) unstable; urgency=medium
 
   * Debian packaging: depend on linux-headers-generic, it will pull in the right one
