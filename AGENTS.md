@@ -79,15 +79,15 @@ later work can see what's been analyzed and what was decided.
 documentation for general consumption. Anything that belongs in the
 repository proper goes in `doc/`, written for that audience.
 
-Untracked means `make-release-tarball.sh`'s `git clean -xfd` deletes it,
-which it did, taking every note with it. So `.claude/` is a symlink out
-of the tree, to
+Untracked means a `git clean -xfd` deletes it, and the old release script's
+did, taking every note with it. So `.claude/` is a symlink out of the tree,
+to
 
     ~/.claude/projects/-home-kent-ktest-tests-fs-bcachefs-bcachefs-tools/notes
 
-The symlink is untracked too and gets removed by the same clean — but
-only the symlink. Recreate it with `ln -sfn` after a release; the notes
-themselves are never in the worktree.
+The symlink is untracked too, so a clean removes it - but only the
+symlink: recreate it with `ln -sfn`. scripts/release.sh builds tarballs in
+a worktree of its own and cleans nothing here.
 
 ### Calibrate to the risk
 
