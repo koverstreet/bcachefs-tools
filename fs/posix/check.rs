@@ -923,15 +923,18 @@ impl Default for SnapshotsSeen {
 
 impl Fs {
     /// fsck(8)'s exit status for what the filesystem's errors came to - 1
-    /// fixed, 4 left, 8 a fatal error, ORed - each said in @out.
+    /// fixed, 4 left, 8 a fatal error, ORed - each said in @out. And 64, which
+    /// fsck(8) doesn't use: the repair didn't converge, a second run had more
+    /// to fix.
     pub fn fsck_errcode(&self, out: &mut Printbuf) -> i32 {
         use crate::fs::FsFlag as Flag;
 
         let mut ret = 0;
         for (flag, bit, what) in [
-            (Flag::errors_fixed, 1, "errors fixed"),
-            (Flag::error,        4, "still has errors"),
-            (Flag::emergency_ro, 8, "fatal error (went emergency read-only)"),
+            (Flag::errors_fixed,     1,  "errors fixed"),
+            (Flag::error,            4,  "still has errors"),
+            (Flag::emergency_ro,     8,  "fatal error (went emergency read-only)"),
+            (Flag::fsck_unconverged, 64, "repair didn't converge: a second fsck run had more to fix"),
         ] {
             if self.flags.get(flag) {
                 out.write_bytes(self.name().to_bytes());

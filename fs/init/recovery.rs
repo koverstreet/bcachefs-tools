@@ -991,6 +991,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
            fs.flags.get(Flag::errors_not_fixed) {
             fs.log().err(message!("Second fsck run was not clean"));
             fs.flags.set(Flag::errors_not_fixed, true);
+            fs.flags.set(Flag::fsck_unconverged, true);
         }
 
         fs.flags.set(Flag::errors_fixed, saved_fixed);

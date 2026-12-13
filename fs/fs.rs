@@ -186,6 +186,8 @@ pub enum FsFlag {
     errors_fixed,
     errors_fixed_silent,
     errors_not_fixed,
+    /// fsck's verifying second run found more to repair
+    fsck_unconverged,
     no_invalid_checks,
     discard_mount_opt_set,
     sb_dirty,
