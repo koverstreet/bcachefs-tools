@@ -23,7 +23,7 @@ use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFDIR};
 use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags};
 use crate::posix::str_hash::HashInfo;
-use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, Subvolume};
+use crate::snapshots::format::{BCACHEFS_GONE_SUBVOL, BCACHEFS_ROOT_SUBVOL, Snapshot, Subvolume};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::dirent::{self, DType, Dirent, DirentTarget, Dirents};
 use crate::errcode::{Errcode, BchError, Found};
@@ -278,6 +278,12 @@ fn lookup_lostfound(t: &TransAttempt<'_, '_>, snapshot: u32)
 /// which check_inodes has marked as one, if an older fsck stripped it.
 pub fn inode_should_reattach(inode: &InodeUnpacked) -> bool {
     if inode.bi_inum == BCACHEFS_ROOT_INO as u64 && inode.bi_subvol == BCACHEFS_ROOT_SUBVOL {
+        return false;
+    }
+
+    // Reattaching a subvolume root reattaches its subvolume, and this one's is
+    // gone: nothing names it
+    if inode.bi_subvol == BCACHEFS_GONE_SUBVOL {
         return false;
     }
 
