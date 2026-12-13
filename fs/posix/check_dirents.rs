@@ -300,21 +300,14 @@ fn check_dirent_to_subvol<'t>(
     parent: u32,
 ) -> Result<(), BchError> {
     let k = d.k();
-    let parent = check_dirent_parent_subvol(t, iter, k, parent)?;
     let fs = t.fs();
 
-    let mut subvol_iter = BtreeIter::new(t, Btree::subvolumes, pos(0, child as u64),
-                                         BtreeIterFlags::empty());
-    let s = subvol_iter.peek_slot_typed::<Subvolume>(t).found()?;
-
-    // A deleted subvolume is a tombstone awaiting the sweep: missing, as get()
-    // would say - this is a raw read, for the key. Else the dirent outlives it,
-    // and fsck stops converging once the sweep removes it.
-    let s = s.filter(|s| {
-        s.v().state_decoded() != Some(SubvolumeState::deleted)
-    });
-
-    let Some(s) = s else {
+    // Before the parent: a dirent to a missing subvolume goes, whatever its
+    // parent - with both missing, there's no subvolume to move it to. A deleted
+    // subvolume is a tombstone awaiting the sweep, missing as get_key() says:
+    // else the dirent outlives it, and fsck stops converging once the sweep
+    // removes it.
+    let Some(s) = subvolume::get_key(t, child, false).found()? else {
         if inode_fsck_err!(t, k.k.p, dirent_to_missing_subvol,
                            "dirent points to missing subvolume\n{}", k.to_text(fs))? {
             dirent::fsck_remove(t, k.k.p)?;
@@ -322,23 +315,25 @@ fn check_dirent_to_subvol<'t>(
         return Ok(());
     };
 
-    let v = s.v();
-    let fs_path_parent  = v.fs_path_parent().get();
-    let target_inum     = v.inode.get();
-    let target_snapshot = v.snapshot.get();
+    let parent = check_dirent_parent_subvol(t, iter, k, parent)?;
 
-    if fs_path_parent != parent {
+    let target_inum     = s.v.inode.get();
+    let target_snapshot = s.v.snapshot.get();
+
+    if s.v.fs_path_parent().get() != parent {
         let mut path = Printbuf::new();
         namei::inum_to_path(t, SubvolInum { subvol: child, inum: target_inum }, &mut path)?;
 
         if fsck_err!(t, subvol_fs_path_parent_wrong,
                      "subvol with wrong fs_path_parent, should be {parent}\n{path}\n{}",
-                     s.to_text(fs))? {
+                     (&s).to_text(fs))? {
             // grown to a whole subvolume: one from before fs_path_parent is
             // shorter than the field
-            let mut n = t.bkey_make_mut_noupdate(s)?;
-            n.v_mut().fs_path_parent = parent.into();
-            t.update(&subvol_iter, n, UpdateTriggerFlags::empty())?;
+            t.bkey_get_mut::<Subvolume, _>(Btree::subvolumes, pos(0, child as u64),
+                                           BtreeIterFlags::CACHED, UpdateTriggerFlags::empty(), |n| {
+                n.v_mut().fs_path_parent = parent.into();
+                Ok(())
+            })?;
         }
     }
 
