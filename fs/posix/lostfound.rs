@@ -419,7 +419,7 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
     }
 
     // Descendant versions: point those that also need reattaching at the new
-    // dirent, and hide it from the rest
+    // dirent, and hide it from the rest, and from where the inode's deleted
     if inode.bi_subvol != 0 || fs.snapshots.is_leaf(inode.bi_snapshot)? {
         return Ok(());
     }
@@ -437,9 +437,14 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
         // already fixed are skipped below.
         t.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
 
+        let below = snapshot::is_ancestor(t, id, inode.bi_snapshot) &&
+            !whiteouts_done.iter().any(|&w| snapshot::is_ancestor(t, id, w));
+
+        // Deleted there: the dirent would name nothing (dirent_to_overwritten_inode)
+        let mut hide = below && child.is_none();
+
         let child = child.as_mut().filter(|child| {
-            snapshot::is_ancestor(t, id, inode.bi_snapshot) &&
-            !whiteouts_done.iter().any(|&w| snapshot::is_ancestor(t, id, w)) &&
+            below &&
             // Fixed by an earlier partial commit. Before inode_should_reattach():
             // with a backpointer, it would take the whiteout arm and dangle
             (child.bi_dir, child.bi_dir_offset) != (inode.bi_dir, inode.bi_dir_offset)
@@ -453,10 +458,14 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
                 inode::write_flags(t, &mut iter, child,
                                    UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
             } else {
-                maybe_delete_dirent(t, spos(lostfound.bi_inum, inode.bi_dir_offset,
-                                            dirent_snapshot), id)?;
-                whiteouts_done.push(id)?;
+                hide = true;
             }
+        }
+
+        if hide {
+            maybe_delete_dirent(t, spos(lostfound.bi_inum, inode.bi_dir_offset,
+                                        dirent_snapshot), id)?;
+            whiteouts_done.push(id)?;
         }
 
         if !iter.rewind() {
