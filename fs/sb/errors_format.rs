@@ -324,6 +324,7 @@ pub enum SbErrorId {
     #[flags(AUTOFIX)] dirent_to_missing_inode = 229,
     #[flags(AUTOFIX)] dirent_to_overwritten_inode = 302,
     #[flags(AUTOFIX)] dirent_to_missing_subvol = 230,
+    #[flags(AUTOFIX)] dirent_to_subvol_root_by_inum = 447,
     dirent_to_itself = 231,
     #[flags(AUTOFIX)] dirent_casefold_mismatch = 318,
     quota_type_invalid = 232,

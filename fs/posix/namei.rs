@@ -1007,6 +1007,24 @@ fn __check_dirent_target(
 ) -> Result<bool, BchError> {
     let fs = t.fs();
 
+    // A subvolume root is reached by its subvolume, through a DT_SUBVOL dirent:
+    // one by inode number goes - not retyped, which would name its subvolume a
+    // second time, or BCACHEFS_GONE_SUBVOL for an old version whose subvolume is
+    // gone
+    if matches!(d.target(), DirentTarget::Inode { .. }) && target.bi_subvol != 0 {
+        if !in_fsck {
+            return Err(fs.err(Errcode::ENOENT_dirent_doesnt_match_inode));
+        }
+
+        if fsck_err!(t, dirent_to_subvol_root_by_inum,
+                     "dirent points to a subvolume root by inode number:\n{}\n{}",
+                     d.k().to_text(fs), target)? {
+            dirent::fsck_remove(t, d.k().k.p)?;
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+
     if !check_dirent_inode_dirent(t, d, target, in_fsck)? {
         return Ok(false);
     }
@@ -1019,16 +1037,7 @@ fn __check_dirent_target(
                     d_type,
                     d.k().to_text(fs))? {
         let mut n = t.bkey_reassemble(d.k())?;
-        let v = n.v_mut();
-
-        v.set_d_type(d_type);
-        if d_type == DType::subvol {
-            v.target.subvol.d_parent_subvol = target.bi_parent_subvol.into();
-            v.target.subvol.d_child_subvol  = target.bi_subvol.into();
-        } else {
-            v.target.d_inum = target.bi_inum.into();
-        }
-
+        n.v_mut().set_target(target.dirent_target());
         t.update(dirent_iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
     }
 
@@ -1038,7 +1047,8 @@ fn __check_dirent_target(
 /// Check that @d, a dirent at @iter, and @target, the inode it points at,
 /// agree - the inode's backpointer and the dirent's d_type - repairing
 /// whichever is wrong, as fsck does with @in_fsck. Whether @d is still there:
-/// fsck may remove it, as one of a directory's two names.
+/// fsck may remove it, as one of a directory's two names, or as pointing at a
+/// subvolume root by inode number.
 pub fn check_dirent_target(
     t:       &TransAttempt<'_, '_>,
     iter:    &BtreeIter<'_>,
