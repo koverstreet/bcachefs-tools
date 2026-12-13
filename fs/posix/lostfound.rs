@@ -27,7 +27,7 @@ use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, Subvolume};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::dirent::{self, DType, Dirent, DirentTarget, Dirents};
 use crate::errcode::{Errcode, BchError, Found};
-use crate::posix::{inode, namei, str_hash};
+use crate::posix::{check_dirents, inode, namei, str_hash};
 use crate::snapshots::{snapshot, subvolume};
 use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf, log::{LogLevel, LogMsg}};
 use crate::message;
@@ -185,7 +185,8 @@ fn lostfound_dir_link(t: &TransAttempt<'_, '_>, dir_inum: u64, snapshot: u32)
     let dir = r.as_mut()?; // not r?, which copies it: rust-lang/rust#42047
     inode::nlink_add(t, dir, 1)?;
     dir.bi_snapshot = snapshot;
-    inode::fsck_write(t, dir)
+    inode::fsck_write(t, dir)?;
+    check_dirents::subdir_linked(t, dir_inum, snapshot)
 }
 
 /// @snapshot has no lost+found: the tree has none, or it was deleted here.
@@ -386,6 +387,7 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
     // its parent's links
     if !adopted && inode.is_subdir_for_nlink() {
         inode::nlink_add(t, &mut lostfound, 1)?;
+        check_dirents::subdir_linked(t, lostfound.bi_inum, dirent_snapshot)?;
     }
 
     // lost+found needs a version where the dirent goes, or the dirent is in a

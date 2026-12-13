@@ -145,6 +145,70 @@ fn check_subdir_dirents_count(t: &TransAttempt<'_, '_>, w: &mut InodeWalker) -> 
     check_subdir_count_notnested(t, w)
 }
 
+/// A pass after this one gave directory @inum a subdirectory at @snapshot,
+/// linking it in only @snapshot's version: check_nlinks recounts the rest.
+pub fn subdir_linked(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<(), BchError> {
+    let fs = t.fs();
+
+    if fs.snapshots.is_leaf(snapshot)? {
+        return Ok(());
+    }
+
+    let mut dirs = fs.recovery.recount_subdirs.lock();
+    if !dirs.contains(&inum) {
+        dirs.push(inum)?;
+    }
+    Ok(())
+}
+
+/// The subdirectories of every version of directory @inum, counted as this
+/// pass counts them - one walk of its dirents - and i_nlink set to match. For
+/// subdir_linked()'s directories, whose versions it didn't link.
+pub fn recount_subdirs(fs: &Fs, inum: u64) -> Result<(), BchError> {
+    let trans = crate::btree_trans!(fs);
+    let mut s = SnapshotsSeen::new();
+    let mut dir = InodeWalker::new();
+
+    // Not a committing walk: its commit, after the count, could restart and
+    // count the key again
+    let mut iter = BtreeIter::new(&trans, Btree::dirents, pos(inum, 0), BtreeIterFlags::ALL_SNAPSHOTS);
+    iter.for_each_max(&trans, pos(inum, u64::MAX), |t, iter, k| {
+        s.update(k.k.p)?;
+
+        if k.is::<Whiteout>() || dir.walk(t, iter, k)?.is_none() {
+            return Ok(());
+        }
+
+        if Dirent::new(k).is_some_and(|d| d.d_type() == DType::dir) {
+            for i in dir.visible_mut(t, &s, k.k.p.snapshot) {
+                i.count += 1;
+            }
+        }
+        Ok(())
+    })?;
+
+    let recalculate_sums = dir.recalculate_sums();
+
+    for i in dir.inodes_mut().iter_mut().filter(|i| !i.whiteout) {
+        let snapshot = i.inode.bi_snapshot;
+        // Refetched partway: count this one on its own
+        let count = if recalculate_sums {
+            trans.lockrestart_do(|t| count_subdirs(t, inum, snapshot))?
+        } else {
+            i.count
+        };
+
+        if i.inode.bi_nlink as u64 != count {
+            fs.log().verbose(message!("directory {inum}:{snapshot}: i_nlink {} -> {count}, \
+                                       for a subdirectory linked in above it",
+                                      i.inode.bi_nlink));
+            i.inode.bi_nlink = count as u32;
+            inode::fsck_write_inode(&trans, &mut i.inode)?;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // DT_SUBVOL dirents
 

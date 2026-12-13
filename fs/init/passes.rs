@@ -146,6 +146,15 @@ pub struct FsRecovery {
     #[init(new_lock!(Vec::new()))]
     pub(crate) dropped: Locked<Mutex, Vec<(Btree, u32, BkeyBuf)>>,
 
+    /*
+     * Directories that passes after check_dirents gave a subdirectory, at a
+     * snapshot whose versions below it they don't update: check_nlinks
+     * recounts them (check_dirents::recount_subdirs()).
+     */
+    #[pin]
+    #[init(new_lock!(Vec::new()))]
+    pub(crate) recount_subdirs: Locked<Mutex, Vec<u64>>,
+
     /* the async runner: run_async() */
     #[pin]
     pub(crate) work: ReffedWork<async_runner, crate::field!(super.writes)>,

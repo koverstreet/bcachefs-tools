@@ -11,6 +11,10 @@
 //!  2. walk every dirent, counting each against the inodes it points at that
 //!     are visible to it;
 //!  3. walk the inodes again, fixing any whose link count doesn't match.
+//!
+//! A directory's link count is its subdirectories, check_dirents' to count -
+//! except where a reattach since gave it one: those directories are recounted
+//! here first (check_dirents::subdir_linked()).
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, BkeySC, POS_MIN};
@@ -23,7 +27,7 @@ use crate::posix::dirent::{DType, Dirent, DirentTarget};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::{fsck_err_on, message};
-use crate::posix::inode;
+use crate::posix::{check_dirents, inode};
 use crate::util::alloc::Vec;
 use core::cmp::max;
 use core::ops::ControlFlow;
@@ -212,6 +216,11 @@ fn check_nlinks_update_hardlinks(
 }
 
 fn check_nlinks(fs: &Fs) -> Result<(), BchError> {
+    let dirs = core::mem::take(&mut *fs.recovery.recount_subdirs.lock());
+    for inum in dirs {
+        check_dirents::recount_subdirs(fs, inum)?;
+    }
+
     let mut links = Vec::new();
     let mut next_iter_range_start = 0;
 

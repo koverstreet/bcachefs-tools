@@ -25,7 +25,7 @@ use crate::init::progress::Progress;
 use crate::snapshots::snapshot;
 use crate::{message, inode_fsck_err};
 use crate::posix::dirent::Dirent;
-use crate::posix::{inode, namei};
+use crate::posix::{check_dirents, inode, namei};
 use core::ops::ControlFlow;
 use crate::format::{Bpos, Btree};
 
@@ -213,6 +213,10 @@ fn reattach_via_descendant_dirent<'a, 't>(
                                           BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::INTENT);
             iter.traverse(t)?;
             t.update(&iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
+
+            if inode.is_subdir_for_nlink() {
+                check_dirents::subdir_linked(t, pos.inode, pos.snapshot)?;
+            }
         }
         DstSlot::Taken => {
             t.fs().log().err(message!(
