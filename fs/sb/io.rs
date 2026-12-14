@@ -2687,7 +2687,7 @@ pub fn sb_field_u64s<F: SbSection<Arm: Unsized> + ?Sized>(nr: usize) -> u32 {
 
 /// c->sb's words of @a, as they are.
 fn get_all<T: Copy + VolatileValue, const N: usize>(a: &[VolatilePeek<T>; N]) -> [T; N] {
-    a.each_ref().map(VolatilePeek::get)
+    core::array::from_fn(|i| a[i].get())
 }
 
 /// c->sb's words of @a set to @v: @a as sb_lock's holder has it.
