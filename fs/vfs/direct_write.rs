@@ -21,6 +21,7 @@ use crate::errcode::{Errcode, BchError};
 use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
 use crate::os::bio::{Bio, BvecMempool, Holds};
+use crate::util::alloc::AllocError;
 use crate::util::mempool::Mempool;
 use crate::util::task::{exclusive_size, Exclusive, Resume, Spawn, TaskSlot};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
@@ -40,8 +41,8 @@ use cstruct_macros::in_place;
 use pin_init::{pin_data, pin_init};
 
 /// P is what its bio has of the user's pages: Pinned, a user-backed iter's,
-/// or the caller's. Its task's box's home: made in the box, its first bio's
-/// pages pinned by its caller, then its task started on it.
+/// or the caller's. Its task's box's home: made in the box, then its task
+/// started on it, which pins its first bio's pages in its caller's context.
 #[pin_data]
 #[repr(C)]
 struct Dio<P: UserPage> {
@@ -132,7 +133,7 @@ fn dio_write_check_allocated<P: UserPage>(fs: &Fs, dio: &Dio<P>, op: &WriteArgs)
  * the IO:
  */
 #[inline(never)]
-fn dio_write_copy_iov<P: UserPage>(dio: &mut Dio<P>) -> Result<(), ()> {
+fn dio_write_copy_iov<P: UserPage>(dio: &mut Dio<P>) -> Result<(), AllocError> {
     /*
      * iov_iter has a single embedded iovec - nothing to do:
      */
@@ -146,15 +147,7 @@ fn dio_write_copy_iov<P: UserPage>(dio: &mut Dio<P>) -> Result<(), ()> {
         return Ok(());
     }
 
-    /*
-     * We don't currently handle non-iovec iov_iters here - return an error,
-     * and we'll fall back to doing the IO synchronously:
-     */
-    if !dio.iter.is_iovec() {
-        return Err(());
-    }
-
-    dio.iter.keep_iovecs().map_err(|_| ())
+    dio.iter.keep_iovecs()
 }
 
 /// What the dio wrote, or its error, what it held given back.
@@ -243,13 +236,20 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&End>) -> Result<(), B
 }
 
 /// The dio's writes, a bio's worth of its pages at a time, the first's
-/// pinned by its caller.
+/// pinned in its caller's context.
 async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: &mut End) -> Result<(), BchError> {
     let mapping = d.fdm.mapping();
     let inode = mapping.inode();
     let opts = inode.io_opts();
     // its caller's, not a worker's: every bio of the dio to the same one
     let write_point = WritePointSpecifier::hashed(current_id());
+
+    // if there's more than the first bio's pages, an async kiocb's iovec -
+    // which may be on its caller's stack - is copied
+    dio_write_pin(d, None)?;
+    if unlikely(d.iter.get().count() != 0) && !d.sync {
+        dio_write_copy_iov(d)?;
+    }
 
     loop {
         let op = &mut WriteArgs::new(write_ref, opts);
@@ -362,7 +362,6 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
             }
         }
 
-        let mut sync = k.is_sync() || extending;
         let flush = k.is_dsync() && !fs.opts().journal_flush_disabled.get();
         let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
@@ -383,16 +382,11 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
         }? BchError)).expect("a dio write's box: its pool waits for an element");
         let d = Pin::into_inner(task.home());
 
-        // the first bio's pages got here, in the caller: if there's more,
-        // an async kiocb's iovec - which may be on its caller's stack - is
-        // copied, or the dio is waited for here
-        if let Err(e) = dio_write_pin(d, None) {
-            d.wbio.release();
-            break 'out Err(e);
-        }
-        if unlikely(d.iter.get().count() != 0) && !sync && dio_write_copy_iov(d).is_err() {
-            sync = true;
-        }
+        /*
+         * We don't currently handle non-iovec iov_iters here - we'll fall
+         * back to doing the IO synchronously:
+         */
+        let sync = k.is_sync() || extending || !(d.iter.is_ubuf() || d.iter.is_iovec() || d.iter.is_bvec());
         d.sync = sync;
 
         // c->writes, held by the task's future till it's done
