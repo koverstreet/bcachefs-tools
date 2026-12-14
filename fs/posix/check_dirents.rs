@@ -40,7 +40,7 @@ use crate::snapshots::{snapshot, subvolume};
 use crate::util::Printbuf;
 use crate::{message, ratelimit, fsck_err, fsck_err_on, inode_fsck_err};
 use core::ops::ControlFlow;
-use crate::format::{Btree, Whiteout};
+use crate::format::{Bpos, Btree, Whiteout};
 
 struct CheckDirents<'f> {
     s:                SnapshotsSeen,
@@ -225,14 +225,22 @@ fn find_snapshot_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Optio
         }))
 }
 
+/// Whether the dirent at @d_pos is the one @snapshot sees at its position.
+fn dirent_visible_from(t: &TransAttempt<'_, '_>, d_pos: Bpos, snapshot: u32) -> Result<bool, BchError> {
+    let mut iter = BtreeIter::new(t, Btree::dirents, spos(d_pos.inode, d_pos.offset, snapshot),
+                                  BtreeIterFlags::empty());
+    Ok(iter.peek_slot(t)?.expect("a slot always has a key").k.p == d_pos)
+}
+
 /// The subvolume @k, a DT_SUBVOL dirent, lives in: it must exist and see the
-/// dirent's snapshot. Returns the subvolume, after any repair.
+/// dirent. Returns the subvolume, after any repair, or None if the dirent was
+/// removed.
 fn check_dirent_parent_subvol<'t>(
     t:      &TransAttempt<'_, 't>,
     iter:   &BtreeIter<'t>,
     k:      BkeySC<'_, dirent_format::Dirent<Validated>>,
     parent: u32,
-) -> Result<u32, BchError> {
+) -> Result<Option<u32>, BchError> {
     let fs = t.fs();
     let d_snapshot = k.k.p.snapshot;
 
@@ -242,11 +250,29 @@ fn check_dirent_parent_subvol<'t>(
     // around its absence would reparent the root's subvolume dirents onto
     // arbitrary subvolumes.
     if parent_snapshot.is_none() && parent == BCACHEFS_ROOT_SUBVOL {
-        return Ok(parent);
+        return Ok(Some(parent));
     }
 
-    if parent_snapshot.is_some_and(|s| snapshot::is_ancestor(t, s, d_snapshot)) {
-        return Ok(parent);
+    // Seen, not just an ancestor: a whiteout or a newer dirent between the two
+    // hides it, and check_inodes, which looks the name up from the parent
+    // (inode_get_dirent()), wouldn't find it.
+    if let Some(s) = parent_snapshot {
+        if snapshot::is_ancestor(t, s, d_snapshot) && dirent_visible_from(t, k.k.p, s)? {
+            return Ok(Some(parent));
+        }
+
+        // The parent exists and doesn't see it: a subvolume has the one dirent,
+        // visible in its parent - rename and unlink delete it, never white it
+        // out - so this isn't its name, and moving it to a subvolume that does
+        // see it would make it one. It goes; a subvolume with no other name is
+        // reattached.
+        if fsck_err!(t, dirent_not_visible_in_parent_subvol,
+                     "dirent not visible from its parent subvolume (snapshot {s}): removing\n{}",
+                     k.to_text(fs))? {
+            dirent::fsck_remove(t, k.k.p)?;
+            return Ok(None);
+        }
+        return Ok(Some(parent));
     }
 
     let new_parent = find_snapshot_subvol(t, d_snapshot)?;
@@ -256,23 +282,13 @@ fn check_dirent_parent_subvol<'t>(
         // so reconstruct the one it names:
         let root = check::reconstruct_subvol_root(t, d_snapshot, parent, None)?;
         check::reconstruct_subvol(t, d_snapshot, parent, root)?;
-        return Ok(parent);
+        return Ok(Some(parent));
     }
 
-    // The parent exists but doesn't see the dirent, and another subvolume
-    // does: that's the one to move it to. Otherwise it's missing, as far as
-    // the dirent is concerned:
-    let repair = match (parent_snapshot, new_parent) {
-        (Some(parent_snapshot), Some(_)) =>
-            fsck_err!(t, dirent_not_visible_in_parent_subvol,
-                      "dirent not visible in parent_subvol (not an ancestor of subvol snap {parent_snapshot})\n{}",
-                      k.to_text(fs))?,
-        _ =>
-            fsck_err!(t, dirent_to_missing_parent_subvol,
-                      "dirent parent_subvol points to missing subvolume\n{}", k.to_text(fs))?,
-    };
-    if !repair {
-        return Ok(parent);
+    // The parent is missing: move the dirent to a subvolume that sees it
+    if !fsck_err!(t, dirent_to_missing_parent_subvol,
+                  "dirent parent_subvol points to missing subvolume\n{}", k.to_text(fs))? {
+        return Ok(Some(parent));
     }
 
     let Some(new_parent) = new_parent else {
@@ -289,7 +305,7 @@ fn check_dirent_parent_subvol<'t>(
     // The fs_path_parent check next repairs the subvolume to agree with the dirent:
     // the one just written, or each fsck after moves one to match the other's
     // stale value.
-    Ok(new_parent)
+    Ok(Some(new_parent))
 }
 
 fn check_dirent_to_subvol<'t>(
@@ -315,7 +331,9 @@ fn check_dirent_to_subvol<'t>(
         return Ok(());
     };
 
-    let parent = check_dirent_parent_subvol(t, iter, k, parent)?;
+    let Some(parent) = check_dirent_parent_subvol(t, iter, k, parent)? else {
+        return Ok(());
+    };
 
     let target_inum     = s.v.inode.get();
     let target_snapshot = s.v.snapshot.get();
