@@ -47,6 +47,8 @@ Phase 3: publish
   sign .debs with debsigs → aptly repo add → aptly snapshot → aptly publish
   runs only when ALL builds are terminal (done or failed)
   publishes per-distro: only distros with ≥1 successful arch get published
+  each repo keeps the KEEP_VERSIONS (5) newest versions and the one just published;
+  a failed arch keeps what it had until KEEP_VERSIONS newer versions are published
 ```
 
 ## State directory layout
@@ -55,7 +57,7 @@ Phase 3: publish
 /home/aptbcachefsorg/package-ci/
 ├── desired              ← target commit (written by post-receive hook)
 ├── orchestrator.pid     ← PID of running orchestrator
-├── config               ← GPG_SIGNING_SUBKEY_FINGERPRINT, APTLY_ROOT
+├── config               ← GPG_SIGNING_SUBKEY_FINGERPRINT, APTLY_ROOT, KEEP_VERSIONS
 ├── scripts/             ← shell scripts (build-source.sh, etc.)
 ├── cache/               ← rustup, cargo, apt caches (persistent across builds)
 │   ├── rustup/
@@ -177,6 +179,11 @@ kill -USR1 $(cat /home/aptbcachefsorg/package-ci/orchestrator.pid)
 rm -rf /home/aptbcachefsorg/package-ci/builds/$COMMIT
 kill -USR1 $(cat /home/aptbcachefsorg/package-ci/orchestrator.pid)
 ```
+
+A rebuild doesn't replace what's already published: a snapshot gets a new
+version from its build time, but a release's version is its tag, and publish
+keeps the published packages of that version, warning about each. Replacing a
+release needs a new tag.
 
 Note: the orchestrator only builds the commit in the `desired` file.
 To test an older commit, you must update `desired`. Remember to set it
