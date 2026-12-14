@@ -502,6 +502,10 @@ impl ReadState<'_> {
     }
 }
 
+fn walk_reached_last_seq(oldest_first_seq: u64, last_seq: u64) -> bool {
+    last_seq != 0 && oldest_first_seq <= last_seq
+}
+
 fn ring_back(head: usize, nr: usize) -> impl Iterator<Item = usize> {
     (1..nr).map(move |k| (head + nr - k) % nr)
 }
@@ -887,7 +891,9 @@ impl<'a> DevReader<'a> {
         let sector = self.bucket_to_sector(bucket);
         let Ok(buf) = read_at(self.ca, &mut self.bio, sector, 512 << self.fs.block_bits()) else {
             self.found.partial = true;
-            return; /* not fatal - bucket may be readable on another device */
+            ratelimit!(self.ca.log()).err(message!(
+                "journal header read error: sector {}, reading device journal in full", sector));
+            return;
         };
 
         let j = cast_plain::<Head<Jset>>(buf).expect("a jset's header");
@@ -950,7 +956,7 @@ impl<'a> DevReader<'a> {
         }
 
         let last_seq = read.lock().last_seq;
-        Ok((last_seq != 0 && oldest_first_seq <= last_seq).then_some(last_seq_idx))
+        Ok(walk_reached_last_seq(oldest_first_seq, last_seq).then_some(last_seq_idx))
     }
 
     fn check_monotonic(&self, last_seq_idx: usize) {
@@ -994,7 +1000,8 @@ impl<'a> DevReader<'a> {
          */
         let mut peeked = Vec::from_elem(false, nr)?;
         let mut order = bsearch_collect(nr, |i| self.peek_once(&mut peeked, i))?;
-        if order.is_empty() {
+        /* A failed peek can make a contiguous older run look like the head. */
+        if order.is_empty() || self.found.partial {
             return self.read_all(read);
         }
 
@@ -1024,6 +1031,9 @@ impl<'a> DevReader<'a> {
             if seq != 0 {
                 rest.push((i, seq))?;
             }
+        }
+        if self.found.partial {
+            return self.read_all(read);
         }
         self.read_live(read, &mut rest)?;
         Ok(self.found)
@@ -1348,6 +1358,12 @@ fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchErro
     Ok(if cur_seq == 0 { Newest::Nothing } else { Newest::NoFlush { cur_seq } })
 }
 
+fn journal_scan_bounds(info: &JournalStartInfo, rewind: u64, partial: bool) -> (u64, u64) {
+    let start = if rewind == 0 { info.last_seq } else { info.last_seq.min(rewind) };
+    let end = if partial { info.cur_seq - 1 } else { info.replay_end };
+    (start, end)
+}
+
 pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
     let mut bsearch_used = !fs.opts.read_entire_journal.get();
 
@@ -1378,26 +1394,14 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         let newest = newest_flush(fs, state.entries)?;
 
         /*
-         * The fast path walks back from the write head and takes the first
-         * empty bucket for the end of the journal. A journal write that was
-         * in flight when we crashed, and never landed, leaves an empty bucket
-         * of its own among the unflushed entries - newer writes can complete
-         * first - and the walk stops there, short of the newest flush.
-         *
-         * What it found is only the journal if it's all there, from last_seq
-         * to the newest entry. If not, read everything and start over: the
-         * newest flush entry may be one we haven't seen yet, and the one we
-         * picked may be a stale one, from a device the journal has since left.
+         * A partial scan can miss a newer flush inside any observed gap.
+         * With complete coverage, only gaps in the replay range matter.
          */
         let complete = match &newest {
             Newest::Nothing         => true,
             Newest::NoFlush { .. }  => false,
             Newest::Flush(info)     => {
-                let need_from = match fs.opts.journal_rewind.get() {
-                    0       => info.last_seq,
-                    rewind  => info.last_seq.min(rewind),
-                };
-                let end = if partial { info.cur_seq - 1 } else { info.replay_end };
+                let (need_from, end) = journal_scan_bounds(info, fs.opts.journal_rewind.get(), partial);
                 !journal_has_any_missing(fs, state.entries, need_from, end)
             }
         };
