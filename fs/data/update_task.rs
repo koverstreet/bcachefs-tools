@@ -214,7 +214,7 @@ impl<F: Future<Output = ()> + Send + 'static> Ready<F, MovingRef> {
     /// run queue, on @tasks: its body reads.
     pub(crate) fn start<B: UpdateBody<MovingRef, Fut<'static> = F>>(self, tasks: &TaskList, body: B) {
         let Ready { slot, on } = self;
-        slot.take().start_held(on, |m| Spawn::Run(m.runq()), tasks, Start { body, input: () })
+        slot.take().start_held(on, |m| Spawn::SingleThreadQueue(m.runq()), tasks, Start { body, input: () })
     }
 }
 

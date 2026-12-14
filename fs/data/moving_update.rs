@@ -140,7 +140,7 @@ impl UpdateBody<MovingRef> for Move {
     #[inline(always)]
     fn make<'h>(self, m: &'h MovingRef, u: Body<'h>, (): ()) -> MoveFut<'h> {
         let (turn, done) = m.update_issue();
-        run(u, self.io, turn, done, self.bucket, self.found, Resume::run_queue(m.runq()))
+        run(u, self.io, turn, done, self.bucket, self.found, Resume::single_thread_queue(m.runq()))
     }
 }
 

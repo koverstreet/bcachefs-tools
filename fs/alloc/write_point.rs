@@ -34,7 +34,7 @@ use crate::util::hash::hash_64;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
-use crate::util::task::RunQueue;
+use crate::util::task::SingleThreadQueue;
 use crate::util::{HumanReadable, Nsecs, Printbuf, ToText};
 use crate::{new_lock, prt};
 use cstruct_macros::{Init, MaybeZeroable, Publish, NonZeroPlain, NonZeroWord};
@@ -108,8 +108,8 @@ pub struct WritePoint {
      * its writes, their IO done, run by its work item: their index updates -
      * queued on the queue it's given, once that's made
      */
-    #[init(MaybeRcuAlloc::new(RunQueue::init()))]
-    pub index_updates: MaybeRcuAlloc<RunQueue>,
+    #[init(MaybeRcuAlloc::new(SingleThreadQueue::init()))]
+    pub index_updates: MaybeRcuAlloc<SingleThreadQueue>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable)]

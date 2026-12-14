@@ -342,7 +342,7 @@ fn reconcile_stripe(ctxt: &Moving<'_>, t: &TransAttempt<'_, '_>, k: BkeySC<'_>) 
     }).map_err(|e| if e.matches(Errno::ENOMEM) { fs.err(Errcode::ENOMEM_stripe_repair_task) } else { e })?;
 
     let Ok(slot) = slot.init(pin_init!(StripeRepairTask { fs: write, idx, moves <- BucketMoves::new() }));
-    slot.start_held(moving.get(), |m| Spawn::Run(m.runq()), fs.tasks(), MakeStripeRepair);
+    slot.start_held(moving.get(), |m| Spawn::SingleThreadQueue(m.runq()), fs.tasks(), MakeStripeRepair);
     Ok(())
 }
 
@@ -421,7 +421,7 @@ async fn moves_done(m: &MovingShared, moves: &BucketMoves) {
         }
         events.wait_async(seen, Resume::queue(Queue::system_dfl())).await;
     }
-    requeue(Resume::run_queue(runq)).await;
+    requeue(Resume::single_thread_queue(runq)).await;
 }
 
 /// Park stripe @idx, for @e: see the top of the file. If it can't be - no

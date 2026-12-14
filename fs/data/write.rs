@@ -742,7 +742,7 @@ use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::os::bio::{Bio, BioBox, BioRange, BioSubmit, BioVecs, Buffer, Pages, SetAlloc};
 use crate::os::kernel::{local_clock, unlikely, WRITE};
 use crate::util::ratelimit::Ratelimit;
-use crate::util::task::{requeue, waiter, Resumable, Resume, RunQueue};
+use crate::util::task::{requeue, waiter, Resumable, Resume, SingleThreadQueue};
 use crate::os::workqueue::Queue;
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, ratelimit, prt};
@@ -959,7 +959,7 @@ pub(crate) fn index_update_wq<'f>(fs: &'f Fs, op: &WriteArgs) -> &'f Queue {
 }
 
 impl WritePoint {
-    pub(crate) fn index_updates(&self) -> Pin<&RunQueue> {
+    pub(crate) fn index_updates(&self) -> Pin<&SingleThreadQueue> {
         self.index_updates.as_pin()
     }
 }
@@ -1430,7 +1430,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
         let errs = match batch.wp {
             Some(wp) => {
                 st.in_caller = false;
-                io.wait(Resume::run_queue(wp.index_updates())).await
+                io.wait(Resume::single_thread_queue(wp.index_updates())).await
             }
             None => ReplicaErrs::default(),
         };

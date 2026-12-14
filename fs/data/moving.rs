@@ -36,7 +36,7 @@ use crate::util::alloc::AllocError;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::os::kernel::WRITE;
 use crate::os::kthread::{self, Daemon};
-use crate::util::task::{waiter, RunQueue};
+use crate::util::task::{waiter, SingleThreadQueue};
 use crate::util::sleep::Sleep;
 use crate::util::gather::{Gather, GatherRef};
 use crate::util::place::Placed;
@@ -171,7 +171,7 @@ pub struct Moving<'a> {
 
 #[pin_data]
 #[derive(Init)]
-#[init_args(runq: MaybeRcuAlloc<RunQueue>, wp: WritePointSpecifier)]
+#[init_args(runq: MaybeRcuAlloc<SingleThreadQueue>, wp: WritePointSpecifier)]
 pub(crate) struct MovingShared {
     #[init(wp)]
     wp:             WritePointSpecifier,
@@ -191,7 +191,7 @@ pub(crate) struct MovingShared {
      * and drop
      */
     #[init(runq)]
-    runq:           MaybeRcuAlloc<RunQueue>,
+    runq:           MaybeRcuAlloc<SingleThreadQueue>,
     /* What its tasks count, taken into its stats in its waits */
     #[init(MoveStats::default())]
     stats:          MoveStats,
@@ -284,7 +284,7 @@ impl MovingShared {
         self.done.take()
     }
 
-    pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
+    pub(crate) fn runq(&self) -> core::pin::Pin<&SingleThreadQueue> {
         self.runq.as_pin()
     }
 
@@ -334,7 +334,7 @@ impl<'a> MovingCtxt<'a> {
                daemon: Option<&'a Daemon>)
         -> Result<MovingCtxt<'a>, BchError>
     {
-        let runq = MaybeRcuAlloc::new(RunQueue::init())?;
+        let runq = MaybeRcuAlloc::new(SingleThreadQueue::init())?;
         let init = pin_init!(Moving {
             trans:          crate::btree_trans!(fs),
             wait_on_copygc,
@@ -464,7 +464,7 @@ impl<'a> Moving<'a> {
         }
     }
 
-    pub(crate) fn runq(&self) -> core::pin::Pin<&RunQueue> {
+    pub(crate) fn runq(&self) -> core::pin::Pin<&SingleThreadQueue> {
         self.shared.runq()
     }
 }

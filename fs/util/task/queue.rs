@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A TaskQueue is somewhere a task is dispatched to run. A RunQueue is the one
-//! whose thread already exists: what's dispatched on it runs only in its
-//! owner's run() - a mover's updates, run between its own steps instead of
-//! competing with it. A dispatch pushes the task on its Llist - from any
-//! context, an endio's - and wakes the queue's EventCount; run() runs them
-//! oldest first, in the order the tasks were woken, till the list stays empty.
-//! A task runs there only for the awaits that resume it there -
-//! Resume::run_queue() - and moves on as its next await says.
+//! A TaskQueue is somewhere a task is dispatched to run. A SingleThreadQueue
+//! is a single threaded workqueue, without cancellation, whose thread already
+//! exists: what's dispatched on it runs only in its owner's run() - a mover's
+//! updates, run between its own steps instead of competing with it. A
+//! dispatch pushes the task on its Llist - from any context, an endio's - and
+//! wakes the queue's EventCount; run() runs them oldest first, in the order
+//! the tasks were woken, till the list stays empty. A task runs there only
+//! for the awaits that resume it there - Resume::single_thread_queue() - and
+//! moves on as its next await says.
 //!
 //! Its owner is a thread, waiting on the EventCount - or its own work item, a
 //! worker of its own while it has tasks and nothing when it's idle: a write
 //! point's index updates. Only a dispatch that finds the queue idle - nothing
-//! on it, no run kicked or under way - queues the work, which run()s it, on the
-//! RunQueue's queue: always the same one, as a work item is non-reentrant only
-//! on one. Every other dispatch is the push: what a run under way takes, or
-//! the run already queued will.
+//! on it, no run kicked or under way - queues the work, which run()s it, on its
+//! queue: always the same one, as a work item is non-reentrant only on one.
+//! Every other dispatch is the push: what a run under way takes, or the run
+//! already queued will.
 
 use core::pin::Pin;
 use core::ptr::NonNull;
@@ -43,10 +44,10 @@ pub trait TaskQueue {
 #[pin_data(PinnedDrop)]
 #[derive(Init)]
 #[init(error = Errno)]
-pub struct RunQueue {
+pub struct SingleThreadQueue {
     /// A worked one's, never queued for a thread's
     #[pin]
-    work:    CancelledWork<run_queue_work>,
+    work:    CancelledWork<single_thread_queue_work>,
     #[init(Llist::new())]
     ready:   llist!(Dispatched, runq_next),
     /// A run is kicked or under way: a dispatch onto it is the push alone
@@ -64,10 +65,10 @@ pub struct RunQueue {
     _rcu:    rcu::RcuDropWorkMember,
 }
 
-/// A task dispatched on a RunQueue, till it's run there.
+/// A task dispatched on a SingleThreadQueue, till it's run there.
 pub struct Dispatched(TaskRef);
 
-// a dispatch's task is its RunQueue's alone
+// a dispatch's task is its queue's alone
 unsafe impl LlistOwned for Dispatched {
     type Target = Header;
 
@@ -80,11 +81,11 @@ unsafe impl LlistOwned for Dispatched {
     }
 }
 
-fn run_queue_work(rq: &RunQueue) {
-    rq.run()
+fn single_thread_queue_work(q: &SingleThreadQueue) {
+    q.run()
 }
 
-impl RunQueue {
+impl SingleThreadQueue {
     /// Run by a work item of its own from here on, queued on @q - before
     /// anything's dispatched on it.
     ///
@@ -92,7 +93,7 @@ impl RunQueue {
     /// @q outlives every dispatch onto it.
     pub unsafe fn set_queue(&self, q: &Queue) {
         let q: &'static Queue = unsafe { &*core::ptr::from_ref(q) };
-        assert!(self.queue.populate(q), "a RunQueue's queue set twice");
+        assert!(self.queue.populate(q), "a SingleThreadQueue's queue set twice");
     }
 
     /// Woken by every dispatch, and whatever else the owner wakes it with.
@@ -126,7 +127,7 @@ impl RunQueue {
     }
 }
 
-impl TaskQueue for RunQueue {
+impl TaskQueue for SingleThreadQueue {
     unsafe fn dispatch(&self, h: NonNull<Header>) {
         // the task, once pushed, may run, finish and free us: _rcu's
         let _rcu = rcu::read_lock();
@@ -145,8 +146,8 @@ impl TaskQueue for RunQueue {
 }
 
 #[pinned_drop]
-impl PinnedDrop for RunQueue {
+impl PinnedDrop for SingleThreadQueue {
     fn drop(self: Pin<&mut Self>) {
-        assert!(!self.has_ready(), "RunQueue dropped with tasks dispatched to it");
+        assert!(!self.has_ready(), "SingleThreadQueue dropped with tasks dispatched to it");
     }
 }

@@ -18,14 +18,14 @@
 //!
 //! # Where a task runs
 //!
-//! A task is spawned on a workqueue, a RunQueue (queue.rs: run by its owner,
-//! between the owner's own work), or a kthread of its own; a kthread task
-//! always runs there. Or inline: its first poll run by start(), in the
+//! A task is spawned on a workqueue, a SingleThreadQueue (queue.rs: run by its
+//! owner, between the owner's own work), or a kthread of its own; a kthread
+//! task always runs there. Or inline: its first poll run by start(), in the
 //! caller's context. Every await says where its task resumes, with
 //! resume_on():
 //! - Queue(q): on workqueue q - or with resume_on_cpu(q, cpu), on q on cpu,
 //!   for the part of a task that wants it there.
-//! - RunQueue(rq): on rq, by its owner's run() - a thread's, or a worked
+//! - SingleThreadQueue(q): on q, by its owner's run() - a thread's, or a worked
 //!   one's work.
 //! - Inline: in the completer's context, an endio, where everything up to the
 //!   next await runs. It must not sleep, or take a lock that isn't irqsave -
@@ -89,8 +89,8 @@
 //! only if the task never started.
 //!
 //! Also here: completion.rs, the Done and Completion an IO's end is waited on
-//! through; queue.rs, the RunQueue; box.rs, a task in a box with what it's
-//! the task of (TaskBox).
+//! through; queue.rs, the SingleThreadQueue; box.rs, a task in a box with
+//! what it's the task of (TaskBox).
 
 mod attachable;
 mod r#box;
@@ -104,7 +104,7 @@ mod waitlist;
 pub use attachable::Attachable;
 pub use completion::{waiter, Armable, Completion, CompletionReturn, Done, DoneWith, DynDone, Return, Unarmed, Waiter};
 pub use list::{TaskList, TASKS};
-pub use queue::{RunQueue, TaskQueue};
+pub use queue::{SingleThreadQueue, TaskQueue};
 pub use select::{Select, SelectWait};
 pub use wait_llist::{WaitLlist, WaitLlistCompletion};
 pub use waitlist::{Complete, DynComplete, WaitList, WaitlistCompletion};
@@ -131,9 +131,9 @@ use crate::{new_work, prt};
 use pin_init::{pin_data, pin_init, pin_init_from_closure, pinned_drop, PinInit};
 
 /// Where an await resumes its task: one word, in every await - a queue, a
-/// RunQueue, tagged in its low bit, or a value neither is at. A queue's
-/// address is even: a workqueue_struct, whose fields are pointers, wherever
-/// it's allocated.
+/// SingleThreadQueue, tagged in its low bit, or a value neither is at. A
+/// queue's address is even: a workqueue_struct, whose fields are pointers,
+/// wherever it's allocated.
 #[derive(Clone, Copy)]
 pub struct Resume<'a>(NonNull<Queue>, PhantomData<&'a Queue>);
 
@@ -144,7 +144,7 @@ unsafe impl Sync for Resume<'_> {}
 pub enum ResumeAt<'a> {
     Inline,
     Queue(&'a Queue),
-    RunQueue(Pin<&'a RunQueue>),
+    SingleThreadQueue(Pin<&'a SingleThreadQueue>),
 }
 
 impl<'a> Resume<'a> {
@@ -158,9 +158,9 @@ impl<'a> Resume<'a> {
         Resume(unsafe { NonNull::new_unchecked(core::ptr::from_ref(q).cast_mut()) }, PhantomData)
     }
 
-    pub fn run_queue(rq: Pin<&'a RunQueue>) -> Self {
-        const { assert!(align_of::<RunQueue>() > 1) };
-        let p = core::ptr::from_ref(rq.get_ref()).cast_mut().map_addr(|a| a | 1);
+    pub fn single_thread_queue(q: Pin<&'a SingleThreadQueue>) -> Self {
+        const { assert!(align_of::<SingleThreadQueue>() > 1) };
+        let p = core::ptr::from_ref(q.get_ref()).cast_mut().map_addr(|a| a | 1);
         Resume(unsafe { NonNull::new_unchecked(p.cast()) }, PhantomData)
     }
 
@@ -169,8 +169,8 @@ impl<'a> Resume<'a> {
         match p.addr() {
             1 => ResumeAt::Inline,
             a if a & 1 != 0 => {
-                let rq = p.map_addr(|a| a & !1).cast::<RunQueue>();
-                ResumeAt::RunQueue(unsafe { Pin::new_unchecked(&*rq) })
+                let q = p.map_addr(|a| a & !1).cast::<SingleThreadQueue>();
+                ResumeAt::SingleThreadQueue(unsafe { Pin::new_unchecked(&*q) })
             }
             _ => ResumeAt::Queue(unsafe { self.0.as_ref() }),
         }
@@ -263,9 +263,9 @@ impl<A: Resumable> Future for Resumed<'_, A> {
 
         let header = unsafe { task.0.as_ref() };
         let ours = match this.target.get() {
-            ResumeAt::Inline       => Target::Inline,
-            ResumeAt::Queue(q)     => Target::Queue(NonNull::from(q), *this.cpu),
-            ResumeAt::RunQueue(rq) => Target::Run(NonNull::from(rq.get_ref())),
+            ResumeAt::Inline               => Target::Inline,
+            ResumeAt::Queue(q)             => Target::Queue(NonNull::from(q), *this.cpu),
+            ResumeAt::SingleThreadQueue(q) => Target::SingleThreadQueue(NonNull::from(q.get_ref())),
         };
         match *this.recorded {
             None => *this.recorded = Some(Recorded { task, ours, prev: header.target.get() }),
@@ -346,7 +346,7 @@ pub enum Target {
     Inline,
     /* and the cpu, where the await names one */
     Queue(NonNull<Queue>, Option<u32>),
-    Run(NonNull<RunQueue>),
+    SingleThreadQueue(NonNull<SingleThreadQueue>),
 }
 
 impl Target {
@@ -360,7 +360,7 @@ pub enum Spawn<'q, 'n> {
     /// Its first poll run by start(), in the caller's context.
     Inline,
     Queue(&'q Queue),
-    Run(Pin<&'q RunQueue>),
+    SingleThreadQueue(Pin<&'q SingleThreadQueue>),
     Thread(fmt::Arguments<'n>),
 }
 
@@ -444,10 +444,10 @@ impl<'q, F: Future + Send> Task<'q, F> {
         'q: 'n,
     {
         let target = match spawn {
-            Spawn::Inline    => Target::Inline,
-            Spawn::Queue(wq) => Target::Queue(NonNull::from(wq), None),
-            Spawn::Run(rq)   => Target::Run(NonNull::from(rq.get_ref())),
-            Spawn::Thread(_) => Target::UNUSED,
+            Spawn::Inline               => Target::Inline,
+            Spawn::Queue(wq)            => Target::Queue(NonNull::from(wq), None),
+            Spawn::SingleThreadQueue(q) => Target::SingleThreadQueue(NonNull::from(q.get_ref())),
+            Spawn::Thread(_)            => Target::UNUSED,
         };
         // made where it lives, by @make: a future is its whole state machine,
         // and a move of one is a copy of all of it
@@ -631,7 +631,7 @@ impl TaskRef {
                     None      => unsafe { header.work.work().queue(wq) },
                 };
             }
-            Target::Run(rq) => unsafe { rq.as_ref().dispatch(self.0) },
+            Target::SingleThreadQueue(q) => unsafe { q.as_ref().dispatch(self.0) },
         }
     }
 
