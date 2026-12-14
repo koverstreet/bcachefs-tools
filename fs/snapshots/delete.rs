@@ -46,10 +46,72 @@
 //!   multithreaded, we can also run the check_snapshots recovery pass
 //!   afterwards, for extra safety.
 //!
-//! Locking: runs are serialized by recovery.run_lock. A run collects its
-//! lists privately, then publishes the ones sysfs shows (DeleteNodes) under
-//! an RwSem and holds it for read until it's done; the progress indicator is
-//! outside it, with its own lock.
+//! - DELETED (snapshot_deletion_v2): a tombstone that keeps its pointers, so
+//!   node_undelete() can splice it back in for repair. Legacy keys have state
+//!   0, which matches nothing - use state_compat().
+//!
+//! A run:
+//!
+//! 1. Collect: one walk of the snapshots btree in id order, so children
+//!    before parents. Dead subtrees accumulate bottom up; a redundant node's
+//!    live child is the end of its collapse chain (no_keys nodes are tracked
+//!    for this), so keys move in one hop. The walk commits per key, so
+//!    collection must be idempotent. A live child that isn't a descendant
+//!    is damaged topology: schedule check_snapshots and stop. A will_delete
+//!    leaf's subvolume must be a tombstone pointing back - looked up raw, as
+//!    get() reports a tombstone as ENOENT. With no backref, check_subvols
+//!    must have run, as the version can't tell a legacy leaf from
+//!    corruption.
+//!
+//! 2. Sweep: a dying node's keys move to its live child unless the child has
+//!    its own key there, whiteouts included; a leaf's are deleted. Damage
+//!    keys merge. v2 finds keys through the inodes btree - content at
+//!    snapshot X implies an inode at X - so inodes go last, and before they
+//!    do, accounting must show no content left: if it does, that's a
+//!    superblock error and v1 rescans the btrees accounting names; if v1
+//!    finds nothing, the count is wrong, and we refuse. Before
+//!    per_dev_fragmentation_lru, accounting only counts sectors. v1 does
+//!    inodes last too: fsck assumes it.
+//!
+//! 3. Delete the leaves, mark the interiors no_keys.
+//!
+//! Refusals - check_no_data(): the sweep left something accounted to the
+//! node; check_deletable(): everything else - are decided before anything is
+//! committed, as nodes go one commit at a time. A refusal schedules repair
+//! and isn't an error: the pass returns Ok, and deletion runs again after the
+//! repair. cannot_rewind_recovery is fine: the passes were persisted.
+//!
+//! node_delete() doesn't touch accounting: it's derived from the keys, so
+//! nonzero at that point is a bug. A leaf's subvolume stays a tombstone, its
+//! ID never reused.
+//!
+//! node_undelete() reattaches below the nearest descendant still in the tree
+//! (ids descend, so the walk terminates), taking back the parent's slot if it
+//! still holds that descendant; with nothing below, it relinks to a live
+//! parent. A childless root is just set live.
+//!
+//! no_keys nodes are deleted at mount (delete_dead_interior_snapshots()),
+//! after check_snapshots, which also repairs depths if a crash interrupted
+//! the depth rewrite; it can change node states, so the list is collected
+//! again after it. Refusals come before that rewrite: it commits
+//! children's depth and skip[] for the tree without the deleted nodes.
+//! snapshots_read() schedules deletion for single-child interior nodes;
+//! mark_snapshot() only does for will_delete.
+//!
+//! Locking: runs are serialized by run_lock. The node lists sysfs shows are
+//! published under an RwSem, held for read across the btree work - so it's
+//! never taken for write with btree locks held: the walk unlocks first.
+//!
+//! Open: if we have an unlinked inode in an internal snapshot node, and the
+//! inode really has been deleted in all child snapshots, how does this get
+//! cleaned up? First there is the problem of how keys that have been
+//! overwritten in all child snapshots get deleted (unimplemented?), but
+//! inodes may perhaps be special? Also: unlinked inode in internal snapshot
+//! appears to not be getting deleted correctly if inode doesn't exist in leaf
+//! snapshots. Solution: for a key in an interior snapshot node that needs
+//! work to be done that requires it to be mutated, iterate over all
+//! descendent leaf nodes and copy that key to snapshot leaf nodes, where we
+//! can mutate it.
 
 use core::fmt;
 use core::num::Wrapping;
@@ -80,23 +142,11 @@ use crate::{fs_inconsistent, fsck_err, message, new_lock, prt, trans_inconsisten
 use pin_init::{pin_data, pin_init, PinInit};
 
 crate::module_param! {
-    /// Stop the key sweep after the extents/dirents/xattrs/damage pass and
-    /// before the inodes are deleted, so a test can construct the state an
-    /// interrupted deletion actually leaves: content gone for the dying
-    /// snapshots, the inodes that indexed it still there, nodes still live.
-    ///
-    /// That boundary and not another one: the inodes btree is the index the
-    /// sweep scans through, so it is the last point at which anything the
-    /// sweep missed is still findable.
     pub(crate) static snapshot_delete_bail_before_inodes: bool = false;
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     perm = 0o644, desc = "Cancel snapshot deletion before the inode keys are deleted";
 }
 
-// ── State ────────────────────────────────────────────────────────────────
-
-/// An interior node being deleted, and the live child its keys migrate to -
-/// or, in Run::dying, a leaf, with live_child 0.
 #[derive(Clone, Copy, Default)]
 struct InteriorDelete {
     id:         u32,
@@ -122,12 +172,8 @@ struct DeleteNodes {
 
 #[pin_data]
 pub struct SnapshotDelete {
-    /// None when no deletion is running. The deletion holds it for read
-    /// across its btree work, so it's never taken for write with btree
-    /// locks held: lockdep sees the cycle.
     #[pin]
     nodes:    Locked<RwSem, Option<DeleteNodes>>,
-    /// Which sweep the progress describes: 1 or 2.
     version:  AtomicU32,
     progress: ProgressIndicator,
 }
@@ -151,12 +197,8 @@ impl SnapshotDelete {
 struct Run<'r> {
     nodes:   &'r DeleteNodes,
     no_keys: &'r [InteriorDelete],
-    /// Every node being emptied, interior and leaf, in Eytzinger1 order
-    /// (slot 0 unused): what the sweep looks each key's snapshot up in.
     dying:   &'r [InteriorDelete],
 }
-
-// ── Status ───────────────────────────────────────────────────────────────
 
 fn list_to_text<T: fmt::Display>(out: &mut Printbuf, name: &str, l: &[T], limit: usize) {
     let _ = write!(out, "{name}");
@@ -197,17 +239,10 @@ impl Fs {
     }
 }
 
-// ── Node state ───────────────────────────────────────────────────────────
-
-/// The raw field: 0 on keys that predate it, which matches no state - so a
-/// legacy node is never == deleted, and always != live. What the node
-/// actually is: state_compat().
 fn state(v: &Snapshot) -> SnapshotState {
     SnapshotState(v.state().get())
 }
 
-/// The node's child, if it has exactly one: then it's redundant, and its keys
-/// move to the child.
 fn only_child(v: &Snapshot) -> Option<u32> {
     match v.children() {
         [c, 0] | [0, c] if c != 0 => Some(c),
@@ -215,24 +250,17 @@ fn only_child(v: &Snapshot) -> Option<u32> {
     }
 }
 
-/// Node @id's subvolume is being deleted: mark it will_delete, if it's live.
 pub fn node_set_deleted(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
     edit_node(t, id, |s| {
         if state(s.v()) != SnapshotState::live {
             return Ok(());
         }
 
-        // The backref is retained: it now points at the subvolume's tombstone,
-        // and deletion checks it - a will_delete leaf without a subvolume
-        // pointing back is an invalid state (check_should_delete_leaf):
         s.v_mut().set_state(SnapshotState::will_delete);
         Ok(())
     })
 }
 
-/// Keys stranded in @btrees: schedule the content pass for each, which is what
-/// repairs the cause (a key with no inode at its own snapshot) and so lets
-/// the next deletion find them.
 fn schedule_content_passes(fs: &Fs, msg: &mut Printbuf, btrees: Btrees) -> Result<(), BchError> {
     let mut ret = Ok(());
 
@@ -250,10 +278,6 @@ fn schedule_content_passes(fs: &Fs, msg: &mut Printbuf, btrees: Btrees) -> Resul
     ret
 }
 
-/// After a pass's error that doesn't stop the refusal: at runtime the passes
-/// can't rewind - but the requirement was persisted to the superblock before
-/// cannot_rewind_recovery was returned, so they run at next mount and the
-/// refusal is the complete runtime response.
 fn rewind_is_fine(ret: Result<(), BchError>) -> Result<(), BchError> {
     match ret {
         Err(e) if e.matches(Errcode::cannot_rewind_recovery) => Ok(()),
@@ -261,25 +285,6 @@ fn rewind_is_fine(ret: Result<(), BchError>) -> Result<(), BchError> {
     }
 }
 
-/// Refuse - with a repair scheduled - to empty or delete node @id while it
-/// still has data accounted to it.
-///
-/// The deletion scan should already have migrated or removed every key in
-/// this snapshot; this verifies it did. If not, either the accounting is
-/// wrong, or the inodes btree is missing an entry: the scan finds keys
-/// through "an extent/dirent/xattr in snapshot X implies an inode in snapshot
-/// X", so a missing inode strands that snapshot's keys.
-///
-/// @op is the operation we were performing - set_no_keys, leaf delete, or
-/// interior delete - which the node key does not tell you, and which is the
-/// first thing you need: whether we were emptying a node whose keys should
-/// already have migrated down, or splicing out an interior.
-///
-/// The node is printed too, because operation and shape are independent and
-/// their disagreement is the signal: an interior delete refused on a node
-/// that still reads as a leaf means something quite different from a leaf
-/// delete refused on a redundant interior whose migration was interrupted
-/// partway.
 fn check_no_data(t: &TransAttempt<'_, '_>, id: u32, op: &str, run: Option<&Run<'_>>)
     -> Result<(), BchError>
 {
@@ -292,11 +297,6 @@ fn check_no_data(t: &TransAttempt<'_, '_>, id: u32, op: &str, run: Option<&Run<'
 
     let s = get_node(t, id)?;
 
-    // Whether an interior has a single live child is what the deletion
-    // recorded when it built its lists, not something to re-derive from the
-    // snapshot table: live_child is the migration target the deletion
-    // actually used, so if the two ever disagreed the list is the one that
-    // describes what happened.
     let live_child = run.and_then(|r| live_child_of(&r.nodes.delete_interior, id)
                                       .or_else(|| live_child_of(r.no_keys, id)));
 
@@ -313,10 +313,6 @@ fn check_no_data(t: &TransAttempt<'_, '_>, id: u32, op: &str, run: Option<&Run<'
                      acct.keys(), acct.sectors());
     prt!(&mut msg, "  {}\n", (&s).to_text(fs));
 
-    // The content passes, per btree, because their key_has_snapshot repairs
-    // are what can remove stranded keys - check_inodes alone can't repair a
-    // stranded dirent. And check_allocations, since the count itself may be
-    // what's wrong:
     let mut ret = passes::run_explicit(fs, &mut msg, RecoveryPass::check_allocations,
                                        RunRecoveryPassFlags::empty());
 
@@ -331,10 +327,6 @@ fn check_no_data(t: &TransAttempt<'_, '_>, id: u32, op: &str, run: Option<&Run<'
     fs.throw(Errcode::EINVAL_snapshot_delete_with_data)
 }
 
-/// What the nodes we're about to delete hold going in, in total - the same
-/// counters check_no_data reads on the way out, so whatever is still there at
-/// the end is what the migration didn't move. One line: deletion runs every
-/// time a snapshot is deleted, and a run can be thousands of nodes.
 struct NodesData<'a> {
     fs:    &'a Fs,
     nodes: &'a DeleteNodes,
@@ -352,12 +344,6 @@ impl fmt::Display for NodesData<'_> {
     }
 }
 
-/// Inodes excluded: those are what we're about to delete, accounted until we
-/// do.
-///
-/// Pre-per_dev_fragmentation_lru the key counters aren't populated yet, so
-/// this sees sectors only - a dirents- or xattrs-only stranding is invisible
-/// there.
 fn snapshot_content_empty(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut Btrees) {
     let acct = fs.snapshots.accounting(id);
 
@@ -376,9 +362,6 @@ fn snapshot_content_empty(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut
     let _ = write!(msg, "\n  snapshot {id}:{acct}");
 }
 
-/// Which content btrees still have keys accounted to a dying snapshot.
-/// Nothing may remain in them by the time we delete the inode keys -
-/// see the caller.
 fn dying_snapshots_content_btrees(fs: &Fs, nodes: &DeleteNodes, msg: &mut Printbuf) -> Btrees {
     let mut bad_btrees = Btrees::empty();
 
@@ -392,36 +375,11 @@ fn dying_snapshots_content_btrees(fs: &Fs, nodes: &DeleteNodes, msg: &mut Printb
 }
 
 fn node_set_no_keys(t: &TransAttempt<'_, '_>, id: u32, run: &Run<'_>) -> Result<(), BchError> {
-    /* Before the get_mut below queues anything - see check_deletable() */
     check_no_data(t, id, "set_no_keys", Some(run))?;
 
     edit_node(t, id, |s| Ok(s.v_mut().set_state(SnapshotState::no_keys)))
 }
 
-/// Every reason we decline to delete a snapshot node, decided without
-/// touching anything.
-///
-/// These have to be answered before the deletion starts, never partway
-/// through it. edit_node() queues each node's update as its edit returns, so a
-/// refusal after the first one leaves the transaction holding a fragment of a
-/// deletion, which the caller then drops on the floor.
-///
-/// And callers commit work ahead of the deletion that assumes it will happen:
-/// delete_dead_interior_snapshots() rewrites every child's depth and skip[]
-/// for the tree shape the deletion is going to produce, and commits that,
-/// before it deletes a single node. A node refused after that leaves the tree
-/// describing a deletion that never happened: depths one too small,
-/// skiplists stepping over a node that's still there. Ancestry queries are
-/// still correct (a skip still lands on a real ancestor), and
-/// check_snapshots() recomputes depth; until it does,
-/// snapshot_parent_child_consistent() can't corroborate those edges, and
-/// won't repair real damage on them.
-///
-/// So this is separable from the deletion on purpose: a caller that is about
-/// to commit to a set of nodes asks first, and drops the refused ones.
-///
-/// The refusals that want the tree shown say so to the caller, which prints
-/// them after the attempt: see refusal_to_text().
 fn check_deletable(t: &TransAttempt<'_, '_>, id: u32, delete_interior: bool, run: Option<&Run<'_>>)
     -> Result<(), BchError>
 {
@@ -442,7 +400,6 @@ fn check_deletable(t: &TransAttempt<'_, '_>, id: u32, delete_interior: bool, run
     }
 
     if v.subvol() != 0 {
-        // Raw lookup, as in check_should_delete_leaf()
         let subvol: Subvolume = t.bkey_get_val(Btree::subvolumes, pos(0, v.subvol() as u64),
                                                BtreeIterFlags::CACHED)?;
 
@@ -464,8 +421,6 @@ fn check_deletable(t: &TransAttempt<'_, '_>, id: u32, delete_interior: bool, run
     Ok(())
 }
 
-/// check_deletable()'s refusals of node @id that show the tree, printed
-/// after its attempt: the tree dump is attempts of its own.
 #[cold]
 fn refusal_to_text(trans: &TransGuard<'_>, ret: &Result<(), BchError>, id: u32, run: Option<&Run<'_>>) {
     let fs = trans.fs();
@@ -488,17 +443,10 @@ fn refusal_to_text(trans: &TransGuard<'_>, ret: &Result<(), BchError>, id: u32, 
     nodes_to_text(&mut msg, run.map(|r| r.nodes), true);
 }
 
-/// Splice node @id out of its tree, and tombstone it. Callers are
-/// responsible for check_deletable() first: from here on we only fail on
-/// errors that take the whole thing down, never on a refusal.
 fn node_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
     let fs = t.fs();
 
     let s = get_node(t, id)?;
-
-    // A leaf's subvolume is a tombstone, and stays one: its ID is never
-    // reused, so what still names it - an open file, a file handle - finds it
-    // deleted, never a new subvolume in its place
 
     let parent_id = s.v().parent();
     let child_id  = s.v().children()[0];
@@ -521,9 +469,6 @@ fn node_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
     }
 
     if parent_id == 0 {
-        // We're deleting the root of a snapshot tree: update the
-        // snapshot_tree entry to point to the new root, or delete it if this
-        // is the last snapshot ID in this tree:
         let tree = pos(0, s.v().tree() as u64);
         if child_id != 0 {
             t.bkey_get_mut::<SnapshotTree, _>(Btree::snapshot_trees, tree, BtreeIterFlags::empty(),
@@ -537,8 +482,6 @@ fn node_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
 
     if fs.request_incompat_feature(
             MetadataVersion::snapshot_deletion_v2).is_ok() {
-        // Retain parent/child pointers; don't destroy information if we have
-        // to repair:
         edit_node(t, id, |s| {
             let v = s.v_mut();
             v.subvol = 0u32.into();
@@ -551,37 +494,13 @@ fn node_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
         t.delete(Btree::snapshots, pos(0, id as u64), UpdateTriggerFlags::empty())?;
     }
 
-    // Nothing here touches this snapshot's accounting. Accounting is
-    // derived: the triggers on the keys we just deleted are what took the
-    // counters to zero. A counter still nonzero here is a bug to find, not a
-    // number to correct - and check_no_data() above has already refused the
-    // deletion if that's the case.
     Ok(())
 }
 
-/// Can we relink to this node? Only a deleted node has been spliced out of
-/// the tree. no_keys is an emptied interior - kept in the tree until the next
-/// remount precisely so ancestry still resolves - and carries child pointers
-/// like any other node, so it is a perfectly ordinary neighbour to attach to.
 fn in_tree(v: &Snapshot) -> bool {
     v.state_compat() != SnapshotState::deleted
 }
 
-/// Where to splice back in from below.
-///
-/// children[0] records where our splice took us out - but that node may have
-/// been spliced out since, and each tombstone down there retains the child it
-/// had when it died. So the node to reattach to is the nearest descendant
-/// still in the tree, and the tombstones in between are our own splice being
-/// undone one step at a time.
-///
-/// 0 when the chain runs out - nothing below us is in the tree, and the
-/// caller relinks through the parent instead, as for a node that never had a
-/// child.
-///
-/// Child ids are always below their parent's (the snapshot key's validate,
-/// snapshot_child_bad), so the walk strictly descends and can't loop; a chain
-/// that doesn't descend is corruption, and stops it.
 fn relink_target(t: &TransAttempt<'_, '_>, mut child_id: u32) -> Result<u32, BchError> {
     while child_id != 0 {
         let Some(child) = snapshot::lookup_key(t, child_id).found()? else { break };
@@ -604,15 +523,6 @@ fn cannot_undelete<T>(fs: &Fs, msg: &mut LogMsg<'_>, why: &str) -> Result<T, Bch
     fs.throw(Errcode::fsck_repair_unimplemented)
 }
 
-/// Reinsert an undeleted node into the live tree: the inverse of the splice
-/// in node_delete(). The tombstone retained its pointers as history: if the
-/// parent's child slot (or the snapshot_tree root, for a deleted root)
-/// currently holds the node relink_target() found below us, that's where the
-/// splice took us out - take the slot back and take the child back. If the
-/// slot holds us already, the deletion never got that far and there's
-/// nothing to relink. If the topology has moved on, or an old wiped tombstone
-/// retained nothing, the node revives unlinked and the tree pointer checks
-/// handle it downstream.
 pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Snapshot>)
     -> Result<(), BchError>
 {
@@ -630,20 +540,6 @@ pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Sna
     let child_id = relink_target(t, u.v().children()[0])?;
 
     if child_id == 0 {
-        // Nothing below us to splice in above: either we never had a child,
-        // or the whole chain under us is out of the tree too. Either way our
-        // retained parent pointer is what's left, so relink through it.
-        // Handle the simple case, parent still live: revive in place, and if
-        // our slot in the parent was cleared, the edge repairs complete it
-        // from our side. A dead parent would need undeleting too -
-        // unexpected, so fail rather than guess.
-        //
-        // A childless root has no parent to relink through and no children
-        // to take back: it is the entire tree, so setting it live is the
-        // whole repair. That is the shape of a filesystem that has never
-        // been snapshotted, where refusing means refusing to mount at all.
-        // Whether a snapshot_tree still points at it is the tree pointer
-        // checks' business, as for any node that revives unlinked.
         let parent_id = u.v().parent();
         if parent_id != 0 {
             let relinked = edit_node_opt(t, parent_id, |parent| {
@@ -730,26 +626,6 @@ pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Sna
     Ok(())
 }
 
-// If we have an unlinked inode in an internal snapshot node, and the inode
-// really has been deleted in all child snapshots, how does this get cleaned
-// up?
-//
-// first there is the problem of how keys that have been overwritten in all
-// child snapshots get deleted (unimplemented?), but inodes may perhaps be
-// special?
-//
-// also: unlinked inode in internal snapshot appears to not be getting deleted
-// correctly if inode doesn't exist in leaf snapshots
-//
-// solution:
-//
-// for a key in an interior snapshot node that needs work to be done that
-// requires it to be mutated: iterate over all descendent leaf nodes and copy
-// that key to snapshot leaf nodes, where we can mutate it
-
-// ── The key sweep ────────────────────────────────────────────────────────
-
-/// @id's entry, if this run is emptying it.
 fn snapshot_id_dying<'r>(run: &Run<'r>, id: u32) -> Option<&'r InteriorDelete> {
     let ret = Eytzinger1::find_by(run.dying, |d| d.id.cmp(&id)).map(|i| &run.dying[i]);
 
@@ -766,15 +642,6 @@ fn snapshot_id_dying<'r>(run: &Run<'r>, id: u32) -> Option<&'r InteriorDelete> {
     ret
 }
 
-/// Remove a key from a dying/deleted snapshot node, migrating it to that
-/// node's live descendant first when there is one (@live_child != 0): the key
-/// is still visible to the descendant via inheritance, so dropping it
-/// outright would lose data. Only copy it down if the descendant doesn't
-/// already have its own key at that position. With no live descendant (a
-/// leaf) the key is just deleted.
-///
-/// Shared by the deletion pass (process_key()) and the fsck repair
-/// (check_key_has_snapshot()).
 pub fn delete_dead_key<'a, 't>(
     t:          &TransAttempt<'a, 't>,
     iter:       &BtreeIter<'a>,
@@ -796,9 +663,6 @@ pub fn delete_dead_key<'a, 't>(
         match dst_iter.peek_slot(t)? {
             Some(dst_k) if btree == Btree::damage &&
                            k.k.key_type() == damage && dst_k.k.key_type() == damage => {
-                // Damage entries merge instead of dropping: the dying key can
-                // hold counts recorded after the descendant's key was created,
-                // so "descendant overwrote it" never applies:
                 let new = damage::keys_merge(t, dst, dst_k, k)?;
                 t.update(&dst_iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
             }
@@ -859,7 +723,6 @@ fn delete_dead_snapshot_keys_v1(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         delete_dead_snapshot_keys_v1_btree(trans, btree, run)?;
     }
 
-    // fsck assumes that we'll process the inodes btree last:
     delete_dead_snapshot_keys_v1_btree(trans, inodes, run)
 }
 
@@ -889,12 +752,6 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
     let mut iter = BtreeIter::new(trans, Btree::inodes, POS_MIN,
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
 
-    // First, delete extents/dirents/xattrs and damage keys
-    //
-    // If an extent/dirent/xattr is present in a given snapshot ID an inode
-    // must also be present in that same snapshot ID (and a damage key has an
-    // inode at its exact position - enforced by check_damage), so we can use
-    // this to greatly accelerate scanning:
     loop {
         let p = trans.lockrestart_do(|t| {
             let p = iter.peek(t)?.map(|k| k.k.p);
@@ -921,27 +778,13 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         }
     }
 
-    // The scan above located keys through the inodes btree, so deleting
-    // inode keys destroys the index it used: anything left in the other
-    // btrees at a dying snapshot becomes unfindable, by this pass and by every
-    // later one. Check while it's still repairable - the check_no_data
-    // licenses at the end of deletion only fire once the inodes are already
-    // gone.
     let mut msg = Printbuf::new();
     let mut bad_btrees = dying_snapshots_content_btrees(fs, run.nodes, &mut msg);
 
     if !bad_btrees.is_empty() {
-        // Accounting is derived from the keys themselves, so it doesn't go
-        // through the index above and can see what that scan missed. The v1
-        // scan doesn't use the index either - rescan with it, on the btrees
-        // accounting named and no others.
         let _ = write!(msg, "\nfalling back to the v1 scan");
         fsck_err_report(fs, id::snapshot_deleted_but_has_data, &msg);
 
-        // Retarget the progress indicator: it was initialized for the inodes
-        // btree, which is not what we're about to walk. Nothing after this
-        // loop updates progress, so this is the last word, and version says
-        // the run degraded.
         d.start_sweep(fs, c"delete_dead_snapshot_keys_v2", bad_btrees, 1);
 
         for btree in bad_btrees {
@@ -953,11 +796,6 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
     }
 
     if !bad_btrees.is_empty() {
-        // v1 found nothing and the keys are still accounted, so nothing is
-        // hiding behind a missing inode - the count is what's wrong. No
-        // content passes: their key_has_snapshot repairs exist to uphold the
-        // invariant v1 doesn't need. Refuse anyway - the inode keys below are
-        // the only way left to find anything that is in fact stranded.
         let ret = passes::run_explicit(fs, &mut msg, RecoveryPass::check_allocations,
                                        RunRecoveryPassFlags::empty());
 
@@ -973,8 +811,6 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         return fs.throw(Errcode::snapshot_delete_cancelled);
     }
 
-    /* Then the inodes */
-
     let mut iter = BtreeIter::new(trans, Btree::inodes, POS_MIN,
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_commit(trans, Some(&res), CommitFlags::NO_ENOSPC, |t, iter, k| {
@@ -982,8 +818,6 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         process_key(t, iter, k, run)
     })
 }
-
-// ── Choosing what to delete ──────────────────────────────────────────────
 
 #[derive(Default)]
 struct Collection {
@@ -1002,20 +836,10 @@ fn check_should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapsho
     match state(v) {
         SnapshotState::live => Ok(false),
         SnapshotState::will_delete if v.subvol() == 0 => {
-            // A will_delete leaf with no subvolume backref is safe to delete
-            // once check_subvols has confirmed no live subvolume points at a
-            // non-live snapshot (it halts recovery if one does). Require
-            // that pass - it can run online - rather than scanning the
-            // subvolumes btree here, or trusting the filesystem version,
-            // which can't distinguish a legacy will_delete leaf from real
-            // corruption.
             passes::require(fs, &mut buf, RecoveryPass::check_subvols)?;
             Ok(true)
         }
         SnapshotState::will_delete => {
-            // Raw lookup, not subvolume::get(): this is the deletion path,
-            // the one caller that must see the deleted tombstone rather than
-            // have it reported as ENOENT.
             let subvol: Subvolume = t.bkey_get_val(Btree::subvolumes,
                                                    pos(0, v.subvol() as u64),
                                                    BtreeIterFlags::CACHED)?;
@@ -1034,12 +858,6 @@ fn check_should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapsho
             Ok(true)
         }
         SnapshotState::no_keys => {
-            // An emptied interior node whose children have all been deleted
-            // is normally reaped in the same pass that deletes its last child
-            // - each node deletion is its own commit, so a childless no_keys
-            // node is what a crash in between leaves. Shouldn't occur
-            // otherwise; handle it gracefully - it's empty by construction
-            // and node_delete re-verifies no-data:
             fsck_err!(t, snapshot_no_keys_childless,
                       "childless no_keys snapshot node, deleting:\n{}", buf.as_str())
         }
@@ -1050,21 +868,6 @@ fn check_should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapsho
     }
 }
 
-/// Sort one node: dead (no live descendant - keys are dropped) or redundant
-/// (exactly one live child - keys migrate to live_child). Two live children:
-/// nothing to do.
-///
-/// The caller scans in ascending id order and a node's id is always below
-/// its parent's, so children are sorted before parents. Both cases need that:
-///
-/// - A node whose children are all already on delete_leaves is itself dead
-///   and joins them, so a dead subtree accumulates bottom-up. It's torn down
-///   in that same order later, each node childless by its turn because
-///   deleting a child splices this node's pointer to zero.
-///
-/// - A child that's itself redundant already has its own live_child
-///   recorded, so the lookup below returns the terminal of the whole collapse
-///   chain rather than the next node down, and keys move there in one hop.
 fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &mut Collection)
     -> Result<(), BchError>
 {
@@ -1080,11 +883,6 @@ fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &
         return Ok(());
     }
 
-    // The loop's per-key commit can restart after the pushes below and
-    // replay this body - the lists aren't transactional, so every push must
-    // be idempotent, or collection double-adds on replay. (Repairs invalidate
-    // collected state differently: the deletion path resets the lists
-    // wholesale and rescans.)
     let (mut live_child, mut nr_live_children) = (0, 0);
 
     for child in v.children() {
@@ -1101,10 +899,6 @@ fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &
         return Ok(());
     }
 
-    // The resolved live child is about to license key migration and a
-    // splice: if it isn't in the table, is self-referential, or isn't a
-    // descendant, the topology is damaged - schedule repair and bail out of
-    // deletion, which runs again once check_snapshots has fixed it:
     if live_child != 0 &&
        (live_child == id ||
         !fs.snapshots.exists(live_child) ||
@@ -1130,9 +924,6 @@ fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &
     } else {
         let n = InteriorDelete { id, live_child };
 
-        // We're not doing any processing for NO_KEYS snapshot nodes, but we
-        // still track them so that we can find the correct live_child when
-        // deleting parents, above:
         let list = if !no_keys { &mut coll.nodes.delete_interior } else { &mut coll.no_keys };
         if live_child_of(list, n.id).is_none() {
             list.push(n)?;
@@ -1142,7 +933,6 @@ fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &
     Ok(())
 }
 
-/// @id's @n'th ancestor, counting none of the nodes in @skip.
 fn nth_parent_skip(fs: &Fs, mut id: u32, n: u32, skip: &[InteriorDelete]) -> u32 {
     let parent = |id| fs.snapshots.parent(id).unwrap_or(0);
     let skipped = |id| live_child_of(skip, id).is_some();
@@ -1162,8 +952,6 @@ fn nth_parent_skip(fs: &Fs, mut id: u32, n: u32, skip: &[InteriorDelete]) -> u32
     id
 }
 
-/// Node @k's depth and skiplist, for the tree shape deleting @deleted
-/// produces.
 fn fix_child_of_deleted_snapshot(
     t:       &TransAttempt<'_, '_>,
     iter:    &BtreeIter<'_>,
@@ -1216,20 +1004,10 @@ fn fix_child_of_deleted_snapshot(
     t.update(iter, s, UpdateTriggerFlags::empty())
 }
 
-// ── Deletion ─────────────────────────────────────────────────────────────
-
 fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
     let d = &fs.snapshots.delete;
 
-    // For every snapshot node: If we have no live children and it's not
-    // pointed to by a subvolume, delete it.
-    //
-    // The per-key commit is for the childless-no_keys fsck_err: its fix is
-    // out-of-band (the node is only collected here, deleted later), but the
-    // fsck_err queues its repair log entry on this trans - which would
-    // otherwise never commit, only be dropped at the next trans_begin (the
-    // iter.c dropped-updates WARN):
     let mut coll = Collection::default();
     let mut iter = BtreeIter::new(&trans, Btree::snapshots, POS_MIN, BtreeIterFlags::empty());
     iter.for_each_commit(&trans, None, CommitFlags::empty(), |t, _, k| {
@@ -1240,15 +1018,12 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
         return Ok(());
     }
 
-    // Eytzinger trees with 1-based indexing are faster than 0-based indexing
-    // due to better cacheline alignment:
     let mut dying = Vec::new();
     dying.push(InteriorDelete::default())?;
     dying.extend_from_slice(&coll.nodes.delete_interior)?;
     dying.extend(coll.nodes.delete_leaves.iter().map(|&id| InteriorDelete { id, live_child: 0 }))?;
     Eytzinger1::sort_by(&mut dying, |l, r| l.id.cmp(&r.id));
 
-    // The walk's btree locks go first: see nodes
     trans.unlock();
     *d.nodes.write() = Some(coll.nodes);
     let nodes = d.nodes.read();
@@ -1274,13 +1049,6 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
         delete_dead_snapshot_keys_v1(&trans, &run)?;
     }
 
-    // Refusals first, and a refusal stops the whole deletion: nodes go one
-    // commit at a time, so refusing partway leaves the ones already deleted
-    // describing a tree shape the rest of the deletion no longer produces.
-    // The refusal schedules its own repair - deletion runs again after it.
-    //
-    // This can't precede the migration above: what the check reads is
-    // whether the keys that were supposed to move actually did.
     for &i in run.nodes.delete_leaves.iter() {
         trans.lockrestart_do(|t| check_no_data(t, i, "leaf delete", Some(&run)))?;
     }
@@ -1305,15 +1073,6 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
     Ok(())
 }
 
-/// A refusal means "repair first, then retry", not failure: the check that
-/// refused has scheduled the passes that fix what it found, and deletion is
-/// rescheduled the next time a dying snapshot is seen (mark_snapshot(),
-/// check_snapshot_needs_deletion()). Nothing has been done, so there is
-/// nothing wrong with the filesystem that going read-only would protect.
-///
-/// These run as recovery passes, and running them returns the
-/// first pass error it sees - which at startup fails the mount. So the
-/// refusals stop here.
 fn refused(ret: Result<(), BchError>) -> Result<(), BchError> {
     match ret {
         Err(e) if e == Errcode::EINVAL_snapshot_delete_with_data.into() ||
@@ -1322,13 +1081,6 @@ fn refused(ret: Result<(), BchError>) -> Result<(), BchError> {
     }
 }
 
-/// Delete dead snapshots, regardless of the auto_snapshot_deletion option:
-/// for sysfs's force-trigger.
-///
-/// Serialization is recovery.run_lock: the delete_dead_snapshots pass runs
-/// under it (the framework holds run_lock while running passes), and the
-/// sysfs force-trigger takes it explicitly. So no separate lock is needed,
-/// and passes never run this concurrently.
 pub fn delete_dead_snapshots_forced(fs: &Fs) -> Result<(), BchError> {
     let d = &fs.snapshots.delete;
 
@@ -1389,42 +1141,18 @@ fn delete_dead_interior_snapshots(fs: &Fs) -> Result<(), BchError> {
                                  RunRecoveryPassFlags::empty())?;
         }
 
-        // This is also what makes the non-atomic depth rewrite below safe to
-        // retry: check_snapshots re-derives every depth from the parent
-        // chain. If we crashed partway through that rewrite, the surviving
-        // children carry decremented depths while their parent pointers are
-        // still untouched - so this restores them, and the decrement lands
-        // exactly once per run.
         check_snapshots::check_snapshots_trans(&trans)?;
 
-        // check_snapshots is licensed to change node states (e.g. repairing a
-        // stale-state legacy tombstone to deleted), so the pre-check
-        // collection is only good for deciding whether to run it - re-collect
-        // for the authoritative delete list:
         delete = collect_dead_interior_snapshots(&trans)?;
     }
 
     if !delete.is_empty() {
-        // Refusals first: the fixup below commits every surviving child's new
-        // depth and skip[] for the tree shape these deletions produce, so a
-        // node refused after it leaves the children describing a deletion
-        // that never happened - skip[] pointing above parent, which
-        // validation rejects on the next write.
         for i in delete.iter() {
             let ret = trans.lockrestart_do(|t| check_deletable(t, i.id, true, None));
             refusal_to_text(&trans, &ret, i.id, None);
             ret?;
         }
 
-        // Fixing children of deleted snapshots can't be done completely
-        // atomically, if we crash between here and when we delete the
-        // interior nodes some depth fields will be off - the check_snapshots
-        // above is what puts them back on the next run.
-        //
-        // So for the whole span between this loop and the delete loop below,
-        // a child carries its new depth and its old parent pointer: depth !=
-        // parent's depth + 1 is a state this pass passes through, not an
-        // invariant.
         let mut iter = BtreeIter::new(&trans, Btree::snapshots, POS_MIN, BtreeIterFlags::INTENT);
         iter.for_each_commit(&trans, None, CommitFlags::NO_ENOSPC, |t, iter, k| {
             fix_child_of_deleted_snapshot(t, iter, k, &delete)
@@ -1452,8 +1180,6 @@ fn delete_dead_interior_snapshots_pass(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(delete_dead_interior_snapshots => delete_dead_interior_snapshots_pass);
 
-/// For snapshots_read()'s walk: count the emptied interior nodes, and
-/// schedule deletion for a node that needs it.
 pub(crate) fn check_snapshot_needs_deletion(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, nr_empty_interior: &mut u32) {
     let Some(v) = snapshot::val(k) else { return };
 
@@ -1465,10 +1191,6 @@ pub(crate) fn check_snapshot_needs_deletion(t: &TransAttempt<'_, '_>, k: BkeySC<
     };
 
     if needs_delete {
-        // Schedule the deleter through the recovery-pass machinery, like
-        // mark_snapshot() - this catches the interior single-child case,
-        // which mark_snapshot (will_delete only) doesn't. Ephemeral +
-        // best-effort: ignore the return.
         let mut buf = Printbuf::new();
         let _ = passes::run_explicit(t.fs(), &mut buf, RecoveryPass::delete_dead_snapshots,
                                      RunRecoveryPassFlags::ephemeral);

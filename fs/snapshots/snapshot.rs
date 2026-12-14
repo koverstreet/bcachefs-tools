@@ -1,6 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Snapshots: queries of the in-memory table, and lookups in the btrees.
+//! Snapshots: the in-memory table and ancestry queries, snapshot and
+//! snapshot_tree keys, creating nodes, lookups. Design: the DOC_LATEX below.
+//!
+//! The table is indexed by U32_MAX - id, read under RCU, and rewritten in
+//! place by mark_snapshot() under its lock: a reader can see an entry half
+//! old, half new, and is_ancestor() answers from the bitmap, so a torn
+//! bitmap is a wrong answer. That's safe because of when entries change: a
+//! new node's is written before anything refers to it, and a state change or
+//! leaf deletion changes no ancestry. Topology changes - repair, the
+//! rebuild, interior deletion - happen in recovery with check_snapshots
+//! pending, when is_ancestor() takes the parent walk (debug builds check the
+//! fast path against it). Online check_snapshots is the exception. After a
+//! topology repair the whole table is re-marked, ancestors first, as the
+//! bitmaps were built from the old parents.
+//!
+//! Node children are normalized, [0] >= [1], so a single child is [0];
+//! skip[] is sorted ascending.
+//!
+//! mark_snapshot() schedules delete_dead_snapshots ephemerally: it can run as
+//! an atomic trigger, where an error would mean emergency read-only.
+//!
+//! live_descendent(): a dangling child is an error, not None, so a key a live
+//! descendant still sees isn't dropped.
+//!
+//! accounting() is the in-memory counters. Their key count only counts once
+//! check_allocations has rebuilt it (per_dev_fragmentation_lru): before,
+//! only sectors.
+//!
+//! Snapshot key validation at commit is stricter than on read, to catch a
+//! bad writer: an existing key failing validation would be dropped, and
+//! on-disk damage is fsck's. Legacy keys have no state field; their flag
+//! bits are the state, and set_state() still writes both.
+//!
+//! tree_keys_to_text() is an attempt per node: not for a caller mid
+//! transaction.
 
 /* DOC_LATEX(snapshots)
  * \subsubsection{Overview}
@@ -328,20 +362,6 @@ use cstruct_macros::{stable_enum, MaybeZeroable};
 
 pub const IS_ANCESTOR_BITMAP: u32 = 128;
 
-/*
- * In-memory snapshot table entry, indexed by snapshot ID.
- *
- * Snapshots form a binary tree where IDs decrease going deeper: a parent's ID
- * is always greater than its children's.
- *
- * Ancestor lookups use a three-tier strategy:
- *  1. Skiplist (skip[]): jump up the tree in O(log n) steps
- *  2. Bitmap (is_ancestor[]): O(1) lookup for ancestors within 128 IDs
- *  3. Parent walk: fallback linear traversal
- *
- * Read under RCU; partial is_ancestor[] updates are tolerable since readers
- * fall back to the skiplist.
- */
 #[stable_enum(closed)]
 #[repr(u32)]
 pub enum SnapshotIdState {
@@ -350,33 +370,21 @@ pub enum SnapshotIdState {
     SNAPSHOT_ID_deleted,
 }
 
-/*
- * A table entry: rewritten in place by mark_snapshot() (snapshot.rs) under
- * the table's lock while readers read it under RCU alone, so every field is an
- * atomic, or Volatile.
- */
 #[repr(C)]
 #[derive(MaybeZeroable, zerocopy_derive::FromBytes)]
 pub struct SnapshotEntry {
     pub state: AtomicU32,
     pub parent: AtomicU32,
-    /* skiplist: random ancestors, sorted ascending; try [2] first */
     pub skip: [AtomicU32; 3],
     pub depth: AtomicU32,
-    pub children: [AtomicU32; 2], /* normalized: [0] >= [1] */
-    pub subvol: AtomicU32, /* Nonzero only if a subvolume points to this node: */
+    pub children: [AtomicU32; 2],
+    pub subvol: AtomicU32,
     pub tree: AtomicU32,
-    /* bit (ancestor - id - 1) set for ancestors within 128 IDs */
     pub is_ancestor: Volatile<BitArray<[usize; bits_to_longs(IS_ANCESTOR_BITMAP as usize)]>>,
 }
 
-/// c->snapshots.table, published under RCU.
 pub type SnapshotTable = RcuArray<SnapshotEntry>;
 
-// ── The table ────────────────────────────────────────────────────────────
-
-/// The in-memory snapshot table, indexed by U32_MAX - id. Ids descend, so a table covering a node covers its
-/// ancestors.
 struct Table<'g>(&'g [SnapshotEntry]);
 
 impl<'g> Table<'g> {
@@ -388,17 +396,14 @@ impl<'g> Table<'g> {
         e
     }
 
-    /// 0 for none.
     fn parent(&self, id: u32) -> u32 {
         self.entry(id).map_or(0, |s| s.parent())
     }
 
-    /// 0s for none.
     fn children(&self, id: u32) -> [u32; 2] {
         self.entry(id).map_or([0, 0], |s| s.children())
     }
 
-    /// For the walks, which only reach nodes the table has: as C's, no check.
     fn walked(&self, id: u32) -> &'g SnapshotEntry {
         self.entry(id).unwrap_or_else(|| panic!("snapshot tree walk: {id} not in the table"))
     }
@@ -407,7 +412,6 @@ impl<'g> Table<'g> {
         self.entry(id).map_or(SnapshotIdState::SNAPSHOT_ID_empty, |s| s.state())
     }
 
-    /// 0 for none.
     fn tree(&self, id: u32) -> u32 {
         self.entry(id).map_or(0, |s| s.tree())
     }
@@ -421,14 +425,12 @@ impl<'g> Table<'g> {
         }
     }
 
-    /// See FsSnapshots::live_descendent().
     fn live_descendent(&self, mut id: u32) -> Result<Option<u32>, Errcode> {
         loop {
             let s = self.entry(id).ok_or(Errcode::invalid_snapshot_node)?;
             if s.state() == SnapshotIdState::SNAPSHOT_ID_live {
                 return Ok(Some(id));
             }
-            // deleted nodes are single-child
             match s.children() {
                 [_, c1] if c1 != 0 => return Err(Errcode::snapshot_multiple_descendents),
                 [0, _]             => return Ok(None),
@@ -437,7 +439,6 @@ impl<'g> Table<'g> {
         }
     }
 
-    /// @id's @n'th ancestor, 0 past the root.
     fn nth_parent(&self, mut id: u32, n: u32) -> u32 {
         for _ in 0..n {
             if id == 0 {
@@ -448,7 +449,6 @@ impl<'g> Table<'g> {
         id
     }
 
-    /// By parent pointers alone.
     fn is_ancestor_early(&self, mut id: u32, ancestor: u32) -> bool {
         while id != 0 && id < ancestor {
             id = self.parent(id);
@@ -456,22 +456,15 @@ impl<'g> Table<'g> {
         id == ancestor
     }
 
-    /// The highest of @id's skiplist entries not above @ancestor, else its
-    /// parent: 0 if @id isn't in the table.
     fn ancestor_below(&self, id: u32, ancestor: u32) -> u32 {
         let Some(s) = self.entry(id) else { return 0 };
         s.skip().into_iter().rev().find(|&a| a <= ancestor).unwrap_or_else(|| s.parent())
     }
 
-    /// @ancestor's bit in @id's is_ancestor[]: @ancestor is above @id, by
-    /// fewer than IS_ANCESTOR_BITMAP.
     fn ancestor_bit(&self, id: u32, ancestor: u32) -> bool {
         self.entry(id).is_some_and(|s| s.is_ancestor.get()[(ancestor - id - 1) as usize])
     }
 
-    /// The next node of a preorder walk: left child first, then up to the
-    /// nearest right child not yet visited - @depth following it down and
-    /// up. 0 when the walk leaves the tree.
     fn tree_next(&self, id: u32, depth: &mut i32) -> u32 {
         let n = self.walked(id).children()[0];
         if n != 0 {
@@ -495,7 +488,6 @@ impl<'g> Table<'g> {
         }
     }
 
-    /// @root and every node below it, preorder, with their depths below it.
     fn subtree(&self, root: u32) -> impl Iterator<Item = (u32, i32)> + '_ {
         core::iter::successors((root != 0).then_some((root, 0)), move |&(id, mut depth)| {
             let n = self.tree_next(id, &mut depth);
@@ -503,15 +495,11 @@ impl<'g> Table<'g> {
         })
     }
 
-    /// See FsSnapshots::redundant_interior().
     fn redundant_interior(&self, orig: u32) -> Option<u32> {
         let mut id = orig;
         let mut s = self.entry(id)?;
 
         loop {
-            // A no_keys child is an interior node already collapsed into its
-            // live descendant, which is the child that counts. A damaged chain
-            // counts too: it's no reason to collapse
             let mut live = s.children().into_iter()
                 .filter(|&c| c != 0)
                 .filter_map(|c| self.live_descendent(c).unwrap_or(Some(c)));
@@ -532,8 +520,6 @@ fn table_idx(id: u32) -> usize {
     (u32::MAX - id) as usize
 }
 
-/// An entry's fields, each read on its own: one being rewritten can mix old
-/// and new - see mark_snapshot().
 impl SnapshotEntry {
     fn state(&self) -> SnapshotIdState {
         SnapshotIdState::from_bits(self.state.load(Ordering::Relaxed))
@@ -546,27 +532,18 @@ impl SnapshotEntry {
     fn skip(&self) -> [u32; 3]     { self.skip.each_ref().map(|s| s.load(Ordering::Relaxed)) }
 }
 
-// ── The table's writer ───────────────────────────────────────────────────
-
-/// The table's lock, held: its write side, and the only way to it.
 pub(crate) struct TableWrite<'a>(ExclusiveGuard<'a, Mutex, (), SnapshotTable>);
 
 impl TableWrite<'_> {
-    /// As it stands: it can't grow while this is borrowed.
     fn table(&mut self) -> Table<'_> {
-        // SAFETY: we grow only through &mut self
         Table(unsafe { self.0.published().get_locked() })
     }
 
-    /// Room for @id's entry.
     fn make_room(&mut self, id: u32) -> Result<(), AllocError> {
         self.0.published().grow_to(table_idx(id) + 1)
     }
 }
 
-/// Bring @k's entry up to date - its node's, or zeroes if it was deleted: for
-/// the trigger, for reading and rebuilding the table, and for create_snapids()
-/// on a node before its commit.
 fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
     let id = k.k.p.offset as u32;
     let mut w = fs.snapshots.table_write();
@@ -608,23 +585,6 @@ fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
         store(a, s.get());
     }
 
-    // Readers read the entry under RCU, without the table's lock, so one being
-    // rewritten here can read as a mix of old and new - and
-    // is_ancestor()'s fast path answers from is_ancestor
-    // directly: a torn bitmap is a wrong answer, not a slow one.
-    //
-    // What makes that safe is when entries change. A new node's is written
-    // before anything refers to it. A state change, or a leaf's deletion,
-    // changes no node's ancestors, so the bits written are the bits already
-    // there. Topology changes - repair, the table rebuild, interior node
-    // deletion - happen in recovery with check_snapshots pending, when
-    // is_ancestor walks parent pointers instead; CONFIG_BCACHEFS_DEBUG checks
-    // every answer against that walk. The exception is an online
-    // check_snapshots: its repairs rewrite topology with readers on the fast
-    // path.
-    //
-    // Ids descend, so an ancestor's bit is parent - id - 1; a parent that
-    // doesn't descend is damage, and wraps out of range.
     let mut is_ancestor = BitArray::default();
     let mut parent = id;
     loop {
@@ -638,14 +598,6 @@ fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
     e.is_ancestor.set(is_ancestor);
 
     if state == SnapshotState::will_delete {
-        // Schedule the deleter. This may run as a BTREE_TRIGGER_atomic
-        // trigger - btree write locks held, committed to the commit - so the
-        // schedule must be ephemeral (no sb_lock) and best-effort: an error
-        // here would take the filesystem emergency read-only.
-        //
-        // In recovery this injects delete_dead_snapshots into the running
-        // passes so it runs (in listing order) before the content checks;
-        // otherwise it schedules the async runner.
         let mut buf = Printbuf::new();
         let _ = passes::run_explicit(fs, &mut buf, RecoveryPass::delete_dead_snapshots,
                                      RunRecoveryPassFlags::ephemeral);
@@ -653,15 +605,11 @@ fn mark_snapshot(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
     Ok(())
 }
 
-// ── Queries, and accounting ──────────────────────────────────────────────
-
 impl FsSnapshots {
-    /// The filesystem these are in, whose errors they throw.
     fn fs(&self) -> &Fs {
         self.container()
     }
 
-    /// @f on the table, in a read-side section for as long as it runs.
     fn with_table<R>(&self, f: impl FnOnce(&Table<'_>) -> R) -> R {
         self.table.with(|s| f(&Table(s)))
     }
@@ -673,24 +621,10 @@ impl FsSnapshots {
         }
     }
 
-    /// If @id is a redundant interior node, the live snapshot it collapses
-    /// into.
-    ///
-    /// A redundant interior node: a live interior node with exactly one child
-    /// that isn't being deleted. delete_dead_snapshots will collapse it into
-    /// that child, migrating its keys down; interrupted, that leaves
-    /// half-migrated keys split between the node and the child.
-    ///
-    /// fsck uses this to check such a node's keys/paths in the live child's
-    /// view - the state the subtree is provably collapsing into - so a
-    /// half-migrated key isn't a false positive. On a healthy fs there are
-    /// none: taking a snapshot always makes a 2-child split, so a single-child
-    /// interior only exists as the residue of a deletion.
     pub fn redundant_interior(&self, id: u32) -> Option<u32> {
         self.with_table(|t| t.redundant_interior(id))
     }
 
-    /// By parent pointers, before the ancestor bitmaps are built.
     pub fn is_ancestor_early(&self, id: u32, ancestor: u32) -> bool {
         self.with_table(|t| t.is_ancestor_early(id, ancestor))
     }
@@ -699,24 +633,20 @@ impl FsSnapshots {
         self.with_table(|t| t.children(id) != [0, 0])
     }
 
-    /// 0 if there's none, or no such snapshot.
     pub fn first_child(&self, id: u32) -> u32 {
         self.with_table(|t| t.children(id)[0])
     }
 
-    /// An error if there's no such snapshot.
     pub fn is_leaf(&self, id: u32) -> Result<bool, BchError> {
         let child = self.fs().require(self.with_table(|t| t.entry(id).map(|s| s.children()[0])),
                                       Errcode::invalid_snapshot_node)?;
         Ok(child == 0)
     }
 
-    /// 0 if there's no such snapshot.
     pub fn tree(&self, id: u32) -> u32 {
         self.with_table(|t| t.tree(id))
     }
 
-    /// By table entry, whatever state the nodes are in.
     pub fn same_tree(&self, id1: u32, id2: u32) -> bool {
         id1 == id2 || self.with_table(|t| match (t.entry(id1), t.entry(id2)) {
             (Some(s1), Some(s2)) => s1.tree() == s2.tree(),
@@ -732,13 +662,10 @@ impl FsSnapshots {
         self.with_table(|t| t.id_state(id))
     }
 
-    /// @id is a live node.
     pub fn exists(&self, id: u32) -> bool {
         self.id_state(id) == SnapshotIdState::SNAPSHOT_ID_live
     }
 
-    /// Of a child of @parent; 0 for no parent. Panics if @parent isn't in the
-    /// table, rather than have repair write a wrong depth.
     pub fn depth(&self, parent: u32) -> u32 {
         if parent == 0 {
             return 0;
@@ -746,12 +673,9 @@ impl FsSnapshots {
         let depth = self.with_table(|t| t.entry(parent)
             .unwrap_or_else(|| panic!("snapshot depth: parent {parent} not in the table"))
             .depth());
-        // A parent at the maximum is damaged, and check_depth()'s to repair
         depth.saturating_add(1)
     }
 
-    /// For a skiplist entry: a random ancestor of @id, @id itself for a root,
-    /// 0 for 0. Panics if @id isn't in the table, as depth() does.
     pub fn skiplist_get(&self, id: u32) -> u32 {
         if id == 0 {
             return 0;
@@ -763,8 +687,6 @@ impl FsSnapshots {
             if s.parent() == 0 {
                 return id;
             }
-            // depth 0 under a parent is damage, check_depth()'s: C's
-            // get_random_u32_below(0) is any u32, and the walk runs off the root
             let n = match s.depth() {
                 0     => random_u64() as u32,
                 depth => random_u64_below(depth as u64) as u32,
@@ -773,7 +695,6 @@ impl FsSnapshots {
         })
     }
 
-    /// The lowest numbered subvolume in @root's subtree.
     pub fn oldest_subvol(&self, root: u32) -> Option<u32> {
         self.with_table(|t| t.subtree(root)
             .map(|(id, _)| t.walked(id).subvol())
@@ -781,7 +702,6 @@ impl FsSnapshots {
             .min())
     }
 
-    /// For node @id, about to be created.
     pub fn table_make_room(&self, id: u32) -> Result<(), BchError> {
         self.table_write().make_room(id)
             .map_err(|_| self.fs().err(Errcode::ENOMEM_mark_snapshot))
@@ -791,42 +711,14 @@ impl FsSnapshots {
         TableWrite(self.table.lock())
     }
 
-    /// Have the table rebuilt from the btree, after repairs it doesn't track:
-    /// see table_rebuild_if_needed().
     pub fn set_need_table_rebuild(&self) {
         self.need_table_rebuild.store(true, Ordering::Relaxed);
     }
 
-    /// @id, or the live snapshot it collapses into if it's dead. An error if the
-    /// tree is damaged on the way.
-    ///
-    /// We can have partially deleted nodes in the no_keys state: part of the
-    /// tree - interior nodes can't be removed from it at runtime - but every
-    /// key at that id has been removed and no new ones can be made. This walks
-    /// to the single live descendant to use instead: None if the subtree has
-    /// been fully deleted and there is none (a stray key in such a node has no
-    /// live home and should just be dropped).
-    ///
-    /// A missing node mid-walk means a deleted interior node's child pointer
-    /// is dangling - the tree is damaged - and is an error rather than
-    /// conflated with None, so the caller doesn't drop a key a live
-    /// descendant should still see.
     pub fn live_descendent(&self, id: u32) -> Result<Option<u32>, BchError> {
         self.with_table(|t| t.live_descendent(id)).or_else(|e| self.fs().throw(e))
     }
 
-    /// What's accounted to snapshot @id.
-    ///
-    /// In-mem: accounting::is_mem() covers everything but
-    /// BCH_DISK_ACCOUNTING_inum, so the counters are current as deltas are
-    /// applied. No btree read, no transaction, and no write buffer flush to
-    /// make the values trustworthy.
-    ///
-    /// The key count catches metadata-only stranding (dirents, xattrs, empty
-    /// inodes) that the sectors counter can't see. It's only trusted once
-    /// check_allocations has rebuilt it (scheduled by the
-    /// per_dev_fragmentation_lru upgrade); before that it reads as zero, and
-    /// only sectors count.
     pub fn accounting(&self, id: u32) -> SnapshotAccounting {
         let fs = self.fs();
         let trust_keys = fs.version_upgrade_complete() >=
@@ -856,8 +748,6 @@ impl BtreeAccounting {
     }
 }
 
-/// Keys and sectors accounted to a snapshot, per snapshotted btree. Displays
-/// as the per-btree breakdown, a line for each btree with anything in it.
 pub struct SnapshotAccounting([BtreeAccounting; NR_SNAPSHOT_BTREES]);
 
 impl SnapshotAccounting {
@@ -868,7 +758,6 @@ impl SnapshotAccounting {
         self.0.iter().all(BtreeAccounting::is_empty)
     }
 
-    /// The btrees with anything accounted.
     pub fn btrees(&self) -> crate::Btrees {
         self.0.iter().filter(|b| !b.is_empty()).map(|b| b.btree).collect()
     }
@@ -883,17 +772,11 @@ impl fmt::Display for SnapshotAccounting {
     }
 }
 
-// ── Ancestry ─────────────────────────────────────────────────────────────
-
-/// Whether @id is @ancestor or one of its descendants.
 pub fn is_ancestor(t: &TransAttempt<'_, '_>, id: u32, ancestor: u32) -> bool {
     debug_assert!(id != 0 && ancestor != 0);
     id == ancestor || is_ancestor_table(t, id, ancestor)
 }
 
-/// By the table: up the skiplists to within IS_ANCESTOR_BITMAP of
-/// @ancestor, then its bit - or the parent walk, while check_snapshots has
-/// yet to vouch for what the skiplists and bitmaps were built from.
 fn is_ancestor_table(t: &TransAttempt<'_, '_>, orig_id: u32, ancestor: u32) -> bool {
     let fs = t.fs();
     let bitmap = IS_ANCESTOR_BITMAP;
@@ -923,8 +806,6 @@ fn is_ancestor_table(t: &TransAttempt<'_, '_>, orig_id: u32, ancestor: u32) -> b
     ret
 }
 
-/// Panic if the fast path disagrees with the parent walk - with both walks,
-/// and the btree's, to show which of them is wrong.
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 #[cold]
 fn is_ancestor_debug(t: &TransAttempt<'_, '_>, id: u32, ancestor: u32, fastpath: bool) {
@@ -977,28 +858,20 @@ fn is_ancestor_debug(t: &TransAttempt<'_, '_>, id: u32, ancestor: u32, fastpath:
     panic!("{}", buf.as_str());
 }
 
-// ── Snapshot node keys ───────────────────────────────────────────────────
-
-/// Zero padded past the fields an older key lacks.
 pub fn val<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> Option<Snapshot> {
     Snapshot::val_copy_pad(k)
 }
 
-/// Any snapshot node, in place or whole - the struct reaches these too.
 impl<S: InPlace> Snapshot<S> {
     pub fn parent(&self) -> u32       { self.parent.get() }
     pub fn children(&self) -> [u32; 2] { self.children.map(|c| c.get()) }
     pub fn subvol(&self) -> u32       { self.subvol.get() }
     pub fn tree(&self) -> u32         { self.tree.get() }
 
-    /// None if the field is 0 - the key predates it - or damaged.
     pub fn state_field(&self) -> Option<SnapshotState> {
         SnapshotState::decode(self.state().get())
     }
 
-    /// The node's state, on any key: zero isn't a valid state, so a zero
-    /// field means the key predates it, and the old flag bits are
-    /// authoritative.
     pub fn state_compat(&self) -> SnapshotState {
         match self.state().get() {
             0 => self.state_from_flags(),
@@ -1006,7 +879,6 @@ impl<S: InPlace> Snapshot<S> {
         }
     }
 
-    /// The state the legacy flags imply.
     pub fn state_from_flags(&self) -> SnapshotState {
         if self.deleted_obsolete() {
             SnapshotState::deleted
@@ -1019,8 +891,6 @@ impl<S: InPlace> Snapshot<S> {
         }
     }
 
-    /// From the legacy flags if the key predates the state field; None if the
-    /// field is damaged.
     pub fn state_decoded(&self) -> Option<SnapshotState> {
         if self.state() == 0 {
             Some(self.state_from_flags())
@@ -1030,17 +900,13 @@ impl<S: InPlace> Snapshot<S> {
     }
 }
 
-/// The struct: a field an older key lacks, to set.
 impl Snapshot<Whole> {
-    /// The children in the order validate wants: the higher id first.
     pub fn normalize_children(&mut self) {
         if self.children()[0] < self.children()[1] {
             self.children.swap(0, 1);
         }
     }
 
-    /// And the legacy flags to match - SUBVOL_OBSOLETE from @subvol, so set
-    /// that first.
     pub fn set_state(&mut self, state: SnapshotState) {
         if let Some((will_delete, subvol, deleted, no_keys)) = obsolete_flags(state, self.subvol.get()) {
             self.set_will_delete_obsolete(will_delete);
@@ -1052,8 +918,6 @@ impl Snapshot<Whole> {
     }
 }
 
-/// The legacy flags set_state() writes for @state, of a node with @subvol:
-/// will_delete, subvol, deleted, no_keys.
 fn obsolete_flags(state: SnapshotState, subvol: u32) -> Option<(bool, bool, bool, bool)> {
     use SnapshotState as S;
 
@@ -1087,7 +951,6 @@ impl<S: InPlace> fmt::Display for Snapshot<S> {
         let state = self.state().get();
 
         if state == 0 {
-            // Not upgraded: no state field, the obsolete flags are the truth
             write!(f, " {} (not upgraded, flags {flags:#x}:{obsolete})", self.state_from_flags())
         } else if SnapshotState::decode(state).is_none() {
             write!(f, " state {state:#x} invalid (flags {flags:#x}:{obsolete})")
@@ -1095,9 +958,6 @@ impl<S: InPlace> fmt::Display for Snapshot<S> {
             let state = SnapshotState(state);
             write!(f, " {state}")?;
 
-            // The obsolete flags are dual-written shadows of the state field
-            // and subvol pointer (set_state()); recompute what the dual-write
-            // would produce and print only divergence:
             let is = (self.will_delete_obsolete(), self.subvol_obsolete(),
                       self.deleted_obsolete(), self.no_keys_obsolete());
             let should = obsolete_flags(state, self.subvol.get()).unwrap_or(is);
@@ -1117,14 +977,12 @@ impl<S: InPlace> fmt::Display for Snapshot<S> {
     }
 }
 
-/// The obsolete flag bits by name, comma separated.
 struct ObsoleteFlags(u32);
 
 impl fmt::Display for ObsoleteFlags {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const NAMES: [&str; 4] = ["will_delete", "subvol", "deleted", "no_keys"];
 
-        // Lowest bit first, stopping at the first bit without a name
         let mut flags = self.0;
         let mut first = true;
         while flags != 0 {
@@ -1141,7 +999,6 @@ impl fmt::Display for ObsoleteFlags {
     }
 }
 
-/// Whether snapshot key @k is long enough to have all of @field: bkey_has_field().
 macro_rules! has_field {
     ($k:expr, $field:ident) => {
         $k.val_bytes().len() >=
@@ -1187,11 +1044,6 @@ impl BkeyOps for Snapshot {
             bkey_fsck_err_on!(v, s.pad().get() != 0, snapshot_pad_nonzero, "reserved pad field nonzero")?;
         }
 
-        // Commit-only checks - defense in depth: catch the buggy writer in the
-        // act, with a backtrace. Never applied to existing keys (the invalid-bkey
-        // machinery's remedy is dropping the key; on-disk violations are fsck's
-        // to handle, gently). Zero state is legal - pre-upgrade keys are
-        // rewritten with only their other fields touched:
         if v.from.from() == BkeyValidateFrom::commit &&
            !v.fs.opts().no_commit_validate.get() {
             let state = if has_field!(k, state) { s.state().get() } else { 0 };
@@ -1199,13 +1051,6 @@ impl BkeyOps for Snapshot {
             bkey_fsck_err_on!(v, state != 0 && SnapshotState::decode(state).is_none(),
                               snapshot_state_bad, "invalid state {state:#x}")?;
 
-            // A subvol backref is only legal on a live or will_delete leaf:
-            // subvolumes only reference leaves, and no_keys/deleted nodes were
-            // interior when they were emptied - a dead leaf is deleted outright;
-            // the no_keys parking state exists only because an interior node
-            // can't be removed from the tree at runtime. will_delete retains the
-            // backref: it points at the subvolume's tombstone, which the deletion
-            // path checks (check_should_delete_leaf()).
             let st = SnapshotState(state);
             bkey_fsck_err_on!(v, s.subvol.get() != 0 &&
                               (children[0] != 0 ||
@@ -1238,12 +1083,6 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchEr
 
 static SNAPSHOT: Trigger = Trigger(|t, op| trigger(t, op));
 
-// ── snapshot_tree keys ───────────────────────────────────────────────────
-//
-// Keys in BTREE_ID_snapshot_trees identify a whole tree of snapshot nodes;
-// they exist to provide a stable identifier for the whole lifetime of a
-// snapshot tree.
-
 impl BkeyOps for SnapshotTree {
     fn validate(v: &BkeyValidate<'_, '_, SnapshotTree<Unvalidated>>) -> Result<(), BchError> {
         let p = v.k.k.p;
@@ -1269,8 +1108,6 @@ pub fn tree_lookup(t: &TransAttempt<'_, '_>, id: u32) -> Result<SnapshotTree, Bc
         })
 }
 
-/// At an unused id, for @fill to fill in - its id the key's offset - then
-/// queued for the commit.
 pub fn tree_create<'a, 't, R>(t: &TransAttempt<'a, 't>,
                               fill: impl FnOnce(&mut TransBkey<'a, 't, SnapshotTree>) -> Result<R, BchError>)
     -> Result<R, BchError>
@@ -1288,12 +1125,6 @@ pub fn tree_create<'a, 't, R>(t: &TransAttempt<'a, 't>,
     t.edit_update(&iter, k, UpdateTriggerFlags::empty(), fill)
 }
 
-// ── Node creation ────────────────────────────────────────────────────────
-
-/// @new_snapids.len() new nodes under @parent, in @tree, each with its
-/// subvolume from @subvols: at the free ids below the lowest in use - ids
-/// descend - and in the table already, before the commit, for what the rest
-/// of the transaction asks about them.
 fn create_snapids(
     t:           &TransAttempt<'_, '_>,
     parent:      u32,
@@ -1339,7 +1170,6 @@ fn create_snapids(
     Ok(())
 }
 
-/// Two new nodes, children of the existing @parent - a snapshot.
 fn node_create_children(
     t:           &TransAttempt<'_, '_>,
     parent:      u32,
@@ -1374,7 +1204,6 @@ fn node_create_children(
     })
 }
 
-/// One new node, the root of a new tree.
 fn node_create_tree(t: &TransAttempt<'_, '_>, new_snapids: &mut [u32], subvols: &[u32])
     -> Result<(), BchError>
 {
@@ -1388,8 +1217,6 @@ fn node_create_tree(t: &TransAttempt<'_, '_>, new_snapids: &mut [u32], subvols: 
     })
 }
 
-/// New snapshot nodes, one for each of @subvols: two children of @parent, or
-/// with @parent 0 the root of a new tree. Their ids go in @new_snapids.
 pub fn node_create(t: &TransAttempt<'_, '_>, parent: u32, new_snapids: &mut [u32], subvols: &[u32])
     -> Result<(), BchError>
 {
@@ -1406,9 +1233,6 @@ pub fn node_create(t: &TransAttempt<'_, '_>, parent: u32, new_snapids: &mut [u32
     }
 }
 
-// ── Reading the table ────────────────────────────────────────────────────
-
-/// table_rebuild(), if repairs set need_table_rebuild.
 pub fn table_rebuild_if_needed(trans: &TransGuard<'_>) -> Result<(), BchError> {
     if !trans.fs().snapshots.need_table_rebuild.load(Ordering::Relaxed) {
         return Ok(());
@@ -1416,11 +1240,6 @@ pub fn table_rebuild_if_needed(trans: &TransGuard<'_>) -> Result<(), BchError> {
     table_rebuild(trans)
 }
 
-/// A topology repair rewrote a parent pointer: mark_snapshot recomputed that
-/// node's table entry, but descendants' is_ancestor bitmaps were built under
-/// the old topology. Re-mark everything (reverse: ancestors first). Ancestor
-/// queries during check_snapshots itself use the parent-walking _early
-/// variants, so the stale window ends before anything trusts the bitmaps.
 fn table_rebuild(trans: &TransGuard<'_>) -> Result<(), BchError> {
     let fs = trans.fs();
     let mut iter = BtreeIter::new(trans, Btree::snapshots, POS_MAX, BtreeIterFlags::empty());
@@ -1430,18 +1249,10 @@ fn table_rebuild(trans: &TransGuard<'_>) -> Result<(), BchError> {
     Ok(())
 }
 
-/// The table, from the btree - and the deletions it finds to schedule: the
-/// snapshots_read recovery pass.
 pub(crate) fn snapshots_read(fs: &Fs) -> Result<(), BchError> {
-    // It's important that we check if we need to reconstruct snapshots before
-    // going RW, so we mark that pass as required in the superblock -
-    // otherwise, we could end up deleting keys with missing snapshot nodes
-    // instead
     assert!(fs.flags.get(FsFlag::new_fs) || !fs.flags.get(FsFlag::may_go_rw),
             "snapshots_read after going rw");
 
-    // Initializing the is_ancestor bitmaps requires ancestors to already be
-    // initialized - so mark in reverse:
     let trans = crate::btree_trans!(fs);
     let mut nr_empty_interior = 0;
     let mut iter = BtreeIter::new(&trans, Btree::snapshots, POS_MAX, BtreeIterFlags::empty());
@@ -1463,39 +1274,29 @@ pub(crate) fn snapshots_read(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(snapshots_read => snapshots_read);
 
-// ── Lookups ──────────────────────────────────────────────────────────────
-
-/// ENOENT if there's none.
 pub fn lookup(t: &TransAttempt<'_, '_>, id: u32) -> Result<Snapshot, BchError> {
     t.bkey_get_val::<Snapshot>(Btree::snapshots, pos(0, id as u64),
                                BtreeIterFlags::empty())
 }
 
-/// ENOENT if there's none.
 pub fn lookup_key(t: &TransAttempt<'_, '_>, id: u32) -> Result<BkeyI<Snapshot>, BchError> {
     t.bkey_get_key::<Snapshot>(Btree::snapshots, pos(0, id as u64),
                                BtreeIterFlags::empty())
 }
 
-/// Node @id's key, None if there's none: fsck can't assume a node exists, and
-/// absence as a value can't be returned as an error by mistake.
 pub(crate) fn lookup_node(t: &TransAttempt<'_, '_>, id: u32) -> Result<Option<BkeyI<Snapshot>>, BchError> {
     lookup_key(t, id).found()
 }
 
-/// Node @id, which has to be there: a missing one is an inconsistency.
 fn missing_node(t: &TransAttempt<'_, '_>, id: u32) -> BchError {
     fs_inconsistent!(t.fs(), "missing snapshot {id}");
     t.fs().err(Errcode::ENOENT_snapshot)
 }
 
-/// Node @id's key, which has to be there.
 pub(crate) fn get_node(t: &TransAttempt<'_, '_>, id: u32) -> Result<BkeyI<Snapshot>, BchError> {
     lookup_node(t, id)?.ok_or_else(|| missing_node(t, id))
 }
 
-/// Node @id's key for @edit, then queued for the commit - None if there's no
-/// node.
 pub(crate) fn edit_node_opt<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
                                        edit: impl FnOnce(&mut TransBkey<'a, 't, Snapshot>) -> Result<R, BchError>)
     -> Result<Option<R>, BchError>
@@ -1506,7 +1307,6 @@ pub(crate) fn edit_node_opt<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
     t.edit_update(&iter, k, UpdateTriggerFlags::empty(), edit).map(Some)
 }
 
-/// Node @id's key for @edit, which has to be there.
 pub(crate) fn edit_node<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
                                    edit: impl FnOnce(&mut TransBkey<'a, 't, Snapshot>) -> Result<R, BchError>)
     -> Result<R, BchError>
@@ -1514,7 +1314,6 @@ pub(crate) fn edit_node<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
     edit_node_opt(t, id, edit)?.ok_or_else(|| missing_node(t, id))
 }
 
-/// @id added to @ids, if it isn't there.
 pub(crate) fn add_nodup(ids: &mut Vec<u32>, id: u32) -> Result<(), BchError> {
     if !ids.contains(&id) {
         ids.push(id)?;
@@ -1522,8 +1321,6 @@ pub(crate) fn add_nodup(ids: &mut Vec<u32>, id: u32) -> Result<(), BchError> {
     Ok(())
 }
 
-/// Whether @k is in a snapshot that doesn't exist - reported, and @k deleted
-/// or its snapshot reconstructed - for the caller to skip it.
 pub fn check_key_has_snapshot<'a>(
     t:    &TransAttempt<'a, '_>,
     iter: &BtreeIter<'a>,
@@ -1535,8 +1332,6 @@ pub fn check_key_has_snapshot<'a>(
     check_snapshots::check_key_has_snapshot(t, Some(iter), k)
 }
 
-/// The snapshots that have overwritten the key at @pos in @btree: on each
-/// branch, the one closest to @pos.snapshot.
 pub fn overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
     -> Result<Vec<u32>, BchError>
 {
@@ -1546,8 +1341,6 @@ pub fn overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
         return Ok(ids);
     }
 
-    // From the version before @pos's - in the snapshot with the next lower
-    // ID; @pos.snapshot has children, so it isn't 0 - down
     let mut iter = BtreeIter::new(t, btree, spos(pos.inode, pos.offset, pos.snapshot - 1),
                                   BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_reverse_norestart(t, spos(pos.inode, pos.offset, 0), |_, k| {
@@ -1561,12 +1354,9 @@ pub fn overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
     Ok(ids)
 }
 
-/// Whether a descendant of @pos.snapshot has its own version of the key at
-/// @pos in @btree: overwrote it there.
 pub fn has_overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
     -> Result<bool, BchError>
 {
-    // Descendants have lower IDs: none below snapshot 0
     let Some(below) = pos.snapshot.checked_sub(1) else { return Ok(false) };
 
     let mut iter = BtreeIter::new(t, btree, spos(pos.inode, pos.offset, below),
@@ -1580,10 +1370,6 @@ pub fn has_overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
     })
 }
 
-// ── The tree, for error messages ─────────────────────────────────────────
-
-/// Node @id's line of tree_keys_to_text(): its state, its subvolume's path,
-/// its data.
 #[cold]
 fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
     let _ = write!(out, "{id} \t");
@@ -1609,25 +1395,18 @@ fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result
             }
             out.tab();
 
-            // only the extents btree (btree 0, the default here) carries
-            // sectors - so this one read is the snapshot's total on-disk usage.
             let v = accounting::read(t.fs(), accounting::Snapshot { id, btree: Btree::extents });
             prt!(out, "{}\r", HumanReadable(v.sectors << 9));
         }
     }
     out.newline();
 
-    // Room for the next line now, while dropping locks to get it is cheap.
-    // Without it the next line's cut short; a restart redoes this one
     match t.allocate_dropping_locks(|| out.make_room(1024).then_some(()).ok_or(Errcode::ENOMEM_snapshot_node_to_text.into())) {
         Err(e) if e.is_restart() => Err(e),
         _ => Ok(()),
     }
 }
 
-/// The snapshot keys of the tree @start is in, indented by depth, for an
-/// error message. Each node is its own attempt - so not for a caller in the
-/// middle of one: the dump would restart it.
 #[cold]
 pub fn tree_keys_to_text(out: &mut Printbuf, trans: &TransGuard<'_>, start: u32)
     -> Result<(), BchError>

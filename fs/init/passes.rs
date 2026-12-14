@@ -1,21 +1,62 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Recovery passes (init/passes.h): the table of them, what the superblock
-//! records of them, scheduling one - from the pass that finds it's needed,
-//! repair found anywhere - and running them, at mount and in the background.
+//! Recovery passes: scheduling and running them, at mount and online.
 //!
-//! Each pass's function is defined with the pass, and given to the table by
-//! recovery_pass!().
+//! The superblock records passes by stable id: recovery_passes_required, the
+//! passes it needs run, and the recovery_passes section, when each last ran
+//! and for how long, for ratelimiting. btrees_clean is written through, so
+//! it's valid after an unclean shutdown.
 //!
-//! Passes are numbered in the order they run; the superblock records them by
-//! stable id, which never changes: in ext's recovery_passes_required, the
-//! passes it needs run, and in the recovery_passes section, when each last ran
-//! and for how long - which ratelimits expensive repairs.
+//! Ratelimiting: a pass is held off while its last runtime is over
+//! 1/fraction of the time since it ran, unless set_no_ratelimit() - a repair
+//! found more to do. SELF_HEAL_RATELIMIT keeps self healing from repeatedly
+//! scheduling expensive passes. A failing pass backs off 2^n times its
+//! runtime, up to FAILING_RATELIMIT: transient failures retry soon, while a
+//! fixed 100x once left a pass unscheduled for 21 hours (tools#941). That's
+//! in memory - a failing pass doesn't write the superblock - and ignores
+//! no_ratelimit. Any pass succeeding resets it, as it may have fixed a
+//! dependency; fsck ignores it.
 //!
-//! The runner's state is FsRecovery's, its runs serialized by run_lock:
-//! recovery.runner, a spinlock - taken with interrupts off, as scheduling can
-//! come from where they are - over what only the runner reads, publishing
-//! what others read unlocked, a word at a time.
+//! Scheduling - run_explicit():
+//! - Persistent, in the superblock; or ephemeral, in memory, for callers
+//!   holding btree locks - the need is re-derivable.
+//! - A pass reruns each time damage is found, unless skip_if_complete: if
+//!   it already ran it can't fix this, and rescheduling would force fsck on
+//!   every mount. scan_for_btree_nodes is never persistent (check_topology
+//!   runs it) and doesn't rerun: it's a prerequisite, not a fix.
+//! - recovery_passes_skip_scheduled records without running, for tools that
+//!   open a filesystem to inspect it.
+//! - require() returns Ok if the pass ran recently, else restart_recovery or
+//!   recovery_pass_will_run.
+//!
+//! While the pass loop runs (running_recovery_passes - the async runner
+//! too), a scheduled pass runs in the current run, or if the loop is past it,
+//! rewinds: restart_recovery to the caller, and the loop restores everything
+//! scheduled this run and goes back.
+//! - After BCH_FS_started only online passes run now; others are scheduled,
+//!   not errored, so a repair request from the IO path isn't a hard error.
+//! - No pass runs twice in a run (passes_attempted). Gating on completion
+//!   looped on a pass that kept failing (delete_dead_snapshots <->
+//!   check_subvols); re-queueing would loop too.
+//! - Ephemeral schedules never rewind: the caller may be an atomic trigger.
+//!   The async runner reruns the pass instead.
+//! - restart_recovery with no rewind armed is the pass failing.
+//!
+//! At mount: set_may_go_rw can't be excluded, or we'd update through the
+//! journal replay keys. Online passes with no offline dependents are
+//! deferred to the async runner, except in debug builds, which rerun
+//! recovery to check it left the filesystem clean. nochanges runs nothing in
+//! the background: it isn't rw after recovery. go_rw_in_recovery(): any
+//! scheduled work goes rw now; it can't later.
+//!
+//! The async runner reads recovery_passes_required under sb_lock: the
+//! section that records a request also kicks the runner, and c->sb is updated
+//! only when its write finishes. run_lock serializes runs.
+//!
+//! FsRecovery has one progress indicator: no pass has two live at once
+//! (check_reconcile_work_data_btrees()). dropped: node keys repair removed
+//! outside a transaction, whose triggers touch other btrees - check_topology
+//! runs them once every btree is repaired.
 
 pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPasses, RecoveryPassStable, RecoveryPassStables};
 
@@ -48,71 +89,29 @@ use pin_init::pin_data;
 #[repr(u32)]
 pub enum RunRecoveryPassFlag {
     ratelimit = 0,
-    /*
-     * Schedule in memory only, without taking sb_lock, so it's safe from
-     * contexts that hold btree locks (e.g. triggers): the schedule touches
-     * only in-memory recovery state and never writes the superblock. The
-     * need is re-derivable, so persistence isn't required.
-     */
     ephemeral = 1,
-    /*
-     * Don't schedule if the pass already completed successfully this
-     * instance: for callers that schedule cleanup passes on encountering
-     * damage those passes might not fix. If the pass ran and the damage is
-     * still here, rescheduling can't help - it just re-arms the pass in the
-     * superblock on every encounter, forcing fsck on every subsequent mount.
-     */
     skip_if_complete = 2,
 }
 
-/// What the runner keeps under its lock - taken with interrupts off, as
-/// scheduling can come from where they are. Nothing else reads it.
 #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
 pub struct RecoveryRunner {
-    /*
-     * When current_pass started, monotonic, for recovery_status to print
-     * how long it's been going. A poller can time passes by watching
-     * current_pass change; whoever cats the sysfs file once can't.
-     */
     pub pass_start_time: u64,
     pub rewound_from: RecoveryPass,
     pub rewound_to: RecoveryPass,
-    /*
-     * Every pass this run dispatched, successful or not - the rewind
-     * gate: we never rewind to (or re-queue behind us) a pass that
-     * already ran this run. Gating on passes_complete alone looped: a
-     * pass that runs and fails never completes, so under
-     * errors=continue a later pass re-requesting it rewound forever
-     * (delete_dead_snapshots <-> check_subvols on an unrepairable
-     * snapshot/subvol edge).
-     */
     pub passes_attempted: RecoveryPasses,
     pub passes_failing: RecoveryPasses,
     pub passes_ratelimiting: RecoveryPasses,
-    /*
-     * Cost-model retry ratelimit for the passes in passes_failing, kept in
-     * memory only: a failing pass must not write the sb RecoveryPassEntry,
-     * but we still want the same last_run/last_runtime throttle so automatic
-     * recovery doesn't hammer a pass that keeps failing.
-     */
     pub passes_failing_ratelimit: EnumArray<RecoveryPass, RecoveryPassEntry>,
-    /* Consecutive failures, for exponential backoff; zeroed on success */
     pub passes_failing_nr: EnumArray<RecoveryPass, u8>,
 }
-// rewound_from and rewound_to zeroed are pass 0, recovery_pass_empty: none
 
-/// What the runner publishes: read without its lock - by C, by the
-/// allocator, a word at a time - and written by the runner under it.
 #[repr(C)]
 #[derive(MaybeZeroable, Publish)]
 pub struct RecoveryWords {
-    /* counterpart to c->sb.recovery_passes_required */
     pub scheduled_passes_ephemeral: RecoveryPasses,
     pub current_passes: RecoveryPasses,
     pub current_pass: RecoveryPass,
-    /* never rewinds version of curr_pass */
     pub pass_done: RecoveryPass,
-    /* bitmask of recovery passes that we actually ran */
     pub passes_complete: RecoveryPasses,
 }
 
@@ -120,51 +119,28 @@ pub struct RecoveryWords {
 #[pin_data]
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsRecovery {
-    /*
-     * The running pass's progress, for recovery_status to read. One
-     * indicator rather than a stack because no pass has two live at once -
-     * which is what check_reconcile_work_data_btrees() exists to keep true.
-     */
     pub progress: ProgressIndicator,
 
-    /* the runner's state, under its lock, and what it publishes */
     #[pin]
     #[init(new_lock!(::pin_init::zeroed(), ::pin_init::zeroed(), "FsRecovery::runner"))]
     pub runner: Locked<SpinLockIrq, RecoveryRunner, RecoveryWords>,
 
-    /* passes run under it - and what runs as a pass, it serializes */
     #[pin]
     #[init(new_lock!((), "FsRecovery::run_lock"))]
     pub run_lock: Locked<Mutex>,
 
-    /*
-     * Node keys repair dropped outside a transaction, each with the level it
-     * was at: their overwrite triggers read and update other btrees, so
-     * check_topology runs them once every btree is repaired.
-     */
     #[pin]
     #[init(new_lock!(Vec::new()))]
     pub(crate) dropped: Locked<Mutex, Vec<(Btree, u32, BkeyBuf)>>,
 
-    /*
-     * Directories that passes after check_dirents gave a subdirectory, at a
-     * snapshot whose versions below it they don't update: check_nlinks
-     * recounts them (check_dirents::recount_subdirs()).
-     */
     #[pin]
     #[init(new_lock!(Vec::new()))]
     pub(crate) recount_subdirs: Locked<Mutex, Vec<u64>>,
 
-    /* the async runner: run_async() */
     #[pin]
     pub(crate) work: ReffedWork<async_runner, crate::field!(super.writes)>,
 }
 
-/// @pass, a function or closure of `&Fs` returning `Result<(), E>` with E
-/// converting to BchError, as recovery pass @name's function:
-///
-/// `recovery_pass!(check_dirents => check_dirents);`
-/// `recovery_pass!(resume_logged_ops_early => |fs| resume_logged_ops(fs, true));`
 #[macro_export]
 macro_rules! recovery_pass {
     ($name:ident => $pass:expr) => {
@@ -176,7 +152,6 @@ macro_rules! recovery_pass {
     };
 }
 
-/// A pass's function, implemented for its type in pass:: by recovery_pass!().
 pub trait Run {
     fn run(fs: &Fs) -> Result<(), BchError>;
 }
@@ -184,16 +159,10 @@ pub trait Run {
 type Pass = RecoveryPass;
 type Flags = RunRecoveryPassFlags;
 
-// ── The passes ───────────────────────────────────────────────────────────────
-
 const NR: usize = Pass::NR as usize;
 
-/// The last pass: once it's done, they all are.
 pub const LAST: Pass = Pass::from_bits(NR as u32 - 1);
 
-/// A type per pass, for its function to be implemented on. A module of their
-/// own: a unit struct's name is a value too, and two passes' functions here
-/// have theirs.
 #[allow(non_camel_case_types)]
 pub mod pass {
     use crate::init::passes_format::RecoveryPass_arms;
@@ -202,7 +171,6 @@ pub mod pass {
         ($(($name:ident, $($rest:tt)*)),* $(,)?) => {
             $(pub struct $name;)*
 
-            /// Each pass's function, by pass.
             pub(super) const RUN: [fn(&crate::fs::Fs) -> Result<(), crate::errcode::BchError>; super::NR] =
                 [$(<$name as super::Run>::run),*];
         };
@@ -210,33 +178,25 @@ pub mod pass {
     RecoveryPass_arms!(pass_types);
 }
 
-/// Pass 0, recovery_pass_empty: what current_pass, rewound_to and
-/// rewound_from hold for none.
 const NONE: Pass = Pass::recovery_pass_empty;
 
-/// The passes that run at any of @flags.
 pub fn passes_match(flags: PassFlags) -> RecoveryPasses {
     Pass::ALL.iter().copied().filter(|p| p.when().intersects(flags)).collect()
 }
 
-/// The passes an fsck runs.
 pub fn fsck_passes() -> RecoveryPasses {
     passes_match(PassFlags::FSCK)
 }
 
-/// Every pass from @pass on.
 fn passes_from(pass: Pass) -> RecoveryPasses {
     Pass::ALL.iter().copied().filter(|&p| p >= pass).collect()
 }
 
-/// A placeholder, so scan_for_btree_nodes isn't pass 0.
 fn recovery_pass_empty(_fs: &Fs) -> Result<(), BchError> {
     Ok(())
 }
 crate::recovery_pass!(recovery_pass_empty => recovery_pass_empty);
 
-/// That the root inode can be read, while recovery can still rewind to
-/// repair it.
 fn lookup_root_inode(fs: &Fs) -> Result<(), BchError> {
     let inum = SubvolInum { subvol: BCACHEFS_ROOT_SUBVOL.into(), inum: BCACHEFS_ROOT_INO.into() };
     let trans = crate::btree_trans!(fs);
@@ -246,13 +206,6 @@ fn lookup_root_inode(fs: &Fs) -> Result<(), BchError> {
     })
 }
 crate::recovery_pass!(lookup_root_inode => lookup_root_inode);
-
-// ── Stable ids ───────────────────────────────────────────────────────────────
-//
-// What the superblock records passes by: a pass's number changes as passes
-// are added and reordered, its stable id never does. An id no pass has now -
-// a pass since removed, or one a newer version added - is no pass, and is
-// printed by number.
 
 const STABLE_NR: usize = {
     let (mut nr, mut i) = (0, 0);
@@ -266,11 +219,8 @@ const STABLE_NR: usize = {
     nr
 };
 
-// a set of stable ids is a u128's bits
 const _: () = assert!(STABLE_NR <= 128);
 
-/// Each stable id's pass, by id. Evaluated at build time, so an id two passes
-/// have fails the build.
 const FROM_STABLE: [Option<Pass>; STABLE_NR] = {
     let (mut map, mut i) = ([None; STABLE_NR], 0);
     while i < NR {
@@ -284,7 +234,6 @@ const FROM_STABLE: [Option<Pass>; STABLE_NR] = {
 };
 
 impl RecoveryPassStable {
-    /// The pass with this id, if this version has one.
     pub const fn pass(self) -> Option<Pass> {
         let id = self.0 as usize;
         if id < STABLE_NR { FROM_STABLE[id] } else { None }
@@ -292,23 +241,17 @@ impl RecoveryPassStable {
 }
 
 impl RecoveryPasses {
-    /// Their stable ids: what the superblock records them as.
     pub fn stable(self) -> RecoveryPassStables {
         self.into_iter().map(Pass::stable).collect()
     }
 }
 
 impl RecoveryPassStables {
-    /// The passes they are, those this version has.
     pub fn passes(self) -> RecoveryPasses {
         self.into_iter().filter_map(RecoveryPassStable::pass).collect()
     }
 }
 
-// ── The superblock section ───────────────────────────────────────────────────
-
-/// When each pass last ran and how long it took, by stable id: what
-/// ratelimiting a pass goes by.
 impl SbFieldOps for SbFieldRecoveryPasses<Validated> {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 r: &SbFieldRecoveryPasses<Unvalidated>) {
@@ -325,23 +268,14 @@ impl SbFieldOps for SbFieldRecoveryPasses<Validated> {
     }
 }
 
-// ── Its entries ──────────────────────────────────────────────────────────────
-
 type Section = SbFieldRecoveryPasses<Validated>;
 
-/// For self healing - e.g. missing backpointers - that would otherwise keep
-/// scheduling an expensive repair pass that can wait: run it at most once per
-/// this many times its last runtime. Not the failing-pass backoff, which is
-/// FAILING_RATELIMIT.
 const SELF_HEAL_RATELIMIT: u32 = 100;
 
-/// @pass's entry, if the section has one.
 fn entry(sb: &Sb, pass: Pass) -> Option<RecoveryPassEntry> {
     sb.field::<Section>()?.start.get(pass.stable().0 as usize).copied()
 }
 
-/// @pass's entry, the section made or grown to hold it: None if there's no
-/// room in the superblock.
 fn entry_mut<'a>(fs: &Fs, sb: &'a mut SbLockGuard<'_>, pass: Pass) -> Option<&'a mut RecoveryPassEntry> {
     let stable = pass.stable().0 as usize;
     let bytes = size_of::<Head<Section>>() + (stable + 1) * size_of::<RecoveryPassEntry>();
@@ -352,10 +286,6 @@ fn entry_mut<'a>(fs: &Fs, sb: &'a mut SbLockGuard<'_>, pass: Pass) -> Option<&'a
     Some(&mut sb.field_mut::<Section>().expect("recovery_passes: just made").start[stable])
 }
 
-/// Whether a pass that last ran as @e says should hold off: its last runtime
-/// was more than 1/@runtime_fraction of the time since, and it isn't marked
-/// never to be. Both ratelimits go by it: the superblock's, of expensive
-/// passes, and the in-memory one of failing passes, each with its own entries.
 pub fn entry_ratelimited(e: &RecoveryPassEntry, runtime_fraction: u32) -> bool {
     let now = ktime_get_real_seconds() as u64;
     !e.no_ratelimit() &&
@@ -366,14 +296,10 @@ fn want_ratelimit_locked(sb: &Sb, pass: Pass, runtime_fraction: u32) -> bool {
     entry(sb, pass).is_some_and(|e| entry_ratelimited(&e, runtime_fraction))
 }
 
-/// Whether recovery pass @pass should hold off, by when it last ran and how
-/// long it took: entry_ratelimited().
 pub fn want_ratelimit(fs: &Fs, pass: Pass, runtime_fraction: u32) -> bool {
     want_ratelimit_locked(fs.sb_lock().sb(), pass, runtime_fraction)
 }
 
-/// Have recovery pass @pass run when it's next wanted, however recently it
-/// ran: a repair that found more to do.
 pub fn set_no_ratelimit(fs: &Fs, pass: Pass) {
     let mut sb = fs.sb_lock();
     if let Some(e) = entry_mut(fs, &mut sb, pass).filter(|e| !e.no_ratelimit()) {
@@ -382,16 +308,10 @@ pub fn set_no_ratelimit(fs: &Fs, pass: Pass) {
     }
 }
 
-/// Recovery pass @pass, started at @start_time, has completed: it's no
-/// longer required, and its entry says when it ran and for how long. If it
-/// was the last of this run's passes, the errors to fix silently - which came
-/// with the passes required - are done with too.
 fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
     let mut sb = fs.sb_lock();
     let ext = sb.field_mut::<SbFieldExt<Validated>>().expect("an ext section");
     ext.recovery_passes_required -= pass.stable();
-    // the runner takes each pass off current_passes before running it: none
-    // left, this was the last
     if fs.recovery.runner.current_passes.get().is_empty() {
         ext.errors_silent = SbErrorIds::empty();
     }
@@ -405,27 +325,18 @@ fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
     fs.write_super(&mut sb);
 }
 
-// ── Btrees checked clean ─────────────────────────────────────────────────────
-
-/// Whether btree @btree has been checked consistent and not changed since.
 pub fn btree_is_clean(fs: &Fs, btree: Btree) -> bool {
     fs.sb.btrees_clean.get().has(btree)
 }
 
-/// Record btree @btree as checked consistent.
 pub fn set_btree_clean(fs: &Fs, btree: Btree) {
     set_btree_clean_to(fs, btree, true)
 }
 
-/// Btree @btree is being changed, so no longer known consistent.
 pub fn clear_btree_clean(fs: &Fs, btree: Btree) {
     set_btree_clean_to(fs, btree, false)
 }
 
-/// The ext section's bit, and the in-memory copy btree_is_clean() reads,
-/// written straight through: the superblock is current without a clean
-/// shutdown. Checked before sb_lock as well as under it, so the common case -
-/// already as wanted - doesn't take it.
 fn set_btree_clean_to(fs: &Fs, btree: Btree, clean: bool) {
     if btree_is_clean(fs, btree) == clean {
         return;
@@ -443,24 +354,16 @@ fn set_btree_clean_to(fs: &Fs, btree: Btree, clean: bool) {
     w.dirty();
 }
 
-// ── The runner's state ───────────────────────────────────────────────────────
-
-/// The runner's lock, held: its state, and permission to write what of
-/// recovery's is published. Nothing sleeps while it's held.
 type Recovery<'a> = ExclusiveGuard<'a, SpinLockIrq, Runner, RecoveryWords>;
 
 fn lock(fs: &Fs) -> Recovery<'_> {
     fs.recovery.runner.lock()
 }
 
-/// Whether recovery has @pass still to run, or running: as
-/// recovery_pass_will_run(). Never true outside recovery.
 pub fn will_run(fs: &Fs, pass: Pass) -> bool {
     fs.flags.get(FsFlag::in_recovery) && fs.recovery.runner.current_passes.get().has(pass)
 }
 
-/// Whether recovery work should stop - the filesystem going read-only, or
-/// the fsck running it cancelled.
 pub fn cancelled(fs: &Fs) -> Result<(), BchError> {
     if fs.flags.get(FsFlag::going_ro) {
         return fs.throw(Errcode::erofs_recovery_cancelled);
@@ -471,27 +374,18 @@ pub fn cancelled(fs: &Fs) -> Result<(), BchError> {
     Ok(())
 }
 
-/// recovery.run_lock is held: passes run under it - and what runs as a pass,
-/// it serializes.
 pub fn assert_run_lock_held(fs: &Fs) {
     fs.recovery.run_lock.assert_held()
 }
 
-/// recovery.run_lock, held: no recovery pass runs - to run one's work outside
-/// the pass framework.
 pub fn run_lock(fs: &Fs) -> ExclusiveGuard<'_, Mutex> {
     fs.recovery.run_lock.lock()
 }
 
-/// Recovery done through @pass, without the runner: a new filesystem's,
-/// which has nothing to recover.
 pub(crate) fn set_pass_done(fs: &Fs, pass: Pass) {
     lock(fs).published().pass_done.set(pass);
 }
 
-// ── Scheduling ───────────────────────────────────────────────────────────────
-
-/// Every pass that depends on @pass, transitively, and @pass.
 fn pass_dependents(pass: Pass) -> RecoveryPasses {
     let mut passes = RecoveryPasses::of(pass);
     loop {
@@ -505,39 +399,24 @@ fn pass_dependents(pass: Pass) -> RecoveryPasses {
     }
 }
 
-/// Whether @pass, and those of @passes that depend on it, can all run online -
-/// in the background, after mount.
 fn should_defer(pass: Pass, passes: RecoveryPasses) -> bool {
     passes_match(PassFlags::ONLINE).contains((passes & pass_dependents(pass)) | pass)
 }
 
-/// Whether this run may execute @pass, as opposed to only scheduling it: the
-/// mount path runs before BCH_FS_started and may run anything, the async
-/// runner and the online-fsck ioctl run after it against a live filesystem.
-/// Both bound their starting set, but a pass required mid-run goes straight
-/// into current_passes - which is how an offline pass reaches a live
-/// filesystem.
 fn may_run_now(fs: &Fs, pass: Pass) -> bool {
     !fs.flags.get(FsFlag::started) || pass.when().intersects(PassFlags::ONLINE)
 }
 
-/// Whether running @pass means going back for it: the pass loop is running,
-/// is past it, and hasn't run it this run.
 fn needs_rewind(fs: &Fs, r: &Recovery<'_>, pass: Pass) -> bool {
     fs.flags.get(FsFlag::running_recovery_passes) &&
         fs.recovery.runner.current_pass.get() > pass &&
         !r.passes_attempted.has(pass)
 }
 
-/// Never record scan_for_btree_nodes in the superblock: check_topology runs it
-/// if required, so the requirement is always re-derivable.
 fn is_persistent(pass: Pass) -> bool {
     pass != Pass::scan_for_btree_nodes
 }
 
-/// Whether scheduling @pass would do anything. With ratelimit
-/// in @flags, the superblock - @sb, under sb_lock - decides whether it's to be
-/// ratelimited, and if not it's taken out of @flags.
 fn needs_set(fs: &Fs, r: &Recovery<'_>, pass: Pass, flags: &mut Flags, sb: Option<&Sb>) -> bool {
     if flags.contains(Flags::skip_if_complete) &&
        fs.recovery.runner.passes_complete.get().has(pass) {
@@ -549,22 +428,6 @@ fn needs_set(fs: &Fs, r: &Recovery<'_>, pass: Pass, flags: &mut Flags, sb: Optio
         *flags -= Flags::ratelimit;
     }
 
-    /*
-     * For a non-persistent pass we don't want to do anything if the pass has
-     * already run: it means we need a prior pass to run before we continue
-     * to repair, and we don't expect that pass to fix the damage we
-     * encountered.
-     *
-     * Otherwise, we run run_explicit_recovery_pass when we find damage, so
-     * it should run again even if it's already run.
-     *
-     * XXX: the "!in_recovery ||" here has no counterpart in
-     * run_explicit_sb(), which routes to the ephemeral set on
-     * !is_persistent() alone. So an online request checks the superblock set
-     * while recording into the ephemeral one. Harmless today only because
-     * scan_for_btree_nodes can never reach the superblock set - so this arm
-     * always says "not already requested".
-     */
     let in_recovery = fs.flags.get(FsFlag::in_recovery);
     let already_running = if !in_recovery || is_persistent(pass) {
         fs.sb.recovery_passes_required.get()
@@ -583,11 +446,6 @@ fn needs_set(fs: &Fs, r: &Recovery<'_>, pass: Pass, flags: &mut Flags, sb: Optio
     needs_rewind(fs, r, pass)
 }
 
-/// Schedule recovery pass @pass, saying so to @out - or, if recovery is past
-/// it, rewind to it: restart_recovery. @w is permission to persist, in the
-/// superblock - the caller's, under sb_lock - and None for an ephemeral
-/// schedule, which may come from a btree transaction commit, that can take
-/// neither: only in-memory scheduling is reachable then.
 pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags: Flags, w: Option<&mut SbWrite<'_>>)
     -> Result<(), BchError>
 {
@@ -622,13 +480,6 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
         w.record(new);
     }
 
-    /*
-     * Recorded above, but not run: repair found mid-mount is still repair,
-     * and a tool that opened this filesystem to inspect it doesn't want a
-     * pass starting underneath it - accounting underflow scheduling
-     * check_allocations is the one that bites. The requirement stays in the
-     * superblock, so the next mount that isn't skipping does the work.
-     */
     if opts.recovery_passes_skip_scheduled.get() {
         return Ok(());
     }
@@ -643,36 +494,10 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
 
     let rewind = needs_rewind(fs, &r, pass);
 
-    /*
-     * A pass that already ran this run - completed OR failed - must never
-     * be re-run in the same loop: that's the rewind invariant, which
-     * needs_rewind() enforces by gating on passes_attempted. (Gating on
-     * passes_complete looped: a failing pass never completes, so under
-     * errors=continue a later pass re-requesting it rewound forever.) The
-     * "run it now because it can't be deferred to the background" arm has to
-     * honor the same invariant: otherwise a pass that reschedules an earlier,
-     * already-run pass (check_key_has_snapshot scheduling
-     * check_inodes/check_extents while running check_xattrs, once the
-     * dead-snapshot keys those passes would clean are still present) injects
-     * it back into current_passes and we re-run the whole content-check range
-     * out of order, looping.
-     *
-     * A pass this run may not execute falls through to the schedule branch
-     * rather than erroring: the requirement still reaches the superblock, so
-     * the next mount does the work. Erroring would turn a repair request
-     * made from the IO path into a hard error.
-     */
     let run_now = may_run_now(fs, pass) &&
         (rewind ||
          (!should_defer(pass, rec.current_passes.get()) && !r.passes_attempted.has(pass)));
 
-    /*
-     * Ephemeral scheduling is best-effort and must never rewind: the caller
-     * may be a BTREE_TRIGGER_atomic trigger committed to its commit, which
-     * can't restart recovery (and ignores our return). If the pass already
-     * ran, the scheduled_passes_ephemeral backstop reruns it via the async
-     * runner instead.
-     */
     if running && !ratelimit && run_now && !(rewind && flags.contains(Flags::ephemeral)) {
         write!(out, "running recovery pass {} ({}), currently at {} ({}){}\n",
                pass.name(), pass as u32, rec.current_pass.get().name(), rec.current_pass.get() as u32,
@@ -683,12 +508,6 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
         if rewind {
             let rewound_to = if r.rewound_to != NONE { r.rewound_to.min(pass) } else { pass };
             let current = rec.current_pass.get();
-            /*
-             * Only log when the rewind target actually changes - the same
-             * rewind gets re-requested on every call that finds the same
-             * damage, and we don't want to spam for those. Logged unlocked:
-             * a message allocates.
-             */
             let changed = rewound_to != r.rewound_to;
             r.rewound_to = rewound_to;
             drop(r);
@@ -710,21 +529,12 @@ pub(crate) fn run_explicit_sb(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags
     Ok(())
 }
 
-/// Schedule recovery pass @pass, saying so to @out. An error - a restart of
-/// recovery - only if it has to go back to an earlier pass.
 pub fn run_explicit(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags: Flags) -> Result<(), BchError> {
-    // with ratelimit, needs_set() needs sb_lock
     if !flags.contains(Flags::ratelimit) &&
        !needs_set(fs, &lock(fs), pass, &mut flags, None) {
         return Ok(());
     }
 
-    /*
-     * An ephemeral schedule only touches in-memory recovery state under the
-     * runner's lock. Its callers may hold btree locks, so sb_lock is
-     * unavailable to them - and with no sb_lock there's no permission to
-     * persist:
-     */
     if flags.contains(Flags::ephemeral) {
         return run_explicit_sb(fs, out, pass, flags, None);
     }
@@ -732,9 +542,6 @@ pub fn run_explicit(fs: &Fs, out: &mut Printbuf, pass: Pass, mut flags: Flags) -
     run_explicit_sb(fs, out, pass, flags, Some(&mut fs.sb_write()))
 }
 
-/// Have recovery pass @pass run before going on, if it hasn't recently: Ok
-/// if it has; restart_recovery if it's in recovery's past, which rewinds to
-/// it; else recovery_pass_will_run - it's scheduled, and runs later.
 pub fn require(fs: &Fs, out: &mut Printbuf, pass: Pass) -> Result<(), BchError> {
     if fs.flags.get(FsFlag::running_recovery_passes) &&
        fs.recovery.runner.passes_complete.get().has(pass) {
@@ -747,25 +554,10 @@ pub fn require(fs: &Fs, out: &mut Printbuf, pass: Pass) -> Result<(), BchError> 
         return Ok(());
     }
 
-    /*
-     * restart_recovery must only come from an actually-armed rewind, or the
-     * loop sees restart_recovery with rewound_to unset and fails.
-     */
     run_explicit_sb(fs, out, pass, Flags::empty(), Some(&mut w))?;
     fs.throw(Errcode::recovery_pass_will_run)
 }
 
-// ── Running ──────────────────────────────────────────────────────────────────
-
-/// Retry backoff for a failing pass, as a multiple of its last runtime (same
-/// units as want_ratelimit()'s fraction): a pass that ran for T before
-/// failing isn't retried by automatic recovery for 2^n * T after its nth
-/// consecutive failure, up to RATELIMIT * T. Exponential, not a fixed
-/// multiple: a transient failure - journal_res_blocked under a full journal -
-/// gets retried soon, while a pass that keeps failing still backs off to a
-/// small fraction of the time. A fixed 100x kept a pass that failed once after
-/// 766s unscheduled for 21 hours (tools#941). Separate from
-/// SELF_HEAL_RATELIMIT: that one throttles repairs that succeed.
 const FAILING_RATELIMIT: u32 = 20;
 
 fn failing_pass_backoff(r: &Runner, pass: Pass) -> u32 {
@@ -788,7 +580,6 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
         let rewound_to = lock(fs).rewound_to;
 
         if e.matches(Errcode::restart_recovery) && rewound_to != NONE {
-            // run_explicit() logs a rewind only when its target changes
             if silent {
                 fs.log().info(message!("{}: rewinding to {}", pass.name(), rewound_to.name()));
             } else {
@@ -802,13 +593,6 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
             r.passes_failing |= pass;
             r.passes_failing_nr[pass] = r.passes_failing_nr[pass].saturating_add(1);
             let (nr, backoff) = (r.passes_failing_nr[pass], failing_pass_backoff(&r, pass));
-            /*
-             * Ratelimit retries the same way the sb ratelimits expensive
-             * passes, but in memory - a failing pass doesn't get to write
-             * the superblock. flags stays 0, so this throttle applies even
-             * to passes the sb marks NO_RATELIMIT: that flag is about not
-             * throttling successful reruns, not about hammering failures.
-             */
             r.passes_failing_ratelimit[pass] = RecoveryPassEntry {
                 last_run:     Le64::new(end_time as u64),
                 last_runtime: Le32::new(runtime as u32),
@@ -837,17 +621,7 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
     Ok(())
 }
 
-/// Run the passes in @passes, in order, and any scheduled as they run; going
-/// back for one in their past if a pass requires it. With @failfast, stop at
-/// the first that fails; else the last error is returned, after running the
-/// rest.
 pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result<(), BchError> {
-    /*
-     * The rewind machinery (needs_rewind(), require(), run_explicit_sb())
-     * keys on this, not BCH_FS_in_recovery: we can rewind whenever the pass
-     * loop is running, which includes the async runner - not only during
-     * mount. BCH_FS_in_recovery is cleared before the async runner starts.
-     */
     fs.flags.set(FsFlag::running_recovery_passes, true);
 
     let rec = &fs.recovery.runner;
@@ -857,18 +631,6 @@ pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result
         passes -= passes_match(PassFlags::ALLOC);
     }
 
-    /*
-     * A failing pass is retried on a cost-model ratelimit: retry cadence
-     * scales with how long the pass ran, so automatic recovery doesn't
-     * hammer a pass that keeps failing - but, unlike waiting for some other
-     * pass to succeed, it isn't stuck forever if nothing else makes
-     * progress. (A success clears passes_failing wholesale below, so a pass
-     * that fixes a dependency still triggers an immediate retry.)
-     *
-     * An explicit fsck is different: the user asked for these passes, so
-     * run them even if they failed before, and let them fail loudly again
-     * rather than silently returning success having done nothing.
-     */
     if !fs.flags.get(FsFlag::in_fsck) {
         for p in r.passes_failing {
             if entry_ratelimited(&r.passes_failing_ratelimit[p], failing_pass_backoff(&r, p)) {
@@ -878,20 +640,8 @@ pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result
     }
 
     r.published().current_passes.set(passes);
-    /*
-     * Fresh attempt-epoch per run: a pass attempted in a previous (online)
-     * run is fair game again; within one run, attempted passes are never
-     * rewound to or re-queued behind current_pass.
-     */
     r.passes_attempted = RecoveryPasses::empty();
 
-    /*
-     * Passes scheduled ephemerally mid-run (e.g. delete_dead_snapshots via a
-     * trigger) land in current_passes but not @passes; accumulate everything
-     * that's actually been scheduled so a rewind restores those too -
-     * otherwise the pass that triggered the rewind is dropped from the run
-     * and never reruns.
-     */
     let mut scheduled = passes;
     let mut ret = Ok(());
     let mut prev = NONE;
@@ -912,7 +662,6 @@ pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result
 
         if r.rewound_to != NONE {
             r.rewound_from = r.rewound_from.max(pass);
-            // Restore current_passes up to and including rewound_to
             let (runner, w) = r.parts();
             *w.current_passes.place() |= scheduled & passes_from(runner.rewound_to);
             runner.rewound_to = NONE;
@@ -928,7 +677,6 @@ pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result
             break;
         }
 
-        // the point it waits for - see reconcile's thread()
         if prev <= Pass::resume_logged_ops_early && pass > Pass::resume_logged_ops_early {
             fs.reconcile_wakeup();
         }
@@ -943,19 +691,10 @@ pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result
     ret
 }
 
-/// The async runner: the passes scheduled that can run online, unless a run
-/// is already going - then it picks them up. run_async() queues it, holding
-/// a write ref.
 pub(crate) fn async_runner(recovery: &FsRecovery) {
     let fs = recovery.container();
     let Some(_run) = recovery.run_lock.try_lock() else { return };
 
-    /*
-     * A persistent pass is recorded by the same sb_lock section that kicks
-     * us, and only reaches c->sb when that superblock write finishes: read
-     * it under sb_lock, or we can run before the request is visible and
-     * never see it.
-     */
     let required = {
         let _sb = fs.sb_lock();
         fs.sb.recovery_passes_required.get()
@@ -963,20 +702,11 @@ pub(crate) fn async_runner(recovery: &FsRecovery) {
 
     let ratelimiting = lock(fs).passes_ratelimiting;
     let passes = ((required | recovery.runner.scheduled_passes_ephemeral.get()) - ratelimiting) & passes_match(PassFlags::ONLINE);
-    // an online fsck's, closed as it finished: not this run's to stop
     fs.flags.set(FsFlag::recovery_cancelled, false);
     let _ = run_passes(fs, passes, false);
 }
 
-/// Kick the async runner, if the filesystem is writable: for passes that can
-/// run online. Nothing in it sleeps.
 pub fn run_async(fs: &Fs) {
-    /*
-     * A nochanges mount goes fake-rw during recovery for fsck, then back to
-     * ro before completing (we can't hold fake-rw indefinitely - we'd oom),
-     * so a background pass would fire when we're no longer rw. Don't schedule
-     * them at all.
-     */
     if fs.opts().nochanges.get() {
         return;
     }
@@ -984,13 +714,7 @@ pub fn run_async(fs: &Fs) {
     fs.recovery.work.queue(Queue::system_long());
 }
 
-/// Recovery at mount: the passes this mount needs, from @from on - those that
-/// can, deferred to run in the background, after.
 pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
-    /*
-     * We can't allow set_may_go_rw to be excluded; that would cause us to
-     * use the journal replay keys for updates where it's not expected.
-     */
     *fs.opts_writer(&mut fs.sb_lock()).recovery_passes_exclude.place() -= RecoveryPasses::set_may_go_rw;
     let opts = fs.opts();
     let (explicit, excluded) = (opts.recovery_passes.get(),
@@ -998,14 +722,6 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
 
     lock(fs).published().scheduled_passes_ephemeral.set(explicit);
 
-    /*
-     * Scheduled passes are repair the superblock is asking for - an upgrade
-     * wanting accounting rebuilt, damage found on a previous mount. Skipping
-     * them doesn't clear them: they stay in the superblock and run at the
-     * next mount that doesn't skip. For tools that open a filesystem to look
-     * at it rather than fix it, where check_allocations rebuilding the world
-     * before the first command is the opposite of what was asked for.
-     */
     let none = RecoveryPasses::empty();
     let mut passes = passes_match(PassFlags::ALWAYS)
         | if !fs.sb.clean.get() { passes_match(PassFlags::UNCLEAN) } else { none }
@@ -1024,13 +740,6 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
 
     passes &= passes_from(from);
 
-    /*
-     * Defer passes that can be run online, and don't have dependents that
-     * can't be run online - except in debug builds, where a recovery that
-     * fixed errors is run a second time to check it left the filesystem
-     * clean (bch2_fs_recovery()): that check needs the run it's checking
-     * finished, and its own run finished before it judges it.
-     */
     let mut defer = RecoveryPasses::empty();
     if !opts.fsck.get() && !cfg!(CONFIG_BCACHEFS_DEBUG) {
         for p in passes - explicit {
@@ -1055,14 +764,6 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
         *lock(fs).published().scheduled_passes_ephemeral.place() |= defer;
     }
 
-    /*
-     * Kick the async runner for everything scheduled to run in the
-     * background: the defer passes above, and passes scheduled ephemerally
-     * during recovery (e.g. delete_dead_snapshots via a trigger), which land
-     * in scheduled_passes_ephemeral but not defer. They were scheduled before
-     * we went rw, so their own kick was a no-op. (Itself a no-op in
-     * nochanges - see run_async().)
-     */
     if !fs.recovery.runner.scheduled_passes_ephemeral.get().is_empty() {
         run_async(fs);
     }
@@ -1070,14 +771,9 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
     Ok(())
 }
 
-// ── Status ───────────────────────────────────────────────────────────────────
-
-/// Each pass's state - scheduled, completed, failing - and the running one's
-/// progress.
 #[cold]
 pub fn status_to_text(fs: &Fs, out: &mut Printbuf) {
     let r = &fs.recovery;
-    // the runner's, copied out: printing allocates, which it can't under the lock
     let (failing, start_time, rewound_from) = {
         let runner = lock(fs);
         (runner.passes_failing, runner.pass_start_time, runner.rewound_from)
@@ -1097,7 +793,6 @@ pub fn status_to_text(fs: &Fs, out: &mut Printbuf) {
 
         prt!(out, "Elapsed:\t{}\n", Nsecs(ktime_get_ns().wrapping_sub(start_time)));
 
-        // Nothing to show for a pass with no estimate of its own size
         if r.progress.has_total() {
             write!(out, "Progress:\t");
             prt!(out, "{}", r.progress);
@@ -1112,9 +807,6 @@ pub fn status_to_text(fs: &Fs, out: &mut Printbuf) {
     }
 }
 
-/// A scheduled pass has work, and can't ask for writes later - it fails with
-/// erofs_trans_commit. opts.recovery_passes counts because Fs::start()
-/// asks before recovery schedules them.
 pub fn go_rw_in_recovery(fs: &Fs) -> bool {
     fs.flags.get(FsFlag::may_upgrade_downgrade) &&
         (fs.journal_keys_get().is_some_and(|jk| !jk.value().keys().is_empty()) ||
@@ -1130,8 +822,6 @@ pub fn go_rw_in_recovery(fs: &Fs) -> bool {
 mod tests {
     use super::*;
 
-    /// Every pass is its stable id's; an id no pass has is none; and a set
-    /// goes there and back.
     #[test]
     fn stable_ids() {
         for &p in Pass::ALL {

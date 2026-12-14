@@ -1,25 +1,64 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Subvolumes: independent directory trees, each with a root inode and a
-//! snapshot, the leaf its writes go to.
+//! Subvolumes.
 //!
-//! State is live, unlinked or deleted, stored as codewords so check_subvol()
-//! can correct a damaged field to the nearest one. set_state() also writes
-//! the legacy UNLINKED_OBSOLETE flag; a key with state 0 predates the field,
-//! and the flag is its state.
+//! A subvolume is a directory tree, as one snapshot sees it: a root inode
+//! number, and the leaf snapshot node its writes go to. Its keys are every
+//! key visible from that leaf - its own, and its ancestors' not overwritten -
+//! so snapshotting is giving a new subvolume a sibling leaf, with nothing
+//! copied. Everything above the btree names a file by (subvolume, inode
+//! number); get_snapshot() turns that into the btree's (inode number,
+//! snapshot).
 //!
-//! unlink() marks a subvolume unlinked, which revokes it: get_snapshot() and
-//! get_live(), which operations on it go through, return ESTALE from then on.
-//! On commit it queues the delete work, which drops what open files of the
-//! subvolume can reach without the btree - revoke_subvolume_inodes() - and
-//! calls set_deleted(). A deleted subvolume is a tombstone, for good, so its ID
-//! is never reused - what still holds it, a revoked inode or a stale file
-//! handle, finds it deleted: get() returns ENOENT for it, __get_snapshot()
-//! doesn't. One still unlinked at shutdown is deleted by the next mount's
-//! delete_dead_inodes(), through its root inode.
+//! How it relates to the other keys:
+//! - Snapshot nodes: it owns exactly one leaf, which points back (subvol).
+//!   Taking a snapshot moves the source onto one new child leaf and gives
+//!   the snapshot the other; interior nodes belong to no subvolume.
+//! - snapshot_tree: master_subvol is the tree's original subvolume - the one
+//!   not flagged snap, and the one quotas charge.
+//! - creation_parent: the subvolume it was snapshotted from - a tree of
+//!   subvolumes, separate from the snapshot tree and the directory tree.
+//! - The directory tree: it appears as a DT_SUBVOL dirent in a directory of
+//!   subvolume fs_path_parent, naming (child, parent) - listed only where
+//!   parent matches, not in snapshots of that directory. Its root inode's
+//!   bi_subvol and bi_parent_subvol say the same. subvolume_children indexes
+//!   it, a bit at (fs_path_parent, subvolume), kept by the trigger: a
+//!   subvolume with children can't be deleted.
+//! - flags.ro makes it read-only.
 //!
-//! subvolume_children has a bit at (fs_path_parent, subvolume) for each nested
-//! subvolume, maintained by the trigger.
+//! States:
+//! - live -> unlinked: unlink(), which revokes it. get_live() and
+//!   get_snapshot(), which every operation goes through, return ESTALE from
+//!   its commit on; the key stays locked for the rest of the attempt that read
+//!   it, so an operation commits before the unlink or not at all.
+//! - unlinked -> deleted: the delete work, queued by the unlink's commit,
+//!   drops what open files reach without the btree (revoke_subvolume_inodes()),
+//!   reparents its snapshots, clears it as master, and marks its snapshot
+//!   will_delete. Still unlinked at shutdown, it's deleted by the next mount's
+//!   delete_dead_inodes(), through the root inode unlink flagged.
+//! - deleted is a tombstone, for good: the ID is never reused. get() reports
+//!   it as ENOENT; __get_snapshot() reads it, for fsck and deletion.
+//!
+//! The state is a codeword, so a damaged field is corrected to the nearest:
+//! they're >= 14 bits apart, so within 6 the nearest is the original. A key
+//! with state 0 predates the field, and its legacy UNLINKED_OBSOLETE flag is
+//! its state; set_state() sets that flag for both non-live states, so a wiped
+//! state comes back unlinked and the deletion reruns.
+//!
+//! Traps:
+//! - for_each_in_subvolume_max_in_trans() is one attempt for the walk: a
+//!   restart retries the current key, so @f mustn't restart after doing what
+//!   it can't redo.
+//! - Validate checks the snapshot is a leaf at commit only, and fails only on
+//!   Ok(false): create() commits before its new nodes' trigger adds them to
+//!   the table.
+//! - check_subvol() doesn't repair a subvolume on an interior node - which
+//!   descendant isn't decidable - and checks that before deleting an
+//!   unlinked one, as set_deleted() would mark the interior will_delete. It
+//!   repairs a live subvolume's snapshot state and backref, which
+//!   check_snapshots can't after a torn deletion: each of its repairs needs
+//!   the other done first.
+//! - revoked_io() logs once per file: a loop device or NFS client retries.
 
 use core::mem::offset_of;
 use crate::alloc::capacity::DiskReserved;
@@ -61,11 +100,9 @@ pub struct SubvolInum {
 }
 
 impl SubvolInum {
-    /// The root directory, in the root subvolume.
     pub const ROOT: Self = Self { subvol: BCACHEFS_ROOT_SUBVOL, inum: BCACHEFS_ROOT_INO as u64 };
 }
 
-/// Whether subvolume key @k is long enough to have @field.
 macro_rules! has_field {
     ($k:expr, $field:ident) => {
         $k.val_bytes().len() >=
@@ -73,9 +110,6 @@ macro_rules! has_field {
     };
 }
 
-// ── Lookups ──────────────────────────────────────────────────────────────
-
-/// Report @subvol missing, and schedule check_inodes to recreate it.
 #[cold]
 fn missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {
     let mut msg = fs.log().msg();
@@ -87,7 +121,6 @@ fn missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {
                          RunRecoveryPassFlags::empty())
 }
 
-/// A tombstone is ENOENT_subvolume_deleted.
 pub fn get_key(
     t:                         &TransAttempt<'_, '_>,
     subvol:                    u32,
@@ -116,8 +149,6 @@ pub fn get(
     Ok(get_key(t, subvol, inconsistent_if_not_found)?.v)
 }
 
-/// The subvolume whatever its state - a tombstone too; missing reported if
-/// @warn.
 fn get_any(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
     let ret = t.bkey_get_val::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED);
     if warn && matches!(&ret, Err(e) if e.matches(Errno::ENOENT)) {
@@ -126,10 +157,6 @@ fn get_any(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolum
     ret
 }
 
-/// get(), for an operation on it. One being deleted is revoked from its
-/// unlink's commit: ESTALE_subvolume_revoked. Its key stays locked for the
-/// rest of the attempt, as unlink writes it: what commits in this attempt
-/// commits before the unlink, or doesn't.
 pub fn get_live(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
     let s = get_any(t, subvol, warn)?;
     if s.state_decoded() != Some(SubvolumeState::live) {
@@ -138,8 +165,6 @@ pub fn get_live(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Sub
     Ok(s)
 }
 
-/// get_snapshot(), whatever the subvolume's state: for fsck, and for what has
-/// to see a subvolume being deleted.
 pub(crate) fn __get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<u32, BchError> {
     Ok(get_any(t, subvol, warn)?.snapshot())
 }
@@ -148,13 +173,10 @@ pub fn get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchErr
     Ok(get_live(t, subvol, true)?.snapshot())
 }
 
-/// For callers that handle a missing subvolume themselves: not reported.
 pub fn get_snapshot_nowarn(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
     Ok(get_live(t, subvol, false)?.snapshot())
 }
 
-/// Whether I/O to @inum failed because its subvolume is revoked - logged once
-/// per file, not per I/O: a loop device or an NFS client can go on retrying.
 pub(crate) fn revoked_io(fs: &Fs, inum: SubvolInum, e: &BchError) -> bool {
     if !e.matches(Errcode::ESTALE_subvolume_revoked) {
         return false;
@@ -173,13 +195,10 @@ pub(crate) fn revoked_io(fs: &Fs, inum: SubvolInum, e: &BchError) -> bool {
     true
 }
 
-/// Unlinked is the only state in which a subvolume's root may be an unlinked
-/// directory.
 pub fn is_unlinked(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<bool, BchError> {
     Ok(get(t, subvol, false).found()?.is_some_and(|s| s.state_decoded() == Some(SubvolumeState::unlinked)))
 }
 
-/// EROFS if @subvol is read-only or unlinked, else its snapshot.
 pub fn is_ro_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
     let s = get(t, subvol, true)?;
 
@@ -194,7 +213,6 @@ pub fn is_ro(fs: &Fs, subvol: u32) -> Result<(), BchError> {
     trans.lockrestart_do(|t| is_ro_trans(t, subvol).map(|_| ()))
 }
 
-/// ENOTEMPTY_subvol_not_empty if @subvol has subvolumes under it.
 pub fn require_no_children(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(t, Btree::subvolume_children, pos(subvol as u64, 0),
                                   BtreeIterFlags::empty());
@@ -205,9 +223,6 @@ pub fn require_no_children(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), 
     }
 }
 
-/// Walk @iter to @end at @subvol's snapshot, calling @f on each key - with
-/// the iterator, to update at - until it breaks. Each key in an attempt of
-/// its own, the snapshot read again for each: a restart retries the key.
 pub fn for_each_in_subvolume_max<'t, F, R>(
     trans:  &TransGuard<'t>,
     iter:   &mut BtreeIter<'t>,
@@ -223,8 +238,6 @@ where
     iter.walk(trans, Keys::InSubvolume(end, flags, subvol), f)
 }
 
-/// for_each_in_subvolume_max(), committing @f's updates after each key, as
-/// BtreeIter::for_each_max_commit().
 #[allow(clippy::too_many_arguments)]
 pub fn for_each_in_subvolume_max_commit<'t, F>(
     trans:    &TransGuard<'t>,
@@ -242,12 +255,6 @@ where
     iter.walk_commit(trans, Keys::InSubvolume(end, flags, subvol), Some((disk_res, commit.into())), f)
 }
 
-/// for_each_in_subvolume_max(), in one attempt for the walk, not one per key
-/// - readdir doesn't need a begin per key. A restart re-reads the snapshot
-/// and retries the current key, so @f must not restart after doing
-/// something it can't redo. @f may unlock: the next peek relocks. An attempt
-/// @f ends with ignore_restarts() is followed by a new one, as a restart's
-/// is.
 pub fn for_each_in_subvolume_max_in_trans<'t, F, R>(
     trans:  &TransGuard<'t>,
     iter:   &mut BtreeIter<'t>,
@@ -263,47 +270,32 @@ where
     iter.walk_in_trans(trans, Keys::InSubvolume(end, flags, subvol), f)
 }
 
-// ── The state field ──────────────────────────────────────────────────────
-
-/// Zero padded past the fields an older key lacks.
 pub fn val<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> Option<Subvolume> {
     Subvolume::val_copy_pad(k)
 }
 
-/// Any subvolume, in place or whole - the struct reaches these too.
 impl<S: InPlace> Subvolume<S> {
     pub fn snapshot(&self) -> u32 { self.snapshot.get() }
 
-    /// None if the field is 0 - the key predates it - or damaged.
     pub fn state_field(&self) -> Option<SubvolumeState> {
         SubvolumeState::decode(self.state().get())
     }
 
-    /// The state the legacy UNLINKED_OBSOLETE flag implies.
     pub fn state_from_flags(&self) -> SubvolumeState {
         if self.unlinked_obsolete() { SubvolumeState::unlinked } else { SubvolumeState::live }
     }
 
-    /// From the legacy flag if the key predates the state field; None if the
-    /// field is damaged.
     pub fn state_decoded(&self) -> Option<SubvolumeState> {
         if self.state() == 0 { Some(self.state_from_flags()) } else { self.state_field() }
     }
 }
 
-/// The struct: a field an older key lacks, to set.
 impl Subvolume<Whole> {
-    /// Also sets the legacy flag for either non-live state: a state field
-    /// wiped and recovered from the flag comes back unlinked, so the deletion
-    /// reruns rather than being reverted, and an old kernel keeps deleting a
-    /// tombstone.
     pub fn set_state(&mut self, state: SubvolumeState) {
         self.set_unlinked_obsolete(state != SubvolumeState::live);
         self.state = state.0.into();
     }
 }
-
-// ── Validate, to_text, the trigger ───────────────────────────────────────
 
 impl BkeyOps for Subvolume {
     fn validate(v: &BkeyValidate<'_, '_, Subvolume<Unvalidated>>) -> Result<(), BchError> {
@@ -319,9 +311,6 @@ impl BkeyOps for Subvolume {
             bkey_fsck_err_on!(v, s.pad() != 0, subvol_pad_nonzero, "reserved pad field nonzero")?;
         }
 
-        // Only at commit, never on existing keys. Only Ok(false) fails: is_leaf()
-        // errors for ids not in the table yet, and create() commits the subvolume
-        // with its new snapshot nodes, before their trigger adds them.
         if v.from.from() == BkeyValidateFrom::commit &&
            !v.fs.opts().no_commit_validate.get() {
             if has_field!(k, state) {
@@ -362,7 +351,6 @@ impl BkeyOps for Subvolume {
         } else if let Some(state) = s.state_field() {
             write!(out, " {state}");
 
-            // The legacy flag disagreeing with the state
             if s.unlinked_obsolete() != (state != SubvolumeState::live) {
                 write!(out, " unlinked_obsolete={}", s.unlinked_obsolete() as u32);
             }
@@ -374,7 +362,6 @@ impl BkeyOps for Subvolume {
     const TRIGGER: Option<&'static Trigger> = Some(&SUBVOLUME);
 }
 
-/// POS_MIN if it isn't nested.
 fn children_pos(k: BkeySC<'_>) -> Bpos {
     match val(k) {
         Some(s) if s.fs_path_parent() != 0 => pos(s.fs_path_parent().get() as u64, k.k.p.offset),
@@ -406,8 +393,6 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchEr
 
 static SUBVOLUME: Trigger = Trigger(|t, op| trigger(t, op));
 
-// ── fsck ─────────────────────────────────────────────────────────────────
-
 fn check_subvol<'a, 't>(
     t:    &TransAttempt<'a, 't>,
     iter: &BtreeIter<'t>,
@@ -418,8 +403,6 @@ fn check_subvol<'a, 't>(
     let Some(mut s) = CowKey::<Subvolume>::new(iter, k) else { return Ok(()) };
     let id = s.pos().offset;
 
-    // Predates the state field, or was wiped: silent mid-upgrade, an error
-    // after.
     if s.v().state().get() == 0 {
         let upgrading = fs.version_upgrade_complete() <
             MetadataVersion::per_dev_fragmentation_lru;
@@ -431,13 +414,10 @@ fn check_subvol<'a, 't>(
         }
     }
 
-    // The repairs below go by the state, so it has to be readable first.
     if s.v().state_field().is_none() {
         let raw = s.v().state().get();
         let (nearest, dist) = SubvolumeState::nearest(raw);
 
-        // Codewords are >= 14 bits apart: within 6 bits, the nearest is the
-        // original
         let fix = if dist <= 2 {
             fsck_err!(t, subvol_state_bitflip,
                       "subvolume state {raw:#x} is a {dist}-bit flip of {nearest} - correcting:\n{}",
@@ -458,14 +438,10 @@ fn check_subvol<'a, 't>(
         }
     }
 
-    // A tombstone's snapshot is deleted or on its way; none of the checks
-    // below apply, and its root inode may already be gone.
     if s.v().state_decoded() == Some(SubvolumeState::deleted) {
         return Ok(());
     }
 
-    // set_deleted() reparents a subvolume's children before it's a tombstone:
-    // a creation_parent naming no key at all is one that wasn't
     let parent = s.v().creation_parent.get();
     if parent != 0 {
         match __get_snapshot(t, parent, false) {
@@ -497,9 +473,6 @@ fn check_subvol<'a, 't>(
     };
     let mut n = CowKey::<Snapshot>::new(snap_iter, sk.into()).expect("a snapshot");
 
-    // The repairs below assume we own this snapshot. If it backrefs another
-    // subvolume that also points at it, that one is the owner - don't let
-    // whichever is checked last take it.
     let backref = n.v().subvol();
 
     if backref != 0 && backref as u64 != id {
@@ -515,9 +488,6 @@ fn check_subvol<'a, 't>(
         }
     }
 
-    // Subvolumes only point at leaves. No repair: which descendant to point
-    // at isn't decidable here. Before the unlinked branch, since
-    // set_deleted() would mark an interior node will_delete.
     if n.v().children()[0] != 0 {
         fsck_err_report!(fs, subvol_snapshot_not_leaf,
                          "subvolume points to interior snapshot node:\n{}\n{}",
@@ -526,19 +496,11 @@ fn check_subvol<'a, 't>(
     }
 
     if s.v().state_decoded() == Some(SubvolumeState::unlinked) {
-        // Repairs above may still be queued: commit them, and rerun
-        // check_subvol() - whose fixes are then in, and don't refire -
-        // before deleting. Free when nothing's queued.
         t.commit_lazy(None, CommitFlags::NO_ENOSPC)?;
         return Err(t.close(CommitFlags::NO_ENOSPC, |trans|
             fs.log().err_msg(set_deleted(trans, id as u32), message!("deleting subvolume {id}"))));
     }
 
-    // A live subvolume's snapshot must be live and point back at it. This is
-    // the side that can repair it: check_snapshots' state repair needs the
-    // backref, and its backref repair needs the state live, so a torn snapshot
-    // deletion - will_delete set, backref cleared, no tombstone - gets past
-    // both. Backref first: set_state() derives SUBVOL_OBSOLETE from it.
     if fsck_err_on!(t, backref as u64 != id, snapshot_subvol_backref_wrong,
                     "subvolume points to a snapshot that doesn't point back:\n{}\n{}",
                     s.to_text(fs), n.v())? {
@@ -588,8 +550,6 @@ fn check_subvol<'a, 't>(
             if fsck_err!(t, subvol_to_missing_root,
                          "subvolume {id} points to missing subvolume root {}:{}",
                          root.inum, s.v().snapshot())? {
-                // Recreated empty; check_directory_structure reattaches its
-                // contents under lost+found
                 let mut inode = InodeUnpacked::default();
                 inode::init_early(fs, &mut inode);
                 inode::init_late(fs, &mut inode, fs.current_time(), inode::Owner::ROOT,
@@ -634,7 +594,6 @@ fn check_subvols(fs: &Fs) -> Result<(), BchError> {
     iter.for_each_commit(&trans, None, CommitFlags::NO_ENOSPC,
                          |t, iter, k| check_subvol(t, iter, k))?;
 
-    // A clean pass lets check_key_has_snapshot trust the in-memory table
     if !fs.flags.get(FsFlag::error) {
         passes::set_btree_clean(fs, Btree::subvolumes);
     }
@@ -652,7 +611,6 @@ fn check_subvol_child(
                                     BtreeIterFlags::empty());
     let s = val(s_iter.peek_slot(t)?.expect("a slot always has a key"));
 
-    // A missing subvolume means a stray entry, not a failed pass
     if fsck_err_on!(t, s.is_none_or(|s| s.state_decoded() != Some(SubvolumeState::live) ||
                                         s.fs_path_parent().get() as u64 != k.k.p.inode),
                     subvol_children_bad,
@@ -673,9 +631,6 @@ fn check_subvol_children(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(check_subvol_children => check_subvol_children);
 
-// ── Unlinking, deleting ──────────────────────────────────────────────────
-
-/// @subvol's key to edit, not yet queued, and the iterator to queue it at.
 fn lookup_mut<'a, 't>(t: &TransAttempt<'a, 't>, subvol: u32)
     -> Result<(BtreeIter<'a>, TransBkey<'a, 't, Subvolume>), BchError>
 {
@@ -691,7 +646,6 @@ fn lookup_mut<'a, 't>(t: &TransAttempt<'a, 't>, subvol: u32)
     Ok((iter, k))
 }
 
-/// @subvol's key for @edit, then queued for update.
 fn edit<'a, 't, R>(t: &TransAttempt<'a, 't>, subvol: u32,
                    edit: impl FnOnce(&mut TransBkey<'a, 't, Subvolume>) -> Result<R, BchError>)
     -> Result<R, BchError>
@@ -700,7 +654,6 @@ fn edit<'a, 't, R>(t: &TransAttempt<'a, 't>, subvol: u32,
     t.edit_update(&iter, k, UpdateTriggerFlags::empty(), edit)
 }
 
-/// For unlinking and deleting: also takes it out of the filesystem tree.
 fn set_state_trans(t: &TransAttempt<'_, '_>, subvol: u32, state: SubvolumeState)
     -> Result<(), BchError>
 {
@@ -712,7 +665,6 @@ fn set_state_trans(t: &TransAttempt<'_, '_>, subvol: u32, state: SubvolumeState)
     })
 }
 
-/// @old is being deleted: subvolumes created from it name @new instead.
 fn reparent(
     t:    &TransAttempt<'_, '_>,
     iter: &BtreeIter<'_>,
@@ -723,8 +675,6 @@ fn reparent(
     let Some(k) = k.arm::<Subvolume>() else { return Ok(()) };
     let s = k.v();
 
-    // A key without creation_parent predates the field: nobody's child. A
-    // tombstone's is never read again.
     if !has_field!(k, creation_parent) || s.creation_parent().get() != old ||
        s.state_decoded() == Some(SubvolumeState::deleted) {
         return Ok(());
@@ -734,7 +684,6 @@ fn reparent(
                     |u| Ok(u.v_mut().creation_parent = new.into()))
 }
 
-/// Point @subvol's snapshots at @subvol's own creation_parent.
 fn reparent_children(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError> {
     let s = trans.lockrestart_do(|t| get(t, subvol, true))?;
     let new = s.creation_parent.get();
@@ -745,8 +694,6 @@ fn reparent_children(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError
                          |t, iter, k| reparent(t, iter, k, subvol, new))
 }
 
-/// Make @subvol a tombstone, clear it as its tree's master, and mark its
-/// snapshot will_delete.
 fn __set_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
     let fs = t.fs();
 
@@ -800,17 +747,11 @@ fn revoke_inodes(fs: &Fs, subvols: &[u32]) {
 fn revoke_inodes(_fs: &Fs, _subvols: &[u32]) {}
 
 crate::module_param! {
-    /// Leave unlinked subvolumes unlinked, as a shutdown before the delete
-    /// work gets to them does: for a test of what the next mount does with
-    /// them.
     pub(crate) static subvol_delete_hold: bool = false;
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     perm = 0o644, desc = "Don't delete unlinked subvolumes";
 }
 
-/// Deletes unlinked subvolumes: unlink() queues it, holding a write ref. They
-/// were revoked when their unlinks committed, so nothing they have open is
-/// waited for.
 pub(crate) fn delete_unlinked(snapshots: &FsSnapshots) {
     let fs = snapshots.container();
     if subvol_delete_hold.get() {
@@ -833,7 +774,6 @@ pub(crate) fn delete_unlinked(snapshots: &FsSnapshots) {
     }
 }
 
-/// On commit, queues the delete work.
 pub fn unlink(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
     t.commit_hook(move |t| {
         let fs = t.fs();
@@ -851,13 +791,8 @@ pub fn unlink(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
         Ok(())
     })?;
 
-    // If we shut down or crash before it's deleted, delete_dead_inodes() finds
-    // it at the next mount: the caller flags its root inode unlinked, which
-    // puts the root on the deleted_inodes list
     set_state_trans(t, subvol, SubvolumeState::unlinked)
 }
-
-// ── Creating ─────────────────────────────────────────────────────────────
 
 pub struct Created {
     pub subvol:   u32,
@@ -865,8 +800,6 @@ pub struct Created {
     pub v:        Subvolume,
 }
 
-/// A subvolume rooted at @inode, under @parent in the filesystem tree; a
-/// snapshot of @src, or empty if @src is 0.
 pub fn create(
     t:      &TransAttempt<'_, '_>,
     inode:  u64,
@@ -888,7 +821,6 @@ pub fn create(
     let mut new_nodes = [0u32; 2];
     let snapshot_subvols = [new_id, src];
 
-    // Creating a snapshot:
     let mut src_k = None;
     let mut parent_snapshot = 0;
     if src != 0 {
@@ -925,9 +857,6 @@ pub fn create(
     Ok(Created { subvol: new_id, snapshot: new_nodes[0], v })
 }
 
-// ── A new filesystem, an upgrade ─────────────────────────────────────────
-
-/// The root snapshot tree, snapshot and subvolume of a new filesystem.
 pub(crate) fn initialize(fs: &Fs) -> Result<(), BchError> {
     let mut root_tree = BkeyI::<SnapshotTree>::new();
     root_tree.k.p.offset = 1;
@@ -962,7 +891,6 @@ pub(crate) fn initialize(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(initialize_subvolumes => initialize);
 
-/// Set bi_subvol on the root inode, upgrading to subvolumes.
 fn fs_upgrade_for_subvolumes(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
     trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {
