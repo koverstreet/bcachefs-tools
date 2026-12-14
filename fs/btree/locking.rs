@@ -1358,7 +1358,7 @@ impl BtreeTrans<'_> {
  * so that's the latency we key off.
  */
 fn srcu_hold_warn_thresh(fs: &Fs) -> usize {
-    let online: DevsMask = fs.devs_online.iter_ones().collect();
+    let online: DevsMask = fs.devs_online.load_values();
     (fs.dev_latency_max(&online, READ as i32) * 2).max(HZ * 10)
 }
 

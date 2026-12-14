@@ -1830,7 +1830,7 @@ impl Journal {
          * the journal devices alone reports "stuck" routinely on an array whose
          * slowest member is not a journal member.
          */
-        let online: DevsMask = fs.devs_online.iter_ones().collect();
+        let online: DevsMask = fs.devs_online.load_values();
         let total_wait = (fs.dev_latency_max(&online, WRITE as i32) * 2).max(HZ * 10) as isize;
 
         let ret = Cell::new(Ok(()));
@@ -2036,7 +2036,7 @@ impl Journal {
          * Over every online device, for the same reason: the slowest member
          * bounds this even when it holds no journal.
          */
-        let online: DevsMask = fs.devs_online.iter_ones().collect();
+        let online: DevsMask = fs.devs_online.load_values();
         let total_wait = (fs.dev_latency_max(&online, WRITE as i32) * 5).max(HZ * 10);
 
         if slot.as_ref().as_pin_ref().expect("just made").armed() {

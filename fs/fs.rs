@@ -1444,7 +1444,7 @@ impl Fs {
             // mount.bcachefs asks whoever is at the machine - so it's the
             // error code, not prose. degraded=yes starts while every replica
             // set has a readable copy; past that, only degraded=very.
-            let online: DevsMask = self.devs_online.iter_ones().collect();
+            let online: DevsMask = self.devs_online.load_values();
             return self.throw(if self.can_read_fs_with_devs(&online, ForceIf::DEGRADED, Some(err)) {
                 Errcode::insufficient_devices_data_intact
             } else {
@@ -1452,8 +1452,8 @@ impl Fs {
             });
         };
 
-        let online: DevsMask = self.devs_online.iter_ones().collect();
-        let rw: DevsMask = self.allocator.rw_devs[DataType::free].iter_ones().collect();
+        let online: DevsMask = self.devs_online.load_values();
+        let rw: DevsMask = self.allocator.rw_devs[DataType::free].load_values();
         if !self.can_read_fs_with_devs(&online, flags, Some(&mut *err)) ||
            (!self.opts().read_only.get() &&
             !can_write_with_devs(self, &rw, WriteCheck::BCH_WRITE_CHECK_start, flags, err)) {

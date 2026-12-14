@@ -1127,7 +1127,7 @@ impl StateLockWrite<'_> {
         let rw = MemberState::rw;
 
         if ca.mi.get().state == rw && new_state != rw {
-            let mut new_rw_devs: DevsMask = fs.allocator.rw_devs[DataType::free].iter_ones().collect();
+            let mut new_rw_devs: DevsMask = fs.allocator.rw_devs[DataType::free].load_values();
             new_rw_devs.set(ca.dev_idx.into(), false);
 
             return can_write_with_devs(fs, &new_rw_devs, WriteCheck::BCH_WRITE_CHECK_dev_leaving_rw,
@@ -1213,10 +1213,10 @@ impl StateLockWrite<'_> {
     pub fn dev_may_offline(&self, ca: &Dev, flags: ForceIf, err: &mut Printbuf) -> Result<(), BchError> {
         let fs = self.fs();
 
-        let mut new_devs: DevsMask = fs.devs_online.iter_ones().collect();
+        let mut new_devs: DevsMask = fs.devs_online.load_values();
         new_devs.set(ca.dev_idx.into(), false);
 
-        let mut new_rw_devs: DevsMask = fs.allocator.rw_devs[DataType::free].iter_ones().collect();
+        let mut new_rw_devs: DevsMask = fs.allocator.rw_devs[DataType::free].load_values();
         new_rw_devs.set(ca.dev_idx.into(), false);
 
         if !fs.can_read_fs_with_devs(&new_devs, flags, Some(err)) ||

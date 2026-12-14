@@ -126,7 +126,7 @@ impl SuperOps for Fs {
     fn show_options(&self, m: &SeqFile, _root: Dentry<'_>) -> Result<(), BchError> {
         let mut out = Printbuf::new();
         // No superblock: with the filesystem, every option's to_text reads it
-        crate::opts::opts_to_text(&mut out, &self.opts().load(), Some(self), None, Some(&self.mount_opts.iter_ones().collect()),
+        crate::opts::opts_to_text(&mut out, &self.opts().load(), Some(self), None, Some(&self.mount_opts.load_values()),
                                   OptFlags::mount, OptFlags::hidden,
                                   OptShowFlags::MOUNT_STYLE);
         if out.allocation_failure() {
