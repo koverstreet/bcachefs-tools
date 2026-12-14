@@ -1,0 +1,68 @@
+#!/bin/sh
+set -e
+
+# A module the postinst put back after a failed build isn't DKMS's, so
+# dh_dkms's `dkms remove` leaves it: remove the ones the postinst listed in
+# RESTORED with the package. Any other bcachefs module - the kernel's own, a
+# developer's `make dkms-reload`, another package's - is left alone.
+
+RESTORED=/var/lib/bcachefs-kernel-dkms/restored
+
+remove_restored() {
+	local k rel
+	[ -e "$RESTORED" ] || return 0
+	while read -r k rel; do
+		[ -n "$rel" ] || continue
+		rm -f "/lib/modules/$k/$rel"
+		depmod -a "$k"
+	done < "$RESTORED"
+}
+
+newest_kernel() {
+	local dir k
+	for dir in /lib/modules/*/kernel; do
+		[ -d "$dir" ] || continue
+		k=${dir#/lib/modules/}
+		echo "${k%/kernel}"
+	done | sort -V | tail -n 1
+}
+
+# Only when the newest kernel is left without a bcachefs module: removing this
+# package is also how a kernel with bcachefs built in, or a module from
+# elsewhere, takes over, and that needs no warning.
+warn_removed() {
+	local k version
+	k=$(newest_kernel)
+	[ -n "$k" ] || return 0
+	modinfo -k "$k" -n bcachefs > /dev/null 2>&1 && return 0
+	version=$(dpkg-query -W -f '${Version}' bcachefs-kernel-dkms 2>/dev/null) || true
+	cat >&2 <<-EOF
+
+	bcachefs-kernel-dkms: WARNING: bcachefs-kernel-dkms $version was removed, and
+	  the newest kernel, $k, has no bcachefs module left. The loaded module keeps
+	  working, but it is gone from /lib/modules and from any initramfs
+	  regenerated since: after a reboot bcachefs filesystems won't mount, and a
+	  system whose root is on bcachefs won't boot.
+
+	  If apt removed it to upgrade bcachefs-tools, the new module's
+	  dependencies couldn't be installed from this system's archives - usually
+	  a Rust toolchain or kernel headers newer than the release ships. Before
+	  rebooting, either add what your release needs (https://apt.bcachefs.org)
+	  and install bcachefs-kernel-dkms again, or go back to this release:
+	    apt-get install bcachefs-tools=$version bcachefs-kernel-dkms=$version bcachefs-archive-keyring=$version
+
+	EOF
+}
+
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+	remove_restored
+	rm -rf /var/lib/bcachefs-kernel-dkms
+fi
+# purge after remove runs this again: warn once
+if [ "$1" = remove ]; then
+	warn_removed
+fi
+
+#DEBHELPER#
+
+exit 0

@@ -54,6 +54,13 @@ export CARGO_BUILD_TARGET = ${DEB_HOST_RUST_TYPE}
 %:
 	dh $@ --parallel --with dkms
 
+# debian/bcachefs-kernel-dkms.postinst builds the module itself.
+override_dh_dkms-arch:
+	dh_dkms -a
+	sed -i '/^# Automatically added by dh_dkms/,/^# End automatically added section/d' \
+		debian/bcachefs-kernel-dkms.postinst.debhelper
+	! grep -q dkms debian/bcachefs-kernel-dkms.postinst.debhelper
+
 # The package's version is the changelog's, the program's is Cargo.toml's:
 # scripts/release.sh sets both. A snapshot is the last release's, plus
 # +git<date>.<commit>.

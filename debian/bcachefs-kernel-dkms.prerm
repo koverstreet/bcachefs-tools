@@ -1,0 +1,65 @@
+#!/bin/sh
+set -e
+
+# On upgrade, dh_dkms's part below removes the installed module from every
+# kernel before the new version has built. Save each kernel's module first, so
+# the new postinst can put it back for a kernel the new version fails to build
+# for: a host whose root or home is bcachefs must not boot without it.
+# Same-version reinstalls included - DKMS's version is Cargo.toml's, so a
+# snapshot over its release is the same DKMS version.
+#
+# apt may deconfigure this package before upgrading it (bcachefs-tools Breaks
+# other versions of it), and dh_dkms removes the modules then: both save, and a
+# call that finds no module keeps what an earlier one saved.
+#
+# The module is found the way the kernel's tools find it (modinfo, from
+# modules.dep), not by where DKMS installs today, and saved under its path
+# relative to /lib/modules/<kernel>, so the postinst puts it back there. A
+# kernel DKMS says has the module but modinfo can't find is warned about.
+
+NAME=bcachefs
+SAVED=/var/lib/bcachefs-kernel-dkms/saved
+
+# The path of kernel $1's bcachefs module relative to /lib/modules/$1, unless
+# it is the kernel's own; empty if there is none.
+module_rel() {
+	local k="$1" path
+	# Not finding one is the common case: modinfo's message says only that.
+	path=$(modinfo -k "$k" -n "$NAME" 2>/dev/null) || return 0
+	path=${path#/usr}
+	case "$path" in
+	"/lib/modules/$k/kernel/"*) ;;
+	"/lib/modules/$k/"*) echo "${path#"/lib/modules/$k/"}" ;;
+	esac
+}
+
+save_modules() {
+	local dir k rel
+	for dir in /lib/modules/*/; do
+		k=${dir#/lib/modules/}
+		k=${k%/}
+		rel=$(module_rel "$k")
+		if [ -z "$rel" ]; then
+			if dkms status -m "$NAME" -k "$k" 2>&1 | grep -q ': installed'; then
+				echo "bcachefs-kernel-dkms: DKMS has $NAME installed for $k but modinfo finds no module; not saved" >&2
+			fi
+			continue
+		fi
+		rm -rf "${SAVED:?}/$k"
+		mkdir -p "$SAVED/$k/$(dirname "$rel")"
+		cp -p "/lib/modules/$k/$rel" "$SAVED/$k/$rel"
+	done
+}
+
+case "$1" in
+upgrade|deconfigure)
+	save_modules
+	;;
+remove)
+	rm -rf "$SAVED"
+	;;
+esac
+
+#DEBHELPER#
+
+exit 0
