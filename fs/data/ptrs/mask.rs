@@ -69,8 +69,7 @@ impl<'id> PtrMask<'id> {
 
     /// Its pointers' indices, each with its own one-pointer mask, lowest first.
     pub fn iter(self) -> impl DoubleEndedIterator<Item = (usize, PtrMask<'id>)> {
-        self.bits.into_iter().enumerate().filter(|&(_, b)| b)
-            .map(|(i, _)| (i, PtrMask::of_bits([i].into_iter().collect())))
+        self.bits.iter_ones().map(|i| (i, PtrMask::of_bits(PtrBits::ZERO.with(i))))
     }
 }
 
