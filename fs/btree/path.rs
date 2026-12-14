@@ -527,7 +527,7 @@ impl<'a> PeekPaths<'a> {
 
     /// The first allocated path from @from on, and its index.
     pub(crate) fn next(self, from: usize) -> Option<(usize, &'a BtreePathPeek)> {
-        let i = from + self.allocated.get(from..self.paths.len())?.first_one()?;
+        let i = self.allocated.first_one_from(from)?;
         Some((i, &self.paths[i]))
     }
 

@@ -513,9 +513,7 @@ impl<'f> BtreeTrans<'f> {
     }
 
     fn next_path_idx(&self, idx: PathIdx) -> Option<PathIdx> {
-        let (allocated, nr) = self.paths_allocated();
-        let from = idx as usize;
-        allocated.get(from..nr)?.first_one().map(|i| (from + i) as PathIdx)
+        self.paths_allocated().0.first_one_from(idx as usize).map(|i| i as PathIdx)
     }
 
     pub(crate) fn path_allocated(&self, idx: PathIdx) -> bool {
