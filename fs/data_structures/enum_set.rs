@@ -11,7 +11,7 @@
 
 use core::fmt;
 use core::marker::PhantomData;
-use core::ops::DerefMut;
+use core::ops::{BitAndAssign, BitOrAssign, DerefMut, Not};
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use bitvec::{slice::BitSlice, store::BitStore};
 use crate::prt;
@@ -25,7 +25,8 @@ pub trait BitEnum: Copy {
     /// A set's word: its REPR's, up to u32 - a u64 set is two.
     type Word: BitStore<Mem = Self::Word>;
     /// A set's bits, in words @S: Word, or an atomic one.
-    type Bits<S: BitStore<Mem = Self::Word>>: Default + DerefMut<Target = BitSlice<S>>;
+    type Bits<S: BitStore<Mem = Self::Word>>: Default + DerefMut<Target = BitSlice<S>>
+        + BitOrAssign + BitAndAssign + Not<Output = Self::Bits<S>>;
 
     fn bit(self) -> usize;
     /// None for a bit that's no variant's
@@ -101,21 +102,19 @@ impl<E: BitEnum> IntoIterator for EnumSet<E> {
 
 impl<E: BitEnum, R: Into<Self>> core::ops::BitOrAssign<R> for EnumSet<E> {
     fn bitor_assign(&mut self, o: R) {
-        *self.0 |= &*o.into().0;
+        self.0 |= o.into().0;
     }
 }
 
 impl<E: BitEnum, R: Into<Self>> core::ops::BitAndAssign<R> for EnumSet<E> {
     fn bitand_assign(&mut self, o: R) {
-        *self.0 &= &*o.into().0;
+        self.0 &= o.into().0;
     }
 }
 
 impl<E: BitEnum, R: Into<Self>> core::ops::SubAssign<R> for EnumSet<E> {
     fn sub_assign(&mut self, o: R) {
-        for i in o.into().0.iter_ones() {
-            self.0.set(i, false);
-        }
+        self.0 &= !o.into().0;
     }
 }
 
