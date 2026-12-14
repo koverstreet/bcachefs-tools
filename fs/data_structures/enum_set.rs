@@ -13,7 +13,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::ops::{BitAndAssign, BitOrAssign, DerefMut, Not};
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use bitvec::{slice::BitSlice, store::BitStore};
+use bitvec::{array::Ones, slice::BitSlice, store::BitStore};
 use crate::prt;
 use crate::util::{Printbuf, ToText};
 use crate::util::projections::TearSafe;
@@ -26,7 +26,7 @@ pub trait BitEnum: Copy {
     type Word: BitStore<Mem = Self::Word>;
     /// A set's bits, in words @S: Word, or an atomic one.
     type Bits<S: BitStore<Mem = Self::Word>>: Default + DerefMut<Target = BitSlice<S>>
-        + BitOrAssign + BitAndAssign + Not<Output = Self::Bits<S>>;
+        + BitOrAssign + BitAndAssign + Not<Output = Self::Bits<S>> + Ones;
 
     fn bit(self) -> usize;
     /// None for a bit that's no variant's
@@ -75,19 +75,13 @@ impl<E: BitEnum> FromIterator<E> for EnumSet<E> {
     }
 }
 
-pub struct IntoIter<E: BitEnum>(EnumSet<E>, usize);
+pub struct IntoIter<E: BitEnum>(<E::Bits<E::Word> as Ones>::Iter);
 
 impl<E: BitEnum> Iterator for IntoIter<E> {
     type Item = E;
 
     fn next(&mut self) -> Option<E> {
-        loop {
-            let i = self.1 + self.0.0.get(self.1..)?.first_one()?;
-            self.1 = i + 1;
-            if let Some(v) = E::from_bit(i) {
-                return Some(v);
-            }
-        }
+        self.0.by_ref().find_map(E::from_bit)
     }
 }
 
@@ -96,7 +90,7 @@ impl<E: BitEnum> IntoIterator for EnumSet<E> {
     type IntoIter = IntoIter<E>;
 
     fn into_iter(self) -> IntoIter<E> {
-        IntoIter(self, 0)
+        IntoIter(self.0.iter_ones())
     }
 }
 
