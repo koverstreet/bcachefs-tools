@@ -785,7 +785,16 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
     let ret = RUN[pass as usize](fs);
 
     if let Err(e) = &ret {
-        if !e.matches(Errcode::restart_recovery) {
+        let rewound_to = lock(fs).rewound_to;
+
+        if e.matches(Errcode::restart_recovery) && rewound_to != NONE {
+            // run_explicit() logs a rewind only when its target changes
+            if silent {
+                fs.log().info(message!("{}: rewinding to {}", pass.name(), rewound_to.name()));
+            } else {
+                fs.log().cont(message!(" rewinding to {}", rewound_to.name()));
+            }
+        } else {
             let end_time = ktime_get_real_seconds();
             let runtime = (end_time - start_time).max(0);
 
