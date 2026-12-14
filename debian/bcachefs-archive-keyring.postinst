@@ -7,13 +7,20 @@ set -e
 # changes reach it as upgrades of this package. Only that file, only when it is
 # still the documented setup - its one Signed-By the old key - and only that
 # line; anything else is the admin's, and gets a note.
+#
+# Only when the package is first installed: on an upgrade, a sources file still
+# naming the old key is left alone, as configuration management owning it would
+# put the line back, and gets the note, on stderr so logs that drop stdout keep
+# it. The old key is called unused only when no sources file names it.
 
 SOURCES=/etc/apt/sources.list.d/apt.bcachefs.org.sources
-OLD="Signed-By: /etc/apt/keyrings/apt.bcachefs.org.asc"
+OLD_KEY=/etc/apt/keyrings/apt.bcachefs.org.asc
+OLD="Signed-By: $OLD_KEY"
 NEW="Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp"
 
 if [ "$1" = configure ]; then
-	if [ -f "$SOURCES" ] &&
+	if [ -z "$2" ] &&
+	   [ -f "$SOURCES" ] &&
 	   grep -q '^URIs: *https://apt\.bcachefs\.org/' "$SOURCES" &&
 	   [ "$(grep -c '^Signed-By:' "$SOURCES")" = 1 ] &&
 	   grep -qxF "$OLD" "$SOURCES"; then
@@ -21,13 +28,17 @@ if [ "$1" = configure ]; then
 			"$SOURCES" > "$SOURCES.dpkg-new"
 		chmod 644 "$SOURCES.dpkg-new"
 		mv "$SOURCES.dpkg-new" "$SOURCES"
-		echo "bcachefs-archive-keyring: $SOURCES now uses the packaged keyring;"
-		echo "  /etc/apt/keyrings/apt.bcachefs.org.asc is no longer used and can be removed."
+		echo "bcachefs-archive-keyring: $SOURCES now uses the packaged keyring."
+		if ! grep -rqsF "$OLD_KEY" /etc/apt/sources.list /etc/apt/sources.list.d/; then
+			echo "  $OLD_KEY is no longer used and can be removed."
+		fi
 	elif grep -rqs 'apt\.bcachefs\.org' /etc/apt/sources.list.d/ &&
 	     ! grep -rqs 'bcachefs-archive-keyring\.pgp' /etc/apt/sources.list.d/; then
-		echo "bcachefs-archive-keyring: apt.bcachefs.org's sources don't use this package's keyring;"
-		echo "  set Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp there, so the"
-		echo "  repository's key changes reach you as upgrades."
+		cat >&2 <<-EOF
+		bcachefs-archive-keyring: apt.bcachefs.org's sources don't use this package's keyring;
+		  set Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp there, so the
+		  repository's key changes reach you as upgrades.
+		EOF
 	fi
 fi
 
