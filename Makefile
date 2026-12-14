@@ -1,5 +1,6 @@
-# `:=` (simple expansion) is load-bearing here: VERSION feeds into DKMSDIR,
-# the dkms.conf PACKAGE_VERSION, BCACHEFS_VERSION, and the `dkms add/remove` args.
+# `:=` (simple expansion) is load-bearing here: VERSION feeds BCACHEFS_VERSION
+# and, as DKMS_VERSION's default, DKMSDIR, the dkms.conf PACKAGE_VERSION and
+# the `dkms add/remove` args.
 # With recursive `=` the $(shell git describe) re-runs on every $(VERSION)
 # expansion — so HEAD moving mid-recipe (e.g. a commit/rebase landing during
 # a long `make install_dkms`) can land the install steps in two
@@ -18,8 +19,13 @@ endif
 # `bcachefs version`'s, by env!, which cargo tracks; and in build.vars, the module's
 export BCACHEFS_VERSION:=$(VERSION)
 
+# What DKMS registers the module as, and names its tree by: VERSION, unless a
+# package needs each of its builds distinct - an rpm upgrade removes the old
+# package's DKMS version after the new one's is built, so two can't share one.
+DKMS_VERSION?=$(VERSION)
+
 PREFIX?=/usr/local
-DKMSDIR?=/usr/src/bcachefs-$(VERSION)
+DKMSDIR?=/usr/src/bcachefs-$(DKMS_VERSION)
 PKG_CONFIG?=pkg-config
 INSTALL=install
 LN=ln
@@ -179,7 +185,7 @@ $(built_scripts): %: %.in
 	$(Q)sed -e "s|@ROOT_SBINDIR@|$(ROOT_SBINDIR)|g" \
 		-e "s|@UDEVRULESDIR@|$(PKGCONFIG_UDEVRULESDIR)|g" \
 		-e "s|@GENERATORDIR@|$(PKGCONFIG_GENERATORDIR)|g" \
-		-e "s|@PACKAGE_VERSION@|$(VERSION)|g" $< > $@
+		-e "s|@PACKAGE_VERSION@|$(DKMS_VERSION)|g" $< > $@
 
 .PHONY: install
 BASH_COMPLETION_DIR?=$(shell $(PKG_CONFIG) --variable=completionsdir bash-completion 2>/dev/null || echo $(PREFIX)/share/bash-completion/completions)
@@ -274,11 +280,11 @@ dkms-reload:
 		echo "dkms-reload: must run as root (sudo make $@)"; exit 1; \
 	fi
 	$(Q)$(MAKE) install_dkms
-	@echo "    [DKMS]   bcachefs/$(VERSION)"
-	$(Q)dkms remove  -m bcachefs -v $(VERSION) --all 2>/dev/null || true
-	$(Q)dkms add     -m bcachefs -v $(VERSION)
-	$(Q)dkms build   -m bcachefs -v $(VERSION) -j $(DKMS_PARALLEL_JOBS)
-	$(Q)dkms install -m bcachefs -v $(VERSION)
+	@echo "    [DKMS]   bcachefs/$(DKMS_VERSION)"
+	$(Q)dkms remove  -m bcachefs -v $(DKMS_VERSION) --all 2>/dev/null || true
+	$(Q)dkms add     -m bcachefs -v $(DKMS_VERSION)
+	$(Q)dkms build   -m bcachefs -v $(DKMS_VERSION) -j $(DKMS_PARALLEL_JOBS)
+	$(Q)dkms install -m bcachefs -v $(DKMS_VERSION)
 	$(Q)modprobe -r bcachefs 2>/dev/null || true
 	$(Q)modprobe bcachefs
 	@modinfo bcachefs | grep -E '^(version|filename|srcversion):'

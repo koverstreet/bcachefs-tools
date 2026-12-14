@@ -30,8 +30,8 @@
 #           and uname-r itself on Fedora/Arch (where it already carries the full
 #           release and so already is the exact version). We reconstruct it the
 #           same way per distro, so both sides agree by construction.
-#   ref     the bcachefs version (git describe == bcachefs-tools VERSION ==
-#           dkms.conf PACKAGE_VERSION) — which build of bcachefs we want.
+#   ref     the bcachefs version (BCACHEFS_VERSION: bcachefs-tools' VERSION,
+#           git describe or Cargo.toml's) — which build of bcachefs we want.
 #
 # TRUST MODEL:
 #   * Authenticity: we verify the module's appended PKCS#7 signature chains to
