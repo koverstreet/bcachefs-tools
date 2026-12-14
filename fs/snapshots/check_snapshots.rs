@@ -665,7 +665,7 @@ fn recreate(t: &TransAttempt<'_, '_>, id: u32, place: Place) -> Result<(), BchEr
     v.children  = place.children.map(Into::into);
     v.normalize_children();
     v.tree      = place.tree.into();
-    v.depth     = fs.snapshots.depth(place.parent).into();
+    v.depth     = fs.snapshots.child_depth(place.parent).into();
     v.btime.lo  = fs.current_time().into();
     for skip in &mut v.skip {
         *skip = fs.snapshots.skiplist_get(place.parent).into();
@@ -735,7 +735,7 @@ fn vacancy(t: &TransAttempt<'_, '_>, id: u32, tree: u32) -> Result<u32, BchError
     let vacant = find_nodes(t, id + 1, |c_id, s| {
         s.state_decoded() == Some(SnapshotState::live) && s.tree() == tree &&
             matches!(s.children(), [c, 0] if c != 0) &&
-            !fs.snapshots.is_ancestor_early(c_id, id)
+            !fs.snapshots.is_ancestor_by_parents(c_id, id)
     })?;
 
     Ok(match vacant[..] {
@@ -1002,7 +1002,7 @@ fn check_edge<'a, 't>(
 /// root @id descends from.
 fn tree_ptr_good(t: &TransAttempt<'_, '_>, id: u32, tree: u32) -> Result<bool, BchError> {
     let Some(st) = snapshot::tree_lookup(t, tree).found()? else { return Ok(false) };
-    Ok(t.fs().snapshots.is_ancestor_early(id, st.root_snapshot.get()))
+    Ok(t.fs().snapshots.is_ancestor_by_parents(id, st.root_snapshot.get()))
 }
 
 /// Snapshot node @n's tree pointer was wrong: make sure its root's is right -
@@ -1081,7 +1081,7 @@ fn check_skiplists<'a, 't>(
     let fs = t.fs();
     let id = n.id();
     let parent_id = n.v().parent();
-    let bad = |skip: u32| if parent_id == 0 { skip != 0 } else { !fs.snapshots.is_ancestor_early(id, skip) };
+    let bad = |skip: u32| if parent_id == 0 { skip != 0 } else { !fs.snapshots.is_ancestor_by_parents(id, skip) };
 
     // One report for the node, all its bad entries: a restart reruns the visit,
     // and only a message the same as the last is recognized as a repeat

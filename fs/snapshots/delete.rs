@@ -148,18 +148,18 @@ crate::module_param! {
 }
 
 #[derive(Clone, Copy, Default)]
-struct InteriorDelete {
+struct DyingNode {
     id:         u32,
     live_child: u32,
 }
 
-impl fmt::Display for InteriorDelete {
+impl fmt::Display for DyingNode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}->{}", self.id, self.live_child)
     }
 }
 
-fn live_child_of(l: &[InteriorDelete], id: u32) -> Option<u32> {
+fn live_child_of(l: &[DyingNode], id: u32) -> Option<u32> {
     l.iter().find(|i| i.id == id).map(|i| i.live_child)
 }
 
@@ -167,7 +167,7 @@ fn live_child_of(l: &[InteriorDelete], id: u32) -> Option<u32> {
 struct DeleteNodes {
     deleting_from_trees: Vec<u32>,
     delete_leaves:       Vec<u32>,
-    delete_interior:     Vec<InteriorDelete>,
+    delete_interior:     Vec<DyingNode>,
 }
 
 #[pin_data]
@@ -196,8 +196,8 @@ impl SnapshotDelete {
 
 struct Run<'r> {
     nodes:   &'r DeleteNodes,
-    no_keys: &'r [InteriorDelete],
-    dying:   &'r [InteriorDelete],
+    no_keys: &'r [DyingNode],
+    dying:   &'r [DyingNode],
 }
 
 fn list_to_text<T: fmt::Display>(out: &mut Printbuf, name: &str, l: &[T], limit: usize) {
@@ -239,7 +239,7 @@ impl Fs {
     }
 }
 
-fn state(v: &Snapshot) -> SnapshotState {
+fn raw_state(v: &Snapshot) -> SnapshotState {
     SnapshotState(v.state().get())
 }
 
@@ -250,9 +250,9 @@ fn only_child(v: &Snapshot) -> Option<u32> {
     }
 }
 
-pub fn node_set_deleted(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
+pub fn node_set_will_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
     edit_node(t, id, |s| {
-        if state(s.v()) != SnapshotState::live {
+        if raw_state(s.v()) != SnapshotState::live {
             return Ok(());
         }
 
@@ -278,7 +278,7 @@ fn schedule_content_passes(fs: &Fs, msg: &mut Printbuf, btrees: Btrees) -> Resul
     ret
 }
 
-fn rewind_is_fine(ret: Result<(), BchError>) -> Result<(), BchError> {
+fn ok_if_cannot_rewind(ret: Result<(), BchError>) -> Result<(), BchError> {
     match ret {
         Err(e) if e.matches(Errcode::cannot_rewind_recovery) => Ok(()),
         r => r,
@@ -323,16 +323,16 @@ fn check_no_data(t: &TransAttempt<'_, '_>, id: u32, op: &str, run: Option<&Run<'
 
     fsck_err_report(fs, id::snapshot_deleted_but_has_data, &msg);
 
-    rewind_is_fine(ret)?;
+    ok_if_cannot_rewind(ret)?;
     fs.throw(Errcode::EINVAL_snapshot_delete_with_data)
 }
 
-struct NodesData<'a> {
+struct RunSummary<'a> {
     fs:    &'a Fs,
     nodes: &'a DeleteNodes,
 }
 
-impl fmt::Display for NodesData<'_> {
+impl fmt::Display for RunSummary<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let d = self.nodes;
         let ids = d.delete_leaves.iter().copied().chain(d.delete_interior.iter().map(|i| i.id));
@@ -344,7 +344,7 @@ impl fmt::Display for NodesData<'_> {
     }
 }
 
-fn snapshot_content_empty(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut Btrees) {
+fn note_leftover_content(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut Btrees) {
     let acct = fs.snapshots.accounting(id);
 
     let btrees = acct.btrees() - Btree::inodes;
@@ -362,14 +362,14 @@ fn snapshot_content_empty(fs: &Fs, id: u32, msg: &mut Printbuf, bad_btrees: &mut
     let _ = write!(msg, "\n  snapshot {id}:{acct}");
 }
 
-fn dying_snapshots_content_btrees(fs: &Fs, nodes: &DeleteNodes, msg: &mut Printbuf) -> Btrees {
+fn leftover_content_btrees(fs: &Fs, nodes: &DeleteNodes, msg: &mut Printbuf) -> Btrees {
     let mut bad_btrees = Btrees::empty();
 
     for &i in nodes.delete_leaves.iter() {
-        snapshot_content_empty(fs, i, msg, &mut bad_btrees);
+        note_leftover_content(fs, i, msg, &mut bad_btrees);
     }
     for i in nodes.delete_interior.iter() {
-        snapshot_content_empty(fs, i.id, msg, &mut bad_btrees);
+        note_leftover_content(fs, i.id, msg, &mut bad_btrees);
     }
     bad_btrees
 }
@@ -390,7 +390,7 @@ fn check_deletable(t: &TransAttempt<'_, '_>, id: u32, delete_interior: bool, run
     let s = get_node(t, id)?;
     let v = s.v();
 
-    if state(v) == SnapshotState::deleted {
+    if raw_state(v) == SnapshotState::deleted {
         trans_inconsistent!(t, "deleting snapshot node {id}: already in state deleted");
         return fs.throw(Errcode::EINVAL_snapshot_delete_already_deleted);
     }
@@ -422,7 +422,7 @@ fn check_deletable(t: &TransAttempt<'_, '_>, id: u32, delete_interior: bool, run
 }
 
 #[cold]
-fn refusal_to_text(trans: &TransGuard<'_>, ret: &Result<(), BchError>, id: u32, run: Option<&Run<'_>>) {
+fn log_refusal_tree(trans: &TransGuard<'_>, ret: &Result<(), BchError>, id: u32, run: Option<&Run<'_>>) {
     let fs = trans.fs();
     let Err(e) = ret else { return };
 
@@ -618,7 +618,7 @@ pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Sna
     v.tree   = tree;
     v.set_state(SnapshotState::live);
 
-    v.depth = fs.snapshots.depth(parent_id).into();
+    v.depth = fs.snapshots.child_depth(parent_id).into();
     let mut skip: [u32; 3] = core::array::from_fn(|_| fs.snapshots.skiplist_get(parent_id));
     insertion_sort(&mut skip);
     v.skip = skip.map(Into::into);
@@ -626,7 +626,7 @@ pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Sna
     Ok(())
 }
 
-fn snapshot_id_dying<'r>(run: &Run<'r>, id: u32) -> Option<&'r InteriorDelete> {
+fn dying_node<'r>(run: &Run<'r>, id: u32) -> Option<&'r DyingNode> {
     let ret = Eytzinger1::find_by(run.dying, |d| d.id.cmp(&id)).map(|i| &run.dying[i]);
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -678,7 +678,7 @@ pub fn delete_dead_key<'a, 't>(
     t.delete_at(iter, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
 
-fn process_key<'a>(t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, run: &Run<'_>)
+fn sweep_key<'a>(t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, run: &Run<'_>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -688,7 +688,7 @@ fn process_key<'a>(t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_>
         return t.commit_lazy(None, CommitFlags::NO_ENOSPC);
     }
 
-    let Some(dying) = snapshot_id_dying(run, k.k.p.snapshot) else {
+    let Some(dying) = dying_node(run, k.k.p.snapshot) else {
         return Ok(());
     };
 
@@ -708,7 +708,7 @@ fn delete_dead_snapshot_keys_v1_btree(trans: &TransGuard<'_>, btree: Btree, run:
         let _ = d.progress.update(t, iter);
 
         res.put();
-        process_key(t, iter, k, run)
+        sweep_key(t, iter, k, run)
     })
 }
 
@@ -738,7 +738,7 @@ fn delete_dead_snapshot_keys_range(
     let mut iter = BtreeIter::new(trans, btree, start, flags);
     iter.for_each_max_commit(trans, end, flags, Some(res), CommitFlags::NO_ENOSPC, |t, iter, k| {
         res.put();
-        process_key(t, iter, k, run)
+        sweep_key(t, iter, k, run)
     })
 }
 
@@ -762,7 +762,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         })?;
         let Some(p) = p else { break };
 
-        if snapshot_id_dying(run, p.snapshot).is_some() {
+        if dying_node(run, p.snapshot).is_some() {
             let start = pos(p.offset, 0);
             let end   = pos(p.offset, u64::MAX);
 
@@ -779,7 +779,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
     }
 
     let mut msg = Printbuf::new();
-    let mut bad_btrees = dying_snapshots_content_btrees(fs, run.nodes, &mut msg);
+    let mut bad_btrees = leftover_content_btrees(fs, run.nodes, &mut msg);
 
     if !bad_btrees.is_empty() {
         let _ = write!(msg, "\nfalling back to the v1 scan");
@@ -792,7 +792,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         }
 
         msg = Printbuf::new();
-        bad_btrees = dying_snapshots_content_btrees(fs, run.nodes, &mut msg);
+        bad_btrees = leftover_content_btrees(fs, run.nodes, &mut msg);
     }
 
     if !bad_btrees.is_empty() {
@@ -801,7 +801,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
 
         fs.log().err(message!("{}", msg.as_str()));
 
-        rewind_is_fine(ret)?;
+        ok_if_cannot_rewind(ret)?;
         return fs.throw(Errcode::EINVAL_snapshot_delete_with_data);
     }
 
@@ -815,17 +815,17 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_commit(trans, Some(&res), CommitFlags::NO_ENOSPC, |t, iter, k| {
         res.put();
-        process_key(t, iter, k, run)
+        sweep_key(t, iter, k, run)
     })
 }
 
 #[derive(Default)]
 struct Collection {
     nodes:   DeleteNodes,
-    no_keys: Vec<InteriorDelete>,
+    no_keys: Vec<DyingNode>,
 }
 
-fn check_should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapshot)
+fn should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapshot)
     -> Result<bool, BchError>
 {
     let fs = t.fs();
@@ -833,7 +833,7 @@ fn check_should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapsho
     let mut buf = Printbuf::new();
     prt!(&mut buf, "{}", k.to_text(fs));
 
-    match state(v) {
+    match raw_state(v) {
         SnapshotState::live => Ok(false),
         SnapshotState::will_delete if v.subvol() == 0 => {
             passes::require(fs, &mut buf, RecoveryPass::check_subvols)?;
@@ -868,18 +868,18 @@ fn check_should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapsho
     }
 }
 
-fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &mut Collection)
+fn collect_node(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &mut Collection)
     -> Result<(), BchError>
 {
     let Some(v) = snapshot::val(k) else { return Ok(()) };
     let fs = t.fs();
     let id = k.k.p.offset as u32;
 
-    if state(&v) == SnapshotState::deleted {
+    if raw_state(&v) == SnapshotState::deleted {
         return Ok(());
     }
 
-    if v.children()[0] == 0 && !check_should_delete_leaf(t, k, &v)? {
+    if v.children()[0] == 0 && !should_delete_leaf(t, k, &v)? {
         return Ok(());
     }
 
@@ -913,7 +913,7 @@ fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &
         return fs.throw(Errcode::EINVAL_snapshot_delete_bad_topology);
     }
 
-    let no_keys = state(&v) == SnapshotState::no_keys;
+    let no_keys = raw_state(&v) == SnapshotState::no_keys;
 
     if !no_keys {
         add_nodup(&mut coll.nodes.deleting_from_trees, fs.snapshots.tree(id))?;
@@ -922,7 +922,7 @@ fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &
     if nr_live_children == 0 {
         add_nodup(&mut coll.nodes.delete_leaves, id)?;
     } else {
-        let n = InteriorDelete { id, live_child };
+        let n = DyingNode { id, live_child };
 
         let list = if !no_keys { &mut coll.nodes.delete_interior } else { &mut coll.no_keys };
         if live_child_of(list, n.id).is_none() {
@@ -933,7 +933,7 @@ fn check_should_delete_snapshot(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &
     Ok(())
 }
 
-fn nth_parent_skip(fs: &Fs, mut id: u32, n: u32, skip: &[InteriorDelete]) -> u32 {
+fn nth_parent_skip(fs: &Fs, mut id: u32, n: u32, skip: &[DyingNode]) -> u32 {
     let parent = |id| fs.snapshots.parent(id).unwrap_or(0);
     let skipped = |id| live_child_of(skip, id).is_some();
 
@@ -956,7 +956,7 @@ fn fix_child_of_deleted_snapshot(
     t:       &TransAttempt<'_, '_>,
     iter:    &BtreeIter<'_>,
     k:       BkeySC<'_>,
-    deleted: &[InteriorDelete],
+    deleted: &[DyingNode],
 ) -> Result<(), BchError> {
     let fs = t.fs();
     let id = k.k.p.offset as u32;
@@ -1011,7 +1011,7 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
     let mut coll = Collection::default();
     let mut iter = BtreeIter::new(&trans, Btree::snapshots, POS_MIN, BtreeIterFlags::empty());
     iter.for_each_commit(&trans, None, CommitFlags::empty(), |t, _, k| {
-        check_should_delete_snapshot(t, k, &mut coll)
+        collect_node(t, k, &mut coll)
     })?;
 
     if coll.nodes.delete_leaves.is_empty() && coll.nodes.delete_interior.is_empty() {
@@ -1019,9 +1019,9 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
     }
 
     let mut dying = Vec::new();
-    dying.push(InteriorDelete::default())?;
+    dying.push(DyingNode::default())?;
     dying.extend_from_slice(&coll.nodes.delete_interior)?;
-    dying.extend(coll.nodes.delete_leaves.iter().map(|&id| InteriorDelete { id, live_child: 0 }))?;
+    dying.extend(coll.nodes.delete_leaves.iter().map(|&id| DyingNode { id, live_child: 0 }))?;
     Eytzinger1::sort_by(&mut dying, |l, r| l.id.cmp(&r.id));
 
     trans.unlock();
@@ -1033,7 +1033,7 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
         dying:   &dying,
     };
 
-    let data = NodesData { fs, nodes: run.nodes };
+    let data = RunSummary { fs, nodes: run.nodes };
 
     let mut buf = Printbuf::new();
     nodes_to_text(&mut buf, Some(run.nodes), false);
@@ -1062,7 +1062,7 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
             check_deletable(t, i, false, Some(&run))?;
             node_delete(t, i)
         });
-        refusal_to_text(&trans, &ret, i, Some(&run));
+        log_refusal_tree(&trans, &ret, i, Some(&run));
         ret?;
     }
 
@@ -1073,7 +1073,7 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
     Ok(())
 }
 
-fn refused(ret: Result<(), BchError>) -> Result<(), BchError> {
+fn ok_if_refused(ret: Result<(), BchError>) -> Result<(), BchError> {
     match ret {
         Err(e) if e == Errcode::EINVAL_snapshot_delete_with_data.into() ||
                   e == Errcode::EINVAL_snapshot_delete_bad_topology.into() => Ok(()),
@@ -1088,7 +1088,7 @@ pub fn delete_dead_snapshots_forced(fs: &Fs) -> Result<(), BchError> {
 
     d.progress.reset();
 
-    let ret = refused(delete_dead_snapshots_locked(fs));
+    let ret = ok_if_refused(delete_dead_snapshots_locked(fs));
 
     *d.nodes.write() = None;
 
@@ -1107,23 +1107,23 @@ fn delete_dead_snapshots(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(delete_dead_snapshots => delete_dead_snapshots);
 
-fn get_dead_interior_snapshots(k: BkeySC<'_>, delete: &mut Vec<InteriorDelete>) -> Result<(), BchError> {
+fn push_if_dead_interior(k: BkeySC<'_>, delete: &mut Vec<DyingNode>) -> Result<(), BchError> {
     let Some(v) = snapshot::val(k) else { return Ok(()) };
 
-    if state(&v) != SnapshotState::no_keys {
+    if raw_state(&v) != SnapshotState::no_keys {
         return Ok(());
     }
     let Some(child) = only_child(&v) else { return Ok(()) };
 
     let live_child = live_child_of(delete, child).unwrap_or(child);
-    delete.push(InteriorDelete { id: k.k.p.offset as u32, live_child })?;
+    delete.push(DyingNode { id: k.k.p.offset as u32, live_child })?;
     Ok(())
 }
 
-fn collect_dead_interior_snapshots(trans: &TransGuard<'_>) -> Result<Vec<InteriorDelete>, BchError> {
+fn collect_dead_interior_snapshots(trans: &TransGuard<'_>) -> Result<Vec<DyingNode>, BchError> {
     let mut delete = Vec::new();
     let mut iter = BtreeIter::new(trans, Btree::snapshots, POS_MIN, BtreeIterFlags::empty());
-    iter.for_each(trans, |_, _, k| get_dead_interior_snapshots(k, &mut delete))?;
+    iter.for_each(trans, |_, _, k| push_if_dead_interior(k, &mut delete))?;
     Ok(delete)
 }
 
@@ -1149,7 +1149,7 @@ fn delete_dead_interior_snapshots(fs: &Fs) -> Result<(), BchError> {
     if !delete.is_empty() {
         for i in delete.iter() {
             let ret = trans.lockrestart_do(|t| check_deletable(t, i.id, true, None));
-            refusal_to_text(&trans, &ret, i.id, None);
+            log_refusal_tree(&trans, &ret, i.id, None);
             ret?;
         }
 
@@ -1175,7 +1175,7 @@ fn delete_dead_interior_snapshots_pass(fs: &Fs) -> Result<(), BchError> {
         return Ok(());
     }
 
-    refused(delete_dead_interior_snapshots(fs))
+    ok_if_refused(delete_dead_interior_snapshots(fs))
 }
 
 crate::recovery_pass!(delete_dead_interior_snapshots => delete_dead_interior_snapshots_pass);

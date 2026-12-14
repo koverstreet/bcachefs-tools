@@ -80,7 +80,7 @@ use crate::posix::dev::dev_t;
 use crate::posix::inode::{self, InodeUnpacked};
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::posix::mode::{umode_t, S_IFDIR};
-use crate::snapshots::delete::node_set_deleted;
+use crate::snapshots::delete::node_set_will_delete;
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, SnapshotState, SnapshotTree,
     Subvolume, SubvolumeState};
 use crate::snapshots::{snapshot, FsSnapshots};
@@ -111,7 +111,7 @@ macro_rules! has_field {
 }
 
 #[cold]
-fn missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {
+fn report_missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {
     let mut msg = fs.log().msg();
     writeln!(msg, "missing subvolume {subvol}");
     let log = count_fsck_err(fs, id::subvol_missing, &mut msg);
@@ -135,7 +135,7 @@ pub fn get_key(
     }
     if let Err(e) = &ret {
         if e.matches(Errno::ENOENT) && inconsistent_if_not_found {
-            missing(fs, subvol)?;
+            report_missing(fs, subvol)?;
         }
     }
     ret
@@ -152,7 +152,7 @@ pub fn get(
 fn get_any(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
     let ret = t.bkey_get_val::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED);
     if warn && matches!(&ret, Err(e) if e.matches(Errno::ENOENT)) {
-        missing(t.fs(), subvol)?;
+        report_missing(t.fs(), subvol)?;
     }
     ret
 }
@@ -400,56 +400,56 @@ fn check_subvol<'a, 't>(
 ) -> Result<(), BchError> {
     let fs = t.fs();
 
-    let Some(mut s) = CowKey::<Subvolume>::new(iter, k) else { return Ok(()) };
-    let id = s.pos().offset;
+    let Some(mut subvol) = CowKey::<Subvolume>::new(iter, k) else { return Ok(()) };
+    let id = subvol.pos().offset;
 
-    if s.v().state().get() == 0 {
+    if subvol.v().state().get() == 0 {
         let upgrading = fs.version_upgrade_complete() <
             MetadataVersion::per_dev_fragmentation_lru;
         if upgrading ||
            fsck_err!(t, subvol_state_bad,
-                     "subvolume state unset, recovering from legacy flags:\n{}", s.to_text(fs))? {
-            let state = s.v().state_from_flags();
-            s.v_mut(t)?.state = state.0.into();
+                     "subvolume state unset, recovering from legacy flags:\n{}", subvol.to_text(fs))? {
+            let state = subvol.v().state_from_flags();
+            subvol.v_mut(t)?.state = state.0.into();
         }
     }
 
-    if s.v().state_field().is_none() {
-        let raw = s.v().state().get();
+    if subvol.v().state_field().is_none() {
+        let raw = subvol.v().state().get();
         let (nearest, dist) = SubvolumeState::nearest(raw);
 
         let fix = if dist <= 2 {
             fsck_err!(t, subvol_state_bitflip,
                       "subvolume state {raw:#x} is a {dist}-bit flip of {nearest} - correcting:\n{}",
-                      s.to_text(fs))?
+                      subvol.to_text(fs))?
         } else if dist <= 6 {
             fsck_err!(t, subvol_state_bad,
                       "subvolume state {raw:#x} is {dist} bits from {nearest} - correcting:\n{}",
-                      s.to_text(fs))?
+                      subvol.to_text(fs))?
         } else {
             fsck_err_report!(fs, subvol_state_bad,
                              "subvolume has invalid state {raw:#x} (nearest codeword {nearest} is {dist} bits away):\n{}",
-                             s.to_text(fs));
+                             subvol.to_text(fs));
             return fs.throw(Errcode::fsck_repair_unimplemented);
         };
 
         if fix {
-            s.v_mut(t)?.set_state(nearest);
+            subvol.v_mut(t)?.set_state(nearest);
         }
     }
 
-    if s.v().state_decoded() == Some(SubvolumeState::deleted) {
+    if subvol.v().state_decoded() == Some(SubvolumeState::deleted) {
         return Ok(());
     }
 
-    let parent = s.v().creation_parent.get();
+    let parent = subvol.v().creation_parent.get();
     if parent != 0 {
         match __get_snapshot(t, parent, false) {
             Err(e) if e.matches(Errno::ENOENT) => {
                 if fsck_err!(t, subvol_creation_parent_missing,
                              "subvolume {id} has creation_parent {parent}, which doesn't exist:\n{}",
-                             s.to_text(fs))? {
-                    s.v_mut(t)?.creation_parent = 0.into();
+                             subvol.to_text(fs))? {
+                    subvol.v_mut(t)?.creation_parent = 0.into();
                 }
             }
             Err(e) => return Err(e),
@@ -457,30 +457,30 @@ fn check_subvol<'a, 't>(
         }
     }
 
-    let snapid = s.v().snapshot();
+    let snapid = subvol.v().snapshot();
     let mut snap_iter = BtreeIter::new(t, Btree::snapshots, pos(0, snapid as u64),
                                        BtreeIterFlags::INTENT);
-    let (snap_iter, sk) = match snap_iter.peek_slot_typed_shared::<Snapshot>(t) {
+    let (snap_iter, node_k) = match snap_iter.peek_slot_typed_shared::<Snapshot>(t) {
         Ok(r) => r,
         Err(e) if e.matches(Errno::ENOENT) => {
             let mut msg = fs.log().msg().notice();
-            prt!(&mut msg, "subvolume points to missing snapshot\n{}\n", s.to_text(fs));
+            prt!(&mut msg, "subvolume points to missing snapshot\n{}\n", subvol.to_text(fs));
             passes::run_explicit(fs, &mut msg, RecoveryPass::reconstruct_snapshots,
                                  RunRecoveryPassFlags::empty())?;
             return Err(e);
         }
         Err(e) => return Err(e),
     };
-    let mut n = CowKey::<Snapshot>::new(snap_iter, sk.into()).expect("a snapshot");
+    let mut node = CowKey::<Snapshot>::new(snap_iter, node_k.into()).expect("a snapshot");
 
-    let backref = n.v().subvol();
+    let backref = node.v().subvol();
 
     if backref != 0 && backref as u64 != id {
         match get(t, backref, false) {
             Ok(other) if other.snapshot() == snapid => {
                 fsck_err_report!(fs, snapshot_subvol_backref_wrong,
                                  "snapshot {snapid} is claimed by subvolume {backref}, which it backrefs, and also by {id}:\n{}\n{}",
-                                 s.to_text(fs), n.v());
+                                 subvol.to_text(fs), node.v());
                 return fs.throw(Errcode::fsck_repair_unimplemented);
             }
             Err(e) if !e.matches(Errno::ENOENT) => return Err(e),
@@ -488,14 +488,14 @@ fn check_subvol<'a, 't>(
         }
     }
 
-    if n.v().children()[0] != 0 {
+    if node.v().children()[0] != 0 {
         fsck_err_report!(fs, subvol_snapshot_not_leaf,
                          "subvolume points to interior snapshot node:\n{}\n{}",
-                         s.to_text(fs), n.v());
+                         subvol.to_text(fs), node.v());
         return fs.throw(Errcode::fsck_repair_unimplemented);
     }
 
-    if s.v().state_decoded() == Some(SubvolumeState::unlinked) {
+    if subvol.v().state_decoded() == Some(SubvolumeState::unlinked) {
         t.commit_lazy(None, CommitFlags::NO_ENOSPC)?;
         return Err(t.close(CommitFlags::NO_ENOSPC, |trans|
             fs.log().err_msg(set_deleted(trans, id as u32), message!("deleting subvolume {id}"))));
@@ -503,25 +503,25 @@ fn check_subvol<'a, 't>(
 
     if fsck_err_on!(t, backref as u64 != id, snapshot_subvol_backref_wrong,
                     "subvolume points to a snapshot that doesn't point back:\n{}\n{}",
-                    s.to_text(fs), n.v())? {
-        n.v_mut(t)?.subvol = (id as u32).into();
+                    subvol.to_text(fs), node.v())? {
+        node.v_mut(t)?.subvol = (id as u32).into();
     }
 
-    if fsck_err_on!(t, n.v().state_decoded() != Some(SnapshotState::live),
+    if fsck_err_on!(t, node.v().state_decoded() != Some(SnapshotState::live),
                     snapshot_subvol_state_mismatch,
                     "subvolume points to a snapshot that isn't live:\n{}\n{}",
-                    s.to_text(fs), n.v())? {
-        n.v_mut(t)?.set_state(SnapshotState::live);
+                    subvol.to_text(fs), node.v())? {
+        node.v_mut(t)?.set_state(SnapshotState::live);
     }
 
-    if fsck_err_on!(t, id == BCACHEFS_ROOT_SUBVOL as u64 && s.v().fs_path_parent() != 0,
+    if fsck_err_on!(t, id == BCACHEFS_ROOT_SUBVOL as u64 && subvol.v().fs_path_parent() != 0,
                     subvol_root_fs_path_parent_nonzero,
-                    "root subvolume has nonzero fs_path_parent\n{}", s.to_text(fs))? {
-        s.v_mut(t)?.fs_path_parent = 0.into();
+                    "root subvolume has nonzero fs_path_parent\n{}", subvol.to_text(fs))? {
+        subvol.v_mut(t)?.fs_path_parent = 0.into();
     }
 
-    if s.v().fs_path_parent() != 0 {
-        let p = children_pos(s.key());
+    if subvol.v().fs_path_parent() != 0 {
+        let p = children_pos(subvol.key());
         let mut children_iter = BtreeIter::new(t, Btree::subvolume_children, p,
                                                BtreeIterFlags::empty());
         let ck = children_iter.peek_slot(t)?.expect("a slot always has a key");
@@ -529,43 +529,43 @@ fn check_subvol<'a, 't>(
         if fsck_err_on!(t, !ck.is::<Set>(),
                         subvol_children_not_set,
                         "subvolume not set in subvolume_children btree at {}:{}\n{}",
-                        { p.inode }, { p.offset }, s.to_text(fs))? {
+                        { p.inode }, { p.offset }, subvol.to_text(fs))? {
             t.bit_mod(Btree::subvolume_children, p, true)?;
         }
     }
 
-    let root = SubvolInum { subvol: id as u32, inum: s.v().inode.get() };
+    let root = SubvolInum { subvol: id as u32, inum: subvol.v().inode.get() };
     match inode::peek(t, &mut BtreeIter::uninit(t.trans()), root, BtreeIterFlags::empty()) {
         Ok(mut inode) => {
             if fsck_err_on!(t, inode.bi_subvol as u64 != id, subvol_root_wrong_bi_subvol,
                             "subvol root {}:{} has wrong bi_subvol field: got {}, should be {id}\n{}\nsnapshot {snapid}: {}\n{}",
                             inode.bi_inum, inode.bi_snapshot, inode.bi_subvol,
-                            s.to_text(fs), n.v(), inode)? {
+                            subvol.to_text(fs), node.v(), inode)? {
                 inode.bi_subvol = id as u32;
-                inode.bi_snapshot = s.v().snapshot();
+                inode.bi_snapshot = subvol.v().snapshot();
                 inode::fsck_write(t, &mut inode)?;
             }
         }
         Err(e) if e.matches(Errno::ENOENT) => {
             if fsck_err!(t, subvol_to_missing_root,
                          "subvolume {id} points to missing subvolume root {}:{}",
-                         root.inum, s.v().snapshot())? {
+                         root.inum, subvol.v().snapshot())? {
                 let mut inode = InodeUnpacked::default();
                 inode::init_early(fs, &mut inode);
                 inode::init_late(fs, &mut inode, fs.current_time(), inode::Owner::ROOT,
                                  S_IFDIR | umode_t(0o700), dev_t::NONE, None);
                 inode.bi_inum          = root.inum;
-                inode.bi_snapshot      = s.v().snapshot();
+                inode.bi_snapshot      = subvol.v().snapshot();
                 inode.bi_subvol        = id as u32;
-                inode.bi_parent_subvol = s.v().fs_path_parent().get();
+                inode.bi_parent_subvol = subvol.v().fs_path_parent().get();
                 inode::fsck_write(t, &mut inode)?;
             }
         }
         Err(e) => return Err(e),
     }
 
-    if !s.v().snap() {
-        let snapshot_root = fs.snapshots.root(s.v().snapshot());
+    if !subvol.v().snap() {
+        let snapshot_root = fs.snapshots.root(subvol.v().snapshot());
         let tree = fs.snapshots.tree(snapshot_root);
 
         let st = match snapshot::tree_lookup(t, tree) {
@@ -581,7 +581,7 @@ fn check_subvol<'a, 't>(
         if fsck_err_on!(t, st.master_subvol.get() as u64 != id,
                         subvol_not_master_and_not_snapshot,
                         "subvolume {id} is not set as snapshot but is not master subvolume")? {
-            s.v_mut(t)?.set_snap(true);
+            subvol.v_mut(t)?.set_snap(true);
         }
     }
     Ok(())
@@ -638,7 +638,7 @@ fn lookup_mut<'a, 't>(t: &TransAttempt<'a, 't>, subvol: u32)
                                   BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
     let k = match iter.peek_slot_typed::<Subvolume>(t) {
         Err(e) if e.matches(Errno::ENOENT) => {
-            missing(t.fs(), subvol)?;
+            report_missing(t.fs(), subvol)?;
             return Err(e);
         }
         r => t.bkey_make_mut_noupdate(r?)?,
@@ -665,7 +665,7 @@ fn set_state_trans(t: &TransAttempt<'_, '_>, subvol: u32, state: SubvolumeState)
     })
 }
 
-fn reparent(
+fn reparent_snapshot(
     t:    &TransAttempt<'_, '_>,
     iter: &BtreeIter<'_>,
     k:    BkeySC<'_>,
@@ -684,24 +684,24 @@ fn reparent(
                     |u| Ok(u.v_mut().creation_parent = new.into()))
 }
 
-fn reparent_children(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError> {
+fn reparent_snapshots(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError> {
     let s = trans.lockrestart_do(|t| get(t, subvol, true))?;
     let new = s.creation_parent.get();
 
     let mut iter = BtreeIter::new(trans, Btree::subvolumes, POS_MIN,
                                   BtreeIterFlags::PREFETCH);
     iter.for_each_commit(trans, None, CommitFlags::NO_ENOSPC,
-                         |t, iter, k| reparent(t, iter, k, subvol, new))
+                         |t, iter, k| reparent_snapshot(t, iter, k, subvol, new))
 }
 
-fn __set_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
+fn set_deleted_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
     let fs = t.fs();
 
     let mut iter = BtreeIter::new(t, Btree::subvolumes, pos(0, subvol as u64),
                                   BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
     let k = match iter.peek_slot_typed::<Subvolume>(t) {
         Err(e) if e.matches(Errno::ENOENT) => {
-            missing(fs, subvol)?;
+            report_missing(fs, subvol)?;
             return Err(e);
         }
         r => r?,
@@ -730,12 +730,12 @@ fn __set_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> 
     }
 
     set_state_trans(t, subvol, SubvolumeState::deleted)?;
-    node_set_deleted(t, snapid)
+    node_set_will_delete(t, snapid)
 }
 
 pub(crate) fn set_deleted(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError> {
-    reparent_children(trans, subvol)?;
-    trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| __set_deleted(t, subvol))
+    reparent_snapshots(trans, subvol)?;
+    trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| set_deleted_trans(t, subvol))
 }
 
 #[cfg(kernel)]

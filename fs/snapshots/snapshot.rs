@@ -449,7 +449,7 @@ impl<'g> Table<'g> {
         id
     }
 
-    fn is_ancestor_early(&self, mut id: u32, ancestor: u32) -> bool {
+    fn is_ancestor_by_parents(&self, mut id: u32, ancestor: u32) -> bool {
         while id != 0 && id < ancestor {
             id = self.parent(id);
         }
@@ -625,8 +625,8 @@ impl FsSnapshots {
         self.with_table(|t| t.redundant_interior(id))
     }
 
-    pub fn is_ancestor_early(&self, id: u32, ancestor: u32) -> bool {
-        self.with_table(|t| t.is_ancestor_early(id, ancestor))
+    pub fn is_ancestor_by_parents(&self, id: u32, ancestor: u32) -> bool {
+        self.with_table(|t| t.is_ancestor_by_parents(id, ancestor))
     }
 
     pub fn has_children(&self, id: u32) -> bool {
@@ -666,7 +666,7 @@ impl FsSnapshots {
         self.id_state(id) == SnapshotIdState::SNAPSHOT_ID_live
     }
 
-    pub fn depth(&self, parent: u32) -> u32 {
+    pub fn child_depth(&self, parent: u32) -> u32 {
         if parent == 0 {
             return 0;
         }
@@ -782,7 +782,7 @@ fn is_ancestor_table(t: &TransAttempt<'_, '_>, orig_id: u32, ancestor: u32) -> b
     let bitmap = IS_ANCESTOR_BITMAP;
 
     if unlikely(passes::will_run(fs, RecoveryPass::check_snapshots)) {
-        return fs.snapshots.is_ancestor_early(orig_id, ancestor);
+        return fs.snapshots.is_ancestor_by_parents(orig_id, ancestor);
     }
 
     let ret = fs.snapshots.with_table(|table| {
@@ -810,7 +810,7 @@ fn is_ancestor_table(t: &TransAttempt<'_, '_>, orig_id: u32, ancestor: u32) -> b
 #[cold]
 fn is_ancestor_debug(t: &TransAttempt<'_, '_>, id: u32, ancestor: u32, fastpath: bool) {
     let fs = t.fs();
-    let slowpath = fs.snapshots.is_ancestor_early(id, ancestor);
+    let slowpath = fs.snapshots.is_ancestor_by_parents(id, ancestor);
     if fastpath == slowpath {
         return;
     }
@@ -1133,7 +1133,7 @@ fn create_snapids(
     subvols:     &[u32],
 ) -> Result<(), BchError> {
     let fs = t.fs();
-    let depth = fs.snapshots.depth(parent);
+    let depth = fs.snapshots.child_depth(parent);
 
     let mut iter = BtreeIter::new(t, Btree::snapshots, POS_MIN, BtreeIterFlags::INTENT);
     iter.peek(t)?;
