@@ -329,7 +329,7 @@ checksum = "b4388bee8683e3d04af747c73422af53102d2bd24d9eadb6cbc100baef4b43f8"
 [[package]]
 name = "bitvec"
 version = "2.0.0-rc1"
-source = "git+https://github.com/koverstreet/ferrilab.git?branch=bcachefs#8488aafc5d1288dd115f795f60be0740004dd232"
+source = "git+https://github.com/koverstreet/ferrilab.git?branch=bcachefs#dd4c18fb01446d3ade2d092008ea252448cbe91f"
 dependencies = [
  "funty",
  "pin-init",
