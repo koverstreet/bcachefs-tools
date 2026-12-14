@@ -881,7 +881,7 @@ pub fn fsck_update_backpointers(
         // dangling subvol dirent (subvol or root inode gone) is
         // check_subvols/check_dirents' problem, not ours.
         DirentTarget::Subvol { child, .. } => {
-            let Some(subvol) = subvolume::get(t, child, false).found()? else { return Ok(()) };
+            let Some(subvol) = subvolume::find_not_deleted(t, child).found()? else { return Ok(()) };
             let Some(mut root) = inode::find_by_inum_snapshot(t, subvol.inode.get(),
                                                               subvol.snapshot.get(),
                                                               BtreeIterFlags::empty()).found()? else {

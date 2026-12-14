@@ -569,8 +569,8 @@ pub(crate) fn peek_warn<'a>(
 ) -> Result<InodeUnpacked, BchError> {
     // C passes @warn on as the bool saying whether to warn:
     let snapshot = match warn {
-        Some(_) => subvolume::get_snapshot(t, inum.subvol)?,
-        None    => subvolume::get_snapshot_nowarn(t, inum.subvol)?,
+        Some(_) => subvolume::lookup_live(t, inum.subvol)?.snapshot(),
+        None    => subvolume::find_live(t, inum.subvol)?.snapshot(),
     };
     peek_snapshot(t, iter, inum, snapshot, flags, warn)
 }
@@ -1391,7 +1391,7 @@ fn may_delete_deleted_inode(
 /// may_delete_deleted_inode(), for inode @inum: as may_delete_deleted_inum().
 fn may_delete_deleted_inum(t: &TransAttempt<'_, '_>, inum: SubvolInum,
                            inode: &mut InodeUnpacked) -> Result<DeadInode, BchError> {
-    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+    let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     may_delete_deleted_inode(t, spos(0, inum.inum, snapshot), inode, false)
 }
 
@@ -1426,7 +1426,7 @@ fn delete_keys(trans: &TransGuard<'_>, inum: SubvolInum, btree: Btree)
 /// being there is an inconsistency.
 fn rm_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u32, BchError> {
     let fs = t.fs();
-    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+    let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
 
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum.inum, snapshot),
                                   BtreeIterFlags::INTENT | BtreeIterFlags::CACHED);

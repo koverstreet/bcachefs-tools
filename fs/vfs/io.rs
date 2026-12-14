@@ -503,7 +503,7 @@ impl InodeInfo {
                 let mut i_sectors_delta = 0;
                 let mut quota_res = self.quota_reservation();
 
-                let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+                let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
                 iter.set_snapshot(snapshot);
 
                 let Some(k) = iter.peek_slot_max(t, end_pos)? else { return Ok(true) };

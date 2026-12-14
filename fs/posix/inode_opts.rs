@@ -468,7 +468,7 @@ fn snapshot_is_master_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<
         return Ok(false);
     }
 
-    Ok(subvolume::get(t, master_subvol, false).found()?.is_some_and(|s| s.snapshot.get() == snapshot))
+    Ok(subvolume::find_not_deleted(t, master_subvol).found()?.is_some_and(|s| s.snapshot.get() == snapshot))
 }
 
 /*

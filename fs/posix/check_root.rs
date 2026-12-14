@@ -43,7 +43,7 @@ fn root_snapshot_from_snapshots(t: &TransAttempt<'_, '_>) -> Result<u32, BchErro
 fn check_root_trans(t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
 
-    let (snapshot, inum) = match subvolume::get(t, BCACHEFS_ROOT_SUBVOL, false).found()? {
+    let (snapshot, inum) = match subvolume::find_not_deleted(t, BCACHEFS_ROOT_SUBVOL).found()? {
         Some(s) => (s.snapshot.get(), s.inode.get()),
         None => {
             // Inside the caller's commit_do(): restarts propagate out to it.

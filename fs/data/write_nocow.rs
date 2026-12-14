@@ -174,7 +174,7 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
 {
     let fs = t.fs();
 
-    let snapshot = subvolume::get_snapshot(t, op.subvol)?;
+    let snapshot = subvolume::lookup_live(t, op.subvol)?.snapshot();
 
     let i_size = inode_get_i_size(t, spos(0, st.pos.inode, snapshot))?;
 

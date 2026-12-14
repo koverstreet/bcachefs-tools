@@ -12,7 +12,7 @@ use crate::data::ptrs::BtreePtrs;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};
 use crate::fs::Fs;
-use crate::snapshots::subvolume::get_snapshot;
+use crate::snapshots::subvolume::lookup_live;
 
 /// What a for_each body returns on success: whether the loop goes on - to the
 /// next key, or from a position of the body's - and if not, what it stopped
@@ -120,7 +120,7 @@ impl Keys {
         -> Result<(), BchError>
     {
         if let Keys::InSubvolume(_, _, subvol) = self {
-            let snapshot = paths.lend(|| get_snapshot(t, subvol))?;
+            let snapshot = paths.lend(|| lookup_live(t, subvol).map(|s| s.snapshot()))?;
             iter.set_snapshot_in(paths, snapshot);
         }
         Ok(())

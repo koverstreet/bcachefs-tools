@@ -926,7 +926,7 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
             let room = (usize::from(k.k().u64s) + 1 + REPLICAS_MAX as usize) * size_of::<u64>();
             let mut sk = t.bkey_reassemble_room(BkeySC::from(k), room)?;
 
-            sk.k_mut().p.snapshot = subvolume::get_snapshot(t, subvol)?;
+            sk.k_mut().p.snapshot = subvolume::lookup_live(t, subvol)?.snapshot();
 
             let mut iter = BtreeIter::new(t, crate::format::Btree::extents, sk.k().start_pos(),
                                           BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);

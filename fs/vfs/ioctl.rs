@@ -340,7 +340,7 @@ fn create_subvolume(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: &mut P
 
 fn subvol_root(fs: &Fs, subvol: u32) -> Result<SubvolInum, BchError> {
     let trans = btree_trans!(fs);
-    let inum = trans.lockrestart_do(|t| Ok(subvolume::get(t, subvol, true)?.inode.get()))?;
+    let inum = trans.lockrestart_do(|t| Ok(subvolume::lookup_not_deleted(t, subvol)?.inode.get()))?;
     Ok(SubvolInum { subvol, inum })
 }
 
@@ -507,7 +507,7 @@ impl WalkDown {
         let mut path = PathUp::new();
         let mut d_type = None;
         let mut chain: Vec<SubvolInum> = Vec::new();
-        let mut snapshot = subvolume::get_snapshot(t, n.subvol)?;
+        let mut snapshot = subvolume::lookup_live(t, n.subvol)?.snapshot();
         let mut cur = n;
 
         while !namei::subvol_inum_eq(cur, start) {

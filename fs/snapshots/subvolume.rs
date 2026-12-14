@@ -7,8 +7,12 @@
 //! key visible from that leaf - its own, and its ancestors' not overwritten -
 //! so snapshotting is giving a new subvolume a sibling leaf, with nothing
 //! copied. Everything above the btree names a file by (subvolume, inode
-//! number); get_snapshot() turns that into the btree's (inode number,
+//! number); its snapshot turns that into the btree's (inode number,
 //! snapshot).
+//!
+//! lookup(), lookup_live() and lookup_not_deleted() report a missing subvolume
+//! as an inconsistency, and schedule check_inodes; find(), find_live() and
+//! find_not_deleted() don't, for fsck and for a subvolume ID from userspace.
 //!
 //! How it relates to the other keys:
 //! - Snapshot nodes: it owns exactly one leaf, which points back (subvol).
@@ -27,8 +31,8 @@
 //! - flags.ro makes it read-only.
 //!
 //! States:
-//! - live -> unlinked: unlink(), which revokes it. get_live() and
-//!   get_snapshot(), which every operation goes through, return ESTALE from
+//! - live -> unlinked: unlink(), which revokes it. lookup_live(), which
+//!   every operation goes through, returns ESTALE from
 //!   its commit on; the key stays locked for the rest of the attempt that read
 //!   it, so an operation commits before the unlink or not at all.
 //! - unlinked -> deleted: the delete work, queued by the unlink's commit,
@@ -36,8 +40,9 @@
 //!   reparents its snapshots, clears it as master, and marks its snapshot
 //!   will_delete. Still unlinked at shutdown, it's deleted by the next mount's
 //!   delete_dead_inodes(), through the root inode unlink flagged.
-//! - deleted is a tombstone, for good: the ID is never reused. get() reports
-//!   it as ENOENT; __get_snapshot() reads it, for fsck and deletion.
+//! - deleted is a tombstone, for good: the ID is never reused.
+//!   lookup_not_deleted() reports it as ENOENT; lookup() reads it, for fsck
+//!   and deletion.
 //!
 //! The state is a codeword, so a damaged field is corrected to the nearest:
 //! they're >= 14 bits apart, so within 6 the nearest is the original. A key
@@ -242,68 +247,58 @@ fn report_missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {
                          RunRecoveryPassFlags::empty())
 }
 
-pub fn get_key(
-    t:                         &TransAttempt<'_, '_>,
-    subvol:                    u32,
-    inconsistent_if_not_found: bool,
-) -> Result<BkeyI<Subvolume>, BchError> {
-    let fs = t.fs();
-
-    let mut ret = t.bkey_get_key::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64),
-                                                BtreeIterFlags::CACHED);
-    if matches!(&ret, Ok(k) if k.v.state_compat() == SubvolumeState::deleted) {
-        ret = Err(fs.err(Errcode::ENOENT_subvolume_deleted));
-    }
-    if let Err(e) = &ret {
-        if e.matches(Errno::ENOENT) && inconsistent_if_not_found {
-            report_missing(fs, subvol)?;
-        }
-    }
-    ret
+pub(crate) fn find(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+    t.bkey_get_val::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED)
 }
 
-pub fn get(
-    t:                         &TransAttempt<'_, '_>,
-    subvol:                    u32,
-    inconsistent_if_not_found: bool,
-) -> Result<Subvolume, BchError> {
-    Ok(get_key(t, subvol, inconsistent_if_not_found)?.v)
-}
-
-fn get_any(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
-    let ret = t.bkey_get_val::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED);
-    if warn && matches!(&ret, Err(e) if e.matches(Errno::ENOENT)) {
-        report_missing(t.fs(), subvol)?;
-    }
-    ret
-}
-
-pub fn get_live(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
-    let s = get_any(t, subvol, warn)?;
+pub(crate) fn find_live(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+    let s = find(t, subvol)?;
     if s.state_compat() != SubvolumeState::live {
         return Err(t.fs().err(Errcode::ESTALE_subvolume_revoked));
     }
     Ok(s)
 }
 
-pub(crate) fn __get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<u32, BchError> {
-    Ok(get_any(t, subvol, warn)?.snapshot())
+pub(crate) fn find_not_deleted_key(t: &TransAttempt<'_, '_>, subvol: u32)
+    -> Result<BkeyI<Subvolume>, BchError>
+{
+    let k = t.bkey_get_key::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64),
+                                        BtreeIterFlags::CACHED)?;
+    if k.v.state_compat() == SubvolumeState::deleted {
+        return Err(t.fs().err(Errcode::ENOENT_subvolume_deleted));
+    }
+    Ok(k)
 }
 
-pub fn get_snapshot(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
-    Ok(get_live(t, subvol, true)?.snapshot())
+pub(crate) fn find_not_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+    Ok(find_not_deleted_key(t, subvol)?.v)
 }
 
-pub fn get_snapshot_nowarn(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
-    Ok(get_live(t, subvol, false)?.snapshot())
+fn reported<T>(t: &TransAttempt<'_, '_>, subvol: u32, ret: Result<T, BchError>) -> Result<T, BchError> {
+    if let Err(e) = &ret && e.matches(Errno::ENOENT) {
+        report_missing(t.fs(), subvol)?;
+    }
+    ret
+}
+
+pub fn lookup(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+    reported(t, subvol, find(t, subvol))
+}
+
+pub fn lookup_live(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+    reported(t, subvol, find_live(t, subvol))
+}
+
+pub fn lookup_not_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+    reported(t, subvol, find_not_deleted(t, subvol))
 }
 
 pub fn is_unlinked(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<bool, BchError> {
-    Ok(get(t, subvol, false).found()?.is_some_and(|s| s.state_compat() == SubvolumeState::unlinked))
+    Ok(find_not_deleted(t, subvol).found()?.is_some_and(|s| s.state_compat() == SubvolumeState::unlinked))
 }
 
 pub fn is_ro_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
-    let s = get(t, subvol, true)?;
+    let s = lookup_not_deleted(t, subvol)?;
 
     if s.ro() || s.state_compat() == SubvolumeState::unlinked {
         return t.fs().throw(Errcode::erofs_subvol_ro);
@@ -564,7 +559,7 @@ fn reparent_snapshot(
 }
 
 fn reparent_snapshots(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchError> {
-    let s = trans.lockrestart_do(|t| get(t, subvol, true))?;
+    let s = trans.lockrestart_do(|t| lookup_not_deleted(t, subvol))?;
     let new = s.creation_parent.get();
 
     let mut iter = BtreeIter::new(trans, Btree::subvolumes, POS_MIN,
@@ -575,7 +570,7 @@ fn reparent_snapshots(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchErro
 
 fn set_deleted_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
     let fs = t.fs();
-    let snapid = __get_snapshot(t, subvol, true)?;
+    let snapid = lookup(t, subvol)?.snapshot();
     let tree = snapshot::get_node(t, snapid)?.v().tree();
 
     let mut tree_iter = BtreeIter::new(t, Btree::snapshot_trees, pos(0, tree as u64),
@@ -654,7 +649,7 @@ fn check_creation_parent<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKe
         return Ok(());
     }
 
-    match __get_snapshot(t, parent, false) {
+    match find(t, parent) {
         Err(e) if e.matches(Errno::ENOENT) => {
             if fsck_err!(t, subvol_creation_parent_missing,
                          "subvolume {id} has creation_parent {parent}, which doesn't exist:\n{}",
@@ -676,7 +671,7 @@ fn refuse_unrepairable_node(t: &TransAttempt<'_, '_>, subvol: &SubvolKey<'_, '_,
     let backref = node.v().subvol();
 
     if backref != 0 && backref as u64 != id {
-        match get(t, backref, false) {
+        match find_not_deleted(t, backref) {
             Ok(other) if other.snapshot() == snapid => {
                 fsck_err_report!(fs, snapshot_subvol_backref_wrong,
                                  "snapshot {snapid} is claimed by subvolume {backref}, which it backrefs, and also by {id}:\n{}\n{}",

@@ -240,7 +240,7 @@ impl InodeInfo {
         if let Some(inode) = t.fs().vfs.inode_cache.find(Some(t), inum)? {
             return Ok(inode);
         }
-        let subvol = subvolume::get_live(t, inum.subvol, warn.is_some())?;
+        let subvol = if warn.is_some() { subvolume::lookup_live(t, inum.subvol) } else { subvolume::find_live(t, inum.subvol) }?;
         let bi = inode::find_by_inum_in_snapshot(t, inum, subvol.snapshot.get(), warn)?;
         Self::cache_insert(t, inum, &bi, &subvol)
     }
@@ -458,7 +458,7 @@ impl InodeInfo {
     }
 }
 
-/// @subvols are revoked (subvolume::get_snapshot()): drop what their open files
+/// @subvols are revoked (subvolume::lookup_live()): drop what their open files
 /// can still reach without the btree - cached pages, and mappings of them -
 /// and have their inodes and dentries evicted once they're unused.
 pub fn revoke_subvolume_inodes(fs: &Fs, subvols: &[u32]) {

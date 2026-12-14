@@ -201,7 +201,7 @@ fn lookup_root_inode(fs: &Fs) -> Result<(), BchError> {
     let inum = SubvolInum { subvol: BCACHEFS_ROOT_SUBVOL.into(), inum: BCACHEFS_ROOT_INO.into() };
     let trans = crate::btree_trans!(fs);
     trans.lockrestart_do(|t| {
-        subvolume::get(t, BCACHEFS_ROOT_SUBVOL, true)?;
+        subvolume::lookup_not_deleted(t, BCACHEFS_ROOT_SUBVOL)?;
         inode::find_by_inum_trans(t, inum, here!()).map(drop)
     })
 }

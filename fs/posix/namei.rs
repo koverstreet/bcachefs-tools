@@ -120,7 +120,7 @@ pub fn create_trans(
     let mut inode_iter = BtreeIter::uninit(t.trans());
     let now = fs.current_time();
 
-    *new_subvol = subvolume::get(t, dir.subvol, true)?;
+    *new_subvol = subvolume::lookup_not_deleted(t, dir.subvol)?;
     if new_subvol.ro() ||
        new_subvol.state_compat() == SubvolumeState::unlinked {
         return fs.throw(Errcode::erofs_create_subvol_ro);
@@ -155,7 +155,7 @@ pub fn create_trans(
         // and update it (in the new snapshot):
         if snapshot_src.inum == 0 {
             // Inode wasn't specified, just snapshot:
-            let s = subvolume::get(t, snapshot_src.subvol, true)?;
+            let s = subvolume::lookup_not_deleted(t, snapshot_src.subvol)?;
             snapshot_src.inum = s.inode.get();
         }
 
@@ -183,7 +183,7 @@ pub fn create_trans(
         dir_target                 = DirentTarget::Subvol { child: created.subvol,
                                                             parent: dir.subvol };
 
-        dir_snapshot = subvolume::get_snapshot(t, dir.subvol)?;
+        dir_snapshot = subvolume::lookup_live(t, dir.subvol)?.snapshot();
 
         dir_iter.set_snapshot(dir_snapshot);
         dir_iter.traverse(t)?;
@@ -342,7 +342,7 @@ pub fn unlink_trans(
     let snapshot = if !deleting_subvol {
         subvolume::is_ro_trans(t, dir.subvol)?
     } else {
-        subvolume::get_snapshot(t, dir.subvol)?
+        subvolume::lookup_live(t, dir.subvol)?.snapshot()
     };
 
     inode::peek_snapshot_into(t, &mut dir_iter, dir, snapshot, BtreeIterFlags::INTENT, dir_u)?;
@@ -631,7 +631,7 @@ pub fn inode_get_dirent<'i, 'a>(
     snapshot: &mut u32,
 ) -> Result<BkeySC<'i>, BchError> {
     if inode.bi_parent_subvol != 0 {
-        *snapshot = subvolume::__get_snapshot(t, inode.bi_parent_subvol, true)?;
+        *snapshot = subvolume::lookup(t, inode.bi_parent_subvol)?.snapshot();
     }
 
     // If we're running after an interrupted snapshot deletion, the dirent
@@ -720,7 +720,7 @@ fn inum_to_path_up(
 
     if snapshot == 0 {
         ret = if subvol != 0 {
-            subvolume::__get_snapshot(t, subvol, true)
+            subvolume::lookup(t, subvol).map(|s| s.snapshot())
         } else {
             first_inode_snapshot(t, inum)
         }.map(|s| snapshot = s);
@@ -1162,7 +1162,7 @@ pub fn check_inode_has_case_insensitive(
 
     while !is_root(&dir) {
         if dir.bi_parent_subvol != 0 {
-            snapshot = subvolume::__get_snapshot(t, dir.bi_parent_subvol, true)?;
+            snapshot = subvolume::lookup(t, dir.bi_parent_subvol)?.snapshot();
         }
 
         let found = inode::find_by_inum_snapshot(t, dir.bi_dir, snapshot, BtreeIterFlags::empty());

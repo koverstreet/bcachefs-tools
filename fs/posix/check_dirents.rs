@@ -244,7 +244,7 @@ fn check_dirent_parent_subvol<'t>(
     let fs = t.fs();
     let d_snapshot = k.k.p.snapshot;
 
-    let parent_snapshot = subvolume::__get_snapshot(t, parent, false).found()?;
+    let parent_snapshot = subvolume::find(t, parent).found()?.map(|s| s.snapshot());
 
     // The root subvolume always exists (check_root() recreates it): rewiring
     // around its absence would reparent the root's subvolume dirents onto
@@ -320,10 +320,10 @@ fn check_dirent_to_subvol<'t>(
 
     // Before the parent: a dirent to a missing subvolume goes, whatever its
     // parent - with both missing, there's no subvolume to move it to. A deleted
-    // subvolume is a tombstone awaiting the sweep, missing as get_key() says:
+    // subvolume is a tombstone awaiting the sweep, missing as find_not_deleted_key() says:
     // else the dirent outlives it, and fsck stops converging once the sweep
     // removes it.
-    let Some(s) = subvolume::get_key(t, child, false).found()? else {
+    let Some(s) = subvolume::find_not_deleted_key(t, child).found()? else {
         if inode_fsck_err!(t, k.k.p, dirent_to_missing_subvol,
                            "dirent points to missing subvolume\n{}", k.to_text(fs))? {
             dirent::fsck_remove(t, k.k.p)?;

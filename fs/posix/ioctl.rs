@@ -126,7 +126,7 @@ pub fn get_damage(fs: &Fs, inum: SubvolInum, user: UserVstruct<IoctlGetDamage>)
     let errors = {
         let trans = btree_trans!(fs);
         trans.lockrestart_do(|t| {
-            let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+            let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
             damage::accumulate(t, inum.inum, snapshot)
         })?
     };
@@ -166,7 +166,7 @@ fn readdir_filter(t: &TransAttempt<'_, '_>, flags: ReaddirFlags, dir: SubvolInum
     } else if filter == ReaddirFlags::DAMAGED {
         // a subvolume's root is in its own snapshot
         let snapshot = if target.subvol != dir.subvol {
-            subvolume::get_snapshot(t, target.subvol)?
+            subvolume::lookup_live(t, target.subvol)?.snapshot()
         } else {
             view
         };
@@ -182,7 +182,7 @@ fn readdir_plain(fs: &Fs, dir: SubvolInum, flags: ReaddirFlags, out: &mut Entrie
     -> Result<u64, BchError>
 {
     let trans = btree_trans!(fs);
-    let view = trans.lockrestart_do(|t| subvolume::get_snapshot(t, dir.subvol))?;
+    let view = trans.lockrestart_do(|t| subvolume::lookup_live(t, dir.subvol).map(|s| s.snapshot()))?;
 
     let mut cursor = pos;
     let mut iter = BtreeIter::new(&trans, Btree::dirents, bkey::pos(dir.inum, pos),
@@ -240,7 +240,7 @@ where
     /// twice.
     fn damaged(&mut self, fs: &Fs, pos: [u64; 2]) -> Result<[u64; 2], BchError> {
         let trans = btree_trans!(fs);
-        let view = trans.lockrestart_do(|t| subvolume::get_snapshot(t, self.dir.subvol))?;
+        let view = trans.lockrestart_do(|t| subvolume::lookup_live(t, self.dir.subvol).map(|s| s.snapshot()))?;
 
         let mut cursor = bkey::spos(0, pos[0], pos[1] as u32);
         let mut last_handled = 0;
@@ -371,7 +371,7 @@ where
                 return Ok(ControlFlow::Break(()));
             }
             let child = k.k.p.offset as u32;
-            let s = subvolume::get(t, child, true)?;
+            let s = subvolume::lookup_not_deleted(t, child)?;
             let root = SubvolInum { subvol: child.into(), inum: s.inode.get() };
 
             path.reset();
@@ -419,7 +419,7 @@ where
         let trans = btree_trans!(fs);
         trans.lockrestart_do(|t| {
             path.reset();
-            let s = subvolume::get(t, arg.subvolid, false)?;
+            let s = subvolume::find_not_deleted(t, arg.subvolid)?;
             let root = SubvolInum { subvol: arg.subvolid.into(), inum: s.inode.get() };
             if !visible(t, root, &mut path)? {
                 return fs.throw(Errcode::EACCES_subvol_to_path);
@@ -468,7 +468,7 @@ fn snapshot_tree(fs: &Fs, subvol: u32, tree_id: u32, size: u32, node_size: usize
             let tree_id = if tree_id != 0 {
                 tree_id
             } else {
-                match fs.snapshots.tree(subvolume::get(t, subvol, false)?.snapshot.get()) {
+                match fs.snapshots.tree(subvolume::find_not_deleted(t, subvol)?.snapshot.get()) {
                     0  => return fs.throw(Errcode::ENOENT_snapshot_tree_of_subvol),
                     id => id,
                 }

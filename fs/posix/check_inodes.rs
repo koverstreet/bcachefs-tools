@@ -138,7 +138,7 @@ fn check_inode_subvol(
 ) -> Result<bool, BchError> {
     let fs = t.fs();
 
-    let subvol   = subvolume::get(t, u.bi_subvol, false).found()?;
+    let subvol   = subvolume::find_not_deleted(t, u.bi_subvol).found()?;
     let snapshot = snapshot::lookup(t, u.bi_snapshot).found()?;
 
     // Reconstruct a missing subvolume if the subvolumes btree lost data, or if

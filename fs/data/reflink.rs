@@ -882,8 +882,8 @@ pub fn remap_range(
                 return fs.throw(Errcode::EINTR_remap_range_fatal_signal);
             }
 
-            src_iter.set_snapshot(subvolume::get_snapshot(t, src_inum.subvol)?);
-            dst_iter.set_snapshot(subvolume::get_snapshot(t, dst_inum.subvol)?);
+            src_iter.set_snapshot(subvolume::lookup_live(t, src_inum.subvol)?.snapshot());
+            dst_iter.set_snapshot(subvolume::lookup_live(t, dst_inum.subvol)?.snapshot());
 
             if dst_inum.inum < src_inum.inum {
                 /* Avoid some lock cycle transaction restarts */

@@ -89,7 +89,7 @@ impl ExportOps for Fs {
         let (dir_inum, inum) = (dir.inum(), child.inode().inum());
         let trans = crate::btree_trans!(self);
         trans.lockrestart_do(|t| {
-            let snapshot = subvolume::get_snapshot(t, dir_inum.subvol)?;
+            let snapshot = subvolume::lookup_live(t, dir_inum.subvol)?.snapshot();
             let bi = inode::find_by_inum_trans(t, inum, crate::here!())?;
 
             if bi.bi_dir == dir_inum.inum {

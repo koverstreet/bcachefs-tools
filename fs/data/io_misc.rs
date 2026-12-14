@@ -169,7 +169,7 @@ pub fn fpunch_one<'t>(
     let end_pos = pos(inum.inum, end);
     let res = DiskReservation::new(t.fs());
 
-    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+    let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     iter.set_snapshot(snapshot);
 
     // Trimmed through a copy, @iter's flags being the caller's; @iter is
@@ -412,7 +412,7 @@ fn __resume_finsert(
      * check for missing subvolume before fpunch, as in resume we don't want
      * it to be a fatal error
      */
-    trans.lockrestart_do(|t| subvolume::__get_snapshot(t, inum.subvol, warn_errors))?;
+    trans.lockrestart_do(|t| if warn_errors { subvolume::lookup(t, inum.subvol) } else { subvolume::find(t, inum.subvol) })?;
 
     let ret = (|| {
         let mut iter = BtreeIter::new(trans, Btree::extents, pos(inum.inum, 0), BtreeIterFlags::INTENT);
@@ -442,7 +442,7 @@ fn __resume_finsert(
         loop {
             let done = trans.lockrestart_do(|t| -> Result<bool, BchError> {
                 let disk_res = DiskReservation::new(fs);
-                let snapshot = subvolume::__get_snapshot(t, inum.subvol, warn_errors)?;
+                let snapshot = if warn_errors { subvolume::lookup(t, inum.subvol) } else { subvolume::find(t, inum.subvol) }?.snapshot();
 
                 iter.set_snapshot(snapshot);
                 iter.set_pos(spos(inum.inum, shift_pos, snapshot));

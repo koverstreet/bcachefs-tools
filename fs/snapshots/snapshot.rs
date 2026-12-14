@@ -1378,7 +1378,7 @@ fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result
             out.tab();
 
             if subvol != 0 {
-                match subvolume::get(t, subvol, false) {
+                match subvolume::find_not_deleted(t, subvol) {
                     Err(e) if e.is_restart() => return Err(e),
                     Err(e) => { let _ = write!(out, "{}", e); }
                     Ok(sv) => inum_to_path(

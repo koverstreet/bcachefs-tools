@@ -101,13 +101,13 @@ fn lost_subvol(t: &TransAttempt<'_, '_>, id: u32, tree: u32, want: Option<u32>)
         Some((_, inum)) => Some(inum),
         None => match snapshot::tree_lookup(t, tree).found()?.map_or(0, |st| st.master_subvol.get()) {
             0      => None,
-            master => subvolume::get(t, master, false).found()?.map(|s| s.inode.get()),
+            master => subvolume::find_not_deleted(t, master).found()?.map(|s| s.inode.get()),
         },
     };
 
     let subvol = match (want, own) {
         (Some(subvol), _) => subvol,
-        (None, Some((subvol, _))) if subvolume::__get_snapshot(t, subvol, false).found()?.is_none() => subvol,
+        (None, Some((subvol, _))) if subvolume::find(t, subvol).found()?.is_none() => subvol,
         _ => {
             let mut iter = BtreeIter::uninit(t.trans());
             t.bkey_get_empty_slot(&mut iter, Btree::subvolumes, POS_MIN, pos(0, u32::MAX as u64))?;
@@ -224,7 +224,7 @@ fn check_snapshot_tree<'t>(
         return Ok(());
     }
 
-    let repair = match subvolume::get(t, master, false).found()? {
+    let repair = match subvolume::find_not_deleted(t, master).found()? {
         None => fsck_err!(t, snapshot_tree_to_missing_subvol,
                           "snapshot tree points to missing subvolume:\n{}", k.to_text(fs))?,
         Some(s) =>
@@ -269,7 +269,7 @@ impl CowKey<'_, '_, '_, '_, Snapshot> {
 /// child. For a garbage state field: a referenced node must be live.
 fn referenced(t: &TransAttempt<'_, '_>, s: &Snapshot, id: u32) -> Result<bool, BchError> {
     if s.subvol() != 0 &&
-       subvolume::get(t, s.subvol(), false).found()?.is_some_and(|sv| sv.snapshot() == id) {
+       subvolume::find_not_deleted(t, s.subvol()).found()?.is_some_and(|sv| sv.snapshot() == id) {
         return Ok(true);
     }
 
@@ -444,7 +444,7 @@ fn check_deleted<'a, 't>(
     // flag. (A tombstoned subvolume reads as ENOENT: normal mid-deletion.)
     let v = n.v();
     if v.children()[0] == 0 && v.subvol() != 0 {
-        let subvol_live = subvolume::get(t, v.subvol(), false).found()?.is_some_and(|sv|
+        let subvol_live = subvolume::find_not_deleted(t, v.subvol()).found()?.is_some_and(|sv|
             sv.state_compat() == SubvolumeState::live && sv.snapshot() == id);
 
         if subvol_live &&
@@ -1125,7 +1125,7 @@ fn check_to_subvol<'a, 't>(
     if n.v().subvol() != 0 {
         let subvol_id = n.v().subvol();
 
-        // A raw read: subvolume::get() reports deleted subvolumes as ENOENT,
+        // A raw read: subvolume::find_not_deleted() reports deleted subvolumes as ENOENT,
         // and the message should show what's actually there.
         let mut iter = BtreeIter::new(t, Btree::subvolumes, pos(0, subvol_id as u64),
                                       BtreeIterFlags::empty());

@@ -96,7 +96,7 @@ use crate::debug::{trace::events, async_objs::{AsyncObj, AsyncObjs}};
 use crate::sb::counters::{Event, Sectors};
 use crate::sb::errors::{decompress_sb_err, SbErrorId};
 use crate::sb::members::{DevIoRef, DevReadRefKind};
-use crate::snapshots::subvolume::{for_each_in_subvolume_max, get_snapshot, SubvolInum};
+use crate::snapshots::subvolume::{for_each_in_subvolume_max, lookup_live, SubvolInum};
 use crate::util::errno::Errno;
 use crate::util::place::Placed;
 use crate::util::refcount::{AtomicRef, RefGuard, WaitableRef};
@@ -759,7 +759,7 @@ fn locate<'a>(t: &TransAttempt<'a, '_>, at: Locate<'a>, range: BioRange<'_>) -> 
         Locate::Inode(inum) => {
             let mut iter = BtreeIter::new(t, Btree::extents, pos(inum.inum, range.pos().bi_sector),
                                           BtreeIterFlags::SLOTS);
-            iter.set_snapshot(get_snapshot(t, inum.subvol)?);
+            iter.set_snapshot(lookup_live(t, inum.subvol)?.snapshot());
             let read_pos = iter.pos();
             let k = iter.peek_slot(t)?.expect("peek_slot() returns a key");
             return extent_of(t, read_pos, k);

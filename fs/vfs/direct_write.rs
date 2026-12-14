@@ -93,7 +93,7 @@ fn check_range_allocated(fs: &Fs, inum: SubvolInum, mut offset: u64, size: u64,
     let mut allocated = true;
 
     let ret = trans.lockrestart_do(|t| {
-        let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+        let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
 
         let mut iter = BtreeIter::new(t, Btree::extents, spos(inum.inum, offset, snapshot),
                                       BtreeIterFlags::SLOTS | BtreeIterFlags::TRIM);

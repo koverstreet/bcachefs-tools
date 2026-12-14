@@ -336,7 +336,7 @@ pub fn read_target(
     match d.target() {
         DirentTarget::Subvol { parent, .. } if parent != dir.subvol => Ok(None),
         DirentTarget::Subvol { child, .. } => {
-            let s = subvolume::get(t, child, true)?;
+            let s = subvolume::lookup_not_deleted(t, child)?;
             Ok(Some(SubvolInum { subvol: child, inum: s.inode.get() }))
         }
         DirentTarget::Inode { inum, .. } => Ok(Some(SubvolInum { subvol: dir.subvol, inum })),
@@ -434,7 +434,7 @@ pub fn empty_dir_snapshot(
 /// Whether directory @dir is empty, as its subvolume sees it.
 /// ENOTEMPTY_dir_not_empty if it isn't.
 pub fn empty_dir_trans(t: &TransAttempt<'_, '_>, dir: SubvolInum) -> Result<(), BchError> {
-    let snapshot = subvolume::get_snapshot(t, dir.subvol)?;
+    let snapshot = subvolume::lookup_live(t, dir.subvol)?.snapshot();
     empty_dir_snapshot(t, dir.inum, dir.subvol, snapshot)
 }
 

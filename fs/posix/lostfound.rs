@@ -243,7 +243,7 @@ fn lookup_lostfound(t: &TransAttempt<'_, '_>, snapshot: u32)
 
     let subvolid = fs.log().err_msg(find_snapshot_tree_subvol(t, tree),
                                     message!("finding subvol associated with snapshot tree {tree}"))?;
-    let subvol = fs.log().err_msg(subvolume::get_key(t, subvolid, false),
+    let subvol = fs.log().err_msg(subvolume::find_not_deleted_key(t, subvolid),
                                   message!("looking up subvol {subvolid} for snapshot {snapshot}"))?;
 
     let root_inum = SubvolInum { subvol: subvolid, inum: subvol.v.inode.get() };
@@ -335,7 +335,7 @@ pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
                                        UpdateTriggerFlags::empty(),
                                        |s| Ok(s.v_mut().fs_path_parent = BCACHEFS_ROOT_SUBVOL.into()))?;
 
-        dirent_snapshot = subvolume::__get_snapshot(t, inode.bi_parent_subvol, true)?;
+        dirent_snapshot = subvolume::lookup(t, inode.bi_parent_subvol)?.snapshot();
         write!(name, "subvol-{}", inode.bi_subvol);
     } else {
         write!(name, "{}", inode.bi_inum);

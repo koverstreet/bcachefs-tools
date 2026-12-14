@@ -176,7 +176,7 @@ impl InodeInfo {
             // past which no restart can be taken
             let mut subvol = Subvolume::default();
             let ret = (|| {
-                subvol = subvolume::get_live(t, inum.subvol, true)?;
+                subvol = subvolume::lookup_live(t, inum.subvol)?;
                 let mut bi = inode::find_by_inum_snapshot(t, inum.inum, subvol.snapshot.get(),
                                                           BtreeIterFlags::CACHED)?;
                 namei::check_dirent_target(t, iter, d, &mut bi, false)?;

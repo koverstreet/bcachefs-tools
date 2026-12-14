@@ -175,7 +175,7 @@ pub fn lookup<'i, 'a, T: HashTable>(
     key:       &T::Key<'_>,
     flags:     BtreeIterFlags,
 ) -> Result<TableKey<'i, T>, BchError> {
-    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+    let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     lookup_in_snapshot::<T>(t, iter, hash_info, inum, key, flags, snapshot)
 }
 
@@ -189,7 +189,7 @@ pub fn hole<'a, T: HashTable>(
     inum:      SubvolInum,
     key:       &T::Key<'_>,
 ) -> Result<(), BchError> {
-    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+    let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     let flags = BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT;
     *iter = BtreeIter::new(t, T::BTREE.0,
                            spos(inum.inum, T::hash_key(hash_info, key), snapshot), flags);
@@ -323,7 +323,7 @@ pub fn set<'a, 't, T: HashTable>(
 ) -> Result<Bpos, BchError> {
     insert.k_mut().p.inode = inum.inum;
 
-    let snapshot = subvolume::get_snapshot(t, inum.subvol)?;
+    let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     set_in_snapshot::<T>(t, hash_info, inum, snapshot, insert, set_flags, update_flags)
 }
 
@@ -511,7 +511,7 @@ pub fn repair_inode_hash_info(
 fn dirent_has_target(t: &TransAttempt<'_, '_>, d: BkeySC<'_>) -> Result<bool, BchError> {
     match Dirent::new(d).expect("a dirent").target() {
         DirentTarget::Subvol { child, .. } =>
-            Ok(subvolume::get(t, child, false).found()?.is_some()),
+            Ok(subvolume::find_not_deleted(t, child).found()?.is_some()),
         DirentTarget::Inode { inum, .. } => {
             let mut iter = BtreeIter::new(t, Btree::inodes,
                                           spos(0, inum, d.k.p.snapshot), BtreeIterFlags::empty());
