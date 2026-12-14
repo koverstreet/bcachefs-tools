@@ -6,6 +6,15 @@
 # copies to the live directory — each file is written to a temp name, then
 # renamed into place, so the live tree is never in an inconsistent state.
 #
+# Each distro's repo keeps the KEEP_VERSIONS newest versions of the packages,
+# so users can pin bcachefs-tools, bcachefs-kernel-dkms and
+# bcachefs-archive-keyring together to an earlier release. A package still in
+# the repo is never replaced: republishing a commit (retrying a failed arch)
+# adds only what's missing, and a rebuild of a published package needs a new
+# version - same-version rebuilds are skipped with a warning. Once pruned, a
+# version is new again: publishing it re-adds it, re-signed. An arch whose build
+# failed keeps what it had until KEEP_VERSIONS newer versions have been published.
+#
 # Usage: publish.sh COMMIT [snapshot|release]
 #   SUITE defaults to "snapshot" (use "release" for tagged releases)
 #
@@ -16,6 +25,7 @@
 #                        rolled out, the old and the new)
 #   APTLY_ROOT
 #   PUBLISH_ROOT  (where nginx serves from; defaults to $APTLY_ROOT/public)
+#   KEEP_VERSIONS (versions each repo keeps; defaults to 5)
 
 set -euo pipefail
 
@@ -33,16 +43,19 @@ source "$STATE_DIR/config"
 : "${APTLY_ROOT:?not set in config}"
 : "${PUBLISH_ROOT:=$APTLY_ROOT/public}"
 : "${GPG_PUBLISHED_KEYS:=$GPG_SIGNING_SUBKEY_FINGERPRINT}"
+: "${KEEP_VERSIONS:=5}"
+if ! [[ "$KEEP_VERSIONS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: KEEP_VERSIONS must be a positive integer, not '$KEEP_VERSIONS'" >&2
+    exit 1
+fi
 
 STAGING_ROOT="$APTLY_ROOT/staging"
 SNAPSHOT_DATE="$(date -u +%Y%m%d%H%M%S)"
 
 mkdir -p "$STAGING_ROOT"
 
-# Aptly config — publish to staging directory, not directly to live.
-# No -force-overwrite: that flag corrupts shared pool files by overwriting
-# them in-place, leaving metadata hashes stale.  Instead we remove old
-# packages before adding new ones.
+# Aptly config — publish to staging directory, not directly to live. No
+# -force-overwrite: it rewrites shared pool files in place, staling their hashes.
 APTLY_CONF="$(mktemp)"
 trap "rm -f '$APTLY_CONF'" EXIT
 cat > "$APTLY_CONF" << EOF
@@ -60,6 +73,56 @@ cat > "$APTLY_CONF" << EOF
 EOF
 
 aptly() { command aptly -config="$APTLY_CONF" "$@"; }
+
+# The packages in repo $1, one name_version_arch per line (arch "source" for
+# a source package). Neither a Debian package name nor a version has a "_".
+repo_packages() {
+    local out count refs
+    out=$(aptly repo show -with-packages "$1") || return
+    count=$(sed -n 's/^Number of packages: //p' <<< "$out")
+    refs=$(sed -n '/^Packages:$/,$s/^  //p' <<< "$out")
+    if [ "$(grep -c . <<< "$refs")" != "$count" ]; then
+        echo "ERROR: aptly repo show -with-packages $1: listed $(grep -c . <<< "$refs") of $count packages" >&2
+        return 1
+    fi
+    [ -z "$refs" ] || printf '%s\n' "$refs"
+}
+
+# The name_version_arch of .deb/.ddeb/.dsc file $1.
+package_ref() {
+    case "$1" in
+        *.dsc)
+            printf '%s_%s_source\n' "$(sed -n 's/^Source: //p' "$1")" \
+                "$(sed -n 's/^Version: //p' "$1")"
+            ;;
+        *)
+            dpkg-deb --show --showformat='${Package}_${Version}_${Architecture}\n' "$1"
+            ;;
+    esac
+}
+
+# Remove from repo $1 every version of the packages but the KEEP_VERSIONS
+# newest, by Debian version order, and $2, the one just published.
+prune_versions() {
+    local repo="$1" published="$2" v found
+    local -a versions=()
+
+    found=$(repo_packages "$repo" | grep '^bcachefs-' | cut -d_ -f2)
+    while read -r v; do
+        local i=${#versions[@]}
+        while [ "$i" -gt 0 ] && dpkg --compare-versions "$v" gt "${versions[i-1]}"; do
+            versions[i]=${versions[i-1]}
+            i=$((i - 1))
+        done
+        versions[i]=$v
+    done < <(sort -u <<< "$found")
+
+    for v in "${versions[@]:KEEP_VERSIONS}"; do
+        [ "$v" = "$published" ] && continue
+        echo "--- $repo: pruning $v ---"
+        aptly repo remove "$repo" "Name (% bcachefs-*), \$Version (= $v)"
+    done
+}
 
 echo "=== Publishing $SHORT (suite=$SUITE) ==="
 
@@ -87,14 +150,13 @@ fi
 # Refuse loudly instead. The fix is to rebuild the source package now that the
 # tag exists - the binaries are all derived from it, so there is nothing here
 # worth salvaging.
+SRC_VERSION=$(find "$SRC_DIR" -maxdepth 1 -name '*.dsc' -print -quit)
+SRC_VERSION=$(sed -n 's/^Version: //p' "$SRC_VERSION" 2>/dev/null || true)
+if [ -z "$SRC_VERSION" ]; then
+    echo "ERROR: could not read a version from any .dsc in $SRC_DIR" >&2
+    exit 1
+fi
 if [ "$SUITE" = "release" ]; then
-    SRC_VERSION=$(find "$SRC_DIR" -maxdepth 1 -name '*.dsc' -print -quit)
-    SRC_VERSION=$(sed -n 's/^Version: //p' "$SRC_VERSION" 2>/dev/null || true)
-    if [ -z "$SRC_VERSION" ]; then
-        echo "ERROR: could not read a version from any .dsc in $SRC_DIR" >&2
-        echo "  refusing to publish to the release suite without checking it" >&2
-        exit 1
-    fi
     if ! [[ "$SRC_VERSION" =~ ^([0-9]+:)?[0-9]+(\.[0-9]+)*$ ]]; then
         echo "ERROR: refusing to publish a snapshot version to the release suite" >&2
         echo "  version: $SRC_VERSION" >&2
@@ -147,31 +209,46 @@ for distro in "${!DISTRO_DONE[@]}"; do
             -component=main \
             "$REPO_NAME"
 
-    # Clear old packages before adding — avoids -force-replace/-force-overwrite
-    # which can corrupt pool files shared across repos
-    aptly repo remove "$REPO_NAME" 'Name (% bcachefs-*)' 2>/dev/null || true
-
     # Build list to include: source + all arches for this distro.
     # Every arch's build makes the Architecture: all packages too, each copy
     # signed on its own so they differ, and aptly refuses a second, different
     # file for a package it has: those come from the first arch only.
-    INCLUDE=("$SRC_DIR")
+    CANDIDATES=()
+    mapfile -t CANDIDATES < <(find "$SRC_DIR" -maxdepth 1 -name '*.dsc')
     have_all=
     for job_dir in "$BUILD_DIR/${distro}"-*/; do
         [ -d "$job_dir/result" ] && \
             [ "$(cat "$job_dir/status" 2>/dev/null)" = "done" ] || continue
         if [ -z "$have_all" ]; then
-            INCLUDE+=("$job_dir/result")
+            mapfile -t -O "${#CANDIDATES[@]}" CANDIDATES < <(
+                find "$job_dir/result" -maxdepth 1 \( -name '*.deb' -o -name '*.ddeb' \))
             have_all=1
         else
-            mapfile -t -O "${#INCLUDE[@]}" INCLUDE < <(
+            mapfile -t -O "${#CANDIDATES[@]}" CANDIDATES < <(
                 find "$job_dir/result" -maxdepth 1 \
                     \( -name '*.deb' -o -name '*.ddeb' \) ! -name '*_all.deb')
         fi
     done
 
+    # A package already in the repo stays as published: a re-signed copy of it
+    # is a different file under the same pool name, which publish refuses.
+    PUBLISHED=$(repo_packages "$REPO_NAME")
+    INCLUDE=()
+    for f in "${CANDIDATES[@]}"; do
+        ref=$(package_ref "$f")
+        if grep -qxF "$ref" <<< "$PUBLISHED"; then
+            echo "WARNING: already published, kept: $(basename "$f") (a rebuild needs a new version)" >&2
+        else
+            INCLUDE+=("$f")
+        fi
+    done
+
     # repo add takes .deb/.dsc files directly (avoids needing signed .changes)
-    aptly repo add "$REPO_NAME" "${INCLUDE[@]}"
+    if (( ${#INCLUDE[@]} )); then
+        aptly repo add "$REPO_NAME" "${INCLUDE[@]}"
+    fi
+
+    prune_versions "$REPO_NAME" "$SRC_VERSION"
 
     echo "--- $distro: snapshot $SNAPSHOT_NAME ---"
     aptly snapshot create "$SNAPSHOT_NAME" from repo "$REPO_NAME"
