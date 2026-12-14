@@ -254,6 +254,22 @@ stable releases. If you previously configured this repo with
 <code>unstable</code> in the URI and you're not on sid, edit
 <code>/etc/apt/sources.list.d/apt.bcachefs.org.sources</code> and replace it
 with your codename.</p>
+<p><strong>Debian 13 (trixie)</strong> needs trixie-backports:
+<code>bcachefs-kernel-dkms</code> needs a kernel 6.16 or later, and rustc and
+rust-src 1.89 or later, and trixie itself has older ones. Before installing
+<code>bcachefs-tools</code>, enable backports, pin the Rust toolchain to it,
+and install a kernel and its headers from it:</p>
+<pre><code>echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list
+sudo tee /etc/apt/preferences.d/rustc-backports.pref > /dev/null &lt;&lt;EOF
+Package: src:rustc
+Pin: release n=trixie-backports
+Pin-Priority: 500
+EOF
+sudo apt update
+sudo apt install -t trixie-backports linux-image-$(dpkg --print-architecture) linux-headers-$(dpkg --print-architecture)
+</code></pre>
+<p>Without the pin, apt can't install a new <code>bcachefs-kernel-dkms</code>,
+and upgrading <code>bcachefs-tools</code> removes the old one.</p>
 <p><strong>Note:</strong> For latest <code>git master</code> packages, replace <code>bcachefs-tools-release</code> with <code>bcachefs-tools-snapshot</code>.</p>
 <p>Stable channel: <code>Suites: bcachefs-tools-release</code></p>
 <p>Snapshot/nightly channel: <code>Suites: bcachefs-tools-snapshot</code></p>
