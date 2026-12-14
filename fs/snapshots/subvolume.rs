@@ -298,9 +298,9 @@ pub fn is_unlinked(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<bool, BchErr
 }
 
 pub fn is_ro_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
-    let s = lookup_not_deleted(t, subvol)?;
+    let s = lookup_live(t, subvol)?;
 
-    if s.ro() || s.state_compat() == SubvolumeState::unlinked {
+    if s.ro() {
         return t.fs().throw(Errcode::erofs_subvol_ro);
     }
     Ok(s.snapshot())

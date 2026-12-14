@@ -40,7 +40,7 @@ use crate::posix::inode::{InodeUnpacked, Owner};
 use crate::posix::dev::dev_t;
 use crate::posix::mode::umode_t;
 use crate::posix::inode_format::{BCACHEFS_ROOT_INO, InodeFlags};
-use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume, SubvolumeState};
+use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::posix::dirent::{self, Dirent, DirentTarget, Dirents, RenameMode};
 use crate::errcode::{Errcode, BchError, Found};
@@ -120,9 +120,8 @@ pub fn create_trans(
     let mut inode_iter = BtreeIter::uninit(t.trans());
     let now = fs.current_time();
 
-    *new_subvol = subvolume::lookup_not_deleted(t, dir.subvol)?;
-    if new_subvol.ro() ||
-       new_subvol.state_compat() == SubvolumeState::unlinked {
+    *new_subvol = subvolume::lookup_live(t, dir.subvol)?;
+    if new_subvol.ro() {
         return fs.throw(Errcode::erofs_create_subvol_ro);
     }
 
