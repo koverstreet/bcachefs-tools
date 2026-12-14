@@ -67,6 +67,7 @@ use crate::errcode::{BchError, Errcode, Found};
 use crate::format::{BkeyType, Bpos, Btree, Btrees, MetadataVersion};
 use crate::fs::Fs;
 use crate::init::damage;
+use crate::init::error::{fsck_err_report, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::init::progress::ProgressIndicator;
 use crate::locking::{Locked, RwSem};
@@ -324,7 +325,7 @@ fn check_no_data(t: &TransAttempt<'_, '_>, id: u32, op: &str, run: Option<&Run<'
         ret = r;
     }
 
-    fs.log().err(message!("{}", msg.as_str()));
+    fsck_err_report(fs, id::snapshot_deleted_but_has_data, &msg);
 
     rewind_is_fine(ret)?;
     fs.throw(Errcode::EINVAL_snapshot_delete_with_data)
@@ -935,7 +936,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         // scan doesn't use the index either - rescan with it, on the btrees
         // accounting named and no others.
         let _ = write!(msg, "\nfalling back to the v1 scan");
-        fs.log().notice(&msg);
+        fsck_err_report(fs, id::snapshot_deleted_but_has_data, &msg);
 
         // Retarget the progress indicator: it was initialized for the inodes
         // btree, which is not what we're about to walk. Nothing after this
