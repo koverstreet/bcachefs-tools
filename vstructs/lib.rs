@@ -691,6 +691,12 @@ pub trait State: 'static {
         Self::check_some(ok.then_some(()), err)
     }
 
+    /// check(), of a condition too big to compute where it can't fail: of a
+    /// value validate made, @ok is called only in debug builds, to assert -
+    /// so what makes the check inlines, and isn't a call to nothing.
+    #[track_caller]
+    fn check_with<E>(ok: impl FnOnce() -> bool, err: impl FnOnce() -> E) -> Result<(), Self::Err<E>>;
+
     fn map_err<E, F>(e: Self::Err<E>, f: impl FnOnce(E) -> F) -> Self::Err<F>;
 
     fn err<E>(e: Self::Err<E>) -> E;
@@ -725,6 +731,11 @@ impl State for Unvalidated {
         o.ok_or_else(err)
     }
 
+    #[inline(always)]
+    fn check_with<E>(ok: impl FnOnce() -> bool, err: impl FnOnce() -> E) -> Result<(), E> {
+        Self::check(ok(), err)
+    }
+
     fn map_err<E, F>(e: E, f: impl FnOnce(E) -> F) -> F {
         f(e)
     }
@@ -745,6 +756,15 @@ macro_rules! validated_state {
             #[track_caller]
             fn check_some<T, E>(o: Option<T>, _: impl FnOnce() -> E) -> Result<T, Infallible> {
                 Ok(checked(o))
+            }
+
+            #[inline(always)]
+            #[track_caller]
+            fn check_with<E>(ok: impl FnOnce() -> bool, _: impl FnOnce() -> E) -> Result<(), Infallible> {
+                if cfg!(debug_assertions) && !ok() {
+                    made_check_failed();
+                }
+                Ok(())
             }
 
             fn map_err<E, F>(e: Infallible, _: impl FnOnce(E) -> F) -> Infallible {

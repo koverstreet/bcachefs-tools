@@ -167,7 +167,7 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
     /// armed to its type is: a check validate makes, so for an Unvalidated
     /// key, made here - a form's Retype::holds().
     pub(crate) fn fits(&self) -> bool {
-        <V::State as State>::check(self.k.key_type().val_fits(self.val_bytes()), || ()).is_ok()
+        <V::State as State>::check_with(|| self.k.key_type().val_fits(self.val_bytes()), || ()).is_ok()
     }
 }
 
