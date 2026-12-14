@@ -113,13 +113,14 @@
 //! descendent leaf nodes and copy that key to snapshot leaf nodes, where we
 //! can mutate it.
 
+use core::cmp::Reverse;
 use core::fmt;
 use core::num::Wrapping;
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::data_structures::sort::insertion_sort;
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, spos, AnyValTyped, BkeySC, POS_MIN};
+use crate::btree::bkey::{pos, spos, AnyValTyped, BkeySC, POS_MAX, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey,
     UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
@@ -933,68 +934,81 @@ fn collect_node(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &mut Collection)
     Ok(())
 }
 
-fn nth_parent_skip(fs: &Fs, mut id: u32, n: u32, skip: &[DyingNode]) -> u32 {
-    let parent = |id| fs.snapshots.parent(id).unwrap_or(0);
-    let skipped = |id| live_child_of(skip, id).is_some();
+struct SplicedNode {
+    id:            u32,
+    deleted:       bool,
+    new_parent:    u32,
+    deleted_above: u32,
+}
 
-    while skipped(id) {
-        id = parent(id);
-    }
+fn find_spliced(nodes: &[SplicedNode], id: u32) -> Option<&SplicedNode> {
+    nodes.binary_search_by_key(&Reverse(id), |n| Reverse(n.id)).ok().map(|i| &nodes[i])
+}
 
-    for _ in 0..n {
-        loop {
-            id = parent(id);
-            if !skipped(id) {
-                break;
-            }
-        }
+fn spliced_tree(trans: &TransGuard<'_>, delete: &[DyingNode]) -> Result<Vec<SplicedNode>, BchError> {
+    let mut nodes = Vec::new();
+    let mut iter = BtreeIter::new(trans, Btree::snapshots, POS_MAX, BtreeIterFlags::empty());
+    iter.for_each_reverse(trans, POS_MIN, |_, _, k| {
+        let Some(v) = snapshot::val(k) else { return Ok(()) };
+        let id = k.k.p.offset as u32;
+
+        let (new_parent, deleted_above) = match find_spliced(&nodes, v.parent()) {
+            Some(p) if p.deleted => (p.new_parent, p.deleted_above + 1),
+            Some(p)              => (p.id, p.deleted_above),
+            None                 => (0, 0),
+        };
+        nodes.push(SplicedNode {
+            id,
+            deleted: delete.binary_search_by_key(&id, |n| n.id).is_ok(),
+            new_parent,
+            deleted_above,
+        })?;
+        Ok(())
+    })?;
+    Ok(nodes)
+}
+
+fn nth_surviving_ancestor(nodes: &[SplicedNode], n: &SplicedNode, hops: u32) -> u32 {
+    let mut a = n.new_parent;
+    for _ in 0..hops {
+        a = find_spliced(nodes, a).map_or(0, |a| a.new_parent);
     }
-    id
+    a
 }
 
 fn fix_child_of_deleted_snapshot(
     t:       &TransAttempt<'_, '_>,
     iter:    &BtreeIter<'_>,
     k:       BkeySC<'_>,
-    deleted: &[DyingNode],
+    spliced: &[SplicedNode],
 ) -> Result<(), BchError> {
-    let fs = t.fs();
     let id = k.k.p.offset as u32;
 
     let AnyValTyped::snapshot(k) = k.typed() else { return Ok(()) };
 
-    if live_child_of(deleted, id).is_some() {
+    let Some(n) = find_spliced(spliced, id) else { return Ok(()) };
+    if n.deleted || n.deleted_above == 0 {
         return Ok(());
     }
 
     let mut s = t.bkey_make_mut_noupdate(k)?;
 
-    let nr_deleted_ancestors = deleted.iter()
-        .filter(|i| fs.snapshots.same_tree(id, i.id) && snapshot::is_ancestor(t, id, i.id))
-        .count() as u32;
-
-    if nr_deleted_ancestors == 0 {
-        return Ok(());
-    }
-
     let v = s.v_mut();
-    let depth = v.depth.get().wrapping_sub(nr_deleted_ancestors);
+    let depth = v.depth.get().wrapping_sub(n.deleted_above);
     v.depth = depth.into();
 
     if depth == 0 {
         v.skip = [0u32.into(); 3];
     } else {
-        let parent = fs.snapshots.parent(id).unwrap_or(0);
-
         let mut skip = v.skip.map(|s| s.get());
         for s in &mut skip {
-            if live_child_of(deleted, *s).is_some() {
-                let n = if depth > 1 {
+            if find_spliced(spliced, *s).is_some_and(|target| target.deleted) {
+                let hops = if depth > 1 {
                     random_u64_below((depth - 1) as u64) as u32
                 } else {
                     0
                 };
-                *s = nth_parent_skip(fs, parent, n, deleted);
+                *s = nth_surviving_ancestor(spliced, n, hops);
             }
         }
         insertion_sort(&mut skip);
@@ -1153,9 +1167,11 @@ fn delete_dead_interior_snapshots(fs: &Fs) -> Result<(), BchError> {
             ret?;
         }
 
+        let spliced = spliced_tree(&trans, &delete)?;
+
         let mut iter = BtreeIter::new(&trans, Btree::snapshots, POS_MIN, BtreeIterFlags::INTENT);
         iter.for_each_commit(&trans, None, CommitFlags::NO_ENOSPC, |t, iter, k| {
-            fix_child_of_deleted_snapshot(t, iter, k, &delete)
+            fix_child_of_deleted_snapshot(t, iter, k, &spliced)
         })?;
 
         for i in delete.iter() {
