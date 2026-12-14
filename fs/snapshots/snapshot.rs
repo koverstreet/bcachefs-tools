@@ -509,8 +509,12 @@ impl<'g> Table<'g> {
         let mut s = self.entry(id)?;
 
         loop {
+            // A no_keys child is an interior node already collapsed into its
+            // live descendant, which is the child that counts. A damaged chain
+            // counts too: it's no reason to collapse
             let mut live = s.children().into_iter()
-                .filter(|&c| self.id_state(c) == SnapshotIdState::SNAPSHOT_ID_live);
+                .filter(|&c| c != 0)
+                .filter_map(|c| self.live_descendent(c).unwrap_or(Some(c)));
 
             let child = match (live.next(), live.next()) {
                 (Some(c), None) => c,
@@ -519,7 +523,7 @@ impl<'g> Table<'g> {
             };
 
             id = child;
-            s = self.entry(id).expect("live, so in the table");
+            s = self.entry(id)?;
         }
     }
 }
