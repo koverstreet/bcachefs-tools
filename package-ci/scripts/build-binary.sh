@@ -261,5 +261,7 @@ run '
     find /build -maxdepth 1 -name "*.buildinfo" -exec cp {} /result/ \;
 '
 
+"$(dirname "$0")/check-install.sh" "$DISTRO" "$ARCH" "$BASE_IMAGE" "$RESULT_DIR"
+
 echo "=== Binary build complete: $DISTRO $ARCH ==="
 ls -la "$RESULT_DIR/"

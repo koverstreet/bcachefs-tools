@@ -42,6 +42,8 @@ Phase 2: binary builds (matrix)
   remote (arm64): scp to farm1, build there, scp results back
   cross (ppc64el): podman with qemu-user-static + cross-gcc
   max 2 local + 1 remote concurrent
+  then check-install.sh: the debs must install on the distro, and upgrade
+  from its live release without removing a bcachefs package, or the job fails
 
 Phase 3: publish
   sign .debs with debsigs → aptly repo add → aptly snapshot → aptly publish

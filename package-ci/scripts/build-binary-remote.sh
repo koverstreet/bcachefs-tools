@@ -79,9 +79,9 @@ ssh_remote "rm -rf $REMOTE_WORK && mkdir -p $REMOTE_WORK/source $REMOTE_WORK/res
 # Ship source artifacts
 scp_to_remote "$REMOTE_WORK/source/" "$SOURCE_DIR"/*
 
-# Ship the build script
+# Ship the build scripts
 SCRIPT_DIR="$(dirname "$0")"
-scp_to_remote "$REMOTE_WORK/" "$SCRIPT_DIR/build-binary.sh"
+scp_to_remote "$REMOTE_WORK/" "$SCRIPT_DIR/build-binary.sh" "$SCRIPT_DIR/check-install.sh"
 
 # Run the build
 ssh_remote "bash $REMOTE_WORK/build-binary.sh \
