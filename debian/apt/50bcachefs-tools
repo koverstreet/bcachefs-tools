@@ -1,0 +1,5 @@
+// bcachefs-tools: refuse a transaction that removes the bcachefs kernel module
+// to upgrade the tools. The || test keeps apt working if this file outlives
+// the hook (bcachefs-tools removed but not purged).
+DPkg::Pre-Install-Pkgs { "/usr/lib/bcachefs-tools/apt-keep-module || test ! -e /usr/lib/bcachefs-tools/apt-keep-module"; };
+DPkg::Tools::Options::/usr/lib/bcachefs-tools/apt-keep-module::Version "2";

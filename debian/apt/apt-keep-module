@@ -1,0 +1,68 @@
+#!/bin/sh
+# Refuses an apt transaction that removes bcachefs-kernel-dkms to upgrade
+# bcachefs-tools.
+#
+# The two are one version: when the new module's dependencies can't be
+# installed (a rustc or kernel headers the distro doesn't have), apt resolves an
+# upgrade of the tools by removing the module, and the next boot can't mount
+# bcachefs. Nothing in the packages' relations stops it - Debian stable's apt
+# does it whatever form the lock takes - so this stops it before dpkg runs.
+#
+# Run by apt as a DPkg::Pre-Install-Pkgs hook (50bcachefs-tools), with protocol
+# version 2 on $APT_HOOK_INFO_FD: "VERSION 2", apt's configuration up to a blank
+# line, then one line per package: name, old version, <|>|=, new version, and
+# the .deb being unpacked, **CONFIGURE** or **REMOVE**. A non-zero exit aborts
+# the whole transaction. Removing the module on its own, or with the tools, is
+# not refused.
+
+set -e
+
+allow=
+removes_module=
+tools_to=
+
+{
+	read -r version
+	if [ "$version" != "VERSION 2" ]; then
+		echo "bcachefs-tools: apt-keep-module: expected apt hook protocol VERSION 2, got '$version'; not checking" >&2
+		exit 0
+	fi
+
+	while IFS= read -r line && [ -n "$line" ]; do
+		key=$(printf '%s' "${line%%=*}" | tr '[:upper:]' '[:lower:]')
+		[ "$key" = bcachefs::allow-module-removal ] && allow=${line#*=}
+	done
+
+	while read -r pkg old _ new action; do
+		case "$pkg $action" in
+		"bcachefs-kernel-dkms **REMOVE**")
+			removes_module=$old ;;
+		"bcachefs-tools **REMOVE**"|"bcachefs-tools **CONFIGURE**")
+			;;
+		"bcachefs-tools "*)
+			tools_to=$new ;;
+		esac
+	done
+} <&"${APT_HOOK_INFO_FD:-0}"
+
+[ -n "$removes_module" ] && [ -n "$tools_to" ] || exit 0
+
+case "$allow" in
+true|yes|on|1)
+	exit 0 ;;
+esac
+
+cat >&2 <<EOF
+
+bcachefs-tools: refusing to remove bcachefs-kernel-dkms $removes_module (the bcachefs
+kernel module) to upgrade bcachefs-tools to $tools_to.
+
+The new module's dependencies can't be installed here - usually a Rust
+toolchain or kernel headers newer than the distro's; on Debian 13 they come
+from trixie-backports, see https://apt.bcachefs.org. Without the module,
+bcachefs filesystems won't mount after the next reboot.
+
+To remove it anyway:  apt-get -o Bcachefs::Allow-Module-Removal=true ...
+
+EOF
+exit 1

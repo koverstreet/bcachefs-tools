@@ -15,3 +15,5 @@ usr/share/man/man8/bcachefs.8
 usr/share/bash-completion/completions/bcachefs
 usr/share/initramfs-tools/hooks/bcachefs
 signing/bcachefs-signing-ca.der usr/share/bcachefs-tools/
+debian/apt/50bcachefs-tools etc/apt/apt.conf.d/
+debian/apt/apt-keep-module usr/lib/bcachefs-tools/
