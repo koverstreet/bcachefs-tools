@@ -125,6 +125,11 @@ bch-vr-bindgen-cflags := $(LINUXINCLUDE) -I$(srctree)/rust/bindings $(KBUILD_CPP
 	$(filter-out $(bcachefs-codegen-skip-cflags),$(KBUILD_CFLAGS)) \
 	-fno-builtin -D__BINDGEN__ -DMODULE -DKBUILD_MODNAME='"bcachefs"' -w \
 	$(bcachefs-codegen-target)
+
+ifdef CONFIG_GCC_PLUGIN_LATENT_ENTROPY
+bch-vr-bindgen-cflags += $(DISABLE_LATENT_ENTROPY_PLUGIN)
+endif
+
 quiet_cmd_bch_vr_bindgen = BINDGEN $@
       cmd_bch_vr_bindgen = $(BINDGEN) $< $(rs-bindgen-flags) --rust-target 1.85 \
 	--use-core --with-derive-default --ctypes-prefix ffi --no-layout-tests \

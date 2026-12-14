@@ -150,6 +150,10 @@ bcachefs-codegen-cflags := \
 	-I$(src) -I$(obj)/rust -include $(srctree)/include/linux/compiler_types.h \
 	-w -D__BINDGEN__ -DRUST_BINDGEN $(bcachefs-codegen-target)
 
+ifdef CONFIG_GCC_PLUGIN_LATENT_ENTROPY
+bcachefs-codegen-cflags += $(DISABLE_LATENT_ENTROPY_PLUGIN)
+endif
+
 # Types from outside fs/ are blocklisted, and come from kernel::bindings (as
 # userspace gets them from bcachefs-shim).
 bcachefs-codegen-blocklist := \
