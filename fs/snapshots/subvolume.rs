@@ -251,11 +251,16 @@ pub(crate) fn find(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, B
     t.bkey_get_val::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED)
 }
 
-pub(crate) fn find_live(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
-    let s = find(t, subvol)?;
+fn require_live(t: &TransAttempt<'_, '_>, s: &Subvolume) -> Result<(), BchError> {
     if s.state_compat() != SubvolumeState::live {
         return Err(t.fs().err(Errcode::ESTALE_subvolume_revoked));
     }
+    Ok(())
+}
+
+pub(crate) fn find_live(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+    let s = find(t, subvol)?;
+    require_live(t, &s)?;
     Ok(s)
 }
 
@@ -422,6 +427,7 @@ pub fn create(
     let mut parent_snapshot = 0;
     if src != 0 {
         let (iter, k) = lookup_mut(t, src)?;
+        require_live(t, k.v())?;
         parent_snapshot = k.v().snapshot.get();
         src_k = Some((iter, k));
     }

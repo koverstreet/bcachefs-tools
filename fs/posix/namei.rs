@@ -154,7 +154,7 @@ pub fn create_trans(
         // and update it (in the new snapshot):
         if snapshot_src.inum == 0 {
             // Inode wasn't specified, just snapshot:
-            let s = subvolume::lookup_not_deleted(t, snapshot_src.subvol)?;
+            let s = subvolume::lookup_live(t, snapshot_src.subvol)?;
             snapshot_src.inum = s.inode.get();
         }
 
