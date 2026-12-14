@@ -72,7 +72,7 @@ fn subvol_claiming(t: &TransAttempt<'_, '_>, id: u32) -> Result<Option<u32>, Bch
 fn subvol_misdirected(t: &TransAttempt<'_, '_>, id: u32, subvol: u32, s: &Subvolume)
     -> Result<bool, BchError>
 {
-    if s.state_decoded() == Some(SubvolumeState::deleted) {
+    if s.state_compat() == SubvolumeState::deleted {
         return Ok(false);
     }
     if snapshot::lookup(t, s.snapshot()).found()?.is_some_and(|other| other.subvol() == subvol) {
@@ -192,9 +192,9 @@ fn check_snapshot_tree<'t>(
     let nodes_say_root = match &root {
         Err(_) => find_key(t, Btree::snapshots, |k| k.arm::<Snapshot>().is_some_and(|s| {
             let s = s.v();
-            s.state_decoded() != Some(SnapshotState::deleted) && s.tree() == tree_id && s.parent() == root_id
+            s.state_compat() != SnapshotState::deleted && s.tree() == tree_id && s.parent() == root_id
         }))?.is_some(),
-        Ok(r) => r.v.state_decoded() != Some(SnapshotState::deleted) &&
+        Ok(r) => r.v.state_compat() != SnapshotState::deleted &&
             r.v.tree() == tree_id && r.v.parent() != 0 &&
             !node_points_at(t, r.v.parent(), Role::Parent, root_id)?,
     };
@@ -426,7 +426,7 @@ fn check_deleted<'a, 't>(
     let mut nr_live_children = 0;
     for child in n.v().children() {
         if child != 0 &&
-           lookup_node(t, child)?.is_some_and(|ch| ch.v.state_decoded() == Some(SnapshotState::live) &&
+           lookup_node(t, child)?.is_some_and(|ch| ch.v.state_compat() == SnapshotState::live &&
                                                       points_at(&ch.v, Role::Child, id)) {
             nr_live_children += 1;
         }
@@ -445,7 +445,7 @@ fn check_deleted<'a, 't>(
     let v = n.v();
     if v.children()[0] == 0 && v.subvol() != 0 {
         let subvol_live = subvolume::get(t, v.subvol(), false).found()?.is_some_and(|sv|
-            sv.state_decoded() == Some(SubvolumeState::live) && sv.snapshot() == id);
+            sv.state_compat() == SubvolumeState::live && sv.snapshot() == id);
 
         if subvol_live &&
            fsck_err!(t, snapshot_deleted_but_subvol_live,
@@ -615,7 +615,7 @@ fn topmost_dead_ancestor(t: &TransAttempt<'_, '_>, mut id: u32) -> Result<Option
     while id != 0 {
         // a missing parent is undelete's to report, against the node naming it
         let Some(s) = lookup_node(t, id)? else { break };
-        if s.v.state_decoded() != Some(SnapshotState::deleted) {
+        if s.v.state_compat() != SnapshotState::deleted {
             break;
         }
 
@@ -697,7 +697,7 @@ fn find_nodes(t: &TransAttempt<'_, '_>, start: u32, mut pred: impl FnMut(u32, &S
 /// The live nodes - not deleted - whose @role pointer names @id: its children,
 /// as Child, or its parent, as Parent.
 fn nodes_naming(t: &TransAttempt<'_, '_>, id: u32, role: Role) -> Result<Vec<u32>, BchError> {
-    find_nodes(t, 0, |_, s| s.state_decoded() != Some(SnapshotState::deleted) && points_at(s, role, id))
+    find_nodes(t, 0, |_, s| s.state_compat() != SnapshotState::deleted && points_at(s, role, id))
 }
 
 /// Missing node @id's place, as the nodes around it have it - if they agree:
@@ -733,7 +733,7 @@ fn vacancy(t: &TransAttempt<'_, '_>, id: u32, tree: u32) -> Result<u32, BchError
     let fs = t.fs();
 
     let vacant = find_nodes(t, id + 1, |c_id, s| {
-        s.state_decoded() == Some(SnapshotState::live) && s.tree() == tree &&
+        s.state_compat() == SnapshotState::live && s.tree() == tree &&
             matches!(s.children(), [c, 0] if c != 0) &&
             !fs.snapshots.is_ancestor_by_parents(c_id, id)
     })?;
@@ -794,7 +794,7 @@ fn past_deleted(t: &TransAttempt<'_, '_>, s: &Snapshot, role: Role)
         }
         match lookup_node(t, id)? {
             None => return Ok(Some(0)),
-            Some(s) if s.v.state_decoded() != Some(SnapshotState::deleted) => return Ok(Some(id)),
+            Some(s) if s.v.state_compat() != SnapshotState::deleted => return Ok(Some(id)),
             Some(s) => id = next(&s.v),
         }
     }
@@ -827,7 +827,7 @@ fn check_edge<'a, 't>(
     // Only a tombstone without data. check_deleted() can't have ruled on it yet:
     // we walk down from POS_MAX and ids descend from the root, so a parent
     // reaches a deleted child's edge before the child is visited.
-    if let Some(o) = other.as_ref().filter(|o| o.v.state_decoded() == Some(SnapshotState::deleted)) {
+    if let Some(o) = other.as_ref().filter(|o| o.v.state_compat() == SnapshotState::deleted) {
         // A deleted node with data has a lying state, and routing around it would
         // strand the keys: undelete it, and leave our edge to its own visit.
         let acct = fs.snapshots.accounting(other_id);
@@ -1183,7 +1183,7 @@ fn check_to_subvol<'a, 't>(
         // Deletion couples one bit on each side: will_delete iff the subvolume is
         // tombstoned. The subvolume decides - the reverse would have to guess live or
         // unlinked.
-        let subvol_deleted = subvol.state_decoded() == Some(SubvolumeState::deleted);
+        let subvol_deleted = subvol.state_compat() == SubvolumeState::deleted;
         if fsck_err_on!(t, snap_deleting != subvol_deleted, snapshot_subvol_state_mismatch,
                         "snapshot {} but its subvolume is {}:\n{}\n{}",
                         if snap_deleting { "will_delete" } else { "live" },

@@ -147,7 +147,7 @@ fn check_inode_subvol(
     // that's a deletion in flight, which reconstructing would revert. Anything
     // else strips the reference, below.
     let snapshot_agrees = snapshot.as_ref().is_some_and(|s| {
-        s.state_decoded() == Some(SnapshotState::live) &&
+        s.state_compat() == SnapshotState::live &&
             s.subvol.get() == u.bi_subvol
     });
 

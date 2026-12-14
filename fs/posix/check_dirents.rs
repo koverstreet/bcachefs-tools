@@ -218,7 +218,7 @@ fn find_snapshot_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Optio
 
     iter.for_each_norestart(t, |_, k| Ok(
         match k.arm::<Subvolume>().map(|k| k.v()) {
-            Some(s) if s.state_decoded() == Some(SubvolumeState::live) &&
+            Some(s) if s.state_compat() == SubvolumeState::live &&
                        snapshot::is_ancestor(t, s.snapshot.get(), snapshot) =>
                 ControlFlow::Break(Some(k.k.p.offset as u32)),
             _ => ControlFlow::Continue(()),

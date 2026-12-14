@@ -117,16 +117,19 @@ pub fn val<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> Option<S
 impl<S: InPlace> Subvolume<S> {
     pub fn snapshot(&self) -> u32 { self.snapshot.get() }
 
-    pub fn state_field(&self) -> Option<SubvolumeState> {
+    fn state_field(&self) -> Option<SubvolumeState> {
         SubvolumeState::decode(self.state().get())
     }
 
-    pub fn state_from_flags(&self) -> SubvolumeState {
+    fn state_from_flags(&self) -> SubvolumeState {
         if self.unlinked_obsolete() { SubvolumeState::unlinked } else { SubvolumeState::live }
     }
 
-    pub fn state_decoded(&self) -> Option<SubvolumeState> {
-        if self.state() == 0 { Some(self.state_from_flags()) } else { self.state_field() }
+    pub fn state_compat(&self) -> SubvolumeState {
+        match self.state().get() {
+            0 => self.state_from_flags(),
+            s => SubvolumeState(s),
+        }
     }
 }
 
@@ -248,7 +251,7 @@ pub fn get_key(
 
     let mut ret = t.bkey_get_key::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64),
                                                 BtreeIterFlags::CACHED);
-    if matches!(&ret, Ok(k) if k.v.state_decoded() == Some(SubvolumeState::deleted)) {
+    if matches!(&ret, Ok(k) if k.v.state_compat() == SubvolumeState::deleted) {
         ret = Err(fs.err(Errcode::ENOENT_subvolume_deleted));
     }
     if let Err(e) = &ret {
@@ -277,7 +280,7 @@ fn get_any(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolum
 
 pub fn get_live(t: &TransAttempt<'_, '_>, subvol: u32, warn: bool) -> Result<Subvolume, BchError> {
     let s = get_any(t, subvol, warn)?;
-    if s.state_decoded() != Some(SubvolumeState::live) {
+    if s.state_compat() != SubvolumeState::live {
         return Err(t.fs().err(Errcode::ESTALE_subvolume_revoked));
     }
     Ok(s)
@@ -296,13 +299,13 @@ pub fn get_snapshot_nowarn(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32,
 }
 
 pub fn is_unlinked(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<bool, BchError> {
-    Ok(get(t, subvol, false).found()?.is_some_and(|s| s.state_decoded() == Some(SubvolumeState::unlinked)))
+    Ok(get(t, subvol, false).found()?.is_some_and(|s| s.state_compat() == SubvolumeState::unlinked))
 }
 
 pub fn is_ro_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
     let s = get(t, subvol, true)?;
 
-    if s.ro() || s.state_decoded() == Some(SubvolumeState::unlinked) {
+    if s.ro() || s.state_compat() == SubvolumeState::unlinked {
         return t.fs().throw(Errcode::erofs_subvol_ro);
     }
     Ok(s.snapshot())
@@ -552,7 +555,7 @@ fn reparent_snapshot(
     let s = k.v();
 
     if !has_field!(k, creation_parent) || s.creation_parent().get() != old ||
-       s.state_decoded() == Some(SubvolumeState::deleted) {
+       s.state_compat() == SubvolumeState::deleted {
         return Ok(());
     }
 
@@ -705,7 +708,7 @@ fn check_node_live_and_ours<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &SubvolKey
         node.v_mut(t)?.subvol = (id as u32).into();
     }
 
-    if fsck_err_on!(t, node.v().state_decoded() != Some(SnapshotState::live),
+    if fsck_err_on!(t, node.v().state_compat() != SnapshotState::live,
                     snapshot_subvol_state_mismatch,
                     "subvolume points to a snapshot that isn't live:\n{}\n{}",
                     subvol.to_text(fs), node.v())? {
@@ -822,7 +825,7 @@ fn check_subvol<'a, 't>(
 
     check_state(t, &mut subvol)?;
 
-    if subvol.v().state_decoded() == Some(SubvolumeState::deleted) {
+    if subvol.v().state_compat() == SubvolumeState::deleted {
         return Ok(());
     }
 
@@ -845,7 +848,7 @@ fn check_subvol<'a, 't>(
 
     refuse_unrepairable_node(t, &subvol, &node)?;
 
-    if subvol.v().state_decoded() == Some(SubvolumeState::unlinked) {
+    if subvol.v().state_compat() == SubvolumeState::unlinked {
         t.commit_lazy(None, CommitFlags::NO_ENOSPC)?;
         return Err(t.close(CommitFlags::NO_ENOSPC, |trans|
             fs.log().err_msg(set_deleted(trans, id as u32), message!("deleting subvolume {id}"))));
@@ -881,7 +884,7 @@ fn check_subvol_child(
                                     BtreeIterFlags::empty());
     let s = val(s_iter.peek_slot(t)?.expect("a slot always has a key"));
 
-    if fsck_err_on!(t, s.is_none_or(|s| s.state_decoded() != Some(SubvolumeState::live) ||
+    if fsck_err_on!(t, s.is_none_or(|s| s.state_compat() != SubvolumeState::live ||
                                         s.fs_path_parent().get() as u64 != k.k.p.inode),
                     subvol_children_bad,
                     "incorrect entry in subvolume_children btree {}:{}",

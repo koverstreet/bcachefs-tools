@@ -122,7 +122,7 @@ pub fn create_trans(
 
     *new_subvol = subvolume::get(t, dir.subvol, true)?;
     if new_subvol.ro() ||
-       new_subvol.state_decoded() == Some(SubvolumeState::unlinked) {
+       new_subvol.state_compat() == SubvolumeState::unlinked {
         return fs.throw(Errcode::erofs_create_subvol_ro);
     }
 

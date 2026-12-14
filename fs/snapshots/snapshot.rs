@@ -868,7 +868,7 @@ impl<S: InPlace> Snapshot<S> {
     pub fn subvol(&self) -> u32       { self.subvol.get() }
     pub fn tree(&self) -> u32         { self.tree.get() }
 
-    pub fn state_field(&self) -> Option<SnapshotState> {
+    pub(super) fn state_field(&self) -> Option<SnapshotState> {
         SnapshotState::decode(self.state().get())
     }
 
@@ -879,7 +879,7 @@ impl<S: InPlace> Snapshot<S> {
         }
     }
 
-    pub fn state_from_flags(&self) -> SnapshotState {
+    pub(super) fn state_from_flags(&self) -> SnapshotState {
         if self.deleted_obsolete() {
             SnapshotState::deleted
         } else if self.no_keys_obsolete() {
@@ -888,14 +888,6 @@ impl<S: InPlace> Snapshot<S> {
             SnapshotState::will_delete
         } else {
             SnapshotState::live
-        }
-    }
-
-    pub fn state_decoded(&self) -> Option<SnapshotState> {
-        if self.state() == 0 {
-            Some(self.state_from_flags())
-        } else {
-            self.state_field()
         }
     }
 }

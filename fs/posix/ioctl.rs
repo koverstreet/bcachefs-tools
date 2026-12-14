@@ -283,7 +283,7 @@ where
             let subvol = k.k.p.offset;
 
             if let Some(s) = subvolume::val(k) {
-                if s.state_decoded() == Some(SubvolumeState::live) {
+                if s.state_compat() == SubvolumeState::live {
                     let n = SubvolInum { subvol: subvol as u32, inum: s.inode.get() };
                     if let Emitted::Full = self.emit(t, n)? {
                         return Ok(ControlFlow::Break(()));
