@@ -1536,9 +1536,11 @@ pub enum WriteBio<'a> {
 /// freed. It's allocated @at, its caller's context, where a blocked
 /// allocation waits - backpressure; each batch's IO and index update complete
 /// on its write point's index updates, where its buckets are put, so no
-/// allocation waits on the completions queued behind it. Done, its task
-/// resumed @at - not left where its last wait was. @res is the reservation
-/// it's written with, put when it's done.
+/// allocation waits on the completions queued behind it. Done where it
+/// finished - on its write point's index updates, for one that wrote data,
+/// already in process context - so its caller's completion runs there, as
+/// C's end_io did. @res is the reservation it's written with, put when it's
+/// done.
 pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio: WriteBio<'_>, of: WriteFor<'_>,
                    at: Resume<'_>) -> Written {
     // not borrowed from @res, which is lent out beside it
@@ -1669,7 +1671,6 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
     // if no commit took it, none had anything to flush: there's nothing to wait for
     drop(flush);
     write_done(fs, op, res, start_time, &mut written, slot.as_mut().as_pin_mut()).await;
-    requeue(at).await;
     written
 }
 

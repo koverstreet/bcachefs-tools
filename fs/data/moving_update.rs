@@ -7,7 +7,7 @@
 //! everyone else's way. Its write is allocated there too, blocking the mover
 //! when the allocator is - backpressure; its write's completion, the IO and
 //! the index update, runs where every write's does, as the write point's
-//! buckets are put there.
+//! buckets are put there - and so does the rest of it, once it's written.
 //!
 //! Writes start in the order the reads were issued: a mover walks keys in
 //! order, and data written in order is laid out together: an update's Turn,

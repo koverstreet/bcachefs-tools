@@ -298,8 +298,8 @@ pub struct Body<'h> {
 
 impl Body<'_> {
     /// The write of what @read read, if read_done() says there is one,
-    /// resumed @resume once it's done: the update's result. A journal scrub's
-    /// update puts what it finds bad to @found.
+    /// allocated @resume, as write() is: the update's result. A journal
+    /// scrub's update puts what it finds bad to @found.
     pub async fn write(&mut self, read: ReadDone, found: Option<&BadRef>, resume: Resume<'_>)
         -> Result<(), BchError>
     {

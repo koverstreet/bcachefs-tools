@@ -23,7 +23,7 @@ use crate::fs::{Fs, WriteRef};
 use crate::os::bio::{Bio, BvecMempool, Holds};
 use crate::util::alloc::AllocError;
 use crate::util::mempool::Mempool;
-use crate::util::task::{exclusive_size, Exclusive, Resume, Spawn, TaskSlot};
+use crate::util::task::{exclusive_size, requeue, Exclusive, Resume, Spawn, TaskSlot};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
 use crate::os::user_pages::{Callers, Pinned, UserPage};
 use crate::os::kernel::{current_id, likely, task_io_account_write, unlikely};
@@ -185,7 +185,7 @@ fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, written: &Written) {
 
 /// The dio's next bio's worth of pages, whole blocks of them: in its caller's
 /// context - or a worker, for @end, in its submitter's address space.
-fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&End>) -> Result<(), BchError> {
+async fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&mut End>) -> Result<(), BchError> {
     let mapping = d.fdm.mapping();
     let fs = mapping.inode().fs();
 
@@ -193,7 +193,7 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&End>) -> Result<(), B
         let iter_count = d.iter.get().count();
 
         let (mut ret, dropped_locks) = {
-            let _mm = end.and_then(End::use_mm);
+            let _mm = end.as_deref().and_then(End::use_mm);
 
             let fdm = fs.fdm_table.set(&d.fdm);
 
@@ -212,6 +212,11 @@ fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&End>) -> Result<(), B
         ret?;
 
         if unlikely(dropped_locks) {
+            // in a worker, where the last write finished: the shootdown waits
+            // on writeback, whose index updates may be behind us there
+            if end.is_some() {
+                requeue(Resume::queue(Queue::system_dfl())).await;
+            }
             d.fdm.mapping().write_invalidate_range(d.pos, d.pos + iter_count as u64 - 1)?;
 
             if d.wbio.range().is_empty() {
@@ -246,7 +251,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
 
     // if there's more than the first bio's pages, an async kiocb's iovec -
     // which may be on its caller's stack - is copied
-    dio_write_pin(d, None)?;
+    dio_write_pin(d, None).await?;
     if unlikely(d.iter.get().count() != 0) && !d.sync {
         dio_write_copy_iov(d)?;
     }
@@ -297,7 +302,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             false => c::req_op_REQ_OP_WRITE,
         };
         d.wbio.clear(opf);
-        dio_write_pin(d, Some(&*end))?;
+        dio_write_pin(d, Some(&mut *end)).await?;
     }
 }
 
