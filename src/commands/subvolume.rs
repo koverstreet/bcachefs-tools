@@ -1,4 +1,4 @@
-use std::{collections::{HashMap, HashSet}, ffi::CStr, iter, mem, os::fd::OwnedFd,
+use std::{collections::{HashMap, HashSet}, ffi::{CStr, OsStr}, iter, mem, os::fd::OwnedFd,
     path::{Component, Path, PathBuf}, process::ExitCode};
 use chrono::{Local, TimeZone};
 
@@ -759,11 +759,19 @@ struct SubvolPath {
 
 impl SubvolPath {
     fn new(path: &Path) -> Result<Self> {
-        let name = path.file_name()
-            .with_context(|| format!("{}: not a path to a subvolume", path.display()))?;
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let dir = parent.canonicalize()
-            .with_context(|| format!("{} does not exist", parent.display()))?;
+        // A mount's root has no name on its own mount - that's in the mount
+        // above - so it's "." from itself, and the kernel answers for it as for
+        // any name that exists: EEXIST to a create
+        let (dir, name) = if is_mount_root(path) {
+            (path, OsStr::new("."))
+        } else {
+            let name = path.file_name()
+                .with_context(|| format!("{}: not a path to a subvolume", path.display()))?;
+            (path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")), name)
+        };
+        let dir = dir.canonicalize()
+            .map_err(bcachefs_kernel::errcode::BchError::from)
+            .with_context(|| format!("{}: its directory doesn't resolve", path.display()))?;
         let fs = BcachefsHandle::open(&dir)
             .with_context(|| format!("Failed to open the filesystem at {}", dir.display()))?;
         Ok(SubvolPath { fs, dir, name: name.into() })
@@ -782,6 +790,14 @@ impl SubvolPath {
         }
         Ok(rel)
     }
+}
+
+fn is_mount_root(path: &Path) -> bool {
+    use rustix::fs::{statx, AtFlags, StatxAttributes, StatxFlags, CWD};
+
+    statx(CWD, path, AtFlags::empty(), StatxFlags::empty())
+        .is_ok_and(|s| s.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT) &&
+                       s.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
 }
 
 fn cmd_create(targets: Vec<PathBuf>) -> Result<()> {
