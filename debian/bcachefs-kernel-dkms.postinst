@@ -1,0 +1,246 @@
+#!/bin/sh
+set -e
+
+# Replaces dh_dkms's postinst (debian/rules drops its snippet), which runs
+# dkms's common.postinst: up to dkms 3.3 that stops at the first kernel whose
+# build fails, leaving the kernels after it without a module, and nothing puts
+# back the module the prerm's `dkms remove` took.
+#
+# Here every kernel with headers is built on its own. A kernel the new version
+# fails to build for, or excludes (BUILD_EXCLUSIVE), gets back the module the
+# prerm saved (bcachefs-kernel-dkms.prerm), at the path it had. Either way the
+# kernel's initramfs is regenerated: dkms leaves that to the next regeneration,
+# and a root on bcachefs needs the module there. A failure on the running or
+# the newest installed kernel - the one the next boot most likely uses - fails
+# the postinst, naming it, so apt and whatever drives it see the failure; on
+# other kernels it is a warning. A kernel with a saved module but no headers
+# left gets its module back too, if the kernel is still installed; one with
+# neither ends up with no module, which is a failure or a warning the same way.
+#
+# With /etc/dkms/no-autoinstall nothing is built, and every saved module is put
+# back: the admin asked DKMS not to build, not for the module to go.
+#
+# A restored module isn't DKMS's, so each one is listed in RESTORED, and only
+# listed ones are touched later: a module from elsewhere (a developer's `make
+# dkms-reload`, another package) can sit in the same place. Before building a
+# kernel its restored module is set aside, or `dkms install` refuses to
+# overwrite it; the postrm removes the listed ones with the package. DKMS's
+# original_module archive is cleared, or a later `dkms remove` would put back an
+# older module than the one saved. SAVED is kept if any restore fails, so
+# nothing is lost.
+#
+# These scripts can go, and dh_dkms's come back, once every suite this is built
+# for has dkms >= 3.4 (common.postinst's continue_on_error) and dh_dkms's prerm
+# no longer removes the module before the new version has built.
+
+NAME=bcachefs
+PACKAGE=bcachefs-kernel-dkms
+SAVED=/var/lib/bcachefs-kernel-dkms/saved
+# "<kernel> <path relative to /lib/modules/<kernel>>" per restored module.
+RESTORED=/var/lib/bcachefs-kernel-dkms/restored
+# `dkms build`'s exit status for a kernel dkms.conf's BUILD_EXCLUSIVE_* excludes.
+DKMS_EXCLUDED=77
+
+kernel_installed() {
+	[ -d "/lib/modules/$1/kernel" ] || [ -e "/boot/vmlinuz-$1" ]
+}
+
+# Regenerate kernel $1's initramfs, if it has one: dkms doesn't, and the
+# initramfs-tools trigger only does the newest kernel's.
+update_initrd() {
+	[ -e "/boot/initrd.img-$1" ] || return 0
+	command -v update-initramfs > /dev/null || return 0
+	update-initramfs -u -k "$1"
+}
+
+# The modules RESTORED lists for kernel $1, relative to /lib/modules/$1.
+restored_rels() {
+	[ -e "$RESTORED" ] || return 0
+	awk -v k="$1" '$1 == k { print $2 }' "$RESTORED"
+}
+
+# Drop kernel $1's entries from RESTORED.
+forget_restored() {
+	[ -e "$RESTORED" ] || return 0
+	awk -v k="$1" '$1 != k' "$RESTORED" > "$RESTORED.new" || return 1
+	mv "$RESTORED.new" "$RESTORED"
+}
+
+# Put back kernel $1's saved module, list it in RESTORED and regenerate the
+# kernel's initramfs. Fails only if that fails.
+restore() {
+	local k="$1" rel
+	[ -d "$SAVED/$k" ] || return 0
+	kernel_installed "$k" || return 0
+	cp -a "$SAVED/$k/." "/lib/modules/$k/" || return 1
+	forget_restored "$k" || return 1
+	for rel in $(cd "$SAVED/$k" && find . -type f | sed 's|^\./||'); do
+		echo "$k $rel" >> "$RESTORED" || return 1
+	done
+	depmod -a "$k" || return 1
+	update_initrd "$k" || return 1
+	echo "$PACKAGE: kept the previously installed module for $k"
+}
+
+# Move kernel $1's restored module, if RESTORED lists one, out of DKMS's way:
+# into SAVED, or gone if SAVED already has the module the prerm saved.
+set_aside() {
+	local k="$1" rel
+	for rel in $(restored_rels "$k"); do
+		[ -e "/lib/modules/$k/$rel" ] || continue
+		if [ -d "$SAVED/$k" ]; then
+			rm -f "/lib/modules/$k/$rel" || return 1
+		else
+			mkdir -p "$SAVED/$k/$(dirname "$rel")" || return 1
+			mv "/lib/modules/$k/$rel" "$SAVED/$k/$rel" || return 1
+		fi
+	done
+	forget_restored "$k"
+}
+
+restore_all() {
+	local dir ok=0
+	for dir in "$SAVED"/*; do
+		[ -d "$dir" ] || continue
+		restore "${dir#"$SAVED"/}" || ok=1
+	done
+	return $ok
+}
+
+installed_kernels() {
+	local dir k
+	for dir in /lib/modules/*/; do
+		k=${dir#/lib/modules/}
+		k=${k%/}
+		kernel_installed "$k" && echo "$k"
+	done
+}
+
+# Builds and installs DKMS version $1 for every kernel with headers. Sets
+# failed/nomodule (running or newest kernel), warned/nomodule_warned (others)
+# and restore_failed.
+build_all() {
+	local version="$1" running newest build dir k rc
+	running=$(uname -r)
+	newest=$(installed_kernels | sort -V | tail -n 1)
+	failed=
+	warned=
+	restore_failed=
+	nomodule=
+	nomodule_warned=
+	initrd_failed=
+
+	for build in /lib/modules/*/build; do
+		[ -d "$build" ] || continue
+		k=${build#/lib/modules/}
+		k=${k%/build}
+		if ! set_aside "$k"; then
+			restore_failed="$restore_failed $k"
+			continue
+		fi
+
+		rc=0
+		dkms build -m "$NAME" -v "$version" -k "$k" || rc=$?
+		if [ "$rc" = "$DKMS_EXCLUDED" ]; then
+			echo "$PACKAGE: bcachefs $version doesn't support $k"
+			restore "$k" || restore_failed="$restore_failed $k"
+			continue
+		fi
+		if [ "$rc" = 0 ] && dkms install -m "$NAME" -v "$version" -k "$k"; then
+			rm -rf "${SAVED:?}/$k"
+			update_initrd "$k" || initrd_failed="$initrd_failed $k"
+			continue
+		fi
+
+		restore "$k" || restore_failed="$restore_failed $k"
+		if [ "$k" = "$running" ] || [ "$k" = "$newest" ]; then
+			failed="$failed $k"
+		else
+			warned="$warned $k"
+		fi
+	done
+
+	for dir in "$SAVED"/*; do
+		[ -d "$dir" ] || continue
+		k=${dir#"$SAVED"/}
+		[ -d "/lib/modules/$k/build" ] && continue
+		restore "$k" || restore_failed="$restore_failed $k"
+	done
+
+	# A kernel installed without its headers, and with nothing saved, ends up
+	# with no module at all.
+	for k in $(installed_kernels); do
+		[ -d "/lib/modules/$k/build" ] && continue
+		modinfo -k "$k" -n "$NAME" > /dev/null 2>&1 && continue
+		if [ "$k" = "$running" ] || [ "$k" = "$newest" ]; then
+			nomodule="$nomodule $k"
+		else
+			nomodule_warned="$nomodule_warned $k"
+		fi
+	done
+}
+
+configure() {
+	local version log
+	version=$(dpkg-query -L "$PACKAGE" |
+		sed -n "s|^/usr/src/$NAME-\([^/]*\)/dkms.conf\$|\1|p")
+	if [ -z "$version" ]; then
+		echo "$PACKAGE: no /usr/src/$NAME-*/dkms.conf in the package" >&2
+		return 1
+	fi
+
+	if [ -e "/var/lib/dkms/$NAME/$version" ]; then
+		dkms remove -m "$NAME" -v "$version" --all
+	fi
+	rm -rf "/var/lib/dkms/$NAME/original_module"
+	dkms add -m "$NAME" -v "$version"
+
+	if [ -e /etc/dkms/no-autoinstall ]; then
+		echo "$PACKAGE: /etc/dkms/no-autoinstall exists, not building"
+		restore_all || {
+			echo "$PACKAGE: couldn't put back the saved modules, still in $SAVED" >&2
+			return 1
+		}
+		rm -rf "$SAVED"
+		return 0
+	fi
+
+	build_all "$version"
+	if [ -n "$restore_failed" ]; then
+		echo "$PACKAGE: couldn't put back the saved module for:$restore_failed; it is still in $SAVED" >&2
+		return 1
+	fi
+	rm -rf "$SAVED"
+	log="/var/lib/dkms/$NAME/$version/<kernel>/<arch>/log/make.log"
+	if [ -n "$warned" ]; then
+		echo "$PACKAGE: warning: bcachefs $version failed to build or install for:$warned (see $log)" >&2
+	fi
+	if [ -n "$nomodule_warned" ]; then
+		echo "$PACKAGE: warning: no bcachefs module, and no headers to build one, for:$nomodule_warned" >&2
+	fi
+	if [ -n "$nomodule" ]; then
+		echo "$PACKAGE: no bcachefs module, and no headers to build one, for:$nomodule" >&2
+		echo "  install that kernel's headers (see https://apt.bcachefs.org) and run: dpkg-reconfigure $PACKAGE" >&2
+	fi
+	if [ -n "$failed" ]; then
+		echo "$PACKAGE: bcachefs $version failed to build or install for:$failed (see $log)" >&2
+	fi
+	if [ -n "$initrd_failed" ]; then
+		echo "$PACKAGE: couldn't regenerate the initramfs for:$initrd_failed" >&2
+	fi
+	[ -z "$failed$nomodule$initrd_failed" ] || return 1
+}
+
+case "$1" in
+configure)
+	configure
+	;;
+abort-upgrade|abort-deconfigure|abort-remove)
+	restore_all ||
+		echo "$PACKAGE: couldn't put back the saved modules, still in $SAVED" >&2
+	;;
+esac
+
+#DEBHELPER#
+
+exit 0
