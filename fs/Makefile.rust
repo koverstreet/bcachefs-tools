@@ -56,10 +56,6 @@ bcachefs-kernel-rust-target := $(patsubst --target=%,%,$(filter --target=%.json,
 ifeq ($(bcachefs-kernel-rust-why),)
 bcachefs-kernel-rust-why := $(if $(filter-out $(wildcard $(bcachefs-kernel-rust-target)),$(bcachefs-kernel-rust-target)),missing $(bcachefs-kernel-rust-target))
 endif
-else
-# In-tree, the kernel's Rust matches by construction; we still need bindgen.
-bcachefs-kernel-rust-why := $(if $(wildcard $(BINDGEN)),,cargo ($(CARGO)) didn't build bindgen ($(BINDGEN)))
-endif
 
 # The kernel's own Rust from 7.4, the vendored stack's version: an older one
 # may lack what we build against - kernel::sync::srcu is 7.3's, zerocopy
@@ -77,6 +73,7 @@ endif
 ifeq ($(bcachefs-kernel-rust-why),)
 ifdef CONFIG_FINEIBT
 bcachefs-kernel-rust-why := $(if $(filter -Zindirect-branch-cs-prefix,$(KBUILD_RUSTFLAGS)),,kernel $(KERNELVERSION)'s Rust is built without -Zindirect-branch-cs-prefix and breaks under paranoid FineIBT)
+endif
 endif
 endif
 
