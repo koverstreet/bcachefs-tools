@@ -2706,11 +2706,6 @@ impl SbCpuPeek {
     pub fn user_uuid(&self) -> __uuid_t {
         __uuid_t { b: get_all(&self.user_uuid) }
     }
-
-    /// Each extent entry type's size, by type: extent_types_known of them.
-    pub fn extent_type_u64s(&self) -> [u8; 31] {
-        get_all(&self.extent_type_u64s)
-    }
 }
 
 /// c->sb, from the superblock. And ca->mi, each member's.

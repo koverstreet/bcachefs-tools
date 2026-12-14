@@ -37,6 +37,7 @@ use crate::sb::members_format::MEMBER_INVALID;
 use crate::fs::Fs;
 use crate::debug::trace::events;
 use crate::typeinfo::{AccessError, ResolveError};
+use crate::util::projections::VolatilePeek;
 use crate::types::{Le32, Le64};
 use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::vstructs::{self, plain_bytes, plain_bytes_mut, Entries, EntryWalk, Exact, InPlace, List, Measure,
@@ -61,28 +62,27 @@ pub(crate) use ops::{extent_ptr_to_text, ptrs_ops};
 pub use crate::data::extents_format::{ExtentEntry, ExtentEntryMut};
 
 /// The filesystem's entry lengths in u64s, which know types newer than this
-/// code. A copy - the table is set once the filesystem's up - so a walk
-/// borrows only its key.
+/// code: its table, each entry's read as the walk steps past it.
 #[derive(Clone, Copy)]
-pub struct EntrySizes {
-    u64s: [u8; 31],
+pub struct EntrySizes<'a> {
+    u64s: &'a [VolatilePeek<u8>; 31],
     nr:   u8,
 }
 
-impl EntrySizes {
-    fn of(fs: &Fs) -> Self {
-        EntrySizes { u64s: fs.sb.extent_type_u64s(), nr: fs.sb.extent_types_known.get() }
+impl<'a> EntrySizes<'a> {
+    fn of(fs: &'a Fs) -> Self {
+        EntrySizes { u64s: &fs.sb.extent_type_u64s, nr: fs.sb.extent_types_known.get() }
     }
 }
 
 /// An entry's length, its type's in the table: an error for a type the
 /// filesystem doesn't know - so not its length either - where a walk stops.
-impl<S: InPlace> Measure<AnyExtentEntry<S>> for EntrySizes {
+impl<S: InPlace> Measure<AnyExtentEntry<S>> for EntrySizes<'_> {
     fn len_in(&self, b: &[u8]) -> Result<usize, VStructError> {
         let ty = extent_entry_type_at(b);
         let known = &self.u64s[..usize::from(self.nr).min(self.u64s.len())];
-        match known.get(ty as usize) {
-            Some(&u64s) if u64s != 0 => Ok(usize::from(u64s) * size_of::<u64>()),
+        match known.get(ty as usize).map(VolatilePeek::get) {
+            Some(u64s) if u64s != 0 => Ok(usize::from(u64s) * size_of::<u64>()),
             _ => Err(VStructError::UnknownTag { ty: "AnyExtentEntry", tag: ty.into() }),
         }
     }
@@ -110,7 +110,7 @@ impl<'a, S: EntryState> KeyEntries<'a, S> {
         }
     }
 
-    pub fn walk(&self, sizes: EntrySizes) -> ExtentEntries<'a, S> {
+    pub fn walk<'f>(&self, sizes: EntrySizes<'f>) -> ExtentEntries<'a, 'f, S> {
         ExtentEntries(match *self {
             Self::List(l)   => Walk::List(l.iter_by(sizes)),
             Self::Stripe(p) => Walk::Stripe(p.iter().enumerate()),
@@ -118,16 +118,16 @@ impl<'a, S: EntryState> KeyEntries<'a, S> {
     }
 }
 
-enum Walk<'a, S: EntryState> {
-    List(Entries<'a, AnyExtentEntry<S>, S, Exact, EntrySizes>),
+enum Walk<'a, 'f, S: EntryState> {
+    List(Entries<'a, AnyExtentEntry<S>, S, Exact, EntrySizes<'f>>),
     Stripe(core::iter::Enumerate<core::slice::Iter<'a, ExtentPtr>>),
 }
 
 /// An Unvalidated key's walk ends at an entry that can't be one: error() says
 /// where, and why.
-pub struct ExtentEntries<'a, S: EntryState>(Walk<'a, S>);
+pub struct ExtentEntries<'a, 'f, S: EntryState>(Walk<'a, 'f, S>);
 
-impl<'a, S: EntryState> Iterator for ExtentEntries<'a, S> {
+impl<'a, S: EntryState> Iterator for ExtentEntries<'a, '_, S> {
     type Item = (EntryPos, ExtentEntry<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -141,7 +141,7 @@ impl<'a, S: EntryState> Iterator for ExtentEntries<'a, S> {
     }
 }
 
-impl ExtentEntries<'_, Unvalidated> {
+impl ExtentEntries<'_, '_, Unvalidated> {
     pub fn error(&self) -> Option<(usize, VStructError)> {
         match &self.0 {
             Walk::List(w)   => w.error().map(|e| (w.offset(), e)),
@@ -156,7 +156,7 @@ pub enum KeyEntriesMut<'a, S: InPlace> {
 }
 
 impl<'a, S: EntryState> KeyEntriesMut<'a, S> {
-    pub fn walk(self, sizes: EntrySizes) -> ExtentEntriesMut<'a, S> {
+    pub fn walk<'f>(self, sizes: EntrySizes<'f>) -> ExtentEntriesMut<'a, 'f, S> {
         ExtentEntriesMut(match self {
             Self::List(l)   => WalkMut::List(l.iter_mut_by(sizes)),
             Self::Stripe(p) => WalkMut::Stripe(p.iter_mut().enumerate()),
@@ -173,14 +173,14 @@ impl KeyEntriesMut<'_, Unvalidated> {
     }
 }
 
-enum WalkMut<'a, S: EntryState> {
-    List(vstructs::EntriesMut<'a, AnyExtentEntry<S>, S, Exact, EntrySizes>),
+enum WalkMut<'a, 'f, S: EntryState> {
+    List(vstructs::EntriesMut<'a, AnyExtentEntry<S>, S, Exact, EntrySizes<'f>>),
     Stripe(core::iter::Enumerate<core::slice::IterMut<'a, ExtentPtr>>),
 }
 
-pub struct ExtentEntriesMut<'a, S: EntryState>(WalkMut<'a, S>);
+pub struct ExtentEntriesMut<'a, 'f, S: EntryState>(WalkMut<'a, 'f, S>);
 
-impl<'a, S: EntryState> Iterator for ExtentEntriesMut<'a, S> {
+impl<'a, S: EntryState> Iterator for ExtentEntriesMut<'a, '_, S> {
     type Item = (EntryPos, ExtentEntryMut<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -312,7 +312,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
     }
 
     /// extent_entries(), each with where it is.
-    fn extent_entries_at(&self, fs: &Fs) -> ExtentEntries<'_, <Self::Holds as BkeyVal>::State> {
+    fn extent_entries_at<'f>(&self, fs: &'f Fs) -> ExtentEntries<'_, 'f, <Self::Holds as BkeyVal>::State> {
         Self::Holds::ptrs(self.as_sc()).entries().walk(EntrySizes::of(fs))
     }
 
@@ -485,7 +485,7 @@ pub trait BkeyVPtrsEdit: BkeyVPtrs + BkeyVMut {
         self.extent_entries_mut_at(fs).map(|(_, e)| e)
     }
 
-    fn extent_entries_mut_at(&mut self, fs: &Fs) -> ExtentEntriesMut<'_, <Self::Holds as BkeyVal>::State> {
+    fn extent_entries_mut_at<'f>(&mut self, fs: &'f Fs) -> ExtentEntriesMut<'_, 'f, <Self::Holds as BkeyVal>::State> {
         Self::Holds::ptrs_mut(self.as_s()).into_entries_mut().walk(EntrySizes::of(fs))
     }
 
@@ -974,11 +974,14 @@ mod tests {
         crate::data::extents_sb::ours().collect()
     }
 
-    /// @table as a filesystem's entry lengths.
-    fn sizes(table: &[u8]) -> EntrySizes {
-        let mut sizes = EntrySizes { u64s: [0; 31], nr: table.len() as u8 };
-        sizes.u64s[..table.len()].copy_from_slice(table);
-        sizes
+    /// @table as a filesystem's table of entry lengths.
+    fn table(table: &[u8]) -> [VolatilePeek<u8>; 31] {
+        core::array::from_fn(|i| VolatilePeek::new(table.get(i).copied().unwrap_or(0)))
+    }
+
+    /// The entry lengths of @u64s, its first @nr known.
+    fn sizes(u64s: &[VolatilePeek<u8>; 31], nr: usize) -> EntrySizes<'_> {
+        EntrySizes { u64s, nr: nr as u8 }
     }
 
     /// walk()'s types for an Unknown, Invalid or PastEnd entry.
@@ -1000,7 +1003,8 @@ mod tests {
         let key = extent_key(&words);
         let k = vstructs::from_bytes::<AnyKey<Unvalidated>>(plain_bytes(&key[..])).unwrap();
         let es = BkeySC::from(k).arm::<Ptrs>().unwrap().entries();
-        let mut w = es.walk(sizes(table));
+        let u64s = self::table(table);
+        let mut w = es.walk(sizes(&u64s, table.len()));
 
         let mut ret: std::vec::Vec<_> = w.by_ref()
             .map(|(at, e)| (match e {
@@ -1104,7 +1108,9 @@ mod tests {
 
         let mut key = extent_key(&other);
         let k = vstructs::from_bytes_mut::<AnyKey<Unvalidated>>(bytes(&mut key)).unwrap();
-        ops::entries_swab(sizes(&ours()), BkeyS::from(k).arm::<Ptrs>().unwrap().into_entries_mut());
+        let ours = ours();
+        let u64s = table(&ours);
+        ops::entries_swab(sizes(&u64s, ours.len()), BkeyS::from(k).arm::<Ptrs>().unwrap().into_entries_mut());
         assert_eq!(key[BKEY_U64S..], native[..]);
     }
 

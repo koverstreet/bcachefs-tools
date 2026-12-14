@@ -426,7 +426,7 @@ pub fn ptr_swab(fs: &Fs, k: BkeyS<'_, Ptrs<Unvalidated>>) {
     entries_swab(EntrySizes::of(fs), k.into_entries_mut());
 }
 
-pub(super) fn entries_swab(sizes: EntrySizes, mut es: KeyEntriesMut<'_, Unvalidated>) {
+pub(super) fn entries_swab(sizes: EntrySizes<'_>, mut es: KeyEntriesMut<'_, Unvalidated>) {
     es.bytes_mut().chunks_exact_mut(8).for_each(<[u8]>::reverse);
 
     for (_, e) in es.walk(sizes) {

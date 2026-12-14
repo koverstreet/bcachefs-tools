@@ -468,6 +468,14 @@ impl<T: Copy + VolatileValue> VolatilePeek<T> {
     }
 }
 
+#[cfg(test)]
+impl<T> VolatilePeek<T> {
+    /// One holding @v, that nothing writes.
+    pub const fn new(v: T) -> Self {
+        Self(Volatile::new(v))
+    }
+}
+
 // ── Views ────────────────────────────────────────────────────────────────
 
 /// ViewMut::set() on a field past the end of a view's bytes: one a shorter,
