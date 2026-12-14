@@ -158,6 +158,9 @@ impl<'a, T: ?Sized + SelfSized, E: Plain> DstRoomIn<T, &'a mut [E]> {
     /// Its T, for as long as it was lent: the room given up.
     pub fn into_mut(self) -> &'a mut T {
         let () = Self::ALIGNED;
+        if let Err(e) = T::len_in(plain_bytes(self.buf)) {
+            panic!("{e}, in its room");
+        }
         unsafe { &mut *T::from_thin(self.buf.as_mut_ptr().cast()).cast_mut() }
     }
 }
@@ -272,6 +275,9 @@ impl<T: ?Sized + SelfSized, B: Storage> Deref for DstRoomIn<T, B> {
 
     fn deref(&self) -> &T {
         let () = Self::ALIGNED;
+        if let Err(e) = T::len_in(plain_bytes(self.buf.elems())) {
+            panic!("{e}, in its room");
+        }
         unsafe { &*T::from_thin(self.buf.elems().as_ptr().cast()) }
     }
 }
@@ -376,5 +382,101 @@ impl<T: ?Sized + InState, B: Storage> DstRoomIn<T, B> {
         let v = validate(elems)?;
         assert!(core::ptr::addr_eq(v, front), "a room validated as a value that isn't at its front");
         Ok(DstRoomIn { _t: PhantomData, buf: self.buf })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cast_plain_slice, cast_plain_slice_mut, DstHead, NoUninit, Plain, SelfSized, Unsized, VStructError};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct TestHead {
+        count: u32,
+        _pad: u32,
+    }
+    unsafe impl NoUninit for TestHead {}
+    unsafe impl Plain for TestHead {}
+
+    #[repr(C)]
+    struct TestDst {
+        head: TestHead,
+        tail: [u64],
+    }
+
+    impl DstHead for TestDst {
+        type Head = TestHead;
+    }
+
+    unsafe impl Unsized for TestDst {
+        type Elem = u64;
+        const TAIL: usize = size_of::<TestHead>();
+        const MIN_BYTES: usize = size_of::<TestHead>();
+        const ALIGN: usize = align_of::<TestHead>();
+        fn from_raw(p: *const u8, bytes: usize) -> *const Self {
+            let n = (bytes - Self::TAIL) / size_of::<u64>();
+            core::ptr::slice_from_raw_parts(p.cast::<u64>(), n) as *const Self
+        }
+        fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self {
+            let n = (bytes - Self::TAIL) / size_of::<u64>();
+            core::ptr::slice_from_raw_parts_mut(p.cast::<u64>(), n) as *mut Self
+        }
+    }
+
+    unsafe impl SelfSized for TestDst {
+        const ALIGN: usize = align_of::<TestHead>();
+        const MIN_BYTES: usize = size_of::<TestHead>();
+        unsafe fn from_thin(p: *const ()) -> *const Self {
+            let h = unsafe { &*p.cast::<TestHead>() };
+            core::ptr::slice_from_raw_parts(p.cast::<u64>(), h.count as usize) as *const Self
+        }
+        fn len_in(b: &[u8]) -> Result<usize, VStructError> {
+            if b.len() < size_of::<TestHead>() {
+                return Err(VStructError::Overrun { ty: "TestDst", want: size_of::<TestHead>(), have: b.len() });
+            }
+            let h: TestHead = unsafe { b.as_ptr().cast::<TestHead>().read_unaligned() };
+            let need = size_of::<TestHead>() + (h.count as usize) * size_of::<u64>();
+            if b.len() < need {
+                return Err(VStructError::Overrun { ty: "TestDst", want: need, have: b.len() });
+            }
+            Ok(need)
+        }
+    }
+
+    unsafe impl NoUninit for TestDst {}
+    unsafe impl Plain for TestDst {}
+
+    #[test]
+    #[should_panic(expected = "in its room")]
+    fn deref_panics_instead_of_oob_after_realloc_shrink() {
+        let mut backing_big = [0u64; 8];
+        let mut backing_small = [0u64; 1];
+        let mut room: DstRoomIn<TestDst, &mut [u64]> =
+            DstRoomIn::init_storage(&mut backing_big[..]);
+        room.elems_mut()[0] = 4u64;
+        room.realloc_into(&mut backing_small[..]);
+        let _ = &*room;
+    }
+
+    #[test]
+    #[should_panic(expected = "in its room")]
+    fn into_mut_panics_instead_of_oob_after_realloc_shrink() {
+        let mut backing_big = [0u64; 8];
+        let mut backing_small = [0u64; 1];
+        let mut room: DstRoomIn<TestDst, &mut [u64]> =
+            DstRoomIn::init_storage(&mut backing_big[..]);
+        room.elems_mut()[0] = 4u64;
+        room.realloc_into(&mut backing_small[..]);
+        let _ = room.into_mut();
+    }
+
+    #[test]
+    fn cast_plain_slice_zst_returns_none() {
+        let mut buf = [0u8; 8];
+        assert!(cast_plain_slice::<core::marker::PhantomData<u8>>(&buf).is_none());
+        assert!(cast_plain_slice_mut::<core::marker::PhantomData<u8>>(&mut buf).is_none());
+        assert!(cast_plain_slice::<[u8; 0]>(&buf).is_none());
+        assert!(cast_plain_slice_mut::<[u8; 0]>(&mut buf).is_none());
     }
 }

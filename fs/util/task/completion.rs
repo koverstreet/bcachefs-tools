@@ -35,12 +35,12 @@
 //! A task's wake (TaskRef::wake(), task/mod.rs) writes to the task only if
 //! it's parked on this Done.
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::marker::{PhantomData, PhantomPinned};
 use core::pin::Pin;
 use core::ptr::{null_mut, NonNull};
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::task::{Context, Poll};
 use crate::util::rcu::{self, RcuMember};
 use crate::util::sleep::{Sleep, SleepEnd};
@@ -324,9 +324,9 @@ impl Drop for DynDone<'_> {
 pub struct Armable<'a, W: Waiter = waiter::Async> {
     done:   Done<W>,
     waiter: W,
-    /* set by its arming, by its waiter's task: what its Done can't say
-     * once it's completed */
-    armed:  Cell<bool>,
+    /* set by its arming, possibly from another thread via Send Unarmed:
+     * what its Done can't say once it's completed */
+    armed:  AtomicBool,
     /* chained()'s: completed by arming's completer before @done, or dropped
      * with it, never armed */
     first:  UnsafeCell<Option<DynDone<'a>>>,
@@ -359,7 +359,7 @@ impl<'a, W: Waiter> Armable<'a, W> {
         unsafe fn arm<W: Waiter>(p: NonNull<()>) -> DynDone<'static> {
             let a = unsafe { p.cast::<Armable<'static, W>>().as_ref() };
             a.done.word.store(a.waiter.as_ptr().as_ptr(), Ordering::Relaxed);
-            a.armed.set(true);
+            a.armed.store(true, Ordering::Release);
             match unsafe { (*a.first.get()).is_some() } {
                 false => unsafe { DynDone::of(&a.done) },
                 true  => unsafe { DynDone::from_fn(p, end_chained::<W>) },
@@ -370,7 +370,7 @@ impl<'a, W: Waiter> Armable<'a, W> {
             unsafe { (*a.first.get()).take() }.expect("a chained Armable, completed twice").complete();
             unsafe { a.done.complete() };
         }
-        slot.set(Some(Armable { done: Done::completed(), waiter, armed: Cell::new(false),
+        slot.set(Some(Armable { done: Done::completed(), waiter, armed: AtomicBool::new(false),
                                 first: UnsafeCell::new(first), _pin: PhantomPinned }));
         let a = slot.into_ref().get_ref().as_ref().expect("just set");
         Unarmed { a: NonNull::from(a).cast(), arm: arm::<W>, _slot: PhantomData }
@@ -382,7 +382,7 @@ impl<'a, W: Waiter> Armable<'a, W> {
     }
 
     pub fn armed(&self) -> bool {
-        self.armed.get()
+        self.armed.load(Ordering::Acquire)
     }
 }
 
