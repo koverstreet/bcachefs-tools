@@ -561,7 +561,7 @@ fn bsearch_head(nr: usize, anchor: usize, seq: &mut impl FnMut(usize) -> u64) ->
 /*
  * Walk backwards (mod nr) from the write head, pushing each
  * non-empty bucket onto `order`. Stops at the first empty bucket
- * (discarded boundary). Returns false if the seqs aren't strictly
+ * (discarded boundary). Unordered if the seqs aren't strictly
  * decreasing going backwards from head — that's the fallback signal
  * to redo with the full Pass 1 scan.
  *
@@ -571,31 +571,52 @@ fn bsearch_head(nr: usize, anchor: usize, seq: &mut impl FnMut(usize) -> u64) ->
  * that landed on it, so gaps are normal — but a given seq still maps
  * to a single bucket per device, so two adjacent buckets with the
  * same seq is impossible and signals corruption.
+ *
+ * Except before the first bucket that starts with a flush entry: writes
+ * past the newest flush land in any order, and one a crash caught waiting
+ * on its preflushes leaves its bucket empty - or with an entry from the
+ * last time round the ring - with the noflush writes after it landed.
+ * Until a flush entry is peeked, an empty or out of order bucket is a
+ * hole, and the walk goes on past it.
  */
-fn walk_inuse(nr: usize, head: usize, seq: &mut impl FnMut(usize) -> u64, order: &mut Vec<(usize, u64)>)
-    -> Result<bool, AllocError>
+fn walk_inuse(nr: usize, head: usize, peek: &mut impl FnMut(usize) -> (u64, bool), order: &mut Vec<(usize, u64)>)
+    -> Result<Walk, AllocError>
 {
-    let mut prev_seq = seq(head);
+    let (mut prev_seq, mut flush) = peek(head);
+    let mut hole = false;
 
     if prev_seq == 0 {
-        return Ok(false);
+        return Ok(Walk::Unordered);
     }
 
     order.push((head, prev_seq))?;
 
     for idx in ring_back(head, nr) {
-        let s = seq(idx);
-        if s == 0 {
+        let (s, f) = peek(idx);
+        if !flush && (s == 0 || s >= prev_seq) {
+            hole = true;
+            if s == 0 {
+                continue;
+            }
+        } else if s == 0 {
             break;          /* hit discarded region */
-        }
-        if s >= prev_seq {
-            return Ok(false);       /* non-decreasing — fallback */
+        } else if s >= prev_seq {
+            return Ok(Walk::Unordered);     /* non-decreasing — fallback */
         }
 
         order.push((idx, s))?;
         prev_seq = s;
+        flush |= f;
     }
-    Ok(true)
+    Ok(if hole { Walk::PastHole } else { Walk::InOrder })
+}
+
+/// How the walk back from the write head went.
+enum Walk {
+    InOrder,
+    /// Past a hole in the entries newer than the newest flush.
+    PastHole,
+    Unordered,
 }
 
 /*
@@ -614,16 +635,23 @@ fn walk_inuse(nr: usize, head: usize, seq: &mut impl FnMut(usize) -> u64, order:
  *   - Anchor-not-found: every bucket peeked and empty -> journal is
  *     empty. `order` stays empty; caller falls through to the slow
  *     full-bucket-read path (which handles the empty-journal case too).
+ *
+ * @peek gives a bucket's first seq, and whether that entry is a flush.
+ * Returns `order`, and whether the walk went past a hole.
  */
-fn bsearch_collect(nr: usize, mut seq: impl FnMut(usize) -> u64) -> Result<Vec<(usize, u64)>, AllocError> {
+fn bsearch_collect(nr: usize, mut peek: impl FnMut(usize) -> (u64, bool))
+    -> Result<(Vec<(usize, u64)>, bool), AllocError>
+{
     let mut order = Vec::new();
 
-    let Some(anchor) = anchor_bucket(nr, &mut seq) else {
-        /* journal is empty — every bucket peeked, none had a jset */
-        return Ok(order);
+    let head = {
+        let mut seq = |i| peek(i).0;
+        let Some(anchor) = anchor_bucket(nr, &mut seq) else {
+            /* journal is empty — every bucket peeked, none had a jset */
+            return Ok((order, false));
+        };
+        bsearch_head(nr, anchor, &mut seq)
     };
-
-    let head = bsearch_head(nr, anchor, &mut seq);
 
     /*
      * No post-walk seq-contiguity check: walk_inuse already enforces
@@ -632,8 +660,10 @@ fn bsearch_collect(nr: usize, mut seq: impl FnMut(usize) -> u64) -> Result<Vec<(
      * (gaps where a seq went to other devices, no two adjacent buckets
      * with the same seq on this device).
      */
-    if walk_inuse(nr, head, &mut seq, &mut order)? {
-        return Ok(order);
+    match walk_inuse(nr, head, &mut peek, &mut order)? {
+        Walk::InOrder   => return Ok((order, false)),
+        Walk::PastHole  => return Ok((order, true)),
+        Walk::Unordered => {}
     }
 
     /*
@@ -643,12 +673,12 @@ fn bsearch_collect(nr: usize, mut seq: impl FnMut(usize) -> u64) -> Result<Vec<(
      */
     order.clear();
     for i in 0..nr {
-        let s = seq(i);
+        let s = peek(i).0;
         if s != 0 {
             order.push((i, s))?;
         }
     }
-    Ok(order)
+    Ok((order, false))
 }
 
 /*
@@ -874,35 +904,34 @@ impl<'a> DevReader<'a> {
     /*
      * Read just the first block of a journal bucket to extract the sequence
      * number from the jset header: its seq stored in bucket_seq[bucket], or
-     * left at 0 if the bucket doesn't contain a valid journal entry.
+     * left at 0 if the bucket doesn't contain a valid journal entry. Whether
+     * that entry is a flush.
      */
-    fn peek_bucket(&mut self, bucket: usize) {
+    fn peek_bucket(&mut self, bucket: usize) -> bool {
         let sector = self.bucket_to_sector(bucket);
         let Ok(buf) = read_at(self.ca, &mut self.bio, sector, 512 << self.fs.block_bits()) else {
-            return; /* not fatal - bucket may be readable on another device */
+            return false; /* not fatal - bucket may be readable on another device */
         };
 
         let j = cast_plain::<Head<Jset>>(buf).expect("a jset's header");
         if j.magic.get() != self.fs.jset_magic() {
-            return;
+            return false;
         }
 
         self.found.seqs[bucket] = j.seq.get();
+        !j.no_flush()
     }
 
     /*
      * Peek a bucket if we haven't already: the bucket's seq, 0 if empty /
-     * unreadable / not a journal entry.
+     * unreadable / not a journal entry, and whether it starts with a flush.
      */
-    fn peek_once(&mut self, peeked: &mut [bool], bucket: usize) -> u64 {
-        if !peeked[bucket] {
-            self.peek_bucket(bucket);
-            peeked[bucket] = true;
-        }
-        self.seqs()[bucket]
+    fn peek_once(&mut self, peeked: &mut [Option<bool>], bucket: usize) -> (u64, bool) {
+        let flush = *peeked[bucket].get_or_insert_with(|| self.peek_bucket(bucket));
+        (self.seqs()[bucket], flush)
     }
 
-    fn read_live(&mut self, read: &ReadLock<'_>, mut order: Vec<(usize, u64)>) -> Result<(), BchError> {
+    fn read_live(&mut self, read: &ReadLock<'_>, mut order: Vec<(usize, u64)>, past_hole: bool) -> Result<(), BchError> {
         let nr = self.nr();
 
         /*
@@ -937,8 +966,9 @@ impl<'a> DevReader<'a> {
         /* Find write head — bucket with max seq among all buckets */
         let max_bucket = (0..nr).fold(0, |m, i| if bucket_seq[i] > bucket_seq[m] { i } else { m });
 
+        /* not past a hole: it isn't monotonic, and it's what a crash leaves */
         let mut violations = Printbuf::new();
-        if !bucket_seqs_monotonic(bucket_seq, max_bucket, &mut violations) {
+        if !past_hole && !bucket_seqs_monotonic(bucket_seq, max_bucket, &mut violations) {
             let mut msg = self.fs.log().msg();
             prt!(&mut msg, "{}: journal bucket seqs not monotonic\n  \
                             last_seq bucket {} write head bucket {} seq {}:\n",
@@ -963,7 +993,7 @@ impl<'a> DevReader<'a> {
          *
          * Skip when reading the entire journal is requested (fsck, debugging).
          */
-        let order = if !self.fs.opts.read_entire_journal.get() && nr > 32 && !full_read {
+        let (order, past_hole) = if !self.fs.opts.read_entire_journal.get() && nr > 32 && !full_read {
             /*
              * Fast path: O(log nr + dirty_size) peeks via binary search +
              * monotonic backwards walk. bsearch_collect handles its own
@@ -971,14 +1001,14 @@ impl<'a> DevReader<'a> {
              * bsearch / walk fails). An empty order on return means the
              * journal itself is empty -> slow full-bucket-read.
              */
-            let mut peeked = Vec::from_elem(false, nr)?;
+            let mut peeked = Vec::from_elem(None, nr)?;
             bsearch_collect(nr, |i| self.peek_once(&mut peeked, i))?
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
 
         if !order.is_empty() {
-            self.read_live(read, order)?;
+            self.read_live(read, order, past_hole)?;
         } else {
             for i in 0..nr {
                 self.read_bucket(read, i)?;
@@ -1523,7 +1553,7 @@ mod tests {
 
     fn collect(r: &[u64]) -> (Vec<(usize, u64)>, usize) {
         let mut peeked = vec![false; r.len()];
-        let order = bsearch_collect(r.len(), |i| { peeked[i] = true; r[i] }).unwrap();
+        let (order, _) = bsearch_collect(r.len(), |i| { peeked[i] = true; (r[i], true) }).unwrap();
         (newest_first(order.iter().copied().collect()), peeked.iter().filter(|&&p| p).count())
     }
 
@@ -1573,6 +1603,18 @@ mod tests {
         let mut r = ring(64, 10, 30, 1000, 1);
         r[20] = r[19];
         assert_eq!(collect(&r), (in_use(&r), 64));
+    }
+
+    /// A flush write a crash caught waiting on its preflushes, noflush writes
+    /// landed past it: the walk goes on past its empty bucket, to the flush
+    /// entries before it.
+    #[test]
+    fn the_walk_goes_on_past_a_hole() {
+        let mut r = ring(1024, 100, 20, 1000, 1);
+        r[115] = 0;
+        let (order, past_hole) = bsearch_collect(r.len(), |i| (r[i], i < 115)).unwrap();
+        assert!(past_hole);
+        assert_eq!(newest_first(order.iter().copied().collect()), in_use(&r));
     }
 
     #[test]
