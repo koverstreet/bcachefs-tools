@@ -265,6 +265,16 @@ impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<I, S, W, M>
         }
     }
 
+    /// Insert without allocating: true if inserted, false if the key was
+    /// present. On failure, call the returned function where allocation is
+    /// allowed, then retry. Even after make_room() a key can have no chain.
+    pub(crate) fn try_insert_new(&self, item: I) -> Result<bool, impl FnOnce() -> Result<(), AllocError> + '_> {
+        assert!(item.storable(), "cuckoo: an item that can't be in a table");
+        self.try_put(item, false, &read_lock())
+            .map(|old| old.is_none())
+            .map_err(|full| move || self.grow(full, false))
+    }
+
     fn try_put(&self, item: I, replace: bool, g: &ReadGuard) -> Result<Option<I>, Full> {
         let key = key_of(&item);
 

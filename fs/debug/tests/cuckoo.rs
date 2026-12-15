@@ -1042,6 +1042,44 @@ mod tests {
     }
 
     #[test]
+    fn cuckoo_deferred_growth() {
+        run("cuckoo deferred growth", || {
+            struct Identity;
+            impl From<[u64; 2]> for Identity {
+                fn from(_: [u64; 2]) -> Self { Self }
+            }
+            impl core::hash::BuildHasher for Identity {
+                type Hasher = crate::util::hash::Fold;
+                fn build_hasher(&self) -> Self::Hasher { Self::Hasher::default() }
+            }
+
+            // At eight slots both choices for 0 and 8 are slot zero. At
+            // sixteen slots 8 can go in slot eight.
+            let t = Cuckoo::<u64, Identity>::default();
+            t.insert(0)?;
+            t.insert(1)?;
+            t.make_room()?;
+            assert_eq!(t.capacity(), 8);
+            let grow = t.try_insert_new(8).unwrap_err();
+            let raced = t.try_insert_new(8).unwrap_err();
+            assert_eq!(t.capacity(), 8);
+            assert!(!t.contains(&8));
+            grow()?;
+            raced()?;
+            assert_eq!(t.capacity(), 16);
+            assert!(matches!(t.try_insert_new(8), Ok(true)));
+            assert!(matches!(t.try_insert_new(8), Ok(false)));
+            assert_eq!(t.check().unwrap(), 3);
+
+            let failing = Cuckoo::<u64>::with_faults(Faults { alloc_fail: 1, ..Faults::default() });
+            let grow = failing.try_insert_new(1).unwrap_err();
+            assert!(grow().is_err());
+            assert_eq!(failing.check().unwrap(), 0);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn cuckoo_fill() {
         run("cuckoo fill", fills)
     }

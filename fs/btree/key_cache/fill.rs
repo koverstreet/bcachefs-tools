@@ -15,7 +15,7 @@ use crate::data_structures::cuckoo::Entry;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::Level;
-use crate::locking::{six::{SixHold, SixLockType::SIX_LOCK_read}, MemallocFlags};
+use crate::locking::six::{SixHold, SixLockType::SIX_LOCK_read};
 use crate::prt;
 
 impl BtreeTrans<'_> {
@@ -144,20 +144,17 @@ impl BtreeTrans<'_> {
         ck.contents_mut().set_key(k);
 
         let level = paths[path].level().expect("a key cache fill's btree path, at its node");
-        self.node_lock_write(paths, path, level)?;
+        loop {
+            self.node_lock_write(paths, path, level)?;
+            let ret = bc.table.try_insert_new(unsafe { Entry::new(NonNull::from(&**ck)) });
+            self.node_unlock_write(paths, path, level);
 
-        let ret = {
-            let _noreclaim = MemallocFlags::noreclaim();
-            bc.table.insert_new(unsafe { Entry::new(NonNull::from(&**ck)) })
-        };
-
-        self.node_unlock_write(paths, path, level);
-
-        match ret {
-            Ok(Ok(())) => Ok(true),
-            /* raced with another fill? */
-            Ok(Err(_)) => Ok(false),
-            Err(_)     => fs.throw(Errcode::ENOMEM_btree_key_cache_insert),
+            match ret {
+                Ok(inserted) => return Ok(inserted),
+                Err(grow) => t.drop_locks_do_in(paths, |_| {
+                    grow().map_err(|_| fs.err(Errcode::ENOMEM_btree_key_cache_insert))
+                })?,
+            }
         }
     }
 
