@@ -760,9 +760,9 @@ fn locate<'a>(t: &TransAttempt<'a, '_>, at: Locate<'a>, range: BioRange<'_>) -> 
             let mut iter = BtreeIter::new(t, Btree::extents, pos(inum.inum, range.pos().bi_sector),
                                           BtreeIterFlags::SLOTS);
             iter.set_snapshot(lookup_live(t, inum.subvol)?.snapshot());
-            let read_pos = iter.pos();
+            let pos = iter.pos();
             let k = iter.peek_slot(t)?.expect("peek_slot() returns a key");
-            return extent_of(t, read_pos, k);
+            return extent_of(t, Bpos { snapshot: k.k.p.snapshot, ..pos }, k);
         }
         Locate::Key(key, btree) => (BkeySC::from(key), btree),
     };
