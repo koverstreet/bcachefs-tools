@@ -252,8 +252,9 @@ fn generate_cli_doc() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    for (name, text) in [("cli-reference.tex", out), ("opts-table.tex", opts_table())] {
-        let path = dir.join(name);
+    let tables = [("cli-reference", out), ("opts-table", opts_table())];
+    for (key, text) in tables.into_iter().chain(enum_lists()) {
+        let path = dir.join(format!("{key}.tex"));
         if let Err(e) = std::fs::write(&path, &text) {
             eprintln!("error writing {}: {e}", path.display());
             return ExitCode::FAILURE;
@@ -321,6 +322,100 @@ fn opts_table() -> String {
 
     out.push_str("\\end{description}\n\\normalsize\n");
     out
+}
+
+/// A doc's leading `YYYY-MM: ` is its date; @notes None leaves an entry out.
+fn enum_list<T: bcachefs_kernel::util::names::Names>(
+    key:     &str,
+    default: Option<T>,
+    doc:     Option<fn(T) -> &'static str>,
+    version: impl Fn(T) -> Option<String>,
+    notes:   impl Fn(T) -> Option<Vec<&'static str>>,
+) -> String {
+    use std::fmt::Write;
+
+    let mut out = String::from("\\begin{description}\n");
+    for (&v, &name) in T::VALUES.iter().zip(T::NAMES) {
+        let Some(notes) = notes(v) else { continue };
+
+        let doc = doc.map(|d| d(v).lines().map(str::trim).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let (date, doc) = match doc.split_once(": ") {
+            Some((d, rest)) if d.len() == 7 && d.char_indices()
+                .all(|(i, c)| if i == 4 { c == '-' } else { c.is_ascii_digit() }) => (Some(d), rest),
+            _ => (None, doc.as_str()),
+        };
+
+        write!(out, "\\label{{{key}:{name}}}\\item[{{\\tt {}}}]", escape_latex(name)).unwrap();
+        if default == Some(v) {
+            out.push_str(" (default)");
+        }
+        match (version(v), date.filter(|_| key == "metadata-versions")) {
+            (Some(v), Some(d)) => write!(out, " \\textit{{({v}, {d})}}").unwrap(),
+            (Some(v), None)    => write!(out, " \\textit{{({v})}}").unwrap(),
+            (None, Some(d))    => write!(out, " \\textit{{({d})}}").unwrap(),
+            (None, None)       => {}
+        }
+        if !doc.is_empty() {
+            write!(out, " {}", escape_latex(doc)).unwrap();
+        }
+        if !notes.is_empty() {
+            write!(out, " \\textit{{({})}}", notes.join(", ")).unwrap();
+        }
+        out.push('\n');
+    }
+    out.push_str("\\end{description}\n");
+    out
+}
+
+fn enum_lists() -> Vec<(&'static str, String)> {
+    use bcachefs_kernel::format::{Btree, BtreeFlags, BkeyType, CompressionOpt, CsumOpt, ErrorAction,
+                                  JsetEntryType, MetadataVersion, SbFieldType, StrHashOpt};
+    use bcachefs_kernel::init::passes_format::{PassFlags, RecoveryPass};
+    use bcachefs_kernel::sb::counters_format::PersistentCounter;
+    use bcachefs_kernel::util::time_stats::TimeStat;
+
+    fn none<T>(_: T) -> Option<String> { None }
+    fn plain<T>(_: T) -> Option<Vec<&'static str>> { Some(Vec::new()) }
+
+    let btree_notes = |b: Btree| {
+        let f = b.flags();
+        let mut n = Vec::new();
+        if f.contains(BtreeFlags::snapshots) {
+            n.push("snapshot-aware");
+        } else if f.contains(BtreeFlags::snapshot_field) {
+            n.push("snapshot-field");
+        }
+        if f.contains(BtreeFlags::extents) {
+            n.push("extent-based");
+        }
+        if f.contains(BtreeFlags::write_buffer) {
+            n.push("write-buffered");
+        }
+        Some(n)
+    };
+    let pass_notes = |p: RecoveryPass| {
+        let w = p.when();
+        (!w.contains(PassFlags::SILENT)).then(|| [(PassFlags::ALWAYS, "always"), (PassFlags::FSCK, "fsck"),
+                                                  (PassFlags::ONLINE, "online"), (PassFlags::ALLOC, "alloc"),
+                                                  (PassFlags::NODEFER, "nodefer")]
+            .into_iter().filter(|(f, _)| w.contains(*f)).map(|(_, n)| n).collect())
+    };
+
+    vec![
+        ("error-actions",     enum_list("error-actions", Some(ErrorAction::fix_safe), Some(ErrorAction::doc), none, plain)),
+        ("csum-opts",         enum_list("csum-opts", Some(CsumOpt::crc32c), None, none, plain)),
+        ("compression-opts",  enum_list("compression-opts", Some(CompressionOpt::none), None, none, plain)),
+        ("str-hash-opts",     enum_list("str-hash-opts", Some(StrHashOpt::siphash), None, none, plain)),
+        ("btree-ids",         enum_list("btree-ids", None, Some(Btree::doc), none, btree_notes)),
+        ("time-stats",        enum_list("time-stats", None, Some(TimeStat::doc), none, plain)),
+        ("sb-fields",         enum_list("sb-fields", None, Some(SbFieldType::doc), none, plain)),
+        ("jset-entry-types",  enum_list("jset-entry-types", None, Some(JsetEntryType::doc), none, plain)),
+        ("counters",          enum_list("counters", None, Some(PersistentCounter::doc), none, plain)),
+        ("bkey-types",        enum_list("bkey-types", None, Some(BkeyType::doc), none, plain)),
+        ("metadata-versions", enum_list("metadata-versions", None, Some(MetadataVersion::doc),
+                                        |v: MetadataVersion| Some(format!("{}.{}", v.major(), v.minor())), plain)),
+        ("recovery-passes",   enum_list("recovery-passes", None, Some(RecoveryPass::doc), none, pass_notes)),
+    ]
 }
 
 /*
