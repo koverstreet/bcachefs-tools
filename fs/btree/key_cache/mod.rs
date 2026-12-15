@@ -366,20 +366,31 @@ impl FsBtreeKeyCache {
         self.bkey_cached_free_noassert(ck);
     }
 
+    /// The first of @cks that's clean and not locked, evicted: to be freed or
+    /// reused.
+    fn evict_first<'a>(&self, cks: impl IntoIterator<Item = &'a BkeyCached>) -> Option<LockedEntry<'a>> {
+        cks.into_iter().filter(|ck| !ck.dirty()).find_map(|ck| {
+            let mut ck = bkey_cached_lock_for_evict(ck)?;
+            self.bkey_cached_evict(&mut ck).then_some(ck)
+        })
+    }
+
+    /// An entry out of @key's slots, freed, to make room for @key when the
+    /// table can't grow: whether there was one.
+    fn evict_for(&self, trans: &BtreeTrans<'_>, key: &BkeyCachedKey) -> bool {
+        let g = read_lock();
+        let Some(ck) = self.evict_first(self.table.entries_in_slots_of(key, &g).into_iter().flatten()) else {
+            return false;
+        };
+        self.bkey_cached_free(trans, ck);
+        true
+    }
+
     /// When there's no memory for a new entry: the walk's out of line.
     #[cold]
     #[inline(never)]
     fn bkey_cached_reuse<'s>(&'s self, srcu: &'s SrcuReadGuard<'_>) -> Option<LockedEntry<'s>> {
-        for (_, ck) in self.keys_from(0, srcu) {
-            if !ck.dirty() {
-                if let Some(mut ck) = bkey_cached_lock_for_evict(ck) {
-                    if self.bkey_cached_evict(&mut ck) {
-                        return Some(ck);
-                    }
-                }
-            }
-        }
-        None
+        self.evict_first(self.keys_from(0, srcu).map(|(_, ck)| ck))
     }
 }
 

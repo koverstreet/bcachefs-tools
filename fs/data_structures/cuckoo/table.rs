@@ -249,6 +249,16 @@ impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<I, S, W, M>
         self.tables(g).find_map(|t| t.find(key, t.slots_for(key, mirror, mirrored))).map(|(_, i)| i)
     }
 
+    /// The items in @key's slots in the newest table: one taken out makes
+    /// room for it.
+    pub(super) fn in_slots_of<Q: ?Sized + Hash>(&self, key: &Q, g: &ReadGuard) -> [Option<I>; W] {
+        let Some(t) = self.tables(g).last() else { return [None; W] };
+        t.index(key).map(|i| match t.slots[i].load() {
+            Contents::Item(it) => Some(it),
+            _                  => None,
+        })
+    }
+
     fn find_all<'g, Q: ?Sized + Hash + Equivalent<I::Target>>(&'g self, key: &Q, g: &'g ReadGuard) -> Option<(&'g Slot<I>, I)> {
         self.tables(g).find_map(|t| t.find(key, t.index(key)))
     }

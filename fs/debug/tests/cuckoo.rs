@@ -1041,18 +1041,18 @@ mod tests {
         run("cuckoo", models)
     }
 
+    struct Identity;
+    impl From<[u64; 2]> for Identity {
+        fn from(_: [u64; 2]) -> Self { Self }
+    }
+    impl core::hash::BuildHasher for Identity {
+        type Hasher = crate::util::hash::Fold;
+        fn build_hasher(&self) -> Self::Hasher { Self::Hasher::default() }
+    }
+
     #[test]
     fn cuckoo_deferred_growth() {
         run("cuckoo deferred growth", || {
-            struct Identity;
-            impl From<[u64; 2]> for Identity {
-                fn from(_: [u64; 2]) -> Self { Self }
-            }
-            impl core::hash::BuildHasher for Identity {
-                type Hasher = crate::util::hash::Fold;
-                fn build_hasher(&self) -> Self::Hasher { Self::Hasher::default() }
-            }
-
             // At eight slots both choices for 0 and 8 are slot zero. At
             // sixteen slots 8 can go in slot eight.
             let t = Cuckoo::<u64, Identity>::default();
@@ -1075,6 +1075,36 @@ mod tests {
             let grow = failing.try_insert_new(1).unwrap_err();
             assert!(grow().is_err());
             assert_eq!(failing.check().unwrap(), 0);
+            Ok(())
+        })
+    }
+
+    /// No room for a key, and the table not grown: an entry taken out of the
+    /// key's slots makes room for it - the key cache's fill, when it can't grow.
+    #[test]
+    fn cuckoo_room_in_a_keys_slots() {
+        run("cuckoo room in a key's slots", || {
+            let es = [0u64, 1, 8].map(|key| TestEntry { key, val: AtomicU64::new(0) });
+            // SAFETY: the entries outlive the table, and their keys never change
+            let e = |i: usize| unsafe { Entry::new(NonNull::from(&es[i])) };
+
+            // At eight slots both choices for 0 and 8 are slot zero
+            let t = Cuckoo::<Map, Identity>::default();
+            t.insert(e(0))?;
+            t.insert(e(1))?;
+            t.make_room()?;
+            assert!(t.try_insert_new(e(2)).is_err());
+
+            let g = read_lock();
+            let victim = t.entries_in_slots_of(&8u64, &g).into_iter().flatten().next()
+                .expect("an entry in 8's slots");
+            assert_eq!(victim.key, 0);
+            assert!(t.remove_entry(&victim.key, NonNull::from(victim)));
+            drop(g);
+
+            assert!(matches!(t.try_insert_new(e(2)), Ok(true)));
+            assert_eq!(t.capacity(), 8);
+            assert_eq!(t.check().unwrap(), 2);
             Ok(())
         })
     }

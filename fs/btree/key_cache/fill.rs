@@ -137,12 +137,17 @@ impl BtreeTrans<'_> {
         }
 
         t.allocate_dropping_locks_in(paths, || bc.bkey_cached_keys_add(ck))?;
-        t.allocate_dropping_locks_in(paths, || {
+        /* not grown, it may still fit - or an eviction makes room, below */
+        match t.allocate_dropping_locks_in(paths, || {
             bc.table.make_room().map_err(|_| BchError::from(Errcode::ENOMEM_btree_key_cache_insert))
-        })?;
+        }) {
+            Err(e) if e.matches(Errcode::ENOMEM_btree_key_cache_insert) => {}
+            r => r?,
+        }
 
         ck.contents_mut().set_key(k);
 
+        let key = ck.key.get();
         let level = paths[path].level().expect("a key cache fill's btree path, at its node");
         loop {
             self.node_lock_write(paths, path, level)?;
@@ -152,7 +157,11 @@ impl BtreeTrans<'_> {
             match ret {
                 Ok(inserted) => return Ok(inserted),
                 Err(grow) => t.drop_locks_do_in(paths, |_| {
-                    grow().map_err(|_| fs.err(Errcode::ENOMEM_btree_key_cache_insert))
+                    if grow().is_ok() || bc.evict_for(self, &key) {
+                        Ok(())
+                    } else {
+                        Err(fs.err(Errcode::ENOMEM_btree_key_cache_insert))
+                    }
                 })?,
             }
         }

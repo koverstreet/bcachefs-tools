@@ -426,6 +426,11 @@ impl<E: Hash + Eq + Sync, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<Entry
         self.get_rcu(key, g).map(|e| e.read(g))
     }
 
+    /// in_slots_of()'s entries, for as long as @g's read-side section.
+    pub fn entries_in_slots_of<'g, Q: ?Sized + Hash>(&self, key: &Q, g: &'g ReadGuard) -> [Option<&'g E>; W] {
+        self.in_slots_of(key, g).map(|i| i.map(|e| e.read(g)))
+    }
+
     /// @e out, if it's what @key has - not another entry put in its place:
     /// whether it was.
     pub fn remove_entry<Q: ?Sized + Hash + Equivalent<E>>(&self, key: &Q, e: NonNull<E>) -> bool {
