@@ -124,7 +124,7 @@ dependencies = [
 [[package]]
 name = "ci-dashboard"
 version = "0.1.0"
-source = "git+https://evilpiepirate.org/git/ci-dashboard.git#14070e97cac5c0979384df6df91f206bb74afe96"
+source = "git+https://evilpiepirate.org/git/ci-dashboard.git#f672fd7de73da0b0064a29b7fba48051590e3e1e"
 dependencies = [
  "anyhow",
  "clap",

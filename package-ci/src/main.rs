@@ -238,16 +238,18 @@ struct BuildState {
     /// Web root where ci.html is written. Defaults next to state_dir (the bash
     /// generator's /home/aptbcachefsorg/public_html), overridable via PUBLIC_HTML.
     public_html: PathBuf,
+    /// The bare repo, for naming a snapshot by git describe
+    git_repo: PathBuf,
 }
 
 impl BuildState {
-    fn new(state_dir: PathBuf) -> Self {
+    fn new(state_dir: PathBuf, git_repo: PathBuf) -> Self {
         let public_html = std::env::var_os("PUBLIC_HTML")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 state_dir.parent().unwrap_or(Path::new("/")).join("public_html")
             });
-        Self { state_dir, public_html }
+        Self { state_dir, public_html, git_repo }
     }
 
     /// Read the desired commit hash (written by post-receive hook)
@@ -375,26 +377,63 @@ impl BuildState {
     /// filesystem-as-state contract: builds/<id>/<job>/ each with a `status`
     /// file and a `log`. Best-effort — a failed render must not break a build.
     fn regenerate_html(&self) {
+        const PAGES: [(&str, &str); 2] = [("Snapshots", "ci.html"), ("Releases", "ci-releases.html")];
+
         let root = self.state_dir.join("builds");
         let tmpl = ci_dashboard::Template::parse("{commit}/{job}");
         let cols: Vec<String> = tmpl.column_names().iter().map(|s| s.to_string()).collect();
-        let jobs = Self::recent_builds(tmpl.discover(&root, &[]), BUILDS_ON_PAGE);
-        let opts = ci_dashboard::RenderOpts {
-            title: "bcachefs-tools CI".into(),
-            refresh_secs: 30,
-            // httpd maps /ci-builds → builds/, so {commit}/{job}/log resolves.
-            log_url_prefix: Some("/ci-builds".into()),
-            section_by: None,          // first column (commit) becomes the section
-            group_building_by: None,   // no shared toolchain to surface here
-            stuck_mins: 120,           // matches build_timeout; pid recovery is primary
-        };
-        let html = ci_dashboard::render(&jobs, &cols, &[], &opts, std::time::SystemTime::now());
+        let (releases, mut snapshots): (Vec<_>, Vec<_>) = tmpl.discover(&root, &[])
+            .into_iter()
+            .partition(|j| j.columns.first().is_some_and(|(_, id)| id.starts_with('v')));
 
-        let out = self.public_html.join("ci.html");
-        let tmp = out.with_extension("html.tmp");
-        if let Err(e) = std::fs::write(&tmp, &html).and_then(|_| std::fs::rename(&tmp, &out)) {
-            warn!("regenerate ci.html ({}): {e}", out.display());
+        let mut described = std::collections::HashMap::new();
+        for j in &mut snapshots {
+            if let Some((_, id)) = j.columns.first_mut() {
+                *id = described.entry(id.clone()).or_insert_with(|| self.describe(id)).clone();
+            }
         }
+
+        for ((label, file), jobs) in PAGES.into_iter().zip([snapshots, releases]) {
+            let jobs = Self::recent_builds(jobs, BUILDS_ON_PAGE);
+            let opts = ci_dashboard::RenderOpts {
+                title: format!("bcachefs-tools CI: {}", label.to_lowercase()),
+                refresh_secs: 30,
+                // httpd maps /ci-builds → builds/, so {commit}/{job}/log resolves.
+                log_url_prefix: Some("/ci-builds".into()),
+                section_by: None,          // first column (the build) becomes the section
+                group_building_by: None,   // no shared toolchain to surface here
+                stuck_mins: 120,           // matches build_timeout; pid recovery is primary
+                summary: false,
+                version_sort: true,
+                nav: PAGES.iter()
+                    .map(|&(l, f)| (l.to_string(), (f != file).then(|| f.to_string())))
+                    .collect(),
+            };
+            let html = ci_dashboard::render(&jobs, &cols, &[], &[], &opts, std::time::SystemTime::now());
+
+            let out = self.public_html.join(file);
+            let tmp = out.with_extension("html.tmp");
+            if let Err(e) = std::fs::write(&tmp, &html).and_then(|_| std::fs::rename(&tmp, &out)) {
+                warn!("regenerate {} ({}): {e}", file, out.display());
+            }
+        }
+    }
+
+    /// A snapshot's section name, @commit as `git describe` names it -
+    /// v1.40.1-105-g790007ae049b - so the page orders snapshots by release, as
+    /// it does releases; the commit itself if it can't be described.
+    fn describe(&self, commit: &str) -> String {
+        Command::new("git")
+            .env("GIT_DIR", &self.git_repo)
+            .args(["describe", "--tags", "--match", "v[0-9]*", "--abbrev=12", commit])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| commit.to_string())
     }
 
     fn log_path(&self, commit: &str, job_name: &str) -> PathBuf {
@@ -558,7 +597,7 @@ struct Orchestrator {
 
 impl Orchestrator {
     fn new(config: Config) -> Self {
-        let state = BuildState::new(config.state_dir.clone());
+        let state = BuildState::new(config.state_dir.clone(), config.git_repo.clone());
         Self {
             config,
             state,
@@ -1106,6 +1145,7 @@ mod tests {
             status:   "done".into(),
             since:    Some(std::time::SystemTime::UNIX_EPOCH
                            + Duration::from_secs(1_000_000 - secs_ago)),
+            checked:  None,
             extra:    vec![],
             has_log:  false,
             log_tail: None,

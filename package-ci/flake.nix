@@ -55,7 +55,7 @@
             # Bump this when Cargo.lock's ci-dashboard rev changes; the build
             # reports the correct value on mismatch.
             outputHashes = {
-              "ci-dashboard-0.1.0" = "sha256-StMbRH5YBT82lbuyfROIRNRH3gbxU4Y+PWUe1PAGCBg=";
+              "ci-dashboard-0.1.0" = "sha256-Pb0D1NiZq5LMmM8BTnYrgnLOHk68yLgM6NgxsgB5ABc=";
             };
           };
 
