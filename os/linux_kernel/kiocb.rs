@@ -196,8 +196,14 @@ impl<R, D> Owed<R, D> {
     }
 
     /// Its submitter's address space, this kthread in it till the guard's
-    /// dropped: for a worker doing its IO. None if a kthread submitted it.
+    /// dropped: for a worker doing its IO. None if a kthread submitted it, or
+    /// if this task has one of its own: the submitter, still running its IO.
     pub fn use_mm(&self) -> Option<KthreadMm<'_>> {
+        if let Some(mm) = Mm::current() {
+            crate::warn_on_once!(Some(mm) != self.mm);
+            return None;
+        }
+
         // SAFETY: the submitter's, held while its IO is: an async kiocb's
         // address space outlives the requests it has in flight, and a sync
         // one's caller waits

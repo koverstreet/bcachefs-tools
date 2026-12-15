@@ -190,7 +190,7 @@ pub fn uuid_to_fsid(uuid: &[u8; 16]) -> c::__kernel_fsid_t {
 
 /// A user task's address space, for a kthread to do the task's IO in.
 #[repr(transparent)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Mm(core::ptr::NonNull<c::mm_struct>);
 
 // for another thread to use: what it's for
