@@ -1613,6 +1613,12 @@ impl Fs {
         dev_in_fs(self.sb_lock().sb(), None, &sb, self.opts().no_splitbrain_check())
             .inspect_err(|e| prt!(err, "device not a member of fs: {}\n", e))?;
 
+        // a removal takes it out of devs[] before it clears its member
+        if state.devs()[dev_idx as usize].get().is_none() {
+            prt!(err, "device is being removed\n");
+            return self.throw(Errcode::device_has_been_removed);
+        }
+
         state.dev_attach_bdev(&mut sb, err)?;
 
         let ca = state.devs()[dev_idx as usize].get().expect("a device just attached");
