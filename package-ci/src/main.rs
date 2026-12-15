@@ -432,6 +432,61 @@ impl BuildState {
     fn result_dir(&self, commit: &str, job_name: &str) -> PathBuf {
         self.job_dir(commit, job_name).join("result")
     }
+
+    /// @job_name's result directory, emptied for a build to write: a retry's
+    /// results are new files, never the last run's rewritten - those may be
+    /// published, aptly's pool's hardlinks.
+    fn fresh_result_dir(&self, commit: &str, job_name: &str) -> Result<PathBuf> {
+        let dir = self.result_dir(commit, job_name);
+        match fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound =>
+                return Err(e).with_context(|| format!("emptying {}", dir.display())),
+            _ => {}
+        }
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        Ok(dir)
+    }
+
+    /// @key in $STATE_DIR/config, the KEY=value file publish.sh sources.
+    fn config_value(&self, key: &str) -> Result<String> {
+        let path = self.state_dir.join("config");
+        let config = fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        config.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().trim_matches('"').to_string())
+            .with_context(|| format!("{key} not set in {}", path.display()))
+    }
+
+    /// The packages a binary build made, debsigs-signed in place, once, as the
+    /// build finishes: published, they're aptly's - hardlinked into its pool,
+    /// under the index's checksums - and nothing may rewrite them.
+    fn sign_results(&self, commit: &str, job_name: &str) -> Result<()> {
+        let key = self.config_value("GPG_SIGNING_SUBKEY_FINGERPRINT")?;
+        let log = fs::OpenOptions::new().append(true)
+            .open(self.job_dir(commit, job_name).join("log"))
+            .context("opening the build log")?;
+        let mut debs: Vec<PathBuf> = fs::read_dir(self.result_dir(commit, job_name))
+            .context("reading the build's results")?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("deb" | "ddeb")))
+            .collect();
+        debs.sort();
+        for deb in debs {
+            writeln!(&log, "--- signing {} ---", deb.display())?;
+            let status = Command::new("debsigs")
+                .arg("--sign=origin")
+                .arg(format!("--default-key={key}"))
+                .arg(&deb)
+                .stdout(Stdio::from(log.try_clone()?))
+                .stderr(Stdio::from(log.try_clone()?))
+                .status()
+                .context("running debsigs")?;
+            anyhow::ensure!(status.success(), "debsigs failed signing {} ({status})", deb.display());
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -729,11 +784,20 @@ impl Orchestrator {
             match self.running[i].child.try_wait() {
                 Ok(Some(exit_status)) => {
                     let job = self.running.remove(i);
-                    let status = if exit_status.success() {
+                    let mut status = if exit_status.success() {
                         JobStatus::Done
                     } else {
                         JobStatus::Failed
                     };
+                    if status == JobStatus::Done && job.job_name != "source" && job.job_name != "publish" {
+                        if let Err(e) = self.state.sign_results(&job.commit, &job.job_name) {
+                            error!("[{}] {}: {:#}", short(&job.commit), job.job_name, e);
+                            let _ = fs::OpenOptions::new().append(true)
+                                .open(self.state.job_dir(&job.commit, &job.job_name).join("log"))
+                                .and_then(|mut log| writeln!(log, "ERROR: {e:#}"));
+                            status = JobStatus::Failed;
+                        }
+                    }
                     if status == JobStatus::Failed {
                         let tail = Self::log_tail(&self.state.job_dir(&job.commit, &job.job_name));
                         warn!("[{}] {} failed: {}", short(&job.commit), job.job_name, tail);
@@ -802,7 +866,7 @@ impl Orchestrator {
         let child = Command::new(&self.config.scripts_dir.join("build-source.sh"))
             .arg(&build.commit)
             .arg(&self.config.git_repo)
-            .arg(self.state.result_dir(id, "source"))
+            .arg(self.state.fresh_result_dir(id, "source")?)
             .arg(&self.config.rust_version)
             .arg(&tag)
             .stdout(Stdio::from(log_file.try_clone()?))
@@ -828,8 +892,7 @@ impl Orchestrator {
             .context("creating binary build log")?;
 
         let source_result = self.state.result_dir(commit, "source");
-        let build_result = self.state.result_dir(commit, &name);
-        fs::create_dir_all(&build_result)?;
+        let build_result = self.state.fresh_result_dir(commit, &name)?;
 
         let child = if job.arch.is_remote() {
             // arm64: scp artifacts to farm1, build there, scp results back

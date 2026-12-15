@@ -44,9 +44,11 @@ Phase 2: binary builds (matrix)
   max 2 local + 1 remote concurrent
   then check-install.sh: the debs must install on the distro, and upgrade
   from its live release without removing a bcachefs package, or the job fails
+  then the orchestrator debsigs-signs the debs, once: the published copy is
+  aptly's, hardlinked into its pool, and is never rewritten
 
 Phase 3: publish
-  sign .debs with debsigs → aptly repo add → aptly snapshot → aptly publish
+  aptly repo add → aptly snapshot → aptly publish
   runs only when ALL builds are terminal (done or failed)
   publishes per-distro: only distros with ≥1 successful arch get published
   each repo keeps the KEEP_VERSIONS (5) newest versions and the one just published;

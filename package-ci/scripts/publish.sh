@@ -1,7 +1,8 @@
 #!/bin/bash
 # Publish built .deb packages to apt.bcachefs.org
 #
-# Signs .debs with debsigs, then includes them in aptly repos and publishes
+# Includes the builds' packages - debsigs-signed by the orchestrator as each
+# build finished, and never touched again - in aptly repos, and publishes them
 # to a staging directory. After aptly finishes, rsync with --delay-updates
 # copies to the live directory — each file is written to a temp name, then
 # renamed into place, so the live tree is never in an inconsistent state.
@@ -12,7 +13,7 @@
 # the repo is never replaced: republishing a commit (retrying a failed arch)
 # adds only what's missing, and a rebuild of a published package needs a new
 # version - same-version rebuilds are skipped with a warning. Once pruned, a
-# version is new again: publishing it re-adds it, re-signed. An arch whose build
+# version is new again: publishing it re-adds it. An arch whose build
 # failed keeps what it had until KEEP_VERSIONS newer versions have been published.
 #
 # Usage: publish.sh COMMIT [snapshot|release]
@@ -227,18 +228,6 @@ for distro in "${!DISTRO_DONE[@]}"; do
         else
             INCLUDE+=("$f")
         fi
-    done
-
-    # Signed here, as they go in, and nowhere else: aptly hardlinks what it
-    # adds into its pool, so re-signing a published file - a republish, after
-    # a retried arch - rewrites the pool's copy under the index's checksum.
-    for f in "${INCLUDE[@]}"; do
-        case "$f" in
-            *.deb|*.ddeb)
-                echo "  signing $(basename "$f")"
-                debsigs --verbose --default-key="$GPG_SIGNING_SUBKEY_FINGERPRINT" --sign=origin "$f"
-                ;;
-        esac
     done
 
     # repo add takes .deb/.dsc files directly (avoids needing signed .changes)
