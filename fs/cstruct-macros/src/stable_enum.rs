@@ -712,6 +712,22 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
     if let Some(nr) = &nr {
         out.extend(quote!(impl #name { pub const NR: #repr = #nr; }));
     }
+
+    let texts = e.variants.iter().map(|v| {
+        v.docs.iter().map(|l| l.strip_prefix(' ').unwrap_or(l)).collect::<Vec<_>>().join("\n")
+    });
+    let unknown = (e.kind == EnumKind::Open).then(|| quote!(_ => "",));
+    out.extend(quote! {
+        impl #name {
+            #[allow(unreachable_patterns)]
+            pub const fn doc(self) -> &'static str {
+                match self {
+                    #(Self::#names => #texts,)*
+                    #unknown
+                }
+            }
+        }
+    });
     // An array of a value per variant is indexed by it
     let idx = match e.kind {
         EnumKind::Open   => Some(quote!(i.0 as usize)),
