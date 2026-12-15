@@ -4,7 +4,7 @@ use bcachefs_kernel::btree::{bkey::BkeyI, bbpos::Bbpos, journal_overlay::Journal
 use bcachefs_kernel::{BbposRange, bbpos_range_parse};
 use bcachefs_kernel::journal::read::{
     entry_type, entry_btree_id, entry_log_str_eq,
-    journal_entry_missing_range, JsetEntryType, journal_ptrs_to_text,
+    journal_missing, JsetEntryType, journal_ptrs_to_text,
 };
 use bcachefs_kernel::journal::validate::journal_entry_to_text;
 use bcachefs_kernel::fs::Fs;
@@ -742,8 +742,7 @@ pub(crate) fn list_journal_run(
                 seq = p_seq;
             }
 
-            while let Some(missing) = journal_entry_missing_range(fs, seq, p_seq) {
-                seq = missing.end;
+            if let Some(missing) = journal_missing(fs, seq, p_seq).last() {
                 min_seq_to_print = missing.end;
             }
 
@@ -788,8 +787,8 @@ pub(crate) fn list_journal_run(
         }
 
         // Print missing ranges
-        while let Some(missing) = journal_entry_missing_range(fs, seq, p_seq) {
-            if f.print_missing {
+        if f.print_missing {
+            for missing in journal_missing(fs, seq, p_seq) {
                 println!(
                     "missing {} entries at {}-{}{}",
                     missing.end - missing.start,
@@ -802,7 +801,6 @@ pub(crate) fn list_journal_run(
                     },
                 );
             }
-            seq = missing.end;
         }
 
         seq = p_seq + 1;

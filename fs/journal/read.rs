@@ -1084,76 +1084,54 @@ fn journal_devs(fs: &Fs, want: impl Fn(&Dev) -> bool, degraded: bool)
     Ok(devs)
 }
 
-pub fn journal_entry_missing_range(fs: &Fs, start: u64, end: u64) -> Option<Range<u64>> {
+/// The seqs in [@start, @end) that aren't blacklisted, as ranges: what's
+/// missing between two entries with nothing in between.
+pub fn journal_missing(fs: &Fs, mut start: u64, end: u64) -> impl Iterator<Item = Range<u64>> + '_ {
     assert!(start <= end);
 
-    if start == end {
-        return None;
-    }
-
-    let start = fs.journal_seq_blacklist.next_nonblacklisted(start);
-    if start >= end {
-        return None;
-    }
-
-    let missing = start..end.min(fs.journal_seq_blacklist.next_blacklisted(start));
-    (!missing.is_empty()).then_some(missing)
+    core::iter::from_fn(move || {
+        start = fs.journal_seq_blacklist.next_nonblacklisted(start);
+        if start >= end {
+            return None;
+        }
+        let missing = start..end.min(fs.journal_seq_blacklist.next_blacklisted(start));
+        start = missing.end;
+        Some(missing)
+    })
 }
 
-/*
- * Returns true if any seq in [start_seq, end_seq] is missing from
- * the entries (excluding blacklisted ranges). Used to decide whether
- * to fall back to a full per-device journal read after the bsearch fast
- * path; the bsearch on any single device may legitimately have gaps on
- * multi-device + replication setups, but the union across devices must
- * cover the live range.
- */
-fn journal_has_any_missing(fs: &Fs, entries: &JournalEntries, start_seq: u64, end_seq: u64) -> bool {
-    let mut seq = start_seq;
-
-    /* From start_seq: entries before it are only kept for the journal scrub */
-    for i in entries.kept_from(fs, start_seq) {
-        if journal_entry_missing_range(fs, seq, i.seq()).is_some() {
-            return true;
-        }
-        seq = i.seq() + 1;
-    }
-    journal_entry_missing_range(fs, seq, end_seq + 1).is_some()
+/// The gaps in the kept entries from @start - entries before it are only
+/// kept for the journal scrub: each range missing, and the entries either
+/// side of it.
+fn journal_gaps<'a>(fs: &'a Fs, entries: &'a JournalEntries, start: u64)
+    -> impl Iterator<Item = (Range<u64>, Option<&'a Replay>, &'a Replay)> + 'a
+{
+    let mut prev: Option<&Replay> = None;
+    entries.kept_from(fs, start).flat_map(move |i| {
+        let before = prev.replace(i);
+        journal_missing(fs, before.map_or(start, |p| p.seq() + 1), i.seq()).map(move |m| (m, before, i))
+    })
 }
 
 fn journal_check_for_missing(fs: &Fs, entries: &JournalEntries, start_seq: u64, end_seq: u64)
     -> Result<(), BchError>
 {
-    let mut prev: Option<&Replay> = None;
-    /* Sequence number we expect to find next, to check for missing entries */
-    let mut seq = start_seq;
+    for (missing, prev, i) in journal_gaps(fs, entries, start_seq) {
+        let mut buf = Printbuf::new();
+        prt!(&mut buf, "journal entries {}-{} missing! (replaying {}-{})",
+             missing.start, missing.end - 1, start_seq, end_seq);
 
-    /* From start_seq: entries before it are only kept for the journal scrub */
-    for i in entries.kept_from(fs, start_seq) {
-        assert!(seq <= i.seq());
-
-        while let Some(missing) = journal_entry_missing_range(fs, seq, i.seq()) {
-            let mut buf = Printbuf::new();
-            prt!(&mut buf, "journal entries {}-{} missing! (replaying {}-{})",
-                 missing.start, missing.end - 1, start_seq, end_seq);
-
-            if let Some(prev) = prev {
-                prt!(&mut buf, "\n{} at ", prev.seq());
-                journal_ptrs_to_text(&mut buf, fs, prev);
-                prt!(&mut buf, " size {}", prev.jset_unvalidated().sectors(fs.block_bits()));
-            }
-
-            prt!(&mut buf, "\n{} at ", i.seq());
-            journal_ptrs_to_text(&mut buf, fs, i);
-            prt!(&mut buf, ", continue?");
-
-            fsck_err!(fs, journal_entries_missing, "{}", buf)?;
-
-            seq = missing.end;
+        if let Some(prev) = prev {
+            prt!(&mut buf, "\n{} at ", prev.seq());
+            journal_ptrs_to_text(&mut buf, fs, prev);
+            prt!(&mut buf, " size {}", prev.jset_unvalidated().sectors(fs.block_bits()));
         }
 
-        prev = Some(i);
-        seq = i.seq() + 1;
+        prt!(&mut buf, "\n{} at ", i.seq());
+        journal_ptrs_to_text(&mut buf, fs, i);
+        prt!(&mut buf, ", continue?");
+
+        fsck_err!(fs, journal_entries_missing, "{}", buf)?;
     }
     Ok(())
 }
@@ -1325,8 +1303,6 @@ fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchErro
 }
 
 pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
-    let bsearch_used = !fs.opts.read_entire_journal.get();
-
     let mut not_rw = fs.not_rw();
     let (entries, rewind_ranges) = not_rw.split::<(Mut<field!(journal_keys.*.entries)>,
                                                    Mut<field!(journal.rewind_ranges)>)>();
@@ -1366,12 +1342,13 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
                 0       => info.last_seq,
                 rewind  => info.last_seq.min(rewind),
             };
-            !journal_has_any_missing(fs, entries, need_from, info.replay_end)
+            /* to replay_end: what's past it, newest_flush() marked ignored */
+            journal_gaps(fs, entries, need_from).next().is_none()
         }
     };
 
     let mut newest = newest_flush(fs, state.entries)?;
-    if bsearch_used && !read_whole(&newest, state.entries) {
+    if !fs.opts.read_entire_journal.get() && !read_whole(&newest, state.entries) {
         /*
          * Re-read every journal bucket on every member device that could
          * have used the bsearch fast path (nr > 32), in parallel, each
