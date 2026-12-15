@@ -354,8 +354,8 @@ pub fn run_bindgen(out: &str, clang_args: &[String], blocklist_dirs: &[String]) 
     let result = Command::new(&bindgen).args(&a).output().unwrap_or_else(|e| {
         panic!("could not run {bindgen:?}: {e}\n\
                 bindgen generates the Rust bindings to the kernel APIs bcachefs uses \
-                that the kernel's own don't cover: install it with `cargo install \
-                bindgen-cli`, or set $BINDGEN to its path")
+                that the kernel's own don't cover. fs/Makefile.rust builds it, from \
+                os/linux_kernel/bindgen, and passes it as $BINDGEN")
     });
     if !result.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&result.stderr));

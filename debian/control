@@ -58,7 +58,8 @@ Depends: ${misc:Depends},
 	 xz-utils,
 	 rustc (>= 1.89),
 	 rust-src (>= 1.89),
-	 bindgen,
+	 cargo,
+	 libclang-dev,
 	 initramfs-tools | linux-initramfs-tool,
 	 linux-headers-generic (>= 6.16) |
 	 linux-headers-generic-hwe-24.04 (>= 6.16) |

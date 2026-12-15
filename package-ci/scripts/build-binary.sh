@@ -178,12 +178,6 @@ EOF
     fi
     rm -f "$SHIM"
 
-    # os/linux_kernel/codegen.rs shells out to the bindgen CLI (since the nix-bindgen-cli
-    # switch); the build env must provide it on PATH. Pin to the bindgen library
-    # version used in-tree (bch_bindgen/Cargo.toml) so codegen's flags match.
-    # Installed into the cached image, so it's compiled once per distro×arch.
-    crun 'cargo install bindgen-cli --version 0.72.1 --locked --root /usr/local'
-
     # Clean apt caches to keep the image small
     crun 'apt-get clean && rm -rf /var/lib/apt/lists/*'
 

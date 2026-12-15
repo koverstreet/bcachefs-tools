@@ -165,14 +165,12 @@ Requires:       python3
 Requires:       openssl
 Requires:       xz
 # The module is part Rust: the kernel's own Rust support if the toolchain
-# matches it, else bcachefs's vendored copy, which needs rust-src and bindgen.
+# matches it, else bcachefs's vendored copy; rust-src either way. cargo builds
+# it, and the build's own bindgen, which loads libclang.
 Requires:       rust >= %{MSRV}
 Requires:       rust-src
-%if 0%{?suse_version}
-Requires:       rust-bindgen
-%else
-Requires:       bindgen-cli
-%endif
+Requires:       cargo
+Requires:       clang-devel
 
 Obsoletes:      fuse-bcachefs < %{version}-%{release}
 
