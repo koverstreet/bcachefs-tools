@@ -214,7 +214,7 @@ impl Mm {
 
 /// A kthread in a user task's address space, for as long as what holds it is
 /// borrowed: kthread_unuse_mm() on drop.
-pub struct KthreadMm<'a>(Mm, core::marker::PhantomData<&'a ()>);
+pub struct KthreadMm<'a>(Mm, core::marker::PhantomData<(&'a (), *const ())>);
 
 impl Drop for KthreadMm<'_> {
     fn drop(&mut self) {
