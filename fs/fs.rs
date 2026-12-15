@@ -936,6 +936,10 @@ impl Fs {
             if opts.journal_rewind.get() != 0 {
                 w.fsck.set(true);
             }
+
+            if opts.journal_ignore_blacklist.get() {
+                w.read_entire_journal.set(true);
+            }
         }
 
         if !(self.feature(SbFeature::small_image) || self.feature(SbFeature::no_default_sb)) ||

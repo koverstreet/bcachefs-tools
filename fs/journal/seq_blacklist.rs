@@ -73,15 +73,23 @@ impl SbFieldOps for Section {
     /// no section: nothing's published, and lookups find nothing.
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         let Some(bl) = sb.field::<Section>() else { return Ok(()) };
-
-        sb.writer::<field!(journal_seq_blacklist)>().rebuild(bl.start.len(), |t| {
-            for (t, e) in t.iter_mut().zip(&bl.start) {
-                t.start = e.start.get();
-                t.end   = e.end.get();
-            }
-            Eytzinger0::sort_by(t, |l, r| l.start.cmp(&r.start));
-        }).map_err(|_| fs.err(Errcode::ENOMEM_blacklist_table_init))
+        table_set(fs, sb, &bl.start)
     }
+}
+
+/// The table, @ranges.
+fn table_set(fs: &Fs, sb: &SbLockGuard<'_>, ranges: &[JournalSeqBlacklistEntry]) -> Result<(), BchError> {
+    if ranges.is_empty() {
+        return Ok(());
+    }
+
+    sb.writer::<field!(journal_seq_blacklist)>().rebuild(ranges.len(), |t| {
+        for (t, e) in t.iter_mut().zip(ranges) {
+            t.start = e.start.get();
+            t.end   = e.end.get();
+        }
+        Eytzinger0::sort_by(t, |l, r| l.start.cmp(&r.start));
+    }).map_err(|_| fs.err(Errcode::ENOMEM_blacklist_table_init))
 }
 
 // ── The table, in memory ─────────────────────────────────────────────────────
@@ -95,6 +103,10 @@ impl SbFieldOps for Section {
 // The ranges recovery adds are in the table, for the btree node reads, but
 // not in the superblock until the journal starts: nothing writes a seq they
 // cover before then, and a recovery that fails before then leaves none behind.
+//
+// journal_ignore_blacklist, for a newest range covering entries we need -
+// from a recovery that replayed from a stale flush entry - leaves it out of
+// the table: the journal's start writes the section without it.
 //
 // That loses nothing gc needs: the only marks made before the last rebuild are
 // the journal read's, on ranges of entries still on disk, which gc keeps
@@ -181,7 +193,7 @@ impl Fs {
         }).map_err(|_| self.err(Errcode::ENOMEM_blacklist_table_init))
     }
 
-    /// The table into the superblock, and written, if it's grown: by the
+    /// The table into the superblock, and written, if they differ: by the
     /// journal's start, before the journal can write a seq it covers.
     pub(crate) fn journal_seq_blacklist_write(&self) -> Result<(), BchError> {
         let mut sb = self.sb_lock();
@@ -193,7 +205,9 @@ impl Fs {
             return Ok(());
         }
 
-        {
+        if nr == 0 {
+            self.sb_resize(&mut sb).field_delete(SbFieldType::journal_seq_blacklist);
+        } else {
             let mut sb = self.sb_resize(&mut sb);
             let Some(f) = sb.field_resize::<Section>(sb_field_u64s::<Section>(nr)) else {
                 return self.throw(Errcode::ENOSPC_sb_journal_seq_blacklist);
@@ -207,9 +221,13 @@ impl Fs {
     }
 }
 
-/// At mount.
+/// At mount: the section's ranges - but the newest, with
+/// journal_ignore_blacklist.
 pub fn blacklist_table_initialize(fs: &Fs) -> Result<(), BchError> {
-    Section::to_cpu(fs, &mut fs.sb_lock())
+    let sb = fs.sb_lock();
+    let Some(bl) = sb.field::<Section>() else { return Ok(()) };
+    let newest = usize::from(fs.opts.journal_ignore_blacklist.get());
+    table_set(fs, &sb, &bl.start[..bl.start.len() - newest])
 }
 
 /// At the end of recovery: drop the ranges nothing was found in that are

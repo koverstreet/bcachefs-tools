@@ -454,6 +454,11 @@ pub struct Opts {
     #[opt(max = u64::MAX, flags = fs | mount)]
     pub journal_rewind: u64,
 
+    /// Read the entire journal, ignoring the newest journal sequence number
+    /// blacklist entry - which is dropped
+    #[opt(flags = fs | mount)]
+    pub journal_ignore_blacklist: bool,
+
     /// Percentage of filesystem capacity to leave undiscarded for journal rewind
     #[opt(max = 10, flags = fs | mount, sb = SbFieldExt::discard_buffer, default = 4)]
     pub journal_rewind_discard_buffer_percent: u8,
