@@ -650,11 +650,12 @@ pub fn delete_dead_key<'a, 't>(
     live_child: u32,
 ) -> Result<(), BchError> {
     let fs = t.fs();
+    let btree = iter.btree();
 
-    if live_child != 0 {
+    if live_child != 0 &&
+       (btree != Btree::damage || damage::inode_after_collapse(t, k.k.p.offset, k.k.p.snapshot, live_child)?) {
         assert!(fs.snapshots.exists(live_child), "migrating to missing snapshot {live_child}");
 
-        let btree = iter.btree();
         let dst = Bpos { snapshot: live_child, ..k.k.p };
 
         let mut dst_iter = BtreeIter::new(t, btree, dst,

@@ -189,6 +189,20 @@ fn inode_exists(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<bo
     Ok(iter.peek_slot(t)?.is_some_and(|k| k.is::<inode::Inodes>()))
 }
 
+pub(crate) fn inode_after_collapse(t: &TransAttempt<'_, '_>, inum: u64, dying: u32, live_child: u32)
+    -> Result<bool, BchError>
+{
+    let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, live_child), BtreeIterFlags::ALL_SNAPSHOTS);
+    let child = iter.peek_slot(t)?;
+    if child.is_some_and(|k| k.is::<inode::Inodes>()) {
+        return Ok(true);
+    }
+    if child.is_some_and(|k| !k.k.key_type().is_deleted()) {
+        return Ok(false);
+    }
+    inode_exists(t, inum, dying)
+}
+
 /// record_key(), for damage found after the fact, when the file may be gone
 /// too - a journal rewind can take its creation with it: a damage key for an
 /// inode that doesn't exist would only be check_damage's to delete.
