@@ -30,17 +30,16 @@ use cstruct_macros::MaybeZeroable;
  *   [last_seq ... replay_end]  [replay_end+1 ... cur_seq-1]  [cur_seq ...]
  *         replay these              blacklist these            new writes
  *
- * @last_seq:	Start of replay window — from last flush entry's last_seq.
- *		All entries >= last_seq are needed for recovery.
- *
- * @replay_end:	End of replay window — last flush entry's seq.
- *		Entries past this may exist on disk (noflush/torn writes)
- *		but are unreliable.
+ * The replay window is fs.journal_replay_seq_start and _end, which
+ * journal_read() sets: from the last flush entry's last_seq - all entries
+ * from there are needed for recovery - to its seq. Entries past that may
+ * exist on disk (noflush/torn writes) but are unreliable. 0 if there's no
+ * flush entry.
  *
  * @cur_seq:	First sequence number available for new journal writes.
  *		Initialized to highest on-disk entry + 1, then bumped
- *		further by recovery (+64 for unclean
- *		shutdown) and max'd with last blacklisted seq.
+ *		further by recovery after an unclean shutdown, and max'd
+ *		with last blacklisted seq.
  *		Must be strictly greater than every entry found on disk,
  *		including noflush/blacklisted entries — we must never
  *		reuse a sequence number that was already written.
@@ -49,8 +48,6 @@ use cstruct_macros::MaybeZeroable;
  */
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct JournalStartInfo {
-    pub last_seq: u64,
-    pub replay_end: u64,
     pub cur_seq: u64,
     pub clean: bool,
 }
@@ -137,7 +134,10 @@ impl Journal {
         }
 
         /* Clean filesystem? */
-        let last_seq = if info.last_seq != 0 { info.last_seq } else { cur_seq };
+        let last_seq = match fs.journal_replay_seq_start.get() {
+            0 => cur_seq,
+            s => s,
+        };
 
         pins::start(self, last_seq, cur_seq)?;
 

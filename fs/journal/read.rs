@@ -294,16 +294,17 @@ fn jset_csum_good(fs: &Fs, j: &Jset<Unvalidated>) -> (bool, Csum) {
 }
 
 struct ReadState<'a> {
-    entries:   &'a mut JournalEntries,
-    last_seq:  u64,
+    entries:      &'a mut JournalEntries,
+    last_seq:     u64,
+    last_seq_max: u64,
     /*
      * If the journal scrub will run: the newest flush entry before
      * last_seq. It can only rewind to a flush, so its first range starts
      * there, and we keep entries from there instead of from last_seq.
      * Neither ever goes backwards, so dropping below it is always safe.
      */
-    scrub:     bool,
-    scrub_seq: u64,
+    scrub:        bool,
+    scrub_seq:    u64,
 }
 
 type ReadLock<'a> = Locked<Mutex, ReadState<'a>>;
@@ -374,13 +375,9 @@ impl ReadState<'_> {
     fn entry_add(&mut self, fs: &Fs, ca: &Dev, entry_ptr: JournalPtr, j: &mut Jset<Unvalidated>)
         -> Result<(), BchError>
     {
-        let mut last_seq = if !j.no_flush() { j.last_seq.get() } else { 0 };
+        let last_seq = if !j.no_flush() { j.last_seq.get().min(self.last_seq_max) } else { 0 };
         let seq = j.seq.get();
         let read_entire_journal = fs.opts.read_entire_journal.get();
-
-        if last_seq != 0 && fs.opts.journal_rewind.get() != 0 {
-            last_seq = last_seq.min(fs.opts.journal_rewind.get());
-        }
 
         let oldest = fs.journal.oldest_seq_found_ondisk.get();
         if oldest == 0 || seq < oldest {
@@ -720,27 +717,6 @@ fn read_at<'b>(ca: &DevIoRef<DevReadRefKind>, bio: &'b mut BioBox<Bio<Buffer<IoB
     Ok(&mut bio.as_mut().get_mut().buf_mut()[..bytes])
 }
 
-/// A device's ring, as a read has it: its buckets, and the newest seq each
-/// bucket had when it was copied - from the reads before.
-struct RingCopy {
-    buckets: Vec<u64>,
-    seqs:    Vec<u64>,
-}
-
-impl RingCopy {
-    /// @ca's, copied out from under j->lock into room made outside it.
-    fn of(ca: &Dev) -> Result<Self, BchError> {
-        let nr = ca.journal.nr() as usize;
-        let (mut buckets, mut seqs) = (Vec::with_capacity(nr)?, Vec::with_capacity(nr)?);
-        ca.with_journal_ring(|r| {
-            assert_eq!(r.nr() as usize, nr, "{ca}: the journal ring's nr out of step with its published nr");
-            buckets.extend_from_slice(r.buckets()).expect("room made for the ring's buckets");
-            seqs.extend_from_slice(r.seqs()).expect("room made for the ring's seqs");
-        });
-        Ok(RingCopy { buckets, seqs })
-    }
-}
-
 /// The newest entry a read found, and where: the write head.
 struct WriteHead {
     seq:          u64,
@@ -782,7 +758,14 @@ struct DevReader<'a> {
 }
 
 impl<'a> DevReader<'a> {
-    fn new(fs: &'a Fs, ca: &'a DevIoRef<DevReadRefKind>, buckets: Vec<u64>) -> Result<Self, BchError> {
+    fn new(fs: &'a Fs, ca: &'a DevIoRef<DevReadRefKind>) -> Result<Self, BchError> {
+        let nr = ca.journal.nr() as usize;
+        let mut buckets = Vec::with_capacity(nr)?;
+        ca.with_journal_ring(|r| {
+            assert_eq!(r.nr() as usize, nr, "{}: the journal ring's nr out of step with its published nr", &**ca);
+            buckets.extend_from_slice(r.buckets()).expect("room made for the ring's buckets");
+        });
+
         let bytes = (ca.bucket_bytes() as usize).next_power_of_two();
         let buf = io_buf(bytes, Flags::empty()).map_err(|_| fs.err(Errcode::ENOMEM_journal_read_buf_realloc))?;
         let bio = BioBox::<Bio<Buffer<_>>>::new::<BchError, _>(
@@ -1031,8 +1014,7 @@ fn read_devices(fs: &Fs, read: &ReadLock<'_>, devs: Vec<DevIoRef<DevReadRefKind>
                 let ret = if ca.journal.nr() == 0 {
                     Ok(())
                 } else {
-                    RingCopy::of(ca)
-                        .and_then(|ring| DevReader::new(fs, io, ring.buckets))
+                    DevReader::new(fs, io)
                         .and_then(|r| r.read_device(read, full_read))
                         .map(|f| *found = Some(f))
                 };
@@ -1171,7 +1153,7 @@ fn journal_print_checksum_error(fs: &Fs, j: &Replay) {
  * The first journal read drops entries older than the most recent flush
  * entry's last_seq.  When rewinding, we need entries back to the rewind
  * target's last_seq.  Check all rewind ranges in journal.rewind_ranges
- * and re-read any buckets containing entries we need.
+ * and re-read the journal if they need entries we dropped.
  */
 pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
     let mut not_rw = fs.not_rw();
@@ -1196,39 +1178,22 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
         need_from = need_from.min(p.j.last_seq.get());
     }
 
-    if need_from == u64::MAX {
+    if need_from >= fs.journal_replay_seq_start.get() {
         return Ok(());
     }
 
     fs.log().info(message!(
         "journal rewind: re-reading entries {}-{}", need_from, fs.journal_replay_seq_start.get()));
 
-    if need_from >= fs.journal_replay_seq_start.get() {
-        return Ok(()); /* nothing extra needed */
-    }
-
     {
         stack_pin_init!(let read: ReadLock<'_> = new_lock!(ReadState {
-            entries:   &mut *entries,
-            last_seq:  need_from,
-            scrub:     false,
-            scrub_seq: 0,
+            entries:      &mut *entries,
+            last_seq:     need_from,
+            last_seq_max: need_from,
+            scrub:        false,
+            scrub_seq:    0,
         }));
-
-        for ca in journal_devs(fs, |ca| ca.journal.nr() != 0, false)?.iter() {
-            let RingCopy { buckets, seqs } = RingCopy::of(ca)?;
-            let mut r = DevReader::new(fs, ca, buckets)?;
-
-            for (i, &seq) in seqs.iter().enumerate() {
-                /* Only re-read buckets that might have entries we need */
-                if seq < need_from {
-                    continue;
-                }
-
-                r.read_bucket(&read, i)?;
-            }
-            r.found.merge(ca);
-        }
+        read_devices(fs, &read, journal_devs(fs, |_| true, false)?, true)?;
     }
 
     /*
@@ -1248,7 +1213,7 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
 enum Newest {
     Nothing,
     NoFlush { cur_seq: u64 },
-    Flush(JournalStartInfo),
+    Flush { cur_seq: u64, last_seq: u64, replay_end: u64, clean: bool },
 }
 
 /*
@@ -1291,12 +1256,12 @@ fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchErro
 
         validate::jset_last_seq_check(fs, validate::jset_head_mut(i.j.as_bytes_mut()), ValidateFlags::empty())?;
 
-        return Ok(Newest::Flush(JournalStartInfo {
+        return Ok(Newest::Flush {
             cur_seq,
             last_seq:   i.j.last_seq.get(),
             replay_end: i.seq(),
             clean:      i.jset_unvalidated().empty(),
-        }));
+        });
     }
 
     Ok(if cur_seq == 0 { Newest::Nothing } else { Newest::NoFlush { cur_seq } })
@@ -1308,9 +1273,10 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
                                                    Mut<field!(journal.rewind_ranges)>)>();
     stack_pin_init!(let read: ReadLock<'_> = new_lock!(ReadState {
         entries,
-        last_seq:  0,
-        scrub:     fs.journal_scrub_will_run(),
-        scrub_seq: 0,
+        last_seq:     0,
+        last_seq_max: match fs.opts.journal_rewind.get() { 0 => u64::MAX, rewind => rewind },
+        scrub:        fs.journal_scrub_will_run(),
+        scrub_seq:    0,
     }));
 
     /*
@@ -1334,21 +1300,16 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
      * devices' entries. If anything's missing - or there's no flush entry
      * - fall back to a full per-device read, before using any of it.
      */
-    let read_whole = |newest: &Newest, entries: &JournalEntries| match newest {
+    let read_whole = |newest: &Newest, state: &ReadState<'_>| match newest {
         Newest::Nothing         => true,
         Newest::NoFlush { .. }  => false,
-        Newest::Flush(info)     => {
-            let need_from = match fs.opts.journal_rewind.get() {
-                0       => info.last_seq,
-                rewind  => info.last_seq.min(rewind),
-            };
-            /* to replay_end: what's past it, newest_flush() marked ignored */
-            journal_gaps(fs, entries, need_from).next().is_none()
-        }
+        /* to replay_end: what's past it, newest_flush() marked ignored */
+        &Newest::Flush { last_seq, .. } =>
+            journal_gaps(fs, state.entries, last_seq.min(state.last_seq_max)).next().is_none(),
     };
 
     let mut newest = newest_flush(fs, state.entries)?;
-    if !fs.opts.read_entire_journal.get() && !read_whole(&newest, state.entries) {
+    if !fs.opts.read_entire_journal.get() && !read_whole(&newest, &state) {
         /*
          * Re-read every journal bucket on every member device that could
          * have used the bsearch fast path (nr > 32), in parallel, each
@@ -1367,7 +1328,7 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         newest = newest_flush(fs, state.entries)?;
     }
 
-    let mut info = match newest {
+    let (cur_seq, last_seq, replay_end, clean) = match newest {
         Newest::Nothing => {
             fs.log().info(message!("journal read done, but no entries found"));
             return Ok(JournalStartInfo::default());
@@ -1375,15 +1336,15 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         Newest::NoFlush { cur_seq } => {
             fsck_err_on!(fs, !fs.sb.clean.get(), dirty_but_no_journal_entries_post_drop_nonflushes,
                          "journal read done, but no entries found after dropping non-flushes")?;
-            return Ok(JournalStartInfo { cur_seq, ..Default::default() });
+            return Ok(JournalStartInfo { cur_seq, clean: false });
         }
-        Newest::Flush(info) => info,
+        Newest::Flush { cur_seq, last_seq, replay_end, clean } => (cur_seq, last_seq, replay_end, clean),
     };
 
-    let mut drop_before = info.last_seq;
+    let mut drop_before = last_seq;
     {
         let mut buf = Printbuf::new();
-        prt!(&mut buf, "journal read done, replaying entries {}-{}", info.last_seq, info.replay_end);
+        prt!(&mut buf, "journal read done, replaying entries {}-{}", last_seq, replay_end);
 
         /*
          * Drop blacklisted entries and entries older than last_seq (or start of
@@ -1402,9 +1363,8 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
             prt!(&mut buf, " (rewinding from {})", rewind);
         }
 
-        info.last_seq = drop_before;
-        if info.replay_end + 1 != info.cur_seq {
-            prt!(&mut buf, " (unflushed {}-{})", info.replay_end + 1, info.cur_seq - 1);
+        if replay_end + 1 != cur_seq {
+            prt!(&mut buf, " (unflushed {}-{})", replay_end + 1, cur_seq - 1);
         }
 
         /*
@@ -1435,9 +1395,12 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         }
     }
 
-    journal_check_for_missing(fs, state.entries, drop_before, info.replay_end)?;
+    journal_check_for_missing(fs, state.entries, drop_before, replay_end)?;
     validate_kept(fs, rewind_ranges, state.entries, drop_before)?;
-    Ok(info)
+
+    fs.journal_replay_seq_start.set(drop_before);
+    fs.journal_replay_seq_end.set(replay_end);
+    Ok(JournalStartInfo { cur_seq, clean })
 }
 
 fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<JournalRewindRange>, entries: &mut JournalEntries, drop_before: u64)
