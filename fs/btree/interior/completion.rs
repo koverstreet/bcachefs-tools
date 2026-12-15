@@ -401,7 +401,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
      */
 
     trans.unlock();
-    let mut new_nodes: ArrayVec<BtreeNodeRef, UPDATE_NODES_MAX> = ArrayVec::new();
+    let mut new_nodes: ArrayVec<(BtreeNodeRef, u64), UPDATE_NODES_MAX> = ArrayVec::new();
     let ret = {
         let _commit_lock = fs.btree.interior_updates.commit_lock.lock();
 
@@ -429,9 +429,9 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
             let Pointee::Node { b: r, .. } = i.to else { continue };
             let b = r.node(fs);
 
+            new_nodes.push((r, b.hash_val()));
             b.will_make_reachable.clear(NonNull::from(u));
             b.flags.set_will_make_reachable(false, Release);
-            new_nodes.push(r);
         }
         ret
     };
@@ -536,17 +536,20 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
 
     fs.journal.pin_drop(&u.journal);
 
-    for b in new_nodes {
+    for (b, hash) in new_nodes {
+        if hash == 0 {
+            continue;
+        }
         let b = b.node(fs);
         /*
-         * Unarmed take: new nodes are dirty until
-         * written, hence unreclaimable - the reuse
-         * race can't reach them, and a spurious skip
-         * here would leave a node that never gets its
-         * write kicked.
+         * Clearing will_make_reachable lets another thread write and reclaim
+         * the node before this kick. Its new owner may need the open buckets
+         * we release below: don't wait on a different node at the same address.
          */
-        let _ = trans.node_locked_do(&b.c, SIX_LOCK_read, 0, |paths, idx| {
-            node_write_if_need(&trans, paths, idx, b.c.level());
+        let _ = trans.node_locked_do(&b.c, SIX_LOCK_read, hash, |paths, idx| {
+            if b.hash_val() == hash {
+                node_write_if_need(&trans, paths, idx, b.c.level());
+            }
             Ok(())
         });
     }
