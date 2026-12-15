@@ -70,9 +70,24 @@ if [ -n "${PREV_DIR:-}" ]; then
     PREV_MOUNT=(--volume "$PREV_DIR:/prev:ro")
 fi
 
+# The live suite: on the host that publishes it, its tree, mounted - a
+# container there can't reach the host's own address (podman's pasta gives
+# the container that address); elsewhere, over https. The published pool is
+# symlinks into aptly's, so both are mounted where they are on the host.
+LIVE_URI="https://apt.bcachefs.org/$DISTRO/"
+LIVE_MOUNT=()
+CONFIG="${STATE_DIR:-/home/aptbcachefsorg/package-ci}/config"
+if [ -f "$CONFIG" ]; then
+    # shellcheck source=/dev/null
+    source "$CONFIG"
+    LIVE_ROOT="${PUBLISH_ROOT:-$APTLY_ROOT/public}"
+    LIVE_URI="file:$LIVE_ROOT/$DISTRO/"
+    LIVE_MOUNT=(--volume "$APTLY_ROOT:$APTLY_ROOT:ro" --volume "$LIVE_ROOT:$LIVE_ROOT:ro")
+fi
+
 in_container() {
     podman run --rm \
-        --volume "$RESULT_DIR:/result:ro" "${PREV_MOUNT[@]}" \
+        --volume "$RESULT_DIR:/result:ro" "${PREV_MOUNT[@]}" "${LIVE_MOUNT[@]}" \
         --env DEBIAN_FRONTEND=noninteractive \
         "$BASE_IMAGE" bash -euc "$1"
 }
@@ -116,7 +131,12 @@ if [ -z "${PREV_DIR:-}" ]; then
         echo "skipped: no keyring package to verify the live suite with"
         exit 0
     fi
-    status=$(curl -sS -o /dev/null -w '%{http_code}' "$LIVE")
+    if [ -n "${LIVE_ROOT:-}" ]; then
+        LIVE="$LIVE_ROOT/$DISTRO/dists/bcachefs-tools-$SUITE/InRelease"
+        status=$([ -f "$LIVE" ] && echo 200 || echo 404)
+    else
+        status=$(curl -sS -o /dev/null -w '%{http_code}' "$LIVE")
+    fi
     case "$status" in
         200) ;;
         404)
@@ -145,7 +165,7 @@ in_container "
         dpkg-deb -x /result/$KEYRING /keyring
         cat > /etc/apt/sources.list.d/apt.bcachefs.org.sources <<EOF
 Types: deb
-URIs: https://apt.bcachefs.org/$DISTRO/
+URIs: $LIVE_URI
 Suites: bcachefs-tools-$SUITE
 Components: main
 Signed-By: /keyring/usr/share/keyrings/bcachefs-archive-keyring.pgp
