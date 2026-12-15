@@ -33,14 +33,20 @@ apt install -y pkg-config libblkid-dev \
     libclang-dev debhelper systemd-dev
 ```
 
-The kernel module and DKMS build also require the kernel's headers, and Rust:
-rustc (>= 1.89), rust-src and bindgen - the command, `cargo install
-bindgen-cli`, which the build runs on the kernel's headers; set `$BINDGEN` if
-`$PATH` won't find it. If the kernel was built with Rust and
-your rustc matches the one it was built with, the module uses the kernel's own
-Rust support; otherwise it builds bcachefs's vendored copy, which is what needs
-rust-src. Installing the userspace dependencies does not by itself establish
-that the distribution kernel is supported.
+The kernel module and DKMS build also require the kernel's headers, libclang,
+and Rust: rustc (>= 1.89) and its rust-src, whichever way the module is built.
+If the kernel was built with Rust and your rustc matches the one it was built
+with, the module can use the kernel's own Rust support; otherwise it builds
+bcachefs's vendored copy. The build makes its own bindgen, at the version
+Cargo.lock pins - a bindgen you have installed isn't used.
+
+DKMS builds as root, so these have to be root's toolchain: the distribution's
+rust and rust-src packages, or with rustup, `rustup component add rust-src` run
+as root. A rustup toolchain in your own home directory isn't the one DKMS
+sees.
+
+Installing the userspace dependencies does not by itself establish that the
+distribution kernel is supported.
 
 Fedora: install build dependencies either with `dnf builddep bcachefs-tools` or with:
 ```shell
@@ -60,7 +66,7 @@ zypper in -y libblkid-devel liburcu-devel \
 Arch: install bcachefs-tools-git from the AUR.
 Or to build from source, install build dependencies with
 ```shell
-pacman -S base-devel liburcu zstd llvm
+pacman -S base-devel liburcu zstd llvm clang rust rust-src
 ```
 
 Then, just `make && make install`
