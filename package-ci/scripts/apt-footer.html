@@ -1,0 +1,47 @@
+<hr>
+<h2>Adding this repository</h2>
+<pre><code>sudo wget -qO /usr/share/keyrings/bcachefs-archive-keyring.pgp https://apt.bcachefs.org/bcachefs-archive-keyring.pgp
+@FINGERPRINTS@
+
+sudo tee /etc/apt/sources.list.d/apt.bcachefs.org.sources > /dev/null &lt;&lt;SOURCES
+Types: deb deb-src
+URIs: https://apt.bcachefs.org/$(. /etc/os-release && echo ${UBUNTU_CODENAME:-$VERSION_CODENAME})/
+Suites: bcachefs-tools-release
+Components: main
+Architectures: $(dpkg --print-architecture)
+Signed-By: /usr/share/keyrings/bcachefs-archive-keyring.pgp
+SOURCES
+
+sudo apt update
+sudo apt install bcachefs-tools
+</code></pre>
+<p>bcachefs-tools pulls in <code>bcachefs-archive-keyring</code>, which takes over
+the downloaded keyring: when the repository's signing key changes, the new
+key arrives as an upgrade of that package. A setup from the older
+instructions - the key in <code>/etc/apt/keyrings</code> - is moved over to it
+when the package is installed.</p>
+<p><strong>Important:</strong> packages are built per distribution — the URI must
+name <em>your</em> release codename (the snippet above fills it in from
+<code>/etc/os-release</code> — for a derivative such as Mint, the Ubuntu release
+it's based on). Repositories exist for the directories listed
+above (e.g. <code>trixie</code>, <code>forky</code>,
+<code>resolute</code>); <code>unstable</code> is built
+against Debian sid and its dependencies will often not be installable on
+stable releases. If you previously configured this repo with
+<code>unstable</code> in the URI and you're not on sid, edit
+<code>/etc/apt/sources.list.d/apt.bcachefs.org.sources</code> and replace it
+with your codename.</p>
+<p><strong>Debian 13 (trixie)</strong> needs trixie-backports:
+<code>bcachefs-kernel-dkms</code> needs a kernel 6.16 or later, and trixie's own
+is older. Before installing <code>bcachefs-tools</code>, enable backports and
+install a kernel and its headers from it:</p>
+<pre><code>echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list
+sudo apt update
+sudo apt install -t trixie-backports linux-image-$(dpkg --print-architecture) linux-headers-$(dpkg --print-architecture)
+</code></pre>
+<p>Its Rust toolchain is trixie's own rustc-web.</p>
+<p><strong>Note:</strong> For latest <code>git master</code> packages, replace <code>bcachefs-tools-release</code> with <code>bcachefs-tools-snapshot</code>.</p>
+<p>Stable channel: <code>Suites: bcachefs-tools-release</code></p>
+<p>Snapshot/nightly channel: <code>Suites: bcachefs-tools-snapshot</code></p>
+<p>For more information, see the <a href="https://wiki.debian.org/DebianRepository/UseThirdParty">Debian third-party repository guide</a>.</p>
+<p>Binary <code>.deb</code> packages are signed with <a href="https://manpages.debian.org/debsigs">debsigs</a>. Source artifacts can be verified using <a href="https://github.com/sigstore/rekor">Rekor</a>.</p>
