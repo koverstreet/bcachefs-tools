@@ -97,6 +97,9 @@ CARGO=cargo $(CARGO_ARGS)
 
 # Cold paths out of line, as the module's are: fs/Makefile.rust
 export RUSTFLAGS:=$(RUSTFLAGS) -C default-linker-libraries -C llvm-args=-hot-cold-split=true
+ifdef CARGO_BUILD_TARGET
+export RUSTFLAGS+=-C linker=$(CC)
+endif
 
 # Only query pkg-config for targets that compile or do a full install.
 # Targets like install_dkms and clean don't need build dependencies.

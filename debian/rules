@@ -17,12 +17,10 @@ include /usr/share/dpkg/default.mk
 include /usr/share/dpkg/buildtools.mk
 include /usr/share/rustc/architecture.mk
 
-export DEB_HOST_RUST_TYPE
-export DEB_HOST_GNU_TYPE
-
-export PATH := /usr/share/cargo/bin:$(PATH)
+# cargo, not dh-cargo's /usr/share/cargo/bin/cargo: that unsets RUSTFLAGS, and
+# the Makefile's link a cross build with the cross compiler. CARGO_HOME is in
+# the tree because a build's HOME doesn't exist.
 export CARGO_HOME = $(CURDIR)/debian/cargo_home
-export DEB_CARGO_CRATE = bcachefs-tools_$(DEB_VERSION_UPSTREAM)
 
 export PKG_CONFIG = ${DEB_HOST_MULTIARCH}-pkg-config
 export PKG_CONFIG_PATH = /usr/lib/${DEB_HOST_MULTIARCH}/pkgconfig:/usr/share/pkgconfig
