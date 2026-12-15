@@ -252,7 +252,8 @@ fn generate_cli_doc() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let tables = [("cli-reference", out), ("opts-table", opts_table())];
+    let tables = [("cli-reference", out), ("opts-table", opts_table()),
+                  ("upgrade-downgrade", upgrade_downgrade_table())];
     for (key, text) in tables.into_iter().chain(enum_lists()) {
         let path = dir.join(format!("{key}.tex"));
         if let Err(e) = std::fs::write(&path, &text) {
@@ -416,6 +417,46 @@ fn enum_lists() -> Vec<(&'static str, String)> {
                                         |v: MetadataVersion| Some(format!("{}.{}", v.major(), v.minor())), plain)),
         ("recovery-passes",   enum_list("recovery-passes", None, Some(RecoveryPass::doc), none, pass_notes)),
     ]
+}
+
+fn upgrade_downgrade_table() -> String {
+    use bcachefs_kernel::sb::downgrade::TABLES;
+    use std::fmt::Write;
+
+    let mut out = String::new();
+    out.push_str("% Generated from the upgrade and downgrade tables by bcachefs _doc_gen - do not edit\n\n");
+    out.push_str("\\small\n");
+
+    for (name, table) in TABLES {
+        writeln!(out, "\\paragraph{{{name}}}").unwrap();
+        out.push_str("\\begin{description}\n");
+
+        for row in table.iter() {
+            let mut passes: Vec<String> = row.passes.into_iter().map(|p| p.to_string()).collect();
+            if row.all_fsck {
+                passes.push("every fsck pass".into());
+            }
+            let why: Vec<_> = row.why.iter().map(|l| l.trim()).collect();
+
+            writeln!(out, "\\item[\\texttt{{{}}}] \\hfill \\\\", escape_latex(&row.version.to_string())).unwrap();
+            if !why.is_empty() {
+                writeln!(out, "\t{} \\\\", escape_latex(&why.join(" "))).unwrap();
+            }
+            if !passes.is_empty() {
+                writeln!(out, "\t\\textit{{passes:}} \\texttt{{{}}} \\\\", escape_latex(&passes.join(", "))).unwrap();
+            }
+            if !row.errors.is_empty() {
+                let errors: Vec<String> = row.errors.iter().map(|e| e.to_string()).collect();
+                writeln!(out, "\t\\textit{{fixed silently:}} \\texttt{{{}}}", escape_latex(&errors.join(", "))).unwrap();
+            }
+            out.push('\n');
+        }
+
+        out.push_str("\\end{description}\n\n");
+    }
+
+    out.push_str("\\normalsize\n");
+    out
 }
 
 /*

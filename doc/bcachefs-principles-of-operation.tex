@@ -840,6 +840,16 @@ So: upgrading is automatic and, by default, never costs you the ability to go
 back; only an explicit incompatible upgrade does, and \texttt{bcachefs downgrade}
 undoes even that.
 
+\subsection{What upgrades and downgrades run}
+
+Each metadata version that needs work on the way up, or on the way back, names
+the recovery passes that do it, and the errors those passes will find and
+repair without reporting them --- what an old filesystem is expected to have,
+not damage. Upgrading past several versions runs the union of their passes. A
+filesystem with erasure-coded stripes runs its stripes rows as well.
+
+\bchdoc{upgrade-downgrade}
+
 \section{Management}
 
 \subsection{Formatting}

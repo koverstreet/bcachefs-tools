@@ -99,69 +99,110 @@ impl SbFieldOps for Section {
 
 /// What upgrading to - or downgrading from - @version needs: recovery passes
 /// to run, and errors they'll find that are to be fixed silently.
-struct UpDown {
-    version:  MetadataVersion,
+pub struct UpDown {
+    pub version:  MetadataVersion,
     /// Every fsck pass, as well as @passes.
-    all_fsck: bool,
-    passes:   RecoveryPasses,
-    errors:   &'static [SbErrorId],
+    pub all_fsck: bool,
+    pub passes:   RecoveryPasses,
+    pub errors:   &'static [SbErrorId],
+    pub why:      &'static [&'static str],
 }
 
-/// `version => [passes] (+ all_fsck), [errors];`
+/// `/// why` `version => [passes] (+ all_fsck), [errors];`
 macro_rules! table {
-    ($( $ver:ident => [$($pass:ident),*] $(+ $all:ident)?, [$($err:ident),*]; )*) => {
+    ($( $(#[doc = $why:literal])* $ver:ident => [$($pass:ident),*] $(+ $all:ident)?, [$($err:ident),*]; )*) => {
         &[$(UpDown {
             version:  MetadataVersion::$ver,
             all_fsck: false $(|| table!(@$all))?,
             passes:   RecoveryPasses::empty()$(.union(RecoveryPasses::$pass))*,
             errors:   &[$(SbErrorId::$err),*],
+            why:      &[$($why),*],
         }),*]
     };
     (@all_fsck) => { true };
 }
 
+pub const TABLES: &[(&str, &[UpDown])] = &[
+    ("Upgrading to",                      UPGRADE),
+    ("Upgrading to, with stripes",        UPGRADE_STRIPES),
+    ("Allowing incompatible features of", UPGRADE_INCOMPAT),
+    ("Downgrading from",                  DOWNGRADE),
+    ("Downgrading from, with stripes",    DOWNGRADE_STRIPES),
+];
+
 const UPGRADE: &[UpDown] = table! {
+    /// Subvolume roots get bi_subvol, subvolumes their master/snapshot flags
     snapshot_2                  => [] + all_fsck, [subvol_root_wrong_bi_subvol, subvol_not_master_and_not_snapshot];
+    /// Pre-1.0 format: the backpointers btree is built from the extents
     backpointers                => [] + all_fsck, [];
+    /// Pre-1.0 format: a full fsck, over the new inode encoding
     inode_v3                    => [] + all_fsck, [];
+    /// Pre-1.0 format: a full fsck, over the new extent type
     unwritten_extents           => [] + all_fsck, [];
+    /// The bucket_gens btree is built from the alloc keys
     bucket_gens                 => [bucket_gens_init] + all_fsck, [];
+    /// Pre-1.0 format: the LRUs are rebuilt
     lru_v2                      => [] + all_fsck, [];
+    /// Pre-1.0 format: the fragmentation LRU is built
     fragmentation_lru           => [] + all_fsck, [];
+    /// Pre-1.0 format: alloc keys' backpointers move to the backpointers btree
     no_bps_in_alloc_keys        => [] + all_fsck, [];
+    /// Pre-1.0 format: the snapshot_trees btree is built
     snapshot_trees              => [] + all_fsck, [];
+    /// Snapshot nodes get their depth and skiplist fields
     snapshot_skiplists          => [check_snapshots], [snapshot_bad_depth, snapshot_bad_skiplist];
+    /// Unlinked inodes go on the deleted_inodes list
     deleted_inodes              => [check_inodes], [unlinked_inode_not_on_deleted_list];
+    /// Reconcile scans for the work to queue
     rebalance_work              => [set_fs_needs_reconcile], [];
+    /// Subvolumes get fs_path_parent, from their dirents
     subvolume_fs_parent         => [check_dirents], [subvol_fs_path_parent_wrong];
+    /// The subvolume_children btree is built
     btree_subvolume_children    => [check_subvols], [subvol_children_not_set];
+    /// Each member's btree-allocated bitmap is marked
     mi_btree_bitmap             => [check_allocations], [btree_bitmap_not_marked];
+    /// Usage moves to the accounting btree: rebuilt from the keys
     disk_accounting_v2          => [check_allocations],
         [bkey_version_in_future, dev_usage_buckets_wrong, dev_usage_sectors_wrong,
          dev_usage_fragmented_wrong, accounting_mismatch];
+    /// Accounting keys are rewritten in the validated encoding
     disk_accounting_v3          => [check_allocations],
         [bkey_version_in_future, dev_usage_buckets_wrong, dev_usage_sectors_wrong,
          dev_usage_fragmented_wrong, accounting_mismatch, accounting_key_replicas_nr_devs_0,
          accounting_key_replicas_nr_required_bad, accounting_key_replicas_devs_unsorted,
          accounting_key_junk_at_end];
+    /// Per-inode accounting is added
     disk_accounting_inum        => [check_allocations], [accounting_mismatch];
+    /// Reconcile work accounting, which older versions miscounted, is recomputed
     rebalance_work_acct_fix     => [check_allocations], [accounting_mismatch];
+    /// Inode versions with descendants get has_child_snapshot
     inode_has_child_snapshots   => [check_inodes], [inode_has_child_snapshots_wrong];
+    /// Backpointers are rewritten with the bucket's gen
     backpointer_bucket_gen      => [check_extents_to_backpointers],
         [backpointer_to_missing_ptr, ptr_to_missing_backpointer];
+    /// Accounting keys are rewritten with the endianness fix
     disk_accounting_big_endian  => [check_allocations],
         [accounting_mismatch, accounting_key_replicas_nr_devs_0, accounting_key_junk_at_end];
+    /// Cached pointers get backpointers
     cached_backpointers         => [check_extents_to_backpointers], [ptr_to_missing_backpointer];
+    /// Stripes' blocks get backpointers
     stripe_backpointers         => [check_extents_to_backpointers], [ptr_to_missing_backpointer];
+    /// Directories above a casefolded one get has_case_insensitive
     inode_has_case_insensitive  => [check_inodes],
         [inode_has_case_insensitive_not_set, inode_parent_has_case_insensitive_not_set];
+    /// Per-btree-node accounting is added
     btree_node_accounting       => [check_allocations], [accounting_mismatch];
+    /// Reconcile's work btrees are built, and extents get their io options
     reconcile                   => [check_reconcile_work], [accounting_mismatch, extent_io_opts_not_set];
+    /// Alloc keys get their stripe index
     bucket_stripe_index         => [check_alloc_info, check_alloc_to_lru_refs],
         [alloc_key_stripe_refcount_wrong, stripe_to_missing_bucket_ref];
+    /// The need_discard btree is rebuilt, keyed by journal seq
     need_discard_by_journal_seq => [check_alloc_info],
         [need_discard_freespace_key_bad, need_discard_key_wrong,
          need_discard_freespace_key_to_invalid_dev_bucket];
+    /// The fragmentation LRU is rebuilt per device; inodes get the
+    /// has_inode_opts and ACL flags; snapshots and subvolumes their state fields
     per_dev_fragmentation_lru   => [check_allocations, check_lrus, check_alloc_to_lru_refs, check_inodes,
                                     check_xattrs, check_snapshots, check_subvols, delete_dead_snapshots],
         [accounting_mismatch, lru_entry_bad, alloc_key_to_missing_lru_entry,
@@ -169,14 +210,13 @@ const UPGRADE: &[UpDown] = table! {
          inode_has_default_acl_flag_wrong, snapshot_state_bad, subvol_state_bad];
 };
 
-/// What only a filesystem with stripes needs, on top of the version's row:
-/// past bucket_stripe_sectors, check_allocations, and the bucket sector
-/// counts it fixes silently; past inline_data_csum, the passes that move
-/// stripe backpointers, and their reconcile phys entries, to and from the
-/// stripe index's key, and the lru checks, for the stripe lru's split into
-/// copygc's and reuse's.
+/// What only a filesystem with stripes needs, on top of the version's row.
 const UPGRADE_STRIPES: &[UpDown] = table! {
+    /// Alloc keys count stripe sectors apart from dirty sectors
     bucket_stripe_sectors  => [check_allocations], [alloc_key_dirty_sectors_wrong, alloc_key_stripe_sectors_wrong];
+    /// Stripe backpointers, and their reconcile phys entries, move to keys
+    /// carrying the stripe index - stripes sharing a block in reuse each get
+    /// their own; the stripe LRU splits into copygc's and reuse's
     inline_data_csum       => [check_backpointers_to_extents, check_extents_to_backpointers, check_reconcile_work,
                                check_lrus, check_alloc_to_lru_refs],
         [backpointer_to_missing_ptr, ptr_to_missing_backpointer, reconcile_work_phys_incorrectly_set,
@@ -185,43 +225,56 @@ const UPGRADE_STRIPES: &[UpDown] = table! {
 
 /// For an incompatible upgrade: one past what version_incompat_allowed was.
 const UPGRADE_INCOMPAT: &[UpDown] = table! {
+    /// Extents get reconcile's io options, which older versions can't read
     reconcile => [check_reconcile_work], [extent_io_opts_not_set];
 };
 
 const DOWNGRADE: &[UpDown] = table! {
+    /// Nothing, but with stripes: its row there
     bucket_stripe_sectors       => [], [];
+    /// Older versions keep usage in the superblock: rebuilt there
     disk_accounting_v2          => [check_allocations],
         [dev_usage_buckets_wrong, dev_usage_sectors_wrong, dev_usage_fragmented_wrong,
          fs_usage_hidden_wrong, fs_usage_btree_wrong, fs_usage_data_wrong, fs_usage_cached_wrong,
          fs_usage_reserved_wrong, fs_usage_nr_inodes_wrong, fs_usage_persistent_reserved_wrong,
          fs_usage_replicas_wrong, bkey_version_in_future];
+    /// Accounting keys are rebuilt in the older encoding
     disk_accounting_v3          => [check_allocations],
         [dev_usage_buckets_wrong, dev_usage_sectors_wrong, dev_usage_fragmented_wrong,
          fs_usage_hidden_wrong, fs_usage_btree_wrong, fs_usage_data_wrong, fs_usage_cached_wrong,
          fs_usage_reserved_wrong, fs_usage_nr_inodes_wrong, fs_usage_persistent_reserved_wrong,
          fs_usage_replicas_wrong, accounting_replicas_not_marked, bkey_version_in_future];
+    /// Older versions count reconcile work the old way
     rebalance_work_acct_fix     => [check_allocations],
         [accounting_mismatch, accounting_key_replicas_nr_devs_0, accounting_key_junk_at_end];
+    /// Older versions' backpointer keys don't carry the bucket's gen
     backpointer_bucket_gen      => [check_extents_to_backpointers],
         [backpointer_bucket_offset_wrong, backpointer_to_missing_ptr, ptr_to_missing_backpointer];
+    /// Accounting keys are rebuilt in the older encoding
     disk_accounting_big_endian  => [check_allocations],
         [accounting_mismatch, accounting_key_replicas_nr_devs_0, accounting_key_junk_at_end];
+    /// Older versions have no per-btree-node accounting
     btree_node_accounting       => [check_allocations], [accounting_mismatch, accounting_key_nr_counters_wrong];
+    /// Older versions' alloc keys have no stripe index
     bucket_stripe_index         => [check_alloc_info, check_alloc_to_lru_refs], [];
+    /// Older versions key need_discard by bucket
     need_discard_by_journal_seq => [check_alloc_info],
         [need_discard_freespace_key_bad, need_discard_key_wrong,
          need_discard_freespace_key_to_invalid_dev_bucket];
+    /// Older versions have one fragmentation LRU
     per_dev_fragmentation_lru   => [check_allocations, check_lrus, check_alloc_to_lru_refs],
         [lru_entry_bad, alloc_key_to_missing_lru_entry, accounting_mismatch];
+    /// Nothing, but with stripes: its row there
     inline_data_csum            => [], [];
 };
 
 /// UPGRADE_STRIPES', for a downgrade: added to the version's DOWNGRADE row,
 /// which it needs - an empty one, if that's all.
 const DOWNGRADE_STRIPES: &[UpDown] = table! {
+    /// Older versions count stripe sectors as dirty sectors
     bucket_stripe_sectors  => [check_allocations], [alloc_key_dirty_sectors_wrong];
-    // older versions reject the keys with a stripe index, and have one stripe
-    // lru: they delete the reuse lru's entries, an id they don't know
+    /// Older versions reject the keys with a stripe index, and have one stripe
+    /// LRU: they delete the reuse LRU's entries, an id they don't know
     inline_data_csum       => [check_backpointers_to_extents, check_extents_to_backpointers, check_reconcile_work,
                                check_lrus, check_alloc_to_lru_refs],
         [backpointer_to_missing_ptr, ptr_to_missing_backpointer, reconcile_work_phys_incorrectly_set,
