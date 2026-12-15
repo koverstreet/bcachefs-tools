@@ -378,10 +378,6 @@ where
     };
 
     loop {
-        if stale() {
-            saw!(t.faults, stale);
-            return withdraw();
-        }
         // oldest to @t, and no further: waits go from newer to older, never
         // back
         let mut wait = false;
@@ -403,6 +399,10 @@ where
             if own {
                 break;
             }
+        }
+        if stale() {
+            saw!(t.faults, stale);
+            return withdraw();
         }
         if !wait {
             s.store(Contents::Item(item));

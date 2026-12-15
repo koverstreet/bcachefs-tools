@@ -61,7 +61,10 @@
 //! an insert and a rehash the newer table's link, or the insert's mark.
 //! Across a rehash, an insert into the newer table seeing one committed in
 //! the older relies on full fences being cumulative, as they are on every
-//! architecture Linux runs on.
+//! architecture Linux runs on. A settle checks for a newer table after its
+//! scan, not before: a drain that links one partway places the older
+//! table's items there, past the table the scan stopped at - and a slot the
+//! scan read as retired was retired after the link, so the check sees it.
 //!
 //! A rehash links a newer table, the smallest that fits, and drains the
 //! older: a newest that can't place an item gets a bigger one linked after
