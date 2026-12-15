@@ -647,11 +647,9 @@ impl<'a, 't> TransAttempt<'a, 't> {
             r => return r,
         }
         unlock(locks);
-        let v = alloc().map_err(|e| {
-            if e.matches(Errno::ENOMEM) { self.fs().err(e) } else { e }
-        })?;
+        let v = alloc();
         relock(locks)?;
-        Ok(v)
+        v.map_err(|e| if e.matches(Errno::ENOMEM) { self.fs().err(e) } else { e })
     }
 
     /// allocate_dropping_locks(), the locks left dropped if it took the
