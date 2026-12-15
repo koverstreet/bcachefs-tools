@@ -33,21 +33,15 @@ in `/etc/apt/sources.list.d/apt.bcachefs.org.sources`.
 
 > **_NOTE:_**
 Debian 13 (trixie) needs trixie-backports: `bcachefs-kernel-dkms` needs a
-kernel 6.16 or later, and rustc and rust-src 1.89 or later, and trixie itself
-has older ones. Before installing `bcachefs-tools`, enable backports, pin the
-Rust toolchain to it, and install a kernel and its headers from it:
+kernel 6.16 or later, and trixie's own is older. Before installing
+`bcachefs-tools`, enable backports and install a kernel and its headers from
+it:
 ```bash
 echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/trixie-backports.list
-sudo tee /etc/apt/preferences.d/rustc-backports.pref > /dev/null <<EOF
-Package: src:rustc
-Pin: release n=trixie-backports
-Pin-Priority: 500
-EOF
 sudo apt update
 sudo apt install -t trixie-backports linux-image-$(dpkg --print-architecture) linux-headers-$(dpkg --print-architecture)
 ```
-Without the pin, apt can't install a new `bcachefs-kernel-dkms`, and
-upgrading `bcachefs-tools` removes the old one.
+Its Rust toolchain is trixie's own rustc-web.
 
 > **_NOTE:_**
 This will give you packages for the latest release of `bcachefs-tools`.

@@ -60,8 +60,6 @@ case "$DISTRO" in
         SETUP="
             echo 'deb http://deb.debian.org/debian trixie-backports main' \
                 > /etc/apt/sources.list.d/trixie-backports.list
-            printf 'Package: src:rustc\nPin: release n=trixie-backports\nPin-Priority: 500\n' \
-                > /etc/apt/preferences.d/rustc-backports.pref
         "
         EXTRA="linux-headers-$ARCH/trixie-backports"
         ;;

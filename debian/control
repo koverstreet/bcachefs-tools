@@ -56,9 +56,9 @@ Section: kernel
 Depends: ${misc:Depends},
 	 openssl,
 	 xz-utils,
-	 rustc (>= 1.89),
-	 rust-src (>= 1.89) | rust-web-src,
-	 cargo,
+	 rustc (>= 1.89) | rustc-web (>= 1.89),
+	 rust-src (>= 1.89) | rust-web-src (>= 1.89),
+	 cargo (>= 1.89) | cargo-web (>= 1.89),
 	 libclang-dev,
 	 initramfs-tools | linux-initramfs-tool,
 	 linux-headers-generic (>= 6.16) |
