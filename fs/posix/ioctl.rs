@@ -22,7 +22,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::reflink_format::ReflinkP;
 use crate::opts::IoOpts;
 use crate::posix::dirent_format::DType;
-use crate::snapshots::format::{SnapshotState, SnapshotTree, SubvolumeState};
+use crate::snapshots::format::{SnapshotState, SnapshotTree, Subvolume, SubvolumeState};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::data::ptrs::{BkeyVPtrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
@@ -36,7 +36,7 @@ use crate::snapshots::{snapshot, subvolume};
 use crate::util::{Printbuf, alloc::Vec, os_str::OsStrExt, vstructs::{plain_bytes, Plain}};
 use crate::os::{ioctl::{UserArg, UserVstruct}, kernel::{capable, Capability}};
 use kernel::uaccess::{UserPtr, UserSlice};
-use crate::format::{Btree, BkeyType, MetadataVersion};
+use crate::format::{Bpos, Btree, BkeyType, MetadataVersion};
 
 /// FS_IOC_GETFSLABEL's: the label, without its NUL - and if it fills its
 /// field, without its last byte, as C had it.
@@ -148,12 +148,17 @@ pub fn get_damage(fs: &Fs, inum: SubvolInum, user: UserVstruct<IoctlGetDamage>)
  *
  * Unrecursive, it's readdir with a filter, and the cursor is a dirent's
  * offset. Recursive, it doesn't walk the tree: it iterates its filter's
- * candidates - the damage btree's keys, or the subvolumes - and qualifies
- * each: is it under the directory, what's its path from it, and may the
- * caller see it - the permissions a walk down to it would have checked,
- * which are the VFS's, and so a callback. A candidate that doesn't qualify,
- * as one racing a rename might not, is skipped. The cursor is the
- * candidate's position in its btree.
+ * candidates - the damage btree's keys, per subvolume under the directory,
+ * or the subvolumes - and qualifies each: is it under the directory, what's
+ * its path from it, and may the caller see it - the permissions a walk down
+ * to it would have checked, which are the VFS's, and so a callback. A
+ * candidate that doesn't qualify, as one racing a rename might not, is
+ * skipped. The cursor is the candidate's position in its btree.
+ *
+ * Damage is listed per subvolume, through its snapshot: a whiteout is damage
+ * cleared there, hiding older versions. Once an inum is emitted the cursor
+ * skips its other versions - a buffer that filled between two would emit it
+ * twice. The cursor's subvolume is pos[1]'s high half.
  */
 
 /// Whether @flags' filter keeps dirent @d, in @dir - whose snapshot is @view
@@ -232,30 +237,62 @@ where
         Ok(if self.out.emit(t, self.path.as_bytes(), hdr)? { Emitted::Yes } else { Emitted::Full })
     }
 
-    /// Damaged: the damage btree's keys, one per snapshot version of an
-    /// inode with damage, sorted by inum, that the directory's snapshot sees.
-    /// A whiteout is damage cleared in this view, inherited records with it.
-    /// Each inum is emitted once, and the cursor moves past every version of
-    /// one handled: a buffer that filled between two would otherwise emit it
-    /// twice.
     fn damaged(&mut self, fs: &Fs, pos: [u64; 2]) -> Result<[u64; 2], BchError> {
         let trans = btree_trans!(fs);
-        let view = trans.lockrestart_do(|t| subvolume::lookup_live(t, self.dir.subvol).map(|s| s.snapshot()))?;
+        trans.lockrestart_do(|t| subvolume::lookup_live(t, self.dir.subvol).map(drop))?;
 
-        let mut cursor = bkey::spos(0, pos[0], pos[1] as u32);
+        let mut subvol = (pos[1] >> 32) as u32;
+        let mut from = bkey::spos(0, pos[0], pos[1] as u32);
+
+        while let Some((s, sv)) = self.next_damaged_subvol(&trans, subvol)? {
+            if s != subvol {
+                (subvol, from) = (s, bkey::POS_MIN);
+            }
+            if let ControlFlow::Break(at) = self.damaged_in(&trans, s, sv.snapshot(), from)? {
+                from = at;
+                break;
+            }
+            let Some(next) = s.checked_add(1) else { break };
+            (subvol, from) = (next, bkey::POS_MIN);
+        }
+        Ok([from.offset, (subvol as u64) << 32 | from.snapshot as u64])
+    }
+
+    fn next_damaged_subvol(&mut self, trans: &BtreeTrans<'_>, from: u32) -> Result<Option<(u32, Subvolume)>, BchError> {
+        let mut iter = BtreeIter::new(trans, Btree::subvolumes, bkey::pos(0, from as u64),
+                                      BtreeIterFlags::PREFETCH);
+        iter.for_each(trans, |t, _, k| {
+            let subvol = k.k.p.offset as u32;
+            let Some(s) = subvolume::val(k).filter(|s| s.state_compat() == SubvolumeState::live) else {
+                return Ok(ControlFlow::Continue(()));
+            };
+
+            self.path.reset();
+            let root = SubvolInum { subvol, inum: s.inode.get() };
+            Ok(if subvol == self.dir.subvol || (self.visible)(t, root, &mut self.path)?.is_some() {
+                ControlFlow::Break(Some((subvol, s)))
+            } else {
+                ControlFlow::Continue(())
+            })
+        })
+    }
+
+    fn damaged_in(&mut self, trans: &BtreeTrans<'_>, subvol: u32, view: u32, from: Bpos)
+        -> Result<ControlFlow<Bpos>, BchError>
+    {
+        let mut cursor = from;
         let mut last_handled = 0;
-        let mut iter = BtreeIter::new(&trans, Btree::damage, cursor,
+        let mut iter = BtreeIter::new(trans, Btree::damage, cursor,
                                       BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
-        iter.for_each(&trans, |t, _, k| {
+        let full_at = iter.for_each(trans, |t, _, k| {
             let (p, inum) = (k.k.p, k.k.p.offset);
 
             if inum != last_handled && snapshot::is_ancestor(t, view, p.snapshot) {
                 if !k.is::<crate::init::damage_format::Damage>() {
                     last_handled = inum;
                 } else {
-                    let n = SubvolInum { subvol: self.dir.subvol, inum };
-                    match self.emit(t, n)? {
-                        Emitted::Full    => return Ok(ControlFlow::Break(())),
+                    match self.emit(t, SubvolInum { subvol, inum })? {
+                        Emitted::Full    => return Ok(ControlFlow::Break(Some(cursor))),
                         Emitted::Yes     => last_handled = inum,
                         Emitted::Skipped => {}
                     }
@@ -269,7 +306,7 @@ where
             };
             Ok(ControlFlow::Continue(()))
         })?;
-        Ok([cursor.offset, cursor.snapshot.into()])
+        Ok(full_at.map_or(ControlFlow::Continue(()), ControlFlow::Break))
     }
 
     /// Subvolumes: the live ones - an unlinked or deleted subvolume has no
