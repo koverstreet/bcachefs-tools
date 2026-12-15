@@ -319,8 +319,10 @@ impl BtreeTrans<'_> {
         }
 
         // dropped: unlocked
-        let _ = self.btree_node_fill(paths, path, k, btree, level, SIX_LOCK_read, false)?;
-        Ok(())
+        match self.btree_node_fill(paths, path, k, btree, level, SIX_LOCK_read, false) {
+            Err(e) if e.matches(Errcode::transaction_restart) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// The node path @idx has at @level, out of the cache - written first, if
