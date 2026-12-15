@@ -208,7 +208,10 @@ impl Journal {
             self.lock.hot.reservations.set_idx((fs.journal_cur_seq() & u64::from(JOURNAL_STATE_BUF_MASK)) as u32, Relaxed);
         }
 
-        fs.replicas_gc_reffed()
+        fs.replicas_gc_reffed()?;
+
+        /* after pins::start(): a bogus range makes cur_seq huge, and fails it */
+        fs.journal_seq_blacklist_write()
     }
 
     pub fn set_replay_done(&self) {

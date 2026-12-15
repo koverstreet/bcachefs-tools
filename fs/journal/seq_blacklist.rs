@@ -88,9 +88,13 @@ impl SbFieldOps for Section {
 //
 // c->journal_seq_blacklist: the section's ranges, in eytzinger order, looked up
 // without a lock - from btree node reads, from journal entry open under
-// j->lock, and from the journal read - under RCU. It's rebuilt from the
-// superblock under sb_lock, the writers' lock, at mount and when a range is
-// added; a rebuild starts every range clean.
+// j->lock, and from the journal read - under RCU. It's rebuilt under sb_lock,
+// the writers' lock: from the superblock at mount, and when a range is added;
+// a rebuild starts every range clean.
+//
+// The ranges recovery adds are in the table, for the btree node reads, but
+// not in the superblock until the journal starts: nothing writes a seq they
+// cover before then, and a recovery that fails before then leaves none behind.
 //
 // That loses nothing gc needs: the only marks made before the last rebuild are
 // the journal read's, on ranges of entries still on disk, which gc keeps
@@ -149,52 +153,57 @@ impl JournalSeqBlacklist {
     }
 }
 
-/// [@start, @end) blacklisted in @sb's section, merged with the ranges it
-/// overlaps or touches, which go. False if there's no room for it.
-fn section_add(sb: &mut (impl SbResize + ?Sized), mut start: u64, mut end: u64) -> bool {
-    // @i is where the merged range goes, @nr the ranges kept
-    let (mut i, mut nr) = (0, 0);
-    if let Some(f) = sb.field_mut::<Section>() {
-        let bl = &mut f.start;
-        nr = bl.len();
-        while i < nr {
-            let (s, e) = (bl[i].start.get(), bl[i].end.get());
-            if end < s {
-                break;
-            }
-            if start > e {
-                i += 1;
-                continue;
-            }
-            start = start.min(s);
-            end   = end.max(e);
-            bl[i..nr].rotate_left(1);
-            nr -= 1;
-        }
-    }
-
-    let Some(f) = sb.field_resize::<Section>(sb_field_u64s::<Section>(nr + 1)) else { return false };
-    f.start[i..].rotate_right(1);
-    f.start[i] = JournalSeqBlacklistEntry { start: Le64::new(start), end: Le64::new(end) };
-
-    sb.sb_mut().features |= SbFeatures::journal_seq_blacklist_v3;
-    true
-}
-
 impl Fs {
     /// JournalSeqBlacklist::is_blacklisted(), for the tools.
     pub fn journal_seq_is_blacklisted(&self, seq: u64, dirty: bool) -> bool {
         self.journal_seq_blacklist.is_blacklisted(seq, dirty)
     }
 
-    /// Blacklist [@start, @end), and write the superblock.
+    /// Blacklist [@start, @end) in the table, merged with the ranges it
+    /// overlaps or touches.
     pub fn journal_seq_blacklist_add(&self, start: u64, end: u64) -> Result<(), BchError> {
+        let sb = self.sb_lock();
+        let bl = &self.journal_seq_blacklist;
+        let touches = |e: &BlacklistEntry| e.start <= end && start <= e.end;
+        let (nr, merged) = bl.with(|t| {
+            t.iter().filter(|e| touches(e))
+                .fold((t.len() + 1, start..end), |(nr, m), e| (nr - 1, m.start.min(e.start)..m.end.max(e.end)))
+        });
+
+        sb.writer::<field!(journal_seq_blacklist)>().rebuild(nr, |t| {
+            bl.with(|old| {
+                let kept = old.iter().filter(|e| !touches(e)).map(|e| e.start..e.end);
+                for (t, r) in t.iter_mut().zip(kept.chain([merged])) {
+                    (t.start, t.end) = (r.start, r.end);
+                }
+            });
+            Eytzinger0::sort_by(t, |l, r| l.start.cmp(&r.start));
+        }).map_err(|_| self.err(Errcode::ENOMEM_blacklist_table_init))
+    }
+
+    /// The table into the superblock, and written, if it's grown: by the
+    /// journal's start, before the journal can write a seq it covers.
+    pub(crate) fn journal_seq_blacklist_write(&self) -> Result<(), BchError> {
         let mut sb = self.sb_lock();
-        if !section_add(&mut self.sb_resize(&mut sb), start, end) {
-            return self.throw(Errcode::ENOSPC_sb_journal_seq_blacklist);
+        let bl = &self.journal_seq_blacklist;
+        let section = sb.field::<Section>().map_or(&[][..], |f| &f.start[..]);
+        let nr = bl.with(|t| t.len());
+        if bl.with(|t| nr == section.len() && Eytzinger0::of(t).iter().zip(section)
+                   .all(|(i, e)| t[i].start == e.start.get() && t[i].end == e.end.get())) {
+            return Ok(());
         }
-        self.write_super_ret(&mut sb)?;
-        Section::to_cpu(self, &mut sb)
+
+        {
+            let mut sb = self.sb_resize(&mut sb);
+            let Some(f) = sb.field_resize::<Section>(sb_field_u64s::<Section>(nr)) else {
+                return self.throw(Errcode::ENOSPC_sb_journal_seq_blacklist);
+            };
+            bl.with(|t| for (e, i) in f.start.iter_mut().zip(Eytzinger0::of(t).iter()) {
+                *e = JournalSeqBlacklistEntry { start: Le64::new(t[i].start), end: Le64::new(t[i].end) };
+            });
+            sb.sb_mut().features |= SbFeatures::journal_seq_blacklist_v3;
+        }
+        self.write_super_ret(&mut sb)
     }
 }
 
