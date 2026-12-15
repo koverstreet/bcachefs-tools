@@ -192,8 +192,8 @@ fn reserve_bvecs<V>(vecs: &mut InlineVec<V, BIO_INLINE_VECS, u16, BioAlloc>, add
 
 /// Where a bio's bvec table is: its own BioVecs, or a clone's source's, which
 /// can't move or change while it's borrowed. bi_io_vec is only ever where
-/// they were when the bio last went out to C: raw_mut() writes it, and
-/// nothing reads it.
+/// they were when the bio last went out to C - NULL for none, as C's -
+/// raw_mut() writes it, and nothing reads it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VecsAt {
     Own,
@@ -318,6 +318,7 @@ impl<B: BioOwns> Bio<B> {
     /// they are now.
     pub(crate) fn raw_mut(&mut self) -> &mut c::bio {
         bi_io_vec!(self.bio.0) = match self.data.at {
+            VecsAt::Own if self.data.vecs.is_empty() => core::ptr::null_mut(),
             VecsAt::Own         => self.data.vecs.as_mut_ptr().cast(),
             VecsAt::Borrowed(s) => s.as_ptr().cast(),
         };
