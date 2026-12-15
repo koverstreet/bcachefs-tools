@@ -4,7 +4,7 @@ Section: utils
 Priority: optional
 Standards-Version: 4.7.0
 Build-Depends: debhelper-compat (= 13),
-               cargo:native,
+               cargo:native (>= 1.89),
                dh-cargo,
                dh-dkms,
                gcc:native,
@@ -12,15 +12,15 @@ Build-Depends: debhelper-compat (= 13),
                libblkid-dev,
                libclang-dev:native,
                liblz4-dev,
-               libstd-rust-dev,
-               libstd-rust-dev:native,
+               libstd-rust-dev (>= 1.89),
+               libstd-rust-dev:native (>= 1.89),
                liburcu-dev (>= 0.15),
                libzstd-dev,
                linux-libc-dev (>= 6.12),
                pkgconf,
-# not the MSRV: package-ci rustups the MSRV over a distro rustc older than it,
-# after build-dep has installed that one
-               rustc:native (>= 1.77),
+# the MSRV: trixie's rustc is older, and only its rustc-web, cargo-web and
+# libstd-rust-web-dev - the host's and a cross build's target's - provide these
+               rustc:native (>= 1.89),
                systemd-dev,
                zlib1g-dev,
 Homepage: https://bcachefs.org/
