@@ -114,25 +114,13 @@ get auto-recovered on the next reconcile iteration.
 ## Cached build environments
 
 Binary builds cache the container image after installing all
-dependencies. Cache key: `ci-deps:$DISTRO-$ARCH-rust$VERSION-v$N`.
+dependencies. Cache key: `ci-deps:$DISTRO-$ARCH-v$CACHE_VERSION`.
 Bump `CACHE_VERSION` in build-binary.sh to force rebuild. Per-job
 cache invalidation: `touch $CACHE_DIR/rebuild-$DISTRO-$ARCH`.
 
 ## Deployment
 
-```bash
-# Build
-cd package-ci && cargo build --release
-
-# Deploy (as root or with appropriate permissions)
-cp target/release/bcachefs-package-ci /home/aptbcachefsorg/package-ci/
-cp scripts/*.sh /home/aptbcachefsorg/package-ci/scripts/
-
-# Restart
-systemctl restart bcachefs-package-ci
-```
-
-First-time setup: `scripts/setup-epp.sh` (run as root).
+See deploy.md. First-time setup of a host: `scripts/setup-epp.sh` (run as root).
 
 ## Debugging
 
@@ -190,32 +178,6 @@ release needs a new tag.
 Note: the orchestrator only builds the commit in the `desired` file.
 To test an older commit, you must update `desired`. Remember to set it
 back afterwards.
-
-## Deploying script changes
-
-**Scripts run from the deployed location**, not from the repo being
-built. Changes to `package-ci/scripts/*.sh` must be explicitly deployed:
-
-```bash
-scp scripts/*.sh aptbcachefsorg@apt.bcachefs.org:~/package-ci/scripts/
-```
-
-The orchestrator binary itself also needs explicit deployment (see
-Deployment section above). The orchestrator does NOT need a restart
-after deploying script changes — scripts are exec'd fresh each build.
-
-## .cargo/config.toml and vendored sources
-
-The repo's `.cargo/config.toml` (gitignored) contains vendored source
-config that only works when `vendor/` exists (tagged release tarballs).
-**Do not add `.cargo/config.toml` to git** — it will break non-vendor
-builds because cargo will try to use a vendor directory that doesn't
-exist.
-
-Cross-linker config for ppc64el/arm64 is handled by `build-binary.sh`,
-which creates `.cargo/config.toml` with the appropriate
-`[target.*.linker]` settings if it doesn't already exist. This runs
-after source extraction and before `dpkg-buildpackage`.
 
 ## Common failure modes
 

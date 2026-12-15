@@ -66,15 +66,6 @@ impl Distro {
             Distro::Resolute => "resolute",
         }
     }
-
-    /// Mirror URL for sbuild chroot creation
-    fn mirror(self) -> &'static str {
-        if self.is_ubuntu() {
-            "http://archive.ubuntu.com/ubuntu"
-        } else {
-            "http://deb.debian.org/debian"
-        }
-    }
 }
 
 impl fmt::Display for Distro {
@@ -100,11 +91,6 @@ impl Arch {
             Arch::Ppc64el => "ppc64el",
             Arch::Arm64 => "arm64",
         }
-    }
-
-    /// Whether this arch is built via cross-compilation on amd64
-    fn is_cross(self) -> bool {
-        matches!(self, Arch::Ppc64el)
     }
 
     /// Whether this arch is built on a remote host
