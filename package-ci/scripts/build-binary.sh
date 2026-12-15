@@ -6,12 +6,12 @@
 # namespaces which don't work in rootless podman).
 #
 # Build environments are cached as podman images to avoid re-installing deps
-# on every build. Cache is keyed on distro×arch×rust_version; invalidated by
+# on every build. Cache is keyed on distro×arch; invalidated by
 # touching $CACHE_DIR/rebuild-$DISTRO-$ARCH or passing REBUILD_CACHE=1.
 #
-# Usage: build-binary.sh DISTRO ARCH COMMIT SOURCE_DIR RESULT_DIR RUST_VERSION
+# Usage: build-binary.sh DISTRO ARCH COMMIT SOURCE_DIR RESULT_DIR
 #
-# DISTRO:     unstable|forky|trixie|resolute|questing|plucky
+# DISTRO:     unstable|forky|trixie|resolute
 # ARCH:       amd64|ppc64el|arm64
 # SOURCE_DIR: directory containing .dsc from source build
 # RESULT_DIR: where to write output .deb files
@@ -23,12 +23,11 @@ ARCH="$2"
 COMMIT="$3"
 SOURCE_DIR="$4"
 RESULT_DIR="$5"
-RUST_VERSION="$6"
 
 CACHE_DIR="${CACHE_DIR:-/home/aptbcachefsorg/package-ci/cache}"
 CONTAINER="ci-binary-${DISTRO}-${ARCH}-$$"
-CACHE_VERSION=6  # bump to force cache rebuild
-CACHE_IMAGE="ci-deps:${DISTRO}-${ARCH}-rust${RUST_VERSION}-v${CACHE_VERSION}"
+CACHE_VERSION=7  # bump to force cache rebuild
+CACHE_IMAGE="ci-deps:${DISTRO}-${ARCH}-v${CACHE_VERSION}"
 
 mkdir -p "$RESULT_DIR"
 
@@ -45,8 +44,6 @@ case "$DISTRO" in
     forky)    BASE_IMAGE="debian:forky-slim" ;;
     trixie)   BASE_IMAGE="debian:trixie-slim" ;;
     resolute) BASE_IMAGE="ubuntu:resolute" ;;
-    questing) BASE_IMAGE="ubuntu:questing" ;;
-    plucky)   BASE_IMAGE="ubuntu:plucky" ;;
     *) echo "ERROR: unknown distro $DISTRO"; exit 1 ;;
 esac
 
@@ -72,7 +69,7 @@ DSC_BASENAME=$(basename "$DSC_FILE")
 #
 # First build: install all deps, commit the container as $CACHE_IMAGE.
 # Subsequent builds: start from $CACHE_IMAGE, skip straight to dpkg-buildpackage.
-# The cache includes: build-essential, build-deps, cross-compilers, rustup.
+# The cache includes: build-essential, build-deps, cross-compilers.
 
 REBUILD_CACHE="${REBUILD_CACHE:-0}"
 REBUILD_MARKER="$CACHE_DIR/rebuild-$DISTRO-$ARCH"
@@ -132,45 +129,21 @@ if need_cache_build; then
         rm -rf /build
     "
 
-    # If distro Rust is older than RUST_VERSION, install it via rustup and
-    # replace the distro cargo/rustc with symlinks to the rustup-managed
-    # versions. Checked against RUST_VERSION, which names the image: a new
-    # one rebuilds it.
-    #
-    # And always for a cross build: the build-deps' rustc and the foreign
-    # arch's libstd needn't be one version. trixie's build-dep takes
-    # rustc-web (1.96) natively, but libstd-rust-dev:ppc64el is rustc's
-    # (1.85) - E0514 on every crate. rustup's target matches its rustc.
-    crun "
-        v=\$(rustc --version 2>/dev/null | cut -d' ' -f2)
-        if [ -n '${CROSS_DPKG_ARCH}' ] ||
-           ! dpkg --compare-versions \"\${v:-0}\" ge ${RUST_VERSION}; then
-            curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | \
-                sh -s -- --default-toolchain ${RUST_VERSION} --profile minimal -y
-
-            # Make rustup's cargo/rustc the system default so dpkg-buildpackage finds them
-            ln -sf /root/.cargo/bin/cargo /usr/bin/cargo
-            ln -sf /root/.cargo/bin/rustc /usr/bin/rustc
-        fi
-    "
-
-    # Cross-compilation: tell cargo which linker to use for the foreign target,
-    # and add the Rust target if using rustup
+    # Cross-compilation: tell cargo which linker to use for the foreign target
     if [ "$ARCH" = "ppc64el" ]; then
         crun 'mkdir -p /root/.cargo && echo -e "[target.powerpc64le-unknown-linux-gnu]\nlinker = \"powerpc64le-linux-gnu-gcc\"" >> /root/.cargo/config.toml'
-        crun 'command -v rustup >/dev/null && rustup target add powerpc64le-unknown-linux-gnu || true'
     fi
 
-    # Replace Ubuntu's /usr/share/cargo/bin/cargo wrapper with a shim that
-    # delegates to rustup cargo. prepare-debian is a no-op: older releases'
-    # debian/rules call it, for a vendor/ the source package never had, and
-    # their tags are still built.
+    # Replace the /usr/share/cargo/bin/cargo wrapper with a shim that runs
+    # cargo itself. prepare-debian is a no-op: older releases' debian/rules
+    # call it, for a vendor/ the source package never had, and their tags are
+    # still built.
     # Written via podman cp to avoid shell escaping issues.
     SHIM=$(mktemp)
     cat > "$SHIM" <<'EOF'
 #!/bin/sh
 [ "$1" = "prepare-debian" ] && exit 0
-RUSTUP_HOME=/root/.rustup exec /usr/bin/cargo "$@"
+exec /usr/bin/cargo "$@"
 EOF
     if podman exec "$BUILD_CONTAINER" test -f /usr/share/cargo/bin/cargo; then
         podman cp "$SHIM" "$BUILD_CONTAINER":/usr/share/cargo/bin/cargo
@@ -192,9 +165,6 @@ fi
 # Build
 # ---------------------------------------------------------------------------
 
-# RUSTUP_HOME: where rustup is installed (plucky, whose rustc is too old),
-# /usr/bin/rustc is its proxy, which finds the toolchain by RUSTUP_HOME or
-# else $HOME/.rustup - and debhelper points HOME at a scratch directory.
 podman run --name "$CONTAINER" \
     --detach --init \
     --security-opt seccomp=unconfined \
@@ -204,7 +174,6 @@ podman run --name "$CONTAINER" \
     --volume "$SOURCE_DIR:/source:ro" \
     --volume "$RESULT_DIR:/result:rw" \
     --tmpfs /tmp:exec \
-    --env RUSTUP_HOME=/root/.rustup \
     "$CACHE_IMAGE" sleep infinity
 
 run() {

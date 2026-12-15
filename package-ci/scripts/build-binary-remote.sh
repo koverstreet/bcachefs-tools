@@ -3,7 +3,7 @@
 #
 # Handles: scp source artifacts over, run build, scp results back.
 #
-# Usage: build-binary-remote.sh HOST DISTRO ARCH COMMIT SOURCE_DIR RESULT_DIR RUST_VERSION
+# Usage: build-binary-remote.sh HOST DISTRO ARCH COMMIT SOURCE_DIR RESULT_DIR
 
 set -euo pipefail
 
@@ -13,7 +13,6 @@ ARCH="$3"
 COMMIT="$4"
 SOURCE_DIR="$5"
 RESULT_DIR="$6"
-RUST_VERSION="$7"
 
 REMOTE_WORK="/tmp/bcachefs-ci/${COMMIT}/${DISTRO}-${ARCH}"
 
@@ -86,8 +85,7 @@ scp_to_remote "$REMOTE_WORK/" "$SCRIPT_DIR/build-binary.sh" "$SCRIPT_DIR/check-i
 # Run the build
 ssh_remote "bash $REMOTE_WORK/build-binary.sh \
     $DISTRO $ARCH $COMMIT \
-    $REMOTE_WORK/source $REMOTE_WORK/result \
-    $RUST_VERSION"
+    $REMOTE_WORK/source $REMOTE_WORK/result"
 
 # Ship results back
 mkdir -p "$RESULT_DIR"

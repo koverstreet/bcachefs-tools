@@ -24,10 +24,10 @@ commit + SIGUSR1 → orchestrator wakes up → builds → publishes.
 | **forky** | local | cross (local) | remote (farm1) |
 | **trixie** | local | cross (local) | remote (farm1) |
 | **resolute** | local | — | remote (farm1) |
-| **questing** | local | — | remote (farm1) |
-| **plucky** | local | — | remote (farm1) |
 
-ppc64el is excluded on Ubuntu distros (cross-compile broken there).
+ppc64el is excluded on Ubuntu distros (cross-compile broken there). Ubuntu
+releases past their end of life are dropped: plucky and questing, whose rustc
+is older than the MSRV.
 
 ## Three-phase pipeline
 

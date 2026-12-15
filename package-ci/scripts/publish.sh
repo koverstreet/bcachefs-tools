@@ -324,8 +324,8 @@ when the package is installed.</p>
 name <em>your</em> release codename (the snippet above fills it in from
 <code>/etc/os-release</code> — for a derivative such as Mint, the Ubuntu release
 it's based on). Repositories exist for the directories listed
-above (e.g. <code>trixie</code>, <code>forky</code>, <code>plucky</code>,
-<code>questing</code>, <code>resolute</code>); <code>unstable</code> is built
+above (e.g. <code>trixie</code>, <code>forky</code>,
+<code>resolute</code>); <code>unstable</code> is built
 against Debian sid and its dependencies will often not be installable on
 stable releases. If you previously configured this repo with
 <code>unstable</code> in the URI and you're not on sid, edit

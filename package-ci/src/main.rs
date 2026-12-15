@@ -44,8 +44,6 @@ enum Distro {
     Forky,
     Trixie,
     Resolute,
-    Questing,
-    Plucky,
 }
 
 impl Distro {
@@ -54,12 +52,10 @@ impl Distro {
         Distro::Forky,
         Distro::Trixie,
         Distro::Resolute,
-        Distro::Questing,
-        Distro::Plucky,
     ];
 
     fn is_ubuntu(self) -> bool {
-        matches!(self, Distro::Plucky | Distro::Questing | Distro::Resolute)
+        matches!(self, Distro::Resolute)
     }
 
     fn as_str(self) -> &'static str {
@@ -68,8 +64,6 @@ impl Distro {
             Distro::Forky => "forky",
             Distro::Trixie => "trixie",
             Distro::Resolute => "resolute",
-            Distro::Questing => "questing",
-            Distro::Plucky => "plucky",
         }
     }
 
@@ -475,7 +469,7 @@ struct Config {
     max_remote_jobs: usize,
     /// Poll interval when idle
     poll_interval: Duration,
-    /// Pinned Rust version for rustup
+    /// The source build's Rust, by rustup: the binary builds take their distro's
     rust_version: String,
     /// Maximum time for a single build before it gets killed
     build_timeout: Duration,
@@ -860,7 +854,6 @@ impl Orchestrator {
                 .arg(commit)
                 .arg(&source_result)
                 .arg(&build_result)
-                .arg(&self.config.rust_version)
                 .stdout(Stdio::from(log_file.try_clone()?))
                 .stderr(Stdio::from(log_file))
                 .spawn()
@@ -872,7 +865,6 @@ impl Orchestrator {
                 .arg(commit)
                 .arg(&source_result)
                 .arg(&build_result)
-                .arg(&self.config.rust_version)
                 .stdout(Stdio::from(log_file.try_clone()?))
                 .stderr(Stdio::from(log_file))
                 .spawn()

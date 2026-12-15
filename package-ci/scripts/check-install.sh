@@ -4,7 +4,7 @@
 # them.
 #
 # Two checks, each in a fresh container of the distro's base image (not the
-# build's cached image, which has rustup and the build-deps):
+# build's cached image, which has the build-deps):
 #
 #  - install: apt resolves installing bcachefs-tools, bcachefs-kernel-dkms and
 #    bcachefs-archive-keyring from RESULT_DIR together.
