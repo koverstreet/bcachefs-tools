@@ -178,6 +178,14 @@ pub const JOURNAL_STATE_BUF_MASK: u32 = JOURNAL_STATE_BUF_NR - 1;
 pub const JOURNAL_BUF_NR: u32 = 256;
 
 /*
+ * Entries opened this far past flushed_seq_ondisk are flush_only.
+ * Noflush writes land in any order, so this and the pipeline - not the
+ * pipeline alone - bound what a crash can leave on disk past the newest
+ * flush, which recovery skips and blacklists
+ */
+pub const JOURNAL_UNFLUSHED_MAX: u64 = 32 * 1024;
+
+/*
  * One journal buffer: staging area for a journal entry. A slot of
  * j->in_flight, made with the journal: an entry from the moment it's
  * opened until its write completes and seq_ondisk advances past it.
@@ -1429,7 +1437,8 @@ impl Journal {
         *g.get_mut_of(&buf.bits) = JournalBufBits::new()
             .with_need_flush_to_write_buffer(true)
             .with_has_overwrites(has_overwrites)
-            .with_flush_only(sectors > g.cur_entry_sectors_noflush);
+            .with_flush_only(sectors > g.cur_entry_sectors_noflush ||
+                             seq >= self.lock.flushed_seq_ondisk.get() + JOURNAL_UNFLUSHED_MAX);
 
         *g.get_mut_of(&buf.key) = JsetExtent::empty();
 

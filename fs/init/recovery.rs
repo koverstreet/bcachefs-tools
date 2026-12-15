@@ -26,6 +26,7 @@ use crate::fs::{btree_id_can_reconstruct, btree_id_is_alloc, Fs, FsFlag as Flag}
 use crate::init::error::{self, id};
 use crate::init::passes::{self, run_explicit_sb, RecoveryPass, RecoveryPassStables, RunRecoveryPassFlags};
 use crate::journal::init::JournalStartInfo;
+use crate::journal::journal::{JOURNAL_BUF_NR, JOURNAL_UNFLUSHED_MAX};
 use crate::journal::read::{journal_pos_from_member_info_resume, journal_read,
     journal_reread_for_rewind};
 use crate::journal::sb as journal_sb;
@@ -841,19 +842,22 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
     }
 
     /*
-     * After an unclean shutdown, skip the next several journal sequence
-     * numbers: btree nodes may have been written referencing journal
-     * sequences whose journal writes never became durable (btree writes
-     * lead the journal). Those sequences are blacklisted below, so btree
-     * writes referencing them are ignored on replay.
+     * After an unclean shutdown, skip the journal sequence numbers that may
+     * be on disk past the newest flush: journal entries that landed unflushed,
+     * which we may not have seen, and btree nodes written referencing them
+     * (btree writes lead the journal). Those sequences are blacklisted below,
+     * so btree writes referencing them are ignored on replay.
      *
-     * The skip must exceed how far a btree write can lead the durable
-     * journal, which is bounded by the journal pipeline depth
-     * (j->in_flight.size, currently 256). Use a large margin so this
-     * can't silently break if pipelining is increased.
+     * Past JOURNAL_UNFLUSHED_MAX from the last seq flushed or blacklisted
+     * when the journal started, every entry it opened was a flush, so
+     * written only after everything before it: at most the pipeline past
+     * that. 4096 past the newest we've seen is for a filesystem last written
+     * before that bound.
      */
     if !fs.sb.clean.get() {
-        journal_start.cur_seq = journal_start.cur_seq.wrapping_add(4096);
+        let durable = journal_start.replay_end.max(fs.journal_seq_blacklist.last_blacklisted());
+        journal_start.cur_seq = journal_start.cur_seq.wrapping_add(4096)
+            .max(durable + 1 + JOURNAL_UNFLUSHED_MAX + u64::from(JOURNAL_BUF_NR));
     }
 
     let blacklist_seq = journal_start.replay_end.wrapping_add(1);
