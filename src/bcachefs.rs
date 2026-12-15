@@ -325,39 +325,29 @@ fn opts_table() -> String {
     out
 }
 
-/// A doc's leading `YYYY-MM: ` is its date; @notes None leaves an entry out.
 fn enum_list<T: bcachefs_kernel::util::names::Names>(
-    key:     &str,
+    key:     &'static str,
     default: Option<T>,
-    doc:     Option<fn(T) -> &'static str>,
-    version: impl Fn(T) -> Option<String>,
+    doc:     fn(T) -> &'static str,
+    aside:   impl Fn(T) -> Option<String>,
     notes:   impl Fn(T) -> Option<Vec<&'static str>>,
-) -> String {
+) -> (&'static str, String) {
     use std::fmt::Write;
 
     let mut out = String::from("\\begin{description}\n");
     for (&v, &name) in T::VALUES.iter().zip(T::NAMES) {
         let Some(notes) = notes(v) else { continue };
-
-        let doc = doc.map(|d| d(v).lines().map(str::trim).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        let (date, doc) = match doc.split_once(": ") {
-            Some((d, rest)) if d.len() == 7 && d.char_indices()
-                .all(|(i, c)| if i == 4 { c == '-' } else { c.is_ascii_digit() }) => (Some(d), rest),
-            _ => (None, doc.as_str()),
-        };
+        let doc = doc(v).lines().map(str::trim).collect::<Vec<_>>().join(" ");
 
         write!(out, "\\label{{{key}:{name}}}\\item[{{\\tt {}}}]", escape_latex(name)).unwrap();
         if default == Some(v) {
             out.push_str(" (default)");
         }
-        match (version(v), date.filter(|_| key == "metadata-versions")) {
-            (Some(v), Some(d)) => write!(out, " \\textit{{({v}, {d})}}").unwrap(),
-            (Some(v), None)    => write!(out, " \\textit{{({v})}}").unwrap(),
-            (None, Some(d))    => write!(out, " \\textit{{({d})}}").unwrap(),
-            (None, None)       => {}
+        if let Some(aside) = aside(v) {
+            write!(out, " \\textit{{({aside})}}").unwrap();
         }
         if !doc.is_empty() {
-            write!(out, " {}", escape_latex(doc)).unwrap();
+            write!(out, " {}", escape_latex(&doc)).unwrap();
         }
         if !notes.is_empty() {
             write!(out, " \\textit{{({})}}", notes.join(", ")).unwrap();
@@ -365,7 +355,7 @@ fn enum_list<T: bcachefs_kernel::util::names::Names>(
         out.push('\n');
     }
     out.push_str("\\end{description}\n");
-    out
+    (key, out)
 }
 
 fn enum_lists() -> Vec<(&'static str, String)> {
@@ -402,20 +392,21 @@ fn enum_lists() -> Vec<(&'static str, String)> {
             .into_iter().filter(|(f, _)| w.contains(*f)).map(|(_, n)| n).collect())
     };
 
+    let version = |v: MetadataVersion| Some(format!("{}.{}, {}", v.major(), v.minor(), v.date()?));
+
     vec![
-        ("error-actions",     enum_list("error-actions", Some(ErrorAction::fix_safe), Some(ErrorAction::doc), none, plain)),
-        ("csum-opts",         enum_list("csum-opts", Some(CsumOpt::crc32c), None, none, plain)),
-        ("compression-opts",  enum_list("compression-opts", Some(CompressionOpt::none), None, none, plain)),
-        ("str-hash-opts",     enum_list("str-hash-opts", Some(StrHashOpt::siphash), None, none, plain)),
-        ("btree-ids",         enum_list("btree-ids", None, Some(Btree::doc), none, btree_notes)),
-        ("time-stats",        enum_list("time-stats", None, Some(TimeStat::doc), none, plain)),
-        ("sb-fields",         enum_list("sb-fields", None, Some(SbFieldType::doc), none, plain)),
-        ("jset-entry-types",  enum_list("jset-entry-types", None, Some(JsetEntryType::doc), none, plain)),
-        ("counters",          enum_list("counters", None, Some(PersistentCounter::doc), none, plain)),
-        ("bkey-types",        enum_list("bkey-types", None, Some(BkeyType::doc), none, plain)),
-        ("metadata-versions", enum_list("metadata-versions", None, Some(MetadataVersion::doc),
-                                        |v: MetadataVersion| Some(format!("{}.{}", v.major(), v.minor())), plain)),
-        ("recovery-passes",   enum_list("recovery-passes", None, Some(RecoveryPass::doc), none, pass_notes)),
+        enum_list("error-actions",     Some(ErrorAction::fix_safe),    ErrorAction::doc,       none, plain),
+        enum_list("csum-opts",         Some(CsumOpt::crc32c),          CsumOpt::doc,           none, plain),
+        enum_list("compression-opts",  Some(CompressionOpt::none),     CompressionOpt::doc,    none, plain),
+        enum_list("str-hash-opts",     Some(StrHashOpt::siphash),      StrHashOpt::doc,        none, plain),
+        enum_list("btree-ids",         None,                           Btree::doc,             none, btree_notes),
+        enum_list("time-stats",        None,                           TimeStat::doc,          none, plain),
+        enum_list("sb-fields",         None,                           SbFieldType::doc,       none, plain),
+        enum_list("jset-entry-types",  None,                           JsetEntryType::doc,     none, plain),
+        enum_list("counters",          None,                           PersistentCounter::doc, none, plain),
+        enum_list("bkey-types",        None,                           BkeyType::doc,          none, plain),
+        enum_list("metadata-versions", None,                           MetadataVersion::doc,   version, plain),
+        enum_list("recovery-passes",   None,                           RecoveryPass::doc,      none, pass_notes),
     ]
 }
 

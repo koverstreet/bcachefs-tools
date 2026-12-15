@@ -1044,145 +1044,207 @@ pub const fn BCH_VERSION(major: u64, minor: u64) -> u64 { (major << 10) | minor 
 #[stable_enum(open)]
 #[own_to_text]
 #[nr]
+#[arm_columns(date: value(&'static str))]
 #[repr(u32)]
 pub enum MetadataVersion {
-    /// 2018-11: Renumbered bkey type values
+    /// Renumbered bkey type values
+    #[date("2018-11")]
     bkey_renumber = BCH_VERSION(0, 10),
-    /// 2020-03: Swapped inode/offset fields in bpos for better locality
+    /// Swapped inode/offset fields in bpos for better locality
+    #[date("2020-03")]
     inode_btree_change = BCH_VERSION(0, 11),
-    /// 2021-03: Snapshot support: snapshot field in bpos,
+    /// Snapshot support: snapshot field in bpos,
     /// KEY_TYPE_snapshot, KEY_TYPE_subvolume
+    #[date("2021-03")]
     snapshot = BCH_VERSION(0, 12),
-    /// 2021-04: Backpointers from extents to inodes
+    /// Backpointers from extents to inodes
+    #[date("2021-04")]
     inode_backpointers = BCH_VERSION(0, 13),
-    /// 2021-07: sectors_written field in btree_ptr_v2 for partial write
+    /// sectors_written field in btree_ptr_v2 for partial write
     /// tracking
+    #[date("2021-07")]
     btree_ptr_sectors_written = BCH_VERSION(0, 14),
-    /// 2021-09: Snapshot fixes: subvolume root inode tracking
+    /// Snapshot fixes: subvolume root inode tracking
+    #[date("2021-09")]
     snapshot_2 = BCH_VERSION(0, 15),
-    /// 2021-10: Fixed reflink pointer refcount handling
+    /// Fixed reflink pointer refcount handling
+    #[date("2021-10")]
     reflink_p_fix = BCH_VERSION(0, 16),
-    /// 2021-10: Linked subvolumes to directory entries
+    /// Linked subvolumes to directory entries
+    #[date("2021-10")]
     subvol_dirent = BCH_VERSION(0, 17),
-    /// 2021-11: KEY_TYPE_inode_v2 with improved field layout
+    /// KEY_TYPE_inode_v2 with improved field layout
+    #[date("2021-11")]
     inode_v2 = BCH_VERSION(0, 18),
-    /// 2022-03: Freespace btree for faster allocation
+    /// Freespace btree for faster allocation
+    #[date("2022-03")]
     freespace = BCH_VERSION(0, 19),
-    /// 2022-03: KEY_TYPE_alloc_v4 with comprehensive allocation metadata
+    /// KEY_TYPE_alloc_v4 with comprehensive allocation metadata
+    #[date("2022-03")]
     alloc_v4 = BCH_VERSION(0, 20),
-    /// 2022-04: Refined data type classifications in the allocator
+    /// Refined data type classifications in the allocator
+    #[date("2022-04")]
     new_data_types = BCH_VERSION(0, 21),
-    /// 2022-06: Backpointers btree mapping physical locations back to
+    /// Backpointers btree mapping physical locations back to
     /// logical extents
+    #[date("2022-06")]
     backpointers = BCH_VERSION(0, 22),
-    /// 2022-10: KEY_TYPE_inode_v3 with compact encoding
+    /// KEY_TYPE_inode_v3 with compact encoding
+    #[date("2022-10")]
     inode_v3 = BCH_VERSION(0, 23),
-    /// 2022-11: Preallocated extents that read as zeros
+    /// Preallocated extents that read as zeros
+    #[date("2022-11")]
     unwritten_extents = BCH_VERSION(0, 24),
-    /// 2022-12: bucket_gens btree for stale pointer detection
+    /// bucket_gens btree for stale pointer detection
+    #[date("2022-12")]
     bucket_gens = BCH_VERSION(0, 25),
-    /// 2022-12: Improved LRU tracking for cache eviction
+    /// Improved LRU tracking for cache eviction
+    #[date("2022-12")]
     lru_v2 = BCH_VERSION(0, 26),
-    /// 2023-02: LRU tracking for fragmented extents
+    /// LRU tracking for fragmented extents
+    #[date("2023-02")]
     fragmentation_lru = BCH_VERSION(0, 27),
-    /// 2023-03: Backpointers moved fully to backpointers btree
+    /// Backpointers moved fully to backpointers btree
+    #[date("2023-03")]
     no_bps_in_alloc_keys = BCH_VERSION(0, 28),
-    /// 2023-05: snapshot_trees btree for hierarchical management
+    /// snapshot_trees btree for hierarchical management
+    #[date("2023-05")]
     snapshot_trees = BCH_VERSION(0, 29),
-    /// 2023-07: Major version bump: format stabilization, major.minor
+    /// Major version bump: format stabilization, major.minor
     /// versioning scheme
+    #[date("2023-07")]
     major_minor = BCH_VERSION(1,  0),
-    /// 2023-07: Skiplist structure for O(log n) ancestor queries
+    /// Skiplist structure for O(log n) ancestor queries
+    #[date("2023-07")]
     snapshot_skiplists = BCH_VERSION(1,  1),
-    /// 2023-08: deleted_inodes btree for crash-safe unlink
+    /// deleted_inodes btree for crash-safe unlink
+    #[date("2023-08")]
     deleted_inodes = BCH_VERSION(1,  2),
-    /// 2023-10: Background rebalance work tracking
+    /// Background rebalance work tracking
+    #[date("2023-10")]
     rebalance_work = BCH_VERSION(1,  3),
-    /// 2023-12: Sequence numbers on member devices for stale superblock
+    /// Sequence numbers on member devices for stale superblock
     /// detection
+    #[date("2023-12")]
     member_seq = BCH_VERSION(1,  4),
-    /// 2024-02: fs_parent field on subvolumes for path resolution
+    /// fs_parent field on subvolumes for path resolution
+    #[date("2024-02")]
     subvolume_fs_parent = BCH_VERSION(1,  5),
-    /// 2024-02: subvolume_children btree for parent-child lookups
+    /// subvolume_children btree for parent-child lookups
+    #[date("2024-02")]
     btree_subvolume_children = BCH_VERSION(1,  6),
-    /// 2024-04: Per-device bitmap tracking which btrees have data
+    /// Per-device bitmap tracking which btrees have data
+    #[date("2024-04")]
     mi_btree_bitmap = BCH_VERSION(1,  7),
-    /// 2024-06: Stripe sector tracking in alloc keys for erasure coding
+    /// Stripe sector tracking in alloc keys for erasure coding
+    #[date("2024-06")]
     bucket_stripe_sectors = BCH_VERSION(1,  8),
-    /// 2024-01: On-disk accounting btree for persistent space accounting
+    /// On-disk accounting btree for persistent space accounting
+    #[date("2024-01")]
     disk_accounting_v2 = BCH_VERSION(1,  9),
-    /// 2024-08: Accounting key validation and endianness fixes
+    /// Accounting key validation and endianness fixes
+    #[date("2024-08")]
     disk_accounting_v3 = BCH_VERSION(1, 10),
-    /// 2024-08: Per-inode space accounting
+    /// Per-inode space accounting
+    #[date("2024-08")]
     disk_accounting_inum = BCH_VERSION(1, 11),
-    /// 2024-08: Fixed rebalance work accounting bugs
+    /// Fixed rebalance work accounting bugs
+    #[date("2024-08")]
     rebalance_work_acct_fix = BCH_VERSION(1, 12),
-    /// 2024-10: Flag on inodes indicating child snapshot data exists
+    /// Flag on inodes indicating child snapshot data exists
+    #[date("2024-10")]
     inode_has_child_snapshots = BCH_VERSION(1, 13),
-    /// 2024-11: Bucket generation in backpointers for stale detection
+    /// Bucket generation in backpointers for stale detection
     /// without alloc key reads
+    #[date("2024-11")]
     backpointer_bucket_gen = BCH_VERSION(1, 14),
-    /// 2024-11: Big-endian disk accounting fix
+    /// Big-endian disk accounting fix
+    #[date("2024-11")]
     disk_accounting_big_endian = BCH_VERSION(1, 15),
-    /// 2024-12: reflink_p keys carry independently updatable extent options
+    /// reflink_p keys carry independently updatable extent options
+    #[date("2024-12")]
     reflink_p_may_update_opts = BCH_VERSION(1, 16),
-    /// 2024-12: Directory depth tracking in inodes
+    /// Directory depth tracking in inodes
+    #[date("2024-12")]
     inode_depth = BCH_VERSION(1, 17),
-    /// 2024-12: Persistent inode number allocation cursors
+    /// Persistent inode number allocation cursors
+    #[date("2024-12")]
     persistent_inode_cursors = BCH_VERSION(1, 18),
-    /// 2024-12: Default error action changed to fix_safe
+    /// Default error action changed to fix_safe
+    #[date("2024-12")]
     autofix_errors = BCH_VERSION(1, 19),
-    /// 2025-01: Directory size tracking in inode metadata
+    /// Directory size tracking in inode metadata
+    #[date("2025-01")]
     directory_size = BCH_VERSION(1, 20),
-    /// 2025-02: In-memory backpointer caching for faster lookups
+    /// In-memory backpointer caching for faster lookups
+    #[date("2025-02")]
     cached_backpointers = BCH_VERSION(1, 21),
-    /// 2025-02: Backpointers for erasure-coded stripes
+    /// Backpointers for erasure-coded stripes
+    #[date("2025-02")]
     stripe_backpointers = BCH_VERSION(1, 22),
-    /// 2025-02: LRU tracking for stripe cache eviction
+    /// LRU tracking for stripe cache eviction
+    #[date("2025-02")]
     stripe_lru = BCH_VERSION(1, 23),
-    /// 2025-02: Case-insensitive filename support with per-directory flags
+    /// Case-insensitive filename support with per-directory flags
+    #[date("2025-02")]
     casefolding = BCH_VERSION(1, 24),
-    /// 2025-03: Flags field on extent keys for extent-level metadata
+    /// Flags field on extent keys for extent-level metadata
+    #[date("2025-03")]
     extent_flags = BCH_VERSION(1, 25),
-    /// 2025-05: Improved snapshot deletion with better interior node
+    /// Improved snapshot deletion with better interior node
     /// handling
+    #[date("2025-05")]
     snapshot_deletion_v2 = BCH_VERSION(1, 26),
-    /// 2025-05: Fast device removal when no stale pointers exist
+    /// Fast device removal when no stale pointers exist
+    #[date("2025-05")]
     fast_device_removal = BCH_VERSION(1, 27),
-    /// 2025-05: Casefold flag on inodes for directory handling
+    /// Casefold flag on inodes for directory handling
+    #[date("2025-05")]
     inode_has_case_insensitive = BCH_VERSION(1, 28),
-    /// 2025-08: KEY_TYPE_extent_whiteout for efficient snapshot extent
+    /// KEY_TYPE_extent_whiteout for efficient snapshot extent
     /// deletion
+    #[date("2025-08")]
     extent_snapshot_whiteouts = BCH_VERSION(1, 29),
-    /// 2025-08: Extended directory entry offset to 31 bits
+    /// Extended directory entry offset to 31 bits
+    #[date("2025-08")]
     #[label("31bit_dirent_offset")] dirent_offset_31bit = BCH_VERSION(1, 30),
-    /// 2025-09: Per-btree-node space accounting
+    /// Per-btree-node space accounting
+    #[date("2025-09")]
     btree_node_accounting = BCH_VERSION(1, 31),
-    /// 2025-11: Superblock field for extent type size limits
+    /// Superblock field for extent type size limits
+    #[date("2025-11")]
     sb_field_extent_type_u64s = BCH_VERSION(1, 32),
-    /// 2025-11: Reconcile system for IO options inheritance and background
+    /// Reconcile system for IO options inheritance and background
     /// data movement
+    #[date("2025-11")]
     reconcile = BCH_VERSION(1, 33),
-    /// 2025-12: KEY_TYPE_error changed to zero-byte value
+    /// KEY_TYPE_error changed to zero-byte value
+    #[date("2025-12")]
     extented_key_type_error = BCH_VERSION(1, 34),
-    /// 2026-01: Stripe index in alloc keys for efficient stripe-bucket
+    /// Stripe index in alloc keys for efficient stripe-bucket
     /// lookups
+    #[date("2026-01")]
     bucket_stripe_index = BCH_VERSION(1, 35),
-    /// 2026-01: Removed redundant user_data replicas from superblock
+    /// Removed redundant user_data replicas from superblock
+    #[date("2026-01")]
     no_sb_user_data_replicas = BCH_VERSION(1, 36),
-    /// 2026-03: First release with fully supported erasure coding: all key
+    /// First release with fully supported erasure coding: all key
     /// functionality done, resilver integrated with reconcile
+    #[date("2026-03")]
     erasure_coding = BCH_VERSION(1, 37),
-    /// 2026-03: need_discard btree reindexed by journal seq for O(1)
+    /// need_discard btree reindexed by journal seq for O(1)
     /// discard eligibility checks
+    #[date("2026-03")]
     need_discard_by_journal_seq = BCH_VERSION(1, 38),
-    /// 2026-07: Per-device bucket fragmentation LRUs, so copygc can reason
+    /// Per-device bucket fragmentation LRUs, so copygc can reason
     /// about fragmentation per device
+    #[date("2026-07")]
     per_dev_fragmentation_lru = BCH_VERSION(1, 39),
-    /// 2026-11: Inline data extents carry their own checksums; stripe
+    /// Inline data extents carry their own checksums; stripe
     /// backpointers carry the stripe index, so stripes sharing a block
     /// during reuse don't share a backpointer; stripes have more than two
     /// parity blocks
+    #[date("2026-11")]
     inline_data_csum = BCH_VERSION(1, 40),
 }
 
