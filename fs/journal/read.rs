@@ -1,5 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0
 
+//! Journal read: every journal device's entries, by seq, into
+//! journal_keys.entries.
+//!
+//! The read keeps entries from keep_from: last_seq, the newest last_seq of
+//! the flush entries found so far, capped at last_seq_max - the rewind
+//! target, or for a rewind's reread the oldest seq it needs. If the journal
+//! scrub will run, keep_from is instead scrub_seq, the newest flush entry
+//! before last_seq: the scrub can only rewind to a flush. Neither goes
+//! backwards, so entries before keep_from are dropped as they're found.
+//!
+//! Devices are read in parallel. Reading every bucket is slow on a big
+//! journal on a slow device, so a ring of more than FAST_READ_MIN_BUCKETS is
+//! peeked first - a bucket's first block, for its first seq and whether that
+//! entry is a flush:
+//!
+//! - anchor: any non-empty bucket, by bisecting strides, so that finding
+//!   none means every bucket was peeked and the journal is empty;
+//! - head: a binary search forward from the anchor for the largest seq -
+//!   the in-use buckets are a run of increasing seqs, the discarded ones a
+//!   run of empties after the head;
+//! - walk: back from the head while seqs strictly decrease, to the first
+//!   empty bucket. Strictly: a device only sees the seqs written to it, so
+//!   gaps are normal, but one seq is in one bucket. Past the newest flush,
+//!   writes land in any order, and a crash can leave a bucket empty, or
+//!   with an entry from the last time round the ring: until a flush is
+//!   peeked, such a bucket is a hole, and the walk goes on past it.
+//!
+//! If the walk fails, every bucket is peeked. The buckets found are read
+//! whole, newest first, until one is entirely before keep_from. A bucket
+//! peeked and not read keeps its first seq in the ring.
+//!
+//! A device can be missing seqs that went to others, so whether the read
+//! is complete is only known over all of them: a gap from the replay start,
+//! or no flush entry, and the devices that were peeked are read again whole.
+//!
+//! The newest flush entry gives the window: replay from its last_seq (or
+//! the rewind target) through its seq, replay_end, set in
+//! fs.journal_replay_seq_start/_end. cur_seq, past every entry found, is
+//! where new writes start. Noflush entries past replay_end, and the last
+//! flush write if its checksum is bad (torn), are ignored, and recovery
+//! blacklists replay_end+1..cur_seq.
+//!
+//! A rewind goes to a flush entry, never a noflush one: a bucket emptied in
+//! noflush entries is discarded without waiting on a flush. Replaying it
+//! needs entries from the target's last_seq; journal_reread_for_rewind()
+//! reads them if the window started later.
+
 use core::mem::offset_of;
 use core::ops::Range;
 use core::ptr::NonNull;
@@ -34,10 +81,7 @@ use pin_init::{stack_pin_init, zeroed, Zeroable};
 
 pub use crate::format::JsetEntryType;
 
-// ---- jset helpers ----
-
 impl JsetHead {
-    /// The nonce of this journal entry: its seq, in the journal domain.
     pub fn nonce(&self) -> Nonce {
         let seq = self.seq.get();
         Nonce {
@@ -51,8 +95,6 @@ impl JsetHead {
     }
 }
 
-/// A journal entry's checksum covers all of it past its csum, and its
-/// encryption all of it from encrypted_start.
 impl Jset<Unvalidated> {
     pub fn checksum(&self, fs: &Fs) -> Csum {
         csum_vstruct(Some(fs), self.csum_type(), self.nonce(), self)
@@ -83,8 +125,6 @@ impl Jset<Unvalidated> {
 }
 
 impl JournalReplay {
-    /// A replay of jset @j, read with checksum @csum_good: no ptrs yet - its
-    /// fields zeroed are that.
     fn alloc(fs: &Fs, j: &[u8], csum_good: bool) -> Result<Replay, BchError> {
         let p = kvzalloc::<Self>(Self::J_AT + j.len()).map_err(|_| fs.err(Errcode::ENOMEM_journal_entry_add))?;
         let mut r: Replay = unsafe {
@@ -95,12 +135,8 @@ impl JournalReplay {
         Ok(r)
     }
 
-    /// Its jset, for the readers after the read's final pass.
-    ///
-    /// XXX: known soundness issue w.r.t. value type: the jset is validated in
-    /// place by that pass, validate_kept(), and nothing in its type says it
-    /// has run - a replay should be Unvalidated until validate_kept() makes it
-    /// Validated.
+    /// XXX: validate_kept() validates the jset in place, and nothing in the
+    /// type says it has run: a replay should be Unvalidated until then.
     pub fn jset(&self) -> &Jset {
         unsafe { self.j.assume_validated() }
     }
@@ -109,14 +145,11 @@ impl JournalReplay {
         &self.j
     }
 
-    /// The key @offset u64s into its jset's entries: where a journal key read
-    /// from it is.
     pub(crate) fn key_at(&self, offset: u32) -> &BkeyI {
         let k = &self.j.start.as_u64s()[offset as usize..];
         unsafe { ThinRef::<BkeyI>::from_raw(NonNull::from(k).cast()) }.get()
     }
 
-    /// Its jset's datetime entry's, in seconds: 0 if it has none.
     pub fn datetime(&self) -> u64 {
         self.jset_unvalidated().datetime()
     }
@@ -134,9 +167,6 @@ impl JournalReplay {
     }
 }
 
-/// The devices replay @i's copies are on, each once - or, said, none, for more
-/// than REPLICAS_MAX: no one write puts an entry on more, so they aren't
-/// its replicas, and a crafted image can claim any number.
 pub fn replay_devs(fs: &Fs, i: &JournalReplay) -> DevsList {
     let mut devs = DevsList::default();
     for p in i.ptrs() {
@@ -156,10 +186,8 @@ pub fn replay_devs(fs: &Fs, i: &JournalReplay) -> DevsList {
     devs
 }
 
-/// kvmalloc()'d, its jset in it: C's journal_replay *, null for an empty slot.
 pub type Replay = ThinBox<JournalReplay>;
 
-/// By seq, from journal_entries_base_seq - the fs's, not ours.
 #[repr(transparent)]
 #[derive(Zeroable)]
 pub struct JournalEntries(GenRadix<Option<Replay>>);
@@ -297,12 +325,6 @@ struct ReadState<'a> {
     entries:      &'a mut JournalEntries,
     last_seq:     u64,
     last_seq_max: u64,
-    /*
-     * If the journal scrub will run: the newest flush entry before
-     * last_seq. It can only rewind to a flush, so its first range starts
-     * there, and we keep entries from there instead of from last_seq.
-     * Neither ever goes backwards, so dropping below it is always safe.
-     */
     scrub:        bool,
     scrub_seq:    u64,
 }
@@ -324,7 +346,6 @@ fn journal_replay_free(fs: &Fs, slot: &mut Option<Replay>, blacklisted: bool) {
 }
 
 fn journal_replay_maybe_drop_overwrites<'j>(fs: &Fs, j: &'j mut Jset<Unvalidated>) -> &'j Jset<Unvalidated> {
-    /* Drop overwrites, log entries if we don't need them: */
     let drop = !fs.opts.retain_recovery_info.get() &&
         fs.opts.journal_rewind.get() == 0 &&
         !fs.journal_scrub_will_run() &&
@@ -351,15 +372,10 @@ fn journal_replay_maybe_drop_overwrites<'j>(fs: &Fs, j: &'j mut Jset<Unvalidated
 }
 
 impl ReadState<'_> {
-    /* Entries before this aren't needed (0: none found yet, keep everything) */
     fn keep_from(&self) -> u64 {
         if self.scrub { self.scrub_seq } else { self.last_seq }
     }
 
-    /*
-     * last_seq went up: the newest flush entry before it may be one we already
-     * have. Everything from the old scrub_seq on is still here.
-     */
     fn scrub_seq_update(&mut self, fs: &Fs) {
         let last_seq = self.last_seq;
         self.scrub_seq = self.entries.kept_from(fs, self.scrub_seq)
@@ -368,10 +384,6 @@ impl ReadState<'_> {
             .fold(self.scrub_seq, |s, i| s.max(i.seq()));
     }
 
-    /*
-     * Given a journal entry we just read, add it to the list of journal entries to
-     * be replayed:
-     */
     fn entry_add(&mut self, fs: &Fs, ca: &Dev, entry_ptr: JournalPtr, j: &mut Jset<Unvalidated>)
         -> Result<(), BchError>
     {
@@ -384,7 +396,6 @@ impl ReadState<'_> {
             fs.journal.oldest_seq_found_ondisk.set(seq);
         }
 
-        /* Is this entry older than the range we need? */
         if !read_entire_journal && seq < self.keep_from() {
             return Ok(());
         }
@@ -415,12 +426,10 @@ impl ReadState<'_> {
             }
         }
 
-        /* A flush entry before last_seq, newer than the one we had */
         if self.scrub && !j.no_flush() && seq < self.last_seq {
             self.scrub_seq = self.scrub_seq.max(seq);
         }
 
-        /* Drop entries we don't need anymore */
         if self.keep_from() > keep_from && !read_entire_journal {
             let new_keep_from = self.keep_from();
             for slot in self.entries.slots_mut_from(fs, keep_from) {
@@ -499,17 +508,6 @@ fn ring_back(head: usize, nr: usize) -> impl Iterator<Item = usize> {
     (1..nr).map(move |k| (head + nr - k) % nr)
 }
 
-/*
- * Bisect-stride descent to find any non-empty bucket: peek bucket[0],
- * then unpeeked positions at stride = largest power of 2 <= nr-1,
- * halving each level. Each level peeks {step, 3*step, 5*step, ...} —
- * the odd multiples of step not covered by prior larger-step levels.
- * When step reaches 0, every position has been peeked, so an "empty"
- * return guarantees the journal is genuinely empty.
- *
- * Returns the position of a non-empty bucket, or None if every bucket
- * was peeked and none contained a journal entry.
- */
 fn anchor_bucket(nr: usize, seq: &mut impl FnMut(usize) -> u64) -> Option<usize> {
     if seq(0) != 0 {
         return Some(0);
@@ -523,31 +521,19 @@ fn anchor_bucket(nr: usize, seq: &mut impl FnMut(usize) -> u64) -> Option<usize>
         .find_map(|step| (step..nr).step_by(step * 2).find(|&pos| seq(pos) != 0))
 }
 
-/*
- * Binary search forward (mod nr) from a non-empty anchor for the
- * write head — the bucket with the maximum seq. In healthy state the
- * in-use buckets form a contiguous range with monotonically increasing
- * seqs from tail to head, with the discarded region as a contiguous run
- * of empties just past the head.
- *
- * Returns the head's bucket index.
- */
 fn bsearch_head(nr: usize, anchor: usize, seq: &mut impl FnMut(usize) -> u64) -> usize {
     let (mut lo, mut hi) = (anchor, anchor + nr - 1);
 
     while lo < hi {
-        let mid = (lo + hi).div_ceil(2); /* bias high */
+        let mid = (lo + hi).div_ceil(2);
         let s_mid = seq(mid % nr);
         let s_lo = seq(lo % nr);
 
         if s_mid == 0 {
-            /* mid is empty (discarded); head is in [lo, mid) */
             hi = mid - 1;
         } else if s_mid > s_lo {
-            /* same in-use range, head is at or after mid */
             lo = mid;
         } else {
-            /* wrapped past head; head < mid */
             hi = mid - 1;
         }
     }
@@ -555,27 +541,6 @@ fn bsearch_head(nr: usize, anchor: usize, seq: &mut impl FnMut(usize) -> u64) ->
     lo % nr
 }
 
-/*
- * Walk backwards (mod nr) from the write head, pushing each
- * non-empty bucket onto `order`. Stops at the first empty bucket
- * (discarded boundary). Unordered if the seqs aren't strictly
- * decreasing going backwards from head — that's the fallback signal
- * to redo with the full Pass 1 scan.
- *
- * Strictly decreasing (not just non-increasing): on a single device
- * with replicas=1 the seqs descend by 1 between adjacent buckets; on
- * multi-device with replication, a given device only sees the seqs
- * that landed on it, so gaps are normal — but a given seq still maps
- * to a single bucket per device, so two adjacent buckets with the
- * same seq is impossible and signals corruption.
- *
- * Except before the first bucket that starts with a flush entry: writes
- * past the newest flush land in any order, and one a crash caught waiting
- * on its preflushes leaves its bucket empty - or with an entry from the
- * last time round the ring - with the noflush writes after it landed.
- * Until a flush entry is peeked, an empty or out of order bucket is a
- * hole, and the walk goes on past it.
- */
 fn walk_inuse(nr: usize, head: usize, peek: &mut impl FnMut(usize) -> (u64, bool), order: &mut Vec<(usize, u64)>)
     -> Result<Walk, AllocError>
 {
@@ -596,9 +561,9 @@ fn walk_inuse(nr: usize, head: usize, peek: &mut impl FnMut(usize) -> (u64, bool
                 continue;
             }
         } else if s == 0 {
-            break;          /* hit discarded region */
+            break;
         } else if s >= prev_seq {
-            return Ok(Walk::Unordered);     /* non-decreasing — fallback */
+            return Ok(Walk::Unordered);
         }
 
         order.push((idx, s))?;
@@ -608,34 +573,12 @@ fn walk_inuse(nr: usize, head: usize, peek: &mut impl FnMut(usize) -> (u64, bool
     Ok(if hole { Walk::PastHole } else { Walk::InOrder })
 }
 
-/// How the walk back from the write head went.
 enum Walk {
     InOrder,
-    /// Past a hole in the entries newer than the newest flush.
     PastHole,
     Unordered,
 }
 
-/*
- * Locate the in-use journal bucket range, populating `order` with all
- * live buckets:
- *
- *   - Fast path: binary search forward from an anchor to the head,
- *     then backwards walk while seqs are monotonic and bucket-contiguous.
- *
- *   - Slow fallback: if bsearch / walk / monotonicity / contiguity fails,
- *     ensure every bucket has been peeked, then rebuild order from every
- *     non-empty peeked bucket. Anchor descent already covers the whole
- *     ring when no anchor is found early, so the additional peeks here
- *     are bounded by nr.
- *
- *   - Anchor-not-found: every bucket peeked and empty -> journal is
- *     empty. `order` stays empty; caller falls through to the slow
- *     full-bucket-read path (which handles the empty-journal case too).
- *
- * @peek gives a bucket's first seq, and whether that entry is a flush.
- * Returns `order`, and whether the walk went past a hole.
- */
 fn bsearch_collect(nr: usize, mut peek: impl FnMut(usize) -> (u64, bool))
     -> Result<(Vec<(usize, u64)>, bool), AllocError>
 {
@@ -644,30 +587,17 @@ fn bsearch_collect(nr: usize, mut peek: impl FnMut(usize) -> (u64, bool))
     let head = {
         let mut seq = |i| peek(i).0;
         let Some(anchor) = anchor_bucket(nr, &mut seq) else {
-            /* journal is empty — every bucket peeked, none had a jset */
             return Ok((order, false));
         };
         bsearch_head(nr, anchor, &mut seq)
     };
 
-    /*
-     * No post-walk seq-contiguity check: walk_inuse already enforces
-     * strictly-decreasing seqs, which is the correct invariant for both
-     * single-device (descend by 1) and multi-device with replication
-     * (gaps where a seq went to other devices, no two adjacent buckets
-     * with the same seq on this device).
-     */
     match walk_inuse(nr, head, &mut peek, &mut order)? {
         Walk::InOrder   => return Ok((order, false)),
         Walk::PastHole  => return Ok((order, true)),
         Walk::Unordered => {}
     }
 
-    /*
-     * Bsearch / walk / validation failed. Peek any remaining unpeeked
-     * buckets so we have a complete view, then rebuild order from every
-     * non-empty bucket (same as the old Pass 1 loop did).
-     */
     order.clear();
     for i in 0..nr {
         let s = peek(i).0;
@@ -678,13 +608,6 @@ fn bsearch_collect(nr: usize, mut peek: impl FnMut(usize) -> (u64, bool))
     Ok((order, false))
 }
 
-/*
- * Check monotonicity: walk all journal buckets backwards
- * from the write head (wrapping around). Seq should be
- * non-increasing, and once we hit an empty (discarded)
- * bucket, everything after it should also be empty.
- * Groundwork for a future binary search.
- */
 fn bucket_seqs_monotonic(bucket_seq: &[u64], head: usize, out: &mut Printbuf) -> bool {
     let nr = bucket_seq.len();
     let mut prev_seq = bucket_seq[head];
@@ -707,7 +630,6 @@ fn bucket_seqs_monotonic(bucket_seq: &[u64], head: usize, out: &mut Printbuf) ->
     monotonic
 }
 
-/// @bytes of @ca from @sector into @bio's buffer: what it read.
 fn read_at<'b>(ca: &DevIoRef<DevReadRefKind>, bio: &'b mut BioBox<Bio<Buffer<IoBuf>>>, sector: u64, bytes: usize)
     -> Result<&'b mut [u8], BchError>
 {
@@ -717,23 +639,18 @@ fn read_at<'b>(ca: &DevIoRef<DevReadRefKind>, bio: &'b mut BioBox<Bio<Buffer<IoB
     Ok(&mut bio.as_mut().get_mut().buf_mut()[..bytes])
 }
 
-/// The newest entry a read found, and where: the write head.
 struct WriteHead {
     seq:          u64,
     bucket:       u32,
     sectors_free: u32,
 }
 
-/// What a device's read found: the newest seq it saw in each bucket, and the
-/// newest entry.
 struct Found {
     seqs: Vec<u64>,
     head: Option<WriteHead>,
 }
 
 impl Found {
-    /// Merged into @ca's ring: each bucket's seq the newest any read saw, and
-    /// cur the newest entry's bucket if it's newer than any before.
     fn merge(self, ca: &Dev) {
         let Found { seqs, head } = self;
         ca.with_journal_ring(|r| {
@@ -748,6 +665,8 @@ impl Found {
         });
     }
 }
+
+const FAST_READ_MIN_BUCKETS: usize = 32;
 
 struct DevReader<'a> {
     fs:      &'a Fs,
@@ -884,16 +803,10 @@ impl<'a> DevReader<'a> {
         Ok(())
     }
 
-    /*
-     * Read just the first block of a journal bucket to extract the sequence
-     * number from the jset header: its seq stored in bucket_seq[bucket], or
-     * left at 0 if the bucket doesn't contain a valid journal entry. Whether
-     * that entry is a flush.
-     */
     fn peek_bucket(&mut self, bucket: usize) -> bool {
         let sector = self.bucket_to_sector(bucket);
         let Ok(buf) = read_at(self.ca, &mut self.bio, sector, 512 << self.fs.block_bits()) else {
-            return false; /* not fatal - bucket may be readable on another device */
+            return false;
         };
 
         let j = cast_plain::<Head<Jset>>(buf).expect("a jset's header");
@@ -905,10 +818,6 @@ impl<'a> DevReader<'a> {
         !j.no_flush()
     }
 
-    /*
-     * Peek a bucket if we haven't already: the bucket's seq, 0 if empty /
-     * unreadable / not a journal entry, and whether it starts with a flush.
-     */
     fn peek_once(&mut self, peeked: &mut [Option<bool>], bucket: usize) -> (u64, bool) {
         let flush = *peeked[bucket].get_or_insert_with(|| self.peek_bucket(bucket));
         (self.seqs()[bucket], flush)
@@ -917,11 +826,6 @@ impl<'a> DevReader<'a> {
     fn read_live(&mut self, read: &ReadLock<'_>, mut order: Vec<(usize, u64)>, past_hole: bool) -> Result<(), BchError> {
         let nr = self.nr();
 
-        /*
-         * Sort by seq descending, then read in that order. Once
-         * we've read past what we keep (last_seq, or the journal
-         * scrub's start), all remaining buckets are dead — stop.
-         */
         heapsort_by(&mut order, |a, b| b.1.cmp(&a.1));
 
         let mut last_seq_idx = 0;
@@ -931,12 +835,6 @@ impl<'a> DevReader<'a> {
             nr_read += 1;
 
             let keep_from = read.lock().keep_from();
-
-            /*
-             * Once we've established where to keep from and this
-             * bucket's max seq (now in bucket_seq from the full
-             * read) is below it, we're done:
-             */
             if keep_from != 0 && self.seqs()[bucket] < keep_from {
                 break;
             }
@@ -945,11 +843,9 @@ impl<'a> DevReader<'a> {
         }
 
         let bucket_seq = self.seqs();
-
-        /* Find write head — bucket with max seq among all buckets */
         let max_bucket = (0..nr).fold(0, |m, i| if bucket_seq[i] > bucket_seq[m] { i } else { m });
 
-        /* not past a hole: it isn't monotonic, and it's what a crash leaves */
+        /* past a hole isn't monotonic, and is what a crash leaves */
         let mut violations = Printbuf::new();
         if !past_hole && !bucket_seqs_monotonic(bucket_seq, max_bucket, &mut violations) {
             let mut msg = self.fs.log().msg();
@@ -969,21 +865,7 @@ impl<'a> DevReader<'a> {
     fn read_device(mut self, read: &ReadLock<'_>, full_read: bool) -> Result<Found, BchError> {
         let nr = self.nr();
 
-        /*
-         * Optimization for large journals on slow devices (e.g. SD cards):
-         * first read just the header of each bucket to find sequence numbers,
-         * then only fully read buckets that contain live journal entries.
-         *
-         * Skip when reading the entire journal is requested (fsck, debugging).
-         */
-        let (order, past_hole) = if !self.fs.opts.read_entire_journal.get() && nr > 32 && !full_read {
-            /*
-             * Fast path: O(log nr + dirty_size) peeks via binary search +
-             * monotonic backwards walk. bsearch_collect handles its own
-             * fallback internally (rebuilds order from all peeked buckets if
-             * bsearch / walk fails). An empty order on return means the
-             * journal itself is empty -> slow full-bucket-read.
-             */
+        let (order, past_hole) = if !self.fs.opts.read_entire_journal.get() && nr > FAST_READ_MIN_BUCKETS && !full_read {
             let mut peeked = Vec::from_elem(None, nr)?;
             bsearch_collect(nr, |i| self.peek_once(&mut peeked, i))?
         } else {
@@ -1001,8 +883,6 @@ impl<'a> DevReader<'a> {
     }
 }
 
-/// Each of @devs read, in parallel, each one's finds put in its slot, then
-/// merged into its ring.
 fn read_devices(fs: &Fs, read: &ReadLock<'_>, devs: Vec<DevIoRef<DevReadRefKind>>,
                 full_read: bool) -> Result<(), BchError> {
     let mut found: Vec<Option<Found>> = Vec::try_from_iter(devs.iter().map(|_| None))?;
@@ -1032,11 +912,6 @@ fn read_devices(fs: &Fs, read: &ReadLock<'_>, devs: Vec<DevIoRef<DevReadRefKind>
     for (ca, found) in devs.iter().zip(found) {
         if let Some(found) = found {
             found.merge(ca);
-            /*
-             * Set dirty_idx to indicate the entire journal is full and needs to be
-             * reclaimed - journal reclaim will immediately reclaim whatever isn't
-             * pinned when it first runs:
-             */
             ca.with_journal_ring(JournalRing::start);
         }
     }
@@ -1066,8 +941,6 @@ fn journal_devs(fs: &Fs, want: impl Fn(&Dev) -> bool, degraded: bool)
     Ok(devs)
 }
 
-/// The seqs in [@start, @end) that aren't blacklisted, as ranges: what's
-/// missing between two entries with nothing in between.
 pub fn journal_missing(fs: &Fs, mut start: u64, end: u64) -> impl Iterator<Item = Range<u64>> + '_ {
     assert!(start <= end);
 
@@ -1082,9 +955,6 @@ pub fn journal_missing(fs: &Fs, mut start: u64, end: u64) -> impl Iterator<Item 
     })
 }
 
-/// The gaps in the kept entries from @start - entries before it are only
-/// kept for the journal scrub: each range missing, and the entries either
-/// side of it.
 fn journal_gaps<'a>(fs: &'a Fs, entries: &'a JournalEntries, start: u64)
     -> impl Iterator<Item = (Range<u64>, Option<&'a Replay>, &'a Replay)> + 'a
 {
@@ -1147,14 +1017,6 @@ fn journal_print_checksum_error(fs: &Fs, j: &Replay) {
     }
 }
 
-/*
- * Re-read journal buckets needed for rewind.
- *
- * The first journal read drops entries older than the most recent flush
- * entry's last_seq.  When rewinding, we need entries back to the rewind
- * target's last_seq.  Check all rewind ranges in journal.rewind_ranges
- * and re-read the journal if they need entries we dropped.
- */
 pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
     let mut not_rw = fs.not_rw();
     let (entries, rewind_ranges) = not_rw.split::<(Mut<field!(journal_keys.*.entries)>,
@@ -1166,8 +1028,6 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
             fs.log().err(message!("journal rewind: flush entry at seq {} not found", range.to));
             return fs.throw(Errcode::EINVAL_journal_rewind_before_discard);
         };
-        // a bucket emptied in noflush entries is discarded without waiting
-        // on a flush: a rewind into them would reach freed data
         if p.j.no_flush() {
             fs.log().err(message!(
                 "journal rewind: entry at seq {} isn't a flush entry, and a rewind can only go to one",
@@ -1196,10 +1056,6 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
         read_devices(fs, &read, journal_devs(fs, |_| true, false)?, true)?;
     }
 
-    /*
-     * Un-ignore entries that were marked ignore_not_dirty by the first
-     * read's drop_before pass — they're needed for replay now:
-     */
     for i in entries.slots_mut() {
         if let Some(i) = i.as_mut().filter(|i| i.seq() >= need_from) {
             i.ignore_not_dirty = false;
@@ -1216,22 +1072,6 @@ enum Newest {
     Flush { cur_seq: u64, last_seq: u64, replay_end: u64, clean: bool },
 }
 
-/*
- * Iterating in reverse, find the most recent flush entry and compute
- * the three sequence number zones:
- *
- * - cur_seq: set from the highest entry of any kind (first iteration);
- *   new journal writes will start here. Must be strictly greater than
- *   every on-disk entry, including noflush entries that will be
- *   blacklisted — we must never reuse an on-disk sequence number.
- *
- * - replay_end: the most recent flush entry's seq — replay up to here.
- *
- * - last_seq: the most recent flush entry's last_seq — replay from here.
- *
- * Everything between replay_end+1 and cur_seq-1 (noflush entries and
- * torn flush writes) will be blacklisted by the caller.
- */
 fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchError> {
     let mut cur_seq = 0;
     let mut last_write_torn = false;
@@ -1292,33 +1132,17 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
 
     let mut state = read.lock();
 
-    /*
-     * If the per-device bsearch fast path was used, it may legitimately
-     * have gaps in any single device's bucket_seq (multi-device with
-     * replication: seqs that went to other devices), so the only valid
-     * place to verify completeness is here, against the union of all
-     * devices' entries. If anything's missing - or there's no flush entry
-     * - fall back to a full per-device read, before using any of it.
-     */
     let read_whole = |newest: &Newest, state: &ReadState<'_>| match newest {
         Newest::Nothing         => true,
         Newest::NoFlush { .. }  => false,
-        /* to replay_end: what's past it, newest_flush() marked ignored */
         &Newest::Flush { last_seq, .. } =>
             journal_gaps(fs, state.entries, last_seq.min(state.last_seq_max)).next().is_none(),
     };
 
     let mut newest = newest_flush(fs, state.entries)?;
     if !fs.opts.read_entire_journal.get() && !read_whole(&newest, &state) {
-        /*
-         * Re-read every journal bucket on every member device that could
-         * have used the bsearch fast path (nr > 32), in parallel, each
-         * device's reader skipping bsearch for the peek-every-bucket
-         * path. entry_add() dedupes by genradix slot so re-adding seqs
-         * the initial round already found is a no-op.
-         */
         drop(state);
-        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() > 32 && wanted(ca), false)?, true)?;
+        read_devices(fs, &read, journal_devs(fs, |ca| ca.journal.nr() as usize > FAST_READ_MIN_BUCKETS && wanted(ca), false)?, true)?;
         state = read.lock();
 
         /* newest_flush() marked what's past the flush entry it chose: it may not be the newest now */
@@ -1346,10 +1170,6 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         let mut buf = Printbuf::new();
         prt!(&mut buf, "journal read done, replaying entries {}-{}", last_seq, replay_end);
 
-        /*
-         * Drop blacklisted entries and entries older than last_seq (or start of
-         * journal rewind:
-         */
         let rewind = fs.opts.journal_rewind.get();
         if rewind != 0 {
             let rewind_seq = fs.journal.lock.rewind_seq.get();
@@ -1367,10 +1187,6 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
             prt!(&mut buf, " (unflushed {}-{})", replay_end + 1, cur_seq - 1);
         }
 
-        /*
-         * Not replayed - just for the journal scrub, whose first
-         * flush range starts here:
-         */
         fs.journal_scrub_seq.set(if state.scrub && state.scrub_seq < drop_before { state.scrub_seq } else { 0 });
         if fs.journal_scrub_seq.get() != 0 {
             prt!(&mut buf, " (scrubbing from {})", fs.journal_scrub_seq.get());
@@ -1409,10 +1225,6 @@ fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<JournalRewindRange>, entries: 
     for i in entries.slots_mut() {
         let Some(i) = i.as_mut().filter(|i| !i.ignored()) else { continue };
 
-        /*
-         * Don't print checksum errors until we know we're going to use
-         * a given journal entry:
-         */
         if i.ptrs().iter().any(|p| !p.csum_good) {
             journal_print_checksum_error(fs, i);
         }
@@ -1464,25 +1276,17 @@ impl Fs {
     }
 }
 
-// ---- entry type conversion ----
-
-/// Convert entry type byte to the raw journal entry type.
 pub fn entry_type(entry: &Head<JsetEntry>) -> JsetEntryType {
     JsetEntryType(entry.type_ as u32)
 }
 
-/// Convert entry btree_id byte to the enum, if it's a known btree.
 pub fn entry_btree_id(entry: &Head<JsetEntry>) -> Option<Btree> {
     Btree::from_raw(entry.btree_id as u32)
 }
 
-// ---- JsetEntryLog helpers ----
-
-/// A log entry's message, its NUL padding trimmed - empty for any other entry.
 pub fn entry_log_msg(entry: &JsetEntry) -> &[u8] {
     let Ok(JsetEntryRef::log(l)) = entry.typed() else { return &[] };
     let data = &l.d;
-    // Trim trailing nulls
     let len = data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
     &data[..len]
 }
