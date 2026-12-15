@@ -10,6 +10,12 @@
 //!   cur                       being written
 //!   (cur, discard)            discarded: free
 //!
+//! (cur, discard) is kept to less than half the ring. Discards aren't ordered
+//! by flushes, so after a crash it can be any mix of zeroes and stale entries;
+//! journal read's binary search for the head is only right from an anchor in
+//! it because its first probe, half the ring on, lands outside it. Rings small
+//! enough to have a floor of 4 discarded buckets are read whole.
+//!
 //! The journal lock's; the list changes with sb_lock held too, as the
 //! superblock does.
 
@@ -362,8 +368,8 @@ impl Journal {
             return false;
         }
 
-        ring.can_advance(DISCARD) &&
-            ring.available(JournalSpaceFrom::journal_space_discarded, self.lock.last_seq.get()) < (ring.nr() / 2).max(4)
+        let discarded = ring.free(DISCARD);
+        ring.can_advance(DISCARD) && (discarded < 4 || (discarded + 1) * 2 < ring.nr())
     }
 }
 
