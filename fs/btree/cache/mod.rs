@@ -27,23 +27,23 @@
  * A struct btree is in exactly one of five states at any time, recorded in
  * b->cache_state and maintained by bch2_btree_node_transition_state():
  *
- *   NONE      — off all lists, NOT hashed. Either kzalloc'd and not yet
- *               placed, transiently held by one thread mid-state-change,
- *               or claimed out of the cache by a caller for private use.
- *   FREED     — bc->freed_pcpu (level-0 pcpu-readers locks) or
- *               bc->freed_nonpcpu (interior nodes), NOT hashed, b->data NULL.
- *               struct btree shell pool: lock state preserved, data buffer
- *               released. Not counted (freed lists are unbounded scratch).
- *   FREEABLE  — bc->freeable, NOT hashed, b->data set. Buffer cache for hot
- *               alloc/free churn. Counted in bc->nr_freeable.
- *   CLEAN     — bc->live[btree_node_pinned(b)].clean, hashed, b->data set,
- *               BTREE_NODE_dirty clear. Findable by lookup; the shrinker
- *               walks this list to reclaim. Counted in
- *               bc->live_nr[pinned].nr_clean and bc->nr_by_btree[].
- *   DIRTY     — bc->live[btree_node_pinned(b)].dirty, hashed, b->data set,
- *               BTREE_NODE_dirty set. Counted in bc->live_nr[pinned].nr_dirty
- *               and bc->nr_by_btree[]. Not shrinker-eligible until written
- *               out and transitioned to CLEAN.
+ *     NONE      — off all lists, NOT hashed. Either kzalloc'd and not yet
+ *                 placed, transiently held by one thread mid-state-change,
+ *                 or claimed out of the cache by a caller for private use.
+ *     FREED     — bc->freed_pcpu (level-0 pcpu-readers locks) or
+ *                 bc->freed_nonpcpu (interior nodes), NOT hashed, b->data NULL.
+ *                 struct btree shell pool: lock state preserved, data buffer
+ *                 released. Not counted (freed lists are unbounded scratch).
+ *     FREEABLE  — bc->freeable, NOT hashed, b->data set. Buffer cache for hot
+ *                 alloc/free churn. Counted in bc->nr_freeable.
+ *     CLEAN     — bc->live[btree_node_pinned(b)].clean, hashed, b->data set,
+ *                 BTREE_NODE_dirty clear. Findable by lookup; the shrinker
+ *                 walks this list to reclaim. Counted in
+ *                 bc->live_nr[pinned].nr_clean and bc->nr_by_btree[].
+ *     DIRTY     — bc->live[btree_node_pinned(b)].dirty, hashed, b->data set,
+ *                 BTREE_NODE_dirty set. Counted in bc->live_nr[pinned].nr_dirty
+ *                 and bc->nr_by_btree[]. Not shrinker-eligible until written
+ *                 out and transitioned to CLEAN.
  *
  * Roots are CLEAN or DIRTY with BTREE_NODE_permanent set; the flag tells
  * the reclaim path to skip them. Roots are also tracked via
@@ -51,13 +51,13 @@
  *
  * All transitions go through one primitive:
  *
- *   bch2_btree_node_transition_state(c, b, target)
- *      Takes bc->lock, detaches from b's current state (undoing hash/list/
- *      counter bookkeeping) then attaches to @target. Idempotent for
- *      current==target. Transition to CLEAN/DIRTY can fail (hash table
- *      insert collision) on the un-hashed→hashed transition; on failure
- *      b->hash_val is reset and b ends up in FREEABLE. Internal callers
- *      already holding bc->lock use the static _locked variant.
+ *     bch2_btree_node_transition_state(c, b, target)
+ *        Takes bc->lock, detaches from b's current state (undoing hash/list/
+ *        counter bookkeeping) then attaches to @target. Idempotent for
+ *        current==target. Transition to CLEAN/DIRTY can fail (hash table
+ *        insert collision) on the un-hashed→hashed transition; on failure
+ *        b->hash_val is reset and b ends up in FREEABLE. Internal callers
+ *        already holding bc->lock use the static _locked variant.
  *
  * Freeing a node's buffers splits the transition: OwnedNode::take() goes to
  * NONE, undoing the old state's bookkeeping while data is still attached, then
@@ -70,11 +70,11 @@
  *
  * Lock discipline:
  *
- *   bc->lock         — list membership, hash table mutation, counters
- *   bc->root_lock    — roots_known[]/roots_extra slot
- *   b->c.lock        — per-node SixLock (read/intent/write)
- *   bc->alloc_lock   — cmpxchg'd owning thread; serialises cannibalize so
- *                      only one thread reclaims under memory pressure
+ *     bc->lock         — list membership, hash table mutation, counters
+ *     bc->root_lock    — roots_known[]/roots_extra slot
+ *     b->c.lock        — per-node SixLock (read/intent/write)
+ *     bc->alloc_lock   — cmpxchg'd owning thread; serialises cannibalize so
+ *                        only one thread reclaims under memory pressure
  *
  * Hash table lookups are RCU-safe; lookups can race any LIVE↔NONE
  * transition and may briefly miss a node that's hash-removed mid-flight.

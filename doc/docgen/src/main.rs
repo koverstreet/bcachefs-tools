@@ -171,211 +171,45 @@ fn escape_latex(s: &str) -> String {
             '}' => out.push_str("\\}"),
             '~' => out.push_str("\\textasciitilde{}"),
             '^' => out.push_str("\\textasciicircum{}"),
+            '\\' => out.push_str("\\textbackslash{}"),
             _ => out.push(ch),
         }
     }
     out
 }
 
-/// Convert inline markup to LaTeX: `code`, **bold**, *italic*.
-fn convert_inline(text: &str) -> String {
+/// DOC() markup is CommonMark; what has no LaTeX here is an error.
+fn markup_to_latex(content: &str) -> Result<String, String> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
     let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '`' {
-            let mut code = String::new();
-            for c in chars.by_ref() {
-                if c == '`' {
-                    break;
-                }
-                code.push(c);
-            }
-            out.push_str("\\texttt{");
-            out.push_str(&escape_latex(&code));
-            out.push('}');
-        } else if ch == '*' && chars.peek() == Some(&'*') {
-            chars.next(); // consume second *
-            let mut bold = String::new();
-            loop {
-                match chars.next() {
-                    Some('*') if chars.peek() == Some(&'*') => {
-                        chars.next();
-                        break;
-                    }
-                    Some(c) => bold.push(c),
-                    None => break,
-                }
-            }
-            out.push_str("\\textbf{");
-            out.push_str(&escape_latex(&bold));
-            out.push('}');
-        } else if ch == '*' {
-            let mut emph = String::new();
-            for c in chars.by_ref() {
-                if c == '*' {
-                    break;
-                }
-                emph.push(c);
-            }
-            out.push_str("\\emph{");
-            out.push_str(&escape_latex(&emph));
-            out.push('}');
-        } else if ch == '>' && out.ends_with('=') {
-            // >= → $\geq$
-            out.pop();
-            out.push_str("$\\geq$");
-        } else if ch == '-' && chars.peek() == Some(&'-') && {
-            // -- → ---
-            let after_second = {
-                let mut tmp = chars.clone();
-                tmp.next();
-                tmp.peek().copied()
-            };
-            after_second == Some('-')
-        } {
-            chars.next();
-            chars.next();
-            out.push_str("---");
-        } else if ch == '-' && chars.peek() == Some(&'-') {
-            chars.next();
-            out.push_str("--");
-        } else {
-            match ch {
-                '_' => out.push_str("\\_"),
-                '#' => out.push_str("\\#"),
-                '%' => out.push_str("\\%"),
-                '&' => out.push_str("\\&"),
-                '$' => out.push_str("\\$"),
-                '{' => out.push_str("\\{"),
-                '}' => out.push_str("\\}"),
-                '~' => out.push_str("\\textasciitilde{}"),
-                '^' => out.push_str("\\textasciicircum{}"),
-                _ => out.push(ch),
-            }
+    let mut in_code = false;
+    for event in Parser::new(content) {
+        match event {
+            Event::Start(Tag::Paragraph)            => {}
+            Event::End(TagEnd::Paragraph)           => out.push_str("\n\n"),
+            Event::Start(Tag::Heading { .. })       => out.push_str("\\paragraph{"),
+            Event::End(TagEnd::Heading(_))          => out.push_str("}\n\n"),
+            Event::Start(Tag::List(None))           => out.push_str("\\begin{itemize}\n"),
+            Event::End(TagEnd::List(false))         => out.push_str("\\end{itemize}\n\n"),
+            Event::Start(Tag::List(Some(_)))        => out.push_str("\\begin{enumerate}\n"),
+            Event::End(TagEnd::List(true))          => out.push_str("\\end{enumerate}\n\n"),
+            Event::Start(Tag::Item)                 => out.push_str("\\item "),
+            Event::End(TagEnd::Item)                => out.push('\n'),
+            Event::Start(Tag::Emphasis)             => out.push_str("\\emph{"),
+            Event::Start(Tag::Strong)               => out.push_str("\\textbf{"),
+            Event::End(TagEnd::Emphasis | TagEnd::Strong) => out.push('}'),
+            Event::Start(Tag::CodeBlock(_))         => { out.push_str("\\begin{verbatim}\n"); in_code = true }
+            Event::End(TagEnd::CodeBlock)           => { out.push_str("\\end{verbatim}\n\n"); in_code = false }
+            Event::Text(t) if in_code               => out.push_str(&t),
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => out.push_str(&escape_latex(&t)),
+            Event::Code(c)                          => out.push_str(&format!("\\texttt{{{}}}", escape_latex(&c))),
+            Event::SoftBreak                        => out.push('\n'),
+            Event::HardBreak                        => out.push_str("\\\\\n"),
+            e => return Err(format!("no LaTeX for {e:?}")),
         }
     }
-    out
-}
-
-/// Convert DOC() block markup to LaTeX.
-///
-/// Supported:
-///   - paragraphs (blank lines)
-///   - `code` → \texttt{code}, **bold** → \textbf{}, *italic* → \emph{}
-///   - lines starting with "- " → \begin{itemize} lists
-///   - lines starting with "[term] " → \begin{description} lists
-///   - "  " continuation lines append to the previous description item
-fn markup_to_latex(content: &str) -> String {
-    let mut out = String::new();
-
-    #[derive(PartialEq)]
-    enum ListState { None, Itemize, Description }
-    let mut list_state = ListState::None;
-    let mut in_verbatim = false;
-
-    for line in content.lines() {
-        // Lines indented four or more spaces form a verbatim block -
-        // command tables, examples - emitted raw:
-        if line.starts_with("    ") {
-            if !in_verbatim {
-                match list_state {
-                    ListState::Itemize => out.push_str("\\end{itemize}\n"),
-                    ListState::Description => out.push_str("\\end{description}\n"),
-                    ListState::None => {}
-                }
-                list_state = ListState::None;
-                out.push_str("\\begin{verbatim}\n");
-                in_verbatim = true;
-            }
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-        if in_verbatim {
-            out.push_str("\\end{verbatim}\n");
-            in_verbatim = false;
-        }
-        if line.is_empty() {
-            match list_state {
-                ListState::Itemize => {
-                    out.push_str("\\end{itemize}\n");
-                    list_state = ListState::None;
-                }
-                ListState::Description => {
-                    out.push_str("\\end{description}\n");
-                    list_state = ListState::None;
-                }
-                ListState::None => {}
-            }
-            out.push('\n');
-            continue;
-        }
-        if let Some(item) = line.strip_prefix("- ") {
-            if list_state == ListState::Description {
-                out.push_str("\\end{description}\n");
-            }
-            if list_state != ListState::Itemize {
-                out.push_str("\\begin{itemize}\n");
-                list_state = ListState::Itemize;
-            }
-            out.push_str("\\item ");
-            out.push_str(&convert_inline(item));
-            out.push('\n');
-        } else if line.starts_with('[') {
-            if let Some(close) = line.find("] ") {
-                let term = &line[1..close];
-                let desc = &line[close + 2..];
-                if list_state == ListState::Itemize {
-                    out.push_str("\\end{itemize}\n");
-                }
-                if list_state != ListState::Description {
-                    out.push_str("\\begin{description}\n");
-                    list_state = ListState::Description;
-                }
-                out.push_str("\\item[");
-                out.push_str(&convert_inline(term));
-                out.push_str("] ");
-                out.push_str(&convert_inline(desc));
-                out.push('\n');
-            } else {
-                // Not a description item, just a line starting with [
-                if list_state != ListState::None {
-                    match list_state {
-                        ListState::Itemize => out.push_str("\\end{itemize}\n"),
-                        ListState::Description => out.push_str("\\end{description}\n"),
-                        _ => {}
-                    }
-                    list_state = ListState::None;
-                }
-                out.push_str(&convert_inline(line));
-                out.push('\n');
-            }
-        } else if line.starts_with("  ") && list_state != ListState::None {
-            // Continuation of the previous item
-            out.push_str(&convert_inline(line.trim_start()));
-            out.push('\n');
-        } else {
-            if list_state != ListState::None {
-                match list_state {
-                    ListState::Itemize => out.push_str("\\end{itemize}\n"),
-                    ListState::Description => out.push_str("\\end{description}\n"),
-                    _ => {}
-                }
-                list_state = ListState::None;
-            }
-            out.push_str(&convert_inline(line));
-            out.push('\n');
-        }
-    }
-    if in_verbatim {
-        out.push_str("\\end{verbatim}\n");
-    }
-    match list_state {
-        ListState::Itemize => out.push_str("\\end{itemize}\n"),
-        ListState::Description => out.push_str("\\end{description}\n"),
-        ListState::None => {}
-    }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -433,7 +267,14 @@ fn main() {
         let latex = if block.raw_latex {
             format!("{}\n", block.content)
         } else {
-            markup_to_latex(&block.content)
+            match markup_to_latex(&block.content) {
+                Ok(latex) => latex,
+                Err(e) => {
+                    eprintln!("error: DOC({}) in {}:{}: {e}", block.key, block.file.display(), block.line);
+                    errors += 1;
+                    continue;
+                }
+            }
         };
         fs::write(generated_dir.join(format!("{}.tex", block.key)), &latex).unwrap();
         if !available_keys.insert(block.key.clone()) {
