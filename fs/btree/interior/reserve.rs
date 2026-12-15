@@ -437,7 +437,7 @@ impl<'t> InteriorUpdate<'t> {
         let b = paths[path].locked_btree_node(level).expect("a node to free, held by its path");
         node_free(fs, &b);
 
-        let _ = fs.btree_node_transition_state(&b, BtreeNodeCacheState::FREEABLE);
+        let _ = fs.btree_node_transition_state(None, &b, BtreeNodeCacheState::FREEABLE);
         let b = ptr::from_ref(b.node());
         self.trans().node_forget(paths, b);
     }

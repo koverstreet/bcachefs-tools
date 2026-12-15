@@ -116,7 +116,7 @@ impl OwnedNode<Write> {
         if b.flags.prev_write_pending(Relaxed) {
             drop(fs.btree.interior_updates.take_pending_write(b));
         }
-        let _ = fs.btree_node_transition_state_locked(lists, b, State::NONE);
+        let _ = fs.btree_node_transition_state(Some(lists), b, State::NONE);
         Self::new(b, held)
     }
 
@@ -145,7 +145,7 @@ impl OwnedNode<Write> {
     /// Into the cache as @state, CLEAN or DIRTY, and found by lookups from
     /// then - still the owner's, locked. Failing, it's put back.
     pub(crate) fn hash(self, fs: &Fs, state: State) -> Result<Self, BchError> {
-        match fs.btree_node_transition_state(&self, state) {
+        match fs.btree_node_transition_state(None, &self, state) {
             Ok(()) => Ok(self),
             Err(e) => {
                 self.to_freelist(fs);
@@ -176,7 +176,7 @@ impl OwnedNode<Write> {
 
     /// Put back FREEABLE, with its buffers, its locks released.
     pub(crate) fn to_freelist(self, fs: &Fs) {
-        let _ = fs.btree_node_transition_state(&self, State::FREEABLE);
+        let _ = fs.btree_node_transition_state(None, &self, State::FREEABLE);
         self.unlock();
     }
 
@@ -186,7 +186,7 @@ impl OwnedNode<Write> {
         ebug_assert!(!self.flags.write_in_flight(Relaxed), "freeing the buffers of a node with a write in flight");
         self.flags.set_just_written(false, Relaxed);
         self.locked().contents_mut().bufs.free_accounted();
-        let _ = fs.btree_node_transition_state_locked(lists, &self, State::FREED);
+        let _ = fs.btree_node_transition_state(Some(lists), &self, State::FREED);
         self.unlock();
     }
 }
@@ -423,7 +423,8 @@ impl BtreeTrans<'_> {
                 held.map(|held| (b, held))
             }
             /* raced with another fill: */
-            Err(_) => None,
+            Err(e) if e.matches(Errcode::EEXIST_btree_node_cache_insert) => None,
+            Err(e) => return Err(e),
         };
 
         /*

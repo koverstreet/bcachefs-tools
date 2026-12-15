@@ -1011,7 +1011,7 @@ impl Fs {
         node_read(&trans, read, true);
 
         let ret = if b.flags.read_error(Relaxed) {
-            let _ = self.btree_node_transition_state(b, BtreeNodeCacheState::FREEABLE);
+            let _ = self.btree_node_transition_state(None, b, BtreeNodeCacheState::FREEABLE);
             Err(self.err(Errcode::btree_node_read_error))
         } else {
             self.btree_set_root_for_read(b);

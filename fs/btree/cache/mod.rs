@@ -51,13 +51,16 @@
  *
  * All transitions go through one primitive:
  *
- *     bch2_btree_node_transition_state(c, b, target)
- *        Takes bc->lock, detaches from b's current state (undoing hash/list/
- *        counter bookkeeping) then attaches to @target. Idempotent for
- *        current==target. Transition to CLEAN/DIRTY can fail (hash table
- *        insert collision) on the un-hashed→hashed transition; on failure
- *        b->hash_val is reset and b ends up in FREEABLE. Internal callers
- *        already holding bc->lock use the static _locked variant.
+ *     btree_node_transition_state(lists, b, target)
+ *        Under bc->lock - the caller's, @lists, or taken - detaches from b's
+ *        current state (undoing hash/list/counter bookkeeping) then attaches
+ *        to @target. Idempotent for current==target. The un-hashed→hashed
+ *        transition inserts b into the hash table first, with b write locked
+ *        and bc->lock not yet taken - the insert may have to grow the table,
+ *        which can't be done under bc->lock - so a caller holding bc->lock
+ *        can't make it. Lookups that find b meanwhile block on its lock. The
+ *        insert can fail (collision, or no memory); on failure b->hash_val is
+ *        reset and b ends up in FREEABLE.
  *
  * Freeing a node's buffers splits the transition: OwnedNode::take() goes to
  * NONE, undoing the old state's bookkeeping while data is still attached, then
@@ -70,7 +73,7 @@
  *
  * Lock discipline:
  *
- *     bc->lock         — list membership, hash table mutation, counters
+ *     bc->lock         — list membership, hash table removal, counters
  *     bc->root_lock    — roots_known[]/roots_extra slot
  *     b->c.lock        — per-node SixLock (read/intent/write)
  *     bc->alloc_lock   — cmpxchg'd owning thread; serialises cannibalize so

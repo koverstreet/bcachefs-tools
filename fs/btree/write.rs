@@ -823,7 +823,7 @@ impl Fs {
      * written out through the normal journal-flush path; when the journal is dead
      * those writes can't make progress and dirty nodes are stuck. Walk live[].dirty
      * (the only place dirty nodes can live — see the invariant assertion in
-     * btree_node_transition_state_locked()) and:
+     * btree_node_transition_state()) and:
      *
      *   - clear dirty so write_done()'s cmpxchg, when an
      *     in-flight write of one of these nodes finishes, won't re-arm the write
@@ -847,7 +847,7 @@ impl Fs {
                 let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[i].dirty) };
                 while let Some((lists, b)) = walk.next() {
                     b.flags.set_dirty(false, Relaxed);
-                    let _ = self.btree_node_transition_state_locked(lists, b, b.live_state());
+                    let _ = self.btree_node_transition_state(Some(lists), b, b.live_state());
                 }
             }
         }

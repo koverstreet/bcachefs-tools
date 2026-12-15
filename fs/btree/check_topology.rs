@@ -155,10 +155,10 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
         }
 
         /* unhash, rehash */
-        fs.btree_node_transition_state(b.node(), BtreeNodeCacheState::FREEABLE)
+        fs.btree_node_transition_state(None, b.node(), BtreeNodeCacheState::FREEABLE)
             .expect("a node leaving the hash table, write locked");
         b.set_key(&*new);
-        fs.btree_node_transition_state(b.node(), b.live_state()).expect("a node back into the hash table, write locked");
+        fs.btree_node_transition_state(None, b.node(), b.live_state()).expect("a node back into the hash table, write locked");
 
         /*
          * Still the root - but it was on bc->freeable with roots_b[] pointing at
@@ -662,7 +662,7 @@ fn drop_root(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, k: &BkeyI) ->
         b.flags.set_permanent(false, Relaxed);
     }
 
-    let _ = fs.btree_node_transition_state(b.node(), BtreeNodeCacheState::FREEABLE);
+    let _ = fs.btree_node_transition_state(None, b.node(), BtreeNodeCacheState::FREEABLE);
     let b: *const BtreeNode = b.node();
 
     trans.node_unlock_write(&mut paths, idx, level);

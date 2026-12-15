@@ -10,7 +10,7 @@ use crate::btree::node::BtreeNode;
 use crate::data_structures::cuckoo::{Cuckoo, Entry};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
-use crate::locking::{six::{six_lock_counts, six_lock_wakeup_all, SixLockType}, Guard as _};
+use crate::locking::{six::{six_lock_counts, six_lock_wakeup_all, SixLockType}, Guard as _, MemallocFlags};
 use crate::os::kernel::is_vmalloc_addr;
 use crate::prt;
 use crate::util::{hash::GoldenRatio, projections::VolatileWriter, rcu::read_lock};
@@ -28,8 +28,8 @@ impl BtreeNode {
         self.hash_val.get()
     }
 
-    /// Under bc->lock: its one writer.
-    fn set_hash_val(&self, _lists: &mut BtreeCacheGuard<'_>, v: u64) {
+    /// Under the node's write lock: its one writer.
+    fn set_hash_val(&self, v: u64) {
         self.hash_val.set(v)
     }
 
@@ -121,12 +121,10 @@ fn state_has_buffer(state: State) -> bool {
 }
 
 impl Fs {
-    pub(crate) fn btree_node_transition_state_locked(&self, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode,
-                                                     mut new: State) -> Result<(), BchError> {
+    fn transition_state_locked(&self, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode, new: State) {
         let bc = &self.btree.cache;
         let old = b.cache_state(lists);
         let mut pinned = b.flags.pinned(Relaxed);
-        let mut ret = Ok(());
         let data = b.data_unlocked();
 
         /*
@@ -160,33 +158,23 @@ impl Fs {
         }
 
         if old == new {
-            return Ok(());
+            return;
         }
 
         let hashed_delta = state_hashed(new) as i32 - state_hashed(old) as i32;
         if hashed_delta > 0 {
+            assert!(b.hash_val() != 0, "a node hashed in with bc->lock already held");
             pinned = node_pinned(lists, b);
 
-            b.set_hash_val(lists, node_hash_val(b));
-            ret = match bc.table.insert_new(unsafe { Entry::new(NonNull::from(b)) }) {
-                Ok(Ok(()))  => Ok(()),
-                Ok(Err(_))  => Err(Errcode::EEXIST_btree_node_cache_insert.into()),
-                Err(_)      => Err(Errcode::ENOMEM_btree_node_cache_insert.into()),
-            };
-            if ret.is_err() {
-                b.set_hash_val(lists, 0);
-                new = State::FREEABLE;
-            } else {
-                lists.nr_vmalloc += is_vmalloc_addr(data) as usize;
-                if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree()) {
-                    *nr += 1;
-                }
+            lists.nr_vmalloc += is_vmalloc_addr(data) as usize;
+            if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree()) {
+                *nr += 1;
             }
         }
         if hashed_delta < 0 {
             assert!(bc.table.remove_entry(&b.hash_val(), NonNull::from(b)),
                     "a hashed node, hash_val 0x{:x}, not in the table", b.hash_val());
-            b.set_hash_val(lists, 0);
+            b.set_hash_val(0);
             b.flags.set_just_written(false, Relaxed);
 
             /*
@@ -227,7 +215,33 @@ impl Fs {
 
         bc.update_throttle();
         bc.nr_in_flight_wait.wake();
-        ret
+    }
+
+    fn hash_insert(&self, b: &BtreeNode) -> Result<(), BchError> {
+        ebug_assert!(six_lock_counts(b.c.lock.six())[SixLockType::SIX_LOCK_write] != 0,
+                     "a node into the hash table without the node write locked");
+        b.set_hash_val(node_hash_val(b));
+
+        let _noio = MemallocFlags::noio();
+        let err = match self.btree.cache.table.insert_new(unsafe { Entry::new(NonNull::from(b)) }) {
+            Ok(Ok(()))  => return Ok(()),
+            Ok(Err(_))  => Errcode::EEXIST_btree_node_cache_insert,
+            Err(_)      => Errcode::ENOMEM_btree_node_cache_insert,
+        };
+        b.set_hash_val(0);
+        Err(err.into())
+    }
+
+    pub fn btree_node_transition_state(&self, lists: Option<&mut BtreeCacheGuard<'_>>, b: &BtreeNode,
+                                       target: State) -> Result<(), BchError> {
+        let Some(lists) = lists else {
+            let ret = if b.hash_val() == 0 && state_hashed(target) { self.hash_insert(b) } else { Ok(()) };
+            let target = if ret.is_ok() { target } else { State::FREEABLE };
+            self.transition_state_locked(&mut self.btree.cache.lock.lock(), b, target);
+            return ret;
+        };
+        self.transition_state_locked(lists, b, target);
+        Ok(())
     }
 
     /*
@@ -246,7 +260,7 @@ impl Fs {
             return;
         }
         if state_hashed(b.cache_state(&lists)) {
-            let _ = self.btree_node_transition_state_locked(&mut lists, b, State::DIRTY);
+            self.transition_state_locked(&mut lists, b, State::DIRTY);
         }
     }
 
@@ -264,13 +278,8 @@ impl Fs {
     pub fn btree_node_write_done_clean(&self, b: &BtreeNode) {
         let mut lists = self.btree.cache.lock.lock();
         if state_hashed(b.cache_state(&lists)) {
-            let _ = self.btree_node_transition_state_locked(&mut lists, b, b.live_state());
+            self.transition_state_locked(&mut lists, b, b.live_state());
         }
-    }
-
-    pub fn btree_node_transition_state(&self, b: &BtreeNode, target: State) -> Result<(), BchError> {
-        let mut lists = self.btree.cache.lock.lock();
-        self.btree_node_transition_state_locked(&mut lists, b, target)
     }
 
     #[inline(always)]

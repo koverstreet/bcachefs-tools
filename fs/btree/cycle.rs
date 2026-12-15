@@ -397,7 +397,7 @@ pub(crate) fn six_check_for_deadlock(trans: &BtreeTrans<'_>, b: &BtreeBkeyCached
      *
      *  2. The node-reuse check just below reads b->hash_val, pairing with
      *     the reclaim side (clear hash_val; smp_mb; six_lock_wakeup_all in
-     *     bch2_btree_node_transition_state_locked). Both missing means we
+     *     btree_node_transition_state()). Both missing means we
      *     read a stale-valid hash_val and park on a reused node while the
      *     waker misses our just-published entry.
      *
@@ -425,7 +425,7 @@ pub(crate) fn six_check_for_deadlock(trans: &BtreeTrans<'_>, b: &BtreeBkeyCached
      * identity, in which case hash_val is non-zero but ≠ what we wanted.
      *
      * The store->load ordering against the reclaim side
-     * (bch2_btree_node_transition_state_locked) is the smp_mb() above,
+     * (btree_node_transition_state()) is the smp_mb() above,
      * point 2.
      */
     if let Some(b) = BtreeNode::from_common(b) {
