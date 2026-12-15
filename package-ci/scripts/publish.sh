@@ -169,17 +169,6 @@ if [ "$SUITE" = "release" ]; then
     echo "--- release version check: $SRC_VERSION ---"
 fi
 
-sign_debs() {
-    local dir="$1"
-    find "$dir" -maxdepth 1 \( -name "*.deb" -o -name "*.ddeb" \) | while read -r deb; do
-        echo "  signing $(basename "$deb")"
-        debsigs --verbose --default-key="$GPG_SIGNING_SUBKEY_FINGERPRINT" --sign=origin "$deb"
-    done
-}
-
-echo "--- Signing source artifacts ---"
-sign_debs "$SRC_DIR"
-
 # Collect which distros have at least one successful arch build
 declare -A DISTRO_DONE
 for job_dir in "$BUILD_DIR"/*/; do
@@ -188,10 +177,7 @@ for job_dir in "$BUILD_DIR"/*/; do
     [ "$job" = "publish" ] && continue
     status="$(cat "$job_dir/status" 2>/dev/null || echo pending)"
     [ "$status" != "done" ] && continue
-    distro="${job%-*}"
-    DISTRO_DONE["$distro"]=1
-    echo "--- Signing $job ---"
-    sign_debs "$job_dir/result"
+    DISTRO_DONE["${job%-*}"]=1
 done
 
 # Include, snapshot, publish per distro
@@ -241,6 +227,18 @@ for distro in "${!DISTRO_DONE[@]}"; do
         else
             INCLUDE+=("$f")
         fi
+    done
+
+    # Signed here, as they go in, and nowhere else: aptly hardlinks what it
+    # adds into its pool, so re-signing a published file - a republish, after
+    # a retried arch - rewrites the pool's copy under the index's checksum.
+    for f in "${INCLUDE[@]}"; do
+        case "$f" in
+            *.deb|*.ddeb)
+                echo "  signing $(basename "$f")"
+                debsigs --verbose --default-key="$GPG_SIGNING_SUBKEY_FINGERPRINT" --sign=origin "$f"
+                ;;
+        esac
     done
 
     # repo add takes .deb/.dsc files directly (avoids needing signed .changes)
