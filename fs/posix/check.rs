@@ -2,7 +2,7 @@
 
 //! Helpers shared by the fsck passes.
 
-use crate::btree::bkey::{pos, spos, BkeyI, BkeySC};
+use crate::btree::bkey::{pos, spos, BkeyI, BkeySC, POS_MIN};
 use crate::btree::bkey::prelude::*;
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags,
@@ -380,7 +380,15 @@ impl InodeWalker {
                     writeln!(buf, "inode was deleted, will delete key");
                 }
 
-                if !inode_fsck_err!(t, k.k.p, key_in_missing_inode, "{buf}")? {
+                let damage_at = if inode_looks_deleted {
+                    POS_MIN
+                } else if let (Some(_), Some(i)) = (good_ancestor, i) {
+                    spos(0, k.k.p.inode, self.inodes()[i].inode.bi_snapshot)
+                } else {
+                    k.k.p
+                };
+
+                if !inode_fsck_err!(t, damage_at, key_in_missing_inode, "{buf}")? {
                     return Ok(());
                 }
 
