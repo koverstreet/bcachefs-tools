@@ -27,6 +27,7 @@ use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt,
     UpdateTriggerFlags,
 };
+use crate::posix::inode::InodeUnpacked;
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::posix::str_hash::HashInfo;
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume, SubvolumeState};
@@ -37,8 +38,8 @@ use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
 use crate::init::progress::Progress;
 use crate::snapshots::{snapshot, subvolume};
-use crate::util::Printbuf;
-use crate::{message, ratelimit, fsck_err, fsck_err_on, inode_fsck_err};
+use crate::util::{Msg, Printbuf};
+use crate::{message, prt, ratelimit, fsck_err, fsck_err_on, inode_fsck_err};
 use core::ops::ControlFlow;
 use crate::format::{Bpos, Btree, Whiteout};
 
@@ -232,6 +233,31 @@ fn dirent_visible_from(t: &TransAttempt<'_, '_>, d_pos: Bpos, snapshot: u32) -> 
     Ok(iter.peek_slot(t)?.expect("a slot always has a key").k.p == d_pos)
 }
 
+fn parent_named_by_root(t: &TransAttempt<'_, '_>, root: Option<&InodeUnpacked>, d_pos: Bpos)
+    -> Result<Option<u32>, BchError>
+{
+    let Some(root) = root.filter(|r| r.bi_parent_subvol != 0) else { return Ok(None) };
+
+    let mut iter = BtreeIter::uninit(t.trans());
+    let mut snapshot = root.bi_snapshot;
+    let named = namei::inode_get_dirent(t, &mut iter, root, &mut snapshot).found()?
+        .is_some_and(|d| d.k.p == d_pos);
+    Ok(named.then_some(root.bi_parent_subvol))
+}
+
+fn set_dirent_parent_subvol<'t>(
+    t:      &TransAttempt<'_, 't>,
+    iter:   &BtreeIter<'t>,
+    k:      BkeySC<'_, dirent_format::Dirent<Validated>>,
+    parent: u32,
+) -> Result<(), BchError> {
+    // The dirent is rewritten at its own position, which may be an interior
+    // snapshot node - dirents in old snapshots need this repair too:
+    let mut n = t.bkey_reassemble(k)?;
+    n.v_mut().set_parent_subvol(parent);
+    t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
+}
+
 /// The subvolume @k, a DT_SUBVOL dirent, lives in: it must exist and see the
 /// dirent. Returns the subvolume, after any repair, or None if the dirent was
 /// removed.
@@ -240,6 +266,7 @@ fn check_dirent_parent_subvol<'t>(
     iter:   &BtreeIter<'t>,
     k:      BkeySC<'_, dirent_format::Dirent<Validated>>,
     parent: u32,
+    root:   Option<&InodeUnpacked>,
 ) -> Result<Option<u32>, BchError> {
     let fs = t.fs();
     let d_snapshot = k.k.p.snapshot;
@@ -263,14 +290,25 @@ fn check_dirent_parent_subvol<'t>(
 
         // The parent exists and doesn't see it: a subvolume has the one dirent,
         // visible in its parent - rename and unlink delete it, never white it
-        // out - so this isn't its name, and moving it to a subvolume that does
-        // see it would make it one. It goes; a subvolume with no other name is
+        // out. If the subvolume's root names it, from a parent that sees it,
+        // it's the subvolume's name with a wrong parent field. Otherwise it
+        // isn't its name, and moving it to a subvolume that does see it would
+        // make it one: it goes, and a subvolume with no other name is
         // reattached.
+        let named_by_root = parent_named_by_root(t, root, k.k.p)?;
+
         if fsck_err!(t, dirent_not_visible_in_parent_subvol,
-                     "dirent not visible from its parent subvolume (snapshot {s}): removing\n{}",
+                     "dirent not visible from its parent subvolume (snapshot {s}): {}\n{}",
+                     Msg(|out: &mut Printbuf| match named_by_root {
+                         Some(p) => prt!(out, "its subvolume's root names it, its parent should be {p}"),
+                         None    => prt!(out, "removing"),
+                     }),
                      k.to_text(fs))? {
-            dirent::fsck_remove(t, k.k.p)?;
-            return Ok(None);
+            match named_by_root {
+                Some(p) => set_dirent_parent_subvol(t, iter, k, p)?,
+                None    => dirent::fsck_remove(t, k.k.p)?,
+            }
+            return Ok(named_by_root);
         }
         return Ok(Some(parent));
     }
@@ -296,11 +334,7 @@ fn check_dirent_parent_subvol<'t>(
         return Err(fs.err(Errcode::fsck_repair_unimplemented));
     };
 
-    // The dirent is rewritten at its own position, which may be an interior
-    // snapshot node - dirents in old snapshots need this repair too:
-    let mut n = t.bkey_reassemble(k)?;
-    n.v_mut().set_parent_subvol(new_parent);
-    t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
+    set_dirent_parent_subvol(t, iter, k, new_parent)?;
 
     // The fs_path_parent check next repairs the subvolume to agree with the dirent:
     // the one just written, or each fsck after moves one to match the other's
@@ -331,12 +365,13 @@ fn check_dirent_to_subvol<'t>(
         return Ok(());
     };
 
-    let Some(parent) = check_dirent_parent_subvol(t, iter, k, parent)? else {
-        return Ok(());
-    };
-
     let target_inum     = s.v.inode.get();
     let target_snapshot = s.v.snapshot.get();
+    let root = inode::find_by_inum_snapshot(t, target_inum, target_snapshot, BtreeIterFlags::empty()).found()?;
+
+    let Some(parent) = check_dirent_parent_subvol(t, iter, k, parent, root.as_ref())? else {
+        return Ok(());
+    };
 
     if s.v.fs_path_parent().get() != parent {
         let mut path = Printbuf::new();
@@ -355,8 +390,7 @@ fn check_dirent_to_subvol<'t>(
         }
     }
 
-    let Some(mut subvol_root) = inode::find_by_inum_snapshot(t, target_inum, target_snapshot,
-                                                             BtreeIterFlags::empty()).found()? else {
+    let Some(mut subvol_root) = root else {
         fs.log().err(message!("subvol {child} points to missing inode root {target_inum}"));
         return Err(fs.err(Errcode::fsck_repair_unimplemented));
     };
