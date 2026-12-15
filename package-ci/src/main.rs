@@ -385,7 +385,7 @@ impl BuildState {
     }
 
     /// Render the static status page in-process via the shared ci-dashboard
-    /// crate (was scripts/generate-status-html.sh). The build tree is the
+    /// crate. The build tree is the
     /// filesystem-as-state contract: builds/<id>/<job>/ each with a `status`
     /// file and a `log`. Best-effort — a failed render must not break a build.
     fn regenerate_html(&self) {

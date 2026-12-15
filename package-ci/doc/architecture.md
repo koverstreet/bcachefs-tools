@@ -92,7 +92,7 @@ every status change by `BuildState::regenerate_html()`, which renders the
 module server uses, so there is one status-page implementation, not two. It
 walks `builds/<commit>/<job>/` (template `{commit}/{job}`), reading each job's
 `status` file; failures and stuck builds sort to the top, logs link to
-`/ci-builds/...`. The old `scripts/generate-status-html.sh` is gone.
+`/ci-builds/...`.
 
 ## Stale build recovery
 
@@ -141,8 +141,8 @@ First-time setup: `scripts/setup-epp.sh` (run as root).
 systemctl status bcachefs-package-ci
 journalctl -u bcachefs-package-ci -n 50
 
-# Build status for current desired commit
-/home/aptbcachefsorg/package-ci/scripts/status.sh
+# Build status: https://apt.bcachefs.org/ci.html, or a commit's job states
+grep . /home/aptbcachefsorg/package-ci/builds/$COMMIT/*/status
 
 # Per-job build log
 cat /home/aptbcachefsorg/package-ci/builds/$COMMIT/$DISTRO-$ARCH/log
@@ -221,7 +221,7 @@ after source extraction and before `dpkg-buildpackage`.
 
 **Publish not running**: Publish requires `!still_running` — all
 binary builds must be in a terminal state (done or failed). Check
-`status.sh` for jobs stuck in "building". If the orchestrator is
+ci.html for jobs stuck in "building". If the orchestrator is
 running, stale builds should auto-recover. If not, restart the service.
 
 **arm64 builds stuck**: Remote builds run over ssh to farm1. If the

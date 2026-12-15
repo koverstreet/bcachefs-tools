@@ -140,7 +140,7 @@
           # running PID 1, not a utility - pointing a nixpkgs systemctl at
           # Debian's systemd is a version-compatibility bet for no gain, and it
           # would put 182MB of systemd (plus libbpf) into a closure whose actual
-          # payload is one binary and five shell scripts.
+          # payload is one binary and its shell scripts.
           PATH=${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.diffutils ]}:$PATH:/usr/bin:/bin
 
           prefix="''${PACKAGE_CI_PREFIX:-}"
