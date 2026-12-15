@@ -2,22 +2,29 @@
 
 //! Turns, taken in the order they're handed out: each waits till every one
 //! handed out before it has passed - a mover's writes, started in the order
-//! their reads were issued. A turn passes when it's dropped: an error path's,
-//! before it was served, passes out of turn, and is skipped when it comes.
+//! their reads were issued. A Turn waited for is a TurnInProgress, which
+//! passes when it's dropped; a Turn dropped - an error path's, before it was
+//! served - passes out of turn, and is skipped when it comes.
+//!
+//! A turn waiting leaves the completer of its wait in its entry, and the pass
+//! that makes it the front completes it.
 
 use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::locking::{Locked, Mutex};
 use crate::util::alloc::AllocError;
-use crate::util::futex::EventCount;
-use crate::util::task::Resume;
+use crate::util::task::{waiter, Completion, Done, DynDone, Resumable, Resume};
 use pin_init::{pin_data, pin_init, PinInit};
+
+enum Entry {
+    Live(Option<DynDone<'static>>),
+    Dead,
+}
 
 #[pin_data]
 pub struct Turns {
-    /* From the first turn not passed: whether each has, out of turn */
+    /* From the first turn not passed */
     #[pin]
-    taken:  Locked<Mutex, Fifo<bool, u64>>,
-    events: EventCount,
+    taken: Locked<Mutex, Fifo<Entry, u64>>,
 }
 
 pub struct Turn<'t> {
@@ -25,9 +32,13 @@ pub struct Turn<'t> {
     n:     u64,
 }
 
+pub struct TurnInProgress<'t> {
+    _turn: Turn<'t>,
+}
+
 impl Turns {
     pub fn new() -> impl PinInit<Self> {
-        pin_init!(Turns { taken <- crate::new_lock!(Fifo::new()), events: EventCount::new() })
+        pin_init!(Turns { taken <- crate::new_lock!(Fifo::new()) })
     }
 
     /// Room for one more take().
@@ -39,7 +50,9 @@ impl Turns {
     pub fn take(&self) -> Turn<'_> {
         let mut f = self.taken.lock();
         let n = f.back_idx();
-        f.push_back(false).expect("a turn taken without Turns::reserve()");
+        if f.push_back(Entry::Live(None)).is_err() {
+            panic!("a turn taken without Turns::reserve()");
+        }
         Turn { turns: self, n }
     }
 
@@ -49,33 +62,42 @@ impl Turns {
     }
 }
 
-impl Turn<'_> {
+impl<'t> Turn<'t> {
     /// Until it's this one's turn, resumed @at.
-    pub async fn wait(&self, at: Resume<'_>) {
-        let events = &self.turns.events;
-        loop {
-            let seen = events.snapshot();
-            if self.turns.taken.lock().front_idx() == self.n {
-                return;
-            }
-            events.wait_async(seen, at).await;
+    pub async fn wait(self, at: Resume<'_>) -> TurnInProgress<'t> {
+        let waiter = waiter::Async::current().await;
+        let mut done = Done::completed();
+        let c = {
+            let mut f = self.turns.taken.lock();
+            (f.front_idx() != self.n).then(|| {
+                let (c, d) = Completion::new_dyn(&mut done, waiter);
+                *f.get_mut(self.n).expect("a passed turn waited on") = Entry::Live(Some(d));
+                c
+            })
+        };
+        if let Some(c) = c {
+            c.resume_on(at).await;
         }
+        TurnInProgress { _turn: self }
     }
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let moved = {
+        let next = {
             let mut f = self.turns.taken.lock();
-            *f.get_mut(self.n).expect("a turn passed twice") = true;
-            let front = f.front_idx();
-            while f.peek_front() == Some(&true) {
+            *f.get_mut(self.n).expect("a turn passed twice") = Entry::Dead;
+            while matches!(f.peek_front(), Some(Entry::Dead)) {
                 f.pop_front();
             }
-            f.front_idx() != front
+            let front = f.front_idx();
+            match f.get_mut(front) {
+                Some(Entry::Live(w)) => w.take(),
+                _ => None,
+            }
         };
-        if moved {
-            self.turns.events.wake();
+        if let Some(next) = next {
+            next.complete();
         }
     }
 }

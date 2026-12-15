@@ -80,7 +80,7 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     io.end();
     u.read_done.store(true, Relaxed);
 
-    turn.wait(runq).await;
+    let turn = turn.wait(runq).await;
     // the write's started on the mover's thread: there, if the turn was ours
     // already and the wait didn't move us - a read's retry ends where it ran
     requeue(runq).await;
