@@ -1,3 +1,9 @@
+bcachefs-tools (1:1.40.2) unstable; urgency=medium
+
+  * New upstream release; see Changelog.mdwn.
+
+ -- Kent Overstreet <kent.overstreet@linux.dev>  Tue, 15 Dec 2026 17:28:32 -0500
+
 bcachefs-tools (1:1.40.1) unstable; urgency=medium
 
   * New upstream release; see Changelog.mdwn.

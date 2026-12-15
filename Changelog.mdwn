@@ -1,5 +1,122 @@
 # Changelog
 
+## v1.40.2 - Tue Dec 15 2026
+
+### Packaging:
+
+ - Debian 13 (trixie) ships rustc 1.85, under our 1.89: the packages now
+   build with, and `bcachefs-kernel-dkms` depends on, trixie's `rustc-web`,
+   `cargo-web` and `rust-web-src` toolchain, which is 1.96. Upgrading the
+   tools on trixie could remove the module (GH #1279): apt now refuses to,
+   and a module build that fails on upgrade keeps the previous module.
+ - The module builds its own bindgen, at the version `Cargo.lock` pins;
+   `bindgen-cli` is no longer needed. Kernels built with clang 23 work with
+   an older libclang, and kernels with the GCC latent entropy plugin build.
+ - Built in the kernel's tree, the module uses the kernel's Rust support,
+   never the vendored copy, which put a second copy of `core` into vmlinux
+   and failed to link (GH #1281).
+ - Debian: the dkms package takes Debian's ppc64el kernel headers, and the
+   keyring package repoints apt's sources only on install.
+ - RPM: Fedora-style snapshot versions, and Copr `make srpm` support.
+
+### Fixes:
+
+#### Journal and recovery
+
+ - After an unclean shutdown, a flush write still waiting on a device's
+   cache flush can leave an empty journal bucket among the newest entries.
+   The journal read stopped there: a mount of a healthy filesystem failed
+   with "no entries found after dropping non-flushes", and fsck could replay
+   from a stale flush entry on a device the journal had moved off, then
+   blacklist a range of sequence numbers covering live entries in the
+   superblock (GH #1262). The read now goes on past such a hole, and a read
+   that comes up short is retried in full before it's used.
+ - Recovery writes its blacklist range to the superblock when the journal
+   starts, not as soon as it's chosen: a recovery that fails first leaves
+   none behind.
+ - For a filesystem already carrying a bogus blacklist range, the
+   `journal_ignore_blacklist` mount option reads the entire journal ignoring
+   the newest blacklist range, and drops it from the superblock. Check with
+   `bcachefs show-super -f journal_seq_blacklist` that the newest range is
+   the bogus one first.
+ - Journal entries opened 32k or more past the last completed flush are now
+   flush writes, bounding what a crash can leave on disk past the newest
+   flush; the sequence numbers recovery skips after an unclean shutdown now
+   cover that bound.
+ - Less than half of the journal is kept discarded: discards aren't ordered
+   by flushes, and the fast path's search for the newest entry could settle
+   on stale entries among the discarded buckets.
+
+#### Memory pressure
+
+ - Key cache: growing its table, a single large allocation, could fail
+   under memory pressure - from journal reclaim's key cache flush, taking
+   the filesystem emergency read-only (GH #1244), and failing
+   `check_reconcile_work` with `ENOMEM_btree_key_cache_insert`. The table
+   now grows with the transaction's locks dropped, and when it can't grow,
+   evicts a clean entry to make room.
+ - Btree node cache: its table was grown under a lock that forbids reclaim,
+   so adding a node could fail with ENOMEM with memory free: a node read
+   retried for as long as that lasted, and reading a btree root or
+   allocating a new node panicked. A prefetch that can't read a node no
+   longer fails the traversal it's part of.
+ - Under memory pressure a key cache fill could run with its locks dropped
+   and trip an assertion.
+ - A race in the hash table the caches use, between an insert and the table
+   growing, could insert two entries for one key.
+
+#### Snapshots and subvolumes
+
+ - Deleting interior snapshot nodes was quadratic: a filesystem with 95,907
+   empty interior nodes spent over 20 hours mounting.
+ - Modifying a revoked (unlinked) subvolume returns ESTALE rather than
+   EROFS, and snapshotting one is refused.
+ - Subvolume create and destroy resolve their paths through the mount the
+   ioctl was called on, which matters for idmapped mounts, and subvolume
+   create runs the kernel's own `mkdir` checks.
+ - `bcachefs subvolume create`, `snapshot` and `delete` on the root of a
+   mount opened the mount above it, and failed.
+ - The ioctls that write extents through a file - setting and propagating
+   reflink options, and unpoisoning - wrote through a read-only bind mount:
+   they take write access to the mount now.
+ - `RENAME_WHITEOUT` on an idmapped mount wrote the whiteout's owner
+   unmapped, breaking overlayfs on idmapped mounts.
+ - Content left in a dying snapshot is counted as a superblock error, not
+   only logged.
+
+#### fsck
+
+ - A number of repairs around subvolume roots and `lost+found`: dirents to a
+   subvolume root by inode number, a subvolume's name with a wrong parent
+   field, dirents to missing subvolumes, old versions of subvolume roots,
+   subdirectory counts across snapshot versions, and reattached inodes
+   deleted in some snapshots. Several of these went round from one fsck run
+   to the next without converging.
+ - Damage records: a read error records damage at the extent's snapshot, a
+   repair records it where it leaves an inode, snapshot deletion keeps
+   damage keys with their inodes, and `bcachefs damage ls -R` finds damage
+   in every subvolume below the directory.
+ - A debug build's fsck whose second run wasn't clean exits 64, not 1.
+
+#### Other
+
+ - Device remove racing device online - as udev's online on a change event
+   can - hit a BUG.
+ - Journal preflushes had the block layer read an uninitialized bio_vec.
+ - `mount.bcachefs` no longer asks for the key on a remount, which failed
+   under `systemd-remount-fs`.
+ - The tools build against musl.
+ - `bcachefs migrate` and image creation replace a destination entry of a
+   different type rather than updating it into the new type.
+
+### Performance:
+
+ - Writeback's and direct writes' completions run where the write finished,
+   without a second trip through the kernel's workqueue for every write,
+   and a number of code generation fixes in hot paths (GH #1277).
+ - Data moves and reconcile waiting their turn woke every waiter on each
+   pass: quadratic in the number waiting.
+
 ## v1.40.1 - Sat Dec 12 2026
 
 ### Packaging:
