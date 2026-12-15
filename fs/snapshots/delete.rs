@@ -949,7 +949,7 @@ fn spliced_tree(trans: &TransGuard<'_>, delete: &[DyingNode]) -> Result<Vec<Spli
     let mut nodes = Vec::new();
     let mut iter = BtreeIter::new(trans, Btree::snapshots, POS_MAX, BtreeIterFlags::empty());
     iter.for_each_reverse(trans, POS_MIN, |_, _, k| {
-        let Some(v) = snapshot::val(k) else { return Ok(()) };
+        let Some(v) = snapshot::val(k).filter(in_tree) else { return Ok(()) };
         let id = k.k.p.offset as u32;
 
         let (new_parent, deleted_above) = match find_spliced(&nodes, v.parent()) {
