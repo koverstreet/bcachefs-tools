@@ -147,8 +147,13 @@ pub enum TimeStat {
     blocked_allocate_open_bucket,
     /// Blocked: write buffer full
     blocked_write_buffer_full,
-    /// Blocked: writeback throttle
-    blocked_writeback_throttle,
+    /// Blocked: writeback throttled, open buckets running low
+    blocked_writeback_open_buckets,
+    /// Blocked: writeback throttled, journal above its normal watermark
+    blocked_writeback_journal,
+    /// Blocked: writeback throttled, writeback_bytes_in_flight or
+    /// writeback_ios_in_flight reached
+    blocked_writeback_in_flight,
     /// Nocow lock contention
     nocow_lock_contended,
     /// Blocked: discard worker waiting for journal flush to advance

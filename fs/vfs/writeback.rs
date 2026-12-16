@@ -21,6 +21,7 @@ use crate::util::time_stats::TimeStat;
 use crate::posix::inode_info::InodeInfoFlag;
 use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
 use crate::data::in_flight::Limit;
+use crate::debug::params as debug_params;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};
 use crate::data::write::{write, WriteBio, WriteFor, WriteArgs, Written};
 use crate::errcode::{BchError, Errcode};
@@ -223,12 +224,14 @@ fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
 }
 
 fn throttle_writes(fs: &Fs) {
+    if debug_params::writeback_throttle_disabled() {
+        return;
+    }
+
     let reserved = OPEN_BUCKETS_COUNT -
         (OPEN_BUCKETS_COUNT - crate::alloc::foreground::open_buckets_reserved(Watermark::normal)) / 2;
-
     let limit = Limit::writeback(fs);
 
-    let mut start = 0;
     loop {
         let open_buckets_seen = fs.allocator.open_buckets_events.snapshot();
         let journal_seen = fs.journal.async_wait.snapshot();
@@ -236,25 +239,21 @@ fn throttle_writes(fs: &Fs) {
         let open_buckets_low = unlikely(u32::from(fs.allocator.freelist_lock.open_buckets_nr_free.get()) <= reserved);
         let journal_low = Watermark::normal < fs.journal.watermark() && fs.journal.error().is_ok();
         let in_flight_full = !fs.vfs.writeback_in_flight.under(limit);
-        if !open_buckets_low && !journal_low && !in_flight_full {
-            break;
-        }
 
-        if start == 0 {
-            start = local_clock();
-        }
-
-        let Ok(()) = if open_buckets_low {
-            fs.allocator.open_buckets_events.wait(open_buckets_seen, Sleep::UNINTERRUPTIBLE)
+        let start = local_clock();
+        let (stat, Ok(())) = (if open_buckets_low {
+            (TimeStat::blocked_writeback_open_buckets,
+             fs.allocator.open_buckets_events.wait(open_buckets_seen, Sleep::UNINTERRUPTIBLE))
         } else if journal_low {
-            fs.journal.async_wait.wait(journal_seen, Sleep::UNINTERRUPTIBLE)
+            (TimeStat::blocked_writeback_journal,
+             fs.journal.async_wait.wait(journal_seen, Sleep::UNINTERRUPTIBLE))
+        } else if in_flight_full {
+            (TimeStat::blocked_writeback_in_flight,
+             fs.vfs.writeback_done.wait(in_flight_seen, Sleep::UNINTERRUPTIBLE))
         } else {
-            fs.vfs.writeback_done.wait(in_flight_seen, Sleep::UNINTERRUPTIBLE)
-        };
-    }
-
-    if start != 0 {
-        fs.time(TimeStat::blocked_writeback_throttle).update(start);
+            break;
+        });
+        fs.time(stat).update(start);
     }
 }
 

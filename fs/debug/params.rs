@@ -52,6 +52,9 @@ debug_params! { cfg(all());
     (six_optimistic_spin_disabled,
      "Disables optimistic spinning on six locks: a waiter "
      "spinning while the lock's owner is running"),
+    (writeback_throttle_disabled,
+     "Disables throttling writeback - on open buckets, the journal "
+     "watermark and writeback IO in flight"),
 }
 
 /* Parameters that should only be compiled in debug mode: */
