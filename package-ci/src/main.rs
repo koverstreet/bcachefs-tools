@@ -13,7 +13,10 @@
 //!   builds/<id>/<job>/log       its output
 //!   builds/<id>/<job>/pid       while it runs: after a restart, a building job
 //!                               whose pid is gone is failed
-//!   builds/<id>/<job>/result/   what it made
+//!   builds/<id>/<job>/result/   what it made, until the build is older than the
+//!                               BUILDS_ON_PAGE newest: what's published is
+//!                               aptly's own link, and only a recent build is
+//!                               retried
 //!
 //! A build's id is its commit for a snapshot and its tag for a release: a tagged
 //! commit is two builds, with different versions, for different suites.
@@ -381,6 +384,34 @@ impl BuildState {
     /// @job_name's result directory, emptied: a retry's results are new files,
     /// never the last run's rewritten - those may be published, aptly's pool's
     /// hardlinks
+    fn prune_results(&self) -> Result<()> {
+        let last_active = |build: &Path| -> std::time::SystemTime {
+            fs::read_dir(build).into_iter().flatten().filter_map(|j| j.ok())
+                .filter_map(|j| fs::metadata(j.path().join("status")).and_then(|m| m.modified()).ok())
+                .max()
+                .unwrap_or(std::time::UNIX_EPOCH)
+        };
+        let root = self.state_dir.join("builds");
+        let mut builds: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&root)
+            .with_context(|| format!("reading {}", root.display()))?
+            .filter_map(|b| b.ok().map(|b| b.path()))
+            .map(|b| (last_active(&b), b))
+            .collect();
+        builds.sort_by(|a, b| b.0.cmp(&a.0));
+
+        for (_, build) in builds.iter().skip(BUILDS_ON_PAGE) {
+            for job in fs::read_dir(build).into_iter().flatten().filter_map(|j| j.ok()) {
+                let result = job.path().join("result");
+                match fs::remove_dir_all(&result) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound =>
+                        return Err(e).with_context(|| format!("removing {}", result.display())),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn fresh_result_dir(&self, commit: &str, job_name: &str) -> Result<PathBuf> {
         let dir = self.result_dir(commit, job_name);
         match fs::remove_dir_all(&dir) {
@@ -648,6 +679,11 @@ impl Orchestrator {
                     }
                     self.state.write_status(&job.commit, &job.job_name, status)?;
                     let _ = fs::remove_file(self.state.pid_path(&job.commit, &job.job_name));
+                    if job.job_name == "publish" {
+                        if let Err(e) = self.state.prune_results() {
+                            error!("pruning old builds' results: {e:#}");
+                        }
+                    }
                 }
                 Ok(None) => i += 1,
                 Err(e) => {
@@ -837,6 +873,29 @@ mod tests {
             has_log:  false,
             log_tail: None,
         }
+    }
+
+    #[test]
+    fn prune_results_keeps_the_newest_builds() {
+        let dir = std::env::temp_dir().join(format!("package-ci-prune-{}", std::process::id()));
+        let state = BuildState::new(dir.clone(), PathBuf::new());
+        let n = BUILDS_ON_PAGE + 2;
+        for i in 0..n {
+            let job = state.job_dir(&format!("build{i:02}"), "source");
+            fs::create_dir_all(job.join("result")).unwrap();
+            fs::File::create(job.join("status")).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000 - i as u64))
+                .unwrap();
+        }
+
+        state.prune_results().unwrap();
+        let kept: Vec<bool> = (0..n)
+            .map(|i| state.result_dir(&format!("build{i:02}"), "source").exists())
+            .collect();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(kept[..BUILDS_ON_PAGE].iter().all(|&k| k));
+        assert!(!kept[BUILDS_ON_PAGE..].iter().any(|&k| k));
     }
 
     #[test]
