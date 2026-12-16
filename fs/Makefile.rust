@@ -37,6 +37,14 @@ $(shell env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS RUSTC='$(HOSTRUSTC)' $(bch-c
 	--manifest-path '$(bch-bindgen-src)/Cargo.toml' $(bch-cargo-vendor-flags) >&2)
 endif
 
+# It loads libclang at run time, from where distros install it. NixOS installs
+# it nowhere it looks - the distro's bindgen links it instead - but clang knows
+# where, and prints the bare name when it doesn't.
+ifndef LIBCLANG_PATH
+bch-libclang := $(filter /%,$(shell $(if $(CONFIG_CC_IS_CLANG),$(CC),clang) -print-file-name=libclang.so 2>/dev/null))
+bch-bindgen-env := $(if $(bch-libclang),LIBCLANG_PATH='$(dir $(abspath $(bch-libclang)))')
+endif
+
 # Can we build against the kernel's Rust, or our own? "y", or why not.
 bch-rust-available = $(shell RUSTC='$(RUSTC)' HOSTRUSTC='$(HOSTRUSTC)'	\
 	BINDGEN='$(BINDGEN)' CARGO='$(CARGO)' CC='$(CC)' KERNEL_SRC='$(srctree)' \
@@ -175,7 +183,7 @@ $(obj)/codegen: $(src)/../os/linux_kernel/codegen_main.rs $(src)/../os/linux_ker
 # We do not pass codegen tool's own --target, since non-empty clang driver args
 # always override it.
 quiet_cmd_bch_codegen = CODEGEN $(obj)/rust
-      cmd_bch_codegen = BINDGEN='$(BINDGEN)' $(obj)/codegen --out $(obj)/rust \
+      cmd_bch_codegen = BINDGEN='$(BINDGEN)' $(bch-bindgen-env) $(obj)/codegen --out $(obj)/rust \
 	--blocklist '$(bcachefs-codegen-blocklist)' \
 	-- $(bcachefs-codegen-cflags)
 
