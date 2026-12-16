@@ -9,9 +9,9 @@
 //! compat_btree_node(), btree/validate.rs.
 //!
 //! Every transform is of metadata not yet validated: the key-level entry
-//! points, ->swab and ->compat, take Unvalidated keys.
+//! points, BkeyOps::swab() and compat(), take Unvalidated keys.
 
-use crate::btree::bkey::{prelude::BkeyVMut, AnyKey, AnyKeyS, BKEY_FORMAT_CURRENT, BkeyP};
+use crate::btree::bkey::{prelude::BkeyVMut, AnyKey, AnyKeyS, AnyVal_match, BKEY_FORMAT_CURRENT, BkeyOps, BkeyP};
 use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, Bpos, Btree, MetadataVersion};
 use crate::fs::Fs;
@@ -64,9 +64,8 @@ pub fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersion, big_
                 }
             }
             1 => {
-                let ops = k.key_type().ops();
                 let mut uk = Bkey::new();
-                let mut u: AnyKeyS<'_, Unvalidated> = match <&mut AnyKey<Unvalidated>>::try_from(&mut *k) {
+                let u: AnyKeyS<'_, Unvalidated> = match <&mut AnyKey<Unvalidated>>::try_from(&mut *k) {
                     Ok(u) => u.into(),
                     Err(k) => match b.map(|b| k.disassemble_mut(b, &mut uk)) {
                         Some(Ok(u)) => u,
@@ -74,10 +73,12 @@ pub fn bkey_compat(fs: Option<&Fs>, btree: Btree, version: MetadataVersion, big_
                     },
                 };
 
-                if big_endian != cfg!(target_endian = "big") {
-                    (ops.swab)(fs, u.as_s());
-                }
-                (ops.compat)(btree, version, big_endian, write, u);
+                AnyVal_match!(u.typed(), T(mut u) => {
+                    if big_endian != cfg!(target_endian = "big") {
+                        T::swab(fs, u.as_s());
+                    }
+                    T::compat(btree, version, big_endian, write, u);
+                }, unknown(_) => {});
             }
             _ => unreachable!(),
         }

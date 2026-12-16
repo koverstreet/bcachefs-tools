@@ -37,16 +37,17 @@
 //! key_family!, AnyVal's hook, declares. sum_refinements makes the rest:
 //! arm()'s narrowing, typed()'s views, each form's From conversions up the
 //! refinements and down the states, by the sum's #[order] - and a family
-//! trait's impl for every form of a key armed to it.
+//! trait's impl for every form of a key armed to it, and AnyVal_match!, one
+//! body run on the view as each variant's type - how BkeyOps dispatch.
 //!
 //! What's known of a key type as data is BkeyType's: its value's StructInfo,
-//! its shortest value, its methods. A family's field - an indirect extent's
+//! its shortest value. A family's field - an indirect extent's
 //! refcount - is each of its types' field, by the family's trait. What's per
 //! kind is at a value's definition: #[whole(bkey)], #[grown(.., bkey)],
 //! #[sized_val].
 
 use core::marker::PhantomData;
-use crate::btree::{bkey::{ops, BkeySCToText, Ops, UNKNOWN_OPS}, iter::{BtreeIter, KeyCursor, TransBkey}};
+use crate::btree::{bkey::BkeySCToText, iter::{BtreeIter, KeyCursor, TransBkey}};
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
@@ -682,14 +683,6 @@ macro_rules! key_types {
                     _ => true,
                 }
             }
-
-            /// Its methods: none for a type this code doesn't know.
-            pub fn ops(self) -> &'static Ops {
-                match self {
-                    $(Self::$name => { static OPS: Ops = ops::<$ty>(); &OPS })*
-                    _ => &UNKNOWN_OPS,
-                }
-            }
         }
     };
 }
@@ -762,6 +755,7 @@ pub(crate) use key_family;
 pub type AnyVal<S = Validated> = FamilyVal<AllTypes, S>;
 
 BkeyType_arms!(sum_refinements::shared_header_sum [
+    in crate::btree::bkey;
     #[hook(crate::btree::bkey::key_family)] #[payload(T<S>)] #[open(unknown)]
     #[order(crate::btree::bkey::Weaker, mut crate::btree::bkey::WeakerMut)]
     #[forms(for<'a> crate::btree::bkey::BkeySC<'a, _>, mut for<'a> crate::btree::bkey::BkeyS<'a, _>,

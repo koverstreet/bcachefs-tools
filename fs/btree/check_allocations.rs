@@ -14,7 +14,7 @@ use crate::alloc::background::alloc_to_v4;
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::format::AllocV4;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, BkeyI, BkeySC, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{pos, AnyVal_match, BkeyI, BkeySC, BkeyOps, POS_MIN, SPOS_MAX};
 use crate::btree::interior::check_topology;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, CommitFlags, TransAttempt,
     UpdateTriggerFlags};
@@ -193,7 +193,7 @@ fn gc_mark_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, iter: &BtreeI
         fs.btree_bitmap_mark(k);
     }
 
-    (k.k.key_type().ops().check_repair)(t, iter, btree, level, k)?;
+    AnyVal_match!(k.typed(), T(_) => T::check_repair(t, iter, btree, level, k), unknown(_) => Ok(()))?;
 
     if t.has_updates() {
         let res = DiskReservation::new(fs);

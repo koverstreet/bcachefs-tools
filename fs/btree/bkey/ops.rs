@@ -2,7 +2,8 @@
 
 use core::fmt;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, BkeyVal, In, POS_MAX, POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{AnyKeySC, AnyVal, AnyVal_match, BKEY_U64S, BkeyS, BkeySC, BkeyVal, In,
+    POS_MAX, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{BtreeIter, TransAttempt};
 use crate::btree::trigger::Trigger;
 use crate::debug::params::key_merging_disabled;
@@ -60,7 +61,7 @@ nest! {
 }
 
 /// A key type's methods, on its value's type: each a no-op where the type
-/// has none. Those given the key get it as their type: ops() arms it.
+/// has none. Those given the key get it as their type: AnyVal_match! arms it.
 pub trait BkeyOps: SumRefinement<AnyVal<Unvalidated>, Of: BkeyVal<State = Unvalidated>> {
     fn validate(_v: &BkeyValidate<'_, '_, In<Self, Unvalidated>>) -> Result<(), BchError> {
         Ok(())
@@ -89,18 +90,6 @@ pub trait BkeyOps: SumRefinement<AnyVal<Unvalidated>, Of: BkeyVal<State = Unvali
     }
 
     const TRIGGER: Option<&'static Trigger> = None;
-}
-
-/// A key type's BkeyOps, as its KeyType row has them.
-#[derive(Clone, Copy)]
-pub struct Ops {
-    pub validate:     fn(&BkeyValidate<'_, '_>) -> Result<(), BchError>,
-    pub to_text:      fn(&mut Printbuf, Option<&Fs>, AnyKeySC<'_, Unvalidated>),
-    pub swab:         fn(Option<&Fs>, AnyKeyS<'_, Unvalidated>),
-    pub merge:        fn(&Fs, BkeyS<'_>, BkeySC<'_>) -> bool,
-    pub compat:       fn(Btree, MetadataVersion, bool, bool, AnyKeyS<'_, Unvalidated>),
-    pub check_repair: fn(&TransAttempt<'_, '_>, &BtreeIter<'_>, Btree, u32, BkeySC<'_>) -> Result<(), BchError>,
-    pub trigger:      Option<&'static Trigger>,
 }
 
 /// A value that's nothing but its key: hash_whiteout's, set's.
@@ -208,7 +197,11 @@ pub fn val_to_text<'k>(out: &mut Printbuf, fs: Option<&Fs>, k: impl Into<AnyKeyS
         return;
     }
 
-    (k.k.key_type().ops().to_text)(out, fs, k)
+    AnyVal_match!(k.typed(), T(k) => T::to_text(out, fs, k), unknown(k) => {
+        if k.k.key_type().info().is_some() {
+            prt!(out, "(value too small: {} < {})", k.k.val_bytes(), k.k.key_type().min_val_size());
+        }
+    })
 }
 
 /// the header, and the value.
@@ -236,7 +229,10 @@ pub fn bkey_val_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
         return Ok(());
     }
 
-    (v.k.k.key_type().ops().validate)(v)
+    AnyVal_match!(v.k.typed(), T(k) => T::validate(&BkeyValidate { fs: v.fs, k, from: v.from }),
+                  unknown(k) => crate::bkey_fsck_err_on!(v, k.k.key_type().info().is_some(), bkey_val_size_too_small,
+                                                         "bad val size ({} < {})",
+                                                         k.k.val_bytes(), k.k.key_type().min_val_size()))
 }
 
 /// A node's type: an interior node's, or a leaf's btree's.
@@ -334,61 +330,5 @@ pub fn bkey_merge(fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
     bkey_maybe_mergable(l.k, r.k) &&
         u64::from(l.k.size) + u64::from(r.k.size) <= u64::from(u32::MAX) &&
         !key_merging_disabled() &&
-        (l.k.key_type().ops().merge)(fs, l, r)
-}
-
-/// Key type @T's methods. The table dispatches by type, so a key that doesn't
-/// arm to T has a value too short for it: validate and to_text report that,
-/// swab and compat - before validate - leave it.
-///
-/// XXX: dispatching through the key type union's typed() would arm the key by
-/// construction, and drop the *_typed() wrappers - a future cleanup.
-pub const fn ops<T: BkeyOps>() -> Ops {
-    Ops {
-        validate:     validate_typed::<T>,
-        to_text:      to_text_typed::<T>,
-        swab:         swab_typed::<T>,
-        merge:        T::merge,
-        compat:       compat_typed::<T>,
-        check_repair: T::check_repair,
-        trigger:      T::TRIGGER,
-    }
-}
-
-pub const UNKNOWN_OPS: Ops = Ops {
-    validate:     |_| Ok(()),
-    to_text:      |_, _, _| {},
-    swab:         |_, _| {},
-    merge:        |_, _, _| false,
-    compat:       |_, _, _, _, _| {},
-    check_repair: |_, _, _, _, _| Ok(()),
-    trigger:      None,
-};
-
-fn validate_typed<T: BkeyOps>(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
-    match v.k.arm::<T>() {
-        Some(k) => T::validate(&BkeyValidate { fs: v.fs, k, from: v.from }),
-        None    => crate::bkey_fsck_err_on!(v, true, bkey_val_size_too_small, "bad val size ({} < {})",
-                                            v.k.k.val_bytes(), v.k.k.key_type().min_val_size()),
-    }
-}
-
-fn to_text_typed<T: BkeyOps>(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
-    match k.arm::<T>() {
-        Some(k) => T::to_text(out, fs, k),
-        None    => prt!(out, "(value too small: {} < {})", k.k.val_bytes(), k.k.key_type().min_val_size()),
-    }
-}
-
-fn swab_typed<T: BkeyOps>(fs: Option<&Fs>, k: AnyKeyS<'_, Unvalidated>) {
-    if let Some(k) = k.arm::<T>() {
-        T::swab(fs, k)
-    }
-}
-
-fn compat_typed<T: BkeyOps>(btree: Btree, version: MetadataVersion, big_endian: bool, write: bool,
-                            k: AnyKeyS<'_, Unvalidated>) {
-    if let Some(k) = k.arm::<T>() {
-        T::compat(btree, version, big_endian, write, k)
-    }
+        AnyVal_match!(l.as_sc().typed(), T(_) => T::merge(fs, l, r), unknown(_) => false)
 }

@@ -2,7 +2,7 @@
 
 use crate::alloc::buckets::trigger_snapshot_nr_keys;
 use crate::btree::bbpos::Blbpos;
-use crate::btree::bkey::{bkey_to_text, BKEY_U64S, BkeyI, BkeySC};
+use crate::btree::bkey::{bkey_to_text, AnyVal_match, BKEY_U64S, BkeyI, BkeyOps, BkeySC};
 use crate::btree::check_allocations::{GcPhase, GcPos};
 use crate::btree::iter::{TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::journal_overlay;
@@ -10,7 +10,7 @@ use crate::btree::path::Paths;
 use crate::btree::update::{peek_slot_exact, BtreeInsertEntry};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::errcode::BchError;
-use crate::format::{Bkey, BkeyType, Bpos, Btree, Deleted};
+use crate::format::{Bkey, Bpos, Btree, Deleted};
 use crate::prt;
 use crate::util::Printbuf;
 
@@ -104,14 +104,18 @@ fn run_trigger(t: &TransAttempt<'_, '_>, trigger: Option<&'static Trigger>, op: 
     trigger.map_or(Ok(()), |trigger| (trigger.0)(t, op))
 }
 
+fn type_trigger(k: BkeySC<'_>) -> Option<&'static Trigger> {
+    AnyVal_match!(k.typed(), T(_) => T::TRIGGER, unknown(_) => None)
+}
+
 /// @op's key's trigger - the old key's type's, the new key's if it's a
 /// deletion - then its snapshot's count of keys.
 pub(crate) fn key_trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
-    let ty = match op.old.k.key_type() {
-        BkeyType::deleted => op.new.k().key_type(),
-        ty => ty,
+    let trigger = match op.old.k.key_type().is_deleted() {
+        true  => type_trigger(BkeySC::from(&op.new)),
+        false => type_trigger(op.old),
     };
-    run_trigger(t, ty.ops().trigger, op)?;
+    run_trigger(t, trigger, op)?;
 
     /*
      * Gate matches the trans-commit dispatch: only snapshotted btrees get
@@ -203,29 +207,29 @@ fn run_one_mem_trigger(t: &TransAttempt<'_, '_>, paths: &Paths<'_>, i: &BtreeIns
     let old_k = i.old_k;
     let mut op = unsafe { update_op(t, i, &old_k, flags) };
     let old = op.old;
-    let (old_ops, new_ops) = (old.k.key_type().ops(), op.new.k().key_type().ops());
+    let (old_trigger, new_trigger) = (type_trigger(old), type_trigger(BkeySC::from(&op.new)));
 
     // a net count, old to new: before the split below rewrites @op
     if op.btree.has_snapshots() {
         trigger_snapshot_nr_keys(t, &op)?;
     }
 
-    if old_ops.trigger.is_some() && same_trigger(old_ops.trigger, new_ops.trigger) {
+    if old_trigger.is_some() && same_trigger(old_trigger, new_trigger) {
         op.flags = flags | UpdateTriggerFlags::INSERT | UpdateTriggerFlags::OVERWRITE;
-        return run_trigger(t, old_ops.trigger, &mut op);
+        return run_trigger(t, old_trigger, &mut op);
     }
 
-    if new_ops.trigger.is_some() {
+    if new_trigger.is_some() {
         op.flags = flags | UpdateTriggerFlags::INSERT;
         op.old   = BkeySC::from(no_old.as_ref());
-        run_trigger(t, new_ops.trigger, &mut op)?;
+        run_trigger(t, new_trigger, &mut op)?;
     }
 
-    if old_ops.trigger.is_some() {
+    if old_trigger.is_some() {
         op.flags = flags | UpdateTriggerFlags::OVERWRITE;
         op.old   = old;
         op.new   = TransBkey::from_cursor(no_new.reborrow());
-        run_trigger(t, old_ops.trigger, &mut op)?;
+        run_trigger(t, old_trigger, &mut op)?;
     }
     Ok(())
 }
@@ -242,11 +246,11 @@ fn run_one_trans_trigger(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: u
     let old_k = i.old_k;
     let mut flags = i.flags | UpdateTriggerFlags::TRANSACTIONAL;
     let mut op = unsafe { update_op(t, i, &old_k, flags) };
-    let (old_ops, new_ops) = (old_k.key_type().ops(), op.new.k().key_type().ops());
+    let (old_trigger, new_trigger) = (type_trigger(op.old), type_trigger(BkeySC::from(&op.new)));
 
-    let mut trigger = old_ops.trigger;
+    let mut trigger = old_trigger;
     if !i.bits.insert_trigger_run() && !i.bits.overwrite_trigger_run() &&
-       same_trigger(old_ops.trigger, new_ops.trigger) {
+       same_trigger(old_trigger, new_trigger) {
         i.bits.set_overwrite_trigger_run(true);
         i.bits.set_insert_trigger_run(true);
         flags |= UpdateTriggerFlags::INSERT | UpdateTriggerFlags::OVERWRITE;
@@ -258,7 +262,7 @@ fn run_one_trans_trigger(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: u
         i.bits.set_insert_trigger_run(true);
         flags |= UpdateTriggerFlags::INSERT;
         op.old = BkeySC::from(&*deleted);
-        trigger = new_ops.trigger;
+        trigger = new_trigger;
     }
     op.flags = flags;
 
