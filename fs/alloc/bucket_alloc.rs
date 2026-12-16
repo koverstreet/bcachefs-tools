@@ -58,6 +58,16 @@ impl AllocRequest<'_, '_> {
             ca.btree_bitmap_marked_sectors(ca.bucket_to_sector(b), ca.mi.get().bucket_size.into(), false)
     }
 
+    /// The bucket the next btree bitmap granule past bucket @b starts in -
+    /// None past the bitmap, for a btree node, as nothing there is marked.
+    fn next_granule_bucket(&self, ca: &Dev, b: u64) -> Option<u64> {
+        let shift = ca.mi.get().btree_bitmap_shift;
+        if self.btree_bitmap == BTREE_BITMAP_YES && ca.bucket_to_sector(b) > 64 << shift {
+            return None;
+        }
+        Some(ca.sector_to_bucket(ca.bucket_to_sector(b + 1).next_multiple_of(1 << shift)))
+    }
+
     /// Whether a caller will retry it elsewhere if it fails here.
     fn will_retry(&self) -> bool {
         let b = self.bits;
@@ -242,7 +252,6 @@ impl TransAttempt<'_, '_> {
         -> Result<Option<OpenBucket>, BchError>
     {
         let fs = self.fs();
-        let shift = ca.mi.get().btree_bitmap_shift;
         let mut iter = BtreeIter::new(self, Btree::alloc, pos(ca.dev_idx.into(), *alloc_cursor),
                                       BtreeIterFlags::SLOTS | BtreeIterFlags::COMMITTED);
 
@@ -257,11 +266,7 @@ impl TransAttempt<'_, '_> {
             }
 
             if req.btree_bitmap_mismatch(ca, b) {
-                if req.btree_bitmap == BTREE_BITMAP_YES && ca.bucket_to_sector(b) > 64 << shift {
-                    return Ok(None);
-                }
-                // the next granule, its first bucket next
-                let next = ca.sector_to_bucket((ca.bucket_to_sector(b) + 1).next_multiple_of(1 << shift));
+                let Some(next) = req.next_granule_bucket(ca, b) else { return Ok(None) };
                 iter.set_pos(pos(ca.dev_idx.into(), next));
                 req.counters.buckets_seen += 1;
                 req.counters.skipped_mi_btree_bitmap += 1;
@@ -333,10 +338,8 @@ impl TransAttempt<'_, '_> {
 
                 // the next granule, or the previous
                 if forwards {
-                    if req.btree_bitmap == BTREE_BITMAP_YES && ca.bucket_to_sector(b) > 64 << shift {
-                        return Ok(None);
-                    }
-                    p = genbits | ca.sector_to_bucket(ca.bucket_to_sector(b + 1).next_multiple_of(1 << shift));
+                    let Some(next) = req.next_granule_bucket(ca, b) else { return Ok(None) };
+                    p = genbits | next;
                 } else {
                     // the bucket with the sector before the granule: one
                     // can start before it - bucket sizes needn't be powers
