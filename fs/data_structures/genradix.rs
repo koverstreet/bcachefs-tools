@@ -21,6 +21,7 @@
 
 use core::iter::Enumerate;
 use core::marker::PhantomData;
+use core::ops::{Bound, Range, RangeBounds};
 use core::ptr::NonNull;
 use core::slice;
 use crate::util::alloc::{AllocError, AllocGfp, Box, Flags, Global};
@@ -107,6 +108,20 @@ fn tree(q: usize) -> usize {
 fn split<T: Entry>(idx: usize) -> (usize, usize, usize) {
     let q = idx / per_leaf::<T>();
     (q, idx % per_leaf::<T>(), tree(q))
+}
+
+fn index_range(r: impl RangeBounds<usize>) -> Range<usize> {
+    let start = match r.start_bound() {
+        Bound::Included(&s) => s,
+        Bound::Excluded(&s) => s.saturating_add(1),
+        Bound::Unbounded    => 0,
+    };
+    let end = match r.end_bound() {
+        Bound::Included(&e) => e.saturating_add(1),
+        Bound::Excluded(&e) => e,
+        Bound::Unbounded    => usize::MAX,
+    };
+    start..end
 }
 
 /// The child of a node at @height that leaf @q is under.
@@ -205,20 +220,12 @@ impl<T: Entry> Trees<T> {
         Ok(())
     }
 
-    fn iter_from(&self, idx: usize) -> impl Iterator<Item = (usize, &T)> + '_ {
-        Iter::<T, _, _, false>::new(move |d| self.roots.get(d), idx)
+    fn range<const REV: bool>(&self, r: Range<usize>) -> impl Iterator<Item = (usize, &T)> + '_ {
+        Iter::<T, _, _, REV>::new(move |d| self.roots.get(d), r)
     }
 
-    fn iter_rev(&self) -> impl Iterator<Item = (usize, &T)> + '_ {
-        Iter::<T, _, _, true>::new(move |d| self.roots.get(d), 0)
-    }
-
-    fn iter_mut_from(&mut self, idx: usize) -> impl Iterator<Item = (usize, &mut T)> + '_ {
-        Iter::<T, _, _, false>::new(self.roots_mut(), idx)
-    }
-
-    fn iter_rev_mut(&mut self) -> impl Iterator<Item = (usize, &mut T)> + '_ {
-        Iter::<T, _, _, true>::new(self.roots_mut(), 0)
+    fn range_mut<const REV: bool>(&mut self, r: Range<usize>) -> impl Iterator<Item = (usize, &mut T)> + '_ {
+        Iter::<T, _, _, REV>::new(self.roots_mut(), r)
     }
 
     /// The roots, for a mutable walk to descend from each time it moves to the
@@ -270,22 +277,24 @@ fn step<I: DoubleEndedIterator, const REV: bool>(it: &mut I) -> Option<I::Item> 
     if REV { it.next_back() } else { it.next() }
 }
 
-/// Every entry of each allocated leaf, written or not, in index order from
-/// @start, or in reverse from the last. Like C's genradix_iter, it finds each
-/// leaf by walking down from the roots; it keeps only the current leaf.
+/// Every entry of each allocated leaf, written or not, with its index in
+/// @range: in index order, or in reverse if @REV. Like C's genradix_iter, it
+/// finds each leaf by walking down from the roots; it keeps only the current
+/// leaf.
 struct Iter<'a, T: Entry, A: Access<'a>, R, const REV: bool> {
     roots: R,
     /* the leaf number to look at next: None past the last one */
     next:  Option<usize>,
     leaf:  Option<(usize, Enumerate<A::Entries>)>,
-    start: usize,
+    range: Range<usize>,
     _t:    PhantomData<&'a T>,
 }
 
 impl<'a, T: Entry, A: Access<'a>, R: FnMut(usize) -> Option<A>, const REV: bool> Iter<'a, T, A, R, REV> {
-    fn new(roots: R, start: usize) -> Self {
-        let q = (if REV { usize::MAX } else { start }) / per_leaf::<T>();
-        Iter { roots, next: Some(q), leaf: None, start, _t: PhantomData }
+    fn new(roots: R, range: Range<usize>) -> Self {
+        let first = if REV { range.end.checked_sub(1) } else { Some(range.start) };
+        let next = first.filter(|_| !range.is_empty()).map(|i| i / per_leaf::<T>());
+        Iter { roots, next, leaf: None, range, _t: PhantomData }
     }
 
     /// The first allocated leaf numbered @q or after (before, if @REV), and
@@ -323,11 +332,19 @@ impl<'a, T: Entry, A: Access<'a>, R: FnMut(usize) -> Option<A>, const REV: bool>
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some((base, entries)) = &mut self.leaf {
-                match step::<_, REV>(entries) {
-                    Some((r, e)) if REV || *base + r >= self.start => return Some((*base + r, e)),
-                    Some(_) => continue,
-                    None    => self.leaf = None,
+                if let Some((r, e)) = step::<_, REV>(entries) {
+                    let i = *base + r;
+                    if self.range.contains(&i) {
+                        return Some((i, e));
+                    }
+                    let past = if REV { i < self.range.start } else { i >= self.range.end };
+                    if past {
+                        (self.next, self.leaf) = (None, None);
+                        return None;
+                    }
+                    continue;
                 }
+                self.leaf = None;
             }
             let (q, entries) = self.seek(self.next?)?;
             self.next = if REV { q.checked_sub(1) } else { q.checked_add(1) };
@@ -371,23 +388,23 @@ impl<T: Entry> GenRadix<T> {
         self.0.get_or_alloc(idx, node, gfp)
     }
 
-    /// The entries from @idx on, with their indices - every entry of each
-    /// allocated node, written or not: as genradix_for_each_from().
-    pub fn iter_from(&self, idx: usize) -> impl Iterator<Item = (usize, &T)> {
-        self.0.iter_from(idx)
+    /// The entries at the indices in @r, with their indices - every entry of
+    /// each allocated node, written or not: as genradix_for_each_from().
+    pub fn range(&self, r: impl RangeBounds<usize>) -> impl Iterator<Item = (usize, &T)> {
+        self.0.range::<false>(index_range(r))
     }
 
-    /// iter_from(0)'s entries, last first: as genradix_for_each_reverse().
-    pub fn iter_rev(&self) -> impl Iterator<Item = (usize, &T)> {
-        self.0.iter_rev()
+    /// range(), last first: as genradix_for_each_reverse().
+    pub fn range_rev(&self, r: impl RangeBounds<usize>) -> impl Iterator<Item = (usize, &T)> {
+        self.0.range::<true>(index_range(r))
     }
 
-    pub fn iter_mut_from(&mut self, idx: usize) -> impl Iterator<Item = (usize, &mut T)> {
-        self.0.iter_mut_from(idx)
+    pub fn range_mut(&mut self, r: impl RangeBounds<usize>) -> impl Iterator<Item = (usize, &mut T)> {
+        self.0.range_mut::<false>(index_range(r))
     }
 
-    pub fn iter_rev_mut(&mut self) -> impl Iterator<Item = (usize, &mut T)> {
-        self.0.iter_rev_mut()
+    pub fn range_rev_mut(&mut self, r: impl RangeBounds<usize>) -> impl Iterator<Item = (usize, &mut T)> {
+        self.0.range_mut::<true>(index_range(r))
     }
 
     /// Free every node: as genradix_free(). Empty after, as a new one is.
@@ -440,9 +457,9 @@ impl<T: Entry> SharedGenRadix<T> {
         self.0.get(idx)
     }
 
-    /// GenRadix::iter_from()'s.
+    /// GenRadix::range(@idx..)'s.
     pub fn iter_from(&self, idx: usize) -> impl Iterator<Item = (usize, &T)> {
-        self.0.iter_from(idx)
+        self.0.range::<false>(idx..usize::MAX)
     }
 }
 
@@ -477,31 +494,37 @@ mod tests {
 
         // a walk sees every entry of each allocated leaf: the written ones
         // are ours, in order
-        let fwd: Vec<usize> = g.iter_from(0).filter(|(_, v)| **v != 0).map(|(i, v)| {
+        let fwd: Vec<usize> = g.range(..).filter(|(_, v)| **v != 0).map(|(i, v)| {
             assert_eq!(*v, i as u64 + 1);
             i
         }).collect();
         assert_eq!(fwd, want);
 
-        let mut rev: Vec<usize> = g.iter_rev().filter(|(_, v)| **v != 0).map(|(i, _)| i).collect();
+        let mut rev: Vec<usize> = g.range_rev(..).filter(|(_, v)| **v != 0).map(|(i, _)| i).collect();
         rev.reverse();
         assert_eq!(rev, want);
 
         for &start in &want {
-            let from: Vec<usize> = g.iter_from(start).filter(|(_, v)| **v != 0).map(|(i, _)| i).collect();
-            let expect: Vec<usize> = want.iter().copied().filter(|&i| i >= start).collect();
-            assert_eq!(from, expect, "iter_from({start})");
+            for &end in &want {
+                let r = start..end;
+                let expect: Vec<usize> = want.iter().copied().filter(|i| r.contains(i)).collect();
+                let fwd: Vec<usize> = g.range(r.clone()).filter(|(_, v)| **v != 0).map(|(i, _)| i).collect();
+                assert_eq!(fwd, expect, "range({r:?})");
+                let mut rev: Vec<usize> = g.range_rev(r.clone()).filter(|(_, v)| **v != 0).map(|(i, _)| i).collect();
+                rev.reverse();
+                assert_eq!(rev, expect, "range_rev({r:?})");
+            }
         }
 
-        for (i, v) in g.iter_mut_from(0) {
+        for (i, v) in g.range_mut(..) {
             if *v != 0 {
                 *v = i as u64 * 2;
             }
         }
-        assert!(g.iter_rev_mut().all(|(i, v)| *v == 0 || *v == i as u64 * 2));
+        assert!(g.range_rev_mut(..).all(|(i, v)| *v == 0 || *v == i as u64 * 2));
 
         g.free();
-        assert!(g.get(want[0]).is_none() && g.iter_from(0).next().is_none());
+        assert!(g.get(want[0]).is_none() && g.range(..).next().is_none());
     }
 
     #[test]

@@ -188,27 +188,27 @@ impl JournalEntries {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Replay> {
-        self.0.iter_from(0).filter_map(|(_, i)| i.as_ref())
+        self.0.range(..).filter_map(|(_, i)| i.as_ref())
     }
 
     pub fn iter_rev(&self) -> impl Iterator<Item = &Replay> {
-        self.0.iter_rev().filter_map(|(_, i)| i.as_ref())
+        self.0.range_rev(..).filter_map(|(_, i)| i.as_ref())
     }
 
     fn kept_from(&self, fs: &Fs, seq: u64) -> impl Iterator<Item = &Replay> {
-        self.0.iter_from(Self::idx_from(fs, seq)).filter_map(|(_, i)| i.as_ref().filter(|i| !i.ignored()))
+        self.0.range(Self::idx_from(fs, seq)..).filter_map(|(_, i)| i.as_ref().filter(|i| !i.ignored()))
     }
 
     fn slots_mut(&mut self) -> impl Iterator<Item = &mut Option<Replay>> {
-        self.0.iter_mut_from(0).map(|(_, i)| i)
+        self.0.range_mut(..).map(|(_, i)| i)
     }
 
     fn slots_mut_from(&mut self, fs: &Fs, seq: u64) -> impl Iterator<Item = &mut Option<Replay>> {
-        self.0.iter_mut_from(Self::idx_from(fs, seq)).map(|(_, i)| i)
+        self.0.range_mut(Self::idx_from(fs, seq)..).map(|(_, i)| i)
     }
 
     pub(crate) fn slots_rev_mut(&mut self) -> impl Iterator<Item = &mut Option<Replay>> {
-        self.0.iter_rev_mut().map(|(_, i)| i)
+        self.0.range_rev_mut(..).map(|(_, i)| i)
     }
 }
 
