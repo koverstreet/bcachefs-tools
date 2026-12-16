@@ -34,6 +34,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -593,6 +594,13 @@ struct RunningJob {
     started_at: Instant,
 }
 
+impl RunningJob {
+    /// The job and what it runs - podman, ssh - are its process group
+    fn kill(&mut self) {
+        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Orchestrator
 // ---------------------------------------------------------------------------
@@ -817,13 +825,12 @@ impl Orchestrator {
         while i < self.running.len() {
             // Kill builds that have exceeded the timeout
             if self.running[i].started_at.elapsed() > self.config.build_timeout {
-                let job = self.running.remove(i);
+                let mut job = self.running.remove(i);
                 error!("[{}] {} timed out after {:?}, killing",
                        short(&job.commit), job.job_name,
                        job.started_at.elapsed());
-                let mut child = job.child;
-                let _ = child.kill();
-                let _ = child.wait();
+                job.kill();
+                let _ = job.child.wait();
                 self.state.write_status(&job.commit, &job.job_name, JobStatus::Failed)?;
                 let _ = fs::remove_file(self.state.pid_path(&job.commit, &job.job_name));
                 continue;
@@ -1001,7 +1008,7 @@ impl Orchestrator {
     fn kill_all(&mut self) {
         for job in &mut self.running {
             info!("killing {}", job.job_name);
-            let _ = job.child.kill();
+            job.kill();
         }
         // Wait for them to exit
         for job in &mut self.running {
@@ -1062,7 +1069,7 @@ fn read_config(state_dir: &Path) -> Result<std::collections::HashMap<String, Str
 /// is the job's, its output the log, and a deploy can't change it mid-build.
 fn job_command(job: &str) -> Result<Command> {
     let mut cmd = Command::new(std::env::current_exe().context("finding our own binary")?);
-    cmd.arg(job);
+    cmd.arg(job).process_group(0);
     Ok(cmd)
 }
 
