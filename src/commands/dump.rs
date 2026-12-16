@@ -423,17 +423,20 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
 // ---- Dump implementation ----
 
 struct DumpDev {
-    sb:      Ranges,
-    journal: Ranges,
-    btree:   Ranges,
+    sb:           Ranges,
+    journal:      Ranges,
+    btree:        Ranges,
+    /* its image's, from qcow2::cluster_size(): an online device's */
+    cluster_size: Option<u32>,
 }
 
 impl DumpDev {
     fn new() -> Self {
         DumpDev {
-            sb:      Vec::new(),
-            journal: Vec::new(),
-            btree:   Vec::new(),
+            sb:           Vec::new(),
+            journal:      Vec::new(),
+            btree:        Vec::new(),
+            cluster_size: None,
         }
     }
 }
@@ -529,7 +532,6 @@ fn write_dev_image(
     sanitize: bool,
     sanitize_filenames: bool,
     single_replica: bool,
-    block_size: u32,
     d: &mut DumpDev,
 ) -> Result<()> {
     let mut open_opts = std::fs::OpenOptions::new();
@@ -544,7 +546,8 @@ fn write_dev_image(
         .map_err(|e| anyhow!("{}: {}", path, e))?;
 
     let infd = ca.bdev().fd();
-    let mut img = Qcow2Image::new(infd, outfile.as_fd(), block_size)?;
+    let cluster_size = d.cluster_size.expect("an online device's cluster size");
+    let mut img = Qcow2Image::new(infd, outfile.as_fd(), cluster_size)?;
 
     img.write_ranges(&mut d.sb)?;
 
@@ -590,13 +593,15 @@ fn dump_fs(fs: &Fs, cli: &DumpCli, sanitize: bool, sanitize_filenames: bool) -> 
 
     let mut nr_online = 0u32;
     for ca in fs.online_members() {
+        let d = &mut devs[ca.dev_idx as usize];
         let cluster_size = qcow2::cluster_size(blkdev::size(ca.bdev().fd())?, block_size);
         if (sanitize || cli.single_replica) && (ca.mi.get().bucket_size as u32) % (cluster_size >> 9) != 0 {
             return Err(anyhow!("{} has unaligned buckets, cannot sanitize or de-replicate",
                                ca.name()));
         }
+        d.cluster_size = Some(cluster_size);
 
-        get_sb_journal(fs, &ca, entire_journal, &mut devs[ca.dev_idx as usize]);
+        get_sb_journal(fs, &ca, entire_journal, d);
         nr_online += 1;
     }
 
@@ -638,7 +643,7 @@ fn dump_fs(fs: &Fs, cli: &DumpCli, sanitize: bool, sanitize_filenames: bool) -> 
         };
 
         write_dev_image(fs, &ca, &path, cli.force, sanitize, sanitize_filenames,
-                        cli.single_replica, block_size, &mut devs[dev_idx as usize])?;
+                        cli.single_replica, &mut devs[dev_idx as usize])?;
     }
 
     Ok(())
