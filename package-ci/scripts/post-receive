@@ -1,69 +1,31 @@
 #!/bin/bash
-# Git post-receive hook for bcachefs-tools.git
+# bcachefs-tools.git's post-receive: queues package-ci's build of a master push
+# (desired) or a v* tag (desired-release, built to the end before any
+# snapshot), and rebuilds the Principles of Operation for bcachefs.org.
 #
-# Updates the desired commit for the CI orchestrator and wakes it up.
-# Install: cp to /var/www/git/bcachefs-tools.git/hooks/post-receive
+# It runs as the pushing user, who usually can't signal the orchestrator: the
+# wakeup is best effort, and the orchestrator polls anyway. A write that fails
+# fails loudly - a build silently not queued shipped v1.39.0 as a snapshot.
 
 STATE_DIR="/home/aptbcachefsorg/package-ci"
-PID_FILE="$STATE_DIR/orchestrator.pid"
 
-# queue_build COMMIT [FILE]
-#   FILE defaults to "desired" (master snapshots, freely preempted by newer).
-#   Pass "desired-release" for v* tags: the orchestrator builds a queued release
-#   to completion before any snapshot, so a later master push can't strand it
-#   (which is how v1.38.6 got abandoned mid-build).
 queue_build() {
-    local commit=$1
-    local file=${2:-desired}
-
-    # Check the write. This used to be unconditional and printed "queued" even
-    # when the redirect had failed. v1.39.0's release build was never queued -
-    # the state dir wasn't writable by the pushing user, so creating
-    # desired-release got EACCES - and the push reported success anyway. It went
-    # out as a snapshot version, sorting below the 1.38.8 already in the suite,
-    # and nobody found out for a day.
-    if ! echo "$commit" > "$STATE_DIR/$file" 2>/dev/null; then
-        echo "CI: FAILED to queue ${commit:0:12}: cannot write $STATE_DIR/$file" >&2
-        echo "CI: this build will NOT happen" >&2
+    if ! echo "$1" > "$STATE_DIR/$2" 2>/dev/null; then
+        echo "CI: FAILED to queue ${1:0:12}: cannot write $STATE_DIR/$2 - this build will NOT happen" >&2
         return 1
     fi
-    echo "CI: queued build for ${commit:0:12} ($file)"
-
-    # Waking the orchestrator is best-effort and doesn't currently work at all:
-    # the hook runs as the pushing user, which can't signal the orchestrator's
-    # uid. Verified 2026-08-04 - kent got EPERM signalling the running
-    # aptbcachefsorg process. Presumably it has been that way since the uids
-    # were split, but that's inference; what's measured is today.
-    #
-    # It costs latency rather than correctness, since the reconcile loop polls
-    # anyway - but don't print that we did it when we didn't.
-    if [ -f "$PID_FILE" ] && kill -USR1 "$(cat "$PID_FILE")" 2>/dev/null; then
-        echo "CI: woke orchestrator"
-    fi
+    echo "CI: queued build for ${1:0:12} ($2)"
+    kill -USR1 "$(cat "$STATE_DIR/orchestrator.pid" 2>/dev/null)" 2>/dev/null && echo "CI: woke orchestrator"
 }
 
-# publish_doc COMMIT
-#   Rebuilds the Principles of Operation and installs it for bcachefs.org.
-#   Detached: this is a full nix build of the tools plus LaTeX, and a push
-#   must not block on it. A failed build leaves the published PDF alone and
-#   says so in /var/log/publish-poo.log.
-publish_doc() {
-    setsid /usr/local/bin/publish-poo "$1" </dev/null >/dev/null 2>&1 &
-    echo "doc: queued PoO build for ${1:0:12}"
-}
-
-while read oldrev newrev refname; do
+while read -r oldrev newrev refname; do
     case "$refname" in
         refs/heads/master)
-            queue_build "$newrev"
-            publish_doc "$newrev"
+            queue_build "$newrev" desired
+            setsid /usr/local/bin/publish-poo "$newrev" </dev/null >/dev/null 2>&1 &
+            echo "doc: queued PoO build for ${newrev:0:12}"
             ;;
         refs/tags/v*)
-            # Release tags may be pushed without (or after) a branch
-            # update - e.g. tagged on the stable branch. The orchestrator
-            # publishes to the release suite for any exact-tagged commit
-            # (git describe --exact-match), it just needs to be told to
-            # build it. Resolve annotated tag objects to the commit:
             commit=$(git rev-parse "$newrev^{commit}" 2>/dev/null) || continue
             queue_build "$commit" desired-release
             ;;
