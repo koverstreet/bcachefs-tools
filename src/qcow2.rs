@@ -36,6 +36,7 @@ pub fn ranges_sort(ranges: &mut Ranges) {
 const QCOW_MAGIC: u32 = (b'Q' as u32) << 24 | (b'F' as u32) << 16 | (b'I' as u32) << 8 | 0xfb;
 const QCOW_VERSION: u32 = 2;
 const QCOW_OFLAG_COPIED: u64 = 1 << 63;
+const QCOW_MAX_L1_BYTES: u64 = 32 << 20;
 
 // Header field offsets and sizes (all big-endian on disk):
 //   magic:                  u32   @ 0
@@ -54,7 +55,8 @@ const QCOW_OFLAG_COPIED: u64 = 1 << 63;
 const QCOW2_HDR_BYTES: usize = 72;
 
 fn encode_header(buf: &mut [u8], magic: u32, version: u32, block_bits: u32,
-                 size: u64, l1_size: u32, l1_table_offset: u64) {
+                 size: u64, l1_size: u32, l1_table_offset: u64,
+                 refcount_table_offset: u64, refcount_table_blocks: u32) {
     buf[0..4].copy_from_slice(&magic.to_be_bytes());
     buf[4..8].copy_from_slice(&version.to_be_bytes());
     buf[8..16].copy_from_slice(&0u64.to_be_bytes());       // backing_file_offset
@@ -64,8 +66,8 @@ fn encode_header(buf: &mut [u8], magic: u32, version: u32, block_bits: u32,
     buf[32..36].copy_from_slice(&0u32.to_be_bytes());       // crypt_method
     buf[36..40].copy_from_slice(&l1_size.to_be_bytes());
     buf[40..48].copy_from_slice(&l1_table_offset.to_be_bytes());
-    buf[48..56].copy_from_slice(&0u64.to_be_bytes());       // refcount_table_offset
-    buf[56..60].copy_from_slice(&0u32.to_be_bytes());       // refcount_table_blocks
+    buf[48..56].copy_from_slice(&refcount_table_offset.to_be_bytes());
+    buf[56..60].copy_from_slice(&refcount_table_blocks.to_be_bytes());
     buf[60..64].copy_from_slice(&0u32.to_be_bytes());       // nb_snapshots
     buf[64..72].copy_from_slice(&0u64.to_be_bytes());       // snapshots_offset
 }
@@ -79,6 +81,18 @@ fn read_be_u64(buf: &[u8], off: usize) -> u64 {
 }
 
 // ---- Qcow2Image ----
+
+fn l1_entries(image_size: u64, block_size: u32) -> u64 {
+    image_size.div_ceil(block_size as u64 * (block_size as u64 / 8))
+}
+
+/// The smallest from @block_size up that qemu opens: undump writes whole
+/// clusters, so a bigger one overwrites more of an existing file's data.
+pub fn cluster_size(image_size: u64, block_size: u32) -> u32 {
+    std::iter::successors(Some(block_size), |b| b.checked_mul(2))
+        .find(|&b| l1_entries(image_size, b) * 8 <= QCOW_MAX_L1_BYTES)
+        .expect("2G clusters map any u64 size")
+}
 
 pub struct Qcow2Image<'fd> {
     infd:       BorrowedFd<'fd>,
@@ -96,8 +110,9 @@ impl<'fd> Qcow2Image<'fd> {
         assert!(block_size.is_power_of_two());
 
         let image_size = blkdev::size(infd)?;
+        let block_size = cluster_size(image_size, block_size);
         let l2_size = block_size as u64 / 8;
-        let l1_size = image_size.div_ceil(block_size as u64 * l2_size) as usize;
+        let l1_size = l1_entries(image_size, block_size) as usize;
 
         Ok(Qcow2Image {
             infd,
@@ -206,7 +221,36 @@ impl<'fd> Qcow2Image<'fd> {
         Ok(())
     }
 
-    /// Finalize the image: flush pending L2 entries, write L1 table
+    /// A refcount of 1 for every cluster written, and the refcounts' own:
+    /// the table's offset, and its length in clusters.
+    fn write_refcounts(&mut self) -> Result<(u64, u32)> {
+        let bs = self.block_size as u64;
+        let per_block = bs / 2;
+        let used = self.offset / bs;
+
+        let (mut blocks, mut table) = (0, 0);
+        while blocks * per_block < used + blocks + table || table * bs < blocks * 8 {
+            blocks = (used + blocks + table).div_ceil(per_block);
+            table = (blocks * 8).div_ceil(bs);
+        }
+        let total = used + blocks + table;
+
+        let table_offset = self.offset;
+        let blocks_offset = table_offset + table * bs;
+        let mut buf: Vec<u8> = (0..blocks).flat_map(|i| (blocks_offset + i * bs).to_be_bytes()).collect();
+        buf.resize((table * bs) as usize, 0);
+        self.write_raw(&buf)?;
+
+        for i in 0..blocks {
+            let nr = per_block.min(total - i * per_block) as usize;
+            let mut buf = 1u16.to_be_bytes().repeat(nr);
+            buf.resize(bs as usize, 0);
+            self.write_raw(&buf)?;
+        }
+        Ok((table_offset, table as u32))
+    }
+
+    /// Finalize the image: flush pending L2 entries, write L1 table, refcounts
     /// and header. Consumes self.
     pub fn finish(mut self) -> Result<()> {
         self.flush_l2()?;
@@ -219,6 +263,8 @@ impl<'fd> Qcow2Image<'fd> {
         self.offset += (l1_bytes.len() as u64).next_multiple_of(self.block_size as u64);
         write_all_at(self.outfd, &l1_bytes, l1_offset)?;
 
+        let (refcount_offset, refcount_clusters) = self.write_refcounts()?;
+
         // Write header
         let mut header_buf = vec![0u8; self.block_size as usize];
         encode_header(
@@ -229,6 +275,8 @@ impl<'fd> Qcow2Image<'fd> {
             self.image_size,
             self.l1_table.len() as u32,
             l1_offset,
+            refcount_offset,
+            refcount_clusters,
         );
         write_all_at(self.outfd, &header_buf, 0)?;
 
@@ -327,5 +375,47 @@ mod tests {
     #[test]
     fn writes_out_of_order_keep_earlier_mappings() {
         round_trip(8 << 20, 4096, &[(0x10000, 8192), (5 << 20, 4096), (0x80000, 4096)]);
+    }
+
+    #[test]
+    fn clusters_grow_only_past_qemus_l1_limit() {
+        assert_eq!(cluster_size(128 << 30, 512), 512);
+        assert_eq!(cluster_size((128 << 30) + 1, 512), 1024);
+        assert_eq!(cluster_size(8 << 40, 4096), 4096);
+        assert_eq!(cluster_size((8 << 40) + 1, 4096), 8192);
+    }
+
+    #[test]
+    fn grown_clusters_round_trip() {
+        let size = 235 << 30;
+        round_trip(size, 512, &[(3584, 512), (1 << 20, 4096), (size - 4096, 4096), (4096, 512)]);
+    }
+
+    /// Every cluster of the file has a refcount of 1, and none past its end.
+    #[test]
+    fn refcounts_cover_the_file() {
+        // at 512, a refcount block covers 256 clusters: on both sides of each
+        for clusters in (1..40).chain(230..270).chain(16300..16400) {
+            let (dev, img) = (file(64 << 20), file(0));
+            let mut q = Qcow2Image::new(dev.as_fd(), img.as_fd(), 512).unwrap();
+            q.write_buf(&vec![1u8; clusters * 512], 0).unwrap();
+            q.finish().unwrap();
+
+            let len = blkdev::size(img.as_fd()).unwrap();
+            let mut f = vec![0u8; len as usize];
+            read_exact_at(img.as_fd(), &mut f, 0).unwrap();
+
+            let table = read_be_u64(&f, 48) as usize;
+            let counts: Vec<u16> = (0..read_be_u32(&f, 56) as usize * 64)
+                .map(|i| read_be_u64(&f, table + i * 8) as usize)
+                .take_while(|&block| block != 0)
+                .flat_map(|block| f[block..block + 512].chunks(2))
+                .map(|c| u16::from_be_bytes(c.try_into().unwrap()))
+                .collect();
+
+            let nr = (len / 512) as usize;
+            assert!(counts[..nr].iter().all(|&c| c == 1), "{clusters} clusters: one has no refcount");
+            assert!(counts[nr..].iter().all(|&c| c == 0), "{clusters} clusters: a refcount past the end");
+        }
     }
 }
