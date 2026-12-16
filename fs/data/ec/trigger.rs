@@ -215,12 +215,7 @@ fn mark_stripe_bucket_alloc(t: &TransAttempt<'_, '_>, ca: &Dev, s: StripeK<'_>, 
     let sectors = if parity { i64::from(v.sectors.get()) } else { 0 };
     if sectors != 0 {
         let sectors = if deleting { -sectors } else { sectors };
-        let (generation, mut bucket_data_type) = (a.generation, a.data_type());
-        let ret = t.bucket_ref_update(ca, s.into(), ptr, sectors, data_type, generation, &mut bucket_data_type,
-                                      &mut a.dirty_sectors);
-        // as C's, even on error
-        a.data_type.set(bucket_data_type);
-        ret?;
+        t.bucket_ref_update(ca, s.into(), ptr, data_type, sectors, a, |a| &mut a.dirty_sectors)?;
     }
 
     if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {

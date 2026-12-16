@@ -274,55 +274,52 @@ impl BucketData {
 // ── Bucket references ────────────────────────────────────────────────────
 
 impl TransAttempt<'_, '_> {
-    /// Add @sectors - negative for a pointer going away - to @bucket_sectors,
-    /// one of the sector counts of the bucket @ptr points into, checking the
-    /// pointer against the bucket: its gen @b_gen, its @bucket_data_type. A
-    /// pointer that doesn't fit is fsck's to repair: an error on insert, and
-    /// ignored on overwrite, so deletion works; a stale cached pointer is
-    /// cached_ptr_stale.
+    /// Add @sectors - negative for a pointer going away - to @counter of @a,
+    /// the alloc key of the bucket @ptr points into, checking the pointer
+    /// against the bucket. A pointer that doesn't fit is fsck's to repair: an
+    /// error on insert, and ignored on overwrite, so deletion works; a stale
+    /// cached pointer is cached_ptr_stale. A data type mismatch let through
+    /// leaves the bucket `multiple`.
     #[allow(clippy::too_many_arguments)]
-    pub fn bucket_ref_update(&self, ca: &Dev, k: BkeySC<'_>, ptr: &ExtentPtr,
-                             sectors: i64, ptr_data_type: DataType, b_gen: u8,
-                             bucket_data_type: &mut DataType, bucket_sectors: &mut u32) -> Result<(), BchError> {
+    pub fn bucket_ref_update(&self, ca: &Dev, k: BkeySC<'_>, ptr: &ExtentPtr, ptr_data_type: DataType, sectors: i64,
+                             a: &mut AllocV4, counter: fn(&mut AllocV4) -> &mut u32) -> Result<(), BchError> {
         assert!(sectors != 0);
 
         // as C's: a negative @sectors past the count wraps, and is past U32_MAX
-        let new = u64::from(*bucket_sectors).wrapping_add(sectors as u64);
-        if b_gen != ptr.generation() ||
-           bucket_data_type.mismatches(ptr_data_type) ||
+        let new = u64::from(*counter(a)).wrapping_add(sectors as u64);
+        if a.generation != ptr.generation() ||
+           a.data_type().mismatches(ptr_data_type) ||
            new > u64::from(u32::MAX) {
-            return self.bucket_ref_update_slowpath(ca, k, ptr, sectors, ptr_data_type, b_gen,
-                                                   bucket_data_type, bucket_sectors);
+            return self.bucket_ref_update_slowpath(ca, k, ptr, ptr_data_type, sectors, a, counter);
         }
 
-        *bucket_sectors = new as u32;
+        *counter(a) = new as u32;
         Ok(())
     }
 
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn bucket_ref_update_slowpath(&self, ca: &Dev, k: BkeySC<'_>, ptr: &ExtentPtr,
-                                  sectors: i64, ptr_data_type: DataType, b_gen: u8,
-                                  bucket_data_type: &mut DataType, bucket_sectors: &mut u32) -> Result<(), BchError> {
+    fn bucket_ref_update_slowpath(&self, ca: &Dev, k: BkeySC<'_>, ptr: &ExtentPtr, ptr_data_type: DataType,
+                                  sectors: i64, a: &mut AllocV4, counter: fn(&mut AllocV4) -> &mut u32)
+        -> Result<(), BchError>
+    {
         let fs = self.fs();
-        let (dev, b, ptr_gen) = (ptr.dev(), ca.ptr_bucket(ptr), ptr.generation());
+        let (dev, b, ptr_gen, b_gen) = (ptr.dev(), ca.ptr_bucket(ptr), ptr.generation(), a.generation);
         let inserting = sectors > 0;
         // the bucket's type, or the pointer's if it hasn't one
         let type_str = |t: DataType| data_type_str(if t != DataType::free { t } else { ptr_data_type });
 
-        assert!(sectors != 0);
-
         if gen_after(ptr_gen, b_gen) > 0 {
             return self.bucket_ref_update_err(k, inserting, id::ptr_gen_newer_than_bucket_gen, message!(
                 "bucket {dev}:{b} gen {b_gen} data type {}: ptr gen {ptr_gen} newer than bucket gen",
-                type_str(*bucket_data_type)));
+                type_str(a.data_type())));
         }
 
         if i32::from(gen_cmp(b_gen, ptr_gen)) > BUCKET_GC_GEN_MAX as i32 {
             return self.bucket_ref_update_err(k, inserting, id::ptr_too_stale, message!(
                 "bucket {dev}:{b} gen {b_gen} data type {}: ptr gen {ptr_gen} too stale",
-                type_str(*bucket_data_type)));
+                type_str(a.data_type())));
         }
 
         if b_gen != ptr_gen && ptr.cached() {
@@ -340,24 +337,25 @@ impl TransAttempt<'_, '_> {
             let mem_gen = ca.bucket_gen(b, &read_lock()).map_or(u32::MAX, u32::from);
             return self.bucket_ref_update_err(k, inserting, id::stale_dirty_ptr, message!(
                 "bucket {dev}:{b} gen {b_gen} (mem gen {mem_gen}) data type {}: stale dirty ptr (gen {ptr_gen})",
-                type_str(*bucket_data_type)));
+                type_str(a.data_type())));
         }
 
-        if bucket_data_type.mismatches(ptr_data_type) {
+        if a.data_type().mismatches(ptr_data_type) {
             self.bucket_ref_update_err(k, false, id::ptr_bucket_data_type_mismatch, message!(
                 "bucket {dev}:{b} gen {b_gen} different types of data in same bucket: {}, {}",
-                data_type_str(*bucket_data_type), data_type_str(ptr_data_type)))?;
-            *bucket_data_type = DataType::multiple;
+                data_type_str(a.data_type()), data_type_str(ptr_data_type)))?;
+            a.data_type.set(DataType::multiple);
         }
 
-        let new = u64::from(*bucket_sectors).wrapping_add(sectors as u64);
+        let cur = *counter(a);
+        let new = u64::from(cur).wrapping_add(sectors as u64);
         if new > u64::from(u32::MAX) {
             return self.bucket_ref_update_err(k, inserting, id::bucket_sector_count_overflow, message!(
-                "bucket {dev}:{b} gen {b_gen} data type {} sector count overflow: {} + {sectors} > U32_MAX",
-                type_str(*bucket_data_type), *bucket_sectors));
+                "bucket {dev}:{b} gen {b_gen} data type {} sector count overflow: {cur} + {sectors} > U32_MAX",
+                type_str(a.data_type())));
         }
 
-        *bucket_sectors = new as u32;
+        *counter(a) = new as u32;
         Ok(())
     }
 
@@ -398,21 +396,15 @@ impl TransAttempt<'_, '_> {
 /// A pointer's sectors added to its bucket's alloc key @a - the stripe, dirty
 /// or cached count, as the pointer is - and on insert, the bucket's data type
 /// set from it: __mark_pointer().
-#[allow(clippy::too_many_arguments)]
-fn mark_pointer(t: &TransAttempt<'_, '_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtrDecoded,
-                sectors: i64, ptr_data_type: DataType, a: &mut AllocV4, insert: bool)
-    -> Result<(), BchError>
-{
-    let (generation, mut bucket_data_type) = (a.generation, a.data_type());
-    let dst = if p.has_ec                { &mut a.stripe_sectors }
-              else if !p.ptr.cached() { &mut a.dirty_sectors }
-              else                         { &mut a.cached_sectors };
-    let ret = t.bucket_ref_update(ca, k, &p.ptr, sectors, ptr_data_type, generation, &mut bucket_data_type, dst);
-    // as C's, even on error: a mismatch it let through is BCH_DATA_multiple
-    a.data_type.set(bucket_data_type);
-    ret?;
+fn mark_pointer(t: &TransAttempt<'_, '_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtrDecoded, ptr_data_type: DataType,
+                sectors: i64, a: &mut AllocV4) -> Result<(), BchError> {
+    let counter: fn(&mut AllocV4) -> &mut u32 =
+        if p.has_ec             { |a| &mut a.stripe_sectors }
+        else if !p.ptr.cached() { |a| &mut a.dirty_sectors }
+        else                    { |a| &mut a.cached_sectors };
+    t.bucket_ref_update(ca, k, &p.ptr, ptr_data_type, sectors, a, counter)?;
 
-    if insert {
+    if sectors > 0 {
         a.set_data_type(ptr_data_type);
     }
     Ok(())
@@ -474,13 +466,13 @@ fn trigger_pointer(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC
 
     if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
         t.start_alloc_update(bucket, UpdateTriggerFlags::empty(),
-                             |a| mark_pointer(t, &ca, k, p, sectors, bp_data_type, a.v_mut(), insert))?;
+                             |a| mark_pointer(t, &ca, k, p, bp_data_type, sectors, a.v_mut()))?;
         bucket_backpointer_mod(t, k, &mut bp, insert)?;
     }
 
     if flags.contains(UpdateTriggerFlags::GC) {
         let g = ca.gc_bucket(bucket.offset).expect("gc has every valid bucket's");
-        t.gc_bucket_mod(&ca, g, flags, |a| mark_pointer(t, &ca, k, p, sectors, bp_data_type, a, insert))?;
+        t.gc_bucket_mod(&ca, g, flags, |a| mark_pointer(t, &ca, k, p, bp_data_type, sectors, a))?;
     }
 
     Ok(sectors)
