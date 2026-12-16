@@ -60,7 +60,7 @@ use crate::locking::{AsLockedBy, MemallocFlags};
 use crate::os::blkdev::{self, BlockDevice};
 use crate::os::kernel::{ktime_get_real_seconds, nsecs_to_jiffies, NSEC_PER_SEC, READ, WRITE};
 use crate::os::{kobject::Kobject, workqueue::Queue};
-use crate::sb::io::{SbFieldOps, SbResize, SbState};
+use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members_format::{FailureDomain, IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
     MemberErrorType, SbFieldMembersV1, SbFieldMembersV2};
 use crate::util::backtrace::prt_current_backtrace;
@@ -69,7 +69,7 @@ use crate::util::place::{Path, Placed};
 use crate::util::projections::TearSafe;
 use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::refcount::{AtomicRef, PercpuRef, RefGuard, TryRefcount};
-use crate::util::vstructs::{Head, InPlace, Unvalidated, Validated};
+use crate::util::vstructs::{InPlace, Unvalidated, Validated};
 use crate::util::{Bytes, DateTime, HumanReadable, Nsecs, Printbuf, Sectors, ToText};
 use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, percpu_field, prt,
     recovery_pass, sb_err_on};
@@ -137,8 +137,6 @@ pub struct MemberCpu {
 }
 
 const V1_BYTES: usize = Member::V1_BYTES as usize;
-const MEMBERS_V2_HEAD: usize = size_of::<Head<SbFieldMembersV2>>();
-const MEMBERS_V1_HEAD: usize = size_of::<Head<SbFieldMembersV1>>();
 
 pub(crate) const MEMBER_DELETED_UUID: [u8; 16] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -191,9 +189,9 @@ pub(crate) fn sb_member_alloc(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<u32, 
     let nr = (dev + 1).max(fs.nr_devices());
 
     let stride = usize::from(sb.field::<SbFieldMembersV2>().expect("members_v2").member_bytes.get());
-    let u64s = (MEMBERS_V2_HEAD + stride * nr as usize).div_ceil(size_of::<u64>());
+    let u64s = sb_field_u64s::<SbFieldMembersV2>(stride * nr as usize);
 
-    fs.sb_resize(sb).field_resize::<SbFieldMembersV2>(u64s as u32)
+    fs.sb_resize(sb).field_resize::<SbFieldMembersV2>(u64s)
         .ok_or(BchError::from(Errcode::ENOSPC_sb_members))?;
     sb.sb_mut().nr_devices = nr as u8;
     Ok(dev)
@@ -286,8 +284,8 @@ pub trait SbMembersMut: SbResize {
         }
 
         let nr = u32::from(self.sb().nr_devices);
-        let u64s = (MEMBERS_V1_HEAD + V1_BYTES * nr as usize).div_ceil(size_of::<u64>());
-        self.field_resize::<SbFieldMembersV1>(u64s as u32)
+        let u64s = sb_field_u64s::<SbFieldMembersV1>(V1_BYTES * nr as usize);
+        self.field_resize::<SbFieldMembersV1>(u64s)
             .ok_or(BchError::from(Errcode::ENOSPC_sb_members))?;
 
         for i in 0..nr {
@@ -302,7 +300,7 @@ pub trait SbMembersMut: SbResize {
     fn members_v2_init(&mut self) -> Option<()> {
         let nr = u32::from(self.sb().nr_devices);
         let member = size_of::<Member>();
-        let u64s = ((MEMBERS_V2_HEAD + member * nr as usize).div_ceil(size_of::<u64>())) as u32;
+        let u64s = sb_field_u64s::<SbFieldMembersV2>(member * nr as usize);
 
         if self.field::<SbFieldMembersV2>().is_none() {
             let mi = self.field_resize::<SbFieldMembersV2>(u64s)?;
@@ -1431,7 +1429,7 @@ mod tests {
     /// @nr members, each its first @bytes, at a stride of @bytes - as an
     /// older version wrote them.
     fn put_v2(sb: &mut SbHandle, nr: u8, bytes: usize) {
-        let u64s = (MEMBERS_V2_HEAD + bytes * usize::from(nr)).div_ceil(8) as u32;
+        let u64s = sb_field_u64s::<SbFieldMembersV2>(bytes * usize::from(nr));
         let mi = sb.field_resize::<SbFieldMembersV2>(u64s).unwrap();
         mi.member_bytes = (bytes as u16).into();
         let mut m = members_v2_mut(mi).unwrap();
@@ -1448,7 +1446,7 @@ mod tests {
     #[test]
     fn members_v2_from_v1() {
         let mut sb = new_sb(3);
-        let u64s = (MEMBERS_V1_HEAD + V1_BYTES * 3).div_ceil(8) as u32;
+        let u64s = sb_field_u64s::<SbFieldMembersV1>(V1_BYTES * 3);
         sb.field_resize::<SbFieldMembersV1>(u64s).unwrap();
         for i in 0..3 {
             put_member_v1(&mut sb.field_mut::<SbFieldMembersV1>().unwrap()._members, i.into(), &member(i));
@@ -1484,7 +1482,7 @@ mod tests {
     #[test]
     fn members_v1_to_text() {
         let mut sb = new_sb(3);
-        let u64s = (MEMBERS_V1_HEAD + V1_BYTES * 3).div_ceil(8) as u32;
+        let u64s = sb_field_u64s::<SbFieldMembersV1>(V1_BYTES * 3);
         sb.field_resize::<SbFieldMembersV1>(u64s).unwrap();
         for i in 0..3 {
             put_member_v1(&mut sb.field_mut::<SbFieldMembersV1>().unwrap()._members, i.into(), &member(i));
