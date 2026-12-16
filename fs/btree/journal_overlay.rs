@@ -36,6 +36,7 @@
 
 use core::cmp::Ordering;
 use core::mem::ManuallyDrop;
+use core::ops::Range;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
@@ -54,7 +55,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef, Level};
 use crate::fs::{btree_id_is_alloc, Fs, FsFlag};
 use crate::init::recovery::NotRw;
-use crate::journal::{journal::JournalRewindRange, read::{JournalEntries, Replay}};
+use crate::journal::read::{JournalEntries, Replay};
 use crate::locking::{ExclusiveGuard, Guard as _, Locked, LockedBy, Mut, Mutex, Ref};
 use crate::os::kernel::{cond_resched, sort_nonatomic};
 use crate::util::alloc::{Box, Global, Vec};
@@ -932,8 +933,8 @@ fn sort_dedup(jk: &JournalKeys, keys: &mut GapBuffer<JournalKey>) {
     keys.truncate(dst);
 }
 
-fn journal_seq_is_rewound(rewind_ranges: &[JournalRewindRange], seq: u64) -> bool {
-    rewind_ranges.iter().any(|r| seq > r.to && seq <= r.from)
+fn journal_seq_is_rewound(rewind_ranges: &[Range<u64>], seq: u64) -> bool {
+    rewind_ranges.iter().any(|r| r.contains(&seq))
 }
 
 /// The keys, from the journal entries read - again, if they were already,

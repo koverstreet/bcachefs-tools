@@ -119,6 +119,7 @@
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::mem;
+use core::ops::Range;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{fence, AtomicI64, AtomicPtr, AtomicUsize,
     Ordering::{Acquire, Relaxed, SeqCst}};
@@ -369,12 +370,6 @@ pub enum JournalFlag {
     stuck_reported,
 }
 
-#[derive(Clone, Copy, Default, MaybeZeroable)]
-pub struct JournalRewindRange {
-    pub from: u64,
-    pub to: u64,
-}
-
 /* j->lock's: reached only with it held */
 #[placed(Journal.lock.*)]
 #[pin_data]
@@ -500,7 +495,7 @@ type FsRoRef = field!(super.ro_ref);
 /* And its own queue */
 type JournalWq = OnQueue<field!(wq)>;
 pub type ReclaimThread = Daemon;
-pub type RewindRanges = LockedBy<Vec<JournalRewindRange>, (), NotRw<'static>>;
+pub type RewindRanges = LockedBy<Vec<Range<u64>>, (), NotRw<'static>>;
 
 /* Embedded in struct bch_fs */
 nest! {
@@ -2434,9 +2429,10 @@ pub(crate) fn journal_write_work(j: &Journal) {
 }
 
 impl NotRw<'_> {
-    pub(crate) fn journal_add_rewind_range(&mut self, from: u64, to: u64) -> Result<(), BchError> {
+    pub(crate) fn journal_add_rewind_range(&mut self, rewound: Range<u64>) -> Result<(), BchError> {
         let fs = self.fs;
-        self.get_mut_of(&fs.journal.rewind_ranges).push(JournalRewindRange { from, to })?;
+        let (from, to) = (rewound.end.saturating_sub(1), rewound.start.saturating_sub(1));
+        self.get_mut_of(&fs.journal.rewind_ranges).push(rewound)?;
 
         fs.journal.early_entry_add(JsetEntryType::rewind, 0, 0,
                                    plain_bytes(&[from.to_le(), to.to_le()]))

@@ -3,9 +3,11 @@
 //! Journal read: every journal device's entries, by seq, into
 //! journal_keys.entries.
 //!
+//! Seq ranges are half-open: a window ends at the first seq not in it.
+//!
 //! The read keeps entries from keep_from: last_seq, the newest last_seq of
-//! the flush entries found so far, capped at last_seq_max - the rewind
-//! target, or for a rewind's reread the oldest seq it needs. If the journal
+//! the flush entries found so far before last_seq_before - with a rewind,
+//! where the rewound seqs start, so last_seq is the target's. If the journal
 //! scrub will run, keep_from is instead scrub_seq, the newest flush entry
 //! before last_seq: the scrub can only rewind to a flush. Neither goes
 //! backwards, so entries before keep_from are dropped as they're found.
@@ -35,17 +37,18 @@
 //! is complete is only known over all of them: a gap from the replay start,
 //! or no flush entry, and the devices that were peeked are read again whole.
 //!
-//! The newest flush entry gives the window: replay from its last_seq (or
-//! the rewind target) through its seq, replay_end, set in
-//! fs.journal_replay_seq_start/_end. cur_seq, past every entry found, is
-//! where new writes start. Noflush entries past replay_end, and the last
-//! flush write if its checksum is bad (torn), are ignored, and recovery
-//! blacklists replay_end+1..cur_seq.
+//! The newest flush entry gives the window, fs.journal_replay_seqs(): from
+//! its last_seq (or the rewind target's) through it. cur_seq, past every
+//! entry found, is where new writes start. Noflush entries past the window,
+//! and the last flush write if its checksum is bad (torn), are ignored, and
+//! recovery blacklists end..cur_seq.
 //!
 //! A rewind goes to a flush entry, never a noflush one: a bucket emptied in
-//! noflush entries is discarded without waiting on a flush. Replaying it
-//! needs entries from the target's last_seq; journal_reread_for_rewind()
-//! reads them if the window started later.
+//! noflush entries is discarded without waiting on a flush. The seqs rewound
+//! start after the target: discards may have freed buckets emptied before
+//! journal.rewind_seq, so it can't be past that start. Replaying needs
+//! entries from the target's last_seq; journal_reread_for_rewind() reads
+//! them for a rewind decided after the read.
 
 use core::mem::offset_of;
 use core::ops::Range;
@@ -62,7 +65,7 @@ use crate::fs::{Dev, Fs, SbLockGuard};
 use crate::init::{dev::DevsList, error::{id, sb_error_count}};
 use crate::journal::buckets::{JournalBucketStage, JournalRing};
 use crate::journal::init::JournalStartInfo;
-use crate::journal::journal::{JournalFlag, JournalRewindRange};
+use crate::journal::journal::JournalFlag;
 use crate::journal::validate::{self, JsetCheck};
 use crate::locking::{Guard as _, Locked, Mut, Mutex, Ref};
 use crate::os::bio::{io_buf, Bio, BioBox, BioOwner, BioSubmit, Buffer, IoBuf};
@@ -322,11 +325,11 @@ fn jset_csum_good(fs: &Fs, j: &Jset<Unvalidated>) -> (bool, Csum) {
 }
 
 struct ReadState<'a> {
-    entries:      &'a mut JournalEntries,
-    last_seq:     u64,
-    last_seq_max: u64,
-    scrub:        bool,
-    scrub_seq:    u64,
+    entries:         &'a mut JournalEntries,
+    last_seq:        u64,
+    last_seq_before: u64,
+    scrub:           bool,
+    scrub_seq:       u64,
 }
 
 type ReadLock<'a> = Locked<Mutex, ReadState<'a>>;
@@ -387,8 +390,8 @@ impl ReadState<'_> {
     fn entry_add(&mut self, fs: &Fs, ca: &Dev, entry_ptr: JournalPtr, j: &mut Jset<Unvalidated>)
         -> Result<(), BchError>
     {
-        let last_seq = if !j.no_flush() { j.last_seq.get().min(self.last_seq_max) } else { 0 };
         let seq = j.seq.get();
+        let last_seq = if !j.no_flush() && seq < self.last_seq_before { j.last_seq.get().min(seq) } else { 0 };
         let read_entire_journal = fs.opts.read_entire_journal.get();
 
         let oldest = fs.journal.oldest_seq_found_ondisk.get();
@@ -965,13 +968,12 @@ fn journal_gaps<'a>(fs: &'a Fs, entries: &'a JournalEntries, start: u64)
     })
 }
 
-fn journal_check_for_missing(fs: &Fs, entries: &JournalEntries, start_seq: u64, end_seq: u64)
+fn journal_check_for_missing(fs: &Fs, entries: &JournalEntries, replay: &Range<u64>)
     -> Result<(), BchError>
 {
-    for (missing, prev, i) in journal_gaps(fs, entries, start_seq) {
+    for (missing, prev, i) in journal_gaps(fs, entries, replay.start) {
         let mut buf = Printbuf::new();
-        prt!(&mut buf, "journal entries {}-{} missing! (replaying {}-{})",
-             missing.start, missing.end - 1, start_seq, end_seq);
+        prt!(&mut buf, "journal entries {} missing! (replaying {})", Seqs(&missing), Seqs(replay));
 
         if let Some(prev) = prev {
             prt!(&mut buf, "\n{} at ", prev.seq());
@@ -1023,43 +1025,41 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
                                                    Ref<field!(journal.rewind_ranges)>)>();
     let mut need_from = u64::MAX;
 
-    for range in rewind_ranges.iter() {
-        let Some(p) = entries.get(fs, range.to) else {
-            fs.log().err(message!("journal rewind: flush entry at seq {} not found", range.to));
+    for rewound in rewind_ranges.iter() {
+        let Some(p) = entries.iter_rev().find(|i| i.seq() < rewound.start) else {
+            fs.log().err(message!("journal rewind: no entry before seq {} to rewind to", rewound.start));
             return fs.throw(Errcode::EINVAL_journal_rewind_before_discard);
         };
         if p.j.no_flush() {
             fs.log().err(message!(
                 "journal rewind: entry at seq {} isn't a flush entry, and a rewind can only go to one",
-                range.to));
+                p.seq()));
             return fs.throw(Errcode::EINVAL_journal_rewind_not_flush);
         }
 
         need_from = need_from.min(p.j.last_seq.get());
     }
 
-    if need_from >= fs.journal_replay_seq_start.get() {
+    let reread = need_from..fs.journal_replay_seq_start.get();
+    if reread.is_empty() {
         return Ok(());
     }
 
-    fs.log().info(message!(
-        "journal rewind: re-reading entries {}-{}", need_from, fs.journal_replay_seq_start.get()));
+    fs.log().info(message!("journal rewind: re-reading entries {}", Seqs(&reread)));
 
     {
         stack_pin_init!(let read: ReadLock<'_> = new_lock!(ReadState {
-            entries:      &mut *entries,
-            last_seq:     need_from,
-            last_seq_max: need_from,
-            scrub:        false,
-            scrub_seq:    0,
+            entries:         &mut *entries,
+            last_seq:        need_from,
+            last_seq_before: need_from,
+            scrub:           false,
+            scrub_seq:       0,
         }));
         read_devices(fs, &read, journal_devs(fs, |_| true, false)?, true)?;
     }
 
-    for i in entries.slots_mut() {
-        if let Some(i) = i.as_mut().filter(|i| i.seq() >= need_from) {
-            i.ignore_not_dirty = false;
-        }
+    for i in entries.slots_mut_from(fs, need_from).flatten() {
+        i.ignore_not_dirty = false;
     }
 
     fs.journal_replay_seq_start.set(need_from);
@@ -1069,7 +1069,7 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
 enum Newest {
     Nothing,
     NoFlush { cur_seq: u64 },
-    Flush { cur_seq: u64, last_seq: u64, replay_end: u64, clean: bool },
+    Flush { cur_seq: u64, replay: Range<u64>, clean: bool },
 }
 
 fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchError> {
@@ -1098,9 +1098,8 @@ fn newest_flush(fs: &Fs, entries: &mut JournalEntries) -> Result<Newest, BchErro
 
         return Ok(Newest::Flush {
             cur_seq,
-            last_seq:   i.j.last_seq.get(),
-            replay_end: i.seq(),
-            clean:      i.jset_unvalidated().empty(),
+            replay: i.j.last_seq.get()..i.seq() + 1,
+            clean:  i.jset_unvalidated().empty(),
         });
     }
 
@@ -1111,12 +1110,14 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
     let mut not_rw = fs.not_rw();
     let (entries, rewind_ranges) = not_rw.split::<(Mut<field!(journal_keys.*.entries)>,
                                                    Mut<field!(journal.rewind_ranges)>)>();
+    let rewind = fs.opts.journal_rewind.get();
+    let rewound_from = fs.journal_rewound_from();
     stack_pin_init!(let read: ReadLock<'_> = new_lock!(ReadState {
         entries,
-        last_seq:     0,
-        last_seq_max: match fs.opts.journal_rewind.get() { 0 => u64::MAX, rewind => rewind },
-        scrub:        fs.journal_scrub_will_run(),
-        scrub_seq:    0,
+        last_seq:        0,
+        last_seq_before: rewound_from.unwrap_or(u64::MAX),
+        scrub:           fs.journal_scrub_will_run(),
+        scrub_seq:       0,
     }));
 
     /*
@@ -1135,8 +1136,8 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
     let read_whole = |newest: &Newest, state: &ReadState<'_>| match newest {
         Newest::Nothing         => true,
         Newest::NoFlush { .. }  => false,
-        &Newest::Flush { last_seq, .. } =>
-            journal_gaps(fs, state.entries, last_seq.min(state.last_seq_max)).next().is_none(),
+        Newest::Flush { replay, .. } =>
+            journal_gaps(fs, state.entries, replay.start.min(state.last_seq)).next().is_none(),
     };
 
     let mut newest = newest_flush(fs, state.entries)?;
@@ -1152,7 +1153,7 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         newest = newest_flush(fs, state.entries)?;
     }
 
-    let (cur_seq, last_seq, replay_end, clean) = match newest {
+    let (cur_seq, newest_replay, clean) = match newest {
         Newest::Nothing => {
             fs.log().info(message!("journal read done, but no entries found"));
             return Ok(JournalStartInfo::default());
@@ -1162,40 +1163,33 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
                          "journal read done, but no entries found after dropping non-flushes")?;
             return Ok(JournalStartInfo { cur_seq, clean: false });
         }
-        Newest::Flush { cur_seq, last_seq, replay_end, clean } => (cur_seq, last_seq, replay_end, clean),
+        Newest::Flush { cur_seq, replay, clean } => (cur_seq, replay, clean),
     };
 
-    let mut drop_before = last_seq;
-    {
-        let mut buf = Printbuf::new();
-        prt!(&mut buf, "journal read done, replaying entries {}-{}", last_seq, replay_end);
-
-        let rewind = fs.opts.journal_rewind.get();
-        if rewind != 0 {
-            let rewind_seq = fs.journal.lock.rewind_seq.get();
-            if rewind_seq != 0 && rewind < rewind_seq {
-                fs.log().err(message!(
-                    "cannot rewind to {}: discards have invalidated journal entries before {}",
-                    rewind, rewind_seq));
-                return fs.throw(Errcode::EINVAL_journal_rewind_before_discard);
-            }
-            drop_before = drop_before.min(rewind);
-            prt!(&mut buf, " (rewinding from {})", rewind);
-        }
-
-        if replay_end + 1 != cur_seq {
-            prt!(&mut buf, " (unflushed {}-{})", replay_end + 1, cur_seq - 1);
-        }
-
-        fs.journal_scrub_seq.set(if state.scrub && state.scrub_seq < drop_before { state.scrub_seq } else { 0 });
-        if fs.journal_scrub_seq.get() != 0 {
-            prt!(&mut buf, " (scrubbing from {})", fs.journal_scrub_seq.get());
-        }
-        fs.log().info(message!("{}", buf));
+    if rewound_from.is_some() && state.last_seq == 0 {
+        fs.log().err(message!("cannot rewind to {}: no flush entry at or before it", rewind));
+        return fs.throw(Errcode::EINVAL_journal_rewind_before_discard);
     }
 
-    let keep_from = match fs.journal_scrub_seq.get() { 0 => drop_before, s => s };
+    let replay = newest_replay.start.min(state.last_seq)..newest_replay.end;
+    let scrub_seq = if state.scrub && state.scrub_seq < replay.start { state.scrub_seq } else { 0 };
+    fs.journal_scrub_seq.set(scrub_seq);
 
+    let mut buf = Printbuf::new();
+    prt!(&mut buf, "journal read done, replaying entries {}", Seqs(&replay));
+    if rewind != 0 {
+        prt!(&mut buf, " (rewinding from {})", rewind);
+    }
+    let unflushed = replay.end..cur_seq;
+    if !unflushed.is_empty() {
+        prt!(&mut buf, " (unflushed {})", Seqs(&unflushed));
+    }
+    if scrub_seq != 0 {
+        prt!(&mut buf, " (scrubbing from {})", scrub_seq);
+    }
+    fs.log().info(message!("{}", buf));
+
+    let keep_from = match scrub_seq { 0 => replay.start, s => s };
     for slot in state.entries.slots_mut() {
         let Some(i) = slot.as_mut().filter(|i| !i.ignored()) else { continue };
         let seq = i.seq();
@@ -1211,15 +1205,23 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         }
     }
 
-    journal_check_for_missing(fs, state.entries, drop_before, replay_end)?;
-    validate_kept(fs, rewind_ranges, state.entries, drop_before)?;
+    journal_check_for_missing(fs, state.entries, &replay)?;
+    validate_kept(fs, rewind_ranges, state.entries, replay.start)?;
 
-    fs.journal_replay_seq_start.set(drop_before);
-    fs.journal_replay_seq_end.set(replay_end);
+    let rewind_seq = fs.journal.lock.rewind_seq.get();
+    if rewound_from.is_some_and(|from| rewind_seq > from) {
+        fs.log().err(message!(
+            "cannot rewind to {}: discards have invalidated journal entries before {}",
+            rewind, rewind_seq));
+        return fs.throw(Errcode::EINVAL_journal_rewind_before_discard);
+    }
+
+    fs.journal_replay_seq_start.set(replay.start);
+    fs.journal_replay_seq_end.set(replay.end);
     Ok(JournalStartInfo { cur_seq, clean })
 }
 
-fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<JournalRewindRange>, entries: &mut JournalEntries, drop_before: u64)
+fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<Range<u64>>, entries: &mut JournalEntries, replay_start: u64)
     -> Result<(), BchError>
 {
     for i in entries.slots_mut() {
@@ -1242,7 +1244,7 @@ fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<JournalRewindRange>, entries: 
          * Rewind state only from the entries we replay: one kept for the
          * journal scrub could hold a rewind range that's long done.
          */
-        if i.seq() < drop_before {
+        if i.seq() < replay_start {
             continue;
         }
 
@@ -1255,8 +1257,7 @@ fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<JournalRewindRange>, entries: 
                     p.rewind_seq_ondisk.set(r.seq.get());
                 }
                 Ok(JsetEntryRef::rewind(r)) => {
-                    let range = JournalRewindRange { from: r.from.get(), to: r.to.get() };
-                    let _ = rewind_ranges.push(range);
+                    let _ = rewind_ranges.push(r.to.get().saturating_add(1)..r.from.get().saturating_add(1));
                 }
                 _ => {}
             }
@@ -1273,6 +1274,28 @@ impl Fs {
      */
     pub fn journal_scrub_will_run(&self) -> bool {
         self.opts.scrub_recent_journal_entries.get() == ScrubJournalOpt::always
+    }
+
+    pub fn journal_replay_seqs(&self) -> Range<u64> {
+        self.journal_replay_seq_start.get()..self.journal_replay_seq_end.get()
+    }
+
+    pub fn journal_rewound_from(&self) -> Option<u64> {
+        match self.opts.journal_rewind.get() {
+            0      => None,
+            target => Some(target.saturating_add(1)),
+        }
+    }
+}
+
+pub struct Seqs<'a>(pub &'a Range<u64>);
+
+impl core::fmt::Display for Seqs<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            r if r.is_empty() => write!(f, "none"),
+            r                 => write!(f, "{}-{}", r.start, r.end - 1),
+        }
     }
 }
 

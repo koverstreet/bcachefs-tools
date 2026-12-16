@@ -28,7 +28,7 @@ use crate::init::passes::{self, run_explicit_sb, RecoveryPass, RecoveryPassStabl
 use crate::journal::init::JournalStartInfo;
 use crate::journal::journal::{JOURNAL_BUF_NR, JOURNAL_UNFLUSHED_MAX};
 use crate::journal::read::{journal_pos_from_member_info_resume, journal_read,
-    journal_reread_for_rewind};
+    journal_reread_for_rewind, Seqs};
 use crate::journal::sb as journal_sb;
 use crate::journal::seq_blacklist::blacklist_entries_gc;
 use crate::locking::{Alone, Guard, HoldsRef};
@@ -393,8 +393,6 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     let jk = fs.journal_keys_get().expect("journal replay after recovery was done with the journal keys");
     let jk = jk.value();
     let keys = jk.keys();
-    let start_seq = fs.journal_replay_seq_start.get();
-    let end_seq = fs.journal_replay_seq_end.get();
     let mut immediate_flush = false;
 
     let replay_flags = CommitFlags::JOURNAL_REPLAY | CommitFlags::NO_ENOSPC | CommitFlags::NO_SKIP_NOOPS |
@@ -403,8 +401,8 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     assert!(keys.is_contiguous(), "journal replay: the {} journal keys not sorted into one run", keys.len());
 
     if !keys.is_empty() {
-        fs.journal_log_msg(message!("Starting journal replay ({} keys in entries {}-{})",
-                                    keys.len(), start_seq, end_seq))?;
+        fs.journal_log_msg(message!("Starting journal replay ({} keys in entries {})",
+                                    keys.len(), Seqs(&fs.journal_replay_seqs())))?;
     }
 
     let trans = btree_trans!(fs);
@@ -739,7 +737,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
          * entry at all - an empty journal, not a dirty one:
          */
         if mustfix_fsck_err_on!(fs, fs.sb.clean.get() &&
-                                    fs.journal_replay_seq_end.get() != 0 &&
+                                    !fs.journal_replay_seqs().is_empty() &&
                                     !journal_start.clean,
                                 clean_but_journal_not_empty,
                                 "filesystem marked clean but journal not empty")? {
@@ -819,8 +817,8 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
         reconstruct_alloc(fs);
     }
 
-    if fs.opts.journal_rewind.get() != 0 {
-        fs.not_rw().journal_add_rewind_range(fs.journal_replay_seq_end.get(), fs.opts.journal_rewind.get())?;
+    if let Some(from) = fs.journal_rewound_from() {
+        fs.not_rw().journal_add_rewind_range(from..fs.journal_replay_seq_end.get())?;
         journal_rewind_fsck(fs)?;
         journal_reread_for_rewind(fs)?;
     }
@@ -852,15 +850,15 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
      * before that bound.
      */
     if !fs.sb.clean.get() {
-        let durable = fs.journal_replay_seq_end.get().max(fs.journal_seq_blacklist.last_blacklisted());
+        let durable = fs.journal_replay_seq_end.get().max(fs.journal_seq_blacklist.last_blacklisted() + 1);
         journal_start.cur_seq = journal_start.cur_seq.wrapping_add(4096)
-            .max(durable + 1 + JOURNAL_UNFLUSHED_MAX + u64::from(JOURNAL_BUF_NR));
+            .max(durable + JOURNAL_UNFLUSHED_MAX + u64::from(JOURNAL_BUF_NR));
     }
 
-    let blacklist_seq = fs.journal_replay_seq_end.get().wrapping_add(1);
-    if fs.journal_replay_seq_end.get() != 0 && blacklist_seq != journal_start.cur_seq {
-        fs.journal_log_msg(message!("blacklisting entries {}-{}", blacklist_seq, journal_start.cur_seq))?;
-        fs.journal_seq_blacklist_add(blacklist_seq, journal_start.cur_seq)?;
+    let unflushed = fs.journal_replay_seq_end.get()..journal_start.cur_seq;
+    if !fs.journal_replay_seqs().is_empty() && !unflushed.is_empty() {
+        fs.journal_log_msg(message!("blacklisting entries {}", Seqs(&unflushed)))?;
+        fs.journal_seq_blacklist_add(unflushed.start, unflushed.end)?;
     }
 
     /*
@@ -898,10 +896,10 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             keys_sort(fs)?;
         }
         if rewind_seq != 0 {
+            let newest = fs.journal_replay_seq_end.get() - 1;
             let mut msg = fs.log().msg();
-            prt!(&mut msg, "journal scrub: device not honoring flush/FUA, rewinding from seq {} (",
-                 fs.journal_replay_seq_end.get());
-            fs.journal_seq_datetime_to_text(&mut msg, fs.journal_replay_seq_end.get());
+            prt!(&mut msg, "journal scrub: device not honoring flush/FUA, rewinding from seq {} (", newest);
+            fs.journal_seq_datetime_to_text(&mut msg, newest);
             prt!(&mut msg, ") back to seq {} (", rewind_seq);
             fs.journal_seq_datetime_to_text(&mut msg, rewind_seq);
             prt!(&mut msg, ")");
@@ -914,7 +912,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
                 w.fsck.set(true);
             }
 
-            fs.not_rw().journal_add_rewind_range(fs.journal_replay_seq_end.get(), rewind_seq)?;
+            fs.not_rw().journal_add_rewind_range(rewind_seq + 1..fs.journal_replay_seq_end.get())?;
             journal_rewind_fsck(fs)?;
 
             /*
@@ -935,9 +933,8 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
      * needs the journal started; the blacklist, which btree node reads do
      * need, is set up before the roots are read.
      */
-    fs.journal_log_msg(message!("starting journal at entry {}, replaying {}-{}",
-                                journal_start.cur_seq, fs.journal_replay_seq_start.get(),
-                                fs.journal_replay_seq_end.get()))?;
+    fs.journal_log_msg(message!("starting journal at entry {}, replaying {}",
+                                journal_start.cur_seq, Seqs(&fs.journal_replay_seqs())))?;
     fs.journal.start(journal_start)?;
 
     passes::run_passes_startup(fs, Pass::from_bits(0))?;

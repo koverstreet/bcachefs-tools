@@ -27,14 +27,13 @@ use cstruct_macros::MaybeZeroable;
  *
  * After journal read we have three sequence number zones:
  *
- *   [last_seq ... replay_end]  [replay_end+1 ... cur_seq-1]  [cur_seq ...]
- *         replay these              blacklist these            new writes
+ *   start..end      end..cur_seq       cur_seq..
+ *   replay these    blacklist these    new writes
  *
- * The replay window is fs.journal_replay_seq_start and _end, which
- * journal_read() sets: from the last flush entry's last_seq - all entries
- * from there are needed for recovery - to its seq. Entries past that may
- * exist on disk (noflush/torn writes) but are unreliable. 0 if there's no
- * flush entry.
+ * The replay window, fs.journal_replay_seqs(), which journal_read() sets:
+ * from the last flush entry's last_seq - all entries from there are needed
+ * for recovery - through that entry. Entries past it may exist on disk
+ * (noflush/torn writes) but are unreliable. Empty if there's no flush entry.
  *
  * @cur_seq:	First sequence number available for new journal writes.
  *		Initialized to highest on-disk entry + 1, then bumped
