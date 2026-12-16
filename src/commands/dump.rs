@@ -20,6 +20,7 @@ use bcachefs_kernel::opts::{OptsGiven, FsckErrOpt};
 use bcachefs_kernel::sb::members_format;
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::Fs;
+use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::journal::read::{entry_type, JsetEntryType};
 use bcachefs_kernel::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, plain_bytes_mut, UnvalidatedWalk,
                                       Head, SelfSized, Unvalidated};
@@ -587,7 +588,8 @@ fn dump_fs(fs: &Fs, cli: &DumpCli, sanitize: bool, sanitize_filenames: bool) -> 
 
     let mut nr_online = 0u32;
     for ca in fs.online_members() {
-        if (sanitize || cli.single_replica) && (ca.mi.get().bucket_size as u32) % (block_size >> 9) != 0 {
+        let cluster_size = qcow2::cluster_size(blkdev::size(ca.bdev().fd())?, block_size);
+        if (sanitize || cli.single_replica) && (ca.mi.get().bucket_size as u32) % (cluster_size >> 9) != 0 {
             return Err(anyhow!("{} has unaligned buckets, cannot sanitize or de-replicate",
                                ca.name()));
         }
