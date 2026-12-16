@@ -9,6 +9,11 @@
 //! stripe gone empty, unless it's open. Data blocks' sectors are their
 //! extents', counted from the extent side (trigger_stripe_ptr()), which
 //! updates the stripe key and so runs this.
+//!
+//! A stripe key's shape doesn't change, but for its trailing parity blocks
+//! dropped - each parity row is independent of the rest (util/raid.rs). Its
+//! extents' sectors are accounted to its replicas entry, which that changes:
+//! they move with it, summed from the block counts.
 
 use crate::init::{passes::{RecoveryPass, RunRecoveryPassFlags}, passes};
 use crate::fs::{Dev, Fs};
@@ -371,8 +376,9 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
     }
     if let (Some(o), Some(n)) = (old, new) {
         let (o, n) = (o.v(), n.v());
-        assert!(n.sectors.get() == o.sectors.get() && n.nr_blocks == o.nr_blocks && n.nr_redundant == o.nr_redundant,
-                "a stripe update changing its shape");
+        assert!(n.sectors.get() == o.sectors.get() && n.nr_data() == o.nr_data() &&
+                n.nr_redundant <= o.nr_redundant,
+                "a stripe update changing its shape, other than dropping parity");
     }
 
     let needs_reconcile_delta = needs_reconcile(new) - needs_reconcile(old);
@@ -404,12 +410,12 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
         return Ok(());
     }
 
-    if needs_reconcile_delta != 0 {
-        let s = old.map(|s| s.v()).or(new.map(|s| s.v())).expect("a stripe, if needs_reconcile changed");
-        let acct = accounting::ReconcileWork {
-            type_: ReconcileType::stripes.into(),
-        };
-        let data = i64::from(s.nr_blocks) * i64::from(s.sectors.get()) * needs_reconcile_delta;
+    let reconcile_work = |s: Option<StripeK<'_>>| {
+        s.map_or(0, |s| i64::from(s.v().nr_blocks) * i64::from(s.v().sectors.get()) * needs_reconcile(Some(s)))
+    };
+    let data = reconcile_work(new) - reconcile_work(old);
+    if data != 0 {
+        let acct = accounting::ReconcileWork { type_: ReconcileType::stripes.into() };
         accounting::add(t, acct, accounting::ReconcileWorkCounters { data, metadata: 0 }, gc)?;
     }
 
@@ -460,6 +466,13 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
     if let Some(o) = old {
         let sectors = -(i64::from(o.v().sectors.get()) * i64::from(o.v().nr_redundant));
         accounting::add_at(t, &bkey_to_replicas(fs, o.into()).accounting_pos(parity), &[sectors], gc)?;
+    }
+
+    if let (Some(o), Some(n)) = (old, new) && o.v().nr_blocks != n.v().nr_blocks {
+        let data: i64 = n.data_blocks().map(|b| i64::from(b.sectors())).sum();
+        let user = DataType::user;
+        accounting::add_at(t, &bkey_to_replicas(fs, o.into()).accounting_pos(user), &[-data], gc)?;
+        accounting::add_at(t, &bkey_to_replicas(fs, n.into()).accounting_pos(user), &[data], gc)?;
     }
 
     mark_stripe_buckets(t, old, new, flags)

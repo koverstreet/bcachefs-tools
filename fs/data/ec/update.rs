@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! The stripe update: a block's extents pointed at a new stripe - an old
-//! stripe's, for the blocks the new one carries - as a logged op, resumed
-//! after a crash.
+//! stripe's, for the blocks the new one carries - or at their own stripe
+//! again, its parity dropped, as a logged op, resumed after a crash. An
+//! extent's done once its stripe pointer has the stripe's index and
+//! redundancy.
 //!
 //! A block's extents are found by its bucket's backpointers, or for a block on
 //! a device that's gone, by those they were re-keyed on when it went
@@ -163,7 +165,7 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     };
 
     if let Some(ec) = p.ec {
-        if ec.idx() == new_idx {
+        if ec.idx() == new_idx && ec.redundancy() == new.v().nr_redundant {
             return Ok(());
         }
         // only a carried extent has a stripe pointer to drop
