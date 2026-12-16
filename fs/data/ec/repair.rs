@@ -30,7 +30,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::data::ec::format::Stripe;
-use crate::alloc::buckets::ReservationFlags;
+use crate::alloc::capacity::ReservationFlags;
 use crate::data::extents::ExtentPtrDecoded;
 use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;

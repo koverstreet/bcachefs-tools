@@ -20,7 +20,7 @@
 //! superblock does.
 
 use crate::data_structures::sort::heapsort_by;
-use crate::alloc::buckets::{trans_mark_metadata_bucket, DiskReservation, ReservationFlags};
+use crate::alloc::{buckets::trans_mark_metadata_bucket, capacity::{DiskReservation, ReservationFlags}};
 use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::alloc::foreground::{AllocWait, Watermark};
 use crate::btree::iter::UpdateTriggerFlags;

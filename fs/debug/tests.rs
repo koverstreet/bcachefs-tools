@@ -5,7 +5,7 @@ use bcachefs_shim as kernel;
 use core::ops::ControlFlow;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering};
-use crate::alloc::{buckets::ReservationFlags, capacity::DiskReservation};
+use crate::alloc::capacity::{DiskReservation, ReservationFlags};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, BkeyI, BkeySC, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;

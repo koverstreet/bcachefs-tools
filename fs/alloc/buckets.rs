@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
 
-use core::cell::Cell;
 use core::convert::Infallible;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -26,7 +25,7 @@ use crate::data::reconcile::trigger::trigger_extent_reconcile;
 use bitvec::slice::BitSlice;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, BkeyType, Bpos, Btree, CompressionType, DataType,
-    REPLICAS_MAX, Sb, SbCompat, SbCompats};
+    Sb, SbCompat, SbCompats};
 use crate::fs::{Dev, Fs, StateLockWrite};
 use crate::init::error::{count_fsck_err, fs_inconsistent, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
@@ -37,18 +36,8 @@ use crate::sb::{errors::SbErrorId, members_format::MEMBER_INVALID};
 use crate::types::bits_to_longs;
 use crate::util::{rcu::{read_lock, RcuArray, RcuArrayWriter, ReadGuard}, Printbuf, ToText};
 use crate::{btree_trans, fsck_err_on, message, percpu_field, prt, ratelimit};
-use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
-
-#[stable_enum(closed)]
-#[mask(ReservationFlags: u32)]
-#[repr(u32)]
-pub enum ReservationFlag {
-    nofail = 0,
-    partial = 1,
-}
-
-pub const RESERVE_FACTOR: u32 = 6;
 
 /* A device position as a 32.32 fixed point fraction of its size: see
  * bch_dev::offset_to_frac() */
@@ -141,50 +130,6 @@ impl FsUsageBase {
         };
         *to = to.wrapping_add(sectors);
     }
-}
-
-#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
-pub struct FsUsageShort {
-    pub capacity: u64,
-    pub used: u64,
-    pub free: u64,
-}
-
-/* Free space by the replica count it's placeable at: [n - 1] at n or more */
-#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
-pub struct FsPlaceable {
-    /* waiting on copygc, if need be */
-    pub eventual: [u64; REPLICAS_MAX as usize],
-    /* free buckets only */
-    pub now: [u64; REPLICAS_MAX as usize],
-}
-
-/*
- * A reservation for space on disk. @sectors is physical - total disk space, not
- * the size of the data - and is charged to the online_reserved[] slot named by
- * @nr_replicas: charged sectors always have one, and changing it means moving
- * them, with disk_res_move_slot().
- *
- * Lent to a commit, which changes it through the transaction's pointer while
- * its holder has it shared - so its fields are Cells.
- *
- * It has no filesystem of its own, so what embeds one needn't point back at
- * one: its holder puts it back with the filesystem, and dropped still holding
- * any, it warns - they're leaked.
- */
-#[derive(Default, MaybeZeroable)]
-pub struct DiskReserved {
-    pub sectors: Cell<u64>,
-    pub nr_replicas: Cell<u32>,
-}
-
-/// DiskReserved, and the filesystem it's on, put when it's dropped: @C, a
-/// borrow of it, for one a scope holds - or a WriteRef, for one embedded in
-/// what's written with it.
-#[derive(MaybeZeroable)]
-pub struct DiskReservation<C: core::ops::Deref<Target = Fs>> {
-    pub c: C,
-    pub r: DiskReserved,
 }
 
 // ── Bucket addressing ────────────────────────────────────────────────────

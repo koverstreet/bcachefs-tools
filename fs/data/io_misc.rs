@@ -23,7 +23,7 @@ use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
-use crate::alloc::buckets::ReservationFlags;
+use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Reservation};
 use crate::data::reflink_format::ReflinkP;

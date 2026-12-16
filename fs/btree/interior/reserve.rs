@@ -7,7 +7,7 @@
 
 use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
-use crate::alloc::buckets::ReservationFlags;
+use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::capacity::DiskReserved;
 use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::alloc::foreground::{AllocRequest, AllocWait, OpenBuckets};

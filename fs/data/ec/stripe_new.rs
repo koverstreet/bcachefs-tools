@@ -85,8 +85,8 @@
 //! Lock order: write point, head, btree locks, stripe - staged inside a
 //! transaction but never held across its begin. new_stripes before stripe.
 
-use crate::alloc::buckets::{bucket_to_u64, ReservationFlags};
-use crate::alloc::capacity::DiskReserved;
+use crate::alloc::buckets::bucket_to_u64;
+use crate::alloc::capacity::{DiskReserved, ReservationFlags};
 use crate::alloc::foreground::{EcOpenBucket, OpenBucket, OpenBucketRef, Watermark};
 use crate::btree::bkey::{pos, BkeyV};
 use crate::alloc::write_point::WritePointLocked;

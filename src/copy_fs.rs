@@ -20,7 +20,7 @@ use crate::wrappers::{fs::FsExt, io::MAX_IO_SIZE};
 use bcachefs_kernel::c;
 use bcachefs_kernel::posix::acl_format::AclEntry;
 use bcachefs_kernel::posix::inode_format::InodeFlags;
-use bcachefs_kernel::alloc::{buckets::ReservationFlags, capacity::DiskReservation};
+use bcachefs_kernel::alloc::capacity::{DiskReservation, ReservationFlags};
 use bcachefs_kernel::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX,
     BKEY_EXTENT_VAL_U64s_MAX};
 use bcachefs_kernel::data::reconcile::trigger::SetNeedsReconcileCtx;

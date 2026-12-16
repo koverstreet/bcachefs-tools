@@ -28,7 +28,7 @@
 //! (the change cookie, reread after a barrier), one that would lose durability
 //! or have none takes the filesystem emergency read-only: it's a bug.
 
-use crate::alloc::{capacity::{DiskReservation, DiskReserved}, buckets::ReservationFlags};
+use crate::alloc::capacity::{DiskReservation, DiskReserved, ReservationFlags};
 use crate::btree::bkey::{bkey_le, AnyVal, BkeyI, BkeySC, BkeyV};
 use sum_refinements::{Form, SumRefinement};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, LoopFlow, TransAttempt,

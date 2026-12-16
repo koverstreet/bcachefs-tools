@@ -4,7 +4,7 @@ use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::accounting::Accounting;
 use crate::alloc::accounting_mem::{self, mem_add, Delta, MarkRead};
-use crate::alloc::buckets::{DiskReserved, ReservationFlags};
+use crate::alloc::capacity::{DiskReserved, ReservationFlags};
 use crate::alloc::capacity::account_disk_usage_change;
 use crate::alloc::foreground::Watermark;
 use crate::btree::bbpos::Blbpos;

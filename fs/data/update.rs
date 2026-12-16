@@ -29,7 +29,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::c;
 use crate::util::errno::Errno;
-use crate::alloc::buckets::ReservationFlags;
+use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::iter::CommitOpts;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};

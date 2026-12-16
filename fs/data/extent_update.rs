@@ -18,7 +18,7 @@
 //! update's end ends the walk: key start positions, extent_whiteouts included,
 //! only go up (btree/update.rs's extent_whiteout_type()).
 
-use crate::alloc::{capacity::DiskReserved, buckets::ReservationFlags};
+use crate::alloc::capacity::{DiskReserved, ReservationFlags};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, bkey_gt, pos, spos, AnyValTyped, BkeyI, BkeyS, BkeySC, BkeyV, BkeyVMut, ValidatedVal};
 use crate::btree::commit::CommitJournal;

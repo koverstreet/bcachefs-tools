@@ -30,11 +30,11 @@
 //! FsCapacity is made by its Init and freed by its drop: its locks, and
 //! the per-cpu counters, whose online reservations must all be put by then.
 
+use core::cell::Cell;
 use core::ops::Deref;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use crate::alloc::buckets::{FsPlaceable, FsUsageBase, FsUsageShort, RESERVE_FACTOR,
-    ReservationFlags};
+use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::dev_select::{Placement, PlacementMut, RequiredDevs};
 use crate::alloc::foreground::{OpenBucketFlag, Watermark};
 use crate::btree::iter::TransAttempt;
@@ -54,7 +54,7 @@ use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::sleep::Sleep;
 use crate::util::{HumanReadable, Printbuf};
 use crate::{new_lock, percpu_field};
-use cstruct_macros::{Init, MaybeZeroable, TypeInfo};
+use cstruct_macros::{stable_enum, Init, MaybeZeroable, TypeInfo};
 use pin_init::{pin_data, pinned_drop};
 
 /* capacity.pcpu's counters: each CPU's a delta, summed over them */
@@ -274,6 +274,15 @@ impl StateLockWrite<'_> {
 }
 
 // ── Usage ────────────────────────────────────────────────────────────────
+
+const RESERVE_FACTOR: u32 = 6;
+
+#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+pub struct FsUsageShort {
+    pub capacity: u64,
+    pub used: u64,
+    pub free: u64,
+}
 
 /// @r, and the margin charged on top of a reservation.
 fn reserve_factor(r: u64) -> u64 {
@@ -620,6 +629,15 @@ fn take_from<'a>(slots: impl IntoIterator<Item = &'a mut u64>, mut todo: u64) ->
     todo
 }
 
+/* Free space by the replica count it's placeable at: [n - 1] at n or more */
+#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+pub struct FsPlaceable {
+    /* waiting on copygc, if need be */
+    pub eventual: [u64; REPLICAS_MAX],
+    /* free buckets only */
+    pub now: [u64; REPLICAS_MAX],
+}
+
 impl Fs {
     /// Free space by the replica count it's placeable at, eventually and now,
     /// less what's reserved.
@@ -647,7 +665,41 @@ impl Fs {
 
 // ── Disk reservations ────────────────────────────────────────────────────
 
-pub use crate::alloc::buckets::{DiskReservation, DiskReserved};
+#[stable_enum(closed)]
+#[mask(ReservationFlags: u32)]
+#[repr(u32)]
+pub enum ReservationFlag {
+    nofail = 0,
+    partial = 1,
+}
+
+/*
+ * A reservation for space on disk. @sectors is physical - total disk space, not
+ * the size of the data - and is charged to the online_reserved[] slot named by
+ * @nr_replicas: charged sectors always have one, and changing it means moving
+ * them, with disk_res_move_slot().
+ *
+ * Lent to a commit, which changes it through the transaction's pointer while
+ * its holder has it shared - so its fields are Cells.
+ *
+ * It has no filesystem of its own, so what embeds one needn't point back at
+ * one: its holder puts it back with the filesystem, and dropped still holding
+ * any, it warns - they're leaked.
+ */
+#[derive(Default, MaybeZeroable)]
+pub struct DiskReserved {
+    pub sectors: Cell<u64>,
+    pub nr_replicas: Cell<u32>,
+}
+
+/// DiskReserved, and the filesystem it's on, put when it's dropped: @C, a
+/// borrow of it, for one a scope holds - or a WriteRef, for one embedded in
+/// what's written with it.
+#[derive(MaybeZeroable)]
+pub struct DiskReservation<C: Deref<Target = Fs>> {
+    pub c: C,
+    pub r: DiskReserved,
+}
 
 /// What a CPU's cache refills to, past what it's asked for.
 const SECTORS_CACHE: u64 = 1024;
@@ -848,7 +900,7 @@ impl Fs {
     #[cold]
     fn disk_reservation_add_recompute(&self, res: &DiskReserved, mut sectors: u64,
                                       flags: ReservationFlags) -> Result<(), BchError> {
-        use crate::alloc::buckets::ReservationFlags as F;
+        use ReservationFlags as F;
 
         let nr_replicas = res.nr_replicas.get();
         let slot = disk_res_slot(nr_replicas);

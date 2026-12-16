@@ -715,7 +715,7 @@ use crate::btree::bkey::{bkey_ge, BkeyS, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags};
 use crate::c;
 use crate::util::errno::Errno;
-use crate::alloc::buckets::DiskReservation;
+use crate::alloc::capacity::DiskReservation;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents::ExtentCrcUnpacked;

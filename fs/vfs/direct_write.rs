@@ -13,7 +13,7 @@ use crate::btree::{bkey::{pos, spos}, iter::{BtreeIter, BtreeIterFlags}};
 use crate::btree_trans;
 use crate::c;
 use crate::util::errno::Errno;
-use crate::alloc::{buckets::ReservationFlags, capacity::DiskReservation, write_point::WritePointSpecifier};
+use crate::alloc::{capacity::{DiskReservation, ReservationFlags}, write_point::WritePointSpecifier};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::durability::BkeyVDurability;
 use crate::data::write::{write, WriteBio, WriteFor, WriteArgs, Written, WriteFlags as w};

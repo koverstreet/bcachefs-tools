@@ -13,7 +13,7 @@ use crate::btree::bkey::{bkey_gt, pos};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
 use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
-use crate::alloc::buckets::ReservationFlags;
+use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::dev_select::DevStripeState;
 use crate::alloc::foreground::{AllocRequest, OpenBuckets, Watermark};
 use crate::data::ec::head::{DevStripes, EcDevStripeState};

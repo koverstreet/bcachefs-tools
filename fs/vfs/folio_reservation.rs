@@ -9,7 +9,7 @@
 use core::cmp::min;
 use core::ops::Range;
 
-use crate::alloc::{capacity::DiskReservation, buckets::ReservationFlags as ReservationFlags};
+use crate::alloc::capacity::{DiskReservation, ReservationFlags};
 use crate::vfs::pagecache::FolioSectorState as SectorState;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;

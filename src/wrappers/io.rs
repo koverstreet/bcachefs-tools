@@ -6,7 +6,7 @@
 // for it.
 
 use bcachefs_kernel::c;
-use bcachefs_kernel::alloc::{buckets::ReservationFlags, capacity::DiskReservation, write_point::WritePointSpecifier};
+use bcachefs_kernel::alloc::{capacity::{DiskReservation, ReservationFlags}, write_point::WritePointSpecifier};
 use bcachefs_kernel::data::{extents::ReadFlags, write::WriteArgs, read::{self, Rbio}, write};
 use bcachefs_kernel::posix::{inode::InodeUnpacked, inode_opts};
 use bcachefs_kernel::snapshots::subvolume::SubvolInum;
