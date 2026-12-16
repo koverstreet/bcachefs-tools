@@ -4,7 +4,9 @@
 //! charged to - reserved before a write, what it allocated accounted after -
 //! fsync's journal flush, and a write whose data is in hand, not the VFS's
 //! pages: write_buf(), at a block boundary, raising i_size no further than
-//! its buffer reaches.
+//! its buffer reaches - and truncate's btree half, truncate_extents(): block
+//! granular, zeroing the rest of the last block the caller's, and the sectors
+//! it frees given back to i_blocks and the quota.
 
 use core::ops::{Deref, DerefMut};
 
@@ -12,6 +14,7 @@ use crate::alloc::{capacity::{DiskReservation, ReservationFlags}, write_point::W
 use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
+use crate::data::io_misc;
 use crate::data::write::{self, WriteArgs, WriteBio, WriteFlags as w, WriteFor};
 use crate::errcode::{BchError, Errcode};
 use crate::init::error::{count_fsck_err, id};
@@ -262,6 +265,17 @@ impl InodeInfo {
         written.ret?;
         self.v.size_extend(new_i_size);
         Ok(())
+    }
+
+    pub fn truncate_extents(&self, new_size: u64) -> Result<(), BchError> {
+        let mut i_sectors_delta = 0;
+        let ret = io_misc::truncate(self.fs(), self.inum(), new_size, &mut i_sectors_delta);
+        self.i_sectors_acct(None, i_sectors_delta);
+
+        /*
+         * If we error here, VFS caches are now inconsistent with btree
+         */
+        ret.inspect_err(|_| self.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true))
     }
 }
 

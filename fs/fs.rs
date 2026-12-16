@@ -18,7 +18,7 @@ use crate::journal::journal::{Journal, JournalEntryRes};
 use crate::opts::{AtomicOptsMask, Opts, OptsGiven, OptFlags, OptShowFlags, OptsMut, OptsPeek};
 use crate::posix::{inode_cache::InodeCache, logged_ops::FsLoggedOps, quota::Quotas};
 use crate::sb::members_format::MEMBERS_MAX;
-use crate::snapshots::{FsSnapshots, subvolume::SubvolInum};
+use crate::snapshots::FsSnapshots;
 use crate::util::clock::IoClock;
 #[cfg(kernel)]
 use crate::vfs::{fdm::FdmHash, FsVfs};
@@ -660,12 +660,6 @@ impl Fs {
     /// Everything committed before the call is on disk when it returns
     pub fn journal_flush(&self) -> Result<(), BchError> {
         self.journal.flush()
-    }
-
-    /// A logged op, resumed after a crash. Block granular: zeroing the rest of
-    /// the last block is the caller's, as the VFS does in the page cache.
-    pub fn truncate(&self, inum: SubvolInum, new_i_size: u64) -> Result<(), BchError> {
-        crate::data::io_misc::truncate(self, inum, new_i_size, &mut 0)
     }
 
     pub fn request_incompat_feature(&self, version: MetadataVersion)

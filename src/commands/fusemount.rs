@@ -273,7 +273,7 @@ fn fuse_truncate(inode: &InodeInfo, bi: &InodeUnpacked, new_size: u64) -> Result
         }
     }
 
-    fs.truncate(inum, new_size)
+    inode.truncate_extents(new_size)
 }
 
 /// touch_atime(), for a read or readdir that reached us. @bi is the inode as

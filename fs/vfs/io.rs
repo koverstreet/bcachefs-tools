@@ -285,7 +285,6 @@ impl InodeInfo {
         let fs = self.fs();
         let v = self.vfs();
         let mapping = self.mapping();
-        let mut i_sectors_delta = 0;
 
         /*
          * If the truncate call with change the size of the file, the
@@ -344,15 +343,9 @@ impl InodeInfo {
             mapping.write_and_wait_range(new_size - new_size % PAGE_BYTES, new_size - 1)?;
         }
 
-        let ret = io_misc::truncate(fs, self.inum(), new_size, &mut i_sectors_delta);
-        self.i_sectors_acct(None, i_sectors_delta);
-
+        let ret = self.truncate_extents(new_size);
         self.clear_reserved();
-
-        /*
-         * If we error here, VFS caches are now inconsistent with btree
-         */
-        ret.inspect_err(|_| self.ei_flags.set(EI_INODE_ERROR, true))?;
+        ret?;
 
         if v.size() == 0 && v.blocks() != 0 && fs.journal.error().is_ok() {
             self.i_blocks_not_zero_at_truncate();
