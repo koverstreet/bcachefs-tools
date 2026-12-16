@@ -10,7 +10,9 @@
 //! a generic function's asm is emitted once per type it's instantiated with -
 //! once in the module, which is one codegen unit - and this one puts a struct
 //! alloc_tag in alloc_tags and the type's name in .rodata. The module loader
-//! finds them as it finds C's, and gives them their counters.
+//! finds them as it finds C's, and gives them their counters; built in, each
+//! has its own, a percpu struct alloc_tag_counters beside it, as C's
+//! DEFINE_ALLOC_TAG has outside a module.
 //!
 //! The tag is a value an allocation request carries - Alloc's _tagged methods -
 //! not ambient state: current's alloc_tag is set only by the allocator, around
@@ -121,6 +123,16 @@ mod tags {
         h
     }
 
+    #[cfg(MODULE)]
+    macro_rules! tag_counters {
+        () => { "0" };
+    }
+
+    #[cfg(not(MODULE))]
+    macro_rules! tag_counters {
+        () => { "4f\n.pushsection .data..percpu, \"aw\"\n.balign 8\n4:\n.quad 0, 0\n.popsection" };
+    }
+
     macro_rules! tag_asm {
         ($p:ident; $($addr:literal),*) => {
             core::arch::asm!(
@@ -134,12 +146,12 @@ mod tags {
                 ".quad {n24}, {n25}, {n26}, {n27}, {n28}, {n29}, {n30}, {n31}",
                 ".popsection",
                 // struct alloc_tag: flags, lineno, modname, function, filename,
-                // and counters, which the module loader allocates
+                // and counters
                 ".pushsection alloc_tags, \"aw\"",
                 ".balign 8",
                 "2:",
                 ".long 0, 0",
-                ".quad {modname}, 3b, {filename}, 0",
+                concat!(".quad {modname}, 3b, {filename}, ", tag_counters!()),
                 ".popsection",
                 $($addr,)*
                 p = out(reg) $p,
