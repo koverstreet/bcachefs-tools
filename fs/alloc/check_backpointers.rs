@@ -250,7 +250,7 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
     let other_btree = ov.btree_id.get();
 
     let mut other_extent_iter = BtreeIter::uninit(t.trans());
-    let other_extent = match get_key(t, other_bp, &mut other_extent_iter, BtreeIterFlags::empty(), None, false) {
+    let other_extent = match get_key(t, other_bp, &mut other_extent_iter, BtreeIterFlags::empty(), None) {
         Err(e) if e.matches(Errcode::backpointer_to_overwritten_btree_node) =>
             return bp_missing(t, extent.into(), bp, other_bp.into()),
         Err(e)      => return Err(e),
@@ -897,7 +897,7 @@ fn check_one_backpointer(t: &TransAttempt<'_, '_>, range: &RangeInclusive<Bbpos>
     }
 
     let mut iter = BtreeIter::uninit(t.trans());
-    match get_key(t, bp, &mut iter, BtreeIterFlags::empty(), Some(last_flushed), true) {
+    match get_key(t, bp, &mut iter, BtreeIterFlags::empty(), Some(last_flushed)) {
         Err(e) if e.matches(Errcode::backpointer_to_overwritten_btree_node) => Ok(()),
         r => r.map(|_| ()),
     }

@@ -382,12 +382,15 @@ pub(super) fn backpointers_maybe_flush(t: &TransAttempt<'_, '_>, visiting_k: Bke
     last_flushed.maybe_flush(t, visiting_k)
 }
 
-/// Reported, and on repair deleted - a commit, and with @commit another.
+/// Reported, and on repair deleted - a commit, and with @last_flushed another.
 fn backpointer_target_not_found(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>,
-                                target: BkeySC<'_>, last_flushed: Option<WbFlush<'_>>,
-                                commit: bool) -> Result<(), BchError> {
+                                target: BkeySC<'_>, last_flushed: Option<WbFlush<'_>>)
+    -> Result<(), BchError>
+{
     let fs = t.fs();
     let v = *bp.v();
+
+    let commit = last_flushed.is_some();
 
     // If we're using the btree write buffer, the backpointer we were looking
     // at may have already been deleted - failure to find what it pointed to
@@ -433,7 +436,7 @@ fn backpointer_target_not_found(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpoi
 
 /// None if it isn't there, which is reported.
 fn get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>, iter: &mut BtreeIter<'t>,
-                last_flushed: Option<WbFlush<'_>>, commit: bool) -> Result<Option<BtreeNodeRef>, BchError>
+                last_flushed: Option<WbFlush<'_>>) -> Result<Option<BtreeNodeRef>, BchError>
 {
     let fs = t.fs();
     let v = *bp.v();
@@ -446,7 +449,7 @@ fn get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>, iter: &mu
         let Some(n) = iter.peek_node(t)? else {
             // Backpointer for nonexistent tree depth:
             let hole = BkeyI::<Deleted>::at(v.pos);
-            backpointer_target_not_found(t, bp, BkeySC::<Deleted>::from(&hole).into(), last_flushed, commit)?;
+            backpointer_target_not_found(t, bp, BkeySC::<Deleted>::from(&hole).into(), last_flushed)?;
             return Ok(None);
         };
         let b = n.node();
@@ -465,14 +468,16 @@ fn get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>, iter: &mu
         BkeyBuf::from_key(BkeySC::from(b.key()))
     };
 
-    backpointer_target_not_found(t, bp, BkeySC::from(&*node_k), last_flushed, commit)?;
+    backpointer_target_not_found(t, bp, BkeySC::from(&*node_k), last_flushed)?;
     Ok(None)
 }
 
 /// None if it isn't there, which is reported, or is a node not yet reachable.
+/// @last_flushed None for a lookup inside a repair of the caller's: one that
+/// neither flushes the write buffer nor commits.
 pub(super) fn get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>,
                    iter: &'i mut BtreeIter<'t>, flags: BtreeIterFlags,
-                   last_flushed: Option<WbFlush<'_>>, commit: bool)
+                   last_flushed: Option<WbFlush<'_>>)
     -> Result<Option<BkeySC<'i>>, BchError>
 {
     let fs = t.fs();
@@ -496,11 +501,11 @@ pub(super) fn get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, Backpo
     }
 
     if v.level == 0 {
-        backpointer_target_not_found(t, bp, k, last_flushed, commit)?;
+        backpointer_target_not_found(t, bp, k, last_flushed)?;
         return Ok(None);
     }
 
-    match get_node(t, bp, iter, last_flushed, commit) {
+    match get_node(t, bp, iter, last_flushed) {
         Ok(Some(_)) => Ok(iter.node_key_at_iter_level(t)),
         Ok(None) => Ok(None),
         Err(e) if e.matches(Errcode::backpointer_to_overwritten_btree_node) => Ok(None),
@@ -517,7 +522,7 @@ pub fn backpointer_get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, B
     -> Result<Option<(&'i BtreeIter<'t>, BkeySC<'i>)>, BchError>
 {
     // SAFETY: @iter is only read past here, shared with the key
-    let k = get_key(t, bp, iter, flags, Some(last_flushed), true)?.map(|k| unsafe { polonius_key(k) });
+    let k = get_key(t, bp, iter, flags, Some(last_flushed))?.map(|k| unsafe { polonius_key(k) });
     Ok(k.map(|k| (&*iter, k)))
 }
 
@@ -525,7 +530,7 @@ pub(crate) fn backpointer_get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, 
                                 iter: &mut BtreeIter<'t>, last_flushed: WbFlush<'_>)
     -> Result<Option<BtreeNodeRef>, BchError>
 {
-    get_node(t, bp, iter, Some(last_flushed), true)
+    get_node(t, bp, iter, Some(last_flushed))
 }
 
 /// None for a backpointer whose target is gone - or in a stripe's block, a
