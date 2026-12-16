@@ -19,11 +19,12 @@ pub fn has_sum_refinements(attr: TokenStream, item: TokenStream) -> TokenStream 
     expand(sum(attr.into(), item.into()))
 }
 
-/// `shared_header_sum!([attrs vis Name<..>] (variant, tag, Type, ..), ..)`:
-/// a sum whose values are held by its owner's types, with the tag in a
-/// header the variants share. The rows are an x-macro's; columns after a
+/// `shared_header_sum!([in module; attrs vis Name<..>] (variant, tag, Type,
+/// ..), ..)`: a sum whose values are held by its owner's types, with the tag
+/// in a header the variants share. The rows are an x-macro's; columns after a
 /// row's type are ignored. `Name` is the owner's type for a value of the
-/// whole sum.
+/// whole sum. `in module;`, where it's declared, gives its view a
+/// `Name_match!`, which names the view by it where it's used.
 ///
 /// - `#[hook(MACRO)]`: `MACRO!(vis Refinement: Trait)` declares each
 ///   refinement's type.
@@ -192,9 +193,10 @@ fn payloads(variants: &[Variant]) -> impl Iterator<Item = (&Variant, &Type)> {
 }
 
 /// A sum, as shared_header_sum! takes it and its macro gives it to a
-/// refinement's walk: `[attrs vis Name<..> where ..] (variant, tag, Type),
-/// ..`. An enum's attrs are its repr.
+/// refinement's walk: `[in module; attrs vis Name<..> where ..] (variant,
+/// tag, Type), ..`. An enum's attrs are its repr.
 struct SumDecl {
+    module:   Option<Path>,
     attrs:    Vec<Attribute>,
     vis:      Visibility,
     name:     Ident,
@@ -206,6 +208,11 @@ impl Parse for SumDecl {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let h;
         bracketed!(h in input);
+        let module = h.parse::<Option<Token![in]>>()?.map(|_| -> syn::Result<Path> {
+            let m = h.parse()?;
+            h.parse::<Token![;]>()?;
+            Ok(m)
+        }).transpose()?;
         let (attrs, vis, name) = (h.call(Attribute::parse_outer)?, h.parse()?, h.parse()?);
         let mut generics: Generics = h.parse()?;
         generics.where_clause = h.parse()?;
@@ -213,15 +220,15 @@ impl Parse for SumDecl {
         while !input.is_empty() {
             variants.push(input.parse()?);
         }
-        Ok(SumDecl { attrs, vis, name, generics: SumGenerics::new(generics)?, variants })
+        Ok(SumDecl { module, attrs, vis, name, generics: SumGenerics::new(generics)?, variants })
     }
 }
 
 impl ToTokens for SumDecl {
     fn to_tokens(&self, out: &mut TokenStream2) {
-        let SumDecl { attrs, vis, name, generics, variants } = self;
-        let (decl, decl_where) = (&generics.decl, &generics.decl.where_clause);
-        out.extend(quote!([#(#attrs)* #vis #name #decl #decl_where] #(#variants)*));
+        let SumDecl { module, attrs, vis, name, generics, variants } = self;
+        let (decl, decl_where, module) = (&generics.decl, &generics.decl.where_clause, module.iter());
+        out.extend(quote!([#(in #module;)* #(#attrs)* #vis #name #decl #decl_where] #(#variants)*));
     }
 }
 
@@ -416,12 +423,16 @@ impl SumAt<'_> {
         }
     }
 
-    /// A view over a form, `@ident<K>`: an enum of @own's variants, each the
-    /// form holding its payload, and the Typed impl that makes it - of
+    /// A view over a form, `@nameTyped<K>`: an enum of @own's variants, each
+    /// the form holding its payload, and the Typed impl that makes it - of
     /// refinement @r, or without one, of the sum: its view checks the owner's
     /// Retype::holds() too, and has a variant for other tags if it's #[open].
-    fn view(&self, vis: &Visibility, ident: &Ident, r: Option<&Type>, own: &[&Variant]) -> syn::Result<TokenStream2> {
+    /// The sum's, with `in module;`, has `@name_match!(view, T(k) => body)`,
+    /// which matches every variant at once, `T` the payload's type at its
+    /// defaults.
+    fn view(&self, vis: &Visibility, name: &Ident, r: Option<&Type>, own: &[&Variant]) -> syn::Result<TokenStream2> {
         let (SumGenerics { d, p, a, w, .. }, sum) = (&self.sum.generics, &self.this);
+        let ident = format_ident!("{name}Typed");
         let holds = r.unwrap_or(sum);
         let (idents, tags): (Vec<_>, Vec<_>) = own.iter().map(|v| (&v.ident, &v.tag)).unzip();
         let types: Vec<&Type> = own.iter().filter_map(|v| v.ty.as_ref()).collect();
@@ -440,6 +451,30 @@ impl SumAt<'_> {
             }
             (None, Some(u)) => (Some(u), quote!(_ => #ident::#u(k))),
         };
+        let match_mac = self.sum.module.as_ref().filter(|_| r.is_none()).map(|m| {
+            let mac = format_ident!("{name}_match");
+            let arms = idents.iter().zip(&types).map(|(i, ty)| {
+                let ty = summand_macro(ty).map_or_else(|_| ty.to_token_stream(), |p| p.to_token_stream());
+                quote!(#m::#ident::#i($k) => { type $T = #ty; $body })
+            });
+            let other = unknown.map(|u| quote!(, #u($uk:pat) => $other:expr));
+            let unknown = unknown.map(|u| quote!(#m::#ident::#u($uk) => $other,));
+            quote! {
+                #[allow(unused_macros)]
+                macro_rules! #mac {
+                    ($v:expr, $T:ident($k:pat) => $body:expr #other $(,)?) => {{
+                        #[allow(unused_imports)]
+                        use sum_refinements::Form as _;
+                        match $v {
+                            #(#arms)*
+                            #unknown
+                        }
+                    }};
+                }
+                #[allow(unused_imports)]
+                pub(crate) use #mac;
+            }
+        });
         let (unknown, k_copy) = (unknown.map(|u| quote!(#u(__K),)), unknown.map(|_| quote!(__K: ::core::marker::Copy,)));
         let guards = types.iter().map(|ty| r.is_none().then(|| quote!(if sum_refinements::Retype::<#ty>::holds(&k))));
 
@@ -473,6 +508,8 @@ impl SumAt<'_> {
                     }
                 }
             }
+
+            #match_mac
         })
     }
 
@@ -581,7 +618,7 @@ fn sum(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
         variants.push(Variant::new(v.ident.clone(), tag, ty)?);
     }
 
-    let s = SumDecl { attrs: vec![repr_of(&e)?.clone()], vis: e.vis.clone(), name: e.ident.clone(),
+    let s = SumDecl { module: None, attrs: vec![repr_of(&e)?.clone()], vis: e.vis.clone(), name: e.ident.clone(),
                       generics: SumGenerics::new(e.generics.clone())?, variants };
     let (at, items) = s.items()?;
     // the sum is a subset enum of itself
@@ -609,7 +646,7 @@ fn shared_sum(input: TokenStream2) -> syn::Result<TokenStream2> {
         }
     }
     let (at, items) = s.items()?;
-    let view = at.view(&s.vis, &format_ident!("{}Typed", s.name), None, &s.variants.iter().collect::<Vec<_>>())?;
+    let view = at.view(&s.vis, &s.name, None, &s.variants.iter().collect::<Vec<_>>())?;
     let conversions = core::iter::once((&at.this, false)).chain(payloads(&s.variants).map(|(_, ty)| (ty, true)))
         .map(|(to, summand)| at.conversions(to, summand)).collect::<syn::Result<Vec<_>>>()?;
     Ok(quote!(#items #view #(#conversions)*))
@@ -1018,7 +1055,7 @@ impl Walk {
         } else if let Some(hook) = self.sum.attr("hook").map(Attribute::parse_args::<Path>).transpose()? {
             // A shared-header sum's refinement: its type, declared by the
             // owner's hook, and its view; From everything below it
-            let view = (!own.is_empty()).then(|| at.view(vis, &format_ident!("{r}Typed"), Some(&r_ty), &own))
+            let view = (!own.is_empty()).then(|| at.view(vis, r, Some(&r_ty), &own))
                 .transpose()?;
             let into_r = at.conversions(&r_ty, false)?;
             quote! {

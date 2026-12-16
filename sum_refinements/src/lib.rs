@@ -167,6 +167,9 @@
 //! lesser can't hold. The sum and each refinement get a view,
 //! `NameTyped<K>`, an enum of their variants made by [`Form::typed`].
 //! `#[open(name)]` adds a variant to the sum's view for a tag no row has.
+//! With `in module;`, the sum's view has `Name_match!(view, T(k) => body,
+//! name(k) => other)`, which runs one body on each variant, `T` its payload's
+//! type at its defaults.
 //!
 //! # How it works
 //!
